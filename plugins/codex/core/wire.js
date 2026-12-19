@@ -1,0 +1,299 @@
+// Wire format v1: the signed bytes of the five kinds (design.md).
+//
+// Primitives: u8; u64 = 8-byte big-endian unsigned; bytes = 4-byte big-endian
+// length, then the bytes; str = bytes holding strict UTF-8.
+//
+// Signed bytes, in this order: str magic "agent-msg/1"; u8 kind; bytes(16)
+// from; bytes(16) to (16 zero bytes for a card); bytes(16) message id; u64
+// created; u64 expires; str account label; bytes payload.
+//
+// Payloads:
+//   card:   str address (person/machine/harness); bytes X25519 public (32);
+//           bytes ML-KEM-768 public (1184); bytes Ed25519 public (32);
+//           bytes ML-DSA-65 public (1952)
+//   hello, accept: bytes request id (16); bytes sender code (32);
+//           bytes receiver code (32)
+//   rotate: bytes new card (its full signed bytes, same identity id);
+//           bytes Ed25519 signature (64); bytes ML-DSA-65 signature (3309)
+//   notice: str from bot; str to bot; u8 wake (0 or 1); str body (clean,
+//           at most 500 code points)
+//
+// Lifetime, expires - created in ms: at least 1 s; at most 30 days for a
+// card and 7 days for every other kind.
+
+import { cleanText } from './clean-text.js';
+import { refusal } from './errors.js';
+
+export const MAGIC = 'agent-msg/1';
+const MAGIC_BYTES = Buffer.from(MAGIC);
+export const KINDS = { card: 1, hello: 2, accept: 3, rotate: 4, notice: 5 };
+const KIND_NAMES = Object.fromEntries(Object.entries(KINDS).map(([k, v]) => [v, k]));
+
+export const MIN_LIFETIME_MS = 1000;
+export const MAX_LIFETIME_MS = 7 * 24 * 60 * 60 * 1000;
+export const MAX_CARD_LIFETIME_MS = 30 * 24 * 60 * 60 * 1000;
+
+const ID = 16;
+const CODE = 32;
+const CARD_KEYS = [
+  ['x25519', 32],
+  ['mlkem', 1184],
+  ['ed25519', 32],
+  ['mldsa', 1952],
+];
+const ROTATE_SIGNATURES = [
+  ['ed25519', 64],
+  ['mldsa', 3309],
+];
+const NAME = /^[a-z0-9-]{1,32}$/;
+
+const format = (message) => refusal('AGENT_MSG_FORMAT', message);
+const utf8 = new TextDecoder('utf-8', { fatal: true, ignoreBOM: true });
+
+// ------------------------------------------------------------ shared checks
+
+function checkLength(value, length, name) {
+  if (!(value instanceof Uint8Array) || value.length !== length) {
+    throw format(`${name} must be ${length} bytes`);
+  }
+  return value;
+}
+
+function checkAddress(value, parts, name) {
+  const pieces = value.split('/');
+  if (pieces.length !== parts || !pieces.every((piece) => NAME.test(piece))) {
+    throw format(`${name} must be ${parts} part(s) of [a-z0-9-]{1,32}`);
+  }
+}
+
+function checkLifetime(kind, created, expires) {
+  const lifetime = expires - created;
+  const max = kind === 'card' ? MAX_CARD_LIFETIME_MS : MAX_LIFETIME_MS;
+  if (lifetime < MIN_LIFETIME_MS || lifetime > max) {
+    throw refusal('AGENT_MSG_LIFETIME', `${kind} lifetime must be ${MIN_LIFETIME_MS} to ${max} ms`);
+  }
+}
+
+// Field 4 is 16 zero bytes exactly when the kind is card.
+function checkRecipient(kind, to) {
+  const zero = to.every((byte) => byte === 0);
+  if (kind === 'card' && !zero) throw format('a card is sent to 16 zero bytes');
+  if (kind !== 'card' && zero) throw format(`a ${kind} needs a receiver`);
+}
+
+// The new card inside a rotate must be a card of the same identity.
+function checkRotatedCard(cardBytes, from) {
+  let card;
+  try {
+    card = decode(cardBytes, 'card');
+  } catch {
+    throw format('rotate must carry a valid card');
+  }
+  if (!Buffer.from(card.from).equals(Buffer.from(from))) {
+    throw format('rotate must carry a card of the same identity');
+  }
+}
+
+// ----------------------------------------------------------------- encoding
+
+function u8(n) {
+  return Buffer.from([n]);
+}
+
+function u64(n, name) {
+  if (!Number.isSafeInteger(n) || n < 0) throw format(`${name} must be a non-negative safe integer`);
+  const out = Buffer.alloc(8);
+  out.writeBigUInt64BE(BigInt(n));
+  return out;
+}
+
+function bytes(value) {
+  const length = Buffer.alloc(4);
+  length.writeUInt32BE(value.length);
+  return Buffer.concat([length, value]);
+}
+
+function fixed(value, length, name) {
+  return bytes(checkLength(value, length, name));
+}
+
+function str(value, name) {
+  if (typeof value !== 'string') throw format(`${name} must be a string`);
+  if (!value.isWellFormed()) throw refusal('AGENT_MSG_UTF8', `${name} has a lone surrogate`);
+  return bytes(Buffer.from(value, 'utf8'));
+}
+
+function encodePayload(message) {
+  const p = message.payload;
+  if (p === null || typeof p !== 'object') throw format('payload must be an object');
+  switch (message.kind) {
+    case 'card': {
+      const address = str(p.address, 'address');
+      checkAddress(p.address, 3, 'address');
+      return [address, ...CARD_KEYS.map(([k, n]) => fixed(p[k], n, k))];
+    }
+    case 'hello':
+    case 'accept':
+      return [
+        fixed(p.request, ID, 'request'),
+        fixed(p.senderCode, CODE, 'senderCode'),
+        fixed(p.receiverCode, CODE, 'receiverCode'),
+      ];
+    case 'rotate':
+      if (!(p.card instanceof Uint8Array)) throw format('card must be bytes');
+      checkRotatedCard(p.card, message.from);
+      return [bytes(p.card), ...ROTATE_SIGNATURES.map(([k, n]) => fixed(p[k], n, k))];
+    case 'notice': {
+      const fromBot = str(p.fromBot, 'fromBot');
+      const toBot = str(p.toBot, 'toBot');
+      checkAddress(p.fromBot, 1, 'fromBot');
+      checkAddress(p.toBot, 1, 'toBot');
+      if (typeof p.wake !== 'boolean') throw format('wake must be true or false');
+      const body = str(p.body, 'body');
+      if (cleanText(p.body) !== p.body) throw refusal('AGENT_MSG_TEXT', 'body is not clean text');
+      return [fromBot, toBot, u8(p.wake ? 1 : 0), body];
+    }
+  }
+}
+
+export function encodeSigned(message) {
+  if (message === null || typeof message !== 'object') throw format('message must be an object');
+  if (!Object.hasOwn(KINDS, message.kind)) throw format('unknown kind');
+  const kind = KINDS[message.kind];
+  const from = fixed(message.from, ID, 'from');
+  const to = fixed(message.to, ID, 'to');
+  checkRecipient(message.kind, message.to);
+  const id = fixed(message.id, ID, 'id');
+  const created = u64(message.created, 'created');
+  const expires = u64(message.expires, 'expires');
+  checkLifetime(message.kind, message.created, message.expires);
+  const account = str(message.account, 'account');
+  const payload = Buffer.concat(encodePayload(message));
+  return Buffer.concat([str(MAGIC, 'magic'), u8(kind), from, to, id, created, expires, account, bytes(payload)]);
+}
+
+// ----------------------------------------------------------------- decoding
+
+class Reader {
+  constructor(data) {
+    this.data = data;
+    this.at = 0;
+  }
+
+  take(n) {
+    if (this.at + n > this.data.length) throw format('message ends early');
+    const out = this.data.subarray(this.at, this.at + n);
+    this.at += n;
+    return out;
+  }
+
+  u8() {
+    return this.take(1)[0];
+  }
+
+  u64(name) {
+    const value = Buffer.from(this.take(8)).readBigUInt64BE();
+    if (value > BigInt(Number.MAX_SAFE_INTEGER)) throw format(`${name} is out of range`);
+    return Number(value);
+  }
+
+  length() {
+    return Buffer.from(this.take(4)).readUInt32BE();
+  }
+
+  bytes() {
+    return Buffer.from(this.take(this.length()));
+  }
+
+  // The length prefix is compared with the width before anything is copied.
+  fixed(length, name) {
+    if (this.length() !== length) throw format(`${name} must be ${length} bytes`);
+    return Buffer.from(this.take(length));
+  }
+
+  // The bytes are read whole first, so a short message is a format refusal,
+  // not a UTF-8 one.
+  str(name) {
+    const raw = this.bytes();
+    try {
+      return utf8.decode(raw);
+    } catch {
+      throw refusal('AGENT_MSG_UTF8', `${name} is not valid UTF-8`);
+    }
+  }
+
+  end() {
+    if (this.at !== this.data.length) throw format('extra bytes after the last field');
+  }
+}
+
+function decodePayload(kind, from, raw) {
+  const r = new Reader(raw);
+  let payload;
+  switch (kind) {
+    case 'card': {
+      const address = r.str('address');
+      checkAddress(address, 3, 'address');
+      payload = { address };
+      for (const [k, n] of CARD_KEYS) payload[k] = r.fixed(n, k);
+      break;
+    }
+    case 'hello':
+    case 'accept':
+      payload = {
+        request: r.fixed(ID, 'request'),
+        senderCode: r.fixed(CODE, 'senderCode'),
+        receiverCode: r.fixed(CODE, 'receiverCode'),
+      };
+      break;
+    case 'rotate': {
+      payload = { card: r.bytes() };
+      for (const [k, n] of ROTATE_SIGNATURES) payload[k] = r.fixed(n, k);
+      r.end();
+      checkRotatedCard(payload.card, from);
+      return payload;
+    }
+    case 'notice': {
+      const fromBot = r.str('fromBot');
+      const toBot = r.str('toBot');
+      const wake = r.u8();
+      if (wake > 1) throw format('wake must be 0 or 1');
+      const body = r.str('body');
+      checkAddress(fromBot, 1, 'fromBot');
+      checkAddress(toBot, 1, 'toBot');
+      payload = { fromBot, toBot, wake: wake === 1, body };
+      break;
+    }
+  }
+  r.end();
+  return payload;
+}
+
+// Decodes the structure only. The notice text rule (isCleanText) is checked
+// by the receiver after the signatures, as the spec orders it.
+export function decodeSigned(data) {
+  return decode(data);
+}
+
+// expectedKind, when given, refuses any other kind right after the kind byte,
+// so a rotate nested in a rotate is not decoded any further.
+function decode(data, expectedKind) {
+  if (!(data instanceof Uint8Array)) throw new TypeError('data must be bytes');
+  const r = new Reader(data);
+  if (!MAGIC_BYTES.equals(r.fixed(MAGIC_BYTES.length, 'magic'))) throw format('not agent-msg/1');
+  const kind = KIND_NAMES[r.u8()];
+  if (kind === undefined) throw format('unknown kind');
+  if (expectedKind !== undefined && kind !== expectedKind) throw format(`expected a ${expectedKind}`);
+  const from = r.fixed(ID, 'from');
+  const to = r.fixed(ID, 'to');
+  checkRecipient(kind, to);
+  const id = r.fixed(ID, 'id');
+  const created = r.u64('created');
+  const expires = r.u64('expires');
+  const account = r.str('account');
+  const raw = r.bytes();
+  r.end();
+  const payload = decodePayload(kind, from, raw);
+  checkLifetime(kind, created, expires);
+  return { kind, from, to, id, created, expires, account, payload };
+}

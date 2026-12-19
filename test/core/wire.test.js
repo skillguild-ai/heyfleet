@@ -1,0 +1,673 @@
+// Tests for issue #6, tasks 6.1 and 6.2: the signed bytes of design.md,
+// "Wire format v1", for the five kinds, with strict UTF-8 and lifetime bounds.
+// Expected bytes come from test/core/fixtures/encoding-fixtures.json, built by
+// build-encoding-fixtures.js from the design.md table (not from core/) and
+// re-assembled in Python by check-encoding-fixtures.py. Malformed variants are
+// built field by field with the test-side assembler in wire-assemble.js.
+// Test names carry the task and the acceptance criterion: "6.2 (3)" is
+// criterion 3 of the test-author brief.
+
+import { test } from 'node:test';
+import assert from 'node:assert/strict';
+import { readFileSync } from 'node:fs';
+import { encodeSigned, decodeSigned } from '../../core/wire.js';
+import {
+  u8, u32, u64, bytes, str, assemble, withField, withPayloadField, toMessage, toPlain,
+  fields, payloadFields, F,
+} from './fixtures/wire-assemble.js';
+import { isCleanText } from '../../core/clean-text.js';
+
+const doc = JSON.parse(
+  readFileSync(new URL('./fixtures/encoding-fixtures.json', import.meta.url), 'utf8'),
+);
+const fx = doc.messages;
+const KINDS = ['card', 'hello', 'accept', 'rotate', 'notice'];
+const FIXTURES = ['card', 'cardNewKeys', 'hello', 'accept', 'rotate', 'notice', 'noticeQuiet'];
+
+const hex = (b) => Buffer.from(b).toString('hex');
+const unhex = (s) => new Uint8Array(Buffer.from(s, 'hex'));
+const msg = (name) => toMessage(structuredClone(fx[name].input));
+const filled = (n, b = 7) => new Uint8Array(n).fill(b);
+
+const FORMAT = { code: 'AGENT_MSG_FORMAT' };
+const UTF8 = { code: 'AGENT_MSG_UTF8' };
+const LIFETIME = { code: 'AGENT_MSG_LIFETIME' };
+const TEXT = { code: 'AGENT_MSG_TEXT' };
+const TOO_LONG = { code: 'AGENT_MSG_TEXT', message: 'too long: put it in an issue and send the link' };
+
+const DAY = 86_400_000;
+const CARD_MAX = 2_592_000_000; // 30 days
+const OTHER_MAX = 604_800_000; // 7 days
+
+// ---------------------------------------------------------------- (1) fixtures
+
+for (const name of FIXTURES) {
+  test(`6.2 (1) encodeSigned(${name} fixture) equals the fixture bytes`, () => {
+    const out = encodeSigned(msg(name));
+    assert.ok(out instanceof Uint8Array);
+    assert.equal(hex(out), fx[name].hex);
+  });
+
+  test(`6.2 (1) decodeSigned(${name} fixture bytes) gives back the fixture input`, () => {
+    const m = decodeSigned(unhex(fx[name].hex));
+    assert.deepEqual(toPlain(m), fx[name].input);
+  });
+}
+
+test('6.2 (1) the two notice fixtures decode wake as true and false', () => {
+  assert.equal(decodeSigned(unhex(fx.notice.hex)).payload.wake, true);
+  assert.equal(decodeSigned(unhex(fx.noticeQuiet.hex)).payload.wake, false);
+});
+
+test('6.2 (1) decodeSigned accepts a plain Uint8Array and a Buffer alike', () => {
+  const a = decodeSigned(new Uint8Array(Buffer.from(fx.hello.hex, 'hex')));
+  const b = decodeSigned(Buffer.from(fx.hello.hex, 'hex'));
+  assert.deepEqual(toPlain(a), fx.hello.input);
+  assert.deepEqual(toPlain(b), fx.hello.input);
+});
+
+test('6.2 (1) the rotate payload carries the new card\'s full signed bytes', () => {
+  const m = decodeSigned(unhex(fx.rotate.hex));
+  assert.equal(hex(m.payload.card), fx.cardNewKeys.hex);
+  assert.deepEqual(toPlain(decodeSigned(m.payload.card)), fx.cardNewKeys.input);
+});
+
+// ------------------------------------------------------------- (2) big-endian
+
+test('6.2 (2) u64 times and u32 lengths are big-endian (notice fixture, written out by hand)', () => {
+  const m = msg('notice');
+  assert.equal(m.created, 1797591600042); // 2026-12-18T11:00:00.042Z, above 2^32
+  assert.ok(m.created > 2 ** 32);
+  const out = Buffer.from(encodeSigned(m));
+  // 1 magic: u32 length 11, then "agent-msg/1"
+  assert.equal(out.subarray(0, 15).toString('hex'), '0000000b' + '6167656e742d6d73672f31');
+  // 2 kind: u8 5 (notice)
+  assert.equal(out.subarray(15, 16).toString('hex'), '05');
+  // 3 from: u32 length 16, then 00..0f
+  assert.equal(out.subarray(16, 36).toString('hex'), '00000010' + '000102030405060708090a0b0c0d0e0f');
+  // 6 created and 7 expires: u64 big-endian
+  assert.equal(out.subarray(76, 84).toString('hex'), '000001a288cf0baa');
+  assert.equal(out.subarray(84, 92).toString('hex'), '000001a2acdb8faa');
+  // 8 account: u32 length 51
+  assert.equal(out.subarray(92, 96).toString('hex'), '00000033');
+});
+
+test('6.2 (2) decodeSigned reads u64 times big-endian', () => {
+  const m = decodeSigned(unhex(fx.notice.hex));
+  assert.equal(m.created, 1797591600042);
+  assert.equal(m.expires, 1797591600042 + 7 * DAY);
+});
+
+// ---------------------------------------------------- (3) decoder refusals
+
+test('6.2 (3) decodeSigned refuses a wrong magic', () => {
+  const m = msg('notice');
+  for (const magic of ['agent-msg/2', 'AGENT-MSG/1', 'agent-msg/1 ', 'agent-msg/', '']) {
+    assert.throws(() => decodeSigned(withField(m, 'magic', str(magic))), FORMAT, magic);
+  }
+});
+
+test('6.2 (3) decodeSigned refuses an unknown kind byte (0, 6, 255)', () => {
+  const m = msg('notice');
+  for (const k of [0, 6, 255]) {
+    assert.throws(() => decodeSigned(withField(m, 'kind', u8(k))), FORMAT, `kind ${k}`);
+  }
+});
+
+test('6.2 (3) decodeSigned refuses a kind byte that does not match the payload', () => {
+  // hello's kind byte over a notice payload
+  assert.throws(() => decodeSigned(withField(msg('notice'), 'kind', u8(2))), FORMAT);
+  // accept's kind byte over a card payload (its first field is 26 bytes, not 16)
+  assert.throws(() => decodeSigned(withField(msg('card'), 'kind', u8(3))), FORMAT);
+  // rotate's kind byte over a hello payload (16 bytes are not a card)
+  assert.throws(() => decodeSigned(withField(msg('hello'), 'kind', u8(4))), FORMAT);
+});
+
+for (const name of FIXTURES) {
+  test(`6.2 (3) decodeSigned refuses every truncation of the ${name} fixture`, () => {
+    const full = Buffer.from(fx[name].hex, 'hex');
+    for (let n = 0; n < full.length; n++) {
+      assert.throws(() => decodeSigned(full.subarray(0, n)), FORMAT, `cut at ${n} of ${full.length}`);
+    }
+  });
+
+  test(`6.2 (3) decodeSigned refuses trailing bytes after the ${name} payload`, () => {
+    const full = Buffer.from(fx[name].hex, 'hex');
+    assert.throws(() => decodeSigned(Buffer.concat([full, Buffer.from([0])])), FORMAT);
+    assert.throws(() => decodeSigned(Buffer.concat([full, full])), FORMAT);
+  });
+}
+
+test('6.2 (3) decodeSigned refuses extra bytes inside the payload, after its last field', () => {
+  for (const name of ['card', 'hello', 'accept', 'rotate', 'notice']) {
+    // the fixture's payload body plus one 0x00, under an honest length prefix
+    const body = decodePayloadBody(Buffer.from(fx[name].hex, 'hex'));
+    const longer = Buffer.concat([body, Buffer.from([0])]);
+    assert.throws(() => decodeSigned(withField(msg(name), 'payload', bytes(longer))), FORMAT, name);
+  }
+});
+
+// The payload body of a fixture: its last top-level field, without its prefix.
+function decodePayloadBody(buf) {
+  let off = 0;
+  const skipBytes = () => { const n = buf.readUInt32BE(off); off += 4 + n; };
+  skipBytes(); // magic
+  off += 1; // kind
+  skipBytes(); skipBytes(); skipBytes(); // from, to, id
+  off += 16; // created, expires
+  skipBytes(); // account
+  const n = buf.readUInt32BE(off);
+  return buf.subarray(off + 4, off + 4 + n);
+}
+
+test('6.2 (3) decodeSigned refuses a length prefix that runs past the end', () => {
+  const m = msg('notice');
+  const acc = Buffer.from(m.account, 'utf8');
+  assert.throws(() => decodeSigned(withField(m, 'account', Buffer.concat([u32(0xffffffff), acc]))), FORMAT);
+  const body = decodePayloadBody(Buffer.from(fx.notice.hex, 'hex'));
+  assert.throws(() => decodeSigned(withField(m, 'payload', bytes(body, body.length + 1))), FORMAT);
+  assert.throws(() => decodeSigned(withField(m, 'from', bytes(m.from, 0x7fffffff))), FORMAT);
+});
+
+test('6.2 (3) decodeSigned refuses an inner field that runs past the end of the payload', () => {
+  const m = msg('notice');
+  // body's length says 5 more bytes than it holds; the payload prefix is honest
+  const body = Buffer.from(m.payload.body, 'utf8');
+  const raw = withPayloadField(m, 3, Buffer.concat([u32(body.length + 5), body]));
+  assert.throws(() => decodeSigned(raw), FORMAT);
+});
+
+test('6.2 (3) decodeSigned refuses from, to or id of the wrong length (15, 17)', () => {
+  for (const name of ['hello', 'notice']) {
+    const m = msg(name);
+    for (const field of ['from', 'to', 'id']) {
+      for (const n of [0, 15, 17]) {
+        assert.throws(() => decodeSigned(withField(m, field, bytes(filled(n)))), FORMAT, `${name} ${field} ${n}`);
+      }
+    }
+  }
+});
+
+test('6.2 (3) decodeSigned refuses card keys of the wrong length (32, 1184, 32, 1952)', () => {
+  const m = msg('card');
+  const sizes = [[1, 32], [2, 1184], [3, 32], [4, 1952]];
+  for (const [i, n] of sizes) {
+    for (const len of [n - 1, n + 1]) {
+      assert.throws(() => decodeSigned(withPayloadField(m, i, bytes(filled(len)))), FORMAT, `field ${i} ${len}`);
+    }
+  }
+});
+
+test('6.2 (3) decodeSigned refuses hello and accept request (16) and codes (32) of the wrong length', () => {
+  for (const name of ['hello', 'accept']) {
+    const m = msg(name);
+    for (const [i, n] of [[0, 16], [1, 32], [2, 32]]) {
+      for (const len of [n - 1, n + 1]) {
+        assert.throws(() => decodeSigned(withPayloadField(m, i, bytes(filled(len)))), FORMAT, `${name} ${i} ${len}`);
+      }
+    }
+  }
+});
+
+test('6.2 (3) decodeSigned refuses rotate signatures of the wrong length (64, 3309)', () => {
+  const m = msg('rotate');
+  for (const [i, n] of [[1, 64], [2, 3309]]) {
+    for (const len of [n - 1, n + 1]) {
+      assert.throws(() => decodeSigned(withPayloadField(m, i, bytes(filled(len)))), FORMAT, `${i} ${len}`);
+    }
+  }
+});
+
+test('6.2 (3) decodeSigned refuses a wake byte other than 0 or 1', () => {
+  const m = msg('notice');
+  for (const w of [2, 0x10, 255]) {
+    assert.throws(() => decodeSigned(withPayloadField(m, 2, u8(w))), FORMAT, `wake ${w}`);
+  }
+  // 0 and 1 both decode
+  assert.equal(decodeSigned(withPayloadField(m, 2, u8(0))).payload.wake, false);
+  assert.equal(decodeSigned(withPayloadField(m, 2, u8(1))).payload.wake, true);
+});
+
+const BAD_UTF8 = {
+  'lone 0xFF': [0xff],
+  'overlong C0 AF': [0xc0, 0xaf],
+  'overlong E0 80 AF': [0xe0, 0x80, 0xaf],
+  'encoded surrogate ED A0 80': [0xed, 0xa0, 0x80],
+  'truncated E6 A3': [0xe6, 0xa3],
+  'lone continuation 0x80': [0x80],
+  'above U+10FFFF F4 90 80 80': [0xf4, 0x90, 0x80, 0x80],
+};
+const wrapBad = (seq) => Buffer.concat([Buffer.from('ok-'), Buffer.from(seq), Buffer.from('-ok')]);
+
+test('6.2 (3) decodeSigned refuses invalid UTF-8 in the account label', () => {
+  const m = msg('hello');
+  for (const [what, seq] of Object.entries(BAD_UTF8)) {
+    assert.throws(() => decodeSigned(withField(m, 'account', str(wrapBad(seq)))), UTF8, what);
+  }
+});
+
+test('6.2 (3) decodeSigned refuses invalid UTF-8 in the notice body, from bot and to bot', () => {
+  const m = msg('notice');
+  for (const [what, seq] of Object.entries(BAD_UTF8)) {
+    for (const i of [0, 1, 3]) {
+      assert.throws(() => decodeSigned(withPayloadField(m, i, str(wrapBad(seq)))), UTF8, `${what} in field ${i}`);
+    }
+  }
+});
+
+test('6.2 (3) decodeSigned refuses invalid UTF-8 in the card address', () => {
+  const m = msg('card');
+  for (const [what, seq] of Object.entries(BAD_UTF8)) {
+    assert.throws(() => decodeSigned(withPayloadField(m, 0, str(wrapBad(seq)))), UTF8, what);
+  }
+});
+
+test('6.2 (3) decodeSigned accepts valid multi-byte UTF-8 in the account and body (contrast)', () => {
+  const m = msg('notice');
+  m.account = 'é-测试-😀@example.com';
+  m.payload.body = 'é 测试 😀';
+  const out = decodeSigned(assemble(m));
+  assert.equal(out.account, 'é-测试-😀@example.com');
+  assert.equal(out.payload.body, 'é 测试 😀');
+});
+
+test('6.2 (3) decodeSigned keeps a leading byte-order mark (EF BB BF) in a str field; it does not strip it', () => {
+  // Strict UTF-8: the field decodes to exactly the code points its bytes hold.
+  // A stripped mark would hide an unclean body from the receiver's re-clean.
+  const BOM = Buffer.from([0xef, 0xbb, 0xbf]);
+  const m = msg('notice');
+  const account = Buffer.concat([BOM, Buffer.from(m.account, 'utf8')]);
+  const body = Buffer.concat([BOM, Buffer.from(m.payload.body, 'utf8')]);
+  const inner = payloadFields('notice', m.payload);
+  inner[3] = str(body);
+  const fs = fields(m);
+  fs[F.account] = str(account);
+  fs[F.payload] = bytes(Buffer.concat(inner));
+  const raw = Buffer.concat(fs);
+  assert.equal(raw.subarray(96, 99).toString('hex'), 'efbbbf'); // account bytes start with the mark
+  assert.ok(raw.includes(Buffer.concat([BOM, Buffer.from(m.payload.body, 'utf8')])));
+  const out = decodeSigned(raw);
+  assert.equal(out.account, '\uFEFF' + m.account);
+  assert.equal(out.payload.body, '\uFEFF' + m.payload.body);
+  assert.equal(isCleanText(out.payload.body), false);
+  // and a marked magic is not the magic
+  assert.throws(
+    () => decodeSigned(withField(m, 'magic', str(Buffer.concat([BOM, Buffer.from('agent-msg/1')])))),
+    FORMAT,
+  );
+});
+
+test('6.2 (3) decodeSigned refuses a card whose to is not 16 zero bytes', () => {
+  const m = msg('card');
+  const one = new Uint8Array(16);
+  one[15] = 1;
+  assert.throws(() => decodeSigned(withField(m, 'to', bytes(one))), FORMAT);
+  assert.throws(() => decodeSigned(withField(m, 'to', bytes(unhex(doc.peer.id)))), FORMAT);
+});
+
+test('6.2 (3) decodeSigned refuses a rotate whose inner card does not decode as a card', () => {
+  const m = msg('rotate');
+  for (const [what, inner] of [
+    ['a notice', unhex(fx.notice.hex)],
+    ['a hello', unhex(fx.hello.hex)],
+    ['four bytes', unhex('deadbeef')],
+    ['nothing', new Uint8Array(0)],
+    ['a card with a trailing byte', Buffer.concat([Buffer.from(fx.cardNewKeys.hex, 'hex'), Buffer.from([0])])],
+    ['a truncated card', Buffer.from(fx.cardNewKeys.hex, 'hex').subarray(0, 100)],
+  ]) {
+    assert.throws(() => decodeSigned(withPayloadField(m, 0, bytes(inner))), FORMAT, what);
+  }
+});
+
+test('6.2 (3) decodeSigned refuses a rotate whose inner card names another identity id', () => {
+  const m = msg('rotate');
+  const other = msg('cardNewKeys');
+  other.from = unhex(doc.peer.id);
+  assert.throws(() => decodeSigned(withPayloadField(m, 0, bytes(assemble(other)))), FORMAT);
+});
+
+const BAD_ADDRESSES = [
+  'Owner/mac-mini/claude-code',
+  'owner/mac-mini',
+  'owner/mac-mini/claude-code/kb',
+  'owner//claude-code',
+  '/mac-mini/claude-code',
+  'owner/mac-mini/',
+  `${'a'.repeat(33)}/mac-mini/claude-code`,
+  'owner/mac mini/claude-code',
+  'owner/mac_mini/claude-code',
+  'owner/mäc/claude-code',
+  'owner/mac.mini/claude-code',
+  'owner/mac-mini/claude-code\n',
+  '',
+];
+const BAD_BOTS = ['', 'KB', 'kb/x', 'k b', 'k_b', 'kb\n', 'kö', 'a'.repeat(33)];
+
+test('6.2 (3) decodeSigned refuses a bad card address prefix', () => {
+  const m = msg('card');
+  for (const a of BAD_ADDRESSES) {
+    assert.throws(() => decodeSigned(withPayloadField(m, 0, str(a))), FORMAT, JSON.stringify(a));
+  }
+});
+
+test('6.2 (3) decodeSigned refuses a bad from bot or to bot name', () => {
+  const m = msg('notice');
+  for (const b of BAD_BOTS) {
+    assert.throws(() => decodeSigned(withPayloadField(m, 0, str(b))), FORMAT, `from ${JSON.stringify(b)}`);
+    assert.throws(() => decodeSigned(withPayloadField(m, 1, str(b))), FORMAT, `to ${JSON.stringify(b)}`);
+  }
+});
+
+test('6.2 (3) decodeSigned accepts names at the edge of [a-z0-9-]{1,32}', () => {
+  const card = msg('card');
+  const addr = `${'a'.repeat(32)}/${'0'.repeat(32)}/${'-'.repeat(32)}`;
+  assert.equal(decodeSigned(withPayloadField(card, 0, str(addr))).payload.address, addr);
+  assert.equal(decodeSigned(withPayloadField(card, 0, str('a/b/c'))).payload.address, 'a/b/c');
+  const notice = msg('notice');
+  const bot = 'z9-'.repeat(10) + 'ab'; // 32 characters
+  assert.equal(decodeSigned(withPayloadField(notice, 0, str(bot))).payload.fromBot, bot);
+  assert.equal(decodeSigned(withPayloadField(notice, 1, str('x'))).payload.toBot, 'x');
+});
+
+// --------------------------------------------------------------- (4) lifetime
+
+function lifetimeCases(kind) {
+  const max = kind === 'card' ? CARD_MAX : OTHER_MAX;
+  return {
+    ok: [1000, 1001, max - 1, max],
+    refused: [-1, 0, 1, 999, max + 1],
+  };
+}
+
+const KIND_FIXTURE = { card: 'card', hello: 'hello', accept: 'accept', rotate: 'rotate', notice: 'notice' };
+
+for (const kind of KINDS) {
+  test(`6.2 (4) encodeSigned ${kind}: lifetime at the bounds passes, one past refuses`, () => {
+    const { ok, refused } = lifetimeCases(kind);
+    for (const L of ok) {
+      const m = msg(KIND_FIXTURE[kind]);
+      m.expires = m.created + L;
+      assert.equal(hex(encodeSigned(m)), hex(assemble(m)), `lifetime ${L}`);
+    }
+    for (const L of refused) {
+      const m = msg(KIND_FIXTURE[kind]);
+      m.expires = m.created + L;
+      assert.throws(() => encodeSigned(m), LIFETIME, `lifetime ${L}`);
+    }
+  });
+
+  test(`6.2 (4) decodeSigned ${kind}: lifetime at the bounds passes, one past refuses`, () => {
+    const { ok, refused } = lifetimeCases(kind);
+    const m = msg(KIND_FIXTURE[kind]);
+    for (const L of ok) {
+      const out = decodeSigned(withField(m, 'expires', u64(m.created + L)));
+      assert.equal(out.created, m.created);
+      assert.equal(out.expires, m.created + L, `lifetime ${L}`);
+    }
+    for (const L of refused) {
+      assert.throws(() => decodeSigned(withField(m, 'expires', u64(m.created + L))), LIFETIME, `lifetime ${L}`);
+    }
+  });
+}
+
+test('6.2 (4) a card may live past 7 days; a notice may not', () => {
+  const card = msg('card');
+  card.expires = card.created + OTHER_MAX + 1;
+  assert.equal(hex(encodeSigned(card)), hex(assemble(card)));
+  const notice = msg('notice');
+  notice.expires = notice.created + OTHER_MAX + 1;
+  assert.throws(() => encodeSigned(notice), LIFETIME);
+});
+
+test('6.2 (4) expires long before created is refused, both ways', () => {
+  const m = msg('notice');
+  m.expires = m.created - DAY;
+  assert.throws(() => encodeSigned(m), LIFETIME);
+  const raw = withField(msg('notice'), 'expires', u64(msg('notice').created - DAY));
+  assert.throws(() => decodeSigned(raw), LIFETIME);
+  // expires = 0 with a 2026 created
+  assert.throws(() => decodeSigned(withField(msg('hello'), 'expires', u64(0))), LIFETIME);
+});
+
+// ------------------------------------------------------ (5) encoder refusals
+
+test('6.2 (5) encodeSigned refuses from, to or id of the wrong length', () => {
+  for (const name of ['hello', 'notice']) {
+    for (const field of ['from', 'to', 'id']) {
+      for (const n of [0, 15, 17]) {
+        const m = msg(name);
+        m[field] = filled(n);
+        assert.throws(() => encodeSigned(m), FORMAT, `${name} ${field} ${n}`);
+      }
+    }
+  }
+});
+
+test('6.2 (5) encodeSigned refuses card keys of the wrong length', () => {
+  for (const [k, n] of [['x25519', 32], ['mlkem', 1184], ['ed25519', 32], ['mldsa', 1952]]) {
+    for (const len of [n - 1, n + 1]) {
+      const m = msg('card');
+      m.payload[k] = filled(len);
+      assert.throws(() => encodeSigned(m), FORMAT, `${k} ${len}`);
+    }
+  }
+});
+
+test('6.2 (5) encodeSigned refuses hello and accept request and codes of the wrong length', () => {
+  for (const name of ['hello', 'accept']) {
+    for (const [k, n] of [['request', 16], ['senderCode', 32], ['receiverCode', 32]]) {
+      for (const len of [n - 1, n + 1]) {
+        const m = msg(name);
+        m.payload[k] = filled(len);
+        assert.throws(() => encodeSigned(m), FORMAT, `${name} ${k} ${len}`);
+      }
+    }
+  }
+});
+
+test('6.2 (5) encodeSigned refuses rotate signatures of the wrong length', () => {
+  for (const [k, n] of [['ed25519', 64], ['mldsa', 3309]]) {
+    for (const len of [n - 1, n + 1]) {
+      const m = msg('rotate');
+      m.payload[k] = filled(len);
+      assert.throws(() => encodeSigned(m), FORMAT, `${k} ${len}`);
+    }
+  }
+});
+
+test('6.2 (5) encodeSigned refuses an unknown kind', () => {
+  const m = msg('notice');
+  m.kind = 'ping';
+  assert.throws(() => encodeSigned(m), FORMAT);
+});
+
+test('6.2 (5) encodeSigned refuses a bad card address prefix', () => {
+  for (const a of BAD_ADDRESSES) {
+    const m = msg('card');
+    m.payload.address = a;
+    assert.throws(() => encodeSigned(m), FORMAT, JSON.stringify(a));
+  }
+});
+
+test('6.2 (5) encodeSigned refuses a bad from bot or to bot name', () => {
+  for (const b of BAD_BOTS) {
+    const from = msg('notice');
+    from.payload.fromBot = b;
+    assert.throws(() => encodeSigned(from), FORMAT, `from ${JSON.stringify(b)}`);
+    const to = msg('notice');
+    to.payload.toBot = b;
+    assert.throws(() => encodeSigned(to), FORMAT, `to ${JSON.stringify(b)}`);
+  }
+});
+
+test('6.2 (5) encodeSigned accepts names at the edge of [a-z0-9-]{1,32}', () => {
+  const card = msg('card');
+  card.payload.address = `${'a'.repeat(32)}/${'0'.repeat(32)}/${'-'.repeat(32)}`;
+  assert.equal(hex(encodeSigned(card)), hex(assemble(card)));
+  const notice = msg('notice');
+  notice.payload.fromBot = 'z9-'.repeat(10) + 'ab';
+  notice.payload.toBot = 'x';
+  assert.equal(hex(encodeSigned(notice)), hex(assemble(notice)));
+});
+
+test('6.2 (5) encodeSigned refuses a lone surrogate in the account label', () => {
+  for (const s of ['owner\uD800@example.com', 'owner\uDC00@example.com', '\uD83D']) {
+    const m = msg('hello');
+    m.account = s;
+    assert.throws(() => encodeSigned(m), UTF8, JSON.stringify(s));
+  }
+});
+
+test('6.2 (5) encodeSigned refuses a lone surrogate in a notice body (UTF-8 or text refusal)', () => {
+  // A lone surrogate is both ill-formed (AGENT_MSG_UTF8) and not clean text
+  // (AGENT_MSG_TEXT); the brief does not say which check runs first.
+  const m = msg('notice');
+  m.payload.body = 'half an emoji \uD83D here';
+  assert.throws(() => encodeSigned(m), (e) => ['AGENT_MSG_UTF8', 'AGENT_MSG_TEXT'].includes(e.code));
+});
+
+test('6.2 (5) encodeSigned refuses a card whose to is not 16 zero bytes', () => {
+  const m = msg('card');
+  m.to = unhex(doc.peer.id);
+  assert.throws(() => encodeSigned(m), FORMAT);
+  const n = msg('card');
+  n.to = new Uint8Array(16);
+  n.to[0] = 1;
+  assert.throws(() => encodeSigned(n), FORMAT);
+});
+
+test('6.2 (5) encodeSigned refuses a rotate whose inner card is not a card', () => {
+  for (const inner of [unhex(fx.notice.hex), unhex('deadbeef'), new Uint8Array(0)]) {
+    const m = msg('rotate');
+    m.payload.card = inner;
+    assert.throws(() => encodeSigned(m), FORMAT);
+  }
+});
+
+test('6.2 (5) encodeSigned refuses a rotate whose inner card names another identity id', () => {
+  const other = msg('cardNewKeys');
+  other.from = unhex(doc.peer.id);
+  const m = msg('rotate');
+  m.payload.card = new Uint8Array(assemble(other));
+  assert.throws(() => encodeSigned(m), FORMAT);
+  // and the same rotate sent from the peer, with the fixture's card, also mismatches
+  const n = msg('rotate');
+  n.from = unhex(doc.peer.id);
+  n.to = unhex(doc.identity.id);
+  assert.throws(() => encodeSigned(n), FORMAT);
+});
+
+test('6.2 (5) encodeSigned refuses a notice body that is not already clean', () => {
+  for (const body of ['zero\u200Bwidth', 'tab\there', 'crlf\r\nline', 'bell\u0007', 'tag\u{E0041}', 'bidi\u202Eevil', '\uFEFFbom']) {
+    const m = msg('notice');
+    m.payload.body = body;
+    assert.throws(() => encodeSigned(m), TEXT, JSON.stringify(body));
+  }
+});
+
+test('6.2 (5) encodeSigned takes a 500-code-point body and refuses 501 with the exact message', () => {
+  const ok = msg('notice');
+  ok.payload.body = '😀'.repeat(250) + 'a'.repeat(250); // 500 code points, 750 UTF-16 units
+  assert.equal(hex(encodeSigned(ok)), hex(assemble(ok)));
+  const allEmoji = msg('notice');
+  allEmoji.payload.body = '😀'.repeat(500);
+  assert.equal(hex(encodeSigned(allEmoji)), hex(assemble(allEmoji)));
+  const long = msg('notice');
+  long.payload.body = '😀'.repeat(501);
+  assert.throws(() => encodeSigned(long), TOO_LONG);
+  const longAscii = msg('notice');
+  longAscii.payload.body = 'a'.repeat(501);
+  assert.throws(() => encodeSigned(longAscii), TOO_LONG);
+});
+
+// ------------------------------------- second round, after the PR 23 review
+// Letters A to D are the requirements of test-author-brief-2.md.
+
+const ZERO_TO = new Uint8Array(16);
+
+for (const kind of ['hello', 'accept', 'rotate', 'notice']) {
+  test(`6.2 (A) encodeSigned refuses ${kind === 'accept' ? 'an' : 'a'} ${kind} whose to is 16 zero bytes; its real to encodes`, () => {
+    const real = msg(kind);
+    assert.equal(hex(encodeSigned(real)), fx[kind].hex);
+    const zero = msg(kind);
+    zero.to = new Uint8Array(16);
+    assert.throws(() => encodeSigned(zero), FORMAT);
+  });
+
+  test(`6.2 (A) decodeSigned refuses ${kind === 'accept' ? 'an' : 'a'} ${kind} whose to is 16 zero bytes; its real to decodes`, () => {
+    const m = msg(kind);
+    assert.deepEqual(toPlain(decodeSigned(withField(m, 'to', bytes(m.to)))), fx[kind].input);
+    assert.throws(() => decodeSigned(withField(m, 'to', bytes(ZERO_TO))), FORMAT);
+  });
+}
+
+test('6.2 (B) encodeSigned refuses a rotate whose inner card is another rotate (same identity, well formed)', () => {
+  // The inner one is the rotate fixture itself: same from, its own inner card valid.
+  const m = msg('rotate');
+  m.payload.card = unhex(fx.rotate.hex);
+  assert.throws(() => encodeSigned(m), FORMAT);
+});
+
+test('6.2 (B) decodeSigned refuses a rotate whose inner card is another rotate (same identity, well formed)', () => {
+  const m = msg('rotate');
+  // contrast: the inner rotate decodes on its own
+  assert.equal(decodeSigned(unhex(fx.rotate.hex)).kind, 'rotate');
+  assert.throws(() => decodeSigned(withPayloadField(m, 0, bytes(unhex(fx.rotate.hex)))), FORMAT);
+});
+
+test('6.2 (C) decodeSigned refuses fixed-width fields that are fully present but far too large', () => {
+  const m = msg('notice');
+  for (const field of ['from', 'to', 'id']) {
+    assert.throws(() => decodeSigned(withField(m, field, bytes(filled(256)))), FORMAT, `${field} of 256`);
+  }
+  const h = msg('hello');
+  assert.throws(() => decodeSigned(withPayloadField(h, 0, bytes(filled(256)))), FORMAT, 'request of 256');
+  const c = msg('card');
+  assert.throws(() => decodeSigned(withPayloadField(c, 2, bytes(filled(4096)))), FORMAT, 'ML-KEM key of 4096');
+});
+
+test('6.2 (C) decodeSigned refuses a magic longer than agent-msg/1, all its bytes present', () => {
+  const m = msg('notice');
+  const long = Buffer.concat([Buffer.from('agent-msg/1'), Buffer.alloc(245, 0x78)]); // 256 bytes, valid UTF-8
+  assert.throws(() => decodeSigned(withField(m, 'magic', str(long))), FORMAT);
+});
+
+const MAX_SAFE = Number.MAX_SAFE_INTEGER; // 2^53 - 1
+const TWO_53 = 2n ** 53n;
+
+test('6.2 (D) a notice expiring at 2^53 - 1 encodes and decodes, with u64 bytes 001fffffffffffff', () => {
+  const m = msg('notice');
+  m.expires = MAX_SAFE;
+  m.created = MAX_SAFE - 1000;
+  const out = Buffer.from(encodeSigned(m));
+  assert.equal(hex(out), hex(assemble(m)));
+  assert.equal(out.subarray(84, 92).toString('hex'), '001fffffffffffff');
+  assert.equal(out.subarray(76, 84).toString('hex'), '001ffffffffffc17');
+  const back = decodeSigned(out);
+  assert.equal(back.expires, MAX_SAFE);
+  assert.equal(back.created, MAX_SAFE - 1000);
+});
+
+test('6.2 (D) encodeSigned refuses expires or created of 2^53', () => {
+  const e = msg('notice');
+  e.expires = 2 ** 53;
+  e.created = 2 ** 53 - 1000;
+  assert.throws(() => encodeSigned(e), FORMAT, 'expires 2^53');
+  const c = msg('notice');
+  c.created = 2 ** 53;
+  c.expires = 2 ** 53 + 1000;
+  assert.throws(() => encodeSigned(c), FORMAT, 'created 2^53');
+});
+
+test('6.2 (D) decodeSigned refuses u64 times of 0020000000000000 (2^53)', () => {
+  assert.equal(u64(TWO_53).toString('hex'), '0020000000000000');
+  const m = msg('notice');
+  const fs = fields(m);
+  fs[F.created] = u64(TWO_53 - 1000n);
+  fs[F.expires] = u64(TWO_53);
+  assert.throws(() => decodeSigned(Buffer.concat(fs)), FORMAT, 'expires 2^53');
+  const gs = fields(m);
+  gs[F.created] = u64(TWO_53);
+  gs[F.expires] = u64(TWO_53 + 1000n);
+  assert.throws(() => decodeSigned(Buffer.concat(gs)), FORMAT, 'created 2^53');
+});
