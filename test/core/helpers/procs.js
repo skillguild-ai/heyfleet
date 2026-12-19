@@ -1,0 +1,152 @@
+// Shared test helpers for issue #9: scratch folders under <repo>/.tmp and
+// child processes that are always killed when the test ends.
+// Not a test file (no .test.js suffix).
+
+import fs from 'node:fs';
+import path from 'node:path';
+import { fork } from 'node:child_process';
+import { fileURLToPath } from 'node:url';
+
+export const repoRoot = fileURLToPath(new URL('../../../', import.meta.url));
+const helpersDir = fileURLToPath(new URL('./', import.meta.url));
+
+export const sleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
+
+// Poll until fn() returns a truthy value; return that value, or throw after timeoutMs.
+export async function waitFor(fn, { timeoutMs = 5000, intervalMs = 20, what = 'condition' } = {}) {
+  const deadline = Date.now() + timeoutMs;
+  for (;;) {
+    const value = await fn();
+    if (value) return value;
+    if (Date.now() > deadline) throw new Error(`timed out after ${timeoutMs} ms waiting for ${what}`);
+    await sleep(intervalMs);
+  }
+}
+
+class Child {
+  constructor(script, args) {
+    this.stderr = '';
+    this.proc = fork(path.join(helpersDir, script), args, {
+      execArgv: [],
+      stdio: ['ignore', 'ignore', 'pipe', 'ipc'],
+    });
+    this.proc.stderr.on('data', (d) => { this.stderr += d; });
+    this.nextId = 1;
+    this.pending = new Map();
+    this.messages = [];
+    this.waiters = [];
+    this.exited = new Promise((resolve) => {
+      this.proc.once('exit', (code, signal) => {
+        for (const { reject } of this.pending.values()) {
+          reject(new Error(`child exited (code ${code}, signal ${signal}) before replying. stderr: ${this.stderr}`));
+        }
+        this.pending.clear();
+        resolve({ code, signal });
+      });
+    });
+    this.proc.on('message', (m) => {
+      if (m && m.rid && this.pending.has(m.rid)) {
+        const p = this.pending.get(m.rid);
+        this.pending.delete(m.rid);
+        clearTimeout(p.timer);
+        p.resolve(m);
+        return;
+      }
+      this.messages.push(m);
+      for (const w of [...this.waiters]) {
+        if (w.match(m)) {
+          this.waiters.splice(this.waiters.indexOf(w), 1);
+          clearTimeout(w.timer);
+          w.resolve(m);
+        }
+      }
+    });
+  }
+
+  get pid() { return this.proc.pid; }
+
+  // Resolve with the first message (past or future) of the given type.
+  waitMessage(type, timeoutMs = 10000) {
+    const found = this.messages.find((m) => m && m.type === type);
+    if (found) return Promise.resolve(found);
+    return new Promise((resolve, reject) => {
+      const w = { match: (m) => m && m.type === type, resolve };
+      w.timer = setTimeout(() => {
+        this.waiters.splice(this.waiters.indexOf(w), 1);
+        reject(new Error(`no '${type}' message from child within ${timeoutMs} ms. stderr: ${this.stderr}`));
+      }, timeoutMs);
+      this.waiters.push(w);
+    });
+  }
+
+  ready() { return this.waitMessage('ready'); }
+
+  // Send a command; resolve with the child's reply object.
+  request(cmd, args = {}, { timeoutMs = 10000 } = {}) {
+    const rid = this.nextId++;
+    return new Promise((resolve, reject) => {
+      const timer = setTimeout(() => {
+        this.pending.delete(rid);
+        reject(new Error(`child gave no reply to '${cmd}' within ${timeoutMs} ms. stderr: ${this.stderr}`));
+      }, timeoutMs);
+      this.pending.set(rid, { resolve, reject, timer });
+      this.proc.send({ rid, cmd, ...args });
+    });
+  }
+
+  send(msg) { this.proc.send(msg); }
+
+  kill(signal) { return this.proc.kill(signal); }
+
+  async destroy() {
+    if (this.proc.exitCode === null && this.proc.signalCode === null) {
+      this.proc.kill('SIGKILL'); // also ends a SIGSTOPped child
+    }
+    await this.exited;
+  }
+}
+
+// One scratch folder under <repo>/.tmp per test, plus every child started in
+// it. All children are killed and the folder removed when the test ends,
+// pass or fail.
+export function scratch(t, prefix = 'issue9-') {
+  const base = path.join(repoRoot, '.tmp');
+  fs.mkdirSync(base, { recursive: true });
+  const dir = fs.mkdtempSync(path.join(base, prefix));
+  const children = [];
+  const closers = [];
+  t.after(async () => {
+    await Promise.all(children.map((c) => c.destroy()));
+    for (const close of closers.reverse()) { // last opened, first closed
+      try { close(); } catch { /* already closed or a stub */ }
+    }
+    fs.rmSync(dir, { recursive: true, force: true });
+  });
+  return {
+    dir,
+    // A worker process (helpers/worker.js) that opens the store at cfg.file
+    // and, if cfg.lease, a Lease on it.
+    async worker(cfg) {
+      const c = new Child('worker.js', [JSON.stringify(cfg)]);
+      children.push(c);
+      const ready = await c.ready();
+      c.startError = ready.startError;
+      return c;
+    },
+    // A process (helpers/identity-child.js) that loads or creates the identity in dir.
+    async identityChild(identityDir) {
+      const c = new Child('identity-child.js', [identityDir]);
+      children.push(c);
+      await c.ready();
+      return c;
+    },
+    // A process (helpers/open-child.js) that opens a store file on command.
+    async openChild() {
+      const c = new Child('open-child.js', []);
+      children.push(c);
+      await c.ready();
+      return c;
+    },
+    onCleanup(fn) { closers.push(fn); },
+  };
+}

@@ -1,0 +1,292 @@
+// Tests for issue #9.2, store.db with node:sqlite: tables, WAL mode, the audit log.
+// Spec: design.md "On each machine": `store.db` through node:sqlite, in WAL
+//   mode so the chats can read while the mailroom writes; tables friends,
+//   cards, pending, messages (message id primary key, ..., state
+//   unread/read), announced (message id, chat id, primary key on both),
+//   attempts (message id, channel, count), outbox, lease, audit (time,
+//   direction, id, kind, from, to, account, outcome, result; never a body
+//   or token).
+// specs/secure-messages/spec.md (~line 87): the log holds time, id, kind,
+//   from, to, account, outcome, result, never a body and never a token.
+// Interface: work/issue-9-store/interface.md, core/store.js.
+
+import { test } from 'node:test';
+import assert from 'node:assert/strict';
+import fs from 'node:fs';
+import path from 'node:path';
+import { openStore } from '../../core/store.js';
+import { scratch } from './helpers/procs.js';
+
+const TABLES = ['friends', 'cards', 'pending', 'messages', 'announced', 'attempts', 'outbox', 'lease', 'audit'];
+
+// node:sqlite rows have a null prototype; compare plain copies.
+const plain = (row) => ({ ...row });
+
+function open(s, name = 'store.db', opts) {
+  const file = path.join(s.dir, name);
+  const store = openStore(file, opts);
+  assert.ok(store && typeof store === 'object', 'openStore returns a Store');
+  assert.ok(store.db && typeof store.db.prepare === 'function', 'store.db is a node:sqlite database');
+  s.onCleanup(() => store.close());
+  return store;
+}
+
+function insertMessage(db, id, state = 'unread') {
+  db.prepare(
+    `INSERT INTO messages (message_id, kind, from_id, to_bot, body, created, expires, account, outcome, state)
+     VALUES (?, 'notice', 'from-x', 'bot-y', 'hello', 1, 2, 'acc', 'label only', ?)`,
+  ).run(id, state);
+}
+
+const messageIds = (db) => db.prepare('SELECT message_id FROM messages ORDER BY message_id').all().map((r) => r.message_id);
+
+// ---- opening ----
+
+// interface: openStore(file) returns a Store whose file is the path given; creates the database.
+test('openStore creates the database file and keeps the path', (t) => {
+  const s = scratch(t);
+  const file = path.join(s.dir, 'store.db');
+  const store = open(s);
+  assert.equal(store.file, file);
+  assert.ok(fs.existsSync(file), 'store.db exists');
+});
+
+// issue 9.2 / design.md: store.db in WAL mode.
+test('the store is in WAL journal mode', (t) => {
+  const s = scratch(t);
+  const store = open(s);
+  assert.equal(plain(store.db.prepare('PRAGMA journal_mode').get()).journal_mode, 'wal');
+});
+
+// interface: a busy timeout of 5 s, so a second writer waits instead of failing.
+test('the busy timeout is 5 seconds', (t) => {
+  const s = scratch(t);
+  const store = open(s);
+  const row = plain(store.db.prepare('PRAGMA busy_timeout').get());
+  assert.equal(Object.values(row)[0], 5000);
+});
+
+// issue 9.2 / design.md "On each machine": the nine tables.
+test('all nine tables exist', (t) => {
+  const s = scratch(t);
+  const store = open(s);
+  const names = store.db.prepare("SELECT name FROM sqlite_master WHERE type = 'table'").all().map((r) => r.name);
+  for (const table of TABLES) assert.ok(names.includes(table), `table ${table} exists`);
+});
+
+// interface: lease has exactly one row (holder, generation, heartbeat).
+test('the lease table holds exactly one row with holder, generation and heartbeat', (t) => {
+  const s = scratch(t);
+  const store = open(s);
+  const rows = store.db.prepare('SELECT holder, generation, heartbeat FROM lease').all();
+  assert.equal(rows.length, 1);
+});
+
+// interface: opening an existing store keeps its data.
+test('data survives close and reopen', (t) => {
+  const s = scratch(t);
+  const store = open(s, 'store.db', { now: () => 1700000000000 });
+  insertMessage(store.db, 'm-keep');
+  store.audit({ direction: 'in', id: 'm-keep', kind: 'notice' });
+  store.close();
+  const again = open(s, 'store.db');
+  assert.deepEqual(messageIds(again.db), ['m-keep']);
+  const log = again.auditLog();
+  assert.equal(log.length, 1);
+  assert.equal(log[0].id, 'm-keep');
+  assert.equal(log[0].time, 1700000000000);
+  assert.equal(again.db.prepare('SELECT COUNT(*) AS n FROM lease').get().n, 1, 'still one lease row');
+});
+
+// ---- table keys ----
+
+// interface / design.md: messages.message_id is the primary key.
+test('messages: a second row with the same message_id fails', (t) => {
+  const s = scratch(t);
+  const store = open(s);
+  insertMessage(store.db, 'm1');
+  assert.throws(() => insertMessage(store.db, 'm1'));
+  insertMessage(store.db, 'm2');
+  assert.deepEqual(messageIds(store.db), ['m1', 'm2']);
+});
+
+// interface: messages.state is 'unread' or 'read' (CHECK).
+test("messages: state accepts only 'unread' and 'read'", (t) => {
+  const s = scratch(t);
+  const store = open(s);
+  insertMessage(store.db, 'm-unread', 'unread');
+  insertMessage(store.db, 'm-read', 'read');
+  assert.throws(() => insertMessage(store.db, 'm-bad', 'deleted'));
+  assert.deepEqual(messageIds(store.db), ['m-read', 'm-unread']);
+});
+
+// interface / design.md: announced has primary key (message_id, chat_id).
+test('announced: the same message and chat twice fails, another chat is allowed', (t) => {
+  const s = scratch(t);
+  const store = open(s);
+  insertMessage(store.db, 'm1');
+  const add = store.db.prepare('INSERT INTO announced (message_id, chat_id) VALUES (?, ?)');
+  add.run('m1', 'chat-a');
+  assert.throws(() => add.run('m1', 'chat-a'));
+  add.run('m1', 'chat-b');
+  const rows = store.db.prepare('SELECT message_id, chat_id FROM announced ORDER BY chat_id').all().map(plain);
+  assert.deepEqual(rows, [
+    { message_id: 'm1', chat_id: 'chat-a' },
+    { message_id: 'm1', chat_id: 'chat-b' },
+  ]);
+});
+
+// interface: attempts has primary key (message_id, channel).
+test('attempts: the same message and channel twice fails, another channel is allowed', (t) => {
+  const s = scratch(t);
+  const store = open(s);
+  const add = store.db.prepare('INSERT INTO attempts (message_id, channel, count) VALUES (?, ?, ?)');
+  add.run('m1', 'orca-mail', 1);
+  assert.throws(() => add.run('m1', 'orca-mail', 2));
+  add.run('m1', 'notification', 1);
+  assert.equal(store.db.prepare('SELECT COUNT(*) AS n FROM attempts').get().n, 2);
+});
+
+// ---- several processes ----
+
+// design.md: WAL mode "so the chats can read while the mailroom writes".
+test('another process can read while one holds an open write transaction', async (t) => {
+  const s = scratch(t);
+  const store = open(s);
+  insertMessage(store.db, 'm-committed');
+  const writer = await s.worker({ file: store.file });
+  assert.equal(writer.startError, null, `writer could not open the store: ${JSON.stringify(writer.startError)}`);
+  const locked = await writer.request('holdWrite', { id: 'm-uncommitted' });
+  assert.equal(locked.ok, true, `writer failed: ${JSON.stringify(locked.error)}`);
+
+  const start = Date.now();
+  const seen = messageIds(store.db);
+  const elapsed = Date.now() - start;
+  assert.deepEqual(seen, ['m-committed'], 'the reader sees committed rows only');
+  assert.ok(elapsed < 1000, `the read did not wait for the writer (took ${elapsed} ms)`);
+
+  const done = await writer.request('commitWrite');
+  assert.equal(done.ok, true);
+  assert.deepEqual(messageIds(store.db), ['m-committed', 'm-uncommitted'], 'after commit the reader sees the row');
+});
+
+// interface: the busy timeout lets a second writer wait instead of failing.
+test('a second writer waits for the first one to commit instead of failing', async (t) => {
+  const s = scratch(t);
+  const store = open(s);
+  const writer = await s.worker({ file: store.file });
+  assert.equal(writer.startError, null, `writer could not open the store: ${JSON.stringify(writer.startError)}`);
+  const holdMs = 700; // the writer commits on its own timer after this long
+  const locked = await writer.request('holdWrite', { id: 'm-first', holdMs });
+  assert.equal(locked.ok, true, `writer failed: ${JSON.stringify(locked.error)}`);
+
+  insertMessage(store.db, 'm-second'); // blocks this process until the lock is free
+  const finished = Date.now();
+  assert.ok(
+    finished >= locked.lockedAt + holdMs - 50,
+    `the second write finished ${finished - locked.lockedAt} ms after the lock; it should have waited about ${holdMs} ms`,
+  );
+  assert.deepEqual(messageIds(store.db), ['m-first', 'm-second']);
+});
+
+// ---- audit ----
+
+// issue 9.2 / secure-messages spec: the log holds time, id, kind, from, to, account, outcome, result.
+test('audit writes the given fields, with time from the now option', (t) => {
+  const s = scratch(t);
+  const store = open(s, 'store.db', { now: () => 1765000000123 });
+  store.audit({
+    direction: 'out', id: 'msg-1', kind: 'notice', from: 'id-a', to: 'id-b',
+    account: 'robot@example.iam', outcome: 'verified by Google', result: 'published',
+  });
+  assert.deepEqual(store.auditLog().map(plain), [{
+    time: 1765000000123, direction: 'out', id: 'msg-1', kind: 'notice', from: 'id-a', to: 'id-b',
+    account: 'robot@example.iam', outcome: 'verified by Google', result: 'published',
+  }]);
+});
+
+// interface: all fields but direction are optional; read back as null.
+test('audit with only a direction leaves the other fields null', (t) => {
+  const s = scratch(t);
+  const store = open(s, 'store.db', { now: () => 42 });
+  store.audit({ direction: 'in' });
+  const log = store.auditLog().map(plain);
+  assert.equal(log.length, 1);
+  assert.equal(log[0].time, 42);
+  assert.equal(log[0].direction, 'in');
+  for (const k of ['id', 'kind', 'from', 'to', 'account', 'outcome', 'result']) {
+    assert.equal(log[0][k], null, `${k} is null`);
+  }
+});
+
+// interface: auditLog returns entries oldest first.
+test('auditLog returns entries oldest first', (t) => {
+  const s = scratch(t);
+  let clock = 1000;
+  const store = open(s, 'store.db', { now: () => (clock += 10) });
+  store.audit({ direction: 'in', id: 'first' });
+  store.audit({ direction: 'out', id: 'second' });
+  store.audit({ direction: 'in', id: 'third' });
+  const log = store.auditLog();
+  assert.deepEqual(log.map((e) => e.id), ['first', 'second', 'third']);
+  assert.deepEqual(log.map((e) => e.time), [1010, 1020, 1030]);
+});
+
+// secure-messages spec: never a body and never a token. interface: other keys throw TypeError, write nothing.
+test('audit refuses a body, token or payload and writes nothing', (t) => {
+  const s = scratch(t);
+  const store = open(s);
+  for (const key of ['body', 'token', 'payload']) {
+    assert.throws(
+      () => store.audit({ direction: 'in', id: 'm1', kind: 'notice', [key]: 'SECRET-VALUE' }),
+      TypeError,
+      `key ${key} must be refused`,
+    );
+  }
+  assert.throws(() => store.audit({ direction: 'out', id: 'm2', extra: 'x' }), TypeError, 'an unknown key is refused');
+  assert.deepEqual(store.auditLog(), []);
+  const dump = JSON.stringify(store.db.prepare('SELECT * FROM audit').all());
+  assert.ok(!dump.includes('SECRET-VALUE'));
+});
+
+// interface: direction must be 'in' or 'out', else TypeError and nothing written.
+test('audit refuses a missing or unknown direction and writes nothing', (t) => {
+  const s = scratch(t);
+  const store = open(s);
+  for (const direction of [undefined, '', 'sideways', 'IN', 1]) {
+    assert.throws(() => store.audit({ direction, id: 'm1' }), TypeError, `direction ${String(direction)} must be refused`);
+  }
+  assert.deepEqual(store.auditLog(), []);
+  store.audit({ direction: 'in', id: 'ok' }); // a valid entry still goes in
+  assert.deepEqual(store.auditLog().map((e) => e.id), ['ok']);
+});
+
+// design.md: audit holds no body or token, so the table has no such column.
+test('the audit table has no body, token or payload column', (t) => {
+  const s = scratch(t);
+  const store = open(s);
+  const cols = store.db.prepare('PRAGMA table_info(audit)').all().map((c) => c.name.toLowerCase());
+  assert.ok(cols.length >= 9, `audit has its columns (${cols.join(', ')})`);
+  for (const bad of ['body', 'token', 'payload']) assert.ok(!cols.includes(bad), `no ${bad} column`);
+});
+
+// Review of PR 25, finding 4; interface "Changes after the review round", item 4:
+// openStore on a file that does not exist yet succeeds when several processes
+// open it at the same moment, and the store ends in WAL mode. Twelve rounds of
+// two processes, each round on a new file, started at one shared instant.
+test('two processes opening a new store at the same moment both succeed, in WAL mode', async (t) => {
+  const s = scratch(t);
+  const children = [await s.openChild(), await s.openChild()];
+  const failures = [];
+  for (let round = 0; round < 12; round++) {
+    const file = path.join(s.dir, `race-${round}.db`);
+    assert.equal(fs.existsSync(file), false, 'the file does not exist yet');
+    const at = Date.now() + 100;
+    const replies = await Promise.all(children.map((c) => c.request('open', { file, at })));
+    for (const r of replies) {
+      if (!r.ok) failures.push(`round ${round}: ${r.error.code ?? ''} ${r.error.message}`);
+      else if (r.mode !== 'wal') failures.push(`round ${round}: journal mode ${r.mode}`);
+    }
+  }
+  assert.deepEqual(failures, [], `${failures.length} of 24 opens failed`);
+});
