@@ -15,6 +15,7 @@ import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import path from 'node:path';
 import { openStore } from '../../core/store.js';
+import * as storeModule from '../../core/store.js';
 import { scratch } from './helpers/procs.js';
 
 const TABLES = ['friends', 'cards', 'pending', 'messages', 'announced', 'attempts', 'outbox', 'lease', 'audit'];
@@ -289,4 +290,116 @@ test('two processes opening a new store at the same moment both succeed, in WAL 
     }
   }
   assert.deepEqual(failures, [], `${failures.length} of 24 opens failed`);
+});
+
+// ---- inTransaction (issue 10, interface-round2.md section 6) ----
+// inTransaction(store, fn): inside the caller's open transaction, runs fn and
+// returns its result without committing; otherwise BEGIN IMMEDIATE, fn,
+// COMMIT; on an error, ROLLBACK (if a transaction is still open) and rethrow.
+// Looked up on the module so a missing export fails these tests only.
+const inTransaction = (...args) => {
+  assert.equal(typeof storeModule.inTransaction, 'function', 'core/store.js exports inTransaction');
+  return storeModule.inTransaction(...args);
+};
+const auditIds = (store) => store.auditLog().map((e) => e.id);
+
+test('inTransaction commits on its own and returns the result of fn', (t) => {
+  const s = scratch(t);
+  const store = open(s);
+  let inside;
+  const out = inTransaction(store, () => {
+    inside = store.db.isTransaction;
+    store.audit({ direction: 'out', id: 'one' });
+    return 42;
+  });
+  assert.equal(out, 42);
+  assert.equal(inside, true, 'fn ran inside a transaction');
+  assert.equal(store.db.isTransaction, false, 'committed and closed');
+  // Another connection sees the row: it was committed.
+  const reader = openStore(store.file);
+  try {
+    assert.deepEqual(auditIds(reader), ['one']);
+  } finally {
+    reader.close();
+  }
+});
+
+test('inTransaction takes the write lock at once (BEGIN IMMEDIATE)', (t) => {
+  const s = scratch(t);
+  const store = open(s);
+  const other = openStore(store.file);
+  s.onCleanup(() => other.close());
+  // While fn runs, another connection cannot start a write transaction.
+  inTransaction(store, () => {
+    other.db.exec('PRAGMA busy_timeout = 0');
+    assert.throws(() => other.db.exec('BEGIN IMMEDIATE'), 'the other writer is locked out');
+    if (other.db.isTransaction) other.db.exec('ROLLBACK');
+  });
+});
+
+test('inTransaction runs inside an open transaction without committing it', (t) => {
+  const s = scratch(t);
+  const store = open(s);
+  store.db.exec('BEGIN IMMEDIATE');
+  const out = inTransaction(store, () => {
+    store.audit({ direction: 'out', id: 'inner' });
+    return 'inner result';
+  });
+  assert.equal(out, 'inner result');
+  assert.equal(store.db.isTransaction, true, 'the caller transaction is still open');
+  store.db.exec('ROLLBACK');
+  assert.deepEqual(auditIds(store), [], 'the caller rolled it back: inTransaction did not commit');
+});
+
+test('inTransaction inside an open transaction rethrows and leaves the rollback to the caller', (t) => {
+  const s = scratch(t);
+  const store = open(s);
+  store.db.exec('BEGIN IMMEDIATE');
+  store.audit({ direction: 'out', id: 'before' });
+  const boom = new Error('boom');
+  assert.throws(
+    () => inTransaction(store, () => {
+      store.audit({ direction: 'out', id: 'inner' });
+      throw boom;
+    }),
+    (e) => e === boom,
+  );
+  assert.equal(store.db.isTransaction, true, 'the caller transaction is still open');
+  store.db.exec('COMMIT');
+  assert.deepEqual(auditIds(store), ['before', 'inner']);
+});
+
+test('inTransaction rolls back everything fn wrote when fn throws, and rethrows', (t) => {
+  const s = scratch(t);
+  const store = open(s);
+  const boom = Object.assign(new Error('boom'), { code: 'X' });
+  assert.throws(
+    () => inTransaction(store, () => {
+      store.audit({ direction: 'out', id: 'rolled-back' });
+      throw boom;
+    }),
+    (e) => e === boom,
+  );
+  assert.equal(store.db.isTransaction, false, 'no transaction left open');
+  assert.deepEqual(auditIds(store), []);
+  // The store still works afterwards.
+  assert.equal(inTransaction(store, () => {
+    store.audit({ direction: 'out', id: 'after' });
+    return 'ok';
+  }), 'ok');
+  assert.deepEqual(auditIds(store), ['after']);
+});
+
+test('inTransaction rethrows fn error even when fn already ended the transaction', (t) => {
+  const s = scratch(t);
+  const store = open(s);
+  const boom = new Error('boom after rollback');
+  assert.throws(
+    () => inTransaction(store, () => {
+      store.db.exec('ROLLBACK');
+      throw boom;
+    }),
+    (e) => e === boom,
+  );
+  assert.equal(store.db.isTransaction, false);
 });

@@ -29,6 +29,7 @@
 import { createHash, randomBytes } from 'node:crypto';
 import { encodeBase32 } from './friend-code.js';
 import { refusal } from './errors.js';
+import { inTransaction } from './store.js';
 
 export const NOT_FRIENDS = 'AGENT_MSG_NOT_FRIENDS';
 export const MAX_KEPT_HELLOS = 1000;
@@ -78,21 +79,6 @@ function checkMessage(message, kind) {
     senderCode: bytes(p.senderCode, CODE, 'senderCode'),
     receiverCode: bytes(p.receiverCode, CODE, 'receiverCode'),
   };
-}
-
-// The caller's transaction when one is open, else one of our own.
-function inTransaction(store, fn) {
-  const db = store.db;
-  if (db.isTransaction) return fn();
-  db.exec('BEGIN IMMEDIATE');
-  try {
-    const result = fn();
-    db.exec('COMMIT');
-    return result;
-  } catch (error) {
-    if (db.isTransaction) db.exec('ROLLBACK');
-    throw error;
-  }
 }
 
 function row(store, peerId) {

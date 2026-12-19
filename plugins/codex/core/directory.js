@@ -1,0 +1,483 @@
+// The directory of cards (design.md "Google Cloud layout", "Mailroom: one
+// per identity" Cards, "Wire format v1"; spec identity-and-friends "Cards
+// help find each other and grant nothing"; issue 10).
+//
+// - Topic `directory`, 31-day topic retention. Per identity a subscription
+//   dir-<id>, no filter, no expiry. A newcomer's subscription seeks back 31
+//   days, so it reads cards published before it joined.
+// - The mailroom publishes its card and refreshes it every 24 h while it
+//   runs. A card lives at most 30 days (wire.js checks it).
+// - A card is checked against the keys it carries, and its friend code is
+//   recomputed. It is kept only as a candidate, in the `cards` table: it
+//   never touches `friends`, so it makes no one a friend, reaches no chat and
+//   unpins nothing.
+// - For each identity id the card with the newest `created` wins; on equal
+//   `created`, the larger message id, so every machine keeps the same one.
+// - A kept card at or after its expiry is shown as stale, and kept.
+// - Cards carry no token, so the audit records their account as a label
+//   only (OUTCOMES.LABEL_ONLY), apart from what was done with the card.
+//
+// Pub/Sub message of a card: attributes { v: '1', k: 'card' }; data = bytes
+// signed ‖ bytes Ed25519 signature ‖ bytes ML-DSA-65 signature.
+
+import { createPrivateKey, createPublicKey, randomBytes } from 'node:crypto';
+import { setTimeout as delay } from 'node:timers/promises';
+import { encodeSigned, decodeSigned, MAX_CARD_LIFETIME_MS } from './wire.js';
+import { signBoth, verifyBoth } from './signature.js';
+import { deriveKeyPair } from './xwing.js';
+import { friendCode } from './friend-code.js';
+import { idText } from './friends.js';
+import { refusal } from './errors.js';
+import { inTransaction } from './store.js';
+import { leaseLostError, LEASE_LOST } from './lease.js';
+import { OUTCOMES } from './account-proof.js';
+
+const DAY = 86_400_000;
+export const DIRECTORY_TOPIC = 'directory';
+export const DIRECTORY_SEEK_BACK_MS = 31 * DAY;
+export const CARD_REFRESH_MS = DAY;
+export const CARD_LIFETIME_MS = MAX_CARD_LIFETIME_MS;
+export const SIGNATURE = 'AGENT_MSG_SIGNATURE';
+
+const ID = 16;
+const ED_SIG = 64;
+const ML_SIG = 3309;
+const ZERO_ID = Buffer.alloc(ID);
+const ATTRIBUTES = Object.freeze({ v: '1', k: 'card' });
+const ID_TEXT = /^[a-z2-7]{26}$/;
+
+const format = (message) => refusal('AGENT_MSG_FORMAT', message);
+const hex = (value) => Buffer.from(value).toString('hex');
+
+function idOf(id, name = 'id') {
+  if (typeof id === 'string') {
+    if (!ID_TEXT.test(id)) throw new TypeError(`${name} must be 16 bytes or 26 lowercase base32 characters`);
+    return id;
+  }
+  if (!(id instanceof Uint8Array) || id.length !== ID) {
+    throw new TypeError(`${name} must be 16 bytes or 26 lowercase base32 characters`);
+  }
+  return idText(id);
+}
+
+export function directorySubscription(id) {
+  return `dir-${idOf(id)}`;
+}
+
+export function cardKeys(identity) {
+  const { publicKey } = deriveKeyPair(identity?.xwingSeed);
+  const ed = createPrivateKey({ key: identity?.ed25519Seed, format: 'raw-private', asymmetricKeyType: 'ed25519' });
+  const ml = createPrivateKey({ key: identity?.mldsaSeed, format: 'raw-seed', asymmetricKeyType: 'ml-dsa-65' });
+  return {
+    x25519: Buffer.from(publicKey.subarray(1184)),
+    mlkem: Buffer.from(publicKey.subarray(0, 1184)),
+    ed25519: createPublicKey(ed).export({ format: 'raw-public' }),
+    mldsa: createPublicKey(ml).export({ format: 'raw-public' }),
+  };
+}
+
+// ------------------------------------------------------------ the message
+
+function frame(parts) {
+  return Buffer.concat(
+    parts.flatMap((part) => {
+      const length = Buffer.alloc(4);
+      length.writeUInt32BE(part.length);
+      return [length, part];
+    }),
+  );
+}
+
+function unframe(data) {
+  const parts = [];
+  let at = 0;
+  while (at < data.length) {
+    if (at + 4 > data.length) throw format('card data ends early');
+    const length = data.readUInt32BE(at);
+    at += 4;
+    if (at + length > data.length) throw format('card data ends early');
+    parts.push(data.subarray(at, at + length));
+    at += length;
+    if (parts.length > 3) throw format('extra bytes after the card signatures');
+  }
+  if (parts.length !== 3) throw format('card data must hold signed bytes and two signatures');
+  return parts;
+}
+
+export function makeCard({ identity, address, account, now = Date.now(), lifetimeMs = CARD_LIFETIME_MS, messageId } = {}) {
+  const keys = cardKeys(identity);
+  const signed = encodeSigned({
+    kind: 'card',
+    from: identity.id,
+    to: ZERO_ID,
+    id: messageId ?? randomBytes(ID),
+    created: now,
+    expires: now + lifetimeMs,
+    account,
+    payload: { address, ...keys },
+  });
+  const signatures = signBoth(signed, { ed25519: identity.ed25519Seed, mldsa: identity.mldsaSeed });
+  const data = frame([signed, signatures.ed25519, signatures.mldsa]);
+  const attributes = { ...ATTRIBUTES };
+  return { data, attributes, card: readCard({ data, attributes }) };
+}
+
+export function readCard({ data, attributes } = {}) {
+  if (!(data instanceof Uint8Array)) throw format('card data must be bytes');
+  if (attributes?.v !== ATTRIBUTES.v) throw format('attribute v must be 1');
+  if (attributes?.k !== ATTRIBUTES.k) throw format('attribute k must be card');
+  const buffer = Buffer.from(data.buffer, data.byteOffset, data.byteLength);
+  const [signed, ed25519, mldsa] = unframe(buffer);
+  if (ed25519.length !== ED_SIG || mldsa.length !== ML_SIG) throw format('card signatures have the wrong length');
+  const message = decodeSigned(signed);
+  // decodeSigned already refuses a card whose field 4 is not all zero.
+  if (message.kind !== 'card') throw format('expected a card');
+  const { address, ...keys } = message.payload;
+  if (!verifyBoth(signed, { ed25519, mldsa }, keys)) {
+    throw refusal(SIGNATURE, 'card signatures do not verify against its own keys');
+  }
+  return {
+    id: idText(message.from),
+    idBytes: Buffer.from(message.from),
+    code: friendCode({ id: message.from, ...keys }),
+    messageId: hex(message.id),
+    address,
+    account: message.account,
+    created: message.created,
+    expires: message.expires,
+    keys,
+    data: Buffer.from(buffer),
+  };
+}
+
+// -------------------------------------------------------------- the store
+
+// Rows were checked when they were stored; they are read back the same way.
+const fromRow = (row) => readCard({ data: row.data, attributes: ATTRIBUTES });
+
+export function storeCard(store, card) {
+  return inTransaction(store, () => {
+    const row = store.db.prepare('SELECT created, data FROM cards WHERE id = ?').get(card.id);
+    if (row) {
+      const kept = fromRow(row);
+      if (kept.messageId === card.messageId) return { outcome: 'duplicate' };
+      const newer =
+        card.created > kept.created || (card.created === kept.created && card.messageId > kept.messageId);
+      if (!newer) return { outcome: 'superseded' };
+    }
+    store.db
+      .prepare(
+        `INSERT INTO cards (id, created, expires, data) VALUES (?, ?, ?, ?)
+         ON CONFLICT (id) DO UPDATE SET created = excluded.created,
+           expires = excluded.expires, data = excluded.data`,
+      )
+      .run(card.id, card.created, card.expires, card.data);
+    return { outcome: 'stored' };
+  });
+}
+
+function view(card, now) {
+  const { id, code, messageId, address, account, created, expires, keys } = card;
+  return { id, code, messageId, address, account, created, expires, stale: now >= expires, keys };
+}
+
+export function getCard(store, { id, code } = {}, { now = Date.now() } = {}) {
+  if (id !== undefined) {
+    const row = store.db.prepare('SELECT data FROM cards WHERE id = ?').get(idOf(id));
+    return row ? view(fromRow(row), now) : null;
+  }
+  if (typeof code !== 'string') throw new TypeError('getCard needs an id or a code');
+  const wanted = code.toUpperCase();
+  for (const row of store.db.prepare('SELECT data FROM cards').all()) {
+    const card = fromRow(row);
+    if (card.code === wanted) return view(card, now);
+  }
+  return null;
+}
+
+export function listCards(store, { now = Date.now() } = {}) {
+  return store.db
+    .prepare('SELECT data FROM cards')
+    .all()
+    .map((row) => view(fromRow(row), now))
+    .sort((a, b) => (a.address < b.address ? -1 : a.address > b.address ? 1 : a.id < b.id ? -1 : a.id > b.id ? 1 : 0));
+}
+
+// --------------------------------------------------------- the directory
+
+export const SUBSCRIPTION = 'AGENT_MSG_SUBSCRIPTION';
+
+// An existing subscription is used only when it is the directory's own: on
+// the directory topic, with no filter, never expiring. Anything else (say, an
+// inbox under the directory's name) would be sought back and its messages
+// refused and acknowledged as bad cards.
+function checkSubscription(sub, subscription, topic) {
+  const wrong = [];
+  if (typeof sub?.topic !== 'string' || !sub.topic.endsWith(`/topics/${topic}`)) wrong.push(`topic is not ${topic}`);
+  if (sub?.filter) wrong.push('it has a filter');
+  if (sub?.expirationPolicy?.ttl) wrong.push('it expires');
+  if (wrong.length > 0) {
+    throw refusal(SUBSCRIPTION, `subscription ${subscription} is not a directory subscription: ${wrong.join(', ')}`);
+  }
+}
+
+export async function joinDirectory({
+  pubsub,
+  store,
+  subscription,
+  self,
+  topic = DIRECTORY_TOPIC,
+  now = Date.now(),
+  sleep = delay,
+  existsWaitMs = 30_000,
+  existsPollMs = 1000,
+} = {}) {
+  const selfId = idOf(self, 'self');
+  let created = false;
+  let existing = await pubsub.getSubscription(subscription);
+  if (existing === null) {
+    try {
+      await pubsub.createSubscription(subscription, { topic });
+      created = true;
+    } catch (error) {
+      if (error?.code !== 'ALREADY_EXISTS') throw error;
+      // After a lookup answered 404, Google can answer 404 for about 10 s
+      // after the create (design.md), so the read is retried for a while.
+      for (let waited = 0; ; waited += existsPollMs) {
+        existing = await pubsub.getSubscription(subscription);
+        if (existing !== null) break;
+        if (waited + existsPollMs > existsWaitMs) {
+          throw refusal(SUBSCRIPTION, `subscription ${subscription} exists but could not be read`);
+        }
+        await sleep(existsPollMs);
+      }
+    }
+  }
+  if (!created) checkSubscription(existing, subscription, topic);
+  // A setup that stopped between create and seek seeks when run again: until
+  // the first catch-up, the store keeps no card but perhaps our own.
+  const others = store.db.prepare('SELECT count(*) AS n FROM cards WHERE id != ?').get(selfId).n;
+  const sought = created || others === 0;
+  if (sought) await pubsub.seek(subscription, now - DIRECTORY_SEEK_BACK_MS);
+  return { created, sought };
+}
+
+const isRefusal = (error) => typeof error?.code === 'string' && error.code.startsWith('AGENT_MSG_') && error.code !== LEASE_LOST;
+
+// The generation the work started with. The work goes on only while the lease
+// is held under that same generation: a Lease object that lost the lease and
+// took it again does not carry on an old read, publish or refresh (as
+// runOutbox does in core/outbox.js).
+function pin(lease) {
+  if (!lease.check()) throw leaseLostError();
+  const generation = lease.generation;
+  return () => {
+    if (!lease.check() || lease.generation !== generation) throw leaseLostError();
+  };
+}
+
+function commitPinned(lease, stillMine, fn) {
+  return lease.commit((store) => {
+    stillMine();
+    return fn(store);
+  });
+}
+
+// Reads the directory until idle: `emptyPulls` empty pulls in a row. That is
+// "caught up" in the sense of idle only. An empty pull does not prove that
+// every card has arrived, especially after a seek, so a caller that needs a
+// given card waits for that card.
+export async function readDirectory({
+  lease,
+  pubsub,
+  subscription,
+  clock = Date.now,
+  sleep = delay,
+  emptyPulls = 2,
+  minEmptyGapMs = 5000,
+  signal,
+} = {}) {
+  const counts = { received: 0, stored: 0, duplicate: 0, superseded: 0, refused: 0 };
+  if (signal?.aborted) return { caughtUp: false, ...counts };
+  const stillMine = pin(lease);
+  let empty = 0;
+  let lastEmptyStart = null;
+  for (;;) {
+    if (signal?.aborted) return { caughtUp: false, ...counts };
+    stillMine();
+    if (lastEmptyStart !== null) {
+      const wait = lastEmptyStart + minEmptyGapMs - clock();
+      if (wait > 0) await sleep(wait);
+      if (signal?.aborted) return { caughtUp: false, ...counts };
+      stillMine();
+    }
+    const started = clock();
+    const batch = await pubsub.pull(subscription);
+    if (batch.length === 0) {
+      empty += 1;
+      if (empty >= emptyPulls) return { caughtUp: true, ...counts };
+      lastEmptyStart = started;
+      continue;
+    }
+    empty = 0;
+    lastEmptyStart = null;
+    await takeBatch(lease, stillMine, pubsub, subscription, batch, counts, clock);
+  }
+}
+
+async function takeBatch(lease, stillMine, pubsub, subscription, batch, counts, clock) {
+  const checked = batch.map((message) => {
+    try {
+      return { card: readCard(message) };
+    } catch (error) {
+      if (!isRefusal(error)) throw error;
+      return { refused: error.code };
+    }
+  });
+  const now = clock();
+  commitPinned(lease, stillMine, (store) => {
+    for (const { card, refused } of checked) {
+      counts.received += 1;
+      if (refused) {
+        counts.refused += 1;
+        store.audit({ direction: 'in', kind: 'card', result: refused });
+        continue;
+      }
+      const { outcome } = storeCard(store, card);
+      counts[outcome] += 1;
+      // Cards carry no token: their account is a label only.
+      store.audit({
+        direction: 'in',
+        kind: 'card',
+        id: card.messageId,
+        from: card.id,
+        account: card.account,
+        outcome: OUTCOMES.LABEL_ONLY,
+        result: outcome === 'stored' && now >= card.expires ? 'stale' : outcome,
+      });
+    }
+  });
+  const ackIds = batch.map((message) => message.ackId).filter((id) => typeof id === 'string' && id);
+  if (ackIds.length === 0) return;
+  stillMine();
+  await lease.ack(() => pubsub.acknowledge(subscription, ackIds));
+}
+
+// ------------------------------------------------------------ publishing
+
+async function publishPinned(lease, stillMine, { pubsub, identity, address, account, topic, now, lifetimeMs }) {
+  const { data, attributes, card } = makeCard({ identity, address, account, now, lifetimeMs });
+  stillMine();
+  await pubsub.publish(topic, [{ data, attributes }]);
+  commitPinned(lease, stillMine, (store) => {
+    storeCard(store, card);
+    store.audit({
+      direction: 'out',
+      kind: 'card',
+      id: card.messageId,
+      from: card.id,
+      account,
+      outcome: OUTCOMES.LABEL_ONLY,
+      result: 'published',
+    });
+  });
+  return { messageId: card.messageId, created: card.created, expires: card.expires };
+}
+
+export async function publishCard({
+  lease,
+  pubsub,
+  identity,
+  address,
+  account,
+  topic = DIRECTORY_TOPIC,
+  now = Date.now(),
+  lifetimeMs = CARD_LIFETIME_MS,
+} = {}) {
+  const stillMine = pin(lease);
+  return publishPinned(lease, stillMine, { pubsub, identity, address, account, topic, now, lifetimeMs });
+}
+
+const sameKeys = (a, b) => Object.keys(a).every((k) => Buffer.from(a[k]).equals(Buffer.from(b[k])));
+
+// The next refresh: a day after the card was made, or when it expires, if
+// that comes first.
+const dueOf = (card, intervalMs) => Math.min(card.created + intervalMs, card.expires);
+
+export async function refreshCard({
+  lease,
+  pubsub,
+  identity,
+  address,
+  account,
+  topic = DIRECTORY_TOPIC,
+  now = Date.now(),
+  intervalMs = CARD_REFRESH_MS,
+  lifetimeMs = CARD_LIFETIME_MS,
+} = {}) {
+  const stillMine = pin(lease);
+  const own = getCard(lease.store, { id: identity.id }, { now });
+  const fresh =
+    own !== null &&
+    !own.stale &&
+    now - own.created < intervalMs &&
+    own.address === address &&
+    own.account === account &&
+    sameKeys(own.keys, cardKeys(identity));
+  if (fresh) return { outcome: 'fresh', due: dueOf(own, intervalMs) };
+  const published = await publishPinned(lease, stillMine, { pubsub, identity, address, account, topic, now, lifetimeMs });
+  return { outcome: 'published', due: dueOf(published, intervalMs), ...published };
+}
+
+export function startCardRefresh({
+  lease,
+  pubsub,
+  identity,
+  address,
+  account,
+  topic = DIRECTORY_TOPIC,
+  intervalMs = CARD_REFRESH_MS,
+  lifetimeMs = CARD_LIFETIME_MS,
+  retryMs = 60_000,
+  clock = Date.now,
+  onError,
+} = {}) {
+  let running = true;
+  let timer = null;
+  const later = (ms) => {
+    if (!running) return;
+    timer = setTimeout(tick, Math.max(0, ms));
+    timer.unref();
+  };
+  async function tick() {
+    timer = null;
+    if (!running) return;
+    try {
+      const { due } = await refreshCard({ lease, pubsub, identity, address, account, topic, now: clock(), intervalMs, lifetimeMs });
+      later(due - clock());
+    } catch (error) {
+      if (error?.code === LEASE_LOST) {
+        stop();
+        return;
+      }
+      try {
+        onError?.(error);
+      } catch {
+        // a failing onError does not stop the refresh
+      }
+      later(retryMs);
+    }
+  }
+  function stop() {
+    running = false;
+    if (timer) clearTimeout(timer);
+    timer = null;
+  }
+  later(0);
+  return {
+    stop,
+    get running() {
+      return running;
+    },
+  };
+}

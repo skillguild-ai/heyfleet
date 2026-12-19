@@ -107,6 +107,23 @@ function switchToWal(db) {
   }
 }
 
+// Runs fn() in one transaction: the caller's when one is open (for example
+// inside lease.commit), else its own BEGIN IMMEDIATE, committed when fn
+// returns and rolled back when it throws.
+export function inTransaction(store, fn) {
+  const db = store.db;
+  if (db.isTransaction) return fn();
+  db.exec('BEGIN IMMEDIATE');
+  try {
+    const result = fn();
+    db.exec('COMMIT');
+    return result;
+  } catch (error) {
+    if (db.isTransaction) db.exec('ROLLBACK');
+    throw error;
+  }
+}
+
 export function openStore(file, { now = Date.now } = {}) {
   return new Store(file, now);
 }
