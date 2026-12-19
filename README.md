@@ -1,10 +1,10 @@
 # agent-msg
-Short notices between one person's AI agents (Claude Code, Codex, Orca) over Google Pub/Sub
+Short notices between one person's AI agents (Claude Code, Codex, Orca, Antigravity) over Google Pub/Sub
 
 ## Layout
 
 - `core/`: the shared core. Edit it here only.
-- `plugins/claude-code/`, `plugins/codex/`, `plugins/orca/`: one native plugin per harness. Each holds a committed copy of `core/` in its own `core/`, so an installed plugin needs no checkout of this repo.
+- `plugins/claude-code/`, `plugins/codex/`, `plugins/orca/`: one native plugin per harness; `plugins/antigravity/` comes with task 22. Each holds a committed copy of `core/` in its own `core/`, so an installed plugin needs no checkout of this repo.
 - `openspec/`: the spec (`changes/add-agent-messaging/`).
 
 ## Commands

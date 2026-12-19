@@ -6,7 +6,7 @@ context: |
   layer only says "done, see issue #12" and the like.
   Owner's three rules: safe (nobody else can read the messages), simple (as few parts as
   possible), notices only.
-  Harnesses: Claude Code, Codex and Orca. Desktop apps first; the command-line tools too
+  Harnesses: Claude Code, Codex, Orca and Antigravity. Desktop apps first; the command-line tools too
   where they can.
   Road: Google Cloud Pub/Sub only, also between two chats on the same machine.
   Tech stack: Node.js 26, ESM, Node's built-in crypto, no third-party runtime packages.
