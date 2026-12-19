@@ -1215,3 +1215,62 @@ server.closeAllConnections();
 server.close();
 process.send(r, () => process.disconnect());
 `;
+
+// ---------- guard (issue 13 round 3, part 1: a former holder never talks to Pub/Sub again) ----------
+// interface-round3.md: pull(subscription, { maxMessages, guard }) and
+// acknowledge(subscription, ackIds, { guard }) call guard() before every HTTP
+// attempt, after the token lookup and before fetch, retries included. If
+// guard() throws, its error propagates at once: no request, no retry.
+
+describe('guard on pull and acknowledge (issue 13 round 3, part 1)', FAST, () => {
+  const GUARDED = [
+    ['pull', (c, guard) => c.pull(SUB, { guard })],
+    ['acknowledge', (c, guard) => c.acknowledge(SUB, ['ack-1'], { guard })],
+  ];
+
+  for (const [name, call] of GUARDED) {
+    test(`${name}: guard runs before every attempt, after the token lookup and before the request`, async () => {
+      const events = [];
+      const g = await fakeGoogle((req, res) => {
+        events.push('request');
+        send(res, 503, googleError(503, 'UNAVAILABLE'));
+      });
+      const tokens = fakeTokens();
+      const recordingTokens = {
+        calls: tokens.calls,
+        accessToken: async (args) => {
+          events.push('token');
+          return tokens.accessToken(args);
+        },
+      };
+      const { c } = client(g.endpoint, { tokens: recordingTokens });
+      await expectPubSubError(call(c, () => events.push('guard')), 'UNAVAILABLE');
+      assert.deepEqual(events, ['token', 'guard', 'request', 'token', 'guard', 'request', 'token', 'guard', 'request']);
+    });
+
+    test(`${name}: a guard that throws on the first attempt: its error, no request, no retry sleep`, async () => {
+      const g = await fakeGoogle(answer(200, {}));
+      const { c, sleep } = client(g.endpoint);
+      const lost = Object.assign(new Error('lease lost'), { code: 'AGENT_MSG_LEASE_LOST' });
+      const err = await caught(call(c, () => {
+        throw lost;
+      }));
+      assert.ok(err === lost, 'the guard error itself');
+      assert.equal(g.requests.length, 0);
+      assert.deepEqual(sleep.calls, []);
+    });
+
+    test(`${name}: a guard that throws before a retry stops it: one request only`, async () => {
+      const g = await fakeGoogle(fail(503, 'UNAVAILABLE'));
+      const { c } = client(g.endpoint);
+      const lost = Object.assign(new Error('lease lost'), { code: 'AGENT_MSG_LEASE_LOST' });
+      let calls = 0;
+      const err = await caught(call(c, () => {
+        calls += 1;
+        if (calls >= 2) throw lost;
+      }));
+      assert.ok(err === lost, 'the guard error, not UNAVAILABLE');
+      assert.equal(g.requests.length, 1);
+    });
+  }
+});

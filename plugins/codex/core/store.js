@@ -38,13 +38,22 @@ CREATE TABLE IF NOT EXISTS messages (
   message_id TEXT PRIMARY KEY,
   kind TEXT,
   from_id TEXT,
+  from_bot TEXT,
+  from_address TEXT,
   to_bot TEXT,
   body TEXT,
   created INTEGER,
   expires INTEGER,
   account TEXT,
   outcome TEXT,
+  wake INTEGER NOT NULL DEFAULT 0,
   state TEXT NOT NULL DEFAULT 'unread' CHECK (state IN ('unread', 'read'))
+);
+CREATE TABLE IF NOT EXISTS refused (
+  message_id TEXT NOT NULL,
+  from_id TEXT NOT NULL,
+  expires INTEGER NOT NULL,
+  PRIMARY KEY (message_id, from_id)
 );
 CREATE TABLE IF NOT EXISTS announced (
   message_id TEXT NOT NULL,
@@ -124,6 +133,26 @@ export function inTransaction(store, fn) {
   }
 }
 
+// Columns added after the first stores were made. CREATE TABLE IF NOT EXISTS
+// leaves an older table as it was, so each missing column is added here, in
+// the same transaction as the schema. Running it again changes nothing.
+const ADDED_COLUMNS = {
+  messages: [
+    ['from_bot', 'TEXT'],
+    ['from_address', 'TEXT'],
+    ['wake', 'INTEGER NOT NULL DEFAULT 0'],
+  ],
+};
+
+function upgrade(db) {
+  for (const [table, columns] of Object.entries(ADDED_COLUMNS)) {
+    const have = new Set(db.prepare(`PRAGMA table_info(${table})`).all().map((c) => c.name));
+    for (const [name, type] of columns) {
+      if (!have.has(name)) db.exec(`ALTER TABLE ${table} ADD COLUMN ${name} ${type}`);
+    }
+  }
+}
+
 export function openStore(file, { now = Date.now } = {}) {
   return new Store(file, now);
 }
@@ -136,7 +165,9 @@ class Store {
     try {
       const mode = switchToWal(this.db);
       if (mode !== 'wal') throw new Error(`${file}: could not switch to WAL mode (${mode})`);
-      this.db.exec(`BEGIN IMMEDIATE; ${SCHEMA} COMMIT;`);
+      this.db.exec(`BEGIN IMMEDIATE; ${SCHEMA}`);
+      upgrade(this.db);
+      this.db.exec('COMMIT');
     } catch (error) {
       if (this.db.isTransaction) this.db.exec('ROLLBACK');
       this.db.close();

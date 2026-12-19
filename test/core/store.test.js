@@ -16,7 +16,9 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { openStore } from '../../core/store.js';
 import * as storeModule from '../../core/store.js';
+import { DatabaseSync } from 'node:sqlite';
 import { scratch } from './helpers/procs.js';
+import { MAIN_SCHEMA } from './helpers/main-schema.js';
 
 const TABLES = ['friends', 'cards', 'pending', 'messages', 'announced', 'attempts', 'outbox', 'lease', 'audit'];
 
@@ -402,4 +404,51 @@ test('inTransaction rethrows fn error even when fn already ended the transaction
     (e) => e === boom,
   );
   assert.equal(store.db.isTransaction, false);
+});
+
+// ---- issue 13 round 3, part 7: a store made by main opens and works ----
+// interface-round3.md part 7: the schema transaction adds missing messages
+// columns (from_bot, wake, from_address) with ALTER TABLE ... ADD COLUMN, and
+// creates the `refused` table; running it again changes nothing.
+
+function mainFormatStore(s) {
+  const file = path.join(s.dir, 'store.db');
+  const old = new DatabaseSync(file);
+  old.exec('PRAGMA journal_mode = WAL');
+  old.exec(MAIN_SCHEMA);
+  insertMessage(old, 'from-main');
+  old.close();
+  return file;
+}
+const columns = (db, table) => db.prepare(`PRAGMA table_info(${table})`).all().map((c) => c.name);
+
+test('openStore on a store made by main adds from_bot, wake and from_address, and keeps its rows', (t) => {
+  const s = scratch(t);
+  const file = mainFormatStore(s);
+  const store = openStore(file);
+  s.onCleanup(() => store.close());
+  const cols = columns(store.db, 'messages');
+  for (const name of ['from_bot', 'wake', 'from_address']) assert.ok(cols.includes(name), `messages has ${name}`);
+  const row = plain(store.db.prepare('SELECT message_id, from_bot, wake, from_address FROM messages').get());
+  assert.deepEqual(row, { message_id: 'from-main', from_bot: null, wake: 0, from_address: null });
+});
+
+test('openStore on a store made by main creates the refused table', (t) => {
+  const s = scratch(t);
+  const store = openStore(mainFormatStore(s));
+  s.onCleanup(() => store.close());
+  const cols = columns(store.db, 'refused');
+  for (const name of ['message_id', 'from_id', 'expires']) assert.ok(cols.includes(name), `refused has ${name}`);
+});
+
+test('opening an upgraded store again changes nothing', (t) => {
+  const s = scratch(t);
+  const file = mainFormatStore(s);
+  const first = openStore(file);
+  const after1 = { messages: columns(first.db, 'messages'), refused: columns(first.db, 'refused') };
+  first.close();
+  const second = openStore(file);
+  s.onCleanup(() => second.close());
+  assert.deepEqual({ messages: columns(second.db, 'messages'), refused: columns(second.db, 'refused') }, after1);
+  assert.deepEqual(messageIds(second.db), ['from-main']);
 });

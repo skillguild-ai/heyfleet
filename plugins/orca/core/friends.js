@@ -194,7 +194,10 @@ export function removeFriend(store, { peerId, now = Date.now() } = {}) {
            outstanding_request = NULL, removed_at = excluded.removed_at`,
       )
       .run(idText(peerId), now);
-    store.db.prepare('DELETE FROM pending WHERE kind = ? AND from_id = ?').run(KEPT, idText(peerId));
+    // Kept hellos and notices waiting for the friendship (issue 13) go too.
+    store.db
+      .prepare(`DELETE FROM pending WHERE kind IN (?, 'waiting-notice') AND from_id = ?`)
+      .run(KEPT, idText(peerId));
     store.db
       .prepare(
         `UPDATE outbox SET status = 'done', result = ?

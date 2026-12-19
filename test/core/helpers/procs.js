@@ -147,6 +147,15 @@ export function scratch(t, prefix = 'issue9-') {
       await c.ready();
       return c;
     },
+    // A process (helpers/receive-child.js) that runs receiveBatch under its
+    // own Lease on cfg.file (issue 13 crash tests).
+    async receiveChild(cfg) {
+      const c = new Child('receive-child.js', [JSON.stringify(cfg)]);
+      children.push(c);
+      const ready = await c.ready();
+      c.startError = ready.startError;
+      return c;
+    },
     onCleanup(fn) { closers.push(fn); },
   };
 }

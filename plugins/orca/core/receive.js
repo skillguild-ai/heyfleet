@@ -1,0 +1,668 @@
+// The mailroom's receive loop (design.md "Mailroom: one per identity" Pull
+// loop, "Wire format v1" receiver checks, "On each machine" Receive order,
+// "Friend states"; spec message-delivery "Stored before acknowledged";
+// issue 13.1).
+//
+// For each pulled message, in this order:
+// 1. Verify, writing nothing: attributes v, k and to; open the seal; decode
+//    the signed bytes; the signed kind and receiver; expiry; the sender's
+//    keys (a card whose code is the friend's for a notice, the newest current
+//    card for a hello or accept); both signatures; the notice text rule; the
+//    account proof. The time is read for each message.
+// 2. One transaction, under the lease's pinned generation, with the time read
+//    again after the write lock is taken and the expiry checked again: a
+//    duplicate is found by its message id; else the notice is stored, or
+//    waits for the friendship, or the hello or accept goes to
+//    core/friends.js (friendship and owed accept together, and the waiting
+//    notices of a new friend become mail), or a hello or accept whose card
+//    has not arrived waits; and one audit line. A permanent refusal gets only
+//    its audit line (and, for a verified notice from a sender not added, a
+//    row in `refused`, so a redelivery is refused again).
+// 3. Acknowledge every message but those that failed for a temporary reason
+//    (a busy or broken store, the account-proof check throwing) or that the
+//    batch's time budget left unhandled: Google delivers those again.
+//
+// A crash before the commit leaves nothing, and Google delivers again; a
+// crash after it finds the message id stored, so the redelivery is a
+// duplicate and is acknowledged.
+//
+// The lease generation is pinned when the work starts and checked before
+// every commit, pull and acknowledgement, and before each HTTP attempt of a
+// pull or acknowledgement (the `guard` of core/pubsub.js): a former holder
+// never talks to Pub/Sub again.
+//
+// Waiting rows in `pending`:
+// - waiting-hello, waiting-accept: the opened plaintext, unverified, until a
+//   current card of the sender is stored. settleWaiting then verifies it and
+//   deletes the waiting row before it calls receiveHello or receiveAccept, in
+//   the same transaction, because a kept hello uses the same message id
+//   (issue 13 comment). The row's capped expiry goes with it.
+// - waiting-notice: a notice from a sender the owner has added but that is
+//   not a friend yet (Pub/Sub does not keep order). It becomes mail in the
+//   transaction that makes the friendship, after its check against the
+//   friend's card.
+//
+// Rotation is issue 18: a rotate is refused for now.
+
+import { setTimeout as delay } from 'node:timers/promises';
+import { decodeSigned } from './wire.js';
+import { verifyBoth } from './signature.js';
+import { open } from './seal.js';
+import { checkAccountProof } from './account-proof.js';
+import { isCleanText } from './clean-text.js';
+import { encodeBase32, friendCodeRaw } from './friend-code.js';
+import { leaseLostError, LEASE_LOST } from './lease.js';
+import { idText, isFriend, getFriend, receiveHello, receiveAccept, MAX_KEPT_HELLOS } from './friends.js';
+import { cardKeys, getCard } from './directory.js';
+import { backoffMs } from './pubsub.js';
+import { refusal } from './errors.js';
+
+export const RESULTS = Object.freeze({
+  STORED: 'stored',
+  APPLIED: 'applied',
+  WAITING: 'waiting',
+  DUPLICATE: 'duplicate',
+  REFUSED: 'refused',
+  TEMPORARY: 'temporary',
+});
+
+export const MAX_WAITING_NOTICES_PER_PEER = 50;
+export const MAX_WAITING_NOTICES = MAX_KEPT_HELLOS;
+export const BATCH_BUDGET_MS = 45000;
+
+const KINDS = new Set(['hello', 'accept', 'rotate', 'notice']);
+const WAITING_KIND = { hello: 'waiting-hello', accept: 'waiting-accept' };
+const WAITING_NOTICE = 'waiting-notice';
+const WAIT_MAX_MS = 7 * 24 * 60 * 60 * 1000;
+const ED_SIG = 64;
+const ML_SIG = 3309;
+// Outcomes of core/friends.js that refuse the message.
+const FRIEND_REFUSALS = new Set(['stale', 'code-mismatch', 'not-for-us', 'expired', 'not-added', 'unknown-request']);
+
+const hex = (value) => Buffer.from(value).toString('hex');
+const format = (message) => refusal('AGENT_MSG_FORMAT', message);
+
+function selfOf(identity) {
+  const keys = cardKeys(identity);
+  const id = Buffer.from(identity.id);
+  return { id, idText: idText(id), code: friendCodeRaw({ id, ...keys }), xwingSeed: identity.xwingSeed };
+}
+
+// The generation the work started with: the work goes on only while the lease
+// is held under that same generation (as core/outbox.js and core/directory.js do).
+function pin(lease) {
+  if (!lease?.check()) throw leaseLostError();
+  const generation = lease.generation;
+  return () => {
+    if (!lease.check() || lease.generation !== generation) throw leaseLostError();
+  };
+}
+
+function commitPinned(lease, stillMine, fn) {
+  return lease.commit((store) => {
+    stillMine();
+    return fn(store);
+  });
+}
+
+function clockOf(now, clock) {
+  return now === undefined ? clock : () => now;
+}
+
+// plaintext = bytes signed ‖ bytes Ed25519 sig ‖ bytes ML-DSA sig ‖ bytes token
+function unframe(data) {
+  const buffer = Buffer.from(data.buffer, data.byteOffset, data.byteLength);
+  const parts = [];
+  let at = 0;
+  while (at < buffer.length) {
+    if (parts.length === 4) throw format('extra bytes after the token');
+    if (at + 4 > buffer.length) throw format('plaintext ends early');
+    const length = buffer.readUInt32BE(at);
+    at += 4;
+    if (at + length > buffer.length) throw format('plaintext ends early');
+    parts.push(buffer.subarray(at, at + length));
+    at += length;
+  }
+  if (parts.length !== 4) throw format('plaintext must hold signed bytes, two signatures and a token');
+  if (parts[1].length !== ED_SIG || parts[2].length !== ML_SIG) throw format('signatures have the wrong length');
+  return parts;
+}
+
+class Refused {
+  // record: for a verified notice from a sender not added, the row that
+  // makes the refusal last ({ messageId, from, expires }).
+  constructor(reason, record = null) {
+    this.reason = reason;
+    this.record = record;
+  }
+}
+
+// A hello or accept whose sender has no current card in settleWaiting.
+const NO_CARD_YET = Symbol('no current card yet');
+
+function refuseOnDecode(error) {
+  if (error?.code === 'AGENT_MSG_LIFETIME') return new Refused('lifetime');
+  if (error?.code === 'AGENT_MSG_FORMAT' || error?.code === 'AGENT_MSG_UTF8') return new Refused('format');
+  throw error;
+}
+
+function decodeParts(plaintext) {
+  const parts = unframe(plaintext);
+  return { parts, m: decodeSigned(parts[0]) };
+}
+
+const signaturesOk = (parts, keys) => verifyBoth(parts[0], { ed25519: parts[1], mldsa: parts[2] }, keys);
+
+// Only a current card makes a hello or accept count (design.md "Friend states").
+function currentCard(store, id, now) {
+  const card = getCard(store, { id }, { now });
+  return card && now < card.expires ? card : null;
+}
+
+async function accountProof(parts, m, certs, now) {
+  const { outcome } = await checkAccountProof({
+    token: parts[3].length > 0 ? parts[3] : null,
+    signedBytes: parts[0],
+    label: m.account,
+    certs,
+    now: () => now,
+  });
+  return outcome;
+}
+
+// The keys of a notice's sender, by friend state:
+// - not added: refused not-friends; recorded when it verifies against the
+//   sender's card;
+// - added, not a friend yet: it waits, checked now when a card is stored;
+// - a friend: the card whose code is the friend's.
+async function checkNotice(store, parts, m, info, now, certs) {
+  const friend = getFriend(store, m.from);
+  const card = getCard(store, { id: m.from }, { now });
+  if (friend?.ownerAddedAt == null) {
+    const verified = card !== null && signaturesOk(parts, card.keys);
+    return new Refused('not-friends', verified ? { messageId: info.messageId, from: info.from, expires: m.expires } : null);
+  }
+  if (card && card.code !== friend.code) return new Refused('no-matching-card');
+  if (!card && friend.friend) return new Refused('no-matching-card');
+  if (card) {
+    if (!signaturesOk(parts, card.keys)) return new Refused('signature');
+    if (!isCleanText(m.payload.body)) return new Refused('text');
+  }
+  info.accountOutcome = await accountProof(parts, m, certs, now);
+  return { m, verified: card !== null, address: card ? `${card.address}/${m.payload.fromBot}` : null };
+}
+
+// Checks the opened plaintext of a message of kind `kind`. Fills `info` as it
+// learns. Returns a Refused; { waiting: true, m } (a hello or accept with no
+// current card, when allowed; else NO_CARD_YET); { m, verified, address } for
+// a notice; or { m } for a hello or accept that checks.
+async function check(store, self, plaintext, kind, info, now, certs, { allowWaiting }) {
+  let parts;
+  let m;
+  try {
+    ({ parts, m } = decodeParts(plaintext));
+  } catch (error) {
+    return refuseOnDecode(error);
+  }
+  info.messageId = hex(m.id);
+  info.kind = m.kind;
+  info.from = idText(m.from);
+  info.account = m.account;
+  if (m.kind === 'notice') info.toBot = m.payload.toBot;
+  if (m.kind !== kind) return new Refused('kind');
+  if (!Buffer.from(m.to).equals(self.id)) return new Refused('not-for-us');
+  if (now >= m.expires) return new Refused('expired');
+  if (m.kind === 'rotate') return new Refused('rotate-not-supported');
+  if (m.kind === 'notice') return checkNotice(store, parts, m, info, now, certs);
+
+  const card = currentCard(store, m.from, now);
+  if (!card) return allowWaiting ? { waiting: true, m } : NO_CARD_YET;
+  if (card.code !== encodeBase32(m.payload.senderCode)) return new Refused('no-matching-card');
+  if (!signaturesOk(parts, card.keys)) return new Refused('signature');
+  info.accountOutcome = await accountProof(parts, m, certs, now);
+  return { m };
+}
+
+async function verifyMessage(store, self, message, now, certs, info) {
+  const a = message?.attributes ?? {};
+  if (typeof a.k === 'string') info.kind = a.k;
+  if (a.v !== '1') return new Refused('version');
+  if (!KINDS.has(a.k)) return new Refused('kind');
+  if (a.to !== self.idText) return new Refused('not-for-us');
+  let plaintext;
+  try {
+    plaintext = open(self.xwingSeed, { v: a.v, k: a.k, to: a.to }, message.data);
+  } catch {
+    return new Refused('cannot-open');
+  }
+  const checked = await check(store, self, plaintext, a.k, info, now, certs, { allowWaiting: true });
+  if (!(checked instanceof Refused)) checked.plaintext = plaintext;
+  return checked;
+}
+
+// ------------------------------------------------------------ the commit
+
+function isKnown(store, messageId) {
+  return (
+    store.db.prepare('SELECT 1 FROM messages WHERE message_id = ?').get(messageId) !== undefined ||
+    store.db.prepare('SELECT 1 FROM pending WHERE message_id = ?').get(messageId) !== undefined
+  );
+}
+
+// Records the account last seen for a known peer; returns the audit note
+// when it changed.
+function noteAccount(store, from, account) {
+  const row = store.db.prepare('SELECT account_last_seen FROM friends WHERE id = ?').get(from);
+  if (!row) return '';
+  store.db.prepare('UPDATE friends SET account_last_seen = ? WHERE id = ?').run(account, from);
+  const old = row.account_last_seen;
+  return old != null && old !== account ? `; account changed from ${old} to ${account}` : '';
+}
+
+function audit(store, info, result) {
+  store.audit({
+    direction: 'in',
+    id: info.messageId,
+    kind: info.kind,
+    from: info.from,
+    to: info.toBot,
+    account: info.account,
+    outcome: info.accountOutcome,
+    result,
+  });
+}
+
+function refuse(store, info, reason, record = null) {
+  if (record) {
+    store.db
+      .prepare('INSERT OR IGNORE INTO refused (message_id, from_id, expires) VALUES (?, ?, ?)')
+      .run(record.messageId, record.from, record.expires);
+  }
+  audit(store, info, `refused: ${reason}`);
+  return { result: RESULTS.REFUSED, reason };
+}
+
+function insertMessage(store, m, info, extra) {
+  store.db
+    .prepare(
+      `INSERT INTO messages (message_id, kind, from_id, from_bot, from_address, to_bot, body, created, expires,
+                             account, outcome, wake, state)
+       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+    )
+    .run(
+      info.messageId,
+      m.kind,
+      info.from,
+      extra.fromBot ?? null,
+      extra.address ?? null,
+      extra.toBot ?? null,
+      extra.body ?? null,
+      m.created,
+      m.expires,
+      m.account,
+      info.accountOutcome,
+      extra.wake ? 1 : 0,
+      extra.state,
+    );
+}
+
+function storeNotice(store, m, info, address) {
+  const { fromBot, toBot, wake, body } = m.payload;
+  insertMessage(store, m, info, { fromBot, toBot, wake, body, address, state: 'unread' });
+  audit(store, info, 'stored' + noteAccount(store, info.from, m.account));
+  return { result: RESULTS.STORED, reason: null };
+}
+
+// Deletes every waiting notice at or after its expiry, with its audit line.
+function dropExpiredNotices(store, now) {
+  const rows = store.db
+    .prepare('SELECT message_id, from_id, data FROM pending WHERE kind = ? AND expires <= ?')
+    .all(WAITING_NOTICE, now);
+  for (const row of rows) {
+    store.db.prepare('DELETE FROM pending WHERE message_id = ? AND kind = ?').run(row.message_id, WAITING_NOTICE);
+    const data = JSON.parse(row.data);
+    refuse(store, { messageId: row.message_id, kind: 'notice', from: row.from_id, toBot: data.toBot, account: data.account, accountOutcome: data.outcome }, 'expired');
+  }
+  return rows.length;
+}
+
+function waitForFriendship(store, checked, info, now) {
+  const { m } = checked;
+  dropExpiredNotices(store, now);
+  const count = (sql, ...args) => store.db.prepare(sql).get(...args).n;
+  const mine = count('SELECT count(*) AS n FROM pending WHERE kind = ? AND from_id = ?', WAITING_NOTICE, info.from);
+  const all = count('SELECT count(*) AS n FROM pending WHERE kind = ?', WAITING_NOTICE);
+  if (mine >= MAX_WAITING_NOTICES_PER_PEER || all >= MAX_WAITING_NOTICES) return refuse(store, info, 'full');
+  const data = JSON.stringify({
+    plaintext: Buffer.from(checked.plaintext).toString('base64'),
+    outcome: info.accountOutcome,
+    account: m.account,
+    toBot: m.payload.toBot,
+  });
+  store.db
+    .prepare(`INSERT INTO pending (message_id, kind, from_id, created, expires, data) VALUES (?, ?, ?, ?, ?, ?)`)
+    .run(info.messageId, WAITING_NOTICE, info.from, m.created, Math.min(m.expires, now + WAIT_MAX_MS), data);
+  audit(store, info, 'waiting for friendship');
+  return { result: RESULTS.WAITING, reason: 'not-friends-yet' };
+}
+
+function commitNotice(store, checked, info, now) {
+  const { m } = checked;
+  const refusedBefore = store.db
+    .prepare('SELECT 1 FROM refused WHERE message_id = ? AND from_id = ?')
+    .get(info.messageId, info.from);
+  if (refusedBefore) return refuse(store, info, 'not-friends');
+  const friend = getFriend(store, m.from);
+  if (friend?.friend && checked.verified) return storeNotice(store, m, info, checked.address);
+  // A friend whose card was not there at the check keeps it waiting too; the
+  // next settleWaiting checks it against the card.
+  if (friend?.ownerAddedAt != null) return waitForFriendship(store, checked, info, now);
+  // Removed since the check.
+  const record = checked.verified ? { messageId: info.messageId, from: info.from, expires: m.expires } : null;
+  return refuse(store, info, 'not-friends', record);
+}
+
+// The waiting notices of a peer that is a friend now become mail, each after
+// its check against the friend's card; the rest are dropped and logged.
+function promoteNotices(store, from, now) {
+  const friend = store.db.prepare('SELECT code, state FROM friends WHERE id = ?').get(from);
+  if (friend?.state !== 'friend') return 0;
+  const card = getCard(store, { id: from }, { now });
+  const rows = store.db
+    .prepare('SELECT message_id, expires, data FROM pending WHERE kind = ? AND from_id = ? ORDER BY created, message_id')
+    .all(WAITING_NOTICE, from);
+  let stored = 0;
+  for (const row of rows) {
+    store.db.prepare('DELETE FROM pending WHERE message_id = ? AND kind = ?').run(row.message_id, WAITING_NOTICE);
+    const data = JSON.parse(row.data);
+    const info = { messageId: row.message_id, kind: 'notice', from, toBot: data.toBot, account: data.account, accountOutcome: data.outcome };
+    if (now >= row.expires) {
+      refuse(store, info, 'expired');
+      continue;
+    }
+    let parts;
+    let m;
+    try {
+      ({ parts, m } = decodeParts(Buffer.from(data.plaintext, 'base64')));
+    } catch (error) {
+      refuse(store, info, refuseOnDecode(error).reason);
+      continue;
+    }
+    if (!card || card.code !== friend.code) refuse(store, info, 'no-matching-card');
+    else if (!signaturesOk(parts, card.keys)) refuse(store, info, 'signature');
+    else if (!isCleanText(m.payload.body)) refuse(store, info, 'text');
+    else if (isKnown(store, row.message_id)) audit(store, info, 'duplicate');
+    else {
+      storeNotice(store, m, info, `${card.address}/${m.payload.fromBot}`);
+      stored += 1;
+    }
+  }
+  return stored;
+}
+
+// A hello or accept with its card: core/friends.js, in this transaction.
+// `expires` is the waiting row's capped expiry, when it comes from one.
+function apply(store, self, m, info, now, expires = m.expires) {
+  const fn = m.kind === 'hello' ? receiveHello : receiveAccept;
+  const message = { ...m, expires };
+  const { outcome } = fn(store, { self: { id: self.id, code: self.code }, message, now });
+  if (FRIEND_REFUSALS.has(outcome)) return refuse(store, info, outcome);
+  insertMessage(store, m, info, { state: 'read' });
+  audit(store, info, outcome + noteAccount(store, info.from, m.account));
+  if (isFriend(store, m.from)) promoteNotices(store, info.from, now);
+  return { result: RESULTS.APPLIED, reason: outcome };
+}
+
+function commitOne(store, self, checked, info, clock) {
+  // The time once the write lock is held: an expiry passed while this
+  // message waited for the lock counts.
+  const now = clock();
+  if (checked instanceof Refused) return refuse(store, info, checked.reason, checked.record);
+  const { m } = checked;
+  if (now >= m.expires) return refuse(store, info, 'expired');
+  if (isKnown(store, info.messageId)) {
+    audit(store, info, 'duplicate');
+    return { result: RESULTS.DUPLICATE, reason: null };
+  }
+  if (m.kind === 'notice') return commitNotice(store, checked, info, now);
+  if (checked.waiting) {
+    store.db
+      .prepare(
+        `INSERT INTO pending (message_id, kind, from_id, created, expires, data) VALUES (?, ?, ?, ?, ?, ?)`,
+      )
+      .run(info.messageId, WAITING_KIND[m.kind], info.from, m.created, Math.min(m.expires, now + WAIT_MAX_MS), checked.plaintext);
+    audit(store, info, 'waiting for card');
+    return { result: RESULTS.WAITING, reason: null };
+  }
+  return apply(store, self, m, info, now);
+}
+
+// ------------------------------------------------------------ a batch
+
+async function handleBatch(lease, stillMine, self, pubsub, subscription, batch, clock, certs, deadline) {
+  const store = lease.store;
+  const counts = { received: 0, stored: 0, applied: 0, waiting: 0, duplicate: 0, refused: 0, temporary: 0 };
+  const results = [];
+  let late = false;
+  for (const message of batch) {
+    const info = { messageId: null, kind: null, from: null, toBot: null, account: null, accountOutcome: null };
+    let outcome;
+    if (!late && deadline !== undefined && clock() >= deadline) late = true;
+    if (late) {
+      // Left for Google to deliver again, so the acknowledgement of the rest
+      // still fits the ack deadline.
+      outcome = { result: RESULTS.TEMPORARY, reason: 'deadline' };
+    } else {
+      try {
+        stillMine();
+        const checked = await verifyMessage(store, self, message, clock(), certs, info);
+        outcome = commitPinned(lease, stillMine, (s) => commitOne(s, self, checked, info, clock));
+      } catch (error) {
+        if (error?.code === LEASE_LOST) throw error;
+        outcome = { result: RESULTS.TEMPORARY, reason: String(error?.code ?? error?.name ?? 'error') };
+      }
+    }
+    counts.received += 1;
+    counts[outcome.result] += 1;
+    results.push({
+      ackId: message?.ackId,
+      result: outcome.result,
+      reason: outcome.reason,
+      messageId: info.messageId,
+      kind: info.kind,
+      from: info.from,
+      accountOutcome: info.accountOutcome,
+    });
+  }
+  const ackIds = results
+    .filter((r) => r.result !== RESULTS.TEMPORARY && typeof r.ackId === 'string' && r.ackId)
+    .map((r) => r.ackId);
+  if (ackIds.length > 0) {
+    stillMine();
+    await lease.ack(() => pubsub.acknowledge(subscription, ackIds, { guard: stillMine }));
+  }
+  return { results, counts };
+}
+
+export async function receiveBatch({
+  lease,
+  pubsub,
+  subscription,
+  identity,
+  batch,
+  now,
+  clock = Date.now,
+  certs,
+  deadline,
+} = {}) {
+  const stillMine = pin(lease);
+  if (!Array.isArray(batch)) throw new TypeError('receiveBatch needs a batch array');
+  return handleBatch(lease, stillMine, selfOf(identity), pubsub, subscription, batch, clockOf(now, clock), certs, deadline);
+}
+
+// ------------------------------------------------------- waiting rows
+
+async function settle(lease, stillMine, self, clock, certs, onError) {
+  const store = lease.store;
+  const counts = { applied: 0, refused: 0, expired: 0 };
+  stillMine();
+  commitPinned(lease, stillMine, (s) => {
+    const now = clock();
+    s.db.prepare('DELETE FROM refused WHERE expires <= ?').run(now);
+    counts.expired += dropExpiredNotices(s, now);
+    // Waiting notices of senders who are friends now.
+    const friends = s.db
+      .prepare(
+        `SELECT DISTINCT p.from_id AS id FROM pending p JOIN friends f ON f.id = p.from_id
+         WHERE p.kind = ? AND f.state = 'friend'`,
+      )
+      .all(WAITING_NOTICE);
+    for (const { id } of friends) promoteNotices(s, id, now);
+  });
+  const rows = store.db
+    .prepare(
+      `SELECT message_id, kind, from_id, expires, data FROM pending
+       WHERE kind IN ('waiting-hello', 'waiting-accept') ORDER BY created, message_id`,
+    )
+    .all();
+  for (const row of rows) {
+    stillMine();
+    const now = clock();
+    const kind = row.kind === 'waiting-hello' ? 'hello' : 'accept';
+    const info = { messageId: row.message_id, kind, from: row.from_id, toBot: null, account: null, accountOutcome: null };
+    const take = (s) =>
+      Number(s.db.prepare('DELETE FROM pending WHERE message_id = ? AND kind = ?').run(row.message_id, row.kind).changes) > 0;
+    const expire = () =>
+      commitPinned(lease, stillMine, (s) => {
+        if (!take(s)) return false;
+        refuse(s, info, 'expired');
+        return true;
+      });
+    if (now >= row.expires) {
+      if (expire()) counts.expired += 1;
+      continue;
+    }
+    if (!currentCard(store, row.from_id, now)) continue;
+    let checked;
+    try {
+      checked = await check(store, self, Buffer.from(row.data), kind, info, now, certs, { allowWaiting: false });
+    } catch (error) {
+      // A temporary failure (say, Google's keys out of reach) is reported to
+      // onError and leaves the row for the next turn; the other rows go on.
+      if (error?.code === LEASE_LOST) throw error;
+      quietly(onError, error);
+      continue;
+    }
+    if (checked === NO_CARD_YET) continue;
+    const outcome = commitPinned(lease, stillMine, (s) => {
+      const nowLocked = clock();
+      if (nowLocked >= row.expires) {
+        if (!take(s)) return null;
+        counts.expired += 1;
+        refuse(s, info, 'expired');
+        return null;
+      }
+      // The waiting row goes first: a kept hello takes the same message id.
+      if (!take(s)) return null;
+      if (checked instanceof Refused) return refuse(s, info, checked.reason);
+      if (s.db.prepare('SELECT 1 FROM messages WHERE message_id = ?').get(row.message_id)) {
+        audit(s, info, 'duplicate');
+        return null;
+      }
+      // The row's capped expiry goes on with the hello (design.md "Friend states").
+      return apply(s, self, checked.m, info, nowLocked, row.expires);
+    });
+    if (outcome?.result === RESULTS.APPLIED) counts.applied += 1;
+    else if (outcome?.result === RESULTS.REFUSED) counts.refused += 1;
+  }
+  stillMine();
+  return counts;
+}
+
+export async function settleWaiting({ lease, identity, now, clock = Date.now, certs } = {}) {
+  const stillMine = pin(lease);
+  return settle(lease, stillMine, selfOf(identity), clockOf(now, clock), certs);
+}
+
+// ------------------------------------------------------------ the loop
+
+const running = new WeakSet(); // leases with a runInbox in progress
+
+export async function runInbox({
+  lease,
+  pubsub,
+  subscription,
+  identity,
+  clock = Date.now,
+  sleep = delay,
+  certs,
+  minEmptyGapMs = 5000,
+  batchBudgetMs = BATCH_BUDGET_MS,
+  signal,
+  onIdle,
+  onError,
+} = {}) {
+  const stillMine = pin(lease);
+  if (running.has(lease)) return null;
+  running.add(lease);
+  try {
+    return await loop({
+      lease, stillMine, pubsub, subscription, self: selfOf(identity), clock, sleep, certs,
+      minEmptyGapMs, batchBudgetMs, signal, onIdle, onError,
+    });
+  } finally {
+    running.delete(lease);
+  }
+}
+
+function quietly(fn, ...args) {
+  try {
+    fn?.(...args);
+  } catch {
+    // a failing callback does not stop the loop
+  }
+}
+
+async function loop({ lease, stillMine, pubsub, subscription, self, clock, sleep, certs, minEmptyGapMs, batchBudgetMs, signal, onIdle, onError }) {
+  const counts = { pulls: 0, received: 0, stored: 0, applied: 0, waiting: 0, duplicate: 0, refused: 0, temporary: 0 };
+  let errors = 0;
+  let empty = 0;
+  let lastEmptyStart = null;
+  for (;;) {
+    if (signal?.aborted) return counts;
+    stillMine();
+    try {
+      await settle(lease, stillMine, self, clock, certs, onError);
+      stillMine();
+      if (lastEmptyStart !== null) {
+        const wait = lastEmptyStart + minEmptyGapMs - clock();
+        if (wait > 0) {
+          await sleep(wait);
+          if (signal?.aborted) return counts;
+          stillMine();
+        }
+      }
+      const started = clock();
+      const batch = await pubsub.pull(subscription, { guard: stillMine });
+      const returned = clock();
+      counts.pulls += 1;
+      errors = 0;
+      if (!Array.isArray(batch) || batch.length === 0) {
+        empty += 1;
+        lastEmptyStart = started;
+        quietly(onIdle, { emptyPulls: empty });
+        continue;
+      }
+      empty = 0;
+      lastEmptyStart = null;
+      const { counts: got } = await handleBatch(lease, stillMine, self, pubsub, subscription, batch, clock, certs, returned + batchBudgetMs);
+      for (const [key, value] of Object.entries(got)) counts[key] += value;
+    } catch (error) {
+      if (error?.code === LEASE_LOST) throw error;
+      quietly(onError, error);
+      await sleep(backoffMs(errors));
+      errors += 1;
+      if (signal?.aborted) return counts;
+    }
+  }
+}

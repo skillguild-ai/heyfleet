@@ -79,8 +79,12 @@ export function createPubSub({
   const base = `${endpoint.replace(/\/+$/, '')}/v1/projects/${encodeURIComponent(project)}`;
   const pulling = new Set();
 
-  async function once(op, name, method, path, body, timeout) {
+  // guard, when given, runs after the token lookup and before each request,
+  // retries included. If it throws, its error propagates at once: no request,
+  // no retry (the mailroom passes its lease check, issue 13).
+  async function once(op, name, method, path, body, timeout, guard) {
     const token = await tokens.accessToken({ account, impersonate });
+    guard?.();
     const headers = { Authorization: `Bearer ${token}` };
     if (body !== undefined) headers['Content-Type'] = 'application/json';
     let res;
@@ -124,10 +128,10 @@ export function createPubSub({
   // Retries a retryable error up to `tries` in all, with jitter: each sleep
   // lies between half and all of backoffMs(attempt), so clients that fail
   // together do not retry together.
-  async function call(op, name, method, path, body, timeout = timeoutMs, tries = attempts) {
+  async function call(op, name, method, path, body, timeout = timeoutMs, tries = attempts, guard = undefined) {
     for (let attempt = 0; ; attempt++) {
       try {
-        return await once(op, name, method, path, body, timeout);
+        return await once(op, name, method, path, body, timeout, guard);
       } catch (err) {
         if (!(err instanceof PubSubError) || !err.retryable || attempt + 1 >= tries) throw err;
         await sleep(Math.round(backoffMs(attempt) * (0.5 + random() / 2)));
@@ -160,7 +164,7 @@ export function createPubSub({
     return json.messageIds;
   }
 
-  async function pull(subscription, { maxMessages = MAX_PULL_MESSAGES } = {}) {
+  async function pull(subscription, { maxMessages = MAX_PULL_MESSAGES, guard } = {}) {
     needName(subscription, 'subscription', 'pull');
     if (!Number.isInteger(maxMessages) || maxMessages < 1 || maxMessages > MAX_PULL_MESSAGES) {
       throw new TypeError(`pull needs maxMessages from 1 to ${MAX_PULL_MESSAGES}`);
@@ -168,7 +172,7 @@ export function createPubSub({
     if (pulling.has(subscription)) throw new PubSubError('BUSY', `pull ${subscription}: a pull is already in flight`);
     pulling.add(subscription);
     try {
-      const json = await call('pull', subscription, 'POST', `/subscriptions/${subscription}:pull`, { maxMessages }, pullTimeoutMs);
+      const json = await call('pull', subscription, 'POST', `/subscriptions/${subscription}:pull`, { maxMessages }, pullTimeoutMs, attempts, guard);
       const received = json.receivedMessages ?? [];
       if (!Array.isArray(received)) throw new PubSubError('BAD_RESPONSE', `pull ${subscription}: receivedMessages is not a list`);
       return received.map((item) => {
@@ -186,12 +190,12 @@ export function createPubSub({
     }
   }
 
-  async function acknowledge(subscription, ackIds) {
+  async function acknowledge(subscription, ackIds, { guard } = {}) {
     needName(subscription, 'subscription', 'acknowledge');
     if (!Array.isArray(ackIds) || ackIds.length === 0 || !ackIds.every((id) => typeof id === 'string' && id)) {
       throw new TypeError('acknowledge needs a non-empty array of ack ids');
     }
-    await call('acknowledge', subscription, 'POST', `/subscriptions/${subscription}:acknowledge`, { ackIds });
+    await call('acknowledge', subscription, 'POST', `/subscriptions/${subscription}:acknowledge`, { ackIds }, timeoutMs, attempts, guard);
   }
 
   async function seek(subscription, time) {
