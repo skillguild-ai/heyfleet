@@ -959,10 +959,13 @@ test('joinDirectory seeks again on an existing subscription when no card is kept
   assert.deepEqual(ops(ps, 'seek').map((c) => [c.sub, c.time]), [['dir-x', T0 + 7 - 31 * DAY]]);
 });
 
+// Issue 12 review round 1 (interface-round2.md section 3): a store that
+// recorded a finished seek does not seek again, so each form of self gets its
+// own store here.
 test('joinDirectory seeks again when only self card is kept (self as bytes or text)', async (t) => {
-  const { store } = setup(t, { acquire: false });
-  storeCard(store, card(A));
   for (const self of [A.id, idText(A.id)]) {
+    const { store } = setup(t, { acquire: false });
+    storeCard(store, card(A));
     const ps = fakePubSub({ subscription: MATCH });
     const out = await joinDirectory({ pubsub: ps, store, subscription: 'dir-x', self, now: T0 });
     assert.deepEqual(out, { created: false, sought: true });
@@ -970,12 +973,13 @@ test('joinDirectory seeks again when only self card is kept (self as bytes or te
   }
 });
 
-// Round 2, section 1: the check accepts an empty filter, an absent
-// expirationPolicy, and a ttl that is absent or ''.
+// Round 2, section 1: the check accepts an empty filter and a ttl that is
+// absent or ''. Issue 12 review round 1 (interface-round2.md section 2): an
+// absent expirationPolicy is no longer accepted (Google then applies its
+// 31-day default); that form moved to the refusals below.
 test('joinDirectory reuses each form of a matching subscription', async (t) => {
   const forms = {
     'expirationPolicy {}': MATCH,
-    'no expirationPolicy': (({ expirationPolicy: _e, ...rest }) => rest)(MATCH),
     'ttl empty': { ...MATCH, expirationPolicy: { ttl: '' } },
     'filter empty': { ...MATCH, filter: '' },
   };
@@ -1013,6 +1017,8 @@ test('joinDirectory refuses an existing subscription that does not match, and do
     'topic only ending in directory': [{ ...MATCH, topic: 'projects/p/topics/my-directory' }, /topic/i],
     'filter alone': [{ ...MATCH, filter: 'attributes.to = "abc"' }, /filter/i],
     'expiry ttl alone': [{ ...MATCH, expirationPolicy: { ttl: '2678400s' } }, /expir/i],
+    // issue 12 review round 1: an omitted policy is not "never expires"
+    'no expirationPolicy': [(({ expirationPolicy: _e, ...rest }) => rest)(MATCH), /expir/i],
   };
   for (const [name, [sub, what]] of Object.entries(cases)) {
     const { store } = setup(t, { acquire: false });
@@ -1120,6 +1126,133 @@ test('joinDirectory throws any other create error and does not seek', async (t) 
     (e) => e === denied,
   );
   assert.deepEqual(ops(ps, 'seek'), []);
+});
+
+// ============================================================ joinDirectory, issue 12 review round 1
+// work/issue-12-setup/interface-round2.md sections 2 and 3 (review findings 2
+// and 3): the full subscription check before reuse, after ALREADY_EXISTS and
+// before any seek, with the project given or taken from the subscription's
+// name; and the 31-day seek made once per store and subscription.
+
+// MATCH as Google returns it: a pull subscription has pushConfig: {}.
+const GOOGLE_MATCH = Object.freeze({ ...MATCH, pushConfig: {}, state: 'ACTIVE' });
+
+test('review finding 2: joinDirectory reuses a matching subscription in Google\'s shape (project given)', async (t) => {
+  const { store } = setup(t, { acquire: false });
+  const ps = fakePubSub({ subscription: GOOGLE_MATCH });
+  const out = await joinDirectory({ pubsub: ps, store, subscription: 'dir-x', self: A.id, project: 'p', now: T0 });
+  assert.deepEqual(out, { created: false, sought: true });
+  assert.deepEqual(ops(ps, 'createSubscription'), []);
+});
+
+test('review finding 2: joinDirectory refuses each wrong existing subscription, and neither seeks nor creates', async (t) => {
+  const cases = {
+    'topic in another project': [{ topic: 'projects/other-project/topics/directory' }, /topic/i],
+    'push delivery': [{ pushConfig: { pushEndpoint: 'https://example.com/push' } }, /push/i],
+    detached: [{ detached: true }, /detached/i],
+    'a filter': [{ filter: 'attributes.k = "card"' }, /filter/i],
+    'no expirationPolicy': [{ expirationPolicy: undefined }, /expir/i],
+    'a ttl': [{ expirationPolicy: { ttl: '2678400s' } }, /expir/i],
+    'an ack deadline of 10': [{ ackDeadlineSeconds: 10 }, /ack deadline/i],
+    "a retention of '600s'": [{ messageRetentionDuration: '600s' }, /retention/i],
+  };
+  for (const [name, [change, what]] of Object.entries(cases)) {
+    const sub = { ...GOOGLE_MATCH };
+    for (const [k, v] of Object.entries(change)) {
+      if (v === undefined) delete sub[k];
+      else sub[k] = v;
+    }
+    const { store } = setup(t, { acquire: false });
+    const ps = fakePubSub({ subscription: sub });
+    await assert.rejects(
+      joinDirectory({ pubsub: ps, store, subscription: 'dir-x', self: A.id, project: 'p', now: T0 }),
+      refusedSubscription(what),
+      name,
+    );
+    assert.deepEqual(ops(ps, 'seek'), [], `${name}: no seek`);
+    assert.deepEqual(ops(ps, 'createSubscription'), [], `${name}: no create`);
+  }
+});
+
+test('review finding 2: without the project option, the project comes from the subscription\'s name', async (t) => {
+  const { store } = setup(t, { acquire: false });
+  const ps = fakePubSub({ subscription: { ...GOOGLE_MATCH, topic: 'projects/q/topics/directory' } });
+  await assert.rejects(
+    joinDirectory({ pubsub: ps, store, subscription: 'dir-x', self: A.id, now: T0 }),
+    refusedSubscription(/topic/i),
+  );
+  assert.deepEqual(ops(ps, 'seek'), []);
+});
+
+test('review finding 2: a subscription of another project than the one given is refused', async (t) => {
+  const { store } = setup(t, { acquire: false });
+  const ps = fakePubSub({ subscription: GOOGLE_MATCH }); // all in project p
+  await assert.rejects(
+    joinDirectory({ pubsub: ps, store, subscription: 'dir-x', self: A.id, project: 'other-project', now: T0 }),
+    refusedSubscription(/name|topic/i),
+  );
+  assert.deepEqual(ops(ps, 'seek'), []);
+});
+
+test('review finding 2: after ALREADY_EXISTS, a topic in another project is refused, no seek', async (t) => {
+  const { store } = setup(t, { acquire: false });
+  const other = { ...GOOGLE_MATCH, topic: 'projects/other-project/topics/directory' };
+  const ps = fakePubSub({ subscription: (n) => (n === 0 ? null : other), createError: exists() });
+  const sl = recordingSleep();
+  await assert.rejects(
+    joinDirectory({
+      pubsub: ps, store, subscription: 'dir-x', self: A.id, project: 'p', now: T0,
+      sleep: sl.fn, existsPollMs: 20, existsWaitMs: 5000,
+    }),
+    refusedSubscription(/topic/i),
+  );
+  assert.deepEqual(ops(ps, 'seek'), []);
+});
+
+test('review finding 3: joinDirectory twice on one store seeks once (created, then reused)', async (t) => {
+  const { store } = setup(t, { acquire: false });
+  const first = fakePubSub({ subscription: (n) => (n === 0 ? null : GOOGLE_MATCH) });
+  const out1 = await joinDirectory({ pubsub: first, store, subscription: 'dir-x', self: A.id, project: 'p', now: T0 });
+  assert.deepEqual(out1, { created: true, sought: true });
+  assert.equal(ops(first, 'seek').length, 1);
+  const second = fakePubSub({ subscription: GOOGLE_MATCH });
+  const out2 = await joinDirectory({ pubsub: second, store, subscription: 'dir-x', self: A.id, project: 'p', now: T0 + 1000 });
+  assert.deepEqual(out2, { created: false, sought: false });
+  assert.deepEqual(ops(second, 'seek'), []);
+});
+
+test('review finding 3: joinDirectory twice on one store seeks once (existing subscription, no card kept)', async (t) => {
+  const { store } = setup(t, { acquire: false });
+  const first = fakePubSub({ subscription: GOOGLE_MATCH });
+  await joinDirectory({ pubsub: first, store, subscription: 'dir-x', self: A.id, now: T0 });
+  assert.equal(ops(first, 'seek').length, 1);
+  const second = fakePubSub({ subscription: GOOGLE_MATCH });
+  const out = await joinDirectory({ pubsub: second, store, subscription: 'dir-x', self: A.id, now: T0 });
+  assert.deepEqual(out, { created: false, sought: false });
+  assert.deepEqual(ops(second, 'seek'), []);
+});
+
+test('review finding 3: a seek that failed is made again by the next joinDirectory on the store', async (t) => {
+  const { store } = setup(t, { acquire: false });
+  const failing = fakePubSub({
+    subscription: GOOGLE_MATCH,
+    seekError: new PubSubError('UNAVAILABLE', 'seek dir-x: HTTP 503 UNAVAILABLE', 503),
+  });
+  await assert.rejects(joinDirectory({ pubsub: failing, store, subscription: 'dir-x', self: A.id, now: T0 }));
+  const retry = fakePubSub({ subscription: GOOGLE_MATCH });
+  const out = await joinDirectory({ pubsub: retry, store, subscription: 'dir-x', self: A.id, now: T0 });
+  assert.deepEqual(out, { created: false, sought: true });
+  assert.deepEqual(ops(retry, 'seek').map((c) => c.time), [T0 - 31 * DAY]);
+});
+
+test('review finding 3: the record is per subscription: another subscription on the same store still seeks', async (t) => {
+  const { store } = setup(t, { acquire: false });
+  await joinDirectory({ pubsub: fakePubSub({ subscription: GOOGLE_MATCH }), store, subscription: 'dir-x', self: A.id, now: T0 });
+  const otherSub = { ...GOOGLE_MATCH, name: 'projects/p/subscriptions/dir-y' };
+  const ps = fakePubSub({ subscription: otherSub });
+  const out = await joinDirectory({ pubsub: ps, store, subscription: 'dir-y', self: A.id, now: T0 });
+  assert.deepEqual(out, { created: false, sought: true });
+  assert.equal(ops(ps, 'seek').length, 1);
 });
 
 // ============================================================ readDirectory

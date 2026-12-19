@@ -31,6 +31,7 @@ import { refusal } from './errors.js';
 import { inTransaction } from './store.js';
 import { leaseLostError, LEASE_LOST } from './lease.js';
 import { OUTCOMES } from './account-proof.js';
+import { subscriptionProblems, projectOf } from './subscriptions.js';
 
 const DAY = 86_400_000;
 export const DIRECTORY_TOPIC = 'directory';
@@ -207,19 +208,21 @@ export function listCards(store, { now = Date.now() } = {}) {
 
 export const SUBSCRIPTION = 'AGENT_MSG_SUBSCRIPTION';
 
-// An existing subscription is used only when it is the directory's own: on
-// the directory topic, with no filter, never expiring. Anything else (say, an
-// inbox under the directory's name) would be sought back and its messages
-// refused and acknowledged as bad cards.
-function checkSubscription(sub, subscription, topic) {
-  const wrong = [];
-  if (typeof sub?.topic !== 'string' || !sub.topic.endsWith(`/topics/${topic}`)) wrong.push(`topic is not ${topic}`);
-  if (sub?.filter) wrong.push('it has a filter');
-  if (sub?.expirationPolicy?.ttl) wrong.push('it expires');
+// An existing subscription is used only when it is the directory's own, by
+// the one full check of core/subscriptions.js: its name and topic in the
+// project, pull delivery, not detached, no filter, never expiring, the
+// designed ack deadline and retention. Anything else (say, an inbox under the
+// directory's name, or a topic of the same name in another project) would be
+// sought back and its messages refused and acknowledged as bad cards.
+function checkSubscription(sub, subscription, topic, project) {
+  const wrong = subscriptionProblems(sub, { project: project ?? projectOf(sub?.name), name: subscription, topic });
   if (wrong.length > 0) {
-    throw refusal(SUBSCRIPTION, `subscription ${subscription} is not a directory subscription: ${wrong.join(', ')}`);
+    throw refusal(SUBSCRIPTION, `subscription ${subscription} is not a directory subscription: ${wrong.join('; ')}`);
   }
 }
+
+// The store's record that the first seek of this subscription finished.
+const soughtKey = (subscription) => `directory-sought:${subscription}`;
 
 export async function joinDirectory({
   pubsub,
@@ -227,6 +230,7 @@ export async function joinDirectory({
   subscription,
   self,
   topic = DIRECTORY_TOPIC,
+  project,
   now = Date.now(),
   sleep = delay,
   existsWaitMs = 30_000,
@@ -253,12 +257,18 @@ export async function joinDirectory({
       }
     }
   }
-  if (!created) checkSubscription(existing, subscription, topic);
-  // A setup that stopped between create and seek seeks when run again: until
-  // the first catch-up, the store keeps no card but perhaps our own.
+  if (!created) checkSubscription(existing, subscription, topic, project);
+  // Seek back once per subscription: the store records when the first seek
+  // finished, so a repeat run does not replay cards already read. A setup that
+  // stopped between create and seek has no record and seeks when run again:
+  // until the first catch-up, the store keeps no card but perhaps our own.
+  const done = store.getState(soughtKey(subscription)) !== null;
   const others = store.db.prepare('SELECT count(*) AS n FROM cards WHERE id != ?').get(selfId).n;
-  const sought = created || others === 0;
-  if (sought) await pubsub.seek(subscription, now - DIRECTORY_SEEK_BACK_MS);
+  const sought = !done && (created || others === 0);
+  if (sought) {
+    await pubsub.seek(subscription, now - DIRECTORY_SEEK_BACK_MS);
+    store.setState(soughtKey(subscription), String(now));
+  }
   return { created, sought };
 }
 

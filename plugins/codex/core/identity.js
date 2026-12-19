@@ -87,9 +87,22 @@ function ownerOnly(target, { folder = false } = {}) {
   execFileSync('icacls', [target, '/inheritance:r', '/grant:r', grant], options);
 }
 
+// Reads <dir>/identity.json without creating or changing anything (no mkdir,
+// no chmod, no icacls): null when there is none. For doctor, and for setup's
+// checks before it writes.
+export function readIdentity(dir) {
+  const file = path.join(dir, IDENTITY_FILE);
+  if (!fs.existsSync(file)) return null;
+  return parse(file);
+}
+
 function load(file) {
   if (WINDOWS) ownerOnly(file);
   else if ((fs.statSync(file).mode & 0o077) !== 0) fs.chmodSync(file, 0o600);
+  return parse(file);
+}
+
+function parse(file) {
   let parsed;
   try {
     parsed = JSON.parse(fs.readFileSync(file, 'utf8'));

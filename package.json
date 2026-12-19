@@ -4,6 +4,9 @@
   "private": true,
   "description": "Short notices between one person's AI agents (Claude Code, Codex, Orca, Antigravity) over Google Pub/Sub",
   "type": "module",
+  "bin": {
+    "agent-msg": "core/cli.js"
+  },
   "engines": {
     "node": ">=26"
   },

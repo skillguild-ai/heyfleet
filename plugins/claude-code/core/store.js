@@ -82,6 +82,10 @@ CREATE TABLE IF NOT EXISTS lease (
   heartbeat INTEGER NOT NULL
 );
 INSERT OR IGNORE INTO lease (one, holder, generation, heartbeat) VALUES (1, NULL, 0, 0);
+CREATE TABLE IF NOT EXISTS state (
+  key TEXT PRIMARY KEY,
+  value TEXT NOT NULL
+);
 CREATE TABLE IF NOT EXISTS audit (
   seq INTEGER PRIMARY KEY AUTOINCREMENT,
   time INTEGER NOT NULL,
@@ -200,6 +204,21 @@ class Store {
         this.now(),
         ...AUDIT_FIELDS.map((key) => entry[key] ?? null),
       );
+  }
+
+  // A small key-value record of what setup and the directory have done
+  // (issue 12): that a directory subscription's first seek finished, and what
+  // card was last published. getState gives null when nothing is recorded.
+  getState(key) {
+    const row = this.db.prepare('SELECT value FROM state WHERE key = ?').get(key);
+    return row ? row.value : null;
+  }
+
+  setState(key, value) {
+    if (typeof key !== 'string' || typeof value !== 'string') throw new TypeError('setState needs a key and a value as strings');
+    this.db
+      .prepare('INSERT INTO state (key, value) VALUES (?, ?) ON CONFLICT (key) DO UPDATE SET value = excluded.value')
+      .run(key, value);
   }
 
   auditLog() {
