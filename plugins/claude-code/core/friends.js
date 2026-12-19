@@ -55,6 +55,25 @@ export function idText(idBytes) {
   return encodeBase32(bytes(idBytes, ID, 'id')).toLowerCase();
 }
 
+// The other way: 26 lowercase base32 characters back to the 16-byte id.
+export function idFromText(text) {
+  if (typeof text !== 'string' || !/^[a-z2-7]{26}$/.test(text)) throw format('id must be 26 lowercase base32 characters');
+  const alphabet = 'abcdefghijklmnopqrstuvwxyz234567';
+  const out = Buffer.alloc(ID);
+  let buffer = 0;
+  let bits = 0;
+  let at = 0;
+  for (const ch of text) {
+    buffer = ((buffer << 5) | alphabet.indexOf(ch)) & 0xfff;
+    bits += 5;
+    if (bits >= 8) {
+      bits -= 8;
+      out[at++] = (buffer >> bits) & 0xff;
+    }
+  }
+  return out;
+}
+
 function checkSelf(self) {
   return { id: bytes(self?.id, ID, 'self.id'), code: bytes(self?.code, CODE, 'self.code') };
 }

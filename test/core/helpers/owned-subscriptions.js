@@ -59,9 +59,9 @@ export function ownedSubscriptions() {
         mustOwn(name, 'pull');
         return client.pull(name, opts);
       },
-      async acknowledge(name, ackIds) {
+      async acknowledge(name, ackIds, opts) {
         mustOwn(name, 'acknowledge');
-        return client.acknowledge(name, ackIds);
+        return client.acknowledge(name, ackIds, opts);
       },
       publish(topic, messages) {
         return client.publish(topic, messages);

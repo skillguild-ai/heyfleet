@@ -28,7 +28,8 @@
 //
 // The lease generation is pinned when the work starts and checked before
 // every commit, pull and acknowledgement, and before each HTTP attempt of a
-// pull or acknowledgement (the `guard` of core/pubsub.js): a former holder
+// pull or acknowledgement (the `guard` of core/pubsub.js, given to every call
+// by bindPubSub in core/pinned.js): a former holder
 // never talks to Pub/Sub again.
 //
 // Waiting rows in `pending`:
@@ -51,7 +52,8 @@ import { open } from './seal.js';
 import { checkAccountProof } from './account-proof.js';
 import { isCleanText } from './clean-text.js';
 import { encodeBase32, friendCodeRaw } from './friend-code.js';
-import { leaseLostError, LEASE_LOST } from './lease.js';
+import { LEASE_LOST } from './lease.js';
+import { pin, bindPubSub } from './pinned.js';
 import { idText, isFriend, getFriend, receiveHello, receiveAccept, MAX_KEPT_HELLOS } from './friends.js';
 import { cardKeys, getCard } from './directory.js';
 import { backoffMs } from './pubsub.js';
@@ -86,16 +88,6 @@ function selfOf(identity) {
   const keys = cardKeys(identity);
   const id = Buffer.from(identity.id);
   return { id, idText: idText(id), code: friendCodeRaw({ id, ...keys }), xwingSeed: identity.xwingSeed };
-}
-
-// The generation the work started with: the work goes on only while the lease
-// is held under that same generation (as core/outbox.js and core/directory.js do).
-function pin(lease) {
-  if (!lease?.check()) throw leaseLostError();
-  const generation = lease.generation;
-  return () => {
-    if (!lease.check() || lease.generation !== generation) throw leaseLostError();
-  };
 }
 
 function commitPinned(lease, stillMine, fn) {
@@ -479,7 +471,7 @@ async function handleBatch(lease, stillMine, self, pubsub, subscription, batch, 
     .map((r) => r.ackId);
   if (ackIds.length > 0) {
     stillMine();
-    await lease.ack(() => pubsub.acknowledge(subscription, ackIds, { guard: stillMine }));
+    await lease.ack(() => pubsub.acknowledge(subscription, ackIds));
   }
   return { results, counts };
 }
@@ -497,7 +489,7 @@ export async function receiveBatch({
 } = {}) {
   const stillMine = pin(lease);
   if (!Array.isArray(batch)) throw new TypeError('receiveBatch needs a batch array');
-  return handleBatch(lease, stillMine, selfOf(identity), pubsub, subscription, batch, clockOf(now, clock), certs, deadline);
+  return handleBatch(lease, stillMine, selfOf(identity), bindPubSub(pubsub, stillMine), subscription, batch, clockOf(now, clock), certs, deadline);
 }
 
 // ------------------------------------------------------- waiting rows
@@ -607,7 +599,7 @@ export async function runInbox({
   running.add(lease);
   try {
     return await loop({
-      lease, stillMine, pubsub, subscription, self: selfOf(identity), clock, sleep, certs,
+      lease, stillMine, pubsub: bindPubSub(pubsub, stillMine), subscription, self: selfOf(identity), clock, sleep, certs,
       minEmptyGapMs, batchBudgetMs, signal, onIdle, onError,
     });
   } finally {
@@ -643,7 +635,7 @@ async function loop({ lease, stillMine, pubsub, subscription, self, clock, sleep
         }
       }
       const started = clock();
-      const batch = await pubsub.pull(subscription, { guard: stillMine });
+      const batch = await pubsub.pull(subscription);
       const returned = clock();
       counts.pulls += 1;
       errors = 0;

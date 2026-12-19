@@ -1274,3 +1274,75 @@ describe('guard on pull and acknowledge (issue 13 round 3, part 1)', FAST, () =>
     });
   }
 });
+
+// ---------- guard on publish and seek (issue 14 review round, R1) ----------
+// work/issue-14-tools/interface-round2.md R1: publish(topic, messages,
+// { guard }) and seek(subscription, time, { guard }) take a guard like pull
+// and acknowledge: it runs after the token lookup and right before the
+// request; if it throws, its error propagates at once, with no request.
+
+describe('guard on publish and seek (issue 14 review round, R1)', FAST, () => {
+  const GUARDED = [
+    ['publish', (c, guard) => c.publish(TOPIC, [{ data: BINARY }], { guard }), 1, answer(200, { messageIds: ['1'] })],
+    ['seek', (c, guard) => c.seek(SUB, SEEK_MS, { guard }), 3, answer(200, {})],
+  ];
+
+  for (const [name, call, attempts, ok] of GUARDED) {
+    test(`${name}: guard runs after the token lookup and before the request, on every attempt`, async () => {
+      const events = [];
+      const g = await fakeGoogle((req, res) => {
+        events.push('request');
+        send(res, 503, googleError(503, 'UNAVAILABLE'));
+      });
+      const tokens = fakeTokens();
+      const recordingTokens = {
+        calls: tokens.calls,
+        accessToken: async (args) => {
+          events.push('token');
+          return tokens.accessToken(args);
+        },
+      };
+      const { c } = client(g.endpoint, { tokens: recordingTokens });
+      await expectPubSubError(call(c, () => events.push('guard')), 'UNAVAILABLE');
+      const once = ['token', 'guard', 'request'];
+      assert.deepEqual(events, Array.from({ length: attempts }, () => once).flat());
+    });
+
+    test(`${name}: a guard that passes lets the request go out`, async () => {
+      const g = await fakeGoogle(ok);
+      const { c } = client(g.endpoint);
+      let guards = 0;
+      await call(c, () => { guards += 1; });
+      assert.equal(guards, 1);
+      assert.equal(g.requests.length, 1);
+    });
+
+    test(`${name}: a guard that throws: its error, no request, no retry sleep`, async () => {
+      const g = await fakeGoogle(ok);
+      const { c, sleep, tokens } = client(g.endpoint);
+      const lost = Object.assign(new Error('lease lost'), { code: 'AGENT_MSG_LEASE_LOST' });
+      const err = await caught(call(c, () => {
+        throw lost;
+      }));
+      assert.ok(err === lost, 'the guard error itself');
+      assert.equal(tokens.calls.length, 1, 'the token was looked up first');
+      assert.equal(g.requests.length, 0, 'no request');
+      assert.deepEqual(sleep.calls, []);
+    });
+  }
+
+  test('seek: a guard that throws before a retry stops it: one request only', async () => {
+    const g = await fakeGoogle(fail(503, 'UNAVAILABLE'));
+    const { c } = client(g.endpoint);
+    const lost = Object.assign(new Error('lease lost'), { code: 'AGENT_MSG_LEASE_LOST' });
+    let calls = 0;
+    const err = await caught(c.seek(SUB, SEEK_MS, {
+      guard: () => {
+        calls += 1;
+        if (calls >= 2) throw lost;
+      },
+    }));
+    assert.ok(err === lost, 'the guard error, not UNAVAILABLE');
+    assert.equal(g.requests.length, 1);
+  });
+});

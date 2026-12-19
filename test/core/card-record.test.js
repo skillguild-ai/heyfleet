@@ -1,0 +1,129 @@
+// Tests for issue 14 (14.1): the record of the last card publish, shared by
+// `agent-msg setup` and the mailroom (core/directory.js).
+// Interface: work/issue-14-tools/interface.md section 3a: recordPublishedCard
+//   writes store.setState('card-published', JSON of { project, address,
+//   account, code }); publishedCard reads it back, or null when none or
+//   unreadable; publishCard, refreshCard and startCardRefresh take an optional
+//   project and, when it is given, record each publish in the same commit that
+//   stores the card; without it they record nothing.
+// Stores and leases are real, in scratch folders under <repo>/.tmp; Pub/Sub
+// is a fake that records publishes.
+
+import { test } from 'node:test';
+import assert from 'node:assert/strict';
+import * as directory from '../../core/directory.js';
+import { friendCode } from '../../core/friend-code.js';
+import { waitFor } from './helpers/procs.js';
+import { A, NOW, DAY, ACCOUNT_A, setup } from './helpers/messages.js';
+import { cardKeys } from './helpers/peers.js';
+
+const PROJECT = 'agent-msg-test';
+const ADDRESS_A = 'owner/mac-a/claude-code';
+const CODE_A = friendCode({ id: A.id, ...cardKeys(A) });
+const KEY = 'card-published';
+const T = { timeout: 30_000 };
+
+function publishes() {
+  const calls = [];
+  return {
+    calls,
+    async publish(topic, messages) {
+      calls.push({ topic, messages });
+      return messages.map((_, i) => `m${calls.length}-${i}`);
+    },
+  };
+}
+
+test('recordPublishedCard writes the JSON of { project, address, account, code } and publishedCard reads it back', (t) => {
+  const { store } = setup(t, { prefix: 'issue14-rec-' });
+  const record = { project: PROJECT, address: ADDRESS_A, account: ACCOUNT_A, code: CODE_A };
+  directory.recordPublishedCard(store, record);
+  assert.equal(store.getState(KEY), JSON.stringify(record));
+  assert.deepEqual(directory.publishedCard(store), record);
+});
+
+test('publishedCard is null when nothing is recorded or the record is not readable JSON', (t) => {
+  const { store } = setup(t, { prefix: 'issue14-rec-' });
+  assert.equal(directory.publishedCard(store), null);
+  store.setState(KEY, '{"project": "agent-msg-test", ');
+  assert.equal(directory.publishedCard(store), null);
+});
+
+test('publishCard with a project records the card it published', T, async (t) => {
+  const { store, lease } = setup(t, { prefix: 'issue14-rec-' });
+  const pubsub = publishes();
+  await directory.publishCard({ lease, pubsub, identity: A, address: ADDRESS_A, account: ACCOUNT_A, project: PROJECT, now: NOW });
+  assert.equal(pubsub.calls.length, 1);
+  assert.deepEqual(directory.publishedCard(store), { project: PROJECT, address: ADDRESS_A, account: ACCOUNT_A, code: CODE_A });
+  assert.equal(store.getState(KEY), JSON.stringify({ project: PROJECT, address: ADDRESS_A, account: ACCOUNT_A, code: CODE_A }));
+  assert.ok(directory.getCard(store, { id: A.id }), 'the card is stored too');
+});
+
+test('publishCard without a project records nothing', T, async (t) => {
+  const { store, lease } = setup(t, { prefix: 'issue14-rec-' });
+  await directory.publishCard({ lease, pubsub: publishes(), identity: A, address: ADDRESS_A, account: ACCOUNT_A, now: NOW });
+  assert.equal(store.getState(KEY), null);
+});
+
+test('a publish whose commit fails records nothing: the record goes in the commit that stores the card', T, async (t) => {
+  const ctx = setup(t, { prefix: 'issue14-rec-' });
+  const { takeOver } = await import('./helpers/messages.js');
+  const pubsub = {
+    async publish(topic, messages) {
+      // The lease is lost after Google accepted the card, before the commit.
+      await takeOver(ctx.s, ctx.file);
+      return messages.map(() => 'm1');
+    },
+  };
+  await assert.rejects(
+    directory.publishCard({ lease: ctx.lease, pubsub, identity: A, address: ADDRESS_A, account: ACCOUNT_A, project: PROJECT, now: NOW }),
+    (e) => e.code === 'AGENT_MSG_LEASE_LOST',
+  );
+  assert.equal(ctx.store.getState(KEY), null, 'no record without the card');
+  assert.equal(directory.getCard(ctx.store, { id: A.id }), null, 'no card either');
+});
+
+test('refreshCard with a project records a publish; a fresh card publishes nothing', T, async (t) => {
+  const { store, lease } = setup(t, { prefix: 'issue14-rec-' });
+  const pubsub = publishes();
+  const first = await directory.refreshCard({ lease, pubsub, identity: A, address: ADDRESS_A, account: ACCOUNT_A, project: PROJECT, now: NOW });
+  assert.equal(first.outcome, 'published');
+  assert.deepEqual(directory.publishedCard(store), { project: PROJECT, address: ADDRESS_A, account: ACCOUNT_A, code: CODE_A });
+  const second = await directory.refreshCard({ lease, pubsub, identity: A, address: ADDRESS_A, account: ACCOUNT_A, project: PROJECT, now: NOW + 1000 });
+  assert.equal(second.outcome, 'fresh');
+  assert.equal(pubsub.calls.length, 1);
+});
+
+test('refreshCard with a new account label records the new label', T, async (t) => {
+  const { store, lease } = setup(t, { prefix: 'issue14-rec-' });
+  const pubsub = publishes();
+  await directory.refreshCard({ lease, pubsub, identity: A, address: ADDRESS_A, account: ACCOUNT_A, project: PROJECT, now: NOW });
+  const robot = 'mac-a-msg@my-gcp-project.iam.gserviceaccount.com';
+  const again = await directory.refreshCard({ lease, pubsub, identity: A, address: ADDRESS_A, account: robot, project: PROJECT, now: NOW + DAY / 2 });
+  assert.equal(again.outcome, 'published');
+  assert.deepEqual(directory.publishedCard(store), { project: PROJECT, address: ADDRESS_A, account: robot, code: CODE_A });
+});
+
+test('refreshCard without a project records nothing', T, async (t) => {
+  const { store, lease } = setup(t, { prefix: 'issue14-rec-' });
+  const out = await directory.refreshCard({ lease, pubsub: publishes(), identity: A, address: ADDRESS_A, account: ACCOUNT_A, now: NOW });
+  assert.equal(out.outcome, 'published');
+  assert.equal(store.getState(KEY), null);
+});
+
+for (const project of [PROJECT, undefined]) {
+  test(`startCardRefresh ${project ? 'with' : 'without'} a project ${project ? 'records' : 'records nothing for'} the card it publishes`, T, async (t) => {
+    const { store, lease } = setup(t, { prefix: 'issue14-rec-' });
+    const pubsub = publishes();
+    const refresh = directory.startCardRefresh({
+      lease, pubsub, identity: A, address: ADDRESS_A, account: ACCOUNT_A, clock: () => NOW, ...(project ? { project } : {}),
+    });
+    try {
+      await waitFor(() => pubsub.calls.length === 1 && directory.getCard(store, { id: A.id }) !== null, { timeoutMs: 3000, what: 'the first refresh' });
+      if (project) assert.deepEqual(directory.publishedCard(store), { project, address: ADDRESS_A, account: ACCOUNT_A, code: CODE_A });
+      else assert.equal(store.getState(KEY), null);
+    } finally {
+      refresh.stop();
+    }
+  });
+}

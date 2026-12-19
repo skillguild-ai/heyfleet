@@ -46,6 +46,7 @@ import {
   getCard,
   joinDirectory,
   publishCard,
+  publishedCard,
   CARD_REFRESH_MS,
   DIRECTORY_TOPIC,
 } from './directory.js';
@@ -61,7 +62,6 @@ export const CONFIG_FILE = 'config.json';
 const STORE_FILE = 'store.db';
 const NODE_PATH_FILE = 'node-path';
 const GCLOUD_DIR_FILE = 'gcloud-dir';
-const PUBLISHED_KEY = 'card-published';
 const PROBE = 'agent-msg-setup-check';
 const NEED_NODE = 26;
 const PART = /^[a-z0-9-]{1,32}$/;
@@ -242,16 +242,6 @@ const wantedCard = ({ project, address, label, code }) => ({ project, address, a
 const sameCard = (a, b) =>
   a !== null && b !== null && a.project === b.project && a.address === b.address && a.account === b.account && a.code === b.code;
 
-function readPublished(get) {
-  try {
-    const value = get(PUBLISHED_KEY);
-    if (value === null || value === undefined) return null;
-    const parsed = JSON.parse(value);
-    return parsed && typeof parsed === 'object' ? parsed : null;
-  } catch {
-    return null;
-  }
-}
 
 const sameKeys = (a, b) => Object.keys(b).every((k) => a?.[k] && Buffer.from(a[k]).equals(Buffer.from(b[k])));
 
@@ -259,7 +249,7 @@ const sameKeys = (a, b) => Object.keys(b).every((k) => a?.[k] && Buffer.from(a[k
 // the wanted card, and the identity's own card is there, unexpired, less
 // than a day old, with the same address, account and keys.
 function cardFresh(store, { identity, wanted, now }) {
-  if (!sameCard(readPublished((key) => store.getState(key)), wanted)) return false;
+  if (!sameCard(publishedCard(store), wanted)) return false;
   const own = getCard(store, { id: identity.id }, { now });
   return (
     own !== null &&
@@ -449,8 +439,8 @@ export async function setup(options = {}) {
     for (let waited = 0; card === null; waited += leasePollMs) {
       if (lease.tryAcquire()) {
         const publisher = makePubSub({ project, account, impersonate: robot ?? undefined });
-        await publishCard({ lease, pubsub: publisher, identity, address, account: label, now: now() });
-        lease.commit((s) => s.setState(PUBLISHED_KEY, JSON.stringify(wanted)));
+        // The record goes in the commit that stores the card (core/directory.js).
+        await publishCard({ lease, pubsub: publisher, identity, address, account: label, now: now(), project });
         card = 'published';
         changes.push('card');
         break;
@@ -690,12 +680,9 @@ function cardCheck(db, { id, code, config, harness, at }) {
   if (own.stale) {
     return [false, `the card expired on ${new Date(own.expires).toISOString()}: ${runSetup(harness)}, or open a chat so the mailroom refreshes it.`];
   }
-  const published = readPublished((key) => {
-    try {
-      return db.prepare('SELECT value FROM state WHERE key = ?').get(key)?.value ?? null;
-    } catch {
-      return null; // a store from before the state table: no record
-    }
+  // A store from before the state table has no record: publishedCard gives null.
+  const published = publishedCard({
+    getState: (key) => db.prepare('SELECT value FROM state WHERE key = ?').get(key)?.value ?? null,
   });
   if (!published) return [false, `there is no record of a published card for this setup: ${runSetup(harness)}`];
   const now = config

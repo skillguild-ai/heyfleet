@@ -29,7 +29,8 @@ import { friendCode } from './friend-code.js';
 import { idText } from './friends.js';
 import { refusal } from './errors.js';
 import { inTransaction } from './store.js';
-import { leaseLostError, LEASE_LOST } from './lease.js';
+import { LEASE_LOST } from './lease.js';
+import { pin, bindPubSub } from './pinned.js';
 import { OUTCOMES } from './account-proof.js';
 import { subscriptionProblems, projectOf } from './subscriptions.js';
 
@@ -274,18 +275,6 @@ export async function joinDirectory({
 
 const isRefusal = (error) => typeof error?.code === 'string' && error.code.startsWith('AGENT_MSG_') && error.code !== LEASE_LOST;
 
-// The generation the work started with. The work goes on only while the lease
-// is held under that same generation: a Lease object that lost the lease and
-// took it again does not carry on an old read, publish or refresh (as
-// runOutbox does in core/outbox.js).
-function pin(lease) {
-  if (!lease.check()) throw leaseLostError();
-  const generation = lease.generation;
-  return () => {
-    if (!lease.check() || lease.generation !== generation) throw leaseLostError();
-  };
-}
-
 function commitPinned(lease, stillMine, fn) {
   return lease.commit((store) => {
     stillMine();
@@ -309,7 +298,10 @@ export async function readDirectory({
 } = {}) {
   const counts = { received: 0, stored: 0, duplicate: 0, superseded: 0, refused: 0 };
   if (signal?.aborted) return { caughtUp: false, ...counts };
+  // Every pull and acknowledgement goes through the lease, at the network
+  // boundary too (core/pinned.js).
   const stillMine = pin(lease);
+  const google = bindPubSub(pubsub, stillMine);
   let empty = 0;
   let lastEmptyStart = null;
   for (;;) {
@@ -322,7 +314,7 @@ export async function readDirectory({
       stillMine();
     }
     const started = clock();
-    const batch = await pubsub.pull(subscription);
+    const batch = await google.pull(subscription);
     if (batch.length === 0) {
       empty += 1;
       if (empty >= emptyPulls) return { caughtUp: true, ...counts };
@@ -331,11 +323,11 @@ export async function readDirectory({
     }
     empty = 0;
     lastEmptyStart = null;
-    await takeBatch(lease, stillMine, pubsub, subscription, batch, counts, clock);
+    await takeBatch(lease, stillMine, google, subscription, batch, counts, clock);
   }
 }
 
-async function takeBatch(lease, stillMine, pubsub, subscription, batch, counts, clock) {
+async function takeBatch(lease, stillMine, google, subscription, batch, counts, clock) {
   const checked = batch.map((message) => {
     try {
       return { card: readCard(message) };
@@ -370,17 +362,41 @@ async function takeBatch(lease, stillMine, pubsub, subscription, batch, counts, 
   const ackIds = batch.map((message) => message.ackId).filter((id) => typeof id === 'string' && id);
   if (ackIds.length === 0) return;
   stillMine();
-  await lease.ack(() => pubsub.acknowledge(subscription, ackIds));
+  await lease.ack(() => google.acknowledge(subscription, ackIds));
 }
 
 // ------------------------------------------------------------ publishing
 
-async function publishPinned(lease, stillMine, { pubsub, identity, address, account, topic, now, lifetimeMs }) {
+// The store's record of the last card published: what it says, and in which
+// project. `agent-msg setup` (core/setup.js) and the mailroom both write it
+// with recordPublishedCard, so setup and doctor see a card the mailroom
+// published (issue 14).
+const PUBLISHED_KEY = 'card-published';
+
+export function recordPublishedCard(store, { project, address, account, code } = {}) {
+  store.setState(PUBLISHED_KEY, JSON.stringify({ project, address, account, code }));
+}
+
+export function publishedCard(store) {
+  try {
+    const value = store.getState(PUBLISHED_KEY);
+    if (value === null || value === undefined) return null;
+    const parsed = JSON.parse(value);
+    return parsed !== null && typeof parsed === 'object' && !Array.isArray(parsed) ? parsed : null;
+  } catch {
+    return null;
+  }
+}
+
+const sameRecord = (a, b) =>
+  a !== null && a.project === b.project && a.address === b.address && a.account === b.account && a.code === b.code;
+
+async function publishPinned(lease, stillMine, { pubsub, identity, address, account, topic, now, lifetimeMs, project }) {
   const { data, attributes, card } = makeCard({ identity, address, account, now, lifetimeMs });
-  stillMine();
-  await pubsub.publish(topic, [{ data, attributes }]);
+  await bindPubSub(pubsub, stillMine).publish(topic, [{ data, attributes }]);
   commitPinned(lease, stillMine, (store) => {
     storeCard(store, card);
+    if (project !== undefined) recordPublishedCard(store, { project, address, account, code: card.code });
     store.audit({
       direction: 'out',
       kind: 'card',
@@ -403,9 +419,10 @@ export async function publishCard({
   topic = DIRECTORY_TOPIC,
   now = Date.now(),
   lifetimeMs = CARD_LIFETIME_MS,
+  project,
 } = {}) {
   const stillMine = pin(lease);
-  return publishPinned(lease, stillMine, { pubsub, identity, address, account, topic, now, lifetimeMs });
+  return publishPinned(lease, stillMine, { pubsub, identity, address, account, topic, now, lifetimeMs, project });
 }
 
 const sameKeys = (a, b) => Object.keys(a).every((k) => Buffer.from(a[k]).equals(Buffer.from(b[k])));
@@ -424,18 +441,25 @@ export async function refreshCard({
   now = Date.now(),
   intervalMs = CARD_REFRESH_MS,
   lifetimeMs = CARD_LIFETIME_MS,
+  project,
 } = {}) {
   const stillMine = pin(lease);
   const own = getCard(lease.store, { id: identity.id }, { now });
+  // With a project, the card is fresh only when the store's record of the
+  // last publish says the same, as setup judges it.
+  const recorded =
+    project === undefined ||
+    (own !== null && sameRecord(publishedCard(lease.store), { project, address, account, code: own.code }));
   const fresh =
     own !== null &&
     !own.stale &&
     now - own.created < intervalMs &&
     own.address === address &&
     own.account === account &&
-    sameKeys(own.keys, cardKeys(identity));
+    sameKeys(own.keys, cardKeys(identity)) &&
+    recorded;
   if (fresh) return { outcome: 'fresh', due: dueOf(own, intervalMs) };
-  const published = await publishPinned(lease, stillMine, { pubsub, identity, address, account, topic, now, lifetimeMs });
+  const published = await publishPinned(lease, stillMine, { pubsub, identity, address, account, topic, now, lifetimeMs, project });
   return { outcome: 'published', due: dueOf(published, intervalMs), ...published };
 }
 
@@ -451,6 +475,7 @@ export function startCardRefresh({
   retryMs = 60_000,
   clock = Date.now,
   onError,
+  project,
 } = {}) {
   let running = true;
   let timer = null;
@@ -463,7 +488,7 @@ export function startCardRefresh({
     timer = null;
     if (!running) return;
     try {
-      const { due } = await refreshCard({ lease, pubsub, identity, address, account, topic, now: clock(), intervalMs, lifetimeMs });
+      const { due } = await refreshCard({ lease, pubsub, identity, address, account, topic, now: clock(), intervalMs, lifetimeMs, project });
       later(due - clock());
     } catch (error) {
       if (error?.code === LEASE_LOST) {

@@ -36,6 +36,24 @@ export async function submit(store, request = {}, options = {}) {
   return { requestId, ...(await waitForResult(store, requestId, options)) };
 }
 
+// A handler returns DEFER to leave its row pending: the same drain goes on
+// with the next row, and a later drain hands the deferred row over again
+// (a hello whose card has not arrived, a publish that failed; issue 14).
+export const DEFER = Symbol('agent-msg outbox defer');
+
+// A handler returns inCommit(fn) when its own change must go in the same
+// transaction as the row's completion (a friend add and the hello it queues;
+// issue 14 review): the drain runs fn(store) inside its pinned result commit,
+// only while the row is still pending, and writes fn's return value as the
+// result. A row cancelled meanwhile runs nothing; a lost lease rolls it all
+// back, so the next holder's replay applies it once.
+const IN_COMMIT = Symbol('agent-msg outbox in-commit');
+
+export function inCommit(fn) {
+  if (typeof fn !== 'function') throw new TypeError('inCommit needs a function');
+  return { [IN_COMMIT]: fn };
+}
+
 // One drain per lease generation at a time, so a request goes to the
 // handler once per drain. A second call while one runs returns 0 at once.
 const draining = new WeakMap(); // lease -> Set of generations being drained
@@ -67,23 +85,37 @@ async function drain(lease, generation, handler) {
   const stillMine = () => lease.check() && lease.generation === generation;
   const db = lease.store.db;
   const next = db.prepare(
-    `SELECT request_id, kind, payload FROM outbox WHERE status = 'pending' ORDER BY seq LIMIT 1`,
+    `SELECT seq, request_id, kind, payload, created FROM outbox
+     WHERE status = 'pending' AND seq > ? ORDER BY seq LIMIT 1`,
   );
   let completed = 0;
+  let after = 0;
   for (;;) {
     if (!stillMine()) throw leaseLostError();
-    const row = next.get();
+    const row = next.get(after);
     if (!row) return completed;
+    after = row.seq;
     const result = await handler({
       requestId: row.request_id,
       kind: row.kind,
       payload: JSON.parse(row.payload),
+      created: row.created,
     });
+    if (result === DEFER) continue;
     const { changes } = lease.commit((store) => {
       if (lease.generation !== generation) throw leaseLostError();
+      const apply = result?.[IN_COMMIT];
+      let value = result;
+      if (apply) {
+        const pending = store.db
+          .prepare(`SELECT 1 FROM outbox WHERE request_id = ? AND status = 'pending'`)
+          .get(row.request_id);
+        if (!pending) return { changes: 0 };
+        value = apply(store);
+      }
       return store.db
         .prepare(`UPDATE outbox SET status = 'done', result = ? WHERE request_id = ? AND status = 'pending'`)
-        .run(JSON.stringify(result ?? null), row.request_id);
+        .run(JSON.stringify(value ?? null), row.request_id);
     });
     completed += Number(changes);
   }

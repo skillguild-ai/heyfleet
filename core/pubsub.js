@@ -97,7 +97,11 @@ export function createPubSub({
       });
     } catch (err) {
       if (err?.name === 'TimeoutError') throw new PubSubError('TIMEOUT', `${op} ${name}: no answer within ${timeout} ms`);
-      throw new PubSubError('NETWORK', `${op} ${name}: request failed (${err?.cause?.code ?? err?.name ?? 'error'})`);
+      const error = new PubSubError('NETWORK', `${op} ${name}: request failed (${err?.cause?.code ?? err?.name ?? 'error'})`);
+      // The cause's code (ENOTFOUND, ECONNREFUSED, ...) tells a publish that
+      // never left this machine from one whose answer was lost (issue 14).
+      error.networkCode = err?.cause?.code;
+      throw error;
     }
     if (!res.ok) {
       // The status decides the error; the body is dropped unread, so a
@@ -139,7 +143,7 @@ export function createPubSub({
     }
   }
 
-  async function publish(topic, messages) {
+  async function publish(topic, messages, { guard } = {}) {
     needName(topic, 'topic', 'publish');
     if (!Array.isArray(messages) || messages.length === 0) throw new TypeError('publish needs a non-empty array of messages');
     const body = {
@@ -159,7 +163,7 @@ export function createPubSub({
     // error would hide the first unknown outcome. The caller (the outbox
     // drain, issue 9) retries with the same message id, and the receiver drops
     // a repeat by that id.
-    const json = await call('publish', topic, 'POST', `/topics/${topic}:publish`, body, timeoutMs, 1);
+    const json = await call('publish', topic, 'POST', `/topics/${topic}:publish`, body, timeoutMs, 1, guard);
     if (!Array.isArray(json.messageIds)) throw new PubSubError('BAD_RESPONSE', `publish ${topic}: answer has no messageIds`);
     return json.messageIds;
   }
@@ -198,11 +202,11 @@ export function createPubSub({
     await call('acknowledge', subscription, 'POST', `/subscriptions/${subscription}:acknowledge`, { ackIds }, timeoutMs, attempts, guard);
   }
 
-  async function seek(subscription, time) {
+  async function seek(subscription, time, { guard } = {}) {
     needName(subscription, 'subscription', 'seek');
     const ms = time instanceof Date ? time.getTime() : time;
     if (typeof ms !== 'number' || !Number.isFinite(ms)) throw new TypeError('seek needs a Date or Unix milliseconds');
-    await call('seek', subscription, 'POST', `/subscriptions/${subscription}:seek`, { time: new Date(ms).toISOString() });
+    await call('seek', subscription, 'POST', `/subscriptions/${subscription}:seek`, { time: new Date(ms).toISOString() }, timeoutMs, attempts, guard);
   }
 
   async function getSubscription(subscription) {

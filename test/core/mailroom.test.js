@@ -1,0 +1,425 @@
+// Tests for issue 14 (14.1): the mailroom runner, core/mailroom.js.
+// Interface: work/issue-14-tools/interface.md section 3.
+// Section 3 (card record) and 3a: each card the mailroom publishes is recorded
+//   as setup records its own (store.getState('card-published')), so a later
+//   setup sees it as published and fresh.
+// Spec: design.md "Mailroom: one per identity" (lease, only the holder talks
+//   to Google, the outbox drain, pull loop, cards refreshed while it runs);
+//   specs/message-delivery/spec.md "One mailroom per identity" (two chats
+//   open: only one pulls; the mailroom chat closed: the other takes over;
+//   paused mailroom wakes up late: it pulls, commits and acknowledges nothing
+//   more), "Stored before acknowledged".
+//
+// Stores and leases are real, in a scratch folder under <repo>/.tmp. Google
+// is the in-memory fake of helpers/google.js; times are short (takeoverMs
+// 300, renewMs 50, acquireEveryMs 30, pollMs 20, retryMs 100, minEmptyGapMs
+// 10). Every test stops its mailrooms in a finally block and has a hard
+// timeout.
+
+import { test } from 'node:test';
+import assert from 'node:assert/strict';
+import path from 'node:path';
+import { startMailroom } from '../../core/mailroom.js';
+import { openStore } from '../../core/store.js';
+import { Lease } from '../../core/lease.js';
+import { enqueue, waitForResult } from '../../core/outbox.js';
+import { readCard, getCard, storeCard } from '../../core/directory.js';
+import { listUnread } from '../../core/notices.js';
+import { scratch, sleep, waitFor } from './helpers/procs.js';
+import { A, B, C, NOW, ACCOUNT_A, ACCOUNT_C, certs, notice } from './helpers/messages.js';
+import { idText, codeOf, cardOf, befriendOn } from './helpers/peers.js';
+import { fakeGoogle } from './helpers/google.js';
+import fs from 'node:fs';
+import { setup as runSetup } from '../../core/setup.js';
+import { friendCode } from '../../core/friend-code.js';
+import { cardKeys } from '../../core/directory.js';
+import { world, SKIP as SETUP_SKIP, identityFromFile } from './helpers/setup-fakes.js';
+
+const INBOX = `inbox-${idText(A.id)}`;
+const DIR = `dir-${idText(A.id)}`;
+const ADDRESS_A = 'owner/mac-a/claude-code';
+const ROBOT = 'mac-a-msg@my-gcp-project.iam.gserviceaccount.com';
+const PROJECT = 'agent-msg-test';
+const FAST = { takeoverMs: 300, renewMs: 50, acquireEveryMs: 30, pollMs: 20, retryMs: 100, minEmptyGapMs: 10 };
+const T = { timeout: 30_000 };
+const TOKENS = {
+  async idToken() {
+    throw new Error('no robot in these tests: idToken must not be called');
+  },
+  async accessToken() {
+    throw new Error('the mailroom gets no access token from the test');
+  },
+};
+
+function within(promise, ms, what) {
+  let timer;
+  return Promise.race([
+    promise.finally(() => clearTimeout(timer)),
+    new Promise((_, reject) => {
+      timer = setTimeout(() => reject(new Error(`${what} did not finish within ${ms} ms`)), ms);
+    }),
+  ]);
+}
+
+// Runs fn with a scratch store file, a fake Google and a mailroom maker; every
+// mailroom made is stopped at the end, pass or fail.
+async function withRooms(t, fn) {
+  const s = scratch(t, 'issue14-room-');
+  const file = path.join(s.dir, 'store.db');
+  const store = openStore(file);
+  s.onCleanup(() => store.close());
+  const google = fakeGoogle({ emptyWaitMs: 10 });
+  google.addSubscription(INBOX);
+  google.addSubscription(DIR);
+  const rooms = [];
+  const make = (over = {}) => {
+    const n = rooms.length + 1;
+    const { hooks, label = `room-${n}`, ...rest } = over;
+    const roomStore = openStore(file);
+    s.onCleanup(() => roomStore.close());
+    const pubsub = google.client(label, hooks);
+    const states = [];
+    const errors = [];
+    const m = startMailroom({
+      store: roomStore,
+      identity: A,
+      project: PROJECT,
+      address: ADDRESS_A,
+      account: ACCOUNT_A,
+      pubsub,
+      tokens: TOKENS,
+      inboxSubscription: INBOX,
+      directorySubscription: DIR,
+      certs,
+      clock: () => NOW,
+      holder: label,
+      ...FAST,
+      onError: (e) => errors.push(e),
+      onState: (st) => states.push(st),
+      ...rest,
+    });
+    const room = { m, pubsub, states, errors, store: roomStore };
+    rooms.push(room);
+    return room;
+  };
+  try {
+    await fn({ s, file, store, google, make });
+  } finally {
+    await Promise.all(
+      rooms.map((r) => within(Promise.resolve().then(() => r.m.stop()), 5000, 'stop()').catch(() => {})),
+    );
+  }
+}
+
+const active = (room, what = 'the mailroom to be active') =>
+  waitFor(() => room.m.state === 'active', { timeoutMs: 3000, what });
+
+const pullsOf = (room, sub) => room.pubsub.calls.filter((c) => c.op === 'pull' && (!sub || c.sub === sub)).length;
+const cardPublishes = (room) => room.pubsub.publishes.filter((p) => p.topic === 'directory');
+
+// ------------------------------------------------------------ one mailroom
+
+test('a mailroom takes the lease, becomes active, pulls inbox and directory, and publishes its card', T, async (t) => {
+  await withRooms(t, async ({ make }) => {
+    const room = make();
+    await active(room);
+    assert.ok(room.states.includes('active'), `onState got active (${room.states})`);
+    assert.ok(room.m.lease instanceof Lease, 'lease is the Lease object');
+    assert.equal(room.m.lease.held, true);
+    await waitFor(() => pullsOf(room, INBOX) > 0 && pullsOf(room, DIR) > 0, { timeoutMs: 3000, what: 'pulls of inbox and directory' });
+    await waitFor(() => cardPublishes(room).length > 0, { timeoutMs: 3000, what: 'the card to be published' });
+    const [{ messages }] = cardPublishes(room);
+    assert.equal(messages.length, 1);
+    assert.deepEqual(messages[0].attributes, { v: '1', k: 'card' });
+    const card = readCard(messages[0]);
+    assert.equal(card.id, idText(A.id));
+    assert.equal(card.address, ADDRESS_A);
+    assert.equal(card.account, ACCOUNT_A, 'label = account when no robot');
+    assert.equal(room.errors.length, 0, `no errors: ${room.errors.map((e) => e.message)}`);
+  });
+});
+
+test('with a robot, the card names the robot', T, async (t) => {
+  await withRooms(t, async ({ make }) => {
+    const room = make({ robot: ROBOT });
+    await active(room);
+    await waitFor(() => cardPublishes(room).length > 0, { timeoutMs: 3000, what: 'the card to be published' });
+    assert.equal(readCard(cardPublishes(room)[0].messages[0]).account, ROBOT);
+  });
+});
+
+test('the receive loop stores a notice from a friend and acknowledges it', T, async (t) => {
+  await withRooms(t, async ({ store, google, make }) => {
+    befriendOn(store, A, B);
+    const room = make();
+    await active(room);
+    const m = notice({ n: 1, body: 'build 41 is green' });
+    await google.client('peer').publish('messages', [{ data: m.pulled.data, attributes: m.pulled.attributes }]);
+    await waitFor(() => listUnread(store, { bot: 'kb', now: NOW }).length === 1, { timeoutMs: 3000, what: 'the notice to be stored' });
+    assert.equal(listUnread(store, { bot: 'kb', now: NOW })[0].body, 'build 41 is green');
+    await waitFor(() => room.pubsub.calls.some((c) => c.op === 'acknowledge' && c.sub === INBOX), { timeoutMs: 3000, what: 'the acknowledgement' });
+    assert.equal(google.outstanding(INBOX), 0, 'nothing left unacknowledged');
+  });
+});
+
+test('the directory loop stores cards it pulls', T, async (t) => {
+  await withRooms(t, async ({ store, google, make }) => {
+    const room = make();
+    await active(room);
+    const { data, attributes } = cardOf(C);
+    await google.client('peer').publish('directory', [{ data, attributes }]);
+    await waitFor(() => getCard(store, { id: C.id }) !== null, { timeoutMs: 5000, what: "C's card to be stored" });
+    assert.equal(getCard(store, { id: C.id }).code, codeOf(C));
+  });
+});
+
+// ------------------------------------------------------------ two mailrooms
+
+test('two mailrooms on one store: one is active, the other waits and takes over after the first stops', T, async (t) => {
+  await withRooms(t, async ({ make }) => {
+    const one = make({ label: 'one' });
+    await active(one, 'the first mailroom to be active');
+    const two = make({ label: 'two' });
+    await sleep(400);
+    assert.equal(one.m.state, 'active');
+    assert.equal(two.m.state, 'standby', 'the second stays on standby');
+    assert.equal(two.pubsub.calls.length, 0, 'the standby mailroom never talks to Google');
+
+    await within(one.m.stop(), 5000, 'stop()');
+    assert.equal(one.m.state, 'stopped');
+    await active(two, 'the second mailroom to take over');
+    assert.ok(two.states.includes('active'));
+    await waitFor(() => pullsOf(two) > 0, { timeoutMs: 3000, what: 'the second to pull' });
+    const pullsAfterStop = pullsOf(one);
+    await sleep(200);
+    assert.equal(pullsOf(one), pullsAfterStop, 'the stopped mailroom pulls no more');
+  });
+});
+
+test('a mailroom whose lease holder went quiet takes over after takeoverMs', T, async (t) => {
+  await withRooms(t, async ({ s, file, make }) => {
+    const other = openStore(file);
+    s.onCleanup(() => other.close());
+    const quiet = new Lease(other, { holder: 'quiet', takeoverMs: 300, renewMs: 60_000 });
+    assert.equal(quiet.tryAcquire(), true);
+    try {
+      const room = make();
+      await sleep(100);
+      assert.equal(room.m.state, 'standby', 'a fresh lease held by another holder is not taken');
+      assert.equal(room.pubsub.calls.length, 0);
+      await active(room, 'the take-over of the quiet holder');
+    } finally {
+      quiet.release();
+    }
+  });
+});
+
+test('a mailroom whose lease is taken over goes to standby, stops pulling and publishing, and takes the lease back when it is free', T, async (t) => {
+  await withRooms(t, async ({ s, file, store, make }) => {
+    const room = make();
+    await active(room);
+    await waitFor(() => pullsOf(room) > 0, { timeoutMs: 3000, what: 'pulls' });
+
+    const other = openStore(file);
+    s.onCleanup(() => other.close());
+    // takeoverMs 0 takes the lease from a live holder; renewMs 20 keeps it.
+    const intruder = new Lease(other, { holder: 'intruder', takeoverMs: 0, renewMs: 20 });
+    try {
+      await waitFor(() => intruder.tryAcquire() === true, { timeoutMs: 3000, what: 'the intruder to take the lease' });
+      await waitFor(() => room.m.state === 'standby', { timeoutMs: 3000, what: 'the mailroom to go to standby' });
+      assert.ok(room.states.includes('standby'), `onState got standby (${room.states})`);
+      await sleep(150); // a pull that was in flight ends
+      const pulls = pullsOf(room);
+      const publishes = room.pubsub.publishes.length;
+      const id = enqueue(store, { kind: 'zzz', payload: {} });
+      room.m.kick();
+      await sleep(400);
+      assert.equal(pullsOf(room), pulls, 'no pull while on standby');
+      assert.equal(room.pubsub.publishes.length, publishes, 'no publish while on standby');
+      assert.deepEqual(await waitForResult(store, id, { timeoutMs: 50, pollMs: 10 }), { status: 'timeout' }, 'no outbox result while on standby');
+      assert.equal(room.m.state, 'standby');
+      intruder.release();
+      await active(room, 'the mailroom to take the lease back');
+      assert.deepEqual(await waitForResult(store, id, { timeoutMs: 3000, pollMs: 20 }), {
+        status: 'done',
+        result: { status: 'not-sent', reason: 'unknown request kind' },
+      });
+    } finally {
+      intruder.release();
+    }
+  });
+});
+
+// ------------------------------------------------------------ the outbox
+
+test('kick() drains the outbox at once', T, async (t) => {
+  await withRooms(t, async ({ store, make }) => {
+    const room = make({ pollMs: 60_000, retryMs: 60_000 });
+    await active(room);
+    await sleep(100);
+    const id = enqueue(store, { kind: 'zzz', payload: {} });
+    room.m.kick();
+    assert.deepEqual(await waitForResult(store, id, { timeoutMs: 2000, pollMs: 20 }), {
+      status: 'done',
+      result: { status: 'not-sent', reason: 'unknown request kind' },
+    });
+  });
+});
+
+test('a row written by another process is drained by polling, with no kick', T, async (t) => {
+  await withRooms(t, async ({ store, make }) => {
+    const room = make({ retryMs: 60_000 });
+    await active(room);
+    await sleep(100);
+    const id = enqueue(store, { kind: 'zzz', payload: {} });
+    assert.deepEqual(await waitForResult(store, id, { timeoutMs: 2000, pollMs: 20 }), {
+      status: 'done',
+      result: { status: 'not-sent', reason: 'unknown request kind' },
+    });
+  });
+});
+
+test('a deferred row is retried every retryMs: an add waits for its card, then the hello goes out', T, async (t) => {
+  await withRooms(t, async ({ store, make }) => {
+    const room = make({ pollMs: 60_000, retryMs: 100 });
+    await active(room);
+    const id = enqueue(store, { kind: 'add', payload: { code: codeOf(C) } });
+    room.m.kick();
+    await sleep(400);
+    assert.deepEqual(await waitForResult(store, id, { timeoutMs: 50, pollMs: 10 }), { status: 'timeout' }, 'deferred while no card is stored');
+    storeCard(store, cardOf(C).card);
+    assert.deepEqual(await waitForResult(store, id, { timeoutMs: 3000, pollMs: 20 }), {
+      status: 'done',
+      result: { status: 'added', id: idText(C.id), address: 'owner/mac-c/orca', account: ACCOUNT_C },
+    });
+    await waitFor(
+      () => room.pubsub.publishes.some((p) => p.topic === 'messages' && p.messages[0].attributes.k === 'hello' && p.messages[0].attributes.to === idText(C.id)),
+      { timeoutMs: 3000, what: 'the hello to C to be published' },
+    );
+  });
+});
+
+// ------------------------------------------------------------ stop and errors
+
+test('stop() ends the loops, releases the lease at once, and kick() after it does nothing', T, async (t) => {
+  await withRooms(t, async ({ s, file, store, make }) => {
+    const room = make();
+    await active(room);
+    await waitFor(() => pullsOf(room) > 0, { timeoutMs: 3000, what: 'pulls' });
+    await within(room.m.stop(), 5000, 'stop()');
+    assert.equal(room.m.state, 'stopped');
+    assert.equal(room.states.at(-1), 'stopped');
+    const other = openStore(file);
+    s.onCleanup(() => other.close());
+    const next = new Lease(other, { holder: 'next' }); // default 45 s take-over
+    assert.equal(next.tryAcquire(), true, 'the lease was released, not left to run out');
+    next.release();
+    const pulls = pullsOf(room);
+    const id = enqueue(store, { kind: 'zzz', payload: {} });
+    assert.doesNotThrow(() => room.m.kick());
+    await sleep(300);
+    assert.equal(pullsOf(room), pulls, 'no pull after stop');
+    assert.equal(room.m.state, 'stopped');
+    assert.deepEqual(await waitForResult(store, id, { timeoutMs: 50, pollMs: 10 }), { status: 'timeout' }, 'nothing drained after stop');
+  });
+});
+
+test('errors that are not a lost lease go to onError and the loops go on', T, async (t) => {
+  await withRooms(t, async ({ make }) => {
+    let inboxFails = 1;
+    let dirFails = 1;
+    const room = make({
+      hooks: {
+        pull(sub) {
+          if (sub === INBOX && inboxFails > 0) {
+            inboxFails -= 1;
+            return new Error('inbox pull broke');
+          }
+          if (sub === DIR && dirFails > 0) {
+            dirFails -= 1;
+            return new Error('directory pull broke');
+          }
+          return null;
+        },
+      },
+    });
+    await active(room);
+    await waitFor(() => room.errors.some((e) => e.message === 'inbox pull broke'), { timeoutMs: 5000, what: 'the inbox error in onError' });
+    await waitFor(() => room.errors.some((e) => e.message === 'directory pull broke'), { timeoutMs: 5000, what: 'the directory error in onError' });
+    await waitFor(() => pullsOf(room, INBOX) >= 3, { timeoutMs: 10_000, what: 'the inbox loop to go on' });
+    await waitFor(() => pullsOf(room, DIR) >= 3, { timeoutMs: 10_000, what: 'the directory loop to go on' });
+    assert.equal(room.m.state, 'active');
+    assert.ok(room.errors.every((e) => e?.code !== 'AGENT_MSG_LEASE_LOST'), 'no lost-lease error reported');
+  });
+});
+
+// ------------------------------------------------------------ the card record
+
+test('the card the mailroom publishes is recorded as { project, address, account: label, code }', T, async (t) => {
+  await withRooms(t, async ({ store, make }) => {
+    const room = make({ robot: ROBOT });
+    await active(room);
+    await waitFor(() => store.getState('card-published') !== null, { timeoutMs: 3000, what: 'the card record' });
+    assert.equal(
+      store.getState('card-published'),
+      JSON.stringify({ project: PROJECT, address: ADDRESS_A, account: ROBOT, code: friendCode({ id: A.id, ...cardKeys(A) }) }),
+    );
+  });
+});
+
+// End to end with issue 12's setup and its fakes: setup runs, its own record
+// and card are taken away, a mailroom publishes the card, and a second setup
+// finds that card fresh and publishes nothing.
+test('after the mailroom published the card, setup reports it fresh and does not publish it again', { ...T, skip: SETUP_SKIP }, async (t) => {
+  const w = world(t);
+  const first = await runSetup({ harness: 'codex', ...w.deps() });
+  assert.equal(first.ok, true, `setup: ${JSON.stringify(first.problems)}`);
+  const dir = w.dir('codex');
+  const config = JSON.parse(fs.readFileSync(path.join(dir, 'config.json'), 'utf8'));
+  const { identity, code } = identityFromFile(dir);
+  const file = path.join(dir, 'store.db');
+  const store = openStore(file);
+  try {
+    store.db.prepare(`DELETE FROM state WHERE key = 'card-published'`).run();
+    store.db.prepare('DELETE FROM cards WHERE id = ?').run(first.id);
+
+    const google = fakeGoogle({ emptyWaitMs: 10 });
+    google.addSubscription(`inbox-${first.id}`);
+    google.addSubscription(`dir-${first.id}`);
+    const pubsub = google.client('mailroom');
+    const m = startMailroom({
+      store,
+      identity,
+      project: config.project,
+      address: first.address,
+      account: config.account,
+      robot: config.robot,
+      pubsub,
+      tokens: TOKENS,
+      inboxSubscription: `inbox-${first.id}`,
+      directorySubscription: `dir-${first.id}`,
+      certs,
+      holder: 'mailroom',
+      ...FAST,
+    });
+    try {
+      await waitFor(() => store.getState('card-published') !== null, { timeoutMs: 5000, what: "the mailroom's card record" });
+    } finally {
+      await within(m.stop(), 5000, 'stop()');
+    }
+    assert.equal(pubsub.publishes.filter((p) => p.topic === 'directory').length, 1, 'the mailroom published the card');
+    assert.deepEqual(JSON.parse(store.getState('card-published')), {
+      project: config.project,
+      address: first.address,
+      account: config.robot ?? config.account,
+      code,
+    });
+  } finally {
+    store.close();
+  }
+  const mark = w.google.mark();
+  const again = await runSetup({ harness: 'codex', ...w.deps() });
+  assert.equal(again.ok, true, `second setup: ${JSON.stringify(again.problems)}`);
+  assert.equal(again.card, 'fresh');
+  assert.deepEqual(w.google.ops(w.google.since(mark), 'publish'), [], 'setup published nothing');
+});
