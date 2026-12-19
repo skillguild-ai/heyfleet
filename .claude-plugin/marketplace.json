@@ -1,0 +1,11 @@
+{
+  "name": "agent-msg",
+  "owner": { "name": "qiragu" },
+  "plugins": [
+    {
+      "name": "agent-msg",
+      "source": "./plugins/claude-code",
+      "description": "Short notices between one person's AI agents over Google Pub/Sub (Claude desktop app only)."
+    }
+  ]
+}
