@@ -1,3 +1,127 @@
 # agent-msg plugin: codex
 
 `core/` in this folder is a copy of the repo's `core/`, made by `npm run build`. Do not edit it here.
+
+The Codex plugin (issue 16). Layout as the Codex app spike (task 3) found Codex accepts it:
+
+- `plugin.json`: names the hooks file in `extensions["com.openai"].hooks` (without it Codex found no hooks).
+- `mcp.json`: the tool server, `./scripts/run-node.sh ./scripts/server.js` (a stdio command must be a `./` path).
+- `hooks/hooks.json`: the UserPromptSubmit hint hook, `scripts/hint.js`, and the PostToolUse bind hook, `scripts/bind.js`.
+- `skills/agent-msg/SKILL.md`: how to send and how to treat a notice.
+- `scripts/run-node.sh`: runs the first Node 26 or newer on PATH, then Homebrew's, then `/usr/local/bin`'s.
+- The repo's `.agents/plugins/marketplace.json` lists this folder as plugin `agent-msg` of marketplace `agent-msg`.
+
+## What it does
+
+- Tool server (`scripts/server.js`): the four tools of core (`whoami`, `send`, `inbox`, `friends`) and the mailroom
+  of the `codex` identity, under the lease. The Codex app keeps the tool server up between turns, so the mailroom
+  runs while the app has a chat loaded. No desktop notifications (the owner's choice, 2026-12-19).
+- Wake (`scripts/waker.js`, in the tool server that holds the lease): when a wake-on notice for bot B is stored and an
+  app chat is bound to B (the most recently bound one; the last to bind on a tie), it runs the app's own `codex` (the
+  executable of the tool server's parent, and only if it is the Codex CLI bundled in
+  `ChatGPT.app/Contents/Resources/codex-cli/`) as `codex queue --thread <chat> --message <text>`, with no shell and a
+  15 s limit. The open app
+  then starts a turn in that chat (about 9 s later in the trial), showing the text as a user message. The text starts
+  with `agent-msg:`, gives B's unread count and says to read them with the inbox tool; it never carries notice text.
+  - One queued wake per bot at a time: none again until that chat calls `inbox` for B, or 15 minutes after the last.
+  - Bot by bot, right before each queue, it checks again which chat is bound and which wake-on notices are still due,
+    and reserves for that chat the notices the count covers. A prompt during the queue does not hint them again; a
+    notice that arrives during the queue is hinted at the next prompt.
+  - A definite failure (no bundled `codex`, a spawn error, a non-zero exit) writes one line to the tool server's log
+    and counts as not queued: it releases this wake's reservations, the notice stays unread, and the hint shows at the
+    chat's next prompt.
+  - A timeout is an unknown outcome (the queue may have happened): one log line, the reservation stays, so that chat
+    gets no hint for those notices; they stay unread and show at the next `inbox` call.
+  - Wake-off notices, and bots no chat is bound to: no wake; the hint at the next prompt.
+  - Only the process that holds the lease wakes (checked inside the transaction that records the attempt, and again
+    right before the queue).
+  - Cost: each wake is one Codex turn (in the trial about 17,400 cached input tokens and about 60 output tokens per
+    step, two steps). It needs the Codex app open; with it closed, no tool server runs and notices wait.
+  - Side effect: running the app's bundled `codex` rewrites `~/.codex/skills/.system` (the same files, newer times),
+    as seen in the trial.
+  - Not used: `codex exec resume` in the background, which Codex refuses while the app holds the chat.
+- Bind hook (`scripts/bind.js`, PostToolUse on the agent-msg tools): when a call of `whoami` or `inbox` (with `bot`)
+  or `send` (with `from`) succeeds, it records that bot for the chat (`session_id`) with the time. A later successful
+  call naming another bot replaces it, with a line on stderr. A successful `inbox` call ends that chat's outstanding
+  wake for the bot. The skill asks the chat to call `whoami` with its bot name early, and not to answer a notice only
+  to acknowledge it, so two chats do not wake each other back and forth.
+- Hint hook (`scripts/hint.js`, UserPromptSubmit): at each prompt, it claims for that chat the current notices not
+  yet announced there and adds `agent-msg: N unread for <bot>` to the turn. A bound chat gets only its own bot's
+  line. A chat that has not named its bot yet gets one line per bot with news; the skill tells it to act only on
+  its own bot's line. The time and the binding are read inside the claim's write transaction.
+
+## On only in the Codex app
+
+Every entry point checks first, before it opens the store or writes anything:
+
+- Off when any `ORCA_` variable is set, even an empty one (Orca's Codex chats).
+- Tool server: on only when its parent process's executable lies inside `ChatGPT.app/Contents/` (the app's own
+  `codex`). The terminal `codex` and Orca's Codex chats run `codex` from elsewhere (on this Mac
+  `~/.local/bin/codex`). Off, it answers MCP with no tools.
+- Hooks: on only when the chat's record (`transcript_path`) starts with `originator` `Codex Desktop`. Orca writes
+  `orca_desktop`, the terminal `codex-tui`, `codex exec` `codex_exec`. Off, they print nothing.
+
+Limits:
+
+- Someone running the app's bundled `codex` binary by hand from a terminal (same path) turns the tool server on
+  there; a program that writes `Codex Desktop` as its originator turns the hooks on.
+- The first line of the record names the client that started the chat, not the one using it now. A chat started
+  in the app and resumed in a terminal (without `ORCA_`) still says `Codex Desktop`: there the hint hook runs and
+  can use up that chat's hint while the tools are off. The reverse, a terminal chat resumed in the app, gets no
+  hint in the app.
+- The hooks read the chat record, which Codex's docs call not a stable interface; if Codex changes its first line,
+  the hooks go quiet (off), they do not misfire.
+- The wake needs the app's bundled `codex` to be the tool server's parent, and the app open with the chat loaded.
+
+## Install, test, remove (needs the owner's yes; task 16.2)
+
+What setup does, before you run it. `agent-msg setup --harness codex`:
+
+- uses the Google account you name with `--account`, or else gcloud's active account; the project you name with
+  `--project`, or else `my-gcp-project`; and a robot account only if you name one with `--robot`;
+- creates local keys in `~/.agent-msg/codex/` (identity, config, store);
+- creates two Pub/Sub subscriptions in that project, `inbox-<id>` and `dir-<id>`, that never expire;
+- publishes this identity's card (address, keys, account) on the `directory` topic. A published card cannot be
+  recalled; it lapses after 30 days unless a mailroom refreshes it.
+
+Steps:
+
+1. Check the account, project and robot you mean to use: `gcloud config get-value account` and
+   `gcloud config get-value project`. The project needs the two shared topics `messages` and `directory`
+   (`gcloud pubsub topics list --project <project>`); setup does not create them. If they do not exist, create them
+   once, with permission: `gcloud pubsub topics create messages --project <project>` and
+   `gcloud pubsub topics create directory --message-retention-duration=31d --project <project>`.
+   Then, from a checkout of the merged repo:
+   `node core/cli.js setup --harness codex --account <your account> --project <project>` (add `--robot <email>` only
+   if you use one). `node core/cli.js doctor --harness codex` then shows the identity, the friend code, the two
+   subscription names and the mailroom.
+2. Back up Codex's settings to a new file that a second run cannot overwrite:
+   `cp -n ~/.codex/config.toml ~/.codex/config.toml.before-agent-msg-$(date +%Y%m%d-%H%M%S)`
+3. Install: `codex plugin marketplace add skillguild-ai/agent-msg`, then `codex plugin add agent-msg@agent-msg`. The repo is
+   private: if Codex cannot fetch it, give it a local checkout instead, `codex plugin marketplace add <folder>`.
+4. Quit and reopen the Codex app. In Settings > Hooks, trust the two agent-msg hooks (UserPromptSubmit and
+   PostToolUse).
+5. Test in a new app chat, opened in an unrelated folder: ask it to call agent-msg `whoami` with bot `kb`. It shows
+   an address ending in `/codex/kb` and the friend code. `doctor` shows the mailroom running.
+6. A live notice needs a second identity (for example the Claude Code plugin's). Each owner side adds the other's
+   whole friend code with `friends` (action add). Before sending, `friends` (list) on both sides must show the other
+   as `friend`. Then send a wake-on notice to `<person>/<machine>/codex/kb`: within a minute the idle chat starts a turn with a
+   message `agent-msg: 1 unread for kb …` and calls `inbox`. Send a wake-off notice: no turn starts, and the chat's
+   next prompt shows `agent-msg: 1 unread for kb`; `inbox` with bot `kb` shows the text.
+7. Switch the same chat between the app and the terminal (`codex resume` in a terminal, then back in the app), and
+   note where the hint shows (see Limits).
+
+Remove (the trial only):
+
+1. Quit the Codex app first.
+2. `codex plugin remove agent-msg@agent-msg`, then `codex plugin marketplace remove agent-msg`.
+3. Compare `~/.codex/config.toml` with the backup (`diff`), and delete only what the trial added and the commands
+   did not remove: the `[hooks.state."agent-msg@agent-msg:…"]` entries that trusting the hooks added.
+4. Reopen the app; after about a minute, `doctor` shows the mailroom not running.
+
+Removing the plugin keeps the local identity (`~/.agent-msg/codex/`) and the cloud resources (the two
+subscriptions, and the published card until it lapses). Retiring this identity for good is a separate step:
+first record the two subscription names from `doctor`, then delete `~/.agent-msg/codex/`; deleting the two
+subscriptions in Google Cloud is done separately, with permission.
+
+Codex runs an installed copy under `~/.codex/plugins/cache/`, so a change here needs `codex plugin add` again.

@@ -1,0 +1,15 @@
+{
+  "$schema": "https://agent-plugins.org/schemas/1.0.0/plugin.schema.json",
+  "name": "agent-msg",
+  "version": "0.1.0",
+  "description": "Short notices between one person's AI agents (Claude Code, Codex, Orca, Antigravity), on one machine or across machines, over the owner's own Google Pub/Sub. On only in the Codex app.",
+  "extensions": {
+    "com.openai": {
+      "interface": {
+        "displayName": "agent-msg",
+        "shortDescription": "Notices between your own agents: whoami, send, inbox, friends."
+      },
+      "hooks": "./hooks/hooks.json"
+    }
+  }
+}
