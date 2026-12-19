@@ -1,0 +1,23 @@
+{
+  "name": "agent-msg",
+  "version": "0.0.0",
+  "private": true,
+  "description": "Short notices between one person's AI agents (Claude Code, Codex, Orca) over Google Pub/Sub",
+  "type": "module",
+  "engines": {
+    "node": ">=26"
+  },
+  "scripts": {
+    "build": "node scripts/build.js",
+    "test": "node --test \"test/**/*.test.js\"",
+    "test:live": "node --test \"test/**/*.live.js\"",
+    "spec:validate": "node scripts/openspec.js validate add-agent-messaging"
+  },
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/skillguild-ai/agent-msg.git"
+  },
+  "devDependencies": {
+    "@fission-ai/openspec": "2.4.1"
+  }
+}

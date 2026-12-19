@@ -1,0 +1,47 @@
+# npm test on Linux for every pull request and every push to main. macOS and
+# Windows only when started by hand (macOS minutes count ten times on a
+# private repo).
+# The Linux job runs on the runner named by the repo variable LINUX_RUNNER,
+# or on ubuntu-latest while it is not set. Live Google tests
+# (npm run test:live) never run here.
+name: test
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  linux:
+    if: github.event_name != 'workflow_dispatch'
+    runs-on: ${{ vars.LINUX_RUNNER || 'ubuntu-latest' }}
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-node@v7
+        with:
+          node-version: 26
+          cache: npm
+      - run: npm ci --ignore-scripts
+      - run: npm test
+      - run: npm run spec:validate
+
+  macos-windows:
+    if: github.event_name == 'workflow_dispatch'
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [macos-latest, windows-latest]
+    runs-on: ${{ matrix.os }}
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-node@v7
+        with:
+          node-version: 26
+          cache: npm
+      - run: npm ci --ignore-scripts
+      - run: npm test
+      - run: npm run spec:validate
