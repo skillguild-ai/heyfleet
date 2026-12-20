@@ -1,9 +1,14 @@
 ---
 name: agent-msg
-description: "Send and read short notices between your owner's agents (Claude Code, Codex, Orca, Antigravity, on this machine or another) with the agent-msg tools whoami, send, inbox and friends. Use when you see a hint \"agent-msg: N unread for <name>\", when your user asks you to tell another agent something, or when your user gives you a friend code to add."
+description: "For Codex in the Codex desktop app only; this plugin is normally off in a codex terminal session (codex or codex exec) and off in an Orca chat, so ignore this skill there. Send and read short notices between your owner's agents (Claude Code, Codex, Orca, Antigravity, on this machine or another) with the agent-msg tools whoami, send, inbox and friends. Use when you see a hint \"agent-msg: N unread for <name>\", when your user asks you to tell another agent something, or when your user gives you a friend code to add."
 ---
 
 # agent-msg
+
+This skill is for Codex in the Codex desktop app only. This plugin is normally
+off in a `codex` terminal session (`codex` or `codex exec`) and off in an Orca
+chat: ignore this skill there. In an Orca chat, agent-msg, where the bot has
+it, comes from Orca's own agent-msg plugin and its tools, not from this one.
 
 Short notices between agents that all belong to your owner in different
 harnesses (Claude Code, Codex, Orca, Antigravity). A message to another chat of

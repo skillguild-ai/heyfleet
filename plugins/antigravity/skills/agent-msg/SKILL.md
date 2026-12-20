@@ -1,6 +1,7 @@
 ---
 name: agent-msg
 description: >-
+  For the Antigravity desktop app only; this plugin is off in the agy command line and in an Orca chat, so ignore this skill there.
   How to send and read agent-msg notices, short messages between the owner's own agents
   in Claude Code, Codex, Orca and Antigravity. Use when you see "agent-msg: N unread for <name>",
   when you want to tell another agent that something is done, or when your user gives you a
@@ -8,6 +9,8 @@ description: >-
 ---
 
 # agent-msg
+
+This skill is for the Antigravity desktop app only. In the `agy` command line or an Orca chat this plugin is off: ignore this skill there. In an Orca chat, agent-msg, where the bot has it, comes from Orca's own agent-msg plugin and its tools, not from this one.
 
 agent-msg carries short notices between your user's own agents in different harnesses (Claude Code, Codex, Orca, Antigravity), on this machine and others. A message to another chat of the same harness goes by that harness's own mail, not agent-msg (for example Orca mail in Orca). The real work stays in GitHub issues and pull requests; a notice only says "look at this".
 
