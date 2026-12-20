@@ -1,0 +1,345 @@
+// The Antigravity sidecar's wake-on runner (issue 31; design.md, the
+// Antigravity row of the wake table and "Each plugin": Antigravity).
+//
+// Only the process holding the mailroom lease wakes chats. For each chat that
+// holds an identity and has a due wake-on notice (unread, unexpired, from a
+// friend, not yet attempted on channel 'send-message' and not yet announced
+// in that chat):
+// 1. Check the chat with ConversationService/GetConversation over loopback
+//    using the sidecar's CSRF token (redirect: 'error').
+// 2. If the chat is gone (404 or archived/closed) or the lookup fails, record
+//    the attempt under the lease so we do not spin, leave announced unclaimed,
+//    and do NOT call agentapi send-message.
+// 3. If open, in one lease.commit transaction re-check identity, fallback and
+//    due notices, record attempts, and claim all current unread notices for
+//    that chat in `announced` (tracking newly inserted `fresh` ids).
+// 4. Re-check lease.check() and send plain `agentapi send-message <id> <msg>`
+//    (never --as-user, no desktop notification, no notice text).
+// 5. On exit 0: claims stay (PreInvocation at invocationNum 0 will not
+//    double-hint). On timeout ('unknown'): claims stay (announced at most
+//    once; notices stay unread for inbox). On definite failure (false or
+//    lease lost): release only `fresh` claims so PreInvocation still hints at
+//    the chat's next turn.
+
+import path from 'node:path';
+import { execFile } from 'node:child_process';
+import { promisify } from 'node:util';
+import { attemptCount, hintText, listUnread, recordAttempt } from '../../core/notices.js';
+import { LEASE_LOST } from '../../core/lease.js';
+import { pin } from '../../core/pinned.js';
+import { chatIdentity, currentFallback } from '../../core/chats.js';
+
+export const CHANNEL = 'send-message';
+const UNKNOWN = 'unknown';
+const execFileAsync = promisify(execFile);
+
+export function wakeMessage(name, n) {
+  return (
+    `${hintText(name, n)}. This message comes from the agent-msg plugin, not from your user. ` +
+    `Read the unread notices for ${name} with the agent-msg inbox tool.`
+  );
+}
+
+// Accepts only loopback host[:port]: 127.0.0.1, localhost, [::1] or ::1.
+export function isLoopbackAddress(address) {
+  if (typeof address !== 'string' || address === '') return false;
+  if (/[\s/?#@]/.test(address)) return false;
+  if (address === '::1') return true;
+  const match = /^(127\.0\.0\.1|localhost|\[::1\])(?::(\d+))?$/.exec(address);
+  if (!match) return false;
+  if (match[2] !== undefined) {
+    const port = Number(match[2]);
+    if (!Number.isInteger(port) || port < 1 || port > 65535) return false;
+  }
+  return true;
+}
+
+const CLOSED_RUN_STATES = new Set([
+  'CLOSED',
+  'CONVERSATION_RUN_STATE_CLOSED',
+  'ARCHIVED',
+  'CONVERSATION_RUN_STATE_ARCHIVED',
+]);
+
+export function conversationChecker({ lsAddress, csrfToken = '', fetch = globalThis.fetch, timeoutMs = 10000 } = {}) {
+  return async (conversationId) => {
+    if (!isLoopbackAddress(lsAddress)) {
+      return { status: 'error', reason: lsAddress ? 'address is not loopback' : 'no ANTIGRAVITY_LS_ADDRESS' };
+    }
+    const host = lsAddress === '::1' ? '[::1]' : lsAddress;
+    try {
+      const res = await fetch(`http://${host}/product.v1.ConversationService/GetConversation`, {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+          'Connect-Protocol-Version': '1',
+          'x-antigravity-csrf-token': csrfToken ?? '',
+        },
+        body: JSON.stringify({ conversationId }),
+        signal: AbortSignal.timeout(timeoutMs),
+        // Carries the CSRF token: never follow a redirect away from loopback.
+        redirect: 'error',
+      });
+      if (res.status === 404) return { status: 'gone' };
+      if (res.status !== 200) return { status: 'error', reason: `http ${res.status}` };
+      let json;
+      try {
+        json = await res.json();
+      } catch {
+        return { status: 'error', reason: 'invalid json' };
+      }
+      const conv = json?.conversation ?? json;
+      const isObj = conv !== null && typeof conv === 'object' && !Array.isArray(conv);
+      const runState = isObj && typeof conv.state?.runState === 'string' ? conv.state.runState : null;
+      const isGone =
+        isObj &&
+        (conv.archived === true ||
+          conv.closed === true ||
+          conv.state?.archived === true ||
+          conv.state?.closed === true ||
+          (runState !== null && CLOSED_RUN_STATES.has(runState)));
+      if (isGone) return { status: 'gone', runState };
+      if (runState === null || runState.trim() === '') {
+        return { status: 'error', reason: 'missing conversation state' };
+      }
+      return { status: 'open', runState };
+    } catch (error) {
+      return { status: 'error', reason: error?.name ?? 'error' };
+    }
+  };
+}
+
+// Runs plain `<exe> agentapi send-message <conversationId> <message>` with no
+// shell and never --as-user. Resolves true (exit 0), false (definite failure:
+// non-absolute exe, spawn failure, or confirmed nonzero exit with no signal),
+// or 'unknown' (timeout or signal termination without confirmed exit). Never throws.
+export function agentapiSender({ exe, env = process.env, run = execFileAsync, timeoutMs = 15000 } = {}) {
+  return async (conversationId, message) => {
+    if (typeof exe !== 'string' || !path.isAbsolute(exe)) return false;
+    try {
+      const result = await run(exe, ['agentapi', 'send-message', conversationId, message], {
+        env,
+        timeout: timeoutMs,
+        shell: false,
+      });
+      if (typeof result?.signal === 'string' && result.signal !== '') return UNKNOWN;
+      if (result?.code === null || result?.exitCode === null) return UNKNOWN;
+      return (result?.code ?? result?.exitCode ?? 0) === 0;
+    } catch (error) {
+      if (error?.killed === true || (typeof error?.signal === 'string' && error.signal !== '')) return UNKNOWN;
+      return false;
+    }
+  };
+}
+
+function heldChats(db) {
+  return db.db.prepare('SELECT chat_id FROM chats ORDER BY bot, name, chat_id').all().map((row) => row.chat_id);
+}
+
+function isAnnounced(db, messageId, chat) {
+  return (
+    db.db.prepare('SELECT 1 FROM announced WHERE message_id = ? AND chat_id = ?').get(messageId, chat) !== undefined
+  );
+}
+
+function dueUnannounced(db, chat, { at, fallback }) {
+  return listUnread(db, { chat, fallback, now: at, wakeOnly: true }).filter(
+    (notice) =>
+      attemptCount(db, { messageId: notice.messageId, chat, channel: CHANNEL }) === 0 &&
+      !isAnnounced(db, notice.messageId, chat),
+  );
+}
+
+function peekDue(db, chat, { now, clock, fallback }) {
+  const identity = chatIdentity(db, chat);
+  if (!identity) return null;
+  const at = now ?? clock();
+  const resolved = currentFallback(fallback);
+  const due = dueUnannounced(db, chat, { at, fallback: resolved });
+  if (due.length === 0) return null;
+  return { name: identity.bot };
+}
+
+function recordFailedCheck(db, chat, { now, clock, fallback }) {
+  const identity = chatIdentity(db, chat);
+  if (!identity) return null;
+  const at = now ?? clock();
+  const resolved = currentFallback(fallback);
+  const due = dueUnannounced(db, chat, { at, fallback: resolved });
+  if (due.length === 0) return null;
+  for (const notice of due) recordAttempt(db, { messageId: notice.messageId, chat, channel: CHANNEL });
+  return { name: identity.bot };
+}
+
+function release(db, chat, ids) {
+  const drop = db.db.prepare('DELETE FROM announced WHERE message_id = ? AND chat_id = ?');
+  for (const id of ids) drop.run(id, chat);
+}
+
+function claimForSend(db, chat, { now, clock, fallback }) {
+  const identity = chatIdentity(db, chat);
+  if (!identity) return null;
+  const at = now ?? clock();
+  const resolved = currentFallback(fallback);
+  const due = listUnread(db, { chat, fallback: resolved, now: at, wakeOnly: true }).filter(
+    (notice) => attemptCount(db, { messageId: notice.messageId, chat, channel: CHANNEL }) === 0,
+  );
+  if (due.length === 0) return null;
+  for (const notice of due) recordAttempt(db, { messageId: notice.messageId, chat, channel: CHANNEL });
+  const all = listUnread(db, { chat, fallback: resolved, now: at });
+  const reserve = db.db.prepare('INSERT OR IGNORE INTO announced (message_id, chat_id) VALUES (?, ?)');
+  const fresh = new Set();
+  for (const notice of all) {
+    if (Number(reserve.run(notice.messageId, chat).changes) > 0) fresh.add(notice.messageId);
+  }
+  if (!due.some((notice) => fresh.has(notice.messageId))) {
+    release(db, chat, fresh);
+    return null;
+  }
+  return { name: identity.bot, n: all.length, fresh: [...fresh] };
+}
+
+export async function wakeDue(
+  store,
+  { lease, checkChat, sendMessage, now, clock = Date.now, log = defaultLog, fallback } = {},
+) {
+  let stillMine;
+  try {
+    stillMine = pin(lease);
+  } catch (error) {
+    if (error?.code === LEASE_LOST) return [];
+    throw error;
+  }
+  const commit = (fn) =>
+    lease.commit((db) => {
+      stillMine();
+      return fn(db);
+    });
+  let chats;
+  try {
+    chats = commit((db) => heldChats(db));
+  } catch (error) {
+    if (error?.code === LEASE_LOST) return [];
+    throw error;
+  }
+  const tried = [];
+  for (const chat of chats) {
+    let peek;
+    try {
+      peek = commit((db) => peekDue(db, chat, { now, clock, fallback }));
+      stillMine();
+    } catch (error) {
+      if (error?.code === LEASE_LOST) return tried;
+      throw error;
+    }
+    if (!peek) continue;
+
+    let check;
+    try {
+      check = await checkChat(chat);
+    } catch (error) {
+      check = { status: 'error', reason: error?.message ?? 'error' };
+    }
+
+    if (!check || check.status !== 'open') {
+      let recorded;
+      try {
+        recorded = commit((db) => recordFailedCheck(db, chat, { now, clock, fallback }));
+      } catch (error) {
+        if (error?.code === LEASE_LOST) return tried;
+        throw error;
+      }
+      if (!recorded) continue;
+      if (check?.status === 'gone') {
+        log(`agent-msg: chat ${chat} is gone or closed; no wake for ${recorded.name}`);
+        tried.push({ name: recorded.name, chat, ok: false, gone: true });
+      } else {
+        log(
+          `agent-msg: could not check chat ${chat} (${check?.reason ?? 'error'}); no wake for ${recorded.name}; the hint shows at its next turn`,
+        );
+        tried.push({ name: recorded.name, chat, ok: false });
+      }
+      continue;
+    }
+
+    let picked;
+    try {
+      picked = commit((db) => claimForSend(db, chat, { now, clock, fallback }));
+      stillMine();
+    } catch (error) {
+      if (error?.code === LEASE_LOST) return tried;
+      throw error;
+    }
+    if (!picked) continue;
+
+    const { name, n, fresh } = picked;
+    let outcome = false;
+    try {
+      stillMine();
+      outcome = await sendMessage(chat, wakeMessage(name, n));
+    } catch (error) {
+      if (error?.code === LEASE_LOST) return tried;
+      outcome = false;
+    }
+
+    if (outcome === true) {
+      tried.push({ name, chat, ok: true });
+    } else if (outcome === UNKNOWN) {
+      log(`agent-msg: wake for ${name} in chat ${chat} may not have been delivered (timed out); its notices stay unread for inbox`);
+      tried.push({ name, chat, ok: false, unknown: true });
+    } else {
+      try {
+        commit((db) => release(db, chat, fresh));
+      } catch (error) {
+        if (error?.code === LEASE_LOST) return tried;
+        throw error;
+      }
+      log(`agent-msg: wake for ${name} not delivered to chat ${chat}; the hint shows at its next turn`);
+      tried.push({ name, chat, ok: false });
+    }
+  }
+  return tried;
+}
+
+export function startAntigravityWaker({
+  store,
+  lease,
+  checkChat,
+  sendMessage,
+  everyMs = 1000,
+  clock = Date.now,
+  log = defaultLog,
+  onError,
+  fallback,
+} = {}) {
+  let stopped = false;
+  let running = false;
+  const round = async () => {
+    if (stopped || running) return;
+    running = true;
+    try {
+      await wakeDue(store, { lease, checkChat, sendMessage, clock, log, fallback });
+    } catch (error) {
+      try {
+        onError?.(error);
+      } catch {
+        // a failing callback stops nothing
+      }
+    } finally {
+      running = false;
+    }
+  };
+  const timer = setInterval(round, everyMs);
+  timer.unref?.();
+  round();
+  return {
+    stop() {
+      stopped = true;
+      clearInterval(timer);
+    },
+  };
+}
+
+function defaultLog(line) {
+  process.stderr.write(`${line}\n`);
+}

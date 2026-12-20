@@ -228,7 +228,7 @@ export function createTools({
 
   async function queueNotice(payload) {
     const requestId = enqueue(store, { kind: 'notice', payload });
-    kick();
+    kick(requestId);
     return sendResult(payload, await wait(requestId));
   }
 
@@ -246,7 +246,7 @@ export function createTools({
     if (!row) return notSent('no earlier send with that id');
     const payload = JSON.parse(row.payload);
     if (row.status === 'pending') {
-      kick();
+      kick(row.request_id);
       return sendResult(payload, await wait(row.request_id));
     }
     const earlier = JSON.parse(row.result ?? 'null');
@@ -398,7 +398,7 @@ export function createTools({
       return { status: 'already-friends', text: `already friends with ${pinnedAddress(store, friend.id, { now: clock() }) ?? card?.address ?? code}` };
     }
     const requestId = enqueue(store, { kind: 'add', payload: { code } });
-    kick();
+    kick(requestId);
     if (!card) {
       return { status: 'waiting-for-card', text: 'kept: no card with this code has arrived yet; the hello goes out when it does' };
     }

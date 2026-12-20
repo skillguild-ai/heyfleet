@@ -1,0 +1,8 @@
+{
+  "mcpServers": {
+    "msg": {
+      "command": "/bin/sh",
+      "args": ["${PLUGIN_ROOT}/scripts/run-node.sh", "${PLUGIN_ROOT}/scripts/server.js"]
+    }
+  }
+}

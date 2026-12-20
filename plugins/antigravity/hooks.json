@@ -1,0 +1,34 @@
+{
+  "agent-msg-session": {
+    "SessionStart": [
+      {
+        "type": "command",
+        "command": "/bin/sh ./scripts/run-node.sh ./hooks/session-start.js",
+        "timeout": 10
+      }
+    ]
+  },
+  "agent-msg-hint": {
+    "PreInvocation": [
+      {
+        "type": "command",
+        "command": "/bin/sh ./scripts/run-node.sh ./hooks/pre-invocation.js",
+        "timeout": 10
+      }
+    ]
+  },
+  "agent-msg-ticket": {
+    "PreToolUse": [
+      {
+        "matcher": "call_mcp_tool|mcp_.*",
+        "hooks": [
+          {
+            "type": "command",
+            "command": "/bin/sh ./scripts/run-node.sh ./hooks/pre-tool-use.js",
+            "timeout": 10
+          }
+        ]
+      }
+    ]
+  }
+}

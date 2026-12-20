@@ -1,0 +1,235 @@
+// Pub/Sub REST over fetch (design.md, "Talking to Google without a library";
+// issue 8). Tokens come from the caller's token helper (core/gcloud-tokens.js)
+// for a named account. The token goes only into the Authorization header.
+// Nothing here logs, and no error carries a token, message data, an attribute
+// value or the text of Google's answer.
+import { setTimeout as delay } from 'node:timers/promises';
+
+export const MAX_PULL_MESSAGES = 50;
+export const ACK_DEADLINE_SECONDS = 60;
+export const RETENTION_SECONDS = 604800; // 7 days
+
+const PULL_TIMEOUT_LIMIT_MS = 45000; // the lease expires after 45 s (design.md)
+const MAX_BACKOFF_MS = 60000;
+
+const RETRYABLE = new Set(['RATE_LIMITED', 'UNAVAILABLE', 'TIMEOUT', 'NETWORK']);
+
+export class PubSubError extends Error {
+  constructor(code, message, status) {
+    super(message);
+    this.name = 'PubSubError';
+    this.code = code;
+    this.status = status;
+    this.retryable = RETRYABLE.has(code);
+  }
+}
+
+function codeFor(status) {
+  if (status === 401) return 'UNAUTHENTICATED';
+  if (status === 403) return 'PERMISSION_DENIED';
+  if (status === 404) return 'NOT_FOUND';
+  if (status === 409) return 'ALREADY_EXISTS';
+  if (status === 429) return 'RATE_LIMITED';
+  if (status >= 500 && status <= 599) return 'UNAVAILABLE';
+  return 'BAD_REQUEST';
+}
+
+const ID = /^[a-z2-7]{26}$/;
+
+export function inboxFilter(id) {
+  if (typeof id !== 'string' || !ID.test(id)) throw new TypeError('inboxFilter needs a 26-character lowercase base32 id');
+  return `attributes.to = "${id}"`;
+}
+
+export function backoffMs(attempt) {
+  return Math.min(1000 * 2 ** attempt, MAX_BACKOFF_MS);
+}
+
+const NAME = /^[A-Za-z][A-Za-z0-9._~+%-]{2,254}$/;
+
+function needName(name, what, op) {
+  if (typeof name !== 'string' || !NAME.test(name) || name.toLowerCase().startsWith('goog')) {
+    throw new TypeError(`${op} needs a valid ${what} name`);
+  }
+}
+
+const needText = (value, what) => {
+  if (typeof value !== 'string' || !value) throw new TypeError(`createPubSub needs ${what}`);
+};
+
+export function createPubSub({
+  project,
+  account,
+  impersonate,
+  tokens,
+  endpoint = 'https://pubsub.googleapis.com',
+  timeoutMs = 30000,
+  pullTimeoutMs = 40000,
+  attempts = 3,
+  sleep = delay,
+  random = Math.random,
+} = {}) {
+  needText(project, 'project');
+  needText(account, 'account');
+  if (typeof tokens?.accessToken !== 'function') throw new TypeError('createPubSub needs tokens');
+  if (!(pullTimeoutMs > 0 && pullTimeoutMs < PULL_TIMEOUT_LIMIT_MS)) {
+    throw new TypeError(`createPubSub needs pullTimeoutMs above 0 and under ${PULL_TIMEOUT_LIMIT_MS}`);
+  }
+  if (!Number.isInteger(attempts) || attempts < 1) throw new TypeError('createPubSub needs attempts of 1 or more');
+  const base = `${endpoint.replace(/\/+$/, '')}/v1/projects/${encodeURIComponent(project)}`;
+  const pulling = new Set();
+
+  // guard, when given, runs after the token lookup and before each request,
+  // retries included. If it throws, its error propagates at once: no request,
+  // no retry (the mailroom passes its lease check, issue 13).
+  async function once(op, name, method, path, body, timeout, guard) {
+    const token = await tokens.accessToken({ account, impersonate });
+    guard?.();
+    const headers = { Authorization: `Bearer ${token}` };
+    if (body !== undefined) headers['Content-Type'] = 'application/json';
+    let res;
+    try {
+      res = await fetch(base + path, {
+        method,
+        headers,
+        body: body === undefined ? undefined : JSON.stringify(body),
+        signal: AbortSignal.timeout(timeout),
+      });
+    } catch (err) {
+      if (err?.name === 'TimeoutError') throw new PubSubError('TIMEOUT', `${op} ${name}: no answer within ${timeout} ms`);
+      const error = new PubSubError('NETWORK', `${op} ${name}: request failed (${err?.cause?.code ?? err?.name ?? 'error'})`);
+      // The cause's code (ENOTFOUND, ECONNREFUSED, ...) tells a publish that
+      // never left this machine from one whose answer was lost (issue 14).
+      error.networkCode = err?.cause?.code;
+      throw error;
+    }
+    if (!res.ok) {
+      // The status decides the error; the body is dropped unread, so a
+      // body cut off after a 403 is still a 403.
+      const code = codeFor(res.status);
+      await res.body?.cancel().catch(() => {});
+      throw new PubSubError(code, `${op} ${name}: HTTP ${res.status} ${code}`, res.status);
+    }
+    let text;
+    try {
+      text = await res.text();
+    } catch (err) {
+      if (err?.name === 'TimeoutError') throw new PubSubError('TIMEOUT', `${op} ${name}: no answer within ${timeout} ms`);
+      throw new PubSubError('NETWORK', `${op} ${name}: answer cut off`);
+    }
+    let json;
+    try {
+      json = text ? JSON.parse(text) : {};
+    } catch {
+      json = undefined;
+    }
+    if (json === null || typeof json !== 'object' || Array.isArray(json)) {
+      throw new PubSubError('BAD_RESPONSE', `${op} ${name}: answer is not a JSON object`, res.status);
+    }
+    return json;
+  }
+
+  // Retries a retryable error up to `tries` in all, with jitter: each sleep
+  // lies between half and all of backoffMs(attempt), so clients that fail
+  // together do not retry together.
+  async function call(op, name, method, path, body, timeout = timeoutMs, tries = attempts, guard = undefined) {
+    for (let attempt = 0; ; attempt++) {
+      try {
+        return await once(op, name, method, path, body, timeout, guard);
+      } catch (err) {
+        if (!(err instanceof PubSubError) || !err.retryable || attempt + 1 >= tries) throw err;
+        await sleep(Math.round(backoffMs(attempt) * (0.5 + random() / 2)));
+      }
+    }
+  }
+
+  async function publish(topic, messages, { guard } = {}) {
+    needName(topic, 'topic', 'publish');
+    if (!Array.isArray(messages) || messages.length === 0) throw new TypeError('publish needs a non-empty array of messages');
+    const body = {
+      messages: messages.map((message) => {
+        if (!(message?.data instanceof Uint8Array)) throw new TypeError('publish needs data as bytes');
+        const attributes = message.attributes ?? {};
+        if (typeof attributes !== 'object' || Array.isArray(attributes)) throw new TypeError('publish needs attributes as an object');
+        for (const value of Object.values(attributes)) {
+          if (typeof value !== 'string') throw new TypeError('publish needs string attribute values');
+        }
+        const data = Buffer.from(message.data.buffer, message.data.byteOffset, message.data.byteLength).toString('base64');
+        return { data, attributes: { ...attributes } };
+      }),
+    };
+    // One attempt only, always. If Google accepted a publish and the reply was
+    // lost, a retry here could make a second Pub/Sub message, and a later
+    // error would hide the first unknown outcome. The caller (the outbox
+    // drain, issue 9) retries with the same message id, and the receiver drops
+    // a repeat by that id.
+    const json = await call('publish', topic, 'POST', `/topics/${topic}:publish`, body, timeoutMs, 1, guard);
+    if (!Array.isArray(json.messageIds)) throw new PubSubError('BAD_RESPONSE', `publish ${topic}: answer has no messageIds`);
+    return json.messageIds;
+  }
+
+  async function pull(subscription, { maxMessages = MAX_PULL_MESSAGES, guard } = {}) {
+    needName(subscription, 'subscription', 'pull');
+    if (!Number.isInteger(maxMessages) || maxMessages < 1 || maxMessages > MAX_PULL_MESSAGES) {
+      throw new TypeError(`pull needs maxMessages from 1 to ${MAX_PULL_MESSAGES}`);
+    }
+    if (pulling.has(subscription)) throw new PubSubError('BUSY', `pull ${subscription}: a pull is already in flight`);
+    pulling.add(subscription);
+    try {
+      const json = await call('pull', subscription, 'POST', `/subscriptions/${subscription}:pull`, { maxMessages }, pullTimeoutMs, attempts, guard);
+      const received = json.receivedMessages ?? [];
+      if (!Array.isArray(received)) throw new PubSubError('BAD_RESPONSE', `pull ${subscription}: receivedMessages is not a list`);
+      return received.map((item) => {
+        const message = item?.message ?? {};
+        return {
+          ackId: item?.ackId,
+          messageId: message.messageId,
+          publishTime: message.publishTime,
+          data: Buffer.from(message.data ?? '', 'base64'),
+          attributes: message.attributes ?? {},
+        };
+      });
+    } finally {
+      pulling.delete(subscription);
+    }
+  }
+
+  async function acknowledge(subscription, ackIds, { guard } = {}) {
+    needName(subscription, 'subscription', 'acknowledge');
+    if (!Array.isArray(ackIds) || ackIds.length === 0 || !ackIds.every((id) => typeof id === 'string' && id)) {
+      throw new TypeError('acknowledge needs a non-empty array of ack ids');
+    }
+    await call('acknowledge', subscription, 'POST', `/subscriptions/${subscription}:acknowledge`, { ackIds }, timeoutMs, attempts, guard);
+  }
+
+  async function seek(subscription, time, { guard } = {}) {
+    needName(subscription, 'subscription', 'seek');
+    const ms = time instanceof Date ? time.getTime() : time;
+    if (typeof ms !== 'number' || !Number.isFinite(ms)) throw new TypeError('seek needs a Date or Unix milliseconds');
+    await call('seek', subscription, 'POST', `/subscriptions/${subscription}:seek`, { time: new Date(ms).toISOString() }, timeoutMs, attempts, guard);
+  }
+
+  async function getSubscription(subscription) {
+    needName(subscription, 'subscription', 'getSubscription');
+    try {
+      return await call('getSubscription', subscription, 'GET', `/subscriptions/${subscription}`);
+    } catch (err) {
+      if (err instanceof PubSubError && err.code === 'NOT_FOUND') return null;
+      throw err;
+    }
+  }
+
+  async function createSubscription(subscription, { topic, filter } = {}) {
+    needName(subscription, 'subscription', 'createSubscription');
+    needName(topic, 'topic', 'createSubscription');
+    if (filter !== undefined && typeof filter !== 'string') throw new TypeError('createSubscription needs filter as a string');
+    const body = { topic: `projects/${project}/topics/${topic}` };
+    if (filter !== undefined) body.filter = filter;
+    body.ackDeadlineSeconds = ACK_DEADLINE_SECONDS;
+    body.messageRetentionDuration = `${RETENTION_SECONDS}s`;
+    body.expirationPolicy = {}; // no ttl: never expires
+    return call('createSubscription', subscription, 'PUT', `/subscriptions/${subscription}`, body);
+  }
+
+  return { publish, pull, acknowledge, seek, getSubscription, createSubscription };
+}

@@ -4,7 +4,7 @@ Short notices between one person's AI agents (Claude Code, Codex, Orca, Antigrav
 ## Layout
 
 - `core/`: the shared core. Edit it here only.
-- `plugins/claude-code/`, `plugins/codex/`, `plugins/orca/`: one native plugin per harness; `plugins/antigravity/` comes with task 22. Each holds a committed copy of `core/` in its own `core/`, so an installed plugin needs no checkout of this repo.
+- `plugins/claude-code/`, `plugins/codex/`, `plugins/orca/`, `plugins/antigravity/`: one native plugin per harness. Each holds a committed copy of `core/` in its own `core/`, so an installed plugin needs no checkout of this repo.
 - `openspec/`: the spec (`changes/add-agent-messaging/`).
 
 ## Setup

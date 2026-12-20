@@ -1,0 +1,485 @@
+// Key rotation for one identity (issue 18; spec identity-and-friends "New
+// keys keep the same inbox", harness-plugins "Setup and doctor"; design.md
+// "On each machine" and "Friend states").
+//
+// `agent-msg rotate --harness <h>` is owner-only like setup (no agent tool):
+// - Phase 1 checks everything and writes nothing: harness, Node 26, valid
+//   identity.json, valid config.json (person and machine matching the wire
+//   address rule, project, account), store.db, valid clock, and gcloud login
+//   (and robot impersonation when configured).
+// - Phase 2 stages the transition durably before replacing identity.json so a
+//   crash or failed outbox insert can be recovered without losing the old-key
+//   signatures or keeping any old signing seed on disk:
+//   1. If `state['pending-rotation']` already exists in store.db, recover it
+//      (finish renaming identity.next.json if needed, insert all staged rotate
+//      rows into outbox and clear `pending-rotation` in one transaction).
+//   2. Otherwise prepare new seeds in `identity.next.json` (mode 0600, no old
+//      signing seeds), encode the new card and sign every current friend's
+//      rotate message in memory using the old signing seeds, commit the staged
+//      rotate rows under `state['pending-rotation']` (no seeds in store.db),
+//      atomically rename `identity.next.json` -> `identity.json`, then commit
+//      all staged rotate rows to `outbox` and delete `pending-rotation` in one
+//      SQLite transaction.
+// - Phase 3 publishes the new card under the lease (and drains the outbox)
+//   when the lease is free, or waits up to leaseWaitMs for a running mailroom
+//   to publish it. It never steals a live holder's lease. Reports exact
+//   queued, published and pending counts from the outbox.
+
+import fs from 'node:fs';
+import os from 'node:os';
+import path from 'node:path';
+import { randomBytes } from 'node:crypto';
+import { setTimeout as delay } from 'node:timers/promises';
+import { agentMsgDir, readIdentity, prepareRotation, finishRotation } from './identity.js';
+import { createTokenHelper } from './gcloud-tokens.js';
+import { createPubSub } from './pubsub.js';
+import { openStore, inTransaction } from './store.js';
+import { Lease } from './lease.js';
+import {
+  cardKeys,
+  getCard,
+  publishCard,
+  publishedCard,
+  CARD_LIFETIME_MS,
+  CARD_REFRESH_MS,
+} from './directory.js';
+import { encodeSigned } from './wire.js';
+import { signBoth } from './signature.js';
+import { friendCode } from './friend-code.js';
+import { idText, idFromText } from './friends.js';
+import { runOutbox } from './outbox.js';
+import { createPublisher } from './publisher.js';
+import { HARNESSES, CONFIG_FILE } from './setup.js';
+
+const STORE_FILE = 'store.db';
+const PENDING_ROTATION_KEY = 'pending-rotation';
+const NEED_NODE = 26;
+const WEEK = 7 * 24 * 60 * 60 * 1000;
+const ZERO_ID = Buffer.alloc(16);
+const PART = /^[a-z0-9-]{1,32}$/;
+const LOGIN = 'run: gcloud auth login';
+
+const major = (version) => Number(/^v?(\d+)\./.exec(String(version))?.[1] ?? NaN);
+const text = (value) => (typeof value === 'string' && value ? value : undefined);
+const runSetup = (harness) => `run agent-msg setup --harness ${harness}`;
+
+function needHarness(harness) {
+  if (!HARNESSES.includes(harness)) {
+    throw new TypeError(`rotate needs a harness: one of ${HARNESSES.join(', ')}`);
+  }
+}
+
+function executable(file, platform) {
+  try {
+    if (!fs.statSync(file).isFile()) return false;
+    if (platform !== 'win32') fs.accessSync(file, fs.constants.X_OK);
+    return true;
+  } catch {
+    return false;
+  }
+}
+
+const namesOf = (name, platform) => (platform === 'win32' ? [`${name}.exe`, `${name}.cmd`, name] : [name]);
+
+function findGcloud(gcloud, env, platform) {
+  if (gcloud.includes('/') || gcloud.includes(path.sep)) {
+    const file = path.resolve(gcloud);
+    return executable(file, platform) ? file : null;
+  }
+  for (const dir of String(env.PATH ?? env.Path ?? '').split(path.delimiter)) {
+    if (!dir) continue;
+    for (const n of namesOf(gcloud, platform)) {
+      const file = path.resolve(dir, n);
+      if (executable(file, platform)) return file;
+    }
+  }
+  return null;
+}
+
+function readConfig(dir) {
+  const file = path.join(dir, CONFIG_FILE);
+  if (!fs.existsSync(file)) return { config: null };
+  let parsed;
+  try {
+    parsed = JSON.parse(fs.readFileSync(file, 'utf8'));
+  } catch {
+    return { damaged: `${file} is not valid JSON: fix or delete it, then run setup again.` };
+  }
+  if (parsed === null || typeof parsed !== 'object' || Array.isArray(parsed)) {
+    return { damaged: `${file} does not hold a setup: fix or delete it, then run setup again.` };
+  }
+  return { config: parsed };
+}
+
+const sameCard = (a, b) =>
+  a !== null && b !== null && a.project === b.project && a.address === b.address && a.account === b.account && a.code === b.code;
+const sameKeys = (a, b) => Object.keys(b).every((k) => a?.[k] && Buffer.from(a[k]).equals(Buffer.from(b[k])));
+
+function cardFresh(store, { identity, wanted, now }) {
+  if (!sameCard(publishedCard(store), wanted)) return false;
+  const own = getCard(store, { id: identity.id }, { now });
+  return (
+    own !== null &&
+    !own.stale &&
+    now - own.created < CARD_REFRESH_MS &&
+    own.address === wanted.address &&
+    own.account === wanted.account &&
+    sameKeys(own.keys, cardKeys(identity))
+  );
+}
+
+function outboxCounts(store, requestIds) {
+  if (!store || requestIds.length === 0) {
+    return { friendsQueued: 0, friendsPublished: 0, friendsPending: 0 };
+  }
+  const select = store.db.prepare('SELECT status, result FROM outbox WHERE request_id = ?');
+  let friendsQueued = 0;
+  let friendsPublished = 0;
+  let friendsPending = 0;
+  for (const requestId of requestIds) {
+    const row = select.get(requestId);
+    if (!row) continue;
+    friendsQueued += 1;
+    if (row.status === 'pending') {
+      friendsPending += 1;
+    } else if (row.status === 'done') {
+      try {
+        if (JSON.parse(row.result ?? 'null')?.status === 'published') friendsPublished += 1;
+      } catch {
+        // leave uncounted
+      }
+    }
+  }
+  return { friendsQueued, friendsPublished, friendsPending };
+}
+
+const gcloudMissing = (gcloud) => `${gcloud} was not found: install the Google Cloud CLI (gcloud), sign in, then try again.`;
+const gcloudBroken = (error) => `gcloud could not be run (${error?.message ?? error}): check the gcloud install, then try again.`;
+
+export async function rotate(options = {}) {
+  const { harness } = options;
+  needHarness(harness);
+  const home = options.home ?? os.homedir();
+  const env = options.env ?? process.env;
+  const gcloud = options.gcloud ?? 'gcloud';
+  const platform = options.platform ?? process.platform;
+  const nodeVersion = options.nodeVersion ?? process.versions.node;
+  const now = options.now ?? Date.now;
+  const sleep = options.sleep ?? delay;
+  const leaseWaitMs = options.leaseWaitMs ?? 60_000;
+  const leasePollMs = options.leasePollMs ?? 1000;
+  const dir = agentMsgDir(harness, { home });
+  const storeFile = path.join(dir, STORE_FILE);
+  const problems = [];
+
+  // ---------------- phase 1: checks; nothing is written
+
+  if (!(major(nodeVersion) >= NEED_NODE)) {
+    problems.push(`this is Node ${nodeVersion}; agent-msg needs Node 26 or newer.`);
+  }
+
+  let at;
+  try {
+    at = now();
+    if (!Number.isSafeInteger(at) || at < 0) {
+      problems.push('clock must return a non-negative safe integer.');
+    }
+  } catch (error) {
+    problems.push(`clock failed: ${error?.message ?? error}`);
+  }
+
+  let existing = null;
+  try {
+    existing = readIdentity(dir);
+    if (!existing) problems.push(`not set up: ${runSetup(harness)}`);
+  } catch (error) {
+    problems.push(`${error.message}: the identity is damaged; rotate does not replace it.`);
+  }
+
+  const saved = readConfig(dir);
+  let person;
+  let machine;
+  let project;
+  let account;
+  let robot = null;
+  if (saved.damaged) {
+    problems.push(saved.damaged);
+  } else if (!saved.config) {
+    problems.push(`${CONFIG_FILE} is missing: ${runSetup(harness)}`);
+  } else {
+    person = text(saved.config.person);
+    machine = text(saved.config.machine);
+    project = text(saved.config.project);
+    account = text(saved.config.account);
+    robot = text(saved.config.robot) ?? null;
+    if (!person || !machine || !project || !account) {
+      problems.push(`${CONFIG_FILE} is incomplete: ${runSetup(harness)}`);
+    } else {
+      if (!PART.test(person)) {
+        problems.push(`person "${person}" must be 1 to 32 of a-z, 0-9 and -: fix config.json or run ${runSetup(harness)}.`);
+      }
+      if (!PART.test(machine)) {
+        problems.push(`machine "${machine}" must be 1 to 32 of a-z, 0-9 and -: fix config.json or run ${runSetup(harness)}.`);
+      }
+    }
+  }
+
+  if (!fs.existsSync(storeFile)) {
+    problems.push(`${STORE_FILE} is missing: ${runSetup(harness)}`);
+  }
+
+  let tokens = options.tokens ?? null;
+  if (account) {
+    if (!tokens) {
+      const gcloudPath = findGcloud(gcloud, env, platform);
+      if (!gcloudPath) problems.push(gcloudMissing(gcloud));
+      else tokens = createTokenHelper({ command: gcloudPath, env, platform });
+    }
+    if (tokens) {
+      let signedIn = false;
+      try {
+        await tokens.accessToken({ account });
+        signedIn = true;
+      } catch (error) {
+        problems.push(error?.reason === 'exit' ? `gcloud has no valid login for ${account}: ${LOGIN}` : gcloudBroken(error));
+      }
+      if (signedIn && robot) {
+        try {
+          await tokens.accessToken({ account, impersonate: robot });
+        } catch (error) {
+          problems.push(
+            error?.reason === 'exit'
+              ? `${account} cannot act as the robot account ${robot}: check its name, and give ${account} ` +
+                  'the Service Account Token Creator role on it.'
+              : gcloudBroken(error),
+          );
+        }
+      }
+    }
+  }
+
+  if (problems.length > 0) return { ok: false, rotated: false, problems };
+
+  // ---------------- phase 2: durable staging, atomic switch, and outbox commit
+
+  const address = `${person}/${machine}/${harness}`;
+  const label = robot ?? account;
+  const makePubSub =
+    options.makePubSub ??
+    (({ project: p, account: a, impersonate }) => createPubSub({ project: p, account: a, impersonate, tokens }));
+
+  let store = null;
+  let lease = null;
+  let rotated = false;
+  let id;
+  let code;
+  let previousCode;
+  let current = null;
+  let requestIds = [];
+  let outboxCommitted = false;
+
+  try {
+    store = openStore(storeFile);
+    let staged = null;
+    const savedStaged = store.getState(PENDING_ROTATION_KEY);
+
+    if (savedStaged !== null) {
+      // Recover an interrupted rotation without rotating keys a second time.
+      staged = JSON.parse(savedStaged);
+      const onDisk = readIdentity(dir);
+      const onDiskCode = friendCode({ id: onDisk.id, ...cardKeys(onDisk) });
+      if (onDiskCode === staged.previousCode) {
+        current = finishRotation(dir);
+      } else {
+        current = onDisk;
+      }
+      rotated = true;
+      id = idText(current.id);
+      code = staged.code;
+      previousCode = staged.previousCode;
+    } else {
+      // Prepare all new keys, card, and old-key rotate signatures BEFORE touching
+      // identity.json, and durably stage the signed rows in store.db first.
+      const peers = store.db.prepare(`SELECT id FROM friends WHERE state = 'friend' ORDER BY id`).all();
+      const prepared = prepareRotation(dir, { now: at });
+      try {
+        const previous = prepared.previous;
+        const nextCurrent = prepared.current;
+        previousCode = friendCode({ id: previous.id, ...cardKeys(previous) });
+        const newKeys = cardKeys(nextCurrent);
+        code = friendCode({ id: nextCurrent.id, ...newKeys });
+
+        const newCardSigned = encodeSigned({
+          kind: 'card',
+          from: nextCurrent.id,
+          to: ZERO_ID,
+          id: randomBytes(16),
+          created: at,
+          expires: at + CARD_LIFETIME_MS,
+          account: label,
+          payload: { address, ...newKeys },
+        });
+        const newCardSig = signBoth(newCardSigned, { ed25519: nextCurrent.ed25519Seed, mldsa: nextCurrent.mldsaSeed });
+
+        const rows = [];
+        for (const peer of peers) {
+          const peerId = idFromText(peer.id);
+          const messageId = randomBytes(16);
+          const messageIdHex = messageId.toString('hex');
+          const expires = at + WEEK;
+          const signed = encodeSigned({
+            kind: 'rotate',
+            from: previous.id,
+            to: peerId,
+            id: messageId,
+            created: at,
+            expires,
+            account: label,
+            payload: {
+              card: newCardSigned,
+              ed25519: newCardSig.ed25519,
+              mldsa: newCardSig.mldsa,
+            },
+          });
+          const outerSig = signBoth(signed, { ed25519: previous.ed25519Seed, mldsa: previous.mldsaSeed });
+          rows.push({
+            requestId: `rotate-${messageIdHex}`,
+            payload: {
+              to: peerId.toString('hex'),
+              messageId: messageIdHex,
+              expires,
+              signed: signed.toString('base64'),
+              ed25519: outerSig.ed25519.toString('base64'),
+              mldsa: outerSig.mldsa.toString('base64'),
+            },
+          });
+        }
+        staged = { code, previousCode, at, rows };
+        // No private seeds are stored in store.db: only public codes, timestamp,
+        // and the pre-signed rotate payloads.
+        inTransaction(store, () => {
+          store.setState(PENDING_ROTATION_KEY, JSON.stringify(staged));
+        });
+      } catch (error) {
+        fs.rmSync(prepared.nextFile, { force: true });
+        throw error;
+      }
+
+      // Now both identity.next.json (0600) and state['pending-rotation'] are
+      // durable on disk: atomically switch identity.json.
+      current = finishRotation(dir);
+      rotated = true;
+      id = idText(current.id);
+    }
+
+    // Commit all staged rotate outbox rows and clear pending-rotation in one
+    // SQLite transaction. If this rolls back, pending-rotation stays intact
+    // for recovery on the next run.
+    inTransaction(store, () => {
+      const insert = store.db.prepare(
+        `INSERT OR IGNORE INTO outbox (request_id, kind, payload, status, created)
+         VALUES (?, 'rotate', ?, 'pending', ?)`,
+      );
+      for (const row of staged.rows) {
+        insert.run(row.requestId, JSON.stringify(row.payload), staged.at);
+      }
+      store.db.prepare('DELETE FROM state WHERE key = ?').run(PENDING_ROTATION_KEY);
+    });
+    outboxCommitted = true;
+    requestIds = staged.rows.map((r) => r.requestId);
+
+    // ---------------- phase 3: publish new card (and drain outbox if lease is free)
+
+    const wanted = { project, address, account: label, code };
+    let card = null;
+    lease = new Lease(store);
+    for (let waited = 0; card === null; waited += leasePollMs) {
+      if (cardFresh(store, { identity: current, wanted, now: now() })) {
+        card = 'mailroom';
+        break;
+      }
+      if (lease.tryAcquire()) {
+        const publisher = makePubSub({ project, account, impersonate: robot ?? undefined });
+        await publishCard({ lease, pubsub: publisher, identity: current, address, account: label, now: now(), project });
+        card = 'published';
+        const handler = createPublisher({ lease, identity: current, pubsub: publisher, account, robot, tokens, clock: now });
+        await runOutbox(lease, handler);
+        break;
+      }
+      if (waited + leasePollMs > leaseWaitMs) {
+        const counts = outboxCounts(store, requestIds);
+        return {
+          ok: false,
+          rotated: true,
+          harness,
+          id,
+          code,
+          previousCode,
+          address,
+          project,
+          account,
+          robot,
+          card: 'pending',
+          ...counts,
+          problems: [
+            `keys rotated and ${counts.friendsQueued} rotate notice(s) queued, but the new card is not published yet ` +
+              `(another process holds the mailroom lease); do not run rotate again — let the running mailroom ` +
+              `publish it or ${runSetup(harness)}.`,
+          ],
+        };
+      }
+      await sleep(leasePollMs);
+      if (cardFresh(store, { identity: current, wanted, now: now() })) {
+        card = 'mailroom';
+        break;
+      }
+    }
+
+    const counts = outboxCounts(store, requestIds);
+    return {
+      ok: true,
+      rotated: true,
+      problems: [],
+      harness,
+      id,
+      code,
+      previousCode,
+      address,
+      project,
+      account,
+      robot,
+      card,
+      ...counts,
+    };
+  } catch (error) {
+    if (!rotated) {
+      return { ok: false, rotated: false, problems: [`rotate failed: ${error?.message ?? error}`] };
+    }
+    const counts = outboxCommitted
+      ? outboxCounts(store, requestIds)
+      : { friendsQueued: 0, friendsPublished: 0, friendsPending: 0 };
+    const detail = outboxCommitted
+      ? `keys rotated and ${counts.friendsQueued} rotate notice(s) queued, but publishing the new card failed ` +
+        `(${error?.message ?? error}); do not run rotate again — let the mailroom publish it or ${runSetup(harness)}.`
+      : `keys rotated, but queueing the staged rotate notices failed (${error?.message ?? error}); ` +
+        `the signed notices are staged in store.db — run agent-msg rotate --harness ${harness} again to recover them.`;
+    return {
+      ok: false,
+      rotated: true,
+      harness,
+      id,
+      code,
+      previousCode,
+      address,
+      project,
+      account,
+      robot,
+      card: 'pending',
+      ...counts,
+      problems: [detail],
+    };
+  } finally {
+    lease?.release();
+    store?.close();
+  }
+}

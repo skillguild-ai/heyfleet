@@ -1,0 +1,5 @@
+{
+  "command": "/bin/sh",
+  "args": ["./start.sh"],
+  "restart_policy": "always"
+}

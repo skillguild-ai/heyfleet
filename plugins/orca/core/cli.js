@@ -114,6 +114,10 @@ async function runSetup(values, options, { stdin, stdout, stderr, say }) {
   say(`card: ${r.card === 'mailroom' ? 'the running mailroom publishes it' : r.card}`);
   say(r.alreadySetUp ? 'already set up' : `done: ${r.changes.join(', ')}`);
   say(`friend code: ${r.code}`);
+  if (r.harness === 'antigravity') {
+    say('antigravity tools: the plugin PreToolUse hook auto-approves whoami, send and inbox (honouring explicit user-configured rules)');
+    say('antigravity friends: allow friends once when Antigravity prompts; to take that back, quit Antigravity and remove mcp(agent-msg_msg/friends) from ~/.gemini/config/config.json');
+  }
   return 0;
 }
 

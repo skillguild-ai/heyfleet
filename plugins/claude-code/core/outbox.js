@@ -81,6 +81,45 @@ export async function runOutbox(lease, handler) {
   }
 }
 
+async function drainRow(lease, generation, row, handler) {
+  const result = await handler({
+    requestId: row.request_id,
+    kind: row.kind,
+    payload: JSON.parse(row.payload),
+    created: row.created,
+  });
+  if (result === DEFER) return 0;
+  const { changes } = lease.commit((store) => {
+    if (lease.generation !== generation) throw leaseLostError();
+    const apply = result?.[IN_COMMIT];
+    let value = result;
+    if (apply) {
+      const pending = store.db
+        .prepare(`SELECT 1 FROM outbox WHERE request_id = ? AND status = 'pending'`)
+        .get(row.request_id);
+      if (!pending) return { changes: 0 };
+      value = apply(store);
+    }
+    return store.db
+      .prepare(`UPDATE outbox SET status = 'done', result = ? WHERE request_id = ? AND status = 'pending'`)
+      .run(JSON.stringify(value ?? null), row.request_id);
+  });
+  return Number(changes);
+}
+
+// Drains only the single pending outbox row matching requestId under the
+// pinned lease generation, leaving every other pending row untouched.
+export async function runOutboxRequest(lease, requestId, handler) {
+  if (!lease.check()) throw leaseLostError();
+  if (typeof requestId !== 'string' || requestId === '') return 0;
+  const generation = lease.generation;
+  const row = lease.store.db
+    .prepare(`SELECT seq, request_id, kind, payload, created FROM outbox WHERE request_id = ? AND status = 'pending'`)
+    .get(requestId);
+  if (!row) return 0;
+  return drainRow(lease, generation, row, handler);
+}
+
 async function drain(lease, generation, handler) {
   const stillMine = () => lease.check() && lease.generation === generation;
   const db = lease.store.db;
@@ -95,28 +134,6 @@ async function drain(lease, generation, handler) {
     const row = next.get(after);
     if (!row) return completed;
     after = row.seq;
-    const result = await handler({
-      requestId: row.request_id,
-      kind: row.kind,
-      payload: JSON.parse(row.payload),
-      created: row.created,
-    });
-    if (result === DEFER) continue;
-    const { changes } = lease.commit((store) => {
-      if (lease.generation !== generation) throw leaseLostError();
-      const apply = result?.[IN_COMMIT];
-      let value = result;
-      if (apply) {
-        const pending = store.db
-          .prepare(`SELECT 1 FROM outbox WHERE request_id = ? AND status = 'pending'`)
-          .get(row.request_id);
-        if (!pending) return { changes: 0 };
-        value = apply(store);
-      }
-      return store.db
-        .prepare(`UPDATE outbox SET status = 'done', result = ? WHERE request_id = ? AND status = 'pending'`)
-        .run(JSON.stringify(value ?? null), row.request_id);
-    });
-    completed += Number(changes);
+    completed += await drainRow(lease, generation, row, handler);
   }
 }
