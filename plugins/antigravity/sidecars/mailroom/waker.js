@@ -7,7 +7,8 @@
 // in that chat):
 // 1. Check the chat with ConversationService/GetConversation over loopback
 //    using the sidecar's CSRF token (redirect: 'error').
-// 2. If the chat is gone (404 or archived/closed) or the lookup fails, record
+// 2. If the chat is gone (404, or archived/closed, `annotations.archived`
+//    included) or the lookup fails, record
 //    the attempt under the lease so we do not spin, leave announced unclaimed,
 //    and do NOT call agentapi send-message.
 // 3. If open, in one lease.commit transaction re-check identity, fallback and
@@ -95,6 +96,8 @@ export function conversationChecker({ lsAddress, csrfToken = '', fetch = globalT
         isObj &&
         (conv.archived === true ||
           conv.closed === true ||
+          // Where the app keeps it: an archived chat answers 200, RUN_STATE_IDLE (issue 70).
+          conv.annotations?.archived === true ||
           conv.state?.archived === true ||
           conv.state?.closed === true ||
           (runState !== null && CLOSED_RUN_STATES.has(runState)));
