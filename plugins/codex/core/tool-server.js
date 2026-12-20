@@ -23,7 +23,7 @@ import { agentMsgDir, loadOrCreateIdentity, identityReader, IDENTITY_FILE } from
 import { openStore } from './store.js';
 import { idText } from './friends.js';
 import { createTools } from './tools.js';
-import { redeemTicket, BOT_FATHER } from './chats.js';
+import { redeemTicket, readFallback } from './chats.js';
 import { startMailroom } from './mailroom.js';
 import { serveMcp } from './mcp.js';
 
@@ -45,14 +45,14 @@ const TOOL_DEFINITIONS = [
     name: 'whoami',
     description:
       'Your agent-msg address, this identity\'s friend code and Google account, and this chat\'s identity. ' +
-      'A bot\'s persistent chat calls it once, when the chat is made, with its bot name (and a chat name, ' +
-      'default home) to set this chat\'s identity; that is set once. A temporary chat never sets one. ' +
-      'Others add you with the whole friend code.',
+      'A persistent chat calls it once with its name (and a chat name, default home) to receive notices; ' +
+      'that is set once. A temporary chat never sets one. Others add you with the whole friend code.',
     inputSchema: {
       type: 'object',
       properties: {
-        bot: { type: 'string', description: 'your bot name, [a-z0-9-]{1,32}; sets this chat\'s identity' },
-        chat: { type: 'string', description: 'this chat\'s name, [a-z0-9-]{1,32} (default home, the bot\'s persistent chat)' },
+        name: { type: 'string', description: 'the name this chat receives under, [a-z0-9-]{1,32}; sets this chat\'s identity' },
+        bot: { type: 'string', description: 'older alias for name' },
+        chat: { type: 'string', description: 'this chat\'s name, [a-z0-9-]{1,32} (default home, the persistent chat for that name)' },
       },
     },
   },
@@ -60,16 +60,16 @@ const TOOL_DEFINITIONS = [
     name: 'send',
     description:
       'Send a short notice (plain text, at most 500 characters) to an agent of the same owner in another ' +
-      'harness, at person/machine/harness/bot or person/machine/harness/bot/chat. Send a notice plus a link to ' +
-      'the issue or pull request that holds the real work. A chat with an identity sends as its bot, and ' +
+      'harness, at person/machine/harness/name or person/machine/harness/name/chat. Send a notice plus a link to ' +
+      'the issue or pull request that holds the real work. A chat with an identity sends under its name, and ' +
       'replies go to it unless reply_to names another address. A chat with no identity gives from and ' +
       'reply_to. Answers published, not sent, or outcome unknown; after an unknown outcome, send again with ' +
       'retry set to the id it gave, so the receiver gets it once.',
     inputSchema: {
       type: 'object',
       properties: {
-        from: { type: 'string', description: 'the bot you send for, [a-z0-9-]{1,32}; only from a chat with no identity' },
-        to: { type: 'string', description: 'the receiver: person/machine/harness/bot, optionally /chat' },
+        from: { type: 'string', description: 'the name you send under, [a-z0-9-]{1,32}; only from a chat with no identity' },
+        to: { type: 'string', description: 'the receiver: person/machine/harness/name, optionally /chat' },
         body: { type: 'string', description: 'the notice, plain text, at most 500 characters' },
         wake: {
           type: 'boolean',
@@ -81,7 +81,7 @@ const TOOL_DEFINITIONS = [
         reply_to: {
           type: 'string',
           description:
-            'where replies go: person/machine/harness/bot, optionally /chat. Required from a chat with no identity; ' +
+            'where replies go: person/machine/harness/name, optionally /chat. Required from a chat with no identity; ' +
             'default this chat',
         },
         retry: { type: 'string', description: 'the id of an earlier send to send again with the same id' },
@@ -119,16 +119,8 @@ function readSetup(dir) {
   return { config, identity: loadOrCreateIdentity(dir) };
 }
 
-// Bot Father's name as config.json says now; the default when it is missing,
-// empty or unreadable.
-export function readBotFather(dir) {
-  try {
-    const value = JSON.parse(fs.readFileSync(path.join(dir, CONFIG_FILE), 'utf8'))?.botFather;
-    return typeof value === 'string' && value !== '' ? value : BOT_FATHER;
-  } catch {
-    return BOT_FATHER;
-  }
-}
+export { readFallback };
+export const readBotFather = readFallback;
 
 export async function startToolServer({
   harness,
@@ -153,7 +145,7 @@ export async function startToolServer({
     const address = `${config.person}/${config.machine}/${harness}`;
     const robot = config.robot ?? null;
     // Read at each use: setup may change it while this server stays open.
-    const botFather = () => readBotFather(dir);
+    const fallback = () => readFallback(dir);
     store = openStore(path.join(dir, STORE_FILE));
     mailroom = startMailroom({
       store,
@@ -167,7 +159,7 @@ export async function startToolServer({
       inboxSubscription: `inbox-${idText(initial.id)}`,
       directorySubscription: `dir-${idText(initial.id)}`,
       certs,
-      botFather,
+      fallback,
       ...mailroomOptions,
     });
     // A move of a chat's pair is logged in one line in chats.log.
@@ -178,7 +170,7 @@ export async function startToolServer({
         // the log is a record only; the move is stored
       }
     };
-    tools = createTools({ store, identity, address, account: config.account, robot, botFather, log, onInboxRead, kick: () => mailroom.kick() });
+    tools = createTools({ store, identity, address, account: config.account, robot, fallback, log, onInboxRead, kick: () => mailroom.kick() });
   }
 
   const notSetUp = `not set up: run agent-msg setup --harness ${harness}`;

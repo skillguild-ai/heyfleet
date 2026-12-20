@@ -295,8 +295,7 @@ test('a chat with no identity: send without reply_to is not sent with the reason
   await w.callText('chat-1', 'whoami', { bot: 'kb' });
   const [made] = await w.ctx.seed([{ n: 1, toBot: 'kb', body: 'for kb home' }], { now: w.ctx.base + 1000 });
   const sent = await w.callText('chat-t', 'send', { from: 'kb', to: 'owner/mac-a/claude-code/kb', body: 'checked' });
-  assert.ok(sent.includes('not sent'), sent);
-  assert.ok(sent.includes('a chat with no identity must give reply_to'), sent);
+  assert.equal(sent, "not sent: this chat has no name; give reply_to, or set this chat's name with whoami");
   for (const args of [{}, { bot: 'kb', chat: 'home' }]) {
     const read = await w.callText('chat-t', 'inbox', args);
     assert.match(read, /no identity/i, read);

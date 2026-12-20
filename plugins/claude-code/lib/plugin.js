@@ -25,7 +25,7 @@ import path from 'node:path';
 import { agentMsgDir, IDENTITY_FILE } from '../core/identity.js';
 import { openStore, inTransaction } from '../core/store.js';
 import { claimAnnouncements } from '../core/notices.js';
-import { chatIdentity as heldBy, issueTicket, BOT_FATHER, HOME } from '../core/chats.js';
+import { chatIdentity as heldBy, issueTicket, readFallback, HOME } from '../core/chats.js';
 import { startToolServer } from '../core/tool-server.js';
 import { serveMcp } from '../core/mcp.js';
 
@@ -64,15 +64,9 @@ function openIfSetUp(home) {
   return openStore(path.join(dir, 'store.db'));
 }
 
-// Bot Father's fixed name, as setup recorded it in config.json.
-function botFatherOf(home) {
-  try {
-    const config = JSON.parse(fs.readFileSync(path.join(agentMsgDir(HARNESS, { home }), 'config.json'), 'utf8'));
-    return typeof config?.botFather === 'string' && config.botFather !== '' ? config.botFather : BOT_FATHER;
-  } catch {
-    return BOT_FATHER;
-  }
-}
+// The fallback name, as setup recorded it in config.json (fallback, else
+// older botFather, else main), via the shared core reader.
+const fallbackOf = (home) => readFallback(agentMsgDir(HARNESS, { home }));
 
 function withStore(home, fn) {
   const store = openIfSetUp(home);
@@ -137,10 +131,11 @@ export function promptHook({ env, home, input, now } = {}) {
   if (!pluginOn(env)) return '';
   const chat = chatOf(input);
   if (!chat) return '';
-  // The chat's identity and the routing are read under the same write lock
-  // as the claim; a chat with no identity claims nothing.
-  const botFather = botFatherOf(home);
-  const hint = withStore(home, (store) => claimAnnouncements(store, { chat, botFather, clock: clockOf(now) }).hint);
+  // The chat's identity, the fallback and the routing are read under the same
+  // write lock as the claim; a chat with no identity claims nothing.
+  const hint = withStore(home, (store) =>
+    claimAnnouncements(store, { chat, fallback: () => fallbackOf(home), clock: clockOf(now) }).hint,
+  );
   if (!hint) return '';
   return JSON.stringify({ hookSpecificOutput: { hookEventName: 'UserPromptSubmit', additionalContext: hint } });
 }
@@ -206,12 +201,12 @@ export async function waiter({
           if (!isAlive(parentPid)) return { gone: true };
           const pair = heldBy(store, chat);
           if (!pair) return { gone: true };
-          // Bot Father as config.json says now: setup may change it while
+          // Fallback as config.json says now: setup may change it while
           // this waiter runs (it lives up to 24 h).
-          const botFather = botFatherOf(home);
-          const woke = claimAnnouncements(store, { chat, botFather, clock, wakeOnly: true });
+          const fallback = fallbackOf(home);
+          const woke = claimAnnouncements(store, { chat, fallback, clock, wakeOnly: true });
           if (woke.hint) {
-            claimAnnouncements(store, { chat, botFather, clock });
+            claimAnnouncements(store, { chat, fallback, clock });
             clearOwn();
             return { hint: woke.hint };
           }

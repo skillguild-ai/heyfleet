@@ -31,7 +31,7 @@ import {
 import { enqueue, waitForResult } from './outbox.js';
 import { readInbox } from './notices.js';
 import { inTransaction } from './store.js';
-import { chatIdentity, setChat, currentBotFather, HOME, BOT_FATHER } from './chats.js';
+import { chatIdentity, setChat, currentFallback, HOME } from './chats.js';
 
 const NAME = /^[a-z0-9-]{1,32}$/;
 const CODE = /^[A-Z2-7]{52}$/;
@@ -110,7 +110,8 @@ export function createTools({
   pollMs = 50,
   kick = () => {},
   clock = Date.now,
-  botFather = BOT_FATHER,
+  fallback,
+  botFather,
   log = () => {},
   onInboxRead,
 } = {}) {
@@ -124,29 +125,37 @@ export function createTools({
   // ------------------------------------------------------------ whoami
 
   // The calling chat comes only from the harness (`chat`, resolved by the
-  // tool server from the hook's ticket), never from the arguments. With a bot
+  // tool server from the hook's ticket), never from the arguments. With a name
   // it sets the chat's identity, once; a pair another chat holds moves here.
   const identityOf = (chat) => (typeof chat === 'string' && chat !== '' ? chatIdentity(store, chat) : null);
   const fullAddress = (identity) => `${address}/${identity.bot}/${identity.name}`;
   const whoText = (own, identity, code, extra) =>
     [
       `address: ${own}`,
-      identity ? `this chat: ${identity.bot}/${identity.name}` : 'this chat: no identity (a temporary chat: it can send with reply_to, and receives nothing)',
+      identity
+        ? `this chat: ${identity.bot}/${identity.name}`
+        : 'this chat: no identity (a temporary chat: send with from and reply_to, or set a name with whoami)',
       `friend code: ${code}`,
       `account: ${label}`,
       ...(extra ? [extra] : []),
     ].join('\n');
 
-  async function whoami({ bot, chat: name } = {}, { chat } = {}) {
+  async function whoami({ name, bot, chat: chatName } = {}, { chat } = {}) {
     const code = ownCode();
     const held = identityOf(chat);
-    if (bot === undefined || bot === null) {
+    const hasName = name !== undefined && name !== null;
+    const hasBot = bot !== undefined && bot !== null;
+    if (hasName && hasBot && name !== bot) {
+      return { status: 'refused', identity: held, text: 'not set: conflicting name arguments; give only name' };
+    }
+    const targetName = hasName ? name : hasBot ? bot : undefined;
+    if (targetName === undefined) {
       const own = held ? fullAddress(held) : address;
       return { status: 'ok', address: own, code, account: label, identity: held, text: whoText(own, held, code) };
     }
-    const wanted = { bot, name: name === undefined || name === null ? HOME : name };
+    const wanted = { bot: targetName, name: chatName === undefined || chatName === null ? HOME : chatName };
     if (!isName(wanted.bot) || !isName(wanted.name)) {
-      return { status: 'refused', identity: held, text: 'not set: bot and chat must be [a-z0-9-]{1,32}' };
+      return { status: 'refused', identity: held, text: 'not set: name and chat must be [a-z0-9-]{1,32}' };
     }
     if (typeof chat !== 'string' || chat === '') {
       return {
@@ -245,21 +254,23 @@ export function createTools({
     return queueNotice(payload);
   }
 
-  // A chat with an identity sends for its own bot, and replies go to it
+  // A chat with an identity sends under its own name, and replies go to it
   // unless it names another address. A chat with none (a temporary chat)
-  // names the bot it sends for and must give a reply-to.
+  // names `from` and must give a reply-to.
   async function send({ from, to, body, wake = false, lifetime = MAX_LIFETIME_S, reply_to: replyTo, retry } = {}, { chat } = {}) {
     if (retry !== undefined) return retrySend(retry);
     const held = identityOf(chat);
+    if (!held && (replyTo === undefined || replyTo === null)) {
+      return notSent("this chat has no name; give reply_to, or set this chat's name with whoami");
+    }
     const sender = held ? held.bot : from;
-    if (!isName(sender)) return notSent('from must be a bot name');
-    if (!held && (replyTo === undefined || replyTo === null)) return notSent('a chat with no identity must give reply_to');
+    if (!isName(sender)) return notSent('from must be a name');
     const target = parseAddress(to);
-    if (!target) return notSent('to must be person/machine/harness/bot, optionally /chat');
+    if (!target) return notSent('to must be person/machine/harness/name, optionally /chat');
     let reply;
     if (replyTo === undefined || replyTo === null) reply = fullAddress(held);
     else if (parseAddress(replyTo)) reply = replyTo;
-    else return notSent('reply_to must be person/machine/harness/bot, optionally /chat');
+    else return notSent('reply_to must be person/machine/harness/name, optionally /chat');
     if (typeof body !== 'string') return notSent('body must be text');
     let cleaned;
     try {
@@ -297,13 +308,13 @@ export function createTools({
     const noIdentity = {
       status: 'no-identity',
       notices: [],
-      text: 'this chat has no identity, so it has no inbox: a persistent chat sets one with whoami and its bot name',
+      text: 'this chat has no identity, so it has no inbox: set a name for this chat with whoami',
     };
     if (typeof chat !== 'string' || chat === '') return noIdentity;
     // onInboxRead runs in the read's own transaction, so what it clears (a
     // Codex wake hold) is what this read answers, not a later one.
     const notices = inTransaction(store, () => {
-      const read = readInbox(store, { chat, botFather: currentBotFather(botFather), clock });
+      const read = readInbox(store, { chat, fallback: currentFallback(fallback, botFather), clock });
       if (read !== null) onInboxRead?.(store, chat);
       return read;
     });

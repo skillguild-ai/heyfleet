@@ -152,7 +152,7 @@ describe('setup: a fresh run (harness-plugins "Setup and doctor"; message-delive
       project: 'my-gcp-project',
       account: OWNER,
       robot: null,
-      botFather: 'bot-father', // issue 43: the default Bot Father name
+      fallback: 'main', // issue 57 (task 29): default fallback is 'main'
     });
     assert.ok(fs.statSync(path.join(dir, 'store.db')).isFile());
   });
@@ -596,7 +596,7 @@ describe('setup: harness, person and machine, saved values (identity-and-friends
       project: 'proj-b',
       account: OTHER,
       robot: null,
-      botFather: 'bot-father', // issue 43: kept from the saved config
+      fallback: 'main', // issue 57 (task 29): kept from the saved config
     });
     assert.equal(modeOf(path.join(dir, 'config.json')), 0o600);
     const last = w.google.made.at(-1);
@@ -1486,27 +1486,29 @@ describe('review finding 7: a gcloud that cannot be run is not diagnosed as a lo
 // [a-z0-9-]{1,32} is a check failure (nothing written). design.md "On each
 // machine": config.json holds the fixed bot name of that harness's Bot Father.
 
-describe("setup: Bot Father's name in config.json (issue 43)", { skip: SKIP }, () => {
-  test('botFather given: config.json names it', async (t) => {
+describe("setup: Bot Father's name in config.json (issue 43, updated for task 29 fallback key)", { skip: SKIP }, () => {
+  test('botFather given: config.json records it as fallback (not botFather)', async (t) => {
     const { dir } = await setUp(t, { botFather: 'boss' });
-    assert.equal(readJson(path.join(dir, 'config.json')).botFather, 'boss');
+    const cfg = readJson(path.join(dir, 'config.json'));
+    assert.equal(cfg.fallback, 'boss');
+    assert.equal(cfg.botFather, undefined);
   });
 
   test('a repeat run without the option keeps the saved name; with the option it changes', async (t) => {
     const { w, dir } = await setUp(t, { botFather: 'boss' });
     const r = await run(w);
     assert.equal(r.ok, true, JSON.stringify(r.problems));
-    assert.equal(readJson(path.join(dir, 'config.json')).botFather, 'boss', 'kept');
+    assert.equal(readJson(path.join(dir, 'config.json')).fallback, 'boss', 'kept');
     const r2 = await run(w, { botFather: 'chief' });
     assert.equal(r2.ok, true, JSON.stringify(r2.problems));
-    assert.equal(readJson(path.join(dir, 'config.json')).botFather, 'chief', 'changed by the option');
+    assert.equal(readJson(path.join(dir, 'config.json')).fallback, 'chief', 'changed by the option');
     assert.ok(r2.changes.includes('config'));
   });
 
-  test("a repeat run without the option keeps the default 'bot-father'", async (t) => {
+  test("a repeat run without the option keeps the default 'main'", async (t) => {
     const { w, dir } = await setUp(t);
     await run(w);
-    assert.equal(readJson(path.join(dir, 'config.json')).botFather, 'bot-father');
+    assert.equal(readJson(path.join(dir, 'config.json')).fallback, 'main');
   });
 
   for (const name of ['Bot-Father', 'bot father', 'bot_father', 'bot/father', 'a'.repeat(33), '']) {
@@ -1524,11 +1526,11 @@ describe("setup: Bot Father's name in config.json (issue 43)", { skip: SKIP }, (
     const r = await run(w, { botFather: 'Not Ok' });
     assertRefusedBeforeWrites(w, r, { mark, firstRun: false });
     assert.deepEqual(snapshot(w.home), before);
-    assert.equal(readJson(path.join(dir, 'config.json')).botFather, 'boss');
+    assert.equal(readJson(path.join(dir, 'config.json')).fallback, 'boss');
   });
 
   test('a name at the edges of the rule is taken', async (t) => {
     const { dir } = await setUp(t, { botFather: 'z9-'.repeat(10) + 'ab' });
-    assert.equal(readJson(path.join(dir, 'config.json')).botFather, 'z9-'.repeat(10) + 'ab');
+    assert.equal(readJson(path.join(dir, 'config.json')).fallback, 'z9-'.repeat(10) + 'ab');
   });
 });

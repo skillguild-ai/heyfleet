@@ -328,7 +328,7 @@ test('Send does not set it: send and inbox from a chat with no identity leave it
 // From a temporary chat (no calling chat): from and reply_to are named.
 
 const REFUSALS = [
-  ...['KB', '', 'a'.repeat(33), 'kb/a', 'kb a', 'kb_a', 7, undefined].map((from) => [`from ${JSON.stringify(from)}`, { from }, 'not sent: from must be a bot name']),
+  ...['KB', '', 'a'.repeat(33), 'kb/a', 'kb a', 'kb_a', 7, undefined].map((from) => [`from ${JSON.stringify(from)}`, { from }, 'not sent: from must be a name']),
   ['501 code points (é)', { body: 'é'.repeat(501) }, 'not sent: too long: put it in an issue and send the link'],
   ['501 code points (emoji, 1002 UTF-16 units)', { body: '😀'.repeat(501) }, 'not sent: too long: put it in an issue and send the link'],
   ...[42, undefined, null, '', '​​', '\u0000\u0007', { text: 'x' }].map((body) => [`body ${JSON.stringify(body)}`, { body }, 'not sent: body must be text']),
@@ -368,13 +368,13 @@ for (const to of [
     const out = await ctx.tools.send(sendArgs({ to }), { chat: C1 });
     assert.equal(out.status, 'not-sent');
     assert.equal(out.messageId, null);
-    assert.match(out.text, /^not sent: to must be person\/machine\/harness\/bot/);
+    assert.match(out.text, /^not sent: to must be person\/machine\/harness\/name/);
     assert.equal(noticeRows(ctx.store).length, 0, 'no outbox row');
   });
 }
 
-// spec "Temporary chat without reply-to".
-test('Temporary chat without reply-to: not sent, "a chat with no identity must give reply_to", and nothing queued', T, async (t) => {
+// spec "Temporary chat without reply-to" (updated for task 29).
+test('Temporary chat without reply-to: not sent, says chat has no name and how to fix, and nothing queued', T, async (t) => {
   const ctx = home(t);
   befriendOn(ctx.store, A, B);
   holder(ctx);
@@ -382,8 +382,8 @@ test('Temporary chat without reply-to: not sent, "a chat with no identity must g
     for (const reply_to of [undefined, null]) {
       const out = await ctx.tools.send(sendArgs({ from: 'kb', reply_to }), c);
       assert.equal(out.status, 'not-sent', `calling ${JSON.stringify(c)}`);
-      assert.equal(out.reason, 'a chat with no identity must give reply_to');
-      assert.ok(out.text.includes('a chat with no identity must give reply_to'), out.text);
+      assert.equal(out.reason, "this chat has no name; give reply_to, or set this chat's name with whoami");
+      assert.equal(out.text, "not sent: this chat has no name; give reply_to, or set this chat's name with whoami");
       assert.equal(out.messageId, null);
     }
   }
@@ -827,19 +827,19 @@ test('inbox arguments naming another bot or chat change nothing: the calling cha
   assert.equal(listUnread(ctx.store, { chat: C2, now: NOW }).length, 1, "qa/review's notice stays unread");
 });
 
-// spec "Bot nobody set up": Bot Father's inbox shows the notice with addressee kx.
-test("Bot nobody set up: Bot Father's home chat reads the notice for kx, and its first line says for kx (or for kx/review)", T, async (t) => {
+// spec "Name nobody set up": the default fallback's home chat (main) reads the notice for kx.
+test("Name nobody set up: the fallback's home chat (default main) reads the notice for kx, and its first line says for kx (or for kx/review)", T, async (t) => {
   const ctx = home(t, { acquire: true });
   befriendOn(ctx.store, A, B);
-  await hold(ctx.store, C1, 'bot-father');
+  await hold(ctx.store, C1, 'main');
   await deliver(ctx, [
     notice({ n: 1, toBot: 'kx', body: 'for kx' }),
     notice({ n: 2, toBot: 'kx', toChat: 'review', body: 'for kx review' }),
-    notice({ n: 3, toBot: 'bot-father', body: 'for bot father' }),
+    notice({ n: 3, toBot: 'main', body: 'for main' }),
   ]);
   const out = await ctx.tools.inbox({}, { chat: C1 });
   assert.equal(out.status, 'ok');
-  assert.deepEqual(out.notices.map((n) => n.toBot), ['kx', 'kx', 'bot-father']);
+  assert.deepEqual(out.notices.map((n) => n.toBot), ['kx', 'kx', 'main']);
   const lines = firstLines(out.text);
   assert.equal(lines.length, 3, out.text);
   for (const line of lines) {

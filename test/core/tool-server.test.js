@@ -130,12 +130,12 @@ test('not set up: four tools listed, every call answers "not set up", nothing cr
       assert.equal(typeof tool.description, 'string');
       assert.ok(tool.description.length > 0, `${tool.name} has a description`);
     }
-    // Issue 43: whoami {bot, chat}, both optional.
+    // Issue 43 / issue 57 (task 29): whoami {name, bot, chat}, all optional.
     assert.deepEqual(
       Object.fromEntries(Object.entries(byName.whoami.inputSchema.properties).map(([k, v]) => [k, v.type])),
-      { bot: 'string', chat: 'string' },
+      { name: 'string', bot: 'string', chat: 'string' },
     );
-    assert.deepEqual(byName.whoami.inputSchema.required ?? [], [], 'whoami bot and chat are optional');
+    assert.deepEqual(byName.whoami.inputSchema.required ?? [], [], 'whoami name, bot and chat are optional');
     // Issue 43: send gains reply_to.
     const send = byName.send.inputSchema;
     assert.deepEqual(
@@ -496,7 +496,7 @@ for (const [what, extra] of [['a missing ticket', {}], ['a forged ticket', { cha
     assert.ok(!inbox.includes('for qa home'), 'the notice is not shown');
     assert.equal(h.store.db.prepare(`SELECT state FROM messages WHERE kind = 'notice'`).get().state, 'unread');
     const sent = await client.text('send', { from: 'kb', to: 'owner/mac-b/codex/kb', body: 'hi', ...extra });
-    assert.ok(sent.includes('a chat with no identity must give reply_to'), sent);
+    assert.equal(sent, "not sent: this chat has no name; give reply_to, or set this chat's name with whoami");
   });
 }
 
@@ -549,10 +549,10 @@ test("24 config.json botFather names Bot Father: a notice for a bot nobody set u
   assert.match(first, /\bfor kx[,\]]/, first);
 });
 
-test("24 with no botFather in config.json, Bot Father is 'bot-father'", { timeout: 30_000 }, async (t) => {
+test("24 with no fallback or botFather in config.json, fallback is 'main'", { timeout: 30_000 }, async (t) => {
   const h = homeA(t);
   const { issueTicket, setChat } = await chats();
-  setChat(h.store, { chat: S1, bot: 'bot-father' });
+  setChat(h.store, { chat: S1, bot: 'main' });
   await seedNotices(h, [{ toBot: 'kx', body: 'for kx, relayed' }]);
   const { client } = await serve(t, h);
   const text = await client.text('inbox', { chat_ticket: issueTicket(h.store, { chat: S1 }) });
@@ -600,18 +600,18 @@ test('24 review 1: config.json botFather rewritten from boss to chief while the 
 });
 
 for (const [what, change] of [['removed', { botFather: undefined }], ['emptied', { botFather: '' }]]) {
-  test(`24 review 1: config.json botFather ${what} while the server is open: Bot Father is 'bot-father' again`, { timeout: 30_000 }, async (t) => {
+  test(`24 review 1: config.json botFather ${what} while the server is open: fallback is 'main' again`, { timeout: 30_000 }, async (t) => {
     const h = homeA(t, { config: { botFather: 'boss' } });
     const { issueTicket, setChat } = await chats();
     setChat(h.store, { chat: S1, bot: 'boss' });
-    setChat(h.store, { chat: S2, bot: 'bot-father' });
+    setChat(h.store, { chat: S2, bot: 'main' });
     const { client } = await serve(t, h);
     await client.text('whoami', { chat_ticket: issueTicket(h.store, { chat: S1 }) });
     rewriteConfig(h, change);
     await seedNotices(h, [{ toBot: 'kx', body: 'for kx, relayed' }]);
     const old = await client.text('inbox', { chat_ticket: issueTicket(h.store, { chat: S1 }) });
-    assert.ok(!old.includes('for kx, relayed'), `boss/home is no longer Bot Father: ${old}`);
+    assert.ok(!old.includes('for kx, relayed'), `boss/home is no longer the fallback: ${old}`);
     const text = await client.text('inbox', { chat_ticket: issueTicket(h.store, { chat: S2 }) });
-    assert.ok(text.includes('for kx, relayed'), `bot-father/home reads it: ${text}`);
+    assert.ok(text.includes('for kx, relayed'), `main/home reads it: ${text}`);
   });
 }

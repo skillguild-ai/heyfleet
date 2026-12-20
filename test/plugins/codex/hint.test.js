@@ -120,16 +120,16 @@ test('a chat is hinted only for its own notices: notices for other bots give it 
   assert.deepEqual(parsed(w.hint(hookInput({ session: 'chat-1', transcriptPath: w.desktop }))), hintObject('agent-msg: 1 unread for kb'));
 });
 
-// Spec scenarios "Bot nobody set up" and "Set up later".
-test('a notice for a bot nobody set up is hinted in Bot Father\'s home, with its own bot; a chat that takes that bot\'s home later gets its own hint for it', async (t) => {
+// Spec scenarios "Name nobody set up" and "Set up later" (default fallback is main, task 29).
+test('a notice for a name nobody set up is hinted in the fallback\'s home (default main), with its own name; a chat that takes that name\'s home later gets its own hint for it', async (t) => {
   const w = world(t);
-  await w.take('chat-bf', 'bot-father');
+  await w.take('chat-bf', 'main');
   const [made] = await w.ctx.seed([{ n: 1, toBot: 'kx' }]);
   const at = (chat, now = NOW) => w.hint(hookInput({ session: chat, transcriptPath: w.desktop }), { now });
-  assert.deepEqual(parsed(at('chat-bf')), hintObject('agent-msg: 1 unread for bot-father'));
+  assert.deepEqual(parsed(at('chat-bf')), hintObject('agent-msg: 1 unread for main'));
   await w.take('chat-kx', 'kx');
-  assert.deepEqual(parsed(at('chat-kx', NOW + 1000)), hintObject('agent-msg: 1 unread for kx'), 'though Bot Father\'s chat was told before');
-  assert.deepEqual(readInbox(w.ctx.store, { chat: 'chat-bf', now: NOW + 2000 }), [], 'Bot Father\'s chat no longer reads it');
+  assert.deepEqual(parsed(at('chat-kx', NOW + 1000)), hintObject('agent-msg: 1 unread for kx'), 'though the fallback\'s chat was told before');
+  assert.deepEqual(readInbox(w.ctx.store, { chat: 'chat-bf', now: NOW + 2000 }), [], 'the fallback\'s chat no longer reads it');
   assert.deepEqual(readInbox(w.ctx.store, { chat: 'chat-kx', now: NOW + 2000 }).map((x) => x.messageId), [made.id]);
 });
 

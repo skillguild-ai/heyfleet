@@ -12,20 +12,52 @@
 // call's input; the tool server redeems it. A call with no ticket that
 // redeems counts as from a chat with no identity.
 
+import fs from 'node:fs';
+import path from 'node:path';
 import { randomBytes } from 'node:crypto';
 import { inTransaction } from './store.js';
 
 const NAME = /^[a-z0-9-]{1,32}$/;
 export const HOME = 'home';
-export const BOT_FATHER = 'bot-father';
-
-// Bot Father's name as it is now: a long-lived process is given a function
-// that reads the current setting, so its hints, wakes and reads agree with
-// the hooks after setup changes it (review of PR 51). A string is used as it is.
-export const currentBotFather = (botFather) => (typeof botFather === 'function' ? botFather() : botFather) ?? BOT_FATHER;
+export const DEFAULT_FALLBACK = 'main';
+export const BOT_FATHER = DEFAULT_FALLBACK;
 export const TICKET_LIFETIME_MS = 60 * 60 * 1000;
 
-const isName = (value) => typeof value === 'string' && NAME.test(value);
+export const isName = (value) => typeof value === 'string' && NAME.test(value);
+
+// The fallback name recorded in a parsed config object: `fallback`, else the
+// older `botFather`, else null.
+export function fallbackFromConfig(config) {
+  if (!config || typeof config !== 'object') return null;
+  if (isName(config.fallback)) return config.fallback;
+  if (isName(config.botFather)) return config.botFather;
+  return null;
+}
+
+// The fallback name for an identity folder: `fallback` in config.json, else
+// older `botFather`, else `main`. Every reader in core and the plugins uses
+// this function.
+export function readFallback(dir) {
+  try {
+    const config = JSON.parse(fs.readFileSync(path.join(dir, 'config.json'), 'utf8'));
+    return fallbackFromConfig(config) ?? DEFAULT_FALLBACK;
+  } catch {
+    return DEFAULT_FALLBACK;
+  }
+}
+
+// The fallback name as it is now: a long-lived process is given a function
+// that reads the current setting, so its hints, wakes and reads agree with
+// the hooks after setup changes it. A string is used as it is; `botFather` is
+// kept as an older alias.
+export function currentFallback(fallback, botFather) {
+  const pick = (value) => {
+    const resolved = typeof value === 'function' ? value() : value;
+    return typeof resolved === 'string' && resolved !== '' ? resolved : undefined;
+  };
+  return pick(fallback) ?? pick(botFather) ?? DEFAULT_FALLBACK;
+}
+export const currentBotFather = currentFallback;
 
 function needChat(chat) {
   if (typeof chat !== 'string' || chat === '') throw new TypeError('chat must be a non-empty string');
@@ -64,17 +96,17 @@ export function setChat(store, { chat, bot, name = HOME, now = Date.now(), log =
 const holder = (store, bot, name) =>
   store.db.prepare('SELECT chat_id FROM chats WHERE bot = ? AND name = ?').get(bot, name)?.chat_id ?? null;
 
-// The chat a notice for (bot, chat name) goes to: the named chat, else the
-// bot's home, else Bot Father's home, else none.
-export function routeChat(store, { bot, chat = '', botFather = BOT_FATHER } = {}) {
+// The chat a notice for (name, chat name) goes to: the named chat, else the
+// name's home, else the fallback's home, else none.
+export function routeChat(store, { bot, chat = '', fallback, botFather } = {}) {
   if (typeof chat === 'string' && chat !== '') {
     const named = holder(store, bot, chat);
     if (named) return { chat: named, via: 'named' };
   }
   const home = holder(store, bot, HOME);
   if (home) return { chat: home, via: 'home' };
-  const father = holder(store, botFather, HOME);
-  if (father) return { chat: father, via: 'bot-father' };
+  const fb = holder(store, currentFallback(fallback, botFather), HOME);
+  if (fb) return { chat: fb, via: 'bot-father' };
   return { chat: null, via: null };
 }
 

@@ -49,7 +49,7 @@
 // until the owner confirms. Opening tries the current X-Wing seed first and
 // falls back to identity.previous.xwingSeed when present.
 
-import { routeChat, currentBotFather, BOT_FATHER } from './chats.js';
+import { routeChat, currentFallback } from './chats.js';
 import { setTimeout as delay } from 'node:timers/promises';
 import { decodeSigned } from './wire.js';
 import { verifyBoth } from './signature.js';
@@ -115,7 +115,7 @@ function frame(parts) {
   );
 }
 
-function selfOf(identity, botFather = BOT_FATHER) {
+function selfOf(identity, fallback, botFather) {
   const current = resolveIdentity(identity);
   const keys = cardKeys(current);
   const id = Buffer.from(current.id);
@@ -125,7 +125,7 @@ function selfOf(identity, botFather = BOT_FATHER) {
     code: friendCodeRaw({ id, ...keys }),
     xwingSeed: current.xwingSeed,
     previousXwingSeed: current.previous?.xwingSeed ?? null,
-    botFather,
+    botFather: () => currentFallback(fallback, botFather),
   };
 }
 
@@ -409,14 +409,14 @@ function insertMessage(store, m, info, extra) {
     );
 }
 
-// A notice no chat is routed to (no chat holds the bot's home or Bot
-// Father's home) stays unread; its audit line says so, once, when it is stored.
+// A notice no chat is routed to (no chat holds the name's home or the
+// fallback's home) stays unread; its audit line says so, once, when it is stored.
 function storeNotice(store, m, info, address, setting) {
-  const botFather = currentBotFather(setting);
+  const fallback = currentFallback(setting);
   const { fromBot, toBot, toChat, replyTo, wake, body } = m.payload;
   insertMessage(store, m, info, { fromBot, toBot, toChat, replyTo, wake, body, address, state: 'unread' });
-  const routed = routeChat(store, { bot: toBot, chat: toChat, botFather }).chat !== null;
-  audit(store, info, 'stored' + noteAccount(store, info.from, m.account) + (routed ? '' : `; no chat holds ${toBot}/home or ${botFather}/home`));
+  const routed = routeChat(store, { bot: toBot, chat: toChat, fallback }).chat !== null;
+  audit(store, info, 'stored' + noteAccount(store, info.from, m.account) + (routed ? '' : `; no chat holds ${toBot}/home or ${fallback}/home`));
   return { result: RESULTS.STORED, reason: null };
 }
 
@@ -643,14 +643,15 @@ export async function receiveBatch({
   clock = Date.now,
   certs,
   deadline,
-  botFather = BOT_FATHER,
+  fallback,
+  botFather,
 } = {}) {
   const stillMine = pin(lease);
   if (!Array.isArray(batch)) throw new TypeError('receiveBatch needs a batch array');
   return handleBatch(
     lease,
     stillMine,
-    () => selfOf(identity, botFather),
+    () => selfOf(identity, fallback, botFather),
     bindPubSub(pubsub, stillMine),
     subscription,
     batch,
@@ -742,9 +743,9 @@ async function settle(lease, stillMine, getSelf, clock, certs, onError) {
   return counts;
 }
 
-export async function settleWaiting({ lease, identity, now, clock = Date.now, certs, botFather = BOT_FATHER } = {}) {
+export async function settleWaiting({ lease, identity, now, clock = Date.now, certs, fallback, botFather } = {}) {
   const stillMine = pin(lease);
-  return settle(lease, stillMine, () => selfOf(identity, botFather), clockOf(now, clock), certs);
+  return settle(lease, stillMine, () => selfOf(identity, fallback, botFather), clockOf(now, clock), certs);
 }
 
 // ------------------------------------------------------------ the loop
@@ -764,7 +765,8 @@ export async function runInbox({
   signal,
   onIdle,
   onError,
-  botFather = BOT_FATHER,
+  fallback,
+  botFather,
 } = {}) {
   const stillMine = pin(lease);
   if (running.has(lease)) return null;
@@ -775,7 +777,7 @@ export async function runInbox({
       stillMine,
       pubsub: bindPubSub(pubsub, stillMine),
       subscription,
-      getSelf: () => selfOf(identity, botFather),
+      getSelf: () => selfOf(identity, fallback, botFather),
       clock,
       sleep,
       certs,

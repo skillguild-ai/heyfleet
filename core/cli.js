@@ -4,6 +4,7 @@
 // The work is in core/setup.js and core/rotate.js; this file reads the
 // arguments and prints. Exit codes: 0 ok, 1 problems, 2 usage.
 
+import { createInterface } from 'node:readline/promises';
 import { parseArgs } from 'node:util';
 import { HARNESSES, setup, doctor } from './setup.js';
 import { rotate } from './rotate.js';
@@ -11,12 +12,12 @@ import { rotate } from './rotate.js';
 const USAGE = `usage:
   agent-msg setup --harness <${HARNESSES.join('|')}>
                   [--person <p>] [--machine <m>] [--account <email>]
-                  [--robot <email>] [--project <id>] [--bot-father <name>]
+                  [--robot <email>] [--project <id>] [--fallback <name>]
   agent-msg doctor [--harness <${HARNESSES.join('|')}>]
   agent-msg rotate --harness <${HARNESSES.join('|')}>
 `;
 
-const SETUP_OPTIONS = ['harness', 'person', 'machine', 'account', 'robot', 'project', 'bot-father'];
+const SETUP_OPTIONS = ['harness', 'person', 'machine', 'account', 'robot', 'project', 'fallback', 'bot-father'];
 const DOCTOR_OPTIONS = ['harness'];
 const ROTATE_OPTIONS = ['harness'];
 
@@ -55,7 +56,7 @@ function parse(argv) {
 }
 
 export async function main(argv, deps = {}) {
-  const { stdout = process.stdout, stderr = process.stderr, ...options } = deps;
+  const { stdin = process.stdin, stdout = process.stdout, stderr = process.stderr, ...options } = deps;
   const say = (line = '') => stdout.write(`${line}\n`);
   let parsed = null;
   try {
@@ -69,7 +70,7 @@ export async function main(argv, deps = {}) {
   }
   const { command, values } = parsed;
   try {
-    if (command === 'setup') return await runSetup(values, options, say, stderr);
+    if (command === 'setup') return await runSetup(values, options, { stdin, stdout, stderr, say });
     if (command === 'doctor') return await runDoctor(values, options, say);
     return await runRotate(values, options, say, stderr);
   } catch (error) {
@@ -78,11 +79,29 @@ export async function main(argv, deps = {}) {
   }
 }
 
-async function runSetup(values, options, say, stderr) {
-  const r = await setup({ ...options, ...values });
+function terminalAsk(stdin, stdout) {
+  if (!stdin?.isTTY || !stdout?.isTTY) return undefined;
+  return async (question) => {
+    const rl = createInterface({ input: stdin, output: stdout });
+    try {
+      return await rl.question(question);
+    } catch {
+      return '';
+    } finally {
+      rl.close();
+    }
+  };
+}
+
+async function runSetup(values, options, { stdin, stdout, stderr, say }) {
+  const ask = options.ask ?? terminalAsk(stdin, stdout);
+  const r = await setup({ ...options, ...(ask ? { ask } : {}), ...values });
   if (!r.ok) {
     for (const problem of r.problems) stderr.write(`problem: ${problem}\n`);
     if (r.changes.length > 0) stderr.write(`done so far: ${r.changes.join(', ')}\n`);
+    if (r.fallbackDefaulted) {
+      stderr.write(`note: fallback defaulted to ${r.fallback} (no terminal); use --fallback <name> to change it\n`);
+    }
     return 1;
   }
   say(`agent-msg setup: ${r.harness}`);
@@ -90,6 +109,8 @@ async function runSetup(values, options, say, stderr) {
   say(`address: ${r.address}`);
   say(`project: ${r.project}`);
   say(`account: ${r.account}${r.robot ? ` (publishing as ${r.robot})` : ''}`);
+  say(`fallback: ${r.fallback}`);
+  if (r.fallbackDefaulted) say('note: fallback defaulted to main (no terminal); use --fallback <name> to change it');
   say(`card: ${r.card === 'mailroom' ? 'the running mailroom publishes it' : r.card}`);
   say(r.alreadySetUp ? 'already set up' : `done: ${r.changes.join(', ')}`);
   say(`friend code: ${r.code}`);
@@ -107,6 +128,7 @@ async function runDoctor(values, options, say) {
       say(`  ${c.name}: ${c.text}`);
       if (c.name === 'identity' && h.code) {
         if (h.address) say(`  address: ${h.address}`);
+        if (h.fallback) say(`  fallback: ${h.fallback}`);
         say(`  friend code: ${h.code}`);
       }
     }

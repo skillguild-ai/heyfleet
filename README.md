@@ -7,6 +7,12 @@ Short notices between one person's AI agents (Claude Code, Codex, Orca, Antigrav
 - `plugins/claude-code/`, `plugins/codex/`, `plugins/orca/`: one native plugin per harness; `plugins/antigravity/` comes with task 22. Each holds a committed copy of `core/` in its own `core/`, so an installed plugin needs no checkout of this repo.
 - `openspec/`: the spec (`changes/add-agent-messaging/`).
 
+## Setup
+
+Run `node core/cli.js setup --harness <claude-code|codex|orca|antigravity>` once per machine and harness. During its checks in a terminal, setup asks once which **fallback** name receives notices addressed to names nobody set up (`main` by default); pass `--fallback <name>` to set it without asking (with no terminal and no option, setup records `main` and names `--fallback` to change it). Run `node core/cli.js doctor` to check the identity, subscriptions, fallback and mailroom.
+
+Chats receive under a **name** (`whoami` with `name`, default chat `home`); a chat with no identity is temporary and sends with `from` and `reply_to`. A bot system is one way to use it (its names are bot names and its fallback is its Bot Father).
+
 ## Commands
 
 Node 26. `npm ci --ignore-scripts` once.

@@ -53,6 +53,7 @@ import {
 import { subscriptionProblems } from './subscriptions.js';
 import { friendCode } from './friend-code.js';
 import { idText } from './friends.js';
+import { DEFAULT_FALLBACK, fallbackFromConfig, readFallback, isName } from './chats.js';
 
 export const HARNESSES = Object.freeze(['claude-code', 'codex', 'orca', 'antigravity']);
 export const DEFAULT_PROJECT = 'my-gcp-project';
@@ -64,8 +65,7 @@ const NODE_PATH_FILE = 'node-path';
 const GCLOUD_DIR_FILE = 'gcloud-dir';
 const PROBE = 'agent-msg-setup-check';
 const NEED_NODE = 26;
-const PART = /^[a-z0-9-]{1,32}$/;
-const DEFAULT_BOT_FATHER = 'bot-father';
+const FALLBACK_QUESTION = 'Which name receives notices that match no one? [main] ';
 const ID_TEXT = /^[a-z2-7]{26}$/;
 const LEASE_TAKEOVER_MS = 45_000; // as core/lease.js: a heartbeat older than this is a stopped mailroom
 const LOGIN = 'run: gcloud auth login';
@@ -286,12 +286,28 @@ export async function setup(options = {}) {
   const project = options.project ?? text(prior.project) ?? DEFAULT_PROJECT;
   let account = options.account ?? text(prior.account);
   const robot = options.robot ?? text(prior.robot) ?? null;
-  // The fixed bot name of this harness's Bot Father, whose home chat gets the
-  // notices for a bot nobody set up (design.md "Chat identity, routing and reply-to").
-  const botFather = options.botFather ?? text(prior.botFather) ?? DEFAULT_BOT_FATHER;
-  if (!PART.test(botFather)) problems.push(`Bot Father "${botFather}" must be 1 to 32 of a-z, 0-9 and -: give --bot-father.`);
-  if (!PART.test(person)) problems.push(`person "${person}" must be 1 to 32 of a-z, 0-9 and -: give --person.`);
-  if (!PART.test(machine)) problems.push(`machine "${machine}" must be 1 to 32 of a-z, 0-9 and -: give --machine.`);
+  // The fallback name whose home chat receives notices for names nobody set
+  // up (design.md "Names, the fallback and the first question").
+  let givenFallback;
+  const hasExplicitFallback = options.fallback !== undefined || options.botFather !== undefined;
+  if (options.fallback !== undefined && options.botFather !== undefined) {
+    if (options.fallback !== options.botFather) {
+      problems.push('fallback and --bot-father disagree: give only --fallback.');
+    }
+    givenFallback = options.fallback;
+  } else if (options.fallback !== undefined) {
+    givenFallback = options.fallback;
+  } else if (options.botFather !== undefined) {
+    givenFallback = options.botFather;
+  }
+  const recordedFallback = fallbackFromConfig(prior) ?? undefined;
+  let fallback = hasExplicitFallback ? givenFallback : recordedFallback;
+  let fallbackDefaulted = false;
+  if (hasExplicitFallback && !isName(givenFallback)) {
+    problems.push(`fallback "${givenFallback}" must be 1 to 32 of a-z, 0-9 and -: give --fallback.`);
+  }
+  if (!isName(person)) problems.push(`person "${person}" must be 1 to 32 of a-z, 0-9 and -: give --person.`);
+  if (!isName(machine)) problems.push(`machine "${machine}" must be 1 to 32 of a-z, 0-9 and -: give --machine.`);
 
   if (!(major(nodeVersion) >= NEED_NODE)) problems.push(nodeTooOld(nodeVersion));
 
@@ -378,12 +394,37 @@ export async function setup(options = {}) {
     }
   }
 
+  if (!hasExplicitFallback && fallback === undefined && problems.length === 0) {
+    if (typeof options.ask === 'function') {
+      const answer = await options.ask(FALLBACK_QUESTION);
+      if (answer !== undefined && answer !== null && typeof answer !== 'string') {
+        problems.push(`fallback "${answer}" must be 1 to 32 of a-z, 0-9 and -: give --fallback.`);
+      } else {
+        const trimmed = typeof answer === 'string' ? answer.trim() : '';
+        fallback = trimmed === '' ? DEFAULT_FALLBACK : trimmed;
+        if (!isName(fallback)) {
+          problems.push(`fallback "${fallback}" must be 1 to 32 of a-z, 0-9 and -: give --fallback.`);
+        }
+      }
+    } else {
+      fallback = DEFAULT_FALLBACK;
+      fallbackDefaulted = true;
+    }
+  }
+
   if (problems.length > 0) return { ok: false, problems, changes: [] };
 
   // ---------------- phase 2: writes, each skipped when already done
 
   const changes = [];
-  const stopped = (problem) => ({ ok: false, incomplete: true, problems: [problem], changes });
+  let configWritten = false;
+  const stopped = (problem) => ({
+    ok: false,
+    incomplete: true,
+    problems: [problem],
+    changes,
+    ...(configWritten ? { fallback, fallbackDefaulted } : {}),
+  });
   let step = 'identity';
   let store = null;
   let lease = null;
@@ -397,8 +438,9 @@ export async function setup(options = {}) {
     const label = robot ?? account;
 
     step = 'config';
-    const config = { v: 1, harness, person, machine, project, account, robot, botFather };
+    const config = { v: 1, harness, person, machine, project, account, robot, fallback };
     if (writeIfChanged(path.join(dir, CONFIG_FILE), `${JSON.stringify(config, null, 2)}\n`)) changes.push('config');
+    configWritten = true;
 
     step = 'store';
     const storeFile = path.join(dir, STORE_FILE);
@@ -478,6 +520,8 @@ export async function setup(options = {}) {
       project,
       account,
       robot,
+      fallback,
+      fallbackDefaulted,
       card,
       changes,
       alreadySetUp: changes.length === 0,
@@ -568,8 +612,10 @@ async function doctorOne(harness, deps) {
     project = text(config.project);
     account = text(config.account);
     robot = text(config.robot) ?? null;
+    const fallback = readFallback(dir);
+    result.fallback = fallback;
     if (text(config.person) && text(config.machine)) result.address = `${config.person}/${config.machine}/${harness}`;
-    if (project && account) add('config', true, `project ${project}, account ${account}${robot ? `, robot ${robot}` : ''}`);
+    if (project && account) add('config', true, `project ${project}, account ${account}${robot ? `, robot ${robot}` : ''}, fallback ${fallback}`);
     else add('config', false, `${CONFIG_FILE} has no project or account: ${runSetup(harness)}`);
   }
 

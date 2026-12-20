@@ -192,38 +192,38 @@ test('No chat name, or a chat name nobody holds: routeChat gives the chat holdin
   assert.deepEqual(routeChat(st, { bot: 'kb', chat: 'home' }), { chat: 'chat-home', via: 'named' }, 'home named outright is a named chat that is held');
 });
 
-// spec "Bot nobody set up": kx goes to the chat holding bot-father/home.
-test('Bot nobody set up: routeChat gives the chat holding (Bot Father, home), via bot-father', async (t) => {
+// spec "Name nobody set up": kx goes to the chat holding main/home (default fallback, task 29).
+test('Name nobody set up: routeChat gives the chat holding (fallback, home), default main', async (t) => {
   const { setChat, routeChat } = await chats();
   const { store: st } = store(t);
-  held(st, setChat, [['chat-kb', 'kb'], ['chat-bf', 'bot-father']]);
-  assert.deepEqual(routeChat(st, { bot: 'kx' }), { chat: 'chat-bf', via: 'bot-father' });
-  assert.deepEqual(routeChat(st, { bot: 'kx', chat: 'review' }), { chat: 'chat-bf', via: 'bot-father' });
+  held(st, setChat, [['chat-kb', 'kb'], ['chat-main', 'main'], ['chat-bf', 'bot-father']]);
+  assert.deepEqual(routeChat(st, { bot: 'kx' }), { chat: 'chat-main', via: 'bot-father' });
+  assert.deepEqual(routeChat(st, { bot: 'kx', chat: 'review' }), { chat: 'chat-main', via: 'bot-father' });
 });
 
-// interface: botFather is the name config.json gives ('bot-father' by default).
+// interface: botFather alias still works; default fallback is 'main' (task 29).
 test('routeChat takes the Bot Father name from its botFather option', async (t) => {
   const { setChat, routeChat } = await chats();
   const { store: st } = store(t);
-  held(st, setChat, [['chat-boss', 'boss'], ['chat-bf', 'bot-father']]);
+  held(st, setChat, [['chat-boss', 'boss'], ['chat-main', 'main']]);
   assert.deepEqual(routeChat(st, { bot: 'kx', botFather: 'boss' }), { chat: 'chat-boss', via: 'bot-father' });
-  assert.deepEqual(routeChat(st, { bot: 'kx' }), { chat: 'chat-bf', via: 'bot-father' }, 'default bot-father');
+  assert.deepEqual(routeChat(st, { bot: 'kx' }), { chat: 'chat-main', via: 'bot-father' }, 'default main');
 });
 
-test("routeChat does not fall back to a Bot Father chat that is not Bot Father's home", async (t) => {
+test("routeChat does not fall back to a fallback chat that is not its home", async (t) => {
   const { setChat, routeChat } = await chats();
   const { store: st } = store(t);
-  held(st, setChat, [['chat-bf-review', 'bot-father', 'review']]);
+  held(st, setChat, [['chat-main-review', 'main', 'review']]);
   assert.deepEqual(routeChat(st, { bot: 'kx' }), { chat: null, via: null });
 });
 
-// spec "Only a named chat set up": kb/review held only; kb/review there, bare kb to Bot Father.
-test('Only a named chat set up: the named notice goes to it, the bare one to Bot Father', async (t) => {
+// spec "Only a named chat set up": kb/review held only; kb/review there, bare kb to fallback.
+test('Only a named chat set up: the named notice goes to it, the bare one to the fallback', async (t) => {
   const { setChat, routeChat } = await chats();
   const { store: st } = store(t);
-  held(st, setChat, [['chat-review', 'kb', 'review'], ['chat-bf', 'bot-father']]);
+  held(st, setChat, [['chat-review', 'kb', 'review'], ['chat-main', 'main']]);
   assert.deepEqual(routeChat(st, { bot: 'kb', chat: 'review' }), { chat: 'chat-review', via: 'named' });
-  assert.deepEqual(routeChat(st, { bot: 'kb' }), { chat: 'chat-bf', via: 'bot-father' });
+  assert.deepEqual(routeChat(st, { bot: 'kb' }), { chat: 'chat-main', via: 'bot-father' });
 });
 
 // spec "No Bot Father either": no chat.
@@ -244,11 +244,11 @@ test("a notice for Bot Father's own bot goes to its home chat via home", async (
 });
 
 // spec "Set up later": the route follows the table as it is now.
-test('Set up later: once a chat takes kx/home, routeChat gives it, not Bot Father', async (t) => {
+test('Set up later: once a chat takes kx/home, routeChat gives it, not the fallback', async (t) => {
   const { setChat, routeChat } = await chats();
   const { store: st } = store(t);
-  held(st, setChat, [['chat-bf', 'bot-father']]);
-  assert.deepEqual(routeChat(st, { bot: 'kx' }), { chat: 'chat-bf', via: 'bot-father' });
+  held(st, setChat, [['chat-main', 'main']]);
+  assert.deepEqual(routeChat(st, { bot: 'kx' }), { chat: 'chat-main', via: 'bot-father' });
   held(st, setChat, [['chat-kx', 'kx']]);
   assert.deepEqual(routeChat(st, { bot: 'kx' }), { chat: 'chat-kx', via: 'home' });
 });

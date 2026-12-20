@@ -144,8 +144,8 @@ function parseFrontMatter(yaml) {
   return { fields, styles, problems };
 }
 
-// Review of PR 40, "Use valid YAML"; interface "R2.5".
-test('R2.5 skill: the front matter parses as YAML; name is agent-msg and the description is a folded scalar that keeps "agent-msg: N unread for <bot>"', () => {
+// Review of PR 40, "Use valid YAML"; interface "R2.5" (updated for task 29: <name>).
+test('R2.5 skill: the front matter parses as YAML; name is agent-msg and the description is a folded scalar that keeps "agent-msg: N unread for <name>"', () => {
   const text = fs.readFileSync(path.join(PLUGIN_DIR, 'skills', 'agent-msg', 'SKILL.md'), 'utf8');
   const fm = /^---\n([\s\S]*?)\n---\n/.exec(text);
   assert.ok(fm, 'front matter between --- lines');
@@ -154,7 +154,7 @@ test('R2.5 skill: the front matter parses as YAML; name is agent-msg and the des
   assert.equal(fields.name, 'agent-msg');
   assert.equal(styles.description, 'folded', 'description: >- then indented lines');
   const description = fields.description ?? '';
-  assert.ok(description.includes('agent-msg: N unread for <bot>'), `the parsed description keeps the hint text: ${JSON.stringify(description)}`);
+  assert.ok(description.includes('agent-msg: N unread for <name>'), `the parsed description keeps the hint text: ${JSON.stringify(description)}`);
   assert.ok(!/\n|\s{2,}/.test(description), 'the folded lines are joined with single spaces');
   assert.ok(description.length > 60, 'the full description, not a fragment');
 });
@@ -186,7 +186,7 @@ test('skill: skills/agent-msg/SKILL.md teaches the habit and to call whoami with
   // Friends: only when the user gives the code and asks.
   assert.match(body, /friend/i);
   assert.match(body, /code/i);
-  // whoami with the bot name at the start of a chat.
+  // whoami with a name at the start of a persistent chat (task 29).
   assert.match(body, /whoami/);
-  assert.match(body, /bot name|name of your bot|your bot/i);
+  assert.match(body, /\bname\b/i);
 });

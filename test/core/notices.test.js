@@ -254,37 +254,37 @@ test('No chat name, or a chat name nobody holds: the chat holding kb/home is tol
   assert.deepEqual(notices.claimAnnouncements(ctx.store, { chat: HOME, now: LATER }), { claimed: 2, unread: 2, hint: 'agent-msg: 2 unread for kb' });
 });
 
-// spec "Bot nobody set up": Bot Father's home is told, and sees the addressee kx.
-test("Bot nobody set up: the chat holding bot-father/home is told with its own bot's hint, and the notice keeps the addressee kx", async (t) => {
-  const ctx = await friendSetup(t, [[HOME, 'kb'], [BF, 'bot-father']]);
+// spec "Name nobody set up": the default fallback's home (main) is told, and sees the addressee kx.
+test("Name nobody set up: the chat holding main/home is told with its own name's hint, and the notice keeps the addressee kx", async (t) => {
+  const ctx = await friendSetup(t, [[HOME, 'kb'], [BF, 'main']]);
   const a = noticeOf({ n: 1, toBot: 'kx' });
   await seed(ctx, [a]);
-  assert.deepEqual(notices.claimAnnouncements(ctx.store, { chat: BF, now: LATER }), { claimed: 1, unread: 1, hint: 'agent-msg: 1 unread for bot-father' });
+  assert.deepEqual(notices.claimAnnouncements(ctx.store, { chat: BF, now: LATER }), { claimed: 1, unread: 1, hint: 'agent-msg: 1 unread for main' });
   const read = notices.readInbox(ctx.store, { chat: BF, now: LATER });
   assert.deepEqual(read, [a.expected]);
   assert.equal(read[0].toBot, 'kx');
   assert.equal(stateOf(ctx.store, a.id), 'read');
 });
 
-// interface: botFather option, 'bot-father' by default.
+// interface: botFather alias still works; default fallback is 'main' (task 29).
 test('the Bot Father name comes from the botFather option', async (t) => {
-  const ctx = await friendSetup(t, [['chat-boss', 'boss'], [BF, 'bot-father']]);
+  const ctx = await friendSetup(t, [['chat-boss', 'boss'], [BF, 'main']]);
   const a = noticeOf({ n: 1, toBot: 'kx' });
   await seed(ctx, [a]);
   assert.deepEqual(ids(notices.listUnread(ctx.store, { chat: 'chat-boss', botFather: 'boss', now: LATER })), [a.id]);
   assert.deepEqual(notices.listUnread(ctx.store, { chat: BF, botFather: 'boss', now: LATER }), []);
-  assert.deepEqual(ids(notices.listUnread(ctx.store, { chat: BF, now: LATER })), [a.id], 'default: bot-father');
+  assert.deepEqual(ids(notices.listUnread(ctx.store, { chat: BF, now: LATER })), [a.id], 'default: main');
   assert.deepEqual(
     notices.claimAnnouncements(ctx.store, { chat: 'chat-boss', botFather: 'boss', now: LATER }),
     { claimed: 1, unread: 1, hint: 'agent-msg: 1 unread for boss' },
   );
   assert.deepEqual(notices.readInbox(ctx.store, { chat: BF, botFather: 'boss', now: LATER }), []);
-  assert.equal(stateOf(ctx.store, a.id), 'unread', "Bot Father's chat under another name read nothing");
+  assert.equal(stateOf(ctx.store, a.id), 'unread', "another fallback's chat read nothing");
 });
 
 // spec "Only a named chat set up".
-test('Only a named chat set up: kb/review gets the named notice, Bot Father the bare one', async (t) => {
-  const ctx = await friendSetup(t, [[REVIEW, 'kb', 'review'], [BF, 'bot-father']]);
+test('Only a named chat set up: kb/review gets the named notice, the fallback the bare one', async (t) => {
+  const ctx = await friendSetup(t, [[REVIEW, 'kb', 'review'], [BF, 'main']]);
   const named = noticeOf({ n: 1, toChat: 'review' });
   const bare = noticeOf({ n: 2 });
   await seed(ctx, [named, bare]);
@@ -292,22 +292,22 @@ test('Only a named chat set up: kb/review gets the named notice, Bot Father the 
   assert.deepEqual(ids(notices.listUnread(ctx.store, { chat: BF, now: LATER })), [bare.id]);
 });
 
-// spec "Set up later": the new chat is told (an earlier claim by Bot Father does not count), and Bot Father can no longer read it.
-test("Set up later: a chat that takes kx/home later is told though Bot Father's chat was told before, and Bot Father's chat can no longer read it", async (t) => {
-  const ctx = await friendSetup(t, [[BF, 'bot-father']]);
+// spec "Set up later": the new chat is told (an earlier claim by the fallback does not count), and the fallback can no longer read it.
+test("Set up later: a chat that takes kx/home later is told though the fallback's chat was told before, and the fallback's chat can no longer read it", async (t) => {
+  const ctx = await friendSetup(t, [[BF, 'main']]);
   const a = noticeOf({ n: 1, toBot: 'kx', wake: true });
   await seed(ctx, [a]);
-  assert.equal(notices.claimAnnouncements(ctx.store, { chat: BF, now: LATER, wakeOnly: true }).claimed, 1, "set-up: Bot Father's chat was told");
-  assert.equal(notices.recordAttempt(ctx.store, { messageId: a.id, chat: BF, channel: 'queue' }), 1, "set-up: a wake attempt for Bot Father's chat");
+  assert.equal(notices.claimAnnouncements(ctx.store, { chat: BF, now: LATER, wakeOnly: true }).claimed, 1, "set-up: the fallback's chat was told");
+  assert.equal(notices.recordAttempt(ctx.store, { messageId: a.id, chat: BF, channel: 'queue' }), 1, "set-up: a wake attempt for the fallback's chat");
   await hold(ctx.store, KX, 'kx');
   assert.deepEqual(
     notices.claimAnnouncements(ctx.store, { chat: KX, now: LATER, wakeOnly: true }),
     { claimed: 1, unread: 1, hint: 'agent-msg: 1 unread for kx' },
   );
-  assert.equal(notices.attemptCount(ctx.store, { messageId: a.id, chat: KX, channel: 'queue' }), 0, "Bot Father's attempt does not count for the new chat");
+  assert.equal(notices.attemptCount(ctx.store, { messageId: a.id, chat: KX, channel: 'queue' }), 0, "the fallback's attempt does not count for the new chat");
   assert.deepEqual(notices.listUnread(ctx.store, { chat: BF, now: LATER }), []);
   assert.deepEqual(notices.readInbox(ctx.store, { chat: BF, now: LATER }), []);
-  assert.equal(stateOf(ctx.store, a.id), 'unread', "Bot Father's read did not take it");
+  assert.equal(stateOf(ctx.store, a.id), 'unread', "the fallback's read did not take it");
   assert.deepEqual(notices.readInbox(ctx.store, { chat: KX, now: LATER }), [a.expected]);
 });
 

@@ -19,7 +19,7 @@ import path from 'node:path';
 import { setTimeout as delay } from 'node:timers/promises';
 import { toolServerOn, parentExecutable as executableOf } from './gate.js';
 import { startWaker, codexQueue, clearWake } from './waker.js';
-import { botFatherOf } from './config.js';
+import { fallbackOf } from './config.js';
 import { startToolServer } from '../core/tool-server.js';
 import { serveMcp } from '../core/mcp.js';
 
@@ -72,7 +72,7 @@ export async function startCodexToolServer({
   // Not set up: no mailroom, no waker.
   const lease = server.mailroom?.lease ?? null;
   const waker = lease
-    ? startWaker({ store: lease.store, lease, queue, everyMs: wakeEveryMs, holdMs, log, onError: mailroomOptions.onError, botFather: () => botFatherOf(home) })
+    ? startWaker({ store: lease.store, lease, queue, everyMs: wakeEveryMs, holdMs, log, onError: mailroomOptions.onError, fallback: () => fallbackOf(home) })
     : null;
   const closed = server.closed.then(() => waker?.stop());
   return { on: true, closed, mailroom: server.mailroom };

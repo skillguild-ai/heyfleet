@@ -17,7 +17,7 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { hookOn } from './gate.js';
-import { botFatherOf } from './config.js';
+import { fallbackOf } from './config.js';
 import { openStore } from '../core/store.js';
 import { claimAnnouncements } from '../core/notices.js';
 
@@ -30,12 +30,11 @@ export function hintFor({ input, env, home, now, clock = Date.now } = {}) {
   if (typeof chat !== 'string' || chat === '') return '';
   const file = storeFile(home);
   if (!fs.existsSync(file)) return '';
-  const botFather = botFatherOf(home);
   const store = openStore(file);
   try {
-    // One write transaction: the time, the chat's identity and the routing
-    // are read after the lock is taken.
-    const { hint } = claimAnnouncements(store, { chat, botFather, now, clock });
+    // One write transaction: the time, the chat's identity, the fallback and
+    // the routing are read after the lock is taken.
+    const { hint } = claimAnnouncements(store, { chat, fallback: () => fallbackOf(home), now, clock });
     if (!hint) return '';
     return JSON.stringify({ hookSpecificOutput: { hookEventName: 'UserPromptSubmit', additionalContext: hint } });
   } finally {

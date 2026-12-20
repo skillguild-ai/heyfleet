@@ -19,7 +19,7 @@
 // verified the notice; a later card cannot change it.
 
 import { inTransaction } from './store.js';
-import { chatIdentity, ROUTE_SQL, BOT_FATHER } from './chats.js';
+import { chatIdentity, ROUTE_SQL, currentFallback } from './chats.js';
 
 // Current notices routed to the chat :chat (design.md "Chat identity,
 // routing and reply-to"): the routing is worked out again in each query, so a
@@ -63,28 +63,29 @@ function current(store, { chat, botFather, now, wakeOnly }) {
 }
 
 // The current notices routed to chat, oldest first; [] for a chat with no identity.
-export function listUnread(store, { chat, botFather = BOT_FATHER, now = Date.now(), wakeOnly = false } = {}) {
+export function listUnread(store, { chat, fallback, botFather, now = Date.now(), wakeOnly = false } = {}) {
   needText(chat, 'chat');
   if (!chatIdentity(store, chat)) return [];
-  return current(store, { chat, botFather, now, wakeOnly });
+  return current(store, { chat, botFather: currentFallback(fallback, botFather), now, wakeOnly });
 }
 
 // The claim is one statement: each (message, chat) pair is inserted once, so
 // a notice is announced at most once per chat. A chat with no identity
 // claims nothing.
-export function claimAnnouncements(store, { chat, botFather = BOT_FATHER, now, clock = Date.now, wakeOnly = false } = {}) {
+export function claimAnnouncements(store, { chat, fallback, botFather, now, clock = Date.now, wakeOnly = false } = {}) {
   needText(chat, 'chat');
   return inTransaction(store, () => {
     const identity = chatIdentity(store, chat);
     if (!identity) return { claimed: 0, unread: 0, hint: null };
     now ??= clock();
+    const resolved = currentFallback(fallback, botFather);
     const { changes } = store.db
       .prepare(
         `INSERT OR IGNORE INTO announced (message_id, chat_id)
          SELECT m.message_id, :chat FROM messages m WHERE ${CURRENT}${wakeOnly ? WAKE_ONLY : ''}`,
       )
-      .run({ chat, botFather, now });
-    const { n } = store.db.prepare(`SELECT count(*) AS n FROM messages m WHERE ${CURRENT}`).get({ chat, botFather, now });
+      .run({ chat, botFather: resolved, now });
+    const { n } = store.db.prepare(`SELECT count(*) AS n FROM messages m WHERE ${CURRENT}`).get({ chat, botFather: resolved, now });
     const claimed = Number(changes);
     return { claimed, unread: n, hint: claimed > 0 ? hintText(identity.bot, n) : null };
   });
@@ -130,12 +131,12 @@ export function markRead(store, messageIds) {
 // Read and marked in one transaction (BEGIN IMMEDIATE), so two chats reading
 // at once never both get the same notice, and the routing is the one at the
 // time of the read. null, with nothing read, for a chat with no identity.
-export function readInbox(store, { chat, botFather = BOT_FATHER, now, clock = Date.now } = {}) {
+export function readInbox(store, { chat, fallback, botFather, now, clock = Date.now } = {}) {
   needText(chat, 'chat');
   return inTransaction(store, () => {
     if (!chatIdentity(store, chat)) return null;
     now ??= clock();
-    const notices = current(store, { chat, botFather, now, wakeOnly: false });
+    const notices = current(store, { chat, botFather: currentFallback(fallback, botFather), now, wakeOnly: false });
     markRead(store, notices.map((notice) => notice.messageId));
     return notices;
   });

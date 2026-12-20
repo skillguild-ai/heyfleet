@@ -32,7 +32,7 @@ import { promisify } from 'node:util';
 import { attemptCount, hintText, listUnread, recordAttempt } from '../core/notices.js';
 import { inTransaction } from '../core/store.js';
 import { LEASE_LOST } from '../core/lease.js';
-import { chatIdentity, currentBotFather, BOT_FATHER } from '../core/chats.js';
+import { chatIdentity, currentFallback } from '../core/chats.js';
 
 const CHANNEL = 'queue';
 const HOLD_MS = 15 * 60 * 1000;
@@ -69,17 +69,18 @@ function heldChats(db) {
 
 // One chat's selection, inside lease.commit. Returns null (no wake) or what
 // the queue needs and what a definite failure releases.
-function select(db, chat, { now, clock, holdMs, botFather }) {
+function select(db, chat, { now, clock, holdMs, fallback, botFather }) {
   const identity = chatIdentity(db, chat);
   if (!identity) return null;
   const at = now ?? clock();
-  const due = listUnread(db, { chat, botFather, now: at, wakeOnly: true })
+  const resolved = currentFallback(fallback, botFather);
+  const due = listUnread(db, { chat, fallback: resolved, now: at, wakeOnly: true })
     .filter((notice) => attemptCount(db, { messageId: notice.messageId, chat, channel: CHANNEL }) === 0);
   if (due.length === 0) return null;
   const hold = wakeHold(db, chat);
   if (hold && at - hold.at < holdMs) return null; // one wake outstanding; tried again once it ends
   for (const notice of due) recordAttempt(db, { messageId: notice.messageId, chat, channel: CHANNEL });
-  const all = listUnread(db, { chat, botFather, now: at });
+  const all = listUnread(db, { chat, fallback: resolved, now: at });
   const reserve = db.db.prepare('INSERT OR IGNORE INTO announced (message_id, chat_id) VALUES (?, ?)');
   const fresh = new Set();
   for (const notice of all) {
@@ -101,7 +102,7 @@ function release(db, chat, ids) {
   for (const id of ids) drop.run(id, chat);
 }
 
-export async function wakeDue(store, { lease, queue, now, clock = Date.now, holdMs = HOLD_MS, log = defaultLog, botFather = BOT_FATHER } = {}) {
+export async function wakeDue(store, { lease, queue, now, clock = Date.now, holdMs = HOLD_MS, log = defaultLog, fallback, botFather } = {}) {
   let chats;
   try {
     chats = lease.commit((db) => heldChats(db));
@@ -110,12 +111,10 @@ export async function wakeDue(store, { lease, queue, now, clock = Date.now, hold
     throw error;
   }
   const tried = [];
-  // Bot Father as the setting says now (a function is read once per round).
-  const father = currentBotFather(botFather);
   for (const chat of chats) {
     let picked;
     try {
-      picked = lease.commit((db) => select(db, chat, { now, clock, holdMs, botFather: father }));
+      picked = lease.commit((db) => select(db, chat, { now, clock, holdMs, fallback, botFather }));
     } catch (error) {
       if (error?.code === LEASE_LOST) return tried;
       throw error;
@@ -147,14 +146,14 @@ export async function wakeDue(store, { lease, queue, now, clock = Date.now, hold
   return tried;
 }
 
-export function startWaker({ store, lease, queue, everyMs = 1000, clock = Date.now, holdMs = HOLD_MS, log = defaultLog, onError, botFather = BOT_FATHER } = {}) {
+export function startWaker({ store, lease, queue, everyMs = 1000, clock = Date.now, holdMs = HOLD_MS, log = defaultLog, onError, fallback, botFather } = {}) {
   let stopped = false;
   let running = false;
   const round = async () => {
     if (stopped || running) return;
     running = true;
     try {
-      await wakeDue(store, { lease, queue, clock, holdMs, log, botFather });
+      await wakeDue(store, { lease, queue, clock, holdMs, log, fallback, botFather });
     } catch (error) {
       try {
         onError?.(error);

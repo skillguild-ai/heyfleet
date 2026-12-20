@@ -2208,12 +2208,12 @@ test('24 No Bot Father either: the notice is stored unread and its one audit lin
   assert.match(String(lines[0].result), /no chat/);
 });
 
-test('24 a notice routed to a chat gets no "no chat" line: its home, a named chat, or Bot Father\'s home', async (t) => {
+test('24 a notice routed to a chat gets no "no chat" line: its home, a named chat, or the fallback\'s home', async (t) => {
   const ctx = setup(t);
   befriend(ctx.store, B);
   await holdChat(ctx.store, 'chat-kb', 'kb');
   await holdChat(ctx.store, 'chat-qa-review', 'qa', 'review');
-  await holdChat(ctx.store, 'chat-bf', 'bot-father');
+  await holdChat(ctx.store, 'chat-bf', 'main');
   const batch = [
     notice({ n: 1, toBot: 'kb' }),
     notice({ n: 2, toBot: 'qa', toChat: 'review' }),

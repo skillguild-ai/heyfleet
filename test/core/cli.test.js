@@ -101,18 +101,19 @@ describe('agent-msg setup (harness-plugins "prints the friend code"; identity-an
       project: 'proj-a',
       account: OTHER,
       robot: ROBOT,
-      botFather: 'bot-father', // issue 43: the default Bot Father name
+      fallback: 'main', // issue 57 (task 29): default fallback is 'main'
     });
     assert.equal(w.gcloudRuns().filter(isGetValue).length, 0);
   });
 
-  // issue 43: --bot-father <name> goes into config.json as botFather.
-  test('the option --bot-father is passed on to config.json', async (t) => {
+  // issue 43 / issue 57 (task 29): --bot-father <name> is an alias that records fallback in config.json.
+  test('the option --bot-father is passed on to config.json as fallback', async (t) => {
     const w = world(t);
     const res = await cli(w, ['setup', '--harness', 'codex', '--bot-father', 'boss']);
     assert.equal(res.code, 0, res.err);
     const config = JSON.parse(fs.readFileSync(path.join(w.dir('codex'), 'config.json'), 'utf8'));
-    assert.equal(config.botFather, 'boss');
+    assert.equal(config.fallback, 'boss');
+    assert.equal(config.botFather, undefined);
   });
 
   // issue 43: a name breaking the name rule is a check failure: exit 1, a problem: line, nothing written.

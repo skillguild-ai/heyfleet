@@ -312,12 +312,11 @@ test('inbox from a chat with no identity is refused with nothing marked read, al
   assert.equal(db.stateOf(id), 'read');
 });
 
-// Spec scenario "Temporary chat without reply-to".
+// Spec scenario "Temporary chat without reply-to" (updated for task 29).
 test('send from a chat with no identity and no reply_to is not sent, with the reason', T, async (t) => {
   const { ctx, srv } = await world(t);
   const text = await textAs(ctx, srv, 'chat-t', 'send', { from: 'kb', to: 'owner/mac-b/codex/kb', body: 'checked, see PR #4' });
-  assert.ok(text.includes('not sent'), text);
-  assert.ok(text.includes('a chat with no identity must give reply_to'), text);
+  assert.equal(text, "not sent: this chat has no name; give reply_to, or set this chat's name with whoami");
 });
 
 // ============================================================ routing per receiving chat
@@ -377,32 +376,32 @@ test('waiters per receiving chat: a wake-on notice for kb/review wakes only kb/r
   );
 });
 
-// Spec scenarios "Bot nobody set up" and "Set up later".
-test('a notice for a bot nobody set up goes to Bot Father\'s home; a new chat taking that bot\'s home gets it with its own wake, and Bot Father\'s chat no longer reads it', T, async (t) => {
+// Spec scenarios "Name nobody set up" and "Set up later" (default fallback is main, task 29).
+test('a notice for a name nobody set up goes to the fallback\'s home (default main); a new chat taking that name\'s home gets it with its own wake, and the fallback\'s chat no longer reads it', T, async (t) => {
   const { ctx, srv, db, waiter, prompt } = await world(t);
-  await whoamiAs(ctx, srv, 'chat-bf', 'bot-father');
+  await whoamiAs(ctx, srv, 'chat-bf', 'main');
   const body = 'BODY-for-kx please look';
   const id = await db.put({ bot: 'kx', wake: true, body });
 
-  const bf = await within(waiter('chat-bf', W1), 5000, 'Bot Father\'s waiter');
-  assert.deepEqual(bf, { code: 2, stderr: `${hintText('bot-father', 1)}\n` }, 'Bot Father\'s chat is woken, with its own bot in the hint');
+  const bf = await within(waiter('chat-bf', W1), 5000, 'fallback\'s waiter');
+  assert.deepEqual(bf, { code: 2, stderr: `${hintText('main', 1)}\n` }, 'fallback\'s chat is woken, with its own name in the hint');
 
   await whoamiAs(ctx, srv, 'chat-kx', 'kx');
   const kx = await within(waiter('chat-kx', W2), 5000, 'the new chat\'s waiter');
-  assert.deepEqual(kx, { code: 2, stderr: `${hintText('kx', 1)}\n` }, 'the new chat gets its own wake, though Bot Father\'s chat was woken before');
+  assert.deepEqual(kx, { code: 2, stderr: `${hintText('kx', 1)}\n` }, 'the new chat gets its own wake, though the fallback\'s chat was woken before');
   assert.equal(await prompt('chat-kx'), '', 'and one hint in all');
 
   const bfInbox = await textAs(ctx, srv, 'chat-bf', 'inbox', {});
-  assert.ok(!bfInbox.includes(body), 'Bot Father\'s chat no longer reads it');
+  assert.ok(!bfInbox.includes(body), 'fallback\'s chat no longer reads it');
   assert.equal(db.stateOf(id), 'unread');
   const kxInbox = await textAs(ctx, srv, 'chat-kx', 'inbox', {});
   assert.ok(kxInbox.includes(body), 'the new chat reads it');
   assert.equal(db.stateOf(id), 'read');
 });
 
-test('Bot Father\'s inbox shows a notice for a bot nobody set up with its original addressee and its reply-to', T, async (t) => {
+test('the fallback\'s inbox (default main) shows a notice for a name nobody set up with its original addressee and its reply-to', T, async (t) => {
   const { ctx, srv, db } = await world(t);
-  await whoamiAs(ctx, srv, 'chat-bf', 'bot-father');
+  await whoamiAs(ctx, srv, 'chat-bf', 'main');
   const body = 'BODY-addressed to kx';
   await db.put({ bot: 'kx', body, replyTo: 'owner/mac-b/codex/kb-b/home' });
   const text = await textAs(ctx, srv, 'chat-bf', 'inbox', {});

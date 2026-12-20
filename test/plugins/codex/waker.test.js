@@ -202,50 +202,50 @@ test('the hold is per chat: a wake for kb does not hold back ops', async (t) => 
 
 // ------------------------------------------------------------ routing: Bot Father, no chat, set up later
 
-// Spec scenario "No chat holds the bot".
-test('no chat holds kb/home and a chat holds bot-father/home: Bot Father\'s chat is woken as for its own notice, no other chat', async (t) => {
+// Spec scenario "No chat holds the name" (default fallback is main, task 29).
+test('no chat holds kb/home and a chat holds main/home: fallback\'s chat is woken as for its own notice, no other chat', async (t) => {
   const w = world(t);
-  await w.take('chat-bf', 'bot-father');
+  await w.take('chat-bf', 'main');
   await w.take('chat-ops', 'ops');
   await w.ctx.seed([{ n: 1, toBot: 'kb', wake: true }]);
   const q = queueRecorder(true);
-  assert.deepEqual(await w.wake(q.queue), [{ bot: 'bot-father', chat: 'chat-bf', ok: true }]);
+  assert.deepEqual(await w.wake(q.queue), [{ bot: 'main', chat: 'chat-bf', ok: true }]);
   assert.deepEqual(q.calls.map(([chat]) => chat), ['chat-bf']);
-  assertWakeText(q.calls[0][1], 1, 'bot-father');
+  assertWakeText(q.calls[0][1], 1, 'main');
 });
 
-test('only kb/review held: a notice for kb/review wakes it, one for kb goes to bot-father/home', async (t) => {
+test('only kb/review held: a notice for kb/review wakes it, one for kb goes to main/home', async (t) => {
   const w = world(t);
   await w.take('chat-rev', 'kb', 'review');
-  await w.take('chat-bf', 'bot-father');
+  await w.take('chat-bf', 'main');
   await w.ctx.seed([
     { n: 1, toBot: 'kb', toChat: 'review', wake: true },
     { n: 2, toBot: 'kb', wake: true },
   ]);
   const q = queueRecorder(true);
   assert.deepEqual([...(await w.wake(q.queue))].sort(byChat), [
-    { bot: 'bot-father', chat: 'chat-bf', ok: true },
+    { bot: 'main', chat: 'chat-bf', ok: true },
     { bot: 'kb', chat: 'chat-rev', ok: true },
   ]);
   const sent = Object.fromEntries(q.calls);
-  assertWakeText(sent['chat-bf'], 1, 'bot-father');
+  assertWakeText(sent['chat-bf'], 1, 'main');
   assertWakeText(sent['chat-rev'], 1, 'kb');
 });
 
-// Spec scenario "Set up later".
-test('a new chat taking kx/home gets its own wake for a notice Bot Father\'s chat was woken for, within Bot Father\'s hold; Bot Father\'s chat no longer reads it', async (t) => {
+// Spec scenario "Set up later" (default fallback is main, task 29).
+test('a new chat taking kx/home gets its own wake for a notice the fallback\'s chat was woken for, within the fallback\'s hold; the fallback\'s chat no longer reads it', async (t) => {
   const w = world(t);
-  await w.take('chat-bf', 'bot-father');
+  await w.take('chat-bf', 'main');
   const [made] = await w.ctx.seed([{ n: 1, toBot: 'kx', wake: true, body: 'for kx only' }]);
   const q = queueRecorder(true);
-  assert.deepEqual(await w.wake(q.queue, { holdMs: BIG_HOLD }), [{ bot: 'bot-father', chat: 'chat-bf', ok: true }]);
+  assert.deepEqual(await w.wake(q.queue, { holdMs: BIG_HOLD }), [{ bot: 'main', chat: 'chat-bf', ok: true }]);
 
   await w.take('chat-kx', 'kx');
-  assert.deepEqual(await w.wake(q.queue, { now: NOW + 1000, holdMs: BIG_HOLD }), [{ bot: 'kx', chat: 'chat-kx', ok: true }], 'the earlier attempt for Bot Father\'s chat does not count for it');
+  assert.deepEqual(await w.wake(q.queue, { now: NOW + 1000, holdMs: BIG_HOLD }), [{ bot: 'kx', chat: 'chat-kx', ok: true }], 'the earlier attempt for the fallback\'s chat does not count for it');
   assert.deepEqual(q.calls.map(([chat]) => chat), ['chat-bf', 'chat-kx']);
   assertWakeText(q.calls[1][1], 1, 'kx', ['for kx only']);
 
-  assert.deepEqual(readInbox(w.ctx.store, { chat: 'chat-bf', now: NOW + 2000 }), [], 'Bot Father\'s chat no longer reads it');
+  assert.deepEqual(readInbox(w.ctx.store, { chat: 'chat-bf', now: NOW + 2000 }), [], 'the fallback\'s chat no longer reads it');
   assert.deepEqual(readInbox(w.ctx.store, { chat: 'chat-kx', now: NOW + 2000 }).map((x) => x.messageId), [made.id]);
 });
 
