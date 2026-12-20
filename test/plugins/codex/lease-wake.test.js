@@ -12,13 +12,15 @@
 //   under the new lease: the old process acted on it).
 // Spec: design.md normative rules under the wake table (delivery attempts
 //   counted in the database), "Mailroom: one per identity".
+// Issue 43 (work/issue-43-chat-identity/interface.md): chats hold an identity
+//   (core setChat, as whoami leaves it) instead of a binding; attempts are
+//   counted per (message, chat, channel).
 
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import path from 'node:path';
 import { startCodexToolServer } from '../../../plugins/codex/scripts/server.js';
 import { wakeDue } from '../../../plugins/codex/scripts/waker.js';
-import { bindFor } from '../../../plugins/codex/scripts/bind.js';
 import { openStore } from '../../../core/store.js';
 import { Lease } from '../../../core/lease.js';
 import { attemptCount } from '../../../core/notices.js';
@@ -26,7 +28,7 @@ import { scratch, waitFor, sleep } from '../../core/helpers/procs.js';
 import { certs, T0, MINUTE } from '../../core/helpers/messages.js';
 import { fakeGoogle } from '../../core/helpers/google.js';
 import { mcpStreams, mcpClient } from '../../core/helpers/mcp-client.js';
-import { APP_CODEX, FAST, TOKENS, makeHome, codexStore, within, transcript, toolCall, queueRecorder, unreadLine } from './helpers.js';
+import { APP_CODEX, FAST, TOKENS, makeHome, codexStore, within, setIdentity, queueRecorder, unreadLine } from './helpers.js';
 
 const NOW = T0 + 5 * MINUTE;
 
@@ -42,13 +44,13 @@ function intruderOn(s, file) {
 
 const holderOf = (store) => store.db.prepare('SELECT holder FROM lease WHERE one = 1').get().holder;
 
-// A seeded store with kb bound to chat-1 through bindFor.
+// A seeded store with chat-1 holding kb/home (issue 43; core setChat, as
+// whoami leaves it).
 async function boundWorld(t) {
   const s = scratch(t, 'issue16-lease-');
   const home = path.join(s.dir, 'home');
   const ctx = codexStore(s, home);
-  const desktop = transcript(s.dir, 'Codex Desktop');
-  assert.equal(bindFor({ input: toolCall({ session: 'chat-1', transcriptPath: desktop, args: { bot: 'kb' } }), env: {}, home, now: T0 }), 'kb');
+  await setIdentity(ctx.store, 'chat-1', 'kb');
   const [kb] = await ctx.seed([{ n: 1, toBot: 'kb', wake: true }]);
   return { s, home, ctx, kb };
 }
@@ -60,7 +62,7 @@ test('R5 wakeDue with a held lease queues the wake and counts the attempt', asyn
   const q = queueRecorder(true);
   assert.deepEqual(await wakeDue(w.ctx.store, { lease: w.ctx.lease, queue: q.queue, now: NOW }), [{ bot: 'kb', chat: 'chat-1', ok: true }]);
   assert.equal(q.calls.length, 1);
-  assert.equal(attemptCount(w.ctx.store, { messageId: w.kb.id, channel: 'queue' }), 1);
+  assert.equal(attemptCount(w.ctx.store, { messageId: w.kb.id, chat: 'chat-1', channel: 'queue' }), 1);
 });
 
 test('R5 wakeDue with a lease another process took over records nothing and queues nothing; the new holder can', async (t) => {
@@ -72,7 +74,7 @@ test('R5 wakeDue with a lease another process took over records nothing and queu
   const old = queueRecorder(true);
   assert.deepEqual(await wakeDue(w.ctx.store, { lease: w.ctx.lease, queue: old.queue, now: NOW }), []);
   assert.deepEqual(old.calls, [], 'the old holder queues nothing');
-  assert.equal(attemptCount(w.ctx.store, { messageId: w.kb.id, channel: 'queue' }), 0, 'and counts no attempt');
+  assert.equal(attemptCount(w.ctx.store, { messageId: w.kb.id, chat: 'chat-1', channel: 'queue' }), 0, 'and counts no attempt');
 
   const next = queueRecorder(true);
   assert.deepEqual(await wakeDue(other, { lease: intruder, queue: next.queue, now: NOW }), [{ bot: 'kb', chat: 'chat-1', ok: true }]);
@@ -86,7 +88,7 @@ test('R5 wakeDue with a lease that was never taken records nothing and queues no
   const q = queueRecorder(true);
   assert.deepEqual(await wakeDue(w.ctx.store, { lease: idle, queue: q.queue, now: NOW }), []);
   assert.deepEqual(q.calls, []);
-  assert.equal(attemptCount(w.ctx.store, { messageId: w.kb.id, channel: 'queue' }), 0);
+  assert.equal(attemptCount(w.ctx.store, { messageId: w.kb.id, chat: 'chat-1', channel: 'queue' }), 0);
   // The contrast: the holder's lease wakes it.
   assert.deepEqual(await wakeDue(w.ctx.store, { lease: w.ctx.lease, queue: q.queue, now: NOW }), [{ bot: 'kb', chat: 'chat-1', ok: true }]);
 });
@@ -144,10 +146,7 @@ test('R5 a server whose lease was taken over while its pull is outstanding queue
   // The waker uses the real clock: notices made just now.
   const base = Date.now() - MINUTE;
   const ctx = codexStore(s, b.home, { base });
-  const desktop = transcript(s.dir, 'Codex Desktop');
-  for (const [chat, bot] of [['chat-kb', 'kb'], ['chat-ops', 'ops']]) {
-    assert.equal(bindFor({ input: toolCall({ session: chat, transcriptPath: desktop, args: { bot } }), env: {}, home: b.home, now: base }), bot);
-  }
+  for (const [chat, bot] of [['chat-kb', 'kb'], ['chat-ops', 'ops']]) await setIdentity(ctx.store, chat, bot);
   await ctx.seed([{ n: 1, toBot: 'kb', wake: true }], { now: base + 1000 });
   ctx.lease.release(); // the server's mailroom can take the lease at once
 
@@ -185,7 +184,7 @@ test('R5 a server whose lease was taken over while its pull is outstanding queue
     // The window ends when the old pull returns and the mailroom goes to standby.
     await waitFor(() => server.mailroom.state === 'standby', { timeoutMs: 10_000, what: 'the old mailroom to go to standby' });
     assert.deepEqual(q.calls.map(([chat]) => chat), ['chat-kb'], 'the old server never queued for ops');
-    assert.equal(attemptCount(other, { messageId: ops.id, channel: 'queue' }), 0, 'and counted no queue attempt');
+    assert.equal(attemptCount(other, { messageId: ops.id, chat: 'chat-ops', channel: 'queue' }), 0, 'and counted no queue attempt');
 
     // The new holder can still wake ops' chat.
     const next = queueRecorder(true);
@@ -208,10 +207,7 @@ test('R5 a Codex tool server wakes only while its mailroom holds the lease', { t
   google.addSubscription(`dir-${b.id}`);
   const base = Date.now() - MINUTE;
   const ctx = codexStore(s, b.home, { base });
-  const desktop = transcript(s.dir, 'Codex Desktop');
-  for (const [chat, bot] of [['chat-kb', 'kb'], ['chat-ops', 'ops']]) {
-    assert.equal(bindFor({ input: toolCall({ session: chat, transcriptPath: desktop, args: { bot } }), env: {}, home: b.home, now: base }), bot);
-  }
+  for (const [chat, bot] of [['chat-kb', 'kb'], ['chat-ops', 'ops']]) await setIdentity(ctx.store, chat, bot);
   await ctx.seed([{ n: 1, toBot: 'kb', wake: true }], { now: base + 1000 });
   ctx.lease.release();
 

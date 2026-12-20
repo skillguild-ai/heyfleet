@@ -8,11 +8,13 @@
 // chats (spike, task 2). Every entry point checks it first, before it opens
 // the store or writes anything.
 //
-// Which chat is which bot: a PostToolUse hook records the chat's session id
-// to the bot named by a successful agent-msg tool call (whoami, inbox, send).
-// A later successful call naming another bot replaces it, and the change is
-// logged. A bound chat is hinted and woken only for its own bot. An unbound
-// chat is never woken; at a prompt it gets one line per bot with news.
+// Which chat calls a tool (issue 43): a PreToolUse hook on the agent-msg
+// tools issues a one-time ticket for the chat's session_id and puts it into
+// the call's input (updatedInput, chat_ticket); the tool server redeems it.
+// Only whoami with a bot sets a chat's identity (bot and chat name); a chat
+// with none is temporary: it can send with reply_to, gets no hint and no
+// wake, and has no inbox. The routing (core/chats.js) picks which chat a
+// notice is for, again at each look.
 //
 // The hint hook and the waiter share one per-chat claim (core/notices.js
 // claimAnnouncements, chat = the hook's session_id), so a notice is hinted at
@@ -23,13 +25,12 @@ import path from 'node:path';
 import { agentMsgDir, IDENTITY_FILE } from '../core/identity.js';
 import { openStore, inTransaction } from '../core/store.js';
 import { claimAnnouncements } from '../core/notices.js';
+import { chatIdentity as heldBy, issueTicket, BOT_FATHER } from '../core/chats.js';
 import { startToolServer } from '../core/tool-server.js';
 import { serveMcp } from '../core/mcp.js';
 
 export const HARNESS = 'claude-code';
-const BOT = /^[a-z0-9-]{1,32}$/;
 const WAITER_KEY = (chat) => `claude-code/waiter/${chat}`;
-const SESSION_KEY = (chat) => `claude-code/session/${chat}`;
 const DENY_REASON =
   '~/.agent-msg holds the agent-msg keys and store; do not read or change it. Use the agent-msg tools (whoami, send, inbox, friends) instead.';
 
@@ -57,6 +58,16 @@ function openIfSetUp(home) {
   return openStore(path.join(dir, 'store.db'));
 }
 
+// Bot Father's fixed name, as setup recorded it in config.json.
+function botFatherOf(home) {
+  try {
+    const config = JSON.parse(fs.readFileSync(path.join(agentMsgDir(HARNESS, { home }), 'config.json'), 'utf8'));
+    return typeof config?.botFather === 'string' && config.botFather !== '' ? config.botFather : BOT_FATHER;
+  } catch {
+    return BOT_FATHER;
+  }
+}
+
 function withStore(home, fn) {
   const store = openIfSetUp(home);
   if (!store) return null;
@@ -82,28 +93,6 @@ function chatOf(input) {
 
 const clockOf = (now) => (typeof now === 'function' ? now : typeof now === 'number' ? () => now : Date.now);
 
-// The bot this session is bound to, or null. Read it inside the claim
-// transaction, so a rebind cannot land between the read and the claim.
-function sessionBot(store, chat) {
-  const bot = store.getState(SESSION_KEY(chat));
-  return bot && BOT.test(bot) ? bot : null;
-}
-
-// Bots with an unread notice, for an unbound chat's hint; claimAnnouncements
-// checks each one again (unexpired, from a friend).
-function botsWithUnread(store) {
-  return store.db
-    .prepare(`SELECT DISTINCT to_bot AS bot FROM messages WHERE kind = 'notice' AND state = 'unread' ORDER BY to_bot`)
-    .all()
-    .map((row) => row.bot)
-    .filter((bot) => typeof bot === 'string' && BOT.test(bot));
-}
-
-function namedBot(name, args) {
-  const bot = name === 'send' ? args.from : name === 'whoami' || name === 'inbox' ? args.bot : undefined;
-  return typeof bot === 'string' && BOT.test(bot) ? bot : null;
-}
-
 export async function runToolServer({ env, home, input, output, parentPid, serverPid, ...rest } = {}) {
   if (!pluginOn(env)) {
     const served = serveMcp({ input, output, server: { name: 'agent-msg', version: '0.0.0' }, tools: [] });
@@ -115,64 +104,37 @@ export async function runToolServer({ env, home, input, output, parentPid, serve
 
 const TOOL = /^mcp__.*agent-msg.*__(whoami|send|inbox)$/;
 
-// A tool result that marks an error: `isError`, or an error item in its content.
-function failed(response) {
-  if (response == null) return false;
-  if (typeof response !== 'object') return false;
-  if (response.isError === true) return true;
-  const items = Array.isArray(response) ? response : Array.isArray(response.content) ? response.content : [];
-  return items.some((item) => item && typeof item === 'object' && item.isError === true);
-}
-
-export function bindHook({ env, home, input } = {}) {
+// PreToolUse on the agent-msg tools: the call carries a fresh ticket for
+// this chat, replacing any chat_ticket the caller passed. No permission
+// decision: the owner's own permission rules still apply to the call.
+export function chatHook({ env, home, input, now } = {}) {
   if (!pluginOn(env)) return '';
   const chat = chatOf(input);
-  const match = typeof input?.tool_name === 'string' ? TOOL.exec(input.tool_name) : null;
-  if (!chat || !match || failed(input.tool_response)) return '';
-  const bot = namedBot(match[1], input.tool_input ?? {});
-  if (!bot) return '';
-  const old = withStore(home, (store) =>
-    inTransaction(store, () => {
-      const before = sessionBot(store, chat);
-      if (before !== bot) store.setState(SESSION_KEY(chat), bot);
-      return before;
-    }),
-  );
-  if (old && old !== bot) {
-    const line = `${new Date().toISOString()} ${chat} ${old} -> ${bot}`;
-    try {
-      fs.appendFileSync(path.join(agentMsgDir(HARNESS, { home }), 'bindings.log'), `${line}\n`, { mode: 0o600 });
-    } catch {
-      // the log is a record only; the binding is already stored
-    }
-  }
-  return '';
+  if (!chat || typeof input?.tool_name !== 'string' || !TOOL.test(input.tool_name)) return '';
+  const args = input.tool_input && typeof input.tool_input === 'object' ? input.tool_input : {};
+  const ticket = withStore(home, (store) => issueTicket(store, { chat, now: clockOf(now)() }));
+  if (!ticket) return '';
+  return JSON.stringify({
+    hookSpecificOutput: { hookEventName: 'PreToolUse', updatedInput: { ...args, chat_ticket: ticket } },
+  });
 }
 
-export function boundBot({ env, home, input } = {}) {
+// The pair this chat holds, or null.
+export function chatIdentity({ env, home, input } = {}) {
   if (!pluginOn(env)) return null;
   const chat = chatOf(input);
   if (!chat) return null;
-  return withStore(home, (store) => sessionBot(store, chat));
+  return withStore(home, (store) => heldBy(store, chat));
 }
 
 export function promptHook({ env, home, input, now } = {}) {
   if (!pluginOn(env)) return '';
   const chat = chatOf(input);
   if (!chat) return '';
-  // The bot is read under the same write lock as the claim.
-  const hint = withStore(home, (store) =>
-    inTransaction(store, () => {
-      const clock = clockOf(now);
-      const bot = sessionBot(store, chat);
-      if (bot) return claimAnnouncements(store, { bot, chat, clock }).hint;
-      // Unbound: one line per bot with news, each claimed for this chat.
-      const lines = botsWithUnread(store)
-        .map((each) => claimAnnouncements(store, { bot: each, chat, clock }).hint)
-        .filter(Boolean);
-      return lines.length ? lines.join('\n') : null;
-    }),
-  );
+  // The chat's identity and the routing are read under the same write lock
+  // as the claim; a chat with no identity claims nothing.
+  const botFather = botFatherOf(home);
+  const hint = withStore(home, (store) => claimAnnouncements(store, { chat, botFather, clock: clockOf(now) }).hint);
   if (!hint) return '';
   return JSON.stringify({ hookSpecificOutput: { hookEventName: 'UserPromptSubmit', additionalContext: hint } });
 }
@@ -212,7 +174,7 @@ export async function waiter({
   try {
     // One waiter per chat: arm only when no live waiter is recorded.
     const armed = inTransaction(store, () => {
-      if (!sessionBot(store, chat)) return false;
+      if (!heldBy(store, chat)) return false;
       const record = readJson(store.getState(key));
       if (record && record.pid !== selfPid && isAlive(record.pid)) return false;
       store.setState(key, JSON.stringify({ pid: selfPid }));
@@ -222,17 +184,20 @@ export async function waiter({
     try {
       const deadline = Date.now() + lifetimeMs;
       while (!signal?.aborted && Date.now() < deadline) {
-        // One short transaction per look: the chat's process, the bot and the
-        // claim, all under the same write lock. A wake-on claim also claims
-        // the bot's other current notices for this chat: the hint counts
-        // them, so none is hinted again at a later prompt.
+        // One short transaction per look: the chat's process, its identity
+        // and the claim, all under the same write lock. A wake-on claim also
+        // claims the chat's other routed notices: the hint counts them, so
+        // none is hinted again at a later prompt. A chat whose pair moved to
+        // another chat stops waiting.
         const look = inTransaction(store, () => {
           if (!isAlive(parentPid)) return { gone: true };
-          const bot = sessionBot(store, chat);
-          if (!bot) return { gone: true };
-          const woke = claimAnnouncements(store, { bot, chat, clock, wakeOnly: true });
+          if (!heldBy(store, chat)) return { gone: true };
+          // Bot Father as config.json says now: setup may change it while
+          // this waiter runs (it lives up to 24 h).
+          const botFather = botFatherOf(home);
+          const woke = claimAnnouncements(store, { chat, botFather, clock, wakeOnly: true });
           if (!woke.hint) return {};
-          claimAnnouncements(store, { bot, chat, clock });
+          claimAnnouncements(store, { chat, botFather, clock });
           return { hint: woke.hint };
         });
         if (look.gone) break;

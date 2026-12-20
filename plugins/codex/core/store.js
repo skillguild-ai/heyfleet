@@ -41,6 +41,8 @@ CREATE TABLE IF NOT EXISTS messages (
   from_bot TEXT,
   from_address TEXT,
   to_bot TEXT,
+  to_chat TEXT,
+  reply_to TEXT,
   body TEXT,
   created INTEGER,
   expires INTEGER,
@@ -62,9 +64,22 @@ CREATE TABLE IF NOT EXISTS announced (
 );
 CREATE TABLE IF NOT EXISTS attempts (
   message_id TEXT NOT NULL,
+  chat_id TEXT NOT NULL DEFAULT '',
   channel TEXT NOT NULL,
   count INTEGER NOT NULL DEFAULT 0,
-  PRIMARY KEY (message_id, channel)
+  PRIMARY KEY (message_id, chat_id, channel)
+);
+CREATE TABLE IF NOT EXISTS chats (
+  chat_id TEXT PRIMARY KEY,
+  bot TEXT NOT NULL,
+  name TEXT NOT NULL,
+  set_at INTEGER,
+  UNIQUE (bot, name)
+);
+CREATE TABLE IF NOT EXISTS tickets (
+  ticket TEXT PRIMARY KEY,
+  chat_id TEXT NOT NULL,
+  created INTEGER NOT NULL
 );
 CREATE TABLE IF NOT EXISTS outbox (
   seq INTEGER PRIMARY KEY AUTOINCREMENT,
@@ -145,10 +160,31 @@ const ADDED_COLUMNS = {
     ['from_bot', 'TEXT'],
     ['from_address', 'TEXT'],
     ['wake', 'INTEGER NOT NULL DEFAULT 0'],
+    ['to_chat', 'TEXT'],
+    ['reply_to', 'TEXT'],
   ],
 };
 
+// Attempts became per receiving chat (issue 43): a table from before keeps
+// its counts under chat_id '' (no receiving chat).
+function upgradeAttempts(db) {
+  const have = new Set(db.prepare('PRAGMA table_info(attempts)').all().map((c) => c.name));
+  if (have.has('chat_id')) return;
+  db.exec(`ALTER TABLE attempts RENAME TO attempts_before_chats;
+    CREATE TABLE attempts (
+      message_id TEXT NOT NULL,
+      chat_id TEXT NOT NULL DEFAULT '',
+      channel TEXT NOT NULL,
+      count INTEGER NOT NULL DEFAULT 0,
+      PRIMARY KEY (message_id, chat_id, channel)
+    );
+    INSERT INTO attempts (message_id, chat_id, channel, count)
+      SELECT message_id, '', channel, count FROM attempts_before_chats;
+    DROP TABLE attempts_before_chats;`);
+}
+
 function upgrade(db) {
+  upgradeAttempts(db);
   for (const [table, columns] of Object.entries(ADDED_COLUMNS)) {
     const have = new Set(db.prepare(`PRAGMA table_info(${table})`).all().map((c) => c.name));
     for (const [name, type] of columns) {

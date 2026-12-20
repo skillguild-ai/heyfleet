@@ -1,5 +1,5 @@
 {
-  "description": "agent-msg: the inbox hint at each prompt, a background waiter that wakes an idle chat for a wake-on notice, which bot a chat is (after an agent-msg tool call), and the deny rule for ~/.agent-msg. Each hook does nothing outside the Claude desktop app.",
+  "description": "agent-msg: the inbox hint at each prompt for a chat with an identity, a background waiter that wakes such an idle chat for a wake-on notice, a ticket that tells the tool server which chat calls an agent-msg tool, and the deny rule for ~/.agent-msg. Each hook does nothing outside the Claude desktop app.",
   "hooks": {
     "UserPromptSubmit": [
       {
@@ -35,15 +35,13 @@
             "timeout": 10
           }
         ]
-      }
-    ],
-    "PostToolUse": [
+      },
       {
         "matcher": "mcp__.*agent-msg.*__(whoami|send|inbox)",
         "hooks": [
           {
             "type": "command",
-            "command": "node \"${CLAUDE_PLUGIN_ROOT}/bin/bind.js\"",
+            "command": "node \"${CLAUDE_PLUGIN_ROOT}/bin/chat.js\"",
             "timeout": 10
           }
         ]

@@ -12,8 +12,10 @@
 // Signed bytes come from encodeSigned, or, for inputs encodeSigned refuses to
 // build (a lifetime out of bounds, an unclean or too long body, a label that is
 // not UTF-8), from rawSigned below, written from the design.md field table.
-// The module checks at load that rawSigned and encodeSigned agree on valid
-// input, so a slip in this helper shows as a broken fixture, not as a refusal.
+// wire.test.js checks that rawSigned and encodeSigned agree on valid input
+// (helperAgreement), so a slip in this helper shows as a failed test there.
+// Issue 43: the notice payload carries toChat and replyTo (design.md "Wire
+// format v1"); notice() and rawSigned give both.
 
 import assert from 'node:assert/strict';
 import path from 'node:path';
@@ -63,6 +65,8 @@ export const ADDRESS = new Map([
   [B2, 'owner/mac-b2/codex'],
 ]);
 export const SUBSCRIPTION = `inbox-${idText(A.id)}`;
+// The default reply-to of a notice B sends: B's own bot kb-b, its home chat.
+export const REPLY_TO = 'owner/mac-b/codex/kb-b/home';
 
 export const hex = (b) => Buffer.from(b).toString('hex');
 export const mid = (n) => Buffer.alloc(16, n); // message ids
@@ -96,9 +100,13 @@ const KIND_BYTE = { card: 1, hello: 2, accept: 3, rotate: 4, notice: 5 };
 export function rawSigned({ kind, from, to, id, created, expires, account, payload }) {
   let p;
   if (kind === 'notice') {
+    // issue 43 (task 24): str to chat ('' when none) and str reply-to sit
+    // between to bot and wake.
     p = Buffer.concat([
       strB(payload.fromBot),
       strB(payload.toBot),
+      strB(payload.toChat ?? ''),
+      strB(payload.replyTo),
       Buffer.from([payload.wake ? 1 : 0]),
       strB(payload.body),
     ]);
@@ -151,7 +159,7 @@ export function makeToken({ signed, email, iatMs = T0, expMs = T0 + HOUR, aud = 
 // ------------------------------------------------------------ messages
 
 export function defaultPayload(kind, from, to) {
-  if (kind === 'notice') return { fromBot: 'kb-b', toBot: 'kb', wake: false, body: 'checked, all good' };
+  if (kind === 'notice') return { fromBot: 'kb-b', toBot: 'kb', toChat: '', replyTo: REPLY_TO, wake: false, body: 'checked, all good' };
   if (kind === 'hello' || kind === 'accept') {
     return { request: req(1), senderCode: codeRaw(from), receiverCode: codeRaw(to) };
   }
@@ -238,12 +246,26 @@ export function makeMessage({
 export const redeliver = (pulled, ackId) => ({ ...pulled, ackId, messageId: pulled.messageId });
 
 // A notice from `from` to A with the given fields (payload fields at the top level).
-export function notice({ n = 1, from = B, fromBot = 'kb-b', toBot = 'kb', wake = false, body = `notice ${n}`, ...rest } = {}) {
-  return makeMessage({ kind: 'notice', from, id: mid(n), ackId: `ack-${n}`, payload: { fromBot, toBot, wake, body }, ...rest });
+// toChat: the chat name it is for ('' = none); replyTo: a full 4- or 5-part
+// address (issue 43). The plugin tests rely on exactly this signature.
+export function notice({
+  n = 1,
+  from = B,
+  fromBot = 'kb-b',
+  toBot = 'kb',
+  toChat = '',
+  replyTo = REPLY_TO,
+  wake = false,
+  body = `notice ${n}`,
+  ...rest
+} = {}) {
+  return makeMessage({ kind: 'notice', from, id: mid(n), ackId: `ack-${n}`, payload: { fromBot, toBot, toChat, replyTo, wake, body }, ...rest });
 }
 
-// The helper itself must agree with encodeSigned on valid input.
-{
+// The helper itself must agree with encodeSigned on valid input. Issue 43: no
+// longer checked at load (a build from before the new notice layout would
+// break every file that imports this helper); wire.test.js runs it as a test.
+export function helperAgreement() {
   const sample = {
     kind: 'notice',
     from: B.id,
@@ -252,11 +274,10 @@ export function notice({ n = 1, from = B, fromBot = 'kb-b', toBot = 'kb', wake =
     created: T0,
     expires: T0 + HOUR,
     account: ACCOUNT_B,
-    payload: { fromBot: 'kb-b', toBot: 'kb', wake: true, body: 'é漢😀' },
+    payload: { fromBot: 'kb-b', toBot: 'kb', toChat: 'review', replyTo: REPLY_TO, wake: true, body: 'é漢😀' },
   };
-  assert.ok(rawSigned(sample).equals(encodeSigned(sample)), 'helper: rawSigned matches encodeSigned for a notice');
   const hello = { ...sample, kind: 'hello', payload: { request: req(1), senderCode: Buffer.alloc(32, 1), receiverCode: Buffer.alloc(32, 2) } };
-  assert.ok(rawSigned(hello).equals(encodeSigned(hello)), 'helper: rawSigned matches encodeSigned for a hello');
+  return { sample, hello };
 }
 
 // ------------------------------------------------------------ store, lease, friends

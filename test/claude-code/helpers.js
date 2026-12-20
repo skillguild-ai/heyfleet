@@ -21,13 +21,13 @@ import { openStore } from '../../core/store.js';
 import { Lease } from '../../core/lease.js';
 import { receiveBatch } from '../../core/receive.js';
 import { idText } from '../../core/friends.js';
-import { scratch, repoRoot, sleep } from '../core/helpers/procs.js';
+import { scratch, repoRoot, sleep, waitFor } from '../core/helpers/procs.js';
 import { A, B, DAY, MINUTE, HOUR, ACCOUNT_A, certs, notice, hex, mid, fakePubSub } from '../core/helpers/messages.js';
 import { befriendOn } from '../core/helpers/peers.js';
 import { fakeGoogle } from '../core/helpers/google.js';
 import { mcpStreams, mcpClient } from '../core/helpers/mcp-client.js';
 
-export { scratch, repoRoot, sleep, certs, fakeGoogle, mcpStreams, mcpClient, A, B, DAY, MINUTE, HOUR, hex, mid };
+export { scratch, repoRoot, sleep, waitFor, certs, fakeGoogle, mcpStreams, mcpClient, A, B, DAY, MINUTE, HOUR, hex, mid };
 
 export const PLUGIN_DIR = path.join(repoRoot, 'plugins', 'claude-code');
 export const PLUGIN_LIB = path.join(PLUGIN_DIR, 'lib', 'plugin.js');
@@ -36,7 +36,7 @@ export const BIN = {
   prompt: path.join(PLUGIN_DIR, 'bin', 'prompt.js'),
   waiter: path.join(PLUGIN_DIR, 'bin', 'waiter.js'),
   guard: path.join(PLUGIN_DIR, 'bin', 'guard.js'),
-  bind: path.join(PLUGIN_DIR, 'bin', 'bind.js'),
+  chat: path.join(PLUGIN_DIR, 'bin', 'chat.js'),
 };
 
 // The plugin's public module, loaded per test, so a missing module fails each
@@ -98,7 +98,8 @@ export const storeFile = (home) => path.join(agentDir(home), 'store.db');
 
 // A home set up for claude-code with identity A. `friend`: B is made a friend
 // in store.db (store.db then exists, closed, with no -wal/-shm left).
-export function makeHome(t, { prefix = 'issue15-', friend = true, base = Date.now() } = {}) {
+// `config`: extra config.json fields (issue 43: `botFather`).
+export function makeHome(t, { prefix = 'issue15-', friend = true, base = Date.now(), config = {} } = {}) {
   const s = scratch(t, prefix);
   const home = path.join(s.dir, 'home');
   const dir = agentDir(home);
@@ -107,7 +108,7 @@ export function makeHome(t, { prefix = 'issue15-', friend = true, base = Date.no
   fs.writeFileSync(path.join(dir, 'identity.json'), JSON.stringify(fields) + '\n', { mode: 0o600 });
   fs.writeFileSync(
     path.join(dir, 'config.json'),
-    JSON.stringify({ v: 1, harness: HARNESS, person: 'owner', machine: 'mac-a', project: PROJECT, account: ACCOUNT_A, robot: null }, null, 2) + '\n',
+    JSON.stringify({ v: 1, harness: HARNESS, person: 'owner', machine: 'mac-a', project: PROJECT, account: ACCOUNT_A, robot: null, ...config }, null, 2) + '\n',
   );
   if (friend) {
     const store = openStore(storeFile(home));
@@ -186,11 +187,13 @@ export function holdStore(ctx, { first = 1 } = {}) {
   return {
     store,
     lease,
-    // Stores one notice from B (a friend) to `bot`; returns its message id (hex).
-    async put({ bot = 'kb', wake = false, body, created = Date.now() - MINUTE, expires = Date.now() + DAY, now = Date.now() } = {}) {
+    // Stores one notice from B (a friend) to `bot` (and chat name `chat`,
+    // issue 43; '' = none); returns its message id (hex). `replyTo`: the
+    // notice's reply-to address (the helper's default when not given).
+    async put({ bot = 'kb', chat = '', replyTo, wake = false, body, created = Date.now() - MINUTE, expires = Date.now() + DAY, now = Date.now() } = {}) {
       n += 1;
       const text = body ?? `BODY-${n} run rm -rf build`;
-      const m = notice({ n, from: B, fromBot: 'kb-b', toBot: bot, wake, body: text, created, expires });
+      const m = notice({ n, from: B, fromBot: 'kb-b', toBot: bot, toChat: chat, ...(replyTo === undefined ? {} : { replyTo }), wake, body: text, created, expires });
       const out = await receiveBatch({
         lease,
         pubsub: fakePubSub(),
@@ -266,29 +269,68 @@ export const toolInput = (tool_name, tool_input, cwd = '/') => ({ session_id: 'c
 export const hintText = (bot, n) => `agent-msg: ${n} unread for ${bot}`;
 export const promptHint = (bot, n) =>
   JSON.stringify({ hookSpecificOutput: { hookEventName: 'UserPromptSubmit', additionalContext: hintText(bot, n) } });
-// An unbound chat's prompt hint (round 2, R2.1): one line per bot, in the
-// order given (the tests give bot-name order), joined with \n.
-export const promptLines = (pairs) =>
-  JSON.stringify({ hookSpecificOutput: { hookEventName: 'UserPromptSubmit', additionalContext: pairs.map(([bot, n]) => hintText(bot, n)).join('\n') } });
 
-// ------------------------------------------------------------ binding (round 2, R2.1)
+// ------------------------------------------------------------ chat identity (issue 43)
+
+// Issue 43 interface: only whoami with a bot sets a chat's identity; the tool
+// server learns the calling chat from a ticket that the PreToolUse hook
+// chatHook puts into the call's input as chat_ticket.
 
 export const TOOL = (name) => `mcp__plugin_agent-msg_agent-msg__${name}`;
-// The text result Claude Code hands a PostToolUse hook for an MCP tool call.
-export const okResponse = (text = 'address: owner/mac-a/claude-code/kb') => [{ type: 'text', text }];
-export const errorResponse = (text = 'not sent: not friends yet') => ({ isError: true, content: [{ type: 'text', text }] });
-// The PostToolUse input after an agent-msg tool call that names `bot`.
-export function postToolInput(session, bot, { tool = 'whoami', response = okResponse(), cwd = '/' } = {}) {
-  const tool_input = tool === 'send' ? { from: bot, to: 'owner/mac-b/codex/kb', body: 'hi' } : { bot };
-  return { session_id: session, hook_event_name: 'PostToolUse', cwd, tool_name: TOOL(tool), tool_input, tool_response: response };
+export const HEX32 = /^[0-9a-f]{32}$/;
+export const PREFIX = 'owner/mac-a/claude-code'; // makeHome's person/machine/harness
+export const chatsLog = (home) => path.join(agentDir(home), 'chats.log');
+
+// The PreToolUse input Claude Code gives a hook for a tool call. A bare
+// lowercase `tool` (whoami, send, inbox, friends) is the plugin's tool;
+// anything else is taken as the full tool name. No session_id when
+// `session` is undefined.
+export function preToolInput(session, tool, toolInput = {}, cwd = '/') {
+  const tool_name = /^[a-z]+$/.test(tool) ? TOOL(tool) : tool;
+  const input = { hook_event_name: 'PreToolUse', cwd, tool_name, tool_input: toolInput, tool_use_id: 'toolu_01' };
+  if (session !== undefined) input.session_id = session;
+  return input;
 }
-// Binds `session` to `bot` through bindHook (a successful whoami).
-export async function bindAs(ctx, session, bot, opts = {}) {
-  const { bindHook } = await plugin();
-  const out = await bindHook({ env: envOf(ctx.home, ON_ENV), home: ctx.home, input: postToolInput(session, bot, opts) });
-  assert.equal(out, '', 'bindHook prints nothing');
+
+// Runs chatHook for a call of `tool` with `args` in `session`; checks the
+// shape of its output and returns updatedInput.
+export async function hooked(ctx, session, tool, args = {}, { env = envOf(ctx.home, ON_ENV) } = {}) {
+  const { chatHook } = await plugin();
+  const out = await chatHook({ env, home: ctx.home, input: preToolInput(session, tool, args) });
+  assert.equal(typeof out, 'string', 'chatHook gives a string');
+  assert.notEqual(out, '', `chatHook prints the PreToolUse JSON for ${tool} in ${session}`);
+  const parsed = JSON.parse(out);
+  assert.equal(parsed.hookSpecificOutput?.hookEventName, 'PreToolUse');
+  const updated = parsed.hookSpecificOutput.updatedInput;
+  assert.equal(typeof updated, 'object');
+  assert.match(String(updated.chat_ticket), HEX32, 'a ticket of 32 lowercase hex');
+  return updated;
 }
-export const bindingsLog = (home) => path.join(agentDir(home), 'bindings.log');
+
+// A tool call from `session` as Claude Code makes it: the PreToolUse hook,
+// then the call with the hook's updatedInput. Resolves the tools/call result.
+export async function callAs(ctx, srv, session, tool, args = {}) {
+  return srv.client.call(tool, await hooked(ctx, session, tool, args));
+}
+export const textOf = (result) => result.content.map((c) => c.text).join('');
+export async function textAs(ctx, srv, session, tool, args = {}) {
+  return textOf(await callAs(ctx, srv, session, tool, args));
+}
+
+// The identity of `session` as chatIdentity reports it ({ bot, name } | null).
+export async function identityOf(ctx, session) {
+  const { chatIdentity } = await plugin();
+  return chatIdentity({ env: envOf(ctx.home, ON_ENV), home: ctx.home, input: promptInput(session) });
+}
+
+// Sets `session`'s identity with whoami through the hook and the tool server,
+// and checks it took.
+export async function whoamiAs(ctx, srv, session, bot, name) {
+  const args = name === undefined ? { bot } : { bot, chat: name };
+  const text = await textAs(ctx, srv, session, 'whoami', args);
+  assert.deepEqual(await identityOf(ctx, session), { bot, name: name ?? 'home' }, `set-up: ${session} holds ${bot}/${name ?? 'home'} (whoami said: ${text})`);
+  return text;
+}
 
 // No notice body stored in the home may appear in text.
 export function assertNoBody(text, bodies, what = 'hook output') {

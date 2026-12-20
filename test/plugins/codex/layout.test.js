@@ -98,25 +98,32 @@ test('R6 the skill file has name and description frontmatter', () => {
 
 // ------------------------------------------------------------ review round 1 of PR 39
 
-// interface-round2.md R9: a PostToolUse command hook, with a matcher that
-// selects the agent-msg tools, runs scripts/bind.js through the launcher.
-test('R9 hooks.json has one PostToolUse command hook whose matcher selects the agent-msg tools and whose script exists', () => {
+// Issue 43 (work/issue-43-chat-identity/interface.md "Codex plugin"): the
+// PostToolUse entry (scripts/bind.js) is gone; a PreToolUse command hook,
+// with a matcher that selects the agent-msg whoami, inbox and send tools,
+// runs scripts/chat.js through the launcher. The command itself is run in
+// chat.test.js.
+test('hooks.json has one PreToolUse command hook whose matcher selects the agent-msg tools and whose script is scripts/chat.js; nothing runs scripts/bind.js', () => {
   const hooks = readJson(path.join(pluginDir, 'hooks', 'hooks.json'));
-  const groups = (hooks.hooks?.PostToolUse ?? []).filter((g) => (g.hooks ?? []).some((h) => h.type === 'command'));
-  assert.equal(groups.length, 1, 'one PostToolUse group with a command hook');
+  assert.equal(hooks.hooks?.PostToolUse, undefined, 'no PostToolUse entry');
+  assert.ok(!JSON.stringify(hooks).includes('bind.js'), 'nothing runs scripts/bind.js');
+  const groups = (hooks.hooks?.PreToolUse ?? []).filter((g) => (g.hooks ?? []).some((h) => h.type === 'command'));
+  assert.equal(groups.length, 1, 'one PreToolUse group with a command hook');
   const [group] = groups;
   assert.equal(typeof group.matcher, 'string', 'a matcher');
   const matcher = new RegExp(group.matcher);
-  for (const name of ['mcp__agent-msg__whoami', 'mcp__agent-msg__inbox', 'mcp__agent-msg__send']) {
+  for (const name of ['mcp__agent-msg__whoami', 'mcp__agent-msg__inbox', 'mcp__agent-msg__send', 'mcp__agent_msg__whoami', 'mcp__agent_msg__send']) {
     assert.ok(matcher.test(name), `matches ${name}`);
   }
-  for (const name of ['mcp__other__send', 'shell']) {
+  for (const name of ['mcp__agent-msg__friends', 'mcp__other__send', 'shell', 'mcp__agent-msg__whoami_x']) {
     assert.ok(!matcher.test(name), `does not match ${name}`);
   }
   const commands = group.hooks.filter((h) => h.type === 'command');
   assert.equal(commands.length, 1, 'one command');
+  assert.equal(commands[0].timeout, 10);
   const paths = [...commands[0].command.matchAll(/\$\{?PLUGIN_ROOT\}?\/([^"'\s]+)/g)].map((m) => m[1]);
-  assert.ok(paths.includes('scripts/bind.js'), `runs scripts/bind.js: ${commands[0].command}`);
+  assert.ok(paths.includes('scripts/chat.js'), `runs scripts/chat.js: ${commands[0].command}`);
+  assert.ok(paths.includes('scripts/run-node.sh'), `through the launcher: ${commands[0].command}`);
   for (const rel of paths) {
     const file = path.resolve(pluginDir, rel);
     assert.ok(inside(pluginDir, file), `${rel} inside the plugin`);

@@ -258,7 +258,7 @@ test('R1 review reproduction: a take-over during the token lookup of a notice pu
     requestId: hex(req(7)),
     kind: 'notice',
     created: NOW,
-    payload: { messageId: hex(mid(7)), to: hex(B.id), fromBot: 'kb-a', toBot: 'kb', wake: false, body: 'checked', created: T0, expires: T0 + HOUR },
+    payload: { messageId: hex(mid(7)), to: hex(B.id), fromBot: 'kb-a', toBot: 'kb', toChat: '', replyTo: 'owner/mac-a/claude-code/kb-a/home', wake: false, body: 'checked', created: T0, expires: T0 + HOUR }, // issue 43: replyTo
   };
   const { running } = await takeOverDuringToken(ctx, tokens, 1, () => handler(row));
   await assert.rejects(running, leaseLost);

@@ -145,19 +145,21 @@ export function createPublisher({
       return fn(s);
     });
 
-  function audit(stillMine, { messageId, kind, to, token, result }) {
-    commit(stillMine, (s) =>
-      s.audit({
-        direction: 'out',
-        id: messageId,
-        kind,
-        from: selfId,
-        to,
-        account: label,
-        outcome: token ? 'id token' : 'label only',
-        result: auditResult(result),
-      }),
-    );
+  function auditIn(s, { messageId, kind, to, token, result }) {
+    s.audit({
+      direction: 'out',
+      id: messageId,
+      kind,
+      from: selfId,
+      to,
+      account: label,
+      outcome: token ? 'id token' : 'label only',
+      result: auditResult(result),
+    });
+  }
+
+  function audit(stillMine, entry) {
+    commit(stillMine, (s) => auditIn(s, entry));
   }
 
   // One attempt: token (with a robot), then the publish through the lease-bound
@@ -213,14 +215,28 @@ export function createPublisher({
     return tried > refused ? { status: 'unknown', reason: 'an earlier attempt may have reached Google' } : result;
   }
 
-  async function notice(stillMine, payload) {
+  async function notice(stillMine, requestId, payload) {
     const messageId = payload.messageId;
     const peerId = fromHex(payload.to);
     const to = idText(peerId);
-    const early = noticeRefusal(to);
+    // v1: a row an older build wrote has no reply-to; none is inferred for it.
+    const early = typeof payload.replyTo !== 'string'
+      ? { status: 'not-sent', reason: 'no reply-to (written by an older build)' }
+      : noticeRefusal(to);
     if (early) {
       const result = settled(messageId, early);
-      audit(stillMine, { messageId, kind: 'notice', to, token: null, result });
+      const entry = { messageId, kind: 'notice', to, token: null, result };
+      // A v1 row is dropped with one audit line: in a drain the line and the
+      // row's completion commit together (inCommit), so a drain stopped in
+      // between logs nothing and the next one logs it once.
+      if (typeof payload.replyTo !== 'string' && rowStatus(requestId) !== null) {
+        return inCommit((s) => {
+          stillMine();
+          auditIn(s, entry);
+          return { ...result, messageId };
+        });
+      }
+      audit(stillMine, entry);
       return { ...result, messageId };
     }
     const card = getCard(store, { id: to }, { now: clock() });
@@ -230,7 +246,14 @@ export function createPublisher({
       messageId: fromHex(messageId),
       created: payload.created,
       expires: payload.expires,
-      payload: { fromBot: payload.fromBot, toBot: payload.toBot, wake: payload.wake === true, body: payload.body },
+      payload: {
+        fromBot: payload.fromBot,
+        toBot: payload.toBot,
+        toChat: payload.toChat ?? '',
+        replyTo: payload.replyTo,
+        wake: payload.wake === true,
+        body: payload.body,
+      },
       refusal: () => noticeRefusal(to),
       track: messageId,
     });
@@ -308,7 +331,7 @@ export function createPublisher({
     const stillMine = pin(lease);
     switch (kind) {
       case 'notice':
-        return notice(stillMine, payload);
+        return notice(stillMine, requestId, payload);
       case 'hello':
       case 'accept':
         return helloOrAccept(stillMine, kind, requestId, payload);

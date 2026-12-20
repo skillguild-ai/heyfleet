@@ -69,6 +69,15 @@ const lastAudit = (store) => store.auditLog().at(-1);
 const auditFor = (store, idHex) => store.auditLog().filter((l) => l.id === idHex);
 const accepts = (store) => outboxRows(store).filter((r) => r.kind === 'accept');
 
+// Issue 43: a chat takes (bot, name) through core/chats.js (imported per call,
+// so a missing module fails only the tests that use it). Tests whose audit
+// line must read 'stored' hold kb/home first: a notice no chat is routed to
+// gets "no chat" in its audit line.
+async function holdChat(store, chat, bot, name = 'home') {
+  const { setChat } = await import('../../core/chats.js');
+  assert.equal(setChat(store, { chat, bot, name, now: T0 }).status, 'set', `set-up: ${chat} holds ${bot}/${name}`);
+}
+
 // ============================================================ storing a notice
 
 // design.md "On each machine" receive order; interface step 2 notice row.
@@ -592,6 +601,7 @@ test('a token whose hour has passed is "late, not checked" and the notice is sti
 test('a friend that used account X and sends with Y: stored, audited "account changed from X to Y"', async (t) => {
   const ctx = setup(t);
   befriend(ctx.store, B);
+  await holdChat(ctx.store, 'chat-1', 'kb'); // issue 43: routed to a chat, so no "no chat" in the line
   const Y = 'laptop-msg@my-gcp-project.iam.gserviceaccount.com';
   await receiveBatch(ctx, fakePubSub(), [notice({ n: 1 }).pulled]);
   assert.equal(lastAudit(ctx.store)?.result, 'stored', 'the first label is only recorded');
@@ -607,6 +617,7 @@ test('a friend that used account X and sends with Y: stored, audited "account ch
 test('the audit line of a stored notice names id, kind, from, to bot, account, outcome and result', async (t) => {
   const ctx = setup(t);
   befriend(ctx.store, B);
+  await holdChat(ctx.store, 'chat-1', 'kb'); // issue 43: routed to a chat, so no "no chat" in the line
   const before = ctx.store.auditLog().length;
   const m = notice({ n: 1, toBot: 'kb' });
   await receiveBatch(ctx, fakePubSub(), [m.pulled]);
@@ -1070,7 +1081,8 @@ test('crash after commit, before the ack: the redelivery is a duplicate, acknowl
   child.kill('SIGKILL');
   await child.exited;
 
-  const first = notices.claimAnnouncements(ctx.store, { bot: 'kb', chat: 'chat-1', now: NOW });
+  await holdChat(ctx.store, 'chat-1', 'kb'); // issue 43: claims are per receiving chat
+  const first = notices.claimAnnouncements(ctx.store, { chat: 'chat-1', now: NOW });
   assert.equal(first.claimed, 1, 'announced once after the crash');
 
   const lease = await takeOverFromDeadChild(ctx);
@@ -1081,7 +1093,7 @@ test('crash after commit, before the ack: the redelivery is a duplicate, acknowl
   const rows = messageRows(ctx.store);
   assert.equal(rows.length, 1);
   assert.equal(rows[0].state, 'unread');
-  const second = notices.claimAnnouncements(ctx.store, { bot: 'kb', chat: 'chat-1', now: NOW });
+  const second = notices.claimAnnouncements(ctx.store, { chat: 'chat-1', now: NOW });
   assert.deepEqual(second, { claimed: 0, unread: 1, hint: null }, 'not announced again');
 });
 
@@ -1644,6 +1656,7 @@ test('round 3 part 2: B added, awaiting its hello: notice and hello in one batch
 
 test('round 3 part 2: a notice before the hello that completes the friendship waits, then becomes unread mail in the hello\'s transaction', async (t) => {
   const ctx = setup(t);
+  await holdChat(ctx.store, 'chat-1', 'kb'); // issue 43: routed to a chat, so no "no chat" in the line
   storeCardOf(ctx.store, B);
   addOnly(ctx.store, B);
   const n = notice({ n: 1 });
@@ -1826,6 +1839,7 @@ test('round 3 part 2: settleWaiting deletes a waiting notice at its expiry, audi
 
 test('round 3 part 2: promotion through settleWaiting: notice and hello wait for the card; once it is stored, friends and the notice is unread mail', async (t) => {
   const ctx = setup(t);
+  await holdChat(ctx.store, 'chat-1', 'kb'); // issue 43: routed to a chat, so no "no chat" in the line
   addOnly(ctx.store, B);
   const n = notice({ n: 1 });
   const hello = makeMessage({ kind: 'hello', id: mid(2), ackId: 'ack-2' });
@@ -2067,10 +2081,11 @@ test('round 3 part 7: a store made by main opens, stores a notice and serves a w
   s.onCleanup(() => lease.release());
   assert.equal(lease.tryAcquire(), true);
   befriend(store, B);
+  await holdChat(store, 'chat-1', 'kb'); // issue 43: claims are per receiving chat
   const out = await receiveBatch({ s, file, store, lease }, fakePubSub(), [notice({ n: 1, wake: true }).pulled]);
   assertFields(out.results[0], { result: 'stored' }, 'the notice');
   assert.deepEqual(
-    notices.claimAnnouncements(store, { bot: 'kb', chat: 'chat-1', now: NOW, wakeOnly: true }),
+    notices.claimAnnouncements(store, { chat: 'chat-1', now: NOW, wakeOnly: true }),
     { claimed: 1, unread: 1, hint: 'agent-msg: 1 unread for kb' },
   );
   const again = openStore(file);
@@ -2152,4 +2167,110 @@ test('round 3b part 5: time is read per message: a card that expired during an e
   assertFields(out.results[0], { result: 'stored' }, 'the slow notice');
   assertFields(out.results[1], { result: 'waiting' }, 'the hello');
   assert.equal(isFriend(ctx.store, B.id), false);
+});
+
+// ============================================================ issue 43 (task 24)
+// interface.md "core/receive.js / mailroom / publisher / setup": a stored
+// notice keeps to_chat and reply_to from its payload; when routeChat gives no
+// chat (nobody holds the bot's home or Bot Father's home), the notice's audit
+// row says so (its result contains "no chat"), one line only; receiveBatch
+// takes botFather (default 'bot-father').
+// spec message-delivery "Routing on the receiving side", scenario "No Bot
+// Father either"; "A temporary chat sends with a reply-to" (the reply-to
+// travels inside the signed notice and the receiver sees it).
+
+test('24 a stored notice keeps its to chat and reply-to from the signed payload', async (t) => {
+  const ctx = setup(t);
+  befriend(ctx.store, B);
+  const named = notice({ n: 1, toChat: 'review', replyTo: 'owner/mac-b/codex/qa/home' });
+  const bare = notice({ n: 2, replyTo: 'owner/mac-b/codex/kb-b' });
+  const out = await receiveBatch(ctx, fakePubSub(), [named.pulled, bare.pulled]);
+  assert.deepEqual(out.results.map((r) => r.result), ['stored', 'stored']);
+  const [one, two] = messageRows(ctx.store);
+  assertFields(one, { message_id: named.idHex, to_bot: 'kb', to_chat: 'review', reply_to: 'owner/mac-b/codex/qa/home' }, 'named row');
+  assertFields(two, { message_id: bare.idHex, to_bot: 'kb', reply_to: 'owner/mac-b/codex/kb-b' }, 'bare row');
+  assert.ok(two.to_chat === null || two.to_chat === '', `no chat name is stored as NULL or '' (got ${JSON.stringify(two.to_chat)})`);
+});
+
+test('24 No Bot Father either: the notice is stored unread and its one audit line says "no chat"', async (t) => {
+  const ctx = setup(t);
+  befriend(ctx.store, B);
+  await holdChat(ctx.store, 'chat-kb', 'kb');
+  const m = notice({ n: 1, toBot: 'kx' });
+  const ps = fakePubSub();
+  const out = await receiveBatch(ctx, ps, [m.pulled]);
+  assertFields(out.results[0], { result: 'stored', messageId: m.idHex }, 'result');
+  assert.deepEqual(acks(ps).map((c) => c.ackIds), [['ack-1']], 'acknowledged');
+  assertFields(messageRows(ctx.store)[0], { message_id: m.idHex, to_bot: 'kx', state: 'unread' }, 'row');
+  const lines = auditFor(ctx.store, m.idHex);
+  assert.equal(lines.length, 1, `one audit line: ${JSON.stringify(lines)}`);
+  assert.match(String(lines[0].result), /no chat/);
+});
+
+test('24 a notice routed to a chat gets no "no chat" line: its home, a named chat, or Bot Father\'s home', async (t) => {
+  const ctx = setup(t);
+  befriend(ctx.store, B);
+  await holdChat(ctx.store, 'chat-kb', 'kb');
+  await holdChat(ctx.store, 'chat-qa-review', 'qa', 'review');
+  await holdChat(ctx.store, 'chat-bf', 'bot-father');
+  const batch = [
+    notice({ n: 1, toBot: 'kb' }),
+    notice({ n: 2, toBot: 'qa', toChat: 'review' }),
+    notice({ n: 3, toBot: 'kx' }),
+    notice({ n: 4, toBot: 'kb', toChat: 'nobody' }),
+  ];
+  const out = await receiveBatch(ctx, fakePubSub(), batch.map((m) => m.pulled));
+  assert.deepEqual(out.results.map((r) => r.result), ['stored', 'stored', 'stored', 'stored']);
+  for (const m of batch) {
+    const lines = auditFor(ctx.store, m.idHex);
+    assert.equal(lines.length, 1, `one audit line for ${m.idHex}`);
+    assert.equal(lines[0].result, 'stored', `routed, so just stored (${m.idHex})`);
+  }
+});
+
+test('24 only a named chat set up and no Bot Father: a bare notice for that bot is "no chat", a named one is not', async (t) => {
+  const ctx = setup(t);
+  befriend(ctx.store, B);
+  await holdChat(ctx.store, 'chat-review', 'kb', 'review');
+  const named = notice({ n: 1, toChat: 'review' });
+  const bare = notice({ n: 2 });
+  await receiveBatch(ctx, fakePubSub(), [named.pulled, bare.pulled]);
+  assert.equal(auditFor(ctx.store, named.idHex).length, 1);
+  assert.doesNotMatch(String(auditFor(ctx.store, named.idHex)[0].result), /no chat/);
+  assert.equal(auditFor(ctx.store, bare.idHex).length, 1);
+  assert.match(String(auditFor(ctx.store, bare.idHex)[0].result), /no chat/);
+});
+
+test("24 receiveBatch takes Bot Father's name from botFather: with 'boss' held, a notice for kx is routed; with the default it is not", async (t) => {
+  const ctx = setup(t);
+  befriend(ctx.store, B);
+  await holdChat(ctx.store, 'chat-boss', 'boss');
+  const viaBoss = notice({ n: 1, toBot: 'kx' });
+  const viaDefault = notice({ n: 2, toBot: 'kx' });
+  await receiveBatch(ctx, fakePubSub(), [viaBoss.pulled], { botFather: 'boss' });
+  await receiveBatch(ctx, fakePubSub(), [viaDefault.pulled]);
+  assert.equal(auditFor(ctx.store, viaBoss.idHex)[0]?.result, 'stored');
+  assert.match(String(auditFor(ctx.store, viaDefault.idHex)[0]?.result), /no chat/);
+});
+
+test('24 a redelivered "no chat" notice is a duplicate and logs no second "no chat" line', async (t) => {
+  const ctx = setup(t);
+  befriend(ctx.store, B);
+  const m = notice({ n: 1, toBot: 'kx' });
+  await receiveBatch(ctx, fakePubSub(), [m.pulled]);
+  const out = await receiveBatch(ctx, fakePubSub(), [redeliver(m.pulled, 'ack-again')]);
+  assert.equal(out.results[0].result, 'duplicate');
+  const noChat = auditFor(ctx.store, m.idHex).filter((l) => /no chat/.test(String(l.result)));
+  assert.equal(noChat.length, 1, 'one "no chat" line in all');
+});
+
+test('24 a notice whose payload has a malformed reply-to is refused, not stored', async (t) => {
+  const ctx = setup(t);
+  befriend(ctx.store, B);
+  const m = notice({ n: 1, raw: true, replyTo: 'owner/mac-b/codex/kb-b/home/extra' });
+  const ps = fakePubSub();
+  const out = await receiveBatch(ctx, ps, [m.pulled]);
+  assert.equal(out.results[0].result, 'refused', JSON.stringify(out.results[0]));
+  assert.deepEqual(messageRows(ctx.store), []);
+  assert.deepEqual(acks(ps).map((c) => c.ackIds), [['ack-1']], 'a permanent refusal is acknowledged');
 });

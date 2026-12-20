@@ -45,6 +45,7 @@
 //
 // Rotation is issue 18: a rotate is refused for now.
 
+import { routeChat, currentBotFather, BOT_FATHER } from './chats.js';
 import { setTimeout as delay } from 'node:timers/promises';
 import { decodeSigned } from './wire.js';
 import { verifyBoth } from './signature.js';
@@ -84,10 +85,10 @@ const FRIEND_REFUSALS = new Set(['stale', 'code-mismatch', 'not-for-us', 'expire
 const hex = (value) => Buffer.from(value).toString('hex');
 const format = (message) => refusal('AGENT_MSG_FORMAT', message);
 
-function selfOf(identity) {
+function selfOf(identity, botFather = BOT_FATHER) {
   const keys = cardKeys(identity);
   const id = Buffer.from(identity.id);
-  return { id, idText: idText(id), code: friendCodeRaw({ id, ...keys }), xwingSeed: identity.xwingSeed };
+  return { id, idText: idText(id), code: friendCodeRaw({ id, ...keys }), xwingSeed: identity.xwingSeed, botFather };
 }
 
 function commitPinned(lease, stillMine, fn) {
@@ -277,9 +278,9 @@ function refuse(store, info, reason, record = null) {
 function insertMessage(store, m, info, extra) {
   store.db
     .prepare(
-      `INSERT INTO messages (message_id, kind, from_id, from_bot, from_address, to_bot, body, created, expires,
-                             account, outcome, wake, state)
-       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+      `INSERT INTO messages (message_id, kind, from_id, from_bot, from_address, to_bot, to_chat, reply_to, body,
+                             created, expires, account, outcome, wake, state)
+       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
     )
     .run(
       info.messageId,
@@ -288,6 +289,8 @@ function insertMessage(store, m, info, extra) {
       extra.fromBot ?? null,
       extra.address ?? null,
       extra.toBot ?? null,
+      extra.toChat ?? null,
+      extra.replyTo ?? null,
       extra.body ?? null,
       m.created,
       m.expires,
@@ -298,10 +301,14 @@ function insertMessage(store, m, info, extra) {
     );
 }
 
-function storeNotice(store, m, info, address) {
-  const { fromBot, toBot, wake, body } = m.payload;
-  insertMessage(store, m, info, { fromBot, toBot, wake, body, address, state: 'unread' });
-  audit(store, info, 'stored' + noteAccount(store, info.from, m.account));
+// A notice no chat is routed to (no chat holds the bot's home or Bot
+// Father's home) stays unread; its audit line says so, once, when it is stored.
+function storeNotice(store, m, info, address, setting) {
+  const botFather = currentBotFather(setting);
+  const { fromBot, toBot, toChat, replyTo, wake, body } = m.payload;
+  insertMessage(store, m, info, { fromBot, toBot, toChat, replyTo, wake, body, address, state: 'unread' });
+  const routed = routeChat(store, { bot: toBot, chat: toChat, botFather }).chat !== null;
+  audit(store, info, 'stored' + noteAccount(store, info.from, m.account) + (routed ? '' : `; no chat holds ${toBot}/home or ${botFather}/home`));
   return { result: RESULTS.STORED, reason: null };
 }
 
@@ -338,14 +345,14 @@ function waitForFriendship(store, checked, info, now) {
   return { result: RESULTS.WAITING, reason: 'not-friends-yet' };
 }
 
-function commitNotice(store, checked, info, now) {
+function commitNotice(store, checked, info, now, botFather) {
   const { m } = checked;
   const refusedBefore = store.db
     .prepare('SELECT 1 FROM refused WHERE message_id = ? AND from_id = ?')
     .get(info.messageId, info.from);
   if (refusedBefore) return refuse(store, info, 'not-friends');
   const friend = getFriend(store, m.from);
-  if (friend?.friend && checked.verified) return storeNotice(store, m, info, checked.address);
+  if (friend?.friend && checked.verified) return storeNotice(store, m, info, checked.address, botFather);
   // A friend whose card was not there at the check keeps it waiting too; the
   // next settleWaiting checks it against the card.
   if (friend?.ownerAddedAt != null) return waitForFriendship(store, checked, info, now);
@@ -356,7 +363,7 @@ function commitNotice(store, checked, info, now) {
 
 // The waiting notices of a peer that is a friend now become mail, each after
 // its check against the friend's card; the rest are dropped and logged.
-function promoteNotices(store, from, now) {
+function promoteNotices(store, from, now, botFather) {
   const friend = store.db.prepare('SELECT code, state FROM friends WHERE id = ?').get(from);
   if (friend?.state !== 'friend') return 0;
   const card = getCard(store, { id: from }, { now });
@@ -385,7 +392,7 @@ function promoteNotices(store, from, now) {
     else if (!isCleanText(m.payload.body)) refuse(store, info, 'text');
     else if (isKnown(store, row.message_id)) audit(store, info, 'duplicate');
     else {
-      storeNotice(store, m, info, `${card.address}/${m.payload.fromBot}`);
+      storeNotice(store, m, info, `${card.address}/${m.payload.fromBot}`, botFather);
       stored += 1;
     }
   }
@@ -401,7 +408,7 @@ function apply(store, self, m, info, now, expires = m.expires) {
   if (FRIEND_REFUSALS.has(outcome)) return refuse(store, info, outcome);
   insertMessage(store, m, info, { state: 'read' });
   audit(store, info, outcome + noteAccount(store, info.from, m.account));
-  if (isFriend(store, m.from)) promoteNotices(store, info.from, now);
+  if (isFriend(store, m.from)) promoteNotices(store, info.from, now, self.botFather);
   return { result: RESULTS.APPLIED, reason: outcome };
 }
 
@@ -416,7 +423,7 @@ function commitOne(store, self, checked, info, clock) {
     audit(store, info, 'duplicate');
     return { result: RESULTS.DUPLICATE, reason: null };
   }
-  if (m.kind === 'notice') return commitNotice(store, checked, info, now);
+  if (m.kind === 'notice') return commitNotice(store, checked, info, now, self.botFather);
   if (checked.waiting) {
     store.db
       .prepare(
@@ -486,10 +493,11 @@ export async function receiveBatch({
   clock = Date.now,
   certs,
   deadline,
+  botFather = BOT_FATHER,
 } = {}) {
   const stillMine = pin(lease);
   if (!Array.isArray(batch)) throw new TypeError('receiveBatch needs a batch array');
-  return handleBatch(lease, stillMine, selfOf(identity), bindPubSub(pubsub, stillMine), subscription, batch, clockOf(now, clock), certs, deadline);
+  return handleBatch(lease, stillMine, selfOf(identity, botFather), bindPubSub(pubsub, stillMine), subscription, batch, clockOf(now, clock), certs, deadline);
 }
 
 // ------------------------------------------------------- waiting rows
@@ -509,7 +517,7 @@ async function settle(lease, stillMine, self, clock, certs, onError) {
          WHERE p.kind = ? AND f.state = 'friend'`,
       )
       .all(WAITING_NOTICE);
-    for (const { id } of friends) promoteNotices(s, id, now);
+    for (const { id } of friends) promoteNotices(s, id, now, self.botFather);
   });
   const rows = store.db
     .prepare(
@@ -571,9 +579,9 @@ async function settle(lease, stillMine, self, clock, certs, onError) {
   return counts;
 }
 
-export async function settleWaiting({ lease, identity, now, clock = Date.now, certs } = {}) {
+export async function settleWaiting({ lease, identity, now, clock = Date.now, certs, botFather = BOT_FATHER } = {}) {
   const stillMine = pin(lease);
-  return settle(lease, stillMine, selfOf(identity), clockOf(now, clock), certs);
+  return settle(lease, stillMine, selfOf(identity, botFather), clockOf(now, clock), certs);
 }
 
 // ------------------------------------------------------------ the loop
@@ -593,13 +601,14 @@ export async function runInbox({
   signal,
   onIdle,
   onError,
+  botFather = BOT_FATHER,
 } = {}) {
   const stillMine = pin(lease);
   if (running.has(lease)) return null;
   running.add(lease);
   try {
     return await loop({
-      lease, stillMine, pubsub: bindPubSub(pubsub, stillMine), subscription, self: selfOf(identity), clock, sleep, certs,
+      lease, stillMine, pubsub: bindPubSub(pubsub, stillMine), subscription, self: selfOf(identity, botFather), clock, sleep, certs,
       minEmptyGapMs, batchBudgetMs, signal, onIdle, onError,
     });
   } finally {

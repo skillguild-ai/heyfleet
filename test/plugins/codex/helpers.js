@@ -21,6 +21,7 @@ import { idText } from '../../../core/friends.js';
 import { cardKeys } from '../../../core/directory.js';
 import { friendCode } from '../../../core/friend-code.js';
 import * as receive from '../../../core/receive.js';
+import { pathToFileURL } from 'node:url';
 import { repoRoot } from '../../core/helpers/procs.js';
 import {
   A, B, C, T0, DAY, HOUR,
@@ -147,12 +148,13 @@ export function codexStore(s, home, { base = T0 } = {}) {
   storeCardOf(store, C, { now: base - DAY });
   befriend(store, C, { now: base - DAY, card: false, helloId: mid(0xf1) });
 
-  // A notice from `from` to bot `toBot`: id mid(n), created base + n ms,
-  // expires base + HOUR unless given.
-  const make = ({ n, from = B, toBot = 'kb', wake = false, body = `notice ${n} body`, created = base + n, expires = base + HOUR }) => ({
+  // A notice from `from` to bot `toBot` (and chat name `toChat`, issue 43;
+  // '' = none): id mid(n), created base + n ms, expires base + HOUR unless
+  // given. `replyTo`: the helper's default unless given.
+  const make = ({ n, from = B, toBot = 'kb', toChat = '', replyTo, wake = false, body = `notice ${n} body`, created = base + n, expires = base + HOUR }) => ({
     id: hex(mid(n)),
     body,
-    m: notice({ n, from, toBot, wake, body, created, expires }),
+    m: notice({ n, from, toBot, toChat, ...(replyTo === undefined ? {} : { replyTo }), wake, body, created, expires }),
   });
 
   return {
@@ -202,26 +204,41 @@ export function makeHome(s, name, harness, { person = 'owner', machine, account,
   };
 }
 
-// ------------------------------------------------------------ the wake (interface-round3.md)
+// ------------------------------------------------------------ chat identity (issue 43)
 
-// The PostToolUse stdin Codex gives after an agent-msg tool call
-// (interface-round2.md R9).
-export function toolCall({ session = 'chat-1', transcriptPath, tool = 'whoami', args = { bot: 'kb' }, isError = false } = {}) {
+// The new and changed modules of issue 43, loaded per test, so a missing
+// module or export fails each test by name (work/issue-43-chat-identity/
+// interface.md): core/chats.js and the Codex plugin's scripts/chat.js.
+export const coreChats = () => import(pathToFileURL(path.join(repoRoot, 'core', 'chats.js')).href);
+export const codexChat = () => import(pathToFileURL(path.join(scriptsDir, 'chat.js')).href);
+
+// Gives `chat` the identity (bot, name) with core setChat, as a whoami from
+// that chat does; for set-up where the test is not about how it is set.
+export async function setIdentity(store, chat, bot, name = 'home') {
+  const { setChat } = await coreChats();
+  const r = setChat(store, { chat, bot, name });
+  assert.equal(r.status, 'set', `set-up: ${chat} takes ${bot}/${name}`);
+  return r;
+}
+
+// The PreToolUse stdin Codex gives before an agent-msg tool call.
+export function preToolCall({ session = 'chat-1', transcriptPath, tool = 'whoami', args = { bot: 'kb' } } = {}) {
   const input = {
     session_id: session,
     cwd: '/Users/someone/project',
-    hook_event_name: 'PostToolUse',
+    hook_event_name: 'PreToolUse',
     model: 'gpt-6.3-astra',
     permission_mode: 'default',
     turn_id: 'turn-1',
     tool_name: tool.includes('__') || tool === 'shell' ? tool : `mcp__agent-msg__${tool}`,
     tool_use_id: 'call_1',
     tool_input: args,
-    tool_response: { content: [{ type: 'text', text: 'ok' }], isError },
   };
   if (transcriptPath !== undefined) input.transcript_path = transcriptPath;
   return input;
 }
+
+// ------------------------------------------------------------ the wake (interface-round3.md)
 
 // A stand-in for codexQueue's queue(chat, message): records each call and
 // answers `result` (a boolean, or a function of (chat, message)).

@@ -7,7 +7,10 @@
 //   Claude Code (off unless CLAUDE_CODE_ENTRYPOINT is claude-desktop; off when
 //   Orca's variables are present; the check comes before the database is
 //   opened; when off the tool server lists no tools and the hooks print
-//   nothing).
+//   nothing). Issue 43 (work/issue-43-chat-identity/interface.md "Claude
+//   Code plugin"): the PreToolUse hook chatHook (bin/chat.js) replaces the
+//   PostToolUse bindHook (bin/bind.js), and chatIdentity replaces boundBot;
+//   both are off in the same cases.
 //
 // Each off case runs on a home that IS set up, with store.db holding a friend
 // and a current wake-on notice, and no -wal/-shm. store.db is made unreadable
@@ -22,7 +25,7 @@ import {
   plugin, makeHome, holdStore, startServer, envOf, childEnv, ON_ENV, OFF_ENVS,
   promptInput, stopInput, toolInput, snapshot, assertNoWal, withLockedStore,
   fakeGoogle, mcpStreams, mcpClient, certs, TOKENS, QUIET_MAILROOM,
-  within, timed, runBin, storeFile, postToolInput, bindAs,
+  within, timed, runBin, storeFile, preToolInput, whoamiAs,
 } from './helpers.js';
 
 const T = { timeout: 20_000 };
@@ -130,37 +133,36 @@ for (const [name, variant] of OFF_ENVS) {
     assert.equal(out, '');
   });
 
-  test(`off (${name}): boundBot is null and creates nothing under home`, T, async (t) => {
-    const { boundBot } = await plugin();
+  test(`off (${name}): chatIdentity is null and creates nothing under home`, T, async (t) => {
+    const { chatIdentity } = await plugin();
     const ctx = await offHome(t);
-    const out = await untouched(ctx, () => boundBot({ env: envOf(ctx.home, variant), home: ctx.home, input: promptInput('chat-1') }));
+    const out = await untouched(ctx, () => chatIdentity({ env: envOf(ctx.home, variant), home: ctx.home, input: promptInput('chat-1') }));
     assert.equal(out, null);
   });
 
-  // Round 2 (R2.1): the PostToolUse hook that binds a chat.
-  test(`off (${name}): bindHook prints nothing, binds nothing and creates nothing under home`, T, async (t) => {
-    const { bindHook, boundBot } = await plugin();
+  // Issue 43: the PreToolUse hook that gives a call its chat's ticket.
+  test(`off (${name}): chatHook prints nothing (no ticket) and creates nothing under home`, T, async (t) => {
+    const { chatHook } = await plugin();
     const ctx = await offHome(t);
-    const out = await untouched(ctx, () => bindHook({ env: envOf(ctx.home, variant), home: ctx.home, input: postToolInput('chat-1', 'kb') }));
+    const out = await untouched(ctx, () => chatHook({ env: envOf(ctx.home, variant), home: ctx.home, input: preToolInput('chat-1', 'whoami', { bot: 'kb' }) }));
     assert.equal(out, '');
-    assert.equal(await boundBot({ env: envOf(ctx.home, ON_ENV), home: ctx.home, input: promptInput('chat-1') }), null, 'not bound (checked with the plugin on)');
   });
 }
 
-// ============================================================ off, with a live binding
+// ============================================================ off, with a chat that holds an identity
 
-// Round 2 (R2.1): the chat is bound through bindHook, not a tool server.
-test('off: with a bound chat and a wake-on notice stored, no entry point hints, wakes, binds or claims', T, async (t) => {
-  const { promptHook, waiter, guardHook, boundBot, bindHook } = await plugin();
+// Issue 43: the chat holds kb/home, set with whoami through the hook while on.
+test('off: with a chat holding kb/home and a wake-on notice stored, no entry point hints, wakes, issues a ticket or claims', T, async (t) => {
+  const { promptHook, waiter, guardHook, chatIdentity, chatHook } = await plugin();
   const ctx = makeHome(t, { prefix: 'issue15-off-' });
   const db = holdStore(ctx);
-  await bindAs(ctx, 'chat-1', 'kb');
+  const srv = await startServer(ctx, { parentPid: PARENT, serverPid: SERVER });
+  await whoamiAs(ctx, srv, 'chat-1', 'kb');
   await db.put({ wake: true });
-  assert.equal(await boundBot({ env: envOf(ctx.home, ON_ENV), home: ctx.home, input: promptInput('chat-1') }), 'kb', 'set-up: bound when on');
 
   for (const [name, variant] of OFF_ENVS) {
     const env = envOf(ctx.home, variant);
-    assert.equal(await boundBot({ env, home: ctx.home, input: promptInput('chat-1') }), null, `${name}: boundBot`);
+    assert.equal(await chatIdentity({ env, home: ctx.home, input: promptInput('chat-1') }), null, `${name}: chatIdentity`);
     assert.equal(await promptHook({ env, home: ctx.home, input: promptInput('chat-1'), parentPid: PARENT, isAlive: () => true }), '', `${name}: promptHook`);
     const { value, ms } = await timed(() =>
       within(waiter({ env, home: ctx.home, input: stopInput('chat-1'), parentPid: PARENT, selfPid: 82001, isAlive: () => true, pollMs: 20 }), 3000, 'waiter'),
@@ -168,10 +170,10 @@ test('off: with a bound chat and a wake-on notice stored, no entry point hints, 
     assert.deepEqual(value, { code: 0, stderr: '' }, `${name}: waiter`);
     assert.ok(ms < 500, `${name}: waiter at once (${ms} ms)`);
     assert.equal(await guardHook({ env, home: ctx.home, input: denyWorthy(ctx.home) }), '', `${name}: guardHook`);
-    assert.equal(await bindHook({ env, home: ctx.home, input: postToolInput('chat-1', 'reviewer') }), '', `${name}: bindHook`);
+    assert.equal(await chatHook({ env, home: ctx.home, input: preToolInput('chat-2', 'whoami', { bot: 'kb' }) }), '', `${name}: chatHook`);
   }
   assert.deepEqual(db.announced(), [], 'nothing claimed');
-  assert.equal(await boundBot({ env: envOf(ctx.home, ON_ENV), home: ctx.home, input: promptInput('chat-1') }), 'kb', 'the off bindHook calls changed no binding');
+  assert.deepEqual(await chatIdentity({ env: envOf(ctx.home, ON_ENV), home: ctx.home, input: promptInput('chat-1') }), { bot: 'kb', name: 'home' }, 'chat-1 still holds kb/home');
 });
 
 // ============================================================ the bin/ entry points, in child processes
@@ -222,10 +224,10 @@ for (const [name, variant] of OFF_ENVS) {
     assert.deepEqual({ code: r.code, signal: r.signal, stdout: r.stdout }, { code: 0, signal: null, stdout: '' }, `stderr: ${r.stderr}`);
   });
 
-  test(`off (${name}): bin/bind.js prints nothing, exits 0, and creates nothing under home`, T, async (t) => {
+  test(`off (${name}): bin/chat.js prints nothing, exits 0, and creates nothing under home`, T, async (t) => {
     const ctx = await offHome(t);
     const r = await untouched(ctx, () =>
-      within(runBin(t, 'bind', { env: childEnv(ctx.home, variant), input: postToolInput('chat-1', 'kb', { cwd: ctx.home }) }).done, 5000, 'bin/bind.js'),
+      within(runBin(t, 'chat', { env: childEnv(ctx.home, variant), input: preToolInput('chat-1', 'whoami', { bot: 'kb' }, ctx.home) }).done, 5000, 'bin/chat.js'),
     );
     assert.deepEqual({ code: r.code, signal: r.signal, stdout: r.stdout }, { code: 0, signal: null, stdout: '' }, `stderr: ${r.stderr}`);
   });
@@ -234,7 +236,7 @@ for (const [name, variant] of OFF_ENVS) {
 // The off check also covers a home where store.db does not exist yet: nothing
 // is made there either.
 test('off: no entry point creates .agent-msg in a home that has none', T, async (t) => {
-  const { runToolServer, promptHook, waiter, guardHook, boundBot, bindHook } = await plugin();
+  const { runToolServer, promptHook, waiter, guardHook, chatIdentity, chatHook } = await plugin();
   const ctx = makeHome(t, { prefix: 'issue15-off-', friend: false });
   fs.rmSync(path.join(ctx.home, '.agent-msg'), { recursive: true });
   const env = envOf(ctx.home, { CLAUDE_CODE_ENTRYPOINT: 'orca', ORCA_AGENT_SESSION_ID: 'x' });
@@ -247,8 +249,8 @@ test('off: no entry point creates .agent-msg in a home that has none', T, async 
   await promptHook({ env, home: ctx.home, input: promptInput('chat-1'), parentPid: PARENT, isAlive: () => true });
   await within(waiter({ env, home: ctx.home, input: stopInput('chat-1'), parentPid: PARENT, selfPid: 82001, isAlive: () => true }), 3000, 'waiter');
   await guardHook({ env, home: ctx.home, input: denyWorthy(ctx.home) });
-  await boundBot({ env, home: ctx.home, input: promptInput('chat-1') });
-  await bindHook({ env, home: ctx.home, input: postToolInput('chat-1', 'kb') });
+  await chatIdentity({ env, home: ctx.home, input: promptInput('chat-1') });
+  await chatHook({ env, home: ctx.home, input: preToolInput('chat-1', 'whoami', { bot: 'kb' }) });
   assert.deepEqual(fs.readdirSync(ctx.home), [], 'home is still empty');
   assert.equal(fs.existsSync(storeFile(ctx.home)), false);
 });
@@ -259,7 +261,7 @@ test('off: no entry point creates .agent-msg in a home that has none', T, async 
 // off, each hook exits 0 at once, printing nothing, while its stdin stays
 // open (no EOF is ever sent here).
 for (const [name, variant] of OFF_ENVS) {
-  for (const bin of ['prompt', 'guard', 'waiter', 'bind']) {
+  for (const bin of ['prompt', 'guard', 'waiter', 'chat']) {
     test(`R2.4 off (${name}): bin/${bin}.js exits 0 at once with stdin still open, printing nothing`, T, async (t) => {
       const ctx = await offHome(t);
       const r = await untouched(ctx, async () => {

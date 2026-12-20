@@ -2,29 +2,32 @@
 // Interface: work/issue-15-claude/interface.md "Entry points": each reads
 //   stdin / env / process.ppid and writes stdout / stderr / exit code;
 //   os.homedir() is the home, so HOME is a scratch folder here; the waiter's
-//   parentPid is process.ppid, which is this test process. Round 2 (R2.1): a
-//   chat (session) is bound through bindHook, here in this process or through
-//   bin/bind.js.
+//   parentPid is process.ppid, which is this test process. Issue 43
+//   (work/issue-43-chat-identity/interface.md): a chat (session) holds an
+//   identity after whoami through the PreToolUse hook, here chatHook in this
+//   process or bin/chat.js, with the tool server in this process.
 // Off is in off-switch.test.js.
 
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import path from 'node:path';
 import {
-  plugin, makeHome, emptyHome, holdStore, childEnv, envOf, ON_ENV,
-  promptInput, stopInput, toolInput, promptHint, promptLines, hintText, assertNoBody,
-  postToolInput, bindAs,
+  plugin, makeHome, emptyHome, holdStore, startServer, childEnv, envOf, ON_ENV,
+  promptInput, stopInput, toolInput, promptHint, hintText, assertNoBody,
+  preToolInput, whoamiAs, identityOf, HEX32,
   mcpClient, within, sleep, snapshot, runBin,
 } from './helpers.js';
 
 const T = { timeout: 30_000 };
 const ARM_MS = 1000; // time for a waiter child to start and record itself
 
-// A set-up home, the test's store, and `session` bound to `bot` (bindHook).
+// A set-up home, the test's store, and `session` holding `bot`/home (whoami
+// through the hook and a tool server in this process).
 async function boundHere(t, session, bot = 'kb') {
   const ctx = makeHome(t, { prefix: 'issue15-bin-' });
   const db = holdStore(ctx);
-  await bindAs(ctx, session, bot);
+  const srv = await startServer(ctx, { parentPid: 70001, serverPid: 71001 });
+  await whoamiAs(ctx, srv, session, bot);
   return { ctx, db, env: childEnv(ctx.home, ON_ENV) };
 }
 
@@ -63,38 +66,51 @@ test('bin/prompt.js on: prints the hint JSON once for a bound chat with a new no
   assertNoBody(first.stdout + first.stderr + second.stdout + second.stderr, db.bodies());
 });
 
-// Round 2 (R2.1): an unbound chat gets one line per bot with news (round 1:
-// it printed nothing).
-test('bin/prompt.js on: a chat with no binding prints the per-bot lines once and exits 0', T, async (t) => {
+// Issue 43: a chat with no identity gets no hint (round 2 gave it one line
+// per bot with news).
+test('bin/prompt.js on: a chat with no identity prints nothing and exits 0, while notices are unread', T, async (t) => {
   const ctx = makeHome(t, { prefix: 'issue15-bin-' });
   const db = holdStore(ctx);
   await db.put({ bot: 'kb' });
   await db.put({ bot: 'reviewer' });
   const r = await within(runBin(t, 'prompt', { env: childEnv(ctx.home, ON_ENV), input: promptInput('chat-p', ctx.home) }).done, 10_000, 'bin/prompt.js');
-  assert.equal(r.code, 0, `stderr: ${r.stderr}`);
-  assert.equal(r.stdout.trimEnd(), promptLines([['kb', 1], ['reviewer', 1]]));
-  const again = await within(runBin(t, 'prompt', { env: childEnv(ctx.home, ON_ENV), input: promptInput('chat-p', ctx.home) }).done, 10_000, 'bin/prompt.js');
-  assert.deepEqual({ code: again.code, stdout: again.stdout }, { code: 0, stdout: '' }, `stderr: ${again.stderr}`);
-  assertNoBody(r.stdout + r.stderr, db.bodies());
+  assert.deepEqual({ code: r.code, stdout: r.stdout }, { code: 0, stdout: '' }, `stderr: ${r.stderr}`);
+  assert.deepEqual(db.announced(), [], 'nothing claimed');
 });
 
-// Round 2 (R2.1): the PostToolUse entry point.
-test('bin/bind.js on: binds the session after a successful whoami, prints nothing, exits 0; a failed call binds nothing', T, async (t) => {
-  const { boundBot } = await plugin();
+// Issue 43: the PreToolUse entry point (bin/chat.js replaces bin/bind.js).
+test('bin/chat.js on: prints the PreToolUse JSON with updatedInput = tool_input plus a chat_ticket; that ticket sets the identity of its session; exits 0', T, async (t) => {
+  const ctx = makeHome(t, { prefix: 'issue15-bin-' });
+  holdStore(ctx);
+  const srv = await startServer(ctx, { parentPid: 70001, serverPid: 71001 });
+  const env = childEnv(ctx.home, ON_ENV);
+  const args = { bot: 'kb', chat: 'review' };
+  const r = await within(runBin(t, 'chat', { env, input: preToolInput('chat-b', 'whoami', args, ctx.home) }).done, 10_000, 'bin/chat.js');
+  assert.equal(r.code, 0, `stderr: ${r.stderr}`);
+  const out = JSON.parse(r.stdout);
+  assert.equal(out.hookSpecificOutput.hookEventName, 'PreToolUse');
+  const { chat_ticket, ...rest } = out.hookSpecificOutput.updatedInput;
+  assert.match(chat_ticket, HEX32);
+  assert.deepEqual(rest, args);
+  await srv.client.call('whoami', out.hookSpecificOutput.updatedInput);
+  assert.deepEqual(await identityOf(ctx, 'chat-b'), { bot: 'kb', name: 'review' }, 'the child\'s ticket names its session');
+});
+
+test('bin/chat.js on: prints nothing and exits 0 for another tool, with no session_id, and on bad stdin', T, async (t) => {
   const ctx = makeHome(t, { prefix: 'issue15-bin-' });
   holdStore(ctx);
   const env = childEnv(ctx.home, ON_ENV);
-  const bound = (session) => boundBot({ env: envOf(ctx.home, ON_ENV), home: ctx.home, input: promptInput(session) });
-  const ok = await within(runBin(t, 'bind', { env, input: postToolInput('chat-b', 'kb', { cwd: ctx.home }) }).done, 10_000, 'bin/bind.js');
-  assert.deepEqual({ code: ok.code, stdout: ok.stdout }, { code: 0, stdout: '' }, `stderr: ${ok.stderr}`);
-  assert.equal(await bound('chat-b'), 'kb');
-  const failed = await within(
-    runBin(t, 'bind', { env, input: postToolInput('chat-f', 'kb', { tool: 'send', cwd: ctx.home, response: { isError: true, content: [{ type: 'text', text: 'not sent: not friends yet' }] } }) }).done,
-    10_000,
-    'bin/bind.js',
-  );
-  assert.deepEqual({ code: failed.code, stdout: failed.stdout }, { code: 0, stdout: '' }, `stderr: ${failed.stderr}`);
-  assert.equal(await bound('chat-f'), null);
+  for (const [what, input] of [
+    ['friends', preToolInput('chat-b', 'friends', { action: 'list' }, ctx.home)],
+    ['no session_id', preToolInput(undefined, 'whoami', { bot: 'kb' }, ctx.home)],
+  ]) {
+    const r = await within(runBin(t, 'chat', { env, input }).done, 10_000, `bin/chat.js (${what})`);
+    assert.deepEqual({ code: r.code, stdout: r.stdout }, { code: 0, stdout: '' }, `${what}; stderr: ${r.stderr}`);
+  }
+  const child = runBin(t, 'chat', { env });
+  child.proc.stdin.end('{not json');
+  const bad = await within(child.done, 10_000, 'bin/chat.js (bad stdin)');
+  assert.deepEqual({ code: bad.code, stdout: bad.stdout }, { code: 0, stdout: '' }, `stderr: ${bad.stderr}`);
 });
 
 test('bin/guard.js on: prints the deny JSON for a call into ~/.agent-msg, nothing for another call; exits 0', T, async (t) => {
@@ -132,7 +148,7 @@ test('bin/waiter.js on: SIGTERM, SIGINT and SIGHUP each stop it with exit 0 and 
   const { ctx, db, env } = await boundHere(t, 'chat-sig');
   await db.put({ wake: false });
   for (const signal of ['SIGTERM', 'SIGINT', 'SIGHUP']) {
-    // One session for all three: under R2.1 only a bound session gets a
+    // One session for all three: only a session with an identity gets a
     // waiter (round 1 used one session per signal).
     const child = runBin(t, 'waiter', { env, input: stopInput('chat-sig', ctx.home) });
     await sleep(ARM_MS);
@@ -172,7 +188,7 @@ test('bin/waiter.js on: a waiter that was killed (SIGKILL) does not block the ne
   assert.equal(r.code, 2, `stderr: ${r.stderr}`);
 });
 
-test('bin/waiter.js on: with no binding for its chat it exits 0 at once', T, async (t) => {
+test('bin/waiter.js on: with no identity for its chat it exits 0 at once', T, async (t) => {
   const ctx = makeHome(t, { prefix: 'issue15-bin-' });
   const db = holdStore(ctx);
   await db.put({ wake: true });

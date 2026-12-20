@@ -151,12 +151,15 @@ test('with a robot, the card names the robot', T, async (t) => {
 test('the receive loop stores a notice from a friend and acknowledges it', T, async (t) => {
   await withRooms(t, async ({ store, google, make }) => {
     befriendOn(store, A, B);
+    // Issue 43: notices are listed per receiving chat; a chat holds kb/home.
+    const { setChat } = await import('../../core/chats.js');
+    setChat(store, { chat: 'chat-kb', bot: 'kb', now: NOW });
     const room = make();
     await active(room);
     const m = notice({ n: 1, body: 'build 41 is green' });
     await google.client('peer').publish('messages', [{ data: m.pulled.data, attributes: m.pulled.attributes }]);
-    await waitFor(() => listUnread(store, { bot: 'kb', now: NOW }).length === 1, { timeoutMs: 3000, what: 'the notice to be stored' });
-    assert.equal(listUnread(store, { bot: 'kb', now: NOW })[0].body, 'build 41 is green');
+    await waitFor(() => listUnread(store, { chat: 'chat-kb', now: NOW }).length === 1, { timeoutMs: 3000, what: 'the notice to be stored' });
+    assert.equal(listUnread(store, { chat: 'chat-kb', now: NOW })[0].body, 'build 41 is green');
     await waitFor(() => room.pubsub.calls.some((c) => c.op === 'acknowledge' && c.sub === INBOX), { timeoutMs: 3000, what: 'the acknowledgement' });
     assert.equal(google.outstanding(INBOX), 0, 'nothing left unacknowledged');
   });
@@ -422,4 +425,64 @@ test('after the mailroom published the card, setup reports it fresh and does not
   assert.equal(again.ok, true, `second setup: ${JSON.stringify(again.problems)}`);
   assert.equal(again.card, 'fresh');
   assert.deepEqual(w.google.ops(w.google.since(mark), 'publish'), [], 'setup published nothing');
+});
+
+// ------------------------------------------------------------ issue 43 (task 24)
+// interface.md "core/receive.js / mailroom": startMailroom takes botFather
+// (default 'bot-father') and the receive loop routes with it; a notice no chat
+// is routed to gets one audit line that says "no chat".
+
+const noticeAudit = (store, idHex) => store.auditLog().filter((l) => l.id === idHex && l.direction === 'in');
+
+test("24 startMailroom's botFather reaches the receive loop: a notice for kx is routed to boss's home chat, not logged as no chat", T, async (t) => {
+  await withRooms(t, async ({ store, google, make }) => {
+    befriendOn(store, A, B);
+    const { setChat } = await import('../../core/chats.js');
+    setChat(store, { chat: 'chat-boss', bot: 'boss', now: NOW });
+    const room = make({ botFather: 'boss' });
+    await active(room);
+    const m = notice({ n: 1, toBot: 'kx', body: 'for kx' });
+    await google.client('peer').publish('messages', [{ data: m.pulled.data, attributes: m.pulled.attributes }]);
+    await waitFor(() => noticeAudit(store, m.idHex).length === 1, { timeoutMs: 3000, what: 'the notice to be stored' });
+    assert.equal(noticeAudit(store, m.idHex)[0].result, 'stored');
+    assert.deepEqual(listUnread(store, { chat: 'chat-boss', botFather: 'boss', now: NOW }).map((n) => n.body), ['for kx']);
+  });
+});
+
+test('24 the mailroom logs one "no chat" line for a notice no chat is routed to (default Bot Father not set up)', T, async (t) => {
+  await withRooms(t, async ({ store, google, make }) => {
+    befriendOn(store, A, B);
+    const { setChat } = await import('../../core/chats.js');
+    setChat(store, { chat: 'chat-boss', bot: 'boss', now: NOW });
+    const room = make();
+    await active(room);
+    const m = notice({ n: 1, toBot: 'kx', body: 'for kx' });
+    await google.client('peer').publish('messages', [{ data: m.pulled.data, attributes: m.pulled.attributes }]);
+    await waitFor(() => noticeAudit(store, m.idHex).length === 1, { timeoutMs: 3000, what: 'the notice to be stored' });
+    assert.match(String(noticeAudit(store, m.idHex)[0].result), /no chat/);
+    await waitFor(() => google.outstanding(INBOX) === 0, { timeoutMs: 3000, what: 'the acknowledgement' });
+    assert.equal(noticeAudit(store, m.idHex).length, 1, 'one line');
+  });
+});
+
+// Review of PR 51, finding 1 (interface-review-fixes.md 1): startMailroom's
+// botFather may be a function; the "no chat" audit line uses its current answer.
+test('24 review 1: startMailroom with botFather as a function: a notice for kx stored while it says boss is routed; one stored after it says ghost is logged as no chat', T, async (t) => {
+  await withRooms(t, async ({ store, google, make }) => {
+    befriendOn(store, A, B);
+    const { setChat } = await import('../../core/chats.js');
+    setChat(store, { chat: 'chat-boss', bot: 'boss', now: NOW });
+    let current = 'boss';
+    const room = make({ botFather: () => current });
+    await active(room);
+    const m1 = notice({ n: 1, toBot: 'kx', body: 'for kx, 1' });
+    await google.client('peer').publish('messages', [{ data: m1.pulled.data, attributes: m1.pulled.attributes }]);
+    await waitFor(() => noticeAudit(store, m1.idHex).length === 1, { timeoutMs: 3000, what: 'the first notice to be stored' });
+    assert.equal(noticeAudit(store, m1.idHex)[0].result, 'stored', 'boss/home holds it: no "no chat" line');
+    current = 'ghost';
+    const m2 = notice({ n: 2, toBot: 'kx', body: 'for kx, 2' });
+    await google.client('peer').publish('messages', [{ data: m2.pulled.data, attributes: m2.pulled.attributes }]);
+    await waitFor(() => noticeAudit(store, m2.idHex).length === 1, { timeoutMs: 3000, what: 'the second notice to be stored' });
+    assert.match(String(noticeAudit(store, m2.idHex)[0].result), /no chat/, 'nobody holds ghost/home');
+  });
 });

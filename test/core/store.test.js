@@ -19,8 +19,9 @@ import * as storeModule from '../../core/store.js';
 import { DatabaseSync } from 'node:sqlite';
 import { scratch } from './helpers/procs.js';
 import { MAIN_SCHEMA } from './helpers/main-schema.js';
+import { PRE_CHAT_SCHEMA } from './helpers/pre-chat-schema.js';
 
-const TABLES = ['friends', 'cards', 'pending', 'messages', 'announced', 'attempts', 'outbox', 'lease', 'audit'];
+const TABLES = ['friends', 'cards', 'pending', 'messages', 'announced', 'attempts', 'outbox', 'lease', 'audit', 'chats', 'tickets'];
 
 // node:sqlite rows have a null prototype; compare plain copies.
 const plain = (row) => ({ ...row });
@@ -69,8 +70,8 @@ test('the busy timeout is 5 seconds', (t) => {
   assert.equal(Object.values(row)[0], 5000);
 });
 
-// issue 9.2 / design.md "On each machine": the nine tables.
-test('all nine tables exist', (t) => {
+// issue 9.2 / design.md "On each machine": the nine tables, and issue 43's chats and tickets.
+test('all nine tables exist, and chats and tickets', (t) => {
   const s = scratch(t);
   const store = open(s);
   const names = store.db.prepare("SELECT name FROM sqlite_master WHERE type = 'table'").all().map((r) => r.name);
@@ -139,15 +140,63 @@ test('announced: the same message and chat twice fails, another chat is allowed'
   ]);
 });
 
-// interface: attempts has primary key (message_id, channel).
-test('attempts: the same message and channel twice fails, another channel is allowed', (t) => {
+// Issue 43 (interface.md "core/store.js"): attempts is (message_id, chat_id,
+// channel, count), primary key on the first three. Rewritten from the issue 9
+// test, which keyed it on (message_id, channel).
+test('attempts: the same message, chat and channel twice fails; another chat or channel is allowed', (t) => {
   const s = scratch(t);
   const store = open(s);
-  const add = store.db.prepare('INSERT INTO attempts (message_id, channel, count) VALUES (?, ?, ?)');
-  add.run('m1', 'orca-mail', 1);
-  assert.throws(() => add.run('m1', 'orca-mail', 2));
-  add.run('m1', 'notification', 1);
-  assert.equal(store.db.prepare('SELECT COUNT(*) AS n FROM attempts').get().n, 2);
+  const add = store.db.prepare('INSERT INTO attempts (message_id, chat_id, channel, count) VALUES (?, ?, ?, ?)');
+  add.run('m1', 'chat-a', 'queue', 1);
+  assert.throws(() => add.run('m1', 'chat-a', 'queue', 2));
+  add.run('m1', 'chat-b', 'queue', 1);
+  add.run('m1', 'chat-a', 'orca-mail', 1);
+  add.run('m1', '', 'publish', 1);
+  assert.throws(() => add.run('m1', '', 'publish', 1));
+  assert.equal(store.db.prepare('SELECT COUNT(*) AS n FROM attempts').get().n, 4);
+});
+
+// ---- issue 43: chats and tickets ----
+
+// interface: chats (chat_id TEXT PRIMARY KEY, bot, name, set_at, UNIQUE (bot, name)).
+test('chats: one row per chat id, and one chat per (bot, name)', (t) => {
+  const s = scratch(t);
+  const store = open(s);
+  const add = store.db.prepare('INSERT INTO chats (chat_id, bot, name, set_at) VALUES (?, ?, ?, ?)');
+  add.run('chat-a', 'kb', 'home', 1);
+  assert.throws(() => add.run('chat-a', 'qa', 'home', 2), 'a chat holds one pair at most');
+  assert.throws(() => add.run('chat-b', 'kb', 'home', 2), 'one chat per bot and chat name');
+  add.run('chat-b', 'kb', 'review', 2);
+  add.run('chat-c', 'qa', 'home', 3);
+  assert.throws(() => store.db.prepare('INSERT INTO chats (chat_id, bot, name) VALUES (?, NULL, ?)').run('chat-d', 'home'), 'bot NOT NULL');
+  assert.throws(() => store.db.prepare('INSERT INTO chats (chat_id, bot, name) VALUES (?, ?, NULL)').run('chat-d', 'kb'), 'name NOT NULL');
+  const rows = store.db.prepare('SELECT chat_id, bot, name FROM chats ORDER BY chat_id').all().map(plain);
+  assert.deepEqual(rows, [
+    { chat_id: 'chat-a', bot: 'kb', name: 'home' },
+    { chat_id: 'chat-b', bot: 'kb', name: 'review' },
+    { chat_id: 'chat-c', bot: 'qa', name: 'home' },
+  ]);
+});
+
+// interface: tickets (ticket TEXT PRIMARY KEY, chat_id TEXT NOT NULL, created INTEGER NOT NULL).
+test('tickets: one row per ticket, with a chat id and a creation time', (t) => {
+  const s = scratch(t);
+  const store = open(s);
+  const add = store.db.prepare('INSERT INTO tickets (ticket, chat_id, created) VALUES (?, ?, ?)');
+  add.run('t1', 'chat-a', 1);
+  assert.throws(() => add.run('t1', 'chat-b', 2));
+  assert.throws(() => add.run('t2', null, 2), 'chat_id NOT NULL');
+  assert.throws(() => add.run('t3', 'chat-a', null), 'created NOT NULL');
+  add.run('t4', 'chat-a', 2);
+  assert.equal(store.db.prepare('SELECT COUNT(*) AS n FROM tickets').get().n, 2);
+});
+
+// interface: messages gains to_chat and reply_to.
+test('messages has to_chat and reply_to columns', (t) => {
+  const s = scratch(t);
+  const store = open(s);
+  const cols = store.db.prepare('PRAGMA table_info(messages)').all().map((c) => c.name);
+  for (const name of ['to_chat', 'reply_to']) assert.ok(cols.includes(name), `messages has ${name}`);
 });
 
 // ---- several processes ----
@@ -451,4 +500,83 @@ test('opening an upgraded store again changes nothing', (t) => {
   s.onCleanup(() => second.close());
   assert.deepEqual({ messages: columns(second.db, 'messages'), refused: columns(second.db, 'refused') }, after1);
   assert.deepEqual(messageIds(second.db), ['from-main']);
+});
+
+// ---- issue 43: a store made by the build before chat identities opens and is upgraded ----
+// interface.md "core/store.js": a store made by an older build (attempts
+// without chat_id, messages without to_chat and reply_to) opens and is
+// upgraded in place; its old attempt rows keep their counts with chat_id ''.
+// helpers/pre-chat-schema.js holds that build's schema.
+
+function preChatStore(s) {
+  const file = path.join(s.dir, 'store.db');
+  const old = new DatabaseSync(file);
+  old.exec('PRAGMA journal_mode = WAL');
+  old.exec(PRE_CHAT_SCHEMA);
+  insertMessage(old, 'from-before');
+  old.prepare('INSERT INTO attempts (message_id, channel, count) VALUES (?, ?, ?)').run('from-before', 'publish', 3);
+  old.prepare('INSERT INTO attempts (message_id, channel, count) VALUES (?, ?, ?)').run('from-before', 'queue', 1);
+  old.close();
+  return file;
+}
+
+test('24 openStore on a store made before chat identities adds to_chat and reply_to and keeps its rows (both NULL)', (t) => {
+  const s = scratch(t);
+  const store = openStore(preChatStore(s));
+  s.onCleanup(() => store.close());
+  const cols = columns(store.db, 'messages');
+  for (const name of ['to_chat', 'reply_to']) assert.ok(cols.includes(name), `messages has ${name}`);
+  const row = plain(store.db.prepare('SELECT message_id, to_bot, to_chat, reply_to, state FROM messages').get());
+  assert.deepEqual(row, { message_id: 'from-before', to_bot: 'bot-y', to_chat: null, reply_to: null, state: 'unread' });
+});
+
+test("24 openStore on a store made before chat identities keeps each attempt's count under chat_id ''", (t) => {
+  const s = scratch(t);
+  const store = openStore(preChatStore(s));
+  s.onCleanup(() => store.close());
+  assert.ok(columns(store.db, 'attempts').includes('chat_id'), 'attempts has chat_id');
+  const rows = store.db.prepare('SELECT message_id, chat_id, channel, count FROM attempts ORDER BY channel').all().map(plain);
+  assert.deepEqual(rows, [
+    { message_id: 'from-before', chat_id: '', channel: 'publish', count: 3 },
+    { message_id: 'from-before', chat_id: '', channel: 'queue', count: 1 },
+  ]);
+  // The new key: the same message and channel for another chat is a new row.
+  store.db.prepare('INSERT INTO attempts (message_id, chat_id, channel, count) VALUES (?, ?, ?, ?)').run('from-before', 'chat-a', 'queue', 1);
+  assert.throws(() => store.db.prepare('INSERT INTO attempts (message_id, chat_id, channel, count) VALUES (?, ?, ?, ?)').run('from-before', '', 'queue', 5));
+});
+
+test('24 openStore on a store made before chat identities creates chats and tickets', (t) => {
+  const s = scratch(t);
+  const store = openStore(preChatStore(s));
+  s.onCleanup(() => store.close());
+  for (const name of ['chat_id', 'bot', 'name', 'set_at']) assert.ok(columns(store.db, 'chats').includes(name), `chats has ${name}`);
+  for (const name of ['ticket', 'chat_id', 'created']) assert.ok(columns(store.db, 'tickets').includes(name), `tickets has ${name}`);
+});
+
+test('24 opening a store upgraded from before chat identities again changes nothing', (t) => {
+  const s = scratch(t);
+  const file = preChatStore(s);
+  const first = openStore(file);
+  const shape = (db) => ({
+    messages: columns(db, 'messages'),
+    attempts: columns(db, 'attempts'),
+    chats: columns(db, 'chats'),
+    tickets: columns(db, 'tickets'),
+    attemptRows: db.prepare('SELECT message_id, chat_id, channel, count FROM attempts ORDER BY channel').all().map(plain),
+  });
+  const after1 = shape(first.db);
+  first.close();
+  const second = openStore(file);
+  s.onCleanup(() => second.close());
+  assert.deepEqual(shape(second.db), after1);
+  assert.deepEqual(messageIds(second.db), ['from-before']);
+});
+
+test('24 a store made by main before issue 13 also opens with chat identities', (t) => {
+  const s = scratch(t);
+  const store = openStore(mainFormatStore(s));
+  s.onCleanup(() => store.close());
+  for (const name of ['to_chat', 'reply_to']) assert.ok(columns(store.db, 'messages').includes(name), `messages has ${name}`);
+  assert.ok(columns(store.db, 'attempts').includes('chat_id'));
+  assert.ok(columns(store.db, 'chats').includes('chat_id'));
 });

@@ -14,6 +14,18 @@
 // steps go through MCP tools/call over PassThrough streams. No network, no
 // gcloud, never the real ~/.agent-msg. The last test runs the real
 // `node core/tool-server.js` in a child process with no setup.
+//
+// Issue 43 (task 24), interface.md "core/tool-server.js": tool schemas whoami
+// {bot, chat}, send {to, body, wake, lifetime, reply_to, from, retry}, inbox {}
+// with no required field; each tools/call has its chat_ticket argument removed
+// and redeemed against the store (a forged or missing ticket counts as no
+// identity); onCall({ tool, chat, result }) after each call; config.json
+// botFather (default 'bot-father'); a move logged as one line in
+// ~/.agent-msg/<harness>/chats.log. Spec identity-and-friends "Never
+// published": neither a card nor a notice carries the harness's chat id.
+// Tickets are issued here with core/chats.js issueTicket, as the plugins'
+// PreToolUse hooks do. The old inbox-by-bot calls and the old published text
+// of the two-identity test were rewritten.
 
 process.env.TZ = 'UTC'; // the inbox wrapper prints the local time
 
@@ -32,6 +44,13 @@ import { scratch, repoRoot, waitFor, sleep } from './helpers/procs.js';
 import { certs } from './helpers/messages.js';
 import { fakeGoogle } from './helpers/google.js';
 import { mcpStreams, mcpClient } from './helpers/mcp-client.js';
+import { open as openSealed } from '../../core/seal.js';
+import { Lease } from '../../core/lease.js';
+import { receiveBatch } from '../../core/receive.js';
+import { A, B, DAY, HOUR, ACCOUNT_A, hex, notice, fakePubSub } from './helpers/messages.js';
+import { befriendOn } from './helpers/peers.js';
+
+const chats = () => import('../../core/chats.js');
 
 const VERSION = JSON.parse(fs.readFileSync(path.join(repoRoot, 'package.json'), 'utf8')).version;
 const PROJECT = 'agent-msg-test';
@@ -111,23 +130,29 @@ test('not set up: four tools listed, every call answers "not set up", nothing cr
       assert.equal(typeof tool.description, 'string');
       assert.ok(tool.description.length > 0, `${tool.name} has a description`);
     }
-    assert.equal(byName.whoami.inputSchema.properties.bot.type, 'string');
-    assert.ok(!(byName.whoami.inputSchema.required ?? []).includes('bot'), 'whoami bot is optional');
+    // Issue 43: whoami {bot, chat}, both optional.
+    assert.deepEqual(
+      Object.fromEntries(Object.entries(byName.whoami.inputSchema.properties).map(([k, v]) => [k, v.type])),
+      { bot: 'string', chat: 'string' },
+    );
+    assert.deepEqual(byName.whoami.inputSchema.required ?? [], [], 'whoami bot and chat are optional');
+    // Issue 43: send gains reply_to.
     const send = byName.send.inputSchema;
     assert.deepEqual(
       Object.fromEntries(Object.entries(send.properties).map(([k, v]) => [k, v.type])),
-      { from: 'string', to: 'string', body: 'string', wake: 'boolean', lifetime: 'integer', retry: 'string' },
+      { from: 'string', to: 'string', body: 'string', wake: 'boolean', lifetime: 'integer', reply_to: 'string', retry: 'string' },
     );
     assert.equal(send.required, undefined, 'send has no required list: the tool checks');
-    assert.equal(byName.inbox.inputSchema.properties.bot.type, 'string');
-    assert.deepEqual(byName.inbox.inputSchema.required, ['bot']);
+    // Issue 43: inbox takes no bot: the calling chat is the harness's.
+    assert.deepEqual(byName.inbox.inputSchema.required ?? [], [], 'inbox has no required field');
+    assert.equal(byName.inbox.inputSchema.properties?.bot, undefined, 'inbox has no bot argument');
     assert.deepEqual(byName.friends.inputSchema.properties.action.enum, ['list', 'add', 'remove']);
     assert.equal(byName.friends.inputSchema.properties.code.type, 'string');
 
     for (const [name, args] of [
       ['whoami', {}],
       ['send', { from: 'kb', to: 'owner/mac-b/codex/kb', body: 'hi' }],
-      ['inbox', { bot: 'kb' }],
+      ['inbox', {}],
       ['friends', { action: 'list' }],
     ]) {
       const result = await client.call(name, args);
@@ -170,6 +195,8 @@ test('not set up when config.json is missing: no mailroom, and nothing written',
 
 test('Claude Code to Codex through the tools: whoami, add both ways, send, and the exact text in inbox', { timeout: 90_000 }, async (t) => {
   const s = scratch(t, 'issue14-srv-');
+  const SESSION_A = '7d3c1e0a-5b2f-4e19-8c6d-0000000000a1';
+  const SESSION_B = '019b2e3a-thread-b';
   const a = makeHome(s, 'home-a', 'claude-code', { machine: 'mac-a', account: 'a-msg@example.com' });
   const b = makeHome(s, 'home-b', 'codex', { machine: 'mac-b', account: 'b-msg@example.com' });
   const google = fakeGoogle({ emptyWaitMs: 20 });
@@ -179,6 +206,8 @@ test('Claude Code to Codex through the tools: whoami, add both ways, send, and t
   }
   const checkA = openStore(path.join(a.dir, 'store.db'));
   const checkB = openStore(path.join(b.dir, 'store.db'));
+  // A ticket for one call, as the plugin's PreToolUse hook issues it.
+  const ticket = async (store, chat) => (await chats()).issueTicket(store, { chat });
   s.onCleanup(() => checkA.close());
   s.onCleanup(() => checkB.close());
 
@@ -211,8 +240,11 @@ test('Claude Code to Codex through the tools: whoami, add both ways, send, and t
     assert.ok(A.server.mailroom, 'A has a mailroom');
     assert.ok(A.server.tools, 'A has its tools');
 
-    assert.equal(await A.client.text('whoami', {}), `address: ${a.address}\nfriend code: ${a.code}\naccount: ${a.account}`);
-    assert.equal(await B.client.text('whoami', { bot: 'kb' }), `address: ${b.address}/kb\nfriend code: ${b.code}\naccount: ${b.account}`);
+    // Issue 43: each chat sets its identity with whoami; the chat comes from a ticket.
+    const setA = await A.client.text('whoami', { bot: 'kb-a', chat_ticket: await ticket(checkA, SESSION_A) });
+    assert.ok(setA.includes(`${a.address}/kb-a/home`) && setA.includes(a.code), setA);
+    const setB = await B.client.text('whoami', { bot: 'kb', chat_ticket: await ticket(checkB, SESSION_B) });
+    assert.ok(setB.includes(`${b.address}/kb/home`) && setB.includes(b.code), setB);
 
     // Each mailroom publishes its card; each reads the other's from the directory.
     await waitFor(() => getCard(checkA, { code: b.code }) !== null, { timeoutMs: 30_000, what: "B's card on A" });
@@ -241,9 +273,10 @@ test('Claude Code to Codex through the tools: whoami, add both ways, send, and t
     });
     assert.equal(await B.client.text('friends', {}), `${a.address} — friend — ${a.code} — account ${a.account}`);
 
-    const sent = await A.client.call('send', { from: 'kb-a', to: `${b.address}/kb`, body: 'tests pass, see PR #4', wake: true });
+    const sendTicket = await ticket(checkA, SESSION_A);
+    const sent = await A.client.call('send', { to: `${b.address}/kb`, body: 'tests pass, see PR #4', wake: true, chat_ticket: sendTicket });
     assert.equal(sent.isError, false);
-    const match = /^published; Codex shows it at that chat's next turn\nid: ([0-9a-f]{32})$/.exec(sent.content[0].text);
+    const match = /^published; Codex tries to wake the receiving chat while the app is open; if it does not wake, the notice stays unread for that chat's next turn or inbox\nid: ([0-9a-f]{32})$/.exec(sent.content[0].text);
     assert.ok(match, `published text: ${sent.content[0].text}`);
     const [, messageId] = match;
     const row = checkA.db.prepare(`SELECT payload FROM outbox WHERE kind = 'notice'`).get();
@@ -252,22 +285,42 @@ test('Claude Code to Codex through the tools: whoami, add both ways, send, and t
     assert.equal(notices.length, 1, 'one notice published');
     assert.deepEqual(notices[0].message.attributes, { v: '1', k: 'notice', to: b.id });
 
-    let text;
-    await waitFor(
-      async () => {
-        text = await B.client.text('inbox', { bot: 'kb' });
-        return text !== 'no unread notices for kb';
-      },
-      { timeoutMs: 30_000, intervalMs: 100, what: "the notice in B's inbox" },
-    );
+    // The notice is stored on B; the chat holding kb/home reads it with its ticket.
+    await waitFor(() => checkB.db.prepare(`SELECT count(*) AS n FROM messages WHERE kind = 'notice'`).get().n === 1, {
+      timeoutMs: 30_000,
+      intervalMs: 100,
+      what: 'the notice stored on B',
+    });
+    const text = await B.client.text('inbox', { chat_ticket: await ticket(checkB, SESSION_B) });
+    // spec "Default reply-to": the reply-to is the sending chat's own bot and chat.
     assert.equal(
       text,
-      `[agent-msg notice — from ${a.address}/kb-a, account ${a.account} (label only), sent ${sentAt(created)}]\n${WRAP}\ntests pass, see PR #4`,
+      `[agent-msg notice — from ${a.address}/kb-a, reply to ${a.address}/kb-a/home, account ${a.account} (label only), sent ${sentAt(created)}]\n${WRAP}\ntests pass, see PR #4`,
     );
     const stored = checkB.db.prepare('SELECT message_id, state FROM messages WHERE kind = ?').all('notice');
     assert.deepEqual(stored.map((r) => ({ ...r })), [{ message_id: messageId, state: 'read' }]);
-    assert.equal(await B.client.text('inbox', { bot: 'kb' }), 'no unread notices for kb');
+    assert.ok(!(await B.client.text('inbox', { chat_ticket: await ticket(checkB, SESSION_B) })).includes('tests pass'), 'read once');
     assert.deepEqual(A.errors.concat(B.errors).map((e) => e.message), [], 'no mailroom errors');
+
+    // spec identity-and-friends "Never published": no card, notice or outbox row carries a chat id or a ticket.
+    const secrets = [SESSION_A, SESSION_B, sendTicket];
+    const seen = [];
+    for (const p of google.published) {
+      seen.push(Buffer.from(p.message.data ?? ''), Buffer.from(JSON.stringify(p.message.attributes ?? {})));
+      if (p.topic === 'messages' && p.message.attributes?.to === b.id) {
+        seen.push(Buffer.from(openSealed(b.identity.xwingSeed, p.message.attributes, p.message.data)));
+      }
+      if (p.topic === 'messages' && p.message.attributes?.to === a.id) {
+        seen.push(Buffer.from(openSealed(a.identity.xwingSeed, p.message.attributes, p.message.data)));
+      }
+    }
+    for (const check of [checkA, checkB]) {
+      for (const r of check.db.prepare('SELECT payload, result FROM outbox').all()) seen.push(Buffer.from(`${r.payload} ${r.result}`));
+    }
+    assert.ok(google.published.some((p) => p.topic === 'directory'), 'set-up: cards were published');
+    for (const bytes of seen) {
+      for (const secret of secrets) assert.ok(!bytes.includes(Buffer.from(secret)), 'a published message or an outbox row carries a chat id or ticket');
+    }
   } finally {
     for (const end of ends) await end().catch(() => {});
   }
@@ -343,3 +396,222 @@ test('R8: the send tool says that a wake needs an idle chat with a waiter armed,
     await within(server.closed, 5000, 'closed');
   }
 });
+
+// ------------------------------------------------------------ issue 43: tickets, onCall, botFather, chats.log
+
+// The test holds the mailroom lease (as another chat's mailroom would), so the
+// server's own mailroom never takes it, never pulls and never publishes.
+const QUIET = { takeoverMs: 600_000, renewMs: 60_000, acquireEveryMs: 60_000, pollMs: 20, retryMs: 1000, minEmptyGapMs: 10 };
+
+// A home set up with identity A (so notices built by helpers/messages.js are
+// sealed for it), B a friend, and the test's own connection and lease on its
+// store. `config` is merged into config.json.
+function homeA(t, { harness = 'codex', config = {} } = {}) {
+  const s = scratch(t, 'issue43-srv-');
+  const home = path.join(s.dir, 'home');
+  const dir = path.join(home, '.agent-msg', harness);
+  fs.mkdirSync(dir, { recursive: true, mode: 0o700 });
+  const fields = { v: 1, id: hex(A.id), xwingSeed: hex(A.xwingSeed), ed25519Seed: hex(A.ed25519Seed), mldsaSeed: hex(A.mldsaSeed) };
+  fs.writeFileSync(path.join(dir, 'identity.json'), JSON.stringify(fields) + '\n', { mode: 0o600 });
+  fs.writeFileSync(
+    path.join(dir, 'config.json'),
+    JSON.stringify({ v: 1, harness, person: 'owner', machine: 'mac-a', project: PROJECT, account: ACCOUNT_A, robot: null, ...config }, null, 2) + '\n',
+  );
+  const store = openStore(path.join(dir, 'store.db'));
+  s.onCleanup(() => store.close());
+  const base = Date.now();
+  befriendOn(store, A, B, { now: base - DAY, cardOpts: { now: base - DAY } });
+  const lease = new Lease(store, { holder: 'test', takeoverMs: 600_000, renewMs: 60_000 });
+  assert.equal(lease.tryAcquire(), true, 'set-up: the test holds the lease');
+  s.onCleanup(() => lease.release());
+  return { s, home, dir, harness, store, lease, address: `owner/mac-a/${harness}` };
+}
+
+// Stores notices from B on the home's store (the real receive path).
+async function seedNotices(h, list) {
+  const now = Date.now();
+  const out = await receiveBatch({
+    lease: h.lease,
+    pubsub: fakePubSub(),
+    subscription: `inbox-${idText(A.id)}`,
+    identity: A,
+    batch: list.map((o, i) => notice({ n: i + 1, created: now - 1000, expires: now + HOUR, ...o }).pulled),
+    now,
+    certs,
+  });
+  assert.deepEqual(out.results.map((r) => r.result), list.map(() => 'stored'), 'set-up: notices stored');
+}
+
+async function serve(t, h, { onCall } = {}) {
+  const { input, output } = mcpStreams();
+  const client = mcpClient(input, output, { timeoutMs: 15_000 });
+  const server = await startToolServer({
+    harness: h.harness,
+    home: h.home,
+    input,
+    output,
+    pubsub: fakeGoogle().client('server'),
+    tokens: TOKENS,
+    certs,
+    mailroom: QUIET,
+    ...(onCall ? { onCall } : {}),
+  });
+  t.after(async () => {
+    client.end();
+    await within(server.closed, 5000, 'closed');
+  });
+  await client.initialize();
+  return { client, server };
+}
+
+const S1 = '3a1f5d9e-0c4b-4b7a-9e2d-0000000000s1';
+const S2 = '3a1f5d9e-0c4b-4b7a-9e2d-0000000000s2';
+
+test('24 a chat_ticket is redeemed: whoami with bot kb sets the chat it was issued for, and the same ticket does not work twice', { timeout: 30_000 }, async (t) => {
+  const h = homeA(t);
+  const { issueTicket, chatIdentity } = await chats();
+  const { client } = await serve(t, h);
+  const ticket = issueTicket(h.store, { chat: S1 });
+  const set = await client.text('whoami', { bot: 'kb', chat_ticket: ticket });
+  assert.ok(set.includes(`${h.address}/kb/home`), set);
+  assert.deepEqual(chatIdentity(h.store, S1), { bot: 'kb', name: 'home' });
+  const again = await client.text('whoami', { chat_ticket: ticket });
+  assert.match(again, /no identity/, 'a used ticket counts as no identity');
+  const fresh = await client.text('whoami', { chat_ticket: issueTicket(h.store, { chat: S1 }) });
+  assert.ok(fresh.includes(`${h.address}/kb/home`), fresh);
+});
+
+for (const [what, extra] of [['a missing ticket', {}], ['a forged ticket', { chat_ticket: '0123456789abcdef0123456789abcdef' }], ['a ticket that is not a string', { chat_ticket: 12345 }]]) {
+  test(`24 ${what} counts as no identity: whoami sets nothing, inbox reads nothing, send needs reply_to`, { timeout: 30_000 }, async (t) => {
+    const h = homeA(t);
+    const { routeChat, setChat } = await chats();
+    setChat(h.store, { chat: S2, bot: 'qa' });
+    await seedNotices(h, [{ toBot: 'qa', body: 'for qa home' }]);
+    const { client } = await serve(t, h);
+    const who = await client.text('whoami', { bot: 'kb', ...extra });
+    assert.match(who, /no identity/, who);
+    assert.deepEqual(routeChat(h.store, { bot: 'kb' }), { chat: null, via: null }, 'nobody holds kb/home');
+    const inbox = await client.text('inbox', { bot: 'qa', chat: 'home', ...extra });
+    assert.match(inbox, /no identity/, inbox);
+    assert.ok(!inbox.includes('for qa home'), 'the notice is not shown');
+    assert.equal(h.store.db.prepare(`SELECT state FROM messages WHERE kind = 'notice'`).get().state, 'unread');
+    const sent = await client.text('send', { from: 'kb', to: 'owner/mac-b/codex/kb', body: 'hi', ...extra });
+    assert.ok(sent.includes('a chat with no identity must give reply_to'), sent);
+  });
+}
+
+test('24 two chats at once: each call gets its own identity from its own ticket', { timeout: 30_000 }, async (t) => {
+  const h = homeA(t);
+  const { issueTicket, chatIdentity } = await chats();
+  await seedNotices(h, [{ toBot: 'kb', body: 'for kb' }, { toBot: 'qa', toChat: 'review', body: 'for qa review' }]);
+  const { client } = await serve(t, h);
+  const [one, two] = await Promise.all([
+    client.text('whoami', { bot: 'kb', chat_ticket: issueTicket(h.store, { chat: S1 }) }),
+    client.text('whoami', { bot: 'qa', chat: 'review', chat_ticket: issueTicket(h.store, { chat: S2 }) }),
+  ]);
+  assert.ok(one.includes(`${h.address}/kb/home`), one);
+  assert.ok(two.includes(`${h.address}/qa/review`), two);
+  assert.deepEqual(chatIdentity(h.store, S1), { bot: 'kb', name: 'home' });
+  assert.deepEqual(chatIdentity(h.store, S2), { bot: 'qa', name: 'review' });
+  const [in1, in2] = await Promise.all([
+    client.text('inbox', { chat_ticket: issueTicket(h.store, { chat: S1 }) }),
+    client.text('inbox', { chat_ticket: issueTicket(h.store, { chat: S2 }) }),
+  ]);
+  assert.ok(in1.includes('for kb') && !in1.includes('for qa review'), in1);
+  assert.ok(in2.includes('for qa review') && !in2.includes('\nfor kb'), in2);
+});
+
+test('24 onCall gets the tool, the calling chat (or null) and the result after each call', { timeout: 30_000 }, async (t) => {
+  const h = homeA(t);
+  const { issueTicket } = await chats();
+  const calls = [];
+  const { client } = await serve(t, h, { onCall: (c) => calls.push(c) });
+  await client.text('whoami', { bot: 'kb', chat_ticket: issueTicket(h.store, { chat: S1 }) });
+  await client.text('inbox', { chat_ticket: issueTicket(h.store, { chat: S1 }) });
+  await client.text('inbox', {});
+  await client.text('friends', { action: 'list' });
+  assert.deepEqual(calls.map((c) => [c.tool, c.chat]), [['whoami', S1], ['inbox', S1], ['inbox', null], ['friends', null]]);
+  for (const c of calls) assert.ok(c.result !== undefined && c.result !== null, `${c.tool} has a result`);
+});
+
+test("24 config.json botFather names Bot Father: a notice for a bot nobody set up goes to that bot's home chat, with the addressee shown", { timeout: 30_000 }, async (t) => {
+  const h = homeA(t, { config: { botFather: 'boss' } });
+  const { issueTicket, setChat } = await chats();
+  setChat(h.store, { chat: S1, bot: 'boss' });
+  setChat(h.store, { chat: S2, bot: 'bot-father' });
+  await seedNotices(h, [{ toBot: 'kx', body: 'for kx, relayed' }]);
+  const { client } = await serve(t, h);
+  const other = await client.text('inbox', { chat_ticket: issueTicket(h.store, { chat: S2 }) });
+  assert.ok(!other.includes('for kx, relayed'), 'the chat holding bot-father/home is not Bot Father here');
+  const text = await client.text('inbox', { chat_ticket: issueTicket(h.store, { chat: S1 }) });
+  assert.ok(text.includes('for kx, relayed'), text);
+  const first = text.split('\n').find((l) => l.startsWith('[agent-msg notice — '));
+  assert.match(first, /\bfor kx[,\]]/, first);
+});
+
+test("24 with no botFather in config.json, Bot Father is 'bot-father'", { timeout: 30_000 }, async (t) => {
+  const h = homeA(t);
+  const { issueTicket, setChat } = await chats();
+  setChat(h.store, { chat: S1, bot: 'bot-father' });
+  await seedNotices(h, [{ toBot: 'kx', body: 'for kx, relayed' }]);
+  const { client } = await serve(t, h);
+  const text = await client.text('inbox', { chat_ticket: issueTicket(h.store, { chat: S1 }) });
+  assert.ok(text.includes('for kx, relayed'), text);
+});
+
+test('24 a move of a pair is one line in ~/.agent-msg/<harness>/chats.log', { timeout: 30_000 }, async (t) => {
+  const h = homeA(t, { harness: 'claude-code' });
+  const { issueTicket } = await chats();
+  const { client } = await serve(t, h);
+  const file = path.join(h.dir, 'chats.log');
+  await client.text('whoami', { bot: 'kb', chat_ticket: issueTicket(h.store, { chat: S1 }) });
+  const before = fs.existsSync(file) ? fs.readFileSync(file, 'utf8').split('\n').filter((l) => l.trim() !== '') : [];
+  assert.deepEqual(before, [], 'a first set is no move');
+  await client.text('whoami', { bot: 'kb', chat_ticket: issueTicket(h.store, { chat: S2 }) });
+  const lines = fs.readFileSync(file, 'utf8').split('\n').filter((l) => l.trim() !== '');
+  assert.equal(lines.length, 1, `one line: ${JSON.stringify(lines)}`);
+  for (const part of ['kb', S1, S2]) assert.ok(lines[0].includes(part), `the line names ${part}: ${lines[0]}`);
+});
+
+// Review of PR 51, finding 1 (interface-review-fixes.md 1): startToolServer
+// reads config.json botFather at each tool call, so a setup run again with
+// another --bot-father while the server stays open moves Bot Father at once.
+const rewriteConfig = (h, change) => {
+  const file = path.join(h.dir, 'config.json');
+  const config = { ...JSON.parse(fs.readFileSync(file, 'utf8')), ...change };
+  for (const [k, v] of Object.entries(change)) if (v === undefined) delete config[k];
+  fs.writeFileSync(file, JSON.stringify(config, null, 2) + '\n');
+};
+
+test('24 review 1: config.json botFather rewritten from boss to chief while the server is open: chief/home reads a notice for kx, boss/home does not', { timeout: 30_000 }, async (t) => {
+  const h = homeA(t, { config: { botFather: 'boss' } });
+  const { issueTicket, setChat } = await chats();
+  setChat(h.store, { chat: S1, bot: 'boss' });
+  setChat(h.store, { chat: S2, bot: 'chief' });
+  const { client } = await serve(t, h);
+  // One call while boss is Bot Father, so the server has surely read the config before the rewrite.
+  await client.text('whoami', { chat_ticket: issueTicket(h.store, { chat: S1 }) });
+  rewriteConfig(h, { botFather: 'chief' });
+  await seedNotices(h, [{ toBot: 'kx', body: 'for kx, relayed' }]);
+  const old = await client.text('inbox', { chat_ticket: issueTicket(h.store, { chat: S1 }) });
+  assert.ok(!old.includes('for kx, relayed'), `boss/home is no longer Bot Father: ${old}`);
+  const text = await client.text('inbox', { chat_ticket: issueTicket(h.store, { chat: S2 }) });
+  assert.ok(text.includes('for kx, relayed'), `chief/home reads it: ${text}`);
+});
+
+for (const [what, change] of [['removed', { botFather: undefined }], ['emptied', { botFather: '' }]]) {
+  test(`24 review 1: config.json botFather ${what} while the server is open: Bot Father is 'bot-father' again`, { timeout: 30_000 }, async (t) => {
+    const h = homeA(t, { config: { botFather: 'boss' } });
+    const { issueTicket, setChat } = await chats();
+    setChat(h.store, { chat: S1, bot: 'boss' });
+    setChat(h.store, { chat: S2, bot: 'bot-father' });
+    const { client } = await serve(t, h);
+    await client.text('whoami', { chat_ticket: issueTicket(h.store, { chat: S1 }) });
+    rewriteConfig(h, change);
+    await seedNotices(h, [{ toBot: 'kx', body: 'for kx, relayed' }]);
+    const old = await client.text('inbox', { chat_ticket: issueTicket(h.store, { chat: S1 }) });
+    assert.ok(!old.includes('for kx, relayed'), `boss/home is no longer Bot Father: ${old}`);
+    const text = await client.text('inbox', { chat_ticket: issueTicket(h.store, { chat: S2 }) });
+    assert.ok(text.includes('for kx, relayed'), `bot-father/home reads it: ${text}`);
+  });
+}

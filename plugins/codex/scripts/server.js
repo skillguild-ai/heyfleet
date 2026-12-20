@@ -5,9 +5,11 @@
 // On only in the Codex app (gate.js toolServerOn). On: core's tool server for
 // the `codex` identity, which gives the four tools and runs the mailroom under
 // the lease (the app keeps this process up between turns: spike, task 3).
-// While this process's mailroom holds the lease, the waker wakes the chat bound
-// to a bot when a wake-on notice for it arrives, by queueing one message to it
-// with the app's own codex, the executable the gate checked (waker.js). No
+// While this process's mailroom holds the lease, the waker wakes the chat the
+// routing picks (a chat that holds an identity) when a wake-on notice for it
+// arrives, by queueing one message to it with the app's own codex, the
+// executable the gate checked (waker.js). A successful inbox call from a chat
+// ends that chat's outstanding wake. No
 // desktop notification (owner, 2026-12-19). Off: an MCP server with no tools,
 // which opens nothing and writes nothing.
 
@@ -16,7 +18,8 @@ import os from 'node:os';
 import path from 'node:path';
 import { setTimeout as delay } from 'node:timers/promises';
 import { toolServerOn, parentExecutable as executableOf } from './gate.js';
-import { startWaker, codexQueue } from './waker.js';
+import { startWaker, codexQueue, clearWake } from './waker.js';
+import { botFatherOf } from './config.js';
 import { startToolServer } from '../core/tool-server.js';
 import { serveMcp } from '../core/mcp.js';
 
@@ -40,6 +43,9 @@ export async function startCodexToolServer({
   holdMs,
   log,
   mailroom: mailroomOptions = {},
+  // Test seam: called after each tool call, as core's onCall. No product
+  // caller passes it; it lets a test act between a read and its return.
+  onCall,
 } = {}) {
   if (!toolServerOn({ env, parentExecutable })) {
     const served = serveMcp({ input, output, server: { name: 'agent-msg', version: '0.0.0' }, tools: [] });
@@ -55,6 +61,10 @@ export async function startCodexToolServer({
     tokens,
     certs,
     mailroom: mailroomOptions,
+    // A chat that read its inbox may be woken again at once. The hold ends
+    // inside the read's own transaction: a wake recorded after the read stays.
+    onInboxRead: (store, chat) => clearWake(store, chat),
+    onCall,
   });
   // The waker runs with the mailroom's own lease on the mailroom's store: a
   // round records and queues only while this process holds the lease, checked
@@ -62,7 +72,7 @@ export async function startCodexToolServer({
   // Not set up: no mailroom, no waker.
   const lease = server.mailroom?.lease ?? null;
   const waker = lease
-    ? startWaker({ store: lease.store, lease, queue, everyMs: wakeEveryMs, holdMs, log, onError: mailroomOptions.onError })
+    ? startWaker({ store: lease.store, lease, queue, everyMs: wakeEveryMs, holdMs, log, onError: mailroomOptions.onError, botFather: () => botFatherOf(home) })
     : null;
   const closed = server.closed.then(() => waker?.stop());
   return { on: true, closed, mailroom: server.mailroom };

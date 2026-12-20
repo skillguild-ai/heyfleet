@@ -6,7 +6,7 @@ The Codex plugin (issue 16). Layout as the Codex app spike (task 3) found Codex 
 
 - `plugin.json`: names the hooks file in `extensions["com.openai"].hooks` (without it Codex found no hooks).
 - `mcp.json`: the tool server, `./scripts/run-node.sh ./scripts/server.js` (a stdio command must be a `./` path).
-- `hooks/hooks.json`: the UserPromptSubmit hint hook, `scripts/hint.js`, and the PostToolUse bind hook, `scripts/bind.js`.
+- `hooks/hooks.json`: the UserPromptSubmit hint hook, `scripts/hint.js`, and the PreToolUse chat hook, `scripts/chat.js`.
 - `skills/agent-msg/SKILL.md`: how to send and how to treat a notice.
 - `scripts/run-node.sh`: runs the first Node 26 or newer on PATH, then Homebrew's, then `/usr/local/bin`'s.
 - The repo's `.agents/plugins/marketplace.json` lists this folder as plugin `agent-msg` of marketplace `agent-msg`.
@@ -16,15 +16,16 @@ The Codex plugin (issue 16). Layout as the Codex app spike (task 3) found Codex 
 - Tool server (`scripts/server.js`): the four tools of core (`whoami`, `send`, `inbox`, `friends`) and the mailroom
   of the `codex` identity, under the lease. The Codex app keeps the tool server up between turns, so the mailroom
   runs while the app has a chat loaded. No desktop notifications (the owner's choice, 2026-12-19).
-- Wake (`scripts/waker.js`, in the tool server that holds the lease): when a wake-on notice for bot B is stored and an
-  app chat is bound to B (the most recently bound one; the last to bind on a tie), it runs the app's own `codex` (the
+- Wake (`scripts/waker.js`, in the tool server that holds the lease): when a wake-on notice is stored and routing
+  gives it to an app chat (the chat the notice names, else the bot's `home` chat, else Bot Father's `home` chat), it runs the app's own `codex` (the
   executable of the tool server's parent, and only if it is the Codex CLI bundled in
   `ChatGPT.app/Contents/Resources/codex-cli/`) as `codex queue --thread <chat> --message <text>`, with no shell and a
   15 s limit. The open app
   then starts a turn in that chat (about 9 s later in the trial), showing the text as a user message. The text starts
-  with `agent-msg:`, gives B's unread count and says to read them with the inbox tool; it never carries notice text.
-  - One queued wake per bot at a time: none again until that chat calls `inbox` for B, or 15 minutes after the last.
-  - Bot by bot, right before each queue, it checks again which chat is bound and which wake-on notices are still due,
+  with `agent-msg:`, gives that chat's unread count and says to read them with the inbox tool; it never carries notice text.
+  - One queued wake per receiving chat at a time: none again until that chat calls `inbox`, or 15 minutes after the
+    last. Two chats of one bot (`kb/home` and `kb/review`) are woken, counted and held apart.
+  - Chat by chat, right before each queue, it checks again which wake-on notices that chat still has due,
     and reserves for that chat the notices the count covers. A prompt during the queue does not hint them again; a
     notice that arrives during the queue is hinted at the next prompt.
   - A definite failure (no bundled `codex`, a spawn error, a non-zero exit) writes one line to the tool server's log
@@ -32,7 +33,8 @@ The Codex plugin (issue 16). Layout as the Codex app spike (task 3) found Codex 
     chat's next prompt.
   - A timeout is an unknown outcome (the queue may have happened): one log line, the reservation stays, so that chat
     gets no hint for those notices; they stay unread and show at the next `inbox` call.
-  - Wake-off notices, and bots no chat is bound to: no wake; the hint at the next prompt.
+  - Wake-off notices: no wake; the hint at the next prompt. A notice no chat routes to (neither its chat, nor its
+    bot's `home`, nor Bot Father's `home` is set) stays unread, with one line in the audit log.
   - Only the process that holds the lease wakes (checked inside the transaction that records the attempt, and again
     right before the queue).
   - Cost: each wake is one Codex turn (in the trial about 17,400 cached input tokens and about 60 output tokens per
@@ -40,15 +42,18 @@ The Codex plugin (issue 16). Layout as the Codex app spike (task 3) found Codex 
   - Side effect: running the app's bundled `codex` rewrites `~/.codex/skills/.system` (the same files, newer times),
     as seen in the trial.
   - Not used: `codex exec resume` in the background, which Codex refuses while the app holds the chat.
-- Bind hook (`scripts/bind.js`, PostToolUse on the agent-msg tools): when a call of `whoami` or `inbox` (with `bot`)
-  or `send` (with `from`) succeeds, it records that bot for the chat (`session_id`) with the time. A later successful
-  call naming another bot replaces it, with a line on stderr. A successful `inbox` call ends that chat's outstanding
-  wake for the bot. The skill asks the chat to call `whoami` with its bot name early, and not to answer a notice only
-  to acknowledge it, so two chats do not wake each other back and forth.
-- Hint hook (`scripts/hint.js`, UserPromptSubmit): at each prompt, it claims for that chat the current notices not
-  yet announced there and adds `agent-msg: N unread for <bot>` to the turn. A bound chat gets only its own bot's
-  line. A chat that has not named its bot yet gets one line per bot with news; the skill tells it to act only on
-  its own bot's line. The time and the binding are read inside the claim's write transaction.
+- Chat hook (`scripts/chat.js`, PreToolUse on `whoami`, `send` and `inbox`): issues a one-time ticket (one hour) for
+  the calling chat (`session_id`) and answers `permissionDecision: "allow"` with `updatedInput`, the call's arguments
+  plus `chat_ticket`. Codex applies `updatedInput` only with `allow` (Codex hooks docs), so these three tools are
+  allowed without a permission prompt. The tool server redeems the ticket to learn which chat calls. `whoami` with a
+  bot name sets the chat's identity once (`bot/chat`, default chat `home`); moving the pair to a new chat writes one
+  line to `~/.agent-msg/codex/chats.log`; a different pair is refused. A successful `inbox` call ends that chat's
+  outstanding wake. Without the hook (or the ticket), a call counts as from a chat with no identity: it can send with
+  `from` and `reply_to` and receives nothing.
+- Hint hook (`scripts/hint.js`, UserPromptSubmit): at each prompt, a chat with an identity claims its current
+  notices not yet announced there and gets `agent-msg: N unread for <bot>` in the turn. A chat with no identity gets
+  nothing. The time and the identity are read inside the claim's write transaction.
+- Bot Father: the name in `config.json` `botFather` (default `bot-father`; `setup --bot-father <name>`).
 
 ## On only in the Codex app
 
@@ -100,14 +105,14 @@ Steps:
 3. Install: `codex plugin marketplace add skillguild-ai/agent-msg`, then `codex plugin add agent-msg@agent-msg`. The repo is
    private: if Codex cannot fetch it, give it a local checkout instead, `codex plugin marketplace add <folder>`.
 4. Quit and reopen the Codex app. In Settings > Hooks, trust the two agent-msg hooks (UserPromptSubmit and
-   PostToolUse).
+   PreToolUse).
 5. Test in a new app chat, opened in an unrelated folder: ask it to call agent-msg `whoami` with bot `kb`. It shows
    an address ending in `/codex/kb` and the friend code. `doctor` shows the mailroom running.
 6. A live notice needs a second identity (for example the Claude Code plugin's). Each owner side adds the other's
    whole friend code with `friends` (action add). Before sending, `friends` (list) on both sides must show the other
    as `friend`. Then send a wake-on notice to `<person>/<machine>/codex/kb`: within a minute the idle chat starts a turn with a
    message `agent-msg: 1 unread for kb …` and calls `inbox`. Send a wake-off notice: no turn starts, and the chat's
-   next prompt shows `agent-msg: 1 unread for kb`; `inbox` with bot `kb` shows the text.
+   next prompt shows `agent-msg: 1 unread for kb`; `inbox` shows the text.
 7. Switch the same chat between the app and the terminal (`codex resume` in a terminal, then back in the app), and
    note where the hint shows (see Limits).
 

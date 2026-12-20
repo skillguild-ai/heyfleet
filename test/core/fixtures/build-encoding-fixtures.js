@@ -1,4 +1,6 @@
-// Builds test/core/fixtures/encoding-fixtures.json for issue #6 (task 6.1):
+// Builds test/core/fixtures/encoding-fixtures.json for issue #6 (task 6.1),
+// rebuilt for issue 43 (task 24): the notice payload gained str to chat (empty
+// when none) and str reply-to (a full 4- or 5-part address) after to bot.
 // the fixture identity, a second key set for the same identity id (the keys a
 // rotate moves to), and one signed-bytes fixture per kind.
 //
@@ -177,6 +179,8 @@ const inputs = {
     payload: {
       fromBot: 'kb',
       toBot: 'review-helper',
+      toChat: 'review',
+      replyTo: 'owner/mac-mini/claude-code/kb/home',
       wake: true,
       body: '检查完了 ✅ checks are green.\nSee issue 6 😀',
     },
@@ -189,7 +193,7 @@ const inputs = {
     created: T + 7_200_000,
     expires: T + 7_200_000 + 1000,
     account: 'peer@example.com',
-    payload: { fromBot: 'bot-2', toBot: 'kb', wake: false, body: 'ok' },
+    payload: { fromBot: 'bot-2', toBot: 'kb', toChat: '', replyTo: 'owner/mac-x/codex/bot-2', wake: false, body: 'ok' },
   },
 };
 
@@ -197,7 +201,7 @@ const fromHex = (input) => {
   const m = structuredClone(input);
   for (const k of ['from', 'to', 'id']) m[k] = Buffer.from(m[k], 'hex');
   for (const [k, v] of Object.entries(m.payload)) {
-    if (typeof v === 'string' && !['address', 'fromBot', 'toBot', 'body'].includes(k)) {
+    if (typeof v === 'string' && !['address', 'fromBot', 'toBot', 'toChat', 'replyTo', 'body'].includes(k)) {
       m.payload[k] = Buffer.from(v, 'hex');
     }
   }

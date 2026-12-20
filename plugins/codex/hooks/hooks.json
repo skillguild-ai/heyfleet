@@ -11,13 +11,13 @@
         ]
       }
     ],
-    "PostToolUse": [
+    "PreToolUse": [
       {
         "matcher": "^mcp__agent[-_]msg__(whoami|inbox|send)$",
         "hooks": [
           {
             "type": "command",
-            "command": "/bin/sh \"${PLUGIN_ROOT}/scripts/run-node.sh\" \"${PLUGIN_ROOT}/scripts/bind.js\"",
+            "command": "/bin/sh \"${PLUGIN_ROOT}/scripts/run-node.sh\" \"${PLUGIN_ROOT}/scripts/chat.js\"",
             "timeout": 10
           }
         ]

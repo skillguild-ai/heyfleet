@@ -1,51 +1,59 @@
-// Tests for issue 16.1, change of 2026-12-19: a wake-on notice wakes the bound
+// Tests for the Codex plugin's wake: a wake-on notice wakes the receiving
 // Codex app chat by queueing one message to it (`codex queue`).
-// plugins/codex/scripts/waker.js: wakeMessage, wakeDue, startWaker, codexQueue.
-// Requirement: work/issue-16-codex/interface-round3.md "R5 new: the wake" and
-//   "R9 changed: binding" (the most recently bound chat; an inbox call by the
-//   woken chat clears the hold); interface-round2.md R9 (bindFor) and R4
-//   (hintFor, with a bound chat).
-// Issue 16 box 16.1 (2026-12-19): "wake for wake-on notices by queueing one
-//   message to the bound app chat (`codex queue`)"; no desktop notification.
-// Spec: specs/message-delivery/spec.md "Bots are told by a fixed hint" (the
-//   words "agent-msg: N unread for <bot>", never the text; each notice
-//   announced at most once per chat); design.md normative rules under the
-//   wake table (delivery attempts counted in the database).
+// plugins/codex/scripts/waker.js: wakeMessage, wakeDue, wakeHold, clearWake,
+// startWaker, codexQueue, isBundledCodex.
+// Requirement: issue 43 (task 24), work/issue-43-chat-identity/interface.md
+//   "scripts/waker.js": per receiving chat (a chat that holds an identity and
+//   to which the routing gives a current wake-on notice not yet tried on
+//   channel queue for that chat); one hold per chat (a hold for one chat
+//   never holds back another, also of the same bot); true keeps all, false
+//   releases this attempt's new claims and the chat's hold and logs one line,
+//   'unknown' keeps the claims and logs one line; returns [{ bot, chat, ok,
+//   unknown? }]; notices routed to no chat are never queued. Earlier rounds
+//   (issue 16, interface-round3/4.md) for wakeMessage, codexQueue,
+//   isBundledCodex and startWaker, unchanged.
+// Spec: specs/harness-plugins/spec.md "Codex plugin in the Codex app"
+//   (scenarios "Notice for an open Codex chat", "Queue fails", "Queue times
+//   out", "No chat holds the bot"); specs/message-delivery/spec.md "Routing on
+//   the receiving side" (scenarios "Wakes per chat", "Set up later", "Bot
+//   nobody set up"), "Bots are told by a fixed hint".
+// Replaces the issue 16 tests that bound chats with bindFor and held one wake
+// per bot (the most recently bound chat of the bot was woken).
 //
 // Notices are stored through receiveBatch in a real store under <repo>/.tmp
-// (helpers codexStore), chats are bound through bindFor, and queue is a
-// stand-in that records (chat, message) and answers true or false, except in
-// the codexQueue tests, which run a fake codex.
+// (helpers codexStore); chats take their identity with core setChat (helpers
+// setIdentity, as whoami leaves it); queue is a stand-in that records (chat,
+// message) and answers, except in the codexQueue tests, which run a fake
+// codex.
 
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import path from 'node:path';
 import { wakeMessage, wakeDue, startWaker, codexQueue, isBundledCodex } from '../../../plugins/codex/scripts/waker.js';
-import { bindFor } from '../../../plugins/codex/scripts/bind.js';
 import { hintFor } from '../../../plugins/codex/scripts/hint.js';
 import { scratch, waitFor, sleep } from '../../core/helpers/procs.js';
 import { markRead, readInbox } from '../../../core/notices.js';
 import { removeFriend } from '../../../core/friends.js';
 import { C, T0, MINUTE, HOUR } from '../../core/helpers/messages.js';
-import { codexStore, transcript, hookInput, hintObject, toolCall, queueRecorder, unreadLine } from './helpers.js';
+import { codexStore, transcript, hookInput, hintObject, setIdentity, queueRecorder, unreadLine, scriptsDir } from './helpers.js';
+import { pathToFileURL } from 'node:url';
 
 const NOW = T0 + 5 * MINUTE; // after the seeded notices arrived, before they expire
+const BIG_HOLD = 600_000;
+
+// waker.js, loaded per test for the exports issue 43 adds (wakeHold, clearWake).
+const waker = () => import(pathToFileURL(path.join(scriptsDir, 'waker.js')).href);
 
 function world(t) {
-  const s = scratch(t, 'issue16-wake-');
+  const s = scratch(t, 'issue43-wake-');
   const home = path.join(s.dir, 'home');
   const ctx = codexStore(s, home);
   const desktop = transcript(s.dir, 'Codex Desktop');
-  // A successful agent-msg tool call by `chat` naming `bot`, at time `at`.
-  const bind = (chat, bot, { tool = 'whoami', at = T0 } = {}) => {
-    const args = tool === 'send' ? { from: bot, to: 'owner/mac-a/claude-code/x', body: 'hi' } : { bot };
-    const got = bindFor({ input: toolCall({ session: chat, transcriptPath: desktop, tool, args }), env: {}, home, now: at });
-    assert.equal(got, bot, `set-up: ${chat} bound to ${bot}`);
-  };
-  const wake = (queue, opts = {}) => wakeDue(ctx.store, { lease: ctx.lease, queue, now: NOW, ...opts });
+  const take = (chat, bot, name = 'home') => setIdentity(ctx.store, chat, bot, name);
+  const wake = (queue, opts = {}) => wakeDue(ctx.store, { lease: ctx.lease, queue, now: NOW, log: () => {}, ...opts });
   const hint = (chat, now = NOW) => hintFor({ input: hookInput({ session: chat, transcriptPath: desktop }), env: {}, home, now });
-  return { s, home, ctx, desktop, bind, wake, hint };
+  return { s, home, ctx, desktop, take, wake, hint };
 }
 
 function assertWakeText(message, n, bot, bodies = []) {
@@ -53,6 +61,8 @@ function assertWakeText(message, n, bot, bodies = []) {
   assert.ok(message.startsWith(unreadLine(n, bot)), `starts with "${unreadLine(n, bot)}": ${message}`);
   for (const body of bodies) assert.ok(!message.includes(body), `no notice text in the message: ${message}`);
 }
+
+const byChat = (a, b) => a.chat.localeCompare(b.chat);
 
 // ------------------------------------------------------------ wakeMessage
 
@@ -69,9 +79,10 @@ test('R5 wakeMessage starts with the hint words, names the plugin, the inbox too
 
 // ------------------------------------------------------------ wakeDue: who is woken
 
-test('R5 wake-on notices for a bound bot queue one message to its chat, with the count and no notice text', async (t) => {
+// Spec scenario "Notice for an open Codex chat".
+test('wake-on notices for kb queue one message to the chat holding kb/home, with the count and no notice text', async (t) => {
   const w = world(t);
-  w.bind('chat-1', 'kb');
+  await w.take('chat-1', 'kb');
   await w.ctx.seed([
     { n: 1, toBot: 'kb', wake: true, body: 'first secret body' },
     { n: 2, toBot: 'kb', wake: true, body: 'second secret body' },
@@ -83,10 +94,10 @@ test('R5 wake-on notices for a bound bot queue one message to its chat, with the
   assertWakeText(q.calls[0][1], 2, 'kb', ['first secret body', 'second secret body']);
 });
 
-test('R5 two bound bots are each woken once, in their own chats', async (t) => {
+test('two bots are each woken once, in the chats holding their homes', async (t) => {
   const w = world(t);
-  w.bind('chat-a', 'alpha');
-  w.bind('chat-z', 'zeta');
+  await w.take('chat-a', 'alpha');
+  await w.take('chat-z', 'zeta');
   await w.ctx.seed([
     { n: 1, toBot: 'zeta', wake: true },
     { n: 2, toBot: 'alpha', wake: true },
@@ -94,156 +105,57 @@ test('R5 two bound bots are each woken once, in their own chats', async (t) => {
   ]);
   const q = queueRecorder(true);
   const result = await w.wake(q.queue);
-  const byBot = (a, b) => a.bot.localeCompare(b.bot);
-  assert.deepEqual([...result].sort(byBot), [
+  assert.deepEqual([...result].sort(byChat), [
     { bot: 'alpha', chat: 'chat-a', ok: true },
     { bot: 'zeta', chat: 'chat-z', ok: true },
   ]);
   assert.equal(q.calls.length, 2);
-  const byChat = Object.fromEntries(q.calls);
-  assertWakeText(byChat['chat-a'], 1, 'alpha');
-  assertWakeText(byChat['chat-z'], 2, 'zeta');
+  const sent = Object.fromEntries(q.calls);
+  assertWakeText(sent['chat-a'], 1, 'alpha');
+  assertWakeText(sent['chat-z'], 2, 'zeta');
 });
 
-test('R5/R9 the most recently bound chat of the bot is the one woken', async (t) => {
-  for (const [first, second] of [['chat-1', 'chat-2'], ['chat-2', 'chat-1']]) {
-    await t.test(`${first} then ${second}`, async (st) => {
-      const w = world(st);
-      w.bind(first, 'kb', { at: T0 + 1000 });
-      w.bind(second, 'kb', { at: T0 + 2000 });
-      await w.ctx.seed([{ n: 1, toBot: 'kb', wake: true }]);
-      const q = queueRecorder(true);
-      assert.deepEqual(await w.wake(q.queue), [{ bot: 'kb', chat: second, ok: true }]);
-      assert.deepEqual(q.calls.map(([chat]) => chat), [second]);
-    });
-  }
-});
-
-test('R5/R9 a chat bound again later (by send) becomes the one woken', async (t) => {
+// Spec scenarios "Named chat", "Two chats of one bot".
+test('kb/home and kb/review held: a notice for kb/review wakes only kb/review, one for kb or kb/nobody only kb/home, each with its own count', async (t) => {
   const w = world(t);
-  w.bind('chat-1', 'kb', { at: T0 + 1000 });
-  w.bind('chat-2', 'kb', { at: T0 + 2000 });
-  w.bind('chat-1', 'kb', { tool: 'send', at: T0 + 3000 });
-  await w.ctx.seed([{ n: 1, toBot: 'kb', wake: true }]);
+  await w.take('chat-home', 'kb');
+  await w.take('chat-rev', 'kb', 'review');
+  await w.ctx.seed([
+    { n: 1, toBot: 'kb', toChat: 'review', wake: true },
+    { n: 2, toBot: 'kb', wake: true },
+    { n: 3, toBot: 'kb', toChat: 'nobody', wake: true },
+    { n: 4, toBot: 'kb', toChat: 'review', wake: false },
+  ]);
   const q = queueRecorder(true);
-  assert.deepEqual(await w.wake(q.queue), [{ bot: 'kb', chat: 'chat-1', ok: true }]);
+  assert.deepEqual([...(await w.wake(q.queue))].sort(byChat), [
+    { bot: 'kb', chat: 'chat-home', ok: true },
+    { bot: 'kb', chat: 'chat-rev', ok: true },
+  ]);
+  const sent = Object.fromEntries(q.calls);
+  assert.equal(q.calls.length, 2);
+  assertWakeText(sent['chat-home'], 2, 'kb');
+  assertWakeText(sent['chat-rev'], 2, 'kb');
 });
 
-test('R5 no chat bound to the bot: no queue, and those notices are not queued later; the hint shows them', async (t) => {
+// Spec scenario "Wakes per chat".
+test('a wake for kb/review still outstanding does not hold back a wake for kb/home', async (t) => {
   const w = world(t);
-  await w.ctx.seed([{ n: 1, toBot: 'kb', wake: true }]);
+  await w.take('chat-home', 'kb');
+  await w.take('chat-rev', 'kb', 'review');
+  await w.ctx.seed([{ n: 1, toBot: 'kb', toChat: 'review', wake: true }]);
   const q = queueRecorder(true);
-  assert.deepEqual(await w.wake(q.queue), []);
-  assert.deepEqual(q.calls, []);
+  assert.deepEqual(await w.wake(q.queue, { holdMs: BIG_HOLD }), [{ bot: 'kb', chat: 'chat-rev', ok: true }]);
 
-  // Bound afterwards: the notice that found no chat is not queued now.
-  w.bind('chat-1', 'kb', { at: NOW });
-  assert.deepEqual(await w.wake(q.queue, { now: NOW + 1000 }), []);
-  assert.deepEqual(q.calls, []);
-  assert.deepEqual(JSON.parse(w.hint('chat-1', NOW + 2000)), hintObject(unreadLine(1, 'kb')), 'the hint shows it');
-
-  // A new wake-on notice is queued (the contrast).
-  await w.ctx.seed([{ n: 2, toBot: 'kb', wake: true }], { now: NOW + 3000 });
-  assert.deepEqual(await w.wake(q.queue, { now: NOW + 4000 }), [{ bot: 'kb', chat: 'chat-1', ok: true }]);
-  assertWakeText(q.calls[0][1], 2, 'kb');
+  await w.ctx.seed([{ n: 2, toBot: 'kb', wake: true }], { now: NOW + 500 });
+  assert.deepEqual(await w.wake(q.queue, { now: NOW + 1000, holdMs: BIG_HOLD }), [{ bot: 'kb', chat: 'chat-home', ok: true }], 'kb/home gets its own wake');
+  assert.deepEqual(q.calls.map(([chat]) => chat), ['chat-rev', 'chat-home']);
+  assertWakeText(q.calls[1][1], 1, 'kb');
 });
 
-test('R5 a wake-off notice is never queued', async (t) => {
-  const w = world(t);
-  w.bind('chat-1', 'kb');
-  await w.ctx.seed([{ n: 1, toBot: 'kb', wake: false }]);
-  const q = queueRecorder(true);
-  for (let i = 0; i < 3; i++) assert.deepEqual(await w.wake(q.queue, { now: NOW + i * 1000 }), []);
-  assert.deepEqual(q.calls, []);
-  // The contrast: a wake-on notice for the same bot. The count is all unread.
-  await w.ctx.seed([{ n: 2, toBot: 'kb', wake: true }], { now: NOW });
-  assert.deepEqual(await w.wake(q.queue, { now: NOW + 5000 }), [{ bot: 'kb', chat: 'chat-1', ok: true }]);
-  assertWakeText(q.calls[0][1], 2, 'kb');
-});
-
-// R5 "Wake-off notices are never queued", also when the bot still has an
-// unread wake-on notice that was tried before (woken, failed, or hinted).
-test('R5 a wake-off notice is not queued beside an unread wake-on notice that was already tried', async (t) => {
-  const holdMs = 60_000;
-  const cases = [
-    { name: 'woken before, hold over', first: true, later: NOW + holdMs },
-    { name: 'wake failed before', first: false, later: NOW + 1000 },
-    { name: 'hinted before', hinted: true, later: NOW + 1000 },
-  ];
-  for (const c of cases) {
-    await t.test(c.name, async (st) => {
-      const w = world(st);
-      w.bind('chat-1', 'kb');
-      await w.ctx.seed([{ n: 1, toBot: 'kb', wake: true }]);
-      if (c.hinted) {
-        assert.deepEqual(JSON.parse(w.hint('chat-1')), hintObject(unreadLine(1, 'kb')), 'set-up: hinted in chat-1');
-      } else {
-        const first = queueRecorder(c.first);
-        assert.deepEqual(await w.wake(first.queue, { holdMs, log: () => {} }), [{ bot: 'kb', chat: 'chat-1', ok: c.first }], 'set-up: tried');
-      }
-      // A wake-off notice for kb arrives; the wake-on one is still unread.
-      await w.ctx.seed([{ n: 2, toBot: 'kb', wake: false }], { now: c.later - 500 });
-      const q = queueRecorder(true);
-      assert.deepEqual(await w.wake(q.queue, { now: c.later, holdMs, log: () => {} }), []);
-      assert.deepEqual(q.calls, [], 'no wake for a wake-off notice');
-      // The contrast: a new wake-on notice for kb is queued.
-      await w.ctx.seed([{ n: 3, toBot: 'kb', wake: true }], { now: c.later + 500 });
-      assert.deepEqual(await w.wake(q.queue, { now: c.later + 1000, holdMs, log: () => {} }), [{ bot: 'kb', chat: 'chat-1', ok: true }]);
-      assertWakeText(q.calls[0][1], 3, 'kb');
-    });
-  }
-});
-
-test('R5 notices the prompt hint already announced in the bound chat are not queued', async (t) => {
-  const w = world(t);
-  w.bind('chat-1', 'kb');
-  await w.ctx.seed([{ n: 1, toBot: 'kb', wake: true }]);
-  assert.deepEqual(JSON.parse(w.hint('chat-1')), hintObject(unreadLine(1, 'kb')), 'set-up: hinted in chat-1');
-  const q = queueRecorder(true);
-  assert.deepEqual(await w.wake(q.queue), []);
-  assert.deepEqual(q.calls, []);
-  // A new one, not hinted yet, is queued.
-  await w.ctx.seed([{ n: 2, toBot: 'kb', wake: true }], { now: NOW });
-  assert.deepEqual(await w.wake(q.queue, { now: NOW + 1000 }), [{ bot: 'kb', chat: 'chat-1', ok: true }]);
-  assertWakeText(q.calls[0][1], 2, 'kb');
-});
-
-test('R5 expired, read or removed-friend notices are not queued (a due one beside them is)', async (t) => {
-  const cases = [
-    { name: 'expired at its expiry', seed: { n: 2, toBot: 'zz', wake: true, expires: T0 + HOUR }, now: T0 + HOUR },
-    { name: 'read', seed: { n: 2, toBot: 'zz', wake: true }, after: (store, made) => markRead(store, [made[1].id]), now: NOW },
-    { name: 'from a removed friend', seed: { n: 2, from: C, toBot: 'zz', wake: true }, after: (store) => removeFriend(store, { peerId: C.id, now: T0 + 3 * MINUTE }), now: NOW },
-  ];
-  for (const c of cases) {
-    await t.test(c.name, async (st) => {
-      const w = world(st);
-      w.bind('chat-kb', 'kb');
-      w.bind('chat-zz', 'zz');
-      const made = await w.ctx.seed([{ n: 1, toBot: 'kb', wake: true, expires: T0 + 2 * HOUR }, c.seed]);
-      c.after?.(w.ctx.store, made);
-      const q = queueRecorder(true);
-      assert.deepEqual(await w.wake(q.queue, { now: c.now }), [{ bot: 'kb', chat: 'chat-kb', ok: true }]);
-      assert.deepEqual(q.calls.map(([chat]) => chat), ['chat-kb']);
-    });
-  }
-});
-
-// ------------------------------------------------------------ wakeDue: after a wake
-
-test('R5 after a successful wake the hint does not repeat those notices in that chat; another chat still gets them', async (t) => {
-  const w = world(t);
-  w.bind('chat-1', 'kb');
-  await w.ctx.seed([{ n: 1, toBot: 'kb', wake: true }]);
-  const q = queueRecorder(true);
-  assert.deepEqual(await w.wake(q.queue), [{ bot: 'kb', chat: 'chat-1', ok: true }]);
-  assert.equal(w.hint('chat-1', NOW + 1000), '', 'claimed for chat-1 by the wake');
-  assert.deepEqual(JSON.parse(w.hint('chat-2', NOW + 1000)), hintObject(unreadLine(1, 'kb')), 'an unbound chat still gets the hint');
-});
-
-test('R5 one wake per bot while the hold lasts; the next one comes when holdMs has passed', async (t) => {
+test('one queued wake per chat is outstanding until holdMs has passed: the next one for that chat comes at holdMs', async (t) => {
   const w = world(t);
   const holdMs = 60_000;
-  w.bind('chat-1', 'kb');
+  await w.take('chat-1', 'kb');
   await w.ctx.seed([{ n: 1, toBot: 'kb', wake: true }]);
   const q = queueRecorder(true);
   assert.deepEqual(await w.wake(q.queue, { now: NOW, holdMs }), [{ bot: 'kb', chat: 'chat-1', ok: true }]);
@@ -258,98 +170,232 @@ test('R5 one wake per bot while the hold lasts; the next one comes when holdMs h
   assertWakeText(q.calls[1][1], 2, 'kb');
 });
 
-// The real read (core readInbox, as the inbox tool does) and the PostToolUse
-// hook (bindFor) run together, as they do for one inbox call in a chat
-// (interface-round3.md R9 changed; review of the queue wake, last point).
-function inboxCall(w, chat, bot, at) {
-  const read = readInbox(w.ctx.store, { bot, now: at });
-  w.bind(chat, bot, { tool: 'inbox', at });
-  return read;
-}
-
-test('R5/R9 after the woken chat reads its inbox nothing is woken, and a fresh wake-on notice wakes at once', async (t) => {
+test('wakeHold gives the hold of one chat; clearWake ends it, so a fresh wake-on notice for that chat wakes at once', async (t) => {
+  const { wakeHold, clearWake } = await waker();
   const w = world(t);
-  const holdMs = 600_000;
-  w.bind('chat-1', 'kb', { at: T0 });
+  await w.take('chat-1', 'kb');
+  await w.take('chat-2', 'ops');
+  assert.equal(wakeHold(w.ctx.store, 'chat-1'), null, 'no hold before a wake');
   await w.ctx.seed([{ n: 1, toBot: 'kb', wake: true }]);
   const q = queueRecorder(true);
-  assert.deepEqual(await w.wake(q.queue, { holdMs }), [{ bot: 'kb', chat: 'chat-1', ok: true }]);
+  assert.deepEqual(await w.wake(q.queue, { holdMs: BIG_HOLD }), [{ bot: 'kb', chat: 'chat-1', ok: true }]);
+  assert.deepEqual(wakeHold(w.ctx.store, 'chat-1'), { chat: 'chat-1', at: NOW });
+  assert.equal(wakeHold(w.ctx.store, 'chat-2'), null, 'the other chat has none');
 
-  assert.equal(inboxCall(w, 'chat-1', 'kb', NOW + 1000).length, 1, 'the woken chat reads the notice');
-  assert.deepEqual(await w.wake(q.queue, { now: NOW + 2000, holdMs }), [], 'nothing unread, nothing woken');
-  assert.equal(q.calls.length, 1);
-
-  // A fresh wake-on notice: the read cleared the hold, so it wakes at once.
-  await w.ctx.seed([{ n: 2, toBot: 'kb', wake: true }], { now: NOW + 3000 });
-  assert.deepEqual(await w.wake(q.queue, { now: NOW + 4000, holdMs }), [{ bot: 'kb', chat: 'chat-1', ok: true }]);
-  assertWakeText(q.calls[1][1], 1, 'kb');
+  await w.ctx.seed([{ n: 2, toBot: 'kb', wake: true }], { now: NOW + 500 });
+  assert.deepEqual(await w.wake(q.queue, { now: NOW + 1000, holdMs: BIG_HOLD }), [], 'held');
+  clearWake(w.ctx.store, 'chat-1');
+  assert.equal(wakeHold(w.ctx.store, 'chat-1'), null);
+  assert.deepEqual(await w.wake(q.queue, { now: NOW + 2000, holdMs: BIG_HOLD }), [{ bot: 'kb', chat: 'chat-1', ok: true }], 'cleared: it wakes at once');
 });
 
-test('R5/R9 an inbox read by another chat does not clear the hold of the woken chat', async (t) => {
+test('the hold is per chat: a wake for kb does not hold back ops', async (t) => {
   const w = world(t);
-  const holdMs = 600_000;
-  w.bind('chat-1', 'kb', { at: T0 });
+  await w.take('chat-kb', 'kb');
+  await w.take('chat-ops', 'ops');
   await w.ctx.seed([{ n: 1, toBot: 'kb', wake: true }]);
   const q = queueRecorder(true);
-  assert.deepEqual(await w.wake(q.queue, { holdMs }), [{ bot: 'kb', chat: 'chat-1', ok: true }]);
-
-  // chat-2 reads kb's inbox (and so becomes kb's most recently bound chat).
-  assert.equal(inboxCall(w, 'chat-2', 'kb', NOW + 1000).length, 1);
-  await w.ctx.seed([{ n: 2, toBot: 'kb', wake: true }], { now: NOW + 2000 });
-  assert.deepEqual(await w.wake(q.queue, { now: NOW + 3000, holdMs }), [], 'still held: the wake went to chat-1');
-  // When the hold is over, the fresh notice wakes the most recently bound chat.
-  assert.deepEqual(await w.wake(q.queue, { now: NOW + holdMs, holdMs }), [{ bot: 'kb', chat: 'chat-2', ok: true }]);
-});
-
-test('R5 the hold is per bot: a wake for kb does not hold back ops', async (t) => {
-  const w = world(t);
-  w.bind('chat-kb', 'kb');
-  w.bind('chat-ops', 'ops');
-  await w.ctx.seed([{ n: 1, toBot: 'kb', wake: true }]);
-  const q = queueRecorder(true);
-  assert.deepEqual(await w.wake(q.queue), [{ bot: 'kb', chat: 'chat-kb', ok: true }]);
+  assert.deepEqual(await w.wake(q.queue, { holdMs: BIG_HOLD }), [{ bot: 'kb', chat: 'chat-kb', ok: true }]);
   await w.ctx.seed([{ n: 2, toBot: 'ops', wake: true }], { now: NOW });
-  assert.deepEqual(await w.wake(q.queue, { now: NOW + 1000 }), [{ bot: 'ops', chat: 'chat-ops', ok: true }]);
+  assert.deepEqual(await w.wake(q.queue, { now: NOW + 1000, holdMs: BIG_HOLD }), [{ bot: 'ops', chat: 'chat-ops', ok: true }]);
 });
 
-// ------------------------------------------------------------ wakeDue: a failed queue
+// ------------------------------------------------------------ routing: Bot Father, no chat, set up later
 
-test('R5 a failed queue logs one line, claims nothing, is not retried, and does not block a later wake', async (t) => {
+// Spec scenario "No chat holds the bot".
+test('no chat holds kb/home and a chat holds bot-father/home: Bot Father\'s chat is woken as for its own notice, no other chat', async (t) => {
   const w = world(t);
-  w.bind('chat-1', 'kb');
-  await w.ctx.seed([{ n: 1, toBot: 'kb', wake: true, body: 'the secret body' }]);
+  await w.take('chat-bf', 'bot-father');
+  await w.take('chat-ops', 'ops');
+  await w.ctx.seed([{ n: 1, toBot: 'kb', wake: true }]);
+  const q = queueRecorder(true);
+  assert.deepEqual(await w.wake(q.queue), [{ bot: 'bot-father', chat: 'chat-bf', ok: true }]);
+  assert.deepEqual(q.calls.map(([chat]) => chat), ['chat-bf']);
+  assertWakeText(q.calls[0][1], 1, 'bot-father');
+});
+
+test('only kb/review held: a notice for kb/review wakes it, one for kb goes to bot-father/home', async (t) => {
+  const w = world(t);
+  await w.take('chat-rev', 'kb', 'review');
+  await w.take('chat-bf', 'bot-father');
+  await w.ctx.seed([
+    { n: 1, toBot: 'kb', toChat: 'review', wake: true },
+    { n: 2, toBot: 'kb', wake: true },
+  ]);
+  const q = queueRecorder(true);
+  assert.deepEqual([...(await w.wake(q.queue))].sort(byChat), [
+    { bot: 'bot-father', chat: 'chat-bf', ok: true },
+    { bot: 'kb', chat: 'chat-rev', ok: true },
+  ]);
+  const sent = Object.fromEntries(q.calls);
+  assertWakeText(sent['chat-bf'], 1, 'bot-father');
+  assertWakeText(sent['chat-rev'], 1, 'kb');
+});
+
+// Spec scenario "Set up later".
+test('a new chat taking kx/home gets its own wake for a notice Bot Father\'s chat was woken for, within Bot Father\'s hold; Bot Father\'s chat no longer reads it', async (t) => {
+  const w = world(t);
+  await w.take('chat-bf', 'bot-father');
+  const [made] = await w.ctx.seed([{ n: 1, toBot: 'kx', wake: true, body: 'for kx only' }]);
+  const q = queueRecorder(true);
+  assert.deepEqual(await w.wake(q.queue, { holdMs: BIG_HOLD }), [{ bot: 'bot-father', chat: 'chat-bf', ok: true }]);
+
+  await w.take('chat-kx', 'kx');
+  assert.deepEqual(await w.wake(q.queue, { now: NOW + 1000, holdMs: BIG_HOLD }), [{ bot: 'kx', chat: 'chat-kx', ok: true }], 'the earlier attempt for Bot Father\'s chat does not count for it');
+  assert.deepEqual(q.calls.map(([chat]) => chat), ['chat-bf', 'chat-kx']);
+  assertWakeText(q.calls[1][1], 1, 'kx', ['for kx only']);
+
+  assert.deepEqual(readInbox(w.ctx.store, { chat: 'chat-bf', now: NOW + 2000 }), [], 'Bot Father\'s chat no longer reads it');
+  assert.deepEqual(readInbox(w.ctx.store, { chat: 'chat-kx', now: NOW + 2000 }).map((x) => x.messageId), [made.id]);
+});
+
+// Spec scenario "No Bot Father either".
+test('notices routed to no chat are never queued; a chat that takes that bot\'s home later is woken for them', async (t) => {
+  const w = world(t);
+  await w.take('chat-1', 'kb');
+  await w.ctx.seed([{ n: 1, toBot: 'kx', wake: true }]);
+  const q = queueRecorder(true);
+  for (let i = 0; i < 3; i++) assert.deepEqual(await w.wake(q.queue, { now: NOW + i * 1000 }), []);
+  assert.deepEqual(q.calls, [], 'no chat, no queue');
+
+  await w.take('chat-kx', 'kx');
+  assert.deepEqual(await w.wake(q.queue, { now: NOW + 5000 }), [{ bot: 'kx', chat: 'chat-kx', ok: true }]);
+});
+
+test('a chat with no identity is never woken; nor is a chat whose pair moved away', async (t) => {
+  const w = world(t);
+  await w.take('chat-old', 'kb');
+  await w.take('chat-new', 'kb'); // moves kb/home
+  await w.ctx.seed([{ n: 1, toBot: 'kb', wake: true }]);
+  const q = queueRecorder(true);
+  assert.deepEqual(await w.wake(q.queue), [{ bot: 'kb', chat: 'chat-new', ok: true }]);
+  assert.deepEqual(q.calls.map(([chat]) => chat), ['chat-new']);
+});
+
+// ------------------------------------------------------------ which notices
+
+test('a wake-off notice is never queued', async (t) => {
+  const w = world(t);
+  await w.take('chat-1', 'kb');
+  await w.ctx.seed([{ n: 1, toBot: 'kb', wake: false }]);
+  const q = queueRecorder(true);
+  for (let i = 0; i < 3; i++) assert.deepEqual(await w.wake(q.queue, { now: NOW + i * 1000 }), []);
+  assert.deepEqual(q.calls, []);
+  // The contrast: a wake-on notice for the same chat. The count is all unread routed to it.
+  await w.ctx.seed([{ n: 2, toBot: 'kb', wake: true }], { now: NOW });
+  assert.deepEqual(await w.wake(q.queue, { now: NOW + 5000 }), [{ bot: 'kb', chat: 'chat-1', ok: true }]);
+  assertWakeText(q.calls[0][1], 2, 'kb');
+});
+
+test('notices the prompt hint already announced in that chat are not queued', async (t) => {
+  const w = world(t);
+  await w.take('chat-1', 'kb');
+  await w.ctx.seed([{ n: 1, toBot: 'kb', wake: true }]);
+  assert.deepEqual(JSON.parse(w.hint('chat-1')), hintObject(unreadLine(1, 'kb')), 'set-up: hinted in chat-1');
+  const q = queueRecorder(true);
+  assert.deepEqual(await w.wake(q.queue), []);
+  assert.deepEqual(q.calls, []);
+  await w.ctx.seed([{ n: 2, toBot: 'kb', wake: true }], { now: NOW });
+  assert.deepEqual(await w.wake(q.queue, { now: NOW + 1000 }), [{ bot: 'kb', chat: 'chat-1', ok: true }]);
+  assertWakeText(q.calls[0][1], 2, 'kb');
+});
+
+test('expired, read or removed-friend notices are not queued (a due one beside them is)', async (t) => {
+  const cases = [
+    { name: 'expired at its expiry', seed: { n: 2, toBot: 'zz', wake: true, expires: T0 + HOUR }, now: T0 + HOUR },
+    { name: 'read', seed: { n: 2, toBot: 'zz', wake: true }, after: (store, made) => markRead(store, [made[1].id]), now: NOW },
+    { name: 'from a removed friend', seed: { n: 2, from: C, toBot: 'zz', wake: true }, after: (store) => removeFriend(store, { peerId: C.id, now: T0 + 3 * MINUTE }), now: NOW },
+  ];
+  for (const c of cases) {
+    await t.test(c.name, async (st) => {
+      const w = world(st);
+      await w.take('chat-kb', 'kb');
+      await w.take('chat-zz', 'zz');
+      const made = await w.ctx.seed([{ n: 1, toBot: 'kb', wake: true, expires: T0 + 2 * HOUR }, c.seed]);
+      c.after?.(w.ctx.store, made);
+      const q = queueRecorder(true);
+      assert.deepEqual(await w.wake(q.queue, { now: c.now }), [{ bot: 'kb', chat: 'chat-kb', ok: true }]);
+      assert.deepEqual(q.calls.map(([chat]) => chat), ['chat-kb']);
+    });
+  }
+});
+
+test('after a successful wake the hint does not repeat those notices in that chat', async (t) => {
+  const w = world(t);
+  await w.take('chat-1', 'kb');
+  await w.ctx.seed([{ n: 1, toBot: 'kb', wake: true }]);
+  const q = queueRecorder(true);
+  assert.deepEqual(await w.wake(q.queue), [{ bot: 'kb', chat: 'chat-1', ok: true }]);
+  assert.equal(w.hint('chat-1', NOW + 1000), '', 'claimed for chat-1 by the wake');
+  // The contrast: a new notice is hinted.
+  await w.ctx.seed([{ n: 2, toBot: 'kb', wake: false }], { now: NOW + 1500 });
+  assert.deepEqual(JSON.parse(w.hint('chat-1', NOW + 2000)), hintObject(unreadLine(2, 'kb')));
+});
+
+// ------------------------------------------------------------ outcomes, per chat
+
+// Spec scenario "Queue fails".
+test('a definite failure for one chat logs one line and releases that chat\'s claims and hold only', async (t) => {
+  const w = world(t);
+  await w.take('chat-home', 'kb');
+  await w.take('chat-rev', 'kb', 'review');
+  await w.ctx.seed([
+    { n: 1, toBot: 'kb', wake: true, body: 'the secret body' },
+    { n: 2, toBot: 'kb', toChat: 'review', wake: true },
+  ]);
   const logged = [];
-  const log = (...args) => logged.push(args);
-  const failing = queueRecorder(false);
-  assert.deepEqual(await w.wake(failing.queue, { log }), [{ bot: 'kb', chat: 'chat-1', ok: false }]);
-  assert.equal(failing.calls.length, 1, 'tried once');
+  const q = queueRecorder((chat) => chat !== 'chat-home');
+  const result = await w.wake(q.queue, { holdMs: BIG_HOLD, log: (...a) => logged.push(a) });
+  assert.deepEqual([...result].sort(byChat), [
+    { bot: 'kb', chat: 'chat-home', ok: false },
+    { bot: 'kb', chat: 'chat-rev', ok: true },
+  ]);
   assert.equal(logged.length, 1, 'one line to log');
   const line = logged[0].join(' ');
-  assert.equal(typeof logged[0][0], 'string');
   assert.ok(!line.trim().includes('\n'), `one line: ${JSON.stringify(line)}`);
   assert.ok(!line.includes('the secret body'), 'no notice text in the log');
 
+  // chat-home's claim was released: its next prompt hints the notice; chat-rev's was kept.
+  assert.deepEqual(JSON.parse(w.hint('chat-home', NOW + 500)), hintObject(unreadLine(1, 'kb')));
+  assert.equal(w.hint('chat-rev', NOW + 500), '');
+
   // Not retried for that notice, even with a queue that works.
   const working = queueRecorder(true);
-  assert.deepEqual(await w.wake(working.queue, { now: NOW + 1000, log }), []);
-  assert.deepEqual(working.calls, []);
+  assert.deepEqual(await w.wake(working.queue, { now: NOW + 600, holdMs: BIG_HOLD }), []);
 
-  // Nothing was claimed for chat-1: its next prompt shows the hint.
-  assert.deepEqual(JSON.parse(w.hint('chat-1', NOW + 2000)), hintObject(unreadLine(1, 'kb')));
+  // chat-home's hold was cleared, chat-rev's kept.
+  await w.ctx.seed([
+    { n: 3, toBot: 'kb', wake: true },
+    { n: 4, toBot: 'kb', toChat: 'review', wake: true },
+  ], { now: NOW + 700 });
+  assert.deepEqual(await w.wake(working.queue, { now: NOW + 1000, holdMs: BIG_HOLD }), [{ bot: 'kb', chat: 'chat-home', ok: true }]);
+  assert.deepEqual(working.calls.map(([chat]) => chat), ['chat-home']);
+});
 
-  // The hold was cleared: a later notice wakes at once.
-  await w.ctx.seed([{ n: 2, toBot: 'kb', wake: true }], { now: NOW + 3000 });
-  assert.deepEqual(await w.wake(working.queue, { now: NOW + 4000, log }), [{ bot: 'kb', chat: 'chat-1', ok: true }]);
-  assertWakeText(working.calls[0][1], 2, 'kb', ['the secret body']);
-  assert.equal(logged.length, 1, 'no more log lines');
+// Spec scenario "Queue times out".
+test("an 'unknown' outcome keeps the chat's claims and hold, logs one line; the notice stays unread for that chat's inbox", async (t) => {
+  const w = world(t);
+  await w.take('chat-1', 'kb');
+  await w.ctx.seed([{ n: 1, toBot: 'kb', wake: true, body: 'the body of notice 1' }]);
+  const logged = [];
+  const result = await w.wake(async () => 'unknown', { holdMs: BIG_HOLD, log: (...a) => logged.push(a) });
+  assert.deepEqual(result, [{ bot: 'kb', chat: 'chat-1', ok: false, unknown: true }]);
+  assert.equal(logged.length, 1);
+  assert.ok(!logged[0].join(' ').includes('the body of notice 1'));
+  assert.equal(w.hint('chat-1', NOW + 1000), '', 'no hint in that chat');
+
+  await w.ctx.seed([{ n: 2, toBot: 'kb', wake: true }], { now: NOW + 1500 });
+  const q = queueRecorder(true);
+  assert.deepEqual(await w.wake(q.queue, { now: NOW + 2000, holdMs: BIG_HOLD }), [], 'the hold is kept');
+  assert.deepEqual(readInbox(w.ctx.store, { chat: 'chat-1', now: NOW + 3000 }).map((x) => x.body), ['the body of notice 1', 'notice 2 body']);
 });
 
 // ------------------------------------------------------------ startWaker
 
 test('R5 startWaker runs rounds every everyMs, never two at once, until stop()', { timeout: 20_000 }, async (t) => {
   const w = world(t);
-  w.bind('chat-kb', 'kb');
-  w.bind('chat-ops', 'ops');
+  await w.take('chat-kb', 'kb');
+  await w.take('chat-ops', 'ops');
   await w.ctx.seed([{ n: 1, toBot: 'kb', wake: true }]);
   let inFlight = 0;
   let maxInFlight = 0;
@@ -362,22 +408,21 @@ test('R5 startWaker runs rounds every everyMs, never two at once, until stop()',
     inFlight -= 1;
     return true;
   };
-  const waker = startWaker({ store: w.ctx.store, lease: w.ctx.lease, queue, everyMs: 10, clock: () => NOW });
+  const running = startWaker({ store: w.ctx.store, lease: w.ctx.lease, queue, everyMs: 10, clock: () => NOW });
   let stopped = false;
   t.after(() => {
-    if (!stopped) waker.stop();
+    if (!stopped) running.stop();
   });
   await waitFor(() => calls.length >= 1, { timeoutMs: 5000, what: 'the wake of kb' });
-  // ops' notice arrives while kb's queue call is still running.
   await w.ctx.seed([{ n: 2, toBot: 'ops', wake: true }], { now: NOW });
   await waitFor(() => calls.length >= 2, { timeoutMs: 5000, what: 'the wake of ops' });
   assert.deepEqual(calls.map(([chat]) => chat), ['chat-kb', 'chat-ops']);
   assert.equal(maxInFlight, 1, 'never two rounds at once');
 
-  waker.stop();
+  running.stop();
   stopped = true;
+  await w.take('chat-late', 'late');
   await w.ctx.seed([{ n: 3, toBot: 'late', wake: true }], { now: NOW });
-  w.bind('chat-late', 'late');
   // An absence after stop(): wait many rounds' worth (50 x everyMs) plus the
   // slow queue's 300 ms; the timing is what is tested here.
   await sleep(800);

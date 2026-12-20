@@ -9,11 +9,11 @@ import { HARNESSES, setup, doctor } from './setup.js';
 const USAGE = `usage:
   agent-msg setup --harness <${HARNESSES.join('|')}>
                   [--person <p>] [--machine <m>] [--account <email>]
-                  [--robot <email>] [--project <id>]
+                  [--robot <email>] [--project <id>] [--bot-father <name>]
   agent-msg doctor [--harness <${HARNESSES.join('|')}>]
 `;
 
-const SETUP_OPTIONS = ['harness', 'person', 'machine', 'account', 'robot', 'project'];
+const SETUP_OPTIONS = ['harness', 'person', 'machine', 'account', 'robot', 'project', 'bot-father'];
 const DOCTOR_OPTIONS = ['harness'];
 
 function parse(argv) {
@@ -38,7 +38,9 @@ function parse(argv) {
   if (Object.keys(values).some((name) => !allowed.includes(name))) return null;
   if (command === 'setup' && values.harness === undefined) return null;
   if (values.harness !== undefined && !HARNESSES.includes(values.harness)) return null;
-  return { command, values };
+  // --bot-father reaches setup as botFather.
+  const { 'bot-father': botFather, ...rest } = values;
+  return { command, values: botFather === undefined ? rest : { ...rest, botFather } };
 }
 
 export async function main(argv, deps = {}) {

@@ -17,27 +17,30 @@
 // store's write lock for 800 ms, writes a marker file and only then commits;
 // the clock says "400 ms before expiry" while the marker is missing and "400
 // ms after expiry" once it exists. Each call starts while the lock is held
-// (checked: no marker).
+// (checked: no marker). Issue 43: only a chat with an identity gets a hint,
+// so chat-1 holds kb/home (core setChat, as whoami leaves it).
 
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import { hintFor } from '../../../plugins/codex/scripts/hint.js';
-import { hookInput, hintObject } from './helpers.js';
+import { hookInput, hintObject, setIdentity } from './helpers.js';
 import { EXPIRES, holdWriteLock, markerClock, world } from './lock.js';
 
 // ------------------------------------------------------------ the hint (R4)
 
 test('R4 hintFor with no now, without a lock: the clock says current, so it hints', async (t) => {
   const w = world(t);
+  await setIdentity(w.ctx.store, 'chat-1', 'kb');
   await w.ctx.seed([{ n: 1, toBot: 'kb', expires: EXPIRES }]);
   const { clock } = markerClock(w.marker);
-  const out = hintFor({ input: hookInput({ transcriptPath: w.desktop }), env: {}, home: w.home, clock });
+  const out = hintFor({ input: hookInput({ session: 'chat-1', transcriptPath: w.desktop }), env: {}, home: w.home, clock });
   assert.deepEqual(JSON.parse(out), hintObject('agent-msg: 1 unread for kb'));
 });
 
 test('R4 hintFor with no now, started while another process holds the write lock past expiry: no hint, nothing claimed', { timeout: 30_000 }, async (t) => {
   const w = world(t);
+  await setIdentity(w.ctx.store, 'chat-1', 'kb');
   await w.ctx.seed([{ n: 1, toBot: 'kb', expires: EXPIRES }]);
   const { clock } = markerClock(w.marker);
   const holder = await holdWriteLock(t, w.ctx.file, w.marker);

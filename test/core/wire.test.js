@@ -172,8 +172,9 @@ test('6.2 (3) decodeSigned refuses a length prefix that runs past the end', () =
 test('6.2 (3) decodeSigned refuses an inner field that runs past the end of the payload', () => {
   const m = msg('notice');
   // body's length says 5 more bytes than it holds; the payload prefix is honest
+  // (issue 43: the body is inner field 5, after to chat and reply-to)
   const body = Buffer.from(m.payload.body, 'utf8');
-  const raw = withPayloadField(m, 3, Buffer.concat([u32(body.length + 5), body]));
+  const raw = withPayloadField(m, 5, Buffer.concat([u32(body.length + 5), body]));
   assert.throws(() => decodeSigned(raw), FORMAT);
 });
 
@@ -220,12 +221,13 @@ test('6.2 (3) decodeSigned refuses rotate signatures of the wrong length (64, 33
 
 test('6.2 (3) decodeSigned refuses a wake byte other than 0 or 1', () => {
   const m = msg('notice');
+  // issue 43: wake is inner field 4, after to chat and reply-to
   for (const w of [2, 0x10, 255]) {
-    assert.throws(() => decodeSigned(withPayloadField(m, 2, u8(w))), FORMAT, `wake ${w}`);
+    assert.throws(() => decodeSigned(withPayloadField(m, 4, u8(w))), FORMAT, `wake ${w}`);
   }
   // 0 and 1 both decode
-  assert.equal(decodeSigned(withPayloadField(m, 2, u8(0))).payload.wake, false);
-  assert.equal(decodeSigned(withPayloadField(m, 2, u8(1))).payload.wake, true);
+  assert.equal(decodeSigned(withPayloadField(m, 4, u8(0))).payload.wake, false);
+  assert.equal(decodeSigned(withPayloadField(m, 4, u8(1))).payload.wake, true);
 });
 
 const BAD_UTF8 = {
@@ -249,7 +251,7 @@ test('6.2 (3) decodeSigned refuses invalid UTF-8 in the account label', () => {
 test('6.2 (3) decodeSigned refuses invalid UTF-8 in the notice body, from bot and to bot', () => {
   const m = msg('notice');
   for (const [what, seq] of Object.entries(BAD_UTF8)) {
-    for (const i of [0, 1, 3]) {
+    for (const i of [0, 1, 5]) { // from bot, to bot, body (issue 43 layout)
       assert.throws(() => decodeSigned(withPayloadField(m, i, str(wrapBad(seq)))), UTF8, `${what} in field ${i}`);
     }
   }
@@ -279,7 +281,7 @@ test('6.2 (3) decodeSigned keeps a leading byte-order mark (EF BB BF) in a str f
   const account = Buffer.concat([BOM, Buffer.from(m.account, 'utf8')]);
   const body = Buffer.concat([BOM, Buffer.from(m.payload.body, 'utf8')]);
   const inner = payloadFields('notice', m.payload);
-  inner[3] = str(body);
+  inner[5] = str(body); // the body (issue 43 layout)
   const fs = fields(m);
   fs[F.account] = str(account);
   fs[F.payload] = bytes(Buffer.concat(inner));
@@ -670,4 +672,136 @@ test('6.2 (D) decodeSigned refuses u64 times of 0020000000000000 (2^53)', () => 
   gs[F.created] = u64(TWO_53);
   gs[F.expires] = u64(TWO_53 + 1000n);
   assert.throws(() => decodeSigned(Buffer.concat(gs)), FORMAT, 'created 2^53');
+});
+
+// ------------------------------------- issue 43 (task 24): to chat and reply-to
+// design.md "Wire format v1", notice payload: str from bot; str to bot; str to
+// chat (empty when none); str reply-to (a full address); u8 wake; str body.
+// The chat name and each reply-to part follow [a-z0-9-]{1,32}; a bad to chat
+// or reply-to is a format error (AGENT_MSG_FORMAT) on encode and decode.
+// interface.md "core/wire.js". Inner field numbers: 2 = to chat, 3 = reply-to.
+
+// Equal bytes, with a short message (a failed hex compare of a 2 KB notice
+// would print it whole).
+const sameBytes = (got, want, what) => assert.ok(Buffer.from(got).equals(Buffer.from(want)), `${what}: bytes differ`);
+
+test('24 the notice fixture carries to chat "review" and a 5-part reply-to; the quiet one no chat and a 4-part reply-to', () => {
+  const loud = decodeSigned(unhex(fx.notice.hex)).payload;
+  assert.equal(loud.toChat, 'review');
+  assert.equal(loud.replyTo, 'owner/mac-mini/claude-code/kb/home');
+  const quiet = decodeSigned(unhex(fx.noticeQuiet.hex)).payload;
+  assert.equal(quiet.toChat, '');
+  assert.equal(quiet.replyTo, 'owner/mac-x/codex/bot-2');
+});
+
+test('24 the notice payload is laid out from bot, to bot, to chat, reply-to, wake, body (written out by hand)', () => {
+  const m = msg('noticeQuiet'); // fromBot bot-2, toBot kb, toChat '', replyTo owner/mac-x/codex/bot-2, wake 0, body ok
+  const body = decodePayloadBody(Buffer.from(encodeSigned(m)));
+  const want =
+    '00000005' + Buffer.from('bot-2').toString('hex') +
+    '00000002' + Buffer.from('kb').toString('hex') +
+    '00000000' +
+    '00000017' + Buffer.from('owner/mac-x/codex/bot-2').toString('hex') +
+    '00' +
+    '00000002' + Buffer.from('ok').toString('hex');
+  assert.equal(body.toString('hex'), want);
+});
+
+test('24 a notice payload in the layout from before (no to chat, no reply-to) is refused on decode', () => {
+  const m = msg('noticeQuiet');
+  const old = Buffer.concat([str('bot-2'), str('kb'), u8(0), str('ok')]);
+  assert.throws(() => decodeSigned(withField(m, 'payload', bytes(old))), FORMAT);
+});
+
+test('24 encodeSigned refuses a notice with no reply-to (the old payload shape)', () => {
+  const m = msg('noticeQuiet');
+  delete m.payload.replyTo;
+  assert.throws(() => encodeSigned(m), FORMAT);
+  const n = msg('noticeQuiet');
+  delete n.payload.toChat;
+  delete n.payload.replyTo;
+  assert.throws(() => encodeSigned(n), FORMAT);
+});
+
+const BAD_CHATS = ['KB', 'kb/x', 'k b', 'k_b', 'kb\n', 'kö', 'a'.repeat(33), 'home ', ' home'];
+
+test('24 encodeSigned and decodeSigned refuse a bad to chat name; an empty one means none', () => {
+  for (const c of BAD_CHATS) {
+    const m = msg('notice');
+    m.payload.toChat = c;
+    assert.throws(() => encodeSigned(m), FORMAT, `encode to chat ${JSON.stringify(c)}`);
+    assert.throws(() => decodeSigned(withPayloadField(msg('notice'), 2, str(c))), FORMAT, `decode to chat ${JSON.stringify(c)}`);
+  }
+  const none = msg('notice');
+  none.payload.toChat = '';
+  sameBytes(encodeSigned(none), assemble(none), 'none');
+  assert.equal(decodeSigned(assemble(none)).payload.toChat, '');
+});
+
+test('24 a to chat name at the edges of [a-z0-9-]{1,32} encodes and decodes', () => {
+  for (const c of ['x', '-', 'z9-'.repeat(10) + 'ab', 'home', 'review']) {
+    const m = msg('notice');
+    m.payload.toChat = c;
+    sameBytes(encodeSigned(m), assemble(m), c);
+    assert.equal(decodeSigned(assemble(m)).payload.toChat, c);
+  }
+});
+
+const BAD_REPLY_TO = [
+  '',
+  'owner',
+  'owner/mac-mini/claude-code',
+  'owner/mac-mini/claude-code/kb/home/x', // six parts
+  'owner/mac-mini/claude-code/kb/',
+  'owner/mac-mini/claude-code//home',
+  'owner//claude-code/kb',
+  '/mac-mini/claude-code/kb',
+  'Owner/mac-mini/claude-code/kb',
+  'owner/mac-mini/claude-code/KB',
+  'owner/mac-mini/claude-code/kb/Home',
+  'owner/mac-mini/claude-code/kb/ho me',
+  'owner/mac-mini/claude-code/kb_x',
+  `owner/mac-mini/claude-code/${'a'.repeat(33)}`,
+  `owner/mac-mini/claude-code/kb/${'a'.repeat(33)}`,
+  'owner/mac-mini/claude-code/kb\n',
+  'owner/mäc/claude-code/kb',
+];
+
+test('24 encodeSigned and decodeSigned refuse a reply-to that is not 4 or 5 valid parts', () => {
+  for (const r of BAD_REPLY_TO) {
+    const m = msg('notice');
+    m.payload.replyTo = r;
+    assert.throws(() => encodeSigned(m), FORMAT, `encode reply-to ${JSON.stringify(r)}`);
+    assert.throws(() => decodeSigned(withPayloadField(msg('notice'), 3, str(r))), FORMAT, `decode reply-to ${JSON.stringify(r)}`);
+  }
+});
+
+test('24 a reply-to of 4 or 5 parts, each at the edges of [a-z0-9-]{1,32}, encodes and decodes', () => {
+  const long = 'z9-'.repeat(10) + 'ab'; // 32 characters
+  for (const r of ['a/b/c/d', 'a/b/c/d/e', `${long}/${long}/${long}/${long}`, `${long}/${long}/${long}/${long}/${long}`, 'owner/mac-mini/codex/qa/home']) {
+    const m = msg('notice');
+    m.payload.replyTo = r;
+    sameBytes(encodeSigned(m), assemble(m), r);
+    assert.equal(decodeSigned(assemble(m)).payload.replyTo, r);
+  }
+});
+
+test('24 a notice body of 500 code points still fits beside the longest to chat and reply-to', () => {
+  const long = 'z9-'.repeat(10) + 'ab';
+  const m = msg('notice');
+  m.payload.toChat = long;
+  m.payload.replyTo = `${long}/${long}/${long}/${long}/${long}`;
+  m.payload.body = '😀'.repeat(500);
+  sameBytes(encodeSigned(m), assemble(m), 'm');
+  m.payload.body = '😀'.repeat(501);
+  assert.throws(() => encodeSigned(m), TOO_LONG);
+});
+
+// helpers/messages.js builds notices by hand (rawSigned) for inputs the
+// encoder refuses; it must agree with encodeSigned on valid ones.
+test('24 helpers/messages.js rawSigned agrees with encodeSigned for a notice and a hello', async () => {
+  const { rawSigned, helperAgreement } = await import('./helpers/messages.js');
+  const { sample, hello } = helperAgreement();
+  sameBytes(rawSigned(sample), encodeSigned(sample), 'notice');
+  sameBytes(rawSigned(hello), encodeSigned(hello), 'hello');
 });

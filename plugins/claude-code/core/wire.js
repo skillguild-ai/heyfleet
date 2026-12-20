@@ -15,8 +15,9 @@
 //           bytes receiver code (32)
 //   rotate: bytes new card (its full signed bytes, same identity id);
 //           bytes Ed25519 signature (64); bytes ML-DSA-65 signature (3309)
-//   notice: str from bot; str to bot; u8 wake (0 or 1); str body (clean,
-//           at most 500 code points)
+//   notice: str from bot; str to bot; str to chat (empty when none);
+//           str reply-to (a full address, 4 or 5 parts); u8 wake (0 or 1);
+//           str body (clean, at most 500 code points)
 //
 // Lifetime, expires - created in ms: at least 1 s; at most 30 days for a
 // card and 7 days for every other kind.
@@ -63,6 +64,19 @@ function checkAddress(value, parts, name) {
   const pieces = value.split('/');
   if (pieces.length !== parts || !pieces.every((piece) => NAME.test(piece))) {
     throw format(`${name} must be ${parts} part(s) of [a-z0-9-]{1,32}`);
+  }
+}
+
+// A chat name, or '' for none.
+function checkChat(value, name) {
+  if (value !== '' && !NAME.test(value)) throw format(`${name} must be empty or [a-z0-9-]{1,32}`);
+}
+
+// A full address: person/machine/harness/bot, optionally /chat.
+function checkReplyTo(value, name) {
+  const pieces = value.split('/');
+  if ((pieces.length !== 4 && pieces.length !== 5) || !pieces.every((piece) => NAME.test(piece))) {
+    throw format(`${name} must be 4 or 5 parts of [a-z0-9-]{1,32}`);
   }
 }
 
@@ -146,12 +160,16 @@ function encodePayload(message) {
     case 'notice': {
       const fromBot = str(p.fromBot, 'fromBot');
       const toBot = str(p.toBot, 'toBot');
+      const toChat = str(p.toChat, 'toChat');
+      const replyTo = str(p.replyTo, 'replyTo');
       checkAddress(p.fromBot, 1, 'fromBot');
       checkAddress(p.toBot, 1, 'toBot');
+      checkChat(p.toChat, 'toChat');
+      checkReplyTo(p.replyTo, 'replyTo');
       if (typeof p.wake !== 'boolean') throw format('wake must be true or false');
       const body = str(p.body, 'body');
       if (cleanText(p.body) !== p.body) throw refusal('AGENT_MSG_TEXT', 'body is not clean text');
-      return [fromBot, toBot, u8(p.wake ? 1 : 0), body];
+      return [fromBot, toBot, toChat, replyTo, u8(p.wake ? 1 : 0), body];
     }
   }
 }
@@ -256,12 +274,16 @@ function decodePayload(kind, from, raw) {
     case 'notice': {
       const fromBot = r.str('fromBot');
       const toBot = r.str('toBot');
+      const toChat = r.str('toChat');
+      const replyTo = r.str('replyTo');
       const wake = r.u8();
       if (wake > 1) throw format('wake must be 0 or 1');
       const body = r.str('body');
       checkAddress(fromBot, 1, 'fromBot');
       checkAddress(toBot, 1, 'toBot');
-      payload = { fromBot, toBot, wake: wake === 1, body };
+      checkChat(toChat, 'toChat');
+      checkReplyTo(replyTo, 'replyTo');
+      payload = { fromBot, toBot, toChat, replyTo, wake: wake === 1, body };
       break;
     }
   }

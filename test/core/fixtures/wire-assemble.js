@@ -42,7 +42,9 @@ export function payloadFields(kind, p) {
     case 'rotate':
       return [bytes(p.card), bytes(p.ed25519), bytes(p.mldsa)];
     case 'notice':
-      return [str(p.fromBot), str(p.toBot), u8(p.wake ? 1 : 0), str(p.body)];
+      // issue 43 (task 24): str from bot; str to bot; str to chat (empty when
+      // none); str reply-to (a full address); u8 wake; str body.
+      return [str(p.fromBot), str(p.toBot), str(p.toChat), str(p.replyTo), u8(p.wake ? 1 : 0), str(p.body)];
     default:
       throw new Error(`unknown kind ${kind}`);
   }

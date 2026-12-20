@@ -1,5 +1,5 @@
 // Tests for issue 15.1: the Claude Code plugin's hint and wake
-// (plugins/claude-code/lib/plugin.js: runToolServer, boundBot, promptHook,
+// (plugins/claude-code/lib/plugin.js: runToolServer, chatIdentity, promptHook,
 // waiter), in this process.
 // Interface: work/issue-15-claude/interface.md.
 // Spec: design.md, the Claude Code row of the wake table and the normative
@@ -8,19 +8,21 @@
 //   wake on", "Claude Code, one hint per notice", "Claude Code, session stops
 //   after the claim", "Wake off", "Two chats of one bot").
 //
-// A chat is its session (input.session_id). Round 2 (R2.1, replaced): a chat
-// is bound to a bot only by bindHook, the PostToolUse hook after a successful
-// agent-msg tool call that names a bot; nothing uses a parent pid for binding.
-// The waiter still gets the parent pid (it ends when the chat's process is
-// gone). Pids are made up and isAlive is injected. Notices are stored through
-// core receiveBatch under a lease the test holds (helpers.js). Binding tests
-// proper are in binding.test.js.
+// A chat is its session (input.session_id). Issue 43 (work/issue-43-chat-
+// identity/interface.md): a chat has an identity only after whoami with a bot,
+// called through the PreToolUse hook chatHook, whose ticket tells the tool
+// server which chat calls (helpers whoamiAs, textAs). The round-2 binding
+// (R2.1: bindHook after any call naming a bot) is gone. The waiter still gets
+// the parent pid (it ends when the chat's process is gone). Pids are made up
+// and isAlive is injected. Notices are stored through core receiveBatch under
+// a lease the test holds (helpers.js). Identity and routing tests proper are
+// in chat-identity.test.js.
 
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import {
   plugin, makeHome, emptyHome, holdStore, startServer, envOf, ON_ENV,
-  promptInput, stopInput, promptHint, hintText, assertNoBody, bindAs,
+  promptInput, stopInput, promptHint, hintText, assertNoBody, whoamiAs, textAs, textOf, identityOf,
   settlesWithin, timed, within, sleep, snapshot, MINUTE, HOUR,
 } from './helpers.js';
 
@@ -41,12 +43,12 @@ function liveness() {
 }
 
 // A set-up home, the test's store, a tool server (for inbox calls), and chat
-// 'chat-1' bound to `bot` through bindHook.
-async function boundChat(t, { bot = 'kb' } = {}) {
+// 'chat-1' holding `bot`/home, set with whoami through the hook.
+async function chatWithIdentity(t, { bot = 'kb' } = {}) {
   const ctx = makeHome(t);
   const db = holdStore(ctx);
   const srv = await startServer(ctx, { parentPid: P1, serverPid: S1 });
-  await bindAs(ctx, 'chat-1', bot);
+  await whoamiAs(ctx, srv, 'chat-1', bot);
   return { ctx, db, srv, env: envOf(ctx.home, ON_ENV) };
 }
 
@@ -55,7 +57,7 @@ async function boundChat(t, { bot = 'kb' } = {}) {
 // Issue 15.1, test 1; spec "Claude Code, one hint per notice".
 test('a wake followed by its own prompt and another prompt without reading gives one hint in all', T, async (t) => {
   const { promptHook, waiter } = await plugin();
-  const { ctx, db, env } = await boundChat(t);
+  const { ctx, db, env } = await chatWithIdentity(t);
   const live = liveness();
   const id = await db.put({ wake: true });
   const outputs = [];
@@ -85,7 +87,7 @@ test('a wake followed by its own prompt and another prompt without reading gives
 // Issue 15.1, test 2; spec "Wake off" and design "wake off never starts a turn of its own".
 test('wake off alone starts no turn: the waiter never resolves 2, and the next prompt hints it once', T, async (t) => {
   const { promptHook, waiter } = await plugin();
-  const { ctx, db, env } = await boundChat(t);
+  const { ctx, db, env } = await chatWithIdentity(t);
   const live = liveness();
   await db.put({ wake: false });
 
@@ -119,7 +121,7 @@ test('wake off alone starts no turn: the waiter never resolves 2, and the next p
 // Issue 15.1, test 3; spec "Claude Code, session stops after the claim".
 test('a notice the waiter claimed just before the session stops gets no hint, stays unread and shows at the next inbox call', T, async (t) => {
   const { promptHook, waiter } = await plugin();
-  const { ctx, db, srv, env } = await boundChat(t);
+  const { ctx, db, srv, env } = await chatWithIdentity(t);
   const live = liveness();
   const body = 'BODY-claimed-then-stopped see PR #7';
   const id = await db.put({ wake: true, body });
@@ -137,13 +139,13 @@ test('a notice the waiter claimed just before the session stops gets no hint, st
   await srv.end();
 
   // The chat comes back (same session id) in a new process with a new tool
-  // server; its binding is the session's, so it needs no naming call.
+  // server; its identity is the session's, so it needs no second whoami.
   const again = await startServer(ctx, { parentPid: P2, serverPid: S2 });
   const hint = await promptHook({ env, home: ctx.home, input: promptInput('chat-1'), parentPid: P2, isAlive: live.isAlive });
   assert.equal(hint, '', 'no hint in that chat');
   assert.equal(db.stateOf(id), 'unread', 'it stays unread');
 
-  const text = await again.client.text('inbox', { bot: 'kb' });
+  const text = await textAs(ctx, again, 'chat-1', 'inbox');
   assert.ok(text.includes(body), 'the next inbox call shows it');
   assert.equal(db.stateOf(id), 'read');
   assertNoBody(woke.stderr + hint, [body]);
@@ -153,7 +155,7 @@ test('a notice the waiter claimed just before the session stops gets no hint, st
 // first prompt at which the notice is stored locally).
 test('a notice still in Google at a prompt is hinted at a later prompt once the mailroom has stored it', T, async (t) => {
   const { promptHook } = await plugin();
-  const { ctx, db, env } = await boundChat(t);
+  const { ctx, db, env } = await chatWithIdentity(t);
   const live = liveness();
 
   const before = await promptHook({ env, home: ctx.home, input: promptInput('chat-1'), parentPid: P1, isAlive: live.isAlive });
@@ -169,7 +171,7 @@ test('a notice still in Google at a prompt is hinted at a later prompt once the 
 
 test('promptHook: N counts every current unread notice of the bot; a later prompt hints only when it claims something new', T, async (t) => {
   const { promptHook } = await plugin();
-  const { ctx, db, env } = await boundChat(t);
+  const { ctx, db, env } = await chatWithIdentity(t);
   const call = () => promptHook({ env, home: ctx.home, input: promptInput('chat-1'), parentPid: P1, isAlive: () => true });
   await db.put({ wake: false });
   await db.put({ wake: true });
@@ -183,12 +185,12 @@ test('promptHook: N counts every current unread notice of the bot; a later promp
 
 test('promptHook: a read notice and an expired notice give no hint', T, async (t) => {
   const { promptHook } = await plugin();
-  const { ctx, db, srv, env } = await boundChat(t);
+  const { ctx, db, srv, env } = await chatWithIdentity(t);
   const call = () => promptHook({ env, home: ctx.home, input: promptInput('chat-1'), parentPid: P1, isAlive: () => true });
   const now = Date.now();
   await db.put({ created: now - 2 * HOUR, expires: now - HOUR, now: now - 90 * MINUTE }); // stored while current, expired now
   const read = await db.put({});
-  await srv.client.text('inbox', { bot: 'kb' });
+  await textAs(ctx, srv, 'chat-1', 'inbox');
   assert.equal(db.stateOf(read), 'read');
   assert.equal(await call(), '');
   assert.deepEqual(db.announced(), []);
@@ -196,7 +198,7 @@ test('promptHook: a read notice and an expired notice give no hint', T, async (t
 
 test('promptHook gives "" with no session_id, and when the home is not set up (creating nothing)', T, async (t) => {
   const { promptHook } = await plugin();
-  const { ctx, db, env } = await boundChat(t);
+  const { ctx, db, env } = await chatWithIdentity(t);
   await db.put({});
   const noSession = { hook_event_name: 'UserPromptSubmit', cwd: '/', prompt: 'hi' };
   assert.equal(await promptHook({ env, home: ctx.home, input: noSession, parentPid: P1, isAlive: () => true }), '');
@@ -213,7 +215,7 @@ test('promptHook gives "" with no session_id, and when the home is not set up (c
 // also claims every other current notice of that bot for this chat.
 test('waiter: a wake-on notice ends it with code 2; N counts the wake-off one too, and the waiter claims it with the wake-on one', T, async (t) => {
   const { waiter } = await plugin();
-  const { ctx, db, env } = await boundChat(t);
+  const { ctx, db, env } = await chatWithIdentity(t);
   const off = await db.put({ wake: false });
   const on = await db.put({ wake: true });
   await db.put({ bot: 'reviewer', wake: false }); // another bot's notice
@@ -236,7 +238,7 @@ test('waiter: a wake-on notice ends it with code 2; N counts the wake-off one to
 // Interface, waiter, "Changed after round 1"; spec "Claude Code, one hint per notice".
 test('a wake for one wake-on and one wake-off notice, then its own prompt and a later prompt, gives one hint for both in all', T, async (t) => {
   const { promptHook, waiter } = await plugin();
-  const { ctx, db, env } = await boundChat(t);
+  const { ctx, db, env } = await chatWithIdentity(t);
   const off = await db.put({ wake: false });
   const on = await db.put({ wake: true });
   const woke = await within(
@@ -258,7 +260,7 @@ test('a wake for one wake-on and one wake-off notice, then its own prompt and a 
 
 test('waiter: a wake-on notice stored while it waits ends it with code 2', T, async (t) => {
   const { waiter } = await plugin();
-  const { ctx, db, env } = await boundChat(t);
+  const { ctx, db, env } = await chatWithIdentity(t);
   const running = waiter({ env, home: ctx.home, input: stopInput('chat-1'), parentPid: P1, selfPid: W1, isAlive: () => true, ...FAST });
   assert.equal((await settlesWithin(running, 200)).settled, false, 'it waits while nothing is stored');
   await db.put({ wake: true });
@@ -267,7 +269,7 @@ test('waiter: a wake-on notice stored while it waits ends it with code 2', T, as
 
 test('waiter: one waiter per chat, no pile-up: a second Stop while the first waiter lives resolves 0 at once and claims nothing', T, async (t) => {
   const { waiter } = await plugin();
-  const { ctx, db, env } = await boundChat(t);
+  const { ctx, db, env } = await chatWithIdentity(t);
   const first = waiter({ env, home: ctx.home, input: stopInput('chat-1'), parentPid: P1, selfPid: W1, isAlive: () => true, ...FAST });
   assert.equal((await settlesWithin(first, 200)).settled, false, 'the first waiter is armed');
 
@@ -285,7 +287,7 @@ test('waiter: one waiter per chat, no pile-up: a second Stop while the first wai
 
 test('waiter: a recorded waiter that is no longer alive does not block a new one', T, async (t) => {
   const { waiter } = await plugin();
-  const { ctx, db, env } = await boundChat(t);
+  const { ctx, db, env } = await chatWithIdentity(t);
   const live = liveness();
   const c1 = new AbortController();
   const first = waiter({ env, home: ctx.home, input: stopInput('chat-1'), parentPid: P1, selfPid: W1, isAlive: live.isAlive, ...FAST, signal: c1.signal });
@@ -302,7 +304,7 @@ test('waiter: a recorded waiter that is no longer alive does not block a new one
 
 test('waiter: whenever it resolves it clears its own record, so the next Stop arms a new one', T, async (t) => {
   const { waiter } = await plugin();
-  const { ctx, db, env } = await boundChat(t);
+  const { ctx, db, env } = await chatWithIdentity(t);
   // W1 counts as alive throughout, so only a cleared record lets W2 and W3 arm.
   const first = await within(
     waiter({ env, home: ctx.home, input: stopInput('chat-1'), parentPid: P1, selfPid: W1, isAlive: () => true, pollMs: 20, lifetimeMs: 100 }),
@@ -329,7 +331,7 @@ test('waiter: whenever it resolves it clears its own record, so the next Stop ar
 
 test('waiter: it resolves 0 without claiming when the chat\'s process is gone', T, async (t) => {
   const { waiter } = await plugin();
-  const { ctx, db, env } = await boundChat(t);
+  const { ctx, db, env } = await chatWithIdentity(t);
   const live = liveness();
   await db.put({ wake: false });
   const running = waiter({ env, home: ctx.home, input: stopInput('chat-1'), parentPid: P1, selfPid: W1, isAlive: live.isAlive, ...FAST });
@@ -339,27 +341,12 @@ test('waiter: it resolves 0 without claiming when the chat\'s process is gone', 
   assert.deepEqual(db.announced(), []);
 });
 
-// Round 2 (R2.1, replaced): "An armed waiter re-reads the binding at each
-// look: a binding replaced by another bot moves it to that bot." (Round 1 and
-// the first round-2 draft had the waiter end when its tool server ended or
-// died, or when another bot was named; those tests are dropped.)
-test('waiter: an armed waiter follows a replaced binding to the new bot', T, async (t) => {
-  const { waiter } = await plugin();
-  const { ctx, db, env } = await boundChat(t);
-  const running = waiter({ env, home: ctx.home, input: stopInput('chat-1'), parentPid: P1, selfPid: W1, isAlive: () => true, ...FAST });
-  assert.equal((await settlesWithin(running, 200)).settled, false, 'armed for kb');
-  await bindAs(ctx, 'chat-1', 'reviewer');
-  const kb = await db.put({ bot: 'kb', wake: true });
-  assert.equal((await settlesWithin(running, 300)).settled, false, 'a wake-on notice for kb no longer wakes it');
-  const rv = await db.put({ bot: 'reviewer', wake: true });
-  assert.deepEqual(await within(running, 5000, 'the waiter to wake'), { code: 2, stderr: `${hintText('reviewer', 1)}\n` });
-  assert.deepEqual(db.announced(), [{ message_id: rv, chat_id: 'chat-1' }], 'only reviewer\'s notice is claimed');
-  assert.equal(db.stateOf(kb), 'unread');
-});
-
+// Round 2's "an armed waiter follows a replaced binding" is gone (issue 43:
+// an identity is set once; a pair that moves ends the old chat's waiter, in
+// chat-identity.test.js).
 test('waiter: resolves { code: 0, stderr: "" } at once with no session_id, or when the home is not set up', T, async (t) => {
   const { waiter } = await plugin();
-  const { ctx, db, env } = await boundChat(t);
+  const { ctx, db, env } = await chatWithIdentity(t);
   await db.put({ wake: true });
   const noSession = await timed(() =>
     within(waiter({ env, home: ctx.home, input: { hook_event_name: 'Stop', cwd: '/' }, parentPid: P1, selfPid: W1, isAlive: () => true }), 3000, 'waiter'),
@@ -390,26 +377,29 @@ test('runToolServer when on gives the four core tools and resolves closed when i
   assert.deepEqual(srv.client.checkOnlyJsonLines(), []);
 });
 
-// Round 2 (R2.1, replaced): "runToolServer no longer records anything".
-test('runToolServer: a tool call that names a bot binds no chat (only bindHook does)', T, async (t) => {
-  const { waiter, boundBot } = await plugin();
+// Issue 43: only whoami through the hook (its ticket) sets an identity; a
+// whoami straight to the tool server, with no ticket, sets none.
+test('runToolServer: a whoami that names a bot without the hook\'s ticket sets no identity: no hint, no waiter', T, async (t) => {
+  const { waiter, promptHook } = await plugin();
   const ctx = makeHome(t);
   const db = holdStore(ctx);
   const env = envOf(ctx.home, ON_ENV);
   const srv = await startServer(ctx, { parentPid: P1, serverPid: S1 });
-  await srv.client.call('whoami', { bot: 'kb' });
+  const text = textOf(await srv.client.call('whoami', { bot: 'kb' }));
+  assert.match(text, /no identity/i, text);
   await db.put({ wake: true });
-  assert.equal(await boundBot({ env, home: ctx.home, input: promptInput('chat-1') }), null);
+  assert.equal(await identityOf(ctx, 'chat-1'), null);
+  assert.equal(await promptHook({ env, home: ctx.home, input: promptInput('chat-1'), parentPid: P1, isAlive: () => true }), '');
   const { value, ms } = await timed(() =>
     within(waiter({ env, home: ctx.home, input: stopInput('chat-1'), parentPid: P1, selfPid: W1, isAlive: () => true }), 3000, 'waiter'),
   );
-  assert.deepEqual(value, { code: 0, stderr: '' }, 'an unbound chat gets no waiter');
+  assert.deepEqual(value, { code: 0, stderr: '' }, 'a chat with no identity gets no waiter');
   assert.ok(ms < 500, `at once (${ms} ms)`);
   assert.deepEqual(db.announced(), []);
 });
 
 test('runToolServer when on but not set up: four tools, each call says to run setup, nothing is created', T, async (t) => {
-  const { boundBot } = await plugin();
+  const { chatIdentity } = await plugin();
   const bare = emptyHome(t);
   const srv = await startServer(bare, { parentPid: P1, serverPid: S1 });
   assert.equal(srv.result.on, true);
@@ -417,45 +407,13 @@ test('runToolServer when on but not set up: four tools, each call says to run se
   assert.deepEqual(tools.map((x) => x.name).sort(), ['friends', 'inbox', 'send', 'whoami']);
   const result = await srv.client.call('whoami', { bot: 'kb' });
   assert.deepEqual(result, { content: [{ type: 'text', text: 'not set up: run agent-msg setup --harness claude-code' }], isError: true });
-  assert.equal(await boundBot({ env: envOf(bare.home, ON_ENV), home: bare.home, input: promptInput('chat-1') }), null);
+  assert.equal(await chatIdentity({ env: envOf(bare.home, ON_ENV), home: bare.home, input: promptInput('chat-1') }), null);
   await srv.end();
   assert.deepEqual(snapshot(bare.home), {}, 'nothing created');
 });
 
 // ============================================================ two chats
 
-// Spec "Two chats of one bot".
-test('a second chat of the same bot is not told again after the first reads it', T, async (t) => {
-  const { promptHook, waiter } = await plugin();
-  const { ctx, db, srv, env } = await boundChat(t, { bot: 'kb' });
-  await bindAs(ctx, 'chat-2', 'kb');
-  const id = await db.put({ wake: true });
-
-  const one = await promptHook({ env, home: ctx.home, input: promptInput('chat-1'), parentPid: P1, isAlive: () => true });
-  assert.equal(one, promptHint('kb', 1));
-  await srv.client.text('inbox', { bot: 'kb' });
-  assert.equal(db.stateOf(id), 'read');
-
-  const two = await promptHook({ env, home: ctx.home, input: promptInput('chat-2'), parentPid: P2, isAlive: () => true });
-  assert.equal(two, '', 'chat-2 is not told');
-  const w = await within(
-    waiter({ env, home: ctx.home, input: stopInput('chat-2'), parentPid: P2, selfPid: W2, isAlive: () => true, pollMs: 20, lifetimeMs: 300 }),
-    3000,
-    'chat-2\'s waiter',
-  );
-  assert.deepEqual(w, { code: 0, stderr: '' }, 'chat-2\'s waiter does not wake for a read notice');
-});
-
-test('two chats of the same bot: each is told once about an unread notice, by its own claim', T, async (t) => {
-  const { promptHook, waiter } = await plugin();
-  const { ctx, db, env } = await boundChat(t, { bot: 'kb' });
-  await bindAs(ctx, 'chat-2', 'kb');
-  const id = await db.put({ wake: true });
-
-  const w = await within(waiter({ env, home: ctx.home, input: stopInput('chat-1'), parentPid: P1, selfPid: W1, isAlive: () => true, ...FAST }), 5000, 'chat-1 waiter');
-  assert.equal(w.code, 2);
-  assert.equal(await promptHook({ env, home: ctx.home, input: promptInput('chat-2'), parentPid: P2, isAlive: () => true }), promptHint('kb', 1));
-  assert.equal(await promptHook({ env, home: ctx.home, input: promptInput('chat-2'), parentPid: P2, isAlive: () => true }), '');
-  assert.equal(await promptHook({ env, home: ctx.home, input: promptInput('chat-1'), parentPid: P1, isAlive: () => true }), '');
-  assert.deepEqual(db.announced(), [{ message_id: id, chat_id: 'chat-1' }, { message_id: id, chat_id: 'chat-2' }]);
-});
+// Round 1's two tests of two chats of the same bot are gone: under issue 43
+// one chat at most holds kb/home. Spec "Two chats of one bot" (kb/home and
+// kb/review, a notice for kb tells only kb/home) is in chat-identity.test.js.

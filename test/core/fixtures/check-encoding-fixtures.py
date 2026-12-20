@@ -41,7 +41,11 @@ def payload(kind, p) -> bytes:
     if kind == "rotate":
         return b(h(p["card"])) + b(h(p["ed25519"])) + b(h(p["mldsa"]))
     if kind == "notice":
-        return s(p["fromBot"]) + s(p["toBot"]) + bytes([1 if p["wake"] else 0]) + s(p["body"])
+        # issue 43 (task 24): to chat and reply-to sit between to bot and wake.
+        return (
+            s(p["fromBot"]) + s(p["toBot"]) + s(p["toChat"]) + s(p["replyTo"])
+            + bytes([1 if p["wake"] else 0]) + s(p["body"])
+        )
     raise ValueError(kind)
 
 

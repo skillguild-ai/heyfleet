@@ -41,6 +41,7 @@ import {
 const ROBOT = 'mac-a-msg@my-gcp-project.iam.gserviceaccount.com';
 const OWNER = 'owner@example.com';
 const BODY = 'zebra 41 is green';
+const REPLY_A = 'owner/mac-a/claude-code/kb-a/home'; // issue 43: the sender's reply-to
 const T = { timeout: 30_000 };
 
 // ------------------------------------------------------------ helpers
@@ -151,6 +152,8 @@ const noticeRow = (over = {}) => ({
     to: hex(B.id),
     fromBot: 'kb-a',
     toBot: 'kb',
+    toChat: '',
+    replyTo: REPLY_A, // issue 43: every notice row carries its reply-to
     wake: false,
     body: BODY,
     created: T0,
@@ -194,7 +197,7 @@ const sealNotice = (over = {}) =>
     created: T0,
     expires: T0 + HOUR,
     account: ACCOUNT_A,
-    payload: { fromBot: 'kb-a', toBot: 'kb', wake: true, body: BODY },
+    payload: { fromBot: 'kb-a', toBot: 'kb', toChat: 'review', replyTo: REPLY_A, wake: true, body: BODY },
     ...over,
   });
 
@@ -210,7 +213,7 @@ test('sealMessage: attributes, signed bytes and plaintext layout of a notice', (
     created: T0,
     expires: T0 + HOUR,
     account: ACCOUNT_A,
-    payload: { fromBot: 'kb-a', toBot: 'kb', wake: true, body: BODY },
+    payload: { fromBot: 'kb-a', toBot: 'kb', toChat: 'review', replyTo: REPLY_A, wake: true, body: BODY },
   });
   assert.ok(Buffer.from(out.signed).equals(expected), 'signed bytes as wire.js encodes them');
   const { parts } = opened(B, out);
@@ -310,7 +313,7 @@ test('createPublisher: a notice row is sealed with the row\'s values, published 
   assert.equal(message.created, T0, 'the row\'s created, not the clock');
   assert.equal(message.expires, T0 + HOUR, 'the row\'s expires');
   assert.equal(message.account, ACCOUNT_A, 'label = account when no robot');
-  assert.deepEqual({ ...message.payload }, { fromBot: 'kb-a', toBot: 'kb', wake: true, body: BODY });
+  assert.deepEqual({ ...message.payload }, { fromBot: 'kb-a', toBot: 'kb', toChat: '', replyTo: REPLY_A, wake: true, body: BODY });
   assert.equal(parts[3].length, 0, 'no token without a robot');
 
   const got = await deliverTo(rctx, B, messages[0]);
@@ -734,6 +737,7 @@ const EARLIER = 'an earlier attempt may have reached Google';
 
 // The attempts table (R2): 'publish' counts attempts that reached the network
 // step, 'publish-refused' those of them that were then definitely refused.
+// The publisher counts its attempts with no chat, under chat_id '' (attemptCount's default).
 const attempts = (store, messageId) => ({
   publish: attemptCount(store, { messageId, channel: 'publish' }),
   refused: attemptCount(store, { messageId, channel: 'publish-refused' }),
@@ -772,7 +776,7 @@ test('R2 review reproduction: accepted, lease lost before the result commit, the
     kick: () => kicked(),
     clock: () => NOW,
   });
-  const sending = tools.send({ from: 'kb-a', to: 'owner/mac-b/codex/kb', body: BODY });
+  const sending = tools.send({ from: 'kb-a', to: 'owner/mac-b/codex/kb', body: BODY, reply_to: REPLY_A }); // issue 43: no calling chat, so reply_to is given
   await kick;
 
   // Holder 1: Google accepts the publish; then another holder takes the lease
@@ -1006,4 +1010,107 @@ test('R6 review reproduction: an add refused for good completes with the refusal
   assert.equal(getFriend(ctx.store, B.id).code, codeOf(B), 'the friend keeps its code');
   // A second drain finds nothing left to do.
   assert.equal(await runOutbox(ctx.lease, publisher(ctx, { pubsub })), 0);
+});
+
+// ============================================================ issue 43 (task 24)
+// interface.md "core/receive.js / mailroom / publisher / setup": a pending
+// outbox notice whose payload has no replyTo (written by an older build) is
+// not published: it is finished as not sent, with one audit line. design.md
+// v1 note: "A pending outbox send from a chat with no identity and no
+// reply-to is dropped with one log line; no reply-to is inferred for it."
+// The outbox payload gains toChat and replyTo, and they travel in the signed
+// notice (spec "A temporary chat sends with a reply-to").
+
+test('24 a notice row with a chat name and a reply-to is sealed with both, and the receiver stores both', T, async (t) => {
+  const ctx = sender(t);
+  const rctx = receiver(t);
+  const pubsub = pubsubStub();
+  const handler = publisher(ctx, { pubsub });
+  const result = await handler(noticeRow({ toChat: 'review', replyTo: 'owner/mac-q/codex/qa/home' }));
+  assert.deepEqual(result, { status: 'published', messageId: hex(mid(7)) });
+  const { message } = opened(B, pubsub.calls[0].messages[0]);
+  assert.equal(message.payload.toChat, 'review');
+  assert.equal(message.payload.replyTo, 'owner/mac-q/codex/qa/home');
+  await deliverTo(rctx, B, pubsub.calls[0].messages[0]);
+  const row = messageRow(rctx.store, hex(mid(7)));
+  assert.equal(row.to_chat, 'review');
+  assert.equal(row.reply_to, 'owner/mac-q/codex/qa/home');
+});
+
+test('24 v1: a pending notice row with no replyTo (an older build) is not published: not sent, one audit line', T, async (t) => {
+  const ctx = sender(t);
+  const pubsub = pubsubStub();
+  const tokens = tokensStub({ fail: new Error('idToken must not be called') });
+  const handler = publisher(ctx, { pubsub, tokens });
+  const row = noticeRow();
+  delete row.payload.replyTo;
+  delete row.payload.toChat;
+  const result = await handler(row);
+  assert.equal(result?.status, 'not-sent', JSON.stringify(result));
+  assert.equal(pubsub.calls.length, 0, 'nothing published');
+  assert.equal(tokens.calls.length, 0, 'no token asked for');
+  const lines = outLines(ctx.store).filter((l) => l.id === hex(mid(7)));
+  assert.equal(lines.length, 1, `one audit line: ${JSON.stringify(lines)}`);
+  assert.ok(!JSON.stringify(ctx.store.auditLog()).includes(BODY), 'no body in the log');
+});
+
+test('24 v1: through the outbox drain, an old notice row without replyTo is finished as not sent and the next row is published', T, async (t) => {
+  const ctx = sender(t);
+  const pubsub = pubsubStub();
+  const handler = publisher(ctx, { pubsub });
+  const old = noticeRow();
+  delete old.payload.replyTo;
+  delete old.payload.toChat;
+  enqueue(ctx.store, { kind: 'notice', payload: old.payload });
+  const next = noticeRow({ messageId: hex(mid(8)) });
+  enqueue(ctx.store, { kind: 'notice', payload: next.payload });
+  await runOutbox(ctx.lease, handler);
+  const rows = rowsOfKind(ctx.store, 'notice');
+  assert.deepEqual(rows.map((r) => r.status), ['done', 'done']);
+  assert.equal(rows[0].result?.status, 'not-sent', JSON.stringify(rows[0].result));
+  assert.equal(rows[1].result?.status, 'published', JSON.stringify(rows[1].result));
+  assert.equal(pubsub.calls.length, 1, 'only the new row was published');
+  assert.ok(opened(B, pubsub.calls[0].messages[0]).message.id.equals(mid(8)));
+});
+
+// Review of PR 51, finding 3 (interface-review-fixes.md 3): the audit line of
+// a v1 drop and the row's completion commit together, so a drain stopped
+// between the handler's return and the completion leaves neither, and the
+// next drain writes the one line.
+test('24 v1: an old notice row whose drain loses the lease after the handler returned is finished by the next holder with one audit line', T, async (t) => {
+  const ctx = sender(t);
+  const old = noticeRow();
+  delete old.payload.replyTo;
+  delete old.payload.toChat;
+  enqueue(ctx.store, { kind: 'notice', payload: old.payload });
+  const handler1 = publisher(ctx);
+  let holder2;
+  await assert.rejects(
+    runOutbox(ctx.lease, async (row) => {
+      const out = await handler1(row);
+      // The handler has returned; the lease goes before the drain completes the row.
+      holder2 = await takeOver(ctx.s, ctx.file);
+      return out;
+    }),
+    leaseLost,
+  );
+  assert.ok(holder2, 'set-up: the old row was handled before the take-over');
+  assert.equal(rowsOfKind(ctx.store, 'notice')[0].status, 'pending', 'set-up: the row was not completed');
+
+  const pubsub = pubsubStub();
+  const handler2 = createPublisher({
+    lease: holder2,
+    identity: A,
+    pubsub,
+    account: ACCOUNT_A,
+    tokens: tokensStub({ fail: new Error('idToken must not be called') }),
+    clock: () => NOW,
+  });
+  await runOutbox(holder2, handler2);
+  const [row] = rowsOfKind(ctx.store, 'notice');
+  assert.equal(row.status, 'done');
+  assert.deepEqual(row.result, { status: 'not-sent', reason: 'no reply-to (written by an older build)', messageId: hex(mid(7)) });
+  assert.equal(pubsub.calls.length, 0, 'nothing published');
+  const lines = outLines(ctx.store).filter((l) => l.id === hex(mid(7)));
+  assert.equal(lines.length, 1, `exactly one audit line for the message, got ${lines.length}: ${JSON.stringify(lines.map((l) => l.result))}`);
 });

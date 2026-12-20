@@ -152,6 +152,7 @@ describe('setup: a fresh run (harness-plugins "Setup and doctor"; message-delive
       project: 'my-gcp-project',
       account: OWNER,
       robot: null,
+      botFather: 'bot-father', // issue 43: the default Bot Father name
     });
     assert.ok(fs.statSync(path.join(dir, 'store.db')).isFile());
   });
@@ -595,6 +596,7 @@ describe('setup: harness, person and machine, saved values (identity-and-friends
       project: 'proj-b',
       account: OTHER,
       robot: null,
+      botFather: 'bot-father', // issue 43: kept from the saved config
     });
     assert.equal(modeOf(path.join(dir, 'config.json')), 0o600);
     const last = w.google.made.at(-1);
@@ -1473,5 +1475,60 @@ describe('review finding 7: a gcloud that cannot be run is not diagnosed as a lo
     assert.equal(c.ok, false);
     assert.match(c.text, /could not/i);
     assert.ok(!c.text.includes('run: gcloud auth login'), c.text);
+  });
+});
+
+// ---------------------------------------------------------------- issue 43: Bot Father's name
+
+// interface.md "setup": `agent-msg setup --harness <h> [--bot-father <name>]`:
+// config.json gains botFather (default 'bot-father', kept from an existing
+// config.json on a repeat run unless the option is given); a name breaking
+// [a-z0-9-]{1,32} is a check failure (nothing written). design.md "On each
+// machine": config.json holds the fixed bot name of that harness's Bot Father.
+
+describe("setup: Bot Father's name in config.json (issue 43)", { skip: SKIP }, () => {
+  test('botFather given: config.json names it', async (t) => {
+    const { dir } = await setUp(t, { botFather: 'boss' });
+    assert.equal(readJson(path.join(dir, 'config.json')).botFather, 'boss');
+  });
+
+  test('a repeat run without the option keeps the saved name; with the option it changes', async (t) => {
+    const { w, dir } = await setUp(t, { botFather: 'boss' });
+    const r = await run(w);
+    assert.equal(r.ok, true, JSON.stringify(r.problems));
+    assert.equal(readJson(path.join(dir, 'config.json')).botFather, 'boss', 'kept');
+    const r2 = await run(w, { botFather: 'chief' });
+    assert.equal(r2.ok, true, JSON.stringify(r2.problems));
+    assert.equal(readJson(path.join(dir, 'config.json')).botFather, 'chief', 'changed by the option');
+    assert.ok(r2.changes.includes('config'));
+  });
+
+  test("a repeat run without the option keeps the default 'bot-father'", async (t) => {
+    const { w, dir } = await setUp(t);
+    await run(w);
+    assert.equal(readJson(path.join(dir, 'config.json')).botFather, 'bot-father');
+  });
+
+  for (const name of ['Bot-Father', 'bot father', 'bot_father', 'bot/father', 'a'.repeat(33), '']) {
+    test(`botFather ${JSON.stringify(name)} breaks the name rule: a problem, and nothing written`, async (t) => {
+      const w = world(t);
+      const r = await run(w, { botFather: name });
+      assertRefusedBeforeWrites(w, r);
+    });
+  }
+
+  test('a bad botFather on a repeat run: a problem, and every file keeps its bytes', async (t) => {
+    const { w, dir } = await setUp(t, { botFather: 'boss' });
+    const before = snapshot(w.home);
+    const mark = w.google.mark();
+    const r = await run(w, { botFather: 'Not Ok' });
+    assertRefusedBeforeWrites(w, r, { mark, firstRun: false });
+    assert.deepEqual(snapshot(w.home), before);
+    assert.equal(readJson(path.join(dir, 'config.json')).botFather, 'boss');
+  });
+
+  test('a name at the edges of the rule is taken', async (t) => {
+    const { dir } = await setUp(t, { botFather: 'z9-'.repeat(10) + 'ab' });
+    assert.equal(readJson(path.join(dir, 'config.json')).botFather, 'z9-'.repeat(10) + 'ab');
   });
 });

@@ -65,6 +65,7 @@ const GCLOUD_DIR_FILE = 'gcloud-dir';
 const PROBE = 'agent-msg-setup-check';
 const NEED_NODE = 26;
 const PART = /^[a-z0-9-]{1,32}$/;
+const DEFAULT_BOT_FATHER = 'bot-father';
 const ID_TEXT = /^[a-z2-7]{26}$/;
 const LEASE_TAKEOVER_MS = 45_000; // as core/lease.js: a heartbeat older than this is a stopped mailroom
 const LOGIN = 'run: gcloud auth login';
@@ -285,6 +286,10 @@ export async function setup(options = {}) {
   const project = options.project ?? text(prior.project) ?? DEFAULT_PROJECT;
   let account = options.account ?? text(prior.account);
   const robot = options.robot ?? text(prior.robot) ?? null;
+  // The fixed bot name of this harness's Bot Father, whose home chat gets the
+  // notices for a bot nobody set up (design.md "Chat identity, routing and reply-to").
+  const botFather = options.botFather ?? text(prior.botFather) ?? DEFAULT_BOT_FATHER;
+  if (!PART.test(botFather)) problems.push(`Bot Father "${botFather}" must be 1 to 32 of a-z, 0-9 and -: give --bot-father.`);
   if (!PART.test(person)) problems.push(`person "${person}" must be 1 to 32 of a-z, 0-9 and -: give --person.`);
   if (!PART.test(machine)) problems.push(`machine "${machine}" must be 1 to 32 of a-z, 0-9 and -: give --machine.`);
 
@@ -392,7 +397,7 @@ export async function setup(options = {}) {
     const label = robot ?? account;
 
     step = 'config';
-    const config = { v: 1, harness, person, machine, project, account, robot };
+    const config = { v: 1, harness, person, machine, project, account, robot, botFather };
     if (writeIfChanged(path.join(dir, CONFIG_FILE), `${JSON.stringify(config, null, 2)}\n`)) changes.push('config');
 
     step = 'store';

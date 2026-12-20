@@ -17,23 +17,21 @@ import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import { wakeDue, startWaker } from '../../../plugins/codex/scripts/waker.js';
-import { bindFor } from '../../../plugins/codex/scripts/bind.js';
 import { attemptCount } from '../../../core/notices.js';
 import { waitFor } from '../../core/helpers/procs.js';
-import { T0 } from '../../core/helpers/messages.js';
-import { toolCall, queueRecorder, unreadLine } from './helpers.js';
+import { setIdentity, queueRecorder, unreadLine } from './helpers.js';
 import { EXPIRES, holdWriteLock, markerClock, world } from './lock.js';
 
 // ------------------------------------------------------------ the wake (R5)
 
-// kb bound to chat-1, as the PostToolUse hook leaves it.
-function bindKb(w) {
-  assert.equal(bindFor({ input: toolCall({ session: 'chat-1', transcriptPath: w.desktop, args: { bot: 'kb' } }), env: {}, home: w.home, now: T0 }), 'kb');
+// chat-1 holds kb/home, as whoami leaves it.
+async function bindKb(w) {
+  await setIdentity(w.ctx.store, 'chat-1', 'kb');
 }
 
 test('R5 wakeDue with no now, without a lock: the clock says current, so it wakes', async (t) => {
   const w = world(t);
-  bindKb(w);
+  await bindKb(w);
   await w.ctx.seed([{ n: 1, toBot: 'kb', wake: true, expires: EXPIRES }]);
   const { clock } = markerClock(w.marker);
   const q = queueRecorder(true);
@@ -43,7 +41,7 @@ test('R5 wakeDue with no now, without a lock: the clock says current, so it wake
 
 test('R5 wakeDue with no now, started while another process holds the write lock past expiry: nothing queued or recorded', { timeout: 30_000 }, async (t) => {
   const w = world(t);
-  bindKb(w);
+  await bindKb(w);
   const [kb] = await w.ctx.seed([{ n: 1, toBot: 'kb', wake: true, expires: EXPIRES }]);
   const { clock } = markerClock(w.marker);
   const q = queueRecorder(true);
@@ -51,7 +49,7 @@ test('R5 wakeDue with no now, started while another process holds the write lock
   assert.equal(fs.existsSync(w.marker), false, 'set-up: the lock is still held as the call starts');
   assert.deepEqual(await wakeDue(w.ctx.store, { lease: w.ctx.lease, queue: q.queue, clock }), []);
   assert.deepEqual(q.calls, []);
-  assert.equal(attemptCount(w.ctx.store, { messageId: kb.id, channel: 'queue' }), 0, 'no attempt recorded');
+  assert.equal(attemptCount(w.ctx.store, { messageId: kb.id, chat: 'chat-1', channel: 'queue' }), 0, 'no attempt recorded');
   assert.equal((await holder.exited).code, 0, 'the holder committed');
 
   // It was due before expiry: with an earlier time it is woken now.
@@ -60,7 +58,7 @@ test('R5 wakeDue with no now, started while another process holds the write lock
 
 test('R5 a waker round started while another process holds the write lock past expiry queues nothing and records nothing', { timeout: 30_000 }, async (t) => {
   const w = world(t);
-  bindKb(w);
+  await bindKb(w);
   const [kb] = await w.ctx.seed([{ n: 1, toBot: 'kb', wake: true, expires: EXPIRES }]);
   const { clock, reads } = markerClock(w.marker);
   const q = queueRecorder(true);
@@ -78,5 +76,5 @@ test('R5 a waker round started while another process holds the write lock past e
   waker.stop();
   stopped = true;
   assert.deepEqual(q.calls, [], 'nothing queued');
-  assert.equal(attemptCount(w.ctx.store, { messageId: kb.id, channel: 'queue' }), 0, 'no attempt recorded');
+  assert.equal(attemptCount(w.ctx.store, { messageId: kb.id, chat: 'chat-1', channel: 'queue' }), 0, 'no attempt recorded');
 });

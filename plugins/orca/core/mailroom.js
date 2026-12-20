@@ -63,6 +63,7 @@ export function startMailroom({
   minEmptyGapMs = 5000,
   onError,
   onState,
+  botFather = 'bot-father',
 } = {}) {
   const label = robot ?? account;
   let state = null;
@@ -115,6 +116,7 @@ export function startMailroom({
       signal,
       sleep: (ms) => pause(ms, signal),
       onError,
+      botFather,
     });
   }
 

@@ -35,10 +35,14 @@ test('manifest: .mcp.json has one stdio server named agent-msg: node ${CLAUDE_PL
   assert.equal(server.url, undefined, 'not a remote server');
 });
 
-test('manifest: hooks/hooks.json has the UserPromptSubmit, Stop (async, asyncRewake, timeout 86400), PreToolUse and PostToolUse hooks', () => {
+// Issue 43 (work/issue-43-chat-identity/interface.md "Claude Code plugin"):
+// the PostToolUse hook (bin/bind.js) is gone; a second PreToolUse group runs
+// bin/chat.js on the agent-msg whoami, send and inbox tools.
+test('manifest: hooks/hooks.json has the UserPromptSubmit, Stop (async, asyncRewake, timeout 86400) and two PreToolUse hooks, and no PostToolUse hook', () => {
   const json = readJson(PLUGIN_DIR, 'hooks', 'hooks.json');
   const hooks = json.hooks;
-  assert.deepEqual(Object.keys(hooks).sort(), ['PostToolUse', 'PreToolUse', 'Stop', 'UserPromptSubmit']);
+  assert.deepEqual(Object.keys(hooks).sort(), ['PreToolUse', 'Stop', 'UserPromptSubmit']);
+  assert.ok(!JSON.stringify(json).includes('bind.js'), 'nothing runs bin/bind.js');
   const only = (event) => {
     assert.equal(hooks[event].length, 1, `${event}: one group`);
     assert.equal(hooks[event][0].hooks.length, 1, `${event}: one hook`);
@@ -58,22 +62,27 @@ test('manifest: hooks/hooks.json has the UserPromptSubmit, Stop (async, asyncRew
   assert.equal(stop.hook.asyncRewake, true);
   assert.equal(stop.hook.timeout, 86400);
 
-  // Round 2 (R2.1): the hook that binds a chat after an agent-msg tool call.
-  const bind = only('PostToolUse');
-  assert.equal(bind.group.matcher, 'mcp__.*agent-msg.*__(whoami|send|inbox)');
-  assert.equal(bind.hook.type, 'command');
-  assert.equal(bind.hook.command, 'node "${CLAUDE_PLUGIN_ROOT}/bin/bind.js"');
-  assert.equal(bind.hook.timeout, 10);
-  assert.ok(!bind.hook.async, 'the bind hook is not async');
-  for (const name of ['whoami', 'send', 'inbox']) {
-    assert.match(`mcp__plugin_agent-msg_agent-msg__${name}`, new RegExp(`^(?:${bind.group.matcher})$`), `matcher covers ${name}`);
-  }
-  assert.doesNotMatch('mcp__plugin_agent-msg_agent-msg__friends', new RegExp(`^(?:${bind.group.matcher})$`), 'not friends');
+  const pre = hooks.PreToolUse;
+  assert.equal(pre.length, 2, 'PreToolUse: two groups');
+  const byCommand = (script) => {
+    const groups = pre.filter((g) => g.hooks.some((h) => h.command === `node "\${CLAUDE_PLUGIN_ROOT}/bin/${script}"`));
+    assert.equal(groups.length, 1, `one group runs bin/${script}`);
+    assert.equal(groups[0].hooks.length, 1, `bin/${script}: one hook`);
+    return { group: groups[0], hook: groups[0].hooks[0] };
+  };
 
-  const guard = only('PreToolUse');
+  const chat = byCommand('chat.js');
+  assert.equal(chat.group.matcher, 'mcp__.*agent-msg.*__(whoami|send|inbox)');
+  assert.equal(chat.hook.type, 'command');
+  assert.equal(chat.hook.timeout, 10);
+  assert.ok(!chat.hook.async, 'the chat hook is not async: the call waits for its ticket');
+  const matches = (name) => new RegExp(`^(?:${chat.group.matcher})$`).test(name);
+  for (const name of ['whoami', 'send', 'inbox']) assert.ok(matches(`mcp__plugin_agent-msg_agent-msg__${name}`), `matcher covers ${name}`);
+  assert.ok(!matches('mcp__plugin_agent-msg_agent-msg__friends'), 'not friends');
+
+  const guard = byCommand('guard.js');
   assert.equal(guard.group.matcher, 'Read|Write|Edit|MultiEdit|NotebookEdit|Grep|Glob|Bash');
   assert.equal(guard.hook.type, 'command');
-  assert.equal(guard.hook.command, 'node "${CLAUDE_PLUGIN_ROOT}/bin/guard.js"');
   assert.equal(guard.hook.timeout, 10);
 });
 
@@ -180,6 +189,4 @@ test('skill: skills/agent-msg/SKILL.md teaches the habit and to call whoami with
   // whoami with the bot name at the start of a chat.
   assert.match(body, /whoami/);
   assert.match(body, /bot name|name of your bot|your bot/i);
-  // Round 2 (R2.1): act only on the line for your own bot.
-  assert.match(body, /own bot/i);
 });
