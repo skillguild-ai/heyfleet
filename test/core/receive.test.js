@@ -386,9 +386,16 @@ const REFUSALS = [
     known: { messageId: hex(mid(1)), from: B_ID },
   },
   {
-    name: 'a notice from a friend whose newest card has other keys than the pinned code',
+    // Issue 18: friendships now pin keys in friends.pinned_keys so an unconfirmed
+    // newer card in `cards` does not break a pinned friend; this case covers a
+    // pre-18 row whose pinned_keys is NULL and whose `cards` fallback holds other keys.
+    name: 'a notice from a friend with no pinned keys whose newest card has other keys than the pinned code',
     reason: 'no-matching-card',
-    prepare: (store) => storeCardOf(store, B2, { now: T0 - HOUR }),
+    noFriend: true,
+    prepare: (store) => {
+      befriend(store, B, { card: false });
+      storeCardOf(store, B2, { now: T0 - HOUR });
+    },
     build: () => notice({ n: 1 }),
     known: { messageId: hex(mid(1)), from: B_ID },
   },
@@ -442,12 +449,6 @@ const REFUSALS = [
     name: 'a body with a Unicode tag character',
     reason: 'text',
     build: () => notice({ n: 1, raw: true, body: 'ok\u{E0041}' }),
-    known: { messageId: hex(mid(1)), from: B_ID },
-  },
-  {
-    name: 'a rotate from a friend (issue 18)',
-    reason: 'rotate-not-supported',
-    build: () => makeMessage({ kind: 'rotate', id: mid(1) }),
     known: { messageId: hex(mid(1)), from: B_ID },
   },
 ];

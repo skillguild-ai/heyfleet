@@ -27,6 +27,7 @@ import { signBoth, verifyBoth } from './signature.js';
 import { deriveKeyPair } from './xwing.js';
 import { friendCode } from './friend-code.js';
 import { idText } from './friends.js';
+import { resolveIdentity } from './identity.js';
 import { refusal } from './errors.js';
 import { inTransaction } from './store.js';
 import { LEASE_LOST } from './lease.js';
@@ -107,6 +108,7 @@ function unframe(data) {
 }
 
 export function makeCard({ identity, address, account, now = Date.now(), lifetimeMs = CARD_LIFETIME_MS, messageId } = {}) {
+  identity = resolveIdentity(identity);
   const keys = cardKeys(identity);
   const signed = encodeSigned({
     kind: 'card',
@@ -392,7 +394,8 @@ const sameRecord = (a, b) =>
   a !== null && a.project === b.project && a.address === b.address && a.account === b.account && a.code === b.code;
 
 async function publishPinned(lease, stillMine, { pubsub, identity, address, account, topic, now, lifetimeMs, project }) {
-  const { data, attributes, card } = makeCard({ identity, address, account, now, lifetimeMs });
+  const current = resolveIdentity(identity);
+  const { data, attributes, card } = makeCard({ identity: current, address, account, now, lifetimeMs });
   await bindPubSub(pubsub, stillMine).publish(topic, [{ data, attributes }]);
   commitPinned(lease, stillMine, (store) => {
     storeCard(store, card);
@@ -444,7 +447,8 @@ export async function refreshCard({
   project,
 } = {}) {
   const stillMine = pin(lease);
-  const own = getCard(lease.store, { id: identity.id }, { now });
+  const current = resolveIdentity(identity);
+  const own = getCard(lease.store, { id: current.id }, { now });
   // With a project, the card is fresh only when the store's record of the
   // last publish says the same, as setup judges it.
   const recorded =
@@ -456,10 +460,10 @@ export async function refreshCard({
     now - own.created < intervalMs &&
     own.address === address &&
     own.account === account &&
-    sameKeys(own.keys, cardKeys(identity)) &&
+    sameKeys(own.keys, cardKeys(current)) &&
     recorded;
   if (fresh) return { outcome: 'fresh', due: dueOf(own, intervalMs) };
-  const published = await publishPinned(lease, stillMine, { pubsub, identity, address, account, topic, now, lifetimeMs, project });
+  const published = await publishPinned(lease, stillMine, { pubsub, identity: current, address, account, topic, now, lifetimeMs, project });
   return { outcome: 'published', due: dueOf(published, intervalMs), ...published };
 }
 
@@ -479,17 +483,23 @@ export function startCardRefresh({
 } = {}) {
   let running = true;
   let timer = null;
+  let inFlight = false;
+  let pendingKick = false;
   const later = (ms) => {
     if (!running) return;
+    if (timer) clearTimeout(timer);
     timer = setTimeout(tick, Math.max(0, ms));
     timer.unref();
   };
   async function tick() {
     timer = null;
     if (!running) return;
+    inFlight = true;
+    pendingKick = false;
     try {
       const { due } = await refreshCard({ lease, pubsub, identity, address, account, topic, now: clock(), intervalMs, lifetimeMs, project });
-      later(due - clock());
+      if (pendingKick) later(0);
+      else later(due - clock());
     } catch (error) {
       if (error?.code === LEASE_LOST) {
         stop();
@@ -500,17 +510,29 @@ export function startCardRefresh({
       } catch {
         // a failing onError does not stop the refresh
       }
-      later(retryMs);
+      later(pendingKick ? 0 : retryMs);
+    } finally {
+      inFlight = false;
     }
+  }
+  function kick() {
+    if (!running) return;
+    if (inFlight) {
+      pendingKick = true;
+      return;
+    }
+    later(0);
   }
   function stop() {
     running = false;
+    pendingKick = false;
     if (timer) clearTimeout(timer);
     timer = null;
   }
   later(0);
   return {
     stop,
+    kick,
     get running() {
       return running;
     },

@@ -146,7 +146,7 @@ test('not set up: four tools listed, every call answers "not set up", nothing cr
     // Issue 43: inbox takes no bot: the calling chat is the harness's.
     assert.deepEqual(byName.inbox.inputSchema.required ?? [], [], 'inbox has no required field');
     assert.equal(byName.inbox.inputSchema.properties?.bot, undefined, 'inbox has no bot argument');
-    assert.deepEqual(byName.friends.inputSchema.properties.action.enum, ['list', 'add', 'remove']);
+    assert.deepEqual(byName.friends.inputSchema.properties.action.enum, ['list', 'add', 'remove', 'confirm']);
     assert.equal(byName.friends.inputSchema.properties.code.type, 'string');
 
     for (const [name, args] of [

@@ -1,0 +1,672 @@
+// Tests for issue 18 (18.1): core/rotate.js, core/cli.js (`agent-msg rotate`),
+// and the end-to-end two-tool-server live rotation flow without restart.
+// Spec:
+//   - openspec/changes/add-agent-messaging/specs/identity-and-friends/spec.md
+//     ("New keys keep the same inbox", "Private keys stay inside the mailroom's code")
+//   - openspec/changes/add-agent-messaging/specs/harness-plugins/spec.md
+//     ("Setup and doctor", "The same tools everywhere")
+//   - openspec/changes/add-agent-messaging/design.md
+//     ("On each machine", "Friend states")
+// Interface: work/issue-18-new-keys/interface.md sections 8 and 9.
+//
+// core/rotate.js is imported dynamically so every test runs to a clean failure
+// even before the module exists. All temp folders live under scratch(t).
+
+process.env.TZ = 'UTC';
+
+import { test, describe } from 'node:test';
+import assert from 'node:assert/strict';
+import fs from 'node:fs';
+import path from 'node:path';
+import { main as cliMain } from '../../core/cli.js';
+import { setup as runSetup, doctor as runDoctor } from '../../core/setup.js';
+import { loadOrCreateIdentity, readIdentity } from '../../core/identity.js';
+import * as identityMod from '../../core/identity.js';
+import { openStore } from '../../core/store.js';
+import { Lease } from '../../core/lease.js';
+import { idText, removeFriend } from '../../core/friends.js';
+import { cardKeys, getCard, readCard } from '../../core/directory.js';
+import { friendCode } from '../../core/friend-code.js';
+import { startMailroom } from '../../core/mailroom.js';
+import { startToolServer } from '../../core/tool-server.js';
+import * as receive from '../../core/receive.js';
+import { issueTicket } from '../../core/chats.js';
+import { scratch, waitFor } from './helpers/procs.js';
+import { fakeGoogle as fakeLiveGoogle } from './helpers/google.js';
+import { mcpStreams, mcpClient } from './helpers/mcp-client.js';
+import { A, B, C, NOW, T0, DAY, certs, fakePubSub } from './helpers/messages.js';
+import { befriendOn, addOn, peer, codeOf, assertNoSecret } from './helpers/peers.js';
+import {
+  SKIP,
+  OWNER,
+  ROBOT,
+  PROJECT,
+  HARNESS_NAMES,
+  world,
+  identityFromFile,
+  snapshot,
+  modeOf,
+  assertNoSecrets,
+  deepText,
+  captureOutput,
+  sink,
+} from './helpers/setup-fakes.js';
+
+const rotateMod = () => import('../../core/rotate.js');
+const D = peer(0x41, 'owner/mac-d/codex');
+const FAST = { takeoverMs: 300, renewMs: 50, acquireEveryMs: 30, pollMs: 20, retryMs: 100, minEmptyGapMs: 10 };
+const isWindows = process.platform === 'win32';
+
+function within(promise, ms, what) {
+  let timer;
+  return Promise.race([
+    Promise.resolve(promise).finally(() => clearTimeout(timer)),
+    new Promise((_, reject) => {
+      timer = setTimeout(() => reject(new Error(`${what} did not happen within ${ms} ms`)), ms);
+    }),
+  ]);
+}
+
+async function setUpCodex(t, extra = {}) {
+  const w = world(t);
+  const r = await runSetup({ harness: 'codex', ...w.deps(), ...extra });
+  assert.equal(r.ok, true, `setup failed: ${JSON.stringify(r.problems)}`);
+  return { w, r, dir: w.dir('codex') };
+}
+
+async function runCli(w, argv, extra = {}) {
+  const stdout = sink();
+  const stderr = sink();
+  const code = await cliMain(argv, { stdout, stderr, ...w.deps(extra) });
+  return { code, out: stdout.text, err: stderr.text, outLines: stdout.lines, errLines: stderr.lines };
+}
+
+// ============================================================ 1. core/rotate.js
+
+describe('core/rotate.js: validation, Phase 1 checks, Phase 2/3 rotation with and without mailroom', { skip: SKIP }, () => {
+  // Requirement: interface §8 invalid harness throws TypeError.
+  test('throws TypeError when harness is missing or unknown', async (t) => {
+    const { rotate } = await rotateMod();
+    const w = world(t);
+    for (const harness of [undefined, '', 'vscode', 'CLAUDE-CODE', 42]) {
+      await assert.rejects(() => rotate({ harness, ...w.deps() }), TypeError, `harness=${String(harness)}`);
+    }
+  });
+
+  // Requirement: interface §8 Phase 1 failures write nothing and return { ok: false, rotated: false, problems }.
+  test('Phase 1 failures (not set up, missing config, missing store, Node < 26, gcloud signed out, robot fail, corrupt identity) write nothing', async (t) => {
+    const { rotate } = await rotateMod();
+
+    // 1. Not set up at all
+    {
+      const w = world(t);
+      const before = snapshot(w.home);
+      const res = await rotate({ harness: 'codex', ...w.deps() });
+      assert.equal(res.ok, false);
+      assert.equal(res.rotated, false);
+      assert.ok(res.problems.length > 0);
+      assert.deepEqual(snapshot(w.home), before, 'nothing created');
+      assert.equal(w.google.published.length, 0);
+    }
+
+    // 2. Missing config.json
+    {
+      const { w, dir } = await setUpCodex(t);
+      fs.rmSync(path.join(dir, 'config.json'));
+      const before = snapshot(w.home, { skipSqliteSidecars: true });
+      const res = await rotate({ harness: 'codex', ...w.deps() });
+      assert.equal(res.ok, false);
+      assert.equal(res.rotated, false);
+      assert.ok(res.problems.length > 0);
+      assert.deepEqual(snapshot(w.home, { skipSqliteSidecars: true }), before);
+    }
+
+    // 3. Missing store.db
+    {
+      const { w, dir } = await setUpCodex(t);
+      fs.rmSync(path.join(dir, 'store.db'));
+      const before = snapshot(w.home, { skipSqliteSidecars: true });
+      const res = await rotate({ harness: 'codex', ...w.deps() });
+      assert.equal(res.ok, false);
+      assert.equal(res.rotated, false);
+      assert.ok(res.problems.length > 0);
+      assert.deepEqual(snapshot(w.home, { skipSqliteSidecars: true }), before);
+    }
+
+    // 4. Node < 26
+    {
+      const { w } = await setUpCodex(t);
+      const before = snapshot(w.home, { skipSqliteSidecars: true });
+      const res = await rotate({ harness: 'codex', ...w.deps({ nodeVersion: '24.11.0' }) });
+      assert.equal(res.ok, false);
+      assert.equal(res.rotated, false);
+      assert.ok(res.problems.some((p) => /node/i.test(p)), JSON.stringify(res.problems));
+      assert.deepEqual(snapshot(w.home, { skipSqliteSidecars: true }), before);
+    }
+
+    // 5. gcloud signed out -> problem says "run: gcloud auth login"
+    {
+      const { w } = await setUpCodex(t);
+      w.setGcloud({ helper: 'fail' });
+      const before = snapshot(w.home, { skipSqliteSidecars: true });
+      const res = await rotate({ harness: 'codex', ...w.deps() });
+      assert.equal(res.ok, false);
+      assert.equal(res.rotated, false);
+      assert.ok(res.problems.some((p) => p.includes('run: gcloud auth login')), JSON.stringify(res.problems));
+      assert.deepEqual(snapshot(w.home, { skipSqliteSidecars: true }), before);
+      assertNoSecrets(deepText(res), 'signed-out rotate result');
+    }
+
+    // 6. Robot impersonation fails
+    {
+      const { w } = await setUpCodex(t, { robot: ROBOT });
+      w.setGcloud({ impersonate: 'fail' });
+      const before = snapshot(w.home, { skipSqliteSidecars: true });
+      const res = await rotate({ harness: 'codex', ...w.deps() });
+      assert.equal(res.ok, false);
+      assert.equal(res.rotated, false);
+      assert.ok(res.problems.length > 0);
+      assert.deepEqual(snapshot(w.home, { skipSqliteSidecars: true }), before);
+      assertNoSecrets(deepText(res), 'robot-fail rotate result');
+    }
+
+    // 7. Damaged identity.json -> writes nothing and leaks nothing
+    {
+      const { w, dir } = await setUpCodex(t);
+      const file = path.join(dir, 'identity.json');
+      const broken = 'CORRUPT-IDENTITY-MARKER-112233445566 {{{';
+      fs.writeFileSync(file, broken, { mode: 0o600 });
+      const before = snapshot(w.home, { skipSqliteSidecars: true });
+      const res = await rotate({ harness: 'codex', ...w.deps() });
+      assert.equal(res.ok, false);
+      assert.equal(res.rotated, false);
+      assert.ok(res.problems.length > 0);
+      assert.deepEqual(snapshot(w.home, { skipSqliteSidecars: true }), before);
+      assert.ok(!deepText(res).includes('CORRUPT-IDENTITY-MARKER'), 'must not leak file contents');
+    }
+  });
+
+  // Requirement: identity-and-friends "New keys keep the same inbox", harness-plugins "Setup and doctor"; interface §8.
+  test('rotate with no mailroom running: rotates keys, queues rotate only for current friends, publishes card, drains outbox, doctor ok', async (t) => {
+    const { rotate } = await rotateMod();
+    const { w, dir } = await setUpCodex(t);
+    const before = identityFromFile(dir);
+
+    // Populate store: B is current friend, C is added (not friend), D was removed.
+    const store = openStore(path.join(dir, 'store.db'), { now: () => w.T });
+    befriendOn(store, before.identity, B, { now: w.T - DAY });
+    addOn(store, before.identity, C, { now: w.T - DAY });
+    befriendOn(store, before.identity, D, { now: w.T - DAY });
+    removeFriend(store, { peerId: D.id, now: w.T - 1000 });
+    store.close();
+
+    const pubMark = w.google.published.length;
+    const cap = await captureOutput(() => rotate({ harness: 'codex', ...w.deps() }));
+    assert.equal(cap.error, undefined);
+    const res = cap.result;
+    const after = identityFromFile(dir);
+
+    assert.equal(res.ok, true, JSON.stringify(res.problems));
+    assert.equal(res.rotated, true);
+    assert.deepEqual(res.problems, []);
+    assert.equal(res.harness, 'codex');
+    assert.equal(res.id, before.id, 'identity id unchanged');
+    assert.equal(res.previousCode, before.code);
+    assert.equal(res.code, after.code);
+    assert.notEqual(res.code, before.code, 'new friend code differs');
+    assert.equal(res.address, 'owner/mac-mini/codex');
+    assert.equal(res.project, PROJECT);
+    assert.equal(res.account, OWNER);
+    assert.equal(res.robot, null);
+    assert.equal(res.card, 'published');
+    assert.equal(res.friendsQueued, 1, 'only current friend B queued (not added C or removed D)');
+
+    // Check identity.json on disk: mode 0600, previous.xwingSeed matches old, NO old signing seeds!
+    if (!isWindows) assert.equal(modeOf(path.join(dir, 'identity.json')).toString(8), '600');
+    const rawId = fs.readFileSync(path.join(dir, 'identity.json'), 'utf8');
+    const idJson = JSON.parse(rawId);
+    assert.equal(idJson.id, before.identity.id.toString('hex'));
+    assert.equal(idJson.previous.xwingSeed, before.identity.xwingSeed.toString('hex'));
+    assert.equal(idJson.previous.rotatedAt, w.T);
+    assert.ok(!rawId.includes(before.identity.ed25519Seed.toString('hex')), 'no old ed25519Seed on disk');
+    assert.ok(!rawId.includes(before.identity.mldsaSeed.toString('hex')), 'no old mldsaSeed on disk');
+
+    // Check Pub/Sub publishes: 1 new card on directory, 1 rotate on messages (for B only).
+    const recent = w.google.published.slice(pubMark);
+    const dirPubs = recent.filter((p) => p.topic === 'directory');
+    const msgPubs = recent.filter((p) => p.topic === 'messages');
+    assert.equal(dirPubs.length, 1, 'one new card published');
+    const publishedCard = readCard(dirPubs[0].messages[0]);
+    assert.equal(publishedCard.id, before.id);
+    assert.equal(publishedCard.code, res.code);
+
+    assert.equal(msgPubs.length, 1, 'one rotate message published (for B only)');
+    const rotMsg = msgPubs[0].messages[0];
+    assert.deepEqual(rotMsg.attributes, { v: '1', k: 'rotate', to: idText(B.id) });
+
+    // Verify B's receiveBatch actually accepts the published rotate message!
+    const bStore = openStore(path.join(w.s.dir, 'b-store.db'), { now: () => w.T });
+    w.s.onCleanup(() => bStore.close());
+    const bLease = new Lease(bStore, { holder: 'B', renewMs: 60_000 });
+    w.s.onCleanup(() => bLease.release());
+    assert.equal(bLease.tryAcquire(), true);
+    befriendOn(bStore, B, before.identity, {
+      now: w.T - DAY,
+      cardOpts: { now: w.T - DAY, address: 'owner/mac-mini/codex', account: OWNER },
+    });
+    const got = await receive.receiveBatch({
+      lease: bLease,
+      pubsub: fakePubSub(),
+      subscription: `inbox-${idText(B.id)}`,
+      identity: B,
+      batch: [{ ackId: 'ack-1', messageId: 'm-rot', data: rotMsg.data, attributes: rotMsg.attributes }],
+      now: w.T + 1000,
+      certs,
+    });
+    assert.equal(got.results[0].result, 'applied', JSON.stringify(got.results[0]));
+    assert.equal(got.results[0].reason, 'pending');
+
+    // Lease was released and doctor reports ok with new code and unchanged inbox subscription!
+    const doc = await runDoctor({ harness: 'codex', ...w.deps() });
+    assert.equal(doc.ok, true, JSON.stringify(doc.problems));
+    assert.equal(doc.harnesses[0].id, before.id);
+    assert.equal(doc.harnesses[0].code, res.code);
+    assert.equal(doc.harnesses[0].checks.find((c) => c.name === 'mailroom').text, 'not running');
+
+    // No secrets anywhere in result or captured output!
+    assertNoSecrets(deepText(res) + '\n' + cap.written, 'rotate result & output', [...before.seedForms, ...after.seedForms]);
+  });
+
+  // Requirement: interface §8 when a live mailroom holds the lease: never steals lease; waits for mailroom ('mailroom') or reports 'pending' on timeout.
+  test('rotate while a live mailroom holds the lease: never steals lease, waits for mailroom to publish card', { timeout: 20_000 }, async (t) => {
+    const { rotate } = await rotateMod();
+    const { w, dir } = await setUpCodex(t);
+    const before = identityFromFile(dir);
+
+    const liveGoogle = fakeLiveGoogle({ emptyWaitMs: 10 });
+    const inbox = `inbox-${before.id}`;
+    const directory = `dir-${before.id}`;
+    liveGoogle.addSubscription(inbox);
+    liveGoogle.addSubscription(directory);
+
+    const roomStore = openStore(path.join(dir, 'store.db'));
+    w.s.onCleanup(() => roomStore.close());
+    const room = startMailroom({
+      store: roomStore,
+      identity: identityMod.identityReader(dir),
+      project: PROJECT,
+      address: 'owner/mac-mini/codex',
+      account: OWNER,
+      pubsub: liveGoogle.client('room'),
+      tokens: {
+        async idToken() { throw new Error('no robot'); },
+        async accessToken() { throw new Error('no access'); },
+      },
+      inboxSubscription: inbox,
+      directorySubscription: directory,
+      certs,
+      holder: 'live-room',
+      ...FAST,
+    });
+    t.after(() => room.stop());
+
+    await waitFor(
+      () => roomStore.db.prepare('SELECT holder FROM lease WHERE one = 1').get()?.holder === 'live-room',
+      { timeoutMs: 5000, what: 'live mailroom to acquire lease' },
+    );
+
+    const genBefore = roomStore.db.prepare('SELECT generation, holder FROM lease WHERE one = 1').get();
+    const rotatePubSub = liveGoogle.client('rotate-cmd');
+    const res = await rotate({
+      harness: 'codex',
+      ...w.deps({
+        now: Date.now,
+        sleep: (ms) => new Promise((r) => setTimeout(r, ms)),
+        makePubSub: () => rotatePubSub,
+        leaseWaitMs: 5000,
+        leasePollMs: 30,
+      }),
+    });
+
+    assert.equal(res.ok, true, JSON.stringify(res.problems));
+    assert.equal(res.rotated, true);
+    assert.equal(res.card, 'mailroom', 'card published by running mailroom');
+    assert.equal(rotatePubSub.publishes.length, 0, 'rotate did not publish directly while mailroom held lease');
+    assert.ok(
+      liveGoogle.published.some((p) => p.topic === 'directory' && readCard(p.message).code === res.code),
+      'live mailroom published the rotated card to directory',
+    );
+    const genAfter = roomStore.db.prepare('SELECT generation, holder FROM lease WHERE one = 1').get();
+    assert.equal(genAfter.holder, genBefore.holder, 'lease holder was never stolen');
+    assert.equal(genAfter.generation, genBefore.generation, 'lease generation unchanged');
+
+    await room.stop();
+  });
+
+  // Requirement: interface §8 timeout waiting for mailroom returns ok: false, rotated: true, card: 'pending' and warns not to run rotate again.
+  test('rotate when a lease holder never publishes times out with rotated: true, card: pending, and warning not to run rotate again', async (t) => {
+    const { rotate } = await rotateMod();
+    const { w, dir } = await setUpCodex(t);
+    const before = identityFromFile(dir);
+
+    // Hold the lease with a non-publishing holder
+    const store = openStore(path.join(dir, 'store.db'));
+    w.s.onCleanup(() => store.close());
+    const holder = new Lease(store, { holder: 'busy-mailroom', renewMs: 60_000 });
+    w.s.onCleanup(() => holder.release());
+    assert.equal(holder.tryAcquire(), true);
+    const genBefore = holder.generation;
+
+    const res = await rotate({
+      harness: 'codex',
+      ...w.deps({ now: Date.now, leaseWaitMs: 60, leasePollMs: 15 }),
+    });
+    const after = identityFromFile(dir);
+
+    assert.equal(res.ok, false);
+    assert.equal(res.rotated, true);
+    assert.equal(res.card, 'pending');
+    assert.equal(res.id, before.id);
+    assert.equal(res.code, after.code);
+    assert.equal(res.previousCode, before.code);
+    assert.ok(res.problems.some((p) => /do not run.*rotate.*again|don't run.*rotate/i.test(p)), JSON.stringify(res.problems));
+    assert.equal(store.db.prepare('SELECT generation FROM lease WHERE one = 1').get().generation, genBefore, 'lease never stolen');
+  });
+});
+
+// ============================================================ 2. core/cli.js (`agent-msg rotate`)
+
+describe('core/cli.js: agent-msg rotate --harness <h>', { skip: SKIP }, () => {
+  // Requirement: interface §9 usage errors exit 2 with usage naming rotate and the four harnesses.
+  for (const argv of [
+    ['rotate'],
+    ['rotate', '--harness'],
+    ['rotate', '--harness', 'vscode'],
+    ['rotate', '--harness', 'codex', '--harness', 'orca'],
+    ['rotate', '--harness', 'codex', '--bogus', '1'],
+  ]) {
+    test(`usage error ${JSON.stringify(argv)} exits 2 without writing or running gcloud`, async (t) => {
+      const w = world(t);
+      const res = await runCli(w, argv);
+      assert.equal(res.code, 2, res.err);
+      assert.ok(res.err.includes('rotate'), `usage must name rotate: ${res.err}`);
+      for (const h of HARNESS_NAMES) assert.ok(res.err.includes(h), `usage must name ${h}`);
+      assert.equal(fs.existsSync(path.join(w.home, '.agent-msg')), false, 'nothing written');
+      assert.deepEqual(w.gcloudRuns(), [], 'gcloud not run');
+    });
+  }
+
+  // Requirement: interface §9 exit 0 output lines and no secrets.
+  test('agent-msg rotate --harness codex exits 0 with all required lines and no secrets', async (t) => {
+    const { w, dir } = await setUpCodex(t);
+    const before = identityFromFile(dir);
+    const store = openStore(path.join(dir, 'store.db'), { now: () => w.T });
+    befriendOn(store, before.identity, B, { now: w.T - DAY });
+    store.close();
+
+    const res = await runCli(w, ['rotate', '--harness', 'codex']);
+    assert.equal(res.code, 0, res.err);
+    const after = identityFromFile(dir);
+
+    assert.ok(res.outLines.includes('agent-msg rotate: codex'), res.out);
+    assert.ok(res.outLines.includes(`id: ${before.id}`), res.out);
+    assert.ok(res.outLines.includes('address: owner/mac-mini/codex'), res.out);
+    assert.ok(res.outLines.includes(`project: ${PROJECT}`), res.out);
+    assert.ok(res.outLines.includes(`account: ${OWNER}`), res.out);
+    assert.ok(res.outLines.some((l) => l.startsWith('card: ')), res.out);
+    assert.ok(res.outLines.includes('rotate notices: 1 queued (1 published, 0 pending)'), res.out);
+    assert.ok(!res.out.includes('friends notified:'), res.out);
+    assert.ok(res.outLines.includes(`previous friend code: ${before.code}`), res.out);
+    assert.ok(res.outLines.includes(`new friend code: ${after.code}`), res.out);
+    assert.ok(/confirm/i.test(res.out), `expected reminder to confirm on each friend side: ${res.out}`);
+    assertNoSecrets(res.out + '\n' + res.err, 'cli rotate output', [...before.seedForms, ...after.seedForms]);
+  });
+
+  // Requirement: interface §9 exit 1 on failure (phase 1 vs phase 3 with rotated: true), no secrets.
+  test('agent-msg rotate exits 1 with problem: on failure, and prints new friend code only when rotated is true', async (t) => {
+    // Phase 1 failure (signed out) -> no new friend code
+    {
+      const { w, dir } = await setUpCodex(t);
+      const before = identityFromFile(dir);
+      w.setGcloud({ helper: 'fail' });
+      const res = await runCli(w, ['rotate', '--harness', 'codex']);
+      assert.equal(res.code, 1);
+      assert.ok(res.errLines.some((l) => l.startsWith('problem: ') && l.includes('run: gcloud auth login')), res.err);
+      assert.ok(!(res.out + res.err).includes('new friend code:'), 'must not print new friend code when not rotated');
+      assertNoSecrets(res.out + '\n' + res.err, 'cli phase-1 failure', before.seedForms);
+    }
+
+    // Phase 3 failure (publish denied after local rotation) -> exit 1, problem:, AND new friend code
+    {
+      const { w, dir } = await setUpCodex(t);
+      const before = identityFromFile(dir);
+      w.google.fail('publish', { code: 'PERMISSION_DENIED' });
+      const res = await runCli(w, ['rotate', '--harness', 'codex']);
+      const after = identityFromFile(dir);
+      assert.equal(res.code, 1);
+      assert.ok(res.errLines.some((l) => l.startsWith('problem: ')), res.err);
+      assert.ok((res.out + res.err).includes(`new friend code: ${after.code}`), `expected new friend code:\nOUT:\n${res.out}\nERR:\n${res.err}`);
+      assertNoSecrets(res.out + '\n' + res.err, 'cli phase-3 failure', [...before.seedForms, ...after.seedForms]);
+    }
+  });
+});
+
+// ============================================================ 3. End-to-end two-tool-server live rotation
+
+describe('End-to-end two-tool-server key rotation without restarting either server', () => {
+  // Requirement: identity-and-friends "New keys keep the same inbox" (all four scenarios),
+  // harness-plugins "The same tools everywhere", interface §1-8.
+  test('A rotates while both A and B tool servers stay running: whoami updates, unconfirmed rejected, in-flight old-key mail opens, confirm switches keys and bidirectional mail flows', { timeout: 90_000 }, async (t) => {
+    const { rotate } = await rotateMod();
+    const s = scratch(t, 'issue18-e2e-');
+    const SESSION_A = 'e2e-session-a-18';
+    const SESSION_B = 'e2e-session-b-18';
+
+    function makeHome(name, harness, { machine, account }) {
+      const home = path.join(s.dir, name);
+      const dir = path.join(home, '.agent-msg', harness);
+      const identity = loadOrCreateIdentity(dir);
+      fs.writeFileSync(
+        path.join(dir, 'config.json'),
+        JSON.stringify({ v: 1, harness, person: 'owner', machine, project: PROJECT, account, robot: null }, null, 2) + '\n',
+      );
+      const id = idText(identity.id);
+      return {
+        home,
+        dir,
+        harness,
+        identity,
+        id,
+        code: friendCode({ id: identity.id, ...cardKeys(identity) }),
+        address: `owner/${machine}/${harness}`,
+        account,
+      };
+    }
+
+    const a = makeHome('home-a', 'claude-code', { machine: 'mac-a', account: 'a-msg@example.com' });
+    const b = makeHome('home-b', 'codex', { machine: 'mac-b', account: 'b-msg@example.com' });
+    const google = fakeLiveGoogle({ emptyWaitMs: 20 });
+    for (const x of [a, b]) {
+      google.addSubscription(`inbox-${x.id}`);
+      google.addSubscription(`dir-${x.id}`);
+    }
+
+    const checkA = openStore(path.join(a.dir, 'store.db'));
+    const checkB = openStore(path.join(b.dir, 'store.db'));
+    s.onCleanup(() => checkA.close());
+    s.onCleanup(() => checkB.close());
+
+    const TOKENS = {
+      async idToken() { throw new Error('no robot'); },
+      async accessToken() { return 'fake-e2e-token'; },
+    };
+
+    const ends = [];
+    const allToolText = [];
+    const start = async (who) => {
+      const { input, output } = mcpStreams();
+      const client = mcpClient(input, output, { timeoutMs: 20_000 });
+      const errors = [];
+      const server = await startToolServer({
+        harness: who.harness,
+        home: who.home,
+        input,
+        output,
+        pubsub: google.client(who.harness),
+        tokens: TOKENS,
+        certs,
+        mailroom: { ...FAST, onError: (e) => errors.push(e) },
+      });
+      ends.push(async () => {
+        client.end();
+        await within(server.closed, 10_000, `${who.harness} closed`);
+      });
+      await client.initialize();
+      const callText = async (name, args = {}) => {
+        const text = await client.text(name, args);
+        allToolText.push(text);
+        return text;
+      };
+      return { client, callText, server, errors };
+    };
+
+    try {
+      const srvA = await start(a);
+      const srvB = await start(b);
+
+      // 1. Both chats set kb/home via whoami.
+      const wA1 = await srvA.callText('whoami', { bot: 'kb', chat_ticket: issueTicket(checkA, { chat: SESSION_A }) });
+      assert.ok(wA1.includes(a.code), wA1);
+      const wB1 = await srvB.callText('whoami', { bot: 'kb', chat_ticket: issueTicket(checkB, { chat: SESSION_B }) });
+      assert.ok(wB1.includes(b.code), wB1);
+
+      // Wait for cards and befriend each other.
+      await waitFor(() => getCard(checkA, { code: b.code }) !== null, { timeoutMs: 15_000, what: "B's card on A" });
+      await waitFor(() => getCard(checkB, { code: a.code }) !== null, { timeoutMs: 15_000, what: "A's card on B" });
+      await srvA.callText('friends', { action: 'add', code: b.code });
+      await srvB.callText('friends', { action: 'add', code: a.code });
+      await waitFor(
+        async () => (await srvA.callText('friends', { action: 'list' })).includes(' — friend — ') &&
+          (await srvB.callText('friends', { action: 'list' })).includes(' — friend — '),
+        { timeoutMs: 15_000, what: 'mutual friendship on A and B' },
+      );
+
+      // 2. Rotate A's keys while BOTH tool servers stay running (NO restart!).
+      const rotRes = await rotate({
+        harness: 'claude-code',
+        home: a.home,
+        nodeVersion: '26.11.1',
+        tokens: TOKENS,
+        makePubSub: () => google.client('rotate-a'),
+        leaseWaitMs: 10_000,
+        leasePollMs: 30,
+      });
+      assert.equal(rotRes.ok, true, JSON.stringify(rotRes.problems));
+      assert.equal(rotRes.rotated, true);
+      assert.equal(rotRes.id, a.id, 'A keeps the same identity id');
+      assert.equal(rotRes.card, 'mailroom', "A's live tool server published the new card");
+      assert.equal(rotRes.friendsQueued, 1);
+      const newCodeA = rotRes.code;
+      assert.notEqual(newCodeA, a.code);
+      const newIdentityA = readIdentity(a.dir);
+
+      // 3. A's running tool server immediately returns the new friend code from whoami!
+      const wA2 = await srvA.callText('whoami', { chat_ticket: issueTicket(checkA, { chat: SESSION_A }) });
+      assert.ok(wA2.includes(newCodeA), `running A whoami must show new code ${newCodeA}: ${wA2}`);
+
+      // Wait for A's rotate notice to arrive on B and show up in B's friends list.
+      await waitFor(
+        async () => (await srvB.callText('friends', { action: 'list' })).includes(`pending rotation ${newCodeA}`),
+        { timeoutMs: 15_000, what: "A's pending rotation in B's friends list" },
+      );
+
+      // 4. Before B confirms:
+      // 4a. A sends a notice signed with A's NEW keys -> B refuses & logs it; B's inbox stays empty!
+      const earlySend = await srvA.callText('send', {
+        to: `${b.address}/kb`,
+        body: 'before confirm from A new keys',
+        chat_ticket: issueTicket(checkA, { chat: SESSION_A }),
+      });
+      assert.ok(earlySend.includes('published'), earlySend);
+      await waitFor(
+        () => checkB.auditLog().some((l) => l.direction === 'in' && l.result === 'refused: signature'),
+        { timeoutMs: 15_000, what: 'B refusing notice signed with unconfirmed new keys' },
+      );
+      const bInboxBefore = await srvB.callText('inbox', { chat_ticket: issueTicket(checkB, { chat: SESSION_B }) });
+      assert.ok(!bInboxBefore.includes('before confirm from A new keys'), `unconfirmed notice leaked to B inbox: ${bInboxBefore}`);
+
+      // 4b. Meanwhile B sends a notice to A -> sealed to A's OLD pinned X-Wing key -> A opens with previous.xwingSeed!
+      const inFlightSend = await srvB.callText('send', {
+        to: `${a.address}/kb`,
+        body: 'in flight to A old key',
+        chat_ticket: issueTicket(checkB, { chat: SESSION_B }),
+      });
+      assert.ok(inFlightSend.includes('published'), inFlightSend);
+      const aInboxInFlight = await waitFor(
+        async () => {
+          const text = await srvA.callText('inbox', { chat_ticket: issueTicket(checkA, { chat: SESSION_A }) });
+          return text.includes('in flight to A old key') ? text : null;
+        },
+        { timeoutMs: 15_000, what: 'A reading notice sealed to previous X-Wing key' },
+      );
+      assert.ok(aInboxInFlight.includes('in flight to A old key'));
+
+      // 5. B's owner confirms A's new friend code via friends confirm!
+      const confirmRes = await srvB.client.call('friends', { action: 'confirm', code: newCodeA });
+      assert.ok(!confirmRes.isError, JSON.stringify(confirmRes));
+      const confirmText = confirmRes.content.map((c) => c.text).join('');
+      allToolText.push(confirmText);
+      assert.ok(confirmText.includes(a.address), confirmText);
+
+      const bListAfter = await srvB.callText('friends', { action: 'list' });
+      assert.ok(bListAfter.includes(newCodeA), bListAfter);
+      assert.ok(!bListAfter.includes('pending rotation'), bListAfter);
+
+      // 6. After B confirms:
+      // 6a. A sends a notice signed with A's NEW keys -> B reads it in inbox!
+      const postSend = await srvA.callText('send', {
+        to: `${b.address}/kb`,
+        body: 'after confirm from A new keys',
+        chat_ticket: issueTicket(checkA, { chat: SESSION_A }),
+      });
+      assert.ok(postSend.includes('published'), postSend);
+      const bInboxAfter = await waitFor(
+        async () => {
+          const text = await srvB.callText('inbox', { chat_ticket: issueTicket(checkB, { chat: SESSION_B }) });
+          return text.includes('after confirm from A new keys') ? text : null;
+        },
+        { timeoutMs: 15_000, what: 'B reading A notice after confirm' },
+      );
+      assert.ok(bInboxAfter.includes('after confirm from A new keys'));
+
+      // 6b. B replies -> sealed to A's NEW X-Wing key -> A reads it in its unchanged inbox!
+      const replySend = await srvB.callText('send', {
+        to: `${a.address}/kb`,
+        body: 'reply sealed to A new key',
+        chat_ticket: issueTicket(checkB, { chat: SESSION_B }),
+      });
+      assert.ok(replySend.includes('published'), replySend);
+      const aInboxReply = await waitFor(
+        async () => {
+          const text = await srvA.callText('inbox', { chat_ticket: issueTicket(checkA, { chat: SESSION_A }) });
+          return text.includes('reply sealed to A new key') ? text : null;
+        },
+        { timeoutMs: 15_000, what: 'A reading B reply sealed to new key' },
+      );
+      assert.ok(aInboxReply.includes('reply sealed to A new key'));
+
+      // 7. Secret hygiene: no old or new private seeds in any tool output, and no old signing seeds on disk.
+      const combined = allToolText.join('\n');
+      assertNoSecret(combined, a.identity, 'tool outputs (old A)');
+      assertNoSecret(combined, newIdentityA, 'tool outputs (new A)');
+      assertNoSecret(combined, b.identity, 'tool outputs (B)');
+      const rawA = fs.readFileSync(path.join(a.dir, 'identity.json'), 'utf8');
+      assert.ok(!rawA.includes(a.identity.ed25519Seed.toString('hex')), 'no old ed25519Seed in A identity.json');
+      assert.ok(!rawA.includes(a.identity.mldsaSeed.toString('hex')), 'no old mldsaSeed in A identity.json');
+      assert.deepEqual(srvA.errors, [], 'no mailroom errors on A');
+      assert.deepEqual(srvB.errors, [], 'no mailroom errors on B');
+    } finally {
+      for (const end of ends) await end();
+    }
+  });
+});

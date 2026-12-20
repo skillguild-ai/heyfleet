@@ -1084,10 +1084,10 @@ test('friends remove of a code nobody knows: not a friend', T, async (t) => {
 
 test('friends with another action is refused', T, async (t) => {
   const ctx = home(t);
-  for (const action of ['confirm', 'LIST', '', 3]) {
+  for (const action of ['rotate', 'LIST', '', 3]) {
     const out = await ctx.tools.friends({ action, code: codeOf(C) });
     assert.equal(out.status, 'refused');
-    assert.equal(out.text, 'action must be list, add or remove');
+    assert.equal(out.text, 'action must be list, add, remove or confirm');
   }
 });
 

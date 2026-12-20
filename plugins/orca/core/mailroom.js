@@ -23,7 +23,9 @@ import { setTimeout as delay } from 'node:timers/promises';
 import { performance } from 'node:perf_hooks';
 import { Lease, LEASE_LOST } from './lease.js';
 import { runInbox } from './receive.js';
-import { readDirectory, startCardRefresh } from './directory.js';
+import { readDirectory, startCardRefresh, cardKeys } from './directory.js';
+import { friendCode } from './friend-code.js';
+import { resolveIdentity } from './identity.js';
 import { runOutbox } from './outbox.js';
 import { createPublisher } from './publisher.js';
 import { backoffMs } from './pubsub.js';
@@ -136,13 +138,24 @@ export function startMailroom({
     }
   }
 
-  async function outboxLoop(signal) {
+  const currentCode = () => {
+    const current = resolveIdentity(identity);
+    return friendCode({ id: current.id, ...cardKeys(current) });
+  };
+
+  async function outboxLoop(signal, refresh) {
     const handler = createPublisher({ lease, identity, pubsub, account, robot, tokens, clock });
     const newest = store.db.prepare(`SELECT max(seq) AS seq FROM outbox WHERE status = 'pending'`);
     let seen = 0;
+    let lastCode = currentCode();
     let lastFull = -Infinity;
     let errors = 0;
     while (!signal.aborted) {
+      const code = currentCode();
+      if (code !== lastCode) {
+        lastCode = code;
+        refresh.kick();
+      }
       const pending = newest.get().seq ?? 0;
       // Intervals run on real elapsed time; `clock` is for message times.
       const due = performance.now() - lastFull >= retryMs;
@@ -189,7 +202,7 @@ export function startMailroom({
         session.abort(); // a loop that ends takes the others with it
       });
     try {
-      await Promise.all([guard(inboxLoop), guard(directoryLoop), guard(outboxLoop)]);
+      await Promise.all([guard(inboxLoop), guard(directoryLoop), guard((s) => outboxLoop(s, refresh))]);
     } finally {
       refresh.stop();
       stopAll.signal.removeEventListener('abort', onStop);

@@ -1,10 +1,12 @@
 // The identity of one harness on one machine (design.md "On each machine"):
 // ~/.agent-msg/<harness>/identity.json holds the identity id and three
-// 32-byte seeds (X-Wing, Ed25519, ML-DSA-65). Only the owner may read it:
-// mode 0600 on macOS and Linux. On Windows, Node's file mode cannot express
-// it, so icacls sets access for the current user alone, with inheritance
-// removed: on the folder before the file is created, and on identity.json
-// again at every load. The Windows path is not tested on this Mac.
+// 32-byte seeds (X-Wing, Ed25519, ML-DSA-65), plus after a key rotation
+// `previous: { xwingSeed, rotatedAt }` for opening in-flight mail only (no
+// old signing seeds stay on disk). Only the owner may read it: mode 0600 on
+// macOS and Linux. On Windows, Node's file mode cannot express it, so icacls
+// sets access for the current user alone, with inheritance removed: on the
+// folder before the file is created, and on identity.json again at every load.
+// The Windows path is not tested on this Mac.
 
 import fs from 'node:fs';
 import os from 'node:os';
@@ -87,6 +89,88 @@ function ownerOnly(target, { folder = false } = {}) {
   execFileSync('icacls', [target, '/inheritance:r', '/grant:r', grant], options);
 }
 
+// Atomically replaces `file` via a private temporary file + rename so it is
+// never half-written and stays owner-only.
+function writeAtomic(file, object) {
+  const tmp = `${file}.${process.pid}.${randomBytes(6).toString('hex')}.tmp`;
+  const fd = fs.openSync(tmp, 'wx', 0o600);
+  try {
+    if (!WINDOWS) fs.fchmodSync(fd, 0o600);
+    fs.writeFileSync(fd, `${JSON.stringify(object)}\n`);
+    fs.fsyncSync(fd);
+  } finally {
+    fs.closeSync(fd);
+  }
+  try {
+    if (WINDOWS) ownerOnly(tmp);
+    fs.renameSync(tmp, file);
+    if (WINDOWS) ownerOnly(file);
+  } catch (error) {
+    fs.rmSync(tmp, { force: true });
+    throw error;
+  }
+}
+
+const NEXT_IDENTITY_FILE = 'identity.next.json';
+
+export function prepareRotation(dir, { now = Date.now() } = {}) {
+  if (!Number.isSafeInteger(now) || now < 0) {
+    throw new TypeError('now must be a non-negative safe integer');
+  }
+  const file = path.join(dir, IDENTITY_FILE);
+  if (!fs.existsSync(file)) throw identityError(`${file} does not exist`);
+  const previous = load(file);
+  const next = {
+    v: 1,
+    id: previous.id.toString('hex'),
+    xwingSeed: randomBytes(32).toString('hex'),
+    ed25519Seed: randomBytes(32).toString('hex'),
+    mldsaSeed: randomBytes(32).toString('hex'),
+    previous: {
+      xwingSeed: previous.xwingSeed.toString('hex'),
+      rotatedAt: now,
+    },
+  };
+  const nextFile = path.join(dir, NEXT_IDENTITY_FILE);
+  writeAtomic(nextFile, next);
+  return { previous, current: parse(nextFile), nextFile };
+}
+
+export function finishRotation(dir) {
+  const file = path.join(dir, IDENTITY_FILE);
+  const nextFile = path.join(dir, NEXT_IDENTITY_FILE);
+  if (!fs.existsSync(nextFile)) throw identityError(`${nextFile} does not exist`);
+  // Validate staged file before replacing identity.json.
+  parse(nextFile);
+  fs.renameSync(nextFile, file);
+  if (WINDOWS) ownerOnly(file);
+  return parse(file);
+}
+
+export function rotateIdentity(dir, { now = Date.now() } = {}) {
+  const { previous } = prepareRotation(dir, { now });
+  const current = finishRotation(dir);
+  return { previous, current };
+}
+
+export function identityReader(dir) {
+  const file = path.join(dir, IDENTITY_FILE);
+  let cached = null;
+  let tag = null;
+  return function readCurrentIdentity() {
+    const st = fs.statSync(file);
+    const nextTag = `${st.ino}:${st.mtimeMs}:${st.ctimeMs}:${st.size}`;
+    if (cached && tag === nextTag) return cached;
+    cached = parse(file);
+    tag = nextTag;
+    return cached;
+  };
+}
+
+export function resolveIdentity(identity) {
+  return typeof identity === 'function' ? identity() : identity;
+}
+
 // Reads <dir>/identity.json without creating or changing anything (no mkdir,
 // no chmod, no icacls): null when there is none. For doctor, and for setup's
 // checks before it writes.
@@ -110,7 +194,7 @@ function parse(file) {
     // The parser's message can quote the file, so it is not passed on.
     throw identityError(`${file} is not valid JSON`);
   }
-  if (parsed === null || typeof parsed !== 'object') {
+  if (parsed === null || typeof parsed !== 'object' || Array.isArray(parsed)) {
     throw identityError(`${file} does not hold an identity`);
   }
   const identity = {};
@@ -120,6 +204,22 @@ function parse(file) {
       throw identityError(`${file}: ${name} is missing or not ${size} bytes`);
     }
     identity[name] = Buffer.from(value, 'hex');
+  }
+  if (parsed.previous === undefined || parsed.previous === null) {
+    identity.previous = null;
+  } else {
+    const prev = parsed.previous;
+    if (typeof prev !== 'object' || Array.isArray(prev)) {
+      throw identityError(`${file}: previous is invalid`);
+    }
+    const seed = prev.xwingSeed;
+    if (typeof seed !== 'string' || !/^[0-9a-f]*$/.test(seed) || seed.length !== 64) {
+      throw identityError(`${file}: previous.xwingSeed is missing or not 32 bytes`);
+    }
+    if (!Number.isSafeInteger(prev.rotatedAt) || prev.rotatedAt < 0) {
+      throw identityError(`${file}: previous.rotatedAt is invalid`);
+    }
+    identity.previous = { xwingSeed: Buffer.from(seed, 'hex'), rotatedAt: prev.rotatedAt };
   }
   return identity;
 }

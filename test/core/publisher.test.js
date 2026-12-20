@@ -936,8 +936,13 @@ test('R4 review reproduction: a friend removed while the ID token is pending: no
   assert.equal(pubsub.calls.length, 0, 'nothing published');
 });
 
-test('R4: a friend whose stored card changed to another code while the ID token is pending: nothing published, not friends yet', T, async (t) => {
+// Issue 18: friendships now pin keys in friends.pinned_keys so an unconfirmed
+// newer card in `cards` no longer breaks sending to a pinned friend; this test
+// covers the pre-18 fallback row (pinned_keys = NULL) whose `cards` row changes
+// while the ID token is pending.
+test('R4: a pre-18 friend row (no pinned_keys) whose stored card changed to another code while the ID token is pending: nothing published, not friends yet', T, async (t) => {
   const ctx = sender(t);
+  ctx.store.db.prepare('UPDATE friends SET pinned_keys = NULL WHERE id = ?').run(idText(B.id));
   const pubsub = pubsubStub();
   const tokens = tokensStub({ during: () => { putCard(ctx.store, B2, { now: T0 - HOUR }); } });
   const result = await publisher(ctx, { pubsub, tokens, account: OWNER, robot: ROBOT })(noticeRow());

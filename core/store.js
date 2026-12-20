@@ -3,6 +3,10 @@
 // writes. A busy timeout makes a second writer wait instead of failing.
 
 import { DatabaseSync } from 'node:sqlite';
+import { readCard } from './directory.js';
+import { encodeKeys } from './friends.js';
+
+const CARD_ATTRS = Object.freeze({ v: '1', k: 'card' });
 
 const BUSY_TIMEOUT_MS = 5000;
 const SQLITE_BUSY = 5;
@@ -14,6 +18,7 @@ CREATE TABLE IF NOT EXISTS friends (
   code TEXT,
   pinned_keys BLOB,
   previous_keys BLOB,
+  address TEXT,
   state TEXT,
   account_last_seen TEXT,
   owner_added_at INTEGER,
@@ -55,6 +60,7 @@ CREATE TABLE IF NOT EXISTS refused (
   message_id TEXT NOT NULL,
   from_id TEXT NOT NULL,
   expires INTEGER NOT NULL,
+  reason TEXT,
   PRIMARY KEY (message_id, from_id)
 );
 CREATE TABLE IF NOT EXISTS announced (
@@ -156,6 +162,12 @@ export function inTransaction(store, fn) {
 // leaves an older table as it was, so each missing column is added here, in
 // the same transaction as the schema. Running it again changes nothing.
 const ADDED_COLUMNS = {
+  friends: [
+    ['address', 'TEXT'],
+  ],
+  refused: [
+    ['reason', 'TEXT'],
+  ],
   messages: [
     ['from_bot', 'TEXT'],
     ['from_address', 'TEXT'],
@@ -183,6 +195,33 @@ function upgradeAttempts(db) {
     DROP TABLE attempts_before_chats;`);
 }
 
+// Backfills pinned_keys and address on existing friendships whose pins were
+// empty before issue 18, using only cards that match the stored id and code.
+// Mismatched or damaged cards are left untouched so mismatches stay refused.
+function backfillPinnedFriends(db) {
+  const rows = db
+    .prepare(
+      `SELECT f.id, f.code, f.pinned_keys, f.address, c.data AS card_data
+       FROM friends f JOIN cards c ON c.id = f.id
+       WHERE f.state = 'friend' AND f.code IS NOT NULL AND (f.pinned_keys IS NULL OR f.address IS NULL)`,
+    )
+    .all();
+  const update = db.prepare(
+    `UPDATE friends SET pinned_keys = COALESCE(pinned_keys, ?), address = COALESCE(address, ?) WHERE id = ?`,
+  );
+  for (const r of rows) {
+    if (!(r.card_data instanceof Uint8Array)) continue;
+    let card;
+    try {
+      card = readCard({ data: r.card_data, attributes: CARD_ATTRS });
+    } catch {
+      continue;
+    }
+    if (card.code !== r.code) continue;
+    update.run(encodeKeys(card.keys), card.address, r.id);
+  }
+}
+
 function upgrade(db) {
   upgradeAttempts(db);
   for (const [table, columns] of Object.entries(ADDED_COLUMNS)) {
@@ -191,6 +230,7 @@ function upgrade(db) {
       if (!have.has(name)) db.exec(`ALTER TABLE ${table} ADD COLUMN ${name} ${type}`);
     }
   }
+  backfillPinnedFriends(db);
 }
 
 export function openStore(file, { now = Date.now } = {}) {

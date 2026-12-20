@@ -18,7 +18,16 @@ import { randomBytes } from 'node:crypto';
 import { cleanText, TOO_LONG } from './clean-text.js';
 import { cardKeys, getCard } from './directory.js';
 import { friendCode } from './friend-code.js';
-import { idText, idFromText, removeFriend } from './friends.js';
+import { resolveIdentity } from './identity.js';
+import {
+  idText,
+  idFromText,
+  removeFriend,
+  pinnedKeys,
+  pinnedAddress,
+  pendingRotations,
+  confirmRotation,
+} from './friends.js';
 import { enqueue, waitForResult } from './outbox.js';
 import { readInbox } from './notices.js';
 import { inTransaction } from './store.js';
@@ -106,7 +115,10 @@ export function createTools({
   onInboxRead,
 } = {}) {
   const label = robot ?? account;
-  const ownCode = friendCode({ id: identity.id, ...cardKeys(identity) });
+  const ownCode = () => {
+    const current = resolveIdentity(identity);
+    return friendCode({ id: current.id, ...cardKeys(current) });
+  };
   const wait = (requestId) => waitForResult(store, requestId, { timeoutMs: submitTimeoutMs, pollMs });
 
   // ------------------------------------------------------------ whoami
@@ -116,20 +128,21 @@ export function createTools({
   // it sets the chat's identity, once; a pair another chat holds moves here.
   const identityOf = (chat) => (typeof chat === 'string' && chat !== '' ? chatIdentity(store, chat) : null);
   const fullAddress = (identity) => `${address}/${identity.bot}/${identity.name}`;
-  const whoText = (own, identity, extra) =>
+  const whoText = (own, identity, code, extra) =>
     [
       `address: ${own}`,
       identity ? `this chat: ${identity.bot}/${identity.name}` : 'this chat: no identity (a temporary chat: it can send with reply_to, and receives nothing)',
-      `friend code: ${ownCode}`,
+      `friend code: ${code}`,
       `account: ${label}`,
       ...(extra ? [extra] : []),
     ].join('\n');
 
   async function whoami({ bot, chat: name } = {}, { chat } = {}) {
+    const code = ownCode();
     const held = identityOf(chat);
     if (bot === undefined || bot === null) {
       const own = held ? fullAddress(held) : address;
-      return { status: 'ok', address: own, code: ownCode, account: label, identity: held, text: whoText(own, held) };
+      return { status: 'ok', address: own, code, account: label, identity: held, text: whoText(own, held, code) };
     }
     const wanted = { bot, name: name === undefined || name === null ? HOME : name };
     if (!isName(wanted.bot) || !isName(wanted.name)) {
@@ -139,10 +152,10 @@ export function createTools({
       return {
         status: 'no-identity',
         address,
-        code: ownCode,
+        code,
         account: label,
         identity: null,
-        text: whoText(address, null, 'not set: this harness did not say which chat calls, so this chat has no identity and cannot set one here'),
+        text: whoText(address, null, code, 'not set: this harness did not say which chat calls, so this chat has no identity and cannot set one here'),
       };
     }
     const { status } = setChat(store, { chat, bot: wanted.bot, name: wanted.name, now: clock(), log });
@@ -154,7 +167,7 @@ export function createTools({
       };
     }
     const own = fullAddress(wanted);
-    return { status, address: own, code: ownCode, account: label, identity: wanted, text: whoText(own, wanted) };
+    return { status, address: own, code, account: label, identity: wanted, text: whoText(own, wanted, code) };
   }
 
   // ------------------------------------------------------------ send
@@ -167,8 +180,10 @@ export function createTools({
   });
 
   function sendResult(payload, outcome) {
-    const card = getCard(store, { id: idText(Buffer.from(payload.to, 'hex')) }, { now: clock() });
-    const harness = card?.address.split('/')[2];
+    const toId = idText(Buffer.from(payload.to, 'hex'));
+    const now = clock();
+    const addr = pinnedAddress(store, toId, { now }) ?? getCard(store, { id: toId }, { now })?.address;
+    const harness = addr?.split('/')[2];
     const messageId = payload.messageId;
     if (outcome.status === 'timeout') return unknown('still waiting for the mailroom', messageId);
     const result = outcome.result ?? {};
@@ -188,13 +203,16 @@ export function createTools({
     };
   }
 
-  // The friend at an address prefix: a friend whose code is the code of a
-  // stored card with that address.
+  // The friend at an address prefix: resolved from pinned address and pinned
+  // keys (falling back to a matching card for pre-18 rows), so an unconfirmed
+  // newer card in `cards` does not break sending before confirmation.
   function friendAt(prefix) {
+    const now = clock();
     const rows = store.db.prepare(`SELECT id, code FROM friends WHERE state = 'friend'`).all();
     for (const { id, code } of rows) {
-      const card = getCard(store, { id }, { now: clock() });
-      if (card && card.address === prefix && card.code === code) return card;
+      const addr = pinnedAddress(store, id, { now });
+      const keys = pinnedKeys(store, id, { now });
+      if (addr === prefix && keys !== null) return { id, address: addr, code };
     }
     return null;
   }
@@ -310,13 +328,32 @@ export function createTools({
       .map((row) => ({ requestId: row.request_id, code: JSON.parse(row.payload)?.code }));
 
   function list() {
+    const now = clock();
     const entries = [];
     const listed = new Set();
-    const rows = store.db.prepare(`SELECT id, code, state FROM friends WHERE state IN ('friend', 'added')`).all();
+    const rows = store.db.prepare(`SELECT id, code, state, account_last_seen FROM friends WHERE state IN ('friend', 'added')`).all();
     for (const row of rows) {
-      const card = getCard(store, { id: row.id }, { now: clock() });
+      const card = getCard(store, { id: row.id }, { now });
       const match = card && card.code === row.code ? card : null;
-      entries.push({ address: match?.address ?? null, code: row.code, state: row.state, account: match?.account ?? null });
+      const addr = row.state === 'friend' ? pinnedAddress(store, row.id, { now }) : match?.address ?? null;
+      const entry = {
+        address: addr,
+        code: row.code,
+        state: row.state,
+        account: match?.account ?? row.account_last_seen ?? null,
+      };
+      if (row.state === 'friend') {
+        const [pending] = pendingRotations(store, { peerId: row.id, now });
+        if (pending) {
+          entry.pendingRotation = {
+            code: pending.code,
+            account: pending.account,
+            created: pending.created,
+            expires: pending.expires,
+          };
+        }
+      }
+      entries.push(entry);
       listed.add(row.code);
     }
     for (const { code } of pendingAdds()) {
@@ -332,16 +369,22 @@ export function createTools({
       }
       return x.code < y.code ? -1 : x.code > y.code ? 1 : 0;
     });
-    const line = (f) => `${f.address ?? '(no card yet)'} — ${f.state} — ${f.code}${f.account ? ` — account ${f.account}` : ''}`;
+    const line = (f) => {
+      let text = `${f.address ?? '(no card yet)'} — ${f.state} — ${f.code}${f.account ? ` — account ${f.account}` : ''}`;
+      if (f.pendingRotation) {
+        text += ` — pending rotation ${f.pendingRotation.code}${f.pendingRotation.account ? ` (account ${f.pendingRotation.account})` : ''}`;
+      }
+      return text;
+    };
     return { friends: entries, text: entries.length === 0 ? 'no friends yet' : entries.map(line).join('\n') };
   }
 
   async function add(code) {
-    if (code === ownCode) return { status: 'refused', text: "that is this identity's own code" };
+    if (code === ownCode()) return { status: 'refused', text: "that is this identity's own code" };
     const card = cardByCode(code);
     const friend = friendByCode(code);
     if (friend?.state === 'friend') {
-      return { status: 'already-friends', text: `already friends with ${card?.address ?? code}` };
+      return { status: 'already-friends', text: `already friends with ${pinnedAddress(store, friend.id, { now: clock() }) ?? card?.address ?? code}` };
     }
     const requestId = enqueue(store, { kind: 'add', payload: { code } });
     kick();
@@ -368,6 +411,7 @@ export function createTools({
 
   function remove(code) {
     return inTransaction(store, () => {
+      const now = clock();
       const { changes } = store.db
         .prepare(
           `UPDATE outbox SET status = 'done', result = ?
@@ -377,22 +421,46 @@ export function createTools({
       const friend = friendByCode(code);
       const card = cardByCode(code);
       const id = friend?.id ?? card?.id ?? null;
+      const addr = friend ? pinnedAddress(store, friend.id, { now }) : null;
       let removed = Number(changes) > 0;
       if (id !== null) {
-        const { outcome } = removeFriend(store, { peerId: idFromText(id), now: clock() });
+        const { outcome } = removeFriend(store, { peerId: idFromText(id), now });
         removed ||= outcome === 'removed';
       }
       if (!removed) return { status: 'unknown', text: `not a friend: ${code}` };
-      return { status: 'removed', text: `removed ${card?.address ?? code}` };
+      return { status: 'removed', text: `removed ${addr ?? card?.address ?? code}` };
     });
+  }
+
+  function confirm(code) {
+    if (code === ownCode()) return { status: 'refused', text: "that is this identity's own code" };
+    const result = confirmRotation(store, { code, clock });
+    if (result.outcome !== 'confirmed') {
+      return { status: 'refused', text: `no pending key rotation for ${code}` };
+    }
+    const where = result.address ?? result.id;
+    const named = result.account ? `; their new card names account ${result.account}` : '';
+    return {
+      status: 'confirmed',
+      id: result.id,
+      code: result.code,
+      previousCode: result.previousCode,
+      address: result.address,
+      account: result.account,
+      text: `confirmed new keys for ${where}${named}`,
+    };
   }
 
   async function friends({ action = 'list', code } = {}) {
     if (action === 'list') return list();
-    if (action !== 'add' && action !== 'remove') return { status: 'refused', text: 'action must be list, add or remove' };
+    if (action !== 'add' && action !== 'remove' && action !== 'confirm') {
+      return { status: 'refused', text: 'action must be list, add, remove or confirm' };
+    }
     const whole = normalCode(code);
     if (!whole) return { status: 'refused', text: 'give the whole friend code' };
-    return action === 'add' ? add(whole) : remove(whole);
+    if (action === 'add') return add(whole);
+    if (action === 'remove') return remove(whole);
+    return confirm(whole);
   }
 
   return { whoami, send, inbox, friends };

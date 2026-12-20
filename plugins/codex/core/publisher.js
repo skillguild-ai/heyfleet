@@ -27,7 +27,8 @@ import { signBoth } from './signature.js';
 import { seal } from './seal.js';
 import { cardKeys, getCard } from './directory.js';
 import { friendCodeRaw, encodeBase32 } from './friend-code.js';
-import { idText, idFromText, addFriend } from './friends.js';
+import { idText, idFromText, addFriend, pinnedKeys } from './friends.js';
+import { resolveIdentity } from './identity.js';
 import { audienceFor } from './account-proof.js';
 import { LEASE_LOST } from './lease.js';
 import { DEFER, inCommit } from './outbox.js';
@@ -67,14 +68,18 @@ function signedBytes({ identity, kind, to, messageId, created, expires, account,
   return encodeSigned({ kind, from: identity.id, to: to.id, id: messageId, created, expires, account, payload });
 }
 
-function sealSigned({ identity, kind, to, signed, idToken }) {
-  const signatures = signBoth(signed, { ed25519: identity.ed25519Seed, mldsa: identity.mldsaSeed });
+function sealFramed({ kind, to, signed, signatures, idToken }) {
   const token = idToken ? Buffer.from(idToken, 'utf8') : Buffer.alloc(0);
   const plaintext = frame([signed, signatures.ed25519, signatures.mldsa, token]);
   const attributes = { v: '1', k: kind, to: idText(to.id) };
   // The X-Wing public key is ML-KEM-768 ‖ X25519 (as cardKeys splits it).
   const publicKey = Buffer.concat([Buffer.from(to.keys.mlkem), Buffer.from(to.keys.x25519)]);
   return { data: seal(publicKey, attributes, plaintext), attributes, signed };
+}
+
+function sealSigned({ identity, kind, to, signed, idToken }) {
+  const signatures = signBoth(signed, { ed25519: identity.ed25519Seed, mldsa: identity.mldsaSeed });
+  return sealFramed({ kind, to, signed, signatures, idToken });
 }
 
 export function sealMessage({ identity, kind, to, messageId, created, expires, account, payload, idToken = null } = {}) {
@@ -116,6 +121,17 @@ class NotWanted extends Error {
   }
 }
 
+// Thrown by the final guard when the recipient's pinned key changed during a
+// Google lookup so the caller re-seals to the newly pinned key.
+class PinChanged extends Error {
+  constructor() {
+    super('recipient pin changed');
+  }
+}
+
+const sameKeys = (a, b) =>
+  a !== null && b !== null && ['x25519', 'mlkem', 'ed25519', 'mldsa'].every((k) => Buffer.from(a[k]).equals(Buffer.from(b[k])));
+
 // Attempts per notice id, in the attempts table: 'publish' counts those that
 // reached the network step, 'publish-refused' those Google then definitely
 // refused. While the two differ, an attempt may have gone out.
@@ -133,8 +149,8 @@ export function createPublisher({
   topic = MESSAGES_TOPIC,
 } = {}) {
   const label = robot ?? account;
-  const selfId = idText(identity.id);
-  const selfCode = friendCodeRaw({ id: identity.id, ...cardKeys(identity) });
+  const currentIdentity = () => resolveIdentity(identity);
+  const selfIdOf = () => idText(currentIdentity().id);
   const store = lease.store;
 
   // Every write is pinned: a handler whose lease was taken over, even by the
@@ -150,7 +166,7 @@ export function createPublisher({
       direction: 'out',
       id: messageId,
       kind,
-      from: selfId,
+      from: selfIdOf(),
       to,
       account: label,
       outcome: token ? 'id token' : 'label only',
@@ -162,12 +178,13 @@ export function createPublisher({
     commit(stillMine, (s) => auditIn(s, entry));
   }
 
-  // One attempt: token (with a robot), then the publish through the lease-bound
-  // client. Its final guard, right before the request, checks the lease, then
-  // `refusal()` (the message is still wanted), then records the attempt for
-  // `track` (a notice id). Returns { result, token }; throws only a lost lease.
-  async function attempt(stillMine, { kind, to, messageId, created, expires, payload, refusal, track }) {
-    const signed = signedBytes({ identity, kind, to, messageId, created, expires, account: label, payload });
+  // Publishes already-signed bytes with their signatures (either made now
+  // for notice/hello/accept or made at rotate time for rotate). When
+  // `resolvePin` is provided (for friend notices and rotates), the recipient's
+  // exact pinned keys are resolved after the token lookup and re-checked in
+  // the pre-publish guard; if a confirmation changed the pin in between, it
+  // re-seals to the newly pinned key instead of publishing to the old one.
+  async function publishSigned(stillMine, { kind, to, signed, signatures, resolvePin, refusal, track }) {
     let token = null;
     if (robot) {
       try {
@@ -177,34 +194,68 @@ export function createPublisher({
         return { result: { status: 'not-sent', reason: NO_TOKEN }, token: null };
       }
     }
-    const message = sealSigned({ identity, kind, to, signed, idToken: token });
-    let reached = false;
-    const guard = () => {
-      const refused = refusal();
-      if (refused) throw new NotWanted(refused);
-      if (track) commit(stillMine, (s) => recordAttempt(s, { messageId: track, channel: ATTEMPTED }));
-      reached = true;
-    };
-    try {
-      await bindPubSub(pubsub, stillMine).publish(topic, [{ data: message.data, attributes: message.attributes }], { guard });
-      return { result: { status: 'published' }, token };
-    } catch (error) {
-      if (error?.code === LEASE_LOST) throw error;
-      if (error instanceof NotWanted) return { result: error.result, token };
-      const result = classify(error);
-      if (result.status === 'not-sent' && reached && track) {
-        commit(stillMine, (s) => recordAttempt(s, { messageId: track, channel: REFUSED }));
+    const maxTries = resolvePin ? 3 : 1;
+    for (let tries = 0; tries < maxTries; tries += 1) {
+      let target = to;
+      let sealedPin = null;
+      if (resolvePin) {
+        const pin = resolvePin();
+        if (pin.refusal) return { result: pin.refusal, token };
+        sealedPin = pin;
+        target = { id: to.id, keys: pin.keys };
       }
-      return { result, token };
+      const message = sealFramed({ kind, to: target, signed, signatures, idToken: token });
+      let reached = false;
+      const guard = () => {
+        if (resolvePin) {
+          const current = resolvePin();
+          if (current.refusal) throw new NotWanted(current.refusal);
+          if (current.code !== sealedPin.code || !sameKeys(current.keys, sealedPin.keys)) {
+            throw new PinChanged();
+          }
+        } else {
+          const refused = refusal();
+          if (refused) throw new NotWanted(refused);
+        }
+        if (track) commit(stillMine, (s) => recordAttempt(s, { messageId: track, channel: ATTEMPTED }));
+        reached = true;
+      };
+      try {
+        await bindPubSub(pubsub, stillMine).publish(topic, [{ data: message.data, attributes: message.attributes }], { guard });
+        return { result: { status: 'published' }, token };
+      } catch (error) {
+        if (error?.code === LEASE_LOST) throw error;
+        if (error instanceof PinChanged) continue;
+        if (error instanceof NotWanted) return { result: error.result, token };
+        const result = classify(error);
+        if (result.status === 'not-sent' && reached && track) {
+          commit(stillMine, (s) => recordAttempt(s, { messageId: track, channel: REFUSED }));
+        }
+        return { result, token };
+      }
     }
+    return { result: { status: 'unknown', reason: 'recipient keys changed during publish' }, token };
+  }
+
+  // One attempt: sign with current identity, token (with a robot), then publish.
+  async function attempt(stillMine, { kind, to, messageId, created, expires, payload, resolvePin, refusal, track }) {
+    const current = currentIdentity();
+    const signed = signedBytes({ identity: current, kind, to, messageId, created, expires, account: label, payload });
+    const signatures = signBoth(signed, { ed25519: current.ed25519Seed, mldsa: current.mldsaSeed });
+    return publishSigned(stillMine, { kind, to, signed, signatures, resolvePin, refusal, track });
+  }
+
+  function friendPin(to) {
+    const friend = store.db.prepare('SELECT code, state FROM friends WHERE id = ?').get(to);
+    if (friend?.state !== 'friend') return null;
+    const keys = pinnedKeys(store, to, { now: clock() });
+    if (!keys) return null;
+    return { code: friend.code, keys };
   }
 
   // Why a notice to this peer cannot go now, or null.
   function noticeRefusal(to) {
-    const friend = store.db.prepare('SELECT code, state FROM friends WHERE id = ?').get(to);
-    const card = getCard(store, { id: to }, { now: clock() });
-    if (friend?.state !== 'friend' || !card || card.code !== friend.code) return { status: 'not-sent', reason: 'not friends yet' };
-    return null;
+    return friendPin(to) ? null : { status: 'not-sent', reason: 'not friends yet' };
   }
 
   // "Not sent" only when every attempt so far was definitely refused.
@@ -239,10 +290,9 @@ export function createPublisher({
       audit(stillMine, entry);
       return { ...result, messageId };
     }
-    const card = getCard(store, { id: to }, { now: clock() });
     const { result: raw, token } = await attempt(stillMine, {
       kind: 'notice',
-      to: { id: peerId, keys: card.keys },
+      to: { id: peerId },
       messageId: fromHex(messageId),
       created: payload.created,
       expires: payload.expires,
@@ -254,7 +304,7 @@ export function createPublisher({
         wake: payload.wake === true,
         body: payload.body,
       },
-      refusal: () => noticeRefusal(to),
+      resolvePin: () => friendPin(to) ?? { refusal: { status: 'not-sent', reason: 'not friends yet' } },
       track: messageId,
     });
     const result = settled(messageId, raw);
@@ -297,6 +347,44 @@ export function createPublisher({
     return result.status === 'published' ? { status: 'published', messageId: hex(messageId) } : DEFER;
   }
 
+  // Pre-signed rotate row (issue 18): signed with the old signing keys at
+  // rotate time, sealed to the friend's pinned X-Wing key here.
+  async function rotateRow(stillMine, requestId, payload) {
+    const peerId = fromHex(payload.to);
+    const to = idText(peerId);
+    const messageId = payload.messageId;
+    const resolveRotatePin = () => {
+      if (!stillWanted(requestId)) return { refusal: { status: 'cancelled' } };
+      const friend = store.db.prepare('SELECT code, state FROM friends WHERE id = ?').get(to);
+      if (friend?.state !== 'friend') return { refusal: { status: 'cancelled' } };
+      const keys = pinnedKeys(store, to, { now: clock() });
+      if (!keys) return { refusal: { status: 'deferred' } };
+      return { code: friend.code, keys };
+    };
+    const initial = resolveRotatePin();
+    if (initial.refusal) {
+      if (initial.refusal.status === 'deferred') return DEFER;
+      return initial.refusal;
+    }
+    if (clock() >= payload.expires) return { status: 'expired' };
+    const signed = Buffer.from(payload.signed, 'base64');
+    const signatures = {
+      ed25519: Buffer.from(payload.ed25519, 'base64'),
+      mldsa: Buffer.from(payload.mldsa, 'base64'),
+    };
+    const { result, token } = await publishSigned(stillMine, {
+      kind: 'rotate',
+      to: { id: peerId },
+      signed,
+      signatures,
+      resolvePin: resolveRotatePin,
+    });
+    if (result.status === 'cancelled') return { status: 'cancelled' };
+    if (result.status === 'deferred') return DEFER;
+    audit(stillMine, { messageId, kind: 'rotate', to, token, result });
+    return result.status === 'published' ? { status: 'published', messageId } : DEFER;
+  }
+
   // The add, the hello it queues and the row's completion are one
   // transaction (inCommit): a replay adds once, a cancelled add adds nothing.
   function add(stillMine, requestId, payload) {
@@ -308,9 +396,11 @@ export function createPublisher({
     const apply = (s) => {
       stillMine();
       try {
+        const current = currentIdentity();
+        const selfCode = friendCodeRaw({ id: current.id, ...cardKeys(current) });
         const { outcome } = addFriend(s, {
-          self: { id: identity.id, code: selfCode },
-          peer: { id, code: friendCodeRaw({ id, ...card.keys }) },
+          self: { id: current.id, code: selfCode },
+          peer: { id, code: friendCodeRaw({ id, ...card.keys }), keys: card.keys, address: card.address },
           now: clock(),
         });
         return { status: outcome, ...about };
@@ -335,6 +425,8 @@ export function createPublisher({
       case 'hello':
       case 'accept':
         return helloOrAccept(stillMine, kind, requestId, payload);
+      case 'rotate':
+        return rotateRow(stillMine, requestId, payload);
       case 'add':
         return add(stillMine, requestId, payload);
       default:

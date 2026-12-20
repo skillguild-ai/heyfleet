@@ -1,20 +1,24 @@
 #!/usr/bin/env node
-// The agent-msg command (issue 12): `agent-msg setup --harness <h>` and
-// `agent-msg doctor [--harness <h>]`. The work is in core/setup.js; this file
-// reads the arguments and prints. Exit codes: 0 ok, 1 problems, 2 usage.
+// The agent-msg command (issues 12, 18): `agent-msg setup --harness <h>`,
+// `agent-msg doctor [--harness <h>]`, and `agent-msg rotate --harness <h>`.
+// The work is in core/setup.js and core/rotate.js; this file reads the
+// arguments and prints. Exit codes: 0 ok, 1 problems, 2 usage.
 
 import { parseArgs } from 'node:util';
 import { HARNESSES, setup, doctor } from './setup.js';
+import { rotate } from './rotate.js';
 
 const USAGE = `usage:
   agent-msg setup --harness <${HARNESSES.join('|')}>
                   [--person <p>] [--machine <m>] [--account <email>]
                   [--robot <email>] [--project <id>] [--bot-father <name>]
   agent-msg doctor [--harness <${HARNESSES.join('|')}>]
+  agent-msg rotate --harness <${HARNESSES.join('|')}>
 `;
 
 const SETUP_OPTIONS = ['harness', 'person', 'machine', 'account', 'robot', 'project', 'bot-father'];
 const DOCTOR_OPTIONS = ['harness'];
+const ROTATE_OPTIONS = ['harness'];
 
 function parse(argv) {
   const { values, positionals, tokens } = parseArgs({
@@ -33,10 +37,17 @@ function parse(argv) {
   }
   if (positionals.length !== 1) return null;
   const [command] = positionals;
-  const allowed = command === 'setup' ? SETUP_OPTIONS : command === 'doctor' ? DOCTOR_OPTIONS : null;
+  const allowed =
+    command === 'setup'
+      ? SETUP_OPTIONS
+      : command === 'doctor'
+        ? DOCTOR_OPTIONS
+        : command === 'rotate'
+          ? ROTATE_OPTIONS
+          : null;
   if (!allowed) return null;
   if (Object.keys(values).some((name) => !allowed.includes(name))) return null;
-  if (command === 'setup' && values.harness === undefined) return null;
+  if ((command === 'setup' || command === 'rotate') && values.harness === undefined) return null;
   if (values.harness !== undefined && !HARNESSES.includes(values.harness)) return null;
   // --bot-father reaches setup as botFather.
   const { 'bot-father': botFather, ...rest } = values;
@@ -58,7 +69,9 @@ export async function main(argv, deps = {}) {
   }
   const { command, values } = parsed;
   try {
-    return command === 'setup' ? await runSetup(values, options, say, stderr) : await runDoctor(values, options, say);
+    if (command === 'setup') return await runSetup(values, options, say, stderr);
+    if (command === 'doctor') return await runDoctor(values, options, say);
+    return await runRotate(values, options, say, stderr);
   } catch (error) {
     stderr.write(`agent-msg ${command} failed: ${error?.message ?? error}\n`);
     return 1;
@@ -101,6 +114,26 @@ async function runDoctor(values, options, say) {
   const n = d.problems.length;
   say(d.ok ? 'ok' : `${n} problem${n === 1 ? '' : 's'}`);
   return d.ok ? 0 : 1;
+}
+
+async function runRotate(values, options, say, stderr) {
+  const r = await rotate({ ...options, ...values });
+  if (!r.ok) {
+    for (const problem of r.problems) stderr.write(`problem: ${problem}\n`);
+    if (r.rotated && r.code) stderr.write(`new friend code: ${r.code}\n`);
+    return 1;
+  }
+  say(`agent-msg rotate: ${r.harness}`);
+  say(`id: ${r.id}`);
+  say(`address: ${r.address}`);
+  say(`project: ${r.project}`);
+  say(`account: ${r.account}${r.robot ? ` (publishing as ${r.robot})` : ''}`);
+  say(`card: ${r.card === 'mailroom' ? 'the running mailroom published it' : r.card}`);
+  say(`rotate notices: ${r.friendsQueued} queued (${r.friendsPublished} published, ${r.friendsPending} pending)`);
+  say(`previous friend code: ${r.previousCode}`);
+  say(`new friend code: ${r.code}`);
+  say("confirm the new friend code on each friend's side");
+  return 0;
 }
 
 if (import.meta.main) {

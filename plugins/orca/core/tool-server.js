@@ -19,7 +19,7 @@ import os from 'node:os';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { setTimeout as delay } from 'node:timers/promises';
-import { agentMsgDir, loadOrCreateIdentity, IDENTITY_FILE } from './identity.js';
+import { agentMsgDir, loadOrCreateIdentity, identityReader, IDENTITY_FILE } from './identity.js';
 import { openStore } from './store.js';
 import { idText } from './friends.js';
 import { createTools } from './tools.js';
@@ -99,13 +99,13 @@ const TOOL_DEFINITIONS = [
   {
     name: 'friends',
     description:
-      'List friends, add one with the whole friend code your user gives you, or remove one. ' +
-      'Add or remove only when your user asks.',
+      'List friends, add one with the whole friend code your user gives you, remove one, or confirm a friend\'s ' +
+      'new keys with their new friend code. Add, remove or confirm only when your user asks.',
     inputSchema: {
       type: 'object',
       properties: {
-        action: { type: 'string', enum: ['list', 'add', 'remove'], description: 'default list' },
-        code: { type: 'string', description: 'the whole 52-character friend code, for add and remove' },
+        action: { type: 'string', enum: ['list', 'add', 'remove', 'confirm'], description: 'default list' },
+        code: { type: 'string', description: 'the whole 52-character friend code, for add, remove and confirm' },
       },
     },
   },
@@ -148,7 +148,8 @@ export async function startToolServer({
   let mailroom = null;
   let tools = null;
   if (ready) {
-    const { config, identity } = ready;
+    const { config, identity: initial } = ready;
+    const identity = identityReader(dir);
     const address = `${config.person}/${config.machine}/${harness}`;
     const robot = config.robot ?? null;
     // Read at each use: setup may change it while this server stays open.
@@ -163,8 +164,8 @@ export async function startToolServer({
       robot,
       pubsub,
       tokens,
-      inboxSubscription: `inbox-${idText(identity.id)}`,
-      directorySubscription: `dir-${idText(identity.id)}`,
+      inboxSubscription: `inbox-${idText(initial.id)}`,
+      directorySubscription: `dir-${idText(initial.id)}`,
       certs,
       botFather,
       ...mailroomOptions,
