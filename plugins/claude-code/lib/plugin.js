@@ -32,6 +32,12 @@ import { serveMcp } from '../core/mcp.js';
 export const HARNESS = 'claude-code';
 const SQLITE_BUSY = 5;
 const WAITER_KEY = (chat) => `claude-code/waiter/${chat}`;
+// A live waiter whose lifetime ends within this time may still end without
+// waking the chat (a busy last look), so a new Stop waits for it (issue 63).
+// One further past its end than this has outlived the hook's time limit, so
+// it is no waiter of ours, and a new Stop does not wait for it.
+const ENDING_MS = 60_000;
+const BUSY = Symbol('busy');
 // The chat's own Claude Code process, recorded by each hook that runs in a
 // chat with an identity (task 31.2): { pid: the hook's parent, local: the
 // app's local chat id from CLAUDE_CODE_HOST_SESSION_ID, or null }. The Orca
@@ -104,6 +110,16 @@ function recordProcess(store, { chat, env, parentPid }) {
   if (!heldBy(store, chat)) return;
   const local = env?.CLAUDE_CODE_HOST_SESSION_ID;
   store.setState(CHAT_KEY(chat), JSON.stringify({ pid: parentPid, local: typeof local === 'string' && local !== '' ? local : null }));
+}
+
+// fn(), or `busy` when the store stayed write-locked for the whole busy timeout.
+function unlessBusy(fn, busy) {
+  try {
+    return fn();
+  } catch (error) {
+    if ((error?.errcode & 0xff) === SQLITE_BUSY) return busy;
+    throw error;
+  }
 }
 
 const clockOf = (now) => (typeof now === 'function' ? now : typeof now === 'number' ? () => now : Date.now);
@@ -182,6 +198,10 @@ export async function waiter({
   signal,
   now,
 } = {}) {
+  // The lifetime counts from the start, before the store opens (its open
+  // can wait out a write lock) and before any wait to arm, so neither pushes
+  // the last look past the hook's time limit.
+  const deadline = Date.now() + lifetimeMs;
   const quiet = { code: 0, stderr: '' };
   if (!pluginOn(env)) return quiet;
   // SessionStart (task 31.2): only a resumed chat (for example one the Orca
@@ -189,21 +209,49 @@ export async function waiter({
   if (input?.hook_event_name === 'SessionStart' && input.source !== 'resume') return quiet;
   const chat = chatOf(input);
   if (!chat) return quiet;
-  const store = openIfSetUp(home);
-  if (!store) return quiet;
+  // Opening takes the write lock too: an open that finds the store busy
+  // tries again at the next poll, as an arm does (review of PR 76).
+  const open = () => unlessBusy(() => openIfSetUp(home), BUSY);
+  let store = open();
+  while (store === BUSY && !signal?.aborted && Date.now() < deadline) {
+    await sleep(pollMs, signal);
+    if (!signal?.aborted && Date.now() < deadline) store = open();
+  }
+  if (!store || store === BUSY) return quiet;
   const key = WAITER_KEY(chat);
   const clock = clockOf(now);
   try {
-    // One waiter per chat: arm only when no live waiter is recorded.
-    const armed = inTransaction(store, () => {
-      if (!heldBy(store, chat)) return false;
-      recordProcess(store, { chat, env, parentPid });
-      const record = readJson(store.getState(key));
-      if (record && record.pid !== selfPid && isAlive(record.pid)) return false;
-      store.setState(key, JSON.stringify({ pid: selfPid }));
-      return true;
-    });
-    if (!armed) return quiet;
+    // One waiter per chat: arm only when no live waiter is recorded. A live
+    // one within a minute of its end may still end quietly (a busy last
+    // look), so this Stop waits for it to end or clear its record, then arms
+    // (issue 63). A record with no `until` (an older waiter) is never waited
+    // for. An arm that finds the store busy tries again at the next poll.
+    // After a wait, a Stop whose own chat process is gone (the chat may run
+    // again in a new one) neither arms nor records it (review of PR 76); at
+    // the first try that process has just run this hook.
+    const arm = (retry) =>
+      unlessBusy(
+        () =>
+          inTransaction(store, () => {
+            if (retry && !isAlive(parentPid)) return 'no';
+            if (!heldBy(store, chat)) return 'no';
+            recordProcess(store, { chat, env, parentPid });
+            const record = readJson(store.getState(key));
+            if (record && record.pid !== selfPid && isAlive(record.pid)) {
+              const left = Number.isFinite(record.until) ? record.until - Date.now() : NaN;
+              return Math.abs(left) <= ENDING_MS ? 'wait' : 'no';
+            }
+            store.setState(key, JSON.stringify({ pid: selfPid, until: deadline }));
+            return 'armed';
+          }),
+        'wait',
+      );
+    let armed = arm(false);
+    while (armed === 'wait' && !signal?.aborted && Date.now() < deadline) {
+      await sleep(pollMs, signal);
+      if (!signal?.aborted && Date.now() < deadline) armed = arm(true);
+    }
+    if (armed !== 'armed') return quiet;
     // A look that decides to wake clears this waiter's record in its own
     // transaction, so no further write lock stands between the check and
     // the result (review of PR 55).
@@ -244,16 +292,8 @@ export async function waiter({
         });
       // A look that finds the store write-locked for the whole busy timeout
       // saw nothing: it never makes the waiter fail (issue 59).
-      const tryLook = (last) => {
-        try {
-          return look(last);
-        } catch (error) {
-          if ((error?.errcode & 0xff) === SQLITE_BUSY) return {};
-          throw error;
-        }
-      };
-      const deadline = Date.now() + lifetimeMs;
-      let left = lifetimeMs;
+      const tryLook = (last) => unlessBusy(() => look(last), {});
+      let left = deadline - Date.now();
       while (!signal?.aborted && left > 0) {
         const seen = tryLook(false);
         if (seen.gone) return quiet;

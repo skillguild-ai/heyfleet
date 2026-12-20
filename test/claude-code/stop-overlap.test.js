@@ -1,0 +1,731 @@
+// Tests for issue 63: an overlapping Stop can leave a Claude Code home chat
+// with no listener.
+//
+// Issue 63, "Reviewer's probe": the home chat's waiter reaches its last look
+// while another process holds the store's write lock; the look waits out the
+// 5 s busy timeout and its cleanup waits on the lock too. A new Stop for the
+// same chat runs during that time; its waiter sees the old waiter's record with
+// a live pid, arms nothing and returns 0. The old waiter then clears its record
+// and exits 0 without renewing. Nothing listens until the chat's next turn.
+//
+// Spec: specs/harness-plugins/spec.md "The Claude Code home chat keeps
+//   listening" (a wake-on notice after the waiter's lifetime end SHALL still
+//   wake the chat). design.md: the Claude Code row of the wake table (one
+//   waiter per chat; the waiter's clock and lock rules) and "When a home chat
+//   has stopped listening" (the record claude-code/waiter/<session_id> =
+//   {"pid": <waiter pid>} in the store's state table).
+//
+// The seam: real processes. Each waiter runs in its own node process with the
+// real pidAlive and its own process.pid as selfPid; its parentPid (the chat's
+// Claude Code process) is this test process, which stays alive. A waiter with a
+// short lifetime is a small module run with `node -e` that calls the public
+// waiter() of plugins/claude-code/lib/plugin.js, as bin/waiter.js does (and ends
+// on SIGTERM the same way); a new Stop is bin/waiter.js itself, the hook's real
+// entry point, with the hook's JSON on stdin. The writer is another node
+// process that takes the store's write lock (BEGIN IMMEDIATE on store.db) and
+// lets it go on command. Identities are set with whoami through the hook and an
+// in-process tool server (helpers whoamiAs), which is then ended. Wake-on
+// notices are stored through the real receive path (helpers holdStore).
+//
+// Waiter 1's pollMs is longer than its lifetime, so it makes one look when it
+// arms and its last look at its lifetime end, and no poll in between: the
+// writer's lock meets only the last look, as in the probe.
+//
+// Why waiter 1 is paused (SIGSTOP) for a moment: when the writer lets go,
+// waiter 1's cleanup and the new Stop's waiter both wait on the lock, and
+// SQLite's busy handler picks no order between them. The probe saw the new
+// waiter go first ("The second returned 0 at 6446 ms, and the first returned
+// 0 at 6477 ms"). The test makes that order certain: it pauses waiter 1 just
+// before the writer lets go and lets it run again 1.5 s later (or as soon as
+// the new waiter has ended). A paused process is still alive. Any order the
+// scheduler could give must leave one waiter listening, so a waiter that is
+// right gives the same result with or without the pause. Node has no SIGSTOP
+// on Windows, so the tests that pause are skipped there (as lease.test.js
+// does); a pause that fails anywhere else fails the test as a set-up error.
+// The probe with more than 5 s of lock left at the new Stop's open runs with
+// no pause, on every platform.
+//
+// Review round 2 of PR 76 adds three in-process tests (made-up pids and an
+// injected isAlive, as reopen-hooks.test.js does): a waiting Stop whose own
+// chat process is gone, and a holder stuck alive long past its until.
+
+import { test } from 'node:test';
+import assert from 'node:assert/strict';
+import { spawn } from 'node:child_process';
+import { pathToFileURL } from 'node:url';
+import { setChat } from '../../core/chats.js';
+import {
+  plugin, makeHome, holdStore, startServer, childEnv, envOf, ON_ENV, storeFile, PLUGIN_LIB,
+  stopInput, promptInput, hintText, whoamiAs, runBin, within, settlesWithin, sleep, repoRoot,
+} from './helpers.js';
+
+const T = { timeout: 30_000 };
+const isWindows = process.platform === 'win32';
+// The tests that pause waiter 1 with SIGSTOP.
+const PAUSES = { ...T, skip: isWindows && 'SIGSTOP and SIGCONT do not exist on Windows (Node child_process), and these tests pause waiter 1 with them' };
+const CHAT = 'chat-1';
+const WAITER_KEY = `claude-code/waiter/${CHAT}`;
+const HINT = `${hintText('kb', 1)}\n`;
+
+// Waiter 1 of the probe: a short lifetime, and no poll between its first look
+// and its last.
+const LIFE = 1500;
+const ONE_LOOK = { lifetimeMs: LIFE, pollMs: 5000 };
+// The writer takes the lock this long before waiter 1's last look, and holds
+// it HOLD ms (the probe held it 6.3 s across the last look).
+const LOCK_BEFORE_LAST = 400;
+const HOLD = 6300;
+const BUSY_TIMEOUT = 5000; // the store's busy timeout (design.md)
+
+// ------------------------------------------------------------ processes
+
+// A waiter with a chosen lifetime and poll, in its own process. It calls the
+// public waiter() as bin/waiter.js does: env and home of the process, the
+// Stop input, parentPid = its parent (this test process), selfPid and isAlive
+// left to their defaults; SIGTERM aborts it and it exits 0.
+const WAITER_CHILD = `
+import { waiter } from ${JSON.stringify(pathToFileURL(PLUGIN_LIB).href)};
+const { chat, lifetimeMs, pollMs } = JSON.parse(process.env.ISSUE63_WAITER);
+const stop = new AbortController();
+for (const name of ['SIGTERM', 'SIGINT', 'SIGHUP']) process.on(name, () => stop.abort());
+const input = { session_id: chat, hook_event_name: 'Stop', cwd: '/' };
+console.log('start ' + Date.now());
+const { code, stderr } = await waiter({ env: process.env, home: process.env.HOME, input, parentPid: process.ppid, lifetimeMs, pollMs, signal: stop.signal });
+if (stop.signal.aborted) process.exit(0);
+if (stderr) process.stderr.write(stderr);
+process.exit(code);
+`;
+
+// Another writer on the store: "lock" takes the write lock (BEGIN IMMEDIATE),
+// "release" commits it; each answers one line on stdout.
+const WRITER_CHILD = `
+import { DatabaseSync } from 'node:sqlite';
+import readline from 'node:readline';
+const db = new DatabaseSync(process.env.ISSUE63_STORE, { timeout: 3000 });
+readline.createInterface({ input: process.stdin }).on('line', (line) => {
+  if (line === 'lock') { db.exec('BEGIN IMMEDIATE'); console.log('locked'); }
+  if (line === 'release') { db.exec('COMMIT'); console.log('released'); }
+});
+console.log('ready');
+`;
+
+// Tracks a child: its stdout and stderr, when it exited and with what code.
+// Killed when the test ends (SIGCONT first, in case it is paused).
+function track(t, child) {
+  const out = { proc: child, pid: child.pid, stdout: '', stderr: '', exit: null, startedAt: Date.now() };
+  child.stdout.setEncoding('utf8');
+  child.stderr.setEncoding('utf8');
+  child.stdout.on('data', (d) => { out.stdout += d; });
+  child.stderr.on('data', (d) => { out.stderr += d; });
+  child.stdin?.on('error', () => {});
+  out.exited = new Promise((resolve) => child.once('exit', (code, signal) => {
+    out.exit = { code, signal, at: Date.now() };
+    resolve(out.exit);
+  }));
+  out.running = () => out.exit === null;
+  out.signal = (name) => {
+    if (!out.running()) return false;
+    try {
+      process.kill(child.pid, name);
+      return true;
+    } catch {
+      return false;
+    }
+  };
+  t.after(async () => {
+    if (out.running()) {
+      out.signal('SIGCONT');
+      child.kill('SIGKILL');
+    }
+    await out.exited;
+  });
+  return out;
+}
+
+function nodeChild(t, code, env, { stdin = 'ignore' } = {}) {
+  return track(t, spawn(process.execPath, ['--input-type=module', '-e', code], { cwd: repoRoot, env, stdio: [stdin, 'pipe', 'pipe'] }));
+}
+
+// The record's pid, or null when there is no record.
+function recordPid(db) {
+  const value = db.store.db.prepare('SELECT value FROM state WHERE key = ?').get(WAITER_KEY)?.value;
+  if (value === undefined) return null;
+  try {
+    return JSON.parse(value)?.pid ?? null;
+  } catch {
+    return null;
+  }
+}
+
+async function until(cond, ms) {
+  const end = Date.now() + ms;
+  while (Date.now() < end) {
+    if (cond()) return true;
+    await sleep(10);
+  }
+  return cond();
+}
+const sleepUntil = (at) => sleep(Math.max(0, at - Date.now()));
+
+// A home set up with identity A and friend B; chat-1 holds kb/home (whoami
+// through the hook and an in-process tool server, then ended). The test holds
+// the mailroom lease and stores notices through it.
+async function homeChat(t) {
+  const ctx = makeHome(t, { prefix: 'issue63-cc-' });
+  const db = holdStore(ctx);
+  const srv = await startServer(ctx, { parentPid: process.pid });
+  await whoamiAs(ctx, srv, CHAT, 'kb');
+  await srv.end();
+  const env = childEnv(ctx.home, ON_ENV);
+  const P = await plugin();
+  assert.equal(typeof P.RENEW_LINE, 'string', 'plugin.js exports RENEW_LINE, a string');
+
+  // A waiter with a chosen lifetime and poll, in its own process.
+  const waiterChild = (opts) => nodeChild(t, WAITER_CHILD, { ...env, ISSUE63_WAITER: JSON.stringify({ chat: CHAT, ...opts }) });
+  // A new Stop for the chat: bin/waiter.js with the hook's input.
+  const stop = () => {
+    const run = runBin(t, 'waiter', { env, input: stopInput(CHAT) });
+    run.pid = run.proc.pid;
+    run.startedAt = Date.now();
+    run.exit = null;
+    run.exited.then((e) => { run.exit = { ...e, at: Date.now() }; });
+    run.running = () => run.exit === null && run.proc.exitCode === null && run.proc.signalCode === null;
+    return run;
+  };
+  // Waits until the record names the given waiter; returns when it saw it.
+  const armed = async (w, what) => {
+    const ok = await until(() => recordPid(db) === w.pid || !w.running(), 5000);
+    assert.ok(ok && recordPid(db) === w.pid, `set-up: ${what} armed and recorded its pid (record: ${recordPid(db)}, pid ${w.pid}, exit ${JSON.stringify(w.exit)}, stderr ${JSON.stringify(w.stderr)})`);
+    return Date.now();
+  };
+  return { ctx, db, env, P, waiterChild, stop, armed };
+}
+
+async function writer(t, ctx, env) {
+  const w = nodeChild(t, WRITER_CHILD, { ...env, ISSUE63_STORE: storeFile(ctx.home) }, { stdin: 'pipe' });
+  const line = async (word) => {
+    const ok = await until(() => w.stdout.split('\n').includes(word) || !w.running(), 5000);
+    assert.ok(ok && w.stdout.split('\n').includes(word), `set-up: the writer said "${word}" (stdout ${JSON.stringify(w.stdout)}, stderr ${JSON.stringify(w.stderr)})`);
+    return Date.now();
+  };
+  await line('ready');
+  return {
+    proc: w,
+    async lock() {
+      w.proc.stdin.write('lock\n');
+      return line('locked');
+    },
+    // sentAt: the time the test asked for the release. The writer commits
+    // after that and before it says "released", which the test sees up to
+    // one poll (10 ms) later, so no one can take the lock before sentAt.
+    sentAt: null,
+    async release() {
+      this.sentAt = Date.now();
+      w.proc.stdin.write('release\n');
+      return line('released');
+    },
+  };
+}
+
+// ============================================================ the reviewer's probe
+
+// Waiter 1 (lifetime LIFE) arms; the writer takes the lock just before its last
+// look and holds it HOLD ms; a new Stop starts at `secondAt` ms after the
+// writer took the lock. Then: exactly one live waiter for the chat, the new
+// one, and a wake-on notice wakes it.
+// Options for the tests added after the first review of the fix:
+// `secondBeforeDeadline`: start the new Stop this many ms before waiter 1's
+// deadline, before the writer takes the lock (in place of `secondAt`).
+// `pauseMs`: how long waiter 1 stays paused after the writer lets go at most.
+// `watchRecord`: read the record every 20 ms while waiter 1 is paused, and
+// return what was read.
+// Review round 2: `pause` (default true) can be false, for a run with no
+// SIGSTOP; `hold` is how long the writer holds the lock; `startWindow`
+// [lo, hi] is where, in ms after the lock was taken, the new Stop must have
+// started (checked as set-up, so a slow start cannot pass for the moment the
+// test is about). Waiter 1 must end quietly: exit 0, no hint.
+const WHY_63 = 'Issue 63: the new waiter saw waiter 1\'s record with a live pid and armed nothing, then waiter 1 ended quietly, so nothing listens for the home chat';
+
+async function probe(t, { secondAt, secondBeforeDeadline, moment, pauseMs = 1500, watchRecord = false, pause = true, hold = HOLD, startWindow, lockLeftAtStart, why = WHY_63 }) {
+  const { ctx, db, env, waiterChild, stop, armed } = await homeChat(t);
+  const lockOwner = await writer(t, ctx, env);
+
+  const w1 = waiterChild(ONE_LOOK);
+  const armedAt = await armed(w1, 'waiter 1');
+  let w2 = null;
+  if (secondBeforeDeadline !== undefined) {
+    await sleepUntil(armedAt + LIFE - secondBeforeDeadline);
+    w2 = stop();
+  }
+  await sleepUntil(armedAt + LIFE - LOCK_BEFORE_LAST);
+  const lockedAt = await lockOwner.lock();
+  if (w2 === null && secondAt < 1000) {
+    await sleepUntil(lockedAt + secondAt);
+    w2 = stop();
+  }
+  await sleepUntil(lockedAt + 1000);
+  assert.ok(w1.running(), `set-up: the writer took the lock before waiter 1's last look, so waiter 1 is still waiting on it a second later (it ended: ${JSON.stringify(w1.exit)}, stderr ${JSON.stringify(w1.stderr)})`);
+
+  if (w2 === null) {
+    await sleepUntil(lockedAt + secondAt);
+    w2 = stop();
+  }
+  const startedAfterLock = w2.startedAt - lockedAt;
+  if (startWindow) {
+    const [lo, hi] = startWindow;
+    assert.ok(startedAfterLock >= lo && startedAfterLock <= hi, `set-up: the new Stop started ${moment}: ${startedAfterLock} ms after the lock, window ${lo} to ${hi} ms`);
+  }
+
+  // Waiter 1 waits on the lock; pause it just before the writer lets go, so
+  // the new waiter decides first, as in the probe.
+  await sleepUntil(lockedAt + hold - 200);
+  let paused = false;
+  if (pause) {
+    assert.ok(w1.running(), `set-up: waiter 1 still waits on the lock just before the writer lets go (it ended: ${JSON.stringify(w1.exit)})`);
+    paused = w1.signal('SIGSTOP');
+    assert.ok(paused, `set-up: waiter 1 (pid ${w1.pid}) was paused with SIGSTOP`);
+  }
+  await sleepUntil(lockedAt + hold);
+  if (pause) {
+    assert.ok(w2.running(), `set-up: the new Stop's waiter was still running when the writer let go, so it decides after the lock is gone (it ended: ${JSON.stringify(w2.exit)}, stderr ${JSON.stringify(w2.stderr)})`);
+  }
+  const releasedAt = await lockOwner.release();
+  if (lockLeftAtStart !== undefined) {
+    assert.ok(releasedAt - w2.startedAt >= lockLeftAtStart, `set-up: the writer let go ${releasedAt - w2.startedAt} ms after the new Stop started (at least ${lockLeftAtStart} ms wanted)`);
+  }
+  const seen = [];
+  if (watchRecord) {
+    // Waiter 1 is paused while it waits on the lock, so it has not cleared
+    // its record and cannot until it runs again; the lock is free now.
+    const end = Date.now() + pauseMs;
+    while (Date.now() < end && w2.running()) {
+      seen.push(recordPid(db));
+      await sleep(20);
+    }
+    seen.push(recordPid(db));
+  } else if (pause) {
+    await settlesWithin(w2.exited, pauseMs);
+  }
+  const bothAlive = paused && w1.running() && w2.running();
+  const resumedAt = Date.now();
+  if (paused) assert.ok(w1.signal('SIGCONT'), `set-up: waiter 1 (pid ${w1.pid}) was let run again with SIGCONT`);
+
+  await within(w1.exited, 8000, 'waiter 1 to end after the writer let go');
+  assert.ok(w1.exit.at >= (paused ? resumedAt : lockOwner.sentAt), `set-up: waiter 1 ended after the writer let go${paused ? ' and after it ran again' : ''} (${w1.exit.at - lockOwner.sentAt} ms after the test asked for the release)`);
+  // A second waiter that waits for waiter 1 to end may claim the record after it.
+  await until(() => recordPid(db) === w2.pid || !w2.running(), 5000);
+
+  const ended = w2.exit
+    ? `ended with code ${w2.exit.code} ${w2.exit.at - w2.startedAt} ms after it started (the test saw the writer let go ${releasedAt - w2.startedAt} ms after it started; stderr ${JSON.stringify(w2.stderr)})`
+    : 'running';
+  assert.ok(
+    w2.running(),
+    `the new Stop's waiter (started ${moment}) must still be listening once both settled, but it ${ended}; ` +
+      `waiter 1 ended with code ${w1.exit.code} (stderr ${JSON.stringify(w1.stderr)}). ` +
+      why,
+  );
+  assert.equal(recordPid(db), w2.pid, `the waiter record names the new waiter's pid ${w2.pid} (waiter 1 was ${w1.pid}; issue 63)`);
+
+  const id = await db.put({ bot: 'kb', wake: true });
+  const woke = await within(w2.done, 6000, 'the new waiter to wake the chat for a wake-on notice');
+  assert.equal(woke.code, 2, `a wake-on notice stored after the overlap makes the new waiter exit 2 (stderr ${JSON.stringify(woke.stderr)})`);
+  assert.equal(woke.stderr, HINT, 'with the hint');
+  assert.deepEqual(db.announced(), [{ message_id: id, chat_id: CHAT }], 'the notice is announced once, in chat-1');
+  assert.equal(w1.exit.code, 0, `waiter 1 ended quietly after its busy last look: exit 0 (stderr ${JSON.stringify(w1.stderr)})`);
+  assert.ok(!w1.stderr.includes('agent-msg:'), `waiter 1 gave no hint and no renewal line (stderr ${JSON.stringify(w1.stderr)})`);
+  return { seen, bothAlive, w1, w2, releasedAt, startedAfterLock };
+}
+
+test('issue 63 probe: a Stop during waiter 1\'s busy last look leaves one live waiter, the new one, which a later wake-on notice wakes', PAUSES, async (t) => {
+  // During the busy last look: it began LOCK_BEFORE_LAST after the lock and
+  // waits out the busy timeout.
+  await probe(t, {
+    secondAt: LOCK_BEFORE_LAST + 2500,
+    moment: 'during waiter 1\'s busy last look',
+    startWindow: [LOCK_BEFORE_LAST + 500, LOCK_BEFORE_LAST + BUSY_TIMEOUT - 500],
+  });
+});
+
+test('issue 63 probe: a Stop while waiter 1 waits to clear its record after its busy last look leaves one live waiter, the new one, which a later wake-on notice wakes', PAUSES, async (t) => {
+  // After the busy last look gave up (LOCK_BEFORE_LAST + BUSY_TIMEOUT after
+  // the lock), while waiter 1's cleanup waits on the lock.
+  await probe(t, {
+    secondAt: LOCK_BEFORE_LAST + BUSY_TIMEOUT + 300,
+    moment: 'while waiter 1 waits to clear its record',
+    startWindow: [LOCK_BEFORE_LAST + BUSY_TIMEOUT + 100, HOLD - 250],
+  });
+});
+
+// Design.md, the Claude Code row of the wake table: a Stop that comes in a
+// live waiter's last minute (its record's until within 60 s) waits for that
+// waiter to end or clear its record, polling, and then arms.
+
+// A: the new Stop comes before waiter 1's last look, inside its last minute
+// (1 s before its deadline) and before the writer takes the lock, so its own
+// tries to arm meet the lock as well. bin/waiter.js: the default 1 s poll.
+test('a Stop 1 s before waiter 1\'s deadline, before the writer locks the store across waiter 1\'s last look, leaves one live waiter, the new one, which a later wake-on notice wakes', PAUSES, async (t) => {
+  // It starts LOCK_BEFORE_LAST - 1000 ms after the lock: before it.
+  await probe(t, { secondBeforeDeadline: 1000, moment: '1 s before waiter 1\'s deadline, before the lock', startWindow: [-1000, -150] });
+});
+
+// Review round 2, blocking point 1: a Stop's store open takes the write lock
+// too (the schema, BEGIN IMMEDIATE), with the store's 5 s busy timeout. A Stop
+// that starts 600 ms into the writer's lock, 200 ms into waiter 1's busy last
+// look, has more than 5 s of the lock still to run when it opens the store.
+// The lock is held 7 s here (the reviewer held it 6.3 s), so that more than
+// 5 s stays left even if the new process takes over a second to start: set-up
+// checks that the writer let go at least 6 s after the Stop started. No pause:
+// this runs on every platform, and waiter 1's cleanup and the new waiter meet
+// the free lock in whatever order SQLite gives.
+test('a Stop that starts 600 ms into a 7 s write lock, with more than 5 s of the lock left when it opens the store, still ends as the one live listener once the lock is gone, and a later wake-on notice wakes it', T, async (t) => {
+  const HOLD_LONG = 7000;
+  await probe(t, {
+    secondAt: LOCK_BEFORE_LAST + 200,
+    moment: '200 ms into waiter 1\'s busy last look, with more than 5 s of the lock left',
+    startWindow: [LOCK_BEFORE_LAST + 100, LOCK_BEFORE_LAST + 500],
+    pause: false,
+    hold: HOLD_LONG,
+    lockLeftAtStart: BUSY_TIMEOUT + 1000, // the 5 s busy timeout plus 1 s for the process to start
+    why: 'Review of PR 76, point 1: the new waiter\'s store open waited out the 5 s busy timeout and failed (SQLite error 5), so nothing listens for the home chat',
+  });
+});
+
+// B: one waiter per chat while waiter 1 lives. Waiter 1 is paused while it
+// waits on the lock for its cleanup; the writer then lets go, and for 2.5 s
+// the new Stop's waiter (polling once a second) could take the record. It
+// must not: the record names waiter 1 until waiter 1 clears it or ends.
+test('while waiter 1 is alive in its last minute and has not cleared its record, an overlapping Stop does not take the record', PAUSES, async (t) => {
+  const { seen, bothAlive, w1, w2 } = await probe(t, {
+    secondAt: LOCK_BEFORE_LAST + 2500,
+    moment: 'during waiter 1\'s busy last look',
+    startWindow: [LOCK_BEFORE_LAST + 500, LOCK_BEFORE_LAST + BUSY_TIMEOUT - 500],
+    pauseMs: 2500,
+    watchRecord: true,
+  });
+  assert.ok(bothAlive, 'set-up: both waiters were alive through the watch, waiter 1 paused before its cleanup');
+  assert.ok(seen.length >= 50, `set-up: the record was read through the 2.5 s watch (${seen.length} reads)`);
+  const others = [...new Set(seen)].filter((pid) => pid !== w1.pid);
+  assert.deepEqual(others, [], `every read named waiter 1 (pid ${w1.pid}); the new waiter is pid ${w2.pid}`);
+});
+
+// C: a waiter's lifetime counts from its own start. The new Stop is a child
+// with a 12 s lifetime and a 1 s poll. It is the home chat's waiter, so it
+// renews at the end of its own lifetime. The child prints Date.now() just
+// before it calls waiter(); the renewal must come 12 s after that, within
+// 1 s: its last look and its exit take a few ms with the lock free, and 1 s is
+// well under the 3 s or more it waited, so a lifetime counted from the arm
+// would fall outside. Two starts:
+// - during waiter 1's busy last look: its store open and its arm wait on the
+//   writer's lock, then on waiter 1;
+// - 1 s before waiter 1's deadline, before the lock: it opens the store at
+//   once and then waits, polling, for waiter 1 (its polls meet the lock too).
+async function ownLifetime(t, { duringBusyLook }) {
+  const { ctx, db, env, P, waiterChild, armed } = await homeChat(t);
+  const lockOwner = await writer(t, ctx, env);
+  const OWN_LIFE = 12_000;
+  const second = () => waiterChild({ lifetimeMs: OWN_LIFE, pollMs: 1000 });
+
+  const w1 = waiterChild(ONE_LOOK);
+  const armedAt = await armed(w1, 'waiter 1');
+  let w2 = null;
+  if (!duringBusyLook) {
+    await sleepUntil(armedAt + LIFE - 1000);
+    w2 = second();
+  }
+  await sleepUntil(armedAt + LIFE - LOCK_BEFORE_LAST);
+  const lockedAt = await lockOwner.lock();
+  await sleep(1000);
+  assert.ok(w1.running(), `set-up: the writer took the lock before waiter 1's last look (waiter 1 ended: ${JSON.stringify(w1.exit)})`);
+
+  if (duringBusyLook) {
+    await sleepUntil(lockedAt + LOCK_BEFORE_LAST + 2500);
+    w2 = second();
+  }
+  await sleepUntil(lockedAt + HOLD);
+  await lockOwner.release();
+
+  const ok = await until(() => recordPid(db) === w2.pid || !w2.running(), 8000);
+  assert.ok(ok && recordPid(db) === w2.pid, `the new waiter arms once waiter 1 is done (record ${recordPid(db)}, new waiter ${w2.pid}, exit ${JSON.stringify(w2.exit)}, stderr ${JSON.stringify(w2.stderr)})`);
+  const w2ArmedAt = Date.now();
+  const start = Number(/^start (\d+)$/m.exec(w2.stdout)?.[1]);
+  assert.ok(Number.isFinite(start), `set-up: the new waiter printed its start (${JSON.stringify(w2.stdout)})`);
+  assert.ok(w2ArmedAt - start >= 3000, `set-up: it waited at least 3 s before it armed (${w2ArmedAt - start} ms)`);
+  // The new record does not mean waiter 1's exit event has come in yet.
+  await within(w1.exited, 5000, 'waiter 1 to end');
+  assert.equal(w1.exit.code, 0, `waiter 1 ended quietly after its busy last look: exit 0 (stderr ${JSON.stringify(w1.stderr)})`);
+  assert.ok(!w1.stderr.includes('agent-msg:'), `waiter 1 gave no hint and no renewal line (stderr ${JSON.stringify(w1.stderr)})`);
+
+  await within(w2.exited, OWN_LIFE + 5000, 'the new waiter to renew');
+  const at = w2.exit.at - start;
+  assert.equal(w2.exit.code, 2, `the home chat's waiter renews: exit 2 (stderr ${JSON.stringify(w2.stderr)})`);
+  assert.equal(w2.stderr, P.RENEW_LINE + '\n', 'with RENEW_LINE');
+  assert.ok(
+    at >= OWN_LIFE && at <= OWN_LIFE + 1000,
+    `it renewed ${at} ms after its own start; expected ${OWN_LIFE} to ${OWN_LIFE + 1000} ms (it armed ${w2ArmedAt - start} ms after its start; counted from the arm it would be about ${w2ArmedAt - start + OWN_LIFE} ms)`,
+  );
+}
+
+test('a waiter started during waiter 1\'s busy last look, which waited before it could arm, still renews at its own start plus its lifetime, not its arm plus its lifetime', T, async (t) => {
+  await ownLifetime(t, { duringBusyLook: true });
+});
+
+test('a waiter started 1 s before waiter 1\'s deadline, which waited for waiter 1 before it could arm, still renews at its own start plus its lifetime, not its arm plus its lifetime', T, async (t) => {
+  await ownLifetime(t, { duringBusyLook: false });
+});
+
+// ============================================================ one waiter per chat
+
+test('one waiter per chat with real processes: a Stop while waiter 1 is far from its lifetime end arms nothing and ends 0 at once; waiter 1 keeps its record and still wakes the chat', T, async (t) => {
+  const { db, waiterChild, stop, armed } = await homeChat(t);
+  const w1 = waiterChild({ lifetimeMs: 600_000, pollMs: 200 });
+  await armed(w1, 'waiter 1 (10 minutes of lifetime left)');
+
+  const w2 = stop();
+  const second = await within(w2.done, 5000, 'the second Stop\'s waiter to end');
+  assert.equal(second.code, 0, `the second waiter arms nothing and exits 0 (stderr ${JSON.stringify(second.stderr)})`);
+  assert.equal(second.stderr, '', 'and says nothing');
+  const ms = w2.exit?.at ? w2.exit.at - w2.startedAt : Date.now() - w2.startedAt;
+  assert.ok(ms < 3000, `at once: it does not wait for waiter 1 (${ms} ms, process start included)`);
+  assert.ok(w1.running(), 'waiter 1 still runs');
+  assert.equal(recordPid(db), w1.pid, 'the record still names waiter 1');
+
+  const id = await db.put({ bot: 'kb', wake: true });
+  await within(w1.exited, 5000, 'waiter 1 to wake the chat');
+  assert.equal(w1.exit.code, 2, `waiter 1 exits 2 for the wake-on notice (stderr ${JSON.stringify(w1.stderr)})`);
+  assert.equal(w1.stderr, HINT, 'with the hint');
+  assert.deepEqual(db.announced(), [{ message_id: id, chat_id: CHAT }], 'announced once, in chat-1');
+});
+
+// ============================================================ last look not blocked
+
+test('no writer: waiter 1 renews at its lifetime end, and with an overlapping Stop and the renewal turn\'s Stop exactly one waiter listens and a later wake-on notice is announced once', T, async (t) => {
+  const { db, P, waiterChild, stop, armed } = await homeChat(t);
+  const w1 = waiterChild(ONE_LOOK);
+  const armedAt = await armed(w1, 'waiter 1');
+
+  // A Stop that overlaps waiter 1's last look (its process starts just before it).
+  await sleepUntil(armedAt + LIFE - 250);
+  const w2 = stop();
+
+  await within(w1.exited, 8000, 'waiter 1 to end at its lifetime');
+  assert.equal(w1.exit.code, 2, `waiter 1, not blocked, renews: exit 2 (stderr ${JSON.stringify(w1.stderr)})`);
+  assert.equal(w1.stderr, P.RENEW_LINE + '\n', 'with RENEW_LINE');
+
+  // The renewal's tiny turn ends with a Stop of its own.
+  const w3 = stop();
+  await sleep(3000); // both new waiters decide (a waiter polls about once a second)
+
+  const waiters = [['the overlapping Stop\'s waiter', w2], ['the renewal turn\'s waiter', w3]];
+  const live = waiters.filter(([, w]) => w.running());
+  const state = waiters.map(([name, w]) => `${name} (pid ${w.pid}): ${w.running() ? 'running' : `exit ${w.exit?.code}`}`).join('; ');
+  assert.equal(live.length, 1, `exactly one waiter listens for the chat after things settle (${state})`);
+  const [liveName, listener] = live[0];
+  assert.equal(recordPid(db), listener.pid, `the record names the live waiter, ${liveName}`);
+
+  const id = await db.put({ bot: 'kb', wake: true });
+  const woke = await within(listener.done, 6000, `${liveName} to wake the chat`);
+  assert.equal(woke.code, 2, `the live waiter exits 2 for the wake-on notice (stderr ${JSON.stringify(woke.stderr)})`);
+  assert.equal(woke.stderr, HINT, 'with the hint');
+  await sleep(1500); // room for a second waiter to claim it too, if one were left
+  const hints = waiters.filter(([, w]) => w.stderr.includes(hintText('kb', 1))).map(([name]) => name);
+  assert.deepEqual(hints, [liveName], 'only one waiter announced the notice');
+  assert.deepEqual(db.announced(), [{ message_id: id, chat_id: CHAT }], 'the notice is announced once, in chat-1');
+  assert.equal(waiters.filter(([, w]) => w.running()).length, 0, 'no waiter for the chat is left running');
+});
+
+// ============================================================ in process (review round 2)
+
+// Made-up pids; isAlive injected, as reopen-hooks.test.js does.
+const P1 = 70201; // the chat's Claude Code process
+const P2 = 70202; // the same chat's process after a resume
+const W1 = 72201; // waiter pids
+const W2 = 72202;
+const W3 = 72203;
+const CHAT_PROC_KEY = `claude-code/chat/${CHAT}`;
+
+function liveness() {
+  const dead = new Set();
+  return { isAlive: (pid) => !dead.has(pid), kill: (pid) => dead.add(pid) };
+}
+
+// A set-up home where chat-1 holds kb/home (core setChat, what whoami
+// stores), the test's store, and waiters in this process that end when the
+// test ends.
+async function inProcess(t) {
+  const ctx = makeHome(t, { prefix: 'issue63-r2-' });
+  const db = holdStore(ctx);
+  setChat(db.store, { chat: CHAT, bot: 'kb', name: 'home' });
+  const P = await plugin();
+  const env = envOf(ctx.home, ON_ENV);
+  const live = liveness();
+  const stops = [];
+  t.after(() => stops.forEach((c) => c.abort()));
+  const run = (input, { parentPid, selfPid, ...extra }) => {
+    const c = new AbortController();
+    stops.push(c);
+    const promise = P.waiter({ env, home: ctx.home, input, parentPid, selfPid, isAlive: live.isAlive, signal: c.signal, ...extra });
+    return { promise, abort: () => c.abort() };
+  };
+  const state = (key) => db.store.getState(key);
+  const json = (key) => {
+    const value = state(key);
+    return value === null ? null : JSON.parse(value);
+  };
+  return { ctx, db, P, env, live, run, state, json };
+}
+
+const resumeInput = (session) => ({ session_id: session, hook_event_name: 'SessionStart', source: 'resume', cwd: '/' });
+
+// Review round 2, blocking point 2. The ordering: waiter 1 is in its last
+// minute; a Stop with parent P1 waits for it; P1 dies; waiter 1 ends (its
+// chat's process is gone); the chat is resumed in P2: a SessionStart resume
+// waiter with parent P2 arms, and a prompt hook records P2. Then the pending
+// Stop tries again (its poll is 1.5 s, so it does after all that). It must
+// leave the chat's process record naming P2, arm nothing and end quietly.
+// The Orca reopener reads that record: it reopens only a home chat with no
+// live waiter whose recorded process is not alive, so a record naming the
+// dead P1 would let it reopen this live chat once its waiter has woken it.
+test('a Stop waiting for an old waiter, whose own chat process P1 is gone and whose chat was resumed in P2, does not overwrite the chat\'s process record, arms nothing and ends quietly', T, async (t) => {
+  const { db, P, env, ctx, live, run, json } = await inProcess(t);
+
+  const w1 = run(stopInput(CHAT), { parentPid: P1, selfPid: W1, lifetimeMs: 30_000, pollMs: 50 });
+  assert.equal((await settlesWithin(w1.promise, 200)).settled, false, 'set-up: waiter 1 armed, in its last minute (30 s lifetime)');
+  assert.equal(json(WAITER_KEY)?.pid, W1, 'set-up: the record names waiter 1');
+
+  const pending = run(stopInput(CHAT), { parentPid: P1, selfPid: W2, lifetimeMs: 30_000, pollMs: 1500 });
+  assert.equal((await settlesWithin(pending.promise, 150)).settled, false, 'set-up: the Stop waits for waiter 1, which is in its last minute');
+  const t0 = Date.now();
+
+  live.kill(P1); // the app stops the chat's session
+  assert.deepEqual(await within(w1.promise, 3000, 'waiter 1 to end once P1 is gone'), { code: 0, stderr: '' }, 'set-up: waiter 1 ends quietly');
+  assert.equal(json(WAITER_KEY), null, 'set-up: waiter 1 cleared its record');
+
+  const resumed = run(resumeInput(CHAT), { parentPid: P2, selfPid: W3, lifetimeMs: 600_000, pollMs: 50 });
+  assert.equal((await settlesWithin(resumed.promise, 200)).settled, false, 'set-up: the resume waiter armed');
+  assert.equal(json(WAITER_KEY)?.pid, W3, 'set-up: the record names the resume waiter');
+  await P.promptHook({ env, home: ctx.home, input: promptInput(CHAT), parentPid: P2, isAlive: live.isAlive });
+  assert.equal(json(CHAT_PROC_KEY)?.pid, P2, 'set-up: the prompt hook recorded P2');
+  assert.ok(Date.now() - t0 < 1300, `set-up: all of that came before the pending Stop's next try (${Date.now() - t0} ms of its 1500 ms poll)`);
+
+  const value = await within(pending.promise, 5000, 'the pending Stop to end');
+  assert.deepEqual(json(CHAT_PROC_KEY), { pid: P2, local: null }, 'the chat\'s process record still names P2, the live process; the pending Stop of the dead P1 must not write P1 back (review of PR 76, point 2)');
+  assert.deepEqual(value, { code: 0, stderr: '' }, 'the pending Stop ends quietly');
+  assert.equal(json(WAITER_KEY)?.pid, W3, 'it armed nothing: the record names the resume waiter');
+  assert.equal((await settlesWithin(resumed.promise, 100)).settled, false, 'the resume waiter still listens');
+
+  const id = await db.put({ bot: 'kb', wake: true });
+  assert.deepEqual(await within(resumed.promise, 5000, 'the resume waiter to wake the chat'), { code: 2, stderr: HINT });
+  assert.deepEqual(db.announced(), [{ message_id: id, chat_id: CHAT }], 'announced once, in chat-1');
+  // What the Orca reopener reads now: no waiter recorded, and the recorded
+  // process alive, so it leaves this chat alone.
+  assert.equal(json(WAITER_KEY), null, 'no waiter is recorded during the woken turn');
+  assert.ok(live.isAlive(json(CHAT_PROC_KEY).pid), 'the recorded process is alive, so the reopener does not reopen this chat');
+});
+
+// Review round 2, non-blocking point. A new Stop waits only while the holder
+// is within a minute either side of its until. A holder alive several minutes
+// past its until cannot be one of our waiters still in its time limit (the
+// hook's 86 400 s limit would have ended it), so the Stop arms nothing and
+// ends at once, as before the fix. The contrast: 30 s past its until, it waits.
+test('a Stop facing a live holder whose until is 5 minutes past ends 0 at once and leaves the record; 30 s past, it waits', T, async (t) => {
+  const { db, run, state } = await inProcess(t);
+
+  const stuck = JSON.stringify({ pid: W1, until: Date.now() - 5 * 60_000 });
+  db.store.setState(WAITER_KEY, stuck);
+  const late = run(stopInput(CHAT), { parentPid: P1, selfPid: W2, lifetimeMs: 600_000, pollMs: 1000 });
+  const r = await settlesWithin(late.promise, 500);
+  late.abort();
+  assert.ok(r.settled, 'a Stop facing a holder 5 minutes past its until ends at once (within 500 ms; its poll is 1000 ms), and does not wait behind it');
+  assert.deepEqual(r.value, { code: 0, stderr: '' }, 'it ends quietly');
+  assert.equal(state(WAITER_KEY), stuck, 'it leaves the record as it was');
+
+  const recent = JSON.stringify({ pid: W1, until: Date.now() - 30_000 });
+  db.store.setState(WAITER_KEY, recent);
+  const waiting = run(stopInput(CHAT), { parentPid: P1, selfPid: W3, lifetimeMs: 600_000, pollMs: 200 });
+  assert.equal((await settlesWithin(waiting.promise, 1000)).settled, false, 'the contrast: 30 s past its until, the Stop waits for the holder');
+  assert.equal(state(WAITER_KEY), recent, 'and does not take the record while the holder lives');
+  waiting.abort();
+  assert.deepEqual(await within(waiting.promise, 3000, 'the waiting Stop to end on abort'), { code: 0, stderr: '' });
+});
+
+// ============================================================ the waiter's own deadline (review round 2 mutation check)
+
+// Design.md, the Claude Code row of the wake table: a waiter's lifetime counts
+// from its start, and an open or an arm that finds the store busy, or a holder
+// to wait for, tries again at the next poll only within that lifetime. When the
+// lifetime is over before it has armed, it ends quietly: exit 0, no renewal,
+// and no record of its own.
+
+// D: the store is write-locked from before the Stop starts until well after
+// its lifetime. The Stop (a child) cannot open the store. It must end while
+// the lock is still held, by the bound below, with exit 0 and no hint or
+// renewal line, and write no waiter record. Two lifetimes:
+// - 1.5 s, poll 0.5 s, lock 8 s: its first open waits out the 5 s busy
+//   timeout, past its deadline, and it ends then. Bound: its lifetime plus one
+//   busy timeout plus 1 s of slack (7.5 s).
+// - 5.5 s, poll 1 s, lock 12 s: its first open gives up at about 5 s, before
+//   its deadline; it sleeps one poll, which ends past its deadline, and it ends
+//   then (about 6 s), with no second open. Bound: its lifetime plus one poll
+//   plus 0.7 s of slack (7.2 s); a second open would wait out another busy
+//   timeout and end at about 11 s.
+async function busyPastLifetime(t, { lifetimeMs, pollMs, lockFor, bound, why }) {
+  const { ctx, db, env, waiterChild } = await homeChat(t);
+  const lockOwner = await writer(t, ctx, env);
+
+  const lockedAt = await lockOwner.lock();
+  const w = waiterChild({ lifetimeMs, pollMs });
+  const startedAt = w.startedAt;
+  const ended = await settlesWithin(w.exited, lockFor - 200);
+  const releasedAt = await lockOwner.release();
+  const start = Number(/^start (\d+)$/m.exec(w.stdout)?.[1]);
+  assert.ok(Number.isFinite(start), `set-up: the Stop printed its start (${JSON.stringify(w.stdout)})`);
+  assert.ok(start >= lockedAt, 'set-up: the lock was taken before the Stop started');
+  assert.ok(
+    ended.settled,
+    `the Stop must end while the lock is still held; it was still running when the writer let go ${releasedAt - start} ms after its start (its lifetime is ${lifetimeMs} ms)`,
+  );
+  const at = w.exit.at - start;
+  assert.ok(at <= bound, `it ended ${at} ms after its start; at most ${bound} ms (${why})`);
+  // The test asks for the release only after it saw the exit (or after the
+  // wait above ran out), so an exit seen no later than that came with the lock held.
+  assert.ok(w.exit.at <= lockOwner.sentAt, `it ended before the lock was gone (seen ${lockOwner.sentAt - w.exit.at} ms before the test asked for the release)`);
+  assert.equal(w.exit.code, 0, `it ends quietly: exit 0 (stderr ${JSON.stringify(w.stderr)}; spawned ${start - startedAt} ms before its start line)`);
+  assert.ok(!w.stderr.includes('agent-msg:'), `no hint and no renewal line (stderr ${JSON.stringify(w.stderr)})`);
+  await sleep(300);
+  assert.equal(recordPid(db), null, 'it wrote no waiter record');
+}
+
+test('a Stop that cannot open the store for longer than its whole lifetime ends quietly at about its deadline plus one busy timeout, before the lock is gone, with no record of its own', T, async (t) => {
+  await busyPastLifetime(t, { lifetimeMs: 1500, pollMs: 500, lockFor: 8000, bound: 1500 + BUSY_TIMEOUT + 1000, why: 'its lifetime, one busy timeout, 1 s of slack' });
+});
+
+test('a Stop whose busy store open gives up just before its deadline does not open again after it: it ends quietly at its next poll, before the lock is gone, with no record of its own', T, async (t) => {
+  await busyPastLifetime(t, { lifetimeMs: 5500, pollMs: 1000, lockFor: 12_000, bound: 5500 + 1000 + 700, why: 'its lifetime, one poll, 0.7 s of slack; a second open would end at about 11 s' });
+});
+
+// E: a holder that ends just after the waiting Stop's deadline. The holder W1
+// is recorded alive with its until 0.5 s from now, so the Stop (1.5 s
+// lifetime, 1 s poll) waits. W1 dies 1.7 s after the Stop started: after the
+// Stop's deadline, before its next poll ends (at about 2 s). The Stop's
+// lifetime is over before it armed, so it must end { code: 0, stderr: '' }:
+// no renewal line, and the record is still W1's, not its own.
+test('a Stop whose holder dies just after the Stop\'s own deadline, before its next poll, ends quietly with no renewal and does not arm', T, async (t) => {
+  const { db, run, state, live } = await inProcess(t);
+  const OWN_LIFE = 1500;
+
+  const held = JSON.stringify({ pid: W1, until: Date.now() + 500 });
+  db.store.setState(WAITER_KEY, held);
+  const startedAt = Date.now();
+  const stop = run(stopInput(CHAT), { parentPid: P1, selfPid: W2, lifetimeMs: OWN_LIFE, pollMs: 1000 });
+  assert.equal((await settlesWithin(stop.promise, 300)).settled, false, 'set-up: the Stop waits for the live holder near its until');
+  assert.equal(state(WAITER_KEY), held, 'set-up: the record is still the holder\'s');
+
+  await sleep(Math.max(0, startedAt + 1700 - Date.now()));
+  live.kill(W1);
+  const killedAt = Date.now() - startedAt;
+  assert.ok(killedAt >= OWN_LIFE && killedAt < 2000, `set-up: the holder died after the Stop's deadline and before its next poll ended (${killedAt} ms after its start)`);
+
+  const value = await within(stop.promise, 3000, 'the Stop to end');
+  assert.deepEqual(value, { code: 0, stderr: '' }, 'its lifetime was over before it armed: it ends quietly, with no renewal line');
+  assert.equal(state(WAITER_KEY), held, 'it did not arm: the record is still the holder\'s, not its own');
+});
