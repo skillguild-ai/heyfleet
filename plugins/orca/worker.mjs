@@ -16,6 +16,13 @@
 //     (the terminal opens in the folder workspace whose path is that folder)
 //   {"id":2,"op":"close","terminalId":"…"} -> {"id":2,"ok":true} or ok false
 // The child's standard error goes to the plugin's log.
+//
+// The reopener (task 31.2, issue 65): every reopenEveryMs this worker also
+// runs bin/reopen.js on the same Node 26, one pass at a time (a pass still
+// running when the next is due delays it until it ends). A pass reopens at
+// most one stopped Claude Code home chat, only while nobody uses the Mac. Its
+// standard error goes to the log; a line starting "agent-msg reopen: skip" is
+// logged only the first time this worker sees that exact line.
 
 import fs from 'node:fs';
 import os from 'node:os';
@@ -62,6 +69,8 @@ export function startWorker({
   spawn = spawnChild,
   restartMs = 5000,
   checkEveryMs = 60000,
+  reopenScript = path.join(HERE, 'bin', 'reopen.js'),
+  reopenEveryMs = 300_000,
   log = () => {},
 } = {}) {
   let stopped = false;
@@ -112,12 +121,72 @@ export function startWorker({
     });
   }
 
+  // The reopener's passes.
+  let passTimer = null;
+  let pass = null;
+  let passEnded = null;
+  let passDue = false;
+  const skipsSeen = new Set();
+
+  function passLine(line) {
+    if (line.startsWith('agent-msg reopen: skip')) {
+      if (skipsSeen.has(line)) return;
+      skipsSeen.add(line);
+    }
+    log(line);
+  }
+
+  function schedulePass() {
+    clearTimeout(passTimer);
+    passTimer = setTimeout(passIsDue, reopenEveryMs);
+  }
+
+  function passIsDue() {
+    if (stopped) return;
+    schedulePass();
+    if (pass) {
+      passDue = true; // starts when the running pass ends
+      return;
+    }
+    startPass();
+  }
+
+  function startPass() {
+    passDue = false;
+    const node = readNodePath(home);
+    if (!node) return;
+    let proc;
+    try {
+      proc = spawn(node, [reopenScript], { stdio: ['ignore', 'ignore', 'pipe'], cwd: path.dirname(reopenScript) });
+    } catch (error) {
+      log(`agent-msg reopen: did not start: ${error?.message ?? error}`);
+      return;
+    }
+    pass = proc;
+    passEnded = new Promise((resolve) => proc.once('close', resolve));
+    proc.on('error', (error) => log(`agent-msg reopen: did not start: ${error?.message ?? error}`));
+    if (proc.stderr) readline.createInterface({ input: proc.stderr }).on('line', passLine);
+    proc.once('close', () => {
+      if (pass === proc) pass = null;
+      if (!stopped && passDue) startPass();
+    });
+  }
+
   start();
+  schedulePass();
 
   return {
     async stop() {
       stopped = true;
       clearTimeout(timer);
+      clearTimeout(passTimer);
+      const running = pass;
+      if (running) {
+        running.kill('SIGTERM');
+        const killer = setTimeout(() => running.kill('SIGKILL'), 6000);
+        await passEnded;
+        clearTimeout(killer);
+      }
       const proc = child;
       if (!proc) return;
       proc.stdin.end();

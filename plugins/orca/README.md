@@ -18,6 +18,16 @@ each other by Orca mail.
   and output, described in `worker.mjs`). Until setup has run it logs one line and waits.
 - `bin/mailroom.js`: core's mailroom for the `orca` identity (receive, directory, cards, outbox,
   under the lease) and the waker.
+- `bin/reopen.js` and `lib/reopen.js` (issue 65): every 5 minutes, one pass at a time, the worker
+  runs `bin/reopen.js` on the same Node 26. A pass reopens at most one Claude Code desktop chat
+  that holds a name's `home` and whose listener has stopped (the app stopped its session), with
+  the app's link `claude://code/continue?session=<local id>`, and only when Claude runs, is not in
+  front, and the Mac has had no keyboard or mouse input for 10 minutes; never a named, archived or
+  deleted chat, never one tried in the last hour. About 15 s later it hides Claude again if it was
+  hidden and brings back the app that was in front, unless input came after the open. It reads
+  the Claude Code identity's store and the app's chat records; it does nothing when the Claude
+  Code identity is not set up. design.md, "Reopening a stopped Claude Code home chat when the Mac
+  is idle".
 - `lib/waker.js`: each wake-on notice for an Orca bot goes as one Orca mail, wrapped as `inbox`
   shows it, to the chat the routing picks: a bot's home goes with no `--chat` (its Home Chat), a
   named chat with `--chat <its Orca chat id>`; a name that is no Orca bot goes to the fallback's

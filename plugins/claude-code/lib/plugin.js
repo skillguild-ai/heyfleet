@@ -32,6 +32,11 @@ import { serveMcp } from '../core/mcp.js';
 export const HARNESS = 'claude-code';
 const SQLITE_BUSY = 5;
 const WAITER_KEY = (chat) => `claude-code/waiter/${chat}`;
+// The chat's own Claude Code process, recorded by each hook that runs in a
+// chat with an identity (task 31.2): { pid: the hook's parent, local: the
+// app's local chat id from CLAUDE_CODE_HOST_SESSION_ID, or null }. The Orca
+// plugin's reopener reads it to tell a stopped home chat.
+export const CHAT_KEY = (chat) => `claude-code/chat/${chat}`;
 // The fixed line of the home chat's daily renewal (task 25.1). The chat
 // shows it as the Stop hook's message; it names no bot, count or notice.
 // The turn may also carry the unread hint (its UserPromptSubmit runs), so
@@ -92,6 +97,15 @@ function chatOf(input) {
   return typeof chat === 'string' && chat !== '' ? chat : null;
 }
 
+// Writes the chat's process record; call inside a transaction. Only for a
+// chat with an identity and a real parent pid.
+function recordProcess(store, { chat, env, parentPid }) {
+  if (!Number.isInteger(parentPid) || parentPid <= 0) return;
+  if (!heldBy(store, chat)) return;
+  const local = env?.CLAUDE_CODE_HOST_SESSION_ID;
+  store.setState(CHAT_KEY(chat), JSON.stringify({ pid: parentPid, local: typeof local === 'string' && local !== '' ? local : null }));
+}
+
 const clockOf = (now) => (typeof now === 'function' ? now : typeof now === 'number' ? () => now : Date.now);
 
 export async function runToolServer({ env, home, input, output, parentPid, serverPid, ...rest } = {}) {
@@ -128,14 +142,17 @@ export function chatIdentity({ env, home, input } = {}) {
   return withStore(home, (store) => heldBy(store, chat));
 }
 
-export function promptHook({ env, home, input, now } = {}) {
+export function promptHook({ env, home, input, parentPid, now } = {}) {
   if (!pluginOn(env)) return '';
   const chat = chatOf(input);
   if (!chat) return '';
   // The chat's identity, the fallback and the routing are read under the same
   // write lock as the claim; a chat with no identity claims nothing.
   const hint = withStore(home, (store) =>
-    claimAnnouncements(store, { chat, fallback: () => fallbackOf(home), clock: clockOf(now) }).hint,
+    inTransaction(store, () => {
+      recordProcess(store, { chat, env, parentPid });
+      return claimAnnouncements(store, { chat, fallback: () => fallbackOf(home), clock: clockOf(now) }).hint;
+    }),
   );
   if (!hint) return '';
   return JSON.stringify({ hookSpecificOutput: { hookEventName: 'UserPromptSubmit', additionalContext: hint } });
@@ -167,6 +184,9 @@ export async function waiter({
 } = {}) {
   const quiet = { code: 0, stderr: '' };
   if (!pluginOn(env)) return quiet;
+  // SessionStart (task 31.2): only a resumed chat (for example one the Orca
+  // plugin reopened) arms a waiter; any other start does nothing here.
+  if (input?.hook_event_name === 'SessionStart' && input.source !== 'resume') return quiet;
   const chat = chatOf(input);
   if (!chat) return quiet;
   const store = openIfSetUp(home);
@@ -177,6 +197,7 @@ export async function waiter({
     // One waiter per chat: arm only when no live waiter is recorded.
     const armed = inTransaction(store, () => {
       if (!heldBy(store, chat)) return false;
+      recordProcess(store, { chat, env, parentPid });
       const record = readJson(store.getState(key));
       if (record && record.pid !== selfPid && isAlive(record.pid)) return false;
       store.setState(key, JSON.stringify({ pid: selfPid }));

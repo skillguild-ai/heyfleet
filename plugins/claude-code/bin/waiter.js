@@ -1,6 +1,7 @@
 #!/usr/bin/env node
-// Stop hook, run with async and asyncRewake: waits for a wake-on notice for
-// this chat's bot, then exits 2 with the fixed hint, which wakes the idle chat.
+// Stop hook, and SessionStart hook on `resume` (task 31.2), run with async and
+// asyncRewake: waits for a wake-on notice for this chat's bot, then exits 2
+// with the fixed hint, which wakes the idle chat.
 import os from 'node:os';
 import { pluginOn, waiter } from '../lib/plugin.js';
 import { readInput } from './stdin.js';

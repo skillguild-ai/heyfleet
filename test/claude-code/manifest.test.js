@@ -38,10 +38,12 @@ test('manifest: .mcp.json has one stdio server named agent-msg: node ${CLAUDE_PL
 // Issue 43 (work/issue-43-chat-identity/interface.md "Claude Code plugin"):
 // the PostToolUse hook (bin/bind.js) is gone; a second PreToolUse group runs
 // bin/chat.js on the agent-msg whoami, send and inbox tools.
-test('manifest: hooks/hooks.json has the UserPromptSubmit, Stop (async, asyncRewake, timeout 86400) and two PreToolUse hooks, and no PostToolUse hook', () => {
+// Issue 65 (work/issue-65-reopen/interface.md A2): a SessionStart entry is
+// added; its shape is checked in reopen-hooks.test.js.
+test('manifest: hooks/hooks.json has the UserPromptSubmit, Stop (async, asyncRewake, timeout 86400), SessionStart and two PreToolUse hooks, and no PostToolUse hook', () => {
   const json = readJson(PLUGIN_DIR, 'hooks', 'hooks.json');
   const hooks = json.hooks;
-  assert.deepEqual(Object.keys(hooks).sort(), ['PreToolUse', 'Stop', 'UserPromptSubmit']);
+  assert.deepEqual(Object.keys(hooks).sort(), ['PreToolUse', 'SessionStart', 'Stop', 'UserPromptSubmit']);
   assert.ok(!JSON.stringify(json).includes('bind.js'), 'nothing runs bin/bind.js');
   const only = (event) => {
     assert.equal(hooks[event].length, 1, `${event}: one group`);

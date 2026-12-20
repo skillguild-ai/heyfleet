@@ -1,5 +1,5 @@
 {
-  "description": "agent-msg: the inbox hint at each prompt for a chat with an identity, a background waiter that wakes such an idle chat for a wake-on notice, a ticket that tells the tool server which chat calls an agent-msg tool, and the deny rule for ~/.agent-msg. Each hook does nothing outside the Claude desktop app.",
+  "description": "agent-msg: the inbox hint at each prompt for a chat with an identity, a background waiter that wakes such an idle chat for a wake-on notice (armed by Stop, and by SessionStart when a stopped chat is resumed), a ticket that tells the tool server which chat calls an agent-msg tool, and the deny rule for ~/.agent-msg. Each hook does nothing outside the Claude desktop app.",
   "hooks": {
     "UserPromptSubmit": [
       {
@@ -8,6 +8,20 @@
             "type": "command",
             "command": "node \"${CLAUDE_PLUGIN_ROOT}/bin/prompt.js\"",
             "timeout": 10
+          }
+        ]
+      }
+    ],
+    "SessionStart": [
+      {
+        "matcher": "resume",
+        "hooks": [
+          {
+            "type": "command",
+            "command": "node \"${CLAUDE_PLUGIN_ROOT}/bin/waiter.js\"",
+            "async": true,
+            "asyncRewake": true,
+            "timeout": 86400
           }
         ]
       }
