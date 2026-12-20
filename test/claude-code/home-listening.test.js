@@ -1,0 +1,382 @@
+// Tests for issue 44, task 25.1: the Claude Code home chat keeps listening.
+// The Stop hook's waiter, at the end of its lifetime with nothing to announce,
+// wakes the chat that holds a bot's `home` once with a fixed short line
+// (RENEW_LINE), so the chat ends a tiny turn and its Stop arms a new waiter.
+//
+// Interface: work/issue-44-claude-home-listening/interface.md (waiter, the
+//   renewal, RENEW_LINE).
+// Spec: specs/harness-plugins/spec.md "The Claude Code home chat keeps
+//   listening" (scenarios "Idle for a day", "Home moved before the renewal");
+//   design.md, the Claude Code row of the wake table.
+//
+// The seam: the waiter in this process, with short lifetimes; identities set
+// with whoami through the hook and the tool server (helpers whoamiAs); pids
+// made up and isAlive injected. Where a test must show that only the waiter's
+// last check at its lifetime end catches a change, pollMs is far longer than
+// lifetimeMs, so no poll falls between the change and the end.
+
+import { test } from 'node:test';
+import assert from 'node:assert/strict';
+import fs from 'node:fs';
+import path from 'node:path';
+import { DatabaseSync } from 'node:sqlite';
+import {
+  plugin, makeHome, holdStore, startServer, envOf, ON_ENV, storeFile, PLUGIN_DIR,
+  promptInput, stopInput, promptHint, hintText, assertNoBody, whoamiAs, identityOf,
+  settlesWithin, timed, within, sleep,
+} from './helpers.js';
+
+const P1 = 70001; // the chats' Claude Code process
+const W1 = 72001; // waiter pids
+const W2 = 72002;
+const W3 = 72003;
+const FAST = { pollMs: 20 };
+const SLOW = { pollMs: 5000 }; // no poll between arming and the lifetime end
+const LIFE = 400; // a short lifetime, in ms
+const T = { timeout: 30_000 };
+
+// isAlive with a set of dead pids that a test can change.
+function liveness() {
+  const dead = new Set();
+  return { isAlive: (pid) => !dead.has(pid), kill: (pid) => dead.add(pid), dead };
+}
+
+// A set-up home, the test's store, a tool server for whoami, and a waiter
+// starter for any chat (its promise, not awaited). Waiters still running when
+// the test ends are aborted.
+async function world(t) {
+  const ctx = makeHome(t, { prefix: 'issue44-cc-' });
+  const db = holdStore(ctx);
+  const srv = await startServer(ctx, { parentPid: P1, serverPid: 71001 });
+  const env = envOf(ctx.home, ON_ENV);
+  const P = await plugin();
+  const stop = new AbortController();
+  t.after(() => stop.abort());
+  const live = liveness();
+  const waiter = (session, selfPid, extra = {}) =>
+    P.waiter({ env, home: ctx.home, input: stopInput(session), parentPid: P1, selfPid, isAlive: live.isAlive, signal: stop.signal, ...FAST, ...extra });
+  const prompt = (session) => P.promptHook({ env, home: ctx.home, input: promptInput(session), parentPid: P1, isAlive: live.isAlive });
+  return { ctx, db, srv, env, P, live, waiter, prompt };
+}
+
+// The exported renewal line, checked to be a string first.
+function renewLine(P) {
+  assert.equal(typeof P.RENEW_LINE, 'string', 'plugin.js exports RENEW_LINE, a string');
+  return P.RENEW_LINE;
+}
+const renewal = (P) => ({ code: 2, stderr: renewLine(P) + '\n' });
+
+// ============================================================ the renewal
+
+// Spec "Idle for a day" (with a short lifetime): the renewal comes at the end
+// of the full lifetime, never earlier.
+test('a home chat idle to the end of its waiter\'s lifetime gets { code: 2, stderr: RENEW_LINE + "\\n" }, not before the lifetime ends, claiming nothing', T, async (t) => {
+  const { ctx, db, srv, P, waiter } = await world(t);
+  await whoamiAs(ctx, srv, 'chat-1', 'kb');
+  const { value, ms } = await timed(async () => {
+    const running = waiter('chat-1', W1, { lifetimeMs: LIFE });
+    assert.equal((await settlesWithin(running, LIFE - 150)).settled, false, 'nothing before the lifetime ends');
+    return within(running, 5000, 'the waiter to end at its lifetime');
+  });
+  assert.deepEqual(value, renewal(P));
+  assert.ok(ms >= LIFE - 50, `it waited out its full lifetime (${ms} ms of ${LIFE})`);
+  assert.deepEqual(db.announced(), [], 'the renewal claims nothing');
+});
+
+test('RENEW_LINE is one line starting with "agent-msg:", the same for two bots\' home chats, with no bot name, no count and no notice text', T, async (t) => {
+  const { ctx, db, srv, P, waiter } = await world(t);
+  const line = renewLine(P);
+  assert.ok(line.startsWith('agent-msg:'), `starts with agent-msg: (${JSON.stringify(line)})`);
+  assert.ok(!line.includes('\n'), 'one line');
+
+  // Two bots with names that no ordinary word contains; the first has two
+  // unread wake-off notices pending, the second none.
+  await whoamiAs(ctx, srv, 'chat-1', 'kb7q');
+  await whoamiAs(ctx, srv, 'chat-2', 'wx9z');
+  await db.put({ bot: 'kb7q', wake: false, body: 'BODY-one for kb7q' });
+  await db.put({ bot: 'kb7q', wake: false, body: 'BODY-two for kb7q' });
+  const [one, two] = await within(
+    Promise.all([waiter('chat-1', W1, { lifetimeMs: LIFE }), waiter('chat-2', W2, { lifetimeMs: LIFE })]),
+    5000,
+    'both waiters to end at their lifetime',
+  );
+  assert.deepEqual(one, renewal(P), 'kb7q/home: the renewal, not the hint for its two unread');
+  assert.deepEqual(two, renewal(P), 'wx9z/home: the same line');
+  for (const bot of ['kb7q', 'wx9z']) assert.ok(!line.includes(bot), `no bot name (${bot})`);
+  assert.notEqual(line, hintText('kb7q', 2), 'not the hint');
+  assert.ok(!line.includes(hintText('kb7q', 2)), 'no hint inside it');
+  assertNoBody(line, db.bodies(), 'RENEW_LINE');
+});
+
+test('a named chat (kb/review) gets { code: 0, stderr: "" } at its lifetime end, while kb/home gets the renewal', T, async (t) => {
+  const { ctx, db, srv, P, waiter } = await world(t);
+  await whoamiAs(ctx, srv, 'chat-home', 'kb');
+  await whoamiAs(ctx, srv, 'chat-rev', 'kb', 'review');
+  const rev = waiter('chat-rev', W1, { lifetimeMs: LIFE });
+  const home = waiter('chat-home', W2, { lifetimeMs: LIFE });
+  assert.deepEqual(await within(rev, 5000, 'kb/review\'s waiter'), { code: 0, stderr: '' }, 'no renewal for a named chat');
+  assert.deepEqual(await within(home, 5000, 'kb/home\'s waiter'), renewal(P), 'the contrast: kb/home is renewed');
+  assert.deepEqual(db.announced(), []);
+});
+
+// Spec "Home moved before the renewal". pollMs is far longer than the
+// lifetime, so only the waiter's check at its lifetime end can see the move.
+test('a chat whose kb/home moved to another chat while its waiter ran gets no renewal: { code: 0, stderr: "" }; the new holder gets it', T, async (t) => {
+  const { ctx, db, srv, P, waiter } = await world(t);
+  await whoamiAs(ctx, srv, 'chat-1', 'kb');
+  const running = waiter('chat-1', W1, { ...SLOW, lifetimeMs: 800 });
+  assert.equal((await settlesWithin(running, 150)).settled, false, 'chat 1\'s waiter is armed');
+  await whoamiAs(ctx, srv, 'chat-2', 'kb'); // chat 2 takes kb/home during the wait
+  assert.equal(await identityOf(ctx, 'chat-1'), null, 'set-up: chat 1 holds nothing now');
+  assert.deepEqual(await within(running, 8000, 'chat 1\'s waiter to end'), { code: 0, stderr: '' }, 'no renewal for chat 1');
+  assert.deepEqual(db.announced(), []);
+
+  assert.deepEqual(await within(waiter('chat-2', W2, { lifetimeMs: LIFE }), 5000, 'chat 2\'s waiter'), renewal(P), 'the contrast: chat 2, which holds kb/home now, is renewed');
+});
+
+test('a home chat whose process is gone at the lifetime end gets no renewal: { code: 0, stderr: "" }', T, async (t) => {
+  const { ctx, db, srv, waiter, live } = await world(t);
+  await whoamiAs(ctx, srv, 'chat-1', 'kb');
+  const running = waiter('chat-1', W1, { ...SLOW, lifetimeMs: 800 });
+  assert.equal((await settlesWithin(running, 150)).settled, false, 'armed');
+  live.kill(P1); // only the check at the lifetime end can see it
+  assert.deepEqual(await within(running, 8000, 'the waiter to end'), { code: 0, stderr: '' });
+  assert.deepEqual(db.announced(), []);
+});
+
+test('an aborted waiter of a home chat gives no renewal: { code: 0, stderr: "" }', T, async (t) => {
+  const { ctx, db, srv, waiter } = await world(t);
+  await whoamiAs(ctx, srv, 'chat-1', 'kb');
+  const controller = new AbortController();
+  const running = waiter('chat-1', W1, { lifetimeMs: 600, signal: controller.signal });
+  assert.equal((await settlesWithin(running, 150)).settled, false, 'armed');
+  controller.abort();
+  assert.deepEqual(await within(running, 3000, 'the waiter to end on abort'), { code: 0, stderr: '' });
+  await sleep(600); // past where its lifetime would have ended
+  assert.deepEqual(db.announced(), []);
+});
+
+// Interface: "At that last check a wake-on notice newly due still wins". The
+// notice is stored after the waiter armed, with no poll before the end.
+test('a wake-on notice stored just before the lifetime end wins over the renewal: the waiter gives the hint and claims it', T, async (t) => {
+  const { ctx, db, srv, P, waiter } = await world(t);
+  await whoamiAs(ctx, srv, 'chat-1', 'kb');
+  const running = waiter('chat-1', W1, { ...SLOW, lifetimeMs: 800 });
+  assert.equal((await settlesWithin(running, 150)).settled, false, 'armed');
+  const id = await db.put({ bot: 'kb', wake: true });
+  const value = await within(running, 8000, 'the waiter to end');
+  assert.deepEqual(value, { code: 2, stderr: `${hintText('kb', 1)}\n` }, 'the hint, not the renewal line');
+  assert.notEqual(value.stderr, renewLine(P) + '\n');
+  assert.deepEqual(db.announced(), [{ message_id: id, chat_id: 'chat-1' }], 'claimed for chat 1');
+  assert.equal(db.stateOf(id), 'unread');
+});
+
+test('the renewal claims and reads nothing: the announced table is unchanged and every notice stays unread', T, async (t) => {
+  const { ctx, db, srv, P, waiter, prompt } = await world(t);
+  await whoamiAs(ctx, srv, 'chat-1', 'kb');
+  const claimedBefore = await db.put({ bot: 'kb', wake: false });
+  assert.equal(await prompt('chat-1'), promptHint('kb', 1), 'set-up: one notice already claimed for chat 1');
+  const off = await db.put({ bot: 'kb', wake: false }); // pending, wake off
+  const other = await db.put({ bot: 'kx', wake: true }); // a bot nobody set up, no Bot Father chat
+  const before = db.announced();
+  assert.deepEqual(await within(waiter('chat-1', W1, { lifetimeMs: LIFE }), 5000, 'the waiter'), renewal(P));
+  assert.deepEqual(db.announced(), before, 'the announced table is unchanged');
+  for (const id of [claimedBefore, off, other]) assert.equal(db.stateOf(id), 'unread', `${id} stays unread`);
+});
+
+// Interface: a wake-off notice pending at the lifetime end does not become a
+// hint from the waiter; the next prompt still claims and hints it.
+test('a wake-off notice pending at the lifetime end gives the renewal line, not the hint, and the next prompt still hints it once', T, async (t) => {
+  const { ctx, db, srv, P, waiter, prompt } = await world(t);
+  await whoamiAs(ctx, srv, 'chat-1', 'kb');
+  const off = await db.put({ bot: 'kb', wake: false });
+  const value = await within(waiter('chat-1', W1, { lifetimeMs: LIFE }), 5000, 'the waiter');
+  assert.deepEqual(value, renewal(P));
+  assert.notEqual(value.stderr, `${hintText('kb', 1)}\n`, 'not the hint');
+  assert.deepEqual(db.announced(), [], 'not claimed by the renewal');
+
+  // The renewal's own turn: its prompt claims and hints the notice once.
+  const first = await prompt('chat-1');
+  assert.equal(first, promptHint('kb', 1), 'the next prompt hints it');
+  assert.equal(await prompt('chat-1'), '', 'once');
+  assert.deepEqual(db.announced(), [{ message_id: off, chat_id: 'chat-1' }]);
+  assertNoBody(value.stderr + first, db.bodies());
+});
+
+// Spec "Idle for a day", with short lifetimes: after the renewal a new waiter
+// arms, and a wake-on notice after that still wakes it. isAlive is true for
+// every pid, so only the cleared record lets the next waiters arm.
+test('after a renewal the next Stop arms a new waiter, which renews again, and a later wake-on notice still wakes it', T, async (t) => {
+  const { ctx, db, srv, P, waiter, prompt } = await world(t);
+  await whoamiAs(ctx, srv, 'chat-1', 'kb');
+  assert.deepEqual(await within(waiter('chat-1', W1, { lifetimeMs: LIFE }), 5000, 'the first waiter'), renewal(P), 'day one: the renewal');
+  assert.equal(await prompt('chat-1'), '', 'the renewal\'s tiny turn: nothing to hint');
+
+  const second = waiter('chat-1', W2, { lifetimeMs: LIFE });
+  assert.equal((await settlesWithin(second, 150)).settled, false, 'the next Stop arms a new waiter');
+  assert.deepEqual(await within(second, 5000, 'the second waiter'), renewal(P), 'day two: renewed again');
+
+  const third = waiter('chat-1', W3);
+  assert.equal((await settlesWithin(third, 200)).settled, false, 'a third waiter arms');
+  const id = await db.put({ bot: 'kb', wake: true });
+  assert.deepEqual(await within(third, 5000, 'the third waiter'), { code: 2, stderr: `${hintText('kb', 1)}\n` }, 'a wake-on notice still wakes it');
+  assert.deepEqual(db.announced(), [{ message_id: id, chat_id: 'chat-1' }]);
+});
+
+// Interface: the last check runs "in one transaction under the store's write
+// lock". isAlive is called inside it; there, a write from another connection
+// with a zero busy timeout gets SQLITE_BUSY.
+test('the check at the lifetime end reads the chat\'s identity and liveness inside one write transaction', T, async (t) => {
+  const { ctx, srv, P, waiter } = await world(t);
+  await whoamiAs(ctx, srv, 'chat-1', 'kb');
+  const probe = new DatabaseSync(storeFile(ctx.home), { timeout: 0 });
+  ctx.s.onCleanup(() => probe.close());
+  const seen = [];
+  const tryWrite = () => {
+    try {
+      probe.exec('BEGIN IMMEDIATE');
+      probe.exec('ROLLBACK');
+      return 'write-possible';
+    } catch (error) {
+      const code = error.errcode & 0xff;
+      if (code === 5 || code === 6) return 'busy';
+      throw error;
+    }
+  };
+  const running = waiter('chat-1', W1, { ...SLOW, lifetimeMs: 600, isAlive: () => { seen.push(tryWrite()); return true; } });
+  assert.equal((await settlesWithin(running, 150)).settled, false, 'armed');
+  const armed = seen.length;
+  assert.deepEqual(await within(running, 8000, 'the waiter'), renewal(P));
+  assert.ok(seen.length > armed, `isAlive was called at the lifetime end (${armed} calls at arming, ${seen.length} in all)`);
+  assert.deepEqual([...new Set(seen)], ['busy'], 'every isAlive call came inside a write transaction');
+});
+
+// ============================================================ the record goes with the decision
+
+// Review of PR 55, finding 2: when the waiter decides to resolve 2 (the hint or
+// the renewal), it clears its own record (state key claude-code/waiter/<chat>)
+// in the same write transaction as that last look, and opens no further write
+// transaction. Here another connection takes the store's write lock as soon as
+// that look's transaction lets go (a microtask queued from inside it, through
+// isAlive) and holds it; the waiter's result must not wait for that lock.
+// Limit: a second write that follows the look in the same synchronous stretch
+// (no await between) runs before any microtask, so in one process these tests
+// cannot tell it from a write in the look's own transaction; only another
+// process racing for the lock could. They catch a waiter that yields (awaits)
+// between its deciding look and a further write.
+const waiterKey = (chat) => `claude-code/waiter/${chat}`;
+
+async function lockedAfterLastLook(t, { path: route }) {
+  const { ctx, db, srv, P, waiter } = await world(t);
+  await whoamiAs(ctx, srv, 'chat-1', 'kb');
+  const other = new DatabaseSync(storeFile(ctx.home), { timeout: 0 });
+  let holding = false;
+  const release = () => {
+    if (holding) other.exec('ROLLBACK');
+    holding = false;
+  };
+  ctx.s.onCleanup(() => {
+    release();
+    other.close();
+  });
+  const record = () => db.store.db.prepare('SELECT value FROM state WHERE key = ?').get(waiterKey('chat-1'))?.value;
+
+  let armed = false;
+  let queued = false;
+  let lockedAt = null;
+  let lockError = null;
+  const isAlive = () => {
+    if (armed && !queued) {
+      queued = true;
+      queueMicrotask(() => {
+        try {
+          other.exec('BEGIN IMMEDIATE');
+          holding = true;
+          lockedAt = Date.now();
+        } catch (error) {
+          lockError = error;
+        }
+      });
+    }
+    return true;
+  };
+  const extra = route === 'renewal' ? { ...SLOW, lifetimeMs: 600, isAlive } : { isAlive };
+  let resolvedAt = null;
+  let recordAtResolve;
+  const running = waiter('chat-1', W1, extra).then((value) => {
+    resolvedAt = Date.now();
+    recordAtResolve = record();
+    return value;
+  });
+  assert.equal((await settlesWithin(running, 150)).settled, false, 'armed');
+  assert.notEqual(record(), undefined, 'set-up: the armed waiter has its record');
+  let id;
+  if (route === 'hint') id = await db.put({ bot: 'kb', wake: true });
+  armed = true;
+
+  const value = await within(running, 15_000, 'the waiter');
+  release();
+  assert.equal(lockError, null, `the other connection took the write lock right after the last look (${lockError?.message})`);
+  assert.notEqual(lockedAt, null, 'the lock was taken before the waiter resolved');
+  if (route === 'renewal') assert.deepEqual(value, renewal(P));
+  else assert.deepEqual(value, { code: 2, stderr: `${hintText('kb', 1)}\n` });
+  assert.ok(resolvedAt - lockedAt < 1000, `the held lock did not delay the result (${resolvedAt - lockedAt} ms after the lock was taken)`);
+  assert.equal(recordAtResolve, undefined, 'the waiter\'s record is gone when it resolves');
+  if (route === 'hint') assert.deepEqual(db.announced(), [{ message_id: id, chat_id: 'chat-1' }]);
+}
+
+test('renewal: the waiter\'s record is cleared with its last look, and a write lock taken right after that look does not delay the result', T, async (t) => {
+  await lockedAfterLastLook(t, { path: 'renewal' });
+});
+
+test('wake hint: the waiter\'s record is cleared with its claim, and a write lock taken right after that look does not delay the result', T, async (t) => {
+  await lockedAfterLastLook(t, { path: 'hint' });
+});
+
+// ============================================================ the hook's time limit
+
+// Interface: hooks.json keeps the Stop hook's timeout 86400 s.
+test('hooks.json keeps the Stop hook\'s timeout at 86400, async with asyncRewake', () => {
+  const hooks = JSON.parse(fs.readFileSync(path.join(PLUGIN_DIR, 'hooks', 'hooks.json'), 'utf8'));
+  const stop = hooks.hooks.Stop[0].hooks[0];
+  assert.equal(stop.timeout, 86400);
+  assert.equal(stop.async, true);
+  assert.equal(stop.asyncRewake, true);
+});
+
+// Review of PR 55, finding 5: the default lifetimeMs is 86_340_000 ms (under
+// the hook's 86400 s). With Node's mock timers (Date, setTimeout, setInterval)
+// and a pollMs longer than a day, a home chat's waiter with no lifetimeMs stays
+// pending at 86_339_999 ms and renews at 86_340_000 ms. The tool server is
+// ended before the clock is mocked, so only the waiter's timers are on it.
+// setImmediate stays real: the test yields with it.
+const turn = () => new Promise((resolve) => setImmediate(resolve));
+async function turnsUntil(cond, max = 5000) {
+  for (let i = 0; i < max && !cond(); i += 1) await turn();
+  return cond();
+}
+
+test('a home chat\'s waiter with the default lifetime stays pending at 86_339_999 ms and renews at 86_340_000 ms (mock clock)', T, async (t) => {
+  const { ctx, db, srv, P, waiter } = await world(t);
+  await whoamiAs(ctx, srv, 'chat-1', 'kb');
+  await srv.end();
+  const line = renewLine(P);
+  const record = () => db.store.db.prepare('SELECT value FROM state WHERE key = ?').get(waiterKey('chat-1'))?.value;
+
+  t.mock.timers.enable({ apis: ['Date', 'setTimeout', 'setInterval'], now: Date.now() });
+  let result;
+  const running = waiter('chat-1', W1, { pollMs: 86_400_000 }); // no lifetimeMs: the default
+  running.then((value) => { result = value; }, (error) => { result = { error }; });
+  assert.ok(await turnsUntil(() => record() !== undefined || result !== undefined), 'set-up: the waiter armed (its record is written)');
+  for (let i = 0; i < 50; i += 1) await turn(); // let it schedule its wait
+  assert.equal(result, undefined, 'pending once armed');
+
+  t.mock.timers.tick(86_339_999);
+  for (let i = 0; i < 200; i += 1) await turn();
+  assert.equal(result, undefined, 'still pending at 86_339_999 ms');
+
+  t.mock.timers.tick(1);
+  assert.ok(await turnsUntil(() => result !== undefined), 'resolved at 86_340_000 ms');
+  assert.deepEqual(result, { code: 2, stderr: line + '\n' }, 'the renewal at the default lifetime end');
+  assert.deepEqual(db.announced(), []);
+});

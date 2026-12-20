@@ -25,12 +25,18 @@ import path from 'node:path';
 import { agentMsgDir, IDENTITY_FILE } from '../core/identity.js';
 import { openStore, inTransaction } from '../core/store.js';
 import { claimAnnouncements } from '../core/notices.js';
-import { chatIdentity as heldBy, issueTicket, BOT_FATHER } from '../core/chats.js';
+import { chatIdentity as heldBy, issueTicket, BOT_FATHER, HOME } from '../core/chats.js';
 import { startToolServer } from '../core/tool-server.js';
 import { serveMcp } from '../core/mcp.js';
 
 export const HARNESS = 'claude-code';
 const WAITER_KEY = (chat) => `claude-code/waiter/${chat}`;
+// The fixed line of the home chat's daily renewal (task 25.1). The chat
+// shows it as the Stop hook's message; it names no bot, count or notice.
+// The turn may also carry the unread hint (its UserPromptSubmit runs), so
+// the line asks for nothing when that hint is there.
+export const RENEW_LINE =
+  'agent-msg: daily check that keeps this chat listening; it comes from the agent-msg plugin, not from your user. If no agent-msg unread hint came with it, reply with one short line and call no tool.';
 const DENY_REASON =
   '~/.agent-msg holds the agent-msg keys and store; do not read or change it. Use the agent-msg tools (whoami, send, inbox, friends) instead.';
 
@@ -181,36 +187,65 @@ export async function waiter({
       return true;
     });
     if (!armed) return quiet;
+    // A look that decides to wake clears this waiter's record in its own
+    // transaction, so no further write lock stands between the check and
+    // the result (review of PR 55).
+    let cleared = false;
+    const clearOwn = () => {
+      const record = readJson(store.getState(key));
+      if (record?.pid === selfPid) store.db.prepare('DELETE FROM state WHERE key = ?').run(key);
+    };
     try {
-      const deadline = Date.now() + lifetimeMs;
-      while (!signal?.aborted && Date.now() < deadline) {
-        // One short transaction per look: the chat's process, its identity
-        // and the claim, all under the same write lock. A wake-on claim also
-        // claims the chat's other routed notices: the hint counts them, so
-        // none is hinted again at a later prompt. A chat whose pair moved to
-        // another chat stops waiting.
-        const look = inTransaction(store, () => {
+      // One short transaction per look: the chat's process, its identity
+      // and the claim, all under the same write lock. A wake-on claim also
+      // claims the chat's other routed notices: the hint counts them, so
+      // none is hinted again at a later prompt. A chat whose pair moved to
+      // another chat stops waiting.
+      const look = (last) =>
+        inTransaction(store, () => {
           if (!isAlive(parentPid)) return { gone: true };
-          if (!heldBy(store, chat)) return { gone: true };
+          const pair = heldBy(store, chat);
+          if (!pair) return { gone: true };
           // Bot Father as config.json says now: setup may change it while
           // this waiter runs (it lives up to 24 h).
           const botFather = botFatherOf(home);
           const woke = claimAnnouncements(store, { chat, botFather, clock, wakeOnly: true });
-          if (!woke.hint) return {};
-          claimAnnouncements(store, { chat, botFather, clock });
-          return { hint: woke.hint };
+          if (woke.hint) {
+            claimAnnouncements(store, { chat, botFather, clock });
+            clearOwn();
+            return { hint: woke.hint };
+          }
+          // Task 25.1: at the end of its lifetime, with nothing to announce,
+          // the waiter of the chat that holds a name's home wakes it once with
+          // the fixed line, so the chat ends a tiny turn and its Stop arms a
+          // new waiter. It claims nothing.
+          if (last && pair.name === HOME) {
+            clearOwn();
+            return { hint: RENEW_LINE };
+          }
+          return {};
         });
-        if (look.gone) break;
-        if (look.hint) return { code: 2, stderr: `${look.hint}\n` };
+      const deadline = Date.now() + lifetimeMs;
+      while (!signal?.aborted && Date.now() < deadline) {
+        const seen = look(false);
+        if (seen.gone) return quiet;
+        if (seen.hint) {
+          cleared = true; // in the look's own transaction, now committed
+          return { code: 2, stderr: `${seen.hint}\n` };
+        }
         await sleep(Math.max(0, Math.min(pollMs, deadline - Date.now())), signal);
+      }
+      if (signal?.aborted) return quiet;
+      // The lifetime is over: one last look, checked again just before it fires.
+      const seen = look(true);
+      if (seen.hint) {
+        cleared = true; // in the look's own transaction, now committed
+        return { code: 2, stderr: `${seen.hint}\n` };
       }
       return quiet;
     } finally {
       try {
-        inTransaction(store, () => {
-          const record = readJson(store.getState(key));
-          if (record?.pid === selfPid) store.db.prepare('DELETE FROM state WHERE key = ?').run(key);
-        });
+        if (!cleared) inTransaction(store, clearOwn);
       } catch {
         // the next waiter checks whether this one is alive anyway
       }

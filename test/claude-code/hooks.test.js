@@ -85,8 +85,10 @@ test('a wake followed by its own prompt and another prompt without reading gives
 });
 
 // Issue 15.1, test 2; spec "Wake off" and design "wake off never starts a turn of its own".
-test('wake off alone starts no turn: the waiter never resolves 2, and the next prompt hints it once', T, async (t) => {
-  const { promptHook, waiter } = await plugin();
+// Issue 44 (task 25.1): chat-1 holds kb/home, so at its lifetime end the
+// waiter gives the home's renewal line, never the hint.
+test('wake off alone starts no turn of its own: the waiter never gives the hint (only the home renewal at its lifetime end), and the next prompt hints it once', T, async (t) => {
+  const { promptHook, waiter, RENEW_LINE } = await plugin();
   const { ctx, db, env } = await chatWithIdentity(t);
   const live = liveness();
   await db.put({ wake: false });
@@ -99,7 +101,7 @@ test('wake off alone starts no turn: the waiter never resolves 2, and the next p
       'the waiter to end at its lifetime',
     ),
   );
-  assert.deepEqual(byLifetime.value, { code: 0, stderr: '' });
+  assert.deepEqual(byLifetime.value, { code: 2, stderr: `${RENEW_LINE}\n` }, 'the renewal line, not the hint');
   assert.ok(byLifetime.ms >= 250, `it waited out its lifetime (${byLifetime.ms} ms)`);
   assert.deepEqual(db.announced(), [], 'the waiter claimed nothing');
 
@@ -302,8 +304,10 @@ test('waiter: a recorded waiter that is no longer alive does not block a new one
   assert.deepEqual(await within(second, 5000, 'the second waiter'), { code: 2, stderr: `${hintText('kb', 1)}\n` });
 });
 
+// Issue 44 (task 25.1): chat-1 holds kb/home, so a lifetime end gives the
+// renewal line.
 test('waiter: whenever it resolves it clears its own record, so the next Stop arms a new one', T, async (t) => {
-  const { waiter } = await plugin();
+  const { waiter, RENEW_LINE } = await plugin();
   const { ctx, db, env } = await chatWithIdentity(t);
   // W1 counts as alive throughout, so only a cleared record lets W2 and W3 arm.
   const first = await within(
@@ -311,7 +315,7 @@ test('waiter: whenever it resolves it clears its own record, so the next Stop ar
     3000,
     'the first waiter to end at its lifetime',
   );
-  assert.deepEqual(first, { code: 0, stderr: '' });
+  assert.deepEqual(first, { code: 2, stderr: `${RENEW_LINE}\n` });
 
   const c2 = new AbortController();
   const second = waiter({ env, home: ctx.home, input: stopInput('chat-1'), parentPid: P1, selfPid: W2, isAlive: () => true, ...FAST, signal: c2.signal });
@@ -326,7 +330,7 @@ test('waiter: whenever it resolves it clears its own record, so the next Stop ar
 
   const fourth = waiter({ env, home: ctx.home, input: stopInput('chat-1'), parentPid: P1, selfPid: W1, isAlive: () => true, ...FAST, lifetimeMs: 400 });
   assert.equal((await settlesWithin(fourth, 200)).settled, false, 'after a wake, a new waiter arms');
-  assert.deepEqual(await within(fourth, 3000, 'the fourth waiter'), { code: 0, stderr: '' }, 'and the claimed notice does not wake it again');
+  assert.deepEqual(await within(fourth, 3000, 'the fourth waiter'), { code: 2, stderr: `${RENEW_LINE}\n` }, 'and the claimed notice does not wake it again (only the renewal at its lifetime end)');
 });
 
 test('waiter: it resolves 0 without claiming when the chat\'s process is gone', T, async (t) => {

@@ -466,14 +466,16 @@ test('the tool server follows a change of config.json botFather from boss to chi
   assert.equal(db.stateOf(id), 'read');
 });
 
-// Spec scenario "No Bot Father either".
+// Spec scenario "No Bot Father either". Issue 44 (task 25.1): chat-1 holds
+// kb/home, so at its lifetime end its waiter gives the renewal line, not a hint.
 test('a notice for a bot nobody set up, with no Bot Father chat either, tells no chat and stays unread', T, async (t) => {
+  const { RENEW_LINE } = await plugin();
   const { ctx, srv, db, prompt, waiter } = await world(t);
   await whoamiAs(ctx, srv, 'chat-1', 'kb');
   const id = await db.put({ bot: 'kx', wake: true });
   assert.equal(await prompt('chat-1'), '');
   const w = await within(waiter('chat-1', W3, { lifetimeMs: 300 }), 3000, 'chat 1\'s waiter');
-  assert.deepEqual(w, { code: 0, stderr: '' }, 'no wake');
+  assert.deepEqual(w, { code: 2, stderr: `${RENEW_LINE}\n` }, 'no wake for the notice: only the home renewal');
   assert.deepEqual(db.announced(), []);
   assert.equal(db.stateOf(id), 'unread');
 });
