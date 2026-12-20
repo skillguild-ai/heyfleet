@@ -30,6 +30,7 @@ import { startToolServer } from '../core/tool-server.js';
 import { serveMcp } from '../core/mcp.js';
 
 export const HARNESS = 'claude-code';
+const SQLITE_BUSY = 5;
 const WAITER_KEY = (chat) => `claude-code/waiter/${chat}`;
 // The fixed line of the home chat's daily renewal (task 25.1). The chat
 // shows it as the Stop hook's message; it names no bot, count or notice.
@@ -220,19 +221,37 @@ export async function waiter({
           }
           return {};
         });
+      // A look that finds the store write-locked for the whole busy timeout
+      // saw nothing: it never makes the waiter fail (issue 59).
+      const tryLook = (last) => {
+        try {
+          return look(last);
+        } catch (error) {
+          if ((error?.errcode & 0xff) === SQLITE_BUSY) return {};
+          throw error;
+        }
+      };
       const deadline = Date.now() + lifetimeMs;
-      while (!signal?.aborted && Date.now() < deadline) {
-        const seen = look(false);
+      let left = lifetimeMs;
+      while (!signal?.aborted && left > 0) {
+        const seen = tryLook(false);
         if (seen.gone) return quiet;
         if (seen.hint) {
           cleared = true; // in the look's own transaction, now committed
           return { code: 2, stderr: `${seen.hint}\n` };
         }
-        await sleep(Math.max(0, Math.min(pollMs, deadline - Date.now())), signal);
+        left = deadline - Date.now();
+        if (left <= 0) break;
+        // The sleep that reaches the deadline ends the wait: a timer can wake
+        // about 1 ms before Date.now() reaches it, and must not cause one more
+        // look just before the last one (issue 59).
+        const toEnd = left <= pollMs;
+        await sleep(toEnd ? left : pollMs, signal);
+        left = toEnd ? 0 : deadline - Date.now();
       }
       if (signal?.aborted) return quiet;
       // The lifetime is over: one last look, checked again just before it fires.
-      const seen = look(true);
+      const seen = tryLook(true);
       if (seen.hint) {
         cleared = true; // in the look's own transaction, now committed
         return { code: 2, stderr: `${seen.hint}\n` };
