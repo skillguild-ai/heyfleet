@@ -40,7 +40,7 @@ function packageVersion() {
   }
 }
 
-const TOOL_DEFINITIONS = [
+export const TOOL_DEFINITIONS = [
   {
     name: 'whoami',
     description:

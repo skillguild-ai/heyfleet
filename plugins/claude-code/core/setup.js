@@ -14,8 +14,9 @@
 //   "<id>"), the directory reader dir-<id> (joinDirectory, which seeks back
 //   once), the card (under the lease; it waits, with a bound, for a lease
 //   another process holds, and never reports success without a card), and for
-//   Antigravity the absolute paths of Node 26 and of gcloud's folder, which
-//   its sidecar's start.sh reads.
+//   Antigravity and Orca the absolute paths of Node 26 and of gcloud's
+//   folder, which Antigravity's sidecar (start.sh) and Orca's plugin worker
+//   read to start the mailroom on Node 26.
 // - What was last published (project, address, account, friend code) is
 //   recorded in the store, apart from config.json: a changed project, address
 //   or account publishes again.
@@ -314,9 +315,10 @@ export async function setup(options = {}) {
   let nodePath = null;
   let gcloudDir = null;
   const gcloudPath = findGcloud(gcloud, env, platform);
-  if (harness === 'antigravity') {
+  if (harness === 'antigravity' || harness === 'orca') {
     nodePath = await findNode(env, platform);
-    if (!nodePath) problems.push('no Node 26 or newer was found on PATH: the Antigravity mailroom needs it. Install Node 26.');
+    const who = harness === 'orca' ? 'Orca' : 'Antigravity';
+    if (!nodePath) problems.push(`no Node 26 or newer was found on PATH: the ${who} mailroom needs it. Install Node 26.`);
     if (gcloudPath) gcloudDir = path.dirname(gcloudPath);
   }
 
@@ -503,7 +505,7 @@ export async function setup(options = {}) {
       if (cardFresh(store, { identity, wanted, now: now() })) card = 'mailroom';
     }
 
-    if (harness === 'antigravity') {
+    if (harness === 'antigravity' || harness === 'orca') {
       step = 'node-path';
       if (writeIfChanged(path.join(dir, NODE_PATH_FILE), `${nodePath}\n`)) changes.push('node-path');
       step = 'gcloud-dir';
@@ -698,7 +700,7 @@ async function doctorOne(harness, deps) {
     if (db?.isOpen) db.close();
   }
 
-  if (harness === 'antigravity') {
+  if (harness === 'antigravity' || harness === 'orca') {
     const nodePath = readLine(path.join(dir, NODE_PATH_FILE));
     if (!nodePath) add('node-path', false, `${NODE_PATH_FILE} is missing: ${runSetup(harness)}`);
     else if (!path.isAbsolute(nodePath)) add('node-path', false, `${NODE_PATH_FILE} holds ${nodePath}, not an absolute path: ${runSetup(harness)}`);

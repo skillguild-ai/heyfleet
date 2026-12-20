@@ -85,7 +85,7 @@ function localTime(ms) {
 
 // The inbox wrapper (design.md "Guard against poisoning"). A notice the
 // routing gave to another bot's chat (Bot Father's) names its addressee.
-function wrap(notice, ownBot) {
+export function wrapNotice(notice, ownBot) {
   const addressee = notice.toChat ? `${notice.toBot}/${notice.toChat}` : notice.toBot;
   const parts = [`from ${notice.fromAddress ?? `${notice.from}/${notice.fromBot}`}`];
   if (notice.toBot !== ownBot) parts.push(`for ${addressee}`);
@@ -324,7 +324,7 @@ export function createTools({
     return {
       status: 'ok',
       notices,
-      text: notices.length === 0 ? `no unread notices for ${own}` : notices.map((n) => wrap(n, held?.bot)).join('\n\n'),
+      text: notices.length === 0 ? `no unread notices for ${own}` : notices.map((n) => wrapNotice(n, held?.bot)).join('\n\n'),
     };
   }
 

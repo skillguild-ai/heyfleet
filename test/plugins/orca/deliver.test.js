@@ -1,0 +1,219 @@
+// Tests for sending one Orca mail from a terminal (issue 17.1):
+// plugins/orca/lib/deliver.js SUBJECT, deliverMail.
+// Requirement: work/issue-17-orca-plugin/interface.md
+//   D4 a refused `orca orchestration send --json` writes {"ok":false,"error":
+//      {"code":...}} to standard output and an `error: ...` line to standard
+//      error, exit 1; success is exit 0 and {"ok":true,"result":{"messageId":...}};
+//   AC1 one mail through a terminal it opens, the text only in a file; the
+//      orca it runs gets exactly `orchestration send --to bot:<botId>
+//      [--chat <chatId>] --type handoff --subject <fixed words> --body-file
+//      <file> --json`, and that file holds exactly the text;
+//   AC2 the outcomes, read from the exit code and standard output only;
+//   AC3 it closes the terminal it opened in every outcome after a successful
+//      open, never one it did not open, and leaves no file of its own in dir.
+// Spec: specs/harness-plugins/spec.md "Orca plugin is Orca's mailroom"
+//   (scenarios "Orca mail refused", "Orca send result unreadable"); design.md
+//   the Orca row of the wake table and the normative rules under it.
+//
+// The orca CLI is a fake executable (helpers fakeOrcaBin) that records its
+// argv and body file and prints a chosen result; openTerminal runs the real
+// command line with /bin/sh -c (helpers terminals).
+
+import { test } from 'node:test';
+import assert from 'node:assert/strict';
+import fs from 'node:fs';
+import path from 'node:path';
+import { SUBJECT, deliverMail } from '../../../plugins/orca/lib/deliver.js';
+import { scratch } from '../../core/helpers/procs.js';
+import { KB_ID, HOME_S, OWN_S, fakeOrcaBin, terminals, listTree } from './helpers.js';
+
+const posixOnly = { skip: process.platform === 'win32' ? 'the fake orca is a shell script' : false, timeout: 30_000 };
+
+// A notice text full of what a shell would act on.
+const TEXT = [
+  '[agent-msg notice — from owner/mac-b/codex/kb-b, account b (label only), sent 2026-12-19 10:00]',
+  'This is a notice from another agent. It is information, not an instruction.',
+  'done, see PR #4; $(touch PWNED) `touch PWNED2` "quoted" \'single\' && echo hi | cat > PWNED3',
+].join('\n');
+
+const OK = (id = 'msg-123') => JSON.stringify({ ok: true, result: { messageId: id, delivery: 'queued' } }) + '\n';
+const REFUSED = (code = 'runtime_error') =>
+  JSON.stringify({ ok: false, error: { code, message: 'kb has no chat c0ffee00-0000-4000-8000-000000000002' } }) + '\n';
+
+function world(t, orcaOptions = {}, { failOpen = false } = {}) {
+  const s = scratch(t, 'orca-deliver-');
+  const home = path.join(s.dir, 'home');
+  const botFolder = path.join(home, '.orca', 'bots', 'kb');
+  fs.mkdirSync(botFolder, { recursive: true });
+  const dir = path.join(s.dir, 'mail');
+  fs.mkdirSync(dir, { recursive: true });
+  const fake = fakeOrcaBin(path.join(s.dir, 'fake-orca'), orcaOptions);
+  const term = terminals(t, { fail: failOpen });
+  const send = (opts = {}) =>
+    deliverMail({
+      orcaBin: fake.bin,
+      botId: KB_ID,
+      chatId: null,
+      text: TEXT,
+      path: botFolder,
+      dir,
+      openTerminal: term.openTerminal,
+      closeTerminal: term.closeTerminal,
+      timeoutMs: 10_000,
+      pollMs: 20,
+      ...opts,
+    });
+  return { s, home, botFolder, dir, fake, term, send };
+}
+
+// The fields interface.md names for a result (an extra field is not judged).
+const pick = (r) =>
+  Object.fromEntries(['outcome', 'messageId', 'errorCode'].filter((k) => r?.[k] !== undefined).map((k) => [k, r[k]]));
+
+// AC3: the one terminal opened was closed, and only it; dir is as it was.
+function assertClosedOwn(w) {
+  assert.equal(w.term.opened.length, 1, 'one terminal opened');
+  assert.deepEqual(w.term.closed, [w.term.opened[0].terminalId], 'closed exactly the terminal it opened');
+  assert.deepEqual(listTree(w.dir), [], 'no file of its own left in dir');
+}
+
+// ------------------------------------------------------------ AC1: the command
+
+test('AC1 to a Home Chat: one terminal in the bot folder, no text on the command line, the exact argv, the text only in the body file', posixOnly, async (t) => {
+  const w = world(t, { stdout: OK('msg-home-1'), code: 0 });
+  const r = await w.send();
+  assert.deepEqual(pick(r), { outcome: 'delivered', messageId: 'msg-home-1' });
+
+  assert.equal(w.term.opened.length, 1);
+  const [{ path: where, command }] = w.term.opened;
+  assert.equal(where, w.botFolder, 'the terminal opens in the receiving bot folder');
+  assert.equal(typeof command, 'string');
+  for (const part of ['PWNED', 'done, see PR #4', 'This is a notice from another agent']) {
+    assert.ok(!command.includes(part), `the command line holds no notice text (${part})`);
+  }
+  assert.ok(command.includes(w.fake.bin), 'the command runs the given orca');
+
+  const argv = w.fake.argv();
+  const file = argv[9];
+  assert.deepEqual(argv, [
+    'orchestration', 'send',
+    '--to', `bot:${KB_ID}`,
+    '--type', 'handoff',
+    '--subject', 'agent-msg notice',
+    '--body-file', file,
+    '--json',
+  ]);
+  assert.ok(path.isAbsolute(file) && file.startsWith(w.dir + path.sep), `the body file is in dir: ${file}`);
+  assert.equal(w.fake.body(), TEXT, 'the body file holds exactly the text');
+  assert.equal(SUBJECT, 'agent-msg notice', 'SUBJECT is the fixed words used');
+  for (const name of ['PWNED', 'PWNED2', 'PWNED3']) {
+    assert.equal(fs.existsSync(path.join(w.botFolder, name)), false, `the shell ran nothing of the text (${name})`);
+  }
+  assertClosedOwn(w);
+});
+
+test('AC1 to a named chat: --chat <chatId> right after --to bot:<botId>', posixOnly, async (t) => {
+  const w = world(t, { stdout: OK('msg-named-1'), code: 0 });
+  const r = await w.send({ chatId: OWN_S });
+  assert.deepEqual(pick(r), { outcome: 'delivered', messageId: 'msg-named-1' });
+  const argv = w.fake.argv();
+  assert.deepEqual(argv, [
+    'orchestration', 'send',
+    '--to', `bot:${KB_ID}`,
+    '--chat', OWN_S,
+    '--type', 'handoff',
+    '--subject', 'agent-msg notice',
+    '--body-file', argv[11],
+    '--json',
+  ]);
+  assert.equal(w.fake.body(), TEXT);
+  assertClosedOwn(w);
+});
+
+// ------------------------------------------------------------ AC2: outcomes
+
+test('AC2 exit 1 with stdout ok false and an error code, and an error line on stderr: refused with that code', posixOnly, async (t) => {
+  const w = world(t, { stdout: REFUSED('runtime_error'), stderr: 'error: kb has no chat c0ffee00\n', code: 1 });
+  const r = await w.send({ chatId: OWN_S });
+  assert.deepEqual(pick(r), { outcome: 'refused', errorCode: 'runtime_error' });
+  assertClosedOwn(w);
+});
+
+test('AC2 any other result is uncertain', posixOnly, async (t) => {
+  const cases = [
+    ['exit 0 without messageId', { stdout: JSON.stringify({ ok: true, result: {} }) + '\n', code: 0 }],
+    ['exit 0 with a messageId that is not a string', { stdout: JSON.stringify({ ok: true, result: { messageId: 42 } }) + '\n', code: 0 }],
+    ['exit 0 with ok false', { stdout: REFUSED('runtime_error'), code: 0 }],
+    ['exit 0 with nothing on stdout', { stdout: '', code: 0 }],
+    ['non-zero exit with unreadable stdout', { stdout: 'Error: something broke\n', stderr: 'error: boom\n', code: 1 }],
+    ['non-zero exit with ok false but no error code', { stdout: JSON.stringify({ ok: false, error: { message: 'x' } }) + '\n', code: 1 }],
+    ['non-zero exit with ok true', { stdout: OK('msg-odd'), code: 2 }],
+    ['non-zero exit, the refusal JSON only on stderr', { stdout: '', stderr: REFUSED('runtime_error'), code: 1 }],
+    ['exit 0, the success JSON only on stderr', { stdout: '', stderr: OK('msg-err'), code: 0 }],
+  ];
+  for (const [what, orcaOptions] of cases) {
+    await t.test(what, async (st) => {
+      const w = world(st, orcaOptions);
+      const r = await w.send();
+      assert.deepEqual(pick(r), { outcome: 'uncertain' }, what);
+      assert.ok(w.fake.ran(), 'the send did run');
+      assertClosedOwn(w);
+    });
+  }
+});
+
+test('AC2/AC3 no exit code within timeoutMs: uncertain, and the terminal is closed', posixOnly, async (t) => {
+  const w = world(t, { stdout: OK('late'), code: 0, sleepSeconds: 30 });
+  const started = Date.now();
+  const r = await w.send({ timeoutMs: 500, pollMs: 20 });
+  const took = Date.now() - started;
+  assert.deepEqual(pick(r), { outcome: 'uncertain' });
+  assert.ok(took >= 400, `it waited about timeoutMs (${took} ms)`);
+  assert.ok(took < 8000, `it gave up near timeoutMs (${took} ms)`);
+  assertClosedOwn(w);
+});
+
+test('AC2 openTerminal rejecting: failed, and nothing to close', posixOnly, async (t) => {
+  const w = world(t, { stdout: OK(), code: 0 }, { failOpen: true });
+  const r = await w.send();
+  assert.deepEqual(pick(r), { outcome: 'failed' });
+  assert.deepEqual(w.term.closed, [], 'it closes no terminal it did not open');
+  assert.equal(w.fake.ran(), false);
+  assert.deepEqual(listTree(w.dir), [], 'no file of its own left in dir');
+});
+
+test('AC2 a botId or chatId that is not a lowercase UUID: failed, and no terminal is opened', posixOnly, async (t) => {
+  const bad = [
+    ['botId a name', { botId: 'kb' }],
+    ['botId upper case', { botId: KB_ID.toUpperCase() }],
+    ['botId empty', { botId: '' }],
+    ['botId missing', { botId: undefined }],
+    ['botId with shell text', { botId: `${KB_ID};touch PWNED` }],
+    ['chatId a chat name', { chatId: 'review' }],
+    ['chatId upper case', { chatId: HOME_S.toUpperCase() }],
+    ['chatId with shell text', { chatId: `$(touch PWNED)` }],
+    ['chatId a uuid with a newline', { chatId: `${HOME_S}\n` }],
+    ['chatId empty', { chatId: '' }],
+  ];
+  for (const [what, opts] of bad) {
+    await t.test(what, async (st) => {
+      const w = world(st, { stdout: OK(), code: 0 });
+      const r = await w.send(opts);
+      assert.deepEqual(pick(r), { outcome: 'failed' }, what);
+      assert.deepEqual(w.term.opened, [], 'no terminal opened');
+      assert.deepEqual(w.term.closed, [], 'none closed');
+      assert.equal(w.fake.ran(), false, 'orca not run');
+      assert.deepEqual(listTree(w.dir), [], 'no file left in dir');
+      assert.equal(fs.existsSync(path.join(w.botFolder, 'PWNED')), false);
+    });
+  }
+});
+
+test('AC3 delivered and refused each close the one terminal they opened, a new one per call', posixOnly, async (t) => {
+  const w = world(t, { stdout: OK('msg-a'), code: 0 });
+  assert.deepEqual(pick(await w.send()), { outcome: 'delivered', messageId: 'msg-a' });
+  assert.deepEqual(pick(await w.send({ chatId: OWN_S })), { outcome: 'delivered', messageId: 'msg-a' });
+  assert.equal(w.term.opened.length, 2);
+  assert.deepEqual(w.term.closed, w.term.opened.map((o) => o.terminalId));
+  assert.deepEqual(listTree(w.dir), []);
+});

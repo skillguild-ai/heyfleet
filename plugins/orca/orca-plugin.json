@@ -1,0 +1,18 @@
+{
+  "manifestVersion": 2,
+  "execution": "trusted-worker",
+  "id": "agent-msg",
+  "name": "agent-msg",
+  "version": "0.0.0",
+  "description": "Short notices between one person's AI agents in Claude Code, Codex, Orca and Antigravity. Runs the Orca mailroom and hands each notice for an Orca bot to its chat as Orca mail.",
+  "author": { "name": "qiragu" },
+  "engines": { "orca": ">=1.4.300" },
+  "main": "worker.mjs",
+  "capabilities": [
+    { "kind": "workspace:read" },
+    { "kind": "terminal:send" }
+  ],
+  "contributes": {
+    "statusBarItems": [{ "id": "mailroom", "text": "agent-msg", "tooltip": "agent-msg: the Orca mailroom runs while this plugin is on" }]
+  }
+}
