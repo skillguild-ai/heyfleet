@@ -131,3 +131,12 @@ export function assertOneLine(lines, secrets = []) {
   assert.ok(!line.trim().includes('\n'), `one line: ${JSON.stringify(line)}`);
   for (const secret of secrets) assert.ok(!line.includes(secret), `no notice text in the log: ${line}`);
 }
+
+// Strict lost-lease matcher: requires whole word "lease" AND a loss word so
+// unrelated phrases such as "claims not released" do not pass.
+export function assertOneLeaseLine(lines, secrets = []) {
+  assertOneLine(lines, secrets);
+  const line = lines[0];
+  assert.match(line, /\blease\b/i, `the one log line names the lease (whole word): ${JSON.stringify(line)}`);
+  assert.match(line, /\b(lost|loss|replaced|taken over)\b/i, `the one log line says the lease was lost: ${JSON.stringify(line)}`);
+}

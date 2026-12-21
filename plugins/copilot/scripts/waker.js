@@ -19,8 +19,9 @@
 // A round belongs to the lease generation it started under. The mailroom
 // reuses one Lease object, which takes a new generation when it wins the
 // lease back, so every commit of the round and the check right before the
-// send also ask that the generation is still the round's own. A lease lost by
-// the send stops the round at once: no send and no write. A lease lost while
+// send also ask that the generation is still the round's own. A lease lost
+// before the send logs one line and stops the round at once: no send and no
+// write. A lease lost while
 // the send was in flight (also lost and won back) logs one line and stops the
 // round with no write, whatever the send gave: a lost lease alone cannot prove
 // the send failed. Otherwise: sent (exit 0) keeps the claims and the hold; a
@@ -139,7 +140,10 @@ export async function wakeDue(store, { lease, send, now, clock = Date.now, holdM
     const picked = selected.value;
     if (!picked) continue;
     const { bot, n, fresh, hold } = picked;
-    if (!held()) return tried; // replaced before the send: no send, no write
+    if (!held()) {
+      log(`agent-msg: lease lost before the wake for ${bot} was sent to chat ${chat}; nothing sent, nothing changed, this round stops; its notices stay unread for inbox`);
+      return tried;
+    }
     let outcome;
     try {
       outcome = await send(chat, wakeMessage(bot, n));

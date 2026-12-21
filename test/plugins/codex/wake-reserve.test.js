@@ -7,9 +7,12 @@
 //   wake-on notices (none: skipped), the chat bound now (none: no wake),
 //   honours the hold, counts attempts, reserves the pairs of every current
 //   unread notice in that chat, sets the hold; N = those notices, never 0.
-//   true: pairs and hold stay. false / throws / lost lease: only this
-//   attempt's new pairs are released, its hold cleared, one log line.
-//   'unknown': claims and hold stay, one log line, result unknown: true.
+//   true: pairs and hold stay. Definite failures (false / throws) while still
+//   holding the lease: only this attempt's new pairs are released, its hold
+//   cleared, one log line. Lost lease (issue 96, before or during queue):
+//   nothing more is written, claims and hold stay intact, one log line, and
+//   the round stops. 'unknown': claims and hold stay, one log line, result
+//   unknown: true.
 // Review: work/pr39-queue-review/review.md, the two must-fix points and the
 //   timeout point.
 // Spec: design.md normative rules under the wake table (claim once per chat;
@@ -27,7 +30,7 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import path from 'node:path';
-import { wakeDue } from '../../../plugins/codex/scripts/waker.js';
+import { wakeDue, wakeHold } from '../../../plugins/codex/scripts/waker.js';
 import { hintFor } from '../../../plugins/codex/scripts/hint.js';
 import { markRead, readInbox, attemptCount } from '../../../core/notices.js';
 import { scratch } from '../../core/helpers/procs.js';
@@ -329,22 +332,48 @@ test('R5 a round with no wake, because its wake-on notice was hinted already, le
 
 // ------------------------------------------------------------ lease lost after the selection (lease.check before queue)
 
-// interface-round4.md: "Then lease.check() and queue(chat, wakeMessage(B, N))";
-// lease.check() false is a definite failure. The stand-in lease commits as the
-// real one does, but its check() says the lease is gone once the selection
-// commit has counted the queue attempt of the notice, so that commit succeeds
-// and only the check before the queue can stop it.
-test('R5 a lease lost after the selection commit and before the queue: nothing queued, not ok, the claim released for the hint', async (t) => {
+// Issue 96 (38.1): when lease.check() returns false right after the selection
+// commit and before calling queue(...), even if commits would otherwise
+// succeed, the round MUST NOT release claims or hold, MUST write nothing
+// further to store.db, MUST NOT call queue(...), MUST process no further
+// chats, MUST log one line naming the lost lease (no notice body text), and
+// MUST resolve with tried so far ([]).
+test('38.1 lease.check() false after the selection commit and before queue: nothing queued, nothing written (claims and hold stay), no further chat, one log line, resolves []', async (t) => {
   const w = world(t);
-  await w.bind('chat-1', 'kb');
-  const [made] = await w.ctx.seed([{ n: 1, toBot: 'kb', wake: true }]);
+  await w.bind('chat-a', 'alpha');
+  await w.bind('chat-z', 'zeta');
+  const made = await w.ctx.seed([
+    { n: 1, toBot: 'alpha', wake: true, body: 'the alpha secret body' },
+    { n: 2, toBot: 'zeta', wake: true, body: 'the zeta secret body' },
+  ]);
+  const pairs = [[made[0].id, 'chat-a'], [made[1].id, 'chat-z']];
+  const tried = () => pairs.filter(([id, chat]) => attemptCount(w.ctx.store, { messageId: id, chat, channel: 'queue' }) > 0);
+  const snap = () => {
+    const all = (sql) => w.ctx.store.db.prepare(sql).all().map((row) => ({ ...row }));
+    return {
+      announced: all('SELECT message_id, chat_id FROM announced ORDER BY chat_id, message_id'),
+      attempts: all('SELECT message_id, chat_id, channel, count FROM attempts ORDER BY chat_id, message_id, channel'),
+      state: all('SELECT key, value FROM state ORDER BY key'),
+      messages: all('SELECT message_id, state FROM messages ORDER BY message_id'),
+      chats: all('SELECT chat_id, bot, name FROM chats ORDER BY chat_id'),
+      totalChanges: Number(w.ctx.store.db.prepare('SELECT total_changes() AS n').get().n),
+    };
+  };
   const real = w.ctx.lease;
+  let afterSelection = null;
   let checksAfterSelection = 0;
   const lease = new Proxy(real, {
     get(target, prop) {
+      if (prop === 'commit') {
+        return (fn) => {
+          const out = target.commit(fn);
+          if (!afterSelection && tried().length > 0) afterSelection = snap();
+          return out;
+        };
+      }
       if (prop === 'check') {
         return () => {
-          if (attemptCount(w.ctx.store, { messageId: made.id, chat: 'chat-1', channel: 'queue' }) > 0) {
+          if (tried().length > 0) {
             checksAfterSelection += 1;
             return false;
           }
@@ -359,11 +388,23 @@ test('R5 a lease lost after the selection commit and before the queue: nothing q
   const calls = [];
   const logged = [];
   const result = await wakeDue(w.ctx.store, {
-    lease, queue: async (...a) => { calls.push(a); return true; }, now: NOW, log: (...a) => logged.push(a),
+    lease, queue: async (...a) => { calls.push(a); return true; }, now: NOW,
+    log: (...a) => logged.push(a.join(' ')),
   });
-  assert.equal(attemptCount(w.ctx.store, { messageId: made.id, chat: 'chat-1', channel: 'queue' }), 1, 'set-up: the selection commit went through');
+  assert.ok(afterSelection, 'set-up: the selection commit went through');
   assert.ok(checksAfterSelection > 0, 'set-up: check() was asked after the selection');
   assert.deepEqual(calls, [], 'nothing queued');
-  assert.deepEqual(result, [{ bot: 'kb', chat: 'chat-1', ok: false }]);
-  assert.deepEqual(JSON.parse(w.hint('chat-1', NOW + 1000)), hintObject(unreadLine(1, 'kb')), 'the reserved pair was released');
+  assert.deepEqual(result, [], 'resolves with nothing tried');
+  assert.deepEqual(snap(), afterSelection, 'nothing written after the selection commit');
+  assert.equal(tried().length, 1, 'no further chat processed');
+  const [[, selectedChat]] = tried();
+  assert.notEqual(wakeHold(w.ctx.store, selectedChat), null, 'the hold stays');
+  assert.equal(w.hint(selectedChat, NOW + 1000), '', 'the reserved claim stays: no hint');
+  assert.equal(logged.length, 1, `exactly one log line: ${JSON.stringify(logged)}`);
+  assert.ok(!logged[0].trim().includes('\n'), `single line with no newline inside: ${JSON.stringify(logged[0])}`);
+  // Whole word "lease" + loss word so unrelated phrases like "claims not released" do not pass.
+  assert.match(logged[0], /\blease\b/i, `the one log line names the lease (whole word): ${JSON.stringify(logged[0])}`);
+  assert.match(logged[0], /\b(lost|loss|replaced|taken over)\b/i, `the one log line says the lease was lost: ${JSON.stringify(logged[0])}`);
+  assert.ok(!logged[0].includes('the alpha secret body'), `no notice body text in the log: ${JSON.stringify(logged[0])}`);
+  assert.ok(!logged[0].includes('the zeta secret body'), `no notice body text in the log: ${JSON.stringify(logged[0])}`);
 });

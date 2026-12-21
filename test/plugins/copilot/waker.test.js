@@ -11,9 +11,10 @@
 //   ['session', 'send', chat, message], shell false, 15 s killed with SIGKILL
 //   (a child cannot catch it, so a time-out never ends as a success), and
 //   refuses a chat id that is empty or starts with '-';
-// - lease.check() false right before dispatch: stop at once, send nothing,
-//   write nothing (claims and hold of the committed selection stay), process
-//   no further chats, resolve;
+// - lease lost / lease.check() false right before dispatch (after selection
+//   commit): stop at once, send nothing, write nothing (claims and hold of the
+//   committed selection stay), process no further chats, log one line about
+//   the lost lease (no notice body text), resolve;
 // - a definite failure releases only this wake's new claims and its hold
 //   inside lease.commit; if the lease was lost while the send was in flight,
 //   whatever the send gave, nothing is written (claims and hold stay), no
@@ -44,7 +45,7 @@ import { T0, MINUTE } from '../../core/helpers/messages.js';
 import { codexStore, setIdentity, unreadLine } from '../codex/helpers.js';
 import {
   APP, sendRecorder, pausedSend, runRecorder, exitError, spawnError, timeoutError,
-  intruderOn, watchLease, snapshot, claimedIds, logRecorder, assertOneLine,
+  intruderOn, watchLease, snapshot, claimedIds, logRecorder, assertOneLine, assertOneLeaseLine,
 } from './waker-helpers.js';
 
 // The module under test, loaded once; a missing module fails each test by name.
@@ -743,14 +744,14 @@ test('a lease that was never taken: nothing sent, nothing written, resolves []; 
   assert.deepEqual(await w.wake(q.send), [{ bot: 'kb', chat: 'chat-1', ok: true }]);
 });
 
-test('lease taken over right after the selection commit, before dispatch: no send, no write after it (claims and hold stay), no further chat, resolves', async (t) => {
+test('lease taken over right after the selection commit, before dispatch: no send, no write after it (claims and hold stay), no further chat, one log line, resolves', async (t) => {
   const { wakeHold } = W();
   const w = world(t);
   await w.take('chat-a', 'alpha');
   await w.take('chat-z', 'zeta');
   const made = await w.ctx.seed([
-    { n: 1, toBot: 'alpha', wake: true },
-    { n: 2, toBot: 'zeta', wake: true },
+    { n: 1, toBot: 'alpha', wake: true, body: 'the alpha secret body' },
+    { n: 2, toBot: 'zeta', wake: true, body: 'the zeta secret body' },
   ]);
   const pairs = [[made[0].id, 'chat-a'], [made[1].id, 'chat-z']];
   const tried = () => pairs.filter(([id, chat]) => w.attempts(id, chat) > 0);
@@ -764,7 +765,8 @@ test('lease taken over right after the selection commit, before dispatch: no sen
     },
   });
   const q = sendRecorder(true);
-  const result = await W().wakeDue(w.store, { lease, send: q.send, now: NOW, log: () => {} });
+  const logged = logRecorder();
+  const result = await W().wakeDue(w.store, { lease, send: q.send, now: NOW, log: logged.log });
   assert.ok(after, 'set-up: a selection commit went through');
   assert.deepEqual(q.calls, [], 'no send');
   assert.deepEqual(result, [], 'resolves with nothing tried');
@@ -773,16 +775,17 @@ test('lease taken over right after the selection commit, before dispatch: no sen
   assert.equal(tried().length, 1, 'the other chat was not processed');
   assert.ok(w.claimed(chat).length > 0, 'the committed selection\'s claims stay');
   assert.notEqual(wakeHold(w.store, chat), null, 'and its hold stays');
+  assertOneLeaseLine(logged.lines, ['the alpha secret body', 'the zeta secret body']);
 });
 
-test('lease.check() false right before dispatch (commits still possible): stop at once: no send, no release, no further chat, resolves', async (t) => {
+test('lease.check() false right before dispatch (commits still possible): stop at once: no send, no release, no further chat, one log line, resolves', async (t) => {
   const { wakeHold } = W();
   const w = world(t);
   await w.take('chat-a', 'alpha');
   await w.take('chat-z', 'zeta');
   const made = await w.ctx.seed([
-    { n: 1, toBot: 'alpha', wake: true },
-    { n: 2, toBot: 'zeta', wake: true },
+    { n: 1, toBot: 'alpha', wake: true, body: 'the alpha secret body' },
+    { n: 2, toBot: 'zeta', wake: true, body: 'the zeta secret body' },
   ]);
   const pairs = [[made[0].id, 'chat-a'], [made[1].id, 'chat-z']];
   const tried = () => pairs.filter(([id, chat]) => w.attempts(id, chat) > 0);
@@ -801,7 +804,8 @@ test('lease.check() false right before dispatch (commits still possible): stop a
     },
   });
   const q = sendRecorder(true);
-  const result = await W().wakeDue(w.store, { lease, send: q.send, now: NOW, log: () => {} });
+  const logged = logRecorder();
+  const result = await W().wakeDue(w.store, { lease, send: q.send, now: NOW, log: logged.log });
   assert.ok(after, 'set-up: a selection commit went through');
   assert.ok(falseChecks > 0, 'lease.check() was asked after the selection');
   assert.deepEqual(q.calls, [], 'no send');
@@ -811,6 +815,7 @@ test('lease.check() false right before dispatch (commits still possible): stop a
   const [[, chat]] = tried();
   assert.ok(w.claimed(chat).length > 0, 'claims stay');
   assert.notEqual(wakeHold(w.store, chat), null, 'hold stays');
+  assertOneLeaseLine(logged.lines, ['the alpha secret body', 'the zeta secret body']);
 });
 
 // The in-flight loss (review of 7ca97fe, findings 1 and 2). Two chats; the
@@ -861,8 +866,7 @@ async function lossInFlight(t, answer, { reacquire = false } = {}) {
   assert.ok(w.claimed(first).includes(idOf[first]), 'the claim stays');
   assert.notEqual(wakeHold(w.store, first), null, 'the hold stays');
   assert.equal(w.attempts(idOf[second], second), 0, 'the other chat was not processed');
-  assertOneLine(logged.lines, ['the alpha secret body', 'the zeta secret body']);
-  assert.match(logged.lines[0], /lease/i, `the one line is about the lost lease: ${logged.lines[0]}`);
+  assertOneLeaseLine(logged.lines, ['the alpha secret body', 'the zeta secret body']);
   return { w, other, intruder, first, second };
 }
 
@@ -926,18 +930,17 @@ test('lease taken over between the check after a failed send and the release com
   const [[chat]] = q.calls;
   assert.equal(w.claimed(chat).length, 1, 'the claim stays');
   assert.notEqual(wakeHold(w.store, chat), null, 'the hold stays');
-  assertOneLine(logged.lines, ['the alpha secret body', 'the zeta secret body']);
-  assert.match(logged.lines[0], /lease/i, `the one line is about the lost lease: ${logged.lines[0]}`);
+  assertOneLeaseLine(logged.lines, ['the alpha secret body', 'the zeta secret body']);
 });
 
-test('lease lost and taken again by the same Lease object after the selection commit, before dispatch: no send, no write, no further chat, resolves', async (t) => {
+test('lease lost and taken again by the same Lease object after the selection commit, before dispatch: no send, no write, no further chat, one log line, resolves', async (t) => {
   const { wakeHold } = W();
   const w = world(t);
   await w.take('chat-a', 'alpha');
   await w.take('chat-z', 'zeta');
   const made = await w.ctx.seed([
-    { n: 1, toBot: 'alpha', wake: true },
-    { n: 2, toBot: 'zeta', wake: true },
+    { n: 1, toBot: 'alpha', wake: true, body: 'the alpha secret body' },
+    { n: 2, toBot: 'zeta', wake: true, body: 'the zeta secret body' },
   ]);
   const pairs = [[made[0].id, 'chat-a'], [made[1].id, 'chat-z']];
   const tried = () => pairs.filter(([id, chat]) => w.attempts(id, chat) > 0);
@@ -957,7 +960,8 @@ test('lease lost and taken again by the same Lease object after the selection co
     },
   });
   const q = sendRecorder(true);
-  const result = await W().wakeDue(w.store, { lease, send: q.send, now: NOW, log: () => {} });
+  const logged = logRecorder();
+  const result = await W().wakeDue(w.store, { lease, send: q.send, now: NOW, log: logged.log });
   assert.ok(after, 'set-up: a selection commit went through');
   assert.deepEqual(q.calls, [], 'no send');
   assert.deepEqual(result, [], 'resolves with nothing tried');
@@ -966,6 +970,7 @@ test('lease lost and taken again by the same Lease object after the selection co
   const [[, chat]] = tried();
   assert.ok(w.claimed(chat).length > 0, 'the committed selection\'s claims stay');
   assert.notEqual(wakeHold(w.store, chat), null, 'and its hold stays');
+  assertOneLeaseLine(logged.lines, ['the alpha secret body', 'the zeta secret body']);
 });
 
 // ============================================================ fallback routing

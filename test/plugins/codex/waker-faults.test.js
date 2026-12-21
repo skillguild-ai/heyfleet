@@ -1,0 +1,575 @@
+// Tests for issue 96 (tasks.md section 38): three faults in the Codex waker
+// (plugins/codex/scripts/waker.js):
+// - 38.1: generation-pinned lease across the whole wakeDue round, and no
+//         unchecked writes after lease loss (pre-queue loss, in-flight loss,
+//         reacquire under a new generation, and loss between post-queue
+//         check() and the failure-release commit).
+// - 38.2: lease lost before queue(...) (after the selection commit), while
+//         codex queue is in flight, or between post-queue check() and the
+//         failure-release commit is always logged in one line naming the lost
+//         lease (whole word "lease" + a loss word, not "released") with no
+//         notice body text, writes nothing, and stops the round for every
+//         queue outcome (true, false, 'unknown', throws).
+// - 38.3: codexQueue passes killSignal: 'SIGKILL' (shell: false, timeoutMs /
+//         default 15000) so a child that traps SIGTERM and exits 0 past
+//         timeoutMs resolves 'unknown' near timeoutMs and never counts as queued.
+//
+// Spec: openspec/changes/add-agent-messaging/design.md ("Mailroom: one per
+//   identity" and the Codex row of the wake table);
+//   openspec/changes/add-agent-messaging/specs/harness-plugins/spec.md
+//   ("Codex plugin in the Codex app").
+//
+// All lease takeover and reacquire tests use the real core/lease.js Lease over
+// two SQLite connections to the same scratch store.db under <repo>/.tmp.
+// No test runs the real codex CLI or touches ~/.agent-msg or /tmp.
+
+import { test } from 'node:test';
+import assert from 'node:assert/strict';
+import fs from 'node:fs';
+import path from 'node:path';
+import { execFile } from 'node:child_process';
+import { promisify } from 'node:util';
+import { wakeDue, wakeHold, codexQueue } from '../../../plugins/codex/scripts/waker.js';
+import { hintFor } from '../../../plugins/codex/scripts/hint.js';
+import { openStore } from '../../../core/store.js';
+import { Lease } from '../../../core/lease.js';
+import { attemptCount, readInbox } from '../../../core/notices.js';
+import { scratch, waitFor } from '../../core/helpers/procs.js';
+import { T0, MINUTE } from '../../core/helpers/messages.js';
+import { codexStore, transcript, hookInput, setIdentity, queueRecorder } from './helpers.js';
+
+const realExecFile = promisify(execFile);
+
+const NOW = T0 + 5 * MINUTE;
+const BUNDLED = '/Applications/ChatGPT.app/Contents/Resources/codex-cli/CodexCLI.app/Contents/MacOS/codex';
+const posixOnly = { skip: process.platform === 'win32', timeout: 30_000 };
+
+function world(t, prefix = 'issue96-faults-') {
+  const s = scratch(t, prefix);
+  const home = path.join(s.dir, 'home');
+  const ctx = codexStore(s, home);
+  const store = ctx.store;
+  const desktop = transcript(s.dir, 'Codex Desktop');
+  const take = (chat, bot, name = 'home') => setIdentity(store, chat, bot, name);
+  const attempts = (messageId, chat) => attemptCount(store, { messageId, chat, channel: 'queue' });
+  const claimed = (chat) => claimedIds(store, chat);
+  const hint = (chat, now = NOW) => hintFor({ input: hookInput({ session: chat, transcriptPath: desktop }), env: {}, home, now });
+  return { s, home, ctx, store, take, attempts, claimed, hint };
+}
+
+function intruderOn(s, file) {
+  const other = openStore(file);
+  s.onCleanup(() => other.close());
+  const intruder = new Lease(other, { holder: 'intruder', takeoverMs: 0, renewMs: 20 });
+  s.onCleanup(() => intruder.release());
+  return { other, intruder };
+}
+
+function watchLease(real, { beforeCommit, afterCommit, check } = {}) {
+  return new Proxy(real, {
+    get(target, prop) {
+      if (prop === 'commit') {
+        return (fn) => {
+          beforeCommit?.();
+          const result = target.commit(fn);
+          afterCommit?.(result);
+          return result;
+        };
+      }
+      if (prop === 'check' && check) return () => check(() => target.check());
+      const value = Reflect.get(target, prop, target);
+      return typeof value === 'function' ? value.bind(target) : value;
+    },
+  });
+}
+
+function snapshot(store) {
+  const all = (sql) => store.db.prepare(sql).all().map((row) => ({ ...row }));
+  return {
+    announced: all('SELECT message_id, chat_id FROM announced ORDER BY chat_id, message_id'),
+    attempts: all('SELECT message_id, chat_id, channel, count FROM attempts ORDER BY chat_id, message_id, channel'),
+    state: all('SELECT key, value FROM state ORDER BY key'),
+    messages: all('SELECT message_id, state FROM messages ORDER BY message_id'),
+    chats: all('SELECT chat_id, bot, name FROM chats ORDER BY chat_id'),
+    totalChanges: Number(store.db.prepare('SELECT total_changes() AS n').get().n),
+  };
+}
+
+function claimedIds(store, chat) {
+  return store.db
+    .prepare('SELECT message_id FROM announced WHERE chat_id = ? ORDER BY message_id')
+    .all(chat)
+    .map((row) => row.message_id);
+}
+
+function logRecorder() {
+  const lines = [];
+  return { lines, log: (...args) => lines.push(args.join(' ')) };
+}
+
+// Strict lost-lease matcher: requires whole word "lease" AND a loss word so
+// unrelated phrases such as "claims not released" do not pass.
+function assertOneLeaseLine(lines, secrets = []) {
+  assert.equal(lines.length, 1, `exactly one log line: ${JSON.stringify(lines)}`);
+  const line = lines[0];
+  assert.ok(!line.trim().includes('\n'), `single line with no newline inside: ${JSON.stringify(line)}`);
+  assert.match(line, /\blease\b/i, `the one log line names the lease (whole word): ${JSON.stringify(line)}`);
+  assert.match(line, /\b(lost|loss|replaced|taken over)\b/i, `the one log line says the lease was lost: ${JSON.stringify(line)}`);
+  for (const secret of secrets) {
+    assert.ok(!line.includes(secret), `no notice body text in the log: ${JSON.stringify(line)}`);
+  }
+}
+
+// A queue stand-in whose first call pauses until release(answer) or reject(err).
+function pausedQueue({ later = true } = {}) {
+  const calls = [];
+  let resolveGate;
+  let rejectGate;
+  const gate = new Promise((resolve, reject) => {
+    resolveGate = resolve;
+    rejectGate = reject;
+  });
+  let entered;
+  const started = new Promise((resolve) => { entered = resolve; });
+  const queue = async (chat, message) => {
+    calls.push([chat, message]);
+    if (calls.length === 1) {
+      entered();
+      return gate;
+    }
+    return later;
+  };
+  return {
+    calls,
+    queue,
+    started,
+    release: (answer = true) => resolveGate(answer),
+    reject: (error) => rejectGate(error),
+  };
+}
+
+// ============================================================ 38.1: lease lost before queue(...)
+
+test('38.1 lease taken over right after the selection commit, before queue: no queue, no write after takeover (claims and hold stay), no further chat, one log line, resolves []', async (t) => {
+  const w = world(t);
+  await w.take('chat-a', 'alpha');
+  await w.take('chat-z', 'zeta');
+  const made = await w.ctx.seed([
+    { n: 1, toBot: 'alpha', wake: true, body: 'the alpha secret body' },
+    { n: 2, toBot: 'zeta', wake: true, body: 'the zeta secret body' },
+  ]);
+  const pairs = [[made[0].id, 'chat-a'], [made[1].id, 'chat-z']];
+  const tried = () => pairs.filter(([id, chat]) => w.attempts(id, chat) > 0);
+  const { intruder } = intruderOn(w.s, w.ctx.file);
+  let after = null;
+  const lease = watchLease(w.ctx.lease, {
+    afterCommit: () => {
+      if (after || tried().length === 0) return;
+      assert.equal(intruder.tryAcquire(), true, 'set-up: intruder takes over right after selection commit');
+      after = snapshot(w.store);
+    },
+  });
+
+  const q = queueRecorder(true);
+  const logged = logRecorder();
+  const result = await wakeDue(w.store, { lease, queue: q.queue, now: NOW, log: logged.log });
+  assert.ok(after, 'set-up: a selection commit went through');
+  assert.deepEqual(q.calls, [], 'no queue call');
+  assert.deepEqual(result, [], 'resolves with nothing tried');
+  assert.deepEqual(snapshot(w.store), after, 'no write after the takeover');
+  assert.equal(tried().length, 1, 'the other chat was not processed');
+  const [[, chat]] = tried();
+  assert.ok(w.claimed(chat).length > 0, 'the committed selection\'s claims stay');
+  assert.notEqual(wakeHold(w.store, chat), null, 'and its hold stays');
+  assert.equal(w.hint(chat, NOW + 1000), '', 'claim stays: no hint');
+  assertOneLeaseLine(logged.lines, ['the alpha secret body', 'the zeta secret body']);
+});
+
+test('38.1 lease taken over and reacquired by the same Lease object right after the selection commit, before queue: no queue, no write, no further chat, one log line, resolves []', async (t) => {
+  const w = world(t);
+  await w.take('chat-a', 'alpha');
+  await w.take('chat-z', 'zeta');
+  const made = await w.ctx.seed([
+    { n: 1, toBot: 'alpha', wake: true, body: 'the alpha secret body' },
+    { n: 2, toBot: 'zeta', wake: true, body: 'the zeta secret body' },
+  ]);
+  const pairs = [[made[0].id, 'chat-a'], [made[1].id, 'chat-z']];
+  const tried = () => pairs.filter(([id, chat]) => w.attempts(id, chat) > 0);
+  const real = w.ctx.lease;
+  const { intruder } = intruderOn(w.s, w.ctx.file);
+  let after = null;
+  const lease = watchLease(real, {
+    afterCommit: () => {
+      if (after || tried().length === 0) return;
+      const startGen = real.generation;
+      assert.equal(intruder.tryAcquire(), true, 'set-up: intruder takes over right after selection commit');
+      intruder.release();
+      assert.equal(real.check(), false, 'set-up: the round\'s Lease sees the takeover');
+      assert.equal(real.tryAcquire(), true, 'set-up: the same Lease object reacquires the lease');
+      assert.notEqual(real.generation, startGen, 'set-up: reacquired under a new generation');
+      after = snapshot(w.store);
+    },
+  });
+
+  const q = queueRecorder(true);
+  const logged = logRecorder();
+  const result = await wakeDue(w.store, { lease, queue: q.queue, now: NOW, log: logged.log });
+  assert.ok(after, 'set-up: a selection commit went through');
+  assert.deepEqual(q.calls, [], 'no queue call');
+  assert.deepEqual(result, [], 'resolves with nothing tried');
+  assert.deepEqual(snapshot(w.store), after, 'no write after takeover and reacquire');
+  assert.equal(tried().length, 1, 'the other chat was not processed');
+  const [[, chat]] = tried();
+  assert.ok(w.claimed(chat).length > 0, 'the committed selection\'s claims stay');
+  assert.notEqual(wakeHold(w.store, chat), null, 'and its hold stays');
+  assertOneLeaseLine(logged.lines, ['the alpha secret body', 'the zeta secret body']);
+});
+
+test('38.1 mixed wake-on and wake-off notices after lease takeover before queue: claims and hold stay, one log line, prompt hint is empty, inbox still returns both notices', async (t) => {
+  const w = world(t);
+  await w.take('chat-a', 'alpha');
+  const [wakeOn, wakeOff] = await w.ctx.seed([
+    { n: 1, toBot: 'alpha', wake: true, body: 'wake-on secret body' },
+    { n: 2, toBot: 'alpha', wake: false, body: 'wake-off secret body' },
+  ]);
+  const { intruder } = intruderOn(w.s, w.ctx.file);
+  let after = null;
+  const lease = watchLease(w.ctx.lease, {
+    afterCommit: () => {
+      if (after || w.attempts(wakeOn.id, 'chat-a') === 0) return;
+      assert.equal(intruder.tryAcquire(), true, 'set-up: intruder takes over right after selection commit');
+      after = snapshot(w.store);
+    },
+  });
+
+  const q = queueRecorder(true);
+  const logged = logRecorder();
+  const result = await wakeDue(w.store, { lease, queue: q.queue, now: NOW, log: logged.log });
+  assert.ok(after, 'set-up: the selection commit went through');
+  assert.deepEqual(q.calls, [], 'queue is never called');
+  assert.deepEqual(result, [], 'resolves []');
+  assert.deepEqual(snapshot(w.store), after, 'nothing is written to store.db after the takeover');
+  assert.deepEqual(w.claimed('chat-a'), [wakeOn.id, wakeOff.id].sort(), 'both wake-on and wake-off claims stay');
+  assert.equal(w.attempts(wakeOn.id, 'chat-a'), 1, 'the wake-on attempt stays');
+  assert.notEqual(wakeHold(w.store, 'chat-a'), null, 'the hold stays');
+  assert.equal(w.hint('chat-a', NOW + 1000), '', 'both notices were claimed: prompt hint returns empty string');
+  const inbox = readInbox(w.store, { chat: 'chat-a', now: NOW + 1000 });
+  assert.deepEqual(
+    inbox.map((m) => m.body).sort(),
+    ['wake-off secret body', 'wake-on secret body'],
+    'readInbox returns both wake-on and wake-off notices',
+  );
+  assertOneLeaseLine(logged.lines, ['wake-on secret body', 'wake-off secret body']);
+});
+
+test('38.1 lease taken over and reacquired by the same Lease object right after the first commit: no queue, no write after reacquire, resolves []', async (t) => {
+  const w = world(t);
+  await w.take('chat-a', 'alpha');
+  await w.take('chat-z', 'zeta');
+  await w.ctx.seed([
+    { n: 1, toBot: 'alpha', wake: true },
+    { n: 2, toBot: 'zeta', wake: true },
+  ]);
+  const real = w.ctx.lease;
+  const { intruder } = intruderOn(w.s, w.ctx.file);
+  let after = null;
+  const lease = watchLease(real, {
+    afterCommit: () => {
+      if (after) return;
+      const startGen = real.generation;
+      assert.equal(intruder.tryAcquire(), true, 'set-up: intruder takes over right after the first commit');
+      intruder.release();
+      assert.equal(real.check(), false, 'set-up: the round\'s Lease sees the takeover');
+      assert.equal(real.tryAcquire(), true, 'set-up: the same Lease object reacquires the lease');
+      assert.notEqual(real.generation, startGen, 'set-up: reacquired under a new generation');
+      after = snapshot(w.store);
+    },
+  });
+
+  const q = queueRecorder(true);
+  const result = await wakeDue(w.store, { lease, queue: q.queue, now: NOW, log: () => {} });
+  assert.ok(after, 'set-up: the first commit ran');
+  assert.deepEqual(q.calls, [], 'no queue call under the new generation');
+  assert.deepEqual(result, [], 'resolves []');
+  assert.deepEqual(snapshot(w.store), after, 'no further commit or write under the new generation');
+});
+
+// ============================================================ 38.1 & 38.2: lease lost while queue(...) is in flight
+
+async function lossInFlight(t, { answer, error, reacquire = false }) {
+  const w = world(t);
+  await w.take('chat-a', 'alpha');
+  await w.take('chat-z', 'zeta');
+  const made = await w.ctx.seed([
+    { n: 1, toBot: 'alpha', wake: true, body: 'the alpha secret body' },
+    { n: 2, toBot: 'zeta', wake: true, body: 'the zeta secret body' },
+  ]);
+  const idOf = { 'chat-a': made[0].id, 'chat-z': made[1].id };
+  const lease = w.ctx.lease;
+  const { other, intruder } = intruderOn(w.s, w.ctx.file);
+  const q = pausedQueue({ later: true });
+  const logged = logRecorder();
+  const round = wakeDue(w.store, { lease, queue: q.queue, now: NOW, log: logged.log });
+  await q.started;
+  const first = q.calls[0][0];
+  const second = first === 'chat-a' ? 'chat-z' : 'chat-a';
+  const startGen = lease.generation;
+
+  await waitFor(() => intruder.tryAcquire() === true, { timeoutMs: 3000, intervalMs: 2, what: 'the intruder to take the lease' });
+  if (reacquire) {
+    intruder.release();
+    assert.equal(lease.check(), false, 'set-up: the round\'s Lease sees the takeover');
+    assert.equal(lease.tryAcquire(), true, 'set-up: the same Lease object reacquires the lease');
+    assert.equal(lease.held, true, 'set-up: held again');
+    assert.notEqual(lease.generation, startGen, 'set-up: reacquired under a new generation');
+  }
+  const before = snapshot(w.store);
+  assert.ok(w.claimed(first).includes(idOf[first]), 'set-up: claimed before the queue call');
+  assert.notEqual(wakeHold(w.store, first), null, 'set-up: held before the queue call');
+  assert.deepEqual(logged.lines, [], 'set-up: nothing logged before queue settles');
+
+  if (error) q.reject(error);
+  else q.release(answer);
+
+  const result = await round;
+  assert.ok(Array.isArray(result), 'resolves with an array');
+  assert.ok(!result.some((entry) => entry.chat === second), `second chat is not in result: ${JSON.stringify(result)}`);
+  assert.deepEqual(q.calls.map(([chat]) => chat), [first], 'one queue call only: no further chat');
+  assert.deepEqual(snapshot(w.store), before, 'nothing written to store.db after the takeover');
+  assert.ok(w.claimed(first).includes(idOf[first]), 'the first chat\'s claim stays');
+  assert.notEqual(wakeHold(w.store, first), null, 'the first chat\'s hold stays');
+  assert.equal(w.attempts(idOf[second], second), 0, 'the second chat was not processed');
+  assertOneLeaseLine(logged.lines, ['the alpha secret body', 'the zeta secret body']);
+  return { w, other, intruder, first, second };
+}
+
+test('38.1/38.2 lease taken over while queue is in flight and queue returns false: one log line, nothing written (claims and hold stay), no further chat; new holder wakes only the other chat', async (t) => {
+  const { other, intruder, second } = await lossInFlight(t, { answer: false });
+
+  // The new holder wakes the other chat while the first is not woken again.
+  const next = queueRecorder(true);
+  const taken = await wakeDue(other, { lease: intruder, queue: next.queue, now: NOW + 1000, log: () => {} });
+  assert.deepEqual(taken, [{ bot: second === 'chat-a' ? 'alpha' : 'zeta', chat: second, ok: true }]);
+  assert.deepEqual(next.calls.map(([chat]) => chat), [second]);
+});
+
+test('38.1/38.2 lease taken over while queue is in flight and queue throws: one log line, nothing written (claims and hold stay), no further chat', async (t) => {
+  await lossInFlight(t, { error: new Error('spawn failed') });
+});
+
+test('38.2 lease taken over while queue is in flight and queue returns true or \'unknown\': one log line, nothing written, no further chat', async (t) => {
+  for (const answer of [true, 'unknown']) {
+    await t.test(String(answer), async (st) => {
+      await lossInFlight(st, { answer });
+    });
+  }
+});
+
+test('38.1/38.2 lease taken over and reacquired by the same Lease object under a new generation while queue is in flight: one log line, nothing written, no further chat, for every outcome', async (t) => {
+  const cases = [
+    ['false', { answer: false }],
+    ['true', { answer: true }],
+    ['unknown', { answer: 'unknown' }],
+    ['throws', { error: new Error('spawn failed') }],
+  ];
+  for (const [label, opts] of cases) {
+    await t.test(label, async (st) => {
+      await lossInFlight(st, { ...opts, reacquire: true });
+    });
+  }
+});
+
+// ============================================================ 38.1 & 38.2: lease lost between post-queue check() and failure-release commit
+
+test('38.1/38.2 lease taken over between post-queue check() and the failure-release commit: one log line, nothing written (claims and hold stay), no further chat', async (t) => {
+  const w = world(t);
+  await w.take('chat-a', 'alpha');
+  await w.take('chat-z', 'zeta');
+  const made = await w.ctx.seed([
+    { n: 1, toBot: 'alpha', wake: true, body: 'the alpha secret body' },
+    { n: 2, toBot: 'zeta', wake: true, body: 'the zeta secret body' },
+  ]);
+  const idOf = { 'chat-a': made[0].id, 'chat-z': made[1].id };
+  const { intruder } = intruderOn(w.s, w.ctx.file);
+  const q = queueRecorder(false);
+  const logged = logRecorder();
+  let before = null;
+  const lease = watchLease(w.ctx.lease, {
+    check: (real) => {
+      const held = real();
+      if (q.calls.length > 0 && !before) {
+        assert.equal(held, true, 'set-up: still held at the post-queue check');
+        assert.equal(intruder.tryAcquire(), true, 'set-up: taken over right after the post-queue check');
+        before = snapshot(w.store);
+      }
+      return held;
+    },
+  });
+
+  const result = await wakeDue(w.store, { lease, queue: q.queue, now: NOW, log: logged.log });
+  assert.ok(before, 'lease.check() must be called after queue(...) settles');
+  assert.ok(Array.isArray(result), 'resolves with an array');
+  assert.equal(q.calls.length, 1, 'one queue call only: no further chat');
+  assert.deepEqual(snapshot(w.store), before, 'nothing written after the takeover');
+  const [[chat]] = q.calls;
+  const second = chat === 'chat-a' ? 'chat-z' : 'chat-a';
+  assert.ok(!result.some((entry) => entry.chat === second), 'second chat is not in result');
+  assert.equal(w.attempts(idOf[second], second), 0, 'the second chat was not processed');
+  assert.equal(w.claimed(chat).length, 1, 'the claim stays');
+  assert.notEqual(wakeHold(w.store, chat), null, 'the hold stays');
+  assertOneLeaseLine(logged.lines, ['the alpha secret body', 'the zeta secret body']);
+});
+
+test('38.1/38.2 lease taken over and reacquired by the same Lease object between post-queue check() and the failure-release commit: does not commit under new generation, one log line, claims and hold stay, no further chat', async (t) => {
+  const w = world(t);
+  await w.take('chat-a', 'alpha');
+  await w.take('chat-z', 'zeta');
+  const made = await w.ctx.seed([
+    { n: 1, toBot: 'alpha', wake: true, body: 'the alpha secret body' },
+    { n: 2, toBot: 'zeta', wake: true, body: 'the zeta secret body' },
+  ]);
+  const idOf = { 'chat-a': made[0].id, 'chat-z': made[1].id };
+  const realLease = w.ctx.lease;
+  const startGen = realLease.generation;
+  const { intruder } = intruderOn(w.s, w.ctx.file);
+  const q = queueRecorder(false);
+  const logged = logRecorder();
+  let postQueueChecks = 0;
+  let before = null;
+  const lease = watchLease(realLease, {
+    check: (real) => {
+      const held = real();
+      if (q.calls.length > 0 && !before) {
+        postQueueChecks += 1;
+        assert.equal(held, true, 'set-up: still held at the post-queue check under old generation');
+        assert.equal(realLease.generation, startGen, 'set-up: still on starting generation at post-queue check');
+      }
+      return held;
+    },
+    beforeCommit: () => {
+      if (q.calls.length > 0 && !before) {
+        assert.equal(intruder.tryAcquire(), true, 'set-up: intruder takes over as failure-release commit is entered');
+        intruder.release();
+        assert.equal(realLease.check(), false, 'set-up: Lease sees the takeover');
+        assert.equal(realLease.tryAcquire(), true, 'set-up: the same Lease reacquires under a new generation');
+        assert.notEqual(realLease.generation, startGen, 'set-up: new generation differs from starting generation');
+        before = snapshot(w.store);
+      }
+    },
+  });
+
+  const result = await wakeDue(w.store, { lease, queue: q.queue, now: NOW, log: logged.log });
+  assert.ok(postQueueChecks > 0, 'lease.check() must be called after queue(...) settles');
+  assert.ok(before, 'failure-release commit must be entered after post-queue check succeeded');
+  assert.ok(Array.isArray(result), 'resolves with an array');
+  assert.equal(q.calls.length, 1, 'one queue call only: no further chat');
+  assert.deepEqual(snapshot(w.store), before, 'failure release must not commit under the new generation');
+  const [[chat]] = q.calls;
+  const second = chat === 'chat-a' ? 'chat-z' : 'chat-a';
+  assert.ok(!result.some((entry) => entry.chat === second), 'second chat is not in result');
+  assert.equal(w.attempts(idOf[second], second), 0, 'the second chat was not processed');
+  assert.equal(w.claimed(chat).length, 1, 'the claim stays');
+  assert.notEqual(wakeHold(w.store, chat), null, 'the hold stays');
+  assertOneLeaseLine(logged.lines, ['the alpha secret body', 'the zeta secret body']);
+});
+
+// ============================================================ 38.3: codexQueue killSignal: 'SIGKILL'
+
+test('38.3 codexQueue passes killSignal: \'SIGKILL\', shell: false, and timeout (explicit and default 15000)', async () => {
+  const runs = [];
+  const run = async (...args) => {
+    runs.push(args);
+    return { stdout: '', stderr: '' };
+  };
+  assert.equal(await codexQueue(BUNDLED, { run, timeoutMs: 1234 })('chat-1', 'agent-msg: 1 unread for kb'), true);
+  assert.equal(runs.length, 1);
+  assert.equal(runs[0][2].timeout, 1234);
+  assert.equal(runs[0][2].shell, false);
+  assert.equal(runs[0][2].killSignal, 'SIGKILL', 'must kill with SIGKILL so a child cannot trap it');
+
+  const defaultRuns = [];
+  assert.equal(
+    await codexQueue(BUNDLED, { run: async (...a) => { defaultRuns.push(a); return { stdout: '', stderr: '' }; } })('chat-1', 'm'),
+    true,
+  );
+  assert.equal(defaultRuns.length, 1);
+  assert.equal(defaultRuns[0][2].timeout, 15000, 'default timeout is 15000 ms');
+  assert.equal(defaultRuns[0][2].shell, false);
+  assert.equal(defaultRuns[0][2].killSignal, 'SIGKILL', 'default options include killSignal: SIGKILL');
+});
+
+const SIGTERM_TRAP_CASES = [
+  ['exits 0 at once on SIGTERM', "process.on('SIGTERM', () => process.exit(0)); setInterval(() => {}, 1000);"],
+  ['exits 0 four seconds after SIGTERM', "process.on('SIGTERM', () => setTimeout(() => process.exit(0), 4000)); setInterval(() => {}, 1000);"],
+];
+
+test('38.3 codexQueue resolves \'unknown\' near timeoutMs when a real child traps SIGTERM and exits 0 (via promisify(execFile) wrapper)', { timeout: 25_000 }, async (t) => {
+  const timeoutMs = 500;
+  for (const [what, script] of SIGTERM_TRAP_CASES) {
+    await t.test(what, async (st) => {
+      const children = [];
+      st.after(() => {
+        for (const child of children) {
+          if (child.exitCode === null && child.signalCode === null) child.kill('SIGKILL');
+        }
+      });
+      const seen = [];
+      const run = (file, args, options) => {
+        seen.push([file, args, options]);
+        const pending = realExecFile(process.execPath, ['-e', script], options);
+        children.push(pending.child);
+        return pending;
+      };
+      const started = Date.now();
+      const answer = await codexQueue(BUNDLED, { run, timeoutMs })('chat-1', 'agent-msg: 1 unread for kb');
+      const elapsed = Date.now() - started;
+      assert.equal(seen.length, 1, 'run once');
+      assert.equal(seen[0][0], BUNDLED);
+      assert.deepEqual(seen[0][1], ['queue', '--thread', 'chat-1', '--message', 'agent-msg: 1 unread for kb']);
+      assert.equal(answer, 'unknown', `${what}: a timed-out child must never count as queued (true)`);
+      assert.ok(elapsed < timeoutMs + 2000, `resolved near timeoutMs (${elapsed} ms), not after the child exited on its own`);
+    });
+  }
+});
+
+const shQuote = (str) => `'${str.replace(/'/g, `'\\''`)}'`;
+
+function fakeTrappingCodex(s, name, script) {
+  const dir = path.join(s.dir, name);
+  const binDir = path.join(dir, 'ChatGPT.app', 'Contents', 'Resources', 'codex-cli');
+  fs.mkdirSync(binDir, { recursive: true });
+  const file = path.join(binDir, 'codex');
+  const pidFile = path.join(dir, 'pid');
+  fs.writeFileSync(
+    file,
+    `#!/bin/sh\necho $$ > ${shQuote(pidFile)}\nexec ${shQuote(process.execPath)} -e ${shQuote(script)}\n`,
+  );
+  fs.chmodSync(file, 0o755);
+  return { file, pidFile };
+}
+
+test('38.3 codexQueue default execFile resolves \'unknown\' near timeoutMs when a fake bundled codex script traps SIGTERM and exits 0', posixOnly, async (t) => {
+  const timeoutMs = 500;
+  for (const [what, script] of SIGTERM_TRAP_CASES) {
+    await t.test(what, async (st) => {
+      const s = scratch(st, 'issue96-sigkill-');
+      const codex = fakeTrappingCodex(s, 'trap', script);
+      st.after(() => {
+        if (!fs.existsSync(codex.pidFile)) return;
+        const pid = Number(fs.readFileSync(codex.pidFile, 'utf8').trim());
+        if (Number.isInteger(pid) && pid > 1) {
+          try {
+            process.kill(pid, 'SIGKILL');
+          } catch {
+            // already exited
+          }
+        }
+      });
+      const started = Date.now();
+      const answer = await codexQueue(codex.file, { timeoutMs })('chat-1', 'agent-msg: 1 unread for kb');
+      const elapsed = Date.now() - started;
+      assert.equal(answer, 'unknown', `${what}: default execFile must resolve 'unknown', never true`);
+      assert.ok(elapsed < timeoutMs + 2000, `resolved near timeoutMs (${elapsed} ms), not after the child exited on its own`);
+    });
+  }
+});
