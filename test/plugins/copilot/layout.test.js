@@ -24,6 +24,11 @@ const pluginDir = path.join(repoRoot, 'plugins', 'copilot');
 const SEMVER_RE = /^\d+\.\d+\.\d+(?:[-+][0-9A-Za-z.-]+)?$/;
 
 const readJson = (file) => JSON.parse(fs.readFileSync(file, 'utf8'));
+// The one sentence that setup and the README (Permissions bullet, install quote) give the owner; test/core/copilot-core.test.js holds setup to it.
+const APPROVAL_NOTICE = "the plugin permissionRequest hook auto-approves whoami, send and inbox; friends follows the app's own approval setting: a card in a chat that asks for approval, none in a chat set to approve everything";
+// The old, wrong claim: friends keeps its approval prompt or card.
+const FRIENDS_KEEPS_PROMPT = /\bfriends\b[^.;\n]*\bkeeps?\b[^.;\n]*\b(?:prompt|card)/i;
+const oneLine = (text) => text.replace(/\s+/g, ' ').trim();
 
 function inside(dir, file) {
   const rel = path.relative(dir, file);
@@ -271,13 +276,8 @@ test('36.2 plugins/copilot/README.md documents core copy, permissions, install, 
   assert.ok(readme.includes('core/'), 'mentions core/');
   assert.ok(readme.includes('npm run build'), 'mentions npm run build');
 
-  // Permissions: auto-approves 3 tools vs friends prompt
-  assert.ok(readme.includes('permissionRequest'), 'mentions permissionRequest');
-  for (const tool of ['whoami', 'send', 'inbox', 'friends']) {
-    assert.match(readme, new RegExp(`\\b${tool}\\b`), `mentions ${tool}`);
-  }
-  assert.match(readme, /auto[- ]?approv|allow/i, 'mentions auto-approval of the three tools');
-  assert.match(readme, /prompt|approval/i, 'mentions approval prompt for friends');
+  // Permissions: the notice itself is compared whole in the two tests below
+  assert.doesNotMatch(readme, FRIENDS_KEEPS_PROMPT, 'no line says friends keeps its approval prompt or card');
 
   // Install
   assert.ok(readme.includes('copilot plugin marketplace add'), 'documents marketplace add');
@@ -322,6 +322,20 @@ test('36.2 plugins/copilot/README.md documents core copy, permissions, install, 
   assert.ok(readme.includes('ORCA_'), 'documents ORCA_ off-switch');
   assert.match(readme, /desktop\s+app\s+only/i, 'documents desktop app only scope');
   assert.match(readme, /limit/i, 'documents limits');
+});
+
+test('36.6 plugins/copilot/README.md Permissions bullet is the approval notice, whole', () => {
+  const readme = fs.readFileSync(path.join(pluginDir, 'README.md'), 'utf8');
+  // a bullet runs to the next top-level bullet or heading
+  const bullets = readme.split(/^(?=- |#)/m).filter((b) => b.startsWith('- **Permissions:**'));
+  assert.deepEqual(bullets.map(oneLine), [`- **Permissions:** ${APPROVAL_NOTICE}`]);
+});
+
+test('36.6 plugins/copilot/README.md setup section quotes the approval notice, whole', () => {
+  const readme = fs.readFileSync(path.join(pluginDir, 'README.md'), 'utf8');
+  const { body } = markdownSection(readme, 2, /^Setup, install, refresh and uninstall$/);
+  const paragraphs = body.split(/\n[ \t]*\n/).filter((p) => p.includes('permissionRequest'));
+  assert.deepEqual(paragraphs.map(oneLine), [`> ${APPROVAL_NOTICE}`]);
 });
 
 test('36.2 plugins/copilot/core/ matches repo core/ byte-for-byte', () => {

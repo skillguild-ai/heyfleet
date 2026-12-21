@@ -2,7 +2,7 @@
 
 `core/` in this folder is a copy of the repo's `core/`, made by `npm run build`. Do not edit it here.
 
-The GitHub Copilot plugin (task 36 — **under development**). It is designed for the GitHub Copilot desktop app only, switching itself off in the `copilot` command line and inside Orca's Copilot chats. Core's `--harness copilot` support (36.1), the hooks and `gate.js` (36.3), `waker.js` (36.4), and `server.js` (36.5) belong to separate tasks; adapter support awaits the live verification in task 36.6, and real-use installation happens only after task 37, with the owner's yes.
+The GitHub Copilot plugin. It is built and was checked live in the app (task 36.6, 2026-12-21); it is **not in real use yet**. It is designed for the GitHub Copilot desktop app only, switching itself off in the `copilot` command line and inside Orca's Copilot chats. Installation for real use happens only after the acceptance run (task 37), with the owner's yes.
 
 ## Layout
 
@@ -21,7 +21,8 @@ The GitHub Copilot plugin (task 36 — **under development**). It is designed fo
 
 - **Mailroom and lease:** runs in `scripts/server.js` (the stdio tool server of a loaded desktop app chat) under the single lease of `~/.agent-msg/copilot/store.db`. When the lease-holding chat unloads or is archived, another loaded chat's tool server takes over within one minute.
 - **Wake-on:** when a wake-on notice arrives and a chat holds the routing pick (named chat, else `<name>/home`, else `<fallback>/home`), the lease-holding waker runs `/Applications/GitHub Copilot.app/Contents/MacOS/github session send <chat id> <fixed line>` with no shell and a 15 s timeout, carrying only a fixed `agent-msg:` line and never notice text. At most one wake is held per receiving chat until it calls `inbox` or 15 minutes pass. A definite failure releases only this wake's new claims and hold; a timeout keeps them. No desktop notification is shown.
-- **Permissions:** `permissionRequest` auto-approves only `whoami`, `send` and `inbox` on server `agent-msg` so a woken chat never stalls on an approval card. `friends` is **not** auto-approved and keeps Copilot's normal approval prompt (adding, removing or confirming a friend is an owner-only action).
+- **Permissions:** the plugin permissionRequest hook auto-approves whoami, send and inbox; friends follows the app's own approval setting: a card in a chat that asks for approval, none in a chat set to approve everything
+- **Why these three:** a woken chat must not stall on an approval card. Adding, removing or confirming a friend is for the user to decide, so the plugin does not approve it.
 - **Fallback:** the name recorded in `~/.agent-msg/copilot/config.json` as `fallback` (`main` by default; `--fallback <name>` at setup).
 
 ## Off-switch and limits
@@ -36,13 +37,16 @@ Every entry point (tool server and every hook) checks the off-switch first befor
 Limits:
 
 - With no desktop app chat loaded (or only an unsent composer, or with the app closed), no tool server runs and notices wait in Google Pub/Sub (up to 7 days) until a desktop app chat loads a tool server.
-- Because no JS extension is shipped and Copilot drops command `userPromptSubmitted` output, there is no per-prompt hint hook for loaded chats; wake-off notices and failed wakes wait for `sessionStart` (observed on new chats only in the spike; whether it fires on resume is not yet verified and is checked in task 37) or the chat's `inbox` call.
+- The app also unloads the selected chat about 10 minutes after its window is hidden or covered. With the last chat gone, Copilot chats are not woken. A message in any app chat starts the mailroom again and brings the waiting notices; only looking at a chat does not.
+- Because no JS extension is shipped and Copilot drops command `userPromptSubmitted` output, there is no per-prompt hint hook for loaded chats; wake-off notices and failed wakes wait for `sessionStart` (it fires on new chats and on resume) or the chat's `inbox` call.
 - Wake-on relies on the app's undocumented `github session send` command.
 - A skill cannot switch itself off outside the app, so `skills/agent-msg/SKILL.md` tells non-app chats to ignore it.
 
 ## Setup, install, refresh and uninstall
 
-**Under development:** the commands below are the planned workflow once core support (36.1), hooks (36.3), waker (36.4) and tool server (36.5) have landed. Adapter support awaits the live check in task 36.6, and real-use installation happens only after task 37, with the owner's yes (telling the owner that `permissionRequest` auto-approves `whoami`, `send` and `inbox` while `friends` keeps Copilot's approval prompt).
+The commands below were run in the live check (task 36.6). Installation for real use happens only after the acceptance run (task 37), with the owner's yes. Tell the owner, in these words:
+
+> the plugin permissionRequest hook auto-approves whoami, send and inbox; friends follows the app's own approval setting: a card in a chat that asks for approval, none in a chat set to approve everything
 
 ### Setup (one-time)
 

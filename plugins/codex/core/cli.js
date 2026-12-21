@@ -119,7 +119,7 @@ async function runSetup(values, options, { stdin, stdout, stderr, say }) {
     say('antigravity friends: allow friends once when Antigravity prompts; to take that back, quit Antigravity and remove mcp(agent-msg_msg/friends) from ~/.gemini/config/config.json');
   }
   if (r.harness === 'copilot') {
-    say("copilot tools: the plugin permissionRequest hook auto-approves whoami, send and inbox; friends keeps Copilot's approval prompt");
+    say("copilot tools: the plugin permissionRequest hook auto-approves whoami, send and inbox; friends follows the app's own approval setting: a card in a chat that asks for approval, none in a chat set to approve everything");
   }
   return 0;
 }

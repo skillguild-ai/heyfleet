@@ -69,6 +69,11 @@ const CODEX_QUIET = "Codex shows it at that chat's next turn";
 const COPILOT_PEER = peer(0x25, 'owner/mac-c/copilot');
 
 const readJson = (file) => JSON.parse(fs.readFileSync(file, 'utf8'));
+// The one sentence that setup and the README (Permissions bullet, install quote) give the owner; test/plugins/copilot/layout.test.js holds the README to it.
+const APPROVAL_NOTICE = "the plugin permissionRequest hook auto-approves whoami, send and inbox; friends follows the app's own approval setting: a card in a chat that asks for approval, none in a chat set to approve everything";
+// The old, wrong claim: friends keeps its approval prompt or card.
+const FRIENDS_KEEPS_PROMPT = /\bfriends\b[^.;\n]*\bkeeps?\b[^.;\n]*\b(?:prompt|card)/i;
+const oneLine = (text) => text.replace(/\s+/g, ' ').trim();
 const check = (h, name) => h.checks.find((c) => c.name === name);
 const lastLine = (text) => text.split('\n').filter((l) => l.trim() !== '').at(-1);
 const someProblem = (r, ...parts) =>
@@ -605,53 +610,13 @@ describe('36.1 core/cli.js for copilot', { skip: SKIP }, () => {
     assert.ok(res.outLines.includes(`friend code: ${me.code}`), res.out);
     assert.ok(res.out.includes('--fallback'), `non-TTY default note names --fallback:\n${res.out}`);
 
-    // Copilot permissionRequest note: auto-approves/allows whoami, send and inbox ONLY,
-    // and leaves friends to Copilot's approval prompt (rejects reversed/misassigned clauses).
-    assert.ok(res.out.includes('permissionRequest'), `mentions permissionRequest hook:\n${res.out}`);
-    assert.match(res.out, /auto[- ]approv|allow/i, `mentions auto-approving/allowing:\n${res.out}`);
-    for (const tool of ['whoami', 'send', 'inbox', 'friends']) {
-      assert.ok(res.out.includes(tool), `mentions ${tool}:\n${res.out}`);
-    }
-    assert.match(res.out, /prompt|approval/i, `mentions Copilot approval prompt for friends:\n${res.out}`);
-
-    const permLine = res.outLines.find((line) => line.includes('permissionRequest'));
-    assert.ok(permLine, `permissionRequest notice appears on a stdout line:\n${res.out}`);
-    const clauses = permLine
-      .split(
-        /\s*;\s*|\.\s+|\s+[—–-]\s+|\s*\(\s*|(?:,\s*|\s+)(?=(?:while|whereas|but|leaving)\b|and\s+(?:leaves?|leaving|keeps?|keeping|requires?|requiring|needs?|needing|[`'"]?friends[`'"]?\s+(?:keeps?|requires?|needs?|stays?|remains?|still|asks?|must|will|is)\b))/i,
-      )
-      .map((c) => c.trim())
-      .filter(Boolean);
-    const hasPositiveAllow = (c) =>
-      /\b(?:auto[- ]?approv\w*|allows?|allowing)\b/i.test(c)
-      && !/\b(?:not|never|don't|doesn't|cannot|can't)\s+(?:auto[- ]?approv\w*|allows?|allowing)\b/i.test(c);
-    const allowClauses = clauses.filter(hasPositiveAllow);
-    const promptClauses = clauses.filter(
-      (c) => !hasPositiveAllow(c)
-        && /\b(?:prompt\w*|approval)\b/i.test(c)
-        && !/\b(?:no|without)\s+(?:an?\s+)?(?:approval\s+)?(?:prompt|approval)\b|\b(?:not|never|don't|doesn't)\s+(?:require|need|keep|use|ask\s+for)\b/i.test(c),
+    // Copilot permissionRequest note: exactly one line, compared whole.
+    assert.deepEqual(
+      res.outLines.filter((line) => line.includes('permissionRequest')).map(oneLine),
+      [`copilot tools: ${APPROVAL_NOTICE}`],
+      `the permissionRequest notice is the one fixed line:\n${res.out}`,
     );
-    assert.ok(allowClauses.length > 0, `permissionRequest notice has an allow/auto-approve clause:\n${permLine}`);
-    assert.ok(promptClauses.length > 0, `permissionRequest notice has a separate approval-prompt clause:\n${permLine}`);
-    for (const tool of ['whoami', 'send', 'inbox']) {
-      const toolRe = new RegExp(`\\b${tool}\\b`);
-      assert.ok(
-        allowClauses.some((c) => toolRe.test(c)),
-        `allow/auto-approve clause names ${tool}:\n${permLine}`,
-      );
-      assert.ok(
-        promptClauses.every((c) => !toolRe.test(c)),
-        `approval-prompt clause must not include ${tool}:\n${permLine}`,
-      );
-    }
-    assert.ok(
-      allowClauses.every((c) => !/\bfriends\b/.test(c)),
-      `allow/auto-approve clause must not include friends:\n${permLine}`,
-    );
-    assert.ok(
-      promptClauses.some((c) => /\bfriends\b/.test(c)),
-      `approval-prompt clause names friends:\n${permLine}`,
-    );
+    assert.doesNotMatch(res.out, FRIENDS_KEEPS_PROMPT, 'no line says friends keeps its approval prompt or card');
 
     // Names, not bots
     assert.ok(!/\bbot\b/i.test(res.out + '\n' + res.err), `no "bot" word in output:\n${res.out}\n${res.err}`);
