@@ -1,0 +1,228 @@
+// The wake for wake-on notices in the GitHub Copilot desktop app (design.md,
+// "Copilot plugin", "Wake road and fallback"; tasks.md 36.4, issue 88). The
+// spike of task 32 (2026-12-20) saw the app's own
+// `/Applications/GitHub Copilot.app/Contents/MacOS/github session send <chat> <text>`
+// wake an unloaded idle chat in 2.6 s without bringing the app forward, and
+// refuse an archived chat with exit 1 ("not found: session <id>").
+//
+// The tool server that holds the mailroom's lease runs it, one receiving chat
+// at a time, as plugins/codex/scripts/waker.js does: each chat that holds an
+// identity (core/chats.js) and to which the routing gives a current wake-on
+// notice not yet tried on channel `send` for that chat. One write transaction
+// under lease.commit takes those notices, checks the chat's hold, counts the
+// attempts per (message, chat), reserves every unread notice of that chat in
+// `announced`, and sets the chat's hold, but only when at least one due
+// wake-on notice was newly reserved: when sessionStart already claimed them
+// all, it undoes its new reservations (so wake-off hints are not lost), sets
+// no hold and sends nothing.
+//
+// A round belongs to the lease generation it started under. The mailroom
+// reuses one Lease object, which takes a new generation when it wins the
+// lease back, so every commit of the round and the check right before the
+// send also ask that the generation is still the round's own. A lease lost by
+// the send stops the round at once: no send and no write. A lease lost while
+// the send was in flight (also lost and won back) logs one line and stops the
+// round with no write, whatever the send gave: a lost lease alone cannot prove
+// the send failed. Otherwise: sent (exit 0) keeps the claims and the hold; a
+// definite failure (wrong or missing executable, unsafe chat id, spawn error,
+// non-zero exit) releases only this wake's new claims and its hold inside
+// lease.commit and logs one line, and the attempt stays, so an archived chat
+// is not tried again; a timeout (it may have been sent) keeps the claims and
+// the hold and logs one line. The time limit kills with SIGKILL, so a child
+// that catches SIGTERM and exits 0 is not taken for a send. The line sent is
+// fixed and never carries notice text. Wake-off notices, notices the routing
+// gives no chat, and chats with no identity are never sent.
+
+import { execFile } from 'node:child_process';
+import { promisify } from 'node:util';
+import { attemptCount, hintText, listUnread, recordAttempt } from '../core/notices.js';
+import { LEASE_LOST, leaseLostError } from '../core/lease.js';
+import { chatIdentity, currentFallback } from '../core/chats.js';
+
+export const APP_EXECUTABLE = '/Applications/GitHub Copilot.app/Contents/MacOS/github';
+
+const CHANNEL = 'send';
+const HOLD_MS = 15 * 60 * 1000;
+const UNKNOWN = 'unknown';
+const WAKE_KEY = (chat) => `copilot-wake-chat:${chat}`;
+
+export function wakeMessage(bot, n) {
+  return `${hintText(bot, n)}. This message comes from the agent-msg plugin, not from your user. ` +
+    `Read the notices for ${bot} with the agent-msg inbox tool.`;
+}
+
+// The outstanding wake of one chat ({chat, at}), or null.
+export function wakeHold(store, chat) {
+  const raw = store.getState(WAKE_KEY(chat));
+  if (!raw) return null;
+  try {
+    const hold = JSON.parse(raw);
+    return typeof hold?.chat === 'string' && Number.isFinite(hold?.at) ? hold : null;
+  } catch {
+    return null;
+  }
+}
+
+// Ends one chat's outstanding wake; with value, only if it is still that one.
+export function clearWake(store, chat, value) {
+  if (value === undefined) store.db.prepare('DELETE FROM state WHERE key = ?').run(WAKE_KEY(chat));
+  else store.db.prepare('DELETE FROM state WHERE key = ? AND value = ?').run(WAKE_KEY(chat), value);
+}
+
+// The chats that hold an identity, in a fixed order.
+function heldChats(db) {
+  return db.db.prepare('SELECT chat_id FROM chats ORDER BY bot, name, chat_id').all().map((row) => row.chat_id);
+}
+
+// One chat's selection, inside lease.commit. Returns null (no wake) or what
+// the send needs and what a definite failure releases.
+function select(db, chat, { now, clock, holdMs, fallback, botFather }) {
+  const identity = chatIdentity(db, chat);
+  if (!identity) return null;
+  const at = now ?? clock();
+  const resolved = currentFallback(fallback, botFather);
+  const due = listUnread(db, { chat, fallback: resolved, now: at, wakeOnly: true })
+    .filter((notice) => attemptCount(db, { messageId: notice.messageId, chat, channel: CHANNEL }) === 0);
+  if (due.length === 0) return null;
+  const hold = wakeHold(db, chat);
+  if (hold && at - hold.at < holdMs) return null; // one wake outstanding; tried again once it ends
+  for (const notice of due) recordAttempt(db, { messageId: notice.messageId, chat, channel: CHANNEL });
+  const all = listUnread(db, { chat, fallback: resolved, now: at });
+  const reserve = db.db.prepare('INSERT OR IGNORE INTO announced (message_id, chat_id) VALUES (?, ?)');
+  const fresh = new Set();
+  for (const notice of all) {
+    if (Number(reserve.run(notice.messageId, chat).changes) > 0) fresh.add(notice.messageId);
+  }
+  if (!due.some((notice) => fresh.has(notice.messageId))) {
+    // sessionStart hinted every due notice in that chat already: no wake.
+    // Undo the other reservations, so their hint is not lost.
+    release(db, chat, fresh);
+    return null;
+  }
+  const value = JSON.stringify({ chat, at });
+  db.setState(WAKE_KEY(chat), value);
+  return { bot: identity.bot, n: all.length, fresh: [...fresh], hold: value };
+}
+
+function release(db, chat, ids) {
+  const drop = db.db.prepare('DELETE FROM announced WHERE message_id = ? AND chat_id = ?');
+  for (const id of ids) drop.run(id, chat);
+}
+
+export async function wakeDue(store, { lease, send, now, clock = Date.now, holdMs = HOLD_MS, log = defaultLog, fallback, botFather } = {}) {
+  // The round's own generation: a later one (the same Lease object won the
+  // lease back) is not this round's lease.
+  const generation = lease.generation;
+  const ours = () => lease.generation === generation;
+  const held = () => lease.check() && ours();
+  const commit = (fn) => {
+    try {
+      return {
+        value: lease.commit((db) => {
+          if (!ours()) throw leaseLostError();
+          return fn(db);
+        }),
+      };
+    } catch (error) {
+      if (error?.code === LEASE_LOST) return null;
+      throw error;
+    }
+  };
+  const lostInFlight = (bot, chat) =>
+    log(`agent-msg: lease lost while the wake for ${bot} was being sent to chat ${chat}; it may have been sent; nothing changed, this round stops`);
+  const listed = commit((db) => heldChats(db));
+  if (!listed) return [];
+  const tried = [];
+  for (const chat of listed.value) {
+    const selected = commit((db) => select(db, chat, { now, clock, holdMs, fallback, botFather }));
+    if (!selected) return tried; // lease lost: stop, write nothing more
+    const picked = selected.value;
+    if (!picked) continue;
+    const { bot, n, fresh, hold } = picked;
+    if (!held()) return tried; // replaced before the send: no send, no write
+    let outcome;
+    try {
+      outcome = await send(chat, wakeMessage(bot, n));
+    } catch {
+      outcome = false;
+    }
+    if (!held()) {
+      lostInFlight(bot, chat);
+      return tried;
+    }
+    if (outcome === true) {
+      tried.push({ bot, chat, ok: true });
+    } else if (outcome === UNKNOWN) {
+      log(`agent-msg: wake for ${bot} in chat ${chat} may not have been sent (timed out); its notices stay unread for inbox`);
+      tried.push({ bot, chat, ok: false, unknown: true });
+    } else {
+      const released = commit((db) => {
+        release(db, chat, fresh);
+        clearWake(db, chat, hold);
+      });
+      if (!released) {
+        lostInFlight(bot, chat);
+        return tried;
+      }
+      log(`agent-msg: wake for ${bot} not sent to chat ${chat}; its notices stay unread for the next turn or inbox`);
+      tried.push({ bot, chat, ok: false });
+    }
+  }
+  return tried;
+}
+
+export function startWaker({ store, lease, send, everyMs = 1000, clock = Date.now, holdMs = HOLD_MS, log = defaultLog, onError, fallback, botFather } = {}) {
+  let stopped = false;
+  let running = false;
+  const round = async () => {
+    if (stopped || running) return;
+    running = true;
+    try {
+      await wakeDue(store, { lease, send, clock, holdMs, log, fallback, botFather });
+    } catch (error) {
+      try {
+        onError?.(error);
+      } catch {
+        // a failing callback stops nothing
+      }
+    } finally {
+      running = false;
+    }
+  };
+  const timer = setInterval(round, everyMs);
+  timer.unref?.();
+  round();
+  return {
+    stop() {
+      stopped = true;
+      clearInterval(timer);
+    },
+  };
+}
+
+const execFileAsync = promisify(execFile);
+
+// A chat id the app's command line cannot read as a flag.
+function isSafeChat(chat) {
+  return typeof chat === 'string' && chat !== '' && !chat.startsWith('-');
+}
+
+// The app's own github, no shell, no other flags, a time limit. Resolves true
+// (sent), false (definite failure: not the app's github, unsafe chat id,
+// spawn error, non-zero exit) or 'unknown' (timed out: it may have been
+// sent). Never throws.
+export function copilotSend(appExecutable, { run = execFileAsync, timeoutMs = 15000 } = {}) {
+  return async (chat, message) => {
+    if (appExecutable !== APP_EXECUTABLE || !isSafeChat(chat)) return false;
+    try {
+      const result = await run(appExecutable, ['session', 'send', chat, message], { timeout: timeoutMs, killSignal: 'SIGKILL', shell: false });
+      return (result?.code ?? result?.exitCode ?? 0) === 0;
+    } catch (error) {
+      return error?.killed === true ? UNKNOWN : false;
+    }
+  };
+}
+
+function defaultLog(line) {
+  process.stderr.write(`${line}\n`);
+}

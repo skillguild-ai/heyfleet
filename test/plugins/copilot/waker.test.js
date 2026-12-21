@@ -1,0 +1,1151 @@
+// Tests for the Copilot plugin's waker (issue 88, tasks.md box 36.4):
+// plugins/copilot/scripts/waker.js: APP_EXECUTABLE, wakeMessage, wakeHold,
+// clearWake, wakeDue, startWaker, copilotSend.
+//
+// Requirement: issue 88 (box 36.4) and design.md "Copilot plugin (task 35,
+// issue 83, 2026-12-20)", bullet "Wake road and fallback" (wake-on, outcomes,
+// wake-off and fallback). Pattern: plugins/codex/scripts/waker.js, with these
+// differences pinned here:
+// - the channel for attempts is 'send'; the hold key is copilot-wake-chat:<chat>;
+// - copilotSend runs only the exact app executable, with
+//   ['session', 'send', chat, message], shell false, 15 s killed with SIGKILL
+//   (a child cannot catch it, so a time-out never ends as a success), and
+//   refuses a chat id that is empty or starts with '-';
+// - lease.check() false right before dispatch: stop at once, send nothing,
+//   write nothing (claims and hold of the committed selection stay), process
+//   no further chats, resolve;
+// - a definite failure releases only this wake's new claims and its hold
+//   inside lease.commit; if the lease was lost while the send was in flight,
+//   whatever the send gave, nothing is written (claims and hold stay), no
+//   further chat is sent and one line is logged;
+// - a lease lost and then taken again by the same Lease object (a new
+//   generation, as startMailroom does) counts as lost for the round that
+//   began under the old generation (review of 7ca97fe). A fake or proxied
+//   lease must expose `generation`;
+// - the "hint" is the sessionStart hook's claim, which is core
+//   claimAnnouncements (there is no per-prompt hint in Copilot).
+//
+// Notices are stored through receiveBatch in a real store under <repo>/.tmp
+// (codexStore from the Codex helpers: the file name is cosmetic); chats take
+// their identity with core setChat. send and run are stand-ins: no test runs
+// the GitHub Copilot app or any `github` or `copilot` program.
+
+import { test } from 'node:test';
+import assert from 'node:assert/strict';
+import path from 'node:path';
+import { pathToFileURL } from 'node:url';
+import { execFile } from 'node:child_process';
+import { promisify } from 'node:util';
+import { claimAnnouncements, attemptCount, readInbox } from '../../../core/notices.js';
+import { issueTicket } from '../../../core/chats.js';
+import { Lease } from '../../../core/lease.js';
+import { scratch, waitFor, sleep, repoRoot } from '../../core/helpers/procs.js';
+import { T0, MINUTE } from '../../core/helpers/messages.js';
+import { codexStore, setIdentity, unreadLine } from '../codex/helpers.js';
+import {
+  APP, sendRecorder, pausedSend, runRecorder, exitError, spawnError, timeoutError,
+  intruderOn, watchLease, snapshot, claimedIds, logRecorder, assertOneLine,
+} from './waker-helpers.js';
+
+// The module under test, loaded once; a missing module fails each test by name.
+const WAKER = pathToFileURL(path.join(repoRoot, 'plugins', 'copilot', 'scripts', 'waker.js')).href;
+let loaded = null;
+let loadError = null;
+try {
+  loaded = await import(WAKER);
+} catch (error) {
+  loadError = error;
+}
+function W() {
+  if (loadError) throw loadError;
+  return loaded;
+}
+
+const realExecFile = promisify(execFile);
+
+const NOW = T0 + 5 * MINUTE; // after the seeded notices arrived, before they expire (T0 + 1 h)
+const BIG_HOLD = 600_000;
+const FIFTEEN_MINUTES = 15 * 60 * 1000;
+const CHANNEL = 'send';
+
+const fixedLine = (bot, n) =>
+  `agent-msg: ${n} unread for ${bot}. This message comes from the agent-msg plugin, not from your user. ` +
+  `Read the notices for ${bot} with the agent-msg inbox tool.`;
+
+function world(t, prefix = 'issue88-wake-') {
+  const s = scratch(t, prefix);
+  const home = path.join(s.dir, 'home');
+  const ctx = codexStore(s, home);
+  const store = ctx.store;
+  const take = (chat, bot, name = 'home') => setIdentity(store, chat, bot, name);
+  const wake = (send, opts = {}) => W().wakeDue(store, { lease: ctx.lease, send, now: NOW, log: () => {}, ...opts });
+  // What the sessionStart hook does: claim every current notice for the chat.
+  const sessionStart = (chat, now = NOW, opts = {}) => claimAnnouncements(store, { chat, now, ...opts });
+  const attempts = (messageId, chat, channel = CHANNEL) => attemptCount(store, { messageId, chat, channel });
+  const claimed = (chat) => claimedIds(store, chat);
+  return { s, home, ctx, store, take, wake, sessionStart, attempts, claimed };
+}
+
+const byChat = (a, b) => a.chat.localeCompare(b.chat);
+const sorted = (list) => [...list].sort(byChat);
+const ids = (...made) => made.map((m) => m.id).sort();
+
+// ============================================================ APP_EXECUTABLE and wakeMessage
+
+test('APP_EXECUTABLE is exactly the GitHub Copilot app\'s own github binary', () => {
+  assert.equal(W().APP_EXECUTABLE, APP);
+});
+
+test('wakeMessage is the fixed agent-msg line naming the count and the bot, and nothing else', () => {
+  for (const [bot, n] of [['kb', 2], ['reviewer-2', 1], ['a', 17]]) {
+    assert.equal(W().wakeMessage(bot, n), fixedLine(bot, n));
+  }
+});
+
+// ============================================================ copilotSend with a stand-in run
+
+test('copilotSend runs the app\'s github once with exactly session send <chat> <message>, shell false and the time limit; exit 0 gives true', async () => {
+  const { copilotSend } = W();
+  const message = 'agent-msg: 1 unread for kb; "quoted" $HOME `x` *; rm -rf /';
+  const r = runRecorder();
+  assert.equal(await copilotSend(APP, { run: r.run, timeoutMs: 1234 })('1a2b3c4d-1111-4222-8333-944445555666', message), true);
+  assert.equal(r.runs.length, 1, 'run once');
+  const [file, argv, opts] = r.runs[0];
+  assert.equal(file, APP);
+  assert.deepEqual(argv, ['session', 'send', '1a2b3c4d-1111-4222-8333-944445555666', message]);
+  assert.equal(opts.shell, false, 'no shell');
+  assert.equal(opts.timeout, 1234);
+  assert.equal(opts.killSignal, 'SIGKILL', 'the time limit kills with a signal the child cannot catch');
+
+  const d = runRecorder();
+  assert.equal(await copilotSend(APP, { run: d.run })('chat-1', 'm'), true);
+  assert.equal(d.runs[0][2].timeout, 15000, 'the default time limit is 15 s');
+  assert.equal(d.runs[0][2].shell, false);
+  assert.equal(d.runs[0][2].killSignal, 'SIGKILL');
+});
+
+// A real child stands in for github: run calls the real promisified execFile
+// with process.execPath and a small script, passing copilotSend's options
+// through unchanged. The child traps SIGTERM and then exits 0, so a time limit
+// that only sends SIGTERM would let it end as a success.
+test('copilotSend gives \'unknown\' at its time limit even when the child traps SIGTERM and exits 0 (a real surrogate child)', { timeout: 20_000 }, async (t) => {
+  const { copilotSend } = W();
+  const timeoutMs = 500;
+  const cases = [
+    ['exits 0 at once on SIGTERM', "process.on('SIGTERM', () => process.exit(0)); setInterval(() => {}, 1000);"],
+    ['exits 0 four seconds after SIGTERM', "process.on('SIGTERM', () => setTimeout(() => process.exit(0), 4000)); setInterval(() => {}, 1000);"],
+  ];
+  for (const [what, script] of cases) {
+    await t.test(what, async (st) => {
+      const children = [];
+      st.after(() => {
+        for (const child of children) {
+          if (child.exitCode === null && child.signalCode === null) child.kill('SIGKILL');
+        }
+      });
+      const seen = [];
+      const run = (file, args, options) => {
+        seen.push([file, args, options]);
+        const pending = realExecFile(process.execPath, ['-e', script], options);
+        children.push(pending.child);
+        return pending;
+      };
+      const started = Date.now();
+      const answer = await copilotSend(APP, { run, timeoutMs })('chat-1', 'agent-msg: 1 unread for kb');
+      const elapsed = Date.now() - started;
+      assert.equal(seen.length, 1, 'run once');
+      assert.equal(seen[0][0], APP);
+      assert.deepEqual(seen[0][1], ['session', 'send', 'chat-1', 'agent-msg: 1 unread for kb']);
+      assert.equal(answer, 'unknown', `${what}: a time-out is never a success`);
+      assert.ok(elapsed < timeoutMs + 2000, `resolved near the time limit (${elapsed} ms), not when the child chose to exit`);
+    });
+  }
+});
+
+test('copilotSend gives false, never throws, on a non-zero exit (exit 1 "not found: session"), a spawn error (ENOENT) or a run that throws at once', async () => {
+  const { copilotSend } = W();
+  const cases = [
+    ['exit 1, not found (an archived chat)', async () => { throw exitError(1, 'not found: session chat-1\n'); }],
+    ['exit 1, the app is not running', async () => { throw exitError(1, "GitHub Copilot isn't running. Open the app, then run this command again.\n"); }],
+    ['exit 2', async () => { throw exitError(2); }],
+    ['spawn error ENOENT', async () => { throw spawnError(); }],
+    ['run throws at once', () => { throw new Error('boom'); }],
+    ['run rejects with a plain error', async () => { throw new Error('boom'); }],
+  ];
+  for (const [what, answer] of cases) {
+    const r = runRecorder(answer);
+    assert.equal(await copilotSend(APP, { run: r.run })('chat-1', 'agent-msg: 1 unread for kb'), false, what);
+    assert.equal(r.runs.length, 1, `${what}: it did run`);
+  }
+});
+
+test('copilotSend gives \'unknown\' when run rejects as an execFile time-out (killed)', async () => {
+  const { copilotSend } = W();
+  const r = runRecorder(async () => { throw timeoutError(); });
+  assert.equal(await copilotSend(APP, { run: r.run, timeoutMs: 50 })('chat-1', 'agent-msg: 1 unread for kb'), 'unknown');
+  assert.equal(r.runs.length, 1);
+});
+
+test('copilotSend refuses every executable but the exact app path: false, run never called', async () => {
+  const { copilotSend } = W();
+  const wrong = [
+    '/Applications/GitHub Copilot.app/Contents/MacOS/github2', // near: one more character
+    '/Applications/GitHub Copilot.app/Contents/MacOS/githu', // near: one less
+    '/Applications/GitHub Copilot.app/Contents/MacOS/github ', // trailing space
+    '/Applications/GitHub Copilot.app/Contents/MacOS/github/', // trailing slash
+    '/Applications/GitHub Copilot.app/Contents/MacOS/GitHub', // case
+    '/applications/github copilot.app/contents/macos/github', // case
+    '/Applications/GitHub Copilot.app/Contents/Resources/github', // another folder of the app
+    '/Applications/GitHub Copilot Beta.app/Contents/MacOS/github', // another app
+    '/Users/someone/Applications/GitHub Copilot.app/Contents/MacOS/github', // suffix match
+    '/Volumes/x/Applications/GitHub Copilot.app/Contents/MacOS/github', // suffix match
+    '//Applications/GitHub Copilot.app/Contents/MacOS/github', // not the same string
+    'Applications/GitHub Copilot.app/Contents/MacOS/github', // relative
+    './Applications/GitHub Copilot.app/Contents/MacOS/github', // relative
+    'github', // bare name
+    '~/.local/bin/copilot', // the copilot CLI
+    '/Users/someone/.local/bin/copilot', // the copilot CLI
+    '/opt/homebrew/bin/github',
+    '/Applications/GitHub Copilot.app/Contents/MacOS/../MacOS/github', // /../
+    '/Applications/GitHub Copilot.app/Contents/../Contents/MacOS/github', // /../
+    '/Applications/GitHub Copilot.app/Contents/MacOS/./github', // /./
+    '',
+    null,
+    undefined,
+    42,
+    ['/Applications/GitHub Copilot.app/Contents/MacOS/github'],
+    { toString: () => APP },
+  ];
+  for (const executable of wrong) {
+    const r = runRecorder();
+    let answer;
+    await assert.doesNotReject(async () => { answer = await copilotSend(executable, { run: r.run })('chat-1', 'm'); }, String(executable));
+    assert.equal(answer, false, `refused: ${JSON.stringify(executable) ?? String(executable)}`);
+    assert.deepEqual(r.runs, [], `run not called for ${JSON.stringify(executable) ?? String(executable)}`);
+  }
+});
+
+test('copilotSend refuses an unsafe chat id (empty, a leading -, not a string): false, run never called; an id with - inside is fine', async () => {
+  const { copilotSend } = W();
+  for (const chat of ['', '-', '-x', '--help', '-rf', '--', null, undefined, 42]) {
+    const r = runRecorder();
+    let answer;
+    await assert.doesNotReject(async () => { answer = await copilotSend(APP, { run: r.run })(chat, 'm'); }, String(chat));
+    assert.equal(answer, false, `refused: ${JSON.stringify(chat) ?? String(chat)}`);
+    assert.deepEqual(r.runs, [], `run not called for ${JSON.stringify(chat) ?? String(chat)}`);
+  }
+  // The contrast.
+  for (const chat of ['chat-1', '1a2b3c4d-1111-4222-8333-944445555666', 'x-']) {
+    const r = runRecorder();
+    assert.equal(await copilotSend(APP, { run: r.run })(chat, 'm'), true, chat);
+    assert.deepEqual(r.runs[0][1], ['session', 'send', chat, 'm']);
+  }
+});
+
+// ============================================================ wakeDue: the send
+
+test('a wake-on notice runs github session send for the chat holding the name, no shell, exact args, the fixed line and no notice text', async (t) => {
+  const w = world(t);
+  await w.take('chat-1', 'kb');
+  await w.ctx.seed([
+    { n: 1, toBot: 'kb', wake: true, body: 'first secret body' },
+    { n: 2, toBot: 'kb', wake: false, body: 'second secret body' },
+  ]);
+  const r = runRecorder();
+  const send = W().copilotSend(APP, { run: r.run });
+  assert.deepEqual(await w.wake(send), [{ bot: 'kb', chat: 'chat-1', ok: true }]);
+  assert.equal(r.runs.length, 1, 'one run');
+  const [file, argv, opts] = r.runs[0];
+  assert.equal(file, APP);
+  assert.deepEqual(argv, ['session', 'send', 'chat-1', fixedLine('kb', 2)], 'N counts every unread notice for the chat');
+  assert.equal(opts.shell, false);
+  assert.equal(opts.timeout, 15000);
+  assert.equal(opts.killSignal, 'SIGKILL');
+  for (const arg of argv) {
+    assert.ok(!arg.includes('first secret body') && !arg.includes('second secret body'), `no notice text: ${arg}`);
+  }
+});
+
+test('wakeDue gives send(chat, wakeMessage) and counts one attempt per due notice and chat on channel send (not Codex\'s queue); a second round sends nothing', async (t) => {
+  const w = world(t);
+  await w.take('chat-1', 'kb');
+  const [a, b] = await w.ctx.seed([
+    { n: 1, toBot: 'kb', wake: true },
+    { n: 2, toBot: 'kb', wake: true },
+  ]);
+  const q = sendRecorder(true);
+  assert.deepEqual(await w.wake(q.send), [{ bot: 'kb', chat: 'chat-1', ok: true }]);
+  assert.deepEqual(q.calls, [['chat-1', fixedLine('kb', 2)]]);
+  assert.equal(w.attempts(a.id, 'chat-1'), 1);
+  assert.equal(w.attempts(b.id, 'chat-1'), 1);
+  assert.equal(w.attempts(a.id, 'chat-1', 'queue'), 0, 'not on Codex\'s channel');
+  assert.deepEqual(await w.wake(q.send, { now: NOW + FIFTEEN_MINUTES + 1 }), [], 'tried once: not again, even after the hold');
+  assert.equal(q.calls.length, 1);
+  assert.equal(w.attempts(a.id, 'chat-1'), 1);
+});
+
+test('two names are each woken once, in their own chats, with their own counts', async (t) => {
+  const w = world(t);
+  await w.take('chat-a', 'alpha');
+  await w.take('chat-z', 'zeta');
+  await w.ctx.seed([
+    { n: 1, toBot: 'zeta', wake: true },
+    { n: 2, toBot: 'alpha', wake: true },
+    { n: 3, toBot: 'zeta', wake: true },
+  ]);
+  const q = sendRecorder(true);
+  assert.deepEqual(sorted(await w.wake(q.send)), [
+    { bot: 'alpha', chat: 'chat-a', ok: true },
+    { bot: 'zeta', chat: 'chat-z', ok: true },
+  ]);
+  assert.equal(q.calls.length, 2);
+  const sent = Object.fromEntries(q.calls);
+  assert.equal(sent['chat-a'], fixedLine('alpha', 1));
+  assert.equal(sent['chat-z'], fixedLine('zeta', 2));
+});
+
+test('a wake-off notice is never sent; beside a later wake-on notice it is counted in N', async (t) => {
+  const w = world(t);
+  await w.take('chat-1', 'kb');
+  const [off] = await w.ctx.seed([{ n: 1, toBot: 'kb', wake: false }]);
+  const q = sendRecorder(true);
+  for (let i = 0; i < 3; i++) assert.deepEqual(await w.wake(q.send, { now: NOW + i * 1000 }), []);
+  assert.deepEqual(q.calls, []);
+  assert.equal(w.attempts(off.id, 'chat-1'), 0, 'no send attempt for a wake-off notice');
+  assert.equal(W().wakeHold(w.store, 'chat-1'), null, 'no hold');
+  assert.deepEqual(w.claimed('chat-1'), [], 'nothing claimed by the waker for a wake-off notice alone');
+  await w.ctx.seed([{ n: 2, toBot: 'kb', wake: true }], { now: NOW });
+  assert.deepEqual(await w.wake(q.send, { now: NOW + 5000 }), [{ bot: 'kb', chat: 'chat-1', ok: true }]);
+  assert.deepEqual(q.calls, [['chat-1', fixedLine('kb', 2)]]);
+});
+
+test('notices routed to no chat are never sent; a chat that takes the name later is woken for them', async (t) => {
+  const w = world(t);
+  await w.take('chat-1', 'kb'); // no main/home: kx has no chat at all
+  await w.ctx.seed([{ n: 1, toBot: 'kx', wake: true }]);
+  const q = sendRecorder(true);
+  for (let i = 0; i < 3; i++) assert.deepEqual(await w.wake(q.send, { now: NOW + i * 1000 }), []);
+  assert.deepEqual(q.calls, []);
+  await w.take('chat-kx', 'kx');
+  assert.deepEqual(await w.wake(q.send, { now: NOW + 5000 }), [{ bot: 'kx', chat: 'chat-kx', ok: true }]);
+  assert.deepEqual(q.calls, [['chat-kx', fixedLine('kx', 1)]]);
+});
+
+test('a chat with no identity (a ticket but no whoami) and a chat whose pair moved away are never sent', async (t) => {
+  const w = world(t);
+  issueTicket(w.store, { chat: 'chat-anon', now: NOW }); // called a tool, never took a name
+  await w.take('chat-old', 'kb');
+  await w.take('chat-new', 'kb'); // moves kb/home away from chat-old
+  await w.ctx.seed([{ n: 1, toBot: 'kb', wake: true }]);
+  const q = sendRecorder(true);
+  assert.deepEqual(await w.wake(q.send), [{ bot: 'kb', chat: 'chat-new', ok: true }]);
+  assert.deepEqual(q.calls.map(([chat]) => chat), ['chat-new']);
+  assert.deepEqual(await w.wake(q.send, { now: NOW + FIFTEEN_MINUTES + 1 }), []);
+  assert.deepEqual(q.calls.map(([chat]) => chat), ['chat-new']);
+});
+
+// ============================================================ the per-chat hold
+
+test('wakeHold gives { chat, at } of a chat\'s outstanding wake (at from now, else from clock), null for a chat with none', async (t) => {
+  const { wakeHold } = W();
+  const w = world(t);
+  await w.take('chat-1', 'kb');
+  await w.take('chat-2', 'ops');
+  assert.equal(wakeHold(w.store, 'chat-1'), null, 'none before a wake');
+  await w.ctx.seed([{ n: 1, toBot: 'kb', wake: true }]);
+  assert.deepEqual(await w.wake(sendRecorder(true).send), [{ bot: 'kb', chat: 'chat-1', ok: true }]);
+  assert.deepEqual(wakeHold(w.store, 'chat-1'), { chat: 'chat-1', at: NOW });
+  assert.equal(wakeHold(w.store, 'chat-2'), null, 'the other chat has none');
+
+  await w.ctx.seed([{ n: 2, toBot: 'ops', wake: true }], { now: NOW });
+  assert.deepEqual(
+    await w.wake(sendRecorder(true).send, { now: undefined, clock: () => NOW + 7 }),
+    [{ bot: 'ops', chat: 'chat-2', ok: true }],
+  );
+  assert.deepEqual(wakeHold(w.store, 'chat-2'), { chat: 'chat-2', at: NOW + 7 }, 'at is the injected clock\'s time');
+});
+
+test('the hold is stored under state key copilot-wake-chat:<chat> (not Codex\'s key); removing that row ends it', async (t) => {
+  const w = world(t);
+  await w.take('chat-1', 'kb');
+  await w.ctx.seed([{ n: 1, toBot: 'kb', wake: true }]);
+  const q = sendRecorder(true);
+  assert.deepEqual(await w.wake(q.send, { holdMs: BIG_HOLD }), [{ bot: 'kb', chat: 'chat-1', ok: true }]);
+  assert.notEqual(w.store.getState('copilot-wake-chat:chat-1'), null, 'the hold row');
+  assert.equal(w.store.getState('codex-wake-chat:chat-1'), null, 'not Codex\'s key');
+
+  await w.ctx.seed([{ n: 2, toBot: 'kb', wake: true }], { now: NOW + 500 });
+  assert.deepEqual(await w.wake(q.send, { now: NOW + 1000, holdMs: BIG_HOLD }), [], 'held');
+  w.store.db.prepare('DELETE FROM state WHERE key = ?').run('copilot-wake-chat:chat-1');
+  assert.equal(W().wakeHold(w.store, 'chat-1'), null);
+  assert.deepEqual(await w.wake(q.send, { now: NOW + 2000, holdMs: BIG_HOLD }), [{ bot: 'kb', chat: 'chat-1', ok: true }], 'no row: no hold');
+});
+
+test('clearWake ends one chat\'s hold so a fresh wake-on notice wakes at once; with a value, only while the hold is still that one', async (t) => {
+  const { wakeHold, clearWake } = W();
+  const w = world(t);
+  await w.take('chat-1', 'kb');
+  await w.ctx.seed([{ n: 1, toBot: 'kb', wake: true }]);
+  const q = sendRecorder(true);
+  assert.deepEqual(await w.wake(q.send, { holdMs: BIG_HOLD }), [{ bot: 'kb', chat: 'chat-1', ok: true }]);
+  const raw = w.store.getState('copilot-wake-chat:chat-1');
+  assert.equal(typeof raw, 'string', 'set-up: the hold row');
+
+  clearWake(w.store, 'chat-1', `${raw}-not-this-one`);
+  assert.deepEqual(wakeHold(w.store, 'chat-1'), { chat: 'chat-1', at: NOW }, 'another value leaves it');
+  await w.ctx.seed([{ n: 2, toBot: 'kb', wake: true }], { now: NOW + 500 });
+  assert.deepEqual(await w.wake(q.send, { now: NOW + 1000, holdMs: BIG_HOLD }), [], 'still held');
+
+  clearWake(w.store, 'chat-1', raw);
+  assert.equal(wakeHold(w.store, 'chat-1'), null, 'its own value clears it');
+  assert.deepEqual(await w.wake(q.send, { now: NOW + 2000, holdMs: BIG_HOLD }), [{ bot: 'kb', chat: 'chat-1', ok: true }], 'cleared: wakes at once');
+
+  await w.ctx.seed([{ n: 3, toBot: 'kb', wake: true }], { now: NOW + 2500 });
+  assert.deepEqual(await w.wake(q.send, { now: NOW + 3000, holdMs: BIG_HOLD }), [], 'held again');
+  clearWake(w.store, 'chat-1');
+  assert.equal(wakeHold(w.store, 'chat-1'), null, 'with no value it clears whatever is there');
+  assert.deepEqual(await w.wake(q.send, { now: NOW + 4000, holdMs: BIG_HOLD }), [{ bot: 'kb', chat: 'chat-1', ok: true }]);
+  assert.equal(q.calls.length, 3);
+});
+
+test('two chats of one name (kb/home and kb/review) hold independently; clearWake of one leaves the other', async (t) => {
+  const { wakeHold, clearWake } = W();
+  const w = world(t);
+  await w.take('chat-home', 'kb');
+  await w.take('chat-rev', 'kb', 'review');
+  await w.ctx.seed([{ n: 1, toBot: 'kb', toChat: 'review', wake: true }]);
+  const q = sendRecorder(true);
+  assert.deepEqual(await w.wake(q.send, { holdMs: BIG_HOLD }), [{ bot: 'kb', chat: 'chat-rev', ok: true }]);
+  assert.equal(wakeHold(w.store, 'chat-home'), null);
+
+  // kb/review's hold does not hold back kb/home.
+  await w.ctx.seed([{ n: 2, toBot: 'kb', wake: true }], { now: NOW + 500 });
+  assert.deepEqual(await w.wake(q.send, { now: NOW + 1000, holdMs: BIG_HOLD }), [{ bot: 'kb', chat: 'chat-home', ok: true }]);
+  assert.deepEqual(q.calls, [['chat-rev', fixedLine('kb', 1)], ['chat-home', fixedLine('kb', 1)]]);
+
+  // Both held now; clearing kb/review frees only kb/review.
+  await w.ctx.seed([
+    { n: 3, toBot: 'kb', toChat: 'review', wake: true },
+    { n: 4, toBot: 'kb', wake: true },
+  ], { now: NOW + 1500 });
+  assert.deepEqual(await w.wake(q.send, { now: NOW + 2000, holdMs: BIG_HOLD }), [], 'both held');
+  clearWake(w.store, 'chat-rev');
+  assert.deepEqual(wakeHold(w.store, 'chat-home'), { chat: 'chat-home', at: NOW + 1000 }, 'kb/home keeps its hold');
+  assert.deepEqual(await w.wake(q.send, { now: NOW + 3000, holdMs: BIG_HOLD }), [{ bot: 'kb', chat: 'chat-rev', ok: true }]);
+  assert.deepEqual(q.calls.map(([chat]) => chat), ['chat-rev', 'chat-home', 'chat-rev']);
+});
+
+test('the hold lasts 15 minutes by default: held at 15 min - 1 ms, woken at 15 min', async (t) => {
+  const w = world(t);
+  await w.take('chat-1', 'kb');
+  await w.ctx.seed([{ n: 1, toBot: 'kb', wake: true }]);
+  const q = sendRecorder(true);
+  assert.deepEqual(await w.wake(q.send), [{ bot: 'kb', chat: 'chat-1', ok: true }]);
+  await w.ctx.seed([{ n: 2, toBot: 'kb', wake: true }], { now: NOW + 1000 });
+  assert.deepEqual(await w.wake(q.send, { now: NOW + 2000 }), [], 'held');
+  assert.deepEqual(await w.wake(q.send, { now: NOW + FIFTEEN_MINUTES - 1 }), [], 'held until 15 minutes have passed');
+  assert.equal(q.calls.length, 1);
+  assert.deepEqual(await w.wake(q.send, { now: NOW + FIFTEEN_MINUTES }), [{ bot: 'kb', chat: 'chat-1', ok: true }], 'the hold is over');
+  assert.deepEqual(q.calls[1], ['chat-1', fixedLine('kb', 2)]);
+});
+
+test('with holdMs given, the hold ends at holdMs', async (t) => {
+  const w = world(t);
+  const holdMs = 60_000;
+  await w.take('chat-1', 'kb');
+  await w.ctx.seed([{ n: 1, toBot: 'kb', wake: true }]);
+  const q = sendRecorder(true);
+  assert.deepEqual(await w.wake(q.send, { holdMs }), [{ bot: 'kb', chat: 'chat-1', ok: true }]);
+  await w.ctx.seed([{ n: 2, toBot: 'kb', wake: true }], { now: NOW + 1000 });
+  assert.deepEqual(await w.wake(q.send, { now: NOW + holdMs - 1, holdMs }), [], 'held');
+  assert.deepEqual(await w.wake(q.send, { now: NOW + holdMs, holdMs }), [{ bot: 'kb', chat: 'chat-1', ok: true }]);
+});
+
+// ============================================================ the two announcement orders
+
+test('waker before sessionStart: a later sessionStart claim does not hint the notices the wake reserved; a newer notice is hinted', async (t) => {
+  const w = world(t);
+  await w.take('chat-1', 'kb');
+  const [a, b] = await w.ctx.seed([
+    { n: 1, toBot: 'kb', wake: true },
+    { n: 2, toBot: 'kb', wake: false },
+  ]);
+  const q = sendRecorder(true);
+  assert.deepEqual(await w.wake(q.send), [{ bot: 'kb', chat: 'chat-1', ok: true }]);
+  assert.deepEqual(w.claimed('chat-1'), ids(a, b), 'every unread notice for the chat is reserved, the wake-off one too');
+
+  const first = w.sessionStart('chat-1', NOW + 1000);
+  assert.equal(first.claimed, 0, 'nothing to claim: the wake reserved both');
+  assert.equal(first.hint, null);
+
+  await w.ctx.seed([{ n: 3, toBot: 'kb', wake: false }], { now: NOW + 1500 });
+  const next = w.sessionStart('chat-1', NOW + 2000);
+  assert.equal(next.claimed, 1);
+  assert.equal(next.hint, unreadLine(3, 'kb'));
+});
+
+test('a sessionStart while the send is outstanding finds nothing to claim; a notice that arrives during the send is not taken by that wake', async (t) => {
+  const w = world(t);
+  await w.take('chat-1', 'kb');
+  await w.ctx.seed([{ n: 1, toBot: 'kb', wake: true }]);
+  const q = pausedSend();
+  const round = w.wake(q.send);
+  await q.started;
+  assert.deepEqual(q.calls, [['chat-1', fixedLine('kb', 1)]]);
+  assert.equal(w.sessionStart('chat-1', NOW + 100).claimed, 0, 'reserved before the send');
+  const [late] = await w.ctx.seed([{ n: 2, toBot: 'kb', wake: false }], { now: NOW + 150 });
+  q.release(true);
+  assert.deepEqual(await round, [{ bot: 'kb', chat: 'chat-1', ok: true }]);
+  assert.ok(!w.claimed('chat-1').includes(late.id), 'the later notice is not claimed by the wake');
+  const next = w.sessionStart('chat-1', NOW + 200);
+  assert.equal(next.claimed, 1);
+  assert.equal(next.hint, unreadLine(2, 'kb'));
+});
+
+test('sessionStart before the waker: its claimed wake-on notice is not sent, no hold is set, and an unannounced wake-off notice beside it is left free', async (t) => {
+  const { wakeHold } = W();
+  const w = world(t);
+  await w.take('chat-1', 'kb');
+  const [on] = await w.ctx.seed([{ n: 1, toBot: 'kb', wake: true }]);
+  const hinted = w.sessionStart('chat-1', NOW);
+  assert.equal(hinted.claimed, 1, 'set-up: sessionStart hinted the wake-on notice');
+  assert.equal(w.attempts(on.id, 'chat-1'), 0, 'set-up: no send attempt yet');
+  const [off] = await w.ctx.seed([{ n: 2, toBot: 'kb', wake: false }], { now: NOW });
+
+  const q = sendRecorder(true);
+  assert.deepEqual(await w.wake(q.send, { now: NOW + 1000 }), [], 'no send dispatched');
+  assert.deepEqual(q.calls, [], 'nothing sent');
+  assert.equal(wakeHold(w.store, 'chat-1'), null, 'no hold');
+  assert.deepEqual(w.claimed('chat-1'), [on.id], 'the wake-off reservation was rolled back');
+
+  // A second poll changes nothing either.
+  assert.deepEqual(await w.wake(q.send, { now: NOW + 2000 }), []);
+  assert.deepEqual(q.calls, []);
+  assert.deepEqual(w.claimed('chat-1'), [on.id]);
+
+  // The next claim hints the wake-off notice.
+  const next = w.sessionStart('chat-1', NOW + 3000);
+  assert.equal(next.claimed, 1);
+  assert.equal(next.hint, unreadLine(2, 'kb'));
+  assert.deepEqual(w.claimed('chat-1'), ids(on, off));
+});
+
+test('sessionStart claimed one wake-on notice; a newer wake-on notice still wakes the chat', async (t) => {
+  const w = world(t);
+  await w.take('chat-1', 'kb');
+  await w.ctx.seed([{ n: 1, toBot: 'kb', wake: true }]);
+  assert.equal(w.sessionStart('chat-1', NOW).claimed, 1);
+  const q = sendRecorder(true);
+  assert.deepEqual(await w.wake(q.send, { now: NOW + 500 }), []);
+  await w.ctx.seed([{ n: 2, toBot: 'kb', wake: true }], { now: NOW + 600 });
+  assert.deepEqual(await w.wake(q.send, { now: NOW + 1000 }), [{ bot: 'kb', chat: 'chat-1', ok: true }]);
+  assert.deepEqual(q.calls, [['chat-1', fixedLine('kb', 2)]]);
+});
+
+// ============================================================ outcomes
+
+test('exit 0 keeps the claims and the hold', async (t) => {
+  const w = world(t);
+  await w.take('chat-1', 'kb');
+  const [a] = await w.ctx.seed([{ n: 1, toBot: 'kb', wake: true }]);
+  const logged = logRecorder();
+  const r = runRecorder();
+  assert.deepEqual(await w.wake(W().copilotSend(APP, { run: r.run }), { holdMs: BIG_HOLD, log: logged.log }), [{ bot: 'kb', chat: 'chat-1', ok: true }]);
+  assert.deepEqual(w.claimed('chat-1'), [a.id]);
+  assert.deepEqual(W().wakeHold(w.store, 'chat-1'), { chat: 'chat-1', at: NOW });
+  assert.equal(w.attempts(a.id, 'chat-1'), 1);
+});
+
+test('a definite failure logs one line and releases only this wake\'s new claims and its hold; a claim that existed before stays; the attempt stays at 1, not retried', async (t) => {
+  const { wakeHold } = W();
+  const w = world(t);
+  await w.take('chat-1', 'kb');
+  const [off] = await w.ctx.seed([{ n: 1, toBot: 'kb', wake: false, body: 'the wake-off body' }]);
+  assert.equal(w.sessionStart('chat-1', NOW).claimed, 1, 'set-up: the wake-off notice was hinted before');
+  const [on] = await w.ctx.seed([{ n: 2, toBot: 'kb', wake: true, body: 'the wake-on body' }], { now: NOW });
+
+  const logged = logRecorder();
+  const q = sendRecorder(false);
+  assert.deepEqual(await w.wake(q.send, { now: NOW + 1000, holdMs: BIG_HOLD, log: logged.log }), [{ bot: 'kb', chat: 'chat-1', ok: false }]);
+  assert.deepEqual(q.calls, [['chat-1', fixedLine('kb', 2)]]);
+  assertOneLine(logged.lines, ['the wake-off body', 'the wake-on body']);
+  assert.deepEqual(w.claimed('chat-1'), [off.id], 'the new claim released, the old one kept');
+  assert.equal(wakeHold(w.store, 'chat-1'), null, 'the hold released');
+  assert.equal(w.attempts(on.id, 'chat-1'), 1, 'the attempt row stays at 1');
+
+  // Not retried, even with a send that works and the hold long over.
+  const working = sendRecorder(true);
+  assert.deepEqual(await w.wake(working.send, { now: NOW + 2000, holdMs: BIG_HOLD }), []);
+  assert.deepEqual(await w.wake(working.send, { now: NOW + BIG_HOLD + 5000, holdMs: BIG_HOLD }), []);
+  assert.deepEqual(working.calls, []);
+  assert.equal(w.attempts(on.id, 'chat-1'), 1);
+
+  // The released notice is hinted at the next claim.
+  const next = w.sessionStart('chat-1', NOW + 3000);
+  assert.equal(next.claimed, 1);
+  assert.equal(next.hint, unreadLine(2, 'kb'));
+
+  // The hold was cleared: a fresh wake-on notice wakes at once.
+  await w.ctx.seed([{ n: 3, toBot: 'kb', wake: true }], { now: NOW + 3500 });
+  assert.deepEqual(await w.wake(working.send, { now: NOW + 4000, holdMs: BIG_HOLD }), [{ bot: 'kb', chat: 'chat-1', ok: true }]);
+});
+
+test('a send that throws (at once or by rejecting) counts as a definite failure: claim and hold released, one log line', async (t) => {
+  const throwers = [
+    ['throws at once', () => { throw new Error('spawn failed'); }],
+    ['rejects', async () => { throw new Error('spawn failed'); }],
+  ];
+  for (const [what, send] of throwers) {
+    await t.test(what, async (st) => {
+      const w = world(st);
+      await w.take('chat-1', 'kb');
+      await w.ctx.seed([{ n: 1, toBot: 'kb', wake: true }]);
+      const logged = logRecorder();
+      assert.deepEqual(await w.wake(send, { holdMs: BIG_HOLD, log: logged.log }), [{ bot: 'kb', chat: 'chat-1', ok: false }]);
+      assertOneLine(logged.lines);
+      assert.deepEqual(w.claimed('chat-1'), []);
+      assert.equal(W().wakeHold(w.store, 'chat-1'), null);
+    });
+  }
+});
+
+test('a definite failure for one chat releases that chat\'s claims and hold only', async (t) => {
+  const { wakeHold } = W();
+  const w = world(t);
+  await w.take('chat-home', 'kb');
+  await w.take('chat-rev', 'kb', 'review');
+  const [, rev] = await w.ctx.seed([
+    { n: 1, toBot: 'kb', wake: true, body: 'the secret body' },
+    { n: 2, toBot: 'kb', toChat: 'review', wake: true },
+  ]);
+  const logged = logRecorder();
+  const q = sendRecorder((chat) => chat !== 'chat-home');
+  assert.deepEqual(sorted(await w.wake(q.send, { holdMs: BIG_HOLD, log: logged.log })), [
+    { bot: 'kb', chat: 'chat-home', ok: false },
+    { bot: 'kb', chat: 'chat-rev', ok: true },
+  ]);
+  assertOneLine(logged.lines, ['the secret body']);
+  assert.deepEqual(w.claimed('chat-home'), []);
+  assert.deepEqual(w.claimed('chat-rev'), [rev.id]);
+  assert.equal(wakeHold(w.store, 'chat-home'), null);
+  assert.deepEqual(wakeHold(w.store, 'chat-rev'), { chat: 'chat-rev', at: NOW });
+});
+
+test('github session send exit 1 "not found: session" (an archived chat): definite failure, claim and hold released, never run again for it', async (t) => {
+  const w = world(t);
+  await w.take('chat-1', 'kb');
+  const [a] = await w.ctx.seed([{ n: 1, toBot: 'kb', wake: true }]);
+  const r = runRecorder(async () => { throw exitError(1, 'not found: session chat-1\n'); });
+  const send = W().copilotSend(APP, { run: r.run });
+  const logged = logRecorder();
+  assert.deepEqual(await w.wake(send, { holdMs: BIG_HOLD, log: logged.log }), [{ bot: 'kb', chat: 'chat-1', ok: false }]);
+  assert.equal(r.runs.length, 1);
+  assertOneLine(logged.lines);
+  assert.deepEqual(w.claimed('chat-1'), []);
+  assert.equal(W().wakeHold(w.store, 'chat-1'), null);
+  for (let i = 1; i <= 3; i++) assert.deepEqual(await w.wake(send, { now: NOW + i * BIG_HOLD, holdMs: BIG_HOLD }), []);
+  assert.equal(r.runs.length, 1, 'no spin against the archived chat');
+  assert.equal(w.attempts(a.id, 'chat-1'), 1);
+});
+
+test('a wrong executable through copilotSend: run never called, a definite failure that releases the claim and the hold', async (t) => {
+  const w = world(t);
+  await w.take('chat-1', 'kb');
+  await w.ctx.seed([{ n: 1, toBot: 'kb', wake: true }]);
+  const r = runRecorder();
+  const send = W().copilotSend('/Users/someone/.local/bin/copilot', { run: r.run });
+  const logged = logRecorder();
+  assert.deepEqual(await w.wake(send, { holdMs: BIG_HOLD, log: logged.log }), [{ bot: 'kb', chat: 'chat-1', ok: false }]);
+  assert.deepEqual(r.runs, []);
+  assertOneLine(logged.lines);
+  assert.deepEqual(w.claimed('chat-1'), []);
+  assert.equal(W().wakeHold(w.store, 'chat-1'), null);
+});
+
+test('a chat id with a leading - that holds a name: copilotSend refuses it, run never called, a definite failure', async (t) => {
+  const w = world(t);
+  await w.take('-rf', 'kb');
+  await w.ctx.seed([{ n: 1, toBot: 'kb', wake: true }]);
+  const r = runRecorder();
+  const logged = logRecorder();
+  assert.deepEqual(await w.wake(W().copilotSend(APP, { run: r.run }), { log: logged.log }), [{ bot: 'kb', chat: '-rf', ok: false }]);
+  assert.deepEqual(r.runs, []);
+  assertOneLine(logged.lines);
+  assert.deepEqual(w.claimed('-rf'), []);
+});
+
+test('a time-out (\'unknown\') keeps the claims and the hold and logs one line; the notice stays unread for inbox', async (t) => {
+  const { wakeHold } = W();
+  const w = world(t);
+  await w.take('chat-1', 'kb');
+  const [a] = await w.ctx.seed([{ n: 1, toBot: 'kb', wake: true, body: 'the body of notice 1' }]);
+  const logged = logRecorder();
+  assert.deepEqual(
+    await w.wake(async () => 'unknown', { holdMs: BIG_HOLD, log: logged.log }),
+    [{ bot: 'kb', chat: 'chat-1', ok: false, unknown: true }],
+  );
+  assertOneLine(logged.lines, ['the body of notice 1']);
+  assert.deepEqual(w.claimed('chat-1'), [a.id], 'the claim is kept');
+  assert.deepEqual(wakeHold(w.store, 'chat-1'), { chat: 'chat-1', at: NOW }, 'the hold is kept');
+  assert.equal(w.sessionStart('chat-1', NOW + 1000).claimed, 0, 'no second hint');
+
+  await w.ctx.seed([{ n: 2, toBot: 'kb', wake: true }], { now: NOW + 1500 });
+  const q = sendRecorder(true);
+  assert.deepEqual(await w.wake(q.send, { now: NOW + 2000, holdMs: BIG_HOLD }), [], 'held');
+  assert.deepEqual(q.calls, []);
+  assert.deepEqual(readInbox(w.store, { chat: 'chat-1', now: NOW + 3000 }).map((x) => x.body), ['the body of notice 1', 'notice 2 body']);
+});
+
+test('a killed github session send (time-out) through copilotSend gives the unknown outcome and keeps the claim and the hold', async (t) => {
+  const w = world(t);
+  await w.take('chat-1', 'kb');
+  const [a] = await w.ctx.seed([{ n: 1, toBot: 'kb', wake: true }]);
+  const r = runRecorder(async () => { throw timeoutError(); });
+  const logged = logRecorder();
+  assert.deepEqual(
+    await w.wake(W().copilotSend(APP, { run: r.run }), { holdMs: BIG_HOLD, log: logged.log }),
+    [{ bot: 'kb', chat: 'chat-1', ok: false, unknown: true }],
+  );
+  assertOneLine(logged.lines);
+  assert.deepEqual(w.claimed('chat-1'), [a.id]);
+  assert.deepEqual(W().wakeHold(w.store, 'chat-1'), { chat: 'chat-1', at: NOW });
+  assert.deepEqual(await w.wake(W().copilotSend(APP, { run: r.run }), { now: NOW + BIG_HOLD + 1, holdMs: BIG_HOLD }), [], 'not sent again after the hold');
+  assert.equal(r.runs.length, 1);
+});
+
+// ============================================================ the lease
+
+test('a lease another process took over before the round: nothing sent, nothing written, resolves []', async (t) => {
+  const w = world(t);
+  await w.take('chat-1', 'kb');
+  const [a] = await w.ctx.seed([{ n: 1, toBot: 'kb', wake: true }]);
+  const { intruder } = intruderOn(w.s, w.ctx.file);
+  await waitFor(() => intruder.tryAcquire() === true, { timeoutMs: 3000, what: 'the intruder to take the lease' });
+  const before = snapshot(w.store);
+  const q = sendRecorder(true);
+  assert.deepEqual(await w.wake(q.send), []);
+  assert.deepEqual(q.calls, []);
+  assert.deepEqual(snapshot(w.store), before, 'no write');
+  assert.equal(w.attempts(a.id, 'chat-1'), 0);
+});
+
+test('a lease that was never taken: nothing sent, nothing written, resolves []; the holder\'s lease does wake', async (t) => {
+  const w = world(t);
+  await w.take('chat-1', 'kb');
+  await w.ctx.seed([{ n: 1, toBot: 'kb', wake: true }]);
+  const idle = new Lease(w.store, { holder: 'idle' }); // not acquired: the seed lease holds it
+  w.s.onCleanup(() => idle.release());
+  const before = snapshot(w.store);
+  const q = sendRecorder(true);
+  assert.deepEqual(await W().wakeDue(w.store, { lease: idle, send: q.send, now: NOW, log: () => {} }), []);
+  assert.deepEqual(q.calls, []);
+  assert.deepEqual(snapshot(w.store), before, 'no write');
+  assert.deepEqual(await w.wake(q.send), [{ bot: 'kb', chat: 'chat-1', ok: true }]);
+});
+
+test('lease taken over right after the selection commit, before dispatch: no send, no write after it (claims and hold stay), no further chat, resolves', async (t) => {
+  const { wakeHold } = W();
+  const w = world(t);
+  await w.take('chat-a', 'alpha');
+  await w.take('chat-z', 'zeta');
+  const made = await w.ctx.seed([
+    { n: 1, toBot: 'alpha', wake: true },
+    { n: 2, toBot: 'zeta', wake: true },
+  ]);
+  const pairs = [[made[0].id, 'chat-a'], [made[1].id, 'chat-z']];
+  const tried = () => pairs.filter(([id, chat]) => w.attempts(id, chat) > 0);
+  const { intruder } = intruderOn(w.s, w.ctx.file);
+  let after = null;
+  const lease = watchLease(w.ctx.lease, {
+    afterCommit: () => {
+      if (after || tried().length === 0) return;
+      assert.equal(intruder.tryAcquire(), true, 'set-up: taken over right after the selection commit');
+      after = snapshot(w.store);
+    },
+  });
+  const q = sendRecorder(true);
+  const result = await W().wakeDue(w.store, { lease, send: q.send, now: NOW, log: () => {} });
+  assert.ok(after, 'set-up: a selection commit went through');
+  assert.deepEqual(q.calls, [], 'no send');
+  assert.deepEqual(result, [], 'resolves with nothing tried');
+  assert.deepEqual(snapshot(w.store), after, 'no write after the takeover');
+  const [[, chat]] = tried();
+  assert.equal(tried().length, 1, 'the other chat was not processed');
+  assert.ok(w.claimed(chat).length > 0, 'the committed selection\'s claims stay');
+  assert.notEqual(wakeHold(w.store, chat), null, 'and its hold stays');
+});
+
+test('lease.check() false right before dispatch (commits still possible): stop at once: no send, no release, no further chat, resolves', async (t) => {
+  const { wakeHold } = W();
+  const w = world(t);
+  await w.take('chat-a', 'alpha');
+  await w.take('chat-z', 'zeta');
+  const made = await w.ctx.seed([
+    { n: 1, toBot: 'alpha', wake: true },
+    { n: 2, toBot: 'zeta', wake: true },
+  ]);
+  const pairs = [[made[0].id, 'chat-a'], [made[1].id, 'chat-z']];
+  const tried = () => pairs.filter(([id, chat]) => w.attempts(id, chat) > 0);
+  let after = null;
+  let falseChecks = 0;
+  const lease = watchLease(w.ctx.lease, {
+    afterCommit: () => {
+      if (!after && tried().length > 0) after = snapshot(w.store);
+    },
+    check: (real) => {
+      if (tried().length > 0) {
+        falseChecks += 1;
+        return false;
+      }
+      return real();
+    },
+  });
+  const q = sendRecorder(true);
+  const result = await W().wakeDue(w.store, { lease, send: q.send, now: NOW, log: () => {} });
+  assert.ok(after, 'set-up: a selection commit went through');
+  assert.ok(falseChecks > 0, 'lease.check() was asked after the selection');
+  assert.deepEqual(q.calls, [], 'no send');
+  assert.deepEqual(result, []);
+  assert.deepEqual(snapshot(w.store), after, 'nothing written after the selection: no release');
+  assert.equal(tried().length, 1, 'no further chat processed');
+  const [[, chat]] = tried();
+  assert.ok(w.claimed(chat).length > 0, 'claims stay');
+  assert.notEqual(wakeHold(w.store, chat), null, 'hold stays');
+});
+
+// The in-flight loss (review of 7ca97fe, findings 1 and 2). Two chats; the
+// send to the first is paused. While it is in flight another Lease takes the
+// lease over. With reacquire, that Lease gives it up again and the round's own
+// Lease object takes it back under a new generation, as startMailroom's one
+// Lease does after a loss (core/mailroom.js). Then the send settles with
+// `answer`. Whatever the answer: exactly one log line about the lost lease
+// (no notice text), nothing written, the first chat's claim and hold stay, no
+// send to the other chat, and the round resolves.
+async function lossInFlight(t, answer, { reacquire = false } = {}) {
+  const { wakeHold } = W();
+  const w = world(t);
+  await w.take('chat-a', 'alpha');
+  await w.take('chat-z', 'zeta');
+  const made = await w.ctx.seed([
+    { n: 1, toBot: 'alpha', wake: true, body: 'the alpha secret body' },
+    { n: 2, toBot: 'zeta', wake: true, body: 'the zeta secret body' },
+  ]);
+  const idOf = { 'chat-a': made[0].id, 'chat-z': made[1].id };
+  const lease = w.ctx.lease;
+  const { other, intruder } = intruderOn(w.s, w.ctx.file);
+  const q = pausedSend({ later: true });
+  const logged = logRecorder();
+  const round = W().wakeDue(w.store, { lease, send: q.send, now: NOW, log: logged.log });
+  await q.started;
+  const first = q.calls[0][0];
+  const second = first === 'chat-a' ? 'chat-z' : 'chat-a';
+  const generation = lease.generation;
+  await waitFor(() => intruder.tryAcquire() === true, { timeoutMs: 3000, intervalMs: 2, what: 'the intruder to take the lease' });
+  if (reacquire) {
+    intruder.release();
+    assert.equal(lease.check(), false, 'set-up: the round\'s Lease sees the takeover');
+    assert.equal(lease.tryAcquire(), true, 'set-up: the same Lease object takes the lease again');
+    assert.equal(lease.held, true, 'set-up: held again');
+    assert.notEqual(lease.generation, generation, 'set-up: under a new generation');
+  }
+  const before = snapshot(w.store);
+  assert.ok(w.claimed(first).includes(idOf[first]), 'set-up: claimed before the send');
+  assert.notEqual(wakeHold(w.store, first), null, 'set-up: held before the send');
+  assert.deepEqual(logged.lines, [], 'set-up: nothing logged before the send settles');
+  q.release(answer);
+  const result = await round;
+  assert.ok(Array.isArray(result), 'resolves with an array');
+  assert.ok(!result.some((entry) => entry.chat === second), 'the other chat is not in the result');
+  assert.deepEqual(q.calls.map(([chat]) => chat), [first], 'one send only: no further chat');
+  assert.deepEqual(snapshot(w.store), before, 'nothing written after the takeover');
+  assert.ok(w.claimed(first).includes(idOf[first]), 'the claim stays');
+  assert.notEqual(wakeHold(w.store, first), null, 'the hold stays');
+  assert.equal(w.attempts(idOf[second], second), 0, 'the other chat was not processed');
+  assertOneLine(logged.lines, ['the alpha secret body', 'the zeta secret body']);
+  assert.match(logged.lines[0], /lease/i, `the one line is about the lost lease: ${logged.lines[0]}`);
+  return { w, other, intruder, first, second };
+}
+
+test('lease lost while the send is in flight and the send then fails: one log line, nothing written after the takeover, claims and hold untouched, no further chat, resolves', async (t) => {
+  const { other, intruder, second } = await lossInFlight(t, false);
+
+  // The new holder wakes the other chat; the first is not woken again.
+  const next = sendRecorder(true);
+  const taken = await W().wakeDue(other, { lease: intruder, send: next.send, now: NOW + 1000, log: () => {} });
+  assert.deepEqual(taken, [{ bot: second === 'chat-a' ? 'alpha' : 'zeta', chat: second, ok: true }]);
+  assert.deepEqual(next.calls.map(([chat]) => chat), [second]);
+});
+
+test('lease lost while the send is in flight and the send then times out or succeeds: one log line, nothing written after the takeover, no further chat', async (t) => {
+  for (const answer of [true, 'unknown']) {
+    await t.test(String(answer), async (st) => {
+      await lossInFlight(st, answer);
+    });
+  }
+});
+
+test('lease lost and taken again by the same Lease object (a new generation) while the send is in flight: the old round still writes nothing, sends to no further chat and logs one line, whatever the send gives', async (t) => {
+  for (const answer of [false, true, 'unknown']) {
+    await t.test(String(answer), async (st) => {
+      await lossInFlight(st, answer, { reacquire: true });
+    });
+  }
+});
+
+// Another process can still take the lease between the check after the send and
+// the release commit; there only the check inside that transaction sees it.
+test('lease taken over between the check after a failed send and the release commit: one log line, claims and hold untouched, no further chat, resolves', async (t) => {
+  const { wakeHold } = W();
+  const w = world(t);
+  await w.take('chat-a', 'alpha');
+  await w.take('chat-z', 'zeta');
+  await w.ctx.seed([
+    { n: 1, toBot: 'alpha', wake: true, body: 'the alpha secret body' },
+    { n: 2, toBot: 'zeta', wake: true, body: 'the zeta secret body' },
+  ]);
+  const { intruder } = intruderOn(w.s, w.ctx.file);
+  const q = sendRecorder(false);
+  const logged = logRecorder();
+  let before = null;
+  const lease = watchLease(w.ctx.lease, {
+    check: (real) => {
+      const held = real();
+      if (q.calls.length > 0 && !before) {
+        assert.equal(held, true, 'set-up: still held at the check after the send');
+        assert.equal(intruder.tryAcquire(), true, 'set-up: taken over right after that check');
+        before = snapshot(w.store);
+      }
+      return held;
+    },
+  });
+  const result = await W().wakeDue(w.store, { lease, send: q.send, now: NOW, log: logged.log });
+  assert.ok(before, 'set-up: the lease was checked after the send');
+  assert.ok(Array.isArray(result), 'resolves with an array');
+  assert.equal(q.calls.length, 1, 'one send only: no further chat');
+  assert.deepEqual(snapshot(w.store), before, 'nothing written after the takeover');
+  const [[chat]] = q.calls;
+  assert.equal(w.claimed(chat).length, 1, 'the claim stays');
+  assert.notEqual(wakeHold(w.store, chat), null, 'the hold stays');
+  assertOneLine(logged.lines, ['the alpha secret body', 'the zeta secret body']);
+  assert.match(logged.lines[0], /lease/i, `the one line is about the lost lease: ${logged.lines[0]}`);
+});
+
+test('lease lost and taken again by the same Lease object after the selection commit, before dispatch: no send, no write, no further chat, resolves', async (t) => {
+  const { wakeHold } = W();
+  const w = world(t);
+  await w.take('chat-a', 'alpha');
+  await w.take('chat-z', 'zeta');
+  const made = await w.ctx.seed([
+    { n: 1, toBot: 'alpha', wake: true },
+    { n: 2, toBot: 'zeta', wake: true },
+  ]);
+  const pairs = [[made[0].id, 'chat-a'], [made[1].id, 'chat-z']];
+  const tried = () => pairs.filter(([id, chat]) => w.attempts(id, chat) > 0);
+  const real = w.ctx.lease;
+  const { intruder } = intruderOn(w.s, w.ctx.file);
+  let after = null;
+  const lease = watchLease(real, {
+    afterCommit: () => {
+      if (after || tried().length === 0) return;
+      const generation = real.generation;
+      assert.equal(intruder.tryAcquire(), true, 'set-up: taken over right after the selection commit');
+      intruder.release();
+      assert.equal(real.check(), false, 'set-up: the round\'s Lease sees the takeover');
+      assert.equal(real.tryAcquire(), true, 'set-up: the same Lease object takes the lease again');
+      assert.notEqual(real.generation, generation, 'set-up: under a new generation');
+      after = snapshot(w.store);
+    },
+  });
+  const q = sendRecorder(true);
+  const result = await W().wakeDue(w.store, { lease, send: q.send, now: NOW, log: () => {} });
+  assert.ok(after, 'set-up: a selection commit went through');
+  assert.deepEqual(q.calls, [], 'no send');
+  assert.deepEqual(result, [], 'resolves with nothing tried');
+  assert.deepEqual(snapshot(w.store), after, 'no write after the takeover');
+  assert.equal(tried().length, 1, 'the other chat was not processed');
+  const [[, chat]] = tried();
+  assert.ok(w.claimed(chat).length > 0, 'the committed selection\'s claims stay');
+  assert.notEqual(wakeHold(w.store, chat), null, 'and its hold stays');
+});
+
+// ============================================================ fallback routing
+
+test('a notice for a name no chat holds goes to main/home by default, as for main\'s own notice, and to no other chat', async (t) => {
+  const w = world(t);
+  await w.take('chat-main', 'main');
+  await w.take('chat-bf', 'bot-father');
+  await w.take('chat-ops', 'ops');
+  await w.ctx.seed([{ n: 1, toBot: 'kx', wake: true }]);
+  const q = sendRecorder(true);
+  assert.deepEqual(await w.wake(q.send), [{ bot: 'main', chat: 'chat-main', ok: true }]);
+  assert.deepEqual(q.calls, [['chat-main', fixedLine('main', 1)]]);
+});
+
+test('fallback given as a string routes there and wins over botFather; botFather alone (older config) is still used', async (t) => {
+  await t.test('fallback wins', async (st) => {
+    const w = world(st);
+    await w.take('chat-main', 'main');
+    await w.take('chat-triage', 'triage');
+    await w.take('chat-ops', 'ops');
+    await w.ctx.seed([{ n: 1, toBot: 'kx', wake: true }]);
+    const q = sendRecorder(true);
+    assert.deepEqual(await w.wake(q.send, { fallback: 'triage', botFather: 'ops' }), [{ bot: 'triage', chat: 'chat-triage', ok: true }]);
+    assert.deepEqual(q.calls.map(([chat]) => chat), ['chat-triage']);
+  });
+  await t.test('botFather alone', async (st) => {
+    const w = world(st);
+    await w.take('chat-main', 'main');
+    await w.take('chat-bf', 'bot-father');
+    await w.ctx.seed([{ n: 1, toBot: 'kx', wake: true }]);
+    const q = sendRecorder(true);
+    assert.deepEqual(await w.wake(q.send, { botFather: 'bot-father' }), [{ bot: 'bot-father', chat: 'chat-bf', ok: true }]);
+    assert.deepEqual(q.calls.map(([chat]) => chat), ['chat-bf']);
+  });
+});
+
+test('fallback given as a function is read each round: a live config change routes the next wake to the new name', async (t) => {
+  const w = world(t);
+  await w.take('chat-triage', 'triage');
+  await w.take('chat-intake', 'intake');
+  let current = 'triage';
+  const fallback = () => current;
+  await w.ctx.seed([{ n: 1, toBot: 'kx', wake: true }]);
+  const q = sendRecorder(true);
+  assert.deepEqual(await w.wake(q.send, { fallback, holdMs: BIG_HOLD }), [{ bot: 'triage', chat: 'chat-triage', ok: true }]);
+
+  current = 'intake';
+  await w.ctx.seed([{ n: 2, toBot: 'ky', wake: true }], { now: NOW + 500 });
+  assert.deepEqual(await w.wake(q.send, { now: NOW + 1000, fallback, holdMs: BIG_HOLD }), [{ bot: 'intake', chat: 'chat-intake', ok: true }]);
+  assert.deepEqual(q.calls.map(([chat]) => chat), ['chat-triage', 'chat-intake']);
+  assert.ok(q.calls[1][1].startsWith('agent-msg: ') && q.calls[1][1].includes(' unread for intake.'), q.calls[1][1]);
+});
+
+// ============================================================ startWaker
+
+test('startWaker runs a round at once, before everyMs has passed', { timeout: 20_000 }, async (t) => {
+  const w = world(t);
+  await w.take('chat-1', 'kb');
+  await w.ctx.seed([{ n: 1, toBot: 'kb', wake: true }]);
+  const q = sendRecorder(true);
+  const running = W().startWaker({ store: w.store, lease: w.ctx.lease, send: q.send, everyMs: 60_000, clock: () => NOW, log: () => {} });
+  t.after(() => running.stop());
+  await waitFor(() => q.calls.length >= 1, { timeoutMs: 3000, what: 'the first round' });
+  assert.deepEqual(q.calls, [['chat-1', fixedLine('kb', 1)]]);
+});
+
+test('startWaker runs rounds every everyMs, never two at once, until stop()', { timeout: 20_000 }, async (t) => {
+  const w = world(t);
+  await w.take('chat-kb', 'kb');
+  await w.take('chat-ops', 'ops');
+  await w.ctx.seed([{ n: 1, toBot: 'kb', wake: true }]);
+  let inFlight = 0;
+  let maxInFlight = 0;
+  const calls = [];
+  const send = async (chat, message) => {
+    inFlight += 1;
+    maxInFlight = Math.max(maxInFlight, inFlight);
+    calls.push([chat, message]);
+    await sleep(300); // a slow send: rounds every 10 ms would overlap it
+    inFlight -= 1;
+    return true;
+  };
+  const running = W().startWaker({ store: w.store, lease: w.ctx.lease, send, everyMs: 10, clock: () => NOW, log: () => {} });
+  let stopped = false;
+  t.after(() => { if (!stopped) running.stop(); });
+  await waitFor(() => calls.length >= 1, { timeoutMs: 5000, what: 'the wake of kb' });
+  await w.ctx.seed([{ n: 2, toBot: 'ops', wake: true }], { now: NOW });
+  await waitFor(() => calls.length >= 2, { timeoutMs: 5000, what: 'the wake of ops' });
+  assert.deepEqual(calls.map(([chat]) => chat), ['chat-kb', 'chat-ops']);
+  assert.equal(maxInFlight, 1, 'never two rounds at once');
+
+  running.stop();
+  stopped = true;
+  await sleep(350); // let a round already in flight end
+  await w.take('chat-late', 'late');
+  await w.ctx.seed([{ n: 3, toBot: 'late', wake: true }], { now: NOW });
+  await sleep(500); // 50 rounds' worth
+  assert.deepEqual(calls.map(([chat]) => chat), ['chat-kb', 'chat-ops'], 'nothing after stop()');
+});
+
+test('startWaker measures the hold with its injected clock', { timeout: 20_000 }, async (t) => {
+  const w = world(t);
+  await w.take('chat-1', 'kb');
+  await w.ctx.seed([{ n: 1, toBot: 'kb', wake: true }]);
+  let time = NOW;
+  const q = sendRecorder(true);
+  const running = W().startWaker({ store: w.store, lease: w.ctx.lease, send: q.send, everyMs: 10, clock: () => time, holdMs: 1000, log: () => {} });
+  t.after(() => running.stop());
+  await waitFor(() => q.calls.length >= 1, { timeoutMs: 5000, what: 'the first wake' });
+  assert.deepEqual(W().wakeHold(w.store, 'chat-1'), { chat: 'chat-1', at: NOW }, 'at is the injected clock\'s time');
+  await w.ctx.seed([{ n: 2, toBot: 'kb', wake: true }], { now: NOW });
+  time = NOW + 999;
+  await sleep(300); // 30 rounds while held
+  assert.equal(q.calls.length, 1, 'held by the injected clock');
+  time = NOW + 1000;
+  await waitFor(() => q.calls.length >= 2, { timeoutMs: 5000, what: 'the wake after the hold' });
+  assert.deepEqual(q.calls[1], ['chat-1', fixedLine('kb', 2)]);
+});
+
+test('startWaker gives a round\'s error to onError; a throwing onError stops nothing; stop() ends the rounds', { timeout: 20_000 }, async (t) => {
+  let commits = 0;
+  const lease = {
+    get generation() {
+      return 1;
+    },
+    commit() {
+      commits += 1;
+      throw new Error('boom');
+    },
+    check() {
+      return true;
+    },
+  };
+  const s = scratch(t, 'issue88-onerror-');
+  const ctx = codexStore(s, path.join(s.dir, 'home'));
+  const errors = [];
+  const running = W().startWaker({
+    store: ctx.store,
+    lease,
+    send: async () => true,
+    everyMs: 10,
+    clock: () => NOW,
+    log: () => {},
+    onError: (error) => {
+      errors.push(error);
+      throw new Error('onError fails too');
+    },
+  });
+  let stopped = false;
+  t.after(() => { if (!stopped) running.stop(); });
+  await waitFor(() => errors.length >= 3, { timeoutMs: 5000, what: 'three rounds with errors' });
+  assert.equal(errors[0]?.message, 'boom', 'the round\'s own error');
+  running.stop();
+  stopped = true;
+  await sleep(30);
+  const at = commits;
+  await sleep(200);
+  assert.equal(commits, at, 'no round after stop()');
+});
+
+test('startWaker follows a live fallback change through a fallback function', { timeout: 20_000 }, async (t) => {
+  const w = world(t);
+  await w.take('chat-triage', 'triage');
+  await w.take('chat-ops', 'ops');
+  await w.take('chat-intake', 'intake');
+  let current = 'triage';
+  const q = sendRecorder(true);
+  const running = W().startWaker({
+    store: w.store, lease: w.ctx.lease, send: q.send, everyMs: 10, clock: () => NOW + 1000,
+    fallback: () => current, botFather: 'ops', log: () => {},
+  });
+  t.after(() => running.stop());
+  await w.ctx.seed([{ n: 1, toBot: 'kx', wake: true }], { now: NOW });
+  await waitFor(() => q.calls.length >= 1, { timeoutMs: 5000, what: 'the wake of triage' });
+  assert.deepEqual(q.calls.map(([chat]) => chat), ['chat-triage']);
+
+  current = 'intake';
+  await w.ctx.seed([{ n: 2, toBot: 'ky', wake: true }], { now: NOW + 1000 });
+  await waitFor(() => q.calls.length >= 2, { timeoutMs: 5000, what: 'the wake of intake' });
+  assert.deepEqual(q.calls.map(([chat]) => chat), ['chat-triage', 'chat-intake']);
+  assert.ok(q.calls[1][1].includes(' unread for intake.'), q.calls[1][1]);
+});
