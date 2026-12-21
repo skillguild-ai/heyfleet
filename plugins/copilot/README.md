@@ -2,7 +2,7 @@
 
 `core/` in this folder is a copy of the repo's `core/`, made by `npm run build`. Do not edit it here.
 
-The GitHub Copilot plugin. It has passed its live check and its acceptance run in the app (tasks 36.6 and 37, 2026-12-21); it is **not in real use yet**. It is designed for the GitHub Copilot desktop app only, switching itself off in the `copilot` command line and inside Orca's Copilot chats. Installation for real use happens only with the owner's yes.
+The GitHub Copilot plugin. It has passed its live check and its acceptance run in the app (tasks 36.6 and 37, 2026-12-21), and it is in real use on the owner's Mac since 2026-12-21. It is designed for the GitHub Copilot desktop app only, switching itself off in the `copilot` command line and inside Orca's Copilot chats. Installation for real use on another machine happens only with the owner's yes.
 
 ## Layout
 
@@ -44,7 +44,7 @@ Limits:
 
 ## Setup, install, refresh and uninstall
 
-The commands below were run in the live check (task 36.6). Installation for real use happens only with the owner's yes. Tell the owner, in these words:
+The commands below were run in the live check (task 36.6); the setup and install commands were run again in the install for real use on 2026-12-21. Installation for real use on another machine happens only with the owner's yes. Tell the owner, in these words:
 
 > the plugin permissionRequest hook auto-approves whoami, send and inbox; friends follows the app's own approval setting: a card in a chat that asks for approval, none in a chat set to approve everything
 
