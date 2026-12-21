@@ -15,13 +15,17 @@
 // checked 2026-12-19):
 // - delivered: exit 0 and `ok: true` with a messageId;
 // - refused: a non-zero exit and `ok: false` with an error code (Orca said no);
-// - uncertain: anything else, or no exit code within timeoutMs;
+// - uncertain: anything else, no exit code within timeoutMs, or openTerminal
+//   does not answer by the deadline (the terminal may still open and send; if
+//   it answers late with an id, closeTerminal is called then without waiting);
 // - failed: nothing was sent (a bad id or path, the files could not be
-//   written, or opening the terminal failed). A terminal that opened but
-//   gave no id may still run the send: its result is read as above.
+//   written, or openTerminal rejected before we gave up on it). A terminal that
+//   opened but gave no id may still run the send: its result is read as above.
 // Only a result there by the deadline counts; a message id or error code
 // must not be blank.
-// The terminal this opened is closed in every case; its files are removed.
+// The terminal this opened is closed in every case, bounded by the same
+// deadline (a close that does not answer in time is dropped); its files are
+// removed.
 
 import fs from 'node:fs';
 import path from 'node:path';
@@ -64,6 +68,21 @@ export function judge(exit, out) {
   return { outcome: 'uncertain' };
 }
 
+const TIMED_OUT = Symbol('timed-out');
+
+function raceDeadline(promise, end) {
+  const guarded = Promise.resolve(promise);
+  guarded.catch(() => {});
+  const left = end - Date.now();
+  if (left <= 0) return Promise.resolve(TIMED_OUT);
+  let timer;
+  const timeout = new Promise((resolve) => {
+    timer = setTimeout(() => resolve(TIMED_OUT), left);
+    timer.unref?.();
+  });
+  return Promise.race([guarded, timeout]).finally(() => clearTimeout(timer));
+}
+
 export async function deliverMail({
   orcaBin,
   botId,
@@ -81,13 +100,21 @@ export async function deliverMail({
   if (typeof text !== 'string' || text === '') return { outcome: 'failed' };
   if (![orcaBin, dir].every((p) => typeof p === 'string' && SAFE_PATH.test(p))) return { outcome: 'failed' };
 
-  const base = path.join(dir, randomBytes(8).toString('hex'));
-  const files = { body: `${base}.body`, out: `${base}.out`, err: `${base}.err`, exit: `${base}.exit` };
-  const made = [files.body, files.out, files.err, files.exit, `${files.exit}.tmp`];
+  const runDir = path.join(dir, randomBytes(8).toString('hex'));
+  const files = {
+    body: path.join(runDir, 'mail.body'),
+    out: path.join(runDir, 'mail.out'),
+    err: path.join(runDir, 'mail.err'),
+    exit: path.join(runDir, 'mail.exit'),
+  };
+  let createdDir = false;
   let terminalId = null;
+  let end = 0;
   try {
     try {
       fs.mkdirSync(dir, { recursive: true, mode: 0o700 });
+      fs.mkdirSync(runDir, { mode: 0o700 });
+      createdDir = true;
       fs.writeFileSync(files.body, text, { mode: 0o600, flag: 'wx' });
     } catch {
       return { outcome: 'failed' }; // nothing was sent
@@ -97,9 +124,26 @@ export async function deliverMail({
       `${quote(orcaBin)} orchestration send --to bot:${botId}${chat} --type handoff --subject ${quote(SUBJECT)} ` +
       `--body-file ${quote(files.body)} --json > ${quote(files.out)} 2> ${quote(files.err)}; ` +
       `echo $? > ${quote(`${files.exit}.tmp`)}; mv ${quote(`${files.exit}.tmp`)} ${quote(files.exit)}`;
-    const end = Date.now() + timeoutMs;
+    end = Date.now() + timeoutMs;
     try {
-      const opened = await openTerminal({ path: where, title: 'agent-msg', command });
+      const opening = Promise.resolve(openTerminal({ path: where, title: 'agent-msg', command }));
+      const opened = await raceDeadline(opening, end);
+      if (opened === TIMED_OUT) {
+        opening.then(
+          (late) => {
+            const lateId = late?.terminalId;
+            if (typeof lateId === 'string' && lateId !== '') {
+              try {
+                Promise.resolve(closeTerminal(lateId)).catch(() => {});
+              } catch {
+                // closing is tidying; the outcome stands
+              }
+            }
+          },
+          () => {},
+        );
+        return { outcome: 'uncertain' };
+      }
       // Handed to a terminal, but no id came back: the send may run, so its
       // result is still read; there is nothing to close.
       const id = opened?.terminalId;
@@ -120,14 +164,14 @@ export async function deliverMail({
   } finally {
     if (terminalId !== null) {
       try {
-        await closeTerminal(terminalId);
+        await raceDeadline(closeTerminal(terminalId), end);
       } catch {
         // closing is tidying; the outcome stands
       }
     }
-    for (const file of made) {
+    if (createdDir) {
       try {
-        fs.rmSync(file, { force: true });
+        fs.rmSync(runDir, { recursive: true, force: true });
       } catch {
         // tidying only; the outcome stands
       }

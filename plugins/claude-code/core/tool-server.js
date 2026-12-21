@@ -9,7 +9,8 @@
 // It reads ~/.agent-msg/<harness>/identity.json and config.json, as
 // `agent-msg setup` left them. Not set up: the four tools are listed, and
 // each call says to run setup; nothing is created. When stdin ends, the
-// mailroom stops and releases the lease, and the process exits 0.
+// mailroom stops and releases the lease at once, then running calls finish
+// with the store still open, and the process exits 0.
 //
 // Only MCP goes to stdout. Whether the plugin may run at all (desktop app
 // only, off inside Orca) is the plugin's check, before it starts this.
@@ -133,6 +134,8 @@ export async function startToolServer({
   mailroom: mailroomOptions = {},
   onCall,
   onInboxRead,
+  onInputEnd,
+  submitTimeoutMs,
 } = {}) {
   const dir = agentMsgDir(harness, { home });
   const ready = readSetup(dir);
@@ -170,7 +173,18 @@ export async function startToolServer({
         // the log is a record only; the move is stored
       }
     };
-    tools = createTools({ store, identity, address, account: config.account, robot, fallback, log, onInboxRead, kick: () => mailroom.kick() });
+    tools = createTools({
+      store,
+      identity,
+      address,
+      account: config.account,
+      robot,
+      ...(submitTimeoutMs !== undefined ? { submitTimeoutMs } : {}),
+      fallback,
+      log,
+      onInboxRead,
+      kick: () => mailroom.kick(),
+    });
   }
 
   const notSetUp = `not set up: run agent-msg setup --harness ${harness}`;
@@ -191,9 +205,24 @@ export async function startToolServer({
       return { text: result.text, isError: ERROR_STATUSES.has(result.status) };
     },
   }));
-  const served = serveMcp({ input, output, server: { name: 'agent-msg', version: packageVersion() }, tools: definitions });
+  let mailroomStopping = null;
+  let extraStopping = null;
+  const served = serveMcp({
+    input,
+    output,
+    server: { name: 'agent-msg', version: packageVersion() },
+    tools: definitions,
+    onInputEnd: () => {
+      try {
+        extraStopping = onInputEnd?.();
+      } catch {
+        // a failing callback stops nothing
+      }
+      mailroomStopping = mailroom?.stop() ?? Promise.resolve();
+    },
+  });
   const closed = served.closed.then(async () => {
-    await mailroom?.stop();
+    await Promise.allSettled([mailroomStopping ?? mailroom?.stop(), extraStopping]);
     store?.close();
   });
   return { closed, mailroom, tools };

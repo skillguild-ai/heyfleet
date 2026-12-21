@@ -110,7 +110,7 @@ function release(db, chat, ids) {
   for (const id of ids) drop.run(id, chat);
 }
 
-export async function wakeDue(store, { lease, send, now, clock = Date.now, holdMs = HOLD_MS, log = defaultLog, fallback, botFather } = {}) {
+export async function wakeDue(store, { lease, send, now, clock = Date.now, holdMs = HOLD_MS, log = defaultLog, fallback, botFather, signal } = {}) {
   // The round's own generation: a later one (the same Lease object won the
   // lease back) is not this round's lease.
   const generation = lease.generation;
@@ -135,6 +135,7 @@ export async function wakeDue(store, { lease, send, now, clock = Date.now, holdM
   if (!listed) return [];
   const tried = [];
   for (const chat of listed.value) {
+    if (signal?.aborted) return tried;
     const selected = commit((db) => select(db, chat, { now, clock, holdMs, fallback, botFather }));
     if (!selected) return tried; // lease lost: stop, write nothing more
     const picked = selected.value;
@@ -146,7 +147,7 @@ export async function wakeDue(store, { lease, send, now, clock = Date.now, holdM
     }
     let outcome;
     try {
-      outcome = await send(chat, wakeMessage(bot, n));
+      outcome = await send(chat, wakeMessage(bot, n), signal ? { signal } : undefined);
     } catch {
       outcome = false;
     }
@@ -157,7 +158,7 @@ export async function wakeDue(store, { lease, send, now, clock = Date.now, holdM
     if (outcome === true) {
       tried.push({ bot, chat, ok: true });
     } else if (outcome === UNKNOWN) {
-      log(`agent-msg: wake for ${bot} in chat ${chat} may not have been sent (timed out); its notices stay unread for inbox`);
+      log(`agent-msg: wake for ${bot} in chat ${chat} may not have been sent; its notices stay unread for inbox`);
       tried.push({ bot, chat, ok: false, unknown: true });
     } else {
       const released = commit((db) => {
@@ -178,20 +179,24 @@ export async function wakeDue(store, { lease, send, now, clock = Date.now, holdM
 export function startWaker({ store, lease, send, everyMs = 1000, clock = Date.now, holdMs = HOLD_MS, log = defaultLog, onError, fallback, botFather } = {}) {
   let stopped = false;
   let running = false;
-  const round = async () => {
+  let current = Promise.resolve();
+  const controller = new AbortController();
+  const round = () => {
     if (stopped || running) return;
     running = true;
-    try {
-      await wakeDue(store, { lease, send, clock, holdMs, log, fallback, botFather });
-    } catch (error) {
+    current = (async () => {
       try {
-        onError?.(error);
-      } catch {
-        // a failing callback stops nothing
+        await wakeDue(store, { lease, send, clock, holdMs, log, fallback, botFather, signal: controller.signal });
+      } catch (error) {
+        try {
+          onError?.(error);
+        } catch {
+          // a failing callback stops nothing
+        }
+      } finally {
+        running = false;
       }
-    } finally {
-      running = false;
-    }
+    })();
   };
   const timer = setInterval(round, everyMs);
   timer.unref?.();
@@ -200,6 +205,8 @@ export function startWaker({ store, lease, send, everyMs = 1000, clock = Date.no
     stop() {
       stopped = true;
       clearInterval(timer);
+      controller.abort();
+      return current;
     },
   };
 }
@@ -213,16 +220,32 @@ function isSafeChat(chat) {
 
 // The app's own github, no shell, no other flags, a time limit. Resolves true
 // (sent), false (definite failure: not the app's github, unsafe chat id,
-// spawn error, non-zero exit) or 'unknown' (timed out: it may have been
-// sent). Never throws.
+// spawn error, non-zero exit) or 'unknown' (timed out, maxBuffer, or stopped
+// on close: it may have been sent). Never throws.
 export function copilotSend(appExecutable, { run = execFileAsync, timeoutMs = 15000 } = {}) {
-  return async (chat, message) => {
+  return async (chat, message, { signal } = {}) => {
     if (appExecutable !== APP_EXECUTABLE || !isSafeChat(chat)) return false;
+    if (signal?.aborted) return UNKNOWN;
+    let pending;
+    // Explicit SIGKILL: execFile's own signal option sends SIGTERM even with killSignal set.
+    const stop = () => pending?.child?.kill('SIGKILL');
     try {
-      const result = await run(appExecutable, ['session', 'send', chat, message], { timeout: timeoutMs, killSignal: 'SIGKILL', shell: false });
+      pending = run(appExecutable, ['session', 'send', chat, message], { timeout: timeoutMs, killSignal: 'SIGKILL', shell: false });
+      signal?.addEventListener('abort', stop, { once: true });
+      if (signal?.aborted) stop();
+      const result = await pending;
       return (result?.code ?? result?.exitCode ?? 0) === 0;
     } catch (error) {
-      return error?.killed === true ? UNKNOWN : false;
+      if (
+        error?.killed === true ||
+        (typeof error?.signal === 'string' && error.signal !== '') ||
+        error?.code === 'ERR_CHILD_PROCESS_STDIO_MAXBUFFER'
+      ) {
+        return UNKNOWN;
+      }
+      return false;
+    } finally {
+      signal?.removeEventListener('abort', stop);
     }
   };
 }

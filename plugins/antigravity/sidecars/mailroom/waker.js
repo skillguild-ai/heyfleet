@@ -136,7 +136,13 @@ export function agentapiSender({ exe, env = process.env, run = execFileAsync, ti
       if (result?.code === null || result?.exitCode === null) return UNKNOWN;
       return (result?.code ?? result?.exitCode ?? 0) === 0;
     } catch (error) {
-      if (error?.killed === true || (typeof error?.signal === 'string' && error.signal !== '')) return UNKNOWN;
+      if (
+        error?.killed === true ||
+        (typeof error?.signal === 'string' && error.signal !== '') ||
+        error?.code === 'ERR_CHILD_PROCESS_STDIO_MAXBUFFER'
+      ) {
+        return UNKNOWN;
+      }
       return false;
     }
   };
@@ -319,7 +325,7 @@ export async function wakeDue(
     if (outcome === true) {
       tried.push({ name, chat, ok: true });
     } else if (outcome === UNKNOWN) {
-      log(`agent-msg: wake for ${name} in chat ${chat} may not have been delivered (timed out); its notices stay unread for inbox`);
+      log(`agent-msg: wake for ${name} in chat ${chat} may not have been delivered; its notices stay unread for inbox`);
       tried.push({ name, chat, ok: false, unknown: true });
     } else {
       try {

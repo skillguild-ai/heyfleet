@@ -43,7 +43,7 @@ function argumentProblem(schema, args) {
   return null;
 }
 
-export function serveMcp({ input, output, server, tools = [] } = {}) {
+export function serveMcp({ input, output, server, tools = [], onInputEnd } = {}) {
   const byName = new Map(tools.map((tool) => [tool.name, tool]));
   const send = (message) => output.write(`${JSON.stringify({ jsonrpc: '2.0', ...message })}\n`);
   const fail = (id, code, message) => send({ id, error: { code, message } });
@@ -134,6 +134,11 @@ export function serveMcp({ input, output, server, tools = [] } = {}) {
   });
   const closed = new Promise((resolve) => {
     lines.on('close', async () => {
+      try {
+        onInputEnd?.();
+      } catch {
+        // a failing callback stops nothing
+      }
       await Promise.allSettled([...busy]);
       resolve();
     });

@@ -86,7 +86,7 @@ test('R4 a clean success already written, but first seen after timeoutMs because
     const proc = spawn('/bin/sh', ['-c', command], { cwd, env: { PATH: '/usr/bin:/bin', HOME: cwd }, stdio: 'ignore' });
     await new Promise((resolve) => proc.once('exit', resolve));
     resultAt = Date.now() - started;
-    written = fs.readdirSync(w.dir);
+    written = listTree(w.dir);
     now = started + timeoutMs + 300; // well past the deadline
     return { terminalId: 'term-late' };
   };

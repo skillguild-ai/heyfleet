@@ -62,10 +62,10 @@ export function runCommand(command, args, { env = process.env, timeoutMs = 30000
       reject(err);
       return;
     }
-    const options = { ...how.options, env: { ...env, ...QUIET }, timeout: timeoutMs, windowsHide: true };
+    const options = { ...how.options, env: { ...env, ...QUIET }, timeout: timeoutMs, killSignal: 'SIGKILL', windowsHide: true };
     execFile(how.file, how.args, options, (err, stdout) => {
       if (!err) return resolve(String(stdout));
-      if (err.signal || err.killed) reject(new TokenError(`stopped by ${err.signal ?? 'SIGTERM'}`, 'signal'));
+      if (err.signal || err.killed) reject(new TokenError(`stopped by ${err.signal ?? 'SIGKILL'}`, 'signal'));
       else if (typeof err.code === 'number') reject(new TokenError(`exit ${err.code}`, 'exit'));
       else reject(new TokenError(`could not start (${err.code ?? 'unknown error'})`, 'start'));
     });
