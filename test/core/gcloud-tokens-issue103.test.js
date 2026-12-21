@@ -18,7 +18,10 @@ const OWNER = 'owner@example.com';
 const ROBOT = 'mac-mini-msg@my-gcp-project.iam.gserviceaccount.com';
 const AUDIENCE = 'msg:ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad';
 
-const TIMEOUT_MS = 500;
+// The child must have recorded its PID before it is killed. execFile's timeout is
+// Node's own and stays real, so this leaves a slow machine over 1 s to start the
+// child; it is 1 s less than the child's own delayed exit (2500 ms).
+const TIMEOUT_MS = 1500;
 const WATCHDOG_MS = 4000;
 
 const SECRETS = [

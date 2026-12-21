@@ -69,14 +69,26 @@ function trackUnhandled(t) {
   return errors;
 }
 
+// Holds Date.now(), from which deliverMail counts its deadline, until the test
+// moves it: no deadline passes while a real child runs, however slow it is or
+// however long this process stands still. Timers stay real, so a wait that has a
+// time limit still ends by it. Put back when the test ends.
+function holdDeadline(t) {
+  let now = Date.now();
+  t.mock.method(Date, 'now', () => now);
+  return { move: (ms) => { now += ms; } };
+}
+
 function world(t, orcaOptions = {}) {
+  // Before scratch: clean-ups run in this order, and a fake orca that still
+  // starts writes in the folder that scratch removes.
+  const term = terminals(t);
   const s = scratch(t, 'orca-deliver-103-');
   const botFolder = path.join(s.dir, 'home', '.orca', 'bots', 'kb');
   fs.mkdirSync(botFolder, { recursive: true });
   const dir = path.join(s.dir, 'mail');
   fs.mkdirSync(dir, { recursive: true });
   const fake = fakeOrcaBin(path.join(s.dir, 'fake-orca'), orcaOptions);
-  const term = terminals(t);
   return { s, botFolder, dir, fake, term };
 }
 
@@ -159,9 +171,9 @@ test('closeTerminal never answers after delivered: drops wait by deadline, prese
   const unhandled = trackUnhandled(t);
   const close = deferred();
   const closed = [];
+  const timeoutMs = 600;
+  const clock = holdDeadline(t);
 
-  // timeoutMs gives fakeOrcaBin ample room to finish on a slow machine while
-  // closeTerminal never settles on its own.
   const result = await within(
     deliverMail({
       orcaBin: w.fake.bin,
@@ -173,9 +185,10 @@ test('closeTerminal never answers after delivered: drops wait by deadline, prese
       openTerminal: w.term.openTerminal,
       closeTerminal: (id) => {
         closed.push(id);
+        clock.move(timeoutMs - 50); // the deadline comes 50 ms after this call
         return close.promise;
       },
-      timeoutMs: 600,
+      timeoutMs,
       pollMs: 10,
     }),
     2500,
@@ -199,6 +212,8 @@ test('closeTerminal never answers after refused: drops wait by deadline, preserv
   const unhandled = trackUnhandled(t);
   const close = deferred();
   const closed = [];
+  const timeoutMs = 600;
+  const clock = holdDeadline(t);
 
   const result = await within(
     deliverMail({
@@ -211,9 +226,10 @@ test('closeTerminal never answers after refused: drops wait by deadline, preserv
       openTerminal: w.term.openTerminal,
       closeTerminal: (id) => {
         closed.push(id);
+        clock.move(timeoutMs - 50); // the deadline comes 50 ms after this call
         return close.promise;
       },
-      timeoutMs: 600,
+      timeoutMs,
       pollMs: 10,
     }),
     2500,
@@ -291,6 +307,7 @@ test('wakeDue with real deliverMail: stalled openTerminal for kb stays uncertain
   const term = terminals(t);
   const kbOpen = deferred();
   const logged = [];
+  holdDeadline(t); // for ops's real child; kb's stalled open ends by its real timer
 
   const deliver = ({ botId, chatId, text, path: botDir }) =>
     deliverMail({
@@ -479,6 +496,7 @@ test('late openTerminal resolving without a non-empty terminalId never calls clo
 test('openTerminal resolving before timeoutMs still calls closeTerminal once, not twice', posixOnly, async (t) => {
   const w = world(t, { stdout: OK('msg-timely-once'), code: 0 });
   const closed = [];
+  holdDeadline(t);
 
   const result = await within(
     deliverMail({
@@ -536,6 +554,8 @@ test('Finding 4(a) command still running at timeoutMs and ending later leaves no
     }
   });
 
+  const timeoutMs = 500;
+  const clock = holdDeadline(t);
   const result = await within(
     deliverMail({
       orcaBin: gatedBin,
@@ -553,11 +573,14 @@ test('Finding 4(a) command still running at timeoutMs and ending later leaves no
         });
         exited = new Promise((resolve) => proc.once('exit', resolve));
         proc.once('error', () => {});
-        await waitFor(() => fs.existsSync(startedFile), { timeoutMs: 2000, intervalMs: 10, what: 'gated orca to start' });
+        // The deadline passes once the command runs (or did not start in 2 s).
+        waitFor(() => fs.existsSync(startedFile), { timeoutMs: 2000, intervalMs: 10, what: 'gated orca to start' })
+          .catch(() => {})
+          .then(() => clock.move(timeoutMs));
         return { terminalId: null }; // no closeTerminal kill; command stays alive past deadline
       },
       closeTerminal: async () => {},
-      timeoutMs: 500,
+      timeoutMs,
       pollMs: 10,
     }),
     2500,

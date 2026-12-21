@@ -32,14 +32,18 @@
 // file with a zero busy timeout, in BEGIN IMMEDIATE, as home-listening.test.js
 // does. A look that meets it waits out the store's 5 s busy timeout; this
 // process is blocked meanwhile (node:sqlite is synchronous), so timers of the
-// test fire only after that look gives up.
+// test fire only after that look gives up. The tests of the last look have the
+// waiter on the test's clock (helpers holdClock; issue 106); a look's busy
+// timeout is SQLite's own and stays real, and the held clock stands still
+// through it. The test with a busy look during the wait moves the clock by hand
+// inside that look (busyLookTakes); after the last look nothing reads it.
 
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { DatabaseSync } from 'node:sqlite';
 import {
   plugin, makeHome, holdStore, startServer, envOf, ON_ENV, storeFile,
-  stopInput, hintText, whoamiAs, settlesWithin, within,
+  stopInput, hintText, whoamiAs, settlesWithin, within, turn, turnsUntil, holdClock, advance, follow, endsIn,
 } from './helpers.js';
 
 const P1 = 70001; // the chat's Claude Code process
@@ -96,12 +100,6 @@ function otherConnection(ctx) {
 }
 
 // ------------------------------------------------------------ the hand clock
-
-const turn = () => new Promise((resolve) => setImmediate(resolve));
-async function turnsUntil(cond, max = 2000) {
-  for (let i = 0; i < max && !cond(); i += 1) await turn();
-  return cond();
-}
 
 // Mocks setTimeout (Node's mock timers) and stubs Date.now to read clock.now,
 // which only the test changes. Both are put back when the test ends.
@@ -241,10 +239,27 @@ function holdUntilALookMeetsIt(other) {
   });
 }
 
+// On the test's clock, a look that meets the lock takes no time. This lets `ms`
+// pass inside it, before control returns to the waiter. setTime moves Date and
+// fires no timer, as a blocked process does.
+function busyLookTakes(t, ms) {
+  const { exec } = DatabaseSync.prototype;
+  t.mock.method(DatabaseSync.prototype, 'exec', function (sql) {
+    try {
+      return exec.call(this, sql);
+    } catch (error) {
+      if (sql === 'BEGIN IMMEDIATE' && (error.errcode & 0xff) === 5) t.mock.timers.setTime(Date.now() + ms); // 5: SQLITE_BUSY
+      throw error;
+    }
+  });
+}
+
 // Interface, new behaviour 2, during the wait: a look that finds the store
 // write-locked counts as a look that saw nothing; the waiter goes on waiting,
 // looks again at its next poll, and renews at its lifetime end. The lock is
-// held until a look has met it (holdUntilALookMeetsIt), then let go.
+// held across one poll. On the test's clock, because the busy timeout can last
+// far longer than 5 s on a slow machine and would use up a real lifetime. That
+// look takes 5 s of the test's clock: the lifetime end stays where it was.
 test('a write lock held by another connection across a look during the wait does not make the waiter reject; it renews at its lifetime end', T, async (t) => {
   const { ctx, db, srv, P, waiter } = await world(t);
   await whoamiAs(ctx, srv, 'chat-1', 'kb');
@@ -254,28 +269,30 @@ test('a write lock held by another connection across a look during the wait does
     if (pid === P1) looks.push(realNow());
     return true;
   };
+  await srv.end();
+  holdClock(t);
+  const pollMs = 100;
   const lifetimeMs = 8000;
-  const start = realNow();
-  const running = waiter('chat-1', W1, { pollMs: 100, lifetimeMs, isAlive });
-  running.catch(() => {}); // a rejection is checked below, not left unhandled
-  assert.equal((await settlesWithin(running, 150)).settled, false, 'armed');
+  const busyMs = 5000;
+  busyLookTakes(t, busyMs);
+  const start = Date.now();
+  const running = follow(waiter('chat-1', W1, { pollMs, lifetimeMs, isAlive }));
+  await advance(t, 2 * pollMs, pollMs);
+  assert.equal(running.settled, false, 'armed');
 
-  let looksAtRelease = null;
-  const held = holdUntilALookMeetsIt(other).then((h) => {
-    looksAtRelease = looks.length;
-    return h;
-  });
-  let outcome;
-  try {
-    outcome = { value: await within(running, 25_000, 'the waiter to end') };
-  } catch (error) {
-    outcome = { error };
-  }
-  const { met, lockedAt, releasedAt } = await held;
-  assert.equal(outcome.error, undefined, `the waiter did not reject (${outcome.error?.message}); the lock was held ${releasedAt - lockedAt} ms`);
-  assert.ok(met, `set-up: a look during the wait met the lock (held ${releasedAt - lockedAt} ms)`);
-  assert.deepEqual(outcome.value, renewal(P), 'the renewal at the lifetime end');
-  assert.ok(realNow() - start >= lifetimeMs - 50, `it waited out its full lifetime (${realNow() - start} ms of ${lifetimeMs})`);
+  const lockedAt = other.lock();
+  await advance(t, pollMs); // the next poll: its look waits out the busy timeout
+  const releasedAt = other.release();
+  const looksAtRelease = looks.length;
+  assert.equal(running.error, undefined, `the waiter did not reject (${running.error?.message}); the lock was held ${releasedAt - lockedAt} ms`);
+  assert.ok(releasedAt - lockedAt >= 4000, `set-up: a look during the wait met the lock (held ${releasedAt - lockedAt} ms)`);
+  assert.equal(Date.now() - start, 3 * pollMs + busyMs, 'set-up: that look, and no other, took its time on the clock');
+  await advance(t, pollMs - 1);
+  assert.equal(looks.length, looksAtRelease, 'no look before the next poll');
+  await advance(t, 1);
+  assert.equal(looks.length, looksAtRelease + 1, 'it looks again one poll after the busy look');
+  assert.deepEqual(await endsIn(t, running, lifetimeMs - busyMs - 4 * pollMs, pollMs), renewal(P), 'the renewal at the lifetime end');
+  assert.ok(Date.now() - start >= lifetimeMs - 50, `it waited out its full lifetime (${Date.now() - start} ms of ${lifetimeMs})`);
   assert.ok(looks.length - looksAtRelease >= 2, `it went on looking after the lock was let go (${looks.length - looksAtRelease} looks after, the last one included)`);
   assert.deepEqual(db.announced(), [], 'the renewal claims nothing');
 });
@@ -307,12 +324,15 @@ test('a write lock held by another connection across a look during the wait does
 test('a write lock held across the last look: a home chat\'s waiter resolves { code: 0, stderr: "" }, not the renewal, and does not reject', T, async (t) => {
   const { ctx, db, srv, waiter } = await world(t);
   await whoamiAs(ctx, srv, 'chat-1', 'kb');
+  await srv.end();
   const other = otherConnection(ctx);
-  const running = waiter('chat-1', W1, { ...SLOW, lifetimeMs: 600 });
-  assert.equal((await settlesWithin(running, 150)).settled, false, 'armed');
+  holdClock(t);
+  const running = follow(waiter('chat-1', W1, { ...SLOW, lifetimeMs: 600 }));
+  await advance(t, 150);
+  assert.equal(running.settled, false, 'armed');
   other.lock(); // held until the waiter ends
 
-  const value = await within(running, 20_000, 'the waiter to end');
+  const value = await endsIn(t, running, 450);
   other.release();
   assert.deepEqual(value, { code: 0, stderr: '' }, 'no renewal when the last look meets the lock');
   assert.deepEqual(db.announced(), [], 'nothing claimed');
@@ -347,11 +367,13 @@ test('an error other than a locked store at the last look still makes the waiter
   const { ctx, db, srv, waiter } = await world(t);
   await whoamiAs(ctx, srv, 'chat-1', 'kb');
   const { boom, isAlive, calls } = throwingAt(2); // with no poll before the end, look 2 is the last look
-  const running = waiter('chat-1', W1, { ...SLOW, lifetimeMs: 600, isAlive });
-  running.catch(() => {});
-  assert.equal((await settlesWithin(running, 150)).settled, false, 'armed');
+  await srv.end();
+  holdClock(t);
+  const running = follow(waiter('chat-1', W1, { ...SLOW, lifetimeMs: 600, isAlive }));
+  await advance(t, 150);
+  assert.equal(running.settled, false, 'armed');
   assert.equal(calls(), 1, 'set-up: one look at once');
-  await assert.rejects(within(running, 10_000, 'the waiter to settle'), (error) => error === boom, 'rejects with isAlive\'s own error, not { code: 0 } or the renewal');
+  await assert.rejects(endsIn(t, running, 450), (error) => error === boom, 'rejects with isAlive\'s own error, not { code: 0 } or the renewal');
   assert.equal(calls(), 2, 'the error came at the last look');
   assert.deepEqual(db.announced(), [], 'nothing claimed');
 });
@@ -359,13 +381,16 @@ test('an error other than a locked store at the last look still makes the waiter
 test('a write lock held across the last look: a wake-on notice stored before it gets no hint, is not claimed and stays unread; the waiter resolves { code: 0, stderr: "" }', T, async (t) => {
   const { ctx, db, srv, waiter } = await world(t);
   await whoamiAs(ctx, srv, 'chat-1', 'kb');
+  await srv.end();
   const other = otherConnection(ctx);
-  const running = waiter('chat-1', W1, { ...SLOW, lifetimeMs: 600 });
-  assert.equal((await settlesWithin(running, 150)).settled, false, 'armed');
+  holdClock(t);
+  const running = follow(waiter('chat-1', W1, { ...SLOW, lifetimeMs: 600 }));
+  await advance(t, 150);
+  assert.equal(running.settled, false, 'armed');
   const id = await db.put({ bot: 'kb', wake: true }); // due at the last look, with no poll before it
   other.lock(); // held until the waiter ends
 
-  const value = await within(running, 20_000, 'the waiter to end');
+  const value = await endsIn(t, running, 450);
   other.release();
   assert.deepEqual(value, { code: 0, stderr: '' }, 'no hint and no renewal when the last look meets the lock');
   assert.deepEqual(db.announced(), [], 'nothing claimed');

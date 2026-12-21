@@ -5,6 +5,7 @@
 import fs from 'node:fs';
 import path from 'node:path';
 import { fork } from 'node:child_process';
+import { performance } from 'node:perf_hooks';
 import { fileURLToPath } from 'node:url';
 
 export const repoRoot = fileURLToPath(new URL('../../../', import.meta.url));
@@ -13,14 +14,49 @@ const helpersDir = fileURLToPath(new URL('./', import.meta.url));
 export const sleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
 
 // Poll until fn() returns a truthy value; return that value, or throw after timeoutMs.
+// The timeout runs on performance.now(), so it still ends when a test holds Date.
 export async function waitFor(fn, { timeoutMs = 5000, intervalMs = 20, what = 'condition' } = {}) {
-  const deadline = Date.now() + timeoutMs;
+  const deadline = performance.now() + timeoutMs;
   for (;;) {
     const value = await fn();
     if (value) return value;
-    if (Date.now() > deadline) throw new Error(`timed out after ${timeoutMs} ms waiting for ${what}`);
+    if (performance.now() > deadline) throw new Error(`timed out after ${timeoutMs} ms waiting for ${what}`);
     await sleep(intervalMs);
   }
+}
+
+// Puts Date and setInterval of this process on a clock that only the test moves
+// (Node's mock timers; put back when the test ends). A Lease reads the time from
+// Date and renews with setInterval, so it ages and renews on one clock, however
+// long the process stands still. A mailroom's own loops use neither: they stay
+// on real time. Call it before the first lease is taken.
+export function holdLeaseClock(t) {
+  t.mock.timers.enable({ apis: ['Date', 'setInterval'], now: Date.now() });
+}
+
+// Moves that clock by ms in steps of 10 ms, with real time after each step for
+// the loops that run on it, then calls onStep with the time passed so far.
+export async function moveLeaseClock(t, ms, onStep = () => {}) {
+  for (let passed = 10; passed <= ms; passed += 10) {
+    t.mock.timers.tick(10);
+    await sleep(10);
+    onStep(passed);
+  }
+}
+
+// Moves that clock over twice takeoverMs; a mailroom that waits for the lease
+// tries many times meanwhile. After each step, takeoverMs itself among them, the
+// holder of `lease` must have renewed it in time: the stored heartbeat is younger
+// than takeoverMs, under that lease's generation. That does not depend on when
+// the other mailroom tries.
+export async function keepsLease(t, store, lease, takeoverMs) {
+  const stored = store.db.prepare('SELECT generation, heartbeat FROM lease WHERE one = 1');
+  await moveLeaseClock(t, 2 * takeoverMs, (passed) => {
+    const { generation, heartbeat } = stored.get();
+    if (generation !== lease.generation) throw new Error(`after ${passed} ms the lease has generation ${generation}, not ${lease.generation}: its holder lost it`);
+    const age = Date.now() - heartbeat;
+    if (age >= takeoverMs) throw new Error(`after ${passed} ms the lease's heartbeat is ${age} ms old, not younger than takeoverMs (${takeoverMs} ms): its holder did not renew in time`);
+  });
 }
 
 class Child {

@@ -637,18 +637,28 @@ test('a notice redelivered after it was read is a duplicate, stays read and is n
 // ============================================================ round 3 (review of PR 36)
 // Contract: work/issue-13-receive/interface-round3.md.
 
-// Part 5, review reproduction: another process holds SQLite's write lock for
-// 600 ms while a notice has about 300 ms left. With no `now`, the time is read
-// after the lock is taken, so the notice has expired by then. Real clock, real
-// second process (helpers/worker.js holdWrite).
+// Part 5, review reproduction: another process holds SQLite's write lock while
+// a notice expires. With no `now`, the time is read after the lock is taken, so
+// the notice has expired by then. Real lock, real second process
+// (helpers/worker.js holdWrite); Date.now() is the test's: 1 ms before the
+// expiry until the other process's commit can be read, at the expiry from then
+// on. So a time read before the lock is taken still finds the notice current,
+// however slowly the other process starts.
 async function noticeExpiringUnderALock(t) {
   const ctx = await friendSetup(t);
-  const expires = Date.now() + 400; // about 300 ms left once seeded and the lock is held
+  const expires = Date.now() + HOUR;
   const a = noticeOf({ n: 1, created: expires - HOUR, expires });
   await seed(ctx, [a], { now: Date.now() });
   const locker = await ctx.s.worker({ file: ctx.file });
   assert.equal(locker.startError, null, 'the lock holder started');
-  await locker.request('holdWrite', { id: 'held-by-another-process', holdMs: 600 });
+  const peek = new DatabaseSync(ctx.file, { readOnly: true });
+  ctx.s.onCleanup(() => peek.close());
+  const row = peek.prepare('SELECT 1 FROM messages WHERE message_id = ?');
+  const committed = () => row.get('held-by-another-process') !== undefined;
+  // 2 s: longer than this process may stand still, under the 5 s busy timeout.
+  await locker.request('holdWrite', { id: 'held-by-another-process', holdMs: 2000 });
+  t.mock.method(Date, 'now', () => (committed() ? expires : expires - 1)); // put back when the test ends
+  assert.equal(committed(), false, 'set-up: the other process still holds the lock when the call starts');
   const left = expires - Date.now();
   t.diagnostic(`ms left on the notice when the call starts: ${left}`);
   assert.ok(left > 0, 'set-up: the notice has not expired yet when the call starts');

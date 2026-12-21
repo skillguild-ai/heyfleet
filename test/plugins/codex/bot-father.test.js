@@ -31,7 +31,7 @@ import { certs, T0, MINUTE } from '../../core/helpers/messages.js';
 import { fakeGoogle } from '../../core/helpers/google.js';
 import { mcpStreams, mcpClient } from '../../core/helpers/mcp-client.js';
 import {
-  APP_CODEX, FAST, TOKENS, makeHome, codexStore, transcript, within, setIdentity, codexChat, preToolCall,
+  APP_CODEX, FAST_LONG_LEASE, TOKENS, makeHome, codexStore, transcript, within, setIdentity, codexChat, preToolCall,
   queueRecorder, unreadLine,
 } from './helpers.js';
 
@@ -113,7 +113,7 @@ test('the Codex tool server reads botFather again: after config.json changes fro
   const client = mcpClient(input, output, { timeoutMs: 20_000 });
   const server = await startCodexToolServer({
     home: b.home, env: {}, parentExecutable: APP_CODEX, input, output, pubsub: google.client('codex'), tokens: TOKENS, certs,
-    queue: q.queue, wakeEveryMs: 20, log: () => {}, mailroom: FAST,
+    queue: q.queue, wakeEveryMs: 20, log: () => {}, mailroom: FAST_LONG_LEASE,
   });
   const other = openStore(ctx.file);
   s.onCleanup(() => other.close());

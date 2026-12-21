@@ -25,7 +25,7 @@ import { certs, T0, MINUTE } from '../../core/helpers/messages.js';
 import { fakeGoogle } from '../../core/helpers/google.js';
 import { mcpStreams, mcpClient } from '../../core/helpers/mcp-client.js';
 import {
-  APP_CODEX, FAST, TOKENS, makeHome, codexStore, transcript, within, setIdentity,
+  APP_CODEX, FAST_LONG_LEASE, TOKENS, makeHome, codexStore, transcript, within, setIdentity,
   codexChat, preToolCall, hookInput, hintObject, queueRecorder, unreadLine, scriptsDir, envWithoutOrca,
 } from './helpers.js';
 
@@ -183,7 +183,7 @@ test('29.2 Codex: fallback "triage" with old botFather "ops" routes hint, wake, 
     queue: q.queue,
     wakeEveryMs: 20,
     log: () => {},
-    mailroom: FAST,
+    mailroom: FAST_LONG_LEASE,
   });
   const other = openStore(ctx.file);
   s.onCleanup(() => other.close());

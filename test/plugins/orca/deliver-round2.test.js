@@ -36,13 +36,15 @@ const pick = (r) =>
   Object.fromEntries(['outcome', 'messageId', 'errorCode'].filter((k) => r?.[k] !== undefined).map((k) => [k, r[k]]));
 
 function world(t, orcaOptions = {}, termOptions = {}) {
+  // Before scratch: clean-ups run in this order, and a fake orca that still
+  // starts (R5, no terminal id) writes in the folder that scratch removes.
+  const term = terminals(t, termOptions);
   const s = scratch(t, 'orca-deliver2-');
   const botFolder = path.join(s.dir, 'home', '.orca', 'bots', 'kb');
   fs.mkdirSync(botFolder, { recursive: true });
   const dir = path.join(s.dir, 'mail');
   fs.mkdirSync(dir, { recursive: true });
   const fake = fakeOrcaBin(path.join(s.dir, 'fake-orca'), orcaOptions);
-  const term = terminals(t, termOptions);
   const send = (opts = {}) =>
     deliverMail({
       orcaBin: fake.bin, botId: KB_ID, chatId: null, text: TEXT, path: botFolder, dir,

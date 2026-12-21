@@ -36,6 +36,11 @@ export const APP_CODEX = '/Applications/ChatGPT.app/Contents/Resources/codex-cli
 
 // Mailroom timings fast enough for a test (as FAST in test/core/tool-server.test.js).
 export const FAST = { takeoverMs: 300, renewMs: 50, acquireEveryMs: 30, pollMs: 20, retryMs: 100, minEmptyGapMs: 10 };
+// The same for a server whose lease the test takes over for a while: at 300 ms,
+// a process that stands still for longer than that can run the server's try
+// before the test's lease renews, and the server then wins the lease back by the
+// rules. A release sets the heartbeat to 0, so it still takes a free lease at once.
+export const FAST_LONG_LEASE = { ...FAST, takeoverMs: 600_000 };
 
 export const TOKENS = {
   async idToken() {

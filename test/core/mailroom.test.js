@@ -25,7 +25,7 @@ import { Lease } from '../../core/lease.js';
 import { enqueue, waitForResult } from '../../core/outbox.js';
 import { readCard, getCard, storeCard } from '../../core/directory.js';
 import { listUnread } from '../../core/notices.js';
-import { scratch, sleep, waitFor } from './helpers/procs.js';
+import { scratch, sleep, waitFor, holdLeaseClock, moveLeaseClock, keepsLease } from './helpers/procs.js';
 import { A, B, C, NOW, ACCOUNT_A, ACCOUNT_C, certs, notice } from './helpers/messages.js';
 import { idText, codeOf, cardOf, befriendOn } from './helpers/peers.js';
 import { fakeGoogle } from './helpers/google.js';
@@ -178,12 +178,17 @@ test('the directory loop stores cards it pulls', T, async (t) => {
 
 // ------------------------------------------------------------ two mailrooms
 
+// The lease ages and renews on one clock, which the test moves (holdLeaseClock),
+// so a process that stands still does not make a renewal late. The clock goes
+// over twice takeoverMs: a first that does not renew, or renews too late, loses
+// the lease. The second tries in real time (every 30 ms) meanwhile.
 test('two mailrooms on one store: one is active, the other waits and takes over after the first stops', T, async (t) => {
-  await withRooms(t, async ({ make }) => {
+  await withRooms(t, async ({ store, make }) => {
+    holdLeaseClock(t);
     const one = make({ label: 'one' });
     await active(one, 'the first mailroom to be active');
     const two = make({ label: 'two' });
-    await sleep(400);
+    await keepsLease(t, store, one.m.lease, FAST.takeoverMs);
     assert.equal(one.m.state, 'active');
     assert.equal(two.m.state, 'standby', 'the second stays on standby');
     assert.equal(two.pubsub.calls.length, 0, 'the standby mailroom never talks to Google');
@@ -194,22 +199,28 @@ test('two mailrooms on one store: one is active, the other waits and takes over 
     assert.ok(two.states.includes('active'));
     await waitFor(() => pullsOf(two) > 0, { timeoutMs: 3000, what: 'the second to pull' });
     const pullsAfterStop = pullsOf(one);
-    await sleep(200);
+    await moveLeaseClock(t, 200);
     assert.equal(pullsOf(one), pullsAfterStop, 'the stopped mailroom pulls no more');
   });
 });
 
+// Date.now(), which the lease reads, is held by the test: at exactly takeoverMs
+// the quiet holder keeps its lease, 1 ms later the room takes it.
 test('a mailroom whose lease holder went quiet takes over after takeoverMs', T, async (t) => {
   await withRooms(t, async ({ s, file, make }) => {
+    let now = Date.now();
+    t.mock.method(Date, 'now', () => now); // put back when the test ends
     const other = openStore(file);
     s.onCleanup(() => other.close());
     const quiet = new Lease(other, { holder: 'quiet', takeoverMs: 300, renewMs: 60_000 });
     assert.equal(quiet.tryAcquire(), true);
+    now += FAST.takeoverMs;
     try {
       const room = make();
-      await sleep(100);
+      await sleep(100); // room for several tries
       assert.equal(room.m.state, 'standby', 'a fresh lease held by another holder is not taken');
       assert.equal(room.pubsub.calls.length, 0);
+      now += 1;
       await active(room, 'the take-over of the quiet holder');
     } finally {
       quiet.release();
@@ -219,13 +230,11 @@ test('a mailroom whose lease holder went quiet takes over after takeoverMs', T, 
 
 test('a mailroom whose lease is taken over goes to standby, stops pulling and publishing, and takes the lease back when it is free', T, async (t) => {
   await withRooms(t, async ({ s, file, store, make }) => {
-    // takeoverMs longer than this test may run: at 300 ms, a process that
-    // stands still for longer than that can run the room's try before the
-    // intruder's renewal, and the room then wins the lease by the rules. A
-    // release sets the heartbeat to 0, so the room still takes a free lease at
-    // once. With 60 s the room would not notice an intruder that no longer
-    // renews, so the test looks at the stored heartbeat itself.
-    const room = make({ takeoverMs: 60_000 });
+    // On a real clock, a process that stands still for longer than takeoverMs
+    // can run the room's try before the intruder's renewal, and the room then
+    // wins the lease by the rules.
+    holdLeaseClock(t);
+    const room = make();
     await active(room);
     await waitFor(() => pullsOf(room) > 0, { timeoutMs: 3000, what: 'pulls' });
 
@@ -234,7 +243,10 @@ test('a mailroom whose lease is taken over goes to standby, stops pulling and pu
     // takeoverMs 0 takes the lease from a live holder; renewMs 20 keeps it.
     const intruder = new Lease(other, { holder: 'intruder', takeoverMs: 0, renewMs: 20 });
     try {
-      await waitFor(() => intruder.tryAcquire() === true, { timeoutMs: 3000, what: 'the intruder to take the lease' });
+      await waitFor(() => {
+        t.mock.timers.tick(1); // takeoverMs 0 takes a heartbeat from before now, not one from now
+        return intruder.tryAcquire() === true;
+      }, { timeoutMs: 3000, what: 'the intruder to take the lease' });
       await waitFor(() => room.m.state === 'standby', { timeoutMs: 3000, what: 'the mailroom to go to standby' });
       assert.ok(room.states.includes('standby'), `onState got standby (${room.states})`);
       await sleep(150); // a pull that was in flight ends
@@ -242,20 +254,15 @@ test('a mailroom whose lease is taken over goes to standby, stops pulling and pu
       const publishes = room.pubsub.publishes.length;
       const id = enqueue(store, { kind: 'zzz', payload: {} });
       room.m.kick();
-      await sleep(400);
+      await keepsLease(t, store, intruder, FAST.takeoverMs); // 600 ms or more of real time
       assert.equal(pullsOf(room), pulls, 'no pull while on standby');
       assert.equal(room.pubsub.publishes.length, publishes, 'no publish while on standby');
-      assert.deepEqual(await waitForResult(store, id, { timeoutMs: 50, pollMs: 10 }), { status: 'timeout' }, 'no outbox result while on standby');
+      // One look: waitForResult counts its timeout on Date, which stands still.
+      assert.deepEqual(await waitForResult(store, id, { timeoutMs: 0 }), { status: 'timeout' }, 'no outbox result while on standby');
       assert.equal(room.m.state, 'standby');
-      const stored = () => store.db.prepare('SELECT generation, heartbeat FROM lease WHERE one = 1').get();
-      const before = stored();
-      assert.equal(before.generation, intruder.generation, 'the lease is still the intruder\'s');
-      await waitFor(() => stored().generation === before.generation && stored().heartbeat > before.heartbeat, {
-        timeoutMs: 3000, what: 'the intruder, which took the lease over, to renew its heartbeat',
-      });
       intruder.release();
       await active(room, 'the mailroom to take the lease back');
-      assert.deepEqual(await waitForResult(store, id, { timeoutMs: 3000, pollMs: 20 }), {
+      assert.deepEqual(await within(waitForResult(store, id, { pollMs: 20 }), 3000, 'the outbox row'), {
         status: 'done',
         result: { status: 'not-sent', reason: 'unknown request kind' },
       });

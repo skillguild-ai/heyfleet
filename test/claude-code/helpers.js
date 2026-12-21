@@ -369,6 +369,55 @@ export async function timed(fn) {
   return { value, ms: Date.now() - t0 };
 }
 
+// ------------------------------------------------------------ the test's clock (issue 106)
+
+// Turns of the event loop: setImmediate stays real under Node's mock timers.
+export const turn = () => new Promise((resolve) => setImmediate(resolve));
+export async function turnsUntil(cond, max = 5000) {
+  for (let i = 0; i < max && !cond(); i += 1) await turn();
+  return cond();
+}
+
+// Puts Date and setTimeout of this process on a clock that only the test moves
+// (Node's mock timers; put back when the test ends), so nothing a waiter does
+// depends on how long the process stands still. End the tool server first, so
+// that only the waiters' timers are on it. within() and settlesWithin() get no
+// timeout from this clock; look at follow() instead.
+export function holdClock(t) {
+  t.mock.timers.enable({ apis: ['Date', 'setTimeout'], now: Date.now() });
+}
+
+// Moves that clock by ms, in steps of at most `step` with turns of the event
+// loop after each, so that a waiter polling every `step` ms makes every look.
+export async function advance(t, ms, step = ms) {
+  for (let left = ms; left > 0; left -= step) {
+    t.mock.timers.tick(Math.min(step, left));
+    for (let i = 0; i < 20; i += 1) await turn();
+  }
+}
+
+// What a promise gave so far, without waiting for it.
+export function follow(promise) {
+  const seen = { settled: false };
+  promise.then(
+    (value) => Object.assign(seen, { settled: true, value }),
+    (error) => Object.assign(seen, { settled: true, error }),
+  );
+  return seen;
+}
+
+// Moves the clock over the last `ms` that a followed waiter should wait: it must
+// still wait 1 ms before the end of them, and end with the last. Returns what
+// it gave.
+export async function endsIn(t, seen, ms, step) {
+  await advance(t, ms - 1, step);
+  assert.deepEqual(seen, { settled: false }, 'the waiter still waits 1 ms before it should end');
+  await advance(t, 1);
+  assert.ok(seen.settled, 'the waiter ended when it should');
+  if (seen.error) throw seen.error;
+  return seen.value;
+}
+
 // ------------------------------------------------------------ child processes
 
 // Runs a bin/ entry point with `input` (an object, written as JSON) on stdin.
