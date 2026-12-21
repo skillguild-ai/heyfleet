@@ -20,13 +20,13 @@ export const SKIP = process.platform === 'win32' ? 'the fake gcloud and node are
 
 export const OWNER = 'owner@example.com';
 export const OTHER = 'other@example.com';
-export const ROBOT = 'mac-mini-msg@my-gcp-project.iam.gserviceaccount.com';
+export const ROBOT = 'mac-mini-msg@example-project.iam.gserviceaccount.com';
 export const DAY = 86_400_000;
 export const ID26 = /^[a-z2-7]{26}$/;
 export const CODE52 = /^[A-Z2-7]{52}$/;
 export const HARNESS_NAMES = ['claude-code', 'codex', 'orca', 'antigravity', 'copilot'];
 // The checks doctor names for a harness without a robot (interface "doctor").
-export const PROJECT = 'my-gcp-project'; // DEFAULT_PROJECT, by hand
+export const PROJECT = 'example-project';
 export const BASE_CHECKS = ['node', 'identity', 'config', 'gcloud', 'inbox', 'directory', 'card', 'mailroom'];
 
 // Pieces of everything the fake gcloud prints that is not the account: none
@@ -58,6 +58,17 @@ const FAKE_GCLOUD = [
   "  if (control.account) process.stdout.write(control.account + '\\n');",
   "  else process.stderr.write('(unset)\\n');",
   '  process.exitCode = 0;',
+  "} else if (args[0] === 'config' && args[1] === 'get-value' && args[2] === 'project') {",
+  "  if (control.projectExit) {",
+  "    process.stdout.write('STDOUT-OF-A-FAILING-RUN ya29.FAKE-access-token-failed\\n');",
+  '    process.exitCode = 1;',
+  "  } else if (control.project) {",
+  "    process.stdout.write(control.project + '\\n');",
+  '    process.exitCode = 0;',
+  '  } else {',
+  "    process.stderr.write('(unset)\\n');",
+  '    process.exitCode = 0;',
+  '  }',
   "} else if (args[0] === 'config' && args[1] === 'config-helper') {",
   "  const robot = args.some((a) => a.startsWith('--impersonate-service-account='));",
   "  const fail = control.helper === 'fail' || (robot && control.impersonate === 'fail');",
@@ -241,7 +252,7 @@ export function world(t) {
   const logFile = path.join(s.dir, 'gcloud-runs.log');
   const controlFile = path.join(s.dir, 'gcloud-control.json');
   const setGcloud = (control = {}) =>
-    fs.writeFileSync(controlFile, JSON.stringify({ account: OWNER, helper: 'ok', impersonate: 'ok', ...control }));
+    fs.writeFileSync(controlFile, JSON.stringify({ account: OWNER, project: PROJECT, helper: 'ok', impersonate: 'ok', ...control }));
   setGcloud();
   const env = { PATH: bin, FAKE_GCLOUD_LOG: logFile, FAKE_GCLOUD_CONTROL: controlFile };
   const gcloudRuns = () =>
@@ -295,6 +306,7 @@ export function setLeaseRow(file, { holder, heartbeat }) {
 }
 
 export const isGetValue = (argv) => argv[0] === 'config' && argv[1] === 'get-value' && argv[2] === 'account';
+export const isGetProject = (argv) => argv[0] === 'config' && argv[1] === 'get-value' && argv[2] === 'project';
 export const isConfigHelper = (argv) => argv[0] === 'config' && argv[1] === 'config-helper';
 
 // ------------------------------------------------------------ expectations by hand

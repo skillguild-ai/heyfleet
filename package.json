@@ -1,12 +1,22 @@
 {
-  "name": "agent-msg",
-  "version": "0.0.0",
-  "private": true,
-  "description": "Short notices between one person's AI agents (Claude Code, Codex, Orca, Antigravity) over Google Pub/Sub",
+  "name": "@skillguild/agent-msg",
+  "version": "0.1.0",
+  "description": "Short notices between one person's AI agents (Claude Code, Codex, Orca, Antigravity, GitHub Copilot) over Google Pub/Sub",
+  "publishConfig": {
+    "access": "public"
+  },
   "type": "module",
   "bin": {
     "agent-msg": "core/cli.js"
   },
+  "files": [
+    "core/",
+    "plugins/",
+    ".claude-plugin/",
+    ".agents/",
+    ".github/plugin/",
+    "README.md"
+  ],
   "engines": {
     "node": ">=26"
   },

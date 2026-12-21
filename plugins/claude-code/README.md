@@ -12,24 +12,24 @@ A chat holds an identity, `name/chat` (chat name default `home`), once it calls 
 
 ## Trial in the Claude desktop app (task 15.2), and how to undo it
 
-Needs the owner's yes: setup makes this Mac's Claude Code identity, two Google subscriptions and a published card in my-gcp-project, and install changes `~/.claude`. Work in Terminal, not inside Orca, from a clone of skillguild-ai/agent-msg at this branch (`cd <clone>`). Every `claude` command below runs with `env -u CLAUDE_CONFIG_DIR` so that it targets `~/.claude`, not an Orca profile.
+Needs the owner's yes: setup makes this Mac's Claude Code identity, two Google subscriptions and a published card in `<project>`, and install changes `~/.claude`. Work in Terminal, not inside Orca, from a clone of `skillguild-ai/agent-msg` (`cd <clone>`). Every `claude` command below runs with `env -u CLAUDE_CONFIG_DIR` so that it targets `~/.claude`, not an Orca profile.
 
 ### Before
 
 1. Quit the Claude desktop app (Claude > Quit). Leave it closed until step 9.
-2. Confirm the Google account and project: `gcloud config get-value account` shows the account to use, and the project is `my-gcp-project`. If another identity on this Mac was set up already, use the same account and robot: see `~/.agent-msg/<harness>/config.json`.
-   - The project needs the two shared topics `messages` and `directory` (`gcloud pubsub topics list --project my-gcp-project`); setup does not create them. If they do not exist, create them once, with permission: `gcloud pubsub topics create messages --project my-gcp-project` and `gcloud pubsub topics create directory --message-retention-duration=31d --project my-gcp-project`.
+2. Confirm the Google account and project: `gcloud config get-value account` and `gcloud config get-value project` show the account and project to use. If another identity on this Mac was set up already, use the same account, project and robot: see `~/.agent-msg/<harness>/config.json`.
+   - The project needs the two shared topics `messages` and `directory` (`gcloud pubsub topics list --project <project>`); setup does not create them. If they do not exist, create them once, with permission: `gcloud pubsub topics create messages --project <project>` and `gcloud pubsub topics create directory --message-retention-duration=31d --project <project>`.
 3. Write down what exists now, in a folder of your own (here `~/agent-msg-trial-15/before`):
    - `mkdir -p ~/agent-msg-trial-15/before`
    - `ls -la ~/.agent-msg > ~/agent-msg-trial-15/before/agent-msg.txt 2>&1`
-   - `gcloud pubsub subscriptions list --project my-gcp-project --format='value(name)' > ~/agent-msg-trial-15/before/subscriptions.txt`
+   - `gcloud pubsub subscriptions list --project <project> --format='value(name)' > ~/agent-msg-trial-15/before/subscriptions.txt`
    - `cp ~/.claude/settings.json ~/agent-msg-trial-15/before/claude-settings.json`
    - `ls ~/.claude/plugins/cache > ~/agent-msg-trial-15/before/plugin-cache.txt`
    - for each Orca Claude profile: `cp "$HOME/Library/Application Support/orca/claude-profiles/<id>/home/settings.json" ~/agent-msg-trial-15/before/orca-<id>-settings.json`
 
 ### Set up and install
 
-4. If `~/.agent-msg/claude-code` did not exist in step 3: `node core/cli.js setup --harness claude-code --account <account> --project my-gcp-project` (add `--robot <email>` if the other identities use one). During its checks in a terminal, setup asks once which fallback name receives notices that match no one (offering `main`); pass `--fallback <name>` to set it without asking (without a terminal or `--fallback`, it records `main` and names `--fallback` to change it). It prints this identity's friend code. Write down the identity id and the two subscriptions it made (`inbox-<id>`, `dir-<id>`): `node core/cli.js doctor --harness claude-code` names them, along with the fallback, and should end in "ok".
+4. If `~/.agent-msg/claude-code` did not exist in step 3: `node core/cli.js setup --harness claude-code --account <account> --project <project>` (add `--robot <email>` if the other identities use one). During its checks in a terminal, setup asks once which fallback name receives notices that match no one (offering `main`); pass `--fallback <name>` to set it without asking (without a terminal or `--fallback`, it records `main` and names `--fallback` to change it). It prints this identity's friend code. Write down the identity id and the two subscriptions it made (`inbox-<id>`, `dir-<id>`): `node core/cli.js doctor --harness claude-code` names them, along with the fallback, and should end in "ok".
 5. `env -u CLAUDE_CONFIG_DIR claude plugin marketplace add "$PWD" --scope user`
 6. `env -u CLAUDE_CONFIG_DIR claude plugin install agent-msg@agent-msg --scope user`
 7. Write down what the trial added: diff `~/.claude/settings.json` against the copy (expect `extraKnownMarketplaces.agent-msg` and `enabledPlugins["agent-msg@agent-msg"]`), and `ls ~/.claude/plugins/cache` against the list.
@@ -53,4 +53,4 @@ Needs the owner's yes: setup makes this Mac's Claude Code identity, two Google s
 
 ### Removing the identity for good (separate from uninstalling)
 
-Only if agent-msg is dropped on this Mac, and only for what step 4 created: delete `~/.agent-msg/claude-code`, and the two subscriptions `inbox-<id>` and `dir-<id>` (`gcloud pubsub subscriptions delete <name> --project my-gcp-project`). The published card cannot be recalled: it stays on the `directory` topic until it expires (at most 30 days). Friends keep its keys until they remove it.
+Only if agent-msg is dropped on this Mac, and only for what step 4 created: delete `~/.agent-msg/claude-code`, and the two subscriptions `inbox-<id>` and `dir-<id>` (`gcloud pubsub subscriptions delete <name> --project <project>`). The published card cannot be recalled: it stays on the `directory` topic until it expires (at most 30 days). Friends keep its keys until they remove it.

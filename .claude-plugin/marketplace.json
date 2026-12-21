@@ -1,6 +1,6 @@
 {
   "name": "agent-msg",
-  "owner": { "name": "qiragu" },
+  "owner": { "name": "skillguild-ai" },
   "plugins": [
     {
       "name": "agent-msg",

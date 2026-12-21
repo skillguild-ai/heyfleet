@@ -26,10 +26,10 @@
 // no file or folder made, no mode fixed, store.db opened read-only, and only
 // getSubscription asked of Google.
 //
-// gcloud runs only to read the active account and, through the token helper,
-// to get access tokens, always through runCommand of core/gcloud-tokens.js.
-// Tokens never leave the helper and Pub/Sub's headers: no result, problem or
-// error here carries a token or gcloud's output.
+// gcloud runs only to read the active account and project and, through the
+// token helper, to get access tokens, always through runCommand of
+// core/gcloud-tokens.js. Tokens never leave the helper and Pub/Sub's headers:
+// no result, problem or error here carries a token or gcloud's output.
 
 import fs from 'node:fs';
 import os from 'node:os';
@@ -61,7 +61,6 @@ import { DEFAULT_FALLBACK, fallbackFromConfig, readFallback, isName } from './ch
 
 export const HARNESSES = Object.freeze(['claude-code', 'codex', 'orca', 'antigravity', 'copilot']);
 const NEEDS_NODE_AND_GCLOUD = new Set(['antigravity', 'orca', 'copilot']);
-export const DEFAULT_PROJECT = 'my-gcp-project';
 export const MESSAGES_TOPIC = 'messages';
 export const CONFIG_FILE = 'config.json';
 
@@ -267,6 +266,15 @@ function readConfig(dir) {
 
 const text = (value) => (typeof value === 'string' && value ? value : undefined);
 
+// A Google Cloud project ID: non-empty string, not gcloud's "(unset)" marker,
+// and no embedded whitespace (including newlines).
+function validProject(value) {
+  if (typeof value !== 'string') return undefined;
+  const trimmed = value.trim();
+  if (!trimmed || trimmed === '(unset)' || /\s/.test(trimmed)) return undefined;
+  return trimmed;
+}
+
 // Writes a file whole, owner-only: a private temporary file, then a rename.
 // Only when its content changes; returns whether it wrote.
 function writeIfChanged(file, content) {
@@ -362,7 +370,10 @@ export async function setup(options = {}) {
   const person = options.person ?? text(prior.person) ?? clean(options.username ?? os.userInfo().username);
   const machine =
     options.machine ?? text(prior.machine) ?? clean(String(options.hostname ?? os.hostname()).replace(/\.local$/i, ''));
-  const project = options.project ?? text(prior.project) ?? DEFAULT_PROJECT;
+  let project = options.project !== undefined ? validProject(options.project) : validProject(prior.project);
+  if (options.project !== undefined && !project) {
+    problems.push('project must be a Google Cloud project ID without spaces: pass --project <id>.');
+  }
   let account = options.account ?? text(prior.account);
   const robot = options.robot ?? text(prior.robot) ?? null;
   // The fallback name whose home chat receives notices for names nobody set
@@ -419,6 +430,22 @@ export async function setup(options = {}) {
         );
       }
     }
+    if (!project && options.project === undefined && runs) {
+      try {
+        const raw = await runCommand(gcloudPath, ['config', 'get-value', 'project'], { env, platform });
+        project = validProject(raw);
+        if (!project) {
+          problems.push('no valid Google Cloud project is set: pass --project <id> or run: gcloud config set project <id>');
+        }
+      } catch (error) {
+        runs = false;
+        problems.push(
+          error?.reason === 'exit'
+            ? `gcloud could not say which project is set (${error.message}): pass --project <id> or run: gcloud config set project <id>`
+            : gcloudBroken(error),
+        );
+      }
+    }
     if (account && runs) {
       try {
         await tokens.accessToken({ account });
@@ -451,7 +478,7 @@ export async function setup(options = {}) {
   const makePubSub = pubsubFactory(options.makePubSub, tokens);
   let owner = null;
   let foundInbox = false;
-  if (signedIn) {
+  if (signedIn && project) {
     owner = makePubSub({ project, account });
     try {
       if (known) {
@@ -692,7 +719,7 @@ async function doctorOne(harness, deps) {
   if (damaged) add('config', false, damaged);
   else if (!config) add('config', false, `${CONFIG_FILE} is missing: ${runSetup(harness)}`);
   else {
-    project = text(config.project);
+    project = validProject(config.project);
     account = text(config.account);
     robot = text(config.robot) ?? null;
     const fallback = readFallback(dir);

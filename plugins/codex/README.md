@@ -86,8 +86,8 @@ Limits:
 
 What setup does, before you run it. `agent-msg setup --harness codex`:
 
-- uses the Google account you name with `--account`, or else gcloud's active account; the project you name with
-  `--project`, or else `my-gcp-project`; a robot account only if you name one with `--robot`; and the fallback name
+- uses the Google account you name with `--account`, else the saved account in `config.json`, else gcloud's active account; the project you name with
+  `--project`, else the saved project in `config.json` for `codex` (pass `--project` on a rerun to switch), else gcloud's active project (`gcloud config get-value project`); a robot account only if you name one with `--robot`; and the fallback name
   you name with `--fallback` (or asks once in a terminal during checks, offering `main`; with no terminal and no
   option, records `main` and names `--fallback` to change it);
 - creates local keys in `~/.agent-msg/codex/` (identity, config, store);

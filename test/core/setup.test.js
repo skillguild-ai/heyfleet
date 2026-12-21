@@ -21,9 +21,9 @@ import path from 'node:path';
 import { readCard } from '../../core/directory.js';
 import { openStore } from '../../core/store.js';
 import { Lease } from '../../core/lease.js';
+import * as setupMod from '../../core/setup.js';
 import {
   HARNESSES,
-  DEFAULT_PROJECT,
   MESSAGES_TOPIC,
   CONFIG_FILE,
   inboxSubscription,
@@ -49,6 +49,7 @@ import {
   deepText,
   captureOutput,
   isGetValue,
+  isGetProject,
   isConfigHelper,
   setLeaseRow,
 } from './helpers/setup-fakes.js';
@@ -92,8 +93,8 @@ describe('exported names (interface "core/setup.js")', () => {
     assert.ok(Object.isFrozen(HARNESSES));
   });
 
-  test('DEFAULT_PROJECT, MESSAGES_TOPIC and CONFIG_FILE', () => {
-    assert.equal(DEFAULT_PROJECT, 'my-gcp-project');
+  test('MESSAGES_TOPIC and CONFIG_FILE (no hardcoded personal DEFAULT_PROJECT)', () => {
+    assert.equal('DEFAULT_PROJECT' in setupMod, false);
     assert.equal(MESSAGES_TOPIC, 'messages');
     assert.equal(CONFIG_FILE, 'config.json');
   });
@@ -128,7 +129,7 @@ describe('setup: a fresh run (harness-plugins "Setup and doctor"; message-delive
     assert.match(r.code, CODE52);
     assert.equal(r.code, me.code, 'the friend code of the identity in identity.json');
     assert.equal(r.address, 'owner/mac-mini/codex');
-    assert.equal(r.project, 'my-gcp-project');
+    assert.equal(r.project, PROJECT);
     assert.equal(r.account, OWNER);
     assert.equal(r.robot, null);
     assert.equal(r.card, 'published');
@@ -149,7 +150,7 @@ describe('setup: a fresh run (harness-plugins "Setup and doctor"; message-delive
       harness: 'codex',
       person: 'owner',
       machine: 'mac-mini',
-      project: 'my-gcp-project',
+      project: PROJECT,
       account: OWNER,
       robot: null,
       fallback: 'main', // issue 57 (task 29): default fallback is 'main'
@@ -225,12 +226,13 @@ describe('setup: a fresh run (harness-plugins "Setup and doctor"; message-delive
     assert.ok(helperRuns.some((a) => a.includes(`--impersonate-service-account=${ROBOT}`)), 'the robot token was checked');
   });
 
-  test('runs gcloud only for get-value account and config-helper, for the account', async (t) => {
+  test('runs gcloud only for get-value account/project and config-helper, for the account', async (t) => {
     const { w } = await setUp(t);
     const runs = w.gcloudRuns();
     assert.ok(runs.length > 0);
-    for (const argv of runs) assert.ok(isGetValue(argv) || isConfigHelper(argv), `unexpected gcloud ${argv.join(' ')}`);
+    for (const argv of runs) assert.ok(isGetValue(argv) || isGetProject(argv) || isConfigHelper(argv), `unexpected gcloud ${argv.join(' ')}`);
     assert.equal(runs.filter(isGetValue).length, 1);
+    assert.equal(runs.filter(isGetProject).length, 1);
     const helper = runs.filter(isConfigHelper);
     assert.ok(helper.length >= 1);
     for (const argv of helper) assert.ok(argv.includes(`--account=${OWNER}`));
@@ -360,6 +362,84 @@ describe('setup: checks before writes, first run (identity-and-friends "Signed o
     assertRefusedBeforeWrites(w, r);
     assert.ok(someProblem(r, 'run: gcloud auth login'));
     assert.equal(w.gcloudRuns().filter(isConfigHelper).length, 0, 'the token check needs an account');
+  });
+
+  test('no project set in gcloud and no --project: refuses before writes, names --project and gcloud config set project, makes no Pub/Sub client or calls', async (t) => {
+    const w = world(t);
+    w.setGcloud({ project: '' });
+    const r = await run(w);
+    assertRefusedBeforeWrites(w, r);
+    assert.ok(someProblem(r, '--project', 'gcloud config set project'), JSON.stringify(r.problems));
+    assert.deepEqual(w.google.made, []);
+    assert.deepEqual(w.google.calls, []);
+  });
+
+  test('malformed gcloud project stdout (spaces, multiline, or literal (unset)): refuses before writes and makes no Pub/Sub client or calls', async (t) => {
+    for (const bad of ['my proj', 'proj-a\nproj-b', '   ', '(unset)']) {
+      const w = world(t);
+      w.setGcloud({ project: bad });
+      const r = await run(w);
+      assertRefusedBeforeWrites(w, r);
+      assert.ok(someProblem(r, '--project', 'gcloud config set project'), JSON.stringify(r.problems));
+      assert.deepEqual(w.google.made, []);
+      assert.deepEqual(w.google.calls, []);
+    }
+  });
+
+  test('failing gcloud config get-value project: refuses before writes, leaks no secrets, and makes no Pub/Sub client or calls', async (t) => {
+    const w = world(t);
+    w.setGcloud({ projectExit: true });
+    const r = await run(w);
+    assertRefusedBeforeWrites(w, r);
+    assert.ok(someProblem(r, '--project', 'gcloud config set project'), JSON.stringify(r.problems));
+    assertNoSecrets(deepText(r), 'project lookup failure');
+    assert.deepEqual(w.google.made, []);
+    assert.deepEqual(w.google.calls, []);
+  });
+
+  test('empty, whitespace, (unset) or non-string project option: refuses before writes, skips gcloud get-value project, and never falls through to saved project', async (t) => {
+    for (const bad of ['', '   ', 'my proj', 'a\nb', '(unset)', 42, null]) {
+      const w = world(t);
+      const r = await run(w, { project: bad });
+      assertRefusedBeforeWrites(w, r);
+      assert.ok(someProblem(r, '--project'), JSON.stringify(r.problems));
+      assert.equal(w.gcloudRuns().filter(isGetProject).length, 0);
+      assert.deepEqual(w.google.made, []);
+      assert.deepEqual(w.google.calls, []);
+    }
+
+    // Also verify invalid explicit --project does not fall back to saved prior.project on rerun.
+    const { w, dir } = await setUp(t, { project: 'proj-a' });
+    const before = snapshot(w.home);
+    const mark = w.google.mark();
+    const madeBefore = w.google.made.length;
+    const r = await run(w, { project: 'bad proj' });
+    assertRefusedBeforeWrites(w, r, { mark, firstRun: false });
+    assert.deepEqual(snapshot(w.home), before);
+    assert.equal(w.google.made.length, madeBefore);
+    assert.equal(readJson(path.join(dir, 'config.json')).project, 'proj-a');
+  });
+
+  test('malformed saved config.json project (whitespace, embedded space, or (unset)) is rejected by doctor and never sent to Pub/Sub', async (t) => {
+    for (const bad of ['   ', 'bad proj', '(unset)']) {
+      const { w, dir } = await setUp(t, { project: 'proj-a' });
+      const file = path.join(dir, 'config.json');
+      const cfg = readJson(file);
+      cfg.project = bad;
+      fs.writeFileSync(file, `${JSON.stringify(cfg, null, 2)}\n`, { mode: 0o600 });
+
+      const madeBefore = w.google.made.length;
+      const d = await doctor({ harness: 'codex', ...w.deps() });
+      assert.equal(d.ok, false);
+      assert.equal(check(d.harnesses[0], 'config').ok, false);
+      assert.equal(w.google.made.length, madeBefore, `doctor must not create Pub/Sub client for ${JSON.stringify(bad)}`);
+
+      // On rerun with gcloud unset, setup does not reuse the malformed saved project.
+      w.setGcloud({ project: '' });
+      const r = await run(w);
+      assertRefusedBeforeWrites(w, r, { mark: w.google.mark(), firstRun: false });
+      assert.equal(w.google.made.length, madeBefore, `setup must not create Pub/Sub client for ${JSON.stringify(bad)}`);
+    }
   });
 
   test('an account without credentials: says run: gcloud auth login, writes nothing', async (t) => {
@@ -571,13 +651,22 @@ describe('setup: harness, person and machine, saved values (identity-and-friends
     assert.equal(w.gcloudRuns().filter(isGetValue).length, 1);
   });
 
-  test('an account given as an option: get-value is not run', async (t) => {
+  test('an account given as an option: get-value account is not run', async (t) => {
     const w = world(t);
     const r = await run(w, { account: OTHER });
     assert.equal(r.ok, true, JSON.stringify(r.problems));
     assert.equal(r.account, OTHER);
     assert.equal(w.gcloudRuns().filter(isGetValue).length, 0);
     for (const argv of w.gcloudRuns().filter(isConfigHelper)) assert.ok(argv.includes(`--account=${OTHER}`));
+  });
+
+  test('a project given as an option: get-value project is not run', async (t) => {
+    const w = world(t);
+    w.setGcloud({ project: '' });
+    const r = await run(w, { project: 'explicit-proj' });
+    assert.equal(r.ok, true, JSON.stringify(r.problems));
+    assert.equal(r.project, 'explicit-proj');
+    assert.equal(w.gcloudRuns().filter(isGetProject).length, 0);
   });
 
   test('options win over the saved config', async (t) => {
@@ -624,6 +713,7 @@ describe('setup: harness, person and machine, saved values (identity-and-friends
     assert.equal(r.alreadySetUp, true);
     assert.ok(fs.readFileSync(path.join(dir, 'config.json')).equals(config));
     assert.equal(w.gcloudRuns().slice(runsBefore).filter(isGetValue).length, 0);
+    assert.equal(w.gcloudRuns().slice(runsBefore).filter(isGetProject).length, 0);
     for (const m of w.google.made.slice(madeBefore)) {
       assert.equal(m.project, 'proj-a');
       assert.equal(m.account, OTHER);
