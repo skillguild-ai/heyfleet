@@ -219,7 +219,13 @@ test('a mailroom whose lease holder went quiet takes over after takeoverMs', T, 
 
 test('a mailroom whose lease is taken over goes to standby, stops pulling and publishing, and takes the lease back when it is free', T, async (t) => {
   await withRooms(t, async ({ s, file, store, make }) => {
-    const room = make();
+    // takeoverMs longer than this test may run: at 300 ms, a process that
+    // stands still for longer than that can run the room's try before the
+    // intruder's renewal, and the room then wins the lease by the rules. A
+    // release sets the heartbeat to 0, so the room still takes a free lease at
+    // once. With 60 s the room would not notice an intruder that no longer
+    // renews, so the test looks at the stored heartbeat itself.
+    const room = make({ takeoverMs: 60_000 });
     await active(room);
     await waitFor(() => pullsOf(room) > 0, { timeoutMs: 3000, what: 'pulls' });
 
@@ -241,6 +247,12 @@ test('a mailroom whose lease is taken over goes to standby, stops pulling and pu
       assert.equal(room.pubsub.publishes.length, publishes, 'no publish while on standby');
       assert.deepEqual(await waitForResult(store, id, { timeoutMs: 50, pollMs: 10 }), { status: 'timeout' }, 'no outbox result while on standby');
       assert.equal(room.m.state, 'standby');
+      const stored = () => store.db.prepare('SELECT generation, heartbeat FROM lease WHERE one = 1').get();
+      const before = stored();
+      assert.equal(before.generation, intruder.generation, 'the lease is still the intruder\'s');
+      await waitFor(() => stored().generation === before.generation && stored().heartbeat > before.heartbeat, {
+        timeoutMs: 3000, what: 'the intruder, which took the lease over, to renew its heartbeat',
+      });
       intruder.release();
       await active(room, 'the mailroom to take the lease back');
       assert.deepEqual(await waitForResult(store, id, { timeoutMs: 3000, pollMs: 20 }), {

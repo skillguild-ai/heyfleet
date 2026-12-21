@@ -66,29 +66,35 @@ for (const [what, orcaOptions] of [
   });
 }
 
-// R4, an event loop that wakes late: openTerminal runs the command to its end
-// (the result files are written well inside timeoutMs), then blocks the event
-// loop until well past the deadline before it resolves. deliverMail's first
+// R4, an event loop that wakes late: openTerminal runs the command to its end,
+// then the clock passes the deadline before it resolves. deliverMail's first
 // look at the result comes after the deadline, with a clean success already
-// there: it must still be uncertain.
+// there: it must still be uncertain. The command is a real child, but Date.now()
+// is set by the test (issue 100): it stands still while the child runs, so the
+// result is written inside timeoutMs however slow the child is, and then jumps
+// well past the deadline, as it reads after a loop that was blocked that long.
 test('R4 a clean success already written, but first seen after timeoutMs because the event loop woke late, is uncertain', posixOnly, async (t) => {
   const w = world(t, { stdout: OK('msg-seen-late'), code: 0 });
   const timeoutMs = 300;
+  let now = Date.now();
+  t.mock.method(Date, 'now', () => now); // put back when the test ends
   let started = 0;
   let resultAt = 0;
+  let written = [];
   const openTerminal = async ({ path: cwd, command }) => {
     const { spawn } = await import('node:child_process');
     const proc = spawn('/bin/sh', ['-c', command], { cwd, env: { PATH: '/usr/bin:/bin', HOME: cwd }, stdio: 'ignore' });
     await new Promise((resolve) => proc.once('exit', resolve));
     resultAt = Date.now() - started;
-    // Block the event loop: no timer or I/O callback can run until well past the deadline.
-    while (Date.now() - started < timeoutMs + 300) { /* busy-wait */ }
+    written = fs.readdirSync(w.dir);
+    now = started + timeoutMs + 300; // well past the deadline
     return { terminalId: 'term-late' };
   };
   const closed = [];
   started = Date.now();
   const r = await w.send({ timeoutMs, pollMs: 20, openTerminal, closeTerminal: async (id) => { closed.push(id); } });
   assert.ok(resultAt < timeoutMs, `set-up: the result was written inside timeoutMs (${resultAt} ms)`);
+  assert.ok(written.some((f) => f.endsWith('.exit')), `set-up: the exit code file was there before the clock moved (${written})`);
   assert.ok(w.fake.ran(), 'set-up: the send ran');
   assert.deepEqual(pick(r), { outcome: 'uncertain' });
   assert.deepEqual(closed, ['term-late'], 'the terminal it opened is closed');
