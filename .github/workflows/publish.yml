@@ -2,6 +2,10 @@
 # and at no other time: a release is made by hand, so a person decides every
 # version that goes out.
 #
+# Separated from build/test CI (test.yml): this pipeline only publishes via
+# GitHub-hosted ubuntu-latest and npm OIDC trusted publishing, with no
+# dependency installation (`npm ci`) or test jobs near the identity token.
+#
 # No npm token is stored anywhere. npm trusts this repository and this file by
 # name (npm's trusted publishing: GitHub Actions, skillguild-ai/agent-msg,
 # publish.yml, no environment). The publish job asks GitHub for a short-lived
@@ -20,23 +24,7 @@ permissions:
   contents: read
 
 jobs:
-  test:
-    runs-on: ${{ vars.LINUX_RUNNER || 'ubuntu-latest' }}
-    timeout-minutes: 20
-    steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-      - uses: actions/setup-node@820762786026740c76f36085b0efc47a31fe5020 # v7.0.0
-        with:
-          node-version: 26
-          cache: npm
-      - run: npm ci --ignore-scripts
-      - run: npm test
-      - run: npm run spec:validate
-
-  # The only job that can prove who it is to npm, so it installs nothing:
-  # `npm ci` runs dependencies and none of them gets near the identity token.
   publish:
-    needs: test
     runs-on: ubuntu-latest
     timeout-minutes: 10
     permissions:
