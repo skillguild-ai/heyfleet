@@ -51,7 +51,7 @@ function assertUsage(w, res) {
 
 // ---------------------------------------------------------------- usage errors
 
-describe('agent-msg: usage errors exit 2 with a usage text naming the four harnesses', { skip: SKIP }, () => {
+describe('agent-msg: usage errors exit 2 with a usage text naming the five harnesses', { skip: SKIP }, () => {
   for (const argv of [
     [],
     ['bogus'],

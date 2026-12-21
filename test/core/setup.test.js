@@ -87,7 +87,7 @@ const someProblem = (r, ...parts) =>
 // ---------------------------------------------------------------- the names
 
 describe('exported names (interface "core/setup.js")', () => {
-  test('HARNESSES is the frozen list of the four harnesses', () => {
+  test('HARNESSES is the frozen list of the five harnesses', () => {
     assert.deepEqual([...HARNESSES], HARNESS_NAMES);
     assert.ok(Object.isFrozen(HARNESSES));
   });

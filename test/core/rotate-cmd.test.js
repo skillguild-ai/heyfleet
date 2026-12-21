@@ -377,7 +377,7 @@ describe('core/rotate.js: validation, Phase 1 checks, Phase 2/3 rotation with an
 // ============================================================ 2. core/cli.js (`agent-msg rotate`)
 
 describe('core/cli.js: agent-msg rotate --harness <h>', { skip: SKIP }, () => {
-  // Requirement: interface §9 usage errors exit 2 with usage naming rotate and the four harnesses.
+  // Requirement: interface §9 usage errors exit 2 with usage naming rotate and the five harnesses.
   for (const argv of [
     ['rotate'],
     ['rotate', '--harness'],

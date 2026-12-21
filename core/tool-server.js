@@ -4,7 +4,7 @@
 // inbox and friends, and, in the same process, the mailroom runner, which
 // takes the lease when it is free.
 //
-//   node core/tool-server.js --harness <claude-code|codex|orca|antigravity> [--home <dir>]
+//   node core/tool-server.js --harness <claude-code|codex|orca|antigravity|copilot> [--home <dir>]
 //
 // It reads ~/.agent-msg/<harness>/identity.json and config.json, as
 // `agent-msg setup` left them. Not set up: the four tools are listed, and

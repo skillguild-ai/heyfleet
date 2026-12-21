@@ -24,7 +24,7 @@ export const ROBOT = 'mac-mini-msg@my-gcp-project.iam.gserviceaccount.com';
 export const DAY = 86_400_000;
 export const ID26 = /^[a-z2-7]{26}$/;
 export const CODE52 = /^[A-Z2-7]{52}$/;
-export const HARNESS_NAMES = ['claude-code', 'codex', 'orca', 'antigravity'];
+export const HARNESS_NAMES = ['claude-code', 'codex', 'orca', 'antigravity', 'copilot'];
 // The checks doctor names for a harness without a robot (interface "doctor").
 export const PROJECT = 'my-gcp-project'; // DEFAULT_PROJECT, by hand
 export const BASE_CHECKS = ['node', 'identity', 'config', 'gcloud', 'inbox', 'directory', 'card', 'mailroom'];

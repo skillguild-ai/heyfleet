@@ -14,9 +14,10 @@
 //   "<id>"), the directory reader dir-<id> (joinDirectory, which seeks back
 //   once), the card (under the lease; it waits, with a bound, for a lease
 //   another process holds, and never reports success without a card), and for
-//   Antigravity and Orca the absolute paths of Node 26 and of gcloud's
-//   folder, which Antigravity's sidecar (start.sh) and Orca's plugin worker
-//   read to start the mailroom on Node 26.
+//   Antigravity, Orca and Copilot the absolute paths of Node 26 and of
+//   gcloud's folder, which Antigravity's sidecar (start.sh), Orca's plugin
+//   worker and Copilot's launcher (scripts/run-node.sh) read to start the
+//   mailroom on Node 26.
 // - What was last published (project, address, account, friend code) is
 //   recorded in the store, apart from config.json: a changed project, address
 //   or account publishes again.
@@ -56,7 +57,8 @@ import { friendCode } from './friend-code.js';
 import { idText } from './friends.js';
 import { DEFAULT_FALLBACK, fallbackFromConfig, readFallback, isName } from './chats.js';
 
-export const HARNESSES = Object.freeze(['claude-code', 'codex', 'orca', 'antigravity']);
+export const HARNESSES = Object.freeze(['claude-code', 'codex', 'orca', 'antigravity', 'copilot']);
+const NEEDS_NODE_AND_GCLOUD = new Set(['antigravity', 'orca', 'copilot']);
 export const DEFAULT_PROJECT = 'my-gcp-project';
 export const MESSAGES_TOPIC = 'messages';
 export const CONFIG_FILE = 'config.json';
@@ -315,9 +317,9 @@ export async function setup(options = {}) {
   let nodePath = null;
   let gcloudDir = null;
   const gcloudPath = findGcloud(gcloud, env, platform);
-  if (harness === 'antigravity' || harness === 'orca') {
+  if (NEEDS_NODE_AND_GCLOUD.has(harness)) {
     nodePath = await findNode(env, platform);
-    const who = harness === 'orca' ? 'Orca' : 'Antigravity';
+    const who = harness === 'orca' ? 'Orca' : harness === 'copilot' ? 'Copilot' : 'Antigravity';
     if (!nodePath) problems.push(`no Node 26 or newer was found on PATH: the ${who} mailroom needs it. Install Node 26.`);
     if (gcloudPath) gcloudDir = path.dirname(gcloudPath);
   }
@@ -505,7 +507,7 @@ export async function setup(options = {}) {
       if (cardFresh(store, { identity, wanted, now: now() })) card = 'mailroom';
     }
 
-    if (harness === 'antigravity' || harness === 'orca') {
+    if (NEEDS_NODE_AND_GCLOUD.has(harness)) {
       step = 'node-path';
       if (writeIfChanged(path.join(dir, NODE_PATH_FILE), `${nodePath}\n`)) changes.push('node-path');
       step = 'gcloud-dir';
@@ -700,7 +702,7 @@ async function doctorOne(harness, deps) {
     if (db?.isOpen) db.close();
   }
 
-  if (harness === 'antigravity' || harness === 'orca') {
+  if (NEEDS_NODE_AND_GCLOUD.has(harness)) {
     const nodePath = readLine(path.join(dir, NODE_PATH_FILE));
     if (!nodePath) add('node-path', false, `${NODE_PATH_FILE} is missing: ${runSetup(harness)}`);
     else if (!path.isAbsolute(nodePath)) add('node-path', false, `${NODE_PATH_FILE} holds ${nodePath}, not an absolute path: ${runSetup(harness)}`);

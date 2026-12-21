@@ -59,6 +59,10 @@ const TOLD = {
     on: "Antigravity tries to wake the receiving chat while the app runs; if it does not wake, the notice stays unread for that chat's next turn or inbox",
     off: "Antigravity shows it at that chat's next turn",
   },
+  copilot: {
+    on: "Copilot tries to wake the receiving chat while the app is open and a chat is loaded; if it does not wake, the notice stays unread for that chat's next turn or inbox",
+    off: 'the Copilot chat reads it at its next session start or with its inbox tool',
+  },
 };
 
 function howTold(harness, wake) {
