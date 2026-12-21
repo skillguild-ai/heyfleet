@@ -633,7 +633,7 @@ describe('bad input → TypeError and no request (8.1)', FAST, () => {
       [
         `/v1/projects/${PROJECT}/subscriptions/abc`,
         `/v1/projects/${PROJECT}/subscriptions/${long}`,
-        `/v1/projects/${PROJECT}/subscriptions/A1._~+%-z`,
+        `/v1/projects/${PROJECT}/subscriptions/A1._~%2B%25-z`,
       ],
     );
   });

@@ -239,7 +239,7 @@ export function createPubSub({
     // error would hide the first unknown outcome. The caller (the outbox
     // drain, issue 9) retries with the same message id, and the receiver drops
     // a repeat by that id.
-    const json = await call('publish', topic, 'POST', `/topics/${topic}:publish`, body, timeoutMs, 1, guard);
+    const json = await call('publish', topic, 'POST', `/topics/${encodeURIComponent(topic)}:publish`, body, timeoutMs, 1, guard);
     if (!Array.isArray(json.messageIds)) throw new PubSubError('BAD_RESPONSE', `publish ${topic}: answer has no messageIds`);
     return json.messageIds;
   }
@@ -252,7 +252,7 @@ export function createPubSub({
     if (pulling.has(subscription)) throw new PubSubError('BUSY', `pull ${subscription}: a pull is already in flight`);
     pulling.add(subscription);
     try {
-      const json = await call('pull', subscription, 'POST', `/subscriptions/${subscription}:pull`, { maxMessages }, pullTimeoutMs, attempts, guard);
+      const json = await call('pull', subscription, 'POST', `/subscriptions/${encodeURIComponent(subscription)}:pull`, { maxMessages }, pullTimeoutMs, attempts, guard);
       const received = json.receivedMessages ?? [];
       if (!Array.isArray(received)) throw new PubSubError('BAD_RESPONSE', `pull ${subscription}: receivedMessages is not a list`);
       return received.map((item) => {
@@ -275,20 +275,20 @@ export function createPubSub({
     if (!Array.isArray(ackIds) || ackIds.length === 0 || !ackIds.every((id) => typeof id === 'string' && id)) {
       throw new TypeError('acknowledge needs a non-empty array of ack ids');
     }
-    await call('acknowledge', subscription, 'POST', `/subscriptions/${subscription}:acknowledge`, { ackIds }, timeoutMs, attempts, guard);
+    await call('acknowledge', subscription, 'POST', `/subscriptions/${encodeURIComponent(subscription)}:acknowledge`, { ackIds }, timeoutMs, attempts, guard);
   }
 
   async function seek(subscription, time, { guard } = {}) {
     needName(subscription, 'subscription', 'seek');
     const ms = time instanceof Date ? time.getTime() : time;
     if (typeof ms !== 'number' || !Number.isFinite(ms)) throw new TypeError('seek needs a Date or Unix milliseconds');
-    await call('seek', subscription, 'POST', `/subscriptions/${subscription}:seek`, { time: new Date(ms).toISOString() }, timeoutMs, attempts, guard);
+    await call('seek', subscription, 'POST', `/subscriptions/${encodeURIComponent(subscription)}:seek`, { time: new Date(ms).toISOString() }, timeoutMs, attempts, guard);
   }
 
   async function getSubscription(subscription) {
     needName(subscription, 'subscription', 'getSubscription');
     try {
-      return await call('getSubscription', subscription, 'GET', `/subscriptions/${subscription}`);
+      return await call('getSubscription', subscription, 'GET', `/subscriptions/${encodeURIComponent(subscription)}`);
     } catch (err) {
       if (err instanceof PubSubError && err.code === 'NOT_FOUND') return null;
       throw err;
@@ -304,7 +304,7 @@ export function createPubSub({
     body.ackDeadlineSeconds = ACK_DEADLINE_SECONDS;
     body.messageRetentionDuration = `${RETENTION_SECONDS}s`;
     body.expirationPolicy = {}; // no ttl: never expires
-    return call('createSubscription', subscription, 'PUT', `/subscriptions/${subscription}`, body);
+    return call('createSubscription', subscription, 'PUT', `/subscriptions/${encodeURIComponent(subscription)}`, body);
   }
 
   return { publish, pull, acknowledge, seek, getSubscription, createSubscription };
