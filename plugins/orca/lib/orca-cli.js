@@ -1,7 +1,8 @@
 // Running Orca's own command line from the plugin's processes (issue 17.1).
 // `orca … --json` prints one JSON value on standard output, also when it
 // refuses (exit 1, checked 2026-12-19), so the output is parsed whatever the
-// exit code. No shell, a time limit.
+// exit code. No shell, a time limit; it kills with SIGKILL, so a child that
+// catches SIGTERM does not outlive it.
 
 import fs from 'node:fs';
 import path from 'node:path';
@@ -30,7 +31,7 @@ export function orcaRunner({ bin, env = process.env, timeoutMs = 15000 } = {}) {
         reject(new Error('orca was not found'));
         return;
       }
-      execFile(bin, [...args, '--json'], { env, timeout: timeoutMs, maxBuffer: 16 * 1024 * 1024, shell: false }, (error, stdout) => {
+      execFile(bin, [...args, '--json'], { env, timeout: timeoutMs, killSignal: 'SIGKILL', maxBuffer: 16 * 1024 * 1024, shell: false }, (error, stdout) => {
         try {
           resolve(JSON.parse(stdout));
         } catch {

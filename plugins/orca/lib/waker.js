@@ -15,10 +15,19 @@
 // unread for the bot's inbox action; uncertain: the claim stays, so that chat
 // is told at most once, the notice stays unread, and one line is logged.
 // Wake-off notices are never sent: they wait for the inbox action.
+//
+// A round belongs to the lease generation it started under (issue 97). The
+// mailroom reuses one Lease object, which takes a new generation when it wins
+// the lease back, so every commit and every check of the round also asks that
+// the generation is still the round's own. A lease lost after a claim, before
+// the send or while it was in flight (also lost and won back), logs one line
+// and stops the round with no further send and no write, whatever a send gave:
+// the claim stays, so that chat is told at most once, and the notice stays
+// unread for the bot's inbox action.
 
 import { attemptCount, listUnread, markRead, recordAttempt } from '../core/notices.js';
 import { chatIdentity, currentFallback } from '../core/chats.js';
-import { LEASE_LOST } from '../core/lease.js';
+import { LEASE_LOST, leaseLostError } from '../core/lease.js';
 import { wrapNotice } from '../core/tools.js';
 import { isHomeKey, syncHomes } from './bots.js';
 
@@ -52,13 +61,29 @@ const releaseIn = (db, chat, messageId) =>
 
 const SETTLED = new Set(['delivered', 'refused', 'failed']);
 
-// Every write runs in lease.commit, so after a takeover this holder writes
-// nothing more and the round stops.
-export async function wakeDue(store, { lease, bots, deliver, fallback, botFather, now, clock = Date.now, log = defaultLog } = {}) {
+// The lease as one round sees it: a later generation (the same Lease object
+// won the lease back) is not that round's lease.
+function roundLease(lease, generation) {
+  const ours = () => lease.generation === generation;
+  return {
+    held: () => lease.check() && ours(),
+    commit: (fn) =>
+      lease.commit((db) => {
+        if (!ours()) throw leaseLostError();
+        return fn(db);
+      }),
+  };
+}
+
+// Every write runs in the round's commit, so after a takeover this round
+// writes nothing more and stops. generation is the round's own; startWaker
+// gives the one its round started under.
+export async function wakeDue(store, { lease, generation = lease.generation, bots, deliver, fallback, botFather, now, clock = Date.now, log = defaultLog } = {}) {
+  const round = roundLease(lease, generation);
   const done = [];
   let chats;
   try {
-    chats = lease.commit((db) => heldChats(db));
+    chats = round.commit((db) => heldChats(db));
   } catch (error) {
     if (lost(error)) return done;
     throw error;
@@ -67,7 +92,7 @@ export async function wakeDue(store, { lease, bots, deliver, fallback, botFather
     for (;;) {
       let picked;
       try {
-        picked = lease.commit((db) => claimNext(db, chat, { at: now ?? clock(), fallback, botFather }));
+        picked = round.commit((db) => claimNext(db, chat, { at: now ?? clock(), fallback, botFather }));
       } catch (error) {
         if (lost(error)) return done;
         throw error;
@@ -77,7 +102,10 @@ export async function wakeDue(store, { lease, bots, deliver, fallback, botFather
       const target = bots?.get?.(bot) ?? null;
       let result = { outcome: 'failed' };
       if (target) {
-        if (!lease.check()) return done; // lost before sending: nothing sent, nothing more written
+        if (!round.held()) { // lost before sending: nothing sent, nothing more written
+          log(`agent-msg: notice ${notice.messageId} for ${bot}: not sent (this mailroom lost the lease); its claim stays`);
+          return done;
+        }
         try {
           result = (await deliver({
             botId: target.id,
@@ -92,8 +120,11 @@ export async function wakeDue(store, { lease, bots, deliver, fallback, botFather
       const outcome = SETTLED.has(result.outcome) ? result.outcome : 'uncertain';
       done.push({ bot, chat, messageId: notice.messageId, outcome });
       try {
-        if (outcome === 'delivered') lease.commit(() => markRead(store, [notice.messageId]));
-        else if (outcome !== 'uncertain') lease.commit((db) => releaseIn(db, chat, notice.messageId));
+        // Asked before any write, for every outcome: a commit that waits on
+        // another writer can fail as busy before it sees the loss.
+        if (!round.held()) throw leaseLostError();
+        if (outcome === 'delivered') round.commit(() => markRead(store, [notice.messageId]));
+        else if (outcome !== 'uncertain') round.commit((db) => releaseIn(db, chat, notice.messageId));
       } catch (error) {
         if (!lost(error)) throw error;
         log(`agent-msg: notice ${notice.messageId} for ${bot}: ${outcome}, not recorded (this mailroom lost the lease); its claim stays`);
@@ -116,10 +147,12 @@ export function startWaker({ store, lease, deliver, getBots, everyMs = 1000, fal
     if (stopped || running) return;
     running = true;
     try {
+      const generation = lease.generation; // the whole round's, from before getBots
       const bots = await getBots();
-      if (bots && lease.check()) {
-        lease.commit((db) => syncHomes(db, bots));
-        await wakeDue(store, { lease, bots, deliver, fallback, botFather, log });
+      const own = roundLease(lease, generation);
+      if (bots && own.held()) {
+        own.commit((db) => syncHomes(db, bots));
+        await wakeDue(store, { lease, generation, bots, deliver, fallback, botFather, log });
       }
     } catch (error) {
       if (!lost(error)) {
