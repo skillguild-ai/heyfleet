@@ -14,13 +14,19 @@
 // 3. If open, in one lease.commit transaction re-check identity, fallback and
 //    due notices, record attempts, and claim all current unread notices for
 //    that chat in `announced` (tracking newly inserted `fresh` ids).
-// 4. Re-check lease.check() and send plain `agentapi send-message <id> <msg>`
-//    (never --as-user, no desktop notification, no notice text).
-// 5. On exit 0: claims stay (PreInvocation at invocationNum 0 will not
-//    double-hint). On timeout ('unknown'): claims stay (announced at most
-//    once; notices stay unread for inbox). On definite failure (false or
-//    lease lost): release only `fresh` claims so PreInvocation still hints at
-//    the chat's next turn.
+// 4. Re-check the pinned lease before sending. If lost after claims were
+//    committed, log one line, write nothing more (claims stay) and stop the
+//    round. Otherwise send plain `agentapi send-message <id> <msg>` with
+//    `killSignal: 'SIGKILL'` (never --as-user, no desktop notification, no
+//    notice text).
+// 5. Re-check the pinned lease right after the send. If lost while in flight
+//    (or discovered during the release commit), log one line, write nothing
+//    more (claims stay) and stop the round, for every outcome. Otherwise: on
+//    exit 0, claims stay (PreInvocation at invocationNum 0 will not
+//    double-hint); on timeout ('unknown'), claims stay (announced at most
+//    once; notices stay unread for inbox); on definite failure (false),
+//    release only `fresh` claims inside lease.commit so PreInvocation still
+//    hints at the chat's next turn.
 
 import path from 'node:path';
 import { execFile } from 'node:child_process';
@@ -123,6 +129,7 @@ export function agentapiSender({ exe, env = process.env, run = execFileAsync, ti
       const result = await run(exe, ['agentapi', 'send-message', conversationId, message], {
         env,
         timeout: timeoutMs,
+        killSignal: 'SIGKILL',
         shell: false,
       });
       if (typeof result?.signal === 'string' && result.signal !== '') return UNKNOWN;
@@ -268,7 +275,6 @@ export async function wakeDue(
     let picked;
     try {
       picked = commit((db) => claimForSend(db, chat, { now, clock, fallback }));
-      stillMine();
     } catch (error) {
       if (error?.code === LEASE_LOST) return tried;
       throw error;
@@ -276,13 +282,38 @@ export async function wakeDue(
     if (!picked) continue;
 
     const { name, n, fresh } = picked;
-    let outcome = false;
     try {
       stillMine();
-      outcome = await sendMessage(chat, wakeMessage(name, n));
     } catch (error) {
-      if (error?.code === LEASE_LOST) return tried;
+      if (error?.code === LEASE_LOST) {
+        log(
+          `agent-msg: lease lost before the wake for ${name} was sent to chat ${chat}; nothing sent, nothing changed, this round stops; its notices stay unread for inbox`,
+        );
+        return tried;
+      }
+      throw error;
+    }
+
+    let outcome = false;
+    try {
+      outcome = await sendMessage(chat, wakeMessage(name, n));
+    } catch {
       outcome = false;
+    }
+
+    const lostInFlight = () =>
+      log(
+        `agent-msg: lease lost while the wake for ${name} was being sent to chat ${chat}; it may have been delivered; nothing changed, this round stops`,
+      );
+
+    try {
+      stillMine();
+    } catch (error) {
+      if (error?.code === LEASE_LOST) {
+        lostInFlight();
+        return tried;
+      }
+      throw error;
     }
 
     if (outcome === true) {
@@ -294,7 +325,10 @@ export async function wakeDue(
       try {
         commit((db) => release(db, chat, fresh));
       } catch (error) {
-        if (error?.code === LEASE_LOST) return tried;
+        if (error?.code === LEASE_LOST) {
+          lostInFlight();
+          return tried;
+        }
         throw error;
       }
       log(`agent-msg: wake for ${name} not delivered to chat ${chat}; the hint shows at its next turn`);
