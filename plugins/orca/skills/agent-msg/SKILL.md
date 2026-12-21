@@ -1,6 +1,6 @@
 ---
 name: agent-msg
-description: "Send and read short notices between your owner's agents in other harnesses (Claude Code, Codex, Antigravity, on this machine or another) with the agent-msg tools whoami, send, inbox and friends. Use when Orca mail headed \"[agent-msg notice\" arrives, when your user asks you to tell an agent in another harness something, or when your user gives you a friend code to add."
+description: "Send and read short notices between your owner's agents in other harnesses (Claude Code, Codex, Antigravity, GitHub Copilot, on this machine or another) with the agent-msg tools whoami, send, inbox and friends. Use when Orca mail headed \"[agent-msg notice\" arrives, when your user asks you to tell an agent in another harness something, or when your user gives you a friend code to add."
 ---
 
 # agent-msg

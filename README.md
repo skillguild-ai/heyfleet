@@ -1,15 +1,15 @@
 # agent-msg
-Short notices between one person's AI agents (Claude Code, Codex, Orca, Antigravity) over Google Pub/Sub
+Short notices between one person's AI agents (Claude Code, Codex, Orca, Antigravity, GitHub Copilot) over Google Pub/Sub
 
 ## Layout
 
 - `core/`: the shared core. Edit it here only.
-- `plugins/claude-code/`, `plugins/codex/`, `plugins/orca/`, `plugins/antigravity/`: one native plugin per harness. Each holds a committed copy of `core/` in its own `core/`, so an installed plugin needs no checkout of this repo.
+- `plugins/claude-code/`, `plugins/codex/`, `plugins/orca/`, `plugins/antigravity/`, `plugins/copilot/`: one native plugin per harness. Each holds a committed copy of `core/` in its own `core/`, so copied plugin installs need no checkout of this repo; GitHub Copilot's local marketplace loads `plugins/copilot/` live from the checkout, so Copilot users must keep that folder in place.
 - `openspec/`: the spec (`changes/add-agent-messaging/`).
 
 ## Setup
 
-Run `node core/cli.js setup --harness <claude-code|codex|orca|antigravity>` once per machine and harness. During its checks in a terminal, setup asks once which **fallback** name receives notices addressed to names nobody set up (`main` by default); pass `--fallback <name>` to set it without asking (with no terminal and no option, setup records `main` and names `--fallback` to change it). Run `node core/cli.js doctor` to check the identity, subscriptions, fallback and mailroom.
+Run `node core/cli.js setup --harness <claude-code|codex|orca|antigravity|copilot>` once per machine and harness (`copilot` is currently under development — its core support, hooks and tool server land in later tasks, support awaits live verification in task 36.6, and real-use installation happens only after task 37 with the owner's yes). During its checks in a terminal, setup asks once which **fallback** name receives notices addressed to names nobody set up (`main` by default); pass `--fallback <name>` to set it without asking (with no terminal and no option, setup records `main` and names `--fallback` to change it). Run `node core/cli.js doctor` to check the identity, subscriptions, fallback and mailroom.
 
 Chats receive under a **name** (`whoami` with `name`, default chat `home`); a chat with no identity is temporary and sends with `from` and `reply_to`. A bot system is one way to use it (its names are bot names and its fallback is its Bot Father).
 

@@ -1,0 +1,587 @@
+// Friend state of one identity (design.md "Friend states"; spec.md "Mutual
+// friend add" and "Remove a friend").
+//
+// A peer becomes a friend when the owner has added its code and one of these
+// has arrived from it, naming both current codes and created after our last
+// removal of it (any time if never removed): a hello, or an accept naming our
+// current outstanding request. The order of the add and the hello does not
+// matter. Once stored, the friendship is not recomputed; only a removal ends
+// it, and the removal time makes every older hello or accept stale.
+//
+// This module works on the store only. The mailroom verifies a hello or
+// accept before it calls in (issue 13); the publisher signs, seals and sends
+// the outbox rows queued here (issue 14). Each call that writes runs in one
+// transaction: the caller's, when one is open (lease.commit), else its own.
+//
+// Stored forms: friends.id and pending.from_id are the identity id as 26
+// lowercase base32 characters (the Pub/Sub `to` attribute); friends.code is
+// the 52-character friend code; request ids are 32 lowercase hex characters.
+// A hello from a code not added yet is kept in `pending` with kind
+// 'kept-hello' (hellos still waiting for their card are issue 13's rows).
+// At most one per peer (the latest signed `created`), expired ones purged
+// before another is stored, expiry capped at receipt + 7 days, and at most
+// MAX_KEPT_HELLOS in all.
+//
+// Issue 13: a hello waiting for its card and a kept hello share the pending
+// table's message_id key. When the card arrives, delete the waiting row
+// first, in the same transaction, and then call receiveHello.
+
+import { createHash, randomBytes } from 'node:crypto';
+import { encodeBase32 } from './friend-code.js';
+import { refusal } from './errors.js';
+import { inTransaction } from './store.js';
+import { getCard, readCard, storeCard } from './directory.js';
+
+export const NOT_FRIENDS = 'AGENT_MSG_NOT_FRIENDS';
+export const MAX_KEPT_HELLOS = 1000;
+
+const ID = 16;
+const CODE = 32;
+const KEPT = 'kept-hello';
+const PENDING_ROTATE = 'pending-rotate';
+const KEPT_MAX_MS = 7 * 24 * 60 * 60 * 1000;
+const ID_TEXT = /^[a-z2-7]{26}$/;
+const CODE_TEXT = /^[A-Z2-7]{52}$/;
+const KEY_PARTS = [
+  ['x25519', 32],
+  ['mlkem', 1184],
+  ['ed25519', 32],
+  ['mldsa', 1952],
+];
+const KEY_BLOB_LEN = KEY_PARTS.reduce((sum, [, n]) => sum + n, 0);
+const CARD_ATTRS = Object.freeze({ v: '1', k: 'card' });
+
+const format = (message) => refusal('AGENT_MSG_FORMAT', message);
+
+function bytes(value, length, name) {
+  if (!(value instanceof Uint8Array) || value.length !== length) {
+    throw format(`${name} must be ${length} bytes`);
+  }
+  return Buffer.from(value);
+}
+
+const hex = (value) => Buffer.from(value).toString('hex');
+const codeText = (code) => encodeBase32(code);
+
+export function idText(idBytes) {
+  return encodeBase32(bytes(idBytes, ID, 'id')).toLowerCase();
+}
+
+// The other way: 26 lowercase base32 characters back to the 16-byte id.
+export function idFromText(text) {
+  if (typeof text !== 'string' || !/^[a-z2-7]{26}$/.test(text)) throw format('id must be 26 lowercase base32 characters');
+  const alphabet = 'abcdefghijklmnopqrstuvwxyz234567';
+  const out = Buffer.alloc(ID);
+  let buffer = 0;
+  let bits = 0;
+  let at = 0;
+  for (const ch of text) {
+    buffer = ((buffer << 5) | alphabet.indexOf(ch)) & 0xfff;
+    bits += 5;
+    if (bits >= 8) {
+      bits -= 8;
+      out[at++] = (buffer >> bits) & 0xff;
+    }
+  }
+  return out;
+}
+
+function checkSelf(self) {
+  return { id: bytes(self?.id, ID, 'self.id'), code: bytes(self?.code, CODE, 'self.code') };
+}
+
+function checkMessage(message, kind) {
+  if (message === null || typeof message !== 'object') throw format('message must be an object');
+  if (message.kind !== kind) throw format(`expected a ${kind}`);
+  const p = message.payload;
+  if (p === null || typeof p !== 'object') throw format('payload must be an object');
+  for (const name of ['created', 'expires']) {
+    if (!Number.isSafeInteger(message[name]) || message[name] < 0) {
+      throw format(`${name} must be a non-negative safe integer`);
+    }
+  }
+  return {
+    from: bytes(message.from, ID, 'from'),
+    to: bytes(message.to, ID, 'to'),
+    id: bytes(message.id, ID, 'id'),
+    created: message.created,
+    expires: message.expires,
+    request: bytes(p.request, ID, 'request'),
+    senderCode: bytes(p.senderCode, CODE, 'senderCode'),
+    receiverCode: bytes(p.receiverCode, CODE, 'receiverCode'),
+  };
+}
+
+function peerIdText(peerId, name = 'peerId') {
+  if (typeof peerId === 'string') {
+    if (!ID_TEXT.test(peerId)) throw format(`${name} must be 16 bytes or 26 lowercase base32 characters`);
+    return peerId;
+  }
+  return idText(bytes(peerId, ID, name));
+}
+
+export function encodeKeys(keys) {
+  if (keys === null || typeof keys !== 'object') throw format('keys must be an object');
+  return Buffer.concat(KEY_PARTS.map(([k, n]) => bytes(keys[k], n, `keys.${k}`)));
+}
+
+function decodeKeys(blob) {
+  if (!(blob instanceof Uint8Array) || blob.length !== KEY_BLOB_LEN) return null;
+  const buf = Buffer.from(blob.buffer, blob.byteOffset, blob.byteLength);
+  const out = {};
+  let at = 0;
+  for (const [k, n] of KEY_PARTS) {
+    out[k] = Buffer.from(buf.subarray(at, at + n));
+    at += n;
+  }
+  return out;
+}
+
+function matchingCard(store, id, code, now) {
+  if (!code) return null;
+  let card;
+  try {
+    card = getCard(store, { id }, { now });
+  } catch {
+    return null;
+  }
+  return card && card.code === code ? card : null;
+}
+
+function row(store, peerId) {
+  return store.db.prepare('SELECT * FROM friends WHERE id = ?').get(idText(peerId));
+}
+
+function keptRows(store, peerId) {
+  return store.db
+    .prepare('SELECT * FROM pending WHERE kind = ? AND from_id = ? ORDER BY created, message_id')
+    .all(KEPT, idText(peerId));
+}
+
+function setFriend(store, peerId, { code, keys, address, now = Date.now() } = {}) {
+  const id = idText(peerId);
+  const card = (!keys || address == null) ? matchingCard(store, id, code, now) : null;
+  const pin = keys ?? card?.keys ?? null;
+  const addr = address ?? card?.address ?? null;
+  store.db
+    .prepare(
+      `UPDATE friends SET state = 'friend',
+         pinned_keys = COALESCE(?, pinned_keys),
+         address = COALESCE(?, address)
+       WHERE id = ?`,
+    )
+    .run(pin ? encodeKeys(pin) : null, addr, id);
+}
+
+const stale = (friend, created) => friend?.removed_at != null && created <= friend.removed_at;
+
+function queue(store, { requestId, kind, to, request, senderCode, receiverCode, now }) {
+  const payload = JSON.stringify({
+    to: hex(to),
+    request: hex(request),
+    senderCode: hex(senderCode),
+    receiverCode: hex(receiverCode),
+  });
+  store.db
+    .prepare(
+      `INSERT OR IGNORE INTO outbox (request_id, kind, payload, status, created)
+       VALUES (?, ?, ?, 'pending', ?)`,
+    )
+    .run(requestId, kind, payload, now);
+}
+
+// One accept per (peer, hello request): a hello answered twice queues one row.
+function queueAccept(store, { self, peerId, peerCode, request, now }) {
+  const requestId = createHash('sha256')
+    .update('agent-msg/1 accept')
+    .update(peerId)
+    .update(request)
+    .digest()
+    .subarray(0, ID)
+    .toString('hex');
+  queue(store, {
+    requestId,
+    kind: 'accept',
+    to: peerId,
+    request,
+    senderCode: self.code,
+    receiverCode: peerCode,
+    now,
+  });
+}
+
+export function addFriend(store, { self, peer, now = Date.now() } = {}) {
+  self = checkSelf(self);
+  const peerId = bytes(peer?.id, ID, 'peer.id');
+  const peerCode = bytes(peer?.code, CODE, 'peer.code');
+  return inTransaction(store, () => {
+    const friend = row(store, peerId);
+    if (friend?.state === 'friend') {
+      if (friend.code !== codeText(peerCode)) {
+        throw format('this friend has a different code; a key change is confirmed, not added');
+      }
+      return { outcome: 'already-friends', request: friend.outstanding_request ?? null };
+    }
+    const request = randomBytes(ID);
+    store.db
+      .prepare(
+        `INSERT INTO friends (id, code, pinned_keys, previous_keys, address, state, owner_added_at, outstanding_request)
+         VALUES (?, ?, NULL, NULL, NULL, 'added', ?, ?)
+         ON CONFLICT (id) DO UPDATE SET code = excluded.code,
+           pinned_keys = NULL, previous_keys = NULL, address = NULL,
+           state = 'added',
+           owner_added_at = excluded.owner_added_at,
+           outstanding_request = excluded.outstanding_request`,
+      )
+      .run(idText(peerId), codeText(peerCode), now, hex(request));
+    queue(store, {
+      requestId: hex(request),
+      kind: 'hello',
+      to: peerId,
+      request,
+      senderCode: self.code,
+      receiverCode: peerCode,
+      now,
+    });
+    // A kept hello is never stale here: a removal drops kept hellos, and a
+    // hello created before the removal is refused, not kept. The receiver
+    // code is checked again in case our own code changed (issue 18).
+    let outcome = 'added';
+    for (const kept of keptRows(store, peerId)) {
+      const data = JSON.parse(kept.data);
+      const ok =
+        kept.expires > now &&
+        data.senderCode === hex(peerCode) &&
+        data.receiverCode === hex(self.code);
+      if (!ok) continue;
+      outcome = 'friend';
+      queueAccept(store, { self, peerId, peerCode, request: Buffer.from(data.request, 'hex'), now });
+    }
+    if (outcome === 'friend') {
+      setFriend(store, peerId, { code: codeText(peerCode), keys: peer?.keys, address: peer?.address, now });
+    }
+    store.db.prepare('DELETE FROM pending WHERE kind = ? AND from_id = ?').run(KEPT, idText(peerId));
+    return { outcome, request: hex(request) };
+  });
+}
+
+export function removeFriend(store, { peerId, now = Date.now() } = {}) {
+  peerId = bytes(peerId, ID, 'peerId');
+  return inTransaction(store, () => {
+    if (!row(store, peerId) && keptRows(store, peerId).length === 0) return { outcome: 'unknown' };
+    store.db
+      .prepare(
+        `INSERT INTO friends (id, state, removed_at) VALUES (?, 'removed', ?)
+         ON CONFLICT (id) DO UPDATE SET state = 'removed', owner_added_at = NULL,
+           outstanding_request = NULL, pinned_keys = NULL, previous_keys = NULL,
+           address = NULL, removed_at = excluded.removed_at`,
+      )
+      .run(idText(peerId), now);
+    // Kept hellos, waiting notices (issue 13) and pending rotations (issue 18) go too.
+    store.db
+      .prepare(`DELETE FROM pending WHERE kind IN (?, 'waiting-notice', ?) AND from_id = ?`)
+      .run(KEPT, PENDING_ROTATE, idText(peerId));
+    store.db
+      .prepare(
+        `UPDATE outbox SET status = 'done', result = ?
+         WHERE status = 'pending' AND kind IN ('hello', 'accept', 'rotate')
+           AND json_extract(payload, '$.to') = ?`,
+      )
+      .run(JSON.stringify({ status: 'cancelled' }), hex(peerId));
+    return { outcome: 'removed' };
+  });
+}
+
+// The checks every hello and accept goes through first, in this order.
+function precheck(self, m, friend, now) {
+  if (!m.to.equals(self.id) || !m.receiverCode.equals(self.code)) return 'not-for-us';
+  if (m.expires <= now) return 'expired';
+  if (stale(friend, m.created)) return 'stale';
+  return null;
+}
+
+export function receiveHello(store, { self, message, now = Date.now(), keys, address } = {}) {
+  self = checkSelf(self);
+  const m = checkMessage(message, 'hello');
+  return inTransaction(store, () => {
+    const friend = row(store, m.from);
+    const refused = precheck(self, m, friend, now);
+    if (refused) return { outcome: refused };
+    if (friend?.owner_added_at == null) {
+      store.db.prepare('DELETE FROM pending WHERE kind = ? AND expires <= ?').run(KEPT, now);
+      const [kept] = keptRows(store, m.from);
+      if (kept) {
+        if (kept.message_id === hex(m.id)) return { outcome: 'kept' };
+        if (m.created <= kept.created) return { outcome: 'superseded' };
+        store.db.prepare('DELETE FROM pending WHERE message_id = ?').run(kept.message_id);
+      } else {
+        const { n } = store.db.prepare('SELECT count(*) AS n FROM pending WHERE kind = ?').get(KEPT);
+        if (n >= MAX_KEPT_HELLOS) return { outcome: 'full' };
+      }
+      // A peer clock running ahead cannot stretch the kept hello.
+      store.db
+        .prepare(
+          `INSERT INTO pending (message_id, kind, from_id, created, expires, data)
+           VALUES (?, ?, ?, ?, ?, ?)`,
+        )
+        .run(
+          hex(m.id),
+          KEPT,
+          idText(m.from),
+          m.created,
+          Math.min(m.expires, now + KEPT_MAX_MS),
+          JSON.stringify({
+            request: hex(m.request),
+            senderCode: hex(m.senderCode),
+            receiverCode: hex(m.receiverCode),
+          }),
+        );
+      return { outcome: 'kept' };
+    }
+    if (friend.code !== codeText(m.senderCode)) return { outcome: 'code-mismatch' };
+    const already = friend.state === 'friend';
+    if (!already) setFriend(store, m.from, { code: friend.code, keys, address, now });
+    queueAccept(store, { self, peerId: m.from, peerCode: m.senderCode, request: m.request, now });
+    return { outcome: already ? 'already-friends' : 'friend' };
+  });
+}
+
+export function receiveAccept(store, { self, message, now = Date.now(), keys, address } = {}) {
+  self = checkSelf(self);
+  const m = checkMessage(message, 'accept');
+  return inTransaction(store, () => {
+    const friend = row(store, m.from);
+    const refused = precheck(self, m, friend, now);
+    if (refused) return { outcome: refused };
+    if (friend?.owner_added_at == null) return { outcome: 'not-added' };
+    if (friend.code !== codeText(m.senderCode)) return { outcome: 'code-mismatch' };
+    if (friend.outstanding_request !== hex(m.request)) return { outcome: 'unknown-request' };
+    if (friend.state === 'friend') return { outcome: 'already-friends' };
+    setFriend(store, m.from, { code: friend.code, keys, address, now });
+    return { outcome: 'friend' };
+  });
+}
+
+export function isFriend(store, peerId) {
+  return row(store, bytes(peerId, ID, 'peerId'))?.state === 'friend';
+}
+
+export function requireFriend(store, peerId) {
+  if (!isFriend(store, peerId)) throw refusal(NOT_FRIENDS, 'not friends yet');
+}
+
+export function getFriend(store, peerId) {
+  const friend = row(store, bytes(peerId, ID, 'peerId'));
+  if (!friend) return null;
+  return {
+    id: friend.id,
+    code: friend.code ?? null,
+    friend: friend.state === 'friend',
+    ownerAddedAt: friend.owner_added_at ?? null,
+    removedAt: friend.removed_at ?? null,
+    outstandingRequest: friend.outstanding_request ?? null,
+  };
+}
+
+export function keptHellos(store, peerId) {
+  return keptRows(store, bytes(peerId, ID, 'peerId')).map((kept) => ({
+    messageId: kept.message_id,
+    request: JSON.parse(kept.data).request,
+    created: kept.created,
+    expires: kept.expires,
+  }));
+}
+
+export function friendKeys(store, peerId) {
+  const id = peerIdText(peerId);
+  const friend = store.db.prepare('SELECT pinned_keys, previous_keys, address FROM friends WHERE id = ?').get(id);
+  if (!friend) return null;
+  return {
+    pinned: decodeKeys(friend.pinned_keys),
+    previous: decodeKeys(friend.previous_keys),
+    address: friend.address ?? null,
+  };
+}
+
+export function pinnedKeys(store, peerId, { now = Date.now() } = {}) {
+  const id = peerIdText(peerId);
+  const friend = store.db.prepare('SELECT code, pinned_keys FROM friends WHERE id = ?').get(id);
+  if (!friend) return null;
+  const pinned = decodeKeys(friend.pinned_keys);
+  if (pinned) return pinned;
+  const card = matchingCard(store, id, friend.code, now);
+  return card ? card.keys : null;
+}
+
+export function pinnedAddress(store, peerId, { now = Date.now() } = {}) {
+  const id = peerIdText(peerId);
+  const friend = store.db.prepare('SELECT code, address FROM friends WHERE id = ?').get(id);
+  if (!friend) return null;
+  if (friend.address != null) return friend.address;
+  const card = matchingCard(store, id, friend.code, now);
+  return card ? card.address : null;
+}
+
+export function receiveRotate(store, { self, message, card, now = Date.now() } = {}) {
+  const selfId = bytes(self?.id, ID, 'self.id');
+  if (message === null || typeof message !== 'object' || message.kind !== 'rotate') {
+    throw format('expected a rotate');
+  }
+  const from = bytes(message.from, ID, 'from');
+  const to = bytes(message.to, ID, 'to');
+  const id = bytes(message.id, ID, 'id');
+  for (const name of ['created', 'expires']) {
+    if (!Number.isSafeInteger(message[name]) || message[name] < 0) {
+      throw format(`${name} must be a non-negative safe integer`);
+    }
+  }
+  if (card === null || typeof card !== 'object') throw format('card must be an object');
+  if (typeof card.code !== 'string' || !CODE_TEXT.test(card.code)) throw format('card.code must be a 52-character friend code');
+  if (!Number.isSafeInteger(card.expires) || card.expires < 0) throw format('card.expires must be a non-negative safe integer');
+  const encodedKeys = encodeKeys(card.keys);
+  const fromId = idText(from);
+
+  return inTransaction(store, () => {
+    if (!to.equals(selfId)) return { outcome: 'not-for-us' };
+    if (now >= message.expires || now >= card.expires) return { outcome: 'expired' };
+    const friend = row(store, from);
+    if (friend?.state !== 'friend') return { outcome: 'not-friends' };
+    if (stale(friend, message.created)) return { outcome: 'stale' };
+    if (card.code === friend.code) return { outcome: 'same-keys' };
+
+    store.db.prepare('DELETE FROM pending WHERE kind = ? AND expires <= ?').run(PENDING_ROTATE, now);
+    const existing = store.db
+      .prepare('SELECT message_id, created FROM pending WHERE kind = ? AND from_id = ?')
+      .get(PENDING_ROTATE, fromId);
+    if (existing) {
+      if (existing.message_id === hex(id)) return { outcome: 'pending' };
+      if (message.created <= existing.created) return { outcome: 'superseded' };
+      store.db.prepare('DELETE FROM pending WHERE kind = ? AND from_id = ?').run(PENDING_ROTATE, fromId);
+    }
+    const expires = Math.min(message.expires, card.expires, now + KEPT_MAX_MS);
+    const data = JSON.stringify({
+      code: card.code,
+      address: card.address ?? null,
+      account: card.account ?? null,
+      cardCreated: card.created ?? null,
+      cardExpires: card.expires,
+      keys: encodedKeys.toString('base64'),
+      cardData: card.data instanceof Uint8Array ? Buffer.from(card.data).toString('base64') : null,
+    });
+    store.db
+      .prepare(
+        `INSERT INTO pending (message_id, kind, from_id, created, expires, data)
+         VALUES (?, ?, ?, ?, ?, ?)`,
+      )
+      .run(hex(id), PENDING_ROTATE, fromId, message.created, expires, data);
+    return { outcome: 'pending' };
+  });
+}
+
+export function pendingRotations(store, { peerId, now = Date.now() } = {}) {
+  const rows =
+    peerId !== undefined
+      ? store.db
+          .prepare(
+            `SELECT p.message_id, p.from_id, p.created, p.expires, p.data
+             FROM pending p JOIN friends f ON f.id = p.from_id
+             WHERE p.kind = ? AND p.from_id = ? AND p.expires > ? AND f.state = 'friend'
+             ORDER BY p.created, p.message_id`,
+          )
+          .all(PENDING_ROTATE, peerIdText(peerId), now)
+      : store.db
+          .prepare(
+            `SELECT p.message_id, p.from_id, p.created, p.expires, p.data
+             FROM pending p JOIN friends f ON f.id = p.from_id
+             WHERE p.kind = ? AND p.expires > ? AND f.state = 'friend'
+             ORDER BY p.from_id, p.created, p.message_id`,
+          )
+          .all(PENDING_ROTATE, now);
+  const out = [];
+  for (const r of rows) {
+    const data = JSON.parse(r.data);
+    if (typeof data.cardExpires === 'number' && now >= data.cardExpires) continue;
+    out.push({
+      id: r.from_id,
+      messageId: r.message_id,
+      code: data.code,
+      address: data.address ?? null,
+      account: data.account ?? null,
+      created: r.created,
+      expires: r.expires,
+    });
+  }
+  return out;
+}
+
+export function pendingRotateKeys(store, peerId, { now = Date.now() } = {}) {
+  const id = peerIdText(peerId);
+  const row = store.db
+    .prepare(
+      `SELECT p.expires, p.data FROM pending p JOIN friends f ON f.id = p.from_id
+       WHERE p.kind = ? AND p.from_id = ? AND p.expires > ? AND f.state = 'friend'
+       ORDER BY p.created DESC, p.message_id DESC LIMIT 1`,
+    )
+    .get(PENDING_ROTATE, id, now);
+  if (!row) return null;
+  const data = JSON.parse(row.data);
+  if (typeof data.cardExpires === 'number' && now >= data.cardExpires) return null;
+  const keys = decodeKeys(Buffer.from(data.keys, 'base64'));
+  if (!keys) return null;
+  return { keys, code: data.code, expires: row.expires };
+}
+
+export function confirmRotation(store, { code, now, clock = Date.now } = {}) {
+  if (typeof code !== 'string') throw format('code must be a 52-character base32 friend code');
+  const wanted = code.trim().toUpperCase();
+  if (!CODE_TEXT.test(wanted)) throw format('code must be a 52-character base32 friend code');
+
+  return inTransaction(store, () => {
+    const at = now === undefined ? clock() : now;
+    store.db.prepare('DELETE FROM pending WHERE kind = ? AND expires <= ?').run(PENDING_ROTATE, at);
+    const rows = store.db
+      .prepare('SELECT message_id, from_id, expires, data FROM pending WHERE kind = ? AND expires > ?')
+      .all(PENDING_ROTATE, at);
+    let found = null;
+    for (const r of rows) {
+      const data = JSON.parse(r.data);
+      if (data.code === wanted) {
+        found = { row: r, data };
+        break;
+      }
+    }
+    if (!found) return { outcome: 'not-found' };
+    const { row: r, data } = found;
+    if (typeof data.cardExpires === 'number' && at >= data.cardExpires) {
+      store.db.prepare('DELETE FROM pending WHERE message_id = ? AND kind = ?').run(r.message_id, PENDING_ROTATE);
+      return { outcome: 'not-found' };
+    }
+    const friend = store.db.prepare('SELECT * FROM friends WHERE id = ?').get(r.from_id);
+    if (friend?.state !== 'friend') {
+      store.db.prepare('DELETE FROM pending WHERE message_id = ? AND kind = ?').run(r.message_id, PENDING_ROTATE);
+      return { outcome: 'not-found' };
+    }
+    const oldKeys = pinnedKeys(store, r.from_id, { now: at });
+    const newKeysBlob = Buffer.from(data.keys, 'base64');
+    if (decodeKeys(newKeysBlob) === null) throw format('pending rotation holds damaged keys');
+    const prevBlob = oldKeys ? encodeKeys(oldKeys) : friend.pinned_keys ?? null;
+    store.db
+      .prepare(
+        `UPDATE friends SET code = ?, pinned_keys = ?, previous_keys = ?, address = ? WHERE id = ?`,
+      )
+      .run(data.code, newKeysBlob, prevBlob, data.address ?? friend.address ?? null, r.from_id);
+    if (typeof data.cardData === 'string') {
+      const card = readCard({ data: Buffer.from(data.cardData, 'base64'), attributes: CARD_ATTRS });
+      storeCard(store, card);
+    }
+    store.db.prepare('DELETE FROM pending WHERE kind = ? AND from_id = ?').run(PENDING_ROTATE, r.from_id);
+    return {
+      outcome: 'confirmed',
+      id: r.from_id,
+      code: data.code,
+      previousCode: friend.code,
+      address: data.address ?? friend.address ?? null,
+      account: data.account ?? null,
+    };
+  });
+}

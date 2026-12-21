@@ -1,0 +1,16 @@
+{
+  "name": "agent-msg",
+  "owner": { "name": "qiragu" },
+  "metadata": {
+    "description": "Short notices between one person's AI agents over Google Pub/Sub (GitHub Copilot desktop app only).",
+    "version": "0.1.0"
+  },
+  "plugins": [
+    {
+      "name": "agent-msg",
+      "description": "Short notices between one person's AI agents over Google Pub/Sub (GitHub Copilot desktop app only).",
+      "version": "0.1.0",
+      "source": "./plugins/copilot"
+    }
+  ]
+}

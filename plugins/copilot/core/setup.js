@@ -1,0 +1,758 @@
+// Setup and doctor (issue 12; spec harness-plugins "Setup and doctor",
+// identity-and-friends "One identity per person, machine and harness",
+// message-delivery "Each identity has a lasting inbox in Google"; design.md
+// "Google Cloud layout", "Each plugin" and "On each machine").
+//
+// setup() makes one identity for one harness on this machine:
+// - Phase 1 checks everything and writes nothing: Node 26, gcloud and its
+//   login (and the robot, when one is set), Pub/Sub, and any subscription a
+//   stopped run left behind (the full check of core/subscriptions.js). Every
+//   problem found is returned.
+// - Phase 2 writes, each step skipped when already done, so a run that
+//   stopped at any step is finished by running setup again: identity.json,
+//   config.json, store.db, the inbox inbox-<id> (filter attributes.to =
+//   "<id>"), the directory reader dir-<id> (joinDirectory, which seeks back
+//   once), the card (under the lease; it waits, with a bound, for a lease
+//   another process holds, and never reports success without a card), and for
+//   Antigravity and Orca the absolute paths of Node 26 and of gcloud's
+//   folder, which Antigravity's sidecar (start.sh) and Orca's plugin worker
+//   read to start the mailroom on Node 26.
+// - What was last published (project, address, account, friend code) is
+//   recorded in the store, apart from config.json: a changed project, address
+//   or account publishes again.
+//
+// doctor() reports what is there and what is wrong, and changes nothing:
+// no file or folder made, no mode fixed, store.db opened read-only, and only
+// getSubscription asked of Google.
+//
+// gcloud runs only to read the active account and, through the token helper,
+// to get access tokens, always through runCommand of core/gcloud-tokens.js.
+// Tokens never leave the helper and Pub/Sub's headers: no result, problem or
+// error here carries a token or gcloud's output.
+
+import fs from 'node:fs';
+import os from 'node:os';
+import path from 'node:path';
+import { randomBytes } from 'node:crypto';
+import { setTimeout as delay } from 'node:timers/promises';
+import { DatabaseSync } from 'node:sqlite';
+import { agentMsgDir, loadOrCreateIdentity, readIdentity, IDENTITY_FILE } from './identity.js';
+import { createTokenHelper, runCommand } from './gcloud-tokens.js';
+import { createPubSub, inboxFilter } from './pubsub.js';
+import { openStore } from './store.js';
+import { Lease } from './lease.js';
+import {
+  cardKeys,
+  directorySubscription,
+  getCard,
+  joinDirectory,
+  publishCard,
+  publishedCard,
+  CARD_REFRESH_MS,
+  DIRECTORY_TOPIC,
+} from './directory.js';
+import { subscriptionProblems } from './subscriptions.js';
+import { friendCode } from './friend-code.js';
+import { idText } from './friends.js';
+import { DEFAULT_FALLBACK, fallbackFromConfig, readFallback, isName } from './chats.js';
+
+export const HARNESSES = Object.freeze(['claude-code', 'codex', 'orca', 'antigravity']);
+export const DEFAULT_PROJECT = 'my-gcp-project';
+export const MESSAGES_TOPIC = 'messages';
+export const CONFIG_FILE = 'config.json';
+
+const STORE_FILE = 'store.db';
+const NODE_PATH_FILE = 'node-path';
+const GCLOUD_DIR_FILE = 'gcloud-dir';
+const PROBE = 'agent-msg-setup-check';
+const NEED_NODE = 26;
+const FALLBACK_QUESTION = 'Which name receives notices that match no one? [main] ';
+const ID_TEXT = /^[a-z2-7]{26}$/;
+const LEASE_TAKEOVER_MS = 45_000; // as core/lease.js: a heartbeat older than this is a stopped mailroom
+const LOGIN = 'run: gcloud auth login';
+
+export function inboxSubscription(id) {
+  if (typeof id === 'string') {
+    if (!ID_TEXT.test(id)) throw new TypeError('inboxSubscription needs 16 bytes or 26 lowercase base32 characters');
+    return `inbox-${id}`;
+  }
+  if (!(id instanceof Uint8Array) || id.length !== 16) {
+    throw new TypeError('inboxSubscription needs 16 bytes or 26 lowercase base32 characters');
+  }
+  return `inbox-${idText(id)}`;
+}
+
+function needHarness(harness, fn) {
+  if (!HARNESSES.includes(harness)) throw new TypeError(`${fn} needs a harness: one of ${HARNESSES.join(', ')}`);
+}
+
+const runSetup = (harness) => `run agent-msg setup --harness ${harness}`;
+
+// ------------------------------------------------------------ small helpers
+
+const major = (version) => Number(/^v?(\d+)\./.exec(String(version))?.[1] ?? NaN);
+
+// Lowercase, every run of other characters one dash, no dash at either end,
+// at most 32 characters.
+function clean(text) {
+  return String(text ?? '')
+    .toLowerCase()
+    .replace(/[^a-z0-9-]+/g, '-')
+    .replace(/^-+|-+$/g, '')
+    .slice(0, 32)
+    .replace(/-+$/, '');
+}
+
+function executable(file, platform) {
+  try {
+    if (!fs.statSync(file).isFile()) return false;
+    if (platform !== 'win32') fs.accessSync(file, fs.constants.X_OK);
+    return true;
+  } catch {
+    return false;
+  }
+}
+
+const namesOf = (name, platform) => (platform === 'win32' ? [`${name}.exe`, `${name}.cmd`, name] : [name]);
+
+// Every executable called `name` on PATH, in PATH order, as an absolute path:
+// a relative PATH entry is resolved against the current folder (links are
+// not resolved).
+function onPath(name, env, platform) {
+  const found = [];
+  for (const dir of String(env.PATH ?? env.Path ?? '').split(path.delimiter)) {
+    if (!dir) continue;
+    for (const n of namesOf(name, platform)) {
+      const file = path.resolve(dir, n);
+      if (executable(file, platform)) found.push(file);
+    }
+  }
+  return found;
+}
+
+function findGcloud(gcloud, env, platform) {
+  if (gcloud.includes('/') || gcloud.includes(path.sep)) {
+    const file = path.resolve(gcloud);
+    return executable(file, platform) ? file : null;
+  }
+  return onPath(gcloud, env, platform)[0] ?? null;
+}
+
+async function nodeVersionOf(file, env, platform) {
+  try {
+    const out = (await runCommand(file, ['--version'], { env, timeoutMs: 10_000, platform })).trim();
+    return /^v\d+\.\d+\.\d+/.test(out) ? out : null;
+  } catch {
+    return null;
+  }
+}
+
+// The first `node` on PATH that is Node 26 or newer.
+async function findNode(env, platform) {
+  for (const file of onPath('node', env, platform)) {
+    const version = await nodeVersionOf(file, env, platform);
+    if (version && major(version) >= NEED_NODE) return file;
+  }
+  return null;
+}
+
+const subscriptionProblem = (name, wrong, { project, harness }) =>
+  `subscription ${name} is not right: ${wrong.join('; ')}. Delete it ` +
+  `(gcloud pubsub subscriptions delete ${name} --project ${project}) and ${runSetup(harness)} again.`;
+
+// A subscription that answered 404 right after its create may still exist:
+// Google can answer 404 for about 10 s (design.md). Read it again every
+// pollMs for at most waitMs.
+async function readAgain(pubsub, name, { sleep, waitMs, pollMs }) {
+  for (let waited = 0; ; waited += pollMs) {
+    const sub = await pubsub.getSubscription(name);
+    if (sub !== null) return sub;
+    if (waited + pollMs > waitMs) return null;
+    await sleep(pollMs);
+  }
+}
+
+function readConfig(dir) {
+  const file = path.join(dir, CONFIG_FILE);
+  if (!fs.existsSync(file)) return { config: null };
+  let parsed;
+  try {
+    parsed = JSON.parse(fs.readFileSync(file, 'utf8'));
+  } catch {
+    return { damaged: `${file} is not valid JSON: fix or delete it, then run setup again.` };
+  }
+  if (parsed === null || typeof parsed !== 'object' || Array.isArray(parsed)) {
+    return { damaged: `${file} does not hold a setup: fix or delete it, then run setup again.` };
+  }
+  return { config: parsed };
+}
+
+const text = (value) => (typeof value === 'string' && value ? value : undefined);
+
+// Writes a file whole, owner-only: a private temporary file, then a rename.
+// Only when its content changes; returns whether it wrote.
+function writeIfChanged(file, content) {
+  try {
+    if (fs.readFileSync(file, 'utf8') === content) return false;
+  } catch (error) {
+    if (error.code !== 'ENOENT') throw error;
+  }
+  const tmp = `${file}.${process.pid}.${randomBytes(6).toString('hex')}.tmp`;
+  const fd = fs.openSync(tmp, 'wx', 0o600);
+  try {
+    if (process.platform !== 'win32') fs.fchmodSync(fd, 0o600);
+    fs.writeFileSync(fd, content);
+    fs.fsyncSync(fd);
+  } finally {
+    fs.closeSync(fd);
+  }
+  try {
+    fs.renameSync(tmp, file);
+  } catch (error) {
+    fs.rmSync(tmp, { force: true });
+    throw error;
+  }
+  return true;
+}
+
+function defaults(options) {
+  return {
+    home: options.home ?? os.homedir(),
+    env: options.env ?? process.env,
+    gcloud: options.gcloud ?? 'gcloud',
+    platform: options.platform ?? process.platform,
+    nodeVersion: options.nodeVersion ?? process.versions.node,
+    now: options.now ?? Date.now,
+    sleep: options.sleep ?? delay,
+    existsPollMs: options.existsPollMs ?? 1000,
+  };
+}
+
+function pubsubFactory(makePubSub, tokens) {
+  return makePubSub ?? (({ project, account, impersonate }) => createPubSub({ project, account, impersonate, tokens }));
+}
+
+const gcloudMissing = (gcloud) => `${gcloud} was not found: install the Google Cloud CLI (gcloud), sign in, then run setup again.`;
+const nodeTooOld = (version) => `this is Node ${version}; agent-msg needs Node 26 or newer.`;
+// gcloud ran and refused (reason 'exit') is a login or role problem; anything
+// else (could not start, stopped, an unsafe argument, unreadable output) is
+// gcloud itself not running, with its reason.
+const gcloudBroken = (error) => `gcloud could not be run (${error?.message ?? error}): check the gcloud install, then run setup again.`;
+
+// What a card says, and what the store recorded as last published.
+const wantedCard = ({ project, address, label, code }) => ({ project, address, account: label, code });
+const sameCard = (a, b) =>
+  a !== null && b !== null && a.project === b.project && a.address === b.address && a.account === b.account && a.code === b.code;
+
+
+const sameKeys = (a, b) => Object.keys(b).every((k) => a?.[k] && Buffer.from(a[k]).equals(Buffer.from(b[k])));
+
+// The card is fresh when the store's record of the last publish is exactly
+// the wanted card, and the identity's own card is there, unexpired, less
+// than a day old, with the same address, account and keys.
+function cardFresh(store, { identity, wanted, now }) {
+  if (!sameCard(publishedCard(store), wanted)) return false;
+  const own = getCard(store, { id: identity.id }, { now });
+  return (
+    own !== null &&
+    !own.stale &&
+    now - own.created < CARD_REFRESH_MS &&
+    own.address === wanted.address &&
+    own.account === wanted.account &&
+    sameKeys(own.keys, cardKeys(identity))
+  );
+}
+
+// ------------------------------------------------------------ setup
+
+export async function setup(options = {}) {
+  const { harness } = options;
+  needHarness(harness, 'setup');
+  const { home, env, gcloud, platform, nodeVersion, now, sleep, existsPollMs } = defaults(options);
+  const existsWaitMs = options.existsWaitMs ?? 30_000;
+  const leaseWaitMs = options.leaseWaitMs ?? 60_000;
+  const leasePollMs = options.leasePollMs ?? 1000;
+  const dir = agentMsgDir(harness, { home });
+  const problems = [];
+
+  // ---------------- phase 1: checks; nothing is written
+
+  const saved = readConfig(dir);
+  if (saved.damaged) problems.push(saved.damaged);
+  const prior = saved.config ?? {};
+
+  const person = options.person ?? text(prior.person) ?? clean(options.username ?? os.userInfo().username);
+  const machine =
+    options.machine ?? text(prior.machine) ?? clean(String(options.hostname ?? os.hostname()).replace(/\.local$/i, ''));
+  const project = options.project ?? text(prior.project) ?? DEFAULT_PROJECT;
+  let account = options.account ?? text(prior.account);
+  const robot = options.robot ?? text(prior.robot) ?? null;
+  // The fallback name whose home chat receives notices for names nobody set
+  // up (design.md "Names, the fallback and the first question").
+  let givenFallback;
+  const hasExplicitFallback = options.fallback !== undefined || options.botFather !== undefined;
+  if (options.fallback !== undefined && options.botFather !== undefined) {
+    if (options.fallback !== options.botFather) {
+      problems.push('fallback and --bot-father disagree: give only --fallback.');
+    }
+    givenFallback = options.fallback;
+  } else if (options.fallback !== undefined) {
+    givenFallback = options.fallback;
+  } else if (options.botFather !== undefined) {
+    givenFallback = options.botFather;
+  }
+  const recordedFallback = fallbackFromConfig(prior) ?? undefined;
+  let fallback = hasExplicitFallback ? givenFallback : recordedFallback;
+  let fallbackDefaulted = false;
+  if (hasExplicitFallback && !isName(givenFallback)) {
+    problems.push(`fallback "${givenFallback}" must be 1 to 32 of a-z, 0-9 and -: give --fallback.`);
+  }
+  if (!isName(person)) problems.push(`person "${person}" must be 1 to 32 of a-z, 0-9 and -: give --person.`);
+  if (!isName(machine)) problems.push(`machine "${machine}" must be 1 to 32 of a-z, 0-9 and -: give --machine.`);
+
+  if (!(major(nodeVersion) >= NEED_NODE)) problems.push(nodeTooOld(nodeVersion));
+
+  let nodePath = null;
+  let gcloudDir = null;
+  const gcloudPath = findGcloud(gcloud, env, platform);
+  if (harness === 'antigravity' || harness === 'orca') {
+    nodePath = await findNode(env, platform);
+    const who = harness === 'orca' ? 'Orca' : 'Antigravity';
+    if (!nodePath) problems.push(`no Node 26 or newer was found on PATH: the ${who} mailroom needs it. Install Node 26.`);
+    if (gcloudPath) gcloudDir = path.dirname(gcloudPath);
+  }
+
+  const tokens = gcloudPath ? createTokenHelper({ command: gcloudPath, env, platform }) : null;
+  let signedIn = false;
+  if (!gcloudPath) {
+    problems.push(gcloudMissing(gcloud));
+  } else {
+    let runs = true;
+    if (!account) {
+      try {
+        account = (await runCommand(gcloudPath, ['config', 'get-value', 'account'], { env, platform })).trim();
+        if (!account) problems.push(`gcloud is not signed in: ${LOGIN}`);
+      } catch (error) {
+        runs = false;
+        problems.push(
+          error?.reason === 'exit'
+            ? `gcloud could not say which account is signed in (${error.message}): ${LOGIN}`
+            : gcloudBroken(error),
+        );
+      }
+    }
+    if (account && runs) {
+      try {
+        await tokens.accessToken({ account });
+        signedIn = true;
+      } catch (error) {
+        problems.push(error?.reason === 'exit' ? `gcloud has no valid login for ${account}: ${LOGIN}` : gcloudBroken(error));
+      }
+    }
+    if (signedIn && robot) {
+      try {
+        await tokens.accessToken({ account, impersonate: robot });
+      } catch (error) {
+        problems.push(
+          error?.reason === 'exit'
+            ? `${account} cannot act as the robot account ${robot}: check its name, and give ${account} ` +
+                `the Service Account Token Creator role on it.`
+            : gcloudBroken(error),
+        );
+      }
+    }
+  }
+
+  let known = null; // an identity a stopped run left
+  try {
+    known = readIdentity(dir);
+  } catch (error) {
+    problems.push(`${error.message}: the identity is damaged; setup does not replace it.`);
+  }
+
+  const makePubSub = pubsubFactory(options.makePubSub, tokens);
+  let owner = null;
+  let foundInbox = false;
+  if (signedIn) {
+    owner = makePubSub({ project, account });
+    try {
+      if (known) {
+        const id = idText(known.id);
+        for (const [name, spec, isInbox] of [
+          [inboxSubscription(id), { topic: MESSAGES_TOPIC, filter: inboxFilter(id) }, true],
+          [directorySubscription(id), { topic: DIRECTORY_TOPIC }, false],
+        ]) {
+          const sub = await owner.getSubscription(name);
+          if (!sub) continue;
+          const wrong = subscriptionProblems(sub, { project, name, ...spec });
+          if (wrong.length) problems.push(subscriptionProblem(name, wrong, { project, harness }));
+          else if (isInbox) foundInbox = true;
+        }
+      } else {
+        await owner.getSubscription(PROBE);
+      }
+    } catch (error) {
+      problems.push(`Pub/Sub in project ${project} did not answer as it should (${error.message}).`);
+    }
+  }
+
+  if (!hasExplicitFallback && fallback === undefined && problems.length === 0) {
+    if (typeof options.ask === 'function') {
+      const answer = await options.ask(FALLBACK_QUESTION);
+      if (answer !== undefined && answer !== null && typeof answer !== 'string') {
+        problems.push(`fallback "${answer}" must be 1 to 32 of a-z, 0-9 and -: give --fallback.`);
+      } else {
+        const trimmed = typeof answer === 'string' ? answer.trim() : '';
+        fallback = trimmed === '' ? DEFAULT_FALLBACK : trimmed;
+        if (!isName(fallback)) {
+          problems.push(`fallback "${fallback}" must be 1 to 32 of a-z, 0-9 and -: give --fallback.`);
+        }
+      }
+    } else {
+      fallback = DEFAULT_FALLBACK;
+      fallbackDefaulted = true;
+    }
+  }
+
+  if (problems.length > 0) return { ok: false, problems, changes: [] };
+
+  // ---------------- phase 2: writes, each skipped when already done
+
+  const changes = [];
+  let configWritten = false;
+  const stopped = (problem) => ({
+    ok: false,
+    incomplete: true,
+    problems: [problem],
+    changes,
+    ...(configWritten ? { fallback, fallbackDefaulted } : {}),
+  });
+  let step = 'identity';
+  let store = null;
+  let lease = null;
+  try {
+    const hadIdentity = fs.existsSync(path.join(dir, IDENTITY_FILE));
+    const identity = loadOrCreateIdentity(dir);
+    if (!hadIdentity) changes.push('identity');
+    const id = idText(identity.id);
+    const code = friendCode({ id: identity.id, ...cardKeys(identity) });
+    const address = `${person}/${machine}/${harness}`;
+    const label = robot ?? account;
+
+    step = 'config';
+    const config = { v: 1, harness, person, machine, project, account, robot, fallback };
+    if (writeIfChanged(path.join(dir, CONFIG_FILE), `${JSON.stringify(config, null, 2)}\n`)) changes.push('config');
+    configWritten = true;
+
+    step = 'store';
+    const storeFile = path.join(dir, STORE_FILE);
+    const hadStore = fs.existsSync(storeFile);
+    store = openStore(storeFile);
+    if (!hadStore) changes.push('store');
+
+    step = 'inbox';
+    if (!foundInbox) {
+      const name = inboxSubscription(id);
+      const spec = { topic: MESSAGES_TOPIC, filter: inboxFilter(id) };
+      try {
+        await owner.createSubscription(name, spec);
+        changes.push('inbox');
+      } catch (error) {
+        if (error?.code !== 'ALREADY_EXISTS') throw error;
+        const sub = await readAgain(owner, name, { sleep, waitMs: existsWaitMs, pollMs: existsPollMs });
+        if (sub === null) throw new Error(`${name} exists but could not be read`);
+        const wrong = subscriptionProblems(sub, { project, name, ...spec });
+        if (wrong.length) throw new Error(subscriptionProblem(name, wrong, { project, harness }));
+      }
+    }
+
+    step = 'directory';
+    const joined = await joinDirectory({
+      pubsub: owner,
+      store,
+      subscription: directorySubscription(id),
+      self: id,
+      project,
+      now: now(),
+      sleep,
+      existsWaitMs,
+      existsPollMs,
+    });
+    if (joined.created) changes.push('directory');
+
+    step = 'card';
+    const wanted = wantedCard({ project, address, label, code });
+    let card = null;
+    if (cardFresh(store, { identity, wanted, now: now() })) card = 'fresh';
+    lease = new Lease(store);
+    for (let waited = 0; card === null; waited += leasePollMs) {
+      if (lease.tryAcquire()) {
+        const publisher = makePubSub({ project, account, impersonate: robot ?? undefined });
+        // The record goes in the commit that stores the card (core/directory.js).
+        await publishCard({ lease, pubsub: publisher, identity, address, account: label, now: now(), project });
+        card = 'published';
+        changes.push('card');
+        break;
+      }
+      if (waited + leasePollMs > leaseWaitMs) {
+        return stopped(
+          `setup is not finished: the card is not published. Another process holds the mailroom lease ` +
+            `(a running mailroom, or one that stopped less than ${LEASE_TAKEOVER_MS / 1000} s ago) and did not ` +
+            `publish this card while setup waited: run setup again.`,
+        );
+      }
+      await sleep(leasePollMs);
+      if (cardFresh(store, { identity, wanted, now: now() })) card = 'mailroom';
+    }
+
+    if (harness === 'antigravity' || harness === 'orca') {
+      step = 'node-path';
+      if (writeIfChanged(path.join(dir, NODE_PATH_FILE), `${nodePath}\n`)) changes.push('node-path');
+      step = 'gcloud-dir';
+      if (writeIfChanged(path.join(dir, GCLOUD_DIR_FILE), `${gcloudDir}\n`)) changes.push('gcloud-dir');
+    }
+
+    return {
+      ok: true,
+      problems: [],
+      harness,
+      id,
+      code,
+      address,
+      project,
+      account,
+      robot,
+      fallback,
+      fallbackDefaulted,
+      card,
+      changes,
+      alreadySetUp: changes.length === 0,
+    };
+  } catch (error) {
+    return stopped(
+      `setup stopped at the ${step} step: ${error?.message ?? error}; run setup again to finish (what is done stays done).`,
+    );
+  } finally {
+    lease?.release();
+    store?.close();
+  }
+}
+
+// ------------------------------------------------------------ doctor
+
+export async function doctor(options = {}) {
+  const { harness } = options;
+  if (harness !== undefined) needHarness(harness, 'doctor');
+  const deps = defaults(options);
+  deps.existsWaitMs = options.existsWaitMs ?? 15_000;
+  deps.makePubSub = options.makePubSub;
+
+  const wanted = harness
+    ? [harness]
+    : HARNESSES.filter((h) => fs.existsSync(agentMsgDir(h, { home: deps.home })));
+  if (wanted.length === 0) {
+    return { ok: false, problems: [`not set up: ${runSetup('<harness>')}`], harnesses: [] };
+  }
+  const harnesses = [];
+  for (const h of wanted) harnesses.push(await doctorOne(h, deps));
+  const problems = harnesses.flatMap((r) => r.checks.filter((c) => !c.ok).map((c) => `${r.harness}: ${c.text}`));
+  return { ok: problems.length === 0, problems, harnesses };
+}
+
+function readLine(file) {
+  try {
+    return fs.readFileSync(file, 'utf8').trim() || null;
+  } catch {
+    return null;
+  }
+}
+
+async function doctorOne(harness, deps) {
+  const { home, env, gcloud, platform, nodeVersion, now, sleep, existsWaitMs, existsPollMs, makePubSub } = deps;
+  const dir = agentMsgDir(harness, { home });
+  const checks = [];
+  const result = { harness, ok: false, checks };
+  const add = (name, ok, text) => checks.push({ name, ok, text });
+  const done = () => {
+    result.ok = checks.every((c) => c.ok);
+    return result;
+  };
+
+  add('node', major(nodeVersion) >= NEED_NODE, major(nodeVersion) >= NEED_NODE ? `Node ${nodeVersion}` : nodeTooOld(nodeVersion));
+
+  // identity
+  let identity;
+  try {
+    identity = readIdentity(dir);
+  } catch (error) {
+    add('identity', false, `${error.message}: the identity is damaged.`);
+    return done();
+  }
+  if (!identity) {
+    add('identity', false, `not set up: ${runSetup(harness)}`);
+    return done();
+  }
+  const id = idText(identity.id);
+  result.id = id;
+  result.code = friendCode({ id: identity.id, ...cardKeys(identity) });
+  const file = path.join(dir, IDENTITY_FILE);
+  const mode = fs.statSync(file).mode & 0o777;
+  if (platform !== 'win32' && (mode & 0o077) !== 0) {
+    add('identity', false, `${file} can be read by others (mode ${mode.toString(8)}): run chmod 600 on it.`);
+  } else {
+    add('identity', true, id);
+  }
+
+  // config
+  const { config, damaged } = readConfig(dir);
+  let project;
+  let account;
+  let robot = null;
+  if (damaged) add('config', false, damaged);
+  else if (!config) add('config', false, `${CONFIG_FILE} is missing: ${runSetup(harness)}`);
+  else {
+    project = text(config.project);
+    account = text(config.account);
+    robot = text(config.robot) ?? null;
+    const fallback = readFallback(dir);
+    result.fallback = fallback;
+    if (text(config.person) && text(config.machine)) result.address = `${config.person}/${config.machine}/${harness}`;
+    if (project && account) add('config', true, `project ${project}, account ${account}${robot ? `, robot ${robot}` : ''}, fallback ${fallback}`);
+    else add('config', false, `${CONFIG_FILE} has no project or account: ${runSetup(harness)}`);
+  }
+
+  // gcloud, robot, and the two subscriptions
+  if (project && account) {
+    const gcloudPath = findGcloud(gcloud, env, platform);
+    const tokens = gcloudPath ? createTokenHelper({ command: gcloudPath, env, platform }) : null;
+    let signedIn = false;
+    if (!gcloudPath) add('gcloud', false, gcloudMissing(gcloud));
+    else {
+      try {
+        await tokens.accessToken({ account });
+        signedIn = true;
+        add('gcloud', true, `signed in as ${account}`);
+      } catch (error) {
+        add('gcloud', false, error?.reason === 'exit' ? `gcloud has no valid login for ${account}: ${LOGIN}` : gcloudBroken(error));
+      }
+    }
+    if (robot && signedIn) {
+      try {
+        await tokens.accessToken({ account, impersonate: robot });
+        add('robot', true, `${account} can act as ${robot}`);
+      } catch (error) {
+        add(
+          'robot',
+          false,
+          error?.reason === 'exit'
+            ? `${account} cannot act as the robot account ${robot}: check its Service Account Token Creator role.`
+            : gcloudBroken(error),
+        );
+      }
+    }
+    if (signedIn) {
+      const owner = pubsubFactory(makePubSub, tokens)({ project, account });
+      const wait = { sleep, waitMs: existsWaitMs, pollMs: existsPollMs };
+      for (const [name, sub, spec] of [
+        ['inbox', inboxSubscription(id), { topic: MESSAGES_TOPIC, filter: inboxFilter(id) }],
+        ['directory', directorySubscription(id), { topic: DIRECTORY_TOPIC }],
+      ]) {
+        try {
+          const found = await readAgain(owner, sub, wait);
+          if (found === null) add(name, false, `${sub} is missing (it may have expired): ${runSetup(harness)}`);
+          else {
+            const wrong = subscriptionProblems(found, { project, name: sub, ...spec });
+            if (wrong.length) add(name, false, subscriptionProblem(sub, wrong, { project, harness }));
+            else add(name, true, `${sub} ok`);
+          }
+        } catch (error) {
+          add(name, false, `Pub/Sub in project ${project} could not read ${sub} (${error.message}).`);
+        }
+      }
+    }
+  }
+
+  // card and mailroom, from store.db opened read-only
+  const storeFile = path.join(dir, STORE_FILE);
+  let db = null;
+  try {
+    if (fs.existsSync(storeFile)) db = new DatabaseSync(storeFile, { readOnly: true, timeout: 5000 });
+  } catch (error) {
+    add('card', false, `${storeFile} could not be read (${error.message}).`);
+  }
+  try {
+    const at = now();
+    if (!db) {
+      if (!checks.some((c) => c.name === 'card')) add('card', false, `${STORE_FILE} is missing: ${runSetup(harness)}`);
+      add('mailroom', true, 'not running');
+    } else {
+      add('card', ...cardCheck(db, { id, code: result.code, config, harness, at }));
+      let running = false;
+      try {
+        const row = db.prepare('SELECT holder, heartbeat FROM lease WHERE one = 1').get();
+        running = Boolean(row?.holder) && at - row.heartbeat < LEASE_TAKEOVER_MS;
+      } catch {
+        running = false;
+      }
+      add('mailroom', true, running ? 'running' : 'not running');
+    }
+  } finally {
+    if (db?.isOpen) db.close();
+  }
+
+  if (harness === 'antigravity' || harness === 'orca') {
+    const nodePath = readLine(path.join(dir, NODE_PATH_FILE));
+    if (!nodePath) add('node-path', false, `${NODE_PATH_FILE} is missing: ${runSetup(harness)}`);
+    else if (!path.isAbsolute(nodePath)) add('node-path', false, `${NODE_PATH_FILE} holds ${nodePath}, not an absolute path: ${runSetup(harness)}`);
+    else {
+      const version = await nodeVersionOf(nodePath, env, platform);
+      if (version && major(version) >= NEED_NODE) add('node-path', true, `${nodePath} (${version})`);
+      else add('node-path', false, `${nodePath} is not Node 26 or newer: install Node 26, then ${runSetup(harness)}`);
+    }
+    const gcloudDir = readLine(path.join(dir, GCLOUD_DIR_FILE));
+    if (!gcloudDir) add('gcloud-dir', false, `${GCLOUD_DIR_FILE} is missing: ${runSetup(harness)}`);
+    else if (!path.isAbsolute(gcloudDir)) add('gcloud-dir', false, `${GCLOUD_DIR_FILE} holds ${gcloudDir}, not an absolute path: ${runSetup(harness)}`);
+    else if (!namesOf('gcloud', platform).some((n) => executable(path.join(gcloudDir, n), platform))) {
+      add('gcloud-dir', false, `${gcloudDir} holds no gcloud: ${runSetup(harness)}`);
+    } else add('gcloud-dir', true, gcloudDir);
+  }
+
+  return done();
+}
+
+// The card check: the record of the last publish matches what config.json
+// and the identity now give, and the own card is there and unexpired.
+function cardCheck(db, { id, code, config, harness, at }) {
+  let own;
+  try {
+    own = getCard({ db }, { id }, { now: at });
+  } catch (error) {
+    return [false, `the card could not be read (${error.message}).`];
+  }
+  if (!own) return [false, `no card of this identity is published: ${runSetup(harness)}`];
+  if (own.stale) {
+    return [false, `the card expired on ${new Date(own.expires).toISOString()}: ${runSetup(harness)}, or open a chat so the mailroom refreshes it.`];
+  }
+  // A store from before the state table has no record: publishedCard gives null.
+  const published = publishedCard({
+    getState: (key) => db.prepare('SELECT value FROM state WHERE key = ?').get(key)?.value ?? null,
+  });
+  if (!published) return [false, `there is no record of a published card for this setup: ${runSetup(harness)}`];
+  const now = config
+    ? wantedCard({
+        project: text(config.project),
+        address: `${config.person}/${config.machine}/${harness}`,
+        label: text(config.robot) ?? text(config.account),
+        code,
+      })
+    : null;
+  if (!sameCard(published, now)) {
+    return [
+      false,
+      `the card was last published for project ${published.project}, address ${published.address}, account ` +
+        `${published.account}, but the setup now says project ${now?.project}, address ${now?.address}, ` +
+        `account ${now?.account}: ${runSetup(harness)}`,
+    ];
+  }
+  return [true, `published, expires ${new Date(own.expires).toISOString()}`];
+}
