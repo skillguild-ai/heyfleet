@@ -6,6 +6,21 @@
 # GitHub-hosted ubuntu-latest and npm OIDC trusted publishing, with no
 # dependency installation (`npm ci`) or test jobs near the identity token.
 #
+# Only a tested commit of main is published. Before npm publish, the job
+# checks that the release commit is an ancestor of main (the fetched
+# refs/remotes/origin/main, never a tag of the same name) and that the
+# test workflow (test.yml) finished with success on a push of that exact
+# commit; otherwise it stops and publishes nothing. It reads this with git
+# and the GitHub API; it runs no tests of its own.
+#
+# Job permissions: contents: read (checkout and git fetch), actions: read
+# (list the runs of test.yml for the release commit; read-only, the one
+# permission added for that check), and id-token: write (the identity token
+# npm checks). No other write.
+#
+# npm publish runs with --ignore-scripts, so no lifecycle script of the
+# package runs in this job.
+#
 # No npm token is stored anywhere. npm trusts this repository and this file by
 # name (npm's trusted publishing: GitHub Actions, skillguild-ai/agent-msg,
 # publish.yml, no environment). The publish job asks GitHub for a short-lived
@@ -29,9 +44,12 @@ jobs:
     timeout-minutes: 10
     permissions:
       contents: read
+      actions: read
       id-token: write
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 0
       - uses: actions/setup-node@820762786026740c76f36085b0efc47a31fe5020 # v7.0.0
         with:
           node-version: 26
@@ -45,8 +63,39 @@ jobs:
             echo "The release is tagged $TAG and package.json says $want. Make them agree, then publish the release again."
             exit 1
           fi
+      - name: The release commit is on main and passed the test workflow
+        env:
+          GH_TOKEN: ${{ github.token }}
+          REPO: ${{ github.repository }}
+        run: |
+          sha="$(git rev-parse --verify HEAD)"
+          git fetch --no-tags --quiet origin +refs/heads/main:refs/remotes/origin/main
+          if git merge-base --is-ancestor "$sha" refs/remotes/origin/main; then
+            :
+          else
+            code=$?
+            if [ "$code" -eq 1 ]; then
+              echo "The release commit $sha is not on main. Release only a commit of main."
+            fi
+            exit 1
+          fi
+          runs="$(gh api "repos/$REPO/actions/workflows/test.yml/runs?head_sha=$sha&event=push&status=success&per_page=1")"
+          RUNS="$runs" SHA="$sha" node -e '
+            let answer;
+            try { answer = JSON.parse(process.env.RUNS); } catch { answer = null; }
+            if (!Array.isArray(answer?.workflow_runs)) {
+              console.log("Could not read the runs of the test workflow from the GitHub API, so this job cannot tell whether the release commit passed. Nothing was published. Run this job again.");
+              process.exit(1);
+            }
+            const passed = answer.workflow_runs.some((r) => r.head_sha === process.env.SHA &&
+              r.event === "push" && r.status === "completed" && r.conclusion === "success");
+            if (!passed) {
+              console.log(`The test workflow has no successful run on a push of ${process.env.SHA}. Wait for it to pass on main, then run this job again.`);
+              process.exit(1);
+            }
+          '
       - name: npm publish
         env:
           PRERELEASE: ${{ github.event.release.prerelease }}
         run: |
-          if [ "$PRERELEASE" = "true" ]; then npm publish --tag next; else npm publish; fi
+          if [ "$PRERELEASE" = "true" ]; then npm publish --ignore-scripts --tag next; else npm publish --ignore-scripts; fi
