@@ -6,7 +6,7 @@ The Antigravity plugin (issue 31, task 22). It works in Google's Antigravity des
 
 ## Layout
 
-- `plugin.json`: manifest (`name: "agent-msg"`, `version: "0.1.0"`, no `variables` or `permissions` so the plugin starts enabled).
+- `plugin.json`: manifest (`name: "agent-msg"`, `version: "0.1.1"`, no `variables` or `permissions` so the plugin starts enabled).
 - `mcp_config.json`: stdio tool server `"msg"` (`ServerName` `agent-msg_msg`, eager names `mcp_agent-msg_msg_<tool>`, at most 25 characters, well under Antigravity's 64-character limit), started via `scripts/run-node.sh` and `scripts/server.js`.
 - `hooks.json`:
   - `SessionStart` (`hooks/session-start.js`): records the seen chat in `state` (never `chats`) and prints `{}`.

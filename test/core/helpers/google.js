@@ -15,7 +15,7 @@ import { PubSubError } from '../../../core/pubsub.js';
 
 const sleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
 
-export function fakeGoogle({ emptyWaitMs = 20, redeliverMs = 2000 } = {}) {
+export function fakeGoogle({ emptyWaitMs = 20, redeliverMs = 2000, messagesTopic = 'messages', directoryTopic = 'directory' } = {}) {
   const subs = new Map(); // name -> { queue: [], outstanding: Map(ackId -> { message, at }) }
   const published = []; // { topic, message, client }
   let seq = 0;
@@ -72,8 +72,8 @@ export function fakeGoogle({ emptyWaitMs = 20, redeliverMs = 2000 } = {}) {
           const message = { messageId: `m${seq}`, data: Buffer.from(m.data), attributes: { ...(m.attributes ?? {}) } };
           published.push({ topic, message, client: label });
           ids.push(message.messageId);
-          if (topic === 'messages') deliver(`inbox-${message.attributes.to}`, message);
-          else if (topic === 'directory') for (const name of subs.keys()) if (name.startsWith('dir-')) deliver(name, message);
+          if (topic === messagesTopic) deliver(`inbox-${message.attributes.to}`, message);
+          else if (topic === directoryTopic) for (const name of subs.keys()) if (name.startsWith('dir-')) deliver(name, message);
         }
         return ids;
       },

@@ -3,6 +3,8 @@
 // for a named account. The token goes only into the Authorization header.
 // Nothing here logs, and no error carries a token, message data, an attribute
 // value or the text of Google's answer.
+import fs from 'node:fs';
+import path from 'node:path';
 import { setTimeout as delay } from 'node:timers/promises';
 
 export const MAX_PULL_MESSAGES = 50;
@@ -45,10 +47,81 @@ export function backoffMs(attempt) {
   return Math.min(1000 * 2 ** attempt, MAX_BACKOFF_MS);
 }
 
+export const MESSAGES_TOPIC = 'messages';
+export const DIRECTORY_TOPIC = 'directory';
+
 const NAME = /^[A-Za-z][A-Za-z0-9._~+%-]{2,254}$/;
 
+export function isPubSubName(name) {
+  return typeof name === 'string' && NAME.test(name) && !name.toLowerCase().startsWith('goog');
+}
+
+// Reads optional messagesTopic / directoryTopic overrides from a parsed
+// config.json object. Omitted fields default to MESSAGES_TOPIC /
+// DIRECTORY_TOPIC; non-object configs and invalid or colliding values are
+// returned in `problems`.
+export function topicsFromConfig(config) {
+  if (config === null || typeof config !== 'object' || Array.isArray(config)) {
+    return {
+      messagesTopic: undefined,
+      directoryTopic: undefined,
+      problems: ['config.json does not hold a valid setup object.'],
+    };
+  }
+  const problems = [];
+  const hasMessages = config.messagesTopic !== undefined;
+  const hasDirectory = config.directoryTopic !== undefined;
+  const messagesTopic = hasMessages ? config.messagesTopic : MESSAGES_TOPIC;
+  const directoryTopic = hasDirectory ? config.directoryTopic : DIRECTORY_TOPIC;
+  if (hasMessages && !isPubSubName(messagesTopic)) {
+    problems.push('messagesTopic must be a valid Pub/Sub topic name (3 to 255 characters starting with a letter, not goog*).');
+  }
+  if (hasDirectory && !isPubSubName(directoryTopic)) {
+    problems.push('directoryTopic must be a valid Pub/Sub topic name (3 to 255 characters starting with a letter, not goog*).');
+  }
+  if (problems.length === 0 && messagesTopic === directoryTopic) {
+    problems.push('messagesTopic and directoryTopic must be different topics.');
+  }
+  return {
+    messagesTopic: isPubSubName(messagesTopic) ? messagesTopic : undefined,
+    directoryTopic: isPubSubName(directoryTopic) ? directoryTopic : undefined,
+    problems,
+  };
+}
+
+export function requireTopics(config) {
+  const { messagesTopic, directoryTopic, problems } = topicsFromConfig(config);
+  if (problems.length > 0) throw new TypeError(`config.json: ${problems.join(' ')}`);
+  return { messagesTopic, directoryTopic };
+}
+
+// Validates the initial config snapshot immediately and binds it to the
+// project, account and robot used to build the Pub/Sub client. Each reload
+// re-reads and validates config.json, rejecting damaged documents, invalid or
+// colliding topic pairs, or a project/account/robot change that needs a
+// process restart.
+export function topicsReader(dir, initialConfig) {
+  requireTopics(initialConfig);
+  const boundProject = initialConfig.project;
+  const boundAccount = initialConfig.account;
+  const boundRobot = initialConfig.robot ?? null;
+  const file = path.join(dir, 'config.json');
+  return () => {
+    const config = JSON.parse(fs.readFileSync(file, 'utf8'));
+    const topics = requireTopics(config);
+    if (
+      config.project !== boundProject ||
+      config.account !== boundAccount ||
+      (config.robot ?? null) !== boundRobot
+    ) {
+      throw new Error('config.json changed project, account, or robot; restart the process to apply it');
+    }
+    return topics;
+  };
+}
+
 function needName(name, what, op) {
-  if (typeof name !== 'string' || !NAME.test(name) || name.toLowerCase().startsWith('goog')) {
+  if (!isPubSubName(name)) {
     throw new TypeError(`${op} needs a valid ${what} name`);
   }
 }
@@ -137,7 +210,10 @@ export function createPubSub({
       try {
         return await once(op, name, method, path, body, timeout, guard);
       } catch (err) {
-        if (!(err instanceof PubSubError) || !err.retryable || attempt + 1 >= tries) throw err;
+        if (!(err instanceof PubSubError) || !err.retryable || attempt + 1 >= tries) {
+          if (attempt > 0 && err instanceof Error) err.afterRetry = true;
+          throw err;
+        }
         await sleep(Math.round(backoffMs(attempt) * (0.5 + random() / 2)));
       }
     }

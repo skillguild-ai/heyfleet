@@ -22,13 +22,14 @@
 import { setTimeout as delay } from 'node:timers/promises';
 import { performance } from 'node:perf_hooks';
 import { Lease, LEASE_LOST } from './lease.js';
+import { bindPubSub } from './pinned.js';
 import { runInbox } from './receive.js';
 import { readDirectory, startCardRefresh, cardKeys } from './directory.js';
 import { friendCode } from './friend-code.js';
 import { resolveIdentity } from './identity.js';
 import { runOutbox } from './outbox.js';
 import { createPublisher } from './publisher.js';
-import { backoffMs } from './pubsub.js';
+import { backoffMs, MESSAGES_TOPIC, DIRECTORY_TOPIC, requireTopics } from './pubsub.js';
 
 const isLost = (error) => error?.code === LEASE_LOST;
 
@@ -54,6 +55,9 @@ export function startMailroom({
   tokens,
   inboxSubscription,
   directorySubscription,
+  messagesTopic = MESSAGES_TOPIC,
+  directoryTopic = DIRECTORY_TOPIC,
+  topics,
   certs,
   clock = Date.now,
   holder,
@@ -68,6 +72,13 @@ export function startMailroom({
   fallback,
   botFather,
 } = {}) {
+  const resolveTopics =
+    typeof topics === 'function'
+      ? () => requireTopics(topics())
+      : () => requireTopics({ messagesTopic, directoryTopic });
+  // Validate the topic pair before creating the lease or starting any loop.
+  let lastDirectoryTopic = resolveTopics().directoryTopic;
+
   const label = robot ?? account;
   let state = null;
   let stopped = false;
@@ -107,10 +118,10 @@ export function startMailroom({
     });
   }
 
-  async function inboxLoop(signal) {
+  async function inboxLoop(signal, client) {
     await runInbox({
       lease,
-      pubsub,
+      pubsub: client,
       subscription: inboxSubscription,
       identity,
       clock,
@@ -124,15 +135,15 @@ export function startMailroom({
     });
   }
 
-  async function directoryLoop(signal) {
+  async function directoryLoop(signal, client) {
     let errors = 0;
     while (!signal.aborted) {
       try {
-        await readDirectory({ lease, pubsub, subscription: directorySubscription, clock, minEmptyGapMs, signal, sleep: (ms) => pause(ms, signal) });
+        await readDirectory({ lease, pubsub: client, subscription: directorySubscription, clock, minEmptyGapMs, signal, sleep: (ms) => pause(ms, signal) });
         errors = 0;
         await pause(minEmptyGapMs, signal);
       } catch (error) {
-        if (isLost(error)) throw error;
+        if (isLost(error) || signal.aborted) throw error;
         quietly(onError, error);
         await pause(backoffMs(errors), signal);
         errors += 1;
@@ -145,8 +156,17 @@ export function startMailroom({
     return friendCode({ id: current.id, ...cardKeys(current) });
   };
 
-  async function outboxLoop(signal, refresh) {
-    const handler = createPublisher({ lease, identity, pubsub, account, robot, tokens, clock });
+  async function outboxLoop(signal, refresh, client, checkConfig) {
+    const handler = createPublisher({
+      lease,
+      identity,
+      pubsub: client,
+      account,
+      robot,
+      tokens,
+      clock,
+      topic: () => checkConfig().messagesTopic,
+    });
     const newest = store.db.prepare(`SELECT max(seq) AS seq FROM outbox WHERE status = 'pending'`);
     let seen = 0;
     let lastCode = currentCode();
@@ -157,6 +177,16 @@ export function startMailroom({
       if (code !== lastCode) {
         lastCode = code;
         refresh.kick();
+      }
+      try {
+        const dirTopic = checkConfig().directoryTopic;
+        if (dirTopic !== lastDirectoryTopic) {
+          lastDirectoryTopic = dirTopic;
+          refresh.kick();
+        }
+      } catch (error) {
+        quietly(onError, error);
+        return;
       }
       const pending = newest.get().seq ?? 0;
       // Intervals run on real elapsed time; `clock` is for message times.
@@ -169,7 +199,7 @@ export function startMailroom({
           await runOutbox(lease, handler);
           errors = 0;
         } catch (error) {
-          if (isLost(error)) throw error;
+          if (isLost(error) || signal.aborted) throw error;
           quietly(onError, error);
           await pause(backoffMs(errors), signal);
           errors += 1;
@@ -180,20 +210,33 @@ export function startMailroom({
     }
   }
 
-  // Runs everything while the lease is held; returns when it is lost or the
-  // runner stops.
+  // Runs everything while the lease is held; returns when it is lost, config
+  // becomes invalid/mismatched, or the runner stops.
   async function runActive() {
     session = new AbortController();
     const { signal } = session;
     const onStop = () => session.abort();
     stopAll.signal.addEventListener('abort', onStop, { once: true });
+    let configBroken = false;
+    const checkConfig = () => {
+      try {
+        return resolveTopics();
+      } catch (error) {
+        configBroken = true;
+        session?.abort();
+        lease.release();
+        throw error;
+      }
+    };
+    const guardedPubsub = bindPubSub(pubsub, checkConfig);
     setState('active');
     const refresh = startCardRefresh({
       lease,
-      pubsub,
+      pubsub: guardedPubsub,
       identity,
       address,
       account: label,
+      topic: () => checkConfig().directoryTopic,
       project,
       clock,
       onError,
@@ -204,21 +247,35 @@ export function startMailroom({
         session.abort(); // a loop that ends takes the others with it
       });
     try {
-      await Promise.all([guard(inboxLoop), guard(directoryLoop), guard((s) => outboxLoop(s, refresh))]);
+      await Promise.all([
+        guard((s) => inboxLoop(s, guardedPubsub)),
+        guard((s) => directoryLoop(s, guardedPubsub)),
+        guard((s) => outboxLoop(s, refresh, guardedPubsub, checkConfig)),
+      ]);
     } finally {
       refresh.stop();
       stopAll.signal.removeEventListener('abort', onStop);
       session = null;
+      if (configBroken) lease.release();
     }
   }
 
   async function main() {
     while (!stopped) {
-      let got = false;
+      let configOk = true;
       try {
-        got = lease.tryAcquire();
+        lastDirectoryTopic = resolveTopics().directoryTopic;
       } catch (error) {
+        configOk = false;
         quietly(onError, error);
+      }
+      let got = false;
+      if (configOk) {
+        try {
+          got = lease.tryAcquire();
+        } catch (error) {
+          quietly(onError, error);
+        }
       }
       if (got) {
         kicked = true; // look at the outbox at once

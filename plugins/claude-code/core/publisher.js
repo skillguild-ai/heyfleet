@@ -34,10 +34,12 @@ import { LEASE_LOST } from './lease.js';
 import { DEFER, inCommit } from './outbox.js';
 import { pin, bindPubSub } from './pinned.js';
 import { recordAttempt, attemptCount } from './notices.js';
+import { MESSAGES_TOPIC } from './pubsub.js';
+
+export { MESSAGES_TOPIC };
 
 const ID = 16;
 const WEEK = 7 * 24 * 60 * 60 * 1000;
-const MESSAGES_TOPIC = 'messages';
 const OFFLINE = new Set(['ENOTFOUND', 'ECONNREFUSED', 'EAI_AGAIN', 'ENETUNREACH', 'EHOSTUNREACH']);
 const NO_TOKEN = 'could not get a Google token';
 
@@ -150,6 +152,7 @@ export function createPublisher({
 } = {}) {
   const label = robot ?? account;
   const currentIdentity = () => resolveIdentity(identity);
+  const currentTopic = () => (typeof topic === 'function' ? topic() : topic);
   const selfIdOf = () => idText(currentIdentity().id);
   const store = lease.store;
 
@@ -185,6 +188,7 @@ export function createPublisher({
   // the pre-publish guard; if a confirmation changed the pin in between, it
   // re-seals to the newly pinned key instead of publishing to the old one.
   async function publishSigned(stillMine, { kind, to, signed, signatures, resolvePin, refusal, track }) {
+    const targetTopic = currentTopic();
     let token = null;
     if (robot) {
       try {
@@ -221,7 +225,7 @@ export function createPublisher({
         reached = true;
       };
       try {
-        await bindPubSub(pubsub, stillMine).publish(topic, [{ data: message.data, attributes: message.attributes }], { guard });
+        await bindPubSub(pubsub, stillMine).publish(targetTopic, [{ data: message.data, attributes: message.attributes }], { guard });
         return { result: { status: 'published' }, token };
       } catch (error) {
         if (error?.code === LEASE_LOST) throw error;

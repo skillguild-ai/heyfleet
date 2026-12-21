@@ -41,7 +41,13 @@ import { setTimeout as delay } from 'node:timers/promises';
 import { DatabaseSync } from 'node:sqlite';
 import { agentMsgDir, loadOrCreateIdentity, readIdentity, IDENTITY_FILE } from './identity.js';
 import { createTokenHelper, runCommand } from './gcloud-tokens.js';
-import { createPubSub, inboxFilter } from './pubsub.js';
+import {
+  createPubSub,
+  inboxFilter,
+  MESSAGES_TOPIC,
+  DIRECTORY_TOPIC,
+  topicsFromConfig,
+} from './pubsub.js';
 import { openStore } from './store.js';
 import { Lease } from './lease.js';
 import {
@@ -52,7 +58,6 @@ import {
   publishCard,
   publishedCard,
   CARD_REFRESH_MS,
-  DIRECTORY_TOPIC,
 } from './directory.js';
 import { subscriptionProblems } from './subscriptions.js';
 import { friendCode } from './friend-code.js';
@@ -61,7 +66,7 @@ import { DEFAULT_FALLBACK, fallbackFromConfig, readFallback, isName } from './ch
 
 export const HARNESSES = Object.freeze(['claude-code', 'codex', 'orca', 'antigravity', 'copilot']);
 const NEEDS_NODE_AND_GCLOUD = new Set(['antigravity', 'orca', 'copilot']);
-export const MESSAGES_TOPIC = 'messages';
+export { MESSAGES_TOPIC };
 export const CONFIG_FILE = 'config.json';
 
 const STORE_FILE = 'store.db';
@@ -233,9 +238,25 @@ async function findNode(env, platform) {
   return null;
 }
 
-const subscriptionProblem = (name, wrong, { project, harness }) =>
+function setupAgain(harness, { messagesTopic, directoryTopic, explicitMessagesTopic, explicitDirectoryTopic } = {}) {
+  const parts = [runSetup(harness)];
+  if (messagesTopic && (messagesTopic !== MESSAGES_TOPIC || explicitMessagesTopic)) {
+    parts.push(`--messages-topic ${messagesTopic}`);
+  }
+  if (directoryTopic && (directoryTopic !== DIRECTORY_TOPIC || explicitDirectoryTopic)) {
+    parts.push(`--directory-topic ${directoryTopic}`);
+  }
+  return parts.join(' ');
+}
+
+const subscriptionProblem = (
+  name,
+  wrong,
+  { project, harness, messagesTopic, directoryTopic, explicitMessagesTopic, explicitDirectoryTopic },
+) =>
   `subscription ${name} is not right: ${wrong.join('; ')}. Delete it ` +
-  `(gcloud pubsub subscriptions delete ${name} --project ${project}) and ${runSetup(harness)} again.`;
+  `(gcloud pubsub subscriptions delete ${name} --project ${project}) and ` +
+  `${setupAgain(harness, { messagesTopic, directoryTopic, explicitMessagesTopic, explicitDirectoryTopic })} again.`;
 
 // A subscription that answered 404 right after its create may still exist:
 // Google can answer 404 for about 10 s (design.md). Read it again every
@@ -326,9 +347,22 @@ const nodeTooOld = (version) => `this is Node ${version}; agent-msg needs Node 2
 const gcloudBroken = (error) => `gcloud could not be run (${error?.message ?? error}): check the gcloud install, then run setup again.`;
 
 // What a card says, and what the store recorded as last published.
-const wantedCard = ({ project, address, label, code }) => ({ project, address, account: label, code });
+const topicOf = (card) => (Object.hasOwn(card, 'topic') ? card.topic : DIRECTORY_TOPIC);
+const wantedCard = ({ project, address, label, code, topic = DIRECTORY_TOPIC }) => ({
+  project,
+  address,
+  account: label,
+  code,
+  ...(topic !== DIRECTORY_TOPIC ? { topic } : {}),
+});
 const sameCard = (a, b) =>
-  a !== null && b !== null && a.project === b.project && a.address === b.address && a.account === b.account && a.code === b.code;
+  a !== null &&
+  b !== null &&
+  a.project === b.project &&
+  a.address === b.address &&
+  a.account === b.account &&
+  a.code === b.code &&
+  topicOf(a) === topicOf(b);
 
 
 const sameKeys = (a, b) => Object.keys(b).every((k) => a?.[k] && Buffer.from(a[k]).equals(Buffer.from(b[k])));
@@ -376,6 +410,25 @@ export async function setup(options = {}) {
   }
   let account = options.account ?? text(prior.account);
   const robot = options.robot ?? text(prior.robot) ?? null;
+  const mergedTopics = {
+    ...(options.messagesTopic !== undefined
+      ? { messagesTopic: options.messagesTopic }
+      : prior.messagesTopic !== undefined
+        ? { messagesTopic: prior.messagesTopic }
+        : {}),
+    ...(options.directoryTopic !== undefined
+      ? { directoryTopic: options.directoryTopic }
+      : prior.directoryTopic !== undefined
+        ? { directoryTopic: prior.directoryTopic }
+        : {}),
+  };
+  const resolvedTopics = topicsFromConfig(mergedTopics);
+  for (const problem of resolvedTopics.problems) {
+    problems.push(`${problem} Pass --messages-topic <name> / --directory-topic <name> or fix ${CONFIG_FILE}.`);
+  }
+  const messagesTopic = resolvedTopics.messagesTopic;
+  const directoryTopic = resolvedTopics.directoryTopic;
+  const validTopics = resolvedTopics.problems.length === 0;
   // The fallback name whose home chat receives notices for names nobody set
   // up (design.md "Names, the fallback and the first question").
   let givenFallback;
@@ -478,20 +531,30 @@ export async function setup(options = {}) {
   const makePubSub = pubsubFactory(options.makePubSub, tokens);
   let owner = null;
   let foundInbox = false;
-  if (signedIn && project) {
+  if (signedIn && project && validTopics && !saved.damaged) {
     owner = makePubSub({ project, account });
     try {
       if (known) {
         const id = idText(known.id);
         for (const [name, spec, isInbox] of [
-          [inboxSubscription(id), { topic: MESSAGES_TOPIC, filter: inboxFilter(id) }, true],
-          [directorySubscription(id), { topic: DIRECTORY_TOPIC }, false],
+          [inboxSubscription(id), { topic: messagesTopic, filter: inboxFilter(id) }, true],
+          [directorySubscription(id), { topic: directoryTopic }, false],
         ]) {
           const sub = await owner.getSubscription(name);
           if (!sub) continue;
           const wrong = subscriptionProblems(sub, { project, name, ...spec });
-          if (wrong.length) problems.push(subscriptionProblem(name, wrong, { project, harness }));
-          else if (isInbox) foundInbox = true;
+          if (wrong.length) {
+            problems.push(
+              subscriptionProblem(name, wrong, {
+                project,
+                harness,
+                messagesTopic,
+                directoryTopic,
+                explicitMessagesTopic: options.messagesTopic !== undefined,
+                explicitDirectoryTopic: options.directoryTopic !== undefined,
+              }),
+            );
+          } else if (isInbox) foundInbox = true;
         }
       } else {
         await owner.getSubscription(PROBE);
@@ -545,7 +608,18 @@ export async function setup(options = {}) {
     const label = robot ?? account;
 
     step = 'config';
-    const config = { v: 1, harness, person, machine, project, account, robot, fallback };
+    const config = {
+      v: 1,
+      harness,
+      person,
+      machine,
+      project,
+      account,
+      robot,
+      fallback,
+      ...(messagesTopic !== MESSAGES_TOPIC ? { messagesTopic } : {}),
+      ...(directoryTopic !== DIRECTORY_TOPIC ? { directoryTopic } : {}),
+    };
     if (writeIfChanged(path.join(dir, CONFIG_FILE), `${JSON.stringify(config, null, 2)}\n`)) changes.push('config');
     configWritten = true;
 
@@ -558,7 +632,7 @@ export async function setup(options = {}) {
     step = 'inbox';
     if (!foundInbox) {
       const name = inboxSubscription(id);
-      const spec = { topic: MESSAGES_TOPIC, filter: inboxFilter(id) };
+      const spec = { topic: messagesTopic, filter: inboxFilter(id) };
       try {
         await owner.createSubscription(name, spec);
         changes.push('inbox');
@@ -567,7 +641,18 @@ export async function setup(options = {}) {
         const sub = await readAgain(owner, name, { sleep, waitMs: existsWaitMs, pollMs: existsPollMs });
         if (sub === null) throw new Error(`${name} exists but could not be read`);
         const wrong = subscriptionProblems(sub, { project, name, ...spec });
-        if (wrong.length) throw new Error(subscriptionProblem(name, wrong, { project, harness }));
+        if (wrong.length) {
+          throw new Error(
+            subscriptionProblem(name, wrong, {
+              project,
+              harness,
+              messagesTopic,
+              directoryTopic,
+              explicitMessagesTopic: options.messagesTopic !== undefined,
+              explicitDirectoryTopic: options.directoryTopic !== undefined,
+            }),
+          );
+        }
       }
     }
 
@@ -577,6 +662,7 @@ export async function setup(options = {}) {
       store,
       subscription: directorySubscription(id),
       self: id,
+      topic: directoryTopic,
       project,
       now: now(),
       sleep,
@@ -586,7 +672,7 @@ export async function setup(options = {}) {
     if (joined.created) changes.push('directory');
 
     step = 'card';
-    const wanted = wantedCard({ project, address, label, code });
+    const wanted = wantedCard({ project, address, label, code, topic: directoryTopic });
     let card = null;
     if (cardFresh(store, { identity, wanted, now: now() })) card = 'fresh';
     lease = new Lease(store);
@@ -594,7 +680,7 @@ export async function setup(options = {}) {
       if (lease.tryAcquire()) {
         const publisher = makePubSub({ project, account, impersonate: robot ?? undefined });
         // The record goes in the commit that stores the card (core/directory.js).
-        await publishCard({ lease, pubsub: publisher, identity, address, account: label, now: now(), project });
+        await publishCard({ lease, pubsub: publisher, identity, address, account: label, topic: directoryTopic, now: now(), project });
         card = 'published';
         changes.push('card');
         break;
@@ -629,6 +715,8 @@ export async function setup(options = {}) {
       robot,
       fallback,
       fallbackDefaulted,
+      messagesTopic,
+      directoryTopic,
       card,
       changes,
       alreadySetUp: changes.length === 0,
@@ -716,21 +804,31 @@ async function doctorOne(harness, deps) {
   let project;
   let account;
   let robot = null;
+  let topics = null;
   if (damaged) add('config', false, damaged);
   else if (!config) add('config', false, `${CONFIG_FILE} is missing: ${runSetup(harness)}`);
   else {
     project = validProject(config.project);
     account = text(config.account);
     robot = text(config.robot) ?? null;
+    topics = topicsFromConfig(config);
     const fallback = readFallback(dir);
     result.fallback = fallback;
     if (text(config.person) && text(config.machine)) result.address = `${config.person}/${config.machine}/${harness}`;
-    if (project && account) add('config', true, `project ${project}, account ${account}${robot ? `, robot ${robot}` : ''}, fallback ${fallback}`);
-    else add('config', false, `${CONFIG_FILE} has no project or account: ${runSetup(harness)}`);
+    if (!project || !account) add('config', false, `${CONFIG_FILE} has no project or account: ${runSetup(harness)}`);
+    else if (topics.problems.length > 0) {
+      add('config', false, `${CONFIG_FILE} has invalid topics (${topics.problems.join(' ')}): ${runSetup(harness)}`);
+    } else {
+      const topicNote =
+        topics.messagesTopic !== MESSAGES_TOPIC || topics.directoryTopic !== DIRECTORY_TOPIC
+          ? `, topics ${topics.messagesTopic}/${topics.directoryTopic}`
+          : '';
+      add('config', true, `project ${project}, account ${account}${robot ? `, robot ${robot}` : ''}, fallback ${fallback}${topicNote}`);
+    }
   }
 
   // gcloud, robot, and the two subscriptions
-  if (project && account) {
+  if (project && account && topics?.problems.length === 0) {
     const gcloudPath = findGcloud(gcloud, env, platform);
     const tokens = gcloudPath ? createTokenHelper({ command: gcloudPath, env, platform }) : null;
     let signedIn = false;
@@ -762,16 +860,17 @@ async function doctorOne(harness, deps) {
       const owner = pubsubFactory(makePubSub, tokens)({ project, account });
       const wait = { sleep, waitMs: existsWaitMs, pollMs: existsPollMs };
       for (const [name, sub, spec] of [
-        ['inbox', inboxSubscription(id), { topic: MESSAGES_TOPIC, filter: inboxFilter(id) }],
-        ['directory', directorySubscription(id), { topic: DIRECTORY_TOPIC }],
+        ['inbox', inboxSubscription(id), { topic: topics.messagesTopic, filter: inboxFilter(id) }],
+        ['directory', directorySubscription(id), { topic: topics.directoryTopic }],
       ]) {
         try {
           const found = await readAgain(owner, sub, wait);
           if (found === null) add(name, false, `${sub} is missing (it may have expired): ${runSetup(harness)}`);
           else {
             const wrong = subscriptionProblems(found, { project, name: sub, ...spec });
-            if (wrong.length) add(name, false, subscriptionProblem(sub, wrong, { project, harness }));
-            else add(name, true, `${sub} ok`);
+            if (wrong.length) {
+              add(name, false, subscriptionProblem(sub, wrong, { project, harness, messagesTopic: topics.messagesTopic, directoryTopic: topics.directoryTopic }));
+            } else add(name, true, `${sub} ok`);
           }
         } catch (error) {
           add(name, false, `Pub/Sub in project ${project} could not read ${sub} (${error.message}).`);
@@ -863,14 +962,18 @@ function cardCheck(db, { id, code, config, harness, at }) {
         address: `${config.person}/${config.machine}/${harness}`,
         label: text(config.robot) ?? text(config.account),
         code,
+        topic: Object.hasOwn(config, 'directoryTopic') ? config.directoryTopic : DIRECTORY_TOPIC,
       })
     : null;
   if (!sameCard(published, now)) {
+    const pubTopic = topicOf(published);
+    const nowTopic = now ? topicOf(now) : undefined;
+    const topicDiff = pubTopic !== nowTopic;
     return [
       false,
       `the card was last published for project ${published.project}, address ${published.address}, account ` +
-        `${published.account}, but the setup now says project ${now?.project}, address ${now?.address}, ` +
-        `account ${now?.account}: ${runSetup(harness)}`,
+        `${published.account}${topicDiff ? `, topic ${pubTopic}` : ''}, but the setup now says project ${now?.project}, ` +
+        `address ${now?.address}, account ${now?.account}${topicDiff ? `, topic ${nowTopic}` : ''}: ${runSetup(harness)}`,
     ];
   }
   return [true, `published, expires ${new Date(own.expires).toISOString()}`];

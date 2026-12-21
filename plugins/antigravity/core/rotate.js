@@ -32,7 +32,7 @@ import { randomBytes } from 'node:crypto';
 import { setTimeout as delay } from 'node:timers/promises';
 import { agentMsgDir, readIdentity, prepareRotation, finishRotation } from './identity.js';
 import { createTokenHelper } from './gcloud-tokens.js';
-import { createPubSub } from './pubsub.js';
+import { createPubSub, DIRECTORY_TOPIC, topicsFromConfig } from './pubsub.js';
 import { openStore, inTransaction } from './store.js';
 import { Lease } from './lease.js';
 import {
@@ -111,8 +111,15 @@ function readConfig(dir) {
   return { config: parsed };
 }
 
+const topicOf = (card) => (Object.hasOwn(card, 'topic') ? card.topic : DIRECTORY_TOPIC);
 const sameCard = (a, b) =>
-  a !== null && b !== null && a.project === b.project && a.address === b.address && a.account === b.account && a.code === b.code;
+  a !== null &&
+  b !== null &&
+  a.project === b.project &&
+  a.address === b.address &&
+  a.account === b.account &&
+  a.code === b.code &&
+  topicOf(a) === topicOf(b);
 const sameKeys = (a, b) => Object.keys(b).every((k) => a?.[k] && Buffer.from(a[k]).equals(Buffer.from(b[k])));
 
 function cardFresh(store, { identity, wanted, now }) {
@@ -202,6 +209,7 @@ export async function rotate(options = {}) {
   let project;
   let account;
   let robot = null;
+  let topics = null;
   if (saved.damaged) {
     problems.push(saved.damaged);
   } else if (!saved.config) {
@@ -212,6 +220,7 @@ export async function rotate(options = {}) {
     project = text(saved.config.project);
     account = text(saved.config.account);
     robot = text(saved.config.robot) ?? null;
+    topics = topicsFromConfig(saved.config);
     if (!person || !machine || !project || !account) {
       problems.push(`${CONFIG_FILE} is incomplete: ${runSetup(harness)}`);
     } else {
@@ -221,6 +230,9 @@ export async function rotate(options = {}) {
       if (!PART.test(machine)) {
         problems.push(`machine "${machine}" must be 1 to 32 of a-z, 0-9 and -: fix config.json or run ${runSetup(harness)}.`);
       }
+    }
+    if (topics.problems.length > 0) {
+      problems.push(`${CONFIG_FILE} has invalid topics (${topics.problems.join(' ')}): ${runSetup(harness)}`);
     }
   }
 
@@ -390,7 +402,13 @@ export async function rotate(options = {}) {
 
     // ---------------- phase 3: publish new card (and drain outbox if lease is free)
 
-    const wanted = { project, address, account: label, code };
+    const wanted = {
+      project,
+      address,
+      account: label,
+      code,
+      ...(topics.directoryTopic !== DIRECTORY_TOPIC ? { topic: topics.directoryTopic } : {}),
+    };
     let card = null;
     lease = new Lease(store);
     for (let waited = 0; card === null; waited += leasePollMs) {
@@ -400,9 +418,27 @@ export async function rotate(options = {}) {
       }
       if (lease.tryAcquire()) {
         const publisher = makePubSub({ project, account, impersonate: robot ?? undefined });
-        await publishCard({ lease, pubsub: publisher, identity: current, address, account: label, now: now(), project });
+        await publishCard({
+          lease,
+          pubsub: publisher,
+          identity: current,
+          address,
+          account: label,
+          topic: topics.directoryTopic,
+          now: now(),
+          project,
+        });
         card = 'published';
-        const handler = createPublisher({ lease, identity: current, pubsub: publisher, account, robot, tokens, clock: now });
+        const handler = createPublisher({
+          lease,
+          identity: current,
+          pubsub: publisher,
+          account,
+          robot,
+          tokens,
+          clock: now,
+          topic: topics.messagesTopic,
+        });
         await runOutbox(lease, handler);
         break;
       }

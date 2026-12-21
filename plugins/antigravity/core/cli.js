@@ -7,17 +7,30 @@
 import { createInterface } from 'node:readline/promises';
 import { parseArgs } from 'node:util';
 import { HARNESSES, setup, doctor } from './setup.js';
+import { MESSAGES_TOPIC, DIRECTORY_TOPIC } from './pubsub.js';
 import { rotate } from './rotate.js';
 
 const USAGE = `usage:
   agent-msg setup --harness <${HARNESSES.join('|')}>
                   [--person <p>] [--machine <m>] [--account <email>]
                   [--robot <email>] [--project <id>] [--fallback <name>]
+                  [--messages-topic <name>] [--directory-topic <name>]
   agent-msg doctor [--harness <${HARNESSES.join('|')}>]
   agent-msg rotate --harness <${HARNESSES.join('|')}>
 `;
 
-const SETUP_OPTIONS = ['harness', 'person', 'machine', 'account', 'robot', 'project', 'fallback', 'bot-father'];
+const SETUP_OPTIONS = [
+  'harness',
+  'person',
+  'machine',
+  'account',
+  'robot',
+  'project',
+  'fallback',
+  'bot-father',
+  'messages-topic',
+  'directory-topic',
+];
 const DOCTOR_OPTIONS = ['harness'];
 const ROTATE_OPTIONS = ['harness'];
 
@@ -50,9 +63,22 @@ function parse(argv) {
   if (Object.keys(values).some((name) => !allowed.includes(name))) return null;
   if ((command === 'setup' || command === 'rotate') && values.harness === undefined) return null;
   if (values.harness !== undefined && !HARNESSES.includes(values.harness)) return null;
-  // --bot-father reaches setup as botFather.
-  const { 'bot-father': botFather, ...rest } = values;
-  return { command, values: botFather === undefined ? rest : { ...rest, botFather } };
+  // Kebab-case flags reach setup in camelCase.
+  const {
+    'bot-father': botFather,
+    'messages-topic': messagesTopic,
+    'directory-topic': directoryTopic,
+    ...rest
+  } = values;
+  return {
+    command,
+    values: {
+      ...rest,
+      ...(botFather !== undefined ? { botFather } : {}),
+      ...(messagesTopic !== undefined ? { messagesTopic } : {}),
+      ...(directoryTopic !== undefined ? { directoryTopic } : {}),
+    },
+  };
 }
 
 export async function main(argv, deps = {}) {
@@ -109,6 +135,9 @@ async function runSetup(values, options, { stdin, stdout, stderr, say }) {
   say(`address: ${r.address}`);
   say(`project: ${r.project}`);
   say(`account: ${r.account}${r.robot ? ` (publishing as ${r.robot})` : ''}`);
+  if (r.messagesTopic !== MESSAGES_TOPIC || r.directoryTopic !== DIRECTORY_TOPIC) {
+    say(`topics: messages=${r.messagesTopic}, directory=${r.directoryTopic}`);
+  }
   say(`fallback: ${r.fallback}`);
   if (r.fallbackDefaulted) say('note: fallback defaulted to main (no terminal); use --fallback <name> to change it');
   say(`card: ${r.card === 'mailroom' ? 'the running mailroom publishes it' : r.card}`);

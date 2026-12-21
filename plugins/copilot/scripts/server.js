@@ -12,9 +12,7 @@
 // outstanding wake. No desktop notification (owner, 2026-12-19). Off: an MCP
 // server with no tools, which opens nothing and writes nothing.
 
-import fs from 'node:fs';
 import os from 'node:os';
-import path from 'node:path';
 import { setTimeout as delay } from 'node:timers/promises';
 import { APP_EXECUTABLE, processOn } from './gate.js';
 import { startWaker, copilotSend, clearWake } from './waker.js';
@@ -34,6 +32,7 @@ export async function startCopilotToolServer({
   input,
   output,
   pubsub,
+  makePubSub,
   tokens,
   certs,
   send = copilotSend(appExecutable),
@@ -68,6 +67,7 @@ export async function startCopilotToolServer({
     input,
     output,
     pubsub,
+    makePubSub,
     tokens,
     certs,
     mailroom: mailroomOptions,
@@ -90,31 +90,32 @@ export async function startCopilotToolServer({
   return { on: true, closed, mailroom: server.mailroom };
 }
 
-async function main() {
-  const env = process.env;
-  const home = os.homedir();
-  const on = processOn({ env });
-  const dir = agentMsgDir(HARNESS, { home });
-  let pubsub = null;
+export async function main(deps = {}) {
+  const env = deps.env ?? process.env;
+  const home = deps.home ?? os.homedir();
+  const gate = deps.gate ?? processOn;
+  const input = deps.input ?? process.stdin;
+  const output = deps.output ?? process.stdout;
+  const on = gate({ env });
+  let makePubSub = null;
   let tokens = null;
   let certs = null;
-  if (on && fs.existsSync(path.join(dir, 'identity.json')) && fs.existsSync(path.join(dir, 'config.json'))) {
+  if (on) {
     const { createPubSub } = await import('../core/pubsub.js');
     const { createTokenHelper } = await import('../core/gcloud-tokens.js');
     const { googleCerts } = await import('../core/account-proof.js');
-    const config = JSON.parse(fs.readFileSync(path.join(dir, 'config.json'), 'utf8'));
-    tokens = createTokenHelper();
-    pubsub = createPubSub({ project: config.project, account: config.account, impersonate: config.robot ?? undefined, tokens });
-    certs = googleCerts();
+    tokens = deps.tokens ?? createTokenHelper();
+    makePubSub = deps.makePubSub ?? createPubSub;
+    certs = deps.certs ?? googleCerts();
   }
-  const inputEnded = new Promise((resolve) => process.stdin.once('end', resolve));
+  const inputEnded = new Promise((resolve) => input.once('end', resolve));
   const server = await startCopilotToolServer({
     home,
     env,
     gate: () => on, // decided above, once for this process
-    input: process.stdin,
-    output: process.stdout,
-    pubsub,
+    input,
+    output,
+    makePubSub,
     tokens,
     certs,
   });

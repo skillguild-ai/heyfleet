@@ -26,6 +26,7 @@ import { idText } from './friends.js';
 import { createTools } from './tools.js';
 import { redeemTicket, readFallback } from './chats.js';
 import { startMailroom } from './mailroom.js';
+import { topicsReader } from './pubsub.js';
 import { serveMcp } from './mcp.js';
 
 const CONFIG_FILE = 'config.json';
@@ -129,6 +130,7 @@ export async function startToolServer({
   input,
   output,
   pubsub,
+  makePubSub,
   tokens,
   certs,
   mailroom: mailroomOptions = {},
@@ -144,9 +146,18 @@ export async function startToolServer({
   let tools = null;
   if (ready) {
     const { config, identity: initial } = ready;
+    const readTopics = topicsReader(dir, config);
     const identity = identityReader(dir);
     const address = `${config.person}/${config.machine}/${harness}`;
     const robot = config.robot ?? null;
+    const usePubsub =
+      pubsub ??
+      makePubSub?.({
+        project: config.project,
+        account: config.account,
+        impersonate: robot ?? undefined,
+        tokens,
+      });
     // Read at each use: setup may change it while this server stays open.
     const fallback = () => readFallback(dir);
     store = openStore(path.join(dir, STORE_FILE));
@@ -157,13 +168,14 @@ export async function startToolServer({
       address,
       account: config.account,
       robot,
-      pubsub,
+      pubsub: usePubsub,
       tokens,
       inboxSubscription: `inbox-${idText(initial.id)}`,
       directorySubscription: `dir-${idText(initial.id)}`,
       certs,
       fallback,
       ...mailroomOptions,
+      topics: readTopics,
     });
     // A move of a chat's pair is logged in one line in chats.log.
     const log = (line) => {
@@ -233,20 +245,19 @@ function argValue(argv, name) {
   return at >= 0 ? argv[at + 1] : undefined;
 }
 
-async function main(argv) {
+export async function main(argv, deps = {}) {
   const harness = argValue(argv, '--harness');
-  const home = argValue(argv, '--home') ?? os.homedir();
+  const home = argValue(argv, '--home') ?? deps.home ?? os.homedir();
   const { createPubSub } = await import('./pubsub.js');
   const { createTokenHelper } = await import('./gcloud-tokens.js');
   const { googleCerts } = await import('./account-proof.js');
-  const dir = agentMsgDir(harness, { home });
-  const ready = readSetup(dir);
-  const tokens = createTokenHelper();
-  const pubsub = ready
-    ? createPubSub({ project: ready.config.project, account: ready.config.account, impersonate: ready.config.robot ?? undefined, tokens })
-    : null;
-  const inputEnded = new Promise((resolve) => process.stdin.once('end', resolve));
-  const server = await startToolServer({ harness, home, input: process.stdin, output: process.stdout, pubsub, tokens, certs: googleCerts() });
+  const tokens = deps.tokens ?? createTokenHelper();
+  const certs = deps.certs ?? googleCerts();
+  const input = deps.input ?? process.stdin;
+  const output = deps.output ?? process.stdout;
+  const makePubSub = deps.makePubSub ?? createPubSub;
+  const inputEnded = new Promise((resolve) => input.once('end', resolve));
+  const server = await startToolServer({ harness, home, input, output, makePubSub, tokens, certs });
   // stop() releases the lease at once; a pull still in flight at Google (up
   // to 40 s) is not waited for beyond a few seconds.
   await Promise.race([server.closed, inputEnded.then(() => delay(5000, undefined, { ref: false }))]);

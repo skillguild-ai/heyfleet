@@ -7,7 +7,7 @@ The GitHub Copilot plugin. It has passed its live check and its acceptance run i
 ## Layout
 
 - Repo root `.github/plugin/marketplace.json`: local marketplace `agent-msg` listing plugin `agent-msg` at `./plugins/copilot`.
-- `plugin.json`: Agent Plugins 1.0 manifest (`name: "agent-msg"`, `version: "0.1.0"`, `keywords: ["agent-msg", "copilot"]`).
+- `plugin.json`: Agent Plugins 1.0 manifest (`name: "agent-msg"`, `version: "0.1.1"`, `keywords: ["agent-msg", "copilot"]`).
 - `mcp.json`: stdio tool server `"agent-msg"` (`command: "./scripts/run-node.sh"`, `args: ["./scripts/server.js"]`, `cwd: "${PLUGIN_ROOT}"`; `copilot plugin install` requires a bare name or `./` plugin-relative command).
 - `com.github.copilot/hooks/hooks.json` (`version: 1`, `timeoutSec: 10`): command hooks running `/bin/sh "$AGENT_MSG_ROOT/scripts/run-node.sh" "$AGENT_MSG_ROOT/scripts/<hook>.js"` with `AGENT_MSG_ROOT: "${PLUGIN_ROOT}"`:
   - `sessionStart` (`scripts/session-start.js`): claims eligible unread notices for the chat and returns `{"additionalContext": "agent-msg: N unread for <name>"}` only when at least one notice was newly claimed, else `{}`.

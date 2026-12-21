@@ -20,6 +20,7 @@ import { agentMsgDir, loadOrCreateIdentity, identityReader, IDENTITY_FILE } from
 import { openStore } from '../core/store.js';
 import { idText } from '../core/friends.js';
 import { startMailroom } from '../core/mailroom.js';
+import { topicsReader } from '../core/pubsub.js';
 import { readFallback } from '../core/chats.js';
 import { orcaBots } from '../lib/bots.js';
 import { deliverMail } from '../lib/deliver.js';
@@ -41,6 +42,7 @@ export async function startOrcaMailroom({
   openTerminal,
   closeTerminal,
   pubsub,
+  makePubSub,
   tokens,
   certs,
   mailroom: mailroomOptions = {},
@@ -56,6 +58,15 @@ export async function startOrcaMailroom({
   // core reads identity.json again when it changes, so new keys apply
   // without a restart.
   const { config, identity: initial } = ready;
+  const readTopics = topicsReader(dir, config);
+  const usePubsub =
+    pubsub ??
+    makePubSub?.({
+      project: config.project,
+      account: config.account,
+      impersonate: config.robot ?? undefined,
+      tokens,
+    });
   const identity = identityReader(dir);
   const store = openStore(path.join(dir, 'store.db'));
   const fallback = () => readFallback(dir);
@@ -66,7 +77,7 @@ export async function startOrcaMailroom({
     address: `${config.person}/${config.machine}/${HARNESS}`,
     account: config.account,
     robot: config.robot ?? null,
-    pubsub,
+    pubsub: usePubsub,
     tokens,
     inboxSubscription: `inbox-${idText(initial.id)}`,
     directorySubscription: `dir-${idText(initial.id)}`,
@@ -74,6 +85,7 @@ export async function startOrcaMailroom({
     fallback,
     onError: (error) => log(`agent-msg mailroom: ${error?.message ?? error}`),
     ...mailroomOptions,
+    topics: readTopics,
   });
 
   // The Orca bots, read again every botsEveryMs; the last good list stays
@@ -158,34 +170,43 @@ function readLine(file) {
   }
 }
 
-async function main() {
-  const home = os.homedir();
+export async function main(deps = {}) {
+  const home = deps.home ?? os.homedir();
+  const input = deps.input ?? process.stdin;
+  const output = deps.output ?? process.stdout;
   const dir = agentMsgDir(HARNESS, { home });
   // gcloud's folder, as setup recorded it: the worker's PATH may lack it.
   const gcloudDir = readLine(path.join(dir, 'gcloud-dir'));
   if (gcloudDir) process.env.PATH = `${gcloudDir}${path.delimiter}${process.env.PATH ?? ''}`;
-  const ready = readSetup(dir);
-  if (!ready) throw new Error(`not set up: run agent-msg setup --harness ${HARNESS}`);
   const { createPubSub } = await import('../core/pubsub.js');
   const { createTokenHelper } = await import('../core/gcloud-tokens.js');
   const { googleCerts } = await import('../core/account-proof.js');
-  const tokens = createTokenHelper(gcloudDir ? { command: path.join(gcloudDir, 'gcloud') } : {});
-  const pubsub = createPubSub({ project: ready.config.project, account: ready.config.account, impersonate: ready.config.robot ?? undefined, tokens });
-  const orcaBin = findOrca({ env: process.env, home });
-  const channel = workerChannel(process.stdin, process.stdout);
-  const quit = new Promise((resolve) => {
-    process.stdin.once('end', resolve);
-    process.once('SIGTERM', resolve);
-  });
+  const tokens = deps.tokens ?? createTokenHelper(gcloudDir ? { command: path.join(gcloudDir, 'gcloud') } : {});
+  const certs = deps.certs ?? googleCerts();
+  const makePubSub = deps.makePubSub ?? createPubSub;
+  const orcaBin = deps.orcaBin ?? findOrca({ env: process.env, home });
+  const channel = deps.channel ?? workerChannel(input, output);
   const running = await startOrcaMailroom({
     home,
     orcaBin,
-    orca: orcaRunner({ bin: orcaBin }),
+    orca: deps.orca ?? orcaRunner({ bin: orcaBin }),
     openTerminal: channel.openTerminal,
     closeTerminal: channel.closeTerminal,
-    pubsub,
+    makePubSub,
     tokens,
-    certs: googleCerts(),
+    certs,
+  });
+  const quit = new Promise((resolve) => {
+    const onEnd = () => {
+      if (deps.input === undefined) process.off('SIGTERM', onSig);
+      resolve();
+    };
+    const onSig = () => {
+      input.off('end', onEnd);
+      resolve();
+    };
+    input.once('end', onEnd);
+    if (deps.input === undefined) process.once('SIGTERM', onSig);
   });
   await quit;
   await Promise.race([running.stop(), new Promise((resolve) => setTimeout(resolve, 5000).unref())]);

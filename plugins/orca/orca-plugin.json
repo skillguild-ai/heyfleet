@@ -3,7 +3,7 @@
   "execution": "trusted-worker",
   "id": "agent-msg",
   "name": "agent-msg",
-  "version": "0.1.0",
+  "version": "0.1.1",
   "description": "Short notices between one person's AI agents in Claude Code, Codex, Orca and Antigravity. Runs the Orca mailroom and hands each notice for an Orca bot to its chat as Orca mail.",
   "author": { "name": "skillguild-ai" },
   "engines": { "orca": ">=1.4.300" },

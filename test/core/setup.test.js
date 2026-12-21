@@ -436,8 +436,9 @@ describe('setup: checks before writes, first run (identity-and-friends "Signed o
 
       // On rerun with gcloud unset, setup does not reuse the malformed saved project.
       w.setGcloud({ project: '' });
+      const rerunMark = w.google.mark();
       const r = await run(w);
-      assertRefusedBeforeWrites(w, r, { mark: w.google.mark(), firstRun: false });
+      assertRefusedBeforeWrites(w, r, { mark: rerunMark, firstRun: false });
       assert.equal(w.google.made.length, madeBefore, `setup must not create Pub/Sub client for ${JSON.stringify(bad)}`);
     }
   });

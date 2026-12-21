@@ -87,21 +87,22 @@ Limits:
 What setup does, before you run it. `agent-msg setup --harness codex`:
 
 - uses the Google account you name with `--account`, else the saved account in `config.json`, else gcloud's active account; the project you name with
-  `--project`, else the saved project in `config.json` for `codex` (pass `--project` on a rerun to switch), else gcloud's active project (`gcloud config get-value project`); a robot account only if you name one with `--robot`; and the fallback name
+  `--project`, else the saved project in `config.json` for `codex` (pass `--project` on a rerun to switch), else gcloud's active project (`gcloud config get-value project`); optional custom Pub/Sub topic names with `--messages-topic` and `--directory-topic` (default `messages` and `directory`, saved in `config.json` when overridden); a robot account only if you name one with `--robot`; and the fallback name
   you name with `--fallback` (or asks once in a terminal during checks, offering `main`; with no terminal and no
   option, records `main` and names `--fallback` to change it);
 - creates local keys in `~/.agent-msg/codex/` (identity, config, store);
 - creates two Pub/Sub subscriptions in that project, `inbox-<id>` and `dir-<id>`, that never expire;
-- publishes this identity's card (address, keys, account) on the `directory` topic. A published card cannot be
+- publishes this identity's card (address, keys, account) on the `directory` topic (or your configured `--directory-topic`). A published card cannot be
   recalled; it lapses after 30 days unless a mailroom refreshes it.
 
 Steps:
 
 1. Check the account, project and robot you mean to use: `gcloud config get-value account` and
-   `gcloud config get-value project`. The project needs the two shared topics `messages` and `directory`
+   `gcloud config get-value project`. The project needs two shared topics, `messages` and `directory` by default
    (`gcloud pubsub topics list --project <project>`); setup does not create them. If they do not exist, create them
    once, with permission: `gcloud pubsub topics create messages --project <project>` and
-   `gcloud pubsub topics create directory --message-retention-duration=31d --project <project>`.
+   `gcloud pubsub topics create directory --message-retention-duration=31d --project <project>` (or pass
+   `--messages-topic <name>` and `--directory-topic <name>` to setup if using custom topic names).
    Then, from a checkout of the merged repo:
    `node core/cli.js setup --harness codex --account <your account> --project <project>` (add `--robot <email>` only
    if you use one, and `--fallback <name>` to set the fallback without being asked). `node core/cli.js doctor --harness codex` then shows the identity, the friend code, the fallback, the two

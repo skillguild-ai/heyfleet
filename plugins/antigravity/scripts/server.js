@@ -30,6 +30,8 @@ import { openStore } from '../core/store.js';
 import { Lease } from '../core/lease.js';
 import { runOutboxRequest } from '../core/outbox.js';
 import { createPublisher } from '../core/publisher.js';
+import { bindPubSub } from '../core/pinned.js';
+import { topicsReader } from '../core/pubsub.js';
 import { createTools } from '../core/tools.js';
 import { redeemTicket } from '../core/chats.js';
 import { serveMcp } from '../core/mcp.js';
@@ -61,6 +63,7 @@ export async function startAntigravityToolServer({
   input,
   output,
   pubsub,
+  makePubSub,
   tokens,
   certs,
   clock = Date.now,
@@ -82,6 +85,8 @@ export async function startAntigravityToolServer({
   let store = null;
   let tools = null;
   let identity = null;
+  let readTopics = null;
+  let usePubsub = pubsub;
   let stopped = false;
   let kickedRequestId = null;
   const activeReleases = new Set();
@@ -90,7 +95,7 @@ export async function startAntigravityToolServer({
   // no other holder (such as the sidecar) holds the lease, releasing it as
   // soon as the row completes or at the call deadline — whichever comes first.
   function startRequestDrain(requestId) {
-    if (stopped || !store || !pubsub || !requestId) return () => {};
+    if (stopped || !store || !usePubsub || !requestId) return () => {};
     let finished = false;
     let activeLease = null;
     let started = false;
@@ -118,6 +123,11 @@ export async function startAntigravityToolServer({
 
     const tryAcquireAndDrain = () => {
       if (finished || stopped || started) return;
+      try {
+        readTopics();
+      } catch {
+        return;
+      }
       const lease = new Lease(store, { takeoverMs, renewMs });
       if (!lease.tryAcquire()) {
         lease.release();
@@ -129,14 +139,18 @@ export async function startAntigravityToolServer({
         clearInterval(retryTimer);
         retryTimer = null;
       }
+      const guardedPubsub = bindPubSub(usePubsub, () => {
+        readTopics();
+      });
       const handler = createPublisher({
         lease,
         identity,
-        pubsub,
+        pubsub: guardedPubsub,
         account: ready.config.account,
         robot: ready.config.robot ?? null,
         tokens,
         clock,
+        topic: () => readTopics().messagesTopic,
       });
       // Detached after deadline/release: if the publish resolves late, the
       // lease is already released so lease.commit throws LEASE_LOST and writes
@@ -162,6 +176,15 @@ export async function startAntigravityToolServer({
 
   if (ready) {
     const { config } = ready;
+    readTopics = topicsReader(dir, config);
+    usePubsub =
+      pubsub ??
+      makePubSub?.({
+        project: config.project,
+        account: config.account,
+        impersonate: config.robot ?? undefined,
+        tokens,
+      });
     identity = identityReader(dir);
     const address = `${config.person}/${config.machine}/${HARNESS}`;
     const robot = config.robot ?? null;
@@ -228,37 +251,32 @@ export async function startAntigravityToolServer({
   return { on: true, closed, tools };
 }
 
-async function main() {
-  const env = process.env;
-  const home = os.homedir();
-  const parent = executableOf(process.ppid);
+export async function main(deps = {}) {
+  const env = deps.env ?? process.env;
+  const home = deps.home ?? os.homedir();
+  const parent = deps.parentExecutable ?? executableOf(process.ppid);
+  const input = deps.input ?? process.stdin;
+  const output = deps.output ?? process.stdout;
   const on = toolServerOn({ env, parentExecutable: parent });
-  const dir = antigravityDir(home);
-  const ready = on ? readSetup(dir) : null;
-  let pubsub = null;
+  let makePubSub = null;
   let tokens = null;
   let certs = null;
-  if (on && ready) {
+  if (on) {
     const { createPubSub } = await import('../core/pubsub.js');
     const { createTokenHelper } = await import('../core/gcloud-tokens.js');
     const { googleCerts } = await import('../core/account-proof.js');
-    tokens = createTokenHelper();
-    pubsub = createPubSub({
-      project: ready.config.project,
-      account: ready.config.account,
-      impersonate: ready.config.robot ?? undefined,
-      tokens,
-    });
-    certs = googleCerts();
+    tokens = deps.tokens ?? createTokenHelper();
+    makePubSub = deps.makePubSub ?? createPubSub;
+    certs = deps.certs ?? googleCerts();
   }
-  const inputEnded = new Promise((resolve) => process.stdin.once('end', resolve));
+  const inputEnded = new Promise((resolve) => input.once('end', resolve));
   const server = await startAntigravityToolServer({
     home,
     env,
     parentExecutable: parent,
-    input: process.stdin,
-    output: process.stdout,
-    pubsub,
+    input,
+    output,
+    makePubSub,
     tokens,
     certs,
   });

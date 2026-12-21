@@ -21,6 +21,7 @@ import { identityReader, loadOrCreateIdentity, IDENTITY_FILE } from '../../core/
 import { openStore } from '../../core/store.js';
 import { idText } from '../../core/friends.js';
 import { startMailroom } from '../../core/mailroom.js';
+import { topicsReader } from '../../core/pubsub.js';
 import { startAntigravityWaker, conversationChecker, agentapiSender } from './waker.js';
 
 const CONFIG_FILE = 'config.json';
@@ -40,6 +41,7 @@ export async function startAntigravityMailroom({
   home = os.homedir(),
   env = process.env,
   pubsub,
+  makePubSub,
   tokens,
   certs,
   checkChat,
@@ -80,6 +82,8 @@ export async function startAntigravityMailroom({
     if (!ready) return false;
     starting = true;
     try {
+      const { config, initial } = ready;
+      const readTopics = topicsReader(dir, config);
       let usePubsub = pubsub;
       let useTokens = tokens;
       let useCerts = certs;
@@ -89,17 +93,16 @@ export async function startAntigravityMailroom({
         const { googleCerts } = await import('../../core/account-proof.js');
         if (stopped) return false;
         useTokens ??= createTokenHelper({ env });
-        usePubsub ??= createPubSub({
-          project: ready.config.project,
-          account: ready.config.account,
-          impersonate: ready.config.robot ?? undefined,
+        usePubsub ??= (makePubSub ?? createPubSub)({
+          project: config.project,
+          account: config.account,
+          impersonate: config.robot ?? undefined,
           tokens: useTokens,
         });
         useCerts ??= googleCerts();
       }
       if (stopped) return false;
 
-      const { config, initial } = ready;
       const identity = identityReader(dir);
       const address = `${config.person}/${config.machine}/${HARNESS}`;
       const robot = config.robot ?? null;
@@ -119,6 +122,7 @@ export async function startAntigravityMailroom({
         certs: useCerts,
         fallback,
         ...mailroomOptions,
+        topics: readTopics,
       });
       waker = startAntigravityWaker({
         store,

@@ -18,7 +18,7 @@ Needs the owner's yes: setup makes this Mac's Claude Code identity, two Google s
 
 1. Quit the Claude desktop app (Claude > Quit). Leave it closed until step 9.
 2. Confirm the Google account and project: `gcloud config get-value account` and `gcloud config get-value project` show the account and project to use. If another identity on this Mac was set up already, use the same account, project and robot: see `~/.agent-msg/<harness>/config.json`.
-   - The project needs the two shared topics `messages` and `directory` (`gcloud pubsub topics list --project <project>`); setup does not create them. If they do not exist, create them once, with permission: `gcloud pubsub topics create messages --project <project>` and `gcloud pubsub topics create directory --message-retention-duration=31d --project <project>`.
+   - The project needs two shared topics, `messages` and `directory` by default (`gcloud pubsub topics list --project <project>`); setup does not create them. If they do not exist, create them once, with permission: `gcloud pubsub topics create messages --project <project>` and `gcloud pubsub topics create directory --message-retention-duration=31d --project <project>` (or pass `--messages-topic <name>` and `--directory-topic <name>` to setup if using custom topic names).
 3. Write down what exists now, in a folder of your own (here `~/agent-msg-trial-15/before`):
    - `mkdir -p ~/agent-msg-trial-15/before`
    - `ls -la ~/.agent-msg > ~/agent-msg-trial-15/before/agent-msg.txt 2>&1`

@@ -34,9 +34,10 @@ import { LEASE_LOST } from './lease.js';
 import { pin, bindPubSub } from './pinned.js';
 import { OUTCOMES } from './account-proof.js';
 import { subscriptionProblems, projectOf } from './subscriptions.js';
+import { DIRECTORY_TOPIC } from './pubsub.js';
 
 const DAY = 86_400_000;
-export const DIRECTORY_TOPIC = 'directory';
+export { DIRECTORY_TOPIC };
 export const DIRECTORY_SEEK_BACK_MS = 31 * DAY;
 export const CARD_REFRESH_MS = DAY;
 export const CARD_LIFETIME_MS = MAX_CARD_LIFETIME_MS;
@@ -224,8 +225,32 @@ function checkSubscription(sub, subscription, topic, project) {
   }
 }
 
-// The store's record that the first seek of this subscription finished.
-const soughtKey = (subscription) => `directory-sought:${subscription}`;
+// The store's record that the first seek of this subscription finished, and
+// a durable marker persisted before creating a subscription so a retry after
+// a failed seek still catches up even when older peer cards are in the store.
+// The pending marker is scoped by project as well as subscription and topic so
+// another project cannot consume or clear it.
+const soughtKey = (subscription, topic = DIRECTORY_TOPIC) =>
+  topic === DIRECTORY_TOPIC ? `directory-sought:${subscription}` : `directory-sought:${subscription}:${topic}`;
+const pendingSeekKey = (subscription, topic = DIRECTORY_TOPIC, project) =>
+  `directory-seek-pending:${project ?? ''}:${subscription}:${topic}`;
+
+// Matches core/publisher.js REFUSED_STATUS: only HTTP statuses that prove
+// Google definitely refused the request (never HTTP 499 client-cancelled or
+// 5xx). Without an HTTP status, only TokenError, definite auth/permission/
+// not-found/rate-limit codes, or offline network codes are definite refusals.
+const DEFINITE_HTTP_REFUSED = new Set([400, 401, 403, 404, 413, 429]);
+const DEFINITE_NO_STATUS = new Set(['UNAUTHENTICATED', 'PERMISSION_DENIED', 'NOT_FOUND', 'RATE_LIMITED']);
+const OFFLINE_NETWORK = new Set(['ENOTFOUND', 'ECONNREFUSED', 'EAI_AGAIN', 'ENETUNREACH', 'EHOSTUNREACH']);
+
+function definitelyNotCreated(error) {
+  if (error?.afterRetry) return false;
+  if (error?.name === 'TokenError') return true;
+  if (typeof error?.status === 'number') return DEFINITE_HTTP_REFUSED.has(error.status);
+  if (DEFINITE_NO_STATUS.has(error?.code)) return true;
+  if (error?.code === 'NETWORK' && OFFLINE_NETWORK.has(error?.networkCode)) return true;
+  return false;
+}
 
 export async function joinDirectory({
   pubsub,
@@ -240,14 +265,29 @@ export async function joinDirectory({
   existsPollMs = 1000,
 } = {}) {
   const selfId = idOf(self, 'self');
+  const key = soughtKey(subscription, topic);
+  const pendingKey = pendingSeekKey(subscription, topic, project);
   let created = false;
   let existing = await pubsub.getSubscription(subscription);
   if (existing === null) {
+    const hadPending = store.getState(pendingKey) !== null;
+    store.setState(pendingKey, '1');
     try {
       await pubsub.createSubscription(subscription, { topic });
       created = true;
     } catch (error) {
-      if (error?.code !== 'ALREADY_EXISTS') throw error;
+      if (error?.code !== 'ALREADY_EXISTS') {
+        if (!hadPending && definitelyNotCreated(error)) {
+          store.db.prepare('DELETE FROM state WHERE key = ?').run(pendingKey);
+        }
+        throw error;
+      }
+      // Clear pending only on a clean first-attempt 409 (another process
+      // already owned the subscription); keep pending when 409 followed a
+      // retried uncertain PUT (`afterRetry`) or an earlier pending create.
+      if (!hadPending && !error?.afterRetry) {
+        store.db.prepare('DELETE FROM state WHERE key = ?').run(pendingKey);
+      }
       // After a lookup answered 404, Google can answer 404 for about 10 s
       // after the create (design.md), so the read is retried for a while.
       for (let waited = 0; ; waited += existsPollMs) {
@@ -262,15 +302,19 @@ export async function joinDirectory({
   }
   if (!created) checkSubscription(existing, subscription, topic, project);
   // Seek back once per subscription: the store records when the first seek
-  // finished, so a repeat run does not replay cards already read. A setup that
-  // stopped between create and seek has no record and seeks when run again:
-  // until the first catch-up, the store keeps no card but perhaps our own.
-  const done = store.getState(soughtKey(subscription)) !== null;
+  // finished, so a repeat run does not replay cards already read. A newly
+  // created subscription (or a retry whose pending seek was persisted before
+  // creation) always seeks back, even when older cards remain in the store.
+  const pending = store.getState(pendingKey) !== null;
+  const done = store.getState(key) !== null;
   const others = store.db.prepare('SELECT count(*) AS n FROM cards WHERE id != ?').get(selfId).n;
-  const sought = !done && (created || others === 0);
+  const sought = created || pending || (!done && others === 0);
   if (sought) {
     await pubsub.seek(subscription, now - DIRECTORY_SEEK_BACK_MS);
-    store.setState(soughtKey(subscription), String(now));
+    inTransaction(store, () => {
+      store.setState(key, String(now));
+      store.db.prepare('DELETE FROM state WHERE key = ?').run(pendingKey);
+    });
   }
   return { created, sought };
 }
@@ -375,8 +419,12 @@ async function takeBatch(lease, stillMine, google, subscription, batch, counts, 
 // published (issue 14).
 const PUBLISHED_KEY = 'card-published';
 
-export function recordPublishedCard(store, { project, address, account, code } = {}) {
-  store.setState(PUBLISHED_KEY, JSON.stringify({ project, address, account, code }));
+export function recordPublishedCard(store, { project, address, account, code, topic } = {}) {
+  const record =
+    topic !== undefined && topic !== DIRECTORY_TOPIC
+      ? { project, address, account, code, topic }
+      : { project, address, account, code };
+  store.setState(PUBLISHED_KEY, JSON.stringify(record));
 }
 
 export function publishedCard(store) {
@@ -390,8 +438,16 @@ export function publishedCard(store) {
   }
 }
 
+const topicOf = (record) => (Object.hasOwn(record, 'topic') ? record.topic : DIRECTORY_TOPIC);
+
 const sameRecord = (a, b) =>
-  a !== null && a.project === b.project && a.address === b.address && a.account === b.account && a.code === b.code;
+  a !== null &&
+  b !== null &&
+  a.project === b.project &&
+  a.address === b.address &&
+  a.account === b.account &&
+  a.code === b.code &&
+  topicOf(a) === topicOf(b);
 
 async function publishPinned(lease, stillMine, { pubsub, identity, address, account, topic, now, lifetimeMs, project }) {
   const current = resolveIdentity(identity);
@@ -399,7 +455,7 @@ async function publishPinned(lease, stillMine, { pubsub, identity, address, acco
   await bindPubSub(pubsub, stillMine).publish(topic, [{ data, attributes }]);
   commitPinned(lease, stillMine, (store) => {
     storeCard(store, card);
-    if (project !== undefined) recordPublishedCard(store, { project, address, account, code: card.code });
+    if (project !== undefined) recordPublishedCard(store, { project, address, account, code: card.code, topic });
     store.audit({
       direction: 'out',
       kind: 'card',
@@ -425,7 +481,8 @@ export async function publishCard({
   project,
 } = {}) {
   const stillMine = pin(lease);
-  return publishPinned(lease, stillMine, { pubsub, identity, address, account, topic, now, lifetimeMs, project });
+  const currentTopic = typeof topic === 'function' ? topic() : topic;
+  return publishPinned(lease, stillMine, { pubsub, identity, address, account, topic: currentTopic, now, lifetimeMs, project });
 }
 
 const sameKeys = (a, b) => Object.keys(a).every((k) => Buffer.from(a[k]).equals(Buffer.from(b[k])));
@@ -447,13 +504,21 @@ export async function refreshCard({
   project,
 } = {}) {
   const stillMine = pin(lease);
+  const currentTopic = typeof topic === 'function' ? topic() : topic;
   const current = resolveIdentity(identity);
   const own = getCard(lease.store, { id: current.id }, { now });
   // With a project, the card is fresh only when the store's record of the
   // last publish says the same, as setup judges it.
   const recorded =
     project === undefined ||
-    (own !== null && sameRecord(publishedCard(lease.store), { project, address, account, code: own.code }));
+    (own !== null &&
+      sameRecord(publishedCard(lease.store), {
+        project,
+        address,
+        account,
+        code: own.code,
+        ...(currentTopic !== DIRECTORY_TOPIC ? { topic: currentTopic } : {}),
+      }));
   const fresh =
     own !== null &&
     !own.stale &&
@@ -463,7 +528,7 @@ export async function refreshCard({
     sameKeys(own.keys, cardKeys(current)) &&
     recorded;
   if (fresh) return { outcome: 'fresh', due: dueOf(own, intervalMs) };
-  const published = await publishPinned(lease, stillMine, { pubsub, identity: current, address, account, topic, now, lifetimeMs, project });
+  const published = await publishPinned(lease, stillMine, { pubsub, identity: current, address, account, topic: currentTopic, now, lifetimeMs, project });
   return { outcome: 'published', due: dueOf(published, intervalMs), ...published };
 }
 

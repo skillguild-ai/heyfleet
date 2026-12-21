@@ -13,9 +13,7 @@
 // desktop notification (owner, 2026-12-19). Off: an MCP server with no tools,
 // which opens nothing and writes nothing.
 
-import fs from 'node:fs';
 import os from 'node:os';
-import path from 'node:path';
 import { setTimeout as delay } from 'node:timers/promises';
 import { toolServerOn, parentExecutable as executableOf } from './gate.js';
 import { startWaker, codexQueue, clearWake } from './waker.js';
@@ -25,10 +23,6 @@ import { serveMcp } from '../core/mcp.js';
 
 const HARNESS = 'codex';
 
-const codexDir = (home) => path.join(home, '.agent-msg', HARNESS);
-const isSetUp = (home) =>
-  fs.existsSync(path.join(codexDir(home), 'identity.json')) && fs.existsSync(path.join(codexDir(home), 'config.json'));
-
 export async function startCodexToolServer({
   home = os.homedir(),
   env = process.env,
@@ -36,6 +30,7 @@ export async function startCodexToolServer({
   input,
   output,
   pubsub,
+  makePubSub,
   tokens,
   certs,
   queue = codexQueue(parentExecutable),
@@ -68,6 +63,7 @@ export async function startCodexToolServer({
     input,
     output,
     pubsub,
+    makePubSub,
     tokens,
     certs,
     mailroom: mailroomOptions,
@@ -90,31 +86,32 @@ export async function startCodexToolServer({
   return { on: true, closed, mailroom: server.mailroom };
 }
 
-async function main() {
-  const env = process.env;
-  const home = os.homedir();
-  const parent = executableOf(process.ppid);
+export async function main(deps = {}) {
+  const env = deps.env ?? process.env;
+  const home = deps.home ?? os.homedir();
+  const parent = deps.parentExecutable ?? executableOf(process.ppid);
+  const input = deps.input ?? process.stdin;
+  const output = deps.output ?? process.stdout;
   const on = toolServerOn({ env, parentExecutable: parent });
-  let pubsub = null;
+  let makePubSub = null;
   let tokens = null;
   let certs = null;
-  if (on && isSetUp(home)) {
+  if (on) {
     const { createPubSub } = await import('../core/pubsub.js');
     const { createTokenHelper } = await import('../core/gcloud-tokens.js');
     const { googleCerts } = await import('../core/account-proof.js');
-    const config = JSON.parse(fs.readFileSync(path.join(codexDir(home), 'config.json'), 'utf8'));
-    tokens = createTokenHelper();
-    pubsub = createPubSub({ project: config.project, account: config.account, impersonate: config.robot ?? undefined, tokens });
-    certs = googleCerts();
+    tokens = deps.tokens ?? createTokenHelper();
+    makePubSub = deps.makePubSub ?? createPubSub;
+    certs = deps.certs ?? googleCerts();
   }
-  const inputEnded = new Promise((resolve) => process.stdin.once('end', resolve));
+  const inputEnded = new Promise((resolve) => input.once('end', resolve));
   const server = await startCodexToolServer({
     home,
     env,
     parentExecutable: parent,
-    input: process.stdin,
-    output: process.stdout,
-    pubsub,
+    input,
+    output,
+    makePubSub,
     tokens,
     certs,
   });
