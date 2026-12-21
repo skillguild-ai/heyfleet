@@ -238,8 +238,14 @@ async function findNode(env, platform) {
   return null;
 }
 
-function setupAgain(harness, { messagesTopic, directoryTopic, explicitMessagesTopic, explicitDirectoryTopic } = {}) {
+function setupAgain(
+  harness,
+  { project, explicitProject, messagesTopic, directoryTopic, explicitMessagesTopic, explicitDirectoryTopic } = {},
+) {
   const parts = [runSetup(harness)];
+  if (project && explicitProject) {
+    parts.push(`--project ${project}`);
+  }
   if (messagesTopic && (messagesTopic !== MESSAGES_TOPIC || explicitMessagesTopic)) {
     parts.push(`--messages-topic ${messagesTopic}`);
   }
@@ -252,11 +258,11 @@ function setupAgain(harness, { messagesTopic, directoryTopic, explicitMessagesTo
 const subscriptionProblem = (
   name,
   wrong,
-  { project, harness, messagesTopic, directoryTopic, explicitMessagesTopic, explicitDirectoryTopic },
+  { project, explicitProject, harness, messagesTopic, directoryTopic, explicitMessagesTopic, explicitDirectoryTopic },
 ) =>
   `subscription ${name} is not right: ${wrong.join('; ')}. Delete it ` +
   `(gcloud pubsub subscriptions delete ${name} --project ${project}) and ` +
-  `${setupAgain(harness, { messagesTopic, directoryTopic, explicitMessagesTopic, explicitDirectoryTopic })} again.`;
+  `${setupAgain(harness, { project, explicitProject, messagesTopic, directoryTopic, explicitMessagesTopic, explicitDirectoryTopic })} again.`;
 
 // A subscription that answered 404 right after its create may still exist:
 // Google can answer 404 for about 10 s (design.md). Read it again every
@@ -287,13 +293,13 @@ function readConfig(dir) {
 
 const text = (value) => (typeof value === 'string' && value ? value : undefined);
 
-// A Google Cloud project ID: non-empty string, not gcloud's "(unset)" marker,
-// and no embedded whitespace (including newlines).
+const PROJECT_ID = /^[a-z][a-z0-9-]{4,28}[a-z0-9]$/;
+
+// A Google Cloud project ID: 6 to 30 lowercase letters, digits or hyphens,
+// starting with a letter and not ending with a hyphen.
 function validProject(value) {
   if (typeof value !== 'string') return undefined;
-  const trimmed = value.trim();
-  if (!trimmed || trimmed === '(unset)' || /\s/.test(trimmed)) return undefined;
-  return trimmed;
+  return PROJECT_ID.test(value) ? value : undefined;
 }
 
 // Writes a file whole, owner-only: a private temporary file, then a rename.
@@ -339,12 +345,14 @@ function pubsubFactory(makePubSub, tokens) {
   return makePubSub ?? (({ project, account, impersonate }) => createPubSub({ project, account, impersonate, tokens }));
 }
 
-const gcloudMissing = (gcloud) => `${gcloud} was not found: install the Google Cloud CLI (gcloud), sign in, then run setup again.`;
+const gcloudMissing = (gcloud, again = 'run setup') =>
+  `${gcloud} was not found: install the Google Cloud CLI (gcloud), sign in, then ${again} again.`;
 const nodeTooOld = (version) => `this is Node ${version}; agent-msg needs Node 26 or newer.`;
 // gcloud ran and refused (reason 'exit') is a login or role problem; anything
 // else (could not start, stopped, an unsafe argument, unreadable output) is
 // gcloud itself not running, with its reason.
-const gcloudBroken = (error) => `gcloud could not be run (${error?.message ?? error}): check the gcloud install, then run setup again.`;
+const gcloudBroken = (error, again = 'run setup') =>
+  `gcloud could not be run (${error?.message ?? error}): check the gcloud install, then ${again} again.`;
 
 // What a card says, and what the store recorded as last published.
 const topicOf = (card) => (Object.hasOwn(card, 'topic') ? card.topic : DIRECTORY_TOPIC);
@@ -404,9 +412,19 @@ export async function setup(options = {}) {
   const person = options.person ?? text(prior.person) ?? clean(options.username ?? os.userInfo().username);
   const machine =
     options.machine ?? text(prior.machine) ?? clean(String(options.hostname ?? os.hostname()).replace(/\.local$/i, ''));
-  let project = options.project !== undefined ? validProject(options.project) : validProject(prior.project);
-  if (options.project !== undefined && !project) {
-    problems.push('project must be a Google Cloud project ID without spaces: pass --project <id>.');
+  const hasExplicitProject = options.project !== undefined;
+  const hasSavedProject = Object.hasOwn(prior, 'project');
+  let project = hasExplicitProject ? validProject(options.project) : hasSavedProject ? validProject(prior.project) : undefined;
+  const badExplicitProject = hasExplicitProject && !project;
+  const badSavedProject = !hasExplicitProject && hasSavedProject && !project;
+  if (badExplicitProject) {
+    problems.push(
+      'project must be a valid Google Cloud project ID (6 to 30 lowercase letters, digits or hyphens, starting with a letter and not ending with a hyphen; legacy domain-scoped IDs are not supported): pass --project <id>.',
+    );
+  } else if (badSavedProject) {
+    problems.push(
+      `${CONFIG_FILE} has an unsupported Google Cloud project ID (legacy domain-scoped IDs are not supported): pass --project <id> or fix ${CONFIG_FILE}.`,
+    );
   }
   let account = options.account ?? text(prior.account);
   const robot = options.robot ?? text(prior.robot) ?? null;
@@ -429,6 +447,16 @@ export async function setup(options = {}) {
   const messagesTopic = resolvedTopics.messagesTopic;
   const directoryTopic = resolvedTopics.directoryTopic;
   const validTopics = resolvedTopics.problems.length === 0;
+  const retry = setupAgain(harness, {
+    project,
+    explicitProject: hasExplicitProject,
+    messagesTopic,
+    directoryTopic,
+    explicitMessagesTopic: options.messagesTopic !== undefined,
+    explicitDirectoryTopic: options.directoryTopic !== undefined,
+  });
+  const hasRetryFlags = retry !== runSetup(harness);
+  const phase1Retry = hasRetryFlags ? retry : 'run setup';
   // The fallback name whose home chat receives notices for names nobody set
   // up (design.md "Names, the fallback and the first question").
   let givenFallback;
@@ -467,8 +495,8 @@ export async function setup(options = {}) {
   const tokens = gcloudPath ? createTokenHelper({ command: gcloudPath, env, platform }) : null;
   let signedIn = false;
   if (!gcloudPath) {
-    problems.push(gcloudMissing(gcloud));
-  } else {
+    problems.push(gcloudMissing(gcloud, phase1Retry));
+  } else if (!badExplicitProject && !badSavedProject) {
     let runs = true;
     if (!account) {
       try {
@@ -479,14 +507,14 @@ export async function setup(options = {}) {
         problems.push(
           error?.reason === 'exit'
             ? `gcloud could not say which account is signed in (${error.message}): ${LOGIN}`
-            : gcloudBroken(error),
+            : gcloudBroken(error, phase1Retry),
         );
       }
     }
-    if (!project && options.project === undefined && runs) {
+    if (!project && !hasExplicitProject && !hasSavedProject && runs) {
       try {
         const raw = await runCommand(gcloudPath, ['config', 'get-value', 'project'], { env, platform });
-        project = validProject(raw);
+        project = validProject(raw.replace(/\r?\n$/, ''));
         if (!project) {
           problems.push('no valid Google Cloud project is set: pass --project <id> or run: gcloud config set project <id>');
         }
@@ -495,7 +523,7 @@ export async function setup(options = {}) {
         problems.push(
           error?.reason === 'exit'
             ? `gcloud could not say which project is set (${error.message}): pass --project <id> or run: gcloud config set project <id>`
-            : gcloudBroken(error),
+            : gcloudBroken(error, phase1Retry),
         );
       }
     }
@@ -504,7 +532,9 @@ export async function setup(options = {}) {
         await tokens.accessToken({ account });
         signedIn = true;
       } catch (error) {
-        problems.push(error?.reason === 'exit' ? `gcloud has no valid login for ${account}: ${LOGIN}` : gcloudBroken(error));
+        problems.push(
+          error?.reason === 'exit' ? `gcloud has no valid login for ${account}: ${LOGIN}` : gcloudBroken(error, phase1Retry),
+        );
       }
     }
     if (signedIn && robot) {
@@ -515,7 +545,7 @@ export async function setup(options = {}) {
           error?.reason === 'exit'
             ? `${account} cannot act as the robot account ${robot}: check its name, and give ${account} ` +
                 `the Service Account Token Creator role on it.`
-            : gcloudBroken(error),
+            : gcloudBroken(error, phase1Retry),
         );
       }
     }
@@ -547,6 +577,7 @@ export async function setup(options = {}) {
             problems.push(
               subscriptionProblem(name, wrong, {
                 project,
+                explicitProject: hasExplicitProject,
                 harness,
                 messagesTopic,
                 directoryTopic,
@@ -645,6 +676,7 @@ export async function setup(options = {}) {
           throw new Error(
             subscriptionProblem(name, wrong, {
               project,
+              explicitProject: hasExplicitProject,
               harness,
               messagesTopic,
               directoryTopic,
@@ -689,7 +721,7 @@ export async function setup(options = {}) {
         return stopped(
           `setup is not finished: the card is not published. Another process holds the mailroom lease ` +
             `(a running mailroom, or one that stopped less than ${LEASE_TAKEOVER_MS / 1000} s ago) and did not ` +
-            `publish this card while setup waited: run setup again.`,
+            `publish this card while setup waited: ${hasRetryFlags ? `${retry} again` : 'run setup again'}.`,
         );
       }
       await sleep(leasePollMs);
@@ -723,7 +755,7 @@ export async function setup(options = {}) {
     };
   } catch (error) {
     return stopped(
-      `setup stopped at the ${step} step: ${error?.message ?? error}; run setup again to finish (what is done stays done).`,
+      `setup stopped at the ${step} step: ${error?.message ?? error}; ${retry} again to finish (what is done stays done).`,
     );
   } finally {
     lease?.release();
@@ -808,6 +840,7 @@ async function doctorOne(harness, deps) {
   if (damaged) add('config', false, damaged);
   else if (!config) add('config', false, `${CONFIG_FILE} is missing: ${runSetup(harness)}`);
   else {
+    const hasRawProject = config.project !== undefined && config.project !== null && config.project !== '';
     project = validProject(config.project);
     account = text(config.account);
     robot = text(config.robot) ?? null;
@@ -815,7 +848,14 @@ async function doctorOne(harness, deps) {
     const fallback = readFallback(dir);
     result.fallback = fallback;
     if (text(config.person) && text(config.machine)) result.address = `${config.person}/${config.machine}/${harness}`;
-    if (!project || !account) add('config', false, `${CONFIG_FILE} has no project or account: ${runSetup(harness)}`);
+    if (!project && hasRawProject) {
+      const extra = account ? '' : ' and no account is set';
+      add(
+        'config',
+        false,
+        `${CONFIG_FILE} project is not a supported Google Cloud project ID (6 to 30 lowercase letters, digits or hyphens, starting with a letter and not ending with a hyphen; legacy domain-scoped IDs are not supported)${extra}: ${runSetup(harness)} --project <id>`,
+      );
+    } else if (!project || !account) add('config', false, `${CONFIG_FILE} has no project or account: ${runSetup(harness)}`);
     else if (topics.problems.length > 0) {
       add('config', false, `${CONFIG_FILE} has invalid topics (${topics.problems.join(' ')}): ${runSetup(harness)}`);
     } else {
