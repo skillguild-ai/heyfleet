@@ -9,7 +9,7 @@ Short notices between one person's AI agents (Claude Code, Codex, Orca, Antigrav
 
 ## Setup
 
-Run `node core/cli.js setup --harness <claude-code|codex|orca|antigravity|copilot>` once per machine and harness (`copilot` is built and was checked live, but is not in real use yet: that comes after the acceptance run, task 37, with the owner's yes). During its checks in a terminal, setup asks once which **fallback** name receives notices addressed to names nobody set up (`main` by default); pass `--fallback <name>` to set it without asking (with no terminal and no option, setup records `main` and names `--fallback` to change it). Run `node core/cli.js doctor` to check the identity, subscriptions, fallback and mailroom.
+Run `node core/cli.js setup --harness <claude-code|codex|orca|antigravity|copilot>` once per machine and harness (`copilot` is built and has passed its acceptance run, but is not in real use yet: that needs the owner's yes). During its checks in a terminal, setup asks once which **fallback** name receives notices addressed to names nobody set up (`main` by default); pass `--fallback <name>` to set it without asking (with no terminal and no option, setup records `main` and names `--fallback` to change it). Run `node core/cli.js doctor` to check the identity, subscriptions, fallback and mailroom.
 
 Chats receive under a **name** (`whoami` with `name`, default chat `home`); a chat with no identity is temporary and sends with `from` and `reply_to`. A bot system is one way to use it (its names are bot names and its fallback is its Bot Father).
 
