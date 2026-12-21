@@ -135,4 +135,6 @@ subscriptions, and the published card until it lapses). Retiring this identity f
 first record the two subscription names from `doctor`, then delete `~/.agent-msg/codex/`; deleting the two
 subscriptions in Google Cloud is done separately, with permission.
 
-Codex runs an installed copy under `~/.codex/plugins/cache/`, so a change here needs `codex plugin add` again.
+## Update
+
+Codex runs an installed copy under `~/.codex/plugins/cache/`, so a change here needs `codex plugin add` again. Codex ties hook trust to the whole installed plugin folder: after every update that changes any file of the plugin (`SKILL.md`, the README, `core/`, a script, or a new file), Codex lists both hooks as `modified` and then, as far as we can tell, does not run them until they are trusted again in Settings > Hooks in the Codex app; until then Codex chats get no hook ticket and count as temporary (`whoami` sets no name and `inbox` is refused). `agent-msg doctor --harness codex` checks whether both hooks are trusted. Collect changes and update seldom.

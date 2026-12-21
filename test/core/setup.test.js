@@ -782,7 +782,8 @@ describe('doctor on a healthy machine (harness-plugins scenario "Doctor on a hea
     assert.equal(h.id, r.id);
     assert.equal(h.code, r.code);
     assert.equal(h.address, r.address);
-    assert.deepEqual(h.checks.map((c) => c.name).sort(), [...BASE_CHECKS].sort());
+    // Issue 110 (section 44.1): Codex doctor includes the hooks trust check.
+    assert.deepEqual(h.checks.map((c) => c.name).sort(), [...BASE_CHECKS, 'hooks'].sort());
     for (const c of h.checks) {
       assert.equal(c.ok, true, `${c.name}: ${c.text}`);
       assert.equal(typeof c.text, 'string');
@@ -858,7 +859,8 @@ describe('doctor on a healthy machine (harness-plugins scenario "Doctor on a hea
     const { w } = await setUp(t, { robot: ROBOT });
     const d = await doctor({ harness: 'codex', ...w.deps() });
     assert.equal(d.ok, true, JSON.stringify(d.problems));
-    assert.deepEqual(d.harnesses[0].checks.map((c) => c.name).sort(), [...BASE_CHECKS, 'robot'].sort());
+    // Issue 110 (section 44.1): Codex doctor includes the hooks trust check.
+    assert.deepEqual(d.harnesses[0].checks.map((c) => c.name).sort(), [...BASE_CHECKS, 'hooks', 'robot'].sort());
   });
 
   // Round 2, section 6: antigravity also has the gcloud-dir check.

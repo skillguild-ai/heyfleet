@@ -255,6 +255,7 @@ export function world(t) {
     home,
     env,
     gcloud: 'gcloud',
+    codexPaths: [],
     makePubSub: google.makePubSub,
     nodeVersion: '26.11.1',
     username: 'owner',

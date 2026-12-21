@@ -34,6 +34,8 @@
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
+import { spawn as spawnChild } from 'node:child_process';
+import readline from 'node:readline';
 import { randomBytes } from 'node:crypto';
 import { setTimeout as delay } from 'node:timers/promises';
 import { DatabaseSync } from 'node:sqlite';
@@ -72,6 +74,80 @@ const FALLBACK_QUESTION = 'Which name receives notices that match no one? [main]
 const ID_TEXT = /^[a-z2-7]{26}$/;
 const LEASE_TAKEOVER_MS = 45_000; // as core/lease.js: a heartbeat older than this is a stopped mailroom
 const LOGIN = 'run: gcloud auth login';
+export const BUNDLED_CODEX_PATHS = Object.freeze([
+  '/Applications/ChatGPT.app/Contents/Resources/codex-cli/bin/codex',
+  '/Applications/ChatGPT.app/Contents/Resources/codex-cli/CodexCLI.app/Contents/MacOS/codex',
+]);
+const CODEX_HOOK_PREFIX = 'agent-msg@agent-msg:';
+const CODEX_HOOKS_TIMEOUT_MS = 5000;
+const CODEX_HOOKS_BAD = 'not on: open Settings > Hooks in the Codex app, and switch on and trust the two agent-msg hooks';
+const CODEX_HOOKS_UNKNOWN = Object.freeze({ ok: true, status: 'unknown', text: 'not known' });
+
+function evalCodexHooks(data) {
+  if (!Array.isArray(data)) return { ...CODEX_HOOKS_UNKNOWN };
+  const hooks = [];
+  for (const entry of data) {
+    if (!Array.isArray(entry?.hooks)) return { ...CODEX_HOOKS_UNKNOWN };
+    for (const h of entry.hooks) {
+      if (typeof h?.key === 'string' && h.key.startsWith(CODEX_HOOK_PREFIX)) hooks.push(h);
+    }
+  }
+  if (hooks.length === 0) return { ...CODEX_HOOKS_UNKNOWN };
+  const ok =
+    hooks.some((h) => h.key.includes(':pre_tool_use:')) &&
+    hooks.some((h) => h.key.includes(':user_prompt_submit:')) &&
+    hooks.every((h) => h.enabled === true && h.trustStatus === 'trusted');
+  return ok
+    ? { ok: true, status: 'trusted', text: 'trusted (2 hooks)' }
+    : { ok: false, status: 'untrusted', text: CODEX_HOOKS_BAD };
+}
+
+// Asks the bundled Codex CLI (`codex app-server`) over stdio whether both
+// agent-msg hooks are enabled and trusted. Read-only, no shell, SIGKILL timeout.
+export async function checkCodexHooks({ codexPaths = BUNDLED_CODEX_PATHS, spawn = spawnChild, cwd = os.homedir(), env = process.env, timeoutMs = CODEX_HOOKS_TIMEOUT_MS } = {}) {
+  const program = Array.isArray(codexPaths) ? codexPaths.find((p) => typeof p === 'string' && executable(p, process.platform)) : null;
+  if (!program) return { ...CODEX_HOOKS_UNKNOWN };
+  let child;
+  try {
+    child = spawn(program, ['app-server'], { cwd, env, stdio: ['pipe', 'pipe', 'ignore'], shell: false, timeout: timeoutMs, killSignal: 'SIGKILL' });
+  } catch {
+    return { ...CODEX_HOOKS_UNKNOWN };
+  }
+  if (!child?.stdin || !child?.stdout) return { ...CODEX_HOOKS_UNKNOWN };
+  const rl = readline.createInterface({ input: child.stdout, crlfDelay: Infinity });
+  const exited = typeof child.pid === 'number' ? new Promise((r) => { child.once('exit', r); child.once('error', r); }) : null;
+  child.on('error', () => rl.close());
+  child.once('exit', () => setImmediate(() => rl.close()));
+  child.stdin.on('error', () => {});
+  child.stdout.on('error', () => {});
+  const send = (m) => { try { child.stdin.write(`${JSON.stringify(m)}\n`); } catch {} };
+  let initialized = false;
+  try {
+    queueMicrotask(() => send({ id: 1, method: 'initialize', params: { clientInfo: { name: 'agent-msg-doctor', version: '0' } } }));
+    for await (const line of rl) {
+      let m;
+      try { m = JSON.parse(line); } catch { continue; }
+      if (!m || typeof m !== 'object') continue;
+      if (m.id === 1 && !initialized) {
+        if (m.error) return { ...CODEX_HOOKS_UNKNOWN };
+        initialized = true;
+        send({ method: 'initialized' });
+        send({ id: 2, method: 'hooks/list', params: { cwds: [cwd] } });
+      } else if (m.id === 2 && initialized) {
+        return m.error ? { ...CODEX_HOOKS_UNKNOWN } : evalCodexHooks(m.result?.data);
+      }
+    }
+    return { ...CODEX_HOOKS_UNKNOWN };
+  } catch {
+    return { ...CODEX_HOOKS_UNKNOWN };
+  } finally {
+    rl.close();
+    child.stdin.destroy?.();
+    child.stdout.destroy?.();
+    try { child.kill('SIGKILL'); } catch {}
+    if (exited && child.exitCode === null && child.signalCode === null) await exited;
+  }
+}
 
 export function inboxSubscription(id) {
   if (typeof id === 'string') {
@@ -548,6 +624,9 @@ export async function doctor(options = {}) {
   const deps = defaults(options);
   deps.existsWaitMs = options.existsWaitMs ?? 15_000;
   deps.makePubSub = options.makePubSub;
+  deps.codexPaths = options.codexPaths;
+  deps.codexSpawn = options.codexSpawn;
+  deps.codexTimeoutMs = options.codexTimeoutMs;
 
   const wanted = harness
     ? [harness]
@@ -700,6 +779,17 @@ async function doctorOne(harness, deps) {
     }
   } finally {
     if (db?.isOpen) db.close();
+  }
+
+  if (harness === 'codex') {
+    const hooks = await checkCodexHooks({
+      codexPaths: deps.codexPaths,
+      spawn: deps.codexSpawn,
+      cwd: home,
+      env: 'HOME' in env ? env : { HOME: home, ...env },
+      timeoutMs: deps.codexTimeoutMs,
+    });
+    add('hooks', hooks.ok, hooks.text);
   }
 
   if (NEEDS_NODE_AND_GCLOUD.has(harness)) {

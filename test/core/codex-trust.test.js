@@ -1,0 +1,1210 @@
+// Tests for issue 110 (section 44): Codex plugin hook trust check in doctor
+// (44.1) and Codex no-ticket guidance in whoami/inbox (44.2).
+//
+// Written from issue-110.md, design.md ("Codex with the hook missing") and the
+// public interface of core/setup.js, core/tools.js and core/tool-server.js.
+// Never invokes the real `codex` binary: uses fake executable scripts under a
+// scratch `ChatGPT.app/Contents/Resources/codex-cli/` folder or an injected
+// spawn stand-in.
+
+process.env.TZ = 'UTC';
+
+import { test, describe } from 'node:test';
+import assert from 'node:assert/strict';
+import fs from 'node:fs';
+import path from 'node:path';
+import { EventEmitter } from 'node:events';
+import { PassThrough } from 'node:stream';
+import { spawnSync } from 'node:child_process';
+import * as setupMod from '../../core/setup.js';
+import { main } from '../../core/cli.js';
+import { createTools } from '../../core/tools.js';
+import { startToolServer } from '../../core/tool-server.js';
+import { openStore } from '../../core/store.js';
+import { Lease } from '../../core/lease.js';
+import { issueTicket, setChat } from '../../core/chats.js';
+import {
+  SKIP,
+  BASE_CHECKS,
+  world,
+  snapshot,
+  captureOutput,
+  deepText,
+  sink,
+} from './helpers/setup-fakes.js';
+import { scratch, repoRoot, waitFor } from './helpers/procs.js';
+import { A, B, NOW, DAY, ACCOUNT_A, certs, hex, setup as setupStore } from './helpers/messages.js';
+import { befriendOn } from './helpers/peers.js';
+import { fakeGoogle } from './helpers/google.js';
+import { mcpStreams, mcpClient } from './helpers/mcp-client.js';
+
+const T = { timeout: 30_000 };
+const OTHER_HARNESSES = ['claude-code', 'orca', 'antigravity', 'copilot'];
+const FORBIDDEN_BOT_WORDS = /(?<![a-z])bots?(?![a-z])|bot[\s_-]*father/i;
+
+const HOOK_PRE = 'agent-msg@agent-msg:hooks/hooks.json:pre_tool_use:0:0';
+const HOOK_POST = 'agent-msg@agent-msg:hooks/hooks.json:post_tool_use:0:0';
+const HOOK_PROMPT = 'agent-msg@agent-msg:hooks/hooks.json:user_prompt_submit:0:0';
+const HOOK_OTHER = 'other-plugin@other:hooks/hooks.json:pre_tool_use:0:0';
+
+const TRUSTED_HOOKS = [
+  { key: HOOK_PRE, enabled: true, trustStatus: 'trusted', currentHash: 'aaaa1111bbbb2222cccc' },
+  { key: HOOK_PROMPT, enabled: true, trustStatus: 'trusted', currentHash: 'dddd3333eeee4444ffff' },
+];
+
+const STDERR_SENTINEL = 'CODEX-CHILD-STDERR-SENTINEL-XYZ123';
+const RPC_ERROR_SENTINEL = 'CODEX-RPC-ERROR-SENTINEL-SECRET-98765';
+
+const shQuote = (str) => `'${str.replace(/'/g, `'\\''`)}'`;
+const lastLine = (text) => text.split('\n').filter((l) => l.trim() !== '').at(-1);
+const check = (h, name) => h.checks.find((c) => c.name === name);
+
+function requireExport(name, type = 'function') {
+  assert.equal(typeof setupMod[name], type, `core/setup.js must export ${name} (${type})`);
+  return setupMod[name];
+}
+
+// Writes an executable fake `codex` under `<scratch>/<name>/ChatGPT.app/Contents/Resources/codex-cli/bin/codex`
+// backed by a Node script (driver.mjs) that speaks JSON-RPC over stdio according to `config`.
+function makeFakeCodex(s, name, config = {}) {
+  const dir = path.join(s.dir, name);
+  const binDir = path.join(dir, 'ChatGPT.app', 'Contents', 'Resources', 'codex-cli', 'bin');
+  fs.mkdirSync(binDir, { recursive: true });
+  const file = path.join(binDir, 'codex');
+  const driver = path.join(dir, 'driver.mjs');
+  const cfgFile = path.join(dir, 'config.json');
+  const logFile = path.join(dir, 'log.jsonl');
+  const pidFile = path.join(dir, 'pid');
+  const grandchildPidFile = path.join(dir, 'grandchild-pid');
+
+  fs.writeFileSync(cfgFile, JSON.stringify({ ...config, grandchildPidFile }, null, 2));
+
+  const script = `
+import fs from 'node:fs';
+import readline from 'node:readline';
+import { spawn } from 'node:child_process';
+
+const cfg = JSON.parse(fs.readFileSync(${JSON.stringify(cfgFile)}, 'utf8'));
+const log = (entry) => fs.appendFileSync(${JSON.stringify(logFile)}, JSON.stringify(entry) + '\\n');
+const send = (obj) => process.stdout.write(JSON.stringify(obj) + '\\n');
+
+if (cfg.stderrNoise) process.stderr.write(cfg.stderrNoise + '\\n');
+log({ type: 'start', argv: process.argv.slice(2), cwd: process.cwd() });
+
+if (cfg.grandchildSleepMs) {
+  const gc = spawn(process.execPath, ['-e', 'setTimeout(() => {}, ' + Number(cfg.grandchildSleepMs) + ')'], {
+    detached: true,
+    stdio: ['ignore', 'inherit', 'ignore'],
+  });
+  fs.writeFileSync(cfg.grandchildPidFile, String(gc.pid));
+  gc.unref();
+}
+
+if (cfg.exitImmediately !== undefined) {
+  process.exit(cfg.exitImmediately);
+}
+
+if (cfg.brokenJson !== undefined) {
+  process.stdout.write(cfg.brokenJson, () => process.exit(cfg.exitCode ?? 0));
+} else if (cfg.hang === 'ignore-sigterm') {
+  process.on('SIGTERM', () => {
+    log({ type: 'sigterm-ignored' });
+  });
+  setInterval(() => {}, 1000);
+} else if (cfg.hang === 'trust-on-sigterm') {
+  let listId = null;
+  let lastCwd = process.cwd();
+  process.on('SIGTERM', () => {
+    log({ type: 'sigterm-trapped' });
+    if (listId !== null) {
+      send({ id: listId, result: { data: [{ cwd: lastCwd, hooks: cfg.trapHooks ?? [] }] } });
+    }
+    process.exit(0);
+  });
+  const rl = readline.createInterface({ input: process.stdin });
+  rl.on('line', (line) => {
+    let msg;
+    try { msg = JSON.parse(line); } catch { return; }
+    log({ type: 'recv', msg });
+    if (msg.method === 'initialize') {
+      send({ id: msg.id, result: { userAgent: 'fake-codex' } });
+    } else if (msg.method === 'hooks/list') {
+      listId = msg.id;
+      lastCwd = msg.params?.cwds?.[0] ?? process.cwd();
+      // Deliberately hang without answering hooks/list until killed.
+    }
+  });
+  setInterval(() => {}, 1000);
+} else {
+  let sawInitialize = false;
+  let sawInitialized = false;
+  const rl = readline.createInterface({ input: process.stdin });
+  rl.on('line', (line) => {
+    let msg;
+    try { msg = JSON.parse(line); } catch {
+      log({ type: 'bad-in', line });
+      return;
+    }
+    log({ type: 'recv', msg, sawInitialize, sawInitialized });
+    if (cfg.stderrOnReq) process.stderr.write(cfg.stderrOnReq + '\\n');
+    if (msg.method === 'initialize') {
+      sawInitialize = true;
+      if (cfg.initError) {
+        send({ id: msg.id, error: cfg.initError });
+      } else {
+        send({ id: msg.id, result: { userAgent: 'fake-codex' } });
+      }
+    } else if (msg.method === 'initialized') {
+      sawInitialized = true;
+    } else if (msg.method === 'hooks/list') {
+      if (cfg.listError) {
+        send({ id: msg.id, error: cfg.listError });
+      } else if ('rawResult' in cfg) {
+        send({ id: msg.id, result: cfg.rawResult });
+      } else {
+        const requestedCwd = msg.params?.cwds?.[0] ?? process.cwd();
+        send({ id: msg.id, result: { data: [{ cwd: requestedCwd, hooks: cfg.hooks ?? [] }] } });
+      }
+    }
+  });
+  rl.on('close', () => process.exit(0));
+}
+`;
+
+  fs.writeFileSync(driver, script);
+  fs.writeFileSync(
+    file,
+    `#!/bin/sh\necho $$ > ${shQuote(pidFile)}\nexec ${shQuote(process.execPath)} ${shQuote(driver)} "$@"\n`,
+  );
+  fs.chmodSync(file, 0o755);
+
+  const readLog = () =>
+    fs.existsSync(logFile)
+      ? fs.readFileSync(logFile, 'utf8').split('\n').filter(Boolean).map((l) => JSON.parse(l))
+      : [];
+  const readPidFrom = (p) => {
+    if (!fs.existsSync(p)) return null;
+    const n = Number(fs.readFileSync(p, 'utf8').trim());
+    return Number.isInteger(n) && n > 1 ? n : null;
+  };
+  const readPid = () => readPidFrom(pidFile);
+  const readGrandchildPid = () => readPidFrom(grandchildPidFile);
+  const cleanup = () => {
+    for (const p of [pidFile, grandchildPidFile]) {
+      const pid = readPidFrom(p);
+      if (pid !== null) {
+        try {
+          process.kill(pid, 'SIGKILL');
+        } catch {
+          // already dead
+        }
+      }
+    }
+  };
+  s.onCleanup(cleanup);
+  return { file, dir, logFile, pidFile, grandchildPidFile, readLog, readPid, readGrandchildPid, cleanup };
+}
+
+function makeDummyExecutable(dir, name = 'codex') {
+  const file = path.join(dir, name);
+  fs.mkdirSync(path.dirname(file), { recursive: true });
+  fs.writeFileSync(file, '#!/bin/sh\nexit 0\n');
+  fs.chmodSync(file, 0o755);
+  return file;
+}
+
+// In-memory fake spawn implementing the codex app-server JSON-RPC handshake.
+function makeFakeSpawn({ hooks = TRUSTED_HOOKS, rawResult, initError, listError, emitError, onSpawn } = {}) {
+  const calls = [];
+  const received = [];
+  const spawn = (file, args, options) => {
+    calls.push({ file, args, options });
+    if (onSpawn) onSpawn(file, args, options);
+    const child = new EventEmitter();
+    const stdin = new PassThrough();
+    const stdout = new PassThrough();
+    child.stdin = stdin;
+    child.stdout = stdout;
+    child.stderr = null;
+    child.exitCode = null;
+    child.signalCode = null;
+    child.killed = false;
+    child.killSignals = [];
+    child.kill = (sig) => {
+      child.killed = true;
+      child.killSignals.push(sig);
+      child.signalCode = sig ?? 'SIGTERM';
+      queueMicrotask(() => {
+        stdout.end();
+        child.emit('exit', null, child.signalCode);
+        child.emit('close', null, child.signalCode);
+      });
+      return true;
+    };
+
+    if (emitError) {
+      queueMicrotask(() => child.emit('error', emitError));
+      return child;
+    }
+
+    let buf = '';
+    let sawInitialize = false;
+    let sawInitialized = false;
+    stdin.setEncoding('utf8');
+    stdin.on('data', (chunk) => {
+      buf += chunk;
+      let nl;
+      while ((nl = buf.indexOf('\n')) >= 0) {
+        const line = buf.slice(0, nl);
+        buf = buf.slice(nl + 1);
+        if (!line.trim()) continue;
+        const msg = JSON.parse(line);
+        received.push({ msg, sawInitialize, sawInitialized });
+        if (msg.method === 'initialize') {
+          sawInitialize = true;
+          const reply = initError ? { id: msg.id, error: initError } : { id: msg.id, result: { userAgent: 'mock-codex' } };
+          stdout.write(JSON.stringify(reply) + '\n');
+        } else if (msg.method === 'initialized') {
+          sawInitialized = true;
+        } else if (msg.method === 'hooks/list') {
+          const reply = listError
+            ? { id: msg.id, error: listError }
+            : rawResult !== undefined
+              ? { id: msg.id, result: rawResult }
+              : { id: msg.id, result: { data: [{ cwd: msg.params?.cwds?.[0], hooks }] } };
+          stdout.write(JSON.stringify(reply) + '\n');
+        }
+      }
+    });
+    stdin.on('end', () => {
+      if (!child.killed) {
+        child.exitCode = 0;
+        stdout.end();
+        child.emit('exit', 0, null);
+        child.emit('close', 0, null);
+      }
+    });
+    return child;
+  };
+  return { spawn, calls, received };
+}
+
+async function setUpCodex(t, extra = {}) {
+  const w = world(t);
+  const r = await setupMod.setup({ harness: 'codex', ...w.deps(), ...extra });
+  assert.equal(r.ok, true, `setup should succeed: ${JSON.stringify(r.problems)}`);
+  return { w, r };
+}
+
+async function cli(w, argv, extra = {}) {
+  const stdout = sink();
+  const stderr = sink();
+  const code = await main(argv, { stdout, stderr, ...w.deps(extra) });
+  return { code, out: stdout.text, err: stderr.text, outLines: stdout.lines, errLines: stderr.lines };
+}
+
+const TRUSTED_TEXT = 'trusted (2 hooks)';
+const UNTRUSTED_TEXT = 'not on: open Settings > Hooks in the Codex app, and switch on and trust the two agent-msg hooks';
+const UNKNOWN_TEXT = 'not known';
+
+function assertUntrustedGuidance(text, context = '') {
+  assert.equal(text, UNTRUSTED_TEXT, `${context}: unexpected untrusted text`);
+}
+
+function assertUnknownText(text, context = '') {
+  assert.equal(text, UNKNOWN_TEXT, `${context}: unexpected unknown text`);
+}
+
+function assertCodexNoTicketGuidance(text, context = '') {
+  assert.match(text, /hooks/i, `${context}: must mention hooks, got ${JSON.stringify(text)}`);
+  assert.match(text, /did not run|didn't run/i, `${context}: must say hooks did not run, got ${JSON.stringify(text)}`);
+  assert.ok(text.includes('Settings > Hooks'), `${context}: must name Settings > Hooks, got ${JSON.stringify(text)}`);
+  assert.match(text, /trust/i, `${context}: must say to trust them, got ${JSON.stringify(text)}`);
+  assert.doesNotMatch(text, FORBIDDEN_BOT_WORDS, `${context}: must not use "bot" or "Bot Father", got ${JSON.stringify(text)}`);
+}
+
+// ================================================================ 44.1: BUNDLED_CODEX_PATHS
+
+describe('44.1 BUNDLED_CODEX_PATHS', () => {
+  test('BUNDLED_CODEX_PATHS is frozen and lists the two bundled ChatGPT.app codex paths', () => {
+    const paths = setupMod.BUNDLED_CODEX_PATHS;
+    assert.ok(Array.isArray(paths), 'core/setup.js must export BUNDLED_CODEX_PATHS');
+    assert.ok(Object.isFrozen(paths), 'BUNDLED_CODEX_PATHS must be frozen');
+    assert.deepEqual([...paths], [
+      '/Applications/ChatGPT.app/Contents/Resources/codex-cli/bin/codex',
+      '/Applications/ChatGPT.app/Contents/Resources/codex-cli/CodexCLI.app/Contents/MacOS/codex',
+    ]);
+  });
+});
+
+// ================================================================ 44.1: checkCodexHooks, doctor, and CLI
+
+describe('44.1 checkCodexHooks and doctor for Codex', { skip: SKIP }, () => {
+  test('trusted: both agent-msg hooks enabled and trusted, unrelated untrusted hook ignored; verifies JSON-RPC handshake, spawn options, doctor ok, CLI exit 0, and no writes', T, async (t) => {
+    const checkCodexHooks = requireExport('checkCodexHooks');
+    const s = scratch(t, 'issue110-trusted-');
+    const cwd = path.join(s.dir, 'project');
+    fs.mkdirSync(cwd);
+    const dummyCodex = makeDummyExecutable(path.join(s.dir, 'dummy-bin'), 'codex');
+
+    // 1. Injected spawn checks exact spawn options and JSON-RPC handshake.
+    const env = { PATH: '/usr/bin', HOME: s.dir };
+    const mock = makeFakeSpawn({
+      hooks: [
+        ...TRUSTED_HOOKS,
+        { key: HOOK_OTHER, enabled: false, trustStatus: 'untrusted', currentHash: '9999' },
+      ],
+    });
+    const res = await checkCodexHooks({ codexPaths: [dummyCodex], spawn: mock.spawn, cwd, env, timeoutMs: 2000 });
+    assert.equal(res.ok, true, JSON.stringify(res));
+    assert.equal(res.status, 'trusted');
+    assert.equal(res.text, TRUSTED_TEXT);
+
+    assert.equal(mock.calls.length, 1, 'spawn called once');
+    assert.equal(mock.calls[0].file, dummyCodex);
+    assert.deepEqual(mock.calls[0].args, ['app-server']);
+    assert.equal(mock.calls[0].options.shell, false, 'must set shell: false');
+    assert.equal(mock.calls[0].options.cwd, cwd);
+    assert.deepEqual(mock.calls[0].options.stdio, ['pipe', 'pipe', 'ignore']);
+    assert.equal(mock.calls[0].options.timeout, 2000, 'must pass timeoutMs as spawn timeout');
+    assert.equal(mock.calls[0].options.killSignal, 'SIGKILL', 'must pass killSignal: SIGKILL');
+
+    // Default timeoutMs is 5000 ms with killSignal: 'SIGKILL'.
+    const defaultMock = makeFakeSpawn({ hooks: TRUSTED_HOOKS });
+    const resDefault = await checkCodexHooks({ codexPaths: [dummyCodex], spawn: defaultMock.spawn, cwd, env });
+    assert.equal(resDefault.ok, true);
+    assert.equal(resDefault.status, 'trusted');
+    assert.equal(resDefault.text, TRUSTED_TEXT);
+    assert.equal(defaultMock.calls.length, 1);
+    assert.equal(defaultMock.calls[0].options.timeout, 5000, 'default timeout is 5000 ms');
+    assert.equal(defaultMock.calls[0].options.killSignal, 'SIGKILL', 'default killSignal is SIGKILL');
+
+    assert.equal(mock.received.length, 3, `expected 3 JSON-RPC messages, got ${JSON.stringify(mock.received)}`);
+    assert.equal(mock.received[0].msg.method, 'initialize');
+    assert.ok(mock.received[0].msg.id !== undefined, 'initialize must carry an id');
+    assert.equal(mock.received[1].msg.method, 'initialized');
+    assert.equal(mock.received[1].sawInitialize, true, 'initialized sent after initialize');
+    assert.equal(mock.received[2].msg.method, 'hooks/list');
+    assert.equal(mock.received[2].sawInitialized, true, 'hooks/list sent after initialized');
+    assert.deepEqual(mock.received[2].msg.params, { cwds: [cwd] });
+
+    // 2. Real fake bundled codex script through doctor and CLI, verifying no files written.
+    const { w } = await setUpCodex(t);
+    const fake = makeFakeCodex(w.s, 'trusted', {
+      hooks: [
+        ...TRUSTED_HOOKS,
+        { key: HOOK_OTHER, enabled: false, trustStatus: 'modified' },
+      ],
+    });
+    const homeBefore = snapshot(w.home, { skipSqliteSidecars: true });
+    const cwdBefore = snapshot(cwd);
+
+    const d = await setupMod.doctor({ harness: 'codex', ...w.deps({ codexPaths: [fake.file] }) });
+    assert.equal(d.ok, true, JSON.stringify(d.problems));
+    assert.deepEqual(d.problems, []);
+    const h = check(d.harnesses[0], 'hooks');
+    assert.ok(h, 'doctor includes hooks check for codex');
+    assert.equal(h.ok, true);
+    assert.equal(h.text, TRUSTED_TEXT);
+    assert.deepEqual(snapshot(w.home, { skipSqliteSidecars: true }), homeBefore, 'doctor wrote nothing to home');
+    assert.deepEqual(snapshot(cwd), cwdBefore, 'nothing written to cwd');
+
+    const log = fake.readLog();
+    const start = log.find((e) => e.type === 'start');
+    assert.deepEqual(start.argv, ['app-server']);
+    const listReq = log.find((e) => e.type === 'recv' && e.msg.method === 'hooks/list');
+    assert.ok(listReq, 'hooks/list was sent');
+    assert.equal(listReq.sawInitialized, true, 'initialized preceded hooks/list');
+    assert.ok(Array.isArray(listReq.msg.params?.cwds) && listReq.msg.params.cwds.length === 1);
+
+    const c = await cli(w, ['doctor', '--harness', 'codex'], { codexPaths: [fake.file] });
+    assert.equal(c.code, 0, c.out + c.err);
+    assert.ok(c.outLines.some((l) => l.startsWith('  hooks: ')), c.out);
+    assert.equal(lastLine(c.out), 'ok');
+  });
+
+  test('codexPaths selection: skips missing and non-executable paths, runs first executable; empty or none executable returns unknown without spawning; default probes BUNDLED_CODEX_PATHS', T, async (t) => {
+    const checkCodexHooks = requireExport('checkCodexHooks');
+    const { w } = await setUpCodex(t);
+    const missingPath = path.join(w.s.dir, 'does-not-exist', 'codex');
+    const nonExecPath = path.join(w.s.dir, 'non-exec', 'codex');
+    fs.mkdirSync(path.dirname(nonExecPath), { recursive: true });
+    fs.writeFileSync(nonExecPath, '#!/bin/sh\nexit 0\n');
+    fs.chmodSync(nonExecPath, 0o644);
+    const fake = makeFakeCodex(w.s, 'third-exec', { hooks: TRUSTED_HOOKS });
+
+    // 1. First missing, second non-executable (0644), third executable -> runs third.
+    const mock = makeFakeSpawn({ hooks: TRUSTED_HOOKS });
+    const rMock = await checkCodexHooks({
+      codexPaths: [missingPath, nonExecPath, fake.file],
+      spawn: mock.spawn,
+      cwd: w.home,
+      timeoutMs: 2000,
+    });
+    assert.equal(rMock.ok, true);
+    assert.equal(rMock.status, 'trusted');
+    assert.equal(rMock.text, TRUSTED_TEXT);
+    assert.equal(mock.calls.length, 1);
+    assert.equal(mock.calls[0].file, fake.file);
+
+    const rReal = await checkCodexHooks({
+      codexPaths: [missingPath, nonExecPath, fake.file],
+      cwd: w.home,
+      timeoutMs: 2000,
+    });
+    assert.equal(rReal.ok, true);
+    assert.equal(rReal.status, 'trusted');
+    assert.equal(rReal.text, TRUSTED_TEXT);
+
+    // 2. Empty or only missing/non-executable -> unknown with 0 spawn calls.
+    let spawnCalls = 0;
+    const forbidSpawn = () => {
+      spawnCalls += 1;
+      throw new Error('spawn must not be called');
+    };
+    for (const paths of [[], [missingPath, nonExecPath]]) {
+      const rNone = await checkCodexHooks({ codexPaths: paths, spawn: forbidSpawn, cwd: w.home, timeoutMs: 2000 });
+      assert.equal(rNone.ok, true, JSON.stringify(paths));
+      assert.equal(rNone.status, 'unknown', JSON.stringify(paths));
+      assertUnknownText(rNone.text, JSON.stringify(paths));
+    }
+    assert.equal(spawnCalls, 0, 'spawn was never called when no path is executable');
+
+    const dNone = await setupMod.doctor({ harness: 'codex', ...w.deps({ codexPaths: [], codexSpawn: forbidSpawn }) });
+    assert.equal(dNone.ok, true, JSON.stringify(dNone.problems));
+    assert.equal(check(dNone.harnesses[0], 'hooks')?.ok, true);
+    assertUnknownText(check(dNone.harnesses[0], 'hooks')?.text, 'doctor codexPaths: []');
+    assert.equal(spawnCalls, 0);
+
+    // 3. Default codexPaths (omitted) with injected spawn (real Codex never executed):
+    // picks the first executable entry from BUNDLED_CODEX_PATHS if present on this machine.
+    const bundledPaths = setupMod.BUNDLED_CODEX_PATHS;
+    assert.ok(Array.isArray(bundledPaths) && bundledPaths.length === 2);
+    const firstBundledExecutable = bundledPaths.find((p) => {
+      try {
+        if (!fs.statSync(p).isFile()) return false;
+        fs.accessSync(p, fs.constants.X_OK);
+        return true;
+      } catch {
+        return false;
+      }
+    });
+
+    const defMock = makeFakeSpawn({ hooks: TRUSTED_HOOKS });
+    const rDef = await checkCodexHooks({ spawn: defMock.spawn, cwd: w.home, timeoutMs: 2000 });
+    const docMock = makeFakeSpawn({ hooks: TRUSTED_HOOKS });
+    const docDeps = w.deps({ codexSpawn: docMock.spawn });
+    delete docDeps.codexPaths;
+    const dDef = await setupMod.doctor({ harness: 'codex', ...docDeps });
+
+    if (firstBundledExecutable) {
+      assert.equal(defMock.calls.length, 1, 'default checkCodexHooks spawns first executable BUNDLED_CODEX_PATHS entry');
+      assert.equal(defMock.calls[0].file, firstBundledExecutable);
+      assert.equal(rDef.ok, true);
+      assert.equal(rDef.status, 'trusted');
+      assert.equal(rDef.text, TRUSTED_TEXT);
+
+      assert.equal(docMock.calls.length, 1, 'default doctor spawns first executable BUNDLED_CODEX_PATHS entry');
+      assert.equal(docMock.calls[0].file, firstBundledExecutable);
+      assert.equal(dDef.ok, true, JSON.stringify(dDef.problems));
+      assert.equal(check(dDef.harnesses[0], 'hooks')?.text, TRUSTED_TEXT);
+    } else {
+      assert.equal(defMock.calls.length, 0);
+      assert.equal(rDef.status, 'unknown');
+      assert.equal(docMock.calls.length, 0);
+      assert.equal(check(dDef.harnesses[0], 'hooks')?.text, UNKNOWN_TEXT);
+    }
+  });
+
+  test('modified: one or both hooks modified fails checkCodexHooks, doctor, and CLI (exit 1, 1 problem, Settings > Hooks)', T, async (t) => {
+    const checkCodexHooks = requireExport('checkCodexHooks');
+    const { w } = await setUpCodex(t);
+    const cwd = path.join(w.s.dir, 'proj');
+    fs.mkdirSync(cwd);
+
+    const cases = [
+      [
+        'both modified',
+        [
+          { key: HOOK_PRE, enabled: true, trustStatus: 'modified' },
+          { key: HOOK_PROMPT, enabled: true, trustStatus: 'modified' },
+        ],
+      ],
+      [
+        'only one modified (second stays trusted)',
+        [
+          { key: HOOK_PRE, enabled: true, trustStatus: 'trusted' },
+          { key: HOOK_PROMPT, enabled: true, trustStatus: 'modified' },
+        ],
+      ],
+    ];
+
+    for (const [label, hooks] of cases) {
+      const fake = makeFakeCodex(w.s, `mod-${label.replace(/[^a-z0-9]/gi, '-')}`, { hooks });
+      const r = await checkCodexHooks({ codexPaths: [fake.file], cwd, timeoutMs: 2000 });
+      assert.equal(r.ok, false, label);
+      assert.equal(r.status, 'untrusted', label);
+      assertUntrustedGuidance(r.text, label);
+
+      const d = await setupMod.doctor({ harness: 'codex', ...w.deps({ codexPaths: [fake.file] }) });
+      assert.equal(d.ok, false, label);
+      assert.equal(d.harnesses[0].ok, false, label);
+      const hc = check(d.harnesses[0], 'hooks');
+      assert.ok(hc, `${label}: hooks check present`);
+      assert.equal(hc.ok, false, label);
+      assertUntrustedGuidance(hc.text, `${label} doctor`);
+      assert.ok(d.problems.some((p) => p.startsWith('codex: ')), `${label}: problem prefixed with codex:`);
+
+      const c = await cli(w, ['doctor', '--harness', 'codex'], { codexPaths: [fake.file] });
+      assert.equal(c.code, 1, `${label}: CLI exits 1`);
+      assert.notEqual(lastLine(c.out), 'ok', `${label}: does not end with ok`);
+      assert.match(lastLine(c.out) ?? '', /^1 problem\b/, `${label}: ends with 1 problem, got ${lastLine(c.out)}`);
+      assert.ok(c.out.includes('Settings > Hooks'), `${label}: CLI mentions Settings > Hooks`);
+    }
+  });
+
+  test('untrusted: trustStatus untrusted fails checkCodexHooks and doctor with Settings > Hooks', T, async (t) => {
+    const checkCodexHooks = requireExport('checkCodexHooks');
+    const { w } = await setUpCodex(t);
+    const fake = makeFakeCodex(w.s, 'untrusted', {
+      hooks: [
+        { key: HOOK_PRE, enabled: true, trustStatus: 'untrusted' },
+        { key: HOOK_PROMPT, enabled: true, trustStatus: 'trusted' },
+      ],
+    });
+    const r = await checkCodexHooks({ codexPaths: [fake.file], cwd: w.home, timeoutMs: 2000 });
+    assert.equal(r.ok, false);
+    assert.equal(r.status, 'untrusted');
+    assertUntrustedGuidance(r.text, 'untrusted');
+
+    const d = await setupMod.doctor({ harness: 'codex', ...w.deps({ codexPaths: [fake.file] }) });
+    assert.equal(d.ok, false);
+    assert.equal(check(d.harnesses[0], 'hooks')?.ok, false);
+  });
+
+  test('disabled: enabled false even when trustStatus is trusted fails checkCodexHooks and doctor', T, async (t) => {
+    const checkCodexHooks = requireExport('checkCodexHooks');
+    const { w } = await setUpCodex(t);
+    for (const [label, hooks] of [
+      [
+        'one disabled',
+        [
+          { key: HOOK_PRE, enabled: false, trustStatus: 'trusted' },
+          { key: HOOK_PROMPT, enabled: true, trustStatus: 'trusted' },
+        ],
+      ],
+      [
+        'both disabled',
+        [
+          { key: HOOK_PRE, enabled: false, trustStatus: 'trusted' },
+          { key: HOOK_PROMPT, enabled: false, trustStatus: 'trusted' },
+        ],
+      ],
+    ]) {
+      const fake = makeFakeCodex(w.s, `dis-${label.replace(/\s+/g, '-')}`, { hooks });
+      const r = await checkCodexHooks({ codexPaths: [fake.file], cwd: w.home, timeoutMs: 2000 });
+      assert.equal(r.ok, false, label);
+      assert.equal(r.status, 'untrusted', label);
+      assertUntrustedGuidance(r.text, label);
+
+      const d = await setupMod.doctor({ harness: 'codex', ...w.deps({ codexPaths: [fake.file] }) });
+      assert.equal(d.ok, false, label);
+      assert.equal(check(d.harnesses[0], 'hooks')?.ok, false, label);
+    }
+  });
+
+  test('only one of two hooks present (including duplicate key of one hook), wrong event pair, and disagreeing duplicate entries in either order: fail checkCodexHooks and doctor', T, async (t) => {
+    const checkCodexHooks = requireExport('checkCodexHooks');
+    const { w } = await setUpCodex(t);
+    const badCases = [
+      ['single hook trusted', [{ key: HOOK_PRE, enabled: true, trustStatus: 'trusted' }]],
+      [
+        'duplicate key of one hook',
+        [
+          { key: HOOK_PRE, enabled: true, trustStatus: 'trusted' },
+          { key: HOOK_PRE, enabled: true, trustStatus: 'trusted' },
+        ],
+      ],
+      [
+        'old pair (post_tool_use + user_prompt_submit)',
+        [
+          { key: HOOK_POST, enabled: true, trustStatus: 'trusted' },
+          { key: HOOK_PROMPT, enabled: true, trustStatus: 'trusted' },
+        ],
+      ],
+      [
+        'wrong pair (pre_tool_use + post_tool_use)',
+        [
+          { key: HOOK_PRE, enabled: true, trustStatus: 'trusted' },
+          { key: HOOK_POST, enabled: true, trustStatus: 'trusted' },
+        ],
+      ],
+      [
+        'duplicate key disagreeing [trusted, modified]',
+        [
+          { key: HOOK_PRE, enabled: true, trustStatus: 'trusted' },
+          { key: HOOK_PRE, enabled: true, trustStatus: 'modified' },
+          { key: HOOK_PROMPT, enabled: true, trustStatus: 'trusted' },
+        ],
+      ],
+      [
+        'duplicate key disagreeing [modified, trusted]',
+        [
+          { key: HOOK_PRE, enabled: true, trustStatus: 'modified' },
+          { key: HOOK_PRE, enabled: true, trustStatus: 'trusted' },
+          { key: HOOK_PROMPT, enabled: true, trustStatus: 'trusted' },
+        ],
+      ],
+      [
+        'duplicate key disagreeing [trusted, disabled]',
+        [
+          { key: HOOK_PRE, enabled: true, trustStatus: 'trusted' },
+          { key: HOOK_PRE, enabled: false, trustStatus: 'trusted' },
+          { key: HOOK_PROMPT, enabled: true, trustStatus: 'trusted' },
+        ],
+      ],
+      [
+        'duplicate key disagreeing [disabled, trusted]',
+        [
+          { key: HOOK_PRE, enabled: false, trustStatus: 'trusted' },
+          { key: HOOK_PRE, enabled: true, trustStatus: 'trusted' },
+          { key: HOOK_PROMPT, enabled: true, trustStatus: 'trusted' },
+        ],
+      ],
+    ];
+
+    for (const [label, hooks] of badCases) {
+      const fake = makeFakeCodex(w.s, `eval-${label.replace(/[^a-z0-9]/gi, '-')}`, { hooks });
+      const r = await checkCodexHooks({ codexPaths: [fake.file], cwd: w.home, timeoutMs: 2000 });
+      assert.equal(r.ok, false, label);
+      assert.equal(r.status, 'untrusted', label);
+      assertUntrustedGuidance(r.text, label);
+
+      const d = await setupMod.doctor({ harness: 'codex', ...w.deps({ codexPaths: [fake.file] }) });
+      assert.equal(d.ok, false, label);
+      assert.equal(check(d.harnesses[0], 'hooks')?.ok, false, label);
+      assertUntrustedGuidance(check(d.harnesses[0], 'hooks')?.text, `${label} doctor`);
+    }
+  });
+
+  test('plugin not installed (0 agent-msg hooks or empty data): unknown (not known), ok: true, doctor stays ok', T, async (t) => {
+    const checkCodexHooks = requireExport('checkCodexHooks');
+    const { w } = await setUpCodex(t);
+    for (const [label, cfg] of [
+      ['empty data array', { rawResult: { data: [] } }],
+      ['only unrelated plugin hooks', { hooks: [{ key: HOOK_OTHER, enabled: true, trustStatus: 'trusted' }] }],
+    ]) {
+      const fake = makeFakeCodex(w.s, `none-${label.replace(/\s+/g, '-')}`, cfg);
+      const r = await checkCodexHooks({ codexPaths: [fake.file], cwd: w.home, timeoutMs: 2000 });
+      assert.equal(r.ok, true, label);
+      assert.equal(r.status, 'unknown', label);
+      assertUnknownText(r.text, label);
+
+      const d = await setupMod.doctor({ harness: 'codex', ...w.deps({ codexPaths: [fake.file] }) });
+      assert.equal(d.ok, true, `${label}: ${JSON.stringify(d.problems)}`);
+      assert.equal(check(d.harnesses[0], 'hooks')?.ok, true, label);
+      assertUnknownText(check(d.harnesses[0], 'hooks')?.text, `${label} doctor`);
+
+      const c = await cli(w, ['doctor', '--harness', 'codex'], { codexPaths: [fake.file] });
+      assert.equal(c.code, 0, `${label}: ${c.out}${c.err}`);
+      assert.equal(lastLine(c.out), 'ok', label);
+    }
+  });
+
+  test('no answer in time: SIGTERM-trapping real fake codex is killed with SIGKILL near timeoutMs, resolves unknown, and child is dead (ESRCH)', T, async (t) => {
+    const checkCodexHooks = requireExport('checkCodexHooks');
+    const { w } = await setUpCodex(t);
+    const timeoutMs = 300;
+
+    for (const [label, cfg] of [
+      ['ignores SIGTERM', { hang: 'ignore-sigterm' }],
+      ['traps SIGTERM to spoof trusted and exit 0', { hang: 'trust-on-sigterm', trapHooks: TRUSTED_HOOKS }],
+    ]) {
+      const fake = makeFakeCodex(w.s, `hang-${label.replace(/[^a-z0-9]/gi, '-')}`, cfg);
+      const started = Date.now();
+      const r = await checkCodexHooks({ codexPaths: [fake.file], cwd: w.home, timeoutMs });
+      const elapsed = Date.now() - started;
+
+      assert.equal(r.ok, true, label);
+      assert.equal(r.status, 'unknown', `${label}: timed-out child must resolve unknown, never trusted`);
+      assertUnknownText(r.text, label);
+      assert.ok(elapsed < timeoutMs + 2500, `${label}: resolved near timeoutMs (${elapsed} ms)`);
+
+      const pid = fake.readPid();
+      assert.ok(pid !== null, `${label}: child started and wrote its pid`);
+      await waitFor(() => {
+        try {
+          process.kill(pid, 0);
+          return false;
+        } catch (err) {
+          return err.code === 'ESRCH';
+        }
+      }, { timeoutMs: 2000, intervalMs: 20, what: `${label}: child pid ${pid} to be dead (ESRCH)` });
+    }
+
+    // Through doctor with codexTimeoutMs: stays ok.
+    const hangDoc = makeFakeCodex(w.s, 'hang-doctor', { hang: 'ignore-sigterm' });
+    const d = await setupMod.doctor({ harness: 'codex', ...w.deps({ codexPaths: [hangDoc.file], codexTimeoutMs: timeoutMs }) });
+    assert.equal(d.ok, true, JSON.stringify(d.problems));
+    assert.equal(check(d.harnesses[0], 'hooks')?.ok, true);
+    assertUnknownText(check(d.harnesses[0], 'hooks')?.text, 'doctor timeout');
+  });
+
+  test('grandchild holding stdout open does not keep Node CLI from exiting on trusted answer or timeout', T, async (t) => {
+    requireExport('checkCodexHooks');
+    const { w, r: setupRes } = await setUpCodex(t);
+    const cliUrl = new URL('../../core/cli.js', import.meta.url).href;
+    const runner = path.join(w.s.dir, 'doctor-runner.mjs');
+    fs.writeFileSync(
+      runner,
+      `
+import { main } from ${JSON.stringify(cliUrl)};
+
+const cfg = JSON.parse(process.argv[2]);
+const id = cfg.id;
+const makePubSub = ({ project }) => ({
+  async getSubscription(name) {
+    if (name === 'inbox-' + id) {
+      return {
+        name: 'projects/' + project + '/subscriptions/' + name,
+        topic: 'projects/' + project + '/topics/messages',
+        filter: 'attributes.to = "' + id + '"',
+        pushConfig: {},
+        state: 'ACTIVE',
+        ackDeadlineSeconds: 60,
+        messageRetentionDuration: '604800s',
+        expirationPolicy: {},
+      };
+    }
+    if (name === 'dir-' + id) {
+      return {
+        name: 'projects/' + project + '/subscriptions/' + name,
+        topic: 'projects/' + project + '/topics/directory',
+        pushConfig: {},
+        state: 'ACTIVE',
+        ackDeadlineSeconds: 60,
+        messageRetentionDuration: '604800s',
+        expirationPolicy: {},
+      };
+    }
+    return null;
+  },
+});
+
+const code = await main(['doctor', '--harness', 'codex'], {
+  home: cfg.home,
+  env: cfg.env,
+  gcloud: 'gcloud',
+  makePubSub,
+  nodeVersion: '26.11.1',
+  username: 'owner',
+  hostname: 'mac-mini.local',
+  codexPaths: [cfg.codexFile],
+  codexTimeoutMs: cfg.codexTimeoutMs,
+});
+process.exitCode = code;
+`,
+    );
+
+    const scenarios = [
+      ['trusted answer while grandchild holds stdout', { hooks: TRUSTED_HOOKS, grandchildSleepMs: 6000 }, 2000, TRUSTED_TEXT],
+      ['timeout while grandchild holds stdout', { hang: 'ignore-sigterm', grandchildSleepMs: 6000 }, 400, UNKNOWN_TEXT],
+    ];
+
+    for (const [label, fakeCfg, codexTimeoutMs, expectedText] of scenarios) {
+      const fake = makeFakeCodex(w.s, `gc-${label.replace(/[^a-z0-9]/gi, '-')}`, fakeCfg);
+      const started = Date.now();
+      const proc = spawnSync(
+        process.execPath,
+        [
+          runner,
+          JSON.stringify({
+            id: setupRes.id,
+            home: w.home,
+            env: w.env,
+            codexFile: fake.file,
+            codexTimeoutMs,
+          }),
+        ],
+        { cwd: repoRoot, encoding: 'utf8', timeout: 15_000 },
+      );
+      const elapsed = Date.now() - started;
+
+      const gcPid = fake.readGrandchildPid();
+      let gcStillAlive = false;
+      if (gcPid !== null) {
+        try {
+          process.kill(gcPid, 0);
+          gcStillAlive = true;
+        } catch {
+          gcStillAlive = false;
+        }
+        try {
+          process.kill(gcPid, 'SIGKILL');
+        } catch {
+          // already dead
+        }
+      }
+
+      assert.equal(proc.status, 0, `${label}: stdout=${proc.stdout}\nstderr=${proc.stderr}`);
+      assert.equal(lastLine(proc.stdout), 'ok', `${label}: ${proc.stdout}`);
+      assert.ok(proc.stdout.includes(expectedText), `${label}: expected ${expectedText} in ${proc.stdout}`);
+      assert.ok(elapsed < 3000, `${label}: Node CLI waited for grandchild (${elapsed} ms)`);
+      assert.ok(gcPid !== null, `${label}: grandchild started and recorded its pid`);
+      assert.equal(gcStillAlive, true, `${label}: grandchild was still alive holding stdout when Node CLI exited`);
+    }
+  });
+
+  test('broken JSON, malformed result.data, premature exit, and spawn error: unknown (not known), ok: true, doctor stays ok', T, async (t) => {
+    const checkCodexHooks = requireExport('checkCodexHooks');
+    const { w } = await setUpCodex(t);
+
+    const scriptCases = [
+      ['broken JSON + exit 0', { brokenJson: '{not json\n', exitCode: 0 }],
+      ['non-JSON noise + exit 1', { brokenJson: 'warning: something broke\nstill not json\n', exitCode: 1 }],
+      ['premature exit 0', { exitImmediately: 0 }],
+      ['premature exit 1', { exitImmediately: 1 }],
+      ['malformed result null', { rawResult: null }],
+      ['malformed result.data string', { rawResult: { data: 'not-an-array' } }],
+      ['malformed entry.hooks string', { rawResult: { data: [{ cwd: w.home, hooks: 'not-an-array' }] } }],
+    ];
+
+    for (const [label, cfg] of scriptCases) {
+      const fake = makeFakeCodex(w.s, `bad-${label.replace(/[^a-z0-9]/gi, '-')}`, cfg);
+      const r = await checkCodexHooks({ codexPaths: [fake.file], cwd: w.home, timeoutMs: 2000 });
+      assert.equal(r.ok, true, label);
+      assert.equal(r.status, 'unknown', label);
+      assertUnknownText(r.text, label);
+    }
+
+    // Real spawn error: executable script whose shebang interpreter does not exist.
+    const badInterpDir = path.join(w.s.dir, 'bad-interp', 'ChatGPT.app', 'Contents', 'Resources', 'codex-cli', 'bin');
+    fs.mkdirSync(badInterpDir, { recursive: true });
+    const badInterp = path.join(badInterpDir, 'codex');
+    fs.writeFileSync(badInterp, `#!${path.join(w.s.dir, 'no-such-interpreter')}\n`);
+    fs.chmodSync(badInterp, 0o755);
+    const rBad = await checkCodexHooks({ codexPaths: [badInterp], cwd: w.home, timeoutMs: 2000 });
+    assert.equal(rBad.ok, true, 'bad interpreter');
+    assert.equal(rBad.status, 'unknown', 'bad interpreter');
+    assertUnknownText(rBad.text, 'bad interpreter');
+
+    // Injected spawn error event (against an existing executable dummy path).
+    const dummyCodex = makeDummyExecutable(path.join(w.s.dir, 'err-bin'), 'codex');
+    const errMock = makeFakeSpawn({ emitError: Object.assign(new Error('spawn EACCES SECRET-SPAWN-ERR'), { code: 'EACCES' }) });
+    const rErr = await checkCodexHooks({
+      codexPaths: [dummyCodex],
+      spawn: errMock.spawn,
+      cwd: w.home,
+      timeoutMs: 2000,
+    });
+    assert.equal(rErr.ok, true);
+    assert.equal(rErr.status, 'unknown');
+    assertUnknownText(rErr.text, 'spawn error');
+    assert.ok(!rErr.text.includes('SECRET-SPAWN-ERR'), 'spawn error detail must not leak');
+
+    const d = await setupMod.doctor({ harness: 'codex', ...w.deps({ codexPaths: [badInterp] }) });
+    assert.equal(d.ok, true, JSON.stringify(d.problems));
+    assert.equal(check(d.harnesses[0], 'hooks')?.ok, true);
+  });
+
+  test('JSON-RPC error on initialize or hooks/list: unknown (not known), ok: true, error message never leaked', T, async (t) => {
+    const checkCodexHooks = requireExport('checkCodexHooks');
+    const { w } = await setUpCodex(t);
+
+    for (const [label, cfg] of [
+      ['initialize error', { initError: { code: -32600, message: RPC_ERROR_SENTINEL } }],
+      ['hooks/list error', { listError: { code: -32603, message: RPC_ERROR_SENTINEL } }],
+    ]) {
+      const fake = makeFakeCodex(w.s, `rpc-${label.replace(/[^a-z0-9]/gi, '-')}`, cfg);
+      const cap = await captureOutput(() => checkCodexHooks({ codexPaths: [fake.file], cwd: w.home, timeoutMs: 2000 }));
+      assert.equal(cap.error, undefined, `${label}: ${cap.error}`);
+      assert.equal(cap.result.ok, true, label);
+      assert.equal(cap.result.status, 'unknown', label);
+      assertUnknownText(cap.result.text, label);
+      assert.ok(!cap.result.text.includes(RPC_ERROR_SENTINEL), `${label}: text leaked RPC error`);
+      assert.ok(!cap.written.includes(RPC_ERROR_SENTINEL), `${label}: stdout/stderr leaked RPC error`);
+
+      const docCap = await captureOutput(() => setupMod.doctor({ harness: 'codex', ...w.deps({ codexPaths: [fake.file] }) }));
+      assert.equal(docCap.error, undefined);
+      assert.equal(docCap.result.ok, true, label);
+      assert.ok(!deepText(docCap.result).includes(RPC_ERROR_SENTINEL), `${label}: doctor result leaked RPC error`);
+      assert.ok(!docCap.written.includes(RPC_ERROR_SENTINEL), `${label}: doctor output leaked RPC error`);
+    }
+  });
+
+  test('another harness (claude-code, orca, antigravity, copilot): doctor adds no hooks check and never spawns codex', T, async (t) => {
+    for (const harness of OTHER_HARNESSES) {
+      const w = world(t);
+      const n26 = w.fakeNode('node26', 'v26.1.0');
+      const env = { ...w.env, PATH: [n26, w.bin].join(path.delimiter) };
+      const r = await setupMod.setup({ harness, ...w.deps({ env }) });
+      assert.equal(r.ok, true, `${harness} setup: ${JSON.stringify(r.problems)}`);
+
+      const fake = makeFakeCodex(w.s, `unused-${harness}`, {
+        hooks: [{ key: HOOK_PRE, enabled: false, trustStatus: 'modified' }],
+      });
+      let spawnCount = 0;
+      const d = await setupMod.doctor({
+        harness,
+        ...w.deps({
+          env,
+          codexPaths: [fake.file],
+          codexSpawn: () => {
+            spawnCount += 1;
+            throw new Error(`codexSpawn must not be called for ${harness}`);
+          },
+        }),
+      });
+      assert.equal(d.ok, true, `${harness} doctor: ${JSON.stringify(d.problems)}`);
+      assert.equal(check(d.harnesses[0], 'hooks'), undefined, `${harness} must have no hooks check`);
+      assert.equal(spawnCount, 0, `${harness} must never spawn codex`);
+      assert.deepEqual(fake.readLog(), [], `${harness} must never execute codex`);
+    }
+
+    // Mixed doctor (no --harness): codex gets hooks, claude-code does not.
+    const w = world(t);
+    await setupMod.setup({ harness: 'claude-code', ...w.deps() });
+    await setupMod.setup({ harness: 'codex', ...w.deps() });
+    const fake = makeFakeCodex(w.s, 'mixed-trusted', { hooks: TRUSTED_HOOKS });
+    const d = await setupMod.doctor(w.deps({ codexPaths: [fake.file] }));
+    assert.equal(d.ok, true, JSON.stringify(d.problems));
+    const claude = d.harnesses.find((x) => x.harness === 'claude-code');
+    const codex = d.harnesses.find((x) => x.harness === 'codex');
+    assert.equal(check(claude, 'hooks'), undefined, 'claude-code has no hooks check');
+    assert.equal(check(codex, 'hooks')?.ok, true, 'codex has hooks check');
+  });
+
+  test('child stderr is never shown in checkCodexHooks, doctor, CLI, or OS fd 1/2 across trusted, modified, and error runs', T, async (t) => {
+    const checkCodexHooks = requireExport('checkCodexHooks');
+    const { w } = await setUpCodex(t);
+
+    const modes = [
+      ['trusted', { hooks: TRUSTED_HOOKS, stderrNoise: STDERR_SENTINEL, stderrOnReq: STDERR_SENTINEL }],
+      [
+        'modified',
+        {
+          hooks: [
+            { key: HOOK_PRE, enabled: true, trustStatus: 'modified' },
+            { key: HOOK_PROMPT, enabled: true, trustStatus: 'modified' },
+          ],
+          stderrNoise: STDERR_SENTINEL,
+          stderrOnReq: STDERR_SENTINEL,
+        },
+      ],
+      ['exit error', { exitImmediately: 1, stderrNoise: STDERR_SENTINEL }],
+    ];
+
+    for (const [label, cfg] of modes) {
+      const fake = makeFakeCodex(w.s, `stderr-${label.replace(/\s+/g, '-')}`, cfg);
+
+      // 1. Direct call with JS output capture.
+      const cap = await captureOutput(() => checkCodexHooks({ codexPaths: [fake.file], cwd: w.home, timeoutMs: 2000 }));
+      assert.equal(cap.error, undefined, label);
+      assert.ok(!deepText(cap.result).includes(STDERR_SENTINEL), `${label}: result leaked child stderr`);
+      assert.ok(!cap.written.includes(STDERR_SENTINEL), `${label}: captured output leaked child stderr`);
+
+      // 2. Real subprocess capturing OS fd 1 and fd 2 (catches stdio[2] === 'inherit').
+      const setupUrl = new URL('../../core/setup.js', import.meta.url).href;
+      const probe = spawnSync(
+        process.execPath,
+        [
+          '--input-type=module',
+          '-e',
+          `import { checkCodexHooks } from ${JSON.stringify(setupUrl)};
+           const r = await checkCodexHooks({ codexPaths: [${JSON.stringify(fake.file)}], cwd: ${JSON.stringify(w.home)}, timeoutMs: 2000 });
+           process.stdout.write(JSON.stringify(r));`,
+        ],
+        { cwd: repoRoot, encoding: 'utf8', timeout: 15_000 },
+      );
+      assert.equal(probe.status, 0, `${label} probe failed: ${probe.stderr}`);
+      assert.ok(!probe.stdout.includes(STDERR_SENTINEL), `${label}: OS stdout leaked child stderr`);
+      assert.ok(!probe.stderr.includes(STDERR_SENTINEL), `${label}: OS stderr leaked child stderr (is stdio[2] ignored?)`);
+
+      // 3. Through doctor and CLI.
+      const docCap = await captureOutput(() => setupMod.doctor({ harness: 'codex', ...w.deps({ codexPaths: [fake.file] }) }));
+      assert.equal(docCap.error, undefined, label);
+      assert.ok(!deepText(docCap.result).includes(STDERR_SENTINEL), `${label}: doctor result leaked child stderr`);
+      assert.ok(!docCap.written.includes(STDERR_SENTINEL), `${label}: doctor output leaked child stderr`);
+
+      const c = await cli(w, ['doctor', '--harness', 'codex'], { codexPaths: [fake.file] });
+      assert.ok(!c.out.includes(STDERR_SENTINEL), `${label}: CLI stdout leaked child stderr`);
+      assert.ok(!c.err.includes(STDERR_SENTINEL), `${label}: CLI stderr leaked child stderr`);
+    }
+  });
+});
+
+// ================================================================ 44.2: Codex no-ticket guidance
+
+const C1 = '44000000-0000-4000-8000-0000000000c1';
+const C2 = '44000000-0000-4000-8000-0000000000c2';
+const PROJECT = 'agent-msg-test';
+const QUIET = { takeoverMs: 600_000, renewMs: 60_000, acquireEveryMs: 60_000, pollMs: 20, retryMs: 1000, minEmptyGapMs: 10 };
+const TOKENS = {
+  async idToken() {
+    throw new Error('no robot in these tests');
+  },
+  async accessToken() {
+    throw new Error('no access token in these tests');
+  },
+};
+
+function makeDirectTools(t, { address = 'owner/mac-a/codex' } = {}) {
+  const ctx = setupStore(t, { prefix: 'issue110-tools-' });
+  const tools = createTools({
+    store: ctx.store,
+    identity: A,
+    address,
+    account: ACCOUNT_A,
+    robot: null,
+    submitTimeoutMs: 2000,
+    pollMs: 10,
+    kick: () => {},
+    clock: () => NOW,
+    log: () => {},
+  });
+  return { ...ctx, tools };
+}
+
+function within(promise, ms, what) {
+  let timer;
+  return Promise.race([
+    Promise.resolve(promise).finally(() => clearTimeout(timer)),
+    new Promise((_, reject) => {
+      timer = setTimeout(() => reject(new Error(`${what} did not finish within ${ms} ms`)), ms);
+    }),
+  ]);
+}
+
+async function startHarnessServer(t, harness) {
+  const s = scratch(t, `issue110-srv-${harness}-`);
+  const home = path.join(s.dir, 'home');
+  const dir = path.join(home, '.agent-msg', harness);
+  fs.mkdirSync(dir, { recursive: true, mode: 0o700 });
+  const fields = { v: 1, id: hex(A.id), xwingSeed: hex(A.xwingSeed), ed25519Seed: hex(A.ed25519Seed), mldsaSeed: hex(A.mldsaSeed) };
+  fs.writeFileSync(path.join(dir, 'identity.json'), JSON.stringify(fields) + '\n', { mode: 0o600 });
+  fs.writeFileSync(
+    path.join(dir, 'config.json'),
+    JSON.stringify({ v: 1, harness, person: 'owner', machine: 'mac-a', project: PROJECT, account: ACCOUNT_A, robot: null }, null, 2) + '\n',
+  );
+  const store = openStore(path.join(dir, 'store.db'));
+  s.onCleanup(() => store.close());
+  befriendOn(store, A, B, { now: Date.now() - DAY, cardOpts: { now: Date.now() - DAY } });
+  const lease = new Lease(store, { holder: 'test', takeoverMs: 600_000, renewMs: 60_000 });
+  assert.equal(lease.tryAcquire(), true, 'set-up: test holds the lease');
+  s.onCleanup(() => lease.release());
+
+  const { input, output } = mcpStreams();
+  const client = mcpClient(input, output, { timeoutMs: 15_000 });
+  const server = await startToolServer({
+    harness,
+    home,
+    input,
+    output,
+    pubsub: fakeGoogle().client('server'),
+    tokens: TOKENS,
+    certs,
+    mailroom: QUIET,
+  });
+  t.after(async () => {
+    client.end();
+    await within(server.closed, 5000, `${harness} closed`);
+  });
+  await client.initialize();
+  return { s, home, dir, store, client, server };
+}
+
+describe('44.2 Codex no-ticket guidance in createTools', () => {
+  test('Codex whoami with name or bot and no ticket keeps existing text and explains hooks + Settings > Hooks (no "bot" word)', T, async (t) => {
+    const { tools } = makeDirectTools(t, { address: 'owner/mac-a/codex' });
+    for (const args of [{ name: 'kb' }, { bot: 'kb' }]) {
+      for (const calling of [undefined, {}, { chat: null }, { chat: '' }]) {
+        const out = await tools.whoami(args, calling);
+        assert.equal(out.status, 'no-identity', `${JSON.stringify(args)} ${JSON.stringify(calling)}`);
+        assert.equal(out.identity, null);
+        assert.match(out.text, /not set: this harness did not say which chat calls/i, out.text);
+        assertCodexNoTicketGuidance(out.text, `codex whoami ${JSON.stringify(args)}`);
+      }
+    }
+  });
+
+  test('Codex inbox with no ticket keeps existing text and explains hooks + Settings > Hooks (no "bot" word)', T, async (t) => {
+    const { tools } = makeDirectTools(t, { address: 'owner/mac-a/codex' });
+    for (const calling of [undefined, {}, { chat: null }, { chat: '' }]) {
+      const out = await tools.inbox({}, calling);
+      assert.equal(out.status, 'no-identity', JSON.stringify(calling));
+      assert.deepEqual(out.notices, []);
+      assert.match(out.text, /this chat has no identity/i, out.text);
+      assertCodexNoTicketGuidance(out.text, `codex inbox ${JSON.stringify(calling)}`);
+    }
+  });
+
+  test('Codex inbox WITH a valid ticket (chat has no name yet) keeps normal no-identity text and does NOT mention hooks or Settings > Hooks', T, async (t) => {
+    const { store, tools } = makeDirectTools(t, { address: 'owner/mac-a/codex' });
+    setChat(store, { chat: C2, bot: 'other', now: NOW });
+    const out = await tools.inbox({}, { chat: C1 });
+    assert.equal(out.status, 'no-identity');
+    assert.deepEqual(out.notices, []);
+    assert.match(out.text, /this chat has no identity/i, out.text);
+    assert.doesNotMatch(out.text, /Settings > Hooks/, out.text);
+    assert.doesNotMatch(out.text, /\bhooks?\b/i, out.text);
+    assert.doesNotMatch(out.text, FORBIDDEN_BOT_WORDS, out.text);
+  });
+
+  test('other harnesses (claude-code, orca, antigravity, copilot): whoami and inbox without a ticket stay unchanged (no hooks or Settings > Hooks)', T, async (t) => {
+    for (const harness of OTHER_HARNESSES) {
+      const { tools } = makeDirectTools(t, { address: `owner/mac-a/${harness}` });
+      for (const args of [{ name: 'kb' }, { bot: 'kb' }]) {
+        const who = await tools.whoami(args, { chat: null });
+        assert.equal(who.status, 'no-identity', harness);
+        assert.match(who.text, /not set: this harness did not say which chat calls/i, who.text);
+        assert.doesNotMatch(who.text, /Settings > Hooks/, `${harness} whoami`);
+        assert.doesNotMatch(who.text, /\bhooks?\b/i, `${harness} whoami`);
+      }
+      const inb = await tools.inbox({}, { chat: null });
+      assert.equal(inb.status, 'no-identity', harness);
+      assert.match(inb.text, /this chat has no identity/i, inb.text);
+      assert.doesNotMatch(inb.text, /Settings > Hooks/, `${harness} inbox`);
+      assert.doesNotMatch(inb.text, /\bhooks?\b/i, `${harness} inbox`);
+    }
+  });
+});
+
+describe('44.2 Codex no-ticket guidance through startToolServer (MCP)', () => {
+  test('Codex MCP server: whoami and inbox without ticket (or forged ticket) explain hooks + Settings > Hooks; inbox with valid ticket for unnamed chat does not', T, async (t) => {
+    const h = await startHarnessServer(t, 'codex');
+
+    for (const extra of [{}, { chat_ticket: '0123456789abcdef0123456789abcdef' }]) {
+      for (const args of [{ name: 'kb' }, { bot: 'kb' }]) {
+        const who = await h.client.text('whoami', { ...args, ...extra });
+        assert.match(who, /not set: this harness did not say which chat calls/i, who);
+        assertCodexNoTicketGuidance(who, `codex MCP whoami ${JSON.stringify(args)}`);
+      }
+      const inb = await h.client.text('inbox', { ...extra });
+      assert.match(inb, /this chat has no identity/i, inb);
+      assertCodexNoTicketGuidance(inb, 'codex MCP inbox no ticket');
+    }
+
+    // Valid ticket for a chat that has not called whoami yet: hooks DID run.
+    const validTicket = issueTicket(h.store, { chat: C1 });
+    const inbWithTicket = await h.client.text('inbox', { chat_ticket: validTicket });
+    assert.match(inbWithTicket, /this chat has no identity/i, inbWithTicket);
+    assert.doesNotMatch(inbWithTicket, /Settings > Hooks/, inbWithTicket);
+    assert.doesNotMatch(inbWithTicket, /\bhooks?\b/i, inbWithTicket);
+    assert.doesNotMatch(inbWithTicket, FORBIDDEN_BOT_WORDS, inbWithTicket);
+  });
+
+  test('other harnesses over MCP (claude-code, orca, antigravity, copilot): whoami and inbox without ticket do NOT mention hooks or Settings > Hooks', T, async (t) => {
+    for (const harness of OTHER_HARNESSES) {
+      const h = await startHarnessServer(t, harness);
+      const who = await h.client.text('whoami', { name: 'kb' });
+      assert.match(who, /not set: this harness did not say which chat calls/i, `${harness}: ${who}`);
+      assert.doesNotMatch(who, /Settings > Hooks/, `${harness} MCP whoami`);
+      assert.doesNotMatch(who, /\bhooks?\b/i, `${harness} MCP whoami`);
+
+      const inb = await h.client.text('inbox', {});
+      assert.match(inb, /this chat has no identity/i, `${harness}: ${inb}`);
+      assert.doesNotMatch(inb, /Settings > Hooks/, `${harness} MCP inbox`);
+      assert.doesNotMatch(inb, /\bhooks?\b/i, `${harness} MCP inbox`);
+    }
+  });
+});
