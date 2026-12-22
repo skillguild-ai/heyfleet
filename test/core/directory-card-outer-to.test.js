@@ -1,6 +1,6 @@
 // Tests for issue 145, point 6: a directory card carrying an outer `to`
-// attribute is refused with AGENT_MSG_FORMAT by readCard and refused, not
-// stored, audited AGENT_MSG_FORMAT, and acknowledged by readDirectory.
+// attribute is refused with HEYFLEET_FORMAT by readCard and refused, not
+// stored, audited HEYFLEET_FORMAT, and acknowledged by readDirectory.
 // Requirement: issue.md point 6; interface.md section 6.
 
 import { test } from 'node:test';
@@ -42,11 +42,11 @@ function buildCard(who, account) {
 
 function refusedFormat(e) {
   assert.ok(e instanceof Error, 'must throw an Error');
-  assert.equal(e.code, 'AGENT_MSG_FORMAT');
+  assert.equal(e.code, 'HEYFLEET_FORMAT');
   return true;
 }
 
-test('point 6: readCard throws AGENT_MSG_FORMAT when attributes.to is present (26-char id, empty string, or null)', () => {
+test('point 6: readCard throws HEYFLEET_FORMAT when attributes.to is present (26-char id, empty string, or null)', () => {
   const { data } = buildCard(A, ACCOUNT_A);
 
   const badAttributes = [
@@ -59,7 +59,7 @@ test('point 6: readCard throws AGENT_MSG_FORMAT when attributes.to is present (2
     assert.throws(
       () => readCard({ data, attributes }),
       refusedFormat,
-      `readCard must refuse attributes.to (${label}) with AGENT_MSG_FORMAT`,
+      `readCard must refuse attributes.to (${label}) with HEYFLEET_FORMAT`,
     );
   }
 
@@ -69,7 +69,7 @@ test('point 6: readCard throws AGENT_MSG_FORMAT when attributes.to is present (2
   assert.equal(ok.account, ACCOUNT_A);
 });
 
-test('point 6: readDirectory refuses cards with attributes.to, does not store them, audits AGENT_MSG_FORMAT, and acknowledges them', async (t) => {
+test('point 6: readDirectory refuses cards with attributes.to, does not store them, audits HEYFLEET_FORMAT, and acknowledges them', async (t) => {
   const ctx = setupCtx(t);
   const time = fakeTime({ start: T0 + 1000 });
 
@@ -113,11 +113,11 @@ test('point 6: readDirectory refuses cards with attributes.to, does not store th
   const acked = acks(ps).flatMap((c) => c.ackIds).sort();
   assert.deepEqual(acked, ['ack-to-empty', 'ack-to-id', 'ack-to-null', 'ack-valid']);
 
-  // Audit log has 3 AGENT_MSG_FORMAT entries and 1 stored entry.
+  // Audit log has 3 HEYFLEET_FORMAT entries and 1 stored entry.
   const log = ctx.store.auditLog();
   assert.equal(log.length, 4);
-  const formatRefusals = log.filter((l) => l.result === 'AGENT_MSG_FORMAT');
-  assert.equal(formatRefusals.length, 3, `expected 3 AGENT_MSG_FORMAT audit lines, got ${JSON.stringify(log)}`);
+  const formatRefusals = log.filter((l) => l.result === 'HEYFLEET_FORMAT');
+  assert.equal(formatRefusals.length, 3, `expected 3 HEYFLEET_FORMAT audit lines, got ${JSON.stringify(log)}`);
   for (const line of formatRefusals) {
     assert.equal(line.direction, 'in');
     assert.equal(line.kind, 'card');

@@ -1,5 +1,5 @@
 // Tests for issue #9.1, identity.json with owner-only access.
-// Spec: design.md "On each machine": `~/.agent-msg/<harness>/` built with
+// Spec: design.md "On each machine": `~/.heyfleet/<harness>/` built with
 //   path.join; `identity.json` holds the identity id and the three seeds,
 //   mode 0600 on macOS and Linux, a user-only access rule on Windows.
 // specs/identity-and-friends/spec.md "Private keys stay inside the mailroom's
@@ -15,7 +15,7 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { execFileSync } from 'node:child_process';
-import { agentMsgDir, loadOrCreateIdentity, IDENTITY_FILE } from '../../core/identity.js';
+import { heyfleetDir, loadOrCreateIdentity, IDENTITY_FILE } from '../../core/identity.js';
 import { scratch } from './helpers/procs.js';
 
 const isWindows = process.platform === 'win32';
@@ -42,7 +42,7 @@ function assertIdentityShape(ident) {
   }
 }
 
-// A thrown error must be code AGENT_MSG_IDENTITY and must not carry any piece
+// A thrown error must be code HEYFLEET_IDENTITY and must not carry any piece
 // of the file or any seed.
 function assertIdentityError(fn, fileContent, secrets = []) {
   let caught;
@@ -52,7 +52,7 @@ function assertIdentityError(fn, fileContent, secrets = []) {
     caught = e;
   }
   assert.ok(caught instanceof Error, 'throws an Error');
-  assert.equal(caught.code, 'AGENT_MSG_IDENTITY');
+  assert.equal(caught.code, 'HEYFLEET_IDENTITY');
   const text = `${caught.message}\n${caught.stack ?? ''}`;
   const content = String(fileContent);
   for (let i = 0; i + 16 <= content.length; i += 8) {
@@ -66,34 +66,34 @@ function assertIdentityError(fn, fileContent, secrets = []) {
   }
 }
 
-// ---- agentMsgDir ----
+// ---- heyfleetDir ----
 
-// design.md "On each machine": `~/.agent-msg/<harness>/` built with path.join.
-test('agentMsgDir puts each harness under <home>/.agent-msg/<harness>', (t) => {
+// design.md "On each machine": `~/.heyfleet/<harness>/` built with path.join.
+test('heyfleetDir puts each harness under <home>/.heyfleet/<harness>', (t) => {
   const s = scratch(t);
   for (const harness of ['claude-code', 'codex', 'orca']) {
-    assert.equal(agentMsgDir(harness, { home: s.dir }), path.join(s.dir, '.agent-msg', harness));
+    assert.equal(heyfleetDir(harness, { home: s.dir }), path.join(s.dir, '.heyfleet', harness));
   }
 });
 
 // interface: home defaults to os.homedir().
-test('agentMsgDir defaults home to the user home folder', () => {
-  assert.equal(agentMsgDir('codex'), path.join(os.homedir(), '.agent-msg', 'codex'));
+test('heyfleetDir defaults home to the user home folder', () => {
+  assert.equal(heyfleetDir('codex'), path.join(os.homedir(), '.heyfleet', 'codex'));
 });
 
-// interface: agentMsgDir "Creates nothing".
-test('agentMsgDir creates no folder', (t) => {
+// interface: heyfleetDir "Creates nothing".
+test('heyfleetDir creates no folder', (t) => {
   const s = scratch(t);
-  const dir = agentMsgDir('codex', { home: s.dir });
-  assert.equal(dir, path.join(s.dir, '.agent-msg', 'codex'));
-  assert.equal(fs.existsSync(path.join(s.dir, '.agent-msg')), false);
+  const dir = heyfleetDir('codex', { home: s.dir });
+  assert.equal(dir, path.join(s.dir, '.heyfleet', 'codex'));
+  assert.equal(fs.existsSync(path.join(s.dir, '.heyfleet')), false);
 });
 
 // interface: harness must match /^[a-z0-9][a-z0-9-]*$/, else TypeError.
-test('agentMsgDir rejects harness names that are not lowercase words', (t) => {
+test('heyfleetDir rejects harness names that are not lowercase words', (t) => {
   const s = scratch(t);
   for (const bad of ['', '.', '..', 'a/b', 'a\\b', '../codex', 'Codex', 'CODEX', '-codex', 'co dex', 'codex/', 'co.dex']) {
-    assert.throws(() => agentMsgDir(bad, { home: s.dir }), TypeError, `harness ${JSON.stringify(bad)} must be refused`);
+    assert.throws(() => heyfleetDir(bad, { home: s.dir }), TypeError, `harness ${JSON.stringify(bad)} must be refused`);
   }
 });
 
@@ -109,7 +109,7 @@ test('first call creates an identity: id of 16 bytes and three seeds of 32 bytes
 // interface: creates dir and parents; writes identity.json.
 test('first call creates the folder, its parents, and identity.json', (t) => {
   const s = scratch(t);
-  const dir = path.join(s.dir, 'home', '.agent-msg', 'codex');
+  const dir = path.join(s.dir, 'home', '.heyfleet', 'codex');
   loadOrCreateIdentity(dir);
   assert.equal(IDENTITY_FILE, 'identity.json');
   assert.ok(fs.existsSync(dir) && fs.statSync(dir).isDirectory(), 'folder created');
@@ -145,10 +145,10 @@ test('identity.json is owner-only (0600)', { skip: isWindows && WINDOWS_NOTE }, 
 test('folders it creates are owner-only (0700)', { skip: isWindows && WINDOWS_NOTE }, (t) => {
   const s = scratch(t);
   const parent = path.join(s.dir, 'home');
-  const dir = path.join(parent, '.agent-msg', 'codex');
+  const dir = path.join(parent, '.heyfleet', 'codex');
   loadOrCreateIdentity(dir);
   assert.equal(mode(dir).toString(8), '700', 'the identity folder');
-  assert.equal(mode(path.join(parent, '.agent-msg')).toString(8), '700', 'a parent it created');
+  assert.equal(mode(path.join(parent, '.heyfleet')).toString(8), '700', 'a parent it created');
   assert.equal(mode(parent).toString(8), '700', 'the top parent it created');
 });
 
@@ -183,7 +183,7 @@ test('another process loads the same identity', async (t) => {
 // identity; one file, never overwritten.
 test('processes creating the identity at the same moment all end with one identity', async (t) => {
   const s = scratch(t);
-  const dir = path.join(s.dir, 'home', '.agent-msg', 'codex');
+  const dir = path.join(s.dir, 'home', '.heyfleet', 'codex');
   const children = await Promise.all([1, 2, 3, 4].map(() => s.identityChild(dir)));
   const at = Date.now() + 300;
   const replies = await Promise.all(children.map((c) => c.request('go', { at })));
@@ -211,8 +211,8 @@ test('a 0644 identity.json is tightened to 0600 on load, same identity', { skip:
 
 // ---- loadOrCreateIdentity: corrupt files ----
 
-// interface: not JSON -> AGENT_MSG_IDENTITY, file left exactly as it was, no content in the message.
-test('a file that is not JSON throws AGENT_MSG_IDENTITY and is left unchanged', (t) => {
+// interface: not JSON -> HEYFLEET_IDENTITY, file left exactly as it was, no content in the message.
+test('a file that is not JSON throws HEYFLEET_IDENTITY and is left unchanged', (t) => {
   const s = scratch(t);
   const dir = path.join(s.dir, 'codex');
   fs.mkdirSync(dir, { recursive: true });
@@ -224,8 +224,8 @@ test('a file that is not JSON throws AGENT_MSG_IDENTITY and is left unchanged', 
   assert.deepEqual(fs.readdirSync(dir), ['identity.json'], 'no new identity written beside it');
 });
 
-// interface: JSON missing a field -> AGENT_MSG_IDENTITY, unchanged.
-test('JSON without the identity fields throws AGENT_MSG_IDENTITY and is left unchanged', (t) => {
+// interface: JSON missing a field -> HEYFLEET_IDENTITY, unchanged.
+test('JSON without the identity fields throws HEYFLEET_IDENTITY and is left unchanged', (t) => {
   const s = scratch(t);
   const dir = path.join(s.dir, 'codex');
   fs.mkdirSync(dir, { recursive: true });
@@ -237,8 +237,8 @@ test('JSON without the identity fields throws AGENT_MSG_IDENTITY and is left unc
   }
 });
 
-// interface: incomplete file -> AGENT_MSG_IDENTITY, unchanged, no seed in the message.
-test('a cut-off identity.json throws AGENT_MSG_IDENTITY without leaking a seed', (t) => {
+// interface: incomplete file -> HEYFLEET_IDENTITY, unchanged, no seed in the message.
+test('a cut-off identity.json throws HEYFLEET_IDENTITY without leaking a seed', (t) => {
   const s = scratch(t);
   const dir = path.join(s.dir, 'codex');
   const file = path.join(dir, 'identity.json');
@@ -251,10 +251,10 @@ test('a cut-off identity.json throws AGENT_MSG_IDENTITY without leaking a seed',
   assert.equal(fs.readFileSync(file, 'utf8'), cut, 'file left byte for byte');
 });
 
-// interface: a field of the wrong length -> AGENT_MSG_IDENTITY, unchanged.
+// interface: a field of the wrong length -> HEYFLEET_IDENTITY, unchanged.
 // The file layout is internal, so this finds the seed in the file by its
 // hex, base64 or base64url form and shortens it by one byte in the same form.
-test('a seed of the wrong length throws AGENT_MSG_IDENTITY and is left unchanged', (t) => {
+test('a seed of the wrong length throws HEYFLEET_IDENTITY and is left unchanged', (t) => {
   const s = scratch(t);
   const dir = path.join(s.dir, 'codex');
   const file = path.join(dir, 'identity.json');
@@ -314,7 +314,7 @@ function assertOwnerOnly(p) {
 // interface item 5: the identity folder and identity.json list the current user alone, none inherited.
 test('Windows: a new identity folder and identity.json are for the current user alone', { skip: WINDOWS_ONLY }, (t) => {
   const s = scratch(t);
-  const dir = path.join(s.dir, 'home', '.agent-msg', 'codex');
+  const dir = path.join(s.dir, 'home', '.heyfleet', 'codex');
   assertIdentityShape(loadOrCreateIdentity(dir));
   assertOwnerOnly(dir);
   assertOwnerOnly(path.join(dir, 'identity.json'));

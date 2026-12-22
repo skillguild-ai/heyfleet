@@ -49,8 +49,8 @@ const hex = (b) => Buffer.from(b).toString('hex');
 const mid = (n) => Buffer.alloc(16, n); // message ids
 const req = (n) => Buffer.alloc(16, 0x50 + n); // hand-made request ids
 
-const NOT_FRIENDS_ERROR = { code: 'AGENT_MSG_NOT_FRIENDS', message: 'not friends yet' };
-const FORMAT_ERROR = { code: 'AGENT_MSG_FORMAT' };
+const NOT_FRIENDS_ERROR = { code: 'HEYFLEET_NOT_FRIENDS', message: 'not friends yet' };
+const FORMAT_ERROR = { code: 'HEYFLEET_FORMAT' };
 
 function open(s, name) {
   const store = openStore(path.join(s.dir, name), { now: () => T0 });
@@ -162,10 +162,10 @@ test('idText gives 26 lowercase base32 characters', () => {
   // A Uint8Array works too, and agrees with the tested encodeBase32.
   assert.equal(idText(new Uint8Array(A.id)), encodeBase32(A.id).toLowerCase());
   assert.match(idText(B.id), /^[a-z2-7]{26}$/);
-  assert.equal(NOT_FRIENDS, 'AGENT_MSG_NOT_FRIENDS');
+  assert.equal(NOT_FRIENDS, 'HEYFLEET_NOT_FRIENDS');
 });
 
-// interface "Encodings": wrong-length bytes throw AGENT_MSG_FORMAT.
+// interface "Encodings": wrong-length bytes throw HEYFLEET_FORMAT.
 test('idText refuses an id that is not 16 bytes', () => {
   assert.throws(() => idText(Buffer.alloc(15)), FORMAT_ERROR);
   assert.throws(() => idText(Buffer.alloc(17)), FORMAT_ERROR);
@@ -841,8 +841,8 @@ test('outside a transaction a call commits its change', (t) => {
   assert.equal(getFriend(reader, A.id)?.removedAt, T0 + 20);
 });
 
-// interface "Encodings": wrong-length bytes throw AGENT_MSG_FORMAT and change nothing.
-test('wrong-length bytes throw AGENT_MSG_FORMAT and change nothing', (t) => {
+// interface "Encodings": wrong-length bytes throw HEYFLEET_FORMAT and change nothing.
+test('wrong-length bytes throw HEYFLEET_FORMAT and change nothing', (t) => {
   const s = scratch(t, 'issue11-');
   const store = open(s, 'a.db');
   addFriend(store, { self: A, peer: C, now: T0 }); // so the store is not empty
@@ -881,8 +881,8 @@ test('wrong-length bytes throw AGENT_MSG_FORMAT and change nothing', (t) => {
   assert.equal(receiveHello(store, { self: A, message: hello(B, A, base), now: T0 + 10 })?.outcome, 'kept');
 });
 
-// interface receiveHello/receiveAccept: a message of the other kind throws AGENT_MSG_FORMAT.
-test('a message of the other kind throws AGENT_MSG_FORMAT and changes nothing', (t) => {
+// interface receiveHello/receiveAccept: a message of the other kind throws HEYFLEET_FORMAT.
+test('a message of the other kind throws HEYFLEET_FORMAT and changes nothing', (t) => {
   const s = scratch(t, 'issue11-');
   const store = open(s, 'a.db');
   const rA = Buffer.from(String(addFriend(store, { self: A, peer: B, now: T0 })?.request), 'hex');
@@ -893,8 +893,8 @@ test('a message of the other kind throws AGENT_MSG_FORMAT and changes nothing', 
   assert.equal(isFriend(store, B.id), false);
 });
 
-// interface addFriend: a friend under a DIFFERENT code throws AGENT_MSG_FORMAT, changes nothing.
-test('addFriend for a friend under a different code throws AGENT_MSG_FORMAT and changes nothing', (t) => {
+// interface addFriend: a friend under a DIFFERENT code throws HEYFLEET_FORMAT, changes nothing.
+test('addFriend for a friend under a different code throws HEYFLEET_FORMAT and changes nothing', (t) => {
   const s = scratch(t, 'issue11-');
   const { storeA } = makeFriends(s);
   const before = snapshot(storeA);

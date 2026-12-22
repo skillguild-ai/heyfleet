@@ -6,7 +6,7 @@
 //   - Tool server off (Orca / agy parent): initialize ok, tools/list empty,
 //     nothing created, no lease, no Google calls.
 //   - Tool server on, not set up: 4 tools listed, calls return
-//     `not set up: run agent-msg setup --harness antigravity`, nothing created.
+//     `not set up: run heyfleet setup --harness antigravity`, nothing created.
 //   - Sidecar off (Orca): nothing opened/created, no lease, no mailroom.
 //   - Sidecar on, not set up: logs one line, creates nothing, waits cleanly,
 //     stops cleanly.
@@ -14,7 +14,7 @@
 //     and gives up the lease meanwhile) (22.2).
 //   - Setup CLI output (`core/cli.js`, 22.4): auto-approves whoami/send/inbox,
 //     asks once to allow friends, explains how to take it back
-//     (`mcp(agent-msg_msg/friends)` in `~/.gemini/config/config.json`), and
+//     (`mcp(heyfleet_heyfleet/friends)` in `~/.gemini/config/config.json`), and
 //     contains neither "bot" nor "Bot Father".
 
 import { test } from 'node:test';
@@ -122,7 +122,7 @@ test('22.1 tool server on, not set up: lists 4 tools, every call returns setup e
       assert.equal(res.isError, true, `${tool}: isError true`);
       assert.equal(
         res.content.map((c) => c.text).join(''),
-        'not set up: run agent-msg setup --harness antigravity',
+        'not set up: run heyfleet setup --harness antigravity',
         `${tool}: exact setup prompt`,
       );
     }
@@ -460,7 +460,7 @@ test('22.2 one puller and one hint across a sidecar restart (tool server takes a
 
 // ============================================================ 22.4: Setup CLI output (core/cli.js)
 
-test('22.4 agent-msg setup --harness antigravity prints auto-approve & friends grant/undo notice with no bot/Bot Father wording', { skip: SETUP_SKIP }, async (t) => {
+test('22.4 heyfleet setup --harness antigravity prints auto-approve & friends grant/undo notice with no bot/Bot Father wording', { skip: SETUP_SKIP }, async (t) => {
   const w = setupWorld(t);
   const n26 = w.fakeNode('node26', 'v26.11.1');
   const env = { ...w.env, PATH: [n26, w.bin].join(path.delimiter) };
@@ -475,7 +475,7 @@ test('22.4 agent-msg setup --harness antigravity prints auto-approve & friends g
   for (const tool of ['whoami', 'send', 'inbox', 'friends']) {
     assert.ok(out.includes(tool), `mentions ${tool}:\n${out}`);
   }
-  assert.ok(out.includes('mcp(agent-msg_msg/friends)'), `names friends grant to remove:\n${out}`);
+  assert.ok(out.includes('mcp(heyfleet_heyfleet/friends)'), `names friends grant to remove:\n${out}`);
   assert.ok(out.includes('~/.gemini/config/config.json'), `names ~/.gemini/config/config.json:\n${out}`);
   assert.ok(!/\bbot\b/i.test(out), `contains no "bot":\n${out}`);
   assert.ok(!/bot\s*father/i.test(out), `contains no "Bot Father":\n${out}`);
@@ -485,5 +485,5 @@ test('22.4 agent-msg setup --harness antigravity prints auto-approve & friends g
   const codexErr = sink();
   const codexCode = await cliMain(['setup', '--harness', 'codex'], { stdout: codexOut, stderr: codexErr, ...w.deps({ env }) });
   assert.equal(codexCode, 0, codexErr.text);
-  assert.ok(!codexOut.text.includes('mcp(agent-msg_msg/friends)'), 'codex setup does not print Antigravity note');
+  assert.ok(!codexOut.text.includes('mcp(heyfleet_heyfleet/friends)'), 'codex setup does not print Antigravity note');
 });

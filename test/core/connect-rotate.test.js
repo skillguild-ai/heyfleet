@@ -1,4 +1,4 @@
-// Tests for issue 130, check 6: `connect` against `agent-msg rotate`, in both
+// Tests for issue 130, check 6: `connect` against `heyfleet rotate`, in both
 // orders, each party on its own connections.
 // Written from the issue ("A rotation at the same time", "The write",
 // "Checks") and its interface note.
@@ -155,7 +155,7 @@ describe('issue 130, check 6b: a rotate between the two writes of connect', () =
     const p = pairOf(r, CC, CX);
     assert.equal(p.outcome, 'skipped');
     assert.equal(p.reason, 'rotation-pending');
-    assertNames(p.text, CC, CX, `agent-msg rotate --harness ${rotator}`);
+    assertNames(p.text, CC, CX, `heyfleet rotate --harness ${rotator}`);
     assert.equal(h.rowOf(rotator, other(rotator)), null, 'a store with the marker gets no friend');
 
     await h.rotated(rotator);
@@ -221,7 +221,7 @@ describe('issue 130, check 6: the last look after both writes, three times at mo
     assert.equal(p.outcome, 'failed', JSON.stringify(outcomes(r)));
     assert.equal(r.ok, false);
     assert.equal(codex.writes, 3, 'three tries, no more');
-    assertNames(p.text, CC, CX, 'agent-msg connect');
+    assertNames(p.text, CC, CX, 'heyfleet connect');
     assert.ok(DONE.includes(pairOf(run(h), CC, CX).outcome));
     h.assertFriends(CC, CX);
   });

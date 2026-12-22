@@ -1,8 +1,8 @@
 #!/bin/sh
-# agent-msg (Copilot plugin): run a script with Node 26 or newer.
-# Checks ~/.agent-msg/copilot/node-path first, then PATH in PATH order,
+# heyfleet (Copilot plugin): run a script with Node 26 or newer.
+# Checks ~/.heyfleet/copilot/node-path first, then PATH in PATH order,
 # then /opt/homebrew/bin/node, then /usr/local/bin/node.
-# Prepends ~/.agent-msg/copilot/gcloud-dir to PATH when present so GUI-launched
+# Prepends ~/.heyfleet/copilot/gcloud-dir to PATH when present so GUI-launched
 # Copilot chats can find gcloud. Uses exec so the parent PID (copilot-runtime
 # vs copilot) is preserved.
 want=26
@@ -25,7 +25,7 @@ major() {
 
 prepend_gcloud() {
   [ -n "${HOME:-}" ] || return 0
-  if read_first_line "${HOME}/.agent-msg/copilot/gcloud-dir"; then
+  if read_first_line "${HOME}/.heyfleet/copilot/gcloud-dir"; then
     case "$line" in
       /*)
         if [ -d "$line" ]; then
@@ -53,7 +53,7 @@ run() {
 }
 
 if [ -n "${HOME:-}" ]; then
-  if read_first_line "${HOME}/.agent-msg/copilot/node-path"; then
+  if read_first_line "${HOME}/.heyfleet/copilot/node-path"; then
     case "$line" in
       /*) run "$line" "$@" ;;
     esac
@@ -77,5 +77,5 @@ set +f
 run /opt/homebrew/bin/node "$@"
 run /usr/local/bin/node "$@"
 
-echo "agent-msg: no Node $want or newer found (looked in node-path, PATH, /opt/homebrew/bin, /usr/local/bin)" >&2
+echo "heyfleet: no Node $want or newer found (looked in node-path, PATH, /opt/homebrew/bin, /usr/local/bin)" >&2
 exit 127

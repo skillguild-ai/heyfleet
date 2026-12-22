@@ -1,5 +1,5 @@
 {
-  "agent-msg-session": {
+  "heyfleet-session": {
     "SessionStart": [
       {
         "type": "command",
@@ -8,7 +8,7 @@
       }
     ]
   },
-  "agent-msg-hint": {
+  "heyfleet-hint": {
     "PreInvocation": [
       {
         "type": "command",
@@ -17,7 +17,7 @@
       }
     ]
   },
-  "agent-msg-ticket": {
+  "heyfleet-ticket": {
     "PreToolUse": [
       {
         "matcher": "call_mcp_tool|mcp_.*",

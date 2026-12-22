@@ -133,7 +133,7 @@ test('a handler that throws leaves the row pending for a later run', async (t) =
   assert.deepEqual(await waitForResult(store, id, { timeoutMs: 1000, pollMs: 20 }), { status: 'done', result: 'ok' });
 });
 
-// interface: runOutbox with a lost lease throws AGENT_MSG_LEASE_LOST without calling handler.
+// interface: runOutbox with a lost lease throws HEYFLEET_LEASE_LOST without calling handler.
 test('runOutbox with a lost lease does not call the handler', async (t) => {
   const s = scratch(t);
   const { storeA, storeB, a, b } = stalePair(s);
@@ -142,7 +142,7 @@ test('runOutbox with a lost lease does not call the handler', async (t) => {
   await waitFor(() => b.tryAcquire() === true, { timeoutMs: 3000, what: 'B to take over' });
 
   let called = false;
-  await assert.rejects(runOutbox(a, async () => { called = true; return 'x'; }), (e) => e.code === 'AGENT_MSG_LEASE_LOST');
+  await assert.rejects(runOutbox(a, async () => { called = true; return 'x'; }), (e) => e.code === 'HEYFLEET_LEASE_LOST');
   assert.equal(called, false, 'handler not called');
 
   const seen = [];
@@ -167,7 +167,7 @@ test('a lease lost while the handler runs writes no result', async (t) => {
       await waitFor(() => b.tryAcquire() === true, { timeoutMs: 3000, what: 'B to take over' });
       return 'from A';
     }),
-    (e) => e.code === 'AGENT_MSG_LEASE_LOST',
+    (e) => e.code === 'HEYFLEET_LEASE_LOST',
   );
   assert.equal(calls, 1, 'the handler ran once');
   assert.deepEqual(await waitForResult(storeB, id, { timeoutMs: 150, pollMs: 20 }), { status: 'timeout' }, 'A wrote no result');
@@ -262,7 +262,7 @@ test('a drain from an older generation writes nothing after the same Lease took 
   assert.ok(a.generation > genOld + 1, `A holds a newer generation (${a.generation} after ${genOld})`);
 
   letGo();
-  await assert.rejects(oldDrain, (e) => e.code === 'AGENT_MSG_LEASE_LOST', 'the old drain is refused');
+  await assert.rejects(oldDrain, (e) => e.code === 'HEYFLEET_LEASE_LOST', 'the old drain is refused');
   const now = await waitForResult(storeA, id, { timeoutMs: 150, pollMs: 20 });
   assert.notDeepEqual(now, { status: 'done', result: 'old generation' }, 'the old result was not written');
 
@@ -483,7 +483,7 @@ test('issue 14 R3: a lease lost before the commit: fn does not run, nothing is w
         return { status: 'added' };
       });
     }),
-    (e) => e.code === 'AGENT_MSG_LEASE_LOST',
+    (e) => e.code === 'HEYFLEET_LEASE_LOST',
   );
   assert.equal(ran, 0, 'fn did not run');
   assert.equal(stateOf(storeB, 'wrote-old'), null);
@@ -517,7 +517,7 @@ test('issue 14 R3: a drain whose Lease took the lease again under a new generati
   b.release();
   assert.equal(a.tryAcquire(), true, 'A takes the lease again');
   letGo();
-  await assert.rejects(oldDrain, (e) => e.code === 'AGENT_MSG_LEASE_LOST');
+  await assert.rejects(oldDrain, (e) => e.code === 'HEYFLEET_LEASE_LOST');
   assert.equal(ran, 0, 'fn of the old generation did not run');
   assert.equal(resultOf(storeA, id).status, 'pending');
 });

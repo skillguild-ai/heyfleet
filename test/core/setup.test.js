@@ -481,12 +481,12 @@ describe('setup: checks before writes, first run (identity-and-friends "Signed o
     assert.ok(someProblem(r, 'Pub/Sub', 'my-proj-7'));
   });
 
-  test('with no identity yet, Pub/Sub is probed once with agent-msg-setup-check', async (t) => {
+  test('with no identity yet, Pub/Sub is probed once with heyfleet-setup-check', async (t) => {
     const w = world(t);
     w.google.fail('getSubscription', { code: 'PERMISSION_DENIED' }); // stops after phase 1
     await run(w);
     const gets = w.google.ops(w.google.calls, 'getSubscription');
-    assert.deepEqual(gets.map((c) => c.name), ['agent-msg-setup-check']);
+    assert.deepEqual(gets.map((c) => c.name), ['heyfleet-setup-check']);
     assert.equal(gets[0].client.impersonate, undefined);
   });
 
@@ -625,7 +625,7 @@ describe('setup: harness, person and machine, saved values (identity-and-friends
       await assert.rejects(() => setup({ ...w.deps(), harness }), TypeError);
       assert.deepEqual(w.gcloudRuns(), []);
       assert.deepEqual(w.google.calls, []);
-      assert.equal(fs.existsSync(path.join(w.home, '.agent-msg')), false);
+      assert.equal(fs.existsSync(path.join(w.home, '.heyfleet')), false);
     });
   }
 
@@ -1004,23 +1004,23 @@ describe('doctor changes nothing (interface "Doctor changes nothing")', { skip: 
     }
   });
 
-  test('nothing set up: not set up, run agent-msg setup --harness; no folder made', async (t) => {
+  test('nothing set up: not set up, run heyfleet setup --harness; no folder made', async (t) => {
     const w = world(t);
     const d = await doctor(w.deps());
     assert.equal(d.ok, false);
     assert.deepEqual(d.harnesses, []);
     assert.equal(d.problems.length, 1);
-    assert.ok(d.problems[0].includes('run agent-msg setup --harness'));
-    assert.deepEqual(fs.readdirSync(w.home), [], 'no .agent-msg made');
+    assert.ok(d.problems[0].includes('run heyfleet setup --harness'));
+    assert.deepEqual(fs.readdirSync(w.home), [], 'no .heyfleet made');
     assert.deepEqual(w.google.calls, []);
   });
 
-  test('a harness given but not set up: names run agent-msg setup --harness codex; no folder made', async (t) => {
+  test('a harness given but not set up: names run heyfleet setup --harness codex; no folder made', async (t) => {
     const w = world(t);
     const d = await doctor({ harness: 'codex', ...w.deps() });
     assert.equal(d.ok, false);
-    assert.ok(d.problems.some((p) => p.includes('run agent-msg setup --harness codex')));
-    assert.deepEqual(fs.readdirSync(w.home), [], 'no .agent-msg made');
+    assert.ok(d.problems.some((p) => p.includes('run heyfleet setup --harness codex')));
+    assert.deepEqual(fs.readdirSync(w.home), [], 'no .heyfleet made');
   });
 
   test('store.db missing: doctor does not create it', async (t) => {
@@ -1573,7 +1573,7 @@ describe('review finding 7: a gcloud that cannot be run is not diagnosed as a lo
 
 // ---------------------------------------------------------------- issue 43: Bot Father's name
 
-// interface.md "setup": `agent-msg setup --harness <h> [--bot-father <name>]`:
+// interface.md "setup": `heyfleet setup --harness <h> [--bot-father <name>]`:
 // config.json gains botFather (default 'bot-father', kept from an existing
 // config.json on a repeat run unless the option is given); a name breaking
 // [a-z0-9-]{1,32} is a check failure (nothing written). design.md "On each

@@ -3,7 +3,7 @@
 // Antigravity row of the wake table and "Each plugin": Antigravity).
 //
 // Started by the Antigravity desktop app via sidecar.json -> start.sh (running
-// system Node 26 from ~/.agent-msg/antigravity/node-path). Runs while the app
+// system Node 26 from ~/.heyfleet/antigravity/node-path). Runs while the app
 // runs, even with no chat open. Holds the mailroom lease, pulls inbox and
 // directory, drains the outbox, refreshes the card, and wakes open chats for
 // wake-on notices.
@@ -120,7 +120,7 @@ export async function startAntigravityMailroom({
         directorySubscription,
         certs: useCerts,
         fallback,
-        onError: (error) => log(`agent-msg antigravity mailroom: ${error?.message ?? error}`),
+        onError: (error) => log(`heyfleet antigravity mailroom: ${error?.message ?? error}`),
         ...mailroomOptions,
         topics: readTopics,
       });
@@ -146,7 +146,7 @@ export async function startAntigravityMailroom({
 
   const startedNow = await tryStart();
   if (!startedNow && !stopped) {
-    log(`agent-msg antigravity mailroom: not set up yet; run agent-msg setup --harness ${HARNESS}`);
+    log(`heyfleet antigravity mailroom: not set up yet; run heyfleet setup --harness ${HARNESS}`);
     setupTimer = setInterval(() => {
       tryStart().catch((error) => {
         try {

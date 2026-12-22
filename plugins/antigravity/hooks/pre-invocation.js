@@ -60,7 +60,7 @@ if (import.meta.main) {
   main().then(
     () => { process.exitCode = 0; },
     (error) => {
-      process.stderr.write(`agent-msg pre-invocation: ${error?.message ?? error}\n`);
+      process.stderr.write(`heyfleet pre-invocation: ${error?.message ?? error}\n`);
       process.stdout.write('{}');
       process.exitCode = 0;
     },

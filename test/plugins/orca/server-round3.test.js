@@ -2,7 +2,7 @@
 // the fallback): plugins/orca/bin/server.js startOrcaToolServer.
 // Requirement: work/issue-17-orca-plugin/interface-round3.md
 //   section 2 "Tool server": the tools read the fallback from
-//   ~/.agent-msg/orca/config.json at each call (fallback, else botFather,
+//   ~/.heyfleet/orca/config.json at each call (fallback, else botFather,
 //   else main); inbox reads the notices routed to the fallback's home when
 //   this chat holds it. whoami takes { name, bot, chat }, bot an alias of
 //   name: both given and different -> refused, sets nothing, isError

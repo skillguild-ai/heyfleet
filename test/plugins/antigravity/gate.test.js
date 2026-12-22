@@ -29,14 +29,14 @@ const ORCA_ENVS = [
 test('22.1 config.js exports harness/plugin/server constants, antigravityDir, and fallbackOf', async (t) => {
   const cfg = await loadConfig();
   assert.equal(cfg.HARNESS, 'antigravity');
-  assert.equal(cfg.PLUGIN_NAME, 'agent-msg');
-  assert.equal(cfg.SERVER_NAME, 'msg');
-  assert.equal(cfg.FULL_SERVER_NAME, 'agent-msg_msg');
+  assert.equal(cfg.PLUGIN_NAME, 'heyfleet');
+  assert.equal(cfg.SERVER_NAME, 'heyfleet');
+  assert.equal(cfg.FULL_SERVER_NAME, 'heyfleet_heyfleet');
 
   const s = scratch(t, 'issue31-cfg-');
   const home = path.join(s.dir, 'home');
   fs.mkdirSync(home);
-  assert.equal(cfg.antigravityDir(home), path.join(home, '.agent-msg', 'antigravity'));
+  assert.equal(cfg.antigravityDir(home), path.join(home, '.heyfleet', 'antigravity'));
 
   assert.equal(cfg.fallbackOf(home), 'main', 'missing config.json defaults to main');
   writeConfig(home, { botFather: 'bot-father' });

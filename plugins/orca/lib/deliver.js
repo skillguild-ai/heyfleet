@@ -38,7 +38,7 @@ import path from 'node:path';
 import { randomBytes } from 'node:crypto';
 import { setTimeout as delay } from 'node:timers/promises';
 
-export const SUBJECT = 'agent-msg notice';
+export const SUBJECT = 'heyfleet notice';
 export const STOP_MS = 2000;
 const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/;
 const SAFE_PATH = /^\/[^'\n\r\0]*$/;
@@ -149,7 +149,7 @@ export async function deliverMail({
       `echo $? > ${quote(`${files.exit}.tmp`)}; mv ${quote(`${files.exit}.tmp`)} ${quote(files.exit)}`;
     end = Date.now() + timeoutMs;
     try {
-      const opening = Promise.resolve(openTerminal({ path: where, title: 'agent-msg', command }));
+      const opening = Promise.resolve(openTerminal({ path: where, title: 'heyfleet', command }));
       const opened = await bounded(opening);
       if (opened === TIMED_OUT) {
         opening.then(

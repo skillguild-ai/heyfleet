@@ -1,5 +1,5 @@
 // Tests for issue 14 (14.1): the record of the last card publish, shared by
-// `agent-msg setup` and the mailroom (core/directory.js).
+// `heyfleet setup` and the mailroom (core/directory.js).
 // Interface: work/issue-14-tools/interface.md section 3a: recordPublishedCard
 //   writes store.setState('card-published', JSON of { project, address,
 //   account, code }); publishedCard reads it back, or null when none or
@@ -17,7 +17,7 @@ import { waitFor } from './helpers/procs.js';
 import { A, NOW, DAY, ACCOUNT_A, setup } from './helpers/messages.js';
 import { cardKeys } from './helpers/peers.js';
 
-const PROJECT = 'agent-msg-test';
+const PROJECT = 'heyfleet-test';
 const ADDRESS_A = 'owner/mac-a/claude-code';
 const CODE_A = friendCode({ id: A.id, ...cardKeys(A) });
 const KEY = 'card-published';
@@ -45,7 +45,7 @@ test('recordPublishedCard writes the JSON of { project, address, account, code }
 test('publishedCard is null when nothing is recorded or the record is not readable JSON', (t) => {
   const { store } = setup(t, { prefix: 'issue14-rec-' });
   assert.equal(directory.publishedCard(store), null);
-  store.setState(KEY, '{"project": "agent-msg-test", ');
+  store.setState(KEY, '{"project": "heyfleet-test", ');
   assert.equal(directory.publishedCard(store), null);
 });
 
@@ -77,7 +77,7 @@ test('a publish whose commit fails records nothing: the record goes in the commi
   };
   await assert.rejects(
     directory.publishCard({ lease: ctx.lease, pubsub, identity: A, address: ADDRESS_A, account: ACCOUNT_A, project: PROJECT, now: NOW }),
-    (e) => e.code === 'AGENT_MSG_LEASE_LOST',
+    (e) => e.code === 'HEYFLEET_LEASE_LOST',
   );
   assert.equal(ctx.store.getState(KEY), null, 'no record without the card');
   assert.equal(directory.getCard(ctx.store, { id: A.id }), null, 'no card either');

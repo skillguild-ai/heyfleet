@@ -1,7 +1,7 @@
 // Tests for setup of harness orca (issue 17.1): core/setup.js setup().
 // Requirement: work/issue-17-orca-plugin/interface.md
 //   AC14 setup for harness orca records the Node 26 path (node-path) and
-//      gcloud's folder (gcloud-dir) in ~/.agent-msg/orca/, as it does for
+//      gcloud's folder (gcloud-dir) in ~/.heyfleet/orca/, as it does for
 //      antigravity; it fails with a problem and writes nothing when no Node 26
 //      is found on PATH.
 // design.md the Orca row of the wake table: the worker runs on Orca's Node

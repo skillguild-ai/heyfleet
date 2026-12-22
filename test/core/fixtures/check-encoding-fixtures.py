@@ -51,7 +51,7 @@ def payload(kind, p) -> bytes:
 
 def signed(m) -> bytes:
     return (
-        s("agent-msg/1")
+        s("heyfleet/1")
         + bytes([KIND[m["kind"]]])
         + b(h(m["from"]))
         + b(h(m["to"]))

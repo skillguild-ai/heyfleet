@@ -22,11 +22,11 @@ const HARNESSES = ['claude-code', 'codex', 'orca', 'antigravity', 'copilot'];
 const ALL_HARNESS_LABELS = ['Claude Code', 'Codex', 'Orca', 'Antigravity', 'GitHub Copilot'];
 
 const SKILL_FILES = {
-  'claude-code': 'plugins/claude-code/skills/agent-msg/SKILL.md',
-  codex: 'plugins/codex/skills/agent-msg/SKILL.md',
-  orca: 'plugins/orca/skills/agent-msg/SKILL.md',
-  antigravity: 'plugins/antigravity/skills/agent-msg/SKILL.md',
-  copilot: 'plugins/copilot/skills/agent-msg/SKILL.md',
+  'claude-code': 'plugins/claude-code/skills/heyfleet/SKILL.md',
+  codex: 'plugins/codex/skills/heyfleet/SKILL.md',
+  orca: 'plugins/orca/skills/heyfleet/SKILL.md',
+  antigravity: 'plugins/antigravity/skills/heyfleet/SKILL.md',
+  copilot: 'plugins/copilot/skills/heyfleet/SKILL.md',
 };
 
 const MANIFEST_FILES = {
@@ -264,10 +264,10 @@ const SHARED_RULES = [
     name: 'connect-command',
     check(harness, body) {
       const ctx = `[${harness} / connect-command]`;
-      const connectBlocks = blocks(body).filter((b) => b.includes('agent-msg connect'));
+      const connectBlocks = blocks(body).filter((b) => b.includes('heyfleet connect'));
       assert.ok(
         connectBlocks.length > 0,
-        `${ctx} must name \`agent-msg connect\` for connecting apps on one machine`,
+        `${ctx} must name \`heyfleet connect\` for connecting apps on one machine`,
       );
       const hasDetails = connectBlocks.some((b) => {
         const forbidsAgentRun =
@@ -282,7 +282,7 @@ const SHARED_RULES = [
       });
       assert.ok(
         hasDetails,
-        `${ctx} must state in the \`agent-msg connect\` item that it connects apps on one machine, is run by the user in a terminal, and is never run by the agent`,
+        `${ctx} must state in the \`heyfleet connect\` item that it connects apps on one machine, is run by the user in a terminal, and is never run by the agent`,
       );
     },
   },
@@ -290,10 +290,10 @@ const SHARED_RULES = [
     name: 'do-not-touch-store',
     check(harness, body) {
       const ctx = `[${harness} / do-not-touch-store]`;
-      const storeBlocks = blocks(body).filter((b) => b.includes('~/.agent-msg'));
+      const storeBlocks = blocks(body).filter((b) => b.includes('~/.heyfleet'));
       assert.ok(
         storeBlocks.length > 0,
-        `${ctx} must warn not to read or change ~/.agent-msg`,
+        `${ctx} must warn not to read or change ~/.heyfleet`,
       );
       const hasRule = storeBlocks.some((b) => {
         const clauses = sentencesAndLines(b).flatMap((s) => s.split(/;\s*/));
@@ -308,7 +308,7 @@ const SHARED_RULES = [
       });
       assert.ok(
         hasRule,
-        `${ctx} must forbid BOTH reading and changing ~/.agent-msg and state that the agent-msg tools are the only way in`,
+        `${ctx} must forbid BOTH reading and changing ~/.heyfleet and state that the heyfleet tools are the only way in`,
       );
     },
   },
@@ -339,7 +339,7 @@ describe('139.1 harness-specific skill differences stay intact', () => {
     test(`${harness}: keeps valid frontmatter and desktop-only opening lines`, () => {
       const rel = SKILL_FILES[harness];
       const { fields, body } = parseFrontmatter(readRepoFile(rel), rel);
-      assert.equal(fields.name, 'agent-msg', `${harness}: frontmatter name`);
+      assert.equal(fields.name, 'heyfleet', `${harness}: frontmatter name`);
       assert.equal(typeof fields.description, 'string', `${harness}: frontmatter description`);
       assert.match(fields.description, app, `${harness}: description names desktop app`);
       assert.match(fields.description, cli, `${harness}: description names CLI off-switch`);
@@ -354,7 +354,7 @@ describe('139.1 harness-specific skill differences stay intact', () => {
   test('orca: keeps valid frontmatter and Orca mail delivery rules', () => {
     const rel = SKILL_FILES.orca;
     const { fields, body } = parseFrontmatter(readRepoFile(rel), rel);
-    assert.equal(fields.name, 'agent-msg', 'orca: frontmatter name');
+    assert.equal(fields.name, 'heyfleet', 'orca: frontmatter name');
     assert.equal(typeof fields.description, 'string', 'orca: frontmatter description');
     assert.ok(fields.description.trim().length > 0, 'orca: non-empty description');
     assert.doesNotMatch(fields.description, /desktop\s+app\s+only/i, 'orca: not desktop-app-only');
@@ -374,7 +374,7 @@ describe('139.1 harness-specific skill differences stay intact', () => {
 describe('139.3 Copilot waker definite-failure log line', () => {
   const NOW = T0 + 5 * MINUTE;
   const EXPECTED_LINE =
-    'agent-msg: wake for kb not sent to chat chat-1; its notices stay unread for the next session start or inbox';
+    'heyfleet: wake for kb not sent to chat chat-1; its notices stay unread for the next session start or inbox';
 
   for (const [label, send] of [
     ['send returns false', async () => false],
@@ -476,11 +476,11 @@ describe('139.5 READMEs', () => {
     );
   });
 
-  test('plugins/claude-code/README.md mentions agent-msg connect', () => {
+  test('plugins/claude-code/README.md mentions heyfleet connect', () => {
     const readme = readRepoFile('plugins/claude-code/README.md');
     assert.ok(
-      readme.includes('agent-msg connect'),
-      'plugins/claude-code/README.md must mention `agent-msg connect`',
+      readme.includes('heyfleet connect'),
+      'plugins/claude-code/README.md must mention `heyfleet connect`',
     );
   });
 
@@ -494,27 +494,27 @@ describe('139.5 READMEs', () => {
     );
   });
 
-  test('plugins/orca/README.md mentions agent-msg connect', () => {
+  test('plugins/orca/README.md mentions heyfleet connect', () => {
     const readme = readRepoFile('plugins/orca/README.md');
     assert.ok(
-      readme.includes('agent-msg connect'),
-      'plugins/orca/README.md must mention `agent-msg connect`',
+      readme.includes('heyfleet connect'),
+      'plugins/orca/README.md must mention `heyfleet connect`',
     );
   });
 
-  test('plugins/codex/README.md mentions agent-msg connect', () => {
+  test('plugins/codex/README.md mentions heyfleet connect', () => {
     const readme = readRepoFile('plugins/codex/README.md');
     assert.ok(
-      readme.includes('agent-msg connect'),
-      'plugins/codex/README.md must mention `agent-msg connect`',
+      readme.includes('heyfleet connect'),
+      'plugins/codex/README.md must mention `heyfleet connect`',
     );
   });
 
-  test('plugins/copilot/README.md mentions agent-msg connect and keeps exact approval notice', () => {
+  test('plugins/copilot/README.md mentions heyfleet connect and keeps exact approval notice', () => {
     const readme = readRepoFile('plugins/copilot/README.md');
     assert.ok(
-      readme.includes('agent-msg connect'),
-      'plugins/copilot/README.md must mention `agent-msg connect`',
+      readme.includes('heyfleet connect'),
+      'plugins/copilot/README.md must mention `heyfleet connect`',
     );
     assert.ok(
       oneLine(readme).includes(COPILOT_APPROVAL_NOTICE),
@@ -522,30 +522,30 @@ describe('139.5 READMEs', () => {
     );
   });
 
-  test('plugins/antigravity/README.md mentions agent-msg connect', () => {
+  test('plugins/antigravity/README.md mentions heyfleet connect', () => {
     const readme = readRepoFile('plugins/antigravity/README.md');
     assert.ok(
-      readme.includes('agent-msg connect'),
-      'plugins/antigravity/README.md must mention `agent-msg connect`',
+      readme.includes('heyfleet connect'),
+      'plugins/antigravity/README.md must mention `heyfleet connect`',
     );
   });
 
   test('plugins/antigravity/README.md removes spike 21/30 leftover cleanup', () => {
     const readme = readRepoFile('plugins/antigravity/README.md');
     assert.ok(
-      !readme.includes('agent-msg-spike'),
-      'plugins/antigravity/README.md must not include spike 21 leftover cleanup (agent-msg-spike)',
+      !readme.includes('heyfleet-spike'),
+      'plugins/antigravity/README.md must not include spike 21 leftover cleanup (heyfleet-spike)',
     );
     assert.ok(
-      !readme.includes('agent-msg-caller-spike'),
-      'plugins/antigravity/README.md must not include spike 30 leftover cleanup (agent-msg-caller-spike)',
+      !readme.includes('heyfleet-caller-spike'),
+      'plugins/antigravity/README.md must not include spike 30 leftover cleanup (heyfleet-caller-spike)',
     );
   });
 
   test('plugins/antigravity/README.md states setup tells (not asks) about friends while Antigravity asks and writes the grant', () => {
     const readme = readRepoFile('plugins/antigravity/README.md');
     const unwrapped = unwrapMarkdown(readme);
-    assert.ok(readme.includes('mcp(agent-msg_msg/friends)'), 'mentions mcp(agent-msg_msg/friends)');
+    assert.ok(readme.includes('mcp(heyfleet_heyfleet/friends)'), 'mentions mcp(heyfleet_heyfleet/friends)');
     assert.ok(readme.includes('~/.gemini/config/config.json'), 'mentions ~/.gemini/config/config.json');
 
     // Must NOT claim setup asks for friends (unless explicitly negated).

@@ -1,12 +1,12 @@
 {
   "manifestVersion": 2,
   "execution": "trusted-worker",
-  "id": "agent-msg",
-  "name": "agent-msg",
-  "version": "0.1.3",
-  "description": "Short notices between one person's AI agents in Claude Code, Codex, Orca, Antigravity and GitHub Copilot. Runs the Orca mailroom and hands each notice for an Orca bot to its chat as Orca mail.",
-  "homepage": "https://github.com/skillguild-ai/agent-msg",
-  "repository": "https://github.com/skillguild-ai/agent-msg",
+  "id": "heyfleet",
+  "name": "heyfleet",
+  "version": "0.2.0",
+  "description": "Messages between your AI agents in different apps, on one computer or several. Each app is good at something of its own; for example, bots in Orca can ask an agent in Codex, Claude Code, Antigravity or GitHub Copilot to take a job that fits it. Runs the Orca mailroom and hands each notice for an Orca bot to its chat as Orca mail.",
+  "homepage": "https://github.com/skillguild-ai/heyfleet",
+  "repository": "https://github.com/skillguild-ai/heyfleet",
   "author": {
     "name": "skillguild-ai"
   },
@@ -26,8 +26,8 @@
     "statusBarItems": [
       {
         "id": "mailroom",
-        "text": "agent-msg",
-        "tooltip": "agent-msg: the Orca mailroom runs while this plugin is on"
+        "text": "heyfleet",
+        "tooltip": "heyfleet: the Orca mailroom runs while this plugin is on"
       }
     ]
   }

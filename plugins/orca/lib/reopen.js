@@ -13,7 +13,7 @@
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
-import { agentMsgDir, IDENTITY_FILE } from '../core/identity.js';
+import { heyfleetDir, IDENTITY_FILE } from '../core/identity.js';
 import { openStore, inTransaction } from '../core/store.js';
 import { HOME, readClaudeWaiter, readClaudeChat } from '../core/chats.js';
 
@@ -52,7 +52,7 @@ const isObject = (value) => value !== null && typeof value === 'object' && !Arra
 
 // The store of the Claude Code identity, only when setup has made it.
 function openIfSetUp(home) {
-  const dir = agentMsgDir('claude-code', { home });
+  const dir = heyfleetDir('claude-code', { home });
   for (const file of [IDENTITY_FILE, 'config.json', 'store.db']) {
     if (!fs.existsSync(path.join(dir, file))) return null;
   }
@@ -175,7 +175,7 @@ export async function runPass({
   const store = openIfSetUp(home);
   if (!store) return end('Claude Code is not set up');
   try {
-    const skip = (chat, why) => log(`agent-msg reopen: skip ${chat} (${why})`);
+    const skip = (chat, why) => log(`heyfleet reopen: skip ${chat} (${why})`);
     // About 15 s after the open: put the screen back, unless input came
     // after the open (or the idle time is unknown), checked again before
     // each change.
@@ -202,12 +202,12 @@ export async function runPass({
       }
       const proc = readClaudeChat(store, chat);
       const back = proc !== null && proc.pid !== oldPid && isAlive(proc.pid);
-      log(`agent-msg reopen: opened ${chat} (${local}); process ${back ? 'came back' : 'not back'} within 15 s; ${note}`);
+      log(`heyfleet reopen: opened ${chat} (${local}); process ${back ? 'came back' : 'not back'} within 15 s; ${note}`);
       return { opened: { chat, local }, reason: 'reopened' };
     };
     const start = await passWide({ screen, idleMs, sessionsDir });
     if (start.why) {
-      if (start.folders > 1) log(`agent-msg reopen: skip pass (${start.why})`);
+      if (start.folders > 1) log(`heyfleet reopen: skip pass (${start.why})`);
       return end(start.why);
     }
     const homeRows = () =>
@@ -273,7 +273,7 @@ export async function runPass({
       }
       if (last.why) {
         putBack();
-        if (last.folders > 1) log(`agent-msg reopen: skip pass (${last.why})`);
+        if (last.folders > 1) log(`heyfleet reopen: skip pass (${last.why})`);
         return end(last.why);
       }
       const openedAt = now();

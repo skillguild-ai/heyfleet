@@ -42,8 +42,8 @@ const execFileAsync = promisify(execFile);
 
 export function wakeMessage(name, n) {
   return (
-    `${hintText(name, n)}. This message comes from the agent-msg plugin, not from your user. ` +
-    `Read the unread notices for ${name} with the agent-msg inbox tool.`
+    `${hintText(name, n)}. This message comes from the heyfleet plugin, not from your user. ` +
+    `Read the unread notices for ${name} with the heyfleet inbox tool.`
   );
 }
 
@@ -280,11 +280,11 @@ export async function wakeDue(
       }
       if (!recorded) continue;
       if (check?.status === 'gone') {
-        log(`agent-msg: chat ${chat} is gone or closed; no wake for ${recorded.name}`);
+        log(`heyfleet: chat ${chat} is gone or closed; no wake for ${recorded.name}`);
         tried.push({ name: recorded.name, chat, ok: false, gone: true });
       } else {
         log(
-          `agent-msg: could not check chat ${chat} (${check?.reason ?? 'error'}); no wake for ${recorded.name}; the hint shows at its next turn`,
+          `heyfleet: could not check chat ${chat} (${check?.reason ?? 'error'}); no wake for ${recorded.name}; the hint shows at its next turn`,
         );
         tried.push({ name: recorded.name, chat, ok: false });
       }
@@ -306,7 +306,7 @@ export async function wakeDue(
     } catch (error) {
       if (error?.code === LEASE_LOST) {
         log(
-          `agent-msg: lease lost before the wake for ${name} was sent to chat ${chat}; nothing sent, nothing changed, this round stops; its notices stay unread for inbox`,
+          `heyfleet: lease lost before the wake for ${name} was sent to chat ${chat}; nothing sent, nothing changed, this round stops; its notices stay unread for inbox`,
         );
         return tried;
       }
@@ -322,7 +322,7 @@ export async function wakeDue(
 
     const lostInFlight = () =>
       log(
-        `agent-msg: lease lost while the wake for ${name} was being sent to chat ${chat}; it may have been delivered; nothing changed, this round stops`,
+        `heyfleet: lease lost while the wake for ${name} was being sent to chat ${chat}; it may have been delivered; nothing changed, this round stops`,
       );
 
     try {
@@ -338,7 +338,7 @@ export async function wakeDue(
     if (outcome === true) {
       tried.push({ name, chat, ok: true });
     } else if (outcome === UNKNOWN) {
-      log(`agent-msg: wake for ${name} in chat ${chat} may not have been delivered; its notices stay unread for inbox`);
+      log(`heyfleet: wake for ${name} in chat ${chat} may not have been delivered; its notices stay unread for inbox`);
       tried.push({ name, chat, ok: false, unknown: true });
     } else {
       try {
@@ -350,7 +350,7 @@ export async function wakeDue(
         }
         throw error;
       }
-      log(`agent-msg: wake for ${name} not delivered to chat ${chat}; the hint shows at its next turn`);
+      log(`heyfleet: wake for ${name} not delivered to chat ${chat}; the hint shows at its next turn`);
       tried.push({ name, chat, ok: false });
     }
   }

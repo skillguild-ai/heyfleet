@@ -56,7 +56,7 @@ Every hello, accept, rotate and notice SHALL be sealed for its one receiver with
 
 ### Requirement: Every message is signed twice
 
-Every kind SHALL carry an Ed25519 signature and an ML-DSA-65 signature (context `agent-msg/1`) over the same signed bytes. A receiver SHALL accept a message only when both verify against the sender identity named inside the signed bytes. A card is checked against the keys it carries, and SHALL carry 16 zero bytes as receiver with no outer receiver attribute. A hello or accept is checked against the newest valid card of that sender, whose recomputed code must equal the signed sender code. A notice or rotate is checked against the keys pinned for that friend. For every kind except a card (hello, accept, rotate and notice), the receiver identity id inside the signed bytes SHALL equal both the outer receiver attribute and the receiving identity.
+Every kind SHALL carry an Ed25519 signature and an ML-DSA-65 signature (context `heyfleet/1`) over the same signed bytes. A receiver SHALL accept a message only when both verify against the sender identity named inside the signed bytes. A card is checked against the keys it carries, and SHALL carry 16 zero bytes as receiver with no outer receiver attribute. A hello or accept is checked against the newest valid card of that sender, whose recomputed code must equal the signed sender code. A notice or rotate is checked against the keys pinned for that friend. For every kind except a card (hello, accept, rotate and notice), the receiver identity id inside the signed bytes SHALL equal both the outer receiver attribute and the receiving identity.
 
 #### Scenario: One signature fails
 

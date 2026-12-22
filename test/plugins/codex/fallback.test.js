@@ -33,7 +33,7 @@ const NOW = T0 + 5 * MINUTE;
 const codexConfig = () => import(pathToFileURL(path.join(scriptsDir, 'config.js')).href);
 
 function writeConfig(home, patch) {
-  const dir = path.join(home, '.agent-msg', 'codex');
+  const dir = path.join(home, '.heyfleet', 'codex');
   fs.mkdirSync(dir, { recursive: true });
   const file = path.join(dir, 'config.json');
   const prev = fs.existsSync(file) ? JSON.parse(fs.readFileSync(file, 'utf8')) : {};
@@ -60,7 +60,7 @@ test('29.2 Codex scripts/config.js exports fallbackOf(home) resolving fallback, 
   assert.equal(fallbackOf(home), 'triage', 'fallback wins over botFather');
   writeConfig(home, { fallback: '', botFather: 'ops' });
   assert.equal(fallbackOf(home), 'ops', 'empty fallback falls back to botFather');
-  fs.writeFileSync(path.join(home, '.agent-msg', 'codex', 'config.json'), '{ damaged');
+  fs.writeFileSync(path.join(home, '.heyfleet', 'codex', 'config.json'), '{ damaged');
   assert.equal(fallbackOf(home), 'main', 'damaged JSON defaults to main');
 });
 

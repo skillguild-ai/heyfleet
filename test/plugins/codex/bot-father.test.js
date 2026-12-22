@@ -5,7 +5,7 @@
 //   Father": wakeDue(store, { botFather }) and startWaker({ botFather }) take a
 //   string or a function of no arguments, called once per round;
 //   startCodexToolServer passes a function that reads
-//   ~/.agent-msg/codex/config.json each time; startToolServer reads config.json
+//   ~/.heyfleet/codex/config.json each time; startToolServer reads config.json
 //   botFather at each tool call. Observable check there: chats hold boss/home
 //   and chief/home, the server starts with botFather boss, config.json is
 //   rewritten to chief while it stays open, then a notice for an unknown bot

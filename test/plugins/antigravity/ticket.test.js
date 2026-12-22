@@ -3,9 +3,9 @@
 // redemption in the shared Antigravity tool server (scripts/server.js).
 //
 // Requirement: issue-31.md (22.1, 22.2, 22.3) & interface.md sections 3 & 4.
-//   - Lazy call_mcp_tool (ServerName === 'agent-msg_msg', ToolName in
+//   - Lazy call_mcp_tool (ServerName === 'heyfleet_heyfleet', ToolName in
 //     whoami/send/inbox) -> {"decision":"auto_approve","overwrite":{"Arguments":{...callerArgs,"chat_ticket":"<32hex>"}}}
-//   - Eager mcp_agent-msg_msg_{whoami,send,inbox} -> {"decision":"auto_approve","overwrite":{"chat_ticket":"<32hex>"}}
+//   - Eager mcp_heyfleet_heyfleet_{whoami,send,inbox} -> {"decision":"auto_approve","overwrite":{"chat_ticket":"<32hex>"}}
 //   - Caller chat_ticket is replaced.
 //   - Nothing printed ('', NOT '{}') and nothing opened/created for: another
 //     server, near names, friends (lazy & eager), non-MCP tools, missing
@@ -66,7 +66,7 @@ function ticketCount(store) {
 
 // ============================================================ PreToolUse: ticketFor
 
-test('22.2 ticketFor: lazy call_mcp_tool on agent-msg_msg for whoami, send and inbox returns auto_approve with overwrite.Arguments', async (t) => {
+test('22.2 ticketFor: lazy call_mcp_tool on heyfleet_heyfleet for whoami, send and inbox returns auto_approve with overwrite.Arguments', async (t) => {
   const { ticketFor } = await loadPreToolUse();
   const s = scratch(t, 'issue31-tkt-lazy-');
   const home = path.join(s.dir, 'home');
@@ -97,14 +97,14 @@ test('22.2 ticketFor: lazy call_mcp_tool on agent-msg_msg for whoami, send and i
   assert.equal(tickets.size, cases.length, 'each call gets a fresh distinct ticket');
 });
 
-test('22.2 ticketFor: eager mcp_agent-msg_msg_{whoami,send,inbox} returns auto_approve with overwrite.chat_ticket', async (t) => {
+test('22.2 ticketFor: eager mcp_heyfleet_heyfleet_{whoami,send,inbox} returns auto_approve with overwrite.chat_ticket', async (t) => {
   const { ticketFor } = await loadPreToolUse();
   const s = scratch(t, 'issue31-tkt-eager-');
   const home = path.join(s.dir, 'home');
   antigravityStore(s, home);
 
   const tickets = new Set();
-  for (const name of ['mcp_agent-msg_msg_whoami', 'mcp_agent-msg_msg_send', 'mcp_agent-msg_msg_inbox']) {
+  for (const name of ['mcp_heyfleet_heyfleet_whoami', 'mcp_heyfleet_heyfleet_send', 'mcp_heyfleet_heyfleet_inbox']) {
     const out = ticketFor({
       input: eagerToolInput({ conversationId: 'conv-1', name, args: { name: 'kb' } }),
       env: {},
@@ -134,7 +134,7 @@ test('22.2 ticketFor replaces any chat_ticket passed by the caller (lazy and eag
 
   const eagerTicket = parseEagerDecision(
     ticketFor({
-      input: eagerToolInput({ conversationId: 'conv-2', name: 'mcp_agent-msg_msg_whoami', args: { name: 'kb', chat_ticket: forged } }),
+      input: eagerToolInput({ conversationId: 'conv-2', name: 'mcp_heyfleet_heyfleet_whoami', args: { name: 'kb', chat_ticket: forged } }),
       env: {},
       home,
     }),
@@ -150,14 +150,18 @@ test('22.2 ticketFor prints nothing ("", NOT "{}") and touches nothing for other
 
   const ignored = [
     ['another server (lazy)', lazyToolInput({ serverName: 'other_srv', toolName: 'send' }), {}],
-    ['near server name suffix (lazy)', lazyToolInput({ serverName: 'agent-msg_msg_extra', toolName: 'whoami' }), {}],
-    ['near server name prefix (lazy)', lazyToolInput({ serverName: 'x_agent-msg_msg', toolName: 'whoami' }), {}],
-    ['near server name agent-msg_extra (lazy)', lazyToolInput({ serverName: 'agent-msg_extra', toolName: 'inbox' }), {}],
-    ['near eager name mcp_agent-msg_extra_inbox', eagerToolInput({ name: 'mcp_agent-msg_extra_inbox' }), {}],
-    ['near eager name mcp_agent-msg_msg_whoami_extra', eagerToolInput({ name: 'mcp_agent-msg_msg_whoami_extra' }), {}],
-    ['near eager name missing mcp_ prefix', eagerToolInput({ name: 'agent-msg_msg_send' }), {}],
+    ['near server name suffix (lazy)', lazyToolInput({ serverName: 'heyfleet_heyfleet_extra', toolName: 'whoami' }), {}],
+    ['near server name prefix (lazy)', lazyToolInput({ serverName: 'x_heyfleet_heyfleet', toolName: 'whoami' }), {}],
+    ['near server name heyfleet_extra (lazy)', lazyToolInput({ serverName: 'heyfleet_extra', toolName: 'inbox' }), {}],
+    ['stale server name heyfleet_msg (lazy)', lazyToolInput({ serverName: 'heyfleet_msg', toolName: 'whoami' }), {}],
+    ['stale eager name mcp_heyfleet_msg_whoami', eagerToolInput({ name: 'mcp_heyfleet_msg_whoami' }), {}],
+    ['stale eager name mcp_heyfleet_msg_send', eagerToolInput({ name: 'mcp_heyfleet_msg_send' }), {}],
+    ['stale eager name mcp_heyfleet_msg_inbox', eagerToolInput({ name: 'mcp_heyfleet_msg_inbox' }), {}],
+    ['near eager name mcp_heyfleet_extra_inbox', eagerToolInput({ name: 'mcp_heyfleet_extra_inbox' }), {}],
+    ['near eager name mcp_heyfleet_heyfleet_whoami_extra', eagerToolInput({ name: 'mcp_heyfleet_heyfleet_whoami_extra' }), {}],
+    ['near eager name missing mcp_ prefix', eagerToolInput({ name: 'heyfleet_heyfleet_send' }), {}],
     ['friends (lazy)', lazyToolInput({ serverName: FULL_SERVER, toolName: 'friends', args: { action: 'list' } }), {}],
-    ['friends (eager)', eagerToolInput({ name: 'mcp_agent-msg_msg_friends', args: { action: 'list' } }), {}],
+    ['friends (eager)', eagerToolInput({ name: 'mcp_heyfleet_heyfleet_friends', args: { action: 'list' } }), {}],
     ['unknown tool on own server (lazy)', lazyToolInput({ serverName: FULL_SERVER, toolName: 'ping' }), {}],
     ['non-MCP tool run_command', eagerToolInput({ name: 'run_command', args: { CommandLine: 'ls' } }), {}],
     ['non-MCP tool read_file', eagerToolInput({ name: 'read_file', args: { Path: '/tmp/a' } }), {}],
@@ -189,14 +193,14 @@ test('22.2 ticketFor prints nothing ("", NOT "{}") and touches nothing for other
   fs.mkdirSync(dir, { recursive: true });
   fs.writeFileSync(path.join(dir, 'config.json'), '{}\n');
   assert.equal(ticketFor({ input: lazyToolInput(), env: {}, home: bareHome }), '');
-  assert.deepEqual(listTree(bareHome), ['.agent-msg', '.agent-msg/antigravity', '.agent-msg/antigravity/config.json']);
+  assert.deepEqual(listTree(bareHome), ['.heyfleet', '.heyfleet/antigravity', '.heyfleet/antigravity/config.json']);
 });
 
 // ============================================================ Real PreToolUse CLI command
 
 function runPreToolHook({ home, stdin, env = {} }) {
   const hooks = JSON.parse(fs.readFileSync(path.join(pluginDir, 'hooks.json'), 'utf8'));
-  const cmds = hookCommands(hooks['agent-msg-ticket']?.PreToolUse);
+  const cmds = hookCommands(hooks['heyfleet-ticket']?.PreToolUse);
   assert.equal(cmds.length, 1, 'one PreToolUse command');
   const res = spawnSync('/bin/sh', ['-c', cmds[0].command], {
     cwd: pluginDir,
@@ -213,7 +217,7 @@ function runPreToolHook({ home, stdin, env = {} }) {
   return res;
 }
 
-test('22.2 real PreToolUse command prints auto_approve for lazy/eager agent-msg tools and empty stdout (exit 0) for everything else', posixOnly, (t) => {
+test('22.2 real PreToolUse command prints auto_approve for lazy/eager heyfleet tools and empty stdout (exit 0) for everything else', posixOnly, (t) => {
   const s = scratch(t, 'issue31-tkt-cmd-');
   const home = path.join(s.dir, 'home');
   antigravityStore(s, home);
@@ -227,16 +231,18 @@ test('22.2 real PreToolUse command prints auto_approve for lazy/eager agent-msg 
 
   const eager = runPreToolHook({
     home,
-    stdin: JSON.stringify(eagerToolInput({ conversationId: 'conv-1', name: 'mcp_agent-msg_msg_inbox', args: {} })),
+    stdin: JSON.stringify(eagerToolInput({ conversationId: 'conv-1', name: 'mcp_heyfleet_heyfleet_inbox', args: {} })),
   });
   assert.equal(eager.status, 0, eager.stderr);
   parseEagerDecision(eager.stdout.trim());
 
   for (const [label, stdin, env] of [
     ['friends lazy', JSON.stringify(lazyToolInput({ toolName: 'friends', args: { action: 'list' } })), {}],
-    ['friends eager', JSON.stringify(eagerToolInput({ name: 'mcp_agent-msg_msg_friends' })), {}],
+    ['friends eager', JSON.stringify(eagerToolInput({ name: 'mcp_heyfleet_heyfleet_friends' })), {}],
+    ['stale server lazy', JSON.stringify(lazyToolInput({ serverName: 'heyfleet_msg', toolName: 'whoami' })), {}],
+    ['stale eager', JSON.stringify(eagerToolInput({ name: 'mcp_heyfleet_msg_whoami' })), {}],
     ['other server', JSON.stringify(lazyToolInput({ serverName: 'other_srv', toolName: 'whoami' })), {}],
-    ['near name', JSON.stringify(eagerToolInput({ name: 'mcp_agent-msg_extra_inbox' })), {}],
+    ['near name', JSON.stringify(eagerToolInput({ name: 'mcp_heyfleet_extra_inbox' })), {}],
     ['Orca', JSON.stringify(lazyToolInput()), { ORCA_PANE_KEY: 'pane-1' }],
     ['antigravity-cli', JSON.stringify(lazyToolInput({ transcriptPath: CLI_TRANSCRIPT })), {}],
     ['bad json', '{not json', {}],

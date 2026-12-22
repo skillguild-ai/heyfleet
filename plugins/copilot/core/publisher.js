@@ -54,7 +54,7 @@ const fromHex = (text) => Buffer.from(text, 'hex');
 export function messageIdFor(requestId) {
   if (typeof requestId !== 'string' || requestId === '') throw new TypeError('messageIdFor needs a request id');
   return createHash('sha256')
-    .update(Buffer.from('agent-msg/1 message', 'utf8'))
+    .update(Buffer.from('heyfleet/1 message', 'utf8'))
     .update(Buffer.from(requestId, 'utf8'))
     .digest()
     .subarray(0, ID);
@@ -459,7 +459,7 @@ export function createPublisher({
       } catch (error) {
         // A refusal for good (a friend with this id has another code: a key
         // change is confirmed, task 18) completes the row, so the drain goes on.
-        if (error?.code === 'AGENT_MSG_FORMAT') return { status: 'refused', reason: error.message, ...about };
+        if (error?.code === 'HEYFLEET_FORMAT') return { status: 'refused', reason: error.message, ...about };
         throw error;
       }
     };

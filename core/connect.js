@@ -1,4 +1,4 @@
-// `agent-msg connect` (issue 130; spec identity-and-friends "Connect every
+// `heyfleet connect` (issue 130; spec identity-and-friends "Connect every
 // identity on one machine"; design.md "Friend states"): every two identities
 // set up in one home folder become friends, each side holding the other's
 // current code, keys and address, read from the other's own files.
@@ -16,7 +16,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
 import { HARNESSES, STORE_FILE, readConfig, recordedCard, validProject } from './setup.js';
-import { agentMsgDir, readIdentity } from './identity.js';
+import { heyfleetDir, readIdentity } from './identity.js';
 import { topicsFromConfig } from './pubsub.js';
 import { cardKeys } from './directory.js';
 import { friendCode } from './friend-code.js';
@@ -24,7 +24,7 @@ import { connectFriend, connectOutcome, rotationPending } from './friends.js';
 import { openStore } from './store.js';
 
 const TRIES = 3;
-const AGAIN = 'agent-msg connect';
+const AGAIN = 'heyfleet connect';
 
 const writes = ({ outcome }) => outcome === 'connected' || outcome === 'updated';
 
@@ -47,14 +47,14 @@ function writeStore(file, fn) {
 }
 
 const setUpAgain = (harness) =>
-  `agent-msg setup has not finished for ${harness}; run agent-msg setup --harness ${harness}, then ${AGAIN}`;
+  `heyfleet setup has not finished for ${harness}; run heyfleet setup --harness ${harness}, then ${AGAIN}`;
 const rotateAgain = (harness) =>
-  `agent-msg rotate has not finished for ${harness}; run agent-msg rotate --harness ${harness}, then ${AGAIN}`;
+  `heyfleet rotate has not finished for ${harness}; run heyfleet rotate --harness ${harness}, then ${AGAIN}`;
 
 // One harness as its own files say now: what a pair needs, or { left, why }
 // when it is left out.
 function load(harness, home) {
-  const dir = agentMsgDir(harness, { home });
+  const dir = heyfleetDir(harness, { home });
   const notSetUp = { harness, left: 'setup', why: setUpAgain(harness) };
   let identity = null;
   try {
@@ -74,7 +74,7 @@ function load(harness, home) {
       ? {
           harness,
           left: 'setup',
-          why: `config.json has an invalid Google Cloud project ID for ${harness}; run agent-msg setup --harness ${harness} --project <id>, then ${AGAIN}`,
+          why: `config.json has an invalid Google Cloud project ID for ${harness}; run heyfleet setup --harness ${harness} --project <id>, then ${AGAIN}`,
         }
       : notSetUp;
   }
@@ -97,7 +97,7 @@ function load(harness, home) {
       network: JSON.stringify([config.project, messagesTopic, directoryTopic]),
     };
   } catch {
-    return { harness, left: 'unreadable', why: `its store could not be read; run agent-msg doctor --harness ${harness}` };
+    return { harness, left: 'unreadable', why: `its store could not be read; run heyfleet doctor --harness ${harness}` };
   }
 }
 
@@ -106,7 +106,7 @@ const sameSide = (a, b) => ['code', 'address', 'network'].every((k) => a[k] === 
 
 // Every harness that has a folder: those left out, and the pairs of the rest.
 function loadAll(home) {
-  const sides = HARNESSES.filter((h) => fs.existsSync(agentMsgDir(h, { home }))).map((h) => load(h, home));
+  const sides = HARNESSES.filter((h) => fs.existsSync(heyfleetDir(h, { home }))).map((h) => load(h, home));
   const names = sides.filter((side) => !side.left).map((side) => side.harness);
   return {
     left: sides

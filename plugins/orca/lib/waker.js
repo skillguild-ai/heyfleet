@@ -111,7 +111,7 @@ export async function wakeDue(store, { lease, generation = lease.generation, bot
       let result = { outcome: 'failed' };
       if (target) {
         if (!round.held()) { // lost before sending: nothing sent, nothing more written
-          log(`agent-msg: notice ${notice.messageId} for ${bot}: not sent (this mailroom lost the lease); its claim stays`);
+          log(`heyfleet: notice ${notice.messageId} for ${bot}: not sent (this mailroom lost the lease); its claim stays`);
           return done;
         }
         try {
@@ -136,13 +136,13 @@ export async function wakeDue(store, { lease, generation = lease.generation, bot
         else if (outcome !== 'uncertain') round.commit((db) => releaseIn(db, chat, notice.messageId));
       } catch (error) {
         if (!lost(error)) throw error;
-        log(`agent-msg: notice ${notice.messageId} for ${bot}: ${outcome}, not recorded (this mailroom lost the lease); its claim stays`);
+        log(`heyfleet: notice ${notice.messageId} for ${bot}: ${outcome}, not recorded (this mailroom lost the lease); its claim stays`);
         return done;
       }
       if (outcome === 'refused' || outcome === 'failed') {
-        log(`agent-msg: notice ${notice.messageId} for ${bot} not delivered as Orca mail (${result.errorCode ?? outcome}); it stays unread for the bot's inbox action`);
+        log(`heyfleet: notice ${notice.messageId} for ${bot} not delivered as Orca mail (${result.errorCode ?? outcome}); it stays unread for the bot's inbox action`);
       } else if (outcome === 'uncertain') {
-        log(`agent-msg: notice ${notice.messageId} for ${bot} may not have reached Orca; it stays unread for the bot's inbox action`);
+        log(`heyfleet: notice ${notice.messageId} for ${bot} may not have reached Orca; it stays unread for the bot's inbox action`);
       }
     }
   }

@@ -1,4 +1,4 @@
-# Publishes @skillguild/agent-msg to npm when a GitHub Release is published,
+# Publishes @skillguild/heyfleet to npm when a GitHub Release is published,
 # and at no other time: a release is made by hand, so a person decides every
 # version that goes out.
 #
@@ -22,7 +22,7 @@
 # package runs in this job.
 #
 # No npm token is stored anywhere. npm trusts this repository and this file by
-# name (npm's trusted publishing: GitHub Actions, skillguild-ai/agent-msg,
+# name (npm's trusted publishing: GitHub Actions, skillguild-ai/heyfleet,
 # publish.yml, no environment). The publish job asks GitHub for a short-lived
 # identity token, and npm checks it.
 #

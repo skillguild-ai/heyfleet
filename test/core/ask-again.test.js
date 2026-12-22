@@ -65,7 +65,7 @@ import { peer, codeOf, putCard, rowsOfKind } from './helpers/peers.js';
 
 const SIX_HOURS = 6 * HOUR;
 const T = { timeout: 30_000 };
-const PROJECT = 'agent-msg-test';
+const PROJECT = 'heyfleet-test';
 const FAST = {
   takeoverMs: 1000,
   renewMs: 100,
@@ -635,7 +635,7 @@ test('check 5: no ask for a friend or a removed peer, contrasted with an added p
   assert.equal(hellosTo(a.store, C).length, 1, 'removed peer C gets no ask');
 });
 
-test('check 5: no ask without the lease — settleWaiting throws AGENT_MSG_LEASE_LOST and queues nothing until the lease is held', T, async (t) => {
+test('check 5: no ask without the lease — settleWaiting throws HEYFLEET_LEASE_LOST and queues nothing until the lease is held', T, async (t) => {
   const w = makeWorld(t);
   const a = w.addNode(A, { label: 'A' });
   putCard(a.store, B, { now: T0 - DAY });
@@ -645,7 +645,7 @@ test('check 5: no ask without the lease — settleWaiting throws AGENT_MSG_LEASE
 
   a.lease.release();
   w.now = T0 + SIX_HOURS;
-  await assert.rejects(w.settle(a), leaseLost, 'settleWaiting without lease throws AGENT_MSG_LEASE_LOST');
+  await assert.rejects(w.settle(a), leaseLost, 'settleWaiting without lease throws HEYFLEET_LEASE_LOST');
   assert.equal(hellosTo(a.store, B).length, 1, 'no ask queued without lease');
 
   // Positive contrast: once the lease is held again, settleWaiting queues the ask.

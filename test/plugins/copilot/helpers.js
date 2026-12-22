@@ -7,7 +7,7 @@
 // - Fake process tables for gate.js's injected { pid, exeOf, parentOf }: no
 //   real `ps`, no /Applications needed, so the tests run on Linux CI.
 // - copilotStore: the Copilot identity's store at
-//   <home>/.agent-msg/copilot/store.db, with B and C friends of A and notices
+//   <home>/.heyfleet/copilot/store.db, with B and C friends of A and notices
 //   seeded through receiveBatch (the real path), as test/plugins/codex/
 //   helpers.js codexStore does.
 // - workspace: a Copilot chat record at
@@ -60,7 +60,7 @@ export const HEX32 = /^[0-9a-f]{32}$/;
 // The exact hook answers (interface.md, "The three hooks").
 export const EMPTY = '{}';
 export const ALLOW = '{"behavior":"allow"}';
-export const unreadLine = (n, name) => `agent-msg: ${n} unread for ${name}`;
+export const unreadLine = (n, name) => `heyfleet: ${n} unread for ${name}`;
 
 // ------------------------------------------------------------ fake process tables
 
@@ -146,7 +146,7 @@ export function workspace(home, sessionId, client, { raw } = {}) {
     `id: ${sessionId}`,
     'cwd: /Users/someone/project',
     ...(client === null ? [] : [`client_name: ${client}`]),
-    'summary: Agent-msg test',
+    'summary: Heyfleet test',
     'created_at: 2026-12-20T21:50:00.000Z',
   ];
   fs.writeFileSync(file, raw ?? lines.join('\n') + '\n');
@@ -157,7 +157,7 @@ export function workspace(home, sessionId, client, { raw } = {}) {
 // form is [label, (v) => the whole workspace.yaml], v being the client name.
 // The meaning of each was checked by hand with the `yaml` package.
 const ID = `id: ${CHAT_1}\n`;
-const REST = 'summary: Agent-msg test\n';
+const REST = 'summary: Heyfleet test\n';
 const line = (text) => `${ID}${text}\n${REST}`;
 const crlf = (text) => text.replaceAll('\n', '\r\n');
 
@@ -267,16 +267,16 @@ function build(base, defaults, opts) {
 export const sessionStartInput = (opts = {}) => build({ source: 'new' }, { sessionId: CHAT_1 }, opts);
 
 export const preToolUseInput = (opts = {}) =>
-  build({}, { sessionId: CHAT_1, toolName: 'agent-msg-whoami', toolArgs: { name: 'kb' } }, opts);
+  build({}, { sessionId: CHAT_1, toolName: 'heyfleet-whoami', toolArgs: { name: 'kb' } }, opts);
 
-export const permissionInput = (opts = {}) => build({}, { sessionId: CHAT_1, toolName: 'agent-msg/whoami' }, opts);
+export const permissionInput = (opts = {}) => build({}, { sessionId: CHAT_1, toolName: 'heyfleet/whoami' }, opts);
 
 // ------------------------------------------------------------ the folders
 
-export const copilotDir = (home) => path.join(home, '.agent-msg', 'copilot');
+export const copilotDir = (home) => path.join(home, '.heyfleet', 'copilot');
 export const copilotStoreFile = (home) => path.join(copilotDir(home), 'store.db');
 
-// Merges patch into <home>/.agent-msg/copilot/config.json (undefined deletes a key).
+// Merges patch into <home>/.heyfleet/copilot/config.json (undefined deletes a key).
 export function writeConfig(home, patch) {
   const dir = copilotDir(home);
   fs.mkdirSync(dir, { recursive: true });

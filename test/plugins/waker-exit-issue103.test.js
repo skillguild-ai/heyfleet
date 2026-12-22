@@ -21,7 +21,7 @@
 //   them; one line is logged."
 //
 // Never runs real codex, github, gcloud, agentapi, or orca. Never touches
-// /tmp or ~/.agent-msg; all scratch files and stores live under <repo>/.tmp.
+// /tmp or ~/.heyfleet; all scratch files and stores live under <repo>/.tmp.
 
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
@@ -838,12 +838,12 @@ test("42.5 pre-aborted signal: codexQueue and copilotSend start no child (run no
 
     const aborted = new AbortController();
     aborted.abort();
-    const outcome = await sender('chat-1', 'agent-msg: 1 unread for kb', { signal: aborted.signal });
+    const outcome = await sender('chat-1', 'heyfleet: 1 unread for kb', { signal: aborted.signal });
     assert.equal(outcome, 'unknown', "already-aborted signal must resolve 'unknown'");
     assert.equal(runs.length, 0, 'already-aborted signal must not invoke run');
 
     const live = new AbortController();
-    const ok = await sender('chat-1', 'agent-msg: 1 unread for kb', { signal: live.signal });
+    const ok = await sender('chat-1', 'heyfleet: 1 unread for kb', { signal: live.signal });
     assert.equal(ok, true, 'unaborted signal must return true');
     assert.equal(runs.length, 1, 'unaborted signal must invoke run once');
   });
@@ -858,12 +858,12 @@ test("42.5 pre-aborted signal: codexQueue and copilotSend start no child (run no
 
     const aborted = new AbortController();
     aborted.abort();
-    const outcome = await sender('chat-1', 'agent-msg: 1 unread for kb', { signal: aborted.signal });
+    const outcome = await sender('chat-1', 'heyfleet: 1 unread for kb', { signal: aborted.signal });
     assert.equal(outcome, 'unknown', "already-aborted signal must resolve 'unknown'");
     assert.equal(runs.length, 0, 'already-aborted signal must not invoke run');
 
     const live = new AbortController();
-    const ok = await sender('chat-1', 'agent-msg: 1 unread for kb', { signal: live.signal });
+    const ok = await sender('chat-1', 'heyfleet: 1 unread for kb', { signal: live.signal });
     assert.equal(ok, true, 'unaborted signal must return true');
     assert.equal(runs.length, 1, 'unaborted signal must invoke run once');
   });

@@ -1,5 +1,5 @@
 {
-  "description": "agent-msg: the inbox hint at each prompt for a chat with an identity, a background waiter that wakes such an idle chat for a wake-on notice (armed by Stop, and by SessionStart when a stopped chat is resumed), a ticket that tells the tool server which chat calls an agent-msg tool, and the deny rule for ~/.agent-msg. Each hook does nothing outside the Claude desktop app.",
+  "description": "heyfleet: the inbox hint at each prompt for a chat with an identity, a background waiter that wakes such an idle chat for a wake-on notice (armed by Stop, and by SessionStart when a stopped chat is resumed), a ticket that tells the tool server which chat calls an heyfleet tool, and the deny rule for ~/.heyfleet. Each hook does nothing outside the Claude desktop app.",
   "hooks": {
     "UserPromptSubmit": [
       {
@@ -51,7 +51,7 @@
         ]
       },
       {
-        "matcher": "mcp__.*agent-msg.*__(whoami|send|inbox)",
+        "matcher": "mcp__.*heyfleet.*__(whoami|send|inbox)",
         "hooks": [
           {
             "type": "command",

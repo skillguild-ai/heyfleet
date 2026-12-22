@@ -15,7 +15,7 @@
 //   inbox call."
 //
 // Never runs real agentapi, codex, github, gcloud, or orca. Never touches
-// /tmp or ~/.agent-msg; all scratch stores live under <repo>/.tmp.
+// /tmp or ~/.heyfleet; all scratch stores live under <repo>/.tmp.
 
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
@@ -167,7 +167,7 @@ test("42.2 agentapiSender returns 'unknown' on ERR_CHILD_PROCESS_STDIO_MAXBUFFER
         throw err;
       },
     });
-    const outcome = await send('conv-1', 'agent-msg: 1 unread for kb');
+    const outcome = await send('conv-1', 'heyfleet: 1 unread for kb');
     assert.equal(called, 1, label);
     assert.equal(outcome, 'unknown', `${label}: must return 'unknown'`);
   }
@@ -202,7 +202,7 @@ test("42.2 codexQueue returns 'unknown' on ERR_CHILD_PROCESS_STDIO_MAXBUFFER", a
         throw err;
       },
     });
-    const outcome = await queue('chat-1', 'agent-msg: 1 unread for kb');
+    const outcome = await queue('chat-1', 'heyfleet: 1 unread for kb');
     assert.equal(called, 1, label);
     assert.equal(outcome, 'unknown', `${label}: must return 'unknown'`);
   }
@@ -234,7 +234,7 @@ test("42.2 copilotSend returns 'unknown' on ERR_CHILD_PROCESS_STDIO_MAXBUFFER", 
         throw err;
       },
     });
-    const outcome = await send(COPILOT_CHAT, 'agent-msg: 1 unread for kb');
+    const outcome = await send(COPILOT_CHAT, 'heyfleet: 1 unread for kb');
     assert.equal(called, 1, label);
     assert.equal(outcome, 'unknown', `${label}: must return 'unknown'`);
   }
@@ -264,7 +264,7 @@ test("42.2 agentapiSender returns 'unknown' when a real Node child exceeds execF
     await t.test(stream, async (st) => {
       const runner = makeRealOverflowRunner(st, stream);
       const send = agentapiSender({ exe: AG_EXE, run: runner.run, timeoutMs: 10_000 });
-      const outcome = await send('conv-1', 'agent-msg: 1 unread for kb');
+      const outcome = await send('conv-1', 'heyfleet: 1 unread for kb');
       assert.equal(runner.calls.length, 1, `${stream}: run once`);
       assertRealMaxBufferError(runner.rawError, `agentapiSender ${stream}`);
       assert.equal(outcome, 'unknown', `agentapiSender ${stream} overflow must return 'unknown'`);
@@ -277,7 +277,7 @@ test("42.2 codexQueue returns 'unknown' when a real Node child exceeds execFile 
     await t.test(stream, async (st) => {
       const runner = makeRealOverflowRunner(st, stream);
       const queue = codexQueue(APP_CODEX, { run: runner.run, timeoutMs: 10_000 });
-      const outcome = await queue('chat-1', 'agent-msg: 1 unread for kb');
+      const outcome = await queue('chat-1', 'heyfleet: 1 unread for kb');
       assert.equal(runner.calls.length, 1, `${stream}: run once`);
       assertRealMaxBufferError(runner.rawError, `codexQueue ${stream}`);
       assert.equal(outcome, 'unknown', `codexQueue ${stream} overflow must return 'unknown'`);
@@ -290,7 +290,7 @@ test("42.2 copilotSend returns 'unknown' when a real Node child exceeds execFile
     await t.test(stream, async (st) => {
       const runner = makeRealOverflowRunner(st, stream);
       const send = copilotSend(COPILOT_APP, { run: runner.run, timeoutMs: 10_000 });
-      const outcome = await send(COPILOT_CHAT, 'agent-msg: 1 unread for kb');
+      const outcome = await send(COPILOT_CHAT, 'heyfleet: 1 unread for kb');
       assert.equal(runner.calls.length, 1, `${stream}: run once`);
       assertRealMaxBufferError(runner.rawError, `copilotSend ${stream}`);
       assert.equal(outcome, 'unknown', `copilotSend ${stream} overflow must return 'unknown'`);

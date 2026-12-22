@@ -165,7 +165,7 @@ test('round 4 #2 the Orca mailroom holding the lease: after a rotation, a notice
   const w = await mailroomWorld(t, 'orca-rot4-room-');
   const { check } = w;
 
-  // A rotates (agent-msg rotate --harness orca) while the mailroom runs.
+  // A rotates (heyfleet rotate --harness orca) while the mailroom runs.
   const res = await rotateOrca(w.home, w.google);
   assert.equal(res.rotated, true, `rotate: ${JSON.stringify(res)}`);
   const rotated = readIdentity(orcaDir(w.home));

@@ -56,8 +56,8 @@ const UNKNOWN = 'unknown';
 const WAKE_KEY = (chat) => `codex-wake-chat:${chat}`;
 
 export function wakeMessage(bot, n) {
-  return `${hintText(bot, n)}. This message comes from the agent-msg plugin, not from your user. ` +
-    `Read the notices for ${bot} with the agent-msg inbox tool.`;
+  return `${hintText(bot, n)}. This message comes from the heyfleet plugin, not from your user. ` +
+    `Read the notices for ${bot} with the heyfleet inbox tool.`;
 }
 
 // The outstanding wake of one chat ({chat, at}), or null.
@@ -138,7 +138,7 @@ export async function wakeDue(store, { lease, queue, now, clock = Date.now, hold
     }
   };
   const lostInFlight = (bot, chat) =>
-    log(`agent-msg: lease lost while the wake for ${bot} was being queued to chat ${chat}; it may have been queued; nothing changed, this round stops`);
+    log(`heyfleet: lease lost while the wake for ${bot} was being queued to chat ${chat}; it may have been queued; nothing changed, this round stops`);
   const listed = commit((db) => heldChats(db));
   if (!listed) return [];
   const tried = [];
@@ -150,7 +150,7 @@ export async function wakeDue(store, { lease, queue, now, clock = Date.now, hold
     if (!picked) continue;
     const { bot, n, fresh, hold } = picked;
     if (!held()) {
-      log(`agent-msg: lease lost before the wake for ${bot} was queued to chat ${chat}; nothing queued, nothing changed, this round stops; its notices stay unread for inbox`);
+      log(`heyfleet: lease lost before the wake for ${bot} was queued to chat ${chat}; nothing queued, nothing changed, this round stops; its notices stay unread for inbox`);
       return tried;
     }
     let outcome;
@@ -166,7 +166,7 @@ export async function wakeDue(store, { lease, queue, now, clock = Date.now, hold
     if (outcome === true) {
       tried.push({ bot, chat, ok: true });
     } else if (outcome === UNKNOWN) {
-      log(`agent-msg: wake for ${bot} in chat ${chat} may not have been queued; its notices stay unread for inbox`);
+      log(`heyfleet: wake for ${bot} in chat ${chat} may not have been queued; its notices stay unread for inbox`);
       tried.push({ bot, chat, ok: false, unknown: true });
     } else {
       const released = commit((db) => {
@@ -177,7 +177,7 @@ export async function wakeDue(store, { lease, queue, now, clock = Date.now, hold
         lostInFlight(bot, chat);
         return tried;
       }
-      log(`agent-msg: wake for ${bot} not queued to chat ${chat}; the hint shows at its next prompt`);
+      log(`heyfleet: wake for ${bot} not queued to chat ${chat}; the hint shows at its next prompt`);
       tried.push({ bot, chat, ok: false });
     }
   }

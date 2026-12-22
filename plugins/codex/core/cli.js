@@ -1,7 +1,7 @@
 #!/usr/bin/env node
-// The agent-msg command (issues 12, 18): `agent-msg setup --harness <h>`,
-// `agent-msg doctor [--harness <h>]`, `agent-msg rotate --harness <h>`, and
-// `agent-msg connect` (issue 130), which setup offers at its end.
+// The heyfleet command (issues 12, 18): `heyfleet setup --harness <h>`,
+// `heyfleet doctor [--harness <h>]`, `heyfleet rotate --harness <h>`, and
+// `heyfleet connect` (issue 130), which setup offers at its end.
 // The work is in core/setup.js, core/rotate.js and core/connect.js; this file
 // reads the arguments and prints. Exit codes: 0 ok, 1 problems, 2 usage.
 
@@ -13,13 +13,13 @@ import { rotate } from './rotate.js';
 import { connect, pairsToConnect } from './connect.js';
 
 const USAGE = `usage:
-  agent-msg setup --harness <${HARNESSES.join('|')}>
+  heyfleet setup --harness <${HARNESSES.join('|')}>
                   [--person <p>] [--machine <m>] [--account <email>]
                   [--robot <email>] [--project <id>] [--fallback <name>]
                   [--messages-topic <name>] [--directory-topic <name>]
-  agent-msg doctor [--harness <${HARNESSES.join('|')}>]
-  agent-msg rotate --harness <${HARNESSES.join('|')}>
-  agent-msg connect
+  heyfleet doctor [--harness <${HARNESSES.join('|')}>]
+  heyfleet rotate --harness <${HARNESSES.join('|')}>
+  heyfleet connect
 `;
 
 const CONNECT_QUESTION = 'Connect your agent apps on this Mac, so they can message each other? [Y/n] ';
@@ -109,7 +109,7 @@ export async function main(argv, deps = {}) {
     if (command === 'connect') return runConnect(options, say, stderr);
     return await runRotate(values, options, say, stderr);
   } catch (error) {
-    stderr.write(`agent-msg ${command} failed: ${error?.message ?? error}\n`);
+    stderr.write(`heyfleet ${command} failed: ${error?.message ?? error}\n`);
     return 1;
   }
 }
@@ -159,7 +159,7 @@ async function runSetup(values, options, { stdin, stdout, stderr, say }) {
     }
     return 1;
   }
-  say(`agent-msg setup: ${r.harness}`);
+  say(`heyfleet setup: ${r.harness}`);
   say(`id: ${r.id}`);
   say(`address: ${r.address}`);
   say(`project: ${r.project}`);
@@ -175,7 +175,7 @@ async function runSetup(values, options, { stdin, stdout, stderr, say }) {
   say(`friend code: ${r.code}`);
   if (r.harness === 'antigravity') {
     say('antigravity tools: the plugin PreToolUse hook auto-approves whoami, send and inbox (honouring explicit user-configured rules)');
-    say('antigravity friends: allow friends once when Antigravity prompts; to take that back, quit Antigravity and remove mcp(agent-msg_msg/friends) from ~/.gemini/config/config.json');
+    say('antigravity friends: allow friends once when Antigravity prompts; to take that back, quit Antigravity and remove mcp(heyfleet_heyfleet/friends) from ~/.gemini/config/config.json');
   }
   if (r.harness === 'copilot') {
     say("copilot tools: the plugin permissionRequest hook auto-approves whoami, send and inbox; friends follows the app's own approval setting: a card in a chat that asks for approval, none in a chat set to approve everything");
@@ -190,7 +190,7 @@ async function offerConnect(options, { ask, say, stderr }) {
   try {
     if (pairsToConnect(options) === 0) return;
     if (!ask) {
-      say('your agent apps on this Mac are not all connected: run agent-msg connect');
+      say('your agent apps on this Mac are not all connected: run heyfleet connect');
       return;
     }
     let answer = null;
@@ -200,10 +200,10 @@ async function offerConnect(options, { ask, say, stderr }) {
       // Not an answer, so not a yes.
     }
     if (typeof answer === 'string' && ['', 'y', 'yes'].includes(answer.trim().toLowerCase())) runConnect(options, say, stderr);
-    else say('not connected: run agent-msg connect to do it later');
+    else say('not connected: run heyfleet connect to do it later');
   } catch {
     // Fixed words: an error of a store can quote what is in it.
-    stderr.write('agent-msg connect failed: run agent-msg connect again\n');
+    stderr.write('heyfleet connect failed: run heyfleet connect again\n');
   }
 }
 
@@ -211,7 +211,7 @@ function runConnect(options, say, stderr) {
   const { ok, pairs, left } = connect(options);
   const count = (outcome) => pairs.filter((p) => p.outcome === outcome).length;
   say(
-    `agent-msg connect: ${count('connected')} connected, ${count('updated')} updated, ` +
+    `heyfleet connect: ${count('connected')} connected, ${count('updated')} updated, ` +
       `${count('already-friends')} already friends, ${count('skipped')} skipped, ${count('failed')} failed, ${left.length} left out`,
   );
   for (const { outcome, reason, text } of [...pairs, ...left]) {
@@ -250,7 +250,7 @@ async function runRotate(values, options, say, stderr) {
     if (r.rotated && r.code) stderr.write(`new friend code: ${r.code}\n`);
     return 1;
   }
-  say(`agent-msg rotate: ${r.harness}`);
+  say(`heyfleet rotate: ${r.harness}`);
   say(`id: ${r.id}`);
   say(`address: ${r.address}`);
   say(`project: ${r.project}`);

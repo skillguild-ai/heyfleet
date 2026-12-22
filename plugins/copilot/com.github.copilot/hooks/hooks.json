@@ -4,9 +4,9 @@
     "sessionStart": [
       {
         "type": "command",
-        "bash": "/bin/sh \"$AGENT_MSG_ROOT/scripts/run-node.sh\" \"$AGENT_MSG_ROOT/scripts/session-start.js\"",
+        "bash": "/bin/sh \"$HEYFLEET_ROOT/scripts/run-node.sh\" \"$HEYFLEET_ROOT/scripts/session-start.js\"",
         "env": {
-          "AGENT_MSG_ROOT": "${PLUGIN_ROOT}"
+          "HEYFLEET_ROOT": "${PLUGIN_ROOT}"
         },
         "timeoutSec": 10
       }
@@ -14,9 +14,9 @@
     "preToolUse": [
       {
         "type": "command",
-        "bash": "/bin/sh \"$AGENT_MSG_ROOT/scripts/run-node.sh\" \"$AGENT_MSG_ROOT/scripts/pre-tool-use.js\"",
+        "bash": "/bin/sh \"$HEYFLEET_ROOT/scripts/run-node.sh\" \"$HEYFLEET_ROOT/scripts/pre-tool-use.js\"",
         "env": {
-          "AGENT_MSG_ROOT": "${PLUGIN_ROOT}"
+          "HEYFLEET_ROOT": "${PLUGIN_ROOT}"
         },
         "timeoutSec": 10
       }
@@ -24,9 +24,9 @@
     "permissionRequest": [
       {
         "type": "command",
-        "bash": "/bin/sh \"$AGENT_MSG_ROOT/scripts/run-node.sh\" \"$AGENT_MSG_ROOT/scripts/permission-request.js\"",
+        "bash": "/bin/sh \"$HEYFLEET_ROOT/scripts/run-node.sh\" \"$HEYFLEET_ROOT/scripts/permission-request.js\"",
         "env": {
-          "AGENT_MSG_ROOT": "${PLUGIN_ROOT}"
+          "HEYFLEET_ROOT": "${PLUGIN_ROOT}"
         },
         "timeoutSec": 10
       }

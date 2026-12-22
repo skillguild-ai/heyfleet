@@ -60,12 +60,12 @@ function cloneSubToProject(w, fromProject, toProject, subName, overrides = {}) {
 }
 
 function assertRetryAdvice(problems, { subName, targetProject, forbiddenProjects = [], expectProjectFlag = true, topicFlags = [] }) {
-  const matches = problems.filter((p) => p.includes('agent-msg setup'));
-  assert.ok(matches.length > 0, `expected retry advice containing "agent-msg setup", got: ${JSON.stringify(problems)}`);
+  const matches = problems.filter((p) => p.includes('heyfleet setup'));
+  assert.ok(matches.length > 0, `expected retry advice containing "heyfleet setup", got: ${JSON.stringify(problems)}`);
   const forSub = matches.filter((p) => p.includes(subName));
   assert.ok(forSub.length > 0, `expected retry advice mentioning ${subName}, got: ${JSON.stringify(problems)}`);
   for (const p of forSub) {
-    const idx = p.indexOf('agent-msg setup');
+    const idx = p.indexOf('heyfleet setup');
     const before = p.slice(0, idx);
     const rerun = p.slice(idx);
     assert.ok(before.includes(subName), `delete advice should name ${subName}: ${p}`);
@@ -558,8 +558,8 @@ describe('Issue 120.3: retry advice after failed topic/subscription change keeps
     });
     // Also verify it does not spuriously emit --project <other> in the rerun command.
     const rerunNoProj = withoutProject.problems
-      .filter((p) => p.includes('agent-msg setup'))
-      .map((p) => p.slice(p.indexOf('agent-msg setup')));
+      .filter((p) => p.includes('heyfleet setup'))
+      .map((p) => p.slice(p.indexOf('heyfleet setup')));
     assert.ok(rerunNoProj.length > 0);
     for (const cmd of rerunNoProj) {
       assert.ok(!/--project[= ](?!proj-a\b)/.test(cmd), `unexpected other project in rerun: ${cmd}`);

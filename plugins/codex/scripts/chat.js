@@ -1,4 +1,4 @@
-// The Codex plugin's PreToolUse hook on the agent-msg tools whoami, send and
+// The Codex plugin's PreToolUse hook on the heyfleet tools whoami, send and
 // inbox (issue 43; design.md "Chat identity, routing and reply-to"). Which
 // chat calls a tool comes only from the harness: this hook issues a one-time
 // ticket for the chat's session_id and puts it into the call's input
@@ -18,8 +18,8 @@ import { hookOn } from './gate.js';
 import { openStore } from '../core/store.js';
 import { issueTicket } from '../core/chats.js';
 
-const TOOL = /^mcp__agent[-_]msg__(whoami|inbox|send)$/;
-const storeFile = (home) => path.join(home, '.agent-msg', 'codex', 'store.db');
+const TOOL = /^mcp__heyfleet__(whoami|inbox|send)$/;
+const storeFile = (home) => path.join(home, '.heyfleet', 'codex', 'store.db');
 
 export function chatFor({ input, env, home, now } = {}) {
   if (!input || typeof input !== 'object') return '';
@@ -61,7 +61,7 @@ if (import.meta.main) {
   main().then(
     () => { process.exitCode = 0; },
     (error) => {
-      process.stderr.write(`agent-msg chat: ${error?.message ?? error}\n`);
+      process.stderr.write(`heyfleet chat: ${error?.message ?? error}\n`);
       process.exitCode = 0;
     },
   );

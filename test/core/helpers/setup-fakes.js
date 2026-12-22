@@ -303,7 +303,7 @@ export function world(t) {
     leasePollMs: 10,
     ...extra,
   });
-  const dir = (harness) => path.join(home, '.agent-msg', harness);
+  const dir = (harness) => path.join(home, '.heyfleet', harness);
   // A folder holding a `node` that prints `version` for --version.
   const fakeNode = (name, version) => {
     const folder = path.join(s.dir, name);

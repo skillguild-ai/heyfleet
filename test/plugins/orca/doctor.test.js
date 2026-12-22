@@ -12,7 +12,7 @@ import path from 'node:path';
 import { setup, doctor } from '../../../core/setup.js';
 import { SKIP, world } from '../../core/helpers/setup-fakes.js';
 
-const ADVICE = 'agent-msg setup --harness orca';
+const ADVICE = 'heyfleet setup --harness orca';
 const check = (h, name) => h.checks.find((c) => c.name === name);
 
 // A healthy orca setup; `change` then alters it before doctor runs.

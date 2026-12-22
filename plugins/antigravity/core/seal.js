@@ -1,13 +1,13 @@
 // Seal and open one message for one receiver: X-Wing + AES-256-GCM.
 // Layout (design.md, Wire format v1):
 //   X-Wing ciphertext (1120) ‖ nonce (12) ‖ AES-256-GCM ciphertext ‖ tag (16)
-// Associated data: str "agent-msg/1" ‖ str v ‖ str k ‖ str to, in that order,
+// Associated data: str "heyfleet/1" ‖ str v ‖ str k ‖ str to, in that order,
 // where str = 4-byte big-endian length, then strict UTF-8.
 
 import { createCipheriv, createDecipheriv, randomBytes } from 'node:crypto';
 import { decapsulate, encapsulate } from './xwing.js';
 
-const MAGIC = 'agent-msg/1';
+const MAGIC = 'heyfleet/1';
 const KEM_CT = 1120;
 const NONCE = 12;
 const TAG = 16;

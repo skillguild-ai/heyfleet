@@ -97,7 +97,7 @@ export function requireTopics(config) {
   return { messagesTopic, directoryTopic };
 }
 
-export const CONFIG_CHANGED = 'AGENT_MSG_CONFIG_CHANGED';
+export const CONFIG_CHANGED = 'HEYFLEET_CONFIG_CHANGED';
 export const CONFIG_CHANGE_KEY = Symbol('configChangeKey');
 
 export const APP_NAMES = Object.freeze({

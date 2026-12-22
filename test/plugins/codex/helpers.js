@@ -2,13 +2,13 @@
 // .test.js suffix).
 //
 // - pluginDir: plugins/codex, the folder Codex installs.
-// - codexStore: the Codex identity's store at <home>/.agent-msg/codex/store.db
+// - codexStore: the Codex identity's store at <home>/.heyfleet/codex/store.db
 //   (interface.md R4), with B and C made friends of A, and notices seeded
 //   through receiveBatch (the real path, as test/core/notices.test.js does).
 // - transcript: a Codex chat record whose first line is the session_meta line
 //   the spike saw (design.md "Codex app spike": `originator` `Codex Desktop`
 //   in the app, `orca_desktop` under Orca).
-// - makeHome: a home folder set up for one harness, as `agent-msg setup`
+// - makeHome: a home folder set up for one harness, as `heyfleet setup`
 //   leaves it (the same shape as test/core/tool-server.test.js).
 
 import assert from 'node:assert/strict';
@@ -53,7 +53,7 @@ export const TOKENS = {
 
 export const TOOL_NAMES = ['friends', 'inbox', 'send', 'whoami'];
 
-export const PROJECT = 'agent-msg-test';
+export const PROJECT = 'heyfleet-test';
 
 // The JSON object R4 asks the hook to print, for the given hint lines.
 export function hintObject(...lines) {
@@ -135,7 +135,7 @@ export function hookInput({ session = 'chat-1', transcriptPath, ...rest } = {}) 
 
 // ------------------------------------------------------------ the store
 
-export const codexStoreFile = (home) => path.join(home, '.agent-msg', 'codex', 'store.db');
+export const codexStoreFile = (home) => path.join(home, '.heyfleet', 'codex', 'store.db');
 
 // Opens (and so creates) the Codex store under home, with B and C friends of
 // A since base - DAY, under a seed lease held from the start. seed() stores
@@ -190,7 +190,7 @@ export function codexStore(s, home, { base = T0 } = {}) {
 // A home folder with one identity set up for `harness`, as setup leaves it.
 export function makeHome(s, name, harness, { person = 'owner', machine, account, robot = null }) {
   const home = path.join(s.dir, name);
-  const dir = path.join(home, '.agent-msg', harness);
+  const dir = path.join(home, '.heyfleet', harness);
   const identity = loadOrCreateIdentity(dir);
   fs.writeFileSync(
     path.join(dir, 'config.json'),
@@ -226,7 +226,7 @@ export async function setIdentity(store, chat, bot, name = 'home') {
   return r;
 }
 
-// The PreToolUse stdin Codex gives before an agent-msg tool call.
+// The PreToolUse stdin Codex gives before an heyfleet tool call.
 export function preToolCall({ session = 'chat-1', transcriptPath, tool = 'whoami', args = { bot: 'kb' } } = {}) {
   const input = {
     session_id: session,
@@ -235,7 +235,7 @@ export function preToolCall({ session = 'chat-1', transcriptPath, tool = 'whoami
     model: 'gpt-6.3-astra',
     permission_mode: 'default',
     turn_id: 'turn-1',
-    tool_name: tool.includes('__') || tool === 'shell' ? tool : `mcp__agent-msg__${tool}`,
+    tool_name: tool.includes('__') || tool === 'shell' ? tool : `mcp__heyfleet__${tool}`,
     tool_use_id: 'call_1',
     tool_input: args,
   };
@@ -257,4 +257,4 @@ export function queueRecorder(result = true) {
 }
 
 // The start of the wake message and of the hint (interface-round3.md R5).
-export const unreadLine = (n, bot) => `agent-msg: ${n} unread for ${bot}`;
+export const unreadLine = (n, bot) => `heyfleet: ${n} unread for ${bot}`;

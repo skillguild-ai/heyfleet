@@ -4,7 +4,7 @@
 // hint. A chat that holds an identity (core/chats.js, set by whoami) claims,
 // for this chat (the hook's sessionId), the current notices the routing gives
 // it that were not yet announced in it (core/notices.js claimAnnouncements),
-// and gets "agent-msg: N unread for <its name>" only when at least one was
+// and gets "heyfleet: N unread for <its name>" only when at least one was
 // newly claimed. A chat with no identity gets nothing and claims nothing. The
 // hint never carries notice text.
 //
@@ -16,7 +16,7 @@ import os from 'node:os';
 import path from 'node:path';
 import { hookOn } from './gate.js';
 import { runHook, isPlainObject } from './hook-io.js';
-import { agentMsgDir } from '../core/identity.js';
+import { heyfleetDir } from '../core/identity.js';
 import { openStore } from '../core/store.js';
 import { readFallback } from '../core/chats.js';
 import { claimAnnouncements } from '../core/notices.js';
@@ -26,7 +26,7 @@ export function sessionStartFor({ input, env, home, now, clock = Date.now, pid, 
   const chat = input.sessionId;
   if (typeof chat !== 'string' || chat === '') return '{}';
   if (!hookOn({ env, sessionId: chat, home, pid, exeOf, parentOf })) return '{}';
-  const dir = agentMsgDir('copilot', { home });
+  const dir = heyfleetDir('copilot', { home });
   const file = path.join(dir, 'store.db');
   if (!fs.existsSync(file)) return '{}';
   const store = openStore(file);

@@ -1,4 +1,4 @@
-// Tests for issue 147, point 1: the hook that gives an agent-msg call its
+// Tests for issue 147, point 1: the hook that gives an heyfleet call its
 // ticket keeps text that is not English exactly as it was written, also when
 // the bytes of its input arrive in pieces that end inside a character.
 //
@@ -7,7 +7,7 @@
 // Spec: specs/harness-plugins/spec.md "The same tools everywhere".
 //
 // The seam is the real hook command of plugins/claude-code/hooks/hooks.json
-// for the agent-msg tools, run by a shell as Claude Code runs it, with a send
+// for the heyfleet tools, run by a shell as Claude Code runs it, with a send
 // as its PreToolUse input. The expected body is the one the test wrote.
 //
 // So that the pieces really arrive apart: the input begins with a long field
@@ -27,7 +27,7 @@ const GAP_MS = 200; // between two pieces
 const TO = 'owner/mac-b/codex/kb-b';
 const BODY = '你好，构建完成了：见 PR 147 𠮷。谢谢';
 
-// The one command hooks.json gives for a call of the agent-msg tool `tool`.
+// The one command hooks.json gives for a call of the heyfleet tool `tool`.
 function hookCommand(tool) {
   const { hooks } = JSON.parse(fs.readFileSync(path.join(PLUGIN_DIR, 'hooks', 'hooks.json'), 'utf8'));
   const found = hooks.PreToolUse.filter((entry) => new RegExp(`^(?:${entry.matcher})$`).test(TOOL(tool))).flatMap((entry) => entry.hooks);

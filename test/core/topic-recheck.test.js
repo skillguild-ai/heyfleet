@@ -18,7 +18,7 @@
 //   leaves this machine.
 //
 // Temporary folders are scratch folders under <repo>/.tmp (helpers/procs.js),
-// removed when each test ends. Nothing reads or writes ~/.agent-msg.
+// removed when each test ends. Nothing reads or writes ~/.heyfleet.
 
 import { test, describe } from 'node:test';
 import assert from 'node:assert/strict';

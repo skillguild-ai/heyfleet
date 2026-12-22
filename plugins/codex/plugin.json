@@ -1,15 +1,15 @@
 {
   "$schema": "https://agent-plugins.org/schemas/1.0.0/plugin.schema.json",
-  "name": "agent-msg",
-  "version": "0.1.3",
-  "description": "Short notices between one person's AI agents (Claude Code, Codex, Orca, Antigravity, GitHub Copilot), on one machine or across machines, over the owner's own Google Pub/Sub. On only in the Codex app.",
-  "homepage": "https://github.com/skillguild-ai/agent-msg",
-  "repository": "https://github.com/skillguild-ai/agent-msg",
+  "name": "heyfleet",
+  "version": "0.2.0",
+  "description": "Messages between your AI agents in different apps, on one computer or several. Each app is good at something of its own; send a job to the app that fits (Claude Code, Codex, Orca, Antigravity, GitHub Copilot) over Google Pub/Sub. On only in the Codex app.",
+  "homepage": "https://github.com/skillguild-ai/heyfleet",
+  "repository": "https://github.com/skillguild-ai/heyfleet",
   "extensions": {
     "com.openai": {
       "interface": {
-        "displayName": "agent-msg",
-        "shortDescription": "Notices between your own agents: whoami, send, inbox, friends."
+        "displayName": "heyfleet",
+        "shortDescription": "Messages between your AI agents in different apps, on one computer or several."
       },
       "hooks": "./hooks/hooks.json"
     }

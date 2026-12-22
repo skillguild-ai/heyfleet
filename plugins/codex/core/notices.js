@@ -38,7 +38,7 @@ function needText(value, name) {
 }
 
 export function hintText(bot, n) {
-  return `agent-msg: ${n} unread for ${bot}`;
+  return `heyfleet: ${n} unread for ${bot}`;
 }
 
 function current(store, { chat, botFather, now, wakeOnly }) {

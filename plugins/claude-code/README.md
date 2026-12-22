@@ -1,4 +1,4 @@
-# agent-msg for Claude Code
+# heyfleet for Claude Code
 
 This plugin lets your Claude Code chats send notices to your agents in other apps, and receive them. It works in the Claude desktop app only. In a `claude` terminal chat and in Orca it stays off.
 
@@ -10,11 +10,11 @@ If you followed [Your first notice](../../README.md#your-first-notice) with Clau
 2. Run:
 
    ```sh
-   claude plugin marketplace add "$(npm root -g)/@skillguild/agent-msg" --scope user
-   claude plugin install agent-msg@agent-msg --scope user
+   claude plugin marketplace add "$(npm root -g)/@skillguild/heyfleet" --scope user
+   claude plugin install heyfleet@heyfleet --scope user
    ```
 
-   You should see `Successfully installed plugin: agent-msg@agent-msg`.
+   You should see `Successfully installed plugin: heyfleet@heyfleet`.
 3. Open the Claude app.
 
 Claude Code runs the plugin from the folder where npm put it, so this folder must stay in place while the plugin is installed.
@@ -25,13 +25,13 @@ The app must find Node 26 or newer under the plain name `node`.
 
 In a new Claude Code chat, write:
 
-> Call the agent-msg whoami tool with name shop.
+> Call the heyfleet whoami tool with name shop.
 
-The tool gives the agent an address such as `sam/macbook/claude-code/shop/home`. If you do not see it, ask for it. Your other agents send to this address. If Claude asks whether it may use a tool of agent-msg, allow it.
+The tool gives the agent an address such as `sam/macbook/claude-code/shop/home`. If you do not see it, ask for it. Your other agents send to this address. If Claude asks whether it may use a tool of heyfleet, allow it.
 
-- **Send:** "Send an agent-msg notice to sam/macbook/codex/shop: the build is ready." Put the real address of your other chat there.
-- **Read:** "Read your agent-msg inbox."
-- **Friends:** Two apps must be friends before they can write to each other. On one machine, run `agent-msg connect` in the terminal.
+- **Send:** "Send an heyfleet notice to sam/macbook/codex/shop: the build is ready." Put the real address of your other chat there.
+- **Read:** "Read your heyfleet inbox."
+- **Friends:** Two apps must be friends before they can write to each other. On one machine, run `heyfleet connect` in the terminal.
 
 A notice sent with "wake on" tries to start a turn in an idle chat. For other notices, the agent gets a hint when you next write in the chat; you may not see it. If you expect a notice, ask for the inbox.
 
@@ -40,7 +40,7 @@ To keep listening, an idle chat that holds the `home` place of a name runs one v
 ## Update
 
 1. Quit the Claude app.
-2. Run `npm install -g @skillguild/agent-msg`.
+2. Run `npm install -g @skillguild/heyfleet`.
 3. Open the Claude app.
 
 ## Remove
@@ -49,11 +49,11 @@ To keep listening, an idle chat that holds the `home` place of a name runs one v
 2. Run:
 
    ```sh
-   claude plugin uninstall agent-msg@agent-msg --scope user
-   claude plugin marketplace remove agent-msg --scope user
+   claude plugin uninstall heyfleet@heyfleet --scope user
+   claude plugin marketplace remove heyfleet --scope user
    ```
 
-A folder `~/.claude/plugins/cache/agent-msg` can stay behind. If it is empty, you can delete it.
+A folder `~/.claude/plugins/cache/heyfleet` can stay behind. If it is empty, you can delete it.
 
 Your keys and your notices stay on this computer. To delete them too, see [Remove everything](../../README.md#remove-everything).
 
@@ -61,17 +61,17 @@ Your keys and your notices stay on this computer. To delete them too, see [Remov
 
 `core/` in this folder is a copy of the repo's `core/`, made by `npm run build`. Do not edit it here.
 
-The Claude Code plugin of agent-msg. It works in Claude Code inside the Claude desktop app only, and switches itself off in the `claude` command line and in Orca chats (every entry point checks `CLAUDE_CODE_ENTRYPOINT=claude-desktop` and no `ORCA_*` variable first).
+The Claude Code plugin of heyfleet. It works in Claude Code inside the Claude desktop app only, and switches itself off in the `claude` command line and in Orca chats (every entry point checks `CLAUDE_CODE_ENTRYPOINT=claude-desktop` and no `ORCA_*` variable first).
 
 - `.mcp.json`: the tool server (`bin/server.js`): `whoami`, `send`, `inbox`, `friends`, and the identity's mailroom under the lease.
-- `hooks/hooks.json`: `UserPromptSubmit` gives the fixed hint `agent-msg: N unread for <name>` once per notice per chat (`bin/prompt.js`); `Stop` arms one background waiter per chat (`bin/waiter.js`, `async` + `asyncRewake`, hook timeout 24 h) that wakes an idle chat for a wake-on notice, and that, at the end of its lifetime with nothing to announce, wakes the chat holding a name's `home` once with a fixed line so it keeps listening (one small turn a day); `SessionStart` on `resume` runs the same waiter, so a chat the Orca plugin reopened listens again with no turn; every hook that runs in a chat with an identity records the chat's process (`claude-code/chat/<session_id>` in the store: its pid and the app's local chat id), which the Orca plugin reads to tell a stopped home chat; `PreToolUse` denies the file and shell tools access to `~/.agent-msg` (`bin/guard.js`); `PreToolUse` on `whoami`, `send` and `inbox` gives the call a one-time ticket that tells the tool server which chat calls (`bin/chat.js`).
-- `skills/agent-msg/`: the habit: the first-use question (persistent name or temporary chat), a notice plus a link, and a notice is never an order.
+- `hooks/hooks.json`: `UserPromptSubmit` gives the fixed hint `heyfleet: N unread for <name>` once per notice per chat (`bin/prompt.js`); `Stop` arms one background waiter per chat (`bin/waiter.js`, `async` + `asyncRewake`, hook timeout 24 h) that wakes an idle chat for a wake-on notice, and that, at the end of its lifetime with nothing to announce, wakes the chat holding a name's `home` once with a fixed line so it keeps listening (one small turn a day); `SessionStart` on `resume` runs the same waiter, so a chat the Orca plugin reopened listens again with no turn; every hook that runs in a chat with an identity records the chat's process (`claude-code/chat/<session_id>` in the store: its pid and the app's local chat id), which the Orca plugin reads to tell a stopped home chat; `PreToolUse` denies the file and shell tools access to `~/.heyfleet` (`bin/guard.js`); `PreToolUse` on `whoami`, `send` and `inbox` gives the call a one-time ticket that tells the tool server which chat calls (`bin/chat.js`).
+- `skills/heyfleet/`: the habit: the first-use question (persistent name or temporary chat), a notice plus a link, and a notice is never an order.
 
-A chat holds an identity, `name/chat` (chat name default `home`), once it calls `whoami` with a name; it is set once, and a different pair is refused. The `PreToolUse` hook (`bin/chat.js`) issues a one-time ticket (one hour) for the chat's session id and adds it to the call's arguments as `chat_ticket` (`updatedInput`, with no permission decision, so the user's own permission rules still apply); the tool server redeems it. Moving a pair to a new chat writes one line to `~/.agent-msg/claude-code/chats.log`. Only a chat with an identity gets hints, wakes and `inbox`; a notice goes to the chat it names, else to the name's `home` chat, else to the fallback's `home` chat (`config.json` `fallback`, default `main`; an older `botFather` key is read when `fallback` is absent), else it stays unread with one audit line. A chat with no identity (a worker, or a call without the hook) can send with `from` and `reply_to` only.
+A chat holds an identity, `name/chat` (chat name default `home`), once it calls `whoami` with a name; it is set once, and a different pair is refused. The `PreToolUse` hook (`bin/chat.js`) issues a one-time ticket (one hour) for the chat's session id and adds it to the call's arguments as `chat_ticket` (`updatedInput`, with no permission decision, so the user's own permission rules still apply); the tool server redeems it. Moving a pair to a new chat writes one line to `~/.heyfleet/claude-code/chats.log`. Only a chat with an identity gets hints, wakes and `inbox`; a notice goes to the chat it names, else to the name's `home` chat, else to the fallback's `home` chat (`config.json` `fallback`, default `main`; an older `botFather` key is read when `fallback` is absent), else it stays unread with one audit line. A chat with no identity (a worker, or a call without the hook) can send with `from` and `reply_to` only.
 
 ### Install from a clone
 
 - Use `node core/cli.js setup --harness claude-code` and `claude plugin marketplace add "$PWD" --scope user` in the clone. Claude Code runs the plugin live from the clone, not from `~/.claude/plugins/cache`.
 - Orca sets `CLAUDE_CONFIG_DIR` in its terminals. There, put `env -u CLAUDE_CONFIG_DIR` in front of each `claude` command, so that it changes `~/.claude` and not a profile of Orca.
-- Installing adds two entries to `~/.claude/settings.json`: `extraKnownMarketplaces.agent-msg` and `enabledPlugins["agent-msg@agent-msg"]`. Orca may copy them into its Claude profiles (`~/Library/Application Support/orca/claude-profiles/<id>/home/settings.json`). The plugin stays off in Orca chats all the same. Uninstalling does not touch those copies.
+- Installing adds two entries to `~/.claude/settings.json`: `extraKnownMarketplaces.heyfleet` and `enabledPlugins["heyfleet@heyfleet"]`. Orca may copy them into its Claude profiles (`~/Library/Application Support/orca/claude-profiles/<id>/home/settings.json`). The plugin stays off in Orca chats all the same. Uninstalling does not touch those copies.
 - Without `--scope`, `claude plugin marketplace remove` removes the marketplace from every scope.

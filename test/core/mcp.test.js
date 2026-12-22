@@ -14,7 +14,7 @@ import { mcpStreams, mcpClient } from './helpers/mcp-client.js';
 import { sleep } from './helpers/procs.js';
 
 const T = { timeout: 15_000 };
-const SERVER = { name: 'agent-msg-test', version: '9.9.9' };
+const SERVER = { name: 'heyfleet-test', version: '9.9.9' };
 
 const TOOLS = [
   {

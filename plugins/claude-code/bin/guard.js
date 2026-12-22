@@ -1,5 +1,5 @@
 #!/usr/bin/env node
-// PreToolUse hook: the deny rule for ~/.agent-msg.
+// PreToolUse hook: the deny rule for ~/.heyfleet.
 // Off outside the desktop app: it exits at once, before reading its input.
 import os from 'node:os';
 import { guardHook, pluginOn } from '../lib/plugin.js';

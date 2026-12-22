@@ -8,7 +8,7 @@
 import http from 'node:http';
 import { createPubSub } from '../../../core/pubsub.js';
 
-export const PROJECT = 'agent-msg-test';
+export const PROJECT = 'heyfleet-test';
 export const OWNER = 'owner@example.com';
 
 // The operation of a request path: publish, pull, acknowledge, seek, or the

@@ -1,7 +1,7 @@
 // Tests for issue #5.2, sealing with X-Wing and AES-256-GCM.
 // Wire layout and associated data come from design.md "Wire format v1":
 //   data = X-Wing ciphertext (1120) ‖ nonce (12) ‖ AES-256-GCM ciphertext ‖ tag (16)
-//   AD   = str "agent-msg/1" ‖ str v ‖ str k ‖ str to, in that fixed order
+//   AD   = str "heyfleet/1" ‖ str v ‖ str k ‖ str to, in that fixed order
 //   str  = 4-byte big-endian length, then the UTF-8 bytes
 // Keys are the draft's Appendix C vectors (test/core/fixtures/xwing-vectors.json).
 // The layout test opens sealed data with node:crypto alone, not with the code
@@ -76,7 +76,7 @@ function referenceOpen(seed, a, data) {
   const nonce = data.subarray(1120, 1132);
   const body = data.subarray(1132, data.length - 16);
   const tag = data.subarray(data.length - 16);
-  const ad = Buffer.concat([str('agent-msg/1'), str(a.v), str(a.k), str(a.to)]);
+  const ad = Buffer.concat([str('heyfleet/1'), str(a.v), str(a.k), str(a.to)]);
   const d = crypto.createDecipheriv('aes-256-gcm', key, nonce);
   d.setAAD(ad);
   d.setAuthTag(tag);
@@ -142,9 +142,9 @@ test('5.2 wire layout: AD lengths count UTF-8 bytes, not characters', () => {
 });
 
 test('5.2 wire layout: the AD for a known attribute set is exactly these bytes', () => {
-  // Hand-written from the table: str "agent-msg/1", str "1", str "notice", str to.
+  // Hand-written from the table: str "heyfleet/1", str "1", str "notice", str to.
   const ad =
-    '0000000b' + '6167656e742d6d73672f31' +
+    '0000000a' + '686579666c6565742f31' +
     '00000001' + '31' +
     '00000006' + '6e6f74696365' +
     '0000001a' + Buffer.from('abcdefghijklmnopqrstuvwxyz').toString('hex');
@@ -242,7 +242,7 @@ test('5.2 open fails when the X25519 part of the X-Wing ciphertext is all zeros 
     .digest();
   const nonce = Buffer.from(data.subarray(1120, 1132));
   const c = crypto.createCipheriv('aes-256-gcm', key, nonce);
-  c.setAAD(Buffer.concat([str('agent-msg/1'), str(attrs.v), str(attrs.k), str(attrs.to)]));
+  c.setAAD(Buffer.concat([str('heyfleet/1'), str(attrs.v), str(attrs.k), str(attrs.to)]));
   const body = Buffer.concat([c.update(plaintext), c.final()]);
   const forged = Buffer.concat([ctM, zero32, nonce, body, c.getAuthTag()]);
   assert.equal(forged.length, data.length);

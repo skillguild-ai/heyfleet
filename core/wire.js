@@ -3,7 +3,7 @@
 // Primitives: u8; u64 = 8-byte big-endian unsigned; bytes = 4-byte big-endian
 // length, then the bytes; str = bytes holding strict UTF-8.
 //
-// Signed bytes, in this order: str magic "agent-msg/1"; u8 kind; bytes(16)
+// Signed bytes, in this order: str magic "heyfleet/1"; u8 kind; bytes(16)
 // from; bytes(16) to (16 zero bytes for a card); bytes(16) message id; u64
 // created; u64 expires; str account label; bytes payload.
 //
@@ -25,7 +25,7 @@
 import { cleanText } from './clean-text.js';
 import { refusal } from './errors.js';
 
-export const MAGIC = 'agent-msg/1';
+export const MAGIC = 'heyfleet/1';
 const MAGIC_BYTES = Buffer.from(MAGIC);
 export const KINDS = { card: 1, hello: 2, accept: 3, rotate: 4, notice: 5 };
 const KIND_NAMES = Object.fromEntries(Object.entries(KINDS).map(([k, v]) => [v, k]));
@@ -48,7 +48,7 @@ const ROTATE_SIGNATURES = [
 ];
 const NAME = /^[a-z0-9-]{1,32}$/;
 
-const format = (message) => refusal('AGENT_MSG_FORMAT', message);
+const format = (message) => refusal('HEYFLEET_FORMAT', message);
 const utf8 = new TextDecoder('utf-8', { fatal: true, ignoreBOM: true });
 
 // ------------------------------------------------------------ shared checks
@@ -84,7 +84,7 @@ function checkLifetime(kind, created, expires) {
   const lifetime = expires - created;
   const max = kind === 'card' ? MAX_CARD_LIFETIME_MS : MAX_LIFETIME_MS;
   if (lifetime < MIN_LIFETIME_MS || lifetime > max) {
-    throw refusal('AGENT_MSG_LIFETIME', `${kind} lifetime must be ${MIN_LIFETIME_MS} to ${max} ms`);
+    throw refusal('HEYFLEET_LIFETIME', `${kind} lifetime must be ${MIN_LIFETIME_MS} to ${max} ms`);
   }
 }
 
@@ -133,7 +133,7 @@ function fixed(value, length, name) {
 
 function str(value, name) {
   if (typeof value !== 'string') throw format(`${name} must be a string`);
-  if (!value.isWellFormed()) throw refusal('AGENT_MSG_UTF8', `${name} has a lone surrogate`);
+  if (!value.isWellFormed()) throw refusal('HEYFLEET_UTF8', `${name} has a lone surrogate`);
   return bytes(Buffer.from(value, 'utf8'));
 }
 
@@ -168,7 +168,7 @@ function encodePayload(message) {
       checkReplyTo(p.replyTo, 'replyTo');
       if (typeof p.wake !== 'boolean') throw format('wake must be true or false');
       const body = str(p.body, 'body');
-      if (cleanText(p.body) !== p.body) throw refusal('AGENT_MSG_TEXT', 'body is not clean text');
+      if (cleanText(p.body) !== p.body) throw refusal('HEYFLEET_TEXT', 'body is not clean text');
       return [fromBot, toBot, toChat, replyTo, u8(p.wake ? 1 : 0), body];
     }
   }
@@ -236,7 +236,7 @@ class Reader {
     try {
       return utf8.decode(raw);
     } catch {
-      throw refusal('AGENT_MSG_UTF8', `${name} is not valid UTF-8`);
+      throw refusal('HEYFLEET_UTF8', `${name} is not valid UTF-8`);
     }
   }
 
@@ -302,7 +302,7 @@ export function decodeSigned(data) {
 function decode(data, expectedKind) {
   if (!(data instanceof Uint8Array)) throw new TypeError('data must be bytes');
   const r = new Reader(data);
-  if (!MAGIC_BYTES.equals(r.fixed(MAGIC_BYTES.length, 'magic'))) throw format('not agent-msg/1');
+  if (!MAGIC_BYTES.equals(r.fixed(MAGIC_BYTES.length, 'magic'))) throw format('not heyfleet/1');
   const kind = KIND_NAMES[r.u8()];
   if (kind === undefined) throw format('unknown kind');
   if (expectedKind !== undefined && kind !== expectedKind) throw format(`expected a ${expectedKind}`);

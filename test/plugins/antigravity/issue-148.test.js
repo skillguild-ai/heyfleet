@@ -87,7 +87,7 @@ function readLaunches(file) {
 }
 
 function agyConfigDir(home) {
-  const dir = path.join(home, '.agent-msg', 'antigravity');
+  const dir = path.join(home, '.heyfleet', 'antigravity');
   fs.mkdirSync(dir, { recursive: true });
   return dir;
 }
@@ -784,7 +784,7 @@ test('issue-148.1b start.sh ignores relative node-path (even matching cwd) and w
   assert.notEqual(relNode.file, absNode.file);
 });
 
-test('issue-148.1b start.sh exits 0 immediately without running node-path or touching ~/.agent-msg when any ORCA_* var (including empty ORCA_X="" and non-shell names ORCA_A-B=1, ORCA_A.B=1) is set under empty PATH=""', posixOnly, async (t) => {
+test('issue-148.1b start.sh exits 0 immediately without running node-path or touching ~/.heyfleet when any ORCA_* var (including empty ORCA_X="" and non-shell names ORCA_A-B=1, ORCA_A.B=1) is set under empty PATH=""', posixOnly, async (t) => {
   const s = scratch(t, 'issue148-startsh-orca-empty-');
   const home = path.join(s.dir, 'home');
   const ranMarker = path.join(s.dir, 'node-ran.json');
@@ -839,7 +839,7 @@ test('issue-148.1b start.sh exits 0 immediately without running node-path or tou
       assert.equal(rEmpty.error, undefined, rEmpty.error?.message);
       assert.equal(rEmpty.status, 0, `${label} empty home under PATH="": exit 0; stderr: ${rEmpty.stderr}`);
       assert.equal(rEmpty.stderr, '', `${label} empty home under PATH="": no stderr errors`);
-      assert.deepEqual(listTree(emptyHome), [], `${label}: did not touch or create ~/.agent-msg`);
+      assert.deepEqual(listTree(emptyHome), [], `${label}: did not touch or create ~/.heyfleet`);
     });
   }
 
@@ -1213,7 +1213,7 @@ test('issue-148.3a agentapiSender respects { signal }: pre-aborted returns unkno
   const preAborted = new AbortController();
   preAborted.abort();
   assert.equal(
-    await fakeSend('conv-1', 'agent-msg: 1 unread for kb', { signal: preAborted.signal }),
+    await fakeSend('conv-1', 'heyfleet: 1 unread for kb', { signal: preAborted.signal }),
     'unknown',
     'pre-aborted signal resolves unknown',
   );
@@ -1222,7 +1222,7 @@ test('issue-148.3a agentapiSender respects { signal }: pre-aborted returns unkno
   // Positive contrast: non-aborted signal invokes child and returns true.
   const fresh = new AbortController();
   assert.equal(
-    await fakeSend('conv-1', 'agent-msg: 1 unread for kb', { signal: fresh.signal }),
+    await fakeSend('conv-1', 'heyfleet: 1 unread for kb', { signal: fresh.signal }),
     true,
     'non-aborted signal runs and returns true',
   );
@@ -1232,7 +1232,7 @@ test('issue-148.3a agentapiSender respects { signal }: pre-aborted returns unkno
   const surrogate = makeHangingAgentapiSurrogate(t, s, 'agentapi-abort');
   const realSend = agentapiSender({ exe: surrogate.exePath, timeoutMs: 15_000 });
   const ac = new AbortController();
-  const pending = realSend('conv-1', 'agent-msg: 1 unread for kb', { signal: ac.signal });
+  const pending = realSend('conv-1', 'heyfleet: 1 unread for kb', { signal: ac.signal });
 
   await waitFor(() => fs.existsSync(surrogate.pidFile), {
     timeoutMs: 5000,

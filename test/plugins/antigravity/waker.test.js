@@ -186,7 +186,7 @@ test('22.1 agentapiSender runs plain `exe agentapi send-message <id> <msg>` (nev
     runs.push(args);
     return { stdout: '{}', stderr: '' };
   };
-  const msg = 'agent-msg: 1 unread for kb. Check inbox; "quoted" $HOME';
+  const msg = 'heyfleet: 1 unread for kb. Check inbox; "quoted" $HOME';
   const send = agentapiSender({ exe: FAKE_EXE, run, timeoutMs: 2345 });
   assert.equal(await send('conv-99', msg), true);
   assert.equal(runs.length, 1);
@@ -240,7 +240,7 @@ test('22.1 agentapiSender with a real executable: exit 0 -> true, exit 3 -> fals
   };
 
   const ok = makeExe('ok', { code: 0 });
-  const msg = 'agent-msg: 1 unread for kb. "q" $HOME';
+  const msg = 'heyfleet: 1 unread for kb. "q" $HOME';
   assert.equal(await agentapiSender({ exe: ok.file, timeoutMs: 10_000 })('conv-1', msg), true);
   assert.equal(fs.readFileSync(ok.argsFile, 'utf8'), ['agentapi', 'send-message', 'conv-1', msg].join('\n') + '\n');
 

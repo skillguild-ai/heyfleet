@@ -66,7 +66,7 @@ const newInAudits = (store, afterSeq) =>
     .map((r) => ({ ...r }));
 
 function writeHarnessSetup(home, harness, overrides = {}) {
-  const dir = path.join(home, '.agent-msg', harness);
+  const dir = path.join(home, '.heyfleet', harness);
   fs.mkdirSync(dir, { recursive: true });
   const identity = loadOrCreateIdentity(dir);
   const config = {
@@ -441,7 +441,7 @@ test('Box 15: tool server started before setup answers "not set up" even after s
   const home = path.join(s.dir, 'home');
   fs.mkdirSync(home, { recursive: true });
   const harness = 'claude-code';
-  const expectedNotSetUp = `not set up: run agent-msg setup --harness ${harness}`;
+  const expectedNotSetUp = `not set up: run heyfleet setup --harness ${harness}`;
 
   const google = fakeGoogle({ emptyWaitMs: 10 });
   const firstStreams = mcpStreams();

@@ -52,7 +52,7 @@ async function untouched(ctx, fn) {
   return value;
 }
 
-const denyWorthy = (home) => toolInput('Read', { file_path: path.join(home, '.agent-msg', 'claude-code', 'identity.json') }, home);
+const denyWorthy = (home) => toolInput('Read', { file_path: path.join(home, '.heyfleet', 'claude-code', 'identity.json') }, home);
 
 // ============================================================ pluginOn
 
@@ -90,7 +90,7 @@ for (const [name, variant] of OFF_ENVS) {
       try {
         assert.equal(result.on, false);
         const init = await client.initialize();
-        assert.equal(init.result.serverInfo.name, 'agent-msg');
+        assert.equal(init.result.serverInfo.name, 'heyfleet');
         assert.deepEqual((await client.request('tools/list')).result.tools, []);
       } finally {
         client.end();
@@ -186,7 +186,7 @@ for (const [name, variant] of OFF_ENVS) {
       const client = mcpClient(child.proc.stdin, child.proc.stdout, { timeoutMs: 5000 });
       try {
         const init = await client.initialize();
-        assert.equal(init.result.serverInfo.name, 'agent-msg');
+        assert.equal(init.result.serverInfo.name, 'heyfleet');
         assert.deepEqual((await client.request('tools/list')).result.tools, []);
       } catch (error) {
         error.message += `\nstderr: ${child.stderr}`;
@@ -216,7 +216,7 @@ for (const [name, variant] of OFF_ENVS) {
     assert.deepEqual({ code: r.code, signal: r.signal, stderr: r.stderr, stdout: r.stdout }, { code: 0, signal: null, stderr: '', stdout: '' });
   });
 
-  test(`off (${name}): bin/guard.js prints nothing for a call into ~/.agent-msg, exits 0, and creates nothing under home`, T, async (t) => {
+  test(`off (${name}): bin/guard.js prints nothing for a call into ~/.heyfleet, exits 0, and creates nothing under home`, T, async (t) => {
     const ctx = await offHome(t);
     const r = await untouched(ctx, () =>
       within(runBin(t, 'guard', { env: childEnv(ctx.home, variant), input: denyWorthy(ctx.home) }).done, 5000, 'bin/guard.js'),
@@ -235,10 +235,10 @@ for (const [name, variant] of OFF_ENVS) {
 
 // The off check also covers a home where store.db does not exist yet: nothing
 // is made there either.
-test('off: no entry point creates .agent-msg in a home that has none', T, async (t) => {
+test('off: no entry point creates .heyfleet in a home that has none', T, async (t) => {
   const { runToolServer, promptHook, waiter, guardHook, chatIdentity, chatHook } = await plugin();
   const ctx = makeHome(t, { prefix: 'issue15-off-', friend: false });
-  fs.rmSync(path.join(ctx.home, '.agent-msg'), { recursive: true });
+  fs.rmSync(path.join(ctx.home, '.heyfleet'), { recursive: true });
   const env = envOf(ctx.home, { CLAUDE_CODE_ENTRYPOINT: 'orca', ORCA_AGENT_SESSION_ID: 'x' });
   const { input, output } = mcpStreams();
   const client = mcpClient(input, output, { timeoutMs: 5000 });

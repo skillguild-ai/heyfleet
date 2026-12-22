@@ -21,7 +21,7 @@
 // Written from the review and the public interface only: createPublisher,
 // runOutbox, attemptCount, startMailroom with topicsReader over a config.json
 // in a scratch folder (helpers/procs.js), createPubSub with global fetch
-// stubbed. No request leaves this machine; nothing touches ~/.agent-msg.
+// stubbed. No request leaves this machine; nothing touches ~/.heyfleet.
 
 import { test, describe } from 'node:test';
 import assert from 'node:assert/strict';

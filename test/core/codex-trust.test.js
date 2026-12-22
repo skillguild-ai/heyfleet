@@ -42,9 +42,9 @@ const T = { timeout: 30_000 };
 const OTHER_HARNESSES = ['claude-code', 'orca', 'antigravity', 'copilot'];
 const FORBIDDEN_BOT_WORDS = /(?<![a-z])bots?(?![a-z])|bot[\s_-]*father/i;
 
-const HOOK_PRE = 'agent-msg@agent-msg:hooks/hooks.json:pre_tool_use:0:0';
-const HOOK_POST = 'agent-msg@agent-msg:hooks/hooks.json:post_tool_use:0:0';
-const HOOK_PROMPT = 'agent-msg@agent-msg:hooks/hooks.json:user_prompt_submit:0:0';
+const HOOK_PRE = 'heyfleet@heyfleet:hooks/hooks.json:pre_tool_use:0:0';
+const HOOK_POST = 'heyfleet@heyfleet:hooks/hooks.json:post_tool_use:0:0';
+const HOOK_PROMPT = 'heyfleet@heyfleet:hooks/hooks.json:user_prompt_submit:0:0';
 const HOOK_OTHER = 'other-plugin@other:hooks/hooks.json:pre_tool_use:0:0';
 
 const TRUSTED_HOOKS = [
@@ -304,7 +304,7 @@ async function cli(w, argv, extra = {}) {
 }
 
 const TRUSTED_TEXT = 'trusted (2 hooks)';
-const UNTRUSTED_TEXT = 'not on: open Settings > Hooks in the Codex app, and switch on and trust the two agent-msg hooks';
+const UNTRUSTED_TEXT = 'not on: open Settings > Hooks in the Codex app, and switch on and trust the two heyfleet hooks';
 const UNKNOWN_TEXT = 'not known';
 
 function assertUntrustedGuidance(text, context = '') {
@@ -340,7 +340,7 @@ describe('44.1 BUNDLED_CODEX_PATHS', () => {
 // ================================================================ 44.1: checkCodexHooks, doctor, and CLI
 
 describe('44.1 checkCodexHooks and doctor for Codex', { skip: SKIP }, () => {
-  test('trusted: both agent-msg hooks enabled and trusted, unrelated untrusted hook ignored; verifies JSON-RPC handshake, spawn options, doctor ok, CLI exit 0, and no writes', T, async (t) => {
+  test('trusted: both heyfleet hooks enabled and trusted, unrelated untrusted hook ignored; verifies JSON-RPC handshake, spawn options, doctor ok, CLI exit 0, and no writes', T, async (t) => {
     const checkCodexHooks = requireExport('checkCodexHooks');
     const s = scratch(t, 'issue110-trusted-');
     const cwd = path.join(s.dir, 'project');
@@ -687,7 +687,7 @@ describe('44.1 checkCodexHooks and doctor for Codex', { skip: SKIP }, () => {
     }
   });
 
-  test('plugin not installed (0 agent-msg hooks or empty data): unknown (not known), ok: true, doctor stays ok', T, async (t) => {
+  test('plugin not installed (0 heyfleet hooks or empty data): unknown (not known), ok: true, doctor stays ok', T, async (t) => {
     const checkCodexHooks = requireExport('checkCodexHooks');
     const { w } = await setUpCodex(t);
     for (const [label, cfg] of [
@@ -1037,7 +1037,7 @@ process.exitCode = code;
 
 const C1 = '44000000-0000-4000-8000-0000000000c1';
 const C2 = '44000000-0000-4000-8000-0000000000c2';
-const PROJECT = 'agent-msg-test';
+const PROJECT = 'heyfleet-test';
 const QUIET = { takeoverMs: 600_000, renewMs: 60_000, acquireEveryMs: 60_000, pollMs: 20, retryMs: 1000, minEmptyGapMs: 10 };
 const TOKENS = {
   async idToken() {
@@ -1078,7 +1078,7 @@ function within(promise, ms, what) {
 async function startHarnessServer(t, harness) {
   const s = scratch(t, `issue110-srv-${harness}-`);
   const home = path.join(s.dir, 'home');
-  const dir = path.join(home, '.agent-msg', harness);
+  const dir = path.join(home, '.heyfleet', harness);
   fs.mkdirSync(dir, { recursive: true, mode: 0o700 });
   const fields = { v: 1, id: hex(A.id), xwingSeed: hex(A.xwingSeed), ed25519Seed: hex(A.ed25519Seed), mldsaSeed: hex(A.mldsaSeed) };
   fs.writeFileSync(path.join(dir, 'identity.json'), JSON.stringify(fields) + '\n', { mode: 0o600 });

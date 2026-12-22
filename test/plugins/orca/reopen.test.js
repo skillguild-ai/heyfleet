@@ -47,7 +47,7 @@ const waiterKey = (chat) => `claude-code/waiter/${chat}`;
 const reopenKey = (local) => `claude-code/reopen/${local}`;
 const linkOf = (local) => `claude://code/continue?session=${local}`;
 const localOf = (tag) => `local_${tag}-0000-4000-8000-000000000000`;
-const SKIP = 'agent-msg reopen: skip';
+const SKIP = 'heyfleet reopen: skip';
 
 let nextPid = 81000;
 
@@ -225,7 +225,7 @@ test('a stopped home chat, Claude hidden, Chrome in front, idle 12 minutes: open
   assert.deepEqual(w.named('activate'), [], 'Chrome is in front again already');
   assert.deepEqual(w.screen, { running: true, hidden: true, front: CHROME });
 
-  const opened = w.logs.filter((line) => line.startsWith('agent-msg reopen: opened '));
+  const opened = w.logs.filter((line) => line.startsWith('heyfleet reopen: opened '));
   assert.equal(opened.length, 1, `one "opened" line: ${JSON.stringify(w.logs)}`);
   assert.ok(opened[0].includes('sess-kb') && opened[0].includes(kb.local), 'it names the session_id and the local id');
 });
@@ -332,7 +332,7 @@ test('idle exactly 10 minutes (600 000 ms) is enough', T, async (t) => {
   assertOpened(w, await w.run(), kb);
 });
 
-test('records under two account folders: nothing opened, and one line starting "agent-msg reopen: skip"', T, async (t) => {
+test('records under two account folders: nothing opened, and one line starting "heyfleet reopen: skip"', T, async (t) => {
   const w = world(t);
   const kb = w.stopped('sess-kb', 'kb');
   w.record({ local: localOf('other'), cli: 'sess-other', account: 'acct-2' });
@@ -749,7 +749,7 @@ test('candidates are tried oldest last attempt first, never tried first', T, asy
 
 // ============================================================ not set up
 
-test('not set up (no ~/.agent-msg/claude-code): nothing opened, nothing made', T, async (t) => {
+test('not set up (no ~/.heyfleet/claude-code): nothing opened, nothing made', T, async (t) => {
   const ctx = emptyHome(t, 'issue65-reopen-');
   const w = world(t); // only for its fakes and sessionsDir
   w.record({ local: localOf('kb'), cli: 'sess-kb' });

@@ -300,9 +300,9 @@ describe('R1: All-or-nothing, crash-recoverable rotation (core/identity.js, core
     const idFile = path.join(dir, 'identity.json');
     const nextFile = path.join(dir, 'identity.next.json');
 
-    // Missing identity.json -> throws AGENT_MSG_IDENTITY and writes nothing.
+    // Missing identity.json -> throws HEYFLEET_IDENTITY and writes nothing.
     const missingDir = path.join(s.dir, 'missing');
-    assert.throws(() => prepareRotation(missingDir, { now: T0 }), { code: 'AGENT_MSG_IDENTITY' });
+    assert.throws(() => prepareRotation(missingDir, { now: T0 }), { code: 'HEYFLEET_IDENTITY' });
     assert.equal(fs.existsSync(missingDir), false);
 
     const initial = identityMod.loadOrCreateIdentity(dir);

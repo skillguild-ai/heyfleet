@@ -2,8 +2,8 @@
 // file (no .test.js suffix). Written from work/issue-15-claude/interface.md,
 // issue 15 and the spec only; the plugin's code is not read.
 //
-// A home folder is set up by hand, as `agent-msg setup` leaves it (the shape
-// test/core/tool-server.test.js uses): <home>/.agent-msg/claude-code/ with
+// A home folder is set up by hand, as `heyfleet setup` leaves it (the shape
+// test/core/tool-server.test.js uses): <home>/.heyfleet/claude-code/ with
 // identity.json (identity A of test/core/helpers/messages.js, so notices built
 // there are sealed for it) and config.json. Friends and notices go into
 // store.db through the real receive path (core/receive.js receiveBatch) under
@@ -46,7 +46,7 @@ export function plugin() {
 }
 
 export const HARNESS = 'claude-code';
-export const PROJECT = 'agent-msg-test';
+export const PROJECT = 'heyfleet-test';
 export const TOKENS = {
   async idToken() {
     throw new Error('no robot in these tests: idToken must not be called');
@@ -93,7 +93,7 @@ export function childEnv(home, variant) {
 
 // ------------------------------------------------------------ homes
 
-export const agentDir = (home) => path.join(home, '.agent-msg', HARNESS);
+export const agentDir = (home) => path.join(home, '.heyfleet', HARNESS);
 export const storeFile = (home) => path.join(agentDir(home), 'store.db');
 
 // A home set up for claude-code with identity A. `friend`: B is made a friend
@@ -266,7 +266,7 @@ export const promptInput = (session, cwd = '/') => ({ session_id: session, hook_
 export const stopInput = (session, cwd = '/') => ({ session_id: session, hook_event_name: 'Stop', cwd });
 export const toolInput = (tool_name, tool_input, cwd = '/') => ({ session_id: 'chat-g', hook_event_name: 'PreToolUse', cwd, tool_name, tool_input });
 
-export const hintText = (bot, n) => `agent-msg: ${n} unread for ${bot}`;
+export const hintText = (bot, n) => `heyfleet: ${n} unread for ${bot}`;
 export const promptHint = (bot, n) =>
   JSON.stringify({ hookSpecificOutput: { hookEventName: 'UserPromptSubmit', additionalContext: hintText(bot, n) } });
 
@@ -276,7 +276,7 @@ export const promptHint = (bot, n) =>
 // server learns the calling chat from a ticket that the PreToolUse hook
 // chatHook puts into the call's input as chat_ticket.
 
-export const TOOL = (name) => `mcp__plugin_agent-msg_agent-msg__${name}`;
+export const TOOL = (name) => `mcp__plugin_heyfleet_heyfleet__${name}`;
 export const HEX32 = /^[0-9a-f]{32}$/;
 export const PREFIX = 'owner/mac-a/claude-code'; // makeHome's person/machine/harness
 export const chatsLog = (home) => path.join(agentDir(home), 'chats.log');

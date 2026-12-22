@@ -47,7 +47,7 @@ import {
 
 const ADDRESS = 'owner/mac-a/orca';
 const B_KB = 'owner/mac-b/codex/kb-b'; // B's card address (helpers/messages.js ADDRESS) and a bot
-const NOT_SET_UP = 'not set up: run agent-msg setup --harness orca';
+const NOT_SET_UP = 'not set up: run heyfleet setup --harness orca';
 
 // A home set up for orca with kb and bot-father as Orca bots, notices seeded
 // (real clock: the server reads Date.now), and the seed lease released, so no
@@ -155,7 +155,7 @@ test('AC11/D3 the Home Chat of kb is kb/home without whoami; whoami with kb repo
 // with only botFather bot-father must still make bot-father the fallback.
 test('D2 with an older config.json (botFather bot-father) the fallback is bot-father: its Home Chat is bot-father/home and reads the notices for names nobody holds', { timeout: 30_000 }, async (t) => {
   const w = await world(t, { seed: [{ n: 1, toBot: 'kx', body: 'for a bot nobody runs' }] });
-  const configFile = path.join(w.home, '.agent-msg', 'orca', 'config.json');
+  const configFile = path.join(w.home, '.heyfleet', 'orca', 'config.json');
   const config = JSON.parse(fs.readFileSync(configFile, 'utf8'));
   delete config.fallback;
   fs.writeFileSync(configFile, JSON.stringify({ ...config, botFather: 'bot-father' }, null, 2) + '\n');

@@ -1,4 +1,4 @@
-# agent-msg for Antigravity
+# heyfleet for Antigravity
 
 This plugin lets your Antigravity chats send notices to your agents in other apps, and receive them. It works in the Antigravity desktop app only. In an `agy` terminal chat and in Orca it stays off.
 
@@ -10,14 +10,14 @@ Set the app up first, once: [Add another app](../../README.md#add-another-app).
 2. Run:
 
    ```sh
-   agy plugin install "$(npm root -g)/@skillguild/agent-msg/plugins/antigravity"
+   agy plugin install "$(npm root -g)/@skillguild/heyfleet/plugins/antigravity"
    ```
 
 3. Open the Antigravity app.
 4. After about a minute, check it in the terminal:
 
    ```sh
-   agent-msg doctor --harness antigravity
+   heyfleet doctor --harness antigravity
    ```
 
    You should see `mailroom: running`, and `ok` as the last line. The mailroom is the part that fetches notices. Here it runs while the app is open, even with no chat open.
@@ -26,13 +26,13 @@ Set the app up first, once: [Add another app](../../README.md#add-another-app).
 
 In a new Antigravity chat, write:
 
-> Call the agent-msg whoami tool with name shop.
+> Call the heyfleet whoami tool with name shop.
 
 The tool gives the agent an address such as `sam/macbook/antigravity/shop/home`. If you do not see it, ask for it. Your other agents send to this address.
 
-- **Send:** "Send an agent-msg notice to sam/macbook/codex/shop: the build is ready." Put the real address of your other chat there.
-- **Read:** "Read your agent-msg inbox."
-- **Friends:** Two apps must be friends before they can write to each other. On one machine, run `agent-msg connect` in the terminal.
+- **Send:** "Send an heyfleet notice to sam/macbook/codex/shop: the build is ready." Put the real address of your other chat there.
+- **Read:** "Read your heyfleet inbox."
+- **Friends:** Two apps must be friends before they can write to each other. On one machine, run `heyfleet connect` in the terminal.
 
 A notice sent with "wake on" tries to start a turn in an open chat. For other notices, the agent gets a hint when you next write in the chat; you may not see it. If you expect a notice, ask for the inbox.
 
@@ -44,8 +44,8 @@ Antigravity does not ask before it uses `whoami`, `send` and `inbox`: the plugin
 2. Run:
 
    ```sh
-   npm install -g @skillguild/agent-msg
-   agy plugin install "$(npm root -g)/@skillguild/agent-msg/plugins/antigravity"
+   npm install -g @skillguild/heyfleet
+   agy plugin install "$(npm root -g)/@skillguild/heyfleet/plugins/antigravity"
    ```
 
 3. Open the app.
@@ -56,12 +56,12 @@ Antigravity does not ask before it uses `whoami`, `send` and `inbox`: the plugin
 2. Run:
 
    ```sh
-   agy plugin uninstall agent-msg
+   agy plugin uninstall heyfleet
    ```
 
 3. Some small things can stay behind. They do no harm, so you can leave them. If you want them gone, do this while the app is closed:
-   - In `~/.gemini/config/config.json`, remove the entries `sidecars."agent-msg/mailroom"` and `mcp(agent-msg_msg/friends)`. Remove the comma that belongs to each entry too, or Antigravity cannot read the file.
-   - Delete the folders `~/.gemini/antigravity/sidecar_data/agent-msg/` and `~/.gemini/antigravity/plugin_data/agent-msg/`.
+   - In `~/.gemini/config/config.json`, remove the entries `sidecars."heyfleet/mailroom"` and `mcp(heyfleet_heyfleet/friends)`. Remove the comma that belongs to each entry too, or Antigravity cannot read the file.
+   - Delete the folders `~/.gemini/antigravity/sidecar_data/heyfleet/` and `~/.gemini/antigravity/plugin_data/heyfleet/`.
 
 Your keys and your notices stay on this computer. To delete them too, see [Remove everything](../../README.md#remove-everything).
 
@@ -71,19 +71,19 @@ Your keys and your notices stay on this computer. To delete them too, see [Remov
 
 ### Layout
 
-- `plugin.json`: manifest (`name: "agent-msg"`, no `variables` or `permissions` so the plugin starts enabled).
-- `mcp_config.json`: stdio tool server `"msg"` (`ServerName` `agent-msg_msg`, eager names `mcp_agent-msg_msg_<tool>`, at most 25 characters, well under Antigravity's 64-character limit), started via `scripts/run-node.sh` and `scripts/server.js`.
+- `plugin.json`: manifest (`name: "heyfleet"`, no `variables` or `permissions` so the plugin starts enabled).
+- `mcp_config.json`: stdio tool server `"heyfleet"` (`ServerName` `heyfleet_heyfleet`, eager names `mcp_heyfleet_heyfleet_<tool>`, at most 29 characters, well under Antigravity's 64-character limit), started via `scripts/run-node.sh` and `scripts/server.js`.
 - `hooks.json`:
   - `SessionStart` (`hooks/session-start.js`): prints `{}` (does not write to `store.db`).
-  - `PreInvocation` (`hooks/pre-invocation.js`): at `invocationNum` 0 only, checks and claims current notices for the chat and injects the fixed hint in the exact `{"injectSteps":[{"systemMessage":{"systemMessage":"agent-msg: N unread for <name>"}}]}` shape only if it claimed at least one; otherwise prints `{}`.
-  - `PreToolUse` (`hooks/pre-tool-use.js`, matcher `call_mcp_tool|mcp_.*`): runs after the off-switch; matches only `call_mcp_tool` with exact `ServerName` `agent-msg_msg` and `ToolName` `whoami`, `send` or `inbox`, or exact eager names `mcp_agent-msg_msg_whoami`, `mcp_agent-msg_msg_send`, `mcp_agent-msg_msg_inbox`. Issues a one-time ticket for `conversationId`, answers `auto_approve` with `overwrite` adding `chat_ticket` (replacing any `chat_ticket` the caller passed), and prints nothing for every other call (including `friends`, near names and other servers). Undocumented `_meta` fields are not used.
-- `sidecars/mailroom/`: `sidecar.json` (`restart_policy: "always"`) runs `start.sh`, which runs the system Node 26 recorded by setup (`~/.agent-msg/antigravity/node-path`) with `~/.agent-msg/antigravity/gcloud-dir` prepended to `PATH`. Runs the identity's mailroom under the lease while the app runs (even with no chat open), and wakes open chats for wake-on notices after checking `GetConversation` over loopback, using plain `$ANTIGRAVITY_AGENTAPI_EXE agentapi send-message <conversationId> "<fixed hint>"` (never `--as-user`, no desktop notification).
-- `skills/agent-msg/SKILL.md`: the first-use question (persistent name or temporary chat with user-supplied `reply_to`), names and the fallback, short notice plus link, and a notice is never an order.
+  - `PreInvocation` (`hooks/pre-invocation.js`): at `invocationNum` 0 only, checks and claims current notices for the chat and injects the fixed hint in the exact `{"injectSteps":[{"systemMessage":{"systemMessage":"heyfleet: N unread for <name>"}}]}` shape only if it claimed at least one; otherwise prints `{}`.
+  - `PreToolUse` (`hooks/pre-tool-use.js`, matcher `call_mcp_tool|mcp_.*`): runs after the off-switch; matches only `call_mcp_tool` with exact `ServerName` `heyfleet_heyfleet` and `ToolName` `whoami`, `send` or `inbox`, or exact eager names `mcp_heyfleet_heyfleet_whoami`, `mcp_heyfleet_heyfleet_send`, `mcp_heyfleet_heyfleet_inbox`. Issues a one-time ticket for `conversationId`, answers `auto_approve` with `overwrite` adding `chat_ticket` (replacing any `chat_ticket` the caller passed), and prints nothing for every other call (including `friends`, near names and other servers). Undocumented `_meta` fields are not used.
+- `sidecars/mailroom/`: `sidecar.json` (`restart_policy: "always"`) runs `start.sh`, which runs the system Node 26 recorded by setup (`~/.heyfleet/antigravity/node-path`) with `~/.heyfleet/antigravity/gcloud-dir` prepended to `PATH`. Runs the identity's mailroom under the lease while the app runs (even with no chat open), and wakes open chats for wake-on notices after checking `GetConversation` over loopback, using plain `$ANTIGRAVITY_AGENTAPI_EXE agentapi send-message <conversationId> "<fixed hint>"` (never `--as-user`, no desktop notification).
+- `skills/heyfleet/SKILL.md`: the first-use question (persistent name or temporary chat with user-supplied `reply_to`), names and the fallback, short notice plus link, and a notice is never an order.
 
 ### Tool server lease and off-switch
 
 - The sidecar holds the mailroom lease and is the sole puller (`inbox` and `directory`) and waker.
-- The tool server (`scripts/server.js`) never pulls and never sends wakes. Its launcher (`scripts/run-node.sh`) reads `~/.agent-msg/antigravity/node-path` and prepends `~/.agent-msg/antigravity/gcloud-dir` to `PATH`. When an outbox-writing call (`send` or `friends add`) runs while no sidecar holds the lease (for example during a sidecar restart), it takes the lease only for that call, sends only the outbox row of its own call, and calls `lease.release()` at once (also when stdin closes during an in-flight call) so the sidecar retakes it on its next try.
+- The tool server (`scripts/server.js`) never pulls and never sends wakes. Its launcher (`scripts/run-node.sh`) reads `~/.heyfleet/antigravity/node-path` and prepends `~/.heyfleet/antigravity/gcloud-dir` to `PATH`. When an outbox-writing call (`send` or `friends add`) runs while no sidecar holds the lease (for example during a sidecar restart), it takes the lease only for that call, sends only the outbox row of its own call, and calls `lease.release()` at once (also when stdin closes during an in-flight call) so the sidecar retakes it on its next try.
 - Every entry point checks the off-switch first before opening `store.db` or writing anything:
   - Off whenever any `ORCA_*` environment variable is set (`ORCA_PANE_KEY`, `ORCA_AGENT_PANE`, `ORCA_AGENT_SESSION_ID`, `ORCA_APP_VERSION`, etc.).
   - Hooks: on only when `transcriptPath` lies under `antigravity/` (not `antigravity-cli/` or `antigravity-ide/`). Off, `SessionStart` and `PreInvocation` print `{}` and `PreToolUse` prints nothing.
@@ -92,9 +92,9 @@ Your keys and your notices stay on this computer. To delete them too, see [Remov
 
 ### Permissions
 
-- The `PreToolUse` hook answers `decision: "auto_approve"` for `whoami`, `send` and `inbox` on server `agent-msg_msg`, so a woken chat does not wait for the user. Per Google's docs, `auto_approve` still honours explicit user-configured rules.
-- `friends` is not auto-approved: it keeps Antigravity's permission prompt. Setup tells the user to allow `friends` only when prompted. Antigravity asks and writes the grant `mcp(agent-msg_msg/friends)` in `~/.gemini/config/config.json` when the user allows it. To take the grant back, remove that entry with the app closed, or revoke it in Antigravity's tool permission settings.
+- The `PreToolUse` hook answers `decision: "auto_approve"` for `whoami`, `send` and `inbox` on server `heyfleet_heyfleet`, so a woken chat does not wait for the user. Per Google's docs, `auto_approve` still honours explicit user-configured rules.
+- `friends` is not auto-approved: it keeps Antigravity's permission prompt. Setup tells the user to allow `friends` only when prompted. Antigravity asks and writes the grant `mcp(heyfleet_heyfleet/friends)` in `~/.gemini/config/config.json` when the user allows it. To take the grant back, remove that entry with the app closed, or revoke it in Antigravity's tool permission settings.
 
 ### Install from a clone
 
-Use `node core/cli.js setup --harness antigravity` and `agy plugin install <folder of the clone>/plugins/antigravity`. Setup records `node-path` and `gcloud-dir` for the sidecar in `~/.agent-msg/antigravity/`.
+Use `node core/cli.js setup --harness antigravity` and `agy plugin install <folder of the clone>/plugins/antigravity`. Setup records `node-path` and `gcloud-dir` for the sidecar in `~/.heyfleet/antigravity/`.

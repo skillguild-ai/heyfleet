@@ -23,7 +23,7 @@
 //
 // Two identities in two scratch homes, joined by the in-memory fake Google
 // (test/core/helpers/google.js), exchange notices through the MCP tools, as
-// test/core/tool-server.test.js does. No network, never the real ~/.agent-msg.
+// test/core/tool-server.test.js does. No network, never the real ~/.heyfleet.
 
 process.env.TZ = 'UTC'; // the inbox wrapper prints the local time
 
@@ -86,7 +86,7 @@ test('R2/R3 off outside the app or under Orca: initialize works, no tools, no ma
       assert.equal(server.mailroom, null, `${name}: mailroom`);
       const init = await client.initialize();
       assert.ok(init.result, `${name}: initialize answered`);
-      assert.equal(init.result.serverInfo.name, 'agent-msg', `${name}: server name`);
+      assert.equal(init.result.serverInfo.name, 'heyfleet', `${name}: server name`);
       assert.deepEqual((await client.request('tools/list')).result.tools, [], `${name}: no tools`);
     } finally {
       client.end();
@@ -124,7 +124,7 @@ test('R3/R6/R7 the server started as mcp.json says, under the test runner, lists
   const set = makeHome(s, 'home', 'codex', { machine: 'mac-b', account: 'b-msg@example.com' });
   const before = listTree(set.home);
   const mcp = JSON.parse(fs.readFileSync(path.join(pluginDir, 'mcp.json'), 'utf8'));
-  const entry = mcp.mcpServers['agent-msg'];
+  const entry = mcp.mcpServers['heyfleet'];
   // No ORCA_ variable: the parent (this test's node) is what keeps it off.
   const child = spawn(path.resolve(pluginDir, entry.command), entry.args ?? [], {
     cwd: pluginDir,
@@ -142,7 +142,7 @@ test('R3/R6/R7 the server started as mcp.json says, under the test runner, lists
   const client = mcpClient(child.stdin, child.stdout, { timeoutMs: 10_000 });
   try {
     const init = await client.initialize();
-    assert.equal(init.result.serverInfo.name, 'agent-msg');
+    assert.equal(init.result.serverInfo.name, 'heyfleet');
     assert.deepEqual((await client.request('tools/list')).result.tools, []);
   } catch (error) {
     error.message += `\nstderr: ${stderr}`;
@@ -259,7 +259,7 @@ test('R1/R5 Claude Code to the Codex app: a wake-on notice to a bound bot queues
     const created = JSON.parse(checkA.db.prepare(`SELECT payload FROM outbox WHERE kind = 'notice' ORDER BY seq LIMIT 1`).get().payload).created;
     const read = await B.client.text('inbox', fromChat('chat-kb', 'inbox', {}));
     const [head, wrap, ...rest] = read.split('\n');
-    assert.ok(head.startsWith(`[agent-msg notice — from ${a.address}/kb-a`), head);
+    assert.ok(head.startsWith(`[heyfleet notice — from ${a.address}/kb-a`), head);
     for (const part of [`reply to ${replyTo}`, `account ${a.account}`, `sent ${sentAt(created)}`]) assert.ok(head.includes(part), `${part}: ${head}`);
     assert.ok(!head.includes('for kb'), `no addressee: kb is the calling chat's own bot: ${head}`);
     assert.equal(wrap, WRAP);

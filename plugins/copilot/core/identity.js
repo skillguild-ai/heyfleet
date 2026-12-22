@@ -1,5 +1,5 @@
 // The identity of one harness on one machine (design.md "On each machine"):
-// ~/.agent-msg/<harness>/identity.json holds the identity id and three
+// ~/.heyfleet/<harness>/identity.json holds the identity id and three
 // 32-byte seeds (X-Wing, Ed25519, ML-DSA-65), plus after a key rotation
 // `previous: { xwingSeed, rotatedAt }` for opening in-flight mail only (no
 // old signing seeds stay on disk). Only the owner may read it: mode 0600 on
@@ -25,11 +25,11 @@ const FIELDS = [
 ];
 const WINDOWS = process.platform === 'win32';
 
-export function agentMsgDir(harness, { home } = {}) {
+export function heyfleetDir(harness, { home } = {}) {
   if (typeof harness !== 'string' || !HARNESS.test(harness)) {
     throw new TypeError('harness must be lowercase letters, digits and dashes');
   }
-  return path.join(home ?? os.homedir(), '.agent-msg', harness);
+  return path.join(home ?? os.homedir(), '.heyfleet', harness);
 }
 
 export function loadOrCreateIdentity(dir) {
@@ -44,7 +44,7 @@ export function loadOrCreateIdentity(dir) {
 
 function identityError(message) {
   const error = new Error(message);
-  error.code = 'AGENT_MSG_IDENTITY';
+  error.code = 'HEYFLEET_IDENTITY';
   return error;
 }
 

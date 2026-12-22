@@ -101,7 +101,7 @@ export function mcpClient(toServer, fromServer, { timeoutMs = 10_000 } = {}) {
       const reply = await client.request('initialize', {
         protocolVersion: '2025-06-18',
         capabilities: {},
-        clientInfo: { name: 'agent-msg-test', version: '0' },
+        clientInfo: { name: 'heyfleet-test', version: '0' },
       });
       client.notify('notifications/initialized');
       return reply;

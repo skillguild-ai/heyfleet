@@ -39,7 +39,7 @@ const INBOX = `inbox-${idText(A.id)}`;
 const DIR = `dir-${idText(A.id)}`;
 const ADDRESS_A = 'owner/mac-a/claude-code';
 const ROBOT = 'mac-a-msg@my-gcp-project.iam.gserviceaccount.com';
-const PROJECT = 'agent-msg-test';
+const PROJECT = 'heyfleet-test';
 const FAST = { takeoverMs: 300, renewMs: 50, acquireEveryMs: 30, pollMs: 20, retryMs: 100, minEmptyGapMs: 10 };
 const T = { timeout: 30_000 };
 const TOKENS = {
@@ -371,7 +371,7 @@ test('errors that are not a lost lease go to onError and the loops go on', T, as
     await waitFor(() => pullsOf(room, INBOX) >= 3, { timeoutMs: 10_000, what: 'the inbox loop to go on' });
     await waitFor(() => pullsOf(room, DIR) >= 3, { timeoutMs: 10_000, what: 'the directory loop to go on' });
     assert.equal(room.m.state, 'active');
-    assert.ok(room.errors.every((e) => e?.code !== 'AGENT_MSG_LEASE_LOST'), 'no lost-lease error reported');
+    assert.ok(room.errors.every((e) => e?.code !== 'HEYFLEET_LEASE_LOST'), 'no lost-lease error reported');
   });
 });
 

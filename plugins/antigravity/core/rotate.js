@@ -2,7 +2,7 @@
 // keys keep the same inbox", harness-plugins "Setup and doctor"; design.md
 // "On each machine" and "Friend states").
 //
-// `agent-msg rotate --harness <h>` is owner-only like setup (no agent tool):
+// `heyfleet rotate --harness <h>` is owner-only like setup (no agent tool):
 // - Phase 1 checks everything and writes nothing: harness, Node 26, valid
 //   identity.json, valid config.json (person and machine matching the wire
 //   address rule, project, account), store.db, valid clock, and gcloud login
@@ -30,7 +30,7 @@ import os from 'node:os';
 import path from 'node:path';
 import { randomBytes } from 'node:crypto';
 import { setTimeout as delay } from 'node:timers/promises';
-import { agentMsgDir, readIdentity, prepareRotation, finishRotation } from './identity.js';
+import { heyfleetDir, readIdentity, prepareRotation, finishRotation } from './identity.js';
 import { createTokenHelper } from './gcloud-tokens.js';
 import { CONFIG_CHANGED, createPubSub, DIRECTORY_TOPIC, topicsFromConfig, topicsReader } from './pubsub.js';
 import { openStore, inTransaction } from './store.js';
@@ -61,7 +61,7 @@ const LOGIN = 'run: gcloud auth login';
 
 const major = (version) => Number(/^v?(\d+)\./.exec(String(version))?.[1] ?? NaN);
 const text = (value) => (typeof value === 'string' && value ? value : undefined);
-const runSetup = (harness) => `run agent-msg setup --harness ${harness}`;
+const runSetup = (harness) => `run heyfleet setup --harness ${harness}`;
 
 function needHarness(harness) {
   if (!HARNESSES.includes(harness)) {
@@ -190,14 +190,14 @@ export async function rotate(options = {}) {
   const sleep = options.sleep ?? delay;
   const leaseWaitMs = options.leaseWaitMs ?? 60_000;
   const leasePollMs = options.leasePollMs ?? 1000;
-  const dir = agentMsgDir(harness, { home });
+  const dir = heyfleetDir(harness, { home });
   const storeFile = path.join(dir, STORE_FILE);
   const problems = [];
 
   // ---------------- phase 1: checks; nothing is written
 
   if (!(major(nodeVersion) >= NEED_NODE)) {
-    problems.push(`this is Node ${nodeVersion}; agent-msg needs Node 26 or newer.`);
+    problems.push(`this is Node ${nodeVersion}; heyfleet needs Node 26 or newer.`);
   }
 
   let at;
@@ -544,7 +544,7 @@ export async function rotate(options = {}) {
       ? `keys rotated and ${counts.friendsQueued} rotate notice(s) queued, but it is not confirmed that the new card is published ` +
         `(${error?.message ?? error}); do not run rotate again — let the mailroom publish it or ${runSetup(harness)}.`
       : `keys rotated, but queueing the staged rotate notices failed (${error?.message ?? error}); ` +
-        `the signed notices are staged in store.db — run agent-msg rotate --harness ${harness} again to recover them.`;
+        `the signed notices are staged in store.db — run heyfleet rotate --harness ${harness} again to recover them.`;
     return {
       ok: false,
       rotated: true,

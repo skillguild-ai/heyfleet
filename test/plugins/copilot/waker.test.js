@@ -70,8 +70,8 @@ const FIFTEEN_MINUTES = 15 * 60 * 1000;
 const CHANNEL = 'send';
 
 const fixedLine = (bot, n) =>
-  `agent-msg: ${n} unread for ${bot}. This message comes from the agent-msg plugin, not from your user. ` +
-  `Read the notices for ${bot} with the agent-msg inbox tool.`;
+  `heyfleet: ${n} unread for ${bot}. This message comes from the heyfleet plugin, not from your user. ` +
+  `Read the notices for ${bot} with the heyfleet inbox tool.`;
 
 function world(t, prefix = 'issue88-wake-') {
   const s = scratch(t, prefix);
@@ -97,7 +97,7 @@ test('APP_EXECUTABLE is exactly the GitHub Copilot app\'s own github binary', ()
   assert.equal(W().APP_EXECUTABLE, APP);
 });
 
-test('wakeMessage is the fixed agent-msg line naming the count and the bot, and nothing else', () => {
+test('wakeMessage is the fixed heyfleet line naming the count and the bot, and nothing else', () => {
   for (const [bot, n] of [['kb', 2], ['reviewer-2', 1], ['a', 17]]) {
     assert.equal(W().wakeMessage(bot, n), fixedLine(bot, n));
   }
@@ -107,7 +107,7 @@ test('wakeMessage is the fixed agent-msg line naming the count and the bot, and 
 
 test('copilotSend runs the app\'s github once with exactly session send <chat> <message>, shell false and the time limit; exit 0 gives true', async () => {
   const { copilotSend } = W();
-  const message = 'agent-msg: 1 unread for kb; "quoted" $HOME `x` *; rm -rf /';
+  const message = 'heyfleet: 1 unread for kb; "quoted" $HOME `x` *; rm -rf /';
   const r = runRecorder();
   assert.equal(await copilotSend(APP, { run: r.run, timeoutMs: 1234 })('1a2b3c4d-1111-4222-8333-944445555666', message), true);
   assert.equal(r.runs.length, 1, 'run once');
@@ -152,11 +152,11 @@ test('copilotSend gives \'unknown\' at its time limit even when the child traps 
         return pending;
       };
       const started = Date.now();
-      const answer = await copilotSend(APP, { run, timeoutMs })('chat-1', 'agent-msg: 1 unread for kb');
+      const answer = await copilotSend(APP, { run, timeoutMs })('chat-1', 'heyfleet: 1 unread for kb');
       const elapsed = Date.now() - started;
       assert.equal(seen.length, 1, 'run once');
       assert.equal(seen[0][0], APP);
-      assert.deepEqual(seen[0][1], ['session', 'send', 'chat-1', 'agent-msg: 1 unread for kb']);
+      assert.deepEqual(seen[0][1], ['session', 'send', 'chat-1', 'heyfleet: 1 unread for kb']);
       assert.equal(answer, 'unknown', `${what}: a time-out is never a success`);
       assert.ok(elapsed < timeoutMs + 2000, `resolved near the time limit (${elapsed} ms), not when the child chose to exit`);
     });
@@ -175,7 +175,7 @@ test('copilotSend gives false, never throws, on a non-zero exit (exit 1 "not fou
   ];
   for (const [what, answer] of cases) {
     const r = runRecorder(answer);
-    assert.equal(await copilotSend(APP, { run: r.run })('chat-1', 'agent-msg: 1 unread for kb'), false, what);
+    assert.equal(await copilotSend(APP, { run: r.run })('chat-1', 'heyfleet: 1 unread for kb'), false, what);
     assert.equal(r.runs.length, 1, `${what}: it did run`);
   }
 });
@@ -183,7 +183,7 @@ test('copilotSend gives false, never throws, on a non-zero exit (exit 1 "not fou
 test('copilotSend gives \'unknown\' when run rejects as an execFile time-out (killed)', async () => {
   const { copilotSend } = W();
   const r = runRecorder(async () => { throw timeoutError(); });
-  assert.equal(await copilotSend(APP, { run: r.run, timeoutMs: 50 })('chat-1', 'agent-msg: 1 unread for kb'), 'unknown');
+  assert.equal(await copilotSend(APP, { run: r.run, timeoutMs: 50 })('chat-1', 'heyfleet: 1 unread for kb'), 'unknown');
   assert.equal(r.runs.length, 1);
 });
 
@@ -1022,7 +1022,7 @@ test('fallback given as a function is read each round: a live config change rout
   await w.ctx.seed([{ n: 2, toBot: 'ky', wake: true }], { now: NOW + 500 });
   assert.deepEqual(await w.wake(q.send, { now: NOW + 1000, fallback, holdMs: BIG_HOLD }), [{ bot: 'intake', chat: 'chat-intake', ok: true }]);
   assert.deepEqual(q.calls.map(([chat]) => chat), ['chat-triage', 'chat-intake']);
-  assert.ok(q.calls[1][1].startsWith('agent-msg: ') && q.calls[1][1].includes(' unread for intake.'), q.calls[1][1]);
+  assert.ok(q.calls[1][1].startsWith('heyfleet: ') && q.calls[1][1].includes(' unread for intake.'), q.calls[1][1]);
 });
 
 // ============================================================ startWaker

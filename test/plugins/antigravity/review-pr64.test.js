@@ -211,7 +211,7 @@ test('R1: runOutboxRequest handles DEFER, inCommit (pending vs cancelled), and r
         return { status: 'stale' };
       });
     }),
-    (e) => e.code === 'AGENT_MSG_LEASE_LOST',
+    (e) => e.code === 'HEYFLEET_LEASE_LOST',
   );
   assert.equal(retakeFnRan, 0);
   assert.equal(storeA.getState('r1-retake'), null);

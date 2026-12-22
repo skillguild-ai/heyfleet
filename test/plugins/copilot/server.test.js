@@ -44,8 +44,8 @@ const B_ADDRESS = 'owner/mac-b/codex'; // the friend B of a seeded store
 const T = { timeout: 60_000 };
 
 const fixedLine = (name, n) =>
-  `agent-msg: ${n} unread for ${name}. This message comes from the agent-msg plugin, not from your user. ` +
-  `Read the notices for ${name} with the agent-msg inbox tool.`;
+  `heyfleet: ${n} unread for ${name}. This message comes from the heyfleet plugin, not from your user. ` +
+  `Read the notices for ${name} with the heyfleet inbox tool.`;
 
 // ============================================================ off
 
@@ -64,7 +64,7 @@ async function dueHome(t) {
 async function assertOff({ server, client, pubsub, sent }, { home, before, name }) {
   assert.equal(server.on, false, `${name}: on`);
   assert.equal(server.mailroom, null, `${name}: mailroom`);
-  assert.equal((await client.initialize()).result?.serverInfo?.name, 'agent-msg', `${name}: initialize`);
+  assert.equal((await client.initialize()).result?.serverInfo?.name, 'heyfleet', `${name}: initialize`);
   assert.deepEqual((await client.request('tools/list')).result.tools, [], `${name}: no tools`);
   for (const tool of TOOL_NAMES) {
     const reply = await client.request('tools/call', { name: tool, arguments: {} });
@@ -151,7 +151,7 @@ test('the real command of mcp.json, run under the test runner: no tools, nothing
   fs.mkdirSync(noPrograms);
   const before = homeState(b.home);
 
-  const { command, args = [], cwd } = JSON.parse(fs.readFileSync(path.join(pluginDir, 'mcp.json'), 'utf8')).mcpServers['agent-msg'];
+  const { command, args = [], cwd } = JSON.parse(fs.readFileSync(path.join(pluginDir, 'mcp.json'), 'utf8')).mcpServers['heyfleet'];
   assert.equal(cwd, '${PLUGIN_ROOT}', 'set-up: the command runs in the plugin folder');
   const child = realSpawn(command, args, { cwd: pluginDir, env: { PATH: noPrograms, HOME: b.home }, stdio: ['pipe', 'pipe', 'pipe'] });
   let stderr = '';
@@ -166,7 +166,7 @@ test('the real command of mcp.json, run under the test runner: no tools, nothing
     const client = mcpClient(child.stdin, child.stdout, { timeoutMs: 30_000 });
     const early = ended.then((how) => { throw new Error(`the server ended early: ${JSON.stringify(how)}; stderr: ${stderr}`); });
     const talk = async () => {
-      assert.equal((await client.initialize()).result.serverInfo.name, 'agent-msg');
+      assert.equal((await client.initialize()).result.serverInfo.name, 'heyfleet');
       assert.deepEqual((await client.request('tools/list')).result.tools, []);
       const refused = await client.request('tools/call', { name: 'whoami', arguments: {} });
       assert.ok(refused.error || refused.result?.isError === true, 'a call is refused');
@@ -204,7 +204,7 @@ test('on but not set up (nothing there, or only one of the two files): four tool
       for (const tool of TOOL_NAMES) {
         const result = await client.call(tool, {});
         assert.equal(result.isError, true, `${name}: ${tool}`);
-        assert.match(result.content[0].text, /agent-msg setup --harness copilot/, `${name}: ${tool}`);
+        assert.match(result.content[0].text, /heyfleet setup --harness copilot/, `${name}: ${tool}`);
       }
       await close();
       assert.deepEqual(pubsub.calls, [], `${name}: no Google call`);
@@ -387,7 +387,7 @@ test('Claude Code to Copilot over the fake Google: a wake-on notice makes one se
     assert.equal(noticeState(p.storeB, quiet), 'unread');
 
     const [head, wrap, ...text] = (await p.B.from(CHAT_1, 'inbox')).split('\n');
-    assert.ok(head.startsWith(`[agent-msg notice — from ${p.a.address}/dev`), head);
+    assert.ok(head.startsWith(`[heyfleet notice — from ${p.a.address}/dev`), head);
     assert.ok(head.includes(`reply to ${p.replyTo}`), head);
     assert.equal(wrap, WRAP);
     assert.equal(text.join('\n'), body, 'the exact text');
@@ -542,7 +542,7 @@ test('with no send given, the server uses the app executable it was given: one t
   const written = [];
   const realWrite = process.stderr.write;
   t.mock.method(process.stderr, 'write', function write(chunk, ...rest) {
-    if (!String(chunk).includes('agent-msg')) return realWrite.call(process.stderr, chunk, ...rest);
+    if (!String(chunk).includes('heyfleet')) return realWrite.call(process.stderr, chunk, ...rest);
     written.push(String(chunk));
     return true;
   });

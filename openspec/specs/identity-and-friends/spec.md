@@ -8,7 +8,7 @@ Defines harness and chat identities, friend codes, directory cards, mutual frien
 
 ### Requirement: One identity per person, machine and harness, made by the owner
 
-The owner SHALL create an identity with one setup command (`agent-msg setup`, from the `@skillguild/agent-msg` npm package or a repo checkout) per machine and harness. Both Pub/Sub topics (default `messages` and `directory`, or the configured `--messages-topic` and `--directory-topic` names) SHALL already exist before setup runs, and setup SHALL NOT create topics. Setup SHALL check everything before it writes anything, including that the Google Cloud project ID is a standard project ID (6 to 30 lowercase letters, digits or hyphens, starting with a letter and not ending with a hyphen) and that both configured Pub/Sub topics exist. When one or both topics are missing, setup SHALL stop, write nothing, name every missing topic, and print the command that creates each (`gcloud pubsub topics create <name> --project <project>`, and `--message-retention-duration=31d` for the directory topic). When Google answers 403 (permission denied on `pubsub.topics.get`) for a topic, setup SHALL NOT stop for that alone; it SHALL go on and say in one line what could not be checked, without printing the owner's account name in that line or in missing-topic messages. Any other failure while checking a topic SHALL stop setup before writing anything. Setup SHALL be safe to run again: a repeat run, or a run after a half-finished one, keeps the same identity and keys, including when the topics cannot be read (403). An identity has a stable identity id of 128 random bits and four key pairs: X25519, ML-KEM-768, Ed25519 and ML-DSA-65. All chats in that harness on that machine share it. A name is addressed as `person/machine/harness/name`, optionally followed by `/chat`, and each part matches `[a-z0-9-]{1,32}`. Names are fixed: they are not renamed (owner, 2026-12-19, of bot names).
+The owner SHALL create an identity with one setup command (`heyfleet setup`, from the `@skillguild/heyfleet` npm package or a repo checkout) per machine and harness. Both Pub/Sub topics (default `messages` and `directory`, or the configured `--messages-topic` and `--directory-topic` names) SHALL already exist before setup runs, and setup SHALL NOT create topics. Setup SHALL check everything before it writes anything, including that the Google Cloud project ID is a standard project ID (6 to 30 lowercase letters, digits or hyphens, starting with a letter and not ending with a hyphen) and that both configured Pub/Sub topics exist. When one or both topics are missing, setup SHALL stop, write nothing, name every missing topic, and print the command that creates each (`gcloud pubsub topics create <name> --project <project>`, and `--message-retention-duration=31d` for the directory topic). When Google answers 403 (permission denied on `pubsub.topics.get`) for a topic, setup SHALL NOT stop for that alone; it SHALL go on and say in one line what could not be checked, without printing the owner's account name in that line or in missing-topic messages. Any other failure while checking a topic SHALL stop setup before writing anything. Setup SHALL be safe to run again: a repeat run, or a run after a half-finished one, keeps the same identity and keys, including when the topics cannot be read (403). An identity has a stable identity id of 128 random bits and four key pairs: X25519, ML-KEM-768, Ed25519 and ML-DSA-65. All chats in that harness on that machine share it. A name is addressed as `person/machine/harness/name`, optionally followed by `/chat`, and each part matches `[a-z0-9-]{1,32}`. Names are fixed: they are not renamed (owner, 2026-12-19, of bot names).
 
 #### Scenario: Setup twice
 
@@ -52,8 +52,8 @@ The owner SHALL create an identity with one setup command (`agent-msg setup`, fr
 
 #### Scenario: Installed from npm
 
-- **WHEN** the owner installs `@skillguild/agent-msg` from npm without checking out the repo
-- **THEN** the `agent-msg` command SHALL provide `setup`, `doctor`, `rotate` and `connect`
+- **WHEN** the owner installs `@skillguild/heyfleet` from npm without checking out the repo
+- **THEN** the `heyfleet` command SHALL provide `setup`, `doctor`, `rotate` and `connect`
 
 ### Requirement: A chat's identity, set once with whoami
 
@@ -110,7 +110,7 @@ No tool, hook, log or error message SHALL print or return a private key or a Goo
 
 ### Requirement: Friend code
 
-An identity's friend code SHALL be the RFC 4648 base32 encoding (uppercase, no padding) of SHA-256 over its identity id and its four raw public keys, in the order fixed in design.md. It is 52 characters long. Adding a friend SHALL need the whole code. The owner gets a peer's code from that peer's `whoami` or setup, never from a card. On one machine, `agent-msg connect` derives each peer's code from that peer's own files and never from a card.
+An identity's friend code SHALL be the RFC 4648 base32 encoding (uppercase, no padding) of SHA-256 over its identity id and its four raw public keys, in the order fixed in design.md. It is 52 characters long. Adding a friend SHALL need the whole code. The owner gets a peer's code from that peer's `whoami` or setup, never from a card. On one machine, `heyfleet connect` derives each peer's code from that peer's own files and never from a card.
 
 #### Scenario: Known answer
 
@@ -143,7 +143,7 @@ Each mailroom SHALL publish its identity's card to the directory and refresh it 
 
 ### Requirement: Mutual friend add
 
-Friends SHALL be made either by both owners adding each other's whole code, which is the only owner action for a remote peer, or on one machine by running `agent-msg connect`. Adding a code SHALL make the mailroom send that identity a signed and sealed hello, which names both codes and a request id. A side SHALL record the other as a friend when its own owner has added the other's code and one of two things has arrived from the other, naming both current codes and created after this side's last removal of the other (any time if never removed): a hello, or an acceptance of this side's current outstanding request. The order of the add and the hello SHALL NOT matter. Once recorded, the friendship SHALL stay until removed. A mailroom that receives a hello from a code its owner already added SHALL answer with an acceptance naming both codes and that request id. It SHALL store the friendship and the owed acceptance together, so a crash cannot lose the reply. A hello from a code not yet added SHALL be kept as pending: at most one per identity (the one with the latest signed creation time; an older or equal one is not kept), with expired ones deleted before another is stored, its expiry no later than seven days after receipt, and at most 1,000 in all; over 1,000, the new hello SHALL NOT be kept and the result SHALL say so. A pending hello SHALL never reach a chat. When the owner adds that code, the side SHALL become friends on it and answer it, if it is unexpired and was created after the last removal. While a pair is not yet friends, `send` SHALL refuse with "not friends yet". A notice from an identity whose code the owner has not added SHALL be logged and dropped, and when its signatures verify against that identity's card, the same message SHALL be refused again if it is delivered again, even after a later add. Because Pub/Sub does not keep order, a notice from an identity whose code the owner has added, but that is not a friend yet, SHALL wait: at most 50 per identity and 1,000 in all, until the earlier of its expiry and seven days after receipt. When the friendship is recorded by hello or acceptance, only unexpired, nonduplicate waiting notices with valid signatures against the friend's currently pinned keys and valid text SHALL become unread mail in the same step, and expired, duplicate or invalid ones SHALL be dropped and logged (for `agent-msg connect`, the same check runs at the next round of that identity's mailroom; no card need exist). A removal or its expiry SHALL drop a waiting notice, and it SHALL never reach a chat while it waits. While a peer stays `added`, the mailroom SHALL send a repeated hello every 6 hours whenever the previous hello has finished and was queued at least 6 hours ago, with a fresh message id naming the same request id, our current code, and the peer's added code. A new add by the owner SHALL cancel any unsent hello to that peer in the same step before queueing the new hello, so there is never more than one unsent hello per peer. When a mailroom receives a repeated hello for a request it already answered or still owes an answer for, it SHALL keep at most one pending acceptance for that peer and request, replacing it with both current codes.
+Friends SHALL be made either by both owners adding each other's whole code, which is the only owner action for a remote peer, or on one machine by running `heyfleet connect`. Adding a code SHALL make the mailroom send that identity a signed and sealed hello, which names both codes and a request id. A side SHALL record the other as a friend when its own owner has added the other's code and one of two things has arrived from the other, naming both current codes and created after this side's last removal of the other (any time if never removed): a hello, or an acceptance of this side's current outstanding request. The order of the add and the hello SHALL NOT matter. Once recorded, the friendship SHALL stay until removed. A mailroom that receives a hello from a code its owner already added SHALL answer with an acceptance naming both codes and that request id. It SHALL store the friendship and the owed acceptance together, so a crash cannot lose the reply. A hello from a code not yet added SHALL be kept as pending: at most one per identity (the one with the latest signed creation time; an older or equal one is not kept), with expired ones deleted before another is stored, its expiry no later than seven days after receipt, and at most 1,000 in all; over 1,000, the new hello SHALL NOT be kept and the result SHALL say so. A pending hello SHALL never reach a chat. When the owner adds that code, the side SHALL become friends on it and answer it, if it is unexpired and was created after the last removal. While a pair is not yet friends, `send` SHALL refuse with "not friends yet". A notice from an identity whose code the owner has not added SHALL be logged and dropped, and when its signatures verify against that identity's card, the same message SHALL be refused again if it is delivered again, even after a later add. Because Pub/Sub does not keep order, a notice from an identity whose code the owner has added, but that is not a friend yet, SHALL wait: at most 50 per identity and 1,000 in all, until the earlier of its expiry and seven days after receipt. When the friendship is recorded by hello or acceptance, only unexpired, nonduplicate waiting notices with valid signatures against the friend's currently pinned keys and valid text SHALL become unread mail in the same step, and expired, duplicate or invalid ones SHALL be dropped and logged (for `heyfleet connect`, the same check runs at the next round of that identity's mailroom; no card need exist). A removal or its expiry SHALL drop a waiting notice, and it SHALL never reach a chat while it waits. While a peer stays `added`, the mailroom SHALL send a repeated hello every 6 hours whenever the previous hello has finished and was queued at least 6 hours ago, with a fresh message id naming the same request id, our current code, and the peer's added code. A new add by the owner SHALL cancel any unsent hello to that peer in the same step before queueing the new hello, so there is never more than one unsent hello per peer. When a mailroom receives a repeated hello for a request it already answered or still owes an answer for, it SHALL keep at most one pending acceptance for that peer and request, replacing it with both current codes.
 
 #### Scenario: Either order, or at the same time
 
@@ -218,7 +218,7 @@ Friends SHALL be made either by both owners adding each other's whole code, whic
 #### Scenario: Asking again after a key change
 
 - **WHEN** A stays `added`, changes its keys, and sends a repeated hello while B already lists A as `friend` under A's older code
-- **THEN** B SHALL refuse A's repeated hello for code mismatch, and the owner SHALL recover by removing A on B and adding A's new code (or running `agent-msg connect` when both are on one machine)
+- **THEN** B SHALL refuse A's repeated hello for code mismatch, and the owner SHALL recover by removing A on B and adding A's new code (or running `heyfleet connect` when both are on one machine)
 
 #### Scenario: Send to an added peer
 
@@ -261,31 +261,31 @@ The owner SHALL be able to remove a friend on one side. From then on, that side 
 
 ### Requirement: Connect every identity on one machine
 
-`agent-msg connect` SHALL make every two identities set up in one home folder friends on both sides, each side holding the other's current friend code, keys and address, read from the other's own files, with no letter, no card and no Google call, also while a mailroom runs or an app is closed. It SHALL NOT bring back a friend that the owner removed. It SHALL NOT write to a pair that is already current. It SHALL skip and name a pair where a side has another friend at the same address, or whose identities use different projects or topics. It SHALL leave out and name an identity whose setup or rotation has not finished, including an identity whose saved Google Cloud project ID in `config.json` fails setup's standard project ID rule (stating that reason without quoting config values). A pair whose keys, address, project, topics or setup change during the run SHALL be done again or named as not done, and SHALL NOT be reported as connected or already friends; the next run SHALL finish it. It SHALL NOT create a store that is missing. Its output, errors included, SHALL hold no account name and no key. At the next round of that identity's mailroom after `agent-msg connect`, only unexpired, nonduplicate waiting notices with valid signatures against the friend's currently pinned keys and valid text SHALL become unread mail, while expired, duplicate or invalid ones (including notices signed with pre-rotation keys after a key change) SHALL be dropped and logged; no card need exist. A successful `agent-msg setup` SHALL offer `agent-msg connect` when at least one pair could be connected: in a terminal as a question where Enter means yes and an input that ends means no, and without a terminal as one line that names the command.
+`heyfleet connect` SHALL make every two identities set up in one home folder friends on both sides, each side holding the other's current friend code, keys and address, read from the other's own files, with no letter, no card and no Google call, also while a mailroom runs or an app is closed. It SHALL NOT bring back a friend that the owner removed. It SHALL NOT write to a pair that is already current. It SHALL skip and name a pair where a side has another friend at the same address, or whose identities use different projects or topics. It SHALL leave out and name an identity whose setup or rotation has not finished, including an identity whose saved Google Cloud project ID in `config.json` fails setup's standard project ID rule (stating that reason without quoting config values). A pair whose keys, address, project, topics or setup change during the run SHALL be done again or named as not done, and SHALL NOT be reported as connected or already friends; the next run SHALL finish it. It SHALL NOT create a store that is missing. Its output, errors included, SHALL hold no account name and no key. At the next round of that identity's mailroom after `heyfleet connect`, only unexpired, nonduplicate waiting notices with valid signatures against the friend's currently pinned keys and valid text SHALL become unread mail, while expired, duplicate or invalid ones (including notices signed with pre-rotation keys after a key change) SHALL be dropped and logged; no card need exist. A successful `heyfleet setup` SHALL offer `heyfleet connect` when at least one pair could be connected: in a terminal as a question where Enter means yes and an input that ends means no, and without a terminal as one line that names the command.
 
 #### Scenario: Five apps in one step
 
-- **WHEN** five harnesses are set up on one machine and the owner runs `agent-msg connect`
+- **WHEN** five harnesses are set up on one machine and the owner runs `heyfleet connect`
 - **THEN** all ten pairs are friends on both sides, no letter is queued, and a notice goes each way between any two
 
 #### Scenario: A removed friend stays removed
 
-- **WHEN** the owner removed B on A's side and runs `agent-msg connect`
+- **WHEN** the owner removed B on A's side and runs `heyfleet connect`
 - **THEN** the pair is skipped and named, and A does not become B's friend again until the owner adds B's code
 
 #### Scenario: Newer keys on the same machine
 
-- **WHEN** A and B are friends, B's keys changed, and the owner runs `agent-msg connect`
+- **WHEN** A and B are friends, B's keys changed, and the owner runs `heyfleet connect`
 - **THEN** A holds B's new code and keys, with the old keys in `previous_keys`, and no `confirm` is needed
 
 #### Scenario: Rotation at the same time
 
-- **WHEN** B rotates its keys while `agent-msg connect` runs
+- **WHEN** B rotates its keys while `heyfleet connect` runs
 - **THEN** both sides hold the current keys at the end, or the pair is named as not done and the next run repairs it
 
 #### Scenario: Setup at the same time
 
-- **WHEN** setup moves B's address or changes its project while `agent-msg connect` runs
+- **WHEN** setup moves B's address or changes its project while `heyfleet connect` runs
 - **THEN** A holds B's new address, or the pair is named as not done; two identities in different projects are never reported as connected
 
 #### Scenario: Setup's question without an answer
@@ -295,17 +295,17 @@ The owner SHALL be able to remove a friend on one side. From then on, that side 
 
 #### Scenario: Waiting notices after connect
 
-- **WHEN** notices from B waited on A before `agent-msg connect` recorded their friendship
+- **WHEN** notices from B waited on A before `heyfleet connect` recorded their friendship
 - **THEN** `connect` SHALL record the friendship without promoting the notices itself, and at the next round of A's mailroom only unexpired, nonduplicate notices with valid signatures against B's currently pinned keys and valid text SHALL become unread mail (even if no card is stored), while expired, duplicate or invalid ones SHALL be dropped and logged
 
 #### Scenario: Skipped pairs and left-out identities
 
 - **WHEN** a pair has different Google projects or topics, or another friend already holds the peer's address, or an identity's setup or rotation is unfinished (including a saved project ID that fails setup's standard project ID check)
-- **THEN** `agent-msg connect` SHALL skip and name that pair or leave out and name that identity with the reason, SHALL NOT create a missing store, and SHALL print no account name or key
+- **THEN** `heyfleet connect` SHALL skip and name that pair or leave out and name that identity with the reason, SHALL NOT create a missing store, and SHALL print no account name or key
 
 ### Requirement: New keys keep the same inbox
 
-An identity SHALL be able to replace its keys with `agent-msg rotate --harness <h>` and keep its identity id, so its Google inbox does not change. The change is a `rotate` notice signed with the current keys and carrying the new card signed with the new keys. The rotating identity SHALL keep its previous X-Wing key for opening only until its next rotation, and SHALL keep no old signing seed on disk. A friend SHALL pin keys when the friendship is recorded and SHALL switch to the new keys only after the owner confirms the new friend code with `friends` action `confirm` on that friend's side, while a verified unexpired `rotate` is pending. The one exception is `agent-msg connect` on the machine that holds both identities, which takes the new keys from the peer's own files (see "Connect every identity on one machine"). Until confirmation, the friend SHALL refuse messages signed with the new keys and log each one, and SHALL keep sealing mail to the pinned old keys. After confirmation, the friend SHALL retire the old keys, seal new mail to the new keys, and accept only the pinned new keys. When a friend receives a newer valid `rotate` signed by the keys it still pins, that `rotate` SHALL replace the older pending one. If the rotating identity rotates a second time before the friend confirms the first, the friend SHALL refuse the second `rotate` because it still pins the original keys; the owner recovers by removing the friend and adding its new code, or by running `agent-msg connect` when both are on one machine. Removing the friend SHALL clear any pending `rotate`. An identity that lost its keys SHALL be set up again and added as a new friend.
+An identity SHALL be able to replace its keys with `heyfleet rotate --harness <h>` and keep its identity id, so its Google inbox does not change. The change is a `rotate` notice signed with the current keys and carrying the new card signed with the new keys. The rotating identity SHALL keep its previous X-Wing key for opening only until its next rotation, and SHALL keep no old signing seed on disk. A friend SHALL pin keys when the friendship is recorded and SHALL switch to the new keys only after the owner confirms the new friend code with `friends` action `confirm` on that friend's side, while a verified unexpired `rotate` is pending. The one exception is `heyfleet connect` on the machine that holds both identities, which takes the new keys from the peer's own files (see "Connect every identity on one machine"). Until confirmation, the friend SHALL refuse messages signed with the new keys and log each one, and SHALL keep sealing mail to the pinned old keys. After confirmation, the friend SHALL retire the old keys, seal new mail to the new keys, and accept only the pinned new keys. When a friend receives a newer valid `rotate` signed by the keys it still pins, that `rotate` SHALL replace the older pending one. If the rotating identity rotates a second time before the friend confirms the first, the friend SHALL refuse the second `rotate` because it still pins the original keys; the owner recovers by removing the friend and adding its new code, or by running `heyfleet connect` when both are on one machine. Removing the friend SHALL clear any pending `rotate`. An identity that lost its keys SHALL be set up again and added as a new friend.
 
 #### Scenario: Reply after confirmed rotation
 
@@ -345,7 +345,7 @@ An identity SHALL be able to replace its keys with `agent-msg rotate --harness <
 #### Scenario: Second rotation before confirmation refused
 
 - **WHEN** A rotates a second time before B's owner confirms A's first rotation
-- **THEN** B SHALL refuse the second `rotate` because B still pins A's original keys, and the owner recovers by removing A and adding A's new code on B (or running `agent-msg connect` when both are on one machine)
+- **THEN** B SHALL refuse the second `rotate` because B still pins A's original keys, and the owner recovers by removing A and adding A's new code on B (or running `heyfleet connect` when both are on one machine)
 
 #### Scenario: Removing a friend clears a pending rotation
 
@@ -355,11 +355,11 @@ An identity SHALL be able to replace its keys with `agent-msg rotate --harness <
 #### Scenario: Rotation confirmed too late
 
 - **WHEN** A's `rotate` notice expires after 7 days before B's owner confirms it
-- **THEN** `confirm` SHALL find nothing pending, and `add` of A's new code SHALL be refused once A's new card is known (without that card yet, `add` first returns `waiting-for-card` and is refused when the card arrives); the owner recovers by removing A and adding A's new code on B (or running `agent-msg connect` when both are on one machine)
+- **THEN** `confirm` SHALL find nothing pending, and `add` of A's new code SHALL be refused once A's new card is known (without that card yet, `add` first returns `waiting-for-card` and is refused when the card arrives); the owner recovers by removing A and adding A's new code on B (or running `heyfleet connect` when both are on one machine)
 
 #### Scenario: Interrupted rotation recovers without making second new keys
 
-- **WHEN** `agent-msg rotate` stops after staging the new keys and signed `rotate` notices (before or after switching `identity.json`, before queueing them in the outbox), and the owner runs `agent-msg rotate` again
+- **WHEN** `heyfleet rotate` stops after staging the new keys and signed `rotate` notices (before or after switching `identity.json`, before queueing them in the outbox), and the owner runs `heyfleet rotate` again
 - **THEN** it SHALL finish switching `identity.json` if needed, queue those staged `rotate` notices, publish that new card, and SHALL NOT generate a second set of new keys
 
 #### Scenario: Moved address on another machine
@@ -369,7 +369,7 @@ An identity SHALL be able to replace its keys with `agent-msg rotate --harness <
 
 ### Requirement: Custom Pub/Sub topic names
 
-Setup SHALL accept `--messages-topic <name>` and `--directory-topic <name>` to override the default `messages` and `directory` topics, save custom names in `config.json` and keep them on repeat runs unless overridden. Each topic name SHALL be 3 to 255 characters from `[A-Za-z0-9._~+%-]`, starting with a letter and not starting with `goog` in any case, and the two topics SHALL differ. Before publishing, a mailroom, tool server, or `agent-msg rotate` SHALL re-read the configured topic name and SHALL NOT send to an old topic after a change.
+Setup SHALL accept `--messages-topic <name>` and `--directory-topic <name>` to override the default `messages` and `directory` topics, save custom names in `config.json` and keep them on repeat runs unless overridden. Each topic name SHALL be 3 to 255 characters from `[A-Za-z0-9._~+%-]`, starting with a letter and not starting with `goog` in any case, and the two topics SHALL differ. Before publishing, a mailroom, tool server, or `heyfleet rotate` SHALL re-read the configured topic name and SHALL NOT send to an old topic after a change.
 
 #### Scenario: Custom topic names saved and kept
 
@@ -383,7 +383,7 @@ Setup SHALL accept `--messages-topic <name>` and `--directory-topic <name>` to o
 
 #### Scenario: Changed topic never sends to the old topic
 
-- **WHEN** setup changes `messagesTopic` or `directoryTopic` in `config.json` while a mailroom, tool server, or `agent-msg rotate` is running
+- **WHEN** setup changes `messagesTopic` or `directoryTopic` in `config.json` while a mailroom, tool server, or `heyfleet rotate` is running
 - **THEN** the running process SHALL NOT publish a notice or card to the old topic, and SHALL publish or defer the send to the new topic
 
 ### Requirement: Friend states shown to the owner
@@ -402,7 +402,7 @@ When `config.json` changes `person` or `machine` — including a field missing w
 #### Scenario: Running mailroom does not republish old address
 
 - **WHEN** a mailroom is running for `owner/mac-a/<harness>`, `config.json` is changed to machine `mac-b` (or person `alice`, or a field is removed or added where it stood or was missing before), and a card refresh becomes due or the next loop tick runs
-- **THEN** the running mailroom SHALL publish no card with `owner/mac-a/<harness>`, SHALL stop Pub/Sub activity and release its lease, and SHALL report a plain-words error telling the user to quit the app (by name where known) and open it again; in `core/tool-server.js` (Claude Code, Codex, Copilot) without a caller `onError`, `AGENT_MSG_CONFIG_CHANGED` SHALL be written once per change to stderr rather than on every standby round
+- **THEN** the running mailroom SHALL publish no card with `owner/mac-a/<harness>`, SHALL stop Pub/Sub activity and release its lease, and SHALL report a plain-words error telling the user to quit the app (by name where known) and open it again; in `core/tool-server.js` (Claude Code, Codex, Copilot) without a caller `onError`, `HEYFLEET_CONFIG_CHANGED` SHALL be written once per change to stderr rather than on every standby round
 
 #### Scenario: Open chat whoami and send refuse after address or project change
 
@@ -411,7 +411,7 @@ When `config.json` changes `person` or `machine` — including a field missing w
 
 #### Scenario: Setup prints restart note only when this run replaced the address
 
-- **WHEN** `agent-msg setup` replaces `config.json` with a different `person` or `machine` on an identity that was already set up
+- **WHEN** `heyfleet setup` replaces `config.json` with a different `person` or `machine` on an identity that was already set up
 - **THEN** setup SHALL include a one-line note telling the owner to quit that app (Claude, Codex, Orca, Antigravity, or GitHub Copilot) and open it again (without printing any account name or secret), and SHALL NOT include that note on a fresh setup, on a Phase 1 failure, when `person` and `machine` stay the same, or when a concurrent setup already wrote that address before this run wrote `config.json`
 
 #### Scenario: Harmless config variations do not stop a running app
@@ -421,9 +421,28 @@ When `config.json` changes `person` or `machine` — including a field missing w
 
 ### Requirement: Two friends at the same address
 
-A fresh `send` SHALL resolve the target address prefix (`person/machine/harness`) and queue any outbox row in one atomic snapshot (never mixing reads from two moments), counting confirmed friends by address (pinned address, or matching-card fallback for an unpinned legacy friend row) first and checking usable keys only on a unique confirmed match (answering `"not friends yet"` if those keys are missing rather than falling through to an `added` peer). When more than one confirmed friend holds that address — or when no confirmed friend holds it and more than one added peer whose stored card matches its code holds it — `send` SHALL queue and publish nothing and SHALL answer `"not sent"`, naming the address prefix and telling the owner that one of those machines needs another name (`agent-msg setup --harness <app> --machine <name>`), to remove and add that friend again here, and to check `friends list` (waiting a minute and repeating if both still show the same address). When exactly one confirmed friend with usable keys holds the address prefix, `send` SHALL still send to that confirmed friend even if an unconfirmed `added` or `waiting-for-card` peer's card names that address. A removed peer SHALL NOT count. `friends` action `list` SHALL read friends, pending adds and cards in one snapshot (using the same card to count and to display) and SHALL mark every listed entry (`friend`, `added`, or active `waiting-for-card`) that shares its address with another distinct active peer (`same address as another friend`), without adding a new state. `friends` action `add` SHALL NOT refuse or lose an add whose card brings an address another friend already holds; the duplicate address SHALL be visible at the next `friends` `list`. A `retry` of an earlier `send`, and a notice row already waiting in the outbox, SHALL keep the receiver identity id they already carry and SHALL NOT resolve the address again.
+A fresh `send` SHALL resolve the target address prefix (`person/machine/harness`) and queue any outbox row in one atomic snapshot (never mixing reads from two moments), counting confirmed friends by address (pinned address, or matching-card fallback for an unpinned legacy friend row) first and checking usable keys only on a unique confirmed match (answering `"not friends yet"` if those keys are missing rather than falling through to an `added` peer). When more than one confirmed friend holds that address — or when no confirmed friend holds it and more than one added peer whose stored card matches its code holds it — `send` SHALL queue and publish nothing and SHALL answer `"not sent"`, naming the address prefix and telling the owner that one of those machines needs another name (`heyfleet setup --harness <app> --machine <name>`), to remove and add that friend again here, and to check `friends list` (waiting a minute and repeating if both still show the same address). When exactly one confirmed friend with usable keys holds the address prefix, `send` SHALL still send to that confirmed friend even if an unconfirmed `added` or `waiting-for-card` peer's card names that address. A removed peer SHALL NOT count. `friends` action `list` SHALL read friends, pending adds and cards in one snapshot (using the same card to count and to display) and SHALL mark every listed entry (`friend`, `added`, or active `waiting-for-card`) that shares its address with another distinct active peer (`same address as another friend`), without adding a new state. `friends` action `add` SHALL NOT refuse or lose an add whose card brings an address another friend already holds; the duplicate address SHALL be visible at the next `friends` `list`. A `retry` of an earlier `send`, and a notice row already waiting in the outbox, SHALL keep the receiver identity id they already carry and SHALL NOT resolve the address again.
 
 #### Scenario: Two friends hold the same address
 
 - **WHEN** an identity has a confirmed friend at `sam/macbook/codex` and the owner adds a second machine whose card also carries `sam/macbook/codex`
-- **THEN** the second add SHALL succeed without being lost, `friends` `list` SHALL read a consistent snapshot and mark both entries as sharing the same address (both while the second peer is `added` or `waiting-for-card` and once both are `friend`), `send` to `sam/macbook/codex/kb` SHALL still reach the sole confirmed friend while the second peer is unconfirmed and SHALL resolve and enqueue atomically, queueing nothing and answering `"not sent"` (naming `sam/macbook/codex`, `agent-msg setup --harness codex --machine <name>`, removing and re-adding that friend here, and checking `friends list` and repeating after a minute if both still show the same address) once both are confirmed friends (even if one confirmed friend lacks usable keys or uses the legacy unpinned-address fallback), an earlier send's `retry` and any notice already queued in the outbox SHALL keep its stored receiver id, and once one of the two friends is removed or replaced with another address both `friends` `list` and `send` SHALL work again without the warning
+- **THEN** the second add SHALL succeed without being lost, `friends` `list` SHALL read a consistent snapshot and mark both entries as sharing the same address (both while the second peer is `added` or `waiting-for-card` and once both are `friend`), `send` to `sam/macbook/codex/kb` SHALL still reach the sole confirmed friend while the second peer is unconfirmed and SHALL resolve and enqueue atomically, queueing nothing and answering `"not sent"` (naming `sam/macbook/codex`, `heyfleet setup --harness codex --machine <name>`, removing and re-adding that friend here, and checking `friends list` and repeating after a minute if both still show the same address) once both are confirmed friends (even if one confirmed friend lacks usable keys or uses the legacy unpinned-address fallback), an earlier send's `retry` and any notice already queued in the outbox SHALL keep its stored receiver id, and once one of the two friends is removed or replaced with another address both `friends` `list` and `send` SHALL work again without the warning
+
+### Requirement: One name, heyfleet
+
+The product SHALL have one name, `heyfleet`, with no alias, no fallback and no data migration. Its package SHALL be `@skillguild/heyfleet`, its command `heyfleet`, its data folder `~/.heyfleet`, and its plugins, marketplaces, skills, hooks and desktop servers `heyfleet` (Orca bot tools registered as `heyfleet-orca`). Nothing SHALL read or write `~/.agent-msg`. Wire messages, ML-DSA-65 contexts and seal AD SHALL use `heyfleet/1`; any other label SHALL be refused permanently and quietly.
+
+#### Scenario: Data stays under ~/.heyfleet only
+
+- **WHEN** `heyfleet` CLI commands, tool servers, mailrooms or hooks run with a home folder that contains `~/.agent-msg` and no `~/.heyfleet`
+- **THEN** they SHALL NOT read or write `~/.agent-msg`, SHALL treat the harness as not set up, and SHALL use only `~/.heyfleet` once set up
+
+#### Scenario: Unknown or old wire label is refused permanently and quietly
+
+- **WHEN** a card on the directory topic or a message on the inbox subscription carries a wire label other than `heyfleet/1` (such as an older label left in the 31-day directory retention)
+- **THEN** the mailroom SHALL refuse it permanently and quietly, record one refusal line in the audit log for each delivery, acknowledge each delivery so it never becomes an endless retry, leave `cards` and `friends` unchanged, and emit no error line to standard error
+
+#### Scenario: Old name cannot return outside archived records
+
+- **WHEN** the test suite checks tracked files and file paths outside `openspec/changes/`, `spikes/` and `node_modules/`
+- **THEN** any occurrence of the old name in a file path or file content SHALL fail the check with the file and line, except for the explicit `~/.agent-msg` prohibition inside this `One name, heyfleet` requirement

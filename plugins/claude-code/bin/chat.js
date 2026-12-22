@@ -1,5 +1,5 @@
 #!/usr/bin/env node
-// PreToolUse hook on the agent-msg tools: gives the call a one-time ticket
+// PreToolUse hook on the heyfleet tools: gives the call a one-time ticket
 // for this chat, so the tool server knows which chat calls.
 // Off outside the desktop app: it exits at once, before reading its input.
 import os from 'node:os';

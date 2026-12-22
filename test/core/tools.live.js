@@ -1,6 +1,6 @@
 // Live test of issue 14 (14.2): two identities on this Mac exchange a notice
 // through the tools (core/tool-server.js over MCP) against the real Pub/Sub of
-// project my-gcp-project. Run only by `npm run test:live`.
+// project in HEYFLEET_LIVE_PROJECT (with robot HEYFLEET_LIVE_ROBOT). Run only by `npm run test:live`.
 //
 // Live rules, as receive.live.js: the owner's gcloud login (from `gcloud
 // config get-value account`) makes and deletes the test topics and
@@ -11,7 +11,7 @@
 // this run is left. Tokens come only from core/gcloud-tokens.js and stay in
 // memory: never printed, logged or put into an assertion message.
 //
-// Why not `agent-msg setup`: it makes inbox-<id> and dir-<id> on the real
+// Why not `heyfleet setup`: it makes inbox-<id> and dir-<id> on the real
 // topics `messages` and `directory`, which a test must not. So the test does
 // setup's steps with test names:
 //   topics      test-<sfx>-messages, test-<sfx>-directory
@@ -64,9 +64,9 @@ import { issueTicket } from '../../core/chats.js';
 import { scratch, waitFor } from './helpers/procs.js';
 import { ownedSubscriptions } from './helpers/owned-subscriptions.js';
 import { mcpStreams, mcpClient } from './helpers/mcp-client.js';
+import { requireLiveEnv } from './helpers/live-env.js';
 
-const PROJECT = 'my-gcp-project';
-const ROBOT = 'mac-mini-msg@my-gcp-project.iam.gserviceaccount.com';
+const { project: PROJECT, robot: ROBOT } = requireLiveEnv();
 const API = `https://pubsub.googleapis.com/v1/projects/${PROJECT}`;
 const SETUP_TIMEOUT = 180_000;
 const TEST_TIMEOUT = 1_200_000;
@@ -193,7 +193,7 @@ after(async () => {
 // A home folder with one identity set up for `harness`, as setup leaves it.
 function makeHome(s, name, harness, machine) {
   const home = path.join(s.dir, name);
-  const dir = path.join(home, '.agent-msg', harness);
+  const dir = path.join(home, '.heyfleet', harness);
   const identity = loadOrCreateIdentity(dir);
   fs.writeFileSync(
     path.join(dir, 'config.json'),
@@ -365,7 +365,7 @@ test('a Claude Code identity and a Codex identity on this Mac exchange a notice 
     );
     assert.equal(
       inbox,
-      `[agent-msg notice — from ${a.address}/kb-a, reply to ${replyTo}, account ${ROBOT} (verified by Google), sent ${sentAt(created)}]\n${WRAP}\n${BODY}`,
+      `[heyfleet notice — from ${a.address}/kb-a, reply to ${replyTo}, account ${ROBOT} (verified by Google), sent ${sentAt(created)}]\n${WRAP}\n${BODY}`,
     );
     const stored = storeB.db.prepare(`SELECT message_id, state FROM messages WHERE kind = 'notice'`).all();
     assert.deepEqual(stored.map((r) => ({ ...r })), [{ message_id: messageId, state: 'read' }], 'stored once, now read');

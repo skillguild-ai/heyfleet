@@ -765,10 +765,10 @@ async function deliver(ctx, messages, now = NOW) {
 
 // design.md "Guard against poisoning", the worked example's first line: from, reply to, account, sent.
 const wrapped = ({ from = 'owner/mac-b/codex/kb-b', replyTo = 'owner/mac-b/codex/kb-b/home', account = ACCOUNT_B, outcome = 'label only', sent = '2027-01-15 08:00', body }) =>
-  `[agent-msg notice — from ${from}, reply to ${replyTo}, account ${account} (${outcome}), sent ${sent}]\n${WRAP}\n${body}`;
+  `[heyfleet notice — from ${from}, reply to ${replyTo}, account ${account} (${outcome}), sent ${sent}]\n${WRAP}\n${body}`;
 
 // Splits inbox text into its notices' first lines.
-const firstLines = (text) => text.split('\n').filter((l) => l.startsWith('[agent-msg notice — '));
+const firstLines = (text) => text.split('\n').filter((l) => l.startsWith('[heyfleet notice — '));
 
 // spec "Temporary chat reads its inbox".
 test('Temporary chat reads its inbox: no notice, told it has no identity, and nothing marked read', T, async (t) => {
@@ -862,7 +862,7 @@ test("Name nobody set up: the fallback's home chat (default main) reads the noti
   const lines = firstLines(out.text);
   assert.equal(lines.length, 3, out.text);
   for (const line of lines) {
-    assert.ok(line.startsWith('[agent-msg notice — from owner/mac-b/codex/kb-b, '), line);
+    assert.ok(line.startsWith('[heyfleet notice — from owner/mac-b/codex/kb-b, '), line);
     assert.ok(line.includes('reply to owner/mac-b/codex/kb-b/home'), line);
     assert.ok(line.endsWith(']'), line);
   }

@@ -52,7 +52,7 @@ import {
 import { idText, cardOf, befriendOn } from './helpers/peers.js';
 import { received } from './helpers/google-http.js';
 
-const PROJECT = 'agent-msg-test';
+const PROJECT = 'heyfleet-test';
 const OWNER = 'owner@example.com';
 const TOPIC = 'messages';
 const SUB = 'test-sub';
@@ -1014,7 +1014,7 @@ poll();
 // ============================================================ Finding 3: Preserve unrelated errors
 
 describe('Finding 3: preserve unrelated errors (core/pubsub.js, core/receive.js, core/directory.js, core/mailroom.js)', () => {
-  test('F3.1 core/pubsub.js pull({ signal }): guard aborting signal and throwing AGENT_MSG_CONFIG_CHANGED propagates that exact guard error (NOT ABORTED), both on first attempt and on retry', T, async (t) => {
+  test('F3.1 core/pubsub.js pull({ signal }): guard aborting signal and throwing HEYFLEET_CONFIG_CHANGED propagates that exact guard error (NOT ABORTED), both on first attempt and on retry', T, async (t) => {
     let failFirst = false;
     const g = await createHttpGoogle(t, (rec, res) => {
       if (failFirst) {
@@ -1032,10 +1032,10 @@ describe('Finding 3: preserve unrelated errors (core/pubsub.js, core/receive.js,
       sleep: async () => {},
     });
 
-    // Attempt 1: guard aborts signal and throws AGENT_MSG_CONFIG_CHANGED.
+    // Attempt 1: guard aborts signal and throws HEYFLEET_CONFIG_CHANGED.
     const ac1 = new AbortController();
     const cfgErr1 = Object.assign(new Error('config changed: quit Claude and open it again'), {
-      code: 'AGENT_MSG_CONFIG_CHANGED',
+      code: 'HEYFLEET_CONFIG_CHANGED',
     });
     const caught1 = await pubsub
       .pull(SUB, {
@@ -1047,14 +1047,14 @@ describe('Finding 3: preserve unrelated errors (core/pubsub.js, core/receive.js,
       })
       .then(() => { assert.fail('expected guard error'); }, (e) => e);
     assert.equal(caught1, cfgErr1, 'must propagate exact guard error, not ABORTED');
-    assert.equal(caught1.code, 'AGENT_MSG_CONFIG_CHANGED');
+    assert.equal(caught1.code, 'HEYFLEET_CONFIG_CHANGED');
     assert.equal(g.requests.length, 0);
 
-    // Retry attempt 2: attempt 1 gets 503, then attempt 2 guard aborts signal and throws AGENT_MSG_CONFIG_CHANGED.
+    // Retry attempt 2: attempt 1 gets 503, then attempt 2 guard aborts signal and throws HEYFLEET_CONFIG_CHANGED.
     failFirst = true;
     const ac2 = new AbortController();
     const cfgErr2 = Object.assign(new Error('config changed on retry'), {
-      code: 'AGENT_MSG_CONFIG_CHANGED',
+      code: 'HEYFLEET_CONFIG_CHANGED',
     });
     let guardCalls = 0;
     const caught2 = await pubsub
@@ -1131,7 +1131,7 @@ describe('Finding 3: preserve unrelated errors (core/pubsub.js, core/receive.js,
     assert.deepEqual(sleeps, [], 'no backoff sleep after abort');
   });
 
-  test('F3.3 startMailroom: config.json machine changes BEFORE a pull -> AGENT_MSG_CONFIG_CHANGED is reported via onError, lease released, standby reached fast without backoff', T, async (t) => {
+  test('F3.3 startMailroom: config.json machine changes BEFORE a pull -> HEYFLEET_CONFIG_CHANGED is reported via onError, lease released, standby reached fast without backoff', T, async (t) => {
     const s = scratch(t, 'issue160r1-cfg-before-');
     const initial = writeConfig(s.dir);
     const file = path.join(s.dir, 'store.db');
@@ -1199,10 +1199,10 @@ describe('Finding 3: preserve unrelated errors (core/pubsub.js, core/receive.js,
 
       assert.ok(performance.now() - changedAt < STOP_BUDGET_MS, 'no retry backoff kept the loop alive');
       await waitFor(() => leaseHolder(check) === null, { timeoutMs: 1000, what: 'lease released' });
-      const cfgErr = room.errors.find((e) => e?.code === 'AGENT_MSG_CONFIG_CHANGED');
+      const cfgErr = room.errors.find((e) => e?.code === 'HEYFLEET_CONFIG_CHANGED');
       assert.ok(
         cfgErr,
-        `expected AGENT_MSG_CONFIG_CHANGED in onError, got: ${JSON.stringify(room.errors.map((e) => ({ code: e?.code, msg: e?.message })))}`,
+        `expected HEYFLEET_CONFIG_CHANGED in onError, got: ${JSON.stringify(room.errors.map((e) => ({ code: e?.code, msg: e?.message })))}`,
       );
       assert.equal(inboxPulls, 1, 'no second inbox HTTP pull sent after config changed');
       assert.equal(dirPulls, 1, 'no second directory HTTP pull sent after config changed');
@@ -1213,7 +1213,7 @@ describe('Finding 3: preserve unrelated errors (core/pubsub.js, core/receive.js,
     }
   });
 
-  test('F3.4 startMailroom: config.json machine changes DURING a pull token lookup -> AGENT_MSG_CONFIG_CHANGED is reported via onError, lease released, standby reached fast without backoff', T, async (t) => {
+  test('F3.4 startMailroom: config.json machine changes DURING a pull token lookup -> HEYFLEET_CONFIG_CHANGED is reported via onError, lease released, standby reached fast without backoff', T, async (t) => {
     const s = scratch(t, 'issue160r1-cfg-during-tok-');
     const initial = writeConfig(s.dir);
     const file = path.join(s.dir, 'store.db');
@@ -1270,10 +1270,10 @@ describe('Finding 3: preserve unrelated errors (core/pubsub.js, core/receive.js,
 
       assert.ok(performance.now() - releasedAt < STOP_BUDGET_MS, 'no backoff kept the loop alive');
       await waitFor(() => leaseHolder(check) === null, { timeoutMs: 1000, what: 'lease released' });
-      const cfgErr = room.errors.find((e) => e?.code === 'AGENT_MSG_CONFIG_CHANGED');
+      const cfgErr = room.errors.find((e) => e?.code === 'HEYFLEET_CONFIG_CHANGED');
       assert.ok(
         cfgErr,
-        `expected AGENT_MSG_CONFIG_CHANGED in onError, got: ${JSON.stringify(room.errors.map((e) => ({ code: e?.code, msg: e?.message })))}`,
+        `expected HEYFLEET_CONFIG_CHANGED in onError, got: ${JSON.stringify(room.errors.map((e) => ({ code: e?.code, msg: e?.message })))}`,
       );
       assert.equal(g.requests.filter((r) => r.op === 'pull').length, 0, 'no HTTP pull sent after config changed during token lookup');
     } finally {

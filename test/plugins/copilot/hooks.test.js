@@ -6,15 +6,15 @@
 // Requirement: issue 87; work/issue-87-copilot-hooks/interface.md ("The three
 //   hooks").
 // Spec: design.md "Copilot plugin": "How a tool call names its chat"
-//   (permissionRequest allows ONLY agent-msg/whoami, agent-msg/send,
-//   agent-msg/inbox; preToolUse matches ONLY agent-msg-whoami, -send, -inbox,
+//   (permissionRequest allows ONLY heyfleet/whoami, heyfleet/send,
+//   heyfleet/inbox; preToolUse matches ONLY heyfleet-whoami, -send, -inbox,
 //   issues a one-time ticket for sessionId and answers
 //   {"permissionDecision":"allow","modifiedArgs":{...args,"chat_ticket":"<ticket>"}},
 //   replacing a caller's chat_ticket, toolArgs as object or JSON string; {}
 //   for friends, other servers and near names), "Off-switch (desktop app
 //   only)" (when off every hook prints {} and nothing opens store.db), and
 //   "Wake road and fallback" (sessionStart claims and answers
-//   {"additionalContext":"agent-msg: N unread for <name>"} only when at least
+//   {"additionalContext":"heyfleet: N unread for <name>"} only when at least
 //   one notice was newly claimed, else {}).
 //   specs/harness-plugins/spec.md "Copilot plugin in the desktop app only".
 // Expected answers are written out here, never computed by the code under
@@ -50,7 +50,7 @@ function world(t) {
   return { s, home, ctx, take };
 }
 
-// A home with nothing under .agent-msg.
+// A home with nothing under .heyfleet.
 function bareHome(t) {
   const s = scratch(t, 'issue87-bare-');
   const home = path.join(s.dir, 'home');
@@ -75,10 +75,10 @@ const on = () => ({ env: {}, ...lookups(appAncestry()) });
 
 // ============================================================ permissionRequest
 
-test('36.3 permissionRequest allows exactly agent-msg/whoami, agent-msg/send and agent-msg/inbox', T, async (t) => {
+test('36.3 permissionRequest allows exactly heyfleet/whoami, heyfleet/send and heyfleet/inbox', T, async (t) => {
   const { permissionRequestFor } = await loadPermissionRequest();
   const w = world(t);
-  for (const toolName of ['agent-msg/whoami', 'agent-msg/send', 'agent-msg/inbox']) {
+  for (const toolName of ['heyfleet/whoami', 'heyfleet/send', 'heyfleet/inbox']) {
     const out = permissionRequestFor({ input: permissionInput({ toolName }), home: w.home, ...on() });
     assert.equal(out, ALLOW, toolName);
     assert.deepEqual(JSON.parse(out), { behavior: 'allow' });
@@ -89,13 +89,13 @@ test('36.3 permissionRequest answers {} for friends, other servers, the preToolU
   const { permissionRequestFor } = await loadPermissionRequest();
   const w = world(t);
   const others = [
-    'agent-msg/friends',
+    'heyfleet/friends',
     'other/whoami', 'other/send', 'spike/ping',
-    'agent-msg-whoami', 'agent-msg-send', 'agent-msg-inbox', 'agent-msg-friends',
-    'agent-msg/whoami2', 'Agent-msg/whoami', 'agent-msg/Whoami', 'agent-msg/whoami ', ' agent-msg/whoami',
-    'agent_msg/whoami', 'xagent-msg/whoami', 'agent-msg/xwhoami', 'agent-msg/', 'agent-msg', 'whoami', 'send', 'inbox',
-    'agent-msg/whoami/x', 'agent-msg//whoami', 'mcp__agent-msg__whoami', 'agent-msg/*', '*',
-    '', null, 42, ['agent-msg/whoami'],
+    'heyfleet-whoami', 'heyfleet-send', 'heyfleet-inbox', 'heyfleet-friends',
+    'heyfleet/whoami2', 'Heyfleet/whoami', 'heyfleet/Whoami', 'heyfleet/whoami ', ' heyfleet/whoami',
+    'hey_fleet/whoami', 'xheyfleet/whoami', 'heyfleet/xwhoami', 'heyfleet/', 'heyfleet', 'whoami', 'send', 'inbox',
+    'heyfleet/whoami/x', 'heyfleet//whoami', 'mcp__heyfleet__whoami', 'heyfleet/*', '*',
+    '', null, 42, ['heyfleet/whoami'],
   ];
   for (const toolName of others) {
     assert.equal(permissionRequestFor({ input: permissionInput({ toolName }), home: w.home, ...on() }), EMPTY, JSON.stringify(toolName));
@@ -111,29 +111,29 @@ test('36.3 permissionRequest answers {} when the gate is off, and allows again w
   for (const c of OFF_CASES) {
     if (c.client) workspace(home, CHAT_2, c.client);
     const sessionId = c.client ? CHAT_2 : CHAT_1;
-    const out = permissionRequestFor({ input: permissionInput({ sessionId, toolName: 'agent-msg/send' }), home, env: c.env, ...lookups(c.ancestry()) });
+    const out = permissionRequestFor({ input: permissionInput({ sessionId, toolName: 'heyfleet/send' }), home, env: c.env, ...lookups(c.ancestry()) });
     assert.equal(out, EMPTY, c.name);
   }
   workspace(home, CHAT_1, 'github/autopilot');
-  assert.equal(permissionRequestFor({ input: permissionInput({ sessionId: CHAT_1, toolName: 'agent-msg/send' }), home, ...on() }), ALLOW, 'the contrast');
+  assert.equal(permissionRequestFor({ input: permissionInput({ sessionId: CHAT_1, toolName: 'heyfleet/send' }), home, ...on() }), ALLOW, 'the contrast');
 });
 
 test('36.3 permissionRequest needs no store: it allows with none and creates nothing, and leaves a store untouched', T, async (t) => {
   const { permissionRequestFor } = await loadPermissionRequest();
   const home = bareHome(t);
   assert.equal(permissionRequestFor({ input: permissionInput(), home, ...on() }), ALLOW, 'no store');
-  assert.deepEqual(listTree(path.join(home, '.agent-msg')), [], 'nothing created under .agent-msg');
+  assert.deepEqual(listTree(path.join(home, '.heyfleet')), [], 'nothing created under .heyfleet');
 
   const w = world(t);
-  const before = snapshot(path.join(w.home, '.agent-msg'));
+  const before = snapshot(path.join(w.home, '.heyfleet'));
   assert.equal(permissionRequestFor({ input: permissionInput(), home: w.home, ...on() }), ALLOW, 'with a store');
-  assert.deepEqual(snapshot(path.join(w.home, '.agent-msg')), before, 'the store is untouched');
+  assert.deepEqual(snapshot(path.join(w.home, '.heyfleet')), before, 'the store is untouched');
 });
 
 test('36.3 permissionRequest answers {} for input that is not a plain object', T, async (t) => {
   const { permissionRequestFor } = await loadPermissionRequest();
   const home = bareHome(t);
-  for (const input of [null, undefined, 'agent-msg/whoami', 42, ['agent-msg/whoami']]) {
+  for (const input of [null, undefined, 'heyfleet/whoami', 42, ['heyfleet/whoami']]) {
     assert.equal(permissionRequestFor({ input, home, ...on() }), EMPTY, JSON.stringify(input));
   }
 });
@@ -152,13 +152,13 @@ function allowed(out) {
   return parsed;
 }
 
-test('36.3 preToolUse on agent-msg-whoami, -send and -inbox answers allow with the args plus a ticket', T, async (t) => {
+test('36.3 preToolUse on heyfleet-whoami, -send and -inbox answers allow with the args plus a ticket', T, async (t) => {
   const { preToolUseFor } = await loadPreToolUse();
   const w = world(t);
   const calls = [
-    ['agent-msg-whoami', { name: 'kb' }],
-    ['agent-msg-send', { to: 'owner/mac-b/codex/ops', body: 'tests pass, see PR #4', wake: true }],
-    ['agent-msg-inbox', {}],
+    ['heyfleet-whoami', { name: 'kb' }],
+    ['heyfleet-send', { to: 'owner/mac-b/codex/ops', body: 'tests pass, see PR #4', wake: true }],
+    ['heyfleet-inbox', {}],
   ];
   for (const [toolName, toolArgs] of calls) {
     const out = preToolUseFor({ input: preToolUseInput({ toolName, toolArgs }), home: w.home, now: NOW, ...on() });
@@ -179,7 +179,7 @@ test('36.3 preToolUse replaces a chat_ticket the caller passed', T, async (t) =>
   const other = issueTicket(w.ctx.store, { chat: CHAT_2, now: NOW });
   for (const forged of ['forged', other, '0'.repeat(32), '']) {
     const out = preToolUseFor({
-      input: preToolUseInput({ toolName: 'agent-msg-send', toolArgs: { to: 'kb', body: 'hi', chat_ticket: forged } }),
+      input: preToolUseInput({ toolName: 'heyfleet-send', toolArgs: { to: 'kb', body: 'hi', chat_ticket: forged } }),
       home: w.home, now: NOW, ...on(),
     });
     const parsed = allowed(out);
@@ -193,7 +193,7 @@ test('36.3 preToolUse replaces a chat_ticket the caller passed', T, async (t) =>
 test('36.3 preToolUse takes toolArgs as an object or a JSON string, and missing, null or empty as {}', T, async (t) => {
   const { preToolUseFor } = await loadPreToolUse();
   const w = world(t);
-  const call = (toolArgs, toolName = 'agent-msg-send') =>
+  const call = (toolArgs, toolName = 'heyfleet-send') =>
     allowed(preToolUseFor({ input: preToolUseInput({ toolName, toolArgs }), home: w.home, now: NOW, ...on() }));
 
   const asString = call('{"to":"kb","body":"hi","chat_ticket":"forged"}');
@@ -204,10 +204,10 @@ test('36.3 preToolUse takes toolArgs as an object or a JSON string, and missing,
   assert.deepEqual(asObject.modifiedArgs, { to: 'kb', body: 'hi', chat_ticket: asObject.modifiedArgs.chat_ticket });
 
   for (const empty of [undefined, null, '']) {
-    const parsed = call(empty, 'agent-msg-inbox');
+    const parsed = call(empty, 'heyfleet-inbox');
     assert.deepEqual(parsed.modifiedArgs, { chat_ticket: parsed.modifiedArgs.chat_ticket }, JSON.stringify(empty));
   }
-  const noArgs = preToolUseInput({ toolName: 'agent-msg-inbox' });
+  const noArgs = preToolUseInput({ toolName: 'heyfleet-inbox' });
   delete noArgs.toolArgs;
   const parsed = allowed(preToolUseFor({ input: noArgs, home: w.home, now: NOW, ...on() }));
   assert.deepEqual(parsed.modifiedArgs, { chat_ticket: parsed.modifiedArgs.chat_ticket }, 'no toolArgs key');
@@ -217,7 +217,7 @@ test('36.3 preToolUse answers {} and issues no ticket for toolArgs that are not 
   const { preToolUseFor } = await loadPreToolUse();
   const w = world(t);
   for (const toolArgs of ['{not json', '[1,2]', '"text"', '5', [1, 2], 5, true]) {
-    const out = preToolUseFor({ input: preToolUseInput({ toolName: 'agent-msg-send', toolArgs }), home: w.home, now: NOW, ...on() });
+    const out = preToolUseFor({ input: preToolUseInput({ toolName: 'heyfleet-send', toolArgs }), home: w.home, now: NOW, ...on() });
     assert.equal(out, EMPTY, JSON.stringify(toolArgs));
   }
   assert.equal(ticketCount(w.ctx.store), 0, 'no ticket was issued');
@@ -227,7 +227,7 @@ test('36.3 preToolUse: tickets from two chats each redeem once, to their own ses
   const { preToolUseFor } = await loadPreToolUse();
   const w = world(t);
   const ticketOf = (sessionId) =>
-    allowed(preToolUseFor({ input: preToolUseInput({ sessionId, toolName: 'agent-msg-whoami', toolArgs: { name: 'kb' } }), home: w.home, now: NOW, ...on() }))
+    allowed(preToolUseFor({ input: preToolUseInput({ sessionId, toolName: 'heyfleet-whoami', toolArgs: { name: 'kb' } }), home: w.home, now: NOW, ...on() }))
       .modifiedArgs.chat_ticket;
   const t1 = ticketOf(CHAT_1);
   const t2 = ticketOf(CHAT_2);
@@ -254,12 +254,12 @@ test('36.3 preToolUse answers {} and issues no ticket for friends, other servers
   const { preToolUseFor } = await loadPreToolUse();
   const w = world(t);
   const others = [
-    'agent-msg-friends',
-    'agent-msg/whoami', 'agent-msg/send', 'agent-msg/inbox',
+    'heyfleet-friends',
+    'heyfleet/whoami', 'heyfleet/send', 'heyfleet/inbox',
     'other-whoami', 'other-send', 'spike-ping',
-    'agent-msg-whoami2', 'Agent-msg-whoami', 'agent-msg-Whoami', 'agent-msg-whoami ', ' agent-msg-whoami',
-    'agent_msg-whoami', 'agent-msg_whoami', 'xagent-msg-whoami', 'agent-msg-xwhoami', 'agent-msg-', 'agent-msg',
-    'whoami', 'send', 'inbox', 'mcp__agent-msg__whoami', 'agent-msg-*', '*', '', null, 42,
+    'heyfleet-whoami2', 'Heyfleet-whoami', 'heyfleet-Whoami', 'heyfleet-whoami ', ' heyfleet-whoami',
+    'hey_fleet-whoami', 'heyfleet_whoami', 'xheyfleet-whoami', 'heyfleet-xwhoami', 'heyfleet-', 'heyfleet',
+    'whoami', 'send', 'inbox', 'mcp__heyfleet__whoami', 'heyfleet-*', '*', '', null, 42,
   ];
   for (const toolName of others) {
     const out = preToolUseFor({ input: preToolUseInput({ toolName }), home: w.home, now: NOW, ...on() });
@@ -282,17 +282,17 @@ test('36.3 preToolUse with no store answers {} and creates nothing', T, async (t
   const { preToolUseFor } = await loadPreToolUse();
   const home = bareHome(t);
   assert.equal(preToolUseFor({ input: preToolUseInput(), home, now: NOW, ...on() }), EMPTY);
-  assert.deepEqual(listTree(path.join(home, '.agent-msg')), [], 'nothing under .agent-msg');
+  assert.deepEqual(listTree(path.join(home, '.heyfleet')), [], 'nothing under .heyfleet');
   // With the identity folder and config.json but no store yet.
   writeConfig(home, { fallback: 'main' });
   assert.equal(preToolUseFor({ input: preToolUseInput(), home, now: NOW, ...on() }), EMPTY);
-  assert.deepEqual(listTree(path.join(home, '.agent-msg')), ['copilot', 'copilot/config.json'], 'still no store');
+  assert.deepEqual(listTree(path.join(home, '.heyfleet')), ['copilot', 'copilot/config.json'], 'still no store');
 });
 
 test('36.3 preToolUse answers {} for input that is not a plain object', T, async (t) => {
   const { preToolUseFor } = await loadPreToolUse();
   const w = world(t);
-  for (const input of [null, undefined, 'agent-msg-whoami', 42, [preToolUseInput()]]) {
+  for (const input of [null, undefined, 'heyfleet-whoami', 42, [preToolUseInput()]]) {
     assert.equal(preToolUseFor({ input, home: w.home, now: NOW, ...on() }), EMPTY, JSON.stringify(input));
   }
   assert.equal(ticketCount(w.ctx.store), 0);
@@ -311,7 +311,7 @@ test('36.3 sessionStart hints a chat with an identity once: the first start clai
 
   const first = start(NOW);
   assert.equal(first, context(2, 'kb'));
-  assert.deepEqual(JSON.parse(first), { additionalContext: 'agent-msg: 2 unread for kb' });
+  assert.deepEqual(JSON.parse(first), { additionalContext: 'heyfleet: 2 unread for kb' });
   assert.ok(!first.includes('SECRET-NOTICE-TEXT'), 'no notice text');
   assert.equal(start(NOW + 1000), EMPTY, 'the second start: nothing new');
 
@@ -399,10 +399,10 @@ test('36.3 sessionStart answers {} with no sessionId, and with no store creates 
 
   const home = bareHome(t);
   assert.equal(sessionStartFor({ input: sessionStartInput(), home, now: NOW, ...on() }), EMPTY);
-  assert.deepEqual(listTree(path.join(home, '.agent-msg')), [], 'nothing under .agent-msg');
+  assert.deepEqual(listTree(path.join(home, '.heyfleet')), [], 'nothing under .heyfleet');
   writeConfig(home, { fallback: 'main' });
   assert.equal(sessionStartFor({ input: sessionStartInput(), home, now: NOW, ...on() }), EMPTY);
-  assert.deepEqual(listTree(path.join(home, '.agent-msg')), ['copilot', 'copilot/config.json'], 'still no store');
+  assert.deepEqual(listTree(path.join(home, '.heyfleet')), ['copilot', 'copilot/config.json'], 'still no store');
 });
 
 // ============================================================ the off-switch, every hook
@@ -410,27 +410,27 @@ test('36.3 sessionStart answers {} with no sessionId, and with no store creates 
 // One on call per hook, each of which would answer and write when on.
 const HOOKS = [
   { name: 'sessionStart', load: async () => (await loadSessionStart()).sessionStartFor, input: (sessionId) => sessionStartInput({ sessionId }) },
-  { name: 'preToolUse', load: async () => (await loadPreToolUse()).preToolUseFor, input: (sessionId) => preToolUseInput({ sessionId, toolName: 'agent-msg-send', toolArgs: { to: 'kb', body: 'hi' } }) },
-  { name: 'permissionRequest', load: async () => (await loadPermissionRequest()).permissionRequestFor, input: (sessionId) => permissionInput({ sessionId, toolName: 'agent-msg/send' }) },
+  { name: 'preToolUse', load: async () => (await loadPreToolUse()).preToolUseFor, input: (sessionId) => preToolUseInput({ sessionId, toolName: 'heyfleet-send', toolArgs: { to: 'kb', body: 'hi' } }) },
+  { name: 'permissionRequest', load: async () => (await loadPermissionRequest()).permissionRequestFor, input: (sessionId) => permissionInput({ sessionId, toolName: 'heyfleet/send' }) },
 ];
 
 for (const hook of HOOKS) {
-  test(`36.3 off-switch: ${hook.name} answers {} and leaves <home>/.agent-msg untouched when off`, T, async (t) => {
+  test(`36.3 off-switch: ${hook.name} answers {} and leaves <home>/.heyfleet untouched when off`, T, async (t) => {
     const fn = await hook.load();
     const w = world(t);
     await w.take(CHAT_1, 'kb');
     await w.take(CHAT_2, 'kb', 'cli');
     await w.ctx.seed([{ n: 1, toBot: 'kb' }, { n: 2, toBot: 'kb', toChat: 'cli' }]);
     workspace(w.home, CHAT_2, 'github/cli');
-    const agentMsg = path.join(w.home, '.agent-msg');
-    const before = snapshot(agentMsg);
+    const heyfleet = path.join(w.home, '.heyfleet');
+    const before = snapshot(heyfleet);
 
     for (const c of OFF_CASES) {
       const sessionId = c.client ? CHAT_2 : CHAT_1;
       const out = fn({ input: hook.input(sessionId), home: w.home, now: NOW, env: c.env, ...lookups(c.ancestry()) });
       assert.equal(out, EMPTY, `${hook.name}, ${c.name}`);
     }
-    assert.deepEqual(snapshot(agentMsg), before, 'nothing under .agent-msg was created or changed');
+    assert.deepEqual(snapshot(heyfleet), before, 'nothing under .heyfleet was created or changed');
     assert.equal(ticketCount(w.ctx.store), 0, 'no ticket');
     assert.equal(announcedCount(w.ctx.store), 0, 'no claim');
 
@@ -446,7 +446,7 @@ for (const hook of HOOKS) {
       const sessionId = c.client ? CHAT_2 : CHAT_1;
       assert.equal(fn({ input: hook.input(sessionId), home, now: NOW, env: c.env, ...lookups(c.ancestry()) }), EMPTY, c.name);
     }
-    assert.deepEqual(listTree(path.join(home, '.agent-msg')), [], 'nothing under .agent-msg');
+    assert.deepEqual(listTree(path.join(home, '.heyfleet')), [], 'nothing under .heyfleet');
   });
 }
 
@@ -467,8 +467,8 @@ test('36.3 off-switch: sessionStart in a github/cli chat claims nothing; the app
 
 const SCRIPTS = [
   ['session-start.js', sessionStartInput()],
-  ['pre-tool-use.js', preToolUseInput({ toolName: 'agent-msg-send', toolArgs: { to: 'kb', body: 'hi' } })],
-  ['permission-request.js', permissionInput({ toolName: 'agent-msg/send' })],
+  ['pre-tool-use.js', preToolUseInput({ toolName: 'heyfleet-send', toolArgs: { to: 'kb', body: 'hi' } })],
+  ['permission-request.js', permissionInput({ toolName: 'heyfleet/send' })],
 ];
 
 function runScript(file, { home, stdin, env }) {
@@ -490,8 +490,8 @@ for (const [file, input] of SCRIPTS) {
     await w.take(CHAT_1, 'kb');
     await w.ctx.seed([{ n: 1, toBot: 'kb' }]);
     workspace(w.home, CHAT_1, 'github/autopilot');
-    const agentMsg = path.join(w.home, '.agent-msg');
-    const before = snapshot(agentMsg);
+    const heyfleet = path.join(w.home, '.heyfleet');
+    const before = snapshot(heyfleet);
     for (const [label, env] of [
       ['no ORCA_', envWithoutOrca()],
       ['empty ORCA_PANE_KEY', envWithoutOrca({ ORCA_PANE_KEY: '' })],
@@ -500,18 +500,18 @@ for (const [file, input] of SCRIPTS) {
       assert.equal(r.status, 0, `${label}: exit ${r.status}, stderr: ${r.stderr}`);
       assert.equal(r.stdout, '{}\n', `${label}: stdout`);
     }
-    assert.deepEqual(snapshot(agentMsg), before, 'the store is untouched');
+    assert.deepEqual(snapshot(heyfleet), before, 'the store is untouched');
     assert.equal(ticketCount(w.ctx.store), 0);
     assert.equal(announcedCount(w.ctx.store), 0);
   });
 
   test(`36.3 the real ${file} prints {} and exits 0 on stdin that is not a JSON object, and creates nothing`, T, async (t) => {
     const home = bareHome(t);
-    for (const stdin of ['{not json', '', 'null', '[]', '"agent-msg/whoami"']) {
+    for (const stdin of ['{not json', '', 'null', '[]', '"heyfleet/whoami"']) {
       const r = runScript(file, { home, stdin, env: envWithoutOrca() });
       assert.equal(r.status, 0, `${JSON.stringify(stdin)}: exit ${r.status}, stderr: ${r.stderr}`);
       assert.equal(r.stdout, '{}\n', `${JSON.stringify(stdin)}: stdout`);
     }
-    assert.deepEqual(listTree(path.join(home, '.agent-msg')), [], 'nothing under .agent-msg');
+    assert.deepEqual(listTree(path.join(home, '.heyfleet')), [], 'nothing under .heyfleet');
   });
 }

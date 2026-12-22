@@ -84,10 +84,10 @@ test('a home chat idle to the end of its waiter\'s lifetime gets { code: 2, stde
   assert.deepEqual(db.announced(), [], 'the renewal claims nothing');
 });
 
-test('RENEW_LINE is one line starting with "agent-msg:", the same for two bots\' home chats, with no bot name, no count and no notice text', T, async (t) => {
+test('RENEW_LINE is one line starting with "heyfleet:", the same for two bots\' home chats, with no bot name, no count and no notice text', T, async (t) => {
   const { ctx, db, srv, P, waiter } = await world(t);
   const line = renewLine(P);
-  assert.ok(line.startsWith('agent-msg:'), `starts with agent-msg: (${JSON.stringify(line)})`);
+  assert.ok(line.startsWith('heyfleet:'), `starts with heyfleet: (${JSON.stringify(line)})`);
   assert.ok(!line.includes('\n'), 'one line');
 
   // Two bots with names that no ordinary word contains; the first has two

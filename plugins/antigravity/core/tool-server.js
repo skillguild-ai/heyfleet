@@ -6,8 +6,8 @@
 //
 //   node core/tool-server.js --harness <claude-code|codex|orca|antigravity|copilot> [--home <dir>]
 //
-// It reads ~/.agent-msg/<harness>/identity.json and config.json, as
-// `agent-msg setup` left them. Not set up: the four tools are listed, and
+// It reads ~/.heyfleet/<harness>/identity.json and config.json, as
+// `heyfleet setup` left them. Not set up: the four tools are listed, and
 // each call says to run setup; nothing is created. When stdin ends, the
 // mailroom stops and releases the lease at once, then running calls finish
 // with the store still open, and the process exits 0.
@@ -20,7 +20,7 @@ import os from 'node:os';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { setTimeout as delay } from 'node:timers/promises';
-import { agentMsgDir, loadOrCreateIdentity, identityReader, IDENTITY_FILE } from './identity.js';
+import { heyfleetDir, loadOrCreateIdentity, identityReader, IDENTITY_FILE } from './identity.js';
 import { openStore } from './store.js';
 import { CONFIG_FILE, STORE_FILE, inboxSubscription } from './setup.js';
 import { directorySubscription } from './directory.js';
@@ -51,7 +51,7 @@ export const TOOL_DEFINITIONS = [
   {
     name: 'whoami',
     description:
-      'Your agent-msg address, this identity\'s friend code and Google account, and this chat\'s identity. ' +
+      'Your heyfleet address, this identity\'s friend code and Google account, and this chat\'s identity. ' +
       'A persistent chat calls it once with its name (and a chat name, default home) to receive notices; ' +
       'that is set once. A temporary chat never sets one. Others add you with the whole friend code.',
     inputSchema: {
@@ -168,7 +168,7 @@ export async function startToolServer({
   onInputEnd,
   submitTimeoutMs,
 } = {}) {
-  const dir = agentMsgDir(harness, { home });
+  const dir = heyfleetDir(harness, { home });
   const ready = readSetup(dir);
   let store = null;
   let mailroom = null;
@@ -202,7 +202,7 @@ export async function startToolServer({
         if (key !== lastConfigError) {
           lastConfigError = key;
           if (!callerOnError) {
-            (stderr ?? process.stderr).write(`agent-msg tool server: ${error.message}\n`);
+            (stderr ?? process.stderr).write(`heyfleet tool server: ${error.message}\n`);
           }
         }
       }
@@ -241,7 +241,7 @@ export async function startToolServer({
     });
   }
 
-  const notSetUp = `not set up: run agent-msg setup --harness ${harness}`;
+  const notSetUp = `not set up: run heyfleet setup --harness ${harness}`;
   const definitions = TOOL_DEFINITIONS.map((definition) => ({
     ...definition,
     call: async (input) => {
@@ -264,7 +264,7 @@ export async function startToolServer({
   const served = serveMcp({
     input,
     output,
-    server: { name: 'agent-msg', version: packageVersion() },
+    server: { name: 'heyfleet', version: packageVersion() },
     tools: definitions,
     onInputEnd: () => {
       try {
@@ -309,7 +309,7 @@ if (import.meta.main) {
   main(process.argv.slice(2)).then(
     () => process.exit(0),
     (error) => {
-      process.stderr.write(`agent-msg tool server: ${error?.message ?? error}\n`);
+      process.stderr.write(`heyfleet tool server: ${error?.message ?? error}\n`);
       process.exit(1);
     },
   );

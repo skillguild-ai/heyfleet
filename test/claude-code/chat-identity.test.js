@@ -1,13 +1,13 @@
 // Tests for issue 43 (task 24) in the Claude Code plugin: a chat's identity,
 // set once with whoami, the PreToolUse ticket that tells the tool server
 // which chat calls, and the hints and wakes routed per receiving chat.
-// Replaces binding.test.js (issue 15 round 2, R2.1/R2.2: any agent-msg call
+// Replaces binding.test.js (issue 15 round 2, R2.1/R2.2: any heyfleet call
 // naming a bot bound the chat; an unbound chat got one hint line per bot).
 //
 // Requirement: work/issue-43-chat-identity/interface.md "Claude Code plugin"
 //   (chatHook, chatIdentity, promptHook, waiter), "core/tools.js" (whoami,
 //   send, inbox with the calling chat), "core/tool-server.js" (chat_ticket
-//   redeemed, single use; a move logged in ~/.agent-msg/<harness>/chats.log).
+//   redeemed, single use; a move logged in ~/.heyfleet/<harness>/chats.log).
 // Spec: specs/identity-and-friends/spec.md "A chat's identity, set once with
 //   whoami"; specs/message-delivery/spec.md "A temporary chat sends with a
 //   reply-to", "Routing on the receiving side", "Bots are told by a fixed
@@ -86,9 +86,9 @@ test('chatHook: for whoami, send and inbox with a session_id it gives updatedInp
   assert.equal(tickets.size, 4, 'each call gets its own ticket');
 });
 
-test('chatHook: another server\'s or plugin\'s tool name with agent-msg in it still counts (matcher mcp__.*agent-msg.*__(whoami|send|inbox))', T, async (t) => {
+test('chatHook: another server\'s or plugin\'s tool name with heyfleet in it still counts (matcher mcp__.*heyfleet.*__(whoami|send|inbox))', T, async (t) => {
   const { ctx } = await world(t);
-  const updated = await hooked(ctx, 'chat-1', 'mcp__agent-msg__whoami', { bot: 'kb' });
+  const updated = await hooked(ctx, 'chat-1', 'mcp__heyfleet__whoami', { bot: 'kb' });
   assert.equal(updated.bot, 'kb');
 });
 
@@ -100,7 +100,7 @@ test('chatHook gives "" with no session_id, for another tool, and on a home that
     ['empty session_id', preToolInput('', 'whoami', { bot: 'kb' })],
     ['friends', preToolInput('chat-1', 'friends', { action: 'list' })],
     ['another server', preToolInput('chat-1', 'mcp__other-server__whoami', { bot: 'kb' })],
-    ['a longer tool name', preToolInput('chat-1', 'mcp__plugin_agent-msg_agent-msg__whoami_x', { bot: 'kb' })],
+    ['a longer tool name', preToolInput('chat-1', 'mcp__plugin_heyfleet_heyfleet__whoami_x', { bot: 'kb' })],
     ['Bash', preToolInput('chat-1', 'Bash', { command: 'ls' })],
   ];
   for (const [what, input] of none) {
@@ -406,7 +406,7 @@ test('the fallback\'s inbox (default main) shows a notice for a name nobody set 
   await db.put({ bot: 'kx', body, replyTo: 'owner/mac-b/codex/kb-b/home' });
   const text = await textAs(ctx, srv, 'chat-bf', 'inbox', {});
   const lines = text.split('\n');
-  const head = lines.find((l) => l.startsWith('[agent-msg notice'));
+  const head = lines.find((l) => l.startsWith('[heyfleet notice'));
   assert.ok(head, `a wrapped notice: ${text}`);
   assert.ok(head.includes('for kx'), `the first line names the addressee kx: ${head}`);
   assert.ok(head.includes('reply to owner/mac-b/codex/kb-b/home'), `and the reply-to: ${head}`);

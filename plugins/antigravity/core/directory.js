@@ -41,7 +41,7 @@ export { DIRECTORY_TOPIC };
 export const DIRECTORY_SEEK_BACK_MS = 31 * DAY;
 export const CARD_REFRESH_MS = DAY;
 export const CARD_LIFETIME_MS = MAX_CARD_LIFETIME_MS;
-export const SIGNATURE = 'AGENT_MSG_SIGNATURE';
+export const SIGNATURE = 'HEYFLEET_SIGNATURE';
 
 const ID = 16;
 const ED_SIG = 64;
@@ -50,7 +50,7 @@ const ZERO_ID = Buffer.alloc(ID);
 const ATTRIBUTES = Object.freeze({ v: '1', k: 'card' });
 const ID_TEXT = /^[a-z2-7]{26}$/;
 
-const format = (message) => refusal('AGENT_MSG_FORMAT', message);
+const format = (message) => refusal('HEYFLEET_FORMAT', message);
 const hex = (value) => Buffer.from(value).toString('hex');
 
 function idOf(id, name = 'id') {
@@ -211,7 +211,7 @@ export function listCards(store, { now = Date.now() } = {}) {
 
 // --------------------------------------------------------- the directory
 
-export const SUBSCRIPTION = 'AGENT_MSG_SUBSCRIPTION';
+export const SUBSCRIPTION = 'HEYFLEET_SUBSCRIPTION';
 
 // An existing subscription is used only when it is the directory's own, by
 // the one full check of core/subscriptions.js: its name and topic in the
@@ -320,7 +320,7 @@ export async function joinDirectory({
   return { created, sought };
 }
 
-const isRefusal = (error) => typeof error?.code === 'string' && error.code.startsWith('AGENT_MSG_') && error.code !== LEASE_LOST;
+const isRefusal = (error) => typeof error?.code === 'string' && error.code.startsWith('HEYFLEET_') && error.code !== LEASE_LOST;
 
 function commitPinned(lease, stillMine, fn) {
   return lease.commit((store) => {
@@ -425,7 +425,7 @@ async function takeBatch(lease, stillMine, google, subscription, batch, counts, 
 // ------------------------------------------------------------ publishing
 
 // The store's record of the last card published: what it says, and in which
-// project. `agent-msg setup` (core/setup.js) and the mailroom both write it
+// project. `heyfleet setup` (core/setup.js) and the mailroom both write it
 // with recordPublishedCard, so setup and doctor see a card the mailroom
 // published (issue 14).
 const PUBLISHED_KEY = 'card-published';
@@ -464,7 +464,7 @@ const sameRecord = (a, b) =>
 // is no longer the one the card was meant for (issue 122): nothing is sent
 // or recorded. The refresh tries again on the new topic: at once in the
 // mailroom, whose outbox loop kicks it when the directory topic changes.
-const TOPIC_CHANGED = 'AGENT_MSG_TOPIC_CHANGED';
+const TOPIC_CHANGED = 'HEYFLEET_TOPIC_CHANGED';
 
 function topicChangedError() {
   const error = new Error('directory topic changed before the card went out');

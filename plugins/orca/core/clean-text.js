@@ -15,11 +15,11 @@ const REMOVED =
 
 export function cleanText(text) {
   if (typeof text !== 'string') throw new TypeError('text must be a string');
-  if (!text.isWellFormed()) throw refusal('AGENT_MSG_UTF8', 'text has a lone surrogate');
+  if (!text.isWellFormed()) throw refusal('HEYFLEET_UTF8', 'text has a lone surrogate');
   const cleaned = text.replace(REMOVED, '');
   let count = 0;
   for (const _ of cleaned) {
-    if (++count > MAX_CODE_POINTS) throw refusal('AGENT_MSG_TEXT', TOO_LONG);
+    if (++count > MAX_CODE_POINTS) throw refusal('HEYFLEET_TEXT', TOO_LONG);
   }
   return cleaned;
 }

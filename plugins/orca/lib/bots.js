@@ -2,7 +2,7 @@
 // row of the wake table and "Each plugin"; decisions of 2026-12-19, D1 and D2
 // of the issue's interface note).
 //
-// An Orca bot's agent-msg name is its folder name under ~/.orca/bots (Orca's
+// An Orca bot's heyfleet name is its folder name under ~/.orca/bots (Orca's
 // Bot Father, shown as "Bot Father", is bot-father). It exists only while
 // `orca worktree ps` lists that folder as a bot home: ~/.orca/bots keeps the
 // folders of bots Orca no longer has. Its Orca id is the id in its bot.json.
@@ -41,7 +41,7 @@ function botId(folder) {
   }
 }
 
-// The bot homes `orca worktree ps --json` lists: agent-msg name to folder.
+// The bot homes `orca worktree ps --json` lists: heyfleet name to folder.
 function listedHomes({ ps, home }) {
   const homes = new Map();
   const root = path.join(home, '.orca', 'bots');
@@ -56,7 +56,7 @@ function listedHomes({ ps, home }) {
   return homes;
 }
 
-// The bots of those homes whose bot.json gives an id, by agent-msg name.
+// The bots of those homes whose bot.json gives an id, by heyfleet name.
 export function orcaBots({ ps, home } = {}) {
   const bots = new Map();
   for (const [name, folder] of listedHomes({ ps, home })) {

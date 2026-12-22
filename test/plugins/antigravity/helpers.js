@@ -6,9 +6,9 @@
 //   `loadPreInvocation`, `loadPreToolUse`, `loadServer`, `loadWaker`,
 //   `loadMailroom`) let each individual test register and report red cleanly
 //   before the implementation exists.
-// - antigravityStore: real SQLite store at <home>/.agent-msg/antigravity/store.db
+// - antigravityStore: real SQLite store at <home>/.heyfleet/antigravity/store.db
 //   with B and C befriended and notices seeded through receiveBatch.
-// - makeHome: a scratch home set up for one harness as `agent-msg setup` leaves it.
+// - makeHome: a scratch home set up for one harness as `heyfleet setup` leaves it.
 
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
@@ -50,9 +50,9 @@ export const APP_TRANSCRIPT = '/Users/someone/.gemini/antigravity/brain/conv-1/.
 export const CLI_TRANSCRIPT = '/Users/someone/.gemini/antigravity-cli/brain/conv-1/.system_generated/logs/transcript.jsonl';
 export const IDE_TRANSCRIPT = '/Users/someone/.gemini/antigravity-ide/brain/conv-1/.system_generated/logs/transcript.jsonl';
 
-export const FULL_SERVER = 'agent-msg_msg';
+export const FULL_SERVER = 'heyfleet_heyfleet';
 export const TOOL_NAMES = ['friends', 'inbox', 'send', 'whoami'];
-export const PROJECT = 'agent-msg-test';
+export const PROJECT = 'heyfleet-test';
 
 // Mailroom timings fast enough for deterministic tests.
 export const FAST = { takeoverMs: 300, renewMs: 50, acquireEveryMs: 30, pollMs: 20, retryMs: 100, minEmptyGapMs: 10 };
@@ -101,7 +101,7 @@ export function listTree(dir) {
 
 // ------------------------------------------------------------ store & config
 
-export const antigravityDir = (home) => path.join(home, '.agent-msg', 'antigravity');
+export const antigravityDir = (home) => path.join(home, '.heyfleet', 'antigravity');
 export const antigravityStoreFile = (home) => path.join(antigravityDir(home), 'store.db');
 
 export function writeConfig(home, patch) {
@@ -259,7 +259,7 @@ export function antigravityStoreFor(s, homeMeta, { base = T0 } = {}) {
 
 export function makeHome(s, name, harness, { person = 'owner', machine, account, robot = null, fallback } = {}) {
   const home = path.join(s.dir, name);
-  const dir = path.join(home, '.agent-msg', harness);
+  const dir = path.join(home, '.heyfleet', harness);
   const identity = loadOrCreateIdentity(dir);
   const cfg = { v: 1, harness, person, machine, project: PROJECT, account, robot };
   if (fallback !== undefined) cfg.fallback = fallback;
@@ -345,7 +345,7 @@ export function lazyToolInput(opts = {}) {
 export function eagerToolInput(opts = {}) {
   const conversationId = opt(opts, 'conversationId', 'conv-1');
   const transcriptPath = opt(opts, 'transcriptPath', APP_TRANSCRIPT);
-  const name = opt(opts, 'name', 'mcp_agent-msg_msg_whoami');
+  const name = opt(opts, 'name', 'mcp_heyfleet_heyfleet_whoami');
   const args = opt(opts, 'args', { name: 'kb' });
   const id = opt(opts, 'id', 'tc-1');
   const toolCall = { id, name };
@@ -361,7 +361,7 @@ export function eagerToolInput(opts = {}) {
   return input;
 }
 
-export const unreadLine = (n, name) => `agent-msg: ${n} unread for ${name}`;
+export const unreadLine = (n, name) => `heyfleet: ${n} unread for ${name}`;
 
 export const hintEnvelope = (hint) => ({
   injectSteps: [{ systemMessage: { systemMessage: hint } }],

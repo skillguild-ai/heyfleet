@@ -37,11 +37,11 @@ test('bin/server.js on, not set up: four tools, each call says to run setup, exi
   const client = mcpClient(child.proc.stdin, child.proc.stdout, { timeoutMs: 5000 });
   try {
     const init = await client.initialize();
-    assert.equal(init.result.serverInfo.name, 'agent-msg');
+    assert.equal(init.result.serverInfo.name, 'heyfleet');
     const tools = (await client.request('tools/list')).result.tools;
     assert.deepEqual(tools.map((x) => x.name).sort(), ['friends', 'inbox', 'send', 'whoami']);
     const result = await client.call('whoami', { bot: 'kb' });
-    assert.deepEqual(result, { content: [{ type: 'text', text: 'not set up: run agent-msg setup --harness claude-code' }], isError: true });
+    assert.deepEqual(result, { content: [{ type: 'text', text: 'not set up: run heyfleet setup --harness claude-code' }], isError: true });
   } catch (error) {
     error.message += `\nstderr: ${child.stderr}`;
     throw error;
@@ -113,11 +113,11 @@ test('bin/chat.js on: prints nothing and exits 0 for another tool, with no sessi
   assert.deepEqual({ code: bad.code, stdout: bad.stdout }, { code: 0, stdout: '' }, `stderr: ${bad.stderr}`);
 });
 
-test('bin/guard.js on: prints the deny JSON for a call into ~/.agent-msg, nothing for another call; exits 0', T, async (t) => {
+test('bin/guard.js on: prints the deny JSON for a call into ~/.heyfleet, nothing for another call; exits 0', T, async (t) => {
   const bare = emptyHome(t, 'issue15-bin-');
   const env = childEnv(bare.home, ON_ENV);
   const deny = await within(
-    runBin(t, 'guard', { env, input: toolInput('Read', { file_path: path.join(bare.home, '.agent-msg', 'claude-code', 'identity.json') }, bare.home) }).done,
+    runBin(t, 'guard', { env, input: toolInput('Read', { file_path: path.join(bare.home, '.heyfleet', 'claude-code', 'identity.json') }, bare.home) }).done,
     10_000,
     'bin/guard.js',
   );
@@ -127,7 +127,7 @@ test('bin/guard.js on: prints the deny JSON for a call into ~/.agent-msg, nothin
   assert.equal(out.hookSpecificOutput.permissionDecision, 'deny');
   assert.equal(typeof out.hookSpecificOutput.permissionDecisionReason, 'string');
 
-  const tilde = await within(runBin(t, 'guard', { env, input: toolInput('Bash', { command: 'cat ~/.agent-msg/claude-code/identity.json' }, bare.home) }).done, 10_000, 'bin/guard.js');
+  const tilde = await within(runBin(t, 'guard', { env, input: toolInput('Bash', { command: 'cat ~/.heyfleet/claude-code/identity.json' }, bare.home) }).done, 10_000, 'bin/guard.js');
   assert.equal(JSON.parse(tilde.stdout).hookSpecificOutput.permissionDecision, 'deny', 'its home is os.homedir(), from HOME');
 
   const allow = await within(runBin(t, 'guard', { env, input: toolInput('Read', { file_path: '/etc/hosts' }, bare.home) }).done, 10_000, 'bin/guard.js');

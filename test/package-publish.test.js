@@ -233,15 +233,15 @@ function assertStopped(r, why, { message = true } = {}) {
 
 // ---- Tests ----
 
-test('package.json is configured for public @skillguild/agent-msg npm publishing', () => {
+test('package.json is configured for public @skillguild/heyfleet npm publishing', () => {
   const pkg = readJson('package.json');
-  assert.equal(pkg.name, '@skillguild/agent-msg');
+  assert.equal(pkg.name, '@skillguild/heyfleet');
   assert.match(pkg.version, /^\d+\.\d+\.\d+/);
   assert.notEqual(pkg.version, '0.0.0');
   assert.equal(pkg.private, undefined);
   assert.equal(pkg.publishConfig?.access, 'public');
-  assert.equal(pkg.repository?.url, 'git+https://github.com/skillguild-ai/agent-msg.git');
-  assert.equal(pkg.bin?.['agent-msg'], 'core/cli.js');
+  assert.equal(pkg.repository?.url, 'git+https://github.com/skillguild-ai/heyfleet.git');
+  assert.equal(pkg.bin?.['heyfleet'], 'core/cli.js');
   assert.ok(Array.isArray(pkg.files));
   for (const required of ['core/', 'plugins/', '.claude-plugin/', '.agents/', '.github/plugin/', 'README.md']) {
     assert.ok(pkg.files.includes(required), `files includes ${required}`);
@@ -344,7 +344,7 @@ test('publish workflow makes the gate mandatory: no step control lets publish ru
     // Skip the gate.
     ['if: false on the gate step', (d) => { gateOf(d).if = false; }],
     ['if: an expression on the gate step', (d) => { gateOf(d).if = "github.event.release.tag_name != ''"; }],
-    ['if: on the publish job', (d) => { job(d).if = "github.repository == 'skillguild-ai/agent-msg'"; }],
+    ['if: on the publish job', (d) => { job(d).if = "github.repository == 'skillguild-ai/heyfleet'"; }],
     // Publish regardless of the gate's result.
     ['if: always() on the publish step', (d) => { publishOf(d).if = 'always()'; }],
     ['if: ${{ !cancelled() }} on the publish step', (d) => { publishOf(d).if = '${{ !cancelled() }}'; }],
@@ -493,10 +493,11 @@ test('gate says in plain words that it could not read the test runs when gh api 
 test('shipped package files carry no personal project id or legacy qiragu owner', () => {
   const pkg = readJson('package.json');
   const shipped = ['package.json', ...pkg.files.flatMap(walkFiles)];
+  const legacyProject = ['my', 'gcp', 'project'].join('-');
   const hits = [];
   for (const rel of shipped) {
     const text = fs.readFileSync(path.join(repoRoot, rel), 'utf8');
-    if (text.includes('my-gcp-project') || text.includes('qiragu')) {
+    if (text.includes(legacyProject) || text.includes('qiragu')) {
       hits.push(rel);
     }
   }

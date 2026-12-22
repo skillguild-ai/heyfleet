@@ -49,7 +49,7 @@ function assertLeaseLost(fn, what) {
     caught = e;
   }
   assert.ok(caught instanceof Error, `${what} throws an Error`);
-  assert.equal(caught.code, 'AGENT_MSG_LEASE_LOST', `${what} throws AGENT_MSG_LEASE_LOST`);
+  assert.equal(caught.code, 'HEYFLEET_LEASE_LOST', `${what} throws HEYFLEET_LEASE_LOST`);
 }
 
 // Two leases on two connections to one file in this process. A has a renewal
@@ -142,8 +142,8 @@ test('ack runs fn and returns its value while the lease is held', async (t) => {
   assert.equal(await lease.ack(async () => 'acked'), 'acked');
 });
 
-// interface: commit with a lost lease does not call fn, writes nothing, throws AGENT_MSG_LEASE_LOST.
-test('commit after a take-over does not call fn and throws AGENT_MSG_LEASE_LOST', async (t) => {
+// interface: commit with a lost lease does not call fn, writes nothing, throws HEYFLEET_LEASE_LOST.
+test('commit after a take-over does not call fn and throws HEYFLEET_LEASE_LOST', async (t) => {
   const s = scratch(t);
   const { storeB, a, lostA } = await takenOverPair(s);
   let called = false;
@@ -157,12 +157,12 @@ test('commit after a take-over does not call fn and throws AGENT_MSG_LEASE_LOST'
   assert.equal(lostA(), 1, 'onLost called once');
 });
 
-// interface: ack with a lost lease does not call fn and throws AGENT_MSG_LEASE_LOST.
-test('ack after a take-over does not call fn and throws AGENT_MSG_LEASE_LOST', async (t) => {
+// interface: ack with a lost lease does not call fn and throws HEYFLEET_LEASE_LOST.
+test('ack after a take-over does not call fn and throws HEYFLEET_LEASE_LOST', async (t) => {
   const s = scratch(t);
   const { a, lostA } = await takenOverPair(s);
   let called = false;
-  await assert.rejects(a.ack(async () => { called = true; }), (e) => e.code === 'AGENT_MSG_LEASE_LOST');
+  await assert.rejects(a.ack(async () => { called = true; }), (e) => e.code === 'HEYFLEET_LEASE_LOST');
   assert.equal(called, false, 'fn not called');
   assert.equal(a.held, false);
   assert.equal(lostA(), 1, 'onLost called once');
@@ -325,7 +325,7 @@ test('a paused holder that resumes after a take-over commits and acknowledges no
     assert.equal(work.acks, 0, 'no ack went through');
     assert.equal(work.commitFnCalls, 0, 'commit fn never called');
     assert.equal(work.ackFnCalls, 0, 'ack fn never called');
-    assert.deepEqual(work.codes, ['AGENT_MSG_LEASE_LOST']);
+    assert.deepEqual(work.codes, ['HEYFLEET_LEASE_LOST']);
 
     // Third party: the store holds nothing A wrote after the pause, and A acknowledged nothing.
     assert.deepEqual(store.auditLog().map((e) => e.id), ['A-before']);
@@ -433,7 +433,7 @@ test('ack after a take-over is refused even while an iterator on store.db is ope
   const s = scratch(t);
   const { a, it } = await takeOverWhileIteratorOpen(s);
   let calls = 0;
-  await assert.rejects(a.ack(async () => { calls += 1; }), (e) => e.code === 'AGENT_MSG_LEASE_LOST');
+  await assert.rejects(a.ack(async () => { calls += 1; }), (e) => e.code === 'HEYFLEET_LEASE_LOST');
   assert.equal(calls, 0, 'ack fn not called');
   assert.equal(a.held, false);
   it.return();

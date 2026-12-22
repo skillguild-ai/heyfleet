@@ -26,7 +26,7 @@ const CORE_FILES = {
 };
 
 function makeTempRoot(t) {
-  const root = fs.mkdtempSync(path.join(os.tmpdir(), 'agent-msg-build-'));
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), 'heyfleet-build-'));
   t.after(() => fs.rmSync(root, { recursive: true, force: true }));
   return root;
 }

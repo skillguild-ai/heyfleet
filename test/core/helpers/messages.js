@@ -118,7 +118,7 @@ export function rawSigned({ kind, from, to, id, created, expires, account, paylo
     throw new Error(`rawSigned: no payload layout for ${kind}`);
   }
   return Buffer.concat([
-    strB('agent-msg/1'),
+    strB('heyfleet/1'),
     Buffer.from([KIND_BYTE[kind]]),
     frame(from, to, id),
     u64(created),
@@ -463,6 +463,6 @@ export function timedPulls(time, batches) {
 
 export function leaseLost(e) {
   assert.ok(e instanceof Error, 'an Error');
-  assert.equal(e.code, 'AGENT_MSG_LEASE_LOST');
+  assert.equal(e.code, 'HEYFLEET_LEASE_LOST');
   return true;
 }

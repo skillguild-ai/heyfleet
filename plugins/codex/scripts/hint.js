@@ -5,7 +5,7 @@
 // this chat (the hook's session_id), the current notices the routing gives
 // it and that were not yet announced in it (core/notices.js
 // claimAnnouncements, which checks again that each is unread, unexpired and
-// from a friend), and gets the line "agent-msg: N unread for <its bot>". A
+// from a friend), and gets the line "heyfleet: N unread for <its bot>". A
 // chat with no identity gets nothing and claims nothing. The hint never
 // carries the notice text.
 //
@@ -21,7 +21,7 @@ import { fallbackOf } from './config.js';
 import { openStore } from '../core/store.js';
 import { claimAnnouncements } from '../core/notices.js';
 
-const storeFile = (home) => path.join(home, '.agent-msg', 'codex', 'store.db');
+const storeFile = (home) => path.join(home, '.heyfleet', 'codex', 'store.db');
 
 export function hintFor({ input, env, home, now, clock = Date.now } = {}) {
   if (!input || typeof input !== 'object') return '';
@@ -62,7 +62,7 @@ if (import.meta.main) {
   main().then(
     () => { process.exitCode = 0; },
     (error) => {
-      process.stderr.write(`agent-msg hint: ${error?.message ?? error}\n`);
+      process.stderr.write(`heyfleet hint: ${error?.message ?? error}\n`);
       process.exitCode = 0;
     },
   );

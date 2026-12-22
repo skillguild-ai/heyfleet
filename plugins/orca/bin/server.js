@@ -1,7 +1,7 @@
 // The Orca bots' tool server (issue 17.1; spec harness-plugins "Orca plugin
 // is Orca's mailroom" and "The same tools everywhere"; design.md, the Orca
 // bullet of "Each plugin"). Whoever keeps a bot gives it to the bot with
-//   orca bot tools add '<node 26> <plugin folder>/bin/server.js' --bot <bot> --name agent-msg
+//   orca bot tools add '<node 26> <plugin folder>/bin/server.js' --bot <bot> --name heyfleet-orca
 // and Orca starts it for each chat of that bot (and its workers, which run in
 // the bot's folder).
 //
@@ -24,7 +24,7 @@
 import os from 'node:os';
 import path from 'node:path';
 import { setTimeout as delay } from 'node:timers/promises';
-import { agentMsgDir, identityReader } from '../core/identity.js';
+import { heyfleetDir, identityReader } from '../core/identity.js';
 import { openStore } from '../core/store.js';
 import { createTools } from '../core/tools.js';
 import { topicsReader } from '../core/pubsub.js';
@@ -40,7 +40,7 @@ const HARNESS = 'orca';
 const refused = (text) => ({ status: 'refused', text: `refused: ${text}` });
 
 export async function startOrcaToolServer({ home = os.homedir(), env = process.env, orca, input, output, submitTimeoutMs = 10000 } = {}) {
-  const dir = agentMsgDir(HARNESS, { home });
+  const dir = heyfleetDir(HARNESS, { home });
   const ready = readSetup(dir);
   let store = null;
   let tools = null;
@@ -109,7 +109,7 @@ export async function startOrcaToolServer({ home = os.homedir(), env = process.e
   const definitions = TOOL_DEFINITIONS.map((definition) => ({
     ...definition,
     call: async (input) => {
-      if (!tools) return { text: `not set up: run agent-msg setup --harness ${HARNESS}`, isError: true };
+      if (!tools) return { text: `not set up: run heyfleet setup --harness ${HARNESS}`, isError: true };
       // A chat_ticket or any other field never names the chat here.
       const { chat_ticket: _ignored, ...args } = input && typeof input === 'object' ? input : {};
       const caller = await callerOf();
@@ -120,7 +120,7 @@ export async function startOrcaToolServer({ home = os.homedir(), env = process.e
       return { text: result.text, isError: error };
     },
   }));
-  const served = serveMcp({ input, output, server: { name: 'agent-msg', version: packageVersion() }, tools: definitions });
+  const served = serveMcp({ input, output, server: { name: 'heyfleet', version: packageVersion() }, tools: definitions });
   const closed = served.closed.then(() => store?.close());
   return { closed };
 }
@@ -132,7 +132,7 @@ if (import.meta.main) {
     .then(
       () => process.exit(0),
       (error) => {
-        process.stderr.write(`agent-msg tool server: ${error?.message ?? error}\n`);
+        process.stderr.write(`heyfleet tool server: ${error?.message ?? error}\n`);
         process.exit(1);
       },
     );

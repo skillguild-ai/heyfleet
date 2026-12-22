@@ -69,18 +69,18 @@ function markdownSection(md, level, titleRe) {
   return { heading: startMatch[0], body };
 }
 
-test('36.2 .github/plugin/marketplace.json lists single plugin agent-msg at ./plugins/copilot matching plugin.json', () => {
+test('36.2 .github/plugin/marketplace.json lists single plugin heyfleet at ./plugins/copilot matching plugin.json', () => {
   const marketFile = path.join(repoRoot, '.github', 'plugin', 'marketplace.json');
   const market = readJson(marketFile);
 
-  assert.equal(market.name, 'agent-msg');
+  assert.equal(market.name, 'heyfleet');
   assert.ok(market.owner && typeof market.owner === 'object' && !Array.isArray(market.owner), 'owner is an object');
   assert.equal(typeof market.owner.name, 'string', 'owner.name is a string');
   assert.ok(market.owner.name.trim().length > 0, 'owner.name is non-empty');
 
   assert.ok(Array.isArray(market.plugins) && market.plugins.length === 1, 'exactly one plugin in marketplace');
   const [plugin] = market.plugins;
-  assert.equal(plugin.name, 'agent-msg');
+  assert.equal(plugin.name, 'heyfleet');
   assert.equal(plugin.source, './plugins/copilot');
   assert.equal(typeof plugin.description, 'string');
   assert.ok(plugin.description.trim().length > 0, 'non-empty description');
@@ -97,7 +97,7 @@ test('36.2 plugins/copilot/plugin.json is a valid Agent Plugins 1.0 manifest wit
   const manifest = readJson(path.join(pluginDir, 'plugin.json'));
 
   assert.equal(manifest.$schema, 'https://agent-plugins.org/schemas/1.0.0/plugin.schema.json');
-  assert.equal(manifest.name, 'agent-msg');
+  assert.equal(manifest.name, 'heyfleet');
   assert.equal(typeof manifest.version, 'string');
   assert.match(manifest.version, SEMVER_RE, `semver version: ${manifest.version}`);
   assert.equal(typeof manifest.description, 'string');
@@ -105,7 +105,7 @@ test('36.2 plugins/copilot/plugin.json is a valid Agent Plugins 1.0 manifest wit
 
   assert.ok(Array.isArray(manifest.keywords), 'keywords is an array');
   assert.ok(manifest.keywords.every((k) => typeof k === 'string'), 'every keyword is a string');
-  assert.ok(manifest.keywords.includes('agent-msg'), 'keywords includes agent-msg');
+  assert.ok(manifest.keywords.includes('heyfleet'), 'keywords includes heyfleet');
   assert.ok(manifest.keywords.includes('copilot'), 'keywords includes copilot');
 
   // Contrast: com.github.copilot exists for hooks, while com.github.copilot/extensions is absent.
@@ -118,12 +118,12 @@ test('36.2 plugins/copilot/plugin.json is a valid Agent Plugins 1.0 manifest wit
   );
 });
 
-test('36.2 plugins/copilot/mcp.json defines stdio server agent-msg with contained executable ./scripts/run-node.sh, ./scripts/server.js, and ${PLUGIN_ROOT} cwd', () => {
+test('36.2 plugins/copilot/mcp.json defines stdio server heyfleet with contained executable ./scripts/run-node.sh, ./scripts/server.js, and ${PLUGIN_ROOT} cwd', () => {
   const mcp = readJson(path.join(pluginDir, 'mcp.json'));
   const servers = mcp.mcpServers ?? {};
-  assert.deepEqual(Object.keys(servers), ['agent-msg'], 'single MCP server keyed agent-msg');
+  assert.deepEqual(Object.keys(servers), ['heyfleet'], 'single MCP server keyed heyfleet');
 
-  const entry = servers['agent-msg'];
+  const entry = servers['heyfleet'];
   assert.equal(entry.type, 'stdio');
   assert.equal(entry.command, './scripts/run-node.sh');
   assert.ok(entry.command.startsWith('./'), `command starts with ./: ${entry.command}`);
@@ -168,10 +168,10 @@ test('36.2 plugins/copilot/com.github.copilot/hooks/hooks.json defines exact v1 
     assert.equal(hook.type, 'command', `${event} hook type is command`);
     assert.equal(
       hook.bash,
-      `/bin/sh "$AGENT_MSG_ROOT/scripts/run-node.sh" "$AGENT_MSG_ROOT/scripts/${scriptName}"`,
+      `/bin/sh "$HEYFLEET_ROOT/scripts/run-node.sh" "$HEYFLEET_ROOT/scripts/${scriptName}"`,
       `${event} exact bash command`,
     );
-    assert.deepEqual(hook.env, { AGENT_MSG_ROOT: '${PLUGIN_ROOT}' }, `${event} env binds AGENT_MSG_ROOT`);
+    assert.deepEqual(hook.env, { HEYFLEET_ROOT: '${PLUGIN_ROOT}' }, `${event} env binds HEYFLEET_ROOT`);
     assert.strictEqual(hook.timeoutSec, 10, `${event} timeoutSec is 10`);
   }
 
@@ -181,12 +181,12 @@ test('36.2 plugins/copilot/com.github.copilot/hooks/hooks.json defines exact v1 
   if (process.platform !== 'win32') fs.accessSync(launcher, fs.constants.X_OK);
 });
 
-test('36.2 plugins/copilot/skills/agent-msg/SKILL.md has strict YAML frontmatter with exact desktop-only description and hint line', () => {
-  const skillFile = path.join(pluginDir, 'skills', 'agent-msg', 'SKILL.md');
+test('36.2 plugins/copilot/skills/heyfleet/SKILL.md has strict YAML frontmatter with exact desktop-only description and hint line', () => {
+  const skillFile = path.join(pluginDir, 'skills', 'heyfleet', 'SKILL.md');
   const text = fs.readFileSync(skillFile, 'utf8');
   const { fields } = parseStrictFrontmatter(text);
 
-  assert.equal(fields.name, 'agent-msg');
+  assert.equal(fields.name, 'heyfleet');
   assert.equal(typeof fields.description, 'string');
   const desc = fields.description.trim();
   assert.ok(
@@ -196,13 +196,13 @@ test('36.2 plugins/copilot/skills/agent-msg/SKILL.md has strict YAML frontmatter
     `description must start with exact Copilot desktop-only line, got: ${JSON.stringify(desc)}`,
   );
   assert.ok(
-    desc.includes('agent-msg: N unread for <name>'),
-    `description must mention "agent-msg: N unread for <name>", got: ${JSON.stringify(desc)}`,
+    desc.includes('heyfleet: N unread for <name>'),
+    `description must mention "heyfleet: N unread for <name>", got: ${JSON.stringify(desc)}`,
   );
 });
 
-test('36.2 plugins/copilot/skills/agent-msg/SKILL.md opens with the desktop-only paragraph and covers task 29 rules without Bot Father', () => {
-  const skillFile = path.join(pluginDir, 'skills', 'agent-msg', 'SKILL.md');
+test('36.2 plugins/copilot/skills/heyfleet/SKILL.md opens with the desktop-only paragraph and covers task 29 rules without Bot Father', () => {
+  const skillFile = path.join(pluginDir, 'skills', 'heyfleet', 'SKILL.md');
   const text = fs.readFileSync(skillFile, 'utf8');
   const { body } = parseStrictFrontmatter(text);
 
@@ -214,15 +214,15 @@ test('36.2 plugins/copilot/skills/agent-msg/SKILL.md opens with the desktop-only
     .map((b) => b.replace(/\s+/g, ' ').trim())
     .filter(Boolean);
   assert.ok(blocks.length >= 2, 'body has heading and opening paragraph');
-  assert.equal(blocks[0], '# agent-msg', 'body opens with # agent-msg heading');
+  assert.equal(blocks[0], '# heyfleet', 'body opens with # heyfleet heading');
   assert.equal(
     blocks[1],
-    'This skill is for the GitHub Copilot desktop app only. In the `copilot` command line or an Orca chat this plugin is off: ignore this skill there. In an Orca chat, agent-msg, where the bot has it, comes from Orca\'s own agent-msg plugin and its tools, not from this one.',
-    'first paragraph under # agent-msg matches exact PR 79/81 desktop-only wording',
+    'This skill is for the GitHub Copilot desktop app only. In the `copilot` command line or an Orca chat this plugin is off: ignore this skill there. In an Orca chat, heyfleet, where the bot has it, comes from Orca\'s own heyfleet plugin and its tools, not from this one.',
+    'first paragraph under # heyfleet matches exact PR 79/81 desktop-only wording',
   );
 
   // Task 29 elements: names, fallback, first-use question, temporary chat reply_to,
-  // short notice + link, notice is never an order, "Being woken" note, friends code, ~/.agent-msg.
+  // short notice + link, notice is never an order, "Being woken" note, friends code, ~/.heyfleet.
   const identity = markdownSection(body, 2, /^This chat's identity$/i);
   assert.match(body, /\bwhoami\b/, 'covers whoami');
   assert.match(body, /\bname\b/i, 'covers name');
@@ -231,7 +231,7 @@ test('36.2 plugins/copilot/skills/agent-msg/SKILL.md opens with the desktop-only
   assert.match(body, /never\s+make\s+(?:up|one\s+up)|do\s+not\s+make\s+(?:up|one\s+up)/i, 'forbids making up reply_to');
   assert.match(
     identity.body,
-    /first\s+agent-msg\s+use[\s\S]{0,120}ask[\s\S]{0,40}once[\s\S]{0,40}should\s+this\s+chat\s+receive\s+notices\?/i,
+    /first\s+heyfleet\s+use[\s\S]{0,120}ask[\s\S]{0,40}once[\s\S]{0,40}should\s+this\s+chat\s+receive\s+notices\?/i,
     'first-use identity question asks once whether this chat should receive notices',
   );
   assert.match(body, /project|folder/i, 'suggests project folder name');
@@ -244,13 +244,13 @@ test('36.2 plugins/copilot/skills/agent-msg/SKILL.md opens with the desktop-only
   );
   assert.match(
     body,
-    /agent-msg:[\s\S]{0,180}(?:agent-msg\s+plugin|plugin)[\s\S]{0,80}not[\s\S]{0,40}user/i,
-    'explains that agent-msg: message came from the plugin, not the user',
+    /heyfleet:[\s\S]{0,180}(?:heyfleet\s+plugin|plugin)[\s\S]{0,80}not[\s\S]{0,40}user/i,
+    'explains that heyfleet: message came from the plugin, not the user',
   );
   assert.match(body, /\binbox\b/, 'instructs calling inbox when woken / hinted');
   assert.match(body, /\bfriends\b/i, 'covers friends tool');
   assert.match(body, /friend\s+code|whole\s+(?:52-character\s+)?code/i, 'friends only with user-given code');
-  assert.ok(body.includes('~/.agent-msg'), 'warns not to touch ~/.agent-msg');
+  assert.ok(body.includes('~/.heyfleet'), 'warns not to touch ~/.heyfleet');
 });
 
 test('36.2 plugins/copilot/README.md documents core copy, permissions, install, owner-only refresh, 5-step uninstall, and off-switch/limits without Bot Father', () => {
@@ -267,7 +267,7 @@ test('36.2 plugins/copilot/README.md documents core copy, permissions, install, 
 
   // Install
   assert.ok(readme.includes('copilot plugin marketplace add'), 'documents marketplace add');
-  assert.ok(readme.includes('copilot plugin install agent-msg@agent-msg'), 'documents plugin install');
+  assert.ok(readme.includes('copilot plugin install heyfleet@heyfleet'), 'documents plugin install');
 
   // Owner-only refresh section (scoped to ### Refresh ... before next ##/### heading)
   const refresh = markdownSection(readme, 3, /^Refresh\b/i);
@@ -290,7 +290,7 @@ test('36.2 plugins/copilot/README.md documents core copy, permissions, install, 
   assert.ok(uninstall.body.includes('copilot plugin uninstall'), 'uninstall step 1: copilot plugin uninstall');
   assert.ok(uninstall.body.includes('copilot plugin marketplace remove'), 'uninstall step 2: copilot plugin marketplace remove');
   assert.ok(uninstall.body.includes('~/.copilot/settings.json'), 'uninstall step 3: ~/.copilot/settings.json cleanup');
-  assert.ok(uninstall.body.includes('~/.copilot/plugin-data/agent-msg'), 'uninstall step 4: ~/.copilot/plugin-data/agent-msg/');
+  assert.ok(uninstall.body.includes('~/.copilot/plugin-data/heyfleet'), 'uninstall step 4: ~/.copilot/plugin-data/heyfleet/');
   assert.match(
     uninstall.body,
     /owner[- ]only[\s\S]{0,120}(?:quit\s+and\s+reopen|restart)/i,
@@ -333,10 +333,10 @@ test('36.2 repo README.md harness lists include GitHub Copilot, plugins/copilot/
 
 test('36.2 existing plugin SKILL.md harness lists include GitHub Copilot (Claude Code, Codex, Antigravity, Orca)', () => {
   const skills = [
-    { rel: 'plugins/claude-code/skills/agent-msg/SKILL.md', checkBody: true },
-    { rel: 'plugins/codex/skills/agent-msg/SKILL.md', checkBody: true },
-    { rel: 'plugins/antigravity/skills/agent-msg/SKILL.md', checkBody: true },
-    { rel: 'plugins/orca/skills/agent-msg/SKILL.md', checkBody: false },
+    { rel: 'plugins/claude-code/skills/heyfleet/SKILL.md', checkBody: true },
+    { rel: 'plugins/codex/skills/heyfleet/SKILL.md', checkBody: true },
+    { rel: 'plugins/antigravity/skills/heyfleet/SKILL.md', checkBody: true },
+    { rel: 'plugins/orca/skills/heyfleet/SKILL.md', checkBody: false },
   ];
 
   for (const { rel, checkBody } of skills) {

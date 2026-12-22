@@ -105,7 +105,7 @@ const FRIEND_REFUSALS = new Set(['stale', 'code-mismatch', 'not-for-us', 'expire
 const ROTATE_REFUSALS = new Set(['not-for-us', 'expired', 'not-friends', 'stale', 'same-keys']);
 
 const hex = (value) => Buffer.from(value).toString('hex');
-const format = (message) => refusal('AGENT_MSG_FORMAT', message);
+const format = (message) => refusal('HEYFLEET_FORMAT', message);
 
 function frame(parts) {
   return Buffer.concat(
@@ -174,8 +174,8 @@ class Refused {
 const NO_CARD_YET = Symbol('no current card yet');
 
 function refuseOnDecode(error) {
-  if (error?.code === 'AGENT_MSG_LIFETIME') return new Refused('lifetime');
-  if (error?.code === 'AGENT_MSG_FORMAT' || error?.code === 'AGENT_MSG_UTF8') return new Refused('format');
+  if (error?.code === 'HEYFLEET_LIFETIME') return new Refused('lifetime');
+  if (error?.code === 'HEYFLEET_FORMAT' || error?.code === 'HEYFLEET_UTF8') return new Refused('format');
   throw error;
 }
 
@@ -280,7 +280,7 @@ async function checkRotate(store, parts, m, info, now, certs) {
     const data = frame([m.payload.card, m.payload.ed25519, m.payload.mldsa]);
     card = readCard({ data, attributes: CARD_ATTRS });
   } catch (error) {
-    if (error?.code === 'AGENT_MSG_SIGNATURE') return new Refused('signature');
+    if (error?.code === 'HEYFLEET_SIGNATURE') return new Refused('signature');
     return refuseOnDecode(error);
   }
   if (now >= card.expires) return new Refused('expired');

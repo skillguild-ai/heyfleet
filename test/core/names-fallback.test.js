@@ -41,7 +41,7 @@ import { toMessage, toPlain } from './fixtures/wire-assemble.js';
 const chats = () => import('../../core/chats.js');
 const T = { timeout: 30_000 };
 const ADDRESS_A = 'owner/mac-a/claude-code';
-const PROJECT = 'agent-msg-test';
+const PROJECT = 'heyfleet-test';
 const FAST = { takeoverMs: 300, renewMs: 50, acquireEveryMs: 30, pollMs: 20, retryMs: 100, minEmptyGapMs: 10 };
 const QUIET = { takeoverMs: 600_000, renewMs: 60_000, acquireEveryMs: 60_000, pollMs: 20, retryMs: 1000, minEmptyGapMs: 10 };
 const TOKENS = {
@@ -98,7 +98,7 @@ function makeTools(t, { acquire = false, ...over } = {}) {
 function makeServerHome(t, { harness = 'codex', config = {} } = {}) {
   const s = scratch(t, 'issue57-srv-');
   const home = path.join(s.dir, 'home');
-  const dir = path.join(home, '.agent-msg', harness);
+  const dir = path.join(home, '.heyfleet', harness);
   fs.mkdirSync(dir, { recursive: true, mode: 0o700 });
   const fields = { v: 1, id: hex(A.id), xwingSeed: hex(A.xwingSeed), ed25519Seed: hex(A.ed25519Seed), mldsaSeed: hex(A.mldsaSeed) };
   fs.writeFileSync(path.join(dir, 'identity.json'), JSON.stringify(fields) + '\n', { mode: 0o600 });
@@ -371,7 +371,7 @@ test('29.2 routeChat, listUnread, claimAnnouncements, and readInbox default to "
   );
   assert.deepEqual(
     notices.claimAnnouncements(ctx.store, { chat: C2, fallback: 'triage', botFather: 'ops', now: NOW }),
-    { claimed: 1, unread: 1, hint: 'agent-msg: 1 unread for triage' },
+    { claimed: 1, unread: 1, hint: 'heyfleet: 1 unread for triage' },
   );
   assert.deepEqual(notices.readInbox(ctx.store, { chat: C3, fallback: 'triage', botFather: 'ops', now: NOW }), []);
   assert.deepEqual(notices.readInbox(ctx.store, { chat: C2, fallback: 'triage', botFather: 'ops', now: NOW }).map((n) => n.body), ['for unknown kx']);

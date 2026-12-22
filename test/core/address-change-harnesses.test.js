@@ -15,7 +15,7 @@
 //      (naming Claude, Codex, Orca, Antigravity, or GitHub Copilot; no account
 //      email or secret).
 //   2. `core/tool-server.js` without a caller `mailroom.onError` writes ONE line
-//      to stderr (defaulting to process.stderr) for `AGENT_MSG_CONFIG_CHANGED`
+//      to stderr (defaulting to process.stderr) for `HEYFLEET_CONFIG_CHANGED`
 //      once per distinct change (not on every standby round; resets on active or
 //      new distinct change), while keeping non-config mailroom errors silent.
 //   3. Open tool servers (startToolServer, startAntigravityToolServer,
@@ -87,9 +87,9 @@ import {
 } from '../plugins/orca/helpers.js';
 
 const T = { timeout: 45_000 };
-const PROJECT = 'agent-msg-test';
+const PROJECT = 'heyfleet-test';
 const OTHER_ACCOUNT = 'other@example.com';
-const ROBOT_B = 'mac-b-msg@agent-msg-test.iam.gserviceaccount.com';
+const ROBOT_B = 'mac-b-msg@heyfleet-test.iam.gserviceaccount.com';
 const RAW_SECRET_MARKER = 'RAW-HARNESS-SECRET-7777';
 const B_KB = 'owner/mac-b/codex/kb';
 const FAST = { takeoverMs: 300, renewMs: 50, acquireEveryMs: 30, pollMs: 20, retryMs: 80, minEmptyGapMs: 10 };
@@ -152,7 +152,7 @@ function patchConfig(dir, patch) {
 
 function makeHome(s, name, harness, { person = 'owner', machine = 'mac-a', account = ACCOUNT_A, robot = null, omit = [] } = {}) {
   const home = path.join(s.dir, name);
-  const dir = path.join(home, '.agent-msg', harness);
+  const dir = path.join(home, '.heyfleet', harness);
   const identity = loadOrCreateIdentity(dir);
   const config = {
     v: 1,
@@ -396,8 +396,8 @@ describe('Issue 142 harnesses.1: startToolServer (Claude Code, Codex, Copilot)',
         assert.equal(noticeRows(checkStore).length, rowsBefore, 'no outbox row enqueued');
         assert.equal(pubsub.calls.length, callsAfterStop, 'no further Pub/Sub activity');
 
-        const cfgErr = errors.find((e) => e?.code === 'AGENT_MSG_CONFIG_CHANGED');
-        assert.ok(cfgErr, `expected AGENT_MSG_CONFIG_CHANGED in onError, got ${JSON.stringify(errors.map((e) => e?.message))}`);
+        const cfgErr = errors.find((e) => e?.code === 'HEYFLEET_CONFIG_CHANGED');
+        assert.ok(cfgErr, `expected HEYFLEET_CONFIG_CHANGED in onError, got ${JSON.stringify(errors.map((e) => e?.message))}`);
         assertRestartText(cfgErr.message, { what: `${label} onError`, app: 'Codex', causePattern });
       }));
     }
@@ -527,9 +527,9 @@ describe('Issue 142 harnesses.1: startToolServer (Claude Code, Codex, Copilot)',
   });
 
   // Point 2: core/tool-server.js without caller mailroom.onError logs
-  // AGENT_MSG_CONFIG_CHANGED once per distinct change to stderr, and stays silent
+  // HEYFLEET_CONFIG_CHANGED once per distinct change to stderr, and stays silent
   // for non-config errors.
-  test('142.H1d startToolServer without mailroom.onError writes AGENT_MSG_CONFIG_CHANGED once per change to stderr and keeps other errors silent', T, async (t) => {
+  test('142.H1d startToolServer without mailroom.onError writes HEYFLEET_CONFIG_CHANGED once per change to stderr and keeps other errors silent', T, async (t) => {
     await t.test('Codex default process.stderr: once per change across standby rounds, second distinct change, and restore + change again', async (st) => {
       const s = scratch(st, 'issue142-ts-stderr-codex-');
       const me = makeHome(s, 'home', 'codex');
@@ -648,7 +648,7 @@ describe('Issue 142 harnesses.1: startToolServer (Claude Code, Codex, Copilot)',
       });
     }
 
-    await t.test('transient non-AGENT_MSG_CONFIG_CHANGED mailroom error writes nothing to stderr when no onError is passed', async (st) => {
+    await t.test('transient non-HEYFLEET_CONFIG_CHANGED mailroom error writes nothing to stderr when no onError is passed', async (st) => {
       const s = scratch(st, 'issue142-ts-stderr-transient-');
       const me = makeHome(s, 'home', 'codex');
       const google = fakeGoogle({ emptyWaitMs: 10 });
@@ -767,8 +767,8 @@ describe('Issue 142 harnesses.2: Antigravity mailroom sidecar and tool server', 
       await sleep(200);
       assert.equal(pubsub.calls.length, callsAfterStop, 'no Pub/Sub calls after stop');
 
-      const cfgErr = errors.find((e) => e?.code === 'AGENT_MSG_CONFIG_CHANGED');
-      assert.ok(cfgErr, `expected AGENT_MSG_CONFIG_CHANGED, got ${JSON.stringify(errors.map((e) => e?.message))}`);
+      const cfgErr = errors.find((e) => e?.code === 'HEYFLEET_CONFIG_CHANGED');
+      assert.ok(cfgErr, `expected HEYFLEET_CONFIG_CHANGED, got ${JSON.stringify(errors.map((e) => e?.message))}`);
       assertRestartText(cfgErr.message, { what: 'agy sidecar onError', app: 'Antigravity', causePattern: /address|machine/i });
     }));
 
@@ -1083,8 +1083,8 @@ describe('Issue 142 harnesses.3: Orca mailroom and tool server', () => {
       await sleep(200);
       assert.equal(pubsub.calls.length, callsAfterStop, 'no Pub/Sub calls after stop');
 
-      const cfgErr = errors.find((e) => e?.code === 'AGENT_MSG_CONFIG_CHANGED');
-      assert.ok(cfgErr, `expected AGENT_MSG_CONFIG_CHANGED, got ${JSON.stringify(errors.map((e) => e?.message))}`);
+      const cfgErr = errors.find((e) => e?.code === 'HEYFLEET_CONFIG_CHANGED');
+      assert.ok(cfgErr, `expected HEYFLEET_CONFIG_CHANGED, got ${JSON.stringify(errors.map((e) => e?.message))}`);
       assertRestartText(cfgErr.message, { what: 'orca mailroom onError', app: 'Orca', causePattern: /address|machine/i });
     }));
 
@@ -1177,7 +1177,7 @@ describe('Issue 142 harnesses.3: Orca mailroom and tool server', () => {
       ]),
       chats: { [KB_ID]: kbChats, kb: kbChats, [BF_ID]: bfChats, 'bot-father': bfChats },
     });
-    const dir = path.join(home, '.agent-msg', 'orca');
+    const dir = path.join(home, '.heyfleet', 'orca');
     const serve = async (sessionId, { submitTimeoutMs = 200 } = {}) => {
       const { input, output } = mcpStreams();
       const client = mcpClient(input, output, { timeoutMs: 10_000 });

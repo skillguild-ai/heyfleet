@@ -1,7 +1,7 @@
 // The Copilot plugin's permissionRequest hook (design.md "Copilot plugin",
 // "How a tool call names its chat"). In the spike of task 32, preToolUse's
 // allow alone did not skip Copilot's approval card; this hook's
-// {"behavior":"allow"} did. So it allows agent-msg's own whoami, send and
+// {"behavior":"allow"} did. So it allows heyfleet's own whoami, send and
 // inbox, and nothing else: friends keeps Copilot's approval (adding a friend
 // is the owner's act), as do other servers and near names (exact match only).
 //
@@ -12,7 +12,7 @@ import os from 'node:os';
 import { hookOn } from './gate.js';
 import { runHook, isPlainObject } from './hook-io.js';
 
-const ALLOWED = new Set(['agent-msg/whoami', 'agent-msg/send', 'agent-msg/inbox']);
+const ALLOWED = new Set(['heyfleet/whoami', 'heyfleet/send', 'heyfleet/inbox']);
 
 export function permissionRequestFor({ input, env, home, pid, exeOf, parentOf } = {}) {
   if (!isPlainObject(input)) return '{}';

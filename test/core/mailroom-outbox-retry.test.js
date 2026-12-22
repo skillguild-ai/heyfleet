@@ -29,7 +29,7 @@ import { fakeGoogle } from './helpers/google.js';
 const INBOX = `inbox-${idText(A.id)}`;
 const DIR = `dir-${idText(A.id)}`;
 const ADDRESS_A = 'owner/mac-a/claude-code';
-const PROJECT = 'agent-msg-test';
+const PROJECT = 'heyfleet-test';
 const T = { timeout: 30_000 };
 const TOKENS = {
   async idToken() {

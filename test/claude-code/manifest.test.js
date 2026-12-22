@@ -15,20 +15,20 @@ import { PLUGIN_DIR, BIN, repoRoot } from './helpers.js';
 
 const readJson = (...parts) => JSON.parse(fs.readFileSync(path.join(...parts), 'utf8'));
 
-test('manifest: .claude-plugin/plugin.json names the plugin agent-msg, with a version and a description', () => {
+test('manifest: .claude-plugin/plugin.json names the plugin heyfleet, with a version and a description', () => {
   const json = readJson(PLUGIN_DIR, '.claude-plugin', 'plugin.json');
-  assert.equal(json.name, 'agent-msg');
+  assert.equal(json.name, 'heyfleet');
   assert.equal(typeof json.version, 'string');
   assert.ok(json.version.length > 0);
   assert.equal(typeof json.description, 'string');
   assert.ok(json.description.length > 0);
 });
 
-test('manifest: .mcp.json has one stdio server named agent-msg: node ${CLAUDE_PLUGIN_ROOT}/bin/server.js', () => {
+test('manifest: .mcp.json has one stdio server named heyfleet: node ${CLAUDE_PLUGIN_ROOT}/bin/server.js', () => {
   const json = readJson(PLUGIN_DIR, '.mcp.json');
   const servers = json.mcpServers ?? json;
-  assert.deepEqual(Object.keys(servers), ['agent-msg']);
-  const server = servers['agent-msg'];
+  assert.deepEqual(Object.keys(servers), ['heyfleet']);
+  const server = servers['heyfleet'];
   assert.equal(server.command, 'node');
   assert.deepEqual(server.args, ['${CLAUDE_PLUGIN_ROOT}/bin/server.js']);
   if ('type' in server) assert.equal(server.type, 'stdio');
@@ -37,7 +37,7 @@ test('manifest: .mcp.json has one stdio server named agent-msg: node ${CLAUDE_PL
 
 // Issue 43 (work/issue-43-chat-identity/interface.md "Claude Code plugin"):
 // the PostToolUse hook (bin/bind.js) is gone; a second PreToolUse group runs
-// bin/chat.js on the agent-msg whoami, send and inbox tools.
+// bin/chat.js on the heyfleet whoami, send and inbox tools.
 // Issue 65 (work/issue-65-reopen/interface.md A2): a SessionStart entry is
 // added; its shape is checked in reopen-hooks.test.js.
 test('manifest: hooks/hooks.json has the UserPromptSubmit, Stop (async, asyncRewake, timeout 86400), SessionStart and two PreToolUse hooks, and no PostToolUse hook', () => {
@@ -74,13 +74,13 @@ test('manifest: hooks/hooks.json has the UserPromptSubmit, Stop (async, asyncRew
   };
 
   const chat = byCommand('chat.js');
-  assert.equal(chat.group.matcher, 'mcp__.*agent-msg.*__(whoami|send|inbox)');
+  assert.equal(chat.group.matcher, 'mcp__.*heyfleet.*__(whoami|send|inbox)');
   assert.equal(chat.hook.type, 'command');
   assert.equal(chat.hook.timeout, 10);
   assert.ok(!chat.hook.async, 'the chat hook is not async: the call waits for its ticket');
   const matches = (name) => new RegExp(`^(?:${chat.group.matcher})$`).test(name);
-  for (const name of ['whoami', 'send', 'inbox']) assert.ok(matches(`mcp__plugin_agent-msg_agent-msg__${name}`), `matcher covers ${name}`);
-  assert.ok(!matches('mcp__plugin_agent-msg_agent-msg__friends'), 'not friends');
+  for (const name of ['whoami', 'send', 'inbox']) assert.ok(matches(`mcp__plugin_heyfleet_heyfleet__${name}`), `matcher covers ${name}`);
+  assert.ok(!matches('mcp__plugin_heyfleet_heyfleet__friends'), 'not friends');
 
   const guard = byCommand('guard.js');
   assert.equal(guard.group.matcher, 'Read|Write|Edit|MultiEdit|NotebookEdit|Grep|Glob|Bash');
@@ -94,13 +94,13 @@ test('manifest: the five bin/ entry points and lib/plugin.js exist', () => {
   }
 });
 
-test('manifest: the repo root .claude-plugin/marketplace.json lists the plugin agent-msg at ./plugins/claude-code', () => {
+test('manifest: the repo root .claude-plugin/marketplace.json lists the plugin heyfleet at ./plugins/claude-code', () => {
   const json = readJson(repoRoot, '.claude-plugin', 'marketplace.json');
-  assert.equal(json.name, 'agent-msg');
+  assert.equal(json.name, 'heyfleet');
   assert.equal(typeof json.owner, 'object');
   assert.notEqual(json.owner, null);
   assert.equal(json.plugins.length, 1);
-  assert.equal(json.plugins[0].name, 'agent-msg');
+  assert.equal(json.plugins[0].name, 'heyfleet');
   assert.equal(json.plugins[0].source, './plugins/claude-code');
 });
 
@@ -147,31 +147,31 @@ function parseFrontMatter(yaml) {
 }
 
 // Review of PR 40, "Use valid YAML"; interface "R2.5" (updated for task 29: <name>).
-test('R2.5 skill: the front matter parses as YAML; name is agent-msg and the description is a folded scalar that keeps "agent-msg: N unread for <name>"', () => {
-  const text = fs.readFileSync(path.join(PLUGIN_DIR, 'skills', 'agent-msg', 'SKILL.md'), 'utf8');
+test('R2.5 skill: the front matter parses as YAML; name is heyfleet and the description is a folded scalar that keeps "heyfleet: N unread for <name>"', () => {
+  const text = fs.readFileSync(path.join(PLUGIN_DIR, 'skills', 'heyfleet', 'SKILL.md'), 'utf8');
   const fm = /^---\n([\s\S]*?)\n---\n/.exec(text);
   assert.ok(fm, 'front matter between --- lines');
   const { fields, styles, problems } = parseFrontMatter(fm[1]);
   assert.deepEqual(problems, [], 'the front matter is valid YAML');
-  assert.equal(fields.name, 'agent-msg');
+  assert.equal(fields.name, 'heyfleet');
   assert.equal(styles.description, 'folded', 'description: >- then indented lines');
   const description = fields.description ?? '';
-  assert.ok(description.includes('agent-msg: N unread for <name>'), `the parsed description keeps the hint text: ${JSON.stringify(description)}`);
+  assert.ok(description.includes('heyfleet: N unread for <name>'), `the parsed description keeps the hint text: ${JSON.stringify(description)}`);
   assert.ok(!/\n|\s{2,}/.test(description), 'the folded lines are joined with single spaces');
   assert.ok(description.length > 60, 'the full description, not a fragment');
 });
 
 test('R2.5 skill: the front matter parser itself rejects a plain value with ": " and joins a folded scalar', () => {
   // The parser is checked here so a slip in it shows as a broken helper.
-  assert.deepEqual(parseFrontMatter('name: agent-msg\ndescription: see "agent-msg: N unread"').problems.length, 1);
-  const ok = parseFrontMatter('name: agent-msg\ndescription: >-\n  Use when you see\n  "agent-msg: N unread for <bot>".');
+  assert.deepEqual(parseFrontMatter('name: heyfleet\ndescription: see "heyfleet: N unread"').problems.length, 1);
+  const ok = parseFrontMatter('name: heyfleet\ndescription: >-\n  Use when you see\n  "heyfleet: N unread for <bot>".');
   assert.deepEqual(ok.problems, []);
-  assert.equal(ok.fields.description, 'Use when you see "agent-msg: N unread for <bot>".');
+  assert.equal(ok.fields.description, 'Use when you see "heyfleet: N unread for <bot>".');
   assert.equal(ok.styles.description, 'folded');
 });
 
-test('skill: skills/agent-msg/SKILL.md teaches the habit and to call whoami with the bot name at the start of a chat', () => {
-  const text = fs.readFileSync(path.join(PLUGIN_DIR, 'skills', 'agent-msg', 'SKILL.md'), 'utf8');
+test('skill: skills/heyfleet/SKILL.md teaches the habit and to call whoami with the bot name at the start of a chat', () => {
+  const text = fs.readFileSync(path.join(PLUGIN_DIR, 'skills', 'heyfleet', 'SKILL.md'), 'utf8');
   const fm = /^---\n([\s\S]*?)\n---\n/.exec(text);
   assert.ok(fm, 'front matter between --- lines');
 

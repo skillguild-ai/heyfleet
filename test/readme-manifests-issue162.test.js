@@ -1,5 +1,5 @@
 // Independent acceptance tests for issue 162 (the READMEs let a stranger
-// install and use agent-msg): the package and manifest fields, the build that
+// install and use heyfleet): the package and manifest fields, the build that
 // keeps them, and the links in the READMEs. Written from the requirement and
 // the public interface of scripts/build.js only. No network.
 
@@ -12,7 +12,7 @@ import { spawnSync } from 'node:child_process';
 import { build } from '../scripts/build.js';
 import { repoRoot, scratch } from './core/helpers/procs.js';
 
-const REPO_URL = 'https://github.com/skillguild-ai/agent-msg';
+const REPO_URL = 'https://github.com/skillguild-ai/heyfleet';
 const MANIFESTS = [
   'plugins/claude-code/.claude-plugin/plugin.json',
   'plugins/codex/plugin.json',
@@ -37,7 +37,7 @@ describe('Issue 162.1: package.json and the five plugin manifests say where the 
       assert.notEqual(word.trim(), '', 'no keyword is empty');
     }
     assert.equal(new Set(pkg.keywords).size, pkg.keywords.length, 'keywords are distinct');
-    assert.ok(pkg.keywords.includes('agent-msg'), 'keywords include agent-msg');
+    assert.ok(pkg.keywords.includes('heyfleet'), 'keywords include heyfleet');
   });
 
   for (const rel of MANIFESTS) {
@@ -325,7 +325,7 @@ describe('Issue 162.3: the link checker finds what is broken and leaves the rest
     for (const [heading, anchor] of [
       ['## Install, test, remove (needs a yes; task 16.2)', 'install-test-remove-needs-a-yes-task-162'],
       ['## The `npm run build` step', 'the-npm-run-build-step'],
-      ['## `agent-msg setup`', 'agent-msg-setup'],
+      ['## `heyfleet setup`', 'heyfleet-setup'],
       ['## Read [the guide](docs/guide.md) first', 'read-the-guide-first'],
       ['## **Bold** and _slanted_ and snake_case', 'bold-and-slanted-and-snake_case'],
       ["## What's next? ##", 'whats-next'],

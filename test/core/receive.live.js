@@ -1,5 +1,5 @@
 // Live test of core/receive.js (issue 13, 13.1): one sealed notice from B to A
-// over the real Pub/Sub of project my-gcp-project, received by A's runInbox.
+// over the real Pub/Sub of HEYFLEET_LIVE_PROJECT, received by A's runInbox.
 // Run only by `npm run test:live`. As pubsub.live.js and directory.live.js do:
 // the owner's gcloud login makes and deletes the test topic and the test
 // subscription, and the robot account (impersonated) publishes and pulls.
@@ -28,9 +28,9 @@ import { receiveBatch, runInbox } from '../../core/receive.js';
 import { scratch, waitFor } from './helpers/procs.js';
 import { ownedSubscriptions } from './helpers/owned-subscriptions.js';
 import { makeMessage, codeRaw, selfOf } from './helpers/messages.js';
+import { requireLiveEnv } from './helpers/live-env.js';
 
-const PROJECT = 'my-gcp-project';
-const ROBOT = 'mac-mini-msg@my-gcp-project.iam.gserviceaccount.com';
+const { project: PROJECT, robot: ROBOT } = requireLiveEnv();
 const API = `https://pubsub.googleapis.com/v1/projects/${PROJECT}`;
 const SETUP_TIMEOUT = 180_000;
 const TEST_TIMEOUT = 480_000;

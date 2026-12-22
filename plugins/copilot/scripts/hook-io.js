@@ -26,7 +26,7 @@ export function runHook(name, answer) {
       process.exitCode = 0;
     },
     (error) => {
-      process.stderr.write(`agent-msg ${name}: ${error?.message ?? error}\n`);
+      process.stderr.write(`heyfleet ${name}: ${error?.message ?? error}\n`);
       process.stdout.write('{}\n');
       process.exitCode = 0;
     },

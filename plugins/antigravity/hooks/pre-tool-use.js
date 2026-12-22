@@ -1,9 +1,9 @@
 // Antigravity PreToolUse ticket hook (issue 31; spike 30, PR 61; design.md
 // "Spike: which Antigravity chat makes a tool call" and "Which chat calls:
 // the ticket"). Runs after the off-switch. Matches ONLY:
-// - call_mcp_tool with exact ServerName "agent-msg_msg" and ToolName in
+// - call_mcp_tool with exact ServerName "heyfleet_heyfleet" and ToolName in
 //   {whoami, send, inbox}; or
-// - exact eager names mcp_agent-msg_msg_{whoami,send,inbox}.
+// - exact eager names mcp_heyfleet_heyfleet_{whoami,send,inbox}.
 //
 // Issues a one-time ticket for conversationId and answers auto_approve with
 // overwrite adding chat_ticket (replacing any chat_ticket the caller passed).
@@ -102,7 +102,7 @@ if (import.meta.main) {
   main().then(
     () => { process.exitCode = 0; },
     (error) => {
-      process.stderr.write(`agent-msg pre-tool-use: ${error?.message ?? error}\n`);
+      process.stderr.write(`heyfleet pre-tool-use: ${error?.message ?? error}\n`);
       process.exitCode = 0;
     },
   );

@@ -44,7 +44,7 @@ export async function startCodexToolServer({
   onCall,
 } = {}) {
   if (!toolServerOn({ env, parentExecutable })) {
-    const served = serveMcp({ input, output, server: { name: 'agent-msg', version: packageVersion() }, tools: [] });
+    const served = serveMcp({ input, output, server: { name: 'heyfleet', version: packageVersion() }, tools: [] });
     return { on: false, closed: served.closed, mailroom: null };
   }
 
@@ -124,7 +124,7 @@ if (import.meta.main) {
   main().then(
     () => process.exit(0),
     (error) => {
-      process.stderr.write(`agent-msg tool server: ${error?.message ?? error}\n`);
+      process.stderr.write(`heyfleet tool server: ${error?.message ?? error}\n`);
       process.exit(1);
     },
   );

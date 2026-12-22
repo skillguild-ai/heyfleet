@@ -10,7 +10,7 @@
 //   (hooks.json PreToolUse, chatFor, hintFor, waker.js wakeHold/clearWake,
 //   onCall clearing the hold on inbox), "core/tools.js" and
 //   "core/tool-server.js" (chat_ticket redeemed and removed; single use; a
-//   move logged in ~/.agent-msg/<harness>/chats.log).
+//   move logged in ~/.heyfleet/<harness>/chats.log).
 // Spec: specs/identity-and-friends/spec.md "A chat's identity, set once with
 //   whoami"; specs/message-delivery/spec.md "A temporary chat sends with a
 //   reply-to", "Bots are told by a fixed hint" ("Chat with no identity");
@@ -71,8 +71,7 @@ test('chatFor: for whoami, inbox and send it allows the call with updatedInput =
     ['whoami', { bot: 'kb', chat: 'review' }],
     ['inbox', {}],
     ['send', { to: 'owner/mac-a/claude-code/kb', body: 'tests pass, see PR #4', wake: true, reply_to: 'owner/mac-b/codex/kb/home' }],
-    ['mcp__agent_msg__whoami', { bot: 'kb' }],
-    ['mcp__agent_msg__send', { from: 'kb', to: 'owner/mac-a/claude-code/kb', body: 'hi', reply_to: 'owner/mac-b/codex/kb/home' }],
+    ['mcp__heyfleet__send', { from: 'kb', to: 'owner/mac-a/claude-code/kb', body: 'hi', reply_to: 'owner/mac-b/codex/kb/home' }],
   ];
   const tickets = new Set();
   for (const [tool, args] of calls) {
@@ -131,7 +130,7 @@ test('chatFor with no store, on or off, gives "" and creates nothing', T, async 
   fs.mkdirSync(dir, { recursive: true });
   fs.writeFileSync(path.join(dir, 'config.json'), '{}\n');
   assert.equal(chatFor({ input: preToolCall({ transcriptPath: desktop }), env: {}, home }), '');
-  assert.deepEqual(listTree(home), ['.agent-msg', '.agent-msg/codex', '.agent-msg/codex/config.json']);
+  assert.deepEqual(listTree(home), ['.heyfleet', '.heyfleet/codex', '.heyfleet/codex/config.json']);
 });
 
 // ------------------------------------------------------------ the real PreToolUse command

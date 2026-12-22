@@ -513,7 +513,7 @@ async function probe(t, { secondAt, secondOnGiveUp = false, secondBeforeDeadline
   assert.equal(woke.stderr, HINT, 'with the hint');
   assert.deepEqual(db.announced(), [{ message_id: id, chat_id: CHAT }], 'the notice is announced once, in chat-1');
   assert.equal(w1.exit.code, 0, `waiter 1 ended quietly after its busy last look: exit 0 (stderr ${JSON.stringify(w1.stderr)})`);
-  assert.ok(!w1.stderr.includes('agent-msg:'), `waiter 1 gave no hint and no renewal line (stderr ${JSON.stringify(w1.stderr)})`);
+  assert.ok(!w1.stderr.includes('heyfleet:'), `waiter 1 gave no hint and no renewal line (stderr ${JSON.stringify(w1.stderr)})`);
   return { seen, bothAlive, w1, w2, releasedAt, startedAfterLock };
 }
 
@@ -648,7 +648,7 @@ async function ownLifetime(t, { duringBusyLook }) {
   // The new record does not mean waiter 1's exit event has come in yet.
   await within(w1.exited, 5000, 'waiter 1 to end');
   assert.equal(w1.exit.code, 0, `waiter 1 ended quietly after its busy last look: exit 0 (stderr ${JSON.stringify(w1.stderr)})`);
-  assert.ok(!w1.stderr.includes('agent-msg:'), `waiter 1 gave no hint and no renewal line (stderr ${JSON.stringify(w1.stderr)})`);
+  assert.ok(!w1.stderr.includes('heyfleet:'), `waiter 1 gave no hint and no renewal line (stderr ${JSON.stringify(w1.stderr)})`);
 
   await within(w2.exited, OWN_LIFE + 5000, 'the new waiter to renew');
   await until(() => Number.isFinite(printed('end')), 1000); // its last output can come in after its exit
@@ -889,7 +889,7 @@ async function busyPastLifetime(t, { lifetimeMs, pollMs, lockFor, bound, why }) 
   // wait above ran out), so an exit seen no later than that came with the lock held.
   assert.ok(w.exit.at <= lockOwner.sentAt, `it ended before the lock was gone (seen ${lockOwner.sentAt - w.exit.at} ms before the test asked for the release)`);
   assert.equal(w.exit.code, 0, `it ends quietly: exit 0 (stderr ${JSON.stringify(w.stderr)}; spawned ${start - startedAt} ms before its start line)`);
-  assert.ok(!w.stderr.includes('agent-msg:'), `no hint and no renewal line (stderr ${JSON.stringify(w.stderr)})`);
+  assert.ok(!w.stderr.includes('heyfleet:'), `no hint and no renewal line (stderr ${JSON.stringify(w.stderr)})`);
   await sleep(300);
   assert.equal(recordPid(db), null, 'it wrote no waiter record');
 }

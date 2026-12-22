@@ -57,8 +57,8 @@ test('stop() with a pass that ignores SIGTERM: SIGTERM, then SIGKILL about 6 s l
   fs.mkdirSync(path.dirname(node), { recursive: true });
   fs.writeFileSync(node, '#!/bin/sh\nexit 0\n');
   fs.chmodSync(node, 0o755);
-  fs.mkdirSync(path.join(home, '.agent-msg', 'orca'), { recursive: true });
-  fs.writeFileSync(path.join(home, '.agent-msg', 'orca', 'node-path'), `${node}\n`);
+  fs.mkdirSync(path.join(home, '.heyfleet', 'orca'), { recursive: true });
+  fs.writeFileSync(path.join(home, '.heyfleet', 'orca', 'node-path'), `${node}\n`);
   const mailroomScript = path.join(s.dir, 'plugin', 'bin', 'mailroom.js');
   const reopenScript = path.join(s.dir, 'plugin', 'bin', 'reopen.js');
   const spawned = [];

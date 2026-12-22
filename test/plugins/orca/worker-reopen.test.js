@@ -83,7 +83,7 @@ function world(t, { nodePath = true } = {}) {
   fs.mkdirSync(path.dirname(node), { recursive: true });
   fs.writeFileSync(node, '#!/bin/sh\nexit 0\n');
   fs.chmodSync(node, 0o755);
-  const nodePathFile = path.join(home, '.agent-msg', 'orca', 'node-path');
+  const nodePathFile = path.join(home, '.heyfleet', 'orca', 'node-path');
   const writeNodePath = () => {
     fs.mkdirSync(path.dirname(nodePathFile), { recursive: true });
     fs.writeFileSync(nodePathFile, `${node}\n`);
@@ -255,12 +255,12 @@ test('no node-path: no pass is spawned; once node-path is there, a pass starts a
   assert.equal(w.passes()[0].command, w.node);
 });
 
-test('each standard error line of a pass is logged; a line starting "agent-msg reopen: skip" only the first time that exact line is seen', T, async (t) => {
+test('each standard error line of a pass is logged; a line starting "heyfleet reopen: skip" only the first time that exact line is seen', T, async (t) => {
   const w = world(t);
-  const SKIP_A = 'agent-msg reopen: skip sess-kb: archived';
-  const SKIP_B = 'agent-msg reopen: skip sess-qa: process alive';
-  const OPENED = 'agent-msg reopen: opened sess-zz local_zz';
-  const OTHER = 'agent-msg reopen: could not read the screen';
+  const SKIP_A = 'heyfleet reopen: skip sess-kb: archived';
+  const SKIP_B = 'heyfleet reopen: skip sess-qa: process alive';
+  const OPENED = 'heyfleet reopen: opened sess-zz local_zz';
+  const OTHER = 'heyfleet reopen: could not read the screen';
   const script = [
     [SKIP_A, OPENED],
     [SKIP_A, OTHER, OPENED],
@@ -349,7 +349,7 @@ async function parseInChild(t, samples) {
   const done = await within(exited, 15_000, 'the child to exit');
   const line = stdout.split('\n').find((l) => l.startsWith('RESULT '));
   assert.ok(line, `the import ran nothing that ended the child first (code ${done.code}, stdout ${JSON.stringify(stdout)}, stderr ${JSON.stringify(stderr)})`);
-  assert.ok(!stderr.includes('agent-msg reopen'), `importing bin/reopen.js runs no pass (stderr ${JSON.stringify(stderr)})`);
+  assert.ok(!stderr.includes('heyfleet reopen'), `importing bin/reopen.js runs no pass (stderr ${JSON.stringify(stderr)})`);
   return JSON.parse(line.slice('RESULT '.length));
 }
 

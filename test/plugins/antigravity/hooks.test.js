@@ -5,7 +5,7 @@
 // Requirement: issue-31.md (22.1, 22.2), issue-148 (point 6) & interface.md.
 //   - SessionStart returns '{}', never touches `chats`, and writes nothing to
 //     `state` (no `antigravity-chat:*` row); creates nothing when off or no store.
-//   - PreInvocation injects exact `{"injectSteps":[{"systemMessage":{"systemMessage":"agent-msg: N unread for <name>"}}]}`
+//   - PreInvocation injects exact `{"injectSteps":[{"systemMessage":{"systemMessage":"heyfleet: N unread for <name>"}}]}`
 //     with no extra keys and no notice body, ONLY at invocationNum === 0, and
 //     writes no `antigravity-chat:*` row to `state` (for invocationNum === 0 or
 //     any other invocationNum); two turns without calling inbox give one hint;
@@ -136,13 +136,13 @@ test('22.1 / issue-148 sessionStartFor when off, missing conversationId, desktop
   fs.mkdirSync(dir, { recursive: true });
   fs.writeFileSync(path.join(dir, 'config.json'), '{}\n');
   assert.equal(sessionStartFor({ input: sessionInput({ conversationId: 'conv-1' }), env: {}, home: bareHome, now: NOW }), '{}');
-  assert.deepEqual(listTree(bareHome), ['.agent-msg', '.agent-msg/antigravity', '.agent-msg/antigravity/config.json']);
+  assert.deepEqual(listTree(bareHome), ['.heyfleet', '.heyfleet/antigravity', '.heyfleet/antigravity/config.json']);
 });
 
 test('22.1 / issue-148 real SessionStart hook command prints {}, exits 0, writes no antigravity-chat:* row; safe on bad stdin/off/no store', posixOnly, (t) => {
   const w = hookWorld(t);
   const stateBefore = allStateRows(w.ctx.store);
-  const ok = runPluginHook('agent-msg-session', 'SessionStart', {
+  const ok = runPluginHook('heyfleet-session', 'SessionStart', {
     home: w.home,
     stdin: JSON.stringify(sessionInput({ conversationId: 'conv-cli-run' })),
   });
@@ -154,12 +154,12 @@ test('22.1 / issue-148 real SessionStart hook command prints {}, exits 0, writes
   assert.equal(chatsCount(w.ctx.store), 0);
 
   for (const bad of ['{not json', '', 'null', '[]']) {
-    const r = runPluginHook('agent-msg-session', 'SessionStart', { home: w.home, stdin: bad });
+    const r = runPluginHook('heyfleet-session', 'SessionStart', { home: w.home, stdin: bad });
     assert.equal(r.status, 0, `bad stdin ${JSON.stringify(bad)}: ${r.stderr}`);
     assert.deepEqual(JSON.parse(r.stdout), {});
   }
 
-  const orca = runPluginHook('agent-msg-session', 'SessionStart', {
+  const orca = runPluginHook('heyfleet-session', 'SessionStart', {
     home: w.home,
     stdin: JSON.stringify(sessionInput({ conversationId: 'conv-under-orca' })),
     env: { ORCA_PANE_KEY: 'pane-1' },
@@ -171,7 +171,7 @@ test('22.1 / issue-148 real SessionStart hook command prints {}, exits 0, writes
   const s2 = scratch(t, 'issue31-ss-cmd-nostore-');
   const bareHome = path.join(s2.dir, 'home');
   fs.mkdirSync(bareHome);
-  const noStore = runPluginHook('agent-msg-session', 'SessionStart', {
+  const noStore = runPluginHook('heyfleet-session', 'SessionStart', {
     home: bareHome,
     stdin: JSON.stringify(sessionInput({ conversationId: 'conv-1' })),
   });
@@ -195,7 +195,7 @@ test('22.1 preInvocationFor at invocationNum 0 returns exact injectSteps shape w
     now: NOW,
   });
   const parsed = JSON.parse(out);
-  assert.deepEqual(parsed, hintEnvelope('agent-msg: 1 unread for kb'));
+  assert.deepEqual(parsed, hintEnvelope('heyfleet: 1 unread for kb'));
   assert.deepEqual(Object.keys(parsed), ['injectSteps'], 'no extra top-level keys');
   assert.deepEqual(Object.keys(parsed.injectSteps[0]), ['systemMessage'], 'no extra step keys');
   assert.deepEqual(Object.keys(parsed.injectSteps[0].systemMessage), ['systemMessage'], 'no extra systemMessage keys');
@@ -490,14 +490,14 @@ test('22.1/22.2 real PreInvocation hook command hints once on turn 1 (invocation
     ['bad json', '{not json', {}],
     ['empty stdin', '', {}],
   ]) {
-    const r = runPluginHook('agent-msg-hint', 'PreInvocation', { home, stdin, env });
+    const r = runPluginHook('heyfleet-hint', 'PreInvocation', { home, stdin, env });
     assert.equal(r.status, 0, `${label}: ${r.stderr}`);
     assert.deepEqual(JSON.parse(r.stdout), {}, `${label}: prints {}`);
   }
 
   // Turn 1 (invocationNum 0): exact hint, no notice body, and no antigravity-chat:* row in state.
   assert.deepEqual(antigravityChatRows(ctx.store), [], 'CLI invocationNum 1 wrote no antigravity-chat:* row');
-  const t1 = runPluginHook('agent-msg-hint', 'PreInvocation', {
+  const t1 = runPluginHook('heyfleet-hint', 'PreInvocation', {
     home,
     stdin: JSON.stringify(preInvocationInput({ conversationId: 'conv-1', invocationNum: 0 })),
   });
@@ -507,7 +507,7 @@ test('22.1/22.2 real PreInvocation hook command hints once on turn 1 (invocation
   assert.deepEqual(antigravityChatRows(ctx.store), [], 'CLI invocationNum 0 turn 1 writes no antigravity-chat:* row');
 
   // Turn 2 (invocationNum 0) without calling inbox: {}.
-  const t2 = runPluginHook('agent-msg-hint', 'PreInvocation', {
+  const t2 = runPluginHook('heyfleet-hint', 'PreInvocation', {
     home,
     stdin: JSON.stringify(preInvocationInput({ conversationId: 'conv-1', invocationNum: 0 })),
   });
@@ -518,7 +518,7 @@ test('22.1/22.2 real PreInvocation hook command hints once on turn 1 (invocation
   // Missing store: exits 0, prints {}, creates nothing.
   const bareHome = path.join(s.dir, 'bare-home');
   fs.mkdirSync(bareHome);
-  const noStore = runPluginHook('agent-msg-hint', 'PreInvocation', {
+  const noStore = runPluginHook('heyfleet-hint', 'PreInvocation', {
     home: bareHome,
     stdin: JSON.stringify(preInvocationInput({ conversationId: 'conv-1', invocationNum: 0 })),
   });

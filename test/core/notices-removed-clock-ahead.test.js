@@ -173,7 +173,7 @@ test('point 2: clock-ahead notice stored before removal stays hidden after re-ad
   );
   assert.deepEqual(
     notices.claimAnnouncements(ctx.store, { chat: CHAT, now: checkNow }),
-    { claimed: 1, unread: 1, hint: 'agent-msg: 1 unread for kb' },
+    { claimed: 1, unread: 1, hint: 'heyfleet: 1 unread for kb' },
     'claimAnnouncements must not claim or count the pre-removal notice',
   );
 
@@ -196,7 +196,7 @@ test('point 2: clock-ahead notice stored before removal stays hidden after re-ad
   );
   assert.deepEqual(
     notices.claimAnnouncements(ctx.store, { chat: CHAT, now: readdedAt + 700, wakeOnly: true }),
-    { claimed: 1, unread: 2, hint: 'agent-msg: 2 unread for kb' },
+    { claimed: 1, unread: 2, hint: 'heyfleet: 2 unread for kb' },
     'claimAnnouncements claims the new notice from B (not the old pre-removal one)',
   );
 
@@ -283,7 +283,7 @@ test('point 2 guard: core/notices.js AND f.state = \'friend\' still hides a lega
     );
     assert.deepEqual(
       notices.claimAnnouncements(ctx.store, { chat: CHAT, now: afterNow }),
-      { claimed: 1, unread: 1, hint: 'agent-msg: 1 unread for kb' },
+      { claimed: 1, unread: 1, hint: 'heyfleet: 1 unread for kb' },
       `${peerState}: claimAnnouncements claims only C`,
     );
     const inbox = notices.readInbox(ctx.store, { chat: CHAT, now: afterNow });

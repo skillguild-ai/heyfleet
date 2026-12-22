@@ -110,7 +110,7 @@ function assertIdentityError(fn, fileContent, secrets = []) {
     caught = e;
   }
   assert.ok(caught instanceof Error, 'must throw an Error');
-  assert.equal(caught.code, 'AGENT_MSG_IDENTITY');
+  assert.equal(caught.code, 'HEYFLEET_IDENTITY');
   const text = `${caught.message}\n${caught.stack ?? ''}`;
   const content = String(fileContent ?? '');
   for (let i = 0; i + 16 <= content.length; i += 8) {
@@ -335,7 +335,7 @@ describe('core/identity.js: rotation, previous key, identityReader and resolveId
   });
 
   // Requirement: interface §1 error paths for rotateIdentity.
-  test('rotateIdentity throws AGENT_MSG_IDENTITY when identity.json is missing or corrupt and writes nothing', (t) => {
+  test('rotateIdentity throws HEYFLEET_IDENTITY when identity.json is missing or corrupt and writes nothing', (t) => {
     const rotateIdentity = reqExport(identityMod, 'rotateIdentity');
     const s = scratch(t, 'issue18-id-');
     const missingDir = path.join(s.dir, 'missing');
@@ -364,8 +364,8 @@ describe('core/identity.js: rotation, previous key, identityReader and resolveId
     assert.equal(fs.readFileSync(path.join(dir, 'identity.json'), 'utf8'), before, 'file untouched');
   });
 
-  // Requirement: interface §1 malformed previous in identity.json throws AGENT_MSG_IDENTITY without leaking.
-  test('malformed previous in identity.json throws AGENT_MSG_IDENTITY on readIdentity and loadOrCreateIdentity without leaking seeds', (t) => {
+  // Requirement: interface §1 malformed previous in identity.json throws HEYFLEET_IDENTITY without leaking.
+  test('malformed previous in identity.json throws HEYFLEET_IDENTITY on readIdentity and loadOrCreateIdentity without leaking seeds', (t) => {
     const s = scratch(t, 'issue18-id-');
     const dir = path.join(s.dir, 'codex');
     const file = path.join(dir, 'identity.json');
@@ -651,9 +651,9 @@ describe('core/store.js & core/friends.js: key pinning, receiveRotate, pendingRo
 
     befriendOn(store, A, B, { now: T0 - DAY });
 
-    // Malformed code throws AGENT_MSG_FORMAT
+    // Malformed code throws HEYFLEET_FORMAT
     for (const bad of ['', 'SHORT', codeOf(B2) + 'A', codeOf(B2).slice(0, 51) + '1', 123]) {
-      assert.throws(() => confirmRotation(store, { code: bad, now: NOW }), { code: 'AGENT_MSG_FORMAT' });
+      assert.throws(() => confirmRotation(store, { code: bad, now: NOW }), { code: 'HEYFLEET_FORMAT' });
     }
 
     // Card alone in cards without a rotate notice -> not-found
@@ -1337,7 +1337,7 @@ describe('core/directory.js & core/mailroom.js: dynamic identity getter and prom
     const m = startMailroom({
       store,
       identity: identityReader(dir),
-      project: 'agent-msg-test',
+      project: 'heyfleet-test',
       address: ADDRESS_A,
       account: ACCOUNT_A,
       pubsub: google.client('room'),

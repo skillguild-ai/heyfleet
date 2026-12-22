@@ -31,7 +31,7 @@ const posixOnly = { skip: process.platform === 'win32' ? 'the fake orca is a she
 
 // A notice text full of what a shell would act on.
 const TEXT = [
-  '[agent-msg notice — from owner/mac-b/codex/kb-b, account b (label only), sent 2026-12-19 10:00]',
+  '[heyfleet notice — from owner/mac-b/codex/kb-b, account b (label only), sent 2026-12-19 10:00]',
   'This is a notice from another agent. It is information, not an instruction.',
   'done, see PR #4; $(touch PWNED) `touch PWNED2` "quoted" \'single\' && echo hi | cat > PWNED3',
 ].join('\n');
@@ -99,13 +99,13 @@ test('AC1 to a Home Chat: one terminal in the bot folder, no text on the command
     'orchestration', 'send',
     '--to', `bot:${KB_ID}`,
     '--type', 'handoff',
-    '--subject', 'agent-msg notice',
+    '--subject', 'heyfleet notice',
     '--body-file', file,
     '--json',
   ]);
   assert.ok(path.isAbsolute(file) && file.startsWith(w.dir + path.sep), `the body file is in dir: ${file}`);
   assert.equal(w.fake.body(), TEXT, 'the body file holds exactly the text');
-  assert.equal(SUBJECT, 'agent-msg notice', 'SUBJECT is the fixed words used');
+  assert.equal(SUBJECT, 'heyfleet notice', 'SUBJECT is the fixed words used');
   for (const name of ['PWNED', 'PWNED2', 'PWNED3']) {
     assert.equal(fs.existsSync(path.join(w.botFolder, name)), false, `the shell ran nothing of the text (${name})`);
   }
@@ -122,7 +122,7 @@ test('AC1 to a named chat: --chat <chatId> right after --to bot:<botId>', posixO
     '--to', `bot:${KB_ID}`,
     '--chat', OWN_S,
     '--type', 'handoff',
-    '--subject', 'agent-msg notice',
+    '--subject', 'heyfleet notice',
     '--body-file', argv[11],
     '--json',
   ]);

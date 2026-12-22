@@ -1,7 +1,7 @@
 // Tests for the Orca plugin's worker (issue 17.1): plugins/orca/worker.mjs
 // startWorker({ host, home, mailroomScript, spawn, restartMs, checkEveryMs, log }).
 // Requirement: work/issue-17-orca-plugin/interface.md
-//   AC15 the worker reads <home>/.agent-msg/orca/node-path; when it is missing
+//   AC15 the worker reads <home>/.heyfleet/orca/node-path; when it is missing
 //      it starts nothing and logs one line (not one per check); when present
 //      it spawns that node with the mailroom script; it answers the child's
 //      `open` request by finding the folder workspace whose path equals the
@@ -78,7 +78,7 @@ function world(t, { nodePath = true, handlers = {} } = {}) {
   fs.mkdirSync(path.dirname(node), { recursive: true });
   fs.writeFileSync(node, '#!/bin/sh\nexit 0\n');
   fs.chmodSync(node, 0o755);
-  const nodePathFile = path.join(home, '.agent-msg', 'orca', 'node-path');
+  const nodePathFile = path.join(home, '.heyfleet', 'orca', 'node-path');
   const writeNodePath = () => {
     fs.mkdirSync(path.dirname(nodePathFile), { recursive: true });
     fs.writeFileSync(nodePathFile, `${node}\n`);
@@ -159,13 +159,13 @@ test('AC15 open: the folder workspace whose path equals the request\'s path, the
   await waitFor(() => w.spawned.length >= 1, { timeoutMs: 3000, what: 'the child' });
   const child = w.spawned[0].child;
   const command = `'/x/orca' orchestration send --to bot:abc --body-file '/x/mail/1.txt' --json > '/x/mail/1.out'`;
-  child.request({ id: 1, op: 'open', path: BOT, title: 'agent-msg', command });
+  child.request({ id: 1, op: 'open', path: BOT, title: 'heyfleet', command });
   assert.deepEqual(await child.answerTo(1), { id: 1, ok: true, terminalId: 'term-77' });
   const create = w.hostCalls.filter((c) => c.method === 'terminal.create');
   assert.equal(create.length, 1);
   assert.equal(create[0].params.workspaceId, 'ws-kb', 'the folder workspace, not the worktree');
   assert.equal(create[0].params.command, command, 'the command as given');
-  assert.equal(create[0].params.title, 'agent-msg');
+  assert.equal(create[0].params.title, 'heyfleet');
   assert.ok(w.hostCalls.some((c) => c.method === 'workspace.list'), 'workspace.list was called');
 });
 
@@ -174,8 +174,8 @@ test('AC15 open for a path with no folder workspace: ok false with an error, and
   w.start();
   await waitFor(() => w.spawned.length >= 1, { timeoutMs: 3000, what: 'the child' });
   const child = w.spawned[0].child;
-  child.request({ id: 1, op: 'open', path: '/Users/someone/.orca/bots/nobody', title: 'agent-msg', command: 'true' });
-  child.request({ id: 3, op: 'open', path: '/Users/someone/.orca/bots', title: 'agent-msg', command: 'true' });
+  child.request({ id: 1, op: 'open', path: '/Users/someone/.orca/bots/nobody', title: 'heyfleet', command: 'true' });
+  child.request({ id: 3, op: 'open', path: '/Users/someone/.orca/bots', title: 'heyfleet', command: 'true' });
   for (const id of [1, 3]) {
     const a = await child.answerTo(id);
     assert.equal(a.ok, false, `request ${id}: ${JSON.stringify(a)}`);
@@ -196,7 +196,7 @@ test('AC15 open when terminal.create fails: ok false with an error', { timeout: 
   w.start();
   await waitFor(() => w.spawned.length >= 1, { timeoutMs: 3000, what: 'the child' });
   const child = w.spawned[0].child;
-  child.request({ id: 5, op: 'open', path: BOT, title: 'agent-msg', command: 'true' });
+  child.request({ id: 5, op: 'open', path: BOT, title: 'heyfleet', command: 'true' });
   const a = await child.answerTo(5);
   assert.equal(a.ok, false);
   assert.equal(typeof a.error, 'string');

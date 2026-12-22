@@ -169,7 +169,7 @@ function assertNoWrites(w, mark = 0) {
 }
 
 function assertNothingWritten(w, mark = 0) {
-  assert.equal(fs.existsSync(path.join(w.home, '.agent-msg')), false, 'expected no .agent-msg directory created');
+  assert.equal(fs.existsSync(path.join(w.home, '.heyfleet')), false, 'expected no .heyfleet directory created');
   assertNoWrites(w, mark);
 }
 

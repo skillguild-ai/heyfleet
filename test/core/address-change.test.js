@@ -3,7 +3,7 @@
 //
 // Requirements covered (from feedback-1.md, openspec delta spec, and interface.md):
 //   1. core/pubsub.js `topicsReader(dir, initialConfig)`:
-//      - Throws Error with code 'AGENT_MSG_CONFIG_CHANGED' and plain-words
+//      - Throws Error with code 'HEYFLEET_CONFIG_CHANGED' and plain-words
 //        advice `quit <App> and open it again` (naming Claude, Codex, Orca,
 //        Antigravity, or GitHub Copilot when harness is known, or `the app`
 //        otherwise; naming cause; no account email or secret) when `person`,
@@ -20,7 +20,7 @@
 //        `machine` or `person` (with or without a newer card in store.db, and
 //        without calling `kick()`), publishes NO card with the old address,
 //        stops Pub/Sub activity, releases the lease, enters 'standby', and
-//        reports `AGENT_MSG_CONFIG_CHANGED` with `quit Codex and open it again`.
+//        reports `HEYFLEET_CONFIG_CHANGED` with `quit Codex and open it again`.
 //      - Also stops when `person` or `machine` is removed or added where it
 //        was missing before.
 //      - Harmless config variations (case/whitespace, fallback-only edits with
@@ -219,7 +219,7 @@ function assertRestartNote(note, { what = 'restart note', app = 'Codex', expecte
 // ============================================================ 1. core/pubsub.js topicsReader
 
 describe('Issue 142.1: core/pubsub.js topicsReader detects address and config changes', () => {
-  test('142.1a throws AGENT_MSG_CONFIG_CHANGED when machine or person changes, is removed, becomes blank, or is added where missing', async (t) => {
+  test('142.1a throws HEYFLEET_CONFIG_CHANGED when machine or person changes, is removed, becomes blank, or is added where missing', async (t) => {
     const cases = [
       ['machine changed', {}, { machine: 'mac-b' }, /address|machine/i],
       ['person changed', {}, { person: 'alice' }, /address|person/i],
@@ -246,7 +246,7 @@ describe('Issue 142.1: core/pubsub.js topicsReader detects address and config ch
           caught = e;
         }
         assert.ok(caught instanceof Error, `${label}: expected Error`);
-        assert.equal(caught.code, 'AGENT_MSG_CONFIG_CHANGED', `${label}: expected code AGENT_MSG_CONFIG_CHANGED, got ${caught.code}`);
+        assert.equal(caught.code, 'HEYFLEET_CONFIG_CHANGED', `${label}: expected code HEYFLEET_CONFIG_CHANGED, got ${caught.code}`);
         assertRestartMessage(caught.message, { what: label, app: 'Codex', causePattern });
       });
     }
@@ -270,7 +270,7 @@ describe('Issue 142.1: core/pubsub.js topicsReader detects address and config ch
         caught = e;
       }
       assert.ok(caught instanceof Error, `harness=${harness}: expected Error`);
-      assert.equal(caught.code, 'AGENT_MSG_CONFIG_CHANGED');
+      assert.equal(caught.code, 'HEYFLEET_CONFIG_CHANGED');
       assertRestartMessage(caught.message, {
         what: `topicsReader(harness=${String(harness)})`,
         app,
@@ -279,7 +279,7 @@ describe('Issue 142.1: core/pubsub.js topicsReader detects address and config ch
     }
   });
 
-  test('142.1b throws AGENT_MSG_CONFIG_CHANGED when project, account, or robot changes in config.json', (t) => {
+  test('142.1b throws HEYFLEET_CONFIG_CHANGED when project, account, or robot changes in config.json', (t) => {
     const cases = [
       ['project changed', { project: 'other-project' }, /project/i],
       ['account changed', { account: OTHER }, /account/i],
@@ -301,7 +301,7 @@ describe('Issue 142.1: core/pubsub.js topicsReader detects address and config ch
         caught = e;
       }
       assert.ok(caught instanceof Error, `${label}: expected Error`);
-      assert.equal(caught.code, 'AGENT_MSG_CONFIG_CHANGED', `${label}: expected code AGENT_MSG_CONFIG_CHANGED, got ${caught.code}`);
+      assert.equal(caught.code, 'HEYFLEET_CONFIG_CHANGED', `${label}: expected code HEYFLEET_CONFIG_CHANGED, got ${caught.code}`);
       assertRestartMessage(caught.message, { what: label, app: 'Codex', causePattern });
     }
   });
@@ -473,8 +473,8 @@ describe('Issue 142.2: running mailroom stops on person or machine change withou
       await sleep(200); // spans several retryMs/acquireEveryMs rounds to verify no late publish or pull
       assert.equal(pubsub.calls.length, callsAfterStop, 'no further Pub/Sub calls after entering standby');
 
-      const cfgErr = errors.find((e) => e?.code === 'AGENT_MSG_CONFIG_CHANGED');
-      assert.ok(cfgErr, `expected AGENT_MSG_CONFIG_CHANGED in onError, got: ${JSON.stringify(errors.map((e) => ({ code: e?.code, msg: e?.message })))}`);
+      const cfgErr = errors.find((e) => e?.code === 'HEYFLEET_CONFIG_CHANGED');
+      assert.ok(cfgErr, `expected HEYFLEET_CONFIG_CHANGED in onError, got: ${JSON.stringify(errors.map((e) => ({ code: e?.code, msg: e?.message })))}`);
       assertRestartMessage(cfgErr.message, { what: `mailroom refresh onError (${label})`, app: 'Codex', causePattern });
     });
   }
@@ -536,8 +536,8 @@ describe('Issue 142.2: running mailroom stops on person or machine change withou
           timeoutMs: 3000,
           what: `${label}: lease released`,
         });
-        const cfgErr = errors.find((e) => e?.code === 'AGENT_MSG_CONFIG_CHANGED');
-        assert.ok(cfgErr, `${label}: expected AGENT_MSG_CONFIG_CHANGED`);
+        const cfgErr = errors.find((e) => e?.code === 'HEYFLEET_CONFIG_CHANGED');
+        assert.ok(cfgErr, `${label}: expected HEYFLEET_CONFIG_CHANGED`);
         assertRestartMessage(cfgErr.message, { what: label, app: 'Codex', causePattern });
       });
     }
@@ -603,8 +603,8 @@ describe('Issue 142.2: running mailroom stops on person or machine change withou
       [ADDRESS_A],
       'no second card published with old address',
     );
-    const cfgErr = errors.find((e) => e?.code === 'AGENT_MSG_CONFIG_CHANGED');
-    assert.ok(cfgErr, `expected AGENT_MSG_CONFIG_CHANGED in onError, got: ${JSON.stringify(errors.map((e) => e?.message))}`);
+    const cfgErr = errors.find((e) => e?.code === 'HEYFLEET_CONFIG_CHANGED');
+    assert.ok(cfgErr, `expected HEYFLEET_CONFIG_CHANGED in onError, got: ${JSON.stringify(errors.map((e) => e?.message))}`);
     assertRestartMessage(cfgErr.message, { what: 'mailroom loop tick onError', app: 'Codex', causePattern: /address|machine/i });
   });
 

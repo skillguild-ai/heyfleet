@@ -39,7 +39,7 @@ import readline from 'node:readline';
 import { randomBytes } from 'node:crypto';
 import { setTimeout as delay } from 'node:timers/promises';
 import { DatabaseSync } from 'node:sqlite';
-import { agentMsgDir, loadOrCreateIdentity, readIdentity, IDENTITY_FILE } from './identity.js';
+import { heyfleetDir, loadOrCreateIdentity, readIdentity, IDENTITY_FILE } from './identity.js';
 import { createTokenHelper, runCommand } from './gcloud-tokens.js';
 import {
   createPubSub,
@@ -74,7 +74,7 @@ export const CONFIG_FILE = 'config.json';
 export const STORE_FILE = 'store.db';
 const NODE_PATH_FILE = 'node-path';
 const GCLOUD_DIR_FILE = 'gcloud-dir';
-const PROBE = 'agent-msg-setup-check';
+const PROBE = 'heyfleet-setup-check';
 const NEED_NODE = 26;
 const FALLBACK_QUESTION = 'Which name receives notices that match no one? [main] ';
 const ID_TEXT = /^[a-z2-7]{26}$/;
@@ -83,9 +83,9 @@ export const BUNDLED_CODEX_PATHS = Object.freeze([
   '/Applications/ChatGPT.app/Contents/Resources/codex-cli/bin/codex',
   '/Applications/ChatGPT.app/Contents/Resources/codex-cli/CodexCLI.app/Contents/MacOS/codex',
 ]);
-const CODEX_HOOK_PREFIX = 'agent-msg@agent-msg:';
+const CODEX_HOOK_PREFIX = 'heyfleet@heyfleet:';
 const CODEX_HOOKS_TIMEOUT_MS = 5000;
-const CODEX_HOOKS_BAD = 'not on: open Settings > Hooks in the Codex app, and switch on and trust the two agent-msg hooks';
+const CODEX_HOOKS_BAD = 'not on: open Settings > Hooks in the Codex app, and switch on and trust the two heyfleet hooks';
 const CODEX_HOOKS_UNKNOWN = Object.freeze({ ok: true, status: 'unknown', text: 'not known' });
 
 function evalCodexHooks(data) {
@@ -108,7 +108,7 @@ function evalCodexHooks(data) {
 }
 
 // Asks the bundled Codex CLI (`codex app-server`) over stdio whether both
-// agent-msg hooks are enabled and trusted. Read-only, no shell, SIGKILL timeout.
+// heyfleet hooks are enabled and trusted. Read-only, no shell, SIGKILL timeout.
 export async function checkCodexHooks({ codexPaths = BUNDLED_CODEX_PATHS, spawn = spawnChild, cwd = os.homedir(), env = process.env, timeoutMs = CODEX_HOOKS_TIMEOUT_MS } = {}) {
   const program = Array.isArray(codexPaths) ? codexPaths.find((p) => typeof p === 'string' && executable(p, process.platform)) : null;
   if (!program) return { ...CODEX_HOOKS_UNKNOWN };
@@ -128,7 +128,7 @@ export async function checkCodexHooks({ codexPaths = BUNDLED_CODEX_PATHS, spawn 
   const send = (m) => { try { child.stdin.write(`${JSON.stringify(m)}\n`); } catch {} };
   let initialized = false;
   try {
-    queueMicrotask(() => send({ id: 1, method: 'initialize', params: { clientInfo: { name: 'agent-msg-doctor', version: '0' } } }));
+    queueMicrotask(() => send({ id: 1, method: 'initialize', params: { clientInfo: { name: 'heyfleet-doctor', version: '0' } } }));
     for await (const line of rl) {
       let m;
       try { m = JSON.parse(line); } catch { continue; }
@@ -169,7 +169,7 @@ function needHarness(harness, fn) {
   if (!HARNESSES.includes(harness)) throw new TypeError(`${fn} needs a harness: one of ${HARNESSES.join(', ')}`);
 }
 
-const runSetup = (harness) => `run agent-msg setup --harness ${harness}`;
+const runSetup = (harness) => `run heyfleet setup --harness ${harness}`;
 
 // ------------------------------------------------------------ small helpers
 
@@ -364,7 +364,7 @@ function pubsubFactory(makePubSub, tokens) {
 
 const gcloudMissing = (gcloud, again = 'run setup') =>
   `${gcloud} was not found: install the Google Cloud CLI (gcloud), sign in, then ${again} again.`;
-const nodeTooOld = (version) => `this is Node ${version}; agent-msg needs Node 26 or newer.`;
+const nodeTooOld = (version) => `this is Node ${version}; heyfleet needs Node 26 or newer.`;
 // gcloud ran and refused (reason 'exit') is a login or role problem; anything
 // else (could not start, stopped, an unsafe argument, unreadable output) is
 // gcloud itself not running, with its reason.
@@ -417,7 +417,7 @@ export async function setup(options = {}) {
   const existsWaitMs = options.existsWaitMs ?? 30_000;
   const leaseWaitMs = options.leaseWaitMs ?? 60_000;
   const leasePollMs = options.leasePollMs ?? 1000;
-  const dir = agentMsgDir(harness, { home });
+  const dir = heyfleetDir(harness, { home });
   const problems = [];
 
   // ---------------- phase 1: checks; nothing is written
@@ -846,7 +846,7 @@ export async function doctor(options = {}) {
 
   const wanted = harness
     ? [harness]
-    : HARNESSES.filter((h) => fs.existsSync(agentMsgDir(h, { home: deps.home })));
+    : HARNESSES.filter((h) => fs.existsSync(heyfleetDir(h, { home: deps.home })));
   if (wanted.length === 0) {
     return { ok: false, problems: [`not set up: ${runSetup('<harness>')}`], harnesses: [] };
   }
@@ -866,7 +866,7 @@ function readLine(file) {
 
 async function doctorOne(harness, deps) {
   const { home, env, gcloud, platform, nodeVersion, now, sleep, existsWaitMs, existsPollMs, makePubSub } = deps;
-  const dir = agentMsgDir(harness, { home });
+  const dir = heyfleetDir(harness, { home });
   const checks = [];
   const result = { harness, ok: false, checks };
   const add = (name, ok, text) => checks.push({ name, ok, text });

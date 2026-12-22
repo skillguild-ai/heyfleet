@@ -104,7 +104,7 @@ export function wrapNotice(notice, ownBot) {
   if (notice.toBot !== ownBot) parts.push(`for ${addressee}`);
   if (notice.replyTo) parts.push(`reply to ${notice.replyTo}`);
   parts.push(`account ${notice.account} (${notice.accountOutcome})`, `sent ${localTime(notice.created)}`);
-  return [`[agent-msg notice — ${parts.join(', ')}]`, WRAP, notice.body].join('\n');
+  return [`[heyfleet notice — ${parts.join(', ')}]`, WRAP, notice.body].join('\n');
 }
 
 function normalCode(code) {
@@ -323,7 +323,7 @@ export function createTools({
     try {
       cleaned = cleanText(body);
     } catch (error) {
-      if (error?.code === 'AGENT_MSG_TEXT') return notSent(TOO_LONG);
+      if (error?.code === 'HEYFLEET_TEXT') return notSent(TOO_LONG);
       return notSent('body must be text');
     }
     if (cleaned === '') return notSent('body must be text');
@@ -337,7 +337,7 @@ export function createTools({
       if (matches.length > 1) {
         return {
           refused: notSent(
-            `more than one friend holds ${target.prefix}; give one of those machines another name (agent-msg setup --harness ${target.harness} --machine <name>), then remove and add that friend again here, and look at friends list: if both still show the same address, wait a minute and do it again`,
+            `more than one friend holds ${target.prefix}; give one of those machines another name (heyfleet setup --harness ${target.harness} --machine <name>), then remove and add that friend again here, and look at friends list: if both still show the same address, wait a minute and do it again`,
           ),
         };
       }

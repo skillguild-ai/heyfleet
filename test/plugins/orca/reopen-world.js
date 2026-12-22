@@ -29,7 +29,7 @@ export const GAP = MIN;
 export const RESTORE = 15_000;
 export const STALE = 30_000;
 export const T0 = Date.parse('2026-12-20T12:00:00.000Z');
-export const SKIP = 'agent-msg reopen: skip';
+export const SKIP = 'heyfleet reopen: skip';
 
 export const chatKey = (chat) => `claude-code/chat/${chat}`;
 export const waiterKey = (chat) => `claude-code/waiter/${chat}`;

@@ -181,7 +181,7 @@ test('with setup missing, promptHook writes nothing and makes no folder', T, asy
   const ctx = emptyHome(t, 'issue65-cc-');
   const env = envOf(ctx.home, { ...ON_ENV, CLAUDE_CODE_HOST_SESSION_ID: LOCAL });
   assert.equal(await P.promptHook({ env, home: ctx.home, input: promptInput('chat-1'), parentPid: P1 }), '');
-  assert.equal(fs.existsSync(path.join(ctx.home, '.agent-msg')), false, 'no ~/.agent-msg made');
+  assert.equal(fs.existsSync(path.join(ctx.home, '.heyfleet')), false, 'no ~/.heyfleet made');
 });
 
 test('chatHook and guardHook write no process record', T, async (t) => {

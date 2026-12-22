@@ -8,12 +8,12 @@ Defines how notices travel between harnesses over Google Cloud Pub/Sub, how each
 
 ### Requirement: Between harnesses only
 
-agent-msg SHALL carry notices between harnesses: one job can cross harnesses (owner, 2026-12-19, of the owner's own use, where each harness runs a fleet of its own). Inside one harness, that harness's own mail SHALL be used (Orca mail in Orca): agent-msg adds no code path and no refusal for a notice between two chats of one identity, and does not test it.
+heyfleet SHALL carry notices between harnesses: one job can cross harnesses (owner, 2026-12-19, of the owner's own use, where each harness runs a fleet of its own). Inside one harness, that harness's own mail SHALL be used (Orca mail in Orca): heyfleet adds no code path and no refusal for a notice between two chats of one identity, and does not test it.
 
 #### Scenario: Two Orca bots
 
 - **WHEN** an Orca bot has something to tell another Orca bot
-- **THEN** the skill SHALL tell it to use Orca mail, not agent-msg
+- **THEN** the skill SHALL tell it to use Orca mail, not heyfleet
 
 ### Requirement: One road, Google Pub/Sub
 
@@ -208,7 +208,7 @@ Each plugin SHALL tell and wake the chat a notice is for in its harness's own wa
 
 ### Requirement: Chats are told by a fixed hint, as the wake table says
 
-A notice SHALL reach a chat as unread mail. The harness SHALL tell only the chat the routing picks, and only with a fixed hint, "agent-msg: N unread for <name>", never the notice text. A chat with no identity SHALL get no hint and no wake. Orca is the exception: a wake-on notice for an Orca bot goes as Orca mail carrying the wrapped notice to the chat the routing picks, and counts as read once Orca accepts it. Each notice SHALL be announced at most once per chat. It SHALL stay unread until the chat the routing picks reads it. The design.md wake table is the contract. Wake off SHALL never start a turn. A busy chat SHALL finish its step first. Cards, hellos, accepts and rotates SHALL never reach a chat.
+A notice SHALL reach a chat as unread mail. The harness SHALL tell only the chat the routing picks, and only with a fixed hint, "heyfleet: N unread for <name>", never the notice text. A chat with no identity SHALL get no hint and no wake. Orca is the exception: a wake-on notice for an Orca bot goes as Orca mail carrying the wrapped notice to the chat the routing picks, and counts as read once Orca accepts it. Each notice SHALL be announced at most once per chat. It SHALL stay unread until the chat the routing picks reads it. The design.md wake table is the contract. Wake off SHALL never start a turn. A busy chat SHALL finish its step first. Cards, hellos, accepts and rotates SHALL never reach a chat.
 
 #### Scenario: Claude Code, idle, wake on
 
@@ -233,7 +233,7 @@ A notice SHALL reach a chat as unread mail. The harness SHALL tell only the chat
 #### Scenario: Codex, idle, wake on
 
 - **WHEN** a wake-on notice arrives for a name whose Codex app chat is open, idle and holds the routing's pick
-- **THEN** the mailroom SHALL queue one message to that chat to start a turn; the message SHALL carry only the fixed `agent-msg:` line with the unread count, never the notice text; if no turn comes, the notice SHALL stay unread for that chat's next turn or inbox
+- **THEN** the mailroom SHALL queue one message to that chat to start a turn; the message SHALL carry only the fixed `heyfleet:` line with the unread count, never the notice text; if no turn comes, the notice SHALL stay unread for that chat's next turn or inbox
 
 #### Scenario: Antigravity, idle, wake on
 
@@ -243,7 +243,7 @@ A notice SHALL reach a chat as unread mail. The harness SHALL tell only the chat
 #### Scenario: Copilot, idle, wake on
 
 - **WHEN** a wake-on notice arrives for a name whose GitHub Copilot desktop chat holds the routing's pick, while the app is open, a loaded chat's tool server runs the mailroom, no earlier wake is still outstanding for that chat, the notice has not yet been announced in it, and no backlog of earlier wakes blocks the waker
-- **THEN** the mailroom SHALL attempt to send that chat one fixed `agent-msg:` line through the app's `github session send` to start a turn, never carrying the notice text; if no turn comes, the notice SHALL stay unread for that chat's next session start or inbox
+- **THEN** the mailroom SHALL attempt to send that chat one fixed `heyfleet:` line through the app's `github session send` to start a turn, never carrying the notice text; if no turn comes, the notice SHALL stay unread for that chat's next session start or inbox
 
 #### Scenario: Chat with no identity
 

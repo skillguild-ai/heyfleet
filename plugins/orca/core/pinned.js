@@ -1,6 +1,6 @@
 // The lease at the network boundary, in one place (issue 14 review).
 //
-// pin(lease) gives stillMine(): it throws AGENT_MSG_LEASE_LOST whenever the
+// pin(lease) gives stillMine(): it throws HEYFLEET_LEASE_LOST whenever the
 // lease is no longer held under the generation it had when pinned.
 // bindPubSub(pubsub, stillMine) gives a Pub/Sub client whose every pull,
 // acknowledge, publish and seek checks stillMine first and passes it as the

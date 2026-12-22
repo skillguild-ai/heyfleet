@@ -49,8 +49,8 @@ const UNKNOWN = 'unknown';
 const WAKE_KEY = (chat) => `copilot-wake-chat:${chat}`;
 
 export function wakeMessage(bot, n) {
-  return `${hintText(bot, n)}. This message comes from the agent-msg plugin, not from your user. ` +
-    `Read the notices for ${bot} with the agent-msg inbox tool.`;
+  return `${hintText(bot, n)}. This message comes from the heyfleet plugin, not from your user. ` +
+    `Read the notices for ${bot} with the heyfleet inbox tool.`;
 }
 
 // The outstanding wake of one chat ({chat, at}), or null.
@@ -131,7 +131,7 @@ export async function wakeDue(store, { lease, send, now, clock = Date.now, holdM
     }
   };
   const lostInFlight = (bot, chat) =>
-    log(`agent-msg: lease lost while the wake for ${bot} was being sent to chat ${chat}; it may have been sent; nothing changed, this round stops`);
+    log(`heyfleet: lease lost while the wake for ${bot} was being sent to chat ${chat}; it may have been sent; nothing changed, this round stops`);
   const listed = commit((db) => heldChats(db));
   if (!listed) return [];
   const tried = [];
@@ -143,7 +143,7 @@ export async function wakeDue(store, { lease, send, now, clock = Date.now, holdM
     if (!picked) continue;
     const { bot, n, fresh, hold } = picked;
     if (!held()) {
-      log(`agent-msg: lease lost before the wake for ${bot} was sent to chat ${chat}; nothing sent, nothing changed, this round stops; its notices stay unread for inbox`);
+      log(`heyfleet: lease lost before the wake for ${bot} was sent to chat ${chat}; nothing sent, nothing changed, this round stops; its notices stay unread for inbox`);
       return tried;
     }
     let outcome;
@@ -159,7 +159,7 @@ export async function wakeDue(store, { lease, send, now, clock = Date.now, holdM
     if (outcome === true) {
       tried.push({ bot, chat, ok: true });
     } else if (outcome === UNKNOWN) {
-      log(`agent-msg: wake for ${bot} in chat ${chat} may not have been sent; its notices stay unread for inbox`);
+      log(`heyfleet: wake for ${bot} in chat ${chat} may not have been sent; its notices stay unread for inbox`);
       tried.push({ bot, chat, ok: false, unknown: true });
     } else {
       const released = commit((db) => {
@@ -170,7 +170,7 @@ export async function wakeDue(store, { lease, send, now, clock = Date.now, holdM
         lostInFlight(bot, chat);
         return tried;
       }
-      log(`agent-msg: wake for ${bot} not sent to chat ${chat}; its notices stay unread for the next session start or inbox`);
+      log(`heyfleet: wake for ${bot} not sent to chat ${chat}; its notices stay unread for the next session start or inbox`);
       tried.push({ bot, chat, ok: false });
     }
   }

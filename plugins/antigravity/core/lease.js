@@ -19,14 +19,14 @@ import os from 'node:os';
 import { randomBytes } from 'node:crypto';
 import { DatabaseSync } from 'node:sqlite';
 
-export const LEASE_LOST = 'AGENT_MSG_LEASE_LOST';
+export const LEASE_LOST = 'HEYFLEET_LEASE_LOST';
 export const DEFAULT_TAKEOVER_MS = 45_000;
 export const DEFAULT_RENEW_MS = 15_000;
 const SQLITE_BUSY = 5;
 const BUSY_TIMEOUT_MS = 5000;
 
 export function leaseLostError() {
-  const error = new Error('agent-msg: this process no longer holds the mailroom lease');
+  const error = new Error('heyfleet: this process no longer holds the mailroom lease');
   error.code = LEASE_LOST;
   return error;
 }

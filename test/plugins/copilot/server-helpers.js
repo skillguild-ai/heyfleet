@@ -120,7 +120,7 @@ const tickets = new Set(); // every ticket these tests gave to a call
 // hook (in a desktop app chat) puts its one-time ticket into them.
 export async function callArgs(home, chat, tool, args = {}, { now } = {}) {
   const { preToolUseFor } = await loadPreToolUse();
-  const input = preToolUseInput({ sessionId: chat, toolName: `agent-msg-${tool}`, toolArgs: args });
+  const input = preToolUseInput({ sessionId: chat, toolName: `heyfleet-${tool}`, toolArgs: args });
   const out = JSON.parse(preToolUseFor({ input, env: {}, home, now, ...lookups(appAncestry()) }));
   assert.match(out.modifiedArgs?.chat_ticket ?? '', /^[0-9a-f]{32}$/, `set-up: the hook gives ${tool} a ticket`);
   tickets.add(out.modifiedArgs.chat_ticket);

@@ -520,7 +520,7 @@ describe('Issue 146.1: rotate re-reads topics dynamically via topicsReader', { s
     assert.doesNotMatch(problem, /was not published/i, problem);
     assert.match(problem, /directory topic changed/i, problem);
     assert.match(problem, /do not run rotate again/i, problem);
-    assert.match(problem, /mailroom|agent-msg setup --harness codex/i, problem);
+    assert.match(problem, /mailroom|heyfleet setup --harness codex/i, problem);
   });
 
   // Requirement: item 1 — directoryTopic changes while rotate waits for a running mailroom:
@@ -660,7 +660,7 @@ describe('Issue 146.1: rotate re-reads topics dynamically via topicsReader', { s
       assert.match(msg, /do not run rotate again/i, msg);
       assert.match(msg, /rotated|new keys/i, msg);
       assert.match(msg, /queued/i, msg);
-      assert.match(msg, /mailroom|agent-msg setup --harness codex/i, msg);
+      assert.match(msg, /mailroom|heyfleet setup --harness codex/i, msg);
     });
 
     test(`1g. config.json changes ${field} after publishCard during outbox drain: nothing published to old messages topic, card stays published, truthful note with restart prerequisite, never says to rotate again`, T, async (t) => {
@@ -1132,7 +1132,7 @@ describe('Issue 146.6: inbox resolves chat identity in the same transaction as r
     for (const r of out.results) assert.equal(r.result, 'stored', `set-up: stored (${JSON.stringify(r)})`);
   }
 
-  const firstLines = (text) => text.split('\n').filter((l) => l.startsWith('[agent-msg notice — '));
+  const firstLines = (text) => text.split('\n').filter((l) => l.startsWith('[heyfleet notice — '));
 
   // Requirement: item 6 — 0 unread notices when another chat takes (bot, name) during onInboxRead:
   // returns `no unread notices for <bot>/<name>`, never leaking raw chat id.
@@ -1234,7 +1234,7 @@ describe('Issue 146.7: rotate reports all three post-rotation outcomes truthfull
       assert.doesNotMatch(res.problems[0], /was not published/i, res.problems[0]);
       assert.match(res.problems[0], /PERMISSION_DENIED/i, res.problems[0]);
       assert.match(res.problems[0], /do not run rotate again/i, res.problems[0]);
-      assert.match(res.problems[0], /mailroom|agent-msg setup --harness codex/i, res.problems[0]);
+      assert.match(res.problems[0], /mailroom|heyfleet setup --harness codex/i, res.problems[0]);
     }
 
     // CLI check
@@ -1758,7 +1758,7 @@ describe('Issue 146.7: rotate reports all three post-rotation outcomes truthfull
       const requests = stubFetch(st, {
         onRequest(rec) {
           // Google accepts the card publish, and before publishCard commits card-published,
-          // another mailroom takes the lease -> lease.commit throws AGENT_MSG_LEASE_LOST!
+          // another mailroom takes the lease -> lease.commit throws HEYFLEET_LEASE_LOST!
           if (rec.topic === 'directory') {
             setLeaseRow(path.join(dir, 'store.db'), { holder: 'other-mailroom', heartbeat: Date.now() });
           }
@@ -1778,7 +1778,7 @@ describe('Issue 146.7: rotate reports all three post-rotation outcomes truthfull
       assert.doesNotMatch(problem, /was not published/i, problem);
       assert.match(problem, /no longer holds the mailroom lease/i, problem);
       assert.match(problem, /do not run rotate again/i, problem);
-      assert.match(problem, /mailroom|agent-msg setup --harness codex/i, problem);
+      assert.match(problem, /mailroom|heyfleet setup --harness codex/i, problem);
     });
 
     // Subtest B: publishCard timing out (TIMEOUT) — API + CLI
@@ -1806,7 +1806,7 @@ describe('Issue 146.7: rotate reports all three post-rotation outcomes truthfull
         assert.doesNotMatch(problem, /was not published/i, problem);
         assert.match(problem, /timed out/i, problem);
         assert.match(problem, /do not run rotate again/i, problem);
-        assert.match(problem, /mailroom|agent-msg setup --harness codex/i, problem);
+        assert.match(problem, /mailroom|heyfleet setup --harness codex/i, problem);
       }
 
       // CLI
@@ -1874,7 +1874,7 @@ describe('Issue 146.7: rotate reports all three post-rotation outcomes truthfull
       assert.match(note, /config\.json could not be read or is not valid JSON/i, note);
       assert.match(note, /do not run rotate again/i, note);
       assert.match(note, /repair config\.json/i, note);
-      assert.match(note, /agent-msg setup --harness codex/i, note);
+      assert.match(note, /heyfleet setup --harness codex/i, note);
       assert.doesNotMatch(note, /mailroom will send them later/i, note);
     }
 
@@ -1901,7 +1901,7 @@ describe('Issue 146.7: rotate reports all three post-rotation outcomes truthfull
       assert.ok(noteLine, `expected note: line:\n${cli.out}`);
       assert.match(noteLine, /config\.json could not be read or is not valid JSON/i, noteLine);
       assert.match(noteLine, /repair config\.json/i, noteLine);
-      assert.match(noteLine, /agent-msg setup --harness codex/i, noteLine);
+      assert.match(noteLine, /heyfleet setup --harness codex/i, noteLine);
       assert.match(noteLine, /do not run rotate again/i, noteLine);
       assert.doesNotMatch(noteLine, /mailroom will send them later/i, noteLine);
       assert.ok(!cli.errLines.some((l) => l.startsWith('problem: ')), cli.err);
@@ -2044,7 +2044,7 @@ describe('Issue 146.8: validProject exported and enforced in rotate and connect'
 
         const text = r.left[0].text;
         assert.ok(text.startsWith('codex: left out:'), `must start with "codex: left out:": ${text}`);
-        assertNames(text, 'agent-msg setup --harness codex --project <id>', 'agent-msg connect');
+        assertNames(text, 'heyfleet setup --harness codex --project <id>', 'heyfleet connect');
         assert.match(text, /project/i, text);
         assert.ok(!text.includes(String(bad)), `must NOT quote raw invalid project value "${bad}": ${text}`);
         assert.ok(!text.includes(OWNER), `must NOT leak owner account: ${text}`);

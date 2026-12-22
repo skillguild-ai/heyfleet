@@ -54,7 +54,7 @@ export async function startAntigravityToolServer({
 } = {}) {
   const version = packageVersion();
   if (!toolServerOn({ env, parentExecutable })) {
-    const served = serveMcp({ input, output, server: { name: 'agent-msg', version }, tools: [] });
+    const served = serveMcp({ input, output, server: { name: 'heyfleet', version }, tools: [] });
     return { on: false, closed: served.closed, tools: null };
   }
 
@@ -186,7 +186,7 @@ export async function startAntigravityToolServer({
     });
   }
 
-  const notSetUp = `not set up: run agent-msg setup --harness ${HARNESS}`;
+  const notSetUp = `not set up: run heyfleet setup --harness ${HARNESS}`;
   const definitions = TOOL_DEFINITIONS.map((definition) => ({
     ...definition,
     call: async (rawInput) => {
@@ -221,7 +221,7 @@ export async function startAntigravityToolServer({
   const served = serveMcp({
     input,
     output,
-    server: { name: 'agent-msg', version },
+    server: { name: 'heyfleet', version },
     tools: definitions,
     onInputEnd: releaseAll,
   });
@@ -268,7 +268,7 @@ if (import.meta.main) {
   main().then(
     () => process.exit(0),
     (error) => {
-      process.stderr.write(`agent-msg tool server: ${error?.message ?? error}\n`);
+      process.stderr.write(`heyfleet tool server: ${error?.message ?? error}\n`);
       process.exit(1);
     },
   );

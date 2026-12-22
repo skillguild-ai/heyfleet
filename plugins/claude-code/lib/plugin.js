@@ -1,4 +1,4 @@
-// The Claude Code plugin of agent-msg (issue 15; design.md "Each plugin":
+// The Claude Code plugin of heyfleet (issue 15; design.md "Each plugin":
 // Claude Code, and the Claude Code row of the wake table with the normative
 // rules under it).
 //
@@ -8,7 +8,7 @@
 // chats (spike, task 2). Every entry point checks it first, before it opens
 // the store or writes anything.
 //
-// Which chat calls a tool (issue 43): a PreToolUse hook on the agent-msg
+// Which chat calls a tool (issue 43): a PreToolUse hook on the heyfleet
 // tools issues a one-time ticket for the chat's session_id and puts it into
 // the call's input (updatedInput, chat_ticket); the tool server redeems it.
 // Only whoami with a bot sets a chat's identity (bot and chat name); a chat
@@ -22,7 +22,7 @@
 
 import fs from 'node:fs';
 import path from 'node:path';
-import { agentMsgDir, IDENTITY_FILE } from '../core/identity.js';
+import { heyfleetDir, IDENTITY_FILE } from '../core/identity.js';
 import { openStore, inTransaction } from '../core/store.js';
 import { claimAnnouncements } from '../core/notices.js';
 import {
@@ -57,9 +57,9 @@ export { CLAUDE_CHAT_KEY as CHAT_KEY };
 // The turn may also carry the unread hint (its UserPromptSubmit runs), so
 // the line asks for nothing when that hint is there.
 export const RENEW_LINE =
-  'agent-msg: daily check that keeps this chat listening; it comes from the agent-msg plugin, not from your user. If no agent-msg unread hint came with it, reply with one short line and call no tool.';
+  'heyfleet: daily check that keeps this chat listening; it comes from the heyfleet plugin, not from your user. If no heyfleet unread hint came with it, reply with one short line and call no tool.';
 const DENY_REASON =
-  '~/.agent-msg holds the agent-msg keys and store; do not read or change it. Use the agent-msg tools (whoami, send, inbox, friends) instead.';
+  '~/.heyfleet holds the heyfleet keys and store; do not read or change it. Use the heyfleet tools (whoami, send, inbox, friends) instead.';
 
 export function pluginOn(env = {}) {
   if (env.CLAUDE_CODE_ENTRYPOINT !== 'claude-desktop') return false;
@@ -78,7 +78,7 @@ export function pidAlive(pid) {
 
 // The store, only when setup has made the identity, its config and the store.
 function openIfSetUp(home) {
-  const dir = agentMsgDir(HARNESS, { home });
+  const dir = heyfleetDir(HARNESS, { home });
   for (const file of [IDENTITY_FILE, 'config.json', 'store.db']) {
     if (!fs.existsSync(path.join(dir, file))) return null;
   }
@@ -87,7 +87,7 @@ function openIfSetUp(home) {
 
 // The fallback name, as setup recorded it in config.json (fallback, else
 // older botFather, else main), via the shared core reader.
-const fallbackOf = (home) => readFallback(agentMsgDir(HARNESS, { home }));
+const fallbackOf = (home) => readFallback(heyfleetDir(HARNESS, { home }));
 
 function withStore(home, fn) {
   const store = openIfSetUp(home);
@@ -126,16 +126,16 @@ const clockOf = (now) => (typeof now === 'function' ? now : typeof now === 'numb
 
 export async function runToolServer({ env, home, input, output, parentPid, serverPid, ...rest } = {}) {
   if (!pluginOn(env)) {
-    const served = serveMcp({ input, output, server: { name: 'agent-msg', version: packageVersion() }, tools: [] });
+    const served = serveMcp({ input, output, server: { name: 'heyfleet', version: packageVersion() }, tools: [] });
     return { on: false, closed: served.closed };
   }
   const server = await startToolServer({ ...rest, harness: HARNESS, home, input, output });
   return { on: true, closed: server.closed };
 }
 
-const TOOL = /^mcp__.*agent-msg.*__(whoami|send|inbox)$/;
+const TOOL = /^mcp__.*heyfleet.*__(whoami|send|inbox)$/;
 
-// PreToolUse on the agent-msg tools: the call carries a fresh ticket for
+// PreToolUse on the heyfleet tools: the call carries a fresh ticket for
 // this chat, replacing any chat_ticket the caller passed. No permission
 // decision: the owner's own permission rules still apply to the call.
 export function chatHook({ env, home, input, now } = {}) {
@@ -343,7 +343,7 @@ function resolvePath(home, base, value) {
 }
 
 function insideStore(home, resolved) {
-  const root = path.join(home, '.agent-msg');
+  const root = path.join(home, '.heyfleet');
   return resolved === root || resolved.startsWith(root + path.sep);
 }
 
@@ -360,10 +360,10 @@ function touchesStore(home, tool, args, cwd) {
   return (FILE_FIELDS[tool] ?? []).some((field) => given(args[field]) && insideStore(home, resolvePath(home, base, args[field])));
 }
 
-// `.agent-msg` as a whole path segment: after a slash, a quote or ~, and
-// followed by the end, a slash, a quote or a space; not `.agent-msg-spike`,
-// not the command word `agent-msg`.
-const SHELL_SEGMENT = /(^|[\/"'~\s=:])\.agent-msg(?![A-Za-z0-9._-])/;
+// `.heyfleet` as a whole path segment: after a slash, a quote or ~, and
+// followed by the end, a slash, a quote or a space; not `.heyfleet-spike`,
+// not the command word `heyfleet`.
+const SHELL_SEGMENT = /(^|[\/"'~\s=:])\.heyfleet(?![A-Za-z0-9._-])/;
 
 export function guardHook({ env, home, input } = {}) {
   if (!pluginOn(env)) return '';

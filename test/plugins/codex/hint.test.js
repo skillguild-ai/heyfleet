@@ -5,20 +5,20 @@
 //   gate; off prints nothing), R7 (the launcher the hook uses) and R8 (works
 //   from an unrelated folder).
 // Spec: specs/message-delivery/spec.md "Bots are told by a fixed hint"
-//   ("agent-msg: N unread for <bot>", never the text; each notice announced at
+//   ("heyfleet: N unread for <bot>", never the text; each notice announced at
 //   most once per chat; scenarios "Codex, idle, wake on" and "Two chats of one
 //   bot"); design.md the Codex row of the wake table and the normative rules
 //   under it.
 // Issue 43 (task 24; work/issue-43-chat-identity/interface.md "Codex plugin",
 //   hintFor): a chat with no identity gets '' and claims nothing; a chat with
-//   one gets "agent-msg: N unread for <its bot>" for the notices the routing
+//   one gets "heyfleet: N unread for <its bot>" for the notices the routing
 //   gives it (named chat, else the bot's home, else Bot Father's home), N
 //   counting all current notices routed to it. The issue 16 rule (an unbound
 //   chat got one line per bot) is gone. Chats take their identity with core
 //   setChat (helpers setIdentity, as whoami leaves it).
 // Expected hint text and JSON are written out from R4, never computed by the
 // code under test. Notices are stored through receiveBatch in a real store at
-// <home>/.agent-msg/codex/store.db under <repo>/.tmp.
+// <home>/.heyfleet/codex/store.db under <repo>/.tmp.
 
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
@@ -58,7 +58,7 @@ test('R4 one unread notice for kb gives the chat holding kb/home exactly the hin
   await w.ctx.seed([{ n: 1, toBot: 'kb', body: 'tests pass, see PR #4' }]);
   const out = w.hint(hookInput({ session: 'chat-1', transcriptPath: w.desktop }));
   assert.deepEqual(parsed(out), {
-    hookSpecificOutput: { hookEventName: 'UserPromptSubmit', additionalContext: 'agent-msg: 1 unread for kb' },
+    hookSpecificOutput: { hookEventName: 'UserPromptSubmit', additionalContext: 'heyfleet: 1 unread for kb' },
   });
   assert.ok(!out.includes('tests pass'), 'no notice text in the output');
   assert.equal(out.trim().split('\n').length, 1, 'one JSON object, on one line or less');
@@ -73,19 +73,19 @@ test('a chat with no identity gets no hint and claims nothing, while another cha
   assert.equal(w.hint(hookInput({ session: 'chat-t', transcriptPath: w.desktop })), '');
   // It claimed nothing: when it takes ops/home it gets ops' notice.
   await w.take('chat-t', 'ops');
-  assert.deepEqual(parsed(w.hint(hookInput({ session: 'chat-t', transcriptPath: w.desktop }))), hintObject('agent-msg: 1 unread for ops'));
-  assert.deepEqual(parsed(w.hint(hookInput({ session: 'chat-1', transcriptPath: w.desktop }))), hintObject('agent-msg: 1 unread for kb'));
+  assert.deepEqual(parsed(w.hint(hookInput({ session: 'chat-t', transcriptPath: w.desktop }))), hintObject('heyfleet: 1 unread for ops'));
+  assert.deepEqual(parsed(w.hint(hookInput({ session: 'chat-1', transcriptPath: w.desktop }))), hintObject('heyfleet: 1 unread for kb'));
 });
 
 test('R4 N counts all current unread notices routed to the chat, also those announced before', async (t) => {
   const w = world(t);
   await w.take('chat-1', 'kb');
   await w.ctx.seed([{ n: 1, toBot: 'kb' }, { n: 2, toBot: 'kb' }]);
-  assert.deepEqual(parsed(w.hint(hookInput({ session: 'chat-1', transcriptPath: w.desktop }))), hintObject('agent-msg: 2 unread for kb'));
+  assert.deepEqual(parsed(w.hint(hookInput({ session: 'chat-1', transcriptPath: w.desktop }))), hintObject('heyfleet: 2 unread for kb'));
 
   // A third arrives: only it is new in this chat, but all three are unread.
   await w.ctx.seed([{ n: 3, toBot: 'kb' }], { now: NOW });
-  assert.deepEqual(parsed(w.hint(hookInput({ session: 'chat-1', transcriptPath: w.desktop }))), hintObject('agent-msg: 3 unread for kb'));
+  assert.deepEqual(parsed(w.hint(hookInput({ session: 'chat-1', transcriptPath: w.desktop }))), hintObject('heyfleet: 3 unread for kb'));
 });
 
 test('R4 each notice is hinted once per chat: the next prompt in the same chat prints nothing', async (t) => {
@@ -93,7 +93,7 @@ test('R4 each notice is hinted once per chat: the next prompt in the same chat p
   await w.take('chat-1', 'kb');
   await w.ctx.seed([{ n: 1, toBot: 'kb' }]);
   const input = hookInput({ session: 'chat-1', transcriptPath: w.desktop });
-  assert.deepEqual(parsed(w.hint(input)), hintObject('agent-msg: 1 unread for kb'));
+  assert.deepEqual(parsed(w.hint(input)), hintObject('heyfleet: 1 unread for kb'));
   assert.equal(w.hint(input), '', 'second prompt');
   assert.equal(w.hint({ ...input, prompt: 'another prompt', turn_id: 'turn-3' }), '', 'third prompt');
 });
@@ -106,10 +106,10 @@ test('kb/home and kb/review held: a notice for kb or kb/nobody is hinted only in
   const at = (chat) => w.hint(hookInput({ session: chat, transcriptPath: w.desktop }));
   await w.ctx.seed([{ n: 1, toBot: 'kb' }, { n: 2, toBot: 'kb', toChat: 'nobody' }]);
   assert.equal(at('chat-rev'), '');
-  assert.deepEqual(parsed(at('chat-home')), hintObject('agent-msg: 2 unread for kb'));
+  assert.deepEqual(parsed(at('chat-home')), hintObject('heyfleet: 2 unread for kb'));
   await w.ctx.seed([{ n: 3, toBot: 'kb', toChat: 'review' }], { now: NOW });
   assert.equal(at('chat-home'), '');
-  assert.deepEqual(parsed(at('chat-rev')), hintObject('agent-msg: 1 unread for kb'));
+  assert.deepEqual(parsed(at('chat-rev')), hintObject('heyfleet: 1 unread for kb'));
 });
 
 test('a chat is hinted only for its own notices: notices for other bots give it no line', async (t) => {
@@ -117,7 +117,7 @@ test('a chat is hinted only for its own notices: notices for other bots give it 
   await w.take('chat-1', 'kb');
   await w.take('chat-2', 'ops');
   await w.ctx.seed([{ n: 1, toBot: 'zeta' }, { n: 2, toBot: 'ops' }, { n: 3, toBot: 'kb' }]);
-  assert.deepEqual(parsed(w.hint(hookInput({ session: 'chat-1', transcriptPath: w.desktop }))), hintObject('agent-msg: 1 unread for kb'));
+  assert.deepEqual(parsed(w.hint(hookInput({ session: 'chat-1', transcriptPath: w.desktop }))), hintObject('heyfleet: 1 unread for kb'));
 });
 
 // Spec scenarios "Name nobody set up" and "Set up later" (default fallback is main, task 29).
@@ -126,9 +126,9 @@ test('a notice for a name nobody set up is hinted in the fallback\'s home (defau
   await w.take('chat-bf', 'main');
   const [made] = await w.ctx.seed([{ n: 1, toBot: 'kx' }]);
   const at = (chat, now = NOW) => w.hint(hookInput({ session: chat, transcriptPath: w.desktop }), { now });
-  assert.deepEqual(parsed(at('chat-bf')), hintObject('agent-msg: 1 unread for main'));
+  assert.deepEqual(parsed(at('chat-bf')), hintObject('heyfleet: 1 unread for main'));
   await w.take('chat-kx', 'kx');
-  assert.deepEqual(parsed(at('chat-kx', NOW + 1000)), hintObject('agent-msg: 1 unread for kx'), 'though the fallback\'s chat was told before');
+  assert.deepEqual(parsed(at('chat-kx', NOW + 1000)), hintObject('heyfleet: 1 unread for kx'), 'though the fallback\'s chat was told before');
   assert.deepEqual(readInbox(w.ctx.store, { chat: 'chat-bf', now: NOW + 2000 }), [], 'the fallback\'s chat no longer reads it');
   assert.deepEqual(readInbox(w.ctx.store, { chat: 'chat-kx', now: NOW + 2000 }).map((x) => x.messageId), [made.id]);
 });
@@ -140,7 +140,7 @@ test('only kb/review held and no Bot Father chat: a notice for kb is hinted nowh
   assert.equal(w.hint(hookInput({ session: 'chat-rev', transcriptPath: w.desktop })), '');
   // The contrast: a notice named for kb/review is hinted there.
   await w.ctx.seed([{ n: 2, toBot: 'kb', toChat: 'review' }], { now: NOW });
-  assert.deepEqual(parsed(w.hint(hookInput({ session: 'chat-rev', transcriptPath: w.desktop }))), hintObject('agent-msg: 1 unread for kb'));
+  assert.deepEqual(parsed(w.hint(hookInput({ session: 'chat-rev', transcriptPath: w.desktop }))), hintObject('heyfleet: 1 unread for kb'));
 });
 
 test('R4 wake-on and wake-off notices are both hinted', async (t) => {
@@ -150,7 +150,7 @@ test('R4 wake-on and wake-off notices are both hinted', async (t) => {
     { n: 1, toBot: 'kb', wake: true },
     { n: 2, toBot: 'kb', wake: false },
   ]);
-  assert.deepEqual(parsed(w.hint(hookInput({ session: 'chat-1', transcriptPath: w.desktop }))), hintObject('agent-msg: 2 unread for kb'));
+  assert.deepEqual(parsed(w.hint(hookInput({ session: 'chat-1', transcriptPath: w.desktop }))), hintObject('heyfleet: 2 unread for kb'));
 });
 
 test('R4 only current notices are hinted: not read, expired or from a removed friend', async (t) => {
@@ -188,7 +188,7 @@ test('R4 only current notices are hinted: not read, expired or from a removed fr
       // The contrast: kb's notice is current at every `now` here.
       assert.deepEqual(
         parsed(w.hint(hookInput({ session: 'chat-1', transcriptPath: w.desktop }), { now: c.now })),
-        hintObject('agent-msg: 1 unread for kb'),
+        hintObject('heyfleet: 1 unread for kb'),
       );
     });
   }
@@ -198,7 +198,7 @@ test('R4 a notice read by the chat holding kb/home is not hinted to a chat that 
   const w = world(t);
   await w.take('chat-1', 'kb');
   await w.ctx.seed([{ n: 1, toBot: 'kb' }]);
-  assert.deepEqual(parsed(w.hint(hookInput({ session: 'chat-1', transcriptPath: w.desktop }))), hintObject('agent-msg: 1 unread for kb'));
+  assert.deepEqual(parsed(w.hint(hookInput({ session: 'chat-1', transcriptPath: w.desktop }))), hintObject('heyfleet: 1 unread for kb'));
   assert.equal(readInbox(w.ctx.store, { chat: 'chat-1', now: NOW }).length, 1);
   await w.take('chat-2', 'kb');
   assert.equal(w.hint(hookInput({ session: 'chat-2', transcriptPath: w.desktop })), '');
@@ -209,7 +209,7 @@ test('R4 no unread notice: prints nothing', async (t) => {
   await w.take('chat-1', 'kb');
   assert.equal(w.hint(hookInput({ transcriptPath: w.desktop })), '');
   await w.ctx.seed([{ n: 1, toBot: 'kb' }]);
-  assert.deepEqual(parsed(w.hint(hookInput({ transcriptPath: w.desktop }))), hintObject('agent-msg: 1 unread for kb'), 'the contrast');
+  assert.deepEqual(parsed(w.hint(hookInput({ transcriptPath: w.desktop }))), hintObject('heyfleet: 1 unread for kb'), 'the contrast');
 });
 
 test('R4 no session_id: prints nothing and claims nothing', async (t) => {
@@ -220,7 +220,7 @@ test('R4 no session_id: prints nothing and claims nothing', async (t) => {
   delete input.session_id;
   assert.equal(w.hint(input), '');
   assert.equal(w.hint({ ...input, session_id: '' }), '', 'empty session_id');
-  assert.deepEqual(parsed(w.hint({ ...input, session_id: 'chat-1' })), hintObject('agent-msg: 1 unread for kb'), 'the contrast');
+  assert.deepEqual(parsed(w.hint({ ...input, session_id: 'chat-1' })), hintObject('heyfleet: 1 unread for kb'), 'the contrast');
 });
 
 test('R4 no store yet: prints nothing and creates nothing', (t) => {
@@ -236,7 +236,7 @@ test('R4 no store yet: prints nothing and creates nothing', (t) => {
   fs.mkdirSync(dir, { recursive: true });
   fs.writeFileSync(path.join(dir, 'config.json'), '{}\n');
   assert.equal(hintFor({ input: hookInput({ transcriptPath: desktop }), env: {}, home, now: NOW }), '');
-  assert.deepEqual(listTree(home), ['.agent-msg', '.agent-msg/codex', '.agent-msg/codex/config.json']);
+  assert.deepEqual(listTree(home), ['.heyfleet', '.heyfleet/codex', '.heyfleet/codex/config.json']);
 });
 
 // ------------------------------------------------------------ the gate (R2, R3)
@@ -263,7 +263,7 @@ test('R2/R3 off: under Orca, in the terminal, in codex exec or with no good reco
   // The same chat in the app: the notice was not claimed by any off call.
   assert.deepEqual(
     parsed(w.hint(hookInput({ session: 'chat-1', transcriptPath: w.desktop }))),
-    hintObject('agent-msg: 1 unread for kb'),
+    hintObject('heyfleet: 1 unread for kb'),
   );
 });
 
@@ -324,7 +324,7 @@ test('R4/R7/R8 the real hook command prints the hint JSON for a Codex Desktop ch
 
   const first = runHook(s, { home, stdin });
   assert.equal(first.status, 0, `exit 0; stderr: ${first.stderr}`);
-  assert.deepEqual(JSON.parse(first.stdout), hintObject('agent-msg: 2 unread for kb'));
+  assert.deepEqual(JSON.parse(first.stdout), hintObject('heyfleet: 2 unread for kb'));
 
   const second = runHook(s, { home, stdin });
   assert.equal(second.status, 0, `exit 0; stderr: ${second.stderr}`);
@@ -350,7 +350,7 @@ test('R2/R3 the real hook command prints nothing under Orca or for an Orca chat 
   // The contrast: the app's record, same chat, same home.
   const app = runHook(s, { home, stdin: JSON.stringify(hookInput({ transcriptPath: transcript(s.dir, 'Codex Desktop') })) });
   assert.equal(app.status, 0, `stderr: ${app.stderr}`);
-  assert.deepEqual(JSON.parse(app.stdout), hintObject('agent-msg: 1 unread for kb'));
+  assert.deepEqual(JSON.parse(app.stdout), hintObject('heyfleet: 1 unread for kb'));
 });
 
 test('R4 the real hook command exits 0 and prints nothing on bad or empty stdin', posixOnly, async (t) => {
@@ -368,7 +368,7 @@ test('R4 the real hook command exits 0 and prints nothing on bad or empty stdin'
   // The contrast: good stdin, same home, gives the hint.
   const good = runHook(s, { home, stdin: JSON.stringify(hookInput({ transcriptPath: transcript(s.dir, 'Codex Desktop') })) });
   assert.equal(good.status, 0, `stderr: ${good.stderr}`);
-  assert.deepEqual(JSON.parse(good.stdout), hintObject('agent-msg: 1 unread for kb'));
+  assert.deepEqual(JSON.parse(good.stdout), hintObject('heyfleet: 1 unread for kb'));
 });
 
 test('R4 the real hook command with no store prints nothing and creates nothing', posixOnly, (t) => {

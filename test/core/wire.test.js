@@ -29,11 +29,11 @@ const unhex = (s) => new Uint8Array(Buffer.from(s, 'hex'));
 const msg = (name) => toMessage(structuredClone(fx[name].input));
 const filled = (n, b = 7) => new Uint8Array(n).fill(b);
 
-const FORMAT = { code: 'AGENT_MSG_FORMAT' };
-const UTF8 = { code: 'AGENT_MSG_UTF8' };
-const LIFETIME = { code: 'AGENT_MSG_LIFETIME' };
-const TEXT = { code: 'AGENT_MSG_TEXT' };
-const TOO_LONG = { code: 'AGENT_MSG_TEXT', message: 'too long: put it in an issue and send the link' };
+const FORMAT = { code: 'HEYFLEET_FORMAT' };
+const UTF8 = { code: 'HEYFLEET_UTF8' };
+const LIFETIME = { code: 'HEYFLEET_LIFETIME' };
+const TEXT = { code: 'HEYFLEET_TEXT' };
+const TOO_LONG = { code: 'HEYFLEET_TEXT', message: 'too long: put it in an issue and send the link' };
 
 const DAY = 86_400_000;
 const CARD_MAX = 2_592_000_000; // 30 days
@@ -79,17 +79,17 @@ test('6.2 (2) u64 times and u32 lengths are big-endian (notice fixture, written 
   assert.equal(m.created, 1797591600042); // 2026-12-18T11:00:00.042Z, above 2^32
   assert.ok(m.created > 2 ** 32);
   const out = Buffer.from(encodeSigned(m));
-  // 1 magic: u32 length 11, then "agent-msg/1"
-  assert.equal(out.subarray(0, 15).toString('hex'), '0000000b' + '6167656e742d6d73672f31');
+  // 1 magic: u32 length 10, then "heyfleet/1"
+  assert.equal(out.subarray(0, 14).toString('hex'), '0000000a' + '686579666c6565742f31');
   // 2 kind: u8 5 (notice)
-  assert.equal(out.subarray(15, 16).toString('hex'), '05');
+  assert.equal(out.subarray(14, 15).toString('hex'), '05');
   // 3 from: u32 length 16, then 00..0f
-  assert.equal(out.subarray(16, 36).toString('hex'), '00000010' + '000102030405060708090a0b0c0d0e0f');
+  assert.equal(out.subarray(15, 35).toString('hex'), '00000010' + '000102030405060708090a0b0c0d0e0f');
   // 6 created and 7 expires: u64 big-endian
-  assert.equal(out.subarray(76, 84).toString('hex'), '000001a288cf0baa');
-  assert.equal(out.subarray(84, 92).toString('hex'), '000001a2acdb8faa');
+  assert.equal(out.subarray(75, 83).toString('hex'), '000001a288cf0baa');
+  assert.equal(out.subarray(83, 91).toString('hex'), '000001a2acdb8faa');
   // 8 account: u32 length 51
-  assert.equal(out.subarray(92, 96).toString('hex'), '00000033');
+  assert.equal(out.subarray(91, 95).toString('hex'), '00000033');
 });
 
 test('6.2 (2) decodeSigned reads u64 times big-endian', () => {
@@ -102,7 +102,7 @@ test('6.2 (2) decodeSigned reads u64 times big-endian', () => {
 
 test('6.2 (3) decodeSigned refuses a wrong magic', () => {
   const m = msg('notice');
-  for (const magic of ['agent-msg/2', 'AGENT-MSG/1', 'agent-msg/1 ', 'agent-msg/', '']) {
+  for (const magic of ['heyfleet/2', 'HEYFLEET/1', 'heyfleet/1 ', 'heyfleet/', '']) {
     assert.throws(() => decodeSigned(withField(m, 'magic', str(magic))), FORMAT, magic);
   }
 });
@@ -286,7 +286,7 @@ test('6.2 (3) decodeSigned keeps a leading byte-order mark (EF BB BF) in a str f
   fs[F.account] = str(account);
   fs[F.payload] = bytes(Buffer.concat(inner));
   const raw = Buffer.concat(fs);
-  assert.equal(raw.subarray(96, 99).toString('hex'), 'efbbbf'); // account bytes start with the mark
+  assert.equal(raw.subarray(95, 98).toString('hex'), 'efbbbf'); // account bytes start with the mark
   assert.ok(raw.includes(Buffer.concat([BOM, Buffer.from(m.payload.body, 'utf8')])));
   const out = decodeSigned(raw);
   assert.equal(out.account, '\uFEFF' + m.account);
@@ -294,7 +294,7 @@ test('6.2 (3) decodeSigned keeps a leading byte-order mark (EF BB BF) in a str f
   assert.equal(isCleanText(out.payload.body), false);
   // and a marked magic is not the magic
   assert.throws(
-    () => decodeSigned(withField(m, 'magic', str(Buffer.concat([BOM, Buffer.from('agent-msg/1')])))),
+    () => decodeSigned(withField(m, 'magic', str(Buffer.concat([BOM, Buffer.from('heyfleet/1')])))),
     FORMAT,
   );
 });
@@ -521,11 +521,11 @@ test('6.2 (5) encodeSigned refuses a lone surrogate in the account label', () =>
 });
 
 test('6.2 (5) encodeSigned refuses a lone surrogate in a notice body (UTF-8 or text refusal)', () => {
-  // A lone surrogate is both ill-formed (AGENT_MSG_UTF8) and not clean text
-  // (AGENT_MSG_TEXT); the brief does not say which check runs first.
+  // A lone surrogate is both ill-formed (HEYFLEET_UTF8) and not clean text
+  // (HEYFLEET_TEXT); the brief does not say which check runs first.
   const m = msg('notice');
   m.payload.body = 'half an emoji \uD83D here';
-  assert.throws(() => encodeSigned(m), (e) => ['AGENT_MSG_UTF8', 'AGENT_MSG_TEXT'].includes(e.code));
+  assert.throws(() => encodeSigned(m), (e) => ['HEYFLEET_UTF8', 'HEYFLEET_TEXT'].includes(e.code));
 });
 
 test('6.2 (5) encodeSigned refuses a card whose to is not 16 zero bytes', () => {
@@ -628,9 +628,9 @@ test('6.2 (C) decodeSigned refuses fixed-width fields that are fully present but
   assert.throws(() => decodeSigned(withPayloadField(c, 2, bytes(filled(4096)))), FORMAT, 'ML-KEM key of 4096');
 });
 
-test('6.2 (C) decodeSigned refuses a magic longer than agent-msg/1, all its bytes present', () => {
+test('6.2 (C) decodeSigned refuses a magic longer than heyfleet/1, all its bytes present', () => {
   const m = msg('notice');
-  const long = Buffer.concat([Buffer.from('agent-msg/1'), Buffer.alloc(245, 0x78)]); // 256 bytes, valid UTF-8
+  const long = Buffer.concat([Buffer.from('heyfleet/1'), Buffer.alloc(246, 0x78)]); // 256 bytes, valid UTF-8
   assert.throws(() => decodeSigned(withField(m, 'magic', str(long))), FORMAT);
 });
 
@@ -643,8 +643,8 @@ test('6.2 (D) a notice expiring at 2^53 - 1 encodes and decodes, with u64 bytes 
   m.created = MAX_SAFE - 1000;
   const out = Buffer.from(encodeSigned(m));
   assert.equal(hex(out), hex(assemble(m)));
-  assert.equal(out.subarray(84, 92).toString('hex'), '001fffffffffffff');
-  assert.equal(out.subarray(76, 84).toString('hex'), '001ffffffffffc17');
+  assert.equal(out.subarray(83, 91).toString('hex'), '001fffffffffffff');
+  assert.equal(out.subarray(75, 83).toString('hex'), '001ffffffffffc17');
   const back = decodeSigned(out);
   assert.equal(back.expires, MAX_SAFE);
   assert.equal(back.created, MAX_SAFE - 1000);
@@ -678,7 +678,7 @@ test('6.2 (D) decodeSigned refuses u64 times of 0020000000000000 (2^53)', () => 
 // design.md "Wire format v1", notice payload: str from bot; str to bot; str to
 // chat (empty when none); str reply-to (a full address); u8 wake; str body.
 // The chat name and each reply-to part follow [a-z0-9-]{1,32}; a bad to chat
-// or reply-to is a format error (AGENT_MSG_FORMAT) on encode and decode.
+// or reply-to is a format error (HEYFLEET_FORMAT) on encode and decode.
 // interface.md "core/wire.js". Inner field numbers: 2 = to chat, 3 = reply-to.
 
 // Equal bytes, with a short message (a failed hex compare of a 2 KB notice

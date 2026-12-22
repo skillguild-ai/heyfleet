@@ -465,7 +465,7 @@ test('R5 codexQueue runs the bundled codex once with exactly queue --thread <cha
     runs.push(args);
     return { stdout: '', stderr: '' };
   };
-  const message = 'agent-msg: 1 unread for kb; "quoted" $HOME `x`';
+  const message = 'heyfleet: 1 unread for kb; "quoted" $HOME `x`';
   const queue = codexQueue(BUNDLED, { run, timeoutMs: 1234 });
   assert.equal(await queue('019b3a51-chat', message), true);
   assert.equal(runs.length, 1);
@@ -488,7 +488,7 @@ test('R5 codexQueue gives false, never throws, on a non-zero exit, a spawn error
     ['run throws at once', () => { throw new Error('boom'); }],
   ];
   for (const [what, run] of cases) {
-    assert.equal(await codexQueue(BUNDLED, { run })('chat-1', 'agent-msg: 1 unread for kb'), false, what);
+    assert.equal(await codexQueue(BUNDLED, { run })('chat-1', 'heyfleet: 1 unread for kb'), false, what);
   }
   // The contrast: a run that resolves.
   assert.equal(await codexQueue(BUNDLED, { run: async () => ({ stdout: '', stderr: '' }) })('chat-1', 'm'), true);
@@ -496,7 +496,7 @@ test('R5 codexQueue gives false, never throws, on a non-zero exit, a spawn error
 
 test('R5 codexQueue gives \'unknown\' when run rejects as an execFile timeout (killed)', async () => {
   const timeout = async () => { throw Object.assign(new Error('Command failed'), { killed: true, signal: 'SIGTERM', code: null }); };
-  assert.equal(await codexQueue(BUNDLED, { run: timeout })('chat-1', 'agent-msg: 1 unread for kb'), 'unknown');
+  assert.equal(await codexQueue(BUNDLED, { run: timeout })('chat-1', 'heyfleet: 1 unread for kb'), 'unknown');
 });
 
 test('R5 codexQueue with no codex path or a path that is not the bundled codex gives false and runs nothing', async () => {
@@ -530,7 +530,7 @@ const posixOnly = { skip: process.platform === 'win32', timeout: 30_000 };
 test('R5 codexQueue runs a real codex program: exit 0 gives true with the exact arguments', posixOnly, async (t) => {
   const s = scratch(t, 'issue16-queue-');
   const codex = fakeCodex(s, 'ok', { code: 0 });
-  const message = 'agent-msg: 1 unread for kb. "quoted" $HOME `x` *';
+  const message = 'heyfleet: 1 unread for kb. "quoted" $HOME `x` *';
   assert.equal(await codexQueue(codex.file, { timeoutMs: 10_000 })('chat-1', message), true);
   assert.equal(fs.readFileSync(codex.argsFile, 'utf8'), ['queue', '--thread', 'chat-1', '--message', message].join('\n') + '\n');
 });

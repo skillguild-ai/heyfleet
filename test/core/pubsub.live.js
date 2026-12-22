@@ -1,5 +1,5 @@
 // Live test of core/pubsub.js (issue 8: 8.1 and the 8.2 measurements). Run only
-// by `npm run test:live`. It uses the real Pub/Sub of project my-gcp-project:
+// by `npm run test:live`. It uses the real Pub/Sub of HEYFLEET_LIVE_PROJECT:
 // the owner's gcloud login makes and deletes the test topic and subscriptions,
 // and the robot account (impersonated) publishes and pulls.
 // Everything it makes is named test-<suffix>-..., and `after` deletes what this
@@ -16,9 +16,9 @@ import { execFile } from 'node:child_process';
 import { promisify } from 'node:util';
 import { createTokenHelper } from '../../core/gcloud-tokens.js';
 import { createPubSub, inboxFilter, PubSubError } from '../../core/pubsub.js';
+import { requireLiveEnv } from './helpers/live-env.js';
 
-const PROJECT = 'my-gcp-project';
-const ROBOT = 'mac-mini-msg@my-gcp-project.iam.gserviceaccount.com';
+const { project: PROJECT, robot: ROBOT } = requireLiveEnv();
 const API = `https://pubsub.googleapis.com/v1/projects/${PROJECT}`;
 const SETUP_TIMEOUT = 180_000;
 const TEST_TIMEOUT = 300_000;

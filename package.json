@@ -1,9 +1,9 @@
 {
-  "name": "@skillguild/agent-msg",
-  "version": "0.1.3",
-  "description": "Short notices between one person's AI agents (Claude Code, Codex, Orca, Antigravity, GitHub Copilot) over Google Pub/Sub",
+  "name": "@skillguild/heyfleet",
+  "version": "0.2.0",
+  "description": "Messages between your AI agents in different apps, on one computer or several. Each app is good at something of its own; send a job to the app that fits (Claude Code, Codex, Orca, Antigravity, GitHub Copilot) over Google Pub/Sub.",
   "keywords": [
-    "agent-msg",
+    "heyfleet",
     "ai-agents",
     "claude-code",
     "codex",
@@ -17,7 +17,7 @@
   },
   "type": "module",
   "bin": {
-    "agent-msg": "core/cli.js"
+    "heyfleet": "core/cli.js"
   },
   "files": [
     "core/",
@@ -38,11 +38,11 @@
   },
   "repository": {
     "type": "git",
-    "url": "git+https://github.com/skillguild-ai/agent-msg.git"
+    "url": "git+https://github.com/skillguild-ai/heyfleet.git"
   },
-  "homepage": "https://github.com/skillguild-ai/agent-msg#readme",
+  "homepage": "https://github.com/skillguild-ai/heyfleet#readme",
   "bugs": {
-    "url": "https://github.com/skillguild-ai/agent-msg/issues"
+    "url": "https://github.com/skillguild-ai/heyfleet/issues"
   },
   "devDependencies": {
     "@fission-ai/openspec": "2.4.1"

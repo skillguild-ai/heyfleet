@@ -1,6 +1,6 @@
 // Live test of core/directory.js (issue 10, 10.1): a newcomer reads old cards.
-// Run only by `npm run test:live`. It uses the real Pub/Sub of project
-// my-gcp-project, as pubsub.live.js does: the owner's gcloud login makes and
+// Run only by `npm run test:live`. It uses the real Pub/Sub of the project
+// in HEYFLEET_LIVE_PROJECT (with robot HEYFLEET_LIVE_ROBOT), as pubsub.live.js does: the owner's gcloud login makes and
 // deletes the test topic and the test subscription (setup uses the owner's
 // login to create subscriptions, design.md "Google Cloud layout"), and the
 // robot account (impersonated) publishes and pulls.
@@ -34,9 +34,9 @@ import {
 } from '../../core/directory.js';
 import { scratch } from './helpers/procs.js';
 import { ownedSubscriptions } from './helpers/owned-subscriptions.js';
+import { requireLiveEnv } from './helpers/live-env.js';
 
-const PROJECT = 'my-gcp-project';
-const ROBOT = 'mac-mini-msg@my-gcp-project.iam.gserviceaccount.com';
+const { project: PROJECT, robot: ROBOT } = requireLiveEnv();
 const API = `https://pubsub.googleapis.com/v1/projects/${PROJECT}`;
 const SETUP_TIMEOUT = 180_000;
 const TEST_TIMEOUT = 420_000;

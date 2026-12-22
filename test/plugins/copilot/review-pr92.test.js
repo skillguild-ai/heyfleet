@@ -94,15 +94,15 @@ for (const text of ['client_name : github/cli', '"client_name": github/cli']) {
 
     workspace(home, CHAT_1, null, { raw: `id: ${CHAT_1}\n${text}\nsummary: x\n` });
     for (const tool of ['whoami', 'send', 'inbox']) {
-      assert.equal(ask(`agent-msg/${tool}`), EMPTY, `permissionRequest ${tool}`);
-      assert.equal(call(`agent-msg-${tool}`), EMPTY, `preToolUse ${tool}`);
+      assert.equal(ask(`heyfleet/${tool}`), EMPTY, `permissionRequest ${tool}`);
+      assert.equal(call(`heyfleet-${tool}`), EMPTY, `preToolUse ${tool}`);
     }
     assert.equal(ticketCount(store), 0, 'no ticket');
 
     // The other direction: the app's client in the same form, with a comment.
     workspace(home, CHAT_1, null, { raw: `id: ${CHAT_1}\n${text.replace('github/cli', 'github/autopilot')} # desktop\nsummary: x\n` });
-    assert.equal(ask('agent-msg/inbox'), ALLOW);
-    assert.match(JSON.parse(call('agent-msg-inbox')).modifiedArgs?.chat_ticket ?? '', HEX32);
+    assert.equal(ask('heyfleet/inbox'), ALLOW);
+    assert.match(JSON.parse(call('heyfleet-inbox')).modifiedArgs?.chat_ticket ?? '', HEX32);
     assert.equal(ticketCount(store), 1);
   });
 }
@@ -290,7 +290,7 @@ test('PR 92 permissionRequest with no sessionId, or one that is not a UUID, goes
   for (const sessionId of [undefined, null, '', 'chat-1']) {
     const ask = (toolName, gate) => permissionRequestFor({ input: permissionInput({ sessionId, toolName }), home, ...gate });
     const id = JSON.stringify(sessionId);
-    for (const toolName of ['agent-msg/whoami', 'agent-msg/send', 'agent-msg/inbox']) {
+    for (const toolName of ['heyfleet/whoami', 'heyfleet/send', 'heyfleet/inbox']) {
       assert.equal(ask(toolName, on()), ALLOW, `${toolName}, sessionId ${id}, the app`);
       assert.equal(ask(toolName, { env: {}, ...lookups(cliAncestry()) }), EMPTY, `${toolName}, sessionId ${id}, the command line`);
       for (const value of ['', 'pane-1']) {
@@ -298,7 +298,7 @@ test('PR 92 permissionRequest with no sessionId, or one that is not a UUID, goes
       }
     }
     for (const gate of [on(), { env: {}, ...lookups(cliAncestry()) }, { ...on(), env: { ORCA_PANE_KEY: '' } }]) {
-      assert.equal(ask('agent-msg/friends', gate), EMPTY, `friends, sessionId ${id}`);
+      assert.equal(ask('heyfleet/friends', gate), EMPTY, `friends, sessionId ${id}`);
     }
   }
 });

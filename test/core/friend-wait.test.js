@@ -36,7 +36,7 @@
 //    `not sent: reply_to must be person/machine/harness/name, optionally /chat`.
 // 6. Task 29.3 wording rule: none of the new fixed texts contains standalone
 //    `bot`/`bots` or `Bot Father`.
-// 7. core/friends.js `requireFriend` still throws `AGENT_MSG_NOT_FRIENDS` with
+// 7. core/friends.js `requireFriend` still throws `HEYFLEET_NOT_FRIENDS` with
 //    `'not friends yet'` unchanged (including for an `added` peer with a card).
 
 process.env.TZ = 'UTC';
@@ -70,7 +70,7 @@ const T = { timeout: 30_000 };
 const ADDRESS_A = 'owner/mac-a/claude-code';
 const TEMP_REPLY_TO = `${ADDRESS_A}/alpha/home`;
 const C1 = '12800000-0000-4000-8000-000000000001';
-const PROJECT = 'agent-msg-test';
+const PROJECT = 'heyfleet-test';
 const QUIET = { takeoverMs: 600_000, renewMs: 60_000, acquireEveryMs: 60_000, pollMs: 20, retryMs: 1000, minEmptyGapMs: 10 };
 const TOKENS = {
   async idToken() {
@@ -642,13 +642,13 @@ test('req 6: task 29.3 wording rule — none of the new issue-128 fixed texts co
 // ============================================================ Requirement 7
 // core/friends.js requireFriend unchanged
 
-test('req 7: core/friends.js requireFriend still throws AGENT_MSG_NOT_FRIENDS with "not friends yet" unchanged', T, async (t) => {
+test('req 7: core/friends.js requireFriend still throws HEYFLEET_NOT_FRIENDS with "not friends yet" unchanged', T, async (t) => {
   const ctx = home(t);
 
   // Unknown peer
   assert.throws(
     () => requireFriend(ctx.store, C.id),
-    { code: 'AGENT_MSG_NOT_FRIENDS', message: 'not friends yet' },
+    { code: 'HEYFLEET_NOT_FRIENDS', message: 'not friends yet' },
   );
 
   // Added peer WITH a stored card matching its code: requireFriend still throws exact 'not friends yet'
@@ -656,14 +656,14 @@ test('req 7: core/friends.js requireFriend still throws AGENT_MSG_NOT_FRIENDS wi
   addOn(ctx.store, A, C);
   assert.throws(
     () => requireFriend(ctx.store, C.id),
-    { code: 'AGENT_MSG_NOT_FRIENDS', message: 'not friends yet' },
+    { code: 'HEYFLEET_NOT_FRIENDS', message: 'not friends yet' },
   );
 
   // Removed peer
   removeFriend(ctx.store, { peerId: C.id, now: NOW });
   assert.throws(
     () => requireFriend(ctx.store, C.id),
-    { code: 'AGENT_MSG_NOT_FRIENDS', message: 'not friends yet' },
+    { code: 'HEYFLEET_NOT_FRIENDS', message: 'not friends yet' },
   );
 
   // Contrast: real friend does not throw (returns undefined)
@@ -678,7 +678,7 @@ test('MCP tool-server exposes issue-128 messages for send to added peer, friends
   const s = scratch(t, 'issue128-mcp-');
   const homeDir = path.join(s.dir, 'home');
   const harness = 'codex';
-  const dir = path.join(homeDir, '.agent-msg', harness);
+  const dir = path.join(homeDir, '.heyfleet', harness);
   fs.mkdirSync(dir, { recursive: true, mode: 0o700 });
   fs.writeFileSync(
     path.join(dir, 'identity.json'),

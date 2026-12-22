@@ -13,7 +13,7 @@
 //
 // Node 26 built-ins only; all scratch files stay under <repo>/.tmp via
 // scratch(t, ...); never runs the real `agentapi` binary or touches the
-// Antigravity app, ~/.gemini, or ~/.agent-msg.
+// Antigravity app, ~/.gemini, or ~/.heyfleet.
 
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
@@ -149,7 +149,7 @@ test('40.2 agentapiSender passes killSignal: SIGKILL (with shell: false and time
     runs.push(args);
     return { stdout: '{}', stderr: '' };
   };
-  const msg = 'agent-msg: 1 unread for kb. Check inbox; "quoted" $HOME';
+  const msg = 'heyfleet: 1 unread for kb. Check inbox; "quoted" $HOME';
   const send = agentapiSender({ exe: FAKE_EXE, run, timeoutMs: 2345 });
   assert.equal(await send('conv-99', msg), true);
   assert.equal(runs.length, 1);
@@ -234,11 +234,11 @@ test('40.2 agentapiSender resolves unknown near timeoutMs when a real surrogate 
         return pending;
       };
       const started = Date.now();
-      const answer = await agentapiSender({ exe: FAKE_EXE, run, timeoutMs })('conv-1', 'agent-msg: 1 unread for kb');
+      const answer = await agentapiSender({ exe: FAKE_EXE, run, timeoutMs })('conv-1', 'heyfleet: 1 unread for kb');
       const elapsed = Date.now() - started;
       assert.equal(seen.length, 1, 'run once');
       assert.equal(seen[0][0], FAKE_EXE);
-      assert.deepEqual(seen[0][1], ['agentapi', 'send-message', 'conv-1', 'agent-msg: 1 unread for kb']);
+      assert.deepEqual(seen[0][1], ['agentapi', 'send-message', 'conv-1', 'heyfleet: 1 unread for kb']);
       assert.equal(answer, expected, `${what}: expected ${String(expected)}, got ${String(answer)}`);
       assert.ok(elapsed < timeoutMs + 2000, `resolved near timeout (${elapsed} ms), not when the child chose to exit`);
     });
@@ -277,7 +277,7 @@ test('40.2 agentapiSender with default run (real executable script in scratch) k
     }
   });
 
-  const msg = 'agent-msg: 1 unread for kb';
+  const msg = 'heyfleet: 1 unread for kb';
   const timeoutMs = 500;
   const started = Date.now();
   const answer = await agentapiSender({
@@ -657,7 +657,7 @@ test('40.1 lease lost after claim commit and before sendMessage (taken over or r
       assert.match(logged.lines[0], LEASE_LOST_RE, `single log line must mention lost lease: ${logged.lines[0]}`);
       assert.equal(
         logged.lines[0],
-        `agent-msg: lease lost before the wake for ${nameOf[first]} was sent to chat ${first}; nothing sent, nothing changed, this round stops; its notices stay unread for inbox`,
+        `heyfleet: lease lost before the wake for ${nameOf[first]} was sent to chat ${first}; nothing sent, nothing changed, this round stops; its notices stay unread for inbox`,
       );
 
       // PreInvocation at invocationNum 0 does not double-hint the committed claim.

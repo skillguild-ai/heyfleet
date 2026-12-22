@@ -39,7 +39,7 @@ export async function submit(store, request = {}, options = {}) {
 // A handler returns DEFER to leave its row pending: the same drain goes on
 // with the next row, and a later drain hands the deferred row over again
 // (a hello whose card has not arrived, a publish that failed; issue 14).
-export const DEFER = Symbol('agent-msg outbox defer');
+export const DEFER = Symbol('heyfleet outbox defer');
 
 // A handler returns inCommit(fn) when its own change must go in the same
 // transaction as the row's completion (a friend add and the hello it queues;
@@ -47,7 +47,7 @@ export const DEFER = Symbol('agent-msg outbox defer');
 // only while the row is still pending, and writes fn's return value as the
 // result. A row cancelled meanwhile runs nothing; a lost lease rolls it all
 // back, so the next holder's replay applies it once.
-const IN_COMMIT = Symbol('agent-msg outbox in-commit');
+const IN_COMMIT = Symbol('heyfleet outbox in-commit');
 
 export function inCommit(fn) {
   if (typeof fn !== 'function') throw new TypeError('inCommit needs a function');

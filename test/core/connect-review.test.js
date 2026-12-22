@@ -252,7 +252,7 @@ describe('issue 130 review, 3: config.json without an account', () => {
         assert.equal(seen.harnesses[0].checks.find((c) => c.name === 'config').ok, false, 'set-up: doctor refuses this config');
         const r = run(h);
         assert.deepEqual(r.left.map((l) => [l.harness, l.reason]), [[CX, 'setup']], JSON.stringify(r.pairs));
-        assertNames(r.left[0].text, 'agent-msg setup --harness codex');
+        assertNames(r.left[0].text, 'heyfleet setup --harness codex');
         assert.equal(h.rowOf(CC, CX), null);
         h.assertFriends(CC, OR);
       });
@@ -441,7 +441,7 @@ describe('issue 130 review, 5: errors quote nothing that was read', () => {
     fs.writeFileSync(h.configFile(OR), `${ACCOUNT} is no JSON`);
     const r = await cli(h, ['connect']);
     quotesNothing(r);
-    assert.ok(r.out.includes('agent-msg setup --harness orca'), `the damaged config is named: ${r.out}`);
+    assert.ok(r.out.includes('heyfleet setup --harness orca'), `the damaged config is named: ${r.out}`);
     assert.ok([0, 1].includes(r.code));
     const offered = await cli(h, ['setup', '--harness', CX, '--fallback', 'main']);
     quotesNothing(offered);

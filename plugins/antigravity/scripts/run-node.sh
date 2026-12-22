@@ -1,8 +1,8 @@
 #!/bin/sh
-# agent-msg (Antigravity plugin): run a script with Node 26 or newer.
-# Checks ~/.agent-msg/antigravity/node-path first, then PATH in PATH order,
+# heyfleet (Antigravity plugin): run a script with Node 26 or newer.
+# Checks ~/.heyfleet/antigravity/node-path first, then PATH in PATH order,
 # then /opt/homebrew/bin/node, then /usr/local/bin/node.
-# Prepends ~/.agent-msg/antigravity/gcloud-dir to PATH when present so
+# Prepends ~/.heyfleet/antigravity/gcloud-dir to PATH when present so
 # GUI-launched Antigravity chats can find gcloud. Uses exec so the parent PID
 # (language_server vs agy) is preserved.
 want=26
@@ -25,7 +25,7 @@ major() {
 
 prepend_gcloud() {
   [ -n "${HOME:-}" ] || return 0
-  if read_first_line "${HOME}/.agent-msg/antigravity/gcloud-dir"; then
+  if read_first_line "${HOME}/.heyfleet/antigravity/gcloud-dir"; then
     case "$line" in
       /*)
         if [ -d "$line" ]; then
@@ -53,7 +53,7 @@ run() {
 }
 
 if [ -n "${HOME:-}" ]; then
-  if read_first_line "${HOME}/.agent-msg/antigravity/node-path"; then
+  if read_first_line "${HOME}/.heyfleet/antigravity/node-path"; then
     case "$line" in
       /*) run "$line" "$@" ;;
     esac
@@ -77,5 +77,5 @@ set +f
 run /opt/homebrew/bin/node "$@"
 run /usr/local/bin/node "$@"
 
-echo "agent-msg: no Node $want or newer found (looked in node-path, PATH, /opt/homebrew/bin, /usr/local/bin)" >&2
+echo "heyfleet: no Node $want or newer found (looked in node-path, PATH, /opt/homebrew/bin, /usr/local/bin)" >&2
 exit 127

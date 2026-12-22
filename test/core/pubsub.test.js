@@ -1251,7 +1251,7 @@ describe('guard on pull and acknowledge (issue 13 round 3, part 1)', FAST, () =>
     test(`${name}: a guard that throws on the first attempt: its error, no request, no retry sleep`, async () => {
       const g = await fakeGoogle(answer(200, {}));
       const { c, sleep } = client(g.endpoint);
-      const lost = Object.assign(new Error('lease lost'), { code: 'AGENT_MSG_LEASE_LOST' });
+      const lost = Object.assign(new Error('lease lost'), { code: 'HEYFLEET_LEASE_LOST' });
       const err = await caught(call(c, () => {
         throw lost;
       }));
@@ -1263,7 +1263,7 @@ describe('guard on pull and acknowledge (issue 13 round 3, part 1)', FAST, () =>
     test(`${name}: a guard that throws before a retry stops it: one request only`, async () => {
       const g = await fakeGoogle(fail(503, 'UNAVAILABLE'));
       const { c } = client(g.endpoint);
-      const lost = Object.assign(new Error('lease lost'), { code: 'AGENT_MSG_LEASE_LOST' });
+      const lost = Object.assign(new Error('lease lost'), { code: 'HEYFLEET_LEASE_LOST' });
       let calls = 0;
       const err = await caught(call(c, () => {
         calls += 1;
@@ -1320,7 +1320,7 @@ describe('guard on publish and seek (issue 14 review round, R1)', FAST, () => {
     test(`${name}: a guard that throws: its error, no request, no retry sleep`, async () => {
       const g = await fakeGoogle(ok);
       const { c, sleep, tokens } = client(g.endpoint);
-      const lost = Object.assign(new Error('lease lost'), { code: 'AGENT_MSG_LEASE_LOST' });
+      const lost = Object.assign(new Error('lease lost'), { code: 'HEYFLEET_LEASE_LOST' });
       const err = await caught(call(c, () => {
         throw lost;
       }));
@@ -1334,7 +1334,7 @@ describe('guard on publish and seek (issue 14 review round, R1)', FAST, () => {
   test('seek: a guard that throws before a retry stops it: one request only', async () => {
     const g = await fakeGoogle(fail(503, 'UNAVAILABLE'));
     const { c } = client(g.endpoint);
-    const lost = Object.assign(new Error('lease lost'), { code: 'AGENT_MSG_LEASE_LOST' });
+    const lost = Object.assign(new Error('lease lost'), { code: 'HEYFLEET_LEASE_LOST' });
     let calls = 0;
     const err = await caught(c.seek(SUB, SEEK_MS, {
       guard: () => {

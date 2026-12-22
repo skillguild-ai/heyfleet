@@ -72,9 +72,9 @@ function parseFrontmatter(text) {
   return { fields, body: text.slice(match[0].length) };
 }
 
-test('22.1 plugin.json has name agent-msg, semver version, description, and no variables or permissions', () => {
+test('22.1 plugin.json has name heyfleet, semver version, description, and no variables or permissions', () => {
   const manifest = readJson(path.join(pluginDir, 'plugin.json'));
-  assert.equal(manifest.name, 'agent-msg');
+  assert.equal(manifest.name, 'heyfleet');
   assert.equal(typeof manifest.version, 'string');
   assert.match(manifest.version, /^\d+\.\d+\.\d+(?:[-+][0-9A-Za-z.-]+)?$/, `semver version: ${manifest.version}`);
   assert.equal(typeof manifest.description, 'string');
@@ -83,12 +83,12 @@ test('22.1 plugin.json has name agent-msg, semver version, description, and no v
   assert.equal(manifest.permissions, undefined, 'no permissions field (starts enabled)');
 });
 
-test('22.1 mcp_config.json defines server msg with ${PLUGIN_ROOT} args and full eager names <= 64 chars', () => {
+test('22.1 mcp_config.json defines server heyfleet with ${PLUGIN_ROOT} args and full eager names <= 64 chars', () => {
   const manifest = readJson(path.join(pluginDir, 'plugin.json'));
   const mcp = readJson(path.join(pluginDir, 'mcp_config.json'));
   const servers = mcp.mcpServers ?? {};
-  assert.deepEqual(Object.keys(servers), ['msg'], 'single server named msg');
-  const entry = servers.msg;
+  assert.deepEqual(Object.keys(servers), ['heyfleet'], 'single server named heyfleet');
+  const entry = servers.heyfleet;
   assert.equal(entry.command, '/bin/sh');
   assert.ok(Array.isArray(entry.args) && entry.args.length >= 2, 'args list');
   assert.deepEqual(entry.args, ['${PLUGIN_ROOT}/scripts/run-node.sh', '${PLUGIN_ROOT}/scripts/server.js']);
@@ -99,7 +99,7 @@ test('22.1 mcp_config.json defines server msg with ${PLUGIN_ROOT} args and full 
     assert.ok(fs.statSync(resolved).isFile(), `${arg} exists`);
   }
   for (const tool of TOOL_NAMES) {
-    const eager = `mcp_${manifest.name}_msg_${tool}`;
+    const eager = `mcp_${manifest.name}_heyfleet_${tool}`;
     assert.ok(eager.length <= 64, `${eager} (${eager.length} chars) <= 64`);
   }
 });
@@ -107,25 +107,25 @@ test('22.1 mcp_config.json defines server msg with ${PLUGIN_ROOT} args and full 
 test('22.1 root hooks.json defines SessionStart, PreInvocation, and PreToolUse (matcher call_mcp_tool|mcp_.*) with existing scripts', () => {
   const hooks = readJson(path.join(pluginDir, 'hooks.json'));
 
-  const sessionEntries = hooks['agent-msg-session']?.SessionStart;
+  const sessionEntries = hooks['heyfleet-session']?.SessionStart;
   const sessionCmds = hookCommands(sessionEntries);
   assert.equal(sessionCmds.length, 1, 'one SessionStart command hook');
   assert.equal(sessionCmds[0].timeout, 10);
   assert.ok(sessionCmds[0].command.includes('./scripts/run-node.sh'), sessionCmds[0].command);
   assert.ok(sessionCmds[0].command.includes('./hooks/session-start.js'), sessionCmds[0].command);
 
-  const preInvEntries = hooks['agent-msg-hint']?.PreInvocation;
+  const preInvEntries = hooks['heyfleet-hint']?.PreInvocation;
   const preInvCmds = hookCommands(preInvEntries);
   assert.equal(preInvCmds.length, 1, 'one PreInvocation command hook');
   assert.equal(preInvCmds[0].timeout, 10);
   assert.ok(preInvCmds[0].command.includes('./scripts/run-node.sh'), preInvCmds[0].command);
   assert.ok(preInvCmds[0].command.includes('./hooks/pre-invocation.js'), preInvCmds[0].command);
 
-  const preToolGroups = hooks['agent-msg-ticket']?.PreToolUse;
+  const preToolGroups = hooks['heyfleet-ticket']?.PreToolUse;
   assert.ok(Array.isArray(preToolGroups) && preToolGroups.length === 1, 'one PreToolUse matcher group');
   assert.equal(preToolGroups[0].matcher, 'call_mcp_tool|mcp_.*');
   const matcher = new RegExp(`^(?:${preToolGroups[0].matcher})$`);
-  for (const match of ['call_mcp_tool', 'mcp_agent-msg_msg_whoami', 'mcp_agent-msg_msg_send', 'mcp_agent-msg_msg_inbox']) {
+  for (const match of ['call_mcp_tool', 'mcp_heyfleet_heyfleet_whoami', 'mcp_heyfleet_heyfleet_send', 'mcp_heyfleet_heyfleet_inbox']) {
     assert.ok(matcher.test(match), `matcher matches ${match}`);
   }
   assert.ok(!matcher.test('run_command'), 'matcher does not match non-MCP tool');
@@ -160,7 +160,7 @@ test('22.1 sidecars/mailroom/start.sh uses recorded node-path and prepends gclou
   assert.ok(fs.existsSync(path.join(sidecarDir, 'start.sh')), 'sidecars/mailroom/start.sh exists');
   const s = scratch(t, 'issue31-start-');
   const home = path.join(s.dir, 'home');
-  const agyDir = path.join(home, '.agent-msg', 'antigravity');
+  const agyDir = path.join(home, '.heyfleet', 'antigravity');
   const fakeGcloudDir = path.join(s.dir, 'gcloud-bin');
   const fakeNodeDir = path.join(s.dir, 'node-bin');
   fs.mkdirSync(agyDir, { recursive: true });
@@ -236,7 +236,7 @@ test('22.1 sidecars/mailroom/start.sh stays off under ORCA_* without running nod
   const s = scratch(t, 'issue31-start-orca-');
   const bareHome = path.join(s.dir, 'bare-home');
   const setHome = path.join(s.dir, 'set-home');
-  const agyDir = path.join(setHome, '.agent-msg', 'antigravity');
+  const agyDir = path.join(setHome, '.heyfleet', 'antigravity');
   fs.mkdirSync(bareHome);
   fs.mkdirSync(agyDir, { recursive: true });
 
@@ -280,7 +280,7 @@ test('22.1 scripts/run-node.sh is executable, checks recorded node-path first, f
 
   const s = scratch(t, 'issue31-runnode-');
   const home = path.join(s.dir, 'home');
-  const agyDir = path.join(home, '.agent-msg', 'antigravity');
+  const agyDir = path.join(home, '.heyfleet', 'antigravity');
   fs.mkdirSync(agyDir, { recursive: true });
 
   // 1) Recorded node-path wins over node on PATH.
@@ -327,10 +327,10 @@ test('22.1 scripts/run-node.sh is executable, checks recorded node-path first, f
   assert.equal(Number(out.trim()), child.pid, 'exec preserves the spawned process PID');
 });
 
-test('22.1 skills/agent-msg/SKILL.md has valid frontmatter (name agent-msg, description) and task 29 content without Bot Father', () => {
-  const text = fs.readFileSync(path.join(pluginDir, 'skills', 'agent-msg', 'SKILL.md'), 'utf8');
+test('22.1 skills/heyfleet/SKILL.md has valid frontmatter (name heyfleet, description) and task 29 content without Bot Father', () => {
+  const text = fs.readFileSync(path.join(pluginDir, 'skills', 'heyfleet', 'SKILL.md'), 'utf8');
   const { fields, body } = parseFrontmatter(text);
-  assert.equal(fields.name, 'agent-msg');
+  assert.equal(fields.name, 'heyfleet');
   assert.equal(typeof fields.description, 'string');
   assert.ok(fields.description.length > 0, 'non-empty description');
   assert.ok(body.trim().length > 0, 'non-empty body');
@@ -352,7 +352,7 @@ test('22.1 agy plugin validate --strict --json passes with 0 errors and 0 warnin
   assert.equal(res.error, undefined, res.error?.message);
   assert.equal(res.status, 0, `agy plugin validate failed (exit ${res.status}):\nstdout: ${res.stdout}\nstderr: ${res.stderr}`);
   const report = JSON.parse(res.stdout);
-  assert.equal(report.name, 'agent-msg');
+  assert.equal(report.name, 'heyfleet');
   const bad = (report.findings ?? []).filter((f) => f.severity === 'error' || f.severity === 'warning');
   assert.deepEqual(bad, [], `no errors or warnings: ${JSON.stringify(bad)}`);
   assert.equal(report.components?.mcpServers, 1, '1 MCP server');
@@ -368,8 +368,8 @@ test('22.4 plugins/antigravity/README.md documents auto_approve on the 3 tools, 
   for (const tool of ['whoami', 'send', 'inbox', 'friends']) {
     assert.ok(readme.includes(tool), `README mentions ${tool}`);
   }
-  assert.ok(readme.includes('mcp(agent-msg_msg/friends)'), 'README shows friends grant to remove');
+  assert.ok(readme.includes('mcp(heyfleet_heyfleet/friends)'), 'README shows friends grant to remove');
   assert.ok(readme.includes('~/.gemini/config/config.json'), 'README names ~/.gemini/config/config.json');
-  assert.ok(!readme.includes('agent-msg-spike'), 'README does not include spike 21 leftover cleanup');
-  assert.ok(!readme.includes('agent-msg-caller-spike'), 'README does not include spike 30 leftover cleanup');
+  assert.ok(!readme.includes('heyfleet-spike'), 'README does not include spike 21 leftover cleanup');
+  assert.ok(!readme.includes('heyfleet-caller-spike'), 'README does not include spike 30 leftover cleanup');
 });

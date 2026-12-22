@@ -31,7 +31,7 @@ const lostError = () => leaseLostError();
 
 // ------------------------------------------------------------ pin
 
-test('R1 pin: a lease that is not held throws AGENT_MSG_LEASE_LOST at once', T, async (t) => {
+test('R1 pin: a lease that is not held throws HEYFLEET_LEASE_LOST at once', T, async (t) => {
   const never = setup(t, { prefix: 'issue14-pin-', acquire: false });
   assert.throws(() => pin(never.lease), leaseLost);
 
@@ -122,7 +122,7 @@ for (const [op, call, checkArgs] of OPS) {
     if (op === 'pull') assert.deepEqual(out, [{ ackId: 'ack-1' }], 'the answer is passed back');
   });
 
-  test(`R1 bindPubSub ${op}: a lost lease throws AGENT_MSG_LEASE_LOST and the client is not called`, async () => {
+  test(`R1 bindPubSub ${op}: a lost lease throws HEYFLEET_LEASE_LOST and the client is not called`, async () => {
     const client = recordingClient();
     await assert.rejects(call(bindPubSub(client, () => { throw lostError(); })), leaseLost);
     assert.equal(client.calls.length, 0);

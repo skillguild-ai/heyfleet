@@ -32,7 +32,7 @@ import { refusal } from './errors.js';
 import { inTransaction } from './store.js';
 import { getCard, readCard, storeCard } from './directory.js';
 
-export const NOT_FRIENDS = 'AGENT_MSG_NOT_FRIENDS';
+export const NOT_FRIENDS = 'HEYFLEET_NOT_FRIENDS';
 export const MAX_KEPT_HELLOS = 1000;
 export const ASK_AGAIN_MS = 6 * 60 * 60 * 1000;
 
@@ -52,7 +52,7 @@ const KEY_PARTS = [
 const KEY_BLOB_LEN = KEY_PARTS.reduce((sum, [, n]) => sum + n, 0);
 const CARD_ATTRS = Object.freeze({ v: '1', k: 'card' });
 
-const format = (message) => refusal('AGENT_MSG_FORMAT', message);
+const format = (message) => refusal('HEYFLEET_FORMAT', message);
 
 function bytes(value, length, name) {
   if (!(value instanceof Uint8Array) || value.length !== length) {
@@ -198,7 +198,7 @@ function queue(store, { requestId, kind, to, request, senderCode, receiverCode, 
 // so the mailroom notices and sends it at once.
 function queueAccept(store, { self, peerId, peerCode, request, now }) {
   const requestId = createHash('sha256')
-    .update('agent-msg/1 accept')
+    .update('heyfleet/1 accept')
     .update(peerId)
     .update(request)
     .digest()
@@ -651,7 +651,7 @@ export function confirmRotation(store, { code, now, clock = Date.now } = {}) {
 
 // ------------------------------------------------------------ connect (issue 130)
 //
-// Two identities in one home folder belong to one owner, so `agent-msg connect`
+// Two identities in one home folder belong to one owner, so `heyfleet connect`
 // writes the friendship on both sides, with no hello and no accept.
 
 // Set while a rotate is not finished (core/rotate.js).

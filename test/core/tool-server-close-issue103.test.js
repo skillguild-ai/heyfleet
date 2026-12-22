@@ -117,7 +117,7 @@ test('serveMcp: onInputEnd fires immediately on input EOF while a tool call is p
   const served = serveMcp({
     input,
     output,
-    server: { name: 'agent-msg', version: '0.0.0' },
+    server: { name: 'heyfleet', version: '0.0.0' },
     tools: [
       {
         name: 'slow',
@@ -560,7 +560,7 @@ test('Copilot startCopilotToolServer (#105 repro): stdin EOF with wake 1 paused 
     await waitFor(() => rec2.calls.length >= 1, { timeoutMs: 10_000, what: 'server 2 to wake chat 2' });
     await sleep(100);
     assert.deepEqual(rec2.calls.map(([chat]) => chat), [CHAT_2], 'server 2 wakes chat 2 and does not re-wake chat 1');
-    assert.ok(rec2.calls[0][1].startsWith('agent-msg: 1 unread for ops'), rec2.calls[0][1]);
+    assert.ok(rec2.calls[0][1].startsWith('heyfleet: 1 unread for ops'), rec2.calls[0][1]);
     assert.deepEqual(claimedIds(store, CHAT_2), [notice2.id], 'chat 2 notice claimed by server 2');
 
     pausedPub.release();
@@ -702,7 +702,7 @@ test('Codex startCodexToolServer (#105 repro): stdin EOF with wake 1 paused and 
     await waitFor(() => q2.calls.length >= 1, { timeoutMs: 10_000, what: 'server 2 to wake chat 2' });
     await sleep(100);
     assert.deepEqual(q2.calls.map(([chat]) => chat), [CHAT_OPS], 'server 2 wakes chat 2 and does not re-wake chat 1');
-    assert.ok(q2.calls[0][1].startsWith('agent-msg: 1 unread for ops'), q2.calls[0][1]);
+    assert.ok(q2.calls[0][1].startsWith('heyfleet: 1 unread for ops'), q2.calls[0][1]);
     assert.deepEqual(claimedIds(store, CHAT_OPS), [notice2.id], 'chat 2 notice claimed by server 2');
 
     pausedPub.release();

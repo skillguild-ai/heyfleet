@@ -1,6 +1,6 @@
 // Tests for configurable Pub/Sub topic overrides (`messagesTopic` and
 // `directoryTopic` in config.json; `--messages-topic` and `--directory-topic`
-// on `agent-msg setup`) across core and plugins.
+// on `heyfleet setup`) across core and plugins.
 
 import { test, describe } from 'node:test';
 import assert from 'node:assert/strict';
@@ -88,7 +88,7 @@ function within(promise, ms, what) {
 
 function makeHome(s, name, harness, { person = 'owner', machine, account, robot = null, messagesTopic, directoryTopic } = {}) {
   const home = path.join(s.dir, name);
-  const dir = path.join(home, '.agent-msg', harness);
+  const dir = path.join(home, '.heyfleet', harness);
   const identity = loadOrCreateIdentity(dir);
   const config = {
     v: 1,

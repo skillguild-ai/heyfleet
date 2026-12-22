@@ -69,7 +69,7 @@ function pausedQueue({ later = true } = {}) {
   return { calls, queue, started, release: (answer = true) => release(answer) };
 }
 
-const botOf = (message) => /^agent-msg: \d+ unread for ([a-z0-9-]+)/.exec(message)?.[1];
+const botOf = (message) => /^heyfleet: \d+ unread for ([a-z0-9-]+)/.exec(message)?.[1];
 
 // ------------------------------------------------------------ one bot at a time (must-fix 1)
 

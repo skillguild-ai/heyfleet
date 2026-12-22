@@ -148,10 +148,10 @@ export function duringFriendWrites(t, fn) {
   return { stop };
 }
 
-// The harness whose store a file is: <home>/.agent-msg/<harness>/store.db.
+// The harness whose store a file is: <home>/.heyfleet/<harness>/store.db.
 export const harnessOf = (file) => path.basename(path.dirname(file));
 
-// A whole `agent-msg rotate` in another process, with the fake gcloud and a
+// A whole `heyfleet rotate` in another process, with the fake gcloud and a
 // fake Pub/Sub, finished before this returns. crash: true: it stops after the
 // pending-rotation marker, before identity.json is replaced; 'after-switch':
 // the process ends right after identity.json is replaced, with the marker set.
@@ -162,7 +162,7 @@ export function rotateInChild(h, harness, { crash = false } = {}) {
   return JSON.parse(child.stdout);
 }
 
-// A whole `agent-msg setup` with these options in another process, with fakes,
+// A whole `heyfleet setup` with these options in another process, with fakes,
 // finished before this returns.
 export function setupInChild(h, harness, options) {
   const input = { harness, home: h.home, env: h.w.env, at: h.tick(), options };

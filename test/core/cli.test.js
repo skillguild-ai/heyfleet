@@ -1,4 +1,4 @@
-// Tests for issue 12: the agent-msg command, core/cli.js (`main(argv, deps)`
+// Tests for issue 12: the heyfleet command, core/cli.js (`main(argv, deps)`
 // and the file run as `node core/cli.js ...`).
 // Written from work/issue-12-setup/interface.md ("core/cli.js": usage, exit
 // codes 0/1/2, the lines on stdout and stderr; nothing printed carries a
@@ -45,13 +45,13 @@ const lastLine = (text) => text.split('\n').filter((l) => l.trim() !== '').at(-1
 function assertUsage(w, res) {
   assert.equal(res.code, 2);
   for (const h of HARNESS_NAMES) assert.ok(res.err.includes(h), `usage names ${h}`);
-  assert.equal(fs.existsSync(path.join(w.home, '.agent-msg')), false, 'nothing written');
+  assert.equal(fs.existsSync(path.join(w.home, '.heyfleet')), false, 'nothing written');
   assert.deepEqual(w.google.calls.filter((c) => WRITES.includes(c.op)), []);
 }
 
 // ---------------------------------------------------------------- usage errors
 
-describe('agent-msg: usage errors exit 2 with a usage text naming the five harnesses', { skip: SKIP }, () => {
+describe('heyfleet: usage errors exit 2 with a usage text naming the five harnesses', { skip: SKIP }, () => {
   for (const argv of [
     [],
     ['bogus'],
@@ -72,7 +72,7 @@ describe('agent-msg: usage errors exit 2 with a usage text naming the five harne
 
 // ---------------------------------------------------------------- setup
 
-describe('agent-msg setup (harness-plugins "prints the friend code"; identity-and-friends "Setup twice", "Signed out")', { skip: SKIP }, () => {
+describe('heyfleet setup (harness-plugins "prints the friend code"; identity-and-friends "Setup twice", "Signed out")', { skip: SKIP }, () => {
   test('ok: exit 0, and id, address and friend code lines', async (t) => {
     const w = world(t);
     const res = await cli(w, ['setup', '--harness', 'codex']);
@@ -159,7 +159,7 @@ describe('agent-msg setup (harness-plugins "prints the friend code"; identity-an
 
 // ---------------------------------------------------------------- doctor
 
-describe('agent-msg doctor (harness-plugins scenario "Doctor on a healthy machine")', { skip: SKIP }, () => {
+describe('heyfleet doctor (harness-plugins scenario "Doctor on a healthy machine")', { skip: SKIP }, () => {
   test('healthy: exit 0, a codex: line, one line per check, and ok at the end', async (t) => {
     const w = world(t);
     assert.equal((await cli(w, ['setup', '--harness', 'codex'])).code, 0);
@@ -201,18 +201,18 @@ describe('agent-msg doctor (harness-plugins scenario "Doctor on a healthy machin
     assert.ok((res.out + res.err).includes('run: gcloud auth login'));
   });
 
-  test('nothing set up: exit 1, says run agent-msg setup --harness, nothing made', async (t) => {
+  test('nothing set up: exit 1, says run heyfleet setup --harness, nothing made', async (t) => {
     const w = world(t);
     const res = await cli(w, ['doctor']);
     assert.equal(res.code, 1);
-    assert.ok((res.out + res.err).includes('run agent-msg setup --harness'));
+    assert.ok((res.out + res.err).includes('run heyfleet setup --harness'));
     assert.deepEqual(fs.readdirSync(w.home), []);
   });
 });
 
 // ---------------------------------------------------------------- no secrets
 
-describe('agent-msg prints no token, gcloud output or seed (identity-and-friends "Private keys stay inside")', { skip: SKIP }, () => {
+describe('heyfleet prints no token, gcloud output or seed (identity-and-friends "Private keys stay inside")', { skip: SKIP }, () => {
   test('setup, setup again, doctor, and their failures', async (t) => {
     const w = world(t);
     const texts = [];
@@ -226,7 +226,7 @@ describe('agent-msg prints no token, gcloud output or seed (identity-and-friends
     w.setGcloud({ impersonate: 'fail' });
     keep(await cli(w, ['doctor']));
     const me = identityFromFile(w.dir('codex'));
-    for (const text of texts) assertNoSecrets(text, 'agent-msg output', me.seedForms);
+    for (const text of texts) assertNoSecrets(text, 'heyfleet output', me.seedForms);
   });
 });
 
@@ -256,7 +256,7 @@ describe('node core/cli.js runs as a program', { skip: SKIP }, () => {
       env: { HOME: home, PATH: empty },
     });
     assert.equal(res.status, 1, res.stdout + res.stderr);
-    assert.ok((res.stdout + res.stderr).includes('run agent-msg setup --harness'));
+    assert.ok((res.stdout + res.stderr).includes('run heyfleet setup --harness'));
     assert.deepEqual(fs.readdirSync(home), []);
   });
 });

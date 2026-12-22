@@ -2,7 +2,7 @@
 // fallback): plugins/orca/bin/mailroom.js startOrcaMailroom.
 // Requirement: work/issue-17-orca-plugin/interface-round3.md
 //   section 2 "Mailroom": it reads the fallback from
-//   ~/.agent-msg/orca/config.json (fallback, else botFather, else main) each
+//   ~/.heyfleet/orca/config.json (fallback, else botFather, else main) each
 //   time it resolves it, in the waker's claims and in core's mailroom; a
 //   change to config.json while it runs takes effect without a restart.
 //   Section 3, new test 2 (old and new keys, through the mailroom).

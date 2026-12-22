@@ -10,7 +10,7 @@
 // specs/message-delivery/spec.md: "Routing on the receiving side" (named
 //   chat; no chat name or a chat nobody holds; bot nobody set up; only a named
 //   chat set up; set up later; no Bot Father either), "Bots are told by a fixed
-//   hint" ("agent-msg: N unread for <bot>"; chat with no identity; two chats of
+//   hint" ("heyfleet: N unread for <bot>"; chat with no identity; two chats of
 //   one bot), "Reading a notice" (expiry and current friendship checked again
 //   at read; friend removed after storing).
 // specs/secure-messages/spec.md: "No duplicates, nothing stale".
@@ -126,10 +126,10 @@ const announcedRows = (store) =>
 
 // ============================================================ hintText
 
-// spec "Bots are told by a fixed hint": "agent-msg: N unread for <bot>".
-test('hintText is "agent-msg: N unread for <bot>"', () => {
-  assert.equal(notices.hintText('kb', 3), 'agent-msg: 3 unread for kb');
-  assert.equal(notices.hintText('reviewer', 1), 'agent-msg: 1 unread for reviewer');
+// spec "Bots are told by a fixed hint": "heyfleet: N unread for <bot>".
+test('hintText is "heyfleet: N unread for <bot>"', () => {
+  assert.equal(notices.hintText('kb', 3), 'heyfleet: 3 unread for kb');
+  assert.equal(notices.hintText('reviewer', 1), 'heyfleet: 1 unread for reviewer');
 });
 
 // ============================================================ listUnread
@@ -240,7 +240,7 @@ test('Named chat: a notice for kb/review goes to the chat holding kb/review, not
   await seed(ctx, [a]);
   assert.deepEqual(notices.listUnread(ctx.store, { chat: REVIEW, now: LATER }), [a.expected]);
   assert.deepEqual(notices.claimAnnouncements(ctx.store, { chat: HOME, now: LATER }), { claimed: 0, unread: 0, hint: null });
-  assert.deepEqual(notices.claimAnnouncements(ctx.store, { chat: REVIEW, now: LATER }), { claimed: 1, unread: 1, hint: 'agent-msg: 1 unread for kb' });
+  assert.deepEqual(notices.claimAnnouncements(ctx.store, { chat: REVIEW, now: LATER }), { claimed: 1, unread: 1, hint: 'heyfleet: 1 unread for kb' });
 });
 
 // spec "No chat name, or a chat nobody holds", and "Two chats of one bot".
@@ -251,7 +251,7 @@ test('No chat name, or a chat name nobody holds: the chat holding kb/home is tol
   await seed(ctx, [bare, nobody]);
   assert.deepEqual(ids(notices.listUnread(ctx.store, { chat: HOME, now: LATER })), [bare.id, nobody.id]);
   assert.deepEqual(notices.claimAnnouncements(ctx.store, { chat: REVIEW, now: LATER }), { claimed: 0, unread: 0, hint: null });
-  assert.deepEqual(notices.claimAnnouncements(ctx.store, { chat: HOME, now: LATER }), { claimed: 2, unread: 2, hint: 'agent-msg: 2 unread for kb' });
+  assert.deepEqual(notices.claimAnnouncements(ctx.store, { chat: HOME, now: LATER }), { claimed: 2, unread: 2, hint: 'heyfleet: 2 unread for kb' });
 });
 
 // spec "Name nobody set up": the default fallback's home (main) is told, and sees the addressee kx.
@@ -259,7 +259,7 @@ test("Name nobody set up: the chat holding main/home is told with its own name's
   const ctx = await friendSetup(t, [[HOME, 'kb'], [BF, 'main']]);
   const a = noticeOf({ n: 1, toBot: 'kx' });
   await seed(ctx, [a]);
-  assert.deepEqual(notices.claimAnnouncements(ctx.store, { chat: BF, now: LATER }), { claimed: 1, unread: 1, hint: 'agent-msg: 1 unread for main' });
+  assert.deepEqual(notices.claimAnnouncements(ctx.store, { chat: BF, now: LATER }), { claimed: 1, unread: 1, hint: 'heyfleet: 1 unread for main' });
   const read = notices.readInbox(ctx.store, { chat: BF, now: LATER });
   assert.deepEqual(read, [a.expected]);
   assert.equal(read[0].toBot, 'kx');
@@ -276,7 +276,7 @@ test('the Bot Father name comes from the botFather option', async (t) => {
   assert.deepEqual(ids(notices.listUnread(ctx.store, { chat: BF, now: LATER })), [a.id], 'default: main');
   assert.deepEqual(
     notices.claimAnnouncements(ctx.store, { chat: 'chat-boss', botFather: 'boss', now: LATER }),
-    { claimed: 1, unread: 1, hint: 'agent-msg: 1 unread for boss' },
+    { claimed: 1, unread: 1, hint: 'heyfleet: 1 unread for boss' },
   );
   assert.deepEqual(notices.readInbox(ctx.store, { chat: BF, botFather: 'boss', now: LATER }), []);
   assert.equal(stateOf(ctx.store, a.id), 'unread', "another fallback's chat read nothing");
@@ -302,7 +302,7 @@ test("Set up later: a chat that takes kx/home later is told though the fallback'
   await hold(ctx.store, KX, 'kx');
   assert.deepEqual(
     notices.claimAnnouncements(ctx.store, { chat: KX, now: LATER, wakeOnly: true }),
-    { claimed: 1, unread: 1, hint: 'agent-msg: 1 unread for kx' },
+    { claimed: 1, unread: 1, hint: 'heyfleet: 1 unread for kx' },
   );
   assert.equal(notices.attemptCount(ctx.store, { messageId: a.id, chat: KX, channel: 'queue' }), 0, "the fallback's attempt does not count for the new chat");
   assert.deepEqual(notices.listUnread(ctx.store, { chat: BF, now: LATER }), []);
@@ -335,7 +335,7 @@ test('after kb/home moves to another chat, the new chat is told and reads, and t
   assert.deepEqual(setChat(ctx.store, { chat: 'chat-new', bot: 'kb', now: LATER }), { status: 'set', moved: 'chat-old' });
   assert.deepEqual(notices.claimAnnouncements(ctx.store, { chat: 'chat-old', now: LATER }), { claimed: 0, unread: 0, hint: null });
   assert.equal(notices.readInbox(ctx.store, { chat: 'chat-old', now: LATER }), null, 'the old chat has no identity now');
-  assert.deepEqual(notices.claimAnnouncements(ctx.store, { chat: 'chat-new', now: LATER }), { claimed: 1, unread: 1, hint: 'agent-msg: 1 unread for kb' });
+  assert.deepEqual(notices.claimAnnouncements(ctx.store, { chat: 'chat-new', now: LATER }), { claimed: 1, unread: 1, hint: 'heyfleet: 1 unread for kb' });
   assert.deepEqual(notices.readInbox(ctx.store, { chat: 'chat-new', now: LATER }), [a.expected]);
 });
 
@@ -362,7 +362,7 @@ test('v1: an unread notice row from a store made before chat identities (no to_c
   assert.equal(list[0].toChat, '', "no chat name reads as ''");
   assert.equal(list[0].body, 'from before');
   assert.deepEqual(notices.listUnread(store, { chat: REVIEW, now: LATER }), []);
-  assert.deepEqual(notices.claimAnnouncements(store, { chat: HOME, now: LATER, wakeOnly: true }), { claimed: 1, unread: 1, hint: 'agent-msg: 1 unread for kb' });
+  assert.deepEqual(notices.claimAnnouncements(store, { chat: HOME, now: LATER, wakeOnly: true }), { claimed: 1, unread: 1, hint: 'heyfleet: 1 unread for kb' });
 });
 
 // ============================================================ claimAnnouncements
@@ -373,7 +373,7 @@ test('claimAnnouncements claims each notice once per chat; the second call claim
   await seed(ctx, [noticeOf({ n: 1 }), noticeOf({ n: 2 })]);
   assert.deepEqual(
     notices.claimAnnouncements(ctx.store, { chat: HOME, now: LATER }),
-    { claimed: 2, unread: 2, hint: 'agent-msg: 2 unread for kb' },
+    { claimed: 2, unread: 2, hint: 'heyfleet: 2 unread for kb' },
   );
   assert.deepEqual(
     notices.claimAnnouncements(ctx.store, { chat: HOME, now: LATER }),
@@ -402,12 +402,12 @@ test('a notice left unread across turns is hinted once per chat; a new one bring
   await seed(ctx, [noticeOf({ n: 1 })]);
   assert.deepEqual(
     notices.claimAnnouncements(ctx.store, { chat: HOME, now: LATER }),
-    { claimed: 1, unread: 1, hint: 'agent-msg: 1 unread for kb' },
+    { claimed: 1, unread: 1, hint: 'heyfleet: 1 unread for kb' },
   );
   await seed(ctx, [noticeOf({ n: 2 })]);
   assert.deepEqual(
     notices.claimAnnouncements(ctx.store, { chat: HOME, now: LATER }),
-    { claimed: 1, unread: 2, hint: 'agent-msg: 2 unread for kb' },
+    { claimed: 1, unread: 2, hint: 'heyfleet: 2 unread for kb' },
   );
   assert.deepEqual(
     notices.claimAnnouncements(ctx.store, { chat: HOME, now: LATER }),
@@ -423,7 +423,7 @@ test('claimAnnouncements does not claim or count a read notice', async (t) => {
   assert.equal(notices.markRead(ctx.store, [a.id]), 1);
   assert.deepEqual(
     notices.claimAnnouncements(ctx.store, { chat: HOME, now: LATER }),
-    { claimed: 1, unread: 1, hint: 'agent-msg: 1 unread for kb' },
+    { claimed: 1, unread: 1, hint: 'heyfleet: 1 unread for kb' },
   );
 });
 
@@ -436,7 +436,7 @@ test('claimAnnouncements does not claim an expired notice (at its expiry), and d
   );
   assert.deepEqual(
     notices.claimAnnouncements(ctx.store, { chat: HOME, now: T0 + HOUR - 1 }),
-    { claimed: 1, unread: 1, hint: 'agent-msg: 1 unread for kb' },
+    { claimed: 1, unread: 1, hint: 'heyfleet: 1 unread for kb' },
   );
 });
 
@@ -460,7 +460,7 @@ test('claimAnnouncements claims only the notices routed to that chat', async (t)
   );
   assert.deepEqual(
     notices.claimAnnouncements(ctx.store, { chat: 'chat-reviewer', now: LATER }),
-    { claimed: 1, unread: 1, hint: 'agent-msg: 1 unread for reviewer' },
+    { claimed: 1, unread: 1, hint: 'heyfleet: 1 unread for reviewer' },
   );
 });
 
@@ -470,11 +470,11 @@ test('claimAnnouncements with wakeOnly claims only wake-on notices but counts al
   await seed(ctx, [noticeOf({ n: 1, wake: true }), noticeOf({ n: 2, wake: false })]);
   assert.deepEqual(
     notices.claimAnnouncements(ctx.store, { chat: HOME, now: LATER, wakeOnly: true }),
-    { claimed: 1, unread: 2, hint: 'agent-msg: 2 unread for kb' },
+    { claimed: 1, unread: 2, hint: 'heyfleet: 2 unread for kb' },
   );
   assert.deepEqual(
     notices.claimAnnouncements(ctx.store, { chat: HOME, now: LATER }),
-    { claimed: 1, unread: 2, hint: 'agent-msg: 2 unread for kb' },
+    { claimed: 1, unread: 2, hint: 'heyfleet: 2 unread for kb' },
     'the wake-off one is still unclaimed in that chat',
   );
 });

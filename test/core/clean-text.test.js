@@ -11,8 +11,8 @@ import { cleanText, isCleanText } from '../../core/clean-text.js';
 
 const cp = (n) => String.fromCodePoint(n);
 const name = (n) => `U+${n.toString(16).toUpperCase().padStart(4, '0')}`;
-const TOO_LONG = { code: 'AGENT_MSG_TEXT', message: 'too long: put it in an issue and send the link' };
-const UTF8 = { code: 'AGENT_MSG_UTF8' };
+const TOO_LONG = { code: 'HEYFLEET_TEXT', message: 'too long: put it in an issue and send the link' };
+const UTF8 = { code: 'HEYFLEET_UTF8' };
 
 // Each class: code points that must go, and neighbours that must stay.
 const CLASSES = {

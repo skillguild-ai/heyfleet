@@ -1,7 +1,7 @@
 #!/bin/sh
-# agent-msg (Antigravity sidecar): run the mailroom on the system Node 26
-# recorded by `agent-msg setup --harness antigravity` (design.md "Each plugin").
-# Off under any ORCA_ variable (checked before reading ~/.agent-msg).
+# heyfleet (Antigravity sidecar): run the mailroom on the system Node 26
+# recorded by `heyfleet setup --harness antigravity` (design.md "Each plugin").
+# Off under any ORCA_ variable (checked before reading ~/.heyfleet).
 
 if /usr/bin/env | /usr/bin/grep -q '^ORCA_[^=]*='; then
   exit 0
@@ -32,7 +32,7 @@ trap on_stop TERM INT HUP
 logged=0
 while :; do
   node_path=""
-  if [ -n "${HOME:-}" ] && read_first_line "${HOME}/.agent-msg/antigravity/node-path"; then
+  if [ -n "${HOME:-}" ] && read_first_line "${HOME}/.heyfleet/antigravity/node-path"; then
     case "$line" in
       /*)
         if [ -f "$line" ] && [ -x "$line" ]; then
@@ -43,7 +43,7 @@ while :; do
     esac
   fi
   if [ "$logged" -eq 0 ]; then
-    echo "agent-msg antigravity sidecar: not set up yet; run agent-msg setup --harness antigravity" >&2
+    echo "heyfleet antigravity sidecar: not set up yet; run heyfleet setup --harness antigravity" >&2
     logged=1
   fi
   if [ -x /bin/sleep ]; then
@@ -59,7 +59,7 @@ while :; do
   [ "$stop" -eq 0 ] || exit 0
 done
 
-if [ -n "${HOME:-}" ] && read_first_line "${HOME}/.agent-msg/antigravity/gcloud-dir"; then
+if [ -n "${HOME:-}" ] && read_first_line "${HOME}/.heyfleet/antigravity/gcloud-dir"; then
   case "$line" in
     /*)
       if [ -d "$line" ]; then

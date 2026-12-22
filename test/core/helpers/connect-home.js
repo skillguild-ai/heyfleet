@@ -1,4 +1,4 @@
-// Test helpers for issue 130 (agent-msg connect): one temporary home with
+// Test helpers for issue 130 (heyfleet connect): one temporary home with
 // several identities made by the real setup (fake gcloud, fake Pub/Sub), their
 // real stores, tools, publisher and receiver, and the checks "each side holds
 // the other's current code, keys and address" and "nothing was written".

@@ -1,7 +1,7 @@
 // The Orca mailroom (issue 17.1; design.md, the Orca row of the wake table).
 // The plugin's worker runs on Orca's own Node 24, which the core does not
 // support, so it starts this file as a child process on system Node 26, by
-// the full path setup recorded (~/.agent-msg/orca/node-path).
+// the full path setup recorded (~/.heyfleet/orca/node-path).
 //
 // It runs core's mailroom for the `orca` identity (receive, directory, cards,
 // outbox, under the lease) and the waker (lib/waker.js), which delivers each
@@ -18,7 +18,7 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import readline from 'node:readline';
-import { agentMsgDir, identityReader } from '../core/identity.js';
+import { heyfleetDir, identityReader } from '../core/identity.js';
 import { STORE_FILE, readSetup } from '../core/tool-server.js';
 import { openStore } from '../core/store.js';
 import { startMailroom } from '../core/mailroom.js';
@@ -48,9 +48,9 @@ export async function startOrcaMailroom({
   deliverTimeoutMs = 60000,
   log = (line) => process.stderr.write(`${line}\n`),
 } = {}) {
-  const dir = agentMsgDir(HARNESS, { home });
+  const dir = heyfleetDir(HARNESS, { home });
   const ready = readSetup(dir);
-  if (!ready) throw new Error(`not set up: run agent-msg setup --harness ${HARNESS}`);
+  if (!ready) throw new Error(`not set up: run heyfleet setup --harness ${HARNESS}`);
   // The first identity names the subscriptions (a rotation keeps the id);
   // core reads identity.json again when it changes, so new keys apply
   // without a restart.
@@ -80,7 +80,7 @@ export async function startOrcaMailroom({
     directorySubscription,
     certs,
     fallback,
-    onError: (error) => log(`agent-msg mailroom: ${error?.message ?? error}`),
+    onError: (error) => log(`heyfleet mailroom: ${error?.message ?? error}`),
     ...mailroomOptions,
     topics: readTopics,
   });
@@ -204,7 +204,7 @@ export async function main(deps = {}) {
   const home = deps.home ?? os.homedir();
   const input = deps.input ?? process.stdin;
   const output = deps.output ?? process.stdout;
-  const dir = agentMsgDir(HARNESS, { home });
+  const dir = heyfleetDir(HARNESS, { home });
   // gcloud's folder, as setup recorded it: the worker's PATH may lack it.
   const gcloudDir = readLine(path.join(dir, 'gcloud-dir'));
   if (gcloudDir) process.env.PATH = `${gcloudDir}${path.delimiter}${process.env.PATH ?? ''}`;
@@ -260,7 +260,7 @@ if (import.meta.main) {
   main().then(
     () => process.exit(0),
     (error) => {
-      process.stderr.write(`agent-msg orca mailroom: ${error?.message ?? error}\n`);
+      process.stderr.write(`heyfleet orca mailroom: ${error?.message ?? error}\n`);
       process.exit(1);
     },
   );

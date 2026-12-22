@@ -174,9 +174,9 @@ const messageRow = (store, id) => store.db.prepare('SELECT * FROM messages WHERE
 
 // ------------------------------------------------------------ messageIdFor
 
-test('messageIdFor is the first 16 bytes of SHA-256 over "agent-msg/1 message" and the request id', () => {
+test('messageIdFor is the first 16 bytes of SHA-256 over "heyfleet/1 message" and the request id', () => {
   for (const requestId of [hex(req(1)), '0123456789abcdef0123456789abcdef']) {
-    const expected = createHash('sha256').update(Buffer.from('agent-msg/1 message', 'utf8')).update(Buffer.from(requestId, 'utf8')).digest().subarray(0, 16);
+    const expected = createHash('sha256').update(Buffer.from('heyfleet/1 message', 'utf8')).update(Buffer.from(requestId, 'utf8')).digest().subarray(0, 16);
     const got = messageIdFor(requestId);
     assert.ok(Buffer.isBuffer(got), 'a Buffer');
     assert.equal(got.length, 16);
@@ -518,7 +518,7 @@ test('createPublisher: a failed ID token means not sent: could not get a Google 
 
 // ------------------------------------------------------------ the lease
 
-test('createPublisher: a lost lease throws AGENT_MSG_LEASE_LOST and publishes nothing', T, async (t) => {
+test('createPublisher: a lost lease throws HEYFLEET_LEASE_LOST and publishes nothing', T, async (t) => {
   const ctx = sender(t);
   const pubsub = pubsubStub();
   const handler = publisher(ctx, { pubsub });
@@ -712,7 +712,7 @@ test('pubsub: a refused connection is a NETWORK error with networkCode ECONNREFU
   const { port } = server.address();
   await new Promise((resolve) => server.close(resolve));
   const pubsub = createPubSub({
-    project: 'agent-msg-test',
+    project: 'heyfleet-test',
     account: OWNER,
     endpoint: `http://127.0.0.1:${port}`,
     tokens: { accessToken: async () => 'test-access-token' },

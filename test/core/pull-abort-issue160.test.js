@@ -50,7 +50,7 @@ import { fakeGoogle } from './helpers/google.js';
 import { received } from './helpers/google-http.js';
 import { mcpStreams, mcpClient } from './helpers/mcp-client.js';
 
-const PROJECT = 'agent-msg-test';
+const PROJECT = 'heyfleet-test';
 const OWNER = 'owner@example.com';
 const TOPIC = 'messages';
 const SUB = 'test-sub';
@@ -253,7 +253,7 @@ async function createHttpGoogle(t, handler) {
 
 function makeHome(s, name, harness, { person = 'owner', machine = 'mac-a', account = ACCOUNT_A, robot = null } = {}) {
   const home = path.join(s.dir, name);
-  const dir = path.join(home, '.agent-msg', harness);
+  const dir = path.join(home, '.heyfleet', harness);
   const identity = loadOrCreateIdentity(dir);
   fs.writeFileSync(
     path.join(dir, 'config.json'),
@@ -383,7 +383,7 @@ describe('1. core/pubsub.js pull({ signal })', () => {
     assert.equal(g.requests.length, 1);
   });
 
-  test('guard throwing AGENT_MSG_LEASE_LOST still rejects with AGENT_MSG_LEASE_LOST even if signal aborts', T, async (t) => {
+  test('guard throwing HEYFLEET_LEASE_LOST still rejects with HEYFLEET_LEASE_LOST even if signal aborts', T, async (t) => {
     const g = await createHttpGoogle(t, (rec, res) => sendJson(res, 200, {}));
     const pubsub = createPubSub({
       project: PROJECT,
@@ -393,7 +393,7 @@ describe('1. core/pubsub.js pull({ signal })', () => {
     });
 
     const ac = new AbortController();
-    const lost = Object.assign(new Error('lease lost'), { code: 'AGENT_MSG_LEASE_LOST' });
+    const lost = Object.assign(new Error('lease lost'), { code: 'HEYFLEET_LEASE_LOST' });
     const err = await pubsub
       .pull(SUB, {
         signal: ac.signal,

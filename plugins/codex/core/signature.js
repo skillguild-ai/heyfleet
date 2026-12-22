@@ -1,10 +1,10 @@
 // Every message is signed twice over the same signed bytes (design.md):
-// Ed25519 (pure, 64 bytes) and ML-DSA-65 with context "agent-msg/1"
+// Ed25519 (pure, 64 bytes) and ML-DSA-65 with context "heyfleet/1"
 // (3309 bytes). A message counts as signed only when both verify.
 
 import { createPrivateKey, createPublicKey, sign, verify } from 'node:crypto';
 
-const CONTEXT = Buffer.from('agent-msg/1');
+const CONTEXT = Buffer.from('heyfleet/1');
 
 function privateKey(seed, type, format) {
   if (!(seed instanceof Uint8Array) || seed.length !== 32) {

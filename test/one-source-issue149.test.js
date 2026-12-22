@@ -503,14 +503,14 @@ describe('Issue 149.3: core/tool-server.js shared setup helpers and main-parity 
   });
 
   test('149.3d open server/mailroom stops (standby) when config.robot changes from null to "", blanks, or {} across all five harnesses', { timeout: 30_000, concurrency: true }, async (t) => {
-    const PROJECT = 'agent-msg-test';
+    const PROJECT = 'heyfleet-test';
     const B_KB = 'owner/mac-b/codex/kb';
     const FAST = { takeoverMs: 300, renewMs: 50, acquireEveryMs: 30, pollMs: 20, retryMs: 80, minEmptyGapMs: 10 };
     const leaseHolder = (store) => store.db.prepare('SELECT holder FROM lease WHERE one = 1').get()?.holder ?? null;
 
     function setupHarnessHome(st, harness) {
       const home = makeTempDir(st, `issue149-robot-${harness}-`);
-      const dir = path.join(home, '.agent-msg', harness);
+      const dir = path.join(home, '.heyfleet', harness);
       const identity = loadOrCreateIdentity(dir);
       const id = idText(identity.id);
       const address = `owner/mac-a/${harness}`;
@@ -689,8 +689,8 @@ describe('Issue 149.3: core/tool-server.js shared setup helpers and main-parity 
           setRobot(me.dir, me.config, nextRobot);
 
           await waitFor(
-            () => state === 'standby' && errors.some((e) => e?.code === 'AGENT_MSG_CONFIG_CHANGED'),
-            { timeoutMs: 2000, what: `${h.name} standby + AGENT_MSG_CONFIG_CHANGED after robot -> ${label}` },
+            () => state === 'standby' && errors.some((e) => e?.code === 'HEYFLEET_CONFIG_CHANGED'),
+            { timeoutMs: 2000, what: `${h.name} standby + HEYFLEET_CONFIG_CHANGED after robot -> ${label}` },
           );
           await waitFor(() => leaseHolder(checkStore) === null, { timeoutMs: 2000, what: `${h.name} lease released` });
           const callsAfterStop = pubsub.calls.length;
@@ -724,7 +724,7 @@ describe('Issue 149.3: core/tool-server.js shared setup helpers and main-parity 
     ]) {
       await t.test(label, async (st) => {
         const home = makeTempDir(st, 'issue149-agy-badid-');
-        const dir = path.join(home, '.agent-msg', 'antigravity');
+        const dir = path.join(home, '.heyfleet', 'antigravity');
         fs.mkdirSync(dir, { recursive: true });
         fs.writeFileSync(path.join(dir, IDENTITY_FILE), badIdentity);
         fs.writeFileSync(

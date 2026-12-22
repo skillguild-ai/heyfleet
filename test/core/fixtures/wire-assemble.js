@@ -29,7 +29,7 @@ export const str = (s) => bytes(typeof s === 'string' ? Buffer.from(s, 'utf8') :
 
 export const KIND = { card: 1, hello: 2, accept: 3, rotate: 4, notice: 5 };
 
-export const MAGIC = 'agent-msg/1';
+export const MAGIC = 'heyfleet/1';
 
 // The payload's inner fields, in table order, each already encoded.
 export function payloadFields(kind, p) {

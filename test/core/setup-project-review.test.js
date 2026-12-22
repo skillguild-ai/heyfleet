@@ -38,11 +38,11 @@ async function cli(w, argv, extra = {}) {
   return { code, out: stdout.text, err: stderr.text, outLines: stdout.lines, errLines: stderr.lines };
 }
 
-// Parse one printed `agent-msg setup ...` command from a line of text into the
+// Parse one printed `heyfleet setup ...` command from a line of text into the
 // argv array passed to `core/cli.js` `main(...)` (starting with `'setup'`).
 function parseRetryArgv(line) {
-  const idx = line.indexOf('agent-msg setup');
-  assert.ok(idx >= 0, `line does not contain "agent-msg setup": ${line}`);
+  const idx = line.indexOf('heyfleet setup');
+  assert.ok(idx >= 0, `line does not contain "heyfleet setup": ${line}`);
   let rest = line.slice(idx);
 
   const openChar = idx > 0 ? line[idx - 1] : '';
@@ -52,7 +52,7 @@ function parseRetryArgv(line) {
   }
 
   const tokens = rest.trim().split(/\s+/);
-  assert.equal(tokens[0], 'agent-msg');
+  assert.equal(tokens[0], 'heyfleet');
   const cleanSub = tokens[1].replace(/[.,;:!?)'"`]+$/, '');
   assert.equal(cleanSub, 'setup');
   if (/[.,;:!?)'"`]$/.test(tokens[1])) return ['setup'];
@@ -87,14 +87,14 @@ function parseRetryArgv(line) {
   return argv;
 }
 
-// Extract every `agent-msg setup ...` retry command from stderr text or a
+// Extract every `heyfleet setup ...` retry command from stderr text or a
 // `problems` array. Fails if none is found.
 function extractRetryCommands(source) {
   const lines = Array.isArray(source) ? source : String(source).split('\n');
-  const matching = lines.filter((line) => line.includes('agent-msg setup'));
+  const matching = lines.filter((line) => line.includes('heyfleet setup'));
   assert.ok(
     matching.length > 0,
-    `expected retry advice containing "agent-msg setup", got:\n${Array.isArray(source) ? JSON.stringify(source) : source}`,
+    `expected retry advice containing "heyfleet setup", got:\n${Array.isArray(source) ? JSON.stringify(source) : source}`,
   );
   return matching.map((line) => ({ line, argv: parseRetryArgv(line) }));
 }

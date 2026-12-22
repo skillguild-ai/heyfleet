@@ -1,5 +1,5 @@
-// Tests for issue 130, checks 9 and 10: the command `agent-msg connect`, and
-// the question that `agent-msg setup` asks at its end (core/cli.js main).
+// Tests for issue 130, checks 9 and 10: the command `heyfleet connect`, and
+// the question that `heyfleet setup` asks at its end (core/cli.js main).
 // Written from the issue ("What it prints", "Setup offers it", "Checks") and
 // its interface note. The homes are temporary, gcloud and Pub/Sub are fakes.
 
@@ -27,8 +27,8 @@ const AG = 'antigravity';
 const CP = 'copilot';
 const CLI = fileURLToPath(new URL('../../core/cli.js', import.meta.url));
 const QUESTION = 'Connect your agent apps on this Mac, so they can message each other? [Y/n] ';
-const NOTE = 'your agent apps on this Mac are not all connected: run agent-msg connect';
-const COMMAND = 'agent-msg connect';
+const NOTE = 'your agent apps on this Mac are not all connected: run heyfleet connect';
+const COMMAND = 'heyfleet connect';
 
 const noTerminal = () => {
   const s = new PassThrough();
@@ -66,7 +66,7 @@ function within(promise, ms, what) {
 
 // ============================================================ the command
 
-describe('issue 130, check 10: agent-msg connect', () => {
+describe('issue 130, check 10: heyfleet connect', () => {
   test('any option and any second word is a wrong call: exit 2, the usage names connect, nothing is written; the plain call exits 0', T, async (t) => {
     const h = connectHome(t);
     await h.installAll(CC, CX);
@@ -113,7 +113,7 @@ describe('issue 130, check 10: agent-msg connect', () => {
       assert.equal(linesOf(rest, ...pair).length, 1, `one line for ${pair.join(' and ')}:\n${r.out}`);
     }
     assert.equal(linesOf(rest, CP).length, 1, 'one line for the one left out');
-    assert.ok(linesOf(rest, CP)[0].includes('agent-msg setup --harness copilot'));
+    assert.ok(linesOf(rest, CP)[0].includes('heyfleet setup --harness copilot'));
     assert.equal(linesOf(rest, CC, CX).length, 0, 'no line for the pair that is already friends');
     h.assertFriends(CC, OR);
     h.assertFriends(OR, AG);
@@ -211,7 +211,7 @@ describe('issue 130, check 10: agent-msg connect', () => {
     }
   });
 
-  test('the real program: agent-msg connect in its own process, with no gcloud on PATH', T, async (t) => {
+  test('the real program: heyfleet connect in its own process, with no gcloud on PATH', T, async (t) => {
     const h = connectHome(t);
     await h.installAll(CC, CX);
     const child = spawnSync(process.execPath, [CLI, 'connect'], {

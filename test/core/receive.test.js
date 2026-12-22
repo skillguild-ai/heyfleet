@@ -340,12 +340,12 @@ const REFUSALS = [
     build: () => {
       const base = notice({ n: 1 });
       const bad = Buffer.from(base.signed);
-      bad[4] = 'b'.charCodeAt(0); // "agent-msg/1" -> "bgent-msg/1"
+      bad[4] = 'b'.charCodeAt(0); // "heyfleet/1" -> "beyfleet/1"
       return notice({ n: 1, plaintext: frame(bad, Buffer.alloc(64), Buffer.alloc(3309), Buffer.alloc(0)) });
     },
   },
   {
-    name: 'an account label that is not UTF-8 (AGENT_MSG_UTF8)',
+    name: 'an account label that is not UTF-8 (HEYFLEET_UTF8)',
     reason: 'format',
     build: () => notice({ n: 1, raw: true, account: Buffer.from([0xff, 0xfe, 0x41]) }),
   },
@@ -897,7 +897,7 @@ test('settleWaiting: a waiting row at its expiry is deleted and audited "refused
   assertFields(lastAudit(ctx.store), { id: m.idHex, result: 'refused: expired' }, 'audit');
 });
 
-test('settleWaiting without the lease throws AGENT_MSG_LEASE_LOST and leaves the row', async (t) => {
+test('settleWaiting without the lease throws HEYFLEET_LEASE_LOST and leaves the row', async (t) => {
   const ctx = setup(t);
   const m = makeMessage({ kind: 'hello', id: mid(1) });
   await receiveBatch(ctx, fakePubSub(), [m.pulled]);
@@ -910,7 +910,7 @@ test('settleWaiting without the lease throws AGENT_MSG_LEASE_LOST and leaves the
 // ============================================================ lease loss
 
 // interface: a call whose lease is not held throws at once.
-test('receiveBatch without the lease throws AGENT_MSG_LEASE_LOST: nothing stored or acknowledged', async (t) => {
+test('receiveBatch without the lease throws HEYFLEET_LEASE_LOST: nothing stored or acknowledged', async (t) => {
   const ctx = setup(t, { acquire: false });
   befriend(ctx.store, B);
   const ps = fakePubSub();
@@ -920,7 +920,7 @@ test('receiveBatch without the lease throws AGENT_MSG_LEASE_LOST: nothing stored
 });
 
 // spec "Paused mailroom wakes up late": a takeover before the commit.
-test('a takeover before the commit: throws AGENT_MSG_LEASE_LOST, nothing committed or acknowledged', async (t) => {
+test('a takeover before the commit: throws HEYFLEET_LEASE_LOST, nothing committed or acknowledged', async (t) => {
   const ctx = setup(t);
   befriend(ctx.store, B);
   const before = ctx.store.auditLog().length;
@@ -1304,7 +1304,7 @@ test('runInbox: an acknowledge error goes to onError and backs off 1000 ms; the 
 });
 
 // spec "Paused mailroom wakes up late": no pull, commit or ack after a takeover.
-test('runInbox rejects with AGENT_MSG_LEASE_LOST after a takeover during a pull, and pulls nothing more', RUN, async (t) => {
+test('runInbox rejects with HEYFLEET_LEASE_LOST after a takeover during a pull, and pulls nothing more', RUN, async (t) => {
   const ctx = setup(t);
   befriend(ctx.store, B);
   const time = fakeTime();
@@ -1345,7 +1345,7 @@ test('runInbox rejects when the lease is lost and taken again during a wait, and
   assert.equal(ps.pullCount, 1, 'no pull under the new generation');
 });
 
-test('runInbox without the lease rejects with AGENT_MSG_LEASE_LOST and pulls nothing', RUN, async (t) => {
+test('runInbox without the lease rejects with HEYFLEET_LEASE_LOST and pulls nothing', RUN, async (t) => {
   const ctx = setup(t, { acquire: false });
   const time = fakeTime();
   const controller = new AbortController();
@@ -2076,7 +2076,7 @@ test('round 3 part 7: a store made by main opens, stores a notice and serves a w
   assertFields(out.results[0], { result: 'stored' }, 'the notice');
   assert.deepEqual(
     notices.claimAnnouncements(store, { chat: 'chat-1', now: NOW, wakeOnly: true }),
-    { claimed: 1, unread: 1, hint: 'agent-msg: 1 unread for kb' },
+    { claimed: 1, unread: 1, hint: 'heyfleet: 1 unread for kb' },
   );
   const again = openStore(file);
   again.close();

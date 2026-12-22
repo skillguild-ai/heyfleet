@@ -22,9 +22,9 @@ const inside = (dir, file) => {
   return rel !== '' && !rel.startsWith('..') && !path.isAbsolute(rel);
 };
 
-test('R6 plugin.json names agent-msg and its hooks key resolves to the hooks file inside the plugin', () => {
+test('R6 plugin.json names heyfleet and its hooks key resolves to the hooks file inside the plugin', () => {
   const manifest = readJson(path.join(pluginDir, 'plugin.json'));
-  assert.equal(manifest.name, 'agent-msg');
+  assert.equal(manifest.name, 'heyfleet');
   const hooksRef = manifest.extensions?.['com.openai']?.hooks;
   assert.equal(hooksRef, './hooks/hooks.json');
   const hooksFile = path.resolve(pluginDir, hooksRef);
@@ -50,10 +50,10 @@ test('R6 hooks.json has one UserPromptSubmit command hook whose plugin paths exi
   }
 });
 
-test('R6 mcp.json starts agent-msg over stdio with a ./ command inside the plugin that exists and can run', () => {
+test('R6 mcp.json starts heyfleet over stdio with a ./ command inside the plugin that exists and can run', () => {
   const mcp = readJson(path.join(pluginDir, 'mcp.json'));
-  const entry = mcp.mcpServers?.['agent-msg'];
-  assert.ok(entry, 'an agent-msg server');
+  const entry = mcp.mcpServers?.['heyfleet'];
+  assert.ok(entry, 'an heyfleet server');
   assert.equal(entry.type, 'stdio');
   assert.equal(typeof entry.command, 'string');
   assert.ok(entry.command.startsWith('./'), `a contained ./ path: ${entry.command}`);
@@ -68,12 +68,12 @@ test('R6 mcp.json starts agent-msg over stdio with a ./ command inside the plugi
   }
 });
 
-test('R6 the repo marketplace names agent-msg with one plugin agent-msg whose source is the Codex plugin folder', () => {
+test('R6 the repo marketplace names heyfleet with one plugin heyfleet whose source is the Codex plugin folder', () => {
   const market = readJson(path.join(repoRoot, '.agents', 'plugins', 'marketplace.json'));
-  assert.equal(market.name, 'agent-msg');
+  assert.equal(market.name, 'heyfleet');
   assert.equal(market.plugins.length, 1);
   const [plugin] = market.plugins;
-  assert.equal(plugin.name, 'agent-msg');
+  assert.equal(plugin.name, 'heyfleet');
   assert.equal(plugin.source.path, './plugins/codex');
   const folder = path.resolve(repoRoot, plugin.source.path);
   assert.equal(folder, path.resolve(pluginDir));
@@ -81,7 +81,7 @@ test('R6 the repo marketplace names agent-msg with one plugin agent-msg whose so
 });
 
 test('R6 the skill file has name and description frontmatter', () => {
-  const text = fs.readFileSync(path.join(pluginDir, 'skills', 'agent-msg', 'SKILL.md'), 'utf8');
+  const text = fs.readFileSync(path.join(pluginDir, 'skills', 'heyfleet', 'SKILL.md'), 'utf8');
   const match = /^---\r?\n([\s\S]*?)\r?\n---\r?\n/.exec(text);
   assert.ok(match, 'frontmatter between --- lines at the top');
   const fields = Object.fromEntries(
@@ -100,10 +100,10 @@ test('R6 the skill file has name and description frontmatter', () => {
 
 // Issue 43 (work/issue-43-chat-identity/interface.md "Codex plugin"): the
 // PostToolUse entry (scripts/bind.js) is gone; a PreToolUse command hook,
-// with a matcher that selects the agent-msg whoami, inbox and send tools,
+// with a matcher that selects the heyfleet whoami, inbox and send tools,
 // runs scripts/chat.js through the launcher. The command itself is run in
 // chat.test.js.
-test('hooks.json has one PreToolUse command hook whose matcher selects the agent-msg tools and whose script is scripts/chat.js; nothing runs scripts/bind.js', () => {
+test('hooks.json has one PreToolUse command hook whose matcher selects the heyfleet tools and whose script is scripts/chat.js; nothing runs scripts/bind.js', () => {
   const hooks = readJson(path.join(pluginDir, 'hooks', 'hooks.json'));
   assert.equal(hooks.hooks?.PostToolUse, undefined, 'no PostToolUse entry');
   assert.ok(!JSON.stringify(hooks).includes('bind.js'), 'nothing runs scripts/bind.js');
@@ -112,10 +112,10 @@ test('hooks.json has one PreToolUse command hook whose matcher selects the agent
   const [group] = groups;
   assert.equal(typeof group.matcher, 'string', 'a matcher');
   const matcher = new RegExp(group.matcher);
-  for (const name of ['mcp__agent-msg__whoami', 'mcp__agent-msg__inbox', 'mcp__agent-msg__send', 'mcp__agent_msg__whoami', 'mcp__agent_msg__send']) {
+  for (const name of ['mcp__heyfleet__whoami', 'mcp__heyfleet__inbox', 'mcp__heyfleet__send']) {
     assert.ok(matcher.test(name), `matches ${name}`);
   }
-  for (const name of ['mcp__agent-msg__friends', 'mcp__other__send', 'shell', 'mcp__agent-msg__whoami_x']) {
+  for (const name of ['mcp__heyfleet__friends', 'mcp__other__send', 'shell', 'mcp__heyfleet__whoami_x']) {
     assert.ok(!matcher.test(name), `does not match ${name}`);
   }
   const commands = group.hooks.filter((h) => h.type === 'command');
@@ -133,7 +133,7 @@ test('hooks.json has one PreToolUse command hook whose matcher selects the agent
 
 // interface-round2.md R10: the skill's front matter is strict YAML.
 test('R10 the skill front matter parses as strict YAML with string name and description', () => {
-  const text = fs.readFileSync(path.join(pluginDir, 'skills', 'agent-msg', 'SKILL.md'), 'utf8');
+  const text = fs.readFileSync(path.join(pluginDir, 'skills', 'heyfleet', 'SKILL.md'), 'utf8');
   const match = /^---\r?\n([\s\S]*?)\r?\n---\r?\n/.exec(text);
   assert.ok(match, 'front matter between --- lines at the top');
   const fields = YAML.parse(match[1], { strict: true, uniqueKeys: true });

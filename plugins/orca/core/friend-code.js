@@ -38,7 +38,7 @@ export function friendCodeRaw(keys) {
   for (const [name, length] of PARTS) {
     const value = keys?.[name];
     if (!(value instanceof Uint8Array) || value.length !== length) {
-      throw refusal('AGENT_MSG_FORMAT', `${name} must be ${length} bytes`);
+      throw refusal('HEYFLEET_FORMAT', `${name} must be ${length} bytes`);
     }
     hash.update(value);
   }

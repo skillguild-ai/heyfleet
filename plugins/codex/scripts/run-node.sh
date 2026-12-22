@@ -1,5 +1,5 @@
 #!/bin/sh
-# agent-msg (Codex plugin): run a script with Node 26 or newer.
+# heyfleet (Codex plugin): run a script with Node 26 or newer.
 # Tries every `node` on PATH in PATH order, then Homebrew's, then
 # /usr/local/bin's, and runs the first whose major version is 26 or more.
 # Args, stdin, stdout and the exit code pass through.
@@ -37,5 +37,5 @@ set +f
 run /opt/homebrew/bin/node "$@"
 run /usr/local/bin/node "$@"
 
-echo "agent-msg: no Node $want or newer found (looked on PATH, /opt/homebrew/bin, /usr/local/bin)" >&2
+echo "heyfleet: no Node $want or newer found (looked on PATH, /opt/homebrew/bin, /usr/local/bin)" >&2
 exit 127

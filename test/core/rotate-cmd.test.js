@@ -1,4 +1,4 @@
-// Tests for issue 18 (18.1): core/rotate.js, core/cli.js (`agent-msg rotate`),
+// Tests for issue 18 (18.1): core/rotate.js, core/cli.js (`heyfleet rotate`),
 // and the end-to-end two-tool-server live rotation flow without restart.
 // Spec:
 //   - openspec/specs/identity-and-friends/spec.md
@@ -374,9 +374,9 @@ describe('core/rotate.js: validation, Phase 1 checks, Phase 2/3 rotation with an
   });
 });
 
-// ============================================================ 2. core/cli.js (`agent-msg rotate`)
+// ============================================================ 2. core/cli.js (`heyfleet rotate`)
 
-describe('core/cli.js: agent-msg rotate --harness <h>', { skip: SKIP }, () => {
+describe('core/cli.js: heyfleet rotate --harness <h>', { skip: SKIP }, () => {
   // Requirement: interface §9 usage errors exit 2 with usage naming rotate and the five harnesses.
   for (const argv of [
     ['rotate'],
@@ -391,13 +391,13 @@ describe('core/cli.js: agent-msg rotate --harness <h>', { skip: SKIP }, () => {
       assert.equal(res.code, 2, res.err);
       assert.ok(res.err.includes('rotate'), `usage must name rotate: ${res.err}`);
       for (const h of HARNESS_NAMES) assert.ok(res.err.includes(h), `usage must name ${h}`);
-      assert.equal(fs.existsSync(path.join(w.home, '.agent-msg')), false, 'nothing written');
+      assert.equal(fs.existsSync(path.join(w.home, '.heyfleet')), false, 'nothing written');
       assert.deepEqual(w.gcloudRuns(), [], 'gcloud not run');
     });
   }
 
   // Requirement: interface §9 exit 0 output lines and no secrets.
-  test('agent-msg rotate --harness codex exits 0 with all required lines and no secrets', async (t) => {
+  test('heyfleet rotate --harness codex exits 0 with all required lines and no secrets', async (t) => {
     const { w, dir } = await setUpCodex(t);
     const before = identityFromFile(dir);
     const store = openStore(path.join(dir, 'store.db'), { now: () => w.T });
@@ -408,7 +408,7 @@ describe('core/cli.js: agent-msg rotate --harness <h>', { skip: SKIP }, () => {
     assert.equal(res.code, 0, res.err);
     const after = identityFromFile(dir);
 
-    assert.ok(res.outLines.includes('agent-msg rotate: codex'), res.out);
+    assert.ok(res.outLines.includes('heyfleet rotate: codex'), res.out);
     assert.ok(res.outLines.includes(`id: ${before.id}`), res.out);
     assert.ok(res.outLines.includes('address: owner/mac-mini/codex'), res.out);
     assert.ok(res.outLines.includes(`project: ${PROJECT}`), res.out);
@@ -423,7 +423,7 @@ describe('core/cli.js: agent-msg rotate --harness <h>', { skip: SKIP }, () => {
   });
 
   // Requirement: interface §9 exit 1 on failure (phase 1 vs phase 3 with rotated: true), no secrets.
-  test('agent-msg rotate exits 1 with problem: on failure, and prints new friend code only when rotated is true', async (t) => {
+  test('heyfleet rotate exits 1 with problem: on failure, and prints new friend code only when rotated is true', async (t) => {
     // Phase 1 failure (signed out) -> no new friend code
     {
       const { w, dir } = await setUpCodex(t);
@@ -464,7 +464,7 @@ describe('End-to-end two-tool-server key rotation without restarting either serv
 
     function makeHome(name, harness, { machine, account }) {
       const home = path.join(s.dir, name);
-      const dir = path.join(home, '.agent-msg', harness);
+      const dir = path.join(home, '.heyfleet', harness);
       const identity = loadOrCreateIdentity(dir);
       fs.writeFileSync(
         path.join(dir, 'config.json'),

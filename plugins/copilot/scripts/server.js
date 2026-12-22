@@ -16,7 +16,7 @@ import os from 'node:os';
 import { setTimeout as delay } from 'node:timers/promises';
 import { APP_EXECUTABLE, processOn } from './gate.js';
 import { startWaker, copilotSend, clearWake } from './waker.js';
-import { agentMsgDir } from '../core/identity.js';
+import { heyfleetDir } from '../core/identity.js';
 import { readFallback } from '../core/chats.js';
 import { startToolServer, packageVersion } from '../core/tool-server.js';
 import { serveMcp } from '../core/mcp.js';
@@ -48,7 +48,7 @@ export async function startCopilotToolServer({
   onCall,
 } = {}) {
   if (!gate({ env })) {
-    const served = serveMcp({ input, output, server: { name: 'agent-msg', version: packageVersion() }, tools: [] });
+    const served = serveMcp({ input, output, server: { name: 'heyfleet', version: packageVersion() }, tools: [] });
     return { on: false, closed: served.closed, mailroom: null };
   }
 
@@ -82,7 +82,7 @@ export async function startCopilotToolServer({
   // it writes and sends only while this process holds the lease. Not set up:
   // no mailroom, no waker.
   const lease = server.mailroom?.lease ?? null;
-  const dir = agentMsgDir(HARNESS, { home });
+  const dir = heyfleetDir(HARNESS, { home });
   if (lease && !closing) {
     waker = startWaker({ store: lease.store, lease, send, everyMs: wakeEveryMs, clock, holdMs, log, onError: mailroomOptions.onError, fallback: () => readFallback(dir) });
   }
@@ -128,7 +128,7 @@ if (import.meta.main) {
   main().then(
     () => process.exit(0),
     (error) => {
-      process.stderr.write(`agent-msg tool server: ${error?.message ?? error}\n`);
+      process.stderr.write(`heyfleet tool server: ${error?.message ?? error}\n`);
       process.exit(1);
     },
   );

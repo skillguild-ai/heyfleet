@@ -52,7 +52,7 @@ import { scratch, sleep, waitFor } from './helpers/procs.js';
 
 // Round 2 export (interface-round2.md section 1); the literal is a fallback so
 // a missing export fails on its own test rather than at import.
-const SUBSCRIPTION = directoryModule.SUBSCRIPTION ?? 'AGENT_MSG_SUBSCRIPTION';
+const SUBSCRIPTION = directoryModule.SUBSCRIPTION ?? 'HEYFLEET_SUBSCRIPTION';
 // Round 2 (section 5): a card has no token, so its account outcome is "label only".
 const LABEL_ONLY = 'label only';
 
@@ -155,10 +155,10 @@ function handCard(who, opts = {}) {
 }
 
 // Offsets in the signed bytes, worked out from the field table:
-//   0..4 len(11), 4..15 magic, 15 kind, 16..20 len, 20..36 from,
-//   36..40 len, 40..56 to, 56..60 len, 60..76 id, 76..84 created,
-//   84..92 expires, 92..96 account length, 96.. account.
-const OFF = { kind: 15, from: 20, to: 40, id: 60, created: 76, expires: 84, accountLen: 92, account: 96 };
+//   0..4 len(10), 4..14 magic, 14 kind, 15..19 len, 19..35 from,
+//   35..39 len, 39..55 to, 55..59 len, 59..75 id, 75..83 created,
+//   83..91 expires, 91..95 account length, 95.. account.
+const OFF = { kind: 14, from: 19, to: 39, id: 59, created: 75, expires: 83, accountLen: 91, account: 95 };
 
 function checkOffsets(signed, who, messageId) {
   assert.equal(signed[OFF.kind], 1, 'kind byte of a card is 1');
@@ -364,11 +364,11 @@ function assertAuditHasNoBody(store, cards = []) {
     assert.ok(line.from === null || ID26.test(line.from), 'from is an identity id or absent');
     assert.ok(line.outcome === LABEL_ONLY || line.outcome === null, `outcome ${line.outcome}`);
     assert.ok(
-      typeof line.result === 'string' && (RESULTS.has(line.result) || line.result.startsWith('AGENT_MSG_')),
+      typeof line.result === 'string' && (RESULTS.has(line.result) || line.result.startsWith('HEYFLEET_')),
       `result ${line.result}`,
     );
     if (line.outcome === null) {
-      assert.ok(line.result.startsWith('AGENT_MSG_'), 'a line with no account outcome is a refusal');
+      assert.ok(line.result.startsWith('HEYFLEET_'), 'a line with no account outcome is a refusal');
       assert.equal(line.id, null, 'a refusal names no message id');
       assert.equal(line.from, null, 'a refusal names no sender');
       assert.equal(line.account, null, 'a refusal names no account');
@@ -393,7 +393,7 @@ test('the constants are the spec values', () => {
   assert.equal(DIRECTORY_SEEK_BACK_MS, 2_678_400_000);
   assert.equal(CARD_REFRESH_MS, 86_400_000);
   assert.equal(CARD_LIFETIME_MS, 30 * 86_400_000);
-  assert.equal(SIGNATURE, 'AGENT_MSG_SIGNATURE');
+  assert.equal(SIGNATURE, 'HEYFLEET_SIGNATURE');
 });
 
 // interface-round2.md section 5: cards are audited with OUTCOMES.LABEL_ONLY.
@@ -531,20 +531,20 @@ test('makeCard: lifetime of exactly 30 days and of 1 s is fine; over 30 days or 
   assert.equal(min.card.expires, T0 + 1000);
   assert.throws(
     () => makeCard({ identity: A, address: 'a/b/c', account: ACCOUNT, now: T0, lifetimeMs: 30 * DAY + 1 }),
-    refusedWith('AGENT_MSG_LIFETIME'),
+    refusedWith('HEYFLEET_LIFETIME'),
   );
   assert.throws(
     () => makeCard({ identity: A, address: 'a/b/c', account: ACCOUNT, now: T0, lifetimeMs: 999 }),
-    refusedWith('AGENT_MSG_LIFETIME'),
+    refusedWith('HEYFLEET_LIFETIME'),
   );
 });
 
 // wire: address is person/machine/harness, each [a-z0-9-]{1,32}.
-test('makeCard refuses a bad address with AGENT_MSG_FORMAT', () => {
+test('makeCard refuses a bad address with HEYFLEET_FORMAT', () => {
   for (const address of ['Owner/mac/claude-code', 'owner/mac', 'owner/mac/claude/code', 'owner//x', '']) {
     assert.throws(
       () => makeCard({ identity: A, address, account: ACCOUNT, now: T0 }),
-      refusedWith('AGENT_MSG_FORMAT'),
+      refusedWith('HEYFLEET_FORMAT'),
       address,
     );
   }
@@ -555,14 +555,14 @@ test('makeCard refuses a bad address with AGENT_MSG_FORMAT', () => {
 test('readCard refuses attribute v other than "1"', () => {
   const msg = handCard(A);
   for (const attributes of [{ v: '2', k: 'card' }, { k: 'card' }, { v: 1, k: 'card' }]) {
-    assert.throws(() => readCard({ data: msg.data, attributes }), refusedWith('AGENT_MSG_FORMAT'), JSON.stringify(attributes));
+    assert.throws(() => readCard({ data: msg.data, attributes }), refusedWith('HEYFLEET_FORMAT'), JSON.stringify(attributes));
   }
 });
 
 test('readCard refuses attribute k other than "card"', () => {
   const msg = handCard(A);
   for (const attributes of [{ v: '1', k: 'hello' }, { v: '1' }, { v: '1', k: 'Card' }]) {
-    assert.throws(() => readCard({ data: msg.data, attributes }), refusedWith('AGENT_MSG_FORMAT'), JSON.stringify(attributes));
+    assert.throws(() => readCard({ data: msg.data, attributes }), refusedWith('HEYFLEET_FORMAT'), JSON.stringify(attributes));
   }
 });
 
@@ -579,7 +579,7 @@ test('readCard refuses signed bytes of another kind (a hello), well signed', () 
     payload: { request: mid(5), senderCode: Buffer.alloc(32, 1), receiverCode: Buffer.alloc(32, 2) },
   });
   const { data } = cardData(signed, A);
-  assert.throws(() => readCard({ data, attributes: { v: '1', k: 'card' } }), refusedWith('AGENT_MSG_FORMAT'));
+  assert.throws(() => readCard({ data, attributes: { v: '1', k: 'card' } }), refusedWith('HEYFLEET_FORMAT'));
 });
 
 // wire: field 4 of a card is 16 zero bytes. Reached by patching the signed
@@ -589,17 +589,17 @@ test('readCard refuses a card whose field 4 is not all zero, well signed', () =>
   assert.ok(signed.subarray(OFF.to, OFF.to + 16).equals(ZERO16), 'to offset');
   signed[OFF.to + 15] = 1;
   const { data } = cardData(signed, A);
-  assert.throws(() => readCard({ data, attributes: { v: '1', k: 'card' } }), refusedWith('AGENT_MSG_FORMAT'));
+  assert.throws(() => readCard({ data, attributes: { v: '1', k: 'card' } }), refusedWith('HEYFLEET_FORMAT'));
 });
 
-test('readCard refuses a changed byte in the signed bytes with AGENT_MSG_SIGNATURE', () => {
+test('readCard refuses a changed byte in the signed bytes with HEYFLEET_SIGNATURE', () => {
   const msg = handCard(A, { account: 'robot-a@example.com' });
   const data = Buffer.from(msg.data);
   // 4 bytes of outer length, then the signed bytes: change a letter of the account.
   const at = 4 + OFF.account;
   assert.equal(String.fromCharCode(data[at]), 'r');
   data[at] = 's'.charCodeAt(0);
-  assert.throws(() => readCard({ data, attributes: msg.attributes }), refusedWith('AGENT_MSG_SIGNATURE'));
+  assert.throws(() => readCard({ data, attributes: msg.attributes }), refusedWith('HEYFLEET_SIGNATURE'));
   assert.throws(() => readCard({ data, attributes: msg.attributes }), refusedWith(SIGNATURE));
 });
 
@@ -610,7 +610,7 @@ test('readCard refuses a card whose Ed25519 signature alone is wrong', () => {
   ed[10] ^= 1;
   assert.throws(
     () => readCard({ data: frame(signed, ed, sig.mldsa), attributes: { v: '1', k: 'card' } }),
-    refusedWith('AGENT_MSG_SIGNATURE'),
+    refusedWith('HEYFLEET_SIGNATURE'),
   );
 });
 
@@ -621,7 +621,7 @@ test('readCard refuses a card whose ML-DSA signature alone is wrong', () => {
   ml[100] ^= 1;
   assert.throws(
     () => readCard({ data: frame(signed, sig.ed25519, ml), attributes: { v: '1', k: 'card' } }),
-    refusedWith('AGENT_MSG_SIGNATURE'),
+    refusedWith('HEYFLEET_SIGNATURE'),
   );
 });
 
@@ -631,11 +631,11 @@ test('readCard refuses one good signature mixed with one by other keys', () => {
   const other = signBoth(signed, seedsOf(B));
   assert.throws(
     () => readCard({ data: frame(signed, other.ed25519, good.mldsa), attributes: { v: '1', k: 'card' } }),
-    refusedWith('AGENT_MSG_SIGNATURE'),
+    refusedWith('HEYFLEET_SIGNATURE'),
   );
   assert.throws(
     () => readCard({ data: frame(signed, good.ed25519, other.mldsa), attributes: { v: '1', k: 'card' } }),
-    refusedWith('AGENT_MSG_SIGNATURE'),
+    refusedWith('HEYFLEET_SIGNATURE'),
   );
 });
 
@@ -643,10 +643,10 @@ test('readCard refuses one good signature mixed with one by other keys', () => {
 test('readCard refuses a card carrying A keys but signed by B', () => {
   const signed = signedCard(A);
   const { data } = cardData(signed, B);
-  assert.throws(() => readCard({ data, attributes: { v: '1', k: 'card' } }), refusedWith('AGENT_MSG_SIGNATURE'));
+  assert.throws(() => readCard({ data, attributes: { v: '1', k: 'card' } }), refusedWith('HEYFLEET_SIGNATURE'));
 });
 
-test('readCard refuses wrong signature lengths with AGENT_MSG_FORMAT', () => {
+test('readCard refuses wrong signature lengths with HEYFLEET_FORMAT', () => {
   const signed = signedCard(A);
   const sig = signBoth(signed, seedsOf(A));
   const cases = [
@@ -656,11 +656,11 @@ test('readCard refuses wrong signature lengths with AGENT_MSG_FORMAT', () => {
     frame(signed, sig.ed25519, Buffer.concat([sig.mldsa, Buffer.alloc(1)])),
   ];
   for (const [i, data] of cases.entries()) {
-    assert.throws(() => readCard({ data, attributes: { v: '1', k: 'card' } }), refusedWith('AGENT_MSG_FORMAT'), `case ${i}`);
+    assert.throws(() => readCard({ data, attributes: { v: '1', k: 'card' } }), refusedWith('HEYFLEET_FORMAT'), `case ${i}`);
   }
 });
 
-test('readCard refuses badly framed data with AGENT_MSG_FORMAT', () => {
+test('readCard refuses badly framed data with HEYFLEET_FORMAT', () => {
   const msg = handCard(A);
   const signed = msg.signed;
   const sig = signBoth(signed, seedsOf(A));
@@ -677,19 +677,19 @@ test('readCard refuses badly framed data with AGENT_MSG_FORMAT', () => {
     'three bytes': Buffer.from([0, 0, 0]),
   };
   for (const [name, data] of Object.entries(cases)) {
-    assert.throws(() => readCard({ data, attributes: { v: '1', k: 'card' } }), refusedWith('AGENT_MSG_FORMAT'), name);
+    assert.throws(() => readCard({ data, attributes: { v: '1', k: 'card' } }), refusedWith('HEYFLEET_FORMAT'), name);
   }
 });
 
 test('readCard refuses trailing bytes inside the signed part, well signed', () => {
   const signed = Buffer.concat([signedCard(A), Buffer.from([0])]);
   const { data } = cardData(signed, A);
-  assert.throws(() => readCard({ data, attributes: { v: '1', k: 'card' } }), refusedWith('AGENT_MSG_FORMAT'));
+  assert.throws(() => readCard({ data, attributes: { v: '1', k: 'card' } }), refusedWith('HEYFLEET_FORMAT'));
 });
 
 // spec: a card lifetime over 30 days is refused. Reached by patching expires
 // after encodeSigned and signing again.
-test('readCard refuses a card lifetime over 30 days with AGENT_MSG_LIFETIME, well signed', () => {
+test('readCard refuses a card lifetime over 30 days with HEYFLEET_LIFETIME, well signed', () => {
   const signed = Buffer.from(signedCard(A, { created: T0, expires: T0 + 30 * DAY }));
   assert.equal(Number(signed.readBigUInt64BE(OFF.created)), T0, 'created offset');
   assert.equal(Number(signed.readBigUInt64BE(OFF.expires)), T0 + 30 * DAY, 'expires offset');
@@ -697,22 +697,22 @@ test('readCard refuses a card lifetime over 30 days with AGENT_MSG_LIFETIME, wel
   assert.equal(readCard({ data: cardData(signed, A).data, attributes: { v: '1', k: 'card' } }).expires, T0 + 30 * DAY);
   signed.writeBigUInt64BE(BigInt(T0 + 30 * DAY + 1), OFF.expires);
   const { data } = cardData(signed, A);
-  assert.throws(() => readCard({ data, attributes: { v: '1', k: 'card' } }), refusedWith('AGENT_MSG_LIFETIME'));
+  assert.throws(() => readCard({ data, attributes: { v: '1', k: 'card' } }), refusedWith('HEYFLEET_LIFETIME'));
 });
 
-test('readCard refuses a lifetime under 1 s with AGENT_MSG_LIFETIME, well signed', () => {
+test('readCard refuses a lifetime under 1 s with HEYFLEET_LIFETIME, well signed', () => {
   const signed = Buffer.from(signedCard(A, { created: T0, expires: T0 + 1000 }));
   signed.writeBigUInt64BE(BigInt(T0 + 999), OFF.expires);
   const { data } = cardData(signed, A);
-  assert.throws(() => readCard({ data, attributes: { v: '1', k: 'card' } }), refusedWith('AGENT_MSG_LIFETIME'));
+  assert.throws(() => readCard({ data, attributes: { v: '1', k: 'card' } }), refusedWith('HEYFLEET_LIFETIME'));
 });
 
-test('readCard refuses an account label that is not UTF-8 with AGENT_MSG_UTF8, well signed', () => {
+test('readCard refuses an account label that is not UTF-8 with HEYFLEET_UTF8, well signed', () => {
   const signed = Buffer.from(signedCard(A, { account: 'x' }));
   assert.equal(signed.readUInt32BE(OFF.accountLen), 1, 'account length offset');
   signed[OFF.account] = 0xff;
   const { data } = cardData(signed, A);
-  assert.throws(() => readCard({ data, attributes: { v: '1', k: 'card' } }), refusedWith('AGENT_MSG_UTF8'));
+  assert.throws(() => readCard({ data, attributes: { v: '1', k: 'card' } }), refusedWith('HEYFLEET_UTF8'));
 });
 
 // ============================================================ storeCard, getCard, listCards
@@ -929,13 +929,13 @@ function recordingSleep() {
 }
 const refusedSubscription = (what) => (e) => {
   assert.ok(e instanceof Error, 'an Error');
-  assert.equal(e.code, 'AGENT_MSG_SUBSCRIPTION');
+  assert.equal(e.code, 'HEYFLEET_SUBSCRIPTION');
   if (what) assert.match(e.message, what, 'the message names what differs');
   return true;
 };
 
-test('SUBSCRIPTION is the code AGENT_MSG_SUBSCRIPTION', () => {
-  assert.equal(directoryModule.SUBSCRIPTION, 'AGENT_MSG_SUBSCRIPTION');
+test('SUBSCRIPTION is the code HEYFLEET_SUBSCRIPTION', () => {
+  assert.equal(directoryModule.SUBSCRIPTION, 'HEYFLEET_SUBSCRIPTION');
 });
 
 test('joinDirectory reuses an existing subscription without seeking when other cards are kept', async (t) => {
@@ -1081,7 +1081,7 @@ test('joinDirectory after ALREADY_EXISTS with the subscription found at once cou
   assert.ok(sl.sleeps.length <= 1);
 });
 
-test('joinDirectory after ALREADY_EXISTS still finding nothing past existsWaitMs throws AGENT_MSG_SUBSCRIPTION, no seek', async (t) => {
+test('joinDirectory after ALREADY_EXISTS still finding nothing past existsWaitMs throws HEYFLEET_SUBSCRIPTION, no seek', async (t) => {
   const { store } = setup(t, { acquire: false });
   const ps = fakePubSub({ subscription: null, createError: exists() });
   const sl = recordingSleep();
@@ -1375,8 +1375,8 @@ test('readDirectory stores, audits and acknowledges a batch; refused ones are au
     { time: undefined, direction: 'in', id: hex(mid(1)), kind: 'card', from: idText(A.id), to: null, account: ACCOUNT, outcome: LABEL_ONLY, result: 'duplicate' },
   ]);
   // A refused message: no account outcome; result the refusal code; id, from, account absent.
-  assert.deepEqual(line('AGENT_MSG_FORMAT').map((l) => ({ ...l, time: undefined })), [
-    { time: undefined, direction: 'in', id: null, kind: 'card', from: null, to: null, account: null, outcome: null, result: 'AGENT_MSG_FORMAT' },
+  assert.deepEqual(line('HEYFLEET_FORMAT').map((l) => ({ ...l, time: undefined })), [
+    { time: undefined, direction: 'in', id: null, kind: 'card', from: null, to: null, account: null, outcome: null, result: 'HEYFLEET_FORMAT' },
   ]);
   assertAuditHasNoBody(store, [readCard(a), readCard(b)]);
 });
@@ -1404,7 +1404,7 @@ test('readDirectory refuses each kind of bad card, records its code and acknowle
   assert.deepEqual(log.map((l) => l.outcome), [null, null, null]);
   assert.deepEqual(
     log.map((l) => l.result).sort(),
-    ['AGENT_MSG_FORMAT', 'AGENT_MSG_LIFETIME', 'AGENT_MSG_SIGNATURE'],
+    ['HEYFLEET_FORMAT', 'HEYFLEET_LIFETIME', 'HEYFLEET_SIGNATURE'],
   );
   for (const l of log) {
     assert.equal(l.id, null);
@@ -1507,7 +1507,7 @@ test('readDirectory acknowledges only through lease.ack: a lease lost at the ack
     },
   };
   const ps = fakePubSub({ pulls: [[pulled(1, handCard(A)), pulled(2, handCard(B))], [pulled(3, handCard(C))], [], []] });
-  await assert.rejects(readDirectory(readArgs(lostAtAck, ps, time)), refusedWith('AGENT_MSG_LEASE_LOST'));
+  await assert.rejects(readDirectory(readArgs(lostAtAck, ps, time)), refusedWith('HEYFLEET_LEASE_LOST'));
   assert.equal(ackCalls, 1, 'the acknowledgement went through lease.ack');
   assert.deepEqual(ops(ps, 'acknowledge'), [], 'pubsub.acknowledge was never called');
   assert.equal(ps.pullCount, 1, 'nothing more pulled');
@@ -1516,7 +1516,7 @@ test('readDirectory acknowledges only through lease.ack: a lease lost at the ack
   assert.equal(store.auditLog().length, 2);
 });
 
-// interface: a non-AGENT_MSG_ error is temporary: thrown, nothing committed or acked.
+// interface: a non-HEYFLEET_ error is temporary: thrown, nothing committed or acked.
 test('readDirectory: a temporary error commits and acknowledges nothing of the batch', async (t) => {
   const { store, lease } = setup(t);
   const time = fakeTime();
@@ -1550,12 +1550,12 @@ test('readDirectory throws a pull error as it comes', async (t) => {
   assert.deepEqual(ops(ps, 'acknowledge'), []);
 });
 
-test('readDirectory with the lease already lost pulls nothing and throws AGENT_MSG_LEASE_LOST', async (t) => {
+test('readDirectory with the lease already lost pulls nothing and throws HEYFLEET_LEASE_LOST', async (t) => {
   const { s, file, store, lease } = setup(t, LOSABLE);
   await takeOver(s, file);
   const time = fakeTime();
   const ps = fakePubSub({ pulls: [[pulled(1, handCard(A))], [], []] });
-  await assert.rejects(readDirectory(readArgs(lease, ps, time)), refusedWith('AGENT_MSG_LEASE_LOST'));
+  await assert.rejects(readDirectory(readArgs(lease, ps, time)), refusedWith('HEYFLEET_LEASE_LOST'));
   assert.equal(ps.pullCount, 0);
   assert.deepEqual(ops(ps, 'acknowledge'), []);
   assert.equal(cardRows(store), 0);
@@ -1576,7 +1576,7 @@ test('readDirectory: lease lost during a pull commits nothing, acknowledges noth
       [],
     ],
   });
-  await assert.rejects(readDirectory(readArgs(lease, ps, time)), refusedWith('AGENT_MSG_LEASE_LOST'));
+  await assert.rejects(readDirectory(readArgs(lease, ps, time)), refusedWith('HEYFLEET_LEASE_LOST'));
   assert.equal(ps.pullCount, 1);
   assert.deepEqual(ops(ps, 'acknowledge'), []);
   assert.equal(cardRows(store), 0);
@@ -1600,7 +1600,7 @@ test('readDirectory: lease lost and taken again during a pull: no audit row, no 
       [],
     ],
   });
-  await assert.rejects(readDirectory(readArgs(lease, ps, time)), refusedWith('AGENT_MSG_LEASE_LOST'));
+  await assert.rejects(readDirectory(readArgs(lease, ps, time)), refusedWith('HEYFLEET_LEASE_LOST'));
   assert.equal(ps.pullCount, 1, 'no further pull under the new generation');
   assert.deepEqual(ops(ps, 'acknowledge'), []);
   assert.equal(cardRows(store), 0);
@@ -1622,7 +1622,7 @@ test('readDirectory: lease lost and taken again during the empty-pull wait: no f
   };
   await assert.rejects(
     readDirectory({ ...readArgs(lease, ps, time), sleep: sleepAndRetake }),
-    refusedWith('AGENT_MSG_LEASE_LOST'),
+    refusedWith('HEYFLEET_LEASE_LOST'),
   );
   assert.ok(retaken, 'the wait between empty pulls ran');
   assert.equal(ps.pullCount, 1, 'no pull after the generation changed');
@@ -1652,7 +1652,7 @@ test('readDirectory: a new generation after the commit stops the acknowledgement
     ack: (fn) => lease.ack(fn),
   };
   const ps = fakePubSub({ pulls: [[pulled(1, handCard(A))], [], []] });
-  await assert.rejects(readDirectory(readArgs(bumped, ps, time)), refusedWith('AGENT_MSG_LEASE_LOST'));
+  await assert.rejects(readDirectory(readArgs(bumped, ps, time)), refusedWith('HEYFLEET_LEASE_LOST'));
   assert.deepEqual(ops(ps, 'acknowledge'), [], 'not acknowledged under another generation');
   assert.equal(ps.pullCount, 1);
 });
@@ -1765,12 +1765,12 @@ test('publishCard uses the topic and lifetime given', async (t) => {
   assert.equal(readCard(ps.published[0]).expires, T0 + 3 + 2 * DAY);
 });
 
-test('publishCard without the lease publishes nothing and throws AGENT_MSG_LEASE_LOST', async (t) => {
+test('publishCard without the lease publishes nothing and throws HEYFLEET_LEASE_LOST', async (t) => {
   const { store, lease } = setup(t, { acquire: false });
   const ps = fakePubSub();
   await assert.rejects(
     publishCard({ lease, pubsub: ps, identity: A, address: 'a/b/c', account: ACCOUNT, now: T0 }),
-    refusedWith('AGENT_MSG_LEASE_LOST'),
+    refusedWith('HEYFLEET_LEASE_LOST'),
   );
   assert.deepEqual(ops(ps, 'publish'), []);
   assert.equal(cardRows(store), 0);
@@ -1783,7 +1783,7 @@ test('publishCard after the lease was taken over publishes nothing', async (t) =
   const ps = fakePubSub();
   await assert.rejects(
     publishCard({ lease, pubsub: ps, identity: A, address: 'a/b/c', account: ACCOUNT, now: T0 }),
-    refusedWith('AGENT_MSG_LEASE_LOST'),
+    refusedWith('HEYFLEET_LEASE_LOST'),
   );
   assert.deepEqual(ops(ps, 'publish'), []);
   assert.equal(cardRows(store), 0);
@@ -1802,7 +1802,7 @@ test('publishCard: lease lost and taken again during the publish stores and audi
   };
   await assert.rejects(
     publishCard({ lease, pubsub: ps, identity: A, address: 'a/b/c', account: ACCOUNT, now: T0 }),
-    refusedWith('AGENT_MSG_LEASE_LOST'),
+    refusedWith('HEYFLEET_LEASE_LOST'),
   );
   assert.equal(ops(ps, 'publish').length, 1);
   assert.equal(cardRows(store), 0);
@@ -1857,7 +1857,7 @@ test('refreshCard: lease lost and taken again during the publish stores and audi
     await loseAndRetake(s, file, lease);
     return ids;
   };
-  await assert.rejects(refreshCard(refreshArgs(lease, ps, { now: T0 })), refusedWith('AGENT_MSG_LEASE_LOST'));
+  await assert.rejects(refreshCard(refreshArgs(lease, ps, { now: T0 })), refusedWith('HEYFLEET_LEASE_LOST'));
   assert.equal(ops(ps, 'publish').length, 1);
   assert.equal(cardRows(store), 0);
   assert.deepEqual(store.auditLog(), []);

@@ -10,9 +10,9 @@ import { execFile } from 'node:child_process';
 import { promisify } from 'node:util';
 import { createTokenHelper } from '../../core/gcloud-tokens.js';
 import { OUTCOMES, audienceFor, checkAccountProof, googleCerts } from '../../core/account-proof.js';
+import { requireLiveEnv } from './helpers/live-env.js';
 
-const PROJECT = 'my-gcp-project';
-const ROBOT = 'mac-mini-msg@my-gcp-project.iam.gserviceaccount.com';
+const { project: PROJECT, robot: ROBOT } = requireLiveEnv();
 const TIMEOUT = 120_000;
 
 const helper = createTokenHelper();
@@ -48,7 +48,7 @@ test('the same token with another account label does not match', { timeout: TIME
   const result = await checkAccountProof({
     token: idToken,
     signedBytes,
-    label: 'someone-else@my-gcp-project.iam.gserviceaccount.com',
+    label: `someone-else@${PROJECT}.iam.gserviceaccount.com`,
     certs,
   });
   assert.equal(result.outcome, OUTCOMES.MISMATCH);

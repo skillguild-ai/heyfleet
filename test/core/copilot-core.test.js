@@ -56,7 +56,7 @@ import { peer, befriendOn, addOn, fakeHolder } from './helpers/peers.js';
 
 const STEPS = ['identity', 'config', 'store', 'inbox', 'directory', 'card'];
 const WRITES = ['createSubscription', 'seek', 'publish', 'pull', 'acknowledge'];
-const ADVICE = 'agent-msg setup --harness copilot';
+const ADVICE = 'heyfleet setup --harness copilot';
 const PROMPT_FALLBACK = 'Which name receives notices that match no one? [main] ';
 
 const COPILOT_WAKE =
@@ -589,7 +589,7 @@ describe('36.1 core/cli.js for copilot', { skip: SKIP }, () => {
       for (const h of HARNESS_NAMES) {
         assert.ok(res.err.includes(h), `usage for ${JSON.stringify(argv)} names ${h}:\n${res.err}`);
       }
-      assert.equal(fs.existsSync(path.join(w.home, '.agent-msg')), false, 'nothing written');
+      assert.equal(fs.existsSync(path.join(w.home, '.heyfleet')), false, 'nothing written');
     }
   });
 
@@ -603,7 +603,7 @@ describe('36.1 core/cli.js for copilot', { skip: SKIP }, () => {
     assert.equal(res.code, 0, res.err);
     const me = identityFromFile(w.dir('copilot'));
 
-    assert.ok(res.outLines.includes('agent-msg setup: copilot'), res.out);
+    assert.ok(res.outLines.includes('heyfleet setup: copilot'), res.out);
     assert.ok(res.outLines.includes(`id: ${me.id}`), res.out);
     assert.ok(res.outLines.includes('address: owner/mac-mini/copilot'), res.out);
     assert.ok(res.outLines.includes('fallback: main'), res.out);
@@ -623,7 +623,7 @@ describe('36.1 core/cli.js for copilot', { skip: SKIP }, () => {
     assert.ok(!/bot\s*father/i.test(res.out + '\n' + res.err), `no "Bot Father" in output:\n${res.out}\n${res.err}`);
 
     // Antigravity note must NOT appear for copilot
-    assert.ok(!res.out.includes('mcp(agent-msg_msg/friends)'), `no Antigravity friends rule in copilot output:\n${res.out}`);
+    assert.ok(!res.out.includes('mcp(heyfleet_heyfleet/friends)'), `no Antigravity friends rule in copilot output:\n${res.out}`);
     assert.ok(!res.out.includes('~/.gemini/config/config.json'), `no Antigravity config path in copilot output:\n${res.out}`);
 
     // Contrast: codex and antigravity do NOT print the Copilot permissionRequest note
@@ -709,7 +709,7 @@ describe('36.1 core/cli.js for copilot', { skip: SKIP }, () => {
     assert.equal(res.code, 0, res.err);
     const after = identityFromFile(dir);
 
-    assert.ok(res.outLines.includes('agent-msg rotate: copilot'), res.out);
+    assert.ok(res.outLines.includes('heyfleet rotate: copilot'), res.out);
     assert.ok(res.outLines.includes(`id: ${before.id}`), res.out);
     assert.ok(res.outLines.includes('address: owner/mac-mini/copilot'), res.out);
     assert.ok(res.outLines.includes('rotate notices: 1 queued (1 published, 0 pending)'), res.out);

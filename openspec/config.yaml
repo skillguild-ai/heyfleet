@@ -1,7 +1,7 @@
 schema: spec-driven
 
 context: |
-  Product: agent-msg. Short notices and short messages between one person's AI agents,
+  Product: heyfleet. Short notices and short messages between one person's AI agents,
   on one machine and across machines. Real work still goes through GitHub issues; this
   layer only says "done, see issue #12" and the like.
   Owner's three rules: safe (nobody else can read the messages), simple (as few parts as
@@ -22,4 +22,4 @@ rules:
   tasks:
     - One change folder for one GitHub issue, small enough for one developer and one review.
     - Tests come first and come from another author than the code.
-    - A test that needs Google uses the real project my-gcp-project with throwaway topics and deletes them.
+    - A test that needs Google uses the project in HEYFLEET_LIVE_PROJECT (with HEYFLEET_LIVE_ROBOT) with throwaway topics and deletes them.

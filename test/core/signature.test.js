@@ -1,5 +1,5 @@
 // Tests for issue #6, task 6.3: Ed25519 (pure) and ML-DSA-65 with context
-// "agent-msg/1", both over the same signed bytes; each failure alone refuses.
+// "heyfleet/1", both over the same signed bytes; each failure alone refuses.
 // Requirement: design.md "Wire format v1" (Signatures) and secure-messages
 // spec "Every message is signed twice". Keys come from the fixture identity
 // in test/core/fixtures/encoding-fixtures.json; independent signatures and
@@ -18,7 +18,7 @@ const doc = JSON.parse(
 
 const unhex = (s) => new Uint8Array(Buffer.from(s, 'hex'));
 const hex = (b) => Buffer.from(b).toString('hex');
-const CONTEXT = Buffer.from('agent-msg/1');
+const CONTEXT = Buffer.from('heyfleet/1');
 
 const me = doc.identity;
 const other = doc.newKeys;
@@ -54,12 +54,12 @@ test('6.3 (6) the Ed25519 signature is pure Ed25519 over the signed bytes (node:
   assert.equal(hex(sig.ed25519), hex(crypto.sign(null, SIGNED, edPriv(me))));
 });
 
-test('6.3 (6) the ML-DSA-65 signature uses the context agent-msg/1 (node:crypto verify)', () => {
+test('6.3 (6) the ML-DSA-65 signature uses the context heyfleet/1 (node:crypto verify)', () => {
   const sig = signBoth(SIGNED, seeds(me));
   assert.equal(crypto.verify(null, SIGNED, { key: mldsaPub(me), context: CONTEXT }, sig.mldsa), true);
   assert.equal(crypto.verify(null, SIGNED, mldsaPub(me), sig.mldsa), false, 'no context');
   assert.equal(
-    crypto.verify(null, SIGNED, { key: mldsaPub(me), context: Buffer.from('agent-msg/2') }, sig.mldsa),
+    crypto.verify(null, SIGNED, { key: mldsaPub(me), context: Buffer.from('heyfleet/2') }, sig.mldsa),
     false,
     'another context',
   );
@@ -108,7 +108,7 @@ test('6.3 (6) verifyBoth is false when only the ML-DSA-65 signature is bad', () 
 test('6.3 (6) verifyBoth is false when the ML-DSA signature has no context or another one', () => {
   const ed25519 = crypto.sign(null, SIGNED, edPriv(me));
   const noCtx = { ed25519, mldsa: crypto.sign(null, SIGNED, mldsaPriv(me)) };
-  const otherCtx = { ed25519, mldsa: crypto.sign(null, SIGNED, { key: mldsaPriv(me), context: Buffer.from('agent-msg/2') }) };
+  const otherCtx = { ed25519, mldsa: crypto.sign(null, SIGNED, { key: mldsaPriv(me), context: Buffer.from('heyfleet/2') }) };
   assert.equal(verifyBoth(SIGNED, noCtx, pubs(me)), false);
   assert.equal(verifyBoth(SIGNED, otherCtx, pubs(me)), false);
 });

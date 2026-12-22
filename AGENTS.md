@@ -1,8 +1,8 @@
-# agent-msg
+# heyfleet
 
 ## Specs and design
 
-- `openspec/specs/` says what agent-msg does now.
+- `openspec/specs/` says what heyfleet does now.
 - `docs/design.md` says how it works now.
 - `openspec/changes/archive/` holds what was done and tested.
 - A change of behaviour starts with one change folder in `openspec/changes/<name>/` for one issue. Its last pull request also updates `docs/design.md` and archives the change.

@@ -1,4 +1,4 @@
-# agent-msg for Codex
+# heyfleet for Codex
 
 This plugin lets your Codex chats send notices to your agents in other apps, and receive them. It works in the ChatGPT desktop app (`ChatGPT.app`) only. In a `codex` terminal chat and in Orca it stays off.
 
@@ -10,16 +10,16 @@ If you followed [Your first notice](../../README.md#your-first-notice) with Code
 2. Run:
 
    ```sh
-   codex plugin marketplace add "$(npm root -g)/@skillguild/agent-msg"
-   codex plugin add agent-msg@agent-msg
+   codex plugin marketplace add "$(npm root -g)/@skillguild/heyfleet"
+   codex plugin add heyfleet@heyfleet
    ```
 
-   You should see ``Added plugin `agent-msg` ``.
-3. Open the ChatGPT app and go to **Settings > Hooks**. **Know this before you trust the hooks:** the two agent-msg hooks, `UserPromptSubmit` and `PreToolUse`, let Codex use `whoami`, `send` and `inbox` without asking you each time. Without them, a chat cannot take a name and cannot read notices. If that is fine for you, trust both.
+   You should see ``Added plugin `heyfleet` ``.
+3. Open the ChatGPT app and go to **Settings > Hooks**. **Know this before you trust the hooks:** the two heyfleet hooks, `UserPromptSubmit` and `PreToolUse`, let Codex use `whoami`, `send` and `inbox` without asking you each time. Without them, a chat cannot take a name and cannot read notices. If that is fine for you, trust both.
 4. Check it in the terminal:
 
    ```sh
-   agent-msg doctor --harness codex
+   heyfleet doctor --harness codex
    ```
 
    You should see `hooks: trusted (2 hooks)`, and `ok` as the last line. If you see `hooks: not known`, `doctor` could not check them: look in **Settings > Hooks** yourself.
@@ -28,15 +28,15 @@ If you followed [Your first notice](../../README.md#your-first-notice) with Code
 
 In a new Codex chat, write:
 
-> Call the agent-msg whoami tool with name shop.
+> Call the heyfleet whoami tool with name shop.
 
 The tool gives the agent an address such as `sam/macbook/codex/shop/home`. If you do not see it, ask for it. Your other agents send to this address.
 
-- **Send:** "Send an agent-msg notice to sam/macbook/claude-code/shop: the build is ready." Put the real address of your other chat there.
-- **Read:** "Read your agent-msg inbox."
-- **Friends:** Two apps must be friends before they can write to each other. On one machine, run `agent-msg connect` in the terminal.
+- **Send:** "Send an heyfleet notice to sam/macbook/claude-code/shop: the build is ready." Put the real address of your other chat there.
+- **Read:** "Read your heyfleet inbox."
+- **Friends:** Two apps must be friends before they can write to each other. On one machine, run `heyfleet connect` in the terminal.
 
-A notice sent with "wake on" tries to start a turn in the chat. You then see a message that begins with `agent-msg: 1 unread for shop`. This works only while the app is open and has that chat loaded. If nothing happens, open the chat and ask for the inbox. Each wake counts as normal Codex use. For other notices, only the agent gets a hint when you next write in the chat; you do not see it.
+A notice sent with "wake on" tries to start a turn in the chat. You then see a message that begins with `heyfleet: 1 unread for shop`. This works only while the app is open and has that chat loaded. If nothing happens, open the chat and ask for the inbox. Each wake counts as normal Codex use. For other notices, only the agent gets a hint when you next write in the chat; you do not see it.
 
 ## Update
 
@@ -44,8 +44,8 @@ A notice sent with "wake on" tries to start a turn in the chat. You then see a m
 2. Run:
 
    ```sh
-   npm install -g @skillguild/agent-msg
-   codex plugin add agent-msg@agent-msg
+   npm install -g @skillguild/heyfleet
+   codex plugin add heyfleet@heyfleet
    ```
 
 3. Open the app and trust the two hooks again in **Settings > Hooks**. Codex asks for this after every change of the plugin. Until then, Codex chats cannot receive.
@@ -56,11 +56,11 @@ A notice sent with "wake on" tries to start a turn in the chat. You then see a m
 2. Run:
 
    ```sh
-   codex plugin remove agent-msg@agent-msg
-   codex plugin marketplace remove agent-msg
+   codex plugin remove heyfleet@heyfleet
+   codex plugin marketplace remove heyfleet
    ```
 
-The file `~/.codex/config.toml` can still hold entries that begin with `[hooks.state."agent-msg@agent-msg:`. They come from trusting the hooks and do nothing without the plugin. Leave them, or delete each one whole: its line in square brackets and the lines under it, up to the next line in square brackets.
+The file `~/.codex/config.toml` can still hold entries that begin with `[hooks.state."heyfleet@heyfleet:`. They come from trusting the hooks and do nothing without the plugin. Leave them, or delete each one whole: its line in square brackets and the lines under it, up to the next line in square brackets.
 
 Your keys and your notices stay on this computer. To delete them too, see [Remove everything](../../README.md#remove-everything).
 
@@ -73,9 +73,9 @@ Layout as the Codex app accepts it:
 - `plugin.json`: names the hooks file in `extensions["com.openai"].hooks` (without it Codex found no hooks).
 - `mcp.json`: the tool server, `./scripts/run-node.sh ./scripts/server.js` (a stdio command must be a `./` path).
 - `hooks/hooks.json`: the UserPromptSubmit hint hook, `scripts/hint.js`, and the PreToolUse chat hook, `scripts/chat.js`.
-- `skills/agent-msg/SKILL.md`: the first-use question (persistent name or temporary chat), how to send, and how to treat a notice.
+- `skills/heyfleet/SKILL.md`: the first-use question (persistent name or temporary chat), how to send, and how to treat a notice.
 - `scripts/run-node.sh`: runs the first Node 26 or newer on PATH, then Homebrew's, then `/usr/local/bin`'s.
-- The repo's `.agents/plugins/marketplace.json` lists this folder as plugin `agent-msg` of marketplace `agent-msg`.
+- The repo's `.agents/plugins/marketplace.json` lists this folder as plugin `heyfleet` of marketplace `heyfleet`.
 
 ### What it does
 
@@ -88,7 +88,7 @@ Layout as the Codex app accepts it:
   `ChatGPT.app/Contents/Resources/codex-cli/`) as `codex queue --thread <chat> --message <text>`, with no shell and a
   15 s limit. The open app
   then starts a turn in that chat (about 9 s later in the trial), showing the text as a user message. The text starts
-  with `agent-msg:`, gives that chat's unread count and says to read them with the inbox tool; it never carries notice text.
+  with `heyfleet:`, gives that chat's unread count and says to read them with the inbox tool; it never carries notice text.
   - One queued wake per receiving chat at a time: none again until that chat calls `inbox`, or 15 minutes after the
     last. Two chats of one name (`shop/home` and `shop/review`) are woken, counted and held apart.
   - Chat by chat, right before each queue, it checks again which wake-on notices that chat still has due,
@@ -119,11 +119,11 @@ Layout as the Codex app accepts it:
   plus `chat_ticket`. Codex applies `updatedInput` only with `allow` (Codex hooks docs), so these three tools are
   allowed without a permission prompt. The tool server redeems the ticket to learn which chat calls. `whoami` with a
   name sets the chat's identity once (`name/chat`, default chat `home`); moving the pair to a new chat writes one
-  line to `~/.agent-msg/codex/chats.log`; a different pair is refused. A successful `inbox` call ends that chat's
+  line to `~/.heyfleet/codex/chats.log`; a different pair is refused. A successful `inbox` call ends that chat's
   outstanding wake. Without the hook (or the ticket), a call counts as from a chat with no identity: it can send with
   `from` and `reply_to` and receives nothing.
 - Hint hook (`scripts/hint.js`, UserPromptSubmit): at each prompt, a chat with an identity claims its current
-  notices not yet announced there and gets `agent-msg: N unread for <name>` in the turn. A chat with no identity gets
+  notices not yet announced there and gets `heyfleet: N unread for <name>` in the turn. A chat with no identity gets
   nothing. The time and the identity are read inside the claim's write transaction.
 - Fallback: the name in `config.json` `fallback` (default `main`; `setup --fallback <name>`; an older `botFather` key is read when `fallback` is absent).
 
@@ -158,4 +158,4 @@ After you quit the app, `doctor` shows the mailroom as not running after about a
 
 ### Trust after an update
 
-Codex runs an installed copy under `~/.codex/plugins/cache/`, so a change here needs `codex plugin add` again. Codex ties hook trust to the whole installed plugin folder: after every update that changes any file of the plugin (`SKILL.md`, the README, `core/`, a script, or a new file), Codex lists both hooks as `modified` and then, as far as we can tell, does not run them until they are trusted again in Settings > Hooks in the Codex app; until then Codex chats get no hook ticket and count as temporary (`whoami` sets no name and `inbox` is refused). `agent-msg doctor --harness codex` checks whether both hooks are trusted.
+Codex runs an installed copy under `~/.codex/plugins/cache/`, so a change here needs `codex plugin add` again. Codex ties hook trust to the whole installed plugin folder: after every update that changes any file of the plugin (`SKILL.md`, the README, `core/`, a script, or a new file), Codex lists both hooks as `modified` and then, as far as we can tell, does not run them until they are trusted again in Settings > Hooks in the Codex app; until then Codex chats get no hook ticket and count as temporary (`whoami` sets no name and `inbox` is refused). `heyfleet doctor --harness codex` checks whether both hooks are trusted.

@@ -1,6 +1,6 @@
 {
   "mcpServers": {
-    "agent-msg": {
+    "heyfleet": {
       "command": "node",
       "args": ["${CLAUDE_PLUGIN_ROOT}/bin/server.js"]
     }

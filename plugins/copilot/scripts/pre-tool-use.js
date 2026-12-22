@@ -1,10 +1,10 @@
-// The Copilot plugin's preToolUse hook on agent-msg's whoami, send and inbox
+// The Copilot plugin's preToolUse hook on heyfleet's whoami, send and inbox
 // (design.md "Copilot plugin", "How a tool call names its chat"). Which chat
 // calls a tool comes only from the harness: this hook issues a one-time
 // ticket for the chat's sessionId and puts it into the call's arguments
 // (modifiedArgs.chat_ticket), replacing any chat_ticket the caller passed;
-// the tool server redeems it. Copilot names these tools `agent-msg-<tool>`
-// here (`agent-msg/<tool>` in permissionRequest); exact names only.
+// the tool server redeems it. Copilot names these tools `heyfleet-<tool>`
+// here (`heyfleet/<tool>` in permissionRequest); exact names only.
 //
 // The gate (gate.js hookOn) comes first. Off, no store yet, no sessionId,
 // another tool or arguments that are not an object: {}, nothing opened,
@@ -15,12 +15,12 @@ import os from 'node:os';
 import path from 'node:path';
 import { hookOn } from './gate.js';
 import { runHook, isPlainObject } from './hook-io.js';
-import { agentMsgDir } from '../core/identity.js';
+import { heyfleetDir } from '../core/identity.js';
 import { openStore } from '../core/store.js';
 import { issueTicket } from '../core/chats.js';
 
-const TOOLS = new Set(['agent-msg-whoami', 'agent-msg-send', 'agent-msg-inbox']);
-const storeFile = (home) => path.join(agentMsgDir('copilot', { home }), 'store.db');
+const TOOLS = new Set(['heyfleet-whoami', 'heyfleet-send', 'heyfleet-inbox']);
+const storeFile = (home) => path.join(heyfleetDir('copilot', { home }), 'store.db');
 
 // toolArgs as Copilot gives it: an object, or the same as a JSON string.
 function argsOf(raw) {

@@ -5,7 +5,7 @@
 //   AC13 it runs core's mailroom for the orca identity and the waker: a
 //      wake-on notice received from Google for an Orca bot is delivered by
 //      openTerminal/closeTerminal and then reads as read; stop() releases the
-//      lease. Delivery dir: <home>/.agent-msg/orca/mail/.
+//      lease. Delivery dir: <home>/.heyfleet/orca/mail/.
 //   (with AC1, AC7 and D1/D2 for what the mail carries and where it goes.)
 // Spec: specs/harness-plugins/spec.md "Orca plugin is Orca's mailroom"
 //   (scenario "Notice to an Orca bot"); design.md the Orca row of the wake
@@ -89,7 +89,7 @@ test('AC13 a wake-on notice from Google for kb is mailed to kb\'s Home Chat thro
   assert.deepEqual(argv.slice(0, 4), ['orchestration', 'send', '--to', `bot:${KB_ID}`]);
   assert.ok(!argv.includes('--chat'), 'to the Home Chat: no --chat');
   const text = orcaBin.body();
-  assert.ok(text.startsWith('[agent-msg notice — from '), text);
+  assert.ok(text.startsWith('[heyfleet notice — from '), text);
   assert.ok(text.includes(WRAP), 'wrapped as outside information');
   assert.ok(text.endsWith(body), 'the exact body');
 

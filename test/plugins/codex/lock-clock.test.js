@@ -35,7 +35,7 @@ test('R4 hintFor with no now, without a lock: the clock says current, so it hint
   await w.ctx.seed([{ n: 1, toBot: 'kb', expires: EXPIRES }]);
   const { clock } = markerClock(w.marker);
   const out = hintFor({ input: hookInput({ session: 'chat-1', transcriptPath: w.desktop }), env: {}, home: w.home, clock });
-  assert.deepEqual(JSON.parse(out), hintObject('agent-msg: 1 unread for kb'));
+  assert.deepEqual(JSON.parse(out), hintObject('heyfleet: 1 unread for kb'));
 });
 
 test('R4 hintFor with no now, started while another process holds the write lock past expiry: no hint, nothing claimed', { timeout: 30_000 }, async (t) => {
@@ -51,5 +51,5 @@ test('R4 hintFor with no now, started while another process holds the write lock
 
   // Nothing was claimed in chat-1: at a time before expiry it is hinted there.
   const later = hintFor({ input: hookInput({ session: 'chat-1', transcriptPath: w.desktop }), env: {}, home: w.home, now: EXPIRES - 1000 });
-  assert.deepEqual(JSON.parse(later), hintObject('agent-msg: 1 unread for kb'));
+  assert.deepEqual(JSON.parse(later), hintObject('heyfleet: 1 unread for kb'));
 });

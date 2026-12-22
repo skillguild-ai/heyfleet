@@ -51,7 +51,7 @@ const record = (val) => {
 };
 
 const dupReason = (prefix, harness) =>
-  `more than one friend holds ${prefix}; give one of those machines another name (agent-msg setup --harness ${harness} --machine <name>), then remove and add that friend again here, and look at friends list: if both still show the same address, wait a minute and do it again`;
+  `more than one friend holds ${prefix}; give one of those machines another name (heyfleet setup --harness ${harness} --machine <name>), then remove and add that friend again here, and look at friends list: if both still show the same address, wait a minute and do it again`;
 const dupText = (prefix, harness) => `not sent: ${dupReason(prefix, harness)}`;
 
 const listLine = (entry) => {

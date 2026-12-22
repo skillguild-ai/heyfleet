@@ -199,7 +199,7 @@ describe('issue 130, check 2: each row of the table', () => {
       const p = pairOf(r, CC, CX);
       assert.equal(p.outcome, 'skipped');
       assert.equal(p.reason, 'address-taken');
-      assertNames(p.text, CC, CX, old.code, 'agent-msg connect');
+      assertNames(p.text, CC, CX, old.code, 'heyfleet connect');
       assert.equal(r.ok, true);
       assert.deepEqual(h.dumpAll(CC, CX), before);
       assert.equal(toPairs(h), 0);
@@ -610,7 +610,7 @@ describe('issue 130, check 3: identities that are left out', () => {
     assert.equal(h.dump(CC).friends.length, 1, 'claude-code got no friend but orca');
     return { h, r };
   }
-  const SETUP = { reason: 'setup', command: 'agent-msg setup --harness codex' };
+  const SETUP = { reason: 'setup', command: 'heyfleet setup --harness codex' };
   const write = (name, text) => (h) => fs.writeFileSync(path.join(h.dir(CX), name), text);
   const remove = (name) => (h) => fs.rmSync(path.join(h.dir(CX), name));
 
@@ -671,7 +671,7 @@ describe('issue 130, check 3: identities that are left out', () => {
     h.assertFriends(CC, CX);
   });
 
-  const ROTATE = { reason: 'rotation', command: 'agent-msg rotate --harness codex' };
+  const ROTATE = { reason: 'rotation', command: 'heyfleet rotate --harness codex' };
 
   test('left out, rotate not finished: it stopped before the new keys were in place; after rotate is run again the next run connects', T, async (t) => {
     const { h, r } = await leftOut(t, async (home) => {
