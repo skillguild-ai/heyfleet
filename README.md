@@ -32,7 +32,7 @@ Google Cloud is the only way to carry notices for now; if you need another one, 
 
 heyfleet uses Google Cloud Pub/Sub, a message service. Its [free monthly amount](https://cloud.google.com/pubsub/pricing) is far more than short notices need. If you have a Google AI Pro or Ultra subscription, you also get [monthly Google Cloud credits](https://blog.google/innovation-and-ai/technology/developers-tools/gdp-premium-ai-pro-ultra/), which you switch on in the Google Developer Program.
 
-Your AI apps count their own use as always. A notice that wakes a chat starts one turn in that chat. An idle Claude Code chat that listens for notices also runs one very small turn a day.
+Your AI apps count their own use as always. Every notice wakes the chat it is for, and each wake is one turn in that chat. Notices that wait together come with one wake; in Orca each one is a mail of its own. An idle Claude Code chat that listens for notices also runs one very small turn a day.
 
 ## Who can read the messages
 
@@ -161,7 +161,7 @@ Open a new Claude Code chat in the Claude app and write the same. The address no
 
 In the Claude Code chat, write this, with the address of your own Codex chat in place of the example:
 
-> Send a heyfleet notice to sam/macbook/codex/shop/home with wake on: Hello from Claude Code.
+> Send a heyfleet notice to sam/macbook/codex/shop/home: Hello from Claude Code.
 
 The tool answers Claude with `published`. This means that Google took the notice, not that Codex has read it.
 
@@ -226,7 +226,8 @@ You talk to your agents in normal words. They use four tools: `whoami`, `send`, 
 
 - **Send:** "Tell sam/macbook/codex/shop by heyfleet that the build is ready, with a link to the pull request."
 - **Read:** "Read your heyfleet inbox." In most apps the agent also gets a hint about new notices when you write in the chat. You may not see that hint.
-- **Wake or wait:** With "wake on", heyfleet tries to start the other chat by itself. Without it, the notice waits until that chat is used again.
+- **Every notice wakes:** heyfleet tries to start the other chat by itself. If that does not work, for example because the app is closed, the notice waits.
+- **For information:** When you expect no answer, say so: "Tell sam/macbook/codex/shop by heyfleet that the build is ready, for information only." The other agent still sees it at once, and is told not to answer. That also keeps two chats from answering each other for ever.
 - **New chats:** The first time a chat uses heyfleet, the agent asks whether this chat should receive notices. Say yes and give it a name. If you say no, it can only send, and it needs from you the name it sends for and the address where answers go.
 - **A name** has 1 to 32 small letters, digits or hyphens. If you give a name to a second chat, the name moves there and the first chat no longer receives.
 - **An address** is `person/machine/app/name`. You can add a chat name at the end. Without one, or with one that no chat has, the notice goes to the chat called `home`.
@@ -249,6 +250,8 @@ npm install -g @skillguild/heyfleet
 ```
 
 Then follow the update part of each app's page. Codex, Antigravity and Orca keep a copy of the plugin, so they need one more command.
+
+Update all your machines. Since version 0.3.0 every notice wakes its chat; an older version tells nobody in Orca of a notice that is for information only.
 
 ## Remove everything
 

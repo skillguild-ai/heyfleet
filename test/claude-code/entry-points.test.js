@@ -9,11 +9,12 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import path from 'node:path';
+import { readClaudeWaiter } from '../../core/chats.js';
 import {
   plugin, makeHome, emptyHome, holdStore, startServer, childEnv, envOf, ON_ENV,
   promptInput, stopInput, toolInput, promptHint, hintText, assertNoBody,
   preToolInput, whoamiAs, identityOf, HEX32,
-  mcpClient, within, sleep, snapshot, runBin,
+  mcpClient, within, sleep, snapshot, runBin, waitFor,
 } from './helpers.js';
 
 const T = { timeout: 30_000 };
@@ -131,7 +132,7 @@ test('bin/guard.js on: prints the deny JSON for a call into ~/.heyfleet, nothing
   assert.deepEqual({ code: allow.code, stdout: allow.stdout }, { code: 0, stdout: '' }, `stderr: ${allow.stderr}`);
 });
 
-test('bin/waiter.js on: a wake-on notice makes it write the hint to stderr and exit 2', T, async (t) => {
+test('bin/waiter.js on: a notice makes it write the hint to stderr and exit 2', T, async (t) => {
   const { ctx, db, env } = await boundHere(t, 'chat-w');
   const id = await db.put({ wake: true });
   const r = await within(runBin(t, 'waiter', { env, input: stopInput('chat-w', ctx.home) }).done, 10_000, 'bin/waiter.js to exit');
@@ -143,12 +144,12 @@ test('bin/waiter.js on: a wake-on notice makes it write the hint to stderr and e
 
 test('bin/waiter.js on: SIGTERM, SIGINT and SIGHUP each stop it with exit 0 and nothing claimed', T, async (t) => {
   const { ctx, db, env } = await boundHere(t, 'chat-sig');
-  await db.put({ wake: false });
+  await db.put({ bot: 'reviewer' }); // for no chat here: every notice for this one would wake it
   for (const signal of ['SIGTERM', 'SIGINT', 'SIGHUP']) {
     // One session for all three: only a session with an identity gets a
     // waiter.
     const child = runBin(t, 'waiter', { env, input: stopInput('chat-sig', ctx.home) });
-    await sleep(ARM_MS);
+    await waitFor(() => readClaudeWaiter(db.store, 'chat-sig')?.pid === child.proc.pid, { timeoutMs: 10_000, what: `${signal}: the waiter to arm` });
     assert.equal(child.proc.exitCode, null, `${signal}: the waiter is still waiting (stderr: ${child.stderr})`);
     child.proc.kill(signal);
     const r = await within(child.done, 5000, `bin/waiter.js to exit on ${signal}`);

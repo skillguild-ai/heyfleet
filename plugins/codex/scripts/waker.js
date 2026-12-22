@@ -1,4 +1,4 @@
-// The wake for wake-on notices (docs/design.md, the Codex row of the wake table;
+// The wake for notices (docs/design.md, the Codex row of the wake table;
 // spec harness-plugins "Codex plugin in the Codex app"). It shows no desktop
 // notification and may start Codex turns. A test (2026-12-19, the
 // app's bundled codex 0.179.0-alpha.5.1) saw `codex queue --thread <chat>
@@ -7,7 +7,7 @@
 //
 // The tool server that holds the mailroom's lease runs it, one receiving
 // chat at a time: each chat that holds an identity (core/chats.js) and to
-// which the routing gives a current wake-on notice not yet tried on channel
+// which the routing gives a current notice not yet tried on channel
 // `queue` for that chat. Right before a chat's queue, one write transaction
 // under lease.commit takes those notices, counts the attempts per (message,
 // chat), reserves the (message, chat) pairs the message's count covers in
@@ -22,9 +22,9 @@
 // own. When a round loses the lease after claiming notices for a chat, before
 // the queue or while it is in flight (also lost and won back, or lost before
 // the failure release commit), the old round logs one line, writes nothing
-// more and stops: its claims, attempt and hold stay, for wake-on and wake-off
-// notices alike; those notices get no wake and no hint of their own, stay
-// unread for that chat's inbox, and a later hint for that chat counts them.
+// more and stops: its claims, attempt and hold stay; those notices
+// get no wake and no hint of their own, stay unread for that chat's inbox, and
+// a later hint for that chat counts them.
 // The final check before the queue and the launch of `codex queue` are two
 // steps, so a takeover between the check and the launch can still queue once
 // and is then logged as lost in flight with no further writes.
@@ -50,7 +50,7 @@
 // have happened) keeps the pairs and hold, as the shared rule says for
 // uncertain delivery, and logs one line. The time limit kills with SIGKILL,
 // so a child that catches SIGTERM and exits 0 is not taken for a queued wake.
-// Wake-off notices, notices the routing gives no chat, and chats with no
+// Notices the routing gives no chat, and chats with no
 // identity are never queued. A chat that sets its identity later gets its own
 // attempt: attempts are counted per chat.
 
@@ -143,9 +143,8 @@ function select(db, chat, { now, clock, holdMs, fallback, opens }) {
   const identity = chatIdentity(db, chat);
   if (!identity) return null;
   const at = now ?? clock();
-  const resolved = currentFallback(fallback);
-  const due = listUnread(db, { chat, fallback: resolved, now: at, wakeOnly: true })
-    .filter((notice) => attemptCount(db, { messageId: notice.messageId, chat, channel: CHANNEL }) === 0);
+  const all = listUnread(db, { chat, fallback: currentFallback(fallback), now: at });
+  const due = all.filter((notice) => attemptCount(db, { messageId: notice.messageId, chat, channel: CHANNEL }) === 0);
   if (due.length === 0) return null;
   const hold = wakeHold(db, chat);
   // One wake outstanding; tried again once it ends.
@@ -153,7 +152,6 @@ function select(db, chat, { now, clock, holdMs, fallback, opens }) {
     if (within(LINE_LOST_MS, at, hold.opened ?? hold.at)) return null;
   } else if (hold && at - hold.at < holdMs) return null;
   for (const notice of due) recordAttempt(db, { messageId: notice.messageId, chat, channel: CHANNEL });
-  const all = listUnread(db, { chat, fallback: resolved, now: at });
   const reserve = db.db.prepare('INSERT OR IGNORE INTO announced (message_id, chat_id) VALUES (?, ?)');
   const fresh = new Set();
   for (const notice of all) {
@@ -161,7 +159,8 @@ function select(db, chat, { now, clock, holdMs, fallback, opens }) {
   }
   if (!due.some((notice) => fresh.has(notice.messageId))) {
     // Every due notice was hinted in that chat already: no wake. Undo the
-    // reservations of the others, so their hint is not lost.
+    // reservations of the others (an earlier wake for them failed), so their
+    // hint is not lost.
     release(db, chat, fresh);
     return null;
   }
@@ -262,7 +261,7 @@ function chatToOpen(db, { at, fallback }) {
     const hold = wakeHold(db, chat);
     if (!isWaiting(hold) || hold.opened !== undefined || !isChatId(chat)) return false;
     if (within(LINE_WAIT_MS, at, hold.at) || within(BUSY_MS, at, activeAt(chat))) return false;
-    return listUnread(db, { chat, fallback: resolved, now: at, wakeOnly: true }).length > 0;
+    return listUnread(db, { chat, fallback: resolved, now: at }).length > 0;
   }) ?? null;
 }
 

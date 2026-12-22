@@ -10,7 +10,7 @@
 //   chatIdentity are off in the same cases.
 //
 // Each off case runs on a home that IS set up, with store.db holding a friend
-// and a current wake-on notice, and no -wal/-shm. store.db is made unreadable
+// and a current notice, and no -wal/-shm. store.db is made unreadable
 // during the call, so anything that opens it fails; afterwards every file under
 // home is compared with before.
 
@@ -29,7 +29,7 @@ const T = { timeout: 20_000 };
 const PARENT = 80001;
 const SERVER = 81001;
 
-// A set-up home with a current wake-on notice; every store connection closed.
+// A set-up home with a current notice; every store connection closed.
 async function offHome(t) {
   const ctx = makeHome(t, { prefix: 'issue15-off-' });
   const db = holdStore(ctx);
@@ -149,7 +149,7 @@ for (const [name, variant] of OFF_ENVS) {
 // ============================================================ off, with a chat that holds an identity
 
 // The chat holds kb/home, set with whoami through the hook while on.
-test('off: with a chat holding kb/home and a wake-on notice stored, no entry point hints, wakes, issues a ticket or claims', T, async (t) => {
+test('off: with a chat holding kb/home and a notice stored, no entry point hints, wakes, issues a ticket or claims', T, async (t) => {
   const { promptHook, waiter, guardHook, chatIdentity, chatHook } = await plugin();
   const ctx = makeHome(t, { prefix: 'issue15-off-' });
   const db = holdStore(ctx);

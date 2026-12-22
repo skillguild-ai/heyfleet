@@ -113,7 +113,7 @@ function world(t, { opener: answers } = {}) {
   return {
     s, home, ctx, store, lease, desktop, q, o, logged, log,
     take: (chat, bot, name = 'home', now = T0 - DAY) => takeName(store, chat, bot, name, now),
-    // One notice, wake-on for kb and current for a day unless told otherwise.
+    // One notice for kb, current for a day unless told otherwise.
     notice: async (options = {}, now = NOW) => {
       n += 1;
       const [made] = await ctx.seed([{ n, toBot: 'kb', wake: true, expires: T0 + DAY, ...options }], { now });
@@ -534,15 +534,11 @@ test('what changes while the front app is asked counts: the line started, a prom
 // ============================================================ still needed?
 
 // Spec scenario "The notices were read in another way".
-test('a chat with no unread wake-on notice left is not opened, and the front app is not asked', async (t) => {
+test('a chat with no unread notice left is not opened, and the front app is not asked', async (t) => {
   const cases = [
     ['read', {}, (w, made) => markRead(w.store, [made.id])],
     ['expired just now', { expires: NOW + GIVEN }],
     ['from a removed friend', { from: C }, (w) => removeFriend(w.store, { peerId: C.id, now: NOW + SECOND })],
-    ['read, a wake-off notice is left', {}, async (w, made) => {
-      markRead(w.store, [made.id]);
-      await w.notice({ wake: false }, NOW + SECOND);
-    }],
     ['the name moved to another chat', {}, (w) => w.take(OTHER, 'kb')],
   ];
   for (const [what, options, change] of cases) {
@@ -557,6 +553,27 @@ test('a chat with no unread wake-on notice left is not opened, and the front app
       assert.deepEqual(w.o.asked, []);
     });
   }
+});
+
+test('a chat whose line waits is opened for a notice for information: the only one, or the one left when the others were read', async (t) => {
+  await t.test('the only one', async (st) => {
+    const w = world(st);
+    await w.take(CHAT, 'kb');
+    await w.notice({ wake: false });
+    assert.deepEqual(await w.wake(NOW), [{ bot: 'kb', chat: CHAT, ok: true }]);
+    assert.deepEqual(w.hold(), WAITING, 'its line waits like any other');
+    assert.equal(await w.round(NOW + GIVEN - 1), null);
+    assert.equal(await w.round(NOW + GIVEN), CHAT);
+    assert.deepEqual(w.o.opened, [CHAT]);
+  });
+  await t.test('the one left', async (st) => {
+    const w = await waitingWorld(st);
+    markRead(w.store, [w.first.id]);
+    await w.notice({ wake: false }, NOW + SECOND);
+    assert.deepEqual(await w.wake(NOW + 2 * SECOND), [], 'the line that waits counts for it');
+    assert.equal(await w.round(NOW + GIVEN), CHAT);
+    assert.equal(w.q.calls.length, 1);
+  });
 });
 
 test('a notice that has not expired yet still counts', async (t) => {
@@ -971,7 +988,7 @@ test('promptSeen: true only for our line with nothing unread', async (t) => {
 });
 
 // Spec scenario "The line starts after its notices were read".
-test('the hook stops our line when nothing is unread any more, and the next wake-on notice is queued at once', async (t) => {
+test('the hook stops our line when nothing is unread any more, and the next notice is queued at once', async (t) => {
   const changes = [
     ['read with inbox', (w) => w.inbox(NOW + SECOND)],
     ['read in another way', (w) => markRead(w.store, [w.first.id])],
@@ -1008,8 +1025,8 @@ test('the hook stops our line also in a chat whose id is no UUID, and a second l
   });
 });
 
-test('our line is not stopped while a notice is unread: only a wake-off one is left, or a new one came', async (t) => {
-  await t.test('only a wake-off notice is left; it was not told yet, so the hint shows', async (st) => {
+test('our line is not stopped while a notice is unread: one for information is left, or a new one came', async (t) => {
+  await t.test('only a notice for information is left; it was not told yet, so the hint shows', async (st) => {
     const w = await waitingWorld(st);
     markRead(w.store, [w.first.id]);
     await w.notice({ wake: false }, NOW + SECOND);
@@ -1077,7 +1094,7 @@ test('in a chat that holds no identity any more a user\'s prompt writes nothing;
 });
 
 // Spec scenario "The line starts in a chat that lost its name".
-test('a chat lost its name, its line was stopped, and it takes a new name: a wake-on notice for that is queued at once', async (t) => {
+test('a chat lost its name, its line was stopped, and it takes a new name: a notice for that is queued at once', async (t) => {
   const w = await waitingWorld(t);
   await w.take(OTHER, 'kb');
   assertStopped(w.prompt(NOW + 2 * SECOND, w.line()));

@@ -10,8 +10,8 @@
 //   5. core/cli.js main(argv, deps) for usage, setup (including Copilot
 //      permissionRequest note, TTY/non-TTY fallback, no bot wording,
 //      no cross-harness note leakage), doctor, and rotate
-//   6. core/tools.js createTools(...).send(...) result texts for a copilot
-//      receiver with wake on and wake off (and default omitted wake)
+//   6. core/tools.js createTools(...).send(...) result text for a copilot
+//      receiver, the same with and without fyi
 //
 // Spec & design sources:
 //   - docs/design.md ("send result texts",
@@ -59,12 +59,10 @@ const WRITES = ['createSubscription', 'seek', 'publish', 'pull', 'acknowledge'];
 const ADVICE = 'heyfleet setup --harness copilot';
 const PROMPT_FALLBACK = 'Which name receives notices that match no one? [main] ';
 
-const COPILOT_WAKE =
-  "Copilot tries to wake the receiving chat while the app is open and a chat is loaded; if it does not wake, the notice stays unread for that chat's next session start or inbox";
-const COPILOT_QUIET = 'the Copilot chat reads it at its next session start or with its inbox tool';
-const CODEX_WAKE =
-  "Codex tries to wake the receiving chat while the app is open; if it does not wake, the notice stays unread for that chat's next turn or inbox";
-const CODEX_QUIET = "Codex shows it at that chat's next turn";
+const COPILOT_TOLD =
+  "Copilot tries to wake the receiving chat now, also inside a running turn. If it cannot be woken, the notice stays unread for that chat's next session start or inbox";
+const CODEX_TOLD =
+  "Codex tries to wake the receiving chat now, or after its running turn. If it cannot be woken, the notice stays unread for that chat's next turn or inbox";
 
 const COPILOT_PEER = peer(0x25, 'owner/mac-c/copilot');
 
@@ -744,41 +742,22 @@ describe('core/tools.js send() result texts for a copilot receiver', () => {
     ...over,
   });
 
-  test('wake true to copilot receiver (4-part and 5-part) returns exact Copilot wake-on text with no bot wording', async (t) => {
+  test('to a copilot receiver (4-part and 5-part), with and without fyi: the exact Copilot text, with no bot wording', async (t) => {
     const { tools } = toolsWorld(t);
 
     for (const to of ['owner/mac-c/copilot/kb', 'owner/mac-c/copilot/kb/review']) {
-      const out = await tools.send(baseSend({ to, wake: true }), { chat: null });
-      assert.equal(out.status, 'published', out.text);
-      assert.match(out.messageId, HEX32);
-      assert.equal(out.text, `published; ${COPILOT_WAKE}\nid: ${out.messageId}`);
-      assert.ok(!/\bbot\b/i.test(out.text), `no "bot" word: ${out.text}`);
+      for (const over of [{}, { fyi: true }, { fyi: false }]) {
+        const out = await tools.send(baseSend({ to, ...over }), { chat: null });
+        assert.equal(out.status, 'published', out.text);
+        assert.match(out.messageId, HEX32);
+        assert.equal(out.text, `published; ${COPILOT_TOLD}\nid: ${out.messageId}`);
+        assert.ok(!/\bbot\b/i.test(out.text), `no "bot" word: ${out.text}`);
+      }
     }
 
-    // Contrast: codex receiver still produces Codex wake-on text
-    const codexOut = await tools.send(baseSend({ to: 'owner/mac-b/codex/kb', wake: true }), { chat: null });
+    // Contrast: a codex receiver gives the Codex text
+    const codexOut = await tools.send(baseSend({ to: 'owner/mac-b/codex/kb' }), { chat: null });
     assert.equal(codexOut.status, 'published');
-    assert.equal(codexOut.text, `published; ${CODEX_WAKE}\nid: ${codexOut.messageId}`);
-  });
-
-  test('wake false and default omitted wake to copilot receiver return exact Copilot wake-off text with no bot wording', async (t) => {
-    const { tools } = toolsWorld(t);
-
-    for (const args of [
-      baseSend({ to: 'owner/mac-c/copilot/kb', wake: false }),
-      baseSend({ to: 'owner/mac-c/copilot/kb' }), // omitted wake defaults to false
-      baseSend({ to: 'owner/mac-c/copilot/kb/review', wake: false }),
-    ]) {
-      const out = await tools.send(args, { chat: null });
-      assert.equal(out.status, 'published', out.text);
-      assert.match(out.messageId, HEX32);
-      assert.equal(out.text, `published; ${COPILOT_QUIET}\nid: ${out.messageId}`);
-      assert.ok(!/\bbot\b/i.test(out.text), `no "bot" word: ${out.text}`);
-    }
-
-    // Contrast: codex receiver still produces Codex wake-off text
-    const codexOut = await tools.send(baseSend({ to: 'owner/mac-b/codex/kb', wake: false }), { chat: null });
-    assert.equal(codexOut.status, 'published');
-    assert.equal(codexOut.text, `published; ${CODEX_QUIET}\nid: ${codexOut.messageId}`);
+    assert.equal(codexOut.text, `published; ${CODEX_TOLD}\nid: ${codexOut.messageId}`);
   });
 });

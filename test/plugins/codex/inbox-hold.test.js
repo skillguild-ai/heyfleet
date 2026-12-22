@@ -6,7 +6,7 @@
 //   inbox read, after its notices are marked read; startCodexToolServer passes
 //   onInboxRead: (store, chat) => clearWake(store, chat) and no longer clears
 //   in onCall. Observable: a hold recorded after the read committed (but
-//   before the call returns) survives that call, and a further wake-on notice
+//   before the call returns) survives that call, and a further notice
 //   queues no second wake while it is held; a hold present when the read runs
 //   is cleared by it.
 // Spec: openspec/specs/harness-plugins/spec.md "Codex plugin in the Codex app" (at most
@@ -91,7 +91,7 @@ async function assertLateWakeHolds(w, seen) {
   assert.notEqual(wakeHold(w.ctx.store, 'chat-1'), null, 'its hold survives the inbox call');
   assert.ok(w.q.calls[1][1].startsWith(unreadLine(1, 'kb')), w.q.calls[1][1]);
 
-  // While that wake is outstanding, a further wake-on notice queues nothing.
+  // While that wake is outstanding, a further notice queues nothing.
   await w.ctx.seed([{ n: 3, toBot: 'kb', wake: true }], { now: Date.now() });
   assert.deepEqual(await w.wake(), [], 'no second wake while held');
   assert.equal(w.q.calls.length, 2);

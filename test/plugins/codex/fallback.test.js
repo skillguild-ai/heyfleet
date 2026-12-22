@@ -85,7 +85,7 @@ test('Codex hintFor and wakeDue route unknown names to main/home by default, and
     );
     assert.deepEqual(q.calls.map(([c]) => c), ['chat-main']);
 
-    // Wake-off notice -> hintFor routes to main/home only
+    // A notice after the wake -> hintFor routes to main/home only
     await ctx.seed([{ n: 2, toBot: 'ky', wake: false }], { now: NOW });
     assert.equal(hintFor({ input: hookInput({ session: 'chat-helper', transcriptPath: desktop }), env: {}, home, now: NOW }), '');
     assert.deepEqual(
@@ -223,31 +223,36 @@ test('Codex: fallback "triage" in config.json routes hint, wake, and inbox to tr
     assert.equal(ctx.store.db.prepare('SELECT state FROM messages WHERE message_id = ?').get(m1.id).state, 'unread');
     assert.ok((await inbox('chat-triage')).includes('BODY-triage-wake'), 'triage/home reads it');
 
-    // Wake-off hint goes to triage/home only
-    await seedNow([{ n: 2, toBot: 'kz', wake: false, body: 'BODY-triage-quiet' }]);
-    assert.equal(hint('chat-ops'), '');
-    assert.equal(hint('chat-intake'), '');
-    assert.deepEqual(JSON.parse(hint('chat-triage')), hintObject(unreadLine(1, 'triage')));
-    assert.ok((await inbox('chat-triage')).includes('BODY-triage-quiet'));
+    // A notice for information goes the same way: triage/home is woken for it,
+    // and nobody gets a hint beside that wake.
+    await seedNow([{ n: 2, toBot: 'kz', wake: false, body: 'BODY-triage-info' }]);
+    await waitFor(() => q.calls.length >= 2, { timeoutMs: 10_000, what: 'triage/home wake for information' });
+    assert.equal(q.calls[1][0], 'chat-triage', `woken: ${JSON.stringify(q.calls.map(([c]) => c))}`);
+    assert.ok(q.calls[1][1].startsWith(unreadLine(1, 'triage')), q.calls[1][1]);
+    for (const chat of ['chat-ops', 'chat-intake', 'chat-triage']) assert.equal(hint(chat), '', chat);
+    assert.ok((await inbox('chat-triage')).includes('BODY-triage-info'));
 
     // Phase 2: live change config.json fallback from 'triage' to 'intake'
     writeConfig(b.home, { fallback: 'intake' });
 
     const [m3] = await seedNow([{ n: 3, toBot: 'ky', wake: true, body: 'BODY-intake-wake' }]);
-    await waitFor(() => q.calls.length >= 2, { timeoutMs: 10_000, what: 'intake/home wake after live reload' });
-    assert.equal(q.calls[1][0], 'chat-intake', `woken: ${JSON.stringify(q.calls.map(([c]) => c))}`);
-    assert.ok(q.calls[1][1].startsWith(unreadLine(1, 'intake')), q.calls[1][1]);
+    await waitFor(() => q.calls.length >= 3, { timeoutMs: 10_000, what: 'intake/home wake after live reload' });
+    assert.equal(q.calls[2][0], 'chat-intake', `woken: ${JSON.stringify(q.calls.map(([c]) => c))}`);
+    assert.ok(q.calls[2][1].startsWith(unreadLine(1, 'intake')), q.calls[2][1]);
 
     assert.ok(!(await inbox('chat-triage')).includes('BODY-intake-wake'), 'triage/home no longer fallback');
     assert.ok(!(await inbox('chat-ops')).includes('BODY-intake-wake'), 'ops/home still reads nothing');
     assert.equal(ctx.store.db.prepare('SELECT state FROM messages WHERE message_id = ?').get(m3.id).state, 'unread');
-    assert.ok((await inbox('chat-intake')).includes('BODY-intake-wake'), 'intake/home reads it');
 
-    // Wake-off hint after live reload goes to intake/home only
-    await seedNow([{ n: 4, toBot: 'kw', wake: false, body: 'BODY-intake-quiet' }]);
+    // Its wake is still outstanding, so the next notice brings no second one:
+    // the hint at a prompt goes to intake/home only.
+    await seedNow([{ n: 4, toBot: 'kw', wake: false, body: 'BODY-intake-info' }]);
     assert.equal(hint('chat-triage'), '');
     assert.equal(hint('chat-ops'), '');
-    assert.deepEqual(JSON.parse(hint('chat-intake')), hintObject(unreadLine(1, 'intake')));
+    assert.deepEqual(JSON.parse(hint('chat-intake')), hintObject(unreadLine(2, 'intake')));
+    const read = await inbox('chat-intake');
+    for (const body of ['BODY-intake-wake', 'BODY-intake-info']) assert.ok(read.includes(body), 'intake/home reads it');
+    assert.equal(q.calls.length, 3);
   } finally {
     intruder.release();
     client.end();
@@ -298,7 +303,7 @@ test('wakeDue mid-round fallback change during chat-alpha queue: wakes chat-alph
 });
 
 // Within one chat's selection transaction, the fallback
-// function is read ONCE and reused for both due (wake-on) and all unread counts.
+// function is read ONCE and reused for both the untried and all unread notices.
 test('wakeDue resolves fallback once per chat transaction and reuses it for both unread counts', async (t) => {
   const s = scratch(t, 'issue57-r1-once-');
   const home = path.join(s.dir, 'home');
@@ -307,8 +312,8 @@ test('wakeDue resolves fallback once per chat transaction and reuses it for both
   await setIdentity(ctx.store, 'chat-ops', 'ops');
   await ctx.seed([
     { n: 1, toBot: 'alpha', wake: true, body: 'for alpha' },
-    { n: 2, toBot: 'kx', wake: true, body: 'unknown wake-on' },
-    { n: 3, toBot: 'ky', wake: false, body: 'unknown wake-off' },
+    { n: 2, toBot: 'kx', wake: true, body: 'unknown one' },
+    { n: 3, toBot: 'ky', wake: false, body: 'unknown for information' },
   ]);
 
   let reads = 0;

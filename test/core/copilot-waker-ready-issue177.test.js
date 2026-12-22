@@ -81,7 +81,7 @@ const rows = (store) => {
   return rest;
 };
 
-test('ready is not asked when no wake would be tried: no notice, only wake-off ones, one for no chat, one expired, one read, one already tried, or a wake outstanding', T, async (t) => {
+test('ready is not asked when no wake would be tried: no notice, one for no chat, one expired, one read, one already tried, or a wake outstanding', T, async (t) => {
   const w = await world(t);
   const r = readyRecorder(true);
   const q = sendRecorder(true);
@@ -92,8 +92,6 @@ test('ready is not asked when no wake would be tried: no notice, only wake-off o
     assert.deepEqual(snapshot(w.store), before, `${what}: nothing written`);
   };
   await none('no notice');
-  await w.ctx.seed([{ n: 1, toBot: 'kb', wake: false }]);
-  await none('only a wake-off notice');
   await w.ctx.seed([{ n: 2, toBot: 'nobody', wake: true }]);
   await none('a notice for no chat');
   await w.ctx.seed([{ n: 3, toBot: 'kb', wake: true }]);
@@ -116,7 +114,7 @@ test('ready is not asked when no wake would be tried: no notice, only wake-off o
 
 test('ready is asked before anything is written; its yes gives exactly the wake that there is without ready', T, async (t) => {
   const w = await world(t);
-  const [on, off] = await w.ctx.seed([{ n: 1, toBot: 'kb', wake: true }, { n: 2, toBot: 'kb', wake: false }]);
+  const [expects, forInfo] = await w.ctx.seed([{ n: 1, toBot: 'kb', wake: true }, { n: 2, toBot: 'kb', wake: false }]);
   const before = snapshot(w.store);
   const seen = [];
   const q = sendRecorder(() => {
@@ -131,21 +129,22 @@ test('ready is asked before anything is written; its yes gives exactly the wake 
   assert.deepEqual(await w.wake(q.send, r.ready), [{ bot: 'kb', chat: 'chat-1', ok: true }]);
   assert.deepEqual(seen, ['ready', 'send']);
   assert.deepEqual(q.calls, [['chat-1', line('kb', 2)]]);
-  assert.equal(w.attempts(on.id), 1);
-  assert.equal(w.attempts(off.id), 0);
-  assert.deepEqual(w.claimed(), [on.id, off.id].sort());
+  assert.equal(w.attempts(expects.id), 1);
+  assert.equal(w.attempts(forInfo.id), 1);
+  assert.deepEqual(w.claimed(), [expects.id, forInfo.id].sort());
   assert.deepEqual(w.wakeHold(w.store, 'chat-1'), { chat: 'chat-1', at: NOW });
 });
 
 test('while ready says no, or throws, nothing is sent and nothing is written (no attempt, no claim, no hold), round after round; the first yes gives one wake', T, async (t) => {
   const noes = [
-    ['false', () => false],
-    ['a rejection', async () => { throw new Error('ps failed'); }],
+    ['false', () => false, true],
+    ['false, for a notice for information', () => false, false],
+    ['a rejection', async () => { throw new Error('ps failed'); }, true],
   ];
-  for (const [what, no] of noes) {
+  for (const [what, no, wake] of noes) {
     await t.test(what, async (st) => {
       const w = await world(st);
-      const [a] = await w.ctx.seed([{ n: 1, toBot: 'kb', wake: true }]);
+      const [a] = await w.ctx.seed([{ n: 1, toBot: 'kb', wake }]);
       const before = snapshot(w.store);
       const q = sendRecorder(true);
       const r = readyRecorder(no);

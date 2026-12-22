@@ -5,7 +5,8 @@
 //
 // Spec: openspec/specs/harness-plugins/spec.md "Antigravity plugin in the desktop app
 //   only" (scenarios "Idle chat, wake on", "Closed chat"), "Names, not bots";
-//   docs/design.md "Each plugin" (Antigravity wake-on, claim and send).
+//   openspec/specs/message-delivery/spec.md "Every notice wakes its chat";
+//   docs/design.md "Each plugin" (Antigravity: the wake, claim and send).
 
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
@@ -328,14 +329,14 @@ test('checkChat error does not call sendMessage, records attempt, does not hold 
   assert.equal(check.calls.length, 1);
 });
 
-test('open idle chat with wake-on notice: checks chat, claims, sends fixed hint, and PreInvocation at invocationNum 0 does NOT double-hint', async (t) => {
-  const { wakeDue } = await loadWaker();
+test('open idle chat with a notice and one for information: checks chat, claims both, sends one fixed hint that counts both, and PreInvocation at invocationNum 0 does NOT double-hint', async (t) => {
+  const { wakeDue, CHANNEL } = await loadWaker();
   const { preInvocationFor } = await loadPreInvocation();
   const w = world(t);
   w.take('conv-1', 'kb');
   const [m1, m2] = await w.ctx.seed([
     { n: 1, toBot: 'kb', wake: true, body: 'WAKE-BODY-1' },
-    { n: 2, toBot: 'kb', wake: false, body: 'QUIET-BODY-2' },
+    { n: 2, toBot: 'kb', wake: false, body: 'INFO-BODY-2' },
   ]);
 
   const check = checkRecorder({ status: 'open', runState: 'IDLE' });
@@ -351,7 +352,8 @@ test('open idle chat with wake-on notice: checks chat, claims, sends fixed hint,
   assert.deepEqual(check.calls, ['conv-1']);
   assert.equal(send.calls.length, 1);
   assert.equal(send.calls[0][0], 'conv-1');
-  assertWakeText(send.calls[0][1], 2, 'kb', ['WAKE-BODY-1', 'QUIET-BODY-2']);
+  assertWakeText(send.calls[0][1], 2, 'kb', ['WAKE-BODY-1', 'INFO-BODY-2']);
+  assert.deepEqual([m1, m2].map((m) => attemptCount(w.ctx.store, { messageId: m.id, chat: 'conv-1', channel: CHANNEL })), [1, 1], 'one attempt for each');
 
   // PreInvocation at invocationNum 0 right after the wake must NOT double-hint.
   assert.equal(
@@ -365,34 +367,105 @@ test('open idle chat with wake-on notice: checks chat, claims, sends fixed hint,
   );
 });
 
-test('wake-off notice is never woken (checkChat and sendMessage not called) and is hinted at next PreInvocation', async (t) => {
+// Spec "A notice for information wakes too" and "A notice from before the
+// update": what an older version stored as quiet has the same column.
+test('a notice for information wakes an open idle chat like any other, once, and the next PreInvocation does not hint it again', async (t) => {
   const { wakeDue } = await loadWaker();
   const { preInvocationFor } = await loadPreInvocation();
   const w = world(t);
   w.take('conv-1', 'kb');
-  await w.ctx.seed([{ n: 1, toBot: 'kb', wake: false }]);
+  const [made] = await w.ctx.seed([{ n: 1, toBot: 'kb', wake: false, body: 'INFO-ONLY-BODY' }]);
 
   const check = checkRecorder({ status: 'open', runState: 'IDLE' });
   const send = sendRecorder(true);
-  assert.deepEqual(
-    await wakeDue(w.ctx.store, { lease: w.ctx.lease, checkChat: check.checkChat, sendMessage: send.sendMessage, now: NOW, log: () => {} }),
-    [],
-  );
-  assert.deepEqual(check.calls, [], 'checkChat not called when no wake-on notice is due');
-  assert.deepEqual(send.calls, []);
+  const round = (now) => wakeDue(w.ctx.store, { lease: w.ctx.lease, checkChat: check.checkChat, sendMessage: send.sendMessage, now, log: () => {} });
+  assert.deepEqual(await round(NOW), [{ name: 'kb', chat: 'conv-1', ok: true }]);
+  assert.deepEqual(send.calls.map(([chat]) => chat), ['conv-1']);
+  assertWakeText(send.calls[0][1], 1, 'kb', ['INFO-ONLY-BODY']);
+  assert.deepEqual(await round(NOW + 1000), [], 'one attempt');
+  assert.deepEqual(check.calls, ['conv-1']);
+  assert.equal(send.calls.length, 1);
 
-  assert.deepEqual(
-    JSON.parse(preInvocationFor({ input: preInvocationInput({ conversationId: 'conv-1', invocationNum: 0 }), env: {}, home: w.home, now: NOW + 100 })),
-    hintEnvelope(unreadLine(1, 'kb')),
+  assert.equal(
+    preInvocationFor({ input: preInvocationInput({ conversationId: 'conv-1', invocationNum: 0 }), env: {}, home: w.home, now: NOW + 2000 }),
+    '{}',
   );
+  assert.deepEqual(readInbox(w.ctx.store, { chat: 'conv-1', now: NOW + 3000 }).map((x) => x.messageId), [made.id], 'unread until the chat reads it');
 });
 
-test('definite sendMessage failure (false) releases fresh claim so PreInvocation still hints at next turn', async (t) => {
+// No wake goes out when every untried notice was hinted in that chat already,
+// and then nothing else changes. An older notice, whose own wake failed after
+// that hint, has no claim: the round must not take one, or its hint is lost.
+for (const [what, wake] of [['a notice', true], ['a notice for information', false]]) {
+  test(`${what} was hinted while the wake of an older one ran, and that wake then failed: no wake goes out, and the older one keeps its hint`, async (t) => {
+    const { wakeDue } = await loadWaker();
+    const { preInvocationFor } = await loadPreInvocation();
+    const w = world(t);
+    w.take('conv-1', 'kb');
+    const hint = (now) => JSON.parse(preInvocationFor({ input: preInvocationInput({ conversationId: 'conv-1', invocationNum: 0 }), env: {}, home: w.home, now }));
+    const claimed = () => w.ctx.store.db.prepare('SELECT message_id FROM announced').all().map((r) => r.message_id);
+    const check = checkRecorder({ status: 'open', runState: 'IDLE' });
+    await w.ctx.seed([{ n: 1, toBot: 'kb', wake: true }]);
+    let newer;
+    const send = sendRecorder(async () => {
+      [newer] = await w.ctx.seed([{ n: 2, toBot: 'kb', wake }], { now: NOW + 100 });
+      assert.deepEqual(hint(NOW + 200), hintEnvelope(unreadLine(2, 'kb')), 'set-up: a turn hints the newer one');
+      return false;
+    });
+    const round = (now) => wakeDue(w.ctx.store, { lease: w.ctx.lease, checkChat: check.checkChat, sendMessage: send.sendMessage, now, log: () => {} });
+    assert.deepEqual(await round(NOW), [{ name: 'kb', chat: 'conv-1', ok: false }], 'set-up: the wake of the older one failed');
+    assert.deepEqual(claimed(), [newer.id], 'set-up: only the newer one is claimed');
+
+    for (const later of [1000, 2000]) assert.deepEqual(await round(NOW + later), []);
+    assert.equal(send.calls.length, 1, 'no further wake');
+    assert.deepEqual(claimed(), [newer.id], 'the older one is not claimed');
+    assert.deepEqual(hint(NOW + 3000), hintEnvelope(unreadLine(2, 'kb')), 'the older one is hinted at the next turn');
+    assert.deepEqual(hint(NOW + 4000), {}, 'once');
+  });
+}
+
+// The look at the chat takes up to 10 s. A turn that starts meanwhile gives the
+// hint and claims the notice, so a wake after it would tell the chat twice.
+for (const [what, wake] of [['a notice', true], ['a notice for information', false]]) {
+  test(`${what} is hinted by a turn that starts while checkChat runs: no wake goes out, then or later, and it is not hinted again`, async (t) => {
+    const { wakeDue } = await loadWaker();
+    const { preInvocationFor } = await loadPreInvocation();
+    const w = world(t);
+    w.take('conv-1', 'kb');
+    const [made] = await w.ctx.seed([{ n: 1, toBot: 'kb', wake }]);
+    const hint = (now) => JSON.parse(preInvocationFor({ input: preInvocationInput({ conversationId: 'conv-1', invocationNum: 0 }), env: {}, home: w.home, now }));
+    const claimed = () => w.ctx.store.db.prepare('SELECT message_id, chat_id FROM announced').all().map((r) => [r.message_id, r.chat_id]);
+    const looking = Promise.withResolvers();
+    const answer = Promise.withResolvers();
+    const checkChat = () => {
+      looking.resolve();
+      return answer.promise;
+    };
+    const send = sendRecorder(true);
+    const round = (now) => wakeDue(w.ctx.store, { lease: w.ctx.lease, checkChat, sendMessage: send.sendMessage, now, log: () => {} });
+
+    const first = round(NOW);
+    await Promise.race([looking.promise, first.then(() => assert.fail('set-up: the round ended without a look at the chat'))]);
+    assert.deepEqual(claimed(), [], 'set-up: not claimed before the hint');
+    assert.deepEqual(hint(NOW + 100), hintEnvelope(unreadLine(1, 'kb')), 'set-up: the turn gives the hint');
+    answer.resolve({ status: 'open', runState: 'IDLE' });
+
+    assert.deepEqual(await first, []);
+    assert.equal(send.calls.length, 0, 'no wake beside the hint');
+    assert.deepEqual(claimed(), [[made.id, 'conv-1']], 'the claim of the hint stays');
+    for (const later of [1000, 2000]) assert.deepEqual(await round(NOW + later), []);
+    assert.equal(send.calls.length, 0, 'no wake in a later round');
+    assert.deepEqual(hint(NOW + 3000), {}, 'hinted once');
+    assert.deepEqual(readInbox(w.ctx.store, { chat: 'conv-1', now: NOW + 4000 }).map((x) => x.messageId), [made.id], 'unread until the chat reads it');
+  });
+}
+
+for (const [what, wake] of [['a notice', true], ['a notice for information', false]]) test(`definite sendMessage failure (false) for ${what} releases fresh claim so PreInvocation still hints at next turn`, async (t) => {
   const { wakeDue } = await loadWaker();
   const { preInvocationFor } = await loadPreInvocation();
   const w = world(t);
   w.take('conv-1', 'kb');
-  await w.ctx.seed([{ n: 1, toBot: 'kb', wake: true, body: 'FAIL-BODY' }]);
+  await w.ctx.seed([{ n: 1, toBot: 'kb', wake, body: 'FAIL-BODY' }]);
 
   const check = checkRecorder({ status: 'open', runState: 'IDLE' });
   const send = sendRecorder(false);

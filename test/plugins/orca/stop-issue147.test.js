@@ -676,7 +676,7 @@ test('startWaker.stop() never rejects: also when the round fails and onError thr
 
 // ------------------------------------------------------------ the mailroom, in this process
 
-// startOrcaMailroom over a store in which two wake-on notices for kb wait.
+// startOrcaMailroom over a store in which two notices for kb wait.
 async function mailroom(t, { sleepSeconds = 0, orca, openTerminal, closeTerminal } = {}) {
   const term = terminals(t);
   const s = scratch(t, 'issue147-stop-');

@@ -4,12 +4,13 @@
 //   - a notice routed to a bot's home goes to its Home Chat (deliver with
 //     chatId null); claims and attempts for home are keyed orca-home:<bot>;
 //     a notice for a name that is no Orca bot goes to the fallback's home;
-//   - each current wake-on notice is delivered once to the chat the routing
+//   - each current notice, one for information too (sent with fyi, stored with
+//     wake: false), is delivered once to the chat the routing
 //     picks, with the inbox wrapping of that notice as text;
 //   - delivered -> read; refused or failed -> unread, claim released;
 //     uncertain -> unread, claim kept, one log line; never twice to the same
 //     chat (attempts per message, chat and channel);
-//   - never wake-off, expired or non-friend notices; nothing without the
+//   - never expired or non-friend notices; nothing without the
 //     lease; a named chat of a bot that is no Orca bot: failed,
 //     released, unread. startWaker runs syncHomes and wakeDue each round.
 // Spec: openspec/specs/harness-plugins/spec.md "Orca plugin is Orca's mailroom"
@@ -77,7 +78,7 @@ const announced = (store, id, chat) => announcedRows(store).some((r) => r.messag
 // ------------------------------------------------------------ where it goes, with what text
 
 // Spec scenario "Notice to an Orca bot".
-test('a wake-on notice for kb goes to kb\'s Home Chat (chatId null, kb\'s id and folder) with its inbox text, and is then read', async (t) => {
+test('a notice for kb goes to kb\'s Home Chat (chatId null, kb\'s id and folder) with its inbox text, and is then read', async (t) => {
   const w = world(t);
   const [made] = await w.ctx.seed([{ n: 1, toBot: 'kb', wake: true, body: 'tests pass, see PR #4' }]);
   const texts = w.textsFor('orca-home:kb', 'kb');
@@ -127,7 +128,7 @@ test('with kb/review held by an Orca chat: a notice for kb/review goes to that c
   assert.equal(sorted.length, 3, 'each notice once');
 });
 
-test('two wake-on notices for kb are two mails, each with its own text only', async (t) => {
+test('two notices for kb are two mails, each with its own text only', async (t) => {
   const w = world(t);
   const made = await w.ctx.seed([
     { n: 1, toBot: 'kb', wake: true, body: 'first body' },
@@ -247,16 +248,44 @@ test('a delivered notice for kb is not read by kb/review, and a refused one for 
   assert.equal(messageState(w.ctx.store, made[1].id), 'read');
 });
 
-// ------------------------------------------------------------ what is never delivered
+// ------------------------------------------------------------ notices for information
 
-test('a wake-off notice is never delivered and stays unread for inbox', async (t) => {
+const FYI = 'For your information: the sender expects nothing back, so do not answer. If you waited for this, go on with your work.';
+
+// Spec "A notice for information wakes too", "For information", "Something is
+// expected". Orca has no hint, so a notice that brings no mail is told to nobody.
+test('a notice for information is mailed like any other, one mail each, and only its mail says that nothing is expected', async (t) => {
+  const w = world(t);
+  const made = await w.ctx.seed([
+    { n: 1, toBot: 'kb', wake: false, body: 'the build is done' },
+    { n: 2, toBot: 'kb', wake: true, body: 'please review' },
+  ]);
+  const result = await w.wake(w.deliverer());
+  assert.deepEqual([...result].sort(byId), made.map((m) => ({ bot: 'kb', chat: 'orca-home:kb', messageId: m.id, outcome: 'delivered' })).sort(byId));
+  assert.deepEqual(w.calls.map((c) => [c.botId, c.chatId]), [[KB_ID, null], [KB_ID, null]]);
+  const linesOf = (body) => w.calls.find((c) => c.text.endsWith(body)).text.split('\n');
+  const [infoHead, ...info] = linesOf('the build is done');
+  assert.ok(infoHead.startsWith('[heyfleet notice — from '), infoHead);
+  assert.deepEqual(info, [FYI, WRAP, 'the build is done']);
+  const [otherHead, ...other] = linesOf('please review');
+  assert.ok(otherHead.startsWith('[heyfleet notice — from '), otherHead);
+  assert.deepEqual(other, [WRAP, 'please review'], 'nothing about what is expected');
+  for (const m of made) assert.equal(messageState(w.ctx.store, m.id), 'read');
+  assert.deepEqual(await w.wake(w.deliverer(), { now: NOW + 1000 }), [], 'each once');
+});
+
+test('a notice for information alone, which Orca refuses: one mail tried, its claim released, and it stays unread for inbox', async (t) => {
   const w = world(t);
   const [made] = await w.ctx.seed([{ n: 1, toBot: 'kb', wake: false }]);
-  for (let i = 0; i < 3; i++) assert.deepEqual(await w.wake(w.deliverer(), { now: NOW + i * 1000 }), []);
-  assert.deepEqual(w.calls, []);
-  assert.deepEqual(announcedRows(w.ctx.store), [], 'not claimed');
+  const refuse = w.deliverer({ outcome: 'refused', errorCode: 'runtime_error' });
+  assert.deepEqual(await w.wake(refuse), [{ bot: 'kb', chat: 'orca-home:kb', messageId: made.id, outcome: 'refused' }]);
+  assert.deepEqual(await w.wake(refuse, { now: NOW + 1000 }), []);
+  assert.equal(w.calls.length, 1);
+  assert.deepEqual(announcedRows(w.ctx.store), []);
   assert.deepEqual(readInbox(w.ctx.store, { chat: 'orca-home:kb', now: NOW + 5000 }).map((n) => n.messageId), [made.id]);
 });
+
+// ------------------------------------------------------------ what is never delivered
 
 test('expired and non-friend notices are not delivered (a due one beside them is)', async (t) => {
   const cases = [

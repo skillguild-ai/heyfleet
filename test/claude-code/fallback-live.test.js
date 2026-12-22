@@ -123,12 +123,12 @@ test('Claude Code: fallback "triage" gets unknown names in promptHook, waiter, a
   assert.ok((await textAs(ctx, srv, 'chat-triage', 'inbox', {})).includes(body1), 'triage/home reads it');
   assert.equal(db.stateOf(id1), 'read');
 
-  // Phase 1 wake-off hint also goes only to triage/home
-  const id1Off = await db.put({ bot: 'kx', wake: false, body: 'BODY-phase-1-quiet' });
-  assert.equal(await prompt('chat-ops'), '', 'ops/home gets no quiet hint');
-  assert.equal(await prompt('chat-triage'), promptHint('triage', 1), 'triage/home gets quiet hint');
-  assert.ok((await textAs(ctx, srv, 'chat-triage', 'inbox', {})).includes('BODY-phase-1-quiet'));
-  assert.equal(db.stateOf(id1Off), 'read');
+  // The hint at a prompt also goes only to triage/home (its waiter has ended)
+  const id1b = await db.put({ bot: 'kx', wake: false, body: 'BODY-phase-1-prompt' });
+  assert.equal(await prompt('chat-ops'), '', 'ops/home gets no hint at its prompt');
+  assert.equal(await prompt('chat-triage'), promptHint('triage', 1), 'triage/home gets the hint at its prompt');
+  assert.ok((await textAs(ctx, srv, 'chat-triage', 'inbox', {})).includes('BODY-phase-1-prompt'));
+  assert.equal(db.stateOf(id1b), 'read');
 
   // Phase 2: live change of config.json fallback from 'triage' to 'intake'
   writeConfig(ctx, { fallback: 'intake' });
@@ -148,8 +148,8 @@ test('Claude Code: fallback "triage" gets unknown names in promptHook, waiter, a
   assert.ok((await textAs(ctx, srv, 'chat-intake', 'inbox', {})).includes(body2), 'intake/home reads it');
   assert.equal(db.stateOf(id2), 'read');
 
-  // Phase 2 wake-off hint goes only to intake/home
-  await db.put({ bot: 'kz', wake: false, body: 'BODY-phase-2-quiet' });
+  // Phase 2: the hint at a prompt goes only to intake/home
+  await db.put({ bot: 'kz', wake: false, body: 'BODY-phase-2-prompt' });
   assert.equal(await prompt('chat-triage'), '');
   assert.equal(await prompt('chat-ops'), '');
   assert.equal(await prompt('chat-intake'), promptHint('intake', 1));

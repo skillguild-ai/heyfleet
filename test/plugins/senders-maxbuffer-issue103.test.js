@@ -333,10 +333,10 @@ test('Antigravity wakeDue keeps announced claims and unread notice when agentapi
     [wakeNotice.id, passiveNotice.id].sort(),
     'claims in announced must stay after maxBuffer overflow',
   );
-  assert.equal(
-    attemptCount(ctx.store, { messageId: wakeNotice.id, chat, channel: ANTIGRAVITY_CHANNEL }),
-    1,
-    'attempt count must be 1',
+  assert.deepEqual(
+    [wakeNotice, passiveNotice].map((n) => attemptCount(ctx.store, { messageId: n.id, chat, channel: ANTIGRAVITY_CHANNEL })),
+    [1, 1],
+    'attempt count must be 1, for the notice for information too',
   );
   assert.deepEqual(
     listUnread(ctx.store, { chat, now: NOW }).map((n) => n.messageId).sort(),
@@ -393,10 +393,10 @@ test('Codex wakeDue keeps announced claims, wake hold, and unread notice when co
     { chat, at: NOW },
     'wake hold must stay after maxBuffer overflow',
   );
-  assert.equal(
-    attemptCount(ctx.store, { messageId: wakeNotice.id, chat, channel: 'queue' }),
-    1,
-    'attempt count must be 1',
+  assert.deepEqual(
+    [wakeNotice, passiveNotice].map((n) => attemptCount(ctx.store, { messageId: n.id, chat, channel: 'queue' })),
+    [1, 1],
+    'attempt count must be 1, for the notice for information too',
   );
   assert.deepEqual(
     listUnread(ctx.store, { chat, now: NOW }).map((n) => n.messageId).sort(),
@@ -453,10 +453,10 @@ test('Copilot wakeDue keeps announced claims, wake hold, and unread notice when 
     { chat, at: NOW },
     'wake hold must stay after maxBuffer overflow',
   );
-  assert.equal(
-    attemptCount(ctx.store, { messageId: wakeNotice.id, chat, channel: 'send' }),
-    1,
-    'attempt count must be 1',
+  assert.deepEqual(
+    [wakeNotice, passiveNotice].map((n) => attemptCount(ctx.store, { messageId: n.id, chat, channel: 'send' })),
+    [1, 1],
+    'attempt count must be 1, for the notice for information too',
   );
   assert.deepEqual(
     listUnread(ctx.store, { chat, now: NOW }).map((n) => n.messageId).sort(),

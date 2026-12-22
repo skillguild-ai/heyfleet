@@ -19,7 +19,7 @@ import { waitFor, sleep } from '../../core/helpers/procs.js';
 import { certs } from '../../core/helpers/messages.js';
 import { CHAT_1, CHAT_2, appAncestry, loadSessionStart, lookups, sessionStartInput, setIdentity } from '../copilot/helpers.js';
 import { sendRecorder } from '../copilot/waker-helpers.js';
-import { STEADY, copilotWorld, leaseHolder, noticeState, withServers } from '../copilot/server-helpers.js';
+import { STEADY, copilotWorld, holdOf, leaseHolder, noticeState, withServers } from '../copilot/server-helpers.js';
 import { FAST, TOKENS, pluginDir, within } from './helpers.js';
 import { publish, storedCount, wakeLine } from './copilot-helpers.js';
 
@@ -191,12 +191,24 @@ test('while the app is closed the child stores notices; the app opens and a chat
   assert.equal(await w.sessionStart(CHAT_2), '{}');
 });
 
-test('a wake-off notice that the child stored is hinted once, when its chat starts', T, async (t) => {
+test('a notice for information that the child stored wakes its chat, which is told once: no hint beside the wake when it starts', T, async (t) => {
   const w = await world(t);
   const child = await w.child();
-  const ids = await w.publish([{ n: 1, toBot: 'kb', wake: false }]);
-  await w.stored(ids);
+  const [id] = await w.publish([{ n: 1, toBot: 'kb', wake: false }]);
+  await waitFor(() => child.sent.length > 0, { timeoutMs: LONG, what: 'the wake' });
+  assert.equal(await w.sessionStart(CHAT_1), '{}');
+  assert.deepEqual(child.sent, [[CHAT_1, wakeLine('kb', 1)]]);
+  assert.equal(noticeState(w.store, id), 'unread');
+});
+
+test('a wake for a notice for information that definitely failed: the chat is hinted once, when it starts', T, async (t) => {
+  const w = await world(t);
+  const refused = sendRecorder(false);
+  await w.child({ send: refused.send });
+  const [id] = await w.publish([{ n: 1, toBot: 'kb', wake: false }]);
+  await waitFor(() => refused.calls.length > 0 && holdOf(w.store, CHAT_1) === null, { timeoutMs: LONG, what: 'the failed wake to be given back' });
   assert.equal(JSON.parse(await w.sessionStart(CHAT_1)).additionalContext, 'heyfleet: 1 unread for kb');
   assert.equal(await w.sessionStart(CHAT_1), '{}');
-  assert.deepEqual(child.sent, []);
+  assert.equal(refused.calls.length, 1, 'tried once');
+  assert.equal(w.attempts(id, CHAT_1), 1);
 });

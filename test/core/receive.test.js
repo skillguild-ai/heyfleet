@@ -114,8 +114,8 @@ test('a notice from a friend is stored unread with every field of its row', asyn
   }, 'messages row');
 });
 
-// wake INTEGER, 1 for wake on.
-test('a wake-on notice is stored with wake 1', async (t) => {
+// The column wake: 1, the sender expects something; 0, for information (the row above).
+test('a notice whose sender expects something is stored with wake 1', async (t) => {
   const ctx = setup(t);
   befriend(ctx.store, B);
   const m = notice({ n: 2, wake: true });
@@ -2055,7 +2055,7 @@ test('receiveBatch with a deadline: messages not started by then are temporary "
 // ---------------------------------------------------------------- a store made by main
 
 // Reproduction: a store.db made by main lacks the new columns.
-test('a store made by main opens, stores a notice and serves a wake-only claim; it opens again', async (t) => {
+test('a store made by main opens, stores a notice and serves a claim; it opens again', async (t) => {
   const s = scratch(t, 'issue13-main-');
   const file = path.join(s.dir, 'store.db');
   const old = new DatabaseSync(file);
@@ -2072,7 +2072,7 @@ test('a store made by main opens, stores a notice and serves a wake-only claim; 
   const out = await receiveBatch({ s, file, store, lease }, fakePubSub(), [notice({ n: 1, wake: true }).pulled]);
   assertFields(out.results[0], { result: 'stored' }, 'the notice');
   assert.deepEqual(
-    notices.claimAnnouncements(store, { chat: 'chat-1', now: NOW, wakeOnly: true }),
+    notices.claimAnnouncements(store, { chat: 'chat-1', now: NOW }),
     { claimed: 1, unread: 1, hint: 'heyfleet: 1 unread for kb' },
   );
   const again = openStore(file);

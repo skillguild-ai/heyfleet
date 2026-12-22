@@ -1,8 +1,9 @@
 // Tests for Copilot's waker, core/copilot-waker.js: APP_EXECUTABLE, wakeMessage, wakeHold,
 // clearWake, wakeDue, startWaker, copilotSend.
 //
-// Requirement: docs/design.md "Copilot plugin (2026-12-20)", bullet "Wake road and fallback" (wake-on, outcomes,
-// wake-off and fallback). Pattern: plugins/codex/scripts/waker.js, with these
+// Requirement: docs/design.md "Copilot plugin (2026-12-20)", bullet "Wake road and fallback" (outcomes and
+// fallback), and openspec/specs/message-delivery/spec.md "Every notice wakes its chat": the byte that
+// says whether the sender expects something (`wake` in the seeds below) makes no difference here. Pattern: plugins/codex/scripts/waker.js, with these
 // differences pinned here:
 // - the channel for attempts is 'send'; the hold key is copilot-wake-chat:<chat>;
 // - copilotSend runs only the exact app executable, with
@@ -244,7 +245,7 @@ test('copilotSend refuses an unsafe chat id (empty, a leading -, not a string): 
 
 // ============================================================ wakeDue: the send
 
-test('a wake-on notice runs github session send for the chat holding the name, no shell, exact args, the fixed line and no notice text', async (t) => {
+test('a notice runs github session send for the chat holding the name, no shell, exact args, the fixed line and no notice text', async (t) => {
   const w = world(t);
   await w.take('chat-1', 'kb');
   await w.ctx.seed([
@@ -305,19 +306,45 @@ test('two names are each woken once, in their own chats, with their own counts',
   assert.equal(sent['chat-z'], fixedLine('zeta', 2));
 });
 
-test('a wake-off notice is never sent; beside a later wake-on notice it is counted in N', async (t) => {
+// spec "A notice for information wakes too" and "A notice from before the
+// update": both are rows with 0 in the column.
+test('a notice for information, or one an older version stored as quiet, wakes as any other: one send, one attempt, claimed and held, never again', async (t) => {
   const w = world(t);
   await w.take('chat-1', 'kb');
-  const [off] = await w.ctx.seed([{ n: 1, toBot: 'kb', wake: false }]);
+  const [info] = await w.ctx.seed([{ n: 1, toBot: 'kb', wake: false, body: 'merged, all done' }]);
+  assert.equal(w.store.db.prepare('SELECT wake FROM messages').get().wake, 0, 'set-up: 0 in the column');
   const q = sendRecorder(true);
-  for (let i = 0; i < 3; i++) assert.deepEqual(await w.wake(q.send, { now: NOW + i * 1000 }), []);
-  assert.deepEqual(q.calls, []);
-  assert.equal(w.attempts(off.id, 'chat-1'), 0, 'no send attempt for a wake-off notice');
-  assert.equal(W().wakeHold(w.store, 'chat-1'), null, 'no hold');
-  assert.deepEqual(w.claimed('chat-1'), [], 'nothing claimed by the waker for a wake-off notice alone');
-  await w.ctx.seed([{ n: 2, toBot: 'kb', wake: true }], { now: NOW });
-  assert.deepEqual(await w.wake(q.send, { now: NOW + 5000 }), [{ bot: 'kb', chat: 'chat-1', ok: true }]);
+  assert.deepEqual(await w.wake(q.send), [{ bot: 'kb', chat: 'chat-1', ok: true }]);
+  assert.deepEqual(q.calls, [['chat-1', fixedLine('kb', 1)]], 'the same fixed line, no notice text');
+  assert.equal(w.attempts(info.id, 'chat-1'), 1);
+  assert.deepEqual(w.claimed('chat-1'), [info.id]);
+  assert.deepEqual(W().wakeHold(w.store, 'chat-1'), { chat: 'chat-1', at: NOW });
+  assert.equal(w.sessionStart('chat-1', NOW + 500).hint, null, 'told once: no hint after the wake');
+  assert.deepEqual(await w.wake(q.send, { now: NOW + FIFTEEN_MINUTES + 1 }), [], 'one attempt, also after the hold');
+  assert.equal(q.calls.length, 1);
+});
+
+test('a notice for information and one that expects something come with one wake that counts both, one attempt each', async (t) => {
+  const w = world(t);
+  await w.take('chat-1', 'kb');
+  const made = await w.ctx.seed([{ n: 1, toBot: 'kb', wake: false }, { n: 2, toBot: 'kb', wake: true }]);
+  const q = sendRecorder(true);
+  assert.deepEqual(await w.wake(q.send), [{ bot: 'kb', chat: 'chat-1', ok: true }]);
   assert.deepEqual(q.calls, [['chat-1', fixedLine('kb', 2)]]);
+  for (const { id } of made) assert.equal(w.attempts(id, 'chat-1'), 1);
+});
+
+test('a notice for information that comes while a wake is outstanding waits for the hold, then wakes', async (t) => {
+  const w = world(t);
+  await w.take('chat-1', 'kb');
+  await w.ctx.seed([{ n: 1, toBot: 'kb', wake: true }]);
+  const q = sendRecorder(true);
+  assert.deepEqual(await w.wake(q.send), [{ bot: 'kb', chat: 'chat-1', ok: true }]);
+  const [info] = await w.ctx.seed([{ n: 2, toBot: 'kb', wake: false }], { now: NOW + 1000 });
+  assert.deepEqual(await w.wake(q.send, { now: NOW + 2000 }), [], 'held');
+  assert.equal(w.attempts(info.id, 'chat-1'), 0, 'its try is not used up');
+  assert.deepEqual(await w.wake(q.send, { now: NOW + FIFTEEN_MINUTES }), [{ bot: 'kb', chat: 'chat-1', ok: true }]);
+  assert.deepEqual(q.calls[1], ['chat-1', fixedLine('kb', 2)]);
 });
 
 test('notices routed to no chat are never sent; a chat that takes the name later is woken for them', async (t) => {
@@ -382,7 +409,7 @@ test('the hold is stored under state key copilot-wake-chat:<chat> (not Codex\'s 
   assert.deepEqual(await w.wake(q.send, { now: NOW + 2000, holdMs: BIG_HOLD }), [{ bot: 'kb', chat: 'chat-1', ok: true }], 'no row: no hold');
 });
 
-test('clearWake ends one chat\'s hold so a fresh wake-on notice wakes at once; with a value, only while the hold is still that one', async (t) => {
+test('clearWake ends one chat\'s hold so a fresh notice wakes at once; with a value, only while the hold is still that one', async (t) => {
   const { wakeHold, clearWake } = W();
   const w = world(t);
   await w.take('chat-1', 'kb');
@@ -473,7 +500,7 @@ test('waker before sessionStart: a later sessionStart claim does not hint the no
   ]);
   const q = sendRecorder(true);
   assert.deepEqual(await w.wake(q.send), [{ bot: 'kb', chat: 'chat-1', ok: true }]);
-  assert.deepEqual(w.claimed('chat-1'), ids(a, b), 'every unread notice for the chat is reserved, the wake-off one too');
+  assert.deepEqual(w.claimed('chat-1'), ids(a, b), 'every unread notice for the chat is reserved');
 
   const first = w.sessionStart('chat-1', NOW + 1000);
   assert.equal(first.claimed, 0, 'nothing to claim: the wake reserved both');
@@ -503,44 +530,74 @@ test('a sessionStart while the send is outstanding finds nothing to claim; a not
   assert.equal(next.hint, unreadLine(2, 'kb'));
 });
 
-test('sessionStart before the waker: its claimed wake-on notice is not sent, no hold is set, and an unannounced wake-off notice beside it is left free', async (t) => {
-  const { wakeHold } = W();
-  const w = world(t);
-  await w.take('chat-1', 'kb');
-  const [on] = await w.ctx.seed([{ n: 1, toBot: 'kb', wake: true }]);
-  const hinted = w.sessionStart('chat-1', NOW);
-  assert.equal(hinted.claimed, 1, 'set-up: sessionStart hinted the wake-on notice');
-  assert.equal(w.attempts(on.id, 'chat-1'), 0, 'set-up: no send attempt yet');
-  const [off] = await w.ctx.seed([{ n: 2, toBot: 'kb', wake: false }], { now: NOW });
-
-  const q = sendRecorder(true);
-  assert.deepEqual(await w.wake(q.send, { now: NOW + 1000 }), [], 'no send dispatched');
-  assert.deepEqual(q.calls, [], 'nothing sent');
-  assert.equal(wakeHold(w.store, 'chat-1'), null, 'no hold');
-  assert.deepEqual(w.claimed('chat-1'), [on.id], 'the wake-off reservation was rolled back');
-
-  // A second poll changes nothing either.
-  assert.deepEqual(await w.wake(q.send, { now: NOW + 2000 }), []);
-  assert.deepEqual(q.calls, []);
-  assert.deepEqual(w.claimed('chat-1'), [on.id]);
-
-  // The next claim hints the wake-off notice.
-  const next = w.sessionStart('chat-1', NOW + 3000);
-  assert.equal(next.claimed, 1);
-  assert.equal(next.hint, unreadLine(2, 'kb'));
-  assert.deepEqual(w.claimed('chat-1'), ids(on, off));
+test('sessionStart before the waker: its claimed notice is not sent and no hold is set', async (t) => {
+  for (const wake of [true, false]) {
+    await t.test(wake ? 'something expected' : 'for information', async (st) => {
+      const w = world(st);
+      await w.take('chat-1', 'kb');
+      const [made] = await w.ctx.seed([{ n: 1, toBot: 'kb', wake }]);
+      assert.equal(w.sessionStart('chat-1', NOW).claimed, 1, 'set-up: sessionStart hinted the notice');
+      assert.equal(w.attempts(made.id, 'chat-1'), 0, 'set-up: no send attempt yet');
+      const q = sendRecorder(true);
+      for (let i = 1; i <= 2; i++) assert.deepEqual(await w.wake(q.send, { now: NOW + i * 1000 }), [], 'no send dispatched');
+      assert.deepEqual(q.calls, [], 'nothing sent');
+      assert.equal(W().wakeHold(w.store, 'chat-1'), null, 'no hold');
+      assert.deepEqual(w.claimed('chat-1'), [made.id]);
+    });
+  }
 });
 
-test('sessionStart claimed one wake-on notice; a newer wake-on notice still wakes the chat', async (t) => {
-  const w = world(t);
-  await w.take('chat-1', 'kb');
-  await w.ctx.seed([{ n: 1, toBot: 'kb', wake: true }]);
-  assert.equal(w.sessionStart('chat-1', NOW).claimed, 1);
-  const q = sendRecorder(true);
-  assert.deepEqual(await w.wake(q.send, { now: NOW + 500 }), []);
-  await w.ctx.seed([{ n: 2, toBot: 'kb', wake: true }], { now: NOW + 600 });
-  assert.deepEqual(await w.wake(q.send, { now: NOW + 1000 }), [{ bot: 'kb', chat: 'chat-1', ok: true }]);
-  assert.deepEqual(q.calls, [['chat-1', fixedLine('kb', 2)]]);
+// The older notice's wake is in flight when the newer one arrives and is
+// hinted; then that wake fails and gives its claim back. The newer notice has
+// no attempt yet, but its chat was told, so it starts no wake. The round must
+// not keep the older notice's claim either: nobody told the chat of that one.
+test('the only untried notice was hinted already, and an older one whose wake failed is unclaimed: no wake, no hold, and the older one keeps its hint', async (t) => {
+  for (const [what, older, newer] of [
+    ['both expect something', true, true],
+    ['the older one is for information', false, true],
+    ['the newer one is for information', true, false],
+  ]) {
+    await t.test(what, async (st) => {
+      const w = world(st);
+      await w.take('chat-1', 'kb');
+      const [first] = await w.ctx.seed([{ n: 1, toBot: 'kb', wake: older }]);
+      const failing = pausedSend();
+      const round = w.wake(failing.send);
+      await Promise.race([failing.started, round.then(() => assert.fail('set-up: no wake was sent for the older notice'))]);
+      const [second] = await w.ctx.seed([{ n: 2, toBot: 'kb', wake: newer }], { now: NOW + 100 });
+      assert.equal(w.sessionStart('chat-1', NOW + 200).claimed, 1, 'set-up: the newer notice was hinted during the send');
+      failing.release(false);
+      assert.deepEqual(await round, [{ bot: 'kb', chat: 'chat-1', ok: false }]);
+      assert.deepEqual(w.claimed('chat-1'), [second.id], 'set-up: the failure gave the older notice\'s claim back');
+
+      const q = sendRecorder(true);
+      for (let i = 1; i <= 2; i++) assert.deepEqual(await w.wake(q.send, { now: NOW + i * 1000 }), []);
+      assert.deepEqual(q.calls, [], 'nothing sent');
+      assert.equal(W().wakeHold(w.store, 'chat-1'), null, 'no hold');
+      assert.deepEqual(w.claimed('chat-1'), [second.id], 'the older notice is still unclaimed');
+      assert.equal(w.attempts(first.id, 'chat-1'), 1, 'and not tried again');
+
+      const next = w.sessionStart('chat-1', NOW + 3000);
+      assert.equal(next.claimed, 1);
+      assert.equal(next.hint, unreadLine(2, 'kb'));
+    });
+  }
+});
+
+test('sessionStart claimed one notice; a newer one, also one for information, still wakes the chat', async (t) => {
+  for (const wake of [true, false]) {
+    await t.test(wake ? 'something expected' : 'for information', async (st) => {
+      const w = world(st);
+      await w.take('chat-1', 'kb');
+      await w.ctx.seed([{ n: 1, toBot: 'kb', wake: true }]);
+      assert.equal(w.sessionStart('chat-1', NOW).claimed, 1);
+      const q = sendRecorder(true);
+      assert.deepEqual(await w.wake(q.send, { now: NOW + 500 }), []);
+      await w.ctx.seed([{ n: 2, toBot: 'kb', wake }], { now: NOW + 600 });
+      assert.deepEqual(await w.wake(q.send, { now: NOW + 1000 }), [{ bot: 'kb', chat: 'chat-1', ok: true }]);
+      assert.deepEqual(q.calls, [['chat-1', fixedLine('kb', 2)]]);
+    });
+  }
 });
 
 // ============================================================ outcomes
@@ -561,32 +618,32 @@ test('a definite failure logs one line and releases only this wake\'s new claims
   const { wakeHold } = W();
   const w = world(t);
   await w.take('chat-1', 'kb');
-  const [off] = await w.ctx.seed([{ n: 1, toBot: 'kb', wake: false, body: 'the wake-off body' }]);
-  assert.equal(w.sessionStart('chat-1', NOW).claimed, 1, 'set-up: the wake-off notice was hinted before');
-  const [on] = await w.ctx.seed([{ n: 2, toBot: 'kb', wake: true, body: 'the wake-on body' }], { now: NOW });
+  const [hinted] = await w.ctx.seed([{ n: 1, toBot: 'kb', wake: false, body: 'the hinted body' }]);
+  assert.equal(w.sessionStart('chat-1', NOW).claimed, 1, 'set-up: the first notice was hinted before');
+  const [fresh] = await w.ctx.seed([{ n: 2, toBot: 'kb', wake: true, body: 'the fresh body' }], { now: NOW });
 
   const logged = logRecorder();
   const q = sendRecorder(false);
   assert.deepEqual(await w.wake(q.send, { now: NOW + 1000, holdMs: BIG_HOLD, log: logged.log }), [{ bot: 'kb', chat: 'chat-1', ok: false }]);
   assert.deepEqual(q.calls, [['chat-1', fixedLine('kb', 2)]]);
-  assertOneLine(logged.lines, ['the wake-off body', 'the wake-on body']);
-  assert.deepEqual(w.claimed('chat-1'), [off.id], 'the new claim released, the old one kept');
+  assertOneLine(logged.lines, ['the hinted body', 'the fresh body']);
+  assert.deepEqual(w.claimed('chat-1'), [hinted.id], 'the new claim released, the old one kept');
   assert.equal(wakeHold(w.store, 'chat-1'), null, 'the hold released');
-  assert.equal(w.attempts(on.id, 'chat-1'), 1, 'the attempt row stays at 1');
+  assert.equal(w.attempts(fresh.id, 'chat-1'), 1, 'the attempt row stays at 1');
 
   // Not retried, even with a send that works and the hold long over.
   const working = sendRecorder(true);
   assert.deepEqual(await w.wake(working.send, { now: NOW + 2000, holdMs: BIG_HOLD }), []);
   assert.deepEqual(await w.wake(working.send, { now: NOW + BIG_HOLD + 5000, holdMs: BIG_HOLD }), []);
   assert.deepEqual(working.calls, []);
-  assert.equal(w.attempts(on.id, 'chat-1'), 1);
+  assert.equal(w.attempts(fresh.id, 'chat-1'), 1);
 
   // The released notice is hinted at the next claim.
   const next = w.sessionStart('chat-1', NOW + 3000);
   assert.equal(next.claimed, 1);
   assert.equal(next.hint, unreadLine(2, 'kb'));
 
-  // The hold was cleared: a fresh wake-on notice wakes at once.
+  // The hold was cleared: a new notice wakes at once.
   await w.ctx.seed([{ n: 3, toBot: 'kb', wake: true }], { now: NOW + 3500 });
   assert.deepEqual(await w.wake(working.send, { now: NOW + 4000, holdMs: BIG_HOLD }), [{ bot: 'kb', chat: 'chat-1', ok: true }]);
 });
@@ -712,6 +769,23 @@ test('a killed github session send (time-out) through copilotSend gives the unkn
   assert.deepEqual(W().wakeHold(w.store, 'chat-1'), { chat: 'chat-1', at: NOW });
   assert.deepEqual(await w.wake(W().copilotSend(APP, { run: r.run }), { now: NOW + BIG_HOLD + 1, holdMs: BIG_HOLD }), [], 'not sent again after the hold');
   assert.equal(r.runs.length, 1);
+});
+
+// The road that is left when the wake of a notice for information does not work.
+test('a definite failure for a notice for information gives its claim back, so the next session start hints it; a time-out keeps it', async (t) => {
+  for (const [answer, hint] of [[false, unreadLine(1, 'kb')], ['unknown', null]]) {
+    await t.test(String(answer), async (st) => {
+      const w = world(st);
+      await w.take('chat-1', 'kb');
+      const [info] = await w.ctx.seed([{ n: 1, toBot: 'kb', wake: false }]);
+      const q = sendRecorder(answer);
+      const [tried] = await w.wake(q.send);
+      assert.equal(tried?.ok, false, 'it was tried');
+      assert.equal(w.attempts(info.id, 'chat-1'), 1);
+      assert.equal(w.sessionStart('chat-1', NOW + 1000).hint, hint);
+      assert.deepEqual(readInbox(w.store, { chat: 'chat-1', now: NOW + 2000 }).map((n) => n.messageId), [info.id], 'unread for inbox either way');
+    });
+  }
 });
 
 // ============================================================ the lease

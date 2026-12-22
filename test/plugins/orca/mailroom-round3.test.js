@@ -94,7 +94,7 @@ test('the mailroom with config.json fallback triage mails a notice for an unknow
 // Core's mailroom gets the fallback too: its audit line for a stored notice no chat is routed to names
 // the fallback (docs/design.md "Names, the fallback and the first question":
 // "no chat holds <name>/home or <fallback>/home").
-test('the mailroom with config.json fallback triage and no Orca bot triage: a wake-on notice for kx stays unread, and its audit line says no chat holds kx/home or triage/home', posixOnly, async (t) => {
+test('the mailroom with config.json fallback triage and no Orca bot triage: a notice for kx stays unread, and its audit line says no chat holds kx/home or triage/home', posixOnly, async (t) => {
   const s = scratch(t, 'orca-mailroom3-');
   const home = path.join(s.dir, 'home');
   const base = Date.now() - MINUTE;

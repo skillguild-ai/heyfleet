@@ -280,7 +280,7 @@ test('Antigravity tool server send drains only its own notice, leaves unrelated 
   });
   try {
     await client.initialize();
-    const args = { to: `${ADDRESS.get(B)}/alpha`, body: 'caller own notice', wake: false };
+    const args = { to: `${ADDRESS.get(B)}/alpha`, body: 'caller own notice' };
     const decision = JSON.parse(
       ticketFor({ input: lazyToolInput({ conversationId: 'conv-kb', toolName: 'send', args }), env: {}, home: agy.home }),
     );
@@ -372,7 +372,7 @@ test('Antigravity tool server releases lease by submitTimeoutMs on slow publish,
 
   try {
     await client.initialize();
-    const args = { to: `${ADDRESS.get(B)}/alpha`, body: 'slow publish notice', wake: false };
+    const args = { to: `${ADDRESS.get(B)}/alpha`, body: 'slow publish notice' };
     const decision = JSON.parse(
       ticketFor({ input: lazyToolInput({ conversationId: 'conv-kb', toolName: 'send', args }), env: {}, home: agy.home }),
     );

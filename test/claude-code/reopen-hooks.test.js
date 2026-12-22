@@ -301,7 +301,7 @@ test('bin/waiter.js on SessionStart startup exits 0 at once and writes nothing',
 // ============================================================ the SessionStart waiter
 
 for (const source of ['startup', 'clear', 'compact', undefined]) {
-  test(`SessionStart with source ${source ?? '(missing)'}: { code: 0, stderr: "" } at once, nothing written, nothing armed or claimed, also with a wake-on notice waiting`, T, async (t) => {
+  test(`SessionStart with source ${source ?? '(missing)'}: { code: 0, stderr: "" } at once, nothing written, nothing armed or claimed, also with a notice waiting`, T, async (t) => {
     const w = world(t);
     const P = await plugin();
     w.hold('chat-1', 'kb');
@@ -320,7 +320,7 @@ for (const source of ['startup', 'clear', 'compact', undefined]) {
   });
 }
 
-test('SessionStart resume arms a waiter (its record { pid: selfPid }) that wakes the chat with the hint for a wake-on notice stored later', T, async (t) => {
+test('SessionStart resume arms a waiter (its record { pid: selfPid }) that wakes the chat with the hint for a notice stored later', T, async (t) => {
   const w = world(t);
   const P = await plugin();
   w.hold('chat-1', 'kb');
@@ -338,11 +338,11 @@ test('SessionStart resume arms a waiter (its record { pid: selfPid }) that wakes
 });
 
 // Spec "A wake-on notice after the reopen".
-test('SessionStart resume with a wake-on notice already waiting, not yet announced in the chat, wakes it with the hint and claims it', T, async (t) => {
+for (const [what, wake] of [['a notice', true], ['a notice for information', false]]) test(`SessionStart resume with ${what} already waiting, not yet announced in the chat, wakes it with the hint and claims it`, T, async (t) => {
   const w = world(t);
   const P = await plugin();
   w.hold('chat-1', 'kb');
-  const id = await w.db.put({ bot: 'kb', wake: true });
+  const id = await w.db.put({ bot: 'kb', wake });
   const live = liveness();
   const value = await within(
     P.waiter({ env: w.env(LOCAL), home: w.ctx.home, input: sessionStart('chat-1', 'resume'), parentPid: P1, selfPid: W1, isAlive: live.isAlive, signal: w.stop.signal, ...LONG }),
@@ -353,21 +353,8 @@ test('SessionStart resume with a wake-on notice already waiting, not yet announc
   assert.deepEqual(w.db.announced(), [{ message_id: id, chat_id: 'chat-1' }]);
 });
 
-test('SessionStart resume gives no hint for a wake-off notice; it stays waiting', T, async (t) => {
-  const w = world(t);
-  const P = await plugin();
-  w.hold('chat-1', 'kb');
-  await w.db.put({ bot: 'kb', wake: false });
-  const live = liveness();
-  const running = P.waiter({ env: w.env(LOCAL), home: w.ctx.home, input: sessionStart('chat-1', 'resume'), parentPid: P1, selfPid: W1, isAlive: live.isAlive, signal: w.stop.signal, ...LONG });
-  assert.equal((await settlesWithin(running, 400)).settled, false, 'no wake for a wake-off notice');
-  assert.deepEqual(w.db.announced(), []);
-  w.stop.abort();
-  assert.deepEqual(await within(running, 3000, 'the waiter to end'), { code: 0, stderr: '' });
-});
-
 // Spec "Notice claimed before the stop".
-test('a wake-on notice a Stop waiter claimed before the stop gives the reopened chat\'s SessionStart waiter no hint, and stays unread', T, async (t) => {
+test('a notice a Stop waiter claimed before the stop gives the reopened chat\'s SessionStart waiter no hint, and stays unread', T, async (t) => {
   const w = world(t);
   const P = await plugin();
   w.hold('chat-1', 'kb');

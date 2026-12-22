@@ -49,7 +49,7 @@ const fixedLine = (name, n) =>
 // ============================================================ off
 
 // A set-up home where a server that is on would wake a chat at once: CHAT_1
-// holds kb and has a wake-on notice. Its store is closed, so that opening it
+// holds kb and has a notice. Its store is closed, so that opening it
 // again would leave a trace.
 async function dueHome(t) {
   const w = copilotWorld(t, 'issue89-off-');
@@ -141,7 +141,7 @@ test('gate alone decides: it is called once, with the server\'s env, before anyt
 });
 
 // The child gets a node-path file, so the launcher finds this Node with an
-// empty PATH, and no wake-on notice, so there is nothing it could send.
+// empty PATH, and no notice, so there is nothing it could send.
 test('the real command of mcp.json, run under the test runner: no tools, nothing changed under HOME, only MCP on stdout, exit 0 when stdin ends', { skip: process.platform === 'win32', timeout: 60_000 }, async (t) => {
   const s = scratch(t, 'issue89-cmd-');
   const b = copilotHome(s);
@@ -314,7 +314,7 @@ test('a missing, already used, unknown or expired ticket is a temporary chat: wh
 // ============================================================ end to end
 
 // A Claude Code identity and the Copilot server (options as open's), friends
-// through the fake Google. notify(name, body, wake) sends a notice from Claude
+// through the fake Google. notify(name, body, extra) sends a notice from Claude
 // Code to that name on Copilot and waits until it is stored there. rounds()
 // returns when a waker round that began after the call has passed every chat of
 // the test: it wakes a new chat whose name sorts after them, in the same round.
@@ -348,8 +348,8 @@ async function pair(t, open, openWith, options) {
 
   const replyTo = `${a.address}/dev/home`;
   let marks = 0;
-  const notify = async (name, body, wake) => {
-    const sent = await A.client.text('send', { from: 'dev', to: `${b.address}/${name}`, body, wake, reply_to: replyTo });
+  const notify = async (name, body, extra = {}) => {
+    const sent = await A.client.text('send', { from: 'dev', to: `${b.address}/${name}`, body, reply_to: replyTo, ...extra });
     assert.ok(sent.startsWith('published'), sent);
     const id = /id: ([0-9a-f]{32})/.exec(sent)[1];
     await waitFor(() => noticeState(storeB, id) !== undefined, long(`the notice for ${name} at Copilot`));
@@ -359,7 +359,7 @@ async function pair(t, open, openWith, options) {
     marks += 1;
     const mark = `zz-${marks}`;
     await setIdentity(storeB, `mark-${marks}`, mark);
-    await notify(mark, 'mark', true);
+    await notify(mark, 'mark');
     await waitFor(() => B.sent.some(([chat]) => chat === `mark-${marks}`), long('a full waker round'));
   };
   // The sends of the test's own chats.
@@ -367,7 +367,7 @@ async function pair(t, open, openWith, options) {
   return { a, b, A, B, storeB, errors, replyTo, notify, rounds, sends };
 }
 
-test('Claude Code to Copilot over the fake Google: a wake-on notice makes one send to the chat that holds the name, with the fixed line only; wake-off none; inbox gives the exact text', { timeout: 120_000 }, async (t) => {
+test('Claude Code to Copilot over the fake Google: every notice, one for information too, makes one send to the chat that holds the name, with the fixed line only; inbox gives the exact text', { timeout: 120_000 }, async (t) => {
   await withServers(async (open, openWith) => {
     const { lines, log } = logRecorder();
     const p = await pair(t, open, openWith, { log });
@@ -377,40 +377,45 @@ test('Claude Code to Copilot over the fake Google: a wake-on notice makes one se
     assert.deepEqual(p.sends(), [], 'no wake before a notice');
 
     const body = 'tests pass, see PR #4\nsecond line: é漢😀';
-    const id = await p.notify('kb', body, true);
+    const id = await p.notify('kb', body);
     await waitFor(() => p.sends().length > 0, { timeoutMs: 20_000, what: 'the wake of kb' });
-    const quiet = await p.notify('ops', 'no rush', false);
+    const info = await p.notify('ops', 'no rush', { fyi: true });
+    await waitFor(() => p.sends().length > 1, { timeoutMs: 20_000, what: 'the wake of ops' });
     await p.rounds();
-    assert.deepEqual(p.sends(), [[CHAT_1, fixedLine('kb', 1)]], 'one send, to the holder of kb, with the fixed line; none for ops');
+    assert.deepEqual(p.sends(), [[CHAT_1, fixedLine('kb', 1)], [CHAT_2, fixedLine('ops', 1)]], 'one send each, to the holder of the name, with the fixed line');
     assert.equal(noticeState(p.storeB, id), 'unread', 'a wake reads nothing');
-    assert.equal(noticeState(p.storeB, quiet), 'unread');
+    assert.equal(noticeState(p.storeB, info), 'unread');
 
     const [head, wrap, ...text] = (await p.B.from(CHAT_1, 'inbox')).split('\n');
     assert.ok(head.startsWith(`[heyfleet notice — from ${p.a.address}/dev`), head);
     assert.ok(head.includes(`reply to ${p.replyTo}`), head);
     assert.equal(wrap, WRAP);
     assert.equal(text.join('\n'), body, 'the exact text');
-    assert.ok((await p.B.from(CHAT_2, 'inbox')).endsWith('\nno rush'), 'the wake-off notice waited in inbox');
+    assert.deepEqual((await p.B.from(CHAT_2, 'inbox')).split('\n').slice(1), [
+      'For your information: the sender expects nothing back, so do not answer. If you waited for this, go on with your work.',
+      WRAP,
+      'no rush',
+    ], 'the notice for information says so before its exact text');
     assert.deepEqual(lines, [], 'nothing to log');
     assert.deepEqual(p.errors, [], 'no mailroom error');
   });
 });
 
-test('after an inbox call a further wake-on notice wakes the chat again at once; without one the chat is held until the clock passes 15 minutes', { timeout: 120_000 }, async (t) => {
+test('after an inbox call a further notice wakes the chat again at once; without one the chat is held until the clock passes 15 minutes', { timeout: 120_000 }, async (t) => {
   await withServers(async (open, openWith) => {
     let skew = 0;
     const p = await pair(t, open, openWith, { clock: () => Date.now() + skew });
     await p.B.from(CHAT_1, 'whoami', { name: 'kb' });
     const wakes = (n, what) => waitFor(() => p.sends().length >= n, { timeoutMs: 20_000, what });
 
-    await p.notify('kb', 'one', true);
+    await p.notify('kb', 'one');
     await wakes(1, 'the first wake');
     await p.B.from(CHAT_1, 'inbox');
-    await p.notify('kb', 'two', true);
+    await p.notify('kb', 'two');
     await wakes(2, 'the wake after an inbox call');
 
     // Held now: no inbox call since the second wake.
-    await p.notify('kb', 'three', true);
+    await p.notify('kb', 'three');
     await p.rounds();
     assert.equal(p.sends().length, 2, 'held: no third wake');
     skew = 10 * 60 * 1000;

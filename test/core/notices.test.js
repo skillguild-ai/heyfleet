@@ -12,6 +12,7 @@
 //   hint" ("heyfleet: N unread for <bot>"; chat with no identity; two chats of
 //   one bot), "Reading a notice" (expiry and current friendship checked again
 //   at read; friend removed after storing).
+//   "Every notice wakes its chat" (a notice from before the update).
 // openspec/specs/secure-messages/spec.md: "No duplicates, nothing stale".
 // Under test: core/notices.js and core/chats.js. listUnread,
 //   claimAnnouncements, readInbox and the attempts work per chat: only the
@@ -49,7 +50,9 @@ const FALLBACK = 'chat-fallback-home';
 const KX = 'chat-kx-home';
 const TEMP = 'chat-temporary';
 
-// A notice from B (or `from`) and the Notice listUnread must give for it.
+// A notice from B (or `from`) and the Notice listUnread must give for it. The
+// byte `wake` says whether the sender expects something; in the Notice it is
+// `fyi`, true when nothing is expected.
 function noticeOf({
   n,
   from = B,
@@ -77,7 +80,7 @@ function noticeOf({
       toBot,
       toChat,
       replyTo,
-      wake,
+      fyi: !wake,
       body,
       created,
       expires,
@@ -165,13 +168,17 @@ test('listUnread marks nothing: a second call gives the same notices', async (t)
   assert.equal(stateOf(ctx.store, a.id), 'unread');
 });
 
-test('listUnread with wakeOnly gives only the wake-on notices', async (t) => {
+// spec "Every notice wakes its chat": there is no quiet notice, and no switch that leaves one out.
+test('listUnread gives every current notice, fyi true for one for information and false for one that expects something; the old wakeOnly leaves none out', async (t) => {
   const ctx = await friendSetup(t);
-  const on = noticeOf({ n: 1, wake: true });
-  const off = noticeOf({ n: 2, wake: false });
-  await seed(ctx, [on, off]);
-  assert.deepEqual(notices.listUnread(ctx.store, { chat: HOME, now: LATER, wakeOnly: true }), [on.expected]);
-  assert.equal(notices.listUnread(ctx.store, { chat: HOME, now: LATER }).length, 2, 'both without wakeOnly');
+  const expects = noticeOf({ n: 1, wake: true });
+  const forInfo = noticeOf({ n: 2, wake: false });
+  await seed(ctx, [expects, forInfo]);
+  const list = notices.listUnread(ctx.store, { chat: HOME, now: LATER });
+  assert.deepEqual(list, [expects.expected, forInfo.expected]);
+  assert.deepEqual(list.map((n) => n.fyi), [false, true]);
+  for (const n of list) assert.ok(!('wake' in n), 'no wake in a notice');
+  assert.deepEqual(notices.listUnread(ctx.store, { chat: HOME, now: LATER, wakeOnly: true }), list);
 });
 
 // spec "No duplicates, nothing stale": expired at or after expires.
@@ -292,11 +299,11 @@ test("Set up later: a chat that takes kx/home later is told though the fallback'
   const ctx = await friendSetup(t, [[FALLBACK, 'main']]);
   const a = noticeOf({ n: 1, toBot: 'kx', wake: true });
   await seed(ctx, [a]);
-  assert.equal(notices.claimAnnouncements(ctx.store, { chat: FALLBACK, now: LATER, wakeOnly: true }).claimed, 1, "set-up: the fallback's chat was told");
+  assert.equal(notices.claimAnnouncements(ctx.store, { chat: FALLBACK, now: LATER }).claimed, 1, "set-up: the fallback's chat was told");
   assert.equal(notices.recordAttempt(ctx.store, { messageId: a.id, chat: FALLBACK, channel: 'queue' }), 1, "set-up: a wake attempt for the fallback's chat");
   await hold(ctx.store, KX, 'kx');
   assert.deepEqual(
-    notices.claimAnnouncements(ctx.store, { chat: KX, now: LATER, wakeOnly: true }),
+    notices.claimAnnouncements(ctx.store, { chat: KX, now: LATER }),
     { claimed: 1, unread: 1, hint: 'heyfleet: 1 unread for kx' },
   );
   assert.equal(notices.attemptCount(ctx.store, { messageId: a.id, chat: KX, channel: 'queue' }), 0, "the fallback's attempt does not count for the new chat");
@@ -357,7 +364,7 @@ test('v1: an unread notice row from a store made before chat identities (no to_c
   assert.equal(list[0].toChat, '', "no chat name reads as ''");
   assert.equal(list[0].body, 'from before');
   assert.deepEqual(notices.listUnread(store, { chat: REVIEW, now: LATER }), []);
-  assert.deepEqual(notices.claimAnnouncements(store, { chat: HOME, now: LATER, wakeOnly: true }), { claimed: 1, unread: 1, hint: 'heyfleet: 1 unread for kb' });
+  assert.deepEqual(notices.claimAnnouncements(store, { chat: HOME, now: LATER }), { claimed: 1, unread: 1, hint: 'heyfleet: 1 unread for kb' });
 });
 
 // ============================================================ claimAnnouncements
@@ -384,14 +391,12 @@ test('claimAnnouncements claims each notice once per chat; the second call claim
 test('claimAnnouncements for a chat with no identity claims nothing, writes nothing and gives no hint', async (t) => {
   const ctx = await friendSetup(t, [[HOME, 'kb'], [FALLBACK, 'main']]);
   await seed(ctx, [noticeOf({ n: 1, wake: true }), noticeOf({ n: 2, toBot: 'kx' })]);
-  for (const wakeOnly of [false, true]) {
-    assert.deepEqual(notices.claimAnnouncements(ctx.store, { chat: TEMP, now: LATER, wakeOnly }), { claimed: 0, unread: 0, hint: null });
-  }
+  assert.deepEqual(notices.claimAnnouncements(ctx.store, { chat: TEMP, now: LATER }), { claimed: 0, unread: 0, hint: null });
   assert.deepEqual(announcedRows(ctx.store), []);
   assert.equal(notices.claimAnnouncements(ctx.store, { chat: HOME, now: LATER }).claimed, 1, 'contrast: the home chat claims');
 });
 
-// docs/design.md Antigravity wake-off: "a notice left unread across two turns is hinted once".
+// spec "A chat is told by a fixed hint": each notice is announced at most once per chat.
 test('a notice left unread across turns is hinted once per chat; a new one brings a hint with the full count', async (t) => {
   const ctx = await friendSetup(t);
   await seed(ctx, [noticeOf({ n: 1 })]);
@@ -459,19 +464,35 @@ test('claimAnnouncements claims only the notices routed to that chat', async (t)
   );
 });
 
-// Wake-on ones only when wakeOnly; unread counts all.
-test('claimAnnouncements with wakeOnly claims only wake-on notices but counts all unread ones', async (t) => {
+test('claimAnnouncements claims notices for information with the others, in one call; the old wakeOnly leaves none out', async (t) => {
+  for (const options of [{}, { wakeOnly: true }]) {
+    const ctx = await friendSetup(t);
+    await seed(ctx, [noticeOf({ n: 1, wake: true }), noticeOf({ n: 2, wake: false })]);
+    assert.deepEqual(
+      notices.claimAnnouncements(ctx.store, { chat: HOME, now: LATER, ...options }),
+      { claimed: 2, unread: 2, hint: 'heyfleet: 2 unread for kb' },
+      JSON.stringify(options),
+    );
+    assert.deepEqual(
+      notices.claimAnnouncements(ctx.store, { chat: HOME, now: LATER, ...options }),
+      { claimed: 0, unread: 2, hint: null },
+      `${JSON.stringify(options)}: nothing left to claim`,
+    );
+  }
+});
+
+// spec "A notice from before the update": told once, unless it was announced in that chat before.
+test('a notice an older version stored as quiet is claimed once by its chat, and not again when that chat was already told of it', async (t) => {
   const ctx = await friendSetup(t);
-  await seed(ctx, [noticeOf({ n: 1, wake: true }), noticeOf({ n: 2, wake: false })]);
-  assert.deepEqual(
-    notices.claimAnnouncements(ctx.store, { chat: HOME, now: LATER, wakeOnly: true }),
-    { claimed: 1, unread: 2, hint: 'heyfleet: 2 unread for kb' },
-  );
+  const [old, told] = [noticeOf({ n: 1, wake: false }), noticeOf({ n: 2, wake: false })];
+  await seed(ctx, [old, told]);
+  ctx.store.db.prepare('INSERT INTO announced (message_id, chat_id) VALUES (?, ?)').run(told.id, HOME);
   assert.deepEqual(
     notices.claimAnnouncements(ctx.store, { chat: HOME, now: LATER }),
     { claimed: 1, unread: 2, hint: 'heyfleet: 2 unread for kb' },
-    'the wake-off one is still unclaimed in that chat',
   );
+  assert.deepEqual(notices.claimAnnouncements(ctx.store, { chat: HOME, now: LATER }), { claimed: 0, unread: 2, hint: null });
+  assert.deepEqual(notices.readInbox(ctx.store, { chat: HOME, now: LATER }), [old.expected, told.expected], 'inbox gives both, for information');
 });
 
 // spec: "It SHALL stay unread until the chat the routing picks reads it."

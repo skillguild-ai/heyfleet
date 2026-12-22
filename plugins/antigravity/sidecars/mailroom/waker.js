@@ -1,8 +1,8 @@
-// The Antigravity sidecar's wake-on runner (docs/design.md, the
+// The Antigravity sidecar's wake runner (docs/design.md, the
 // Antigravity row of the wake table and "Each plugin": Antigravity).
 //
 // Only the process holding the mailroom lease wakes chats. For each chat that
-// holds an identity and has a due wake-on notice (unread, unexpired, from a
+// holds an identity and has a due notice (unread, unexpired, from a
 // friend, not yet attempted on channel 'send-message' and not yet announced
 // in that chat):
 // 1. Check the chat with ConversationService/GetConversation over loopback
@@ -170,7 +170,7 @@ function isAnnounced(db, messageId, chat) {
 }
 
 function dueUnannounced(db, chat, { at, fallback }) {
-  return listUnread(db, { chat, fallback, now: at, wakeOnly: true }).filter(
+  return listUnread(db, { chat, fallback, now: at }).filter(
     (notice) =>
       attemptCount(db, { messageId: notice.messageId, chat, channel: CHANNEL }) === 0 &&
       !isAnnounced(db, notice.messageId, chat),
@@ -207,13 +207,12 @@ function claimForSend(db, chat, { now, clock, fallback }) {
   const identity = chatIdentity(db, chat);
   if (!identity) return null;
   const at = now ?? clock();
-  const resolved = currentFallback(fallback);
-  const due = listUnread(db, { chat, fallback: resolved, now: at, wakeOnly: true }).filter(
+  const all = listUnread(db, { chat, fallback: currentFallback(fallback), now: at });
+  const due = all.filter(
     (notice) => attemptCount(db, { messageId: notice.messageId, chat, channel: CHANNEL }) === 0,
   );
   if (due.length === 0) return null;
   for (const notice of due) recordAttempt(db, { messageId: notice.messageId, chat, channel: CHANNEL });
-  const all = listUnread(db, { chat, fallback: resolved, now: at });
   const reserve = db.db.prepare('INSERT OR IGNORE INTO announced (message_id, chat_id) VALUES (?, ?)');
   const fresh = new Set();
   for (const notice of all) {

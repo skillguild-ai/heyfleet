@@ -354,7 +354,7 @@ test('kb/home and kb/review both held: a notice for kb or kb/nobody tells only k
   assert.equal(db.stateOf(forNobody), 'read');
 });
 
-test('waiters per receiving chat: a wake-on notice for kb/review wakes only kb/review\'s waiter, one for kb only kb/home\'s', T, async (t) => {
+test('waiters per receiving chat: a notice for kb/review wakes only kb/review\'s waiter, one for kb only kb/home\'s', T, async (t) => {
   const { ctx, srv, db, waiter } = await world(t);
   await whoamiAs(ctx, srv, 'chat-home', 'kb');
   await whoamiAs(ctx, srv, 'chat-rev', 'kb', 'review');
@@ -429,7 +429,7 @@ function writeFallback(ctx, name) {
   fs.writeFileSync(file, JSON.stringify({ ...config, fallback: name }, null, 2) + '\n');
 }
 
-test('an armed waiter follows a change of config.json fallback from boss to chief: a wake-on notice for a bot nobody set up wakes chief/home\'s waiter, not boss/home\'s', T, async (t) => {
+test('an armed waiter follows a change of config.json fallback from boss to chief: a notice for a bot nobody set up wakes chief/home\'s waiter, not boss/home\'s', T, async (t) => {
   const { ctx, srv, db, waiter } = await world(t, { config: { fallback: 'boss' } });
   await whoamiAs(ctx, srv, 'chat-boss', 'boss');
   await whoamiAs(ctx, srv, 'chat-chief', 'chief');

@@ -103,19 +103,9 @@ test('removed friend notice with created > removed_at is hidden in listUnread, c
       `listUnread must hide removed friend notice at now=${checkNow}`,
     );
     assert.deepEqual(
-      notices.listUnread(ctx.store, { chat: CHAT, now: checkNow, wakeOnly: true }),
-      [],
-      `listUnread(wakeOnly) must hide removed friend notice at now=${checkNow}`,
-    );
-    assert.deepEqual(
       notices.claimAnnouncements(ctx.store, { chat: CHAT, now: checkNow }),
       { claimed: 0, unread: 0, hint: null },
       `claimAnnouncements must claim nothing at now=${checkNow}`,
-    );
-    assert.deepEqual(
-      notices.claimAnnouncements(ctx.store, { chat: CHAT, now: checkNow, wakeOnly: true }),
-      { claimed: 0, unread: 0, hint: null },
-      `claimAnnouncements(wakeOnly) must claim nothing at now=${checkNow}`,
     );
     assert.deepEqual(
       notices.readInbox(ctx.store, { chat: CHAT, now: checkNow }),
@@ -166,11 +156,6 @@ test('clock-ahead notice stored before removal stays hidden after re-add (friend
   assert.equal(stateOf(ctx.store, oldFromB.idHex), 'read', 'removeFriend must mark B\'s stored unread notice as read');
   assert.equal(stateOf(ctx.store, fromC.idHex), 'unread', 'removeFriend must leave other friends\' notices unread');
   assert.deepEqual(
-    notices.listUnread(ctx.store, { chat: CHAT, now: checkNow, wakeOnly: true }).map((n) => n.messageId),
-    [fromC.idHex],
-    'listUnread(wakeOnly) must keep pre-removal clock-ahead notice hidden after re-add',
-  );
-  assert.deepEqual(
     notices.claimAnnouncements(ctx.store, { chat: CHAT, now: checkNow }),
     { claimed: 1, unread: 1, hint: 'heyfleet: 1 unread for kb' },
     'claimAnnouncements must not claim or count the pre-removal notice',
@@ -194,7 +179,7 @@ test('clock-ahead notice stored before removal stays hidden after re-add (friend
     'listUnread shows C and the new post-removal notice from B, never the pre-removal one',
   );
   assert.deepEqual(
-    notices.claimAnnouncements(ctx.store, { chat: CHAT, now: readdedAt + 700, wakeOnly: true }),
+    notices.claimAnnouncements(ctx.store, { chat: CHAT, now: readdedAt + 700 }),
     { claimed: 1, unread: 2, hint: 'heyfleet: 2 unread for kb' },
     'claimAnnouncements claims the new notice from B (not the old pre-removal one)',
   );
@@ -274,11 +259,6 @@ test('the guard in core/notices.js: AND f.state = \'friend\' still hides a legac
       notices.listUnread(ctx.store, { chat: CHAT, now: afterNow }).map((n) => n.messageId),
       [fromC.idHex],
       `${peerState}: listUnread hides B and returns only C`,
-    );
-    assert.deepEqual(
-      notices.listUnread(ctx.store, { chat: CHAT, now: afterNow, wakeOnly: true }).map((n) => n.messageId),
-      [fromC.idHex],
-      `${peerState}: listUnread(wakeOnly) hides B and returns only C`,
     );
     assert.deepEqual(
       notices.claimAnnouncements(ctx.store, { chat: CHAT, now: afterNow }),

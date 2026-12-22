@@ -7,7 +7,7 @@
 // which gives the four tools and runs the mailroom under the lease while this
 // chat is loaded. Which chat calls comes only from the one-time ticket of the
 // preToolUse hook. While this process's mailroom holds the lease, the waker
-// (core/copilot-waker.js) wakes the chat the routing picks when a wake-on
+// (core/copilot-waker.js) wakes the chat the routing picks when a
 // notice for it arrives, with the app's own `github session send`. A successful inbox call from a chat ends that chat's
 // outstanding wake. No desktop notification. Off: an MCP
 // server with no tools, which opens nothing and writes nothing.

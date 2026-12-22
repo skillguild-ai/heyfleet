@@ -5,7 +5,7 @@
 //
 // It runs core's mailroom for the `orca` identity (receive, directory, cards,
 // outbox, under the lease) and the waker (lib/waker.js), which delivers each
-// wake-on notice for an Orca bot as Orca mail sent from a terminal. Only the
+// notice for an Orca bot as Orca mail sent from a terminal. Only the
 // worker can open and close terminals and change the status bar item (Orca's
 // host API), so this process asks it, one JSON object per line on standard
 // output, and reads its answers on standard input (see worker.mjs). Nothing

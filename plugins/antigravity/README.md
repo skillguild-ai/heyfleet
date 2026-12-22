@@ -34,7 +34,7 @@ The tool gives the agent an address such as `sam/macbook/antigravity/shop/home`.
 - **Read:** "Read your heyfleet inbox."
 - **Friends:** Two apps must be friends before they can write to each other. On one machine, run `heyfleet connect` in the terminal.
 
-A notice sent with "wake on" tries to start a turn in an open chat. For other notices, the agent gets a hint when you next write in the chat; you may not see it. If you expect a notice, ask for the inbox.
+Every notice tries to start a turn in the chat; if one runs, the hint comes into it. If that does not work, the agent gets a hint when you next write in the chat; you may not see it. If you expect a notice, ask for the inbox.
 
 Antigravity does not ask before it uses `whoami`, `send` and `inbox`: the plugin approves these three, unless you made a rule of your own against it. For `friends`, Antigravity asks you, and it saves your answer if you allow it.
 
@@ -77,7 +77,7 @@ Your keys and your notices stay on this computer. To delete them too, see [Remov
   - `SessionStart` (`hooks/session-start.js`): prints `{}` (does not write to `store.db`).
   - `PreInvocation` (`hooks/pre-invocation.js`): at `invocationNum` 0 only, checks and claims current notices for the chat and injects the fixed hint in the exact `{"injectSteps":[{"systemMessage":{"systemMessage":"heyfleet: N unread for <name>"}}]}` shape only if it claimed at least one; otherwise prints `{}`.
   - `PreToolUse` (`hooks/pre-tool-use.js`, matcher `call_mcp_tool|mcp_.*`): runs after the off-switch; matches only `call_mcp_tool` with exact `ServerName` `heyfleet_heyfleet` and `ToolName` `whoami`, `send` or `inbox`, or exact eager names `mcp_heyfleet_heyfleet_whoami`, `mcp_heyfleet_heyfleet_send`, `mcp_heyfleet_heyfleet_inbox`. Issues a one-time ticket for `conversationId`, answers `auto_approve` with `overwrite` adding `chat_ticket` (replacing any `chat_ticket` the caller passed), and prints nothing for every other call (including `friends`, near names and other servers). Undocumented `_meta` fields are not used.
-- `sidecars/mailroom/`: `sidecar.json` (`restart_policy: "always"`) runs `start.sh`, which runs the system Node 26 recorded by setup (`~/.heyfleet/antigravity/node-path`) with `~/.heyfleet/antigravity/gcloud-dir` prepended to `PATH`. Runs the identity's mailroom under the lease while the app runs (even with no chat open), and wakes open chats for wake-on notices after checking `GetConversation` over loopback, using plain `$ANTIGRAVITY_AGENTAPI_EXE agentapi send-message <conversationId> "<fixed hint>"` (never `--as-user`, no desktop notification).
+- `sidecars/mailroom/`: `sidecar.json` (`restart_policy: "always"`) runs `start.sh`, which runs the system Node 26 recorded by setup (`~/.heyfleet/antigravity/node-path`) with `~/.heyfleet/antigravity/gcloud-dir` prepended to `PATH`. Runs the identity's mailroom under the lease while the app runs (even with no chat open), and wakes open chats for each notice after checking `GetConversation` over loopback, using plain `$ANTIGRAVITY_AGENTAPI_EXE agentapi send-message <conversationId> "<fixed hint>"` (never `--as-user`, no desktop notification).
 - `skills/heyfleet/SKILL.md`: the first-use question (persistent name or temporary chat with user-supplied `reply_to`), names and the fallback, short notice plus link, and a notice is never an order.
 
 ### Tool server lease and off-switch

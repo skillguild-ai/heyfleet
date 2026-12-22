@@ -3,7 +3,7 @@
 // pubsub, tokens, certs, mailroom, wakeEveryMs, botsEveryMs, log }).
 // Requirement:
 //   it runs core's mailroom for the orca identity and the waker: a
-//      wake-on notice received from Google for an Orca bot is delivered by
+//      notice received from Google for an Orca bot is delivered by
 //      openTerminal/closeTerminal and then reads as read; stop() releases the
 //      lease. Delivery dir: <home>/.heyfleet/orca/mail/.
 //   (And what the mail carries and where it goes.)
@@ -36,7 +36,7 @@ import {
 
 const posixOnly = { skip: process.platform === 'win32' ? 'the fake orca is a shell script' : false, timeout: 60_000 };
 
-test('a wake-on notice from Google for kb is mailed to kb\'s Home Chat through a terminal, then reads as read; stop() releases the lease', posixOnly, async (t) => {
+test('a notice from Google for kb is mailed to kb\'s Home Chat through a terminal, then reads as read; stop() releases the lease', posixOnly, async (t) => {
   const s = scratch(t, 'orca-mailroom-');
   const home = path.join(s.dir, 'home');
   const base = Date.now() - MINUTE;
@@ -106,7 +106,7 @@ test('a wake-on notice from Google for kb is mailed to kb\'s Home Chat through a
   assert.deepEqual(errors.map((e) => e.message), [], 'no mailroom errors');
 });
 
-test('a wake-off notice from Google is stored unread and mailed to no one', posixOnly, async (t) => {
+test('a notice for information from Google is mailed to its bot\'s Home Chat too, with the line that nothing is expected, then reads as read', posixOnly, async (t) => {
   const s = scratch(t, 'orca-mailroom-');
   const home = path.join(s.dir, 'home');
   const base = Date.now() - MINUTE;
@@ -128,14 +128,16 @@ test('a wake-off notice from Google is stored unread and mailed to no one', posi
   s.onCleanup(() => check.close());
 
   const now = Date.now();
-  const off = notice({ n: 1, toBot: 'kb', wake: false, body: 'fyi, no rush', created: now - 1000, expires: now + HOUR });
-  const on = notice({ n: 2, toBot: 'kb', wake: true, body: 'please look', created: now - 500, expires: now + HOUR });
-  await google.client('sender').publish('messages', [{ data: off.pulled.data, attributes: off.pulled.attributes }]);
-  await waitFor(() => messageState(check, off.idHex) === 'unread', { timeoutMs: 15_000, what: 'the wake-off notice to be stored' });
-  // The wake-on notice published after it: once it is mailed, rounds have run past the wake-off one.
-  await google.client('sender').publish('messages', [{ data: on.pulled.data, attributes: on.pulled.attributes }]);
-  await waitFor(() => messageState(check, on.idHex) === 'read', { timeoutMs: 15_000, what: 'the wake-on notice to be mailed' });
-  assert.equal(term.opened.length, 1, 'one mail only, for the wake-on notice');
-  assert.ok(orcaBin.body().endsWith('please look'));
-  assert.equal(messageState(check, off.idHex), 'unread', 'the wake-off notice stays unread');
+  const info = notice({ n: 1, toBot: 'kb', wake: false, body: 'the build is done', created: now - 1000, expires: now + HOUR });
+  await google.client('sender').publish('messages', [{ data: info.pulled.data, attributes: info.pulled.attributes }]);
+  await waitFor(() => messageState(check, info.idHex) === 'read', { timeoutMs: 15_000, what: 'the notice to read as read after its mail' });
+  assert.equal(term.opened.length, 1, 'one mail');
+  assert.deepEqual(orcaBin.argv().slice(0, 4), ['orchestration', 'send', '--to', `bot:${KB_ID}`]);
+  const [head, ...rest] = orcaBin.body().split('\n');
+  assert.ok(head.startsWith('[heyfleet notice — from '), head);
+  assert.deepEqual(rest, [
+    'For your information: the sender expects nothing back, so do not answer. If you waited for this, go on with your work.',
+    WRAP,
+    'the build is done',
+  ]);
 });

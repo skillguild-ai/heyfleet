@@ -1,8 +1,8 @@
 // More tests for the Orca waker: plugins/orca/lib/waker.js wakeDue.
 // Requirement:
 //   - one notice per transaction, right before its own send: routing,
-//     eligibility (unread, unexpired, from a friend now), wake flag and the
-//     attempt count read again then. A change made while the first notice
+//     eligibility (unread, unexpired, from a friend now) and the attempt
+//     count read again then. A change made while the first notice
 //     is being sent (inside `deliver`) decides the second: (a) the pair
 //     moved -> not sent to the old chat, delivered to the new one and read
 //     only after that; (b) expired, (c) sender removed, (d) the chat read

@@ -1,6 +1,6 @@
 // The publisher the outbox drain calls (docs/design.md "Mailroom: one per
 // identity", "Wire format v1"; spec message-delivery "The sender learns what
-// happened").
+// happens to a notice").
 //
 // Only the lease holder talks to Google. runOutbox (core/outbox.js) hands it
 // each pending outbox row; it signs, seals and publishes the row's message
@@ -349,7 +349,8 @@ export function createPublisher({
         toBot: payload.toBot,
         toChat: payload.toChat ?? '',
         replyTo: payload.replyTo,
-        wake: payload.wake === true,
+        // An older build's row has no fyi: it goes out as one that expects something.
+        wake: payload.fyi !== true,
         body: payload.body,
       },
       resolvePin: () => friendPin(to) ?? { refusal: { status: 'not-sent', reason: 'not friends yet' } },

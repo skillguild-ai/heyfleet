@@ -409,7 +409,7 @@ test('preInvocationFor reads fallback under SQLite write lock when config.json c
   assert.deepEqual(JSON.parse(triageOut.stdout), hintEnvelope(unreadLine(1, 'triage')));
 });
 
-test('preInvocationFor hints only current unread, unexpired, from-friend notices (both wake-on and wake-off)', async (t) => {
+test('preInvocationFor hints only current unread, unexpired, from-friend notices (one for information too)', async (t) => {
   const { preInvocationFor } = await loadPreInvocation();
   const cases = [
     { name: 'read via markRead', after: (store, made) => assert.equal(markRead(store, [made[1].id]), 1), now: NOW },
@@ -435,7 +435,7 @@ test('preInvocationFor hints only current unread, unexpired, from-friend notices
       assert.deepEqual(
         JSON.parse(preInvocationFor({ input: preInvocationInput({ conversationId: 'conv-kb' }), env: {}, home: w.home, now: c.now })),
         hintEnvelope(unreadLine(2, 'kb')),
-        'contrast: both wake-on and wake-off current notices for kb are hinted',
+        'contrast: both current notices for kb are hinted',
       );
     });
   }

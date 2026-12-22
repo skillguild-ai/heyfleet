@@ -5,14 +5,14 @@
 //   the same four tools as core, and the mailroom in the same process;
 //   on only with no ORCA_ variable and the Codex app as parent;
 //   off: initialize works, no tools listed, no mailroom, nothing created;
-//   a wake-on notice to a bound bot queues one
-//      wake to its chat, never the text; none for wake off; the default
+//   a notice to a bound bot queues one
+//      wake to its chat, never the text, one for information too; the default
 //      queue runs the codex the gate checked (codexQueue(parentExecutable));
 //   the mcp.json command, through the launcher, from the plugin folder.
 // Spec: openspec/specs/harness-plugins/spec.md "Codex plugin in the Codex app"
 //   (scenario "Notice for an open Codex chat"), "The same tools everywhere"
 //   (scenario "Claude Code to Codex": the exact text with inbox);
-//   openspec/specs/message-delivery/spec.md scenario "Codex, idle, wake on".
+//   openspec/specs/message-delivery/spec.md scenario "Codex, idle".
 //
 // Chat identity: the Codex app chats
 // take their identity with whoami through the PreToolUse hook (chatFor's
@@ -159,7 +159,7 @@ test('the server started as mcp.json says, under the test runner, lists no tools
 
 // ------------------------------------------------------------ on
 
-test('Claude Code to the Codex app: a wake-on notice to a bound bot queues one wake to its chat, wake off none, and the exact text in inbox', { timeout: 120_000 }, async (t) => {
+test('Claude Code to the Codex app: a notice to a bound bot, one for information too, queues one wake to its chat, and the exact text is in inbox', { timeout: 120_000 }, async (t) => {
   const s = scratch(t, 'issue16-srv-');
   const a = makeHome(s, 'home-a', 'claude-code', { machine: 'mac-a', account: 'a-msg@example.com' });
   const b = makeHome(s, 'home-b', 'codex', { machine: 'mac-b', account: 'b-msg@example.com' });
@@ -234,25 +234,26 @@ test('Claude Code to the Codex app: a wake-on notice to a bound bot queues one w
     });
     assert.deepEqual(q.calls, [], 'no wake before any notice');
 
-    // A wake-on notice to kb: one wake, to kb's chat.
+    // A notice to kb: one wake, to kb's chat.
     const body = 'tests pass, see PR #4';
     const replyTo = `${a.address}/kb-a/home`;
-    const sent = await A.client.call('send', { from: 'kb-a', to: `${b.address}/kb`, body, wake: true, reply_to: replyTo });
+    const sent = await A.client.call('send', { from: 'kb-a', to: `${b.address}/kb`, body, reply_to: replyTo });
     assert.equal(sent.isError, false, sent.content[0].text);
     await waitFor(() => q.calls.length >= 1, { timeoutMs: 10_000, what: 'the wake of kb' });
     assert.equal(q.calls[0][0], 'chat-kb');
     assert.ok(q.calls[0][1].startsWith(unreadLine(1, 'kb')), q.calls[0][1]);
 
-    // A wake-off notice to ops: stored, never queued.
-    const offSent = await A.client.call('send', { from: 'kb-a', to: `${b.address}/ops`, body: 'fyi, no rush', wake: false, reply_to: replyTo });
-    assert.equal(offSent.isError, false, offSent.content[0].text);
-    await waitFor(() => listUnread(checkB, { chat: 'chat-ops' }).length === 1, { timeoutMs: 30_000, what: 'the wake-off notice stored on B' });
+    // A notice for information to ops: one wake as well.
+    const infoSent = await A.client.call('send', { from: 'kb-a', to: `${b.address}/ops`, body: 'the build is done, no rush', fyi: true, reply_to: replyTo });
+    assert.equal(infoSent.isError, false, infoSent.content[0].text);
+    await waitFor(() => q.calls.length >= 2, { timeoutMs: 30_000, what: 'the wake of ops' });
+    assert.ok(q.calls[1][1].startsWith(unreadLine(1, 'ops')), q.calls[1][1]);
+    assert.equal(listUnread(checkB, { chat: 'chat-ops' }).length, 1, 'a wake reads nothing');
 
-    // A later wake-on notice to rev, sent after the wake-off one was stored:
-    // its wake shows that rounds ran after that.
-    await A.client.call('send', { from: 'kb-a', to: `${b.address}/rev`, body: 'please look at PR #5', wake: true, reply_to: replyTo });
-    await waitFor(() => q.calls.length >= 2, { timeoutMs: 30_000, what: 'the wake of rev' });
-    assert.deepEqual(q.calls.map(([chat]) => chat), ['chat-kb', 'chat-rev'], 'kb once, rev once, ops never');
+    // A later notice to rev: its wake shows that rounds ran after that.
+    await A.client.call('send', { from: 'kb-a', to: `${b.address}/rev`, body: 'please look at PR #5', reply_to: replyTo });
+    await waitFor(() => q.calls.length >= 3, { timeoutMs: 30_000, what: 'the wake of rev' });
+    assert.deepEqual(q.calls.map(([chat]) => chat), ['chat-kb', 'chat-ops', 'chat-rev'], 'each once');
     assert.ok(!JSON.stringify(q.calls).includes('PR #'), 'no notice text in a wake');
 
     // The exact text with inbox.
@@ -284,7 +285,7 @@ test('Claude Code to the Codex app: a wake-on notice to a bound bot queues one w
       { fromBot: last.fromBot, toBot: last.toBot, toChat: last.toChat, replyTo: last.replyTo, body: last.body },
       { fromBot: 'kb', toBot: 'kb-a', toChat: 'review', replyTo: `${b.address}/kb/home`, body: 'done' },
     );
-    assert.deepEqual(q.calls.map(([chat]) => chat), ['chat-kb', 'chat-rev'], 'reading wakes nothing');
+    assert.deepEqual(q.calls.map(([chat]) => chat), ['chat-kb', 'chat-ops', 'chat-rev'], 'reading wakes nothing');
     assert.deepEqual(logged, [], 'nothing logged: every queue succeeded');
     assert.deepEqual(errors.map((e) => e.message), [], 'no mailroom errors');
   } finally {

@@ -17,7 +17,11 @@
 //           bytes Ed25519 signature (64); bytes ML-DSA-65 signature (3309)
 //   notice: str from bot; str to bot; str to chat (empty when none);
 //           str reply-to (a full address, 4 or 5 parts); u8 wake (0 or 1);
-//           str body (clean, at most 500 code points)
+//           str body (clean, at most 500 code points).
+//           wake: 1 the sender expects something, 0 the notice is for
+//           information (`fyi` in send and inbox). Every notice wakes its
+//           receiver. The byte keeps its old name: until 2026-12-22 it said
+//           whether to wake, and an older receiver still stays quiet at 0.
 //
 // Lifetime, expires - created in ms: at least 1 s; at most 30 days for a
 // card and 7 days for every other kind.

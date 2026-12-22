@@ -68,7 +68,8 @@ export const TOOL_DEFINITIONS = [
     description:
       'Send a short notice (plain text, at most 500 characters) to an agent of the same owner in another ' +
       'harness, at person/machine/harness/name or person/machine/harness/name/chat. Send a notice plus a link to ' +
-      'the issue or pull request that holds the real work. A chat with an identity sends under its name, and ' +
+      'the issue or pull request that holds the real work. Every notice wakes the receiving chat, as soon as its app ' +
+      'can, and costs a turn there. A chat with an identity sends under its name, and ' +
       'replies go to it unless reply_to names another address. A chat with no identity gives from and ' +
       'reply_to. Answers published, not sent, or outcome unknown; after an unknown outcome, send again with ' +
       'retry set to the id it gave, so the receiver gets it once.',
@@ -78,11 +79,11 @@ export const TOOL_DEFINITIONS = [
         from: { type: 'string', description: 'the name you send under, [a-z0-9-]{1,32}; only from a chat with no identity' },
         to: { type: 'string', description: 'the receiver: person/machine/harness/name, optionally /chat' },
         body: { type: 'string', description: 'the notice, plain text, at most 500 characters' },
-        wake: {
+        fyi: {
           type: 'boolean',
           description:
-            'wake the receiving chat if its harness can (default false). Claude Code wakes a chat only if it is ' +
-            "idle and a waiter is armed in its live session; otherwise the notice shows at that chat's next prompt",
+            'for information: you expect nothing back (default false). Set it to true for example in an answer that ' +
+            'closes a matter. The receiver is woken all the same, and is told not to answer',
         },
         lifetime: { type: 'integer', description: 'seconds the notice waits to be read, 1 to 604800 (default 604800)' },
         reply_to: {

@@ -36,7 +36,7 @@ The tool gives the agent an address such as `sam/macbook/codex/shop/home`. If yo
 - **Read:** "Read your heyfleet inbox."
 - **Friends:** Two apps must be friends before they can write to each other. On one machine, run `heyfleet connect` in the terminal.
 
-A notice sent with "wake on" tries to start a turn in the chat. You then see a message that begins with `heyfleet: 1 unread for shop`. This works only while the app is open, with at least one chat open that has heyfleet. If the app has not loaded that chat, for example because it was not opened since the app started, heyfleet opens it for you after about 30 seconds, or 5 minutes after the chat was last used. It does that only while another app is in front and you have not used the keyboard or the mouse for 5 seconds. ChatGPT can flash up for a moment; then the app you worked in is in front again. The ChatGPT window then shows that chat. If nothing happens, open the chat and ask for the inbox. Each wake counts as normal Codex use. For other notices, only the agent gets a hint when you next write in the chat; you do not see it.
+Every notice tries to start a turn in the chat, after the turn that runs if there is one. You then see a message that begins with `heyfleet: 1 unread for shop`. This works only while the app is open, with at least one chat open that has heyfleet. If the app has not loaded that chat, for example because it was not opened since the app started, heyfleet opens it for you after about 30 seconds, or 5 minutes after the chat was last used. It does that only while another app is in front and you have not used the keyboard or the mouse for 5 seconds. ChatGPT can flash up for a moment; then the app you worked in is in front again. The ChatGPT window then shows that chat. If nothing happens, open the chat and ask for the inbox. Each wake counts as normal Codex use. If a wake did not work, only the agent gets a hint when you next write in the chat; you do not see it.
 
 ## Update
 
@@ -82,7 +82,7 @@ Layout as the Codex app accepts it:
 - Tool server (`scripts/server.js`): the four tools of core (`whoami`, `send`, `inbox`, `friends`) and the mailroom
   of the `codex` identity, under the lease. The Codex app keeps the tool server up between turns, so the mailroom
   runs while the app has a chat loaded. No desktop notifications.
-- Wake (`scripts/waker.js`, in the tool server that holds the lease): when a wake-on notice is stored and routing
+- Wake (`scripts/waker.js`, in the tool server that holds the lease): when a notice is stored and routing
   gives it to an app chat (the chat the notice names, else the name's `home` chat, else the fallback's `home` chat), it runs the app's own `codex` (the
   executable of the tool server's parent, and only if it is the Codex CLI bundled in
   `ChatGPT.app/Contents/Resources/codex-cli/`) as `codex queue --thread <chat> --message <text>`, with no shell and a
@@ -92,7 +92,7 @@ Layout as the Codex app accepts it:
   - One queued wake per receiving chat at a time: no second line while one waits in Codex's queue, and once it has
     started, none again until that chat calls `inbox`, or 15 minutes later. Two chats of one name (`shop/home` and `shop/review`) are woken, counted and held apart.
   - Codex starts a queued line only in a chat that the app has loaded. When a line has waited 30 s, the waker opens
-    its chat once with `/usr/bin/open -g codex://threads/<chat>` (`scripts/opener.js`), if a wake-on notice is still
+    its chat once with `/usr/bin/open -g codex://threads/<chat>` (`scripts/opener.js`), if a notice is still
     unread there. It waits while ChatGPT is in front (asked with `/usr/bin/lsappinfo`), until nobody has used the
     keyboard or the mouse for 5 s (`/usr/sbin/ioreg`), and for 5 minutes after the
     chat's last prompt or `inbox` call or after it took its name, because a turn can still be running. One chat in
@@ -100,7 +100,7 @@ Layout as the Codex app accepts it:
     was never opened, counts as lost.
   - ChatGPT can take the front when it gets the link. For 3 s the waker looks, and then brings the app from before back
     once (`/usr/bin/open -b <bundle id>`), unless there was input meanwhile. Other wakes go on meanwhile.
-  - Chat by chat, right before each queue, it checks again which wake-on notices that chat still has due,
+  - Chat by chat, right before each queue, it checks again which notices that chat still has due,
     and reserves for that chat the notices the count covers. A prompt during the queue does not hint them again; a
     notice that arrives during the queue is hinted at the next prompt.
   - A definite failure (no bundled `codex`, a spawn error, a non-zero exit) while this tool server still holds that
@@ -110,13 +110,12 @@ Layout as the Codex app accepts it:
     the output limit, or a stop when the app closes the tool server — leaves open whether the queue happened: one log
     line, the reservations and hold stay, so that chat gets no separate hint for those notices; they stay unread for
     the next `inbox` call and are counted by later hints.
-  - Wake-off notices: no wake; the hint at the next prompt (unless claimed alongside a wake-on notice in an
-    unknown-outcome round or one that lost the lease; see above and below). A notice no chat routes to (neither its
+  - A notice no chat routes to (neither its
     chat, nor its name's `home`, nor the fallback's `home` is set) stays unread, with one line in the audit log.
   - Only the process that holds the lease wakes, tied to the lease generation the round started under (checked inside
     every commit, right before the queue, and right after it). If the lease is lost after claiming notices for a chat,
     before `codex queue` runs or while it is in flight, the old round logs one line, writes nothing more and stops: its
-    claims, attempt and hold stay (for wake-on and wake-off notices alike), and those notices stay unread for `inbox`
+    claims, attempt and hold stay, and those notices stay unread for `inbox`
     and are counted by a later hint.
   - Cost: each wake is one Codex turn (in a test about 17,400 cached input tokens and about 60 output tokens per
     step, two steps). It needs the Codex app open; with it closed, no tool server runs and notices wait.

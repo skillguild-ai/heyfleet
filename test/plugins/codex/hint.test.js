@@ -4,10 +4,10 @@
 // Requirement: the hint, the
 //   gate (off prints nothing), the launcher the hook uses, and that it works
 //   from an unrelated folder.
-// Spec: openspec/specs/message-delivery/spec.md "Bots are told by a fixed hint"
-//   ("heyfleet: N unread for <bot>", never the text; each notice announced at
-//   most once per chat; scenarios "Codex, idle, wake on" and "Two chats of one
-//   bot"); docs/design.md the Codex row of the wake table and the normative rules
+// Spec: openspec/specs/message-delivery/spec.md "A chat is told by a fixed
+//   hint, as the wake table says" ("heyfleet: N unread for <bot>", never the
+//   text; each notice announced at most once per chat; scenarios "Codex, idle"
+//   and "Two chats of one name"); docs/design.md the Codex row of the wake table and the normative rules
 //   under it.
 // Chat identity (hintFor): a chat with no identity gets '' and claims nothing; a chat with
 //   one gets "heyfleet: N unread for <its bot>" for the notices the routing
@@ -142,7 +142,7 @@ test('only kb/review held and no fallback chat: a notice for kb is hinted nowher
   assert.deepEqual(parsed(w.hint(hookInput({ session: 'chat-rev', transcriptPath: w.desktop }))), hintObject('heyfleet: 1 unread for kb'));
 });
 
-test('wake-on and wake-off notices are both hinted', async (t) => {
+test('a notice for information and another one are both hinted', async (t) => {
   const w = world(t);
   await w.take('chat-1', 'kb');
   await w.ctx.seed([

@@ -1,4 +1,4 @@
-// The wake for wake-on notices in the GitHub Copilot desktop app (docs/design.md,
+// The wake for notices in the GitHub Copilot desktop app (docs/design.md,
 // "Copilot plugin", "Wake road and fallback"). A test
 // on 2026-12-20 saw the app's own
 // `/Applications/GitHub Copilot.app/Contents/MacOS/github session send <chat> <text>`
@@ -8,14 +8,14 @@
 // The process that holds the mailroom's lease runs it, a loaded chat's tool
 // server or the Orca plugin's child (copilot-server.js), one receiving chat at
 // a time, as plugins/codex/scripts/waker.js does: each chat that holds an
-// identity (core/chats.js) and to which the routing gives a current wake-on
-// notice not yet tried on channel `send` for that chat. One write transaction
+// identity (core/chats.js) and to which the routing gives a current notice
+// not yet tried on channel `send` for that chat. One write transaction
 // under lease.commit takes those notices, checks the chat's hold, counts the
 // attempts per (message, chat), reserves every unread notice of that chat in
-// `announced`, and sets the chat's hold, but only when at least one due
-// wake-on notice was newly reserved: when sessionStart already claimed them
-// all, it undoes its new reservations (so wake-off hints are not lost), sets
-// no hold and sends nothing.
+// `announced`, and sets the chat's hold, but only when at least one due notice
+// was newly reserved: when sessionStart already claimed them all, it undoes its
+// new reservations (so an earlier notice whose wake failed keeps its hint),
+// sets no hold and sends nothing.
 //
 // A round belongs to the lease generation it started under. The mailroom
 // reuses one Lease object, which takes a new generation when it wins the
@@ -32,7 +32,7 @@
 // is not tried again; a timeout (it may have been sent) keeps the claims and
 // the hold and logs one line. The time limit kills with SIGKILL, so a child
 // that catches SIGTERM and exits 0 is not taken for a send. The line sent is
-// fixed and never carries notice text. Wake-off notices, notices the routing
+// fixed and never carries notice text. Notices the routing
 // gives no chat, and chats with no identity are never sent.
 //
 // A chat in a turn: the app queues the line behind that turn, so
@@ -85,9 +85,9 @@ function heldChats(db) {
   return db.db.prepare('SELECT chat_id FROM chats ORDER BY bot, name, chat_id').all().map((row) => row.chat_id);
 }
 
-// The wake-on notices to wake one chat for now, or [].
+// The notices to wake one chat for now, or [].
 function dueNotices(db, chat, { at, holdMs, fallback }) {
-  const due = listUnread(db, { chat, fallback, now: at, wakeOnly: true })
+  const due = listUnread(db, { chat, fallback, now: at })
     .filter((notice) => attemptCount(db, { messageId: notice.messageId, chat, channel: CHANNEL }) === 0);
   if (due.length === 0) return due;
   const hold = wakeHold(db, chat);

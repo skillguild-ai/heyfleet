@@ -84,17 +84,18 @@ test('a home chat idle to the end of its waiter\'s lifetime gets { code: 2, stde
 });
 
 test('RENEW_LINE is one line starting with "heyfleet:", the same for two bots\' home chats, with no bot name, no count and no notice text', T, async (t) => {
-  const { ctx, db, srv, P, waiter } = await world(t);
+  const { ctx, db, srv, P, waiter, prompt } = await world(t);
   const line = renewLine(P);
   assert.ok(line.startsWith('heyfleet:'), `starts with heyfleet: (${JSON.stringify(line)})`);
   assert.ok(!line.includes('\n'), 'one line');
 
   // Two bots with names that no ordinary word contains; the first has two
-  // unread wake-off notices pending, the second none.
+  // unread notices that a prompt has hinted already, the second none.
   await whoamiAs(ctx, srv, 'chat-1', 'kb7q');
   await whoamiAs(ctx, srv, 'chat-2', 'wx9z');
   await db.put({ bot: 'kb7q', wake: false, body: 'BODY-one for kb7q' });
   await db.put({ bot: 'kb7q', wake: false, body: 'BODY-two for kb7q' });
+  assert.equal(await prompt('chat-1'), promptHint('kb7q', 2), 'set-up: both hinted');
   const [one, two] = await within(
     Promise.all([waiter('chat-1', W1, { lifetimeMs: LIFE }), waiter('chat-2', W2, { lifetimeMs: LIFE })]),
     5000,
@@ -166,9 +167,9 @@ test('an aborted waiter of a home chat gives no renewal: { code: 0, stderr: "" }
   assert.deepEqual(db.announced(), []);
 });
 
-// At that last check a wake-on notice newly due still wins. The
+// At that last check a notice newly due still wins. The
 // notice is stored after the waiter armed, with no poll before the end.
-test('a wake-on notice stored just before the lifetime end wins over the renewal: the waiter gives the hint and claims it', T, async (t) => {
+for (const [what, wake] of [['a notice', true], ['a notice for information', false]]) test(`${what} stored just before the lifetime end wins over the renewal: the waiter gives the hint and claims it`, T, async (t) => {
   const { ctx, db, srv, P, waiter } = await world(t);
   await whoamiAs(ctx, srv, 'chat-1', 'kb');
   await srv.end();
@@ -176,7 +177,7 @@ test('a wake-on notice stored just before the lifetime end wins over the renewal
   const running = follow(waiter('chat-1', W1, { ...SLOW, lifetimeMs: 800 }));
   await advance(t, 150);
   assert.equal(running.settled, false, 'armed');
-  const id = await db.put({ bot: 'kb', wake: true });
+  const id = await db.put({ bot: 'kb', wake });
   const value = await endsIn(t, running, 650);
   assert.deepEqual(value, { code: 2, stderr: `${hintText('kb', 1)}\n` }, 'the hint, not the renewal line');
   assert.notEqual(value.stderr, renewLine(P) + '\n');
@@ -187,39 +188,19 @@ test('a wake-on notice stored just before the lifetime end wins over the renewal
 test('the renewal claims and reads nothing: the announced table is unchanged and every notice stays unread', T, async (t) => {
   const { ctx, db, srv, P, waiter, prompt } = await world(t);
   await whoamiAs(ctx, srv, 'chat-1', 'kb');
-  const claimedBefore = await db.put({ bot: 'kb', wake: false });
-  assert.equal(await prompt('chat-1'), promptHint('kb', 1), 'set-up: one notice already claimed for chat 1');
-  const off = await db.put({ bot: 'kb', wake: false }); // pending, wake off
+  const claimedBefore = [await db.put({ bot: 'kb', wake: false }), await db.put({ bot: 'kb', wake: true })];
+  assert.equal(await prompt('chat-1'), promptHint('kb', 2), 'set-up: both notices already claimed for chat 1');
   const other = await db.put({ bot: 'kx', wake: true }); // a bot nobody set up, no fallback chat
   const before = db.announced();
   assert.deepEqual(await within(waiter('chat-1', W1, { lifetimeMs: LIFE }), 5000, 'the waiter'), renewal(P));
   assert.deepEqual(db.announced(), before, 'the announced table is unchanged');
-  for (const id of [claimedBefore, off, other]) assert.equal(db.stateOf(id), 'unread', `${id} stays unread`);
-});
-
-// A wake-off notice pending at the lifetime end does not become a
-// hint from the waiter; the next prompt still claims and hints it.
-test('a wake-off notice pending at the lifetime end gives the renewal line, not the hint, and the next prompt still hints it once', T, async (t) => {
-  const { ctx, db, srv, P, waiter, prompt } = await world(t);
-  await whoamiAs(ctx, srv, 'chat-1', 'kb');
-  const off = await db.put({ bot: 'kb', wake: false });
-  const value = await within(waiter('chat-1', W1, { lifetimeMs: LIFE }), 5000, 'the waiter');
-  assert.deepEqual(value, renewal(P));
-  assert.notEqual(value.stderr, `${hintText('kb', 1)}\n`, 'not the hint');
-  assert.deepEqual(db.announced(), [], 'not claimed by the renewal');
-
-  // The renewal's own turn: its prompt claims and hints the notice once.
-  const first = await prompt('chat-1');
-  assert.equal(first, promptHint('kb', 1), 'the next prompt hints it');
-  assert.equal(await prompt('chat-1'), '', 'once');
-  assert.deepEqual(db.announced(), [{ message_id: off, chat_id: 'chat-1' }]);
-  assertNoBody(value.stderr + first, db.bodies());
+  for (const id of [...claimedBefore, other]) assert.equal(db.stateOf(id), 'unread', `${id} stays unread`);
 });
 
 // Spec "Idle for a day", with short lifetimes: after the renewal a new waiter
-// arms, and a wake-on notice after that still wakes it. isAlive is true for
+// arms, and a notice after that still wakes it. isAlive is true for
 // every pid, so only the cleared record lets the next waiters arm.
-test('after a renewal the next Stop arms a new waiter, which renews again, and a later wake-on notice still wakes it', T, async (t) => {
+test('after a renewal the next Stop arms a new waiter, which renews again, and a later notice still wakes it', T, async (t) => {
   const { ctx, db, srv, P, waiter, prompt } = await world(t);
   await whoamiAs(ctx, srv, 'chat-1', 'kb');
   await srv.end();
@@ -237,7 +218,7 @@ test('after a renewal the next Stop arms a new waiter, which renews again, and a
   await advance(t, 200, FAST.pollMs);
   assert.equal(third.settled, false, 'a third waiter arms');
   const id = await db.put({ bot: 'kb', wake: true });
-  assert.deepEqual(await endsIn(t, third, FAST.pollMs), { code: 2, stderr: `${hintText('kb', 1)}\n` }, 'a wake-on notice still wakes it, at its next poll');
+  assert.deepEqual(await endsIn(t, third, FAST.pollMs), { code: 2, stderr: `${hintText('kb', 1)}\n` }, 'a notice still wakes it, at its next poll');
   assert.deepEqual(db.announced(), [{ message_id: id, chat_id: 'chat-1' }]);
 });
 

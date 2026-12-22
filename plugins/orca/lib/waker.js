@@ -1,12 +1,12 @@
-// Delivery of wake-on notices to Orca bots as Orca mail (spec
-// harness-plugins "Orca plugin is Orca's mailroom" and message-delivery "Bots
-// are told by a fixed hint, as the wake table says"; docs/design.md, the Orca row
+// Delivery of notices to Orca bots as Orca mail (spec
+// harness-plugins "Orca plugin is Orca's mailroom" and message-delivery "A
+// chat is told by a fixed hint, as the wake table says"; docs/design.md, the Orca row
 // of the wake table and the normative rules under it).
 //
 // The mailroom's process runs it, under the lease, one receiving chat at a
 // time: each row of `chats` (a bot's home key, orca-home:<bot>, or a named
 // chat's Orca chat id). For that chat, one notice at a time: the routing's
-// next current wake-on notice not yet tried on channel orca-mail is claimed
+// next current notice not yet tried on channel orca-mail is claimed
 // (announced) and counted (attempts) in one write transaction under
 // lease.commit, right before its send. It goes as one Orca mail carrying the inbox wrapping of that notice: to the bot's Home
 // Chat (no --chat) for a home key, else to the named chat. Outcomes:
@@ -14,7 +14,6 @@
 // said no, or nothing was sent): the claim is released and the notice stays
 // unread for the bot's inbox action; uncertain: the claim stays, so that chat
 // is told at most once, the notice stays unread, and one line is logged.
-// Wake-off notices are never sent: they wait for the inbox action.
 //
 // A round belongs to the lease generation it started under. The
 // mailroom reuses one Lease object, which takes a new generation when it wins
@@ -52,7 +51,7 @@ function heldChats(db) {
 function claimNext(db, chat, { at, fallback }) {
   const identity = chatIdentity(db, chat);
   if (!identity) return null;
-  const due = listUnread(db, { chat, fallback: currentFallback(fallback), now: at, wakeOnly: true });
+  const due = listUnread(db, { chat, fallback: currentFallback(fallback), now: at });
   const reserve = db.db.prepare('INSERT OR IGNORE INTO announced (message_id, chat_id) VALUES (?, ?)');
   for (const notice of due) {
     if (attemptCount(db, { messageId: notice.messageId, chat, channel: CHANNEL }) !== 0) continue;

@@ -25,7 +25,7 @@
 // Spec: openspec/specs/harness-plugins/spec.md "The same tools everywhere" (Claude Code
 // to Codex: the Codex bot reads the exact text with inbox);
 // openspec/specs/message-delivery/spec.md "One road, Google Pub/Sub" (two chats on one
-// Mac), "The sender learns what happened" (send to Codex), "Reading a
+// Mac), "The sender learns what happens to a notice" (send to Codex), "Reading a
 // notice"; openspec/specs/identity-and-friends/spec.md "Mutual friend add";
 // openspec/specs/secure-messages/spec.md "The sending Google account is logged"
 // (robot account: verified by Google). Empty pulls prove nothing, so each step waits
@@ -344,9 +344,9 @@ test('a Claude Code identity and a Codex identity on this Mac exchange a notice 
 
     // Temporary chat with reply-to: A has no identity, so it names from and reply_to.
     const replyTo = `${a.address}/kb-a/home`;
-    const sent = await A.call('send', { from: 'kb-a', to: `${b.address}/kb`, body: BODY, wake: true, reply_to: replyTo });
+    const sent = await A.call('send', { from: 'kb-a', to: `${b.address}/kb`, body: BODY, reply_to: replyTo });
     const sentText = sent.content.map((c) => c.text).join('');
-    const match = /^published; Codex tries to wake the receiving chat while the app is open; if it does not wake, the notice stays unread for that chat's next turn or inbox\nid: ([0-9a-f]{32})$/.exec(sentText);
+    const match = /^published; Codex tries to wake the receiving chat now, or after its running turn\. If it cannot be woken, the notice stays unread for that chat's next turn or inbox\nid: ([0-9a-f]{32})$/.exec(sentText);
     assert.ok(match, `send result: ${sentText}`);
     assert.equal(sent.isError, false);
     const [, messageId] = match;

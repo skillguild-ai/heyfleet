@@ -5,13 +5,13 @@
   },
   "metadata": {
     "description": "Messages between your AI agents in different apps, on one computer or several. Each app is good at something of its own; send a job to the app that fits (GitHub Copilot desktop app only).",
-    "version": "0.2.2"
+    "version": "0.3.0"
   },
   "plugins": [
     {
       "name": "heyfleet",
       "description": "Messages between your AI agents in different apps, on one computer or several. Each app is good at something of its own; send a job to the app that fits (GitHub Copilot desktop app only).",
-      "version": "0.2.2",
+      "version": "0.3.0",
       "license": "MIT",
       "source": "./plugins/copilot"
     }

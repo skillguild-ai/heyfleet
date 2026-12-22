@@ -946,7 +946,7 @@ test('startAntigravityToolServer releases transient lease AT ONCE on stdin EOF d
         input: lazyToolInput({
           conversationId: 'conv-kb',
           toolName: 'send',
-          args: { to: `${peer.address}/alpha`, body: 'slow send during EOF', wake: false },
+          args: { to: `${peer.address}/alpha`, body: 'slow send during EOF' },
         }),
         env: {},
         home: agy.home,
@@ -1052,7 +1052,7 @@ test('restarted sidecar takes the lease released on tool-server EOF and drains t
         input: lazyToolInput({
           conversationId: 'conv-kb',
           toolName: 'send',
-          args: { to: `${peer.address}/alpha`, body: 'handed off on EOF', wake: false },
+          args: { to: `${peer.address}/alpha`, body: 'handed off on EOF' },
         }),
         env: {},
         home: agy.home,
@@ -1155,7 +1155,7 @@ test('startAntigravityToolServer cancels leaseRetryMs timer on stdin EOF and nev
         input: lazyToolInput({
           conversationId: 'conv-kb',
           toolName: 'send',
-          args: { to: `${peer.address}/alpha`, body: 'waiting on retry when EOF', wake: false },
+          args: { to: `${peer.address}/alpha`, body: 'waiting on retry when EOF' },
         }),
         env: {},
         home: agy.home,

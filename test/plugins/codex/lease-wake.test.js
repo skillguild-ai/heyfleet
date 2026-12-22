@@ -8,7 +8,7 @@
 //   the server runs startWaker with its mailroom's lease ("the takeover tests
 //   carry over with queue in place of notify").
 // The fault these tests came from: a 900 ms fake pull, a
-//   25 ms round, the lease transferred mid-pull, then a wake-on notice stored
+//   25 ms round, the lease transferred mid-pull, then a notice stored
 //   under the new lease: the old process acted on it.
 // Spec: docs/design.md normative rules under the wake table (delivery attempts
 //   counted in the database), "Mailroom: one per identity".
@@ -177,7 +177,7 @@ test('a server whose lease was taken over while its pull is outstanding queues n
     assert.equal(holderOf(other), 'intruder', 'the lease moved');
     assert.equal(server.mailroom.state, 'active', 'set-up: the old mailroom still reports active while its pull is outstanding');
 
-    // A wake-on notice for ops, stored under the new lease while the old pull is outstanding.
+    // A notice for ops, stored under the new lease while the old pull is outstanding.
     const [ops] = await ctx.seed([{ n: 2, toBot: 'ops', wake: true }], { now: Date.now(), seedLease: intruder });
     assert.equal(server.mailroom.state, 'active', 'set-up: stored inside the window');
 

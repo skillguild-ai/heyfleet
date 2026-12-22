@@ -119,63 +119,53 @@ function sentencesAndLines(text) {
 
 const SHARED_RULES = [
   {
-    name: 'wake-off-receivers',
+    name: 'every-notice-wakes-and-costs-a-turn',
     check(harness, body) {
-      const ctx = `[${harness} / wake-off-receivers]`;
-      const wakeSections = h2Sections(body).filter((s) => /\bwake\b/i.test(s));
-      assert.ok(wakeSections.length > 0, `${ctx} must have a section discussing wake`);
-      const wakeText = wakeSections.join('\n\n');
-
-      // 1) Claude Code, Codex, and Antigravity get the hint at the chat's next turn.
-      // Split clauses on `;` as well so `next turn` cannot borrow harness names from another clause.
-      const turnClauses = sentencesAndLines(wakeText)
-        .flatMap((s) => s.split(/;\s*/))
-        .filter((s) => /\bnext\s+turn\b/i.test(s));
-      assert.ok(
-        turnClauses.length > 0,
-        `${ctx} must state that Claude Code, Codex, and Antigravity show the hint at the chat's next turn`,
+      const hasRule = blocks(body).some(
+        (b) =>
+          /\b(?:every|each)\s+notice\s+wakes\b/i.test(b) &&
+          (/\bcosts?\b[^.;\n]{0,60}\bturn\b/i.test(b) || /\bturn\b[^.;\n]{0,40}\bcosts?\b/i.test(b)),
       );
-      const qualifiedTurn = turnClauses.some(
-        (s) => /\bClaude\s+Code\b/i.test(s) && /\bCodex\b/i.test(s) && /\bAntigravity\b/i.test(s),
-      );
-      assert.ok(
-        qualifiedTurn,
-        `${ctx} must scope "next turn" to Claude Code, Codex, and Antigravity (found: ${JSON.stringify(turnClauses)})`,
-      );
-
-      // Must NOT falsely promise "at its next turn" for every receiver.
-      for (const clause of turnClauses) {
-        const namesTurnHarnesses =
-          /\bClaude\s+Code\b/i.test(clause) && /\bCodex\b/i.test(clause) && /\bAntigravity\b/i.test(clause);
-        assert.ok(
-          namesTurnHarnesses,
-          `${ctx} must not promise "next turn" without limiting it to Claude Code, Codex, and Antigravity (found: ${JSON.stringify(clause)})`,
-        );
+      assert.ok(hasRule, `[${harness}] must say in one item that every notice wakes its receiver and costs a turn there`);
+      for (const old of [/\bwake:\s*(?:true|false)\b/i, /`wake`/i, /\bwake[- ](?:off|on)\b/i]) {
+        assert.doesNotMatch(body, old, `[${harness}] must not speak of the old switch any more`);
       }
-
-      // 2) GitHub Copilot gets it at its next session start or in its inbox
-      // (bound to Copilot's own clause so it cannot borrow "inbox" from Orca).
-      const copilotMatch =
-        /\bCopilot\b(?:(?!\bOrca\b)[^.;\n])*?\bnext\s+session\s+start\b(?:(?!\bOrca\b)[^.,;\n])*?\binbox\b/i.test(
-          wakeText,
-        ) ||
-        /\bnext\s+session\s+start\b(?:(?!\bOrca\b)[^.,;\n])*?\binbox\b(?:(?!\bOrca\b)[^.;\n])*?\bCopilot\b/i.test(
-          wakeText,
-        );
-      assert.ok(
-        copilotMatch,
-        `${ctx} must state that GitHub Copilot shows a wake-off notice at its next session start or in its inbox`,
+    },
+  },
+  {
+    name: 'when-to-set-fyi',
+    check(harness, body) {
+      const hasRule = blocks(body).some((b) =>
+        sentencesAndLines(b).some(
+          (s) =>
+            /\bfyi:\s*true\b/.test(s) &&
+            /\bexpect\w*\s+nothing\b|\bnothing\s+back\b|\bno\s+(?:answer|reply)\b|\b(?:not|n't)\s+expect\b/i.test(s) &&
+            !/\b(?:never|not|n't)\s+(?:set|give|use)\b/i.test(s),
+        ),
       );
-
-      // 3) Orca sees it only in its inbox (bound to Orca's own clause).
-      const orcaMatch =
-        /\bOrca\b,?(?:(?!\bCopilot\b)[^.,;\n])*?\bonly\b[^.,;\n]*?\binbox\b/i.test(wakeText) ||
-        /\bOrca\b,?(?:(?!\bCopilot\b)[^.,;\n])*?\binbox\b[^.,;\n]*?\bonly\b/i.test(wakeText) ||
-        /\bOrca\b,?(?:(?!\bCopilot\b)[^.,;\n])*?\bno\b[^.,;\n]*?\bhint\b[^.,;\n]*?\binbox\b/i.test(wakeText);
-      assert.ok(
-        orcaMatch,
-        `${ctx} must state that Orca sees a wake-off notice only in its inbox`,
+      assert.ok(hasRule, `[${harness}] must say that the sender sets \`fyi: true\` when it expects nothing back`);
+    },
+  },
+  {
+    name: 'notice-for-information-is-never-answered',
+    check(harness, body) {
+      const item = blocks(body).find((b) =>
+        sentencesAndLines(b).some(
+          (s) =>
+            /\bfor\s+(?:your\s+)?information\b/i.test(s) &&
+            /\b(?:never|not|n't)\b[^.\n]{0,40}\b(?:answer|reply|replied|respond)/i.test(s),
+        ),
       );
+      assert.ok(item, `[${harness}] must say that a notice for information is never answered`);
+      assert.match(item, /\b(?:go(?:es)?|carry|carries)\s+on\b/i, `[${harness}] its receiver goes on with its own work`);
+      assert.match(item, /\bends?\b[^.\n]{0,20}\bturn\b/i, `[${harness}] or ends its turn`);
+    },
+  },
+  {
+    name: 'inbox-has-every-unread-notice',
+    check(harness, body) {
+      const hasRule = sentencesAndLines(body).some((s) => /`inbox`\s+has\s+every\s+unread\s+notice\b[^.\n]*\bhint\s+or\s+not\b/i.test(s));
+      assert.ok(hasRule, `[${harness}] must say that \`inbox\` has every unread notice, hint or not`);
     },
   },
   {
@@ -325,6 +315,95 @@ describe('shared skill rules across all five harnesses', () => {
   }
 });
 
+// ------------------------------------------------------------ The table of what happens on the other side
+
+// The sender can choose rightly only when it knows what each app does with a
+// notice (2026-12-22), so all five skills carry one table.
+const TABLE_HEADER = '| Receiving app | Chat is idle | Chat is in a turn | App is closed, or the chat cannot be woken |';
+
+// The table as it stands in the file, line by line.
+function skillTable(harness) {
+  const rel = SKILL_FILES[harness];
+  const lines = readRepoFile(rel).split(/\r?\n/);
+  const at = lines.indexOf(TABLE_HEADER);
+  assert.ok(at >= 0, `${rel}: has the table with the header ${TABLE_HEADER}`);
+  assert.equal(lines.lastIndexOf(TABLE_HEADER), at, `${rel}: has it once`);
+  const section = lines.slice(0, at).findLast((l) => /^##[ \t]/.test(l));
+  assert.match(section ?? '', /^##[ \t]+Sending[ \t]*$/, `${rel}: the table is in the section Sending`);
+  let end = at;
+  while (end < lines.length && lines[end].startsWith('|')) end += 1;
+  return lines.slice(at, end);
+}
+
+const cellsOf = (line) => line.replace(/^\||\|[ \t]*$/g, '').split('|').map((c) => c.replace(/[*`]/g, '').trim());
+
+// { app: [idle, in a turn, cannot be woken] }
+function tableRows(harness) {
+  const [, rule, ...rows] = skillTable(harness);
+  assert.match(rule ?? '', /^\|(?:[ \t]*:?-+:?[ \t]*\|){4}[ \t]*$/, `${harness}: a markdown table of four columns`);
+  const cells = rows.map(cellsOf);
+  for (const row of cells) {
+    assert.equal(row.length, 4, `${harness}: four cells: ${JSON.stringify(row)}`);
+    for (const cell of row) assert.notEqual(cell, '', `${harness}: no empty cell: ${JSON.stringify(row)}`);
+  }
+  assert.deepEqual(cells.map(([app]) => app).sort(), [...ALL_HARNESS_LABELS].sort(), `${harness}: one row for each app`);
+  return Object.fromEntries(cells.map(([app, ...facts]) => [app, facts]));
+}
+
+const INSIDE_TURN = /\b(?:inside|within|during|in)\b[^.;]*\bturn\b/i;
+const AFTER_TURN = /\bafter\b[^.;]*\b(?:turn|it)\b/i;
+const NEXT_TURN = /\bnext\s+turn\b/i;
+const NEXT_START = /\bnext\s+session\s+start\b/i;
+
+describe('the table of what happens to a notice in each receiving app', () => {
+  test('all five skills carry the same table, character for character', () => {
+    const first = skillTable(HARNESSES[0]).join('\n');
+    for (const harness of HARNESSES.slice(1)) assert.equal(skillTable(harness).join('\n'), first, harness);
+  });
+
+  for (const harness of HARNESSES) {
+    test(`${harness}: idle: a turn starts in every app, in Orca by Orca mail`, () => {
+      const rows = tableRows(harness);
+      for (const [app, [idle]] of Object.entries(rows)) {
+        assert.match(idle, /\bstarts?\b[^.;]*\bturn\b|\bturn\b[^.;]*\bstarts?\b/i, `${app}: ${idle}`);
+        if (app === 'Orca') assert.match(idle, /\bOrca\s+mail\b/i, `${app}: ${idle}`);
+        else assert.doesNotMatch(idle, /\bmail\b/i, `${app}: ${idle}`);
+      }
+    });
+
+    test(`${harness}: in a turn: Antigravity and GitHub Copilot inside it, Codex and Orca after it, Claude Code after it at the latest`, () => {
+      const rows = tableRows(harness);
+      for (const app of ['Antigravity', 'GitHub Copilot']) {
+        const [, busy] = rows[app];
+        assert.match(busy, INSIDE_TURN, `${app}: ${busy}`);
+        assert.doesNotMatch(busy, AFTER_TURN, `${app}: ${busy}`);
+      }
+      for (const app of ['Codex', 'Orca', 'Claude Code']) {
+        const [, busy] = rows[app];
+        assert.match(busy, AFTER_TURN, `${app}: ${busy}`);
+        if (app === 'Claude Code') assert.match(busy, /\blatest\b/i, `${app}: ${busy}`);
+        else assert.doesNotMatch(busy, /\blatest\b|\b(?:inside|within|during)\b/i, `${app}: ${busy}`);
+      }
+    });
+
+    test(`${harness}: cannot be woken: the next turn in Claude Code, Codex and Antigravity, the next session start in GitHub Copilot, only the inbox in Orca`, () => {
+      const rows = tableRows(harness);
+      for (const app of ['Claude Code', 'Codex', 'Antigravity']) {
+        const [, , closed] = rows[app];
+        assert.match(closed, NEXT_TURN, `${app}: ${closed}`);
+        assert.doesNotMatch(closed, NEXT_START, `${app}: ${closed}`);
+      }
+      const [, , copilot] = rows['GitHub Copilot'];
+      assert.match(copilot, NEXT_START, copilot);
+      assert.doesNotMatch(copilot, NEXT_TURN, copilot);
+      const [, , orca] = rows.Orca;
+      assert.match(orca, /\bonly\b[^.;]*\binbox\b|\binbox\b[^.;]*\bonly\b/i, orca);
+      assert.doesNotMatch(orca, NEXT_TURN, orca);
+      assert.doesNotMatch(orca, NEXT_START, orca);
+    });
+  }
+});
+
 describe('harness-specific skill differences stay intact', () => {
   const desktopChecks = [
     { harness: 'claude-code', app: /Claude\s+(?:Code\s+)?desktop\s+app/i, cli: /\bclaude\b/i },
@@ -427,6 +506,13 @@ const FOLDER_STAY_RE =
   /\b(?:stay(?:s)?\s+in\s+place|must\s+stay|keep\b[^.\n]{0,40}\bin\s+place|leave\b[^.\n]{0,40}\bin\s+place|not\s+(?:delete|remove|move)\b[^.\n]{0,40}\b(?:folder|directory|checkout))\b/i;
 
 describe('READMEs', () => {
+  test('README.md says that every notice wakes its receiver, and no README tells of a notice with wake on or off', () => {
+    assert.match(oneLine(readRepoFile('README.md')), /\b(?:every|each|all)\s+notices?\b[^.]*\bwakes?\b/i, 'README.md');
+    for (const rel of ['README.md', ...HARNESSES.map((h) => `plugins/${h}/README.md`)]) {
+      assert.doesNotMatch(readRepoFile(rel), /\bwake[- ](?:on|off)\b|\bwake:\s*(?:true|false)\b/i, rel);
+    }
+  });
+
   test('README.md Layout section says live-folder installs (Copilot, Claude Code, Orca) must keep their folder in place, not only Copilot', () => {
     const readme = readRepoFile('README.md');
     const layout = markdownSection(readme, 2, /^Layout$/i, 'README.md');

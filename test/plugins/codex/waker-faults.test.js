@@ -225,18 +225,18 @@ test('lease taken over and reacquired by the same Lease object right after the s
   assertOneLeaseLine(logged.lines, ['the alpha secret body', 'the zeta secret body']);
 });
 
-test('mixed wake-on and wake-off notices after lease takeover before queue: claims and hold stay, one log line, prompt hint is empty, inbox still returns both notices', async (t) => {
+test('a notice for information and another one after lease takeover before queue: claims and hold stay, one log line, prompt hint is empty, inbox still returns both notices', async (t) => {
   const w = world(t);
   await w.take('chat-a', 'alpha');
-  const [wakeOn, wakeOff] = await w.ctx.seed([
-    { n: 1, toBot: 'alpha', wake: true, body: 'wake-on secret body' },
-    { n: 2, toBot: 'alpha', wake: false, body: 'wake-off secret body' },
+  const [other, info] = await w.ctx.seed([
+    { n: 1, toBot: 'alpha', wake: true, body: 'other secret body' },
+    { n: 2, toBot: 'alpha', wake: false, body: 'info secret body' },
   ]);
   const { intruder } = intruderOn(w.s, w.ctx.file);
   let after = null;
   const lease = watchLease(w.ctx.lease, {
     afterCommit: () => {
-      if (after || w.attempts(wakeOn.id, 'chat-a') === 0) return;
+      if (after || w.attempts(other.id, 'chat-a') === 0) return;
       assert.equal(intruder.tryAcquire(), true, 'set-up: intruder takes over right after selection commit');
       after = snapshot(w.store);
     },
@@ -249,17 +249,17 @@ test('mixed wake-on and wake-off notices after lease takeover before queue: clai
   assert.deepEqual(q.calls, [], 'queue is never called');
   assert.deepEqual(result, [], 'resolves []');
   assert.deepEqual(snapshot(w.store), after, 'nothing is written to store.db after the takeover');
-  assert.deepEqual(w.claimed('chat-a'), [wakeOn.id, wakeOff.id].sort(), 'both wake-on and wake-off claims stay');
-  assert.equal(w.attempts(wakeOn.id, 'chat-a'), 1, 'the wake-on attempt stays');
+  assert.deepEqual(w.claimed('chat-a'), [other.id, info.id].sort(), 'both claims stay');
+  assert.deepEqual([other, info].map((m) => w.attempts(m.id, 'chat-a')), [1, 1], 'both attempts stay');
   assert.notEqual(wakeHold(w.store, 'chat-a'), null, 'the hold stays');
   assert.equal(w.hint('chat-a', NOW + 1000), '', 'both notices were claimed: prompt hint returns empty string');
   const inbox = readInbox(w.store, { chat: 'chat-a', now: NOW + 1000 });
   assert.deepEqual(
     inbox.map((m) => m.body).sort(),
-    ['wake-off secret body', 'wake-on secret body'],
-    'readInbox returns both wake-on and wake-off notices',
+    ['info secret body', 'other secret body'],
+    'readInbox returns both notices',
   );
-  assertOneLeaseLine(logged.lines, ['wake-on secret body', 'wake-off secret body']);
+  assertOneLeaseLine(logged.lines, ['other secret body', 'info secret body']);
 });
 
 test('lease taken over and reacquired by the same Lease object right after the first commit: no queue, no write after reacquire, resolves []', async (t) => {

@@ -15,8 +15,7 @@
 //   announced at most once per chat; it stays unread and shows at the next
 //   inbox call. When a mailroom loses the lease after it has claimed notices
 //   for a chat, before the wake is sent or while it is in flight, the old round
-//   writes nothing more: its claims, attempt and hold stay, for wake-on and
-//   wake-off notices alike; those notices get no wake and no hint of their own,
+//   writes nothing more: its claims, attempt and hold stay; those notices get no wake and no hint of their own,
 //   stay unread for that chat's inbox, and a later hint for that chat counts
 //   them; one line is logged."
 //
@@ -306,7 +305,7 @@ test('Codex startCodexToolServer (default queue): stdin EOF stops and reaps in-f
     assert.deepEqual(
       claimedIds(ctx.store, 'chat-kb'),
       [nWake.id, nPassive.id].sort(),
-      'claims in announced must stay for wake-on and wake-off notices on uncertain exit',
+      'claims in announced must stay for both notices on uncertain exit',
     );
     assert.equal(
       attemptCount(ctx.store, { messageId: nWake.id, chat: 'chat-kb', channel: 'queue' }),
@@ -315,8 +314,8 @@ test('Codex startCodexToolServer (default queue): stdin EOF stops and reaps in-f
     );
     const hold = codexWakeHold(ctx.store, 'chat-kb');
     assert.ok(hold && hold.chat === 'chat-kb', `wake hold for chat-kb must stay: ${JSON.stringify(hold)}`);
-    assert.equal(noticeState(ctx.store, nWake.id), 'unread', 'wake-on notice must stay unread');
-    assert.equal(noticeState(ctx.store, nPassive.id), 'unread', 'wake-off notice must stay unread');
+    assert.equal(noticeState(ctx.store, nWake.id), 'unread', 'the notice must stay unread');
+    assert.equal(noticeState(ctx.store, nPassive.id), 'unread', 'the notice for information must stay unread');
     assert.equal(
       claimAnnouncements(ctx.store, { chat: 'chat-kb' }).claimed,
       0,
@@ -433,7 +432,7 @@ test('Copilot startCopilotToolServer (copilotSend surrogate): stdin EOF stops an
     assert.deepEqual(
       claimedIds(ctx.store, CHAT_1),
       [nWake.id, nPassive.id].sort(),
-      'claims in announced must stay for wake-on and wake-off notices on uncertain exit',
+      'claims in announced must stay for both notices on uncertain exit',
     );
     assert.equal(
       attemptCount(ctx.store, { messageId: nWake.id, chat: CHAT_1, channel: 'send' }),
@@ -442,8 +441,8 @@ test('Copilot startCopilotToolServer (copilotSend surrogate): stdin EOF stops an
     );
     const hold = copilotWakeHold(ctx.store, CHAT_1);
     assert.ok(hold && hold.chat === CHAT_1, `wake hold for CHAT_1 must stay: ${JSON.stringify(hold)}`);
-    assert.equal(noticeState(ctx.store, nWake.id), 'unread', 'wake-on notice must stay unread');
-    assert.equal(noticeState(ctx.store, nPassive.id), 'unread', 'wake-off notice must stay unread');
+    assert.equal(noticeState(ctx.store, nWake.id), 'unread', 'the notice must stay unread');
+    assert.equal(noticeState(ctx.store, nPassive.id), 'unread', 'the notice for information must stay unread');
     assert.equal(
       claimAnnouncements(ctx.store, { chat: CHAT_1 }).claimed,
       0,
@@ -548,8 +547,8 @@ test('Codex startWaker.stop() with codexQueue: kills and reaps in-flight SIGTERM
     );
     const hold = codexWakeHold(ctx.store, 'chat-kb');
     assert.ok(hold && hold.chat === 'chat-kb', `wake hold stays: ${JSON.stringify(hold)}`);
-    assert.equal(noticeState(ctx.store, nWake.id), 'unread', 'wake-on notice stays unread');
-    assert.equal(noticeState(ctx.store, nPassive.id), 'unread', 'wake-off notice stays unread');
+    assert.equal(noticeState(ctx.store, nWake.id), 'unread', 'the notice stays unread');
+    assert.equal(noticeState(ctx.store, nPassive.id), 'unread', 'the notice for information stays unread');
 
     assert.equal(readLaunches(surrogate.launchesFile).length, 1, 'second chat must not be woken');
     assert.deepEqual(claimedIds(ctx.store, 'chat-ops'), [], 'second chat has no claims');
@@ -645,8 +644,8 @@ test('Copilot startWaker.stop() with copilotSend: kills and reaps in-flight SIGT
     );
     const hold = copilotWakeHold(ctx.store, CHAT_1);
     assert.ok(hold && hold.chat === CHAT_1, `wake hold stays: ${JSON.stringify(hold)}`);
-    assert.equal(noticeState(ctx.store, nWake.id), 'unread', 'wake-on notice stays unread');
-    assert.equal(noticeState(ctx.store, nPassive.id), 'unread', 'wake-off notice stays unread');
+    assert.equal(noticeState(ctx.store, nWake.id), 'unread', 'the notice stays unread');
+    assert.equal(noticeState(ctx.store, nPassive.id), 'unread', 'the notice for information stays unread');
 
     assert.equal(runCalls.length, 1, 'second chat must not be woken');
     assert.equal(readLaunches(surrogate.launchesFile).length, 1, 'only one surrogate child launched');

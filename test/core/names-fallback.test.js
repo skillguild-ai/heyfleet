@@ -671,12 +671,12 @@ test('tools/list descriptions, parameter descriptions, and fixed answer words of
   check('send unset too long', await ctx.tools.send({ from: 'alpha', to: 'owner/mac-b/codex/gamma', body: 'x'.repeat(501), reply_to: reply }, { chat: C1 }));
   check('send unset bad lifetime', await ctx.tools.send({ from: 'alpha', to: 'owner/mac-b/codex/gamma', body: 'hi', lifetime: 0, reply_to: reply }, { chat: C1 }));
   check('send unset not friends', await ctx.tools.send({ from: 'alpha', to: 'owner/mac-z/codex/gamma', body: 'hi', reply_to: reply }, { chat: C1 }));
-  check('send unset published codex wake', await ctx.tools.send({ from: 'alpha', to: 'owner/mac-b/codex/gamma', body: 'ok', wake: true, reply_to: reply }, { chat: C1 }));
-  check('send unset published codex quiet', await ctx.tools.send({ from: 'alpha', to: 'owner/mac-b/codex/gamma', body: 'ok', wake: false, reply_to: reply }, { chat: C1 }));
-  check('send unset published claude wake', await ctx.tools.send({ from: 'alpha', to: 'owner/mac-p/claude-code/gamma', body: 'ok', wake: true, reply_to: reply }, { chat: C1 }));
-  check('send unset published claude quiet', await ctx.tools.send({ from: 'alpha', to: 'owner/mac-p/claude-code/gamma', body: 'ok', wake: false, reply_to: reply }, { chat: C1 }));
-  check('send unset published agy wake', await ctx.tools.send({ from: 'alpha', to: 'owner/mac-r/antigravity/gamma', body: 'ok', wake: true, reply_to: reply }, { chat: C1 }));
-  check('send unset published agy quiet', await ctx.tools.send({ from: 'alpha', to: 'owner/mac-r/antigravity/gamma', body: 'ok', wake: false, reply_to: reply }, { chat: C1 }));
+  check('send unset published codex', await ctx.tools.send({ from: 'alpha', to: 'owner/mac-b/codex/gamma', body: 'ok', reply_to: reply }, { chat: C1 }));
+  check('send unset published codex for information', await ctx.tools.send({ from: 'alpha', to: 'owner/mac-b/codex/gamma', body: 'ok', fyi: true, reply_to: reply }, { chat: C1 }));
+  check('send unset published claude', await ctx.tools.send({ from: 'alpha', to: 'owner/mac-p/claude-code/gamma', body: 'ok', reply_to: reply }, { chat: C1 }));
+  check('send unset published claude for information', await ctx.tools.send({ from: 'alpha', to: 'owner/mac-p/claude-code/gamma', body: 'ok', fyi: true, reply_to: reply }, { chat: C1 }));
+  check('send unset published agy', await ctx.tools.send({ from: 'alpha', to: 'owner/mac-r/antigravity/gamma', body: 'ok', reply_to: reply }, { chat: C1 }));
+  check('send unset published agy for information', await ctx.tools.send({ from: 'alpha', to: 'owner/mac-r/antigravity/gamma', body: 'ok', fyi: true, reply_to: reply }, { chat: C1 }));
 
   // Set-up chat paths (C1 holds alpha/home, C2 holds triage/home)
   check('whoami set alpha', await ctx.tools.whoami({ name: 'alpha' }, { chat: C1 }));
@@ -721,13 +721,11 @@ test('allowed exceptions: user data named shop-bot and Orca receiver result text
   assert.equal(named.status, 'set');
   assert.ok(named.text.includes('shop-bot/home'), named.text);
 
-  const orcaQuiet = await ctx.tools.send({ to: 'owner/mac-q/orca/kb', body: 'hello orca', wake: false }, { chat: C1 });
-  assert.equal(orcaQuiet.status, 'published');
-  assert.ok(orcaQuiet.text.includes('the Orca bot reads it with its inbox action'), orcaQuiet.text);
-
-  const orcaWake = await ctx.tools.send({ to: 'owner/mac-q/orca/kb', body: 'hello orca wake', wake: true }, { chat: C1 });
-  assert.equal(orcaWake.status, 'published');
-  assert.ok(orcaWake.text.includes("the bot's inbox action"), orcaWake.text);
+  for (const fyi of [true, false]) {
+    const toOrca = await ctx.tools.send({ to: 'owner/mac-q/orca/kb', body: 'hello orca', fyi }, { chat: C1 });
+    assert.equal(toOrca.status, 'published');
+    assert.ok(toOrca.text.includes("the bot's inbox action"), toOrca.text);
+  }
 });
 
 test('wire format v1 unchanged: the notice fixtures still encode and decode byte for byte', () => {

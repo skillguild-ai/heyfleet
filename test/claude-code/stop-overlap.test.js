@@ -9,7 +9,7 @@
 // and exits 0 without renewing. Nothing listens until the chat's next turn.
 //
 // Spec: openspec/specs/harness-plugins/spec.md "The Claude Code home chat keeps
-//   listening" (a wake-on notice after the waiter's lifetime end SHALL still
+//   listening" (a notice after the waiter's lifetime end SHALL still
 //   wake the chat). docs/design.md: the Claude Code row of the wake table (one
 //   waiter per chat; the waiter's clock and lock rules) and "When a home chat
 //   has stopped listening" (the record claude-code/waiter/<session_id> =
@@ -24,7 +24,7 @@
 // entry point, with the hook's JSON on stdin. The writer is another node
 // process that takes the store's write lock (BEGIN IMMEDIATE on store.db) and
 // lets it go on command. Identities are set with whoami through the hook and an
-// in-process tool server (helpers whoamiAs), which is then ended. Wake-on
+// in-process tool server (helpers whoamiAs), which is then ended. The
 // notices are stored through the real receive path (helpers holdStore).
 //
 // Waiter 1's pollMs is longer than its lifetime, so it makes one look when it
@@ -362,7 +362,7 @@ async function endLifetime(w1, lockedAt) {
 // so HOLD ms after the lock when nothing is slow, but never before the test saw
 // that look give up on the lock, however long its busy timeout lasts; a new
 // Stop starts at `secondAt` ms after the writer took the lock. Then: exactly
-// one live waiter for the chat, the new one, and a wake-on notice wakes it.
+// one live waiter for the chat, the new one, and a notice wakes it.
 // Options:
 // `secondBeforeDeadline`: start the new Stop this many ms before waiter 1's
 // deadline, before the writer takes the lock (in place of `secondAt`); the lock
@@ -508,8 +508,8 @@ async function probe(t, { secondAt, secondOnGiveUp = false, secondBeforeDeadline
   assert.equal(recordPid(db), w2.pid, `the waiter record names the new waiter's pid ${w2.pid} (waiter 1 was ${w1.pid})`);
 
   const id = await db.put({ bot: 'kb', wake: true });
-  const woke = await within(w2.done, 6000, 'the new waiter to wake the chat for a wake-on notice');
-  assert.equal(woke.code, 2, `a wake-on notice stored after the overlap makes the new waiter exit 2 (stderr ${JSON.stringify(woke.stderr)})`);
+  const woke = await within(w2.done, 6000, 'the new waiter to wake the chat for a notice');
+  assert.equal(woke.code, 2, `a notice stored after the overlap makes the new waiter exit 2 (stderr ${JSON.stringify(woke.stderr)})`);
   assert.equal(woke.stderr, HINT, 'with the hint');
   assert.deepEqual(db.announced(), [{ message_id: id, chat_id: CHAT }], 'the notice is announced once, in chat-1');
   assert.equal(w1.exit.code, 0, `waiter 1 ended quietly after its busy last look: exit 0 (stderr ${JSON.stringify(w1.stderr)})`);
@@ -517,7 +517,7 @@ async function probe(t, { secondAt, secondOnGiveUp = false, secondBeforeDeadline
   return { seen, bothAlive, w1, w2, releasedAt, startedAfterLock };
 }
 
-test('a Stop during waiter 1\'s busy last look leaves one live waiter, the new one, which a later wake-on notice wakes', PAUSES, async (t) => {
+test('a Stop during waiter 1\'s busy last look leaves one live waiter, the new one, which a later notice wakes', PAUSES, async (t) => {
   // During the busy last look: it began LOCK_BEFORE_LAST after the lock and
   // waits out the busy timeout.
   await probe(t, {
@@ -527,7 +527,7 @@ test('a Stop during waiter 1\'s busy last look leaves one live waiter, the new o
   });
 });
 
-test('a Stop while waiter 1 waits to clear its record after its busy last look leaves one live waiter, the new one, which a later wake-on notice wakes', PAUSES, async (t) => {
+test('a Stop while waiter 1 waits to clear its record after its busy last look leaves one live waiter, the new one, which a later notice wakes', PAUSES, async (t) => {
   // After the busy last look gave up, while waiter 1's cleanup waits on the
   // lock: on that event, not at a time, because the busy timeout
   // lasts longer on a slow machine. The lock goes at least 250 ms later.
@@ -546,7 +546,7 @@ test('a Stop while waiter 1 waits to clear its record after its busy last look l
 // (1 s before its deadline) and before the writer takes the lock, so its own
 // later tries to arm meet the lock as well. Its first try comes before the lock
 // and reads less than one poll (1 s) left: it must wait then too.
-test('a Stop 1 s before waiter 1\'s deadline, before the writer locks the store across waiter 1\'s last look, leaves one live waiter, the new one, which a later wake-on notice wakes', PAUSES, async (t) => {
+test('a Stop 1 s before waiter 1\'s deadline, before the writer locks the store across waiter 1\'s last look, leaves one live waiter, the new one, which a later notice wakes', PAUSES, async (t) => {
   // It starts LOCK_BEFORE_LAST - 1000 ms after the lock: before it, as the
   // upper bound proves. The lower bound is wide because waiter 1's end follows
   // the lock: when the lock comes late, the Stop still waits for waiter 1, and
@@ -564,7 +564,7 @@ test('a Stop 1 s before waiter 1\'s deadline, before the writer locks the store 
 // Stop starts late, the lock is held as much longer. No pause:
 // this runs on every platform, and waiter 1's cleanup and the new waiter meet
 // the free lock in whatever order SQLite gives.
-test('a Stop that starts 600 ms into a 7 s write lock, with more than 5 s of the lock left when it opens the store, still ends as the one live listener once the lock is gone, and a later wake-on notice wakes it', T, async (t) => {
+test('a Stop that starts 600 ms into a 7 s write lock, with more than 5 s of the lock left when it opens the store, still ends as the one live listener once the lock is gone, and a later notice wakes it', T, async (t) => {
   const HOLD_LONG = 7000;
   await probe(t, {
     secondAt: LOCK_BEFORE_LAST + 200,
@@ -687,14 +687,14 @@ test('one waiter per chat with real processes: a Stop while waiter 1 is far from
 
   const id = await db.put({ bot: 'kb', wake: true });
   await within(w1.exited, 5000, 'waiter 1 to wake the chat');
-  assert.equal(w1.exit.code, 2, `waiter 1 exits 2 for the wake-on notice (stderr ${JSON.stringify(w1.stderr)})`);
+  assert.equal(w1.exit.code, 2, `waiter 1 exits 2 for the notice (stderr ${JSON.stringify(w1.stderr)})`);
   assert.equal(w1.stderr, HINT, 'with the hint');
   assert.deepEqual(db.announced(), [{ message_id: id, chat_id: CHAT }], 'announced once, in chat-1');
 });
 
 // ============================================================ last look not blocked
 
-test('no writer: waiter 1 renews at its lifetime end, and with an overlapping Stop and the renewal turn\'s Stop exactly one waiter listens and a later wake-on notice is announced once', T, async (t) => {
+test('no writer: waiter 1 renews at its lifetime end, and with an overlapping Stop and the renewal turn\'s Stop exactly one waiter listens and a later notice is announced once', T, async (t) => {
   const { db, P, waiterChild, stop, armed } = await homeChat(t);
   const w1 = await waiterOne({ waiterChild, armed });
 
@@ -722,7 +722,7 @@ test('no writer: waiter 1 renews at its lifetime end, and with an overlapping St
 
   const id = await db.put({ bot: 'kb', wake: true });
   const woke = await within(listener.done, 6000, `${liveName} to wake the chat`);
-  assert.equal(woke.code, 2, `the live waiter exits 2 for the wake-on notice (stderr ${JSON.stringify(woke.stderr)})`);
+  assert.equal(woke.code, 2, `the live waiter exits 2 for the notice (stderr ${JSON.stringify(woke.stderr)})`);
   assert.equal(woke.stderr, HINT, 'with the hint');
   await sleep(1500); // room for a second waiter to claim it too, if one were left
   const hints = waiters.filter(([, w]) => w.stderr.includes(hintText('kb', 1))).map(([name]) => name);

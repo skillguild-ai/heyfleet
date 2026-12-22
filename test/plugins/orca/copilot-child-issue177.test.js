@@ -1,7 +1,7 @@
 // Tests of the Copilot child of the Orca plugin, in process:
 // plugins/orca/bin/copilot.js startCopilotMailroom.
 //
-// Requirement: a wake-on notice wakes a named chat with no chat loaded; the
+// Requirement: every notice wakes its named chat with no chat loaded; the
 // app closed and opened again; Copilot not set up, or removed later. The
 // program itself has its tests in
 // copilot-program-issue177.test.js, the change of hands with a loaded chat in
@@ -59,21 +59,22 @@ const active = (child) => waitFor(() => child.mailroom.state === 'active', { tim
 
 // ============================================================ the wake
 
-test('with no chat loaded, a wake-on notice from Google is stored and wakes the named chat once; a wake-off notice is stored and wakes nobody', T, async (t) => {
+test('with no chat loaded, each notice from Google, one for information too, is stored and wakes its named chat once', T, async (t) => {
   const w = await copilotSetUp(t, 'issue177-child-', { chats: { [CHAT_1]: 'kb', [CHAT_2]: 'ops' } });
   const chats = w.store.db.prepare('SELECT * FROM chats ORDER BY chat_id').all();
   const child = await start(t, w.home, w.google);
   await active(child);
-  const [off] = await w.publish([{ n: 1, toBot: 'ops', wake: false }]);
-  await waitFor(() => messageState(w.store, off) === 'unread', { timeoutMs: LONG, what: 'the wake-off notice' });
-  const [on] = await w.publish([{ n: 2, toBot: 'kb', wake: true, body: 'a secret body' }]);
-  await waitFor(() => child.sent.length > 0, { timeoutMs: LONG, what: 'the wake' });
+  const [info] = await w.publish([{ n: 1, toBot: 'ops', wake: false, body: 'a secret body' }]);
+  await waitFor(() => child.sent.length > 0, { timeoutMs: LONG, what: 'the wake for the notice for information' });
+  const [other] = await w.publish([{ n: 2, toBot: 'kb', wake: true, body: 'a secret body' }]);
+  await waitFor(() => child.sent.length > 1, { timeoutMs: LONG, what: 'the wake for the other one' });
   await sleep(200); // an absence: about ten more rounds
-  assert.deepEqual(child.sent, [[CHAT_1, wakeLine('kb', 1)]], 'one wake, for the wake-on notice, with no notice text');
-  assert.equal(messageState(w.store, on), 'unread', 'its chat reads it');
-  assert.equal(attempts(w.store, on), 1);
-  assert.deepEqual(claimedIds(w.store, CHAT_1), [on]);
-  assert.deepEqual(claimedIds(w.store, CHAT_2), [], 'the wake-off notice still gets its hint in its chat');
+  assert.deepEqual(child.sent, [[CHAT_2, wakeLine('ops', 1)], [CHAT_1, wakeLine('kb', 1)]], 'one wake each, with no notice text');
+  for (const [id, chat] of [[info, CHAT_2], [other, CHAT_1]]) {
+    assert.equal(messageState(w.store, id), 'unread', 'its chat reads it');
+    assert.equal(attempts(w.store, id, chat), 1);
+    assert.deepEqual(claimedIds(w.store, chat), [id]);
+  }
   assert.deepEqual(w.store.db.prepare('SELECT * FROM chats ORDER BY chat_id').all(), chats, 'the child is no chat of its own');
   assert.deepEqual(child.lines, []);
   assert.deepEqual(programs.runs, []);
@@ -122,7 +123,7 @@ test('the app closed: notices are stored, nothing is sent, no attempt, no claim,
   let asked = 0;
   const child = await start(t, w.home, w.google, { ready: async () => { asked += 1; return open; } });
   await active(child);
-  const ids = await w.publish([{ n: 1, toBot: 'kb', wake: true }, { n: 2, toBot: 'kb', wake: true }]);
+  const ids = await w.publish([{ n: 1, toBot: 'kb', wake: true }, { n: 2, toBot: 'kb', wake: false }]); // the second for information
   await waitFor(() => ids.every((id) => messageState(w.store, id) === 'unread'), { timeoutMs: LONG, what: 'both notices stored' });
   const from = asked;
   await waitFor(() => asked >= from + 5, { timeoutMs: LONG, what: 'five more rounds that ask whether the app runs' });

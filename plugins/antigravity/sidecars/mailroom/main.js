@@ -6,7 +6,7 @@
 // system Node 26 from ~/.heyfleet/antigravity/node-path). Runs while the app
 // runs, even with no chat open. Holds the mailroom lease, pulls inbox and
 // directory, drains the outbox, refreshes the card, and wakes open chats for
-// wake-on notices.
+// each notice.
 //
 // Off under any ORCA_* variable (checked first, before opening anything).
 // Until setup has run (identity.json + config.json), logs one line and waits

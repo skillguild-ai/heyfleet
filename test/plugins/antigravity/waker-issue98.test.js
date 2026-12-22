@@ -783,14 +783,14 @@ test('lease taken over between post-send check and release commit: logs one leas
       const w = world(st, 'issue98-release-race-');
       w.take('conv-a', 'alpha');
       w.take('conv-z', 'zeta');
-      const [oldOff] = await w.ctx.seed([
-        { n: 1, toBot: 'alpha', wake: false, body: 'old alpha wake-off body' },
+      const [older] = await w.ctx.seed([
+        { n: 1, toBot: 'alpha', wake: false, body: 'old alpha body' },
       ]);
       // Pre-existing claim on conv-a before wakeDue runs.
       assert.deepEqual(
         JSON.parse(preInvocationFor({ input: preInvocationInput({ conversationId: 'conv-a', invocationNum: 0 }), env: {}, home: w.home, now: NOW - 1000 })),
         hintEnvelope(unreadLine(1, 'alpha')),
-        'set-up: wake-off notice already claimed',
+        'set-up: older notice already claimed',
       );
       const [freshA, freshZ] = await w.ctx.seed([
         { n: 2, toBot: 'alpha', wake: true, body: 'the alpha secret body' },
@@ -842,10 +842,10 @@ test('lease taken over between post-send check and release commit: logs one leas
       assert.deepEqual(snapshot(w.store), before, 'nothing written after takeover');
       assert.ok(claimedIds(w.store, first).includes(idOf[first]), 'fresh claim stays untouched');
       if (first === 'conv-a') {
-        assert.ok(claimedIds(w.store, 'conv-a').includes(oldOff.id), 'pre-existing claim stays untouched');
+        assert.ok(claimedIds(w.store, 'conv-a').includes(older.id), 'pre-existing claim stays untouched');
       }
       assert.equal(attemptCount(w.store, { messageId: idOf[second], chat: second, channel: CHANNEL }), 0, 'second chat attempt count remains 0');
-      assertOneLine(logged.lines, ['old alpha wake-off body', 'the alpha secret body', 'the zeta secret body']);
+      assertOneLine(logged.lines, ['old alpha body', 'the alpha secret body', 'the zeta secret body']);
       assert.match(logged.lines[0], LEASE_LOST_RE, `single log line must mention lost lease: ${logged.lines[0]}`);
 
       // PreInvocation at invocationNum 0 does not double-hint the untouched claim.
@@ -874,8 +874,8 @@ test('lease taken over between post-send check and release commit: logs one leas
     const w = world(st, 'issue98-release-contrast-');
     w.take('conv-a', 'alpha');
     w.take('conv-z', 'zeta');
-    const [oldOff] = await w.ctx.seed([
-      { n: 1, toBot: 'alpha', wake: false, body: 'old alpha wake-off body' },
+    const [older] = await w.ctx.seed([
+      { n: 1, toBot: 'alpha', wake: false, body: 'old alpha body' },
     ]);
     assert.deepEqual(
       JSON.parse(preInvocationFor({ input: preInvocationInput({ conversationId: 'conv-a', invocationNum: 0 }), env: {}, home: w.home, now: NOW - 1000 })),
@@ -901,9 +901,9 @@ test('lease taken over between post-send check and release commit: logs one leas
       { name: 'alpha', chat: 'conv-a', ok: false },
       { name: 'zeta', chat: 'conv-z', ok: true },
     ]);
-    assertOneLine(logged.lines, ['old alpha wake-off body', 'the alpha secret body', 'the zeta secret body']);
+    assertOneLine(logged.lines, ['old alpha body', 'the alpha secret body', 'the zeta secret body']);
     assert.ok(!LEASE_LOST_RE.test(logged.lines[0]), `failure line with held lease must not say lease lost: ${logged.lines[0]}`);
-    assert.deepEqual(claimedIds(w.store, 'conv-a'), [oldOff.id], 'fresh claim released, pre-existing claim kept');
+    assert.deepEqual(claimedIds(w.store, 'conv-a'), [older.id], 'fresh claim released, pre-existing claim kept');
     assert.deepEqual(claimedIds(w.store, 'conv-z'), [freshZ.id], 'second chat claim kept');
     assert.deepEqual(
       JSON.parse(preInvocationFor({ input: preInvocationInput({ conversationId: 'conv-a', invocationNum: 0 }), env: {}, home: w.home, now: NOW + 100 })),

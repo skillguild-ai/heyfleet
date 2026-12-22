@@ -258,9 +258,9 @@ export async function waiter({
     const clearOwn = () => clearClaudeWaiter(store, chat, selfPid);
     try {
       // One short transaction per look: the chat's process, its identity
-      // and the claim, all under the same write lock. A wake-on claim also
-      // claims the chat's other routed notices: the hint counts them, so
-      // none is hinted again at a later prompt. A chat whose pair moved to
+      // and the claim, all under the same write lock. The claim takes
+      // all of the chat's routed notices, as the hint counts them, so none
+      // is hinted again at a later prompt. A chat whose pair moved to
       // another chat stops waiting.
       const look = (last) =>
         inTransaction(store, () => {
@@ -270,11 +270,10 @@ export async function waiter({
           // Fallback as config.json says now: setup may change it while
           // this waiter runs (it lives up to 24 h).
           const fallback = fallbackOf(home);
-          const woke = claimAnnouncements(store, { chat, fallback, clock, wakeOnly: true });
-          if (woke.hint) {
-            claimAnnouncements(store, { chat, fallback, clock });
+          const { hint } = claimAnnouncements(store, { chat, fallback, clock });
+          if (hint) {
             clearOwn();
-            return { hint: woke.hint };
+            return { hint };
           }
           // The daily renewal: at the end of its lifetime, with nothing to announce,
           // the waiter of the chat that holds a name's home wakes it once with

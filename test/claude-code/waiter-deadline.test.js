@@ -295,7 +295,7 @@ test('a write lock held by another connection across a look during the wait does
   assert.deepEqual(db.announced(), [], 'the renewal claims nothing');
 });
 
-test('a write lock held by another connection across a look during the wait does not make the waiter reject; a wake-on notice after it still wakes the chat', T, async (t) => {
+test('a write lock held by another connection across a look during the wait does not make the waiter reject; a notice after it still wakes the chat', T, async (t) => {
   const { ctx, db, srv, waiter } = await world(t);
   await whoamiAs(ctx, srv, 'chat-1', 'kb');
   const other = otherConnection(ctx);
@@ -310,7 +310,7 @@ test('a write lock held by another connection across a look during the wait does
   assert.equal(after.settled, false, 'the waiter is still waiting after the lock is let go');
 
   const id = await db.put({ bot: 'kb', wake: true });
-  assert.deepEqual(await within(running, 10_000, 'the waiter to wake for the notice'), { code: 2, stderr: `${hintText('kb', 1)}\n` }, 'the hint for the wake-on notice');
+  assert.deepEqual(await within(running, 10_000, 'the waiter to wake for the notice'), { code: 2, stderr: `${hintText('kb', 1)}\n` }, 'the hint for the notice');
   assert.deepEqual(db.announced(), [{ message_id: id, chat_id: 'chat-1' }], 'claimed for chat 1');
   assert.equal(db.stateOf(id), 'unread');
 });
@@ -376,7 +376,7 @@ test('an error other than a locked store at the last look still makes the waiter
   assert.deepEqual(db.announced(), [], 'nothing claimed');
 });
 
-test('a write lock held across the last look: a wake-on notice stored before it gets no hint, is not claimed and stays unread; the waiter resolves { code: 0, stderr: "" }', T, async (t) => {
+test('a write lock held across the last look: a notice stored before it gets no hint, is not claimed and stays unread; the waiter resolves { code: 0, stderr: "" }', T, async (t) => {
   const { ctx, db, srv, waiter } = await world(t);
   await whoamiAs(ctx, srv, 'chat-1', 'kb');
   await srv.end();

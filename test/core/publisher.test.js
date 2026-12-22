@@ -4,7 +4,7 @@
 //   Google; after a take-over the publisher reuses the request's one message
 //   id), "Talking to Google without a library" (one publish attempt; robot ID
 //   tokens with audience msg:<hex>), "Wire format v1" (Pub/Sub message);
-//   openspec/specs/message-delivery/spec.md "The sender learns what happened";
+//   openspec/specs/message-delivery/spec.md "The sender learns what happens to a notice";
 //   openspec/specs/secure-messages/spec.md "The sending Google account is logged"
 //   (both ends log every message, never a body or token);
 //   openspec/specs/identity-and-friends/spec.md "Mutual friend add".
@@ -153,7 +153,7 @@ const noticeRow = (over = {}) => ({
     toBot: 'kb',
     toChat: '',
     replyTo: REPLY_A, // every notice row carries its reply-to
-    wake: false,
+    fyi: false,
     body: BODY,
     created: T0,
     expires: T0 + HOUR,
@@ -298,7 +298,7 @@ test('createPublisher: a notice row is sealed with the row\'s values, published 
   const rctx = receiver(t);
   const pubsub = pubsubStub();
   const handler = publisher(ctx, { pubsub });
-  const result = await handler(noticeRow({ wake: true }));
+  const result = await handler(noticeRow());
   assert.deepEqual(result, { status: 'published', messageId: hex(mid(7)) });
   assert.equal(pubsub.calls.length, 1, 'one publish');
   const [{ topic, messages }] = pubsub.calls;
@@ -321,6 +321,48 @@ test('createPublisher: a notice row is sealed with the row\'s values, published 
   assert.equal(row.body, BODY);
   assert.equal(row.wake, 1);
 });
+
+// The byte that the format calls wake (2026-12-22): 1, the sender expects
+// something; 0, for information. A row that an older version left pending has
+// no fyi, so it expects something, whatever its wake says.
+const older = (wake) => {
+  const row = noticeRow();
+  delete row.payload.fyi;
+  if (wake !== undefined) row.payload.wake = wake;
+  return row;
+};
+for (const [what, row, byte] of [
+  ['fyi true', () => noticeRow({ fyi: true }), 0],
+  ['fyi true beside an older wake true', () => noticeRow({ fyi: true, wake: true }), 0],
+  ['fyi false', () => noticeRow({ fyi: false }), 1],
+  ['fyi "true", a text', () => noticeRow({ fyi: 'true' }), 1],
+  ['fyi 1, a number', () => noticeRow({ fyi: 1 }), 1],
+  ['fyi null', () => noticeRow({ fyi: null }), 1],
+  ['an older row with wake false', () => older(false), 1],
+  ['an older row with wake true', () => older(true), 1],
+  ['an older row with neither', () => older(), 1],
+]) {
+  test(`createPublisher: ${what}: the notice goes out with byte ${byte}, and the receiver stores ${byte}`, T, async (t) => {
+    const ctx = sender(t);
+    const rctx = receiver(t);
+    const pubsub = pubsubStub();
+    enqueue(ctx.store, { kind: 'notice', payload: row().payload });
+    assert.equal(await runOutbox(ctx.lease, publisher(ctx, { pubsub })), 1, 'the pending row is done');
+    assert.equal(pubsub.calls.length, 1, 'one publish');
+    const [sealed] = pubsub.calls[0].messages;
+    const { message, signed } = opened(B, sealed);
+    assert.deepEqual(
+      { ...message.payload },
+      { fromBot: 'kb-a', toBot: 'kb', toChat: '', replyTo: REPLY_A, wake: byte === 1, body: BODY },
+      'the payload of the format, and no fyi in it',
+    );
+    // The byte itself: right before the length and the text of the body, at the end.
+    assert.equal(signed.at(-(1 + 4 + Buffer.byteLength(BODY))), byte, 'the byte in the signed message');
+    const got = await deliverTo(rctx, B, sealed);
+    assert.equal(got.results[0].result, 'stored');
+    assert.equal(messageRow(rctx.store, hex(mid(7))).wake, byte, 'the column');
+  });
+}
 
 test('createPublisher: a notice writes one audit line, with no body', T, async (t) => {
   const ctx = sender(t);
