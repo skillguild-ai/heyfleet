@@ -1,8 +1,7 @@
-// Tests for issue 145, point 10 (code already right): a robot-account notice
+// Tests that a robot-account notice
 // arriving at exact expiry (`now === m.expires`) is refused as `expired` and
 // acknowledged without calling `certs()`, even if `certs()` would throw;
 // contrast with `now === m.expires - 1` which calls `certs()` and stores it.
-// Requirement: issue.md point 10; interface.md section 10.
 
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
@@ -49,7 +48,7 @@ function robotNotice(n = 1) {
   });
 }
 
-test('point 10: robot notice arriving at exact expiry (now === m.expires) is refused expired without calling certs()', async (t) => {
+test('robot notice arriving at exact expiry (now === m.expires) is refused expired without calling certs()', async (t) => {
   const ctx = setupCtx(t);
   const m = robotNotice(1);
   let certsCalls = 0;
@@ -80,7 +79,7 @@ test('point 10: robot notice arriving at exact expiry (now === m.expires) is ref
   assert.equal(audit?.result, 'refused: expired');
 });
 
-test('point 10: robot notice arriving past expiry (now === m.expires + 1) is also refused expired without calling certs()', async (t) => {
+test('robot notice arriving past expiry (now === m.expires + 1) is also refused expired without calling certs()', async (t) => {
   const ctx = setupCtx(t);
   const m = robotNotice(2);
   let certsCalls = 0;
@@ -105,7 +104,7 @@ test('point 10: robot notice arriving past expiry (now === m.expires + 1) is als
   assert.deepEqual(messageRows(ctx.store), []);
 });
 
-test('point 10 contrast: robot notice arriving 1 ms before expiry (now === m.expires - 1) calls certs() and is stored', async (t) => {
+test('contrast: robot notice arriving 1 ms before expiry (now === m.expires - 1) calls certs() and is stored', async (t) => {
   const ctx = setupCtx(t);
   const m = robotNotice(3);
   let certsCalls = 0;

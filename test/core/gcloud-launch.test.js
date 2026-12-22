@@ -1,10 +1,10 @@
 // Tests for launch, runCommand and the failure reasons of createTokenHelper
-// (core/gcloud-tokens.js; issue 12, review round 1, finding 7: "on Windows the
-// lookup accepts gcloud.cmd, which execFile cannot launch directly ... even a
-// failure to run the helper is diagnosed as a login or role problem").
-// Written from work/issue-12-setup/interface-round2.md section 7, not from the
-// code. Windows is not run here: launch is checked as a plan, and a .cmd on
-// 'win32' is run against a ComSpec that does not exist, which cannot start.
+// (core/gcloud-tokens.js). On Windows the lookup accepts gcloud.cmd, which
+// execFile cannot launch directly, and a failure to run the helper must not be
+// diagnosed as a login or role problem.
+// Written from the public interface, not from the code. Windows is not run
+// here: launch is checked as a plan, and a .cmd on 'win32' is
+// run against a ComSpec that does not exist, which cannot start.
 
 import { test, describe } from 'node:test';
 import assert from 'node:assert/strict';
@@ -36,7 +36,7 @@ async function expectReason(promiseFn, reason) {
 
 // ---------------------------------------------------------------- launch
 
-describe('launch on win32 with a .cmd or .bat (review finding 7)', () => {
+describe('launch on win32 with a .cmd or .bat', () => {
   test('runs it through comSpec with /d /s /c, quoted, verbatim', () => {
     const plan = launch(CMD, ARGS, { platform: 'win32', comSpec: COMSPEC });
     assert.equal(plan.file, COMSPEC);
@@ -86,7 +86,7 @@ describe('launch on win32 with a .cmd or .bat (review finding 7)', () => {
   }
 });
 
-describe('launch: every other case is unchanged (review finding 7)', () => {
+describe('launch: every other case is unchanged', () => {
   for (const [what, command, platform] of [
     ['a .exe on win32', 'C:\\g\\gcloud.exe', 'win32'],
     ['an extensionless command on win32', 'gcloud', 'win32'],
@@ -109,7 +109,7 @@ describe('launch: every other case is unchanged (review finding 7)', () => {
 
 // ---------------------------------------------------------------- runCommand
 
-describe('runCommand: stdout, or a TokenError with only the reason (review finding 7)', { skip: SKIP }, () => {
+describe('runCommand: stdout, or a TokenError with only the reason', { skip: SKIP }, () => {
   test('resolves with stdout', async (t) => {
     const w = world(t);
     const out = await runCommand(path.join(w.bin, 'gcloud'), ['config', 'get-value', 'account'], { env: w.env });
@@ -163,7 +163,7 @@ describe('runCommand: stdout, or a TokenError with only the reason (review findi
 
 // ---------------------------------------------------------------- createTokenHelper keeps the reason
 
-describe('createTokenHelper keeps the reason of a failure (review finding 7)', { skip: SKIP }, () => {
+describe('createTokenHelper keeps the reason of a failure', { skip: SKIP }, () => {
   test('gcloud ran and exited non-zero: reason exit', async (t) => {
     const w = world(t);
     w.setGcloud({ helper: 'fail' });

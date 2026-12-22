@@ -1,10 +1,10 @@
-// Tests for issue 179: a Codex chat that was not opened since the ChatGPT app
+// Tests of the wake of a Codex chat that is not loaded:
+// a Codex chat that was not opened since the ChatGPT app
 // started is woken too. The waker (plugins/codex/scripts/waker.js: isWakeMessage,
 // wakeHold, wakeDue with `opens`, inboxRead, promptSeen, openWaiting,
 // startWaker with `opener`), the prompt hook (hint.js hintFor) and the tool
 // server (server.js startCodexToolServer with `opener`).
-// Requirement: work/issue-179/interface.md.
-// Spec: openspec/changes/wake-unloaded-codex-chat/specs/harness-plugins/spec.md
+// Spec: openspec/specs/harness-plugins/spec.md
 //   "Codex plugin in the Codex app" (scenarios "A second notice while the line
 //   still waits", "The line starts after its notices were read", "The user's
 //   own prompt is never stopped") and "A Codex chat that is not loaded is woken
@@ -216,7 +216,7 @@ const NOT_OURS = [
   ['a word as the count', LINE.replace(' 1 ', ' one ')],
 ];
 
-test('179 isWakeMessage: true for each text wakeMessage makes, false for anything that only resembles or holds it', () => {
+test('isWakeMessage: true for each text wakeMessage makes, false for anything that only resembles or holds it', () => {
   for (const [bot, n] of [['kb', 1], ['kb', 27], ['reviewer-2', 3], ['a', 1000], ['0', 1]]) {
     assert.equal(isWakeMessage(wakeMessage(bot, n)), true, wakeMessage(bot, n));
   }
@@ -229,13 +229,13 @@ test('179 isWakeMessage: true for each text wakeMessage makes, false for anythin
 
 // ============================================================ the hold of a line that waits
 
-test('179 wakeDue with opens keeps a line queued to a UUID chat as waiting', async (t) => {
+test('wakeDue with opens keeps a line queued to a UUID chat as waiting', async (t) => {
   const w = await waitingWorld(t);
   assert.deepEqual(w.hold(), WAITING);
 });
 
 // Today's behaviour, which must stay.
-test('179 as today without opens, or for a chat id that is no UUID: the hold is { chat, at }, it ends after 15 min, and nothing is ever opened', async (t) => {
+test('as today without opens, or for a chat id that is no UUID: the hold is { chat, at }, it ends after 15 min, and nothing is ever opened', async (t) => {
   const cases = [
     ['a UUID, without opens', CHAT, { opens: false }],
     ['a UUID, opens not given', CHAT, { opens: undefined }],
@@ -257,7 +257,7 @@ test('179 as today without opens, or for a chat id that is no UUID: the hold is 
   }
 });
 
-test('179 openWaiting never opens a chat whose id is no UUID, nor one whose line was not kept as waiting', async (t) => {
+test('openWaiting never opens a chat whose id is no UUID, nor one whose line was not kept as waiting', async (t) => {
   for (const [what, chat, options] of [['no UUID', 'chat-1', {}], ['not kept as waiting', CHAT, { opens: false }]]) {
     await t.test(what, async (st) => {
       const w = world(st);
@@ -270,7 +270,7 @@ test('179 openWaiting never opens a chat whose id is no UUID, nor one whose line
   }
 });
 
-test('179 a line that definitely was not queued leaves no hold, and its chat is not opened', async (t) => {
+test('a line that definitely was not queued leaves no hold, and its chat is not opened', async (t) => {
   const w = world(t);
   await w.take(CHAT, 'kb');
   await w.notice();
@@ -281,7 +281,7 @@ test('179 a line that definitely was not queued leaves no hold, and its chat is 
   assert.deepEqual(JSON.parse(w.prompt(NOW + MINUTE, 'hello')), hintObject(unreadLine(1, 'kb')), 'the hint shows, as today');
 });
 
-test("179 a line with an 'unknown' queue outcome waits and gets its chat opened like any other", async (t) => {
+test("a line with an 'unknown' queue outcome waits and gets its chat opened like any other", async (t) => {
   const w = world(t);
   await w.take(CHAT, 'kb');
   await w.notice();
@@ -295,7 +295,7 @@ test("179 a line with an 'unknown' queue outcome waits and gets its chat opened 
 });
 
 // Spec scenario "A second notice while the line still waits".
-test('179 while a line waits no second one is queued to that chat before the line is lost, also after 15 min, and the turn it starts reads all notices', async (t) => {
+test('while a line waits no second one is queued to that chat before the line is lost, also after 15 min, and the turn it starts reads all notices', async (t) => {
   const w = await waitingWorld(t);
   await w.notice({}, NOW + SECOND);
   for (const later of [2 * SECOND, HOLD - 1, HOLD, HOLD + MINUTE, LOST - 1]) {
@@ -308,7 +308,7 @@ test('179 while a line waits no second one is queued to that chat before the lin
   assert.deepEqual(w.inbox(NOW + LOST + SECOND), ['notice 1 body', 'notice 2 body']);
 });
 
-test('179 a line that waits in one chat does not hold back the wake of another chat of the same name', async (t) => {
+test('a line that waits in one chat does not hold back the wake of another chat of the same name', async (t) => {
   const w = await waitingWorld(t);
   await w.take(OTHER, 'kb', 'review');
   await w.notice({ toChat: 'review' }, NOW + SECOND);
@@ -319,7 +319,7 @@ test('179 a line that waits in one chat does not hold back the wake of another c
 // ============================================================ the chat is opened, once
 
 // Spec scenario "The chat was not opened since the app started".
-test('179 a line that waited 30 s: its chat is opened, not a moment before, and its hold says when', async (t) => {
+test('a line that waited 30 s: its chat is opened, not a moment before, and its hold says when', async (t) => {
   const w = await waitingWorld(t);
   assert.equal(await w.round(NOW), null);
   assert.equal(await w.round(NOW + GIVEN - 1), null, 'just before 30 s');
@@ -333,7 +333,7 @@ test('179 a line that waited 30 s: its chat is opened, not a moment before, and 
   assert.deepEqual(w.hold(), { ...WAITING, opened: NOW + GIVEN });
 });
 
-test('179 openWaiting takes the time from clock when no now is given, and hands its signal to the opener', async (t) => {
+test('openWaiting takes the time from clock when no now is given, and hands its signal to the opener', async (t) => {
   const w = await waitingWorld(t);
   const { signal } = new AbortController();
   const seen = [];
@@ -346,7 +346,7 @@ test('179 openWaiting takes the time from clock when no now is given, and hands 
   assert.deepEqual(fronts, [FRONT_APP], 'and what behind gave');
 });
 
-test('179 for one line a chat is opened once only, also when it never starts and more notices come', async (t) => {
+test('for one line a chat is opened once only, also when it never starts and more notices come', async (t) => {
   const w = await waitingWorld(t);
   assert.equal(await w.round(NOW + GIVEN), CHAT);
   await w.notice({}, NOW + GIVEN + SECOND);
@@ -356,7 +356,7 @@ test('179 for one line a chat is opened once only, also when it never starts and
   assert.deepEqual(w.o.opened, [CHAT]);
 });
 
-test('179 a failed open is logged in one line, gives null and is not repeated for that line', async (t) => {
+test('a failed open is logged in one line, gives null and is not repeated for that line', async (t) => {
   const w = await waitingWorld(t, { opener: { open: false } });
   assert.equal(await w.round(NOW + GIVEN), null);
   assert.deepEqual(w.o.opened, [CHAT], 'tried');
@@ -367,7 +367,7 @@ test('179 a failed open is logged in one line, gives null and is not repeated fo
   assert.equal(w.logged.length, 1, 'nor logged again');
 });
 
-test('179 after another tool server took the lease, a chat that was opened (or whose open failed) is not opened again', async (t) => {
+test('after another tool server took the lease, a chat that was opened (or whose open failed) is not opened again', async (t) => {
   for (const open of [true, false]) {
     await t.test(open ? 'opened' : 'the open failed', async (st) => {
       const w = await waitingWorld(st, { opener: { open } });
@@ -385,7 +385,7 @@ test('179 after another tool server took the lease, a chat that was opened (or w
 });
 
 // Spec scenario "The line starts by itself".
-test('179 a line that started by itself: its chat is not opened, also not while its notices stay unread', async (t) => {
+test('a line that started by itself: its chat is not opened, also not while its notices stay unread', async (t) => {
   const w = await waitingWorld(t);
   assert.equal(w.prompt(NOW + GIVEN - 1, w.line()), '', 'the line starts; its notice was told already');
   for (const later of [GIVEN, BUSY, BUSY + GIVEN, HOLD, HOLD + GIVEN, 5 * HOUR]) assert.equal(await w.round(NOW + later), null, `${later} ms later`);
@@ -395,7 +395,7 @@ test('179 a line that started by itself: its chat is not opened, also not while 
 // ============================================================ a busy chat
 
 // Spec scenario "A busy chat".
-test('179 a chat with a prompt in the last 5 min is not opened before they are over', async (t) => {
+test('a chat with a prompt in the last 5 min is not opened before they are over', async (t) => {
   await t.test('a prompt before the line was queued', async (st) => {
     const w = world(st);
     await w.take(CHAT, 'kb');
@@ -433,7 +433,7 @@ test('179 a chat with a prompt in the last 5 min is not opened before they are o
   });
 });
 
-test('179 a chat with an inbox call in the last 5 min is not opened before they are over', async (t) => {
+test('a chat with an inbox call in the last 5 min is not opened before they are over', async (t) => {
   const w = await waitingWorld(t);
   const at = NOW + 10 * SECOND;
   assert.deepEqual(w.inbox(at), ['notice 1 body']);
@@ -444,7 +444,7 @@ test('179 a chat with an inbox call in the last 5 min is not opened before they 
   assert.equal(await w.round(at + BUSY), CHAT);
 });
 
-test('179 a chat that took its name in the last 5 min is not opened before they are over', async (t) => {
+test('a chat that took its name in the last 5 min is not opened before they are over', async (t) => {
   const taken = async (st, at) => {
     const w = world(st);
     await w.take(CHAT, 'kb', 'home', at);
@@ -499,7 +499,7 @@ test('179 a chat that took its name in the last 5 min is not opened before they 
 
 // Spec scenario "ChatGPT is in front" (the opener says null too when ChatGPT
 // does not run or gives no clear answer).
-test('179 while ChatGPT is in front or does not run nothing is opened or marked as opened; later it is, however long that took', async (t) => {
+test('while ChatGPT is in front or does not run nothing is opened or marked as opened; later it is, however long that took', async (t) => {
   const w = await waitingWorld(t, { opener: { behind: null } });
   for (const later of [GIVEN, GIVEN + SECOND, HOLD, 4 * HOUR]) {
     assert.equal(await w.round(NOW + later), null);
@@ -513,7 +513,7 @@ test('179 while ChatGPT is in front or does not run nothing is opened or marked 
   assert.deepEqual(w.hold(), { ...WAITING, opened: NOW + 4 * HOUR + SECOND });
 });
 
-test('179 what changes while the front app is asked counts: the line started, a prompt or an inbox call came, or the notice was read', async (t) => {
+test('what changes while the front app is asked counts: the line started, a prompt or an inbox call came, or the notice was read', async (t) => {
   const changes = [
     ['the line started', (w) => w.prompt(NOW + GIVEN, w.line())],
     ['a prompt came', (w) => w.prompt(NOW + GIVEN, 'hello')],
@@ -534,7 +534,7 @@ test('179 what changes while the front app is asked counts: the line started, a 
 // ============================================================ still needed?
 
 // Spec scenario "The notices were read in another way".
-test('179 a chat with no unread wake-on notice left is not opened, and the front app is not asked', async (t) => {
+test('a chat with no unread wake-on notice left is not opened, and the front app is not asked', async (t) => {
   const cases = [
     ['read', {}, (w, made) => markRead(w.store, [made.id])],
     ['expired just now', { expires: NOW + GIVEN }],
@@ -559,7 +559,7 @@ test('179 a chat with no unread wake-on notice left is not opened, and the front
   }
 });
 
-test('179 a notice that has not expired yet still counts', async (t) => {
+test('a notice that has not expired yet still counts', async (t) => {
   const w = world(t);
   await w.take(CHAT, 'kb');
   await w.notice({ expires: NOW + GIVEN + 1 });
@@ -567,7 +567,7 @@ test('179 a notice that has not expired yet still counts', async (t) => {
   assert.equal(await w.round(NOW + GIVEN), CHAT);
 });
 
-test('179 the notices of a waiting line were read, then a new one comes: no second line, and the chat is opened for it', async (t) => {
+test('the notices of a waiting line were read, then a new one comes: no second line, and the chat is opened for it', async (t) => {
   const w = await waitingWorld(t);
   markRead(w.store, [w.first.id]);
   assert.equal(await w.round(NOW + MINUTE), null);
@@ -577,7 +577,7 @@ test('179 the notices of a waiting line were read, then a new one comes: no seco
   assert.equal(w.q.calls.length, 1);
 });
 
-test('179 openWaiting routes with the fallback it is given', async (t) => {
+test('openWaiting routes with the fallback it is given', async (t) => {
   const w = world(t);
   await w.take(CHAT, 'zeus');
   await w.notice({ toBot: 'nobody' });
@@ -598,7 +598,7 @@ async function twoWaiting(t, options) {
 }
 const theOther = (chat) => (chat === CHAT ? OTHER : CHAT);
 
-test('179 two chats wait: one is opened, the other not before 30 s later, then neither again', async (t) => {
+test('two chats wait: one is opened, the other not before 30 s later, then neither again', async (t) => {
   const w = await twoWaiting(t);
   const at = NOW + MINUTE;
   const first = await w.round(at);
@@ -613,7 +613,7 @@ test('179 two chats wait: one is opened, the other not before 30 s later, then n
 });
 
 // The line that starts takes its waiting hold with it; the 30 s must stay.
-test('179 the 30 s between two chats hold also when the first one\'s line has started, was stopped, or another tool server took over', async (t) => {
+test('the 30 s between two chats hold also when the first one\'s line has started, was stopped, or another tool server took over', async (t) => {
   const botOf = (chat) => (chat === CHAT ? 'kb' : 'ops');
   const cases = [
     ['its line started', (w, first, at) => assert.equal(w.prompt(at + 9 * SECOND, w.line(first), first), '')],
@@ -640,7 +640,7 @@ test('179 the 30 s between two chats hold also when the first one\'s line has st
   }
 });
 
-test('179 a failed open counts for the 30 s between two chats too', async (t) => {
+test('a failed open counts for the 30 s between two chats too', async (t) => {
   const w = await twoWaiting(t, { opener: { open: false } });
   const at = NOW + MINUTE;
   assert.equal(await w.round(at), null);
@@ -653,7 +653,7 @@ test('179 a failed open counts for the 30 s between two chats too', async (t) =>
   assert.deepEqual(w.o.opened, [first, theOther(first)]);
 });
 
-test('179 a waiting chat that may not be opened now does not keep another one from being opened', async (t) => {
+test('a waiting chat that may not be opened now does not keep another one from being opened', async (t) => {
   for (const [stuck, free] of [[CHAT, OTHER], [OTHER, CHAT]]) {
     await t.test(`${stuck === CHAT ? 'the first' : 'the second'} is busy`, async (st) => {
       const w = await twoWaiting(st);
@@ -670,7 +670,7 @@ test('179 a waiting chat that may not be opened now does not keep another one fr
 
 // ============================================================ a line that never started
 
-test('179 a line that has not started 1 h after its chat was opened is lost: a later notice queues a new line, and that one opens the chat once more', async (t) => {
+test('a line that has not started 1 h after its chat was opened is lost: a later notice queues a new line, and that one opens the chat once more', async (t) => {
   const w = await waitingWorld(t);
   const opened = NOW + 10 * MINUTE;
   assert.equal(await w.round(opened), CHAT);
@@ -689,7 +689,7 @@ test('179 a line that has not started 1 h after its chat was opened is lost: a l
   assert.deepEqual(w.o.opened, [CHAT, CHAT]);
 });
 
-test('179 a lost line alone queues nothing: there must be a later notice', async (t) => {
+test('a lost line alone queues nothing: there must be a later notice', async (t) => {
   const w = await waitingWorld(t);
   await w.round(NOW + GIVEN);
   assert.deepEqual(w.o.opened, [CHAT], 'set-up: opened');
@@ -697,7 +697,7 @@ test('179 a lost line alone queues nothing: there must be a later notice', async
   assert.equal(w.q.calls.length, 1);
 });
 
-test('179 a line whose open failed is lost after 1 h too', async (t) => {
+test('a line whose open failed is lost after 1 h too', async (t) => {
   const w = await waitingWorld(t, { opener: { open: false } });
   await w.round(NOW + GIVEN);
   await w.notice({}, NOW + MINUTE);
@@ -708,7 +708,7 @@ test('179 a line whose open failed is lost after 1 h too', async (t) => {
 // Spec scenario "The line never starts and its chat is never opened". Without
 // this hour the chat could be locked out for ever: the user deleted the line, or
 // it was never queued.
-test('179 a line whose chat was never opened is lost 1 h after it was queued: the next notice queues a new line, and that one opens the chat', async (t) => {
+test('a line whose chat was never opened is lost 1 h after it was queued: the next notice queues a new line, and that one opens the chat', async (t) => {
   // From here a notice that nobody told or read yet is there, and the hour ends.
   const endsAtTheHour = async (w, wake = w.wake) => {
     await w.notice({}, NOW + LOST - 30 * SECOND);
@@ -785,7 +785,7 @@ test('179 a line whose chat was never opened is lost 1 h after it was queued: th
   });
 });
 
-test('179 an old line that nothing replaced has its chat opened after the hour too, and is then lost 1 h after that', async (t) => {
+test('an old line that nothing replaced has its chat opened after the hour too, and is then lost 1 h after that', async (t) => {
   const w = await waitingWorld(t, { opener: { behind: null } });
   assert.equal(await w.round(NOW + GIVEN), null);
   w.o.say.behind = FRONT_APP;
@@ -798,7 +798,7 @@ test('179 an old line that nothing replaced has its chat opened after the hour t
 
 // ============================================================ a clock that was set back
 
-test('179 a clock set back by less than a limit still waits; by the limit or more it goes on', async (t) => {
+test('a clock set back by less than a limit still waits; by the limit or more it goes on', async (t) => {
   await t.test('the 30 s of a line', async (st) => {
     const w = await waitingWorld(st);
     assert.equal(await w.round(NOW - 1), null);
@@ -862,7 +862,7 @@ test('179 a clock set back by less than a limit still waits; by the limit or mor
 
 // ============================================================ the line starts
 
-test('179 once the line started, an ordinary hold of 15 min runs from that moment; then a new line is queued', async (t) => {
+test('once the line started, an ordinary hold of 15 min runs from that moment; then a new line is queued', async (t) => {
   for (const [what, open] of [['by itself', false], ['after its chat was opened', true]]) {
     await t.test(what, async (st) => {
       const w = await waitingWorld(st);
@@ -878,7 +878,7 @@ test('179 once the line started, an ordinary hold of 15 min runs from that momen
   }
 });
 
-test('179 once the line started, an inbox call ends the hold: the next notice queues a line at once', async (t) => {
+test('once the line started, an inbox call ends the hold: the next notice queues a line at once', async (t) => {
   const w = await waitingWorld(t);
   w.prompt(NOW + 9 * SECOND, w.line());
   assert.deepEqual(w.inbox(NOW + 15 * SECOND), ['notice 1 body']);
@@ -887,7 +887,7 @@ test('179 once the line started, an inbox call ends the hold: the next notice qu
   assert.deepEqual(await w.wake(NOW + 21 * SECOND), [{ bot: 'kb', chat: CHAT, ok: true }]);
 });
 
-test('179 our line that starts where no line waits leaves an ordinary hold as it was', async (t) => {
+test('our line that starts where no line waits leaves an ordinary hold as it was', async (t) => {
   await t.test('a chat whose id is no UUID: the 15 min run from the queue, as today', async (st) => {
     const w = world(st);
     await w.take('chat-1', 'kb');
@@ -907,7 +907,7 @@ test('179 our line that starts where no line waits leaves an ordinary hold as it
   });
 });
 
-test('179 an inbox call while the line still waits does not free it: no second line comes beside it', async (t) => {
+test('an inbox call while the line still waits does not free it: no second line comes beside it', async (t) => {
   const w = await waitingWorld(t);
   assert.deepEqual(w.inbox(NOW + 10 * SECOND), ['notice 1 body']);
   assert.deepEqual(w.hold(), WAITING);
@@ -916,7 +916,7 @@ test('179 an inbox call while the line still waits does not free it: no second l
   assert.equal(w.q.calls.length, 1);
 });
 
-test('179 inboxRead ends an ordinary hold, of its own chat only, and takes the present time when none is given', async (t) => {
+test('inboxRead ends an ordinary hold, of its own chat only, and takes the present time when none is given', async (t) => {
   const w = await twoWaiting(t);
   for (const chat of [CHAT, OTHER]) w.prompt(NOW + SECOND, w.line(chat), chat);
   inTransaction(w.store, () => inboxRead(w.store, CHAT));
@@ -926,7 +926,7 @@ test('179 inboxRead ends an ordinary hold, of its own chat only, and takes the p
   assert.equal(w.hold(CHAT), null, 'no hold: nothing to end');
 });
 
-test('179 an older Codex that gives the hook no prompt: any prompt counts as the line having started, and is not stopped', async (t) => {
+test('an older Codex that gives the hook no prompt: any prompt counts as the line having started, and is not stopped', async (t) => {
   const w = await waitingWorld(t);
   assert.equal(w.prompt(NOW + 9 * SECOND, undefined), '');
   assert.deepEqual(w.hold(), { chat: CHAT, at: NOW + 9 * SECOND });
@@ -937,7 +937,7 @@ test('179 an older Codex that gives the hook no prompt: any prompt counts as the
   assert.equal(read.hold()?.waiting, undefined, 'it does not wait any more');
 });
 
-test('179 an older Codex that gives the hook no prompt: where no line waits it makes no hold, and the next notice is queued at once', async (t) => {
+test('an older Codex that gives the hook no prompt: where no line waits it makes no hold, and the next notice is queued at once', async (t) => {
   const w = world(t);
   await w.take(CHAT, 'kb');
   assert.equal(w.prompt(NOW - SECOND, undefined), '', 'nothing unread');
@@ -951,7 +951,7 @@ test('179 an older Codex that gives the hook no prompt: where no line waits it m
 
 // ============================================================ the hook stops a line with nothing to read
 
-test('179 promptSeen: true only for our line with nothing unread', async (t) => {
+test('promptSeen: true only for our line with nothing unread', async (t) => {
   const cases = [
     ['our line, one unread', LINE, 1, false, { chat: CHAT, at: NOW + SECOND }],
     ['our line, nothing unread', LINE, 0, true, null],
@@ -971,7 +971,7 @@ test('179 promptSeen: true only for our line with nothing unread', async (t) => 
 });
 
 // Spec scenario "The line starts after its notices were read".
-test('179 the hook stops our line when nothing is unread any more, and the next wake-on notice is queued at once', async (t) => {
+test('the hook stops our line when nothing is unread any more, and the next wake-on notice is queued at once', async (t) => {
   const changes = [
     ['read with inbox', (w) => w.inbox(NOW + SECOND)],
     ['read in another way', (w) => markRead(w.store, [w.first.id])],
@@ -990,7 +990,7 @@ test('179 the hook stops our line when nothing is unread any more, and the next 
   }
 });
 
-test('179 the hook stops our line also in a chat whose id is no UUID, and a second line with nothing left', async (t) => {
+test('the hook stops our line also in a chat whose id is no UUID, and a second line with nothing left', async (t) => {
   await t.test('no UUID', async (st) => {
     const w = world(st);
     await w.take('chat-1', 'kb');
@@ -1008,7 +1008,7 @@ test('179 the hook stops our line also in a chat whose id is no UUID, and a seco
   });
 });
 
-test('179 our line is not stopped while a notice is unread: only a wake-off one is left, or a new one came', async (t) => {
+test('our line is not stopped while a notice is unread: only a wake-off one is left, or a new one came', async (t) => {
   await t.test('only a wake-off notice is left; it was not told yet, so the hint shows', async (st) => {
     const w = await waitingWorld(st);
     markRead(w.store, [w.first.id]);
@@ -1030,7 +1030,7 @@ test('179 our line is not stopped while a notice is unread: only a wake-off one 
   });
 });
 
-test('179 our line whose notices all expired is stopped', async (t) => {
+test('our line whose notices all expired is stopped', async (t) => {
   const w = world(t);
   await w.take(CHAT, 'kb');
   await w.notice({ expires: NOW + MINUTE });
@@ -1040,7 +1040,7 @@ test('179 our line whose notices all expired is stopped', async (t) => {
 
 // Spec scenario "The user's own prompt is never stopped". The first half (the
 // prompt goes through) holds today; that the line then still waits is new.
-test('179 a user\'s prompt that resembles or holds our line is never stopped, with nothing unread, and the line stays waiting', async (t) => {
+test('a user\'s prompt that resembles or holds our line is never stopped, with nothing unread, and the line stays waiting', async (t) => {
   const w = await waitingWorld(t);
   markRead(w.store, [w.first.id]);
   let now = NOW;
@@ -1051,7 +1051,7 @@ test('179 a user\'s prompt that resembles or holds our line is never stopped, wi
   }
 });
 
-test('179 the hint for a user\'s prompt is as before while a line waits, and the line stays waiting', async (t) => {
+test('the hint for a user\'s prompt is as before while a line waits, and the line stays waiting', async (t) => {
   const w = await waitingWorld(t);
   assert.equal(w.prompt(NOW + SECOND, 'hello'), '', 'notice 1 was told by the line');
   await w.notice({}, NOW + 2 * SECOND);
@@ -1060,7 +1060,7 @@ test('179 the hint for a user\'s prompt is as before while a line waits, and the
   assert.deepEqual(w.hold(), WAITING);
 });
 
-test('179 in a chat that holds no identity any more a user\'s prompt writes nothing; our line is stopped and that chat\'s hold is removed, and nothing else is written', async (t) => {
+test('in a chat that holds no identity any more a user\'s prompt writes nothing; our line is stopped and that chat\'s hold is removed, and nothing else is written', async (t) => {
   const w = await waitingWorld(t);
   await w.take(OTHER, 'kb'); // kb/home moves away from CHAT
   await w.notice({}, NOW + SECOND);
@@ -1077,7 +1077,7 @@ test('179 in a chat that holds no identity any more a user\'s prompt writes noth
 });
 
 // Spec scenario "The line starts in a chat that lost its name".
-test('179 a chat lost its name, its line was stopped, and it takes a new name: a wake-on notice for that is queued at once', async (t) => {
+test('a chat lost its name, its line was stopped, and it takes a new name: a wake-on notice for that is queued at once', async (t) => {
   const w = await waitingWorld(t);
   await w.take(OTHER, 'kb');
   assertStopped(w.prompt(NOW + 2 * SECOND, w.line()));
@@ -1089,7 +1089,7 @@ test('179 a chat lost its name, its line was stopped, and it takes a new name: a
 });
 
 // Today's behaviour, which must stay.
-test('179 with the gate off, no store or no session the hook says nothing to our line either', async (t) => {
+test('with the gate off, no store or no session the hook says nothing to our line either', async (t) => {
   const w = await waitingWorld(t);
   markRead(w.store, [w.first.id]);
   const before = rows(w.store);
@@ -1105,7 +1105,7 @@ test('179 with the gate off, no store or no session the hook says nothing to our
 });
 
 // The real command of hooks/hooks.json, run as Codex runs it (hint.test.js).
-test('179 the real hook command prints the block JSON for our line with nothing unread, and exits 0', { skip: process.platform === 'win32', timeout: 30_000 }, async (t) => {
+test('the real hook command prints the block JSON for our line with nothing unread, and exits 0', { skip: process.platform === 'win32', timeout: 30_000 }, async (t) => {
   const s = scratch(t, 'issue179-hook-');
   const home = path.join(s.dir, 'home');
   const base = Date.now() - MINUTE;
@@ -1131,7 +1131,7 @@ test('179 the real hook command prints the block JSON for our line with nothing 
 
 // ============================================================ the lease
 
-test('179 a mailroom that lost the lease opens nothing and writes nothing; the new holder opens the chat', async (t) => {
+test('a mailroom that lost the lease opens nothing and writes nothing; the new holder opens the chat', async (t) => {
   const w = await waitingWorld(t);
   const next = otherServer(w);
   await next.take();
@@ -1144,7 +1144,7 @@ test('179 a mailroom that lost the lease opens nothing and writes nothing; the n
   assert.deepEqual(o.opened, [CHAT]);
 });
 
-test('179 the lease is lost while the front app is asked: nothing is opened or written; the new holder opens the chat', async (t) => {
+test('the lease is lost while the front app is asked: nothing is opened or written; the new holder opens the chat', async (t) => {
   const w = await waitingWorld(t);
   const next = otherServer(w);
   let before = null;
@@ -1161,7 +1161,7 @@ test('179 the lease is lost while the front app is asked: nothing is opened or w
   assert.equal(await openWaiting(next.store, { lease: next.lease, opener: o.opener, now: NOW + GIVEN, log: () => {} }), CHAT);
 });
 
-test('179 the same Lease loses the lease and wins it back while the front app is asked: nothing is opened or written in that round; the next round opens the chat', async (t) => {
+test('the same Lease loses the lease and wins it back while the front app is asked: nothing is opened or written in that round; the next round opens the chat', async (t) => {
   const w = await waitingWorld(t);
   const next = otherServer(w);
   const generation = w.lease.generation;
@@ -1193,7 +1193,7 @@ function startedWaker(t, w, { now, ...options }) {
   return { time, errors, running };
 }
 
-test('179 startWaker with an opener queues the line as waiting, opens the chat once after 30 s, and a new waker does not open it again', { timeout: 30_000 }, async (t) => {
+test('startWaker with an opener queues the line as waiting, opens the chat once after 30 s, and a new waker does not open it again', { timeout: 30_000 }, async (t) => {
   const w = world(t);
   await w.take(CHAT, 'kb');
   await w.notice();
@@ -1218,7 +1218,7 @@ test('179 startWaker with an opener queues the line as waiting, opens the chat o
 });
 
 // Today's behaviour, which must stay.
-test('179 startWaker without an opener is as today: { chat, at }, and a new line after 15 min', { timeout: 30_000 }, async (t) => {
+test('startWaker without an opener is as today: { chat, at }, and a new line after 15 min', { timeout: 30_000 }, async (t) => {
   const w = world(t);
   await w.take(CHAT, 'kb');
   await w.notice();
@@ -1231,7 +1231,7 @@ test('179 startWaker without an opener is as today: { chat, at }, and a new line
   assert.deepEqual(errors, []);
 });
 
-test('179 stop() aborts an opener that asks or opens, and ends; nothing is opened after it', { timeout: 30_000 }, async (t) => {
+test('stop() aborts an opener that asks or opens, and ends; nothing is opened after it', { timeout: 30_000 }, async (t) => {
   // Settles only when its signal aborts, with the answer given.
   const untilAbort = (answer) => ({ signal }) => new Promise((resolve) => {
     if (signal.aborted) resolve(answer);
@@ -1295,7 +1295,7 @@ async function serverWorld(t) {
   return { s, b, ctx, q, wake, notice, start };
 }
 
-test('179 startCodexToolServer passes its opener to the waker: a line that waits since a minute has its chat opened once, and closing aborts a running open', { timeout: 60_000 }, async (t) => {
+test('startCodexToolServer passes its opener to the waker: a line that waits since a minute has its chat opened once, and closing aborts a running open', { timeout: 60_000 }, async (t) => {
   const w = await serverWorld(t);
   const at = Date.now() - MINUTE;
   assert.deepEqual(await w.wake(at), [{ bot: 'kb', chat: CHAT, ok: true }], 'set-up: queued a minute ago');
@@ -1316,7 +1316,7 @@ test('179 startCodexToolServer passes its opener to the waker: a line that waits
 });
 
 // Today's behaviour, which must stay.
-test('179 startCodexToolServer without an opener is as today: the hold is { chat, at }', { timeout: 60_000 }, async (t) => {
+test('startCodexToolServer without an opener is as today: the hold is { chat, at }', { timeout: 60_000 }, async (t) => {
   const w = await serverWorld(t);
   w.ctx.lease.release();
   await w.start({});
@@ -1324,7 +1324,7 @@ test('179 startCodexToolServer without an opener is as today: the hold is { chat
   assert.deepEqual(Object.keys(wakeHold(w.ctx.store, CHAT)).sort(), ['at', 'chat']);
 });
 
-test('179 startCodexToolServer: an inbox call while the line waits leaves it waiting and counts as activity; after the line started it ends the hold', { timeout: 60_000 }, async (t) => {
+test('startCodexToolServer: an inbox call while the line waits leaves it waiting and counts as activity; after the line started it ends the hold', { timeout: 60_000 }, async (t) => {
   const w = await serverWorld(t);
   const at = Date.now() - MINUTE;
   await w.wake(at);

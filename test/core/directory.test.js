@@ -1,14 +1,13 @@
-// Tests for issue #10 (10.1): the directory and cards.
-// Spec: design.md "Google Cloud layout" (topic `directory`, 31-day retention,
+// Tests of core/directory.js: the directory and cards.
+// Spec: docs/design.md "Google Cloud layout" (topic `directory`, 31-day retention,
 //   `dir-<id>` with no filter, seek back 31 days), "Mailroom: one per
 //   identity" (pull interval; Cards: refreshed every 24 h, lifetime at most
 //   30 days, newest `created` wins), "Wire format v1" (card framing,
 //   attributes, checks for cards).
-// specs/identity-and-friends/spec.md "Cards help find each other and grant
+// openspec/specs/identity-and-friends/spec.md "Cards help find each other and grant
 //   nothing" (newcomer reads old cards; card out of order).
-// specs/secure-messages/spec.md "No duplicates, nothing stale" (expired when
+// openspec/specs/secure-messages/spec.md "No duplicates, nothing stale" (expired when
 //   the time is at or after expiry; card lifetime over 30 days refused).
-// Interface: work/issue-10-directory/interface.md, core/directory.js.
 // Pub/Sub is a fake built here that records every call. The store and the
 // lease are real, in a scratch folder under <repo>/.tmp. Identities come from
 // fixed seeds. Expected values are worked out by hand from the interface and
@@ -50,10 +49,10 @@ import {
 import * as directoryModule from '../../core/directory.js';
 import { scratch, sleep, waitFor } from './helpers/procs.js';
 
-// Round 2 export (interface-round2.md section 1); the literal is a fallback so
+// The literal is a fallback so
 // a missing export fails on its own test rather than at import.
 const SUBSCRIPTION = directoryModule.SUBSCRIPTION ?? 'HEYFLEET_SUBSCRIPTION';
-// Round 2 (section 5): a card has no token, so its account outcome is "label only".
+// A card has no token, so its account outcome is "label only".
 const LABEL_ONLY = 'label only';
 
 const T0 = 1_800_000_000_000;
@@ -82,8 +81,8 @@ const C = identity(0xc1);
 // Same id as A, other seeds: a card of A with other keys.
 const A2 = { ...identity(0x51), id: A.id };
 
-// The four public keys, straight from node:crypto (design.md "Crypto";
-// interface: x25519 and mlkem from deriveKeyPair, publicKey = mlkem ‖ x25519).
+// The four public keys, straight from node:crypto (docs/design.md "Crypto";
+// x25519 and mlkem from deriveKeyPair, publicKey = mlkem ‖ x25519).
 function keysByHand(who) {
   const xw = Buffer.from(deriveKeyPair(who.xwingSeed).publicKey);
   const ed = createPublicKey(
@@ -109,7 +108,7 @@ const mid = (n) => Buffer.alloc(16, n); // message ids
 
 // ------------------------------------------------------------ hand-built cards
 
-// bytes = 4-byte big-endian length, then the bytes (design.md "Wire format v1").
+// bytes = 4-byte big-endian length, then the bytes (docs/design.md "Wire format v1").
 function frame(...parts) {
   return Buffer.concat(
     parts.flatMap((p) => {
@@ -166,7 +165,7 @@ function checkOffsets(signed, who, messageId) {
   assert.ok(signed.subarray(OFF.id, OFF.id + 16).equals(messageId), 'id offset');
 }
 
-// The card readCard must give for a hand-made card (interface: readCard).
+// The card readCard must give for a hand-made card.
 function expectedCard(who, data, {
   messageId = mid(1),
   created = T0,
@@ -188,7 +187,7 @@ function expectedCard(who, data, {
   };
 }
 
-// The view getCard and listCards give (interface: view).
+// The view getCard and listCards give.
 function expectedView(who, { now, ...opts } = {}) {
   const { data: _data, idBytes: _idBytes, ...rest } = expectedCard(who, null, opts);
   return { ...rest, stale: now >= rest.expires };
@@ -228,11 +227,10 @@ async function takeOver(s, file) {
 }
 const LOSABLE = { leaseOpts: { renewMs: 60_000 } };
 
-// Review finding 2: another holder takes the lease over and lets it go, then
+// Another holder takes the lease over and lets it go, then
 // the first Lease object takes it again, with a new generation. Work that
-// started under the old generation must not go on (interface-round2.md
-// section 2). The first tryAcquire after the take-over only finds the loss;
-// a later one takes the lease again.
+// started under the old generation must not go on. The first tryAcquire
+// after the take-over only finds the loss; a later one takes the lease again.
 async function loseAndRetake(s, file, lease) {
   const before = lease.generation;
   const b = await takeOver(s, file);
@@ -348,7 +346,7 @@ function timedPulls(time, batches) {
 }
 
 // An audit line holds only the listed fields, never a card body.
-// Round 2 (section 5): outcome is the account outcome ('label only' for a
+// outcome is the account outcome ('label only' for a
 // valid card, absent for a refused one); result is the processing result or
 // the refusal code.
 const RESULTS = new Set(['stored', 'stale', 'duplicate', 'superseded', 'published']);
@@ -386,7 +384,6 @@ function assertAuditHasNoBody(store, cards = []) {
 
 // ============================================================ constants and names
 
-// interface: constants.
 test('the constants are the spec values', () => {
   assert.equal(DIRECTORY_TOPIC, 'directory');
   assert.equal(DIRECTORY_SEEK_BACK_MS, 31 * 86_400_000);
@@ -396,12 +393,12 @@ test('the constants are the spec values', () => {
   assert.equal(SIGNATURE, 'HEYFLEET_SIGNATURE');
 });
 
-// interface-round2.md section 5: cards are audited with OUTCOMES.LABEL_ONLY.
+// Cards are audited with OUTCOMES.LABEL_ONLY.
 test('the card account outcome is OUTCOMES.LABEL_ONLY of account-proof', () => {
   assert.equal(ACCOUNT_OUTCOMES.LABEL_ONLY, LABEL_ONLY);
 });
 
-// design.md: per identity a subscription dir-<id>, id in lowercase base32.
+// docs/design.md: per identity a subscription dir-<id>, id in lowercase base32.
 test('directorySubscription is dir- and the 26-character id, from bytes or text', () => {
   const text = idText(A.id);
   assert.match(text, ID26);
@@ -412,7 +409,7 @@ test('directorySubscription is dir- and the 26-character id, from bytes or text'
 
 // ============================================================ cardKeys, makeCard, readCard
 
-// interface: cardKeys -> the four public keys, from the seeds.
+// cardKeys -> the four public keys, from the seeds.
 test('cardKeys gives the four public keys of the seeds, with their sizes', () => {
   const keys = cardKeys(A);
   assert.deepEqual(keys, keysOf(A));
@@ -426,7 +423,7 @@ test('cardKeys gives the four public keys of the seeds, with their sizes', () =>
   assert.notDeepEqual(cardKeys(B), keys);
 });
 
-// interface: makeCard -> { data, attributes, card }; card is what readCard gives.
+// makeCard -> { data, attributes, card }; card is what readCard gives.
 test('makeCard and readCard round trip; the code is recomputed from the keys', () => {
   const made = makeCard({
     identity: A,
@@ -448,7 +445,7 @@ test('makeCard and readCard round trip; the code is recomputed from the keys', (
   assert.equal(read.expires - read.created, CARD_LIFETIME_MS, 'default lifetime is 30 days');
 });
 
-// interface: data = bytes signed ‖ bytes Ed25519 sig (64) ‖ bytes ML-DSA sig (3309).
+// data = bytes signed ‖ bytes Ed25519 sig (64) ‖ bytes ML-DSA sig (3309).
 test('makeCard data is framed as the wire format says, over the encodeSigned bytes', () => {
   const made = makeCard({
     identity: B,
@@ -508,7 +505,7 @@ test('readCard accepts a card built by hand and gives every field', () => {
   );
 });
 
-// interface: readCard does not look at the clock.
+// readCard does not look at the clock.
 test('readCard accepts a card long expired', () => {
   const msg = handCard(A, { created: 1_000_000, expires: 1_000_000 + DAY });
   const card = readCard(msg);
@@ -754,7 +751,7 @@ test('newest created wins when the newer card arrives second', (t) => {
   assert.equal(cardRows(store), 1);
 });
 
-// interface: equal created, the larger message id (hex order) wins.
+// equal created, the larger message id (hex order) wins.
 test('equal created: the larger message id wins, in either order', (t) => {
   const { store } = setup(t, { acquire: false });
   const small = card(A, { messageId: mid(0x10), created: T0, address: 'owner/small/claude-code' });
@@ -791,7 +788,7 @@ test('cards of different ids are kept side by side', (t) => {
   assert.equal(getCard(store, { id: B.id }).code, codeOf(B));
 });
 
-// spec: a card grants nothing; interface: writes only the cards table.
+// spec: a card grants nothing; storeCard writes only the cards table.
 test('storeCard never touches the friends table or any table but cards', (t) => {
   const { store } = setup(t, { acquire: false });
   // A friend row for A, pinned to A's first keys.
@@ -811,7 +808,7 @@ test('storeCard never touches the friends table or any table but cards', (t) => 
   assert.notEqual(codeOf(A2), codeOf(A));
 });
 
-// interface: runs in the caller's transaction when one is open.
+// storeCard runs in the caller's transaction when one is open.
 test('storeCard runs inside an open transaction and rolls back with it', (t) => {
   const { store } = setup(t, { acquire: false });
   store.db.exec('BEGIN IMMEDIATE');
@@ -907,8 +904,8 @@ test('joinDirectory creates on the topic given', async (t) => {
   assert.equal(ops(ps, 'seek')[0].time, T0 - DIRECTORY_SEEK_BACK_MS);
 });
 
-// What Google gives for a subscription (design.md "Google Cloud layout"): the
-// full topic name, no filter, no expiry. Round 2 (section 1) checks these.
+// What Google gives for a subscription (docs/design.md "Google Cloud layout"): the
+// full topic name, no filter, no expiry. joinDirectory checks these.
 const MATCH = Object.freeze({
   name: 'projects/p/subscriptions/dir-x',
   topic: 'projects/p/topics/directory',
@@ -949,7 +946,7 @@ test('joinDirectory reuses an existing subscription without seeking when other c
   assert.deepEqual(ops(ps, 'seek'), []);
 });
 
-// interface: a setup that stopped between create and seek still seeks when run again.
+// a setup that stopped between create and seek still seeks when run again.
 test('joinDirectory seeks again on an existing subscription when no card is kept', async (t) => {
   const { store } = setup(t, { acquire: false });
   const ps = fakePubSub({ subscription: MATCH });
@@ -959,7 +956,7 @@ test('joinDirectory seeks again on an existing subscription when no card is kept
   assert.deepEqual(ops(ps, 'seek').map((c) => [c.sub, c.time]), [['dir-x', T0 + 7 - 31 * DAY]]);
 });
 
-// Issue 12 review round 1 (interface-round2.md section 3): a store that
+// A store that
 // recorded a finished seek does not seek again, so each form of self gets its
 // own store here.
 test('joinDirectory seeks again when only self card is kept (self as bytes or text)', async (t) => {
@@ -973,10 +970,9 @@ test('joinDirectory seeks again when only self card is kept (self as bytes or te
   }
 });
 
-// Round 2, section 1: the check accepts an empty filter and a ttl that is
-// absent or ''. Issue 12 review round 1 (interface-round2.md section 2): an
-// absent expirationPolicy is no longer accepted (Google then applies its
-// 31-day default); that form moved to the refusals below.
+// The check accepts an empty filter and a ttl that is
+// absent or ''. An absent expirationPolicy is not accepted (Google then
+// applies its 31-day default); that form is among the refusals below.
 test('joinDirectory reuses each form of a matching subscription', async (t) => {
   const forms = {
     'expirationPolicy {}': MATCH,
@@ -1007,9 +1003,9 @@ test('joinDirectory checks against the topic given', async (t) => {
   assert.deepEqual(ops(ps2, 'seek'), []);
 });
 
-// Review finding 1: an inbox-like subscription under the directory name must
-// never be sought or read as the directory. The store is empty, so the old
-// rule would have sought.
+// An inbox-like subscription under the directory name must
+// never be sought or read as the directory. The store is empty, so a matching
+// subscription would have been sought.
 test('joinDirectory refuses an existing subscription that does not match, and does not seek', async (t) => {
   const cases = {
     'filtered, on messages': [{ ...MATCH, topic: 'projects/p/topics/messages', filter: 'attributes.to = "abc"' }, /topic|filter/i],
@@ -1017,7 +1013,7 @@ test('joinDirectory refuses an existing subscription that does not match, and do
     'topic only ending in directory': [{ ...MATCH, topic: 'projects/p/topics/my-directory' }, /topic/i],
     'filter alone': [{ ...MATCH, filter: 'attributes.to = "abc"' }, /filter/i],
     'expiry ttl alone': [{ ...MATCH, expirationPolicy: { ttl: '2678400s' } }, /expir/i],
-    // issue 12 review round 1: an omitted policy is not "never expires"
+    // an omitted policy is not "never expires"
     'no expirationPolicy': [(({ expirationPolicy: _e, ...rest }) => rest)(MATCH), /expir/i],
   };
   for (const [name, [sub, what]] of Object.entries(cases)) {
@@ -1033,7 +1029,7 @@ test('joinDirectory refuses an existing subscription that does not match, and do
   }
 });
 
-// Round 2, section 1: after ALREADY_EXISTS the subscription is read again,
+// After ALREADY_EXISTS the subscription is read again,
 // every existsPollMs, until it is there (Google can answer 404 for about 10 s).
 test('joinDirectory after ALREADY_EXISTS re-reads until the subscription is there, then checks and seeks', async (t) => {
   // the first get (before the create) and three more answer null
@@ -1128,16 +1124,15 @@ test('joinDirectory throws any other create error and does not seek', async (t) 
   assert.deepEqual(ops(ps, 'seek'), []);
 });
 
-// ============================================================ joinDirectory, issue 12 review round 1
-// work/issue-12-setup/interface-round2.md sections 2 and 3 (review findings 2
-// and 3): the full subscription check before reuse, after ALREADY_EXISTS and
+// ============================================================ joinDirectory: the full check, and one seek
+// The full subscription check before reuse, after ALREADY_EXISTS and
 // before any seek, with the project given or taken from the subscription's
 // name; and the 31-day seek made once per store and subscription.
 
 // MATCH as Google returns it: a pull subscription has pushConfig: {}.
 const GOOGLE_MATCH = Object.freeze({ ...MATCH, pushConfig: {}, state: 'ACTIVE' });
 
-test('review finding 2: joinDirectory reuses a matching subscription in Google\'s shape (project given)', async (t) => {
+test('joinDirectory reuses a matching subscription in Google\'s shape (project given)', async (t) => {
   const { store } = setup(t, { acquire: false });
   const ps = fakePubSub({ subscription: GOOGLE_MATCH });
   const out = await joinDirectory({ pubsub: ps, store, subscription: 'dir-x', self: A.id, project: 'p', now: T0 });
@@ -1145,7 +1140,7 @@ test('review finding 2: joinDirectory reuses a matching subscription in Google\'
   assert.deepEqual(ops(ps, 'createSubscription'), []);
 });
 
-test('review finding 2: joinDirectory refuses each wrong existing subscription, and neither seeks nor creates', async (t) => {
+test('joinDirectory refuses each wrong existing subscription, and neither seeks nor creates', async (t) => {
   const cases = {
     'topic in another project': [{ topic: 'projects/other-project/topics/directory' }, /topic/i],
     'push delivery': [{ pushConfig: { pushEndpoint: 'https://example.com/push' } }, /push/i],
@@ -1174,7 +1169,7 @@ test('review finding 2: joinDirectory refuses each wrong existing subscription, 
   }
 });
 
-test('review finding 2: without the project option, the project comes from the subscription\'s name', async (t) => {
+test('without the project option, the project comes from the subscription\'s name', async (t) => {
   const { store } = setup(t, { acquire: false });
   const ps = fakePubSub({ subscription: { ...GOOGLE_MATCH, topic: 'projects/q/topics/directory' } });
   await assert.rejects(
@@ -1184,7 +1179,7 @@ test('review finding 2: without the project option, the project comes from the s
   assert.deepEqual(ops(ps, 'seek'), []);
 });
 
-test('review finding 2: a subscription of another project than the one given is refused', async (t) => {
+test('a subscription of another project than the one given is refused', async (t) => {
   const { store } = setup(t, { acquire: false });
   const ps = fakePubSub({ subscription: GOOGLE_MATCH }); // all in project p
   await assert.rejects(
@@ -1194,7 +1189,7 @@ test('review finding 2: a subscription of another project than the one given is 
   assert.deepEqual(ops(ps, 'seek'), []);
 });
 
-test('review finding 2: after ALREADY_EXISTS, a topic in another project is refused, no seek', async (t) => {
+test('after ALREADY_EXISTS, a topic in another project is refused, no seek', async (t) => {
   const { store } = setup(t, { acquire: false });
   const other = { ...GOOGLE_MATCH, topic: 'projects/other-project/topics/directory' };
   const ps = fakePubSub({ subscription: (n) => (n === 0 ? null : other), createError: exists() });
@@ -1209,7 +1204,7 @@ test('review finding 2: after ALREADY_EXISTS, a topic in another project is refu
   assert.deepEqual(ops(ps, 'seek'), []);
 });
 
-test('review finding 3: joinDirectory twice on one store seeks once (created, then reused)', async (t) => {
+test('joinDirectory twice on one store seeks once (created, then reused)', async (t) => {
   const { store } = setup(t, { acquire: false });
   const first = fakePubSub({ subscription: (n) => (n === 0 ? null : GOOGLE_MATCH) });
   const out1 = await joinDirectory({ pubsub: first, store, subscription: 'dir-x', self: A.id, project: 'p', now: T0 });
@@ -1221,7 +1216,7 @@ test('review finding 3: joinDirectory twice on one store seeks once (created, th
   assert.deepEqual(ops(second, 'seek'), []);
 });
 
-test('review finding 3: joinDirectory twice on one store seeks once (existing subscription, no card kept)', async (t) => {
+test('joinDirectory twice on one store seeks once (existing subscription, no card kept)', async (t) => {
   const { store } = setup(t, { acquire: false });
   const first = fakePubSub({ subscription: GOOGLE_MATCH });
   await joinDirectory({ pubsub: first, store, subscription: 'dir-x', self: A.id, now: T0 });
@@ -1232,7 +1227,7 @@ test('review finding 3: joinDirectory twice on one store seeks once (existing su
   assert.deepEqual(ops(second, 'seek'), []);
 });
 
-test('review finding 3: a seek that failed is made again by the next joinDirectory on the store', async (t) => {
+test('a seek that failed is made again by the next joinDirectory on the store', async (t) => {
   const { store } = setup(t, { acquire: false });
   const failing = fakePubSub({
     subscription: GOOGLE_MATCH,
@@ -1245,7 +1240,7 @@ test('review finding 3: a seek that failed is made again by the next joinDirecto
   assert.deepEqual(ops(retry, 'seek').map((c) => c.time), [T0 - 31 * DAY]);
 });
 
-test('review finding 3: the record is per subscription: another subscription on the same store still seeks', async (t) => {
+test('the record is per subscription: another subscription on the same store still seeks', async (t) => {
   const { store } = setup(t, { acquire: false });
   await joinDirectory({ pubsub: fakePubSub({ subscription: GOOGLE_MATCH }), store, subscription: 'dir-x', self: A.id, now: T0 });
   const otherSub = { ...GOOGLE_MATCH, name: 'projects/p/subscriptions/dir-y' };
@@ -1288,7 +1283,7 @@ test('readDirectory honours emptyPulls', async (t) => {
   assert.equal(ps.pullCount, 3);
 });
 
-// design.md: two empty pulls start at least 5 s apart.
+// docs/design.md: two empty pulls start at least 5 s apart.
 test('readDirectory starts two empty pulls at least minEmptyGapMs apart', async (t) => {
   const { lease } = setup(t);
   const time = fakeTime({ pullMs: 1000 });
@@ -1364,7 +1359,7 @@ test('readDirectory stores, audits and acknowledges a batch; refused ones are au
 
   const log = store.auditLog();
   assert.equal(log.length, 4, 'one audit line per message');
-  // Round 2 (section 5): outcome 'label only', result the processing result.
+  // Outcome 'label only', result the processing result.
   const line = (result) => log.filter((l) => l.result === result);
   const stored = line('stored').map((l) => ({ ...l, time: undefined })).sort((x, y) => x.from.localeCompare(y.from));
   assert.deepEqual(stored, [
@@ -1400,7 +1395,7 @@ test('readDirectory refuses each kind of bad card, records its code and acknowle
   assert.deepEqual(out, { caughtUp: true, received: 3, stored: 0, duplicate: 0, superseded: 0, refused: 3 });
   assert.deepEqual([...ops(ps, 'acknowledge')[0].ackIds].sort(), ['ack-1', 'ack-2', 'ack-3']);
   const log = store.auditLog();
-  // Round 2 (section 5): a refusal has no account outcome, and no id, from or account.
+  // A refusal has no account outcome, and no id, from or account.
   assert.deepEqual(log.map((l) => l.outcome), [null, null, null]);
   assert.deepEqual(
     log.map((l) => l.result).sort(),
@@ -1431,7 +1426,7 @@ test('readDirectory: an older card after a newer one is superseded', async (t) =
   assert.equal(ops(ps, 'acknowledge').length, 2, 'each batch acknowledged');
 });
 
-// interface: result 'stale' when a stored card is already expired (by clock).
+// result 'stale' when a stored card is already expired (by clock).
 test('readDirectory stores an expired card and audits it stale', async (t) => {
   const { store, lease } = setup(t);
   const expires = T0 + DAY;
@@ -1443,7 +1438,7 @@ test('readDirectory stores an expired card and audits it stale', async (t) => {
   assert.equal(out.stored, 2);
   const log = store.auditLog();
   const byFrom = Object.fromEntries(log.map((l) => [l.from, l]));
-  // Round 2 (section 5): 'stale' is the result of a card stored already expired.
+  // 'stale' is the result of a card stored already expired.
   assert.equal(byFrom[idText(A.id)].outcome, LABEL_ONLY);
   assert.equal(byFrom[idText(A.id)].result, 'stale', 'at its expiry: stale');
   assert.equal(byFrom[idText(B.id)].outcome, LABEL_ONLY);
@@ -1484,7 +1479,7 @@ test('readDirectory commits each batch in one lease.commit', async (t) => {
   ]);
 });
 
-// interface step 3: acknowledge only through lease.ack; design.md: the holder
+// Acknowledge only through lease.ack; docs/design.md: the holder
 // checks its generation before every acknowledgement. A real Lease cannot be
 // lost between commit and ack from outside, so this lease is built here: it
 // commits like the real one, and its ack reports the lease lost without
@@ -1516,7 +1511,7 @@ test('readDirectory acknowledges only through lease.ack: a lease lost at the ack
   assert.equal(store.auditLog().length, 2);
 });
 
-// interface: a non-HEYFLEET_ error is temporary: thrown, nothing committed or acked.
+// a non-HEYFLEET_ error is temporary: thrown, nothing committed or acked.
 test('readDirectory: a temporary error commits and acknowledges nothing of the batch', async (t) => {
   const { store, lease } = setup(t);
   const time = fakeTime();
@@ -1583,7 +1578,7 @@ test('readDirectory: lease lost during a pull commits nothing, acknowledges noth
   assert.deepEqual(store.auditLog(), []);
 });
 
-// Review finding 2, the reviewer's sequence: during a pull another holder takes
+// During a pull another holder takes
 // over and releases, then the first Lease object takes the lease again.
 test('readDirectory: lease lost and taken again during a pull: no audit row, no acknowledge, no further pull', async (t) => {
   const { s, file, store, lease } = setup(t, LOSABLE);
@@ -1630,7 +1625,7 @@ test('readDirectory: lease lost and taken again during the empty-pull wait: no f
   assert.equal(cardRows(store), 0);
 });
 
-// Section 2: before each acknowledgement, lease.generation must still be the
+// Before each acknowledgement, lease.generation must still be the
 // pinned one, even when lease.check() is true. This lease reports a new
 // generation once the batch is committed; everything else is the real lease.
 test('readDirectory: a new generation after the commit stops the acknowledgement', async (t) => {
@@ -1746,7 +1741,7 @@ test('publishCard publishes the card on the directory topic, stores it and audit
     from: idText(A.id),
     to: null,
     account: ACCOUNT,
-    outcome: LABEL_ONLY, // round 2, section 5
+    outcome: LABEL_ONLY,
     result: 'published',
   });
   assertAuditHasNoBody(store, [sent]);
@@ -1789,7 +1784,7 @@ test('publishCard after the lease was taken over publishes nothing', async (t) =
   assert.equal(cardRows(store), 0);
 });
 
-// Section 2: the generation is pinned when publishCard starts. Lost and taken
+// The generation is pinned when publishCard starts. Lost and taken
 // again while the publish is in flight: nothing is stored or audited after it.
 test('publishCard: lease lost and taken again during the publish stores and audits nothing', async (t) => {
   const { s, file, store, lease } = setup(t, LOSABLE);
@@ -1847,7 +1842,7 @@ test('refreshCard publishes when no own card is kept', async (t) => {
   assert.equal(getCard(store, { id: A.id }).messageId, out.messageId);
 });
 
-// Section 2, the same for refreshCard.
+// The same for refreshCard.
 test('refreshCard: lease lost and taken again during the publish stores and audits nothing', async (t) => {
   const { s, file, store, lease } = setup(t, LOSABLE);
   const ps = fakePubSub();
@@ -1917,7 +1912,7 @@ test('refreshCard is fresh for a kept card that matches, made elsewhere', async 
   assert.deepEqual(ops(ps, 'publish'), []);
 });
 
-// Review finding 3 (interface-round2.md section 4): with the default 24 h
+// With the default 24 h
 // interval, an own card that expires sooner is fresh only until its expiry,
 // and due is min(created + intervalMs, expires).
 test('refreshCard with the default interval: a 1 s own card is fresh until its expiry, then published', async (t) => {
@@ -1985,7 +1980,7 @@ test('startCardRefresh publishes at once, again after the interval, and stops on
   assert.deepEqual(errors, []);
 });
 
-// Section 4: startCardRefresh wakes at the expiry when it comes before the interval.
+// startCardRefresh wakes at the expiry when it comes before the interval.
 test('startCardRefresh wakes at the card expiry when that comes before the interval', async (t) => {
   const { lease } = setup(t);
   const ps = fakePubSub();

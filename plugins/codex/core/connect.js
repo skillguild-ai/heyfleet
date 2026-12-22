@@ -1,5 +1,5 @@
-// `heyfleet connect` (issue 130; spec identity-and-friends "Connect every
-// identity on one machine"; design.md "Friend states"): every two identities
+// `heyfleet connect` (spec identity-and-friends "Connect every
+// identity on one machine"; docs/design.md "Friend states"): every two identities
 // set up in one home folder become friends, each side holding the other's
 // current code, keys and address, read from the other's own files.
 //
@@ -142,7 +142,7 @@ function unfit(a, b) {
 }
 
 // What the pair needs, from both stores: the first row of the table in
-// design.md that fits either side. 'moved' when a side changed meanwhile.
+// docs/design.md that fits either side. 'moved' when a side changed meanwhile.
 function look(names, home, now) {
   const [a, b] = names.map((name) => load(name, home));
   const no = unfit(a, b);

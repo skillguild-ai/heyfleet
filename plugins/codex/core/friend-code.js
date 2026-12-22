@@ -1,4 +1,4 @@
-// Friend code (design.md): SHA-256 over identity id (16) ‖ X25519 public (32)
+// Friend code (docs/design.md): SHA-256 over identity id (16) ‖ X25519 public (32)
 // ‖ ML-KEM-768 public (1184) ‖ Ed25519 public (32) ‖ ML-DSA-65 public (1952),
 // written in base32 (RFC 4648 §6 alphabet, uppercase, no padding, unused bits
 // zero): 52 characters.

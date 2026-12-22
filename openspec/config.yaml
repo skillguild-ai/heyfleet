@@ -3,8 +3,8 @@ schema: spec-driven
 context: |
   Product: heyfleet. Short notices and short messages between one person's AI agents,
   on one machine and across machines. Real work still goes through GitHub issues; this
-  layer only says "done, see issue #12" and the like.
-  Owner's three rules: safe (nobody else can read the messages), simple (as few parts as
+  layer only says "done, see the issue" and the like.
+  Three rules: safe (nobody else can read the messages), simple (as few parts as
   possible), notices only.
   Harnesses: Claude Code, Codex, Orca, Antigravity and GitHub Copilot. Desktop apps only;
   off in the command line and in Orca's chats of the other harnesses.

@@ -1,4 +1,4 @@
-// Running Orca's own command line from the plugin's processes (issue 17.1).
+// Running Orca's own command line from the plugin's processes.
 // `orca … --json` prints one JSON value on standard output, also when it
 // refuses (exit 1, checked 2026-12-19), so the output is parsed whatever the
 // exit code. No shell, a time limit; it kills with SIGKILL, so a child that
@@ -10,7 +10,7 @@ import { execFile } from 'node:child_process';
 
 const APP_ORCA = '/Applications/Orca.app/Contents/Resources/bin/orca';
 
-// The orca executable: on PATH, else ~/.local/bin/orca (where the spike's
+// The orca executable: on PATH, else ~/.local/bin/orca (where a test's
 // worker found it), else the app's own.
 export function findOrca({ env = process.env, home } = {}) {
   for (const dir of (env.PATH ?? '').split(path.delimiter)) {

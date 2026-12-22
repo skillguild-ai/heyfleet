@@ -1,9 +1,9 @@
-// Tests for issue 145, point 2: pre-removal notices refused as `stale` on
+// Tests that pre-removal notices are refused as `stale` on
 // arrival after re-add (when `friend` and when `added`) and upon promotion
 // from `pending` (`waiting-notice`), with boundary `created === removed_at`
 // vs `created === removed_at + 1`, signature precedence, and `not-friends`
 // for currently-removed peers.
-// Requirement: issue.md point 2; openspec/changes/refuse-notices-from-before-a-removal/specs/identity-and-friends/spec.md; interface.md section 2.
+// Requirement: openspec/specs/identity-and-friends/spec.md "Remove a friend".
 
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
@@ -87,7 +87,7 @@ function insertPendingRow(store, row) {
     .run(row.message_id, row.kind, row.from_id, row.data, row.created, row.expires);
 }
 
-test('point 2: pre-removal notice arriving after re-add (friend) is refused as stale, acknowledged, and not stored', async (t) => {
+test('pre-removal notice arriving after re-add (friend) is refused as stale, acknowledged, and not stored', async (t) => {
   const ctx = setupCtx(t);
   befriend(ctx.store, B, { now: T0 - DAY });
   removeFriend(ctx.store, { peerId: B.id, now: REMOVED_AT });
@@ -111,7 +111,7 @@ test('point 2: pre-removal notice arriving after re-add (friend) is refused as s
   assert.equal(auditFor(ctx.store, oldNotice.idHex).at(-1)?.result, 'refused: stale');
 });
 
-test('point 2 boundary: created === removed_at is refused as stale; created === removed_at + 1 is stored', async (t) => {
+test('boundary: created === removed_at is refused as stale; created === removed_at + 1 is stored', async (t) => {
   const ctx = setupCtx(t);
   befriend(ctx.store, B, { now: T0 - DAY });
   removeFriend(ctx.store, { peerId: B.id, now: REMOVED_AT });
@@ -136,7 +136,7 @@ test('point 2 boundary: created === removed_at is refused as stale; created === 
   assert.equal(unread[0].body, '1 ms after removal');
 });
 
-test('point 2: pre-removal notice arriving while peer is re-added (state added) is refused as stale, not queued in pending; post-removal waits', async (t) => {
+test('pre-removal notice arriving while peer is re-added (state added) is refused as stale, not queued in pending; post-removal waits', async (t) => {
   const ctx = setupCtx(t);
   befriend(ctx.store, B, { now: T0 - DAY });
   removeFriend(ctx.store, { peerId: B.id, now: REMOVED_AT });
@@ -166,7 +166,7 @@ test('point 2: pre-removal notice arriving while peer is re-added (state added) 
   assert.deepEqual(messageRows(ctx.store).filter((r) => r.kind === 'notice'), []);
 });
 
-test('point 2: pre-removal waiting-notice in pending is refused as stale upon promotion via hello in receiveBatch; post-removal is stored', async (t) => {
+test('pre-removal waiting-notice in pending is refused as stale upon promotion via hello in receiveBatch; post-removal is stored', async (t) => {
   const staleNotice = notice({ n: 1, created: REMOVED_AT, expires: T0 + HOUR, body: 'stale waiting' });
   const freshNotice = notice({ n: 2, created: REMOVED_AT + 1, expires: T0 + HOUR, body: 'fresh waiting' });
   const staleRow = await captureWaitingNoticeRow(t, staleNotice);
@@ -203,7 +203,7 @@ test('point 2: pre-removal waiting-notice in pending is refused as stale upon pr
   assert.deepEqual(listUnread(ctx.store, { chat: 'chat-kb', now: ARRIVAL }).map((n) => n.messageId), [freshNotice.idHex]);
 });
 
-test('point 2: pre-removal waiting-notice in pending is refused as stale upon promotion via settleWaiting; post-removal is stored', async (t) => {
+test('pre-removal waiting-notice in pending is refused as stale upon promotion via settleWaiting; post-removal is stored', async (t) => {
   const staleNotice = notice({ n: 1, created: REMOVED_AT - 500, expires: T0 + HOUR, body: 'stale settle' });
   const freshNotice = notice({ n: 2, created: REMOVED_AT + 1, expires: T0 + HOUR, body: 'fresh settle' });
   const staleRow = await captureWaitingNoticeRow(t, staleNotice);
@@ -227,7 +227,7 @@ test('point 2: pre-removal waiting-notice in pending is refused as stale upon pr
   assert.equal(auditFor(ctx.store, freshNotice.idHex).at(-1)?.result, 'stored');
 });
 
-test('point 2 precedence: bad signature on a pre-removal notice is still refused as signature, not stale', async (t) => {
+test('precedence: bad signature on a pre-removal notice is still refused as signature, not stale', async (t) => {
   for (const state of ['friend', 'added']) {
     const ctx = setupCtx(t);
     befriend(ctx.store, B, { now: T0 - DAY });
@@ -245,7 +245,7 @@ test('point 2 precedence: bad signature on a pre-removal notice is still refused
   }
 });
 
-test('point 2: currently-removed peer (not re-added) is still refused as not-friends, not stale', async (t) => {
+test('currently-removed peer (not re-added) is still refused as not-friends, not stale', async (t) => {
   const ctx = setupCtx(t);
   befriend(ctx.store, B, { now: T0 - DAY });
   removeFriend(ctx.store, { peerId: B.id, now: REMOVED_AT });
@@ -264,7 +264,7 @@ test('point 2: currently-removed peer (not re-added) is still refused as not-fri
   assert.deepEqual(acks(ps).map((c) => c.ackIds), [['ack-1', 'ack-2']]);
 });
 
-test('point 4a race (friend): B removed and re-added as friend while certs() is fetching Google keys -> pre-removal notice refused as stale at commit; contrast post-removal stored', async (t) => {
+test('race (friend): B removed and re-added as friend while certs() is fetching Google keys -> pre-removal notice refused as stale at commit; contrast post-removal stored', async (t) => {
   // Pre-removal notice (created === REMOVED_AT): refused as stale at commit.
   {
     const ctx = setupCtx(t);
@@ -328,7 +328,7 @@ test('point 4a race (friend): B removed and re-added as friend while certs() is 
   }
 });
 
-test('point 4a race (added): B removed and re-added as added while certs() is fetching Google keys -> pre-removal notice refused as stale at commit, not queued in pending; contrast post-removal waits', async (t) => {
+test('race (added): B removed and re-added as added while certs() is fetching Google keys -> pre-removal notice refused as stale at commit, not queued in pending; contrast post-removal waits', async (t) => {
   // Pre-removal notice (created === REMOVED_AT): refused as stale at commit, not inserted into pending.
   {
     const ctx = setupCtx(t);

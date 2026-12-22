@@ -1,12 +1,11 @@
-// Tests for the Copilot plugin's tool server (issue 89, tasks.md box 36.5):
+// Tests of the Copilot plugin's tool server:
 // plugins/copilot/scripts/server.js startCopilotToolServer, and the real
 // server started the way plugins/copilot/mcp.json says.
 //
-// Requirement: box 36.5 and work/issue-89-copilot-server/interface.md.
-// Spec: design.md "Copilot plugin (task 35, issue 83, 2026-12-20)": "Mailroom
+// Spec: docs/design.md "Copilot plugin (2026-12-20)": "Mailroom
 //   and lease", "How a tool call names its chat", "Off-switch (desktop app
 //   only)", "Wake road and fallback";
-//   specs/harness-plugins/spec.md "Copilot plugin in the desktop app only"
+//   openspec/specs/harness-plugins/spec.md "Copilot plugin in the desktop app only"
 //   (Notice for an idle chat, Send fails, Inside Orca, Command line).
 //
 // What gate.js, the hooks and core do by themselves has its own

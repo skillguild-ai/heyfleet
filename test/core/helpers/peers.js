@@ -1,4 +1,4 @@
-// Shared test helpers for issue 14 (publisher, mailroom, tools): cards and
+// Shared test helpers for the publisher, mailroom and tools tests: cards and
 // friends set up on any identity's store (helpers/messages.js sets them up on
 // A's store only), friend codes as text, a fake outbox holder, and the secret
 // strings of an identity that no tool output may contain.

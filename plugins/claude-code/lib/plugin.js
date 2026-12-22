@@ -1,14 +1,14 @@
-// The Claude Code plugin of heyfleet (issue 15; design.md "Each plugin":
+// The Claude Code plugin of heyfleet (docs/design.md "Each plugin":
 // Claude Code, and the Claude Code row of the wake table with the normative
 // rules under it).
 //
 // On only in the Claude desktop app: CLAUDE_CODE_ENTRYPOINT is claude-desktop
 // and no ORCA_ variable is set. Orca copies the owner's enabled plugins into
 // its own Claude profiles, so this check is what keeps the plugin out of Orca
-// chats (spike, task 2). Every entry point checks it first, before it opens
+// chats (seen in a test). Every entry point checks it first, before it opens
 // the store or writes anything.
 //
-// Which chat calls a tool (issue 43): a PreToolUse hook on the heyfleet
+// Which chat calls a tool: a PreToolUse hook on the heyfleet
 // tools issues a one-time ticket for the chat's session_id and puts it into
 // the call's input (updatedInput, chat_ticket); the tool server redeems it.
 // Only whoami with a bot sets a chat's identity (bot and chat name); a chat
@@ -42,17 +42,17 @@ import { serveMcp } from '../core/mcp.js';
 export const HARNESS = 'claude-code';
 const SQLITE_BUSY = 5;
 // A live waiter whose lifetime ends within this time may still end without
-// waking the chat (a busy last look), so a new Stop waits for it (issue 63).
+// waking the chat (a busy last look), so a new Stop waits for it.
 // One further past its end than this has outlived the hook's time limit, so
 // it is no waiter of ours, and a new Stop does not wait for it.
 const ENDING_MS = 60_000;
 const BUSY = Symbol('busy');
 // The chat's own Claude Code process, recorded by each hook that runs in a
-// chat with an identity (task 31.2): { pid: the hook's parent, local: the
+// chat with an identity: { pid: the hook's parent, local: the
 // app's local chat id from CLAUDE_CODE_HOST_SESSION_ID, or null }. The Orca
 // plugin's reopener reads it to tell a stopped home chat.
 export { CLAUDE_CHAT_KEY as CHAT_KEY };
-// The fixed line of the home chat's daily renewal (task 25.1). The chat
+// The fixed line of the home chat's daily renewal. The chat
 // shows it as the Stop hook's message; it names no bot, count or notice.
 // The turn may also carry the unread hint (its UserPromptSubmit runs), so
 // the line asks for nothing when that hint is there.
@@ -86,7 +86,7 @@ function openIfSetUp(home) {
 }
 
 // The fallback name, as setup recorded it in config.json (fallback, else
-// older botFather, else main), via the shared core reader.
+// main), via the shared core reader.
 const fallbackOf = (home) => readFallback(heyfleetDir(HARNESS, { home }));
 
 function withStore(home, fn) {
@@ -204,13 +204,13 @@ export async function waiter({
   const deadline = Date.now() + lifetimeMs;
   const quiet = { code: 0, stderr: '' };
   if (!pluginOn(env)) return quiet;
-  // SessionStart (task 31.2): only a resumed chat (for example one the Orca
+  // SessionStart: only a resumed chat (for example one the Orca
   // plugin reopened) arms a waiter; any other start does nothing here.
   if (input?.hook_event_name === 'SessionStart' && input.source !== 'resume') return quiet;
   const chat = chatOf(input);
   if (!chat) return quiet;
   // Opening takes the write lock too: an open that finds the store busy
-  // tries again at the next poll, as an arm does (review of PR 76).
+  // tries again at the next poll, as an arm does.
   const open = () => unlessBusy(() => openIfSetUp(home), BUSY);
   let store = open();
   while (store === BUSY && !signal?.aborted && Date.now() < deadline) {
@@ -222,11 +222,11 @@ export async function waiter({
   try {
     // One waiter per chat: arm only when no live waiter is recorded. A live
     // one within a minute of its end may still end quietly (a busy last
-    // look), so this Stop waits for it to end or clear its record, then arms
-    // (issue 63). A record with no `until` (an older waiter) is never waited
+    // look), so this Stop waits for it to end or clear its record, then arms.
+    // A record with no `until` (an older waiter) is never waited
     // for. An arm that finds the store busy tries again at the next poll.
     // After a wait, a Stop whose own chat process is gone (the chat may run
-    // again in a new one) neither arms nor records it (review of PR 76); at
+    // again in a new one) neither arms nor records it; at
     // the first try that process has just run this hook.
     const arm = (retry) =>
       unlessBusy(
@@ -253,7 +253,7 @@ export async function waiter({
     if (armed !== 'armed') return quiet;
     // A look that decides to wake clears this waiter's record in its own
     // transaction, so no further write lock stands between the check and
-    // the result (review of PR 55).
+    // the result.
     let cleared = false;
     const clearOwn = () => clearClaudeWaiter(store, chat, selfPid);
     try {
@@ -276,7 +276,7 @@ export async function waiter({
             clearOwn();
             return { hint: woke.hint };
           }
-          // Task 25.1: at the end of its lifetime, with nothing to announce,
+          // The daily renewal: at the end of its lifetime, with nothing to announce,
           // the waiter of the chat that holds a name's home wakes it once with
           // the fixed line, so the chat ends a tiny turn and its Stop arms a
           // new waiter. It claims nothing.
@@ -287,7 +287,7 @@ export async function waiter({
           return {};
         });
       // A look that finds the store write-locked for the whole busy timeout
-      // saw nothing: it never makes the waiter fail (issue 59).
+      // saw nothing: it never makes the waiter fail.
       const tryLook = (last) => unlessBusy(() => look(last), {});
       let left = deadline - Date.now();
       while (!signal?.aborted && left > 0) {
@@ -301,7 +301,7 @@ export async function waiter({
         if (left <= 0) break;
         // The sleep that reaches the deadline ends the wait: a timer can wake
         // about 1 ms before Date.now() reaches it, and must not cause one more
-        // look just before the last one (issue 59).
+        // look just before the last one.
         const toEnd = left <= pollMs;
         await sleep(toEnd ? left : pollMs, signal);
         left = toEnd ? 0 : deadline - Date.now();
@@ -361,7 +361,7 @@ function touchesStore(home, tool, args, cwd) {
 }
 
 // `.heyfleet` as a whole path segment: after a slash, a quote or ~, and
-// followed by the end, a slash, a quote or a space; not `.heyfleet-spike`,
+// followed by the end, a slash, a quote or a space; not `.heyfleet-old`,
 // not the command word `heyfleet`.
 const SHELL_SEGMENT = /(^|[\/"'~\s=:])\.heyfleet(?![A-Za-z0-9._-])/;
 

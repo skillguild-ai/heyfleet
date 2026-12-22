@@ -1,4 +1,4 @@
-// Helpers for the Copilot tool server tests (issue 89, box 36.5). Not a test
+// Helpers for the Copilot tool server tests. Not a test
 // file (no .test.js suffix).
 //
 // - A spawn guard, set when this file is loaded: in this test process every

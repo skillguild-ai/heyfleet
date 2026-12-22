@@ -1,8 +1,7 @@
-// Independent acceptance tests for issue 146:
-// "setup, rotate, friends and inbox say what really happened"
+// Independent tests that setup, rotate, friends and inbox say what really
+// happened.
 //
-// Requirements covered (issue.md, interface.md, and openspec change
-// `say-what-really-happened`):
+// Requirements covered:
 //   1. `rotate` uses dynamic topics (`topicsReader`) for messages, cards, and
 //      mailroom card-wait; stops without publishing to the old topic on
 //      config identity/project changes.
@@ -307,7 +306,7 @@ function withDirStore(dir, fn) {
 // Item 1: Rotate + dynamic topics (core/rotate.js)
 // ============================================================
 
-describe('Issue 146.1: rotate re-reads topics dynamically via topicsReader', { skip: SKIP }, () => {
+describe('rotate re-reads topics dynamically via topicsReader', { skip: SKIP }, () => {
   // Requirement: item 1 — changing messagesTopic right before outbox drain sends waiting notice + rotate to NEW topic, never old.
   test('1a. messagesTopic changed right before outbox drain sends waiting notice and rotate row to new topic, never old', T, async (t) => {
     const { w, dir } = await setUpCodex(t);
@@ -349,7 +348,7 @@ describe('Issue 146.1: rotate re-reads topics dynamically via topicsReader', { s
     assert.equal(row.result.status, 'published');
   });
 
-  // Requirement: item 1 + review finding 5 (no retry loop) — changing messagesTopic during token lookup of waiting notice
+  // Requirement: item 1 (no retry loop) — changing messagesTopic during token lookup of waiting notice
   // sends nothing to old topic, does NOT run a second drain pass (notice stays pending), and subsequent rotate row goes to new topic.
   test('1b. messagesTopic changed during token lookup of waiting notice sends nothing to old topic, leaves deferred notice pending (no retry loop), and sends rotate row to new topic', T, async (t) => {
     const { w, dir } = await setUpCodex(t);
@@ -394,7 +393,7 @@ describe('Issue 146.1: rotate re-reads topics dynamically via topicsReader', { s
     assert.deepEqual(res.notes, [], 'all rotate notices sent -> no note');
   });
 
-  // Requirement: review finding 5 (no retry loop) + findings 1/2 — rotate notice whose messagesTopic changes during its OWN
+  // Requirement: item 1 (no retry loop) — rotate notice whose messagesTopic changes during its OWN
   // token lookup is never sent to old topic, is NOT retried in a second drain pass, stays pending, and exits 0 with pending note.
   test('1b2. messagesTopic changed during rotate notice token lookup sends nothing to old topic, stays pending (no retry loop), and exits 0 with pending note', T, async (t) => {
     // API check
@@ -488,7 +487,7 @@ describe('Issue 146.1: rotate re-reads topics dynamically via topicsReader', { s
     assert.equal(published?.code, res.code);
   });
 
-  // Requirement: item 1 + review findings 3 & 5 (no retry loop) — changing directoryTopic during publishCard token lookup
+  // Requirement: item 1 (no retry loop) — changing directoryTopic during publishCard token lookup
   // publishes nothing to old (or new) topic, fails with card: 'pending', and uses unconfirmed-card wording with reason.
   test('1d. directoryTopic changed during publishCard token lookup publishes nothing (no retry loop), fails with card pending and unconfirmed wording', T, async (t) => {
     const { w, dir } = await setUpCodex(t);
@@ -710,7 +709,7 @@ describe('Issue 146.1: rotate re-reads topics dynamically via topicsReader', { s
 // Item 2: `friends list` for `waiting-for-card` (core/tools.js)
 // ============================================================
 
-describe('Issue 146.2: friends list shows exact-matching card address and account for waiting-for-card', () => {
+describe('friends list shows exact-matching card address and account for waiting-for-card', () => {
   const PEER_A = peer(0x61, 'owner/mac-a-first/codex', 'a1-msg@my-gcp-project.iam.gserviceaccount.com');
   const PEER_M = peer(0x62, 'owner/mac-m-middle/orca', 'm1-msg@my-gcp-project.iam.gserviceaccount.com');
   const PEER_Z = peer(0x63, 'owner/mac-z-last/codex', 'z1-msg@my-gcp-project.iam.gserviceaccount.com');
@@ -788,7 +787,7 @@ describe('Issue 146.2: friends list shows exact-matching card address and accoun
 // Item 3: Second setup when running mailroom publishes the card
 // ============================================================
 
-describe('Issue 146.3: second setup when running mailroom publishes a stale/missing card', { skip: SKIP }, () => {
+describe('second setup when running mailroom publishes a stale/missing card', { skip: SKIP }, () => {
   // Requirement: item 3 — stale (24h old) or missing card published by running mailroom while setup waits ->
   // card: 'mailroom', changes includes 'card', alreadySetUp: false; CLI prints past tense & done: (not already set up).
   test('3a. stale (24h old) card published by running mailroom during setup wait: setup() and CLI report change and past-tense mailroom publish', T, async (t) => {
@@ -914,7 +913,7 @@ describe('Issue 146.3: second setup when running mailroom publishes a stale/miss
 // Item 4: `setup --robot ""` and blank/non-string values
 // ============================================================
 
-describe('Issue 146.4: setup refuses empty, blank, or non-string --robot in Phase 1', { skip: SKIP }, () => {
+describe('setup refuses empty, blank, or non-string --robot in Phase 1', { skip: SKIP }, () => {
   const BAD_ROBOTS = [
     ['empty string', ''],
     ['spaces only', '   '],
@@ -1025,7 +1024,7 @@ describe('Issue 146.4: setup refuses empty, blank, or non-string --robot in Phas
 // Item 5: Cancelled `friends add` while waiting (core/tools.js)
 // ============================================================
 
-describe('Issue 146.5: friends add cancelled while waiting returns cancelled, not queued', () => {
+describe('friends add cancelled while waiting returns cancelled, not queued', () => {
   // Requirement: item 5 — friends remove cancels pending add while add is waiting -> status: 'cancelled'.
   test('5a. friends remove cancels an in-flight friends add while waiting for the mailroom', T, async (t) => {
     const ctx = setupStore(t, { prefix: 'issue146-cancel-remove-', acquire: false });
@@ -1115,7 +1114,7 @@ describe('Issue 146.5: friends add cancelled while waiting returns cancelled, no
 // Item 6: `inbox` single-transaction identity read (core/tools.js)
 // ============================================================
 
-describe('Issue 146.6: inbox resolves chat identity in the same transaction as readInbox', () => {
+describe('inbox resolves chat identity in the same transaction as readInbox', () => {
   const C1 = '0b7f9a52-6c1e-4d0b-8f3e-146000000001';
   const C2 = '0b7f9a52-6c1e-4d0b-8f3e-146000000002';
 
@@ -1208,8 +1207,8 @@ describe('Issue 146.6: inbox resolves chat identity in the same transaction as r
 // Item 7: `rotate` three truthful post-rotation outcomes
 // ============================================================
 
-describe('Issue 146.7: rotate reports all three post-rotation outcomes truthfully', { skip: SKIP }, () => {
-  // Requirement: item 7 case 1 + review finding 3 — card publish threw -> ok: false, card: 'pending', unconfirmed wording, CLI exits 1.
+describe('rotate reports all three post-rotation outcomes truthfully', { skip: SKIP }, () => {
+  // Requirement: item 7 case 1 — card publish threw -> ok: false, card: 'pending', unconfirmed wording, CLI exits 1.
   test('7a. case 1 (card publish threw): ok false, rotated true, card pending, unconfirmed wording with reason and warning not to rotate again, CLI exits 1', T, async (t) => {
     // API check
     {
@@ -1265,7 +1264,7 @@ describe('Issue 146.7: rotate reports all three post-rotation outcomes truthfull
     }
   });
 
-  // Requirement: item 7 case 2 + review findings 1, 2 & 4 — card published, sending queued rotate notices stops (LEASE_LOST) ->
+  // Requirement: item 7 case 2 — card published, sending queued rotate notices stops (LEASE_LOST) ->
   // ok: true, card: 'published', problems: [], one note with pending count + exact reason + do not run rotate again + mailroom sends later; CLI exits 0.
   test('7b. case 2 (card published, outbox drain stops on LEASE_LOST): ok true, card published, truthful note with pending count and reason, CLI exits 0', T, async (t) => {
     // API check (with 2 friends: 1 published before lease lost, 1 pending -> verifies exact counts and reason)
@@ -1374,9 +1373,9 @@ describe('Issue 146.7: rotate reports all three post-rotation outcomes truthfull
     }
   });
 
-  // Requirement: review finding 1 — 1 friend, config.json changes (project or account) right after the last rotate notice went out
+  // Requirement: item 7 — 1 friend, config.json changes (project or account) right after the last rotate notice went out
   // (friendsPublished: 1, friendsPending: 0, drain throws on a trailing row) -> ok: true, notes: [], CLI exits 0 with NO note:.
-  test('7d. review finding 1: config.json changes project or account right after the last rotate notice went out -> notes empty, CLI exits 0 with no note:', T, async (t) => {
+  test('7d. config.json changes project or account right after the last rotate notice went out -> notes empty, CLI exits 0 with no note:', T, async (t) => {
     for (const [field, value] of [['project', 'other-project'], ['account', OTHER]]) {
       await t.test(`API config ${field} changed after last rotate notice`, async (st) => {
         const { w, dir } = await setUpCodex(st);
@@ -1440,9 +1439,9 @@ describe('Issue 146.7: rotate reports all three post-rotation outcomes truthfull
     }
   });
 
-  // Requirement: review finding 1 — 0 friends, lease lost or config.json account changed right after publishCard ->
+  // Requirement: item 7 — 0 friends, lease lost or config.json account changed right after publishCard ->
   // ok: true, friendsQueued: 0, friendsPending: 0, notes: [], CLI exits 0 with NO note:.
-  test('7e. review finding 1: 0 friends with lease lost or config account changed right after publishCard -> notes empty, CLI exits 0 with no note:', T, async (t) => {
+  test('7e. 0 friends with lease lost or config account changed right after publishCard -> notes empty, CLI exits 0 with no note:', T, async (t) => {
     // Subtest A: 0 friends, empty outbox, lease lost right after publishCard commits card-published (API + CLI).
     await t.test('0 friends, lease lost right after publishCard commit (API)', async (st) => {
       const { w, dir } = await setUpCodex(st);
@@ -1510,9 +1509,9 @@ describe('Issue 146.7: rotate reports all three post-rotation outcomes truthfull
     });
   });
 
-  // Requirement: review finding 2 — Google answers HTTP 503 (2 friends) and offline ENOTFOUND (1 friend) on messages
+  // Requirement: item 7 — Google answers HTTP 503 (2 friends) and offline ENOTFOUND (1 friend) on messages
   // while directory card publish succeeds -> ok: true, card: 'published', exact counts, one pending note, CLI exits 0.
-  test('7f. review finding 2: HTTP 503 (2 friends) and offline ENOTFOUND (1 friend) on messages only -> ok true, card published, exact counts, pending note, CLI exits 0', T, async (t) => {
+  test('7f. HTTP 503 (2 friends) and offline ENOTFOUND (1 friend) on messages only -> ok true, card published, exact counts, pending note, CLI exits 0', T, async (t) => {
     // Subtest A: HTTP 503 on messages with 2 friends (API + CLI)
     await t.test('HTTP 503 on messages (2 friends) — API', async (st) => {
       const { w, dir } = await setUpCodex(st);
@@ -1644,9 +1643,9 @@ describe('Issue 146.7: rotate reports all three post-rotation outcomes truthfull
     });
   });
 
-  // Requirement: review findings 1 & 2 — running mailroom publishes card (card: 'mailroom') while 1 rotate notice is still pending
+  // Requirement: item 7 — running mailroom publishes card (card: 'mailroom') while 1 rotate notice is still pending
   // -> ok: true, card: 'mailroom', friendsPending: 1, notes.length === 1 with same pending note; CLI exits 0.
-  test('7g. review findings 1 & 2: running mailroom publishes card while rotate notice is still pending -> ok true, card mailroom, pending note', T, async (t) => {
+  test('7g. running mailroom publishes card while rotate notice is still pending -> ok true, card mailroom, pending note', T, async (t) => {
     // API check
     {
       const { w, dir } = await setUpCodex(t);
@@ -1746,9 +1745,9 @@ describe('Issue 146.7: rotate reports all three post-rotation outcomes truthfull
     }
   });
 
-  // Requirement: review finding 3 — lease lost AFTER Google accepted the card and before local commit,
+  // Requirement: item 7 — lease lost AFTER Google accepted the card and before local commit,
   // AND publishCard timing out -> both return ok: false, card: 'pending', notes: [], unconfirmed wording (NOT "was not published").
-  test('7h. review finding 3: lease lost after Google accepted card before commit, and publishCard timeout -> unconfirmed wording (never "was not published")', T, async (t) => {
+  test('7h. lease lost after Google accepted card before commit, and publishCard timeout -> unconfirmed wording (never "was not published")', T, async (t) => {
     // Subtest A: lease lost AFTER Google accepted the card and before publishCard commits locally
     await t.test('lease lost after Google accepted card and before commit', async (st) => {
       const { w, dir } = await setUpCodex(st);
@@ -1834,10 +1833,10 @@ describe('Issue 146.7: rotate reports all three post-rotation outcomes truthfull
     });
   });
 
-  // Requirement: review finding 4 — damaged config.json (invalid JSON) written right after publishCard with 1 friend ->
+  // Requirement: item 7 — damaged config.json (invalid JSON) written right after publishCard with 1 friend ->
   // nothing sent to messages, ok: true, card: 'published', friendsPending: 1, one note with reason + repair/setup prerequisite
   // (NOT promising "the mailroom will send them later" without repair first).
-  test('7i. review finding 4: damaged config.json (invalid JSON) written after publishCard -> ok true, card published, note states repair/setup prerequisite with reason', T, async (t) => {
+  test('7i. damaged config.json (invalid JSON) written after publishCard -> ok true, card published, note states repair/setup prerequisite with reason', T, async (t) => {
     // API check
     {
       const { w, dir } = await setUpCodex(t);
@@ -1913,7 +1912,7 @@ describe('Issue 146.7: rotate reports all three post-rotation outcomes truthfull
 // Item 8: Project ID check via `validProject` in `rotate` and `connect`
 // ============================================================
 
-describe('Issue 146.8: validProject exported and enforced in rotate and connect', { skip: SKIP }, () => {
+describe('validProject exported and enforced in rotate and connect', { skip: SKIP }, () => {
   // Requirement: item 8 — validProject exported from core/setup.js with exact boundary & invalid rules.
   test('8a. setupMod.validProject validates standard GCP project IDs (6–30 chars, boundaries, invalid cases)', () => {
     assert.equal(typeof setupMod.validProject, 'function', 'core/setup.js must export validProject');
@@ -2096,7 +2095,7 @@ describe('Issue 146.8: validProject exported and enforced in rotate and connect'
 // Item 9: 24-hour boundary on second setup (core/setup.js)
 // ============================================================
 
-describe('Issue 146.9: 24-hour (86,400,000 ms) boundary on second setup', { skip: SKIP }, () => {
+describe('24-hour (86,400,000 ms) boundary on second setup', { skip: SKIP }, () => {
   // Requirement: item 9 — 1 ms before 24 hours does NOT republish; at exactly 24 hours DOES republish.
   test('9a. second setup at T + 86,400,000 - 1 is fresh (no publish); at T + 86,400,000 republishes card', T, async (t) => {
     const w = world(t);

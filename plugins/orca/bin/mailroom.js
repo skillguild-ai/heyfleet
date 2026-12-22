@@ -1,4 +1,4 @@
-// The Orca mailroom (issue 17.1; design.md, the Orca row of the wake table).
+// The Orca mailroom (docs/design.md, the Orca row of the wake table).
 // The plugin's worker runs on Orca's own Node 24, which the core does not
 // support, so it starts this file as a child process on system Node 26, by
 // the full path setup recorded (~/.heyfleet/orca/node-path).
@@ -11,7 +11,7 @@
 // output, and reads its answers on standard input (see worker.mjs). Nothing
 // else goes to standard output; log lines go to standard error. When a pipe to
 // the worker closes (it stopped), the mailroom stops, releases the lease and
-// the process exits. A delivery that is under way is ended first (issue 147),
+// the process exits. A delivery that is under way is ended first,
 // within its STOP_MS, so the lease is given up well inside the 5 s that main()
 // allows.
 

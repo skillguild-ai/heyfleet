@@ -1,4 +1,4 @@
-// The identity's local database (design.md "On each machine"): store.db
+// The identity's local database (docs/design.md "On each machine"): store.db
 // through node:sqlite, in WAL mode so chats can read while the mailroom
 // writes. A busy timeout makes a second writer wait instead of failing.
 
@@ -178,7 +178,7 @@ const ADDED_COLUMNS = {
   ],
 };
 
-// Attempts became per receiving chat (issue 43): a table from before keeps
+// Attempts became per receiving chat: a table from before keeps
 // its counts under chat_id '' (no receiving chat).
 function upgradeAttempts(db) {
   const have = new Set(db.prepare('PRAGMA table_info(attempts)').all().map((c) => c.name));
@@ -197,7 +197,7 @@ function upgradeAttempts(db) {
 }
 
 // Backfills pinned_keys and address on existing friendships whose pins were
-// empty before issue 18, using only cards that match the stored id and code.
+// left empty by an older version, using only cards that match the stored id and code.
 // Mismatched or damaged cards are left untouched so mismatches stay refused.
 function backfillPinnedFriends(db) {
   const rows = db
@@ -291,8 +291,8 @@ class Store {
       );
   }
 
-  // A small key-value record of what setup and the directory have done
-  // (issue 12): that a directory subscription's first seek finished, and what
+  // A small key-value record of what setup and the directory have done:
+  // that a directory subscription's first seek finished, and what
   // card was last published. getState gives null when nothing is recorded.
   getState(key) {
     const row = this.db.prepare('SELECT value FROM state WHERE key = ?').get(key);

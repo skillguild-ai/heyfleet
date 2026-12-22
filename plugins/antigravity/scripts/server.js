@@ -1,5 +1,5 @@
 #!/usr/bin/env node
-// The Antigravity plugin's stdio MCP tool server (issue 31; design.md
+// The Antigravity plugin's stdio MCP tool server (docs/design.md
 // "Each plugin": Antigravity, Tools).
 //
 // On only in the Antigravity desktop app (gate.js toolServerOn: parent is

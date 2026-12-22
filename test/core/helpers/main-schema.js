@@ -1,5 +1,5 @@
-// The store schema exactly as on main before issue 13 (git show origin/main:core/store.js,
-// 2026-12-19): a store.db made by that version, for the upgrade test (issue 13 round 3, part 7).
+// The store schema exactly as on main on 2026-12-19, before the messages table held from_bot, wake
+// and from_address: a store.db made by that version, for the upgrade test.
 // Not a test file.
 
 export const MAIN_SCHEMA = `

@@ -1,5 +1,5 @@
 // Loads a chat in the ChatGPT app while the user works in another one
-// (design.md, "A Codex chat that is not loaded"). Codex starts a queued
+// (docs/design.md, "A Codex chat that is not loaded"). Codex starts a queued
 // message only in a chat that the app has loaded, and the app's documented
 // link codex://threads/<id> loads one. With `open -g` macOS does
 // not bring the app forward, but ChatGPT came to the front all the same (seen

@@ -1,9 +1,8 @@
-// Tests for issue 145, point 9 (code already right): a notice with BOTH a bad
+// Tests that a notice with BOTH a bad
 // signature AND a bad body (> 500 code points or hidden/control character) is
 // refused for `signature` (audit `refused: signature`), NOT `text`, on all
 // three receive paths: direct friend notice, waiting notice from an added peer
 // with a stored card, and promoted waiting-notice in pending.
-// Requirement: issue.md point 9; interface.md section 9.
 
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
@@ -65,7 +64,7 @@ const settleWaiting = (ctx, { now = NOW + MINUTE } = {}) =>
 
 const auditFor = (store, idHex) => store.auditLog().filter((l) => l.direction === 'in' && l.id === idHex);
 
-test('point 9 path 1 (direct friend notice): bad signature + bad body is refused as signature, not text', async (t) => {
+test('path 1 (direct friend notice): bad signature + bad body is refused as signature, not text', async (t) => {
   for (const [label, badBody] of BAD_BODIES) {
     const ctx = setupCtx(t);
     befriend(ctx.store, B);
@@ -88,7 +87,7 @@ test('point 9 path 1 (direct friend notice): bad signature + bad body is refused
   }
 });
 
-test('point 9 path 2 (added peer with stored card): bad signature + bad body is refused as signature, not text', async (t) => {
+test('path 2 (added peer with stored card): bad signature + bad body is refused as signature, not text', async (t) => {
   for (const [label, badBody] of BAD_BODIES) {
     const ctx = setupCtx(t);
     storeCardOf(ctx.store, B);
@@ -113,7 +112,7 @@ test('point 9 path 2 (added peer with stored card): bad signature + bad body is 
   }
 });
 
-test('point 9 path 3a (promoted waiting-notice via settleWaiting): bad signature + bad body is refused as signature, not text', async (t) => {
+test('path 3a (promoted waiting-notice via settleWaiting): bad signature + bad body is refused as signature, not text', async (t) => {
   for (const [label, badBody] of BAD_BODIES) {
     const ctx = setupCtx(t);
     addOnly(ctx.store, B); // no card yet -> notices wait unverified in pending
@@ -144,7 +143,7 @@ test('point 9 path 3a (promoted waiting-notice via settleWaiting): bad signature
   }
 });
 
-test('point 9 path 3b (promoted waiting-notice via hello in receiveBatch): bad signature + bad body is refused as signature, not text', async (t) => {
+test('path 3b (promoted waiting-notice via hello in receiveBatch): bad signature + bad body is refused as signature, not text', async (t) => {
   for (const [label, badBody] of BAD_BODIES) {
     const ctx = setupCtx(t);
     addOnly(ctx.store, B); // no card yet -> notices wait unverified in pending

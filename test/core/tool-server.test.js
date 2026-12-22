@@ -1,11 +1,9 @@
-// Tests for issue 14 (14.1): the tool server, core/tool-server.js.
-// Interface: work/issue-14-tools/interface.md section 6 (and sections 3 to 5,
-//   which it puts together).
-// Spec: specs/harness-plugins/spec.md "The same tools everywhere" (Claude Code
+// Tests of the tool server, core/tool-server.js.
+// Spec: openspec/specs/harness-plugins/spec.md "The same tools everywhere" (Claude Code
 //   to Codex: the Codex bot reads the exact text with inbox);
-//   specs/message-delivery/spec.md "One road, Google Pub/Sub" (two chats on
+//   openspec/specs/message-delivery/spec.md "One road, Google Pub/Sub" (two chats on
 //   one Mac), "The sender learns what happened" (send to Codex), "Reading a
-//   notice"; specs/identity-and-friends/spec.md "Mutual friend add" (either
+//   notice"; openspec/specs/identity-and-friends/spec.md "Mutual friend add" (either
 //   order), "Reminder at friend add".
 //
 // Two identities in two temporary homes (identity.json made by
@@ -15,17 +13,16 @@
 // gcloud, never the real ~/.heyfleet. The last test runs the real
 // `node core/tool-server.js` in a child process with no setup.
 //
-// Issue 43 (task 24), interface.md "core/tool-server.js": tool schemas whoami
+// Tool schemas whoami
 // {bot, chat}, send {to, body, wake, lifetime, reply_to, from, retry}, inbox {}
 // with no required field; each tools/call has its chat_ticket argument removed
 // and redeemed against the store (a forged or missing ticket counts as no
 // identity); onCall({ tool, chat, result }) after each call; config.json
-// botFather (default 'bot-father'); a move logged as one line in
+// fallback (default 'main'); a move logged as one line in
 // ~/.heyfleet/<harness>/chats.log. Spec identity-and-friends "Never
 // published": neither a card nor a notice carries the harness's chat id.
 // Tickets are issued here with core/chats.js issueTicket, as the plugins'
-// PreToolUse hooks do. The old inbox-by-bot calls and the old published text
-// of the two-identity test were rewritten.
+// PreToolUse hooks do.
 
 process.env.TZ = 'UTC'; // the inbox wrapper prints the local time
 
@@ -130,20 +127,20 @@ test('not set up: four tools listed, every call answers "not set up", nothing cr
       assert.equal(typeof tool.description, 'string');
       assert.ok(tool.description.length > 0, `${tool.name} has a description`);
     }
-    // Issue 43 / issue 57 (task 29): whoami {name, bot, chat}, all optional.
+    // whoami {name, bot, chat}, all optional.
     assert.deepEqual(
       Object.fromEntries(Object.entries(byName.whoami.inputSchema.properties).map(([k, v]) => [k, v.type])),
       { name: 'string', bot: 'string', chat: 'string' },
     );
     assert.deepEqual(byName.whoami.inputSchema.required ?? [], [], 'whoami name, bot and chat are optional');
-    // Issue 43: send gains reply_to.
+    // send takes reply_to.
     const send = byName.send.inputSchema;
     assert.deepEqual(
       Object.fromEntries(Object.entries(send.properties).map(([k, v]) => [k, v.type])),
       { from: 'string', to: 'string', body: 'string', wake: 'boolean', lifetime: 'integer', reply_to: 'string', retry: 'string' },
     );
     assert.equal(send.required, undefined, 'send has no required list: the tool checks');
-    // Issue 43: inbox takes no bot: the calling chat is the harness's.
+    // inbox takes no bot: the calling chat is the harness's.
     assert.deepEqual(byName.inbox.inputSchema.required ?? [], [], 'inbox has no required field');
     assert.equal(byName.inbox.inputSchema.properties?.bot, undefined, 'inbox has no bot argument');
     assert.deepEqual(byName.friends.inputSchema.properties.action.enum, ['list', 'add', 'remove', 'confirm']);
@@ -240,7 +237,7 @@ test('Claude Code to Codex through the tools: whoami, add both ways, send, and t
     assert.ok(A.server.mailroom, 'A has a mailroom');
     assert.ok(A.server.tools, 'A has its tools');
 
-    // Issue 43: each chat sets its identity with whoami; the chat comes from a ticket.
+    // Each chat sets its identity with whoami; the chat comes from a ticket.
     const setA = await A.client.text('whoami', { bot: 'kb-a', chat_ticket: await ticket(checkA, SESSION_A) });
     assert.ok(setA.includes(`${a.address}/kb-a/home`) && setA.includes(a.code), setA);
     const setB = await B.client.text('whoami', { bot: 'kb', chat_ticket: await ticket(checkB, SESSION_B) });
@@ -254,7 +251,7 @@ test('Claude Code to Codex through the tools: whoami, add both ways, send, and t
     await waitFor(() => checkA.getState('card-published') !== null, { timeoutMs: 10_000, what: "A's card record" });
     assert.deepEqual(JSON.parse(checkA.getState('card-published')), { project: PROJECT, address: a.address, account: a.account, code: a.code });
 
-    // Issue 128 (task 49): exact whole text for `friends add` with status `added`.
+    // Exact whole text for `friends add` with status `added`.
     assert.equal(
       await A.client.text('friends', { action: 'add', code: b.code }),
       `added ${b.address}; their card names account ${b.account}. You become friends when their answer is confirmed: they must add your code too, with a chat running in their agent's app.`,
@@ -373,13 +370,13 @@ test('node core/tool-server.js with no setup answers initialize and tools/list o
   assert.deepEqual(fs.readdirSync(home), [], 'nothing created');
 });
 
-// ------------------------------------------------------------ review round, R8
+// ------------------------------------------------------------ what send says about a wake
 
-// interface-round2.md R8: the send tool description says the same condition
+// The send tool description says the same condition
 // for wake as the send result: Claude Code wakes an idle chat only when a
 // waiter is armed in its live session, else the notice shows at that chat's
 // next prompt. The exact words are the code author's; the condition is checked.
-test('R8: the send tool says that a wake needs an idle chat with a waiter armed, else the notice shows at the next prompt', { timeout: 20_000 }, async (t) => {
+test('the send tool says that a wake needs an idle chat with a waiter armed, else the notice shows at the next prompt', { timeout: 20_000 }, async (t) => {
   const s = scratch(t, 'issue14-srv-');
   const home = path.join(s.dir, 'home');
   fs.mkdirSync(home);
@@ -398,7 +395,7 @@ test('R8: the send tool says that a wake needs an idle chat with a waiter armed,
   }
 });
 
-// ------------------------------------------------------------ issue 43: tickets, onCall, botFather, chats.log
+// ------------------------------------------------------------ tickets, onCall, fallback, chats.log
 
 // The test holds the mailroom lease (as another chat's mailroom would), so the
 // server's own mailroom never takes it, never pulls and never publishes.
@@ -468,7 +465,7 @@ async function serve(t, h, { onCall } = {}) {
 const S1 = '3a1f5d9e-0c4b-4b7a-9e2d-0000000000s1';
 const S2 = '3a1f5d9e-0c4b-4b7a-9e2d-0000000000s2';
 
-test('24 a chat_ticket is redeemed: whoami with bot kb sets the chat it was issued for, and the same ticket does not work twice', { timeout: 30_000 }, async (t) => {
+test('a chat_ticket is redeemed: whoami with bot kb sets the chat it was issued for, and the same ticket does not work twice', { timeout: 30_000 }, async (t) => {
   const h = homeA(t);
   const { issueTicket, chatIdentity } = await chats();
   const { client } = await serve(t, h);
@@ -483,7 +480,7 @@ test('24 a chat_ticket is redeemed: whoami with bot kb sets the chat it was issu
 });
 
 for (const [what, extra] of [['a missing ticket', {}], ['a forged ticket', { chat_ticket: '0123456789abcdef0123456789abcdef' }], ['a ticket that is not a string', { chat_ticket: 12345 }]]) {
-  test(`24 ${what} counts as no identity: whoami sets nothing, inbox reads nothing, send needs reply_to`, { timeout: 30_000 }, async (t) => {
+  test(`${what} counts as no identity: whoami sets nothing, inbox reads nothing, send needs reply_to`, { timeout: 30_000 }, async (t) => {
     const h = homeA(t);
     const { routeChat, setChat } = await chats();
     setChat(h.store, { chat: S2, bot: 'qa' });
@@ -501,7 +498,7 @@ for (const [what, extra] of [['a missing ticket', {}], ['a forged ticket', { cha
   });
 }
 
-test('24 two chats at once: each call gets its own identity from its own ticket', { timeout: 30_000 }, async (t) => {
+test('two chats at once: each call gets its own identity from its own ticket', { timeout: 30_000 }, async (t) => {
   const h = homeA(t);
   const { issueTicket, chatIdentity } = await chats();
   await seedNotices(h, [{ toBot: 'kb', body: 'for kb' }, { toBot: 'qa', toChat: 'review', body: 'for qa review' }]);
@@ -522,7 +519,7 @@ test('24 two chats at once: each call gets its own identity from its own ticket'
   assert.ok(in2.includes('for qa review') && !in2.includes('\nfor kb'), in2);
 });
 
-test('24 onCall gets the tool, the calling chat (or null) and the result after each call', { timeout: 30_000 }, async (t) => {
+test('onCall gets the tool, the calling chat (or null) and the result after each call', { timeout: 30_000 }, async (t) => {
   const h = homeA(t);
   const { issueTicket } = await chats();
   const calls = [];
@@ -535,22 +532,22 @@ test('24 onCall gets the tool, the calling chat (or null) and the result after e
   for (const c of calls) assert.ok(c.result !== undefined && c.result !== null, `${c.tool} has a result`);
 });
 
-test("24 config.json botFather names Bot Father: a notice for a bot nobody set up goes to that bot's home chat, with the addressee shown", { timeout: 30_000 }, async (t) => {
-  const h = homeA(t, { config: { botFather: 'boss' } });
+test("config.json fallback names the fallback: a notice for a bot nobody set up goes to that bot's home chat, with the addressee shown", { timeout: 30_000 }, async (t) => {
+  const h = homeA(t, { config: { fallback: 'boss' } });
   const { issueTicket, setChat } = await chats();
   setChat(h.store, { chat: S1, bot: 'boss' });
-  setChat(h.store, { chat: S2, bot: 'bot-father' });
+  setChat(h.store, { chat: S2, bot: 'main' });
   await seedNotices(h, [{ toBot: 'kx', body: 'for kx, relayed' }]);
   const { client } = await serve(t, h);
   const other = await client.text('inbox', { chat_ticket: issueTicket(h.store, { chat: S2 }) });
-  assert.ok(!other.includes('for kx, relayed'), 'the chat holding bot-father/home is not Bot Father here');
+  assert.ok(!other.includes('for kx, relayed'), 'the chat holding main/home is not the fallback here');
   const text = await client.text('inbox', { chat_ticket: issueTicket(h.store, { chat: S1 }) });
   assert.ok(text.includes('for kx, relayed'), text);
   const first = text.split('\n').find((l) => l.startsWith('[heyfleet notice — '));
   assert.match(first, /\bfor kx[,\]]/, first);
 });
 
-test("24 with no fallback or botFather in config.json, fallback is 'main'", { timeout: 30_000 }, async (t) => {
+test("with no fallback in config.json, fallback is 'main'", { timeout: 30_000 }, async (t) => {
   const h = homeA(t);
   const { issueTicket, setChat } = await chats();
   setChat(h.store, { chat: S1, bot: 'main' });
@@ -560,7 +557,7 @@ test("24 with no fallback or botFather in config.json, fallback is 'main'", { ti
   assert.ok(text.includes('for kx, relayed'), text);
 });
 
-test('24 a move of a pair is one line in ~/.heyfleet/<harness>/chats.log', { timeout: 30_000 }, async (t) => {
+test('a move of a pair is one line in ~/.heyfleet/<harness>/chats.log', { timeout: 30_000 }, async (t) => {
   const h = homeA(t, { harness: 'claude-code' });
   const { issueTicket } = await chats();
   const { client } = await serve(t, h);
@@ -574,9 +571,9 @@ test('24 a move of a pair is one line in ~/.heyfleet/<harness>/chats.log', { tim
   for (const part of ['kb', S1, S2]) assert.ok(lines[0].includes(part), `the line names ${part}: ${lines[0]}`);
 });
 
-// Review of PR 51, finding 1 (interface-review-fixes.md 1): startToolServer
-// reads config.json botFather at each tool call, so a setup run again with
-// another --bot-father while the server stays open moves Bot Father at once.
+// startToolServer
+// reads config.json fallback at each tool call, so a setup run again with
+// another --fallback while the server stays open moves the fallback at once.
 const rewriteConfig = (h, change) => {
   const file = path.join(h.dir, 'config.json');
   const config = { ...JSON.parse(fs.readFileSync(file, 'utf8')), ...change };
@@ -584,25 +581,25 @@ const rewriteConfig = (h, change) => {
   fs.writeFileSync(file, JSON.stringify(config, null, 2) + '\n');
 };
 
-test('24 review 1: config.json botFather rewritten from boss to chief while the server is open: chief/home reads a notice for kx, boss/home does not', { timeout: 30_000 }, async (t) => {
-  const h = homeA(t, { config: { botFather: 'boss' } });
+test('config.json fallback rewritten from boss to chief while the server is open: chief/home reads a notice for kx, boss/home does not', { timeout: 30_000 }, async (t) => {
+  const h = homeA(t, { config: { fallback: 'boss' } });
   const { issueTicket, setChat } = await chats();
   setChat(h.store, { chat: S1, bot: 'boss' });
   setChat(h.store, { chat: S2, bot: 'chief' });
   const { client } = await serve(t, h);
-  // One call while boss is Bot Father, so the server has surely read the config before the rewrite.
+  // One call while boss is the fallback, so the server has surely read the config before the rewrite.
   await client.text('whoami', { chat_ticket: issueTicket(h.store, { chat: S1 }) });
-  rewriteConfig(h, { botFather: 'chief' });
+  rewriteConfig(h, { fallback: 'chief' });
   await seedNotices(h, [{ toBot: 'kx', body: 'for kx, relayed' }]);
   const old = await client.text('inbox', { chat_ticket: issueTicket(h.store, { chat: S1 }) });
-  assert.ok(!old.includes('for kx, relayed'), `boss/home is no longer Bot Father: ${old}`);
+  assert.ok(!old.includes('for kx, relayed'), `boss/home is no longer the fallback: ${old}`);
   const text = await client.text('inbox', { chat_ticket: issueTicket(h.store, { chat: S2 }) });
   assert.ok(text.includes('for kx, relayed'), `chief/home reads it: ${text}`);
 });
 
-for (const [what, change] of [['removed', { botFather: undefined }], ['emptied', { botFather: '' }]]) {
-  test(`24 review 1: config.json botFather ${what} while the server is open: fallback is 'main' again`, { timeout: 30_000 }, async (t) => {
-    const h = homeA(t, { config: { botFather: 'boss' } });
+for (const [what, change] of [['removed', { fallback: undefined }], ['emptied', { fallback: '' }], ['made invalid', { fallback: 'Not Ok' }]]) {
+  test(`config.json fallback ${what} while the server is open: fallback is 'main' again`, { timeout: 30_000 }, async (t) => {
+    const h = homeA(t, { config: { fallback: 'boss' } });
     const { issueTicket, setChat } = await chats();
     setChat(h.store, { chat: S1, bot: 'boss' });
     setChat(h.store, { chat: S2, bot: 'main' });

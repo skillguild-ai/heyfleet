@@ -1,5 +1,5 @@
 // Seal and open one message for one receiver: X-Wing + AES-256-GCM.
-// Layout (design.md, Wire format v1):
+// Layout (docs/design.md, Wire format v1):
 //   X-Wing ciphertext (1120) ‖ nonce (12) ‖ AES-256-GCM ciphertext ‖ tag (16)
 // Associated data: str "heyfleet/1" ‖ str v ‖ str k ‖ str to, in that order,
 // where str = 4-byte big-endian length, then strict UTF-8.

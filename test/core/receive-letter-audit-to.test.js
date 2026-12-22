@@ -1,8 +1,7 @@
-// Tests for issue 145, point 7: receiver audit log records `to === idText(self.id)`
+// Tests that the receiver audit log records `to === idText(self.id)`
 // for `hello`, `accept`, and `rotate` across all outcomes (applied, refused,
 // duplicate, waiting for card, and settled via settleWaiting including
 // expired-in-pending), while `notice` keeps `to: toBot` and `card` keeps `to: null`.
-// Requirement: issue.md point 7; interface.md section 7.
 
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
@@ -63,7 +62,7 @@ const settleWaiting = (ctx, { now = NOW + MINUTE } = {}) =>
 
 const auditFor = (store, idHex) => store.auditLog().filter((l) => l.direction === 'in' && l.id === idHex);
 
-test('point 7: hello audit entries record to === idText(self.id) for applied (friend & kept), duplicate, refused, and waiting for card', async (t) => {
+test('hello audit entries record to === idText(self.id) for applied (friend & kept), duplicate, refused, and waiting for card', async (t) => {
   // Applied: friend + duplicate on redelivery
   {
     const ctx = setupCtx(t);
@@ -127,7 +126,7 @@ test('point 7: hello audit entries record to === idText(self.id) for applied (fr
   }
 });
 
-test('point 7: waiting hello settled via settleWaiting logs to === idText(self.id) for applied, refused, and expired-in-pending', async (t) => {
+test('waiting hello settled via settleWaiting logs to === idText(self.id) for applied, refused, and expired-in-pending', async (t) => {
   // Settled applied (friend)
   {
     const ctx = setupCtx(t);
@@ -184,7 +183,7 @@ test('point 7: waiting hello settled via settleWaiting logs to === idText(self.i
   }
 });
 
-test('point 7: accept audit entries record to === idText(self.id) on arrival and via settleWaiting (applied, refused, duplicate, waiting, expired)', async (t) => {
+test('accept audit entries record to === idText(self.id) on arrival and via settleWaiting (applied, refused, duplicate, waiting, expired)', async (t) => {
   // Applied + duplicate
   {
     const ctx = setupCtx(t);
@@ -250,7 +249,7 @@ test('point 7: accept audit entries record to === idText(self.id) on arrival and
   }
 });
 
-test('point 7: rotate audit entries record to === idText(self.id) for applied, duplicate, and refused', async (t) => {
+test('rotate audit entries record to === idText(self.id) for applied, duplicate, and refused', async (t) => {
   // Applied + duplicate
   {
     const ctx = setupCtx(t);
@@ -280,7 +279,7 @@ test('point 7: rotate audit entries record to === idText(self.id) for applied, d
   }
 });
 
-test('point 7 contrast: notice keeps to === toBot (both direct and promoted) and card keeps to === null', async (t) => {
+test('contrast: notice keeps to === toBot (both direct and promoted) and card keeps to === null', async (t) => {
   // Direct notice (stored and refused)
   {
     const ctx = setupCtx(t);

@@ -1,5 +1,5 @@
-// Tests for the build step that copies core/ into each plugin (issue #1, task 1.1).
-// Written from the issue and the public interface of scripts/build.js only.
+// Tests for the build step that copies core/ into each plugin.
+// Written from the public interface of scripts/build.js only.
 
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
@@ -94,7 +94,7 @@ function makeFixture(t) {
 const PLUGINS = ['alpha', 'beta', 'gamma'];
 const EXPECTED_CORE = asBuffers(CORE_FILES);
 
-test('criterion 1: after build every plugin has a byte-identical core/', (t) => {
+test('after build every plugin has a byte-identical core/', (t) => {
   const root = makeFixture(t);
   build(root);
   for (const p of PLUGINS) {
@@ -102,7 +102,7 @@ test('criterion 1: after build every plugin has a byte-identical core/', (t) => 
   }
 });
 
-test('criterion 1 (CLI): node scripts/build.js <root> exits 0 and copies core/', (t) => {
+test('CLI: node scripts/build.js <root> exits 0 and copies core/', (t) => {
   const root = makeFixture(t);
   const res = runCli([root]);
   assert.equal(res.status, 0, `stderr: ${res.stderr}`);
@@ -111,7 +111,7 @@ test('criterion 1 (CLI): node scripts/build.js <root> exits 0 and copies core/',
   }
 });
 
-test('criterion 2: files and folders no longer in core/ are removed from plugin copies', (t) => {
+test('files and folders no longer in core/ are removed from plugin copies', (t) => {
   const root = makeFixture(t);
   build(root);
   const betaCore = path.join(root, 'plugins', 'beta', 'core');
@@ -124,7 +124,7 @@ test('criterion 2: files and folders no longer in core/ are removed from plugin 
   assert.deepEqual(readTree(betaCore), EXPECTED_CORE);
 });
 
-test('criterion 3: files in a plugin outside its core/ are left untouched', (t) => {
+test('files in a plugin outside its core/ are left untouched', (t) => {
   const root = makeFixture(t);
   build(root);
   const plugins = path.join(root, 'plugins');
@@ -146,7 +146,7 @@ test('criterion 3: files in a plugin outside its core/ are left untouched', (t) 
   }
 });
 
-test('criterion 4: building twice gives the same result as building once', (t) => {
+test('building twice gives the same result as building once', (t) => {
   const once = makeFixture(t);
   const twice = makeFixture(t);
   build(once);
@@ -165,7 +165,7 @@ test('criterion 4: building twice gives the same result as building once', (t) =
   assert.deepEqual(readTree(path.join(twice, 'core')), EXPECTED_CORE);
 });
 
-test('criterion 5: a plain file directly under plugins/ is not a plugin and is left as is', (t) => {
+test('a plain file directly under plugins/ is not a plugin and is left as is', (t) => {
   const root = makeFixture(t);
   const notes = path.join(root, 'plugins', 'NOTES.txt');
   fs.writeFileSync(notes, 'not a plugin\n');
@@ -198,7 +198,7 @@ const PLUGINS_WITHOUT_CORE = asBuffers({
   'beta/manifest.toml': 'name = "beta"\n',
 });
 
-test('criterion 6: build() throws when core/ is missing and changes no plugin', (t) => {
+test('build() throws when core/ is missing and changes no plugin', (t) => {
   const root = makeFixtureWithoutCore(t);
   assert.throws(() => build(root), Error);
   // Positive and negative at once: the plugins hold exactly what they held before.
@@ -207,7 +207,7 @@ test('criterion 6: build() throws when core/ is missing and changes no plugin', 
   assert.equal(fs.existsSync(path.join(root, 'core')), false);
 });
 
-test('criterion 6 (CLI): exits non-zero when core/ is missing and changes no plugin', (t) => {
+test('CLI: exits non-zero when core/ is missing and changes no plugin', (t) => {
   const root = makeFixtureWithoutCore(t);
   const res = runCli([root]);
   assert.notEqual(res.status, 0, 'CLI should exit non-zero');
@@ -215,7 +215,7 @@ test('criterion 6 (CLI): exits non-zero when core/ is missing and changes no plu
   assert.equal(fs.existsSync(path.join(root, 'plugins', 'beta', 'core')), false);
 });
 
-test('criterion 1 (CLI via symlinked dir): started through a directory link, it still copies core/', (t) => {
+test('CLI via symlinked dir: started through a directory link, it still copies core/', (t) => {
   const root = makeTempRoot(t);
   writeTree(path.join(root, 'core'), {
     'index.js': 'export const viaLink = true;\n',
@@ -257,7 +257,7 @@ function listTree(dir) {
   return out.sort();
 }
 
-test('criterion 7: the committed plugin cores in this repo match core/', () => {
+test('the committed plugin cores in this repo match core/', () => {
   const srcCore = path.join(REPO_ROOT, 'core');
   const coreEntries = listTree(srcCore);
   const coreFiles = readTree(srcCore);

@@ -1,6 +1,6 @@
-// Tests for issue 131: ask again while a friend add is unanswered.
+// Tests of asking again while a friend add is unanswered.
 // Written by a separate test author before the implementation, against
-// issue.md and the public interface of core/friends.js and core/receive.js.
+// the public interface of core/friends.js and core/receive.js.
 //
 // Tested through the top public seams: settleWaiting, receiveBatch,
 // startMailroom, createPublisher, runOutbox, addFriend, removeFriend,
@@ -220,9 +220,9 @@ function makeWorld(t, { start = T0 } = {}) {
   };
 }
 
-// Sets up the common starting point: A adds B (request R1), A publishes hello #1,
-// B receives it, B adds A (becoming friend and queueing accept #1), B publishes
-// accept #1, and accept #1 is lost in transit.
+// Sets up the common starting point: A adds B (request R1), A publishes hello 1,
+// B receives it, B adds A (becoming friend and queueing accept 1), B publishes
+// accept 1, and accept 1 is lost in transit.
 async function setupLostAccept(w, a, b) {
   w.exchangeCards(a, b);
   const { request: r1 } = addFriend(a.store, {
@@ -255,9 +255,9 @@ async function setupLostAccept(w, a, b) {
 const hellosTo = (store, peerIdentity) =>
   rowsOfKind(store, 'hello').filter((r) => r.payload.to === hex(peerIdentity.id));
 
-// ============================================================ Check 1: lost accept & 6h boundary
+// ============================================================ lost accept & 6h boundary
 
-test('check 1: lost accept — no ask before 6h, asks at 6h with same request, B answers while already friend, A becomes friend, no more asks after', T, async (t) => {
+test('lost accept — no ask before 6h, asks at 6h with same request, B answers while already friend, A becomes friend, no more asks after', T, async (t) => {
   const w = makeWorld(t);
   const a = w.addNode(A, { label: 'A' });
   const b = w.addNode(B, { label: 'B' });
@@ -333,15 +333,15 @@ test('check 1: lost accept — no ask before 6h, asks at 6h with same request, B
   assert.equal(w.google.queued(b.inbox), 0, 'nothing further sent to B');
 });
 
-// ============================================================ Check 2: two apps never open at the same time
+// ============================================================ two apps never open at the same time
 
-test('check 2: two apps never open at the same time — A asks a 2nd and 3rd time before reading the answer to the 1st ask, and becomes friend on that answer', T, async (t) => {
+test('two apps never open at the same time — A asks a 2nd and 3rd time before reading the answer to the 1st ask, and becomes friend on that answer', T, async (t) => {
   const w = makeWorld(t);
   const a = w.addNode(A, { label: 'A' });
   const b = w.addNode(B, { label: 'B' });
   w.exchangeCards(a, b);
 
-  // T0: A opens, adds B, publishes ask #1, closes.
+  // T0: A opens, adds B, publishes ask 1, closes.
   const { request: r1 } = addFriend(a.store, {
     self: selfOf(A),
     peer: { id: B.id, code: codeRaw(B) },
@@ -349,8 +349,8 @@ test('check 2: two apps never open at the same time — A asks a 2nd and 3rd tim
   });
   await w.drain(a);
 
-  // T0 + 1h: B opens (while A is closed), receives ask #1, adds A, publishes accept #1 to A's inbox, closes.
-  // Keep only B's accept (drop B's own hello) so A becomes friend strictly on the answer to ask #1.
+  // T0 + 1h: B opens (while A is closed), receives ask 1, adds A, publishes accept 1 to A's inbox, closes.
+  // Keep only B's accept (drop B's own hello) so A becomes friend strictly on the answer to ask 1.
   w.now = T0 + HOUR;
   await w.pullAndReceive(b);
   assert.equal(
@@ -364,12 +364,12 @@ test('check 2: two apps never open at the same time — A asks a 2nd and 3rd tim
   await w.google.client('wire-requeue').publish('messages', [{ data: accept1.data, attributes: accept1.attributes }]);
   assert.equal(w.google.queued(a.inbox), 1, 'only accept #1 waits in A inbox');
 
-  // T0 + 6h: A asks a 2nd time before reading accept #1.
+  // T0 + 6h: A asks a 2nd time before reading accept 1.
   w.now = T0 + SIX_HOURS;
   await w.settle(a);
   await w.drain(a);
 
-  // T0 + 12h: A asks a 3rd time before reading accept #1.
+  // T0 + 12h: A asks a 3rd time before reading accept 1.
   w.now = T0 + 2 * SIX_HOURS;
   await w.settle(a);
   await w.drain(a);
@@ -382,7 +382,7 @@ test('check 2: two apps never open at the same time — A asks a 2nd and 3rd tim
   }
   assert.equal(isFriend(a.store, B.id), false, 'A has not read accept #1 yet');
 
-  // T0 + 13h: A finally reads accept #1 (the answer to the 1st ask) and becomes a friend.
+  // T0 + 13h: A finally reads accept 1 (the answer to the 1st ask) and becomes a friend.
   w.now = T0 + 13 * HOUR;
   const aRecv = await w.pullAndReceive(a);
   assert.equal(aRecv.results.length, 1);
@@ -391,9 +391,9 @@ test('check 2: two apps never open at the same time — A asks a 2nd and 3rd tim
   assert.equal(isFriend(a.store, B.id), true, 'A becomes friend on the answer to its 1st ask');
 });
 
-// ============================================================ Check 3: takeover & unchanged receiveAccept
+// ============================================================ takeover & unchanged receiveAccept
 
-test('check 3: takeover — first mailroom asks again and stops, second mailroom takes over the same store and becomes friend on the answer', T, async (t) => {
+test('takeover — first mailroom asks again and stops, second mailroom takes over the same store and becomes friend on the answer', T, async (t) => {
   const w = makeWorld(t);
   const a = w.addNode(A, { label: 'A-setup' });
   const b = w.addNode(B, { label: 'B' });
@@ -427,7 +427,7 @@ test('check 3: takeover — first mailroom asks again and stops, second mailroom
     });
     await waitFor(() => m1.state === 'active', { timeoutMs: 3000, what: 'A1 to become active' });
 
-    // Move clock to +6h: A1 asks again and publishes hello #2.
+    // Move clock to +6h: A1 asks again and publishes hello 2.
     w.now = T0 + SIX_HOURS;
     await waitFor(() => w.google.queued(b.inbox) >= 1, { timeoutMs: 5000, what: 'A1 to publish repeated ask' });
     assert.equal(hellosTo(a.store, B).length, 2, 'A1 queued the repeated ask');
@@ -469,7 +469,7 @@ test('check 3: takeover — first mailroom asks again and stops, second mailroom
   }
 });
 
-test('check 3: today unchanged receiveAccept accepts the answer to a repeated ask directly', T, async (t) => {
+test('today unchanged receiveAccept accepts the answer to a repeated ask directly', T, async (t) => {
   const w = makeWorld(t);
   const a = w.addNode(A, { label: 'A' });
   const b = w.addNode(B, { label: 'B' });
@@ -493,16 +493,16 @@ test('check 3: today unchanged receiveAccept accepts the answer to a repeated as
   assert.equal(isFriend(a.store, B.id), true);
 });
 
-// ============================================================ Check 4: 8 days without publishing on B
+// ============================================================ 8 days without publishing on B
 
-test('check 4: B cannot publish for 8 days while A asks every 6 hours — B owes one accept row and sends one valid accept when publish recovers', T, async (t) => {
+test('B cannot publish for 8 days while A asks every 6 hours — B owes one accept row and sends one valid accept when publish recovers', T, async (t) => {
   const w = makeWorld(t);
   const a = w.addNode(A, { label: 'A' });
   const b = w.addNode(B, { label: 'B' });
   w.exchangeCards(a, b);
 
-  // T0: A adds B and publishes hello #1. B adds A first (B's hello is lost),
-  // then B cannot publish for 8 full days; B receives A's hello #1, becoming
+  // T0: A adds B and publishes hello 1. B adds A first (B's hello is lost),
+  // then B cannot publish for 8 full days; B receives A's hello 1, becoming
   // friend and queueing one pending accept row.
   const { request: r1 } = addFriend(a.store, {
     self: selfOf(A),
@@ -562,9 +562,9 @@ test('check 4: B cannot publish for 8 days while A asks every 6 hours — B owes
   assert.equal(isFriend(a.store, B.id), true, 'A becomes friend on the one accept B sends after 8 days');
 });
 
-// ============================================================ Check 5: guards & scheduling
+// ============================================================ guards & scheduling
 
-test('check 5: no second ask while a hello is pending (no card yet or publish failing), contrasted with a peer whose hello is done', T, async (t) => {
+test('no second ask while a hello is pending (no card yet or publish failing), contrasted with a peer whose hello is done', T, async (t) => {
   const w = makeWorld(t);
   const a = w.addNode(A, { label: 'A' });
   // B has a card and publishes fine (positive contrast).
@@ -599,7 +599,7 @@ test('check 5: no second ask while a hello is pending (no card yet or publish fa
   assert.equal(hellosTo(a.store, D).length, 1, 'D (pending hello: failed publish) gets no 2nd ask');
 });
 
-test('check 5: no ask for a friend or a removed peer, contrasted with an added peer', T, async (t) => {
+test('no ask for a friend or a removed peer, contrasted with an added peer', T, async (t) => {
   const w = makeWorld(t);
   const a = w.addNode(A, { label: 'A' });
   const b = w.addNode(B, { label: 'B' });
@@ -635,7 +635,7 @@ test('check 5: no ask for a friend or a removed peer, contrasted with an added p
   assert.equal(hellosTo(a.store, C).length, 1, 'removed peer C gets no ask');
 });
 
-test('check 5: no ask without the lease — settleWaiting throws HEYFLEET_LEASE_LOST and queues nothing until the lease is held', T, async (t) => {
+test('no ask without the lease — settleWaiting throws HEYFLEET_LEASE_LOST and queues nothing until the lease is held', T, async (t) => {
   const w = makeWorld(t);
   const a = w.addNode(A, { label: 'A' });
   putCard(a.store, B, { now: T0 - DAY });
@@ -654,7 +654,7 @@ test('check 5: no ask without the lease — settleWaiting throws HEYFLEET_LEASE_
   assert.equal(hellosTo(a.store, B).length, 2, 'with the lease, the ask is queued');
 });
 
-test('check 5: no ask without the lease — a standby mailroom queues nothing even when its clock is past 6h, and asks once active', T, async (t) => {
+test('no ask without the lease — a standby mailroom queues nothing even when its clock is past 6h, and asks once active', T, async (t) => {
   const w = makeWorld(t);
   const a = w.addNode(A, { label: 'A-setup' });
   putCard(a.store, B, { now: T0 - DAY });
@@ -718,7 +718,7 @@ test('check 5: no ask without the lease — a standby mailroom queues nothing ev
   }
 });
 
-test('check 5: one ask after a long pause (48h), not one per missed 6h interval, and the next ask waits another 6h', T, async (t) => {
+test('one ask after a long pause (48h), not one per missed 6h interval, and the next ask waits another 6h', T, async (t) => {
   const w = makeWorld(t);
   const a = w.addNode(A, { label: 'A' });
   putCard(a.store, B, { now: T0 - DAY });
@@ -746,17 +746,17 @@ test('check 5: one ask after a long pause (48h), not one per missed 6h interval,
   assert.equal(hellosTo(a.store, B).length, 3, '3rd ask queued at +48h + 6h');
 });
 
-test('check 5: two added peers are each asked on their own 6h schedule', T, async (t) => {
+test('two added peers are each asked on their own 6h schedule', T, async (t) => {
   const w = makeWorld(t);
   const a = w.addNode(A, { label: 'A' });
   putCard(a.store, B, { now: T0 - DAY });
   putCard(a.store, C, { now: T0 - DAY });
 
-  // T0: add B and publish B's hello #1.
+  // T0: add B and publish B's hello 1.
   const { request: rB } = addFriend(a.store, { self: selfOf(A), peer: { id: B.id, code: codeRaw(B) }, now: T0 });
   await w.drain(a);
 
-  // T0 + 3h: add C and publish C's hello #1.
+  // T0 + 3h: add C and publish C's hello 1.
   w.now = T0 + 3 * HOUR;
   const { request: rC } = addFriend(a.store, { self: selfOf(A), peer: { id: C.id, code: codeRaw(C) }, now: w.now });
   await w.drain(a);
@@ -796,15 +796,15 @@ test('check 5: two added peers are each asked on their own 6h schedule', T, asyn
   assert.equal(hellosTo(a.store, C).length, 2, 'C not asked again at T0 + 12h');
 });
 
-// ============================================================ Check 6: removal + re-add, and second add without removal
+// ============================================================ removal + re-add, and second add without removal
 
-test('check 6: after a removal and new add, an accept of the earlier request answering a repeated ask is refused unknown-request', T, async (t) => {
+test('after a removal and new add, an accept of the earlier request answering a repeated ask is refused unknown-request', T, async (t) => {
   const w = makeWorld(t);
   const a = w.addNode(A, { label: 'A' });
   const b = w.addNode(B, { label: 'B' });
   const r1 = await setupLostAccept(w, a, b);
 
-  // T0 + 6h: A asks again for R1 and publishes hello #2 (waits in B's inbox).
+  // T0 + 6h: A asks again for R1 and publishes hello 2 (waits in B's inbox).
   w.now = T0 + SIX_HOURS;
   await w.settle(a);
   await w.drain(a);
@@ -851,13 +851,13 @@ test('check 6: after a removal and new add, an accept of the earlier request ans
   assert.equal(isFriend(a.store, B.id), true);
 });
 
-test('check 6: after a second add without removal, an accept of the earlier request answering a repeated ask is refused unknown-request', T, async (t) => {
+test('after a second add without removal, an accept of the earlier request answering a repeated ask is refused unknown-request', T, async (t) => {
   const w = makeWorld(t);
   const a = w.addNode(A, { label: 'A' });
   const b = w.addNode(B, { label: 'B' });
   const r1 = await setupLostAccept(w, a, b);
 
-  // T0 + 6h: A asks again for R1 and publishes hello #2 (waits in B's inbox).
+  // T0 + 6h: A asks again for R1 and publishes hello 2 (waits in B's inbox).
   w.now = T0 + SIX_HOURS;
   await w.settle(a);
   await w.drain(a);
@@ -898,9 +898,9 @@ test('check 6: after a second add without removal, an accept of the earlier requ
   assert.equal(isFriend(a.store, B.id), true);
 });
 
-// ============================================================ Check 7: key rotation on A while still added
+// ============================================================ key rotation on A while still added
 
-test('check 7: key rotation while added — A asks with its new code, B (already friend with old code) refuses code-mismatch with no loop of answers', T, async (t) => {
+test('key rotation while added — A asks with its new code, B (already friend with old code) refuses code-mismatch with no loop of answers', T, async (t) => {
   const w = makeWorld(t);
   const a = w.addNode(A, { label: 'A' });
   const b = w.addNode(B, { label: 'B' });
@@ -935,9 +935,9 @@ test('check 7: key rotation while added — A asks with its new code, B (already
   }
 });
 
-// ============================================================ Check 8: key rotation recovery & current codes in accept row
+// ============================================================ key rotation recovery & current codes in accept row
 
-test('check 8: key rotation recovery — lost accept, A rotates keys, B removes and adds A new code, B answers next ask with A new code and A becomes friend', T, async (t) => {
+test('key rotation recovery — lost accept, A rotates keys, B removes and adds A new code, B answers next ask with A new code and A becomes friend', T, async (t) => {
   const w = makeWorld(t);
   const a = w.addNode(A, { label: 'A' });
   const b = w.addNode(B, { label: 'B' });
@@ -997,7 +997,7 @@ test('check 8: key rotation recovery — lost accept, A rotates keys, B removes 
   assert.equal(isFriend(a.store, B.id), true, 'A2 becomes a friend on B answer');
 });
 
-test('check 8 (both codes updated): answering the same request updates both senderCode and receiverCode on pending and done accept rows', T, async (t) => {
+test('both codes updated: answering the same request updates both senderCode and receiverCode on pending and done accept rows', T, async (t) => {
   const w = makeWorld(t);
   const b = w.addNode(B, { label: 'B' });
   putCard(b.store, A, { now: T0 - DAY });
@@ -1062,15 +1062,15 @@ test('check 8 (both codes updated): answering the same request updates both send
   assert.equal(reopened[0].payload.receiverCode, hex(codeRaw(A)));
 });
 
-// ============================================================ Review round (PR 132): Point 1 & 3 test gaps
+// ============================================================ a manual add beside an automatic retry, and retries that failed or got lost
 
-test('review point 1: failed automatic retry is cancelled when owner adds peer again — only R2 goes out, and after friendship no extra hellos or accepts', T, async (t) => {
+test('failed automatic retry is cancelled when owner adds peer again — only R2 goes out, and after friendship no extra hellos or accepts', T, async (t) => {
   const w = makeWorld(t);
   const a = w.addNode(A, { label: 'A' });
   const b = w.addNode(B, { label: 'B' });
   const r1 = await setupLostAccept(w, a, b);
 
-  // T0 + 6h: A queues automatic retry #1 for R1, whose publish fails with HTTP 503 so it stays pending.
+  // T0 + 6h: A queues automatic retry 1 for R1, whose publish fails with HTTP 503 so it stays pending.
   w.now = T0 + SIX_HOURS;
   await w.settle(a);
   const aOffline = w.google.client('A-offline', {
@@ -1139,7 +1139,7 @@ test('review point 1: failed automatic retry is cancelled when owner adds peer a
   assert.equal(w.google.queued(a.inbox), 0);
 });
 
-test('review point 1: addFriend cancels pending manual hello (including changed peer code) atomically without touching other peers or non-hello rows', T, async (t) => {
+test('addFriend cancels pending manual hello (including changed peer code) atomically without touching other peers or non-hello rows', T, async (t) => {
   const w = makeWorld(t);
   const a = w.addNode(A, { label: 'A' });
   const reader = openStore(a.file, { now: w.clock });
@@ -1227,7 +1227,7 @@ test('review point 1: addFriend cancels pending manual hello (including changed 
   assert.equal(hex(openSealed(B2, sentHellos[0].messages[0]).message.payload.request), r2);
 });
 
-test('review gap 1: no second automatic retry queued behind a failed automatic retry even after another 6h and 12h', T, async (t) => {
+test('no second automatic retry queued behind a failed automatic retry even after another 6h and 12h', T, async (t) => {
   const w = makeWorld(t);
   const a = w.addNode(A, { label: 'A' });
   putCard(a.store, B, { now: T0 - DAY });
@@ -1242,7 +1242,7 @@ test('review gap 1: no second automatic retry queued behind a failed automatic r
   assert.equal(hellosTo(a.store, B)[0].status, 'done');
   assert.equal(hellosTo(a.store, C)[0].status, 'done');
 
-  // T0 + 6h: both get automatic retry #1 (hello #2). Publish to B fails (HTTP 503), C succeeds.
+  // T0 + 6h: both get automatic retry 1 (hello 2). Publish to B fails (HTTP 503), C succeeds.
   w.now = T0 + SIX_HOURS;
   await w.settle(a);
   assert.equal(hellosTo(a.store, B).length, 2, 'B got automatic retry #1 at +6h');
@@ -1261,7 +1261,7 @@ test('review gap 1: no second automatic retry queued behind a failed automatic r
   assert.equal(hellosTo(a.store, B)[1].created, T0 + SIX_HOURS);
   assert.equal(hellosTo(a.store, C)[1].status, 'done', 'C automatic retry #1 published');
 
-  // T0 + 12h (6h after B's failed automatic retry was queued): NO hello #3 queued for B; C gets hello #3.
+  // T0 + 12h (6h after B's failed automatic retry was queued): NO hello 3 queued for B; C gets hello 3.
   w.now = T0 + 2 * SIX_HOURS;
   await w.settle(a);
   assert.equal(hellosTo(a.store, C).length, 3, 'positive contrast: C (done retry) gets hello #3 at +12h');
@@ -1269,7 +1269,7 @@ test('review gap 1: no second automatic retry queued behind a failed automatic r
   assert.equal(hellosTo(a.store, B).filter((r) => r.status === 'pending').length, 1);
   await w.drain(a, { pubsub: failB });
 
-  // T0 + 18h (12h after B's failed automatic retry): STILL no hello #3 queued for B; C gets hello #4.
+  // T0 + 18h (12h after B's failed automatic retry): STILL no hello 3 queued for B; C gets hello 4.
   w.now = T0 + 3 * SIX_HOURS;
   await w.settle(a);
   assert.equal(hellosTo(a.store, C).length, 4, 'positive contrast: C gets hello #4 at +18h');
@@ -1283,7 +1283,7 @@ test('review gap 1: no second automatic retry queued behind a failed automatic r
   assert.equal(hellosTo(a.store, B)[1].status, 'done');
 });
 
-test('review gap 2: after a second manual add (R2) without removal, a lost answer to R2 is asked for again at 6h (not before) naming R2, and makes friends', T, async (t) => {
+test('after a second manual add (R2) without removal, a lost answer to R2 is asked for again at 6h (not before) naming R2, and makes friends', T, async (t) => {
   const w = makeWorld(t);
   const a = w.addNode(A, { label: 'A' });
   const b = w.addNode(B, { label: 'B' });
@@ -1343,13 +1343,13 @@ test('review gap 2: after a second manual add (R2) without removal, a lost answe
   assert.equal(isFriend(a.store, B.id), true, 'A becomes friend on repeated answer to R2');
 });
 
-test('review gap 3: receiver code changes while the accept row is still pending — pending accept updates receiverCode and seals to the new key when publish recovers', T, async (t) => {
+test('receiver code changes while the accept row is still pending — pending accept updates receiverCode and seals to the new key when publish recovers', T, async (t) => {
   const w = makeWorld(t);
   const a = w.addNode(A, { label: 'A' });
   const b = w.addNode(B, { label: 'B' });
   w.exchangeCards(a, b);
 
-  // T0: A adds B (R1) and publishes hello #1. B adds A (B's own hello is dropped so A relies strictly on B's accept).
+  // T0: A adds B (R1) and publishes hello 1. B adds A (B's own hello is dropped so A relies strictly on B's accept).
   const { request: r1 } = addFriend(a.store, {
     self: selfOf(A),
     peer: { id: B.id, code: codeRaw(B) },
@@ -1363,7 +1363,7 @@ test('review gap 3: receiver code changes while the accept row is still pending 
   await w.drain(b);
   await w.dropInbox(a);
 
-  // B cannot publish yet, so the accept row B queues when receiving A's hello #1 stays pending.
+  // B cannot publish yet, so the accept row B queues when receiving A's hello 1 stays pending.
   const bOffline = w.google.client('B-offline', {
     publish: () => new PubSubError('UNAVAILABLE', 'publish messages: HTTP 503 UNAVAILABLE', 503),
   });

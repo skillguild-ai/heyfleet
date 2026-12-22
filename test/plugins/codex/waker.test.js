@@ -2,22 +2,20 @@
 // Codex app chat by queueing one message to it (`codex queue`).
 // plugins/codex/scripts/waker.js: wakeMessage, wakeDue, wakeHold, clearWake,
 // startWaker, codexQueue, isBundledCodex.
-// Requirement: issue 43 (task 24), work/issue-43-chat-identity/interface.md
-//   "scripts/waker.js": per receiving chat (a chat that holds an identity and
+// Requirement: per receiving chat (a chat that holds an identity and
 //   to which the routing gives a current wake-on notice not yet tried on
 //   channel queue for that chat); one hold per chat (a hold for one chat
 //   never holds back another, also of the same bot); true keeps all, false
 //   releases this attempt's new claims and the chat's hold and logs one line,
 //   'unknown' keeps the claims and logs one line; returns [{ bot, chat, ok,
-//   unknown? }]; notices routed to no chat are never queued. Earlier rounds
-//   (issue 16, interface-round3/4.md) for wakeMessage, codexQueue,
-//   isBundledCodex and startWaker, unchanged.
-// Spec: specs/harness-plugins/spec.md "Codex plugin in the Codex app"
+//   unknown? }]; notices routed to no chat are never queued. wakeMessage, codexQueue,
+//   isBundledCodex and startWaker are as before.
+// Spec: openspec/specs/harness-plugins/spec.md "Codex plugin in the Codex app"
 //   (scenarios "Notice for an open Codex chat", "Queue fails", "Queue times
-//   out", "No chat holds the bot"); specs/message-delivery/spec.md "Routing on
+//   out", "No chat holds the bot"); openspec/specs/message-delivery/spec.md "Routing on
 //   the receiving side" (scenarios "Wakes per chat", "Set up later", "Bot
 //   nobody set up"), "Bots are told by a fixed hint".
-// Replaces the issue 16 tests that bound chats with bindFor and held one wake
+// Replaces older tests that bound chats with bindFor and held one wake
 // per bot (the most recently bound chat of the bot was woken).
 //
 // Notices are stored through receiveBatch in a real store under <repo>/.tmp
@@ -42,7 +40,7 @@ import { pathToFileURL } from 'node:url';
 const NOW = T0 + 5 * MINUTE; // after the seeded notices arrived, before they expire
 const BIG_HOLD = 600_000;
 
-// waker.js, loaded per test for the exports issue 43 adds (wakeHold, clearWake).
+// waker.js, loaded per test for the exports wakeHold and clearWake.
 const waker = () => import(pathToFileURL(path.join(scriptsDir, 'waker.js')).href);
 
 function world(t) {
@@ -66,7 +64,7 @@ const byChat = (a, b) => a.chat.localeCompare(b.chat);
 
 // ------------------------------------------------------------ wakeMessage
 
-test('R5 wakeMessage starts with the hint words, names the plugin, the inbox tool and the bot', () => {
+test('wakeMessage starts with the hint words, names the plugin, the inbox tool and the bot', () => {
   for (const [bot, n] of [['kb', 2], ['reviewer-2', 1], ['a', 17]]) {
     const message = wakeMessage(bot, n);
     assertWakeText(message, n, bot);
@@ -200,56 +198,56 @@ test('the hold is per chat: a wake for kb does not hold back ops', async (t) => 
   assert.deepEqual(await w.wake(q.queue, { now: NOW + 1000, holdMs: BIG_HOLD }), [{ bot: 'ops', chat: 'chat-ops', ok: true }]);
 });
 
-// ------------------------------------------------------------ routing: Bot Father, no chat, set up later
+// ------------------------------------------------------------ routing: the fallback, no chat, set up later
 
-// Spec scenario "No chat holds the name" (default fallback is main, task 29).
+// Spec scenario "No chat holds the name" (default fallback is main).
 test('no chat holds kb/home and a chat holds main/home: fallback\'s chat is woken as for its own notice, no other chat', async (t) => {
   const w = world(t);
-  await w.take('chat-bf', 'main');
+  await w.take('chat-fallback', 'main');
   await w.take('chat-ops', 'ops');
   await w.ctx.seed([{ n: 1, toBot: 'kb', wake: true }]);
   const q = queueRecorder(true);
-  assert.deepEqual(await w.wake(q.queue), [{ bot: 'main', chat: 'chat-bf', ok: true }]);
-  assert.deepEqual(q.calls.map(([chat]) => chat), ['chat-bf']);
+  assert.deepEqual(await w.wake(q.queue), [{ bot: 'main', chat: 'chat-fallback', ok: true }]);
+  assert.deepEqual(q.calls.map(([chat]) => chat), ['chat-fallback']);
   assertWakeText(q.calls[0][1], 1, 'main');
 });
 
 test('only kb/review held: a notice for kb/review wakes it, one for kb goes to main/home', async (t) => {
   const w = world(t);
   await w.take('chat-rev', 'kb', 'review');
-  await w.take('chat-bf', 'main');
+  await w.take('chat-fallback', 'main');
   await w.ctx.seed([
     { n: 1, toBot: 'kb', toChat: 'review', wake: true },
     { n: 2, toBot: 'kb', wake: true },
   ]);
   const q = queueRecorder(true);
   assert.deepEqual([...(await w.wake(q.queue))].sort(byChat), [
-    { bot: 'main', chat: 'chat-bf', ok: true },
+    { bot: 'main', chat: 'chat-fallback', ok: true },
     { bot: 'kb', chat: 'chat-rev', ok: true },
   ]);
   const sent = Object.fromEntries(q.calls);
-  assertWakeText(sent['chat-bf'], 1, 'main');
+  assertWakeText(sent['chat-fallback'], 1, 'main');
   assertWakeText(sent['chat-rev'], 1, 'kb');
 });
 
-// Spec scenario "Set up later" (default fallback is main, task 29).
+// Spec scenario "Set up later" (default fallback is main).
 test('a new chat taking kx/home gets its own wake for a notice the fallback\'s chat was woken for, within the fallback\'s hold; the fallback\'s chat no longer reads it', async (t) => {
   const w = world(t);
-  await w.take('chat-bf', 'main');
+  await w.take('chat-fallback', 'main');
   const [made] = await w.ctx.seed([{ n: 1, toBot: 'kx', wake: true, body: 'for kx only' }]);
   const q = queueRecorder(true);
-  assert.deepEqual(await w.wake(q.queue, { holdMs: BIG_HOLD }), [{ bot: 'main', chat: 'chat-bf', ok: true }]);
+  assert.deepEqual(await w.wake(q.queue, { holdMs: BIG_HOLD }), [{ bot: 'main', chat: 'chat-fallback', ok: true }]);
 
   await w.take('chat-kx', 'kx');
   assert.deepEqual(await w.wake(q.queue, { now: NOW + 1000, holdMs: BIG_HOLD }), [{ bot: 'kx', chat: 'chat-kx', ok: true }], 'the earlier attempt for the fallback\'s chat does not count for it');
-  assert.deepEqual(q.calls.map(([chat]) => chat), ['chat-bf', 'chat-kx']);
+  assert.deepEqual(q.calls.map(([chat]) => chat), ['chat-fallback', 'chat-kx']);
   assertWakeText(q.calls[1][1], 1, 'kx', ['for kx only']);
 
-  assert.deepEqual(readInbox(w.ctx.store, { chat: 'chat-bf', now: NOW + 2000 }), [], 'the fallback\'s chat no longer reads it');
+  assert.deepEqual(readInbox(w.ctx.store, { chat: 'chat-fallback', now: NOW + 2000 }), [], 'the fallback\'s chat no longer reads it');
   assert.deepEqual(readInbox(w.ctx.store, { chat: 'chat-kx', now: NOW + 2000 }).map((x) => x.messageId), [made.id]);
 });
 
-// Spec scenario "No Bot Father either".
+// Spec scenario "No fallback chat either".
 test('notices routed to no chat are never queued; a chat that takes that bot\'s home later is woken for them', async (t) => {
   const w = world(t);
   await w.take('chat-1', 'kb');
@@ -392,7 +390,7 @@ test("an 'unknown' outcome keeps the chat's claims and hold, logs one line; the 
 
 // ------------------------------------------------------------ startWaker
 
-test('R5 startWaker runs rounds every everyMs, never two at once, until stop()', { timeout: 20_000 }, async (t) => {
+test('startWaker runs rounds every everyMs, never two at once, until stop()', { timeout: 20_000 }, async (t) => {
   const w = world(t);
   await w.take('chat-kb', 'kb');
   await w.take('chat-ops', 'ops');
@@ -429,11 +427,11 @@ test('R5 startWaker runs rounds every everyMs, never two at once, until stop()',
   assert.deepEqual(calls.map(([chat]) => chat), ['chat-kb', 'chat-ops'], 'nothing after stop()');
 });
 
-// ------------------------------------------------------------ isBundledCodex (interface-round4.md)
+// ------------------------------------------------------------ isBundledCodex
 
 const BUNDLED = '/Applications/ChatGPT.app/Contents/Resources/codex-cli/CodexCLI.app/Contents/MacOS/codex';
 
-test('R5 isBundledCodex: true only for the codex inside ChatGPT.app/Contents/Resources/codex-cli/', () => {
+test('isBundledCodex: true only for the codex inside ChatGPT.app/Contents/Resources/codex-cli/', () => {
   const yes = [
     BUNDLED,
     '/Applications/ChatGPT.app/Contents/Resources/codex-cli/codex',
@@ -459,7 +457,7 @@ test('R5 isBundledCodex: true only for the codex inside ChatGPT.app/Contents/Res
 
 // ------------------------------------------------------------ codexQueue with a stand-in run
 
-test('R5 codexQueue runs the bundled codex once with exactly queue --thread <chat> --message <text>, no shell, a timeout', async () => {
+test('codexQueue runs the bundled codex once with exactly queue --thread <chat> --message <text>, no shell, a timeout', async () => {
   const runs = [];
   const run = async (...args) => {
     runs.push(args);
@@ -480,7 +478,7 @@ test('R5 codexQueue runs the bundled codex once with exactly queue --thread <cha
   assert.equal(runs2[0][2].timeout, 15000, 'the default timeout');
 });
 
-test('R5 codexQueue gives false, never throws, on a non-zero exit, a spawn error or a throwing run', async () => {
+test('codexQueue gives false, never throws, on a non-zero exit, a spawn error or a throwing run', async () => {
   const failure = (props) => Object.assign(new Error('Command failed'), props);
   const cases = [
     ['non-zero exit', async () => { throw failure({ code: 3, killed: false, signal: null, stdout: '', stderr: 'no such thread' }); }],
@@ -494,12 +492,12 @@ test('R5 codexQueue gives false, never throws, on a non-zero exit, a spawn error
   assert.equal(await codexQueue(BUNDLED, { run: async () => ({ stdout: '', stderr: '' }) })('chat-1', 'm'), true);
 });
 
-test('R5 codexQueue gives \'unknown\' when run rejects as an execFile timeout (killed)', async () => {
+test('codexQueue gives \'unknown\' when run rejects as an execFile timeout (killed)', async () => {
   const timeout = async () => { throw Object.assign(new Error('Command failed'), { killed: true, signal: 'SIGTERM', code: null }); };
   assert.equal(await codexQueue(BUNDLED, { run: timeout })('chat-1', 'heyfleet: 1 unread for kb'), 'unknown');
 });
 
-test('R5 codexQueue with no codex path or a path that is not the bundled codex gives false and runs nothing', async () => {
+test('codexQueue with no codex path or a path that is not the bundled codex gives false and runs nothing', async () => {
   for (const codexPath of [null, '', undefined, '/Applications/ChatGPT.app/Contents/MacOS/ChatGPT', '/Users/someone/.local/bin/codex']) {
     const runs = [];
     const queue = codexQueue(codexPath, { run: async (...a) => { runs.push(a); return {}; } });
@@ -527,7 +525,7 @@ function fakeCodex(s, name, { code = 0, sleepSeconds = 0 } = {}) {
 
 const posixOnly = { skip: process.platform === 'win32', timeout: 30_000 };
 
-test('R5 codexQueue runs a real codex program: exit 0 gives true with the exact arguments', posixOnly, async (t) => {
+test('codexQueue runs a real codex program: exit 0 gives true with the exact arguments', posixOnly, async (t) => {
   const s = scratch(t, 'issue16-queue-');
   const codex = fakeCodex(s, 'ok', { code: 0 });
   const message = 'heyfleet: 1 unread for kb. "quoted" $HOME `x` *';
@@ -535,14 +533,14 @@ test('R5 codexQueue runs a real codex program: exit 0 gives true with the exact 
   assert.equal(fs.readFileSync(codex.argsFile, 'utf8'), ['queue', '--thread', 'chat-1', '--message', message].join('\n') + '\n');
 });
 
-test('R5 codexQueue runs a real codex program: exit 3 gives false', posixOnly, async (t) => {
+test('codexQueue runs a real codex program: exit 3 gives false', posixOnly, async (t) => {
   const s = scratch(t, 'issue16-queue-');
   const codex = fakeCodex(s, 'fail', { code: 3 });
   assert.equal(await codexQueue(codex.file, { timeoutMs: 10_000 })('chat-1', 'm'), false);
   assert.ok(fs.existsSync(codex.argsFile), 'it did run');
 });
 
-test('R5 codexQueue gives \'unknown\' when a real codex program runs past timeoutMs', posixOnly, async (t) => {
+test('codexQueue gives \'unknown\' when a real codex program runs past timeoutMs', posixOnly, async (t) => {
   const s = scratch(t, 'issue16-queue-');
   const codex = fakeCodex(s, 'slow', { sleepSeconds: 20 });
   const started = Date.now();
@@ -550,7 +548,7 @@ test('R5 codexQueue gives \'unknown\' when a real codex program runs past timeou
   assert.ok(Date.now() - started < 10_000, `gave up near the timeout (${Date.now() - started} ms)`);
 });
 
-test('R5 codexQueue gives false for a bundled codex path that does not exist', posixOnly, async (t) => {
+test('codexQueue gives false for a bundled codex path that does not exist', posixOnly, async (t) => {
   const s = scratch(t, 'issue16-queue-');
   const missing = path.join(s.dir, 'ChatGPT.app', 'Contents', 'Resources', 'codex-cli', 'codex');
   assert.equal(await codexQueue(missing, { timeoutMs: 10_000 })('chat-1', 'm'), false);

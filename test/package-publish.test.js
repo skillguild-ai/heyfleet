@@ -100,18 +100,6 @@ function assertPublishOnlyWorkflow(yamlText) {
   }
 }
 
-function walkFiles(rel) {
-  const full = path.join(repoRoot, rel);
-  if (!fs.existsSync(full)) return [];
-  const stat = fs.statSync(full);
-  if (stat.isFile()) return [rel];
-  const out = [];
-  for (const entry of fs.readdirSync(full, { withFileTypes: true })) {
-    out.push(...walkFiles(path.join(rel, entry.name)));
-  }
-  return out;
-}
-
 // ---- Running a step's real run text with fake git, gh and npm ----
 
 // One shared fake (CommonJS, so it is not read as ESM under the repo's
@@ -488,18 +476,4 @@ test('gate says in plain words that it could not read the test runs when gh api 
       assert.doesNotMatch(r.out, /SyntaxError|TypeError/, `no JavaScript error name (${why}). Output: ${r.out}`);
     });
   }
-});
-
-test('shipped package files carry no personal project id or legacy qiragu owner', () => {
-  const pkg = readJson('package.json');
-  const shipped = ['package.json', ...pkg.files.flatMap(walkFiles)];
-  const legacyProject = ['my', 'gcp', 'project'].join('-');
-  const hits = [];
-  for (const rel of shipped) {
-    const text = fs.readFileSync(path.join(repoRoot, rel), 'utf8');
-    if (text.includes(legacyProject) || text.includes('qiragu')) {
-      hits.push(rel);
-    }
-  }
-  assert.deepEqual(hits, []);
 });

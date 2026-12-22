@@ -1,14 +1,14 @@
-// Tests for issue 177: the third child of the Orca plugin's worker
+// Tests of the third child of the Orca plugin's worker
 // (plugins/orca/worker.mjs startWorker, copilotScript): Copilot's mailroom and
 // waker.
 //
-// Requirement: issue 177, box 1 (it runs while Copilot is set up on this Mac),
-// box 4 ("Copilot not set up, or removed later: the worker does nothing for
+// Requirement: it runs while Copilot is set up on this Mac. Copilot not set
+// up, or removed later: the worker does nothing for
 // it, and says so at most once in its log. A failure on the Copilot side never
-// stops or slows Orca's own mailroom.").
+// stops or slows Orca's own mailroom.
 //
-// Host, spawn, children and home are stand-ins: copilot-worker-world.js. What the
-// review round added is in copilot-worker-review-issue177.test.js.
+// Host, spawn, children and home are stand-ins: copilot-worker-world.js. More
+// tests are in copilot-worker-review-issue177.test.js.
 
 import { test } from 'node:test';
 import assert from 'node:assert/strict';

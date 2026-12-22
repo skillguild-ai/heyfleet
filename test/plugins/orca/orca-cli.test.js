@@ -1,6 +1,6 @@
-// Tests for the Orca plugin's read-only orca lookups (issue 97, box 39.3):
+// Tests for the Orca plugin's read-only orca lookups:
 // plugins/orca/lib/orca-cli.js orcaRunner.
-// Requirement: issue 97. The time limit holds for a child that does not stop
+// Requirement: the time limit holds for a child that does not stop
 //   on SIGTERM: the promise rejects near the limit and the child is gone.
 //
 // The child is a real shell script in the scratch folder, never the real orca.

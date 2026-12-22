@@ -1,4 +1,4 @@
-// Helpers for the tests of issue 177: Copilot's mailroom and waker in the Orca
+// Helpers for the tests of Copilot's mailroom and waker in the Orca
 // plugin (plugins/orca/bin/copilot.js). Not a test file (no .test.js suffix).
 //
 // - copilotSetUp: a scratch home that is set up for Copilot with identity A

@@ -1,6 +1,6 @@
-// The publisher the outbox drain calls (design.md "Mailroom: one per
+// The publisher the outbox drain calls (docs/design.md "Mailroom: one per
 // identity", "Wire format v1"; spec message-delivery "The sender learns what
-// happened"; issue 14).
+// happened").
 //
 // Only the lease holder talks to Google. runOutbox (core/outbox.js) hands it
 // each pending outbox row; it signs, seals and publishes the row's message
@@ -10,7 +10,7 @@
 //   have gone out). Never deferred: the agent decides about a retry, and
 //   a retry reuses the row's message id, so the receiver drops a repeat.
 //   The one exception: the messages topic changed before the request went
-//   out (issue 122), so nothing was sent and the row waits for the next round.
+//   out, so nothing was sent and the row waits for the next round.
 // - hello and accept (queued by core/friends.js): the message id comes from
 //   the request id (messageIdFor), so a retry after a failure or a take-over
 //   is the same message. Without the peer's current card, or when the publish
@@ -22,7 +22,7 @@
 // call began with: a holder that lost the lease publishes nothing.
 // The messages topic is read again right before the request: if config.json
 // now names another topic, nothing goes out, no attempt or audit line is
-// written, and the row is deferred to the next round (issue 122).
+// written, and the row is deferred to the next round.
 //
 // Each attempt writes one audit line (direction out): never a body or token.
 
@@ -131,7 +131,7 @@ class NotWanted extends Error {
 // Thrown by the final guard when the messages topic in config.json changed
 // since the target was taken (setup switched it during a token lookup): the
 // publish does not go out and the row waits for the next round, on the new
-// topic (issue 122).
+// topic.
 class TopicChanged extends Error {
   constructor() {
     super('messages topic changed');
@@ -227,7 +227,7 @@ export function createPublisher({
       let reached = false;
       // The messages topic now in config.json, compared with the target. A
       // topic that cannot be read now (config.json cut off or invalid) counts
-      // as changed: nothing goes out and the row waits (issue 122 review).
+      // as changed: nothing goes out and the row waits.
       const sameTopic = () => {
         let now;
         try {
@@ -397,7 +397,7 @@ export function createPublisher({
     return result.status === 'published' ? { status: 'published', messageId: hex(messageId) } : DEFER;
   }
 
-  // Pre-signed rotate row (issue 18): signed with the old signing keys at
+  // Pre-signed rotate row: signed with the old signing keys at
   // rotate time, sealed to the friend's pinned X-Wing key here.
   async function rotateRow(stillMine, requestId, payload) {
     const peerId = fromHex(payload.to);
@@ -437,7 +437,7 @@ export function createPublisher({
 
   // The add, the hello it queues and the row's completion are one
   // transaction (inCommit): a replay adds once, a cancelled add adds nothing.
-  // `queued` is when the owner asked: a later removal makes the add void.
+  // `queued` is when the user asked: a later removal makes the add void.
   function add(stillMine, requestId, payload, queued) {
     const code = typeof payload?.code === 'string' ? payload.code.toUpperCase() : null;
     const card = code ? getCard(store, { code }, { now: clock() }) : null;
@@ -458,7 +458,7 @@ export function createPublisher({
         return { status: outcome, ...about };
       } catch (error) {
         // A refusal for good (a friend with this id has another code: a key
-        // change is confirmed, task 18) completes the row, so the drain goes on.
+        // change is confirmed) completes the row, so the drain goes on.
         if (error?.code === 'HEYFLEET_FORMAT') return { status: 'refused', reason: error.message, ...about };
         throw error;
       }

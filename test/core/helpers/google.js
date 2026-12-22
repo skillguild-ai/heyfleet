@@ -1,8 +1,8 @@
-// An in-memory fake of Google Pub/Sub for issue 14 (mailroom and tool-server
-// tests). Not a test file (no .test.js suffix).
+// An in-memory fake of Google Pub/Sub for the mailroom and tool-server
+// tests. Not a test file (no .test.js suffix).
 //
 // - publish('messages', ...) delivers each message to the subscription
-//   `inbox-<attributes.to>`, if it exists (the inbox filter of design.md).
+//   `inbox-<attributes.to>`, if it exists (the inbox filter of docs/design.md).
 // - publish('directory', ...) delivers to every `dir-*` subscription.
 // - Other topics are recorded only.
 // - pull returns what is queued (at most 50), after a short wait when empty;
@@ -54,7 +54,7 @@ export function fakeGoogle({ emptyWaitMs = 20, redeliverMs = 2000, messagesTopic
       },
       async publish(topic, messages, opts = {}) {
         // Like the real client: the caller's guard runs right before the
-        // request, and a guard that throws stops it (round 2, R1).
+        // request, and a guard that throws stops it.
         opts?.guard?.();
         if (!Array.isArray(messages) || messages.length === 0) throw new TypeError('publish needs a non-empty array of messages');
         for (const m of messages) {

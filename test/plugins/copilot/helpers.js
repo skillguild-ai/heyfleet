@@ -1,4 +1,4 @@
-// Shared helpers for the Copilot plugin tests (issue 87, task 36.3). Not a
+// Shared helpers for the Copilot plugin tests. Not a
 // test file (no .test.js suffix).
 //
 // - Loaders for the modules under test (plugins/copilot/scripts/gate.js and
@@ -11,8 +11,8 @@
 //   seeded through receiveBatch (the real path), as test/plugins/codex/
 //   helpers.js codexStore does.
 // - workspace: a Copilot chat record at
-//   <home>/.copilot/session-state/<sessionId>/workspace.yaml (design.md,
-//   "Spike: GitHub Copilot app": client_name github/autopilot in the app,
+//   <home>/.copilot/session-state/<sessionId>/workspace.yaml (docs/design.md,
+//   "Off-switch (desktop app only)": client_name github/autopilot in the app,
 //   github/cli in the command line).
 
 import assert from 'node:assert/strict';
@@ -39,11 +39,11 @@ export const loadPreToolUse = () => load(path.join(scriptsDir, 'pre-tool-use.js'
 export const loadSessionStart = () => load(path.join(scriptsDir, 'session-start.js'));
 export const coreChats = () => import(pathToFileURL(path.join(repoRoot, 'core', 'chats.js')).href);
 
-// ------------------------------------------------------------ paths seen in task 32
+// ------------------------------------------------------------ paths seen on 2026-12-20
 
-// The app's own executable, the parent of copilot-runtime (design.md).
+// The app's own executable, the parent of copilot-runtime (docs/design.md).
 export const APP = '/Applications/GitHub Copilot.app/Contents/MacOS/github';
-// The runtime that hosts the app's chats (design.md, "What tells the app apart").
+// The runtime that hosts the app's chats (docs/design.md, "Off-switch (desktop app only)").
 export const RUNTIME = '/Users/someone/Library/Caches/copilot-sdk/cli/1.0.126-4/copilot-runtime';
 // The copilot command line.
 export const CLI = '/Users/someone/.local/bin/copilot';
@@ -57,7 +57,7 @@ export const CHAT_3 = '3c4d5e6f-2b3c-4d5e-8f90-a1b2c3d4e5f6';
 
 export const HEX32 = /^[0-9a-f]{32}$/;
 
-// The exact hook answers (interface.md, "The three hooks").
+// The exact hook answers of the three hooks.
 export const EMPTY = '{}';
 export const ALLOW = '{"behavior":"allow"}';
 export const unreadLine = (n, name) => `heyfleet: ${n} unread for ${name}`;
@@ -153,7 +153,7 @@ export function workspace(home, sessionId, client, { raw } = {}) {
   return file;
 }
 
-// The ways a record can (or cannot) name its client (review of PR 92). Each
+// The ways a record can (or cannot) name its client. Each
 // form is [label, (v) => the whole workspace.yaml], v being the client name.
 // The meaning of each was checked by hand with the `yaml` package.
 const ID = `id: ${CHAT_1}\n`;
@@ -252,7 +252,7 @@ export const ABSENT_FORMS = [
 
 // ------------------------------------------------------------ hook inputs
 
-// The stdin objects Copilot gives (task 32: sessionId, toolName, toolArgs).
+// The stdin objects Copilot gives (seen 2026-12-20: sessionId, toolName, toolArgs).
 // A key given as undefined is left out of the input (so a test can ask for
 // "no sessionId" or "no toolArgs"); a key not given takes its default.
 function build(base, defaults, opts) {

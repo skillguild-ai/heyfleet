@@ -1,4 +1,4 @@
-// The lease at the network boundary, in one place (issue 14 review).
+// The lease at the network boundary, in one place.
 //
 // pin(lease) gives stillMine(): it throws HEYFLEET_LEASE_LOST whenever the
 // lease is no longer held under the generation it had when pinned.

@@ -1,11 +1,10 @@
-// Tests for issue 147, point 4: whoami with a name in Orca, from a caller that
+// Tests of whoami with a name in Orca, from a caller that
 // has no identity: plugins/orca/bin/server.js startOrcaToolServer.
 //
-// Requirement: issue 147 ("whoami without an identity is an error in Orca and
-//   none in the other four") and its interface note, point 4: for a chat that
-//   cannot be told, the answer of the other four; for a worker of a bot, a
-//   refusal, as before. send and inbox keep their answers.
-// Spec: specs/harness-plugins/spec.md "The same tools everywhere", and "Orca
+// Requirement: for a chat that
+//   cannot be told, the answer of the other four plugins; for a worker of a bot, a
+//   refusal. send and inbox keep their answers.
+// Spec: openspec/specs/harness-plugins/spec.md "The same tools everywhere", and "Orca
 //   plugin is Orca's mailroom" (scenario "Worker of an Orca bot").
 //
 // The answer of the other four is taken from core/tool-server.js, called with

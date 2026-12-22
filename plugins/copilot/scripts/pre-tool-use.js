@@ -1,5 +1,5 @@
 // The Copilot plugin's preToolUse hook on heyfleet's whoami, send and inbox
-// (design.md "Copilot plugin", "How a tool call names its chat"). Which chat
+// (docs/design.md "Copilot plugin", "How a tool call names its chat"). Which chat
 // calls a tool comes only from the harness: this hook issues a one-time
 // ticket for the chat's sessionId and puts it into the call's arguments
 // (modifiedArgs.chat_ticket), replacing any chat_ticket the caller passed;

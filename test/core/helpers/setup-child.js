@@ -1,4 +1,4 @@
-// A process that runs one real setup with fakes (issue 130; started by
+// A process that runs one real setup with fakes (started by
 // setupInChild of stop-points.js) and prints its result as JSON.
 // Not a test file (no .test.js suffix).
 

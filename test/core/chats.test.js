@@ -1,11 +1,10 @@
-// Tests for issue 43 (task 24): the chat identity table, core/chats.js.
-// Interface: work/issue-43-chat-identity/interface.md "core/chats.js (new)".
-// Spec: specs/identity-and-friends/spec.md "A chat's identity, set once with
+// Tests of the chat identity table, core/chats.js.
+// Spec: openspec/specs/identity-and-friends/spec.md "A chat's identity, set once with
 //   whoami" (scenarios "Persistent chat sets its identity", "Set again in
-//   another chat", "Set once"); specs/message-delivery/spec.md "Routing on the
+//   another chat", "Set once"); openspec/specs/message-delivery/spec.md "Routing on the
 //   receiving side" (named chat; no chat name or a chat nobody holds; bot
-//   nobody set up; only a named chat set up; no Bot Father either);
-//   design.md "Chat identity, routing and reply-to (2026-12-19)" (store:
+//   nobody set up; only a named chat set up; no fallback chat either);
+//   docs/design.md "Chat identity, routing and reply-to (2026-12-19)" (store:
 //   table chats; a move deletes the old row and logs one line).
 //
 // The store is real, under <repo>/.tmp. core/chats.js is new: it is imported
@@ -135,7 +134,7 @@ test('setChat is committed when it returns: another connection sees the identity
   assert.deepEqual(chatIdentity(other, CHAT1), { bot: 'kb', name: 'home' });
 });
 
-// interface: TypeError on a missing chat or a bot/name not matching [a-z0-9-]{1,32}.
+// setChat throws TypeError on a missing chat or a bot/name not matching [a-z0-9-]{1,32}.
 test('setChat throws TypeError on a missing chat, a bad bot or a bad name, and sets nothing', async (t) => {
   const { setChat, chatIdentity, routeChat } = await chats();
   const { store: st } = store(t);
@@ -176,7 +175,7 @@ function held(st, setChat, pairs) {
 test('Named chat: routeChat gives the chat holding (bot, chat name), via named', async (t) => {
   const { setChat, routeChat } = await chats();
   const { store: st } = store(t);
-  held(st, setChat, [['chat-home', 'kb'], ['chat-review', 'kb', 'review'], ['chat-bf', 'bot-father']]);
+  held(st, setChat, [['chat-home', 'kb'], ['chat-review', 'kb', 'review'], ['chat-main', 'main']]);
   assert.deepEqual(routeChat(st, { bot: 'kb', chat: 'review' }), { chat: 'chat-review', via: 'named' });
 });
 
@@ -184,7 +183,7 @@ test('Named chat: routeChat gives the chat holding (bot, chat name), via named',
 test('No chat name, or a chat name nobody holds: routeChat gives the chat holding (bot, home), via home', async (t) => {
   const { setChat, routeChat } = await chats();
   const { store: st } = store(t);
-  held(st, setChat, [['chat-home', 'kb'], ['chat-qa-review', 'qa', 'review'], ['chat-bf', 'bot-father']]);
+  held(st, setChat, [['chat-home', 'kb'], ['chat-qa-review', 'qa', 'review'], ['chat-main', 'main']]);
   assert.deepEqual(routeChat(st, { bot: 'kb' }), { chat: 'chat-home', via: 'home' });
   assert.deepEqual(routeChat(st, { bot: 'kb', chat: '' }), { chat: 'chat-home', via: 'home' });
   assert.deepEqual(routeChat(st, { bot: 'kb', chat: 'nobody' }), { chat: 'chat-home', via: 'home' });
@@ -192,22 +191,22 @@ test('No chat name, or a chat name nobody holds: routeChat gives the chat holdin
   assert.deepEqual(routeChat(st, { bot: 'kb', chat: 'home' }), { chat: 'chat-home', via: 'named' }, 'home named outright is a named chat that is held');
 });
 
-// spec "Name nobody set up": kx goes to the chat holding main/home (default fallback, task 29).
+// spec "Name nobody set up": kx goes to the chat holding main/home (default fallback).
 test('Name nobody set up: routeChat gives the chat holding (fallback, home), default main', async (t) => {
   const { setChat, routeChat } = await chats();
   const { store: st } = store(t);
-  held(st, setChat, [['chat-kb', 'kb'], ['chat-main', 'main'], ['chat-bf', 'bot-father']]);
-  assert.deepEqual(routeChat(st, { bot: 'kx' }), { chat: 'chat-main', via: 'bot-father' });
-  assert.deepEqual(routeChat(st, { bot: 'kx', chat: 'review' }), { chat: 'chat-main', via: 'bot-father' });
+  held(st, setChat, [['chat-kb', 'kb'], ['chat-main', 'main'], ['chat-helper', 'helper']]);
+  assert.deepEqual(routeChat(st, { bot: 'kx' }), { chat: 'chat-main', via: 'fallback' });
+  assert.deepEqual(routeChat(st, { bot: 'kx', chat: 'review' }), { chat: 'chat-main', via: 'fallback' });
 });
 
-// interface: botFather alias still works; default fallback is 'main' (task 29).
-test('routeChat takes the Bot Father name from its botFather option', async (t) => {
+// routeChat takes the fallback; the default is 'main'.
+test('routeChat takes the fallback name from its fallback option', async (t) => {
   const { setChat, routeChat } = await chats();
   const { store: st } = store(t);
   held(st, setChat, [['chat-boss', 'boss'], ['chat-main', 'main']]);
-  assert.deepEqual(routeChat(st, { bot: 'kx', botFather: 'boss' }), { chat: 'chat-boss', via: 'bot-father' });
-  assert.deepEqual(routeChat(st, { bot: 'kx' }), { chat: 'chat-main', via: 'bot-father' }, 'default main');
+  assert.deepEqual(routeChat(st, { bot: 'kx', fallback: 'boss' }), { chat: 'chat-boss', via: 'fallback' });
+  assert.deepEqual(routeChat(st, { bot: 'kx' }), { chat: 'chat-main', via: 'fallback' }, 'default main');
 });
 
 test("routeChat does not fall back to a fallback chat that is not its home", async (t) => {
@@ -223,11 +222,11 @@ test('Only a named chat set up: the named notice goes to it, the bare one to the
   const { store: st } = store(t);
   held(st, setChat, [['chat-review', 'kb', 'review'], ['chat-main', 'main']]);
   assert.deepEqual(routeChat(st, { bot: 'kb', chat: 'review' }), { chat: 'chat-review', via: 'named' });
-  assert.deepEqual(routeChat(st, { bot: 'kb' }), { chat: 'chat-main', via: 'bot-father' });
+  assert.deepEqual(routeChat(st, { bot: 'kb' }), { chat: 'chat-main', via: 'fallback' });
 });
 
-// spec "No Bot Father either": no chat.
-test('No Bot Father either: routeChat gives no chat', async (t) => {
+// spec "No fallback chat either": no chat.
+test('No fallback chat either: routeChat gives no chat', async (t) => {
   const { setChat, routeChat } = await chats();
   const { store: st } = store(t);
   assert.deepEqual(routeChat(st, { bot: 'kx' }), { chat: null, via: null }, 'an empty table');
@@ -236,11 +235,12 @@ test('No Bot Father either: routeChat gives no chat', async (t) => {
   assert.deepEqual(routeChat(st, { bot: 'kx', chat: 'home' }), { chat: null, via: null });
 });
 
-test("a notice for Bot Father's own bot goes to its home chat via home", async (t) => {
+test("a notice for the fallback's own name goes to its home chat via home", async (t) => {
   const { setChat, routeChat } = await chats();
   const { store: st } = store(t);
-  held(st, setChat, [['chat-bf', 'bot-father']]);
-  assert.deepEqual(routeChat(st, { bot: 'bot-father' }), { chat: 'chat-bf', via: 'home' });
+  held(st, setChat, [['chat-main', 'main'], ['chat-helper', 'helper']]);
+  assert.deepEqual(routeChat(st, { bot: 'main' }), { chat: 'chat-main', via: 'home' });
+  assert.deepEqual(routeChat(st, { bot: 'helper', fallback: 'helper' }), { chat: 'chat-helper', via: 'home' });
 });
 
 // spec "Set up later": the route follows the table as it is now.
@@ -248,7 +248,7 @@ test('Set up later: once a chat takes kx/home, routeChat gives it, not the fallb
   const { setChat, routeChat } = await chats();
   const { store: st } = store(t);
   held(st, setChat, [['chat-main', 'main']]);
-  assert.deepEqual(routeChat(st, { bot: 'kx' }), { chat: 'chat-main', via: 'bot-father' });
+  assert.deepEqual(routeChat(st, { bot: 'kx' }), { chat: 'chat-main', via: 'fallback' });
   held(st, setChat, [['chat-kx', 'kx']]);
   assert.deepEqual(routeChat(st, { bot: 'kx' }), { chat: 'chat-kx', via: 'home' });
 });

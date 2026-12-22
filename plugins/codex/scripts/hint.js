@@ -1,4 +1,4 @@
-// The Codex plugin's UserPromptSubmit hook: the next-turn hint (design.md,
+// The Codex plugin's UserPromptSubmit hook: the next-turn hint (docs/design.md,
 // the Codex row of the wake table and the normative rules under it).
 //
 // A chat that holds an identity (core/chats.js, set by whoami) claims, for
@@ -9,7 +9,7 @@
 // chat with no identity gets nothing and claims nothing. The hint never
 // carries the notice text.
 //
-// The hook also tells the waker what it saw (waker.js promptSeen, issue 179):
+// The hook also tells the waker what it saw (waker.js promptSeen):
 // that this chat is active, and that a queued line of ours has started. A line
 // of ours that starts when the chat has nothing unread is stopped here, before
 // the model runs: `codex queue` cannot take a line back.

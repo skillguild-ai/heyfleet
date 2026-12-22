@@ -1,7 +1,6 @@
-// Independent acceptance tests for issue 138:
-// "Setup finds a missing topic before it writes anything"
+// Independent tests that setup finds a missing topic before it writes anything.
 //
-// Requirements covered (from issue.md, openspec delta spec, and interface.md):
+// Requirements covered:
 //   1. core/pubsub.js `createPubSub(...).getTopic(topic)`:
 //      - GET /v1/projects/<encoded project>/topics/<encoded topic> with Bearer token;
 //        returns parsed JSON object on 200; encodes % and + in topic names once.
@@ -213,8 +212,8 @@ function assertCreateCommand(problems, { topic, project, isDirectory }) {
 
 // ============================================================ 1. core/pubsub.js getTopic()
 
-describe('Issue 138.1: core/pubsub.js client.getTopic(topic)', () => {
-  test('138.1a GETs /v1/projects/<project>/topics/<topic> with Bearer token and returns parsed JSON on 200', async (t) => {
+describe('core/pubsub.js client.getTopic(topic)', () => {
+  test('GETs /v1/projects/<project>/topics/<topic> with Bearer token and returns parsed JSON on 200', async (t) => {
     const expectedBody = {
       name: `projects/${PUBSUB_PROJECT}/topics/directory`,
       messageRetentionDuration: '2678400s',
@@ -239,7 +238,7 @@ describe('Issue 138.1: core/pubsub.js client.getTopic(topic)', () => {
     assert.equal(requests[1].url, `https://pubsub.local:8443/v1/projects/${PUBSUB_PROJECT}/topics/messages`);
   });
 
-  test('138.1b percent-encodes % and + in custom topic names exactly once', async (t) => {
+  test('percent-encodes % and + in custom topic names exactly once', async (t) => {
     const requests = stubFetch(t, (req) => jsonResponse({ name: req.url }, 200));
     const { client } = makePubSubClient();
 
@@ -259,7 +258,7 @@ describe('Issue 138.1: core/pubsub.js client.getTopic(topic)', () => {
     );
   });
 
-  test('138.1c returns null on HTTP 404 (NOT_FOUND) without retrying', async (t) => {
+  test('returns null on HTTP 404 (NOT_FOUND) without retrying', async (t) => {
     const requests = stubFetch(t, () => googleErrorResponse(404, 'NOT_FOUND'));
     const { client, sleeps } = makePubSubClient({ attempts: 3 });
 
@@ -270,7 +269,7 @@ describe('Issue 138.1: core/pubsub.js client.getTopic(topic)', () => {
     assert.equal(sleeps.length, 0);
   });
 
-  test('138.1d rejects with PubSubError without retrying on 403, 401, and 400, leaking no token or body', async (t) => {
+  test('rejects with PubSubError without retrying on 403, 401, and 400, leaking no token or body', async (t) => {
     for (const [status, statusText, expectedCode] of [
       [403, 'PERMISSION_DENIED', 'PERMISSION_DENIED'],
       [401, 'UNAUTHENTICATED', 'UNAUTHENTICATED'],
@@ -294,7 +293,7 @@ describe('Issue 138.1: core/pubsub.js client.getTopic(topic)', () => {
     }
   });
 
-  test('138.1e retries 500 and 429 up to attempts with backoff, succeeding on recovery or rejecting cleanly', async (t) => {
+  test('retries 500 and 429 up to attempts with backoff, succeeding on recovery or rejecting cleanly', async (t) => {
     await t.test('500 then 200 recovers on retry', async (st) => {
       const expected = { name: `projects/${PUBSUB_PROJECT}/topics/messages` };
       const requests = stubFetch(st, (_req, n) =>
@@ -330,7 +329,7 @@ describe('Issue 138.1: core/pubsub.js client.getTopic(topic)', () => {
     }
   });
 
-  test('138.1f retries timeout and network errors up to attempts and rejects with PubSubError leaking no token', async (t) => {
+  test('retries timeout and network errors up to attempts and rejects with PubSubError leaking no token', async (t) => {
     await t.test('timeout -> TIMEOUT', async (st) => {
       const requests = stubFetch(st, (req) => new Promise((_resolve, reject) => {
         assert.ok(req.signal, 'expected fetch to receive an AbortSignal for timeoutMs');
@@ -371,7 +370,7 @@ describe('Issue 138.1: core/pubsub.js client.getTopic(topic)', () => {
     });
   });
 
-  test('138.1g rejects malformed 200 responses (non-JSON, array, null, primitive) with BAD_RESPONSE and no leak', async (t) => {
+  test('rejects malformed 200 responses (non-JSON, array, null, primitive) with BAD_RESPONSE and no leak', async (t) => {
     for (const [label, responder] of [
       ['non-JSON text', () => rawResponse(`not-json ${BODY_SECRET} ${TOKEN_PREFIX}raw`, 200)],
       ['JSON array', () => jsonResponse([BODY_SECRET, TOKEN_PREFIX], 200)],
@@ -394,7 +393,7 @@ describe('Issue 138.1: core/pubsub.js client.getTopic(topic)', () => {
     }
   });
 
-  test('138.1h validates topic with isPubSubName and rejects invalid names with TypeError before token or fetch', async (t) => {
+  test('validates topic with isPubSubName and rejects invalid names with TypeError before token or fetch', async (t) => {
     const requests = stubFetch(t, () => jsonResponse({ name: 'ok' }, 200));
     const { client, tokenCalls } = makePubSubClient();
 
@@ -434,8 +433,8 @@ describe('Issue 138.1: core/pubsub.js client.getTopic(topic)', () => {
 
 // ============================================================ 2. core/setup.js Phase 1 topic checks
 
-describe('Issue 138.2: core/setup.js Phase 1 topic checks', { skip: SKIP }, () => {
-  test('138.2a fresh run with only messages missing (404) stops in Phase 1 with nothing written and create command without 31d', async (t) => {
+describe('core/setup.js Phase 1 topic checks', { skip: SKIP }, () => {
+  test('fresh run with only messages missing (404) stops in Phase 1 with nothing written and create command without 31d', async (t) => {
     const w = world(t);
     w.google.missingTopic('messages');
     let asked = 0;
@@ -466,7 +465,7 @@ describe('Issue 138.2: core/setup.js Phase 1 topic checks', { skip: SKIP }, () =
     assertNoSecrets(deepText(r), 'missing-messages result');
   });
 
-  test('138.2b fresh run with only directory missing (404) stops in Phase 1 with nothing written and 31d create command', async (t) => {
+  test('fresh run with only directory missing (404) stops in Phase 1 with nothing written and 31d create command', async (t) => {
     const w = world(t);
     w.google.missingTopic('directory');
     let asked = 0;
@@ -496,7 +495,7 @@ describe('Issue 138.2: core/setup.js Phase 1 topic checks', { skip: SKIP }, () =
     assertNoSecrets(deepText(r), 'missing-directory result');
   });
 
-  test('138.2c fresh run with BOTH topics missing (404) checks both, writes nothing, and prints both exact create commands', async (t) => {
+  test('fresh run with BOTH topics missing (404) checks both, writes nothing, and prints both exact create commands', async (t) => {
     const w = world(t);
     w.google.missingTopic('messages');
     w.google.missingTopic('directory');
@@ -526,7 +525,7 @@ describe('Issue 138.2: core/setup.js Phase 1 topic checks', { skip: SKIP }, () =
     assertNoSecrets(deepText(r), 'both-missing result');
   });
 
-  test('138.2d custom topic names (including % and +) on fresh run and saved custom names on repeat run', async (t) => {
+  test('custom topic names (including % and +) on fresh run and saved custom names on repeat run', async (t) => {
     const customMsg = 'team%41-msg';
     const customDir = 'team+dir';
 
@@ -588,7 +587,7 @@ describe('Issue 138.2: core/setup.js Phase 1 topic checks', { skip: SKIP }, () =
     });
   });
 
-  test('138.2e uses project resolved from gcloud config get-value project in create commands', async (t) => {
+  test('uses project resolved from gcloud config get-value project in create commands', async (t) => {
     const w = world(t);
     const resolvedProject = 'resolved-proj-42';
     w.setGcloud({ project: resolvedProject });
@@ -610,7 +609,7 @@ describe('Issue 138.2: core/setup.js Phase 1 topic checks', { skip: SKIP }, () =
     assertNoOwnerIn(joined, 'resolved-project problems');
   });
 
-  test('138.2f always uses owner client (impersonate === undefined) for topic checks even when --robot is set', async (t) => {
+  test('always uses owner client (impersonate === undefined) for topic checks even when --robot is set', async (t) => {
     for (const [label, missing] of [
       ['topics exist', false],
       ['topic missing', true],
@@ -633,7 +632,7 @@ describe('Issue 138.2: core/setup.js Phase 1 topic checks', { skip: SKIP }, () =
     }
   });
 
-  test('138.2g 403 PERMISSION_DENIED on messages, directory, or both allows setup to succeed with one single-line note and no owner account', async (t) => {
+  test('403 PERMISSION_DENIED on messages, directory, or both allows setup to succeed with one single-line note and no owner account', async (t) => {
     for (const [label, failOpts, include, exclude] of [
       ['messages 403 only', { prefix: 'messages', code: 'PERMISSION_DENIED' }, ['messages'], ['directory']],
       ['directory 403 only', { prefix: 'directory', code: 'PERMISSION_DENIED' }, ['directory'], ['messages']],
@@ -654,7 +653,7 @@ describe('Issue 138.2: core/setup.js Phase 1 topic checks', { skip: SKIP }, () =
     }
   });
 
-  test('138.2h mixed 403 and 404 checks both, stops with nothing written, reports 404 in problems and 403 in one note', async (t) => {
+  test('mixed 403 and 404 checks both, stops with nothing written, reports 404 in problems and 403 in one note', async (t) => {
     for (const [label, deniedTopic, missingTopic, missingIsDir] of [
       ['messages 403 + directory 404', 'messages', 'directory', true],
       ['messages 404 + directory 403', 'directory', 'messages', false],
@@ -695,7 +694,7 @@ describe('Issue 138.2: core/setup.js Phase 1 topic checks', { skip: SKIP }, () =
     }
   });
 
-  test('138.2i non-403/non-404 getTopic errors stop in Phase 1 with nothing written and report Pub/Sub failure', async (t) => {
+  test('non-403/non-404 getTopic errors stop in Phase 1 with nothing written and report Pub/Sub failure', async (t) => {
     for (const code of ['UNAVAILABLE', 'UNAUTHENTICATED', 'TIMEOUT', 'NETWORK']) {
       await t.test(`getTopic ${code}`, async (st) => {
         const w = world(st);
@@ -727,7 +726,7 @@ describe('Issue 138.2: core/setup.js Phase 1 topic checks', { skip: SKIP }, () =
     }
   });
 
-  test('138.2j repeat setup on an already set up machine handles existing topics, 403, and 404 safely', async (t) => {
+  test('repeat setup on an already set up machine handles existing topics, 403, and 404 safely', async (t) => {
     await t.test('topics exist -> alreadySetUp true, changes [], notes []', async (st) => {
       const w = world(st);
       const r1 = await runSetup(w);
@@ -816,7 +815,7 @@ describe('Issue 138.2: core/setup.js Phase 1 topic checks', { skip: SKIP }, () =
     });
   });
 
-  test('138.2k first topic non-403/404 error still checks second topic; getSubscription failure skips topic checks', async (t) => {
+  test('first topic non-403/404 error still checks second topic; getSubscription failure skips topic checks', async (t) => {
     await t.test('messages UNAVAILABLE + directory 404 checks both and reports both problems', async (st) => {
       const w = world(st);
       w.google.fail('getTopic', { prefix: 'messages', code: 'UNAVAILABLE' });
@@ -920,8 +919,8 @@ describe('Issue 138.2: core/setup.js Phase 1 topic checks', { skip: SKIP }, () =
 
 // ============================================================ 3. core/cli.js main() for setup
 
-describe('Issue 138.3: core/cli.js main() output and exit codes for topic checks', { skip: SKIP }, () => {
-  test('138.3a missing topic(s) exit 1, write nothing, print problem: lines on stderr with create commands, no owner account', async (t) => {
+describe('core/cli.js main() output and exit codes for topic checks', { skip: SKIP }, () => {
+  test('missing topic(s) exit 1, write nothing, print problem: lines on stderr with create commands, no owner account', async (t) => {
     for (const [label, missing, argv, checks] of [
       [
         'messages missing',
@@ -966,7 +965,7 @@ describe('Issue 138.3: core/cli.js main() output and exit codes for topic checks
     }
   });
 
-  test('138.3b 403 on one or both topics (fresh and repeat) exits 0 and prints one note: line on stdout without owner account', async (t) => {
+  test('403 on one or both topics (fresh and repeat) exits 0 and prints one note: line on stdout without owner account', async (t) => {
     await t.test('fresh setup with messages 403 only', async (st) => {
       const w = world(st);
       w.google.fail('getTopic', { prefix: 'messages', code: 'PERMISSION_DENIED' });
@@ -1017,7 +1016,7 @@ describe('Issue 138.3: core/cli.js main() output and exit codes for topic checks
     });
   });
 
-  test('138.3c mixed 403 and 404 exits 1, writes nothing, prints problem: and note: on stderr, and prints no owner account anywhere', async (t) => {
+  test('mixed 403 and 404 exits 1, writes nothing, prints problem: and note: on stderr, and prints no owner account anywhere', async (t) => {
     for (const [label, deniedTopic, missingTopic, missingIsDir] of [
       ['messages 403 + directory 404', 'messages', 'directory', true],
       ['messages 404 + directory 403', 'directory', 'messages', false],

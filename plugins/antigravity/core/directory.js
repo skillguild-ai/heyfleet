@@ -1,6 +1,6 @@
-// The directory of cards (design.md "Google Cloud layout", "Mailroom: one
+// The directory of cards (docs/design.md "Google Cloud layout", "Mailroom: one
 // per identity" Cards, "Wire format v1"; spec identity-and-friends "Cards
-// help find each other and grant nothing"; issue 10).
+// help find each other and grant nothing").
 //
 // - Topic `directory`, 31-day topic retention. Per identity a subscription
 //   dir-<id>, no filter, no expiry. A newcomer's subscription seeks back 31
@@ -290,7 +290,7 @@ export async function joinDirectory({
         store.db.prepare('DELETE FROM state WHERE key = ?').run(pendingKey);
       }
       // After a lookup answered 404, Google can answer 404 for about 10 s
-      // after the create (design.md), so the read is retried for a while.
+      // after the create (docs/design.md), so the read is retried for a while.
       for (let waited = 0; ; waited += existsPollMs) {
         existing = await pubsub.getSubscription(subscription);
         if (existing !== null) break;
@@ -427,7 +427,7 @@ async function takeBatch(lease, stillMine, google, subscription, batch, counts, 
 // The store's record of the last card published: what it says, and in which
 // project. `heyfleet setup` (core/setup.js) and the mailroom both write it
 // with recordPublishedCard, so setup and doctor see a card the mailroom
-// published (issue 14).
+// published.
 const PUBLISHED_KEY = 'card-published';
 
 export function recordPublishedCard(store, { project, address, account, code, topic } = {}) {
@@ -461,7 +461,7 @@ const sameRecord = (a, b) =>
   topicOf(a) === topicOf(b);
 
 // Thrown right before the request when the directory topic in config.json
-// is no longer the one the card was meant for (issue 122): nothing is sent
+// is no longer the one the card was meant for: nothing is sent
 // or recorded. The refresh tries again on the new topic: at once in the
 // mailroom, whose outbox loop kicks it when the directory topic changes.
 const TOPIC_CHANGED = 'HEYFLEET_TOPIC_CHANGED';

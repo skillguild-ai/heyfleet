@@ -1,4 +1,4 @@
-// The outbox (design.md "Mailroom: one per identity"): tools in other
+// The outbox (docs/design.md "Mailroom: one per identity"): tools in other
 // processes of the same identity write a request here; only the lease
 // holder carries it out and writes back the result. `submit` waits for that
 // result, up to 10 s by default.
@@ -38,12 +38,12 @@ export async function submit(store, request = {}, options = {}) {
 
 // A handler returns DEFER to leave its row pending: the same drain goes on
 // with the next row, and a later drain hands the deferred row over again
-// (a hello whose card has not arrived, a publish that failed; issue 14).
+// (a hello whose card has not arrived, a publish that failed).
 export const DEFER = Symbol('heyfleet outbox defer');
 
 // A handler returns inCommit(fn) when its own change must go in the same
-// transaction as the row's completion (a friend add and the hello it queues;
-// issue 14 review): the drain runs fn(store) inside its pinned result commit,
+// transaction as the row's completion (a friend add and the hello it
+// queues): the drain runs fn(store) inside its pinned result commit,
 // only while the row is still pending, and writes fn's return value as the
 // result. A row cancelled meanwhile runs nothing; a lost lease rolls it all
 // back, so the next holder's replay applies it once.
@@ -65,7 +65,7 @@ const draining = new WeakMap(); // lease -> Set of generations being drained
 //
 // After a take-over, the new holder may hand the same pending request to its
 // handler again, because a local commit cannot undo a publish. So the
-// publisher (issue 14) must reuse one stable message id for a request, and
+// publisher must reuse one stable message id for a request, and
 // Google sees a retry, not a second notice.
 export async function runOutbox(lease, handler) {
   if (!lease.check()) throw leaseLostError();

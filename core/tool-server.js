@@ -1,6 +1,6 @@
-// The tool server of one harness's plugin (design.md "Mailroom: one per
+// The tool server of one harness's plugin (docs/design.md "Mailroom: one per
 // identity" and "Each plugin"; spec harness-plugins "The same tools
-// everywhere"; issue 14): a stdio MCP server with the tools whoami, send,
+// everywhere"): a stdio MCP server with the tools whoami, send,
 // inbox and friends, and, in the same process, the mailroom runner, which
 // takes the lease when it is free.
 //
@@ -150,7 +150,6 @@ export function chatsLog(dir) {
 }
 
 export { readFallback };
-export const readBotFather = readFallback;
 
 export async function startToolServer({
   harness,

@@ -1,12 +1,12 @@
-// Independent acceptance tests for issue 142 across all harness tool servers
-// and mailrooms (updated for PR 151 review):
+// Tests of a changed config.json (person, machine, project, account, robot)
+// across all harness tool servers and mailrooms:
 //   - core/tool-server.js `startToolServer` (Claude Code, Codex, Copilot)
 //   - plugins/antigravity/sidecars/mailroom/main.js `startAntigravityMailroom`
 //   - plugins/antigravity/scripts/server.js `startAntigravityToolServer`
 //   - plugins/orca/bin/mailroom.js `startOrcaMailroom`
 //   - plugins/orca/bin/server.js `startOrcaToolServer`
 //
-// Requirements covered (from feedback-1.md, openspec delta spec, and interface.md):
+// Requirements covered:
 //   1. Running mailrooms (startToolServer, startAntigravityMailroom,
 //      startOrcaMailroom) stop publishing (no old-address card when a real card
 //      refresh becomes due after config.json changes, without calling kick()),
@@ -70,11 +70,11 @@ import { sink } from './helpers/setup-fakes.js';
 import { APP_LS } from '../plugins/antigravity/helpers.js';
 import {
   KB_ID,
-  BF_ID,
+  HELPER_ID,
   HOME_S,
   OWN_S,
   WORKER_S,
-  BF_S,
+  HELPER_S,
   makeBotFolder,
   psOf,
   chatsOf,
@@ -89,7 +89,7 @@ import {
 const T = { timeout: 45_000 };
 const PROJECT = 'heyfleet-test';
 const OTHER_ACCOUNT = 'other@example.com';
-const ROBOT_B = 'mac-b-msg@heyfleet-test.iam.gserviceaccount.com';
+const ROBOT_B = 'mac-b-msg@my-gcp-project.iam.gserviceaccount.com';
 const RAW_SECRET_MARKER = 'RAW-HARNESS-SECRET-7777';
 const B_KB = 'owner/mac-b/codex/kb';
 const FAST = { takeoverMs: 300, renewMs: 50, acquireEveryMs: 30, pollMs: 20, retryMs: 80, minEmptyGapMs: 10 };
@@ -249,8 +249,8 @@ function assertRestartText(text, { what, app, causePattern, oldAddress, extraFor
 
 // ============================================================ 1. core/tool-server.js (Claude Code, Codex, Copilot)
 
-describe('Issue 142 harnesses.1: startToolServer (Claude Code, Codex, Copilot)', () => {
-  test('142.H1a startToolServer: mailroom stops when real card refresh becomes due after machine/person change (no kick), and whoami/send refuse with quit Codex advice', { ...T, concurrency: true }, async (t) => {
+describe('changed config.json: startToolServer (Claude Code, Codex, Copilot)', () => {
+  test('startToolServer: mailroom stops when real card refresh becomes due after machine/person change (no kick), and whoami/send refuse with quit Codex advice', { ...T, concurrency: true }, async (t) => {
     const cases = []; // side by side: each has its own home, store and fake Google
     for (const [label, patch, newAddress, causePattern] of [
       ['machine mac-a -> mac-b', { machine: 'mac-b' }, 'owner/mac-b/codex', /address|machine/i],
@@ -404,7 +404,7 @@ describe('Issue 142 harnesses.1: startToolServer (Claude Code, Codex, Copilot)',
     await Promise.all(cases);
   });
 
-  test('142.H1b startToolServer: whoami and send refuse with exact app name (Claude / GitHub Copilot) after address/project/account/robot/missing-field/corrupt changes', T, async (t) => {
+  test('startToolServer: whoami and send refuse with exact app name (Claude / GitHub Copilot) after address/project/account/robot/missing-field/corrupt changes', T, async (t) => {
     for (const [label, harness, app, mutate, causePattern] of [
       ['claude-code project change', 'claude-code', 'Claude', (dir) => patchConfig(dir, { project: 'proj-b' }), /project/i],
       ['claude-code account change', 'claude-code', 'Claude', (dir) => patchConfig(dir, { account: OTHER_ACCOUNT }), /account/i],
@@ -473,7 +473,7 @@ describe('Issue 142 harnesses.1: startToolServer (Claude Code, Codex, Copilot)',
     }
   });
 
-  test('142.H1c startToolServer: harmless config variations keep mailroom active and whoami/send working', T, async (t) => {
+  test('startToolServer: harmless config variations keep mailroom active and whoami/send working', T, async (t) => {
     const s = scratch(t, 'issue142-ts-ok-');
     const me = makeHome(s, 'home', 'copilot');
     const google = fakeGoogle({ emptyWaitMs: 10 });
@@ -529,7 +529,7 @@ describe('Issue 142 harnesses.1: startToolServer (Claude Code, Codex, Copilot)',
   // Point 2: core/tool-server.js without caller mailroom.onError logs
   // HEYFLEET_CONFIG_CHANGED once per distinct change to stderr, and stays silent
   // for non-config errors.
-  test('142.H1d startToolServer without mailroom.onError writes HEYFLEET_CONFIG_CHANGED once per change to stderr and keeps other errors silent', T, async (t) => {
+  test('startToolServer without mailroom.onError writes HEYFLEET_CONFIG_CHANGED once per change to stderr and keeps other errors silent', T, async (t) => {
     await t.test('Codex default process.stderr: once per change across standby rounds, second distinct change, and restore + change again', async (st) => {
       const s = scratch(st, 'issue142-ts-stderr-codex-');
       const me = makeHome(s, 'home', 'codex');
@@ -697,8 +697,8 @@ describe('Issue 142 harnesses.1: startToolServer (Claude Code, Codex, Copilot)',
 
 // ============================================================ 2. Antigravity sidecar mailroom & tool server
 
-describe('Issue 142 harnesses.2: Antigravity mailroom sidecar and tool server', () => {
-  test('142.H2a startAntigravityMailroom stops when real card refresh becomes due after machine/person change (no kick), releases lease, and reports/logs quit Antigravity advice', { ...T, concurrency: true }, async (t) => {
+describe('changed config.json: Antigravity mailroom sidecar and tool server', () => {
+  test('startAntigravityMailroom stops when real card refresh becomes due after machine/person change (no kick), releases lease, and reports/logs quit Antigravity advice', { ...T, concurrency: true }, async (t) => {
     const cases = []; // side by side: each has its own home, store and fake Google
     // Case 1: machine change with explicit onError callback
     cases.push(t.test('machine change (onError)', async (st) => {
@@ -841,7 +841,7 @@ describe('Issue 142 harnesses.2: Antigravity mailroom sidecar and tool server', 
     await Promise.all(cases);
   });
 
-  test('142.H2b startAntigravityToolServer refuses whoami and send (identified, temp, retry) with quit Antigravity advice after address, missing-field, project/account/robot, or corrupt config change', T, async (t) => {
+  test('startAntigravityToolServer refuses whoami and send (identified, temp, retry) with quit Antigravity advice after address, missing-field, project/account/robot, or corrupt config change', T, async (t) => {
     for (const [label, mutate, causePattern] of [
       ['machine change', (dir) => patchConfig(dir, { machine: 'mac-b' }), /address|machine/i],
       ['person change', (dir) => patchConfig(dir, { person: 'alice' }), /address|person/i],
@@ -945,7 +945,7 @@ describe('Issue 142 harnesses.2: Antigravity mailroom sidecar and tool server', 
     }
   });
 
-  test('142.H2c Antigravity mailroom and tool server keep working on harmless config variations (case/whitespace and fallback)', T, async (t) => {
+  test('Antigravity mailroom and tool server keep working on harmless config variations (case/whitespace and fallback)', T, async (t) => {
     const s = scratch(t, 'issue142-agy-ok-');
     const me = makeHome(s, 'home', 'antigravity');
     const store = openStore(path.join(me.dir, 'store.db'));
@@ -1012,8 +1012,8 @@ describe('Issue 142 harnesses.2: Antigravity mailroom sidecar and tool server', 
 
 // ============================================================ 3. Orca mailroom & tool server
 
-describe('Issue 142 harnesses.3: Orca mailroom and tool server', () => {
-  test('142.H3a startOrcaMailroom stops when real card refresh becomes due after machine/person change (no kick), releases lease, and reports/logs quit Orca advice', { ...T, concurrency: true }, async (t) => {
+describe('changed config.json: Orca mailroom and tool server', () => {
+  test('startOrcaMailroom stops when real card refresh becomes due after machine/person change (no kick), releases lease, and reports/logs quit Orca advice', { ...T, concurrency: true }, async (t) => {
     const cases = []; // side by side: each has its own home, store and fake Google
     // Case 1: machine change with onError
     cases.push(t.test('machine change (onError)', async (st) => {
@@ -1164,18 +1164,18 @@ describe('Issue 142 harnesses.3: Orca mailroom and tool server', () => {
     const base = Date.now() - MINUTE;
     const ctx = orcaStore(s, home, { base, identity: true });
     const kb = makeBotFolder(home, 'kb', KB_ID);
-    const bf = makeBotFolder(home, 'bot-father', BF_ID);
+    const helper = makeBotFolder(home, 'helper', HELPER_ID);
     holdHome(ctx.store, 'kb');
-    holdHome(ctx.store, 'bot-father');
+    holdHome(ctx.store, 'helper');
     ctx.lease.release();
     const kbChats = chatsOf('kb', [{ id: HOME_S, home: true }, { id: OWN_S, home: false }]);
-    const bfChats = chatsOf('Bot Father', [{ id: BF_S, home: true }]);
+    const helperChats = chatsOf('helper', [{ id: HELPER_S, home: true }]);
     const fake = fakeOrca({
       ps: psOf([
         botHome(kb.path, 'kb', [ownChat(HOME_S), ownChat(OWN_S), workerChat(WORKER_S)]),
-        botHome(bf.path, 'Bot Father', [ownChat(BF_S)]),
+        botHome(helper.path, 'helper', [ownChat(HELPER_S)]),
       ]),
-      chats: { [KB_ID]: kbChats, kb: kbChats, [BF_ID]: bfChats, 'bot-father': bfChats },
+      chats: { [KB_ID]: kbChats, kb: kbChats, [HELPER_ID]: helperChats, helper: helperChats },
     });
     const dir = path.join(home, '.heyfleet', 'orca');
     const serve = async (sessionId, { submitTimeoutMs = 200 } = {}) => {
@@ -1199,7 +1199,7 @@ describe('Issue 142 harnesses.3: Orca mailroom and tool server', () => {
     return { s, home, dir, store: ctx.store, serve, address: 'owner/mac-a/orca' };
   }
 
-  test('142.H3b startOrcaToolServer refuses whoami and send (Home Chat, own chat, worker chat, and retry) with quit Orca advice after address, missing-field, project/account/robot, or corrupt config change', T, async (t) => {
+  test('startOrcaToolServer refuses whoami and send (Home Chat, own chat, worker chat, and retry) with quit Orca advice after address, missing-field, project/account/robot, or corrupt config change', T, async (t) => {
     for (const [label, mutate, causePattern] of [
       ['machine change', (dir) => patchConfig(dir, { machine: 'mac-b' }), /address|machine/i],
       ['person change', (dir) => patchConfig(dir, { person: 'alice' }), /address|person/i],
@@ -1270,7 +1270,7 @@ describe('Issue 142 harnesses.3: Orca mailroom and tool server', () => {
     }
   });
 
-  test('142.H3c Orca mailroom and tool server keep working on harmless config variations', T, async (t) => {
+  test('Orca mailroom and tool server keep working on harmless config variations', T, async (t) => {
     const w = await orcaServerWorld(t);
     const homeChat = await w.serve(HOME_S);
 

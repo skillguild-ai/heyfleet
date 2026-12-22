@@ -1,6 +1,6 @@
-// Tests for issue 122, review round of PR 127 (must-fix 1 and 2).
+// Tests of the topic check right before a send, around the SQLite write lock.
 //
-// Must-fix 1: a notice records its send attempt in a BEGIN IMMEDIATE
+// Part 1: a notice records its send attempt in a BEGIN IMMEDIATE
 // transaction inside the final guard, right before the request. While the
 // guard waits there for the SQLite write lock, setup can change config.json.
 // The topic must be checked again once the lock is held: on a change, or on
@@ -14,11 +14,11 @@
 // process is seen blocked on the lock (a heartbeat that stops), and lets the
 // lock go later.
 //
-// Must-fix 2: a notice deferred for a topic change goes out promptly on its
+// Part 2: a notice deferred for a topic change goes out promptly on its
 // next round, with the mailroom's default timings, before a five-second
 // lifetime runs out, and without spinning.
 //
-// Written from the review and the public interface only: createPublisher,
+// Written from the requirement and the public interface only: createPublisher,
 // runOutbox, attemptCount, startMailroom with topicsReader over a config.json
 // in a scratch folder (helpers/procs.js), createPubSub with global fetch
 // stubbed. No request leaves this machine; nothing touches ~/.heyfleet.
@@ -361,7 +361,7 @@ function lockedPublisher(ctx, locker, holdOpts) {
 
 // ------------------------------------------------------------ createPublisher
 
-describe('issue 122 review: the topic is checked again after the notice gets the write lock (createPublisher)', () => {
+describe('the topic is checked again after the notice gets the write lock (createPublisher)', () => {
   test('(a) the messages topic changes while the guard waits for the write lock: nothing is sent, the row is deferred with no attempt or audit line, and a later drain sends it once on the new topic', T, async (t) => {
     const ctx = room(t);
     const requests = stubFetch(t);
@@ -406,8 +406,8 @@ describe('issue 122 review: the topic is checked again after the notice gets the
     assert.deepEqual(outLines(ctx.store), [], 'no out audit line');
   });
 
-  // (c) pins what the code did on main of PR 127 at 459cd7e (run before the
-  // fix for this round): the lock times out inside the guard, before any
+  // (c) pins what the code did before the topic was checked again under the
+  // write lock: the lock times out inside the guard, before any
   // attempt is recorded; nothing goes out; the notice is finished as
   // outcome unknown with one audit line.
   test('(c) a lock timeout with no topic change keeps today\'s result', LONG, async (t) => {
@@ -603,7 +603,7 @@ function assertReadUnderLock(reads, expected) {
   );
 }
 
-describe('issue 122 review: a running mailroom checks the topic after the notice gets the write lock', () => {
+describe('a running mailroom checks the topic after the notice gets the write lock', () => {
   test('(a) config.json switches the messages topic while the guard waits for the write lock: nothing goes to m-one, and the notice goes out once on m-two', T, async (t) => {
     const { ctx, client, reads, payload, requestId } = await noticeUnderLock(t, 'a new messages topic');
     await waitFor(() => ofKind(client, 'notice').length > 0 && rowOf(ctx.store, requestId)?.status === 'done', {
@@ -652,9 +652,9 @@ describe('issue 122 review: a running mailroom checks the topic after the notice
   });
 });
 
-// ------------------------------------------------------------ must-fix 2
+// ------------------------------------------------------------ part 2: a deferred notice
 
-describe('issue 122 review: a deferred notice goes out on its next round with the default timings', () => {
+describe('a deferred notice goes out on its next round with the default timings', () => {
   test('a five-second notice whose messages topic switches during its first token lookup goes out once on the new topic before it expires, and nothing spins after', LONG, async (t) => {
     const ctx = room(t);
     const now = Date.now();
@@ -698,7 +698,7 @@ describe('issue 122 review: a deferred notice goes out on its next round with th
 // fake's refused publishes count the rounds. With the default timings
 // (pollMs 500, retryMs 30000) a pending row is tried again only every 30 s;
 // a messages topic switch may add one prompt round, not one per poll.
-describe('issue 122 review: a topic switch adds at most one prompt round, with the default timings', () => {
+describe('a topic switch adds at most one prompt round, with the default timings', () => {
   for (const [what, switchTopic, most] of [
     ['a messages topic switch in config.json', true, 2],
     ['no topic change', false, 0],

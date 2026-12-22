@@ -1,8 +1,7 @@
-// Tests for issue 145, point 4: a hello over the MAX_KEPT_HELLOS (1,000)
+// Tests that a hello over the MAX_KEPT_HELLOS (1,000)
 // limit is refused as `full` (not applied, no messages row, audited
 // `refused: full`, acknowledged), and once a slot frees up the redelivered
 // hello is kept rather than dropped as a duplicate; same via settleWaiting.
-// Requirement: issue.md point 4; interface.md section 4.
 
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
@@ -84,7 +83,7 @@ function fillKeptHellos(store, count) {
 
 const auditFor = (store, idHex) => store.auditLog().filter((l) => l.id === idHex);
 
-test('point 4: 1,001st unadded hello via receiveBatch is refused full, not recorded in messages, and kept on redelivery once a slot frees up', async (t) => {
+test('1,001st unadded hello via receiveBatch is refused full, not recorded in messages, and kept on redelivery once a slot frees up', async (t) => {
   assert.equal(MAX_KEPT_HELLOS, 1000);
   const ctx = setupCtx(t);
   storeCardOf(ctx.store, B);
@@ -142,7 +141,7 @@ test('point 4: 1,001st unadded hello via receiveBatch is refused full, not recor
   assert.equal(keptHellos(ctx.store, B.id)[0].messageId, m.idHex);
 });
 
-test('point 4: waiting-hello settled via settleWaiting when 1,000 kept hellos exist is refused full with no messages row, and kept on later redelivery', async (t) => {
+test('waiting-hello settled via settleWaiting when 1,000 kept hellos exist is refused full with no messages row, and kept on later redelivery', async (t) => {
   const ctx = setupCtx(t);
   const m = makeMessage({
     kind: 'hello',
@@ -197,7 +196,7 @@ test('point 4: waiting-hello settled via settleWaiting when 1,000 kept hellos ex
   assert.equal(keptHellos(ctx.store, B.id)[0].messageId, m.idHex);
 });
 
-test('point 4 boundary contrast: 1,000th unadded hello (999 existing) is accepted and kept', async (t) => {
+test('boundary contrast: 1,000th unadded hello (999 existing) is accepted and kept', async (t) => {
   const ctx = setupCtx(t);
   storeCardOf(ctx.store, B);
   fillKeptHellos(ctx.store, MAX_KEPT_HELLOS - 1);

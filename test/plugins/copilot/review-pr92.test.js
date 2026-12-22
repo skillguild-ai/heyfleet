@@ -1,13 +1,12 @@
-// Tests for the review round of PR 92 (issue 87, task 36.3): the Copilot
+// Tests of the Copilot
 // plugin's off-switch, plugins/copilot/scripts/gate.js, and its effect in the
 // permissionRequest and preToolUse hooks.
 //
-// Requirement: work/issue-87-copilot-hooks/interface-round2.md; the review,
-//   pull request 92 of the old repository
-//   (must-fix 1: a record that names the CLI in another YAML spelling;
-//   must-fix 2: the executable path must not be trimmed; should-fix: /bin/ps
-//   whatever PATH holds; permissionRequest with no sessionId stays as it is).
-// Spec: design.md "Copilot plugin" -> "Off-switch (desktop app only)".
+// Requirement:
+//   a record that names the CLI in another YAML spelling keeps it off;
+//   the executable path must not be trimmed; /bin/ps
+//   whatever PATH holds; permissionRequest with no sessionId goes by ancestry.
+// Spec: docs/design.md "Copilot plugin" -> "Off-switch (desktop app only)".
 // The record forms are in helpers.js. The `ps` answers are injected, but for
 // one real lookup in a child process.
 
@@ -50,7 +49,7 @@ async function readRecord(home, raw) {
 // ============================================================ 1. the record's client_name
 
 for (const [label, form] of READABLE_FORMS) {
-  test(`PR 92 client_name is read: ${label} (github/cli off, github/autopilot on)`, T, async (t) => {
+  test(`client_name is read: ${label} (github/cli off, github/autopilot on)`, T, async (t) => {
     const home = homeDir(t);
     assert.deepEqual(await readRecord(home, form('github/cli')), { name: 'github/cli', on: false });
     assert.deepEqual(await readRecord(home, form('github/autopilot')), { name: 'github/autopilot', on: true });
@@ -58,7 +57,7 @@ for (const [label, form] of READABLE_FORMS) {
 }
 
 for (const [label, form] of UNREAD_FORMS) {
-  test(`PR 92 client_name is named but not read, so '' and off: ${label}`, T, async (t) => {
+  test(`client_name is named but not read, so '' and off: ${label}`, T, async (t) => {
     const home = homeDir(t);
     for (const client of CLIENTS) {
       assert.deepEqual(await readRecord(home, form(client)), { name: '', on: false }, client);
@@ -67,7 +66,7 @@ for (const [label, form] of UNREAD_FORMS) {
 }
 
 for (const [label, form] of ABSENT_FORMS) {
-  test(`PR 92 no client_name in the record, so null and ancestry governs: ${label}`, T, async (t) => {
+  test(`no client_name in the record, so null and ancestry governs: ${label}`, T, async (t) => {
     const { hookOn } = await loadGate();
     const home = homeDir(t);
     for (const client of CLIENTS) {
@@ -77,13 +76,13 @@ for (const [label, form] of ABSENT_FORMS) {
   });
 }
 
-test('PR 92 a # with no blank before it belongs to a plain value', T, async (t) => {
+test('a # with no blank before it belongs to a plain value', T, async (t) => {
   const home = homeDir(t);
   assert.deepEqual(await readRecord(home, 'client_name: github/autopilot#x\n'), { name: 'github/autopilot#x', on: false });
 });
 
 for (const text of ['client_name : github/cli', '"client_name": github/cli']) {
-  test(`PR 92 a record with ${text} keeps permissionRequest and preToolUse off, and adds no ticket`, T, async (t) => {
+  test(`a record with ${text} keeps permissionRequest and preToolUse off, and adds no ticket`, T, async (t) => {
     const { permissionRequestFor } = await loadPermissionRequest();
     const { preToolUseFor } = await loadPreToolUse();
     const s = scratch(t, 'issue87-review-');
@@ -128,7 +127,7 @@ function fakeRun(answer) {
 // A procDir that does not exist: the ps road on every system.
 const noProc = (t) => path.join(scratch(t, 'issue87-review-').dir, 'no-proc');
 
-test('PR 92 exeOf and parentOf run exactly /bin/ps with their own arguments', T, async (t) => {
+test('exeOf and parentOf run exactly /bin/ps with their own arguments', T, async (t) => {
   const { exeOf, parentOf } = await loadGate();
   const procDir = noProc(t);
   const f = fakeRun((field) => (field === 'comm=' ? `${SHELL}\n` : '  400\n'));
@@ -139,7 +138,7 @@ test('PR 92 exeOf and parentOf run exactly /bin/ps with their own arguments', T,
   assert.deepEqual(f.calls, [['/bin/ps', ['-o', 'ppid=', '-p', '500']]]);
 });
 
-test('PR 92 exeOf removes only the final line ending of the ps answer', T, async (t) => {
+test('exeOf removes only the final line ending of the ps answer', T, async (t) => {
   const { exeOf } = await loadGate();
   const procDir = noProc(t);
   const cases = [
@@ -158,7 +157,7 @@ test('PR 92 exeOf removes only the final line ending of the ps answer', T, async
   }
 });
 
-test('PR 92 parentOf takes one whole number, blanks around it allowed, else null', T, async (t) => {
+test('parentOf takes one whole number, blanks around it allowed, else null', T, async (t) => {
   const { parentOf } = await loadGate();
   const procDir = noProc(t);
   const cases = [
@@ -188,7 +187,7 @@ async function onWith(procDir, run) {
   });
 }
 
-test('PR 92 processOn over the ps lookups: on for the exact app path, off for that path plus a space', T, async (t) => {
+test('processOn over the ps lookups: on for the exact app path, off for that path plus a space', T, async (t) => {
   const procDir = noProc(t);
   assert.equal(await onWith(procDir, fakeRun(psTree(APP)).run), true, 'the exact path');
   for (const app of [`${APP} `, ` ${APP}`, `${APP}\t`, `${APP}\n`]) {
@@ -196,7 +195,7 @@ test('PR 92 processOn over the ps lookups: on for the exact app path, off for th
   }
 });
 
-test('PR 92 a failing ps gives null from both lookups, and processOn is off', T, async (t) => {
+test('a failing ps gives null from both lookups, and processOn is off', T, async (t) => {
   const { exeOf, parentOf } = await loadGate();
   const procDir = noProc(t);
   const good = psTree(APP);
@@ -218,7 +217,7 @@ test('PR 92 a failing ps gives null from both lookups, and processOn is off', T,
   }
 });
 
-test('PR 92 the /proc road: the exe link unchanged, the ppid field of stat, and no ps', { ...T, skip: process.platform === 'win32' }, async (t) => {
+test('the /proc road: the exe link unchanged, the ppid field of stat, and no ps', { ...T, skip: process.platform === 'win32' }, async (t) => {
   const { exeOf, parentOf } = await loadGate();
   const { dir } = scratch(t, 'issue87-review-');
   const proc = (name, app) => {
@@ -242,7 +241,7 @@ test('PR 92 the /proc road: the exe link unchanged, the ppid field of stat, and 
   assert.deepEqual(calls, [], 'ps was not run');
 });
 
-test('PR 92 a procDir with no entry for the pid falls back to /bin/ps', T, async (t) => {
+test('a procDir with no entry for the pid falls back to /bin/ps', T, async (t) => {
   const { exeOf, parentOf } = await loadGate();
   const procDir = path.join(scratch(t, 'issue87-review-').dir, 'proc');
   fs.mkdirSync(path.join(procDir, '1'), { recursive: true }); // another pid only
@@ -256,7 +255,7 @@ test('PR 92 a procDir with no entry for the pid falls back to /bin/ps', T, async
   assert.equal(await onWith(procDir, f.run), true, 'processOn over the fallback');
 });
 
-test('PR 92 the real lookups work with an empty PATH', { ...T, skip: process.platform === 'win32' }, () => {
+test('the real lookups work with an empty PATH', { ...T, skip: process.platform === 'win32' }, () => {
   const code = `
     const { exeOf, parentOf } = await import(${JSON.stringify(pathToFileURL(path.join(scriptsDir, 'gate.js')).href)});
     console.log(JSON.stringify({ exe: exeOf(process.pid), parent: parentOf(process.pid), ppid: process.ppid }));
@@ -271,7 +270,7 @@ test('PR 92 the real lookups work with an empty PATH', { ...T, skip: process.pla
   assert.equal(path.basename(got.exe ?? ''), path.basename(process.execPath), `exeOf gave ${got.exe}`);
 });
 
-test('PR 92 processOn calls injected lookups with the pid alone', T, async () => {
+test('processOn calls injected lookups with the pid alone', T, async () => {
   const { processOn } = await loadGate();
   const app = appAncestry();
   const counts = [];
@@ -282,7 +281,7 @@ test('PR 92 processOn calls injected lookups with the pid alone', T, async () =>
 
 // ============================================================ 3. permissionRequest with no sessionId
 
-test('PR 92 permissionRequest with no sessionId, or one that is not a UUID, goes by ancestry', T, async (t) => {
+test('permissionRequest with no sessionId, or one that is not a UUID, goes by ancestry', T, async (t) => {
   const { permissionRequestFor } = await loadPermissionRequest();
   const home = homeDir(t);
   // A record at the path the non-UUID id would name: it is not read.

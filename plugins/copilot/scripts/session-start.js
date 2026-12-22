@@ -1,5 +1,5 @@
 // The Copilot plugin's sessionStart hook: the hint when a chat starts or
-// resumes (design.md "Copilot plugin", "Wake-off and fallback"). Copilot drops
+// resumes (docs/design.md "Copilot plugin", "Wake-off and fallback"). Copilot drops
 // a command userPromptSubmitted hook's output, so this is the plugin's only
 // hint. A chat that holds an identity (core/chats.js, set by whoami) claims,
 // for this chat (the hook's sessionId), the current notices the routing gives

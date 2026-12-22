@@ -5,6 +5,7 @@
   "description": "Messages between your AI agents in different apps, on one computer or several. Each app is good at something of its own; send a job to the app that fits (Claude Code, Codex, Orca, Antigravity, GitHub Copilot) over Google Pub/Sub. On only in the Codex app.",
   "homepage": "https://github.com/skillguild-ai/heyfleet",
   "repository": "https://github.com/skillguild-ai/heyfleet",
+  "license": "MIT",
   "extensions": {
     "com.openai": {
       "interface": {

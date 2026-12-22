@@ -1,7 +1,8 @@
-// Independent acceptance tests for issue 142 (updated for PR 151 review):
-// "Stop open apps when setup changes the address (person or machine)"
+// Tests that open apps stop when setup changes the address (person or
+// machine). Written by another author than the code.
 //
-// Requirements covered (from feedback-1.md, openspec delta spec, and interface.md):
+// Requirements covered (spec identity-and-friends "Open apps stop when setup
+// changes the address"):
 //   1. core/pubsub.js `topicsReader(dir, initialConfig)`:
 //      - Throws Error with code 'HEYFLEET_CONFIG_CHANGED' and plain-words
 //        advice `quit <App> and open it again` (naming Claude, Codex, Orca,
@@ -47,7 +48,7 @@
 //        restart note.
 //      - Concurrent setups: emits the note ONLY when this run actually replaced
 //        the on-disk `config.json` with another address.
-//      - Combines cleanly with issue 138's 403 unchecked-topic note.
+//      - Combines cleanly with the note on an unchecked topic (HTTP 403).
 
 import { test, describe } from 'node:test';
 import assert from 'node:assert/strict';
@@ -218,8 +219,8 @@ function assertRestartNote(note, { what = 'restart note', app = 'Codex', expecte
 
 // ============================================================ 1. core/pubsub.js topicsReader
 
-describe('Issue 142.1: core/pubsub.js topicsReader detects address and config changes', () => {
-  test('142.1a throws HEYFLEET_CONFIG_CHANGED when machine or person changes, is removed, becomes blank, or is added where missing', async (t) => {
+describe('core/pubsub.js topicsReader detects address and config changes', () => {
+  test('throws HEYFLEET_CONFIG_CHANGED when machine or person changes, is removed, becomes blank, or is added where missing', async (t) => {
     const cases = [
       ['machine changed', {}, { machine: 'mac-b' }, /address|machine/i],
       ['person changed', {}, { person: 'alice' }, /address|person/i],
@@ -252,7 +253,7 @@ describe('Issue 142.1: core/pubsub.js topicsReader detects address and config ch
     }
   });
 
-  test('142.1a-apps names the app in "quit <App> and open it again" for all five harnesses, and "the app" when unknown or omitted', (t) => {
+  test('names the app in "quit <App> and open it again" for all five harnesses, and "the app" when unknown or omitted', (t) => {
     const cases = [
       ...Object.entries(APP_BY_HARNESS),
       ['unknown-harness', 'the app'],
@@ -279,7 +280,7 @@ describe('Issue 142.1: core/pubsub.js topicsReader detects address and config ch
     }
   });
 
-  test('142.1b throws HEYFLEET_CONFIG_CHANGED when project, account, or robot changes in config.json', (t) => {
+  test('throws HEYFLEET_CONFIG_CHANGED when project, account, or robot changes in config.json', (t) => {
     const cases = [
       ['project changed', { project: 'other-project' }, /project/i],
       ['account changed', { account: OTHER }, /account/i],
@@ -306,7 +307,7 @@ describe('Issue 142.1: core/pubsub.js topicsReader detects address and config ch
     }
   });
 
-  test('142.1c harmless config variations (case/whitespace, fallback/topic-only edits with same names) do NOT throw', (t) => {
+  test('harmless config variations (case/whitespace, fallback/topic-only edits with same names) do NOT throw', (t) => {
     // 1. Different letter case and surrounding whitespace on person and machine
     {
       const s = scratch(t, 'issue142-tr-case-');
@@ -335,7 +336,7 @@ describe('Issue 142.1: core/pubsub.js topicsReader detects address and config ch
     }
   });
 
-  test('142.1d unreadable or corrupt config.json throws cleanly without quoting raw file contents', (t) => {
+  test('unreadable or corrupt config.json throws cleanly without quoting raw file contents', (t) => {
     const s = scratch(t, 'issue142-tr-bad-');
     const initial = writeConfig(s.dir, baseConfig());
     const readTopics = topicsReader(s.dir, initial);
@@ -354,15 +355,15 @@ describe('Issue 142.1: core/pubsub.js topicsReader detects address and config ch
 
 // ============================================================ 2. core/mailroom.js startMailroom
 
-describe('Issue 142.2: running mailroom stops on person or machine change without republishing old address', () => {
-  // Point 5: a REAL card refresh becomes due AFTER config.json changes (NO kick(),
+describe('running mailroom stops on person or machine change without republishing old address', () => {
+  // A REAL card refresh becomes due AFTER config.json changes (NO kick(),
   // pollMs longer than refresh delay so startCardRefresh's own tick() fires first).
   for (const [label, patch, newAddress, storeNewerCard, causePattern] of [
     ['machine changes mac-a -> mac-b (with newer card stored)', { machine: 'mac-b' }, 'owner/mac-b/codex', true, /address|machine/i],
     ['machine changes mac-a -> mac-b (without newer card stored)', { machine: 'mac-b' }, 'owner/mac-b/codex', false, /address|machine/i],
     ['person changes owner -> alice (with newer card stored)', { person: 'alice' }, 'alice/mac-a/codex', true, /address|person/i],
   ]) {
-    test(`142.2a startMailroom: when ${label} and a real card refresh becomes due, publishes no old-address card, stops Pub/Sub, releases lease, enters standby, and reports quit advice`, T, async (t) => {
+    test(`startMailroom: when ${label} and a real card refresh becomes due, publishes no old-address card, stops Pub/Sub, releases lease, enters standby, and reports quit advice`, T, async (t) => {
       const s = scratch(t, 'issue142-mr-refresh-');
       const initial = writeConfig(s.dir, baseConfig());
       const storeFile = path.join(s.dir, 'store.db');
@@ -441,7 +442,7 @@ describe('Issue 142.2: running mailroom stops on person or machine change withou
       }
 
       // Wait for startCardRefresh's scheduled tick (~180 ms) to trigger either
-      // standby+error (repaired) or a directory publish (pre-repair bug) — well
+      // standby+error (right) or a directory publish (the bug) — well
       // before pollMs (5000 ms).
       await waitFor(
         () =>
@@ -479,7 +480,7 @@ describe('Issue 142.2: running mailroom stops on person or machine change withou
     });
   }
 
-  test('142.2a-missing startMailroom stops when machine or person is removed or added where missing before', T, async (t) => {
+  test('startMailroom stops when machine or person is removed or added where missing before', T, async (t) => {
     for (const [label, startOver, patch, causePattern] of [
       ['machine removed from config.json', {}, { machine: undefined }, /address|machine/i],
       ['person removed from config.json', {}, { person: undefined }, /address|person/i],
@@ -543,7 +544,7 @@ describe('Issue 142.2: running mailroom stops on person or machine change withou
     }
   });
 
-  test('142.2a-tick startMailroom: changing machine in config.json stops mailroom on next loop tick even without kick or new stored card', T, async (t) => {
+  test('startMailroom: changing machine in config.json stops mailroom on next loop tick even without kick or new stored card', T, async (t) => {
     const s = scratch(t, 'issue142-mr-tick-');
     const initial = writeConfig(s.dir, baseConfig());
     const storeFile = path.join(s.dir, 'store.db');
@@ -608,7 +609,7 @@ describe('Issue 142.2: running mailroom stops on person or machine change withou
     assertRestartMessage(cfgErr.message, { what: 'mailroom loop tick onError', app: 'Codex', causePattern: /address|machine/i });
   });
 
-  test('142.2b startMailroom: harmless config variations keep mailroom active, lease held, and zero errors', T, async (t) => {
+  test('startMailroom: harmless config variations keep mailroom active, lease held, and zero errors', T, async (t) => {
     for (const [label, startCfg, updatedCfg] of [
       [
         'case and surrounding spaces in person/machine',
@@ -675,7 +676,7 @@ describe('Issue 142.2: running mailroom stops on person or machine change withou
 
 // ============================================================ 3. core/tools.js createTools with checkConfig
 
-describe('Issue 142.3: core/tools.js createTools refuses whoami and send when checkConfig fails', () => {
+describe('core/tools.js createTools refuses whoami and send when checkConfig fails', () => {
   function toolsCtx(t, { startCfg = baseConfig(), address = ADDRESS_A, useCheckConfig = true, submitTimeoutMs = 200 } = {}) {
     const ctx = setupStore(t, { prefix: 'issue142-tools-', acquire: false });
     const initial = writeConfig(ctx.s.dir, startCfg);
@@ -697,7 +698,7 @@ describe('Issue 142.3: core/tools.js createTools refuses whoami and send when ch
     return { ...ctx, dir: ctx.s.dir, initial, tools, kicks };
   }
 
-  test('142.3a whoami and send (identified, temporary, and retry) refuse after machine/person change (including missing <-> present) or project/account/robot change', T, async (t) => {
+  test('whoami and send (identified, temporary, and retry) refuse after machine/person change (including missing <-> present) or project/account/robot change', T, async (t) => {
     const cases = [
       ['machine change', {}, { machine: 'mac-b' }, /address|machine/i],
       ['person change', {}, { person: 'alice' }, /address|person/i],
@@ -784,7 +785,7 @@ describe('Issue 142.3: core/tools.js createTools refuses whoami and send when ch
     }
   });
 
-  test('142.3b unreadable or invalid config.json causes whoami and send to refuse cleanly without quoting raw file contents', T, async (t) => {
+  test('unreadable or invalid config.json causes whoami and send to refuse cleanly without quoting raw file contents', T, async (t) => {
     for (const [label, corrupt] of [
       ['corrupt JSON', (dir) => fs.writeFileSync(path.join(dir, 'config.json'), `{ not json "${RAW_SECRET_MARKER}"`, { mode: 0o600 })],
       ['deleted config.json', (dir) => fs.unlinkSync(path.join(dir, 'config.json'))],
@@ -819,7 +820,7 @@ describe('Issue 142.3: core/tools.js createTools refuses whoami and send when ch
     }
   });
 
-  test('142.3c harmless config variations and omitted checkConfig keep whoami and send working', T, async (t) => {
+  test('harmless config variations and omitted checkConfig keep whoami and send working', T, async (t) => {
     // Harmless variations with checkConfig
     const ctx = toolsCtx(t, { submitTimeoutMs: 2000 });
     const h = fakeHolder(ctx.s, ctx.store, async (row) => ({ status: 'published', messageId: row.payload.messageId }));
@@ -849,7 +850,7 @@ describe('Issue 142.3: core/tools.js createTools refuses whoami and send when ch
 
 // ============================================================ 4. core/setup.js & core/cli.js
 
-describe('Issue 142.4: setup and CLI restart note on address change', { skip: SKIP }, () => {
+describe('setup and CLI restart note on address change', { skip: SKIP }, () => {
   async function cli(w, argv, extra = {}) {
     const stdout = sink();
     const stderr = sink();
@@ -857,7 +858,7 @@ describe('Issue 142.4: setup and CLI restart note on address change', { skip: SK
     return { code, out: stdout.text, err: stderr.text, outLines: stdout.lines, errLines: stderr.lines };
   }
 
-  test('142.4a changing --machine, --person, both, or filling in missing person/machine on an existing setup returns one restart note naming the app and CLI prints note: on stdout', async (t) => {
+  test('changing --machine, --person, both, or filling in missing person/machine on an existing setup returns one restart note naming the app and CLI prints note: on stdout', async (t) => {
     const cases = [
       ['--machine changed', { machine: 'mac-b' }, ['--machine', 'mac-b'], 'owner/mac-b/codex'],
       ['--person changed', { person: 'alice' }, ['--person', 'alice'], 'alice/mac-mini/codex'],
@@ -895,7 +896,7 @@ describe('Issue 142.4: setup and CLI restart note on address change', { skip: SK
       });
     }
 
-    // Point 1: existing config.json omitting person or machine (or both) counts as a change when setup fills it in
+    // An existing config.json omitting person or machine (or both) counts as a change when setup fills it in
     for (const [label, omitKeys] of [
       ['existing config omitting person filled in', ['person']],
       ['existing config omitting machine filled in', ['machine']],
@@ -916,7 +917,7 @@ describe('Issue 142.4: setup and CLI restart note on address change', { skip: SK
       });
     }
 
-    // Point 3: all five harnesses name their own app in setup's restart note
+    // All five harnesses name their own app in setup's restart note
     for (const [harness, app] of Object.entries(APP_BY_HARNESS)) {
       await t.test(`app name for harness=${harness} (${app})`, async (st) => {
         const w = world(st);
@@ -938,7 +939,7 @@ describe('Issue 142.4: setup and CLI restart note on address change', { skip: SK
     }
   });
 
-  test('142.4b no restart note on fresh setup, interrupted setup without config.json, Phase 1 failure, repeat same names, or non-address changes', async (t) => {
+  test('no restart note on fresh setup, interrupted setup without config.json, Phase 1 failure, repeat same names, or non-address changes', async (t) => {
     await t.test('interrupted setup (identity.json exists, no config.json yet)', async (st) => {
       const w = world(st);
       loadOrCreateIdentity(w.dir('codex'));
@@ -1003,7 +1004,7 @@ describe('Issue 142.4: setup and CLI restart note on address change', { skip: SK
     });
   });
 
-  test('142.4c issue 138 403 unchecked-topic note works alongside the address-change restart note in the same run', async (t) => {
+  test('the note on an unchecked topic (HTTP 403) works alongside the address-change restart note in the same run', async (t) => {
     const w = world(t);
     assert.equal((await setup({ harness: 'codex', ...w.deps() })).ok, true);
 
@@ -1023,7 +1024,7 @@ describe('Issue 142.4: setup and CLI restart note on address change', { skip: SK
     assertNoSecrets(res.out, 'combined CLI output');
   });
 
-  test('142.4d Phase 2 failure after writing config.json still emits the restart note on stderr in CLI', async (t) => {
+  test('Phase 2 failure after writing config.json still emits the restart note on stderr in CLI', async (t) => {
     const w = world(t);
     assert.equal((await setup({ harness: 'codex', ...w.deps() })).ok, true);
 
@@ -1036,8 +1037,8 @@ describe('Issue 142.4: setup and CLI restart note on address change', { skip: SK
     assertNoSecrets(res.out + res.err, 'Phase 2 failure output');
   });
 
-  // Point 4: Two concurrent setups on an already-set-up identity
-  test('142.4e concurrent setups: restart note is emitted only when this run actually replaced config.json with another address', async (t) => {
+  // Two concurrent setups on an already-set-up identity
+  test('concurrent setups: restart note is emitted only when this run actually replaced config.json with another address', async (t) => {
     // Helper that pauses Setup 1 on its first Phase 1 getTopic call until released.
     function pausedMakePubSub(baseMakePubSub) {
       const enteredPhase1 = deferred();

@@ -1,4 +1,4 @@
-// cleanText(): the one shared guard against hidden characters (design.md,
+// cleanText(): the one shared guard against hidden characters (docs/design.md,
 // "Guard against poisoning"). It removes C0/C1 controls except "\n" (DEL
 // U+007F included), zero-width U+200B-U+200F and U+2060, direction controls
 // U+202A-U+202E and U+2066-U+2069, U+FEFF, variation selectors U+FE00-U+FE0F

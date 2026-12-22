@@ -1,12 +1,11 @@
-// Tests for issue #9.3 (second half): the outbox from tools to the holder,
+// Tests of core/outbox.js: the outbox from tools to the holder,
 // with send waiting for its result.
-// Spec: design.md "Mailroom: one per identity" (outbox bullet): only the
+// Spec: docs/design.md "Mailroom: one per identity" (outbox bullet): only the
 //   holder talks to Google; tools in other processes write to an `outbox`
 //   table; the holder publishes from it and writes back the result; `send`
 //   waits up to 10 s for that result. Lease bullet: before every commit the
 //   holder checks the generation; a holder that lost it commits nothing.
-// design.md "On each machine": outbox (request id, kind, payload, status, result).
-// Interface: work/issue-9-store/interface.md, core/outbox.js.
+// docs/design.md "On each machine": outbox (request id, kind, payload, status, result).
 // Not tested: the 10 s default wait of submit and waitForResult. Checking it
 // costs a 10 s test; the same timeout path is tested with a short timeoutMs.
 
@@ -49,7 +48,7 @@ function stalePair(s) {
 
 // ---- enqueue ----
 
-// interface: enqueue returns a random request id of 32 lowercase hex characters.
+// enqueue returns a random request id of 32 lowercase hex characters.
 test('enqueue returns a random 32-hex request id', (t) => {
   const s = scratch(t);
   const store = open(s);
@@ -60,7 +59,7 @@ test('enqueue returns a random 32-hex request id', (t) => {
   assert.notEqual(r1, r2);
 });
 
-// interface: kind must be a non-empty string, else TypeError.
+// kind must be a non-empty string, else TypeError.
 test('enqueue refuses a missing, empty or non-string kind', (t) => {
   const s = scratch(t);
   const store = open(s);
@@ -71,7 +70,7 @@ test('enqueue refuses a missing, empty or non-string kind', (t) => {
 
 // ---- holder side, one process ----
 
-// interface: runOutbox hands each pending row to handler, oldest first, once; returns the count.
+// runOutbox hands each pending row to handler, oldest first, once; returns the count.
 test('runOutbox hands pending rows over oldest first, each once', async (t) => {
   const s = scratch(t);
   const store = open(s);
@@ -86,7 +85,7 @@ test('runOutbox hands pending rows over oldest first, each once', async (t) => {
 
   const seen = [];
   const n = await runOutbox(lease, async (req) => {
-    // Issue 14 adds `created` to what the handler gets; it is tested below.
+    // The handler also gets `created`; it is tested below.
     seen.push({ requestId: req.requestId, kind: req.kind, payload: req.payload });
     return { handled: req.requestId };
   });
@@ -103,7 +102,7 @@ test('runOutbox hands pending rows over oldest first, each once', async (t) => {
   assert.equal(again, 0, 'rows already done are not handed over again');
 });
 
-// interface: the holder writes back the result; waitForResult returns { status: 'done', result }.
+// the holder writes back the result; waitForResult returns { status: 'done', result }.
 test('waitForResult returns the result the holder wrote', async (t) => {
   const s = scratch(t);
   const store = open(s);
@@ -115,7 +114,7 @@ test('waitForResult returns the result the holder wrote', async (t) => {
   assert.deepEqual(out, { status: 'done', result: { published: true, n: 1 } });
 });
 
-// interface: if handler throws, the row stays pending and the error is rethrown.
+// if handler throws, the row stays pending and the error is rethrown.
 test('a handler that throws leaves the row pending for a later run', async (t) => {
   const s = scratch(t);
   const store = open(s);
@@ -133,7 +132,7 @@ test('a handler that throws leaves the row pending for a later run', async (t) =
   assert.deepEqual(await waitForResult(store, id, { timeoutMs: 1000, pollMs: 20 }), { status: 'done', result: 'ok' });
 });
 
-// interface: runOutbox with a lost lease throws HEYFLEET_LEASE_LOST without calling handler.
+// runOutbox with a lost lease throws HEYFLEET_LEASE_LOST without calling handler.
 test('runOutbox with a lost lease does not call the handler', async (t) => {
   const s = scratch(t);
   const { storeA, storeB, a, b } = stalePair(s);
@@ -151,7 +150,7 @@ test('runOutbox with a lost lease does not call the handler', async (t) => {
   assert.deepEqual(await waitForResult(storeB, id, { timeoutMs: 1000, pollMs: 20 }), { status: 'done', result: 'by B' });
 });
 
-// design.md lease bullet: check before every commit; interface: a lease lost by
+// docs/design.md lease bullet: check before every commit; a lease lost by
 // the time of the commit leaves the result unwritten and the row pending.
 test('a lease lost while the handler runs writes no result', async (t) => {
   const s = scratch(t);
@@ -180,7 +179,7 @@ test('a lease lost while the handler runs writes no result', async (t) => {
 
 // ---- waiting ----
 
-// interface: unknown requestId -> { status: 'timeout' } after timeoutMs.
+// unknown requestId -> { status: 'timeout' } after timeoutMs.
 test('waitForResult on an unknown request times out after timeoutMs', async (t) => {
   const s = scratch(t);
   const store = open(s);
@@ -193,7 +192,7 @@ test('waitForResult on an unknown request times out after timeoutMs', async (t) 
   assert.ok(took < timeoutMs + 1000, `did not hang (${took} ms)`);
 });
 
-// design.md: send waits for the holder's result; interface: submit with no holder -> timeout after timeoutMs.
+// docs/design.md: send waits for the holder's result; submit with no holder -> timeout after timeoutMs.
 test('submit with no holder returns timeout after about timeoutMs', async (t) => {
   const s = scratch(t);
   const store = open(s);
@@ -208,7 +207,7 @@ test('submit with no holder returns timeout after about timeoutMs', async (t) =>
   assert.ok(took < timeoutMs + 1000, `did not hang (${took} ms)`);
 });
 
-// design.md outbox bullet: a tool in another process writes to the outbox,
+// docs/design.md outbox bullet: a tool in another process writes to the outbox,
 // the holder handles it and writes back the result; send gets it.
 test('submit from one process gets the result of the holder in another process', async (t) => {
   const s = scratch(t);
@@ -231,7 +230,6 @@ test('submit from one process gets the result of the holder in another process',
   assert.ok(took < 2000, `the result came well inside the timeout (${took} ms of ${timeoutMs})`);
 });
 
-// Review of PR 25, finding 2; interface "Changes after the review round", item 2:
 // runOutbox pins the generation it started with. The same Lease object loses
 // the lease and takes it again (a new generation) while an old handler is
 // still running; that old result must not be written.
@@ -271,7 +269,6 @@ test('a drain from an older generation writes nothing after the same Lease took 
   assert.deepEqual(await waitForResult(storeA, id, { timeoutMs: 1000, pollMs: 20 }), { status: 'done', result: 'new generation' });
 });
 
-// Review of PR 25, finding 3; interface "Changes after the review round", item 3:
 // one drain per lease at a time; a second runOutbox while one runs returns 0
 // at once; each request reaches the handler once; the counts add up.
 test('two runOutbox calls at once on one Lease hand each request over once', async (t) => {
@@ -300,14 +297,14 @@ test('two runOutbox calls at once on one Lease hand each request over once', asy
   }
 });
 
-// ---- issue 14: DEFER, and `created` for the handler ----
-// Interface: work/issue-14-tools/interface.md section 1. A handler may return
+// ---- DEFER, and `created` for the handler ----
+// A handler may return
 // DEFER: the row stays pending, the same drain goes on with the next pending
 // row, a later drain hands the deferred row over again, and deferred rows are
 // not counted. The handler gets { requestId, kind, payload, created }, created
 // being the row's `created` column in ms.
 
-test('issue 14: the handler gets the row created time in ms', async (t) => {
+test('the handler gets the row created time in ms', async (t) => {
   const { addFriend } = await import('../../core/friends.js');
   const { cardKeys } = await import('../../core/directory.js');
   const { friendCodeRaw } = await import('../../core/friend-code.js');
@@ -336,7 +333,7 @@ test('issue 14: the handler gets the row created time in ms', async (t) => {
   assert.equal(seen[1].created, T, 'the created column of a row friends.js queued');
 });
 
-test('issue 14: DEFER leaves the row pending and the drain goes on with the next row', async (t) => {
+test('DEFER leaves the row pending and the drain goes on with the next row', async (t) => {
   const { DEFER } = await import('../../core/outbox.js');
   assert.ok(DEFER !== undefined && DEFER !== null, 'outbox.js exports DEFER');
   const s = scratch(t, 'issue14-');
@@ -371,7 +368,7 @@ test('issue 14: DEFER leaves the row pending and the drain goes on with the next
   assert.deepEqual(await waitForResult(store, ids[1], { timeoutMs: 1000, pollMs: 20 }), { status: 'done', result: 'done 2 later' });
 });
 
-test('issue 14: a drain where every row defers ends and returns 0', async (t) => {
+test('a drain where every row defers ends and returns 0', async (t) => {
   const { DEFER } = await import('../../core/outbox.js');
   const s = scratch(t, 'issue14-');
   const store = open(s);
@@ -388,7 +385,7 @@ test('issue 14: a drain where every row defers ends and returns 0', async (t) =>
   assert.deepEqual(rows, ['pending', 'pending']);
 });
 
-test('issue 14: a row queued during a drain behind a deferred row is handed over in the same drain', async (t) => {
+test('a row queued during a drain behind a deferred row is handed over in the same drain', async (t) => {
   const { DEFER } = await import('../../core/outbox.js');
   const s = scratch(t, 'issue14-');
   const store = open(s);
@@ -410,8 +407,8 @@ test('issue 14: a row queued during a drain behind a deferred row is handed over
   assert.deepEqual(await waitForResult(store, later, { timeoutMs: 1000, pollMs: 20 }), { status: 'done', result: 'sent' });
 });
 
-// ---- inCommit (issue 14 review round, R3) ----
-// work/issue-14-tools/interface-round2.md R3: a handler may return
+// ---- inCommit ----
+// A handler may return
 // inCommit(fn). Inside the drain's own pinned result commit, the drain checks
 // the row is still pending; only then it runs fn(store) and writes its return
 // value as the row's result. If the row is no longer pending, fn does not run
@@ -423,7 +420,7 @@ const resultOf = (store, id) => {
 };
 const stateOf = (store, key) => store.getState(key);
 
-test('issue 14 R3: inCommit runs fn once inside the result commit and writes its return value as the result', async (t) => {
+test('inCommit runs fn once inside the result commit and writes its return value as the result', async (t) => {
   const s = scratch(t);
   const store = open(s);
   const lease = holderLease(s, store);
@@ -443,7 +440,7 @@ test('issue 14 R3: inCommit runs fn once inside the result commit and writes its
   assert.equal(stateOf(store, 'in-commit-wrote'), 'yes', "fn's writes are committed");
 });
 
-test('issue 14 R3: a row cancelled before the commit: fn does not run and nothing is written', async (t) => {
+test('inCommit: a row cancelled before the commit: fn does not run and nothing is written', async (t) => {
   const s = scratch(t);
   const store = open(s);
   const lease = holderLease(s, store);
@@ -468,7 +465,7 @@ test('issue 14 R3: a row cancelled before the commit: fn does not run and nothin
   assert.deepEqual(resultOf(store, next), { status: 'done', result: { status: 'added' } }, 'the drain went on');
 });
 
-test('issue 14 R3: a lease lost before the commit: fn does not run, nothing is written, and the row stays pending', async (t) => {
+test('inCommit: a lease lost before the commit: fn does not run, nothing is written, and the row stays pending', async (t) => {
   const s = scratch(t);
   const { storeA, storeB, a, b } = stalePair(s);
   assert.equal(a.tryAcquire(), true);
@@ -493,7 +490,7 @@ test('issue 14 R3: a lease lost before the commit: fn does not run, nothing is w
   assert.deepEqual(resultOf(storeB, id), { status: 'done', result: { status: 'by B' } });
 });
 
-test('issue 14 R3: a drain whose Lease took the lease again under a new generation does not run fn', async (t) => {
+test('inCommit: a drain whose Lease took the lease again under a new generation does not run fn', async (t) => {
   const s = scratch(t);
   const { storeA, a, b } = stalePair(s);
   assert.equal(a.tryAcquire(), true);

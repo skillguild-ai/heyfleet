@@ -1,6 +1,6 @@
-// Shared helpers for the issue 15.1 tests (the Claude Code plugin). Not a test
-// file (no .test.js suffix). Written from work/issue-15-claude/interface.md,
-// issue 15 and the spec only; the plugin's code is not read.
+// Shared helpers for the tests of the Claude Code plugin. Not a test
+// file (no .test.js suffix). Written from the spec only; the plugin's code is
+// not read.
 //
 // A home folder is set up by hand, as `heyfleet setup` leaves it (the shape
 // test/core/tool-server.test.js uses): <home>/.heyfleet/claude-code/ with
@@ -63,7 +63,7 @@ export const QUIET_MAILROOM = { takeoverMs: 600_000, renewMs: 60_000, acquireEve
 
 export const ON_ENV = Object.freeze({ CLAUDE_CODE_ENTRYPOINT: 'claude-desktop' });
 
-// Every environment in which the plugin must be off (interface "pluginOn"; spec
+// Every environment in which the plugin must be off (pluginOn; spec
 // harness-plugins "Claude Code plugin in the desktop app only").
 export const OFF_ENVS = [
   ['CLAUDE_CODE_ENTRYPOINT=orca', { CLAUDE_CODE_ENTRYPOINT: 'orca' }],
@@ -98,7 +98,7 @@ export const storeFile = (home) => path.join(agentDir(home), 'store.db');
 
 // A home set up for claude-code with identity A. `friend`: B is made a friend
 // in store.db (store.db then exists, closed, with no -wal/-shm left).
-// `config`: extra config.json fields (issue 43: `botFather`).
+// `config`: extra config.json fields (such as `fallback`).
 export function makeHome(t, { prefix = 'issue15-', friend = true, base = Date.now(), config = {} } = {}) {
   const s = scratch(t, prefix);
   const home = path.join(s.dir, 'home');
@@ -188,7 +188,7 @@ export function holdStore(ctx, { first = 1 } = {}) {
     store,
     lease,
     // Stores one notice from B (a friend) to `bot` (and chat name `chat`,
-    // issue 43; '' = none); returns its message id (hex). `replyTo`: the
+    // '' = none); returns its message id (hex). `replyTo`: the
     // notice's reply-to address (the helper's default when not given).
     async put({ bot = 'kb', chat = '', replyTo, wake = false, body, created = Date.now() - MINUTE, expires = Date.now() + DAY, now = Date.now() } = {}) {
       n += 1;
@@ -270,9 +270,9 @@ export const hintText = (bot, n) => `heyfleet: ${n} unread for ${bot}`;
 export const promptHint = (bot, n) =>
   JSON.stringify({ hookSpecificOutput: { hookEventName: 'UserPromptSubmit', additionalContext: hintText(bot, n) } });
 
-// ------------------------------------------------------------ chat identity (issue 43)
+// ------------------------------------------------------------ chat identity
 
-// Issue 43 interface: only whoami with a bot sets a chat's identity; the tool
+// Only whoami with a bot sets a chat's identity; the tool
 // server learns the calling chat from a ticket that the PreToolUse hook
 // chatHook puts into the call's input as chat_ticket.
 
@@ -369,7 +369,7 @@ export async function timed(fn) {
   return { value, ms: Date.now() - t0 };
 }
 
-// ------------------------------------------------------------ the test's clock (issue 106)
+// ------------------------------------------------------------ the test's clock
 
 // Turns of the event loop: setImmediate stays real under Node's mock timers.
 export const turn = () => new Promise((resolve) => setImmediate(resolve));

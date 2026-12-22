@@ -1,6 +1,6 @@
-// Tests for issue 14 (14.1): the record of the last card publish, shared by
+// Tests of the record of the last card publish, shared by
 // `heyfleet setup` and the mailroom (core/directory.js).
-// Interface: work/issue-14-tools/interface.md section 3a: recordPublishedCard
+// Interface: recordPublishedCard
 //   writes store.setState('card-published', JSON of { project, address,
 //   account, code }); publishedCard reads it back, or null when none or
 //   unreadable; publishCard, refreshCard and startCardRefresh take an optional

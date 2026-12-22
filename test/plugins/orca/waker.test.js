@@ -1,21 +1,21 @@
-// Tests for the Orca plugin's wake (issue 17.1): plugins/orca/lib/waker.js
+// Tests for the Orca plugin's wake: plugins/orca/lib/waker.js
 // CHANNEL, wakeDue, startWaker.
-// Requirement: work/issue-17-orca-plugin/interface.md
-//   D2 a notice routed to a bot's home goes to its Home Chat (deliver with
-//      chatId null); claims and attempts for home are keyed orca-home:<bot>;
-//      a notice for a name that is no Orca bot goes to Bot Father's home;
-//   AC7 each current wake-on notice is delivered once to the chat the routing
-//      picks, with the inbox wrapping of that notice as text;
-//   AC8 delivered -> read; refused or failed -> unread, claim released;
-//      uncertain -> unread, claim kept, one log line; never twice to the same
-//      chat (attempts per message, chat and channel);
-//   AC9 never wake-off, expired or non-friend notices; nothing without the
-//      lease; AC10 a named chat of a bot that is no Orca bot: failed,
-//      released, unread. startWaker runs syncHomes and wakeDue each round.
-// Spec: specs/harness-plugins/spec.md "Orca plugin is Orca's mailroom"
+// Requirement:
+//   - a notice routed to a bot's home goes to its Home Chat (deliver with
+//     chatId null); claims and attempts for home are keyed orca-home:<bot>;
+//     a notice for a name that is no Orca bot goes to the fallback's home;
+//   - each current wake-on notice is delivered once to the chat the routing
+//     picks, with the inbox wrapping of that notice as text;
+//   - delivered -> read; refused or failed -> unread, claim released;
+//     uncertain -> unread, claim kept, one log line; never twice to the same
+//     chat (attempts per message, chat and channel);
+//   - never wake-off, expired or non-friend notices; nothing without the
+//     lease; a named chat of a bot that is no Orca bot: failed,
+//     released, unread. startWaker runs syncHomes and wakeDue each round.
+// Spec: openspec/specs/harness-plugins/spec.md "Orca plugin is Orca's mailroom"
 //   (scenarios "Notice to an Orca bot", "Notice to a named Orca chat", "Orca
-//   mail refused", "Orca send result unreadable"); specs/message-delivery
-//   "Routing on the receiving side"; design.md the normative rules under the
+//   mail refused", "Orca send result unreadable"); openspec/specs/message-delivery
+//   "Routing on the receiving side"; docs/design.md the normative rules under the
 //   wake table.
 //
 // Notices are stored through receiveBatch in a real store (helpers
@@ -38,7 +38,7 @@ import { Lease } from '../../../core/lease.js';
 import { scratch, waitFor, sleep } from '../../core/helpers/procs.js';
 import { C, T0, MINUTE, HOUR } from '../../core/helpers/messages.js';
 import {
-  KB_ID, BF_ID, OPS_ID, KX_ID, OWN_S, OWN2_S, WRAP,
+  KB_ID, HELPER_ID, OPS_ID, KX_ID, OWN_S, OWN2_S, WRAP,
   orcaStore, holdHome, announcedRows, messageState,
 } from './helpers.js';
 
@@ -48,11 +48,11 @@ const GONE = OWN2_S; // the Orca chat id that holds gone/review (no Orca bot "go
 
 const bot = (name, id) => ({ name, id, path: `/Users/someone/.orca/bots/${name}` });
 const KB = bot('kb', KB_ID);
-const BF = bot('bot-father', BF_ID);
+const HELPER = bot('shop-helper', HELPER_ID);
 const OPS = bot('ops', OPS_ID);
 const KX = bot('kx', KX_ID);
 
-function world(t, { bots = [KB, BF, OPS] } = {}) {
+function world(t, { bots = [KB, HELPER, OPS] } = {}) {
   const s = scratch(t, 'orca-wake-');
   const home = path.join(s.dir, 'home');
   const ctx = orcaStore(s, home);
@@ -74,10 +74,10 @@ function world(t, { bots = [KB, BF, OPS] } = {}) {
 const byId = (a, b) => a.messageId.localeCompare(b.messageId);
 const announced = (store, id, chat) => announcedRows(store).some((r) => r.message_id === id && r.chat_id === chat);
 
-// ------------------------------------------------------------ AC7: where it goes, with what text
+// ------------------------------------------------------------ where it goes, with what text
 
 // Spec scenario "Notice to an Orca bot".
-test('AC7/AC8 a wake-on notice for kb goes to kb\'s Home Chat (chatId null, kb\'s id and folder) with its inbox text, and is then read', async (t) => {
+test('a wake-on notice for kb goes to kb\'s Home Chat (chatId null, kb\'s id and folder) with its inbox text, and is then read', async (t) => {
   const w = world(t);
   const [made] = await w.ctx.seed([{ n: 1, toBot: 'kb', wake: true, body: 'tests pass, see PR #4' }]);
   const texts = w.textsFor('orca-home:kb', 'kb');
@@ -94,7 +94,7 @@ test('AC7/AC8 a wake-on notice for kb goes to kb\'s Home Chat (chatId null, kb\'
 });
 
 // Spec scenario "Notice to a named Orca chat".
-test('AC7 with kb/review held by an Orca chat: a notice for kb/review goes to that chat id, one for kb or kb/nobody to the Home Chat', async (t) => {
+test('with kb/review held by an Orca chat: a notice for kb/review goes to that chat id, one for kb or kb/nobody to the Home Chat', async (t) => {
   const w = world(t);
   setChat(w.ctx.store, { chat: REVIEW, bot: 'kb', name: 'review' });
   const made = await w.ctx.seed([
@@ -127,7 +127,7 @@ test('AC7 with kb/review held by an Orca chat: a notice for kb/review goes to th
   assert.equal(sorted.length, 3, 'each notice once');
 });
 
-test('AC7 two wake-on notices for kb are two mails, each with its own text only', async (t) => {
+test('two wake-on notices for kb are two mails, each with its own text only', async (t) => {
   const w = world(t);
   const made = await w.ctx.seed([
     { n: 1, toBot: 'kb', wake: true, body: 'first body' },
@@ -141,43 +141,42 @@ test('AC7 two wake-on notices for kb are two mails, each with its own text only'
   assert.deepEqual(result.map((r) => r.messageId).sort(), [made[0].id, made[1].id].sort());
 });
 
-// Round 3 (group 29): the default fallback is now main; the fallback is given
-// here with the older alias botFather, which must still work.
-test('AC7 a notice for a name that is no Orca bot goes to the fallback\'s Home Chat (botFather bot-father, the older alias), its text naming the addressee', async (t) => {
+// The default fallback is main; another is given here.
+test('a notice for a name that is no Orca bot goes to the fallback\'s Home Chat (fallback shop-helper), its text naming the addressee', async (t) => {
   const w = world(t);
   const [made] = await w.ctx.seed([{ n: 1, toBot: 'kx', wake: true, body: 'for kx' }]);
   const texts = Object.fromEntries(
-    listUnread(w.ctx.store, { chat: 'orca-home:bot-father', fallback: 'bot-father', now: NOW }).map((n) => [n.messageId, wrapNotice(n, 'bot-father')]),
+    listUnread(w.ctx.store, { chat: 'orca-home:shop-helper', fallback: 'shop-helper', now: NOW }).map((n) => [n.messageId, wrapNotice(n, 'shop-helper')]),
   );
   assert.ok(texts[made.id].includes('for kx') && texts[made.id].includes(WRAP), 'set-up: the wrapping names the addressee');
 
-  const result = await w.wake(w.deliverer(), { botFather: 'bot-father' });
-  assert.deepEqual(w.calls, [{ botId: BF_ID, chatId: null, text: texts[made.id], path: BF.path }]);
-  assert.deepEqual(result, [{ bot: 'bot-father', chat: 'orca-home:bot-father', messageId: made.id, outcome: 'delivered' }]);
+  const result = await w.wake(w.deliverer(), { fallback: 'shop-helper' });
+  assert.deepEqual(w.calls, [{ botId: HELPER_ID, chatId: null, text: texts[made.id], path: HELPER.path }]);
+  assert.deepEqual(result, [{ bot: 'shop-helper', chat: 'orca-home:shop-helper', messageId: made.id, outcome: 'delivered' }]);
 });
 
-test('AC7 botFather names Bot Father: with botFather ops, a notice for kx goes to ops\'s Home Chat', async (t) => {
+test('the fallback given is the one used: with fallback ops, a notice for kx goes to ops\'s Home Chat', async (t) => {
   const w = world(t);
   const [made] = await w.ctx.seed([{ n: 1, toBot: 'kx', wake: true }]);
   const texts = w.textsFor('orca-home:ops', 'ops');
-  // listUnread with the default Bot Father would not route to ops; compute with ops.
+  // listUnread with the default fallback would not route to ops; compute with ops.
   const opsTexts = Object.fromEntries(
-    listUnread(w.ctx.store, { chat: 'orca-home:ops', botFather: 'ops', now: NOW }).map((n) => [n.messageId, wrapNotice(n, 'ops')]),
+    listUnread(w.ctx.store, { chat: 'orca-home:ops', fallback: 'ops', now: NOW }).map((n) => [n.messageId, wrapNotice(n, 'ops')]),
   );
   assert.deepEqual(texts, {}, 'set-up: by default it is not routed to ops');
-  const result = await w.wake(w.deliverer(), { botFather: 'ops' });
+  const result = await w.wake(w.deliverer(), { fallback: 'ops' });
   assert.deepEqual(w.calls, [{ botId: OPS_ID, chatId: null, text: opsTexts[made.id], path: OPS.path }]);
   assert.deepEqual(result, [{ bot: 'ops', chat: 'orca-home:ops', messageId: made.id, outcome: 'delivered' }]);
 });
 
-// ------------------------------------------------------------ AC8: outcomes
+// ------------------------------------------------------------ outcomes
 
 for (const [name, answer] of [
   ['refused', { outcome: 'refused', errorCode: 'runtime_error' }],
   ['failed', { outcome: 'failed' }],
 ]) {
   // Spec scenario "Orca mail refused".
-  test(`AC8 ${name}: the notice stays unread, its claim for that chat is released, and no later round sends it again`, async (t) => {
+  test(`${name}: the notice stays unread, its claim for that chat is released, and no later round sends it again`, async (t) => {
     const w = world(t);
     setChat(w.ctx.store, { chat: REVIEW, bot: 'kb', name: 'review' });
     const [made] = await w.ctx.seed([{ n: 1, toBot: 'kb', toChat: 'review', wake: true, body: 'please review' }]);
@@ -197,7 +196,7 @@ for (const [name, answer] of [
 }
 
 // Spec scenario "Orca send result unreadable".
-test('AC8 uncertain: the notice stays unread, the claim stays, one log line, and no later round sends it again', async (t) => {
+test('uncertain: the notice stays unread, the claim stays, one log line, and no later round sends it again', async (t) => {
   const w = world(t);
   const [made] = await w.ctx.seed([{ n: 1, toBot: 'kb', wake: true, body: 'the body' }]);
   const logged = [];
@@ -214,25 +213,25 @@ test('AC8 uncertain: the notice stays unread, the claim stays, one log line, and
   assert.deepEqual(readInbox(w.ctx.store, { chat: 'orca-home:kb', now: NOW + 2000 }).map((n) => n.messageId), [made.id], 'it shows at the next inbox');
 });
 
-test('AC8 attempts are per receiving chat: refused at the fallback\'s home (botFather bot-father), then kx becomes an Orca bot and its own Home Chat gets the mail', async (t) => {
+test('attempts are per receiving chat: refused at the fallback\'s home (fallback shop-helper), then kx becomes an Orca bot and its own Home Chat gets the mail', async (t) => {
   const w = world(t);
   const [made] = await w.ctx.seed([{ n: 1, toBot: 'kx', wake: true, body: 'for kx' }]);
-  assert.deepEqual(await w.wake(w.deliverer({ outcome: 'refused', errorCode: 'runtime_error' }), { botFather: 'bot-father' }), [
-    { bot: 'bot-father', chat: 'orca-home:bot-father', messageId: made.id, outcome: 'refused' },
+  assert.deepEqual(await w.wake(w.deliverer({ outcome: 'refused', errorCode: 'runtime_error' }), { fallback: 'shop-helper' }), [
+    { bot: 'shop-helper', chat: 'orca-home:shop-helper', messageId: made.id, outcome: 'refused' },
   ]);
-  assert.equal(w.calls[0].botId, BF_ID);
+  assert.equal(w.calls[0].botId, HELPER_ID);
 
   // kx is now an Orca bot: its home row, as syncHomes leaves it.
   w.map.set('kx', KX);
   holdHome(w.ctx.store, 'kx');
   const texts = w.textsFor('orca-home:kx', 'kx', NOW + 1000);
-  const result = await w.wake(w.deliverer(), { now: NOW + 1000, botFather: 'bot-father' });
+  const result = await w.wake(w.deliverer(), { now: NOW + 1000, fallback: 'shop-helper' });
   assert.deepEqual(result, [{ bot: 'kx', chat: 'orca-home:kx', messageId: made.id, outcome: 'delivered' }]);
   assert.deepEqual(w.calls[1], { botId: KX_ID, chatId: null, text: texts[made.id], path: KX.path });
   assert.equal(messageState(w.ctx.store, made.id), 'read');
 });
 
-test('AC8 a delivered notice for kb is not read by kb/review, and a refused one for kb/review does not affect kb\'s', async (t) => {
+test('a delivered notice for kb is not read by kb/review, and a refused one for kb/review does not affect kb\'s', async (t) => {
   const w = world(t);
   setChat(w.ctx.store, { chat: REVIEW, bot: 'kb', name: 'review' });
   const made = await w.ctx.seed([
@@ -248,9 +247,9 @@ test('AC8 a delivered notice for kb is not read by kb/review, and a refused one 
   assert.equal(messageState(w.ctx.store, made[1].id), 'read');
 });
 
-// ------------------------------------------------------------ AC9: what is never delivered
+// ------------------------------------------------------------ what is never delivered
 
-test('AC9 a wake-off notice is never delivered and stays unread for inbox', async (t) => {
+test('a wake-off notice is never delivered and stays unread for inbox', async (t) => {
   const w = world(t);
   const [made] = await w.ctx.seed([{ n: 1, toBot: 'kb', wake: false }]);
   for (let i = 0; i < 3; i++) assert.deepEqual(await w.wake(w.deliverer(), { now: NOW + i * 1000 }), []);
@@ -259,7 +258,7 @@ test('AC9 a wake-off notice is never delivered and stays unread for inbox', asyn
   assert.deepEqual(readInbox(w.ctx.store, { chat: 'orca-home:kb', now: NOW + 5000 }).map((n) => n.messageId), [made.id]);
 });
 
-test('AC9 expired and non-friend notices are not delivered (a due one beside them is)', async (t) => {
+test('expired and non-friend notices are not delivered (a due one beside them is)', async (t) => {
   const cases = [
     {
       name: 'expired at its expiry',
@@ -301,7 +300,7 @@ test('AC9 expired and non-friend notices are not delivered (a due one beside the
   }
 });
 
-test('AC9 without the lease (another holder has it) nothing is delivered and nothing is claimed', async (t) => {
+test('without the lease (another holder has it) nothing is delivered and nothing is claimed', async (t) => {
   const w = world(t);
   const [made] = await w.ctx.seed([{ n: 1, toBot: 'kb', wake: true }]);
   const notMine = new Lease(w.ctx.store, { holder: 'waker' }); // never acquired: 'seed' holds it
@@ -323,9 +322,9 @@ test('AC9 without the lease (another holder has it) nothing is delivered and not
   assert.equal(w.calls.length, 1);
 });
 
-// ------------------------------------------------------------ AC10
+// ------------------------------------------------------------ a named chat of no Orca bot
 
-test('AC10 a notice for a named chat whose bot is no Orca bot is not delivered: failed, released, unread', async (t) => {
+test('a notice for a named chat whose bot is no Orca bot is not delivered: failed, released, unread', async (t) => {
   const w = world(t);
   setChat(w.ctx.store, { chat: GONE, bot: 'gone', name: 'review' });
   const [made] = await w.ctx.seed([{ n: 1, toBot: 'gone', toChat: 'review', wake: true }]);

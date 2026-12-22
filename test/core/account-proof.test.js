@@ -1,5 +1,5 @@
-// Offline tests of core/account-proof.js (issue 7, task 7.2).
-// Written from interface.md, interface-round2.md (which wins) and the spec, not from the code.
+// Offline tests of core/account-proof.js.
+// Written from the public interface and the spec, not from the code.
 import { test, describe } from 'node:test';
 import assert from 'node:assert/strict';
 import {

@@ -1,10 +1,9 @@
-// Tests for issue 31 (task 22.1): Antigravity plugin config & off-switch gate
+// Tests of the Antigravity plugin config & off-switch gate
 // (plugins/antigravity/scripts/config.js and scripts/gate.js).
 //
-// Requirement: issue-31.md (22.1) & interface.md section 2.
-// Spec: specs/harness-plugins/spec.md "Antigravity plugin in the desktop app
+// Spec: openspec/specs/harness-plugins/spec.md "Antigravity plugin in the desktop app
 //   only" (scenarios "Desktop", "Inside Orca", "Command line");
-//   "The fallback is chosen at setup".
+//   "Setup asks once for the fallback".
 
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
@@ -26,7 +25,7 @@ const ORCA_ENVS = [
 
 // ------------------------------------------------------------ config.js
 
-test('22.1 config.js exports harness/plugin/server constants, antigravityDir, and fallbackOf', async (t) => {
+test('config.js exports harness/plugin/server constants, antigravityDir, and fallbackOf', async (t) => {
   const cfg = await loadConfig();
   assert.equal(cfg.HARNESS, 'antigravity');
   assert.equal(cfg.PLUGIN_NAME, 'heyfleet');
@@ -39,19 +38,21 @@ test('22.1 config.js exports harness/plugin/server constants, antigravityDir, an
   assert.equal(cfg.antigravityDir(home), path.join(home, '.heyfleet', 'antigravity'));
 
   assert.equal(cfg.fallbackOf(home), 'main', 'missing config.json defaults to main');
-  writeConfig(home, { botFather: 'bot-father' });
-  assert.equal(cfg.fallbackOf(home), 'bot-father', 'legacy botFather read when fallback absent');
-  writeConfig(home, { fallback: 'triage', botFather: 'ops' });
-  assert.equal(cfg.fallbackOf(home), 'triage', 'fallback wins over botFather');
-  writeConfig(home, { fallback: '', botFather: 'ops' });
-  assert.equal(cfg.fallbackOf(home), 'ops', 'empty fallback falls back to botFather');
+  writeConfig(home, { machine: 'mac-a' });
+  assert.equal(cfg.fallbackOf(home), 'main', 'config.json with no fallback defaults to main');
+  writeConfig(home, { fallback: 'triage' });
+  assert.equal(cfg.fallbackOf(home), 'triage', 'fallback read from config.json');
+  for (const bad of ['', 'Not A Name', 42, null]) {
+    writeConfig(home, { fallback: bad });
+    assert.equal(cfg.fallbackOf(home), 'main', `invalid fallback ${JSON.stringify(bad)} defaults to main`);
+  }
   fs.writeFileSync(path.join(cfg.antigravityDir(home), 'config.json'), '{ damaged');
   assert.equal(cfg.fallbackOf(home), 'main', 'damaged config.json defaults to main');
 });
 
 // ------------------------------------------------------------ gate.js
 
-test('22.1 underOrca is true for any ORCA_* env key and false otherwise', async () => {
+test('underOrca is true for any ORCA_* env key and false otherwise', async () => {
   const { underOrca } = await loadGate();
   for (const [label, env] of ORCA_ENVS) {
     assert.equal(underOrca(env), true, label);
@@ -67,7 +68,7 @@ test('22.1 underOrca is true for any ORCA_* env key and false otherwise', async 
   }
 });
 
-test('22.1 isAppTranscript accepts antigravity/ paths and rejects antigravity-cli/, antigravity-ide/, and invalid inputs', async () => {
+test('isAppTranscript accepts antigravity/ paths and rejects antigravity-cli/, antigravity-ide/, and invalid inputs', async () => {
   const { isAppTranscript } = await loadGate();
   for (const yes of [
     APP_TRANSCRIPT,
@@ -93,7 +94,7 @@ test('22.1 isAppTranscript accepts antigravity/ paths and rejects antigravity-cl
   }
 });
 
-test('22.1 hookOn is true only in Antigravity desktop app with no ORCA_* env', async () => {
+test('hookOn is true only in Antigravity desktop app with no ORCA_* env', async () => {
   const { hookOn } = await loadGate();
   assert.equal(hookOn({ env: {}, transcriptPath: APP_TRANSCRIPT }), true, 'desktop app transcript, clean env');
   assert.equal(hookOn({ env: { ANTIGRAVITY_CONVERSATION_ID: 'c1' }, transcriptPath: APP_TRANSCRIPT }), true);
@@ -114,7 +115,7 @@ test('22.1 hookOn is true only in Antigravity desktop app with no ORCA_* env', a
   assert.equal(hookOn({}), false, 'off with empty options');
 });
 
-test('22.1 toolServerOn is true only for Antigravity.app/Contents/.../language_server with no ORCA_* env', async () => {
+test('toolServerOn is true only for Antigravity.app/Contents/.../language_server with no ORCA_* env', async () => {
   const { toolServerOn } = await loadGate();
   for (const yes of [
     APP_LS,
@@ -142,7 +143,7 @@ test('22.1 toolServerOn is true only for Antigravity.app/Contents/.../language_s
   assert.equal(toolServerOn(), false, 'off with no arguments');
 });
 
-test('22.1 sidecarOn is true with no ORCA_* env and false under any ORCA_* variable', async () => {
+test('sidecarOn is true with no ORCA_* env and false under any ORCA_* variable', async () => {
   const { sidecarOn } = await loadGate();
   assert.equal(sidecarOn({ env: {} }), true);
   assert.equal(sidecarOn({ env: { ANTIGRAVITY_LS_ADDRESS: '127.0.0.1:9999' } }), true);
@@ -151,7 +152,7 @@ test('22.1 sidecarOn is true with no ORCA_* env and false under any ORCA_* varia
   }
 });
 
-test('22.1 parentExecutable returns the executable path for a live pid and null for an invalid pid', async () => {
+test('parentExecutable returns the executable path for a live pid and null for an invalid pid', async () => {
   const { parentExecutable } = await loadGate();
   const own = parentExecutable(process.pid);
   assert.equal(typeof own, 'string', `live pid returns path string (got ${own})`);

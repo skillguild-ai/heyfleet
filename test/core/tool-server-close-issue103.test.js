@@ -1,4 +1,4 @@
-// Tests for issue 103, box 42.4 (review of #105): closing a tool server while
+// Tests of closing a tool server while
 // a tool call is still running (shared by core, Claude Code, Codex and
 // Copilot).
 //
@@ -440,9 +440,9 @@ test('core startToolServer with no second mailroom during close: lease releases 
   }
 });
 
-// ============================================================ 4. Copilot (#105 repro)
+// ============================================================ 4. Copilot
 
-test('Copilot startCopilotToolServer (#105 repro): stdin EOF with wake 1 paused and send pending releases lease at once, dispatches no second wake, and server 2 publishes the send and wakes chat 2', { timeout: 30_000 }, async (t) => {
+test('Copilot startCopilotToolServer: stdin EOF with wake 1 paused and send pending releases lease at once, dispatches no second wake, and server 2 publishes the send and wakes chat 2', { timeout: 30_000 }, async (t) => {
   const s = scratch(t, 'issue103-copilot-');
   const home = makeHome(s, 'copilot', 'copilot', { machine: 'mac-b', account: 'b-msg@example.com' });
   const google = googleFor(home);
@@ -582,9 +582,9 @@ test('Copilot startCopilotToolServer (#105 repro): stdin EOF with wake 1 paused 
   }
 });
 
-// ============================================================ 5. Codex (#105 repro)
+// ============================================================ 5. Codex
 
-test('Codex startCodexToolServer (#105 repro): stdin EOF with wake 1 paused and send pending releases lease at once, dispatches no second wake, and server 2 publishes the send and wakes chat 2', { timeout: 30_000 }, async (t) => {
+test('Codex startCodexToolServer: stdin EOF with wake 1 paused and send pending releases lease at once, dispatches no second wake, and server 2 publishes the send and wakes chat 2', { timeout: 30_000 }, async (t) => {
   const s = scratch(t, 'issue103-codex-');
   const home = makeHome(s, 'codex', 'codex', { machine: 'mac-b', account: 'b-msg@example.com' });
   const google = googleFor(home);

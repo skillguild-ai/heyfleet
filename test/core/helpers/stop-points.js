@@ -1,4 +1,4 @@
-// Stop points for the tests of issue 130: they run another party (a rotate, a
+// Stop points for the tests of `heyfleet connect`: they run another party (a rotate, a
 // connect, a removal) at an exact point of the code under test, without a hook
 // in the product and without a timer. DatabaseSync.prototype is wrapped, each
 // statement is recognised by what it does to `friends`, and the other party

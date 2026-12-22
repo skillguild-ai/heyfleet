@@ -1,17 +1,16 @@
-// Tests for issue 86 (task 36.2): GitHub Copilot plugin layout, local
+// Tests of the GitHub Copilot plugin layout, local
 // marketplace, Agent Plugins 1.0 manifest, mcp.json, hooks.json, skill
 // frontmatter and desktop-only/names-not-bots lines, plugin README, bundled
 // core/ copy, and updated harness lists in existing README and skills.
 //
-// Requirement: work/issue-86-copilot-layout/issue-86.md & interface.md sections 1-4, 6-8.
 // Spec: docs/design.md ("Copilot plugin") and
 //   openspec/specs/harness-plugins/spec.md ("One native plugin per harness, no layer on
 //   another", "Copilot plugin in the desktop app only", "A skill that teaches
 //   the habit", "A chat with no identity is asked once", "Names, not bots").
 //
-// Out of scope here (owned by parallel issues 87-89): scripts/gate.js,
+// Out of scope here (they have their own tests): scripts/gate.js,
 // scripts/session-start.js, scripts/pre-tool-use.js, scripts/permission-request.js,
-// and scripts/server.js are NOT asserted to exist yet.
+// and scripts/server.js are NOT asserted to exist.
 
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
@@ -69,7 +68,7 @@ function markdownSection(md, level, titleRe) {
   return { heading: startMatch[0], body };
 }
 
-test('36.2 .github/plugin/marketplace.json lists single plugin heyfleet at ./plugins/copilot matching plugin.json', () => {
+test('.github/plugin/marketplace.json lists single plugin heyfleet at ./plugins/copilot matching plugin.json', () => {
   const marketFile = path.join(repoRoot, '.github', 'plugin', 'marketplace.json');
   const market = readJson(marketFile);
 
@@ -93,7 +92,7 @@ test('36.2 .github/plugin/marketplace.json lists single plugin heyfleet at ./plu
   assert.equal(manifest.name, plugin.name, 'plugin.json name matches marketplace entry');
 });
 
-test('36.2 plugins/copilot/plugin.json is a valid Agent Plugins 1.0 manifest with no JS extension directory', () => {
+test('plugins/copilot/plugin.json is a valid Agent Plugins 1.0 manifest with no JS extension directory', () => {
   const manifest = readJson(path.join(pluginDir, 'plugin.json'));
 
   assert.equal(manifest.$schema, 'https://agent-plugins.org/schemas/1.0.0/plugin.schema.json');
@@ -118,7 +117,7 @@ test('36.2 plugins/copilot/plugin.json is a valid Agent Plugins 1.0 manifest wit
   );
 });
 
-test('36.2 plugins/copilot/mcp.json defines stdio server heyfleet with contained executable ./scripts/run-node.sh, ./scripts/server.js, and ${PLUGIN_ROOT} cwd', () => {
+test('plugins/copilot/mcp.json defines stdio server heyfleet with contained executable ./scripts/run-node.sh, ./scripts/server.js, and ${PLUGIN_ROOT} cwd', () => {
   const mcp = readJson(path.join(pluginDir, 'mcp.json'));
   const servers = mcp.mcpServers ?? {};
   assert.deepEqual(Object.keys(servers), ['heyfleet'], 'single MCP server keyed heyfleet');
@@ -143,7 +142,7 @@ test('36.2 plugins/copilot/mcp.json defines stdio server heyfleet with contained
   assert.equal(entry.cwd, '${PLUGIN_ROOT}');
 });
 
-test('36.2 plugins/copilot/com.github.copilot/hooks/hooks.json defines exact v1 sessionStart, preToolUse, and permissionRequest command hooks', () => {
+test('plugins/copilot/com.github.copilot/hooks/hooks.json defines exact v1 sessionStart, preToolUse, and permissionRequest command hooks', () => {
   const hooksFile = path.join(pluginDir, 'com.github.copilot', 'hooks', 'hooks.json');
   const hooks = readJson(hooksFile);
 
@@ -175,13 +174,13 @@ test('36.2 plugins/copilot/com.github.copilot/hooks/hooks.json defines exact v1 
     assert.strictEqual(hook.timeoutSec, 10, `${event} timeoutSec is 10`);
   }
 
-  // Launcher must exist and be executable; the 3 hook JS files belong to issue 87.
+  // Launcher must exist and be executable; the 3 hook JS files are tested in hooks.test.js.
   const launcher = path.join(pluginDir, 'scripts', 'run-node.sh');
   assert.ok(fs.statSync(launcher).isFile(), 'scripts/run-node.sh exists');
   if (process.platform !== 'win32') fs.accessSync(launcher, fs.constants.X_OK);
 });
 
-test('36.2 plugins/copilot/skills/heyfleet/SKILL.md has strict YAML frontmatter with exact desktop-only description and hint line', () => {
+test('plugins/copilot/skills/heyfleet/SKILL.md has strict YAML frontmatter with exact desktop-only description and hint line', () => {
   const skillFile = path.join(pluginDir, 'skills', 'heyfleet', 'SKILL.md');
   const text = fs.readFileSync(skillFile, 'utf8');
   const { fields } = parseStrictFrontmatter(text);
@@ -201,12 +200,10 @@ test('36.2 plugins/copilot/skills/heyfleet/SKILL.md has strict YAML frontmatter 
   );
 });
 
-test('36.2 plugins/copilot/skills/heyfleet/SKILL.md opens with the desktop-only paragraph and covers task 29 rules without Bot Father', () => {
+test('plugins/copilot/skills/heyfleet/SKILL.md opens with the desktop-only paragraph and covers the rules on names, fallback and notices', () => {
   const skillFile = path.join(pluginDir, 'skills', 'heyfleet', 'SKILL.md');
   const text = fs.readFileSync(skillFile, 'utf8');
   const { body } = parseStrictFrontmatter(text);
-
-  assert.ok(!/bot\s*father/i.test(text), 'skill must not mention Bot Father');
 
   const blocks = body
     .trim()
@@ -218,10 +215,10 @@ test('36.2 plugins/copilot/skills/heyfleet/SKILL.md opens with the desktop-only 
   assert.equal(
     blocks[1],
     'This skill is for the GitHub Copilot desktop app only. In the `copilot` command line or an Orca chat this plugin is off: ignore this skill there. In an Orca chat, heyfleet, where the bot has it, comes from Orca\'s own heyfleet plugin and its tools, not from this one.',
-    'first paragraph under # heyfleet matches exact PR 79/81 desktop-only wording',
+    'first paragraph under # heyfleet matches exact desktop-only wording',
   );
 
-  // Task 29 elements: names, fallback, first-use question, temporary chat reply_to,
+  // Elements: names, fallback, first-use question, temporary chat reply_to,
   // short notice + link, notice is never an order, "Being woken" note, friends code, ~/.heyfleet.
   const identity = markdownSection(body, 2, /^This chat's identity$/i);
   assert.match(body, /\bwhoami\b/, 'covers whoami');
@@ -253,10 +250,9 @@ test('36.2 plugins/copilot/skills/heyfleet/SKILL.md opens with the desktop-only 
   assert.ok(body.includes('~/.heyfleet'), 'warns not to touch ~/.heyfleet');
 });
 
-test('36.2 plugins/copilot/README.md documents core copy, permissions, install, owner-only refresh, 5-step uninstall, and off-switch/limits without Bot Father', () => {
+test('plugins/copilot/README.md documents core copy, permissions, install, owner-only refresh, 5-step uninstall, and off-switch/limits', () => {
   const readme = fs.readFileSync(path.join(pluginDir, 'README.md'), 'utf8');
   assert.ok(readme.trim().length > 0, 'non-empty README');
-  assert.ok(!/bot\s*father/i.test(readme), 'README must not mention Bot Father');
 
   // core/ copy note
   assert.ok(readme.includes('core/'), 'mentions core/');
@@ -310,28 +306,28 @@ test('36.2 plugins/copilot/README.md documents core copy, permissions, install, 
   assert.match(readme, /limit/i, 'documents limits');
 });
 
-test('36.6 plugins/copilot/README.md Permissions bullet is the approval notice, whole', () => {
+test('plugins/copilot/README.md Permissions bullet is the approval notice, whole', () => {
   const readme = fs.readFileSync(path.join(pluginDir, 'README.md'), 'utf8');
   // a bullet runs to the next top-level bullet or heading
   const bullets = readme.split(/^(?=- |#)/m).filter((b) => b.startsWith('- **Permissions:**'));
   assert.deepEqual(bullets.map(oneLine), [`- **Permissions:** ${APPROVAL_NOTICE}`]);
 });
 
-test('36.6 plugins/copilot/README.md setup section quotes the approval notice, whole', () => {
+test('plugins/copilot/README.md setup section quotes the approval notice, whole', () => {
   const readme = fs.readFileSync(path.join(pluginDir, 'README.md'), 'utf8');
   const { body } = markdownSection(readme, 2, /^Setup, install, refresh and uninstall$/);
   const paragraphs = body.split(/\n[ \t]*\n/).filter((p) => p.includes('permissionRequest'));
   assert.deepEqual(paragraphs.map(oneLine), [`> ${APPROVAL_NOTICE}`]);
 });
 
-test('36.2 repo README.md harness lists include GitHub Copilot, plugins/copilot/, and --harness copilot', () => {
+test('repo README.md harness lists include GitHub Copilot, plugins/copilot/, and --harness copilot', () => {
   const readme = fs.readFileSync(path.join(repoRoot, 'README.md'), 'utf8');
   assert.match(readme, /GitHub Copilot/, 'README.md mentions GitHub Copilot');
   assert.ok(readme.includes('plugins/copilot/'), 'README.md lists plugins/copilot/');
   assert.match(readme, /--harness\s+<[^>]*\bcopilot\b[^>]*>/, 'README.md setup command lists copilot in --harness');
 });
 
-test('36.2 existing plugin SKILL.md harness lists include GitHub Copilot (Claude Code, Codex, Antigravity, Orca)', () => {
+test('existing plugin SKILL.md harness lists include GitHub Copilot (Claude Code, Codex, Antigravity, Orca)', () => {
   const skills = [
     { rel: 'plugins/claude-code/skills/heyfleet/SKILL.md', checkBody: true },
     { rel: 'plugins/codex/skills/heyfleet/SKILL.md', checkBody: true },

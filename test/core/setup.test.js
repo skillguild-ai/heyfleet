@@ -1,11 +1,11 @@
-// Tests for issue 12 (12.1 setup, 12.2 doctor): core/setup.js.
-// Written from work/issue-12-setup/interface.md and the spec, not from the code:
-// - specs/harness-plugins "Setup and doctor" (scenario "Doctor on a healthy machine")
-// - specs/identity-and-friends "One identity per person, machine and harness"
+// Tests of setup and doctor, core/setup.js.
+// Written from the spec, not from the code:
+// - openspec/specs/harness-plugins "Setup and doctor" (scenario "Doctor on a healthy machine")
+// - openspec/specs/identity-and-friends "One identity per person, machine and harness"
 //   (scenarios "Setup twice", "Setup interrupted", "Signed out", "Two
 //   harnesses on one machine") and "Private keys stay inside the mailroom's code"
-// - specs/message-delivery "Each identity has a lasting inbox in Google"
-// - design.md "Google Cloud layout" (inbox-<id> on messages with filter
+// - openspec/specs/message-delivery "Each identity has a lasting inbox in Google"
+// - docs/design.md "Google Cloud layout" (inbox-<id> on messages with filter
 //   attributes.to = "<id>", dir-<id> on directory, no expiry, seek back 31
 //   days, 404 for ~10 s after a create) and "Each plugin" (Antigravity:
 //   setup records the Node 26 path and the gcloud folder).
@@ -56,7 +56,7 @@ import {
 
 const STEPS = ['identity', 'config', 'store', 'inbox', 'directory', 'card'];
 const WRITES = ['createSubscription', 'seek', 'publish', 'pull', 'acknowledge'];
-const filterFor = (id) => `attributes.to = "${id}"`; // design.md, by hand
+const filterFor = (id) => `attributes.to = "${id}"`; // docs/design.md, by hand
 const readJson = (file) => JSON.parse(fs.readFileSync(file, 'utf8'));
 
 const run = (w, opts = {}) => setup({ harness: 'codex', ...w.deps(), ...opts });
@@ -76,7 +76,7 @@ function assertRefusedBeforeWrites(w, r, { mark = 0, harness = 'codex', firstRun
   assert.ok(Array.isArray(r.problems) && r.problems.length > 0, 'at least one problem');
   for (const p of r.problems) assert.equal(typeof p, 'string');
   assert.deepEqual(r.changes, []);
-  assert.ok(!r.incomplete, 'a phase-1 refusal is not incomplete (round 2, section 1)');
+  assert.ok(!r.incomplete, 'a phase-1 refusal is not incomplete');
   if (firstRun) assert.equal(fs.existsSync(w.dir(harness)), false, 'the harness folder is not created');
   const writes = w.google.since(mark).filter((c) => WRITES.includes(c.op));
   assert.deepEqual(writes, [], 'no create, seek or publish');
@@ -87,7 +87,7 @@ const someProblem = (r, ...parts) =>
 
 // ---------------------------------------------------------------- the names
 
-describe('exported names (interface "core/setup.js")', () => {
+describe('exported names of core/setup.js', () => {
   test('HARNESSES is the frozen list of the five harnesses', () => {
     assert.deepEqual([...HARNESSES], HARNESS_NAMES);
     assert.ok(Object.isFrozen(HARNESSES));
@@ -99,7 +99,7 @@ describe('exported names (interface "core/setup.js")', () => {
     assert.equal(CONFIG_FILE, 'config.json');
   });
 
-  test('inboxSubscription: 16 bytes or 26-char text give inbox-<id text> (design.md layout)', () => {
+  test('inboxSubscription: 16 bytes or 26-char text give inbox-<id text> (docs/design.md layout)', () => {
     // 16 zero bytes in lowercase base32 are 26 'a's; 16 0xff bytes are 25 '7's then '4' (the last 3 bits 111 padded with 00: 11100 = 28).
     assert.equal(inboxSubscription(Buffer.alloc(16)), `inbox-${'a'.repeat(26)}`);
     assert.equal(inboxSubscription(Buffer.alloc(16, 0xff)), `inbox-${'7'.repeat(25)}4`);
@@ -153,7 +153,7 @@ describe('setup: a fresh run (harness-plugins "Setup and doctor"; message-delive
       project: PROJECT,
       account: OWNER,
       robot: null,
-      fallback: 'main', // issue 57 (task 29): default fallback is 'main'
+      fallback: 'main', // default fallback is 'main'
     });
     assert.ok(fs.statSync(path.join(dir, 'store.db')).isFile());
   });
@@ -325,7 +325,7 @@ describe('setup: resume after a stop (identity-and-friends scenario "Setup inter
       c.arrange(w.google);
       const r = await run(w);
       assert.equal(r.ok, false);
-      assert.equal(r.incomplete, true, 'every phase-2 stop is incomplete (round 2, section 1)');
+      assert.equal(r.incomplete, true, 'every phase-2 stop is incomplete');
       assert.ok(r.problems.length >= 1);
       for (const p of r.problems) assert.equal(typeof p, 'string');
       assert.deepEqual(r.changes, c.doneFirst);
@@ -501,7 +501,7 @@ describe('setup: checks before writes, first run (identity-and-friends "Signed o
 
   test('a person option outside [a-z0-9-]{1,32} is a problem, nothing written', async (t) => {
     const w = world(t);
-    const r = await run(w, { person: 'Sam Lee' });
+    const r = await run(w, { person: 'Ann Lee' });
     assertRefusedBeforeWrites(w, r);
   });
 
@@ -629,11 +629,11 @@ describe('setup: harness, person and machine, saved values (identity-and-friends
     });
   }
 
-  test('defaults: username Sam.Lee and hostname Mac-Mini.local give sam-lee/mac-mini', async (t) => {
-    const { r, dir } = await setUp(t, { username: 'Sam.Lee', hostname: 'Mac-Mini.local' });
-    assert.equal(r.address, 'sam-lee/mac-mini/codex');
+  test('defaults: username Ann.Lee and hostname Mac-Mini.local give ann-lee/mac-mini', async (t) => {
+    const { r, dir } = await setUp(t, { username: 'Ann.Lee', hostname: 'Mac-Mini.local' });
+    assert.equal(r.address, 'ann-lee/mac-mini/codex');
     const config = readJson(path.join(dir, 'config.json'));
-    assert.equal(config.person, 'sam-lee');
+    assert.equal(config.person, 'ann-lee');
     assert.equal(config.machine, 'mac-mini');
   });
 
@@ -686,7 +686,7 @@ describe('setup: harness, person and machine, saved values (identity-and-friends
       project: 'proj-b',
       account: OTHER,
       robot: null,
-      fallback: 'main', // issue 57 (task 29): kept from the saved config
+      fallback: 'main', // kept from the saved config
     });
     assert.equal(modeOf(path.join(dir, 'config.json')), 0o600);
     const last = w.google.made.at(-1);
@@ -747,7 +747,7 @@ describe('setup: two harnesses on one machine (identity-and-friends scenario)', 
 
 // ---------------------------------------------------------------- ALREADY_EXISTS then 404
 
-describe('setup: a create that answers ALREADY_EXISTS (design.md: 404 for ~10 s after a create)', { skip: SKIP }, () => {
+describe('setup: a create that answers ALREADY_EXISTS (docs/design.md: 404 for ~10 s after a create)', { skip: SKIP }, () => {
   test('the inbox then answers 404 a few times, then is found: reused after the retries', async (t) => {
     const w = world(t);
     w.google.conflictOnCreate('inbox-', 3);
@@ -775,10 +775,9 @@ describe('setup: a create that answers ALREADY_EXISTS (design.md: 404 for ~10 s 
 
 // ---------------------------------------------------------------- the mailroom holds the lease
 
-// Round 2 changed this (review finding "an immediate retry can say already
-// set up with zero cards published"): a live holder and no card is no longer
-// ok/'mailroom' but incomplete after leaseWaitMs.
-describe('setup: a live mailroom holds the lease and no card was published (round 2, section 1)', { skip: SKIP }, () => {
+// An immediate retry must not say already set up with zero cards published: a
+// live holder and no card is not ok/'mailroom' but incomplete after leaseWaitMs.
+describe('setup: a live mailroom holds the lease and no card was published', { skip: SKIP }, () => {
   test('setup waits leaseWaitMs, then is incomplete, publishes nothing, and the holder keeps its lease', async (t) => {
     const w = world(t);
     w.google.fail('publish');
@@ -803,7 +802,7 @@ describe('setup: a live mailroom holds the lease and no card was published (roun
 
 // ---------------------------------------------------------------- antigravity
 
-describe('setup: antigravity records Node 26 and the gcloud folder (design.md "Each plugin")', { skip: SKIP }, () => {
+describe('setup: antigravity records Node 26 and the gcloud folder (docs/design.md "Each plugin")', { skip: SKIP }, () => {
   test('node-path and gcloud-dir hold the paths found on PATH, skipping a Node 24 found first', async (t) => {
     const w = world(t);
     const n24 = w.fakeNode('node24', 'v24.22.0');
@@ -873,7 +872,7 @@ describe('doctor on a healthy machine (harness-plugins scenario "Doctor on a hea
     assert.equal(h.id, r.id);
     assert.equal(h.code, r.code);
     assert.equal(h.address, r.address);
-    // Issue 110 (section 44.1): Codex doctor includes the hooks trust check.
+    // Codex doctor includes the hooks trust check.
     assert.deepEqual(h.checks.map((c) => c.name).sort(), [...BASE_CHECKS, 'hooks'].sort());
     for (const c of h.checks) {
       assert.equal(c.ok, true, `${c.name}: ${c.text}`);
@@ -905,8 +904,8 @@ describe('doctor on a healthy machine (harness-plugins scenario "Doctor on a hea
   });
 
   // A mailroom that crashed leaves its holder set with an old heartbeat:
-  // running only while the heartbeat is less than 45 s old (interface,
-  // doctor `mailroom`). The Lease writes its heartbeat with the real clock
+  // running only while the heartbeat is less than 45 s old
+  // (doctor `mailroom`). The Lease writes its heartbeat with the real clock
   // between `before` and `after`; doctor's `now` is set from those, and the
   // renew timer (60 s) does not fire during the test.
   async function mailroomAt(t, nowFrom) {
@@ -950,11 +949,11 @@ describe('doctor on a healthy machine (harness-plugins scenario "Doctor on a hea
     const { w } = await setUp(t, { robot: ROBOT });
     const d = await doctor({ harness: 'codex', ...w.deps() });
     assert.equal(d.ok, true, JSON.stringify(d.problems));
-    // Issue 110 (section 44.1): Codex doctor includes the hooks trust check.
+    // Codex doctor includes the hooks trust check.
     assert.deepEqual(d.harnesses[0].checks.map((c) => c.name).sort(), [...BASE_CHECKS, 'hooks', 'robot'].sort());
   });
 
-  // Round 2, section 6: antigravity also has the gcloud-dir check.
+  // Antigravity also has the gcloud-dir check.
   test('antigravity adds the node-path and gcloud-dir checks, ok when both are right', async (t) => {
     const w = world(t);
     const n26 = w.fakeNode('node26', 'v26.1.0');
@@ -988,7 +987,7 @@ describe('doctor on a healthy machine (harness-plugins scenario "Doctor on a hea
 
 // ---------------------------------------------------------------- doctor changes nothing
 
-describe('doctor changes nothing (interface "Doctor changes nothing")', { skip: SKIP }, () => {
+describe('doctor changes nothing', { skip: SKIP }, () => {
   test('every file keeps its name, bytes and mode, and Pub/Sub sees only gets', async (t) => {
     const { w } = await setUp(t);
     const before = snapshot(w.home, { skipSqliteSidecars: true });
@@ -1183,13 +1182,11 @@ describe('nothing carries a token, gcloud output or a seed (identity-and-friends
   });
 });
 
-// ================================================================ review round 1 (PR 37)
-// Regression tests for the findings in work/review-pr-37/review.md, against
-// work/issue-12-setup/interface-round2.md.
+// ================================================================ regression tests
 
-// ---------------------------------------------------------------- finding 1: no success without a card
+// ---------------------------------------------------------------- no success without a card
 
-describe('review finding 1: an immediate retry must not say already set up with no card published', { skip: SKIP }, () => {
+describe('an immediate retry must not say already set up with no card published', { skip: SKIP }, () => {
   // A run that stopped before the card: identity, subscriptions and store
   // there, an empty card table, no publish record.
   async function stoppedBeforeCard(t) {
@@ -1250,9 +1247,9 @@ describe('review finding 1: an immediate retry must not say already set up with 
   });
 });
 
-// ---------------------------------------------------------------- finding 2: one full subscription check
+// ---------------------------------------------------------------- one full subscription check
 
-// Each way an existing subscription can be wrong (round 2, section 2), and the
+// Each way an existing subscription can be wrong, and the
 // word the problem must use. `inbox` and `dir` give the field values.
 const WRONG = [
   {
@@ -1277,7 +1274,7 @@ const WRONG = [
 const changeFor = (c, kind) => c.both ?? c[kind];
 const wordMatch = (text, word) => (word instanceof RegExp ? word.test(text) : text.includes(word));
 
-describe('review finding 2: setup refuses each wrong existing subscription before writing (round 2, section 2)', { skip: SKIP }, () => {
+describe('setup refuses each wrong existing subscription before writing', { skip: SKIP }, () => {
   for (const c of WRONG) {
     for (const kind of ['inbox', 'dir']) {
       test(`setup, existing ${kind}-<id> with ${c.what}: a phase-1 problem naming it, nothing written`, async (t) => {
@@ -1327,7 +1324,7 @@ describe('review finding 2: setup refuses each wrong existing subscription befor
   });
 });
 
-describe('review finding 2: doctor reports each wrong subscription (round 2, section 2)', { skip: SKIP }, () => {
+describe('doctor reports each wrong subscription', { skip: SKIP }, () => {
   for (const c of WRONG) {
     for (const [kind, checkName] of [['inbox', 'inbox'], ['dir', 'directory']]) {
       test(`doctor, ${kind}-<id> with ${c.what}: the ${checkName} check fails naming it`, async (t) => {
@@ -1343,9 +1340,9 @@ describe('review finding 2: doctor reports each wrong subscription (round 2, sec
   }
 });
 
-// ---------------------------------------------------------------- finding 3: the directory is sought once
+// ---------------------------------------------------------------- the directory is sought once
 
-describe('review finding 3: setup twice must not seek the directory again (round 2, section 3)', { skip: SKIP }, () => {
+describe('setup twice must not seek the directory again', { skip: SKIP }, () => {
   test('a repeat setup makes no seek at all', async (t) => {
     const { w } = await setUp(t);
     assert.equal(w.google.ops(w.google.calls, 'seek').length, 1, 'the first run sought once');
@@ -1373,9 +1370,9 @@ describe('review finding 3: setup twice must not seek the directory again (round
   });
 });
 
-// ---------------------------------------------------------------- finding 4: what was published is recorded
+// ---------------------------------------------------------------- what was published is recorded
 
-describe('review finding 4: the last publish is recorded apart from config.json (round 2, section 4)', { skip: SKIP }, () => {
+describe('the last publish is recorded apart from config.json', { skip: SKIP }, () => {
   test('changing only --project (A then B): the second setup publishes in B, not fresh', async (t) => {
     const { w } = await setUp(t, { project: 'proj-a' });
     const mark = w.google.mark();
@@ -1433,9 +1430,9 @@ describe('review finding 4: the last publish is recorded apart from config.json 
   });
 });
 
-// ---------------------------------------------------------------- finding 6: antigravity paths are absolute
+// ---------------------------------------------------------------- antigravity paths are absolute
 
-describe('review finding 6: antigravity saves absolute paths and doctor checks both (round 2, section 6)', { skip: SKIP }, () => {
+describe('antigravity saves absolute paths and doctor checks both', { skip: SKIP }, () => {
   // Runs fn with the process in folder, restoring the old folder after.
   async function inFolder(folder, fn) {
     const old = process.cwd();
@@ -1513,9 +1510,9 @@ describe('review finding 6: antigravity saves absolute paths and doctor checks b
   });
 });
 
-// ---------------------------------------------------------------- finding 7: a gcloud that cannot be run is not a login problem
+// ---------------------------------------------------------------- a gcloud that cannot be run is not a login problem
 
-describe('review finding 7: a gcloud that cannot be run is not diagnosed as a login problem (round 2, section 7)', { skip: SKIP }, () => {
+describe('a gcloud that cannot be run is not diagnosed as a login problem', { skip: SKIP }, () => {
   // An executable file named gcloud whose interpreter does not exist: any
   // lookup finds it, but it cannot start when run (ENOENT at spawn).
   function cannotStart(w) {
@@ -1571,28 +1568,27 @@ describe('review finding 7: a gcloud that cannot be run is not diagnosed as a lo
   });
 });
 
-// ---------------------------------------------------------------- issue 43: Bot Father's name
+// ---------------------------------------------------------------- the fallback's name
 
-// interface.md "setup": `heyfleet setup --harness <h> [--bot-father <name>]`:
-// config.json gains botFather (default 'bot-father', kept from an existing
+// `heyfleet setup --harness <h> [--fallback <name>]`:
+// config.json gains fallback (default 'main', kept from an existing
 // config.json on a repeat run unless the option is given); a name breaking
-// [a-z0-9-]{1,32} is a check failure (nothing written). design.md "On each
-// machine": config.json holds the fixed bot name of that harness's Bot Father.
+// [a-z0-9-]{1,32} is a check failure (nothing written). docs/design.md "On each
+// machine": config.json holds the fixed name of that harness's fallback.
 
-describe("setup: Bot Father's name in config.json (issue 43, updated for task 29 fallback key)", { skip: SKIP }, () => {
-  test('botFather given: config.json records it as fallback (not botFather)', async (t) => {
-    const { dir } = await setUp(t, { botFather: 'boss' });
+describe("setup: the fallback's name in config.json", { skip: SKIP }, () => {
+  test('fallback given: config.json records it as fallback', async (t) => {
+    const { dir } = await setUp(t, { fallback: 'boss' });
     const cfg = readJson(path.join(dir, 'config.json'));
     assert.equal(cfg.fallback, 'boss');
-    assert.equal(cfg.botFather, undefined);
   });
 
   test('a repeat run without the option keeps the saved name; with the option it changes', async (t) => {
-    const { w, dir } = await setUp(t, { botFather: 'boss' });
+    const { w, dir } = await setUp(t, { fallback: 'boss' });
     const r = await run(w);
     assert.equal(r.ok, true, JSON.stringify(r.problems));
     assert.equal(readJson(path.join(dir, 'config.json')).fallback, 'boss', 'kept');
-    const r2 = await run(w, { botFather: 'chief' });
+    const r2 = await run(w, { fallback: 'chief' });
     assert.equal(r2.ok, true, JSON.stringify(r2.problems));
     assert.equal(readJson(path.join(dir, 'config.json')).fallback, 'chief', 'changed by the option');
     assert.ok(r2.changes.includes('config'));
@@ -1604,26 +1600,26 @@ describe("setup: Bot Father's name in config.json (issue 43, updated for task 29
     assert.equal(readJson(path.join(dir, 'config.json')).fallback, 'main');
   });
 
-  for (const name of ['Bot-Father', 'bot father', 'bot_father', 'bot/father', 'a'.repeat(33), '']) {
-    test(`botFather ${JSON.stringify(name)} breaks the name rule: a problem, and nothing written`, async (t) => {
+  for (const name of ['Front-Desk', 'front desk', 'front_desk', 'front/desk', 'a'.repeat(33), '']) {
+    test(`fallback ${JSON.stringify(name)} breaks the name rule: a problem, and nothing written`, async (t) => {
       const w = world(t);
-      const r = await run(w, { botFather: name });
+      const r = await run(w, { fallback: name });
       assertRefusedBeforeWrites(w, r);
     });
   }
 
-  test('a bad botFather on a repeat run: a problem, and every file keeps its bytes', async (t) => {
-    const { w, dir } = await setUp(t, { botFather: 'boss' });
+  test('a bad fallback on a repeat run: a problem, and every file keeps its bytes', async (t) => {
+    const { w, dir } = await setUp(t, { fallback: 'boss' });
     const before = snapshot(w.home);
     const mark = w.google.mark();
-    const r = await run(w, { botFather: 'Not Ok' });
+    const r = await run(w, { fallback: 'Not Ok' });
     assertRefusedBeforeWrites(w, r, { mark, firstRun: false });
     assert.deepEqual(snapshot(w.home), before);
     assert.equal(readJson(path.join(dir, 'config.json')).fallback, 'boss');
   });
 
   test('a name at the edges of the rule is taken', async (t) => {
-    const { dir } = await setUp(t, { botFather: 'z9-'.repeat(10) + 'ab' });
+    const { dir } = await setUp(t, { fallback: 'z9-'.repeat(10) + 'ab' });
     assert.equal(readJson(path.join(dir, 'config.json')).fallback, 'z9-'.repeat(10) + 'ab');
   });
 });

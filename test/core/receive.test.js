@@ -1,19 +1,18 @@
-// Tests for issue #13 (13.1): the mailroom receive loop, core/receive.js.
-// Spec: design.md "Mailroom: one per identity" (lease, pull loop, pull
+// Tests of the mailroom receive loop, core/receive.js.
+// Spec: docs/design.md "Mailroom: one per identity" (lease, pull loop, pull
 //   interval, normative rules under the wake table), "Wire format v1"
 //   (receiver checks, waiting hellos and accepts), "On each machine" (receive
 //   order: verify, one transaction, then acknowledge), "Friend states".
-// specs/message-delivery/spec.md: "Stored before acknowledged" (crash before
+// openspec/specs/message-delivery/spec.md: "Stored before acknowledged" (crash before
 //   commit, crash after commit), "One mailroom per identity" (paused mailroom
 //   wakes up late), "Messages wait while no mailroom runs" (idle).
-// specs/secure-messages/spec.md: "Only the receiver can read a message",
+// openspec/specs/secure-messages/spec.md: "Only the receiver can read a message",
 //   "Every message is signed twice", "No duplicates, nothing stale", "Plain,
 //   short text only", "The sending Google account is logged".
-// specs/identity-and-friends/spec.md: "Mutual friend add" (hello from an added
+// openspec/specs/identity-and-friends/spec.md: "Mutual friend add" (hello from an added
 //   code, kept hello, notice before friendship), "Remove a friend".
-// Issue 13 comment: a waiting hello becomes a kept hello by deleting the
+// A waiting hello becomes a kept hello by deleting the
 //   waiting row first, in the same transaction, then calling receiveHello.
-// Interface: work/issue-13-receive/interface.md.
 //
 // Messages are built by hand from their parts (helpers/messages.js). The store
 // and the lease are real, in a scratch folder under <repo>/.tmp; Pub/Sub, the
@@ -70,7 +69,7 @@ const lastAudit = (store) => store.auditLog().at(-1);
 const auditFor = (store, idHex) => store.auditLog().filter((l) => l.id === idHex);
 const accepts = (store) => outboxRows(store).filter((r) => r.kind === 'accept');
 
-// Issue 43: a chat takes (bot, name) through core/chats.js (imported per call,
+// A chat takes (bot, name) through core/chats.js (imported per call,
 // so a missing module fails only the tests that use it). Tests whose audit
 // line must read 'stored' hold kb/home first: a notice no chat is routed to
 // gets "no chat" in its audit line.
@@ -81,7 +80,7 @@ async function holdChat(store, chat, bot, name = 'home') {
 
 // ============================================================ storing a notice
 
-// design.md "On each machine" receive order; interface step 2 notice row.
+// docs/design.md "On each machine" receive order; the notice row.
 test('a notice from a friend is stored unread with every field of its row', async (t) => {
   const ctx = setup(t);
   befriend(ctx.store, B);
@@ -115,7 +114,7 @@ test('a notice from a friend is stored unread with every field of its row', asyn
   }, 'messages row');
 });
 
-// interface: wake INTEGER, 1 for wake on.
+// wake INTEGER, 1 for wake on.
 test('a wake-on notice is stored with wake 1', async (t) => {
   const ctx = setup(t);
   befriend(ctx.store, B);
@@ -141,7 +140,7 @@ test('a stored notice is acknowledged once, after its row is committed', async (
   assert.equal(committedAtAck, 1, 'another connection already sees the row when acknowledge is called');
 });
 
-// interface step 3: one acknowledge with every ack id except temporary ones, in batch order.
+// One acknowledge with every ack id except temporary ones, in batch order.
 test('a batch is acknowledged in one call, in batch order, leaving out the temporary one', async (t) => {
   const ctx = setup(t);
   befriend(ctx.store, B);
@@ -187,7 +186,7 @@ test('a notice one ms before its expiry is stored', async (t) => {
   assert.equal(messageRows(ctx.store).length, 1);
 });
 
-// design.md Wire format: the associated data uses a fixed order, whatever order Pub/Sub gives.
+// docs/design.md Wire format: the associated data uses a fixed order, whatever order Pub/Sub gives.
 test('attributes in another order still open and store', async (t) => {
   const ctx = setup(t);
   befriend(ctx.store, B);
@@ -387,9 +386,9 @@ const REFUSALS = [
     known: { messageId: hex(mid(1)), from: B_ID },
   },
   {
-    // Issue 18: friendships now pin keys in friends.pinned_keys so an unconfirmed
+    // Friendships pin keys in friends.pinned_keys so an unconfirmed
     // newer card in `cards` does not break a pinned friend; this case covers a
-    // pre-18 row whose pinned_keys is NULL and whose `cards` fallback holds other keys.
+    // row from before that, whose pinned_keys is NULL and whose `cards` fallback holds other keys.
     name: 'a notice from a friend with no pinned keys whose newest card has other keys than the pinned code',
     reason: 'no-matching-card',
     noFriend: true,
@@ -455,7 +454,7 @@ const REFUSALS = [
 ];
 
 for (const c of REFUSALS) {
-  // interface step 1 (and spec secure-messages): permanent refusal, recorded then acknowledged.
+  // spec secure-messages: permanent refusal, recorded then acknowledged.
   test(`refused "${c.reason}": ${c.name}; audited, acknowledged, never stored`, async (t) => {
     const ctx = setup(t);
     if (!c.noFriend) befriend(ctx.store, B);
@@ -492,7 +491,7 @@ test('a notice from an identity whose hello was kept but whose code was not adde
 
 // ============================================================ temporary failures
 
-// interface "Temporary failure": the account-proof check throwing; the rest of the batch goes on.
+// A temporary failure: the account-proof check throwing; the rest of the batch goes on.
 test('certs throwing makes that message temporary: not acknowledged, no row, no audit; the next one is stored', async (t) => {
   const ctx = setup(t);
   befriend(ctx.store, B);
@@ -511,7 +510,7 @@ test('certs throwing makes that message temporary: not acknowledged, no row, no 
   assert.deepEqual(auditFor(ctx.store, n1.idHex), [], 'no audit line for the temporary one');
 });
 
-// interface: no acknowledge call when there is nothing to acknowledge; a broken database is temporary.
+// No acknowledge call when there is nothing to acknowledge; a broken database is temporary.
 test('a closed database makes every message temporary, with no acknowledge call', async (t) => {
   const ctx = setup(t);
   befriend(ctx.store, B);
@@ -603,7 +602,7 @@ test('a token whose hour has passed is "late, not checked" and the notice is sti
 test('a friend that used account X and sends with Y: stored, audited "account changed from X to Y"', async (t) => {
   const ctx = setup(t);
   befriend(ctx.store, B);
-  await holdChat(ctx.store, 'chat-1', 'kb'); // issue 43: routed to a chat, so no "no chat" in the line
+  await holdChat(ctx.store, 'chat-1', 'kb'); // routed to a chat, so no "no chat" in the line
   const Y = 'laptop-msg@my-gcp-project.iam.gserviceaccount.com';
   await receiveBatch(ctx, fakePubSub(), [notice({ n: 1 }).pulled]);
   assert.equal(lastAudit(ctx.store)?.result, 'stored', 'the first label is only recorded');
@@ -615,11 +614,11 @@ test('a friend that used account X and sends with Y: stored, audited "account ch
   assert.equal(messageRows(ctx.store).length, 3);
 });
 
-// interface step 2 audit line of a stored notice.
+// The audit line of a stored notice.
 test('the audit line of a stored notice names id, kind, from, to bot, account, outcome and result', async (t) => {
   const ctx = setup(t);
   befriend(ctx.store, B);
-  await holdChat(ctx.store, 'chat-1', 'kb'); // issue 43: routed to a chat, so no "no chat" in the line
+  await holdChat(ctx.store, 'chat-1', 'kb'); // routed to a chat, so no "no chat" in the line
   const before = ctx.store.auditLog().length;
   const m = notice({ n: 1, toBot: 'kb' });
   await receiveBatch(ctx, fakePubSub(), [m.pulled]);
@@ -665,7 +664,7 @@ test('no audit line and no result ever holds a body or a token', async (t) => {
 
 // ============================================================ hellos and accepts with a card
 
-// design.md "Friend states": a hello from an added code makes friends and queues the accept, together.
+// docs/design.md "Friend states": a hello from an added code makes friends and queues the accept, together.
 test('a hello from an added code: applied "friend", the accept queued, a read hello row, acknowledged', async (t) => {
   const ctx = setup(t);
   storeCardOf(ctx.store, B);
@@ -687,7 +686,7 @@ test('a hello from an added code: applied "friend", the accept queued, a read he
   assertFields(lastAudit(ctx.store), { direction: 'in', id: m.idHex, kind: 'hello', from: B_ID, to: A_ID, result: 'friend' }, 'audit');
 });
 
-// interface: a redelivered applied hello is a duplicate and queues nothing more.
+// A redelivered applied hello is a duplicate and queues nothing more.
 test('a redelivered hello is a duplicate and queues no second accept', async (t) => {
   const ctx = setup(t);
   storeCardOf(ctx.store, B);
@@ -717,7 +716,7 @@ test('a hello from a code not added becomes a kept hello (applied "kept"), not a
   assert.deepEqual(acks(ps).map((c) => c.ackIds), [['ack-1']]);
 });
 
-// design.md "Friend states": an accept naming our current outstanding request makes friends.
+// docs/design.md "Friend states": an accept naming our current outstanding request makes friends.
 test('an accept naming the outstanding request makes friends (applied "friend")', async (t) => {
   const ctx = setup(t);
   storeCardOf(ctx.store, B);
@@ -729,7 +728,7 @@ test('an accept naming the outstanding request makes friends (applied "friend")'
   assertFields(messageRows(ctx.store)[0], { message_id: m.idHex, kind: 'accept', state: 'read' }, 'accept row');
 });
 
-// interface: friends outcome unknown-request makes the result refused with that reason.
+// The friends outcome unknown-request makes the result refused with that reason.
 test('an accept naming another request is refused "unknown-request" and acknowledged', async (t) => {
   const ctx = setup(t);
   storeCardOf(ctx.store, B);
@@ -757,7 +756,7 @@ test('an accept created before the removal arrives after it: refused "stale", B 
 
 // ============================================================ waiting for a card
 
-// design.md Wire format: a hello whose card has not arrived is kept, unverified, in pending.
+// docs/design.md Wire format: a hello whose card has not arrived is kept, unverified, in pending.
 test('a hello with no card yet waits: acknowledged, a waiting-hello row with the plaintext, no friend, no accept', async (t) => {
   const ctx = setup(t);
   addOnly(ctx.store, B); // added: even so, a waiting hello makes no friend by itself
@@ -787,7 +786,7 @@ test('an accept with no card yet waits as a waiting-accept row and makes no frie
   assert.equal(isFriend(ctx.store, B.id), false);
 });
 
-// interface: expires = the earlier of the signed expiry and now + 7 days.
+// expires = the earlier of the signed expiry and now + 7 days.
 test('a waiting row expires at now + 7 days when the signed expiry is later (sender clock ahead)', async (t) => {
   const ctx = setup(t);
   const created = NOW + DAY;
@@ -807,7 +806,7 @@ test('a waiting hello delivered again is a duplicate: acknowledged, still one pe
   assert.equal(pendingRows(ctx.store).length, 1);
 });
 
-// interface settleWaiting: a card arrived, the code was added: verified, applied, friends and accept.
+// settleWaiting: a card arrived, the code was added: verified, applied, friends and accept.
 test('settleWaiting after the card arrives: a waiting hello from an added code makes friends and queues the accept', async (t) => {
   const ctx = setup(t);
   addOnly(ctx.store, B);
@@ -823,7 +822,7 @@ test('settleWaiting after the card arrives: a waiting hello from an added code m
   assert.equal(lastAudit(ctx.store)?.result, 'friend');
 });
 
-// Issue 13 comment: delete the waiting row first, then receiveHello; else the kept hello is lost.
+// Delete the waiting row first, then receiveHello; else the kept hello is lost.
 test('settleWaiting: a waiting hello from a code not added becomes a kept hello with the same message id', async (t) => {
   const ctx = setup(t);
   const m = makeMessage({ kind: 'hello', id: mid(1), payload: { request: req(1) } });
@@ -909,7 +908,7 @@ test('settleWaiting without the lease throws HEYFLEET_LEASE_LOST and leaves the 
 
 // ============================================================ lease loss
 
-// interface: a call whose lease is not held throws at once.
+// A call whose lease is not held throws at once.
 test('receiveBatch without the lease throws HEYFLEET_LEASE_LOST: nothing stored or acknowledged', async (t) => {
   const ctx = setup(t, { acquire: false });
   befriend(ctx.store, B);
@@ -940,7 +939,7 @@ test('a takeover before the commit: throws HEYFLEET_LEASE_LOST, nothing committe
   assert.equal(ctx.store.auditLog().length, before, 'no audit line');
 });
 
-// interface: a generation change, even one taken again by the same Lease object.
+// A generation change, even one taken again by the same Lease object.
 test('the lease lost and taken again before the commit: throws, nothing committed or acknowledged', async (t) => {
   const ctx = setup(t);
   befriend(ctx.store, B);
@@ -960,7 +959,7 @@ test('the lease lost and taken again before the commit: throws, nothing committe
   assert.equal(ctx.lease.check(), true, 'the lease itself is held again; only the old batch stopped');
 });
 
-// interface: a lost lease acknowledges nothing at all for that batch.
+// A lost lease acknowledges nothing at all for that batch.
 test('a takeover in the middle of a batch: nothing of the batch is acknowledged', async (t) => {
   const ctx = setup(t);
   befriend(ctx.store, B);
@@ -980,7 +979,7 @@ test('a takeover in the middle of a batch: nothing of the batch is acknowledged'
   assert.ok(!messageRows(ctx.store).some((r) => r.message_id === n2.idHex), 'the second is not stored');
 });
 
-// interface: the generation is checked before the ack too.
+// The generation is checked before the ack too.
 test('a new generation after the commit stops the acknowledgement', async (t) => {
   const ctx = setup(t);
   befriend(ctx.store, B);
@@ -1083,7 +1082,7 @@ test('crash after commit, before the ack: the redelivery is a duplicate, acknowl
   child.kill('SIGKILL');
   await child.exited;
 
-  await holdChat(ctx.store, 'chat-1', 'kb'); // issue 43: claims are per receiving chat
+  await holdChat(ctx.store, 'chat-1', 'kb'); // claims are per receiving chat
   const first = notices.claimAnnouncements(ctx.store, { chat: 'chat-1', now: NOW });
   assert.equal(first.claimed, 1, 'announced once after the crash');
 
@@ -1114,7 +1113,7 @@ const inboxArgs = (ctx, ps, time, controller, extra = {}) => ({
 });
 const RUN = { timeout: 15_000 };
 
-// design.md Pull loop: one pull in flight; each batch handled before the next pull.
+// docs/design.md Pull loop: one pull in flight; each batch handled before the next pull.
 test('runInbox: one pull in flight; a batch is stored and acknowledged before the next pull', RUN, async (t) => {
   const ctx = setup(t);
   befriend(ctx.store, B);
@@ -1138,7 +1137,7 @@ test('runInbox: one pull in flight; a batch is stored and acknowledged before th
   assert.ok(ps.calls.filter((c) => c.op === 'pull').every((c) => c.sub === SUBSCRIPTION), 'pulls the inbox');
 });
 
-// interface: returns its counts when the signal aborts.
+// runInbox returns its counts when the signal aborts.
 test('runInbox returns its counts when the signal aborts', RUN, async (t) => {
   const ctx = setup(t);
   befriend(ctx.store, B);
@@ -1163,7 +1162,7 @@ test('runInbox with an aborted signal pulls nothing and returns zero counts', RU
   assert.equal(ps.pullCount, 0);
 });
 
-// interface: each turn first calls settleWaiting, then pulls.
+// Each turn first calls settleWaiting, then pulls.
 test('runInbox settles waiting rows before each pull, on the first turn and on later ones', RUN, async (t) => {
   const ctx = setup(t);
   addOnly(ctx.store, B);
@@ -1199,7 +1198,7 @@ test('runInbox settles waiting rows before each pull, on the first turn and on l
   assert.deepEqual(seen, { firstPull: { b: true }, secondPull: { c: false }, thirdPull: { c: true } });
 });
 
-// design.md: two empty pulls start at least 5 s apart.
+// docs/design.md: two empty pulls start at least 5 s apart.
 test('runInbox: after an empty pull the next starts minEmptyGapMs after that pull started', RUN, async (t) => {
   const ctx = setup(t);
   const time = fakeTime({ pullMs: 1000 });
@@ -1252,7 +1251,7 @@ test('runInbox: after a pull that returned messages the next pull starts at once
   assert.ok(sleepsAtSecond.every((ms) => ms <= 0), `no wait: ${JSON.stringify(sleepsAtSecond)}`);
 });
 
-// design.md Pull loop: back off from 1 s up to 60 s; back to 1 s after a good pull.
+// docs/design.md Pull loop: back off from 1 s up to 60 s; back to 1 s after a good pull.
 test('runInbox backs off 1000, 2000, 4000, 8000 ms on pull errors, through onError, and resets after a good pull', RUN, async (t) => {
   const ctx = setup(t);
   befriend(ctx.store, B);
@@ -1354,7 +1353,7 @@ test('runInbox without the lease rejects with HEYFLEET_LEASE_LOST and pulls noth
   assert.equal(ps.pullCount, 0);
 });
 
-// interface: a second runInbox on the same Lease while one runs resolves null at once.
+// A second runInbox on the same Lease while one runs resolves null at once.
 test('a second runInbox on the same Lease while one runs resolves null and pulls nothing', RUN, async (t) => {
   const ctx = setup(t);
   const time = fakeTime();
@@ -1393,9 +1392,9 @@ test('a second runInbox on the same Lease while one runs resolves null and pulls
   assert.equal(out.pulls, 1);
 });
 
-// ============================================================ round 2
+// ============================================================ checks again at commit, and a check that fails for a time
 
-// interface step 2: "notice: friendship is checked again (removed meanwhile: refused not-friends)".
+// Friendship is checked again at commit (removed meanwhile: refused not-friends).
 // The sender is removed (by another connection, as another process would)
 // after the verify step has passed, before the commit.
 test('a friend removed between verify and commit: the notice is refused not-friends, acked, not stored', async (t) => {
@@ -1419,7 +1418,7 @@ test('a friend removed between verify and commit: the notice is refused not-frie
   assertFields(lastAudit(ctx.store), { direction: 'in', id: m.idHex, result: 'refused: not-friends' }, 'audit');
 });
 
-// interface runInbox (Round 2): a waiting row whose check fails for a temporary
+// runInbox: a waiting row whose check fails for a temporary
 // reason stays in pending; onError is called, no backoff, the pull of that turn
 // still happens; other waiting rows of that turn are still settled.
 // Set-up: B's hello carries a token and waits; C's hello has none and waits;
@@ -1503,7 +1502,7 @@ test('runInbox: once certs work again, a later turn applies the waiting hello th
   assert.equal(accepts(ctx.store).filter((r) => r.payload.to === hex(B.id)).length, 1, 'one accept to B is queued');
 });
 
-// interface runInbox (Round 2): settleWaiting on its own leaves such a row and does not throw.
+// settleWaiting on its own leaves such a row and does not throw.
 test('settleWaiting with a certs function that throws resolves, and leaves the waiting row as it is', async (t) => {
   const { ctx, helloB, flakyCerts } = await waitingWithBrokenCerts(t);
   await assert.doesNotReject(settleWaiting(ctx, { certs: flakyCerts, now: NOW + MINUTE }));
@@ -1515,18 +1514,16 @@ test('settleWaiting with a certs function that throws resolves, and leaves the w
   assert.equal(isFriend(ctx.store, C.id), true, 'the other waiting row was settled');
 });
 
-// ============================================================ round 3 (review of PR 36)
-// Contract: work/issue-13-receive/interface-round3.md; reproductions from
-// work/review-pr-36/review.md. Each test names the part it covers.
+// ============================================================ takeovers, waiting notices, expiry and the batch budget
 
 const refusedRows = (store) => store.db.prepare('SELECT * FROM refused ORDER BY message_id').all().map((r) => ({ ...r }));
 const noticeRows = (store) => messageRows(store).filter((r) => r.kind === 'notice');
 const resultsFor = (store, idHex) => auditFor(store, idHex).map((l) => l.result);
 
-// ---------------------------------------------------------------- part 1
+// ---------------------------------------------------------------- a guard on each request to Google
 
-// Review reproduction: takeover during the last waiting hello's certs lookup, which then throws.
-test('round 3 part 1: a takeover during a waiting hello\'s certs lookup that then throws: runInbox pulls nothing and rejects LEASE_LOST', RUN, async (t) => {
+// Reproduction: takeover during the last waiting hello's certs lookup, which then throws.
+test('a takeover during a waiting hello\'s certs lookup that then throws: runInbox pulls nothing and rejects LEASE_LOST', RUN, async (t) => {
   const ctx = setup(t);
   addOnly(ctx.store, B);
   const hello = makeMessage({ kind: 'hello', id: mid(1), token: (signed) => makeToken({ signed, email: ACCOUNT_B }) });
@@ -1548,7 +1545,7 @@ test('round 3 part 1: a takeover during a waiting hello\'s certs lookup that the
   assert.deepEqual(acks(ps), []);
 });
 
-test('round 3 part 1: runInbox passes a guard to each pull and acknowledge; it passes while held and throws LEASE_LOST after a takeover', RUN, async (t) => {
+test('runInbox passes a guard to each pull and acknowledge; it passes while held and throws LEASE_LOST after a takeover', RUN, async (t) => {
   const ctx = setup(t);
   befriend(ctx.store, B);
   const time = fakeTime();
@@ -1564,7 +1561,7 @@ test('round 3 part 1: runInbox passes a guard to each pull and acknowledge; it p
   for (const g of [...pullGuards, ...ackGuards]) assert.throws(() => g(), leaseLost);
 });
 
-test('round 3 part 1: receiveBatch passes a guard to acknowledge that throws LEASE_LOST after a takeover', async (t) => {
+test('receiveBatch passes a guard to acknowledge that throws LEASE_LOST after a takeover', async (t) => {
   const ctx = setup(t);
   befriend(ctx.store, B);
   const ps = fakePubSub();
@@ -1576,9 +1573,9 @@ test('round 3 part 1: receiveBatch passes a guard to acknowledge that throws LEA
   assert.throws(() => guard(), leaseLost);
 });
 
-// Review reproduction: the real client, HTTP 503, lease taken over and taken
+// Reproduction: the real client, HTTP 503, lease taken over and taken
 // again during the retry backoff: requests went out under generations 1 and 3.
-test('round 3 part 1: with the real Pub/Sub client, an acknowledgement retried after a takeover during backoff sends no request after the takeover', async (t) => {
+test('with the real Pub/Sub client, an acknowledgement retried after a takeover during backoff sends no request after the takeover', async (t) => {
   const ctx = setup(t);
   befriend(ctx.store, B);
   const watcher = otherConnection(ctx.s, ctx.file);
@@ -1616,10 +1613,10 @@ test('round 3 part 1: with the real Pub/Sub client, an acknowledgement retried a
   assert.ok(requests[0]?.url.endsWith(`/subscriptions/${SUBSCRIPTION}:acknowledge`), 'it was the acknowledge');
 });
 
-// ---------------------------------------------------------------- part 2
+// ---------------------------------------------------------------- notices from a sender that is not a friend yet
 
-// Review reproduction: B added, awaiting its hello; notice then hello in one batch; the ack fails.
-test('round 3 part 2: B added, awaiting its hello: notice and hello in one batch with the ack failing; the notice is unread mail, and the redelivery is two duplicates with nothing refused', async (t) => {
+// Reproduction: B added, awaiting its hello; notice then hello in one batch; the ack fails.
+test('B added, awaiting its hello: notice and hello in one batch with the ack failing; the notice is unread mail, and the redelivery is two duplicates with nothing refused', async (t) => {
   const ctx = setup(t);
   storeCardOf(ctx.store, B);
   addOnly(ctx.store, B);
@@ -1644,9 +1641,9 @@ test('round 3 part 2: B added, awaiting its hello: notice and hello in one batch
   assert.deepEqual(ctx.store.auditLog().filter((l) => String(l.result).startsWith('refused')), [], 'nothing refused');
 });
 
-test('round 3 part 2: a notice before the hello that completes the friendship waits, then becomes unread mail in the hello\'s transaction', async (t) => {
+test('a notice before the hello that completes the friendship waits, then becomes unread mail in the hello\'s transaction', async (t) => {
   const ctx = setup(t);
-  await holdChat(ctx.store, 'chat-1', 'kb'); // issue 43: routed to a chat, so no "no chat" in the line
+  await holdChat(ctx.store, 'chat-1', 'kb'); // routed to a chat, so no "no chat" in the line
   storeCardOf(ctx.store, B);
   addOnly(ctx.store, B);
   const n = notice({ n: 1 });
@@ -1661,7 +1658,7 @@ test('round 3 part 2: a notice before the hello that completes the friendship wa
   assert.deepEqual(pendingRows(ctx.store).filter((r) => r.kind === 'waiting-notice'), []);
 });
 
-test('round 3 part 2: a notice from an added sender that is not a friend yet waits as a waiting-notice row, acknowledged, never shown', async (t) => {
+test('a notice from an added sender that is not a friend yet waits as a waiting-notice row, acknowledged, never shown', async (t) => {
   const ctx = setup(t);
   storeCardOf(ctx.store, B);
   addOnly(ctx.store, B);
@@ -1679,7 +1676,7 @@ test('round 3 part 2: a notice from an added sender that is not a friend yet wai
   assert.equal(lastAudit(ctx.store)?.result, 'waiting for friendship');
 });
 
-test('round 3 part 2: a waiting notice expires at receipt + 7 days when its signed expiry is later', async (t) => {
+test('a waiting notice expires at receipt + 7 days when its signed expiry is later', async (t) => {
   const ctx = setup(t);
   storeCardOf(ctx.store, B);
   addOnly(ctx.store, B);
@@ -1688,7 +1685,7 @@ test('round 3 part 2: a waiting notice expires at receipt + 7 days when its sign
   assert.equal(pendingRows(ctx.store)[0]?.expires, NOW + WEEK);
 });
 
-test('round 3 part 2: an added sender\'s notice whose signature fails against its stored card is refused signature at receipt', async (t) => {
+test('an added sender\'s notice whose signature fails against its stored card is refused signature at receipt', async (t) => {
   const ctx = setup(t);
   storeCardOf(ctx.store, B);
   addOnly(ctx.store, B);
@@ -1697,7 +1694,7 @@ test('round 3 part 2: an added sender\'s notice whose signature fails against it
   assert.deepEqual(pendingRows(ctx.store), []);
 });
 
-test('round 3 part 2: an added sender\'s notice when the stored card has another code than the added one is refused no-matching-card', async (t) => {
+test('an added sender\'s notice when the stored card has another code than the added one is refused no-matching-card', async (t) => {
   const ctx = setup(t);
   storeCardOf(ctx.store, B2); // B's id, other keys
   addOnly(ctx.store, B);
@@ -1706,8 +1703,8 @@ test('round 3 part 2: an added sender\'s notice when the stored card has another
   assert.deepEqual(pendingRows(ctx.store), []);
 });
 
-// Review reproduction: B not added; refused; then added and friends; the redelivery is refused again.
-test('round 3 part 2: B not added: refused not-friends; after the add and the hello, the same notice delivered again is still refused', async (t) => {
+// Reproduction: B not added; refused; then added and friends; the redelivery is refused again.
+test('B not added: refused not-friends; after the add and the hello, the same notice delivered again is still refused', async (t) => {
   const ctx = setup(t);
   storeCardOf(ctx.store, B);
   const n = notice({ n: 1 });
@@ -1724,7 +1721,7 @@ test('round 3 part 2: B not added: refused not-friends; after the add and the he
   assert.deepEqual(noticeRows(ctx.store), [], 'no messages row');
 });
 
-test('round 3 part 2: a verified not-friends refusal is recorded in refused (message id, sender, expiry)', async (t) => {
+test('a verified not-friends refusal is recorded in refused (message id, sender, expiry)', async (t) => {
   const ctx = setup(t);
   storeCardOf(ctx.store, B);
   const n = notice({ n: 1 });
@@ -1732,14 +1729,14 @@ test('round 3 part 2: a verified not-friends refusal is recorded in refused (mes
   assert.deepEqual(refusedRows(ctx.store).map((r) => [r.message_id, r.from_id, r.expires]), [[n.idHex, B_ID, T0 + HOUR]]);
 });
 
-test('round 3 part 2: an unverified not-friends refusal (no card) records nothing in refused', async (t) => {
+test('an unverified not-friends refusal (no card) records nothing in refused', async (t) => {
   const ctx = setup(t);
   const out = await receiveBatch(ctx, fakePubSub(), [notice({ n: 1 }).pulled]);
   assertFields(out.results[0], { result: 'refused', reason: 'not-friends' }, 'result');
   assert.deepEqual(refusedRows(ctx.store), []);
 });
 
-test('round 3 part 2: a refused message id from one sender does not block the same id from another sender', async (t) => {
+test('a refused message id from one sender does not block the same id from another sender', async (t) => {
   const ctx = setup(t);
   storeCardOf(ctx.store, B);
   befriend(ctx.store, C);
@@ -1752,7 +1749,7 @@ test('round 3 part 2: a refused message id from one sender does not block the sa
   assert.deepEqual(noticeRows(ctx.store).map((r) => r.from_id), [C_ID]);
 });
 
-test('round 3 part 2: settleWaiting deletes refused records at their expiry', async (t) => {
+test('settleWaiting deletes refused records at their expiry', async (t) => {
   const ctx = setup(t);
   storeCardOf(ctx.store, B);
   await receiveBatch(ctx, fakePubSub(), [notice({ n: 1 }).pulled]); // expires T0 + HOUR
@@ -1770,7 +1767,7 @@ async function waitingNotices(ctx, count, { from = B, created = T0, expires = T0
   return list;
 }
 
-test('round 3 part 2: at most 50 waiting notices per sender; the 51st is refused full and acknowledged', async (t) => {
+test('at most 50 waiting notices per sender; the 51st is refused full and acknowledged', async (t) => {
   const ctx = setup(t);
   storeCardOf(ctx.store, B);
   addOnly(ctx.store, B);
@@ -1783,7 +1780,7 @@ test('round 3 part 2: at most 50 waiting notices per sender; the 51st is refused
   assert.equal(pendingRows(ctx.store).filter((r) => r.kind === 'waiting-notice').length, 50);
 });
 
-test('round 3 part 2: expired waiting notices are deleted before the count, so a new one fits', async (t) => {
+test('expired waiting notices are deleted before the count, so a new one fits', async (t) => {
   const ctx = setup(t);
   storeCardOf(ctx.store, B);
   addOnly(ctx.store, B);
@@ -1793,7 +1790,7 @@ test('round 3 part 2: expired waiting notices are deleted before the count, so a
   assertFields(out.results[0], { result: 'waiting' }, 'the new one');
 });
 
-test('round 3 part 2: another sender\'s waiting notices do not count toward B\'s limit of 50', async (t) => {
+test('another sender\'s waiting notices do not count toward B\'s limit of 50', async (t) => {
   const ctx = setup(t);
   storeCardOf(ctx.store, B);
   storeCardOf(ctx.store, C);
@@ -1804,7 +1801,7 @@ test('round 3 part 2: another sender\'s waiting notices do not count toward B\'s
   assertFields(out.results[0], { result: 'waiting' }, 'B\'s first');
 });
 
-test('round 3 part 2: removing the sender deletes its waiting notices', async (t) => {
+test('removing the sender deletes its waiting notices', async (t) => {
   const ctx = setup(t);
   storeCardOf(ctx.store, B);
   addOnly(ctx.store, B);
@@ -1814,7 +1811,7 @@ test('round 3 part 2: removing the sender deletes its waiting notices', async (t
   assert.deepEqual(pendingRows(ctx.store).filter((r) => r.kind === 'waiting-notice'), []);
 });
 
-test('round 3 part 2: settleWaiting deletes a waiting notice at its expiry, audited refused: expired', async (t) => {
+test('settleWaiting deletes a waiting notice at its expiry, audited refused: expired', async (t) => {
   const ctx = setup(t);
   storeCardOf(ctx.store, B);
   addOnly(ctx.store, B);
@@ -1827,9 +1824,9 @@ test('round 3 part 2: settleWaiting deletes a waiting notice at its expiry, audi
   assert.equal(resultsFor(ctx.store, n.idHex).at(-1), 'refused: expired');
 });
 
-test('round 3 part 2: promotion through settleWaiting: notice and hello wait for the card; once it is stored, friends and the notice is unread mail', async (t) => {
+test('promotion through settleWaiting: notice and hello wait for the card; once it is stored, friends and the notice is unread mail', async (t) => {
   const ctx = setup(t);
-  await holdChat(ctx.store, 'chat-1', 'kb'); // issue 43: routed to a chat, so no "no chat" in the line
+  await holdChat(ctx.store, 'chat-1', 'kb'); // routed to a chat, so no "no chat" in the line
   addOnly(ctx.store, B);
   const n = notice({ n: 1 });
   const hello = makeMessage({ kind: 'hello', id: mid(2), ackId: 'ack-2' });
@@ -1845,7 +1842,7 @@ test('round 3 part 2: promotion through settleWaiting: notice and hello wait for
   assert.deepEqual(pendingRows(ctx.store), []);
 });
 
-test('round 3 part 2: a waiting notice that fails verification at promotion is deleted and audited refused: signature', async (t) => {
+test('a waiting notice that fails verification at promotion is deleted and audited refused: signature', async (t) => {
   const ctx = setup(t);
   addOnly(ctx.store, B);
   const n = notice({ n: 1, edSigner: C });
@@ -1860,7 +1857,7 @@ test('round 3 part 2: a waiting notice that fails verification at promotion is d
   assert.equal(resultsFor(ctx.store, n.idHex).at(-1), 'refused: signature');
 });
 
-test('round 3 part 2: an accept naming the outstanding request promotes the waiting notice in its transaction', async (t) => {
+test('an accept naming the outstanding request promotes the waiting notice in its transaction', async (t) => {
   const ctx = setup(t);
   storeCardOf(ctx.store, B);
   const request = addOnly(ctx.store, B);
@@ -1871,7 +1868,7 @@ test('round 3 part 2: an accept naming the outstanding request promotes the wait
   assert.deepEqual(noticeRows(ctx.store).map((r) => [r.message_id, r.state]), [[n.idHex, 'unread']]);
 });
 
-test('round 3 part 2: settleWaiting promotes the waiting notices of a sender who became a friend outside receive', async (t) => {
+test('settleWaiting promotes the waiting notices of a sender who became a friend outside receive', async (t) => {
   const ctx = setup(t);
   storeCardOf(ctx.store, B);
   addOnly(ctx.store, B);
@@ -1882,9 +1879,9 @@ test('round 3 part 2: settleWaiting promotes the waiting notices of a sender who
   assert.deepEqual(noticeRows(ctx.store).map((r) => [r.message_id, r.state]), [[n.idHex, 'unread']]);
 });
 
-// ---------------------------------------------------------------- part 3
+// ---------------------------------------------------------------- the expiry of a kept hello
 
-// Review reproduction: sender clock a day ahead; settled a day after receipt as a kept hello.
+// Reproduction: sender clock a day ahead; settled a day after receipt as a kept hello.
 async function keptAfterLateSettle(t) {
   const ctx = setup(t);
   const receipt = NOW;
@@ -1898,29 +1895,29 @@ async function keptAfterLateSettle(t) {
   return { ctx, receipt, hello };
 }
 
-test('round 3 part 3: a kept hello made at settlement keeps the waiting row\'s expiry (receipt + 7 days)', async (t) => {
+test('a kept hello made at settlement keeps the waiting row\'s expiry (receipt + 7 days)', async (t) => {
   const { ctx, receipt } = await keptAfterLateSettle(t);
   assert.equal(keptHellos(ctx.store, B.id)[0].expires, receipt + WEEK);
 });
 
-test('round 3 part 3: adding the code at receipt + 7 days + 1 ms makes no friend', async (t) => {
+test('adding the code at receipt + 7 days + 1 ms makes no friend', async (t) => {
   const { ctx, receipt } = await keptAfterLateSettle(t);
   const out = addFriend(ctx.store, { self: selfOf(A), peer: { id: B.id, code: codeRaw(B) }, now: receipt + WEEK + 1 });
   assert.notEqual(out.outcome, 'friend');
   assert.equal(isFriend(ctx.store, B.id), false);
 });
 
-test('round 3 part 3: adding the code at receipt + 7 days - 1 ms makes a friend', async (t) => {
+test('adding the code at receipt + 7 days - 1 ms makes a friend', async (t) => {
   const { ctx, receipt } = await keptAfterLateSettle(t);
   const out = addFriend(ctx.store, { self: selfOf(A), peer: { id: B.id, code: codeRaw(B) }, now: receipt + WEEK - 1 });
   assert.equal(out.outcome, 'friend');
   assert.equal(isFriend(ctx.store, B.id), true);
 });
 
-// ---------------------------------------------------------------- part 4
+// ---------------------------------------------------------------- only a current card counts
 
-// Review reproduction: B's only card is 31 days old and expired.
-test('round 3 part 4: a fresh hello whose sender has only an expired card waits and makes no friend', async (t) => {
+// Reproduction: B's only card is 31 days old and expired.
+test('a fresh hello whose sender has only an expired card waits and makes no friend', async (t) => {
   const ctx = setup(t);
   addOnly(ctx.store, B);
   storeCardOf(ctx.store, B, { now: NOW - 31 * DAY }); // expired at NOW - DAY
@@ -1931,7 +1928,7 @@ test('round 3 part 4: a fresh hello whose sender has only an expired card waits 
   assert.deepEqual(pendingRows(ctx.store).map((r) => r.kind), ['waiting-hello']);
 });
 
-test('round 3 part 4: a fresh accept whose sender has only an expired card waits and makes no friend', async (t) => {
+test('a fresh accept whose sender has only an expired card waits and makes no friend', async (t) => {
   const ctx = setup(t);
   const request = addOnly(ctx.store, B);
   storeCardOf(ctx.store, B, { now: NOW - 31 * DAY });
@@ -1941,7 +1938,7 @@ test('round 3 part 4: a fresh accept whose sender has only an expired card waits
   assert.equal(isFriend(ctx.store, B.id), false);
 });
 
-test('round 3 part 4: a waiting hello is not settled with an expired card, and is settled once a current card arrives', async (t) => {
+test('a waiting hello is not settled with an expired card, and is settled once a current card arrives', async (t) => {
   const ctx = setup(t);
   addOnly(ctx.store, B);
   const hello = makeMessage({ kind: 'hello', id: mid(1) });
@@ -1957,10 +1954,10 @@ test('round 3 part 4: a waiting hello is not settled with an expired card, and i
   assert.equal(isFriend(ctx.store, B.id), true);
 });
 
-// ---------------------------------------------------------------- part 5
+// ---------------------------------------------------------------- the time is read per message
 
-// Review reproduction: the clock moves 2 s during the first message's checks.
-test('round 3 part 5: time is read per message: a hello that expired while the batch was being checked is refused expired', async (t) => {
+// Reproduction: the clock moves 2 s during the first message's checks.
+test('time is read per message: a hello that expired while the batch was being checked is refused expired', async (t) => {
   const ctx = setup(t);
   befriend(ctx.store, C);
   storeCardOf(ctx.store, B);
@@ -1981,12 +1978,12 @@ test('round 3 part 5: time is read per message: a hello that expired while the b
   assert.equal(isFriend(ctx.store, B.id), false);
 });
 
-// ---------------------------------------------------------------- part 6
+// ---------------------------------------------------------------- the batch budget
 
-// Review reproduction: one stored notice, then 13 messages whose certs take 5 s each.
+// Reproduction: one stored notice, then 13 messages whose certs take 5 s each.
 // With the default batchBudgetMs of 45000: message k (k >= 2) starts at
 // P + 5000 (k - 2), so messages 1 to 10 are handled and 11 to 14 are not.
-test('round 3 part 6: runInbox acknowledges within the batch budget: the stored notice is acked no later than 50 s after the pull, the rest left unacked', RUN, async (t) => {
+test('runInbox acknowledges within the batch budget: the stored notice is acked no later than 50 s after the pull, the rest left unacked', RUN, async (t) => {
   const ctx = setup(t);
   befriend(ctx.store, B);
   befriend(ctx.store, C, { helloId: mid(0xf1) });
@@ -2023,7 +2020,7 @@ test('round 3 part 6: runInbox acknowledges within the batch budget: the stored 
   for (const id of ['ack-11', 'ack-12', 'ack-13', 'ack-14']) assert.ok(!acked.includes(id), `${id} is not acknowledged`);
 });
 
-test('round 3 part 6: receiveBatch with a deadline: messages not started by then are temporary "deadline" and not acknowledged', async (t) => {
+test('receiveBatch with a deadline: messages not started by then are temporary "deadline" and not acknowledged', async (t) => {
   const ctx = setup(t);
   befriend(ctx.store, B);
   befriend(ctx.store, C, { helloId: mid(0xf1) });
@@ -2055,10 +2052,10 @@ test('round 3 part 6: receiveBatch with a deadline: messages not started by then
   assert.equal(noticeRows(ctx.store).length, 3);
 });
 
-// ---------------------------------------------------------------- part 7
+// ---------------------------------------------------------------- a store made by main
 
-// Review reproduction: a store.db made by main lacks the new columns.
-test('round 3 part 7: a store made by main opens, stores a notice and serves a wake-only claim; it opens again', async (t) => {
+// Reproduction: a store.db made by main lacks the new columns.
+test('a store made by main opens, stores a notice and serves a wake-only claim; it opens again', async (t) => {
   const s = scratch(t, 'issue13-main-');
   const file = path.join(s.dir, 'store.db');
   const old = new DatabaseSync(file);
@@ -2071,7 +2068,7 @@ test('round 3 part 7: a store made by main opens, stores a notice and serves a w
   s.onCleanup(() => lease.release());
   assert.equal(lease.tryAcquire(), true);
   befriend(store, B);
-  await holdChat(store, 'chat-1', 'kb'); // issue 43: claims are per receiving chat
+  await holdChat(store, 'chat-1', 'kb'); // claims are per receiving chat
   const out = await receiveBatch({ s, file, store, lease }, fakePubSub(), [notice({ n: 1, wake: true }).pulled]);
   assertFields(out.results[0], { result: 'stored' }, 'the notice');
   assert.deepEqual(
@@ -2082,12 +2079,12 @@ test('round 3 part 7: a store made by main opens, stores a notice and serves a w
   again.close();
 });
 
-// ---------------------------------------------------------------- round 3b (mutation survivors)
+// ---------------------------------------------------------------- expiry during the checks
 
-// interface-round3.md part 5: time read again inside the transaction, after the
+// The time is read again inside the transaction, after the
 // write lock, and the expiry checked again. The account proof is the last
 // check; its certs moves the fake clock to the message's expiry.
-test('round 3b part 5: a notice that reaches its expiry during its own checks is refused expired at commit', async (t) => {
+test('a notice that reaches its expiry during its own checks is refused expired at commit', async (t) => {
   const ctx = setup(t);
   befriend(ctx.store, B);
   const time = fakeTime(); // NOW
@@ -2108,7 +2105,7 @@ test('round 3b part 5: a notice that reaches its expiry during its own checks is
   assertFields(lastAudit(ctx.store), { id: n.idHex, result: 'refused: expired' }, 'audit');
 });
 
-test('round 3b part 5: a hello from an added code that reaches its expiry during its own checks makes no friend and queues no accept', async (t) => {
+test('a hello from an added code that reaches its expiry during its own checks makes no friend and queues no accept', async (t) => {
   const ctx = setup(t);
   storeCardOf(ctx.store, B);
   addOnly(ctx.store, B);
@@ -2134,10 +2131,10 @@ test('round 3b part 5: a hello from an added code that reaches its expiry during
   assert.equal(lastAudit(ctx.store)?.result, 'refused: expired');
 });
 
-// interface-round3.md part 5 (time read per message when its checks start) with
-// part 4 (only a current card counts): B's only card is current at the batch
+// The time is read per message when its checks start, and only a current card
+// counts: B's only card is current at the batch
 // start and expires during the first message's checks.
-test('round 3b part 5: time is read per message: a card that expired during an earlier message\'s checks does not count for the next hello', async (t) => {
+test('time is read per message: a card that expired during an earlier message\'s checks does not count for the next hello', async (t) => {
   const ctx = setup(t);
   befriend(ctx.store, C);
   addOnly(ctx.store, B);
@@ -2159,17 +2156,17 @@ test('round 3b part 5: time is read per message: a card that expired during an e
   assert.equal(isFriend(ctx.store, B.id), false);
 });
 
-// ============================================================ issue 43 (task 24)
-// interface.md "core/receive.js / mailroom / publisher / setup": a stored
+// ============================================================ to chat, reply-to and the fallback
+// A stored
 // notice keeps to_chat and reply_to from its payload; when routeChat gives no
-// chat (nobody holds the bot's home or Bot Father's home), the notice's audit
+// chat (nobody holds the bot's home or the fallback's home), the notice's audit
 // row says so (its result contains "no chat"), one line only; receiveBatch
-// takes botFather (default 'bot-father').
-// spec message-delivery "Routing on the receiving side", scenario "No Bot
-// Father either"; "A temporary chat sends with a reply-to" (the reply-to
+// takes fallback (default 'main').
+// spec message-delivery "Routing on the receiving side", scenario "No
+// fallback chat either"; "A temporary chat sends with a reply-to" (the reply-to
 // travels inside the signed notice and the receiver sees it).
 
-test('24 a stored notice keeps its to chat and reply-to from the signed payload', async (t) => {
+test('a stored notice keeps its to chat and reply-to from the signed payload', async (t) => {
   const ctx = setup(t);
   befriend(ctx.store, B);
   const named = notice({ n: 1, toChat: 'review', replyTo: 'owner/mac-b/codex/qa/home' });
@@ -2182,7 +2179,7 @@ test('24 a stored notice keeps its to chat and reply-to from the signed payload'
   assert.ok(two.to_chat === null || two.to_chat === '', `no chat name is stored as NULL or '' (got ${JSON.stringify(two.to_chat)})`);
 });
 
-test('24 No Bot Father either: the notice is stored unread and its one audit line says "no chat"', async (t) => {
+test('No fallback chat either: the notice is stored unread and its one audit line says "no chat"', async (t) => {
   const ctx = setup(t);
   befriend(ctx.store, B);
   await holdChat(ctx.store, 'chat-kb', 'kb');
@@ -2197,12 +2194,12 @@ test('24 No Bot Father either: the notice is stored unread and its one audit lin
   assert.match(String(lines[0].result), /no chat/);
 });
 
-test('24 a notice routed to a chat gets no "no chat" line: its home, a named chat, or the fallback\'s home', async (t) => {
+test('a notice routed to a chat gets no "no chat" line: its home, a named chat, or the fallback\'s home', async (t) => {
   const ctx = setup(t);
   befriend(ctx.store, B);
   await holdChat(ctx.store, 'chat-kb', 'kb');
   await holdChat(ctx.store, 'chat-qa-review', 'qa', 'review');
-  await holdChat(ctx.store, 'chat-bf', 'main');
+  await holdChat(ctx.store, 'chat-main', 'main');
   const batch = [
     notice({ n: 1, toBot: 'kb' }),
     notice({ n: 2, toBot: 'qa', toChat: 'review' }),
@@ -2218,7 +2215,7 @@ test('24 a notice routed to a chat gets no "no chat" line: its home, a named cha
   }
 });
 
-test('24 only a named chat set up and no Bot Father: a bare notice for that bot is "no chat", a named one is not', async (t) => {
+test('only a named chat set up and no fallback chat: a bare notice for that bot is "no chat", a named one is not', async (t) => {
   const ctx = setup(t);
   befriend(ctx.store, B);
   await holdChat(ctx.store, 'chat-review', 'kb', 'review');
@@ -2231,19 +2228,19 @@ test('24 only a named chat set up and no Bot Father: a bare notice for that bot 
   assert.match(String(auditFor(ctx.store, bare.idHex)[0].result), /no chat/);
 });
 
-test("24 receiveBatch takes Bot Father's name from botFather: with 'boss' held, a notice for kx is routed; with the default it is not", async (t) => {
+test("receiveBatch takes the fallback's name from fallback: with 'boss' held, a notice for kx is routed; with the default it is not", async (t) => {
   const ctx = setup(t);
   befriend(ctx.store, B);
   await holdChat(ctx.store, 'chat-boss', 'boss');
   const viaBoss = notice({ n: 1, toBot: 'kx' });
   const viaDefault = notice({ n: 2, toBot: 'kx' });
-  await receiveBatch(ctx, fakePubSub(), [viaBoss.pulled], { botFather: 'boss' });
+  await receiveBatch(ctx, fakePubSub(), [viaBoss.pulled], { fallback: 'boss' });
   await receiveBatch(ctx, fakePubSub(), [viaDefault.pulled]);
   assert.equal(auditFor(ctx.store, viaBoss.idHex)[0]?.result, 'stored');
   assert.match(String(auditFor(ctx.store, viaDefault.idHex)[0]?.result), /no chat/);
 });
 
-test('24 a redelivered "no chat" notice is a duplicate and logs no second "no chat" line', async (t) => {
+test('a redelivered "no chat" notice is a duplicate and logs no second "no chat" line', async (t) => {
   const ctx = setup(t);
   befriend(ctx.store, B);
   const m = notice({ n: 1, toBot: 'kx' });
@@ -2254,7 +2251,7 @@ test('24 a redelivered "no chat" notice is a duplicate and logs no second "no ch
   assert.equal(noChat.length, 1, 'one "no chat" line in all');
 });
 
-test('24 a notice whose payload has a malformed reply-to is refused, not stored', async (t) => {
+test('a notice whose payload has a malformed reply-to is refused, not stored', async (t) => {
   const ctx = setup(t);
   befriend(ctx.store, B);
   const m = notice({ n: 1, raw: true, replyTo: 'owner/mac-b/codex/kb-b/home/extra' });

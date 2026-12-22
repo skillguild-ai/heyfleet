@@ -1,11 +1,9 @@
-// Tests for issue 147, the test to add: a pass of the reopener ends when a last
+// Tests that a pass of the reopener ends when a last
 // check fails, with two stopped home chats that wait: runPass in
-// plugins/orca/lib/reopen.js. The code was right already, so these tests
-// passed from the start; they hold it there.
+// plugins/orca/lib/reopen.js. The code was right when they were written;
+// they hold it there.
 //
-// Requirement: issue 147 ("The reopener ends its pass when a last check fails,
-//   with two chats that wait").
-// Spec: specs/harness-plugins/spec.md "A stopped Claude Code home chat is
+// Spec: openspec/specs/harness-plugins/spec.md "A stopped Claude Code home chat is
 //   reopened when the Mac is idle" (at most one chat a pass; the checks again
 //   right before the reopen).
 //

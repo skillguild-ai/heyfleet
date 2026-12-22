@@ -1,12 +1,11 @@
-// Independent tests for issue 148 (Codex plugin):
-//   - Point 4: plugins/codex/scripts/gate.js parentExecutable(pid) calls /bin/ps
+// Independent tests of the Codex plugin's gate and launcher with an unusual PATH:
+//   - plugins/codex/scripts/gate.js parentExecutable(pid) calls /bin/ps
 //     so it still resolves a live process other than process.pid when PATH="".
-//   - Point 5: plugins/codex/scripts/run-node.sh disables filename pattern (glob)
+//   - plugins/codex/scripts/run-node.sh disables filename pattern (glob)
 //     expansion when splitting PATH (set -f / set +f), skips a directory named
 //     `node` ([ -f ] && [ -x ]), and handles empty PATH="" cleanly without error
 //     or adding a trailing colon.
 //
-// Requirement: work/issue-148/issue.md & work/issue-148/interface.md sections 4 & 5.
 // Node 26 built-ins only; all scratch files stay under <repo>/.tmp via scratch(t).
 
 import { test } from 'node:test';
@@ -76,9 +75,9 @@ function hostFallbackHasNode26() {
   return null;
 }
 
-// ============================================================ Point 4: /bin/ps in Codex gate
+// ============================================================ /bin/ps in Codex gate
 
-test('issue-148.4 Codex gate parentExecutable(process.ppid) resolves under empty PATH="" and still returns null for invalid/exited pids', posixOnly, (t) => {
+test('Codex gate parentExecutable(process.ppid) resolves under empty PATH="" and still returns null for invalid/exited pids', posixOnly, (t) => {
   const s = scratch(t, 'issue148-codex-gate-');
   const probe = path.join(s.dir, 'probe.mjs');
   const exitedPid = spawnSync(REAL_NODE, ['-e', '']).pid;
@@ -131,9 +130,9 @@ process.stdout.write(JSON.stringify({
   assert.equal(got.exitedExe, null, 'exited pid -> null');
 });
 
-// ============================================================ Point 5: Codex run-node.sh
+// ============================================================ Codex run-node.sh
 
-test('issue-148.5 Codex run-node.sh does not expand glob patterns (* and ?) in PATH to execute a decoy node', posixOnly, (t) => {
+test('Codex run-node.sh does not expand glob patterns (* and ?) in PATH to execute a decoy node', posixOnly, (t) => {
   const s = scratch(t, 'issue148-codex-glob-');
   const home = path.join(s.dir, 'home');
   const cwd = path.join(s.dir, 'work');
@@ -166,7 +165,7 @@ test('issue-148.5 Codex run-node.sh does not expand glob patterns (* and ?) in P
   }
 });
 
-test('issue-148.5 Codex run-node.sh skips a directory named node on PATH cleanly ([ -f ] && [ -x ])', posixOnly, (t) => {
+test('Codex run-node.sh skips a directory named node on PATH cleanly ([ -f ] && [ -x ])', posixOnly, (t) => {
   const s = scratch(t, 'issue148-codex-dirnode-');
   const home = path.join(s.dir, 'home');
   const cwd = path.join(s.dir, 'work');
@@ -196,7 +195,7 @@ test('issue-148.5 Codex run-node.sh skips a directory named node on PATH cleanly
   assert.equal(out.path, pathEnv, 'PATH unchanged with no trailing colon');
 });
 
-test('issue-148.5 Codex run-node.sh handles empty PATH="" cleanly without running cwd ./node or adding a trailing colon', posixOnly, (t) => {
+test('Codex run-node.sh handles empty PATH="" cleanly without running cwd ./node or adding a trailing colon', posixOnly, (t) => {
   assert.ok(REAL_MAJOR >= 26, `set-up: Node >= 26 (got ${process.version})`);
   const s = scratch(t, 'issue148-codex-emptypath-');
   const home = path.join(s.dir, 'home');

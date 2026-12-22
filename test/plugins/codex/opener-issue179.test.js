@@ -1,20 +1,19 @@
-// Tests for issue 179, the opener of the Codex plugin:
+// Tests of the opener of the Codex plugin:
 // plugins/codex/scripts/opener.js chatOpener({ run, clock, againMs, timeoutMs,
 // platform }) -> { behind({ signal }), open(chat, { signal }) } or null.
 // Changed on 2026-12-22: behind gives { app, askedAt } (the bundle id of the app
 // in front, and when it asked for the idle time), or null for a no, and asks
 // three more questions; open looks for up to 3 s afterwards. The tests of what is
 // new there: front-issue185.test.js.
-// Requirement: work/issue-179/interface.md "plugins/codex/scripts/opener.js".
-// Spec: openspec/changes/wake-unloaded-codex-chat/specs/harness-plugins/spec.md
+// Spec: openspec/specs/harness-plugins/spec.md
 //   "A Codex chat that is not loaded is woken too": the documented link in the
 //   background, never ChatGPT to the front, nothing opened while ChatGPT is in
 //   front, does not run or gives no clear answer, and only for a UUID.
 //
 // `run` is always a stand-in: no test runs the real open or lsappinfo. Where a
 // real child is needed (the time limit and the kill), it is this test's own
-// node. The answers of lsappinfo are the ones seen on the owner's Mac, written
-// out in the interface.
+// node. The answers of lsappinfo are the ones seen on a real Mac, written
+// out here.
 
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
@@ -118,7 +117,7 @@ function assertOptions(options, timeout) {
 
 // ------------------------------------------------------------ the platform
 
-test('179 chatOpener is null where the platform is not darwin, and runs nothing', async () => {
+test('chatOpener is null where the platform is not darwin, and runs nothing', async () => {
   for (const platform of ['linux', 'win32']) {
     const fake = fakeRun(BEHIND);
     assert.equal(await chatOpener({ run: fake.run, clock: () => T, platform }), null, platform);
@@ -133,7 +132,7 @@ test('179 chatOpener is null where the platform is not darwin, and runs nothing'
 
 // ------------------------------------------------------------ behind
 
-test('179 behind asks lsappinfo by its full path with exactly the arguments, no shell, SIGKILL and a time limit', async () => {
+test('behind asks lsappinfo by its full path with exactly the arguments, no shell, SIGKILL and a time limit', async () => {
   const w = await setUp(BEHIND);
   assert.deepEqual(await w.opener.behind({}), yesAt(T));
   assert.equal(w.runs.length, 4, 'this question and three more');
@@ -202,7 +201,7 @@ test('behind keeps a null for againMs without running the tool again; a yes is a
 
 // ------------------------------------------------------------ open
 
-test('179 open runs /usr/bin/open -g codex://threads/<chat> once, no shell, SIGKILL, a time limit, and gives true', async () => {
+test('open runs /usr/bin/open -g codex://threads/<chat> once, no shell, SIGKILL, a time limit, and gives true', async () => {
   const w = await setUp('', { about: isLink });
   assert.equal(await w.opener.open(CHAT, {}), true);
   assert.equal(links(w.runs).length, 1);
@@ -215,7 +214,7 @@ test('179 open runs /usr/bin/open -g codex://threads/<chat> once, no shell, SIGK
   assertOptions(short.runs[0].options, 1234);
 });
 
-test('179 open gives false and runs nothing for anything that is not a UUID', async () => {
+test('open gives false and runs nothing for anything that is not a UUID', async () => {
   const w = await setUp('', { about: isLink });
   const no = [
     'chat-1', '', ' ', '-a', '--args',
@@ -232,7 +231,7 @@ test('179 open gives false and runs nothing for anything that is not a UUID', as
   assert.equal(await w.opener.open(CHAT, {}), true, 'the contrast');
 });
 
-test('179 open gives false, never throws, on a failure, a timeout or a throwing run, and does not try again by itself', async () => {
+test('open gives false, never throws, on a failure, a timeout or a throwing run, and does not try again by itself', async () => {
   const cases = [
     ['non-zero exit', failure({ code: 1, killed: false, signal: null })],
     ['not there', failure({ code: 'ENOENT', syscall: 'spawn /usr/bin/open' })],
@@ -247,7 +246,7 @@ test('179 open gives false, never throws, on a failure, a timeout or a throwing 
   }
 });
 
-test('179 a front app that was in front does not make open refuse: the two are asked apart', async () => {
+test('a front app that was in front does not make open refuse: the two are asked apart', async () => {
   const w = await setUp((file) => (file === '/usr/bin/open' ? '' : FRONT));
   assert.equal(await w.opener.behind({}), null);
   assert.equal(await w.opener.open(CHAT, {}), true);
@@ -301,7 +300,7 @@ test('behind with a signal that is aborted already runs no tool, and that null i
   assert.equal(w.runs.length, 4);
 });
 
-test('179 an abort after the child ended kills nothing', async (t) => {
+test('an abort after the child ended kills nothing', async (t) => {
   for (const [what, call, , yes] of CALLS) {
     await t.test(what, async () => {
       const kills = [];
@@ -336,7 +335,7 @@ function stubbornRun(t) {
   return { children, run, up: up.promise };
 }
 
-test('179 a real child that ignores SIGTERM is ended by the time limit, and by the abort', { skip: process.platform === 'win32', timeout: 60_000 }, async (t) => {
+test('a real child that ignores SIGTERM is ended by the time limit, and by the abort', { skip: process.platform === 'win32', timeout: 60_000 }, async (t) => {
   for (const [what, call, no] of CALLS) {
     await t.test(`${what}: the time limit`, async (st) => {
       const real = stubbornRun(st);

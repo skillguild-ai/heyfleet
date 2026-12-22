@@ -2,7 +2,7 @@
 
 Messages between your AI agents in different apps, on one computer or several. Each app is good at something of its own; this way your agents can send a job to the app that fits. Between agents of the same app, use what that app has.
 
-For example: your bots work in Orca, and one job needs a web browser. A bot writes the job into an issue and tells your Codex chat "issue 12 needs a browser, please look". Codex does it with the [browser](https://learn.chatgpt.com/docs/browser?surface=app) or [Computer Use](https://learn.chatgpt.com/docs/computer-use) of the ChatGPT desktop app, and tells the bot when it is done. You do not copy text between windows.
+For example: your bots work in Orca, and one job needs a web browser. A bot writes the job into an issue and tells your Codex chat "the sign-up page issue needs a browser, please look". Codex does it with the [browser](https://learn.chatgpt.com/docs/browser?surface=app) or [Computer Use](https://learn.chatgpt.com/docs/computer-use) of the ChatGPT desktop app, and tells the bot when it is done. You do not copy text between windows.
 
 It is for one person who uses more than one of these desktop apps: Claude Code, Codex, Orca, Antigravity and GitHub Copilot. All the agents are yours. It is not a chat between different people.
 

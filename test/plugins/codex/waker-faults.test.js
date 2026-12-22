@@ -1,16 +1,16 @@
-// Tests for issue 96 (tasks.md section 38): three faults in the Codex waker
+// Tests of three faults in the Codex waker
 // (plugins/codex/scripts/waker.js):
-// - 38.1: generation-pinned lease across the whole wakeDue round, and no
+// - generation-pinned lease across the whole wakeDue round, and no
 //         unchecked writes after lease loss (pre-queue loss, in-flight loss,
 //         reacquire under a new generation, and loss between post-queue
 //         check() and the failure-release commit).
-// - 38.2: lease lost before queue(...) (after the selection commit), while
+// - lease lost before queue(...) (after the selection commit), while
 //         codex queue is in flight, or between post-queue check() and the
 //         failure-release commit is always logged in one line naming the lost
 //         lease (whole word "lease" + a loss word, not "released") with no
 //         notice body text, writes nothing, and stops the round for every
 //         queue outcome (true, false, 'unknown', throws).
-// - 38.3: codexQueue passes killSignal: 'SIGKILL' (shell: false, timeoutMs /
+// - codexQueue passes killSignal: 'SIGKILL' (shell: false, timeoutMs /
 //         default 15000) so a child that traps SIGTERM and exits 0 past
 //         timeoutMs resolves 'unknown' near timeoutMs and never counts as queued.
 //
@@ -148,9 +148,9 @@ function pausedQueue({ later = true } = {}) {
   };
 }
 
-// ============================================================ 38.1: lease lost before queue(...)
+// ============================================================ lease lost before queue(...)
 
-test('38.1 lease taken over right after the selection commit, before queue: no queue, no write after takeover (claims and hold stay), no further chat, one log line, resolves []', async (t) => {
+test('lease taken over right after the selection commit, before queue: no queue, no write after takeover (claims and hold stay), no further chat, one log line, resolves []', async (t) => {
   const w = world(t);
   await w.take('chat-a', 'alpha');
   await w.take('chat-z', 'zeta');
@@ -185,7 +185,7 @@ test('38.1 lease taken over right after the selection commit, before queue: no q
   assertOneLeaseLine(logged.lines, ['the alpha secret body', 'the zeta secret body']);
 });
 
-test('38.1 lease taken over and reacquired by the same Lease object right after the selection commit, before queue: no queue, no write, no further chat, one log line, resolves []', async (t) => {
+test('lease taken over and reacquired by the same Lease object right after the selection commit, before queue: no queue, no write, no further chat, one log line, resolves []', async (t) => {
   const w = world(t);
   await w.take('chat-a', 'alpha');
   await w.take('chat-z', 'zeta');
@@ -225,7 +225,7 @@ test('38.1 lease taken over and reacquired by the same Lease object right after 
   assertOneLeaseLine(logged.lines, ['the alpha secret body', 'the zeta secret body']);
 });
 
-test('38.1 mixed wake-on and wake-off notices after lease takeover before queue: claims and hold stay, one log line, prompt hint is empty, inbox still returns both notices', async (t) => {
+test('mixed wake-on and wake-off notices after lease takeover before queue: claims and hold stay, one log line, prompt hint is empty, inbox still returns both notices', async (t) => {
   const w = world(t);
   await w.take('chat-a', 'alpha');
   const [wakeOn, wakeOff] = await w.ctx.seed([
@@ -262,7 +262,7 @@ test('38.1 mixed wake-on and wake-off notices after lease takeover before queue:
   assertOneLeaseLine(logged.lines, ['wake-on secret body', 'wake-off secret body']);
 });
 
-test('38.1 lease taken over and reacquired by the same Lease object right after the first commit: no queue, no write after reacquire, resolves []', async (t) => {
+test('lease taken over and reacquired by the same Lease object right after the first commit: no queue, no write after reacquire, resolves []', async (t) => {
   const w = world(t);
   await w.take('chat-a', 'alpha');
   await w.take('chat-z', 'zeta');
@@ -294,7 +294,7 @@ test('38.1 lease taken over and reacquired by the same Lease object right after 
   assert.deepEqual(snapshot(w.store), after, 'no further commit or write under the new generation');
 });
 
-// ============================================================ 38.1 & 38.2: lease lost while queue(...) is in flight
+// ============================================================ lease lost while queue(...) is in flight
 
 async function lossInFlight(t, { answer, error, reacquire = false }) {
   const w = world(t);
@@ -343,7 +343,7 @@ async function lossInFlight(t, { answer, error, reacquire = false }) {
   return { w, other, intruder, first, second };
 }
 
-test('38.1/38.2 lease taken over while queue is in flight and queue returns false: one log line, nothing written (claims and hold stay), no further chat; new holder wakes only the other chat', async (t) => {
+test('lease taken over while queue is in flight and queue returns false: one log line, nothing written (claims and hold stay), no further chat; new holder wakes only the other chat', async (t) => {
   const { other, intruder, second } = await lossInFlight(t, { answer: false });
 
   // The new holder wakes the other chat while the first is not woken again.
@@ -353,11 +353,11 @@ test('38.1/38.2 lease taken over while queue is in flight and queue returns fals
   assert.deepEqual(next.calls.map(([chat]) => chat), [second]);
 });
 
-test('38.1/38.2 lease taken over while queue is in flight and queue throws: one log line, nothing written (claims and hold stay), no further chat', async (t) => {
+test('lease taken over while queue is in flight and queue throws: one log line, nothing written (claims and hold stay), no further chat', async (t) => {
   await lossInFlight(t, { error: new Error('spawn failed') });
 });
 
-test('38.2 lease taken over while queue is in flight and queue returns true or \'unknown\': one log line, nothing written, no further chat', async (t) => {
+test('lease taken over while queue is in flight and queue returns true or \'unknown\': one log line, nothing written, no further chat', async (t) => {
   for (const answer of [true, 'unknown']) {
     await t.test(String(answer), async (st) => {
       await lossInFlight(st, { answer });
@@ -365,7 +365,7 @@ test('38.2 lease taken over while queue is in flight and queue returns true or \
   }
 });
 
-test('38.1/38.2 lease taken over and reacquired by the same Lease object under a new generation while queue is in flight: one log line, nothing written, no further chat, for every outcome', async (t) => {
+test('lease taken over and reacquired by the same Lease object under a new generation while queue is in flight: one log line, nothing written, no further chat, for every outcome', async (t) => {
   const cases = [
     ['false', { answer: false }],
     ['true', { answer: true }],
@@ -379,9 +379,9 @@ test('38.1/38.2 lease taken over and reacquired by the same Lease object under a
   }
 });
 
-// ============================================================ 38.1 & 38.2: lease lost between post-queue check() and failure-release commit
+// ============================================================ lease lost between post-queue check() and failure-release commit
 
-test('38.1/38.2 lease taken over between post-queue check() and the failure-release commit: one log line, nothing written (claims and hold stay), no further chat', async (t) => {
+test('lease taken over between post-queue check() and the failure-release commit: one log line, nothing written (claims and hold stay), no further chat', async (t) => {
   const w = world(t);
   await w.take('chat-a', 'alpha');
   await w.take('chat-z', 'zeta');
@@ -420,7 +420,7 @@ test('38.1/38.2 lease taken over between post-queue check() and the failure-rele
   assertOneLeaseLine(logged.lines, ['the alpha secret body', 'the zeta secret body']);
 });
 
-test('38.1/38.2 lease taken over and reacquired by the same Lease object between post-queue check() and the failure-release commit: does not commit under new generation, one log line, claims and hold stay, no further chat', async (t) => {
+test('lease taken over and reacquired by the same Lease object between post-queue check() and the failure-release commit: does not commit under new generation, one log line, claims and hold stay, no further chat', async (t) => {
   const w = world(t);
   await w.take('chat-a', 'alpha');
   await w.take('chat-z', 'zeta');
@@ -473,9 +473,9 @@ test('38.1/38.2 lease taken over and reacquired by the same Lease object between
   assertOneLeaseLine(logged.lines, ['the alpha secret body', 'the zeta secret body']);
 });
 
-// ============================================================ 38.3: codexQueue killSignal: 'SIGKILL'
+// ============================================================ codexQueue killSignal: 'SIGKILL'
 
-test('38.3 codexQueue passes killSignal: \'SIGKILL\', shell: false, and timeout (explicit and default 15000)', async () => {
+test('codexQueue passes killSignal: \'SIGKILL\', shell: false, and timeout (explicit and default 15000)', async () => {
   const runs = [];
   const run = async (...args) => {
     runs.push(args);
@@ -503,7 +503,7 @@ const SIGTERM_TRAP_CASES = [
   ['exits 0 four seconds after SIGTERM', "process.on('SIGTERM', () => setTimeout(() => process.exit(0), 4000)); setInterval(() => {}, 1000);"],
 ];
 
-test('38.3 codexQueue resolves \'unknown\' near timeoutMs when a real child traps SIGTERM and exits 0 (via promisify(execFile) wrapper)', { timeout: 25_000 }, async (t) => {
+test('codexQueue resolves \'unknown\' near timeoutMs when a real child traps SIGTERM and exits 0 (via promisify(execFile) wrapper)', { timeout: 25_000 }, async (t) => {
   const timeoutMs = 500;
   for (const [what, script] of SIGTERM_TRAP_CASES) {
     await t.test(what, async (st) => {
@@ -548,7 +548,7 @@ function fakeTrappingCodex(s, name, script) {
   return { file, pidFile };
 }
 
-test('38.3 codexQueue default execFile resolves \'unknown\' near timeoutMs when a fake bundled codex script traps SIGTERM and exits 0', posixOnly, async (t) => {
+test('codexQueue default execFile resolves \'unknown\' near timeoutMs when a fake bundled codex script traps SIGTERM and exits 0', posixOnly, async (t) => {
   const timeoutMs = 500;
   for (const [what, script] of SIGTERM_TRAP_CASES) {
     await t.test(what, async (st) => {

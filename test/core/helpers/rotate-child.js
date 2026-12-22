@@ -1,4 +1,4 @@
-// A process that runs one real rotate with fakes (issue 130; started by
+// A process that runs one real rotate with fakes (started by
 // rotateInChild of stop-points.js) and prints its result as JSON.
 // Not a test file (no .test.js suffix).
 

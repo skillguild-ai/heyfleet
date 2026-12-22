@@ -8,7 +8,7 @@ Defines how notices travel between harnesses over Google Cloud Pub/Sub, how each
 
 ### Requirement: Between harnesses only
 
-heyfleet SHALL carry notices between harnesses: one job can cross harnesses (owner, 2026-12-19, of the owner's own use, where each harness runs a fleet of its own). Inside one harness, that harness's own mail SHALL be used (Orca mail in Orca): heyfleet adds no code path and no refusal for a notice between two chats of one identity, and does not test it.
+heyfleet SHALL carry notices between harnesses: one job can cross harnesses, for example where each harness runs a fleet of its own. Inside one harness, that harness's own mail SHALL be used (Orca mail in Orca): heyfleet adds no code path and no refusal for a notice between two chats of one identity, and does not test it.
 
 #### Scenario: Two Orca bots
 
@@ -35,7 +35,7 @@ Setup SHALL create, with the owner's Google login, two subscriptions per identit
 
 ### Requirement: One mailroom per identity
 
-Each identity SHALL have at most one active mailroom at a time. The mailroom is a program, not an AI, and only it talks to Google. It pulls the identity's inbox and directory, checks each message, stores it, acknowledges it, hands it to the right chat, and publishes what the chats send and what the owner changes. In each harness it runs where design.md says. A process that has lost the mailroom role SHALL stop pulling, committing and acknowledging. When the mailroom stops or loses its lease while an inbox or directory pull is waiting on Google, for an access token, or between retry attempts, it SHALL end that pull at once without reporting an error; any other error SHALL still be reported. A stop SHALL let a publish under way (a notice or a card) finish within the time the harness gives the process to stop. Where the mailroom runs in open chats' processes, another of them SHALL take over within one minute when the active one stops.
+Each identity SHALL have at most one active mailroom at a time. The mailroom is a program, not an AI, and only it talks to Google. It pulls the identity's inbox and directory, checks each message, stores it, acknowledges it, hands it to the right chat, and publishes what the chats send and what the owner changes. In each harness it runs where docs/design.md says. A process that has lost the mailroom role SHALL stop pulling, committing and acknowledging. When the mailroom stops or loses its lease while an inbox or directory pull is waiting on Google, for an access token, or between retry attempts, it SHALL end that pull at once without reporting an error; any other error SHALL still be reported. A stop SHALL let a publish under way (a notice or a card) finish within the time the harness gives the process to stop. Where the mailroom runs in open chats' processes, another of them SHALL take over within one minute when the active one stops.
 
 #### Scenario: Two chats open
 
@@ -87,7 +87,7 @@ When no mailroom of an identity is running, its messages SHALL wait in Google fo
 
 ### Requirement: A temporary chat sends with a reply-to
 
-A chat with no identity is a temporary chat. Whether the calling chat has an identity SHALL come only from the harness, as for `whoami`; fields the caller passes SHALL NOT stand for it. A temporary chat SHALL be able to send, and SHALL name the name it sends for (`from`) and a reply-to address; a send without a reply-to SHALL be refused as "not sent", and the refusal SHALL say how to fix it: give `reply_to`, or set this chat's name with `whoami`. It SHALL receive nothing: no hint, no wake, and `inbox` SHALL refuse it without marking anything read. A chat with an identity sends for its own name (`from` is derived from its identity), and its reply-to SHALL be its own name and chat unless it names another. The sender is named at name level (`from`); the reply-to is a separate full address, `person/machine/harness/name` with an optional `/chat`; a malformed one SHALL be refused as "not sent". The reply-to SHALL travel inside the signed notice, as design.md's wire format says, and the receiver SHALL see it. Where a harness gives the plugin no verified source that tells it the calling chat (a hook, or a per-chat value the harness sets in the chat's own tool server, as for `whoami`), or the value is absent or ambiguous for a call, that chat counts as temporary: it may send only with `from` and a reply-to, and `inbox` refuses it.
+A chat with no identity is a temporary chat. Whether the calling chat has an identity SHALL come only from the harness, as for `whoami`; fields the caller passes SHALL NOT stand for it. A temporary chat SHALL be able to send, and SHALL name the name it sends for (`from`) and a reply-to address; a send without a reply-to SHALL be refused as "not sent", and the refusal SHALL say how to fix it: give `reply_to`, or set this chat's name with `whoami`. It SHALL receive nothing: no hint, no wake, and `inbox` SHALL refuse it without marking anything read. A chat with an identity sends for its own name (`from` is derived from its identity), and its reply-to SHALL be its own name and chat unless it names another. The sender is named at name level (`from`); the reply-to is a separate full address, `person/machine/harness/name` with an optional `/chat`; a malformed one SHALL be refused as "not sent". The reply-to SHALL travel inside the signed notice, as docs/design.md's wire format says, and the receiver SHALL see it. Where a harness gives the plugin no verified source that tells it the calling chat (a hook, or a per-chat value the harness sets in the chat's own tool server, as for `whoami`), or the value is absent or ambiguous for a call, that chat counts as temporary: it may send only with `from` and a reply-to, and `inbox` refuses it.
 
 #### Scenario: Temporary chat without reply-to
 
@@ -96,7 +96,7 @@ A chat with no identity is a temporary chat. Whether the calling chat has an ide
 
 #### Scenario: Temporary chat with reply-to
 
-- **WHEN** a worker chat with no identity sends "checked, see PR #4" with `from` `kb` and reply-to `owner/mac-mini/claude-code/kb/home`
+- **WHEN** a worker chat with no identity sends "checked, see the pull request" with `from` `kb` and reply-to `owner/mac-mini/claude-code/kb/home`
 - **THEN** the receiver's `inbox` SHALL show that text with reply-to `owner/mac-mini/claude-code/kb/home`
 
 #### Scenario: Default reply-to
@@ -140,8 +140,8 @@ The receiving mailroom SHALL pick the chat that a notice is for from the identit
 
 #### Scenario: A bot system's fallback
 
-- **WHEN** a notice comes for `kx` on an identity whose fallback setup recorded as `bot-father`, no chat holds `kx/home`, and a chat holds `bot-father/home`
-- **THEN** the chat holding `bot-father/home` SHALL be told, as for any other fallback
+- **WHEN** a notice comes for `kx` on an identity whose fallback setup recorded as `desk`, no chat holds `kx/home`, and a chat holds `desk/home`
+- **THEN** the chat holding `desk/home` SHALL be told, as for any other fallback
 
 #### Scenario: Only a named chat set up
 
@@ -179,7 +179,7 @@ Each plugin SHALL tell and wake the chat a notice is for in its harness's own wa
 
 ### Requirement: The sender learns what happened
 
-`send` SHALL accept `lifetime` (an integer from 1 to 604800 seconds, default 604800) and `retry` (the message id of an earlier send, which SHALL reuse the same message id). `send` SHALL return one of three outcomes: "published" when Google accepted the notice; "not sent" when refused before publishing because the sender is offline, not friends, the body is too long, no reply-to was given, or the lifetime is outside 1 to 604800 seconds; or "outcome unknown" when the connection broke after the request went out or no result came within 10 seconds, in which case the notice may still go out. "Published" SHALL mean only that Google accepted the notice. A "published" result SHALL also say how the receiver's harness is told, taken from the result texts in design.md, which follow the wake table: for wake on, the wake that harness tries, with the notice left unread for the chat's next turn, next session start, or inbox (as that harness's row in design.md says) if the wake does not come. It SHALL NOT promise a turn, and SHALL NOT promise only a next-turn hint where that harness tries a wake.
+`send` SHALL accept `lifetime` (an integer from 1 to 604800 seconds, default 604800) and `retry` (the message id of an earlier send, which SHALL reuse the same message id). `send` SHALL return one of three outcomes: "published" when Google accepted the notice; "not sent" when refused before publishing because the sender is offline, not friends, the body is too long, no reply-to was given, or the lifetime is outside 1 to 604800 seconds; or "outcome unknown" when the connection broke after the request went out or no result came within 10 seconds, in which case the notice may still go out. "Published" SHALL mean only that Google accepted the notice. A "published" result SHALL also say how the receiver's harness is told, taken from the result texts in docs/design.md, which follow the wake table: for wake on, the wake that harness tries, with the notice left unread for the chat's next turn, next session start, or inbox (as that harness's row in docs/design.md says) if the wake does not come. It SHALL NOT promise a turn, and SHALL NOT promise only a next-turn hint where that harness tries a wake.
 
 #### Scenario: Send to Codex, wake on
 
@@ -208,7 +208,7 @@ Each plugin SHALL tell and wake the chat a notice is for in its harness's own wa
 
 ### Requirement: Chats are told by a fixed hint, as the wake table says
 
-A notice SHALL reach a chat as unread mail. The harness SHALL tell only the chat the routing picks, and only with a fixed hint, "heyfleet: N unread for <name>", never the notice text. A chat with no identity SHALL get no hint and no wake. Orca is the exception: a wake-on notice for an Orca bot goes as Orca mail carrying the wrapped notice to the chat the routing picks, and counts as read once Orca accepts it. Each notice SHALL be announced at most once per chat. It SHALL stay unread until the chat the routing picks reads it. The design.md wake table is the contract. Wake off SHALL never start a turn. A busy chat SHALL finish its step first. Cards, hellos, accepts and rotates SHALL never reach a chat.
+A notice SHALL reach a chat as unread mail. The harness SHALL tell only the chat the routing picks, and only with a fixed hint, "heyfleet: N unread for <name>", never the notice text. A chat with no identity SHALL get no hint and no wake. Orca is the exception: a wake-on notice for an Orca bot goes as Orca mail carrying the wrapped notice to the chat the routing picks, and counts as read once Orca accepts it. Each notice SHALL be announced at most once per chat. It SHALL stay unread until the chat the routing picks reads it. The docs/design.md wake table is the contract. Wake off SHALL never start a turn. A busy chat SHALL finish its step first. Cards, hellos, accepts and rotates SHALL never reach a chat.
 
 #### Scenario: Claude Code, idle, wake on
 

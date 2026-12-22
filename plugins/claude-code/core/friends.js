@@ -1,4 +1,4 @@
-// Friend state of one identity (design.md "Friend states"; spec.md "Mutual
+// Friend state of one identity (docs/design.md "Friend states"; spec.md "Mutual
 // friend add" and "Remove a friend").
 //
 // A peer becomes a friend when the owner has added its code and one of these
@@ -9,20 +9,20 @@
 // it, and the removal time makes every older hello or accept stale.
 //
 // This module works on the store only. The mailroom verifies a hello or
-// accept before it calls in (issue 13); the publisher signs, seals and sends
-// the outbox rows queued here (issue 14). Each call that writes runs in one
+// accept before it calls in; the publisher signs, seals and sends
+// the outbox rows queued here. Each call that writes runs in one
 // transaction: the caller's, when one is open (lease.commit), else its own.
 //
 // Stored forms: friends.id and pending.from_id are the identity id as 26
 // lowercase base32 characters (the Pub/Sub `to` attribute); friends.code is
 // the 52-character friend code; request ids are 32 lowercase hex characters.
 // A hello from a code not added yet is kept in `pending` with kind
-// 'kept-hello' (hellos still waiting for their card are issue 13's rows).
+// 'kept-hello' (hellos still waiting for their card are the receive loop's rows).
 // At most one per peer (the latest signed `created`), expired ones purged
 // before another is stored, expiry capped at receipt + 7 days, and at most
 // MAX_KEPT_HELLOS in all.
 //
-// Issue 13: a hello waiting for its card and a kept hello share the pending
+// A hello waiting for its card and a kept hello share the pending
 // table's message_id key. When the card arrives, delete the waiting row
 // first, in the same transaction, and then call receiveHello.
 
@@ -265,7 +265,7 @@ function cancelHellos(store, peerId) {
     .run(JSON.stringify({ status: 'cancelled' }), hex(peerId));
 }
 
-// queued: when the owner asked for this add, if it waited. A removal of the
+// queued: when the user asked for this add, if it waited. A removal of the
 // identity after that makes it void.
 export function addFriend(store, { self, peer, now = Date.now(), queued } = {}) {
   self = checkSelf(self);
@@ -304,7 +304,7 @@ export function addFriend(store, { self, peer, now = Date.now(), queued } = {}) 
     });
     // A kept hello is never stale here: a removal drops kept hellos, and a
     // hello created before the removal is refused, not kept. The receiver
-    // code is checked again in case our own code changed (issue 18).
+    // code is checked again in case our own code changed (a key rotation).
     let outcome = 'added';
     for (const kept of keptRows(store, peerId)) {
       const data = JSON.parse(kept.data);
@@ -340,7 +340,7 @@ export function removeFriend(store, { peerId, now = Date.now() } = {}) {
     store.db
       .prepare(`UPDATE messages SET state = 'read' WHERE kind = 'notice' AND from_id = ? AND state = 'unread'`)
       .run(id);
-    // Kept hellos, waiting notices (issue 13) and pending rotations (issue 18) go too.
+    // Kept hellos, waiting notices and pending rotations go too.
     store.db
       .prepare(`DELETE FROM pending WHERE kind IN (?, 'waiting-notice', ?) AND from_id = ?`)
       .run(KEPT, PENDING_ROTATE, id);
@@ -649,7 +649,7 @@ export function confirmRotation(store, { code, now, clock = Date.now } = {}) {
   });
 }
 
-// ------------------------------------------------------------ connect (issue 130)
+// ------------------------------------------------------------ connect
 //
 // Two identities in one home folder belong to one owner, so `heyfleet connect`
 // writes the friendship on both sides, with no hello and no accept.

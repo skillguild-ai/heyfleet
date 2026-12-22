@@ -1,14 +1,12 @@
-// Tests for issue 16.1: the wake reads the time after the write lock is
-// taken (carried over from review round 1 of PR 39, must-fix 2, from the
+// Tests that the wake reads the time after the write lock is
+// taken (carried over from the
 // desktop notifier to the wake).
-// Requirement: work/issue-16-codex/interface-round3.md "R5 new: the wake":
+// Requirement:
 //   wakeDue({ lease, queue, now, clock }) reads the time inside lease.commit's
 //   write transaction unless `now` is given; startWaker passes its clock to
-//   every round. interface-round2.md "R4 and R5: the time is read after the
-//   write lock".
-// Review: work/review-pr-39/review.md, second must-fix.
-// Spec: design.md normative rules under the wake table (check again that the
-//   notice is unexpired before announcing); specs/secure-messages/spec.md "No
+//   every round.
+// Spec: docs/design.md normative rules under the wake table (check again that the
+//   notice is unexpired before announcing); openspec/specs/secure-messages/spec.md "No
 //   duplicates, nothing stale" (expired at or after expires).
 // How the lock and the clock work: see lock.js. Each call starts while the
 // lock is held (checked: no marker yet).
@@ -22,14 +20,14 @@ import { waitFor } from '../../core/helpers/procs.js';
 import { setIdentity, queueRecorder, unreadLine } from './helpers.js';
 import { EXPIRES, holdWriteLock, markerClock, world } from './lock.js';
 
-// ------------------------------------------------------------ the wake (R5)
+// ------------------------------------------------------------ the wake
 
 // chat-1 holds kb/home, as whoami leaves it.
 async function bindKb(w) {
   await setIdentity(w.ctx.store, 'chat-1', 'kb');
 }
 
-test('R5 wakeDue with no now, without a lock: the clock says current, so it wakes', async (t) => {
+test('wakeDue with no now, without a lock: the clock says current, so it wakes', async (t) => {
   const w = world(t);
   await bindKb(w);
   await w.ctx.seed([{ n: 1, toBot: 'kb', wake: true, expires: EXPIRES }]);
@@ -39,7 +37,7 @@ test('R5 wakeDue with no now, without a lock: the clock says current, so it wake
   assert.ok(q.calls[0][1].startsWith(unreadLine(1, 'kb')));
 });
 
-test('R5 wakeDue with no now, started while another process holds the write lock past expiry: nothing queued or recorded', { timeout: 30_000 }, async (t) => {
+test('wakeDue with no now, started while another process holds the write lock past expiry: nothing queued or recorded', { timeout: 30_000 }, async (t) => {
   const w = world(t);
   await bindKb(w);
   const [kb] = await w.ctx.seed([{ n: 1, toBot: 'kb', wake: true, expires: EXPIRES }]);
@@ -56,7 +54,7 @@ test('R5 wakeDue with no now, started while another process holds the write lock
   assert.deepEqual(await wakeDue(w.ctx.store, { lease: w.ctx.lease, queue: q.queue, now: EXPIRES - 1000 }), [{ bot: 'kb', chat: 'chat-1', ok: true }]);
 });
 
-test('R5 a waker round started while another process holds the write lock past expiry queues nothing and records nothing', { timeout: 30_000 }, async (t) => {
+test('a waker round started while another process holds the write lock past expiry queues nothing and records nothing', { timeout: 30_000 }, async (t) => {
   const w = world(t);
   await bindKb(w);
   const [kb] = await w.ctx.seed([{ n: 1, toBot: 'kb', wake: true, expires: EXPIRES }]);

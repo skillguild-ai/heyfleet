@@ -1,9 +1,9 @@
 // One Orca mail for one notice, sent from a terminal the plugin opens itself
-// (issue 17.1; spec harness-plugins "Orca plugin is Orca's mailroom";
-// design.md, the Orca row of the wake table and "Spike: Orca wake").
+// (spec harness-plugins "Orca plugin is Orca's mailroom";
+// docs/design.md, the Orca row of the wake table).
 //
 // The plugin's worker has no sender of its own (`no_active_sender_terminal`,
-// task 4), so the send runs in a background terminal: openTerminal is the
+// seen in a test), so the send runs in a background terminal: openTerminal is the
 // worker's terminal.create in the receiving bot's folder workspace. The
 // command line is typed into a login shell, so only fixed words, checked ids
 // and this module's own file paths reach it; the notice text goes only into
@@ -28,7 +28,7 @@
 // removed. Without them the command line cannot send any more: the shell finds
 // no place for its output files.
 //
-// signal: the mailroom stops (issue 147). The send is not waited for: a
+// signal: the mailroom stops. The send is not waited for: a
 // result that is there is judged, else the outcome is uncertain, and its
 // terminal is closed. The terminal's id (when it is still opening) and the
 // close get STOP_MS together, so the mailroom can give up its lease in time.

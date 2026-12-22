@@ -1,9 +1,9 @@
-// Tests for issue 130 after its first review: a look at a pair is one moment,
+// More tests of `heyfleet connect`: a look at a pair is one moment,
 // what a side can become between the two writes, config.json without an
 // account, an add that an earlier removal voids, errors that quote nothing,
 // and one old stored field at a time.
-// Written from the issue text (its third state), the situations of the review
-// and the interface note, not from core/connect.js.
+// Written from the requirement (spec identity-and-friends "Connect every
+// identity on one machine"), not from core/connect.js.
 //
 // The stop points are those of helpers/stop-points.js: a statement is
 // recognised by what it does to `friends`, and the other party (a rotate, a
@@ -70,7 +70,7 @@ function endsCurrent(h, r) {
 
 // ============================================================ one look is one moment
 
-describe('issue 130 review, 1: one look at a pair is one moment', () => {
+describe('one look at a pair is one moment', () => {
   for (const [route, afterWrites] of [['the last look, after both writes', true], ['the first look at two friends', false]]) {
     for (const which of ['first', 'second']) {
       const start = async (t) => {
@@ -154,7 +154,7 @@ describe('issue 130 review, 1: one look at a pair is one moment', () => {
 
 // ============================================================ between the two writes
 
-describe('issue 130 review, 2: a side changes between the two writes', () => {
+describe('a side changes between the two writes', () => {
   // Runs connect; act(first, second) runs after its first write is committed.
   function connectWith(t, h, act) {
     let sides = null;
@@ -240,7 +240,7 @@ describe('issue 130 review, 2: a side changes between the two writes', () => {
 
 // ============================================================ no account
 
-describe('issue 130 review, 3: config.json without an account', () => {
+describe('config.json without an account', () => {
   for (const [robot, options] of [['with a robot whose record matches', { robot: ROBOT }], ['without a robot', {}]]) {
     for (const [what, account] of [['an empty', ''], ['no', undefined]]) {
       test(`${what} account, ${robot}: left out as setup not finished, as doctor says`, T, async (t) => {
@@ -262,7 +262,7 @@ describe('issue 130 review, 3: config.json without an account', () => {
 
 // ============================================================ the void add
 
-describe('issue 130 review, 4: an add that was queued before the owner removed that identity', () => {
+describe('an add that was queued before the owner removed that identity', () => {
   const addRows = (h, x = CC) =>
     h.outbox(x).filter((o) => o.kind === 'add').map((o) => [JSON.parse(o.payload).code, o.status, o.result && JSON.parse(o.result).status]);
   const hellos = (h, x = CC) => h.outbox(x).filter((o) => o.kind === 'hello');
@@ -373,7 +373,7 @@ describe('issue 130 review, 4: an add that was queued before the owner removed t
 
 // ============================================================ errors quote nothing
 
-describe('issue 130 review, 5: errors quote nothing that was read', () => {
+describe('errors quote nothing that was read', () => {
   const ACCOUNT = 'synthetic.person@example.com';
   const PART = 'synth'; // JSON.parse quotes only the first characters of what it cannot read
 
@@ -451,7 +451,7 @@ describe('issue 130 review, 5: errors quote nothing that was read', () => {
 
 // ============================================================ one old field at a time
 
-describe('issue 130 review, 7: friends that are current but for one stored field', () => {
+describe('friends that are current but for one stored field', () => {
   const older = cardKeys(identity(0x51));
   for (const [side, peer] of [[CC, CX], [CX, CC]]) {
     for (const [what, column, value] of [

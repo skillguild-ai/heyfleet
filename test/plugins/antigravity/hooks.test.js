@@ -1,8 +1,8 @@
-// Tests for issue 31 (task 22.1, 22.2): Antigravity SessionStart and
+// Tests of the Antigravity SessionStart and
 // PreInvocation hooks (hooks/session-start.js, hooks/pre-invocation.js, and
 // the real commands in hooks.json).
 //
-// Requirement: issue-31.md (22.1, 22.2), issue-148 (point 6) & interface.md.
+// Requirement:
 //   - SessionStart returns '{}', never touches `chats`, and writes nothing to
 //     `state` (no `antigravity-chat:*` row); creates nothing when off or no store.
 //   - PreInvocation injects exact `{"injectSteps":[{"systemMessage":{"systemMessage":"heyfleet: N unread for <name>"}}]}`
@@ -80,7 +80,7 @@ function runPluginHook(hookKey, eventName, { home, stdin, env = {} }) {
 
 // ============================================================ SessionStart
 
-test('22.1 / issue-148 sessionStartFor returns {} and writes nothing to chats or state (no antigravity-chat:* row)', async (t) => {
+test('sessionStartFor returns {} and writes nothing to chats or state (no antigravity-chat:* row)', async (t) => {
   const { sessionStartFor } = await loadSessionStart();
   const w = hookWorld(t);
   const stateBefore = allStateRows(w.ctx.store);
@@ -97,7 +97,7 @@ test('22.1 / issue-148 sessionStartFor returns {} and writes nothing to chats or
   assert.deepEqual(allStateRows(w.ctx.store), stateBefore, 'writes nothing at all to state');
 });
 
-test('22.1 / issue-148 sessionStartFor when off, missing conversationId, desktop app, or missing store returns {} and creates/writes nothing', async (t) => {
+test('sessionStartFor when off, missing conversationId, desktop app, or missing store returns {} and creates/writes nothing', async (t) => {
   const { sessionStartFor } = await loadSessionStart();
 
   // With existing store: off / invalid inputs write nothing to state or chats.
@@ -119,7 +119,7 @@ test('22.1 / issue-148 sessionStartFor when off, missing conversationId, desktop
   assert.deepEqual(antigravityChatRows(w.ctx.store), [], 'no antigravity-chat:* rows when off or missing conversationId');
   assert.equal(chatsCount(w.ctx.store), 0);
 
-  // Desktop app input also returns '{}' and writes no antigravity-chat:* row (issue 148 point 6).
+  // Desktop app input also returns '{}' and writes no antigravity-chat:* row.
   assert.equal(sessionStartFor({ input: sessionInput({ conversationId: 'conv-ok' }), env: {}, home: w.home, now: NOW }), '{}');
   assert.equal(stateRow(w.ctx.store, 'conv-ok'), null, 'desktop app SessionStart writes no antigravity-chat:conv-ok row');
   assert.deepEqual(antigravityChatRows(w.ctx.store), [], 'no antigravity-chat:* rows after desktop app SessionStart');
@@ -139,7 +139,7 @@ test('22.1 / issue-148 sessionStartFor when off, missing conversationId, desktop
   assert.deepEqual(listTree(bareHome), ['.heyfleet', '.heyfleet/antigravity', '.heyfleet/antigravity/config.json']);
 });
 
-test('22.1 / issue-148 real SessionStart hook command prints {}, exits 0, writes no antigravity-chat:* row; safe on bad stdin/off/no store', posixOnly, (t) => {
+test('real SessionStart hook command prints {}, exits 0, writes no antigravity-chat:* row; safe on bad stdin/off/no store', posixOnly, (t) => {
   const w = hookWorld(t);
   const stateBefore = allStateRows(w.ctx.store);
   const ok = runPluginHook('heyfleet-session', 'SessionStart', {
@@ -182,7 +182,7 @@ test('22.1 / issue-148 real SessionStart hook command prints {}, exits 0, writes
 
 // ============================================================ PreInvocation
 
-test('22.1 preInvocationFor at invocationNum 0 returns exact injectSteps shape with no extra keys and no notice body', async (t) => {
+test('preInvocationFor at invocationNum 0 returns exact injectSteps shape with no extra keys and no notice body', async (t) => {
   const { preInvocationFor } = await loadPreInvocation();
   const w = hookWorld(t);
   w.take('conv-1', 'kb');
@@ -204,7 +204,7 @@ test('22.1 preInvocationFor at invocationNum 0 returns exact injectSteps shape w
   assert.deepEqual(antigravityChatRows(w.ctx.store), [], 'writes no antigravity-chat:* rows in state');
 });
 
-test('22.2 two turns without calling inbox give one hint; a new notice later hints with total unread count', async (t) => {
+test('two turns without calling inbox give one hint; a new notice later hints with total unread count', async (t) => {
   const { preInvocationFor } = await loadPreInvocation();
   const w = hookWorld(t);
   w.take('conv-1', 'kb');
@@ -237,7 +237,7 @@ test('22.2 two turns without calling inbox give one hint; a new notice later hin
   assert.deepEqual(JSON.parse(turn3), hintEnvelope(unreadLine(2, 'kb')));
 });
 
-test('22.1 preInvocationFor only claims and hints at invocationNum === 0 (1, 2, 3, missing, null, "0" return {} and claim nothing)', async (t) => {
+test('preInvocationFor only claims and hints at invocationNum === 0 (1, 2, 3, missing, null, "0" return {} and claim nothing)', async (t) => {
   const { preInvocationFor } = await loadPreInvocation();
   const w = hookWorld(t);
   w.take('conv-1', 'kb');
@@ -265,7 +265,7 @@ test('22.1 preInvocationFor only claims and hints at invocationNum === 0 (1, 2, 
   assert.deepEqual(antigravityChatRows(w.ctx.store), [], 'invocationNum === 0 writes no antigravity-chat:* row in state');
 });
 
-test('22.1 preInvocationFor: chat with no identity returns {} and claims nothing', async (t) => {
+test('preInvocationFor: chat with no identity returns {} and claims nothing', async (t) => {
   const { preInvocationFor } = await loadPreInvocation();
   const w = hookWorld(t);
   w.take('conv-kb', 'kb');
@@ -290,7 +290,7 @@ test('22.1 preInvocationFor: chat with no identity returns {} and claims nothing
   );
 });
 
-test('22.1 preInvocationFor routes named chat, home, default fallback main, legacy botFather, and live config fallback change', async (t) => {
+test('preInvocationFor routes named chat, home, default fallback main, and live config fallback changes', async (t) => {
   const { preInvocationFor } = await loadPreInvocation();
 
   // Named chat vs home
@@ -310,32 +310,32 @@ test('22.1 preInvocationFor routes named chat, home, default fallback main, lega
     );
   }
 
-  // Default fallback 'main', then live change to 'triage' overriding legacy botFather 'ops'
+  // Default fallback 'main', then live changes to 'helper' and to 'triage'
   {
     const w = hookWorld(t);
     w.take('conv-main', 'main');
-    w.take('conv-bf', 'bot-father');
+    w.take('conv-helper', 'helper');
     w.take('conv-triage', 'triage');
     w.take('conv-ops', 'ops');
     await w.ctx.seed([{ n: 1, toBot: 'unknown-1' }]);
 
-    assert.equal(preInvocationFor({ input: preInvocationInput({ conversationId: 'conv-bf' }), env: {}, home: w.home, now: NOW }), '{}');
+    assert.equal(preInvocationFor({ input: preInvocationInput({ conversationId: 'conv-helper' }), env: {}, home: w.home, now: NOW }), '{}');
     assert.deepEqual(
       JSON.parse(preInvocationFor({ input: preInvocationInput({ conversationId: 'conv-main' }), env: {}, home: w.home, now: NOW })),
       hintEnvelope(unreadLine(1, 'main')),
     );
 
-    // Legacy botFather only -> routes to bot-father
-    writeConfig(w.home, { botFather: 'bot-father' });
+    // fallback 'helper' -> routes to helper, not main
+    writeConfig(w.home, { fallback: 'helper' });
     await w.ctx.seed([{ n: 2, toBot: 'unknown-2' }], { now: NOW + 100 });
     assert.equal(preInvocationFor({ input: preInvocationInput({ conversationId: 'conv-main' }), env: {}, home: w.home, now: NOW + 200 }), '{}');
     assert.deepEqual(
-      JSON.parse(preInvocationFor({ input: preInvocationInput({ conversationId: 'conv-bf' }), env: {}, home: w.home, now: NOW + 200 })),
-      hintEnvelope(unreadLine(2, 'bot-father')),
+      JSON.parse(preInvocationFor({ input: preInvocationInput({ conversationId: 'conv-helper' }), env: {}, home: w.home, now: NOW + 200 })),
+      hintEnvelope(unreadLine(2, 'helper')),
     );
 
-    // fallback: 'triage' wins over legacy botFather: 'ops'
-    writeConfig(w.home, { fallback: 'triage', botFather: 'ops' });
+    // Changed to 'triage' -> routes to triage, not ops
+    writeConfig(w.home, { fallback: 'triage' });
     await w.ctx.seed([{ n: 3, toBot: 'unknown-3' }], { now: NOW + 300 });
     assert.equal(preInvocationFor({ input: preInvocationInput({ conversationId: 'conv-ops' }), env: {}, home: w.home, now: NOW + 400 }), '{}');
     assert.deepEqual(
@@ -345,7 +345,7 @@ test('22.1 preInvocationFor routes named chat, home, default fallback main, lega
   }
 });
 
-test('22.1 preInvocationFor reads fallback under SQLite write lock when config.json changes while waiting', posixOnly, async (t) => {
+test('preInvocationFor reads fallback under SQLite write lock when config.json changes while waiting', posixOnly, async (t) => {
   assert.ok(fs.existsSync(path.join(hooksDir, 'pre-invocation.js')), 'hooks/pre-invocation.js exists');
   const s = scratch(t, 'issue31-preinv-lock-');
   const home = path.join(s.dir, 'home');
@@ -409,7 +409,7 @@ test('22.1 preInvocationFor reads fallback under SQLite write lock when config.j
   assert.deepEqual(JSON.parse(triageOut.stdout), hintEnvelope(unreadLine(1, 'triage')));
 });
 
-test('22.1 preInvocationFor hints only current unread, unexpired, from-friend notices (both wake-on and wake-off)', async (t) => {
+test('preInvocationFor hints only current unread, unexpired, from-friend notices (both wake-on and wake-off)', async (t) => {
   const { preInvocationFor } = await loadPreInvocation();
   const cases = [
     { name: 'read via markRead', after: (store, made) => assert.equal(markRead(store, [made[1].id]), 1), now: NOW },
@@ -441,7 +441,7 @@ test('22.1 preInvocationFor hints only current unread, unexpired, from-friend no
   }
 });
 
-test('22.1 preInvocationFor when off, missing conversationId, or no store returns {}, creates nothing, claims nothing', async (t) => {
+test('preInvocationFor when off, missing conversationId, or no store returns {}, creates nothing, claims nothing', async (t) => {
   const { preInvocationFor } = await loadPreInvocation();
   const w = hookWorld(t);
   w.take('conv-1', 'kb');
@@ -474,7 +474,7 @@ test('22.1 preInvocationFor when off, missing conversationId, or no store return
   assert.deepEqual(listTree(bareHome), []);
 });
 
-test('22.1/22.2 real PreInvocation hook command hints once on turn 1 (invocationNum 0), {} on turn 2, invocationNum 1, off, bad stdin, and missing store', posixOnly, async (t) => {
+test('real PreInvocation hook command hints once on turn 1 (invocationNum 0), {} on turn 2, invocationNum 1, off, bad stdin, and missing store', posixOnly, async (t) => {
   const s = scratch(t, 'issue31-pi-cmd-');
   const home = path.join(s.dir, 'home');
   const base = Date.now() - MINUTE;

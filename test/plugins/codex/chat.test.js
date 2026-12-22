@@ -1,20 +1,20 @@
-// Tests for issue 43 (task 24) in the Codex plugin: the PreToolUse hook that
+// Tests of chat identity in the Codex plugin: the PreToolUse hook that
 // tells the tool server which chat calls (scripts/chat.js chatFor and the
 // real hook command), whoami setting a chat's identity only through it, and
 // an inbox call ending that chat's wake hold.
-// Replaces bind.test.js and bound-chat.test.js (issue 16: a PostToolUse hook
+// Replaces bind.test.js and bound-chat.test.js (a PostToolUse hook
 // bound the chat to any bot a successful whoami, inbox or send named; the
 // most recently bound chat of a bot was woken).
 //
-// Requirement: work/issue-43-chat-identity/interface.md "Codex plugin"
+// Requirement: the Codex plugin
 //   (hooks.json PreToolUse, chatFor, hintFor, waker.js wakeHold/clearWake,
-//   onCall clearing the hold on inbox), "core/tools.js" and
-//   "core/tool-server.js" (chat_ticket redeemed and removed; single use; a
+//   onCall clearing the hold on inbox), core/tools.js and
+//   core/tool-server.js (chat_ticket redeemed and removed; single use; a
 //   move logged in ~/.heyfleet/<harness>/chats.log).
-// Spec: specs/identity-and-friends/spec.md "A chat's identity, set once with
-//   whoami"; specs/message-delivery/spec.md "A temporary chat sends with a
+// Spec: openspec/specs/identity-and-friends/spec.md "A chat's identity, set once with
+//   whoami"; openspec/specs/message-delivery/spec.md "A temporary chat sends with a
 //   reply-to", "Bots are told by a fixed hint" ("Chat with no identity");
-//   specs/harness-plugins/spec.md "Codex plugin in the Codex app" (one queued
+//   openspec/specs/harness-plugins/spec.md "Codex plugin in the Codex app" (one queued
 //   wake per receiving chat until that chat calls inbox).
 //
 // The seam: chatFor for a session_id, its updatedInput passed to
@@ -322,7 +322,7 @@ test('set once, then moved: chat 1 keeps kb/home against another whoami; chat 2 
   assert.match(await w.callText('chat-1', 'whoami', {}), /no identity/i);
 });
 
-// interface "A successful inbox call from a chat ends that chat's hold".
+// A successful inbox call from a chat ends that chat's hold.
 test('an inbox call from the woken chat ends its hold; an inbox from another chat does not', T, async (t) => {
   const { wakeDue } = await import('../../../plugins/codex/scripts/waker.js');
   const { wakeHold } = await waker();

@@ -1,4 +1,4 @@
-// Tests for issue 177: core/copilot-server.js startCopilotServer, core's tool
+// Tests of core/copilot-server.js startCopilotServer, core's tool
 // server for `copilot` with the waker on the lease of its mailroom. The Copilot
 // plugin's server is the off-switch plus this function; everything it did
 // before is tested through it, in test/plugins/copilot/server.test.js. Here:

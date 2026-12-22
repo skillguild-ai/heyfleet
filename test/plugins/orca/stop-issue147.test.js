@@ -1,22 +1,22 @@
-// Tests for issue 147, point 3: when the Orca mailroom stops, it ends the
+// Tests of a stop of the Orca mailroom: when it stops, it ends the
 // delivery that is under way and waits for it, as the wakers of Codex and
-// Copilot do since issue 103.
+// Copilot do.
 //
-// Requirement: issue 147 ("When the Orca mailroom stops, a delivery that is
-//   under way goes on without it") and its interface note, point 3:
+// Requirement: a delivery that is
+//   under way does not go on without the mailroom:
 //   - plugins/orca/lib/deliver.js deliverMail({ signal }), STOP_MS;
 //   - plugins/orca/lib/orca-cli.js: orcaRunner's (args, { signal });
 //   - plugins/orca/lib/waker.js wakeDue({ signal }), startWaker().stop();
 //   - plugins/orca/bin/mailroom.js stop(), and as a child process SIGTERM and
 //     the end of standard input;
-//   - plugins/orca/worker.mjs stop().
-//   Round 2, after the review of PR 155: point A, the child's pipes all close
-//   at once (its worker or Orca died); point C, no write transaction of the
-//   round once it is aborted.
+//   - plugins/orca/worker.mjs stop();
+//   - the child's pipes all close
+//     at once (its worker or Orca died); no write transaction of the
+//     round once it is aborted.
 //   A send that was ended is uncertain: its claim and its attempt stay, the
 //   notice stays unread, one line is logged, and the next notice is not tried.
 // Spec: docs/design.md, the normative rules under the wake table (at most once
-//   per chat); specs/harness-plugins/spec.md "Orca plugin is Orca's mailroom"
+//   per chat); openspec/specs/harness-plugins/spec.md "Orca plugin is Orca's mailroom"
 //   (scenario "Orca send result unreadable").
 //
 // Nothing here runs the real orca, gcloud or Google. Terminals are shells in a

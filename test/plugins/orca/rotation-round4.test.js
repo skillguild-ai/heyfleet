@@ -1,6 +1,6 @@
-// Round 4 tests for the Orca plugin: a key rotation is picked up without a
-// restart (review of PR 53, d06a6e6).
-// Requirement: work/issue-17-orca-plugin/interface-round4.md
+// Tests for the Orca plugin: a key rotation is picked up without a
+// restart.
+// Requirement:
 //   1. With the Orca tool server running, rotate the orca identity: the next
 //      whoami gives the new friend code, without a restart.
 //   2. With startOrcaMailroom running and holding the lease, rotate the orca
@@ -8,7 +8,7 @@
 //      friend confirmed the new code) is stored and can be read, not refused
 //      as cannot-open; a notice sealed to the old keys that arrives just after
 //      the rotation still opens (the `previous` key).
-// Spec: design.md "On each machine" (identity.json, `previous` after a
+// Spec: docs/design.md "On each machine" (identity.json, `previous` after a
 // rotation, reload without a restart); identity-and-friends "New keys keep the
 // same inbox", scenario "Reply after confirmed rotation".
 //
@@ -76,7 +76,7 @@ const rotateOrca = (home, google, extra = {}) =>
 
 // ------------------------------------------------------------ 1. the tool server
 
-test('round 4 #1 the Orca tool server: after a rotation of the orca identity, the next whoami gives the new friend code, without a restart', posixOnly, async (t) => {
+test('the Orca tool server: after a rotation of the orca identity, the next whoami gives the new friend code, without a restart', posixOnly, async (t) => {
   const s = scratch(t, 'orca-rot4-srv-');
   const home = path.join(s.dir, 'home');
   const base = Date.now() - MINUTE;
@@ -161,7 +161,7 @@ async function mailroomWorld(t, prefix) {
 const refusedIn = (store) =>
   store.db.prepare(`SELECT id, result FROM audit WHERE direction = 'in' AND result LIKE 'refused%' ORDER BY seq`).all().map((r) => ({ ...r }));
 
-test('round 4 #2 the Orca mailroom holding the lease: after a rotation, a notice from a friend sealed to the new keys is stored and readable, and one sealed to the old keys still opens', posixOnly, async (t) => {
+test('the Orca mailroom holding the lease: after a rotation, a notice from a friend sealed to the new keys is stored and readable, and one sealed to the old keys still opens', posixOnly, async (t) => {
   const w = await mailroomWorld(t, 'orca-rot4-room-');
   const { check } = w;
 
@@ -215,9 +215,9 @@ test('round 4 #2 the Orca mailroom holding the lease: after a rotation, a notice
 // Core's rotate, with a running mailroom holding the lease, leaves the new
 // card to that mailroom and waits for it (core/rotate.js; the same check as
 // test/core/rotate-cmd.test.js "rotate while a live mailroom holds the
-// lease"). Added beyond the note's list: the Orca mailroom is that running
+// lease"). The Orca mailroom is that running
 // mailroom for harness orca.
-test('round 4 #2b rotate while the Orca mailroom holds the lease: the mailroom publishes the new card, and rotate reports it so', posixOnly, async (t) => {
+test('rotate while the Orca mailroom holds the lease: the mailroom publishes the new card, and rotate reports it so', posixOnly, async (t) => {
   const w = await mailroomWorld(t, 'orca-rot4-card-');
   const rotatePubSub = w.google.client('rotate');
   const res = await rotateOrca(w.home, w.google, { makePubSub: () => rotatePubSub });

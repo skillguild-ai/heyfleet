@@ -1,4 +1,4 @@
-// Tests for issue 18 (18.1): New keys / key rotation across core modules
+// Tests of new keys (key rotation) across core modules
 // (identity, store, friends, receive, publisher, directory, mailroom, tools).
 // Spec:
 //   - openspec/specs/identity-and-friends/spec.md
@@ -7,7 +7,6 @@
 //     ("The same tools everywhere")
 //   - docs/design.md
 //     ("On each machine", "Wire format v1", "Friend states")
-// Interface: work/issue-18-new-keys/interface.md sections 1-7.
 //
 // All temp folders live under scratch(t) (<repo>/.tmp). Expected values are
 // derived from the interface and spec, never by calling the implementation
@@ -248,7 +247,7 @@ const lastAudit = (store) => store.auditLog().at(-1);
 // ============================================================ 1. core/identity.js
 
 describe('core/identity.js: rotation, previous key, identityReader and resolveIdentity', () => {
-  // Requirement: identity-and-friends "New keys keep the same inbox"; interface §1.
+  // Requirement: identity-and-friends "New keys keep the same inbox".
   test('loadOrCreateIdentity and readIdentity expose previous: null before rotation, and previous is absent in identity.json', (t) => {
     const s = scratch(t, 'issue18-id-');
     const dir = path.join(s.dir, 'claude-code');
@@ -260,7 +259,7 @@ describe('core/identity.js: rotation, previous key, identityReader and resolveId
     assert.equal('previous' in json, false, 'previous is absent in identity.json before first rotation');
   });
 
-  // Requirement: identity-and-friends "New keys keep the same inbox" & "Private keys stay inside"; interface §1.
+  // Requirement: identity-and-friends "New keys keep the same inbox" & "Private keys stay inside".
   test('rotateIdentity keeps id, replaces all three seeds, writes only previous.xwingSeed + rotatedAt (no old signing seeds), keeps mode 0600', (t) => {
     const rotateIdentity = reqExport(identityMod, 'rotateIdentity');
     const s = scratch(t, 'issue18-id-');
@@ -313,7 +312,7 @@ describe('core/identity.js: rotation, previous key, identityReader and resolveId
     assert.equal(reloaded.previous.rotatedAt, T0);
   });
 
-  // Requirement: "keep its previous X-Wing key for opening only until its next rotation"; interface §1.
+  // Requirement: "keep its previous X-Wing key for opening only until its next rotation".
   test('a second rotateIdentity replaces previous.xwingSeed with the second key, dropping the first', (t) => {
     const rotateIdentity = reqExport(identityMod, 'rotateIdentity');
     const s = scratch(t, 'issue18-id-');
@@ -334,7 +333,7 @@ describe('core/identity.js: rotation, previous key, identityReader and resolveId
     assert.ok(!raw.includes(hex(k2.mldsaSeed)), 'K2 mldsaSeed absent from disk');
   });
 
-  // Requirement: interface §1 error paths for rotateIdentity.
+  // Requirement: error paths for rotateIdentity.
   test('rotateIdentity throws HEYFLEET_IDENTITY when identity.json is missing or corrupt and writes nothing', (t) => {
     const rotateIdentity = reqExport(identityMod, 'rotateIdentity');
     const s = scratch(t, 'issue18-id-');
@@ -351,7 +350,7 @@ describe('core/identity.js: rotation, previous key, identityReader and resolveId
     assert.equal(fs.readFileSync(file, 'utf8'), content, 'corrupt file left byte for byte');
   });
 
-  // Requirement: interface §1 invalid now -> TypeError, file untouched.
+  // Requirement: invalid now -> TypeError, file untouched.
   test('rotateIdentity throws TypeError for invalid now values and leaves identity.json untouched', (t) => {
     const rotateIdentity = reqExport(identityMod, 'rotateIdentity');
     const s = scratch(t, 'issue18-id-');
@@ -364,7 +363,7 @@ describe('core/identity.js: rotation, previous key, identityReader and resolveId
     assert.equal(fs.readFileSync(path.join(dir, 'identity.json'), 'utf8'), before, 'file untouched');
   });
 
-  // Requirement: interface §1 malformed previous in identity.json throws HEYFLEET_IDENTITY without leaking.
+  // Requirement: malformed previous in identity.json throws HEYFLEET_IDENTITY without leaking.
   test('malformed previous in identity.json throws HEYFLEET_IDENTITY on readIdentity and loadOrCreateIdentity without leaking seeds', (t) => {
     const s = scratch(t, 'issue18-id-');
     const dir = path.join(s.dir, 'codex');
@@ -395,7 +394,7 @@ describe('core/identity.js: rotation, previous key, identityReader and resolveId
     }
   });
 
-  // Requirement: interface §1 identityReader and resolveIdentity reload on atomic replacement.
+  // Requirement: identityReader and resolveIdentity reload on atomic replacement.
   test('identityReader reloads automatically after rotateIdentity and resolveIdentity accepts object or getter', (t) => {
     const rotateIdentity = reqExport(identityMod, 'rotateIdentity');
     const identityReader = reqExport(identityMod, 'identityReader');
@@ -427,15 +426,15 @@ describe('core/identity.js: rotation, previous key, identityReader and resolveId
 // ============================================================ 2. core/store.js & core/friends.js
 
 describe('core/store.js & core/friends.js: key pinning, receiveRotate, pendingRotations, confirmRotation, removeFriend', () => {
-  // Requirement: interface §2 friends.address column in new stores and upgraded pre-18 stores.
-  test('openStore creates friends.address on new databases and adds it when upgrading a pre-18 database', (t) => {
+  // Requirement: friends.address column in new stores and upgraded stores from before key pinning.
+  test('openStore creates friends.address on new databases and adds it when upgrading a database from before key pinning', (t) => {
     const s = scratch(t, 'issue18-store-');
     const fresh = openStore(path.join(s.dir, 'fresh.db'));
     s.onCleanup(() => fresh.close());
     const freshCols = fresh.db.prepare('PRAGMA table_info(friends)').all().map((c) => c.name);
     assert.ok(freshCols.includes('address'), 'fresh store has friends.address');
 
-    // Simulate a pre-18 store created with PRE_CHAT_SCHEMA (no friends.address).
+    // Simulate a store from before key pinning, created with PRE_CHAT_SCHEMA (no friends.address).
     const oldFile = path.join(s.dir, 'old.db');
     const raw = new DatabaseSync(oldFile);
     raw.exec(PRE_CHAT_SCHEMA);
@@ -446,7 +445,7 @@ describe('core/store.js & core/friends.js: key pinning, receiveRotate, pendingRo
     assert.ok(upCols.includes('address'), 'upgraded pre-18 store gains friends.address');
   });
 
-  // Requirement: interface §3 pinning on addFriend (kept hello), receiveHello, receiveAccept; getFriend 6-field shape.
+  // Requirement: pinning on addFriend (kept hello), receiveHello, receiveAccept; getFriend 6-field shape.
   test('pinning keys and address when friendship is recorded via addFriend (kept hello), receiveHello and receiveAccept', (t) => {
     const friendKeys = reqExport(friendsMod, 'friendKeys');
     const pinnedKeys = reqExport(friendsMod, 'pinnedKeys');
@@ -511,8 +510,8 @@ describe('core/store.js & core/friends.js: key pinning, receiveRotate, pendingRo
     assert.equal(friendKeys(st3, B.id).address, ADDRESS_B);
   });
 
-  // Requirement: interface §3 pinnedKeys/pinnedAddress survive card overwrite and handle pre-18 NULL rows.
-  test('pinnedKeys and pinnedAddress survive a newer unconfirmed card in cards, and fall back safely for pre-18 NULL rows', (t) => {
+  // Requirement: pinnedKeys/pinnedAddress survive card overwrite and handle NULL rows from before key pinning.
+  test('pinnedKeys and pinnedAddress survive a newer unconfirmed card in cards, and fall back safely for NULL rows from before key pinning', (t) => {
     const pinnedKeys = reqExport(friendsMod, 'pinnedKeys');
     const pinnedAddress = reqExport(friendsMod, 'pinnedAddress');
     const s = scratch(t, 'issue18-pin-');
@@ -528,21 +527,21 @@ describe('core/store.js & core/friends.js: key pinning, receiveRotate, pendingRo
     assertKeysEqual(pinnedKeys(store, B.id, { now: NOW }), cardKeys(B), 'pinnedKeys ignores unconfirmed newer card');
     assert.equal(pinnedAddress(store, B.id, { now: NOW }), ADDRESS_B, 'pinnedAddress ignores unconfirmed newer card');
 
-    // Simulate a pre-18 friend row where pinned_keys and address are NULL.
+    // Simulate a friend row from before key pinning, where pinned_keys and address are NULL.
     const storeOld = openStore(path.join(s.dir, 'old.db'), { now: () => T0 });
     s.onCleanup(() => storeOld.close());
     befriendOn(storeOld, A, B, { now: T0 - DAY });
     storeOld.db.prepare('UPDATE friends SET pinned_keys = NULL, address = NULL WHERE id = ?').run(idText(B.id));
     // Matching card still in cards -> falls back cleanly.
-    assertKeysEqual(pinnedKeys(storeOld, B.id, { now: NOW }), cardKeys(B), 'pre-18 NULL falls back to matching card');
-    assert.equal(pinnedAddress(storeOld, B.id, { now: NOW }), ADDRESS_B, 'pre-18 NULL address falls back to matching card');
+    assertKeysEqual(pinnedKeys(storeOld, B.id, { now: NOW }), cardKeys(B), 'NULL from before key pinning falls back to matching card');
+    assert.equal(pinnedAddress(storeOld, B.id, { now: NOW }), ADDRESS_B, 'NULL address from before key pinning falls back to matching card');
     // Once cards is overwritten by a different code (B2), fallback MUST return null (never unpinned keys!).
     putCard(storeOld, B2, { now: T0, address: 'owner/mac-new/codex' });
     assert.equal(pinnedKeys(storeOld, B.id, { now: NOW }), null, 'NULL pinned_keys + mismatched card returns null');
     assert.equal(pinnedAddress(storeOld, B.id, { now: NOW }), null, 'NULL address + mismatched card returns null');
   });
 
-  // Requirement: interface §3 receiveRotate happy path, replacement, superseded, expiry cap, and all refusals.
+  // Requirement: receiveRotate happy path, replacement, superseded, expiry cap, and all refusals.
   test('receiveRotate stores pending-rotate without changing friend keys, replaces with newer, refuses older/equal and invalid cases', (t) => {
     const receiveRotate = reqExport(friendsMod, 'receiveRotate');
     const pendingRotations = reqExport(friendsMod, 'pendingRotations');
@@ -639,7 +638,7 @@ describe('core/store.js & core/friends.js: key pinning, receiveRotate, pendingRo
     assert.deepEqual(pendingRotations(store, { now: NOW + 2 * DAY }), []);
   });
 
-  // Requirement: interface §3 confirmRotation happy/unhappy, pre-18 fallback, cards not overwritten if newer.
+  // Requirement: confirmRotation happy/unhappy, fallback from before key pinning, cards not overwritten if newer.
   test('confirmRotation switches pinned keys, moves old to previous_keys, updates code/address, preserves newer card, and refuses invalid cases', (t) => {
     const receiveRotate = reqExport(friendsMod, 'receiveRotate');
     const confirmRotation = reqExport(friendsMod, 'confirmRotation');
@@ -703,7 +702,7 @@ describe('core/store.js & core/friends.js: key pinning, receiveRotate, pendingRo
     // Confirming again -> not-found
     assert.deepEqual(confirmRotation(store, { code: codeOf(B2), now: NOW + 2 * MINUTE }), { outcome: 'not-found' });
 
-    // Pre-18 row migration: pinned_keys was NULL, fallback matching card moves to previous_keys on confirm.
+    // Migration of a row from before key pinning: pinned_keys was NULL, fallback matching card moves to previous_keys on confirm.
     const storeMig = openStore(path.join(s.dir, 'mig.db'), { now: () => T0 });
     s.onCleanup(() => storeMig.close());
     befriendOn(storeMig, A, B, { now: T0 - DAY });
@@ -717,7 +716,7 @@ describe('core/store.js & core/friends.js: key pinning, receiveRotate, pendingRo
     assert.equal(getCard(storeMig, { id: B.id }).code, codeOf(B2), 'verified inner card stored in cards');
   });
 
-  // Requirement: interface §3 removeFriend clears pinned_keys, previous_keys, address, pending-rotate and rotate outbox rows.
+  // Requirement: removeFriend clears pinned_keys, previous_keys, address, pending-rotate and rotate outbox rows.
   test('removeFriend clears pinned/previous/address, deletes pending-rotate and cancels pending rotate outbox rows', (t) => {
     const receiveRotate = reqExport(friendsMod, 'receiveRotate');
     const pendingRotations = reqExport(friendsMod, 'pendingRotations');
@@ -771,7 +770,7 @@ describe('core/receive.js: rotate handling, key pinning on notices, opening with
       ...extra,
     });
 
-  // Requirement: identity-and-friends "New keys keep the same inbox"; interface §4.
+  // Requirement: identity-and-friends "New keys keep the same inbox".
   test('valid rotate from friend is applied as pending, audited, acknowledged, never in inbox, and duplicate on redelivery even after confirm', async (t) => {
     const pendingRotations = reqExport(friendsMod, 'pendingRotations');
     const confirmRotation = reqExport(friendsMod, 'confirmRotation');
@@ -812,7 +811,7 @@ describe('core/receive.js: rotate handling, key pinning on notices, opening with
     assert.deepEqual(pendingRotations(ctx.store, { now: NOW + 2 * MINUTE }), [], 'no duplicate pending-rotate created');
   });
 
-  // Requirement: interface §4 rotate verified against pinned_keys even after new card overwrote cards.
+  // Requirement: rotate verified against pinned_keys even after new card overwrote cards.
   test('valid rotate still verifies against friends.pinned_keys after the peer new card already overwrote cards', async (t) => {
     const pendingRotations = reqExport(friendsMod, 'pendingRotations');
     const ctx = setup(t, { prefix: 'issue18-rcv-' });
@@ -828,7 +827,7 @@ describe('core/receive.js: rotate handling, key pinning on notices, opening with
     assert.equal(pendingRotations(ctx.store, { now: NOW })[0].code, codeOf(B2));
   });
 
-  // Requirement: interface §4 unhappy rotate cases: refused, audited, acknowledged, never stored.
+  // Requirement: unhappy rotate cases: refused, audited, acknowledged, never stored.
   const BAD_ROTATES = [
     {
       name: 'from a non-friend',
@@ -903,7 +902,7 @@ describe('core/receive.js: rotate handling, key pinning on notices, opening with
     });
   }
 
-  // Requirement: interface §4 account proof + account-change audit note on rotate.
+  // Requirement: account proof + account-change audit note on rotate.
   test('rotate checks Google ID token and logs account change in audit', async (t) => {
     const ctx = setup(t, { prefix: 'issue18-rotacct-' });
     befriend(ctx.store, B);
@@ -998,7 +997,7 @@ describe('core/receive.js: rotate handling, key pinning on notices, opening with
     assert.equal(out2.results[2].result, 'stored', 'K3 opens as current');
   });
 
-  // Requirement: interface §4 dynamic identity getter in receiveBatch and runInbox.
+  // Requirement: dynamic identity getter in receiveBatch and runInbox.
   test('receiveBatch and runInbox accept an identity getter and pick up rotated keys without restarting', async (t) => {
     const ctx = setup(t, { prefix: 'issue18-dyn-' });
     befriend(ctx.store, B);
@@ -1093,7 +1092,7 @@ describe('core/publisher.js: rotate outbox rows, pinnedKeys on notice, dynamic i
     };
   }
 
-  // Requirement: interface §5 outbox kind 'rotate' seals, attaches robot ID token, audits, and is accepted by friend.
+  // Requirement: outbox kind 'rotate' seals, attaches robot ID token, audits, and is accepted by friend.
   test('outbox kind rotate seals to friend pinned X-Wing key, attaches robot ID token, audits, and is accepted by friend receiveBatch', T, async (t) => {
     const sctx = setup(t, { prefix: 'issue18-pub-' });
     befriendOn(sctx.store, A, B);
@@ -1153,7 +1152,7 @@ describe('core/publisher.js: rotate outbox rows, pinnedKeys on notice, dynamic i
     assert.equal(got.results[0].accountOutcome, 'verified by Google');
   });
 
-  // Requirement: interface §5 outbox rotate cancelled / expired / deferred cases.
+  // Requirement: outbox rotate cancelled / expired / deferred cases.
   test('outbox kind rotate: cancels when not friends, expires when past expires, defers on publish/token failure or missing pinned keys', T, async (t) => {
     // 1. Not friends (removed) -> cancelled
     const c1 = setup(t, { prefix: 'issue18-pub-' });
@@ -1188,7 +1187,7 @@ describe('core/publisher.js: rotate outbox rows, pinnedKeys on notice, dynamic i
     assert.equal(await h4({ requestId: hex(req(4)), kind: 'rotate', payload: r1.payload, created: NOW }), DEFER);
     assert.equal(ps4.calls.length, 0);
 
-    // 5. Missing pinned keys (pre-18 NULL + mismatched card) -> DEFER
+    // 5. Missing pinned keys (NULL from before key pinning + mismatched card) -> DEFER
     const c5 = setup(t, { prefix: 'issue18-pub-' });
     befriendOn(c5.store, A, B);
     c5.store.db.prepare('UPDATE friends SET pinned_keys = NULL WHERE id = ?').run(idText(B.id));
@@ -1199,7 +1198,7 @@ describe('core/publisher.js: rotate outbox rows, pinnedKeys on notice, dynamic i
     assert.equal(ps5.calls.length, 0);
   });
 
-  // Requirement: interface §5 notice sealing uses pinnedKeys (before & after confirm) and dynamic identity getter.
+  // Requirement: notice sealing uses pinnedKeys (before & after confirm) and dynamic identity getter.
   test('publisher seals notices to pinnedKeys (old before confirm even after card overwrite, new after confirm) and re-reads dynamic identity', T, async (t) => {
     const receiveRotate = reqExport(friendsMod, 'receiveRotate');
     const confirmRotation = reqExport(friendsMod, 'confirmRotation');
@@ -1263,7 +1262,7 @@ describe('core/publisher.js: rotate outbox rows, pinnedKeys on notice, dynamic i
 // ============================================================ 5. core/directory.js & core/mailroom.js
 
 describe('core/directory.js & core/mailroom.js: dynamic identity getter and prompt new-card publish on rotation', () => {
-  // Requirement: interface §6 publishCard, refreshCard, startCardRefresh with getter and kick().
+  // Requirement: publishCard, refreshCard, startCardRefresh with getter and kick().
   test('publishCard, refreshCard and startCardRefresh accept an identity getter and kick() publishes the rotated card promptly', T, async (t) => {
     const ctx = setup(t, { prefix: 'issue18-dir-' });
     let current = A;
@@ -1316,7 +1315,7 @@ describe('core/directory.js & core/mailroom.js: dynamic identity getter and prom
     h.stop();
   });
 
-  // Requirement: interface §6 startMailroom detects identity change on disk and publishes new card without restart.
+  // Requirement: startMailroom detects identity change on disk and publishes new card without restart.
   test('startMailroom detects a rotated identity via its getter and publishes the new card promptly without restarting', T, async (t) => {
     const rotateIdentity = reqExport(identityMod, 'rotateIdentity');
     const identityReader = reqExport(identityMod, 'identityReader');
@@ -1390,7 +1389,7 @@ describe('core/tools.js: friends confirm/list/remove, send via pinned address, d
     return { ...ctx, tools };
   }
 
-  // Requirement: interface §7 friends list shows pendingRotation when present and omits it when absent.
+  // Requirement: friends list shows pendingRotation when present and omits it when absent.
   test('friends list includes pendingRotation and appends text when pending, omits when absent', T, async (t) => {
     const receiveRotate = reqExport(friendsMod, 'receiveRotate');
     const ctx = toolsHome(t);
@@ -1421,7 +1420,7 @@ describe('core/tools.js: friends confirm/list/remove, send via pinned address, d
     assert.ok(after.text.includes(` — pending rotation ${codeOf(B2)} (account ${NEW_ACCT})`), after.text);
   });
 
-  // Requirement: interface §7 friends confirm happy & unhappy paths, no secrets leaked.
+  // Requirement: friends confirm happy & unhappy paths, no secrets leaked.
   test('friends confirm: validates code, rejects own code and missing/expired rotation, confirms trimmed lowercase code', T, async (t) => {
     const receiveRotate = reqExport(friendsMod, 'receiveRotate');
     const ctx = toolsHome(t);
@@ -1466,7 +1465,7 @@ describe('core/tools.js: friends confirm/list/remove, send via pinned address, d
     assert.equal('pendingRotation' in listed.friends[0], false);
   });
 
-  // Requirement: interface §7 friends remove clears pending rotation.
+  // Requirement: friends remove clears pending rotation.
   test('friends remove clears pending rotation and removes friend', T, async (t) => {
     const receiveRotate = reqExport(friendsMod, 'receiveRotate');
     const pendingRotations = reqExport(friendsMod, 'pendingRotations');
@@ -1481,7 +1480,7 @@ describe('core/tools.js: friends confirm/list/remove, send via pinned address, d
     assert.deepEqual(pendingRotations(ctx.store, { now: NOW }), []);
   });
 
-  // Requirement: interface §7 send before confirm works after card overwrite; whoami reflects rotated identity.
+  // Requirement: send before confirm works after card overwrite; whoami reflects rotated identity.
   test('send resolves friend via pinned address even after card overwrite, and whoami reflects dynamic identity rotation', T, async (t) => {
     let current = A;
     const ctx = toolsHome(t, { identity: () => current });

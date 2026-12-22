@@ -1,4 +1,4 @@
-// Tests for issue 103, box 42.1: runCommand must kill timed-out children with
+// Tests of core/gcloud-tokens.js: runCommand must kill timed-out children with
 // SIGKILL so a child that traps or ignores SIGTERM cannot outlive timeoutMs,
 // succeed with empty output, or wedge createTokenHelper's pending cache.
 import { test, describe } from 'node:test';

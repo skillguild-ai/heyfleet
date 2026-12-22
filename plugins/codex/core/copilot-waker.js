@@ -1,6 +1,6 @@
-// The wake for wake-on notices in the GitHub Copilot desktop app (design.md,
-// "Copilot plugin", "Wake road and fallback"; tasks.md 36.4, issue 88). The
-// spike of task 32 (2026-12-20) saw the app's own
+// The wake for wake-on notices in the GitHub Copilot desktop app (docs/design.md,
+// "Copilot plugin", "Wake road and fallback"). A test
+// on 2026-12-20 saw the app's own
 // `/Applications/GitHub Copilot.app/Contents/MacOS/github session send <chat> <text>`
 // wake an unloaded idle chat in 2.6 s without bringing the app forward, and
 // refuse an archived chat with exit 1 ("not found: session <id>").
@@ -35,10 +35,10 @@
 // fixed and never carries notice text. Wake-off notices, notices the routing
 // gives no chat, and chats with no identity are never sent.
 //
-// A chat in a turn (issue 172): the app queues the line behind that turn, so
+// A chat in a turn: the app queues the line behind that turn, so
 // copilotSend then moves it into the turn. Nothing of the round depends on it.
 //
-// ready (issue 177): a process that the app did not start gives this question,
+// ready: a process that the app did not start gives this question,
 // "does the app run?" (copilot-app.js copilotReady). It is asked only when a
 // wake would be tried now, and before anything is written, so that a closed
 // app costs no attempt: on a no the round stops, and the next one asks again.
@@ -96,11 +96,11 @@ function dueNotices(db, chat, { at, holdMs, fallback }) {
 
 // One chat's selection, inside lease.commit. Returns null (no wake) or what
 // the send needs and what a definite failure releases.
-function select(db, chat, { now, clock, holdMs, fallback, botFather }) {
+function select(db, chat, { now, clock, holdMs, fallback }) {
   const identity = chatIdentity(db, chat);
   if (!identity) return null;
   const at = now ?? clock();
-  const resolved = currentFallback(fallback, botFather);
+  const resolved = currentFallback(fallback);
   const due = dueNotices(db, chat, { at, holdMs, fallback: resolved });
   if (due.length === 0) return null;
   for (const notice of due) recordAttempt(db, { messageId: notice.messageId, chat, channel: CHANNEL });
@@ -126,7 +126,7 @@ function release(db, chat, ids) {
   for (const id of ids) drop.run(id, chat);
 }
 
-export async function wakeDue(store, { lease, send, ready, now, clock = Date.now, holdMs = HOLD_MS, log = defaultLog, fallback, botFather, signal } = {}) {
+export async function wakeDue(store, { lease, send, ready, now, clock = Date.now, holdMs = HOLD_MS, log = defaultLog, fallback, signal } = {}) {
   // The round's own generation: a later one (the same Lease object won the
   // lease back) is not this round's lease.
   const generation = lease.generation;
@@ -153,7 +153,7 @@ export async function wakeDue(store, { lease, send, ready, now, clock = Date.now
   for (const chat of listed.value) {
     if (signal?.aborted) return tried;
     if (ready) {
-      const waiting = commit((db) => dueNotices(db, chat, { at: now ?? clock(), holdMs, fallback: currentFallback(fallback, botFather) }).length > 0);
+      const waiting = commit((db) => dueNotices(db, chat, { at: now ?? clock(), holdMs, fallback: currentFallback(fallback) }).length > 0);
       if (!waiting) return tried;
       if (!waiting.value) continue;
       let runs = false;
@@ -164,7 +164,7 @@ export async function wakeDue(store, { lease, send, ready, now, clock = Date.now
       }
       if (!runs || signal?.aborted) return tried;
     }
-    const selected = commit((db) => select(db, chat, { now, clock, holdMs, fallback, botFather }));
+    const selected = commit((db) => select(db, chat, { now, clock, holdMs, fallback }));
     if (!selected) return tried; // lease lost: stop, write nothing more
     const picked = selected.value;
     if (!picked) continue;
@@ -204,7 +204,7 @@ export async function wakeDue(store, { lease, send, ready, now, clock = Date.now
   return tried;
 }
 
-export function startWaker({ store, lease, send, ready, everyMs = 1000, clock = Date.now, holdMs = HOLD_MS, log = defaultLog, onError, fallback, botFather } = {}) {
+export function startWaker({ store, lease, send, ready, everyMs = 1000, clock = Date.now, holdMs = HOLD_MS, log = defaultLog, onError, fallback } = {}) {
   let stopped = false;
   let running = false;
   let current = Promise.resolve();
@@ -214,7 +214,7 @@ export function startWaker({ store, lease, send, ready, everyMs = 1000, clock = 
     running = true;
     current = (async () => {
       try {
-        await wakeDue(store, { lease, send, ready, clock, holdMs, log, fallback, botFather, signal: controller.signal });
+        await wakeDue(store, { lease, send, ready, clock, holdMs, log, fallback, signal: controller.signal });
       } catch (error) {
         try {
           onError?.(error);
@@ -287,7 +287,7 @@ export function copilotSend(appExecutable, { run = execFileAsync, timeoutMs = 15
   };
 }
 
-// The app queues a line sent to a chat that is in a turn (issue 172). This
+// The app queues a line sent to a chat that is in a turn. This
 // moves our own line, the newest with exactly this text, into the running turn
 // by its id; what the user queued stays. An idle chat's queue is empty, and a
 // chat that is not loaded has none. The line is sent already, so a failure

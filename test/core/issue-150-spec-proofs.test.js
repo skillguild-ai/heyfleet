@@ -1,5 +1,5 @@
-// Spec proofs for issue 150 (Boxes 2, 3, 6, 12, 15, 16).
-// Written independently from work/issue-150/interface.md and test/core/helpers/*.
+// Tests that prove six statements of the specs, one scenario each below.
+// Written by another author than the code, with test/core/helpers/*.
 
 import test from 'node:test';
 import assert from 'node:assert/strict';
@@ -87,10 +87,10 @@ function writeHarnessSetup(home, harness, overrides = {}) {
 }
 
 // ---------------------------------------------------------------------------
-// Scenario 1: Non-integer lifetime refused before send runs over MCP (Box 2)
+// Scenario 1: Non-integer lifetime refused before send runs over MCP
 // ---------------------------------------------------------------------------
 
-test('Box 2: non-integer lifetime refused with -32602 before send runs, out-of-range integer returns tool error', { timeout: 20_000 }, async (t) => {
+test('non-integer lifetime refused with -32602 before send runs, out-of-range integer returns tool error', { timeout: 20_000 }, async (t) => {
   const s = scratch(t, 'issue150-s1-');
   const home = path.join(s.dir, 'home');
   const harness = 'claude-code';
@@ -165,10 +165,10 @@ test('Box 2: non-integer lifetime refused with -32602 before send runs, out-of-r
 });
 
 // ---------------------------------------------------------------------------
-// Scenario 2: Arrival check order: lifetime and expiry precede signatures (Box 3)
+// Scenario 2: Arrival check order: lifetime and expiry precede signatures
 // ---------------------------------------------------------------------------
 
-test('Box 3: arrival checks refuse invalid lifetime and expiry before checking Ed25519 signature', { timeout: 20_000 }, async (t) => {
+test('arrival checks refuse invalid lifetime and expiry before checking Ed25519 signature', { timeout: 20_000 }, async (t) => {
   async function runCase(label, { msgOpts, now, expectedReason, expectedAudit }) {
     const { store, lease } = setupReceive(t, { prefix: 'issue150-s2-' });
     befriend(store, B);
@@ -254,10 +254,10 @@ test('Box 3: arrival checks refuse invalid lifetime and expiry before checking E
 });
 
 // ---------------------------------------------------------------------------
-// Scenario 3: Topic name rule rejects goog in any case in setup (Box 6)
+// Scenario 3: Topic name rule rejects goog in any case in setup
 // ---------------------------------------------------------------------------
 
-test('Box 6: setup rejects messagesTopic or directoryTopic starting with goog in any case with no writes', { skip: SKIP, timeout: 20_000 }, async (t) => {
+test('setup rejects messagesTopic or directoryTopic starting with goog in any case with no writes', { skip: SKIP, timeout: 20_000 }, async (t) => {
   const cases = [
     { label: 'messagesTopic uppercase GOOG-msg', opts: { messagesTopic: 'GOOG-msg' } },
     { label: 'directoryTopic mixed Goog_dir', opts: { directoryTopic: 'Goog_dir' } },
@@ -283,10 +283,10 @@ test('Box 6: setup rejects messagesTopic or directoryTopic starting with goog in
 });
 
 // ---------------------------------------------------------------------------
-// Scenario 4: Running mailroom stops when config.json changes project/account/robot or becomes unreadable (Box 12)
+// Scenario 4: Running mailroom stops when config.json changes project/account/robot or becomes unreadable
 // ---------------------------------------------------------------------------
 
-test('Box 12: running mailroom stops, reports error, enters standby, and releases lease on config.json drift or corruption', { timeout: 20_000 }, async (t) => {
+test('running mailroom stops, reports error, enters standby, and releases lease on config.json drift or corruption', { timeout: 20_000 }, async (t) => {
   const mutations = [
     {
       name: 'project changed',
@@ -433,10 +433,10 @@ test('Box 12: running mailroom stops, reports error, enters standby, and release
 });
 
 // ---------------------------------------------------------------------------
-// Scenario 5: Tool server started before setup answers "not set up" until restarted (Box 15)
+// Scenario 5: Tool server started before setup answers "not set up" until restarted
 // ---------------------------------------------------------------------------
 
-test('Box 15: tool server started before setup answers "not set up" even after setup runs, until restarted', { timeout: 20_000 }, async (t) => {
+test('tool server started before setup answers "not set up" even after setup runs, until restarted', { timeout: 20_000 }, async (t) => {
   const s = scratch(t, 'issue150-s5-');
   const home = path.join(s.dir, 'home');
   fs.mkdirSync(home, { recursive: true });
@@ -526,10 +526,10 @@ test('Box 15: tool server started before setup answers "not set up" even after s
 });
 
 // ---------------------------------------------------------------------------
-// Scenario 6: Calling friends remove a second time answers "removed" again (Box 16)
+// Scenario 6: Calling friends remove a second time answers "removed" again
 // ---------------------------------------------------------------------------
 
-test('Box 16: calling friends remove a second time on an already-removed peer returns "removed" and sets removedAt to the current time', { timeout: 20_000 }, async (t) => {
+test('calling friends remove a second time on an already-removed peer returns "removed" and sets removedAt to the current time', { timeout: 20_000 }, async (t) => {
   const s = scratch(t, 'issue150-s6-');
   const store = openStore(path.join(s.dir, 'store.db'));
   s.onCleanup(() => store.close());

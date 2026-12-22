@@ -1,11 +1,9 @@
-// Shared helpers for the Orca plugin tests (issue 17.1). Not a test file (no
+// Shared helpers for the Orca plugin tests. Not a test file (no
 // .test.js suffix).
-//
-// Requirement: work/issue-17-orca-plugin/interface.md (D1-D4, AC1-AC15).
 //
 // - Fixed lowercase UUIDs for Orca bots and Orca chats.
 // - makeBotFolder / psOf / chatsOf / fakeOrca: a stand-in for the `orca` CLI
-//   seam (`orca(args)` resolving parsed JSON), shaped as interface.md says
+//   seam (`orca(args)` resolving parsed JSON), shaped as
 //   `orca worktree ps --json` and `orca bot chats --bot <id> --json` answer.
 // - orcaHome: a home set up for harness orca with identity A (so notices built
 //   by test/core/helpers/messages.js are sealed for it), B and C friends, and
@@ -47,14 +45,14 @@ export const TOKENS = {
 
 // Orca bot ids (bot.json `id`) and Orca chat ids, all lowercase UUIDs.
 export const KB_ID = '0b5e8c1a-1111-4aaa-8bbb-00000000000a';
-export const BF_ID = '0b5e8c1a-2222-4aaa-8bbb-00000000000b';
+export const HELPER_ID = '0b5e8c1a-2222-4aaa-8bbb-00000000000b';
 export const OPS_ID = '0b5e8c1a-3333-4aaa-8bbb-00000000000c';
 export const KX_ID = '0b5e8c1a-4444-4aaa-8bbb-00000000000d';
 export const HOME_S = 'c0ffee00-0000-4000-8000-000000000001'; // kb's Home Chat
 export const OWN_S = 'c0ffee00-0000-4000-8000-000000000002'; // another own chat of kb
 export const OWN2_S = 'c0ffee00-0000-4000-8000-000000000003'; // a third own chat of kb
 export const WORKER_S = 'c0ffee00-0000-4000-8000-000000000004'; // a worker of kb
-export const BF_S = 'c0ffee00-0000-4000-8000-000000000005'; // Bot Father's Home Chat
+export const HELPER_S = 'c0ffee00-0000-4000-8000-000000000005'; // shop-helper's Home Chat
 export const PROJECT_S = 'c0ffee00-0000-4000-8000-000000000006'; // a chat in a project worktree
 export const UNKNOWN_S = 'c0ffee00-0000-4000-8000-000000000007'; // not in any listing
 
@@ -88,7 +86,7 @@ export function listTree(dir) {
 export const botsDir = (home) => path.join(home, '.orca', 'bots');
 export const botPath = (home, name) => path.join(home, '.orca', 'bots', name);
 
-// <home>/.orca/bots/<name>/bot.json with the bot's Orca id (D1). bot.json:
+// <home>/.orca/bots/<name>/bot.json with the bot's Orca id. bot.json:
 // an object to write as JSON, a string to write as it is, or null for none.
 export function makeBotFolder(home, name, id, { botJson } = {}) {
   const dir = botPath(home, name);
@@ -104,7 +102,7 @@ export function makeBotFolder(home, name, id, { botJson } = {}) {
 export const ownChat = (id) => ({ orcaSessionId: id, parentPaneKey: null, agent: 'claude', status: 'idle' });
 export const workerChat = (id) => ({ orcaSessionId: id, parentPaneKey: `structured-agent-session-${id.slice(-4)}`, agent: 'claude', status: 'busy' });
 
-// The parsed JSON of `orca worktree ps --json` (interface.md, seen 2026-12-19).
+// The parsed JSON of `orca worktree ps --json` (seen 2026-12-19).
 export function psOf(worktrees) {
   return {
     ok: true,
@@ -131,7 +129,7 @@ export function chatsOf(bot, chats) {
 // A stand-in for the orca seam: async orca(args) -> parsed JSON. `ps` is the
 // worktree ps answer (an object, an Error to reject with, or a function);
 // `chats` maps a bot id (or name) to its bot chats answer (same kinds). A
-// trailing '--json' in args is ignored: the seam adds it (interface.md).
+// trailing '--json' in args is ignored: the seam adds it.
 export function fakeOrca({ ps = psOf([]), chats = {} } = {}) {
   const calls = [];
   const answer = async (value, args) => {
@@ -221,7 +219,7 @@ export function orcaStore(s, home, { base = T0, identity = false } = {}) {
   };
 }
 
-// The row D2 says every existing Orca bot has: orca-home:<bot> holds <bot>/home.
+// The row that every existing Orca bot has: orca-home:<bot> holds <bot>/home.
 // Written with core setChat, so a test that is not about syncHomes does not
 // depend on it.
 export function holdHome(store, bot) {
@@ -286,7 +284,7 @@ export function fakeOrcaBin(dir, { stdout = '', stderr = '', code = 0, sleepSeco
 // openTerminal runs the command line with /bin/sh -c in the given folder, in
 // a process group of its own; closeTerminal kills that group and waits for the
 // shell to end. Every call is recorded; every terminal still running when the
-// test ends is killed. `fail`: openTerminal rejects. `noId` (round 2, R5):
+// test ends is killed. `fail`: openTerminal rejects. `noId`:
 // the command runs, but openTerminal resolves { terminalId: null } (noId
 // true) or {} (noId 'missing'): no id came back.
 export function terminals(t, { fail = false, noId = false } = {}) {

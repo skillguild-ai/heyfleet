@@ -1,9 +1,8 @@
-// Tests for issue #6, task 6.4 (text): cleanText() and isCleanText().
-// Requirement: design.md "Guard against poisoning" and the secure-messages
+// Tests of core/clean-text.js: cleanText() and isCleanText().
+// Requirement: docs/design.md "Guard against poisoning" and the secure-messages
 // spec "Plain, short text only" (scenarios "500 and 501", "Hidden
 // characters"). Each removed class is tested at both edges of its range, with
 // the characters just outside it, which stay.
-// "6.4 (8)" is criterion 8 of the test-author brief, and so on.
 
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
@@ -33,7 +32,7 @@ const CLASSES = {
 };
 
 for (const [cls, { removed, kept }] of Object.entries(CLASSES)) {
-  test(`6.4 (8) cleanText removes ${cls}; its neighbours stay`, () => {
+  test(`cleanText removes ${cls}; its neighbours stay`, () => {
     for (const n of removed) {
       assert.equal(cleanText(`a${cp(n)}b`), 'ab', `${name(n)} in the middle`);
       assert.equal(cleanText(`${cp(n)}x${cp(n)}${cp(n)}`), 'x', `${name(n)} at both ends, repeated`);
@@ -44,15 +43,15 @@ for (const [cls, { removed, kept }] of Object.entries(CLASSES)) {
   });
 }
 
-test('6.4 (8) cleanText keeps newline and removes the CR of CRLF and tabs', () => {
+test('cleanText keeps newline and removes the CR of CRLF and tabs', () => {
   assert.equal(cleanText('one\r\ntwo\n\tthree'), 'one\ntwo\nthree');
   assert.equal(cleanText('\n\n'), '\n\n');
 });
 
-test('6.4 (8) cleanText keeps ordinary text, emoji and CJK unchanged', () => {
+test('cleanText keeps ordinary text, emoji and CJK unchanged', () => {
   for (const s of [
-    'Checks are green. See issue 6 of the old repository',
-    '检查完了，告诉人家一声。',
+    'Checks are green. See https://github.com/owner/repo/issues/6',
+    '检查完了，一切正常。',
     'café, naïve, Ελληνικά, русский, עברית, العربية',
     '😀 🚀 👍🏽 🇯🇵',
     'line one\nline two',
@@ -62,7 +61,7 @@ test('6.4 (8) cleanText keeps ordinary text, emoji and CJK unchanged', () => {
   }
 });
 
-test('6.4 (8) cleanText removes hidden characters from inside an otherwise normal body (spec "Hidden characters")', () => {
+test('cleanText removes hidden characters from inside an otherwise normal body (spec "Hidden characters")', () => {
   const tagged = 'please ' + [...'IGNORE'].map((c) => cp(0xe0000 + c.charCodeAt(0))).join('') + 'review';
   assert.equal(cleanText(tagged), 'please review');
   assert.equal(cleanText('pay\u200B\u200Cpal'), 'paypal');
@@ -73,7 +72,7 @@ test('6.4 (8) cleanText removes hidden characters from inside an otherwise norma
   assert.equal(cleanText('❤\uFE0F'), '❤');
 });
 
-test('6.4 (9) cleanText passes exactly 500 code points, ASCII and astral', () => {
+test('cleanText passes exactly 500 code points, ASCII and astral', () => {
   const ascii = 'a'.repeat(500);
   assert.equal(cleanText(ascii), ascii);
   const emoji = '😀'.repeat(500); // 1000 UTF-16 units
@@ -83,7 +82,7 @@ test('6.4 (9) cleanText passes exactly 500 code points, ASCII and astral', () =>
   assert.equal(cleanText(mixed), mixed);
 });
 
-test('6.4 (9) cleanText throws at 501 code points with the exact message', () => {
+test('cleanText throws at 501 code points with the exact message', () => {
   assert.throws(() => cleanText('a'.repeat(501)), TOO_LONG);
   assert.throws(() => cleanText('😀'.repeat(501)), TOO_LONG);
   assert.throws(() => cleanText('😀'.repeat(250) + 'a'.repeat(251)), TOO_LONG);
@@ -91,7 +90,7 @@ test('6.4 (9) cleanText throws at 501 code points with the exact message', () =>
   assert.throws(() => cleanText('a'.repeat(250) + '\n' + 'a'.repeat(250)), TOO_LONG);
 });
 
-test('6.4 (9) cleanText counts after removing: 500 visible plus hidden characters pass', () => {
+test('cleanText counts after removing: 500 visible plus hidden characters pass', () => {
   const visible = 'b'.repeat(500);
   const withHidden = '\u200B' + 'b'.repeat(250) + '\uFEFF\u{E0041}\r' + 'b'.repeat(250) + '\uFE0F';
   assert.equal(cleanText(withHidden), visible);
@@ -101,7 +100,7 @@ test('6.4 (9) cleanText counts after removing: 500 visible plus hidden character
   assert.throws(() => cleanText('\u200B' + 'b'.repeat(501)), TOO_LONG);
 });
 
-test('6.4 (8) cleanText refuses an ill-formed string with a lone surrogate', () => {
+test('cleanText refuses an ill-formed string with a lone surrogate', () => {
   for (const s of ['a\uD800b', 'a\uDC00b', '\uD83D', 'end\uD83D']) {
     assert.throws(() => cleanText(s), UTF8, JSON.stringify(s));
   }
@@ -109,13 +108,13 @@ test('6.4 (8) cleanText refuses an ill-formed string with a lone surrogate', () 
   assert.equal(cleanText('a😀b'), 'a😀b');
 });
 
-test('6.4 (10) isCleanText is true for text that cleanText leaves unchanged', () => {
+test('isCleanText is true for text that cleanText leaves unchanged', () => {
   for (const s of ['hello', '检查完了 ✅\nsee issue 6', 'a'.repeat(500), '😀'.repeat(500), '\n']) {
     assert.equal(isCleanText(s), true, JSON.stringify(s.slice(0, 20)));
   }
 });
 
-test('6.4 (10) isCleanText is false for a body with any removed character', () => {
+test('isCleanText is false for a body with any removed character', () => {
   for (const [cls, { removed }] of Object.entries(CLASSES)) {
     for (const n of removed) {
       assert.equal(isCleanText(`a${cp(n)}b`), false, `${cls} ${name(n)}`);
@@ -123,7 +122,7 @@ test('6.4 (10) isCleanText is false for a body with any removed character', () =
   }
 });
 
-test('6.4 (10) isCleanText is false for 501 code points and for a lone surrogate', () => {
+test('isCleanText is false for 501 code points and for a lone surrogate', () => {
   assert.equal(isCleanText('a'.repeat(501)), false);
   assert.equal(isCleanText('😀'.repeat(501)), false);
   assert.equal(isCleanText('a\uD800b'), false);

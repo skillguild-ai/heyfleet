@@ -1,6 +1,6 @@
-// Round 2 tests for doctor on harness orca (review of PR 53): core/setup.js doctor().
-// Requirement: work/issue-17-orca-plugin/interface-round2.md
-//   R6 doctor({ harness: 'orca' }) checks node-path and gcloud-dir as it does
+// Tests for doctor on harness orca: core/setup.js doctor().
+// Requirement:
+//   doctor({ harness: 'orca' }) checks node-path and gcloud-dir as it does
 //      for antigravity: missing, not absolute, not Node 26, or no gcloud there
 //      -> a failing check with the setup advice; a good pair -> passing checks.
 // The same fakes as test/core/setup.test.js (test/core/helpers/setup-fakes.js).
@@ -34,7 +34,7 @@ function assertFails(h, name) {
   assert.ok(String(c.text).includes(ADVICE), `${name} gives the setup advice: ${c.text}`);
 }
 
-describe('R6 doctor: orca checks node-path and gcloud-dir', { skip: SKIP }, () => {
+describe('doctor: orca checks node-path and gcloud-dir', { skip: SKIP }, () => {
   test('a good pair: both checks pass', async (t) => {
     const { w, d, h } = await orcaDoctor(t);
     assert.equal(check(h, 'node-path')?.ok, true, JSON.stringify(h.checks));

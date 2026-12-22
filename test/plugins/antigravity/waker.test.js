@@ -1,13 +1,11 @@
-// Tests for issue 31 (task 22.1, 22.2): Antigravity sidecar waker
+// Tests of the Antigravity sidecar waker
 // (plugins/antigravity/sidecars/mailroom/waker.js):
 //   CHANNEL, wakeMessage, isLoopbackAddress, conversationChecker,
 //   agentapiSender, wakeDue, startAntigravityWaker.
 //
-// Requirement: issue-31.md (22.1, 22.2) & interface.md section 5.
-// Spec: specs/harness-plugins/spec.md "Antigravity plugin in the desktop app
+// Spec: openspec/specs/harness-plugins/spec.md "Antigravity plugin in the desktop app
 //   only" (scenarios "Idle chat, wake on", "Closed chat"), "Names, not bots";
-//   design.md "Each plugin" (Antigravity wake-on, claim and send) and
-//   "Spike: Antigravity app".
+//   docs/design.md "Each plugin" (Antigravity wake-on, claim and send).
 
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
@@ -41,7 +39,6 @@ function assertWakeText(message, n, name, bodies = []) {
   assert.ok(message.startsWith(unreadLine(n, name)), `starts with "${unreadLine(n, name)}": ${message}`);
   assert.match(message, /\binbox\b/, `names inbox tool: ${message}`);
   assert.ok(!/\bbot\b/i.test(message), `must not say "bot": ${message}`);
-  assert.ok(!/bot\s*father/i.test(message), `must not say "Bot Father": ${message}`);
   for (const body of bodies) assert.ok(!message.includes(body), `no notice body in wake: ${message}`);
 }
 
@@ -49,7 +46,7 @@ const byChat = (a, b) => a.chat.localeCompare(b.chat);
 
 // ============================================================ CHANNEL & wakeMessage
 
-test('22.1 CHANNEL is send-message and wakeMessage starts with fixed hint, names inbox, has no body or bot/Bot Father', async () => {
+test('CHANNEL is send-message and wakeMessage starts with fixed hint, names inbox, has no body and no word bot', async () => {
   const { CHANNEL, wakeMessage } = await loadWaker();
   assert.equal(CHANNEL, 'send-message');
   for (const [name, n] of [['kb', 1], ['shop-api', 4], ['reviewer-2', 12]]) {
@@ -59,7 +56,7 @@ test('22.1 CHANNEL is send-message and wakeMessage starts with fixed hint, names
 
 // ============================================================ isLoopbackAddress
 
-test('22.1 isLoopbackAddress accepts loopback hosts with optional port and rejects external or malformed addresses', async () => {
+test('isLoopbackAddress accepts loopback hosts with optional port and rejects external or malformed addresses', async () => {
   const { isLoopbackAddress } = await loadWaker();
   for (const yes of [
     '127.0.0.1:1234',
@@ -92,7 +89,7 @@ test('22.1 isLoopbackAddress accepts loopback hosts with optional port and rejec
 
 // ============================================================ conversationChecker
 
-test('22.1 conversationChecker POSTs GetConversation with CSRF header & redirect error: open on 200, gone on 404/closed/archived, error on non-loopback/500/network', async () => {
+test('conversationChecker POSTs GetConversation with CSRF header & redirect error: open on 200, gone on 404/closed/archived, error on non-loopback/500/network', async () => {
   const { conversationChecker } = await loadWaker();
 
   // 1) HTTP 200 open -> verifies exact URL, method, headers, body, redirect: 'error'
@@ -179,7 +176,7 @@ test('22.1 conversationChecker POSTs GetConversation with CSRF header & redirect
 
 const FAKE_EXE = '/Applications/Antigravity.app/Contents/Resources/bin/antigravity';
 
-test('22.1 agentapiSender runs plain `exe agentapi send-message <id> <msg>` (never --as-user, shell: false) and maps exit/error/timeout', async () => {
+test('agentapiSender runs plain `exe agentapi send-message <id> <msg>` (never --as-user, shell: false) and maps exit/error/timeout', async () => {
   const { agentapiSender } = await loadWaker();
   const runs = [];
   const run = async (...args) => {
@@ -225,7 +222,7 @@ test('22.1 agentapiSender runs plain `exe agentapi send-message <id> <msg>` (nev
   }
 });
 
-test('22.1 agentapiSender with a real executable: exit 0 -> true, exit 3 -> false, slow -> unknown', posixOnly, async (t) => {
+test('agentapiSender with a real executable: exit 0 -> true, exit 3 -> false, slow -> unknown', posixOnly, async (t) => {
   const { agentapiSender } = await loadWaker();
   const s = scratch(t, 'issue31-agentapi-');
   const makeExe = (name, { code = 0, sleepSeconds = 0 } = {}) => {
@@ -256,7 +253,7 @@ test('22.1 agentapiSender with a real executable: exit 0 -> true, exit 3 -> fals
 
 // ============================================================ wakeDue
 
-test('22.2 a closed chat (404 or archived/closed) gets NO wake, notice stays unread, claim not held, attempt recorded so it does not spin', async (t) => {
+test('a closed chat (404 or archived/closed) gets NO wake, notice stays unread, claim not held, attempt recorded so it does not spin', async (t) => {
   const { wakeDue, CHANNEL } = await loadWaker();
   const { preInvocationFor } = await loadPreInvocation();
   const w = world(t);
@@ -301,7 +298,7 @@ test('22.2 a closed chat (404 or archived/closed) gets NO wake, notice stays unr
   assert.deepEqual(readInbox(w.ctx.store, { chat: 'conv-closed', now: NOW + 3000 }).map((x) => x.messageId), [made.id]);
 });
 
-test('22.1 checkChat error does not call sendMessage, records attempt, does not hold claim, logs one line', async (t) => {
+test('checkChat error does not call sendMessage, records attempt, does not hold claim, logs one line', async (t) => {
   const { wakeDue, CHANNEL } = await loadWaker();
   const w = world(t);
   w.take('conv-1', 'kb');
@@ -331,7 +328,7 @@ test('22.1 checkChat error does not call sendMessage, records attempt, does not 
   assert.equal(check.calls.length, 1);
 });
 
-test('22.1 open idle chat with wake-on notice: checks chat, claims, sends fixed hint, and PreInvocation at invocationNum 0 does NOT double-hint', async (t) => {
+test('open idle chat with wake-on notice: checks chat, claims, sends fixed hint, and PreInvocation at invocationNum 0 does NOT double-hint', async (t) => {
   const { wakeDue } = await loadWaker();
   const { preInvocationFor } = await loadPreInvocation();
   const w = world(t);
@@ -368,7 +365,7 @@ test('22.1 open idle chat with wake-on notice: checks chat, claims, sends fixed 
   );
 });
 
-test('22.1 wake-off notice is never woken (checkChat and sendMessage not called) and is hinted at next PreInvocation', async (t) => {
+test('wake-off notice is never woken (checkChat and sendMessage not called) and is hinted at next PreInvocation', async (t) => {
   const { wakeDue } = await loadWaker();
   const { preInvocationFor } = await loadPreInvocation();
   const w = world(t);
@@ -390,7 +387,7 @@ test('22.1 wake-off notice is never woken (checkChat and sendMessage not called)
   );
 });
 
-test('22.1 definite sendMessage failure (false) releases fresh claim so PreInvocation still hints at next turn', async (t) => {
+test('definite sendMessage failure (false) releases fresh claim so PreInvocation still hints at next turn', async (t) => {
   const { wakeDue } = await loadWaker();
   const { preInvocationFor } = await loadPreInvocation();
   const w = world(t);
@@ -426,7 +423,7 @@ test('22.1 definite sendMessage failure (false) releases fresh claim so PreInvoc
   );
 });
 
-test('22.1 sendMessage timeout ("unknown") keeps claim so PreInvocation returns {}, logs one line, notice stays unread for inbox', async (t) => {
+test('sendMessage timeout ("unknown") keeps claim so PreInvocation returns {}, logs one line, notice stays unread for inbox', async (t) => {
   const { wakeDue } = await loadWaker();
   const { preInvocationFor } = await loadPreInvocation();
   const w = world(t);
@@ -456,7 +453,7 @@ test('22.1 sendMessage timeout ("unknown") keeps claim so PreInvocation returns 
   assert.deepEqual(readInbox(w.ctx.store, { chat: 'conv-1', now: NOW + 200 }).map((x) => x.messageId), [made.id]);
 });
 
-test('22.1 wakeDue routing: named chat, home, dynamic fallback (including live change), and set-up-later chat', async (t) => {
+test('wakeDue routing: named chat, home, dynamic fallback (including live change), and set-up-later chat', async (t) => {
   const { wakeDue } = await loadWaker();
   const w = world(t);
   w.take('conv-home', 'kb');
@@ -512,7 +509,7 @@ test('22.1 wakeDue routing: named chat, home, dynamic fallback (including live c
   assert.deepEqual(send3.calls.map(([c]) => c), ['conv-triage']);
 });
 
-test('22.1 wakeDue skips expired, read, and removed-friend notices', async (t) => {
+test('wakeDue skips expired, read, and removed-friend notices', async (t) => {
   const { wakeDue } = await loadWaker();
   const cases = [
     { name: 'expired at expires', seed: { n: 2, toBot: 'zz', wake: true, expires: T0 + HOUR }, now: T0 + HOUR },
@@ -537,7 +534,7 @@ test('22.1 wakeDue skips expired, read, and removed-friend notices', async (t) =
   }
 });
 
-test('22.1 wakeDue stops without waking or committing when lease is lost', async (t) => {
+test('wakeDue stops without waking or committing when lease is lost', async (t) => {
   const { wakeDue } = await loadWaker();
   const w = world(t);
   w.take('conv-1', 'kb');
@@ -566,7 +563,7 @@ test('22.1 wakeDue stops without waking or committing when lease is lost', async
   assert.equal(w.ctx.store.db.prepare('SELECT count(*) AS n FROM announced').get().n, 0, 'nothing committed after lease lost');
 });
 
-test('22.1 startAntigravityWaker runs rounds every everyMs, never two at once, and stops on stop()', { timeout: 20_000 }, async (t) => {
+test('startAntigravityWaker runs rounds every everyMs, never two at once, and stops on stop()', { timeout: 20_000 }, async (t) => {
   const { startAntigravityWaker } = await loadWaker();
   const w = world(t);
   w.take('conv-kb', 'kb');

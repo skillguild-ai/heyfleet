@@ -133,18 +133,17 @@ The spec is `openspec/specs/harness-plugins/spec.md`, "Orca plugin is Orca's mai
   deleted chat, never one tried in the last hour. About 15 s later it hides Claude again if it was
   hidden and brings back the app that was in front, unless input came after the open. It reads
   the Claude Code identity's store and the app's chat records; it does nothing when the Claude
-  Code identity is not set up. design.md, "Reopening a stopped Claude Code home chat when the Mac
+  Code identity is not set up. docs/design.md, "Reopening a stopped Claude Code home chat when the Mac
   is idle".
 - `bin/copilot.js`: Copilot's mailroom and waker, for the time when no Copilot chat is loaded.
   The worker runs it on the Node of `~/.heyfleet/copilot/node-path`, only while Copilot is set up
   and `~/.copilot/settings.json` has the heyfleet plugin on. Copilot's lease decides between it
-  and a loaded chat. It wakes a chat only while the GitHub Copilot app runs. design.md, "Copilot's
+  and a loaded chat. It wakes a chat only while the GitHub Copilot app runs. docs/design.md, "Copilot's
   mailroom in the Orca plugin".
 - `lib/waker.js`: each wake-on notice for an Orca bot goes as one Orca mail, wrapped as `inbox`
   shows it, to the chat the routing picks: a bot's home goes with no `--chat` (its Home Chat), a
   named chat with `--chat <its Orca chat id>`; a name that is no Orca bot goes to the fallback's
-  home (`config.json` `fallback`, default `main`; an older `botFather` key is read when `fallback`
-  is absent), with the addressee named. Accepted (exit 0, `ok: true`, a message id): the notice is read. Refused (a non-zero
+  home (`config.json` `fallback`, default `main`), with the addressee named. Accepted (exit 0, `ok: true`, a message id): the notice is read. Refused (a non-zero
   exit with `ok: false` and an error code) or not sent: it stays unread for the bot's `inbox`.
   Anything else: it stays unread and that chat is not told again. Wake-off notices wait for
   `inbox`. When the mailroom stops, a send that is under way is ended and its terminal closed;

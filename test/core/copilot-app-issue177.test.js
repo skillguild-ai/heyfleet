@@ -1,8 +1,8 @@
-// Tests for issue 177: core/copilot-app.js, APP_EXECUTABLE and copilotReady:
+// Tests of core/copilot-app.js, APP_EXECUTABLE and copilotReady:
 // does the GitHub Copilot app itself run, and has it run long enough?
 //
-// Requirement: issue 177, box 3 ("The app closed: nothing is sent, nothing
-// opens the app"). The app's own `github session send` is what wakes a chat, so
+// Requirement: while the app is closed, nothing is sent and nothing
+// opens the app. The app's own `github session send` is what wakes a chat, so
 // the answer must be no for everything that is not the running app.
 //
 // The real /bin/ps is never run: `run` is a stand-in. For the test of the

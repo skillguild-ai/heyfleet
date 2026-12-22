@@ -1,16 +1,13 @@
-// Tests for issue 15.1: the plugin is off in the CLI and in Orca chats.
-// Interface: work/issue-15-claude/interface.md "pluginOn" (every entry point
-//   checks it first; when off it creates or opens nothing under home, takes no
-//   lease, starts no timer or mailroom) and "Entry points".
-// Spec: specs/harness-plugins/spec.md "Claude Code plugin in the desktop app
-//   only" (scenarios "Inside Orca", "Command line"); design.md "Each plugin",
+// Tests that the plugin is off in the CLI and in Orca chats.
+// Under test: pluginOn (every entry point checks it first; when off it creates or opens nothing under home, takes no
+//   lease, starts no timer or mailroom) and the entry points.
+// Spec: openspec/specs/harness-plugins/spec.md "Claude Code plugin in the desktop app
+//   only" (scenarios "Inside Orca", "Command line"); docs/design.md "Each plugin",
 //   Claude Code (off unless CLAUDE_CODE_ENTRYPOINT is claude-desktop; off when
 //   Orca's variables are present; the check comes before the database is
 //   opened; when off the tool server lists no tools and the hooks print
-//   nothing). Issue 43 (work/issue-43-chat-identity/interface.md "Claude
-//   Code plugin"): the PreToolUse hook chatHook (bin/chat.js) replaces the
-//   PostToolUse bindHook (bin/bind.js), and chatIdentity replaces boundBot;
-//   both are off in the same cases.
+//   nothing). The PreToolUse hook chatHook (bin/chat.js) and
+//   chatIdentity are off in the same cases.
 //
 // Each off case runs on a home that IS set up, with store.db holding a friend
 // and a current wake-on notice, and no -wal/-shm. store.db is made unreadable
@@ -140,7 +137,7 @@ for (const [name, variant] of OFF_ENVS) {
     assert.equal(out, null);
   });
 
-  // Issue 43: the PreToolUse hook that gives a call its chat's ticket.
+  // The PreToolUse hook that gives a call its chat's ticket.
   test(`off (${name}): chatHook prints nothing (no ticket) and creates nothing under home`, T, async (t) => {
     const { chatHook } = await plugin();
     const ctx = await offHome(t);
@@ -151,7 +148,7 @@ for (const [name, variant] of OFF_ENVS) {
 
 // ============================================================ off, with a chat that holds an identity
 
-// Issue 43: the chat holds kb/home, set with whoami through the hook while on.
+// The chat holds kb/home, set with whoami through the hook while on.
 test('off: with a chat holding kb/home and a wake-on notice stored, no entry point hints, wakes, issues a ticket or claims', T, async (t) => {
   const { promptHook, waiter, guardHook, chatIdentity, chatHook } = await plugin();
   const ctx = makeHome(t, { prefix: 'issue15-off-' });
@@ -255,14 +252,14 @@ test('off: no entry point creates .heyfleet in a home that has none', T, async (
   assert.equal(fs.existsSync(storeFile(ctx.home)), false);
 });
 
-// ============================================================ round 2: R2.4, the switch before stdin
+// ============================================================ the switch before stdin
 
-// Review of PR 40, "Check the switch before reading input"; interface "R2.4":
+// The switch is checked before the input is read:
 // off, each hook exits 0 at once, printing nothing, while its stdin stays
 // open (no EOF is ever sent here).
 for (const [name, variant] of OFF_ENVS) {
   for (const bin of ['prompt', 'guard', 'waiter', 'chat']) {
-    test(`R2.4 off (${name}): bin/${bin}.js exits 0 at once with stdin still open, printing nothing`, T, async (t) => {
+    test(`off (${name}): bin/${bin}.js exits 0 at once with stdin still open, printing nothing`, T, async (t) => {
       const ctx = await offHome(t);
       const r = await untouched(ctx, async () => {
         const child = runBin(t, bin, { env: childEnv(ctx.home, variant) }); // stdin is never written or ended

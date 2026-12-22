@@ -1,4 +1,4 @@
-// The identity of one harness on one machine (design.md "On each machine"):
+// The identity of one harness on one machine (docs/design.md "On each machine"):
 // ~/.heyfleet/<harness>/identity.json holds the identity id and three
 // 32-byte seeds (X-Wing, Ed25519, ML-DSA-65), plus after a key rotation
 // `previous: { xwingSeed, rotatedAt }` for opening in-flight mail only (no

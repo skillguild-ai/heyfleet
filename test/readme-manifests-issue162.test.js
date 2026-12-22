@@ -1,7 +1,7 @@
-// Independent acceptance tests for issue 162 (the READMEs let a stranger
-// install and use heyfleet): the package and manifest fields, the build that
-// keeps them, and the links in the READMEs. Written from the requirement and
-// the public interface of scripts/build.js only. No network.
+// Tests that the READMEs let a stranger
+// install and use heyfleet: the package and manifest fields, the build that
+// keeps them, and the links in the READMEs. Written from the public
+// interface of scripts/build.js only. No network.
 
 import { test, describe } from 'node:test';
 import assert from 'node:assert/strict';
@@ -25,8 +25,8 @@ const readRepo = (rel) => fs.readFileSync(path.join(repoRoot, rel), 'utf8');
 
 // ============================================================ 1. Fields
 
-describe('Issue 162.1: package.json and the five plugin manifests say where the project lives', () => {
-  test('162.1a package.json has homepage, bugs.url and keywords', () => {
+describe('package.json and the five plugin manifests say where the project lives', () => {
+  test('package.json has homepage, bugs.url and keywords', () => {
     const pkg = JSON.parse(readRepo('package.json'));
     assert.equal(pkg.homepage, `${REPO_URL}#readme`, 'homepage');
     assert.equal(typeof pkg.bugs, 'object', 'bugs is an object');
@@ -41,7 +41,7 @@ describe('Issue 162.1: package.json and the five plugin manifests say where the 
   });
 
   for (const rel of MANIFESTS) {
-    test(`162.1b ${rel} has homepage and repository as plain strings`, () => {
+    test(`${rel} has homepage and repository as plain strings`, () => {
       const manifest = JSON.parse(readRepo(rel));
       assert.equal(manifest.homepage, REPO_URL, 'homepage');
       assert.equal(manifest.repository, REPO_URL, 'repository');
@@ -76,10 +76,10 @@ function withVersion(rel, text, version) {
   return next;
 }
 
-describe('Issue 162.2: npm run build keeps the new fields', () => {
+describe('npm run build keeps the new fields', () => {
   for (const [name, manifestVersion] of [
-    ['162.2a when it changes the version, only the version changes', '0.0.1'],
-    ['162.2b when the version is right already, nothing changes', '98.7.6'],
+    ['when it changes the version, only the version changes', '0.0.1'],
+    ['when the version is right already, nothing changes', '98.7.6'],
   ]) {
     test(name, (t) => {
       const { dir } = scratch(t, 'issue162-');
@@ -249,10 +249,10 @@ function repoFiles() {
 
 const sample = (texts) => new Map(Object.entries(texts).map(([name, text]) => [name, () => text]));
 
-describe('Issue 162.3: the link checker finds what is broken and leaves the rest', () => {
+describe('the link checker finds what is broken and leaves the rest', () => {
   const guide = ['# Guide', '', '## Set up & install', '', '## Again', '## Again', '', '```sh', '# not a heading', '```', ''].join('\n');
 
-  test('162.3a a small text: a broken link and a broken anchor are found, a link in a code fence is ignored', () => {
+  test('a small text: a broken link and a broken anchor are found, a link in a code fence is ignored', () => {
     const files = sample({
       'docs/guide.md': guide,
       'README.md': [
@@ -314,14 +314,14 @@ describe('Issue 162.3: the link checker finds what is broken and leaves the rest
     ['a link between two code spans', '`a` [a](missing.md) `b`', 'no plugins/x/missing.md'],
     ['an HTML comment', '<!-- [a](missing.md) -->', null],
   ]) {
-    test(`162.3b ${broken ? 'finds' : 'accepts'}: ${name}`, () => {
+    test(`${broken ? 'finds' : 'accepts'}: ${name}`, () => {
       const found = brokenLinks('plugins/x/README.md', sample({ 'docs/guide.md': guide, 'plugins/x/README.md': text }));
       assert.equal(found.length, broken ? 1 : 0, found.join('\n') || 'nothing found');
       if (broken) assert.ok(found[0].includes(broken), found[0]);
     });
   }
 
-  test('162.3c anchors follow the slug rule of GitHub', () => {
+  test('anchors follow the slug rule of GitHub', () => {
     for (const [heading, anchor] of [
       ['## Install, test, remove (needs a yes; task 16.2)', 'install-test-remove-needs-a-yes-task-162'],
       ['## The `npm run build` step', 'the-npm-run-build-step'],
@@ -337,19 +337,19 @@ describe('Issue 162.3: the link checker finds what is broken and leaves the rest
   });
 });
 
-describe('Issue 162.4: the READMEs of this repo', () => {
+describe('the READMEs of this repo', () => {
   const plugins = MANIFESTS.map((rel) => rel.split('/')[1]);
   const readmes = ['README.md', 'core/README.md', ...fs
     .readdirSync(path.join(repoRoot, 'plugins'), { withFileTypes: true })
     .filter((entry) => entry.isDirectory() && fs.existsSync(path.join(repoRoot, 'plugins', entry.name, 'README.md')))
     .map((entry) => `plugins/${entry.name}/README.md`)];
 
-  test('162.4a every plugin has a README', () => {
+  test('every plugin has a README', () => {
     for (const name of plugins) assert.ok(readmes.includes(`plugins/${name}/README.md`), `plugins/${name}/README.md`);
   });
 
   for (const readme of readmes) {
-    test(`162.4b no link in ${readme} leads to a file or heading that is not in the repo`, () => {
+    test(`no link in ${readme} leads to a file or heading that is not in the repo`, () => {
       assert.deepEqual(brokenLinks(readme, repoFiles()), []);
     });
   }

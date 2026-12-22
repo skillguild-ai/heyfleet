@@ -1,10 +1,9 @@
-// Tests for issue #6, task 6.3: Ed25519 (pure) and ML-DSA-65 with context
+// Tests of the two signatures: Ed25519 (pure) and ML-DSA-65 with context
 // "heyfleet/1", both over the same signed bytes; each failure alone refuses.
-// Requirement: design.md "Wire format v1" (Signatures) and secure-messages
+// Requirement: docs/design.md "Wire format v1" (Signatures) and secure-messages
 // spec "Every message is signed twice". Keys come from the fixture identity
 // in test/core/fixtures/encoding-fixtures.json; independent signatures and
 // checks are made with node:crypto directly, never with core/.
-// "6.3 (6)" is criterion 6 of the test-author brief.
 
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
@@ -41,20 +40,20 @@ const edPriv = (who) =>
 const mldsaPriv = (who) =>
   crypto.createPrivateKey({ key: Buffer.from(who.seeds.mldsa, 'hex'), format: 'raw-seed', asymmetricKeyType: 'ml-dsa-65' });
 
-test('6.3 (6) signBoth gives a 64-byte Ed25519 and a 3309-byte ML-DSA-65 signature', () => {
+test('signBoth gives a 64-byte Ed25519 and a 3309-byte ML-DSA-65 signature', () => {
   const sig = signBoth(SIGNED, seeds(me));
   assert.equal(sig.ed25519.length, 64);
   assert.equal(sig.mldsa.length, 3309);
 });
 
-test('6.3 (6) the Ed25519 signature is pure Ed25519 over the signed bytes (node:crypto verify)', () => {
+test('the Ed25519 signature is pure Ed25519 over the signed bytes (node:crypto verify)', () => {
   const sig = signBoth(SIGNED, seeds(me));
   assert.equal(crypto.verify(null, SIGNED, edPub(me), sig.ed25519), true);
   // Ed25519 is deterministic: the same bytes node:crypto signs with the same seed
   assert.equal(hex(sig.ed25519), hex(crypto.sign(null, SIGNED, edPriv(me))));
 });
 
-test('6.3 (6) the ML-DSA-65 signature uses the context heyfleet/1 (node:crypto verify)', () => {
+test('the ML-DSA-65 signature uses the context heyfleet/1 (node:crypto verify)', () => {
   const sig = signBoth(SIGNED, seeds(me));
   assert.equal(crypto.verify(null, SIGNED, { key: mldsaPub(me), context: CONTEXT }, sig.mldsa), true);
   assert.equal(crypto.verify(null, SIGNED, mldsaPub(me), sig.mldsa), false, 'no context');
@@ -65,19 +64,19 @@ test('6.3 (6) the ML-DSA-65 signature uses the context heyfleet/1 (node:crypto v
   );
 });
 
-test('6.3 (6) both signatures cover the same bytes: neither verifies over other bytes', () => {
+test('both signatures cover the same bytes: neither verifies over other bytes', () => {
   const sig = signBoth(SIGNED, seeds(me));
   const other = unhex(doc.messages.hello.hex);
   assert.equal(crypto.verify(null, other, edPub(me), sig.ed25519), false);
   assert.equal(crypto.verify(null, other, { key: mldsaPub(me), context: CONTEXT }, sig.mldsa), false);
 });
 
-test('6.3 (6) verifyBoth is true when both signatures are good', () => {
+test('verifyBoth is true when both signatures are good', () => {
   const sig = signBoth(SIGNED, seeds(me));
   assert.equal(verifyBoth(SIGNED, sig, pubs(me)), true);
 });
 
-test('6.3 (6) verifyBoth is true for signatures made independently with node:crypto', () => {
+test('verifyBoth is true for signatures made independently with node:crypto', () => {
   const sig = {
     ed25519: crypto.sign(null, SIGNED, edPriv(me)),
     mldsa: crypto.sign(null, SIGNED, { key: mldsaPriv(me), context: CONTEXT }),
@@ -85,7 +84,7 @@ test('6.3 (6) verifyBoth is true for signatures made independently with node:cry
   assert.equal(verifyBoth(SIGNED, sig, pubs(me)), true);
 });
 
-test('6.3 (6) verifyBoth is false when only the Ed25519 signature is bad', () => {
+test('verifyBoth is false when only the Ed25519 signature is bad', () => {
   const sig = signBoth(SIGNED, seeds(me));
   for (const i of [0, 31, 63]) {
     const bad = { ed25519: flip(sig.ed25519, i), mldsa: sig.mldsa };
@@ -95,7 +94,7 @@ test('6.3 (6) verifyBoth is false when only the Ed25519 signature is bad', () =>
   }
 });
 
-test('6.3 (6) verifyBoth is false when only the ML-DSA-65 signature is bad', () => {
+test('verifyBoth is false when only the ML-DSA-65 signature is bad', () => {
   const sig = signBoth(SIGNED, seeds(me));
   for (const i of [0, 1654, 3308]) {
     const bad = { ed25519: sig.ed25519, mldsa: flip(sig.mldsa, i) };
@@ -105,7 +104,7 @@ test('6.3 (6) verifyBoth is false when only the ML-DSA-65 signature is bad', () 
   }
 });
 
-test('6.3 (6) verifyBoth is false when the ML-DSA signature has no context or another one', () => {
+test('verifyBoth is false when the ML-DSA signature has no context or another one', () => {
   const ed25519 = crypto.sign(null, SIGNED, edPriv(me));
   const noCtx = { ed25519, mldsa: crypto.sign(null, SIGNED, mldsaPriv(me)) };
   const otherCtx = { ed25519, mldsa: crypto.sign(null, SIGNED, { key: mldsaPriv(me), context: Buffer.from('heyfleet/2') }) };
@@ -113,14 +112,14 @@ test('6.3 (6) verifyBoth is false when the ML-DSA signature has no context or an
   assert.equal(verifyBoth(SIGNED, otherCtx, pubs(me)), false);
 });
 
-test('6.3 (6) verifyBoth is false when an Ed25519 signature of other bytes is paired with a good ML-DSA one', () => {
+test('verifyBoth is false when an Ed25519 signature of other bytes is paired with a good ML-DSA one', () => {
   const sig = signBoth(SIGNED, seeds(me));
   const otherSig = signBoth(unhex(doc.messages.hello.hex), seeds(me));
   assert.equal(verifyBoth(SIGNED, { ed25519: otherSig.ed25519, mldsa: sig.mldsa }, pubs(me)), false);
   assert.equal(verifyBoth(SIGNED, { ed25519: sig.ed25519, mldsa: otherSig.mldsa }, pubs(me)), false);
 });
 
-test('6.3 (6) verifyBoth is false when the signed bytes differ by one byte', () => {
+test('verifyBoth is false when the signed bytes differ by one byte', () => {
   const sig = signBoth(SIGNED, seeds(me));
   for (const i of [0, 15, 80, SIGNED.length - 1]) {
     assert.equal(verifyBoth(flip(SIGNED, i), sig, pubs(me)), false, `byte ${i}`);
@@ -128,20 +127,20 @@ test('6.3 (6) verifyBoth is false when the signed bytes differ by one byte', () 
   assert.equal(verifyBoth(SIGNED.subarray(0, SIGNED.length - 1), sig, pubs(me)), false, 'one byte shorter');
 });
 
-test('6.3 (6) verifyBoth is false for another identity\'s public keys', () => {
+test('verifyBoth is false for another identity\'s public keys', () => {
   const sig = signBoth(SIGNED, seeds(me));
   assert.equal(verifyBoth(SIGNED, sig, pubs(other)), false, 'both keys another identity\'s');
   assert.equal(verifyBoth(SIGNED, sig, { ed25519: pubs(me).ed25519, mldsa: pubs(other).mldsa }), false, 'ML-DSA key another\'s');
   assert.equal(verifyBoth(SIGNED, sig, { ed25519: pubs(other).ed25519, mldsa: pubs(me).mldsa }), false, 'Ed25519 key another\'s');
 });
 
-test('6.3 (6) the other key set signs and verifies on its own (contrast)', () => {
+test('the other key set signs and verifies on its own (contrast)', () => {
   const sig = signBoth(SIGNED, seeds(other));
   assert.equal(verifyBoth(SIGNED, sig, pubs(other)), true);
   assert.equal(verifyBoth(SIGNED, sig, pubs(me)), false);
 });
 
-test('6.3 (6) verifyBoth returns false, never throws, for all-zero signatures of the right length', () => {
+test('verifyBoth returns false, never throws, for all-zero signatures of the right length', () => {
   const zero = { ed25519: new Uint8Array(64), mldsa: new Uint8Array(3309) };
   assert.equal(verifyBoth(SIGNED, zero, pubs(me)), false);
 });

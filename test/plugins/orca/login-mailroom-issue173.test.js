@@ -1,8 +1,8 @@
-// Tests for issue 173, the two mailrooms of the Orca plugin: plugins/orca/bin/
+// Tests of a Google login that ran out, in the two mailrooms of the Orca plugin: plugins/orca/bin/
 // mailroom.js (startOrcaMailroom and main) and bin/copilot.js.
 //
-// Requirement: spec message-delivery "A Google login that ran out is shown", and
-//   interface.md of issue 173 "Logs of the callers" and "Orca's status bar item"
+// Requirement: spec message-delivery "A Google login that ran out is shown":
+//   the log lines of the mailrooms, and Orca's status bar item
 //   (the `login` request of main() to the worker).
 //
 // Real stores in a scratch home; Google in memory behind a gate that plays "no
@@ -58,7 +58,7 @@ async function startOrca(t, home, gate, options = {}) {
   return { ...running, lines, pubsub };
 }
 
-describe('issue 173, the mailrooms of the Orca plugin', { concurrency: true }, () => {
+describe('a Google login that ran out, the mailrooms of the Orca plugin', { concurrency: true }, () => {
   test('Orca\'s mailroom logs one line at the start and one at the end, and tells showLogin the sentence, then null', T, async (t) => {
     const w = orcaHome(t, 'issue173-orca-');
     let out = true;

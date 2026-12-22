@@ -1,14 +1,13 @@
-// Round 3 tests for the Orca mailroom (group 29 in PR 53: names and the
-// fallback): plugins/orca/bin/mailroom.js startOrcaMailroom.
-// Requirement: work/issue-17-orca-plugin/interface-round3.md
-//   section 2 "Mailroom": it reads the fallback from
-//   ~/.heyfleet/orca/config.json (fallback, else botFather, else main) each
+// Tests for the Orca mailroom and the fallback:
+// plugins/orca/bin/mailroom.js startOrcaMailroom.
+// Requirement:
+//   it reads the fallback from
+//   ~/.heyfleet/orca/config.json (fallback, else main) each
 //   time it resolves it, in the waker's claims and in core's mailroom; a
 //   change to config.json while it runs takes effect without a restart.
-//   Section 3, new test 2 (old and new keys, through the mailroom).
-// Spec: tasks.md 29.2 (with fallback triage and an old botFather ops in one
-//   config.json, both homes held, the wake goes to triage/home only, also
-//   after the value changes while the mailroom runs).
+//   With fallback triage in
+//   config.json, the homes of triage and ops held, the wake goes to triage/home only, also
+//   after the value changes while the mailroom runs.
 //
 // As in mailroom.test.js: the fake Google of test/core/helpers/google.js,
 // notices built by test/core/helpers/messages.js for identity A, a stand-in
@@ -37,7 +36,7 @@ const TRIAGE_ID = '0b5e8c1a-5555-4aaa-8bbb-00000000000e';
 const TRIAGE_S = 'c0ffee00-0000-4000-8000-000000000011';
 const OPS_S = 'c0ffee00-0000-4000-8000-000000000012';
 
-test('round 3 #2 the mailroom with config.json fallback triage and botFather ops mails a notice for an unknown name to triage\'s Home Chat only; after config.json changes to ops while it runs, the next one goes to ops', posixOnly, async (t) => {
+test('the mailroom with config.json fallback triage mails a notice for an unknown name to triage\'s Home Chat only; after config.json changes to ops while it runs, the next one goes to ops', posixOnly, async (t) => {
   const s = scratch(t, 'orca-mailroom3-');
   const home = path.join(s.dir, 'home');
   const base = Date.now() - MINUTE;
@@ -48,7 +47,7 @@ test('round 3 #2 the mailroom with config.json fallback triage and botFather ops
     const config = { ...JSON.parse(fs.readFileSync(configFile, 'utf8')), ...change };
     fs.writeFileSync(configFile, JSON.stringify(config, null, 2) + '\n');
   };
-  writeConfig({ fallback: 'triage', botFather: 'ops' });
+  writeConfig({ fallback: 'triage' });
   const kb = makeBotFolder(home, 'kb', KB_ID);
   const triage = makeBotFolder(home, 'triage', TRIAGE_ID);
   const ops = makeBotFolder(home, 'ops', OPS_ID);
@@ -92,11 +91,10 @@ test('round 3 #2 the mailroom with config.json fallback triage and botFather ops
   assert.deepEqual(orcaBin.argv().slice(2, 4), ['--to', `bot:${OPS_ID}`]);
 });
 
-// Core's mailroom gets the fallback too (interface-round3.md section 2
-// "Mailroom"): its audit line for a stored notice no chat is routed to names
-// the fallback (design.md "Names, the fallback and the first question":
+// Core's mailroom gets the fallback too: its audit line for a stored notice no chat is routed to names
+// the fallback (docs/design.md "Names, the fallback and the first question":
 // "no chat holds <name>/home or <fallback>/home").
-test('round 3 #2 the mailroom with config.json fallback triage and no Orca bot triage: a wake-on notice for kx stays unread, and its audit line says no chat holds kx/home or triage/home', posixOnly, async (t) => {
+test('the mailroom with config.json fallback triage and no Orca bot triage: a wake-on notice for kx stays unread, and its audit line says no chat holds kx/home or triage/home', posixOnly, async (t) => {
   const s = scratch(t, 'orca-mailroom3-');
   const home = path.join(s.dir, 'home');
   const base = Date.now() - MINUTE;

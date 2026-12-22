@@ -1,5 +1,5 @@
-// The Orca bots' tool server (issue 17.1; spec harness-plugins "Orca plugin
-// is Orca's mailroom" and "The same tools everywhere"; design.md, the Orca
+// The Orca bots' tool server (spec harness-plugins "Orca plugin
+// is Orca's mailroom" and "The same tools everywhere"; docs/design.md, the Orca
 // bullet of "Each plugin"). Whoever keeps a bot gives it to the bot with
 //   orca bot tools add '<node 26> <plugin folder>/bin/server.js' --bot <bot> --name heyfleet-orca
 // and Orca starts it for each chat of that bot (and its workers, which run in

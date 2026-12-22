@@ -1,7 +1,6 @@
-// The mailroom's receive loop (design.md "Mailroom: one per identity" Pull
+// The mailroom's receive loop (docs/design.md "Mailroom: one per identity" Pull
 // loop, "Wire format v1" receiver checks, "On each machine" Receive order,
-// "Friend states"; spec message-delivery "Stored before acknowledged";
-// issue 13.1).
+// "Friend states"; spec message-delivery "Stored before acknowledged").
 //
 // For each pulled message, in this order:
 // 1. Verify, writing nothing: attributes v, k and to; open the seal; decode
@@ -36,14 +35,14 @@
 // - waiting-hello, waiting-accept: the opened plaintext, unverified, until a
 //   current card of the sender is stored. settleWaiting then verifies it and
 //   deletes the waiting row before it calls receiveHello or receiveAccept, in
-//   the same transaction, because a kept hello uses the same message id
-//   (issue 13 comment). The row's capped expiry goes with it.
+//   the same transaction, because a kept hello uses the same message id.
+//   The row's capped expiry goes with it.
 // - waiting-notice: a notice from a sender the owner has added but that is
 //   not a friend yet (Pub/Sub does not keep order). It becomes mail in the
 //   transaction that makes the friendship, after its check against the
 //   friend's card.
 //
-// Rotation (issue 18): a rotate from a friend is verified against the friend's
+// Rotation: a rotate from a friend is verified against the friend's
 // pinned keys (outer) and the new keys inside its carried card (inner), then
 // stored in `pending` ('pending-rotate') and recorded in `messages` as read
 // until the owner confirms. Opening tries the current X-Wing seed first and
@@ -117,7 +116,7 @@ function frame(parts) {
   );
 }
 
-function selfOf(identity, fallback, botFather) {
+function selfOf(identity, fallback) {
   const current = resolveIdentity(identity);
   const keys = cardKeys(current);
   const id = Buffer.from(current.id);
@@ -127,7 +126,7 @@ function selfOf(identity, fallback, botFather) {
     code: friendCodeRaw({ id, ...keys }),
     xwingSeed: current.xwingSeed,
     previousXwingSeed: current.previous?.xwingSeed ?? null,
-    botFather: () => currentFallback(fallback, botFather),
+    fallback: () => currentFallback(fallback),
   };
 }
 
@@ -188,7 +187,7 @@ const signaturesOk = (parts, keys) => verifyBoth(parts[0], { ed25519: parts[1], 
 const sameKeys = (a, b) =>
   a !== null && b !== null && ['x25519', 'mlkem', 'ed25519', 'mldsa'].every((k) => Buffer.from(a[k]).equals(Buffer.from(b[k])));
 
-// Only a current card makes a hello or accept count (design.md "Friend states").
+// Only a current card makes a hello or accept count (docs/design.md "Friend states").
 function currentCard(store, id, now) {
   const card = getCard(store, { id }, { now });
   return card && now < card.expires ? card : null;
@@ -456,7 +455,7 @@ function waitForFriendship(store, checked, info, now) {
   return { result: RESULTS.WAITING, reason: 'not-friends-yet' };
 }
 
-function commitNotice(store, checked, info, now, botFather) {
+function commitNotice(store, checked, info, now, fallback) {
   const { m } = checked;
   const refusedBefore = store.db
     .prepare('SELECT reason FROM refused WHERE message_id = ? AND from_id = ?')
@@ -480,7 +479,7 @@ function commitNotice(store, checked, info, now, botFather) {
       address = addr ? `${addr}/${m.payload.fromBot}` : null;
     }
     if (friend.removedAt != null && m.created <= friend.removedAt) return refuse(store, info, 'stale');
-    return storeNotice(store, m, info, address, botFather);
+    return storeNotice(store, m, info, address, fallback);
   }
   // A friend whose card was not there at the check keeps it waiting too; the
   // next settleWaiting checks it against the card.
@@ -495,7 +494,7 @@ function commitNotice(store, checked, info, now, botFather) {
 
 // The waiting notices of a peer that is a friend now become mail, each after
 // its check against the friend's pinned keys; the rest are dropped and logged.
-function promoteNotices(store, from, now, botFather) {
+function promoteNotices(store, from, now, fallback) {
   const friend = store.db.prepare('SELECT code, state, removed_at FROM friends WHERE id = ?').get(from);
   if (friend?.state !== 'friend') return 0;
   const keys = pinnedKeys(store, from, { now });
@@ -526,7 +525,7 @@ function promoteNotices(store, from, now, botFather) {
     else if (friend.removed_at != null && m.created <= friend.removed_at) refuse(store, info, 'stale');
     else if (isKnown(store, row.message_id)) audit(store, info, 'duplicate');
     else {
-      storeNotice(store, m, info, addr ? `${addr}/${m.payload.fromBot}` : null, botFather);
+      storeNotice(store, m, info, addr ? `${addr}/${m.payload.fromBot}` : null, fallback);
       stored += 1;
     }
   }
@@ -548,7 +547,7 @@ function apply(store, self, m, info, now, expires = m.expires, card = null) {
   if (FRIEND_REFUSALS.has(outcome)) return refuse(store, info, outcome);
   insertMessage(store, m, info, { state: 'read' });
   audit(store, info, outcome + noteAccount(store, info.from, m.account));
-  if (isFriend(store, m.from)) promoteNotices(store, info.from, now, self.botFather);
+  if (isFriend(store, m.from)) promoteNotices(store, info.from, now, self.fallback);
   return { result: RESULTS.APPLIED, reason: outcome };
 }
 
@@ -580,7 +579,7 @@ function commitOne(store, self, checked, info, clock) {
     audit(store, info, 'duplicate');
     return { result: RESULTS.DUPLICATE, reason: null };
   }
-  if (m.kind === 'notice') return commitNotice(store, checked, info, now, self.botFather);
+  if (m.kind === 'notice') return commitNotice(store, checked, info, now, self.fallback);
   if (m.kind === 'rotate') return commitRotate(store, self, checked, info, now);
   if (checked.waiting) {
     store.db
@@ -653,14 +652,13 @@ export async function receiveBatch({
   certs,
   deadline,
   fallback,
-  botFather,
 } = {}) {
   const stillMine = pin(lease);
   if (!Array.isArray(batch)) throw new TypeError('receiveBatch needs a batch array');
   return handleBatch(
     lease,
     stillMine,
-    () => selfOf(identity, fallback, botFather),
+    () => selfOf(identity, fallback),
     bindPubSub(pubsub, stillMine),
     subscription,
     batch,
@@ -689,7 +687,7 @@ async function settle(lease, stillMine, getSelf, clock, certs, onError) {
          WHERE p.kind = ? AND f.state = 'friend'`,
       )
       .all(WAITING_NOTICE);
-    for (const { id } of friends) promoteNotices(s, id, now, self.botFather);
+    for (const { id } of friends) promoteNotices(s, id, now, self.fallback);
     askAgain(s, { self: { id: self.id, code: self.code }, now });
   });
   const rows = store.db
@@ -743,7 +741,7 @@ async function settle(lease, stillMine, getSelf, clock, certs, onError) {
         audit(s, info, 'duplicate');
         return null;
       }
-      // The row's capped expiry goes on with the hello (design.md "Friend states").
+      // The row's capped expiry goes on with the hello (docs/design.md "Friend states").
       return apply(s, self, checked.m, info, nowLocked, row.expires, checked.card);
     });
     if (outcome?.result === RESULTS.APPLIED) counts.applied += 1;
@@ -753,9 +751,9 @@ async function settle(lease, stillMine, getSelf, clock, certs, onError) {
   return counts;
 }
 
-export async function settleWaiting({ lease, identity, now, clock = Date.now, certs, fallback, botFather } = {}) {
+export async function settleWaiting({ lease, identity, now, clock = Date.now, certs, fallback } = {}) {
   const stillMine = pin(lease);
-  return settle(lease, stillMine, () => selfOf(identity, fallback, botFather), clockOf(now, clock), certs);
+  return settle(lease, stillMine, () => selfOf(identity, fallback), clockOf(now, clock), certs);
 }
 
 // ------------------------------------------------------------ the loop
@@ -775,7 +773,6 @@ export async function runInbox({
   signal,
   onError,
   fallback,
-  botFather,
 } = {}) {
   const stillMine = pin(lease);
   if (running.has(lease)) return null;
@@ -786,7 +783,7 @@ export async function runInbox({
       stillMine,
       pubsub: bindPubSub(pubsub, stillMine),
       subscription,
-      getSelf: () => selfOf(identity, fallback, botFather),
+      getSelf: () => selfOf(identity, fallback),
       clock,
       sleep,
       certs,

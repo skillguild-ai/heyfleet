@@ -1,8 +1,7 @@
-// Tests for the review of PR 51, finding 2: a Codex chat's inbox call ends
+// Tests of the wake hold at an inbox call: a Codex chat's inbox call ends
 // the wake hold that it answers, in the read's own transaction, and only that
 // one; a hold recorded after the read committed survives the call.
-// Requirement: work/issue-43-chat-identity/interface-review-fixes.md "2.
-//   Codex": createTools/startToolServer({ onInboxRead }) call
+// Requirement: createTools/startToolServer({ onInboxRead }) call
 //   onInboxRead(store, chat) inside the write transaction of a successful
 //   inbox read, after its notices are marked read; startCodexToolServer passes
 //   onInboxRead: (store, chat) => clearWake(store, chat) and no longer clears
@@ -10,14 +9,14 @@
 //   before the call returns) survives that call, and a further wake-on notice
 //   queues no second wake while it is held; a hold present when the read runs
 //   is cleared by it.
-// Spec: specs/harness-plugins/spec.md "Codex plugin in the Codex app" (at most
+// Spec: openspec/specs/harness-plugins/spec.md "Codex plugin in the Codex app" (at most
 //   one queued wake per receiving chat until that chat calls inbox).
 //
 // The seams: onCall, which runs after the read has committed and before the
 // call's result reaches the client, is where a wake for a notice that arrived
 // after the read records its hold (wakeDue, as the waker of another chat's
 // tool server would). Test 1 uses core startToolServer with the Codex wiring
-// the interface names (onInboxRead = waker.js clearWake) and also looks inside
+// (onInboxRead = waker.js clearWake) and also looks inside
 // onInboxRead: a write transaction is open there and the read's notices are
 // already marked read. Test 2 uses startCodexToolServer itself, through its
 // optional onCall (a test seam: called after each tool call with

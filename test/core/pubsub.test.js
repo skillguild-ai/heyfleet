@@ -1,6 +1,6 @@
-// Offline tests of core/pubsub.js (issue 8, task 8.1), against a fake Pub/Sub
+// Offline tests of core/pubsub.js, against a fake Pub/Sub
 // server (node:http on 127.0.0.1, port 0) started inside the tests.
-// Written from interface.md and the issue, not from the code.
+// Written from the public interface, not from the code.
 import { test, describe, afterEach } from 'node:test';
 import assert from 'node:assert/strict';
 import http from 'node:http';
@@ -182,7 +182,7 @@ const json = (req) => JSON.parse(req.body);
 
 // ---------- inboxFilter ----------
 
-describe('inboxFilter (8.1 subscription filter syntax)', () => {
+describe('inboxFilter (subscription filter syntax)', () => {
   test('a 26-char id gives attributes.to = "<id>"', () => {
     assert.equal(inboxFilter(ID), 'attributes.to = "abcdefghijklmnopqrstuvwxyz"');
     assert.equal(inboxFilter(ID2), 'attributes.to = "a234567bcdefghijklmnopqrst"');
@@ -213,7 +213,7 @@ describe('inboxFilter (8.1 subscription filter syntax)', () => {
 
 // ---------- backoffMs ----------
 
-describe('backoffMs (8.1 retry with backoff, 1 s up to 60 s)', () => {
+describe('backoffMs (retry with backoff, 1 s up to 60 s)', () => {
   test('doubles from 1000 ms and stops at 60000 ms', () => {
     for (const [attempt, ms] of [
       [0, 1000],
@@ -265,7 +265,7 @@ describe('createPubSub options', () => {
 
 // ---------- request shape ----------
 
-describe('publish request (8.1 publish)', FAST, () => {
+describe('publish request', FAST, () => {
   test('POST topics/<t>:publish with base64 data and attributes; resolves messageIds', async () => {
     const g = await fakeGoogle(answer(200, { messageIds: ['m-1', 'm-2'] }));
     const { c } = client(g.endpoint);
@@ -311,7 +311,7 @@ describe('publish request (8.1 publish)', FAST, () => {
   });
 });
 
-describe('pull request and result (8.1 pull)', FAST, () => {
+describe('pull request and result', FAST, () => {
   test('POST subscriptions/<s>:pull with body exactly { maxMessages: 50 } by default', async () => {
     const g = await fakeGoogle(answer(200, {}));
     const { c } = client(g.endpoint);
@@ -394,7 +394,7 @@ describe('pull request and result (8.1 pull)', FAST, () => {
   });
 });
 
-describe('acknowledge, seek, getSubscription, createSubscription requests (8.1)', FAST, () => {
+describe('acknowledge, seek, getSubscription, createSubscription requests', FAST, () => {
   test('acknowledge: POST :acknowledge with { ackIds }, resolves undefined', async () => {
     const g = await fakeGoogle(answer(200, {}));
     const { c } = client(g.endpoint);
@@ -517,7 +517,7 @@ const okFor = (req, res) => {
   return send(res, 200, {});
 };
 
-describe('token and account (8.1 access tokens, account always named)', FAST, () => {
+describe('token and account (access tokens, account always named)', FAST, () => {
   for (const [op, , call] of OPS) {
     test(`${op}: Bearer token in Authorization only; not in URL, query, body or other headers`, async () => {
       const g = await fakeGoogle(okFor);
@@ -583,7 +583,7 @@ describe('token and account (8.1 access tokens, account always named)', FAST, ()
 
 // ---------- bad input: TypeError, no request ----------
 
-describe('bad input → TypeError and no request (8.1)', FAST, () => {
+describe('bad input → TypeError and no request', FAST, () => {
   const BAD_NAMES = [
     ['2 chars', 'ab'],
     ['starts with a digit', '1abc'],
@@ -704,7 +704,7 @@ describe('bad input → TypeError and no request (8.1)', FAST, () => {
 
 // ---------- error mapping and retry ----------
 
-describe('error mapping (8.1 401, 403, 404, 409, 429, 5xx)', FAST, () => {
+describe('error mapping (401, 403, 404, 409, 429, 5xx)', FAST, () => {
   for (const [status, code] of [
     [400, 'BAD_REQUEST'],
     [401, 'UNAUTHENTICATED'],
@@ -733,7 +733,7 @@ describe('error mapping (8.1 401, 403, 404, 409, 429, 5xx)', FAST, () => {
     [503, 'UNAVAILABLE'],
     [599, 'UNAVAILABLE'],
   ]) {
-    // random () => 1 puts each sleep at its ceiling, backoffMs(attempt) (interface-round2 point 3).
+    // random () => 1 puts each sleep at its ceiling, backoffMs(attempt).
     test(`${status} → ${code}, retryable: 3 tries by default, sleeps 1000 then 2000 (random 1)`, async () => {
       const g = await fakeGoogle(fail(status));
       const { c, sleep } = client(g.endpoint, { random: () => 1 });
@@ -745,7 +745,7 @@ describe('error mapping (8.1 401, 403, 404, 409, 429, 5xx)', FAST, () => {
     });
   }
 
-  // Was publish; publish is no longer retried (round 2 point 1), so a retried operation stands in.
+  // Was publish; publish is no longer retried, so a retried operation stands in.
   test('a retryable error followed by success resolves, after one sleep of 1000 (getSubscription)', async () => {
     const sub = { name: `projects/${PROJECT}/subscriptions/${SUB}` };
     const g = await fakeGoogle((req, res, n) =>
@@ -818,7 +818,7 @@ describe('error mapping (8.1 401, 403, 404, 409, 429, 5xx)', FAST, () => {
   }
 });
 
-describe('timeouts and network failure (8.1)', FAST, () => {
+describe('timeouts and network failure', FAST, () => {
   test('publish: timeoutMs fires → TIMEOUT, no status, retryable', async () => {
     const g = await fakeGoogle(hang);
     const { c } = client(g.endpoint, { timeoutMs: 100, attempts: 1 });
@@ -848,7 +848,7 @@ describe('timeouts and network failure (8.1)', FAST, () => {
     assert.ok(Date.now() - started < 10000, 'each gave up near timeoutMs');
   });
 
-  // Was publish; publish is no longer retried (round 2 point 1), so a retried operation stands in.
+  // Was publish; publish is no longer retried, so a retried operation stands in.
   test('a timeout is retried: attempts 2 → two requests, one sleep of 1000 (getSubscription, random 1)', async () => {
     const g = await fakeGoogle(hang);
     const { c, sleep } = client(g.endpoint, { timeoutMs: 100, attempts: 2, random: () => 1 });
@@ -877,9 +877,9 @@ describe('timeouts and network failure (8.1)', FAST, () => {
   });
 });
 
-// ---------- publish makes one attempt only (interface-round2 point 1) ----------
+// ---------- publish makes one attempt only ----------
 
-describe('publish: exactly one HTTP attempt, whatever attempts says (round 2 point 1)', FAST, () => {
+describe('publish: exactly one HTTP attempt, whatever attempts says', FAST, () => {
   const MSG = () => [{ data: Buffer.from(DATA_TEXT), attributes: { to: ID, note: ATTR_VALUE } }];
 
   test('reply dropped after Google read the whole request → NETWORK, one request, no sleep', async () => {
@@ -941,7 +941,7 @@ describe('publish: exactly one HTTP attempt, whatever attempts says (round 2 poi
   });
 });
 
-// ---------- a non-2xx whose body is cut off (interface-round2 point 2) ----------
+// ---------- a non-2xx whose body is cut off ----------
 
 // Headers say 1000 bytes; 9 are sent, then the connection drops.
 const cutOff = (status) => (req, res) => {
@@ -949,7 +949,7 @@ const cutOff = (status) => (req, res) => {
   res.write('{"error":', () => res.socket.destroy());
 };
 
-describe('a response body cut off mid-way (round 2 point 2: the status decides the error)', FAST, () => {
+describe('a response body cut off mid-way (the status decides the error)', FAST, () => {
   for (const [op, , call] of OPS) {
     test(`${op}: 403 with its body cut off → PERMISSION_DENIED, status 403, not retryable, one request`, async () => {
       const g = await fakeGoogle(cutOff(403));
@@ -986,11 +986,11 @@ describe('a response body cut off mid-way (round 2 point 2: the status decides t
   });
 });
 
-// ---------- jitter (interface-round2 point 3) ----------
+// ---------- jitter ----------
 
 // sleep before retry `attempt` = Math.round(backoffMs(attempt) * (0.5 + random() / 2)).
 // Every expected number below is worked out by hand from that formula.
-describe('jitter on retry sleeps (round 2 point 3)', FAST, () => {
+describe('jitter on retry sleeps', FAST, () => {
   for (const [what, random, attempts, expected] of [
     ['random 0 → half of each ceiling', () => 0, 3, [500, 1000]],
     ['random 0.5 → three quarters', () => 0.5, 3, [750, 1500]],
@@ -1038,7 +1038,7 @@ describe('jitter on retry sleeps (round 2 point 3)', FAST, () => {
 
 // ---------- one pull in flight per subscription ----------
 
-describe('one pull in flight per subscription (8.1 pull loop)', FAST, () => {
+describe('one pull in flight per subscription (pull loop)', FAST, () => {
   test('a second pull on the same subscription → BUSY, no request; another subscription is allowed', async () => {
     const held = [];
     const g = await fakeGoogle((req, res) => held.push(res));
@@ -1099,7 +1099,7 @@ async function runEverything(c) {
   await c.pull(SUB).catch(() => {});
 }
 
-describe('the module writes nothing (8.1 never log a token or a body)', FAST, () => {
+describe('the module writes nothing (never log a token or a body)', FAST, () => {
   test('console is never called, and stdout/stderr get no secret, on success and failure', async () => {
     const methods = ['log', 'info', 'warn', 'error', 'debug', 'trace', 'dir', 'table'];
     const saved = Object.fromEntries(methods.map((m) => [m, console[m]]));
@@ -1216,13 +1216,13 @@ server.close();
 process.send(r, () => process.disconnect());
 `;
 
-// ---------- guard (issue 13 round 3, part 1: a former holder never talks to Pub/Sub again) ----------
-// interface-round3.md: pull(subscription, { maxMessages, guard }) and
+// ---------- guard (a former holder never talks to Pub/Sub again) ----------
+// pull(subscription, { maxMessages, guard }) and
 // acknowledge(subscription, ackIds, { guard }) call guard() before every HTTP
 // attempt, after the token lookup and before fetch, retries included. If
 // guard() throws, its error propagates at once: no request, no retry.
 
-describe('guard on pull and acknowledge (issue 13 round 3, part 1)', FAST, () => {
+describe('guard on pull and acknowledge', FAST, () => {
   const GUARDED = [
     ['pull', (c, guard) => c.pull(SUB, { guard })],
     ['acknowledge', (c, guard) => c.acknowledge(SUB, ['ack-1'], { guard })],
@@ -1275,13 +1275,13 @@ describe('guard on pull and acknowledge (issue 13 round 3, part 1)', FAST, () =>
   }
 });
 
-// ---------- guard on publish and seek (issue 14 review round, R1) ----------
-// work/issue-14-tools/interface-round2.md R1: publish(topic, messages,
+// ---------- guard on publish and seek ----------
+// publish(topic, messages,
 // { guard }) and seek(subscription, time, { guard }) take a guard like pull
 // and acknowledge: it runs after the token lookup and right before the
 // request; if it throws, its error propagates at once, with no request.
 
-describe('guard on publish and seek (issue 14 review round, R1)', FAST, () => {
+describe('guard on publish and seek', FAST, () => {
   const GUARDED = [
     ['publish', (c, guard) => c.publish(TOPIC, [{ data: BINARY }], { guard }), 1, answer(200, { messageIds: ['1'] })],
     ['seek', (c, guard) => c.seek(SUB, SEEK_MS, { guard }), 3, answer(200, {})],

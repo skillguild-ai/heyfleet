@@ -1,16 +1,15 @@
-// Tests for issue 70: the Antigravity waker must not wake a chat the owner
+// Tests that the Antigravity waker does not wake a chat the owner
 // archived. The app's ConversationService/GetConversation answers HTTP 200
 // for an archived chat, with the conversation object itself as the body and
 // `annotations.archived: true` (seen live on 2026-12-20). The same chat
 // before archiving answered the same shape with no `annotations.archived`.
 //
-// Requirement: issue 70 ("Done when: a test ... through the waker's public
-//   interface shows that a lookup answering 200 with annotations.archived:
+// Requirement: a lookup answering 200 with annotations.archived:
 //   true gives no send-message, records the failed check and releases the
-//   claim, and the same lookup without the flag still wakes").
-// Spec: specs/harness-plugins/spec.md "Antigravity plugin in the desktop app
+//   claim, and the same lookup without the flag still wakes.
+// Spec: openspec/specs/harness-plugins/spec.md "Antigravity plugin in the desktop app
 //   only", Scenario "Closed chat" (no turn starts, the notice stays unread)
-//   and Scenario "Idle chat, wake on"; design.md wake table, Antigravity row
+//   and Scenario "Idle chat, wake on"; docs/design.md wake table, Antigravity row
 //   and the "Normative rules for every row" (a chat lookup that says the chat
 //   is gone releases the claim in the transaction that records the failure,
 //   so the pair stays eligible for the next-turn hint).
@@ -94,7 +93,7 @@ const announcedFor = (store, chat) =>
 
 // ============================================================ conversationChecker alone
 
-test('issue 70: conversationChecker gives gone for a 200 conversation with annotations.archived true', T, async () => {
+test('conversationChecker gives gone for a 200 conversation with annotations.archived true', T, async () => {
   const { conversationChecker } = await loadWaker();
   for (const runState of ['RUN_STATE_IDLE', 'RUN_STATE_RUNNING']) {
     const { fetch, asked } = stubFetch((id) => conversationBody(id, ARCHIVED, runState));
@@ -104,14 +103,14 @@ test('issue 70: conversationChecker gives gone for a 200 conversation with annot
   }
 });
 
-test('issue 70: conversationChecker gives gone for an archived chat in the wrapped { conversation } answer too', T, async () => {
+test('conversationChecker gives gone for an archived chat in the wrapped { conversation } answer too', T, async () => {
   const { conversationChecker } = await loadWaker();
   const { fetch } = stubFetch((id) => ({ conversation: conversationBody(id, ARCHIVED) }));
   const res = await checkerOver(conversationChecker, fetch)('conv-archived');
   assert.equal(res.status, 'gone', `wrapped archived chat must be gone, got ${JSON.stringify(res)}`);
 });
 
-test('issue 70: conversationChecker still gives open, with its runState, when archived is absent or false', T, async () => {
+test('conversationChecker still gives open, with its runState, when archived is absent or false', T, async () => {
   const { conversationChecker } = await loadWaker();
   for (const [label, annotations] of [['no archived key', NOT_ARCHIVED], ['archived: false', ARCHIVED_FALSE]]) {
     const { fetch } = stubFetch((id) => conversationBody(id, annotations));
@@ -123,7 +122,7 @@ test('issue 70: conversationChecker still gives open, with its runState, when ar
 
 // ============================================================ wakeDue over the real checker
 
-test('issue 70: wakeDue does not wake an archived chat: no send, gone result, one attempt, no claim, notice stays unread and hinted, no second lookup', T, async (t) => {
+test('wakeDue does not wake an archived chat: no send, gone result, one attempt, no claim, notice stays unread and hinted, no second lookup', T, async (t) => {
   const { wakeDue, conversationChecker, CHANNEL } = await loadWaker();
   const { preInvocationFor } = await loadPreInvocation();
   const w = world(t);
@@ -183,7 +182,7 @@ test('issue 70: wakeDue does not wake an archived chat: no send, gone result, on
 });
 
 for (const [label, annotations] of [['no archived key', NOT_ARCHIVED], ['annotations.archived false', ARCHIVED_FALSE]]) {
-  test(`issue 70: wakeDue still wakes the chat when the same 200 lookup has ${label}`, T, async (t) => {
+  test(`wakeDue still wakes the chat when the same 200 lookup has ${label}`, T, async (t) => {
     const { wakeDue, conversationChecker } = await loadWaker();
     const w = world(t);
     w.take('conv-open', 'kb');
@@ -209,7 +208,7 @@ for (const [label, annotations] of [['no archived key', NOT_ARCHIVED], ['annotat
   });
 }
 
-test('issue 70: in one round an archived chat gets no wake while an unarchived control chat is woken', T, async (t) => {
+test('in one round an archived chat gets no wake while an unarchived control chat is woken', T, async (t) => {
   const { wakeDue, conversationChecker, CHANNEL } = await loadWaker();
   const w = world(t);
   w.take('conv-archived', 'kb');

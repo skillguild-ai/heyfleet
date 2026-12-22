@@ -1,7 +1,5 @@
-// Independent tests for issue 165: two friends at the same address.
-// Requirement: work/issue-165/issue.md
-// Spec: openspec/changes/two-friends-one-address/specs/identity-and-friends/spec.md
-// Interface: work/issue-165/interface.md
+// Independent tests of two friends at the same address.
+// Spec: openspec/specs/identity-and-friends/spec.md "Two friends at the same address"
 //
 // Tests observable behavior through the public interface (createTools,
 // createPublisher, runOutbox, receiveBatch, addFriend, removeFriend,

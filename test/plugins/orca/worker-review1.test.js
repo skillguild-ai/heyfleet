@@ -1,9 +1,6 @@
-// Test for review round 1 of PR 68 (issue 65), finding 6, worker side: stop()
+// Test of stop() of the Orca plugin's worker during a pass of the reopener: stop()
 // sends SIGTERM to a running pass, then SIGKILL if it has not closed within
 // 6 s, and resolves only after the pass closed.
-//
-// Review: work/review-pr-68/review.md finding 6. Interface:
-//   work/issue-65-reopen/interface-r1.md "Worker".
 //
 // spawn is a stand-in, as in worker-reopen.test.js; the pass's fake child
 // ignores SIGTERM and closes only on SIGKILL.

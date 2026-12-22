@@ -1,13 +1,11 @@
-// Tests for issue 59: the home chat renewal lock test failed now and then.
+// Tests of the looks of a home chat's waiter near its deadline.
 // The Stop hook's waiter (plugins/claude-code/lib/plugin.js: waiter) makes no
 // extra look just before its deadline when Date.now() reads behind the
 // timers, and a look that finds the store write-locked by another connection
 // never makes it reject.
 //
-// Interface: work/issue-59-renewal-lock-flake/interface.md ("New behaviour"
-//   1 and 2).
-// Spec: specs/harness-plugins/spec.md "The Claude Code home chat keeps
-//   listening"; design.md, the Claude Code row of the wake table (task 25.1).
+// Spec: openspec/specs/harness-plugins/spec.md "The Claude Code home chat keeps
+//   listening"; docs/design.md, the Claude Code row of the wake table.
 //
 // The seam is home-listening.test.js's: the waiter in this process, with short
 // lifetimes; identities set with whoami (helpers whoamiAs); pids made up and
@@ -33,7 +31,7 @@
 // does. A look that meets it waits out the store's 5 s busy timeout; this
 // process is blocked meanwhile (node:sqlite is synchronous), so timers of the
 // test fire only after that look gives up. The tests of the last look have the
-// waiter on the test's clock (helpers holdClock; issue 106); a look's busy
+// waiter on the test's clock (helpers holdClock); a look's busy
 // timeout is SQLite's own and stays real, and the held clock stands still
 // through it. The test with a busy look during the wait moves the clock by hand
 // inside that look (busyLookTakes); after the last look nothing reads it.
@@ -154,7 +152,7 @@ async function lastSleepWakesEarly(t, { pollMs, lifetimeMs = LIFE, isAlive: wrap
 
 // ============================================================ 1. no extra look before the deadline
 
-// Interface, new behaviour 1: with pollMs at least lifetimeMs, exactly two
+// With pollMs at least lifetimeMs, exactly two
 // looks after arming (one at once, the last at the lifetime end), even when
 // Date.now() still reads a little before the deadline at that end. Here the
 // time left after the first look (lifetimeMs) is shorter than pollMs.
@@ -164,7 +162,7 @@ test('when the last sleep\'s timer fires while Date.now() reads 1 ms before the 
   assert.equal(looks, 2, 'exactly two looks, no extra look before the deadline');
 });
 
-// Interface, new behaviour 1, the corner where the time left after a look is
+// The corner where the time left after a look is
 // exactly pollMs: that sleep reaches the deadline, so the look after it is the
 // last look. pollMs = lifetimeMs, and the clock stands still from before the
 // waiter starts to after its first look, so the time left after that look is
@@ -254,7 +252,7 @@ function busyLookTakes(t, ms) {
   });
 }
 
-// Interface, new behaviour 2, during the wait: a look that finds the store
+// During the wait: a look that finds the store
 // write-locked counts as a look that saw nothing; the waiter goes on waiting,
 // looks again at its next poll, and renews at its lifetime end. The lock is
 // held across one poll. On the test's clock, because the busy timeout can last
@@ -317,7 +315,7 @@ test('a write lock held by another connection across a look during the wait does
   assert.equal(db.stateOf(id), 'unread');
 });
 
-// Interface, new behaviour 2, at the last look: the waiter resolves
+// At the last look: the waiter resolves
 // { code: 0, stderr: '' }: no renewal, no hint, nothing claimed, nothing read.
 // pollMs is far longer than the lifetime, so the look at the lifetime end is
 // the only look that meets the lock.
@@ -338,7 +336,7 @@ test('a write lock held across the last look: a home chat\'s waiter resolves { c
   assert.deepEqual(db.announced(), [], 'nothing claimed');
 });
 
-// Interface, new behaviour 2: "Any other error still rejects as today." An
+// Any other error still rejects. An
 // isAlive that throws a plain Error (no SQLite errcode) inside a look: the
 // waiter rejects with that same error, during the wait and at the last look.
 function throwingAt(n) {

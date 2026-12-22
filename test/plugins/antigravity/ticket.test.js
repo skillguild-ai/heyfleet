@@ -1,8 +1,8 @@
-// Tests for issue 31 (task 22.1, 22.2): Antigravity PreToolUse ticket hook
+// Tests of the Antigravity PreToolUse ticket hook
 // (hooks/pre-tool-use.js, hooks.json PreToolUse) and end-to-end ticket
 // redemption in the shared Antigravity tool server (scripts/server.js).
 //
-// Requirement: issue-31.md (22.1, 22.2, 22.3) & interface.md sections 3 & 4.
+// Requirement:
 //   - Lazy call_mcp_tool (ServerName === 'heyfleet_heyfleet', ToolName in
 //     whoami/send/inbox) -> {"decision":"auto_approve","overwrite":{"Arguments":{...callerArgs,"chat_ticket":"<32hex>"}}}
 //   - Eager mcp_heyfleet_heyfleet_{whoami,send,inbox} -> {"decision":"auto_approve","overwrite":{"chat_ticket":"<32hex>"}}
@@ -66,7 +66,7 @@ function ticketCount(store) {
 
 // ============================================================ PreToolUse: ticketFor
 
-test('22.2 ticketFor: lazy call_mcp_tool on heyfleet_heyfleet for whoami, send and inbox returns auto_approve with overwrite.Arguments', async (t) => {
+test('ticketFor: lazy call_mcp_tool on heyfleet_heyfleet for whoami, send and inbox returns auto_approve with overwrite.Arguments', async (t) => {
   const { ticketFor } = await loadPreToolUse();
   const s = scratch(t, 'issue31-tkt-lazy-');
   const home = path.join(s.dir, 'home');
@@ -97,7 +97,7 @@ test('22.2 ticketFor: lazy call_mcp_tool on heyfleet_heyfleet for whoami, send a
   assert.equal(tickets.size, cases.length, 'each call gets a fresh distinct ticket');
 });
 
-test('22.2 ticketFor: eager mcp_heyfleet_heyfleet_{whoami,send,inbox} returns auto_approve with overwrite.chat_ticket', async (t) => {
+test('ticketFor: eager mcp_heyfleet_heyfleet_{whoami,send,inbox} returns auto_approve with overwrite.chat_ticket', async (t) => {
   const { ticketFor } = await loadPreToolUse();
   const s = scratch(t, 'issue31-tkt-eager-');
   const home = path.join(s.dir, 'home');
@@ -115,7 +115,7 @@ test('22.2 ticketFor: eager mcp_heyfleet_heyfleet_{whoami,send,inbox} returns au
   assert.equal(tickets.size, 3, 'each eager call gets a fresh distinct ticket');
 });
 
-test('22.2 ticketFor replaces any chat_ticket passed by the caller (lazy and eager)', async (t) => {
+test('ticketFor replaces any chat_ticket passed by the caller (lazy and eager)', async (t) => {
   const { ticketFor } = await loadPreToolUse();
   const s = scratch(t, 'issue31-tkt-replace-');
   const home = path.join(s.dir, 'home');
@@ -142,7 +142,7 @@ test('22.2 ticketFor replaces any chat_ticket passed by the caller (lazy and eag
   assert.notEqual(eagerTicket, forged, 'eager caller chat_ticket replaced');
 });
 
-test('22.2 ticketFor prints nothing ("", NOT "{}") and touches nothing for other servers, near names, friends, non-MCP tools, missing id/store, and off', async (t) => {
+test('ticketFor prints nothing ("", NOT "{}") and touches nothing for other servers, near names, friends, non-MCP tools, missing id/store, and off', async (t) => {
   const { ticketFor } = await loadPreToolUse();
   const s = scratch(t, 'issue31-tkt-ignore-');
   const home = path.join(s.dir, 'home');
@@ -217,7 +217,7 @@ function runPreToolHook({ home, stdin, env = {} }) {
   return res;
 }
 
-test('22.2 real PreToolUse command prints auto_approve for lazy/eager heyfleet tools and empty stdout (exit 0) for everything else', posixOnly, (t) => {
+test('real PreToolUse command prints auto_approve for lazy/eager heyfleet tools and empty stdout (exit 0) for everything else', posixOnly, (t) => {
   const s = scratch(t, 'issue31-tkt-cmd-');
   const home = path.join(s.dir, 'home');
   antigravityStore(s, home);
@@ -319,7 +319,7 @@ async function serverWorld(t) {
   return { s, agy, ctx, google, pubsub, client, server, ticketFor, call, callText, textOf, hint, stateOf, chatLogLines };
 }
 
-test('22.2 two chats\' tickets each redeem to their own chat on the single shared tool server (whoami, inbox, send, set-once, move log)', T, async (t) => {
+test('two chats\' tickets each redeem to their own chat on the single shared tool server (whoami, inbox, send, set-once, move log)', T, async (t) => {
   const w = await serverWorld(t);
   const [mHome, mReview] = await w.ctx.seed([
     { n: 1, toBot: 'kb', body: 'BODY-for-kb-home' },
@@ -373,7 +373,7 @@ test('22.2 two chats\' tickets each redeem to their own chat on the single share
   for (const part of ['kb', 'conv-a', 'conv-c']) assert.ok(lines[0].includes(part), `${part}: ${lines[0]}`);
 });
 
-test('22.2 caller chat_ticket replaced by hook: conv-b passing conv-a\'s unused ticket acts as conv-b', T, async (t) => {
+test('caller chat_ticket replaced by hook: conv-b passing conv-a\'s unused ticket acts as conv-b', T, async (t) => {
   const w = await serverWorld(t);
   await w.ctx.seed([{ n: 1, toBot: 'kb' }], { now: w.ctx.base + 1000 });
 
@@ -387,7 +387,7 @@ test('22.2 caller chat_ticket replaced by hook: conv-b passing conv-a\'s unused 
   assert.equal(w.hint('conv-a'), '{}', 'conv-a holds no identity');
 });
 
-test('22.2 no ticket, unknown ticket, or already-used ticket counts as no identity; only explicit temporary send works', T, async (t) => {
+test('no ticket, unknown ticket, or already-used ticket counts as no identity; only explicit temporary send works', T, async (t) => {
   const w = await serverWorld(t);
   await w.callText('conv-owner', 'whoami', { name: 'kb' });
   const [made] = await w.ctx.seed([{ n: 1, toBot: 'kb', body: 'OWNER-ONLY-NOTICE' }], { now: w.ctx.base + 1000 });
@@ -444,7 +444,7 @@ test('22.2 no ticket, unknown ticket, or already-used ticket counts as no identi
   assert.equal(w.stateOf(made.id), 'read');
 });
 
-test('22.1/22.2 _meta["antigravity.google/conversation_id"] is NEVER used as chat identity without a ticket', T, async (t) => {
+test('_meta["antigravity.google/conversation_id"] is NEVER used as chat identity without a ticket', T, async (t) => {
   const w = await serverWorld(t);
   await w.callText('conv-a', 'whoami', { name: 'kb' });
   const [made] = await w.ctx.seed([{ n: 1, toBot: 'kb', body: 'META-MUST-NOT-READ' }], { now: w.ctx.base + 1000 });

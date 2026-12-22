@@ -1,10 +1,9 @@
-// Tests for issue 57 (task 29.2): the fallback at setup, doctor, and CLI.
-// Requirement: issue-57.md 29.2, interface.md section 4,
-//   openspec/specs/harness-plugins/spec.md
-//   ("The fallback is chosen at setup", "Setup and doctor", "Names, not bots").
+// Tests of the fallback at setup, doctor, and CLI.
+// Requirement: openspec/specs/harness-plugins/spec.md
+//   ("Setup asks once for the fallback", "Setup and doctor", "Names, not bots").
 //
 // Uses the fake gcloud / fake Pub/Sub world of test/core/helpers/setup-fakes.js.
-// Expected values come from the spec and interface, never from core/.
+// Expected values come from the spec, never from core/.
 
 import { test, describe } from 'node:test';
 import assert from 'node:assert/strict';
@@ -68,37 +67,19 @@ function ttyStreams(answer) {
 
 // ============================================================ setup() fallback
 
-describe('29.2 setup(): fallback option, terminal prompt, no-terminal default, legacy botFather, and repeat runs', { skip: SKIP }, () => {
-  test('29.2 --fallback and --bot-father options each record fallback (not botFather) without asking', async (t) => {
-    for (const [label, opt, expected] of [
-      ['fallback', { fallback: 'triage' }, 'triage'],
-      ['botFather alias', { botFather: 'ops' }, 'ops'],
-      ['matching fallback and botFather', { fallback: 'same', botFather: 'same' }, 'same'],
-    ]) {
-      await t.test(label, async (st) => {
-        const w = world(st);
-        let asked = 0;
-        const r = await run(w, { ...opt, ask: () => { asked += 1; return 'should-not-ask'; } });
-        assert.equal(r.ok, true, JSON.stringify(r.problems));
-        assert.equal(asked, 0, 'does not ask when option is given');
-        assert.equal(r.fallback, expected);
-        assert.equal(r.fallbackDefaulted, false);
-        const cfg = readJson(path.join(w.dir('codex'), 'config.json'));
-        assert.equal(cfg.fallback, expected);
-        assert.equal('botFather' in cfg, false, 'does not write botFather key');
-      });
-    }
-  });
-
-  test('29.2 disagreeing fallback and botFather options are refused before writing anything', async (t) => {
+describe('setup(): fallback option, terminal prompt, no-terminal default, and repeat runs', { skip: SKIP }, () => {
+  test('the fallback option is recorded without asking', async (t) => {
     const w = world(t);
     let asked = 0;
-    const r = await run(w, { fallback: 'a', botFather: 'b', ask: () => { asked += 1; return 'c'; } });
-    assertRefusedBeforeWrites(w, r);
-    assert.equal(asked, 0);
+    const r = await run(w, { fallback: 'triage', ask: () => { asked += 1; return 'should-not-ask'; } });
+    assert.equal(r.ok, true, JSON.stringify(r.problems));
+    assert.equal(asked, 0, 'does not ask when option is given');
+    assert.equal(r.fallback, 'triage');
+    assert.equal(r.fallbackDefaulted, false);
+    assert.equal(readJson(path.join(w.dir('codex'), 'config.json')).fallback, 'triage');
   });
 
-  test('29.2 in a terminal (ask function) with none recorded or given: asks once offering main; empty gives main, name gives name, bad refuses before writes', async (t) => {
+  test('in a terminal (ask function) with none recorded or given: asks once offering main; empty gives main, name gives name, bad refuses before writes', async (t) => {
     // Empty answer -> main
     {
       const w = world(t);
@@ -111,7 +92,6 @@ describe('29.2 setup(): fallback option, terminal prompt, no-terminal default, l
       assert.equal(r.fallbackDefaulted, false);
       const cfg = readJson(path.join(w.dir('codex'), 'config.json'));
       assert.equal(cfg.fallback, 'main');
-      assert.equal('botFather' in cfg, false);
     }
 
     // Whitespace-only answer -> main
@@ -143,7 +123,7 @@ describe('29.2 setup(): fallback option, terminal prompt, no-terminal default, l
     }
   });
 
-  test('29.2 setup does not call ask when an earlier phase-1 check fails (e.g. signed out)', async (t) => {
+  test('setup does not call ask when an earlier phase-1 check fails (e.g. signed out)', async (t) => {
     const w = world(t);
     w.setGcloud({ account: '' });
     let asked = 0;
@@ -152,7 +132,7 @@ describe('29.2 setup(): fallback option, terminal prompt, no-terminal default, l
     assert.equal(asked, 0, 'earlier phase-1 failure stops before prompting');
   });
 
-  test('29.2 with no terminal and no option: records main and sets fallbackDefaulted true', async (t) => {
+  test('with no terminal and no option: records main and sets fallbackDefaulted true', async (t) => {
     const w = world(t);
     const r = await run(w);
     assert.equal(r.ok, true, JSON.stringify(r.problems));
@@ -160,41 +140,33 @@ describe('29.2 setup(): fallback option, terminal prompt, no-terminal default, l
     assert.equal(r.fallbackDefaulted, true);
     const cfg = readJson(path.join(w.dir('codex'), 'config.json'));
     assert.equal(cfg.fallback, 'main');
-    assert.equal('botFather' in cfg, false);
   });
 
-  test('29.2 existing config.json with only botFather "bot-father" is read as fallback, setup does not ask, and unknown notices route to bot-father/home', async (t) => {
+  test('Set up again: config.json holds fallback triage, setup does not ask, and a notice for a name nobody set up goes to triage/home', async (t) => {
     const w = world(t);
     const first = await run(w, { fallback: 'triage' });
     assert.equal(first.ok, true, JSON.stringify(first.problems));
-
-    // Rewrite config.json into pre-task-29 shape (only botFather: 'bot-father', no fallback key)
     const dir = w.dir('codex');
-    const cfgFile = path.join(dir, 'config.json');
-    const oldCfg = readJson(cfgFile);
-    delete oldCfg.fallback;
-    oldCfg.botFather = 'bot-father';
-    fs.writeFileSync(cfgFile, JSON.stringify(oldCfg, null, 2) + '\n', { mode: 0o600 });
 
     let asked = 0;
     const second = await run(w, { ask: () => { asked += 1; return 'nope'; } });
     assert.equal(second.ok, true, JSON.stringify(second.problems));
-    assert.equal(asked, 0, 'existing botFather prevents asking');
-    assert.equal(second.fallback, 'bot-father');
+    assert.equal(asked, 0, 'the recorded fallback prevents asking');
+    assert.equal(second.fallback, 'triage');
     assert.equal(second.fallbackDefaulted, false);
 
-    // Core reader reads 'bot-father' from dir and routes unknown notice to bot-father/home
+    // The core reader gives triage for this folder, and the notice goes to triage/home
     const { readFallback, setChat } = await import('../../core/chats.js');
-    assert.equal(readFallback(dir), 'bot-father');
+    assert.equal(readFallback(dir), 'triage');
     const st = openStore(path.join(dir, 'store.db'));
     w.s.onCleanup(() => st.close());
     const lease = new Lease(st, { holder: 'test', renewMs: 60_000 });
     w.s.onCleanup(() => lease.release());
     assert.equal(lease.tryAcquire(), true);
     befriend(st, B);
-    setChat(st, { chat: 'chat-bf', bot: 'bot-father', now: T0 });
+    setChat(st, { chat: 'chat-triage', bot: 'triage', now: T0 });
     setChat(st, { chat: 'chat-main', bot: 'main', now: T0 });
-    const m = notice({ n: 1, toBot: 'kx', body: 'legacy route' });
+    const m = notice({ n: 1, toBot: 'kx', body: 'for kx' });
     await receive.receiveBatch({
       lease,
       pubsub: fakePubSub(),
@@ -206,10 +178,10 @@ describe('29.2 setup(): fallback option, terminal prompt, no-terminal default, l
       fallback: () => readFallback(dir),
     });
     assert.deepEqual(notices.listUnread(st, { chat: 'chat-main', fallback: readFallback(dir), now: NOW }), []);
-    assert.deepEqual(notices.listUnread(st, { chat: 'chat-bf', fallback: readFallback(dir), now: NOW }).map((n) => n.body), ['legacy route']);
+    assert.deepEqual(notices.listUnread(st, { chat: 'chat-triage', fallback: readFallback(dir), now: NOW }).map((n) => n.body), ['for kx']);
   });
 
-  test('29.2 a later run keeps the recorded fallback without asking unless fallback or botFather names another', async (t) => {
+  test('a later run keeps the recorded fallback without asking unless the fallback option names another', async (t) => {
     const w = world(t);
     const dir = w.dir('codex');
     assert.equal((await run(w, { fallback: 'triage' })).ok, true);
@@ -231,7 +203,7 @@ describe('29.2 setup(): fallback option, terminal prompt, no-terminal default, l
     assert.equal(readJson(path.join(dir, 'config.json')).fallback, 'intake');
   });
 
-  test('29.2 bad name in fallback option is refused before anything is written (first run and repeat run)', async (t) => {
+  test('bad name in fallback option is refused before anything is written (first run and repeat run)', async (t) => {
     for (const bad of ['Bad Name', 'UPPER', 'x/y', 'x_y', 'a'.repeat(33), '']) {
       const w = world(t);
       const r = await run(w, { fallback: bad });
@@ -251,30 +223,18 @@ describe('29.2 setup(): fallback option, terminal prompt, no-terminal default, l
 
 // ============================================================ CLI setup & usage
 
-describe('29.2 CLI setup: --fallback, --bot-father, TTY prompt, non-TTY notice, and usage', { skip: SKIP }, () => {
-  test('29.2 CLI --fallback and --bot-father record fallback (not botFather) without prompting', async (t) => {
-    for (const [flag, val] of [['--fallback', 'triage'], ['--bot-father', 'ops']]) {
-      const w = world(t);
-      let asked = 0;
-      const res = await cli(w, ['setup', '--harness', 'codex', flag, val], { ask: () => { asked += 1; return 'x'; } });
-      assert.equal(res.code, 0, res.err);
-      assert.equal(asked, 0);
-      assert.ok(res.outLines.includes(`fallback: ${val}`), res.out);
-      const cfg = readJson(path.join(w.dir('codex'), 'config.json'));
-      assert.equal(cfg.fallback, val);
-      assert.equal('botFather' in cfg, false);
-    }
-  });
-
-  test('29.2 CLI --fallback a --bot-father b (disagreeing) exits 1 with problem and writes nothing', async (t) => {
+describe('CLI setup: --fallback, TTY prompt, non-TTY notice, and usage', { skip: SKIP }, () => {
+  test('CLI --fallback records fallback without prompting', async (t) => {
     const w = world(t);
-    const res = await cli(w, ['setup', '--harness', 'codex', '--fallback', 'a', '--bot-father', 'b']);
-    assert.equal(res.code, 1, res.out + res.err);
-    assert.ok(res.errLines.some((l) => l.startsWith('problem: ')), res.err);
-    assert.equal(fs.existsSync(w.dir('codex')), false);
+    let asked = 0;
+    const res = await cli(w, ['setup', '--harness', 'codex', '--fallback', 'triage'], { ask: () => { asked += 1; return 'x'; } });
+    assert.equal(res.code, 0, res.err);
+    assert.equal(asked, 0);
+    assert.ok(res.outLines.includes('fallback: triage'), res.out);
+    assert.equal(readJson(path.join(w.dir('codex'), 'config.json')).fallback, 'triage');
   });
 
-  test('29.2 CLI --fallback with a bad name exits 1 with problem and writes nothing', async (t) => {
+  test('CLI --fallback with a bad name exits 1 with problem and writes nothing', async (t) => {
     const w = world(t);
     const res = await cli(w, ['setup', '--harness', 'codex', '--fallback', 'Bad Name']);
     assert.equal(res.code, 1, res.out + res.err);
@@ -282,7 +242,7 @@ describe('29.2 CLI setup: --fallback, --bot-father, TTY prompt, non-TTY notice, 
     assert.equal(fs.existsSync(w.dir('codex')), false);
   });
 
-  test('29.2 CLI setup in a TTY (stdin.isTTY && stdout.isTTY) asks once, records answer or main on empty, refuses bad answer', async (t) => {
+  test('CLI setup in a TTY (stdin.isTTY && stdout.isTTY) asks once, records answer or main on empty, refuses bad answer', async (t) => {
     // Named answer
     {
       const w = world(t);
@@ -319,7 +279,7 @@ describe('29.2 CLI setup: --fallback, --bot-father, TTY prompt, non-TTY notice, 
     }
   });
 
-  test('29.2 CLI setup with no terminal and no option records main and says so, naming --fallback', async (t) => {
+  test('CLI setup with no terminal and no option records main and says so, naming --fallback', async (t) => {
     const w = world(t);
     const stdin = new PassThrough();
     stdin.isTTY = false;
@@ -332,45 +292,32 @@ describe('29.2 CLI setup: --fallback, --bot-father, TTY prompt, non-TTY notice, 
     assert.equal(readJson(path.join(w.dir('codex'), 'config.json')).fallback, 'main');
   });
 
-  test('29.2 CLI usage text names --fallback and not --bot-father', async (t) => {
+  test('CLI usage text names --fallback', async (t) => {
     const w = world(t);
     const res = await cli(w, ['setup']);
     assert.equal(res.code, 2);
     assert.ok(res.err.includes('--fallback'), res.err);
-    assert.ok(!res.err.includes('--bot-father'), `usage should not name --bot-father: ${res.err}`);
   });
 });
 
 // ============================================================ doctor() and CLI doctor
 
-describe('29.2 doctor() and CLI doctor show the fallback', { skip: SKIP }, () => {
-  test('29.2 doctor reports fallback for default main, custom fallback, old botFather config, and fallback winning over botFather', async (t) => {
+describe('doctor() and CLI doctor show the fallback', { skip: SKIP }, () => {
+  test('doctor reports the fallback: default main, a custom one, and main when config.json holds none or an empty one', async (t) => {
     const cases = [
       { label: 'default main', arrange: async (w) => run(w), expected: 'main' },
       { label: 'custom fallback', arrange: async (w) => run(w, { fallback: 'triage' }), expected: 'triage' },
-      {
-        label: 'old config with only botFather',
+      ...[['no fallback in config.json', undefined], ['an empty fallback in config.json', '']].map(([label, saved]) => ({
+        label,
         arrange: async (w) => {
           await run(w, { fallback: 'triage' });
           const f = path.join(w.dir('codex'), 'config.json');
           const c = readJson(f);
-          delete c.fallback;
-          c.botFather = 'bot-father';
+          c.fallback = saved; // undefined: JSON leaves the key out
           fs.writeFileSync(f, JSON.stringify(c, null, 2) + '\n', { mode: 0o600 });
         },
-        expected: 'bot-father',
-      },
-      {
-        label: 'config with both fallback and botFather (fallback wins)',
-        arrange: async (w) => {
-          await run(w, { fallback: 'triage' });
-          const f = path.join(w.dir('codex'), 'config.json');
-          const c = readJson(f);
-          c.botFather = 'ops';
-          fs.writeFileSync(f, JSON.stringify(c, null, 2) + '\n', { mode: 0o600 });
-        },
-        expected: 'triage',
-      },
+        expected: 'main',
+      })),
     ];
 
     for (const c of cases) {
@@ -398,10 +345,10 @@ describe('29.2 doctor() and CLI doctor show the fallback', { skip: SKIP }, () =>
   });
 });
 
-// ============================================================ PR 58 review fixes 3 & 5
+// ============================================================ strict names, and a setup that stops part way
 
-describe('PR58-R3 setup strict name check and setup/doctor agreement on saved config', { skip: SKIP }, () => {
-  test('PR58-R3 core/chats.js exports strict isName(value) rejecting non-strings', async () => {
+describe('setup strict name check and setup/doctor agreement on saved config', { skip: SKIP }, () => {
+  test('core/chats.js exports strict isName(value) rejecting non-strings', async () => {
     const mod = await import('../../core/chats.js');
     assert.equal(typeof mod.isName, 'function', 'isName is exported from core/chats.js');
     assert.equal(mod.isName('ops'), true);
@@ -411,21 +358,19 @@ describe('PR58-R3 setup strict name check and setup/doctor agreement on saved co
     }
   });
 
-  test('PR58-R3 explicit non-string fallback and botFather options (42, ["ops"], null, {}) are refused in phase 1 without writing or asking', async (t) => {
-    for (const key of ['fallback', 'botFather']) {
-      for (const bad of [42, ['ops'], null, {}]) {
-        await t.test(`${key}=${JSON.stringify(bad)}`, async (st) => {
-          const w = world(st);
-          let asked = 0;
-          const r = await run(w, { [key]: bad, ask: () => { asked += 1; return 'main'; } });
-          assertRefusedBeforeWrites(w, r);
-          assert.equal(asked, 0, 'does not call ask on invalid explicit option');
-        });
-      }
+  test('explicit non-string fallback options (42, ["ops"], null, {}) are refused in phase 1 without writing or asking', async (t) => {
+    for (const bad of [42, ['ops'], null, {}]) {
+      await t.test(`fallback=${JSON.stringify(bad)}`, async (st) => {
+        const w = world(st);
+        let asked = 0;
+        const r = await run(w, { fallback: bad, ask: () => { asked += 1; return 'main'; } });
+        assertRefusedBeforeWrites(w, r);
+        assert.equal(asked, 0, 'does not call ask on invalid explicit option');
+      });
     }
   });
 
-  test('PR58-R3 non-string ask answers (42, ["ops"], {}) are refused in phase 1 before anything is written', async (t) => {
+  test('non-string ask answers (42, ["ops"], {}) are refused in phase 1 before anything is written', async (t) => {
     for (const bad of [42, ['ops'], {}]) {
       await t.test(`ask returns ${JSON.stringify(bad)}`, async (st) => {
         const w = world(st);
@@ -435,38 +380,44 @@ describe('PR58-R3 setup strict name check and setup/doctor agreement on saved co
     }
   });
 
-  test('PR58-R3 saved config with invalid fallback and valid botFather: doctor reports healthy ops, repeat setup does not ask and writes clean fallback ops', async (t) => {
-    for (const badFallback of ['Bad Name', 42]) {
-      await t.test(`saved fallback=${JSON.stringify(badFallback)}, botFather="ops"`, async (st) => {
+  test('saved config with an invalid fallback: doctor reports healthy main; a repeat setup treats it as none recorded: it asks once, or records main with no terminal', async (t) => {
+    for (const badFallback of ['Bad Name', 42, '']) {
+      await t.test(`saved fallback=${JSON.stringify(badFallback)}`, async (st) => {
         const w = world(st);
         assert.equal((await run(w, { fallback: 'triage' })).ok, true);
         const cfgFile = path.join(w.dir('codex'), 'config.json');
-        const cfg = readJson(cfgFile);
-        cfg.fallback = badFallback;
-        cfg.botFather = 'ops';
-        fs.writeFileSync(cfgFile, JSON.stringify(cfg, null, 2) + '\n', { mode: 0o600 });
+        const damage = () => {
+          const cfg = readJson(cfgFile);
+          cfg.fallback = badFallback;
+          fs.writeFileSync(cfgFile, JSON.stringify(cfg, null, 2) + '\n', { mode: 0o600 });
+        };
+        damage();
 
         const d = await doctor({ harness: 'codex', ...w.deps() });
         assert.equal(d.ok, true, JSON.stringify(d.problems));
-        assert.equal(d.harnesses[0].fallback, 'ops');
+        assert.equal(d.harnesses[0].fallback, 'main');
 
-        let asked = 0;
-        const r = await run(w, { ask: () => { asked += 1; return 'nope'; } });
+        const questions = [];
+        const r = await run(w, { ask: (q) => { questions.push(q); return 'ops'; } });
         assert.equal(r.ok, true, JSON.stringify(r.problems));
-        assert.equal(asked, 0, 'does not ask when saved botFather is valid');
+        assert.deepEqual(questions, ['Which name receives notices that match no one? [main] ']);
         assert.equal(r.fallback, 'ops');
         assert.equal(r.fallbackDefaulted, false);
+        assert.equal(readJson(cfgFile).fallback, 'ops');
 
-        const after = readJson(cfgFile);
-        assert.equal(after.fallback, 'ops');
-        assert.equal('botFather' in after, false, 'rewritten cleanly without botFather');
+        damage();
+        const quiet = await run(w);
+        assert.equal(quiet.ok, true, JSON.stringify(quiet.problems));
+        assert.equal(quiet.fallback, 'main');
+        assert.equal(quiet.fallbackDefaulted, true);
+        assert.equal(readJson(cfgFile).fallback, 'main');
       });
     }
   });
 });
 
-describe('PR58-R5 partial/incomplete setup after writing default main preserves fallbackDefaulted and CLI guidance', { skip: SKIP }, () => {
-  test('PR58-R5 non-interactive setup failing after writing config.json returns incomplete with fallback main and fallbackDefaulted true', async (t) => {
+describe('partial/incomplete setup after writing default main preserves fallbackDefaulted and CLI guidance', { skip: SKIP }, () => {
+  test('non-interactive setup failing after writing config.json returns incomplete with fallback main and fallbackDefaulted true', async (t) => {
     const w = world(t);
     w.google.fail('createSubscription', { prefix: 'inbox-' });
     const r = await run(w);
@@ -478,7 +429,7 @@ describe('PR58-R5 partial/incomplete setup after writing default main preserves 
     assert.equal(readJson(path.join(w.dir('codex'), 'config.json')).fallback, 'main');
   });
 
-  test('PR58-R5 CLI non-interactive setup failing after writing config.json exits 1 and prints default main and --fallback guidance on stderr', async (t) => {
+  test('CLI non-interactive setup failing after writing config.json exits 1 and prints default main and --fallback guidance on stderr', async (t) => {
     const w = world(t);
     w.google.fail('createSubscription', { prefix: 'inbox-' });
     const stdin = new PassThrough();
@@ -490,7 +441,7 @@ describe('PR58-R5 partial/incomplete setup after writing default main preserves 
     assert.ok(res.err.includes('--fallback'), `stderr names --fallback: ${res.err}`);
   });
 
-  test('PR58-R5 contrast: phase-1 refusal before config.json is written sets no fallbackDefaulted and prints no --fallback note on stderr', async (t) => {
+  test('contrast: phase-1 refusal before config.json is written sets no fallbackDefaulted and prints no --fallback note on stderr', async (t) => {
     const w = world(t);
     w.setGcloud({ account: '' });
     const r = await run(w);

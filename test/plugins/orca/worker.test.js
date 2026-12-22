@@ -1,7 +1,7 @@
-// Tests for the Orca plugin's worker (issue 17.1): plugins/orca/worker.mjs
+// Tests for the Orca plugin's worker: plugins/orca/worker.mjs
 // startWorker({ host, home, mailroomScript, spawn, restartMs, checkEveryMs, log }).
-// Requirement: work/issue-17-orca-plugin/interface.md
-//   AC15 the worker reads <home>/.heyfleet/orca/node-path; when it is missing
+// Requirement:
+//   the worker reads <home>/.heyfleet/orca/node-path; when it is missing
 //      it starts nothing and logs one line (not one per check); when present
 //      it spawns that node with the mailroom script; it answers the child's
 //      `open` request by finding the folder workspace whose path equals the
@@ -11,8 +11,8 @@
 //      after restartMs. stop() kills the child and starts no other.
 //   Child protocol: one JSON object per line on the child's stdout; the worker
 //   answers one JSON line on the child's stdin with the same id.
-// Spec: specs/harness-plugins/spec.md "Orca plugin is Orca's mailroom";
-//   design.md the Orca row of the wake table (the worker sends the mail from
+// Spec: openspec/specs/harness-plugins/spec.md "Orca plugin is Orca's mailroom";
+//   docs/design.md the Orca row of the wake table (the worker sends the mail from
 //   a background terminal it opens itself, terminal.create and terminal.close).
 //
 // Orca's host API is a stand-in (`host.call`), and so is spawn: it hands back
@@ -126,7 +126,7 @@ const WORKSPACES = {
 
 // ------------------------------------------------------------ node-path
 
-test('AC15 node-path missing: nothing is started and one line is logged, not one per check; once it appears, that node runs the mailroom script', { timeout: 20_000 }, async (t) => {
+test('node-path missing: nothing is started and one line is logged, not one per check; once it appears, that node runs the mailroom script', { timeout: 20_000 }, async (t) => {
   const w = world(t, { nodePath: false });
   w.start({ checkEveryMs: 20 });
   await sleep(300); // an absence: about 15 checks' worth
@@ -141,7 +141,7 @@ test('AC15 node-path missing: nothing is started and one line is logged, not one
   assert.ok(w.spawned[0].args.includes(w.mailroomScript), `the mailroom script: ${JSON.stringify(w.spawned[0].args)}`);
 });
 
-test('AC15 node-path present: the worker spawns that node with the mailroom script at once, one child', { timeout: 20_000 }, async (t) => {
+test('node-path present: the worker spawns that node with the mailroom script at once, one child', { timeout: 20_000 }, async (t) => {
   const w = world(t);
   w.start();
   await waitFor(() => w.spawned.length >= 1, { timeoutMs: 3000, what: 'the child to start' });
@@ -153,7 +153,7 @@ test('AC15 node-path present: the worker spawns that node with the mailroom scri
 
 // ------------------------------------------------------------ the child's requests
 
-test('AC15 open: the folder workspace whose path equals the request\'s path, then terminal.create with its id and the command; the answer carries the terminal id', { timeout: 20_000 }, async (t) => {
+test('open: the folder workspace whose path equals the request\'s path, then terminal.create with its id and the command; the answer carries the terminal id', { timeout: 20_000 }, async (t) => {
   const w = world(t, { handlers: { 'workspace.list': WORKSPACES, 'terminal.create': { terminalId: 'term-77' } } });
   w.start();
   await waitFor(() => w.spawned.length >= 1, { timeoutMs: 3000, what: 'the child' });
@@ -169,7 +169,7 @@ test('AC15 open: the folder workspace whose path equals the request\'s path, the
   assert.ok(w.hostCalls.some((c) => c.method === 'workspace.list'), 'workspace.list was called');
 });
 
-test('AC15 open for a path with no folder workspace: ok false with an error, and no terminal is made', { timeout: 20_000 }, async (t) => {
+test('open for a path with no folder workspace: ok false with an error, and no terminal is made', { timeout: 20_000 }, async (t) => {
   const w = world(t, { handlers: { 'workspace.list': WORKSPACES, 'terminal.create': { terminalId: 'never' } } });
   w.start();
   await waitFor(() => w.spawned.length >= 1, { timeoutMs: 3000, what: 'the child' });
@@ -184,7 +184,7 @@ test('AC15 open for a path with no folder workspace: ok false with an error, and
   assert.deepEqual(w.hostCalls.filter((c) => c.method === 'terminal.create'), []);
 });
 
-test('AC15 open when terminal.create fails: ok false with an error', { timeout: 20_000 }, async (t) => {
+test('open when terminal.create fails: ok false with an error', { timeout: 20_000 }, async (t) => {
   const w = world(t, {
     handlers: {
       'workspace.list': WORKSPACES,
@@ -202,7 +202,7 @@ test('AC15 open when terminal.create fails: ok false with an error', { timeout: 
   assert.equal(typeof a.error, 'string');
 });
 
-test('AC15 close: terminal.close with the terminal id; the answer is ok true with the same id', { timeout: 20_000 }, async (t) => {
+test('close: terminal.close with the terminal id; the answer is ok true with the same id', { timeout: 20_000 }, async (t) => {
   const w = world(t, { handlers: { 'workspace.list': WORKSPACES, 'terminal.close': {} } });
   w.start();
   await waitFor(() => w.spawned.length >= 1, { timeoutMs: 3000, what: 'the child' });
@@ -214,7 +214,7 @@ test('AC15 close: terminal.close with the terminal id; the answer is ok true wit
   assert.equal(close[0].params.terminalId, 'term-77');
 });
 
-test('AC15 close when terminal.close fails: ok false', { timeout: 20_000 }, async (t) => {
+test('close when terminal.close fails: ok false', { timeout: 20_000 }, async (t) => {
   const w = world(t, { handlers: { 'terminal.close': () => { throw new Error('no such terminal'); } } });
   w.start();
   await waitFor(() => w.spawned.length >= 1, { timeoutMs: 3000, what: 'the child' });
@@ -226,7 +226,7 @@ test('AC15 close when terminal.close fails: ok false', { timeout: 20_000 }, asyn
 
 // ------------------------------------------------------------ restart and stop
 
-test('AC15 a child that exits is started again after restartMs, not before', { timeout: 20_000 }, async (t) => {
+test('a child that exits is started again after restartMs, not before', { timeout: 20_000 }, async (t) => {
   const w = world(t);
   w.start({ restartMs: 300 });
   await waitFor(() => w.spawned.length >= 1, { timeoutMs: 3000, what: 'the first child' });
@@ -240,7 +240,7 @@ test('AC15 a child that exits is started again after restartMs, not before', { t
   assert.equal(w.spawned.length, 2, 'one new child per exit');
 });
 
-test('AC15 stop() kills the child and starts no other', { timeout: 20_000 }, async (t) => {
+test('stop() kills the child and starts no other', { timeout: 20_000 }, async (t) => {
   const w = world(t);
   const worker = w.start({ restartMs: 50 });
   await waitFor(() => w.spawned.length >= 1, { timeoutMs: 3000, what: 'the child' });

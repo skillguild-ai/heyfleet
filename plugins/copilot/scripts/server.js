@@ -1,5 +1,5 @@
-// The Copilot plugin's tool server (design.md "Copilot plugin", "Mailroom and
-// lease" and "Off-switch"; tasks.md 36.5, issue 89). mcp.json starts it as
+// The Copilot plugin's tool server (docs/design.md "Copilot plugin", "Mailroom and
+// lease" and "Off-switch"). mcp.json starts it as
 // `./scripts/run-node.sh ./scripts/server.js` from the plugin folder.
 //
 // On only in the GitHub Copilot desktop app (gate.js processOn). On: core's
@@ -9,7 +9,7 @@
 // preToolUse hook. While this process's mailroom holds the lease, the waker
 // (core/copilot-waker.js) wakes the chat the routing picks when a wake-on
 // notice for it arrives, with the app's own `github session send`. A successful inbox call from a chat ends that chat's
-// outstanding wake. No desktop notification (owner, 2026-12-19). Off: an MCP
+// outstanding wake. No desktop notification. Off: an MCP
 // server with no tools, which opens nothing and writes nothing.
 
 import os from 'node:os';

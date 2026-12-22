@@ -1,4 +1,4 @@
-// Tests for issue #5.1, X-Wing (draft-connolly-cfrg-xwing-kem-11).
+// Tests of X-Wing (draft-connolly-cfrg-xwing-kem-11).
 // Expected values come from the draft's Appendix C, read into
 // test/core/fixtures/xwing-vectors.json by test/core/fixtures/build-xwing-vectors.js.
 // The combiner's component values (ssM, ssX, ctX, pkX) in that file were
@@ -23,9 +23,9 @@ const hex = (bytes) => Buffer.from(bytes).toString('hex');
 const unhex = (s) => new Uint8Array(Buffer.from(s, 'hex'));
 const filled = (n, b = 7) => new Uint8Array(n).fill(b);
 
-// 5.1: key generation from the draft's 32-byte seed
+// key generation from the draft's 32-byte seed
 for (const [i, v] of vectors.entries()) {
-  test(`5.1 deriveKeyPair(seed) gives the draft's public key, vector ${i + 1}`, () => {
+  test(`deriveKeyPair(seed) gives the draft's public key, vector ${i + 1}`, () => {
     const kp = deriveKeyPair(unhex(v.seed));
     assert.equal(kp.publicKey.length, 1216);
     assert.equal(hex(kp.publicKey), v.pk);
@@ -33,25 +33,25 @@ for (const [i, v] of vectors.entries()) {
   });
 }
 
-// 5.1: the draft's decapsulation vectors match exactly
+// the draft's decapsulation vectors match exactly
 for (const [i, v] of vectors.entries()) {
-  test(`5.1 decapsulate(ct, seed) gives the draft's shared secret, vector ${i + 1}`, () => {
+  test(`decapsulate(ct, seed) gives the draft's shared secret, vector ${i + 1}`, () => {
     const ss = decapsulate(unhex(v.ct), unhex(v.seed));
     assert.equal(ss.length, 32);
     assert.equal(hex(ss), v.ss);
   });
 }
 
-// 5.1: the combiner matches with the draft's component values
+// the combiner matches with the draft's component values
 for (const [i, v] of vectors.entries()) {
-  test(`5.1 combiner(ssM, ssX, ctX, pkX) gives the draft's shared secret, vector ${i + 1}`, () => {
+  test(`combiner(ssM, ssX, ctX, pkX) gives the draft's shared secret, vector ${i + 1}`, () => {
     const ss = combiner(unhex(v.ssM), unhex(v.ssX), unhex(v.ctX), unhex(v.pkX));
     assert.equal(ss.length, 32);
     assert.equal(hex(ss), v.ss);
   });
 }
 
-test('5.1 combiner depends on argument order (ssM and ssX swapped gives another secret)', () => {
+test('combiner depends on argument order (ssM and ssX swapped gives another secret)', () => {
   const v = vectors[0];
   const right = combiner(unhex(v.ssM), unhex(v.ssX), unhex(v.ctX), unhex(v.pkX));
   const swapped = combiner(unhex(v.ssX), unhex(v.ssM), unhex(v.ctX), unhex(v.pkX));
@@ -60,15 +60,15 @@ test('5.1 combiner depends on argument order (ssM and ssX swapped gives another 
   assert.notEqual(hex(swapped), v.ss);
 });
 
-// 5.1: GenerateKeyPair = GenerateKeyPairDerand(random(32))
-test('5.1 generateKeyPair gives a 32-byte seed whose derived public key is the one returned', () => {
+// GenerateKeyPair = GenerateKeyPairDerand(random(32))
+test('generateKeyPair gives a 32-byte seed whose derived public key is the one returned', () => {
   const kp = generateKeyPair();
   assert.equal(kp.seed.length, 32);
   assert.equal(kp.publicKey.length, 1216);
   assert.equal(hex(deriveKeyPair(kp.seed).publicKey), hex(kp.publicKey));
 });
 
-test('5.1 generateKeyPair gives a different seed and public key each call', () => {
+test('generateKeyPair gives a different seed and public key each call', () => {
   const a = generateKeyPair();
   const b = generateKeyPair();
   assert.equal(a.seed.length, 32);
@@ -77,8 +77,8 @@ test('5.1 generateKeyPair gives a different seed and public key each call', () =
   assert.notEqual(hex(a.publicKey), hex(b.publicKey));
 });
 
-// 5.1: a fresh encapsulation opens
-test('5.1 a fresh encapsulation to a draft public key opens with the matching seed', () => {
+// a fresh encapsulation opens
+test('a fresh encapsulation to a draft public key opens with the matching seed', () => {
   const v = vectors[0];
   const { sharedSecret, ciphertext } = encapsulate(unhex(v.pk));
   assert.equal(sharedSecret.length, 32);
@@ -86,7 +86,7 @@ test('5.1 a fresh encapsulation to a draft public key opens with the matching se
   assert.equal(hex(decapsulate(ciphertext, unhex(v.seed))), hex(sharedSecret));
 });
 
-test('5.1 a fresh encapsulation to a generated key opens with its seed', () => {
+test('a fresh encapsulation to a generated key opens with its seed', () => {
   const kp = generateKeyPair();
   const { sharedSecret, ciphertext } = encapsulate(kp.publicKey);
   assert.equal(sharedSecret.length, 32);
@@ -94,7 +94,7 @@ test('5.1 a fresh encapsulation to a generated key opens with its seed', () => {
   assert.equal(hex(decapsulate(ciphertext, kp.seed)), hex(sharedSecret));
 });
 
-test('5.1 a fresh encapsulation decapsulated with another seed gives a different secret', () => {
+test('a fresh encapsulation decapsulated with another seed gives a different secret', () => {
   const { sharedSecret, ciphertext } = encapsulate(unhex(vectors[0].pk));
   assert.equal(sharedSecret.length, 32);
   const other = decapsulate(ciphertext, unhex(vectors[1].seed));
@@ -102,7 +102,7 @@ test('5.1 a fresh encapsulation decapsulated with another seed gives a different
   assert.notEqual(hex(other), hex(sharedSecret));
 });
 
-test('5.1 two encapsulations to one key give different ciphertexts and secrets', () => {
+test('two encapsulations to one key give different ciphertexts and secrets', () => {
   const pk = unhex(vectors[0].pk);
   const a = encapsulate(pk);
   const b = encapsulate(pk);
@@ -114,14 +114,14 @@ test('5.1 two encapsulations to one key give different ciphertexts and secrets',
 });
 
 // Wrong-length inputs throw
-test('5.1 deriveKeyPair throws on a seed that is not 32 bytes', () => {
+test('deriveKeyPair throws on a seed that is not 32 bytes', () => {
   assert.throws(() => deriveKeyPair(filled(0)));
   assert.throws(() => deriveKeyPair(filled(31)));
   assert.throws(() => deriveKeyPair(filled(33)));
   assert.throws(() => deriveKeyPair(filled(64)));
 });
 
-test('5.1 encapsulate throws on a public key that is not 1216 bytes', () => {
+test('encapsulate throws on a public key that is not 1216 bytes', () => {
   const pk = unhex(vectors[0].pk);
   assert.throws(() => encapsulate(pk.subarray(0, 1215)));
   assert.throws(() => encapsulate(new Uint8Array([...pk, 0])));
@@ -129,7 +129,7 @@ test('5.1 encapsulate throws on a public key that is not 1216 bytes', () => {
   assert.throws(() => encapsulate(filled(0)));
 });
 
-test('5.1 decapsulate throws on a ciphertext that is not 1120 bytes', () => {
+test('decapsulate throws on a ciphertext that is not 1120 bytes', () => {
   const v = vectors[0];
   const ct = unhex(v.ct);
   const seed = unhex(v.seed);
@@ -139,7 +139,7 @@ test('5.1 decapsulate throws on a ciphertext that is not 1120 bytes', () => {
   assert.throws(() => decapsulate(filled(0), seed));
 });
 
-test('5.1 decapsulate throws on a seed that is not 32 bytes', () => {
+test('decapsulate throws on a seed that is not 32 bytes', () => {
   const v = vectors[0];
   const ct = unhex(v.ct);
   const seed = unhex(v.seed);
@@ -148,7 +148,7 @@ test('5.1 decapsulate throws on a seed that is not 32 bytes', () => {
   assert.throws(() => decapsulate(ct, filled(64)));
 });
 
-test('5.1 combiner throws when any one input is not 32 bytes', () => {
+test('combiner throws when any one input is not 32 bytes', () => {
   const v = vectors[0];
   const good = [unhex(v.ssM), unhex(v.ssX), unhex(v.ctX), unhex(v.pkX)];
   for (let i = 0; i < 4; i++) {

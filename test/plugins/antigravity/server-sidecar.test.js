@@ -1,8 +1,8 @@
-// Tests for issue 31 (task 22.1, 22.2, 22.4): Antigravity tool server
+// Tests of the Antigravity tool server
 // (scripts/server.js), sidecar mailroom (sidecars/mailroom/main.js), lease
 // handoff across a sidecar restart, and Antigravity setup CLI output (core/cli.js).
 //
-// Requirement: issue-31.md (22.1, 22.2, 22.4) & interface.md sections 4, 5, 6.
+// Requirement:
 //   - Tool server off (Orca / agy parent): initialize ok, tools/list empty,
 //     nothing created, no lease, no Google calls.
 //   - Tool server on, not set up: 4 tools listed, calls return
@@ -11,11 +11,11 @@
 //   - Sidecar on, not set up: logs one line, creates nothing, waits cleanly,
 //     stops cleanly.
 //   - One puller and one hint across a sidecar restart (the tool server takes
-//     and gives up the lease meanwhile) (22.2).
-//   - Setup CLI output (`core/cli.js`, 22.4): auto-approves whoami/send/inbox,
+//     and gives up the lease meanwhile).
+//   - Setup CLI output (`core/cli.js`): auto-approves whoami/send/inbox,
 //     asks once to allow friends, explains how to take it back
 //     (`mcp(heyfleet_heyfleet/friends)` in `~/.gemini/config/config.json`), and
-//     contains neither "bot" nor "Bot Father".
+//     does not contain "bot".
 
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
@@ -43,7 +43,7 @@ const T = { timeout: 60_000 };
 
 // ============================================================ Tool server off / not set up
 
-test('22.1 tool server off (Orca or agy parent): initialize ok, empty tools/list, nothing created, no lease, no Google calls', T, async (t) => {
+test('tool server off (Orca or agy parent): initialize ok, empty tools/list, nothing created, no lease, no Google calls', T, async (t) => {
   const { startAntigravityToolServer } = await loadServer();
   const s = scratch(t, 'issue31-srv-off-');
   const google = fakeGoogle({ emptyWaitMs: 20 });
@@ -101,7 +101,7 @@ test('22.1 tool server off (Orca or agy parent): initialize ok, empty tools/list
   }
 });
 
-test('22.1 tool server on, not set up: lists 4 tools, every call returns setup error, nothing created', T, async (t) => {
+test('tool server on, not set up: lists 4 tools, every call returns setup error, nothing created', T, async (t) => {
   const { startAntigravityToolServer } = await loadServer();
   const s = scratch(t, 'issue31-srv-nosetup-');
   const home = path.join(s.dir, 'home');
@@ -136,7 +136,7 @@ test('22.1 tool server on, not set up: lists 4 tools, every call returns setup e
 
 // ============================================================ Sidecar off / not set up
 
-test('22.1 sidecar off under ORCA_*: opens nothing, creates nothing, takes no lease, makes no Google calls', T, async (t) => {
+test('sidecar off under ORCA_*: opens nothing, creates nothing, takes no lease, makes no Google calls', T, async (t) => {
   const { startAntigravityMailroom } = await loadMailroom();
   const s = scratch(t, 'issue31-sc-off-');
   const set = makeHome(s, 'home-set', 'antigravity', { machine: 'mac-b', account: 'b-msg@example.com' });
@@ -170,7 +170,7 @@ test('22.1 sidecar off under ORCA_*: opens nothing, creates nothing, takes no le
   }
 });
 
-test('22.1 sidecar on, not set up: logs one line, creates nothing, waits cleanly, stops cleanly', T, async (t) => {
+test('sidecar on, not set up: logs one line, creates nothing, waits cleanly, stops cleanly', T, async (t) => {
   const { startAntigravityMailroom } = await loadMailroom();
   const s = scratch(t, 'issue31-sc-nosetup-');
   const home = path.join(s.dir, 'home');
@@ -203,9 +203,9 @@ test('22.1 sidecar on, not set up: logs one line, creates nothing, waits cleanly
   await within(sc.stop(), 5000, 'sidecar stop');
 });
 
-// ============================================================ 22.2: One puller & one hint across sidecar restart
+// ============================================================ One puller & one hint across sidecar restart
 
-test('22.2 one puller and one hint across a sidecar restart (tool server takes and gives up the lease meanwhile)', { timeout: 120_000 }, async (t) => {
+test('one puller and one hint across a sidecar restart (tool server takes and gives up the lease meanwhile)', { timeout: 120_000 }, async (t) => {
   const { startAntigravityToolServer } = await loadServer();
   const { startAntigravityMailroom } = await loadMailroom();
   const { ticketFor } = await loadPreToolUse();
@@ -458,9 +458,9 @@ test('22.2 one puller and one hint across a sidecar restart (tool server takes a
   assert.equal(leaseHolder(), null, 'lease released after sidecar 2 stops');
 });
 
-// ============================================================ 22.4: Setup CLI output (core/cli.js)
+// ============================================================ Setup CLI output (core/cli.js)
 
-test('22.4 heyfleet setup --harness antigravity prints auto-approve & friends grant/undo notice with no bot/Bot Father wording', { skip: SETUP_SKIP }, async (t) => {
+test('heyfleet setup --harness antigravity prints auto-approve & friends grant/undo notice with no bot wording', { skip: SETUP_SKIP }, async (t) => {
   const w = setupWorld(t);
   const n26 = w.fakeNode('node26', 'v26.11.1');
   const env = { ...w.env, PATH: [n26, w.bin].join(path.delimiter) };
@@ -478,7 +478,6 @@ test('22.4 heyfleet setup --harness antigravity prints auto-approve & friends gr
   assert.ok(out.includes('mcp(heyfleet_heyfleet/friends)'), `names friends grant to remove:\n${out}`);
   assert.ok(out.includes('~/.gemini/config/config.json'), `names ~/.gemini/config/config.json:\n${out}`);
   assert.ok(!/\bbot\b/i.test(out), `contains no "bot":\n${out}`);
-  assert.ok(!/bot\s*father/i.test(out), `contains no "Bot Father":\n${out}`);
 
   // Contrast: another harness (codex) does not print the Antigravity friends grant note.
   const codexOut = sink();

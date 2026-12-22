@@ -1,25 +1,23 @@
-// Tests for issue 16.1, review of the queue wake (PR 39 review 6424391727):
+// Tests of the queue wake:
 // one bot at a time, its (message, chat) pairs reserved before the queue,
 // and three outcomes of a queue call.
-// Requirement: work/issue-16-codex/interface-round4.md "R5 changed: one bot
-//   at a time, its pairs reserved before the queue": for each bot, right
+// Requirement: one bot
+//   at a time, its pairs reserved before the queue: for each bot, right
 //   before its queue, one selection transaction takes its current untried
 //   wake-on notices (none: skipped), the chat bound now (none: no wake),
 //   honours the hold, counts attempts, reserves the pairs of every current
 //   unread notice in that chat, sets the hold; N = those notices, never 0.
 //   true: pairs and hold stay. Definite failures (false / throws) while still
 //   holding the lease: only this attempt's new pairs are released, its hold
-//   cleared, one log line. Lost lease (issue 96, before or during queue):
+//   cleared, one log line. Lost lease (before or during queue):
 //   nothing more is written, claims and hold stay intact, one log line, and
 //   the round stops. 'unknown': claims and hold stay, one log line, result
 //   unknown: true.
-// Review: work/pr39-queue-review/review.md, the two must-fix points and the
-//   timeout point.
-// Spec: design.md normative rules under the wake table (claim once per chat;
-//   keep the claim when delivery is uncertain); specs/message-delivery/spec.md
+// Spec: docs/design.md normative rules under the wake table (claim once per chat;
+//   keep the claim when delivery is uncertain); openspec/specs/message-delivery/spec.md
 //   "Bots are told by a fixed hint".
 //
-// Issue 43 (work/issue-43-chat-identity/interface.md "scripts/waker.js"):
+// Chat identity:
 // the same, per receiving chat: chats hold an identity (core setChat, as
 // whoami leaves it) in place of a binding; attempts, claims and holds are per
 // chat; inbox reads per chat.
@@ -71,11 +69,11 @@ function pausedQueue({ later = true } = {}) {
 
 const botOf = (message) => /^heyfleet: \d+ unread for ([a-z0-9-]+)/.exec(message)?.[1];
 
-// ------------------------------------------------------------ one bot at a time (must-fix 1)
+// ------------------------------------------------------------ one bot at a time
 
-// Issue 43: a pair moves (set once per chat, so a move is another chat
+// A pair moves (set once per chat, so a move is another chat
 // taking it); the chat that lost it is not woken for it.
-test('R5 a chat whose pair moved to another chat while an earlier queue runs is not woken for it', async (t) => {
+test('a chat whose pair moved to another chat while an earlier queue runs is not woken for it', async (t) => {
   const w = world(t);
   await w.bind('chat-a', 'alpha');
   await w.bind('chat-z', 'zeta');
@@ -99,7 +97,7 @@ test('R5 a chat whose pair moved to another chat while an earlier queue runs is 
   assert.ok(!result.some((r) => r.chat === secondChat), JSON.stringify(result));
 });
 
-test('R5 a bot whose only wake-on notice was read while an earlier queue ran is not woken, and never "0 unread"', async (t) => {
+test('a bot whose only wake-on notice was read while an earlier queue ran is not woken, and never "0 unread"', async (t) => {
   const w = world(t);
   await w.bind('chat-a', 'alpha');
   await w.bind('chat-z', 'zeta');
@@ -127,7 +125,7 @@ test('R5 a bot whose only wake-on notice was read while an earlier queue ran is 
   for (const [, message] of q.calls) assert.ok(!/\b0 unread\b/.test(message), message);
 });
 
-test('R5 a bot whose wake-on notice expired while an earlier queue ran is not woken, beside an unread wake-off notice', async (t) => {
+test('a bot whose wake-on notice expired while an earlier queue ran is not woken, beside an unread wake-off notice', async (t) => {
   const w = world(t);
   await w.bind('chat-a', 'alpha');
   await w.bind('chat-z', 'zeta');
@@ -155,7 +153,7 @@ test('R5 a bot whose wake-on notice expired while an earlier queue ran is not wo
   for (const [, message] of q.calls) assert.ok(!/\b0 unread\b/.test(message), message);
 });
 
-test('R5 a bot skipped because its notice was read meanwhile sets no hold: its next wake-on notice wakes at once', async (t) => {
+test('a bot skipped because its notice was read meanwhile sets no hold: its next wake-on notice wakes at once', async (t) => {
   const w = world(t);
   await w.bind('chat-a', 'alpha');
   await w.bind('chat-z', 'zeta');
@@ -178,9 +176,9 @@ test('R5 a bot skipped because its notice was read meanwhile sets no hold: its n
   assert.deepEqual(next.map((r) => r.bot), [second], `${second} has no hold left from the skipped round`);
 });
 
-// ------------------------------------------------------------ the pairs reserved before the queue (must-fix 2)
+// ------------------------------------------------------------ the pairs reserved before the queue
 
-test('R5 a prompt in the chat while its queue runs gives no hint for the reserved notices', async (t) => {
+test('a prompt in the chat while its queue runs gives no hint for the reserved notices', async (t) => {
   const w = world(t);
   await w.bind('chat-1', 'kb');
   await w.ctx.seed([{ n: 1, toBot: 'kb', wake: true }]);
@@ -193,7 +191,7 @@ test('R5 a prompt in the chat while its queue runs gives no hint for the reserve
   assert.equal(w.hint('chat-1', NOW + 200), '', 'nor after it');
 });
 
-test('R5 a notice that arrives while the queue runs is not claimed by that wake: the next prompt hints it', async (t) => {
+test('a notice that arrives while the queue runs is not claimed by that wake: the next prompt hints it', async (t) => {
   const w = world(t);
   await w.bind('chat-1', 'kb');
   await w.ctx.seed([{ n: 1, toBot: 'kb', wake: true }]);
@@ -210,7 +208,7 @@ test('R5 a notice that arrives while the queue runs is not claimed by that wake:
   assert.deepEqual(JSON.parse(hint), hintObject(unreadLine(2, 'kb')));
 });
 
-test('R5 a failed queue after an earlier hint: the new notice is released for the hint, the hold is cleared', async (t) => {
+test('a failed queue after an earlier hint: the new notice is released for the hint, the hold is cleared', async (t) => {
   const w = world(t);
   await w.bind('chat-1', 'kb');
   await w.ctx.seed([{ n: 1, toBot: 'kb', wake: true }]);
@@ -233,7 +231,7 @@ test('R5 a failed queue after an earlier hint: the new notice is released for th
   assert.deepEqual(next, [{ bot: 'kb', chat: 'chat-1', ok: true }]);
 });
 
-test('R5 a failed queue keeps the earlier hint of a notice: it is not hinted a second time', async (t) => {
+test('a failed queue keeps the earlier hint of a notice: it is not hinted a second time', async (t) => {
   const w = world(t);
   await w.bind('chat-1', 'kb');
   await w.ctx.seed([{ n: 1, toBot: 'kb', wake: true }]);
@@ -246,7 +244,7 @@ test('R5 a failed queue keeps the earlier hint of a notice: it is not hinted a s
   assert.equal(w.hint('chat-1', NOW + 2000), '', 'notice 1 is not hinted again');
 });
 
-test('R5 a queue that throws counts as a definite failure: the claim is released for the hint', async (t) => {
+test('a queue that throws counts as a definite failure: the claim is released for the hint', async (t) => {
   const w = world(t);
   await w.bind('chat-1', 'kb');
   await w.ctx.seed([{ n: 1, toBot: 'kb', wake: true }]);
@@ -261,7 +259,7 @@ test('R5 a queue that throws counts as a definite failure: the claim is released
 
 // ------------------------------------------------------------ an unknown outcome (timeout)
 
-test("R5 a queue that answers 'unknown' keeps the claim and the hold: no hint in that chat, the notice stays for inbox", async (t) => {
+test("a queue that answers 'unknown' keeps the claim and the hold: no hint in that chat, the notice stays for inbox", async (t) => {
   const w = world(t);
   await w.bind('chat-1', 'kb');
   await w.ctx.seed([{ n: 1, toBot: 'kb', wake: true, body: 'the body of notice 1' }]);
@@ -289,7 +287,7 @@ test("R5 a queue that answers 'unknown' keeps the claim and the hold: no hint in
   assert.deepEqual(read.map((x) => x.body), ['the body of notice 1', 'notice 2 body']);
 });
 
-test("R5 an 'unknown' notice is not queued again after the hold", async (t) => {
+test("an 'unknown' notice is not queued again after the hold", async (t) => {
   const w = world(t);
   await w.bind('chat-1', 'kb');
   await w.ctx.seed([{ n: 1, toBot: 'kb', wake: true }]);
@@ -307,13 +305,13 @@ test("R5 an 'unknown' notice is not queued again after the hold", async (t) => {
 });
 
 
-// ------------------------------------------------------------ no wake leaves nothing reserved (step 5)
+// ------------------------------------------------------------ no wake leaves nothing reserved
 
-// interface-round4.md step 5: "If no notice of step 1 was newly inserted (all
-// were hinted in that chat already), no wake, and nothing else changes." So a
+// If no untried wake-on notice was newly claimed (all
+// were hinted in that chat already), no wake, and nothing else changes. So a
 // wake-off notice that the round would have reserved beside it is still free
 // for the next prompt in that chat.
-test('R5 a round with no wake, because its wake-on notice was hinted already, leaves the other notices free for the hint', async (t) => {
+test('a round with no wake, because its wake-on notice was hinted already, leaves the other notices free for the hint', async (t) => {
   const w = world(t);
   await w.bind('chat-1', 'kb');
   await w.ctx.seed([{ n: 1, toBot: 'kb', wake: true }]);
@@ -332,13 +330,13 @@ test('R5 a round with no wake, because its wake-on notice was hinted already, le
 
 // ------------------------------------------------------------ lease lost after the selection (lease.check before queue)
 
-// Issue 96 (38.1): when lease.check() returns false right after the selection
+// When lease.check() returns false right after the selection
 // commit and before calling queue(...), even if commits would otherwise
 // succeed, the round MUST NOT release claims or hold, MUST write nothing
 // further to store.db, MUST NOT call queue(...), MUST process no further
 // chats, MUST log one line naming the lost lease (no notice body text), and
 // MUST resolve with tried so far ([]).
-test('38.1 lease.check() false after the selection commit and before queue: nothing queued, nothing written (claims and hold stay), no further chat, one log line, resolves []', async (t) => {
+test('lease.check() false after the selection commit and before queue: nothing queued, nothing written (claims and hold stay), no further chat, one log line, resolves []', async (t) => {
   const w = world(t);
   await w.bind('chat-a', 'alpha');
   await w.bind('chat-z', 'zeta');

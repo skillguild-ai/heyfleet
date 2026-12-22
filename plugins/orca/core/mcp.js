@@ -1,4 +1,4 @@
-// A stdio MCP server with tools only (issue 14): newline-delimited JSON-RPC
+// A stdio MCP server with tools only: newline-delimited JSON-RPC
 // 2.0, one JSON object per line, over an input and an output stream. Node
 // built-ins only. Nothing but JSON-RPC replies is written to the output, so
 // stdout stays clean for the harness.

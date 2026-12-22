@@ -1,4 +1,4 @@
-// The Antigravity sidecar's wake-on runner (issue 31; design.md, the
+// The Antigravity sidecar's wake-on runner (docs/design.md, the
 // Antigravity row of the wake table and "Each plugin": Antigravity).
 //
 // Only the process holding the mailroom lease wakes chats. For each chat that
@@ -103,7 +103,7 @@ export function conversationChecker({ lsAddress, csrfToken = '', fetch = globalT
         isObj &&
         (conv.archived === true ||
           conv.closed === true ||
-          // Where the app keeps it: an archived chat answers 200, RUN_STATE_IDLE (issue 70).
+          // Where the app keeps it: an archived chat answers 200, RUN_STATE_IDLE.
           conv.annotations?.archived === true ||
           conv.state?.archived === true ||
           conv.state?.closed === true ||

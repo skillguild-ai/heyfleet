@@ -1,9 +1,8 @@
-// Tests for issue 31 (task 22.1, 22.4): Antigravity plugin layout, manifest,
+// Tests of the Antigravity plugin layout, manifest,
 // MCP config, hooks.json, sidecar launcher, run-node.sh, skill frontmatter,
 // core/ copy, `agy plugin validate --strict --json`, and README install notes.
 //
-// Requirement: issue-31.md (22.1, 22.4) & interface.md section 1.
-// Spec: specs/harness-plugins/spec.md "One native plugin per harness, no layer
+// Spec: openspec/specs/harness-plugins/spec.md "One native plugin per harness, no layer
 //   on another", "Antigravity plugin in the desktop app only", "A skill that
 //   teaches the habit", "A chat with no identity is asked once", "Names, not bots".
 
@@ -72,7 +71,7 @@ function parseFrontmatter(text) {
   return { fields, body: text.slice(match[0].length) };
 }
 
-test('22.1 plugin.json has name heyfleet, semver version, description, and no variables or permissions', () => {
+test('plugin.json has name heyfleet, semver version, description, and no variables or permissions', () => {
   const manifest = readJson(path.join(pluginDir, 'plugin.json'));
   assert.equal(manifest.name, 'heyfleet');
   assert.equal(typeof manifest.version, 'string');
@@ -83,7 +82,7 @@ test('22.1 plugin.json has name heyfleet, semver version, description, and no va
   assert.equal(manifest.permissions, undefined, 'no permissions field (starts enabled)');
 });
 
-test('22.1 mcp_config.json defines server heyfleet with ${PLUGIN_ROOT} args and full eager names <= 64 chars', () => {
+test('mcp_config.json defines server heyfleet with ${PLUGIN_ROOT} args and full eager names <= 64 chars', () => {
   const manifest = readJson(path.join(pluginDir, 'plugin.json'));
   const mcp = readJson(path.join(pluginDir, 'mcp_config.json'));
   const servers = mcp.mcpServers ?? {};
@@ -104,7 +103,7 @@ test('22.1 mcp_config.json defines server heyfleet with ${PLUGIN_ROOT} args and 
   }
 });
 
-test('22.1 root hooks.json defines SessionStart, PreInvocation, and PreToolUse (matcher call_mcp_tool|mcp_.*) with existing scripts', () => {
+test('root hooks.json defines SessionStart, PreInvocation, and PreToolUse (matcher call_mcp_tool|mcp_.*) with existing scripts', () => {
   const hooks = readJson(path.join(pluginDir, 'hooks.json'));
 
   const sessionEntries = hooks['heyfleet-session']?.SessionStart;
@@ -142,7 +141,7 @@ test('22.1 root hooks.json defines SessionStart, PreInvocation, and PreToolUse (
   }
 });
 
-test('22.1 sidecars/mailroom/sidecar.json and start.sh exist with restart_policy always and executable launcher', () => {
+test('sidecars/mailroom/sidecar.json and start.sh exist with restart_policy always and executable launcher', () => {
   const sidecar = readJson(path.join(sidecarDir, 'sidecar.json'));
   assert.equal(sidecar.command, '/bin/sh');
   assert.deepEqual(sidecar.args, ['./start.sh']);
@@ -156,7 +155,7 @@ test('22.1 sidecars/mailroom/sidecar.json and start.sh exist with restart_policy
   if (process.platform !== 'win32') fs.accessSync(startSh, fs.constants.X_OK);
 });
 
-test('22.1 sidecars/mailroom/start.sh uses recorded node-path and prepends gcloud-dir to PATH', posixOnly, async (t) => {
+test('sidecars/mailroom/start.sh uses recorded node-path and prepends gcloud-dir to PATH', posixOnly, async (t) => {
   assert.ok(fs.existsSync(path.join(sidecarDir, 'start.sh')), 'sidecars/mailroom/start.sh exists');
   const s = scratch(t, 'issue31-start-');
   const home = path.join(s.dir, 'home');
@@ -195,7 +194,7 @@ test('22.1 sidecars/mailroom/start.sh uses recorded node-path and prepends gclou
   );
 });
 
-test('22.1 sidecars/mailroom/start.sh waits without restart-looping when not set up, logs one line, and stops cleanly on SIGTERM', posixOnly, async (t) => {
+test('sidecars/mailroom/start.sh waits without restart-looping when not set up, logs one line, and stops cleanly on SIGTERM', posixOnly, async (t) => {
   assert.ok(fs.existsSync(path.join(sidecarDir, 'start.sh')), 'sidecars/mailroom/start.sh exists');
   const s = scratch(t, 'issue31-start-wait-');
   const home = path.join(s.dir, 'home');
@@ -231,7 +230,7 @@ test('22.1 sidecars/mailroom/start.sh waits without restart-looping when not set
   assert.equal(code, 0, `exit 0 on SIGTERM; stderr: ${stderr}`);
 });
 
-test('22.1 sidecars/mailroom/start.sh stays off under ORCA_* without running node-path or creating anything', posixOnly, async (t) => {
+test('sidecars/mailroom/start.sh stays off under ORCA_* without running node-path or creating anything', posixOnly, async (t) => {
   assert.ok(fs.existsSync(path.join(sidecarDir, 'start.sh')), 'sidecars/mailroom/start.sh exists');
   const s = scratch(t, 'issue31-start-orca-');
   const bareHome = path.join(s.dir, 'bare-home');
@@ -273,7 +272,7 @@ test('22.1 sidecars/mailroom/start.sh stays off under ORCA_* without running nod
   assert.deepEqual(listTree(bareHome), [], 'nothing created under bare home');
 });
 
-test('22.1 scripts/run-node.sh is executable, checks recorded node-path first, falls back to PATH, and uses exec', posixOnly, async (t) => {
+test('scripts/run-node.sh is executable, checks recorded node-path first, falls back to PATH, and uses exec', posixOnly, async (t) => {
   const runNode = path.join(scriptsDir, 'run-node.sh');
   assert.ok(fs.statSync(runNode).isFile(), 'run-node.sh exists');
   fs.accessSync(runNode, fs.constants.X_OK);
@@ -327,19 +326,18 @@ test('22.1 scripts/run-node.sh is executable, checks recorded node-path first, f
   assert.equal(Number(out.trim()), child.pid, 'exec preserves the spawned process PID');
 });
 
-test('22.1 skills/heyfleet/SKILL.md has valid frontmatter (name heyfleet, description) and task 29 content without Bot Father', () => {
+test('skills/heyfleet/SKILL.md has valid frontmatter (name heyfleet, description) and explains whoami and reply_to', () => {
   const text = fs.readFileSync(path.join(pluginDir, 'skills', 'heyfleet', 'SKILL.md'), 'utf8');
   const { fields, body } = parseFrontmatter(text);
   assert.equal(fields.name, 'heyfleet');
   assert.equal(typeof fields.description, 'string');
   assert.ok(fields.description.length > 0, 'non-empty description');
   assert.ok(body.trim().length > 0, 'non-empty body');
-  assert.ok(!/bot\s*father/i.test(text), 'skill does not mention Bot Father');
   assert.match(body, /reply_to/, 'skill explains temporary chat reply_to');
   assert.match(body, /whoami/, 'skill explains whoami');
 });
 
-test('22.1 agy plugin validate --strict --json passes with 0 errors and 0 warnings', (t) => {
+test('agy plugin validate --strict --json passes with 0 errors and 0 warnings', (t) => {
   const probe = spawnSync('agy', ['--version'], { encoding: 'utf8', timeout: 5000 });
   if (probe.error?.code === 'ENOENT') {
     t.skip('agy CLI not installed on PATH');
@@ -361,7 +359,7 @@ test('22.1 agy plugin validate --strict --json passes with 0 errors and 0 warnin
   assert.ok((report.components?.hooks ?? 0) >= 3, `at least 3 hooks: ${JSON.stringify(report.components)}`);
 });
 
-test('22.4 plugins/antigravity/README.md documents auto_approve on the 3 tools, friends grant/undo, and no spike 21/30 cleanup', () => {
+test('plugins/antigravity/README.md documents auto_approve on the 3 tools, friends grant/undo, and no cleanup of test plugins', () => {
   const readme = fs.readFileSync(path.join(pluginDir, 'README.md'), 'utf8');
   assert.ok(readme.trim().length > 0, 'non-empty README');
   assert.match(readme, /auto[_ -]?approv/i, 'mentions auto_approve for the 3 tools');
@@ -370,6 +368,6 @@ test('22.4 plugins/antigravity/README.md documents auto_approve on the 3 tools, 
   }
   assert.ok(readme.includes('mcp(heyfleet_heyfleet/friends)'), 'README shows friends grant to remove');
   assert.ok(readme.includes('~/.gemini/config/config.json'), 'README names ~/.gemini/config/config.json');
-  assert.ok(!readme.includes('heyfleet-spike'), 'README does not include spike 21 leftover cleanup');
-  assert.ok(!readme.includes('heyfleet-caller-spike'), 'README does not include spike 30 leftover cleanup');
+  assert.ok(!readme.includes('heyfleet-spike'), 'README does not include cleanup of a leftover test plugin');
+  assert.ok(!readme.includes('heyfleet-caller-spike'), 'README does not include cleanup of a leftover test plugin for the calling chat');
 });

@@ -1,23 +1,23 @@
-// Independent tests for issue 148 (Antigravity plugin — points 1a, 1b, 2, 3, 4):
-//   - 1a: plugins/antigravity/scripts/run-node.sh (gcloud-dir, node-path under
+// Tests of the Antigravity plugin's launchers, lease release and stop:
+//   - plugins/antigravity/scripts/run-node.sh (gcloud-dir, node-path under
 //         empty PATH without head/tr, absolute-only paths, spaces, CRLF,
 //         gcloud-dir node does not hijack selection, set -f / [ -f ]).
-//   - 1b: plugins/antigravity/sidecars/mailroom/start.sh (empty PATH, spaces,
+//   - plugins/antigravity/sidecars/mailroom/start.sh (empty PATH, spaces,
 //         CRLF, no trailing colon, absolute-only node-path and gcloud-dir,
 //         ORCA_* off under empty PATH, not-set-up clean wait + SIGTERM exit 0).
-//   - 2:  plugins/antigravity/scripts/server.js (startAntigravityToolServer
+//   - plugins/antigravity/scripts/server.js (startAntigravityToolServer
 //         releases transient lease at once on stdin EOF, keeps store open until
 //         closed, late publish writes nothing, leaseRetryMs cancelled on EOF).
-//   - 3:  plugins/antigravity/sidecars/mailroom/waker.js & main.js (AbortSignal
+//   - plugins/antigravity/sidecars/mailroom/waker.js & main.js (AbortSignal
 //         support in agentapiSender, conversationChecker, wakeDue; async
 //         startAntigravityWaker.stop(); startAntigravityMailroom.stop() tells
 //         the waker to stop, releases the lease at once, and waits up to 5 s
 //         for the in-flight round to settle before closing the store).
-//   - 4:  plugins/antigravity/scripts/gate.js (parentExecutable calls /bin/ps
+//   - plugins/antigravity/scripts/gate.js (parentExecutable calls /bin/ps
 //         so it resolves process.ppid even when PATH="").
 //
-// Requirement: work/issue-148/issue.md, work/issue-148/interface.md, and
-// openspec/changes/stop-antigravity-wake-with-the-sidecar/specs/harness-plugins/spec.md.
+// Requirement:
+// openspec/specs/harness-plugins/spec.md.
 // Node 26 built-ins only; all scratch files stay under <repo>/.tmp via scratch(t).
 
 import { test } from 'node:test';
@@ -432,9 +432,9 @@ function assertOneUncertainLogLine(lines, { bot, chat, secrets }) {
   );
 }
 
-// ============================================================ Point 1a: Antigravity run-node.sh
+// ============================================================ Antigravity run-node.sh
 
-test('issue-148.1a run-node.sh reads node-path and prepends gcloud-dir under empty and non-empty PATH, with spaces, CRLF, ignored 2nd line, and no trailing colon', posixOnly, (t) => {
+test('run-node.sh reads node-path and prepends gcloud-dir under empty and non-empty PATH, with spaces, CRLF, ignored 2nd line, and no trailing colon', posixOnly, (t) => {
   assert.ok(REAL_MAJOR >= 26, `set-up: Node >= 26 (got ${process.version})`);
   const s = scratch(t, 'issue148-runnode-gcloud-');
   const home = path.join(s.dir, 'home');
@@ -474,7 +474,7 @@ test('issue-148.1a run-node.sh reads node-path and prepends gcloud-dir under emp
   assert.equal(outNoNl.path, gcloudDir);
 });
 
-test('issue-148.1a run-node.sh leaves PATH unchanged when gcloud-dir is missing, empty, CRLF-only, relative (even matching cwd), nonexistent, or a regular file', posixOnly, (t) => {
+test('run-node.sh leaves PATH unchanged when gcloud-dir is missing, empty, CRLF-only, relative (even matching cwd), nonexistent, or a regular file', posixOnly, (t) => {
   const s = scratch(t, 'issue148-runnode-badgcloud-');
   const cwdWithSdk = path.join(s.dir, 'cwd-with-sdk');
   const cwdWithoutSdk = path.join(s.dir, 'cwd-without-sdk');
@@ -527,7 +527,7 @@ test('issue-148.1a run-node.sh leaves PATH unchanged when gcloud-dir is missing,
   }
 });
 
-test('issue-148.1a run-node.sh ignores relative, missing, empty, CRLF-only, directory, non-executable, non-numeric, or <26 node-path entries and falls through to PATH', posixOnly, (t) => {
+test('run-node.sh ignores relative, missing, empty, CRLF-only, directory, non-executable, non-numeric, or <26 node-path entries and falls through to PATH', posixOnly, (t) => {
   const s = scratch(t, 'issue148-runnode-badnode-');
   const cwdWithNode = path.join(s.dir, 'cwd-with-node');
   fs.mkdirSync(cwdWithNode, { recursive: true });
@@ -578,7 +578,7 @@ test('issue-148.1a run-node.sh ignores relative, missing, empty, CRLF-only, dire
   }
 });
 
-test('issue-148.1a a node binary inside gcloud-dir does not hijack Node selection in run-node.sh', posixOnly, (t) => {
+test('a node binary inside gcloud-dir does not hijack Node selection in run-node.sh', posixOnly, (t) => {
   const s = scratch(t, 'issue148-runnode-hijack-');
   const decoy = fakeNode(s, 'gcloud-with-node', '28.0.0', { mark: null });
   const recorded = fakeNode(s, 'recorded-26', '26.1.0', { mark: 'recorded' });
@@ -608,7 +608,7 @@ test('issue-148.1a a node binary inside gcloud-dir does not hijack Node selectio
   assert.equal(out2.path, `${decoy.dir}:${basePath}`, 'gcloud-dir still prepended to launched PATH');
 });
 
-test('issue-148.1a run-node.sh does not expand PATH globs (*) and skips a directory named node', posixOnly, (t) => {
+test('run-node.sh does not expand PATH globs (*) and skips a directory named node', posixOnly, (t) => {
   const s = scratch(t, 'issue148-runnode-glob-');
   const home = path.join(s.dir, 'home');
   fs.mkdirSync(home, { recursive: true });
@@ -629,9 +629,9 @@ test('issue-148.1a run-node.sh does not expand PATH globs (*) and skips a direct
   assert.equal(JSON.parse(r.stdout).mark, 'safe-node');
 });
 
-// ============================================================ Point 1b: Antigravity sidecar start.sh
+// ============================================================ Antigravity sidecar start.sh
 
-test('issue-148.1b start.sh under empty PATH="" reads node-path and gcloud-dir (spaces, CRLF, no head/tr) and sets PATH=<gcloud-dir> with no trailing colon', posixOnly, (t) => {
+test('start.sh under empty PATH="" reads node-path and gcloud-dir (spaces, CRLF, no head/tr) and sets PATH=<gcloud-dir> with no trailing colon', posixOnly, (t) => {
   const s = scratch(t, 'issue148-startsh-empty-');
   const home = path.join(s.dir, 'home');
   const cfg = agyConfigDir(home);
@@ -684,7 +684,7 @@ test('issue-148.1b start.sh under empty PATH="" reads node-path and gcloud-dir (
   assert.equal(JSON.parse(fs.readFileSync(captureFile, 'utf8')).path, gcloudDir);
 });
 
-test('issue-148.1b start.sh leaves PATH unchanged when gcloud-dir is missing, empty, CRLF-only, relative (even matching cwd), nonexistent, or a regular file', posixOnly, (t) => {
+test('start.sh leaves PATH unchanged when gcloud-dir is missing, empty, CRLF-only, relative (even matching cwd), nonexistent, or a regular file', posixOnly, (t) => {
   const s = scratch(t, 'issue148-startsh-badgcloud-');
   const cwdWithSdk = path.join(s.dir, 'cwd-with-sdk');
   fs.mkdirSync(path.join(cwdWithSdk, 'SDK bin'), { recursive: true });
@@ -729,7 +729,7 @@ test('issue-148.1b start.sh leaves PATH unchanged when gcloud-dir is missing, em
   }
 });
 
-test('issue-148.1b start.sh ignores relative node-path (even matching cwd) and waits cleanly until SIGTERM; absolute path contrast executes immediately', posixOnly, async (t) => {
+test('start.sh ignores relative node-path (even matching cwd) and waits cleanly until SIGTERM; absolute path contrast executes immediately', posixOnly, async (t) => {
   const s = scratch(t, 'issue148-startsh-relnode-');
   const cwdWithNode = path.join(s.dir, 'cwd-with-node');
   fs.mkdirSync(cwdWithNode, { recursive: true });
@@ -784,7 +784,7 @@ test('issue-148.1b start.sh ignores relative node-path (even matching cwd) and w
   assert.notEqual(relNode.file, absNode.file);
 });
 
-test('issue-148.1b start.sh exits 0 immediately without running node-path or touching ~/.heyfleet when any ORCA_* var (including empty ORCA_X="" and non-shell names ORCA_A-B=1, ORCA_A.B=1) is set under empty PATH=""', posixOnly, async (t) => {
+test('start.sh exits 0 immediately without running node-path or touching ~/.heyfleet when any ORCA_* var (including empty ORCA_X="" and non-shell names ORCA_A-B=1, ORCA_A.B=1) is set under empty PATH=""', posixOnly, async (t) => {
   const s = scratch(t, 'issue148-startsh-orca-empty-');
   const home = path.join(s.dir, 'home');
   const ranMarker = path.join(s.dir, 'node-ran.json');
@@ -856,7 +856,7 @@ test('issue-148.1b start.sh exits 0 immediately without running node-path or tou
   assert.equal(fs.existsSync(ranMarker), true, 'without any ORCA_* var under PATH="", node-path ran');
 });
 
-test('issue-148.1b start.sh when not set up under empty PATH="" logs 1 line, stays alive without spinning, and exits 0 on SIGTERM', posixOnly, async (t) => {
+test('start.sh when not set up under empty PATH="" logs 1 line, stays alive without spinning, and exits 0 on SIGTERM', posixOnly, async (t) => {
   const s = scratch(t, 'issue148-startsh-nosetup-empty-');
   const home = path.join(s.dir, 'home');
   fs.mkdirSync(home, { recursive: true });
@@ -889,9 +889,9 @@ test('issue-148.1b start.sh when not set up under empty PATH="" logs 1 line, sta
   assert.equal(code, 0, `exit 0 on SIGTERM; stderr: ${stderr}`);
 });
 
-// ============================================================ Point 2: Tool server lease release on stdin EOF
+// ============================================================ Tool server lease release on stdin EOF
 
-test('issue-148.2 startAntigravityToolServer releases transient lease AT ONCE on stdin EOF during slow send, keeps store open until closed, and late publish writes nothing', { timeout: 30_000 }, async (t) => {
+test('startAntigravityToolServer releases transient lease AT ONCE on stdin EOF during slow send, keeps store open until closed, and late publish writes nothing', { timeout: 30_000 }, async (t) => {
   const { startAntigravityToolServer } = await loadServer();
   const { ticketFor } = await loadPreToolUse();
 
@@ -1000,7 +1000,7 @@ test('issue-148.2 startAntigravityToolServer releases transient lease AT ONCE on
   }
 });
 
-test('issue-148.2 restarted sidecar takes the lease released on tool-server EOF and drains the pending send while store stays open', { timeout: 30_000 }, async (t) => {
+test('restarted sidecar takes the lease released on tool-server EOF and drains the pending send while store stays open', { timeout: 30_000 }, async (t) => {
   const { startAntigravityToolServer } = await loadServer();
   const { startAntigravityMailroom } = await loadMailroom();
   const { ticketFor } = await loadPreToolUse();
@@ -1102,7 +1102,7 @@ test('issue-148.2 restarted sidecar takes the lease released on tool-server EOF 
   }
 });
 
-test('issue-148.2 startAntigravityToolServer cancels leaseRetryMs timer on stdin EOF and never acquires the lease after EOF', { timeout: 30_000 }, async (t) => {
+test('startAntigravityToolServer cancels leaseRetryMs timer on stdin EOF and never acquires the lease after EOF', { timeout: 30_000 }, async (t) => {
   const { startAntigravityToolServer } = await loadServer();
   const { ticketFor } = await loadPreToolUse();
 
@@ -1194,9 +1194,9 @@ test('issue-148.2 startAntigravityToolServer cancels leaseRetryMs timer on stdin
   }
 });
 
-// ============================================================ Point 3: Waker & Sidecar stop
+// ============================================================ Waker & Sidecar stop
 
-test('issue-148.3a agentapiSender respects { signal }: pre-aborted returns unknown without running; aborting kills SIGTERM-trapping child with SIGKILL and reaps it', posixOnly, async (t) => {
+test('agentapiSender respects { signal }: pre-aborted returns unknown without running; aborting kills SIGTERM-trapping child with SIGKILL and reaps it', posixOnly, async (t) => {
   const { agentapiSender } = await loadWaker();
   const s = scratch(t, 'issue148-agentapi-sig-');
 
@@ -1252,7 +1252,7 @@ test('issue-148.3a agentapiSender respects { signal }: pre-aborted returns unkno
   assert.equal(fs.existsSync(surrogate.markerFile), false, 'child never completed its sleep');
 });
 
-test('issue-148.3a conversationChecker respects { signal } and aborts an in-flight fetch promptly', { timeout: 15_000 }, async () => {
+test('conversationChecker respects { signal } and aborts an in-flight fetch promptly', { timeout: 15_000 }, async () => {
   const { conversationChecker } = await loadWaker();
 
   const fetchEntered = deferred();
@@ -1297,7 +1297,7 @@ test('issue-148.3a conversationChecker respects { signal } and aborts an in-flig
   assert.equal(okRes.status, 'open');
 });
 
-test('issue-148.3a wakeDue passes { signal } only when provided, stops before second chat, and records nothing when aborted during checkChat', async (t) => {
+test('wakeDue passes { signal } only when provided, stops before second chat, and records nothing when aborted during checkChat', async (t) => {
   const { wakeDue, CHANNEL } = await loadWaker();
 
   // 1) Signal argument forwarding vs omission
@@ -1430,7 +1430,7 @@ test('issue-148.3a wakeDue passes { signal } only when provided, stops before se
   }
 });
 
-test('issue-148.3a startAntigravityWaker.stop() returns a Promise that aborts and waits for the in-flight SIGTERM-trapping child to be killed and reaped', posixOnly, async (t) => {
+test('startAntigravityWaker.stop() returns a Promise that aborts and waits for the in-flight SIGTERM-trapping child to be killed and reaped', posixOnly, async (t) => {
   const { startAntigravityWaker, agentapiSender, CHANNEL } = await loadWaker();
   const s = scratch(t, 'issue148-waker-stop-');
   const surrogate = makeHangingAgentapiSurrogate(t, s, 'waker-direct');
@@ -1514,7 +1514,7 @@ test('issue-148.3a startAntigravityWaker.stop() returns a Promise that aborts an
   }
 });
 
-test('issue-148.3b startAntigravityMailroom.stop() kills & reaps in-flight SIGTERM-trapping wake child, keeps unknown outcome, skips second chat, logs 1 line, and releases lease', posixOnly, async (t) => {
+test('startAntigravityMailroom.stop() kills & reaps in-flight SIGTERM-trapping wake child, keeps unknown outcome, skips second chat, logs 1 line, and releases lease', posixOnly, async (t) => {
   const { startAntigravityMailroom } = await loadMailroom();
   const { agentapiSender, CHANNEL } = await loadWaker();
   const { preInvocationFor } = await loadPreInvocation();
@@ -1627,7 +1627,7 @@ test('issue-148.3b startAntigravityMailroom.stop() kills & reaps in-flight SIGTE
   }
 });
 
-test('issue-148.3b startAntigravityMailroom.stop() releases the lease AT ONCE while wake round is in flight, and late-settling sendMessage (unknown or false) writes nothing (plus fast-exit contrast)', { timeout: 30_000 }, async (t) => {
+test('startAntigravityMailroom.stop() releases the lease AT ONCE while wake round is in flight, and late-settling sendMessage (unknown or false) writes nothing (plus fast-exit contrast)', { timeout: 30_000 }, async (t) => {
   const { startAntigravityMailroom } = await loadMailroom();
   const { agentapiSender, CHANNEL } = await loadWaker();
 
@@ -1795,7 +1795,7 @@ test('issue-148.3b startAntigravityMailroom.stop() releases the lease AT ONCE wh
   }
 });
 
-test('issue-148.3b startAntigravityMailroom.stop() releases lease within 1 s and resolves within ~5 s when wake child spawns a descendant holding stdout/stderr open', posixOnly, async (t) => {
+test('startAntigravityMailroom.stop() releases lease within 1 s and resolves within ~5 s when wake child spawns a descendant holding stdout/stderr open', posixOnly, async (t) => {
   const { startAntigravityMailroom } = await loadMailroom();
   const { agentapiSender, CHANNEL } = await loadWaker();
   const { preInvocationFor } = await loadPreInvocation();
@@ -1956,9 +1956,9 @@ test('issue-148.3b startAntigravityMailroom.stop() releases lease within 1 s and
   }
 });
 
-// ============================================================ Point 4: /bin/ps in Antigravity gate
+// ============================================================ /bin/ps in Antigravity gate
 
-test('issue-148.4 Antigravity gate parentExecutable(process.ppid) resolves under empty PATH="" and still returns null for invalid/exited pids', posixOnly, (t) => {
+test('Antigravity gate parentExecutable(process.ppid) resolves under empty PATH="" and still returns null for invalid/exited pids', posixOnly, (t) => {
   const s = scratch(t, 'issue148-agy-gate-');
   const probe = path.join(s.dir, 'probe.mjs');
   const exitedPid = spawnSync(REAL_NODE, ['-e', '']).pid;

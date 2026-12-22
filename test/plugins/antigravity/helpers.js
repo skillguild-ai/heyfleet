@@ -1,4 +1,4 @@
-// Shared helpers for the Antigravity plugin tests (issue 31, task 22).
+// Shared helpers for the Antigravity plugin tests.
 // Not a test file (no .test.js suffix). Node 26 built-ins only.
 //
 // - pluginDir: plugins/antigravity, the folder `agy plugin install` installs.
@@ -44,7 +44,7 @@ export const loadServer = () => load(path.join(scriptsDir, 'server.js'));
 export const loadWaker = () => load(path.join(sidecarDir, 'waker.js'));
 export const loadMailroom = () => load(path.join(sidecarDir, 'main.js'));
 
-// Antigravity desktop app markers (design.md "Spike: Antigravity app").
+// Antigravity desktop app markers.
 export const APP_LS = '/Applications/Antigravity.app/Contents/Resources/bin/language_server';
 export const APP_TRANSCRIPT = '/Users/someone/.gemini/antigravity/brain/conv-1/.system_generated/logs/transcript.jsonl';
 export const CLI_TRANSCRIPT = '/Users/someone/.gemini/antigravity-cli/brain/conv-1/.system_generated/logs/transcript.jsonl';

@@ -1,10 +1,9 @@
-// Tests for issue 16.1, the Codex plugin's layout: the manifest facts that
-// Codex needs to load it (what the spike of task 3 saw Codex accept or refuse).
-// Requirement: work/issue-16-codex/interface.md R6.
-// Spec: design.md "Codex app spike (task 3, 2026-12-19)": hooks found only
+// Tests of the Codex plugin's layout: the manifest facts that
+// Codex needs to load it (what a test on 2026-12-19 saw Codex accept or refuse).
+// Seen in that test: hooks found only
 //   when extensions.com.openai.hooks names ./hooks/hooks.json; a tool server
-//   command must be "a bare executable name or a contained ./ path";
-//   specs/harness-plugins/spec.md "A skill that teaches the habit".
+//   command must be "a bare executable name or a contained ./ path".
+// Spec: openspec/specs/harness-plugins/spec.md "A skill that teaches the habit".
 // The hook command and the server command themselves are run in
 // hint.test.js and server.test.js; here only what Codex reads to find them.
 
@@ -22,7 +21,7 @@ const inside = (dir, file) => {
   return rel !== '' && !rel.startsWith('..') && !path.isAbsolute(rel);
 };
 
-test('R6 plugin.json names heyfleet and its hooks key resolves to the hooks file inside the plugin', () => {
+test('plugin.json names heyfleet and its hooks key resolves to the hooks file inside the plugin', () => {
   const manifest = readJson(path.join(pluginDir, 'plugin.json'));
   assert.equal(manifest.name, 'heyfleet');
   const hooksRef = manifest.extensions?.['com.openai']?.hooks;
@@ -32,7 +31,7 @@ test('R6 plugin.json names heyfleet and its hooks key resolves to the hooks file
   assert.ok(fs.statSync(hooksFile).isFile(), 'the hooks file exists');
 });
 
-test('R6 hooks.json has one UserPromptSubmit command hook whose plugin paths exist', () => {
+test('hooks.json has one UserPromptSubmit command hook whose plugin paths exist', () => {
   const hooks = readJson(path.join(pluginDir, 'hooks', 'hooks.json'));
   const groups = hooks.hooks?.UserPromptSubmit;
   assert.ok(Array.isArray(groups) && groups.length > 0, 'a UserPromptSubmit entry');
@@ -50,7 +49,7 @@ test('R6 hooks.json has one UserPromptSubmit command hook whose plugin paths exi
   }
 });
 
-test('R6 mcp.json starts heyfleet over stdio with a ./ command inside the plugin that exists and can run', () => {
+test('mcp.json starts heyfleet over stdio with a ./ command inside the plugin that exists and can run', () => {
   const mcp = readJson(path.join(pluginDir, 'mcp.json'));
   const entry = mcp.mcpServers?.['heyfleet'];
   assert.ok(entry, 'a heyfleet server');
@@ -68,7 +67,7 @@ test('R6 mcp.json starts heyfleet over stdio with a ./ command inside the plugin
   }
 });
 
-test('R6 the repo marketplace names heyfleet with one plugin heyfleet whose source is the Codex plugin folder', () => {
+test('the repo marketplace names heyfleet with one plugin heyfleet whose source is the Codex plugin folder', () => {
   const market = readJson(path.join(repoRoot, '.agents', 'plugins', 'marketplace.json'));
   assert.equal(market.name, 'heyfleet');
   assert.equal(market.plugins.length, 1);
@@ -80,7 +79,7 @@ test('R6 the repo marketplace names heyfleet with one plugin heyfleet whose sour
   assert.equal(readJson(path.join(folder, 'plugin.json')).name, plugin.name, 'the folder holds the plugin of that name');
 });
 
-test('R6 the skill file has name and description frontmatter', () => {
+test('the skill file has name and description frontmatter', () => {
   const text = fs.readFileSync(path.join(pluginDir, 'skills', 'heyfleet', 'SKILL.md'), 'utf8');
   const match = /^---\r?\n([\s\S]*?)\r?\n---\r?\n/.exec(text);
   assert.ok(match, 'frontmatter between --- lines at the top');
@@ -96,9 +95,9 @@ test('R6 the skill file has name and description frontmatter', () => {
   assert.ok(text.slice(match[0].length).trim().length > 0, 'a body after the frontmatter');
 });
 
-// ------------------------------------------------------------ review round 1 of PR 39
+// ------------------------------------------------------------ the PreToolUse hook and the skill's front matter
 
-// Issue 43 (work/issue-43-chat-identity/interface.md "Codex plugin"): the
+// Which chat calls: the
 // PostToolUse entry (scripts/bind.js) is gone; a PreToolUse command hook,
 // with a matcher that selects the heyfleet whoami, inbox and send tools,
 // runs scripts/chat.js through the launcher. The command itself is run in
@@ -131,8 +130,8 @@ test('hooks.json has one PreToolUse command hook whose matcher selects the heyfl
   }
 });
 
-// interface-round2.md R10: the skill's front matter is strict YAML.
-test('R10 the skill front matter parses as strict YAML with string name and description', () => {
+// The skill's front matter is strict YAML.
+test('the skill front matter parses as strict YAML with string name and description', () => {
   const text = fs.readFileSync(path.join(pluginDir, 'skills', 'heyfleet', 'SKILL.md'), 'utf8');
   const match = /^---\r?\n([\s\S]*?)\r?\n---\r?\n/.exec(text);
   assert.ok(match, 'front matter between --- lines at the top');

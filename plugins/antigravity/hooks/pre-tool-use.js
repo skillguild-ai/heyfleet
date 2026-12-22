@@ -1,5 +1,4 @@
-// Antigravity PreToolUse ticket hook (issue 31; spike 30, PR 61; design.md
-// "Spike: which Antigravity chat makes a tool call" and "Which chat calls:
+// Antigravity PreToolUse ticket hook (docs/design.md "Which chat calls:
 // the ticket"). Runs after the off-switch. Matches ONLY:
 // - call_mcp_tool with exact ServerName "heyfleet_heyfleet" and ToolName in
 //   {whoami, send, inbox}; or

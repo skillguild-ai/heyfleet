@@ -1,20 +1,19 @@
-// Tests for issue 147, point 2: a named chat of an Orca bot is a route only
+// Tests of the names of a deleted bot: a named chat of an Orca bot is a route only
 // while its bot is in Orca's list. plugins/orca/lib/bots.js GONE_AFTER_LISTS,
 // botWatch, syncHomes; lib/waker.js startWaker({ gone }); bin/mailroom.js
 // startOrcaMailroom({ botsEveryMs, goneAfterLists }).
 //
-// Requirement: issue 147 ("A chat of a deleted Orca bot keeps the notices for
-//   its name") and its interface note, point 2:
+// Requirement: a chat of a deleted Orca bot does not keep the notices for
+//   its name:
 //   - gone(bot, setAt) is true only when the bot was in none of the last
 //     goneAfterLists good lists, that many were seen, and the chat took its
-//     name before the oldest of them was asked for (round 2, point B, after
-//     the review of PR 155);
+//     name before the oldest of them was asked for;
 //   - a bot home that Orca lists counts as listed, also when its bot.json
 //     cannot be read;
 //   - a failed list counts for nothing and changes no row, and the last good
 //     list stays in use;
 //   - a named chat of a bot that is listed stays, open or closed.
-// Spec: specs/harness-plugins/spec.md "Orca plugin is Orca's mailroom" (only a
+// Spec: openspec/specs/harness-plugins/spec.md "Orca plugin is Orca's mailroom" (only a
 //   bot that Orca lists as a bot home counts as an Orca bot; a name that is no
 //   Orca bot goes to the fallback's Home Chat).
 //
@@ -40,7 +39,7 @@ import { scratch, waitFor, sleep } from '../../core/helpers/procs.js';
 import { certs, MINUTE } from '../../core/helpers/messages.js';
 import { fakeGoogle } from '../../core/helpers/google.js';
 import {
-  A, HOUR, notice, KB_ID, BF_ID, OPS_ID, HOME_S, OWN_S, OWN2_S, WORKER_S, BF_S, UNKNOWN_S, FAST, TOKENS,
+  A, HOUR, notice, KB_ID, HELPER_ID, OPS_ID, HOME_S, OWN_S, OWN2_S, WORKER_S, HELPER_S, UNKNOWN_S, FAST, TOKENS,
   makeBotFolder, botPath, psOf, botHome, ownChat, fakeOrcaBin, terminals, orcaStore, writeOrcaIdentity,
   messageState, leaseHolder, within,
 } from './helpers.js';
@@ -245,7 +244,7 @@ test('startWaker gives gone to its home sync: the chat of a deleted bot loses it
   const ctx = orcaStore(s, home, { base });
   const bots = new Map([
     ['kb', makeBotFolder(home, 'kb', KB_ID)],
-    ['bot-father', makeBotFolder(home, 'bot-father', BF_ID)],
+    ['shop-helper', makeBotFolder(home, 'shop-helper', HELPER_ID)],
   ]);
   setChat(ctx.store, { chat: GONE_S, bot: 'gone', name: 'review', now: base });
   setChat(ctx.store, { chat: OWN_S, bot: 'kb', name: 'review', now: base });
@@ -261,21 +260,21 @@ test('startWaker gives gone to its home sync: the chat of a deleted bot loses it
     getBots: async () => bots,
     gone: (bot) => bot === 'gone',
     everyMs: 10,
-    fallback: 'bot-father',
+    fallback: 'shop-helper',
     log: () => {},
   });
   t.after(() => waker.stop());
   await waitFor(() => messageState(ctx.store, made.id) === 'read', { timeoutMs: 8000, what: 'the notice for gone/review to be delivered' });
   assert.equal(chatIdentity(ctx.store, GONE_S), null, 'the row of gone/review went');
   assert.deepEqual(chatIdentity(ctx.store, OWN_S), { bot: 'kb', name: 'review' }, 'kb/review stays');
-  assert.deepEqual(calls.map((c) => [c.botId, c.chatId]), [[BF_ID, null]], 'once, to the Home Chat of the fallback');
+  assert.deepEqual(calls.map((c) => [c.botId, c.chatId]), [[HELPER_ID, null]], 'once, to the Home Chat of the fallback');
 });
 
 // ------------------------------------------------------------ the whole mailroom
 
 const THROWS = new Error('orca: not running');
 
-// A mailroom over a home whose folders are kb, bot-father (the fallback) and
+// A mailroom over a home whose folders are kb, shop-helper (the fallback) and
 // gone; the named chats kb/review, kb/old and gone/review hold their names since
 // before it starts. answer(i) is Orca's answer to the i-th `worktree ps`
 // (0, 1, …); an Error is thrown. seen[i] is the set of chat ids in `chats` when
@@ -286,9 +285,9 @@ async function mailroom(t, { answer, goneAfterLists = 3, seed = [], goneBotJson 
   const home = path.join(s.dir, 'home');
   const base = Date.now() - MINUTE;
   const ctx = orcaStore(s, home, { base, identity: true });
-  writeOrcaIdentity(home, { config: { fallback: 'bot-father' } });
+  writeOrcaIdentity(home, { config: { fallback: 'shop-helper' } });
   const kb = makeBotFolder(home, 'kb', KB_ID);
-  const bf = makeBotFolder(home, 'bot-father', BF_ID);
+  const helper = makeBotFolder(home, 'shop-helper', HELPER_ID);
   const gone = makeBotFolder(home, 'gone', GONE_ID, { botJson: goneBotJson });
   setChat(ctx.store, { chat: OWN_S, bot: 'kb', name: 'review', now: base }); // open: Orca shows it
   setChat(ctx.store, { chat: OWN2_S, bot: 'kb', name: 'old', now: base }); // closed: Orca shows it nowhere
@@ -296,7 +295,7 @@ async function mailroom(t, { answer, goneAfterLists = 3, seed = [], goneBotJson 
   const made = seed.length ? await ctx.seed(seed, { now: base + 1000 }) : [];
   ctx.lease.release();
 
-  const rows = [botHome(kb.path, 'kb', [ownChat(HOME_S), ownChat(OWN_S)]), botHome(bf.path, 'Bot Father', [ownChat(BF_S)])];
+  const rows = [botHome(kb.path, 'kb', [ownChat(HOME_S), ownChat(OWN_S)]), botHome(helper.path, 'Shop Helper', [ownChat(HELPER_S)])];
   const lists = {
     without: psOf(rows),
     with: psOf([...rows, botHome(gone.path, 'gone', [ownChat(GONE_S)])]),
@@ -357,7 +356,7 @@ test('a bot leaves Orca\'s list for good: the row of gone/review goes, a notice 
   for (const i of [0, 1, 2, 3]) assert.ok(w.seen[i].has(GONE_S), `after ${i} answers the row is still there`);
   const id = await w.publish({ n: 1, toBot: 'gone', toChat: 'review', body: 'the build is done' });
   await waitFor(() => messageState(w.check, id) === 'read', { timeoutMs: 15_000, what: 'the notice for gone/review to be delivered' });
-  assert.deepEqual(w.term.opened.map(mailTo), [{ bot: BF_ID, chat: null }], 'one mail, to the Home Chat of the fallback');
+  assert.deepEqual(w.term.opened.map(mailTo), [{ bot: HELPER_ID, chat: null }], 'one mail, to the Home Chat of the fallback');
   assert.ok(w.orcaBin.body().endsWith('the build is done'), 'with the text of the notice');
   assert.ok(w.holds(OWN_S), 'the open chat kb/review keeps its name');
   assert.ok(w.holds(OWN2_S), 'the closed chat kb/old keeps its name');
@@ -371,7 +370,7 @@ test('a notice that already waits for gone/review reaches the fallback once the 
   });
   const [made] = w.made;
   await waitFor(() => messageState(w.check, made.id) === 'read', { timeoutMs: 10_000, what: 'the waiting notice to be delivered' });
-  assert.deepEqual(w.term.opened.map(mailTo), [{ bot: BF_ID, chat: null }], 'one mail, to the Home Chat of the fallback');
+  assert.deepEqual(w.term.opened.map(mailTo), [{ bot: HELPER_ID, chat: null }], 'one mail, to the Home Chat of the fallback');
   assert.ok(w.orcaBin.body().endsWith('it waited'));
   assert.equal(w.holds(GONE_S), false);
 });

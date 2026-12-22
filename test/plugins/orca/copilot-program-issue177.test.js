@@ -1,10 +1,10 @@
-// Tests for issue 177: plugins/orca/bin/copilot.js as a program, run by a real
+// Tests of plugins/orca/bin/copilot.js as a program, run by a real
 // Node as the Orca plugin's worker runs it: standard input is a pipe that
 // carries nothing; it ends, or SIGTERM comes, and the program gives the lease
 // back and exits 0 within 5 s. Not set up: it exits 0 at once. And the worker
 // with the real program.
 //
-// Requirement: issue 177, boxes 2 (one lease; it is given back) and 4.
+// Requirement: there is one lease, and it is given back; Copilot not set up, or removed later.
 //
 // Each child has a scratch HOME, an empty PATH and a gcloud-dir with a fake
 // gcloud, which records that it ran and then fails (or hangs). With no token no
@@ -215,7 +215,7 @@ test('the worker runs the real program: it takes Copilot\'s lease, though Orca i
   assert.equal(started.length, 1);
 });
 
-// As the review of pull request 178 did it: the set-up under a running child is
+// The set-up under a running child is
 // replaced between two looks of the worker. Its own checks see nothing: the
 // settings are the same and the files are there.
 test('another set-up under the running program: the old store\'s lease is given back and a new program holds the lease of the new store, or works for the new identity', T, async (t) => {

@@ -1,4 +1,4 @@
-// The mailroom lease (design.md "Mailroom: one per identity"): one row in
+// The mailroom lease (docs/design.md "Mailroom: one per identity"): one row in
 // the identity's database with holder, generation and heartbeat.
 //
 // - Take-over is one statement: UPDATE ... SET generation = generation + 1

@@ -1,5 +1,5 @@
-// Offline tests of core/gcloud-tokens.js (issue 7, task 7.1), against a fake gcloud.
-// Written from interface.md and interface-round2.md (which wins), not from the code.
+// Offline tests of core/gcloud-tokens.js, against a fake gcloud.
+// Written from the public interface, not from the code.
 import { test, describe, before, after } from 'node:test';
 import assert from 'node:assert/strict';
 import fs from 'node:fs';

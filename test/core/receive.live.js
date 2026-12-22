@@ -1,4 +1,4 @@
-// Live test of core/receive.js (issue 13, 13.1): one sealed notice from B to A
+// Live test of core/receive.js: one sealed notice from B to A
 // over the real Pub/Sub of HEYFLEET_LIVE_PROJECT, received by A's runInbox.
 // Run only by `npm run test:live`. As pubsub.live.js and directory.live.js do:
 // the owner's gcloud login makes and deletes the test topic and the test
@@ -8,8 +8,8 @@
 // only that, also when a test fails. Tokens come only from core/gcloud-tokens.js
 // and stay in memory: never printed, logged or put into an assertion message.
 // Assertions near a token or a message use fixed text.
-// Spec: specs/message-delivery/spec.md "Stored before acknowledged" and "One
-// road, Google Pub/Sub"; design.md "Mailroom: one per identity" (pull loop),
+// Spec: openspec/specs/message-delivery/spec.md "Stored before acknowledged" and "One
+// road, Google Pub/Sub"; docs/design.md "Mailroom: one per identity" (pull loop),
 // "On each machine" (receive order). Empty pulls prove nothing, so the test
 // waits for the notice itself.
 import { test, before, after } from 'node:test';
@@ -124,7 +124,7 @@ before(async () => {
 
 after(async () => {
   if (!createdTopic && createdSubs.length === 0) return; // this run made nothing
-  // A name can answer 404 for about 10 s after its create (design.md), so a
+  // A name can answer 404 for about 10 s after its create (docs/design.md), so a
   // 404 on DELETE is retried, 1.5 s apart, for up to 60 s.
   for (const name of createdSubs) {
     const end = Date.now() + 60_000;

@@ -1,7 +1,6 @@
-// Independent acceptance tests for issue 120 (task 46):
-// "Setup keeps the project it was given"
+// Independent tests that setup keeps the project it was given.
 //
-// Requirements (from issue.md):
+// Requirements:
 //   1. `setup` refuses a `--project` value that is not a valid Google Cloud
 //      project ID before running gcloud, making any Pub/Sub client/call, or
 //      writing anything (first run and rerun); malformed gcloud active project
@@ -85,7 +84,7 @@ function assertRetryAdvice(problems, { subName, targetProject, forbiddenProjects
 
 // ============================================================ Requirement 1
 
-describe('Issue 120.1: strict GCP project ID validation before gcloud, Pub/Sub, or writes', { skip: SKIP }, () => {
+describe('strict GCP project ID validation before gcloud, Pub/Sub, or writes', { skip: SKIP }, () => {
   const INVALID_PROJECTS = [
     ['slash', 'bad/id'],
     ['uppercase', 'BadProj'],
@@ -110,7 +109,7 @@ describe('Issue 120.1: strict GCP project ID validation before gcloud, Pub/Sub, 
     ['null', null],
   ];
 
-  test('120.1 first run refuses invalid --project before running gcloud, creating Pub/Sub client, or writing', async (t) => {
+  test('first run refuses invalid --project before running gcloud, creating Pub/Sub client, or writing', async (t) => {
     assert.equal(`a${'b'.repeat(29)}c`.length, 31);
     for (const [label, bad] of INVALID_PROJECTS) {
       await t.test(label, async (st) => {
@@ -133,7 +132,7 @@ describe('Issue 120.1: strict GCP project ID validation before gcloud, Pub/Sub, 
     }
   });
 
-  test('120.1 boundary-valid --project IDs (6 chars and 30 chars) are accepted without calling gcloud get-value project', async (t) => {
+  test('boundary-valid --project IDs (6 chars and 30 chars) are accepted without calling gcloud get-value project', async (t) => {
     const valid30 = `a${'0-123456789'.repeat(2)}abcdefz`;
     assert.equal(valid30.length, 30);
 
@@ -157,7 +156,7 @@ describe('Issue 120.1: strict GCP project ID validation before gcloud, Pub/Sub, 
     }
   });
 
-  test('120.1 repeat setup refuses invalid --project before gcloud or Pub/Sub and never falls back to saved or gcloud project', async (t) => {
+  test('repeat setup refuses invalid --project before gcloud or Pub/Sub and never falls back to saved or gcloud project', async (t) => {
     for (const [label, bad] of [
       ['slash', 'bad/id'],
       ['uppercase', 'BadProj'],
@@ -194,7 +193,7 @@ describe('Issue 120.1: strict GCP project ID validation before gcloud, Pub/Sub, 
     }
   });
 
-  test('120.1 first run refuses a malformed active project returned by gcloud config get-value project before Pub/Sub or writes', async (t) => {
+  test('first run refuses a malformed active project returned by gcloud config get-value project before Pub/Sub or writes', async (t) => {
     for (const [label, bad] of [
       ['slash', 'bad/id'],
       ['uppercase', 'BadProj'],
@@ -221,7 +220,7 @@ describe('Issue 120.1: strict GCP project ID validation before gcloud, Pub/Sub, 
     }
   });
 
-  test('120.1 doctor rejects a malformed saved project in config.json without making a Pub/Sub client (with valid contrast)', async (t) => {
+  test('doctor rejects a malformed saved project in config.json without making a Pub/Sub client (with valid contrast)', async (t) => {
     for (const [label, bad] of [
       ['slash', 'bad/id'],
       ['space', 'bad proj'],
@@ -262,7 +261,7 @@ describe('Issue 120.1: strict GCP project ID validation before gcloud, Pub/Sub, 
     }
   });
 
-  test('120.1 CLI setup refuses --project bad/id with exit 1 before gcloud/Pub/Sub/writes, and accepts valid boundary ID', async (t) => {
+  test('CLI setup refuses --project bad/id with exit 1 before gcloud/Pub/Sub/writes, and accepts valid boundary ID', async (t) => {
     const w = world(t);
     w.setGcloud({ project: 'valid-gcloud-proj' });
 
@@ -286,7 +285,7 @@ describe('Issue 120.1: strict GCP project ID validation before gcloud, Pub/Sub, 
 
 // ============================================================ Requirement 2
 
-describe('Issue 120.2: malformed saved project in config.json stops repeat setup without falling through to gcloud', { skip: SKIP }, () => {
+describe('malformed saved project in config.json stops repeat setup without falling through to gcloud', { skip: SKIP }, () => {
   const MALFORMED_SAVED = [
     ['space ("bad proj")', 'bad proj'],
     ['slash ("bad/id")', 'bad/id'],
@@ -299,7 +298,7 @@ describe('Issue 120.2: malformed saved project in config.json stops repeat setup
     ['number', 123456],
   ];
 
-  test('120.2 repeat setup without --project stops in phase 1 and never falls through to a valid gcloud active project', async (t) => {
+  test('repeat setup without --project stops in phase 1 and never falls through to a valid gcloud active project', async (t) => {
     for (const [label, bad] of MALFORMED_SAVED) {
       await t.test(label, async (st) => {
         const w = world(st);
@@ -340,7 +339,7 @@ describe('Issue 120.2: malformed saved project in config.json stops repeat setup
     }
   });
 
-  test('120.2 passing a valid --project on repeat setup repairs a malformed saved project in config.json (API and CLI)', async (t) => {
+  test('passing a valid --project on repeat setup repairs a malformed saved project in config.json (API and CLI)', async (t) => {
     await t.test('setup() repairs malformed saved project when valid --project is passed', async (st) => {
       const w = world(st);
       const first = await run(w, { project: 'proj-a' });
@@ -389,8 +388,8 @@ describe('Issue 120.2: malformed saved project in config.json stops repeat setup
 
 // ============================================================ Requirement 3
 
-describe('Issue 120.3: retry advice after failed topic/subscription change keeps --project', { skip: SKIP }, () => {
-  test('120.3 Phase 1 refusal when switching saved proj-a to --project proj-b keeps --project proj-b for mismatched inbox/dir subscriptions', async (t) => {
+describe('retry advice after failed topic/subscription change keeps --project', { skip: SKIP }, () => {
+  test('Phase 1 refusal when switching saved proj-a to --project proj-b keeps --project proj-b for mismatched inbox/dir subscriptions', async (t) => {
     const cases = [
       {
         label: 'inbox wrong topic (project switch alone)',
@@ -482,7 +481,7 @@ describe('Issue 120.3: retry advice after failed topic/subscription change keeps
     }
   });
 
-  test('120.3 Phase 2 ALREADY_EXISTS race on inbox-<id> in proj-b keeps --project proj-b in retry advice', async (t) => {
+  test('Phase 2 ALREADY_EXISTS race on inbox-<id> in proj-b keeps --project proj-b in retry advice', async (t) => {
     const cases = [
       {
         label: 'inbox ALREADY_EXISTS with wrong topic (project switch alone)',
@@ -535,7 +534,7 @@ describe('Issue 120.3: retry advice after failed topic/subscription change keeps
     }
   });
 
-  test('120.3 positive contrast: repeat setup changing topic on saved proj-a WITHOUT --project does not point at another project, while WITH --project it keeps --project', async (t) => {
+  test('positive contrast: repeat setup changing topic on saved proj-a WITHOUT --project does not point at another project, while WITH --project it keeps --project', async (t) => {
     const w = world(t);
     const first = await run(w, { project: 'proj-a' });
     assert.equal(first.ok, true, JSON.stringify(first.problems));
@@ -580,7 +579,7 @@ describe('Issue 120.3: retry advice after failed topic/subscription change keeps
     });
   });
 
-  test('120.3 CLI setup retry advice on failed switch to --project proj-b prints --project proj-b on stderr and leaves config.json on proj-a', async (t) => {
+  test('CLI setup retry advice on failed switch to --project proj-b prints --project proj-b on stderr and leaves config.json on proj-a', async (t) => {
     const w = world(t);
     assert.equal((await cli(w, ['setup', '--harness', 'codex', '--project', 'proj-a'])).code, 0);
     const { id } = identityFromFile(w.dir('codex'));

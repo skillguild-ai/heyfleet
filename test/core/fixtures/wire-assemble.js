@@ -1,10 +1,10 @@
-// A test-side assembler for the signed bytes of design.md, "Wire format v1".
+// A test-side assembler for the signed bytes of docs/design.md, "Wire format v1".
 // It is written from the table, by the test author, and never imports core/.
 // The fixture builder uses it to write the expected hex; the tests use it to
 // build malformed variants one field at a time. check-encoding-fixtures.py
 // re-assembles every fixture in Python from the same table, as a cross-check.
 //
-// Primitives (design.md): u8; u64 = 8-byte big-endian; bytes = 4-byte
+// Primitives (docs/design.md): u8; u64 = 8-byte big-endian; bytes = 4-byte
 // big-endian length, then the bytes; str = bytes holding UTF-8.
 
 export const u8 = (n) => Buffer.from([n]);
@@ -42,7 +42,7 @@ export function payloadFields(kind, p) {
     case 'rotate':
       return [bytes(p.card), bytes(p.ed25519), bytes(p.mldsa)];
     case 'notice':
-      // issue 43 (task 24): str from bot; str to bot; str to chat (empty when
+      // str from bot; str to bot; str to chat (empty when
       // none); str reply-to (a full address); u8 wake; str body.
       return [str(p.fromBot), str(p.toBot), str(p.toChat), str(p.replyTo), u8(p.wake ? 1 : 0), str(p.body)];
     default:

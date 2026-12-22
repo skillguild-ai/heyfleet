@@ -86,8 +86,8 @@ export function decapsulate(ciphertext, seed) {
   // Differs from draft-11 §5.5 on purpose: when ct_X is a low-order point
   // (the X25519 result is all zeros), OpenSSL refuses the derivation and this
   // throws, where the draft would compute a secret. Such a ct_X cannot come
-  // from §5.4 encapsulation (a fresh key times the base point), and issue 5
-  // requires a modified message to fail, so the throw is kept.
+  // from §5.4 encapsulation (a fresh key times the base point), and a
+  // modified message must fail, so the throw is kept.
   const ssX = diffieHellman({ privateKey: skX, publicKey: x25519Public(ctX) });
   return combiner(ssM, ssX, ctX, pkX);
 }

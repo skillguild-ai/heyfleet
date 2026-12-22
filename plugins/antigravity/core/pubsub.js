@@ -1,5 +1,5 @@
-// Pub/Sub REST over fetch (design.md, "Talking to Google without a library";
-// issue 8). Tokens come from the caller's token helper (core/gcloud-tokens.js)
+// Pub/Sub REST over fetch (docs/design.md, "Talking to Google without a library").
+// Tokens come from the caller's token helper (core/gcloud-tokens.js)
 // for a named account. The token goes only into the Authorization header.
 // Nothing here logs, and no error carries a token, message data, an attribute
 // value or the text of Google's answer.
@@ -13,7 +13,7 @@ export const MAX_PULL_MESSAGES = 50;
 export const ACK_DEADLINE_SECONDS = 60;
 export const RETENTION_SECONDS = 604800; // 7 days
 
-const PULL_TIMEOUT_LIMIT_MS = DEFAULT_TAKEOVER_MS; // the lease expires after 45 s (design.md)
+const PULL_TIMEOUT_LIMIT_MS = DEFAULT_TAKEOVER_MS; // the lease expires after 45 s (docs/design.md)
 const MAX_BACKOFF_MS = 60000;
 
 const RETRYABLE = new Set(['RATE_LIMITED', 'UNAVAILABLE', 'TIMEOUT', 'NETWORK']);
@@ -268,7 +268,7 @@ export function createPubSub({
 
   // guard, when given, runs after the token lookup and before each request,
   // retries included. If it throws, its error propagates at once: no request,
-  // no retry (the mailroom passes its lease check, issue 13).
+  // no retry (the mailroom passes its lease check).
   async function once(op, name, method, path, body, timeout, guard, signal) {
     if (signal?.aborted) throw abortedError(op, name);
     const token = signal
@@ -292,7 +292,7 @@ export function createPubSub({
       if (err?.name === 'TimeoutError') throw new PubSubError('TIMEOUT', `${op} ${name}: no answer within ${timeout} ms`);
       const error = new PubSubError('NETWORK', `${op} ${name}: request failed (${err?.cause?.code ?? err?.name ?? 'error'})`);
       // The cause's code (ENOTFOUND, ECONNREFUSED, ...) tells a publish that
-      // never left this machine from one whose answer was lost (issue 14).
+      // never left this machine from one whose answer was lost.
       error.networkCode = err?.cause?.code;
       throw error;
     }
@@ -361,7 +361,7 @@ export function createPubSub({
     // One attempt only, always. If Google accepted a publish and the reply was
     // lost, a retry here could make a second Pub/Sub message, and a later
     // error would hide the first unknown outcome. The caller (the outbox
-    // drain, issue 9) retries with the same message id, and the receiver drops
+    // drain) retries with the same message id, and the receiver drops
     // a repeat by that id.
     const json = await call('publish', topic, 'POST', `/topics/${encodeURIComponent(topic)}:publish`, body, timeoutMs, 1, guard);
     if (!Array.isArray(json.messageIds)) throw new PubSubError('BAD_RESPONSE', `publish ${topic}: answer has no messageIds`);

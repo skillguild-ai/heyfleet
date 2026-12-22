@@ -1,4 +1,4 @@
-// Live test of core/pubsub.js (issue 8: 8.1 and the 8.2 measurements). Run only
+// Live test of core/pubsub.js, with measurements. Run only
 // by `npm run test:live`. It uses the real Pub/Sub of HEYFLEET_LIVE_PROJECT:
 // the owner's gcloud login makes and deletes the test topic and subscriptions,
 // and the robot account (impersonated) publishes and pulls.
@@ -178,7 +178,7 @@ after(async () => {
   assert.deepEqual(await leftovers('topics', createdTopic ? [TOPIC] : []), [], 'no test topic of this run left');
 }, { timeout: SETUP_TIMEOUT });
 
-// ---------- 8.1 subscription get and create ----------
+// ---------- subscription get and create ----------
 
 test('getSubscription: the filter, a 60 s ack deadline, 7-day retention, no expiry', { timeout: TEST_TIMEOUT }, async () => {
   const sub = await owner.getSubscription(INBOX);
@@ -207,7 +207,7 @@ test('createSubscription of an existing name rejects ALREADY_EXISTS', { timeout:
   );
 });
 
-// ---------- 8.1 publish, filtered pull, acknowledge ----------
+// ---------- publish, filtered pull, acknowledge ----------
 
 test('robot: the filtered pull gets only its own message, intact; acknowledged, repeats are counted', { timeout: TEST_TIMEOUT }, async (t) => {
   const nonce = randomBytes(8).toString('hex');
@@ -249,11 +249,11 @@ test('robot: the filtered pull gets only its own message, intact; acknowledged, 
       if (m.attributes.nonce === nonce) repeats += 1;
     }
   }
-  t.diagnostic(`8.1 repeats of the acknowledged message in 75 s: ${repeats}`);
+  t.diagnostic(`repeats of the acknowledged message in 75 s: ${repeats}`);
   await ackAll(robot, INBOX, again);
 });
 
-// ---------- 8.1 seek ----------
+// ---------- seek ----------
 
 test('seek: after acknowledging, a seek to before the publish brings the message back', { timeout: TEST_TIMEOUT }, async () => {
   const nonce = randomBytes(8).toString('hex');
@@ -275,9 +275,9 @@ test('seek: after acknowledging, a seek to before the publish brings the message
   await ackAll(robot, ALL, again);
 });
 
-// ---------- 8.2 measurements ----------
+// ---------- measurements ----------
 
-test('8.2: how long an empty pull waits (3 pulls, nothing waiting)', { timeout: TEST_TIMEOUT }, async (t) => {
+test('how long an empty pull waits (3 pulls, nothing waiting)', { timeout: TEST_TIMEOUT }, async (t) => {
   const times = [];
   for (let i = 1; i <= 3; i++) {
     const started = Date.now();
@@ -286,13 +286,13 @@ test('8.2: how long an empty pull waits (3 pulls, nothing waiting)', { timeout: 
     times.push(ms);
     assert.ok(got.length === 0, 'no unexpected messages on the empty subscription');
     assert.ok(ms <= PULL_TIMEOUT_MS + 5000, 'the pull returned within the pull timeout');
-    t.diagnostic(`8.2 empty pull ${i}: ${ms} ms`);
+    t.diagnostic(`empty pull ${i}: ${ms} ms`);
   }
   const sorted = [...times].sort((a, b) => a - b);
-  t.diagnostic(`8.2 empty pull: min ${sorted[0]} ms, median ${sorted[1]} ms, max ${sorted[2]} ms`);
+  t.diagnostic(`empty pull: min ${sorted[0]} ms, median ${sorted[1]} ms, max ${sorted[2]} ms`);
 });
 
-test('8.2: end-to-end delivery time, publish to pull (3 messages)', { timeout: TEST_TIMEOUT }, async (t) => {
+test('end-to-end delivery time, publish to pull (3 messages)', { timeout: TEST_TIMEOUT }, async (t) => {
   const times = [];
   // Each pull's batch is stamped in that pull's own fulfilment handler, so the
   // time is when the batch came back, not when this loop got round to it.
@@ -326,8 +326,8 @@ test('8.2: end-to-end delivery time, publish to pull (3 messages)', { timeout: T
     await ackAll(robotOnce, E2E, seen);
     assert.ok(arrivedMs !== undefined, 'the message arrived within 60 s');
     times.push(arrivedMs);
-    t.diagnostic(`8.2 delivery ${i}: publish call ${publishMs} ms, publish start to pull return ${arrivedMs} ms`);
+    t.diagnostic(`delivery ${i}: publish call ${publishMs} ms, publish start to pull return ${arrivedMs} ms`);
   }
   const sorted = [...times].sort((a, b) => a - b);
-  t.diagnostic(`8.2 delivery: min ${sorted[0]} ms, median ${sorted[1]} ms, max ${sorted[2]} ms`);
+  t.diagnostic(`delivery: min ${sorted[0]} ms, median ${sorted[1]} ms, max ${sorted[2]} ms`);
 });

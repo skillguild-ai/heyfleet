@@ -1,26 +1,21 @@
-// Tests for issue #13 (13.2), rewritten for issue 43 (task 24): announcements
-// and reading per receiving chat, core/notices.js.
-// Spec: design.md "Mailroom: one per identity", the normative rules under the
+// Tests of announcements and reading per receiving chat, core/notices.js.
+// Spec: docs/design.md "Mailroom: one per identity", the normative rules under the
 //   wake table (check again that the notice is unread, unexpired and from a
 //   friend; claim the (message, chat) pair in one statement so each notice is
 //   announced at most once per chat; it stays unread until read; delivery
 //   attempts counted per message, receiving chat and channel), "Chat
 //   identity, routing and reply-to (2026-12-19)" (routing done again at each
 //   announcement and each read; v1 rows with no chat name route to home).
-// specs/message-delivery/spec.md: "Routing on the receiving side" (named
+// openspec/specs/message-delivery/spec.md: "Routing on the receiving side" (named
 //   chat; no chat name or a chat nobody holds; bot nobody set up; only a named
-//   chat set up; set up later; no Bot Father either), "Bots are told by a fixed
+//   chat set up; set up later; no fallback chat either), "Bots are told by a fixed
 //   hint" ("heyfleet: N unread for <bot>"; chat with no identity; two chats of
 //   one bot), "Reading a notice" (expiry and current friendship checked again
 //   at read; friend removed after storing).
-// specs/secure-messages/spec.md: "No duplicates, nothing stale".
-// Interface: work/issue-43-chat-identity/interface.md "core/notices.js — per
-//   receiving chat" and "core/chats.js".
-//
-// Issue 43 replaced the per-bot calls (listUnread/claimAnnouncements/readInbox
-// by `bot`, attempts without a chat) with per-chat ones; the old per-bot tests
-// were rewritten here, and "another chat of the same bot can still claim the
-// same notices" was dropped: only the chat the routing picks is told now.
+// openspec/specs/secure-messages/spec.md: "No duplicates, nothing stale".
+// Under test: core/notices.js and core/chats.js. listUnread,
+//   claimAnnouncements, readInbox and the attempts work per chat: only the
+//   chat the routing picks is told, not another chat of the same bot.
 //
 // Notices are seeded through receiveBatch (the real path), with the sender
 // made a friend through core/friends.js; chats take their identity through
@@ -50,7 +45,7 @@ const chats = () => import('../../core/chats.js');
 // Chat ids as a harness gives them.
 const HOME = 'chat-kb-home';
 const REVIEW = 'chat-kb-review';
-const BF = 'chat-bot-father';
+const FALLBACK = 'chat-fallback-home';
 const KX = 'chat-kx-home';
 const TEMP = 'chat-temporary';
 
@@ -134,7 +129,7 @@ test('hintText is "heyfleet: N unread for <bot>"', () => {
 
 // ============================================================ listUnread
 
-// interface listUnread: current notices routed to the chat, oldest first, Notice shape with toChat and replyTo.
+// listUnread: current notices routed to the chat, oldest first, Notice shape with toChat and replyTo.
 test('listUnread gives the notices routed to the chat, oldest first by created then message id, each a full Notice with toChat and replyTo', async (t) => {
   const ctx = await friendSetup(t);
   const a = noticeOf({ n: 5, created: T0 + 1 });
@@ -153,9 +148,9 @@ test('listUnread gives each chat only the notices routed to it', async (t) => {
   assert.deepEqual(ids(notices.listUnread(ctx.store, { chat: 'chat-reviewer', now: LATER })), [toReviewer.id]);
 });
 
-// spec "Chat with no identity" / interface: a chat with no identity gets [].
+// spec "Chat with no identity": a chat with no identity gets [].
 test('listUnread for a chat with no identity is empty, while the chat holding the pair sees the notice', async (t) => {
-  const ctx = await friendSetup(t, [[HOME, 'kb'], [BF, 'bot-father']]);
+  const ctx = await friendSetup(t, [[HOME, 'kb'], [FALLBACK, 'main']]);
   await seed(ctx, [noticeOf({ n: 1 }), noticeOf({ n: 2, toBot: 'kx' })]);
   assert.deepEqual(notices.listUnread(ctx.store, { chat: TEMP, now: LATER }), []);
   assert.equal(notices.listUnread(ctx.store, { chat: HOME, now: LATER }).length, 1);
@@ -188,7 +183,7 @@ test('listUnread keeps a notice 1 ms before its expiry and drops it at its expir
   assert.deepEqual(notices.listUnread(ctx.store, { chat: HOME, now: T0 + HOUR }), []);
 });
 
-// interface "current": the sender is a friend now.
+// "current": the sender is a friend now.
 test('listUnread drops a notice whose sender was removed after it was stored', async (t) => {
   const ctx = await friendSetup(t);
   const a = noticeOf({ n: 1 });
@@ -198,7 +193,7 @@ test('listUnread drops a notice whose sender was removed after it was stored', a
   assert.deepEqual(notices.listUnread(ctx.store, { chat: HOME, now: LATER }), []);
 });
 
-// interface "current": created after that friend's last removal.
+// "current": created after that friend's last removal.
 test('after a remove and a new add, a notice created before the removal stays hidden; a newer one is listed', async (t) => {
   const ctx = await friendSetup(t);
   const old = noticeOf({ n: 1, created: T0 + 1 });
@@ -210,7 +205,7 @@ test('after a remove and a new add, a notice created before the removal stays hi
   assert.deepEqual(notices.listUnread(ctx.store, { chat: HOME, now: T0 + 6 * MINUTE }), [fresh.expected]);
 });
 
-// interface Notice.accountOutcome: the outcome stored at receive.
+// Notice.accountOutcome: the outcome stored at receive.
 test('listUnread gives the account outcome stored at receive', async (t) => {
   const ctx = await friendSetup(t);
   const a = noticeOf({
@@ -222,7 +217,7 @@ test('listUnread gives the account outcome stored at receive', async (t) => {
   assert.deepEqual(notices.listUnread(ctx.store, { chat: HOME, now: LATER }), [a.expected]);
 });
 
-// interface-round3.md part 8: fromAddress is the value stored at receipt. (Row-level: no API removes a card.)
+// fromAddress is the value stored at receipt. (Row-level: no API removes a card.)
 test("listUnread keeps the fromAddress stored at receipt after the sender's card row is gone", async (t) => {
   const ctx = await friendSetup(t);
   const a = noticeOf({ n: 1 });
@@ -256,63 +251,63 @@ test('No chat name, or a chat name nobody holds: the chat holding kb/home is tol
 
 // spec "Name nobody set up": the default fallback's home (main) is told, and sees the addressee kx.
 test("Name nobody set up: the chat holding main/home is told with its own name's hint, and the notice keeps the addressee kx", async (t) => {
-  const ctx = await friendSetup(t, [[HOME, 'kb'], [BF, 'main']]);
+  const ctx = await friendSetup(t, [[HOME, 'kb'], [FALLBACK, 'main']]);
   const a = noticeOf({ n: 1, toBot: 'kx' });
   await seed(ctx, [a]);
-  assert.deepEqual(notices.claimAnnouncements(ctx.store, { chat: BF, now: LATER }), { claimed: 1, unread: 1, hint: 'heyfleet: 1 unread for main' });
-  const read = notices.readInbox(ctx.store, { chat: BF, now: LATER });
+  assert.deepEqual(notices.claimAnnouncements(ctx.store, { chat: FALLBACK, now: LATER }), { claimed: 1, unread: 1, hint: 'heyfleet: 1 unread for main' });
+  const read = notices.readInbox(ctx.store, { chat: FALLBACK, now: LATER });
   assert.deepEqual(read, [a.expected]);
   assert.equal(read[0].toBot, 'kx');
   assert.equal(stateOf(ctx.store, a.id), 'read');
 });
 
-// interface: botFather alias still works; default fallback is 'main' (task 29).
-test('the Bot Father name comes from the botFather option', async (t) => {
-  const ctx = await friendSetup(t, [['chat-boss', 'boss'], [BF, 'main']]);
+// Each call takes the fallback; the default is 'main'.
+test('the fallback name comes from the fallback option', async (t) => {
+  const ctx = await friendSetup(t, [['chat-boss', 'boss'], [FALLBACK, 'main']]);
   const a = noticeOf({ n: 1, toBot: 'kx' });
   await seed(ctx, [a]);
-  assert.deepEqual(ids(notices.listUnread(ctx.store, { chat: 'chat-boss', botFather: 'boss', now: LATER })), [a.id]);
-  assert.deepEqual(notices.listUnread(ctx.store, { chat: BF, botFather: 'boss', now: LATER }), []);
-  assert.deepEqual(ids(notices.listUnread(ctx.store, { chat: BF, now: LATER })), [a.id], 'default: main');
+  assert.deepEqual(ids(notices.listUnread(ctx.store, { chat: 'chat-boss', fallback: 'boss', now: LATER })), [a.id]);
+  assert.deepEqual(notices.listUnread(ctx.store, { chat: FALLBACK, fallback: 'boss', now: LATER }), []);
+  assert.deepEqual(ids(notices.listUnread(ctx.store, { chat: FALLBACK, now: LATER })), [a.id], 'default: main');
   assert.deepEqual(
-    notices.claimAnnouncements(ctx.store, { chat: 'chat-boss', botFather: 'boss', now: LATER }),
+    notices.claimAnnouncements(ctx.store, { chat: 'chat-boss', fallback: 'boss', now: LATER }),
     { claimed: 1, unread: 1, hint: 'heyfleet: 1 unread for boss' },
   );
-  assert.deepEqual(notices.readInbox(ctx.store, { chat: BF, botFather: 'boss', now: LATER }), []);
+  assert.deepEqual(notices.readInbox(ctx.store, { chat: FALLBACK, fallback: 'boss', now: LATER }), []);
   assert.equal(stateOf(ctx.store, a.id), 'unread', "another fallback's chat read nothing");
 });
 
 // spec "Only a named chat set up".
 test('Only a named chat set up: kb/review gets the named notice, the fallback the bare one', async (t) => {
-  const ctx = await friendSetup(t, [[REVIEW, 'kb', 'review'], [BF, 'main']]);
+  const ctx = await friendSetup(t, [[REVIEW, 'kb', 'review'], [FALLBACK, 'main']]);
   const named = noticeOf({ n: 1, toChat: 'review' });
   const bare = noticeOf({ n: 2 });
   await seed(ctx, [named, bare]);
   assert.deepEqual(ids(notices.listUnread(ctx.store, { chat: REVIEW, now: LATER })), [named.id]);
-  assert.deepEqual(ids(notices.listUnread(ctx.store, { chat: BF, now: LATER })), [bare.id]);
+  assert.deepEqual(ids(notices.listUnread(ctx.store, { chat: FALLBACK, now: LATER })), [bare.id]);
 });
 
 // spec "Set up later": the new chat is told (an earlier claim by the fallback does not count), and the fallback can no longer read it.
 test("Set up later: a chat that takes kx/home later is told though the fallback's chat was told before, and the fallback's chat can no longer read it", async (t) => {
-  const ctx = await friendSetup(t, [[BF, 'main']]);
+  const ctx = await friendSetup(t, [[FALLBACK, 'main']]);
   const a = noticeOf({ n: 1, toBot: 'kx', wake: true });
   await seed(ctx, [a]);
-  assert.equal(notices.claimAnnouncements(ctx.store, { chat: BF, now: LATER, wakeOnly: true }).claimed, 1, "set-up: the fallback's chat was told");
-  assert.equal(notices.recordAttempt(ctx.store, { messageId: a.id, chat: BF, channel: 'queue' }), 1, "set-up: a wake attempt for the fallback's chat");
+  assert.equal(notices.claimAnnouncements(ctx.store, { chat: FALLBACK, now: LATER, wakeOnly: true }).claimed, 1, "set-up: the fallback's chat was told");
+  assert.equal(notices.recordAttempt(ctx.store, { messageId: a.id, chat: FALLBACK, channel: 'queue' }), 1, "set-up: a wake attempt for the fallback's chat");
   await hold(ctx.store, KX, 'kx');
   assert.deepEqual(
     notices.claimAnnouncements(ctx.store, { chat: KX, now: LATER, wakeOnly: true }),
     { claimed: 1, unread: 1, hint: 'heyfleet: 1 unread for kx' },
   );
   assert.equal(notices.attemptCount(ctx.store, { messageId: a.id, chat: KX, channel: 'queue' }), 0, "the fallback's attempt does not count for the new chat");
-  assert.deepEqual(notices.listUnread(ctx.store, { chat: BF, now: LATER }), []);
-  assert.deepEqual(notices.readInbox(ctx.store, { chat: BF, now: LATER }), []);
+  assert.deepEqual(notices.listUnread(ctx.store, { chat: FALLBACK, now: LATER }), []);
+  assert.deepEqual(notices.readInbox(ctx.store, { chat: FALLBACK, now: LATER }), []);
   assert.equal(stateOf(ctx.store, a.id), 'unread', "the fallback's read did not take it");
   assert.deepEqual(notices.readInbox(ctx.store, { chat: KX, now: LATER }), [a.expected]);
 });
 
-// spec "No Bot Father either": nobody told, it stays unread.
-test('No Bot Father either: no chat is told and the notice stays unread', async (t) => {
+// spec "No fallback chat either": nobody told, it stays unread.
+test('No fallback chat either: no chat is told and the notice stays unread', async (t) => {
   const ctx = await friendSetup(t, [[HOME, 'kb'], [REVIEW, 'kb', 'review']]);
   const a = noticeOf({ n: 1, toBot: 'kx' });
   await seed(ctx, [a]);
@@ -339,14 +334,14 @@ test('after kb/home moves to another chat, the new chat is told and reads, and t
   assert.deepEqual(notices.readInbox(ctx.store, { chat: 'chat-new', now: LATER }), [a.expected]);
 });
 
-// design.md v1 note: an unread row stored without a chat name routes to home.
+// docs/design.md v1 note: an unread row stored without a chat name routes to home.
 test('v1: an unread notice row from a store made before chat identities (no to_chat) routes to the home chat', async (t) => {
   const s = scratch(t, 'issue43-v1-');
   const file = path.join(s.dir, 'store.db');
   const old = new DatabaseSync(file);
   old.exec('PRAGMA journal_mode = WAL');
   old.exec(PRE_CHAT_SCHEMA);
-  // The row as the build before issue 43 stored it.
+  // The row as a build from before chat identities stored it.
   old.prepare(
     `INSERT INTO messages (message_id, kind, from_id, from_bot, from_address, to_bot, body, created, expires, account, outcome, wake, state)
      VALUES (?, 'notice', ?, 'kb-b', 'owner/mac-b/codex/kb-b', 'kb', 'from before', ?, ?, ?, 'label only', 1, 'unread')`,
@@ -367,7 +362,7 @@ test('v1: an unread notice row from a store made before chat identities (no to_c
 
 // ============================================================ claimAnnouncements
 
-// design.md normative rule: claim the (message, chat) pair once; hint only when one was claimed.
+// docs/design.md normative rule: claim the (message, chat) pair once; hint only when one was claimed.
 test('claimAnnouncements claims each notice once per chat; the second call claims nothing and gives no hint', async (t) => {
   const ctx = await friendSetup(t);
   await seed(ctx, [noticeOf({ n: 1 }), noticeOf({ n: 2 })]);
@@ -385,9 +380,9 @@ test('claimAnnouncements claims each notice once per chat; the second call claim
   ]);
 });
 
-// spec "Chat with no identity": no hint, no wake; interface: nothing written.
+// spec "Chat with no identity": no hint, no wake; nothing written.
 test('claimAnnouncements for a chat with no identity claims nothing, writes nothing and gives no hint', async (t) => {
-  const ctx = await friendSetup(t, [[HOME, 'kb'], [BF, 'bot-father']]);
+  const ctx = await friendSetup(t, [[HOME, 'kb'], [FALLBACK, 'main']]);
   await seed(ctx, [noticeOf({ n: 1, wake: true }), noticeOf({ n: 2, toBot: 'kx' })]);
   for (const wakeOnly of [false, true]) {
     assert.deepEqual(notices.claimAnnouncements(ctx.store, { chat: TEMP, now: LATER, wakeOnly }), { claimed: 0, unread: 0, hint: null });
@@ -396,7 +391,7 @@ test('claimAnnouncements for a chat with no identity claims nothing, writes noth
   assert.equal(notices.claimAnnouncements(ctx.store, { chat: HOME, now: LATER }).claimed, 1, 'contrast: the home chat claims');
 });
 
-// design.md Antigravity wake-off: "a notice left unread across two turns is hinted once".
+// docs/design.md Antigravity wake-off: "a notice left unread across two turns is hinted once".
 test('a notice left unread across turns is hinted once per chat; a new one brings a hint with the full count', async (t) => {
   const ctx = await friendSetup(t);
   await seed(ctx, [noticeOf({ n: 1 })]);
@@ -464,7 +459,7 @@ test('claimAnnouncements claims only the notices routed to that chat', async (t)
   );
 });
 
-// interface: wake-on ones only when wakeOnly; unread counts all.
+// Wake-on ones only when wakeOnly; unread counts all.
 test('claimAnnouncements with wakeOnly claims only wake-on notices but counts all unread ones', async (t) => {
   const ctx = await friendSetup(t);
   await seed(ctx, [noticeOf({ n: 1, wake: true }), noticeOf({ n: 2, wake: false })]);
@@ -490,7 +485,7 @@ test('claiming an announcement does not mark the notice read', async (t) => {
 
 // ============================================================ attempts
 
-// design.md: delivery attempts are counted per message, receiving chat and channel.
+// docs/design.md: delivery attempts are counted per message, receiving chat and channel.
 test('recordAttempt counts 1, 2, ... per (message, chat, channel); attemptCount is 0 when none', async (t) => {
   const ctx = await friendSetup(t);
   const a = noticeOf({ n: 1 });
@@ -507,7 +502,7 @@ test('recordAttempt counts 1, 2, ... per (message, chat, channel); attemptCount 
   assert.equal(notices.attemptCount(ctx.store, { messageId: b.id, chat: HOME, channel: 'orca-mail' }), 0);
 });
 
-// interface: chat = '' for attempts with no receiving chat (the publisher's own counts).
+// chat = '' for attempts with no receiving chat (the publisher's own counts).
 test("recordAttempt and attemptCount with no chat count under chat '', apart from any chat", async (t) => {
   const ctx = await friendSetup(t);
   const a = noticeOf({ n: 1 });
@@ -518,7 +513,7 @@ test("recordAttempt and attemptCount with no chat count under chat '', apart fro
   assert.equal(notices.attemptCount(ctx.store, { messageId: a.id, chat: HOME, channel: 'publish' }), 0);
 });
 
-// interface: committed before the caller tries.
+// Committed before the caller tries.
 test('recordAttempt is committed when it returns: another connection sees the count', async (t) => {
   const ctx = await friendSetup(t);
   const a = noticeOf({ n: 1 });
@@ -560,7 +555,7 @@ test('readInbox gives the current notices routed to the chat, oldest first, and 
 
 // spec "Temporary chat reads its inbox": no notice, and none marked read.
 test('readInbox for a chat with no identity is null and marks nothing read', async (t) => {
-  const ctx = await friendSetup(t, [[HOME, 'kb'], [BF, 'bot-father']]);
+  const ctx = await friendSetup(t, [[HOME, 'kb'], [FALLBACK, 'main']]);
   const a = noticeOf({ n: 1 });
   const b = noticeOf({ n: 2, toBot: 'kx' });
   await seed(ctx, [a, b]);
@@ -634,10 +629,9 @@ test('a notice redelivered after it was read is a duplicate, stays read and is n
   assert.equal(messageRows(ctx.store).filter((r) => r.message_id === a.id).length, 1);
 });
 
-// ============================================================ round 3 (review of PR 36)
-// Contract: work/issue-13-receive/interface-round3.md.
+// ============================================================ the time of the check, and the sender's address
 
-// Part 5, review reproduction: another process holds SQLite's write lock while
+// Another process holds SQLite's write lock while
 // a notice expires. With no `now`, the time is read after the lock is taken, so
 // the notice has expired by then. Real lock, real second process
 // (helpers/worker.js holdWrite); Date.now() is the test's: 1 ms before the
@@ -665,19 +659,19 @@ async function noticeExpiringUnderALock(t) {
   return { ctx, a };
 }
 
-test('round 3 part 5: claimAnnouncements without now does not claim a notice that expired while it waited for the write lock', { timeout: 20_000 }, async (t) => {
+test('claimAnnouncements without now does not claim a notice that expired while it waited for the write lock', { timeout: 20_000 }, async (t) => {
   const { ctx } = await noticeExpiringUnderALock(t);
   const out = notices.claimAnnouncements(ctx.store, { chat: HOME });
   assert.deepEqual(out, { claimed: 0, unread: 0, hint: null });
 });
 
-test('round 3 part 5: readInbox without now does not return a notice that expired while it waited for the write lock', { timeout: 20_000 }, async (t) => {
+test('readInbox without now does not return a notice that expired while it waited for the write lock', { timeout: 20_000 }, async (t) => {
   const { ctx, a } = await noticeExpiringUnderALock(t);
   assert.deepEqual(notices.readInbox(ctx.store, { chat: HOME }), []);
   assert.equal(stateOf(ctx.store, a.id), 'unread', 'it was not marked read');
 });
 
-test('round 3 part 5: claimAnnouncements and readInbox read the time from clock() when now is not given', async (t) => {
+test('claimAnnouncements and readInbox read the time from clock() when now is not given', async (t) => {
   const ctx = await friendSetup(t);
   await seed(ctx, [noticeOf({ n: 1, expires: T0 + HOUR })]);
   const atExpiry = () => T0 + HOUR;
@@ -688,9 +682,9 @@ test('round 3 part 5: claimAnnouncements and readInbox read the time from clock(
   assert.equal(notices.readInbox(ctx.store, { chat: HOME, clock: before }).length, 1);
 });
 
-// Part 8, review note: a newer card with B's id but another code must not change
+// A newer card with B's id but another code must not change
 // the sender address of a notice already verified.
-test('round 3 part 8: a newer card with the same id and another code does not change a stored notice\'s fromAddress', async (t) => {
+test('a newer card with the same id and another code does not change a stored notice\'s fromAddress', async (t) => {
   const ctx = await friendSetup(t);
   const a = noticeOf({ n: 1 });
   await seed(ctx, [a]);
@@ -699,7 +693,7 @@ test('round 3 part 8: a newer card with the same id and another code does not ch
   assert.equal(notices.readInbox(ctx.store, { chat: HOME, now: LATER })[0]?.fromAddress, 'owner/mac-b/codex/kb-b');
 });
 
-test('round 3 part 8: a notice is stored with from_address taken from the card that verified it', async (t) => {
+test('a notice is stored with from_address taken from the card that verified it', async (t) => {
   const ctx = await friendSetup(t);
   const a = noticeOf({ n: 1 });
   await seed(ctx, [a]);

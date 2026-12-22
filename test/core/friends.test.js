@@ -1,12 +1,11 @@
-// Tests for issue #11: friends (mutual add, kept hellos, accepts, remove).
-// Spec: design.md "Friend states" (reading D) and "On each machine" (receive
+// Tests of core/friends.js: friends (mutual add, kept hellos, accepts, remove).
+// Spec: docs/design.md "Friend states" and "On each machine" (receive
 //   order: the friendship change and the owed accept in one transaction).
-// specs/identity-and-friends/spec.md, requirements "Mutual friend add" and
+// openspec/specs/identity-and-friends/spec.md, requirements "Mutual friend add" and
 //   "Remove a friend".
-// Interface: work/issue-11-friends/interface.md, core/friends.js.
 // Both sides are simulated with two (or three) stores. A queued hello or
 // accept is carried to the other side by building the decoded message from
-// the outbox payload by hand (the publisher of issue 14 is not here).
+// the outbox payload by hand (the real publisher is not used here).
 // Expected values are worked out by hand from the interface and the spec.
 
 import { test } from 'node:test';
@@ -30,7 +29,7 @@ import {
 import * as friendsModule from '../../core/friends.js';
 import { scratch } from './helpers/procs.js';
 
-// Round 2 export; the literal is a fallback so a missing export fails on an
+// The literal is a fallback so a missing export fails on an
 // assertion (its own test) rather than at import.
 const MAX_KEPT = friendsModule.MAX_KEPT_HELLOS ?? 1000;
 
@@ -150,7 +149,7 @@ function makeFriends(s) {
 
 // ---- idText and getFriend shape ----
 
-// interface "Encodings": identity id out as 26 lowercase base32 chars (RFC 4648, no padding).
+// identity id out as 26 lowercase base32 chars (RFC 4648, no padding).
 test('idText gives 26 lowercase base32 characters', () => {
   assert.equal(idText(Buffer.alloc(16, 0)), 'a'.repeat(26));
   // 128 one-bits: 25 groups of 11111 ('7'), then 111 + 00 padding = 28 ('4').
@@ -165,13 +164,13 @@ test('idText gives 26 lowercase base32 characters', () => {
   assert.equal(NOT_FRIENDS, 'HEYFLEET_NOT_FRIENDS');
 });
 
-// interface "Encodings": wrong-length bytes throw HEYFLEET_FORMAT.
+// wrong-length bytes throw HEYFLEET_FORMAT.
 test('idText refuses an id that is not 16 bytes', () => {
   assert.throws(() => idText(Buffer.alloc(15)), FORMAT_ERROR);
   assert.throws(() => idText(Buffer.alloc(17)), FORMAT_ERROR);
 });
 
-// interface getFriend: null with no record; else id (26 base32), code (52-char
+// getFriend: null with no record; else id (26 base32), code (52-char
 // friend code), friend, ownerAddedAt, removedAt, outstandingRequest (32 hex).
 test('getFriend: null for an unknown peer, the full record after an add', (t) => {
   const s = scratch(t, 'issue11-');
@@ -196,7 +195,7 @@ test('getFriend: null for an unknown peer, the full record after an add', (t) =>
 // ---- 1. Mutual friend add: A adds, then B adds ----
 
 // spec "Mutual friend add", scenario "Either order" and "Hello kept until the
-// add"; interface addFriend (outbox hello row) and the accept row shape.
+// add"; the outbox hello row of addFriend and the accept row shape.
 test('A adds then B adds: both end friends, the rows name the right codes and requests', (t) => {
   const s = scratch(t, 'issue11-');
   const storeA = open(s, 'a.db');
@@ -265,7 +264,7 @@ test('A adds then B adds: both end friends, the rows name the right codes and re
   assert.equal(requireFriend(storeB, A.id), undefined);
   assert.equal(getFriend(storeA, B.id)?.friend, true);
   assert.equal(getFriend(storeB, A.id)?.friend, true);
-  // Settled 5: the outstanding request stays set once the pair are friends.
+  // The outstanding request stays set once the pair are friends.
   assert.equal(getFriend(storeA, B.id)?.outstandingRequest, rA);
   assert.equal(getFriend(storeB, A.id)?.outstandingRequest, rB);
 });
@@ -338,10 +337,9 @@ test('crossed hellos: both friends, each queues an accept, the late accepts chan
 
 // spec "Mutual friend add": a hello from a code not yet added is kept as
 // pending, never reaches a chat; while not friends, "not friends yet".
-// interface round 2: at most one kept hello per peer; the same message id
+// at most one kept hello per peer; the same message id
 // again is 'kept' and changes nothing; an older one is 'superseded'.
-// Settled 2: getFriend is null for a peer known only by a kept hello.
-// (Round 1 expected two kept hellos for one peer here; round 2 changed that.)
+// getFriend is null for a peer known only by a kept hello.
 test('hello before the add is kept: not friend, nothing queued, listed once; an older one is superseded', (t) => {
   const s = scratch(t, 'issue11-');
   const storeB = open(s, 'b.db');
@@ -371,7 +369,7 @@ test('hello before the add is kept: not friend, nothing queued, listed once; an 
   assert.deepEqual(outbox(storeB), []);
 });
 
-// interface addFriend: a kept hello counts only if unexpired (expires > now).
+// addFriend: a kept hello counts only if unexpired (expires > now).
 test('kept hello: add one ms before it expires makes friends and answers it', (t) => {
   const s = scratch(t, 'issue11-');
   const storeB = open(s, 'b.db');
@@ -387,7 +385,7 @@ test('kept hello: add one ms before it expires makes friends and answers it', (t
   assert.deepEqual(keptHellos(storeB, A.id), []);
 });
 
-// interface addFriend: expires == now is expired; the kept hello is dropped anyway.
+// addFriend: expires == now is expired; the kept hello is dropped anyway.
 test('kept hello: add exactly at its expiry does not make friends and drops it', (t) => {
   const s = scratch(t, 'issue11-');
   const storeB = open(s, 'b.db');
@@ -402,7 +400,7 @@ test('kept hello: add exactly at its expiry does not make friends and drops it',
   assert.deepEqual(keptHellos(storeB, A.id), []);
 });
 
-// interface addFriend: the kept hello's sender code must equal peer.code.
+// addFriend: the kept hello's sender code must equal peer.code.
 test('kept hello under another sender code: the add does not make friends', (t) => {
   const s = scratch(t, 'issue11-');
   const storeB = open(s, 'b.db');
@@ -427,7 +425,7 @@ test('kept hello under another sender code: the add does not make friends', (t) 
   assert.equal(accepts[0].payload.request, hex(req(2)));
 });
 
-// interface addFriend + rule: a kept hello counts only if created after the
+// addFriend: a kept hello counts only if created after the
 // last removal; a hello created at the removal is 'stale' and never kept.
 test('kept hello after a removal: one created at the removal is stale, one after it counts', (t) => {
   const s = scratch(t, 'issue11-');
@@ -453,7 +451,7 @@ test('kept hello after a removal: one created at the removal is stale, one after
 
 // ---- 4. Accepts that make no friend ----
 
-// interface receiveAccept 'unknown-request': not the current outstanding request.
+// receiveAccept 'unknown-request': not the current outstanding request.
 test('accept for an unknown request: no friend, nothing written', (t) => {
   const s = scratch(t, 'issue11-');
   const storeA = open(s, 'a.db');
@@ -470,7 +468,7 @@ test('accept for an unknown request: no friend, nothing written', (t) => {
   assert.equal(isFriend(storeA, B.id), true);
 });
 
-// interface addFriend: a new outstanding request replaces any earlier one;
+// addFriend: a new outstanding request replaces any earlier one;
 // receiveAccept: an older one is 'unknown-request'.
 test('accept for an older request after a second add: no friend; the new one works', (t) => {
   const s = scratch(t, 'issue11-');
@@ -493,7 +491,7 @@ test('accept for an older request after a second add: no friend; the new one wor
   assert.equal(isFriend(storeA, B.id), true);
 });
 
-// interface receiveAccept 'not-added': the owner has not added the peer; nothing written.
+// receiveAccept 'not-added': the owner has not added the peer; nothing written.
 test('accept from a peer not added: not-added, nothing written', (t) => {
   const s = scratch(t, 'issue11-');
   const storeA = open(s, 'a.db');
@@ -507,7 +505,7 @@ test('accept from a peer not added: not-added, nothing written', (t) => {
   assert.deepEqual(snapshot(storeA), before);
 });
 
-// interface receiveAccept/receiveHello 'code-mismatch': sender code is not the added code.
+// receiveAccept/receiveHello 'code-mismatch': sender code is not the added code.
 test('accept or hello under a wrong sender code: code-mismatch, nothing written', (t) => {
   const s = scratch(t, 'issue11-');
   const storeA = open(s, 'a.db');
@@ -525,7 +523,7 @@ test('accept or hello under a wrong sender code: code-mismatch, nothing written'
   assert.equal(isFriend(storeA, B.id), true);
 });
 
-// interface receive*: 'not-for-us' when to is not self.id or receiverCode is not self.code.
+// receive*: 'not-for-us' when to is not self.id or receiverCode is not self.code.
 test('accept or hello for another receiver id or code: not-for-us, nothing written', (t) => {
   const s = scratch(t, 'issue11-');
   const storeA = open(s, 'a.db');
@@ -557,7 +555,7 @@ test('accept or hello for another receiver id or code: not-for-us, nothing writt
 
 // ---- 5. Remove ----
 
-// spec "Remove a friend"; interface removeFriend 'removed': clears friend,
+// spec "Remove a friend"; removeFriend 'removed': clears friend,
 // owner-added, outstanding request; removedAt = now; pending hello/accept rows
 // to that peer cancelled, other rows untouched.
 test('remove clears the friendship and cancels pending hellos and accepts to that peer only', (t) => {
@@ -572,7 +570,7 @@ test('remove clears the friendship and cancels pending hellos and accepts to tha
   receiveHello(storeA, { self: A, message: hello(B, A, { id: mid(21), request: req(2), created: T0 + 420 }), now: T0 + 430 });
   const sentRow = ofKind(storeA, 'accept').find((r) => r.payload.request === hex(req(2)));
   assert.ok(sentRow, 'an accept for req(2) is queued');
-  // Stands in for the publisher (issue 14) marking the row done.
+  // Stands in for the publisher marking the row done.
   storeA.db.prepare(`UPDATE outbox SET status = 'done', result = ? WHERE request_id = ?`).run('{"published":true}', sentRow.request_id);
   // A hello to C, and a notice to B: neither is a hello or accept to B.
   addFriend(storeA, { self: A, peer: C, now: T0 + 500 });
@@ -609,7 +607,7 @@ test('remove clears the friendship and cancels pending hellos and accepts to tha
   assert.equal(notice.result, null);
 });
 
-// spec "Remove a friend", scenario "Late acceptance after removal"; interface:
+// spec "Remove a friend", scenario "Late acceptance after removal":
 // any hello or accept created at or before the removal is ignored ever after,
 // also after a re-add ('stale', checked before 'kept'/'not-added'/'unknown-request').
 test('after remove, a hello or accept created at or before the removal is stale, also after a re-add', (t) => {
@@ -644,7 +642,7 @@ test('after remove, a hello or accept created at or before the removal is stale,
   assert.equal(isFriend(storeA, B.id), true);
 });
 
-// interface removeFriend 'unknown': no record of that peer; nothing written.
+// removeFriend 'unknown': no record of that peer; nothing written.
 test('removing an unknown peer gives unknown and writes nothing', (t) => {
   const s = scratch(t, 'issue11-');
   const storeA = open(s, 'a.db');
@@ -663,7 +661,7 @@ test('removing an unknown peer gives unknown and writes nothing', (t) => {
   assert.deepEqual(hellos[0].result, { status: 'cancelled' });
 });
 
-// interface removeFriend: a peer known only by kept hellos is 'removed'; a
+// removeFriend: a peer known only by kept hellos is 'removed'; a
 // record with removedAt is made; its kept hellos are dropped.
 test('removing a peer known only by a kept hello: removed, record made, kept hello dropped', (t) => {
   const s = scratch(t, 'issue11-');
@@ -678,7 +676,7 @@ test('removing a peer known only by a kept hello: removed, record made, kept hel
   assert.equal(rec?.ownerAddedAt, null);
   assert.equal(rec?.outstandingRequest, null);
   assert.equal(rec?.removedAt, Tr);
-  assert.equal(rec?.code, null, 'settled 3: no code for a record made only by a removal');
+  assert.equal(rec?.code, null, 'no code for a record made only by a removal');
   assert.deepEqual(keptHellos(storeB, A.id), []);
   // The add afterwards finds no kept hello to become friends on.
   assert.equal(addFriend(storeB, { self: B, peer: A, now: Tr + 100 })?.outcome, 'added');
@@ -732,7 +730,7 @@ test('re-add after remove: a new request and hello; a new hello makes friends, t
 
 // ---- 7. One accept per hello request ----
 
-// interface accept row: request_id derived from (peer id, hello request id):
+// accept row: request_id derived from (peer id, hello request id):
 // the same hello answered twice queues one accept; another request its own.
 test('one accept per hello request: redelivery and a new message id with the same request add none', (t) => {
   const s = scratch(t, 'issue11-');
@@ -753,7 +751,7 @@ test('one accept per hello request: redelivery and a new message id with the sam
   assert.notEqual(accepts[0].request_id, accepts[1].request_id);
 });
 
-// interface: "kept and then also live" queues one accept only.
+// "kept and then also live" queues one accept only.
 test('one accept per hello request: a kept hello delivered again after the add adds none', (t) => {
   const s = scratch(t, 'issue11-');
   const storeB = open(s, 'b.db');
@@ -765,7 +763,7 @@ test('one accept per hello request: a kept hello delivered again after the add a
   assert.equal(ofKind(storeB, 'accept').length, 1);
 });
 
-// interface: the accept's request_id is derived from (peer id, request), so two
+// the accept's request_id is derived from (peer id, request), so two
 // peers whose hellos carry the same request bytes each get their own accept.
 test('one accept per hello request is per peer: two peers with the same request bytes get one each', (t) => {
   const s = scratch(t, 'issue11-');
@@ -783,7 +781,7 @@ test('one accept per hello request is per peer: two peers with the same request 
 
 // ---- 8. Transactions and refusals ----
 
-// interface "Transactions": inside the caller's transaction a call does not
+// inside the caller's transaction a call does not
 // commit; the friendship change and the owed accept go together.
 test('inside a caller transaction: nothing committed; a rollback undoes friend and accept together', (t) => {
   const s = scratch(t, 'issue11-');
@@ -811,7 +809,7 @@ test('inside a caller transaction: nothing committed; a rollback undoes friend a
   assert.equal(ofKind(reader, 'accept').length, 1);
 });
 
-// interface "Transactions": addFriend inside a caller transaction is undone by its rollback.
+// addFriend inside a caller transaction is undone by its rollback.
 test('addFriend inside a caller transaction is undone by a rollback', (t) => {
   const s = scratch(t, 'issue11-');
   const storeA = open(s, 'a.db');
@@ -823,7 +821,7 @@ test('addFriend inside a caller transaction is undone by a rollback', (t) => {
   assert.deepEqual(outbox(storeA), []);
 });
 
-// interface "Transactions": called outside a transaction, it commits itself.
+// called outside a transaction, it commits itself.
 test('outside a transaction a call commits its change', (t) => {
   const s = scratch(t, 'issue11-');
   const storeB = open(s, 'b.db');
@@ -841,7 +839,7 @@ test('outside a transaction a call commits its change', (t) => {
   assert.equal(getFriend(reader, A.id)?.removedAt, T0 + 20);
 });
 
-// interface "Encodings": wrong-length bytes throw HEYFLEET_FORMAT and change nothing.
+// wrong-length bytes throw HEYFLEET_FORMAT and change nothing.
 test('wrong-length bytes throw HEYFLEET_FORMAT and change nothing', (t) => {
   const s = scratch(t, 'issue11-');
   const store = open(s, 'a.db');
@@ -873,7 +871,7 @@ test('wrong-length bytes throw HEYFLEET_FORMAT and change nothing', (t) => {
   }
   assert.throws(() => removeFriend(store, { peerId: short, now: T0 + 10 }), FORMAT_ERROR);
   assert.throws(() => isFriend(store, short), FORMAT_ERROR);
-  assert.throws(() => requireFriend(store, short), FORMAT_ERROR, 'settled 4');
+  assert.throws(() => requireFriend(store, short), FORMAT_ERROR, 'requireFriend with an id that is too short');
   assert.throws(() => getFriend(store, Buffer.alloc(17)), FORMAT_ERROR);
   assert.throws(() => keptHellos(store, short), FORMAT_ERROR);
   assert.deepEqual(snapshot(store), before);
@@ -881,7 +879,7 @@ test('wrong-length bytes throw HEYFLEET_FORMAT and change nothing', (t) => {
   assert.equal(receiveHello(store, { self: A, message: hello(B, A, base), now: T0 + 10 })?.outcome, 'kept');
 });
 
-// interface receiveHello/receiveAccept: a message of the other kind throws HEYFLEET_FORMAT.
+// receiveHello/receiveAccept: a message of the other kind throws HEYFLEET_FORMAT.
 test('a message of the other kind throws HEYFLEET_FORMAT and changes nothing', (t) => {
   const s = scratch(t, 'issue11-');
   const store = open(s, 'a.db');
@@ -893,7 +891,7 @@ test('a message of the other kind throws HEYFLEET_FORMAT and changes nothing', (
   assert.equal(isFriend(store, B.id), false);
 });
 
-// interface addFriend: a friend under a DIFFERENT code throws HEYFLEET_FORMAT, changes nothing.
+// addFriend: a friend under a DIFFERENT code throws HEYFLEET_FORMAT, changes nothing.
 test('addFriend for a friend under a different code throws HEYFLEET_FORMAT and changes nothing', (t) => {
   const s = scratch(t, 'issue11-');
   const { storeA } = makeFriends(s);
@@ -904,7 +902,7 @@ test('addFriend for a friend under a different code throws HEYFLEET_FORMAT and c
   assert.equal(isFriend(storeA, B.id), true);
 });
 
-// interface addFriend 'already-friends': same code; nothing changes, nothing
+// addFriend 'already-friends': same code; nothing changes, nothing
 // queued; request is the current outstanding request id.
 test('addFriend on a friend with the same code: already-friends, nothing queued', (t) => {
   const s = scratch(t, 'issue11-');
@@ -935,7 +933,7 @@ test('a friendship is not undone by a later mismatched hello or unknown accept',
 
 // ---- 9. Expiry and the order of checks ----
 
-// interface receive*: 'expired' when message.expires <= now.
+// receive*: 'expired' when message.expires <= now.
 test('expired at expires == now; one ms later it counts', (t) => {
   const s = scratch(t, 'issue11-');
   const storeA = open(s, 'a.db');
@@ -957,7 +955,7 @@ test('expired at expires == now; one ms later it counts', (t) => {
   assert.equal(keptHellos(storeB, A.id)?.length, 1);
 });
 
-// interface: checks in order not-for-us, expired, stale, then the kind's own.
+// checks in order not-for-us, expired, stale, then the kind's own.
 test('the order of checks: not-for-us before expired before stale before the rest', (t) => {
   const s = scratch(t, 'issue11-');
   const storeA = open(s, 'a.db');
@@ -994,8 +992,8 @@ test('the order of checks: not-for-us before expired before stale before the res
   assert.equal(receiveAccept(storeA, { self: A, message: ok, now })?.outcome, 'friend');
 });
 
-// ---- Round 2: kept hellos (review of PR 26) ----
-// interface "Round 2", design.md "Friend states" (kept-hello bullet),
+// ---- Kept hellos: one per peer, expiry, overflow ----
+// docs/design.md "Friend states" (kept-hello bullet),
 // spec "Mutual friend add" (at most one per identity, expired ones deleted,
 // expiry at most 7 days after receipt, at most 1,000 in all) and scenario
 // "Kept hello expired at the add".
@@ -1019,12 +1017,12 @@ function msgN(i) {
   return id;
 }
 
-// interface round 2: export const MAX_KEPT_HELLOS = 1000.
+// export const MAX_KEPT_HELLOS = 1000.
 test('MAX_KEPT_HELLOS is exported as 1000', () => {
   assert.equal(friendsModule.MAX_KEPT_HELLOS, 1000);
 });
 
-// interface round 2 (1): at most one kept hello per peer; expired kept hellos
+// at most one kept hello per peer; expired kept hellos
 // of every peer are deleted before another is stored.
 test('a peer never added, one hello a day for eight days: one kept row left; another peer\'s expired one deleted', (t) => {
   const s = scratch(t, 'issue11-');
@@ -1049,7 +1047,7 @@ test('a peer never added, one hello a day for eight days: one kept row left; ano
   assert.deepEqual(outbox(storeB), []);
 });
 
-// interface round 2 (1): "whose stored expiry is <= now are deleted": at the
+// "whose stored expiry is <= now are deleted": at the
 // expiry exactly, and not one ms before.
 test('another peer\'s kept hello is deleted when a hello is stored at its expiry, not one ms before', (t) => {
   const s = scratch(t, 'issue11-');
@@ -1064,7 +1062,7 @@ test('another peer\'s kept hello is deleted when a hello is stored at its expiry
   assert.deepEqual(keptHellos(storeB, A.id)?.map((k) => k.messageId), [hex(mid(2))]);
 });
 
-// interface round 2 (1): a newer created replaces; older or equal (another id)
+// a newer created replaces; older or equal (another id)
 // is 'superseded' and the kept one stays; the same id again is 'kept' and
 // changes nothing. Then only the latest is answered on the add.
 test('kept hello: a newer one replaces it, an older or equal one is superseded, the same id changes nothing', (t) => {
@@ -1101,7 +1099,7 @@ test('kept hello: a newer one replaces it, an older or equal one is superseded, 
   assert.deepEqual(accepts.map((r) => r.payload.request), [hex(req(4))]);
 });
 
-// interface round 2 (1): at most MAX_KEPT_HELLOS kept hellos in all; over that
+// at most MAX_KEPT_HELLOS kept hellos in all; over that
 // a new peer's hello is 'full' and not stored; a newer hello from a peer
 // already kept still replaces; an expired one frees room.
 test('kept hellos overflow: a new peer is full; a kept peer still replaces; an expiry frees room', (t) => {
@@ -1149,7 +1147,7 @@ test('kept hellos overflow: a new peer is full; a kept peer still replaces; an e
   assert.deepEqual(keptHellos(storeB, C.id), []);
 });
 
-// interface round 2 (2): stored expiry = min(message.expires, receipt + 7 days);
+// stored expiry = min(message.expires, receipt + 7 days);
 // spec scenario "Kept hello expired at the add": the add then queues only its own hello.
 test('kept hello expiry is capped at receipt + 7 days; an add at or after it makes no friends', (t) => {
   const s = scratch(t, 'issue11-');

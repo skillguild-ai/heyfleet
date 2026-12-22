@@ -1,15 +1,13 @@
-// Tests for issue 43 (task 24) in the Claude Code plugin: a chat's identity,
-// set once with whoami, the PreToolUse ticket that tells the tool server
-// which chat calls, and the hints and wakes routed per receiving chat.
-// Replaces binding.test.js (issue 15 round 2, R2.1/R2.2: any heyfleet call
-// naming a bot bound the chat; an unbound chat got one hint line per bot).
+// Tests of a chat's identity in the Claude Code plugin: it is set once with
+// whoami, the PreToolUse ticket tells the tool server which chat calls, and
+// the hints and wakes are routed per receiving chat.
 //
-// Requirement: work/issue-43-chat-identity/interface.md "Claude Code plugin"
-//   (chatHook, chatIdentity, promptHook, waiter), "core/tools.js" (whoami,
-//   send, inbox with the calling chat), "core/tool-server.js" (chat_ticket
-//   redeemed, single use; a move logged in ~/.heyfleet/<harness>/chats.log).
-// Spec: specs/identity-and-friends/spec.md "A chat's identity, set once with
-//   whoami"; specs/message-delivery/spec.md "A temporary chat sends with a
+// Under test: the Claude Code plugin (chatHook, chatIdentity, promptHook,
+//   waiter), core/tools.js (whoami, send, inbox with the calling chat),
+//   core/tool-server.js (chat_ticket redeemed, single use; a move logged in
+//   ~/.heyfleet/<harness>/chats.log).
+// Spec: openspec/specs/identity-and-friends/spec.md "A chat's identity, set once with
+//   whoami"; openspec/specs/message-delivery/spec.md "A temporary chat sends with a
 //   reply-to", "Routing on the receiving side", "Bots are told by a fixed
 //   hint" (scenarios "Chat with no identity", "Two chats of one bot"),
 //   "Reading a notice".
@@ -19,7 +17,7 @@
 // process) through an MCP client; the effects are read with chatIdentity,
 // promptHook and the waiter. Notices are stored through core receiveBatch
 // under a lease the test holds (helpers.js). Expected texts are written out
-// from the interface, never computed by the plugin.
+// here, never computed by the plugin.
 
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
@@ -312,7 +310,7 @@ test('inbox from a chat with no identity is refused with nothing marked read, al
   assert.equal(db.stateOf(id), 'read');
 });
 
-// Spec scenario "Temporary chat without reply-to" (updated for task 29).
+// Spec scenario "Temporary chat without reply-to".
 test('send from a chat with no identity and no reply_to is not sent, with the reason', T, async (t) => {
   const { ctx, srv } = await world(t);
   const text = await textAs(ctx, srv, 'chat-t', 'send', { from: 'kb', to: 'owner/mac-b/codex/kb', body: 'checked, see PR #4' });
@@ -376,23 +374,23 @@ test('waiters per receiving chat: a wake-on notice for kb/review wakes only kb/r
   );
 });
 
-// Spec scenarios "Name nobody set up" and "Set up later" (default fallback is main, task 29).
+// Spec scenarios "Name nobody set up" and "Set up later" (default fallback is main).
 test('a notice for a name nobody set up goes to the fallback\'s home (default main); a new chat taking that name\'s home gets it with its own wake, and the fallback\'s chat no longer reads it', T, async (t) => {
   const { ctx, srv, db, waiter, prompt } = await world(t);
-  await whoamiAs(ctx, srv, 'chat-bf', 'main');
+  await whoamiAs(ctx, srv, 'chat-fallback', 'main');
   const body = 'BODY-for-kx please look';
   const id = await db.put({ bot: 'kx', wake: true, body });
 
-  const bf = await within(waiter('chat-bf', W1), 5000, 'fallback\'s waiter');
-  assert.deepEqual(bf, { code: 2, stderr: `${hintText('main', 1)}\n` }, 'fallback\'s chat is woken, with its own name in the hint');
+  const fallback = await within(waiter('chat-fallback', W1), 5000, 'fallback\'s waiter');
+  assert.deepEqual(fallback, { code: 2, stderr: `${hintText('main', 1)}\n` }, 'fallback\'s chat is woken, with its own name in the hint');
 
   await whoamiAs(ctx, srv, 'chat-kx', 'kx');
   const kx = await within(waiter('chat-kx', W2), 5000, 'the new chat\'s waiter');
   assert.deepEqual(kx, { code: 2, stderr: `${hintText('kx', 1)}\n` }, 'the new chat gets its own wake, though the fallback\'s chat was woken before');
   assert.equal(await prompt('chat-kx'), '', 'and one hint in all');
 
-  const bfInbox = await textAs(ctx, srv, 'chat-bf', 'inbox', {});
-  assert.ok(!bfInbox.includes(body), 'fallback\'s chat no longer reads it');
+  const fallbackInbox = await textAs(ctx, srv, 'chat-fallback', 'inbox', {});
+  assert.ok(!fallbackInbox.includes(body), 'fallback\'s chat no longer reads it');
   assert.equal(db.stateOf(id), 'unread');
   const kxInbox = await textAs(ctx, srv, 'chat-kx', 'inbox', {});
   assert.ok(kxInbox.includes(body), 'the new chat reads it');
@@ -401,10 +399,10 @@ test('a notice for a name nobody set up goes to the fallback\'s home (default ma
 
 test('the fallback\'s inbox (default main) shows a notice for a name nobody set up with its original addressee and its reply-to', T, async (t) => {
   const { ctx, srv, db } = await world(t);
-  await whoamiAs(ctx, srv, 'chat-bf', 'main');
+  await whoamiAs(ctx, srv, 'chat-fallback', 'main');
   const body = 'BODY-addressed to kx';
   await db.put({ bot: 'kx', body, replyTo: 'owner/mac-b/codex/kb-b/home' });
-  const text = await textAs(ctx, srv, 'chat-bf', 'inbox', {});
+  const text = await textAs(ctx, srv, 'chat-fallback', 'inbox', {});
   const lines = text.split('\n');
   const head = lines.find((l) => l.startsWith('[heyfleet notice'));
   assert.ok(head, `a wrapped notice: ${text}`);
@@ -414,44 +412,43 @@ test('the fallback\'s inbox (default main) shows a notice for a name nobody set 
   assert.ok(text.includes(body));
 });
 
-test('the Bot Father name comes from config.json botFather: with "boss", boss/home gets the notice for a bot nobody set up, bot-father/home does not', T, async (t) => {
-  const { ctx, srv, db, prompt } = await world(t, { config: { botFather: 'boss' } });
+test('the fallback name comes from config.json fallback: with "boss", boss/home gets the notice for a bot nobody set up, main/home does not', T, async (t) => {
+  const { ctx, srv, db, prompt } = await world(t, { config: { fallback: 'boss' } });
   await whoamiAs(ctx, srv, 'chat-boss', 'boss');
-  await whoamiAs(ctx, srv, 'chat-bf', 'bot-father');
+  await whoamiAs(ctx, srv, 'chat-main', 'main');
   await db.put({ bot: 'kx' });
-  assert.equal(await prompt('chat-bf'), '');
+  assert.equal(await prompt('chat-main'), '');
   assert.equal(await prompt('chat-boss'), promptHint('boss', 1));
 });
 
-// Review of PR 51, finding 1 (interface-review-fixes.md "1. Bot Father"):
-// the waiter reads config.json botFather at each look, and the tool server at
+// The waiter reads config.json fallback at each look, and the tool server at
 // each tool call, so a change of the name while they run is followed.
-function writeBotFather(ctx, name) {
+function writeFallback(ctx, name) {
   const file = path.join(ctx.dir, 'config.json');
   const config = JSON.parse(fs.readFileSync(file, 'utf8'));
-  fs.writeFileSync(file, JSON.stringify({ ...config, botFather: name }, null, 2) + '\n');
+  fs.writeFileSync(file, JSON.stringify({ ...config, fallback: name }, null, 2) + '\n');
 }
 
-test('an armed waiter follows a change of config.json botFather from boss to chief: a wake-on notice for a bot nobody set up wakes chief/home\'s waiter, not boss/home\'s', T, async (t) => {
-  const { ctx, srv, db, waiter } = await world(t, { config: { botFather: 'boss' } });
+test('an armed waiter follows a change of config.json fallback from boss to chief: a wake-on notice for a bot nobody set up wakes chief/home\'s waiter, not boss/home\'s', T, async (t) => {
+  const { ctx, srv, db, waiter } = await world(t, { config: { fallback: 'boss' } });
   await whoamiAs(ctx, srv, 'chat-boss', 'boss');
   await whoamiAs(ctx, srv, 'chat-chief', 'chief');
   const boss = waiter('chat-boss', W1);
   const chief = waiter('chat-chief', W2);
   assert.equal((await settlesWithin(Promise.race([boss, chief]), 200)).settled, false, 'both armed');
 
-  writeBotFather(ctx, 'chief');
+  writeFallback(ctx, 'chief');
   const id = await db.put({ bot: 'kx', wake: true });
   assert.deepEqual(await within(chief, 5000, 'chief/home\'s waiter'), { code: 2, stderr: `${hintText('chief', 1)}\n` });
   assert.equal((await settlesWithin(boss, 300)).settled, false, 'boss/home\'s waiter still waits');
   assert.deepEqual(db.announced(), [{ message_id: id, chat_id: 'chat-chief' }], 'claimed for chief/home\'s chat only');
 });
 
-test('the tool server follows a change of config.json botFather from boss to chief while it runs: chief/home\'s chat gets the hint and reads the notice, boss/home\'s chat neither', T, async (t) => {
-  const { ctx, srv, db, prompt } = await world(t, { config: { botFather: 'boss' } });
+test('the tool server follows a change of config.json fallback from boss to chief while it runs: chief/home\'s chat gets the hint and reads the notice, boss/home\'s chat neither', T, async (t) => {
+  const { ctx, srv, db, prompt } = await world(t, { config: { fallback: 'boss' } });
   await whoamiAs(ctx, srv, 'chat-boss', 'boss');
   await whoamiAs(ctx, srv, 'chat-chief', 'chief');
-  writeBotFather(ctx, 'chief');
+  writeFallback(ctx, 'chief');
   const body = 'BODY-for-kx after the change';
   const id = await db.put({ bot: 'kx', body });
 
@@ -465,9 +462,8 @@ test('the tool server follows a change of config.json botFather from boss to chi
   assert.equal(db.stateOf(id), 'read');
 });
 
-// Spec scenario "No Bot Father either". Issue 44 (task 25.1): chat-1 holds
-// kb/home, so at its lifetime end its waiter gives the renewal line, not a hint.
-test('a notice for a bot nobody set up, with no Bot Father chat either, tells no chat and stays unread', T, async (t) => {
+// Spec scenario "No fallback chat either". chat-1 holds kb/home, so at its lifetime end its waiter gives the renewal line, not a hint.
+test('a notice for a bot nobody set up, with no fallback chat either, tells no chat and stays unread', T, async (t) => {
   const { RENEW_LINE } = await plugin();
   const { ctx, srv, db, prompt, waiter } = await world(t);
   await whoamiAs(ctx, srv, 'chat-1', 'kb');
@@ -481,7 +477,7 @@ test('a notice for a bot nobody set up, with no Bot Father chat either, tells no
 
 // ============================================================ the waiter's read under its lock
 
-// Kept from binding.test.js R2.2 (review of PR 40): the waiter reads the
+// The waiter reads the
 // chat's identity and claims inside one write transaction. It calls the
 // injected isAlive inside that transaction: there, a write from another
 // connection with a zero busy timeout gets SQLITE_BUSY.

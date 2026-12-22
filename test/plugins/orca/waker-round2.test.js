@@ -1,20 +1,20 @@
-// Round 2 tests for the Orca waker (review of PR 53): plugins/orca/lib/waker.js wakeDue.
-// Requirement: work/issue-17-orca-plugin/interface-round2.md
-//   R1 one notice per transaction, right before its own send: routing,
-//      eligibility (unread, unexpired, from a friend now), wake flag and the
-//      attempt count read again then. A change made while the first notice
-//      is being sent (inside `deliver`) decides the second: (a) the pair
-//      moved -> not sent to the old chat, delivered to the new one and read
-//      only after that; (b) expired, (c) sender removed, (d) the chat read
-//      its inbox -> not sent at all; no deliver call, claim or attempt for it.
-//   R3 every store write of the waker under lease.commit with the generation
-//      it started with: a takeover during a send means the old holder writes
-//      nothing more (refused/failed release nothing, delivered marks nothing
-//      read) and makes no further deliver call; the new holder later sends
-//      what was never sent, and not again the one in flight.
-// Spec: design.md the normative rules under the wake table (check again
+// More tests for the Orca waker: plugins/orca/lib/waker.js wakeDue.
+// Requirement:
+//   - one notice per transaction, right before its own send: routing,
+//     eligibility (unread, unexpired, from a friend now), wake flag and the
+//     attempt count read again then. A change made while the first notice
+//     is being sent (inside `deliver`) decides the second: (a) the pair
+//     moved -> not sent to the old chat, delivered to the new one and read
+//     only after that; (b) expired, (c) sender removed, (d) the chat read
+//     its inbox -> not sent at all; no deliver call, claim or attempt for it.
+//   - every store write of the waker under lease.commit with the generation
+//     it started with: a takeover during a send means the old holder writes
+//     nothing more (refused/failed release nothing, delivered marks nothing
+//     read) and makes no further deliver call; the new holder later sends
+//     what was never sent, and not again the one in flight.
+// Spec: docs/design.md the normative rules under the wake table (check again
 //   before announcing; at most once per chat; attempts per message, chat and
-//   channel); design.md "Mailroom: one per identity" (the lease checks).
+//   channel); docs/design.md "Mailroom: one per identity" (the lease checks).
 //
 // Changes during a send are made from a second connection to the store, as
 // another process (a tool server, setup) would make them. Notices are stored
@@ -33,20 +33,20 @@ import { openStore } from '../../../core/store.js';
 import { Lease } from '../../../core/lease.js';
 import { scratch, waitFor } from '../../core/helpers/procs.js';
 import { C, T0, MINUTE } from '../../core/helpers/messages.js';
-import { KB_ID, BF_ID, OWN_S, OWN2_S, orcaStore, holdHome, announcedRows, messageState } from './helpers.js';
+import { KB_ID, HELPER_ID, OWN_S, OWN2_S, orcaStore, holdHome, announcedRows, messageState } from './helpers.js';
 
 const NOW = T0 + 5 * MINUTE;
 const REVIEW = OWN_S; // the Orca chat that holds kb/review first
 const NEW = OWN2_S; // the Orca chat the pair moves to
 const KB = { name: 'kb', id: KB_ID, path: '/Users/someone/.orca/bots/kb' };
-const BF = { name: 'bot-father', id: BF_ID, path: '/Users/someone/.orca/bots/bot-father' };
+const HELPER = { name: 'shop-helper', id: HELPER_ID, path: '/Users/someone/.orca/bots/shop-helper' };
 
 function world(t) {
   const s = scratch(t, 'orca-wake2-');
   const ctx = orcaStore(s, path.join(s.dir, 'home'));
-  const bots = new Map([['kb', KB], ['bot-father', BF]]);
+  const bots = new Map([['kb', KB], ['shop-helper', HELPER]]);
   holdHome(ctx.store, 'kb');
-  holdHome(ctx.store, 'bot-father');
+  holdHome(ctx.store, 'shop-helper');
   // Another process's connection to the same store.
   const other = openStore(ctx.file);
   s.onCleanup(() => other.close());
@@ -56,9 +56,9 @@ function world(t) {
 const announced = (store, id, chat) => announcedRows(store).some((r) => r.message_id === id && r.chat_id === chat);
 const attempts = (store, id, chat) => attemptCount(store, { messageId: id, chat, channel: 'orca-mail' });
 
-// ------------------------------------------------------------ R1 (a): the pair moves during the first send
+// ------------------------------------------------------------ (a) the pair moves during the first send
 
-test('R1(a) kb/review moves to another chat while the first of two notices is sent: the second is not sent to the old chat, is delivered to the new one, and is read only after that', async (t) => {
+test('(a) kb/review moves to another chat while the first of two notices is sent: the second is not sent to the old chat, is delivered to the new one, and is read only after that', async (t) => {
   const w = world(t);
   setChat(w.store, { chat: REVIEW, bot: 'kb', name: 'review' });
   const [n1, n2] = await w.ctx.seed([
@@ -93,7 +93,7 @@ test('R1(a) kb/review moves to another chat while the first of two notices is se
   assert.equal(messageState(w.store, n1.id), 'read');
 });
 
-// ------------------------------------------------------------ R1 (b)(c)(d): the second notice is no longer due
+// ------------------------------------------------------------ (b)(c)(d) the second notice is no longer due
 
 const NOT_DUE = [
   {
@@ -114,7 +114,7 @@ const NOT_DUE = [
 ];
 
 for (const c of NOT_DUE) {
-  test(`R1${c.what}: the second notice is not sent at all, with no claim and no attempt`, async (t) => {
+  test(`${c.what}: the second notice is not sent at all, with no claim and no attempt`, async (t) => {
     const w = world(t);
     setChat(w.store, { chat: REVIEW, bot: 'kb', name: 'review' });
     const [, n2] = await w.ctx.seed([{ n: 1, toBot: 'kb', toChat: 'review', wake: true, body: 'first' }, c.second]);
@@ -138,14 +138,14 @@ for (const c of NOT_DUE) {
   });
 }
 
-// ------------------------------------------------------------ R3: the lease is taken over during a send
+// ------------------------------------------------------------ the lease is taken over during a send
 
 for (const [outcome, answer] of [
   ['refused', { outcome: 'refused', errorCode: 'runtime_error' }],
   ['failed', { outcome: 'failed' }],
   ['delivered', { outcome: 'delivered', messageId: 'orca-1' }],
 ]) {
-  test(`R3 the lease is taken over during the first send, which comes back ${outcome}: the old holder writes nothing more and sends nothing more; the new holder sends the rest, not that one again`, { timeout: 20_000 }, async (t) => {
+  test(`the lease is taken over during the first send, which comes back ${outcome}: the old holder writes nothing more and sends nothing more; the new holder sends the rest, not that one again`, { timeout: 20_000 }, async (t) => {
     const w = world(t);
     const [n1, n2, n3] = await w.ctx.seed([
       { n: 1, toBot: 'kb', wake: true, body: 'one' },

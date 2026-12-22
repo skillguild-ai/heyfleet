@@ -1,4 +1,4 @@
-// Tests for issue 122 (48. Recheck the topic right before a send).
+// Tests of the topic check right before a send.
 //
 // When `setup` changes a topic while a mailroom is sending (say, during the
 // token lookup), the mailroom must not publish to the old topic. Right before
@@ -7,7 +7,7 @@
 // attempt is recorded, and the row is left for the next round on the new
 // topic. With no topic change, everything stays as it was.
 //
-// Written from the issue and the public interface only:
+// Written from the requirement and the public interface only:
 // - core/publisher.js createPublisher({ ..., topic }) with `topic` a function;
 // - core/outbox.js runOutbox and DEFER; core/notices.js attemptCount;
 // - core/directory.js publishCard, refreshCard, startCardRefresh, publishedCard;
@@ -254,7 +254,7 @@ const auditOut = (kind, messageId) => ({
 
 // ------------------------------------------------------------ messages topic
 
-describe('issue 122: the messages topic is checked again right before each publish', () => {
+describe('the messages topic is checked again right before each publish', () => {
   for (const kind of ['notice', 'hello', 'accept', 'rotate']) {
     for (const [what, from, to] of [
       ['to a new name', 'm-one', 'm-two'],
@@ -357,7 +357,7 @@ const cardAudit = (messageId) => ({
   result: 'published',
 });
 
-describe('issue 122: the directory topic is checked again right before a card publish', () => {
+describe('the directory topic is checked again right before a card publish', () => {
   for (const [what, from, to] of [
     ['to a new name', 'd-one', 'd-two'],
     ['to the old messages name (topics swapped)', 'd-one', 'm-one'],
@@ -524,7 +524,7 @@ function mailroomOf(ctx, client, initial) {
 
 const ofKind = (client, kind) => client.published.filter((p) => p.kinds.includes(kind));
 
-describe('issue 122: a running mailroom with topics from config.json', () => {
+describe('a running mailroom with topics from config.json', () => {
   for (const [what, initial, changed, stale] of [
     ['to a new name', { messagesTopic: 'm-one', directoryTopic: 'd-one' }, { messagesTopic: 'm-two', directoryTopic: 'd-one' }, 'm-one'],
     ['by swapping the two topics', { messagesTopic: 'm-one', directoryTopic: 'd-one' }, { messagesTopic: 'd-one', directoryTopic: 'm-one' }, 'm-one'],

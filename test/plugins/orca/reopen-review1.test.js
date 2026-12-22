@@ -1,11 +1,10 @@
-// Tests for review round 1 of PR 68 (issue 65): runPass (findings 1-5) and the
-// bin/reopen.js helpers runTool and killTools (finding 6).
+// More tests for a pass of the reopener: runPass, and the
+// bin/reopen.js helpers runTool and killTools.
 //
-// Review: work/review-pr-68/review.md. Interface: work/issue-65-reopen/
-//   interface-r1.md (R1 the order of the last checks; R2 the chosen chat is
-//   pinned; R3 putting the screen back; R4 a failure before the open puts the
-//   attempt back; R5 a stale reservation, STALE_MS; runTool, killTools).
-// Spec: specs/harness-plugins/spec.md "A stopped Claude Code home chat is
+// Covered: the order of the last checks; the chosen chat is
+//   pinned; putting the screen back; a failure before the open puts the
+//   attempt back; a stale reservation, STALE_MS; runTool, killTools.
+// Spec: openspec/specs/harness-plugins/spec.md "A stopped Claude Code home chat is
 //   reopened when the Mac is idle" ("checked again right before the reopen
 //   with nothing in between"; "if keyboard or mouse input came after the
 //   reopen, it SHALL leave the screen as it is").
@@ -57,16 +56,16 @@ function kbWorld(t) {
   return { w, kb };
 }
 
-// ============================================================ R1: the order of the last checks
+// ============================================================ the order of the last checks
 
-test('R1 the last three calls before the open are screen(), idleMs(), open()', T, async (t) => {
+test('the last three calls before the open are screen(), idleMs(), open()', T, async (t) => {
   const { w, kb } = kbWorld(t);
   assertOpened(w, await w.run(), kb);
   const i = w.calls.findIndex((c) => c[0] === 'open');
   assert.deepEqual(w.calls.slice(i - 2, i + 1).map((c) => c[0]), ['screen', 'idleMs', 'open'], JSON.stringify(w.calls));
 });
 
-test('R1 input made inside the last screen() is seen by the idle check after it: nothing opened, the attempt removed', T, async (t) => {
+test('input made inside the last screen() is seen by the idle check after it: nothing opened, the attempt removed', T, async (t) => {
   const { w, kb } = kbWorld(t);
   const hit = insideLast(w, 'screen', kb.local, (ww) => { ww.lastInput = ww.clock; });
   const result = await w.run();
@@ -75,7 +74,7 @@ test('R1 input made inside the last screen() is seen by the idle check after it:
   assert.equal(w.state(reopenKey(kb.local)), null);
 });
 
-// Each change is made inside the last screen() call; R1 says the store and
+// Each change is made inside the last screen() call; the store and
 // records reads come after it.
 for (const [label, change] of [
   ['the record is deleted', (w, kb) => fs.rmSync(kb.file)],
@@ -90,7 +89,7 @@ for (const [label, change] of [
   ['another record lists the session_id among its earlier ids', (w, kb) => w.record({ local: localOf('newer'), cli: 'sess-kb-new', previousCliSessionIds: [kb.session] })],
   ['records appear under a second account', (w) => w.record({ local: localOf('acct2'), cli: 'sess-acct2', account: 'acct-2' })],
 ]) {
-  test(`R1/R2 ${label} inside the last screen(): nothing opened, the attempt removed, the pass ends`, T, async (t) => {
+  test(`${label} inside the last screen(): nothing opened, the attempt removed, the pass ends`, T, async (t) => {
     const { w, kb } = kbWorld(t);
     const hit = insideLast(w, 'screen', kb.local, (ww) => change(ww, kb));
     const result = await w.run();
@@ -100,7 +99,7 @@ for (const [label, change] of [
   });
 }
 
-test('R1/R2 the record archived inside the last screen(), with an older attempt (2 h ago): the key goes back to exactly that value', T, async (t) => {
+test('the record archived inside the last screen(), with an older attempt (2 h ago): the key goes back to exactly that value', T, async (t) => {
   const { w, kb } = kbWorld(t);
   const earlier = JSON.stringify({ at: T0 - 2 * HOUR });
   w.setState(reopenKey(kb.local), earlier);
@@ -111,9 +110,9 @@ test('R1/R2 the record archived inside the last screen(), with an older attempt 
   assert.equal(w.state(reopenKey(kb.local)), earlier);
 });
 
-// ============================================================ R2: the chosen chat is pinned
+// ============================================================ the chosen chat is pinned
 
-test('R2 the app replaces the chat\'s record by another local id during the 60 s (local null recorded): that chat is skipped, no attempt for either id; the next candidate is opened', T, async (t) => {
+test('the app replaces the chat\'s record by another local id during the 60 s (local null recorded): that chat is skipped, no attempt for either id; the next candidate is opened', T, async (t) => {
   const w = world(t);
   const kb = w.stopped('sess-kb', 'kb', { local: localOf('one'), recordedLocal: null });
   const qa = w.stopped('sess-qa', 'qa');
@@ -129,7 +128,7 @@ test('R2 the app replaces the chat\'s record by another local id during the 60 s
   assert.equal(w.state(reopenKey(localOf('new'))), null);
 });
 
-test('R2 the same, with no other candidate: nothing opened, no attempt left', T, async (t) => {
+test('the same, with no other candidate: nothing opened, no attempt left', T, async (t) => {
   const w = world(t);
   const kb = w.stopped('sess-kb', 'kb', { local: localOf('one'), recordedLocal: null });
   w.onSleep = (ms, ww) => {
@@ -142,7 +141,7 @@ test('R2 the same, with no other candidate: nothing opened, no attempt left', T,
   assert.equal(w.state(reopenKey(localOf('new'))), null);
 });
 
-test('R2 a record that has the session_id both as cliSessionId and in previousCliSessionIds counts as ids changed: skipped; qa/home is opened', T, async (t) => {
+test('a record that has the session_id both as cliSessionId and in previousCliSessionIds counts as ids changed: skipped; qa/home is opened', T, async (t) => {
   const w = world(t);
   const kb = w.stopped('sess-kb', 'kb', { record: { previousCliSessionIds: ['sess-older', 'sess-kb'] } });
   const qa = w.stopped('sess-qa', 'qa');
@@ -150,9 +149,9 @@ test('R2 a record that has the session_id both as cliSessionId and in previousCl
   assert.equal(w.state(reopenKey(kb.local)), null);
 });
 
-// ============================================================ R3: putting the screen back
+// ============================================================ putting the screen back
 
-test('R3 Claude was shown behind Chrome; the owner switches to Terminal during the screen read at 15 s: no activate', T, async (t) => {
+test('Claude was shown behind Chrome; the owner switches to Terminal during the screen read at 15 s: no activate', T, async (t) => {
   const w = world(t);
   w.screen = { running: true, hidden: false, front: CHROME };
   const kb = w.stopped('sess-kb', 'kb');
@@ -168,7 +167,7 @@ test('R3 Claude was shown behind Chrome; the owner switches to Terminal during t
   assert.equal(w.screen.front, TERMINAL);
 });
 
-test('R3 Claude was hidden; input comes during the hide: Claude is hidden, but no app is switched', T, async (t) => {
+test('Claude was hidden; input comes during the hide: Claude is hidden, but no app is switched', T, async (t) => {
   const w = world(t);
   w.hideBringsBack = false;
   const kb = w.stopped('sess-kb', 'kb');
@@ -180,7 +179,7 @@ test('R3 Claude was hidden; input comes during the hide: Claude is hidden, but n
   assert.deepEqual(w.named('activate'), []);
 });
 
-test('R3 idle time unknown at 15 s: neither hide nor activate', T, async (t) => {
+test('idle time unknown at 15 s: neither hide nor activate', T, async (t) => {
   const w = world(t);
   w.hideBringsBack = false;
   const kb = w.stopped('sess-kb', 'kb');
@@ -190,7 +189,7 @@ test('R3 idle time unknown at 15 s: neither hide nor activate', T, async (t) => 
   assert.deepEqual(w.named('activate'), []);
 });
 
-test('R3 idle time unknown only at the check after the hide: Claude is hidden, no activate', T, async (t) => {
+test('idle time unknown only at the check after the hide: Claude is hidden, no activate', T, async (t) => {
   const w = world(t);
   w.hideBringsBack = false;
   const kb = w.stopped('sess-kb', 'kb');
@@ -206,7 +205,7 @@ test('R3 idle time unknown only at the check after the hide: Claude is hidden, n
   assert.deepEqual(w.named('activate'), [], 'no activate when the idle time is unknown');
 });
 
-test('R3 the order after the open: sleep(15 s), idleMs, hide, screen, idleMs, activate', T, async (t) => {
+test('the order after the open: sleep(15 s), idleMs, hide, screen, idleMs, activate', T, async (t) => {
   const w = world(t);
   w.hideBringsBack = false;
   const kb = w.stopped('sess-kb', 'kb');
@@ -214,7 +213,7 @@ test('R3 the order after the open: sleep(15 s), idleMs, hide, screen, idleMs, ac
   assert.deepEqual(w.callsAfterOpen(), [['sleep', RESTORE], ['idleMs'], ['hide'], ['screen'], ['idleMs'], ['activate', CHROME]]);
 });
 
-test('R3 no front app at the last check (front null): activate is never called with null', T, async (t) => {
+test('no front app at the last check (front null): activate is never called with null', T, async (t) => {
   const w = world(t);
   w.hideBringsBack = false;
   w.screen = { running: true, hidden: true, front: null };
@@ -223,7 +222,7 @@ test('R3 no front app at the last check (front null): activate is never called w
   assert.ok(w.named('activate').every((c) => c[1] !== null && c[1] !== undefined && c[1] !== CLAUDE), JSON.stringify(w.named('activate')));
 });
 
-// ============================================================ R4: a failure before the open
+// ============================================================ a failure before the open
 
 async function failsBeforeOpen(t, name, { earlier = null } = {}) {
   const { w, kb } = kbWorld(t);
@@ -240,19 +239,19 @@ async function failsBeforeOpen(t, name, { earlier = null } = {}) {
   assert.equal(w.state(reopenKey(kb.local)), earlier, 'the attempt is put back');
 }
 
-test('R4 screen() throws after the attempt is written: nothing opened, the attempt removed', T, async (t) => {
+test('screen() throws after the attempt is written: nothing opened, the attempt removed', T, async (t) => {
   await failsBeforeOpen(t, 'screen');
 });
 
-test('R4 idleMs() throws after the attempt is written: nothing opened, the attempt removed', T, async (t) => {
+test('idleMs() throws after the attempt is written: nothing opened, the attempt removed', T, async (t) => {
   await failsBeforeOpen(t, 'idleMs');
 });
 
-test('R4 screen() throws after the attempt is written, with an older attempt: the key goes back to it', T, async (t) => {
+test('screen() throws after the attempt is written, with an older attempt: the key goes back to it', T, async (t) => {
   await failsBeforeOpen(t, 'screen', { earlier: JSON.stringify({ at: T0 - 2 * HOUR }) });
 });
 
-test('R4 the records folder cannot be read at the last check: nothing opened, the attempt removed', T, async (t) => {
+test('the records folder cannot be read at the last check: nothing opened, the attempt removed', T, async (t) => {
   const { w, kb } = kbWorld(t);
   const dir = path.dirname(kb.file);
   const hit = insideLast(w, 'screen', kb.local, () => fs.chmodSync(dir, 0o000));
@@ -268,7 +267,7 @@ test('R4 the records folder cannot be read at the last check: nothing opened, th
   assert.equal(w.state(reopenKey(kb.local)), null);
 });
 
-test('R4 open() throws: the attempt stays', T, async (t) => {
+test('open() throws: the attempt stays', T, async (t) => {
   const { w, kb } = kbWorld(t);
   w.openThrows = new Error('open failed');
   await w.settle();
@@ -276,9 +275,9 @@ test('R4 open() throws: the attempt stays', T, async (t) => {
   assert.deepEqual(w.attempt(kb.local), { at: T0 + GAP }, 'the attempt is kept once open may have run');
 });
 
-// ============================================================ R5: a stale reservation
+// ============================================================ a stale reservation
 
-test('R5 reopen.js exports STALE_MS = 30 000', T, async () => {
+test('reopen.js exports STALE_MS = 30 000', T, async () => {
   const L = await lib();
   assert.equal(L.STALE_MS, 30_000);
 });
@@ -288,7 +287,7 @@ for (const [label, where, jump] of [
   ['31 s inside the last idleMs()', 'idleMs', 31_000],
   ['back by 1 s inside the last idleMs()', 'idleMs', -1000],
 ]) {
-  test(`R5 the clock jumps ${label}: nothing opened, the attempt removed`, T, async (t) => {
+  test(`the clock jumps ${label}: nothing opened, the attempt removed`, T, async (t) => {
     const { w, kb } = kbWorld(t);
     const hit = insideLast(w, where, kb.local, (ww) => { ww.clock += jump; });
     const result = await w.run();
@@ -298,14 +297,14 @@ for (const [label, where, jump] of [
   });
 }
 
-test('R5 the clock moves exactly 30 s inside the last idleMs(): still opened', T, async (t) => {
+test('the clock moves exactly 30 s inside the last idleMs(): still opened', T, async (t) => {
   const { w, kb } = kbWorld(t);
   const hit = insideLast(w, 'idleMs', kb.local, (ww) => { ww.clock += 30_000; });
   assertOpened(w, await w.run(), kb);
   assert.equal(hit(), true);
 });
 
-test('R5 after a pass abandoned for a clock jump, the chat is opened once by the next pass, not twice within the hour', T, async (t) => {
+test('after a pass abandoned for a clock jump, the chat is opened once by the next pass, not twice within the hour', T, async (t) => {
   const { w, kb } = kbWorld(t);
   insideLast(w, 'screen', kb.local, (ww) => { ww.clock += 61 * MIN; });
   assert.equal((await w.run()).opened, null, 'the first pass abandons the stale reservation');
@@ -317,7 +316,7 @@ test('R5 after a pass abandoned for a clock jump, the chat is opened once by the
   assert.deepEqual(w.opens(), [linkOf(kb.local)]);
 });
 
-// ============================================================ runTool and killTools (finding 6)
+// ============================================================ runTool and killTools
 
 const REOPEN_BIN = path.join(repoRoot, 'plugins', 'orca', 'bin', 'reopen.js');
 let seq = 0;

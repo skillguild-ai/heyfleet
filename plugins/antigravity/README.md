@@ -88,7 +88,7 @@ Your keys and your notices stay on this computer. To delete them too, see [Remov
   - Off whenever any `ORCA_*` environment variable is set (`ORCA_PANE_KEY`, `ORCA_AGENT_PANE`, `ORCA_AGENT_SESSION_ID`, `ORCA_APP_VERSION`, etc.).
   - Hooks: on only when `transcriptPath` lies under `antigravity/` (not `antigravity-cli/` or `antigravity-ide/`). Off, `SessionStart` and `PreInvocation` print `{}` and `PreToolUse` prints nothing.
   - Tool server: on only when its parent executable is `Antigravity.app`'s `language_server` (not `agy`). Off, it lists no tools.
-- Fallback: every reader uses core's `readFallback` (`fallback` in `config.json`, else older `botFather`, else `main`), read under its own lock or lease transaction.
+- Fallback: every reader uses core's `readFallback` (`fallback` in `config.json`, else `main`), read under its own lock or lease transaction.
 
 ### Permissions
 

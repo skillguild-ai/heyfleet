@@ -1,9 +1,9 @@
-// Tests for issue 177: the `ready` option of Copilot's waker
+// Tests of the `ready` option of Copilot's waker
 // (core/copilot-waker.js wakeDue and startWaker).
 //
-// Requirement: issue 177, box 3: "The app closed: nothing is sent, nothing
+// Requirement: while the app is closed, nothing is sent, nothing
 // opens the app, and the try is not used up. The wake comes after the app is
-// opened again." `ready` says whether the app runs. It is asked only when a wake
+// opened again. `ready` says whether the app runs. It is asked only when a wake
 // would be tried now, and before anything is written. Without it the waker is
 // as before (test/core/copilot-waker.test.js).
 //

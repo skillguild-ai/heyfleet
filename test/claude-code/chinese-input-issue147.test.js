@@ -1,10 +1,9 @@
-// Tests for issue 147, point 1: the hook that gives a heyfleet call its
-// ticket keeps text that is not English exactly as it was written, also when
+// Tests of the hook that gives a heyfleet call its ticket: it keeps text that is not English exactly as it was written, also when
 // the bytes of its input arrive in pieces that end inside a character.
 //
-// Requirement: issue 147 ("Text that is not English can be damaged when a
-//   Claude Code chat sends it": decode the whole stream as UTF-8).
-// Spec: specs/harness-plugins/spec.md "The same tools everywhere".
+// Requirement: text that is not English must not be damaged when a Claude
+//   Code chat sends it, so the hook decodes the whole stream as UTF-8.
+// Spec: openspec/specs/harness-plugins/spec.md "The same tools everywhere".
 //
 // The seam is the real hook command of plugins/claude-code/hooks/hooks.json
 // for the heyfleet tools, run by a shell as Claude Code runs it, with a send

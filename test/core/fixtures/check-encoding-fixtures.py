@@ -1,9 +1,9 @@
 #!/usr/bin/env python3
-"""Cross-checks test/core/fixtures/encoding-fixtures.json for issue #6.
+"""Cross-checks test/core/fixtures/encoding-fixtures.json.
 
 Run by hand:  python3 test/core/fixtures/check-encoding-fixtures.py
 
-A second encoder, in another language, written from the design.md
+A second encoder, in another language, written from the docs/design.md
 "Wire format v1" table: it re-assembles every fixture's signed bytes from its
 input and must get the same hex. It also recomputes each friend code with
 hashlib and base64.b32encode (padding stripped). It uses the standard library
@@ -41,7 +41,7 @@ def payload(kind, p) -> bytes:
     if kind == "rotate":
         return b(h(p["card"])) + b(h(p["ed25519"])) + b(h(p["mldsa"]))
     if kind == "notice":
-        # issue 43 (task 24): to chat and reply-to sit between to bot and wake.
+        # To chat and reply-to sit between to bot and wake.
         return (
             s(p["fromBot"]) + s(p["toBot"]) + s(p["toChat"]) + s(p["replyTo"])
             + bytes([1 if p["wake"] else 0]) + s(p["body"])

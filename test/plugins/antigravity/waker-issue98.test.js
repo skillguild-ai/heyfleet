@@ -1,9 +1,9 @@
-// Tests for issue 98 (boxes 40.1 and 40.2): Antigravity sidecar waker
+// Tests of the Antigravity sidecar waker
 // (plugins/antigravity/sidecars/mailroom/waker.js):
-//   - 40.1: in-flight lease loss (every sendMessage outcome, including
+//   - in-flight lease loss (every sendMessage outcome, including
 //     re-acquisition under a new generation) and takeover between the
 //     post-send check and the release commit.
-//   - 40.2: agentapiSender passes killSignal: 'SIGKILL' so a child process
+//   - agentapiSender passes killSignal: 'SIGKILL' so a child process
 //     that traps SIGTERM and exits 0 after the timeout resolves 'unknown'
 //     near timeoutMs and never counts as delivered.
 //
@@ -140,9 +140,9 @@ function pausedSend({ pauseOnCall = 1, later = true } = {}) {
   };
 }
 
-// ============================================================ 40.2: SIGKILL on timeout
+// ============================================================ SIGKILL on timeout
 
-test('40.2 agentapiSender passes killSignal: SIGKILL (with shell: false and timeout) to run and maps outcomes', async () => {
+test('agentapiSender passes killSignal: SIGKILL (with shell: false and timeout) to run and maps outcomes', async () => {
   const { agentapiSender } = await loadWaker();
   const runs = [];
   const run = async (...args) => {
@@ -210,7 +210,7 @@ test('40.2 agentapiSender passes killSignal: SIGKILL (with shell: false and time
   assert.equal(ran, false, 'run never called for bad exe');
 });
 
-test('40.2 agentapiSender resolves unknown near timeoutMs when a real surrogate child traps SIGTERM and exits 0 (never counts as delivered)', { timeout: 20_000 }, async (t) => {
+test('agentapiSender resolves unknown near timeoutMs when a real surrogate child traps SIGTERM and exits 0 (never counts as delivered)', { timeout: 20_000 }, async (t) => {
   const { agentapiSender } = await loadWaker();
   const timeoutMs = 500;
   const cases = [
@@ -245,7 +245,7 @@ test('40.2 agentapiSender resolves unknown near timeoutMs when a real surrogate 
   }
 });
 
-test('40.2 agentapiSender with default run (real executable script in scratch) kills a SIGTERM-trapping child with SIGKILL and resolves unknown', posixOnly, async (t) => {
+test('agentapiSender with default run (real executable script in scratch) kills a SIGTERM-trapping child with SIGKILL and resolves unknown', posixOnly, async (t) => {
   const { agentapiSender } = await loadWaker();
   const s = scratch(t, 'issue98-agentapi-sigkill-');
   const childScript = path.join(s.dir, 'child.mjs');
@@ -303,7 +303,7 @@ test('40.2 agentapiSender with default run (real executable script in scratch) k
   assert.equal(okAnswer, true, 'contrast: prompt exit 0 resolves true');
 });
 
-test('40.2 wakeDue with agentapiSender and a SIGTERM-trapping child yields unknown, logs one timeout line (not lease-lost), keeps the claim, and leaves notice unread', { timeout: 20_000 }, async (t) => {
+test('wakeDue with agentapiSender and a SIGTERM-trapping child yields unknown, logs one timeout line (not lease-lost), keeps the claim, and leaves notice unread', { timeout: 20_000 }, async (t) => {
   const { wakeDue, agentapiSender, CHANNEL } = await loadWaker();
   const { preInvocationFor } = await loadPreInvocation();
   const w = world(t, 'issue98-sigkill-wakedue-');
@@ -357,7 +357,7 @@ test('40.2 wakeDue with agentapiSender and a SIGTERM-trapping child yields unkno
   assert.deepEqual(send2.calls, []);
 });
 
-// ============================================================ 40.1: in-flight lease loss
+// ============================================================ in-flight lease loss
 
 async function lossInFlight(t, settle, { reacquire = false } = {}) {
   const { wakeDue, CHANNEL } = await loadWaker();
@@ -430,7 +430,7 @@ async function lossInFlight(t, settle, { reacquire = false } = {}) {
   return { w, other, intruder, first, second, nameOf };
 }
 
-test('40.1 lease lost while sendMessage is in flight and send fails (false): logs one lease line, writes nothing after takeover, skips further chats, and new holder wakes the rest', async (t) => {
+test('lease lost while sendMessage is in flight and send fails (false): logs one lease line, writes nothing after takeover, skips further chats, and new holder wakes the rest', async (t) => {
   const { wakeDue } = await loadWaker();
   const { other, intruder, second, nameOf } = await lossInFlight(t, { kind: 'value', value: false });
 
@@ -449,7 +449,7 @@ test('40.1 lease lost while sendMessage is in flight and send fails (false): log
   assert.deepEqual(send2.calls.map(([chat]) => chat), [second]);
 });
 
-test('40.1 lease lost while sendMessage is in flight and send succeeds (true), times out (unknown), rejects, or throws synchronously: logs one lease line, writes nothing, skips further chats', async (t) => {
+test('lease lost while sendMessage is in flight and send succeeds (true), times out (unknown), rejects, or throws synchronously: logs one lease line, writes nothing, skips further chats', async (t) => {
   await t.test('true', async (st) => {
     await lossInFlight(st, { kind: 'value', value: true });
   });
@@ -509,7 +509,7 @@ test('40.1 lease lost while sendMessage is in flight and send succeeds (true), t
   });
 });
 
-test('40.1 lease lost mid-round after an earlier chat succeeded: returns only the completed chat, excludes interrupted and later chats, logs one lease line', async (t) => {
+test('lease lost mid-round after an earlier chat succeeded: returns only the completed chat, excludes interrupted and later chats, logs one lease line', async (t) => {
   const { wakeDue, CHANNEL } = await loadWaker();
   const w = world(t, 'issue98-midround-');
   w.take('conv-a', 'alpha');
@@ -559,7 +559,7 @@ test('40.1 lease lost mid-round after an earlier chat succeeded: returns only th
   assert.match(logged.lines[0], LEASE_LOST_RE, `single log line must mention lost lease: ${logged.lines[0]}`);
 });
 
-test('40.1 lease lost and re-acquired by the same Lease object (new generation) while sendMessage is in flight: old round logs one lease line, writes nothing, skips further chats for every outcome', async (t) => {
+test('lease lost and re-acquired by the same Lease object (new generation) while sendMessage is in flight: old round logs one lease line, writes nothing, skips further chats for every outcome', async (t) => {
   const { wakeDue } = await loadWaker();
   for (const [label, settle] of [
     ['false', { kind: 'value', value: false }],
@@ -588,9 +588,9 @@ test('40.1 lease lost and re-acquired by the same Lease object (new generation) 
   }
 });
 
-// ============================================================ 40.1: lease lost after claim commit, before sendMessage
+// ============================================================ lease lost after claim commit, before sendMessage
 
-test('40.1 lease lost after claim commit and before sendMessage (taken over or re-acquired under a new generation): logs one lease-lost line, does not send, writes nothing after takeover, skips further chats', async (t) => {
+test('lease lost after claim commit and before sendMessage (taken over or re-acquired under a new generation): logs one lease-lost line, does not send, writes nothing after takeover, skips further chats', async (t) => {
   const { wakeDue, CHANNEL } = await loadWaker();
   const { preInvocationFor } = await loadPreInvocation();
 
@@ -685,9 +685,9 @@ test('40.1 lease lost after claim commit and before sendMessage (taken over or r
   }
 });
 
-// ============================================================ 40.1: lease lost and won back during checkChat
+// ============================================================ lease lost and won back during checkChat
 
-test('40.1 lease lost and re-acquired by the same Lease object (new generation) while checkChat is in flight: writes nothing, sends nothing, logs nothing, skips further chats, and a fresh round wakes both', async (t) => {
+test('lease lost and re-acquired by the same Lease object (new generation) while checkChat is in flight: writes nothing, sends nothing, logs nothing, skips further chats, and a fresh round wakes both', async (t) => {
   const { wakeDue, CHANNEL } = await loadWaker();
   const byChat = (a, b) => a.chat.localeCompare(b.chat);
 
@@ -769,9 +769,9 @@ test('40.1 lease lost and re-acquired by the same Lease object (new generation) 
   }
 });
 
-// ============================================================ 40.1: release-commit lease loss
+// ============================================================ release-commit lease loss
 
-test('40.1 lease taken over between post-send check and release commit: logs one lease line, leaves claims untouched, skips further chats; held-lease contrast releases only fresh claim and continues', async (t) => {
+test('lease taken over between post-send check and release commit: logs one lease line, leaves claims untouched, skips further chats; held-lease contrast releases only fresh claim and continues', async (t) => {
   const { wakeDue, CHANNEL } = await loadWaker();
   const { preInvocationFor } = await loadPreInvocation();
 

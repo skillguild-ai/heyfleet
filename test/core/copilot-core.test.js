@@ -1,4 +1,4 @@
-// Tests for issue 85 (task 36.1): core support for the `copilot` harness.
+// Tests of core support for the `copilot` harness.
 // Covers:
 //   1. core/setup.js HARNESSES includes 'copilot' (frozen 5-harness array)
 //   2. core/setup.js setup({ harness: 'copilot' }) records absolute node-path
@@ -8,7 +8,7 @@
 //   4. core/rotate.js rotate({ harness: 'copilot' }) rotates keys, keeps id,
 //      publishes card, and queues/publishes rotate notices for current friends
 //   5. core/cli.js main(argv, deps) for usage, setup (including Copilot
-//      permissionRequest note, TTY/non-TTY fallback, no bot/Bot Father wording,
+//      permissionRequest note, TTY/non-TTY fallback, no bot wording,
 //      no cross-harness note leakage), doctor, and rotate
 //   6. core/tools.js createTools(...).send(...) result texts for a copilot
 //      receiver with wake on and wake off (and default omitted wake)
@@ -144,7 +144,7 @@ function ttyStreams(answer) {
 
 // ============================================================ 1. HARNESSES
 
-describe('36.1 HARNESSES in core/setup.js', () => {
+describe('HARNESSES in core/setup.js', () => {
   test('HARNESSES is the frozen five-harness array including copilot', () => {
     assert.deepEqual([...HARNESSES], ['claude-code', 'codex', 'orca', 'antigravity', 'copilot']);
     assert.deepEqual([...HARNESSES], HARNESS_NAMES);
@@ -154,7 +154,7 @@ describe('36.1 HARNESSES in core/setup.js', () => {
 
 // ============================================================ 2. setup() for copilot
 
-describe('36.1 setup({ harness: "copilot" })', { skip: SKIP }, () => {
+describe('setup({ harness: "copilot" })', { skip: SKIP }, () => {
   test('fresh setup records node-path and gcloud-dir (skipping Node 24 on PATH), creates subscriptions, publishes card, and leaks no secrets', async (t) => {
     const w = world(t);
     const n24 = w.fakeNode('node24', 'v24.22.0');
@@ -287,10 +287,9 @@ describe('36.1 setup({ harness: "copilot" })', { skip: SKIP }, () => {
     }
   });
 
-  test('fallback options (fallback and botFather) record fallback without asking; no-terminal defaults to main with fallbackDefaulted true', async (t) => {
+  test('the fallback option records fallback without asking; no-terminal defaults to main with fallbackDefaulted true', async (t) => {
     for (const [label, opt, expected] of [
       ['fallback option', { fallback: 'triage' }, 'triage'],
-      ['botFather alias', { botFather: 'ops' }, 'ops'],
     ]) {
       await t.test(label, async (st) => {
         const { w, deps } = copilotWorld(st);
@@ -310,7 +309,6 @@ describe('36.1 setup({ harness: "copilot" })', { skip: SKIP }, () => {
         assert.equal(r.fallbackDefaulted, false);
         const cfg = readJson(path.join(w.dir('copilot'), 'config.json'));
         assert.equal(cfg.fallback, expected);
-        assert.equal('botFather' in cfg, false);
       });
     }
 
@@ -389,13 +387,8 @@ describe('36.1 setup({ harness: "copilot" })', { skip: SKIP }, () => {
     }
   });
 
-  test('legacy botFather key in config.json is read as fallback on repeat setup without asking', async (t) => {
+  test('the fallback saved in config.json is kept on a repeat setup without asking', async (t) => {
     const { deps, dir } = await setUpCopilot(t, { fallback: 'triage' });
-    const cfgFile = path.join(dir, 'config.json');
-    const cfg = readJson(cfgFile);
-    delete cfg.fallback;
-    cfg.botFather = 'bot-father';
-    fs.writeFileSync(cfgFile, JSON.stringify(cfg, null, 2) + '\n', { mode: 0o600 });
 
     let asked = 0;
     const second = await setup({
@@ -408,14 +401,15 @@ describe('36.1 setup({ harness: "copilot" })', { skip: SKIP }, () => {
     });
     assert.equal(second.ok, true, JSON.stringify(second.problems));
     assert.equal(asked, 0);
-    assert.equal(second.fallback, 'bot-father');
+    assert.equal(second.fallback, 'triage');
     assert.equal(second.fallbackDefaulted, false);
+    assert.equal(readJson(path.join(dir, 'config.json')).fallback, 'triage');
   });
 });
 
 // ============================================================ 3. doctor() for copilot
 
-describe('36.1 doctor({ harness: "copilot" }) and unfiltered doctor()', { skip: SKIP }, () => {
+describe('doctor({ harness: "copilot" }) and unfiltered doctor()', { skip: SKIP }, () => {
   async function copilotDoctor(t, change = () => {}) {
     const { w, deps, dir } = await setUpCopilot(t, { fallback: 'triage' });
     change(w, dir);
@@ -513,7 +507,7 @@ describe('36.1 doctor({ harness: "copilot" }) and unfiltered doctor()', { skip: 
 
 // ============================================================ 4. rotate() for copilot
 
-describe('36.1 rotate({ harness: "copilot" })', { skip: SKIP }, () => {
+describe('rotate({ harness: "copilot" })', { skip: SKIP }, () => {
   test('rotates keys keeping the same id, publishes new card, queues/publishes rotate notice for current friends only, and leaves doctor ok', async (t) => {
     const { w, deps, dir } = await setUpCopilot(t);
     const before = identityFromFile(dir);
@@ -580,7 +574,7 @@ describe('36.1 rotate({ harness: "copilot" })', { skip: SKIP }, () => {
 
 // ============================================================ 5. core/cli.js
 
-describe('36.1 core/cli.js for copilot', { skip: SKIP }, () => {
+describe('core/cli.js for copilot', { skip: SKIP }, () => {
   test('usage errors exit 2 and name all five harnesses including copilot', async (t) => {
     for (const argv of [[], ['setup'], ['rotate'], ['setup', '--harness', 'vscode']]) {
       const { w, deps } = copilotWorld(t);
@@ -593,7 +587,7 @@ describe('36.1 core/cli.js for copilot', { skip: SKIP }, () => {
     }
   });
 
-  test('setup --harness copilot (non-TTY) prints setup summary, default fallback note, and Copilot permissionRequest note with no bot/Bot Father wording and no Antigravity note; other harnesses omit the Copilot note', async (t) => {
+  test('setup --harness copilot (non-TTY) prints setup summary, default fallback note, and Copilot permissionRequest note with no bot wording and no Antigravity note; other harnesses omit the Copilot note', async (t) => {
     const { w, deps } = copilotWorld(t);
     const stdin = new PassThrough();
     stdin.isTTY = false;
@@ -620,7 +614,6 @@ describe('36.1 core/cli.js for copilot', { skip: SKIP }, () => {
 
     // Names, not bots
     assert.ok(!/\bbot\b/i.test(res.out + '\n' + res.err), `no "bot" word in output:\n${res.out}\n${res.err}`);
-    assert.ok(!/bot\s*father/i.test(res.out + '\n' + res.err), `no "Bot Father" in output:\n${res.out}\n${res.err}`);
 
     // Antigravity note must NOT appear for copilot
     assert.ok(!res.out.includes('mcp(heyfleet_heyfleet/friends)'), `no Antigravity friends rule in copilot output:\n${res.out}`);
@@ -636,7 +629,7 @@ describe('36.1 core/cli.js for copilot', { skip: SKIP }, () => {
     assertNoSecrets(res.out + '\n' + res.err, 'cli copilot setup output', me.seedForms);
   });
 
-  test('setup --harness copilot in a TTY prompts for fallback, records the answer or main, and prints no bot/Bot Father wording', async (t) => {
+  test('setup --harness copilot in a TTY prompts for fallback, records the answer or main, and prints no bot wording', async (t) => {
     // Named answer
     {
       const { w, deps } = copilotWorld(t);
@@ -648,7 +641,6 @@ describe('36.1 core/cli.js for copilot', { skip: SKIP }, () => {
       assert.ok(tty.lines.includes('fallback: triage'), tty.text);
       assert.equal(readJson(path.join(w.dir('copilot'), 'config.json')).fallback, 'triage');
       assert.ok(!/\bbot\b/i.test(tty.text + '\n' + stderr.text), `no "bot" word:\n${tty.text}`);
-      assert.ok(!/bot\s*father/i.test(tty.text + '\n' + stderr.text), `no "Bot Father":\n${tty.text}`);
     }
 
     // Empty answer -> main
@@ -721,7 +713,7 @@ describe('36.1 core/cli.js for copilot', { skip: SKIP }, () => {
 
 // ============================================================ 6. core/tools.js send() result texts
 
-describe('36.1 core/tools.js send() result texts for a copilot receiver', () => {
+describe('core/tools.js send() result texts for a copilot receiver', () => {
   function toolsWorld(t) {
     const ctx = setupStore(t, { prefix: 'issue85-tools-', acquire: false });
     befriendOn(ctx.store, A, COPILOT_PEER);
@@ -752,7 +744,7 @@ describe('36.1 core/tools.js send() result texts for a copilot receiver', () => 
     ...over,
   });
 
-  test('wake true to copilot receiver (4-part and 5-part) returns exact Copilot wake-on text with no bot/Bot Father wording', async (t) => {
+  test('wake true to copilot receiver (4-part and 5-part) returns exact Copilot wake-on text with no bot wording', async (t) => {
     const { tools } = toolsWorld(t);
 
     for (const to of ['owner/mac-c/copilot/kb', 'owner/mac-c/copilot/kb/review']) {
@@ -761,7 +753,6 @@ describe('36.1 core/tools.js send() result texts for a copilot receiver', () => 
       assert.match(out.messageId, HEX32);
       assert.equal(out.text, `published; ${COPILOT_WAKE}\nid: ${out.messageId}`);
       assert.ok(!/\bbot\b/i.test(out.text), `no "bot" word: ${out.text}`);
-      assert.ok(!/bot\s*father/i.test(out.text), `no "Bot Father": ${out.text}`);
     }
 
     // Contrast: codex receiver still produces Codex wake-on text
@@ -770,7 +761,7 @@ describe('36.1 core/tools.js send() result texts for a copilot receiver', () => 
     assert.equal(codexOut.text, `published; ${CODEX_WAKE}\nid: ${codexOut.messageId}`);
   });
 
-  test('wake false and default omitted wake to copilot receiver return exact Copilot wake-off text with no bot/Bot Father wording', async (t) => {
+  test('wake false and default omitted wake to copilot receiver return exact Copilot wake-off text with no bot wording', async (t) => {
     const { tools } = toolsWorld(t);
 
     for (const args of [
@@ -783,7 +774,6 @@ describe('36.1 core/tools.js send() result texts for a copilot receiver', () => 
       assert.match(out.messageId, HEX32);
       assert.equal(out.text, `published; ${COPILOT_QUIET}\nid: ${out.messageId}`);
       assert.ok(!/\bbot\b/i.test(out.text), `no "bot" word: ${out.text}`);
-      assert.ok(!/bot\s*father/i.test(out.text), `no "Bot Father": ${out.text}`);
     }
 
     // Contrast: codex receiver still produces Codex wake-off text

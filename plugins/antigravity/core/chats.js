@@ -1,7 +1,7 @@
-// A chat's identity, and which chat a notice is for (design.md "Chat
+// A chat's identity, and which chat a notice is for (docs/design.md "Chat
 // identity, routing and reply-to"; spec identity-and-friends "A chat's
 // identity, set once with whoami" and message-delivery "Routing on the
-// receiving side"; issue 43).
+// receiving side").
 //
 // The table `chats` maps a harness's own chat id to one pair (bot, chat
 // name). At most one chat holds a pair, and a chat holds one pair at most. It
@@ -20,23 +20,18 @@ import { inTransaction } from './store.js';
 const NAME = /^[a-z0-9-]{1,32}$/;
 export const HOME = 'home';
 export const DEFAULT_FALLBACK = 'main';
-export const BOT_FATHER = DEFAULT_FALLBACK;
 export const TICKET_LIFETIME_MS = 60 * 60 * 1000;
 
 export const isName = (value) => typeof value === 'string' && NAME.test(value);
 
-// The fallback name recorded in a parsed config object: `fallback`, else the
-// older `botFather`, else null.
+// The fallback name recorded in a parsed config object: `fallback`, else null.
 export function fallbackFromConfig(config) {
   if (!config || typeof config !== 'object') return null;
-  if (isName(config.fallback)) return config.fallback;
-  if (isName(config.botFather)) return config.botFather;
-  return null;
+  return isName(config.fallback) ? config.fallback : null;
 }
 
 // The fallback name for an identity folder: `fallback` in config.json, else
-// older `botFather`, else `main`. Every reader in core and the plugins uses
-// this function.
+// `main`. Every reader in core and the plugins uses this function.
 export function readFallback(dir) {
   try {
     const config = JSON.parse(fs.readFileSync(path.join(dir, 'config.json'), 'utf8'));
@@ -48,16 +43,11 @@ export function readFallback(dir) {
 
 // The fallback name as it is now: a long-lived process is given a function
 // that reads the current setting, so its hints, wakes and reads agree with
-// the hooks after setup changes it. A string is used as it is; `botFather` is
-// kept as an older alias.
-export function currentFallback(fallback, botFather) {
-  const pick = (value) => {
-    const resolved = typeof value === 'function' ? value() : value;
-    return typeof resolved === 'string' && resolved !== '' ? resolved : undefined;
-  };
-  return pick(fallback) ?? pick(botFather) ?? DEFAULT_FALLBACK;
+// the hooks after setup changes it. A string is used as it is.
+export function currentFallback(fallback) {
+  const resolved = typeof fallback === 'function' ? fallback() : fallback;
+  return typeof resolved === 'string' && resolved !== '' ? resolved : DEFAULT_FALLBACK;
 }
-export const currentBotFather = currentFallback;
 
 function needChat(chat) {
   if (typeof chat !== 'string' || chat === '') throw new TypeError('chat must be a non-empty string');
@@ -98,24 +88,24 @@ const holder = (store, bot, name) =>
 
 // The chat a notice for (name, chat name) goes to: the named chat, else the
 // name's home, else the fallback's home, else none.
-export function routeChat(store, { bot, chat = '', fallback, botFather } = {}) {
+export function routeChat(store, { bot, chat = '', fallback } = {}) {
   if (typeof chat === 'string' && chat !== '') {
     const named = holder(store, bot, chat);
     if (named) return { chat: named, via: 'named' };
   }
   const home = holder(store, bot, HOME);
   if (home) return { chat: home, via: 'home' };
-  const fb = holder(store, currentFallback(fallback, botFather), HOME);
-  if (fb) return { chat: fb, via: 'bot-father' };
+  const fb = holder(store, currentFallback(fallback), HOME);
+  if (fb) return { chat: fb, via: 'fallback' };
   return { chat: null, via: null };
 }
 
 // The same routing as one SQL expression over a messages row `m`, for the
-// queries in notices.js. :botFather is bound by the caller.
+// queries in notices.js. :fallback is bound by the caller.
 export const ROUTE_SQL = `COALESCE(
   (SELECT c.chat_id FROM chats c WHERE c.bot = m.to_bot AND c.name = m.to_chat AND m.to_chat <> ''),
   (SELECT c.chat_id FROM chats c WHERE c.bot = m.to_bot AND c.name = '${HOME}'),
-  (SELECT c.chat_id FROM chats c WHERE c.bot = :botFather AND c.name = '${HOME}'))`;
+  (SELECT c.chat_id FROM chats c WHERE c.bot = :fallback AND c.name = '${HOME}'))`;
 
 export function issueTicket(store, { chat, now = Date.now() } = {}) {
   needChat(chat);
@@ -138,7 +128,7 @@ export function redeemTicket(store, ticket, { now = Date.now() } = {}) {
 }
 
 // State keys and records written by the Claude Code plugin and read by the
-// Orca plugin's reopener (design.md "Reopening a stopped Claude Code home
+// Orca plugin's reopener (docs/design.md "Reopening a stopped Claude Code home
 // chat when the Mac is idle"). Stored format is unchanged:
 // - claude-code/waiter/<chat>: { pid, until }
 // - claude-code/chat/<chat>:   { pid, local }

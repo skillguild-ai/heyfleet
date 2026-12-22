@@ -1,12 +1,12 @@
-// Shared helpers for the Codex plugin tests (issue 16.1). Not a test file (no
+// Shared helpers for the Codex plugin tests. Not a test file (no
 // .test.js suffix).
 //
 // - pluginDir: plugins/codex, the folder Codex installs.
 // - codexStore: the Codex identity's store at <home>/.heyfleet/codex/store.db
-//   (interface.md R4), with B and C made friends of A, and notices seeded
+//   with B and C made friends of A, and notices seeded
 //   through receiveBatch (the real path, as test/core/notices.test.js does).
 // - transcript: a Codex chat record whose first line is the session_meta line
-//   the spike saw (design.md "Codex app spike": `originator` `Codex Desktop`
+//   seen on 2026-12-19 (`originator` `Codex Desktop`
 //   in the app, `orca_desktop` under Orca).
 // - makeHome: a home folder set up for one harness, as `heyfleet setup`
 //   leaves it (the same shape as test/core/tool-server.test.js).
@@ -31,7 +31,7 @@ import {
 export const pluginDir = path.join(repoRoot, 'plugins', 'codex');
 export const scriptsDir = path.join(pluginDir, 'scripts');
 
-// The Codex app's own codex, the parent of its tool servers (spike, task 3).
+// The Codex app's own codex, the parent of its tool servers (seen 2026-12-19).
 export const APP_CODEX = '/Applications/ChatGPT.app/Contents/Resources/codex-cli/codex';
 
 // Mailroom timings fast enough for a test (as FAST in test/core/tool-server.test.js).
@@ -55,7 +55,7 @@ export const TOOL_NAMES = ['friends', 'inbox', 'send', 'whoami'];
 
 export const PROJECT = 'heyfleet-test';
 
-// The JSON object R4 asks the hook to print, for the given hint lines.
+// The JSON object the hook has to print, for the given hint lines.
 export function hintObject(...lines) {
   return { hookSpecificOutput: { hookEventName: 'UserPromptSubmit', additionalContext: lines.join('\n') } };
 }
@@ -117,7 +117,7 @@ export function transcript(dir, originator, { name = `rollout-${originator ?? 'x
   return file;
 }
 
-// The hook's stdin object, as the spike saw it (design.md "Codex app spike").
+// The hook's stdin object, as seen on 2026-12-19.
 export function hookInput({ session = 'chat-1', transcriptPath, ...rest } = {}) {
   const input = {
     session_id: session,
@@ -153,7 +153,7 @@ export function codexStore(s, home, { base = T0 } = {}) {
   storeCardOf(store, C, { now: base - DAY });
   befriend(store, C, { now: base - DAY, card: false, helloId: mid(0xf1) });
 
-  // A notice from `from` to bot `toBot` (and chat name `toChat`, issue 43;
+  // A notice from `from` to bot `toBot` (and chat name `toChat`;
   // '' = none): id mid(n), created base + n ms, expires base + HOUR unless
   // given. `replyTo`: the helper's default unless given.
   const make = ({ n, from = B, toBot = 'kb', toChat = '', replyTo, wake = false, body = `notice ${n} body`, created = base + n, expires = base + HOUR }) => ({
@@ -209,11 +209,11 @@ export function makeHome(s, name, harness, { person = 'owner', machine, account,
   };
 }
 
-// ------------------------------------------------------------ chat identity (issue 43)
+// ------------------------------------------------------------ chat identity
 
-// The new and changed modules of issue 43, loaded per test, so a missing
-// module or export fails each test by name (work/issue-43-chat-identity/
-// interface.md): core/chats.js and the Codex plugin's scripts/chat.js.
+// The modules of chat identity, loaded per test, so a missing
+// module or export fails each test by name:
+// core/chats.js and the Codex plugin's scripts/chat.js.
 export const coreChats = () => import(pathToFileURL(path.join(repoRoot, 'core', 'chats.js')).href);
 export const codexChat = () => import(pathToFileURL(path.join(scriptsDir, 'chat.js')).href);
 
@@ -243,7 +243,7 @@ export function preToolCall({ session = 'chat-1', transcriptPath, tool = 'whoami
   return input;
 }
 
-// ------------------------------------------------------------ the wake (interface-round3.md)
+// ------------------------------------------------------------ the wake
 
 // A stand-in for codexQueue's queue(chat, message): records each call and
 // answers `result` (a boolean, or a function of (chat, message)).
@@ -256,5 +256,5 @@ export function queueRecorder(result = true) {
   return { calls, queue };
 }
 
-// The start of the wake message and of the hint (interface-round3.md R5).
+// The start of the wake message and of the hint.
 export const unreadLine = (n, bot) => `heyfleet: ${n} unread for ${bot}`;

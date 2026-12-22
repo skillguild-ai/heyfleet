@@ -1,5 +1,5 @@
 #!/usr/bin/env node
-// The Antigravity plugin's mailroom sidecar (issue 31; design.md, the
+// The Antigravity plugin's mailroom sidecar (docs/design.md, the
 // Antigravity row of the wake table and "Each plugin": Antigravity).
 //
 // Started by the Antigravity desktop app via sidecar.json -> start.sh (running

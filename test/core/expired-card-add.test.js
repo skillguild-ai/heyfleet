@@ -1,4 +1,4 @@
-// Tests for PR 152 review fixes, points 1 & 5:
+// Tests of a friend add while the peer's stored card has expired:
 // - `friends add` with an expired card returns `waiting-for-card` immediately
 //   with wording "no current card with this code is here yet" (contrast: no
 //   card at all keeps "no card with this code has arrived yet"; already-friend
@@ -8,11 +8,10 @@
 //   the `hello` row stays deferred until a current card arrives.
 // - `friends list` shows `waiting-for-card` before drain and `added (waiting for
 //   their confirmed answer)` after drain while `hello` waits.
-// - Full review scenario: a notice arriving from B after A's `add` drained and
+// - The whole way: a notice arriving from B after A's `add` drained and
 //   before B's new current card arrives waits (not refused as `not-friends` and
 //   not inserted into `refused`), and is promoted to unread mail once B's new
 //   card, A's `hello`, and B's `accept` complete the friendship.
-// Requirement: feedback-1.md points 1 & 5; interface-round2.md sections 1 & 5.
 
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
@@ -91,7 +90,7 @@ const addRow = (code, now = T0) => ({
 const friendState = (store, peerId) =>
   store.db.prepare('SELECT state FROM friends WHERE id = ?').get(idText(peerId))?.state ?? null;
 
-test('point 1: createPublisher add records added and queues hello even when stored card is expired (hello stays deferred until a fresh card arrives); contrast with no card returning DEFER', async (t) => {
+test('createPublisher add records added and queues hello even when stored card is expired (hello stays deferred until a fresh card arrives); contrast with no card returning DEFER', async (t) => {
   const cardCreated = T0 - HOUR;
   const cardExpires = T0; // lifetimeMs = HOUR => expires === T0
 
@@ -163,7 +162,7 @@ test('point 1: createPublisher add records added and queues hello even when stor
   }
 });
 
-test('point 5: friends add with an expired card returns waiting-for-card immediately with exact "no current card" text (past expiry and boundary now === expires); contrasts with no card, current card, and already-friend', async (t) => {
+test('friends add with an expired card returns waiting-for-card immediately with exact "no current card" text (past expiry and boundary now === expires); contrasts with no card, current card, and already-friend', async (t) => {
   // Expired card: past expiry and exact boundary now === expires.
   for (const [label, now] of [
     ['past expiry', T0 + 1000],
@@ -262,7 +261,7 @@ test('point 5: friends add with an expired card returns waiting-for-card immedia
   }
 });
 
-test('point 1: friends list shows waiting-for-card before outbox drain, and added (waiting for their confirmed answer) after drain while hello stays pending', async (t) => {
+test('friends list shows waiting-for-card before outbox drain, and added (waiting for their confirmed answer) after drain while hello stays pending', async (t) => {
   const ctx = setupCtx(t);
   const now = T0;
   putCard(ctx.store, C, { now: T0 - 2 * HOUR, lifetimeMs: HOUR }); // expired at T0 - HOUR
@@ -285,7 +284,7 @@ test('point 1: friends list shows waiting-for-card before outbox drain, and adde
   assert.deepEqual(
     beforeDrain.friends,
     [{ address: 'owner/mac-c/orca', code: codeOf(C), state: 'waiting-for-card', account: ACCOUNT_C }],
-    'before drain: waiting-for-card, with the address and account of the stored card (issue 146)',
+    'before drain: waiting-for-card, with the address and account of the stored card',
   );
   assert.equal(beforeDrain.text, `owner/mac-c/orca — waiting-for-card — ${codeOf(C)} — account ${ACCOUNT_C}`, 'before drain: line');
 
@@ -312,7 +311,7 @@ test('point 1: friends list shows waiting-for-card before outbox drain, and adde
   );
 });
 
-test('point 1 review scenario: after add with expired card and drain, notice arriving before B\'s new card waits (not refused) and becomes unread mail once new card, hello, and accept arrive', async (t) => {
+test('after add with expired card and drain, notice arriving before B\'s new card waits (not refused) and becomes unread mail once new card, hello, and accept arrive', async (t) => {
   const ctx = setupCtx(t);
   const CHAT = 'chat-kb-home';
   assert.equal(setChat(ctx.store, { chat: CHAT, bot: 'kb', name: 'home', now: T0 - 4 * HOUR }).status, 'set');

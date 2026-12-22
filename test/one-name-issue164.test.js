@@ -1,6 +1,5 @@
-// Independent acceptance and guard tests for issue 164 (renaming the product
-// to heyfleet). Written from issue.md, the one-name delta spec, and
-// interface.md. No network calls; never touches the real home directory.
+// Tests that the product is named heyfleet everywhere, and guards against the
+// return of its old name. No network calls; never touches the real home directory.
 
 import { test, describe } from 'node:test';
 import assert from 'node:assert/strict';
@@ -74,7 +73,6 @@ const OLD_PASCAL = ['Agent', 'Msg'].join('');
 const OLD_UPPER_UNDERSCORE = [OLD_A.toUpperCase(), OLD_M.toUpperCase()].join('_');
 const OLD_UPPER_HYPHEN = [OLD_A.toUpperCase(), OLD_M.toUpperCase()].join('-');
 const OLD_BGENT = [OLD_B, OLD_M].join('-');
-const OLD_PROJECT = [OLD_A, OLD_M, '2612'].join('-');
 const OLD_MAGIC = `${OLD_HYPHEN}/1`;
 const OLD_DOT_DIR = `.${OLD_HYPHEN}`;
 const OLD_TILDE_DIR = `~/${OLD_DOT_DIR}`;
@@ -83,7 +81,7 @@ const OLD_TILDE_DIR = `~/${OLD_DOT_DIR}`;
 // concatenated/camelCase, uppercase, and typo-prefix variants of the old name.
 const OLD_NAME_RE = new RegExp(`[ab]${'gent'}[-_ ]?${OLD_M}`, 'i');
 
-// RFC 8410 Ed25519 and RFC 9881 ML-DSA-65 PKCS#8 private seed prefixes for
+// RFC 8410 Ed25519 and RFC 9881 ML-DSA-65 PKCS8 private seed prefixes for
 // hand-signing with explicit contexts in Section 1.1.
 const ED25519_PKCS8_PREFIX = Buffer.from('302e020100300506032b657004220420', 'hex');
 const MLDSA65_PKCS8_PREFIX = Buffer.from('3034020100300b060960864801650304031204228020', 'hex');
@@ -138,8 +136,8 @@ function readRepoJson(rel) {
 
 // ============================================================ 1.1 Wire, seal, signature, directory, receive
 
-describe('Issue 164.1.1: wire, seal, signature, directory, and receive enforce heyfleet/1', () => {
-  test('164.1.1a core/wire.js MAGIC is heyfleet/1, encodes with str(heyfleet/1), and refuses other labels with HEYFLEET_FORMAT', () => {
+describe('wire, seal, signature, directory, and receive enforce heyfleet/1', () => {
+  test('core/wire.js MAGIC is heyfleet/1, encodes with str(heyfleet/1), and refuses other labels with HEYFLEET_FORMAT', () => {
     assert.equal(MAGIC, 'heyfleet/1');
     const message = {
       kind: 'notice',
@@ -178,7 +176,7 @@ describe('Issue 164.1.1: wire, seal, signature, directory, and receive enforce h
     }
   });
 
-  test('164.1.1b core/seal.js uses str(heyfleet/1) as first AD field and refuses ciphertext sealed with the old label', () => {
+  test('core/seal.js uses str(heyfleet/1) as first AD field and refuses ciphertext sealed with the old label', () => {
     const attrs = { v: '1', k: 'notice', to: 'aaaaaaaaaaaaaaaaaaaaaaaaaa' };
     const plaintext = Buffer.from('sealed payload check', 'utf8');
     const pub = xwingPublic(A);
@@ -198,7 +196,7 @@ describe('Issue 164.1.1: wire, seal, signature, directory, and receive enforce h
     );
   });
 
-  test('164.1.1c core/signature.js uses ML-DSA-65 context heyfleet/1 and rejects signatures made with the old context', () => {
+  test('core/signature.js uses ML-DSA-65 context heyfleet/1 and rejects signatures made with the old context', () => {
     const signed = Buffer.from('signed bytes for context check', 'utf8');
     const keys = cardKeys(B);
     const publicKeys = { ed25519: keys.ed25519, mldsa: keys.mldsa };
@@ -215,7 +213,7 @@ describe('Issue 164.1.1: wire, seal, signature, directory, and receive enforce h
     assert.equal(verifyBoth(signed, handOld, publicKeys), false, 'signature made with old ML-DSA-65 context fails');
   });
 
-  test('164.1.1d core/directory.js readCard throws HEYFLEET_FORMAT on an old-label card and readDirectory refuses and acks it permanently and quietly per delivery', async (t) => {
+  test('core/directory.js readCard throws HEYFLEET_FORMAT on an old-label card and readDirectory refuses and acks it permanently and quietly per delivery', async (t) => {
     const { store, lease } = setupStore(t, { prefix: 'issue164-dir-' });
     const good = makeCard({ identity: B, address: ADDRESS.get(B), account: ACCOUNT_B, now: T0 });
     const parsedGood = readCard({ data: good.data, attributes: good.attributes });
@@ -301,7 +299,7 @@ describe('Issue 164.1.1: wire, seal, signature, directory, and receive enforce h
     assert.equal(store.db.prepare('SELECT count(*) AS n FROM cards').get().n, cardsBefore.length + 1);
   });
 
-  test('164.1.1e core/receive.js receiveBatch refuses and acks old-label signed bytes and old-AD sealed messages permanently and quietly per delivery, leaving messages and friends unchanged', async (t) => {
+  test('core/receive.js receiveBatch refuses and acks old-label signed bytes and old-AD sealed messages permanently and quietly per delivery, leaving messages and friends unchanged', async (t) => {
     const { store, lease } = setupStore(t, { prefix: 'issue164-recv-' });
     befriend(store, B);
 
@@ -440,8 +438,8 @@ async function populateHarnessData(dir, harness, chatId) {
   }
 }
 
-describe('Issue 164.1.2: data stays under ~/.heyfleet only and ignores the old data folder', () => {
-  test('164.1.2a core/identity.js heyfleetDir returns <home>/.heyfleet/<harness> for every harness', () => {
+describe('data stays under ~/.heyfleet only and ignores the old data folder', () => {
+  test('core/identity.js heyfleetDir returns <home>/.heyfleet/<harness> for every harness', () => {
     const fakeHome = path.join('/virtual', 'user-home');
     for (const harness of ['claude-code', 'codex', 'orca', 'antigravity', 'copilot']) {
       const resolved = heyfleetDir(harness, { home: fakeHome });
@@ -450,7 +448,7 @@ describe('Issue 164.1.2: data stays under ~/.heyfleet only and ignores the old d
     }
   });
 
-  test('164.1.2b CLI doctor ignores a populated old data folder, reports not set up, and leaves the old folder untouched', async (t) => {
+  test('CLI doctor ignores a populated old data folder, reports not set up, and leaves the old folder untouched', async (t) => {
     const w = world(t);
     const oldRoot = path.join(w.home, OLD_DOT_DIR);
     await populateHarnessData(path.join(oldRoot, 'claude-code'), 'claude-code', 'chat-old-1');
@@ -476,7 +474,7 @@ describe('Issue 164.1.2: data stays under ~/.heyfleet only and ignores the old d
     assert.deepEqual(snapshot(oldRoot), before, 'old data folder remains untouched');
   });
 
-  test('164.1.2c plugin hooks and Orca tool server ignore a populated old data folder and leave it untouched', async (t) => {
+  test('plugin hooks and Orca tool server ignore a populated old data folder and leave it untouched', async (t) => {
     const s = scratch(t, 'issue164-plugins-');
     const home = path.join(s.dir, 'home');
     const oldRoot = path.join(home, OLD_DOT_DIR);
@@ -605,8 +603,8 @@ describe('Issue 164.1.2: data stays under ~/.heyfleet only and ignores the old d
 
 // ============================================================ 1.3 Live tests environment helper
 
-describe('Issue 164.1.3: test/core/helpers/live-env.js requireLiveEnv', () => {
-  test('164.1.3a returns trimmed { project, robot } when both HEYFLEET_LIVE_* vars are set', () => {
+describe('test/core/helpers/live-env.js requireLiveEnv', () => {
+  test('returns trimmed { project, robot } when both HEYFLEET_LIVE_* vars are set', () => {
     const out = requireLiveEnv({
       HEYFLEET_LIVE_PROJECT: '  my-live-proj \n',
       HEYFLEET_LIVE_ROBOT: '\tbot@my-live-proj.iam.gserviceaccount.com  ',
@@ -617,7 +615,7 @@ describe('Issue 164.1.3: test/core/helpers/live-env.js requireLiveEnv', () => {
     });
   });
 
-  test('164.1.3b throws a single-line Error naming the missing variable(s) when project, robot, or both are unset/blank', () => {
+  test('throws a single-line Error naming the missing variable(s) when project, robot, or both are unset/blank', () => {
     const cases = [
       [
         'missing project',
@@ -788,8 +786,8 @@ function scanDirectoryForOldName(rootDir) {
   return findOldNameViolations(entries);
 }
 
-describe('Issue 164.1.4: repository guard prevents return of the old name', () => {
-  test('164.1.4a self-test: catches every variant of the old name in file contents with file and 1-based line number', () => {
+describe('repository guard prevents return of the old name', () => {
+  test('self-test: catches every variant of the old name in file contents with file and 1-based line number', () => {
     const variants = [
       OLD_HYPHEN,
       OLD_UPPER_UNDERSCORE,
@@ -799,7 +797,7 @@ describe('Issue 164.1.4: repository guard prevents return of the old name', () =
       OLD_SPACE,
       OLD_UPPER_HYPHEN,
       OLD_BGENT,
-      OLD_PROJECT,
+      `${OLD_HYPHEN}-project`,
     ];
     for (const token of variants) {
       const hits = findOldNameViolations([
@@ -810,7 +808,7 @@ describe('Issue 164.1.4: repository guard prevents return of the old name', () =
     }
   });
 
-  test('164.1.4b self-test: catches the old name in file names and folder names', () => {
+  test('self-test: catches the old name in file names and folder names', () => {
     const hits = findOldNameViolations([
       [`docs/${OLD_HYPHEN}.md`, 'clean content\n'],
       [`plugins/${OLD_UNDERSCORE}/index.js`, 'clean content\n'],
@@ -822,7 +820,7 @@ describe('Issue 164.1.4: repository guard prevents return of the old name', () =
     assert.ok(hits[2].includes(`core/${OLD_CAMEL}Helper.js`), hits[2]);
   });
 
-  test('164.1.4c self-test: excludes openspec/changes/, spikes/, node_modules/, .tmp/, and .git/', () => {
+  test('self-test: excludes openspec/changes/, spikes/, node_modules/, .tmp/, and .git/', () => {
     const hits = findOldNameViolations([
       [`openspec/changes/one-name/proposal.md`, `Mentions ${OLD_HYPHEN} and ${OLD_UPPER_UNDERSCORE}\n`],
       [`openspec/changes/archive/2026-12-20-old/${OLD_HYPHEN}.md`, `${OLD_HYPHEN}\n`],
@@ -835,7 +833,7 @@ describe('Issue 164.1.4: repository guard prevents return of the old name', () =
     assert.deepEqual(hits, []);
   });
 
-  test('164.1.4d self-test: allowlists only ~/.<old-name> inside One name, heyfleet in identity-and-friends spec and rejects all other placements', () => {
+  test('self-test: allowlists only ~/.<old-name> inside One name, heyfleet in identity-and-friends spec and rejects all other placements', () => {
     const allowedSpec = [
       '# identity-and-friends Specification',
       '',
@@ -884,7 +882,7 @@ describe('Issue 164.1.4: repository guard prevents return of the old name', () =
     assert.match(hitsOtherFile[0], /^README\.md:1:/);
   });
 
-  test('164.1.4e self-test: directory walk fallback (when .git is absent) excludes archived/spike folders and catches violations', (t) => {
+  test('self-test: directory walk fallback (when .git is absent) excludes archived/spike folders and catches violations', (t) => {
     const s = scratch(t, 'issue164-walk-');
     const write = (rel, content) => {
       const abs = path.join(s.dir, rel);
@@ -903,7 +901,7 @@ describe('Issue 164.1.4: repository guard prevents return of the old name', () =
     assert.match(hits[0], /^core\/leaked\.js:2:/);
   });
 
-  test('164.1.4f repository scan: no file path or content outside excluded records contains the old name', () => {
+  test('repository scan: no file path or content outside excluded records contains the old name', () => {
     const violations = scanDirectoryForOldName(repoRoot);
     assert.deepEqual(violations, [], `old name found in repo:\n${violations.join('\n')}`);
   });
@@ -943,8 +941,8 @@ function assertMarketplaceVersions(marketplace, version, where) {
   }
 }
 
-describe('Issue 164.1.5: package, manifests, marketplaces, heyfleet-orca, and shortened Google README', () => {
-  test('164.1.5a package.json has @skillguild/heyfleet, heyfleet bin, skillguild-ai/heyfleet URLs, version 0.2.0 or later (the same in package-lock.json), and tagline description', () => {
+describe('package, manifests, marketplaces, heyfleet-orca, and shortened Google README', () => {
+  test('package.json has @skillguild/heyfleet, heyfleet bin, skillguild-ai/heyfleet URLs, version 0.2.0 or later (the same in package-lock.json), and tagline description', () => {
     const pkg = readRepoJson('package.json');
     assert.equal(pkg.name, '@skillguild/heyfleet');
     assert.deepEqual(pkg.bin, { heyfleet: 'core/cli.js' });
@@ -959,7 +957,7 @@ describe('Issue 164.1.5: package, manifests, marketplaces, heyfleet-orca, and sh
     assertValidDescription(pkg.description, 'package.json');
   });
 
-  test('164.1.5b three marketplaces use name heyfleet, tagline descriptions, and package.json\'s version where versioned', () => {
+  test('three marketplaces use name heyfleet, tagline descriptions, and package.json\'s version where versioned', () => {
     const { version } = readRepoJson('package.json');
     const claudeMp = readRepoJson('.claude-plugin/marketplace.json');
     assert.equal(claudeMp.name, 'heyfleet');
@@ -985,7 +983,7 @@ describe('Issue 164.1.5: package, manifests, marketplaces, heyfleet-orca, and sh
     assertValidDescription(ghMp.plugins[0].description, '.github/plugin/marketplace.json plugins[0]');
   });
 
-  test('164.1.5c five plugin manifests use name heyfleet, package.json\'s version, and tagline descriptions without claiming Orca is the centre', () => {
+  test('five plugin manifests use name heyfleet, package.json\'s version, and tagline descriptions without claiming Orca is the centre', () => {
     const { version } = readRepoJson('package.json');
     const manifests = [
       'plugins/claude-code/.claude-plugin/plugin.json',
@@ -1007,7 +1005,7 @@ describe('Issue 164.1.5: package, manifests, marketplaces, heyfleet-orca, and sh
     }
   });
 
-  test('164.1.5d Orca README registers tool server as heyfleet-orca while Orca MCP server itself reports name heyfleet', async (t) => {
+  test('Orca README registers tool server as heyfleet-orca while Orca MCP server itself reports name heyfleet', async (t) => {
     const orcaReadme = readRepo('plugins/orca/README.md');
     assert.match(
       orcaReadme,
@@ -1046,7 +1044,7 @@ describe('Issue 164.1.5: package, manifests, marketplaces, heyfleet-orca, and sh
     }
   });
 
-  test('164.1.5e README.md keeps the Google section short: gcloud login, project, Pub/Sub, two topics (31d retention), no gcloud billing, one short billing note', () => {
+  test('README.md keeps the Google section short: gcloud login, project, Pub/Sub, two topics (31d retention), no gcloud billing, one short billing note', () => {
     const readme = readRepo('README.md');
     assert.match(readme, /\bgcloud auth login\b/, 'README.md mentions gcloud auth login');
     assert.match(readme, /\bproject\b/i, 'README.md mentions a Google Cloud project');
@@ -1072,7 +1070,7 @@ describe('Issue 164.1.5: package, manifests, marketplaces, heyfleet-orca, and sh
     );
   });
 
-  test('164.1.5f Antigravity server key is heyfleet (heyfleet_heyfleet), PreToolUse hook handles both spellings while rejecting stale heyfleet_msg and friends, and longest tool name stays <= 64 chars', async (t) => {
+  test('Antigravity server key is heyfleet (heyfleet_heyfleet), PreToolUse hook handles both spellings while rejecting stale heyfleet_msg and friends, and longest tool name stays <= 64 chars', async (t) => {
     const manifest = readRepoJson('plugins/antigravity/plugin.json');
     const mcp = readRepoJson('plugins/antigravity/mcp_config.json');
     assert.equal(manifest.name, 'heyfleet');

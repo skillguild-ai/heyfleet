@@ -1,4 +1,4 @@
-// Offline tests for Issue 121: RFC 3986 path-segment percent-encoding of topic
+// Offline tests of RFC 3986 path-segment percent-encoding of topic
 // and subscription names in Pub/Sub request URLs while keeping JSON bodies
 // unchanged. Intercepts globalThis.fetch so no network or loopback socket is
 // opened.
@@ -50,7 +50,7 @@ function makeClient() {
   });
 }
 
-describe('Pub/Sub URL path-segment encoding (issue 121)', () => {
+describe('Pub/Sub URL path-segment encoding', () => {
   test('publish encodes % in custom topic name once and preserves :publish suffix', async (t) => {
     const requests = stubFetch(t, () => jsonResponse({ messageIds: ['m-1'] }));
     const client = makeClient();

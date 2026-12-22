@@ -1,5 +1,5 @@
-// Tests for issue 177: "One waker, not two copies of it" and "The Orca plugin
-// asks for no new access". They read the source files; nothing runs.
+// Tests that there is one waker for Copilot, not two copies of it, and that the Orca plugin
+// asks for no new access. They read the source files; nothing runs.
 
 import { test } from 'node:test';
 import assert from 'node:assert/strict';

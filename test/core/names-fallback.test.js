@@ -1,16 +1,15 @@
-// Tests for issue 57 (task 29: "names, not bots: the fallback and the first
-// question") across core:
-// - 29.1: whoami takes `name`; `bot` stays an alias (createTools and MCP).
-// - 29.2: one core fallback reader (DEFAULT_FALLBACK, fallbackFromConfig,
+// Tests of names (not bots), the fallback and the first question across core:
+// - whoami takes `name`; `bot` stays an alias (createTools and MCP).
+// - one core fallback reader (DEFAULT_FALLBACK, fallbackFromConfig,
 //   readFallback, currentFallback in core/chats.js) used by routing, notices,
 //   receive, mailroom, tools and tool-server, including live reload.
-// - 29.3: words in tool descriptions, parameter descriptions and tool answers
-//   (no "bot" or "Bot Father", with the documented exceptions), send refusal,
+// - words in tool descriptions, parameter descriptions and tool answers
+//   (no "bot", with the documented exceptions), send refusal,
 //   unset inbox/whoami guidance, receive audit line, and unchanged v1 wire
 //   notice fixture.
 //
-// Written from issue-57.md, interface.md, openspec/specs/ and docs/design.md.
-// Expected values come from the spec and interface, never from core/.
+// Written from openspec/specs/ and docs/design.md.
+// Expected values come from the spec, never from core/.
 
 process.env.TZ = 'UTC';
 
@@ -62,9 +61,9 @@ const ORCA = peer(0x62, 'owner/mac-q/orca');
 const AGY = peer(0x63, 'owner/mac-r/antigravity');
 
 // Matches standalone "bot" / "bots" (including hyphen/underscore compounds like
-// bot-name or from_bot) or "Bot Father" / "bot-father" / "botfather", without
-// matching unrelated words like "both" or "robot".
-const FORBIDDEN_BOT_WORDS = /(?<![a-z])bots?(?![a-z])|bot[\s_-]*father/i;
+// bot-name or from_bot), without matching unrelated words like "both" or
+// "robot".
+const FORBIDDEN_BOT_WORDS = /(?<![a-z])bots?(?![a-z])/i;
 
 function within(promise, ms, what) {
   let timer;
@@ -116,7 +115,7 @@ function makeServerHome(t, { harness = 'codex', config = {} } = {}) {
   return { s, home, dir, harness, store, lease, address: `owner/mac-a/${harness}` };
 }
 
-async function seedNotices(h, list, { fallback, botFather } = {}) {
+async function seedNotices(h, list, { fallback } = {}) {
   const now = Date.now();
   const out = await receive.receiveBatch({
     lease: h.lease,
@@ -127,7 +126,6 @@ async function seedNotices(h, list, { fallback, botFather } = {}) {
     now,
     certs,
     ...(fallback !== undefined ? { fallback } : {}),
-    ...(botFather !== undefined ? { botFather } : {}),
   });
   assert.deepEqual(out.results.map((r) => r.result), list.map(() => 'stored'), 'set-up: notices stored');
   return out;
@@ -161,9 +159,9 @@ function rewriteConfig(dir, change) {
   fs.writeFileSync(file, JSON.stringify(config, null, 2) + '\n');
 }
 
-// ============================================================ 29.1: whoami takes name; bot stays an alias
+// ============================================================ whoami takes name; bot stays an alias
 
-test('29.1 whoami with name "kb" holds kb/home, and with chat "review" holds kb/review', T, async (t) => {
+test('whoami with name "kb" holds kb/home, and with chat "review" holds kb/review', T, async (t) => {
   const { chatIdentity } = await chats();
   const { store, tools } = makeTools(t);
 
@@ -181,7 +179,7 @@ test('29.1 whoami with name "kb" holds kb/home, and with chat "review" holds kb/
   assert.equal(sameRes.status, 'same');
 });
 
-test('29.1 whoami with bot "kb" (alias) holds kb/home', T, async (t) => {
+test('whoami with bot "kb" (alias) holds kb/home', T, async (t) => {
   const { chatIdentity } = await chats();
   const { store, tools } = makeTools(t);
   const res = await tools.whoami({ bot: 'kb' }, { chat: C1 });
@@ -190,7 +188,7 @@ test('29.1 whoami with bot "kb" (alias) holds kb/home', T, async (t) => {
   assert.deepEqual(chatIdentity(store, C1), { bot: 'kb', name: 'home' });
 });
 
-test('29.1 whoami with name "kb" and bot "qa" is refused and sets nothing (createTools and MCP)', T, async (t) => {
+test('whoami with name "kb" and bot "qa" is refused and sets nothing (createTools and MCP)', T, async (t) => {
   const { chatIdentity, issueTicket, routeChat } = await chats();
 
   // Through createTools
@@ -220,7 +218,7 @@ test('29.1 whoami with name "kb" and bot "qa" is refused and sets nothing (creat
   assert.ok(!text.includes(`${h.address}/kb/home`) && !text.includes(`${h.address}/qa/home`), text);
 });
 
-test('29.1 whoami with name "kb" and bot "kb" is taken and sets kb/home (createTools and MCP)', T, async (t) => {
+test('whoami with name "kb" and bot "kb" is taken and sets kb/home (createTools and MCP)', T, async (t) => {
   const { chatIdentity, issueTicket } = await chats();
 
   const { store, tools } = makeTools(t);
@@ -236,7 +234,7 @@ test('29.1 whoami with name "kb" and bot "kb" is taken and sets kb/home (createT
   assert.deepEqual(chatIdentity(h.store, C2), { bot: 'kb', name: 'home' });
 });
 
-test('29.1 whoami refuses invalid name, invalid chat, empty name with no bot, and name with empty bot, setting nothing', T, async (t) => {
+test('whoami refuses invalid name, invalid chat, empty name with no bot, and name with empty bot, setting nothing', T, async (t) => {
   const { chatIdentity } = await chats();
   const { store, tools } = makeTools(t);
   const badCases = [
@@ -267,29 +265,26 @@ test('29.1 whoami refuses invalid name, invalid chat, empty name with no bot, an
   assert.deepEqual(chatIdentity(store, C1), { bot: 'a'.repeat(32), name: 'b'.repeat(32) });
 });
 
-// ============================================================ 29.2: core fallback resolution & readers
+// ============================================================ core fallback resolution & readers
 
-test('29.2 DEFAULT_FALLBACK is "main" and fallbackFromConfig resolves fallback, else botFather, else null', async () => {
+test('DEFAULT_FALLBACK is "main" and fallbackFromConfig resolves a valid fallback, else null', async () => {
   const mod = await chats();
   assert.equal(mod.DEFAULT_FALLBACK, 'main');
   assert.equal(typeof mod.fallbackFromConfig, 'function', 'fallbackFromConfig is exported from core/chats.js');
   const { fallbackFromConfig } = mod;
 
   assert.equal(fallbackFromConfig({ fallback: 'triage' }), 'triage');
-  assert.equal(fallbackFromConfig({ fallback: 'triage', botFather: 'ops' }), 'triage', 'fallback wins over botFather');
-  assert.equal(fallbackFromConfig({ botFather: 'bot-father' }), 'bot-father', 'old config with only botFather');
-  assert.equal(fallbackFromConfig({ fallback: '', botFather: 'ops' }), 'ops', 'empty fallback falls back to botFather');
-  assert.equal(fallbackFromConfig({ fallback: 'Bad Name', botFather: 'ops' }), 'ops', 'invalid fallback falls back to botFather');
-  assert.equal(fallbackFromConfig({ fallback: 'a'.repeat(33), botFather: 'ops' }), 'ops', 'overlong fallback falls back to botFather');
-  assert.equal(fallbackFromConfig({ fallback: 42, botFather: 'ops' }), 'ops', 'non-string fallback falls back to botFather');
-  assert.equal(fallbackFromConfig({ fallback: '', botFather: '' }), null);
-  assert.equal(fallbackFromConfig({ fallback: 'BAD', botFather: 'ALSO_BAD' }), null);
+  assert.equal(fallbackFromConfig({ fallback: '' }), null, 'empty');
+  assert.equal(fallbackFromConfig({ fallback: 'Bad Name' }), null, 'invalid');
+  assert.equal(fallbackFromConfig({ fallback: 'a'.repeat(33) }), null, 'overlong');
+  assert.equal(fallbackFromConfig({ fallback: 42 }), null, 'not a string');
+  assert.equal(fallbackFromConfig({ other: 'ops' }), null, 'no other key is read');
   assert.equal(fallbackFromConfig({}), null);
   assert.equal(fallbackFromConfig(null), null);
   assert.equal(fallbackFromConfig(undefined), null);
 });
 
-test('29.2 readFallback(dir) reads config.json and defaults to "main" when missing, damaged, or invalid', async (t) => {
+test('readFallback(dir) reads config.json and defaults to "main" when missing, damaged, or invalid', async (t) => {
   const mod = await chats();
   assert.equal(typeof mod.readFallback, 'function', 'readFallback is exported from core/chats.js');
   const { readFallback } = mod;
@@ -308,35 +303,29 @@ test('29.2 readFallback(dir) reads config.json and defaults to "main" when missi
   assert.equal(readFallback(dir), 'main');
   write(JSON.stringify({}));
   assert.equal(readFallback(dir), 'main');
-  write(JSON.stringify({ botFather: 'bot-father' }));
-  assert.equal(readFallback(dir), 'bot-father');
-  write(JSON.stringify({ fallback: 'triage', botFather: 'ops' }));
+  write(JSON.stringify({ fallback: 'triage' }));
   assert.equal(readFallback(dir), 'triage');
-  write(JSON.stringify({ fallback: '', botFather: 'ops' }));
-  assert.equal(readFallback(dir), 'ops');
-  write(JSON.stringify({ fallback: 'INVALID NAME', botFather: 'ops' }));
-  assert.equal(readFallback(dir), 'ops');
-  write(JSON.stringify({ fallback: 'INVALID', botFather: 'INVALID' }));
-  assert.equal(readFallback(dir), 'main');
+  for (const bad of ['', 'INVALID NAME', 'INVALID', 'a'.repeat(33), 42, null, ['ops']]) {
+    write(JSON.stringify({ fallback: bad }));
+    assert.equal(readFallback(dir), 'main', JSON.stringify(bad));
+  }
 });
 
-test('29.2 currentFallback resolves string, zero-arg function, botFather alias, and defaults to "main"', async () => {
+test('currentFallback resolves string, zero-arg function, and defaults to "main"', async () => {
   const mod = await chats();
   assert.equal(typeof mod.currentFallback, 'function', 'currentFallback is exported from core/chats.js');
   const { currentFallback } = mod;
 
-  assert.equal(currentFallback(undefined, undefined), 'main');
-  assert.equal(currentFallback('', ''), 'main');
-  assert.equal(currentFallback('triage', undefined), 'triage');
-  assert.equal(currentFallback('triage', 'ops'), 'triage', 'fallback wins over botFather');
-  assert.equal(currentFallback(undefined, 'ops'), 'ops', 'botFather alias');
-  assert.equal(currentFallback(() => 'intake', 'ops'), 'intake', 'function fallback');
-  assert.equal(currentFallback(undefined, () => 'legacy'), 'legacy', 'function botFather alias');
-  assert.equal(currentFallback(() => '', 'ops'), 'ops', 'empty function fallback falls back to botFather');
-  assert.equal(currentFallback(() => '', () => ''), 'main');
+  assert.equal(currentFallback(), 'main');
+  assert.equal(currentFallback(undefined), 'main');
+  assert.equal(currentFallback(''), 'main', 'empty string');
+  assert.equal(currentFallback('triage'), 'triage');
+  assert.equal(currentFallback(() => 'intake'), 'intake', 'function fallback');
+  assert.equal(currentFallback(() => ''), 'main', 'function giving an empty string');
+  assert.equal(currentFallback(() => undefined), 'main', 'function giving nothing');
 });
 
-test('29.2 routeChat, listUnread, claimAnnouncements, and readInbox default to "main" and prefer fallback over botFather', async (t) => {
+test('routeChat, listUnread, claimAnnouncements, and readInbox default to "main" and follow fallback', async (t) => {
   const { setChat, routeChat } = await chats();
   const ctx = setup(t, { prefix: 'issue57-route-' });
   befriend(ctx.store, B);
@@ -346,8 +335,8 @@ test('29.2 routeChat, listUnread, claimAnnouncements, and readInbox default to "
 
   // Default routes unknown kx to main/home
   assert.equal(routeChat(ctx.store, { bot: 'kx' }).chat, C1);
-  // fallback wins over botFather
-  assert.equal(routeChat(ctx.store, { bot: 'kx', fallback: 'triage', botFather: 'ops' }).chat, C2);
+  // A given fallback routes it to that name's home
+  assert.equal(routeChat(ctx.store, { bot: 'kx', fallback: 'triage' }).chat, C2);
 
   const m = notice({ n: 1, toBot: 'kx', body: 'for unknown kx' });
   await receive.receiveBatch({
@@ -359,25 +348,24 @@ test('29.2 routeChat, listUnread, claimAnnouncements, and readInbox default to "
     now: NOW,
     certs,
     fallback: 'triage',
-    botFather: 'ops',
   });
 
-  // With fallback: 'triage' and botFather: 'ops', only C2 (triage/home) sees, claims, and reads it
-  assert.equal(notices.listUnread(ctx.store, { chat: C3, fallback: 'triage', botFather: 'ops', now: NOW }).length, 0);
-  assert.equal(notices.listUnread(ctx.store, { chat: C2, fallback: 'triage', botFather: 'ops', now: NOW }).length, 1);
+  // With fallback: 'triage', only C2 (triage/home) sees, claims, and reads it
+  assert.equal(notices.listUnread(ctx.store, { chat: C3, fallback: 'triage', now: NOW }).length, 0);
+  assert.equal(notices.listUnread(ctx.store, { chat: C2, fallback: 'triage', now: NOW }).length, 1);
   assert.deepEqual(
-    notices.claimAnnouncements(ctx.store, { chat: C3, fallback: 'triage', botFather: 'ops', now: NOW }),
+    notices.claimAnnouncements(ctx.store, { chat: C3, fallback: 'triage', now: NOW }),
     { claimed: 0, unread: 0, hint: null },
   );
   assert.deepEqual(
-    notices.claimAnnouncements(ctx.store, { chat: C2, fallback: 'triage', botFather: 'ops', now: NOW }),
+    notices.claimAnnouncements(ctx.store, { chat: C2, fallback: 'triage', now: NOW }),
     { claimed: 1, unread: 1, hint: 'heyfleet: 1 unread for triage' },
   );
-  assert.deepEqual(notices.readInbox(ctx.store, { chat: C3, fallback: 'triage', botFather: 'ops', now: NOW }), []);
-  assert.deepEqual(notices.readInbox(ctx.store, { chat: C2, fallback: 'triage', botFather: 'ops', now: NOW }).map((n) => n.body), ['for unknown kx']);
+  assert.deepEqual(notices.readInbox(ctx.store, { chat: C3, fallback: 'triage', now: NOW }), []);
+  assert.deepEqual(notices.readInbox(ctx.store, { chat: C2, fallback: 'triage', now: NOW }).map((n) => n.body), ['for unknown kx']);
 });
 
-test('29.2 startMailroom accepts fallback as a function, prefers it over botFather, and follows live changes', T, async (t) => {
+test('startMailroom accepts fallback as a function and follows live changes', T, async (t) => {
   const { setChat } = await chats();
   const s = scratch(t, 'issue57-room-');
   const file = path.join(s.dir, 'store.db');
@@ -410,7 +398,6 @@ test('29.2 startMailroom accepts fallback as a function, prefers it over botFath
     clock: () => NOW,
     holder: 'room',
     fallback: () => current,
-    botFather: 'ops',
     ...FAST,
   });
   try {
@@ -435,38 +422,38 @@ test('29.2 startMailroom accepts fallback as a function, prefers it over botFath
   }
 });
 
-test('29.2 startToolServer routes unknown names to main/home by default, bot-father/home for old config, and prefers fallback over botFather with live reload', T, async (t) => {
+test('startToolServer routes unknown names to main/home by default and for an invalid fallback, and to the configured fallback with live reload', T, async (t) => {
   const { setChat, issueTicket } = await chats();
 
-  // (a) Default (no fallback, no botFather) -> main/home, NOT bot-father/home
+  // (a) Default (no fallback) -> main/home, NOT helper/home
   {
     const h = makeServerHome(t);
     setChat(h.store, { chat: C1, bot: 'main' });
-    setChat(h.store, { chat: C2, bot: 'bot-father' });
+    setChat(h.store, { chat: C2, bot: 'helper' });
     await seedNotices(h, [{ n: 1, toBot: 'kx', body: 'to default main' }]);
     const { client } = await serve(t, h);
-    const bfText = await client.text('inbox', { chat_ticket: issueTicket(h.store, { chat: C2 }) });
-    assert.ok(!bfText.includes('to default main'), `bot-father/home must not read it: ${bfText}`);
+    const helperText = await client.text('inbox', { chat_ticket: issueTicket(h.store, { chat: C2 }) });
+    assert.ok(!helperText.includes('to default main'), `helper/home must not read it: ${helperText}`);
     const mainText = await client.text('inbox', { chat_ticket: issueTicket(h.store, { chat: C1 }) });
     assert.ok(mainText.includes('to default main'), `main/home reads it: ${mainText}`);
   }
 
-  // (b) Old config with only botFather: 'bot-father' -> bot-father/home, NOT main/home
-  {
-    const h = makeServerHome(t, { config: { botFather: 'bot-father' } });
+  // (b) An invalid or empty fallback in config.json -> main/home, NOT helper/home
+  for (const [n, bad] of [[2, 'Bad Name'], [3, '']]) {
+    const h = makeServerHome(t, { config: { fallback: bad } });
     setChat(h.store, { chat: C1, bot: 'main' });
-    setChat(h.store, { chat: C2, bot: 'bot-father' });
-    await seedNotices(h, [{ n: 2, toBot: 'kx', body: 'to legacy bot-father' }]);
+    setChat(h.store, { chat: C2, bot: 'helper' });
+    await seedNotices(h, [{ n, toBot: 'kx', body: 'to main all the same' }]);
     const { client } = await serve(t, h);
+    const helperText = await client.text('inbox', { chat_ticket: issueTicket(h.store, { chat: C2 }) });
+    assert.ok(!helperText.includes('to main all the same'), `helper/home must not read it: ${helperText}`);
     const mainText = await client.text('inbox', { chat_ticket: issueTicket(h.store, { chat: C1 }) });
-    assert.ok(!mainText.includes('to legacy bot-father'), `main/home must not read it: ${mainText}`);
-    const bfText = await client.text('inbox', { chat_ticket: issueTicket(h.store, { chat: C2 }) });
-    assert.ok(bfText.includes('to legacy bot-father'), `bot-father/home reads it: ${bfText}`);
+    assert.ok(mainText.includes('to main all the same'), `main/home reads it: ${mainText}`);
   }
 
-  // (c) Both fallback: 'triage' and old botFather: 'ops' -> triage/home only; live reload to 'intake' while botFather: 'ops' stays
+  // (c) fallback: 'triage' -> triage/home only; live reload to 'intake'
   {
-    const h = makeServerHome(t, { config: { fallback: 'triage', botFather: 'ops' } });
+    const h = makeServerHome(t, { config: { fallback: 'triage' } });
     setChat(h.store, { chat: C1, bot: 'triage' });
     setChat(h.store, { chat: C2, bot: 'ops' });
     setChat(h.store, { chat: C3, bot: 'intake' });
@@ -477,18 +464,18 @@ test('29.2 startToolServer routes unknown names to main/home by default, bot-fat
     assert.ok(!(await client.text('inbox', { chat_ticket: issueTicket(h.store, { chat: C3 }) })).includes('for triage first'), 'intake/home gets nothing');
     assert.ok((await client.text('inbox', { chat_ticket: issueTicket(h.store, { chat: C1 }) })).includes('for triage first'), 'triage/home reads it');
 
-    // Live reload: change fallback to 'intake' while old botFather: 'ops' remains
-    rewriteConfig(h.dir, { fallback: 'intake', botFather: 'ops' });
+    // Live reload: change fallback to 'intake'
+    rewriteConfig(h.dir, { fallback: 'intake' });
     await seedNotices(h, [{ n: 4, toBot: 'ky', body: 'for intake after reload' }]);
     assert.ok(!(await client.text('inbox', { chat_ticket: issueTicket(h.store, { chat: C1 }) })).includes('for intake after reload'), 'triage/home no longer fallback');
-    assert.ok(!(await client.text('inbox', { chat_ticket: issueTicket(h.store, { chat: C2 }) })).includes('for intake after reload'), 'ops/home still ignored');
+    assert.ok(!(await client.text('inbox', { chat_ticket: issueTicket(h.store, { chat: C2 }) })).includes('for intake after reload'), 'ops/home still gets nothing');
     assert.ok((await client.text('inbox', { chat_ticket: issueTicket(h.store, { chat: C3 }) })).includes('for intake after reload'), 'intake/home reads it after live reload');
   }
 });
 
-// ============================================================ 29.3: words, audit line, and wire fixture
+// ============================================================ words, audit line, and wire fixture
 
-test('29.3 send refusal from a chat with no identity and no reply_to reads the exact message (createTools and MCP)', T, async (t) => {
+test('send refusal from a chat with no identity and no reply_to reads the exact message (createTools and MCP)', T, async (t) => {
   const { issueTicket } = await chats();
   const WANT_REASON = "this chat has no name; give reply_to, or set this chat's name with whoami";
   const WANT_TEXT = `not sent: ${WANT_REASON}`;
@@ -509,7 +496,7 @@ test('29.3 send refusal from a chat with no identity and no reply_to reads the e
   assert.equal(mcpText, WANT_TEXT);
 });
 
-test('29.3 send refuses invalid from, to, and reply_to with "name" words (never "bot")', T, async (t) => {
+test('send refuses invalid from, to, and reply_to with "name" words (never "bot")', T, async (t) => {
   const ctx = makeTools(t);
   befriendOn(ctx.store, A, B);
   const replyTo = `${ADDRESS_A}/kb/home`;
@@ -520,7 +507,7 @@ test('29.3 send refuses invalid from, to, and reply_to with "name" words (never 
 
   const badTo = await ctx.tools.send({ from: 'kb', to: 'owner/mac-b/codex', body: 'hi', reply_to: replyTo }, { chat: null });
   assert.equal(badTo.status, 'not-sent');
-  // Issue 128 (task 49): valid 3-part person/machine/harness without a name
+  // A valid 3-part person/machine/harness without a name
   // gets the exact hint text; other malformed `to` values keep the exact old text without the hint.
   assert.equal(
     badTo.reason,
@@ -542,7 +529,7 @@ test('29.3 send refuses invalid from, to, and reply_to with "name" words (never 
   assert.equal(badReply.text, 'not sent: reply_to must be person/machine/harness/name, optionally /chat');
 });
 
-test('29.3 inbox and whoami from a chat with no identity say how to set a name with whoami', T, async (t) => {
+test('inbox and whoami from a chat with no identity say how to set a name with whoami', T, async (t) => {
   const ctx = makeTools(t);
   for (const c of [{ chat: C1 }, { chat: null }]) {
     const who = await ctx.tools.whoami({}, c);
@@ -561,7 +548,7 @@ test('29.3 inbox and whoami from a chat with no identity say how to set a name w
   }
 });
 
-test('29.3 receive audit line for an unrouted notice reads "no chat holds <name>/home or <fallback>/home"', T, async (t) => {
+test('receive audit line for an unrouted notice reads "no chat holds <name>/home or <fallback>/home"', T, async (t) => {
   // Default fallback ('main')
   {
     const ctx = setup(t, { prefix: 'issue57-audit-def-' });
@@ -572,7 +559,7 @@ test('29.3 receive audit line for an unrouted notice reads "no chat holds <name>
     assert.equal(line?.result, 'stored; no chat holds kx/home or main/home');
   }
 
-  // Custom fallback ('triage') overriding botFather ('ops')
+  // Custom fallback ('triage')
   {
     const ctx = setup(t, { prefix: 'issue57-audit-fb-' });
     befriend(ctx.store, B);
@@ -586,15 +573,14 @@ test('29.3 receive audit line for an unrouted notice reads "no chat holds <name>
       now: NOW,
       certs,
       fallback: 'triage',
-      botFather: 'ops',
     });
     const line = ctx.store.auditLog().find((l) => l.id === m.idHex && l.direction === 'in');
     assert.equal(line?.result, 'stored; no chat holds kx/home or triage/home');
   }
 
-  // Old config / alias botFather ('bot-father')
+  // Fallback given as a function
   {
-    const ctx = setup(t, { prefix: 'issue57-audit-bf-' });
+    const ctx = setup(t, { prefix: 'issue57-audit-fn-' });
     befriend(ctx.store, B);
     const m = notice({ n: 3, toBot: 'kx' });
     await receive.receiveBatch({
@@ -605,10 +591,10 @@ test('29.3 receive audit line for an unrouted notice reads "no chat holds <name>
       batch: [m.pulled],
       now: NOW,
       certs,
-      botFather: 'bot-father',
+      fallback: () => 'desk',
     });
     const line = ctx.store.auditLog().find((l) => l.id === m.idHex && l.direction === 'in');
-    assert.equal(line?.result, 'stored; no chat holds kx/home or bot-father/home');
+    assert.equal(line?.result, 'stored; no chat holds kx/home or desk/home');
   }
 
   // settleWaiting for a waiting notice settled once card + hello arrive
@@ -625,7 +611,7 @@ test('29.3 receive audit line for an unrouted notice reads "no chat holds <name>
   }
 });
 
-test('29.3 tools/list descriptions, parameter descriptions, and fixed answer words of whoami, send, and inbox contain neither "bot" nor "Bot Father"', T, async (t) => {
+test('tools/list descriptions, parameter descriptions, and fixed answer words of whoami, send, and inbox do not contain "bot"', T, async (t) => {
   // 1. Check MCP tools/list descriptions and parameter descriptions
   const h = makeServerHome(t, { harness: 'claude-code', config: { fallback: 'triage' } });
   const { client } = await serve(t, h);
@@ -726,14 +712,14 @@ test('29.3 tools/list descriptions, parameter descriptions, and fixed answer wor
   assert.ok(collected.length >= 30, `checked ${collected.length} responses`);
 });
 
-test('29.3 allowed exceptions: user data named bot-father and Orca receiver result texts still work', T, async (t) => {
+test('allowed exceptions: user data named shop-bot and Orca receiver result texts still work', T, async (t) => {
   const ctx = makeTools(t);
   befriendOn(ctx.store, A, ORCA);
   fakeHolder(ctx.s, ctx.store, async (row) => (row.kind === 'notice' ? { status: 'published', messageId: row.payload.messageId } : { status: 'closed' }));
 
-  const bf = await ctx.tools.whoami({ name: 'bot-father' }, { chat: C1 });
-  assert.equal(bf.status, 'set');
-  assert.ok(bf.text.includes('bot-father/home'), bf.text);
+  const named = await ctx.tools.whoami({ name: 'shop-bot' }, { chat: C1 });
+  assert.equal(named.status, 'set');
+  assert.ok(named.text.includes('shop-bot/home'), named.text);
 
   const orcaQuiet = await ctx.tools.send({ to: 'owner/mac-q/orca/kb', body: 'hello orca', wake: false }, { chat: C1 });
   assert.equal(orcaQuiet.status, 'published');
@@ -744,7 +730,7 @@ test('29.3 allowed exceptions: user data named bot-father and Orca receiver resu
   assert.ok(orcaWake.text.includes("the bot's inbox action"), orcaWake.text);
 });
 
-test('29.3 wire format v1 unchanged: task 24 notice fixtures still encode and decode byte for byte', () => {
+test('wire format v1 unchanged: the notice fixtures still encode and decode byte for byte', () => {
   const doc = JSON.parse(
     fs.readFileSync(new URL('./fixtures/encoding-fixtures.json', import.meta.url), 'utf8'),
   );

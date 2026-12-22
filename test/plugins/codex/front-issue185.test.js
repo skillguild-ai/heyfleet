@@ -3,7 +3,7 @@
 // front and the time right before the idle question; open takes that as `front`
 // and brings the app back. plugins/codex/scripts/waker.js: openWaiting hands
 // `front` over; startWaker runs the opening beside its rounds.
-// Spec: openspec/changes/give-the-front-back/specs/harness-plugins/spec.md
+// Spec: openspec/specs/harness-plugins/spec.md
 //   "A Codex chat that is not loaded is woken too".
 //
 // The limits, written out here and never read from the code under test: 5 s
@@ -163,7 +163,7 @@ function mac(t, { front = FINDER, idle = 60_000, running = true } = {}) {
     return new Promise((resolve) => setImmediate(resolve));
   };
   m.opener = (options) => chatOpener({ run: m.run, clock: m.clock, sleep: m.sleep, platform: 'darwin', ...options });
-  t.after(() => assert.deepEqual(m.of('strange'), [], 'only the tools of the interface, with their arguments'));
+  t.after(() => assert.deepEqual(m.of('strange'), [], 'only the tools that the opener uses, with their arguments'));
   return m;
 }
 

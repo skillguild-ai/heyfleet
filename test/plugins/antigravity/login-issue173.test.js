@@ -1,8 +1,7 @@
-// Tests for issue 173, the log of Antigravity's mailroom: plugins/antigravity/
+// Tests of the log of Antigravity's mailroom: plugins/antigravity/
 // sidecars/mailroom/main.js startAntigravityMailroom.
 //
-// Requirement: spec message-delivery "A Google login that ran out is shown", and
-//   interface.md of issue 173 "Logs of the callers".
+// Requirement: spec message-delivery "A Google login that ran out is shown".
 //
 // A real store in a scratch home; Google in memory behind a gate that plays "no
 // token" with the TokenError of the plugin's own core copy. No program runs.

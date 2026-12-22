@@ -1,11 +1,9 @@
-// Tests for issue 15.1: the bin/ entry points, on, in child processes.
-// Interface: work/issue-15-claude/interface.md "Entry points": each reads
-//   stdin / env / process.ppid and writes stdout / stderr / exit code;
+// Tests of the bin/ entry points, on, in child processes.
+// Each reads stdin / env / process.ppid and writes stdout / stderr / exit code;
 //   os.homedir() is the home, so HOME is a scratch folder here; the waiter's
-//   parentPid is process.ppid, which is this test process. Issue 43
-//   (work/issue-43-chat-identity/interface.md): a chat (session) holds an
-//   identity after whoami through the PreToolUse hook, here chatHook in this
-//   process or bin/chat.js, with the tool server in this process.
+//   parentPid is process.ppid, which is this test process. A chat (session)
+//   holds an identity after whoami through the PreToolUse hook, here chatHook
+//   in this process or bin/chat.js, with the tool server in this process.
 // Off is in off-switch.test.js.
 
 import { test } from 'node:test';
@@ -66,8 +64,7 @@ test('bin/prompt.js on: prints the hint JSON once for a bound chat with a new no
   assertNoBody(first.stdout + first.stderr + second.stdout + second.stderr, db.bodies());
 });
 
-// Issue 43: a chat with no identity gets no hint (round 2 gave it one line
-// per bot with news).
+// A chat with no identity gets no hint.
 test('bin/prompt.js on: a chat with no identity prints nothing and exits 0, while notices are unread', T, async (t) => {
   const ctx = makeHome(t, { prefix: 'issue15-bin-' });
   const db = holdStore(ctx);
@@ -78,7 +75,7 @@ test('bin/prompt.js on: a chat with no identity prints nothing and exits 0, whil
   assert.deepEqual(db.announced(), [], 'nothing claimed');
 });
 
-// Issue 43: the PreToolUse entry point (bin/chat.js replaces bin/bind.js).
+// The PreToolUse entry point (bin/chat.js).
 test('bin/chat.js on: prints the PreToolUse JSON with updatedInput = tool_input plus a chat_ticket; that ticket sets the identity of its session; exits 0', T, async (t) => {
   const ctx = makeHome(t, { prefix: 'issue15-bin-' });
   holdStore(ctx);
@@ -149,7 +146,7 @@ test('bin/waiter.js on: SIGTERM, SIGINT and SIGHUP each stop it with exit 0 and 
   await db.put({ wake: false });
   for (const signal of ['SIGTERM', 'SIGINT', 'SIGHUP']) {
     // One session for all three: only a session with an identity gets a
-    // waiter (round 1 used one session per signal).
+    // waiter.
     const child = runBin(t, 'waiter', { env, input: stopInput('chat-sig', ctx.home) });
     await sleep(ARM_MS);
     assert.equal(child.proc.exitCode, null, `${signal}: the waiter is still waiting (stderr: ${child.stderr})`);

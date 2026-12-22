@@ -1,34 +1,32 @@
-// Tests for issue 14 (14.1), rewritten for issue 43 (task 24): the four tools,
-// core/tools.js.
-// Interface: work/issue-14-tools/interface.md section 4; issue 43:
-//   work/issue-43-chat-identity/interface.md "core/tools.js" (each tool is
+// Tests of the four tools, core/tools.js.
+// Each tool is
 //   called as tool(args, { chat }), chat = the calling chat id the harness
-//   gave, or null; fields in args never stand for the calling chat).
-// Spec: specs/harness-plugins/spec.md "The same tools everywhere";
-//   specs/identity-and-friends/spec.md "A chat's identity, set once with
+//   gave, or null; fields in args never stand for the calling chat.
+// Spec: openspec/specs/harness-plugins/spec.md "The same tools everywhere";
+//   openspec/specs/identity-and-friends/spec.md "A chat's identity, set once with
 //   whoami" (persistent chat sets its identity; send does not set it; set
 //   again in another chat; set once; no source that tells the calling chat),
 //   "Short code refused", "Card not there yet", "Private keys stay inside the
 //   mailroom's code" (every tool output checked), "Reminder at friend add";
-//   specs/message-delivery/spec.md "A temporary chat sends with a reply-to"
+//   openspec/specs/message-delivery/spec.md "A temporary chat sends with a reply-to"
 //   (every scenario), "The sender learns what happened" (published texts from
-//   design.md's result-text table), "Reading a notice" (wrapped with sender,
+//   docs/design.md's result-text table), "Reading a notice" (wrapped with sender,
 //   reply-to and, when it is not the calling chat's bot, the addressee;
 //   marked read; expiry and friendship checked again);
-//   specs/secure-messages/spec.md "500 and 501", "Hidden characters";
-//   design.md "Guard against poisoning" (the inbox wrapper) and "Mailroom:
+//   openspec/specs/secure-messages/spec.md "500 and 501", "Hidden characters";
+//   docs/design.md "Guard against poisoning" (the inbox wrapper) and "Mailroom:
 //   one per identity" (tools write to the outbox; send waits for the result).
 //
-// Issue 43 changes to this file: whoami sets the calling chat's identity and
-// its texts are no longer pinned whole (they now also say whether the chat has
+// whoami sets the calling chat's identity and
+// its texts are not pinned whole (they also say whether the chat has
 // an identity); send takes reply_to and a 5-part `to`, derives `from` from the
-// calling chat's identity, and its published texts follow design.md's new
-// table; inbox reads by the calling chat, not by a `bot` argument (the old
-// "a bad bot name reads nothing" test is gone: arguments are ignored now).
+// calling chat's identity, and its published texts follow docs/design.md's
+// table; inbox reads by the calling chat, not by a `bot` argument (arguments
+// are ignored).
 //
 // The tools work on the store only. Where a result is needed, a fake holder
-// (a Lease and runOutbox with a handler written here from interface.md
-// section 2) plays the mailroom; with no holder, the wait runs out.
+// (a Lease and runOutbox with a handler written here)
+// plays the mailroom; with no holder, the wait runs out.
 // Notices reach the store through core/receive.js.
 
 process.env.TZ = 'UTC'; // the inbox wrapper prints the local time
@@ -119,7 +117,7 @@ async function identityOf(store, chat) {
   return chatIdentity(store, chat);
 }
 
-// The publisher's results, as interface.md section 2 gives them, for a fake
+// The publisher's results, for a fake
 // holder: notices get notice(row, n) (n = how many notices it has seen);
 // 'add' rows add the friend when the card is stored; other rows are closed.
 function holder(ctx, { notice: onNotice = (row) => ({ status: 'published', messageId: row.payload.messageId }) } = {}) {
@@ -148,12 +146,12 @@ const TEMP_REPLY_TO = 'owner/mac-a/claude-code/kb-a/home';
 const sendArgs = (over = {}) => ({ from: 'kb-a', reply_to: TEMP_REPLY_TO, to: 'owner/mac-b/codex/kb', body: 'tests pass, see PR #4', ...over });
 const publishedText = (how, id) => `published; ${how}\nid: ${id}`;
 const unknownText = (reason, id) => `outcome unknown: ${reason}; send again with retry "${id}" to resend it with the same id`;
-// design.md "send result texts", Codex row.
+// docs/design.md "send result texts", Codex row.
 const CODEX_WAKE = "Codex tries to wake the receiving chat while the app is open; if it does not wake, the notice stays unread for that chat's next turn or inbox";
 const CODEX_QUIET = "Codex shows it at that chat's next turn";
 
 // ------------------------------------------------------------ whoami
-// interface "core/tools.js" whoami; spec "A chat's identity, set once with whoami".
+// core/tools.js whoami; spec "A chat's identity, set once with whoami".
 
 test('whoami with no bot from a chat with no identity: ok, the identity prefix, the friend code and the account, and "no identity"', T, async (t) => {
   const { tools } = home(t);
@@ -260,7 +258,7 @@ test('No source that tells the calling chat: whoami with bot kb and no calling c
   assert.deepEqual(routeChat(store, { bot: 'kb' }), { chat: null, via: null }, 'no chat holds kb/home because of the calls');
 });
 
-// interface: fields in args never stand for the calling chat.
+// Fields in args never stand for the calling chat.
 test('whoami arguments that look like a chat id do not stand for the calling chat', T, async (t) => {
   const { store, tools } = home(t);
   const out = await tools.whoami({ bot: 'kb', chat: 'home', chat_id: C1, session_id: C1, chat_ticket: 'f'.repeat(32) }, { chat: null });
@@ -281,7 +279,7 @@ test('whoami with a bad bot or chat name is refused and sets nothing', T, async 
   assert.equal((await tools.whoami({ bot: 'kb' }, { chat: C1 })).status, 'set', 'contrast: a good name is taken');
 });
 
-// interface: two chats at once, each call gets its own identity.
+// Two chats at once, each call gets its own identity.
 test('two chats at once: each whoami sets its own chat, and each later call gets its own identity', T, async (t) => {
   const { store, tools } = home(t);
   const [one, two] = await Promise.all([
@@ -347,8 +345,8 @@ for (const [what, over, text] of REFUSALS) {
   });
 }
 
-// interface: to is 4 or 5 parts (the 5th is the chat name); else not sent.
-// Issue 128 (task 49): a valid 3-part person/machine/harness gets the missing-name
+// to is 4 or 5 parts (the 5th is the chat name); else not sent.
+// A valid 3-part person/machine/harness gets the missing-name
 // hint; every other malformed `to` keeps the exact sentence without the hint.
 const BAD_TO_HINT_REASON = 'to must be person/machine/harness/name, optionally /chat; ask the receiver which name it receives under';
 const BAD_TO_PLAIN_REASON = 'to must be person/machine/harness/name, optionally /chat';
@@ -378,7 +376,7 @@ for (const [to, expectedReason] of [
   });
 }
 
-// spec "Temporary chat without reply-to" (updated for task 29).
+// spec "Temporary chat without reply-to".
 test('Temporary chat without reply-to: not sent, says chat has no name and how to fix, and nothing queued', T, async (t) => {
   const ctx = home(t);
   befriendOn(ctx.store, A, B);
@@ -439,7 +437,7 @@ for (const [what, arrange, to] of [
   });
 }
 
-// Issue 128 (task 49): send to an added peer refuses with exact whole text.
+// send to an added peer refuses with exact whole text.
 test('send to a peer added but not a friend yet: not sent with exact waiting-for-confirmed-answer text, and writes nothing', T, async (t) => {
   const ctx = home(t);
   putCard(ctx.store, C);
@@ -531,7 +529,7 @@ test('a 4-part reply-to is accepted as given', T, async (t) => {
   assert.equal(noticeRows(ctx.store)[0].payload.replyTo, 'owner/mac-a/claude-code/kb-a');
 });
 
-// interface: to with a 5th part, the chat name.
+// to with a 5th part, the chat name.
 test('send to a 5-part address puts the bot in toBot and the chat name in toChat', T, async (t) => {
   const ctx = home(t);
   befriendOn(ctx.store, A, B);
@@ -611,7 +609,7 @@ test('send removes zero-width, direction, variation-selector and tag characters 
   assert.equal(noticeRows(ctx.store)[0].payload.body, 'tests pass, see PR #4\nnext line');
 });
 
-// design.md "send result texts" (2026-12-19), by the receiver's harness and wake.
+// docs/design.md "send result texts" (2026-12-19), by the receiver's harness and wake.
 const HOW = [
   [CLAUDE, true, "Claude Code tries to wake the receiving chat while its session lives; if it does not wake, the notice stays unread for that chat's next turn or inbox"],
   [CLAUDE, false, "Claude Code shows it at that chat's next turn"],
@@ -623,7 +621,7 @@ const HOW = [
   [AGY, false, "Antigravity shows it at that chat's next turn"],
 ];
 
-test("send: published says how the receiver's harness tells the chat, by harness and wake (design.md result texts)", T, async (t) => {
+test("send: published says how the receiver's harness tells the chat, by harness and wake (docs/design.md result texts)", T, async (t) => {
   const ctx = home(t);
   for (const who of new Set(HOW.map(([w]) => w))) befriendOn(ctx.store, A, who);
   holder(ctx);
@@ -745,7 +743,7 @@ for (const [what, firstResult] of [
 }
 
 // ------------------------------------------------------------ inbox
-// interface "core/tools.js" inbox; spec "Reading a notice", "A temporary chat
+// core/tools.js inbox; spec "Reading a notice", "A temporary chat
 // sends with a reply-to" (temporary chat reads its inbox; a temporary chat
 // names another chat's identity), "Routing on the receiving side" (bot nobody
 // set up: inbox shows the addressee).
@@ -763,7 +761,7 @@ async function deliver(ctx, messages, now = NOW) {
   for (const r of out.results) assert.equal(r.result, 'stored', `set-up: stored (${JSON.stringify(r)})`);
 }
 
-// design.md "Guard against poisoning", the worked example's first line: from, reply to, account, sent.
+// docs/design.md "Guard against poisoning", the worked example's first line: from, reply to, account, sent.
 const wrapped = ({ from = 'owner/mac-b/codex/kb-b', replyTo = 'owner/mac-b/codex/kb-b/home', account = ACCOUNT_B, outcome = 'label only', sent = '2027-01-15 08:00', body }) =>
   `[heyfleet notice — from ${from}, reply to ${replyTo}, account ${account} (${outcome}), sent ${sent}]\n${WRAP}\n${body}`;
 
@@ -834,7 +832,7 @@ test('the reply-to a temporary chat named is shown to the receiver', T, async (t
   assert.equal(out.text, wrapped({ replyTo: 'owner/mac-mini/claude-code/kb/home', body: 'checked, see PR #4' }));
 });
 
-// interface: arguments are ignored for identity.
+// Arguments are ignored for identity.
 test('inbox arguments naming another bot or chat change nothing: the calling chat reads its own', T, async (t) => {
   const ctx = home(t, { acquire: true });
   befriendOn(ctx.store, A, B);
@@ -966,7 +964,7 @@ test('friends list: friends and added peers with their cards, adds waiting for a
     ...nulls,
   ];
   assert.deepEqual(out.friends, expected);
-  // Issue 128 (task 49): exact whole-line check; added peers show
+  // Exact whole-line check; added peers show
   // `added (waiting for their confirmed answer)` while state stays 'added'.
   assert.equal(
     out.text,
@@ -1017,7 +1015,7 @@ test('friends add with a stored card: queued for the mailroom, added, and the re
   holder(ctx);
   const out = await ctx.tools.friends({ action: 'add', code: `  ${codeOf(C).toLowerCase()} ` });
   assert.equal(out.status, 'added');
-  // Issue 128 (task 49): exact whole text for `friends add` with status `added`.
+  // Exact whole text for `friends add` with status `added`.
   assert.equal(
     out.text,
     `added owner/mac-c/orca; their card names account ${ACCOUNT_C}. You become friends when their answer is confirmed: they must add your code too, with a chat running in their agent's app.`,
@@ -1124,13 +1122,13 @@ test('friends with another action is refused', T, async (t) => {
 });
 
 
-// ------------------------------------------------------------ review round (interface-round2.md)
+// ------------------------------------------------------------ an expiry during a wait, and a replacement card
 
-// R5, review reproduction: "A notice had 295 ms left when I called inbox. A
+// Reproduction: a notice had 295 ms left when inbox was called. A
 // second writer delayed the read by 692 ms and inbox still returned it and
-// marked it read." Real clock, real second process holding the write lock
-// (helpers/worker.js holdWrite), as notices.test.js round 3 part 5 does.
-test('R5 review reproduction: inbox does not return or mark read a notice that expired while it waited for the write lock', T, async (t) => {
+// marked it read. Real clock, real second process holding the write lock
+// (helpers/worker.js holdWrite), as notices.test.js does.
+test('inbox does not return or mark read a notice that expired while it waited for the write lock', T, async (t) => {
   const ctx = home(t, { acquire: true, clock: Date.now });
   befriendOn(ctx.store, A, B);
   await hold(ctx.store, C1, 'kb');
@@ -1150,10 +1148,10 @@ test('R5 review reproduction: inbox does not return or mark read a notice that e
   assert.equal(row.state, 'unread', 'it was not marked read');
 });
 
-// R6, review reproduction: "Adding a replacement card for an existing
+// Reproduction: adding a replacement card for an existing
 // friend's ID threw on every drain. Two drains left both that add and the
-// next valid request pending." The holder runs the real publisher.
-test('R6 review reproduction: friends add of a card with a friend\'s id and another code is refused, and the next add still goes through', T, async (t) => {
+// next valid request pending. The holder runs the real publisher.
+test('friends add of a card with a friend\'s id and another code is refused, and the next add still goes through', T, async (t) => {
   const ctx = home(t);
   befriendOn(ctx.store, A, B);
   putCard(ctx.store, B2, { now: T0 - HOUR }); // newer than B's card: B's id, another code
@@ -1213,12 +1211,12 @@ test('no tool output in this file contains a private seed of the identity, in he
   await sleep(0);
 });
 
-// Review of PR 51, finding 1 (interface-review-fixes.md 1): createTools takes
-// botFather as a function too, called at each inbox call.
-test('review 1: createTools with botFather as a function asks it at each inbox: after it changes from boss to chief, chief/home reads the notice for kx and boss/home does not', T, async (t) => {
+// createTools takes
+// fallback as a function too, called at each inbox call.
+test('createTools with fallback as a function asks it at each inbox: after it changes from boss to chief, chief/home reads the notice for kx and boss/home does not', T, async (t) => {
   let current = 'boss';
   let asked = 0;
-  const ctx = home(t, { acquire: true, botFather: () => { asked += 1; return current; } });
+  const ctx = home(t, { acquire: true, fallback: () => { asked += 1; return current; } });
   befriendOn(ctx.store, A, B);
   await hold(ctx.store, C1, 'boss');
   await hold(ctx.store, C2, 'chief');
@@ -1227,21 +1225,21 @@ test('review 1: createTools with botFather as a function asks it at each inbox: 
   const before = asked;
   const old = await ctx.tools.inbox({}, { chat: C1 });
   assert.equal(old.status, 'ok');
-  assert.deepEqual(old.notices.map((n) => n.body), [], 'boss/home is no longer Bot Father');
+  assert.deepEqual(old.notices.map((n) => n.body), [], 'boss/home is no longer the fallback');
   const out = await ctx.tools.inbox({}, { chat: C2 });
   assert.equal(out.status, 'ok');
   assert.deepEqual(out.notices.map((n) => n.body), ['for kx']);
   assert.ok(asked >= before + 2, `the function is asked at each inbox call (asked ${asked - before} times for 2 calls)`);
 });
 
-test('review 1: createTools with botFather as a function, before it changes: boss/home reads the notice for kx', T, async (t) => {
-  const ctx = home(t, { acquire: true, botFather: () => 'boss' });
+test('createTools with fallback as a function, before it changes: boss/home reads the notice for kx', T, async (t) => {
+  const ctx = home(t, { acquire: true, fallback: () => 'boss' });
   befriendOn(ctx.store, A, B);
   await hold(ctx.store, C1, 'boss');
-  await hold(ctx.store, C2, 'bot-father');
+  await hold(ctx.store, C2, 'main');
   await deliver(ctx, [notice({ n: 1, toBot: 'kx', body: 'for kx' })]);
   const other = await ctx.tools.inbox({}, { chat: C2 });
-  assert.deepEqual(other.notices.map((n) => n.body), [], "bot-father/home is not Bot Father when the function says boss");
+  assert.deepEqual(other.notices.map((n) => n.body), [], 'main/home is not the fallback when the function says boss');
   const out = await ctx.tools.inbox({}, { chat: C1 });
   assert.deepEqual(out.notices.map((n) => n.body), ['for kx']);
 });

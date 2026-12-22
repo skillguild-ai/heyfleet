@@ -1,8 +1,8 @@
-// Test helpers for issue 130 (heyfleet connect): one temporary home with
+// Test helpers for `heyfleet connect`: one temporary home with
 // several identities made by the real setup (fake gcloud, fake Pub/Sub), their
 // real stores, tools, publisher and receiver, and the checks "each side holds
 // the other's current code, keys and address" and "nothing was written".
-// Written from the issue and its interface note, not from core/connect.js.
+// Written from the requirement, not from core/connect.js.
 // Not a test file (no .test.js suffix).
 
 import fs from 'node:fs';

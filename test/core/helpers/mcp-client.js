@@ -1,4 +1,4 @@
-// A small MCP client for issue 14 tests: newline-delimited JSON-RPC 2.0 over
+// A small MCP client for the tests: newline-delimited JSON-RPC 2.0 over
 // a writable (the server's input) and a readable (the server's output).
 // Keeps every byte the server wrote, so a test can check that nothing but
 // JSON lines came out. Not a test file (no .test.js suffix).
@@ -60,8 +60,8 @@ export function mcpClient(toServer, fromServer, { timeoutMs = 10_000 } = {}) {
     return new Promise((resolve, reject) => {
       const timer = setTimeout(() => {
         waiters.delete(key);
-        // Only the method and id: the output may hold notice text (review of
-        // PR 38, R9), and it stays out of test errors.
+        // Only the method and id: the output may hold notice text,
+        // and it stays out of test errors.
         reject(new Error(`no reply to ${what} (id ${key}) within ${timeoutMs} ms`));
       }, timeoutMs);
       waiters.set(key, { resolve, reject, timer });

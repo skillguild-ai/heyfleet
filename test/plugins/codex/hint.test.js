@@ -1,22 +1,21 @@
-// Tests for issue 16.1, the Codex plugin's hint hook (UserPromptSubmit):
+// Tests of the Codex plugin's hint hook (UserPromptSubmit):
 // plugins/codex/scripts/hint.js hintFor, and the real hook command from
 // plugins/codex/hooks/hooks.json run the way Codex runs it.
-// Requirement: work/issue-16-codex/interface.md R4 (the hint), R2 and R3 (the
-//   gate; off prints nothing), R7 (the launcher the hook uses) and R8 (works
-//   from an unrelated folder).
-// Spec: specs/message-delivery/spec.md "Bots are told by a fixed hint"
+// Requirement: the hint, the
+//   gate (off prints nothing), the launcher the hook uses, and that it works
+//   from an unrelated folder.
+// Spec: openspec/specs/message-delivery/spec.md "Bots are told by a fixed hint"
 //   ("heyfleet: N unread for <bot>", never the text; each notice announced at
 //   most once per chat; scenarios "Codex, idle, wake on" and "Two chats of one
-//   bot"); design.md the Codex row of the wake table and the normative rules
+//   bot"); docs/design.md the Codex row of the wake table and the normative rules
 //   under it.
-// Issue 43 (task 24; work/issue-43-chat-identity/interface.md "Codex plugin",
-//   hintFor): a chat with no identity gets '' and claims nothing; a chat with
+// Chat identity (hintFor): a chat with no identity gets '' and claims nothing; a chat with
 //   one gets "heyfleet: N unread for <its bot>" for the notices the routing
-//   gives it (named chat, else the bot's home, else Bot Father's home), N
-//   counting all current notices routed to it. The issue 16 rule (an unbound
+//   gives it (named chat, else the bot's home, else the fallback's home), N
+//   counting all current notices routed to it. The older rule (an unbound
 //   chat got one line per bot) is gone. Chats take their identity with core
 //   setChat (helpers setIdentity, as whoami leaves it).
-// Expected hint text and JSON are written out from R4, never computed by the
+// Expected hint text and JSON are written out here, never computed by the
 // code under test. Notices are stored through receiveBatch in a real store at
 // <home>/.heyfleet/codex/store.db under <repo>/.tmp.
 
@@ -52,7 +51,7 @@ const parsed = (text) => {
 
 // ------------------------------------------------------------ the hint
 
-test('R4 one unread notice for kb gives the chat holding kb/home exactly the hint JSON, with no notice text', async (t) => {
+test('one unread notice for kb gives the chat holding kb/home exactly the hint JSON, with no notice text', async (t) => {
   const w = world(t);
   await w.take('chat-1', 'kb');
   await w.ctx.seed([{ n: 1, toBot: 'kb', body: 'tests pass, see PR #4' }]);
@@ -77,7 +76,7 @@ test('a chat with no identity gets no hint and claims nothing, while another cha
   assert.deepEqual(parsed(w.hint(hookInput({ session: 'chat-1', transcriptPath: w.desktop }))), hintObject('heyfleet: 1 unread for kb'));
 });
 
-test('R4 N counts all current unread notices routed to the chat, also those announced before', async (t) => {
+test('N counts all current unread notices routed to the chat, also those announced before', async (t) => {
   const w = world(t);
   await w.take('chat-1', 'kb');
   await w.ctx.seed([{ n: 1, toBot: 'kb' }, { n: 2, toBot: 'kb' }]);
@@ -88,7 +87,7 @@ test('R4 N counts all current unread notices routed to the chat, also those anno
   assert.deepEqual(parsed(w.hint(hookInput({ session: 'chat-1', transcriptPath: w.desktop }))), hintObject('heyfleet: 3 unread for kb'));
 });
 
-test('R4 each notice is hinted once per chat: the next prompt in the same chat prints nothing', async (t) => {
+test('each notice is hinted once per chat: the next prompt in the same chat prints nothing', async (t) => {
   const w = world(t);
   await w.take('chat-1', 'kb');
   await w.ctx.seed([{ n: 1, toBot: 'kb' }]);
@@ -120,20 +119,20 @@ test('a chat is hinted only for its own notices: notices for other bots give it 
   assert.deepEqual(parsed(w.hint(hookInput({ session: 'chat-1', transcriptPath: w.desktop }))), hintObject('heyfleet: 1 unread for kb'));
 });
 
-// Spec scenarios "Name nobody set up" and "Set up later" (default fallback is main, task 29).
+// Spec scenarios "Name nobody set up" and "Set up later" (default fallback is main).
 test('a notice for a name nobody set up is hinted in the fallback\'s home (default main), with its own name; a chat that takes that name\'s home later gets its own hint for it', async (t) => {
   const w = world(t);
-  await w.take('chat-bf', 'main');
+  await w.take('chat-fallback', 'main');
   const [made] = await w.ctx.seed([{ n: 1, toBot: 'kx' }]);
   const at = (chat, now = NOW) => w.hint(hookInput({ session: chat, transcriptPath: w.desktop }), { now });
-  assert.deepEqual(parsed(at('chat-bf')), hintObject('heyfleet: 1 unread for main'));
+  assert.deepEqual(parsed(at('chat-fallback')), hintObject('heyfleet: 1 unread for main'));
   await w.take('chat-kx', 'kx');
   assert.deepEqual(parsed(at('chat-kx', NOW + 1000)), hintObject('heyfleet: 1 unread for kx'), 'though the fallback\'s chat was told before');
-  assert.deepEqual(readInbox(w.ctx.store, { chat: 'chat-bf', now: NOW + 2000 }), [], 'the fallback\'s chat no longer reads it');
+  assert.deepEqual(readInbox(w.ctx.store, { chat: 'chat-fallback', now: NOW + 2000 }), [], 'the fallback\'s chat no longer reads it');
   assert.deepEqual(readInbox(w.ctx.store, { chat: 'chat-kx', now: NOW + 2000 }).map((x) => x.messageId), [made.id]);
 });
 
-test('only kb/review held and no Bot Father chat: a notice for kb is hinted nowhere', async (t) => {
+test('only kb/review held and no fallback chat: a notice for kb is hinted nowhere', async (t) => {
   const w = world(t);
   await w.take('chat-rev', 'kb', 'review');
   await w.ctx.seed([{ n: 1, toBot: 'kb' }]);
@@ -143,7 +142,7 @@ test('only kb/review held and no Bot Father chat: a notice for kb is hinted nowh
   assert.deepEqual(parsed(w.hint(hookInput({ session: 'chat-rev', transcriptPath: w.desktop }))), hintObject('heyfleet: 1 unread for kb'));
 });
 
-test('R4 wake-on and wake-off notices are both hinted', async (t) => {
+test('wake-on and wake-off notices are both hinted', async (t) => {
   const w = world(t);
   await w.take('chat-1', 'kb');
   await w.ctx.seed([
@@ -153,7 +152,7 @@ test('R4 wake-on and wake-off notices are both hinted', async (t) => {
   assert.deepEqual(parsed(w.hint(hookInput({ session: 'chat-1', transcriptPath: w.desktop }))), hintObject('heyfleet: 2 unread for kb'));
 });
 
-test('R4 only current notices are hinted: not read, expired or from a removed friend', async (t) => {
+test('only current notices are hinted: not read, expired or from a removed friend', async (t) => {
   const cases = [
     {
       name: 'read',
@@ -194,7 +193,7 @@ test('R4 only current notices are hinted: not read, expired or from a removed fr
   }
 });
 
-test('R4 a notice read by the chat holding kb/home is not hinted to a chat that takes kb/home afterwards', async (t) => {
+test('a notice read by the chat holding kb/home is not hinted to a chat that takes kb/home afterwards', async (t) => {
   const w = world(t);
   await w.take('chat-1', 'kb');
   await w.ctx.seed([{ n: 1, toBot: 'kb' }]);
@@ -204,7 +203,7 @@ test('R4 a notice read by the chat holding kb/home is not hinted to a chat that 
   assert.equal(w.hint(hookInput({ session: 'chat-2', transcriptPath: w.desktop })), '');
 });
 
-test('R4 no unread notice: prints nothing', async (t) => {
+test('no unread notice: prints nothing', async (t) => {
   const w = world(t);
   await w.take('chat-1', 'kb');
   assert.equal(w.hint(hookInput({ transcriptPath: w.desktop })), '');
@@ -212,7 +211,7 @@ test('R4 no unread notice: prints nothing', async (t) => {
   assert.deepEqual(parsed(w.hint(hookInput({ transcriptPath: w.desktop }))), hintObject('heyfleet: 1 unread for kb'), 'the contrast');
 });
 
-test('R4 no session_id: prints nothing and claims nothing', async (t) => {
+test('no session_id: prints nothing and claims nothing', async (t) => {
   const w = world(t);
   await w.take('chat-1', 'kb');
   await w.ctx.seed([{ n: 1, toBot: 'kb' }]);
@@ -223,7 +222,7 @@ test('R4 no session_id: prints nothing and claims nothing', async (t) => {
   assert.deepEqual(parsed(w.hint({ ...input, session_id: 'chat-1' })), hintObject('heyfleet: 1 unread for kb'), 'the contrast');
 });
 
-test('R4 no store yet: prints nothing and creates nothing', (t) => {
+test('no store yet: prints nothing and creates nothing', (t) => {
   const s = scratch(t, 'issue16-hint-');
   const home = path.join(s.dir, 'home');
   fs.mkdirSync(home);
@@ -239,9 +238,9 @@ test('R4 no store yet: prints nothing and creates nothing', (t) => {
   assert.deepEqual(listTree(home), ['.heyfleet', '.heyfleet/codex', '.heyfleet/codex/config.json']);
 });
 
-// ------------------------------------------------------------ the gate (R2, R3)
+// ------------------------------------------------------------ the gate
 
-test('R2/R3 off: under Orca, in the terminal, in codex exec or with no good record the hook prints nothing and claims nothing', async (t) => {
+test('off: under Orca, in the terminal, in codex exec or with no good record the hook prints nothing and claims nothing', async (t) => {
   const w = world(t);
   await w.take('chat-1', 'kb');
   await w.ctx.seed([{ n: 1, toBot: 'kb' }]);
@@ -267,7 +266,7 @@ test('R2/R3 off: under Orca, in the terminal, in codex exec or with no good reco
   );
 });
 
-test('R2/R3 off with no store: nothing is created', (t) => {
+test('off with no store: nothing is created', (t) => {
   const s = scratch(t, 'issue16-hint-');
   const home = path.join(s.dir, 'home');
   fs.mkdirSync(home);
@@ -281,7 +280,7 @@ test('R2/R3 off with no store: nothing is created', (t) => {
 
 // The UserPromptSubmit command of hooks/hooks.json, run as Codex runs a hook
 // command: through /bin/sh, with PLUGIN_ROOT set, in the chat's folder (here
-// an unrelated folder, R8), the hook JSON on stdin.
+// an unrelated folder), the hook JSON on stdin.
 function hookCommand() {
   const hooks = JSON.parse(fs.readFileSync(path.join(pluginDir, 'hooks', 'hooks.json'), 'utf8'));
   const groups = hooks.hooks.UserPromptSubmit;
@@ -311,7 +310,7 @@ function runHook(s, { home, stdin, env = {} }) {
 
 const posixOnly = { skip: process.platform === 'win32', timeout: 30_000 };
 
-test('R4/R7/R8 the real hook command prints the hint JSON for a Codex Desktop chat, from an unrelated folder', posixOnly, async (t) => {
+test('the real hook command prints the hint JSON for a Codex Desktop chat, from an unrelated folder', posixOnly, async (t) => {
   const s = scratch(t, 'issue16-hook-');
   const home = path.join(s.dir, 'home');
   // The script uses the real clock: notices made just now.
@@ -331,7 +330,7 @@ test('R4/R7/R8 the real hook command prints the hint JSON for a Codex Desktop ch
   assert.equal(second.stdout, '', 'nothing the second time in the same chat');
 });
 
-test('R2/R3 the real hook command prints nothing under Orca or for an Orca chat record', posixOnly, async (t) => {
+test('the real hook command prints nothing under Orca or for an Orca chat record', posixOnly, async (t) => {
   const s = scratch(t, 'issue16-hook-');
   const home = path.join(s.dir, 'home');
   const base = Date.now() - MINUTE;
@@ -353,7 +352,7 @@ test('R2/R3 the real hook command prints nothing under Orca or for an Orca chat 
   assert.deepEqual(JSON.parse(app.stdout), hintObject('heyfleet: 1 unread for kb'));
 });
 
-test('R4 the real hook command exits 0 and prints nothing on bad or empty stdin', posixOnly, async (t) => {
+test('the real hook command exits 0 and prints nothing on bad or empty stdin', posixOnly, async (t) => {
   const s = scratch(t, 'issue16-hook-');
   const home = path.join(s.dir, 'home');
   const base = Date.now() - MINUTE;
@@ -371,7 +370,7 @@ test('R4 the real hook command exits 0 and prints nothing on bad or empty stdin'
   assert.deepEqual(JSON.parse(good.stdout), hintObject('heyfleet: 1 unread for kb'));
 });
 
-test('R4 the real hook command with no store prints nothing and creates nothing', posixOnly, (t) => {
+test('the real hook command with no store prints nothing and creates nothing', posixOnly, (t) => {
   const s = scratch(t, 'issue16-hook-');
   const home = path.join(s.dir, 'home');
   fs.mkdirSync(home);

@@ -1,4 +1,4 @@
-// Tests for issue 177, the review round: the Copilot child of the Orca plugin's
+// More tests of the Copilot child of the Orca plugin's
 // worker (plugins/orca/worker.mjs startWorker).
 //
 //   A its own look at Copilot's set-up, copilotEveryMs (5 s);
@@ -6,8 +6,7 @@
 //   C a failing log pipe of the child never reaches the worker;
 //   D the child's end is its exit (or its failed start), not `close`.
 //
-// Requirement: issue 177, boxes 1, 2 and 4, and the review of pull request 178
-// (points 1 to 4). Host, spawn, children and home are stand-ins:
+// Host, spawn, children and home are stand-ins:
 // copilot-worker-world.js. C runs in a Node process of its own, because an
 // uncaught error there ends the process. The real program on a replaced set-up
 // is in copilot-program-issue177.test.js.

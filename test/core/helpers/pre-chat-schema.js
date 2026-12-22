@@ -1,6 +1,6 @@
-// The store schema made by the build before issue 43 (task 24), main at
-// f6c8d82: dumped from sqlite_master of a store.db that build's openStore
-// created (2026-12-19), not copied from core/. A store.db made by that build,
+// The store schema made by the build before chat identities: dumped from
+// sqlite_master of a store.db that build's openStore created (2026-12-19),
+// not copied from core/. A store.db made by that build,
 // for the upgrade tests: attempts has no chat_id, messages has no to_chat or
 // reply_to, and there is no chats or tickets table. Not a test file.
 

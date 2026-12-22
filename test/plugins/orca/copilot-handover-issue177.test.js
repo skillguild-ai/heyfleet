@@ -1,7 +1,7 @@
-// Tests for issue 177, box 2: "Only one mailroom works for Copilot at any
-// moment: the lease that exists decides, as between two loaded chats today.
+// Tests of the change of hands: only one mailroom works for Copilot at any
+// moment: the lease that exists decides, as between two loaded chats.
 // When a Copilot chat loads, or the last one unloads, no notice is lost and
-// none is announced twice."
+// none is announced twice.
 //
 // Here the Orca plugin's Copilot child (startCopilotMailroom) and a chat's tool
 // server (startCopilotToolServer) work on one home, with a real store, their

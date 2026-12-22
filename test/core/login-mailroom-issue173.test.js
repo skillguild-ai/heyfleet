@@ -1,9 +1,9 @@
-// Tests for issue 173, the mailroom's side: core/login.js and core/mailroom.js
-// startMailroom({ loginTries, onLogin }).
+// Tests of a Google login that ran out, the mailroom's side:
+// core/login.js and core/mailroom.js startMailroom({ loginTries, onLogin }).
 //
-// Requirement: openspec/changes/show-a-login-that-ran-out/specs/
+// Requirement: openspec/specs/
 //   message-delivery/spec.md "A Google login that ran out is shown" (all
-//   scenarios), and interface.md of issue 173 "core/login.js", "core/mailroom.js".
+//   scenarios).
 //
 // Stores and leases are real, in a scratch folder. Google is the in-memory fake
 // behind a gate that plays "gcloud gives no token" (helpers/login-issue173.js),
@@ -120,7 +120,7 @@ function nothingShown(room, store) {
   assert.deepEqual(tokenErrors(room), [], 'no failed try reached onError');
 }
 
-describe('issue 173, the mailroom', { concurrency: true }, () => {
+describe('a Google login that ran out: the mailroom', { concurrency: true }, () => {
   // -------------------------------------------------------- core/login.js
 
   test('core/login.js: the key, the sentence, and loginProblem while the key is there', T, async (t) => {

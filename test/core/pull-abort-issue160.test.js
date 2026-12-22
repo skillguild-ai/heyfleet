@@ -1,9 +1,8 @@
-// Independent acceptance tests for issue 160: end in-flight Pub/Sub pulls on
-// stop or lease loss (core/pubsub.js, core/receive.js, core/directory.js,
+// Independent tests that in-flight Pub/Sub pulls end on stop or lease loss
+// (core/pubsub.js, core/receive.js, core/directory.js,
 // core/mailroom.js, core/tool-server.js).
 //
-// Written from issue.md, feedback-0.md, interface.md, and
-// openspec/changes/end-the-pull-on-stop/specs/message-delivery/spec.md.
+// Written from openspec/specs/message-delivery/spec.md and the public interface.
 // All HTTP traffic stays on 127.0.0.1 (port 0). All stores live under
 // <repo>/.tmp via scratch(). No real multi-second waits on passing runs.
 
@@ -1272,7 +1271,7 @@ describe('3. core/mailroom.js (startMailroom)', () => {
 
       const started = performance.now();
       const stopping = room.m.stop();
-      // Lease is released immediately (issue 103 contract) so another mailroom can take over.
+      // Lease is released immediately so another mailroom can take over.
       assert.equal(leaseHolder(check), null, 'lease released immediately on stop()');
       releaseCerts.resolve();
 

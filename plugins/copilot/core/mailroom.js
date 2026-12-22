@@ -1,5 +1,5 @@
-// The mailroom runner (design.md "Mailroom: one per identity"; spec
-// message-delivery "One mailroom per identity"; issue 14).
+// The mailroom runner (docs/design.md "Mailroom: one per identity"; spec
+// message-delivery "One mailroom per identity").
 //
 // It runs inside a process of the identity (the tool server of a chat, for
 // Claude Code and Codex). It takes the lease when it is free; while it holds
@@ -21,7 +21,7 @@
 //
 // A try that gets no Google token (a TokenError) never reaches onError. The
 // inbox pulls that get none are counted, and onLogin is told once when the
-// login fails and once when it works again (core/login.js, issue 173). The
+// login fails and once when it works again (core/login.js). The
 // other loops are not counted: they often wait for the same gcloud run.
 
 import { setTimeout as delay } from 'node:timers/promises';
@@ -78,7 +78,6 @@ export function startMailroom({
   onLogin,
   onState,
   fallback,
-  botFather,
 } = {}) {
   const resolveTopics =
     typeof topics === 'function'
@@ -171,7 +170,6 @@ export function startMailroom({
       sleep: (ms) => pause(ms, signal),
       onError,
       fallback,
-      botFather,
     });
   }
 
@@ -228,8 +226,7 @@ export function startMailroom({
           refresh.kick();
         }
         // A row deferred because the messages topic changed goes again within
-        // one poll, not after retryMs: one extra drain for each change
-        // (issue 122 review).
+        // one poll, not after retryMs: one extra drain for each change.
         if (lastMessagesTopic !== undefined && current.messagesTopic !== lastMessagesTopic) kicked = true;
         lastMessagesTopic = current.messagesTopic;
       } catch (error) {
@@ -274,8 +271,8 @@ export function startMailroom({
       } catch (error) {
         configBroken = true;
         session?.abort();
-        // The publisher reads the topic while store.db holds the write lock
-        // (issue 122 review). A release then would wait on our own lock, so
+        // The publisher reads the topic while store.db holds the write lock.
+        // A release then would wait on our own lock, so
         // it runs right after that transaction has rolled back.
         if (store.db.isTransaction) queueMicrotask(() => lease.release());
         else lease.release();

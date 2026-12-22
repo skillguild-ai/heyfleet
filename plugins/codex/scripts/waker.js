@@ -1,7 +1,6 @@
-// The wake for wake-on notices (design.md, the Codex row of the wake table;
-// spec harness-plugins "Codex plugin in the Codex app"; issue 16.1 as changed
-// on 2026-12-19, issue 43, and issue 96). The owner wants no desktop
-// notifications; Codex turns are allowed. The joint trial (2026-12-19, the
+// The wake for wake-on notices (docs/design.md, the Codex row of the wake table;
+// spec harness-plugins "Codex plugin in the Codex app"). It shows no desktop
+// notification and may start Codex turns. A test (2026-12-19, the
 // app's bundled codex 0.179.0-alpha.5.1) saw `codex queue --thread <chat>
 // --message <text>` make the open app start a turn in that idle chat about 9 s
 // later.
@@ -31,8 +30,8 @@
 // and is then logged as lost in flight with no further writes.
 //
 // At most one queued wake per receiving chat is outstanding. Codex starts a
-// queued line only in a chat that the app has loaded, once that chat is idle
-// (issue 179), so with an opener (opener.js) a line first waits: until the
+// queued line only in a chat that the app has loaded, once that chat is idle,
+// so with an opener (opener.js) a line first waits: until the
 // prompt hook sees it (promptSeen) no other line is queued to that chat, and
 // the line counts for later notices too, because its turn reads the whole
 // inbox. When it has waited LINE_WAIT_MS, openWaiting loads the chat once.
@@ -140,11 +139,11 @@ function heldChats(db) {
 
 // One chat's selection, inside lease.commit. Returns null (no wake) or what
 // the queue needs and what a definite failure releases.
-function select(db, chat, { now, clock, holdMs, fallback, botFather, opens }) {
+function select(db, chat, { now, clock, holdMs, fallback, opens }) {
   const identity = chatIdentity(db, chat);
   if (!identity) return null;
   const at = now ?? clock();
-  const resolved = currentFallback(fallback, botFather);
+  const resolved = currentFallback(fallback);
   const due = listUnread(db, { chat, fallback: resolved, now: at, wakeOnly: true })
     .filter((notice) => attemptCount(db, { messageId: notice.messageId, chat, channel: CHANNEL }) === 0);
   if (due.length === 0) return null;
@@ -200,7 +199,7 @@ function roundOf(lease) {
   };
 }
 
-export async function wakeDue(store, { lease, queue, now, clock = Date.now, holdMs = HOLD_MS, log = defaultLog, fallback, botFather, signal, opens = false } = {}) {
+export async function wakeDue(store, { lease, queue, now, clock = Date.now, holdMs = HOLD_MS, log = defaultLog, fallback, signal, opens = false } = {}) {
   const { held, commit } = roundOf(lease);
   const lostInFlight = (bot, chat) =>
     log(`heyfleet: lease lost while the wake for ${bot} was being queued to chat ${chat}; it may have been queued; nothing changed, this round stops`);
@@ -209,7 +208,7 @@ export async function wakeDue(store, { lease, queue, now, clock = Date.now, hold
   const tried = [];
   for (const chat of listed.value) {
     if (signal?.aborted) return tried;
-    const selected = commit((db) => select(db, chat, { now, clock, holdMs, fallback, botFather, opens }));
+    const selected = commit((db) => select(db, chat, { now, clock, holdMs, fallback, opens }));
     if (!selected) return tried; // lease lost: stop, write nothing more
     const picked = selected.value;
     if (!picked) continue;
@@ -252,9 +251,9 @@ export async function wakeDue(store, { lease, queue, now, clock = Date.now, hold
 const chatSetAt = (db, chat) => db.db.prepare('SELECT set_at FROM chats WHERE chat_id = ?').get(chat)?.set_at ?? -Infinity;
 
 // The chat to open now, or null, inside lease.commit.
-function chatToOpen(db, { at, fallback, botFather }) {
+function chatToOpen(db, { at, fallback }) {
   if (within(LINE_WAIT_MS, at, Number(db.getState(OPENED_KEY) ?? -Infinity))) return null; // let the last one load
-  const resolved = currentFallback(fallback, botFather);
+  const resolved = currentFallback(fallback);
   // The chat's last prompt or inbox call; or the call that gave it its name,
   // in a turn whose prompt came before the chat had one.
   const activeAt = (chat) =>
@@ -272,9 +271,9 @@ function chatToOpen(db, { at, fallback, botFather }) {
 // another app and the user pauses; else asked again in a later round. Everything is read again
 // after the question, in the transaction that marks the chat as opened.
 // Resolves the chat that was opened, or null.
-export async function openWaiting(store, { lease, opener, now, clock = Date.now, log = defaultLog, fallback, botFather, signal } = {}) {
+export async function openWaiting(store, { lease, opener, now, clock = Date.now, log = defaultLog, fallback, signal } = {}) {
   const { commit } = roundOf(lease);
-  const pick = (db) => chatToOpen(db, { at: now ?? clock(), fallback, botFather });
+  const pick = (db) => chatToOpen(db, { at: now ?? clock(), fallback });
   if (!commit(pick)?.value) return null;
   const front = await opener.behind({ signal });
   if (!front || signal?.aborted) return null;
@@ -293,10 +292,10 @@ export async function openWaiting(store, { lease, opener, now, clock = Date.now,
   return null;
 }
 
-export function startWaker({ store, lease, queue, opener = null, everyMs = 1000, clock = Date.now, holdMs = HOLD_MS, log = defaultLog, onError, fallback, botFather } = {}) {
+export function startWaker({ store, lease, queue, opener = null, everyMs = 1000, clock = Date.now, holdMs = HOLD_MS, log = defaultLog, onError, fallback } = {}) {
   let stopped = false;
   const controller = new AbortController();
-  const options = { lease, clock, log, fallback, botFather, signal: controller.signal };
+  const options = { lease, clock, log, fallback, signal: controller.signal };
   // One run of work at a time; the promise it gives is the last run's.
   const single = (work) => {
     let running = false;

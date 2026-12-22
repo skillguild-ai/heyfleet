@@ -1,4 +1,4 @@
-// Independent acceptance tests for issue 160 in the Orca plugin:
+// Tests of a stop in the Orca plugin:
 // - plugins/orca/bin/mailroom.js (`startOrcaMailroom().stop()` and `main()` on
 //   stdin EOF) ending held-open inbox and directory HTTP pulls within 1 s,
 //   releasing the lease, with zero pull-abort errors logged;
@@ -7,8 +7,7 @@
 //   open until it closes, keeping both independent 6 s SIGKILL fallbacks (with
 //   mock timers, no real 6 s waits), and resolving only once both have closed.
 //
-// Written from issue.md, feedback-0.md, interface.md, and
-// openspec/changes/end-the-pull-on-stop/specs/message-delivery/spec.md.
+// Spec: openspec/specs/message-delivery/spec.md.
 
 process.env.TZ = 'UTC';
 

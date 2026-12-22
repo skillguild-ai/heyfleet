@@ -1,16 +1,16 @@
-// Live test of core/directory.js (issue 10, 10.1): a newcomer reads old cards.
+// Live test of core/directory.js: a newcomer reads old cards.
 // Run only by `npm run test:live`. It uses the real Pub/Sub of the project
 // in HEYFLEET_LIVE_PROJECT (with robot HEYFLEET_LIVE_ROBOT), as pubsub.live.js does: the owner's gcloud login makes and
 // deletes the test topic and the test subscription (setup uses the owner's
-// login to create subscriptions, design.md "Google Cloud layout"), and the
+// login to create subscriptions, docs/design.md "Google Cloud layout"), and the
 // robot account (impersonated) publishes and pulls.
 // Everything it makes is named test-<suffix>-..., and `after` deletes what this
 // run created, and only that, also when a test fails: a name that already
 // existed (409) or a create that failed is never adopted or deleted. Tokens
 // stay in memory: they are never printed, logged or put into an assertion
 // message. Assertions near a token or a card use fixed text.
-// Spec: specs/identity-and-friends/spec.md, scenario "Newcomer reads old
-// cards"; design.md: the directory topic keeps 31 days, a newcomer's
+// Spec: openspec/specs/identity-and-friends/spec.md, scenario "Newcomer reads old
+// cards"; docs/design.md: the directory topic keeps 31 days, a newcomer's
 // subscription seeks back 31 days, and empty pulls prove nothing, so the test
 // waits for the expected card itself.
 import { test, before, after } from 'node:test';
@@ -49,7 +49,7 @@ const TOPIC = `${PREFIX}-directory`;
 const DIR_B = `${PREFIX}-dir-b`;
 
 // What this run created (a create that succeeded), and so may delete.
-// Subscriptions go through the guard (interface-round2.md section 3): a name
+// Subscriptions go through the guard (helpers/owned-subscriptions.js): a name
 // is listed only once its create answered, before any later step can fail; a
 // 409 or a name that already exists fails the test and is never sought,
 // pulled or deleted.
@@ -136,7 +136,7 @@ before(async () => {
 after(async () => {
   if (!createdTopic && createdSubs.length === 0) return; // this run made nothing
   // A name looked up (404) before it was created can answer 404 for about
-  // 10 s after the create (probe of 2026-12-19), DELETE included. So a 404
+  // 10 s after the create (tested 2026-12-19), DELETE included. So a 404
   // is retried, 1.5 s apart, for up to 60 s.
   for (const name of createdSubs) {
     const end = Date.now() + 60_000;
@@ -205,7 +205,7 @@ test('newcomer reads old cards: B joins after A published, seeks back and keeps 
   assert.deepEqual(createdSubs, [DIR_B], 'the name is on the cleanup list');
 
   // A GET by a name that answered 404 before the create can keep answering
-  // 404 for about 10 s after it (probe of 2026-12-19), so wait for it.
+  // 404 for about 10 s after it (tested 2026-12-19), so wait for it.
   let sub = null;
   const seen = Date.now() + 60_000;
   while (!sub && Date.now() < seen) {

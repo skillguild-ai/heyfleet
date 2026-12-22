@@ -1,5 +1,5 @@
-// The Orca plugin's worker (issue 17.1; design.md, the Orca row of the wake
-// table, "Each plugin" and "Spike: Orca wake").
+// The Orca plugin's worker (docs/design.md, the Orca row of the wake
+// table and "Each plugin").
 //
 // Orca runs this file on its own Node (24.23 in Orca 1.4.308), which the core
 // does not support, so it imports no core file. It starts the mailroom,
@@ -19,14 +19,14 @@
 //     (the status bar item shows that the Google login failed, or is as before)
 // The child's standard error goes to the plugin's log.
 //
-// The reopener (task 31.2, issue 65): every reopenEveryMs this worker also
+// The reopener: every reopenEveryMs this worker also
 // runs bin/reopen.js on the same Node 26, one pass at a time (a pass still
 // running when the next is due delays it until it ends). A pass reopens at
 // most one stopped Claude Code home chat, only while nobody uses the Mac. Its
 // standard error goes to the log; a line starting "heyfleet reopen: skip" is
 // logged only the first time this worker sees that exact line.
 //
-// Copilot (issue 177): a third child, bin/copilot.js, runs Copilot's mailroom
+// Copilot: a third child, bin/copilot.js, runs Copilot's mailroom
 // and wakes its chats while no Copilot chat is loaded. It runs on the Node of
 // ~/.heyfleet/copilot/node-path, only while Copilot is set up and its heyfleet
 // plugin is on; the worker looks every copilotEveryMs, stops the child when

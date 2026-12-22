@@ -1,9 +1,9 @@
-// The Copilot tool server (design.md "Copilot plugin", "Mailroom and lease"):
+// The Copilot tool server (docs/design.md "Copilot plugin", "Mailroom and lease"):
 // core's tool server for the `copilot` identity, with the waker
 // (copilot-waker.js) on the lease of its mailroom. A loaded Copilot chat runs
 // it with that chat's MCP client (plugins/copilot/scripts/server.js); the Orca
 // plugin runs it with no client, for the time when no chat is loaded
-// (plugins/orca/bin/copilot.js, issue 177).
+// (plugins/orca/bin/copilot.js).
 
 import os from 'node:os';
 import { startWaker, clearWake } from './copilot-waker.js';

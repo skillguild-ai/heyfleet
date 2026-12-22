@@ -1,7 +1,7 @@
-// Tests for issue 103 (box 42.2): child stdio maxBuffer limit across senders
+// Tests of the child stdio maxBuffer limit across senders
 // (Antigravity agentapiSender, Codex codexQueue, Copilot copilotSend).
 //
-// Requirement (issue 103, box 42.2):
+// Requirement:
 //   A child that Node stops for too much output fails with
 //   `ERR_CHILD_PROCESS_STDIO_MAXBUFFER`, without `killed` or `signal`.
 //   The sender must answer `'unknown'` (not `false`), so wakeDue keeps its
@@ -157,7 +157,7 @@ function assertRealMaxBufferError(error, label) {
 
 // ============================================================ (a) Unit tests with injected run
 
-test("42.2 agentapiSender returns 'unknown' on ERR_CHILD_PROCESS_STDIO_MAXBUFFER", async () => {
+test("agentapiSender returns 'unknown' on ERR_CHILD_PROCESS_STDIO_MAXBUFFER", async () => {
   for (const [label, err] of maxBufferErrors()) {
     let called = 0;
     const send = agentapiSender({
@@ -173,7 +173,7 @@ test("42.2 agentapiSender returns 'unknown' on ERR_CHILD_PROCESS_STDIO_MAXBUFFER
   }
 });
 
-test('42.2 agentapiSender contrast: nonzero exit (1) and ENOENT return false, exit 0 returns true', async () => {
+test('agentapiSender contrast: nonzero exit (1) and ENOENT return false, exit 0 returns true', async () => {
   const failExit = agentapiSender({
     exe: AG_EXE,
     run: async () => { throw exitOneError(); },
@@ -193,7 +193,7 @@ test('42.2 agentapiSender contrast: nonzero exit (1) and ENOENT return false, ex
   assert.equal(await ok('conv-1', 'msg'), true, 'exit 0 returns true');
 });
 
-test("42.2 codexQueue returns 'unknown' on ERR_CHILD_PROCESS_STDIO_MAXBUFFER", async () => {
+test("codexQueue returns 'unknown' on ERR_CHILD_PROCESS_STDIO_MAXBUFFER", async () => {
   for (const [label, err] of maxBufferErrors()) {
     let called = 0;
     const queue = codexQueue(APP_CODEX, {
@@ -208,7 +208,7 @@ test("42.2 codexQueue returns 'unknown' on ERR_CHILD_PROCESS_STDIO_MAXBUFFER", a
   }
 });
 
-test('42.2 codexQueue contrast: nonzero exit (1) and ENOENT return false, exit 0 returns true', async () => {
+test('codexQueue contrast: nonzero exit (1) and ENOENT return false, exit 0 returns true', async () => {
   const failExit = codexQueue(APP_CODEX, {
     run: async () => { throw exitOneError(); },
   });
@@ -225,7 +225,7 @@ test('42.2 codexQueue contrast: nonzero exit (1) and ENOENT return false, exit 0
   assert.equal(await ok('chat-1', 'msg'), true, 'exit 0 returns true');
 });
 
-test("42.2 copilotSend returns 'unknown' on ERR_CHILD_PROCESS_STDIO_MAXBUFFER", async () => {
+test("copilotSend returns 'unknown' on ERR_CHILD_PROCESS_STDIO_MAXBUFFER", async () => {
   for (const [label, err] of maxBufferErrors()) {
     let called = 0;
     const send = copilotSend(COPILOT_APP, {
@@ -240,7 +240,7 @@ test("42.2 copilotSend returns 'unknown' on ERR_CHILD_PROCESS_STDIO_MAXBUFFER", 
   }
 });
 
-test('42.2 copilotSend contrast: nonzero exit (1) and ENOENT return false, exit 0 returns true', async () => {
+test('copilotSend contrast: nonzero exit (1) and ENOENT return false, exit 0 returns true', async () => {
   const failExit = copilotSend(COPILOT_APP, {
     run: async () => { throw exitOneError(); },
   });
@@ -259,7 +259,7 @@ test('42.2 copilotSend contrast: nonzero exit (1) and ENOENT return false, exit 
 
 // ============================================================ (b) Real Node child overflow tests
 
-test("42.2 agentapiSender returns 'unknown' when a real Node child exceeds execFile maxBuffer on stdout or stderr", { timeout: 20_000 }, async (t) => {
+test("agentapiSender returns 'unknown' when a real Node child exceeds execFile maxBuffer on stdout or stderr", { timeout: 20_000 }, async (t) => {
   for (const stream of ['stdout', 'stderr']) {
     await t.test(stream, async (st) => {
       const runner = makeRealOverflowRunner(st, stream);
@@ -272,7 +272,7 @@ test("42.2 agentapiSender returns 'unknown' when a real Node child exceeds execF
   }
 });
 
-test("42.2 codexQueue returns 'unknown' when a real Node child exceeds execFile maxBuffer on stdout or stderr", { timeout: 20_000 }, async (t) => {
+test("codexQueue returns 'unknown' when a real Node child exceeds execFile maxBuffer on stdout or stderr", { timeout: 20_000 }, async (t) => {
   for (const stream of ['stdout', 'stderr']) {
     await t.test(stream, async (st) => {
       const runner = makeRealOverflowRunner(st, stream);
@@ -285,7 +285,7 @@ test("42.2 codexQueue returns 'unknown' when a real Node child exceeds execFile 
   }
 });
 
-test("42.2 copilotSend returns 'unknown' when a real Node child exceeds execFile maxBuffer on stdout or stderr", { timeout: 20_000 }, async (t) => {
+test("copilotSend returns 'unknown' when a real Node child exceeds execFile maxBuffer on stdout or stderr", { timeout: 20_000 }, async (t) => {
   for (const stream of ['stdout', 'stderr']) {
     await t.test(stream, async (st) => {
       const runner = makeRealOverflowRunner(st, stream);
@@ -300,7 +300,7 @@ test("42.2 copilotSend returns 'unknown' when a real Node child exceeds execFile
 
 // ============================================================ (c) End-to-end waker seam tests (wakeDue)
 
-test('42.2 Antigravity wakeDue keeps announced claims and unread notice when agentapiSender hits ERR_CHILD_PROCESS_STDIO_MAXBUFFER', { timeout: 20_000 }, async (t) => {
+test('Antigravity wakeDue keeps announced claims and unread notice when agentapiSender hits ERR_CHILD_PROCESS_STDIO_MAXBUFFER', { timeout: 20_000 }, async (t) => {
   const s = scratch(t, 'issue103-ag-');
   const home = path.join(s.dir, 'home');
   const ctx = antigravityStore(s, home);
@@ -356,7 +356,7 @@ test('42.2 Antigravity wakeDue keeps announced claims and unread notice when age
   );
 });
 
-test('42.2 Codex wakeDue keeps announced claims, wake hold, and unread notice when codexQueue hits ERR_CHILD_PROCESS_STDIO_MAXBUFFER', { timeout: 20_000 }, async (t) => {
+test('Codex wakeDue keeps announced claims, wake hold, and unread notice when codexQueue hits ERR_CHILD_PROCESS_STDIO_MAXBUFFER', { timeout: 20_000 }, async (t) => {
   const s = scratch(t, 'issue103-codex-');
   const home = path.join(s.dir, 'home');
   const ctx = codexStore(s, home);
@@ -416,7 +416,7 @@ test('42.2 Codex wakeDue keeps announced claims, wake hold, and unread notice wh
   );
 });
 
-test('42.2 Copilot wakeDue keeps announced claims, wake hold, and unread notice when copilotSend hits ERR_CHILD_PROCESS_STDIO_MAXBUFFER', { timeout: 20_000 }, async (t) => {
+test('Copilot wakeDue keeps announced claims, wake hold, and unread notice when copilotSend hits ERR_CHILD_PROCESS_STDIO_MAXBUFFER', { timeout: 20_000 }, async (t) => {
   const s = scratch(t, 'issue103-copilot-');
   const home = path.join(s.dir, 'home');
   const ctx = copilotStore(s, home);

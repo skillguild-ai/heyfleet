@@ -1,4 +1,4 @@
-// One pass of the reopener (task 31.2, issue 65; design.md "Reopening a
+// One pass of the reopener (docs/design.md "Reopening a
 // stopped Claude Code home chat when the Mac is idle"; harness-plugins "A
 // stopped Claude Code home chat is reopened when the Mac is idle").
 //

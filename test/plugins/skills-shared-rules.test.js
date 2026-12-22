@@ -1,11 +1,9 @@
-// Tests for issue 139: shared skill rules across all five harnesses, Copilot
+// Tests of the shared skill rules across all five harnesses, the Copilot
 // waker definite-failure log line, plugin manifest descriptions, and READMEs.
 //
-// Requirements:
-//   - work/issue-139/issue.md
-//   - work/issue-139/interface.md (sections 1, 3, 4, 5)
-//   - openspec/changes/align-skill-texts/specs/harness-plugins/spec.md
-//   - openspec/changes/align-skill-texts/specs/message-delivery/spec.md
+// Spec:
+//   - openspec/specs/harness-plugins/spec.md
+//   - openspec/specs/message-delivery/spec.md
 
 import { test, describe } from 'node:test';
 import assert from 'node:assert/strict';
@@ -314,7 +312,7 @@ const SHARED_RULES = [
   },
 ];
 
-describe('139.1 shared skill rules across all five harnesses', () => {
+describe('shared skill rules across all five harnesses', () => {
   for (const harness of HARNESSES) {
     const rel = SKILL_FILES[harness];
     for (const rule of SHARED_RULES) {
@@ -327,7 +325,7 @@ describe('139.1 shared skill rules across all five harnesses', () => {
   }
 });
 
-describe('139.1 harness-specific skill differences stay intact', () => {
+describe('harness-specific skill differences stay intact', () => {
   const desktopChecks = [
     { harness: 'claude-code', app: /Claude\s+(?:Code\s+)?desktop\s+app/i, cli: /\bclaude\b/i },
     { harness: 'codex', app: /Codex\s+desktop\s+app/i, cli: /\bcodex\b/i },
@@ -371,7 +369,7 @@ describe('139.1 harness-specific skill differences stay intact', () => {
 
 // ------------------------------------------------------------ Section 3: Copilot waker definite-failure log line
 
-describe('139.3 Copilot waker definite-failure log line', () => {
+describe('Copilot waker definite-failure log line', () => {
   const NOW = T0 + 5 * MINUTE;
   const EXPECTED_LINE =
     'heyfleet: wake for kb not sent to chat chat-1; its notices stay unread for the next session start or inbox';
@@ -407,7 +405,7 @@ describe('139.3 Copilot waker definite-failure log line', () => {
 
 // ------------------------------------------------------------ Section 4: Plugin manifest descriptions
 
-describe('139.4 plugin manifest descriptions name all five harnesses including GitHub Copilot', () => {
+describe('plugin manifest descriptions name all five harnesses including GitHub Copilot', () => {
   for (const harness of HARNESSES) {
     const rel = MANIFEST_FILES[harness];
     test(`${rel} description names all five harnesses`, () => {
@@ -428,7 +426,7 @@ describe('139.4 plugin manifest descriptions name all five harnesses including G
 const FOLDER_STAY_RE =
   /\b(?:stay(?:s)?\s+in\s+place|must\s+stay|keep\b[^.\n]{0,40}\bin\s+place|leave\b[^.\n]{0,40}\bin\s+place|not\s+(?:delete|remove|move)\b[^.\n]{0,40}\b(?:folder|directory|checkout))\b/i;
 
-describe('139.5 READMEs', () => {
+describe('READMEs', () => {
   test('README.md Layout section says live-folder installs (Copilot, Claude Code, Orca) must keep their folder in place, not only Copilot', () => {
     const readme = readRepoFile('README.md');
     const layout = markdownSection(readme, 2, /^Layout$/i, 'README.md');
@@ -530,15 +528,15 @@ describe('139.5 READMEs', () => {
     );
   });
 
-  test('plugins/antigravity/README.md removes spike 21/30 leftover cleanup', () => {
+  test('plugins/antigravity/README.md holds no leftover cleanup of old test plugins', () => {
     const readme = readRepoFile('plugins/antigravity/README.md');
     assert.ok(
       !readme.includes('heyfleet-spike'),
-      'plugins/antigravity/README.md must not include spike 21 leftover cleanup (heyfleet-spike)',
+      'plugins/antigravity/README.md must not include the leftover cleanup of an old test plugin (heyfleet-spike)',
     );
     assert.ok(
       !readme.includes('heyfleet-caller-spike'),
-      'plugins/antigravity/README.md must not include spike 30 leftover cleanup (heyfleet-caller-spike)',
+      'plugins/antigravity/README.md must not include the leftover cleanup of an old test plugin (heyfleet-caller-spike)',
     );
   });
 

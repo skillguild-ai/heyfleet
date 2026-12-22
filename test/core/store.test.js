@@ -1,14 +1,14 @@
-// Tests for issue #9.2, store.db with node:sqlite: tables, WAL mode, the audit log.
-// Spec: design.md "On each machine": `store.db` through node:sqlite, in WAL
+// Tests of store.db with node:sqlite: tables, WAL mode, the audit log.
+// Spec: docs/design.md "On each machine": `store.db` through node:sqlite, in WAL
 //   mode so the chats can read while the mailroom writes; tables friends,
 //   cards, pending, messages (message id primary key, ..., state
 //   unread/read), announced (message id, chat id, primary key on both),
 //   attempts (message id, channel, count), outbox, lease, audit (time,
 //   direction, id, kind, from, to, account, outcome, result; never a body
 //   or token).
-// specs/secure-messages/spec.md (~line 87): the log holds time, id, kind,
+// openspec/specs/secure-messages/spec.md: the log holds time, id, kind,
 //   from, to, account, outcome, result, never a body and never a token.
-// Interface: work/issue-9-store/interface.md, core/store.js.
+// Interface: core/store.js.
 
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
@@ -55,7 +55,7 @@ test('openStore creates the database file and keeps the path', (t) => {
   assert.ok(fs.existsSync(file), 'store.db exists');
 });
 
-// issue 9.2 / design.md: store.db in WAL mode.
+// docs/design.md: store.db in WAL mode.
 test('the store is in WAL journal mode', (t) => {
   const s = scratch(t);
   const store = open(s);
@@ -70,7 +70,7 @@ test('the busy timeout is 5 seconds', (t) => {
   assert.equal(Object.values(row)[0], 5000);
 });
 
-// issue 9.2 / design.md "On each machine": the nine tables, and issue 43's chats and tickets.
+// docs/design.md "On each machine": the nine tables, and chats and tickets.
 test('all nine tables exist, and chats and tickets', (t) => {
   const s = scratch(t);
   const store = open(s);
@@ -104,7 +104,7 @@ test('data survives close and reopen', (t) => {
 
 // ---- table keys ----
 
-// interface / design.md: messages.message_id is the primary key.
+// interface / docs/design.md: messages.message_id is the primary key.
 test('messages: a second row with the same message_id fails', (t) => {
   const s = scratch(t);
   const store = open(s);
@@ -124,7 +124,7 @@ test("messages: state accepts only 'unread' and 'read'", (t) => {
   assert.deepEqual(messageIds(store.db), ['m-read', 'm-unread']);
 });
 
-// interface / design.md: announced has primary key (message_id, chat_id).
+// interface / docs/design.md: announced has primary key (message_id, chat_id).
 test('announced: the same message and chat twice fails, another chat is allowed', (t) => {
   const s = scratch(t);
   const store = open(s);
@@ -140,9 +140,8 @@ test('announced: the same message and chat twice fails, another chat is allowed'
   ]);
 });
 
-// Issue 43 (interface.md "core/store.js"): attempts is (message_id, chat_id,
-// channel, count), primary key on the first three. Rewritten from the issue 9
-// test, which keyed it on (message_id, channel).
+// interface: attempts is (message_id, chat_id, channel, count), primary key on
+// the first three.
 test('attempts: the same message, chat and channel twice fails; another chat or channel is allowed', (t) => {
   const s = scratch(t);
   const store = open(s);
@@ -156,7 +155,7 @@ test('attempts: the same message, chat and channel twice fails; another chat or 
   assert.equal(store.db.prepare('SELECT COUNT(*) AS n FROM attempts').get().n, 4);
 });
 
-// ---- issue 43: chats and tickets ----
+// ---- chats and tickets ----
 
 // interface: chats (chat_id TEXT PRIMARY KEY, bot, name, set_at, UNIQUE (bot, name)).
 test('chats: one row per chat id, and one chat per (bot, name)', (t) => {
@@ -201,7 +200,7 @@ test('messages has to_chat and reply_to columns', (t) => {
 
 // ---- several processes ----
 
-// design.md: WAL mode "so the chats can read while the mailroom writes".
+// docs/design.md: WAL mode "so the chats can read while the mailroom writes".
 test('another process can read while one holds an open write transaction', async (t) => {
   const s = scratch(t);
   const store = open(s);
@@ -243,7 +242,7 @@ test('a second writer waits for the first one to commit instead of failing', asy
 
 // ---- audit ----
 
-// issue 9.2 / secure-messages spec: the log holds time, id, kind, from, to, account, outcome, result.
+// secure-messages spec: the log holds time, id, kind, from, to, account, outcome, result.
 test('audit writes the given fields, with time from the now option', (t) => {
   const s = scratch(t);
   const store = open(s, 'store.db', { now: () => 1765000000123 });
@@ -313,7 +312,7 @@ test('audit refuses a missing or unknown direction and writes nothing', (t) => {
   assert.deepEqual(store.auditLog().map((e) => e.id), ['ok']);
 });
 
-// design.md: audit holds no body or token, so the table has no such column.
+// docs/design.md: audit holds no body or token, so the table has no such column.
 test('the audit table has no body, token or payload column', (t) => {
   const s = scratch(t);
   const store = open(s);
@@ -322,7 +321,6 @@ test('the audit table has no body, token or payload column', (t) => {
   for (const bad of ['body', 'token', 'payload']) assert.ok(!cols.includes(bad), `no ${bad} column`);
 });
 
-// Review of PR 25, finding 4; interface "Changes after the review round", item 4:
 // openStore on a file that does not exist yet succeeds when several processes
 // open it at the same moment, and the store ends in WAL mode. Twelve rounds of
 // two processes, each round on a new file, started at one shared instant.
@@ -343,7 +341,7 @@ test('two processes opening a new store at the same moment both succeed, in WAL 
   assert.deepEqual(failures, [], `${failures.length} of 24 opens failed`);
 });
 
-// ---- inTransaction (issue 10, interface-round2.md section 6) ----
+// ---- inTransaction ----
 // inTransaction(store, fn): inside the caller's open transaction, runs fn and
 // returns its result without committing; otherwise BEGIN IMMEDIATE, fn,
 // COMMIT; on an error, ROLLBACK (if a transaction is still open) and rethrow.
@@ -455,8 +453,8 @@ test('inTransaction rethrows fn error even when fn already ended the transaction
   assert.equal(store.db.isTransaction, false);
 });
 
-// ---- issue 13 round 3, part 7: a store made by main opens and works ----
-// interface-round3.md part 7: the schema transaction adds missing messages
+// ---- a store made by main before from_bot, wake and from_address opens and works ----
+// The schema transaction adds missing messages
 // columns (from_bot, wake, from_address) with ALTER TABLE ... ADD COLUMN, and
 // creates the `refused` table; running it again changes nothing.
 
@@ -502,8 +500,8 @@ test('opening an upgraded store again changes nothing', (t) => {
   assert.deepEqual(messageIds(second.db), ['from-main']);
 });
 
-// ---- issue 43: a store made by the build before chat identities opens and is upgraded ----
-// interface.md "core/store.js": a store made by an older build (attempts
+// ---- a store made by the build before chat identities opens and is upgraded ----
+// A store made by an older build (attempts
 // without chat_id, messages without to_chat and reply_to) opens and is
 // upgraded in place; its old attempt rows keep their counts with chat_id ''.
 // helpers/pre-chat-schema.js holds that build's schema.
@@ -520,7 +518,7 @@ function preChatStore(s) {
   return file;
 }
 
-test('24 openStore on a store made before chat identities adds to_chat and reply_to and keeps its rows (both NULL)', (t) => {
+test('openStore on a store made before chat identities adds to_chat and reply_to and keeps its rows (both NULL)', (t) => {
   const s = scratch(t);
   const store = openStore(preChatStore(s));
   s.onCleanup(() => store.close());
@@ -530,7 +528,7 @@ test('24 openStore on a store made before chat identities adds to_chat and reply
   assert.deepEqual(row, { message_id: 'from-before', to_bot: 'bot-y', to_chat: null, reply_to: null, state: 'unread' });
 });
 
-test("24 openStore on a store made before chat identities keeps each attempt's count under chat_id ''", (t) => {
+test("openStore on a store made before chat identities keeps each attempt's count under chat_id ''", (t) => {
   const s = scratch(t);
   const store = openStore(preChatStore(s));
   s.onCleanup(() => store.close());
@@ -545,7 +543,7 @@ test("24 openStore on a store made before chat identities keeps each attempt's c
   assert.throws(() => store.db.prepare('INSERT INTO attempts (message_id, chat_id, channel, count) VALUES (?, ?, ?, ?)').run('from-before', '', 'queue', 5));
 });
 
-test('24 openStore on a store made before chat identities creates chats and tickets', (t) => {
+test('openStore on a store made before chat identities creates chats and tickets', (t) => {
   const s = scratch(t);
   const store = openStore(preChatStore(s));
   s.onCleanup(() => store.close());
@@ -553,7 +551,7 @@ test('24 openStore on a store made before chat identities creates chats and tick
   for (const name of ['ticket', 'chat_id', 'created']) assert.ok(columns(store.db, 'tickets').includes(name), `tickets has ${name}`);
 });
 
-test('24 opening a store upgraded from before chat identities again changes nothing', (t) => {
+test('opening a store upgraded from before chat identities again changes nothing', (t) => {
   const s = scratch(t);
   const file = preChatStore(s);
   const first = openStore(file);
@@ -572,7 +570,7 @@ test('24 opening a store upgraded from before chat identities again changes noth
   assert.deepEqual(messageIds(second.db), ['from-before']);
 });
 
-test('24 a store made by main before issue 13 also opens with chat identities', (t) => {
+test('a store made by main before from_bot, wake and from_address also opens with chat identities', (t) => {
   const s = scratch(t);
   const store = openStore(mainFormatStore(s));
   s.onCleanup(() => store.close());

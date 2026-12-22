@@ -616,7 +616,7 @@ describe('directory card record and rotate with custom topics', { skip: SKIP }, 
     });
     const fakeTokens = { async accessToken() { return 'fake-token'; } };
 
-    // Case A: PUT #1 creates subscription then cuts off response body -> client retries -> PUT #2 gets 409 ALREADY_EXISTS
+    // Case A: PUT 1 creates subscription then cuts off response body -> client retries -> PUT 2 gets 409 ALREADY_EXISTS
     {
       const { store } = setupStore(t, { prefix: 'topics-cutoff-', acquire: false });
       storeCard(store, readCard(cardOf(B)));

@@ -1,4 +1,4 @@
-// Antigravity PreInvocation hook (issue 31, issue 148; design.md "Each plugin":
+// Antigravity PreInvocation hook (docs/design.md "Each plugin":
 // Antigravity, Wake-off). ONLY at invocationNum === 0 checks and claims current
 // notices for this chat under one write transaction (reading the fallback
 // inside the lock). Prints the exact injectSteps shape only if it claimed at

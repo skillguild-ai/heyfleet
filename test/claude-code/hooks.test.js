@@ -1,18 +1,15 @@
-// Tests for issue 15.1: the Claude Code plugin's hint and wake
+// Tests of the Claude Code plugin's hint and wake
 // (plugins/claude-code/lib/plugin.js: runToolServer, chatIdentity, promptHook,
 // waiter), in this process.
-// Interface: work/issue-15-claude/interface.md.
-// Spec: design.md, the Claude Code row of the wake table and the normative
-//   rules under it; specs/message-delivery/spec.md "Bots are told by a fixed
+// Spec: docs/design.md, the Claude Code row of the wake table and the normative
+//   rules under it; openspec/specs/message-delivery/spec.md "Bots are told by a fixed
 //   hint" (scenarios "Claude Code, idle, wake on", "Claude Code, no waiter,
 //   wake on", "Claude Code, one hint per notice", "Claude Code, session stops
 //   after the claim", "Wake off", "Two chats of one bot").
 //
-// A chat is its session (input.session_id). Issue 43 (work/issue-43-chat-
-// identity/interface.md): a chat has an identity only after whoami with a bot,
+// A chat is its session (input.session_id). A chat has an identity only after whoami with a bot,
 // called through the PreToolUse hook chatHook, whose ticket tells the tool
-// server which chat calls (helpers whoamiAs, textAs). The round-2 binding
-// (R2.1: bindHook after any call naming a bot) is gone. The waiter still gets
+// server which chat calls (helpers whoamiAs, textAs). The waiter gets
 // the parent pid (it ends when the chat's process is gone). Pids are made up
 // and isAlive is injected. Notices are stored through core receiveBatch under
 // a lease the test holds (helpers.js). Identity and routing tests proper are
@@ -52,9 +49,9 @@ async function chatWithIdentity(t, { bot = 'kb' } = {}) {
   return { ctx, db, srv, env: envOf(ctx.home, ON_ENV) };
 }
 
-// ============================================================ the issue's four tests
+// ============================================================ one hint per notice
 
-// Issue 15.1, test 1; spec "Claude Code, one hint per notice".
+// Spec "Claude Code, one hint per notice".
 test('a wake followed by its own prompt and another prompt without reading gives one hint in all', T, async (t) => {
   const { promptHook, waiter } = await plugin();
   const { ctx, db, env } = await chatWithIdentity(t);
@@ -84,8 +81,8 @@ test('a wake followed by its own prompt and another prompt without reading gives
   assertNoBody(outputs.join('\n'), db.bodies());
 });
 
-// Issue 15.1, test 2; spec "Wake off" and design "wake off never starts a turn of its own".
-// Issue 44 (task 25.1): chat-1 holds kb/home, so at its lifetime end the
+// Spec "Wake off" and docs/design.md "wake off never starts a turn of its own".
+// chat-1 holds kb/home, so at its lifetime end the
 // waiter gives the home's renewal line, never the hint.
 test('wake off alone starts no turn of its own: the waiter never gives the hint (only the home renewal at its lifetime end), and the next prompt hints it once', T, async (t) => {
   const { promptHook, waiter, RENEW_LINE } = await plugin();
@@ -120,7 +117,7 @@ test('wake off alone starts no turn of its own: the waiter never gives the hint 
   assertNoBody(first + second, db.bodies());
 });
 
-// Issue 15.1, test 3; spec "Claude Code, session stops after the claim".
+// Spec "Claude Code, session stops after the claim".
 test('a notice the waiter claimed just before the session stops gets no hint, stays unread and shows at the next inbox call', T, async (t) => {
   const { promptHook, waiter } = await plugin();
   const { ctx, db, srv, env } = await chatWithIdentity(t);
@@ -153,7 +150,7 @@ test('a notice the waiter claimed just before the session stops gets no hint, st
   assertNoBody(woke.stderr + hint, [body]);
 });
 
-// Issue 15.1, test 4; spec "Claude Code, no waiter, wake on" (hinted at the
+// Spec "Claude Code, no waiter, wake on" (hinted at the
 // first prompt at which the notice is stored locally).
 test('a notice still in Google at a prompt is hinted at a later prompt once the mailroom has stored it', T, async (t) => {
   const { promptHook } = await plugin();
@@ -213,7 +210,7 @@ test('promptHook gives "" with no session_id, and when the home is not set up (c
 
 // ============================================================ waiter
 
-// Interface, waiter, "Changed after round 1": with a wake-on claim, the waiter
+// With a wake-on claim, the waiter
 // also claims every other current notice of that bot for this chat.
 test('waiter: a wake-on notice ends it with code 2; N counts the wake-off one too, and the waiter claims it with the wake-on one', T, async (t) => {
   const { waiter } = await plugin();
@@ -237,7 +234,7 @@ test('waiter: a wake-on notice ends it with code 2; N counts the wake-off one to
   assertNoBody(woke.stderr, db.bodies());
 });
 
-// Interface, waiter, "Changed after round 1"; spec "Claude Code, one hint per notice".
+// Spec "Claude Code, one hint per notice".
 test('a wake for one wake-on and one wake-off notice, then its own prompt and a later prompt, gives one hint for both in all', T, async (t) => {
   const { promptHook, waiter } = await plugin();
   const { ctx, db, env } = await chatWithIdentity(t);
@@ -304,7 +301,7 @@ test('waiter: a recorded waiter that is no longer alive does not block a new one
   assert.deepEqual(await within(second, 5000, 'the second waiter'), { code: 2, stderr: `${hintText('kb', 1)}\n` });
 });
 
-// Issue 44 (task 25.1): chat-1 holds kb/home, so a lifetime end gives the
+// chat-1 holds kb/home, so a lifetime end gives the
 // renewal line.
 test('waiter: whenever it resolves it clears its own record, so the next Stop arms a new one', T, async (t) => {
   const { waiter, RENEW_LINE } = await plugin();
@@ -345,9 +342,8 @@ test('waiter: it resolves 0 without claiming when the chat\'s process is gone', 
   assert.deepEqual(db.announced(), []);
 });
 
-// Round 2's "an armed waiter follows a replaced binding" is gone (issue 43:
-// an identity is set once; a pair that moves ends the old chat's waiter, in
-// chat-identity.test.js).
+// An identity is set once; a pair that moves ends the old chat's waiter (tested
+// in chat-identity.test.js).
 test('waiter: resolves { code: 0, stderr: "" } at once with no session_id, or when the home is not set up', T, async (t) => {
   const { waiter } = await plugin();
   const { ctx, db, env } = await chatWithIdentity(t);
@@ -381,7 +377,7 @@ test('runToolServer when on gives the four core tools and resolves closed when i
   assert.deepEqual(srv.client.checkOnlyJsonLines(), []);
 });
 
-// Issue 43: only whoami through the hook (its ticket) sets an identity; a
+// Only whoami through the hook (its ticket) sets an identity; a
 // whoami straight to the tool server, with no ticket, sets none.
 test('runToolServer: a whoami that names a bot without the hook\'s ticket sets no identity: no hint, no waiter', T, async (t) => {
   const { waiter, promptHook } = await plugin();
@@ -418,6 +414,5 @@ test('runToolServer when on but not set up: four tools, each call says to run se
 
 // ============================================================ two chats
 
-// Round 1's two tests of two chats of the same bot are gone: under issue 43
-// one chat at most holds kb/home. Spec "Two chats of one bot" (kb/home and
+// One chat at most holds kb/home. Spec "Two chats of one bot" (kb/home and
 // kb/review, a notice for kb tells only kb/home) is in chat-identity.test.js.

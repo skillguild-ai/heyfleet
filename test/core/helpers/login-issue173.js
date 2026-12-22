@@ -1,5 +1,5 @@
-// Shared helpers for the tests of issue 173 (a Google login that ran out is
-// shown). Not a test file (no .test.js suffix).
+// Shared helpers for the tests of a Google login that ran out and is shown to
+// the user. Not a test file (no .test.js suffix).
 //
 // - The texts of the interface, spelled out here and not imported, so a missing
 //   core/login.js hides no other failure.

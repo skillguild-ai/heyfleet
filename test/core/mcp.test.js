@@ -1,6 +1,6 @@
-// Tests for issue 14 (14.1): the stdio MCP server, core/mcp.js.
-// Interface: work/issue-14-tools/interface.md section 5: newline-delimited
-// JSON-RPC 2.0 over the input and output streams, one JSON object per line;
+// Tests of the stdio MCP server, core/mcp.js.
+// Interface: newline-delimited JSON-RPC 2.0 over the input and output
+// streams, one JSON object per line;
 // initialize, notifications (no reply), ping, tools/list, tools/call (ok,
 // isError, a throwing call), unknown tool -32602, unknown method -32601, a
 // line that is not JSON -32700 with id null; `closed` resolves when input
@@ -215,11 +215,11 @@ test('nothing but JSON-RPC lines is written to output', T, async (t) => {
   assert.equal(client.messages.length, 7, 'one reply per request, none for the notification');
 });
 
-// ============================================================ review round (interface-round2.md R7)
-// Review of PR 38: "Requests missing jsonrpc or with a null ID both executed
-// the tool. An object-valued tool name with a non-callable toString got no
-// reply because the catch discards the error. ... Initialize also echoed
-// unsupported." R7 states the checks: -32600 for a bad envelope, -32602 for
+// ============================================================ requests that are not valid
+// A request missing jsonrpc or with a null id must not run the tool. An
+// object-valued tool name with a non-callable toString must still get a
+// reply. Initialize must not echo a version that is not supported.
+// The checks: -32600 for a bad envelope, -32602 for
 // bad params, arguments or arguments against the tool's inputSchema, -32603
 // for any other failure; valid notifications stay silent; a request with a
 // valid id always gets exactly one reply; no error quotes an argument value.
@@ -300,7 +300,7 @@ for (const [what, message, id] of [
   ['no id and no jsonrpc (not a valid notification)', (() => { const m = callTyped({ s: 'x' }); delete m.jsonrpc; delete m.id; return m; })(), null],
   ['no id and method a number', { jsonrpc: '2.0', method: 5 }, null],
 ]) {
-  test(`R7: a request with ${what} is -32600 with id ${JSON.stringify(id)}, and no tool runs`, T, async (t) => {
+  test(`a request with ${what} is -32600 with id ${JSON.stringify(id)}, and no tool runs`, T, async (t) => {
     const { replies, calls } = await exchange(t, message);
     oneError(replies, id, -32600, what);
     assert.equal(calls.length, 0, 'the tool did not run');
@@ -308,13 +308,13 @@ for (const [what, message, id] of [
 }
 
 for (const line of ['[]', '5', '"x"', 'null', 'true', '[{"jsonrpc":"2.0","id":1,"method":"ping"}]']) {
-  test(`R7: a message that is not a JSON object (${line}) is -32600 with id null`, T, async (t) => {
+  test(`a message that is not a JSON object (${line}) is -32600 with id null`, T, async (t) => {
     const { replies } = await exchange(t, line);
     oneError(replies, null, -32600, line);
   });
 }
 
-test('R7: a valid notification gets no reply, whatever the method', T, async (t) => {
+test('a valid notification gets no reply, whatever the method', T, async (t) => {
   for (const message of [
     { jsonrpc: '2.0', method: 'tools/call', params: { name: 'typed', arguments: { s: 'x' } } },
     { jsonrpc: '2.0', method: 'tools/call', params: { name: 'typed', arguments: { s: 5 } } },
@@ -334,7 +334,7 @@ for (const [what, message] of [
   ['tools/call with params an array', { jsonrpc: '2.0', id: 7, method: 'tools/call', params: [{ name: 'typed' }] }],
   ['tools/call with params null', { jsonrpc: '2.0', id: 7, method: 'tools/call', params: null }],
 ]) {
-  test(`R7: ${what} is -32602`, T, async (t) => {
+  test(`${what} is -32602`, T, async (t) => {
     const { replies, calls } = await exchange(t, message);
     oneError(replies, 7, -32602, what);
     assert.equal(calls.length, 0);
@@ -344,10 +344,10 @@ for (const [what, message] of [
 for (const [what, name] of [
   ['a number', 5],
   ['null', null],
-  ['an object with a non-callable toString (review reproduction)', { toString: 1 }],
+  ['an object with a non-callable toString', { toString: 1 }],
   ['an object', { name: 'typed' }],
 ]) {
-  test(`R7: tools/call with a name that is ${what} is -32602, and the server goes on`, T, async (t) => {
+  test(`tools/call with a name that is ${what} is -32602, and the server goes on`, T, async (t) => {
     const { replies, calls, client } = await exchange(t, { jsonrpc: '2.0', id: 8, method: 'tools/call', params: { name, arguments: { s: 'x' } } });
     oneError(replies, 8, -32602, what);
     assert.equal(calls.length, 0);
@@ -355,13 +355,13 @@ for (const [what, name] of [
   });
 }
 
-test('R7: tools/call with no name is -32602', T, async (t) => {
+test('tools/call with no name is -32602', T, async (t) => {
   const { replies } = await exchange(t, { jsonrpc: '2.0', id: 8, method: 'tools/call', params: { arguments: {} } });
   oneError(replies, 8, -32602, 'no name');
 });
 
 for (const args of [[], ['x'], 'x', 5, true, null]) {
-  test(`R7: tools/call with arguments ${JSON.stringify(args)} (not an object) is -32602, and the tool does not run`, T, async (t) => {
+  test(`tools/call with arguments ${JSON.stringify(args)} (not an object) is -32602, and the tool does not run`, T, async (t) => {
     for (const name of ['typed', 'free']) {
       const { replies, calls } = await exchange(t, { jsonrpc: '2.0', id: 9, method: 'tools/call', params: { name, arguments: args } });
       oneError(replies, 9, -32602, `${name} ${JSON.stringify(args)}`);
@@ -383,7 +383,7 @@ for (const [what, args] of [
   ['a value outside the enum', { s: 'x', e: 'ARG-SECRET-2' }],
   ['an enum property given a number', { s: 'x', e: 5 }],
 ]) {
-  test(`R7: tools/call with ${what} is -32602, the tool does not run, and the error quotes no value`, T, async (t) => {
+  test(`tools/call with ${what} is -32602, the tool does not run, and the error quotes no value`, T, async (t) => {
     const { replies, calls } = await exchange(t, callTyped(args, 10));
     const reply = oneError(replies, 10, -32602, what);
     assert.equal(calls.length, 0, 'the tool did not run');
@@ -391,7 +391,7 @@ for (const [what, args] of [
   });
 }
 
-test('R7: arguments that fit the schema run the tool; undeclared properties are allowed', T, async (t) => {
+test('arguments that fit the schema run the tool; undeclared properties are allowed', T, async (t) => {
   const tools = typed();
   const { client } = serve(t, tools.tools);
   const args = { s: 'x', b: false, i: 3, n: 2.5, e: 'add', extra: { any: ['thing'] } };
@@ -411,7 +411,7 @@ for (const [what, call] of [
     throw Object.defineProperty({}, 'message', { get() { throw new Error('no message'); } });
   }],
 ]) {
-  test(`R7: a request with a valid id whose tool ${what} still gets exactly one reply (-32603 if an error)`, T, async (t) => {
+  test(`a request with a valid id whose tool ${what} still gets exactly one reply (-32603 if an error)`, T, async (t) => {
     const tools = { calls: [], tools: [{ name: 'odd', description: 'Fails oddly.', inputSchema: { type: 'object', properties: {} }, call }] };
     const { replies } = await exchange(t, { jsonrpc: '2.0', id: 11, method: 'tools/call', params: { name: 'odd', arguments: {} } }, tools);
     assert.equal(replies.length, 1, `exactly one reply, got ${JSON.stringify(replies)}`);
@@ -422,7 +422,7 @@ for (const [what, call] of [
 }
 
 for (const version of ['2025-06-18', '2025-03-26', '2024-11-05']) {
-  test(`R7: initialize with the supported version ${version} answers it as is`, T, async (t) => {
+  test(`initialize with the supported version ${version} answers it as is`, T, async (t) => {
     const { client } = serve(t);
     const reply = await client.request('initialize', { protocolVersion: version, capabilities: {} });
     assert.equal(reply.result.protocolVersion, version);
@@ -430,16 +430,16 @@ for (const version of ['2025-06-18', '2025-03-26', '2024-11-05']) {
 }
 
 for (const version of ['unsupported', '2099-01-01', '2024-10-07', 5, null]) {
-  test(`R7 review reproduction: initialize with ${JSON.stringify(version)} answers 2025-06-18`, T, async (t) => {
+  test(`initialize with ${JSON.stringify(version)} answers 2025-06-18`, T, async (t) => {
     const { client } = serve(t);
     const reply = await client.request('initialize', { protocolVersion: version, capabilities: {} });
     assert.equal(reply.result.protocolVersion, '2025-06-18');
   });
 }
 
-// ============================================================ R9: the test client
+// ============================================================ the test client
 
-test('R9: a timeout error of the test client names the method and id, never the output so far', T, async () => {
+test('a timeout error of the test client names the method and id, never the output so far', T, async () => {
   const { input, output } = mcpStreams();
   const client = mcpClient(input, output, { timeoutMs: 100 });
   output.write(`${JSON.stringify({ jsonrpc: '2.0', id: 'earlier', result: { content: [{ type: 'text', text: 'NOTICE-BODY-zebra-41' }] } })}\n`);

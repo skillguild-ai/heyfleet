@@ -1,5 +1,5 @@
-// Key rotation for one identity (issue 18; spec identity-and-friends "New
-// keys keep the same inbox", harness-plugins "Setup and doctor"; design.md
+// Key rotation for one identity (spec identity-and-friends "New
+// keys keep the same inbox", harness-plugins "Setup and doctor"; docs/design.md
 // "On each machine" and "Friend states").
 //
 // `heyfleet rotate --harness <h>` is owner-only like setup (no agent tool):
@@ -357,7 +357,7 @@ export async function rotate(options = {}) {
 
         // One transaction from reading the friends to the marker: a friend made
         // by another process comes before it and gets its rotate notice, or
-        // after it and sees the marker (issue 130).
+        // after it and sees the marker.
         inTransaction(store, () => {
           const peers = store.db.prepare(`SELECT id FROM friends WHERE state = 'friend' ORDER BY id`).all();
           const rows = [];

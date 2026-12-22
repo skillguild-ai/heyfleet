@@ -1,8 +1,8 @@
-// Tests for issue 103 (box 42.5): stopping an in-flight wake child when its
+// Tests of stopping an in-flight wake child when its
 // tool server exits or its waker stops (Codex `codex queue`, Copilot
 // `github session send`).
 //
-// Requirement (issue 103, box 42.5):
+// Requirement:
 //   A wake in flight when its server exits (Codex `codex queue`, Copilot
 //   `github session send`) loses its 15 s time limit, because that timer lives
 //   in the exiting server: a harmless child ended at 16.2 s with nobody to stop
@@ -231,7 +231,7 @@ function makeFastExitSurrogate(s, name) {
 
 // ============================================================ 1. Codex server exit
 
-test('42.5 Codex startCodexToolServer (default queue): stdin EOF stops and reaps in-flight SIGTERM-trapping child before server.closed resolves, keeps claims/attempt/hold, releases lease, skips second chat, and logs one line', posixOnly, async (t) => {
+test('Codex startCodexToolServer (default queue): stdin EOF stops and reaps in-flight SIGTERM-trapping child before server.closed resolves, keeps claims/attempt/hold, releases lease, skips second chat, and logs one line', posixOnly, async (t) => {
   const s = scratch(t, 'issue103-codex-srv-');
   const surrogate = makeHangingSurrogate(t, s, 'codex-surrogate');
   const b = makeHome(s, 'home', 'codex', { machine: 'mac-b', account: 'b-msg@example.com' });
@@ -351,7 +351,7 @@ test('42.5 Codex startCodexToolServer (default queue): stdin EOF stops and reaps
 
 // ============================================================ 2. Copilot server exit
 
-test('42.5 Copilot startCopilotToolServer (copilotSend surrogate): stdin EOF stops and reaps in-flight SIGTERM-trapping child before server.closed resolves, keeps claims/attempt/hold, releases lease, skips second chat, and logs one line', posixOnly, async (t) => {
+test('Copilot startCopilotToolServer (copilotSend surrogate): stdin EOF stops and reaps in-flight SIGTERM-trapping child before server.closed resolves, keeps claims/attempt/hold, releases lease, skips second chat, and logs one line', posixOnly, async (t) => {
   const s = scratch(t, 'issue103-copilot-srv-');
   const surrogate = makeHangingSurrogate(t, s, 'copilot-surrogate');
   const b = makeHome(s, 'home', 'copilot', { machine: 'mac-b', account: 'b-msg@example.com' });
@@ -479,7 +479,7 @@ test('42.5 Copilot startCopilotToolServer (copilotSend surrogate): stdin EOF sto
 
 // ============================================================ 3. Direct startWaker.stop()
 
-test('42.5 Codex startWaker.stop() with codexQueue: kills and reaps in-flight SIGTERM-trapping child before resolving (even with lease still held), keeps claims/attempt/hold, and does not wake a second chat', posixOnly, async (t) => {
+test('Codex startWaker.stop() with codexQueue: kills and reaps in-flight SIGTERM-trapping child before resolving (even with lease still held), keeps claims/attempt/hold, and does not wake a second chat', posixOnly, async (t) => {
   const s = scratch(t, 'issue103-codex-waker-');
   const surrogate = makeHangingSurrogate(t, s, 'codex-direct');
   const home = path.join(s.dir, 'home');
@@ -570,7 +570,7 @@ test('42.5 Codex startWaker.stop() with codexQueue: kills and reaps in-flight SI
   }
 });
 
-test('42.5 Copilot startWaker.stop() with copilotSend: kills and reaps in-flight SIGTERM-trapping child before resolving (even with lease still held), keeps claims/attempt/hold, and does not wake a second chat', posixOnly, async (t) => {
+test('Copilot startWaker.stop() with copilotSend: kills and reaps in-flight SIGTERM-trapping child before resolving (even with lease still held), keeps claims/attempt/hold, and does not wake a second chat', posixOnly, async (t) => {
   const s = scratch(t, 'issue103-copilot-waker-');
   const surrogate = makeHangingSurrogate(t, s, 'copilot-direct');
   const home = path.join(s.dir, 'home');
@@ -670,7 +670,7 @@ test('42.5 Copilot startWaker.stop() with copilotSend: kills and reaps in-flight
 
 // ============================================================ 4. Contrast: stdin open, normal exit 0
 
-test('42.5 Contrast (Codex): with stdin kept open, a default-queue surrogate exiting 0 completes cleanly, keeps claims/attempt/hold, and logs nothing', posixOnly, async (t) => {
+test('Contrast (Codex): with stdin kept open, a default-queue surrogate exiting 0 completes cleanly, keeps claims/attempt/hold, and logs nothing', posixOnly, async (t) => {
   const s = scratch(t, 'issue103-codex-ok-');
   const surrogate = makeFastExitSurrogate(s, 'codex-fast');
   const b = makeHome(s, 'home', 'codex', { machine: 'mac-b', account: 'b-msg@example.com' });
@@ -745,7 +745,7 @@ test('42.5 Contrast (Codex): with stdin kept open, a default-queue surrogate exi
   assert.deepEqual(logs.lines, [], 'still 0 log lines after clean shutdown with no wake in flight');
 });
 
-test('42.5 Contrast (Copilot): with stdin kept open, a copilotSend surrogate exiting 0 completes cleanly, keeps claims/attempt/hold, and logs nothing', { timeout: 30_000 }, async (t) => {
+test('Contrast (Copilot): with stdin kept open, a copilotSend surrogate exiting 0 completes cleanly, keeps claims/attempt/hold, and logs nothing', { timeout: 30_000 }, async (t) => {
   const s = scratch(t, 'issue103-copilot-ok-');
   const surrogate = makeFastExitSurrogate(s, 'copilot-fast');
   const b = makeHome(s, 'home', 'copilot', { machine: 'mac-b', account: 'b-msg@example.com' });
@@ -795,7 +795,7 @@ test('42.5 Contrast (Copilot): with stdin kept open, a copilotSend surrogate exi
     await client.initialize();
     await waitFor(() => settled === 2 && fs.existsSync(surrogate.doneFile), {
       timeoutMs: 10_000,
-      what: 'fast-exit Copilot surrogate to complete the send and the read of the queue (issue 172)',
+      what: 'fast-exit Copilot surrogate to complete the send and the read of the queue',
     });
     await sleep(50);
 
@@ -826,9 +826,9 @@ test('42.5 Contrast (Copilot): with stdin kept open, a copilotSend surrogate exi
   assert.deepEqual(logs.lines, [], 'still 0 log lines after clean shutdown with no wake in flight');
 });
 
-// ============================================================ 5. Pre-aborted signal (gap 2c)
+// ============================================================ 5. Pre-aborted signal
 
-test("42.5 pre-aborted signal: codexQueue and copilotSend start no child (run not called) and resolve 'unknown', while an unaborted signal runs once and returns true", async (t) => {
+test("pre-aborted signal: codexQueue and copilotSend start no child (run not called) and resolve 'unknown', while an unaborted signal runs once and returns true", async (t) => {
   await t.test('codexQueue', async () => {
     const runs = [];
     const run = async (...args) => {
@@ -872,7 +872,7 @@ test("42.5 pre-aborted signal: codexQueue and copilotSend start no child (run no
         [APP_EXECUTABLE, ['session', 'send', 'chat-1', 'heyfleet: 1 unread for kb']],
         [APP_EXECUTABLE, ['session', 'queue', 'chat-1', '--json']],
       ],
-      'unaborted signal must invoke run once for the send, then once to read the queue (issue 172)',
+      'unaborted signal must invoke run once for the send, then once to read the queue',
     );
   });
 });

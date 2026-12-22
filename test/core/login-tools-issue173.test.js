@@ -1,9 +1,10 @@
-// Tests for issue 173, the user's side: core/tools.js says in `send` and
-// `inbox` that the Google login failed while the store's key is there.
+// Tests of a Google login that ran out, the user's side:
+// core/tools.js says in `send` and `inbox` that the Google login
+// failed while the store's key is there.
 //
 // Requirement: spec message-delivery "A Google login that ran out is shown"
 //   (scenarios "Login ran out overnight", "Login works again" and "Another
-//   process runs the mailroom"), and interface.md of issue 173 "core/tools.js".
+//   process runs the mailroom").
 //
 // The tools run on a store with no mailroom in this process. The key is written
 // and removed through a second connection to the same file, as the mailroom of

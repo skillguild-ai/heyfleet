@@ -1,7 +1,6 @@
-// Tests for issue 145, point 6: a directory card carrying an outer `to`
+// Tests of core/directory.js: a directory card carrying an outer `to`
 // attribute is refused with HEYFLEET_FORMAT by readCard and refused, not
 // stored, audited HEYFLEET_FORMAT, and acknowledged by readDirectory.
-// Requirement: issue.md point 6; interface.md section 6.
 
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
@@ -46,7 +45,7 @@ function refusedFormat(e) {
   return true;
 }
 
-test('point 6: readCard throws HEYFLEET_FORMAT when attributes.to is present (26-char id, empty string, or null)', () => {
+test('readCard throws HEYFLEET_FORMAT when attributes.to is present (26-char id, empty string, or null)', () => {
   const { data } = buildCard(A, ACCOUNT_A);
 
   const badAttributes = [
@@ -69,7 +68,7 @@ test('point 6: readCard throws HEYFLEET_FORMAT when attributes.to is present (26
   assert.equal(ok.account, ACCOUNT_A);
 });
 
-test('point 6: readDirectory refuses cards with attributes.to, does not store them, audits HEYFLEET_FORMAT, and acknowledges them', async (t) => {
+test('readDirectory refuses cards with attributes.to, does not store them, audits HEYFLEET_FORMAT, and acknowledges them', async (t) => {
   const ctx = setupCtx(t);
   const time = fakeTime({ start: T0 + 1000 });
 

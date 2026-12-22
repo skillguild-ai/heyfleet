@@ -1,7 +1,7 @@
-// Tests for issue 130, checks 9 and 10: the command `heyfleet connect`, and
-// the question that `heyfleet setup` asks at its end (core/cli.js main).
-// Written from the issue ("What it prints", "Setup offers it", "Checks") and
-// its interface note. The homes are temporary, gcloud and Pub/Sub are fakes.
+// Tests of the command `heyfleet connect`, and the question that
+// `heyfleet setup` asks at its end (core/cli.js main).
+// Written from the requirement (spec identity-and-friends "Connect every
+// identity on one machine"). The homes are temporary, gcloud and Pub/Sub are fakes.
 
 process.env.TZ = 'UTC';
 
@@ -66,7 +66,7 @@ function within(promise, ms, what) {
 
 // ============================================================ the command
 
-describe('issue 130, check 10: heyfleet connect', () => {
+describe('heyfleet connect', () => {
   test('any option and any second word is a wrong call: exit 2, the usage names connect, nothing is written; the plain call exits 0', T, async (t) => {
     const h = connectHome(t);
     await h.installAll(CC, CX);
@@ -227,7 +227,7 @@ describe('issue 130, check 10: heyfleet connect', () => {
 
 // ============================================================ setup's question
 
-describe('issue 130, check 9: setup offers it, with an ask function', () => {
+describe('setup offers heyfleet connect, with an ask function', () => {
   const ALWAYS = Symbol('throws');
   const asking = (answer, questions) => async (question) => {
     questions.push(question);
@@ -241,7 +241,7 @@ describe('issue 130, check 9: setup offers it, with an ask function', () => {
       await h.install(CC);
       const questions = [];
       const r = await cli(h, setupArgs(CX), { ask: asking(answer, questions) });
-      assert.deepEqual(questions, [QUESTION], 'exactly the question of the issue, once');
+      assert.deepEqual(questions, [QUESTION], 'exactly the expected question, once');
       assert.equal(r.code, 0, r.err);
       h.assertFriends(CC, CX);
       assert.equal(linesOf(r.lines, CC, CX).length, 1, `it says what it connected: ${r.out}`);
@@ -387,7 +387,7 @@ describe('issue 130, check 9: setup offers it, with an ask function', () => {
   });
 });
 
-describe('issue 130, check 9: setup offers it, in a terminal and without one', () => {
+describe('setup offers heyfleet connect, in a terminal and without one', () => {
   // Streams of a terminal. atQuestion(stdin) runs once, when the question
   // has been written to stdout: no timer.
   function terminal(atQuestion = () => {}) {
@@ -501,7 +501,7 @@ describe('issue 130, check 9: setup offers it, in a terminal and without one', (
     h.assertFriends(CC, CX);
   });
 
-  test('no terminal: it does not connect, asks nothing, and prints exactly the line of the issue', T, async (t) => {
+  test('no terminal: it does not connect, asks nothing, and prints exactly the one fixed line', T, async (t) => {
     const h = connectHome(t);
     await h.install(CC);
     const plain = await cli(h, setupArgs(CX));

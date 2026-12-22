@@ -1,5 +1,5 @@
-// A local Pub/Sub REST server on 127.0.0.1 (port 0) for the issue 14 review
-// round (interface-round2.md R1): the real client of core/pubsub.js talks to
+// A local Pub/Sub REST server on 127.0.0.1 (port 0) for the tests
+// of the lease at the network boundary: the real client of core/pubsub.js talks to
 // it, so a test can count which requests reached "Google". Also an access
 // token helper whose lookup a test can pause, to let another holder take the
 // lease over while the old holder waits for its token.

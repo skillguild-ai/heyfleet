@@ -1,5 +1,5 @@
-// Gets Google tokens by running gcloud (design.md, "Talking to Google without
-// a library"; issue 7, task 7.1). Access tokens are cached per account and
+// Gets Google tokens by running gcloud (docs/design.md, "Talking to Google without
+// a library"). Access tokens are cached per account and
 // impersonation target and refreshed 5 minutes before expiry; an ID token is
 // made for each message. No token is ever printed, logged or put in an error.
 import { execFile } from 'node:child_process';

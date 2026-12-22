@@ -1,7 +1,7 @@
-// Tests for issue 130, check 6: `connect` against `heyfleet rotate`, in both
+// Tests of `connect` against `heyfleet rotate`, in both
 // orders, each party on its own connections.
-// Written from the issue ("A rotation at the same time", "The write",
-// "Checks") and its interface note.
+// Written from the requirement (spec identity-and-friends "Connect every
+// identity on one machine").
 //
 // No timer decides an order. helpers/stop-points.js wraps
 // DatabaseSync.prototype in the test, recognises a statement by what it does
@@ -10,7 +10,7 @@
 // - rotate runs here and stops right after it has read its friends; connect
 //   runs there. A connect that has to wait for rotate's transaction cannot get
 //   it (rotate stands still), so it gives up after SQLite's 5 s busy timeout:
-//   the issue allows that ("the pair is named as not done").
+//   the spec allows that ("the pair is named as not done").
 // - connect runs here and stops right after the commit of a write to
 //   `friends`; a whole rotate runs there in a child process.
 
@@ -54,7 +54,7 @@ function endsCurrent(h, r) {
   }
 }
 
-describe('issue 130, check 6a: connect while rotate has read its friends and not yet set its marker', () => {
+describe('connect while rotate has read its friends and not yet set its marker', () => {
   for (const rotator of [CC, CX]) {
     for (const before of ['not connected yet', 'friends, with an older address']) {
       test(`${rotator} rotates, ${before}: the pair is never reported connected with old keys and no rotate letter`, T, async (t) => {
@@ -98,7 +98,7 @@ describe('issue 130, check 6a: connect while rotate has read its friends and not
   }
 });
 
-describe('issue 130, check 6b: a rotate between the two writes of connect', () => {
+describe('a rotate between the two writes of connect', () => {
   // which: the side whose store connect wrote first, or the one it writes second.
   for (const which of ['first', 'second']) {
     test(`a whole rotate of the side written ${which}, new friends: both sides end with the current keys`, T, async (t) => {
@@ -187,7 +187,7 @@ describe('issue 130, check 6b: a rotate between the two writes of connect', () =
   });
 });
 
-describe('issue 130, check 6: the last look after both writes, three times at most', () => {
+describe('the last look after both writes, three times at most', () => {
   // codex really rotates right after each write of claude-code's store, for
   // the first `times` of them, so claude-code pinned keys that are old.
   function rotatingCodex(t, h, times) {

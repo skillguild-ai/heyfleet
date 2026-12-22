@@ -1,4 +1,4 @@
-// Live test of the Google account proof (issue 7). Run only by `npm run test:live`.
+// Live test of the Google account proof. Run only by `npm run test:live`.
 // It runs the real gcloud as the owner's login, impersonating the robot account.
 // Tokens stay in memory: they are never printed, logged, written to a file or
 // put into an assertion message. Every assertion that touches a token uses

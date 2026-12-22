@@ -1,6 +1,6 @@
-// Tests for PR 54 review findings (R1-R6) on issue 18 (New keys / key rotation).
-// Review findings: work/issue-18-new-keys/review-pr-54.md
-// Public interface: work/issue-18-new-keys/interface-review.md
+// Tests of new keys (key rotation) when something goes wrong or changes on the
+// way: a crash, an upgrade of an old store, a race, a refused notice, a late
+// confirm, a publish that fails.
 // Spec:
 //   - openspec/specs/identity-and-friends/spec.md
 //     ("New keys keep the same inbox", "Private keys stay inside the mailroom's code")
@@ -288,11 +288,11 @@ async function runCli(w, argv, extra = {}) {
   return { code, out: stdout.text, err: stderr.text, outLines: stdout.lines, errLines: stderr.lines };
 }
 
-// ============================================================ R1: All-or-nothing, crash-recoverable rotation
+// ============================================================ All-or-nothing, crash-recoverable rotation
 
-describe('R1: All-or-nothing, crash-recoverable rotation (core/identity.js, core/rotate.js)', () => {
-  // R1: prepareRotation & finishRotation contract in core/identity.js.
-  test('R1: prepareRotation writes mode-0600 identity.next.json with no old signing seeds, leaves identity.json untouched; finishRotation replaces it atomically', (t) => {
+describe('All-or-nothing, crash-recoverable rotation (core/identity.js, core/rotate.js)', () => {
+  // prepareRotation & finishRotation contract in core/identity.js.
+  test('prepareRotation writes mode-0600 identity.next.json with no old signing seeds, leaves identity.json untouched; finishRotation replaces it atomically', (t) => {
     const prepareRotation = reqExport(identityMod, 'prepareRotation');
     const finishRotation = reqExport(identityMod, 'finishRotation');
     const s = scratch(t, 'r1-id-');
@@ -351,8 +351,8 @@ describe('R1: All-or-nothing, crash-recoverable rotation (core/identity.js, core
     assert.ok(reloaded.previous.xwingSeed.equals(initial.xwingSeed));
   });
 
-  // R1: Invalid config.json (machine: "Mac Mini", invalid person) and invalid now() fail in Phase 1 before any write.
-  test('R1: saved config.json with invalid machine ("Mac Mini") or person fails in Phase 1 without touching identity.json or outbox', { skip: SKIP }, async (t) => {
+  // Invalid config.json (machine: "Mac Mini", invalid person) and invalid now() fail in Phase 1 before any write.
+  test('saved config.json with invalid machine ("Mac Mini") or person fails in Phase 1 without touching identity.json or outbox', { skip: SKIP }, async (t) => {
     for (const [label, patch] of [
       ['machine "Mac Mini"', { machine: 'Mac Mini' }],
       ['person "Owner Name"', { person: 'Owner Name' }],
@@ -398,9 +398,9 @@ describe('R1: All-or-nothing, crash-recoverable rotation (core/identity.js, core
     assert.ok(fs.readFileSync(path.join(dir, 'identity.json')).equals(idBefore), 'identity.json untouched on bad now()');
   });
 
-  // R1: Abort on 2nd outbox insert rolls back all rotate rows, keeps durable pending-rotation with NO old signing seeds,
+  // Abort on 2nd outbox insert rolls back all rotate rows, keeps durable pending-rotation with NO old signing seeds,
   // and re-running rotate() recovers cleanly without rotating a second time.
-  test('R1: aborting 2nd outbox insert leaves 0 rotate rows and durable pending-rotation (no old signing seeds); re-running rotate() recovers same keys and both friends accept', { skip: SKIP }, async (t) => {
+  test('aborting 2nd outbox insert leaves 0 rotate rows and durable pending-rotation (no old signing seeds); re-running rotate() recovers same keys and both friends accept', { skip: SKIP }, async (t) => {
     const { w, dir } = await setUpCodex(t);
     const before = identityFromFile(dir);
 
@@ -525,12 +525,12 @@ describe('R1: All-or-nothing, crash-recoverable rotation (core/identity.js, core
     }
 
     assertNoOldSigningSeedsInDir(dir, before.identity);
-    assertNoSecrets(deepText(res1) + '\n' + deepText(res2), 'R1 rotate results', [...before.seedForms, ...after1.seedForms]);
+    assertNoSecrets(deepText(res1) + '\n' + deepText(res2), 'rotate results', [...before.seedForms, ...after1.seedForms]);
   });
 
-  // R1: Recovery when crash occurred right BEFORE renaming identity.next.json -> identity.json
+  // Recovery when crash occurred right BEFORE renaming identity.next.json -> identity.json
   // (identity.next.json still exists, identity.json still holds previousCode, state['pending-rotation'] is committed).
-  test('R1: rotate() recovers when crash happened before renaming identity.next.json (identity.json still holds previousCode)', { skip: SKIP }, async (t) => {
+  test('rotate() recovers when crash happened before renaming identity.next.json (identity.json still holds previousCode)', { skip: SKIP }, async (t) => {
     const { w, dir } = await setUpCodex(t);
     const before = identityFromFile(dir);
     const idFile = path.join(dir, 'identity.json');
@@ -590,9 +590,9 @@ describe('R1: All-or-nothing, crash-recoverable rotation (core/identity.js, core
   });
 });
 
-// ============================================================ R2: Upgrade/backfill of old pre-18 store
+// ============================================================ Upgrade/backfill of an old store from before key pinning
 
-describe('R2: Upgrade/backfill of old pre-18 store (core/store.js)', () => {
+describe('Upgrade/backfill of an old store from before key pinning (core/store.js)', () => {
   function buildOldStore(file, schema) {
     const raw = new DatabaseSync(file);
     raw.exec('PRAGMA journal_mode = WAL');
@@ -627,8 +627,8 @@ describe('R2: Upgrade/backfill of old pre-18 store (core/store.js)', () => {
     raw.close();
   }
 
-  // R2: Backfills matching friends, refuses mismatched/damaged cards, and survives new card arriving before rotate.
-  test('R2: upgrading PRE_CHAT_SCHEMA backfills matching friend B, leaves mismatched C and damaged D NULL; B2 card before rotate still verifies, seals to old key, and sets previous_keys on confirm', T, async (t) => {
+  // Backfills matching friends, refuses mismatched/damaged cards, and survives new card arriving before rotate.
+  test('upgrading PRE_CHAT_SCHEMA backfills matching friend B, leaves mismatched C and damaged D NULL; B2 card before rotate still verifies, seals to old key, and sets previous_keys on confirm', T, async (t) => {
     const s = scratch(t, 'r2-prechat-');
     const file = path.join(s.dir, 'store.db');
     buildOldStore(file, PRE_CHAT_SCHEMA);
@@ -725,8 +725,8 @@ describe('R2: Upgrade/backfill of old pre-18 store (core/store.js)', () => {
     assertKeysEqual(fk.previous, cardKeys(B), 'previous holds B old keys');
   });
 
-  // R2: Upgrading MAIN_SCHEMA (earliest store schema) also backfills matching B and leaves mismatched C NULL.
-  test('R2: upgrading MAIN_SCHEMA backfills matching friend B and leaves mismatched friend C NULL', (t) => {
+  // Upgrading MAIN_SCHEMA (earliest store schema) also backfills matching B and leaves mismatched C NULL.
+  test('upgrading MAIN_SCHEMA backfills matching friend B and leaves mismatched friend C NULL', (t) => {
     const s = scratch(t, 'r2-main-');
     const file = path.join(s.dir, 'store.db');
     buildOldStore(file, MAIN_SCHEMA);
@@ -745,11 +745,11 @@ describe('R2: Upgrade/backfill of old pre-18 store (core/store.js)', () => {
   });
 });
 
-// ============================================================ R3: Pin-change race during async Google lookups
+// ============================================================ Pin-change race during async Google lookups
 
-describe('R3: Pin-change race during async Google lookups (core/receive.js, core/publisher.js)', () => {
-  // R3a: Receive notice race — confirm on second connection while certs is paused.
-  test('R3: receiveBatch refuses old-key notice if friend rotation is confirmed on a second connection during async certs lookup', T, async (t) => {
+describe('Pin-change race during async Google lookups (core/receive.js, core/publisher.js)', () => {
+  // Receive notice race — confirm on second connection while certs is paused.
+  test('receiveBatch refuses old-key notice if friend rotation is confirmed on a second connection during async certs lookup', T, async (t) => {
     const ctx = setup(t, { prefix: 'r3-rcv-notice-' });
     befriend(ctx.store, B);
     await setChat(ctx.store, { chat: 'c1', bot: 'kb', name: 'home', now: T0 });
@@ -798,16 +798,16 @@ describe('R3: Pin-change race during async Google lookups (core/receive.js, core
     assert.deepEqual(listUnread(ctx.store, { chat: 'c1', now: NOW + 2 * SECOND }), [], 'never stored as unread');
   });
 
-  // R3b: Receive rotate race — confirm rotation #1 on second connection while certs is paused on rotation #2 from retired signer.
-  test('R3: receiveBatch refuses a second rotate from retired signer if rotation #1 is confirmed on a second connection during async certs lookup', T, async (t) => {
+  // Receive rotate race — confirm rotation 1 on second connection while certs is paused on rotation 2 from retired signer.
+  test('receiveBatch refuses a second rotate from retired signer if rotation 1 is confirmed on a second connection during async certs lookup', T, async (t) => {
     const ctx = setup(t, { prefix: 'r3-rcv-rot-' });
     befriend(ctx.store, B);
 
-    // Stage rotation #1 (B -> B2).
+    // Stage rotation 1 (B -> B2).
     const rot1 = buildDecodedRotate({ from: B, to: A, newWho: B2, id: mid(0x32), created: T0, expires: NOW + DAY });
     assert.equal(friendsMod.receiveRotate(ctx.store, { self: selfOf(A), message: rot1.message, card: rot1.card, now: NOW }).outcome, 'pending');
 
-    // Rotation #2 (B -> B3, signed with retired keys B, newer created) with robot ID token.
+    // rotation 2 (B -> B3, signed with retired keys B, newer created) with robot ID token.
     const rot2 = buildRotatePulled({
       from: B,
       to: A,
@@ -836,7 +836,7 @@ describe('R3: Pin-change race during async Google lookups (core/receive.js, core
 
     await g.entered;
 
-    // Confirm rotation #1 (B -> B2) on a second connection while certs() is paused!
+    // Confirm rotation 1 (B -> B2) on a second connection while certs() is paused!
     const conn2 = otherConnection(ctx.s, ctx.file);
     assert.equal(friendsMod.confirmRotation(conn2, { code: codeOf(B2), now: NOW + SECOND }).outcome, 'confirmed');
 
@@ -852,8 +852,8 @@ describe('R3: Pin-change race during async Google lookups (core/receive.js, core
     assert.equal(messageRows(ctx.store).find((r) => r.message_id === rot2.idHex), undefined, 'not recorded in messages');
   });
 
-  // R3c: Publisher notice race — confirm B -> B2 on second connection while tokens.idToken is paused.
-  test('R3: publisher seals notice to newly confirmed B2 X-Wing key when B rotation is confirmed while tokens.idToken is paused', T, async (t) => {
+  // Publisher notice race — confirm B -> B2 on second connection while tokens.idToken is paused.
+  test('publisher seals notice to newly confirmed B2 X-Wing key when B rotation is confirmed while tokens.idToken is paused', T, async (t) => {
     const ctx = setup(t, { prefix: 'r3-pub-notice-' });
     befriendOn(ctx.store, A, B);
     const rot = buildDecodedRotate({ from: B, to: A, newWho: B2, id: mid(0x34), created: T0, expires: NOW + DAY });
@@ -915,8 +915,8 @@ describe('R3: Pin-change race during async Google lookups (core/receive.js, core
     assert.throws(() => openSealed(B.xwingSeed, published.attributes, published.data), 'must NOT open with retired B X-Wing key');
   });
 
-  // R3d: Publisher rotate race — confirm B -> B2 on second connection while tokens.idToken is paused for outbox kind 'rotate'.
-  test('R3: publisher seals rotate outbox row to newly confirmed B2 X-Wing key when B rotation is confirmed while tokens.idToken is paused', T, async (t) => {
+  // Publisher rotate race — confirm B -> B2 on second connection while tokens.idToken is paused for outbox kind 'rotate'.
+  test('publisher seals rotate outbox row to newly confirmed B2 X-Wing key when B rotation is confirmed while tokens.idToken is paused', T, async (t) => {
     const ctx = setup(t, { prefix: 'r3-pub-rot-' });
     befriendOn(ctx.store, A, B);
     const rot = buildDecodedRotate({ from: B, to: A, newWho: B2, id: mid(0x36), created: T0, expires: NOW + DAY });
@@ -968,8 +968,8 @@ describe('R3: Pin-change race during async Google lookups (core/receive.js, core
     assert.throws(() => openSealed(B.xwingSeed, published.attributes, published.data), 'must NOT open with retired B X-Wing key');
   });
 
-  // R3e: Friend removed during tokens.idToken lookup -> publisher refuses/cancels without publishing.
-  test('R3: publisher refuses notice and cancels rotate without publishing if friend is removed while tokens.idToken is paused', T, async (t) => {
+  // Friend removed during tokens.idToken lookup -> publisher refuses/cancels without publishing.
+  test('publisher refuses notice and cancels rotate without publishing if friend is removed while tokens.idToken is paused', T, async (t) => {
     for (const kind of ['notice', 'rotate']) {
       const ctx = setup(t, { prefix: `r3-pub-rem-${kind}-` });
       befriendOn(ctx.store, A, B);
@@ -1032,11 +1032,11 @@ describe('R3: Pin-change race during async Google lookups (core/receive.js, core
   });
 });
 
-// ============================================================ R4: Persist refused sender + ID for pending-key notices
+// ============================================================ Persist refused sender + ID for pending-key notices
 
-describe('R4: Persist refused sender + ID for notices signed by pending proposed keys (core/store.js, core/friends.js, core/receive.js)', () => {
-  // R4: refused.reason column in new and upgraded stores; pendingRotateKeys export.
-  test('R4: openStore adds refused.reason on fresh and upgraded stores, and pendingRotateKeys returns unexpired pending keys only for current friends', (t) => {
+describe('Persist refused sender + ID for notices signed by pending proposed keys (core/store.js, core/friends.js, core/receive.js)', () => {
+  // refused.reason column in new and upgraded stores; pendingRotateKeys export.
+  test('openStore adds refused.reason on fresh and upgraded stores, and pendingRotateKeys returns unexpired pending keys only for current friends', (t) => {
     const pendingRotateKeys = reqExport(friendsMod, 'pendingRotateKeys');
     const s = scratch(t, 'r4-schema-');
 
@@ -1059,7 +1059,7 @@ describe('R4: Persist refused sender + ID for notices signed by pending proposed
       'upgraded store refused table gains reason column',
     );
     const oldRefused = upgraded.db.prepare('SELECT reason FROM refused WHERE message_id = ?').get(hex(mid(1)));
-    assert.equal(oldRefused.reason, null, 'pre-R4 refused row keeps NULL reason (treated as not-friends on redelivery)');
+    assert.equal(oldRefused.reason, null, 'a refused row from before the reason column keeps NULL reason (treated as not-friends on redelivery)');
 
     // pendingRotateKeys: null before pending rotate, returns { keys, code, expires } while unexpired, null at/after expiry.
     befriend(fresh, B);
@@ -1076,9 +1076,9 @@ describe('R4: Persist refused sender + ID for notices signed by pending proposed
     assert.equal(pendingRotateKeys(fresh, C.id, { now: NOW }), null, 'null for non-friend');
   });
 
-  // R4: Notice signed by pending proposed keys refused before confirm stays refused on redelivery after confirm;
+  // Notice signed by pending proposed keys refused before confirm stays refused on redelivery after confirm;
   // brand-new notice after confirm IS accepted.
-  test('R4: notice signed by pending proposed B2 is recorded in refused and still refused on redelivery after confirm, while a new B2 notice is accepted', T, async (t) => {
+  test('notice signed by pending proposed B2 is recorded in refused and still refused on redelivery after confirm, while a new B2 notice is accepted', T, async (t) => {
     const ctx = setup(t, { prefix: 'r4-pending-refuse-' });
     befriend(ctx.store, B);
     await setChat(ctx.store, { chat: 'c1', bot: 'kb', name: 'home', now: T0 });
@@ -1142,8 +1142,8 @@ describe('R4: Persist refused sender + ID for notices signed by pending proposed
     assert.deepEqual(unread.map((u) => u.body), ['brand new after confirm']);
   });
 
-  // R4: Unverified IDs (forged signature with pending rotation, half-valid signature, or B2 when no rotation is pending) write NOTHING to refused.
-  test('R4: forged or unverified notices write nothing to refused, both with and without a pending rotation', T, async (t) => {
+  // Unverified IDs (forged signature with pending rotation, half-valid signature, or B2 when no rotation is pending) write NOTHING to refused.
+  test('forged or unverified notices write nothing to refused, both with and without a pending rotation', T, async (t) => {
     // Case A & B: With pending rotation B -> B2.
     const ctx = setup(t, { prefix: 'r4-unverified-' });
     befriend(ctx.store, B);
@@ -1204,11 +1204,11 @@ describe('R4: Persist refused sender + ID for notices signed by pending proposed
   });
 });
 
-// ============================================================ R5: Clock read inside transaction in confirmRotation and tools.friends confirm
+// ============================================================ Clock read inside transaction in confirmRotation and tools.friends confirm
 
-describe('R5: Clock read inside transaction in confirmRotation and tools.friends confirm (core/friends.js, core/tools.js)', () => {
-  // R5: Real second worker holding SQLite write lock across pending rotation expiry via tools.friends confirm.
-  test('R5: tools.friends confirm refuses a pending rotation that expires while waiting for the SQLite write lock', T, async (t) => {
+describe('Clock read inside transaction in confirmRotation and tools.friends confirm (core/friends.js, core/tools.js)', () => {
+  // Real second worker holding SQLite write lock across pending rotation expiry via tools.friends confirm.
+  test('tools.friends confirm refuses a pending rotation that expires while waiting for the SQLite write lock', T, async (t) => {
     const s = scratch(t, 'r5-tools-');
     const file = path.join(s.dir, 'store.db');
     const store = openStore(file);
@@ -1261,8 +1261,8 @@ describe('R5: Clock read inside transaction in confirmRotation and tools.friends
     assertKeysEqual(friendsMod.friendKeys(store, B.id).pinned, cardKeys(B), 'friends.pinned_keys unchanged');
   });
 
-  // R5: confirmRotation(store, { code, clock }) reads clock() inside the transaction (real holdWrite + deterministic clock check).
-  test('R5: confirmRotation reads clock inside the transaction (deterministic isTransaction check + real holdWrite)', T, async (t) => {
+  // confirmRotation(store, { code, clock }) reads clock() inside the transaction (real holdWrite + deterministic clock check).
+  test('confirmRotation reads clock inside the transaction (deterministic isTransaction check + real holdWrite)', T, async (t) => {
     // Part 1: Deterministic check — clock() is called only after BEGIN IMMEDIATE (store.db.isTransaction === true).
     {
       const s = scratch(t, 'r5-det-');
@@ -1335,9 +1335,9 @@ describe('R5: Clock read inside transaction in confirmRotation and tools.friends
   });
 });
 
-// ============================================================ R6: Honest CLI / rotate() queued vs published vs pending counts
+// ============================================================ Honest CLI / rotate() queued vs published vs pending counts
 
-describe('R6: Honest queued / published / pending counts in rotate() and CLI (core/rotate.js, core/cli.js)', { skip: SKIP }, () => {
+describe('Honest queued / published / pending counts in rotate() and CLI (core/rotate.js, core/cli.js)', { skip: SKIP }, () => {
   async function setupTwoFriends(t) {
     const { w, dir } = await setUpCodex(t);
     const before = identityFromFile(dir);
@@ -1368,8 +1368,8 @@ describe('R6: Honest queued / published / pending counts in rotate() and CLI (co
     };
   }
 
-  // R6a: Directory succeeds, ALL 2 message publishes fail -> 2 queued (0 published, 2 pending), never "friends notified".
-  test('R6: when directory succeeds and all 2 message publishes fail, rotate() and CLI report 2 queued (0 published, 2 pending)', async (t) => {
+  // Directory succeeds, ALL 2 message publishes fail -> 2 queued (0 published, 2 pending), never "friends notified".
+  test('when directory succeeds and all 2 message publishes fail, rotate() and CLI report 2 queued (0 published, 2 pending)', async (t) => {
     // core/rotate.js
     {
       const { w } = await setupTwoFriends(t);
@@ -1393,8 +1393,8 @@ describe('R6: Honest queued / published / pending counts in rotate() and CLI (co
     }
   });
 
-  // R6b: Directory succeeds, 1 of 2 message publishes succeeds -> 2 queued (1 published, 1 pending).
-  test('R6: when directory succeeds and 1 of 2 message publishes succeeds, rotate() and CLI report 2 queued (1 published, 1 pending)', async (t) => {
+  // Directory succeeds, 1 of 2 message publishes succeeds -> 2 queued (1 published, 1 pending).
+  test('when directory succeeds and 1 of 2 message publishes succeeds, rotate() and CLI report 2 queued (1 published, 1 pending)', async (t) => {
     // core/rotate.js
     {
       const { w } = await setupTwoFriends(t);
@@ -1416,8 +1416,8 @@ describe('R6: Honest queued / published / pending counts in rotate() and CLI (co
     }
   });
 
-  // R6c: Directory succeeds, all 2 message publishes succeed -> 2 queued (2 published, 0 pending).
-  test('R6: when directory and all 2 message publishes succeed, rotate() and CLI report 2 queued (2 published, 0 pending)', async (t) => {
+  // Directory succeeds, all 2 message publishes succeed -> 2 queued (2 published, 0 pending).
+  test('when directory and all 2 message publishes succeed, rotate() and CLI report 2 queued (2 published, 0 pending)', async (t) => {
     // core/rotate.js
     {
       const { w } = await setupTwoFriends(t);

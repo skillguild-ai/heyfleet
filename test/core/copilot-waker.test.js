@@ -1,9 +1,7 @@
-// Tests for Copilot's waker (issue 88, tasks.md box 36.4; moved to core in
-// issue 177), core/copilot-waker.js: APP_EXECUTABLE, wakeMessage, wakeHold,
+// Tests for Copilot's waker, core/copilot-waker.js: APP_EXECUTABLE, wakeMessage, wakeHold,
 // clearWake, wakeDue, startWaker, copilotSend.
 //
-// Requirement: issue 88 (box 36.4) and design.md "Copilot plugin (task 35,
-// issue 83, 2026-12-20)", bullet "Wake road and fallback" (wake-on, outcomes,
+// Requirement: docs/design.md "Copilot plugin (2026-12-20)", bullet "Wake road and fallback" (wake-on, outcomes,
 // wake-off and fallback). Pattern: plugins/codex/scripts/waker.js, with these
 // differences pinned here:
 // - the channel for attempts is 'send'; the hold key is copilot-wake-chat:<chat>;
@@ -21,7 +19,7 @@
 //   further chat is sent and one line is logged;
 // - a lease lost and then taken again by the same Lease object (a new
 //   generation, as startMailroom does) counts as lost for the round that
-//   began under the old generation (review of 7ca97fe). A fake or proxied
+//   began under the old generation. A fake or proxied
 //   lease must expose `generation`;
 // - the "hint" is the sessionStart hook's claim, which is core
 //   claimAnnouncements (there is no per-prompt hint in Copilot).
@@ -110,7 +108,7 @@ test('copilotSend runs the app\'s github once with exactly session send <chat> <
   const message = 'heyfleet: 1 unread for kb; "quoted" $HOME `x` *; rm -rf /';
   const r = runRecorder();
   assert.equal(await copilotSend(APP, { run: r.run, timeoutMs: 1234 })('1a2b3c4d-1111-4222-8333-944445555666', message), true);
-  assert.equal(r.runs.length, 2, 'one send, then one read of the chat\'s queue (issue 172)');
+  assert.equal(r.runs.length, 2, 'one send, then one read of the chat\'s queue');
   assert.deepEqual(r.runs[1].slice(0, 2), [APP, ['session', 'queue', '1a2b3c4d-1111-4222-8333-944445555666', '--json']]);
   const [file, argv, opts] = r.runs[0];
   assert.equal(file, APP);
@@ -256,7 +254,7 @@ test('a wake-on notice runs github session send for the chat holding the name, n
   const r = runRecorder();
   const send = W().copilotSend(APP, { run: r.run });
   assert.deepEqual(await w.wake(send), [{ bot: 'kb', chat: 'chat-1', ok: true }]);
-  assert.equal(r.runs.length, 2, 'one send, then one read of the chat\'s queue (issue 172)');
+  assert.equal(r.runs.length, 2, 'one send, then one read of the chat\'s queue');
   assert.deepEqual(r.runs[1].slice(0, 2), [APP, ['session', 'queue', 'chat-1', '--json']]);
   const [file, argv, opts] = r.runs[0];
   assert.equal(file, APP);
@@ -820,7 +818,7 @@ test('lease.check() false right before dispatch (commits still possible): stop a
   assertOneLeaseLine(logged.lines, ['the alpha secret body', 'the zeta secret body']);
 });
 
-// The in-flight loss (review of 7ca97fe, findings 1 and 2). Two chats; the
+// The in-flight loss. Two chats; the
 // send to the first is paused. While it is in flight another Lease takes the
 // lease over. With reacquire, that Lease gives it up again and the round's own
 // Lease object takes it back under a new generation, as startMailroom's one
@@ -980,7 +978,7 @@ test('lease lost and taken again by the same Lease object after the selection co
 test('a notice for a name no chat holds goes to main/home by default, as for main\'s own notice, and to no other chat', async (t) => {
   const w = world(t);
   await w.take('chat-main', 'main');
-  await w.take('chat-bf', 'bot-father');
+  await w.take('chat-helper', 'helper');
   await w.take('chat-ops', 'ops');
   await w.ctx.seed([{ n: 1, toBot: 'kx', wake: true }]);
   const q = sendRecorder(true);
@@ -988,26 +986,19 @@ test('a notice for a name no chat holds goes to main/home by default, as for mai
   assert.deepEqual(q.calls, [['chat-main', fixedLine('main', 1)]]);
 });
 
-test('fallback given as a string routes there and wins over botFather; botFather alone (older config) is still used', async (t) => {
-  await t.test('fallback wins', async (st) => {
-    const w = world(st);
-    await w.take('chat-main', 'main');
-    await w.take('chat-triage', 'triage');
-    await w.take('chat-ops', 'ops');
-    await w.ctx.seed([{ n: 1, toBot: 'kx', wake: true }]);
-    const q = sendRecorder(true);
-    assert.deepEqual(await w.wake(q.send, { fallback: 'triage', botFather: 'ops' }), [{ bot: 'triage', chat: 'chat-triage', ok: true }]);
-    assert.deepEqual(q.calls.map(([chat]) => chat), ['chat-triage']);
-  });
-  await t.test('botFather alone', async (st) => {
-    const w = world(st);
-    await w.take('chat-main', 'main');
-    await w.take('chat-bf', 'bot-father');
-    await w.ctx.seed([{ n: 1, toBot: 'kx', wake: true }]);
-    const q = sendRecorder(true);
-    assert.deepEqual(await w.wake(q.send, { botFather: 'bot-father' }), [{ bot: 'bot-father', chat: 'chat-bf', ok: true }]);
-    assert.deepEqual(q.calls.map(([chat]) => chat), ['chat-bf']);
-  });
+test('fallback given as a string routes there, and to no other chat; an empty one gives main', async (t) => {
+  for (const [label, fallback, bot] of [['a name', 'triage', 'triage'], ['empty', '', 'main']]) {
+    await t.test(label, async (st) => {
+      const w = world(st);
+      await w.take('chat-main', 'main');
+      await w.take('chat-triage', 'triage');
+      await w.take('chat-ops', 'ops');
+      await w.ctx.seed([{ n: 1, toBot: 'kx', wake: true }]);
+      const q = sendRecorder(true);
+      assert.deepEqual(await w.wake(q.send, { fallback }), [{ bot, chat: `chat-${bot}`, ok: true }]);
+      assert.deepEqual(q.calls.map(([chat]) => chat), [`chat-${bot}`]);
+    });
+  }
 });
 
 test('fallback given as a function is read each round: a live config change routes the next wake to the new name', async (t) => {
@@ -1143,7 +1134,7 @@ test('startWaker follows a live fallback change through a fallback function', { 
   const q = sendRecorder(true);
   const running = W().startWaker({
     store: w.store, lease: w.ctx.lease, send: q.send, everyMs: 10, clock: () => NOW + 1000,
-    fallback: () => current, botFather: 'ops', log: () => {},
+    fallback: () => current, log: () => {},
   });
   t.after(() => running.stop());
   await w.ctx.seed([{ n: 1, toBot: 'kx', wake: true }], { now: NOW });

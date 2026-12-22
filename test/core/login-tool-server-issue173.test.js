@@ -1,10 +1,10 @@
-// Tests for issue 173, the tool server (core/tool-server.js): its log lines,
+// Tests of a Google login that ran out, the tool server
+// (core/tool-server.js): its log lines,
 // and that every chat's server says it, whichever process runs the mailroom.
 //
 // Requirement: spec message-delivery "A Google login that ran out is shown"
 //   (scenarios "Login ran out overnight", "Login works again" and "Another
-//   process runs the mailroom"), and interface.md of issue 173 "Logs of the
-//   callers", "core/tools.js".
+//   process runs the mailroom").
 //
 // Tool servers in process, on one scratch home, over MCP streams, with the
 // in-memory Google behind a gate. The last test runs the real program with a
@@ -83,7 +83,7 @@ async function answers(client) {
 const USUAL = [NOT_FRIENDS, NO_INBOX];
 const FAILED = [`${NOT_FRIENDS}\n${PROBLEM}`, `${PROBLEM}\n\n${NO_INBOX}`];
 
-describe('issue 173, the tool server', { concurrency: true }, () => {
+describe('a Google login that ran out: the tool server', { concurrency: true }, () => {
   test('one line on stderr when the failure starts and one when it ends; send and inbox say it in between, also in another chat\'s server', T, async (t) => {
     const w = world(t);
     let out = true;

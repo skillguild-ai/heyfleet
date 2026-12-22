@@ -1,5 +1,5 @@
-// The one full check of an existing subscription (issue 12, review round 1;
-// design.md "Google Cloud layout"). Setup, doctor and joinDirectory use it
+// The one full check of an existing subscription (docs/design.md
+// "Google Cloud layout"). Setup, doctor and joinDirectory use it
 // before they reuse a subscription, after a create answered ALREADY_EXISTS,
 // and before any seek. A subscription is right only when it is ours in every
 // way that decides what it delivers and how long it lasts: its own name in

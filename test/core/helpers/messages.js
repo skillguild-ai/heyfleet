@@ -1,20 +1,19 @@
-// Shared test helpers for issue #13 (receive.test.js, notices.test.js,
+// Shared test helpers for the receive loop (receive.test.js, notices.test.js,
 // receive.live.js): fixed identities, hand-built Pub/Sub messages of the kinds
 // hello, accept, rotate and notice, friend set-up, Google ID tokens with a fake
 // key set, and a fake Pub/Sub client. Not a test file (no .test.js suffix).
 //
-// Messages are built from the parts the interface names (interface.md, "The
-// Pub/Sub message of a hello, accept, rotate or notice"; design.md "Wire
-// format v1"):
+// Messages are built from the parts of a Pub/Sub message of a hello, accept,
+// rotate or notice (docs/design.md "Wire format v1"):
 //   attributes { v: '1', k, to }, to = receiver id as 26 lowercase base32
 //   data = seal(receiver X-Wing public key, attributes, plaintext)
 //   plaintext = bytes signed ‖ bytes Ed25519 sig ‖ bytes ML-DSA sig ‖ bytes token
 // Signed bytes come from encodeSigned, or, for inputs encodeSigned refuses to
 // build (a lifetime out of bounds, an unclean or too long body, a label that is
-// not UTF-8), from rawSigned below, written from the design.md field table.
+// not UTF-8), from rawSigned below, written from the docs/design.md field table.
 // wire.test.js checks that rawSigned and encodeSigned agree on valid input
 // (helperAgreement), so a slip in this helper shows as a failed test there.
-// Issue 43: the notice payload carries toChat and replyTo (design.md "Wire
+// The notice payload carries toChat and replyTo (docs/design.md "Wire
 // format v1"); notice() and rawSigned give both.
 
 import assert from 'node:assert/strict';
@@ -96,11 +95,11 @@ function u64(n) {
 }
 const KIND_BYTE = { card: 1, hello: 2, accept: 3, rotate: 4, notice: 5 };
 
-// The signed bytes, straight from the design.md table, with no checks at all.
+// The signed bytes, straight from the docs/design.md table, with no checks at all.
 export function rawSigned({ kind, from, to, id, created, expires, account, payload }) {
   let p;
   if (kind === 'notice') {
-    // issue 43 (task 24): str to chat ('' when none) and str reply-to sit
+    // str to chat ('' when none) and str reply-to sit
     // between to bot and wake.
     p = Buffer.concat([
       strB(payload.fromBot),
@@ -138,7 +137,7 @@ export const certs = async () => ({ keys: [JWK] });
 const b64u = (v) => Buffer.from(typeof v === 'string' ? v : JSON.stringify(v)).toString('base64url');
 export const audienceOf = (signed) => `msg:${createHash('sha256').update(signed).digest('hex')}`;
 
-// An RS256 token as Google gives a robot account (design.md "Receiver ID-token
+// An RS256 token as Google gives a robot account (docs/design.md "Receiver ID-token
 // check"): times in JWT seconds.
 export function makeToken({ signed, email, iatMs = T0, expMs = T0 + HOUR, aud = audienceOf(signed) }) {
   const header = { alg: 'RS256', kid: KID, typ: 'JWT' };
@@ -247,7 +246,7 @@ export const redeliver = (pulled, ackId) => ({ ...pulled, ackId, messageId: pull
 
 // A notice from `from` to A with the given fields (payload fields at the top level).
 // toChat: the chat name it is for ('' = none); replyTo: a full 4- or 5-part
-// address (issue 43). The plugin tests rely on exactly this signature.
+// address. The plugin tests rely on exactly this signature.
 export function notice({
   n = 1,
   from = B,
@@ -262,8 +261,8 @@ export function notice({
   return makeMessage({ kind: 'notice', from, id: mid(n), ackId: `ack-${n}`, payload: { fromBot, toBot, toChat, replyTo, wake, body }, ...rest });
 }
 
-// The helper itself must agree with encodeSigned on valid input. Issue 43: no
-// longer checked at load (a build from before the new notice layout would
+// The helper itself must agree with encodeSigned on valid input. It is
+// not checked at load (a build from before the new notice layout would
 // break every file that imports this helper); wire.test.js runs it as a test.
 export function helperAgreement() {
   const sample = {
@@ -378,7 +377,7 @@ export const outboxRows = (store) =>
 export function fakePubSub({ pulls = [], controller, ackError, onAck } = {}) {
   const script = [...pulls];
   const calls = [];
-  const ackOpts = []; // the third argument of each acknowledge (round 3: { guard })
+  const ackOpts = []; // the third argument of each acknowledge ({ guard })
   let pullCount = 0;
   let inFlight = 0;
   let maxInFlight = 0;

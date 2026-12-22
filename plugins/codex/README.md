@@ -87,7 +87,7 @@ Layout as the Codex app accepts it:
   executable of the tool server's parent, and only if it is the Codex CLI bundled in
   `ChatGPT.app/Contents/Resources/codex-cli/`) as `codex queue --thread <chat> --message <text>`, with no shell and a
   15 s limit. The open app
-  then starts a turn in that chat (about 9 s later in the trial), showing the text as a user message. The text starts
+  then starts a turn in that chat (about 9 s later in a test), showing the text as a user message. The text starts
   with `heyfleet:`, gives that chat's unread count and says to read them with the inbox tool; it never carries notice text.
   - One queued wake per receiving chat at a time: no second line while one waits in Codex's queue, and once it has
     started, none again until that chat calls `inbox`, or 15 minutes later. Two chats of one name (`shop/home` and `shop/review`) are woken, counted and held apart.
@@ -118,10 +118,10 @@ Layout as the Codex app accepts it:
     before `codex queue` runs or while it is in flight, the old round logs one line, writes nothing more and stops: its
     claims, attempt and hold stay (for wake-on and wake-off notices alike), and those notices stay unread for `inbox`
     and are counted by a later hint.
-  - Cost: each wake is one Codex turn (in the trial about 17,400 cached input tokens and about 60 output tokens per
+  - Cost: each wake is one Codex turn (in a test about 17,400 cached input tokens and about 60 output tokens per
     step, two steps). It needs the Codex app open; with it closed, no tool server runs and notices wait.
   - Side effect: running the app's bundled `codex` rewrites `~/.codex/skills/.system` (the same files, newer times),
-    as seen in the trial.
+    as seen in a test.
   - Not used: `codex exec resume` in the background, which Codex refuses while the app holds the chat.
 - Chat hook (`scripts/chat.js`, PreToolUse on `whoami`, `send` and `inbox`): issues a one-time ticket (one hour) for
   the calling chat (`session_id`) and answers `permissionDecision: "allow"` with `updatedInput`, the call's arguments
@@ -136,7 +136,7 @@ Layout as the Codex app accepts it:
   nothing. The time and the identity are read inside the claim's write transaction. The hook also tells the waker that
   a queued line of ours has started. When such a line starts with nothing unread, the hook stops it (`decision:
   "block"`) before the model runs. It never stops any other prompt.
-- Fallback: the name in `config.json` `fallback` (default `main`; `setup --fallback <name>`; an older `botFather` key is read when `fallback` is absent).
+- Fallback: the name in `config.json` `fallback` (default `main`; `setup --fallback <name>`).
 
 ### On only in the Codex app
 

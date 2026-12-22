@@ -1,11 +1,10 @@
-// Tests for issue 14 (14.1): the mailroom runner, core/mailroom.js.
-// Interface: work/issue-14-tools/interface.md section 3.
-// Section 3 (card record) and 3a: each card the mailroom publishes is recorded
+// Tests of the mailroom runner, core/mailroom.js.
+// The card record: each card the mailroom publishes is recorded
 //   as setup records its own (store.getState('card-published')), so a later
 //   setup sees it as published and fresh.
-// Spec: design.md "Mailroom: one per identity" (lease, only the holder talks
+// Spec: docs/design.md "Mailroom: one per identity" (lease, only the holder talks
 //   to Google, the outbox drain, pull loop, cards refreshed while it runs);
-//   specs/message-delivery/spec.md "One mailroom per identity" (two chats
+//   openspec/specs/message-delivery/spec.md "One mailroom per identity" (two chats
 //   open: only one pulls; the mailroom chat closed: the other takes over;
 //   paused mailroom wakes up late: it pulls, commits and acknowledges nothing
 //   more), "Stored before acknowledged".
@@ -151,7 +150,7 @@ test('with a robot, the card names the robot', T, async (t) => {
 test('the receive loop stores a notice from a friend and acknowledges it', T, async (t) => {
   await withRooms(t, async ({ store, google, make }) => {
     befriendOn(store, A, B);
-    // Issue 43: notices are listed per receiving chat; a chat holds kb/home.
+    // Notices are listed per receiving chat; a chat holds kb/home.
     const { setChat } = await import('../../core/chats.js');
     setChat(store, { chat: 'chat-kb', bot: 'kb', now: NOW });
     const room = make();
@@ -389,7 +388,7 @@ test('the card the mailroom publishes is recorded as { project, address, account
   });
 });
 
-// End to end with issue 12's setup and its fakes: setup runs, its own record
+// End to end with core/setup.js and its fakes: setup runs, its own record
 // and card are taken away, a mailroom publishes the card, and a second setup
 // finds that card fresh and publishes nothing.
 test('after the mailroom published the card, setup reports it fresh and does not publish it again', { ...T, skip: SETUP_SKIP }, async (t) => {
@@ -446,29 +445,29 @@ test('after the mailroom published the card, setup reports it fresh and does not
   assert.deepEqual(w.google.ops(w.google.since(mark), 'publish'), [], 'setup published nothing');
 });
 
-// ------------------------------------------------------------ issue 43 (task 24)
-// interface.md "core/receive.js / mailroom": startMailroom takes botFather
-// (default 'bot-father') and the receive loop routes with it; a notice no chat
+// ------------------------------------------------------------ the fallback
+// startMailroom takes fallback
+// (default 'main') and the receive loop routes with it; a notice no chat
 // is routed to gets one audit line that says "no chat".
 
 const noticeAudit = (store, idHex) => store.auditLog().filter((l) => l.id === idHex && l.direction === 'in');
 
-test("24 startMailroom's botFather reaches the receive loop: a notice for kx is routed to boss's home chat, not logged as no chat", T, async (t) => {
+test("startMailroom's fallback reaches the receive loop: a notice for kx is routed to boss's home chat, not logged as no chat", T, async (t) => {
   await withRooms(t, async ({ store, google, make }) => {
     befriendOn(store, A, B);
     const { setChat } = await import('../../core/chats.js');
     setChat(store, { chat: 'chat-boss', bot: 'boss', now: NOW });
-    const room = make({ botFather: 'boss' });
+    const room = make({ fallback: 'boss' });
     await active(room);
     const m = notice({ n: 1, toBot: 'kx', body: 'for kx' });
     await google.client('peer').publish('messages', [{ data: m.pulled.data, attributes: m.pulled.attributes }]);
     await waitFor(() => noticeAudit(store, m.idHex).length === 1, { timeoutMs: 3000, what: 'the notice to be stored' });
     assert.equal(noticeAudit(store, m.idHex)[0].result, 'stored');
-    assert.deepEqual(listUnread(store, { chat: 'chat-boss', botFather: 'boss', now: NOW }).map((n) => n.body), ['for kx']);
+    assert.deepEqual(listUnread(store, { chat: 'chat-boss', fallback: 'boss', now: NOW }).map((n) => n.body), ['for kx']);
   });
 });
 
-test('24 the mailroom logs one "no chat" line for a notice no chat is routed to (default Bot Father not set up)', T, async (t) => {
+test('the mailroom logs one "no chat" line for a notice no chat is routed to (default fallback not set up)', T, async (t) => {
   await withRooms(t, async ({ store, google, make }) => {
     befriendOn(store, A, B);
     const { setChat } = await import('../../core/chats.js');
@@ -484,15 +483,15 @@ test('24 the mailroom logs one "no chat" line for a notice no chat is routed to 
   });
 });
 
-// Review of PR 51, finding 1 (interface-review-fixes.md 1): startMailroom's
-// botFather may be a function; the "no chat" audit line uses its current answer.
-test('24 review 1: startMailroom with botFather as a function: a notice for kx stored while it says boss is routed; one stored after it says ghost is logged as no chat', T, async (t) => {
+// startMailroom's
+// fallback may be a function; the "no chat" audit line uses its current answer.
+test('startMailroom with fallback as a function: a notice for kx stored while it says boss is routed; one stored after it says ghost is logged as no chat', T, async (t) => {
   await withRooms(t, async ({ store, google, make }) => {
     befriendOn(store, A, B);
     const { setChat } = await import('../../core/chats.js');
     setChat(store, { chat: 'chat-boss', bot: 'boss', now: NOW });
     let current = 'boss';
-    const room = make({ botFather: () => current });
+    const room = make({ fallback: () => current });
     await active(room);
     const m1 = notice({ n: 1, toBot: 'kx', body: 'for kx, 1' });
     await google.client('peer').publish('messages', [{ data: m1.pulled.data, attributes: m1.pulled.attributes }]);

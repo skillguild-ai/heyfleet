@@ -1,13 +1,13 @@
-// Tests for issue 16.1, the Codex plugin's gate: plugins/codex/scripts/gate.js.
-// Requirement: work/issue-16-codex/interface.md R2 (on only in the Codex app):
+// Tests of the Codex plugin's gate: plugins/codex/scripts/gate.js.
+// Requirement: on only in the Codex app:
 //   tool server on only with no ORCA_ variable and a parent executable path
 //   containing /ChatGPT.app/Contents/; hooks on only with no ORCA_ variable and
 //   a transcript whose first line is JSON with type "session_meta" and
 //   payload.originator exactly "Codex Desktop". A missing, empty, unreadable
 //   or non-JSON transcript, or a missing transcript_path, means off.
-// Spec: specs/harness-plugins/spec.md "Codex plugin in the Codex app" and
+// Spec: openspec/specs/harness-plugins/spec.md "Codex plugin in the Codex app" and
 //   "Claude Code plugin in the desktop app only" (the Codex plugin follows the
-//   same rule); design.md "Codex app spike" (markers seen on 2026-12-19).
+//   same rule). The markers were seen on 2026-12-19.
 // Each off case sits beside the on case that differs from it in one input.
 
 import { test } from 'node:test';
@@ -21,7 +21,7 @@ import { APP_CODEX, transcript } from './helpers.js';
 
 // ------------------------------------------------------------ underOrca
 
-test('R2 underOrca: true exactly when some variable name starts with ORCA_', () => {
+test('underOrca: true exactly when some variable name starts with ORCA_', () => {
   const cases = [
     [{}, false],
     [{ PATH: '/usr/bin', HOME: '/home/x' }, false],
@@ -39,7 +39,7 @@ test('R2 underOrca: true exactly when some variable name starts with ORCA_', () 
 
 // ------------------------------------------------------------ toolServerOn
 
-test('R2 toolServerOn: on only with the Codex app as parent and no ORCA_ variable', () => {
+test('toolServerOn: on only with the Codex app as parent and no ORCA_ variable', () => {
   const cases = [
     [{ env: {}, parentExecutable: APP_CODEX }, true],
     [{ env: { PATH: '/usr/bin', HOME: '/h' }, parentExecutable: '/Applications/ChatGPT.app/Contents/MacOS/ChatGPT' }, true],
@@ -60,20 +60,20 @@ test('R2 toolServerOn: on only with the Codex app as parent and no ORCA_ variabl
 
 // ------------------------------------------------------------ originatorOf
 
-test('R2 originatorOf gives payload.originator of a session_meta first line', (t) => {
+test('originatorOf gives payload.originator of a session_meta first line', (t) => {
   const s = scratch(t, 'issue16-gate-');
   for (const value of ['Codex Desktop', 'orca_desktop', 'codex-tui', 'codex_exec']) {
     assert.equal(originatorOf(transcript(s.dir, value)), value);
   }
 });
 
-test('R2 originatorOf reads only the first line: a short first line before a large record still counts', (t) => {
+test('originatorOf reads only the first line: a short first line before a large record still counts', (t) => {
   const s = scratch(t, 'issue16-gate-');
   const big = JSON.stringify({ type: 'response_item', payload: { text: 'x'.repeat(3 * 1024 * 1024) } }) + '\n';
   assert.equal(originatorOf(transcript(s.dir, 'Codex Desktop', { rest: big })), 'Codex Desktop');
 });
 
-test('R2 originatorOf is null for a missing, empty, garbled or other first line', (t) => {
+test('originatorOf is null for a missing, empty, garbled or other first line', (t) => {
   const s = scratch(t, 'issue16-gate-');
   const on = transcript(s.dir, 'Codex Desktop', { name: 'on.jsonl' });
   assert.equal(originatorOf(on), 'Codex Desktop', 'the contrast: a good record');
@@ -102,7 +102,7 @@ test('R2 originatorOf is null for a missing, empty, garbled or other first line'
 
 // ------------------------------------------------------------ hookOn
 
-test('R2 hookOn: on only for a "Codex Desktop" record and no ORCA_ variable', (t) => {
+test('hookOn: on only for a "Codex Desktop" record and no ORCA_ variable', (t) => {
   const s = scratch(t, 'issue16-gate-');
   const desktop = transcript(s.dir, 'Codex Desktop');
   assert.equal(hookOn({ env: {}, transcriptPath: desktop }), true, 'the app');
@@ -124,7 +124,7 @@ test('R2 hookOn: on only for a "Codex Desktop" record and no ORCA_ variable', (t
 
 // ------------------------------------------------------------ parentExecutable
 
-test('R2 parentExecutable gives the executable of a live process and null for an unknown one', { skip: process.platform === 'win32' }, () => {
+test('parentExecutable gives the executable of a live process and null for an unknown one', { skip: process.platform === 'win32' }, () => {
   // This test runs in a node process: its executable's file name is node.
   const mine = parentExecutable(process.pid);
   assert.equal(typeof mine, 'string', `got ${mine}`);

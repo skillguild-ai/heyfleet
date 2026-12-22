@@ -1,6 +1,6 @@
 #!/bin/sh
 # heyfleet (Antigravity sidecar): run the mailroom on the system Node 26
-# recorded by `heyfleet setup --harness antigravity` (design.md "Each plugin").
+# recorded by `heyfleet setup --harness antigravity` (docs/design.md "Each plugin").
 # Off under any ORCA_ variable (checked before reading ~/.heyfleet).
 
 if /usr/bin/env | /usr/bin/grep -q '^ORCA_[^=]*='; then

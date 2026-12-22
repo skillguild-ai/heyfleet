@@ -1,5 +1,5 @@
-// The world of the tests of the Copilot child of the Orca plugin's worker
-// (issue 177): copilot-worker-issue177.test.js and
+// The world of the tests of the Copilot child of the Orca plugin's worker:
+// copilot-worker-issue177.test.js and
 // copilot-worker-review-issue177.test.js. Not a test file (no .test.js suffix).
 //
 // Orca's host and spawn are stand-ins, as in worker-reopen.test.js: spawn hands

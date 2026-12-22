@@ -1,6 +1,6 @@
-// Setup and doctor (issue 12; spec harness-plugins "Setup and doctor",
+// Setup and doctor (spec harness-plugins "Setup and doctor",
 // identity-and-friends "One identity per person, machine and harness",
-// message-delivery "Each identity has a lasting inbox in Google"; design.md
+// message-delivery "Each identity has a lasting inbox in Google"; docs/design.md
 // "Google Cloud layout", "Each plugin" and "On each machine").
 //
 // setup() makes one identity for one harness on this machine:
@@ -275,7 +275,7 @@ const subscriptionProblem = (
   `${setupAgain(harness, { project, explicitProject, messagesTopic, directoryTopic, explicitMessagesTopic, explicitDirectoryTopic })} again.`;
 
 // A subscription that answered 404 right after its create may still exist:
-// Google can answer 404 for about 10 s (design.md). Read it again every
+// Google can answer 404 for about 10 s (docs/design.md). Read it again every
 // pollMs for at most waitMs.
 async function readAgain(pubsub, name, { sleep, waitMs, pollMs }) {
   for (let waited = 0; ; waited += pollMs) {
@@ -480,19 +480,9 @@ export async function setup(options = {}) {
   const hasRetryFlags = retry !== runSetup(harness);
   const phase1Retry = hasRetryFlags ? retry : 'run setup';
   // The fallback name whose home chat receives notices for names nobody set
-  // up (design.md "Names, the fallback and the first question").
-  let givenFallback;
-  const hasExplicitFallback = options.fallback !== undefined || options.botFather !== undefined;
-  if (options.fallback !== undefined && options.botFather !== undefined) {
-    if (options.fallback !== options.botFather) {
-      problems.push('fallback and --bot-father disagree: give only --fallback.');
-    }
-    givenFallback = options.fallback;
-  } else if (options.fallback !== undefined) {
-    givenFallback = options.fallback;
-  } else if (options.botFather !== undefined) {
-    givenFallback = options.botFather;
-  }
+  // up (docs/design.md "Names, the fallback and the first question").
+  const givenFallback = options.fallback;
+  const hasExplicitFallback = givenFallback !== undefined;
   const recordedFallback = fallbackFromConfig(prior) ?? undefined;
   let fallback = hasExplicitFallback ? givenFallback : recordedFallback;
   let fallbackDefaulted = false;

@@ -1,14 +1,13 @@
-// Tests for issue 65, task 31.2, the Claude Code side: every hook of a chat
+// Tests of the Claude Code side of reopening a stopped chat: every hook of a chat
 // with an identity records the chat's process, and a SessionStart hook on
 // `resume` runs the waiter, so a reopened home chat listens again with no turn.
 //
-// Interface: work/issue-65-reopen/interface.md, A1 (the chat's process record,
-//   CHAT_KEY) and A2 (the SessionStart waiter, hooks.json).
-// Spec: specs/harness-plugins/spec.md "A stopped Claude Code home chat is
+// Under test: the chat's process record (CHAT_KEY) and the SessionStart waiter
+//   (hooks.json).
+// Spec: openspec/specs/harness-plugins/spec.md "A stopped Claude Code home chat is
 //   reopened when the Mac is idle" (scenarios "A wake-on notice after the
-//   reopen", "Notice claimed before the stop"); design.md "Reopening a stopped
-//   Claude Code home chat when the Mac is idle", "What is built" (1) and (2);
-//   tasks.md 31.2.
+//   reopen", "Notice claimed before the stop"); docs/design.md "Reopening a stopped
+//   Claude Code home chat when the Mac is idle", "What is built" (1) and (2).
 //
 // The seam: promptHook and waiter in this process, with made-up pids and an
 // injected isAlive; chats get their identity through core setChat (what
@@ -38,7 +37,7 @@ const LONG = { pollMs: 20, lifetimeMs: 600_000 }; // no renewal within a test
 const chatKey = (chat) => `claude-code/chat/${chat}`;
 const waiterKey = (chat) => `claude-code/waiter/${chat}`;
 
-// The waiter record as design.md "When a home chat has stopped listening"
+// The waiter record as docs/design.md "When a home chat has stopped listening"
 // documents it: { pid, until }, with until the end of the waiter's lifetime
 // (ms since 1970), which counts from the waiter's own start. `before` and
 // `after` are Date.now() read just before and just after the waiter started.
@@ -83,7 +82,7 @@ const sessionStart = (session, source) => {
   return input;
 };
 
-// ============================================================ A1: the process record
+// ============================================================ the process record
 
 test('CHAT_KEY(session_id) is "claude-code/chat/" + session_id', T, async () => {
   const P = await plugin();
@@ -299,7 +298,7 @@ test('bin/waiter.js on SessionStart startup exits 0 at once and writes nothing',
   assert.deepEqual(w.db.announced(), announcedBefore, 'nothing claimed');
 });
 
-// ============================================================ A2: the SessionStart waiter
+// ============================================================ the SessionStart waiter
 
 for (const source of ['startup', 'clear', 'compact', undefined]) {
   test(`SessionStart with source ${source ?? '(missing)'}: { code: 0, stderr: "" } at once, nothing written, nothing armed or claimed, also with a wake-on notice waiting`, T, async (t) => {

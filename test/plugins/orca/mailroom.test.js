@@ -1,14 +1,14 @@
-// Tests for the Orca mailroom process (issue 17.1): plugins/orca/bin/mailroom.js
+// Tests for the Orca mailroom process: plugins/orca/bin/mailroom.js
 // startOrcaMailroom({ home, orcaBin, orca, openTerminal, closeTerminal,
 // pubsub, tokens, certs, mailroom, wakeEveryMs, botsEveryMs, log }).
-// Requirement: work/issue-17-orca-plugin/interface.md
-//   AC13 it runs core's mailroom for the orca identity and the waker: a
+// Requirement:
+//   it runs core's mailroom for the orca identity and the waker: a
 //      wake-on notice received from Google for an Orca bot is delivered by
 //      openTerminal/closeTerminal and then reads as read; stop() releases the
 //      lease. Delivery dir: <home>/.heyfleet/orca/mail/.
-//   (with AC1, AC7 and D1/D2 for what the mail carries and where it goes.)
-// Spec: specs/harness-plugins/spec.md "Orca plugin is Orca's mailroom"
-//   (scenario "Notice to an Orca bot"); design.md the Orca row of the wake
+//   (And what the mail carries and where it goes.)
+// Spec: openspec/specs/harness-plugins/spec.md "Orca plugin is Orca's mailroom"
+//   (scenario "Notice to an Orca bot"); docs/design.md the Orca row of the wake
 //   table.
 //
 // Google is the in-memory fake of test/core/helpers/google.js; the notice is
@@ -29,22 +29,22 @@ import { scratch, waitFor } from '../../core/helpers/procs.js';
 import { certs, MINUTE } from '../../core/helpers/messages.js';
 import { fakeGoogle } from '../../core/helpers/google.js';
 import {
-  A, HOUR, notice, KB_ID, BF_ID, HOME_S, BF_S, FAST, TOKENS, WRAP,
+  A, HOUR, notice, KB_ID, HELPER_ID, HOME_S, HELPER_S, FAST, TOKENS, WRAP,
   makeBotFolder, psOf, botHome, ownChat, fakeOrca, fakeOrcaBin, terminals, orcaStore, orcaDir,
   messageState, leaseHolder, listTree, within,
 } from './helpers.js';
 
 const posixOnly = { skip: process.platform === 'win32' ? 'the fake orca is a shell script' : false, timeout: 60_000 };
 
-test('AC13 a wake-on notice from Google for kb is mailed to kb\'s Home Chat through a terminal, then reads as read; stop() releases the lease', posixOnly, async (t) => {
+test('a wake-on notice from Google for kb is mailed to kb\'s Home Chat through a terminal, then reads as read; stop() releases the lease', posixOnly, async (t) => {
   const s = scratch(t, 'orca-mailroom-');
   const home = path.join(s.dir, 'home');
   const base = Date.now() - MINUTE;
   const ctx = orcaStore(s, home, { base, identity: true }); // identity A, B a friend
   ctx.lease.release();
   const kb = makeBotFolder(home, 'kb', KB_ID);
-  const bf = makeBotFolder(home, 'bot-father', BF_ID);
-  const fake = fakeOrca({ ps: psOf([botHome(kb.path, 'kb', [ownChat(HOME_S)]), botHome(bf.path, 'Bot Father', [ownChat(BF_S)])]) });
+  const helper = makeBotFolder(home, 'shop-helper', HELPER_ID);
+  const fake = fakeOrca({ ps: psOf([botHome(kb.path, 'kb', [ownChat(HOME_S)]), botHome(helper.path, 'Shop Helper', [ownChat(HELPER_S)])]) });
   const orcaBin = fakeOrcaBin(path.join(s.dir, 'fake-orca'), { stdout: JSON.stringify({ ok: true, result: { messageId: 'orca-mail-1' } }) + '\n', code: 0 });
   const term = terminals(t);
   const google = fakeGoogle({ emptyWaitMs: 20 });
@@ -106,7 +106,7 @@ test('AC13 a wake-on notice from Google for kb is mailed to kb\'s Home Chat thro
   assert.deepEqual(errors.map((e) => e.message), [], 'no mailroom errors');
 });
 
-test('AC13 a wake-off notice from Google is stored unread and mailed to no one', posixOnly, async (t) => {
+test('a wake-off notice from Google is stored unread and mailed to no one', posixOnly, async (t) => {
   const s = scratch(t, 'orca-mailroom-');
   const home = path.join(s.dir, 'home');
   const base = Date.now() - MINUTE;

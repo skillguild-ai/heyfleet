@@ -1,10 +1,10 @@
-// Tests for setup of harness orca (issue 17.1): core/setup.js setup().
-// Requirement: work/issue-17-orca-plugin/interface.md
-//   AC14 setup for harness orca records the Node 26 path (node-path) and
+// Tests for setup of harness orca: core/setup.js setup().
+// Requirement:
+//   setup for harness orca records the Node 26 path (node-path) and
 //      gcloud's folder (gcloud-dir) in ~/.heyfleet/orca/, as it does for
 //      antigravity; it fails with a problem and writes nothing when no Node 26
 //      is found on PATH.
-// design.md the Orca row of the wake table: the worker runs on Orca's Node
+// docs/design.md the Orca row of the wake table: the worker runs on Orca's Node
 //   24 and starts the mailroom as a child on system Node 26 by the full path
 //   setup records, as for Antigravity.
 //
@@ -23,7 +23,7 @@ const STEPS = ['identity', 'config', 'store', 'inbox', 'directory', 'card'];
 const WRITES = ['createSubscription', 'seek', 'publish', 'pull', 'acknowledge'];
 const run = (w, opts = {}) => setup({ harness: 'orca', ...w.deps(), ...opts });
 
-describe('AC14 setup: orca records Node 26 and the gcloud folder', { skip: SKIP }, () => {
+describe('setup: orca records Node 26 and the gcloud folder', { skip: SKIP }, () => {
   test('node-path and gcloud-dir hold the paths found on PATH, skipping a Node 24 found first', async (t) => {
     const w = world(t);
     const n24 = w.fakeNode('node24', 'v24.23.0');

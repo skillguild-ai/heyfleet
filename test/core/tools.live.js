@@ -1,4 +1,4 @@
-// Live test of issue 14 (14.2): two identities on this Mac exchange a notice
+// Live test of the tools: two identities on this Mac exchange a notice
 // through the tools (core/tool-server.js over MCP) against the real Pub/Sub of
 // project in HEYFLEET_LIVE_PROJECT (with robot HEYFLEET_LIVE_ROBOT). Run only by `npm run test:live`.
 //
@@ -22,21 +22,19 @@
 // and gives each tool server a robot client that maps the names the mailroom
 // uses onto the test names (see testClient below).
 //
-// Spec: specs/harness-plugins/spec.md "The same tools everywhere" (Claude Code
+// Spec: openspec/specs/harness-plugins/spec.md "The same tools everywhere" (Claude Code
 // to Codex: the Codex bot reads the exact text with inbox);
-// specs/message-delivery/spec.md "One road, Google Pub/Sub" (two chats on one
+// openspec/specs/message-delivery/spec.md "One road, Google Pub/Sub" (two chats on one
 // Mac), "The sender learns what happened" (send to Codex), "Reading a
-// notice"; specs/identity-and-friends/spec.md "Mutual friend add";
-// specs/secure-messages/spec.md "The sending Google account is logged"
-// (robot account: verified by Google). Interface: work/issue-14-tools/
-// interface.md sections 4 to 6. Empty pulls prove nothing, so each step waits
+// notice"; openspec/specs/identity-and-friends/spec.md "Mutual friend add";
+// openspec/specs/secure-messages/spec.md "The sending Google account is logged"
+// (robot account: verified by Google). Empty pulls prove nothing, so each step waits
 // for the thing itself.
 //
-// Issue 43 (task 24): chat identities. Spec identity-and-friends "A chat's
+// Chat identities. Spec identity-and-friends "A chat's
 // identity, set once with whoami" ("Persistent chat sets its identity");
 // message-delivery "Temporary chat with reply-to", "No chat name, or a chat
-// nobody holds". Interface: work/issue-43-chat-identity/interface.md
-// "core/tools.js" and "core/tool-server.js". A is a temporary chat (no
+// nobody holds". A is a temporary chat (no
 // ticket, so no identity): it sends with from and reply_to. B is the Codex
 // chat holding kb/home: its calls carry a chat_ticket, issued here with
 // core/chats.js issueTicket as the plugin's hook issues it, and it reads the
@@ -161,7 +159,7 @@ before(async () => {
 
 after(async () => {
   if (createdTopics.length === 0 && createdSubs.length === 0) return; // this run made nothing
-  // A name can answer 404 for about 10 s after its create (design.md), so a
+  // A name can answer 404 for about 10 s after its create (docs/design.md), so a
   // 404 on DELETE is retried, 1.5 s apart, for up to 60 s.
   for (const name of createdSubs) {
     const end = Date.now() + 60_000;
@@ -310,7 +308,7 @@ test('a Claude Code identity and a Codex identity on this Mac exchange a notice 
       what: 'each side to have the other side\'s card from the live directory',
     });
 
-    // Issue 128 (task 49): exact whole text for `friends add` with status `added`.
+    // Exact whole text for `friends add` with status `added`.
     const addedText = (address, acct) =>
       `added ${address}; their card names account ${acct}. You become friends when their answer is confirmed: they must add your code too, with a chat running in their agent's app.`;
 

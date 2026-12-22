@@ -1,11 +1,10 @@
-// Tests for issue #6, task 6.4 (friend code): SHA-256 over identity id ‖
+// Tests of the friend code (core/friend-code.js): SHA-256 over identity id ‖
 // X25519 ‖ ML-KEM-768 ‖ Ed25519 ‖ ML-DSA-65 public keys, in RFC 4648 base32,
-// uppercase, no padding, unused bits zero: 52 characters (design.md "Friend
+// uppercase, no padding, unused bits zero: 52 characters (docs/design.md "Friend
 // code"; identity-and-friends spec "Friend code", scenario "Known answer").
 // The known answers below were computed by build-encoding-fixtures.js and
 // again by Python's hashlib and base64.b32encode in
 // check-encoding-fixtures.py, never by core/.
-// "6.4 (7)" is criterion 7 of the test-author brief.
 
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
@@ -30,29 +29,29 @@ const keys = (who) => ({
 const CODE = 'E5DDXOBNTTM3DYL3KZC7P3UASBFEVJF5HU6XBSIRG4FYYGHKKA2Q';
 const CODE_NEW_KEYS = 'M23OKQE6QF4WXWDKEMICTKEIXT7KEF7MUELSROZRPFSUN2UA423A';
 
-test('6.4 (7) friendCode(fixture identity) is the known 52-character answer', () => {
+test('friendCode(fixture identity) is the known 52-character answer', () => {
   const code = friendCode(keys(doc.identity));
   assert.equal(code, CODE);
   assert.equal(code.length, 52);
   assert.match(code, /^[A-Z2-7]{52}$/);
 });
 
-test('6.4 (7) friendCodeRaw(fixture identity) is the 32-byte SHA-256', () => {
+test('friendCodeRaw(fixture identity) is the 32-byte SHA-256', () => {
   const raw = friendCodeRaw(keys(doc.identity));
   assert.equal(raw.length, 32);
   assert.equal(hex(raw), '27463bb82d9cd9b1e17b5645f7ee80904a4aa4bd3d3d70c911370b8c18ea5035');
 });
 
-test('6.4 (7) new keys under the same identity id give another known code', () => {
+test('new keys under the same identity id give another known code', () => {
   assert.equal(friendCode(keys(doc.newKeys)), CODE_NEW_KEYS);
   assert.equal(hex(friendCodeRaw(keys(doc.newKeys))), doc.newKeys.friendCodeRaw);
 });
 
-test('6.4 (7) the hello fixture\'s sender code is the fixture identity\'s raw code', () => {
+test('the hello fixture\'s sender code is the fixture identity\'s raw code', () => {
   assert.equal(hex(friendCodeRaw(keys(doc.identity))), doc.messages.hello.input.payload.senderCode);
 });
 
-test('6.4 (7) the code depends on the identity id and on the key order', () => {
+test('the code depends on the identity id and on the key order', () => {
   const k = keys(doc.identity);
   const otherId = { ...k, id: unhex(doc.peer.id) };
   assert.notEqual(friendCode(otherId), CODE);
@@ -62,7 +61,7 @@ test('6.4 (7) the code depends on the identity id and on the key order', () => {
   assert.notEqual(friendCode(swapped), CODE);
 });
 
-test('6.4 (7) encodeBase32 matches the RFC 4648 §10 vectors, without padding', () => {
+test('encodeBase32 matches the RFC 4648 §10 vectors, without padding', () => {
   const vectors = [
     ['', ''],
     ['f', 'MY'],
@@ -77,7 +76,7 @@ test('6.4 (7) encodeBase32 matches the RFC 4648 §10 vectors, without padding', 
   }
 });
 
-test('6.4 (7) encodeBase32 leaves unused bits zero and uses the full alphabet', () => {
+test('encodeBase32 leaves unused bits zero and uses the full alphabet', () => {
   // 0xFF = 11111 111(00): the last character is 11100 = 28 = '4', not '7'
   assert.equal(encodeBase32(Uint8Array.of(0xff)), '74');
   // 16 bits: 11111 11111 11111 1(0000) -> '777Q'

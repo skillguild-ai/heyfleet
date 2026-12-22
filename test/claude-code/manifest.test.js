@@ -1,8 +1,7 @@
-// Tests for issue 15.1: the Claude Code plugin's manifest files and skill.
-// Interface: work/issue-15-claude/interface.md "Layout (plugins/claude-code/)".
-// Spec: design.md "Each plugin", Claude Code (.claude-plugin/plugin.json,
+// Tests of the Claude Code plugin's manifest files and skill.
+// Spec: docs/design.md "Each plugin", Claude Code (.claude-plugin/plugin.json,
 //   .mcp.json and hooks/hooks.json; the Stop hook arms one asyncRewake
-//   waiter with a long hook timeout); specs/harness-plugins/spec.md "A skill
+//   waiter with a long hook timeout); openspec/specs/harness-plugins/spec.md "A skill
 //   that teaches the habit" (scenario "Notice asks for a command").
 // The bin/ files are only checked to exist; their behaviour is tested in the
 // other files.
@@ -35,11 +34,9 @@ test('manifest: .mcp.json has one stdio server named heyfleet: node ${CLAUDE_PLU
   assert.equal(server.url, undefined, 'not a remote server');
 });
 
-// Issue 43 (work/issue-43-chat-identity/interface.md "Claude Code plugin"):
-// the PostToolUse hook (bin/bind.js) is gone; a second PreToolUse group runs
+// There is no PostToolUse hook (bin/bind.js); a second PreToolUse group runs
 // bin/chat.js on the heyfleet whoami, send and inbox tools.
-// Issue 65 (work/issue-65-reopen/interface.md A2): a SessionStart entry is
-// added; its shape is checked in reopen-hooks.test.js.
+// There is a SessionStart entry; its shape is checked in reopen-hooks.test.js.
 test('manifest: hooks/hooks.json has the UserPromptSubmit, Stop (async, asyncRewake, timeout 86400), SessionStart and two PreToolUse hooks, and no PostToolUse hook', () => {
   const json = readJson(PLUGIN_DIR, 'hooks', 'hooks.json');
   const hooks = json.hooks;
@@ -104,8 +101,8 @@ test('manifest: the repo root .claude-plugin/marketplace.json lists the plugin h
   assert.equal(json.plugins[0].source, './plugins/claude-code');
 });
 
-// A small parser for the YAML the skill's front matter may use (interface
-// "R2.5"): `key: value` lines, where a plain value may not hold a second ': '
+// A small parser for the YAML the skill's front matter may use:
+// `key: value` lines, where a plain value may not hold a second ': '
 // (a quoted value may), and folded block scalars (`key: >`, `>-` or `>+`
 // followed by indented lines, joined with single spaces). Anything else is a
 // problem. Returns { fields, styles, problems }.
@@ -146,8 +143,8 @@ function parseFrontMatter(yaml) {
   return { fields, styles, problems };
 }
 
-// Review of PR 40, "Use valid YAML"; interface "R2.5" (updated for task 29: <name>).
-test('R2.5 skill: the front matter parses as YAML; name is heyfleet and the description is a folded scalar that keeps "heyfleet: N unread for <name>"', () => {
+// The front matter must be valid YAML.
+test('skill: the front matter parses as YAML; name is heyfleet and the description is a folded scalar that keeps "heyfleet: N unread for <name>"', () => {
   const text = fs.readFileSync(path.join(PLUGIN_DIR, 'skills', 'heyfleet', 'SKILL.md'), 'utf8');
   const fm = /^---\n([\s\S]*?)\n---\n/.exec(text);
   assert.ok(fm, 'front matter between --- lines');
@@ -161,7 +158,7 @@ test('R2.5 skill: the front matter parses as YAML; name is heyfleet and the desc
   assert.ok(description.length > 60, 'the full description, not a fragment');
 });
 
-test('R2.5 skill: the front matter parser itself rejects a plain value with ": " and joins a folded scalar', () => {
+test('skill: the front matter parser itself rejects a plain value with ": " and joins a folded scalar', () => {
   // The parser is checked here so a slip in it shows as a broken helper.
   assert.deepEqual(parseFrontMatter('name: heyfleet\ndescription: see "heyfleet: N unread"').problems.length, 1);
   const ok = parseFrontMatter('name: heyfleet\ndescription: >-\n  Use when you see\n  "heyfleet: N unread for <bot>".');
@@ -188,7 +185,7 @@ test('skill: skills/heyfleet/SKILL.md teaches the habit and to call whoami with 
   // Friends: only when the user gives the code and asks.
   assert.match(body, /friend/i);
   assert.match(body, /code/i);
-  // whoami with a name at the start of a persistent chat (task 29).
+  // whoami with a name at the start of a persistent chat.
   assert.match(body, /whoami/);
   assert.match(body, /\bname\b/i);
 });

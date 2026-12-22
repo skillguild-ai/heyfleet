@@ -1,9 +1,9 @@
-// Which Orca chat calls a tool (issue 17.1; spec identity-and-friends "A
-// chat's identity, set once with whoami"; design.md "Chat identity, routing
+// Which Orca chat calls a tool (spec identity-and-friends "A
+// chat's identity, set once with whoami"; docs/design.md "Chat identity, routing
 // and reply-to" and the Orca bullet of "Each plugin").
 //
 // Only from Orca: ORCA_AGENT_SESSION_ID, which Orca sets in the chat's own
-// tool server (seen in task 27), looked up in `orca worktree ps --json`. A
+// tool server (seen in a test), looked up in `orca worktree ps --json`. A
 // bot's own chats have parentPaneKey null; its workers have it set. The Home
 // Chat is the one `orca bot chats --bot <id> --json` marks home: true. A
 // worker, a chat id the listing does not show, a chat outside a bot home, no

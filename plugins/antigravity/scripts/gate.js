@@ -1,5 +1,5 @@
-// Whether the Antigravity plugin may run here (design.md "Each plugin",
-// Antigravity; spike 21; issue 31). On only in Google's Antigravity desktop
+// Whether the Antigravity plugin may run here (docs/design.md "Each plugin",
+// Antigravity). On only in Google's Antigravity desktop
 // app:
 //
 // - Everywhere: off when any ORCA_ variable is set (including ORCA_PANE_KEY,

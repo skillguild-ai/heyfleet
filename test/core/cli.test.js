@@ -1,6 +1,6 @@
-// Tests for issue 12: the heyfleet command, core/cli.js (`main(argv, deps)`
+// Tests of the heyfleet command, core/cli.js (`main(argv, deps)`
 // and the file run as `node core/cli.js ...`).
-// Written from work/issue-12-setup/interface.md ("core/cli.js": usage, exit
+// Written from the command's contract (usage, exit
 // codes 0/1/2, the lines on stdout and stderr; nothing printed carries a
 // token, gcloud's output or a seed) and the spec: harness-plugins "Setup and
 // doctor" (prints the friend code; doctor says "ok"), identity-and-friends
@@ -101,25 +101,24 @@ describe('heyfleet setup (harness-plugins "prints the friend code"; identity-and
       project: 'proj-a',
       account: OTHER,
       robot: ROBOT,
-      fallback: 'main', // issue 57 (task 29): default fallback is 'main'
+      fallback: 'main', // default fallback is 'main'
     });
     assert.equal(w.gcloudRuns().filter(isGetValue).length, 0);
   });
 
-  // issue 43 / issue 57 (task 29): --bot-father <name> is an alias that records fallback in config.json.
-  test('the option --bot-father is passed on to config.json as fallback', async (t) => {
+  // --fallback <name> records fallback in config.json.
+  test('the option --fallback is passed on to config.json as fallback', async (t) => {
     const w = world(t);
-    const res = await cli(w, ['setup', '--harness', 'codex', '--bot-father', 'boss']);
+    const res = await cli(w, ['setup', '--harness', 'codex', '--fallback', 'boss']);
     assert.equal(res.code, 0, res.err);
     const config = JSON.parse(fs.readFileSync(path.join(w.dir('codex'), 'config.json'), 'utf8'));
     assert.equal(config.fallback, 'boss');
-    assert.equal(config.botFather, undefined);
   });
 
-  // issue 43: a name breaking the name rule is a check failure: exit 1, a problem: line, nothing written.
-  test('--bot-father with a bad name: exit 1, a problem: line, nothing written', async (t) => {
+  // A name breaking the name rule is a check failure: exit 1, a problem: line, nothing written.
+  test('--fallback with a bad name: exit 1, a problem: line, nothing written', async (t) => {
     const w = world(t);
-    const res = await cli(w, ['setup', '--harness', 'codex', '--bot-father', 'Bot Father']);
+    const res = await cli(w, ['setup', '--harness', 'codex', '--fallback', 'Not Ok']);
     assert.equal(res.code, 1, res.err);
     assert.ok(res.errLines.some((l) => l.startsWith('problem: ')), res.err);
     assert.equal(fs.existsSync(w.dir('codex')), false);
@@ -261,9 +260,9 @@ describe('node core/cli.js runs as a program', { skip: SKIP }, () => {
   });
 });
 
-// ================================================================ review round 1 (PR 37)
+// ================================================================ options given twice, and no success without a card
 
-describe('review finding 5: an option given twice is a usage error (interface-round2.md section 5)', { skip: SKIP }, () => {
+describe('an option given twice is a usage error', { skip: SKIP }, () => {
   for (const argv of [
     ['setup', '--harness', 'codex', '--harness', 'orca'],
     ['setup', '--harness', 'codex', '--harness', 'codex'],
@@ -282,7 +281,7 @@ describe('review finding 5: an option given twice is a usage error (interface-ro
   }
 });
 
-describe('review finding 1: the CLI never says already set up when no card was published (interface-round2.md section 1)', { skip: SKIP }, () => {
+describe('the CLI never says already set up when no card was published', { skip: SKIP }, () => {
   test('a crashed holder and an empty card table: exit 1, a problem: line saying run setup again, no already set up', async (t) => {
     const w = world(t);
     w.google.fail('publish');

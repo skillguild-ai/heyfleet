@@ -1,9 +1,7 @@
-// Tests for issue 87 (task 36.3): the Copilot plugin's off-switch,
+// Tests of the Copilot plugin's off-switch,
 // plugins/copilot/scripts/gate.js.
 //
-// Requirement: issue 87; work/issue-87-copilot-hooks/interface.md
-//   ("plugins/copilot/scripts/gate.js").
-// Spec: design.md "Copilot plugin" -> "Off-switch (desktop app only)":
+// Spec: docs/design.md "Copilot plugin" -> "Off-switch (desktop app only)":
 //   1. off if any variable name starts with ORCA_, even with an empty value;
 //   2. walk up at most 6 processes to the nearest copilot-runtime or copilot;
 //      on ONLY when that is copilot-runtime and its parent's executable path
@@ -11,7 +9,7 @@
 //   3. hooks: a client_name in ~/.copilot/session-state/<sessionId>/
 //      workspace.yaml other than github/autopilot keeps it off; a missing file
 //      or no client_name leaves the ancestry answer.
-//   specs/harness-plugins/spec.md "Copilot plugin in the desktop app only"
+//   openspec/specs/harness-plugins/spec.md "Copilot plugin in the desktop app only"
 //   (scenarios "Inside Orca", "Command line").
 // All process ancestry is injected (helpers procTable): no real `ps` and no
 // /Applications folder is needed, so these run on Linux CI. Each off case
@@ -39,7 +37,7 @@ function homeDir(t) {
 
 // ------------------------------------------------------------ constants
 
-test('36.3 gate.js exports APP_EXECUTABLE and APP_CLIENT', T, async () => {
+test('gate.js exports APP_EXECUTABLE and APP_CLIENT', T, async () => {
   const gate = await loadGate();
   assert.equal(gate.APP_EXECUTABLE, '/Applications/GitHub Copilot.app/Contents/MacOS/github');
   assert.equal(gate.APP_CLIENT, 'github/autopilot');
@@ -47,12 +45,12 @@ test('36.3 gate.js exports APP_EXECUTABLE and APP_CLIENT', T, async () => {
 
 // ------------------------------------------------------------ underOrca
 
-test('36.3 underOrca: true when any variable name starts with ORCA_, whatever its value (empty included)', T, async () => {
+test('underOrca: true when any variable name starts with ORCA_, whatever its value (empty included)', T, async () => {
   const { underOrca } = await loadGate();
   const cases = [
     [{}, false],
     [{ PATH: '/usr/bin', HOME: '/Users/someone' }, false],
-    [{ ORCA_PANE_KEY: '' }, true], // set and empty (task 32)
+    [{ ORCA_PANE_KEY: '' }, true], // set and empty (seen 2026-12-20)
     [{ ORCA_PANE_KEY: 'pane-1' }, true],
     [{ PATH: '/usr/bin', ORCA_AGENT_SESSION_ID: 'abc' }, true],
     [{ ORCA_: '' }, true],
@@ -68,7 +66,7 @@ test('36.3 underOrca: true when any variable name starts with ORCA_, whatever it
 
 // ------------------------------------------------------------ processOn: ORCA_ first
 
-test('36.3 processOn: an ORCA_ variable (empty included) turns it off and calls no lookup', T, async () => {
+test('processOn: an ORCA_ variable (empty included) turns it off and calls no lookup', T, async () => {
   const { processOn } = await loadGate();
   // The contrast: the same ancestry with no ORCA_ variable is on.
   assert.equal(processOn({ env: {}, ...lookups(appAncestry()) }), true, 'the app, no ORCA_');
@@ -84,7 +82,7 @@ test('36.3 processOn: an ORCA_ variable (empty included) turns it off and calls 
 
 // ------------------------------------------------------------ processOn: the app
 
-test('36.3 processOn: on for copilot-runtime whose parent is exactly the app executable', T, async () => {
+test('processOn: on for copilot-runtime whose parent is exactly the app executable', T, async () => {
   const { processOn } = await loadGate();
   assert.equal(processOn({ env: {}, ...lookups(appAncestry()) }), true, 'shell -> runtime -> app');
   // The tool server's case: the walk starts at the runtime itself.
@@ -101,7 +99,7 @@ test('36.3 processOn: on for copilot-runtime whose parent is exactly the app exe
   assert.equal(processOn({ env: { PATH: '/usr/bin', COPILOT_PLUGIN_ROOT: '/p' }, ...lookups(appAncestry()) }), true);
 });
 
-test('36.3 processOn: a runtime under a spoofed or folder-only parent path is off', T, async () => {
+test('processOn: a runtime under a spoofed or folder-only parent path is off', T, async () => {
   const { processOn } = await loadGate();
   assert.equal(processOn({ env: {}, ...lookups(appAncestry({ parentExe: APP })) }), true, 'the contrast: the exact path');
   const spoofs = [
@@ -131,7 +129,7 @@ test('36.3 processOn: a runtime under a spoofed or folder-only parent path is of
   }
 });
 
-test('36.3 processOn: a runtime with no known parent is off', T, async () => {
+test('processOn: a runtime with no known parent is off', T, async () => {
   const { processOn } = await loadGate();
   const orphan = procTable({ 600: [SHELL, 500], 500: [RUNTIME, null] }, 600);
   assert.equal(processOn({ env: {}, ...lookups(orphan) }), false, 'parent null');
@@ -141,7 +139,7 @@ test('36.3 processOn: a runtime with no known parent is off', T, async () => {
 
 // ------------------------------------------------------------ processOn: the command line
 
-test('36.3 processOn: the copilot command line as the nearest runtime is off', T, async () => {
+test('processOn: the copilot command line as the nearest runtime is off', T, async () => {
   const { processOn } = await loadGate();
   assert.equal(processOn({ env: {}, ...lookups(cliAncestry()) }), false, '~/.local/bin/copilot');
   const direct = procTable({ 500: [CLI, 400], 400: [SHELL, 1] }, 500);
@@ -151,7 +149,7 @@ test('36.3 processOn: the copilot command line as the nearest runtime is off', T
   assert.equal(processOn({ env: {}, ...lookups(underApp) }), false, 'copilot under the app');
 });
 
-test('36.3 processOn: the nearest runtime wins', T, async () => {
+test('processOn: the nearest runtime wins', T, async () => {
   const { processOn } = await loadGate();
   // copilot nearer than an app's copilot-runtime: off.
   const cliFirst = procTable({
@@ -180,7 +178,7 @@ test('36.3 processOn: the nearest runtime wins', T, async () => {
   assert.equal(processOn({ env: {}, ...lookups(twoRuntimes) }), false, 'the nearest runtime is not under the app');
 });
 
-test('36.3 processOn: only an exact basename copilot-runtime or copilot counts as a runtime', T, async () => {
+test('processOn: only an exact basename copilot-runtime or copilot counts as a runtime', T, async () => {
   const { processOn } = await loadGate();
   // Near names are not runtimes: the walk goes past them to the real runtime.
   for (const near of [
@@ -213,7 +211,7 @@ function chain(before) {
   return procTable(rows, start);
 }
 
-test('36.3 processOn looks at no more than 6 processes: a runtime 6th is found, 7th is not', T, async () => {
+test('processOn looks at no more than 6 processes: a runtime 6th is found, 7th is not', T, async () => {
   const { processOn } = await loadGate();
   for (let before = 0; before <= 5; before += 1) {
     assert.equal(processOn({ env: {}, ...lookups(chain(before)) }), true, `runtime is process ${before + 1}`);
@@ -227,7 +225,7 @@ test('36.3 processOn looks at no more than 6 processes: a runtime 6th is found, 
   assert.ok(!seen.has(1006), `the 7th process (1006) was looked at: ${[...seen].join(', ')}`);
 });
 
-test('36.3 processOn: the walk ends at pid 1, 0, null or a pid that is not an integer', T, async () => {
+test('processOn: the walk ends at pid 1, 0, null or a pid that is not an integer', T, async () => {
   const { processOn } = await loadGate();
   // Each table has a runtime under the app above the stop, so a walk that
   // went on would answer true.
@@ -253,7 +251,7 @@ test('36.3 processOn: the walk ends at pid 1, 0, null or a pid that is not an in
   }
 });
 
-test('36.3 processOn: a lookup that throws counts as null, ends the walk and is off; processOn never throws', T, async () => {
+test('processOn: a lookup that throws counts as null, ends the walk and is off; processOn never throws', T, async () => {
   const { processOn } = await loadGate();
   const boom = () => { throw new Error('ps failed'); };
   const base = appAncestry();
@@ -280,7 +278,7 @@ test('36.3 processOn: a lookup that throws counts as null, ends the walk and is 
   }
 });
 
-test('36.3 processOn starts the walk at process.ppid by default', T, async () => {
+test('processOn starts the walk at process.ppid by default', T, async () => {
   const { processOn } = await loadGate();
   const t = procTable({}, undefined);
   assert.equal(processOn({ env: {}, exeOf: t.exeOf, parentOf: t.parentOf }), false);
@@ -288,7 +286,7 @@ test('36.3 processOn starts the walk at process.ppid by default', T, async () =>
   assert.equal(t.calls[0][1], process.ppid, `first lookup was for ${t.calls[0][1]}, not process.ppid ${process.ppid}`);
 });
 
-test('36.3 processOn and hookOn with real lookups are off here: no Copilot app above a test', T, async () => {
+test('processOn and hookOn with real lookups are off here: no Copilot app above a test', T, async () => {
   const { processOn, hookOn } = await loadGate();
   const env = {};
   assert.equal(processOn({ env }), false);
@@ -299,7 +297,7 @@ test('36.3 processOn and hookOn with real lookups are off here: no Copilot app a
 
 // ------------------------------------------------------------ clientNameOf
 
-test('36.3 clientNameOf reads client_name from <home>/.copilot/session-state/<sessionId>/workspace.yaml', T, async (t) => {
+test('clientNameOf reads client_name from <home>/.copilot/session-state/<sessionId>/workspace.yaml', T, async (t) => {
   const { clientNameOf } = await loadGate();
   const { home } = homeDir(t);
   workspace(home, CHAT_1, 'github/autopilot');
@@ -311,7 +309,7 @@ test('36.3 clientNameOf reads client_name from <home>/.copilot/session-state/<se
   assert.equal(clientNameOf(upper, { home }), 'github/cli', 'a UUID in capitals');
 });
 
-test('36.3 clientNameOf returns a quoted value without its quotes', T, async (t) => {
+test('clientNameOf returns a quoted value without its quotes', T, async (t) => {
   const { clientNameOf } = await loadGate();
   const { home } = homeDir(t);
   workspace(home, CHAT_1, '"github/cli"');
@@ -320,7 +318,7 @@ test('36.3 clientNameOf returns a quoted value without its quotes', T, async (t)
   assert.equal(clientNameOf(CHAT_2, { home }), 'github/autopilot');
 });
 
-test('36.3 clientNameOf is null for a missing file, no client_name line, an empty value or an indented line', T, async (t) => {
+test('clientNameOf is null for a missing file, no client_name line, an empty value or an indented line', T, async (t) => {
   const { clientNameOf } = await loadGate();
   const { home } = homeDir(t);
   assert.equal(clientNameOf(CHAT_1, { home }), null, 'no file');
@@ -343,7 +341,7 @@ test('36.3 clientNameOf is null for a missing file, no client_name line, an empt
   assert.equal(clientNameOf(CHAT_1, { home }), 'github/cli');
 });
 
-test('36.3 clientNameOf reads nothing for a sessionId that is not a UUID', T, async (t) => {
+test('clientNameOf reads nothing for a sessionId that is not a UUID', T, async (t) => {
   const { clientNameOf } = await loadGate();
   const { home } = homeDir(t);
   // Records that would say github/cli, at the paths these ids would name.
@@ -360,7 +358,7 @@ test('36.3 clientNameOf reads nothing for a sessionId that is not a UUID', T, as
 
 // ------------------------------------------------------------ hookOn
 
-test('36.3 hookOn: app ancestry and client_name github/autopilot, absent or with no line -> on', T, async (t) => {
+test('hookOn: app ancestry and client_name github/autopilot, absent or with no line -> on', T, async (t) => {
   const { hookOn } = await loadGate();
   const { home } = homeDir(t);
   const on = (sessionId) => hookOn({ env: {}, sessionId, home, ...lookups(appAncestry()) });
@@ -373,7 +371,7 @@ test('36.3 hookOn: app ancestry and client_name github/autopilot, absent or with
   assert.equal(on(CHAT_2), true, 'quoted github/autopilot');
 });
 
-test('36.3 hookOn: a client_name other than github/autopilot keeps it off, even under the app', T, async (t) => {
+test('hookOn: a client_name other than github/autopilot keeps it off, even under the app', T, async (t) => {
   const { hookOn } = await loadGate();
   const { home } = homeDir(t);
   for (const client of ['github/cli', '"github/cli"', "'github/cli'", 'github/vscode', 'github/autopilot2', 'github/Autopilot', 'autopilot']) {
@@ -382,7 +380,7 @@ test('36.3 hookOn: a client_name other than github/autopilot keeps it off, even 
   }
 });
 
-test('36.3 hookOn: a non-UUID sessionId does not read the record, so ancestry governs', T, async (t) => {
+test('hookOn: a non-UUID sessionId does not read the record, so ancestry governs', T, async (t) => {
   const { hookOn } = await loadGate();
   const { home } = homeDir(t);
   workspace(home, 'chat-1', 'github/cli');
@@ -391,7 +389,7 @@ test('36.3 hookOn: a non-UUID sessionId does not read the record, so ancestry go
   assert.equal(hookOn({ env: {}, sessionId: 'chat-1', home, ...lookups(cliAncestry()) }), false, 'the contrast: CLI ancestry');
 });
 
-test('36.3 hookOn: github/autopilot does not turn on a CLI chat, a spoofed app or an Orca chat', T, async (t) => {
+test('hookOn: github/autopilot does not turn on a CLI chat, a spoofed app or an Orca chat', T, async (t) => {
   const { hookOn } = await loadGate();
   const { home } = homeDir(t);
   workspace(home, CHAT_1, 'github/autopilot');

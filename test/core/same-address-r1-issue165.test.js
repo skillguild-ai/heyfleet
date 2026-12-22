@@ -1,7 +1,7 @@
-// Independent tests for issue 165 review round 1 (PR 166 findings 1, 2, 3, 4, 6).
-// Requirements: work/issue-165/feedback-1.md
-// Interface: work/issue-165/interface-r1.md
-// Spec: openspec/changes/two-friends-one-address/specs/identity-and-friends/spec.md
+// Independent tests of two friends at the same address: one transaction or
+// snapshot per lookup, friends with missing usable keys, recovery when the
+// acceptance comes before the card, and legacy friend rows.
+// Spec: openspec/specs/identity-and-friends/spec.md "Two friends at the same address"
 //
 // Tests observable behavior through the public interface with no product-code
 // test hooks. Uses scratch stores under <repo>/.tmp and second SQLite
@@ -166,10 +166,10 @@ function makeUnusableKeyFriend(store, who, { address = SAME_ADDR, rotated = P2_R
 }
 
 // ============================================================
-// Finding 1 (High): atomic fresh send lookup + enqueue in one transaction
+// Atomic fresh send lookup + enqueue in one transaction
 // ============================================================
 
-test('F1: fresh send runs recipient lookup inside an immediate transaction, preventing a 2 -> 3 -> 2 interleave from a second SQLite connection', T, async (t) => {
+test('fresh send runs recipient lookup inside an immediate transaction, preventing a 2 -> 3 -> 2 interleave from a second SQLite connection', T, async (t) => {
   const ctx = home(t);
   befriendOn(ctx.store, A, P1);
   befriendOn(ctx.store, A, P2);
@@ -233,7 +233,7 @@ test('F1: fresh send runs recipient lookup inside an immediate transaction, prev
   assert.equal(ctx.kicks.length, 0, 'refusal kicks nothing');
 });
 
-test('F1: fresh send runs recipient lookup and outbox INSERT in the same single transaction, and calls kick only after commit', T, async (t) => {
+test('fresh send runs recipient lookup and outbox INSERT in the same single transaction, and calls kick only after commit', T, async (t) => {
   const ctx = home(t);
   befriendOn(ctx.store, A, P1);
   holdChat(ctx.store, C1, 'kb-a');
@@ -302,10 +302,10 @@ test('F1: fresh send runs recipient lookup and outbox INSERT in the same single 
 });
 
 // ============================================================
-// Finding 2 (Medium): missing usable keys must not hide a confirmed friend
+// Missing usable keys must not hide a confirmed friend
 // ============================================================
 
-test('F2 Case A: confirmed friend with missing usable keys still collides with another confirmed friend at same address; friends list marks both and send refuses', T, async (t) => {
+test('confirmed friend with missing usable keys still collides with another confirmed friend at same address; friends list marks both and send refuses', T, async (t) => {
   const ctx = home(t);
   befriendOn(ctx.store, A, P1);
   makeUnusableKeyFriend(ctx.store, P2);
@@ -326,7 +326,7 @@ test('F2 Case A: confirmed friend with missing usable keys still collides with a
   assert.equal(ctx.kicks.length, 0);
 });
 
-test('F2 Case B: sole confirmed friend with missing usable keys plus an added peer at same address answers not friends yet and never falls through to added waiting text', T, async (t) => {
+test('sole confirmed friend with missing usable keys plus an added peer at same address answers not friends yet and never falls through to added waiting text', T, async (t) => {
   const ctx = home(t);
   makeUnusableKeyFriend(ctx.store, P2);
   putCard(ctx.store, P3);
@@ -344,10 +344,10 @@ test('F2 Case B: sole confirmed friend with missing usable keys plus an added pe
 });
 
 // ============================================================
-// Finding 3 (Medium): single-snapshot friends list reusing pending-add card
+// Single-snapshot friends list reusing pending-add card
 // ============================================================
 
-test('F3: friends list reads friends, pending adds and cards in one snapshot and reuses each pending-add card, preventing a torn list when a card arrives concurrently', T, async (t) => {
+test('friends list reads friends, pending adds and cards in one snapshot and reuses each pending-add card, preventing a torn list when a card arrives concurrently', T, async (t) => {
   const ctx = home(t, { submitTimeoutMs: 150 });
   befriendOn(ctx.store, A, P1);
   // Queue a pending add for P2 with NO card stored yet.
@@ -417,10 +417,10 @@ test('F3: friends list reads friends, pending adds and cards in one snapshot and
 });
 
 // ============================================================
-// Finding 4: acceptance-before-card recovery flow (matches updated refusal advice)
+// Acceptance-before-card recovery flow (matches updated refusal advice)
 // ============================================================
 
-test('F4: when acceptance arrives before renamed card, collision persists and refusal tells owner to wait a minute and repeat; repeating after card arrives resolves it', T, async (t) => {
+test('when acceptance arrives before renamed card, collision persists and refusal tells owner to wait a minute and repeat; repeating after card arrives resolves it', T, async (t) => {
   let now = NOW;
   const ctx = home(t, { acquire: true, clock: () => now });
   befriendOn(ctx.store, A, P1);
@@ -525,7 +525,7 @@ test('F4: when acceptance arrives before renamed card, collision persists and re
 });
 
 // ============================================================
-// Finding 6: legacy unpinned friend row (address = NULL, pinned_keys = NULL) with expired matching card
+// Legacy unpinned friend row (address = NULL, pinned_keys = NULL) with expired matching card
 // ============================================================
 
 function makeLegacyUnpinnedFriend(store, who) {
@@ -535,7 +535,7 @@ function makeLegacyUnpinnedFriend(store, who) {
   store.db.prepare('UPDATE friends SET address = NULL, pinned_keys = NULL WHERE id = ?').run(idText(who.id));
 }
 
-test('F6 (collision): legacy unpinned friend with expired matching card at same address as pinned friend marks both in friends list and refuses send', T, async (t) => {
+test('legacy unpinned friend with expired matching card at same address as pinned friend marks both in friends list and refuses send', T, async (t) => {
   const ctx = home(t);
   befriendOn(ctx.store, A, P1);
   makeLegacyUnpinnedFriend(ctx.store, P_LEGACY);
@@ -556,7 +556,7 @@ test('F6 (collision): legacy unpinned friend with expired matching card at same 
   assert.equal(ctx.kicks.length, 0);
 });
 
-test('F6 (sole friend): legacy unpinned friend alone with expired matching card shows unmarked in friends list and send still publishes', T, async (t) => {
+test('legacy unpinned friend alone with expired matching card shows unmarked in friends list and send still publishes', T, async (t) => {
   const ctx = home(t);
   makeLegacyUnpinnedFriend(ctx.store, P_LEGACY);
   holdChat(ctx.store, C1, 'kb-a');
@@ -573,10 +573,10 @@ test('F6 (sole friend): legacy unpinned friend alone with expired matching card 
 });
 
 // ============================================================
-// Secrets check across all review-round-1 tool outputs
+// Secrets check across all tool outputs
 // ============================================================
 
-test('F1-F6: no tool output in this file leaks a private seed', T, async () => {
+test('no tool output in this file leaks a private seed', T, async () => {
   assert.ok(recordedOutputs.length >= 10, `expected tool outputs recorded (got ${recordedOutputs.length})`);
   const all = recordedOutputs.join('\n');
   for (const who of ALL_PEERS) {

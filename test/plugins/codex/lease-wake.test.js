@@ -1,18 +1,18 @@
-// Tests for issue 16.1: only the lease holder may wake a chat (carried over
-// from review round 1 of PR 39, must-fix 1, from the desktop notifier to the
+// Tests that only the lease holder may wake a chat (carried over
+// from the desktop notifier to the
 // wake).
-// Requirement: work/issue-16-codex/interface-round3.md "R5 new: the wake":
+// Requirement:
 //   wakeDue records inside lease.commit (generation checked in that write
 //   transaction); a lost or never-held lease records nothing, queues nothing,
 //   returns []; lease.check() again before each queue (false: not queued);
 //   the server runs startWaker with its mailroom's lease ("the takeover tests
 //   carry over with queue in place of notify").
-// Review: work/review-pr-39/review.md, first must-fix (a 900 ms fake pull, a
+// The fault these tests came from: a 900 ms fake pull, a
 //   25 ms round, the lease transferred mid-pull, then a wake-on notice stored
-//   under the new lease: the old process acted on it).
-// Spec: design.md normative rules under the wake table (delivery attempts
+//   under the new lease: the old process acted on it.
+// Spec: docs/design.md normative rules under the wake table (delivery attempts
 //   counted in the database), "Mailroom: one per identity".
-// Issue 43 (work/issue-43-chat-identity/interface.md): chats hold an identity
+// Chats hold an identity
 //   (core setChat, as whoami leaves it) instead of a binding; attempts are
 //   counted per (message, chat, channel).
 
@@ -44,7 +44,7 @@ function intruderOn(s, file) {
 
 const holderOf = (store) => store.db.prepare('SELECT holder FROM lease WHERE one = 1').get().holder;
 
-// A seeded store with chat-1 holding kb/home (issue 43; core setChat, as
+// A seeded store with chat-1 holding kb/home (core setChat, as
 // whoami leaves it).
 async function boundWorld(t) {
   const s = scratch(t, 'issue16-lease-');
@@ -57,7 +57,7 @@ async function boundWorld(t) {
 
 // ------------------------------------------------------------ wakeDue with a lease
 
-test('R5 wakeDue with a held lease queues the wake and counts the attempt', async (t) => {
+test('wakeDue with a held lease queues the wake and counts the attempt', async (t) => {
   const w = await boundWorld(t);
   const q = queueRecorder(true);
   assert.deepEqual(await wakeDue(w.ctx.store, { lease: w.ctx.lease, queue: q.queue, now: NOW }), [{ bot: 'kb', chat: 'chat-1', ok: true }]);
@@ -65,7 +65,7 @@ test('R5 wakeDue with a held lease queues the wake and counts the attempt', asyn
   assert.equal(attemptCount(w.ctx.store, { messageId: w.kb.id, chat: 'chat-1', channel: 'queue' }), 1);
 });
 
-test('R5 wakeDue with a lease another process took over records nothing and queues nothing; the new holder can', async (t) => {
+test('wakeDue with a lease another process took over records nothing and queues nothing; the new holder can', async (t) => {
   const w = await boundWorld(t);
   const { other, intruder } = intruderOn(w.s, w.ctx.file);
   await waitFor(() => intruder.tryAcquire() === true, { timeoutMs: 3000, what: 'the intruder to take the lease' });
@@ -81,7 +81,7 @@ test('R5 wakeDue with a lease another process took over records nothing and queu
   assert.equal(next.calls.length, 1);
 });
 
-test('R5 wakeDue with a lease that was never taken records nothing and queues nothing', async (t) => {
+test('wakeDue with a lease that was never taken records nothing and queues nothing', async (t) => {
   const w = await boundWorld(t);
   const idle = new Lease(w.ctx.store, { holder: 'idle' }); // not acquired: the seed lease holds it
   w.s.onCleanup(() => idle.release());
@@ -93,7 +93,7 @@ test('R5 wakeDue with a lease that was never taken records nothing and queues no
   assert.deepEqual(await wakeDue(w.ctx.store, { lease: w.ctx.lease, queue: q.queue, now: NOW }), [{ bot: 'kb', chat: 'chat-1', ok: true }]);
 });
 
-test('R5 wakeDue does not queue when the lease is lost between the commit and the queue call', async (t) => {
+test('wakeDue does not queue when the lease is lost between the commit and the queue call', async (t) => {
   const w = await boundWorld(t);
   const { intruder } = intruderOn(w.s, w.ctx.file);
   // The real lease, except that right after its first commit returns,
@@ -137,7 +137,7 @@ function slowPulls(inner, ms) {
   return { client, starts };
 }
 
-test('R5 a server whose lease was taken over while its pull is outstanding queues nothing and records nothing for a later notice', { timeout: 60_000 }, async (t) => {
+test('a server whose lease was taken over while its pull is outstanding queues nothing and records nothing for a later notice', { timeout: 60_000 }, async (t) => {
   const s = scratch(t, 'issue16-lease-');
   const b = makeHome(s, 'home', 'codex', { machine: 'mac-b', account: 'b-msg@example.com' });
   const google = fakeGoogle({ emptyWaitMs: 20 });
@@ -196,12 +196,12 @@ test('R5 a server whose lease was taken over while its pull is outstanding queue
   }
 });
 
-// R5: no wake from a process that does not hold the lease. Once another
+// No wake from a process that does not hold the lease. Once another
 // process holds it, the server queues nothing; when the lease comes back, it
 // wakes again. The leases and the waker's rounds (both setInterval) run on a
 // clock that the test moves (holdLeaseClock), so a process that stands still
 // does not make the intruder's renewal late.
-test('R5 a Codex tool server wakes only while its mailroom holds the lease', { timeout: 60_000 }, async (t) => {
+test('a Codex tool server wakes only while its mailroom holds the lease', { timeout: 60_000 }, async (t) => {
   holdLeaseClock(t);
   const s = scratch(t, 'issue16-lease-');
   const b = makeHome(s, 'home', 'codex', { machine: 'mac-b', account: 'b-msg@example.com' });

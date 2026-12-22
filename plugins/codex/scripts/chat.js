@@ -1,5 +1,5 @@
 // The Codex plugin's PreToolUse hook on the heyfleet tools whoami, send and
-// inbox (issue 43; design.md "Chat identity, routing and reply-to"). Which
+// inbox (docs/design.md "Chat identity, routing and reply-to"). Which
 // chat calls a tool comes only from the harness: this hook issues a one-time
 // ticket for the chat's session_id and puts it into the call's input
 // (updatedInput, chat_ticket), replacing any chat_ticket the caller passed;

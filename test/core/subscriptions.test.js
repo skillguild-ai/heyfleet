@@ -1,7 +1,6 @@
-// Tests for core/subscriptions.js (issue 12, review round 1, finding 2:
-// "reuse them when they match needs the full topic"): subscriptionProblems,
-// the one full check of an existing subscription.
-// Written from work/issue-12-setup/interface-round2.md section 2, not from the
+// Tests for core/subscriptions.js: subscriptionProblems, the one full check of
+// an existing subscription, its full topic included.
+// Written from the public interface, not from the
 // code. Subscriptions are in Google's shape (projects.subscriptions REST
 // resource); a pull subscription comes back with pushConfig: {}.
 
@@ -69,7 +68,7 @@ describe('subscriptionProblems: a right subscription gives []', () => {
   });
 });
 
-describe('subscriptionProblems: each wrong thing is named (review finding 2)', () => {
+describe('subscriptionProblems: each wrong thing is named', () => {
   const cases = [
     ['topic in another project', { topic: `projects/other-project/topics/messages` }, 'topic'],
     ['another topic in the project', { topic: `projects/${P}/topics/directory` }, 'topic'],

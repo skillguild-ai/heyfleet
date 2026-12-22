@@ -1,28 +1,28 @@
-// Tests for the Orca bots' tool server (issue 17.1): plugins/orca/bin/server.js
+// Tests for the Orca bots' tool server: plugins/orca/bin/server.js
 // startOrcaToolServer({ home, env, orca, input, output, submitTimeoutMs }).
-// Requirement: work/issue-17-orca-plugin/interface.md
-//   D2 every existing Orca bot holds <bot>/home under orca-home:<bot>; inbox
-//      from the chat `orca bot chats` marks home: true reads that bot's home
-//      notices;
-//   D3 identity from Orca only: the Home Chat reports <bot>/home and another
-//      chat name is refused; another own chat sets <bot>/<name> once, and
-//      `home` or no chat name is refused there; another bot name is refused;
-//      a worker, a chat id the listing does not show, or no
-//      ORCA_AGENT_SESSION_ID: no identity (whoami reports none and sets none,
-//      inbox refused and consumes nothing, send only with from and reply_to);
-//   AC11 the four tools; identity from ORCA_AGENT_SESSION_ID and the orca seam
-//      only, any chat_ticket, chat id or identity field in the arguments
-//      ignored; two own chats at once each read only their own notices;
-//   AC12 the tool server never takes the mailroom lease and never talks to
-//      Google; a send writes the outbox and waits for the mailroom.
-// Spec: specs/harness-plugins/spec.md "Orca plugin is Orca's mailroom"
+// Requirement:
+//   - every existing Orca bot holds <bot>/home under orca-home:<bot>; inbox
+//     from the chat `orca bot chats` marks home: true reads that bot's home
+//     notices;
+//   - identity from Orca only: the Home Chat reports <bot>/home and another
+//     chat name is refused; another own chat sets <bot>/<name> once, and
+//     `home` or no chat name is refused there; another bot name is refused;
+//     a worker, a chat id the listing does not show, or no
+//     ORCA_AGENT_SESSION_ID: no identity (whoami reports none and sets none,
+//     inbox refused and consumes nothing, send only with from and reply_to);
+//   - the four tools; identity from ORCA_AGENT_SESSION_ID and the orca seam
+//     only, any chat_ticket, chat id or identity field in the arguments
+//     ignored; two own chats at once each read only their own notices;
+//   - the tool server never takes the mailroom lease and never talks to
+//     Google; a send writes the outbox and waits for the mailroom.
+// Spec: openspec/specs/harness-plugins/spec.md "Orca plugin is Orca's mailroom"
 //   (scenarios "Worker of an Orca bot", "Orca bot sends"), "The same tools
-//   everywhere"; specs/identity-and-friends/spec.md "A chat's identity, set
+//   everywhere"; openspec/specs/identity-and-friends/spec.md "A chat's identity, set
 //   once with whoami".
 //
 // The home has identity A (helpers orcaStore with identity), B and C friends,
 // notices stored through receiveBatch; the home rows are written with core
-// setChat as the mailroom's syncHomes leaves them (D2); the orca CLI is a
+// setChat as the mailroom's syncHomes leaves them; the orca CLI is a
 // stand-in (helpers fakeOrca). Several servers run on one home at once, one
 // per Orca chat, as Orca runs one per chat.
 
@@ -40,7 +40,7 @@ import { MINUTE } from '../../core/helpers/messages.js';
 import { mcpStreams, mcpClient } from '../../core/helpers/mcp-client.js';
 import { fakeHolder } from '../../core/helpers/peers.js';
 import {
-  KB_ID, BF_ID, HOME_S, OWN_S, OWN2_S, WORKER_S, BF_S, PROJECT_S, UNKNOWN_S, TOOL_NAMES, WRAP,
+  KB_ID, HELPER_ID, HOME_S, OWN_S, OWN2_S, WORKER_S, HELPER_S, PROJECT_S, UNKNOWN_S, TOOL_NAMES, WRAP,
   makeBotFolder, psOf, chatsOf, botHome, ownChat, workerChat, fakeOrca, orcaStore, holdHome,
   leaseHolder, noticeRows, within, listTree,
 } from './helpers.js';
@@ -49,7 +49,7 @@ const ADDRESS = 'owner/mac-a/orca';
 const B_KB = 'owner/mac-b/codex/kb-b'; // B's card address (helpers/messages.js ADDRESS) and a bot
 const NOT_SET_UP = 'not set up: run heyfleet setup --harness orca';
 
-// A home set up for orca with kb and bot-father as Orca bots, notices seeded
+// A home set up for orca with kb and shop-helper as Orca bots, notices seeded
 // (real clock: the server reads Date.now), and the seed lease released, so no
 // one holds the lease.
 async function world(t, { seed = [], orcaOptions } = {}) {
@@ -58,22 +58,22 @@ async function world(t, { seed = [], orcaOptions } = {}) {
   const base = Date.now() - MINUTE;
   const ctx = orcaStore(s, home, { base, identity: true });
   const kb = makeBotFolder(home, 'kb', KB_ID);
-  const bf = makeBotFolder(home, 'bot-father', BF_ID);
+  const helper = makeBotFolder(home, 'shop-helper', HELPER_ID);
   holdHome(ctx.store, 'kb');
-  holdHome(ctx.store, 'bot-father');
+  holdHome(ctx.store, 'shop-helper');
   const made = seed.length ? await ctx.seed(seed, { now: base + 1000 }) : [];
   ctx.lease.release();
   const project = path.join(s.dir, 'projects', 'app');
   const kbChats = chatsOf('kb', [{ id: HOME_S, home: true }, { id: OWN_S, home: false }, { id: OWN2_S, home: false }]);
-  const bfChats = chatsOf('Bot Father', [{ id: BF_S, home: true }]);
+  const helperChats = chatsOf('Shop Helper', [{ id: HELPER_S, home: true }]);
   const fake = fakeOrca(
     orcaOptions ?? {
       ps: psOf([
         botHome(kb.path, 'kb', [ownChat(HOME_S), ownChat(OWN_S), ownChat(OWN2_S), workerChat(WORKER_S)]),
-        botHome(bf.path, 'Bot Father', [ownChat(BF_S)]),
+        botHome(helper.path, 'Shop Helper', [ownChat(HELPER_S)]),
         { path: project, botHome: false, bot: null, agents: [ownChat(PROJECT_S)] },
       ]),
-      chats: { [KB_ID]: kbChats, kb: kbChats, [BF_ID]: bfChats, 'bot-father': bfChats },
+      chats: { [KB_ID]: kbChats, kb: kbChats, [HELPER_ID]: helperChats, 'shop-helper': helperChats },
     },
   );
   // One tool server for one Orca chat (env), closed when the test ends.
@@ -88,7 +88,7 @@ async function world(t, { seed = [], orcaOptions } = {}) {
     await client.initialize();
     return client;
   };
-  return { s, home, ctx, store: ctx.store, kb, bf, fake, made, serve };
+  return { s, home, ctx, store: ctx.store, kb, helper, fake, made, serve };
 }
 
 const chatEnv = (id) => ({ PATH: '/usr/bin:/bin', ORCA_AGENT_SESSION_ID: id });
@@ -96,7 +96,7 @@ const textOf = (result) => result.content.map((c) => c.text).join('');
 
 // ------------------------------------------------------------ not set up, the tools
 
-test('AC11 the four tools are listed; not set up, each call answers the setup line as an error and nothing is created', { timeout: 30_000 }, async (t) => {
+test('the four tools are listed; not set up, each call answers the setup line as an error and nothing is created', { timeout: 30_000 }, async (t) => {
   const s = scratch(t, 'orca-srv-');
   const home = path.join(s.dir, 'bare');
   fs.mkdirSync(home);
@@ -122,7 +122,7 @@ test('AC11 the four tools are listed; not set up, each call answers the setup li
   assert.deepEqual(client.checkOnlyJsonLines(), [], 'only MCP on the output');
 });
 
-test('AC11 set up: the same four tools as Claude Code and Codex', { timeout: 30_000 }, async (t) => {
+test('set up: the same four tools as Claude Code and Codex', { timeout: 30_000 }, async (t) => {
   const w = await world(t);
   const client = await w.serve(chatEnv(HOME_S));
   assert.deepEqual((await client.request('tools/list')).result.tools.map((x) => x.name).sort(), TOOL_NAMES);
@@ -130,7 +130,7 @@ test('AC11 set up: the same four tools as Claude Code and Codex', { timeout: 30_
 
 // ------------------------------------------------------------ the Home Chat
 
-test('AC11/D3 the Home Chat of kb is kb/home without whoami; whoami with kb reports it; another chat name or bot is refused', { timeout: 30_000 }, async (t) => {
+test('the Home Chat of kb is kb/home without whoami; whoami with kb reports it; another chat name or bot is refused', { timeout: 30_000 }, async (t) => {
   const w = await world(t);
   const home = await w.serve(chatEnv(HOME_S));
 
@@ -147,28 +147,26 @@ test('AC11/D3 the Home Chat of kb is kb/home without whoami; whoami with kb repo
     assert.equal(r.isError, true, `refused: ${JSON.stringify(args)}: ${textOf(r)}`);
   }
   assert.deepEqual(chatIdentity(w.store, 'orca-home:kb'), { bot: 'kb', name: 'home' }, 'kb/home stays with the fixed key');
-  assert.equal(chatIdentity(w.store, HOME_S), null, 'no row under the Home Chat\'s own id (D2)');
+  assert.equal(chatIdentity(w.store, HOME_S), null, 'no row under the Home Chat\'s own id');
   assert.equal(chatIdentity(w.store, 'orca-home:ops'), null);
 });
 
-// Round 3 (group 29): the default fallback is now main. An older config.json
-// with only botFather bot-father must still make bot-father the fallback.
-test('D2 with an older config.json (botFather bot-father) the fallback is bot-father: its Home Chat is bot-father/home and reads the notices for names nobody holds', { timeout: 30_000 }, async (t) => {
+// The default fallback is main; config.json names another.
+test('with fallback shop-helper in config.json its Home Chat is shop-helper/home and reads the notices for names nobody holds', { timeout: 30_000 }, async (t) => {
   const w = await world(t, { seed: [{ n: 1, toBot: 'kx', body: 'for a bot nobody runs' }] });
   const configFile = path.join(w.home, '.heyfleet', 'orca', 'config.json');
   const config = JSON.parse(fs.readFileSync(configFile, 'utf8'));
-  delete config.fallback;
-  fs.writeFileSync(configFile, JSON.stringify({ ...config, botFather: 'bot-father' }, null, 2) + '\n');
-  const bf = await w.serve(chatEnv(BF_S));
-  assert.ok((await bf.text('whoami', {})).includes(`${ADDRESS}/bot-father/home`));
-  const read = await bf.text('inbox', {});
+  fs.writeFileSync(configFile, JSON.stringify({ ...config, fallback: 'shop-helper' }, null, 2) + '\n');
+  const helper = await w.serve(chatEnv(HELPER_S));
+  assert.ok((await helper.text('whoami', {})).includes(`${ADDRESS}/shop-helper/home`));
+  const read = await helper.text('inbox', {});
   assert.ok(read.includes('for a bot nobody runs'), read);
   assert.ok(read.includes('for kx'), `names the addressee: ${read}`);
 });
 
 // ------------------------------------------------------------ two own chats at once
 
-test('AC11 two own chats at once: one sets kb/review, the other is kb/home; each inbox returns only its own notices', { timeout: 30_000 }, async (t) => {
+test('two own chats at once: one sets kb/review, the other is kb/home; each inbox returns only its own notices', { timeout: 30_000 }, async (t) => {
   const w = await world(t, {
     seed: [
       { n: 1, toBot: 'kb', toChat: 'review', body: 'for the review chat' },
@@ -197,7 +195,7 @@ test('AC11 two own chats at once: one sets kb/review, the other is kb/home; each
   assert.ok(!(await review.text('inbox', {})).includes('for the review chat'), 'read once');
 });
 
-test('AC11/D3 a chat that holds kb/review asking for kb/other or another bot is refused and keeps kb/review', { timeout: 30_000 }, async (t) => {
+test('a chat that holds kb/review asking for kb/other or another bot is refused and keeps kb/review', { timeout: 30_000 }, async (t) => {
   const w = await world(t);
   const review = await w.serve(chatEnv(OWN_S));
   assert.notEqual((await review.call('whoami', { bot: 'kb', chat: 'review' })).isError, true);
@@ -208,10 +206,10 @@ test('AC11/D3 a chat that holds kb/review asking for kb/other or another bot is 
   assert.deepEqual(chatIdentity(w.store, OWN_S), { bot: 'kb', name: 'review' });
 });
 
-test('D3 an own chat with no name yet: whoami with no chat name, with home, or with another bot is refused and sets nothing', { timeout: 30_000 }, async (t) => {
+test('an own chat with no name yet: whoami with no chat name, with home, or with another bot is refused and sets nothing', { timeout: 30_000 }, async (t) => {
   const w = await world(t, { seed: [{ n: 1, toBot: 'kb', body: 'home only' }] });
   const own = await w.serve(chatEnv(OWN2_S));
-  for (const args of [{ bot: 'kb' }, { bot: 'kb', chat: 'home' }, { bot: 'ops', chat: 'review' }, { bot: 'bot-father', chat: 'x' }]) {
+  for (const args of [{ bot: 'kb' }, { bot: 'kb', chat: 'home' }, { bot: 'ops', chat: 'review' }, { bot: 'shop-helper', chat: 'x' }]) {
     const r = await own.call('whoami', args);
     assert.equal(r.isError, true, `refused: ${JSON.stringify(args)}: ${textOf(r)}`);
   }
@@ -224,7 +222,7 @@ test('D3 an own chat with no name yet: whoami with no chat name, with home, or w
 
 // ------------------------------------------------------------ identity from Orca only
 
-test('AC11 a chat_ticket, chat id or identity field in the arguments is ignored', { timeout: 30_000 }, async (t) => {
+test('a chat_ticket, chat id or identity field in the arguments is ignored', { timeout: 30_000 }, async (t) => {
   const w = await world(t, {
     seed: [
       { n: 1, toBot: 'kb', toChat: 'review', body: 'for the review chat' },
@@ -256,7 +254,7 @@ test('AC11 a chat_ticket, chat id or identity field in the arguments is ignored'
 // ------------------------------------------------------------ workers and chats with no identity
 
 // Spec scenario "Worker of an Orca bot".
-test('AC11/D3 a worker of kb: whoami with kb refused (no identity, none set), inbox refused and consumes nothing, send only with from and reply_to', { timeout: 30_000 }, async (t) => {
+test('a worker of kb: whoami with kb refused (no identity, none set), inbox refused and consumes nothing, send only with from and reply_to', { timeout: 30_000 }, async (t) => {
   const w = await world(t, { seed: [{ n: 1, toBot: 'kb', body: 'for kb home' }] });
   const worker = await w.serve(chatEnv(WORKER_S));
 
@@ -285,7 +283,7 @@ test('AC11/D3 a worker of kb: whoami with kb refused (no identity, none set), in
   );
 });
 
-test('D3 no identity: no ORCA_AGENT_SESSION_ID, a chat id worktree ps does not show, a chat outside a bot home, or an orca that fails', { timeout: 60_000 }, async (t) => {
+test('no identity: no ORCA_AGENT_SESSION_ID, a chat id worktree ps does not show, a chat outside a bot home, or an orca that fails', { timeout: 60_000 }, async (t) => {
   const cases = [
     ['no ORCA_AGENT_SESSION_ID', { PATH: '/usr/bin:/bin' }, {}],
     ['a chat id not listed', chatEnv(UNKNOWN_S), {}],
@@ -304,8 +302,8 @@ test('D3 no identity: no ORCA_AGENT_SESSION_ID, a chat id worktree ps does not s
       assert.equal(listUnread(w.store, { chat: 'orca-home:kb' }).length, 1, 'nothing consumed');
       const rows = w.store.db.prepare('SELECT chat_id, bot, name FROM chats ORDER BY chat_id').all().map((r) => ({ ...r }));
       assert.deepEqual(rows, [
-        { chat_id: 'orca-home:bot-father', bot: 'bot-father', name: 'home' },
         { chat_id: 'orca-home:kb', bot: 'kb', name: 'home' },
+        { chat_id: 'orca-home:shop-helper', bot: 'shop-helper', name: 'home' },
       ], 'no chat row added or moved');
       const noReply = await chat.call('send', { from: 'kb', to: B_KB, body: 'done' });
       assert.equal(noReply.isError, true);
@@ -316,9 +314,9 @@ test('D3 no identity: no ORCA_AGENT_SESSION_ID, a chat id worktree ps does not s
   }
 });
 
-// ------------------------------------------------------------ AC12: the lease and the outbox
+// ------------------------------------------------------------ the lease and the outbox
 
-test('AC12 the tool server never takes the lease: a send waits for the Orca mailroom, then publishes through it', { timeout: 30_000 }, async (t) => {
+test('the tool server never takes the lease: a send waits for the Orca mailroom, then publishes through it', { timeout: 30_000 }, async (t) => {
   const w = await world(t);
   const home = await w.serve(chatEnv(HOME_S), { submitTimeoutMs: 300 });
   assert.equal(leaseHolder(w.store), null, 'set-up: no one holds the lease');

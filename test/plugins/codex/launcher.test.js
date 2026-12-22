@@ -1,11 +1,11 @@
-// Tests for issue 16.1, the Codex plugin's launcher:
+// Tests of the Codex plugin's launcher:
 // plugins/codex/scripts/run-node.sh <script> [args...].
-// Requirement: work/issue-16-codex/interface.md R7: runs the script with the
+// Requirement: runs the script with the
 //   first Node whose major version is 26 or more, trying every `node` on PATH
 //   in PATH order (then Homebrew's, then /usr/local/bin's); passes args,
 //   stdin, stdout and the exit code through; works whatever the current
-//   folder is. R8: works from an unrelated folder.
-// Spec: package.json engines (node >=26); specs/harness-plugins/spec.md "One
+//   folder is, also from an unrelated folder.
+// Spec: package.json engines (node >=26); openspec/specs/harness-plugins/spec.md "One
 //   native plugin per harness" (starts from its own install folder).
 //
 // Fake `node` programs are shell scripts in a scratch folder, put before the
@@ -96,7 +96,7 @@ function run(s, { pathDirs, args, input = '', exitWith = 0 }) {
 
 const posixOnly = { skip: process.platform === 'win32', timeout: 30_000 };
 
-test('R7 a node 24 first on PATH is skipped; the script runs on the real Node with args, stdin and stdout passed', posixOnly, (t) => {
+test('a node 24 first on PATH is skipped; the script runs on the real Node with args, stdin and stdout passed', posixOnly, (t) => {
   assert.ok(REAL_MAJOR >= 26, `set-up: the test runs on Node 26 or later (got ${process.version})`);
   const s = scratch(t, 'issue16-launch-');
   const old = fakeNode(s, 'old-node', '24.3.0');
@@ -111,7 +111,7 @@ test('R7 a node 24 first on PATH is skipped; the script runs on the real Node wi
   assert.equal(fs.realpathSync(out.cwd), r.cwd, 'the current folder is kept');
 });
 
-test('R7 the exit code of the script passes through', posixOnly, (t) => {
+test('the exit code of the script passes through', posixOnly, (t) => {
   const s = scratch(t, 'issue16-launch-');
   const old = fakeNode(s, 'old-node', '24.3.0');
   const script = echoScript(s);
@@ -122,7 +122,7 @@ test('R7 the exit code of the script passes through', posixOnly, (t) => {
   }
 });
 
-test('R7 PATH order: a node 25 is skipped, and the first node of 26 or more is used, not a later one', posixOnly, (t) => {
+test('PATH order: a node 25 is skipped, and the first node of 26 or more is used, not a later one', posixOnly, (t) => {
   const s = scratch(t, 'issue16-launch-');
   const v25 = fakeNode(s, 'node-25', '25.9.9');
   const first = fakeNode(s, 'node-26-first', '26.0.0', { mark: 'first' });
@@ -140,7 +140,7 @@ test('R7 PATH order: a node 25 is skipped, and the first node of 26 or more is u
   assert.equal(JSON.parse(r2.stdout).mark, 'second');
 });
 
-test('R7/R8 a script given by a path relative to the current folder runs from that folder', posixOnly, (t) => {
+test('a script given by a path relative to the current folder runs from that folder', posixOnly, (t) => {
   const s = scratch(t, 'issue16-launch-');
   const script = echoScript(s);
   const cwd = path.dirname(script);

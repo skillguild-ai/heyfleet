@@ -1,12 +1,9 @@
-// Tests for the issue 14 review round, R1: the lease at the network boundary.
-// Interface: work/issue-14-tools/interface-round2.md R1 (core/pinned.js pin
-//   and bindPubSub; every mailroom path uses it, so an old holder paused
-//   anywhere before a request reaches no fetch).
-// Review: work/review-pr-38/review.md, first must-fix: "I paused access-token
-//   lookup, let another holder take over and verified the old lease was lost.
-//   Resuming still reached fetch for a directory pull, a notice publish and a
-//   card publish. A separate takeover during directory acknowledgement also
-//   let the ack through."
+// Tests of the lease at the network boundary (core/pinned.js pin and
+// bindPubSub): every mailroom path uses it, so an old holder paused anywhere
+// before a request reaches no fetch. The case they stop: access-token lookup
+// is paused, another holder takes over and the old lease is lost; on resuming,
+// a directory pull, a notice publish, a card publish or a directory
+// acknowledgement of the old holder would still reach fetch.
 //
 // The Pub/Sub client is the real one (core/pubsub.js createPubSub) against a
 // local server on 127.0.0.1 that counts requests (helpers/google-http.js). The
@@ -31,7 +28,7 @@ const lostError = () => leaseLostError();
 
 // ------------------------------------------------------------ pin
 
-test('R1 pin: a lease that is not held throws HEYFLEET_LEASE_LOST at once', T, async (t) => {
+test('pin: a lease that is not held throws HEYFLEET_LEASE_LOST at once', T, async (t) => {
   const never = setup(t, { prefix: 'issue14-pin-', acquire: false });
   assert.throws(() => pin(never.lease), leaseLost);
 
@@ -40,7 +37,7 @@ test('R1 pin: a lease that is not held throws HEYFLEET_LEASE_LOST at once', T, a
   assert.throws(() => pin(ctx.lease), leaseLost, 'taken over before pin');
 });
 
-test('R1 pin: stillMine passes while the lease is held under the pinned generation, and throws after a take-over', T, async (t) => {
+test('pin: stillMine passes while the lease is held under the pinned generation, and throws after a take-over', T, async (t) => {
   const ctx = setup(t, { prefix: 'issue14-pin-' });
   const stillMine = pin(ctx.lease);
   assert.equal(typeof stillMine, 'function');
@@ -50,7 +47,7 @@ test('R1 pin: stillMine passes while the lease is held under the pinned generati
   assert.throws(() => stillMine(), leaseLost);
 });
 
-test('R1 pin: stillMine throws once the same Lease object took the lease again under a new generation', T, async (t) => {
+test('pin: stillMine throws once the same Lease object took the lease again under a new generation', T, async (t) => {
   const ctx = setup(t, { prefix: 'issue14-pin-' });
   const stillMine = pin(ctx.lease);
   await loseAndRetake(ctx.s, ctx.file, ctx.lease);
@@ -102,13 +99,13 @@ const OPS = [
   }],
 ];
 
-test('R1 bindPubSub gives publish, pull, acknowledge and seek', () => {
+test('bindPubSub gives publish, pull, acknowledge and seek', () => {
   const bound = bindPubSub(recordingClient(), () => {});
   for (const op of ['publish', 'pull', 'acknowledge', 'seek']) assert.equal(typeof bound[op], 'function', op);
 });
 
 for (const [op, call, checkArgs] of OPS) {
-  test(`R1 bindPubSub ${op}: stillMine first, then the client's method with a guard that runs stillMine`, async () => {
+  test(`bindPubSub ${op}: stillMine first, then the client's method with a guard that runs stillMine`, async () => {
     const events = [];
     const client = recordingClient(events);
     const stillMine = () => events.push('stillMine');
@@ -122,13 +119,13 @@ for (const [op, call, checkArgs] of OPS) {
     if (op === 'pull') assert.deepEqual(out, [{ ackId: 'ack-1' }], 'the answer is passed back');
   });
 
-  test(`R1 bindPubSub ${op}: a lost lease throws HEYFLEET_LEASE_LOST and the client is not called`, async () => {
+  test(`bindPubSub ${op}: a lost lease throws HEYFLEET_LEASE_LOST and the client is not called`, async () => {
     const client = recordingClient();
     await assert.rejects(call(bindPubSub(client, () => { throw lostError(); })), leaseLost);
     assert.equal(client.calls.length, 0);
   });
 
-  test(`R1 bindPubSub ${op}: a lease lost after the call began stops it at the guard`, async () => {
+  test(`bindPubSub ${op}: a lease lost after the call began stops it at the guard`, async () => {
     const events = [];
     const client = recordingClient(events);
     let n = 0;
@@ -141,7 +138,7 @@ for (const [op, call, checkArgs] of OPS) {
   });
 }
 
-test('R1 bindPubSub: with the caller\'s own guard, stillMine runs first, then the caller\'s guard', async () => {
+test('bindPubSub: with the caller\'s own guard, stillMine runs first, then the caller\'s guard', async () => {
   for (const [op, call] of [
     ['pull', (p, guard) => p.pull('dir-x', { guard })],
     ['acknowledge', (p, guard) => p.acknowledge('dir-x', ['ack-1'], { guard })],
@@ -167,7 +164,7 @@ test('R1 bindPubSub: with the caller\'s own guard, stillMine runs first, then th
   }
 });
 
-// ------------------------------------------------------------ R1 at the network boundary
+// ------------------------------------------------------------ at the network boundary
 
 // Starts `work()`, waits until the access-token lookup number `at` has begun,
 // lets another holder take the lease over, then lets the lookup go on.
@@ -182,7 +179,7 @@ async function takeOverDuringToken(ctx, tokens, at, work) {
   return { running }; // wrapped: an async function would adopt the promise
 }
 
-test('R1 review reproduction: a take-over during the token lookup of a directory pull: no pull reaches Google, LEASE_LOST', T, async (t) => {
+test('a take-over during the token lookup of a directory pull: no pull reaches Google, LEASE_LOST', T, async (t) => {
   const ctx = setup(t, { prefix: 'issue14-r1-' });
   const google = await localGoogle(t);
   const tokens = pausableTokens();
@@ -197,7 +194,7 @@ test('R1 review reproduction: a take-over during the token lookup of a directory
   assert.equal(google.requests.length, 0);
 });
 
-test('R1 review reproduction: a take-over during the token lookup of a directory acknowledgement: no ack reaches Google, LEASE_LOST', T, async (t) => {
+test('a take-over during the token lookup of a directory acknowledgement: no ack reaches Google, LEASE_LOST', T, async (t) => {
   const ctx = setup(t, { prefix: 'issue14-r1-' });
   const { data, attributes } = cardOf(B);
   const google = await localGoogle(t, { pulls: [{ receivedMessages: [received(1, { data, attributes })] }] });
@@ -213,7 +210,7 @@ test('R1 review reproduction: a take-over during the token lookup of a directory
   assert.equal(google.count('acknowledge'), 0, 'no acknowledge request reached the server');
 });
 
-test('R1 review reproduction: a take-over during the token lookup of a card publish: no publish reaches Google, LEASE_LOST', T, async (t) => {
+test('a take-over during the token lookup of a card publish: no publish reaches Google, LEASE_LOST', T, async (t) => {
   const ctx = setup(t, { prefix: 'issue14-r1-' });
   const google = await localGoogle(t);
   const tokens = pausableTokens();
@@ -226,7 +223,7 @@ test('R1 review reproduction: a take-over during the token lookup of a card publ
   assert.equal(google.count('publish'), 0, 'no publish request reached the server');
 });
 
-test('R1: a take-over during the token lookup of a card refresh: no publish reaches Google, LEASE_LOST', T, async (t) => {
+test('a take-over during the token lookup of a card refresh: no publish reaches Google, LEASE_LOST', T, async (t) => {
   const ctx = setup(t, { prefix: 'issue14-r1-' });
   const google = await localGoogle(t);
   const tokens = pausableTokens();
@@ -239,7 +236,7 @@ test('R1: a take-over during the token lookup of a card refresh: no publish reac
   assert.equal(google.count('publish'), 0, 'no publish request reached the server');
 });
 
-test('R1 review reproduction: a take-over during the token lookup of a notice publish: no publish reaches Google, LEASE_LOST', T, async (t) => {
+test('a take-over during the token lookup of a notice publish: no publish reaches Google, LEASE_LOST', T, async (t) => {
   const ctx = setup(t, { prefix: 'issue14-r1-' });
   befriendOn(ctx.store, A, B);
   const google = await localGoogle(t);
@@ -258,14 +255,14 @@ test('R1 review reproduction: a take-over during the token lookup of a notice pu
     requestId: hex(req(7)),
     kind: 'notice',
     created: NOW,
-    payload: { messageId: hex(mid(7)), to: hex(B.id), fromBot: 'kb-a', toBot: 'kb', toChat: '', replyTo: 'owner/mac-a/claude-code/kb-a/home', wake: false, body: 'checked', created: T0, expires: T0 + HOUR }, // issue 43: replyTo
+    payload: { messageId: hex(mid(7)), to: hex(B.id), fromBot: 'kb-a', toBot: 'kb', toChat: '', replyTo: 'owner/mac-a/claude-code/kb-a/home', wake: false, body: 'checked', created: T0, expires: T0 + HOUR },
   };
   const { running } = await takeOverDuringToken(ctx, tokens, 1, () => handler(row));
   await assert.rejects(running, leaseLost);
   assert.equal(google.count('publish'), 0, 'no publish request reached the server');
 });
 
-test('R1: a lease lost and taken again by the same Lease during a token lookup: the old pull reaches no server', T, async (t) => {
+test('a lease lost and taken again by the same Lease during a token lookup: the old pull reaches no server', T, async (t) => {
   const ctx = setup(t, { prefix: 'issue14-r1-' });
   const google = await localGoogle(t);
   const tokens = pausableTokens();

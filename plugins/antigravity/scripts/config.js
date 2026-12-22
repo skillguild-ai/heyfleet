@@ -1,4 +1,4 @@
-// Shared constants and config readers for the Antigravity plugin (issue 31).
+// Shared constants and config readers for the Antigravity plugin.
 // Every reader of the fallback goes through core/chats.js readFallback.
 
 import path from 'node:path';

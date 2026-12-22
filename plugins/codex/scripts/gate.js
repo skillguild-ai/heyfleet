@@ -1,5 +1,5 @@
-// Whether the Codex plugin may run here (design.md "Each plugin", Codex; the
-// Codex app spike of task 3). It is on only in the Codex app:
+// Whether the Codex plugin may run here (docs/design.md "Each plugin", Codex).
+// It is on only in the Codex app:
 //
 // - Everywhere: off when any ORCA_ variable is set (an Orca Codex chat, whose
 //   hooks see 14 ORCA_ names).

@@ -1,9 +1,9 @@
-// Tests for issue 173, the status bar item: plugins/orca/worker.mjs answers the
+// Tests of the status bar item for a Google login that ran out: plugins/orca/worker.mjs answers the
 // mailroom's `login` requests by host.call('statusBar.update', ...).
 //
 // Requirement: spec message-delivery "A Google login that ran out is shown" (in
 //   Orca the status bar item shows it while it lasts, and the plugin asks for no
-//   new access), and interface.md of issue 173 "Orca's status bar item".
+//   new access).
 //
 // Orca's host API and the child process are stand-ins, as in worker.test.js.
 

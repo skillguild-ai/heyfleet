@@ -1,19 +1,19 @@
-// Round 2 tests for one Orca mail from a terminal (review of PR 53):
+// More tests for one Orca mail from a terminal:
 // plugins/orca/lib/deliver.js deliverMail.
-// Requirement: work/issue-17-orca-plugin/interface-round2.md
-//   R4 a result that appears after timeoutMs is uncertain, even when the poll
-//      wakes after the deadline and finds a clean success or refusal
-//      (timeoutMs 560, pollMs 500, exit file at about 700 ms); delivered needs
-//      a messageId non-empty after trimming, refused an error.code non-empty
-//      after trimming; a blank one is uncertain.
-//   R5 (interface change) openTerminal may resolve { terminalId: null } or
-//      with no terminalId: the command was handed to a terminal but no id
-//      came back. deliverMail still waits up to timeoutMs, judges the result
-//      as usual, and never calls closeTerminal. openTerminal rejecting is
-//      still failed. A failure before openTerminal (the mail dir cannot be
-//      made or written) is failed, never a throw and never uncertain, and
-//      opens no terminal.
-// Spec: specs/harness-plugins/spec.md "Orca plugin is Orca's mailroom" (only
+// Requirement:
+//   - a result that appears after timeoutMs is uncertain, even when the poll
+//     wakes after the deadline and finds a clean success or refusal
+//     (timeoutMs 560, pollMs 500, exit file at about 700 ms); delivered needs
+//     a messageId non-empty after trimming, refused an error.code non-empty
+//     after trimming; a blank one is uncertain.
+//   - openTerminal may resolve { terminalId: null } or
+//     with no terminalId: the command was handed to a terminal but no id
+//     came back. deliverMail still waits up to timeoutMs, judges the result
+//     as usual, and never calls closeTerminal. openTerminal rejecting is
+//     still failed. A failure before openTerminal (the mail dir cannot be
+//     made or written) is failed, never a throw and never uncertain, and
+//     opens no terminal.
+// Spec: openspec/specs/harness-plugins/spec.md "Orca plugin is Orca's mailroom" (only
 //   a confirmed refusal releases; anything else, or nothing in 60 s, keeps
 //   the claim).
 //
@@ -37,7 +37,7 @@ const pick = (r) =>
 
 function world(t, orcaOptions = {}, termOptions = {}) {
   // Before scratch: clean-ups run in this order, and a fake orca that still
-  // starts (R5, no terminal id) writes in the folder that scratch removes.
+  // starts (no terminal id) writes in the folder that scratch removes.
   const term = terminals(t, termOptions);
   const s = scratch(t, 'orca-deliver2-');
   const botFolder = path.join(s.dir, 'home', '.orca', 'bots', 'kb');
@@ -53,13 +53,13 @@ function world(t, orcaOptions = {}, termOptions = {}) {
   return { s, botFolder, dir, fake, term, send };
 }
 
-// ------------------------------------------------------------ R4: the deadline
+// ------------------------------------------------------------ the deadline
 
 for (const [what, orcaOptions] of [
   ['a clean success', { stdout: OK('msg-late'), code: 0 }],
   ['a clean refusal', { stdout: REFUSED('runtime_error'), stderr: 'error: kb has no chat\n', code: 1 }],
 ]) {
-  test(`R4 ${what} that appears after timeoutMs, found by a poll that wakes after the deadline, is uncertain`, posixOnly, async (t) => {
+  test(`${what} that appears after timeoutMs, found by a poll that wakes after the deadline, is uncertain`, posixOnly, async (t) => {
     // The send ends at about 700 ms; the polls are at 500 and 1000 ms; the deadline is 560 ms.
     const w = world(t, { ...orcaOptions, sleepSeconds: 0.7 });
     const r = await w.send({ timeoutMs: 560, pollMs: 500 });
@@ -68,14 +68,14 @@ for (const [what, orcaOptions] of [
   });
 }
 
-// R4, an event loop that wakes late: openTerminal runs the command to its end,
+// An event loop that wakes late: openTerminal runs the command to its end,
 // then the clock passes the deadline before it resolves. deliverMail's first
 // look at the result comes after the deadline, with a clean success already
 // there: it must still be uncertain. The command is a real child, but Date.now()
-// is set by the test (issue 100): it stands still while the child runs, so the
+// is set by the test: it stands still while the child runs, so the
 // result is written inside timeoutMs however slow the child is, and then jumps
 // well past the deadline, as it reads after a loop that was blocked that long.
-test('R4 a clean success already written, but first seen after timeoutMs because the event loop woke late, is uncertain', posixOnly, async (t) => {
+test('a clean success already written, but first seen after timeoutMs because the event loop woke late, is uncertain', posixOnly, async (t) => {
   const w = world(t, { stdout: OK('msg-seen-late'), code: 0 });
   const timeoutMs = 300;
   let now = Date.now();
@@ -102,7 +102,7 @@ test('R4 a clean success already written, but first seen after timeoutMs because
   assert.deepEqual(closed, ['term-late'], 'the terminal it opened is closed');
 });
 
-// ------------------------------------------------------------ R4: blank fields
+// ------------------------------------------------------------ blank fields
 
 for (const [what, orcaOptions] of [
   ['exit 0 with a messageId of spaces', { stdout: OK('   '), code: 0 }],
@@ -110,7 +110,7 @@ for (const [what, orcaOptions] of [
   ['exit 1 with an error code of spaces', { stdout: REFUSED('  '), code: 1 }],
   ['exit 1 with an error code of a tab', { stdout: REFUSED('\t'), code: 1 }],
 ]) {
-  test(`R4 ${what} is uncertain`, posixOnly, async (t) => {
+  test(`${what} is uncertain`, posixOnly, async (t) => {
     const w = world(t, orcaOptions);
     const r = await w.send();
     assert.deepEqual(pick(r), { outcome: 'uncertain' });
@@ -118,10 +118,10 @@ for (const [what, orcaOptions] of [
   });
 }
 
-// ------------------------------------------------------------ R5: no terminal id came back
+// ------------------------------------------------------------ no terminal id came back
 
 for (const [label, noId] of [['{ terminalId: null }', true], ['no terminalId', 'missing']]) {
-  test(`R5 openTerminal resolves ${label}: the result is still judged (delivered, refused, or uncertain at the deadline), and closeTerminal is never called`, posixOnly, async (t) => {
+  test(`openTerminal resolves ${label}: the result is still judged (delivered, refused, or uncertain at the deadline), and closeTerminal is never called`, posixOnly, async (t) => {
     await t.test('delivered', async (st) => {
       const w = world(st, { stdout: OK('msg-noid'), code: 0 }, { noId });
       const r = await w.send({ chatId: OWN_S });
@@ -147,9 +147,9 @@ for (const [label, noId] of [['{ terminalId: null }', true], ['no terminalId', '
   });
 }
 
-// ------------------------------------------------------------ R5: failures before openTerminal
+// ------------------------------------------------------------ failures before openTerminal
 
-test('R5 a mail dir that cannot be made or written is failed, not a throw, and opens no terminal', posixOnly, async (t) => {
+test('a mail dir that cannot be made or written is failed, not a throw, and opens no terminal', posixOnly, async (t) => {
   const cases = [
     ['a file where the dir should be', (w) => {
       const file = path.join(w.s.dir, 'not-a-dir');

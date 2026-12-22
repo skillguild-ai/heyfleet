@@ -1,12 +1,12 @@
-// Tests for issue 57 (task 29.1 & 29.2) in the Claude Code plugin:
-// - 29.1: whoami with `name` through chatHook + tool server; disagreeing `name`
+// Tests of a chat's name and of the fallback in the Claude Code plugin:
+// - whoami with `name` through chatHook + tool server; disagreeing `name`
 //   and `bot` refused.
-// - 29.2: promptHook, waiter, and tool server read the fallback from core's
-//   readFallback: default 'main', legacy config.json with only botFather
-//   ('bot-father'), fallback ('triage') winning over old botFather ('ops'),
-//   and live reload when config.json changes while the server and waiters run.
+// - promptHook, waiter, and tool server read the fallback from core's
+//   readFallback: default 'main', the name config.json gives instead of
+//   'main', and live reload when config.json changes while the server and
+//   waiters run.
 //
-// Written from issue-57.md, interface.md, openspec/specs/ and docs/design.md.
+// Written from openspec/specs/ and docs/design.md.
 
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
@@ -48,9 +48,9 @@ function writeConfig(ctx, patch) {
   fs.writeFileSync(file, JSON.stringify(config, null, 2) + '\n');
 }
 
-// ============================================================ 29.1
+// ============================================================ whoami with a name
 
-test('29.1 Claude Code: whoami with name "kb" through chatHook sets kb/home; disagreeing name and bot is refused', T, async (t) => {
+test('Claude Code: whoami with name "kb" through chatHook sets kb/home; disagreeing name and bot is refused', T, async (t) => {
   const { ctx, srv } = await world(t);
   const set = await textAs(ctx, srv, 'chat-1', 'whoami', { name: 'kb' });
   assert.ok(set.includes(`${PREFIX}/kb/home`), set);
@@ -61,51 +61,51 @@ test('29.1 Claude Code: whoami with name "kb" through chatHook sets kb/home; dis
   assert.ok(!refused.includes(`${PREFIX}/ops/home`) && !refused.includes(`${PREFIX}/qa/home`), refused);
 });
 
-// ============================================================ 29.2
+// ============================================================ the fallback
 
-test('29.2 Claude Code: unknown name routes to main/home by default (not bot-father/home)', T, async (t) => {
+test('Claude Code: unknown name routes to main/home by default (not helper/home)', T, async (t) => {
   const { ctx, srv, db, prompt, waiter } = await world(t);
   await whoamiAs(ctx, srv, 'chat-main', 'main');
-  await whoamiAs(ctx, srv, 'chat-bf', 'bot-father');
+  await whoamiAs(ctx, srv, 'chat-helper', 'helper');
 
   const body = 'BODY-default-main';
   await db.put({ bot: 'kx', wake: true, body });
 
   const wMain = waiter('chat-main', W1);
-  const wBf = waiter('chat-bf', W2);
+  const wHelper = waiter('chat-helper', W2);
   assert.deepEqual(await within(wMain, 5000, 'main/home waiter'), { code: 2, stderr: `${hintText('main', 1)}\n` });
-  assert.equal((await settlesWithin(wBf, 250)).settled, false, 'bot-father/home waiter does not wake');
-  assert.equal(await prompt('chat-bf'), '', 'bot-father/home gets no hint');
+  assert.equal((await settlesWithin(wHelper, 250)).settled, false, 'helper/home waiter does not wake');
+  assert.equal(await prompt('chat-helper'), '', 'helper/home gets no hint');
 
-  assert.ok(!(await textAs(ctx, srv, 'chat-bf', 'inbox', {})).includes(body), 'bot-father/home reads nothing');
+  assert.ok(!(await textAs(ctx, srv, 'chat-helper', 'inbox', {})).includes(body), 'helper/home reads nothing');
   assert.ok((await textAs(ctx, srv, 'chat-main', 'inbox', {})).includes(body), 'main/home reads it');
 });
 
-test('29.2 Claude Code: old config with only botFather "bot-father" routes unknown name to bot-father/home', T, async (t) => {
-  const { ctx, srv, db, prompt, waiter } = await world(t, { config: { botFather: 'bot-father' } });
+test('Claude Code: config.json fallback "helper" routes unknown name to helper/home (not main/home)', T, async (t) => {
+  const { ctx, srv, db, prompt, waiter } = await world(t, { config: { fallback: 'helper' } });
   await whoamiAs(ctx, srv, 'chat-main', 'main');
-  await whoamiAs(ctx, srv, 'chat-bf', 'bot-father');
+  await whoamiAs(ctx, srv, 'chat-helper', 'helper');
 
-  const body = 'BODY-old-bot-father';
+  const body = 'BODY-helper';
   await db.put({ bot: 'kx', wake: true, body });
 
-  const wBf = waiter('chat-bf', W1);
+  const wHelper = waiter('chat-helper', W1);
   const wMain = waiter('chat-main', W2);
-  assert.deepEqual(await within(wBf, 5000, 'bot-father/home waiter'), { code: 2, stderr: `${hintText('bot-father', 1)}\n` });
+  assert.deepEqual(await within(wHelper, 5000, 'helper/home waiter'), { code: 2, stderr: `${hintText('helper', 1)}\n` });
   assert.equal((await settlesWithin(wMain, 250)).settled, false, 'main/home waiter does not wake');
   assert.equal(await prompt('chat-main'), '', 'main/home gets no hint');
 
   assert.ok(!(await textAs(ctx, srv, 'chat-main', 'inbox', {})).includes(body));
-  assert.ok((await textAs(ctx, srv, 'chat-bf', 'inbox', {})).includes(body));
+  assert.ok((await textAs(ctx, srv, 'chat-helper', 'inbox', {})).includes(body));
 });
 
-test('29.2 Claude Code: fallback "triage" wins over old botFather "ops" in promptHook, waiter, and inbox — and follows live change to "intake" while running', T, async (t) => {
-  const { ctx, srv, db, prompt, waiter } = await world(t, { config: { fallback: 'triage', botFather: 'ops' } });
+test('Claude Code: fallback "triage" gets unknown names in promptHook, waiter, and inbox, not "ops" — and follows live change to "intake" while running', T, async (t) => {
+  const { ctx, srv, db, prompt, waiter } = await world(t, { config: { fallback: 'triage' } });
   await whoamiAs(ctx, srv, 'chat-triage', 'triage');
   await whoamiAs(ctx, srv, 'chat-ops', 'ops');
   await whoamiAs(ctx, srv, 'chat-intake', 'intake');
 
-  // Phase 1: fallback is 'triage', old botFather is 'ops'
+  // Phase 1: fallback is 'triage'; 'ops' and 'intake' hold chats too
   const wTriage = waiter('chat-triage', W1);
   const wOps = waiter('chat-ops', W2);
   const wIntake = waiter('chat-intake', W3);
@@ -130,8 +130,8 @@ test('29.2 Claude Code: fallback "triage" wins over old botFather "ops" in promp
   assert.ok((await textAs(ctx, srv, 'chat-triage', 'inbox', {})).includes('BODY-phase-1-quiet'));
   assert.equal(db.stateOf(id1Off), 'read');
 
-  // Phase 2: live change of config.json fallback from 'triage' to 'intake' while botFather 'ops' stays
-  writeConfig(ctx, { fallback: 'intake', botFather: 'ops' });
+  // Phase 2: live change of config.json fallback from 'triage' to 'intake'
+  writeConfig(ctx, { fallback: 'intake' });
   const wTriage2 = waiter('chat-triage', W1);
   assert.equal((await settlesWithin(wTriage2, 200)).settled, false, 'triage/home waiter re-armed');
 
@@ -155,11 +155,11 @@ test('29.2 Claude Code: fallback "triage" wins over old botFather "ops" in promp
   assert.equal(await prompt('chat-intake'), promptHint('intake', 1));
 });
 
-// ============================================================ PR 58 review fix 2
+// ============================================================ the fallback under the write lock
 
-// Review point 2: Claude Code promptHook reads config.json fallback UNDER the
+// Claude Code promptHook reads config.json fallback UNDER the
 // SQLite write lock, so a config rewrite while waiting on the lock is observed.
-test('PR58-R2 Claude Code prompt hook reads fallback under the SQLite write lock: config change while waiting gives chat-ops no hint and chat-triage the hint', { timeout: 30_000 }, async (t) => {
+test('Claude Code prompt hook reads fallback under the SQLite write lock: config change while waiting gives chat-ops no hint and chat-triage the hint', { timeout: 30_000 }, async (t) => {
   const { ctx, srv, db } = await world(t, { config: { fallback: 'ops' } });
   await whoamiAs(ctx, srv, 'chat-ops', 'ops');
   await whoamiAs(ctx, srv, 'chat-triage', 'triage');

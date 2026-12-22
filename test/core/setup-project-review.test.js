@@ -1,4 +1,4 @@
-// Independent acceptance tests for PR 125 review fixes on issue 120:
+// Independent tests of the project that setup keeps and doctor checks:
 //   1. Every retry advice printed by `setup` keeps the `--project` the user
 //      gave (and any topic flags), including:
 //      (a) interrupted `config.json` write (renameSync ENOSPC),
@@ -194,7 +194,7 @@ function assertFinalStateOnProject(
 
 // ============================================================ Requirement 1
 
-describe('PR 125 review 1: every setup retry advice keeps --project (and topic flags) and executes cleanly', { skip: SKIP }, () => {
+describe('every setup retry advice keeps --project (and topic flags) and executes cleanly', { skip: SKIP }, () => {
   test('1(a) interrupted config.json write (ENOSPC on renameSync) keeps --project and topic flags in CLI retry advice and retrying completes on proj-b', async (t) => {
     const cases = [
       {
@@ -488,7 +488,7 @@ describe('PR 125 review 1: every setup retry advice keeps --project (and topic f
     }
   });
 
-  test('1 positive contrast: Phase 2 failure on saved proj-a WITHOUT --project retries onto saved proj-a and never gcloud active project', async (t) => {
+  test('positive contrast: Phase 2 failure on saved proj-a WITHOUT --project retries onto saved proj-a and never gcloud active project', async (t) => {
     await t.test('denied inbox create while changing --messages-topic on saved proj-a', async (st) => {
       const w = world(st);
       const first = await cli(w, ['setup', '--harness', 'codex', '--project', 'proj-a']);
@@ -583,7 +583,7 @@ describe('PR 125 review 1: every setup retry advice keeps --project (and topic f
 
 // ============================================================ Requirement 2
 
-describe('PR 125 review 2: doctor distinguishes unsupported saved project IDs from missing project', { skip: SKIP }, () => {
+describe('doctor distinguishes unsupported saved project IDs from missing project', { skip: SKIP }, () => {
   const UNSUPPORTED_PROJECTS = [
     ['legacy domain-scoped ID', 'example.com:legacy-id'],
     ['slash', 'bad/id'],
@@ -592,7 +592,7 @@ describe('PR 125 review 2: doctor distinguishes unsupported saved project IDs fr
     ['trailing hyphen', 'abcdef-'],
   ];
 
-  test('2 unsupported saved project ID with account present fails config check as unsupported (not missing) with zero Pub/Sub calls', async (t) => {
+  test('unsupported saved project ID with account present fails config check as unsupported (not missing) with zero Pub/Sub calls', async (t) => {
     for (const [label, badProject] of UNSUPPORTED_PROJECTS) {
       await t.test(label, async (st) => {
         const w = world(st);
@@ -635,7 +635,7 @@ describe('PR 125 review 2: doctor distinguishes unsupported saved project IDs fr
     }
   });
 
-  test('2 CLI doctor reports legacy domain-scoped project ID as unsupported (not missing) with exit 1 and zero Pub/Sub calls', async (t) => {
+  test('CLI doctor reports legacy domain-scoped project ID as unsupported (not missing) with exit 1 and zero Pub/Sub calls', async (t) => {
     const w = world(t);
     assert.equal((await cli(w, ['setup', '--harness', 'codex', '--project', 'proj-a'])).code, 0);
 
@@ -658,7 +658,7 @@ describe('PR 125 review 2: doctor distinguishes unsupported saved project IDs fr
     assert.doesNotMatch(configLine, /has no project|\bno project\b|\bmissing\b/i, configLine);
   });
 
-  test('2 positive contrast: omitted or empty project still reports missing, and valid proj-a passes doctor', async (t) => {
+  test('positive contrast: omitted or empty project still reports missing, and valid proj-a passes doctor', async (t) => {
     for (const [label, mutate] of [
       ['omitted project key', (cfg) => { delete cfg.project; }],
       ['empty string project', (cfg) => { cfg.project = ''; }],

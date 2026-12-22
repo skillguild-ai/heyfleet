@@ -1,15 +1,14 @@
-// Tests for issue #9.3 (first half): the lease with generation.
-// Spec: design.md "Mailroom: one per identity" (lease bullet): one row
+// Tests of core/lease.js: the lease with generation.
+// Spec: docs/design.md "Mailroom: one per identity" (lease bullet): one row
 //   holder, generation, heartbeat; taken in one transaction
 //   (UPDATE ... SET holder = me, generation = generation + 1 WHERE heartbeat
 //   < now - 45 s); renewed every 15 s on its own timer, only while the
 //   generation is still its own; before every commit and acknowledgement the
 //   holder checks the generation; a paused holder that resumes after a
 //   takeover does nothing.
-// specs/message-delivery/spec.md "One mailroom per identity": scenarios
+// openspec/specs/message-delivery/spec.md "One mailroom per identity": scenarios
 //   "Two chats open" (only one at a time) and "Paused mailroom wakes up late"
 //   (the first SHALL NOT commit or acknowledge anything more).
-// Interface: work/issue-9-store/interface.md, core/lease.js.
 // Timings: takeoverMs and renewMs are set short (hundreds of ms) in place of
 // 45 s and 15 s. Cross-process cases run real child processes
 // (helpers/worker.js); the parent reads the store as a third party.
@@ -72,7 +71,7 @@ async function takenOverPair(s) {
 
 // ---- one process ----
 
-// interface: before tryAcquire, held is false and generation is null.
+// before tryAcquire, held is false and generation is null.
 test('a new Lease holds nothing yet', (t) => {
   const s = scratch(t);
   const lease = new Lease(open(s), { holder: 'A', takeoverMs: TAKEOVER, renewMs: RENEW });
@@ -80,7 +79,7 @@ test('a new Lease holds nothing yet', (t) => {
   assert.equal(lease.generation, null);
 });
 
-// interface: a fresh store has no holder, so the first tryAcquire wins; it takes generation + 1.
+// a fresh store has no holder, so the first tryAcquire wins; it takes generation + 1.
 test('the first tryAcquire on a fresh store wins and takes the next generation', (t) => {
   const s = scratch(t);
   const store = open(s);
@@ -94,7 +93,7 @@ test('the first tryAcquire on a fresh store wins and takes the next generation',
   assert.equal(lease.check(), true);
 });
 
-// interface: commit runs fn(store) and returns its value.
+// commit runs fn(store) and returns its value.
 test('commit runs fn with the store and returns its value', (t) => {
   const s = scratch(t);
   const store = open(s);
@@ -112,7 +111,7 @@ test('commit runs fn with the store and returns its value', (t) => {
   assert.deepEqual(store.auditLog().map((e) => e.id), ['committed']);
 });
 
-// interface: if fn throws, the transaction is rolled back and the error rethrown.
+// if fn throws, the transaction is rolled back and the error rethrown.
 test('commit rolls back everything fn wrote when fn throws', (t) => {
   const s = scratch(t);
   const store = open(s);
@@ -133,7 +132,7 @@ test('commit rolls back everything fn wrote when fn throws', (t) => {
   assert.deepEqual(store.auditLog().map((e) => e.id), ['after'], 'the next commit works');
 });
 
-// interface: ack(fn) returns await fn() while held.
+// ack(fn) returns await fn() while held.
 test('ack runs fn and returns its value while the lease is held', async (t) => {
   const s = scratch(t);
   const lease = new Lease(open(s), { holder: 'A', takeoverMs: TAKEOVER, renewMs: RENEW });
@@ -142,7 +141,7 @@ test('ack runs fn and returns its value while the lease is held', async (t) => {
   assert.equal(await lease.ack(async () => 'acked'), 'acked');
 });
 
-// interface: commit with a lost lease does not call fn, writes nothing, throws HEYFLEET_LEASE_LOST.
+// commit with a lost lease does not call fn, writes nothing, throws HEYFLEET_LEASE_LOST.
 test('commit after a take-over does not call fn and throws HEYFLEET_LEASE_LOST', async (t) => {
   const s = scratch(t);
   const { storeB, a, lostA } = await takenOverPair(s);
@@ -157,7 +156,7 @@ test('commit after a take-over does not call fn and throws HEYFLEET_LEASE_LOST',
   assert.equal(lostA(), 1, 'onLost called once');
 });
 
-// interface: ack with a lost lease does not call fn and throws HEYFLEET_LEASE_LOST.
+// ack with a lost lease does not call fn and throws HEYFLEET_LEASE_LOST.
 test('ack after a take-over does not call fn and throws HEYFLEET_LEASE_LOST', async (t) => {
   const s = scratch(t);
   const { a, lostA } = await takenOverPair(s);
@@ -168,7 +167,7 @@ test('ack after a take-over does not call fn and throws HEYFLEET_LEASE_LOST', as
   assert.equal(lostA(), 1, 'onLost called once');
 });
 
-// interface: check() is true only while the stored generation is mine; false marks lost.
+// check() is true only while the stored generation is mine; false marks lost.
 test('check is false after a take-over and marks the lease lost', async (t) => {
   const s = scratch(t);
   const { a, b, lostA } = await takenOverPair(s);
@@ -181,7 +180,7 @@ test('check is false after a take-over and marks the lease lost', async (t) => {
   assert.equal(lostA(), 1, 'onLost still called only once');
 });
 
-// interface: once lost, tryAcquire may be called again; success means a new generation.
+// once lost, tryAcquire may be called again; success means a new generation.
 test('a lost lease can be taken again, with a new generation', async (t) => {
   const s = scratch(t);
   const { storeA, a, b } = await takenOverPair(s);
@@ -196,7 +195,7 @@ test('a lost lease can be taken again, with a new generation', async (t) => {
 
 // ---- several processes ----
 
-// message-delivery "Two chats open": only one holds it at a time. design.md:
+// message-delivery "Two chats open": only one holds it at a time. docs/design.md:
 // renewal on its own timer keeps it well past takeoverMs.
 test('while the holder renews, another process never gets the lease', async (t) => {
   const s = scratch(t);
@@ -245,7 +244,7 @@ test('after the holder is killed, another process takes over within about takeov
   assert.equal(storedGeneration(store), got.generation + 1);
 });
 
-// interface: release() lets another process take the lease at once.
+// release() lets another process take the lease at once.
 test('release lets another process take over at once', async (t) => {
   const s = scratch(t);
   const store = open(s);
@@ -260,7 +259,7 @@ test('release lets another process take over at once', async (t) => {
   assert.equal(bGot.generation, got.generation + 1);
 });
 
-// design.md: taken in one transaction; interface: tryAcquire is one atomic UPDATE.
+// docs/design.md: taken in one transaction; tryAcquire is one atomic UPDATE.
 async function race(s, store, n) {
   const racers = [];
   for (let i = 0; i < n; i++) racers.push(await holderProcess(s, store.file, `R${i}`));
@@ -294,8 +293,8 @@ test('processes racing for an expired lease: exactly one wins, generation +1', a
   assert.equal(stale.check(), false, 'the stale holder has lost it');
 });
 
-// message-delivery "Paused mailroom wakes up late"; design.md: a paused holder
-// that resumes after a takeover does nothing; interface: held false, onLost once.
+// message-delivery "Paused mailroom wakes up late"; docs/design.md: a paused holder
+// that resumes after a takeover does nothing; held false, onLost once.
 test('a paused holder that resumes after a take-over commits and acknowledges nothing',
   { skip: isWindows && 'SIGSTOP and SIGCONT do not exist on Windows' },
   async (t) => {
@@ -339,9 +338,9 @@ test('a paused holder that resumes after a take-over commits and acknowledges no
   },
 );
 
-// design.md lease bullet: the holder renews "only while the generation is still
-// its own"; interface: "When a renewal finds the generation changed, the lease
-// is lost" (held false, onLost once). A renews more slowly than B's take-over
+// docs/design.md lease bullet: the holder renews "only while the generation is still
+// its own"; when a renewal finds the generation changed, the lease
+// is lost (held false, onLost once). A renews more slowly than B's take-over
 // time, so B takes over between two of A's renewals. After that the test sends
 // A nothing (no commit, ack or check): only A's own renewal timer can find the
 // loss.
@@ -366,7 +365,7 @@ test('a holder whose renewal finds a new generation learns it lost, with no othe
 });
 
 // message-delivery "Paused mailroom wakes up late" and "Mailroom chat closed";
-// design.md: renew only while the generation is still its own. A stale holder
+// docs/design.md: renew only while the generation is still its own. A stale holder
 // that sits idle after it resumes must not keep the lease alive for anyone:
 // when the new holder B dies, a third process C takes over within about
 // takeoverMs. The test sends A nothing after it resumes, until the end.
@@ -404,7 +403,6 @@ test('a resumed stale holder does not keep a dead successor\'s lease alive',
   },
 );
 
-// Review of PR 25, finding 1; interface "Changes after the review round", item 1:
 // check() and ack() read the generation on the Lease's own connection, so an
 // open iterator on store.db (which pins an old SQLite snapshot) cannot hide a
 // take-over. A's renewMs is far above takeoverMs so that B can take over.

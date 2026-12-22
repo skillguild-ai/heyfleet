@@ -1,18 +1,18 @@
-// Tests for the review of PR 51, finding 1, in the Codex plugin: the Bot
-// Father name is read again while the waker and the tool server run, so the
-// hint, the wake and the inbox agree on the current Bot Father's home chat.
-// Requirement: work/issue-43-chat-identity/interface-review-fixes.md "1. Bot
-//   Father": wakeDue(store, { botFather }) and startWaker({ botFather }) take a
+// Tests of the fallback name in the Codex plugin: the
+// fallback name is read again while the waker and the tool server run, so the
+// hint, the wake and the inbox agree on the current fallback's home chat.
+// Requirement:
+//   wakeDue(store, { fallback }) and startWaker({ fallback }) take a
 //   string or a function of no arguments, called once per round;
 //   startCodexToolServer passes a function that reads
 //   ~/.heyfleet/codex/config.json each time; startToolServer reads config.json
-//   botFather at each tool call. Observable check there: chats hold boss/home
-//   and chief/home, the server starts with botFather boss, config.json is
+//   fallback at each tool call. Observable check: chats hold boss/home
+//   and chief/home, the server starts with fallback boss, config.json is
 //   rewritten to chief while it stays open, then a notice for an unknown bot
 //   is stored: chief/home's chat is woken and reads it, boss/home's is not and
 //   does not.
-// Spec: tasks.md 24.2; specs/message-delivery/spec.md "Routing on the
-//   receiving side" (Bot Father's fixed name recorded by setup).
+// Spec: openspec/specs/message-delivery/spec.md "Routing on the
+//   receiving side" (the fallback name recorded by setup).
 //
 // Expected chats and texts are written out from the requirement. Notices are
 // stored through receiveBatch (helpers codexStore); chats take their identity
@@ -38,7 +38,7 @@ import {
 const NOW = T0 + 5 * MINUTE;
 
 function world(t) {
-  const s = scratch(t, 'issue43-bf-');
+  const s = scratch(t, 'issue43-fallback-');
   const home = path.join(s.dir, 'home');
   const ctx = codexStore(s, home);
   return { s, home, ctx };
@@ -46,31 +46,31 @@ function world(t) {
 
 // ------------------------------------------------------------ wakeDue and startWaker
 
-test('wakeDue with botFather as a function uses the name it returns at that round: after it changes, a notice for a bot nobody set up wakes the new Bot Father\'s home', async (t) => {
+test('wakeDue with fallback as a function uses the name it returns at that round: after it changes, a notice for a bot nobody set up wakes the new fallback\'s home', async (t) => {
   const w = world(t);
   await setIdentity(w.ctx.store, 'chat-boss', 'boss');
   await setIdentity(w.ctx.store, 'chat-chief', 'chief');
   let name = 'boss';
-  const botFather = () => name;
+  const fallback = () => name;
   await w.ctx.seed([{ n: 1, toBot: 'kx', wake: true }]);
   const q = queueRecorder(true);
-  assert.deepEqual(await wakeDue(w.ctx.store, { lease: w.ctx.lease, queue: q.queue, now: NOW, botFather, log: () => {} }), [{ bot: 'boss', chat: 'chat-boss', ok: true }]);
+  assert.deepEqual(await wakeDue(w.ctx.store, { lease: w.ctx.lease, queue: q.queue, now: NOW, fallback, log: () => {} }), [{ bot: 'boss', chat: 'chat-boss', ok: true }]);
 
   name = 'chief';
   await w.ctx.seed([{ n: 2, toBot: 'ky', wake: true }], { now: NOW });
-  assert.deepEqual(await wakeDue(w.ctx.store, { lease: w.ctx.lease, queue: q.queue, now: NOW + 1000, botFather, log: () => {} }), [{ bot: 'chief', chat: 'chat-chief', ok: true }]);
+  assert.deepEqual(await wakeDue(w.ctx.store, { lease: w.ctx.lease, queue: q.queue, now: NOW + 1000, fallback, log: () => {} }), [{ bot: 'chief', chat: 'chat-chief', ok: true }]);
   assert.deepEqual(q.calls.map(([chat]) => chat), ['chat-boss', 'chat-chief']);
   // Both notices are routed to chief/home now; neither was tried for its chat.
   assert.ok(q.calls[1][1].startsWith(unreadLine(2, 'chief')), q.calls[1][1]);
 });
 
-test('startWaker with botFather as a function follows a change of the name while it runs', { timeout: 20_000 }, async (t) => {
+test('startWaker with fallback as a function follows a change of the name while it runs', { timeout: 20_000 }, async (t) => {
   const w = world(t);
   await setIdentity(w.ctx.store, 'chat-boss', 'boss');
   await setIdentity(w.ctx.store, 'chat-chief', 'chief');
   let name = 'boss';
   const q = queueRecorder(true);
-  const running = startWaker({ store: w.ctx.store, lease: w.ctx.lease, queue: q.queue, everyMs: 10, clock: () => NOW, botFather: () => name, log: () => {} });
+  const running = startWaker({ store: w.ctx.store, lease: w.ctx.lease, queue: q.queue, everyMs: 10, clock: () => NOW, fallback: () => name, log: () => {} });
   t.after(() => running.stop());
   await w.ctx.seed([{ n: 1, toBot: 'kx', wake: true }]);
   await waitFor(() => q.calls.length >= 1, { timeoutMs: 5000, what: 'the wake of boss/home' });
@@ -85,20 +85,20 @@ test('startWaker with botFather as a function follows a change of the name while
 
 // ------------------------------------------------------------ the tool server and config.json
 
-const writeBotFather = (b, name) => {
+const writeFallback = (b, name) => {
   const file = path.join(b.dir, 'config.json');
   const config = JSON.parse(fs.readFileSync(file, 'utf8'));
-  fs.writeFileSync(file, JSON.stringify({ ...config, botFather: name }, null, 2) + '\n');
+  fs.writeFileSync(file, JSON.stringify({ ...config, fallback: name }, null, 2) + '\n');
 };
 
-// The interface's observable check, through startCodexToolServer. The server's
+// The observable check above, through startCodexToolServer. The server's
 // mailroom holds the lease (so its own waker runs); to store the notice the
 // test takes the lease over for a moment (an "intruder" Lease with takeoverMs
 // 0, as in lease-wake.test.js), then gives it back.
-test('the Codex tool server reads botFather again: after config.json changes from boss to chief while it runs, a notice for a bot nobody set up wakes chief/home\'s chat, which reads it; boss/home\'s chat neither', { timeout: 60_000 }, async (t) => {
-  const s = scratch(t, 'issue43-bf-srv-');
+test('the Codex tool server reads fallback again: after config.json changes from boss to chief while it runs, a notice for a bot nobody set up wakes chief/home\'s chat, which reads it; boss/home\'s chat neither', { timeout: 60_000 }, async (t) => {
+  const s = scratch(t, 'issue43-fallback-srv-');
   const b = makeHome(s, 'home', 'codex', { machine: 'mac-b', account: 'b-msg@example.com' });
-  writeBotFather(b, 'boss');
+  writeFallback(b, 'boss');
   const google = fakeGoogle({ emptyWaitMs: 20 });
   google.addSubscription(`inbox-${b.id}`);
   google.addSubscription(`dir-${b.id}`);
@@ -123,7 +123,7 @@ test('the Codex tool server reads botFather again: after config.json changes fro
     await client.initialize();
     await waitFor(() => server.mailroom.state === 'active', { timeoutMs: 10_000, what: 'the mailroom to be active' });
 
-    writeBotFather(b, 'chief');
+    writeFallback(b, 'chief');
 
     await waitFor(() => intruder.tryAcquire() === true, { timeoutMs: 5000, what: 'the test to take the lease' });
     const [made] = await ctx.seed([{ n: 1, toBot: 'kx', wake: true, body: 'BODY-for kx' }], { now: Date.now(), seedLease: intruder });

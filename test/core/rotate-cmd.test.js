@@ -1,4 +1,4 @@
-// Tests for issue 18 (18.1): core/rotate.js, core/cli.js (`heyfleet rotate`),
+// Tests of core/rotate.js, core/cli.js (`heyfleet rotate`),
 // and the end-to-end two-tool-server live rotation flow without restart.
 // Spec:
 //   - openspec/specs/identity-and-friends/spec.md
@@ -7,7 +7,6 @@
 //     ("Setup and doctor", "The same tools everywhere")
 //   - docs/design.md
 //     ("On each machine", "Friend states")
-// Interface: work/issue-18-new-keys/interface.md sections 8 and 9.
 //
 // core/rotate.js is imported dynamically so every test runs to a clean failure
 // even before the module exists. All temp folders live under scratch(t).
@@ -84,7 +83,7 @@ async function runCli(w, argv, extra = {}) {
 // ============================================================ 1. core/rotate.js
 
 describe('core/rotate.js: validation, Phase 1 checks, Phase 2/3 rotation with and without mailroom', { skip: SKIP }, () => {
-  // Requirement: interface §8 invalid harness throws TypeError.
+  // Requirement: invalid harness throws TypeError.
   test('throws TypeError when harness is missing or unknown', async (t) => {
     const { rotate } = await rotateMod();
     const w = world(t);
@@ -93,7 +92,7 @@ describe('core/rotate.js: validation, Phase 1 checks, Phase 2/3 rotation with an
     }
   });
 
-  // Requirement: interface §8 Phase 1 failures write nothing and return { ok: false, rotated: false, problems }.
+  // Requirement: Phase 1 failures write nothing and return { ok: false, rotated: false, problems }.
   test('Phase 1 failures (not set up, missing config, missing store, Node < 26, gcloud signed out, robot fail, corrupt identity) write nothing', async (t) => {
     const { rotate } = await rotateMod();
 
@@ -186,7 +185,7 @@ describe('core/rotate.js: validation, Phase 1 checks, Phase 2/3 rotation with an
     }
   });
 
-  // Requirement: identity-and-friends "New keys keep the same inbox", harness-plugins "Setup and doctor"; interface §8.
+  // Requirement: identity-and-friends "New keys keep the same inbox", harness-plugins "Setup and doctor".
   test('rotate with no mailroom running: rotates keys, queues rotate only for current friends, publishes card, drains outbox, doctor ok', async (t) => {
     const { rotate } = await rotateMod();
     const { w, dir } = await setUpCodex(t);
@@ -277,7 +276,7 @@ describe('core/rotate.js: validation, Phase 1 checks, Phase 2/3 rotation with an
     assertNoSecrets(deepText(res) + '\n' + cap.written, 'rotate result & output', [...before.seedForms, ...after.seedForms]);
   });
 
-  // Requirement: interface §8 when a live mailroom holds the lease: never steals lease; waits for mailroom ('mailroom') or reports 'pending' on timeout.
+  // Requirement: when a live mailroom holds the lease: never steals lease; waits for mailroom ('mailroom') or reports 'pending' on timeout.
   test('rotate while a live mailroom holds the lease: never steals lease, waits for mailroom to publish card', { timeout: 20_000 }, async (t) => {
     const { rotate } = await rotateMod();
     const { w, dir } = await setUpCodex(t);
@@ -343,7 +342,7 @@ describe('core/rotate.js: validation, Phase 1 checks, Phase 2/3 rotation with an
     await room.stop();
   });
 
-  // Requirement: interface §8 timeout waiting for mailroom returns ok: false, rotated: true, card: 'pending' and warns not to run rotate again.
+  // Requirement: timeout waiting for mailroom returns ok: false, rotated: true, card: 'pending' and warns not to run rotate again.
   test('rotate when a lease holder never publishes times out with rotated: true, card: pending, and warning not to run rotate again', async (t) => {
     const { rotate } = await rotateMod();
     const { w, dir } = await setUpCodex(t);
@@ -377,7 +376,7 @@ describe('core/rotate.js: validation, Phase 1 checks, Phase 2/3 rotation with an
 // ============================================================ 2. core/cli.js (`heyfleet rotate`)
 
 describe('core/cli.js: heyfleet rotate --harness <h>', { skip: SKIP }, () => {
-  // Requirement: interface §9 usage errors exit 2 with usage naming rotate and the five harnesses.
+  // Requirement: usage errors exit 2 with usage naming rotate and the five harnesses.
   for (const argv of [
     ['rotate'],
     ['rotate', '--harness'],
@@ -396,7 +395,7 @@ describe('core/cli.js: heyfleet rotate --harness <h>', { skip: SKIP }, () => {
     });
   }
 
-  // Requirement: interface §9 exit 0 output lines and no secrets.
+  // Requirement: exit 0 output lines and no secrets.
   test('heyfleet rotate --harness codex exits 0 with all required lines and no secrets', async (t) => {
     const { w, dir } = await setUpCodex(t);
     const before = identityFromFile(dir);
@@ -422,7 +421,7 @@ describe('core/cli.js: heyfleet rotate --harness <h>', { skip: SKIP }, () => {
     assertNoSecrets(res.out + '\n' + res.err, 'cli rotate output', [...before.seedForms, ...after.seedForms]);
   });
 
-  // Requirement: interface §9 exit 1 on failure (phase 1 vs phase 3 with rotated: true), no secrets.
+  // Requirement: exit 1 on failure (phase 1 vs phase 3 with rotated: true), no secrets.
   test('heyfleet rotate exits 1 with problem: on failure, and prints new friend code only when rotated is true', async (t) => {
     // Phase 1 failure (signed out) -> no new friend code
     {
@@ -455,7 +454,7 @@ describe('core/cli.js: heyfleet rotate --harness <h>', { skip: SKIP }, () => {
 
 describe('End-to-end two-tool-server key rotation without restarting either server', () => {
   // Requirement: identity-and-friends "New keys keep the same inbox" (all four scenarios),
-  // harness-plugins "The same tools everywhere", interface §1-8.
+  // harness-plugins "The same tools everywhere".
   test('A rotates while both A and B tool servers stay running: whoami updates, unconfirmed rejected, in-flight old-key mail opens, confirm switches keys and bidirectional mail flows', { timeout: 90_000 }, async (t) => {
     const { rotate } = await rotateMod();
     const s = scratch(t, 'issue18-e2e-');

@@ -1,4 +1,4 @@
-// Tests for issue 145, point 8 and PR 152 review fix, point 2:
+// Tests of the notices of a removed friend whose clock runs ahead:
 // - `removeFriend` takes stored unread notices of the removed peer out of
 //   `unread` (`state = 'read'`) in its own transaction, so even when the
 //   peer's clock ran ahead (`created > removed_at`) and the owner later re-adds
@@ -10,7 +10,6 @@
 //   row from a `removed` or `added` peer whose `created > removed_at` (e.g. a
 //   row left unread by an earlier version's `removeFriend`), while a
 //   still-current friend's notice remains visible.
-// Requirement: feedback-1.md point 2; interface-round2.md section 2.
 
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
@@ -71,7 +70,7 @@ async function deliver(ctx, messages, { now = NOW } = {}) {
 const stateOf = (store, idHex) =>
   store.db.prepare('SELECT state FROM messages WHERE message_id = ?').get(idHex)?.state ?? null;
 
-test('point 8: removed friend notice with created > removed_at is hidden in listUnread, claimAnnouncements, and readInbox', async (t) => {
+test('removed friend notice with created > removed_at is hidden in listUnread, claimAnnouncements, and readInbox', async (t) => {
   const ctx = setupCtx(t);
   befriend(ctx.store, B);
 
@@ -126,7 +125,7 @@ test('point 8: removed friend notice with created > removed_at is hidden in list
   }
 });
 
-test('point 2: clock-ahead notice stored before removal stays hidden after re-add (friend again), while a new post-removal notice is returned and redelivery of the old notice is duplicate', async (t) => {
+test('clock-ahead notice stored before removal stays hidden after re-add (friend again), while a new post-removal notice is returned and redelivery of the old notice is duplicate', async (t) => {
   const ctx = setupCtx(t);
   befriend(ctx.store, B);
   befriend(ctx.store, C);
@@ -236,7 +235,7 @@ test('point 2: clock-ahead notice stored before removal stays hidden after re-ad
   assert.deepEqual(notices.readInbox(ctx.store, { chat: CHAT, now: readdedAt + 900 }), []);
 });
 
-test('point 2 guard: core/notices.js AND f.state = \'friend\' still hides a legacy unread row from a removed or added peer with created > removed_at, while current friend C is returned', async (t) => {
+test('the guard in core/notices.js: AND f.state = \'friend\' still hides a legacy unread row from a removed or added peer with created > removed_at, while current friend C is returned', async (t) => {
   for (const peerState of ['removed', 'added']) {
     const ctx = setupCtx(t);
     befriend(ctx.store, B);

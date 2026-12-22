@@ -1,7 +1,7 @@
-// Independent acceptance tests for issue 160 review round 1 (PR 161, Finding 1)
+// Tests of a stop during a card publish
 // in the real spawned Orca mailroom child process (`plugins/orca/bin/mailroom.js`).
 //
-// Requirement (feedback-1.md #1, interface-r1.md #1):
+// Requirement:
 //   With both inbox and directory pulls held open (18 s) and a directory card
 //   publish paused ~250 ms at a local HTTP server, stopping the real spawned
 //   `plugins/orca/bin/mailroom.js` child process (via SIGTERM or stdin EOF)
@@ -235,10 +235,10 @@ function writeChildSupportFiles(s, kb) {
   return { binDir, preloadUrl: pathToFileURL(preloadFile).href };
 }
 
-describe('Finding 1 (real Orca mailroom child process): stop lets an in-flight card publish finish before exit 0', () => {
+describe('real Orca mailroom child process: stop lets an in-flight card publish finish before exit 0', () => {
   for (const [id, label, triggerStop] of [
-    ['F1.5a', 'SIGTERM', (child) => child.kill('SIGTERM')],
-    ['F1.5b', 'stdin EOF', (child) => child.stdin.end()],
+    ['stop by signal:', 'SIGTERM', (child) => child.kill('SIGTERM')],
+    ['stop by end of input:', 'stdin EOF', (child) => child.stdin.end()],
   ]) {
     test(`${id} real spawned plugins/orca/bin/mailroom.js on ${label} during a ~250 ms paused card publish with 18 s held pulls releases lease at once, lets card publish receive 200, and exits 0`, POSIX, async (t) => {
       const s = scratch(t, `issue160r1-orca-child-${label.replace(/\s+/g, '-')}-`);

@@ -1,4 +1,4 @@
-// Antigravity SessionStart hook (issue 31, issue 148; design.md "Each plugin":
+// Antigravity SessionStart hook (docs/design.md "Each plugin":
 // Antigravity). Always prints {} without opening or writing store.db.
 
 import os from 'node:os';

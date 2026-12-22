@@ -1,16 +1,16 @@
-// Round 2 tests for the Orca mailroom when no terminal id comes back (review
-// of PR 53): plugins/orca/bin/mailroom.js, in process (startOrcaMailroom) and
+// Tests for the Orca mailroom when no terminal id comes back:
+// plugins/orca/bin/mailroom.js, in process (startOrcaMailroom) and
 // as the child process the worker starts.
-// Requirement: work/issue-17-orca-plugin/interface-round2.md
-//   R5 in the mailroom child, the worker's answer { ok: true } with no
+// Requirement:
+//   in the mailroom child, the worker's answer { ok: true } with no
 //      terminalId makes openTerminal resolve { terminalId: null } (and
 //      { ok: false } makes it reject); deliverMail then still judges the
 //      result files, and calls closeTerminal never. Through wakeDue, a send
 //      whose terminal id was lost but whose result says delivered marks the
 //      notice read.
-//   (Child protocol, interface.md: one JSON request per line on the child's
+//   (Child protocol: one JSON request per line on the child's
 //   stdout, one JSON answer per line on its stdin with the same id.)
-// Spec: specs/harness-plugins/spec.md "Orca plugin is Orca's mailroom".
+// Spec: openspec/specs/harness-plugins/spec.md "Orca plugin is Orca's mailroom".
 //
 // The in-process test uses the fake Google of test/core/helpers/google.js.
 // The child test runs `node plugins/orca/bin/mailroom.js` with HOME set to a
@@ -42,7 +42,7 @@ import {
 
 const posixOnly = { skip: process.platform === 'win32' ? 'the fake orca is a shell script' : false, timeout: 60_000 };
 
-test('R5 in process: openTerminal gives no terminal id, the send says delivered: the notice reads as read, and no terminal is closed', posixOnly, async (t) => {
+test('in process: openTerminal gives no terminal id, the send says delivered: the notice reads as read, and no terminal is closed', posixOnly, async (t) => {
   const s = scratch(t, 'orca-mailroom2-');
   const home = path.join(s.dir, 'home');
   const base = Date.now() - MINUTE;
@@ -105,7 +105,7 @@ function fakeOrcaForChild(dir, ps) {
   return { bin, dir, body: () => (fs.existsSync(path.join(dir, 'body')) ? fs.readFileSync(path.join(dir, 'body'), 'utf8') : null) };
 }
 
-test('R5 the mailroom child: the worker answers open with ok true and no terminalId; once the command has run, the notice reads as read and no close request comes', posixOnly, async (t) => {
+test('the mailroom child: the worker answers open with ok true and no terminalId; once the command has run, the notice reads as read and no close request comes', posixOnly, async (t) => {
   const s = scratch(t, 'orca-child2-');
   const home = path.join(s.dir, 'home');
   const base = Date.now() - MINUTE;

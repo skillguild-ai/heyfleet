@@ -1,21 +1,20 @@
-// Tests for issue 65, task 31.2, the Orca side: one pass of the reopener,
+// Tests of the reopener on the Orca side: one pass,
 // runPass in plugins/orca/lib/reopen.js, with every Mac function faked.
 //
-// Interface: work/issue-65-reopen/interface.md B1 (runPass, the constants, app
-//   records, pass-wide checks, per-chat checks, two looks, the reopen).
-// Spec: specs/harness-plugins/spec.md "A stopped Claude Code home chat is
-//   reopened when the Mac is idle" and its scenarios; design.md "Reopening a
-//   stopped Claude Code home chat when the Mac is idle", "What is built";
-//   tasks.md 31.2 (the list of cases these tests cover).
+// Covered: runPass, the constants, app
+//   records, pass-wide checks, per-chat checks, two looks, the reopen.
+// Spec: openspec/specs/harness-plugins/spec.md "A stopped Claude Code home chat is
+//   reopened when the Mac is idle" and its scenarios; docs/design.md "Reopening a
+//   stopped Claude Code home chat when the Mac is idle", "What is built".
 //
 // The seam: a scratch home set up for claude-code (helpers makeHome) whose
 // store.db the test opens; chats through core setChat (what whoami stores);
 // the process and waiter records written with store.setState under the
-// interface's keys; the app's chat records as JSON files under a scratch
+// plugin's keys; the app's chat records as JSON files under a scratch
 // sessionsDir. The clock is fake: sleep(ms) only moves it on. idleMs is
 // computed from the time of the last input on that clock. screen, hide,
 // activate and open are fakes that record each call in order; open makes
-// Claude the front app and shows it, as the live check saw. Nothing here
+// Claude the front app and shows it, as seen on a real Mac on 2026-12-20. Nothing here
 // reaches the real Mac.
 
 import { test } from 'node:test';
@@ -71,7 +70,7 @@ function world(t) {
     calls: [], // [name, arg?] in order
     logs: [],
     violations: [],
-    hideBringsBack: true, // the live check: hiding Claude brought Chrome back by itself
+    hideBringsBack: true, // seen 2026-12-20: hiding Claude brought Chrome back by itself
     onSleep: null, // (ms, w) => void, before the clock moves on
     idle: null, // () => ms | null, in place of the clock's idle time
     onScreen: null, // (state, w) => state, in place of the screen state
@@ -132,7 +131,7 @@ function world(t) {
 
   // A chat's identity (bot/name), as whoami stores it.
   w.hold = (session, bot, name = 'home') => setChat(store, { chat: session, bot, name });
-  // The chat's process record (A1).
+  // The chat's process record.
   w.proc = (session, pid, local) => store.setState(chatKey(session), JSON.stringify({ pid, local }));
   // A waiter record, as the Claude Code plugin writes it.
   w.waiter = (session, pid) => store.setState(waiterKey(session), JSON.stringify({ pid }));
@@ -182,7 +181,7 @@ function assertOpened(w, result, chat) {
 
 // ============================================================ constants
 
-test('reopen.js exports CLAUDE_BUNDLE, IDLE_MS, LOOK_GAP_MS, RESTORE_MS, RETRY_MS and REOPEN_KEY with the interface\'s values', T, async () => {
+test('reopen.js exports CLAUDE_BUNDLE, IDLE_MS, LOOK_GAP_MS, RESTORE_MS, RETRY_MS and REOPEN_KEY with their fixed values', T, async () => {
   const L = await lib();
   assert.equal(typeof L.runPass, 'function');
   assert.equal(L.CLAUDE_BUNDLE, CLAUDE);

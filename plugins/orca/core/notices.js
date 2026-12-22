@@ -1,6 +1,6 @@
-// Unread notices, announcements, delivery attempts and reading (design.md,
+// Unread notices, announcements, delivery attempts and reading (docs/design.md,
 // the normative rules under the wake table; spec message-delivery "Bots are
-// told by a fixed hint" and "Reading a notice"; issue 13.2).
+// told by a fixed hint" and "Reading a notice").
 //
 // A notice is current while it is unread, unexpired (now < expires) and from
 // a friend now, created after that friend's last removal. Every function
@@ -21,7 +21,7 @@
 import { inTransaction } from './store.js';
 import { chatIdentity, ROUTE_SQL, currentFallback } from './chats.js';
 
-// Current notices routed to the chat :chat (design.md "Chat identity,
+// Current notices routed to the chat :chat (docs/design.md "Chat identity,
 // routing and reply-to"): the routing is worked out again in each query, so a
 // chat that sets its identity later gets the notices still unread for it, and
 // the chat they were routed to before no longer does. A row from before chat
@@ -41,10 +41,10 @@ export function hintText(bot, n) {
   return `heyfleet: ${n} unread for ${bot}`;
 }
 
-function current(store, { chat, botFather, now, wakeOnly }) {
+function current(store, { chat, fallback, now, wakeOnly }) {
   const rows = store.db
     .prepare(`SELECT * FROM messages m WHERE ${CURRENT}${wakeOnly ? WAKE_ONLY : ''} ORDER BY m.created, m.message_id`)
-    .all({ chat, botFather, now });
+    .all({ chat, fallback, now });
   return rows.map((row) => ({
     messageId: row.message_id,
     from: row.from_id,
@@ -63,29 +63,29 @@ function current(store, { chat, botFather, now, wakeOnly }) {
 }
 
 // The current notices routed to chat, oldest first; [] for a chat with no identity.
-export function listUnread(store, { chat, fallback, botFather, now = Date.now(), wakeOnly = false } = {}) {
+export function listUnread(store, { chat, fallback, now = Date.now(), wakeOnly = false } = {}) {
   needText(chat, 'chat');
   if (!chatIdentity(store, chat)) return [];
-  return current(store, { chat, botFather: currentFallback(fallback, botFather), now, wakeOnly });
+  return current(store, { chat, fallback: currentFallback(fallback), now, wakeOnly });
 }
 
 // The claim is one statement: each (message, chat) pair is inserted once, so
 // a notice is announced at most once per chat. A chat with no identity
 // claims nothing.
-export function claimAnnouncements(store, { chat, fallback, botFather, now, clock = Date.now, wakeOnly = false } = {}) {
+export function claimAnnouncements(store, { chat, fallback, now, clock = Date.now, wakeOnly = false } = {}) {
   needText(chat, 'chat');
   return inTransaction(store, () => {
     const identity = chatIdentity(store, chat);
     if (!identity) return { claimed: 0, unread: 0, hint: null };
     now ??= clock();
-    const resolved = currentFallback(fallback, botFather);
+    const resolved = currentFallback(fallback);
     const { changes } = store.db
       .prepare(
         `INSERT OR IGNORE INTO announced (message_id, chat_id)
          SELECT m.message_id, :chat FROM messages m WHERE ${CURRENT}${wakeOnly ? WAKE_ONLY : ''}`,
       )
-      .run({ chat, botFather: resolved, now });
-    const { n } = store.db.prepare(`SELECT count(*) AS n FROM messages m WHERE ${CURRENT}`).get({ chat, botFather: resolved, now });
+      .run({ chat, fallback: resolved, now });
+    const { n } = store.db.prepare(`SELECT count(*) AS n FROM messages m WHERE ${CURRENT}`).get({ chat, fallback: resolved, now });
     const claimed = Number(changes);
     return { claimed, unread: n, hint: claimed > 0 ? hintText(identity.bot, n) : null };
   });
@@ -132,12 +132,12 @@ export function markRead(store, messageIds) {
 // Read and marked in one transaction (BEGIN IMMEDIATE), so two chats reading
 // at once never both get the same notice, and the routing is the one at the
 // time of the read. null, with nothing read, for a chat with no identity.
-export function readInbox(store, { chat, fallback, botFather, now, clock = Date.now } = {}) {
+export function readInbox(store, { chat, fallback, now, clock = Date.now } = {}) {
   needText(chat, 'chat');
   return inTransaction(store, () => {
     if (!chatIdentity(store, chat)) return null;
     now ??= clock();
-    const notices = current(store, { chat, botFather: currentFallback(fallback, botFather), now, wakeOnly: false });
+    const notices = current(store, { chat, fallback: currentFallback(fallback), now, wakeOnly: false });
     markRead(store, notices.map((notice) => notice.messageId));
     return notices;
   });

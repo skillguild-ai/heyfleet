@@ -1,14 +1,13 @@
-// Tests for issue 14 (14.1): the publisher the outbox drain calls,
+// Tests of the publisher the outbox drain calls,
 // core/publisher.js, and the networkCode of core/pubsub.js.
-// Interface: work/issue-14-tools/interface.md section 2.
-// Spec: design.md "Mailroom: one per identity" (only the holder talks to
+// Spec: docs/design.md "Mailroom: one per identity" (only the holder talks to
 //   Google; after a take-over the publisher reuses the request's one message
 //   id), "Talking to Google without a library" (one publish attempt; robot ID
 //   tokens with audience msg:<hex>), "Wire format v1" (Pub/Sub message);
-//   specs/message-delivery/spec.md "The sender learns what happened";
-//   specs/secure-messages/spec.md "The sending Google account is logged"
+//   openspec/specs/message-delivery/spec.md "The sender learns what happened";
+//   openspec/specs/secure-messages/spec.md "The sending Google account is logged"
 //   (both ends log every message, never a body or token);
-//   specs/identity-and-friends/spec.md "Mutual friend add".
+//   openspec/specs/identity-and-friends/spec.md "Mutual friend add".
 //
 // The receiving side is the code on main (core/receive.js receiveBatch): what
 // the publisher seals must be accepted there. Stores and leases are real, in
@@ -41,7 +40,7 @@ import {
 const ROBOT = 'mac-a-msg@my-gcp-project.iam.gserviceaccount.com';
 const OWNER = 'owner@example.com';
 const BODY = 'zebra 41 is green';
-const REPLY_A = 'owner/mac-a/claude-code/kb-a/home'; // issue 43: the sender's reply-to
+const REPLY_A = 'owner/mac-a/claude-code/kb-a/home'; // the sender's reply-to
 const T = { timeout: 30_000 };
 
 // ------------------------------------------------------------ helpers
@@ -66,7 +65,7 @@ function opened(receiver, { data, attributes }) {
 
 // A Pub/Sub stub. Like the real client (core/pubsub.js), publish runs the
 // caller's guard right before the request: a guard that throws stops it, and
-// the call is not counted (round 2, R1).
+// the call is not counted.
 function pubsubStub({ fail, during } = {}) {
   const calls = [];
   return {
@@ -153,7 +152,7 @@ const noticeRow = (over = {}) => ({
     fromBot: 'kb-a',
     toBot: 'kb',
     toChat: '',
-    replyTo: REPLY_A, // issue 43: every notice row carries its reply-to
+    replyTo: REPLY_A, // every notice row carries its reply-to
     wake: false,
     body: BODY,
     created: T0,
@@ -389,7 +388,7 @@ const NOT_SENT = [
   ['HTTP 403', () => new PubSubError('PERMISSION_DENIED', 'publish messages: HTTP 403 PERMISSION_DENIED', 403), null],
   ['HTTP 404', () => new PubSubError('NOT_FOUND', 'publish messages: HTTP 404 NOT_FOUND', 404), null],
   ['HTTP 429', () => new PubSubError('RATE_LIMITED', 'publish messages: HTTP 429 RATE_LIMITED', 429), null],
-  // Round 2, R2: the definite refusals are 400, 401, 403, 404, 409, 413 and 429.
+  // The definite refusals are 400, 401, 403, 404, 409, 413 and 429.
   ['HTTP 400', () => new PubSubError('BAD_REQUEST', 'publish messages: HTTP 400 BAD_REQUEST', 400), null],
   ['HTTP 401', () => new PubSubError('UNAUTHENTICATED', 'publish messages: HTTP 401 UNAUTHENTICATED', 401), null],
   ['HTTP 409', () => new PubSubError('ALREADY_EXISTS', 'publish messages: HTTP 409 ALREADY_EXISTS', 409), null],
@@ -403,9 +402,8 @@ const UNKNOWN = [
   ['network failure with no code', () => networkError(undefined)],
   ['BAD_RESPONSE with HTTP 200', () => new PubSubError('BAD_RESPONSE', 'publish messages: answer is not a JSON object', 200)],
   ['BAD_RESPONSE with no status', () => new PubSubError('BAD_RESPONSE', 'publish messages: answer has no messageIds')],
-  // Round 2, R2 (review: "Both HTTP 499 and 504 returned not sent"; Pub/Sub
-  // documents that the operation may have run). HTTP 503 was "not sent" in
-  // interface.md and is unknown now.
+  // Unknown, not "not sent": Pub/Sub documents that the operation may have run
+  // after HTTP 499 and 504, and HTTP 503 counts as unknown too.
   ['HTTP 499', () => new PubSubError('BAD_REQUEST', 'publish messages: HTTP 499 BAD_REQUEST', 499)],
   ['HTTP 500', () => new PubSubError('UNAVAILABLE', 'publish messages: HTTP 500 UNAVAILABLE', 500)],
   ['HTTP 502', () => new PubSubError('UNAVAILABLE', 'publish messages: HTTP 502 UNAVAILABLE', 502)],
@@ -704,7 +702,7 @@ test('createPublisher: an unknown row kind is not sent: unknown request kind', T
 
 // ------------------------------------------------------------ pubsub networkCode
 
-// interface.md section 2, last bullet: a NETWORK PubSubError carries the
+// A NETWORK PubSubError carries the
 // underlying cause code. A closed local port gives ECONNREFUSED; no network.
 test('pubsub: a refused connection is a NETWORK error with networkCode ECONNREFUSED', T, async () => {
   const server = net.createServer();
@@ -727,15 +725,14 @@ test('pubsub: a refused connection is a NETWORK error with networkCode ECONNREFU
   });
 });
 
-// ============================================================ review round (interface-round2.md)
-// Review of PR 38: work/review-pr-38/review.md. One test per reproduction.
+// ============================================================ lost leases, uncertain outcomes, removals
 
 const http403 = () => new PubSubError('PERMISSION_DENIED', 'publish messages: HTTP 403 PERMISSION_DENIED', 403);
 const http429 = () => new PubSubError('RATE_LIMITED', 'publish messages: HTTP 429 RATE_LIMITED', 429);
 const timeout = () => new PubSubError('TIMEOUT', 'publish messages: no answer within 30000 ms');
 const EARLIER = 'an earlier attempt may have reached Google';
 
-// The attempts table (R2): 'publish' counts attempts that reached the network
+// The attempts table: 'publish' counts attempts that reached the network
 // step, 'publish-refused' those of them that were then definitely refused.
 // The publisher counts its attempts with no chat, under chat_id '' (attemptCount's default).
 const attempts = (store, messageId) => ({
@@ -746,9 +743,9 @@ const attempts = (store, messageId) => ({
 // The same notice payload in a new row, as the send tool's retry queues it.
 const retryRow = (n, over = {}) => ({ ...noticeRow(over), requestId: hex(req(0x30 + n)) });
 
-// ------------------------------------------------------------ R1: the audit commit is pinned
+// ------------------------------------------------------------ the audit commit is pinned
 
-test('R1 review reproduction: an old handler whose Lease took the lease again during the publish writes no audit row', T, async (t) => {
+test('an old handler whose Lease took the lease again during the publish writes no audit row', T, async (t) => {
   const ctx = sender(t);
   const pubsub = pubsubStub({ during: () => loseAndRetake(ctx.s, ctx.file, ctx.lease) });
   const handler = publisher(ctx, { pubsub });
@@ -760,9 +757,9 @@ test('R1 review reproduction: an old handler whose Lease took the lease again du
   leaseLost(outcome.error);
 });
 
-// ------------------------------------------------------------ R2: uncertain outcomes
+// ------------------------------------------------------------ uncertain outcomes
 
-test('R2 review reproduction: accepted, lease lost before the result commit, the next holder gets 403 on replay: the original send says unknown', T, async (t) => {
+test('accepted, lease lost before the result commit, the next holder gets 403 on replay: the original send says unknown', T, async (t) => {
   const ctx = sender(t);
   let kicked;
   const kick = new Promise((resolve) => { kicked = resolve; });
@@ -776,7 +773,7 @@ test('R2 review reproduction: accepted, lease lost before the result commit, the
     kick: () => kicked(),
     clock: () => NOW,
   });
-  const sending = tools.send({ from: 'kb-a', to: 'owner/mac-b/codex/kb', body: BODY, reply_to: REPLY_A }); // issue 43: no calling chat, so reply_to is given
+  const sending = tools.send({ from: 'kb-a', to: 'owner/mac-b/codex/kb', body: BODY, reply_to: REPLY_A }); // no calling chat, so reply_to is given
   await kick;
 
   // Holder 1: Google accepts the publish; then another holder takes the lease
@@ -809,7 +806,7 @@ test('R2 review reproduction: accepted, lease lost before the result commit, the
   assert.deepEqual(attempts(ctx.store, out.messageId), { publish: 2, refused: 1 });
 });
 
-test('R2: a definite refusal after an earlier unknown attempt of the same message id is unknown, with the same id', T, async (t) => {
+test('a definite refusal after an earlier unknown attempt of the same message id is unknown, with the same id', T, async (t) => {
   const ctx = sender(t);
   const pubsub = pubsubStub({ fail: (n) => (n === 1 ? timeout() : http403()) });
   const handler = publisher(ctx, { pubsub });
@@ -821,7 +818,7 @@ test('R2: a definite refusal after an earlier unknown attempt of the same messag
   assert.deepEqual(attempts(ctx.store, hex(mid(7))), { publish: 2, refused: 1 });
 });
 
-test('R2: an offline attempt after an earlier accepted one is unknown, not "not sent"', T, async (t) => {
+test('an offline attempt after an earlier accepted one is unknown, not "not sent"', T, async (t) => {
   const ctx = sender(t);
   const pubsub = pubsubStub({ fail: (n) => (n === 1 ? null : networkError('ENOTFOUND')) });
   const handler = publisher(ctx, { pubsub });
@@ -830,7 +827,7 @@ test('R2: an offline attempt after an earlier accepted one is unknown, not "not 
   assert.deepEqual(second, { status: 'unknown', reason: EARLIER, messageId: hex(mid(7)) });
 });
 
-test('R2: not sent only when every attempt was definitely refused', T, async (t) => {
+test('not sent only when every attempt was definitely refused', T, async (t) => {
   const ctx = sender(t);
   const pubsub = pubsubStub({ fail: (n) => (n === 1 ? http403() : http429()) });
   const handler = publisher(ctx, { pubsub });
@@ -843,7 +840,7 @@ test('R2: not sent only when every attempt was definitely refused', T, async (t)
   assert.deepEqual(attempts(ctx.store, hex(mid(7))), { publish: 2, refused: 2 });
 });
 
-test('R2: the attempts table counts each attempt that reached the network step, and each definite refusal', T, async (t) => {
+test('the attempts table counts each attempt that reached the network step, and each definite refusal', T, async (t) => {
   const ctx = sender(t);
   const cases = [
     [0x50, null, { publish: 1, refused: 0 }],
@@ -858,15 +855,15 @@ test('R2: the attempts table counts each attempt that reached the network step, 
   }
 });
 
-test('R2: a notice to a peer that is not a friend reaches no network step and counts no attempt', T, async (t) => {
+test('a notice to a peer that is not a friend reaches no network step and counts no attempt', T, async (t) => {
   const ctx = sender(t, { friend: false });
   await publisher(ctx)(noticeRow());
   assert.deepEqual(attempts(ctx.store, hex(mid(7))), { publish: 0, refused: 0 });
 });
 
-// ------------------------------------------------------------ R3: a friend add is one transaction
+// ------------------------------------------------------------ a friend add is one transaction
 
-test('R3 review reproduction: the lease lost after the add, before the drain commits; the next holder replays it and one hello goes out', T, async (t) => {
+test('the lease lost after the add, before the drain commits; the next holder replays it and one hello goes out', T, async (t) => {
   const ctx = sender(t, { friend: false });
   putCard(ctx.store, C);
   enqueue(ctx.store, { kind: 'add', payload: { code: codeOf(C) } });
@@ -902,7 +899,7 @@ test('R3 review reproduction: the lease lost after the add, before the drain com
   assert.equal(published.length, 1, 'one hello published');
 });
 
-test('R3 review reproduction: an add cancelled after the drain picked it, before its handler ran, adds nothing and sends no hello', T, async (t) => {
+test('an add cancelled after the drain picked it, before its handler ran, adds nothing and sends no hello', T, async (t) => {
   const ctx = sender(t, { friend: false });
   putCard(ctx.store, C);
   enqueue(ctx.store, { kind: 'add', payload: { code: codeOf(C) } });
@@ -924,9 +921,9 @@ test('R3 review reproduction: an add cancelled after the drain picked it, before
   assert.deepEqual(add.result, { status: 'cancelled' }, 'the row keeps its cancelled result');
 });
 
-// ------------------------------------------------------------ R4: removal while the token is fetched
+// ------------------------------------------------------------ removal while the token is fetched
 
-test('R4 review reproduction: a friend removed while the ID token is pending: nothing published, not friends yet', T, async (t) => {
+test('a friend removed while the ID token is pending: nothing published, not friends yet', T, async (t) => {
   const ctx = sender(t);
   const pubsub = pubsubStub();
   const tokens = tokensStub({ during: () => { removeFriend(ctx.store, { peerId: B.id, now: NOW }); } });
@@ -936,11 +933,11 @@ test('R4 review reproduction: a friend removed while the ID token is pending: no
   assert.equal(pubsub.calls.length, 0, 'nothing published');
 });
 
-// Issue 18: friendships now pin keys in friends.pinned_keys so an unconfirmed
-// newer card in `cards` no longer breaks sending to a pinned friend; this test
-// covers the pre-18 fallback row (pinned_keys = NULL) whose `cards` row changes
+// Friendships pin keys in friends.pinned_keys so an unconfirmed newer card in
+// `cards` does not break sending to a pinned friend; this test covers the
+// fallback row from before key pinning (pinned_keys = NULL) whose `cards` row changes
 // while the ID token is pending.
-test('R4: a pre-18 friend row (no pinned_keys) whose stored card changed to another code while the ID token is pending: nothing published, not friends yet', T, async (t) => {
+test('a friend row from before key pinning (no pinned_keys) whose stored card changed to another code while the ID token is pending: nothing published, not friends yet', T, async (t) => {
   const ctx = sender(t);
   ctx.store.db.prepare('UPDATE friends SET pinned_keys = NULL WHERE id = ?').run(idText(B.id));
   const pubsub = pubsubStub();
@@ -950,7 +947,7 @@ test('R4: a pre-18 friend row (no pinned_keys) whose stored card changed to anot
   assert.equal(pubsub.calls.length, 0, 'nothing published');
 });
 
-test('R4: a friend removed after an earlier unknown attempt: unknown, not "not sent"', T, async (t) => {
+test('a friend removed after an earlier unknown attempt: unknown, not "not sent"', T, async (t) => {
   const ctx = sender(t);
   const first = await publisher(ctx, { pubsub: pubsubStub({ fail: timeout() }) })(noticeRow());
   assert.equal(first.status, 'unknown');
@@ -961,7 +958,7 @@ test('R4: a friend removed after an earlier unknown attempt: unknown, not "not s
   assert.equal(pubsub.calls.length, 0);
 });
 
-test('R4 review reproduction: a hello cancelled while the ID token is pending is not published; the handler says cancelled', T, async (t) => {
+test('a hello cancelled while the ID token is pending is not published; the handler says cancelled', T, async (t) => {
   const ctx = sender(t, { friend: false });
   putCard(ctx.store, B);
   const row = helloRow(ctx);
@@ -975,7 +972,7 @@ test('R4 review reproduction: a hello cancelled while the ID token is pending is
   assert.deepEqual(hello.result, { status: 'cancelled' }, 'the row keeps the removal\'s result');
 });
 
-test('R4: an accept cancelled while the ID token is pending is not published; the handler says cancelled', T, async (t) => {
+test('an accept cancelled while the ID token is pending is not published; the handler says cancelled', T, async (t) => {
   const ctx = sender(t, { friend: false });
   putCard(ctx.store, B);
   keptHelloOn(ctx.store, A, B, { now: NOW - MINUTE });
@@ -991,9 +988,9 @@ test('R4: an accept cancelled while the ID token is pending is not published; th
   assert.equal(pubsub.calls.length, 0, 'nothing published');
 });
 
-// ------------------------------------------------------------ R6: a permanent add refusal
+// ------------------------------------------------------------ a permanent add refusal
 
-test('R6 review reproduction: an add refused for good completes with the refusal, and the drain goes on with the next row', T, async (t) => {
+test('an add refused for good completes with the refusal, and the drain goes on with the next row', T, async (t) => {
   const ctx = sender(t); // B is a friend with B's code
   putCard(ctx.store, B2, { now: T0 - HOUR }); // a newer card with B's id and another code
   putCard(ctx.store, C);
@@ -1017,16 +1014,15 @@ test('R6 review reproduction: an add refused for good completes with the refusal
   assert.equal(await runOutbox(ctx.lease, publisher(ctx, { pubsub })), 0);
 });
 
-// ============================================================ issue 43 (task 24)
-// interface.md "core/receive.js / mailroom / publisher / setup": a pending
-// outbox notice whose payload has no replyTo (written by an older build) is
-// not published: it is finished as not sent, with one audit line. design.md
-// v1 note: "A pending outbox send from a chat with no identity and no
+// ============================================================ chat name and reply-to
+// A pending outbox notice whose payload has no replyTo (written by an older build) is
+// not published: it is finished as not sent, with one audit line. docs/design.md
+// "Chat identity, routing and reply-to": "A pending outbox send from a chat with no identity and no
 // reply-to is dropped with one log line; no reply-to is inferred for it."
 // The outbox payload gains toChat and replyTo, and they travel in the signed
 // notice (spec "A temporary chat sends with a reply-to").
 
-test('24 a notice row with a chat name and a reply-to is sealed with both, and the receiver stores both', T, async (t) => {
+test('a notice row with a chat name and a reply-to is sealed with both, and the receiver stores both', T, async (t) => {
   const ctx = sender(t);
   const rctx = receiver(t);
   const pubsub = pubsubStub();
@@ -1042,7 +1038,7 @@ test('24 a notice row with a chat name and a reply-to is sealed with both, and t
   assert.equal(row.reply_to, 'owner/mac-q/codex/qa/home');
 });
 
-test('24 v1: a pending notice row with no replyTo (an older build) is not published: not sent, one audit line', T, async (t) => {
+test('a pending notice row with no replyTo (an older build) is not published: not sent, one audit line', T, async (t) => {
   const ctx = sender(t);
   const pubsub = pubsubStub();
   const tokens = tokensStub({ fail: new Error('idToken must not be called') });
@@ -1059,7 +1055,7 @@ test('24 v1: a pending notice row with no replyTo (an older build) is not publis
   assert.ok(!JSON.stringify(ctx.store.auditLog()).includes(BODY), 'no body in the log');
 });
 
-test('24 v1: through the outbox drain, an old notice row without replyTo is finished as not sent and the next row is published', T, async (t) => {
+test('through the outbox drain, an old notice row without replyTo is finished as not sent and the next row is published', T, async (t) => {
   const ctx = sender(t);
   const pubsub = pubsubStub();
   const handler = publisher(ctx, { pubsub });
@@ -1078,11 +1074,10 @@ test('24 v1: through the outbox drain, an old notice row without replyTo is fini
   assert.ok(opened(B, pubsub.calls[0].messages[0]).message.id.equals(mid(8)));
 });
 
-// Review of PR 51, finding 3 (interface-review-fixes.md 3): the audit line of
-// a v1 drop and the row's completion commit together, so a drain stopped
+// The audit line of a v1 drop and the row's completion commit together, so a drain stopped
 // between the handler's return and the completion leaves neither, and the
 // next drain writes the one line.
-test('24 v1: an old notice row whose drain loses the lease after the handler returned is finished by the next holder with one audit line', T, async (t) => {
+test('an old notice row whose drain loses the lease after the handler returned is finished by the next holder with one audit line', T, async (t) => {
   const ctx = sender(t);
   const old = noticeRow();
   delete old.payload.replyTo;

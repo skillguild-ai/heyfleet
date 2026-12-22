@@ -1,5 +1,5 @@
-// Copilot's mailroom for the time when no Copilot chat is loaded (issue 177;
-// design.md "Copilot's mailroom in the Orca plugin"). The Orca plugin's worker
+// Copilot's mailroom for the time when no Copilot chat is loaded
+// (docs/design.md "Copilot's mailroom in the Orca plugin"). The Orca plugin's worker
 // starts this file as a child process, on the Node that Copilot's setup
 // recorded, while Copilot is set up.
 //

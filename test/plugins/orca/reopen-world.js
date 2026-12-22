@@ -1,10 +1,8 @@
-// A fake world for runPass (plugins/orca/lib/reopen.js), for the review
-// round 1 tests of issue 65. Not a test file (no .test.js suffix). The same
-// world as in reopen.test.js, plus a hook into every fake call (w.onCall), so
+// A fake world for runPass (plugins/orca/lib/reopen.js), for
+// reopen-review1.test.js and reopen-last-check-issue147.test.js. Not a test
+// file (no .test.js suffix). The same world as in reopen.test.js, plus a hook into every fake call (w.onCall), so
 // a test can change the store, the app's records, the clock or the input time
 // inside a given call, or make that call throw.
-//
-// Interface: work/issue-65-reopen/interface.md B1 and interface-r1.md R1-R5.
 
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
@@ -126,7 +124,7 @@ export function world(t, { prefix = 'issue65-r1-' } = {}) {
     log: (line) => w.logs.push(line),
   };
   // Runs one pass. Resolves { result } or { error } (a rejection), so a test
-  // can accept either where the interface allows both.
+  // can accept either where both are allowed.
   w.settle = async (extra = {}) => {
     const { runPass } = await lib();
     try {

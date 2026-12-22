@@ -1,5 +1,5 @@
 // The receiver's check of a Google ID token attached to a message
-// (design.md, "Talking to Google without a library"; issue 7, task 7.2).
+// (docs/design.md, "Talking to Google without a library").
 // It only decides what to log. No outcome refuses a message.
 import { createHash, createPublicKey, verify } from 'node:crypto';
 

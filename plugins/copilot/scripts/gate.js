@@ -1,5 +1,5 @@
-// Whether the Copilot plugin may run here (design.md "Copilot plugin",
-// Off-switch; the Copilot app spike of task 32). It is on only in the GitHub
+// Whether the Copilot plugin may run here (docs/design.md "Copilot plugin",
+// Off-switch). It is on only in the GitHub
 // Copilot desktop app:
 //
 // 1. Off when any ORCA_ variable is set, even an empty one (an Orca chat

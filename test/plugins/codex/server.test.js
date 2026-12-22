@@ -1,20 +1,20 @@
-// Tests for issue 16.1, the Codex plugin's tool server:
+// Tests of the Codex plugin's tool server:
 // plugins/codex/scripts/server.js startCodexToolServer, and the real server
 // started the way plugins/codex/mcp.json says.
-// Requirement: work/issue-16-codex/interface.md
-//   R1 the same four tools as core, and the mailroom in the same process;
-//   R2 on only with no ORCA_ variable and the Codex app as parent;
-//   R3 off: initialize works, no tools listed, no mailroom, nothing created;
-//   R5 (interface-round3.md) a wake-on notice to a bound bot queues one
+// Requirement:
+//   the same four tools as core, and the mailroom in the same process;
+//   on only with no ORCA_ variable and the Codex app as parent;
+//   off: initialize works, no tools listed, no mailroom, nothing created;
+//   a wake-on notice to a bound bot queues one
 //      wake to its chat, never the text; none for wake off; the default
 //      queue runs the codex the gate checked (codexQueue(parentExecutable));
-//   R6/R7/R8 the mcp.json command, through the launcher, from the plugin folder.
-// Spec: specs/harness-plugins/spec.md "Codex plugin in the Codex app"
+//   the mcp.json command, through the launcher, from the plugin folder.
+// Spec: openspec/specs/harness-plugins/spec.md "Codex plugin in the Codex app"
 //   (scenario "Notice for an open Codex chat"), "The same tools everywhere"
 //   (scenario "Claude Code to Codex": the exact text with inbox);
-//   specs/message-delivery/spec.md scenario "Codex, idle, wake on".
+//   openspec/specs/message-delivery/spec.md scenario "Codex, idle, wake on".
 //
-// Issue 43 (work/issue-43-chat-identity/interface.md): the Codex app chats
+// Chat identity: the Codex app chats
 // take their identity with whoami through the PreToolUse hook (chatFor's
 // ticket) in place of the PostToolUse binding; a sender with no chat (the
 // Claude Code tool server here is called with no ticket) is a temporary chat
@@ -54,9 +54,9 @@ const sentAt = (ms) => {
 };
 
 
-// ------------------------------------------------------------ off (R2, R3)
+// ------------------------------------------------------------ off
 
-test('R2/R3 off outside the app or under Orca: initialize works, no tools, no mailroom, nothing created; the app turns it on', { timeout: 30_000 }, async (t) => {
+test('off outside the app or under Orca: initialize works, no tools, no mailroom, nothing created; the app turns it on', { timeout: 30_000 }, async (t) => {
   const s = scratch(t, 'issue16-srv-');
   const google = fakeGoogle({ emptyWaitMs: 20 });
   const set = makeHome(s, 'home-set', 'codex', { machine: 'mac-b', account: 'b-msg@example.com' });
@@ -116,9 +116,9 @@ test('R2/R3 off outside the app or under Orca: initialize works, no tools, no ma
   }
 });
 
-// ------------------------------------------------------------ the real command (R3, R6, R7, R8)
+// ------------------------------------------------------------ the real command
 
-test('R3/R6/R7 the server started as mcp.json says, under the test runner, lists no tools and creates nothing', { skip: process.platform === 'win32', timeout: 30_000 }, async (t) => {
+test('the server started as mcp.json says, under the test runner, lists no tools and creates nothing', { skip: process.platform === 'win32', timeout: 30_000 }, async (t) => {
   const s = scratch(t, 'issue16-srv-');
   // A set-up home, so "creates nothing" means the gate stopped it.
   const set = makeHome(s, 'home', 'codex', { machine: 'mac-b', account: 'b-msg@example.com' });
@@ -157,9 +157,9 @@ test('R3/R6/R7 the server started as mcp.json says, under the test runner, lists
   assert.deepEqual(listTree(set.home), before, 'nothing created under home');
 });
 
-// ------------------------------------------------------------ on (R1, R5)
+// ------------------------------------------------------------ on
 
-test('R1/R5 Claude Code to the Codex app: a wake-on notice to a bound bot queues one wake to its chat, wake off none, and the exact text in inbox', { timeout: 120_000 }, async (t) => {
+test('Claude Code to the Codex app: a wake-on notice to a bound bot queues one wake to its chat, wake off none, and the exact text in inbox', { timeout: 120_000 }, async (t) => {
   const s = scratch(t, 'issue16-srv-');
   const a = makeHome(s, 'home-a', 'claude-code', { machine: 'mac-a', account: 'a-msg@example.com' });
   const b = makeHome(s, 'home-b', 'codex', { machine: 'mac-b', account: 'b-msg@example.com' });
@@ -213,7 +213,7 @@ test('R1/R5 Claude Code to the Codex app: a wake-on notice to a bound bot queues
     assert.equal(B.server.on, true);
     assert.ok(B.server.mailroom, 'B runs a mailroom in the same process');
 
-    // R1: the same four tools as core.
+    // The same four tools as core.
     assert.deepEqual((await B.client.request('tools/list')).result.tools.map((x) => x.name).sort(), TOOL_NAMES);
 
     // Three chats of the Codex app, each taking its bot's home with whoami.
@@ -295,12 +295,12 @@ test('R1/R5 Claude Code to the Codex app: a wake-on notice to a bound bot queues
   assert.equal(lease.holder, null, "B's lease was released");
 });
 
-// ------------------------------------------------------------ the default queue (R5)
+// ------------------------------------------------------------ the default queue
 
-// interface-round3.md: the server's default queue is codexQueue(parentExecutable),
+// The server's default queue is codexQueue(parentExecutable),
 // the codex the gate checked. A fake codex (a shell script that writes its
 // arguments to a file) sits at a path inside a scratch ChatGPT.app/Contents/.
-test('R5 with no queue option the server runs the parent codex as `codex queue --thread <chat> --message <text>`', { skip: process.platform === 'win32', timeout: 60_000 }, async (t) => {
+test('with no queue option the server runs the parent codex as `codex queue --thread <chat> --message <text>`', { skip: process.platform === 'win32', timeout: 60_000 }, async (t) => {
   const s = scratch(t, 'issue16-srv-');
   const b = makeHome(s, 'home', 'codex', { machine: 'mac-b', account: 'b-msg@example.com' });
   const google = fakeGoogle({ emptyWaitMs: 20 });
@@ -340,12 +340,12 @@ test('R5 with no queue option the server runs the parent codex as `codex queue -
   }
 });
 
-// interface-round4.md "R5 changed: codexQueue runs only the bundled Codex
-// CLI": the default queue is still codexQueue(parentExecutable); with a parent
+// codexQueue runs only the bundled Codex
+// CLI: the default queue is still codexQueue(parentExecutable); with a parent
 // that the gate accepts but that is the app itself (ChatGPT.app/Contents/MacOS/
 // ChatGPT), nothing is launched and the notice keeps its hint. The fake app
 // executable writes a marker if it is ever run.
-test('R5 with the app executable as parent the default queue launches nothing, and the chat still gets the hint', { skip: process.platform === 'win32', timeout: 60_000 }, async (t) => {
+test('with the app executable as parent the default queue launches nothing, and the chat still gets the hint', { skip: process.platform === 'win32', timeout: 60_000 }, async (t) => {
   const s = scratch(t, 'issue16-srv-');
   const b = makeHome(s, 'home', 'codex', { machine: 'mac-b', account: 'b-msg@example.com' });
   const google = fakeGoogle({ emptyWaitMs: 20 });

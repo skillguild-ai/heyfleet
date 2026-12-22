@@ -1,15 +1,15 @@
-// Tests for issue 145, point 1 and PR 152 review fixes, points 4b & 6:
+// Tests of the mailroom's outbox loop (core/mailroom.js) when the store
+// fails for a moment:
 // - mailroom outbox retries after short backoff on a transient store failure
 //   rather than stalling for retryMs, and keeps growing backoff across
 //   consecutive failures instead of spinning.
-// - point 4b: a row deferred on an earlier pass (seen already at pending,
+// - a row deferred on an earlier pass (seen already at pending,
 //   lastFull recorded) whose subsequent kicked pass hits a transient store
 //   failure retries after ~1 s backoff instead of waiting for retryMs.
-// - point 6: a transient non-LEASE_LOST store failure on the outbox poll query
+// - a transient non-LEASE_LOST store failure on the outbox poll query
 //   (`SELECT max(seq) AS seq FROM outbox WHERE status = 'pending'`) does not
 //   abort the active mailroom session or drop it to standby; it reports to
 //   onError, backs off (1 s, 2 s, ...), and retries.
-// Requirement: issue.md point 1; feedback-1.md points 4 & 6; interface-round2.md sections 4b & 6.
 
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
@@ -216,7 +216,7 @@ async function withMailroom(t, { retryMs = 20_000 } = {}, fn) {
   }
 }
 
-test('point 1: single transient store failure retries after ~1 s backoff so send succeeds well before retryMs', T, async (t) => {
+test('single transient store failure retries after ~1 s backoff so send succeeds well before retryMs', T, async (t) => {
   await withMailroom(t, { retryMs: 20_000 }, async ({ toolStore, fault, pubsub, errors, room }) => {
     const tools = createTools({
       store: toolStore,
@@ -250,7 +250,7 @@ test('point 1: single transient store failure retries after ~1 s backoff so send
   });
 });
 
-test('point 1: consecutive store failures keep growing backoff (1 s, 2 s) without spinning and recover', T, async (t) => {
+test('consecutive store failures keep growing backoff (1 s, 2 s) without spinning and recover', T, async (t) => {
   await withMailroom(t, { retryMs: 20_000 }, async ({ toolStore, fault, pubsub, errors, room }) => {
     const tools = createTools({
       store: toolStore,
@@ -290,7 +290,7 @@ test('point 1: consecutive store failures keep growing backoff (1 s, 2 s) withou
   });
 });
 
-test('point 1 contrast: healthy store with large retryMs publishes promptly with zero errors', T, async (t) => {
+test('contrast: healthy store with large retryMs publishes promptly with zero errors', T, async (t) => {
   await withMailroom(t, { retryMs: 20_000 }, async ({ toolStore, pubsub, errors, room }) => {
     const tools = createTools({
       store: toolStore,
@@ -317,7 +317,7 @@ test('point 1 contrast: healthy store with large retryMs publishes promptly with
   });
 });
 
-test('point 4b: deferred row whose later kicked pass hits a transient store failure retries after ~1 s backoff instead of waiting retryMs', T, async (t) => {
+test('deferred row whose later kicked pass hits a transient store failure retries after ~1 s backoff instead of waiting retryMs', T, async (t) => {
   await withMailroom(t, { retryMs: 20_000 }, async ({ toolStore, fault, observer, pubsub, errors, room }) => {
     // Seed an `add` row for C with no card yet so the first pass defers it,
     // advancing `seen` to `pending` and recording `lastFull`.
@@ -363,7 +363,7 @@ test('point 4b: deferred row whose later kicked pass hits a transient store fail
   });
 });
 
-test('point 6: single transient failure on outbox poll query newest.get() keeps mailroom active, reports to onError, backs off ~1 s, and publishes', T, async (t) => {
+test('single transient failure on outbox poll query newest.get() keeps mailroom active, reports to onError, backs off ~1 s, and publishes', T, async (t) => {
   await withMailroom(t, { retryMs: 20_000 }, async ({ toolStore, pollFault, pubsub, errors, states, room }) => {
     const tools = createTools({
       store: toolStore,
@@ -402,7 +402,7 @@ test('point 6: single transient failure on outbox poll query newest.get() keeps 
   });
 });
 
-test('point 6: consecutive transient failures on outbox poll query newest.get() grow backoff (1 s, 2 s) without spinning and recover without dropping to standby', T, async (t) => {
+test('consecutive transient failures on outbox poll query newest.get() grow backoff (1 s, 2 s) without spinning and recover without dropping to standby', T, async (t) => {
   await withMailroom(t, { retryMs: 20_000 }, async ({ toolStore, pollFault, pubsub, errors, states, room }) => {
     const tools = createTools({
       store: toolStore,

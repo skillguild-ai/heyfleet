@@ -1,16 +1,16 @@
-// Tests for issue 63: an overlapping Stop can leave a Claude Code home chat
+// Tests that an overlapping Stop does not leave a Claude Code home chat
 // with no listener.
 //
-// Issue 63, "Reviewer's probe": the home chat's waiter reaches its last look
+// The fault they guard against: the home chat's waiter reaches its last look
 // while another process holds the store's write lock; the look waits out the
 // 5 s busy timeout and its cleanup waits on the lock too. A new Stop for the
 // same chat runs during that time; its waiter sees the old waiter's record with
 // a live pid, arms nothing and returns 0. The old waiter then clears its record
 // and exits 0 without renewing. Nothing listens until the chat's next turn.
 //
-// Spec: specs/harness-plugins/spec.md "The Claude Code home chat keeps
+// Spec: openspec/specs/harness-plugins/spec.md "The Claude Code home chat keeps
 //   listening" (a wake-on notice after the waiter's lifetime end SHALL still
-//   wake the chat). design.md: the Claude Code row of the wake table (one
+//   wake the chat). docs/design.md: the Claude Code row of the wake table (one
 //   waiter per chat; the waiter's clock and lock rules) and "When a home chat
 //   has stopped listening" (the record claude-code/waiter/<session_id> =
 //   {"pid": <waiter pid>} in the store's state table).
@@ -29,14 +29,14 @@
 //
 // Waiter 1's pollMs is longer than its lifetime, so it makes one look when it
 // arms and its last look at its lifetime end, and no poll in between: the
-// writer's lock meets only the last look, as in the probe.
+// writer's lock meets only the last look, as in the fault.
 //
 // In probe(), waiter 1 runs on a hand clock: Date and setTimeout in its process
 // are Node's mock timers, which move only when the test says so on stdin: first
 // to 1 ms before its lifetime end, where it must still sleep, and then over that
 // end. The test sends the second only once it has seen the writer hold the
 // lock, so the last look meets the lock however slow a process is
-// (issue 100: on a real clock the lock had to land in the last 400 ms of a
+// (on a real clock the lock had to land in the last 400 ms of a
 // lifetime that ran in another process). SQLite's busy timeout is native and
 // stays real; so do the clocks of the writer, this process and the new Stop,
 // except that in the "1 s before" test the new Stop's Date.now() is held until
@@ -45,19 +45,19 @@
 //
 // Why waiter 1 is paused (SIGSTOP) for a moment: when the writer lets go,
 // waiter 1's cleanup and the new Stop's waiter both wait on the lock, and
-// SQLite's busy handler picks no order between them. The probe saw the new
-// waiter go first ("The second returned 0 at 6446 ms, and the first returned
-// 0 at 6477 ms"). The test makes that order certain: it pauses waiter 1 just
+// SQLite's busy handler picks no order between them. When the fault was found, the new
+// waiter went first (the second returned 0 at 6446 ms, and the first returned
+// 0 at 6477 ms). The test makes that order certain: it pauses waiter 1 just
 // before the writer lets go and lets it run again 1.5 s later (or as soon as
 // the new waiter has ended). A paused process is still alive. Any order the
 // scheduler could give must leave one waiter listening, so a waiter that is
 // right gives the same result with or without the pause. Node has no SIGSTOP
 // on Windows, so the tests that pause are skipped there (as lease.test.js
 // does); a pause that fails anywhere else fails the test as a set-up error.
-// The probe with more than 5 s of lock left at the new Stop's open runs with
+// The test with more than 5 s of lock left at the new Stop's open runs with
 // no pause, on every platform.
 //
-// Review round 2 of PR 76 adds three in-process tests (made-up pids and an
+// Three more tests run in process (made-up pids and an
 // injected isAlive, as reopen-hooks.test.js does): a waiting Stop whose own
 // chat process is gone, and a holder stuck alive long past its until.
 
@@ -80,18 +80,18 @@ const CHAT = 'chat-1';
 const WAITER_KEY = `claude-code/waiter/${CHAT}`;
 const HINT = `${hintText('kb', 1)}\n`;
 
-// Waiter 1 of the probe: a short lifetime, and no poll between its first look
+// Waiter 1 of probe(): a short lifetime, and no poll between its first look
 // and its last.
 const LIFE = 1500;
 const ONE_LOOK = { lifetimeMs: LIFE, pollMs: 5000 };
 // The writer takes the lock this long before waiter 1's last look, and holds
-// it HOLD ms (the probe held it 6.3 s across the last look), or longer when
+// it HOLD ms (6.3 s across the last look when the fault was found), or longer when
 // that look takes longer to give up (see probe()).
 const LOCK_BEFORE_LAST = 400;
 const HOLD = 6300;
-// The store's busy timeout (design.md). SQLite adds up the short sleeps it
+// The store's busy timeout (docs/design.md). SQLite adds up the short sleeps it
 // asked for, so on a slow machine it lasts longer than this in real time
-// (issue 100: 14.8 s at macOS background priority).
+// (14.8 s at macOS background priority).
 const BUSY_TIMEOUT = 5000;
 // How long probe() waits for waiter 1's last look to give up on the lock.
 const GIVE_UP_LIMIT = 20_000;
@@ -353,7 +353,7 @@ async function endLifetime(w1, lockedAt) {
   return said(w1, 'waiter 1', 'last look');
 }
 
-// ============================================================ the reviewer's probe
+// ============================================================ a Stop during a busy last look
 
 // Waiter 1 (lifetime LIFE, on the hand clock) arms and sleeps, and still sleeps
 // 1 ms before its lifetime end; the writer takes the lock; LOCK_BEFORE_LAST ms
@@ -363,7 +363,7 @@ async function endLifetime(w1, lockedAt) {
 // that look give up on the lock, however long its busy timeout lasts; a new
 // Stop starts at `secondAt` ms after the writer took the lock. Then: exactly
 // one live waiter for the chat, the new one, and a wake-on notice wakes it.
-// Options for the tests added after the first review of the fix:
+// Options:
 // `secondBeforeDeadline`: start the new Stop this many ms before waiter 1's
 // deadline, before the writer takes the lock (in place of `secondAt`); the lock
 // then comes LOCK_BEFORE_LAST ms before that deadline, counted from the Stop, or
@@ -378,13 +378,13 @@ async function endLifetime(w1, lockedAt) {
 // `pauseMs`: how long waiter 1 stays paused after the writer lets go at most.
 // `watchRecord`: read the record every 20 ms while waiter 1 is paused, and
 // return what was read.
-// Review round 2: `pause` (default true) can be false, for a run with no
+// `pause` (default true) can be false, for a run with no
 // SIGSTOP; `hold` is how long the writer holds the lock (HOLD, counted as
 // above, so longer when the last look starts or gives up late); `startWindow`
 // [lo, hi] is where, in ms after the lock was taken, the new Stop must have
 // started (checked as set-up, so a slow start cannot pass for the moment the
 // test is about). Waiter 1 must end quietly: exit 0, no hint.
-const WHY_63 = 'Issue 63: the new waiter saw waiter 1\'s record with a live pid and armed nothing, then waiter 1 ended quietly, so nothing listens for the home chat';
+const WHY_63 = 'The new waiter saw waiter 1\'s record with a live pid and armed nothing, then waiter 1 ended quietly, so nothing listens for the home chat';
 
 const STOP_POLL = 1000; // bin/waiter.js: the default poll
 const FIRST_TRY_LEFT = 500;
@@ -455,7 +455,7 @@ async function probe(t, { secondAt, secondOnGiveUp = false, secondBeforeDeadline
 
   // Waiter 1's last look gave up, and its cleanup waits on the lock; pause it
   // just before the writer lets go, so the new waiter decides first, as in the
-  // probe.
+  // fault.
   const gaveUpAt = await said(w1, 'waiter 1', GAVE_UP, GIVE_UP_LIMIT);
   if (openGivesUp) await said(w2, 'the new Stop, at its store open,', 'gave up on the lock', GIVE_UP_LIMIT);
   const releaseAt = Math.max(lastLookAt + hold - LOCK_BEFORE_LAST, gaveUpAt + 200, w2.startedAt + lockLeftAtStart + 400);
@@ -505,7 +505,7 @@ async function probe(t, { secondAt, secondOnGiveUp = false, secondBeforeDeadline
       `waiter 1 ended with code ${w1.exit.code} (stderr ${JSON.stringify(w1.stderr)}). ` +
       why,
   );
-  assert.equal(recordPid(db), w2.pid, `the waiter record names the new waiter's pid ${w2.pid} (waiter 1 was ${w1.pid}; issue 63)`);
+  assert.equal(recordPid(db), w2.pid, `the waiter record names the new waiter's pid ${w2.pid} (waiter 1 was ${w1.pid})`);
 
   const id = await db.put({ bot: 'kb', wake: true });
   const woke = await within(w2.done, 6000, 'the new waiter to wake the chat for a wake-on notice');
@@ -517,7 +517,7 @@ async function probe(t, { secondAt, secondOnGiveUp = false, secondBeforeDeadline
   return { seen, bothAlive, w1, w2, releasedAt, startedAfterLock };
 }
 
-test('issue 63 probe: a Stop during waiter 1\'s busy last look leaves one live waiter, the new one, which a later wake-on notice wakes', PAUSES, async (t) => {
+test('a Stop during waiter 1\'s busy last look leaves one live waiter, the new one, which a later wake-on notice wakes', PAUSES, async (t) => {
   // During the busy last look: it began LOCK_BEFORE_LAST after the lock and
   // waits out the busy timeout.
   await probe(t, {
@@ -527,9 +527,9 @@ test('issue 63 probe: a Stop during waiter 1\'s busy last look leaves one live w
   });
 });
 
-test('issue 63 probe: a Stop while waiter 1 waits to clear its record after its busy last look leaves one live waiter, the new one, which a later wake-on notice wakes', PAUSES, async (t) => {
+test('a Stop while waiter 1 waits to clear its record after its busy last look leaves one live waiter, the new one, which a later wake-on notice wakes', PAUSES, async (t) => {
   // After the busy last look gave up, while waiter 1's cleanup waits on the
-  // lock: on that event, not at a time (issue 106), because the busy timeout
+  // lock: on that event, not at a time, because the busy timeout
   // lasts longer on a slow machine. The lock goes at least 250 ms later.
   await probe(t, {
     secondOnGiveUp: true,
@@ -538,7 +538,7 @@ test('issue 63 probe: a Stop while waiter 1 waits to clear its record after its 
   });
 });
 
-// Design.md, the Claude Code row of the wake table: a Stop that comes in a
+// docs/design.md, the Claude Code row of the wake table: a Stop that comes in a
 // live waiter's last minute (its record's until within 60 s) waits for that
 // waiter to end or clear its record, polling, and then arms.
 
@@ -554,11 +554,11 @@ test('a Stop 1 s before waiter 1\'s deadline, before the writer locks the store 
   await probe(t, { secondBeforeDeadline: 1000, moment: '1 s before waiter 1\'s deadline, before the lock', startWindow: [-5000, -150] });
 });
 
-// Review round 2, blocking point 1: a Stop's store open takes the write lock
+// A Stop's store open takes the write lock
 // too (the schema, BEGIN IMMEDIATE), with the store's 5 s busy timeout. A Stop
 // that starts 600 ms into the writer's lock, 200 ms into waiter 1's busy last
 // look, has more than 5 s of the lock still to run when it opens the store.
-// The lock is held 7 s here (the reviewer held it 6.3 s), so that more than
+// The lock is held 7 s here (6.3 s when the fault was found), so that more than
 // 5 s stays left even if the new process takes over a second to start: set-up
 // checks that the writer let go at least 6 s after the Stop started. When the
 // Stop starts late, the lock is held as much longer. No pause:
@@ -573,7 +573,7 @@ test('a Stop that starts 600 ms into a 7 s write lock, with more than 5 s of the
     hold: HOLD_LONG,
     lockLeftAtStart: BUSY_TIMEOUT + 1000, // the 5 s busy timeout plus 1 s for the process to start
     openGivesUp: true,
-    why: 'Review of PR 76, point 1: the new waiter\'s store open waited out the 5 s busy timeout and failed (SQLite error 5), so nothing listens for the home chat',
+    why: 'The new waiter\'s store open waited out the 5 s busy timeout and failed (SQLite error 5), so nothing listens for the home chat',
   });
 });
 
@@ -731,7 +731,7 @@ test('no writer: waiter 1 renews at its lifetime end, and with an overlapping St
   assert.equal(waiters.filter(([, w]) => w.running()).length, 0, 'no waiter for the chat is left running');
 });
 
-// ============================================================ in process (review round 2)
+// ============================================================ in process
 
 // Made-up pids; isAlive injected, as reopen-hooks.test.js does.
 const P1 = 70201; // the chat's Claude Code process
@@ -774,7 +774,7 @@ async function inProcess(t) {
 
 const resumeInput = (session) => ({ session_id: session, hook_event_name: 'SessionStart', source: 'resume', cwd: '/' });
 
-// Review round 2, blocking point 2. The ordering: waiter 1 is in its last
+// The ordering: waiter 1 is in its last
 // minute; a Stop with parent P1 waits for it; P1 dies; waiter 1 ends (its
 // chat's process is gone); the chat is resumed in P2: a SessionStart resume
 // waiter with parent P2 arms, and a prompt hook records P2. Then the pending
@@ -806,7 +806,7 @@ test('a Stop waiting for an old waiter, whose own chat process P1 is gone and wh
   assert.ok(Date.now() - t0 < 1300, `set-up: all of that came before the pending Stop's next try (${Date.now() - t0} ms of its 1500 ms poll)`);
 
   const value = await within(pending.promise, 5000, 'the pending Stop to end');
-  assert.deepEqual(json(CHAT_PROC_KEY), { pid: P2, local: null }, 'the chat\'s process record still names P2, the live process; the pending Stop of the dead P1 must not write P1 back (review of PR 76, point 2)');
+  assert.deepEqual(json(CHAT_PROC_KEY), { pid: P2, local: null }, 'the chat\'s process record still names P2, the live process; the pending Stop of the dead P1 must not write P1 back');
   assert.deepEqual(value, { code: 0, stderr: '' }, 'the pending Stop ends quietly');
   assert.equal(json(WAITER_KEY)?.pid, W3, 'it armed nothing: the record names the resume waiter');
   assert.equal((await settlesWithin(resumed.promise, 100)).settled, false, 'the resume waiter still listens');
@@ -820,11 +820,11 @@ test('a Stop waiting for an old waiter, whose own chat process P1 is gone and wh
   assert.ok(live.isAlive(json(CHAT_PROC_KEY).pid), 'the recorded process is alive, so the reopener does not reopen this chat');
 });
 
-// Review round 2, non-blocking point. A new Stop waits only while the holder
+// A new Stop waits only while the holder
 // is within a minute either side of its until. A holder alive several minutes
 // past its until cannot be one of our waiters still in its time limit (the
 // hook's 86 400 s limit would have ended it), so the Stop arms nothing and
-// ends at once, as before the fix. The contrast: 30 s past its until, it waits.
+// ends at once. The contrast: 30 s past its until, it waits.
 test('a Stop facing a live holder whose until is 5 minutes past ends 0 at once and leaves the record; 30 s past, it waits', T, async (t) => {
   const { db, run, state } = await inProcess(t);
 
@@ -846,9 +846,9 @@ test('a Stop facing a live holder whose until is 5 minutes past ends 0 at once a
   assert.deepEqual(await within(waiting.promise, 3000, 'the waiting Stop to end on abort'), { code: 0, stderr: '' });
 });
 
-// ============================================================ the waiter's own deadline (review round 2 mutation check)
+// ============================================================ the waiter's own deadline
 
-// Design.md, the Claude Code row of the wake table: a waiter's lifetime counts
+// docs/design.md, the Claude Code row of the wake table: a waiter's lifetime counts
 // from its start, and an open or an arm that finds the store busy, or a holder
 // to wait for, tries again at the next poll only within that lifetime. When the
 // lifetime is over before it has armed, it ends quietly: exit 0, no renewal,

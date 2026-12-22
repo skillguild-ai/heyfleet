@@ -1,7 +1,7 @@
-// Tests for issue 172: a wake for a Copilot chat that is in a turn comes into
+// Tests that a wake for a Copilot chat that is in a turn comes into
 // that turn. core/copilot-waker.js: copilotSend, and wakeDue / startWaker with it.
 //
-// Requirement: openspec/changes/copilot-wake-in-a-turn (requirement "Copilot
+// Requirement: openspec/specs/harness-plugins/spec.md (requirement "Copilot
 // plugin in the desktop app only", scenarios "Notice for a chat in a turn" and
 // "The line cannot be moved into the turn"). After a `session send` that ended
 // with exit 0:

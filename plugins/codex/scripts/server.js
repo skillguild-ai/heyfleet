@@ -1,17 +1,17 @@
-// The Codex plugin's tool server (design.md, the Codex row of the wake table
-// and "Each plugin"; issue 16.1). mcp.json starts it as
+// The Codex plugin's tool server (docs/design.md, the Codex row of the wake table
+// and "Each plugin"). mcp.json starts it as
 // `./scripts/run-node.sh ./scripts/server.js` from the plugin folder.
 //
 // On only in the Codex app (gate.js toolServerOn). On: core's tool server for
 // the `codex` identity, which gives the four tools and runs the mailroom under
-// the lease (the app keeps this process up between turns: spike, task 3).
+// the lease (the app keeps this process up between turns).
 // While this process's mailroom holds the lease, the waker wakes the chat the
 // routing picks (a chat that holds an identity) when a wake-on notice for it
 // arrives, by queueing one message to it with the app's own codex, the
 // executable the gate checked (waker.js), and by loading the chat in the
 // background when that message does not start (opener.js). A successful inbox
-// call from a chat ends that chat's outstanding wake. No desktop notification
-// (owner, 2026-12-19). Off: an MCP server with no tools, which opens nothing
+// call from a chat ends that chat's outstanding wake. No desktop notification.
+// Off: an MCP server with no tools, which opens nothing
 // and writes nothing.
 
 import os from 'node:os';

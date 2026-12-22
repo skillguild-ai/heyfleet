@@ -1,4 +1,4 @@
-// A guard for live tests (issue 10, interface-round2.md section 3): a live test
+// A guard for live tests: a live test
 // never seeks, pulls from, reuses or deletes a subscription another run owns.
 // Not a test file (no .test.js suffix); its own tests are
 // test/core/owned-subscriptions.test.js.

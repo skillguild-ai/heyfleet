@@ -1,4 +1,4 @@
-// Child process for receive.test.js (issue 13, crash tests). argv[2] is JSON:
+// Child process for receive.test.js (crash tests). argv[2] is JSON:
 // { file, holder, takeoverMs, renewMs }. It opens the store and a Lease on it
 // and answers commands sent over IPC as { rid, cmd, ... } with { rid, ok, ... }.
 //

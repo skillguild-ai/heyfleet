@@ -1,6 +1,6 @@
-// Builds test/core/fixtures/encoding-fixtures.json for issue #6 (task 6.1),
-// rebuilt for issue 43 (task 24): the notice payload gained str to chat (empty
-// when none) and str reply-to (a full 4- or 5-part address) after to bot.
+// Builds test/core/fixtures/encoding-fixtures.json (the notice payload has str
+// to chat, empty when none, and str reply-to, a full 4- or 5-part address, after
+// to bot):
 // the fixture identity, a second key set for the same identity id (the keys a
 // rotate moves to), and one signed-bytes fixture per kind.
 //
@@ -10,10 +10,10 @@
 //   python3 test/core/fixtures/check-encoding-fixtures.py
 //
 // It does NOT import the code under test. Public keys come from node:crypto
-// as design.md "Crypto" says (X-Wing seed per draft-connolly-cfrg-xwing-kem-11
+// as docs/design.md "Crypto" says (X-Wing seed per draft-connolly-cfrg-xwing-kem-11
 // §5.2: expanded = SHAKE256(seed, 96); ML-KEM-768 from expanded[0:64],
 // X25519 from expanded[64:96]; Ed25519 and ML-DSA-65 from 32-byte seeds).
-// The signed bytes come from wire-assemble.js, written from the design.md
+// The signed bytes come from wire-assemble.js, written from the docs/design.md
 // table. The friend code is SHA-256 and base32 by hand here, and recomputed in
 // Python by the checker; the tests hold the 52-character answer as a literal.
 
@@ -178,7 +178,7 @@ const inputs = {
     account: 'mac-mini-msg@my-gcp-project.iam.gserviceaccount.com',
     payload: {
       fromBot: 'kb',
-      toBot: 'review-helper',
+      toBot: 'shop-helper',
       toChat: 'review',
       replyTo: 'owner/mac-mini/claude-code/kb/home',
       wake: true,

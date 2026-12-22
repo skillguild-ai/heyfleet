@@ -1,9 +1,8 @@
-// Which Orca bots exist, and their home chats (issue 17.1; design.md, the Orca
-// row of the wake table and "Each plugin"; decisions of 2026-12-19, D1 and D2
-// of the issue's interface note).
+// Which Orca bots exist, and their home chats (docs/design.md, the Orca
+// row of the wake table and "Each plugin").
 //
-// An Orca bot's heyfleet name is its folder name under ~/.orca/bots (Orca's
-// Bot Father, shown as "Bot Father", is bot-father). It exists only while
+// An Orca bot's heyfleet name is its folder name under ~/.orca/bots (a bot
+// shown as "Shop Helper" is shop-helper). It exists only while
 // `orca worktree ps` lists that folder as a bot home: ~/.orca/bots keeps the
 // folders of bots Orca no longer has. Its Orca id is the id in its bot.json.
 //
@@ -12,7 +11,7 @@
 // so the core's routing, claims and attempts work unchanged, and a new Home
 // Chat (`orca bot new-chat`) takes over the bot's unread home notices.
 //
-// A named chat holds its name only while its bot exists (issue 147): once the
+// A named chat holds its name only while its bot exists: once the
 // bot is gone, the row goes, and a notice for that name reaches the fallback.
 // A home row comes back by itself; a named chat's row does not, so it goes
 // only after the bot was missing from many good lists in a row (botWatch).

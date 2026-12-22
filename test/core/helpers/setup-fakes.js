@@ -1,8 +1,8 @@
-// Fakes for the tests of issue 12 (setup and doctor): a fake gcloud on a
+// Fakes for the tests of setup and doctor: a fake gcloud on a
 // temporary PATH, fake `node` programs for Antigravity, and a fake Pub/Sub
 // that keeps state in Google's shape and records every call with the client
 // (makePubSub's arguments) that made it.
-// Written from work/issue-12-setup/interface.md, not from core/setup.js.
+// Written from the public interface, not from core/setup.js.
 // Not a test file (no .test.js suffix).
 
 import fs from 'node:fs';
@@ -25,7 +25,7 @@ export const DAY = 86_400_000;
 export const ID26 = /^[a-z2-7]{26}$/;
 export const CODE52 = /^[A-Z2-7]{52}$/;
 export const HARNESS_NAMES = ['claude-code', 'codex', 'orca', 'antigravity', 'copilot'];
-// The checks doctor names for a harness without a robot (interface "doctor").
+// The checks doctor names for a harness without a robot.
 export const PROJECT = 'example-project';
 export const BASE_CHECKS = ['node', 'identity', 'config', 'gcloud', 'inbox', 'directory', 'card', 'mailroom'];
 

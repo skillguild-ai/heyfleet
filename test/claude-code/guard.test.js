@@ -1,8 +1,7 @@
-// Tests for issue 15.1: "the deny rule for ~/.heyfleet", a PreToolUse hook
+// Tests of "the deny rule for ~/.heyfleet", a PreToolUse hook
 // (plugins/claude-code/lib/plugin.js guardHook), since Claude Code plugins
 // cannot ship permission rules.
-// Interface: work/issue-15-claude/interface.md "guardHook".
-// Spec: design.md "Each plugin", Claude Code: "The plugin adds a deny rule for
+// Spec: docs/design.md "Each plugin", Claude Code: "The plugin adds a deny rule for
 //   reading ~/.heyfleet".
 
 import { test } from 'node:test';
@@ -133,10 +132,10 @@ test('guard: it never opens the store (no -wal/-shm, nothing changed), and works
   assert.deepEqual(snapshot(bare.home), {});
 });
 
-// ============================================================ round 2: R2.3, the effective search directory
+// ============================================================ the effective search directory
 
-// Review of PR 40, "Check the effective search directory"; interface "R2.3".
-test('R2.3 guard: Grep with path omitted or empty searches cwd, and is denied when cwd is in or at ~/.heyfleet', T, async (t) => {
+// The guard checks the directory that a search really covers.
+test('guard: Grep with path omitted or empty searches cwd, and is denied when cwd is in or at ~/.heyfleet', T, async (t) => {
   const { home, am, guard } = await setup(t);
   denied(await guard('Grep', { pattern: 'seed' }, am), 'no path, cwd = ~/.heyfleet');
   denied(await guard('Grep', { pattern: 'seed' }, path.join(am, 'claude-code')), 'no path, cwd inside');
@@ -146,14 +145,14 @@ test('R2.3 guard: Grep with path omitted or empty searches cwd, and is denied wh
   assert.equal(await guard('Grep', { pattern: 'seed', path: path.join(home, 'project') }, am), '', 'an explicit path elsewhere wins over cwd');
 });
 
-test('R2.3 guard: Glob with path omitted searches cwd, and is denied when cwd is in or at ~/.heyfleet', T, async (t) => {
+test('guard: Glob with path omitted searches cwd, and is denied when cwd is in or at ~/.heyfleet', T, async (t) => {
   const { home, am, guard } = await setup(t);
   denied(await guard('Glob', { pattern: '**/*.json' }, am), 'no path, cwd = ~/.heyfleet');
   denied(await guard('Glob', { pattern: '*.json', path: '' }, path.join(am, 'claude-code')), 'empty path, cwd inside');
   assert.equal(await guard('Glob', { pattern: '**/*.json' }, path.join(home, 'project')), '', 'no path, cwd elsewhere');
 });
 
-test('R2.3 guard: a relative Glob pattern is resolved from the search directory, not from cwd (the two interface examples)', T, async (t) => {
+test('guard: a relative Glob pattern is resolved from the search directory, not from cwd (two examples)', T, async (t) => {
   const { home, guard } = await setup(t);
   // cwd /work, path ~, pattern .heyfleet/** -> denied.
   denied(await guard('Glob', { pattern: '.heyfleet/**', path: '~' }, '/work'), 'cwd /work, path ~');

@@ -8,7 +8,7 @@ Defines the v1 wire format, X-Wing and AES-256-GCM sealing, dual Ed25519 and ML-
 
 ### Requirement: One exact wire format
 
-Every kind (card, hello, accept, rotate, notice) SHALL be encoded exactly as the v1 table in design.md says. Two encoders that follow it SHALL produce the same signed bytes. A notice SHALL carry, inside its signed bytes, the addressee's chat name (empty when none) and the reply-to address; the receiver SHALL refuse a notice whose chat name or reply-to breaks the address rule. The repo SHALL hold one byte fixture per kind, written by the test author from the table and not by the encoder.
+Every kind (card, hello, accept, rotate, notice) SHALL be encoded exactly as the v1 table in docs/design.md says. Two encoders that follow it SHALL produce the same signed bytes. A notice SHALL carry, inside its signed bytes, the addressee's chat name (empty when none) and the reply-to address; the receiver SHALL refuse a notice whose chat name or reply-to breaks the address rule. The repo SHALL hold one byte fixture per kind, written by the test author from the table and not by the encoder.
 
 #### Scenario: Fixtures
 
@@ -28,11 +28,11 @@ Every kind (card, hello, accept, rotate, notice) SHALL be encoded exactly as the
 #### Scenario: Attribute order
 
 - **WHEN** Pub/Sub hands over the attributes in a different order
-- **THEN** the message SHALL still open, because the associated data uses the fixed order of design.md
+- **THEN** the message SHALL still open, because the associated data uses the fixed order of docs/design.md
 
 ### Requirement: Only the receiver can read a message
 
-Every hello, accept, rotate and notice SHALL be sealed for its one receiver with X-Wing (X25519 + ML-KEM-768). Each message SHALL get a fresh encapsulation, and its 32-byte shared secret SHALL serve as a single-use AES-256-GCM key, with the associated data of design.md. Google and every other identity SHALL see only sealed bytes plus three attributes: version, kind and receiver identity id. A card SHALL NOT be sealed: it is signed on the directory topic, and Google can read its address prefix, public keys and account label.
+Every hello, accept, rotate and notice SHALL be sealed for its one receiver with X-Wing (X25519 + ML-KEM-768). Each message SHALL get a fresh encapsulation, and its 32-byte shared secret SHALL serve as a single-use AES-256-GCM key, with the associated data of docs/design.md. Google and every other identity SHALL see only sealed bytes plus three attributes: version, kind and receiver identity id. A card SHALL NOT be sealed: it is signed on the directory topic, and Google can read its address prefix, public keys and account label.
 
 #### Scenario: Another identity's keys
 
@@ -103,7 +103,7 @@ Only notice bodies carry text. The sender SHALL clean the body before signing. C
 
 ### Requirement: The sending Google account is logged, and checked where Google can
 
-Each message SHALL carry the sender's Google account as a signed label. For every kind except a card, a sender that publishes as a robot (service) account SHALL also attach a Google ID token whose audience is `msg:` followed by the lowercase hex SHA-256 of the signed bytes. Cards SHALL carry no Google ID token. The receiver SHALL run the token checks in the order fixed in design.md, stopping at the first decisive result (key lookup precedes signature, issuer and audience; audience precedes expiry; expiry precedes not-yet-valid and email checks), and SHALL record exactly one of:
+Each message SHALL carry the sender's Google account as a signed label. For every kind except a card, a sender that publishes as a robot (service) account SHALL also attach a Google ID token whose audience is `msg:` followed by the lowercase hex SHA-256 of the signed bytes. Cards SHALL carry no Google ID token. The receiver SHALL run the token checks in the order fixed in docs/design.md, stopping at the first decisive result (key lookup precedes signature, issuer and audience; audience precedes expiry; expiry precedes not-yet-valid and email checks), and SHALL record exactly one of:
 
 - "label only": no token;
 - "late, not checked": key lookup finds no matching Google key, or checks reach expiry after signature, issuer and audience pass and the token has expired;

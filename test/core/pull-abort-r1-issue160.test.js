@@ -1,14 +1,13 @@
-// Independent acceptance tests for issue 160 review round 1 (PR 161):
-//   Finding 1 — card publish on stop (core/directory.js startCardRefresh,
-//               core/mailroom.js startMailroom)
-//   Finding 2 — pull waiting on access token (core/pubsub.js pull,
-//               core/mailroom.js startMailroom)
-//   Finding 3 — preserve unrelated errors (core/pubsub.js call/pull,
-//               core/receive.js runInbox, core/directory.js readDirectory,
-//               core/mailroom.js startMailroom)
+// Independent tests of a stop or a lost lease while requests are under way:
+//   1 — card publish on stop (core/directory.js startCardRefresh,
+//       core/mailroom.js startMailroom)
+//   2 — pull waiting on access token (core/pubsub.js pull,
+//       core/mailroom.js startMailroom)
+//   3 — preserve unrelated errors (core/pubsub.js call/pull,
+//       core/receive.js runInbox, core/directory.js readDirectory,
+//       core/mailroom.js startMailroom)
 //
-// Written from feedback-1.md, interface-r1.md, and
-// openspec/changes/end-the-pull-on-stop/specs/message-delivery/spec.md.
+// Written from openspec/specs/message-delivery/spec.md and the public interface.
 // All HTTP traffic stays on 127.0.0.1 (port 0). All scratch files and stores
 // live under <repo>/.tmp via scratch().
 
@@ -332,10 +331,10 @@ function spyAbortSignal(signal) {
   };
 }
 
-// ============================================================ Finding 1: Card publish on stop
+// ============================================================ 1. Card publish on stop
 
-describe('Finding 1: card publish on stop (core/directory.js & core/mailroom.js)', () => {
-  test('F1.1 startCardRefresh: stop() and .done resolve only after an in-flight publish finishes, and cancel future ticks even when kick() arrived during the publish', T, async (t) => {
+describe('card publish on stop (core/directory.js & core/mailroom.js)', () => {
+  test('startCardRefresh: stop() and .done resolve only after an in-flight publish finishes, and cancel future ticks even when kick() arrived during the publish', T, async (t) => {
     const ctx = setupReceive(t, { prefix: 'issue160r1-cardref-' });
     const pubArrived = deferred();
     const pubGate = deferred();
@@ -411,7 +410,7 @@ describe('Finding 1: card publish on stop (core/directory.js & core/mailroom.js)
     }
   });
 
-  test('F1.2 startMailroom: stop() during an in-flight card publish releases the lease at once, aborts both pulls, waits for the card publish to finish, and starts no second tick even if kicked', T, async (t) => {
+  test('startMailroom: stop() during an in-flight card publish releases the lease at once, aborts both pulls, waits for the card publish to finish, and starts no second tick even if kicked', T, async (t) => {
     const s = scratch(t, 'issue160r1-room-cardstop-');
     const file = path.join(s.dir, 'store.db');
     const check = openStore(file);
@@ -489,7 +488,7 @@ describe('Finding 1: card publish on stop (core/directory.js & core/mailroom.js)
     }
   });
 
-  test('F1.3 startMailroom: stop() called shortly after a lost lease while that session card publish is still in flight still waits for the running card publish', T, async (t) => {
+  test('startMailroom: stop() called shortly after a lost lease while that session card publish is still in flight still waits for the running card publish', T, async (t) => {
     const s = scratch(t, 'issue160r1-room-lost-then-stop-');
     const file = path.join(s.dir, 'store.db');
     const other = openStore(file);
@@ -549,7 +548,7 @@ describe('Finding 1: card publish on stop (core/directory.js & core/mailroom.js)
     }
   });
 
-  test('F1.4 startMailroom: lost lease WITHOUT stop() transitions to standby at once without waiting for the running card publish, and the publish completes on its own', T, async (t) => {
+  test('startMailroom: lost lease WITHOUT stop() transitions to standby at once without waiting for the running card publish, and the publish completes on its own', T, async (t) => {
     const s = scratch(t, 'issue160r1-room-lost-nowait-');
     const file = path.join(s.dir, 'store.db');
     const other = openStore(file);
@@ -612,10 +611,10 @@ describe('Finding 1: card publish on stop (core/directory.js & core/mailroom.js)
   });
 });
 
-// ============================================================ Finding 2: Pull waiting on access token
+// ============================================================ 2. Pull waiting on access token
 
-describe('Finding 2: pull stops waiting on accessToken on abort (core/pubsub.js & core/mailroom.js)', () => {
-  test('F2.1 pull({ signal }) aborts while tokens.accessToken is pending: rejects ABORTED within 1 s, frees BUSY lock at once, sends no HTTP request on late token', T, async (t) => {
+describe('pull stops waiting on accessToken on abort (core/pubsub.js & core/mailroom.js)', () => {
+  test('pull({ signal }) aborts while tokens.accessToken is pending: rejects ABORTED within 1 s, frees BUSY lock at once, sends no HTTP request on late token', T, async (t) => {
     const g = await createHttpGoogle(t, (rec, res) => sendJson(res, 200, {}));
     const t1Entered = deferred();
     const t1Gate = deferred();
@@ -668,7 +667,7 @@ describe('Finding 2: pull stops waiting on accessToken on abort (core/pubsub.js 
     assert.equal(g.requests.length, 1, 'late token from aborted pull started no HTTP request');
   });
 
-  test('F2.2 pull({ signal }) abandoned token lookup rejecting late after abort causes no unhandledRejection', T, async (t) => {
+  test('pull({ signal }) abandoned token lookup rejecting late after abort causes no unhandledRejection', T, async (t) => {
     const unhandled = [];
     const onUnhandled = (reason) => unhandled.push(reason);
     process.on('unhandledRejection', onUnhandled);
@@ -712,7 +711,7 @@ describe('Finding 2: pull stops waiting on accessToken on abort (core/pubsub.js 
     assert.equal(g.requests.length, 0);
   });
 
-  test('F2.3 pull({ signal }) removes the abort listener added for the token wait on normal settlement, token error, and abort (no listener leak)', T, async (t) => {
+  test('pull({ signal }) removes the abort listener added for the token wait on normal settlement, token error, and abort (no listener leak)', T, async (t) => {
     const g = await createHttpGoogle(t, (rec, res) => sendJson(res, 200, {}));
     let mode = 'ok';
     let pauseGate = null;
@@ -785,7 +784,7 @@ describe('Finding 2: pull stops waiting on accessToken on abort (core/pubsub.js 
     assert.equal(spy2.activeCount, 0);
   });
 
-  test('F2.4 concurrent publish and acknowledge sharing a real createTokenHelper lookup with an aborted pull still get the token and succeed', POSIX, async (t) => {
+  test('concurrent publish and acknowledge sharing a real createTokenHelper lookup with an aborted pull still get the token and succeed', POSIX, async (t) => {
     const s = scratch(t, 'issue160r1-shared-tok-');
     const binDir = path.join(s.dir, 'bin');
     fs.mkdirSync(binDir);
@@ -875,7 +874,7 @@ poll();
     }
   });
 
-  test('F2.5 startMailroom: stop() while both inbox and directory pulls wait on paused tokens.accessToken finishes within 1 s, calls onError zero times, sends zero pulls after late token, and leaves subscriptions usable', T, async (t) => {
+  test('startMailroom: stop() while both inbox and directory pulls wait on paused tokens.accessToken finishes within 1 s, calls onError zero times, sends zero pulls after late token, and leaves subscriptions usable', T, async (t) => {
     const s = scratch(t, 'issue160r1-room-tokstop-');
     const file = path.join(s.dir, 'store.db');
     const check = openStore(file);
@@ -938,7 +937,7 @@ poll();
     }
   });
 
-  test('F2.6 startMailroom: lost lease while both inbox and directory pulls wait on paused tokens.accessToken reaches standby within 1 s, calls onError zero times, sends zero pulls after late token, and leaves subscriptions usable', T, async (t) => {
+  test('startMailroom: lost lease while both inbox and directory pulls wait on paused tokens.accessToken reaches standby within 1 s, calls onError zero times, sends zero pulls after late token, and leaves subscriptions usable', T, async (t) => {
     const s = scratch(t, 'issue160r1-room-toklost-');
     const file = path.join(s.dir, 'store.db');
     const check = openStore(file);
@@ -1011,10 +1010,10 @@ poll();
   });
 });
 
-// ============================================================ Finding 3: Preserve unrelated errors
+// ============================================================ 3. Preserve unrelated errors
 
-describe('Finding 3: preserve unrelated errors (core/pubsub.js, core/receive.js, core/directory.js, core/mailroom.js)', () => {
-  test('F3.1 core/pubsub.js pull({ signal }): guard aborting signal and throwing HEYFLEET_CONFIG_CHANGED propagates that exact guard error (NOT ABORTED), both on first attempt and on retry', T, async (t) => {
+describe('preserve unrelated errors (core/pubsub.js, core/receive.js, core/directory.js, core/mailroom.js)', () => {
+  test('core/pubsub.js pull({ signal }): guard aborting signal and throwing HEYFLEET_CONFIG_CHANGED propagates that exact guard error (NOT ABORTED), both on first attempt and on retry', T, async (t) => {
     let failFirst = false;
     const g = await createHttpGoogle(t, (rec, res) => {
       if (failFirst) {
@@ -1077,7 +1076,7 @@ describe('Finding 3: preserve unrelated errors (core/pubsub.js, core/receive.js,
     assert.equal(g.requests.length, 2);
   });
 
-  test('F3.2 core/pubsub.js pull({ signal }): final non-retryable HTTP 403 propagates as PERMISSION_DENIED even when signal aborts concurrently, whereas retryable HTTP 503 after abort becomes ABORTED', T, async (t) => {
+  test('core/pubsub.js pull({ signal }): final non-retryable HTTP 403 propagates as PERMISSION_DENIED even when signal aborts concurrently, whereas retryable HTTP 503 after abort becomes ABORTED', T, async (t) => {
     let statusToSend = 403;
     const g = await createHttpGoogle(t, (rec, res) => {
       if (statusToSend === 403) {
@@ -1131,7 +1130,7 @@ describe('Finding 3: preserve unrelated errors (core/pubsub.js, core/receive.js,
     assert.deepEqual(sleeps, [], 'no backoff sleep after abort');
   });
 
-  test('F3.3 startMailroom: config.json machine changes BEFORE a pull -> HEYFLEET_CONFIG_CHANGED is reported via onError, lease released, standby reached fast without backoff', T, async (t) => {
+  test('startMailroom: config.json machine changes BEFORE a pull -> HEYFLEET_CONFIG_CHANGED is reported via onError, lease released, standby reached fast without backoff', T, async (t) => {
     const s = scratch(t, 'issue160r1-cfg-before-');
     const initial = writeConfig(s.dir);
     const file = path.join(s.dir, 'store.db');
@@ -1184,7 +1183,7 @@ describe('Finding 3: preserve unrelated errors (core/pubsub.js, core/receive.js,
         { timeoutMs: 3000, what: 'initial pulls in flight' },
       );
 
-      // Change machine in config.json BEFORE pull #2 starts.
+      // Change machine in config.json BEFORE the second pull starts.
       writeConfig(s.dir, { machine: 'mac-b' });
       const changedAt = performance.now();
       firstPullsGate.resolve();
@@ -1213,7 +1212,7 @@ describe('Finding 3: preserve unrelated errors (core/pubsub.js, core/receive.js,
     }
   });
 
-  test('F3.4 startMailroom: config.json machine changes DURING a pull token lookup -> HEYFLEET_CONFIG_CHANGED is reported via onError, lease released, standby reached fast without backoff', T, async (t) => {
+  test('startMailroom: config.json machine changes DURING a pull token lookup -> HEYFLEET_CONFIG_CHANGED is reported via onError, lease released, standby reached fast without backoff', T, async (t) => {
     const s = scratch(t, 'issue160r1-cfg-during-tok-');
     const initial = writeConfig(s.dir);
     const file = path.join(s.dir, 'store.db');
@@ -1283,7 +1282,7 @@ describe('Finding 3: preserve unrelated errors (core/pubsub.js, core/receive.js,
     }
   });
 
-  test('F3.5a core/receive.js runInbox: in-flight ack answered with HTTP 403 after signal abort reports PERMISSION_DENIED with zero backoff sleep', T, async (t) => {
+  test('core/receive.js runInbox: in-flight ack answered with HTTP 403 after signal abort reports PERMISSION_DENIED with zero backoff sleep', T, async (t) => {
     const ctx = setupReceive(t, { prefix: 'issue160r1-rx-ack403-' });
     befriend(ctx.store, B);
     const m = notice({ n: 1, body: 'inbox ack 403 after abort' });
@@ -1343,7 +1342,7 @@ describe('Finding 3: preserve unrelated errors (core/pubsub.js, core/receive.js,
     }
   });
 
-  test('F3.5b core/directory.js readDirectory: in-flight ack answered with HTTP 403 after signal abort propagates PERMISSION_DENIED', T, async (t) => {
+  test('core/directory.js readDirectory: in-flight ack answered with HTTP 403 after signal abort propagates PERMISSION_DENIED', T, async (t) => {
     const ctx = setupReceive(t, { prefix: 'issue160r1-dir-ack403-' });
     const cCard = cardOf(C);
     const ackArrived = deferred();
@@ -1399,7 +1398,7 @@ describe('Finding 3: preserve unrelated errors (core/pubsub.js, core/receive.js,
     }
   });
 
-  test('F3.5c core/directory.js readDirectory: non-ABORTED pull error while signal.aborted is true propagates unchanged (does not silently return caughtUp: false)', T, async (t) => {
+  test('core/directory.js readDirectory: non-ABORTED pull error while signal.aborted is true propagates unchanged (does not silently return caughtUp: false)', T, async (t) => {
     const ctx = setupReceive(t, { prefix: 'issue160r1-dir-pullerr-' });
     const ac = new AbortController();
     const permErr = new PubSubError('PERMISSION_DENIED', 'pull dir: HTTP 403 PERMISSION_DENIED', 403);
@@ -1420,7 +1419,7 @@ describe('Finding 3: preserve unrelated errors (core/pubsub.js, core/receive.js,
     assert.equal(caught, permErr, 'readDirectory must silence only code === ABORTED, not arbitrary errors when signal.aborted is true');
   });
 
-  test('F3.6 startMailroom: in-flight inbox acknowledgement answered with HTTP 403 after stop() is reported via onError (PERMISSION_DENIED) and exits within 1 s without backoff', T, async (t) => {
+  test('startMailroom: in-flight inbox acknowledgement answered with HTTP 403 after stop() is reported via onError (PERMISSION_DENIED) and exits within 1 s without backoff', T, async (t) => {
     const s = scratch(t, 'issue160r1-room-inbox-ack403-');
     const file = path.join(s.dir, 'store.db');
     const check = openStore(file);
@@ -1488,7 +1487,7 @@ describe('Finding 3: preserve unrelated errors (core/pubsub.js, core/receive.js,
     }
   });
 
-  test('F3.7 startMailroom: in-flight directory acknowledgement answered with HTTP 403 after stop() is reported via onError (PERMISSION_DENIED) and exits within 1 s without backoff', T, async (t) => {
+  test('startMailroom: in-flight directory acknowledgement answered with HTTP 403 after stop() is reported via onError (PERMISSION_DENIED) and exits within 1 s without backoff', T, async (t) => {
     const s = scratch(t, 'issue160r1-room-dir-ack403-');
     const file = path.join(s.dir, 'store.db');
     const check = openStore(file);

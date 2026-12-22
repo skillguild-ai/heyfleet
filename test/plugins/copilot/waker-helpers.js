@@ -1,7 +1,7 @@
-// Helpers for the tests of Copilot's waker (issue 88, box 36.4;
-// test/core/copilot-waker.test.js since issue 177). Not a test file (no
-// .test.js suffix). Named waker-helpers.js so that it does not clash with a
-// test/plugins/copilot/helpers.js another issue may add.
+// Helpers for the tests of Copilot's waker
+// (test/core/copilot-waker.test.js). Not a test file (no
+// .test.js suffix). Named waker-helpers.js so that it does not clash with
+// test/plugins/copilot/helpers.js.
 //
 // - APP: the one executable the waker may run, written out here and not
 //   imported, so a wrong APP_EXECUTABLE in the module is caught.

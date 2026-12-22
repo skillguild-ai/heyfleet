@@ -1,7 +1,7 @@
 #!/usr/bin/env node
-// The heyfleet command (issues 12, 18): `heyfleet setup --harness <h>`,
+// The heyfleet command: `heyfleet setup --harness <h>`,
 // `heyfleet doctor [--harness <h>]`, `heyfleet rotate --harness <h>`, and
-// `heyfleet connect` (issue 130), which setup offers at its end.
+// `heyfleet connect`, which setup offers at its end.
 // The work is in core/setup.js, core/rotate.js and core/connect.js; this file
 // reads the arguments and prints. Exit codes: 0 ok, 1 problems, 2 usage.
 
@@ -32,7 +32,6 @@ const SETUP_OPTIONS = [
   'robot',
   'project',
   'fallback',
-  'bot-father',
   'messages-topic',
   'directory-topic',
 ];
@@ -73,7 +72,6 @@ function parse(argv) {
   if (values.harness !== undefined && !HARNESSES.includes(values.harness)) return null;
   // Kebab-case flags reach setup in camelCase.
   const {
-    'bot-father': botFather,
     'messages-topic': messagesTopic,
     'directory-topic': directoryTopic,
     ...rest
@@ -82,7 +80,6 @@ function parse(argv) {
     command,
     values: {
       ...rest,
-      ...(botFather !== undefined ? { botFather } : {}),
       ...(messagesTopic !== undefined ? { messagesTopic } : {}),
       ...(directoryTopic !== undefined ? { directoryTopic } : {}),
     },

@@ -1,10 +1,9 @@
-// Tests for issue #9.1, identity.json with owner-only access.
-// Spec: design.md "On each machine": `~/.heyfleet/<harness>/` built with
+// Tests of core/identity.js: identity.json with owner-only access.
+// Spec: docs/design.md "On each machine": `~/.heyfleet/<harness>/` built with
 //   path.join; `identity.json` holds the identity id and the three seeds,
 //   mode 0600 on macOS and Linux, a user-only access rule on Windows.
-// specs/identity-and-friends/spec.md "Private keys stay inside the mailroom's
+// openspec/specs/identity-and-friends/spec.md "Private keys stay inside the mailroom's
 //   code": no error message prints a private key.
-// Interface: work/issue-9-store/interface.md, core/identity.js.
 // Windows (icacls) is not tested here: the mode checks are skipped on win32.
 // Not tested: that the file is never briefly wider than 0600 while it is
 // being created. A window that short cannot be observed reliably from a test.
@@ -68,7 +67,7 @@ function assertIdentityError(fn, fileContent, secrets = []) {
 
 // ---- heyfleetDir ----
 
-// design.md "On each machine": `~/.heyfleet/<harness>/` built with path.join.
+// docs/design.md "On each machine": `~/.heyfleet/<harness>/` built with path.join.
 test('heyfleetDir puts each harness under <home>/.heyfleet/<harness>', (t) => {
   const s = scratch(t);
   for (const harness of ['claude-code', 'codex', 'orca']) {
@@ -76,12 +75,12 @@ test('heyfleetDir puts each harness under <home>/.heyfleet/<harness>', (t) => {
   }
 });
 
-// interface: home defaults to os.homedir().
+// home defaults to os.homedir().
 test('heyfleetDir defaults home to the user home folder', () => {
   assert.equal(heyfleetDir('codex'), path.join(os.homedir(), '.heyfleet', 'codex'));
 });
 
-// interface: heyfleetDir "Creates nothing".
+// heyfleetDir "Creates nothing".
 test('heyfleetDir creates no folder', (t) => {
   const s = scratch(t);
   const dir = heyfleetDir('codex', { home: s.dir });
@@ -89,7 +88,7 @@ test('heyfleetDir creates no folder', (t) => {
   assert.equal(fs.existsSync(path.join(s.dir, '.heyfleet')), false);
 });
 
-// interface: harness must match /^[a-z0-9][a-z0-9-]*$/, else TypeError.
+// harness must match /^[a-z0-9][a-z0-9-]*$/, else TypeError.
 test('heyfleetDir rejects harness names that are not lowercase words', (t) => {
   const s = scratch(t);
   for (const bad of ['', '.', '..', 'a/b', 'a\\b', '../codex', 'Codex', 'CODEX', '-codex', 'co dex', 'codex/', 'co.dex']) {
@@ -99,14 +98,14 @@ test('heyfleetDir rejects harness names that are not lowercase words', (t) => {
 
 // ---- loadOrCreateIdentity: creation ----
 
-// interface: first call returns a random id (16 bytes) and three random seeds (32 bytes).
+// first call returns a random id (16 bytes) and three random seeds (32 bytes).
 test('first call creates an identity: id of 16 bytes and three seeds of 32 bytes', (t) => {
   const s = scratch(t);
   const ident = loadOrCreateIdentity(path.join(s.dir, 'codex'));
   assertIdentityShape(ident);
 });
 
-// interface: creates dir and parents; writes identity.json.
+// creates dir and parents; writes identity.json.
 test('first call creates the folder, its parents, and identity.json', (t) => {
   const s = scratch(t);
   const dir = path.join(s.dir, 'home', '.heyfleet', 'codex');
@@ -118,7 +117,7 @@ test('first call creates the folder, its parents, and identity.json', (t) => {
   JSON.parse(fs.readFileSync(path.join(dir, 'identity.json'), 'utf8')); // it is JSON
 });
 
-// interface: "random id and three random seeds".
+// "random id and three random seeds".
 test('two new identities differ, and the three seeds of one identity differ', (t) => {
   const s = scratch(t);
   const a = loadOrCreateIdentity(path.join(s.dir, 'a'));
@@ -133,7 +132,7 @@ test('two new identities differ, and the three seeds of one identity differ', (t
   assert.notEqual(hex(a.ed25519Seed), hex(a.mldsaSeed));
 });
 
-// issue 9.1 / design.md: identity.json mode 0600 on macOS and Linux.
+// docs/design.md: identity.json mode 0600 on macOS and Linux.
 test('identity.json is owner-only (0600)', { skip: isWindows && WINDOWS_NOTE }, (t) => {
   const s = scratch(t);
   const dir = path.join(s.dir, 'codex');
@@ -141,7 +140,7 @@ test('identity.json is owner-only (0600)', { skip: isWindows && WINDOWS_NOTE }, 
   assert.equal(mode(path.join(dir, 'identity.json')).toString(8), '600');
 });
 
-// interface: a directory it creates gets mode 0700.
+// a directory it creates gets mode 0700.
 test('folders it creates are owner-only (0700)', { skip: isWindows && WINDOWS_NOTE }, (t) => {
   const s = scratch(t);
   const parent = path.join(s.dir, 'home');
@@ -154,7 +153,7 @@ test('folders it creates are owner-only (0700)', { skip: isWindows && WINDOWS_NO
 
 // ---- loadOrCreateIdentity: reload ----
 
-// interface: later calls return exactly the same values.
+// later calls return exactly the same values.
 test('a second call in the same process returns the same identity', (t) => {
   const s = scratch(t);
   const dir = path.join(s.dir, 'codex');
@@ -167,7 +166,7 @@ test('a second call in the same process returns the same identity', (t) => {
   assert.deepEqual(fs.readFileSync(path.join(dir, 'identity.json')), before, 'the file is not rewritten');
 });
 
-// interface: later calls from another process return the same values.
+// later calls from another process return the same values.
 test('another process loads the same identity', async (t) => {
   const s = scratch(t);
   const dir = path.join(s.dir, 'codex');
@@ -179,7 +178,7 @@ test('another process loads the same identity', async (t) => {
   assert.deepEqual(reply.identity, asHex(mine));
 });
 
-// interface: two processes creating at once on an empty dir get the same
+// two processes creating at once on an empty dir get the same
 // identity; one file, never overwritten.
 test('processes creating the identity at the same moment all end with one identity', async (t) => {
   const s = scratch(t);
@@ -195,7 +194,7 @@ test('processes creating the identity at the same moment all end with one identi
   assert.deepEqual(fs.readdirSync(dir), ['identity.json'], 'one file, no leftovers');
 });
 
-// interface: an existing identity.json with group/other access is tightened to 0600 on load.
+// an existing identity.json with group/other access is tightened to 0600 on load.
 test('a 0644 identity.json is tightened to 0600 on load, same identity', { skip: isWindows && WINDOWS_NOTE }, (t) => {
   const s = scratch(t);
   const dir = path.join(s.dir, 'codex');
@@ -211,7 +210,7 @@ test('a 0644 identity.json is tightened to 0600 on load, same identity', { skip:
 
 // ---- loadOrCreateIdentity: corrupt files ----
 
-// interface: not JSON -> HEYFLEET_IDENTITY, file left exactly as it was, no content in the message.
+// not JSON -> HEYFLEET_IDENTITY, file left exactly as it was, no content in the message.
 test('a file that is not JSON throws HEYFLEET_IDENTITY and is left unchanged', (t) => {
   const s = scratch(t);
   const dir = path.join(s.dir, 'codex');
@@ -224,7 +223,7 @@ test('a file that is not JSON throws HEYFLEET_IDENTITY and is left unchanged', (
   assert.deepEqual(fs.readdirSync(dir), ['identity.json'], 'no new identity written beside it');
 });
 
-// interface: JSON missing a field -> HEYFLEET_IDENTITY, unchanged.
+// JSON missing a field -> HEYFLEET_IDENTITY, unchanged.
 test('JSON without the identity fields throws HEYFLEET_IDENTITY and is left unchanged', (t) => {
   const s = scratch(t);
   const dir = path.join(s.dir, 'codex');
@@ -237,7 +236,7 @@ test('JSON without the identity fields throws HEYFLEET_IDENTITY and is left unch
   }
 });
 
-// interface: incomplete file -> HEYFLEET_IDENTITY, unchanged, no seed in the message.
+// incomplete file -> HEYFLEET_IDENTITY, unchanged, no seed in the message.
 test('a cut-off identity.json throws HEYFLEET_IDENTITY without leaking a seed', (t) => {
   const s = scratch(t);
   const dir = path.join(s.dir, 'codex');
@@ -251,7 +250,7 @@ test('a cut-off identity.json throws HEYFLEET_IDENTITY without leaking a seed', 
   assert.equal(fs.readFileSync(file, 'utf8'), cut, 'file left byte for byte');
 });
 
-// interface: a field of the wrong length -> HEYFLEET_IDENTITY, unchanged.
+// a field of the wrong length -> HEYFLEET_IDENTITY, unchanged.
 // The file layout is internal, so this finds the seed in the file by its
 // hex, base64 or base64url form and shortens it by one byte in the same form.
 test('a seed of the wrong length throws HEYFLEET_IDENTITY and is left unchanged', (t) => {
@@ -272,8 +271,8 @@ test('a seed of the wrong length throws HEYFLEET_IDENTITY and is left unchanged'
   assert.equal(fs.readFileSync(file, 'utf8'), broken, 'file left byte for byte');
 });
 
-// ---- Windows access rules (review of PR 25, finding 5) ----
-// Interface "Changes after the review round", item 5. These run only on
+// ---- Windows access rules ----
+// These run only on
 // Windows, when the Windows job is started by hand; on macOS and Linux they
 // are skipped. They read `icacls <path>`, whose output is the path, then one
 // entry per line, NAME:(flags), then a blank line and a summary line.
@@ -311,7 +310,7 @@ function assertOwnerOnly(p) {
   }
 }
 
-// interface item 5: the identity folder and identity.json list the current user alone, none inherited.
+// the identity folder and identity.json list the current user alone, none inherited.
 test('Windows: a new identity folder and identity.json are for the current user alone', { skip: WINDOWS_ONLY }, (t) => {
   const s = scratch(t);
   const dir = path.join(s.dir, 'home', '.heyfleet', 'codex');
@@ -320,7 +319,7 @@ test('Windows: a new identity folder and identity.json are for the current user 
   assertOwnerOnly(path.join(dir, 'identity.json'));
 });
 
-// interface item 5: an explicit grant to Everyone is removed on load, and the same identity loads.
+// an explicit grant to Everyone is removed on load, and the same identity loads.
 test('Windows: identity.json readable by Everyone is made owner-only on load', { skip: WINDOWS_ONLY }, (t) => {
   const s = scratch(t);
   const dir = path.join(s.dir, 'codex');

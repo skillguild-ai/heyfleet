@@ -1,9 +1,8 @@
-// Tests for issue 128 (task 49: "Say why a friend is not a friend yet",
-// updated for the PR 129 review round).
-// Written from issue.md, review.md, and the public interface of core/tools.js,
+// Tests that the answers say why a friend is not a friend yet.
+// Written from the requirements below and the public interface of core/tools.js,
 // core/tool-server.js, core/friends.js, and core/receive.js only.
 //
-// Requirements covered (issue.md — exact whole-text comparisons):
+// Requirements covered (exact whole-text comparisons):
 // 1. send to an address whose peer is `added` (stored card names that address
 //    and matches the added code, including when the card has expired and a
 //    valid accept is already waiting) is refused (`status: 'not-sent'`,
@@ -34,8 +33,8 @@
 //    read keeps exact `to must be person/machine/harness/name, optionally /chat`
 //    (and `not sent: ...`) with NO hint; `reply_to` refusal stays exact
 //    `not sent: reply_to must be person/machine/harness/name, optionally /chat`.
-// 6. Task 29.3 wording rule: none of the new fixed texts contains standalone
-//    `bot`/`bots` or `Bot Father`.
+// 6. Wording rule: none of the new fixed texts contains standalone
+//    `bot`/`bots`.
 // 7. core/friends.js `requireFriend` still throws `HEYFLEET_NOT_FRIENDS` with
 //    `'not friends yet'` unchanged (including for an `added` peer with a card).
 
@@ -81,8 +80,8 @@ const TOKENS = {
   },
 };
 
-// Task 29.3 wording rule: no standalone "bot"/"bots" or "Bot Father".
-const FORBIDDEN_BOT_WORDS = /(?<![a-z])bots?(?![a-z])|bot[\s_-]*father/i;
+// Wording rule: no standalone "bot"/"bots".
+const FORBIDDEN_BOT_WORDS = /(?<![a-z])bots?(?![a-z])/i;
 
 // Extra peers with distinct addresses and no "bot" in their names/addresses.
 const D = peer(0x81, 'owner/mac-d/codex', 'd-msg@example.com');
@@ -142,7 +141,7 @@ const sendArgs = (over = {}) => ({
   ...over,
 });
 
-// Exact whole-text expectations from issue.md (letter for letter).
+// Exact whole-text expectations (letter for letter).
 
 const SEND_ADDED_REASON =
   "not friends yet: you added them and are waiting for their confirmed answer. It comes while a chat is running in their agent's app. If it stays like this, add their code again.";
@@ -569,7 +568,7 @@ test('req 5: send to a valid 3-part person/machine/harness (without a name) answ
   assert.equal(noticeRows(ctx.store).length, 0, 'nothing written to outbox');
 });
 
-test('req 5 (Should-fix 2): any malformed to that is not a valid 3-part person/machine/harness keeps exact old sentence with NO hint', T, async (t) => {
+test('req 5: any malformed to that is not a valid 3-part person/machine/harness keeps exact old sentence with NO hint', T, async (t) => {
   const ctx = home(t);
   befriendOn(ctx.store, A, B);
   setChat(ctx.store, { chat: C1, bot: 'alpha', now: NOW });
@@ -605,9 +604,9 @@ test('req 5 (Should-fix 2): any malformed to that is not a valid 3-part person/m
 });
 
 // ============================================================ Requirement 6
-// Task 29.3 wording rule on all new fixed texts
+// Wording rule on all new fixed texts
 
-test('req 6: task 29.3 wording rule — none of the new issue-128 fixed texts contains "bot"/"bots" or "Bot Father"', T, async (t) => {
+test('req 6: wording rule — none of the new fixed texts contains "bot"/"bots"', T, async (t) => {
   const ctx = home(t);
   putCard(ctx.store, D); // owner/mac-d/codex, d-msg@example.com
   holder(ctx);
@@ -672,9 +671,9 @@ test('req 7: core/friends.js requireFriend still throws HEYFLEET_NOT_FRIENDS wit
 });
 
 // ============================================================ MCP seam
-// startToolServer exposes the same issue-128 responses over MCP
+// startToolServer exposes the same responses over MCP
 
-test('MCP tool-server exposes issue-128 messages for send to added peer, friends list, and send without a name', T, async (t) => {
+test('MCP tool-server exposes the same messages for send to added peer, friends list, and send without a name', T, async (t) => {
   const s = scratch(t, 'issue128-mcp-');
   const homeDir = path.join(s.dir, 'home');
   const harness = 'codex';

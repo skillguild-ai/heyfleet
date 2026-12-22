@@ -1,8 +1,8 @@
-// Tests for issue 130: `connect` makes every two identities set up on this
+// Tests of `heyfleet connect`: it makes every two identities set up on this
 // Mac friends, on both sides, from their own files (core/connect.js, and
 // connectFriend in core/friends.js).
-// Written from the issue ("What it does", the table, "The write", "Checks")
-// and its interface note; expected values come from there.
+// Written from the requirement (spec identity-and-friends "Connect every
+// identity on one machine"); expected values come from there.
 //
 // Everything is real but Google: setup, stores, tools, publisher, receiver,
 // mailroom and rotate run in a temporary home, with the fake gcloud and the
@@ -60,7 +60,7 @@ async function two(t) {
 
 // ============================================================ five identities
 
-describe('issue 130, check 1: five identities, one run', () => {
+describe('five identities, one run', () => {
   test('all ten pairs are friends on both sides, no letter is queued, no card of a peer is stored; then notices go both ways', T, async (t) => {
     const h = connectHome(t);
     await h.install(CC, { robot: ROBOT });
@@ -110,11 +110,11 @@ describe('issue 130, check 1: five identities, one run', () => {
   });
 });
 
-// ============================================================ the table
+// ============================================================ each state of a pair
 
-describe('issue 130, check 2: each row of the table', () => {
+describe('each state that a pair can be in', () => {
   for (const [side, peer] of [[CC, CX], [CX, CC]]) {
-    test(`row 1: ${side} removed ${peer}: skipped, nothing written; adding its code there connects them again`, T, async (t) => {
+    test(`${side} removed ${peer}: skipped, nothing written; adding its code there connects them again`, T, async (t) => {
       const h = await two(t);
       h.befriend(CC, CX);
       await h.removeFriendAt(side, h.me(peer).code);
@@ -155,7 +155,7 @@ describe('issue 130, check 2: each row of the table', () => {
       await h.mailBothWays(CC, CX);
     });
 
-    test(`row 1: ${side} has no row for ${peer} and its newest add of that code was cancelled by a remove: skipped; added once more it connects`, T, async (t) => {
+    test(`${side} has no row for ${peer} and its newest add of that code was cancelled by a remove: skipped; added once more it connects`, T, async (t) => {
       const h = connectHome(t);
       await h.installAll(CC, CX, OR);
       const { code } = h.me(peer);
@@ -184,7 +184,7 @@ describe('issue 130, check 2: each row of the table', () => {
       h.assertFriends(CC, CX);
     });
 
-    test(`row 2: ${side} has another identity as friend under the address of ${peer}: skipped, names the code to remove; after that it connects`, T, async (t) => {
+    test(`${side} has another identity as friend under the address of ${peer}: skipped, names the code to remove; after that it connects`, T, async (t) => {
       const h = await two(t);
       h.befriend(CC, CX);
       const old = h.me(peer);
@@ -212,7 +212,7 @@ describe('issue 130, check 2: each row of the table', () => {
     });
   }
 
-  test('the first row that fits counts: removed goes before address-taken, address-taken before already friends', T, async (t) => {
+  test('the first state that fits counts: removed goes before address-taken, address-taken before already friends', T, async (t) => {
     const h = await two(t);
     h.befriend(CC, CX);
     const old = h.me(CX);
@@ -231,7 +231,7 @@ describe('issue 130, check 2: each row of the table', () => {
   });
 
   for (const [remover, other] of [[CC, CX], [CX, CC]]) {
-    test(`the first row that fits counts over both sides: ${remover} removed ${other}, and for ${other} the address is taken: removed`, T, async (t) => {
+    test(`the first state that fits counts over both sides: ${remover} removed ${other}, and for ${other} the address is taken: removed`, T, async (t) => {
       const h = await two(t);
       h.befriend(CC, CX);
       const old = h.me(remover);
@@ -248,7 +248,7 @@ describe('issue 130, check 2: each row of the table', () => {
     });
   }
 
-  test('row 3: both sides friend with the current code, keys and address: already friends, nothing written', T, async (t) => {
+  test('both sides friend with the current code, keys and address: already friends, nothing written', T, async (t) => {
     const h = await two(t);
     h.befriend(CC, CX);
     h.assertFriends(CC, CX);
@@ -263,7 +263,7 @@ describe('issue 130, check 2: each row of the table', () => {
     assert.equal(toPairs(h), 0);
   });
 
-  test('row 4: no row on either side: connected; owner_added_at is now, no previous keys', T, async (t) => {
+  test('no row on either side: connected; owner_added_at is now, no previous keys', T, async (t) => {
     const h = await two(t);
     const at = h.tick();
     assert.equal(toPairs(h), 1);
@@ -279,7 +279,7 @@ describe('issue 130, check 2: each row of the table', () => {
   });
 
   for (const [side, peer] of [[CC, CX], [CX, CC]]) {
-    test(`row 4: ${side} added ${peer} with the real friends tool: connected; the add's time and request are kept, no letter is queued`, T, async (t) => {
+    test(`${side} added ${peer} with the real friends tool: connected; the add's time and request are kept, no letter is queued`, T, async (t) => {
       const h = await two(t);
       h.cardArrives(side, peer);
       h.tick();
@@ -299,7 +299,7 @@ describe('issue 130, check 2: each row of the table', () => {
       await h.mailBothWays(CC, CX);
     });
 
-    test(`row 4: friends, and ${peer} has new keys: ${side} is updated without confirm; the old keys become previous keys`, T, async (t) => {
+    test(`friends, and ${peer} has new keys: ${side} is updated without confirm; the old keys become previous keys`, T, async (t) => {
       const h = await two(t);
       h.befriend(CC, CX);
       const old = h.me(peer);
@@ -327,7 +327,7 @@ describe('issue 130, check 2: each row of the table', () => {
   }
 
   for (const [what, moved] of [['person', { person: 'someone' }], ['machine', { machine: 'mac-studio' }]]) {
-    test(`row 4: friends, and one side changed its ${what} by a real setup: updated; send to the current address works, previous keys stay as they were`, T, async (t) => {
+    test(`friends, and one side changed its ${what} by a real setup: updated; send to the current address works, previous keys stay as they were`, T, async (t) => {
       const h = await two(t);
       h.befriend(CC, CX);
       // codex has previous keys of claude-code from a rotation before.
@@ -353,7 +353,7 @@ describe('issue 130, check 2: each row of the table', () => {
     });
   }
 
-  test('row 4: an address-only change of a friend with no previous keys leaves previous keys empty', T, async (t) => {
+  test('an address-only change of a friend with no previous keys leaves previous keys empty', T, async (t) => {
     const h = await two(t);
     h.befriend(CC, CX);
     await h.install(CX, { machine: 'mac-studio' });
@@ -389,7 +389,7 @@ describe('issue 130, check 2: each row of the table', () => {
 
 // ============================================================ connectFriend
 
-describe('issue 130: connectFriend writes one side in one transaction', () => {
+describe('connectFriend writes one side in one transaction', () => {
   const side = (h, store, peer, now = h.tick()) => connectFriend(store, { peer: () => peer, now });
 
   test('connected, already-friends, updated, removed, address-taken and rotation-pending; only connected and updated write', T, async (t) => {
@@ -488,7 +488,7 @@ describe('issue 130: connectFriend writes one side in one transaction', () => {
 
 // ============================================================ asks not sent yet
 
-describe('issue 130: an ask that is not sent yet is cancelled when connect makes the friendship', () => {
+describe('an ask that is not sent yet is cancelled when connect makes the friendship', () => {
   // The mailroom runs, and Google is out of reach: what it cannot send stays pending.
   const OFFLINE = { publish: () => new PubSubError('UNAVAILABLE', 'publish: HTTP 503 UNAVAILABLE', 503) };
   const strangerCardArrives = (h, who) => {
@@ -596,7 +596,7 @@ describe('issue 130: an ask that is not sent yet is cancelled when connect makes
 
 // ============================================================ left out
 
-describe('issue 130, check 3: identities that are left out', () => {
+describe('identities that are left out', () => {
   // codex is broken, claude-code and orca are not.
   async function leftOut(t, spoil, { reason, command, home = connectHome(t) }) {
     const h = home;
@@ -723,7 +723,7 @@ describe('issue 130, check 3: identities that are left out', () => {
 
 // ============================================================ projects and topics
 
-describe('issue 130, check 4: only the same project and the same two topics', () => {
+describe('only the same project and the same two topics', () => {
   for (const [what, options] of [
     ['project', { project: 'other-project' }],
     ['messages topic', { messagesTopic: 'other-messages' }],
@@ -761,7 +761,7 @@ describe('issue 130, check 4: only the same project and the same two topics', ()
 
 // ============================================================ again, and after a stop
 
-describe('issue 130, check 5: a second run, and a run after a stop', () => {
+describe('a second run, and a run after a stop', () => {
   test('a second run in a row writes nothing', T, async (t) => {
     const h = connectHome(t);
     await h.installAll(CC, CX, OR);
@@ -825,7 +825,7 @@ describe('issue 130, check 5: a second run, and a run after a stop', () => {
 
 // ============================================================ a running mailroom
 
-describe('issue 130, check 7: while a mailroom holds the lease', () => {
+describe('while a mailroom holds the lease', () => {
   // claude-code has codex as a friend; codex only added claude-code. The
   // notice of claude-code waits in codex's store for the friendship.
   async function waitingNotice(t) {
@@ -897,7 +897,7 @@ describe('issue 130, check 7: while a mailroom holds the lease', () => {
 
 // ============================================================ friends as any other
 
-describe('issue 130, check 8: friends made by connect are friends like any other', () => {
+describe('friends made by connect are friends like any other', () => {
   for (const [side, peer] of [[CC, CX], [CX, CC]]) {
     test(`${side} removes ${peer} after connect: no more mail, and the next connect does not bring it back`, T, async (t) => {
       const h = connectHome(t);

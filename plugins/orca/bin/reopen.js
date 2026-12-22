@@ -1,4 +1,4 @@
-// One pass of the reopener on this Mac (task 31.2, issue 65; design.md
+// One pass of the reopener on this Mac (docs/design.md
 // "Reopening a stopped Claude Code home chat when the Mac is idle"). The
 // Orca plugin's worker starts this file every 5 minutes on system Node 26,
 // one pass at a time; it makes one pass (lib/reopen.js) and exits. Its log

@@ -1,5 +1,5 @@
-// Tests for issue 103, box 42.3: bounding openTerminal and closeTerminal by
-// the delivery deadline in plugins/orca/lib/deliver.js, and verifying wakeDue
+// Tests of the delivery deadline: bounding openTerminal and closeTerminal by
+// it in plugins/orca/lib/deliver.js, and verifying wakeDue
 // in plugins/orca/lib/waker.js does not stall when one bot's openTerminal
 // never answers.
 //
@@ -22,7 +22,7 @@
 //     rejects asynchronously, throws synchronously, or never settles); no close
 //     when terminalId is missing/null/empty; resolving before timeoutMs still
 //     closes exactly once.
-//   - round-3 follow-up (Finding 4 & test gap 2b) -> each delivery uses its own
+//   - what is left in dir -> each delivery uses its own
 //     folder inside dir removed in finally so a command finishing late or a
 //     shell starting late leaves nothing in dir and a late-starting shell never
 //     runs the send; openTerminal is bounded by timeoutMs itself (not longer).
@@ -525,9 +525,9 @@ test('openTerminal resolving before timeoutMs still calls closeTerminal once, no
   assert.deepEqual(closed, [w.term.opened[0].terminalId], 'closeTerminal is not called a second time');
 });
 
-// ------------------------------------------------------------ 11. Finding 4(a): command still running at deadline ends later
+// ------------------------------------------------------------ 11. command still running at deadline ends later
 
-test('Finding 4(a) command still running at timeoutMs and ending later leaves nothing in dir', posixOnly, async (t) => {
+test('command still running at timeoutMs and ending later leaves nothing in dir', posixOnly, async (t) => {
   const w = world(t);
   const startedFile = path.join(w.s.dir, 'started');
   const gateFile = path.join(w.s.dir, 'gate');
@@ -596,9 +596,9 @@ test('Finding 4(a) command still running at timeoutMs and ending later leaves no
   assert.deepEqual(listTree(w.dir), [], 'nothing left in dir after late command exits');
 });
 
-// ------------------------------------------------------------ 12. Finding 4(b): shell starts only after deadline
+// ------------------------------------------------------------ 12. shell starts only after deadline
 
-test('Finding 4(b) shell starting after timeoutMs never runs the send and leaves nothing in dir', posixOnly, async (t) => {
+test('shell starting after timeoutMs never runs the send and leaves nothing in dir', posixOnly, async (t) => {
   const w = world(t, { stdout: OK('msg-late-start'), code: 0 });
   const open = deferred();
   let captured = null;
@@ -639,7 +639,7 @@ test('Finding 4(b) shell starting after timeoutMs never runs the send and leaves
   assert.deepEqual(listTree(w.dir), [], 'late-started shell must leave nothing in dir');
 });
 
-// ------------------------------------------------------------ 13. Item 2(b): exact timeoutMs bound via mock timers
+// ------------------------------------------------------------ 13. exact timeoutMs bound via mock timers
 
 test('openTerminal is bounded by timeoutMs itself, not longer (deterministic mock timers)', { timeout: 30_000 }, async (t) => {
   const w = world(t, { stdout: OK('unused'), code: 0 });

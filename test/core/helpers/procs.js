@@ -1,4 +1,4 @@
-// Shared test helpers for issue #9: scratch folders under <repo>/.tmp and
+// Shared test helpers: scratch folders under <repo>/.tmp and
 // child processes that are always killed when the test ends.
 // Not a test file (no .test.js suffix).
 
@@ -184,7 +184,7 @@ export function scratch(t, prefix = 'issue9-') {
       return c;
     },
     // A process (helpers/receive-child.js) that runs receiveBatch under its
-    // own Lease on cfg.file (issue 13 crash tests).
+    // own Lease on cfg.file (crash tests).
     async receiveChild(cfg) {
       const c = new Child('receive-child.js', [JSON.stringify(cfg)]);
       children.push(c);

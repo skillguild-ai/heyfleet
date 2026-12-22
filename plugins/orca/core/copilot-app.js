@@ -1,6 +1,6 @@
 // The GitHub Copilot desktop app on this Mac: its executable, and whether the
-// app itself runs (design.md "Copilot plugin", "Copilot's mailroom in the Orca
-// plugin"; issue 177).
+// app itself runs (docs/design.md "Copilot plugin", "Copilot's mailroom in the Orca
+// plugin").
 //
 // A process that the app did not start cannot tell from its own parents, as
 // the gate of the Copilot plugin does, so it reads the process list. The same

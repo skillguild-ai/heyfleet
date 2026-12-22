@@ -1,7 +1,7 @@
-// Tests for issue 110 (section 44): Codex plugin hook trust check in doctor
-// (44.1) and Codex no-ticket guidance in whoami/inbox (44.2).
+// Tests of the Codex plugin hook trust check in doctor and of the Codex
+// no-ticket guidance in whoami/inbox.
 //
-// Written from issue-110.md, design.md ("Codex with the hook missing") and the
+// Written from docs/design.md ("Codex with the hook missing") and the
 // public interface of core/setup.js, core/tools.js and core/tool-server.js.
 // Never invokes the real `codex` binary: uses fake executable scripts under a
 // scratch `ChatGPT.app/Contents/Resources/codex-cli/` folder or an injected
@@ -40,7 +40,7 @@ import { mcpStreams, mcpClient } from './helpers/mcp-client.js';
 
 const T = { timeout: 30_000 };
 const OTHER_HARNESSES = ['claude-code', 'orca', 'antigravity', 'copilot'];
-const FORBIDDEN_BOT_WORDS = /(?<![a-z])bots?(?![a-z])|bot[\s_-]*father/i;
+const FORBIDDEN_BOT_WORDS = /(?<![a-z])bots?(?![a-z])/i;
 
 const HOOK_PRE = 'heyfleet@heyfleet:hooks/hooks.json:pre_tool_use:0:0';
 const HOOK_POST = 'heyfleet@heyfleet:hooks/hooks.json:post_tool_use:0:0';
@@ -320,12 +320,12 @@ function assertCodexNoTicketGuidance(text, context = '') {
   assert.match(text, /did not run|didn't run/i, `${context}: must say hooks did not run, got ${JSON.stringify(text)}`);
   assert.ok(text.includes('Settings > Hooks'), `${context}: must name Settings > Hooks, got ${JSON.stringify(text)}`);
   assert.match(text, /trust/i, `${context}: must say to trust them, got ${JSON.stringify(text)}`);
-  assert.doesNotMatch(text, FORBIDDEN_BOT_WORDS, `${context}: must not use "bot" or "Bot Father", got ${JSON.stringify(text)}`);
+  assert.doesNotMatch(text, FORBIDDEN_BOT_WORDS, `${context}: must not use "bot", got ${JSON.stringify(text)}`);
 }
 
-// ================================================================ 44.1: BUNDLED_CODEX_PATHS
+// ================================================================ BUNDLED_CODEX_PATHS
 
-describe('44.1 BUNDLED_CODEX_PATHS', () => {
+describe('BUNDLED_CODEX_PATHS', () => {
   test('BUNDLED_CODEX_PATHS is frozen and lists the two bundled ChatGPT.app codex paths', () => {
     const paths = setupMod.BUNDLED_CODEX_PATHS;
     assert.ok(Array.isArray(paths), 'core/setup.js must export BUNDLED_CODEX_PATHS');
@@ -337,9 +337,9 @@ describe('44.1 BUNDLED_CODEX_PATHS', () => {
   });
 });
 
-// ================================================================ 44.1: checkCodexHooks, doctor, and CLI
+// ================================================================ checkCodexHooks, doctor, and CLI
 
-describe('44.1 checkCodexHooks and doctor for Codex', { skip: SKIP }, () => {
+describe('checkCodexHooks and doctor for Codex', { skip: SKIP }, () => {
   test('trusted: both heyfleet hooks enabled and trusted, unrelated untrusted hook ignored; verifies JSON-RPC handshake, spawn options, doctor ok, CLI exit 0, and no writes', T, async (t) => {
     const checkCodexHooks = requireExport('checkCodexHooks');
     const s = scratch(t, 'issue110-trusted-');
@@ -1033,7 +1033,7 @@ process.exitCode = code;
   });
 });
 
-// ================================================================ 44.2: Codex no-ticket guidance
+// ================================================================ Codex no-ticket guidance
 
 const C1 = '44000000-0000-4000-8000-0000000000c1';
 const C2 = '44000000-0000-4000-8000-0000000000c2';
@@ -1113,7 +1113,7 @@ async function startHarnessServer(t, harness) {
   return { s, home, dir, store, client, server };
 }
 
-describe('44.2 Codex no-ticket guidance in createTools', () => {
+describe('Codex no-ticket guidance in createTools', () => {
   test('Codex whoami with name or bot and no ticket keeps existing text and explains hooks + Settings > Hooks (no "bot" word)', T, async (t) => {
     const { tools } = makeDirectTools(t, { address: 'owner/mac-a/codex' });
     for (const args of [{ name: 'kb' }, { bot: 'kb' }]) {
@@ -1169,7 +1169,7 @@ describe('44.2 Codex no-ticket guidance in createTools', () => {
   });
 });
 
-describe('44.2 Codex no-ticket guidance through startToolServer (MCP)', () => {
+describe('Codex no-ticket guidance through startToolServer (MCP)', () => {
   test('Codex MCP server: whoami and inbox without ticket (or forged ticket) explain hooks + Settings > Hooks; inbox with valid ticket for unnamed chat does not', T, async (t) => {
     const h = await startHarnessServer(t, 'codex');
 

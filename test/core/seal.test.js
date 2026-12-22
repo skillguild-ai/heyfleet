@@ -1,5 +1,5 @@
-// Tests for issue #5.2, sealing with X-Wing and AES-256-GCM.
-// Wire layout and associated data come from design.md "Wire format v1":
+// Tests of sealing with X-Wing and AES-256-GCM.
+// Wire layout and associated data come from docs/design.md "Wire format v1":
 //   data = X-Wing ciphertext (1120) ‖ nonce (12) ‖ AES-256-GCM ciphertext ‖ tag (16)
 //   AD   = str "heyfleet/1" ‖ str v ‖ str k ‖ str to, in that fixed order
 //   str  = 4-byte big-endian length, then the UTF-8 bytes
@@ -91,21 +91,21 @@ function flipped(data, index) {
 
 // ---- Round trip and size ----
 
-test('5.2 seal then open with the receiver seed gives the plaintext back', () => {
+test('seal then open with the receiver seed gives the plaintext back', () => {
   const plaintext = utf8('I checked it, all done. ✓ — kb');
   const data = seal(receiver.publicKey, attrs, plaintext);
   assert.equal(data.length, OVERHEAD + plaintext.length);
   assert.equal(hex(open(receiver.seed, attrs, data)), hex(plaintext));
 });
 
-test('5.2 sealed size is 1120 + 12 + plaintext length + 16, for several lengths', () => {
+test('sealed size is 1120 + 12 + plaintext length + 16, for several lengths', () => {
   for (const n of [1, 15, 16, 17, 4600]) {
     const data = seal(receiver.publicKey, attrs, crypto.randomBytes(n));
     assert.equal(data.length, OVERHEAD + n, `plaintext of ${n} bytes`);
   }
 });
 
-test('5.2 an empty plaintext seals to 1148 bytes and opens to an empty plaintext', () => {
+test('an empty plaintext seals to 1148 bytes and opens to an empty plaintext', () => {
   const data = seal(receiver.publicKey, attrs, new Uint8Array(0));
   assert.equal(data.length, OVERHEAD);
   const out = open(receiver.seed, attrs, data);
@@ -113,7 +113,7 @@ test('5.2 an empty plaintext seals to 1148 bytes and opens to an empty plaintext
   assert.equal(out.length, 0);
 });
 
-test('5.2 two seals of the same plaintext differ in X-Wing ciphertext, nonce and body', () => {
+test('two seals of the same plaintext differ in X-Wing ciphertext, nonce and body', () => {
   const plaintext = utf8('same words twice');
   const a = seal(receiver.publicKey, attrs, plaintext);
   const b = seal(receiver.publicKey, attrs, plaintext);
@@ -126,14 +126,14 @@ test('5.2 two seals of the same plaintext differ in X-Wing ciphertext, nonce and
 
 // ---- Wire layout, checked by an independent opener ----
 
-test('5.2 wire layout: X-Wing ct ‖ nonce ‖ AES-256-GCM body ‖ tag, with the fixed-order AD', () => {
+test('wire layout: X-Wing ct ‖ nonce ‖ AES-256-GCM body ‖ tag, with the fixed-order AD', () => {
   const plaintext = utf8('notice body for the layout check');
   const data = seal(receiver.publicKey, attrs, plaintext);
   assert.equal(data.length, OVERHEAD + plaintext.length);
   assert.equal(hex(referenceOpen(receiver.seed, attrs, Buffer.from(data))), hex(plaintext));
 });
 
-test('5.2 wire layout: AD lengths count UTF-8 bytes, not characters', () => {
+test('wire layout: AD lengths count UTF-8 bytes, not characters', () => {
   const a = { v: '1', k: 'nötice', to: 'zé✓' };
   const plaintext = utf8('non-ASCII attribute values');
   const data = seal(receiver.publicKey, a, plaintext);
@@ -141,7 +141,7 @@ test('5.2 wire layout: AD lengths count UTF-8 bytes, not characters', () => {
   assert.equal(hex(referenceOpen(receiver.seed, a, Buffer.from(data))), hex(plaintext));
 });
 
-test('5.2 wire layout: the AD for a known attribute set is exactly these bytes', () => {
+test('wire layout: the AD for a known attribute set is exactly these bytes', () => {
   // Hand-written from the table: str "heyfleet/1", str "1", str "notice", str to.
   const ad =
     '0000000a' + '686579666c6565742f31' +
@@ -161,7 +161,7 @@ test('5.2 wire layout: the AD for a known attribute set is exactly these bytes',
 
 // ---- Attribute order and extra keys (spec scenario "Attribute order") ----
 
-test('5.2 open works with the attributes object in another key order', () => {
+test('open works with the attributes object in another key order', () => {
   const plaintext = utf8('order does not matter');
   const data = seal(receiver.publicKey, { v: '1', k: 'notice', to: attrs.to }, plaintext);
   const reordered = { to: attrs.to, k: 'notice', v: '1' };
@@ -170,7 +170,7 @@ test('5.2 open works with the attributes object in another key order', () => {
   assert.equal(hex(open(receiver.seed, other, data)), hex(plaintext));
 });
 
-test('5.2 keys other than v, k and to are ignored', () => {
+test('keys other than v, k and to are ignored', () => {
   const plaintext = utf8('extra attributes');
   const data = seal(receiver.publicKey, { ...attrs, extra: 'x', more: 'y' }, plaintext);
   assert.equal(hex(open(receiver.seed, attrs, data)), hex(plaintext));
@@ -189,24 +189,24 @@ function sealedSample() {
   return data;
 }
 
-test('5.2 open fails with another identity\'s seed', () => {
+test('open fails with another identity\'s seed', () => {
   const data = sealedSample();
   assert.throws(() => open(stranger.seed, attrs, data));
 });
 
-test('5.2 open fails when a byte of the ML-KEM part of the X-Wing ciphertext changes', () => {
+test('open fails when a byte of the ML-KEM part of the X-Wing ciphertext changes', () => {
   const data = sealedSample();
   assert.throws(() => open(receiver.seed, attrs, flipped(data, 0)));
   assert.throws(() => open(receiver.seed, attrs, flipped(data, 1087)));
 });
 
-test('5.2 open fails when a byte of the X25519 part of the X-Wing ciphertext changes', () => {
+test('open fails when a byte of the X25519 part of the X-Wing ciphertext changes', () => {
   const data = sealedSample();
   assert.throws(() => open(receiver.seed, attrs, flipped(data, 1088)));
   assert.throws(() => open(receiver.seed, attrs, flipped(data, 1119)));
 });
 
-test('5.2 open fails when the X25519 part of the X-Wing ciphertext is all zeros (low-order point)', () => {
+test('open fails when the X25519 part of the X-Wing ciphertext is all zeros (low-order point)', () => {
   // Positive case: a real sealed message opens.
   const plaintext = utf8('a notice whose X25519 part gets zeroed');
   const data = seal(receiver.publicKey, attrs, plaintext);
@@ -249,45 +249,45 @@ test('5.2 open fails when the X25519 part of the X-Wing ciphertext is all zeros 
   assert.throws(() => open(receiver.seed, attrs, forged));
 });
 
-test('5.2 open fails when a byte of the nonce changes', () => {
+test('open fails when a byte of the nonce changes', () => {
   const data = sealedSample();
   assert.throws(() => open(receiver.seed, attrs, flipped(data, 1120)));
   assert.throws(() => open(receiver.seed, attrs, flipped(data, 1131)));
 });
 
-test('5.2 open fails when a byte of the GCM body changes', () => {
+test('open fails when a byte of the GCM body changes', () => {
   const data = sealedSample();
   assert.throws(() => open(receiver.seed, attrs, flipped(data, 1132)));
   assert.throws(() => open(receiver.seed, attrs, flipped(data, 1132 + 20)));
 });
 
-test('5.2 open fails when a byte of the tag changes', () => {
+test('open fails when a byte of the tag changes', () => {
   const data = sealedSample();
   assert.throws(() => open(receiver.seed, attrs, flipped(data, data.length - 16)));
   assert.throws(() => open(receiver.seed, attrs, flipped(data, data.length - 1)));
 });
 
-test('5.2 open fails on truncated or extended data', () => {
+test('open fails on truncated or extended data', () => {
   const data = sealedSample();
   assert.throws(() => open(receiver.seed, attrs, data.subarray(0, data.length - 1)));
   assert.throws(() => open(receiver.seed, attrs, new Uint8Array([...data, 0])));
 });
 
-test('5.2 open fails on data shorter than 1148 bytes', () => {
+test('open fails on data shorter than 1148 bytes', () => {
   const data = sealedSample();
   assert.throws(() => open(receiver.seed, attrs, data.subarray(0, OVERHEAD - 1)));
   assert.throws(() => open(receiver.seed, attrs, data.subarray(0, 1120)));
   assert.throws(() => open(receiver.seed, attrs, new Uint8Array(0)));
 });
 
-test('5.2 open fails when v, k or to differs from the sealed attributes', () => {
+test('open fails when v, k or to differs from the sealed attributes', () => {
   const data = sealedSample();
   assert.throws(() => open(receiver.seed, { ...attrs, v: '2' }, data));
   assert.throws(() => open(receiver.seed, { ...attrs, k: 'hello' }, data));
   assert.throws(() => open(receiver.seed, { ...attrs, to: 'abcdefghijklmnopqrstuvwxyy' }, data));
 });
 
-test('5.2 open fails when attribute values are moved between fields', () => {
+test('open fails when attribute values are moved between fields', () => {
   // AD must keep the field boundaries: v="1",k="notice" is not v="1n",k="otice".
   const data = sealedSample();
   assert.throws(() => open(receiver.seed, { ...attrs, v: '1n', k: 'otice' }, data));
@@ -309,7 +309,7 @@ const badAttributeSets = [
   ['to ending in a lone high surrogate', { ...attrs, to: 'abc\ud83d' }],
 ];
 
-test('5.2 seal throws when v, k or to is missing, not a string, or not well-formed Unicode', () => {
+test('seal throws when v, k or to is missing, not a string, or not well-formed Unicode', () => {
   const plaintext = utf8('x');
   // Contrast: the valid set seals.
   assert.equal(seal(receiver.publicKey, attrs, plaintext).length, OVERHEAD + 1);
@@ -318,14 +318,14 @@ test('5.2 seal throws when v, k or to is missing, not a string, or not well-form
   }
 });
 
-test('5.2 open throws when v, k or to is missing, not a string, or not well-formed Unicode', () => {
+test('open throws when v, k or to is missing, not a string, or not well-formed Unicode', () => {
   const data = sealedSample();
   for (const [name, a] of badAttributeSets) {
     assert.throws(() => open(receiver.seed, a, data), name);
   }
 });
 
-test('5.2 open refuses a lone surrogate even where lossy UTF-8 (U+FFFD) would match the sealed AD', () => {
+test('open refuses a lone surrogate even where lossy UTF-8 (U+FFFD) would match the sealed AD', () => {
   // A lone surrogate encoded loosely becomes U+FFFD (ef bf bd). Strict UTF-8
   // must refuse it rather than open data sealed with a real U+FFFD.
   const sealedWith = { ...attrs, to: 'abc�' };
@@ -335,7 +335,7 @@ test('5.2 open refuses a lone surrogate even where lossy UTF-8 (U+FFFD) would ma
   assert.throws(() => open(receiver.seed, { ...attrs, to: 'abc\ud800' }, data));
 });
 
-test('5.2 a well-formed surrogate pair in an attribute is accepted', () => {
+test('a well-formed surrogate pair in an attribute is accepted', () => {
   const a = { ...attrs, to: 'ab😀' };
   const plaintext = utf8('emoji ok');
   const data = seal(receiver.publicKey, a, plaintext);

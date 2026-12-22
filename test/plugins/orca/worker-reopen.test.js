@@ -1,14 +1,14 @@
-// Tests for issue 65, task 31.2: the Orca plugin's worker starts the reopener
+// Tests that the Orca plugin's worker starts the reopener
 // (bin/reopen.js) every reopenEveryMs, one pass at a time; and parseIdle of
 // bin/reopen.js.
 //
-// Interface: work/issue-65-reopen/interface.md B2 (bin/reopen.js, parseIdle)
-//   and B3 (startWorker: reopenScript, reopenEveryMs; the node of node-path;
+// Covered: bin/reopen.js, parseIdle;
+//   startWorker: reopenScript, reopenEveryMs; the node of node-path;
 //   stdio; no two passes at once, the next after `close`; no pass without
-//   node-path; skip lines logged once; stop() ends a running pass).
-// Spec: specs/harness-plugins/spec.md "A stopped Claude Code home chat is
+//   node-path; skip lines logged once; stop() ends a running pass.
+// Spec: openspec/specs/harness-plugins/spec.md "A stopped Claude Code home chat is
 //   reopened when the Mac is idle" (every 5 minutes, no two passes at once);
-//   design.md "What is built" (Who; A pass); tasks.md 31.2.
+//   docs/design.md "What is built" (Who; A pass).
 //
 // Orca's host and spawn are stand-ins, as in worker.test.js: spawn hands back
 // a fake child, with a stream for each stdio entry given as 'pipe' and null

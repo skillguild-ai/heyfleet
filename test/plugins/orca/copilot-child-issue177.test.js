@@ -1,9 +1,9 @@
-// Tests for issue 177: the Copilot child of the Orca plugin, in process:
+// Tests of the Copilot child of the Orca plugin, in process:
 // plugins/orca/bin/copilot.js startCopilotMailroom.
 //
-// Requirement: issue 177, boxes 1 (a wake-on notice wakes a named chat with no
-// chat loaded), 3 (the app closed and opened again) and 4 (Copilot not set up,
-// or removed later). The program itself has its tests in
+// Requirement: a wake-on notice wakes a named chat with no chat loaded; the
+// app closed and opened again; Copilot not set up, or removed later. The
+// program itself has its tests in
 // copilot-program-issue177.test.js, the change of hands with a loaded chat in
 // copilot-handover-issue177.test.js, the worker that starts it in
 // copilot-worker-issue177.test.js.
@@ -170,7 +170,7 @@ test('with its own ready and send: when ps shows the app, the wake is the app\'s
   const sends = programs.runs.filter(([, file]) => file !== '/bin/ps');
   assert.deepEqual(sends.map(([, file, args]) => [file, args]), [
     [APP, ['session', 'send', CHAT_1, wakeLine('kb', 1)]],
-    [APP, ['session', 'queue', CHAT_1, '--json']], // issue 172: one read of the chat's queue
+    [APP, ['session', 'queue', CHAT_1, '--json']], // one read of the chat's queue
   ]);
   assert.equal(attempts(w.store, id), 1);
 });

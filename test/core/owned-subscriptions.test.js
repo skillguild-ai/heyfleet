@@ -1,6 +1,5 @@
-// Offline tests of the live-test guard test/core/helpers/owned-subscriptions.js
-// (issue 10, interface-round2.md section 3): a confirmed create registers the
-// name; a 409 and a name that already exists fail hard and register nothing;
+// Offline tests of the live-test guard test/core/helpers/owned-subscriptions.js:
+// a confirmed create registers the name; a 409 and a name that already exists fail hard and register nothing;
 // nothing is sought, pulled or acknowledged on a name this run did not create.
 // Also run through the real joinDirectory, as the live test uses it.
 

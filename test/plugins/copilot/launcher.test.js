@@ -1,7 +1,6 @@
-// Tests for issue 86 (task 36.2): GitHub Copilot plugin launcher script
+// Tests of the GitHub Copilot plugin launcher script
 // plugins/copilot/scripts/run-node.sh <script> [args...].
 //
-// Requirement: work/issue-86-copilot-layout/issue-86.md & interface.md section 5.
 // Spec: docs/design.md ("Copilot plugin":
 //   checks ~/.heyfleet/copilot/node-path first, then PATH, /opt/homebrew/bin/node
 //   and /usr/local/bin/node for Node >= 26; prepends ~/.heyfleet/copilot/gcloud-dir
@@ -130,12 +129,12 @@ function spawnPidCheck(cmd, args, { cwd, env }) {
   });
 }
 
-test('36.2 scripts/run-node.sh exists as an executable file', () => {
+test('scripts/run-node.sh exists as an executable file', () => {
   assert.ok(fs.statSync(LAUNCHER).isFile(), 'plugins/copilot/scripts/run-node.sh exists');
   if (process.platform !== 'win32') fs.accessSync(LAUNCHER, fs.constants.X_OK);
 });
 
-test('36.2 run-node.sh prefers ~/.heyfleet/copilot/node-path over PATH and strips CRLF', posixOnly, (t) => {
+test('run-node.sh prefers ~/.heyfleet/copilot/node-path over PATH and strips CRLF', posixOnly, (t) => {
   const s = scratch(t, 'issue86-launch-');
   const home = path.join(s.dir, 'home');
   const recorded = fakeNode(s, 'recorded', '26.4.0', { mark: 'recorded', filename: 'custom-node' });
@@ -162,7 +161,7 @@ test('36.2 run-node.sh prefers ~/.heyfleet/copilot/node-path over PATH and strip
   }
 });
 
-test('36.2 run-node.sh skips invalid, missing, directory, non-executable, non-numeric, or <26 node-path entries and falls through to PATH', posixOnly, (t) => {
+test('run-node.sh skips invalid, missing, directory, non-executable, non-numeric, or <26 node-path entries and falls through to PATH', posixOnly, (t) => {
   const s = scratch(t, 'issue86-launch-');
   const fallback = fakeNode(s, 'path-fallback', '26.2.0', { mark: 'path-fallback' });
   const script = echoScript(s);
@@ -209,7 +208,7 @@ test('36.2 run-node.sh skips invalid, missing, directory, non-executable, non-nu
   assert.equal(JSON.parse(emptyHome.stdout).mark, 'path-fallback', 'empty HOME fell through to PATH');
 });
 
-test('36.2 run-node.sh follows PATH order, skipping non-executable, directory, Node 24 and Node 25, and chooses the first Node >=26 over a later >=27', posixOnly, (t) => {
+test('run-node.sh follows PATH order, skipping non-executable, directory, Node 24 and Node 25, and chooses the first Node >=26 over a later >=27', posixOnly, (t) => {
   assert.ok(REAL_MAJOR >= 26, `set-up: test runs on Node 26+ (got ${process.version})`);
   const s = scratch(t, 'issue86-launch-');
   const home = path.join(s.dir, 'home');
@@ -268,7 +267,7 @@ test('36.2 run-node.sh follows PATH order, skipping non-executable, directory, N
   assert.equal(out3.major, REAL_MAJOR);
 });
 
-test('36.2 run-node.sh prepends existing ~/.heyfleet/copilot/gcloud-dir to PATH (stripping CRLF) for both non-empty and empty PATH', posixOnly, (t) => {
+test('run-node.sh prepends existing ~/.heyfleet/copilot/gcloud-dir to PATH (stripping CRLF) for both non-empty and empty PATH', posixOnly, (t) => {
   const s = scratch(t, 'issue86-launch-');
   const home = path.join(s.dir, 'home');
   const gcloudDir = path.join(s.dir, 'gcloud-sdk-bin');
@@ -309,7 +308,7 @@ test('36.2 run-node.sh prepends existing ~/.heyfleet/copilot/gcloud-dir to PATH 
   );
 });
 
-test('36.2 run-node.sh leaves PATH unchanged when gcloud-dir is absent, empty, missing, or a regular file', posixOnly, (t) => {
+test('run-node.sh leaves PATH unchanged when gcloud-dir is absent, empty, missing, or a regular file', posixOnly, (t) => {
   const s = scratch(t, 'issue86-launch-');
   const script = echoScript(s);
   const basePath = `${path.dirname(REAL_NODE)}:/usr/bin:/bin`;
@@ -340,7 +339,7 @@ test('36.2 run-node.sh leaves PATH unchanged when gcloud-dir is absent, empty, m
   }
 });
 
-test('36.2 a node binary inside gcloud-dir does not hijack Node selection', posixOnly, (t) => {
+test('a node binary inside gcloud-dir does not hijack Node selection', posixOnly, (t) => {
   const s = scratch(t, 'issue86-launch-');
   const script = echoScript(s);
 
@@ -374,7 +373,7 @@ test('36.2 a node binary inside gcloud-dir does not hijack Node selection', posi
   assert.equal(out2.path, `${decoy.dir}:${basePath}`, 'gcloud-dir still prepended to launched Node PATH');
 });
 
-test('36.2 run-node.sh uses exec so the launched Node process preserves the launcher PID', posixOnly, async (t) => {
+test('run-node.sh uses exec so the launched Node process preserves the launcher PID', posixOnly, async (t) => {
   const s = scratch(t, 'issue86-launch-');
   const home = path.join(s.dir, 'home');
   fs.mkdirSync(home);
@@ -394,7 +393,7 @@ test('36.2 run-node.sh uses exec so the launched Node process preserves the laun
   assert.equal(Number(viaSh.stdout.trim()), viaSh.pid, '/bin/sh invocation preserves PID via exec');
 });
 
-test('36.2 run-node.sh preserves arguments (spaces, empty strings, flags), stdin, stdout, stderr, cwd with relative ./ script path, and exit codes', posixOnly, (t) => {
+test('run-node.sh preserves arguments (spaces, empty strings, flags), stdin, stdout, stderr, cwd with relative ./ script path, and exit codes', posixOnly, (t) => {
   const s = scratch(t, 'issue86-launch-');
   const home = path.join(s.dir, 'home');
   fs.mkdirSync(home);
@@ -441,7 +440,7 @@ test('36.2 run-node.sh preserves arguments (spaces, empty strings, flags), stdin
   }
 });
 
-test('36.2 run-node.sh ignores relative ~/.heyfleet/copilot/node-path from both matching and unrelated working folders, while the same absolute path works in both', posixOnly, (t) => {
+test('run-node.sh ignores relative ~/.heyfleet/copilot/node-path from both matching and unrelated working folders, while the same absolute path works in both', posixOnly, (t) => {
   const s = scratch(t, 'issue86-launch-');
   const cwdWithTarget = path.join(s.dir, 'cwd-with-node');
   const cwdWithoutTarget = path.join(s.dir, 'cwd-without-node');
@@ -502,7 +501,7 @@ test('36.2 run-node.sh ignores relative ~/.heyfleet/copilot/node-path from both 
   }
 });
 
-test('36.2 run-node.sh ignores relative ~/.heyfleet/copilot/gcloud-dir from both matching and unrelated working folders, while the same absolute path works in both', posixOnly, (t) => {
+test('run-node.sh ignores relative ~/.heyfleet/copilot/gcloud-dir from both matching and unrelated working folders, while the same absolute path works in both', posixOnly, (t) => {
   const s = scratch(t, 'issue86-launch-');
   const cwdWithTarget = path.join(s.dir, 'cwd-with-sdk');
   const cwdWithoutTarget = path.join(s.dir, 'cwd-without-sdk');

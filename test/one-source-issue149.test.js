@@ -1,5 +1,4 @@
-// Independent acceptance tests for issue 149 (one source for duplicated values
-// and setup). Written from issue.md and interface.md only.
+// Tests that duplicated values and setup have one source.
 
 import { test, describe } from 'node:test';
 import assert from 'node:assert/strict';
@@ -109,8 +108,8 @@ async function initServerVersion(t, startFn) {
 
 // ============================================================ 1. Version sync & manifest agreement
 
-describe('Issue 149.1: version source in scripts/build.js and repo manifests', () => {
-  test('149.1a build(root) syncs package.json version into all plugin manifest shapes and .github/plugin/marketplace.json, idempotently, leaving core/ untouched', (t) => {
+describe('version source in scripts/build.js and repo manifests', () => {
+  test('build(root) syncs package.json version into all plugin manifest shapes and .github/plugin/marketplace.json, idempotently, leaving core/ untouched', (t) => {
     const root = makeTempDir(t, 'issue149-build-sync-');
     writeTree(root, {
       'package.json': `${JSON.stringify({ name: 'fixture', version: '2.3.4' }, null, 2)}\n`,
@@ -173,7 +172,7 @@ describe('Issue 149.1: version source in scripts/build.js and repo manifests', (
     assert.deepEqual(readTree(root), afterFirst);
   });
 
-  test('149.1b build(root) and CLI throw before modifying any manifest or plugin on invalid/missing package.json version or missing core/', (t) => {
+  test('build(root) and CLI throw before modifying any manifest or plugin on invalid/missing package.json version or missing core/', (t) => {
     const cases = [
       ['invalid JSON in package.json', '{ not json', true],
       ['missing version in package.json', '{"name":"x"}\n', true],
@@ -206,7 +205,7 @@ describe('Issue 149.1: version source in scripts/build.js and repo manifests', (
     }
   });
 
-  test('149.1c repo manifest version agreement: every plugin under plugins/ and .github/plugin/marketplace.json match package.json', () => {
+  test('repo manifest version agreement: every plugin under plugins/ and .github/plugin/marketplace.json match package.json', () => {
     assert.equal(typeof PKG_VERSION, 'string');
     assert.ok(PKG_VERSION.trim().length > 0 && PKG_VERSION !== '0.0.0', `package.json version must be real, got ${PKG_VERSION}`);
 
@@ -236,8 +235,8 @@ describe('Issue 149.1: version source in scripts/build.js and repo manifests', (
 
 // ============================================================ 2. Tool server MCP initialize version
 
-describe('Issue 149.2: all five tool servers report manifest/package version on initialize', () => {
-  test('149.2a all five tool servers in-repo report package.json version (ON and OFF where gated)', async (t) => {
+describe('all five tool servers report manifest/package version on initialize', () => {
+  test('all five tool servers in-repo report package.json version (ON and OFF where gated)', async (t) => {
     const emptyHome = makeTempDir(t, 'issue149-empty-home-');
     const fakeOrca = async () => ({ ok: true, result: { worktrees: [] } });
 
@@ -262,7 +261,7 @@ describe('Issue 149.2: all five tool servers report manifest/package version on 
     }
   });
 
-  test('149.2b isolated standalone copies of all five plugins (no package.json beside or above) report their own manifest version', async (t) => {
+  test('isolated standalone copies of all five plugins (no package.json beside or above) report their own manifest version', async (t) => {
     const emptyHome = makeTempDir(t, 'issue149-isolated-home-');
     const fakeOrca = async () => ({ ok: true, result: { worktrees: [] } });
     const SENTINEL = '9.8.7-standalone';
@@ -350,8 +349,8 @@ describe('Issue 149.2: all five tool servers report manifest/package version on 
 
 // ============================================================ 3. core/tool-server.js shared setup helpers & main-parity behaviour
 
-describe('Issue 149.3: core/tool-server.js shared setup helpers and main-parity behaviour', () => {
-  test('149.3a core/tool-server.js exports STORE_FILE, ERROR_STATUSES, and packageVersion(baseUrl)', (t) => {
+describe('core/tool-server.js shared setup helpers and main-parity behaviour', () => {
+  test('core/tool-server.js exports STORE_FILE, ERROR_STATUSES, and packageVersion(baseUrl)', (t) => {
     assert.equal(toolServer.STORE_FILE, 'store.db');
     assert.ok(toolServer.ERROR_STATUSES instanceof Set, 'ERROR_STATUSES must be a Set');
     assert.deepEqual([...toolServer.ERROR_STATUSES].sort(), ['not-sent', 'refused']);
@@ -395,7 +394,7 @@ describe('Issue 149.3: core/tool-server.js shared setup helpers and main-parity 
     assert.equal(toolServer.packageVersion(pathToFileURL(path.join(emptyRoot, 'sub/mod.js')).href), '0.0.0');
   });
 
-  test('149.3b core/tool-server.js readSetupConfig(dir) and readSetup(dir) preserve config.robot ?? null and split identity loading', (t) => {
+  test('core/tool-server.js readSetupConfig(dir) and readSetup(dir) preserve config.robot ?? null and split identity loading', (t) => {
     assert.equal(pubsubMod.normRobot, undefined, 'core/pubsub.js must not export normRobot');
     assert.equal(typeof toolServer.readSetupConfig, 'function', 'readSetupConfig must be exported');
     assert.equal(typeof toolServer.readSetup, 'function', 'readSetup must be exported');
@@ -479,7 +478,7 @@ describe('Issue 149.3: core/tool-server.js shared setup helpers and main-parity 
     assert.throws(() => toolServer.readSetup(badCfgDir), 'readSetup throws on damaged config.json');
   });
 
-  test('149.3c core/tool-server.js chatsLog(dir) appends newline-terminated lines with 0600 mode and swallows missing-dir errors', (t) => {
+  test('core/tool-server.js chatsLog(dir) appends newline-terminated lines with 0600 mode and swallows missing-dir errors', (t) => {
     assert.equal(typeof toolServer.chatsLog, 'function', 'chatsLog must be exported');
 
     const dir = makeTempDir(t, 'issue149-chatslog-');
@@ -503,7 +502,7 @@ describe('Issue 149.3: core/tool-server.js shared setup helpers and main-parity 
     assert.equal(fs.existsSync(missingDir), false, 'must not create missing dir');
   });
 
-  test('149.3d open server/mailroom stops (standby) when config.robot changes from null to "", blanks, or {} across all five harnesses', { timeout: 30_000, concurrency: true }, async (t) => {
+  test('open server/mailroom stops (standby) when config.robot changes from null to "", blanks, or {} across all five harnesses', { timeout: 30_000, concurrency: true }, async (t) => {
     const PROJECT = 'heyfleet-test';
     const B_KB = 'owner/mac-b/codex/kb';
     const FAST = { takeoverMs: 300, renewMs: 50, acquireEveryMs: 30, pollMs: 20, retryMs: 80, minEmptyGapMs: 10 };
@@ -718,7 +717,7 @@ describe('Issue 149.3: core/tool-server.js shared setup helpers and main-parity 
     await Promise.all(pending);
   });
 
-  test('149.3e startAntigravityToolServer with damaged identity.json still initializes and serves friends list and ticketed inbox while failing whoami', async (t) => {
+  test('startAntigravityToolServer with damaged identity.json still initializes and serves friends list and ticketed inbox while failing whoami', async (t) => {
     for (const [label, badIdentity] of [
       ['truncated JSON', '{ truncated'],
       ['missing key fields', '{"v":1}'],
@@ -776,8 +775,8 @@ describe('Issue 149.3: core/tool-server.js shared setup helpers and main-parity 
 
 // ============================================================ 4. core/chats.js Claude state helpers
 
-describe('Issue 149.4: core/chats.js shared Claude waiter and chat state helpers', () => {
-  test('149.4a CLAUDE_WAITER_KEY, writeClaudeWaiter, readClaudeWaiter, clearClaudeWaiter', (t) => {
+describe('core/chats.js shared Claude waiter and chat state helpers', () => {
+  test('CLAUDE_WAITER_KEY, writeClaudeWaiter, readClaudeWaiter, clearClaudeWaiter', (t) => {
     assert.equal(typeof chats.CLAUDE_WAITER_KEY, 'function');
     assert.equal(typeof chats.writeClaudeWaiter, 'function');
     assert.equal(typeof chats.readClaudeWaiter, 'function');
@@ -826,7 +825,7 @@ describe('Issue 149.4: core/chats.js shared Claude waiter and chat state helpers
     }
   });
 
-  test('149.4b CLAUDE_CHAT_KEY, writeClaudeChat, readClaudeChat (and plugins/claude-code CHAT_KEY)', (t) => {
+  test('CLAUDE_CHAT_KEY, writeClaudeChat, readClaudeChat (and plugins/claude-code CHAT_KEY)', (t) => {
     assert.equal(typeof chats.CLAUDE_CHAT_KEY, 'function');
     assert.equal(typeof chats.writeClaudeChat, 'function');
     assert.equal(typeof chats.readClaudeChat, 'function');
@@ -878,8 +877,8 @@ describe('Issue 149.4: core/chats.js shared Claude waiter and chat state helpers
 
 // ============================================================ 5. core/lease.js defaults
 
-describe('Issue 149.5: core/lease.js default lease durations', () => {
-  test('149.5 core/lease.js exports DEFAULT_TAKEOVER_MS (45000) and DEFAULT_RENEW_MS (15000)', () => {
+describe('core/lease.js default lease durations', () => {
+  test('core/lease.js exports DEFAULT_TAKEOVER_MS (45000) and DEFAULT_RENEW_MS (15000)', () => {
     assert.equal(lease.DEFAULT_TAKEOVER_MS, 45_000);
     assert.equal(lease.DEFAULT_RENEW_MS, 15_000);
   });
@@ -887,14 +886,14 @@ describe('Issue 149.5: core/lease.js default lease durations', () => {
 
 // ============================================================ 6. Copilot APP_EXECUTABLE & unused Claude config.js
 
-describe('Issue 149.6: Copilot APP_EXECUTABLE and removal of unused plugins/claude-code/lib/config.js', () => {
-  test('149.6a plugins/copilot/scripts/gate.js, core/copilot-waker.js and core/copilot-app.js expose the same APP_EXECUTABLE constant', () => {
+describe('Copilot APP_EXECUTABLE and removal of unused plugins/claude-code/lib/config.js', () => {
+  test('plugins/copilot/scripts/gate.js, core/copilot-waker.js and core/copilot-app.js expose the same APP_EXECUTABLE constant', () => {
     assert.equal(copilotGate.APP_EXECUTABLE, COPILOT_APP_BIN);
     assert.equal(copilotWaker.APP_EXECUTABLE, copilotGate.APP_EXECUTABLE);
     assert.equal(copilotApp.APP_EXECUTABLE, copilotGate.APP_EXECUTABLE);
   });
 
-  test('149.6b unused plugins/claude-code/lib/config.js is absent', () => {
+  test('unused plugins/claude-code/lib/config.js is absent', () => {
     assert.equal(
       fs.existsSync(path.join(REPO_ROOT, 'plugins', 'claude-code', 'lib', 'config.js')),
       false,

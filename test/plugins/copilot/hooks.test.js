@@ -1,11 +1,9 @@
-// Tests for issue 87 (task 36.3): the Copilot plugin's three command hooks,
+// Tests of the Copilot plugin's three command hooks,
 // plugins/copilot/scripts/permission-request.js (permissionRequestFor),
 // pre-tool-use.js (preToolUseFor) and session-start.js (sessionStartFor), and
 // the real scripts run with JSON on stdin.
 //
-// Requirement: issue 87; work/issue-87-copilot-hooks/interface.md ("The three
-//   hooks").
-// Spec: design.md "Copilot plugin": "How a tool call names its chat"
+// Spec: docs/design.md "Copilot plugin": "How a tool call names its chat"
 //   (permissionRequest allows ONLY heyfleet/whoami, heyfleet/send,
 //   heyfleet/inbox; preToolUse matches ONLY heyfleet-whoami, -send, -inbox,
 //   issues a one-time ticket for sessionId and answers
@@ -16,7 +14,7 @@
 //   "Wake road and fallback" (sessionStart claims and answers
 //   {"additionalContext":"heyfleet: N unread for <name>"} only when at least
 //   one notice was newly claimed, else {}).
-//   specs/harness-plugins/spec.md "Copilot plugin in the desktop app only".
+//   openspec/specs/harness-plugins/spec.md "Copilot plugin in the desktop app only".
 // Expected answers are written out here, never computed by the code under
 // test. Process ancestry is injected (helpers appAncestry / cliAncestry).
 
@@ -75,7 +73,7 @@ const on = () => ({ env: {}, ...lookups(appAncestry()) });
 
 // ============================================================ permissionRequest
 
-test('36.3 permissionRequest allows exactly heyfleet/whoami, heyfleet/send and heyfleet/inbox', T, async (t) => {
+test('permissionRequest allows exactly heyfleet/whoami, heyfleet/send and heyfleet/inbox', T, async (t) => {
   const { permissionRequestFor } = await loadPermissionRequest();
   const w = world(t);
   for (const toolName of ['heyfleet/whoami', 'heyfleet/send', 'heyfleet/inbox']) {
@@ -85,7 +83,7 @@ test('36.3 permissionRequest allows exactly heyfleet/whoami, heyfleet/send and h
   }
 });
 
-test('36.3 permissionRequest answers {} for friends, other servers, the preToolUse spelling and near names', T, async (t) => {
+test('permissionRequest answers {} for friends, other servers, the preToolUse spelling and near names', T, async (t) => {
   const { permissionRequestFor } = await loadPermissionRequest();
   const w = world(t);
   const others = [
@@ -105,7 +103,7 @@ test('36.3 permissionRequest answers {} for friends, other servers, the preToolU
   assert.equal(permissionRequestFor({ input: noTool, home: w.home, ...on() }), EMPTY, 'no toolName');
 });
 
-test('36.3 permissionRequest answers {} when the gate is off, and allows again when on', T, async (t) => {
+test('permissionRequest answers {} when the gate is off, and allows again when on', T, async (t) => {
   const { permissionRequestFor } = await loadPermissionRequest();
   const home = bareHome(t);
   for (const c of OFF_CASES) {
@@ -118,7 +116,7 @@ test('36.3 permissionRequest answers {} when the gate is off, and allows again w
   assert.equal(permissionRequestFor({ input: permissionInput({ sessionId: CHAT_1, toolName: 'heyfleet/send' }), home, ...on() }), ALLOW, 'the contrast');
 });
 
-test('36.3 permissionRequest needs no store: it allows with none and creates nothing, and leaves a store untouched', T, async (t) => {
+test('permissionRequest needs no store: it allows with none and creates nothing, and leaves a store untouched', T, async (t) => {
   const { permissionRequestFor } = await loadPermissionRequest();
   const home = bareHome(t);
   assert.equal(permissionRequestFor({ input: permissionInput(), home, ...on() }), ALLOW, 'no store');
@@ -130,7 +128,7 @@ test('36.3 permissionRequest needs no store: it allows with none and creates not
   assert.deepEqual(snapshot(path.join(w.home, '.heyfleet')), before, 'the store is untouched');
 });
 
-test('36.3 permissionRequest answers {} for input that is not a plain object', T, async (t) => {
+test('permissionRequest answers {} for input that is not a plain object', T, async (t) => {
   const { permissionRequestFor } = await loadPermissionRequest();
   const home = bareHome(t);
   for (const input of [null, undefined, 'heyfleet/whoami', 42, ['heyfleet/whoami']]) {
@@ -152,7 +150,7 @@ function allowed(out) {
   return parsed;
 }
 
-test('36.3 preToolUse on heyfleet-whoami, -send and -inbox answers allow with the args plus a ticket', T, async (t) => {
+test('preToolUse on heyfleet-whoami, -send and -inbox answers allow with the args plus a ticket', T, async (t) => {
   const { preToolUseFor } = await loadPreToolUse();
   const w = world(t);
   const calls = [
@@ -171,7 +169,7 @@ test('36.3 preToolUse on heyfleet-whoami, -send and -inbox answers allow with th
   }
 });
 
-test('36.3 preToolUse replaces a chat_ticket the caller passed', T, async (t) => {
+test('preToolUse replaces a chat_ticket the caller passed', T, async (t) => {
   const { preToolUseFor } = await loadPreToolUse();
   const w = world(t);
   // A forged ticket that is also a real ticket of another chat.
@@ -190,7 +188,7 @@ test('36.3 preToolUse replaces a chat_ticket the caller passed', T, async (t) =>
   assert.equal(redeemTicket(w.ctx.store, other, { now: NOW + 1000 }), CHAT_2, 'the other chat\'s ticket was left alone');
 });
 
-test('36.3 preToolUse takes toolArgs as an object or a JSON string, and missing, null or empty as {}', T, async (t) => {
+test('preToolUse takes toolArgs as an object or a JSON string, and missing, null or empty as {}', T, async (t) => {
   const { preToolUseFor } = await loadPreToolUse();
   const w = world(t);
   const call = (toolArgs, toolName = 'heyfleet-send') =>
@@ -213,7 +211,7 @@ test('36.3 preToolUse takes toolArgs as an object or a JSON string, and missing,
   assert.deepEqual(parsed.modifiedArgs, { chat_ticket: parsed.modifiedArgs.chat_ticket }, 'no toolArgs key');
 });
 
-test('36.3 preToolUse answers {} and issues no ticket for toolArgs that are not an object', T, async (t) => {
+test('preToolUse answers {} and issues no ticket for toolArgs that are not an object', T, async (t) => {
   const { preToolUseFor } = await loadPreToolUse();
   const w = world(t);
   for (const toolArgs of ['{not json', '[1,2]', '"text"', '5', [1, 2], 5, true]) {
@@ -223,7 +221,7 @@ test('36.3 preToolUse answers {} and issues no ticket for toolArgs that are not 
   assert.equal(ticketCount(w.ctx.store), 0, 'no ticket was issued');
 });
 
-test('36.3 preToolUse: tickets from two chats each redeem once, to their own sessionId', T, async (t) => {
+test('preToolUse: tickets from two chats each redeem once, to their own sessionId', T, async (t) => {
   const { preToolUseFor } = await loadPreToolUse();
   const w = world(t);
   const ticketOf = (sessionId) =>
@@ -241,7 +239,7 @@ test('36.3 preToolUse: tickets from two chats each redeem once, to their own ses
   assert.equal(redeemTicket(w.ctx.store, t1b, { now: NOW + 1000 }), CHAT_1);
 });
 
-test('36.3 preToolUse issues the ticket at `now`: it lasts an hour from then', T, async (t) => {
+test('preToolUse issues the ticket at `now`: it lasts an hour from then', T, async (t) => {
   const { preToolUseFor } = await loadPreToolUse();
   const w = world(t);
   const ticket = allowed(preToolUseFor({ input: preToolUseInput(), home: w.home, now: NOW, ...on() })).modifiedArgs.chat_ticket;
@@ -250,7 +248,7 @@ test('36.3 preToolUse issues the ticket at `now`: it lasts an hour from then', T
   assert.equal(redeemTicket(w.ctx.store, fresh, { now: NOW + 59 * MINUTE }), CHAT_1, 'good within the hour');
 });
 
-test('36.3 preToolUse answers {} and issues no ticket for friends, other servers and near names', T, async (t) => {
+test('preToolUse answers {} and issues no ticket for friends, other servers and near names', T, async (t) => {
   const { preToolUseFor } = await loadPreToolUse();
   const w = world(t);
   const others = [
@@ -268,7 +266,7 @@ test('36.3 preToolUse answers {} and issues no ticket for friends, other servers
   assert.equal(ticketCount(w.ctx.store), 0, 'no ticket was issued');
 });
 
-test('36.3 preToolUse answers {} with no sessionId', T, async (t) => {
+test('preToolUse answers {} with no sessionId', T, async (t) => {
   const { preToolUseFor } = await loadPreToolUse();
   const w = world(t);
   for (const sessionId of [undefined, '', null, 42, {}]) {
@@ -278,7 +276,7 @@ test('36.3 preToolUse answers {} with no sessionId', T, async (t) => {
   assert.equal(ticketCount(w.ctx.store), 0);
 });
 
-test('36.3 preToolUse with no store answers {} and creates nothing', T, async (t) => {
+test('preToolUse with no store answers {} and creates nothing', T, async (t) => {
   const { preToolUseFor } = await loadPreToolUse();
   const home = bareHome(t);
   assert.equal(preToolUseFor({ input: preToolUseInput(), home, now: NOW, ...on() }), EMPTY);
@@ -289,7 +287,7 @@ test('36.3 preToolUse with no store answers {} and creates nothing', T, async (t
   assert.deepEqual(listTree(path.join(home, '.heyfleet')), ['copilot', 'copilot/config.json'], 'still no store');
 });
 
-test('36.3 preToolUse answers {} for input that is not a plain object', T, async (t) => {
+test('preToolUse answers {} for input that is not a plain object', T, async (t) => {
   const { preToolUseFor } = await loadPreToolUse();
   const w = world(t);
   for (const input of [null, undefined, 'heyfleet-whoami', 42, [preToolUseInput()]]) {
@@ -302,7 +300,7 @@ test('36.3 preToolUse answers {} for input that is not a plain object', T, async
 
 const context = (n, name) => JSON.stringify({ additionalContext: unreadLine(n, name) });
 
-test('36.3 sessionStart hints a chat with an identity once: the first start claims, the second answers {}', T, async (t) => {
+test('sessionStart hints a chat with an identity once: the first start claims, the second answers {}', T, async (t) => {
   const { sessionStartFor } = await loadSessionStart();
   const w = world(t);
   await w.take(CHAT_1, 'kb');
@@ -321,7 +319,7 @@ test('36.3 sessionStart hints a chat with an identity once: the first start clai
   assert.equal(start(NOW + 3000), EMPTY);
 });
 
-test('36.3 sessionStart: a chat with no identity gets {} and claims nothing; a chat that whoamis later still gets its hint', T, async (t) => {
+test('sessionStart: a chat with no identity gets {} and claims nothing; a chat that whoamis later still gets its hint', T, async (t) => {
   const { sessionStartFor } = await loadSessionStart();
   const w = world(t);
   await w.take(CHAT_1, 'kb');
@@ -337,7 +335,7 @@ test('36.3 sessionStart: a chat with no identity gets {} and claims nothing; a c
   assert.equal(start(CHAT_1, NOW + 1000), context(1, 'kb'), 'the other chat');
 });
 
-test('36.3 sessionStart: notices routed to another chat are not hinted', T, async (t) => {
+test('sessionStart: notices routed to another chat are not hinted', T, async (t) => {
   const { sessionStartFor } = await loadSessionStart();
   const w = world(t);
   await w.take(CHAT_1, 'kb');
@@ -348,7 +346,7 @@ test('36.3 sessionStart: notices routed to another chat are not hinted', T, asyn
   assert.equal(start(CHAT_2), context(2, 'kb'));
 });
 
-test('36.3 sessionStart routes a notice for an unheld name to the fallback in config.json, read at each start', T, async (t) => {
+test('sessionStart routes a notice for an unheld name to the fallback in config.json, read at each start', T, async (t) => {
   const { sessionStartFor } = await loadSessionStart();
   const w = world(t);
   await w.take(CHAT_1, 'triage');
@@ -357,7 +355,7 @@ test('36.3 sessionStart routes a notice for an unheld name to the fallback in co
   await w.ctx.seed([{ n: 1, toBot: 'kx' }]); // nobody holds kx
   const start = (sessionId, now) => sessionStartFor({ input: sessionStartInput({ sessionId }), home: w.home, now, ...on() });
 
-  writeConfig(w.home, { fallback: 'triage', botFather: 'ops' });
+  writeConfig(w.home, { fallback: 'triage' });
   assert.equal(start(CHAT_2, NOW), EMPTY, 'intake: not the fallback');
   assert.equal(start(CHAT_3, NOW), EMPTY, 'main: not the fallback while config names triage');
   assert.equal(start(CHAT_1, NOW), context(1, 'triage'), 'fallback triage');
@@ -366,7 +364,7 @@ test('36.3 sessionStart routes a notice for an unheld name to the fallback in co
   assert.equal(start(CHAT_2, NOW + 1000), context(1, 'intake'), 'the new fallback, read at this start');
 });
 
-test('36.3 sessionStart: the fallback is botFather in an older config.json, and main with none', T, async (t) => {
+test('sessionStart: the fallback is main with no config.json and with an empty fallback in it, and the name given there otherwise', T, async (t) => {
   const { sessionStartFor } = await loadSessionStart();
   const w = world(t);
   await w.take(CHAT_1, 'ops');
@@ -378,12 +376,18 @@ test('36.3 sessionStart: the fallback is botFather in an older config.json, and 
   assert.equal(start(CHAT_1, NOW), EMPTY, 'ops: not the fallback');
   assert.equal(start(CHAT_2, NOW), context(1, 'main'), 'main, with no config.json');
 
-  // An older config with only botFather: ops (main was told before; ops was not).
-  writeConfig(w.home, { botFather: 'ops' });
-  assert.equal(start(CHAT_1, NOW + 1000), context(1, 'ops'), 'botFather ops');
+  // An empty fallback counts as none: main.
+  writeConfig(w.home, { fallback: '' });
+  await w.ctx.seed([{ n: 2, toBot: 'ky' }], { now: NOW });
+  assert.equal(start(CHAT_1, NOW + 1000), EMPTY, 'ops: still not the fallback');
+  assert.equal(start(CHAT_2, NOW + 1000), context(2, 'main'), 'main, with an empty fallback');
+
+  // Both notices go to ops now (main was told before; ops was not).
+  writeConfig(w.home, { fallback: 'ops' });
+  assert.equal(start(CHAT_1, NOW + 2000), context(2, 'ops'), 'fallback ops');
 });
 
-test('36.3 sessionStart answers {} with no sessionId, and with no store creates nothing', T, async (t) => {
+test('sessionStart answers {} with no sessionId, and with no store creates nothing', T, async (t) => {
   const { sessionStartFor } = await loadSessionStart();
   const w = world(t);
   await w.take(CHAT_1, 'kb');
@@ -415,7 +419,7 @@ const HOOKS = [
 ];
 
 for (const hook of HOOKS) {
-  test(`36.3 off-switch: ${hook.name} answers {} and leaves <home>/.heyfleet untouched when off`, T, async (t) => {
+  test(`off-switch: ${hook.name} answers {} and leaves <home>/.heyfleet untouched when off`, T, async (t) => {
     const fn = await hook.load();
     const w = world(t);
     await w.take(CHAT_1, 'kb');
@@ -438,7 +442,7 @@ for (const hook of HOOKS) {
     assert.notEqual(fn({ input: hook.input(CHAT_1), home: w.home, now: NOW, ...on() }), EMPTY, `${hook.name} on`);
   });
 
-  test(`36.3 off-switch: ${hook.name} with no store, when off, creates nothing`, T, async (t) => {
+  test(`off-switch: ${hook.name} with no store, when off, creates nothing`, T, async (t) => {
     const fn = await hook.load();
     const home = bareHome(t);
     workspace(home, CHAT_2, 'github/cli');
@@ -450,7 +454,7 @@ for (const hook of HOOKS) {
   });
 }
 
-test('36.3 off-switch: sessionStart in a github/cli chat claims nothing; the app chat still gets its hint after', T, async (t) => {
+test('off-switch: sessionStart in a github/cli chat claims nothing; the app chat still gets its hint after', T, async (t) => {
   const { sessionStartFor } = await loadSessionStart();
   const w = world(t);
   await w.take(CHAT_1, 'kb');
@@ -485,7 +489,7 @@ function runScript(file, { home, stdin, env }) {
 }
 
 for (const [file, input] of SCRIPTS) {
-  test(`36.3 the real ${file}, run with no Copilot app above it, prints {} and exits 0, with or without ORCA_`, T, async (t) => {
+  test(`the real ${file}, run with no Copilot app above it, prints {} and exits 0, with or without ORCA_`, T, async (t) => {
     const w = world(t);
     await w.take(CHAT_1, 'kb');
     await w.ctx.seed([{ n: 1, toBot: 'kb' }]);
@@ -505,7 +509,7 @@ for (const [file, input] of SCRIPTS) {
     assert.equal(announcedCount(w.ctx.store), 0);
   });
 
-  test(`36.3 the real ${file} prints {} and exits 0 on stdin that is not a JSON object, and creates nothing`, T, async (t) => {
+  test(`the real ${file} prints {} and exits 0 on stdin that is not a JSON object, and creates nothing`, T, async (t) => {
     const home = bareHome(t);
     for (const stdin of ['{not json', '', 'null', '[]', '"heyfleet/whoami"']) {
       const r = runScript(file, { home, stdin, env: envWithoutOrca() });

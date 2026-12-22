@@ -1,11 +1,10 @@
-// Tests for issue 57 (task 29.2) in the Codex plugin:
+// Tests of the fallback in the Codex plugin:
 // - scripts/config.js exports fallbackOf(home) using core readFallback.
 // - hintFor, wakeDue, startWaker, and startCodexToolServer route unknown names
-//   to 'main' by default, to 'bot-father' for an old config with only
-//   botFather: 'bot-father', and prefer fallback ('triage') over old botFather
-//   ('ops') — including after config.json changes while running.
+//   to 'main' by default and to the fallback that config.json names instead
+//   — including after config.json changes while running.
 //
-// Written from issue-57.md, interface.md, openspec/specs/ and docs/design.md.
+// Written from openspec/specs/ and docs/design.md.
 
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
@@ -44,7 +43,7 @@ function writeConfig(home, patch) {
 
 // ============================================================ scripts/config.js
 
-test('29.2 Codex scripts/config.js exports fallbackOf(home) resolving fallback, else botFather, else main', async (t) => {
+test('Codex scripts/config.js exports fallbackOf(home) resolving fallback, else main', async (t) => {
   const mod = await codexConfig();
   assert.equal(typeof mod.fallbackOf, 'function', 'fallbackOf is exported from plugins/codex/scripts/config.js');
   const { fallbackOf } = mod;
@@ -54,27 +53,29 @@ test('29.2 Codex scripts/config.js exports fallbackOf(home) resolving fallback, 
   fs.mkdirSync(home);
 
   assert.equal(fallbackOf(home), 'main', 'missing config.json');
-  writeConfig(home, { botFather: 'bot-father' });
-  assert.equal(fallbackOf(home), 'bot-father', 'old config with only botFather');
-  writeConfig(home, { fallback: 'triage', botFather: 'ops' });
-  assert.equal(fallbackOf(home), 'triage', 'fallback wins over botFather');
-  writeConfig(home, { fallback: '', botFather: 'ops' });
-  assert.equal(fallbackOf(home), 'ops', 'empty fallback falls back to botFather');
+  writeConfig(home, { machine: 'mac-a' });
+  assert.equal(fallbackOf(home), 'main', 'config.json with no fallback');
+  writeConfig(home, { fallback: 'triage' });
+  assert.equal(fallbackOf(home), 'triage', 'fallback read from config.json');
+  for (const bad of ['', 'Not A Name', 42, null]) {
+    writeConfig(home, { fallback: bad });
+    assert.equal(fallbackOf(home), 'main', `invalid fallback ${JSON.stringify(bad)} defaults to main`);
+  }
   fs.writeFileSync(path.join(home, '.heyfleet', 'codex', 'config.json'), '{ damaged');
   assert.equal(fallbackOf(home), 'main', 'damaged JSON defaults to main');
 });
 
 // ============================================================ hintFor, wakeDue, startWaker
 
-test('29.2 Codex hintFor and wakeDue route unknown names to main/home by default and bot-father/home for old config', async (t) => {
-  // Default -> main/home (not bot-father/home)
+test('Codex hintFor and wakeDue route unknown names to main/home by default, and hintFor to helper/home with fallback "helper" in config.json', async (t) => {
+  // Default -> main/home (not helper/home)
   {
     const s = scratch(t, 'issue57-codex-def-');
     const home = path.join(s.dir, 'home');
     const ctx = codexStore(s, home);
     const desktop = transcript(s.dir, 'Codex Desktop');
     await setIdentity(ctx.store, 'chat-main', 'main');
-    await setIdentity(ctx.store, 'chat-bf', 'bot-father');
+    await setIdentity(ctx.store, 'chat-helper', 'helper');
     await ctx.seed([{ n: 1, toBot: 'kx', wake: true }]);
 
     const q = queueRecorder(true);
@@ -86,33 +87,33 @@ test('29.2 Codex hintFor and wakeDue route unknown names to main/home by default
 
     // Wake-off notice -> hintFor routes to main/home only
     await ctx.seed([{ n: 2, toBot: 'ky', wake: false }], { now: NOW });
-    assert.equal(hintFor({ input: hookInput({ session: 'chat-bf', transcriptPath: desktop }), env: {}, home, now: NOW }), '');
+    assert.equal(hintFor({ input: hookInput({ session: 'chat-helper', transcriptPath: desktop }), env: {}, home, now: NOW }), '');
     assert.deepEqual(
       JSON.parse(hintFor({ input: hookInput({ session: 'chat-main', transcriptPath: desktop }), env: {}, home, now: NOW })),
       hintObject(unreadLine(2, 'main')),
     );
   }
 
-  // Old config with only botFather: 'bot-father' -> bot-father/home (not main/home)
+  // config.json fallback 'helper' -> helper/home (not main/home)
   {
-    const s = scratch(t, 'issue57-codex-old-');
+    const s = scratch(t, 'issue57-codex-named-');
     const home = path.join(s.dir, 'home');
     const ctx = codexStore(s, home);
     const desktop = transcript(s.dir, 'Codex Desktop');
-    writeConfig(home, { botFather: 'bot-father' });
+    writeConfig(home, { fallback: 'helper' });
     await setIdentity(ctx.store, 'chat-main', 'main');
-    await setIdentity(ctx.store, 'chat-bf', 'bot-father');
+    await setIdentity(ctx.store, 'chat-helper', 'helper');
     await ctx.seed([{ n: 1, toBot: 'kx', wake: false }]);
 
     assert.equal(hintFor({ input: hookInput({ session: 'chat-main', transcriptPath: desktop }), env: {}, home, now: NOW }), '');
     assert.deepEqual(
-      JSON.parse(hintFor({ input: hookInput({ session: 'chat-bf', transcriptPath: desktop }), env: {}, home, now: NOW })),
-      hintObject(unreadLine(1, 'bot-father')),
+      JSON.parse(hintFor({ input: hookInput({ session: 'chat-helper', transcriptPath: desktop }), env: {}, home, now: NOW })),
+      hintObject(unreadLine(1, 'helper')),
     );
   }
 });
 
-test('29.2 Codex wakeDue and startWaker accept fallback (string or function) and prefer fallback over botFather', { timeout: 20_000 }, async (t) => {
+test('Codex wakeDue and startWaker accept fallback as a string or a function', { timeout: 20_000 }, async (t) => {
   const s = scratch(t, 'issue57-codex-waker-');
   const home = path.join(s.dir, 'home');
   const ctx = codexStore(s, home);
@@ -120,16 +121,16 @@ test('29.2 Codex wakeDue and startWaker accept fallback (string or function) and
   await setIdentity(ctx.store, 'chat-ops', 'ops');
   await setIdentity(ctx.store, 'chat-intake', 'intake');
 
-  // wakeDue: fallback wins over botFather
+  // wakeDue: fallback as a string
   await ctx.seed([{ n: 1, toBot: 'kx', wake: true }]);
   const q1 = queueRecorder(true);
   assert.deepEqual(
-    await wakeDue(ctx.store, { lease: ctx.lease, queue: q1.queue, now: NOW, fallback: 'triage', botFather: 'ops', log: () => {} }),
+    await wakeDue(ctx.store, { lease: ctx.lease, queue: q1.queue, now: NOW, fallback: 'triage', log: () => {} }),
     [{ bot: 'triage', chat: 'chat-triage', ok: true }],
   );
   assert.deepEqual(q1.calls.map(([c]) => c), ['chat-triage']);
 
-  // startWaker: fallback function wins over botFather and follows live change
+  // startWaker: fallback as a function, following a live change
   let current = 'triage';
   const q2 = queueRecorder(true);
   const running = startWaker({
@@ -139,7 +140,6 @@ test('29.2 Codex wakeDue and startWaker accept fallback (string or function) and
     everyMs: 10,
     clock: () => NOW + 1000,
     fallback: () => current,
-    botFather: 'ops',
     log: () => {},
   });
   t.after(() => running.stop());
@@ -153,10 +153,10 @@ test('29.2 Codex wakeDue and startWaker accept fallback (string or function) and
 
 // ============================================================ end-to-end live reload through startCodexToolServer
 
-test('29.2 Codex: fallback "triage" with old botFather "ops" routes hint, wake, and inbox to triage/home only, and follows live change to "intake"', { timeout: 60_000 }, async (t) => {
+test('Codex: fallback "triage" in config.json routes hint, wake, and inbox to triage/home only, and follows live change to "intake"', { timeout: 60_000 }, async (t) => {
   const s = scratch(t, 'issue57-codex-live-');
   const b = makeHome(s, 'home', 'codex', { machine: 'mac-b', account: 'b-msg@example.com' });
-  writeConfig(b.home, { fallback: 'triage', botFather: 'ops' });
+  writeConfig(b.home, { fallback: 'triage' });
 
   const google = fakeGoogle({ emptyWaitMs: 20 });
   google.addSubscription(`inbox-${b.id}`);
@@ -212,7 +212,7 @@ test('29.2 Codex: fallback "triage" with old botFather "ops" routes hint, wake, 
     await client.initialize();
     await waitFor(() => server.mailroom.state === 'active', { timeoutMs: 10_000, what: 'mailroom active' });
 
-    // Phase 1: fallback 'triage', old botFather 'ops'
+    // Phase 1: fallback 'triage'; 'ops' and 'intake' hold chats too
     const [m1] = await seedNow([{ n: 1, toBot: 'kx', wake: true, body: 'BODY-triage-wake' }]);
     await waitFor(() => q.calls.length >= 1, { timeoutMs: 10_000, what: 'triage/home wake' });
     assert.equal(q.calls[0][0], 'chat-triage', `woken: ${JSON.stringify(q.calls.map(([c]) => c))}`);
@@ -230,8 +230,8 @@ test('29.2 Codex: fallback "triage" with old botFather "ops" routes hint, wake, 
     assert.deepEqual(JSON.parse(hint('chat-triage')), hintObject(unreadLine(1, 'triage')));
     assert.ok((await inbox('chat-triage')).includes('BODY-triage-quiet'));
 
-    // Phase 2: live change config.json fallback from 'triage' to 'intake' while botFather 'ops' stays
-    writeConfig(b.home, { fallback: 'intake', botFather: 'ops' });
+    // Phase 2: live change config.json fallback from 'triage' to 'intake'
+    writeConfig(b.home, { fallback: 'intake' });
 
     const [m3] = await seedNow([{ n: 3, toBot: 'ky', wake: true, body: 'BODY-intake-wake' }]);
     await waitFor(() => q.calls.length >= 2, { timeoutMs: 10_000, what: 'intake/home wake after live reload' });
@@ -239,7 +239,7 @@ test('29.2 Codex: fallback "triage" with old botFather "ops" routes hint, wake, 
     assert.ok(q.calls[1][1].startsWith(unreadLine(1, 'intake')), q.calls[1][1]);
 
     assert.ok(!(await inbox('chat-triage')).includes('BODY-intake-wake'), 'triage/home no longer fallback');
-    assert.ok(!(await inbox('chat-ops')).includes('BODY-intake-wake'), 'ops/home still ignored');
+    assert.ok(!(await inbox('chat-ops')).includes('BODY-intake-wake'), 'ops/home still reads nothing');
     assert.equal(ctx.store.db.prepare('SELECT state FROM messages WHERE message_id = ?').get(m3.id).state, 'unread');
     assert.ok((await inbox('chat-intake')).includes('BODY-intake-wake'), 'intake/home reads it');
 
@@ -255,11 +255,11 @@ test('29.2 Codex: fallback "triage" with old botFather "ops" routes hint, wake, 
   }
 });
 
-// ============================================================ PR 58 review fixes
+// ============================================================ when the fallback is read
 
-// Review point 1: wakeDue resolves fallback inside each chat's own lease
+// wakeDue resolves fallback inside each chat's own lease
 // transaction right before each queue, not once before looping over all chats.
-test('PR58-R1 wakeDue mid-round fallback change during chat-alpha queue: wakes chat-alpha and chat-triage, never chat-ops', async (t) => {
+test('wakeDue mid-round fallback change during chat-alpha queue: wakes chat-alpha and chat-triage, never chat-ops', async (t) => {
   const s = scratch(t, 'issue57-r1-mid-');
   const home = path.join(s.dir, 'home');
   const ctx = codexStore(s, home);
@@ -297,9 +297,9 @@ test('PR58-R1 wakeDue mid-round fallback change during chat-alpha queue: wakes c
   assert.deepEqual(readInbox(ctx.store, { chat: 'chat-triage', fallback: 'triage', now: NOW }).map((n) => n.body), ['for unknown kx']);
 });
 
-// Review point 1: within one chat's selection transaction, the fallback
+// Within one chat's selection transaction, the fallback
 // function is read ONCE and reused for both due (wake-on) and all unread counts.
-test('PR58-R1 wakeDue resolves fallback once per chat transaction and reuses it for both unread counts', async (t) => {
+test('wakeDue resolves fallback once per chat transaction and reuses it for both unread counts', async (t) => {
   const s = scratch(t, 'issue57-r1-once-');
   const home = path.join(s.dir, 'home');
   const ctx = codexStore(s, home);
@@ -337,9 +337,9 @@ test('PR58-R1 wakeDue resolves fallback once per chat transaction and reuses it 
   assert.ok(opsMsg.startsWith(unreadLine(2, 'ops')), `both counts used the single resolved fallback: ${opsMsg}`);
 });
 
-// Review point 2: Codex hint hook reads config.json fallback UNDER the SQLite
+// The Codex hint hook reads config.json fallback UNDER the SQLite
 // write lock, so a config rewrite while waiting on the lock is observed.
-test('PR58-R2 Codex hint hook reads fallback under the SQLite write lock: config change while waiting gives chat-ops no hint and chat-triage the hint', { timeout: 30_000 }, async (t) => {
+test('Codex hint hook reads fallback under the SQLite write lock: config change while waiting gives chat-ops no hint and chat-triage the hint', { timeout: 30_000 }, async (t) => {
   const s = scratch(t, 'issue57-r2-codex-');
   const home = path.join(s.dir, 'home');
   const base = Date.now() - MINUTE;

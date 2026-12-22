@@ -1,6 +1,6 @@
-// Tests for the lease in the Orca plugin's wake (issue 97, boxes 39.1 and
-// 39.2): plugins/orca/lib/waker.js wakeDue, startWaker.
-// Requirement: issue 97. A round belongs to the lease generation it started
+// Tests for the lease in the Orca plugin's wake:
+// plugins/orca/lib/waker.js wakeDue, startWaker.
+// Requirement: a round belongs to the lease generation it started
 // under. The mailroom keeps one Lease object, which can lose the lease and
 // win it back under a new generation while a round waits.
 //   A lost, or lost and won back, during a delivery: whatever deliver gives,
@@ -15,7 +15,7 @@
 //   D startWaker: getBots, the home sync and the wake are one generation;
 //   E a later round under the new generation delivers the rest, and not the
 //     notice that was in flight.
-// Spec: design.md "Mailroom: one per identity" (the lease checks) and the
+// Spec: docs/design.md "Mailroom: one per identity" (the lease checks) and the
 //   normative rules under the wake table (at most once per chat).
 //
 // The store and the Lease objects are real; the lease is taken over from a

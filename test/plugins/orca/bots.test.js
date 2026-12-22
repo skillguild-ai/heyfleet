@@ -1,19 +1,19 @@
-// Tests for the Orca plugin's bot list and home rows (issue 17.1):
+// Tests for the Orca plugin's bot list and home rows:
 // plugins/orca/lib/bots.js HOME_KEY_PREFIX, homeKey, orcaBots, syncHomes.
-// Requirement: work/issue-17-orca-plugin/interface.md
-//   D1 an Orca bot's name is its folder under <home>/.orca/bots/; it exists
-//      only when `orca worktree ps --json` lists that folder as a bot home
-//      (botHome true, path exactly <home>/.orca/bots/<name>); its id is the
-//      `id` in bot.json;
-//   D2 every existing Orca bot holds <bot>/home under the fixed key
-//      orca-home:<bot> (a row in the chats table);
-//   AC4 orcaBots keeps only listed bot homes with a readable bot.json id and a
-//      name [a-z0-9-]{1,32}; AC5 syncHomes.
-// Spec: specs/identity-and-friends/spec.md "A chat's identity, set once with
-//   whoami" (in Orca a bot's home chat is its Home Chat); design.md "Each
+// Requirement:
+//   - an Orca bot's name is its folder under <home>/.orca/bots/; it exists
+//     only when `orca worktree ps --json` lists that folder as a bot home
+//     (botHome true, path exactly <home>/.orca/bots/<name>); its id is the
+//     `id` in bot.json;
+//   - every existing Orca bot holds <bot>/home under the fixed key
+//     orca-home:<bot> (a row in the chats table);
+//   - orcaBots keeps only listed bot homes with a readable bot.json id and a
+//     name [a-z0-9-]{1,32}.
+// Spec: openspec/specs/identity-and-friends/spec.md "A chat's identity, set once with
+//   whoami" (in Orca a bot's home chat is its Home Chat); docs/design.md "Each
 //   plugin" (Orca: which bot is which).
 //
-// ps answers are built by hand in the shape interface.md gives; the expected
+// ps answers are built by hand in the shape that Orca gives; the expected
 // maps are written out from the folders the test makes.
 
 import { test } from 'node:test';
@@ -25,7 +25,7 @@ import { chatIdentity, setChat } from '../../../core/chats.js';
 import { openStore } from '../../../core/store.js';
 import { scratch } from '../../core/helpers/procs.js';
 import {
-  KB_ID, BF_ID, OPS_ID, KX_ID, HOME_S, OWN_S, WORKER_S, BF_S,
+  KB_ID, HELPER_ID, OPS_ID, KX_ID, HOME_S, OWN_S, WORKER_S, HELPER_S,
   makeBotFolder, psOf, botHome, ownChat, workerChat, botPath,
 } from './helpers.js';
 
@@ -34,30 +34,30 @@ const asObject = (map) => {
   return Object.fromEntries([...map.entries()].sort(([a], [b]) => a.localeCompare(b)));
 };
 
-test('AC5 homeKey is orca-home: plus the bot name', () => {
+test('homeKey is orca-home: plus the bot name', () => {
   assert.equal(HOME_KEY_PREFIX, 'orca-home:');
   assert.equal(homeKey('kb'), 'orca-home:kb');
-  assert.equal(homeKey('bot-father'), 'orca-home:bot-father');
+  assert.equal(homeKey('shop-helper'), 'orca-home:shop-helper');
 });
 
-// ------------------------------------------------------------ orcaBots (AC4)
+// ------------------------------------------------------------ orcaBots
 
-test('AC4 orcaBots keeps the listed bot homes with a bot.json id, keyed by folder name (Bot Father shown as "Bot Father" is bot-father)', (t) => {
+test('orcaBots keeps the listed bot homes with a bot.json id, keyed by folder name (one shown as "Shop Helper" is shop-helper)', (t) => {
   const s = scratch(t, 'orca-bots-');
   const home = path.join(s.dir, 'home');
   const kb = makeBotFolder(home, 'kb', KB_ID);
-  const bf = makeBotFolder(home, 'bot-father', BF_ID);
+  const helper = makeBotFolder(home, 'shop-helper', HELPER_ID);
   const ps = psOf([
     botHome(kb.path, 'kb', [ownChat(HOME_S), workerChat(WORKER_S)]),
-    botHome(bf.path, 'Bot Father', [ownChat(BF_S)]),
+    botHome(helper.path, 'Shop Helper', [ownChat(HELPER_S)]),
   ]);
   assert.deepEqual(asObject(orcaBots({ ps, home })), {
-    'bot-father': { name: 'bot-father', id: BF_ID, path: bf.path },
     kb: { name: 'kb', id: KB_ID, path: kb.path },
+    'shop-helper': { name: 'shop-helper', id: HELPER_ID, path: helper.path },
   });
 });
 
-test('AC4 orcaBots skips an unlisted folder, a project worktree, paths not directly under <home>/.orca/bots/, a folder without bot.json, an unreadable bot.json and a bad name', (t) => {
+test('orcaBots skips an unlisted folder, a project worktree, paths not directly under <home>/.orca/bots/, a folder without bot.json, an unreadable bot.json and a bad name', (t) => {
   const s = scratch(t, 'orca-bots-');
   const home = path.join(s.dir, 'home');
   const other = path.join(s.dir, 'other-home');
@@ -91,7 +91,7 @@ test('AC4 orcaBots skips an unlisted folder, a project worktree, paths not direc
   assert.deepEqual(asObject(orcaBots({ ps, home })), { kb: { name: 'kb', id: KB_ID, path: kb.path } });
 });
 
-test('AC4 a listed folder whose bot.json is fine but whose entry is not a bot home is no bot', (t) => {
+test('a listed folder whose bot.json is fine but whose entry is not a bot home is no bot', (t) => {
   const s = scratch(t, 'orca-bots-');
   const home = path.join(s.dir, 'home');
   const kb = makeBotFolder(home, 'kb', KB_ID);
@@ -100,14 +100,14 @@ test('AC4 a listed folder whose bot.json is fine but whose entry is not a bot ho
   assert.deepEqual([...orcaBots({ ps, home }).keys()], ['kb']);
 });
 
-test('AC4 no worktrees listed: no bots, even with bot folders on disk', (t) => {
+test('no worktrees listed: no bots, even with bot folders on disk', (t) => {
   const s = scratch(t, 'orca-bots-');
   const home = path.join(s.dir, 'home');
   makeBotFolder(home, 'kb', KB_ID);
   assert.equal(orcaBots({ ps: psOf([]), home }).size, 0);
 });
 
-// ------------------------------------------------------------ syncHomes (AC5)
+// ------------------------------------------------------------ syncHomes
 
 function storeIn(t) {
   const s = scratch(t, 'orca-sync-');
@@ -119,25 +119,25 @@ function storeIn(t) {
 const chatRows = (store) =>
   store.db.prepare('SELECT chat_id, bot, name FROM chats ORDER BY chat_id').all().map((r) => ({ ...r }));
 
-test('AC5 syncHomes gives each bot given the row orca-home:<bot> holding <bot>/home', (t) => {
+test('syncHomes gives each bot given the row orca-home:<bot> holding <bot>/home', (t) => {
   const { store } = storeIn(t);
   const bots = new Map([
     ['kb', { name: 'kb', id: KB_ID, path: '/h/.orca/bots/kb' }],
-    ['bot-father', { name: 'bot-father', id: BF_ID, path: '/h/.orca/bots/bot-father' }],
+    ['shop-helper', { name: 'shop-helper', id: HELPER_ID, path: '/h/.orca/bots/shop-helper' }],
   ]);
   syncHomes(store, bots);
   assert.deepEqual(chatIdentity(store, 'orca-home:kb'), { bot: 'kb', name: 'home' });
-  assert.deepEqual(chatIdentity(store, 'orca-home:bot-father'), { bot: 'bot-father', name: 'home' });
-  assert.deepEqual(chatRows(store).map((r) => r.chat_id), ['orca-home:bot-father', 'orca-home:kb']);
+  assert.deepEqual(chatIdentity(store, 'orca-home:shop-helper'), { bot: 'shop-helper', name: 'home' });
+  assert.deepEqual(chatRows(store).map((r) => r.chat_id), ['orca-home:kb', 'orca-home:shop-helper']);
   // Again: the same rows, nothing added.
   syncHomes(store, bots);
   assert.deepEqual(chatRows(store), [
-    { chat_id: 'orca-home:bot-father', bot: 'bot-father', name: 'home' },
     { chat_id: 'orca-home:kb', bot: 'kb', name: 'home' },
+    { chat_id: 'orca-home:shop-helper', bot: 'shop-helper', name: 'home' },
   ]);
 });
 
-test('AC5 syncHomes takes any iterable of { name }', (t) => {
+test('syncHomes takes any iterable of { name }', (t) => {
   const { store } = storeIn(t);
   syncHomes(store, [{ name: 'ops' }, { name: 'kb' }]);
   assert.deepEqual(chatRows(store), [
@@ -146,23 +146,23 @@ test('AC5 syncHomes takes any iterable of { name }', (t) => {
   ]);
 });
 
-test('AC5 syncHomes removes orca-home: rows of bots no longer given and leaves named chats as they were', (t) => {
+test('syncHomes removes orca-home: rows of bots no longer given and leaves named chats as they were', (t) => {
   const { store } = storeIn(t);
   syncHomes(store, [{ name: 'kb' }, { name: 'gone' }, { name: 'ops' }]);
   setChat(store, { chat: OWN_S, bot: 'kb', name: 'review' });
   setChat(store, { chat: OWN_S.replace(/2$/, '9'), bot: 'gone', name: 'review' });
-  syncHomes(store, [{ name: 'kb' }, { name: 'bot-father' }]);
+  syncHomes(store, [{ name: 'kb' }, { name: 'shop-helper' }]);
   assert.deepEqual(chatRows(store), [
     { chat_id: OWN_S, bot: 'kb', name: 'review' },
     { chat_id: OWN_S.replace(/2$/, '9'), bot: 'gone', name: 'review' },
-    { chat_id: 'orca-home:bot-father', bot: 'bot-father', name: 'home' },
+    { chat_id: 'orca-home:shop-helper', bot: 'shop-helper', name: 'home' },
     { chat_id: 'orca-home:kb', bot: 'kb', name: 'home' },
   ].sort((a, b) => a.chat_id.localeCompare(b.chat_id)));
   assert.equal(chatIdentity(store, 'orca-home:gone'), null);
   assert.equal(chatIdentity(store, 'orca-home:ops'), null);
 });
 
-test('AC5 syncHomes with no bots removes every orca-home: row and nothing else', (t) => {
+test('syncHomes with no bots removes every orca-home: row and nothing else', (t) => {
   const { store } = storeIn(t);
   syncHomes(store, [{ name: 'kb' }]);
   setChat(store, { chat: OWN_S, bot: 'kb', name: 'review' });

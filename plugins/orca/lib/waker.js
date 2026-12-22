@@ -1,6 +1,6 @@
-// Delivery of wake-on notices to Orca bots as Orca mail (issue 17.1; spec
+// Delivery of wake-on notices to Orca bots as Orca mail (spec
 // harness-plugins "Orca plugin is Orca's mailroom" and message-delivery "Bots
-// are told by a fixed hint, as the wake table says"; design.md, the Orca row
+// are told by a fixed hint, as the wake table says"; docs/design.md, the Orca row
 // of the wake table and the normative rules under it).
 //
 // The mailroom's process runs it, under the lease, one receiving chat at a
@@ -16,7 +16,7 @@
 // is told at most once, the notice stays unread, and one line is logged.
 // Wake-off notices are never sent: they wait for the inbox action.
 //
-// A round belongs to the lease generation it started under (issue 97). The
+// A round belongs to the lease generation it started under. The
 // mailroom reuses one Lease object, which takes a new generation when it wins
 // the lease back, so every commit and every check of the round also asks that
 // the generation is still the round's own. A lease lost after a claim, before
@@ -26,8 +26,8 @@
 // unread for the bot's inbox action.
 //
 // stop() starts nothing new, ends the send that is under way and the lookup
-// of the bots, and gives a promise that ends with the round (issue 147, as in
-// Codex since issue 103). The outcome of a send that was ended is uncertain.
+// of the bots, and gives a promise that ends with the round, as in
+// Codex. The outcome of a send that was ended is uncertain.
 // The mailroom waits for that promise before it gives up the lease, so the
 // round writes only while the lease is its own.
 
@@ -49,10 +49,10 @@ function heldChats(db) {
 // lease.commit: routing (the fallback included), eligibility and the attempt
 // count are read again in that transaction, right before its own send. null
 // when none is due.
-function claimNext(db, chat, { at, fallback, botFather }) {
+function claimNext(db, chat, { at, fallback }) {
   const identity = chatIdentity(db, chat);
   if (!identity) return null;
-  const due = listUnread(db, { chat, fallback: currentFallback(fallback, botFather), now: at, wakeOnly: true });
+  const due = listUnread(db, { chat, fallback: currentFallback(fallback), now: at, wakeOnly: true });
   const reserve = db.db.prepare('INSERT OR IGNORE INTO announced (message_id, chat_id) VALUES (?, ?)');
   for (const notice of due) {
     if (attemptCount(db, { messageId: notice.messageId, chat, channel: CHANNEL }) !== 0) continue;
@@ -84,7 +84,7 @@ function roundLease(lease, generation) {
 // Every write runs in the round's commit, so after a takeover this round
 // writes nothing more and stops. generation is the round's own; startWaker
 // gives the one its round started under.
-export async function wakeDue(store, { lease, generation = lease.generation, bots, deliver, fallback, botFather, now, clock = Date.now, log = defaultLog, signal } = {}) {
+export async function wakeDue(store, { lease, generation = lease.generation, bots, deliver, fallback, now, clock = Date.now, log = defaultLog, signal } = {}) {
   const round = roundLease(lease, generation);
   const done = [];
   if (signal?.aborted) return done;
@@ -100,7 +100,7 @@ export async function wakeDue(store, { lease, generation = lease.generation, bot
       if (signal?.aborted) return done;
       let picked;
       try {
-        picked = round.commit((db) => claimNext(db, chat, { at: now ?? clock(), fallback, botFather }));
+        picked = round.commit((db) => claimNext(db, chat, { at: now ?? clock(), fallback }));
       } catch (error) {
         if (lost(error)) return done;
         throw error;
@@ -149,7 +149,7 @@ export async function wakeDue(store, { lease, generation = lease.generation, bot
   return done;
 }
 
-export function startWaker({ store, lease, deliver, getBots, everyMs = 1000, fallback, botFather, gone, log = defaultLog, onError } = {}) {
+export function startWaker({ store, lease, deliver, getBots, everyMs = 1000, fallback, gone, log = defaultLog, onError } = {}) {
   let stopped = false;
   let running = false;
   let current = Promise.resolve();
@@ -162,7 +162,7 @@ export function startWaker({ store, lease, deliver, getBots, everyMs = 1000, fal
       const own = roundLease(lease, generation);
       if (bots && !signal.aborted && own.held()) {
         own.commit((db) => syncHomes(db, bots, { gone }));
-        await wakeDue(store, { lease, generation, bots, deliver, fallback, botFather, log, signal });
+        await wakeDue(store, { lease, generation, bots, deliver, fallback, log, signal });
       }
     } catch (error) {
       if (!lost(error)) {

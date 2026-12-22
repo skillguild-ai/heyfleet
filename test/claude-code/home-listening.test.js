@@ -1,13 +1,12 @@
-// Tests for issue 44, task 25.1: the Claude Code home chat keeps listening.
+// Tests that the Claude Code home chat keeps listening.
 // The Stop hook's waiter, at the end of its lifetime with nothing to announce,
 // wakes the chat that holds a bot's `home` once with a fixed short line
 // (RENEW_LINE), so the chat ends a tiny turn and its Stop arms a new waiter.
 //
-// Interface: work/issue-44-claude-home-listening/interface.md (waiter, the
-//   renewal, RENEW_LINE).
-// Spec: specs/harness-plugins/spec.md "The Claude Code home chat keeps
+// Under test: the waiter, the renewal and RENEW_LINE.
+// Spec: openspec/specs/harness-plugins/spec.md "The Claude Code home chat keeps
 //   listening" (scenarios "Idle for a day", "Home moved before the renewal");
-//   design.md, the Claude Code row of the wake table.
+//   docs/design.md, the Claude Code row of the wake table.
 //
 // The seam: the waiter in this process, with short lifetimes; identities set
 // with whoami through the hook and the tool server (helpers whoamiAs); pids
@@ -15,7 +14,7 @@
 // last check at its lifetime end catches a change, pollMs is far longer than
 // lifetimeMs, so no poll falls between the change and the end.
 // Where a test acts while a waiter waits, or checks when it ends, the waiter is
-// on the test's clock (helpers holdClock; issue 106): on a real clock the act
+// on the test's clock (helpers holdClock): on a real clock the act
 // had to land inside a few hundred ms of the waiter's lifetime.
 
 import { test } from 'node:test';
@@ -167,7 +166,7 @@ test('an aborted waiter of a home chat gives no renewal: { code: 0, stderr: "" }
   assert.deepEqual(db.announced(), []);
 });
 
-// Interface: "At that last check a wake-on notice newly due still wins". The
+// At that last check a wake-on notice newly due still wins. The
 // notice is stored after the waiter armed, with no poll before the end.
 test('a wake-on notice stored just before the lifetime end wins over the renewal: the waiter gives the hint and claims it', T, async (t) => {
   const { ctx, db, srv, P, waiter } = await world(t);
@@ -191,14 +190,14 @@ test('the renewal claims and reads nothing: the announced table is unchanged and
   const claimedBefore = await db.put({ bot: 'kb', wake: false });
   assert.equal(await prompt('chat-1'), promptHint('kb', 1), 'set-up: one notice already claimed for chat 1');
   const off = await db.put({ bot: 'kb', wake: false }); // pending, wake off
-  const other = await db.put({ bot: 'kx', wake: true }); // a bot nobody set up, no Bot Father chat
+  const other = await db.put({ bot: 'kx', wake: true }); // a bot nobody set up, no fallback chat
   const before = db.announced();
   assert.deepEqual(await within(waiter('chat-1', W1, { lifetimeMs: LIFE }), 5000, 'the waiter'), renewal(P));
   assert.deepEqual(db.announced(), before, 'the announced table is unchanged');
   for (const id of [claimedBefore, off, other]) assert.equal(db.stateOf(id), 'unread', `${id} stays unread`);
 });
 
-// Interface: a wake-off notice pending at the lifetime end does not become a
+// A wake-off notice pending at the lifetime end does not become a
 // hint from the waiter; the next prompt still claims and hints it.
 test('a wake-off notice pending at the lifetime end gives the renewal line, not the hint, and the next prompt still hints it once', T, async (t) => {
   const { ctx, db, srv, P, waiter, prompt } = await world(t);
@@ -242,8 +241,8 @@ test('after a renewal the next Stop arms a new waiter, which renews again, and a
   assert.deepEqual(db.announced(), [{ message_id: id, chat_id: 'chat-1' }]);
 });
 
-// Interface: the last check runs "in one transaction under the store's write
-// lock". isAlive is called inside it; there, a write from another connection
+// The last check runs in one transaction under the store's write
+// lock. isAlive is called inside it; there, a write from another connection
 // with a zero busy timeout gets SQLITE_BUSY.
 test('the check at the lifetime end reads the chat\'s identity and liveness inside one write transaction', T, async (t) => {
   const { ctx, srv, P, waiter } = await world(t);
@@ -275,7 +274,7 @@ test('the check at the lifetime end reads the chat\'s identity and liveness insi
 
 // ============================================================ the record goes with the decision
 
-// Review of PR 55, finding 2: when the waiter decides to resolve 2 (the hint or
+// When the waiter decides to resolve 2 (the hint or
 // the renewal), it clears its own record (state key claude-code/waiter/<chat>)
 // in the same write transaction as that last look, and opens no further write
 // transaction. Here another connection takes the store's write lock as soon as
@@ -361,7 +360,7 @@ test('wake hint: the waiter\'s record is cleared with its claim, and a write loc
 
 // ============================================================ the hook's time limit
 
-// Interface: hooks.json keeps the Stop hook's timeout 86400 s.
+// hooks.json keeps the Stop hook's timeout 86400 s.
 test('hooks.json keeps the Stop hook\'s timeout at 86400, async with asyncRewake', () => {
   const hooks = JSON.parse(fs.readFileSync(path.join(PLUGIN_DIR, 'hooks', 'hooks.json'), 'utf8'));
   const stop = hooks.hooks.Stop[0].hooks[0];
@@ -370,7 +369,7 @@ test('hooks.json keeps the Stop hook\'s timeout at 86400, async with asyncRewake
   assert.equal(stop.asyncRewake, true);
 });
 
-// Review of PR 55, finding 5: the default lifetimeMs is 86_340_000 ms (under
+// The default lifetimeMs is 86_340_000 ms (under
 // the hook's 86400 s). With Node's mock timers (Date, setTimeout, setInterval)
 // and a pollMs longer than a day, a home chat's waiter with no lifetimeMs stays
 // pending at 86_339_999 ms and renews at 86_340_000 ms. The tool server is

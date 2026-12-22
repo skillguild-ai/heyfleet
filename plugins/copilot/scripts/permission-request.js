@@ -1,5 +1,5 @@
-// The Copilot plugin's permissionRequest hook (design.md "Copilot plugin",
-// "How a tool call names its chat"). In the spike of task 32, preToolUse's
+// The Copilot plugin's permissionRequest hook (docs/design.md "Copilot plugin",
+// "How a tool call names its chat"). In a test on 2026-12-20, preToolUse's
 // allow alone did not skip Copilot's approval card; this hook's
 // {"behavior":"allow"} did. So it allows heyfleet's own whoami, send and
 // inbox, and nothing else: friends keeps Copilot's approval (adding a friend

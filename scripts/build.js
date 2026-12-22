@@ -1,5 +1,5 @@
 // Copies core/ into each plugin folder, so every installed plugin carries its
-// own copy of the shared core (design.md, "Each plugin": Packaging), and when
+// own copy of the shared core (docs/design.md, "Each plugin": Packaging), and when
 // package.json is present syncs its version into every plugin manifest and
 // .github/plugin/marketplace.json.
 // Usage: node scripts/build.js [root]   (root defaults to this repo)

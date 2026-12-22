@@ -1,18 +1,16 @@
-// Tests for PR 64 review fixes (R1–R4) on Issue 31 (task 22: Antigravity plugin).
+// Tests of the Antigravity plugin's outbox drain, lease checks and wake outcomes.
 //
 // Requirements:
-//   - review-pr-64.md findings 1–4
-//   - work/issue-31-agy-plugin/interface.md section 7 (Review round 1)
-//   - docs/design.md (archived openspec/changes/archive/2026-12-21-add-agent-messaging/design.md lines 21–36, 113–122)
+//   - docs/design.md "Mailroom: one per identity, where it runs"
 //
-// Findings covered:
-//   R1 — Tool server single-row drain (`core/outbox.js` runOutboxRequest,
+// Covered:
+//   - Tool server single-row drain (`core/outbox.js` runOutboxRequest,
 //        `plugins/antigravity/scripts/server.js`) and call-deadline lease release.
-//   R2 — Waker pins lease generation across `await checkChat` and
+//   - Waker pins lease generation across `await checkChat` and
 //        `await sendMessage` (`plugins/antigravity/sidecars/mailroom/waker.js`).
-//   R3 — Waker treats signal termination without confirmed exit as `'unknown'`
+//   - Waker treats signal termination without confirmed exit as `'unknown'`
 //        while keeping definite failure releases (`waker.js`).
-//   R4 — `conversationChecker` rejects HTTP 200 without recognizable
+//   - `conversationChecker` rejects HTTP 200 without recognizable
 //        conversation state (`waker.js`).
 
 import { test } from 'node:test';
@@ -97,9 +95,9 @@ function transferAndRetake(otherStore, lease2, lease1) {
   assert.ok(lease1.generation > genBefore + 1, `set-up: generation advanced (${lease1.generation} > ${genBefore + 1})`);
 }
 
-// ============================================================ R1: core/outbox.js runOutboxRequest
+// ============================================================ core/outbox.js runOutboxRequest
 
-test('R1: runOutboxRequest drains only the matching requestId and leaves older and newer pending rows untouched', T, async (t) => {
+test('runOutboxRequest drains only the matching requestId and leaves older and newer pending rows untouched', T, async (t) => {
   const outbox = await loadOutbox();
   assert.equal(typeof outbox.runOutboxRequest, 'function', 'core/outbox.js must export runOutboxRequest');
   const { runOutboxRequest } = outbox;
@@ -140,7 +138,7 @@ test('R1: runOutboxRequest drains only the matching requestId and leaves older a
   assert.equal(extraCalls, 0);
 });
 
-test('R1: runOutboxRequest handles DEFER, inCommit (pending vs cancelled), and refuses commit after lease loss or retake', T, async (t) => {
+test('runOutboxRequest handles DEFER, inCommit (pending vs cancelled), and refuses commit after lease loss or retake', T, async (t) => {
   const outbox = await loadOutbox();
   assert.equal(typeof outbox.runOutboxRequest, 'function', 'core/outbox.js must export runOutboxRequest');
   const { runOutboxRequest } = outbox;
@@ -219,9 +217,9 @@ test('R1: runOutboxRequest handles DEFER, inCommit (pending vs cancelled), and r
   assert.deepEqual(outboxRow(storeA, unrelated), { status: 'pending', result: null });
 });
 
-// ============================================================ R1: tool server single-row drain & call-deadline lease release
+// ============================================================ tool server single-row drain & call-deadline lease release
 
-test('R1: Antigravity tool server send drains only its own notice, leaves unrelated pending rows pending, and releases lease immediately', T, async (t) => {
+test('Antigravity tool server send drains only its own notice, leaves unrelated pending rows pending, and releases lease immediately', T, async (t) => {
   const { startAntigravityToolServer } = await loadServer();
   const { ticketFor } = await loadPreToolUse();
 
@@ -312,7 +310,7 @@ test('R1: Antigravity tool server send drains only its own notice, leaves unrela
   }
 });
 
-test('R1: Antigravity tool server releases lease by submitTimeoutMs on slow publish, returns outcome unknown promptly, and late publish writes nothing', T, async (t) => {
+test('Antigravity tool server releases lease by submitTimeoutMs on slow publish, returns outcome unknown promptly, and late publish writes nothing', T, async (t) => {
   const { startAntigravityToolServer } = await loadServer();
   const { ticketFor } = await loadPreToolUse();
 
@@ -420,9 +418,9 @@ test('R1: Antigravity tool server releases lease by submitTimeoutMs on slow publ
   }
 });
 
-// ============================================================ R2: Waker pins lease generation across lookup and send
+// ============================================================ Waker pins lease generation across lookup and send
 
-test('R2: takeover during await sendMessage prevents old holder from deleting claim or causing a double hint (contrast: no takeover releases)', T, async (t) => {
+test('takeover during await sendMessage prevents old holder from deleting claim or causing a double hint (contrast: no takeover releases)', T, async (t) => {
   const { wakeDue } = await loadWaker();
   const { preInvocationFor } = await loadPreInvocation();
 
@@ -536,7 +534,7 @@ test('R2: takeover during await sendMessage prevents old holder from deleting cl
   });
 });
 
-test('R2: takeover during await checkChat (open, gone, error — held or retaken) commits no attempts, no claims, and no sendMessage', T, async (t) => {
+test('takeover during await checkChat (open, gone, error — held or retaken) commits no attempts, no claims, and no sendMessage', T, async (t) => {
   const { wakeDue, CHANNEL } = await loadWaker();
 
   const checkOutcomes = [
@@ -593,9 +591,9 @@ test('R2: takeover during await checkChat (open, gone, error — held or retaken
   }
 });
 
-// ============================================================ R3: Signal termination without confirmed exit is 'unknown'
+// ============================================================ Signal termination without confirmed exit is 'unknown'
 
-test('R3: real child stopped by SIGTERM (code: null, signal: SIGTERM, killed: false) returns "unknown" and keeps claim; exit 1 and ENOENT still return false and release claim', posixOnly, async (t) => {
+test('real child stopped by SIGTERM (code: null, signal: SIGTERM, killed: false) returns "unknown" and keeps claim; exit 1 and ENOENT still return false and release claim', posixOnly, async (t) => {
   const { agentapiSender, wakeDue } = await loadWaker();
   const { preInvocationFor } = await loadPreInvocation();
 
@@ -700,7 +698,7 @@ test('R3: real child stopped by SIGTERM (code: null, signal: SIGTERM, killed: fa
   });
 });
 
-test('R3: agentapiSender stand-in run returning/rejecting signal with null exit code returns "unknown"', T, async () => {
+test('agentapiSender stand-in run returning/rejecting signal with null exit code returns "unknown"', T, async () => {
   const { agentapiSender } = await loadWaker();
   const err = (props) => Object.assign(new Error('signal termination'), props);
 
@@ -715,9 +713,9 @@ test('R3: agentapiSender stand-in run returning/rejecting signal with null exit 
   assert.equal(await agentapiSender({ exe: FAKE_EXE, run: rejectExit3 })('conv-1', 'm'), false);
 });
 
-// ============================================================ R4: conversationChecker rejects HTTP 200 without recognizable state
+// ============================================================ conversationChecker rejects HTTP 200 without recognizable state
 
-test('R4: conversationChecker rejects HTTP 200 without recognizable conversation state as error, while valid open states stay open', T, async () => {
+test('conversationChecker rejects HTTP 200 without recognizable conversation state as error, while valid open states stay open', T, async () => {
   const { conversationChecker } = await loadWaker();
 
   const unrecognizable = [
@@ -763,7 +761,7 @@ test('R4: conversationChecker rejects HTTP 200 without recognizable conversation
   }
 });
 
-test('R4: wakeDue with conversationChecker returning HTTP 200 {} skips sendMessage, records attempt, leaves announced unclaimed, and PreInvocation hints', T, async (t) => {
+test('wakeDue with conversationChecker returning HTTP 200 {} skips sendMessage, records attempt, leaves announced unclaimed, and PreInvocation hints', T, async (t) => {
   const { conversationChecker, wakeDue, CHANNEL } = await loadWaker();
   const { preInvocationFor } = await loadPreInvocation();
   const w = wakeWorld(t);

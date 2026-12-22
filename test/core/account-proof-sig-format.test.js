@@ -1,7 +1,6 @@
-// Tests for issue 145, point 5: a JWT signature segment that is not valid
-// base64url (empty, trailing rubbish, padding, whitespace, standard base64
+// Tests of the signature check in core/account-proof.js: a JWT
+// signature segment that is not valid base64url (empty, trailing rubbish, padding, whitespace, standard base64
 // `+`/`/`, or length % 4 === 1) is rejected as malformed BEFORE calling certs().
-// Requirement: issue.md point 5; interface.md section 5.
 
 import { test, describe } from 'node:test';
 import assert from 'node:assert/strict';
@@ -43,7 +42,7 @@ function makeParts({ kid = KID, key = KEY_A.privateKey } = {}) {
   return { h, p, s };
 }
 
-describe('point 5: non-base64url JWT signature segment is malformed before certs()', () => {
+describe('a non-base64url JWT signature segment is malformed before certs()', () => {
   const { h, p, s } = makeParts();
   // A length-mod-4 === 1 prefix of the valid signature (RS256 2048-bit sig is 342 chars; 341 % 4 === 1).
   const lenMod1 = s.slice(0, s.length - ((s.length - 1) % 4));

@@ -1,4 +1,4 @@
-// Wire format v1: the signed bytes of the five kinds (design.md).
+// Wire format v1: the signed bytes of the five kinds (docs/design.md).
 //
 // Primitives: u8; u64 = 8-byte big-endian unsigned; bytes = 4-byte big-endian
 // length, then the bytes; str = bytes holding strict UTF-8.

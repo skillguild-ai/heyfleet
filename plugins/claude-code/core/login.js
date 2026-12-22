@@ -1,5 +1,5 @@
 // A Google login that ran out is shown to the user (spec message-delivery "A
-// Google login that ran out is shown"; issue 173).
+// Google login that ran out is shown").
 //
 // The mailroom that sees gcloud fail is often another process than the one
 // that answers the user's chat, so the failure is one key in the store's
