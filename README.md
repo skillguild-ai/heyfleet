@@ -47,7 +47,13 @@ An app takes notices only from apps you made its **friends**. The agent is also 
 
 ## Your first notice
 
-These steps send a notice from Claude Code to Codex on one Mac. For another pair of apps, do steps 1 to 4 here, then [Add another app](#add-another-app) for each of the two.
+**The easy way: let an AI do it.** Paste this into a chat of an AI agent that can run commands on your Mac, for example Claude Code or Codex:
+
+> Set up heyfleet for me: read https://github.com/skillguild-ai/heyfleet/blob/main/docs/agent-setup.md in full and follow it.
+
+It first shows you what it would change and asks for your yes. A few steps stay with you, such as the Google login, and it tells you when.
+
+**Or do it yourself.** These steps send a notice from Claude Code to Codex on one Mac. For another pair of apps, do steps 1 to 4 here, then [Add another app](#add-another-app) for each of the two.
 
 Use the Terminal app, not a terminal inside Orca. Quit Claude and ChatGPT first: an app that was open before the setup does not see it.
 

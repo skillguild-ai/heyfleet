@@ -1,0 +1,623 @@
+// Tests for docs/agent-setup.md, the guide that an AI agent carries out to set
+// up heyfleet: what it names exists (commands, options, apps, tools, printed
+// words, links), it is in the npm package, the README offers it, and it keeps
+// its safety rules. Nothing of the guide is run for real: the heyfleet command
+// runs in a scratch home with a fake gcloud and a fake Pub/Sub. No network.
+//
+// Each checker is a function of a text that returns what is wrong with it. It
+// does not pin sentences, so the guide can be reworded.
+
+import { test, describe } from 'node:test';
+import assert from 'node:assert/strict';
+import fs from 'node:fs';
+import path from 'node:path';
+import { spawnSync } from 'node:child_process';
+import { main } from '../core/cli.js';
+import { HARNESSES } from '../core/setup.js';
+import { MESSAGES_TOPIC, DIRECTORY_TOPIC, RETENTION_SECONDS } from '../core/pubsub.js';
+import { TOOL_DEFINITIONS } from '../core/tool-server.js';
+import { DEFAULT_FALLBACK } from '../core/chats.js';
+import { hintText } from '../core/notices.js';
+import { findOrca } from '../plugins/orca/lib/orca-cli.js';
+import { SKIP, sink, world } from './core/helpers/setup-fakes.js';
+import { connectHome } from './core/helpers/connect-home.js';
+import { repoRoot, scratch } from './core/helpers/procs.js';
+
+const GUIDE = 'docs/agent-setup.md';
+const BLOB = 'https://github.com/skillguild-ai/heyfleet/blob/main/';
+const RAW = 'https://raw.githubusercontent.com/skillguild-ai/heyfleet/main/';
+const MAX_LINES = 170;
+
+const read = (rel) => fs.readFileSync(path.join(repoRoot, rel), 'utf8');
+// '' when it is missing: then each test fails for its own reason.
+const guide = fs.existsSync(path.join(repoRoot, GUIDE)) ? read(GUIDE) : '';
+const readme = read('README.md');
+const pages = ['claude-code', 'codex', 'antigravity', 'copilot', 'orca'].map((name) => read(`plugins/${name}/README.md`));
+
+// ============================================================ reading a text
+
+// Fenced code (as lines, long lines joined) and the text without it.
+function splitFences(text) {
+  const code = [];
+  const prose = [];
+  let open = false;
+  for (const line of text.replace(/\\\n\s*/g, ' ').split('\n')) {
+    if (/^[\s>]*(?:```|~~~)/.test(line)) open = !open;
+    else if (open) code.push(line.trim());
+    else prose.push(line);
+  }
+  return { code: code.filter((line) => line && !line.startsWith('#')), prose: prose.join('\n') };
+}
+
+const spansOf = (text) => [...splitFences(text).prose.matchAll(/(`+)((?:.|\n(?!\s*\n))+?)\1(?!`)/g)].map((m) => m[2].replace(/\s+/g, ' ').trim());
+
+const OWN_PAGES = [readme, ...pages];
+const PAGE_CODE = OWN_PAGES.flatMap((text) => [...splitFences(text).code, ...spansOf(text)]).join('\n');
+
+// The programs that the README and the plugin pages use, and a few of the shell.
+const SHELL = ['ls', 'command', 'echo'];
+const PROGRAMS = new Set([...OWN_PAGES.flatMap((text) => splitFences(text).code.map((line) => line.split(' ')[0])), 'node', 'brew', ...SHELL]);
+
+// The simple commands of one line of shell, as words. A <placeholder> becomes
+// `codex`, which every option takes. `env ...` and `A=b` in front are left out.
+function simpleCommands(line) {
+  const out = [[]];
+  for (const [word] of line.replace(/<[^<>]+>/g, 'codex').matchAll(/[|;&]+|(?:"[^"]*"|'[^']*'|[^\s"'|;&])+/g)) {
+    if (/^[|;&]/.test(word)) out.push([]);
+    else out.at(-1).push(word.replace(/["']/g, ''));
+  }
+  return out.map((words) => {
+    let rest = words;
+    if (rest[0] === 'env') rest = rest.slice(1);
+    while (rest[0] === '-u' || /^\w+=/.test(rest[0] ?? '')) rest = rest.slice(rest[0] === '-u' ? 2 : 1);
+    return rest;
+  }).filter((words) => words.length > 0);
+}
+
+// Every command: each line of a fence, and each span of two words or more that
+// begins with a program. { text, words, fence }
+function commandsOf(text) {
+  const all = [
+    ...splitFences(text).code.map((line) => [line, true]),
+    ...spansOf(text).filter((span) => /\s/.test(span)).map((span) => [span, false]),
+  ].flatMap(([line, fence]) => simpleCommands(line).map((words) => ({ text: line, words, fence })));
+  return all.filter(({ words, fence }) => fence || PROGRAMS.has(words[0]));
+}
+
+// The paragraphs and list items, without headings, fences and quoted lines
+// (a quoted line is for the user to paste).
+function blocksOf(text) {
+  const blocks = [''];
+  for (const line of splitFences(text).prose.split('\n')) {
+    const item = line.match(/^\s*(?:[-*+]|\d+[.)])\s+(.*)/);
+    if (/^\s*(?:#|>|$)/.test(line)) blocks.push('');
+    else if (item) blocks.push(item[1]);
+    else blocks.push(`${blocks.pop()} ${line.trim()}`);
+  }
+  return blocks.map((block) => block.trim()).filter(Boolean);
+}
+
+const all = (text, pattern) => [...text.matchAll(pattern)].map((m) => m[1]);
+const holds = (text, words) => new RegExp(`(?<![\\w-])${RegExp.escape(words)}(?![\\w-])`).test(text);
+
+// ============================================================ real answers
+
+const noTerminal = { isTTY: false };
+
+async function run(deps, argv, extra = {}) {
+  const out = sink();
+  const code = await main(argv, { ...deps, stdin: noTerminal, stdout: out, stderr: out, ...extra });
+  return { code, text: out.text };
+}
+
+// What heyfleet really prints: setup with and without its topics, connect
+// twice, doctor before and after, whoami, send, and the hint in a chat.
+async function realOutput(t) {
+  const h = connectHome(t);
+  const said = [];
+  const say = async (argv, wanted, extra) => {
+    const { code, text } = await run(h.deps(), argv, extra);
+    assert.equal(code, wanted, `heyfleet ${argv.join(' ')} gives ${wanted}: ${text}`);
+    said.push(text);
+  };
+  const setup = (harness) => ['setup', '--harness', harness, '--project', 'example-project', '--fallback', 'main'];
+  await say(['doctor'], 1);
+  h.w.google.missingTopic(DIRECTORY_TOPIC);
+  await say(setup('codex'), 1);
+  h.w.google.addTopic(DIRECTORY_TOPIC);
+  for (const harness of ['claude-code', 'codex', 'orca']) await say(setup(harness), 0);
+  await say(['connect'], 0);
+  await say(['connect'], 0);
+  await say(['doctor'], 0); // no Codex here: the hooks are not known
+  const hooks = ['pre_tool_use', 'user_prompt_submit'].map((name) => ({ key: `heyfleet@heyfleet:hooks/hooks.json:${name}:0:0`, enabled: true, trustStatus: 'trusted' }));
+  const codex = path.join(h.s.dir, 'codex');
+  fs.writeFileSync(codex, `#!/bin/sh\nread a; echo '{"id":1,"result":{}}'\nread b; read c; echo '${JSON.stringify({ id: 2, result: { data: [{ hooks }] } })}'\nread d\n`);
+  fs.chmodSync(codex, 0o755);
+  // With the lease held, as while the app is open.
+  await h.withLease('codex', null, () => say(['doctor', '--harness', 'codex'], 0, { codexPaths: [codex] }));
+  const tools = h.tools('claude-code');
+  said.push((await tools.whoami({}, { chat: 'c1' })).text); // a chat with no name yet
+  said.push((await tools.whoami({ name: 'main' }, { chat: 'c1' })).text);
+  const sent = await tools.send({ to: `${h.me('codex').address}/main`, body: 'hello' }, { chat: 'c1' });
+  assert.equal(sent.status, 'published', sent.text);
+  said.push(sent.text, hintText('main', 1));
+  return said.join('\n');
+}
+
+// The places outside PATH where the Orca plugin looks for the orca tool.
+function orcaPlaces(t) {
+  const asked = [];
+  const mock = t.mock.method(fs, 'existsSync', (file) => {
+    asked.push(file);
+    return false;
+  });
+  try {
+    findOrca({ env: { PATH: '' } });
+  } finally {
+    mock.mock.restore();
+  }
+  return asked;
+}
+
+// ============================================================ the checkers
+
+// heyfleet commands and options that the real command line refuses. A span
+// that only names a command (`heyfleet setup`) may leave out --harness. An
+// option on its own can also belong to another program in the README or a page.
+// Only the usage counts here, so there is no gcloud: each command then ends early.
+async function badHeyfleetCommands(t, text) {
+  const w = world(t);
+  const deps = w.deps({ env: { PATH: w.empty } });
+  const refused = async (argv) => (await run(deps, argv)).code === 2;
+  const others = PAGE_CODE.split('\n').filter((line) => /^(?!heyfleet)\w+ /.test(line)).join('\n');
+  const bad = [];
+  for (const { text: line, words, fence } of commandsOf(text)) {
+    if (words[0] !== 'heyfleet') continue;
+    const argv = words.slice(1);
+    const named = !fence && argv.length === 1 && ['setup', 'rotate'].includes(argv[0]);
+    if (await refused(named ? [...argv, '--harness', 'codex'] : argv)) bad.push(`heyfleet refuses: ${line}`);
+  }
+  for (const span of spansOf(text).filter((s) => s.startsWith('--'))) {
+    const [option] = span.split(/[\s=]/);
+    if (!holds(others, option) && (await refused(['setup', '--harness', 'codex', option, 'codex']))) bad.push(`no such option: ${span}`);
+  }
+  return bad;
+}
+
+// Commands of other programs: a program we know, and words that the README or
+// a plugin page uses too, or that only read.
+function badOtherCommands(text) {
+  return commandsOf(text).flatMap(({ text: line, words }) => {
+    if (!PROGRAMS.has(words[0])) return [`unknown program ${words[0]}: ${line}`];
+    if (words[0] === 'heyfleet' || SHELL.includes(words[0])) return [];
+    const end = words.findIndex((word) => !/^[a-z][a-z-]*$/.test(word));
+    const plain = words.slice(0, end < 0 ? undefined : end);
+    const reads = ['list', 'ls', 'view', 'describe'].includes(plain.at(-1));
+    return reads || holds(PAGE_CODE, plain.join(' ')) ? [] : [`not in the README or a plugin page: ${line}`];
+  });
+}
+
+// The table of apps in the README: name, command line tool, name in heyfleet
+// commands, and the name of the app in /Applications.
+function appTable(text) {
+  return [...text.matchAll(/^\| *([^|]+?) *\| *([^|]+?) *\| *`([\w-]+)` *\| *`([\w-]+)` *\|$/gm)].map(([, name, where, tool, harness]) => ({
+    name, tool, harness, app: where.match(/`(.+)\.app`/)?.[1] ?? where.match(/the (.+?) (?:desktop )?app/)?.[1],
+  }));
+}
+
+function appProblems(text, table) {
+  const bad = [];
+  const apps = table.map((row) => row.app);
+  const paths = all(text, /\/Applications\/([^/"`\n]+?)\.app/g);
+  const looked = commandsOf(text).filter(({ words }) => words[0] === 'command').flatMap(({ words }) => words.slice(2));
+  for (const app of apps) if (!paths.includes(app)) bad.push(`it does not look for ${app}.app`);
+  for (const { tool } of table) if (!looked.includes(tool)) bad.push(`it does not look for the tool ${tool}`);
+  for (const app of paths) if (!apps.includes(app)) bad.push(`no such app: ${app}.app`);
+  for (const tool of looked) if (!PROGRAMS.has(tool)) bad.push(`no such tool: ${tool}`);
+  const names = [...apps, ...table.map((row) => row.name), 'Terminal'];
+  for (const name of all(text, /\bthe ([A-Z]\w+(?: [A-Z]\w+)*) (?:desktop )?app\b/g)) if (!names.includes(name)) bad.push(`no such app: ${name}`);
+  for (const menu of all(text, /\b(Settings > \w+)/g)) if (!readme.includes(menu)) bad.push(`not in the README: ${menu}`);
+  return bad;
+}
+
+const TOOLS = TOOL_DEFINITIONS.map((tool) => tool.name);
+
+function toolProblems(text) {
+  const named = [...all(text, /\bheyfleet (\w+) tool\b/g), ...all(text, /\bcall(?: the)? `(\w+)`/gi)];
+  const addresses = [...text.replace(/https?:\S+|\]\([^)]*\)/g, '').matchAll(/(?<![\w./~@-])[a-z0-9-]+(?:\/[a-z0-9-]+){3,}/g)].map((m) => m[0]);
+  return [
+    ...(named.length ? [] : ['it names no tool']),
+    ...(addresses.length ? [] : ['it shows no address']),
+    ...named.filter((name) => !TOOLS.includes(name)).map((name) => `no such tool: ${name}`),
+    ...addresses.filter((a) => a.split('/').length > 5 || !HARNESSES.includes(a.split('/')[2])).map((a) => `not an address: ${a}`),
+  ];
+}
+
+// Every code span is something that exists: a command, an option, a name, a
+// file, or words that heyfleet prints. `output` is what it really printed;
+// `more` holds names that the caller took from the code.
+function unknownSpans(text, output, more) {
+  const names = new Set([
+    ...PROGRAMS, ...HARNESSES, ...TOOLS, ...TOOL_DEFINITIONS.flatMap((tool) => Object.keys(tool.inputSchema.properties)),
+    ...more, MESSAGES_TOPIC, DIRECTORY_TOPIC, DEFAULT_FALLBACK, 'sudo',
+  ]);
+  const commands = commandsOf(text).map((command) => command.words.join(' ')).join('\n');
+  // The end of an address, such as /<name>/home: what whoami prints for a chat
+  // is the address of the app from doctor and then this.
+  const ends = (span) => all(output, /^ +address: (\S+)$/gm).some((app) => output.split('\n').includes(`address: ${app}${span.replace(/<\w+>/, DEFAULT_FALLBACK)}`));
+  const known = (span) =>
+    names.has(span) ||
+    PROGRAMS.has(simpleCommands(span)[0]?.[0]) || // badHeyfleetCommands and badOtherCommands read it
+    span.startsWith('--') || // so does badHeyfleetCommands
+    /^https:/.test(span) || // linkProblems
+    /^\d+s$/.test(span) || // topicProblems
+    /^(?:[a-z0-9-]+\/){3,4}[a-z0-9-]+$/.test(span) || // toolProblems
+    (/^(?:env -u )?[A-Z][A-Z0-9_]+$/.test(span) && holds(OWN_PAGES.join('\n'), span.split(' ').at(-1))) || // a variable or a placeholder
+    (/\s/.test(span) && holds(commands, span)) || // a part of a command of the guide
+    (/[/.]/.test(span) && holds(PAGE_CODE, span)) || // a file or a service
+    (span.startsWith('/') && ends(span)) ||
+    holds(output, span);
+  return spansOf(text).filter((span) => !known(span)).map((span) => `neither a name we know nor printed by heyfleet: ${span}`);
+}
+
+// Both topics by name, and how long the directory keeps its cards.
+function topicProblems(text, days) {
+  const spans = spansOf(text);
+  const allowed = [days, RETENTION_SECONDS / 86_400];
+  return [
+    ...[MESSAGES_TOPIC, DIRECTORY_TOPIC].filter((name) => !spans.includes(name)).map((name) => `the topic ${name} is not named`),
+    ...(spans.includes(`${days * 86_400}s`) ? [] : [`${days} days are ${days * 86_400}s`]),
+    ...all(text, /\b(\d+) days\b/g).filter((n) => !allowed.includes(Number(n))).map((n) => `wrong time: ${n} days`),
+    ...spans.filter((s) => /^\d+s$/.test(s) && s !== `${days * 86_400}s`).map((s) => `wrong time: ${s}`),
+  ];
+}
+
+// What the numbered parts must hold, and in which order. A part is known by what
+// it does, not by its number or heading; only the plan is known by its heading.
+function orderProblems(text) {
+  const parts = text.split(/^(?=## )/m).filter((part) => /^## \d+\./.test(part));
+  const find = (test) => parts.findIndex(test);
+  const plan = find((part) => /^## .*\bplan\b/i.test(part));
+  const setup = find((part) => splitFences(part).code.some((line) => line.startsWith('heyfleet setup ')));
+  const plugins = find((part) => part.includes('#install-the-plugin'));
+  const names = find((part) => spansOf(part).includes('whoami'));
+  const notices = find((part) => spansOf(part).includes('published'));
+  const found = { plan, setup, plugins, names, notices };
+  const missing = Object.keys(found).filter((name) => found[name] < 0);
+  if (missing.length) return [`no part for: ${missing.join(', ')}`];
+  const says = (...patterns) => blocksOf(parts[setup]).some((block) => patterns.every((pattern) => pattern.test(block)));
+  const running = parts.flatMap((part, i) => (spansOf(part).includes('mailroom: running') ? [i] : []));
+  const order = Object.values(found);
+  return [
+    ...(order.every((at, i) => i === 0 || order[i - 1] < at) ? [] : ['the parts are not in the order plan, setup, plugins, names, notices']),
+    ...(parts.slice(0, plan).some((part) => splitFences(part).code.some((line) => line.startsWith('gcloud pubsub topics list'))) ? [] : ['it does not look for the topics before the plan']),
+    ...(says(/`--machine\b/, /\b(?:other|another|second)\s+(?:computer|machine|mac)\b/i) ? [] : ['setup gets no --machine with another computer']),
+    ...(says(/`--fallback\b/, /\b(?:not|other than|unless|different from)\s+(?:it is\s+)?`main`/i) ? [] : ['setup gets no --fallback for a name other than main']),
+    ...(running.includes(names) ? [] : ['the part with the names does not check mailroom: running']),
+    ...running.filter((i) => i <= plugins).map((i) => `mailroom: running is asked for before the plugins work: ${parts[i].split('\n')[0]}`),
+    ...(parts.slice(notices + 1).some((part) => linksOf(part).some((link) => link.anchor === 'a-second-machine')) ? [] : ['no link to "A second machine" after the test notices']),
+  ];
+}
+
+// `wake` is not an option for anyone to set. Waking a chat, as a plain verb, is fine.
+function wakeProblems(text) {
+  return text.split('\n').filter((line) =>
+    /[`"']wake\b[^`"'\n]*[`"']|\bwake[\s-]*(?:on|off|true|false|[:=])(?![\w])|\b(?:with|set|use|using|add|pass|give)\s+wake\b/i.test(line)).map((line) => `wake as an option: ${line}`);
+}
+
+const headingsOf = (text) => all(splitFences(text).prose, /^#{1,6} +(.+?) *$/gm);
+const slug = (heading) => heading.toLowerCase().replace(/[^\p{L}\p{N}_\- ]/gu, '').replaceAll(' ', '-');
+
+// The files of this repo that a text in docs/ links to: { target, file, anchor }.
+function linksOf(text) {
+  const targets = [...all(text, /\]\(([^)\s]+)\)/g), ...all(text, /(?<!\()(https:\/\/[^\s`)>]+)/g)];
+  return targets.flatMap((target) => {
+    const [place, anchor = ''] = target.split('#');
+    const own = [BLOB, RAW].find((start) => place.startsWith(start));
+    if (!own && place.includes(':')) return [];
+    const file = own ? place.slice(own.length) : place === '' ? GUIDE : path.posix.join('docs', place);
+    return [{ target, file, anchor }];
+  });
+}
+
+// `files` holds the names in the package; `readFile` gives the text of one.
+function linkProblems(text, files, readFile) {
+  const parts = all(text, /^## (\d+)\./gm);
+  const named = [...text.matchAll(/\bparts? (\d+)(?:(?:,| and| to) (\d+))?/g)].flatMap((m) => [m[1], m[2]].filter(Boolean));
+  return [
+    ...linksOf(text).flatMap(({ target, file, anchor }) => {
+      if (!files.has(file)) return [`not in the package: ${target}`];
+      return !anchor || headingsOf(readFile(file)).map(slug).includes(anchor) ? [] : [`no such heading: ${target}`];
+    }),
+    ...named.filter((n) => !parts.includes(n)).map((n) => `there is no part ${n}`),
+  ];
+}
+
+// The part that links to the plugin pages also names headings there, in quotes:
+// each one exists, and each page has two of them, to install and to update.
+function headingProblems(text, readFile) {
+  const part = text.split(/^(?=## )/m).find((p) => p.includes('#install-the-plugin')) ?? '';
+  const quoted = [...new Set(all(part.replace(/`[^`]*`/g, ''), /"([A-Z][^"\n]*)"/g))];
+  const linked = [...new Set(linksOf(part).map((link) => link.file).filter((file) => file.startsWith('plugins/')))];
+  const has = (file, name) => headingsOf(readFile(file)).some((heading) => holds(heading, name) && heading.startsWith(name));
+  return [
+    ...HARNESSES.filter((h) => !linked.includes(`plugins/${h}/README.md`)).map((h) => `no link to the page of ${h}`),
+    ...quoted.filter((name) => !linked.some((file) => has(file, name))).map((name) => `no page has the heading "${name}"`),
+    ...linked.filter((file) => quoted.filter((name) => has(file, name)).length < 2).map((file) => `${file}: fewer than two of the named headings`),
+  ];
+}
+
+// Commands that the guide must not hold, for the AI or for the user.
+const FORBIDDEN = [
+  ['deletes something at Google', /\bgcloud\b.*\bdelete\b/],
+  ['uses sudo', /(?:^|[\s;|&(])sudo\s+\S/],
+  ['prints a token', /print-(?:access|identity)-token|\bconfig-helper\b/],
+  ['changes the settings of gcloud', /\bgcloud\b.*\sconfig\s.*\b(?:set|unset|create|activate|delete)\b/],
+  ['is about billing', /\bgcloud\b.*\sbilling\b/],
+  ['reads the folder of heyfleet', /\s\S*(?<!\w)\.heyfleet\b/],
+  ['quits or opens an app', /(?:^|[;|&(]\s*)(?:osascript|killall|pkill|kill|open)\s+\S/],
+];
+// Commands that only the user runs, so they never stand in a block of commands.
+const FOR_USER = [['the Google login', /\bgcloud auth login\b/], ['the approval of the Orca plugin', /--approve\b/]];
+
+function unsafeCommands(text) {
+  const { code } = splitFences(text);
+  return [
+    ...[...code, ...spansOf(text)].flatMap((line) => FORBIDDEN.filter(([, pattern]) => pattern.test(line)).map(([what]) => `${what}: ${line}`)),
+    ...code.flatMap((line) => FOR_USER.filter(([, pattern]) => pattern.test(line)).map(([what]) => `${what} is for the user: ${line}`)),
+  ];
+}
+
+// What only the user does: each step is there, its paragraph speaks of the
+// user, and no sentence orders the AI to do it. An order is a verb at the start
+// of a sentence or after a comma, a colon or a semicolon.
+const USER_STEPS = [...FOR_USER, ['the trust of the Codex hooks', /Settings > Hooks/], ['quitting apps', /\bquit\b/i]];
+const ORDER = String.raw`(?:^|[.!?:;,]\s+)(?:(?:then|now|first|next|and|also|please|you)\s+)*`;
+const ORDERS = [
+  new RegExp(`${ORDER}(?:run|execute|start|use|type|do|call|add)\\b[^.!?]*?(?:gcloud auth login|--approve\\b)`, 'i'),
+  new RegExp(`${ORDER}(?:quit|close|restart|reopen|open)\\s+(?:[\\w-]+\\s+){0,4}?(?:apps?|Claude|ChatGPT|Antigravity|Copilot|Orca)\\b`, 'i'),
+  new RegExp(`${ORDER}(?:trust|approve|allow|open|switch on)\\b[^.!?]*?\\b(?:hooks?|plugin)\\b`, 'i'),
+];
+
+function userStepProblems(text) {
+  const blocks = blocksOf(text).map((block) => block.replace(/[*`]/g, ''));
+  return [
+    ...USER_STEPS.flatMap(([what, pattern]) => {
+      const found = blocks.filter((block) => pattern.test(block));
+      if (found.length === 0) return [`missing: ${what}`];
+      return found.filter((block) => !/\b(?:users?|they|them)\b/i.test(block)).map((block) => `${what}, but not for the user: ${block}`);
+    }),
+    ...blocks.filter((block) => ORDERS.some((order) => order.test(block))).map((block) => `orders the AI to do a step of the user: ${block}`),
+  ];
+}
+
+// The README offers the guide as a line to paste, before the numbered steps.
+function offerProblems(text) {
+  const section = text.split(/^## /m).find((part) => part.startsWith('Your first notice\n'));
+  if (!section) return ['the README has no part "Your first notice"'];
+  const offer = section.split(/^### /m)[0].split('\n').filter((line) => /^> /.test(line) && line.split(/\s/).includes(`${BLOB}${GUIDE}`));
+  return offer.length === 1 ? [] : [`${offer.length} lines to paste with the link to the guide before the steps, not 1`];
+}
+
+// ============================================================ the package
+
+// The names of the files in the npm package, from npm itself, or from the
+// `files` list where npm cannot run.
+function packedFiles(t) {
+  const { dir } = scratch(t, 'agent-setup-');
+  const res = spawnSync('npm', ['pack', '--dry-run', '--json', '--ignore-scripts', '--offline'], {
+    cwd: repoRoot, encoding: 'utf8', timeout: 60_000, maxBuffer: 1 << 26, env: { ...process.env, npm_config_cache: dir, npm_config_update_notifier: 'false' },
+  });
+  if (res.status === 0) {
+    const [pack] = Object.values(JSON.parse(res.stdout));
+    return new Set(pack.files.map((file) => file.path));
+  }
+  t.diagnostic('npm pack did not run; the files list of package.json decides');
+  const { files } = JSON.parse(read('package.json'));
+  return new Set(['package.json', ...files.flatMap((name) => {
+    if (!name.endsWith('/')) return fs.existsSync(path.join(repoRoot, name)) ? [name] : [];
+    return fs.readdirSync(path.join(repoRoot, name), { recursive: true }).map((file) => path.posix.join(name, file.split(path.sep).join('/')));
+  })]);
+}
+
+// ============================================================ the tests
+
+const clean = (problems) => assert.deepEqual(problems, [], `\n${problems.join('\n')}\n`);
+// A sample with one mistake: one problem, and it says which.
+const finds = (problems, wanted) => {
+  assert.equal(problems.length, 1, `one problem with "${wanted}" is expected: ${JSON.stringify(problems)}`);
+  assert.ok(problems[0].includes(wanted), problems[0]);
+};
+
+const TABLE = appTable(readme);
+const DAYS = Number(readme.match(new RegExp(`topics create ${DIRECTORY_TOPIC} --message-retention-duration=(\\d+)d`))?.[1]);
+
+describe('the setup guide for an AI agent', () => {
+  test('README.md offers it in one line to paste, before the steps for a person', () => clean(offerProblems(readme)));
+
+  test('it and every file it links to are in the npm package, and every heading it links to exists', (t) => {
+    const files = packedFiles(t);
+    assert.ok(files.has(GUIDE), `${GUIDE} is not in the package`);
+    assert.ok(linksOf(guide).filter((link) => link.anchor).length >= 5, 'it links to the README and the pages');
+    clean(linkProblems(guide, files, read));
+  });
+
+  test('the headings it names on the plugin pages exist', () => clean(headingProblems(guide, read)));
+
+  test('the real heyfleet command takes every heyfleet command and option in it', { skip: SKIP }, async (t) => {
+    const used = new Set(commandsOf(guide).filter(({ words }) => words[0] === 'heyfleet').map(({ words }) => words[1]));
+    for (const name of ['setup', 'connect', 'doctor']) assert.ok(used.has(name), `it uses heyfleet ${name}`);
+    clean(await badHeyfleetCommands(t, guide));
+  });
+
+  test('its other commands are those of the README and the plugin pages, or only read', () => {
+    const used = new Set(commandsOf(guide).map(({ words }) => words[0]));
+    for (const name of ['gcloud', 'npm', ...TABLE.map((row) => row.tool)]) assert.ok(used.has(name), `it has a command of ${name}`);
+    clean(badOtherCommands(guide));
+  });
+
+  test('it looks for the five apps of the README and their command line tools, and names no other app', () => {
+    assert.deepEqual(TABLE.map((row) => row.harness).sort(), [...HARNESSES].sort(), 'the table of the README');
+    clean(appProblems(guide, TABLE));
+  });
+
+  test('the tools and addresses in it are real ones', () => clean(toolProblems(guide)));
+
+  test('every other name in code exists, and heyfleet really prints the words it quotes', { skip: SKIP }, async (t) => {
+    const output = await realOutput(t);
+    const usage = (await run({}, [])).text;
+    const quoted = spansOf(guide).filter((span) => span.endsWith(':') && holds(output, span.slice(0, -1)));
+    assert.ok(quoted.length >= 3, 'it quotes what heyfleet prints');
+    assert.ok(output.includes(`--message-retention-duration=${DAYS}d`), 'setup and the README keep cards equally long');
+    clean(unknownSpans(guide, output, [...all(usage, /^ +heyfleet (\w+)/gm), ...orcaPlaces(t)]));
+  });
+
+  test('it names the two topics, and the time that cards are kept', () => clean(topicProblems(guide, DAYS)));
+
+  test('it looks for the topics before the plan, sets up with --machine and --fallback where needed, checks the mailroom after the plugins, and ends with the other computer', () => clean(orderProblems(guide)));
+
+  test('it tells nobody to set wake', () => clean([...(guide ? [] : ['no guide']), ...wakeProblems(guide)]));
+
+  test('no command in it deletes at Google, uses sudo, prints a token, sets up gcloud, touches billing or ~/.heyfleet, or quits an app', () => {
+    assert.ok(commandsOf(guide).length >= 10, 'it has commands');
+    clean(unsafeCommands(guide));
+  });
+
+  test('the login, the trust of the hooks, the approval in Orca and quitting apps are left to the user', () => clean(userStepProblems(guide)));
+
+  test(`it has at most ${MAX_LINES} lines`, () => {
+    const lines = guide.trimEnd().split('\n').length;
+    assert.ok(guide !== '' && lines <= MAX_LINES, `${lines} lines`);
+  });
+});
+
+describe('the checkers find a bad sample', () => {
+  test('commands and options', { skip: SKIP }, async (t) => {
+    for (const [sample, wanted] of [
+      ['```sh\nheyfleet setup --project x\n```', 'heyfleet setup --project x'],
+      ['Run `heyfleet doctor --fix`.', 'heyfleet doctor --fix'],
+      ['```sh\nnode --version && env -u X heyfleet conect\n```', 'heyfleet conect'],
+      ['```sh\nheyfleet setup --harness chatgpt\n```', '--harness chatgpt'],
+      ['Add `--acount <email>`.', '--acount'],
+    ]) finds(await badHeyfleetCommands(t, sample), wanted);
+    clean(await badHeyfleetCommands(t, 'Use `heyfleet setup` with `--account <email>`:\n```sh\nheyfleet setup --harness <name> \\\n  --project YOUR_PROJECT\n```'));
+    finds(badOtherCommands('```sh\nbrwe install node\n```'), 'brwe');
+    finds(badOtherCommands('Run `orca plugin add x`.'), 'orca plugin add');
+    finds(badOtherCommands('Run `gcloud services disable x`.'), 'gcloud services disable');
+  });
+
+  test('apps, tools, addresses, printed words, topics', (t) => {
+    const table = [{ name: 'Codex', tool: 'codex', app: 'ChatGPT', harness: 'codex' }];
+    const good = '```sh\nls /Applications/ChatGPT.app\ncommand -v codex\n```\n';
+    clean(appProblems(good, table));
+    finds(appProblems(`${good}ls "/Applications/Codex.app"`, table), 'Codex.app');
+    finds(appProblems(`${good}Open the Gemini app.`, table), 'Gemini');
+    finds(appProblems(`${good}Look in **Settings > Trust**.`, table), 'Settings > Trust');
+    finds(appProblems('ls /Applications/ChatGPT.app', table), 'the tool codex');
+    finds(appProblems('```sh\ncommand -v codex\n```', table), 'ChatGPT.app');
+    const say = 'Call `whoami`. It shows `sam/macbook/codex/main/home`.';
+    clean(toolProblems(say));
+    finds(toolProblems(`${say} Call the heyfleet notify tool.`), 'notify');
+    finds(toolProblems(`${say} Not sam/macbook/chatgpt/main.`), 'sam/macbook/chatgpt/main');
+    const output = 'codex:\n  friend code: ABC\nok\n';
+    clean(unknownSpans('`friend code:` and `ok` and `doctor`', output, ['doctor']));
+    finds(unknownSpans('`friends code:` and `ok`', output, []), 'friends code:');
+    finds(unknownSpans('`~/.heyfleets`', output, []), '~/.heyfleets');
+    finds(unknownSpans('`env -u CLAUDE_CONFIG_FOLDER`', output, []), 'CLAUDE_CONFIG_FOLDER');
+    const own = '  address: sam/macbook/codex\n  mailroom: not running\naddress: sam/macbook/codex/main/home\n';
+    clean(unknownSpans('`/<name>/home`', own, []));
+    finds(unknownSpans('`/<name>/house`', own, []), '/<name>/house');
+    finds(unknownSpans('`mailroom: running`', own, []), 'mailroom: running');
+    const [place, ...others] = orcaPlaces(t);
+    assert.deepEqual(others, [], 'one place outside PATH');
+    clean(unknownSpans(`\`${place}\``, own, [place]));
+    finds(unknownSpans(`\`${place}2\``, own, [place]), `${place}2`);
+    clean(topicProblems('`messages`, `directory`, `2678400s` (31 days)', 31));
+    finds(topicProblems('`messages`, `2678400s` (31 days)', 31), 'directory');
+    finds(topicProblems('`messages`, `directory`, `2678400s` (30 days)', 31), '30 days');
+  });
+
+  test('links, parts, headings and the offer in the README', () => {
+    const files = new Map([
+      [GUIDE, '# Guide\n## 1. Look\n'],
+      ['README.md', '# Top\n## What you need\n```sh\n# not a heading\n```\n'],
+      ...HARNESSES.map((h) => [`plugins/${h}/README.md`, `# ${h}\n## Install the plugin\n## Update\n`]),
+    ]);
+    const readFile = (file) => files.get(file);
+    const broken = (text) => linkProblems(text, files, readFile);
+    clean(broken(`[a](../README.md#what-you-need) [b](#1-look) ${BLOB}README.md https://example.com/x\n## 1. Look\nSee part 1.`));
+    finds(broken('[a](../README.md#not-a-heading)'), '#not-a-heading');
+    finds(broken('[a](README.md)'), 'README.md');
+    finds(broken(`See ${BLOB}docs/agent-set-up.md`), 'agent-set-up');
+    finds(broken('`' + RAW + 'docs/other.md`'), 'docs/other.md');
+    finds(broken('## 1. Look\nSee parts 1 and 2.'), 'part 2');
+    const part = `## 6. Plugins\nDo "Install the plugin" or "Update": ${HARNESSES.map((h) => `[${h}](../plugins/${h}/README.md#install-the-plugin)`).join(' ')}`;
+    clean(headingProblems(part, readFile));
+    finds(headingProblems(`${part} or "Upgrade"`, readFile), 'Upgrade');
+    finds(headingProblems(part, (file) => readFile(file).replace(file.includes('orca') ? '## Update' : '-', '')), 'orca');
+    const offer = `> Read ${BLOB}${GUIDE} and follow it.\n`;
+    clean(offerProblems(`# x\n## Your first notice\n${offer}### 1. Install\n`));
+    for (const bad of [`${offer}## Your first notice\n### 1. Install\n`, `## Your first notice\n### 1. Install\n${offer}`, `## Your first notice\n${offer.slice(2)}### 1. Install\n`]) finds(offerProblems(bad), '0 lines');
+  });
+
+  test('the order of the parts, and wake as an option', () => {
+    const good = [
+      '## 1. Look\n```sh\ngcloud pubsub topics list --project x\n```\n',
+      '## 2. The plan\nAsk.\n',
+      '## 3. Apps\n```sh\nheyfleet setup --harness codex\n```\n',
+      '- With another computer, add `--machine <name>`.\n',
+      '- For a name other than `main`, add `--fallback <name>`.\n',
+      '## 4. Plugins\n[a](../plugins/codex/README.md#install-the-plugin)\n',
+      '## 5. Names\nCall `whoami`.\n', 'See `mailroom: running`.\n',
+      '## 6. Test\nIt says `published`.\n',
+      '## 7. End\n', '[b](../README.md#a-second-machine)\n',
+    ];
+    clean(orderProblems(good.join('')));
+    for (const [gone, wanted] of [[0, 'topics'], [1, 'plan'], [3, '--machine'], [4, '--fallback'], [7, 'mailroom'], [10, 'A second machine']]) {
+      finds(orderProblems(good.toSpliced(gone, 1).join('')), wanted);
+    }
+    finds(orderProblems(good.with(2, `${good[2]}\nSee \`mailroom: running\`.\n`).join('')), 'before the plugins');
+    finds(orderProblems(good.with(1, `${good[1]}${good[10]}`).with(10, '').join('')), 'A second machine');
+    clean(wakeProblems('Waking a chat does not always work. A notice wakes a chat, or tries to wake it. It is woken.'));
+    for (const bad of ['Call `send` with `wake` on.', '> Send a notice to x with wake on: Hello.', 'Ask with "wake on".', 'Set wake to true.', 'Give `wake: true`.']) finds(wakeProblems(bad), bad);
+  });
+
+  test('unsafe commands', () => {
+    for (const line of [
+      'gcloud projects delete YOUR_PROJECT',
+      'gcloud pubsub topics delete messages',
+      'sudo npm install -g @skillguild/heyfleet',
+      'gcloud auth print-access-token',
+      'gcloud auth print-identity-token',
+      'gcloud config set project YOUR_PROJECT',
+      'gcloud billing accounts list',
+      'cat ~/.heyfleet/orca/node-path',
+      'ls "$HOME/.heyfleet"',
+      'killall Claude',
+    ]) {
+      finds(unsafeCommands(`Run \`${line}\`.`), line);
+      finds(unsafeCommands(`\`\`\`sh\n${line}\n\`\`\``), line);
+    }
+    finds(unsafeCommands('```sh\ngcloud auth login\n```'), 'gcloud auth login');
+    finds(unsafeCommands('```sh\norca plugin install x --approve y\n```'), '--approve');
+    clean(unsafeCommands('Never use `sudo` or open `~/.heyfleet`. Ask your user to run `gcloud auth login`.\n```sh\norca plugin update local.heyfleet\ngcloud services list --filter=config.name=x\n```'));
+  });
+
+  test('steps of the user that are ordered of the AI', () => {
+    const good = [
+      'Ask your user to run `gcloud auth login`.',
+      'If they agree, they run it with `--approve` themselves.',
+      'Your user opens **Settings > Hooks** and trusts both hooks.',
+      'Ask your user to quit the apps.',
+    ];
+    clean(userStepProblems(good.join('\n\n')));
+    good.forEach((_, i) => finds(userStepProblems(good.toSpliced(i, 1).join('\n\n')), 'missing'));
+    for (const bad of [
+      'If your user agrees, run `gcloud auth login`.',
+      '- Then run the command again with `--approve <fingerprint>` for your user.',
+      'Tell your user. Quit the chosen apps.',
+      'Now open the ChatGPT app for your user.',
+      'Trust both hooks, and tell your user.',
+    ]) finds(userStepProblems([...good, bad].join('\n\n')), 'orders the AI');
+  });
+});

@@ -26,6 +26,7 @@
     ".claude-plugin/",
     ".agents/",
     ".github/plugin/",
+    "docs/agent-setup.md",
     "README.md",
     "LICENSE"
   ],
