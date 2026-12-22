@@ -3,6 +3,7 @@
 // writes. A busy timeout makes a second writer wait instead of failing.
 
 import { DatabaseSync } from 'node:sqlite';
+import { pathToFileURL } from 'node:url';
 import { readCard } from './directory.js';
 import { encodeKeys } from './friends.js';
 
@@ -233,15 +234,23 @@ function upgrade(db) {
   backfillPinnedFriends(db);
 }
 
-export function openStore(file, { now = Date.now } = {}) {
-  return new Store(file, now);
+// create: false opens a store that is there and never makes one.
+export function openStore(file, { now = Date.now, create = true } = {}) {
+  return new Store(file, now, create);
+}
+
+// SQLite makes a missing file unless the URI says mode=rw.
+function existingOnly(file) {
+  const url = pathToFileURL(file);
+  url.searchParams.set('mode', 'rw');
+  return url;
 }
 
 class Store {
-  constructor(file, now) {
+  constructor(file, now, create) {
     this.file = file;
     this.now = now;
-    this.db = new DatabaseSync(file, { timeout: BUSY_TIMEOUT_MS });
+    this.db = new DatabaseSync(create ? file : existingOnly(file), { timeout: BUSY_TIMEOUT_MS });
     try {
       const mode = switchToWal(this.db);
       if (mode !== 'wal') throw new Error(`${file}: could not switch to WAL mode (${mode})`);

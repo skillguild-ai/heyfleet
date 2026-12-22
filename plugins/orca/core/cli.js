@@ -1,14 +1,16 @@
 #!/usr/bin/env node
 // The agent-msg command (issues 12, 18): `agent-msg setup --harness <h>`,
-// `agent-msg doctor [--harness <h>]`, and `agent-msg rotate --harness <h>`.
-// The work is in core/setup.js and core/rotate.js; this file reads the
-// arguments and prints. Exit codes: 0 ok, 1 problems, 2 usage.
+// `agent-msg doctor [--harness <h>]`, `agent-msg rotate --harness <h>`, and
+// `agent-msg connect` (issue 130), which setup offers at its end.
+// The work is in core/setup.js, core/rotate.js and core/connect.js; this file
+// reads the arguments and prints. Exit codes: 0 ok, 1 problems, 2 usage.
 
 import { createInterface } from 'node:readline/promises';
 import { parseArgs } from 'node:util';
 import { HARNESSES, setup, doctor } from './setup.js';
 import { MESSAGES_TOPIC, DIRECTORY_TOPIC } from './pubsub.js';
 import { rotate } from './rotate.js';
+import { connect, pairsToConnect } from './connect.js';
 
 const USAGE = `usage:
   agent-msg setup --harness <${HARNESSES.join('|')}>
@@ -17,7 +19,10 @@ const USAGE = `usage:
                   [--messages-topic <name>] [--directory-topic <name>]
   agent-msg doctor [--harness <${HARNESSES.join('|')}>]
   agent-msg rotate --harness <${HARNESSES.join('|')}>
+  agent-msg connect
 `;
+
+const CONNECT_QUESTION = 'Connect your agent apps on this Mac, so they can message each other? [Y/n] ';
 
 const SETUP_OPTIONS = [
   'harness',
@@ -33,6 +38,7 @@ const SETUP_OPTIONS = [
 ];
 const DOCTOR_OPTIONS = ['harness'];
 const ROTATE_OPTIONS = ['harness'];
+const CONNECT_OPTIONS = [];
 
 function parse(argv) {
   const { values, positionals, tokens } = parseArgs({
@@ -58,7 +64,9 @@ function parse(argv) {
         ? DOCTOR_OPTIONS
         : command === 'rotate'
           ? ROTATE_OPTIONS
-          : null;
+          : command === 'connect'
+            ? CONNECT_OPTIONS
+            : null;
   if (!allowed) return null;
   if (Object.keys(values).some((name) => !allowed.includes(name))) return null;
   if ((command === 'setup' || command === 'rotate') && values.harness === undefined) return null;
@@ -98,6 +106,7 @@ export async function main(argv, deps = {}) {
   try {
     if (command === 'setup') return await runSetup(values, options, { stdin, stdout, stderr, say });
     if (command === 'doctor') return await runDoctor(values, options, say);
+    if (command === 'connect') return runConnect(options, say, stderr);
     return await runRotate(values, options, say, stderr);
   } catch (error) {
     stderr.write(`agent-msg ${command} failed: ${error?.message ?? error}\n`);
@@ -117,6 +126,25 @@ function terminalAsk(stdin, stdout) {
       rl.close();
     }
   };
+}
+
+// The answer to connect's question, or null when the input ends or fails:
+// readline alone then never answers.
+async function terminalAnswer(stdin, stdout, question) {
+  if (stdin.readableEnded || stdin.destroyed) return null;
+  const rl = createInterface({ input: stdin, output: stdout });
+  let end;
+  const ended = new Promise((resolve) => {
+    end = () => resolve(null);
+  });
+  // A destroyed stdin closes without a word to readline.
+  for (const source of [rl, stdin]) source.on('close', end).on('error', end);
+  try {
+    return await Promise.race([rl.question(question), ended]);
+  } finally {
+    stdin.off('close', end).off('error', end);
+    rl.close();
+  }
 }
 
 async function runSetup(values, options, { stdin, stdout, stderr, say }) {
@@ -150,7 +178,45 @@ async function runSetup(values, options, { stdin, stdout, stderr, say }) {
   if (r.harness === 'copilot') {
     say("copilot tools: the plugin permissionRequest hook auto-approves whoami, send and inbox; friends follows the app's own approval setting: a card in a chat that asks for approval, none in a chat set to approve everything");
   }
+  const askConnect = options.ask ?? (ask && ((question) => terminalAnswer(stdin, stdout, question)));
+  await offerConnect(options, { ask: askConnect, say, stderr });
   return 0;
+}
+
+// Setup is done here: whatever happens to connect does not change its result.
+async function offerConnect(options, { ask, say, stderr }) {
+  try {
+    if (pairsToConnect(options) === 0) return;
+    if (!ask) {
+      say('your agent apps on this Mac are not all connected: run agent-msg connect');
+      return;
+    }
+    let answer = null;
+    try {
+      answer = await ask(CONNECT_QUESTION);
+    } catch {
+      // Not an answer, so not a yes.
+    }
+    if (typeof answer === 'string' && ['', 'y', 'yes'].includes(answer.trim().toLowerCase())) runConnect(options, say, stderr);
+    else say('not connected: run agent-msg connect to do it later');
+  } catch {
+    // Fixed words: an error of a store can quote what is in it.
+    stderr.write('agent-msg connect failed: run agent-msg connect again\n');
+  }
+}
+
+function runConnect(options, say, stderr) {
+  const { ok, pairs, left } = connect(options);
+  const count = (outcome) => pairs.filter((p) => p.outcome === outcome).length;
+  say(
+    `agent-msg connect: ${count('connected')} connected, ${count('updated')} updated, ` +
+      `${count('already-friends')} already friends, ${count('skipped')} skipped, ${count('failed')} failed, ${left.length} left out`,
+  );
+  for (const { outcome, reason, text } of [...pairs, ...left]) {
+    if (outcome === 'failed' || reason === 'unreadable') stderr.write(`problem: ${text}\n`);
+    else if (text) say(text);
+  }
+  return ok ? 0 : 1;
 }
 
 async function runDoctor(values, options, say) {

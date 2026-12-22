@@ -312,7 +312,6 @@ export async function rotate(options = {}) {
     } else {
       // Prepare all new keys, card, and old-key rotate signatures BEFORE touching
       // identity.json, and durably stage the signed rows in store.db first.
-      const peers = store.db.prepare(`SELECT id FROM friends WHERE state = 'friend' ORDER BY id`).all();
       const prepared = prepareRotation(dir, { now: at });
       try {
         const previous = prepared.previous;
@@ -333,43 +332,47 @@ export async function rotate(options = {}) {
         });
         const newCardSig = signBoth(newCardSigned, { ed25519: nextCurrent.ed25519Seed, mldsa: nextCurrent.mldsaSeed });
 
-        const rows = [];
-        for (const peer of peers) {
-          const peerId = idFromText(peer.id);
-          const messageId = randomBytes(16);
-          const messageIdHex = messageId.toString('hex');
-          const expires = at + WEEK;
-          const signed = encodeSigned({
-            kind: 'rotate',
-            from: previous.id,
-            to: peerId,
-            id: messageId,
-            created: at,
-            expires,
-            account: label,
-            payload: {
-              card: newCardSigned,
-              ed25519: newCardSig.ed25519,
-              mldsa: newCardSig.mldsa,
-            },
-          });
-          const outerSig = signBoth(signed, { ed25519: previous.ed25519Seed, mldsa: previous.mldsaSeed });
-          rows.push({
-            requestId: `rotate-${messageIdHex}`,
-            payload: {
-              to: peerId.toString('hex'),
-              messageId: messageIdHex,
-              expires,
-              signed: signed.toString('base64'),
-              ed25519: outerSig.ed25519.toString('base64'),
-              mldsa: outerSig.mldsa.toString('base64'),
-            },
-          });
-        }
-        staged = { code, previousCode, at, rows };
-        // No private seeds are stored in store.db: only public codes, timestamp,
-        // and the pre-signed rotate payloads.
+        // One transaction from reading the friends to the marker: a friend made
+        // by another process comes before it and gets its rotate notice, or
+        // after it and sees the marker (issue 130).
         inTransaction(store, () => {
+          const peers = store.db.prepare(`SELECT id FROM friends WHERE state = 'friend' ORDER BY id`).all();
+          const rows = [];
+          for (const peer of peers) {
+            const peerId = idFromText(peer.id);
+            const messageId = randomBytes(16);
+            const messageIdHex = messageId.toString('hex');
+            const expires = at + WEEK;
+            const signed = encodeSigned({
+              kind: 'rotate',
+              from: previous.id,
+              to: peerId,
+              id: messageId,
+              created: at,
+              expires,
+              account: label,
+              payload: {
+                card: newCardSigned,
+                ed25519: newCardSig.ed25519,
+                mldsa: newCardSig.mldsa,
+              },
+            });
+            const outerSig = signBoth(signed, { ed25519: previous.ed25519Seed, mldsa: previous.mldsaSeed });
+            rows.push({
+              requestId: `rotate-${messageIdHex}`,
+              payload: {
+                to: peerId.toString('hex'),
+                messageId: messageIdHex,
+                expires,
+                signed: signed.toString('base64'),
+                ed25519: outerSig.ed25519.toString('base64'),
+                mldsa: outerSig.mldsa.toString('base64'),
+              },
+            });
+          }
+          staged = { code, previousCode, at, rows };
+          // No private seeds are stored in store.db: only public codes, timestamp,
+          // and the pre-signed rotate payloads.
           store.setState(PENDING_ROTATION_KEY, JSON.stringify(staged));
         });
       } catch (error) {

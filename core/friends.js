@@ -27,7 +27,7 @@
 // first, in the same transaction, and then call receiveHello.
 
 import { createHash, randomBytes } from 'node:crypto';
-import { encodeBase32 } from './friend-code.js';
+import { encodeBase32, friendCode } from './friend-code.js';
 import { refusal } from './errors.js';
 import { inTransaction } from './store.js';
 import { getCard, readCard, storeCard } from './directory.js';
@@ -254,12 +254,26 @@ export function askAgain(store, { self, now = Date.now() } = {}) {
   });
 }
 
-export function addFriend(store, { self, peer, now = Date.now() } = {}) {
+// An ask to this peer that is still unsent has no more use.
+function cancelHellos(store, peerId) {
+  store.db
+    .prepare(
+      `UPDATE outbox SET status = 'done', result = ?
+       WHERE status = 'pending' AND kind = 'hello'
+         AND json_extract(payload, '$.to') = ?`,
+    )
+    .run(JSON.stringify({ status: 'cancelled' }), hex(peerId));
+}
+
+// queued: when the owner asked for this add, if it waited. A removal of the
+// identity after that makes it void.
+export function addFriend(store, { self, peer, now = Date.now(), queued } = {}) {
   self = checkSelf(self);
   const peerId = bytes(peer?.id, ID, 'peer.id');
   const peerCode = bytes(peer?.code, CODE, 'peer.code');
   return inTransaction(store, () => {
     const friend = row(store, peerId);
+    if (friend?.removed_at > queued) return { outcome: 'cancelled', request: null };
     if (friend?.state === 'friend') {
       if (friend.code !== codeText(peerCode)) {
         throw format('this friend has a different code; a key change is confirmed, not added');
@@ -278,13 +292,7 @@ export function addFriend(store, { self, peer, now = Date.now() } = {}) {
            outstanding_request = excluded.outstanding_request`,
       )
       .run(idText(peerId), codeText(peerCode), now, hex(request));
-    store.db
-      .prepare(
-        `UPDATE outbox SET status = 'done', result = ?
-         WHERE status = 'pending' AND kind = 'hello'
-           AND json_extract(payload, '$.to') = ?`,
-      )
-      .run(JSON.stringify({ status: 'cancelled' }), hex(peerId));
+    cancelHellos(store, peerId);
     queue(store, {
       requestId: hex(request),
       kind: 'hello',
@@ -634,5 +642,79 @@ export function confirmRotation(store, { code, now, clock = Date.now } = {}) {
       address: data.address ?? friend.address ?? null,
       account: data.account ?? null,
     };
+  });
+}
+
+// ------------------------------------------------------------ connect (issue 130)
+//
+// Two identities in one home folder belong to one owner, so `agent-msg connect`
+// writes the friendship on both sides, with no hello and no accept.
+
+// Set while a rotate is not finished (core/rotate.js).
+const PENDING_ROTATION = 'pending-rotation';
+
+export const rotationPending = (store) =>
+  store.db.prepare('SELECT 1 FROM state WHERE key = ?').get(PENDING_ROTATION) !== undefined;
+
+// What connecting `peer` ({ id, keys, address }, as it is now) means for this
+// store. The first that fits counts: rotation-pending, removed, address-taken
+// (with the friend code to remove), already-friends; else connected, or
+// updated when it is a friend with an older code, key or address. Only reads.
+export function connectOutcome(store, { id, keys, address }, { now = Date.now() } = {}) {
+  if (rotationPending(store)) return { outcome: 'rotation-pending' };
+  const friend = row(store, id);
+  const code = friendCode({ id, ...keys });
+  if (friend ? friend.state === 'removed' : addCancelled(store, code)) return { outcome: 'removed' };
+  const others = store.db.prepare(`SELECT id, code FROM friends WHERE state = 'friend' AND id <> ?`).all(idText(id));
+  const taken = others.find((other) => pinnedAddress(store, other.id, { now }) === address);
+  if (taken) return { outcome: 'address-taken', code: taken.code };
+  if (friend?.state !== 'friend') return { outcome: 'connected' };
+  const current =
+    friend.code === code &&
+    friend.address === address &&
+    friend.pinned_keys !== null &&
+    encodeKeys(keys).equals(friend.pinned_keys);
+  return { outcome: current ? 'already-friends' : 'updated' };
+}
+
+// A remove before the peer's card came leaves no friends row, only the add it
+// cancelled (core/tools.js). SQLite reads the JSON: its error quotes nothing.
+function addCancelled(store, code) {
+  const add = store.db
+    .prepare(
+      `SELECT json_extract(result, '$.status') AS status FROM outbox
+       WHERE kind = 'add' AND json_extract(payload, '$.code') = ? ORDER BY seq DESC LIMIT 1`,
+    )
+    .get(code);
+  return add?.status === 'cancelled';
+}
+
+// Makes the peer a friend in this store, or brings a friend up to date.
+// `peer` is a function, so the peer is read inside the transaction; null says
+// that it is not fit to connect now, and nothing is written. Queues no
+// letter, and cancels an unsent hello to the peer. Notices that waited become
+// mail at the mailroom's next settle.
+export function connectFriend(store, { peer, now = Date.now() } = {}) {
+  return inTransaction(store, () => {
+    const them = peer();
+    if (!them) return { outcome: 'not-ready' };
+    const result = connectOutcome(store, them, { now });
+    if (result.outcome !== 'connected' && result.outcome !== 'updated') return result;
+    const id = idText(them.id);
+    store.db
+      .prepare(
+        `INSERT INTO friends (id, code, pinned_keys, address, state, owner_added_at)
+         VALUES (?, ?, ?, ?, 'friend', ?)
+         ON CONFLICT (id) DO UPDATE SET code = excluded.code,
+           previous_keys = CASE WHEN pinned_keys <> excluded.pinned_keys THEN pinned_keys ELSE previous_keys END,
+           pinned_keys = excluded.pinned_keys,
+           address = excluded.address,
+           state = 'friend',
+           owner_added_at = COALESCE(owner_added_at, excluded.owner_added_at)`,
+      )
+      .run(id, friendCode({ id: them.id, ...them.keys }), encodeKeys(them.keys), them.address, now);
+    store.db.prepare('DELETE FROM pending WHERE kind IN (?, ?) AND from_id = ?').run(KEPT, PENDING_ROTATE, id);
+    cancelHellos(store, them.id);
+    return result;
   });
 }

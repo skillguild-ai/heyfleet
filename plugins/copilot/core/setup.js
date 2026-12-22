@@ -69,7 +69,7 @@ const NEEDS_NODE_AND_GCLOUD = new Set(['antigravity', 'orca', 'copilot']);
 export { MESSAGES_TOPIC };
 export const CONFIG_FILE = 'config.json';
 
-const STORE_FILE = 'store.db';
+export const STORE_FILE = 'store.db';
 const NODE_PATH_FILE = 'node-path';
 const GCLOUD_DIR_FILE = 'gcloud-dir';
 const PROBE = 'agent-msg-setup-check';
@@ -276,7 +276,7 @@ async function readAgain(pubsub, name, { sleep, waitMs, pollMs }) {
   }
 }
 
-function readConfig(dir) {
+export function readConfig(dir) {
   const file = path.join(dir, CONFIG_FILE);
   if (!fs.existsSync(file)) return { config: null };
   let parsed;
@@ -978,6 +978,25 @@ async function doctorOne(harness, deps) {
   return done();
 }
 
+// The store's record of the last published card, and the card that config.json
+// and the identity give now: same says that setup finished (doctor, connect).
+export function recordedCard(db, { code, config, harness }) {
+  // A store from before the state table has no record: publishedCard gives null.
+  const published = publishedCard({
+    getState: (key) => db.prepare('SELECT value FROM state WHERE key = ?').get(key)?.value ?? null,
+  });
+  const now = config
+    ? wantedCard({
+        project: text(config.project),
+        address: `${config.person}/${config.machine}/${harness}`,
+        label: text(config.robot) ?? text(config.account),
+        code,
+        topic: Object.hasOwn(config, 'directoryTopic') ? config.directoryTopic : DIRECTORY_TOPIC,
+      })
+    : null;
+  return { published, now, same: sameCard(published, now) };
+}
+
 // The card check: the record of the last publish matches what config.json
 // and the identity now give, and the own card is there and unexpired.
 function cardCheck(db, { id, code, config, harness, at }) {
@@ -991,21 +1010,9 @@ function cardCheck(db, { id, code, config, harness, at }) {
   if (own.stale) {
     return [false, `the card expired on ${new Date(own.expires).toISOString()}: ${runSetup(harness)}, or open a chat so the mailroom refreshes it.`];
   }
-  // A store from before the state table has no record: publishedCard gives null.
-  const published = publishedCard({
-    getState: (key) => db.prepare('SELECT value FROM state WHERE key = ?').get(key)?.value ?? null,
-  });
+  const { published, now, same } = recordedCard(db, { code, config, harness });
   if (!published) return [false, `there is no record of a published card for this setup: ${runSetup(harness)}`];
-  const now = config
-    ? wantedCard({
-        project: text(config.project),
-        address: `${config.person}/${config.machine}/${harness}`,
-        label: text(config.robot) ?? text(config.account),
-        code,
-        topic: Object.hasOwn(config, 'directoryTopic') ? config.directoryTopic : DIRECTORY_TOPIC,
-      })
-    : null;
-  if (!sameCard(published, now)) {
+  if (!same) {
     const pubTopic = topicOf(published);
     const nowTopic = now ? topicOf(now) : undefined;
     const topicDiff = pubTopic !== nowTopic;

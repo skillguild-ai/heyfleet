@@ -7,7 +7,7 @@ import { randomBytes } from 'node:crypto';
 import { setTimeout as sleep } from 'node:timers/promises';
 import { leaseLostError } from './lease.js';
 
-export function enqueue(store, { kind, payload } = {}) {
+export function enqueue(store, { kind, payload, now = Date.now() } = {}) {
   if (typeof kind !== 'string' || kind === '') throw new TypeError('outbox: kind must be a non-empty string');
   const json = JSON.stringify(payload ?? null);
   const requestId = randomBytes(16).toString('hex');
@@ -15,7 +15,7 @@ export function enqueue(store, { kind, payload } = {}) {
     .prepare(
       `INSERT INTO outbox (request_id, kind, payload, status, created) VALUES (?, ?, ?, 'pending', ?)`,
     )
-    .run(requestId, kind, json, Date.now());
+    .run(requestId, kind, json, now);
   return requestId;
 }
 

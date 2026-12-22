@@ -434,7 +434,7 @@ export function createTools({
     if (friend?.state === 'friend') {
       return { status: 'already-friends', text: `already friends with ${pinnedAddress(store, friend.id, { now: clock() }) ?? card?.address ?? code}` };
     }
-    const requestId = enqueue(store, { kind: 'add', payload: { code } });
+    const requestId = enqueue(store, { kind: 'add', payload: { code }, now: clock() });
     kick(requestId);
     if (!card) {
       return { status: 'waiting-for-card', text: 'kept: no card with this code has arrived yet; the hello goes out when it does' };

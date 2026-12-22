@@ -437,7 +437,8 @@ export function createPublisher({
 
   // The add, the hello it queues and the row's completion are one
   // transaction (inCommit): a replay adds once, a cancelled add adds nothing.
-  function add(stillMine, requestId, payload) {
+  // `queued` is when the owner asked: a later removal makes the add void.
+  function add(stillMine, requestId, payload, queued) {
     const code = typeof payload?.code === 'string' ? payload.code.toUpperCase() : null;
     const card = code ? getCard(store, { code }, { now: clock() }) : null;
     if (!card) return DEFER;
@@ -452,6 +453,7 @@ export function createPublisher({
           self: { id: current.id, code: selfCode },
           peer: { id, code: friendCodeRaw({ id, ...card.keys }), keys: card.keys, address: card.address },
           now: clock(),
+          queued,
         });
         return { status: outcome, ...about };
       } catch (error) {
@@ -467,7 +469,7 @@ export function createPublisher({
     return commit(stillMine, apply);
   }
 
-  return async function handler({ requestId, kind, payload } = {}) {
+  return async function handler({ requestId, kind, payload, created } = {}) {
     const stillMine = pin(lease);
     switch (kind) {
       case 'notice':
@@ -478,7 +480,7 @@ export function createPublisher({
       case 'rotate':
         return rotateRow(stillMine, requestId, payload);
       case 'add':
-        return add(stillMine, requestId, payload);
+        return add(stillMine, requestId, payload, created);
       default:
         return { status: 'not-sent', reason: 'unknown request kind' };
     }
