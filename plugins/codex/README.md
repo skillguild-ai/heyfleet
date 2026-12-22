@@ -36,7 +36,7 @@ The tool gives the agent an address such as `sam/macbook/codex/shop/home`. If yo
 - **Read:** "Read your heyfleet inbox."
 - **Friends:** Two apps must be friends before they can write to each other. On one machine, run `heyfleet connect` in the terminal.
 
-A notice sent with "wake on" tries to start a turn in the chat. You then see a message that begins with `heyfleet: 1 unread for shop`. This works only while the app is open, with at least one chat open that has heyfleet. If the app has not loaded that chat, for example because it was not opened since the app started, heyfleet opens it for you after about 30 seconds, or 5 minutes after the chat was last used. It does that only while another app is in front, and the ChatGPT window stays in the background; the window then shows that chat. If nothing happens, open the chat and ask for the inbox. Each wake counts as normal Codex use. For other notices, only the agent gets a hint when you next write in the chat; you do not see it.
+A notice sent with "wake on" tries to start a turn in the chat. You then see a message that begins with `heyfleet: 1 unread for shop`. This works only while the app is open, with at least one chat open that has heyfleet. If the app has not loaded that chat, for example because it was not opened since the app started, heyfleet opens it for you after about 30 seconds, or 5 minutes after the chat was last used. It does that only while another app is in front and you have not used the keyboard or the mouse for 5 seconds. ChatGPT can flash up for a moment; then the app you worked in is in front again. The ChatGPT window then shows that chat. If nothing happens, open the chat and ask for the inbox. Each wake counts as normal Codex use. For other notices, only the agent gets a hint when you next write in the chat; you do not see it.
 
 ## Update
 
@@ -93,10 +93,13 @@ Layout as the Codex app accepts it:
     started, none again until that chat calls `inbox`, or 15 minutes later. Two chats of one name (`shop/home` and `shop/review`) are woken, counted and held apart.
   - Codex starts a queued line only in a chat that the app has loaded. When a line has waited 30 s, the waker opens
     its chat once with `/usr/bin/open -g codex://threads/<chat>` (`scripts/opener.js`), if a wake-on notice is still
-    unread there. It waits while ChatGPT is in front (asked with `/usr/bin/lsappinfo`), and for 5 minutes after the
+    unread there. It waits while ChatGPT is in front (asked with `/usr/bin/lsappinfo`), until nobody has used the
+    keyboard or the mouse for 5 s (`/usr/sbin/ioreg`), and for 5 minutes after the
     chat's last prompt or `inbox` call or after it took its name, because a turn can still be running. One chat in
     30 s at most. A line that has not started an hour after that, or an hour after the queueing if its chat
     was never opened, counts as lost.
+  - ChatGPT can take the front when it gets the link. For 3 s the waker looks, and then brings the app from before back
+    once (`/usr/bin/open -b <bundle id>`), unless there was input meanwhile. Other wakes go on meanwhile.
   - Chat by chat, right before each queue, it checks again which wake-on notices that chat still has due,
     and reserves for that chat the notices the count covers. A prompt during the queue does not hint them again; a
     notice that arrives during the queue is hinted at the next prompt.

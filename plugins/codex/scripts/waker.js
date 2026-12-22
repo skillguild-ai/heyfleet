@@ -269,14 +269,15 @@ function chatToOpen(db, { at, fallback, botFather }) {
 
 // Loads one chat whose line has waited too long: Codex starts a queued line
 // only in a loaded chat. Once per line, and only while ChatGPT is behind
-// another app; else asked again in a later round. Everything is read again
+// another app and the user pauses; else asked again in a later round. Everything is read again
 // after the question, in the transaction that marks the chat as opened.
 // Resolves the chat that was opened, or null.
 export async function openWaiting(store, { lease, opener, now, clock = Date.now, log = defaultLog, fallback, botFather, signal } = {}) {
   const { commit } = roundOf(lease);
   const pick = (db) => chatToOpen(db, { at: now ?? clock(), fallback, botFather });
   if (!commit(pick)?.value) return null;
-  if (!(await opener.behind({ signal })) || signal?.aborted) return null;
+  const front = await opener.behind({ signal });
+  if (!front || signal?.aborted) return null;
   const chat = commit((db) => {
     const picked = pick(db);
     if (picked) {
@@ -287,33 +288,45 @@ export async function openWaiting(store, { lease, opener, now, clock = Date.now,
     return picked;
   })?.value;
   if (!chat) return null;
-  if (await opener.open(chat, { signal })) return chat;
+  if (await opener.open(chat, { front, signal })) return chat;
   log(`heyfleet: chat ${chat} could not be opened; its queued wake starts once the chat is open`);
   return null;
 }
 
 export function startWaker({ store, lease, queue, opener = null, everyMs = 1000, clock = Date.now, holdMs = HOLD_MS, log = defaultLog, onError, fallback, botFather } = {}) {
   let stopped = false;
-  let running = false;
-  let current = Promise.resolve();
   const controller = new AbortController();
-  const round = () => {
-    if (stopped || running) return;
-    running = true;
-    current = (async () => {
-      try {
-        await wakeDue(store, { lease, queue, clock, holdMs, log, fallback, botFather, signal: controller.signal, opens: opener !== null });
-        if (opener && !stopped) await openWaiting(store, { lease, opener, clock, log, fallback, botFather, signal: controller.signal });
-      } catch (error) {
+  const options = { lease, clock, log, fallback, botFather, signal: controller.signal };
+  // One run of work at a time; the promise it gives is the last run's.
+  const single = (work) => {
+    let running = false;
+    let current = Promise.resolve();
+    return () => {
+      if (stopped || running) return current;
+      running = true;
+      current = (async () => {
         try {
-          onError?.(error);
-        } catch {
-          // a failing callback stops nothing
+          await work();
+        } catch (error) {
+          try {
+            onError?.(error);
+          } catch {
+            // a failing callback stops nothing
+          }
+        } finally {
+          running = false;
         }
-      } finally {
-        running = false;
-      }
-    })();
+      })();
+      return current;
+    };
+  };
+  const wake = single(() => wakeDue(store, { ...options, queue, holdMs, opens: opener !== null }));
+  // Beside the wakes: an opening looks after the front app for some seconds,
+  // and other chats do not wait for that.
+  const load = single(() => (opener ? openWaiting(store, { ...options, opener }) : null));
+  const round = () => {
+    wake();
+    load();
   };
   const timer = setInterval(round, everyMs);
   timer.unref?.();
@@ -323,7 +336,7 @@ export function startWaker({ store, lease, queue, opener = null, everyMs = 1000,
       stopped = true;
       clearInterval(timer);
       controller.abort();
-      return current;
+      return Promise.all([wake(), load()]).then(() => {});
     },
   };
 }

@@ -606,11 +606,11 @@ While Orca is open and its heyfleet plugin is on, the plugin SHALL also serve Gi
 
 ### Requirement: A Codex chat that is not loaded is woken too
 
-Codex starts a queued message only in a chat that the ChatGPT app has loaded. On macOS, when a queued line has waited 30 seconds in a chat, the Codex mailroom SHALL load that chat once for that line, by opening the documented link `codex://threads/<chat id>` in the background. It SHALL do so only while the chat still has an unread wake-on notice, and only when that chat had no prompt, made no `inbox` call and took no name in the last 5 minutes: until then the chat can be busy with a turn, after which the line starts by itself. Right before it opens a chat, it SHALL ask which app is in front. While ChatGPT is in front, does not run, or the question gets no clear answer, it SHALL open nothing and ask again later. It SHALL never bring ChatGPT to the front, and SHALL open at most one chat in 30 seconds. A chat id that is not a UUID SHALL never be opened. A line that has not started one hour after its chat was opened, or one hour after it was queued when its chat was never opened, SHALL count as lost, so that a later wake-on notice can queue a new one. A clock that was set back SHALL NOT make any of these times longer than they are. A failed open SHALL be logged in one line and not repeated for that line. Only the mailroom that holds the lease SHALL open a chat.
+Codex starts a queued message only in a chat that the ChatGPT app has loaded. On macOS, when a queued line has waited 30 seconds in a chat, the Codex mailroom SHALL load that chat once for that line, by opening the documented link `codex://threads/<chat id>` in the background. It SHALL do so only while the chat still has an unread wake-on notice, and only when that chat had no prompt, made no `inbox` call and took no name in the last 5 minutes: until then the chat can be busy with a turn, after which the line starts by itself. Right before it opens a chat, it SHALL ask which app is in front, and how long nobody has used the keyboard or the mouse. While ChatGPT is in front or does not run, while somebody used either in the last 5 seconds, or while a question gets no clear answer, it SHALL open nothing and ask again later. ChatGPT can bring itself to the front when it gets the link. When it is in front within 3 seconds after the opening, the mailroom SHALL at once bring back the app that was in front before, and SHALL do so at most once for each opening. It SHALL move nothing once those 3 seconds are over, when somebody used the keyboard or the mouse since it asked for the 5 seconds without input, when another app than ChatGPT is in front, or when a question gets no clear answer. None of this SHALL need a permission of macOS, and wakes for other chats SHALL go on meanwhile. It SHALL open at most one chat in 30 seconds. A chat id that is not a UUID SHALL never be opened. A line that has not started one hour after its chat was opened, or one hour after it was queued when its chat was never opened, SHALL count as lost, so that a later wake-on notice can queue a new one. A clock that was set back SHALL NOT make any of these times longer than they are. A failed open SHALL be logged in one line and not repeated for that line. Only the mailroom that holds the lease SHALL open a chat.
 
 #### Scenario: The chat was not opened since the app started
 
-- **WHEN** a wake-on notice comes for a name whose Codex chat was not opened since the ChatGPT app started, a Codex mailroom runs, and another app is in front
+- **WHEN** a wake-on notice comes for a name whose Codex chat was not opened since the ChatGPT app started, a Codex mailroom runs, another app is in front, and nobody has used the keyboard or the mouse for 5 seconds
 - **THEN** the mailroom SHALL queue the line, open that chat in the background once after 30 seconds, and the app is expected to start the turn (seen on 2026-12-22 with the link opened by hand)
 
 #### Scenario: The line starts by itself
@@ -642,3 +642,23 @@ Codex starts a queued message only in a chat that the ChatGPT app has loaded. On
 
 - **WHEN** a line waits in a chat, another chat takes over that chat's name, and the line then starts
 - **THEN** the hook SHALL stop it, and once the first chat has a new name, a wake-on notice for it SHALL be queued at once
+
+#### Scenario: Somebody works at the Mac
+
+- **WHEN** a line has waited 30 seconds in a chat that is not loaded, and somebody types or uses the mouse
+- **THEN** nothing SHALL be opened, and the chat SHALL be opened in the next pause of 5 seconds, if the line still waits and is still needed
+
+#### Scenario: ChatGPT comes to the front by itself
+
+- **WHEN** the mailroom has opened a chat while another app was in front, ChatGPT is in front within 3 seconds, and nobody has used the keyboard or the mouse meanwhile
+- **THEN** the app that was in front before SHALL be brought back to the front, once
+
+#### Scenario: The user went on in the meantime
+
+- **WHEN** ChatGPT is in front after the mailroom has opened a chat, and somebody has used the keyboard or the mouse since the mailroom asked for the 5 seconds without input, also shortly before the opening itself
+- **THEN** no app SHALL be moved
+
+#### Scenario: ChatGPT stays behind, or a third app comes forward
+
+- **WHEN** ChatGPT is not in front in the 3 seconds after the opening
+- **THEN** no app SHALL be moved

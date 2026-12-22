@@ -19,7 +19,8 @@
 //
 // Notices are stored through receiveBatch in a real store under <repo>/.tmp.
 // The queue and the opener are stand-ins that record their calls: no test runs
-// codex, open or lsappinfo. opener.js itself: opener-issue179.test.js.
+// codex, open or lsappinfo. opener.js itself: opener-issue179.test.js. Since
+// 2026-12-22 `behind` gives { app, askedAt } for a yes, or null for a no.
 
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
@@ -51,6 +52,7 @@ const BUSY = 5 * MINUTE;
 const HOLD = 15 * MINUTE;
 const LOST = HOUR;
 const APART = 30 * SECOND; // between two opened chats
+const FRONT_APP = { app: 'com.apple.finder', askedAt: NOW }; // what `behind` gives for a yes
 const SOON = 2 * SECOND; // real time: how long a test waits for something that must come
 
 const CHAT = '019b3a51-7d10-7c21-9a01-0a1b2c3d4e5f';
@@ -69,7 +71,7 @@ const openWaiting = added('openWaiting');
 
 // An opener that records its calls. `behind` and `open` are the answers, or
 // functions that give them; both can be changed while the test runs.
-function fakeOpener({ behind = true, open = true } = {}) {
+function fakeOpener({ behind = FRONT_APP, open = true } = {}) {
   const say = { behind, open };
   const asked = [];
   const opened = [];
@@ -335,11 +337,13 @@ test('179 openWaiting takes the time from clock when no now is given, and hands 
   const w = await waitingWorld(t);
   const { signal } = new AbortController();
   const seen = [];
-  w.o.say.behind = (options) => { seen.push(options?.signal); return true; };
-  w.o.say.open = (chat, options) => { seen.push(options?.signal); return true; };
+  const fronts = [];
+  w.o.say.behind = (options) => { seen.push(options?.signal); return FRONT_APP; };
+  w.o.say.open = (chat, options) => { seen.push(options?.signal); fronts.push(options?.front); return true; };
   assert.equal(await w.round(undefined, { clock: () => NOW + GIVEN - 1, signal }), null);
   assert.equal(await w.round(undefined, { clock: () => NOW + GIVEN, signal }), CHAT);
   assert.deepEqual(seen, [signal, signal]);
+  assert.deepEqual(fronts, [FRONT_APP], 'and what behind gave');
 });
 
 test('179 for one line a chat is opened once only, also when it never starts and more notices come', async (t) => {
@@ -493,10 +497,10 @@ test('179 a chat that took its name in the last 5 min is not opened before they 
 
 // ============================================================ ChatGPT in front
 
-// Spec scenario "ChatGPT is in front" (the opener says false too when ChatGPT
+// Spec scenario "ChatGPT is in front" (the opener says null too when ChatGPT
 // does not run or gives no clear answer).
 test('179 while ChatGPT is in front or does not run nothing is opened or marked as opened; later it is, however long that took', async (t) => {
-  const w = await waitingWorld(t, { opener: { behind: false } });
+  const w = await waitingWorld(t, { opener: { behind: null } });
   for (const later of [GIVEN, GIVEN + SECOND, HOLD, 4 * HOUR]) {
     assert.equal(await w.round(NOW + later), null);
     assert.deepEqual(w.hold(), WAITING, 'nothing marked as opened');
@@ -504,7 +508,7 @@ test('179 while ChatGPT is in front or does not run nothing is opened or marked 
   }
   assert.equal(w.o.asked.length, 4, 'asked again each time');
   assert.deepEqual(w.o.opened, []);
-  w.o.say.behind = true;
+  w.o.say.behind = FRONT_APP;
   assert.equal(await w.round(NOW + 4 * HOUR + SECOND), CHAT);
   assert.deepEqual(w.hold(), { ...WAITING, opened: NOW + 4 * HOUR + SECOND });
 });
@@ -519,7 +523,7 @@ test('179 what changes while the front app is asked counts: the line started, a 
   for (const [what, change] of changes) {
     await t.test(what, async (st) => {
       const w = await waitingWorld(st);
-      w.o.say.behind = () => { change(w); return true; };
+      w.o.say.behind = () => { change(w); return FRONT_APP; };
       assert.equal(await w.round(NOW + GIVEN), null);
       assert.deepEqual(w.o.opened, []);
       assert.equal(w.hold()?.opened, undefined, 'nothing marked as opened');
@@ -716,13 +720,13 @@ test('179 a line whose chat was never opened is lost 1 h after it was queued: th
   };
 
   await t.test('ChatGPT was in front all the time', async (st) => {
-    const w = await waitingWorld(st, { opener: { behind: false } });
+    const w = await waitingWorld(st, { opener: { behind: null } });
     for (let later = MINUTE; later < LOST; later += MINUTE) {
       assert.equal(await w.round(NOW + later), null);
       assert.deepEqual(await w.wake(NOW + later), []);
     }
     await endsAtTheHour(w);
-    w.o.say.behind = true;
+    w.o.say.behind = FRONT_APP;
     assert.equal(await w.round(NOW + LOST + GIVEN - 1), null, 'the new line is given its own 30 s');
     assert.equal(await w.round(NOW + LOST + GIVEN), CHAT);
   });
@@ -782,9 +786,9 @@ test('179 a line whose chat was never opened is lost 1 h after it was queued: th
 });
 
 test('179 an old line that nothing replaced has its chat opened after the hour too, and is then lost 1 h after that', async (t) => {
-  const w = await waitingWorld(t, { opener: { behind: false } });
+  const w = await waitingWorld(t, { opener: { behind: null } });
   assert.equal(await w.round(NOW + GIVEN), null);
-  w.o.say.behind = true;
+  w.o.say.behind = FRONT_APP;
   const opened = NOW + 2 * HOUR;
   assert.equal(await w.round(opened), CHAT);
   await w.notice({}, opened + MINUTE);
@@ -1147,7 +1151,7 @@ test('179 the lease is lost while the front app is asked: nothing is opened or w
   w.o.say.behind = async () => {
     await next.take();
     before = rows(w.store);
-    return true;
+    return FRONT_APP;
   };
   assert.equal(await w.round(NOW + GIVEN), null);
   assert.ok(before, 'set-up: the front app was asked, and the lease lost meanwhile');
@@ -1163,13 +1167,13 @@ test('179 the same Lease loses the lease and wins it back while the front app is
   const generation = w.lease.generation;
   let before = null;
   w.o.say.behind = async () => {
-    if (before) return true;
+    if (before) return FRONT_APP;
     await next.take();
     next.lease.release();
     assert.equal(w.lease.check(), false, 'set-up: the Lease sees that it lost');
     assert.equal(w.lease.tryAcquire(), true, 'set-up: and wins it back');
     before = rows(w.store);
-    return true;
+    return FRONT_APP;
   };
   assert.equal(await w.round(NOW + GIVEN), null);
   assert.ok(before, 'set-up: the front app was asked');
@@ -1235,7 +1239,7 @@ test('179 stop() aborts an opener that asks or opens, and ends; nothing is opene
   });
   await t.test('while the front app is asked', async (st) => {
     const w = await waitingWorld(st);
-    w.o.say.behind = untilAbort(true); // a yes that comes too late
+    w.o.say.behind = untilAbort(FRONT_APP); // a yes that comes too late
     const { running } = startedWaker(st, w, { now: NOW + GIVEN, opener: w.o.opener });
     await waitFor(() => w.o.asked.length === 1, { timeoutMs: SOON, what: 'the front app to be asked' });
     await within(running.stop(), SOON, 'the waker to stop');

@@ -1,6 +1,10 @@
 // Tests for issue 179, the opener of the Codex plugin:
 // plugins/codex/scripts/opener.js chatOpener({ run, clock, againMs, timeoutMs,
 // platform }) -> { behind({ signal }), open(chat, { signal }) } or null.
+// Changed on 2026-12-22: behind gives { app, askedAt } (the bundle id of the app
+// in front, and when it asked for the idle time), or null for a no, and asks
+// three more questions; open looks for up to 3 s afterwards. The tests of what is
+// new there: front-issue185.test.js.
 // Requirement: work/issue-179/interface.md "plugins/codex/scripts/opener.js".
 // Spec: openspec/changes/wake-unloaded-codex-chat/specs/harness-plugins/spec.md
 //   "A Codex chat that is not loaded is woken too": the documented link in the
@@ -35,17 +39,48 @@ const FRONT = answer({ front: true });
 
 const failure = (props) => Object.assign(new Error('Command failed'), props);
 
-// A stand-in for promisified execFile. `reply`: the text on stdout, an Error to
-// reject with, or a function that gives (or throws) either.
-function fakeRun(reply = '') {
+const FINDER = 'com.apple.finder';
+const FINDER_ASN = 'ASN:0x0-0x35035:';
+const yesAt = (askedAt) => ({ app: FINDER, askedAt }); // what behind gives for a yes
+const isLink = (file, args) => file === '/usr/bin/open' && args[0] === '-g';
+const isQuestion = (file, args) => file === '/usr/bin/lsappinfo' && args.at(-1) === 'com.openai.codex';
+
+// The answers of a Mac where ChatGPT is behind Finder and nobody has used the
+// keyboard or the mouse for a minute.
+function usual(file, args) {
+  if (file === '/usr/sbin/ioreg') return '      "HIDIdleTime" = 60000000000\n';
+  if (file !== '/usr/bin/lsappinfo') return '';
+  if (args[0] === 'front') return `${FINDER_ASN}\n`;
+  return isQuestion(file, args) ? BEHIND : answer({ front: true, bundle: FINDER });
+}
+
+// A stand-in for promisified execFile. `reply`: the text on stdout or an Error
+// to reject with, for the call that `about` names (the question whether ChatGPT
+// is behind, unless given); the other tools answer as usual. Or a function that
+// gives (or throws) either, for every tool.
+function fakeRun(reply = '', about = isQuestion) {
   const runs = [];
   const state = { reply };
   const run = (file, args, options) => {
     runs.push({ file, args, options });
-    const value = typeof state.reply === 'function' ? state.reply(file, args) : state.reply;
+    let value;
+    if (typeof state.reply === 'function') value = state.reply(file, args);
+    else value = about(file, args) ? state.reply : usual(file, args);
     return value instanceof Error ? Promise.reject(value) : Promise.resolve({ stdout: value, stderr: '' });
   };
   return { runs, run, say: (next) => { state.reply = next; } };
+}
+
+const links = (runs) => runs.filter((r) => r.file === '/usr/bin/open');
+
+// A clock that only the opener's own waiting, or the test, moves.
+function heldTime(now = T) {
+  const time = { now };
+  const sleep = async (ms) => {
+    time.now += ms;
+    await new Promise((resolve) => setImmediate(resolve));
+  };
+  return { time, clock: () => time.now, sleep };
 }
 
 // A run that ends only when its child is killed, as execFile's promise does.
@@ -68,10 +103,10 @@ function hangingRun() {
   return { runs, kills, run };
 }
 
-async function setUp(reply, { now = T, ...options } = {}) {
-  const fake = fakeRun(reply);
-  const time = { now };
-  const opener = await chatOpener({ run: fake.run, clock: () => time.now, platform: 'darwin', ...options });
+async function setUp(reply, { now = T, about, ...options } = {}) {
+  const fake = fakeRun(reply, about);
+  const { time, clock, sleep } = heldTime(now);
+  const opener = await chatOpener({ run: fake.run, clock, sleep, platform: 'darwin', ...options });
   return { ...fake, time, opener };
 }
 
@@ -100,8 +135,8 @@ test('179 chatOpener is null where the platform is not darwin, and runs nothing'
 
 test('179 behind asks lsappinfo by its full path with exactly the arguments, no shell, SIGKILL and a time limit', async () => {
   const w = await setUp(BEHIND);
-  assert.equal(await w.opener.behind({}), true);
-  assert.equal(w.runs.length, 1);
+  assert.deepEqual(await w.opener.behind({}), yesAt(T));
+  assert.equal(w.runs.length, 4, 'this question and three more');
   assert.equal(w.runs[0].file, '/usr/bin/lsappinfo');
   assert.deepEqual(w.runs[0].args, ['info', '-only', 'bundleid', 'com.openai.codex']);
   assertOptions(w.runs[0].options, 10_000);
@@ -111,8 +146,8 @@ test('179 behind asks lsappinfo by its full path with exactly the arguments, no 
   assertOptions(short.runs[0].options, 1234);
 });
 
-test('179 behind is true only when ChatGPT runs and is not in front; every other answer is false', async () => {
-  assert.equal(await (await setUp(BEHIND)).opener.behind({}), true, 'runs, not in front');
+test('behind gives the app in front only when ChatGPT runs and is not in front; for every other answer null', async () => {
+  assert.deepEqual(await (await setUp(BEHIND)).opener.behind({}), yesAt(T), 'runs, not in front');
   const no = [
     ['in front', FRONT],
     ['does not run: empty output', ''],
@@ -125,10 +160,10 @@ test('179 behind is true only when ChatGPT runs and is not in front; every other
     ['garbage', 'usage: lsappinfo [options]\n'],
     ['a JSON text', '{"front":false}'],
   ];
-  for (const [what, text] of no) assert.equal(await (await setUp(text)).opener.behind({}), false, what);
+  for (const [what, text] of no) assert.equal(await (await setUp(text)).opener.behind({}), null, what);
 });
 
-test('179 behind gives false, never throws, when lsappinfo fails, times out, gives no text or run throws', async () => {
+test('behind gives null, never throws, when lsappinfo fails, times out, gives no text or run throws', async () => {
   const cases = [
     ['non-zero exit', failure({ code: 1, killed: false, signal: null, stdout: BEHIND })],
     ['not there', failure({ code: 'ENOENT', syscall: 'spawn /usr/bin/lsappinfo' })],
@@ -136,52 +171,52 @@ test('179 behind gives false, never throws, when lsappinfo fails, times out, giv
     ['run throws at once', () => { throw new Error('boom'); }],
     ['no stdout', () => undefined],
   ];
-  for (const [what, reply] of cases) assert.equal(await (await setUp(reply)).opener.behind({}), false, what);
+  for (const [what, reply] of cases) assert.equal(await (await setUp(reply)).opener.behind({}), null, what);
 });
 
-test('179 behind keeps a false for againMs without running the tool again; a true is asked anew each time', async () => {
+test('behind keeps a null for againMs without running the tool again; a yes is asked anew each time', async () => {
   for (const [what, first] of [['in front', FRONT], ['does not run', ''], ['failed', failure({ code: 1 })]]) {
     const w = await setUp(first);
-    assert.equal(await w.opener.behind({}), false, what);
+    assert.equal(await w.opener.behind({}), null, what);
     w.say(BEHIND);
     w.time.now = T + 9_999;
-    assert.equal(await w.opener.behind({}), false, `${what}: kept just before 10 s`);
+    assert.equal(await w.opener.behind({}), null, `${what}: kept just before 10 s`);
     assert.equal(w.runs.length, 1, `${what}: the tool did not run again`);
     w.time.now = T + 10_000;
-    assert.equal(await w.opener.behind({}), true, `${what}: asked again at 10 s`);
-    assert.equal(w.runs.length, 2);
-    // ChatGPT comes to the front right after: the true must not be kept.
+    assert.deepEqual(await w.opener.behind({}), yesAt(T + 10_000), `${what}: asked again at 10 s`);
+    assert.equal(w.runs.length, 5, 'all four questions');
+    // ChatGPT comes to the front right after: the yes must not be kept.
     w.say(FRONT);
-    assert.equal(await w.opener.behind({}), false, `${what}: a true is not kept`);
-    assert.equal(w.runs.length, 3);
+    assert.equal(await w.opener.behind({}), null, `${what}: a yes is not kept`);
+    assert.equal(w.runs.length, 6);
   }
 
   const custom = await setUp(FRONT, { againMs: 500 });
-  assert.equal(await custom.opener.behind({}), false);
+  assert.equal(await custom.opener.behind({}), null);
   custom.say(BEHIND);
   custom.time.now = T + 499;
-  assert.equal(await custom.opener.behind({}), false);
+  assert.equal(await custom.opener.behind({}), null);
   custom.time.now = T + 500;
-  assert.equal(await custom.opener.behind({}), true, 'againMs is the option\'s');
+  assert.deepEqual(await custom.opener.behind({}), yesAt(T + 500), 'againMs is the option\'s');
 });
 
 // ------------------------------------------------------------ open
 
 test('179 open runs /usr/bin/open -g codex://threads/<chat> once, no shell, SIGKILL, a time limit, and gives true', async () => {
-  const w = await setUp('');
+  const w = await setUp('', { about: isLink });
   assert.equal(await w.opener.open(CHAT, {}), true);
-  assert.equal(w.runs.length, 1);
+  assert.equal(links(w.runs).length, 1);
   assert.equal(w.runs[0].file, '/usr/bin/open');
   assert.deepEqual(w.runs[0].args, ['-g', `codex://threads/${CHAT}`], 'in the background (-g), the link and nothing else');
   assertOptions(w.runs[0].options, 10_000);
 
-  const short = await setUp('', { timeoutMs: 1234 });
+  const short = await setUp('', { about: isLink, timeoutMs: 1234 });
   assert.equal(await short.opener.open(CHAT, {}), true);
   assertOptions(short.runs[0].options, 1234);
 });
 
 test('179 open gives false and runs nothing for anything that is not a UUID', async () => {
-  const w = await setUp('');
+  const w = await setUp('', { about: isLink });
   const no = [
     'chat-1', '', ' ', '-a', '--args',
     `${CHAT}\n`, ` ${CHAT}`, `${CHAT} `, `x${CHAT}`, `${CHAT}0`,
@@ -205,77 +240,84 @@ test('179 open gives false, never throws, on a failure, a timeout or a throwing 
     ['run throws at once', () => { throw new Error('boom'); }],
   ];
   for (const [what, reply] of cases) {
-    const w = await setUp(reply);
+    const w = await setUp(reply, { about: isLink });
     assert.equal(await w.opener.open(CHAT, {}), false, what);
-    assert.equal(w.runs.length, 1, `${what}: run once`);
+    assert.equal(w.runs[0].file, '/usr/bin/open', what);
+    assert.equal(links(w.runs).length, 1, `${what}: run once`);
   }
 });
 
 test('179 a front app that was in front does not make open refuse: the two are asked apart', async () => {
   const w = await setUp((file) => (file === '/usr/bin/open' ? '' : FRONT));
-  assert.equal(await w.opener.behind({}), false);
+  assert.equal(await w.opener.behind({}), null);
   assert.equal(await w.opener.open(CHAT, {}), true);
-  assert.deepEqual(w.runs.map((r) => r.file), ['/usr/bin/lsappinfo', '/usr/bin/open']);
+  assert.deepEqual(w.runs.slice(0, 2).map((r) => r.file), ['/usr/bin/lsappinfo', '/usr/bin/open']);
+  assert.equal(links(w.runs).length, 1);
 });
 
 // ------------------------------------------------------------ the signal
 
+// The call, its no and its yes.
 const CALLS = [
-  ['behind', (opener, options) => opener.behind(options)],
-  ['open', (opener, options) => opener.open(CHAT, options)],
+  ['behind', (opener, options) => opener.behind(options), null, yesAt(T)],
+  ['open', (opener, options) => opener.open(CHAT, options), false, true],
 ];
 
-test('179 when the signal aborts, the running child is killed with SIGKILL and the answer is false', { timeout: 20_000 }, async (t) => {
-  for (const [what, call] of CALLS) {
+test('when the signal aborts, the running child is killed with SIGKILL and the answer is a no', { timeout: 20_000 }, async (t) => {
+  for (const [what, call, no] of CALLS) {
     await t.test(what, async () => {
       const hang = hangingRun();
-      const opener = await chatOpener({ run: hang.run, clock: () => T, platform: 'darwin' });
+      const { clock, sleep } = heldTime();
+      const opener = await chatOpener({ run: hang.run, clock, sleep, platform: 'darwin' });
       const controller = new AbortController();
       const pending = call(opener, { signal: controller.signal });
       await new Promise((resolve) => setImmediate(resolve));
       assert.equal(hang.runs.length, 1, 'set-up: the child runs');
       assert.deepEqual(hang.kills, [], 'not killed before the abort');
       controller.abort();
-      assert.equal(await within(pending, 2000, `${what} to settle after the abort`), false);
+      assert.equal(await within(pending, 2000, `${what} to settle after the abort`), no);
       assert.deepEqual(hang.kills, ['SIGKILL']);
     });
   }
 });
 
-test('179 with a signal that is aborted already nothing is left running and the answer is false', { timeout: 20_000 }, async (t) => {
-  for (const [what, call] of CALLS) {
+test('with a signal that is aborted already nothing is left running and the answer is a no', { timeout: 20_000 }, async (t) => {
+  for (const [what, call, no] of CALLS) {
     await t.test(what, async () => {
       const hang = hangingRun();
-      const opener = await chatOpener({ run: hang.run, clock: () => T, platform: 'darwin' });
-      assert.equal(await within(call(opener, { signal: AbortSignal.abort() }), 2000, `${what} to settle`), false);
+      const { clock, sleep } = heldTime();
+      const opener = await chatOpener({ run: hang.run, clock, sleep, platform: 'darwin' });
+      assert.equal(await within(call(opener, { signal: AbortSignal.abort() }), 2000, `${what} to settle`), no);
       assert.equal(hang.kills.length, hang.runs.length, 'each child that started was killed');
     });
   }
 });
 
-test('179 behind with a signal that is aborted already runs no tool, and that false is not kept', async () => {
+test('behind with a signal that is aborted already runs no tool, and that null is not kept', async () => {
   const w = await setUp(BEHIND);
-  assert.equal(await w.opener.behind({ signal: AbortSignal.abort() }), false);
+  assert.equal(await w.opener.behind({ signal: AbortSignal.abort() }), null);
   assert.deepEqual(w.runs, [], 'no tool runs');
-  assert.equal(await w.opener.behind({ signal: new AbortController().signal }), true, 'the next question asks the tool, at the same time');
-  assert.equal(w.runs.length, 1);
+  assert.deepEqual(await w.opener.behind({ signal: new AbortController().signal }), yesAt(T), 'the next question asks the tool, at the same time');
+  assert.equal(w.runs.length, 4);
 });
 
 test('179 an abort after the child ended kills nothing', async (t) => {
-  for (const [what, call] of CALLS) {
+  for (const [what, call, , yes] of CALLS) {
     await t.test(what, async () => {
       const kills = [];
-      const run = () => Object.assign(Promise.resolve({ stdout: BEHIND, stderr: '' }), { child: { kill: (signal) => kills.push(signal) } });
-      const opener = await chatOpener({ run, clock: () => T, platform: 'darwin' });
+      const run = (file, args) => Object.assign(Promise.resolve({ stdout: usual(file, args), stderr: '' }), { child: { kill: (signal) => kills.push(signal) } });
+      const { clock, sleep } = heldTime();
+      const opener = await chatOpener({ run, clock, sleep, platform: 'darwin' });
       const controller = new AbortController();
-      assert.equal(await call(opener, { signal: controller.signal }), true);
+      assert.deepEqual(await call(opener, { signal: controller.signal }), yes);
       controller.abort();
       assert.deepEqual(kills, []);
     });
   }
 });
 
-// A real child (this test's own node, never open or lsappinfo) that ignores SIGTERM.
+// A real child (this test's own node, never open or lsappinfo) that ignores
+// SIGTERM, in place of the first tool; what open asks after it answers as usual.
 const STUBBORN = "process.on('SIGTERM', () => {}); process.stdout.write('up'); setInterval(() => {}, 1000);";
 
 function stubbornRun(t) {
@@ -285,6 +327,7 @@ function stubbornRun(t) {
   });
   const up = Promise.withResolvers();
   const run = (file, args, options) => {
+    if (children.length > 0) return Promise.resolve({ stdout: usual(file, args), stderr: '' });
     const pending = realExecFile(process.execPath, ['-e', STUBBORN], options);
     children.push(pending.child);
     pending.child.stdout.once('data', () => up.resolve());
@@ -294,21 +337,23 @@ function stubbornRun(t) {
 }
 
 test('179 a real child that ignores SIGTERM is ended by the time limit, and by the abort', { skip: process.platform === 'win32', timeout: 60_000 }, async (t) => {
-  for (const [what, call] of CALLS) {
+  for (const [what, call, no] of CALLS) {
     await t.test(`${what}: the time limit`, async (st) => {
       const real = stubbornRun(st);
-      const opener = await chatOpener({ run: real.run, clock: () => T, platform: 'darwin', timeoutMs: 500 });
-      assert.equal(await within(call(opener, {}), 2500, `${what} to give up`), false);
+      const { clock, sleep } = heldTime();
+      const opener = await chatOpener({ run: real.run, clock, sleep, platform: 'darwin', timeoutMs: 500 });
+      assert.equal(await within(call(opener, {}), 2500, `${what} to give up`), no);
       assert.equal(real.children[0].signalCode, 'SIGKILL');
     });
     await t.test(`${what}: the abort`, async (st) => {
       const real = stubbornRun(st);
-      const opener = await chatOpener({ run: real.run, clock: () => T, platform: 'darwin', timeoutMs: 50_000 });
+      const { clock, sleep } = heldTime();
+      const opener = await chatOpener({ run: real.run, clock, sleep, platform: 'darwin', timeoutMs: 50_000 });
       const controller = new AbortController();
       const pending = call(opener, { signal: controller.signal });
       await within(real.up, 5000, 'the child to be up');
       controller.abort();
-      assert.equal(await within(pending, 2000, `${what} to stop`), false);
+      assert.equal(await within(pending, 2000, `${what} to stop`), no);
       assert.equal(real.children[0].signalCode, 'SIGKILL');
     });
   }
