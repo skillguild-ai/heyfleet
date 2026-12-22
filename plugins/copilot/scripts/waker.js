@@ -169,7 +169,7 @@ export async function wakeDue(store, { lease, send, now, clock = Date.now, holdM
         lostInFlight(bot, chat);
         return tried;
       }
-      log(`agent-msg: wake for ${bot} not sent to chat ${chat}; its notices stay unread for the next turn or inbox`);
+      log(`agent-msg: wake for ${bot} not sent to chat ${chat}; its notices stay unread for the next session start or inbox`);
       tried.push({ bot, chat, ok: false });
     }
   }

@@ -55,7 +55,7 @@ node core/cli.js setup --harness copilot --account <account> --project <project>
 node core/cli.js doctor --harness copilot
 ```
 
-Add `--robot <email>` if used and `--fallback <name>` to set the fallback without being asked (in a terminal, setup asks once offering `main`). Setup creates `~/.agent-msg/copilot/` (including `node-path` and `gcloud-dir`), creates `inbox-<id>` and `dir-<id>` subscriptions, publishes the card, and prints the friend code.
+Add `--robot <email>` if used and `--fallback <name>` to set the fallback without being asked (in a terminal, setup asks once offering `main`). Setup creates `~/.agent-msg/copilot/` (including `node-path` and `gcloud-dir`), creates `inbox-<id>` and `dir-<id>` subscriptions, publishes the card, and prints the friend code. When a pair on this Mac can be connected or updated, setup offers to run `agent-msg connect` in a terminal (without a terminal it only names the command); you can also run `agent-msg connect` later.
 
 ### Install (local checkout, loaded live)
 

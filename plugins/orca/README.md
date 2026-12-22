@@ -60,13 +60,16 @@ each other by Orca mail.
 
 1. `agent-msg setup --harness orca` (records Node 26 and gcloud's folder too). During its checks
    in a terminal, setup asks once which name receives notices that match no one (offering
-   `main`); pass `--fallback <name>` to set it without asking.
+   `main`); pass `--fallback <name>` to set it without asking. When a pair on this Mac can be
+   connected or updated, setup offers to run `agent-msg connect` in a terminal (without a terminal
+   it only names the command); you can also run `agent-msg connect` later.
 2. Install the plugin from this folder: `orca plugin install <this folder>` (or, for a test,
    `orca plugin dev load <this folder>`). Orca prints what it would grant and an approval
    fingerprint; the owner approves with `--approve <fingerprint>`.
 3. For each bot that should send and read notices, whoever keeps the bot adds the tool server:
    `orca bot tools add '<node 26> <this folder>/bin/server.js' --bot <bot> --name agent-msg`,
-   and puts `skills/agent-msg/` into that bot's skills folder.
+   and puts `skills/agent-msg/` into that bot's skills folder. The tool server runs from
+   `<this folder>/bin/server.js`, so keep this folder in place while any bot uses it.
 
 Remove: `orca plugin uninstall local.agent-msg` (or `orca plugin dev unload <this folder>`), and
 `orca bot tools rm agent-msg --bot <bot>` for each bot that has the tool server.

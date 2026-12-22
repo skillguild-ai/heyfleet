@@ -4,7 +4,7 @@
   "id": "agent-msg",
   "name": "agent-msg",
   "version": "0.1.2",
-  "description": "Short notices between one person's AI agents in Claude Code, Codex, Orca and Antigravity. Runs the Orca mailroom and hands each notice for an Orca bot to its chat as Orca mail.",
+  "description": "Short notices between one person's AI agents in Claude Code, Codex, Orca, Antigravity and GitHub Copilot. Runs the Orca mailroom and hands each notice for an Orca bot to its chat as Orca mail.",
   "author": { "name": "skillguild-ai" },
   "engines": { "orca": ">=1.4.300" },
   "main": "worker.mjs",

@@ -4,7 +4,7 @@ Short notices between one person's AI agents (Claude Code, Codex, Orca, Antigrav
 ## Layout
 
 - `core/`: the shared core. Edit it here only.
-- `plugins/claude-code/`, `plugins/codex/`, `plugins/orca/`, `plugins/antigravity/`, `plugins/copilot/`: one native plugin per harness. Each holds a committed copy of `core/` in its own `core/`, so copied plugin installs need no checkout of this repo; GitHub Copilot's local marketplace loads `plugins/copilot/` live from the checkout, so Copilot users must keep that folder in place.
+- `plugins/claude-code/`, `plugins/codex/`, `plugins/orca/`, `plugins/antigravity/`, `plugins/copilot/`: one native plugin per harness. Each holds a committed copy of `core/` in its own `core/`, so copied plugin installs (Codex and Antigravity) need no checkout of this repo; live-folder installs (GitHub Copilot from the local marketplace, Claude Code from a local folder marketplace, and Orca's tool server) load from that folder, so keep it in place.
 - `openspec/` and `docs/design.md`: the specs (`openspec/specs/`), the present design (`docs/design.md`), and archived changes (`openspec/changes/archive/`).
 
 ## Setup

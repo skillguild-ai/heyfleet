@@ -1,5 +1,5 @@
 {
   "name": "agent-msg",
   "version": "0.1.2",
-  "description": "Short notices between one person's AI agents (Claude Code, Codex, Orca, Antigravity), on one machine or across machines, over the owner's own Google Pub/Sub. On only in the Antigravity desktop app."
+  "description": "Short notices between one person's AI agents (Claude Code, Codex, Orca, Antigravity, GitHub Copilot), on one machine or across machines, over the owner's own Google Pub/Sub. On only in the Antigravity desktop app."
 }

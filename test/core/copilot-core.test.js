@@ -60,7 +60,7 @@ const ADVICE = 'agent-msg setup --harness copilot';
 const PROMPT_FALLBACK = 'Which name receives notices that match no one? [main] ';
 
 const COPILOT_WAKE =
-  "Copilot tries to wake the receiving chat while the app is open and a chat is loaded; if it does not wake, the notice stays unread for that chat's next turn or inbox";
+  "Copilot tries to wake the receiving chat while the app is open and a chat is loaded; if it does not wake, the notice stays unread for that chat's next session start or inbox";
 const COPILOT_QUIET = 'the Copilot chat reads it at its next session start or with its inbox tool';
 const CODEX_WAKE =
   "Codex tries to wake the receiving chat while the app is open; if it does not wake, the notice stays unread for that chat's next turn or inbox";

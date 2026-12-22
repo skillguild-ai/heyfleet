@@ -105,8 +105,10 @@ Steps:
    `--messages-topic <name>` and `--directory-topic <name>` to setup if using custom topic names).
    Then, from a checkout of the merged repo:
    `node core/cli.js setup --harness codex --account <your account> --project <project>` (add `--robot <email>` only
-   if you use one, and `--fallback <name>` to set the fallback without being asked). `node core/cli.js doctor --harness codex` then shows the identity, the friend code, the fallback, the two
-   subscription names and the mailroom.
+   if you use one, and `--fallback <name>` to set the fallback without being asked). When a pair on this Mac can be
+   connected or updated, setup offers to run `agent-msg connect` in a terminal (without a terminal it only names the
+   command); you can also run `agent-msg connect` later. `node core/cli.js doctor --harness codex` then shows the
+   identity, the friend code, the fallback, the two subscription names and the mailroom.
 2. Back up Codex's settings to a new file that a second run cannot overwrite:
    `cp -n ~/.codex/config.toml ~/.codex/config.toml.before-agent-msg-$(date +%Y%m%d-%H%M%S)`
 3. Install: `codex plugin marketplace add skillguild-ai/agent-msg`, then `codex plugin add agent-msg@agent-msg`. The repo is
@@ -115,9 +117,10 @@ Steps:
    PreToolUse).
 5. Test in a new app chat, opened in an unrelated folder: ask it to call agent-msg `whoami` with name `kb`. It shows
    an address ending in `/codex/kb/home` and the friend code. `doctor` shows the mailroom running.
-6. A live notice needs a second identity (for example the Claude Code plugin's). Each owner side adds the other's
-   whole friend code with `friends` (action add). Before sending, `friends` (list) on both sides must show the other
-   as `friend`. Then send a wake-on notice to `<person>/<machine>/codex/kb`: within a minute the idle chat starts a turn with a
+6. A live notice needs a second identity (for example the Claude Code plugin's). On one machine, accepting setup's
+   offer or running `agent-msg connect` in a terminal connects both apps without exchanging codes; across machines (or
+   by hand), each owner side adds the other's whole friend code with `friends` (action add). Before sending, `friends`
+   (list) on both sides must show the other as `friend`. Then send a wake-on notice to `<person>/<machine>/codex/kb`: within a minute the idle chat starts a turn with a
    message `agent-msg: 1 unread for kb …` and calls `inbox`. Send a wake-off notice: no turn starts, and the chat's
    next prompt shows `agent-msg: 1 unread for kb`; `inbox` shows the text.
 7. Switch the same chat between the app and the terminal (`codex resume` in a terminal, then back in the app), and

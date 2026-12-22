@@ -31,26 +31,18 @@ Before installing, tell the owner:
 
 1. **Tool approvals (auto_approve on three tools, prompt for `friends`):**
    - This plugin's `PreToolUse` hook answers `decision: "auto_approve"` for its own three tools (`whoami`, `send`, `inbox`) on server `agent-msg_msg` so a woken chat does not wait for the owner. Per Google's docs, `auto_approve` still honours explicit user-configured rules.
-   - `friends` is **not** auto-approved: it keeps Antigravity's permission prompt. Setup asks the owner once to allow `friends` only when prompted (writing grant `mcp(agent-msg_msg/friends)` in `~/.gemini/config/config.json`).
+   - `friends` is **not** auto-approved: it keeps Antigravity's permission prompt. Setup tells you to allow `friends` only when prompted; Antigravity asks and writes the grant `mcp(agent-msg_msg/friends)` in `~/.gemini/config/config.json` when you allow it.
    - **How to take that back:** quit the Antigravity desktop app and remove `mcp(agent-msg_msg/friends)` from `~/.gemini/config/config.json` (or revoke it in Antigravity's tool permission settings).
 
 2. **Setup (`~/.agent-msg/antigravity/`):**
    - Run `node core/cli.js setup --harness antigravity --account <account> --project <project>` (add `--robot <email>` if used, and `--fallback <name>` to set the fallback without being asked; in a terminal it asks once offering `main`).
-   - Setup records `node-path` and `gcloud-dir` for the sidecar, creates `inbox-<id>` and `dir-<id>` subscriptions, publishes the card, and prints the friend code. Run `node core/cli.js doctor --harness antigravity` to confirm `ok`.
+   - Setup records `node-path` and `gcloud-dir` for the sidecar, creates `inbox-<id>` and `dir-<id>` subscriptions, publishes the card, and prints the friend code. When a pair on this Mac can be connected or updated, setup offers to run `agent-msg connect` in a terminal (without a terminal it only names the command); you can also run `agent-msg connect` later. Run `node core/cli.js doctor --harness antigravity` to confirm `ok`.
 
-3. **Clean up spike leftovers before installing (app closed):**
-   - Quit the Antigravity desktop app so it does not overwrite `~/.gemini/config/config.json`.
-   - Back up `~/.gemini/config/config.json`.
-   - Remove the leftovers from spikes 21 and 30 in `~/.gemini/config/config.json`:
-     - `sidecars."agent-msg-spike/mailroom"` (spike 21),
-     - the `mcp(agent-msg-spike_spike/ping)` tool grant (spike 21),
-     - `sidecars."agent-msg-caller-spike/opener"` (spike 30).
-
-4. **Install:**
+3. **Install:**
    - Run `agy plugin install <path-to-plugins/antigravity>` (or the repo URL once published).
    - Reopen the Antigravity desktop app. The mailroom sidecar starts automatically even with no chat open.
 
-5. **Uninstall / undo:**
+4. **Uninstall / undo:**
    - Run `agy plugin uninstall agent-msg`.
    - Quit Antigravity and remove `sidecars."agent-msg/mailroom"` and `mcp(agent-msg_msg/friends)` from `~/.gemini/config/config.json`, plus `~/.gemini/antigravity/sidecar_data/agent-msg/` and `~/.gemini/antigravity/plugin_data/agent-msg/` if left behind.
    - Local identity files in `~/.agent-msg/antigravity/` and Pub/Sub subscriptions remain until separately retired.

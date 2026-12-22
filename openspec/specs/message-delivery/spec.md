@@ -176,6 +176,11 @@ Each plugin SHALL tell and wake the chat a notice is for in its harness's own wa
 - **WHEN** a Claude Code agent sends a notice with wake on to a name on Codex
 - **THEN** `send` SHALL return "published; Codex tries to wake the receiving chat while the app is open; if it does not wake, the notice stays unread for that chat's next turn or inbox"
 
+#### Scenario: Send to Copilot, wake on
+
+- **WHEN** a Claude Code agent sends a notice with wake on to a name on Copilot
+- **THEN** `send` SHALL return "published; Copilot tries to wake the receiving chat while the app is open and a chat is loaded; if it does not wake, the notice stays unread for that chat's next session start or inbox"
+
 #### Scenario: No result within 10 seconds and retry
 
 - **WHEN** `send` receives no result from the mailroom within 10 seconds

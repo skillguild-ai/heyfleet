@@ -377,7 +377,7 @@ test('22.1 agy plugin validate --strict --json passes with 0 errors and 0 warnin
   assert.ok((report.components?.hooks ?? 0) >= 3, `at least 3 hooks: ${JSON.stringify(report.components)}`);
 });
 
-test('22.4 plugins/antigravity/README.md documents auto_approve on the 3 tools, friends grant/undo, and spike 21/30 cleanup', () => {
+test('22.4 plugins/antigravity/README.md documents auto_approve on the 3 tools, friends grant/undo, and no spike 21/30 cleanup', () => {
   const readme = fs.readFileSync(path.join(pluginDir, 'README.md'), 'utf8');
   assert.ok(readme.trim().length > 0, 'non-empty README');
   assert.match(readme, /auto[_ -]?approv/i, 'mentions auto_approve for the 3 tools');
@@ -386,6 +386,6 @@ test('22.4 plugins/antigravity/README.md documents auto_approve on the 3 tools, 
   }
   assert.ok(readme.includes('mcp(agent-msg_msg/friends)'), 'README shows friends grant to remove');
   assert.ok(readme.includes('~/.gemini/config/config.json'), 'README names ~/.gemini/config/config.json');
-  assert.ok(readme.includes('agent-msg-spike'), 'README documents spike 21 leftover cleanup');
-  assert.ok(readme.includes('agent-msg-caller-spike'), 'README documents spike 30 leftover cleanup');
+  assert.ok(!readme.includes('agent-msg-spike'), 'README does not include spike 21 leftover cleanup');
+  assert.ok(!readme.includes('agent-msg-caller-spike'), 'README does not include spike 30 leftover cleanup');
 });
