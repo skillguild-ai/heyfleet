@@ -14,9 +14,9 @@
 //         default 15000) so a child that traps SIGTERM and exits 0 past
 //         timeoutMs resolves 'unknown' near timeoutMs and never counts as queued.
 //
-// Spec: openspec/changes/add-agent-messaging/design.md ("Mailroom: one per
+// Spec: docs/design.md ("Mailroom: one per
 //   identity" and the Codex row of the wake table);
-//   openspec/changes/add-agent-messaging/specs/harness-plugins/spec.md
+//   openspec/specs/harness-plugins/spec.md
 //   ("Codex plugin in the Codex app").
 //
 // All lease takeover and reacquire tests use the real core/lease.js Lease over

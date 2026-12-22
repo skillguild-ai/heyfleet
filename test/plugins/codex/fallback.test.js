@@ -5,7 +5,7 @@
 //   botFather: 'bot-father', and prefer fallback ('triage') over old botFather
 //   ('ops') — including after config.json changes while running.
 //
-// Written from issue-57.md, interface.md and openspec/changes/add-agent-messaging/.
+// Written from issue-57.md, interface.md, openspec/specs/ and docs/design.md.
 
 import { test } from 'node:test';
 import assert from 'node:assert/strict';

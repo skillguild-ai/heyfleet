@@ -24,7 +24,7 @@
     "build": "node scripts/build.js",
     "test": "node --test \"test/**/*.test.js\"",
     "test:live": "node --test \"test/**/*.live.js\"",
-    "spec:validate": "node scripts/openspec.js validate add-agent-messaging"
+    "spec:validate": "node scripts/openspec.js validate --all"
   },
   "repository": {
     "type": "git",

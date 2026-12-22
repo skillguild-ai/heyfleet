@@ -2,7 +2,7 @@
 // plugins/copilot/scripts/run-node.sh <script> [args...].
 //
 // Requirement: work/issue-86-copilot-layout/issue-86.md & interface.md section 5.
-// Spec: openspec/changes/add-agent-messaging/design.md ("Copilot plugin":
+// Spec: docs/design.md ("Copilot plugin":
 //   checks ~/.agent-msg/copilot/node-path first, then PATH, /opt/homebrew/bin/node
 //   and /usr/local/bin/node for Node >= 26; prepends ~/.agent-msg/copilot/gcloud-dir
 //   to PATH when present; uses exec to preserve PID).

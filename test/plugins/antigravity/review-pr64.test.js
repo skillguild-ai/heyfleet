@@ -3,7 +3,7 @@
 // Requirements:
 //   - review-pr-64.md findings 1–4
 //   - work/issue-31-agy-plugin/interface.md section 7 (Review round 1)
-//   - openspec/changes/add-agent-messaging/design.md lines 21–36, 113–122
+//   - docs/design.md (archived openspec/changes/archive/2026-12-21-add-agent-messaging/design.md lines 21–36, 113–122)
 //
 // Findings covered:
 //   R1 — Tool server single-row drain (`core/outbox.js` runOutboxRequest,

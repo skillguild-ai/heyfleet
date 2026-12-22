@@ -1,6 +1,6 @@
 // Tests for issue 57 (task 29.2): the fallback at setup, doctor, and CLI.
 // Requirement: issue-57.md 29.2, interface.md section 4,
-//   openspec/changes/add-agent-messaging/specs/harness-plugins/spec.md
+//   openspec/specs/harness-plugins/spec.md
 //   ("The fallback is chosen at setup", "Setup and doctor", "Names, not bots").
 //
 // Uses the fake gcloud / fake Pub/Sub world of test/core/helpers/setup-fakes.js.

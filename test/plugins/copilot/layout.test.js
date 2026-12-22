@@ -4,8 +4,8 @@
 // core/ copy, and updated harness lists in existing README and skills.
 //
 // Requirement: work/issue-86-copilot-layout/issue-86.md & interface.md sections 1-4, 6-8.
-// Spec: openspec/changes/add-agent-messaging/design.md ("Copilot plugin") and
-//   specs/harness-plugins/spec.md ("One native plugin per harness, no layer on
+// Spec: docs/design.md ("Copilot plugin") and
+//   openspec/specs/harness-plugins/spec.md ("One native plugin per harness, no layer on
 //   another", "Copilot plugin in the desktop app only", "A skill that teaches
 //   the habit", "A chat with no identity is asked once", "Names, not bots").
 //

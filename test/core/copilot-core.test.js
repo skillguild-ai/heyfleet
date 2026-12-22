@@ -14,9 +14,9 @@
 //      receiver with wake on and wake off (and default omitted wake)
 //
 // Spec & design sources:
-//   - openspec/changes/add-agent-messaging/design.md ("send result texts",
+//   - docs/design.md ("send result texts",
 //     "Copilot plugin")
-//   - openspec/changes/add-agent-messaging/specs/harness-plugins/spec.md
+//   - openspec/specs/harness-plugins/spec.md
 //     ("Copilot plugin in the desktop app only", "The fallback is chosen at
 //     setup", "Setup and doctor", "Names, not bots")
 //

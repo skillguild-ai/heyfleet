@@ -9,7 +9,7 @@
 //   unset inbox/whoami guidance, receive audit line, and unchanged v1 wire
 //   notice fixture.
 //
-// Written from issue-57.md, interface.md and openspec/changes/add-agent-messaging/.
+// Written from issue-57.md, interface.md, openspec/specs/ and docs/design.md.
 // Expected values come from the spec and interface, never from core/.
 
 process.env.TZ = 'UTC';

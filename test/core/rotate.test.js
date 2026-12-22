@@ -1,11 +1,11 @@
 // Tests for issue 18 (18.1): New keys / key rotation across core modules
 // (identity, store, friends, receive, publisher, directory, mailroom, tools).
 // Spec:
-//   - openspec/changes/add-agent-messaging/specs/identity-and-friends/spec.md
+//   - openspec/specs/identity-and-friends/spec.md
 //     ("New keys keep the same inbox", "Private keys stay inside the mailroom's code")
-//   - openspec/changes/add-agent-messaging/specs/harness-plugins/spec.md
+//   - openspec/specs/harness-plugins/spec.md
 //     ("The same tools everywhere")
-//   - openspec/changes/add-agent-messaging/design.md
+//   - docs/design.md
 //     ("On each machine", "Wire format v1", "Friend states")
 // Interface: work/issue-18-new-keys/interface.md sections 1-7.
 //

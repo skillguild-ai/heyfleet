@@ -1,0 +1,128 @@
+# secure-messages Specification
+
+## Purpose
+
+Defines the v1 wire format, X-Wing and AES-256-GCM sealing, dual Ed25519 and ML-DSA-65 signatures, duplicate and lifetime checks, plain-text limits and Google account proof.
+
+## Requirements
+
+### Requirement: One exact wire format
+
+Every kind (card, hello, accept, rotate, notice) SHALL be encoded exactly as the v1 table in design.md says. Two encoders that follow it SHALL produce the same signed bytes. A notice SHALL carry, inside its signed bytes, the addressee's chat name (empty when none) and the reply-to address; the receiver SHALL refuse a notice whose chat name or reply-to breaks the address rule. The repo SHALL hold one byte fixture per kind, written by the test author from the table and not by the encoder.
+
+#### Scenario: Fixtures
+
+- **WHEN** the encoder builds each fixture's input
+- **THEN** its signed bytes SHALL equal the fixture byte for byte
+
+#### Scenario: Reply-to and chat name in the notice
+
+- **WHEN** a notice is sent to `kb/review` with reply-to `owner/mac-mini/codex/qa/home`
+- **THEN** its signed bytes SHALL carry the chat name `review` and that reply-to, and the receiver SHALL read both back
+
+#### Scenario: Malformed reply-to
+
+- **WHEN** a correctly signed notice arrives whose reply-to is not a well-formed address
+- **THEN** the receiver SHALL refuse it and log the refusal
+
+#### Scenario: Attribute order
+
+- **WHEN** Pub/Sub hands over the attributes in a different order
+- **THEN** the message SHALL still open, because the associated data uses the fixed order of design.md
+
+### Requirement: Only the receiver can read a message
+
+Every hello, accept, rotate and notice SHALL be sealed for its one receiver with X-Wing (X25519 + ML-KEM-768). Each message gets a fresh encapsulation, and the 32-byte shared secret serves as a single-use AES-256-GCM key, with the associated data of design.md. Google and every other identity SHALL see only sealed bytes plus three attributes: version, kind and receiver identity id.
+
+#### Scenario: Another identity's keys
+
+- **WHEN** an identity other than the receiver tries to open the sealed bytes
+- **THEN** opening SHALL fail
+
+#### Scenario: One changed byte
+
+- **WHEN** any byte of the sealed data or of the three attributes is changed
+- **THEN** opening SHALL fail
+
+#### Scenario: X-Wing conformance
+
+- **WHEN** the X-Wing code runs the decapsulation test vectors of draft-connolly-cfrg-xwing-kem-11 from their seeds
+- **THEN** every shared secret SHALL match the draft byte for byte, the combiner SHALL give the draft's output from the draft's component values, and a fresh encapsulation SHALL open with the matching key
+
+### Requirement: Every message is signed twice
+
+Every kind SHALL carry an Ed25519 signature and an ML-DSA-65 signature (context `agent-msg/1`) over the same signed bytes. A receiver SHALL accept a message only when both verify against the sender identity named inside the signed bytes. A card is checked against the keys it carries. A hello or accept is checked against the newest valid card of that sender, whose recomputed code must equal the signed sender code. A notice or rotate is checked against the keys pinned for that friend. The receiver identity id inside the signed bytes SHALL equal both the outer receiver attribute and the receiving identity.
+
+#### Scenario: One signature fails
+
+- **WHEN** a message's ML-DSA-65 signature verifies but its Ed25519 signature does not (and the other way round)
+- **THEN** the receiver SHALL refuse it and log the refusal
+
+#### Scenario: Sent to someone else
+
+- **WHEN** a correctly signed message names another receiver identity than the one that opened it
+- **THEN** the receiver SHALL refuse it
+
+### Requirement: No duplicates, nothing stale
+
+The mailroom SHALL store each message id at most once until its expiry, also across restarts and redeliveries. A message SHALL count as expired when the time is at or after its expiry. A message SHALL be refused when its lifetime is under 1 second or over 7 days, or, for a card, over 30 days. The default lifetime of a notice is 7 days.
+
+#### Scenario: Redelivered after it was read
+
+- **WHEN** Pub/Sub delivers a notice again after a chat has read it
+- **THEN** the mailroom SHALL acknowledge it and SHALL NOT show it or hint about it again
+
+#### Scenario: Expired on arrival
+
+- **WHEN** a notice arrives at or after its expiry
+- **THEN** it SHALL be logged, acknowledged and dropped, and SHALL never reach a chat
+
+### Requirement: Plain, short text only
+
+Only notice bodies carry text. The sender SHALL clean the body before signing. Cleaning removes control characters other than newline, plus zero-width characters, direction controls, byte-order marks, variation selectors and tag characters. A body longer than 500 Unicode code points after cleaning SHALL be refused. The chat name and the reply-to are addresses, held to the address rule, and do not count toward the 500. The receiver SHALL verify the signed bytes first, then run the same cleaning. When the result differs from the signed body or is longer than 500 code points, the receiver SHALL refuse the notice and log it.
+
+#### Scenario: 500 and 501
+
+- **WHEN** an agent sends exactly 500 code points, and then 501
+- **THEN** the first SHALL be published and the second refused with "too long: put it in an issue and send the link"
+
+#### Scenario: Hidden characters
+
+- **WHEN** an agent sends a body with zero-width characters or Unicode tag characters
+- **THEN** the published body SHALL have them removed
+
+### Requirement: The sending Google account is logged, and checked where Google can
+
+Each message SHALL carry the sender's Google account as a signed label. A sender that publishes as a robot (service) account SHALL also attach a Google ID token. Its audience is `msg:` followed by the lowercase hex SHA-256 of the signed bytes. The receiver SHALL record exactly one of:
+
+- "verified by Google": Google's signature, issuer `https://accounts.google.com`, the audience, the time window, a verified email, and that email equal to the signed label all check out;
+- "late, not checked": the token's time window or Google's key is gone;
+- "token did not match": a check failed;
+- "label only": no token.
+
+No outcome SHALL by itself refuse a notice from a friend. Both ends SHALL log every message sent or received (time, id, kind, from, to, account, outcome, result), never a body and never a token. A changed account SHALL only be logged.
+
+#### Scenario: Robot account within the hour
+
+- **WHEN** a notice sent as a robot account arrives within the token's hour
+- **THEN** the receiver's log SHALL show that account as "verified by Google"
+
+#### Scenario: Token from another message
+
+- **WHEN** a token made for one message is attached to another
+- **THEN** the log SHALL show "token did not match" and the notice SHALL still be delivered
+
+#### Scenario: Next-day delivery
+
+- **WHEN** a robot-account notice is opened the next day
+- **THEN** the log SHALL show "late, not checked"
+
+#### Scenario: Account changes
+
+- **WHEN** a friend that used account X sends with account Y
+- **THEN** the notice SHALL be delivered and the log SHALL show "account changed from X to Y"
+
+#### Scenario: Reminder at friend add
+
+- **WHEN** the owner adds a friend
+- **THEN** the reply SHALL show the account named on that friend's card

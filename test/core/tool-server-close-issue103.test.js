@@ -2,7 +2,7 @@
 // a tool call is still running (shared by core, Claude Code, Codex and
 // Copilot).
 //
-// Spec (openspec/changes/add-agent-messaging/design.md):
+// Spec (docs/design.md):
 // - Tool server close: when stdin ends, start no new wake, stop the mailroom
 //   and release the lease at once, then wait for running tool calls with the
 //   store still open; a `send` still pending in the outbox is published by the

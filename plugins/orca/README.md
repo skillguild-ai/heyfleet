@@ -1,7 +1,7 @@
 # agent-msg plugin: orca
 
-The Orca plugin of agent-msg (issue 17; spec `openspec/changes/add-agent-messaging/`,
-harness-plugins "Orca plugin is Orca's mailroom"; design.md, the Orca row of the wake table and
+The Orca plugin of agent-msg (issue 17; spec `openspec/specs/harness-plugins/spec.md`,
+"Orca plugin is Orca's mailroom"; `docs/design.md`, the Orca row of the wake table and
 "Each plugin"). It carries notices between Orca and the other harnesses only: Orca bots talk to
 each other by Orca mail.
 

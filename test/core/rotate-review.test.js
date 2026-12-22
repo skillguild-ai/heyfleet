@@ -2,9 +2,9 @@
 // Review findings: work/issue-18-new-keys/review-pr-54.md
 // Public interface: work/issue-18-new-keys/interface-review.md
 // Spec:
-//   - openspec/changes/add-agent-messaging/specs/identity-and-friends/spec.md
+//   - openspec/specs/identity-and-friends/spec.md
 //     ("New keys keep the same inbox", "Private keys stay inside the mailroom's code")
-//   - openspec/changes/add-agent-messaging/design.md
+//   - docs/design.md
 //
 // All temp folders live under scratch(t) (<repo>/.tmp). Every worker is stopped
 // when its test ends.

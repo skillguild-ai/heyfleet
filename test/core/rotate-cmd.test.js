@@ -1,11 +1,11 @@
 // Tests for issue 18 (18.1): core/rotate.js, core/cli.js (`agent-msg rotate`),
 // and the end-to-end two-tool-server live rotation flow without restart.
 // Spec:
-//   - openspec/changes/add-agent-messaging/specs/identity-and-friends/spec.md
+//   - openspec/specs/identity-and-friends/spec.md
 //     ("New keys keep the same inbox", "Private keys stay inside the mailroom's code")
-//   - openspec/changes/add-agent-messaging/specs/harness-plugins/spec.md
+//   - openspec/specs/harness-plugins/spec.md
 //     ("Setup and doctor", "The same tools everywhere")
-//   - openspec/changes/add-agent-messaging/design.md
+//   - docs/design.md
 //     ("On each machine", "Friend states")
 // Interface: work/issue-18-new-keys/interface.md sections 8 and 9.
 //

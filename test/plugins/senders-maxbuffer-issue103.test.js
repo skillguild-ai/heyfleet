@@ -8,7 +8,7 @@
 //   claims in `announced` (and the wake hold in Codex/Copilot) and the notice
 //   is announced at most once per chat while staying unread for inbox.
 //
-// Spec: openspec/changes/add-agent-messaging/design.md (wake table normative
+// Spec: docs/design.md (wake table normative
 //   rules): "An attempt whose delivery is uncertain (a timeout, or a crash
 //   between the send and its record) keeps its claim, so the notice is
 //   announced at most once per chat; it stays unread and shows at the next

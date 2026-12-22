@@ -6,12 +6,11 @@ context: |
   layer only says "done, see issue #12" and the like.
   Owner's three rules: safe (nobody else can read the messages), simple (as few parts as
   possible), notices only.
-  Harnesses: Claude Code, Codex, Orca and Antigravity. Desktop apps first; the command-line tools too
-  where they can.
+  Harnesses: Claude Code, Codex, Orca, Antigravity and GitHub Copilot. Desktop apps only;
+  off in the command line and in Orca's chats of the other harnesses.
   Road: Google Cloud Pub/Sub only, also between two chats on the same machine.
   Tech stack: Node.js 26, ESM, Node's built-in crypto, no third-party runtime packages.
   Google access through the gcloud command-line tool.
-  The owner's own words for each decision: work/study/decisions.md in shop-helper's folder.
 
 rules:
   specs:
@@ -21,6 +20,6 @@ rules:
     - Give the source and date of every outside fact; mark what was tested here and what was only read.
     - Name what was dropped and why.
   tasks:
-    - Each numbered group is one GitHub issue, small enough for one developer and one review.
+    - One change folder for one GitHub issue, small enough for one developer and one review.
     - Tests come first and come from another author than the code.
     - A test that needs Google uses the real project my-gcp-project with throwaway topics and deletes them.

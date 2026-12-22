@@ -7,8 +7,8 @@
 //     that traps SIGTERM and exits 0 after the timeout resolves 'unknown'
 //     near timeoutMs and never counts as delivered.
 //
-// Spec: openspec/changes/add-agent-messaging/design.md (mailroom lease and
-//   wake table) and specs/harness-plugins/spec.md ("Antigravity plugin in the
+// Spec: docs/design.md (mailroom lease and
+//   wake table) and openspec/specs/harness-plugins/spec.md ("Antigravity plugin in the
 //   desktop app only"). Pattern: test/plugins/copilot/waker.test.js.
 //
 // Node 26 built-ins only; all scratch files stay under <repo>/.tmp via
