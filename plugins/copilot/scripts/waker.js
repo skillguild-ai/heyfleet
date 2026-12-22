@@ -39,8 +39,9 @@ import { promisify } from 'node:util';
 import { attemptCount, hintText, listUnread, recordAttempt } from '../core/notices.js';
 import { LEASE_LOST, leaseLostError } from '../core/lease.js';
 import { chatIdentity, currentFallback } from '../core/chats.js';
+import { APP_EXECUTABLE } from './gate.js';
 
-export const APP_EXECUTABLE = '/Applications/GitHub Copilot.app/Contents/MacOS/github';
+export { APP_EXECUTABLE };
 
 const CHANNEL = 'send';
 const HOLD_MS = 15 * 60 * 1000;

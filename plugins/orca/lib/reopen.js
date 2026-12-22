@@ -15,7 +15,7 @@ import os from 'node:os';
 import path from 'node:path';
 import { agentMsgDir, IDENTITY_FILE } from '../core/identity.js';
 import { openStore, inTransaction } from '../core/store.js';
-import { HOME } from '../core/chats.js';
+import { HOME, readClaudeWaiter, readClaudeChat } from '../core/chats.js';
 
 export const CLAUDE_BUNDLE = 'com.anthropic.claudefordesktop';
 export const IDLE_MS = 600_000;
@@ -27,9 +27,6 @@ export const RETRY_MS = 3_600_000;
 // write and the open (a pass suspended with the Mac, for example).
 export const STALE_MS = 30_000;
 export const REOPEN_KEY = (local) => `claude-code/reopen/${local}`;
-// Written by the Claude Code plugin (plugins/claude-code/lib/plugin.js).
-const WAITER_KEY = (chat) => `claude-code/waiter/${chat}`;
-const CHAT_KEY = (chat) => `claude-code/chat/${chat}`;
 const LINK = (local) => `claude://code/continue?session=${local}`;
 
 export function pidAlive(pid) {
@@ -105,10 +102,10 @@ function readRecords(folder) {
 
 // Per-chat checks 1, 2 and 6 read only the store.
 function stopped(store, chat, isAlive) {
-  const waiter = readJson(store.getState(WAITER_KEY(chat)));
-  if (isObject(waiter) && Number.isInteger(waiter.pid) && isAlive(waiter.pid)) return 'a live waiter';
-  const proc = readJson(store.getState(CHAT_KEY(chat)));
-  if (!isObject(proc) || !Number.isInteger(proc.pid)) return 'no process recorded';
+  const waiter = readClaudeWaiter(store, chat);
+  if (waiter && isAlive(waiter.pid)) return 'a live waiter';
+  const proc = readClaudeChat(store, chat);
+  if (!proc) return 'no process recorded';
   if (isAlive(proc.pid)) return 'its process is alive';
   return null;
 }
@@ -141,7 +138,7 @@ function checkChat(store, row, records, { isAlive, now, hour = true }) {
   const [record] = matches;
   const local = record.sessionId;
   if (typeof local !== 'string' || !/^local_[A-Za-z0-9-]+$/.test(local)) return { why: 'app record without a local id' };
-  const proc = readJson(store.getState(CHAT_KEY(chat)));
+  const proc = readClaudeChat(store, chat);
   if (typeof proc?.local === 'string' && proc.local !== local) return { why: 'ids changed (another local id)' };
   if (record.isArchived !== false) return { why: 'archived' };
   if (record.interruptedByQuitAt !== undefined && record.interruptedByQuitAt !== null) return { why: 'a turn cut short by a quit' };
@@ -203,8 +200,8 @@ export async function runPass({
           note = `screen: front ${shown ?? 'none'}${wasHidden ? ', Claude hidden again' : ''}`;
         }
       }
-      const proc = readJson(store.getState(CHAT_KEY(chat)));
-      const back = Number.isInteger(proc?.pid) && proc.pid !== oldPid && isAlive(proc.pid);
+      const proc = readClaudeChat(store, chat);
+      const back = proc !== null && proc.pid !== oldPid && isAlive(proc.pid);
       log(`agent-msg reopen: opened ${chat} (${local}); process ${back ? 'came back' : 'not back'} within 15 s; ${note}`);
       return { opened: { chat, local }, reason: 'reopened' };
     };
@@ -295,7 +292,7 @@ export async function runPass({
         const final = checkChat(store, { ...row }, readRecords(start.folder), { isAlive, now: now(), hour: false });
         if (final.why) return { why: final.why };
         if (final.local !== local) return { why: 'its local id changed' };
-        const oldPid = readJson(store.getState(CHAT_KEY(chat)))?.pid;
+        const oldPid = readClaudeChat(store, chat)?.pid;
         const idle = await idleMs();
         if (typeof idle !== 'number' || !(idle >= IDLE_MS)) return { why: 'the Mac is in use' };
         const at = now();

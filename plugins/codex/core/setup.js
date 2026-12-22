@@ -51,7 +51,7 @@ import {
   restartAdvice,
 } from './pubsub.js';
 import { openStore } from './store.js';
-import { Lease } from './lease.js';
+import { Lease, DEFAULT_TAKEOVER_MS } from './lease.js';
 import {
   cardKeys,
   directorySubscription,
@@ -78,7 +78,6 @@ const PROBE = 'agent-msg-setup-check';
 const NEED_NODE = 26;
 const FALLBACK_QUESTION = 'Which name receives notices that match no one? [main] ';
 const ID_TEXT = /^[a-z2-7]{26}$/;
-const LEASE_TAKEOVER_MS = 45_000; // as core/lease.js: a heartbeat older than this is a stopped mailroom
 const LOGIN = 'run: gcloud auth login';
 export const BUNDLED_CODEX_PATHS = Object.freeze([
   '/Applications/ChatGPT.app/Contents/Resources/codex-cli/bin/codex',
@@ -786,7 +785,7 @@ export async function setup(options = {}) {
       if (waited + leasePollMs > leaseWaitMs) {
         return stopped(
           `setup is not finished: the card is not published. Another process holds the mailroom lease ` +
-            `(a running mailroom, or one that stopped less than ${LEASE_TAKEOVER_MS / 1000} s ago) and did not ` +
+            `(a running mailroom, or one that stopped less than ${DEFAULT_TAKEOVER_MS / 1000} s ago) and did not ` +
             `publish this card while setup waited: ${hasRetryFlags ? `${retry} again` : 'run setup again'}.`,
         );
       }
@@ -1007,7 +1006,7 @@ async function doctorOne(harness, deps) {
       let running = false;
       try {
         const row = db.prepare('SELECT holder, heartbeat FROM lease WHERE one = 1').get();
-        running = Boolean(row?.holder) && at - row.heartbeat < LEASE_TAKEOVER_MS;
+        running = Boolean(row?.holder) && at - row.heartbeat < DEFAULT_TAKEOVER_MS;
       } catch {
         running = false;
       }

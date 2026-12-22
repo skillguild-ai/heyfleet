@@ -136,3 +136,50 @@ export function redeemTicket(store, ticket, { now = Date.now() } = {}) {
     return row.chat_id;
   });
 }
+
+// State keys and records written by the Claude Code plugin and read by the
+// Orca plugin's reopener (design.md "Reopening a stopped Claude Code home
+// chat when the Mac is idle"). Stored format is unchanged:
+// - claude-code/waiter/<chat>: { pid, until }
+// - claude-code/chat/<chat>:   { pid, local }
+export const CLAUDE_WAITER_KEY = (chat) => `claude-code/waiter/${chat}`;
+export const CLAUDE_CHAT_KEY = (chat) => `claude-code/chat/${chat}`;
+
+function readStateObject(store, key) {
+  const raw = store.getState(key);
+  if (typeof raw !== 'string') return null;
+  try {
+    const value = JSON.parse(raw);
+    return value !== null && typeof value === 'object' && !Array.isArray(value) ? value : null;
+  } catch {
+    return null;
+  }
+}
+
+export function readClaudeWaiter(store, chat) {
+  const record = readStateObject(store, CLAUDE_WAITER_KEY(chat));
+  if (!record || !Number.isInteger(record.pid)) return null;
+  return { pid: record.pid, until: Number.isFinite(record.until) ? record.until : null };
+}
+
+export function writeClaudeWaiter(store, chat, { pid, until }) {
+  store.setState(CLAUDE_WAITER_KEY(chat), JSON.stringify({ pid, until }));
+}
+
+export function clearClaudeWaiter(store, chat, pid) {
+  const record = readClaudeWaiter(store, chat);
+  if (record?.pid === pid) store.db.prepare('DELETE FROM state WHERE key = ?').run(CLAUDE_WAITER_KEY(chat));
+}
+
+export function readClaudeChat(store, chat) {
+  const record = readStateObject(store, CLAUDE_CHAT_KEY(chat));
+  if (!record || !Number.isInteger(record.pid)) return null;
+  return { pid: record.pid, local: typeof record.local === 'string' ? record.local : null };
+}
+
+export function writeClaudeChat(store, chat, { pid, local = null }) {
+  store.setState(
+    CLAUDE_CHAT_KEY(chat),
+    JSON.stringify({ pid, local: typeof local === 'string' && local !== '' ? local : null }),
+  );
+}

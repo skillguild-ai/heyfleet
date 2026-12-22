@@ -25,13 +25,22 @@ import path from 'node:path';
 import { agentMsgDir, IDENTITY_FILE } from '../core/identity.js';
 import { openStore, inTransaction } from '../core/store.js';
 import { claimAnnouncements } from '../core/notices.js';
-import { chatIdentity as heldBy, issueTicket, readFallback, HOME } from '../core/chats.js';
-import { startToolServer } from '../core/tool-server.js';
+import {
+  chatIdentity as heldBy,
+  issueTicket,
+  readFallback,
+  HOME,
+  CLAUDE_CHAT_KEY,
+  readClaudeWaiter,
+  writeClaudeWaiter,
+  clearClaudeWaiter,
+  writeClaudeChat,
+} from '../core/chats.js';
+import { startToolServer, packageVersion } from '../core/tool-server.js';
 import { serveMcp } from '../core/mcp.js';
 
 export const HARNESS = 'claude-code';
 const SQLITE_BUSY = 5;
-const WAITER_KEY = (chat) => `claude-code/waiter/${chat}`;
 // A live waiter whose lifetime ends within this time may still end without
 // waking the chat (a busy last look), so a new Stop waits for it (issue 63).
 // One further past its end than this has outlived the hook's time limit, so
@@ -42,7 +51,7 @@ const BUSY = Symbol('busy');
 // chat with an identity (task 31.2): { pid: the hook's parent, local: the
 // app's local chat id from CLAUDE_CODE_HOST_SESSION_ID, or null }. The Orca
 // plugin's reopener reads it to tell a stopped home chat.
-export const CHAT_KEY = (chat) => `claude-code/chat/${chat}`;
+export { CLAUDE_CHAT_KEY as CHAT_KEY };
 // The fixed line of the home chat's daily renewal (task 25.1). The chat
 // shows it as the Stop hook's message; it names no bot, count or notice.
 // The turn may also carry the unread hint (its UserPromptSubmit runs), so
@@ -90,14 +99,6 @@ function withStore(home, fn) {
   }
 }
 
-function readJson(text) {
-  try {
-    return JSON.parse(text);
-  } catch {
-    return null;
-  }
-}
-
 function chatOf(input) {
   const chat = input?.session_id;
   return typeof chat === 'string' && chat !== '' ? chat : null;
@@ -108,8 +109,7 @@ function chatOf(input) {
 function recordProcess(store, { chat, env, parentPid }) {
   if (!Number.isInteger(parentPid) || parentPid <= 0) return;
   if (!heldBy(store, chat)) return;
-  const local = env?.CLAUDE_CODE_HOST_SESSION_ID;
-  store.setState(CHAT_KEY(chat), JSON.stringify({ pid: parentPid, local: typeof local === 'string' && local !== '' ? local : null }));
+  writeClaudeChat(store, chat, { pid: parentPid, local: env?.CLAUDE_CODE_HOST_SESSION_ID });
 }
 
 // fn(), or `busy` when the store stayed write-locked for the whole busy timeout.
@@ -126,7 +126,7 @@ const clockOf = (now) => (typeof now === 'function' ? now : typeof now === 'numb
 
 export async function runToolServer({ env, home, input, output, parentPid, serverPid, ...rest } = {}) {
   if (!pluginOn(env)) {
-    const served = serveMcp({ input, output, server: { name: 'agent-msg', version: '0.0.0' }, tools: [] });
+    const served = serveMcp({ input, output, server: { name: 'agent-msg', version: packageVersion() }, tools: [] });
     return { on: false, closed: served.closed };
   }
   const server = await startToolServer({ ...rest, harness: HARNESS, home, input, output });
@@ -218,7 +218,6 @@ export async function waiter({
     if (!signal?.aborted && Date.now() < deadline) store = open();
   }
   if (!store || store === BUSY) return quiet;
-  const key = WAITER_KEY(chat);
   const clock = clockOf(now);
   try {
     // One waiter per chat: arm only when no live waiter is recorded. A live
@@ -236,12 +235,12 @@ export async function waiter({
             if (retry && !isAlive(parentPid)) return 'no';
             if (!heldBy(store, chat)) return 'no';
             recordProcess(store, { chat, env, parentPid });
-            const record = readJson(store.getState(key));
+            const record = readClaudeWaiter(store, chat);
             if (record && record.pid !== selfPid && isAlive(record.pid)) {
               const left = Number.isFinite(record.until) ? record.until - Date.now() : NaN;
               return Math.abs(left) <= ENDING_MS ? 'wait' : 'no';
             }
-            store.setState(key, JSON.stringify({ pid: selfPid, until: deadline }));
+            writeClaudeWaiter(store, chat, { pid: selfPid, until: deadline });
             return 'armed';
           }),
         'wait',
@@ -256,10 +255,7 @@ export async function waiter({
     // transaction, so no further write lock stands between the check and
     // the result (review of PR 55).
     let cleared = false;
-    const clearOwn = () => {
-      const record = readJson(store.getState(key));
-      if (record?.pid === selfPid) store.db.prepare('DELETE FROM state WHERE key = ?').run(key);
-    };
+    const clearOwn = () => clearClaudeWaiter(store, chat, selfPid);
     try {
       // One short transaction per look: the chat's process, its identity
       // and the claim, all under the same write lock. A wake-on claim also

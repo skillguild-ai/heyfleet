@@ -21,7 +21,7 @@
 
 import { setTimeout as delay } from 'node:timers/promises';
 import { performance } from 'node:perf_hooks';
-import { Lease, LEASE_LOST } from './lease.js';
+import { Lease, LEASE_LOST, DEFAULT_TAKEOVER_MS, DEFAULT_RENEW_MS } from './lease.js';
 import { bindPubSub } from './pinned.js';
 import { runInbox } from './receive.js';
 import { readDirectory, startCardRefresh, cardKeys } from './directory.js';
@@ -61,8 +61,8 @@ export function startMailroom({
   certs,
   clock = Date.now,
   holder,
-  takeoverMs = 45000,
-  renewMs = 15000,
+  takeoverMs = DEFAULT_TAKEOVER_MS,
+  renewMs = DEFAULT_RENEW_MS,
   acquireEveryMs = 15000,
   pollMs = 500,
   retryMs = 30000,

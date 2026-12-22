@@ -1,0 +1,902 @@
+// Independent acceptance tests for issue 149 (one source for duplicated values
+// and setup). Written from issue.md and interface.md only.
+
+import { test, describe } from 'node:test';
+import assert from 'node:assert/strict';
+import fs from 'node:fs';
+import os from 'node:os';
+import path from 'node:path';
+import { spawnSync } from 'node:child_process';
+import { fileURLToPath, pathToFileURL } from 'node:url';
+
+import { build } from '../scripts/build.js';
+import * as toolServer from '../core/tool-server.js';
+import * as pubsubMod from '../core/pubsub.js';
+import * as chats from '../core/chats.js';
+import * as lease from '../core/lease.js';
+import { openStore } from '../core/store.js';
+import { loadOrCreateIdentity, IDENTITY_FILE } from '../core/identity.js';
+import { idText } from '../core/friends.js';
+import { friendCode } from '../core/friend-code.js';
+import { makeCard, storeCard, recordPublishedCard, cardKeys } from '../core/directory.js';
+import { setChat, issueTicket } from '../core/chats.js';
+import { runToolServer as runClaudeToolServer, CHAT_KEY as CLAUDE_PLUGIN_CHAT_KEY } from '../plugins/claude-code/lib/plugin.js';
+import { startCodexToolServer } from '../plugins/codex/scripts/server.js';
+import { startCopilotToolServer } from '../plugins/copilot/scripts/server.js';
+import { startAntigravityToolServer } from '../plugins/antigravity/scripts/server.js';
+import { startAntigravityMailroom } from '../plugins/antigravity/sidecars/mailroom/main.js';
+import { startOrcaToolServer } from '../plugins/orca/bin/server.js';
+import { startOrcaMailroom } from '../plugins/orca/bin/mailroom.js';
+import * as copilotGate from '../plugins/copilot/scripts/gate.js';
+import * as copilotWaker from '../plugins/copilot/scripts/waker.js';
+import { mcpStreams, mcpClient } from './core/helpers/mcp-client.js';
+import { fakeGoogle } from './core/helpers/google.js';
+import { B, ACCOUNT_A, certs } from './core/helpers/messages.js';
+import { befriendOn, notices as noticeRows } from './core/helpers/peers.js';
+import { sleep, waitFor } from './core/helpers/procs.js';
+import { APP_LS } from './plugins/antigravity/helpers.js';
+
+const REPO_ROOT = fileURLToPath(new URL('..', import.meta.url));
+const BUILD_SCRIPT = path.join(REPO_ROOT, 'scripts', 'build.js');
+const CODEX_APP_BIN = '/Applications/ChatGPT.app/Contents/Resources/codex';
+const COPILOT_APP_BIN = '/Applications/GitHub Copilot.app/Contents/MacOS/github';
+const MANIFEST_REL_PATHS = ['plugin.json', '.claude-plugin/plugin.json', 'orca-plugin.json'];
+
+const TOKENS = {
+  async idToken() {
+    throw new Error('no live Google token in unit test');
+  },
+  async accessToken() {
+    throw new Error('no live Google token in unit test');
+  },
+};
+
+const readJson = (file) => JSON.parse(fs.readFileSync(file, 'utf8'));
+const PKG_VERSION = readJson(path.join(REPO_ROOT, 'package.json')).version;
+
+function makeTempDir(t, prefix = 'issue149-') {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), prefix));
+  t.after(() => fs.rmSync(dir, { recursive: true, force: true }));
+  return dir;
+}
+
+function writeTree(dir, files) {
+  for (const [rel, content] of Object.entries(files)) {
+    const full = path.join(dir, ...rel.split('/'));
+    fs.mkdirSync(path.dirname(full), { recursive: true });
+    fs.writeFileSync(full, content);
+  }
+}
+
+function readTree(dir) {
+  const out = {};
+  if (!fs.existsSync(dir)) return out;
+  const walk = (abs, rel) => {
+    for (const entry of fs.readdirSync(abs, { withFileTypes: true })) {
+      const childAbs = path.join(abs, entry.name);
+      const childRel = rel ? `${rel}/${entry.name}` : entry.name;
+      if (entry.isDirectory()) walk(childAbs, childRel);
+      else out[childRel] = fs.readFileSync(childAbs);
+    }
+  };
+  walk(dir, '');
+  return out;
+}
+
+function within(promise, ms, what) {
+  let timer;
+  return Promise.race([
+    Promise.resolve(promise).finally(() => clearTimeout(timer)),
+    new Promise((_, reject) => {
+      timer = setTimeout(() => reject(new Error(`${what} did not finish within ${ms} ms`)), ms);
+    }),
+  ]);
+}
+
+async function initServerVersion(t, startFn) {
+  const { input, output } = mcpStreams();
+  const client = mcpClient(input, output, { timeoutMs: 10_000 });
+  const server = await startFn({ input, output });
+  t.after(async () => {
+    client.end();
+    await within(server.closed, 5000, 'tool server closed').catch(() => {});
+  });
+  const reply = await client.initialize();
+  assert.equal(reply.error, undefined, `initialize error: ${JSON.stringify(reply.error)}`);
+  return { server, client, reply, version: reply.result?.serverInfo?.version };
+}
+
+// ============================================================ 1. Version sync & manifest agreement
+
+describe('Issue 149.1: version source in scripts/build.js and repo manifests', () => {
+  test('149.1a build(root) syncs package.json version into all plugin manifest shapes and .github/plugin/marketplace.json, idempotently, leaving core/ untouched', (t) => {
+    const root = makeTempDir(t, 'issue149-build-sync-');
+    writeTree(root, {
+      'package.json': `${JSON.stringify({ name: 'fixture', version: '2.3.4' }, null, 2)}\n`,
+      'core/index.js': 'export const ok = true;\n',
+      'plugins/p-root/plugin.json': `${JSON.stringify({ name: 'p-root', version: '0.1.0', description: 'root manifest' }, null, 2)}\n`,
+      'plugins/p-claude/.claude-plugin/plugin.json': `${JSON.stringify({ name: 'p-claude', version: '0.1.0', extra: { keep: 1 } }, null, 2)}\n`,
+      'plugins/p-orca/orca-plugin.json': `${JSON.stringify({ manifestVersion: 2, id: 'p-orca', version: '0.1.0' }, null, 2)}\n`,
+      'plugins/p-nomanifest/README.md': '# no manifest\n',
+      '.github/plugin/marketplace.json': `${JSON.stringify({
+        name: 'fixture-market',
+        owner: { name: 'owner' },
+        metadata: { description: 'desc', version: '0.1.0' },
+        plugins: [
+          { name: 'a', version: '0.1.0', source: './plugins/p-root' },
+          { name: 'b', version: '0.0.1', source: './plugins/p-orca' },
+        ],
+      }, null, 2)}\n`,
+    });
+
+    const coreBefore = readTree(path.join(root, 'core'));
+    build(root);
+
+    // Every plugin manifest is synced with 2-space indent and trailing newline.
+    for (const [rel, expectedExtra] of [
+      ['plugins/p-root/plugin.json', { name: 'p-root', description: 'root manifest' }],
+      ['plugins/p-claude/.claude-plugin/plugin.json', { name: 'p-claude', extra: { keep: 1 } }],
+      ['plugins/p-orca/orca-plugin.json', { manifestVersion: 2, id: 'p-orca' }],
+    ]) {
+      const raw = fs.readFileSync(path.join(root, rel), 'utf8');
+      assert.ok(raw.endsWith('\n'), `${rel}: trailing newline`);
+      const parsed = JSON.parse(raw);
+      assert.equal(parsed.version, '2.3.4', `${rel}: version synced`);
+      assert.equal(raw, `${JSON.stringify(parsed, null, 2)}\n`, `${rel}: 2-space formatted JSON`);
+      for (const [k, v] of Object.entries(expectedExtra)) {
+        assert.deepEqual(parsed[k], v, `${rel}: preserves ${k}`);
+      }
+    }
+
+    // Plugin without manifest still got core/ and did not gain a manifest.
+    assert.deepEqual(readTree(path.join(root, 'plugins/p-nomanifest/core')), coreBefore);
+    for (const rel of MANIFEST_REL_PATHS) {
+      assert.equal(fs.existsSync(path.join(root, 'plugins/p-nomanifest', rel)), false);
+    }
+
+    // Marketplace metadata.version and every plugins[*].version are synced.
+    const marketRaw = fs.readFileSync(path.join(root, '.github/plugin/marketplace.json'), 'utf8');
+    assert.ok(marketRaw.endsWith('\n'), 'marketplace.json: trailing newline');
+    const market = JSON.parse(marketRaw);
+    assert.equal(market.metadata.version, '2.3.4');
+    assert.deepEqual(market.plugins.map((p) => p.version), ['2.3.4', '2.3.4']);
+    assert.equal(market.plugins[0].source, './plugins/p-root');
+    assert.equal(marketRaw, `${JSON.stringify(market, null, 2)}\n`, 'marketplace.json: 2-space formatted JSON');
+
+    // core/ is untouched.
+    assert.deepEqual(readTree(path.join(root, 'core')), coreBefore);
+
+    // Idempotent: second run produces identical tree.
+    const afterFirst = readTree(root);
+    build(root);
+    assert.deepEqual(readTree(root), afterFirst);
+  });
+
+  test('149.1b build(root) and CLI throw before modifying any manifest or plugin on invalid/missing package.json version or missing core/', (t) => {
+    const cases = [
+      ['invalid JSON in package.json', '{ not json', true],
+      ['missing version in package.json', '{"name":"x"}\n', true],
+      ['empty version in package.json', '{"name":"x","version":""}\n', true],
+      ['whitespace version in package.json', '{"name":"x","version":"   "}\n', true],
+      ['non-string version in package.json', '{"name":"x","version":123}\n', true],
+      ['missing core/ with valid package.json', '{"name":"x","version":"9.9.9"}\n', false],
+    ];
+
+    for (const [label, pkgText, withCore] of cases) {
+      const root = makeTempDir(t, 'issue149-build-err-');
+      const files = {
+        'package.json': pkgText,
+        'plugins/alpha/plugin.json': '{"name":"alpha","version":"0.1.0"}\n',
+        'plugins/alpha/core/old.js': 'old\n',
+        'plugins/beta/.claude-plugin/plugin.json': '{"name":"beta","version":"0.1.0"}\n',
+        'plugins/gamma/orca-plugin.json': '{"id":"gamma","version":"0.1.0"}\n',
+        '.github/plugin/marketplace.json': '{"metadata":{"version":"0.1.0"},"plugins":[{"name":"alpha","version":"0.1.0"}]}\n',
+      };
+      if (withCore) files['core/index.js'] = 'export const x = 1;\n';
+      writeTree(root, files);
+
+      const before = readTree(root);
+      assert.throws(() => build(root), Error, `${label}: build() must throw`);
+      assert.deepEqual(readTree(root), before, `${label}: build() must not modify any file`);
+
+      const cli = spawnSync(process.execPath, [BUILD_SCRIPT, root], { encoding: 'utf8' });
+      assert.notEqual(cli.status, 0, `${label}: CLI must exit non-zero`);
+      assert.deepEqual(readTree(root), before, `${label}: CLI must not modify any file`);
+    }
+  });
+
+  test('149.1c repo manifest version agreement: every plugin under plugins/ and .github/plugin/marketplace.json match package.json', () => {
+    assert.equal(typeof PKG_VERSION, 'string');
+    assert.ok(PKG_VERSION.trim().length > 0 && PKG_VERSION !== '0.0.0', `package.json version must be real, got ${PKG_VERSION}`);
+
+    const pluginsDir = path.join(REPO_ROOT, 'plugins');
+    const pluginDirs = fs
+      .readdirSync(pluginsDir, { withFileTypes: true })
+      .filter((e) => e.isDirectory())
+      .map((e) => e.name)
+      .sort();
+    assert.ok(pluginDirs.length > 0, 'plugins/ must contain plugin directories');
+
+    for (const name of pluginDirs) {
+      const found = MANIFEST_REL_PATHS.filter((rel) => fs.existsSync(path.join(pluginsDir, name, rel)));
+      assert.equal(found.length, 1, `plugins/${name} must have exactly one manifest among ${MANIFEST_REL_PATHS.join(', ')}, found: ${found.join(', ')}`);
+      const manifest = readJson(path.join(pluginsDir, name, found[0]));
+      assert.equal(manifest.version, PKG_VERSION, `plugins/${name}/${found[0]} version must equal package.json (${PKG_VERSION})`);
+    }
+
+    const market = readJson(path.join(REPO_ROOT, '.github/plugin/marketplace.json'));
+    assert.equal(market.metadata?.version, PKG_VERSION, 'marketplace.json metadata.version must equal package.json');
+    assert.ok(Array.isArray(market.plugins) && market.plugins.length > 0, 'marketplace.json plugins must be non-empty');
+    for (const entry of market.plugins) {
+      assert.equal(entry.version, PKG_VERSION, `marketplace.json plugin ${entry.name} version must equal package.json`);
+    }
+  });
+});
+
+// ============================================================ 2. Tool server MCP initialize version
+
+describe('Issue 149.2: all five tool servers report manifest/package version on initialize', () => {
+  test('149.2a all five tool servers in-repo report package.json version (ON and OFF where gated)', async (t) => {
+    const emptyHome = makeTempDir(t, 'issue149-empty-home-');
+    const fakeOrca = async () => ({ ok: true, result: { worktrees: [] } });
+
+    const cases = [
+      ['claude-code ON', ({ input, output }) => runClaudeToolServer({ env: { CLAUDE_CODE_ENTRYPOINT: 'claude-desktop' }, home: emptyHome, input, output })],
+      ['claude-code OFF', ({ input, output }) => runClaudeToolServer({ env: {}, home: emptyHome, input, output })],
+      ['codex ON', ({ input, output }) => startCodexToolServer({ env: {}, parentExecutable: CODEX_APP_BIN, home: emptyHome, input, output })],
+      ['codex OFF', ({ input, output }) => startCodexToolServer({ env: {}, parentExecutable: '/usr/bin/node', home: emptyHome, input, output })],
+      ['copilot ON', ({ input, output }) => startCopilotToolServer({ env: {}, gate: () => true, home: emptyHome, input, output })],
+      ['copilot OFF', ({ input, output }) => startCopilotToolServer({ env: {}, gate: () => false, home: emptyHome, input, output })],
+      ['antigravity ON', ({ input, output }) => startAntigravityToolServer({ env: {}, parentExecutable: APP_LS, home: emptyHome, input, output })],
+      ['antigravity OFF', ({ input, output }) => startAntigravityToolServer({ env: {}, parentExecutable: '/usr/bin/node', home: emptyHome, input, output })],
+      ['orca ON', ({ input, output }) => startOrcaToolServer({ env: { PATH: '/usr/bin:/bin' }, home: emptyHome, orca: fakeOrca, input, output })],
+    ];
+
+    for (const [label, startFn] of cases) {
+      await t.test(label, async (st) => {
+        const { version } = await initServerVersion(st, startFn);
+        assert.notEqual(version, '0.0.0', `${label}: must not report 0.0.0`);
+        assert.equal(version, PKG_VERSION, `${label}: serverInfo.version must match package.json`);
+      });
+    }
+  });
+
+  test('149.2b isolated standalone copies of all five plugins (no package.json beside or above) report their own manifest version', async (t) => {
+    const emptyHome = makeTempDir(t, 'issue149-isolated-home-');
+    const fakeOrca = async () => ({ ok: true, result: { worktrees: [] } });
+    const SENTINEL = '9.8.7-standalone';
+
+    const specs = [
+      {
+        name: 'claude-code',
+        manifestRel: '.claude-plugin/plugin.json',
+        entryRel: 'lib/plugin.js',
+        exportName: 'runToolServer',
+        modes: [
+          ['ON', (fn, io) => fn({ env: { CLAUDE_CODE_ENTRYPOINT: 'claude-desktop' }, home: emptyHome, ...io })],
+          ['OFF', (fn, io) => fn({ env: {}, home: emptyHome, ...io })],
+        ],
+      },
+      {
+        name: 'codex',
+        manifestRel: 'plugin.json',
+        entryRel: 'scripts/server.js',
+        exportName: 'startCodexToolServer',
+        modes: [
+          ['ON', (fn, io) => fn({ env: {}, parentExecutable: CODEX_APP_BIN, home: emptyHome, ...io })],
+          ['OFF', (fn, io) => fn({ env: {}, parentExecutable: '/usr/bin/node', home: emptyHome, ...io })],
+        ],
+      },
+      {
+        name: 'copilot',
+        manifestRel: 'plugin.json',
+        entryRel: 'scripts/server.js',
+        exportName: 'startCopilotToolServer',
+        modes: [
+          ['ON', (fn, io) => fn({ env: {}, gate: () => true, home: emptyHome, ...io })],
+          ['OFF', (fn, io) => fn({ env: {}, gate: () => false, home: emptyHome, ...io })],
+        ],
+      },
+      {
+        name: 'antigravity',
+        manifestRel: 'plugin.json',
+        entryRel: 'scripts/server.js',
+        exportName: 'startAntigravityToolServer',
+        modes: [
+          ['ON', (fn, io) => fn({ env: {}, parentExecutable: APP_LS, home: emptyHome, ...io })],
+          ['OFF', (fn, io) => fn({ env: {}, parentExecutable: '/usr/bin/node', home: emptyHome, ...io })],
+        ],
+      },
+      {
+        name: 'orca',
+        manifestRel: 'orca-plugin.json',
+        entryRel: 'bin/server.js',
+        exportName: 'startOrcaToolServer',
+        modes: [
+          ['ON', (fn, io) => fn({ env: { PATH: '/usr/bin:/bin' }, home: emptyHome, orca: fakeOrca, ...io })],
+        ],
+      },
+    ];
+
+    for (const spec of specs) {
+      await t.test(`standalone ${spec.name} (${spec.manifestRel})`, async (st) => {
+        const isoRoot = makeTempDir(st, `issue149-iso-${spec.name}-`);
+        const copyDir = path.join(isoRoot, spec.name);
+        fs.cpSync(path.join(REPO_ROOT, 'plugins', spec.name), copyDir, { recursive: true });
+
+        // Guard: no package.json inside copy or its parent directory.
+        assert.equal(fs.existsSync(path.join(copyDir, 'package.json')), false, 'copy must not have package.json');
+        assert.equal(fs.existsSync(path.join(isoRoot, 'package.json')), false, 'parent must not have package.json');
+
+        // Give the isolated copy a distinct version so we prove it reads its own manifest, not repo package.json or a hardcoded string.
+        const manifestFile = path.join(copyDir, spec.manifestRel);
+        const manifest = readJson(manifestFile);
+        manifest.version = SENTINEL;
+        fs.writeFileSync(manifestFile, `${JSON.stringify(manifest, null, 2)}\n`);
+
+        const mod = await import(pathToFileURL(path.join(copyDir, spec.entryRel)).href);
+        const fn = mod[spec.exportName];
+        assert.equal(typeof fn, 'function', `${spec.name}: exported ${spec.exportName}`);
+
+        for (const [modeLabel, invoke] of spec.modes) {
+          const { version } = await initServerVersion(st, (io) => invoke(fn, io));
+          assert.equal(version, SENTINEL, `standalone ${spec.name} (${modeLabel}): must report copied manifest version`);
+        }
+      });
+    }
+  });
+});
+
+// ============================================================ 3. core/tool-server.js shared setup helpers & main-parity behaviour
+
+describe('Issue 149.3: core/tool-server.js shared setup helpers and main-parity behaviour', () => {
+  test('149.3a core/tool-server.js exports STORE_FILE, ERROR_STATUSES, and packageVersion(baseUrl)', (t) => {
+    assert.equal(toolServer.STORE_FILE, 'store.db');
+    assert.ok(toolServer.ERROR_STATUSES instanceof Set, 'ERROR_STATUSES must be a Set');
+    assert.deepEqual([...toolServer.ERROR_STATUSES].sort(), ['not-sent', 'refused']);
+
+    assert.equal(typeof toolServer.packageVersion, 'function', 'packageVersion must be exported');
+    assert.equal(toolServer.packageVersion(), PKG_VERSION, 'default baseUrl reads repo package.json');
+
+    // Reads each supported manifest path relative to baseUrl (one level up from sub/mod.js).
+    for (const [rel, expected] of [
+      ['plugin.json', '4.1.0'],
+      ['.claude-plugin/plugin.json', '4.2.0'],
+      ['orca-plugin.json', '4.3.0'],
+      ['package.json', '4.4.0'],
+    ]) {
+      const root = makeTempDir(t, 'issue149-pkgver-');
+      writeTree(root, {
+        [rel]: `${JSON.stringify({ version: expected })}\n`,
+        'sub/mod.js': '// marker\n',
+      });
+      const baseUrl = pathToFileURL(path.join(root, 'sub/mod.js')).href;
+      assert.equal(toolServer.packageVersion(baseUrl), expected, `reads ../${rel}`);
+    }
+
+    // Skips invalid/empty manifest and falls through to a valid one.
+    const fallbackRoot = makeTempDir(t, 'issue149-pkgver-fb-');
+    writeTree(fallbackRoot, {
+      'plugin.json': '{"version":"   "}\n',
+      'orca-plugin.json': '{not json',
+      'package.json': '{"version":"5.0.0"}\n',
+      'sub/mod.js': '// marker\n',
+    });
+    assert.equal(
+      toolServer.packageVersion(pathToFileURL(path.join(fallbackRoot, 'sub/mod.js')).href),
+      '5.0.0',
+      'falls through invalid/empty manifests to next readable valid version',
+    );
+
+    // Returns '0.0.0' when no manifest has a valid non-empty string version.
+    const emptyRoot = makeTempDir(t, 'issue149-pkgver-none-');
+    writeTree(emptyRoot, { 'sub/mod.js': '// marker\n' });
+    assert.equal(toolServer.packageVersion(pathToFileURL(path.join(emptyRoot, 'sub/mod.js')).href), '0.0.0');
+  });
+
+  test('149.3b core/tool-server.js readSetupConfig(dir) and readSetup(dir) preserve config.robot ?? null and split identity loading', (t) => {
+    assert.equal(pubsubMod.normRobot, undefined, 'core/pubsub.js must not export normRobot');
+    assert.equal(typeof toolServer.readSetupConfig, 'function', 'readSetupConfig must be exported');
+    assert.equal(typeof toolServer.readSetup, 'function', 'readSetup must be exported');
+
+    // Missing directory or missing either file -> null for both.
+    const base = makeTempDir(t, 'issue149-readsetup-');
+    assert.equal(toolServer.readSetupConfig(path.join(base, 'absent')), null);
+    assert.equal(toolServer.readSetup(path.join(base, 'absent')), null);
+
+    const onlyId = path.join(base, 'only-id');
+    loadOrCreateIdentity(onlyId);
+    assert.equal(toolServer.readSetupConfig(onlyId), null, 'readSetupConfig: missing config.json -> null');
+    assert.equal(toolServer.readSetup(onlyId), null, 'readSetup: missing config.json -> null');
+
+    const onlyCfg = path.join(base, 'only-cfg');
+    fs.mkdirSync(onlyCfg, { recursive: true });
+    fs.writeFileSync(path.join(onlyCfg, 'config.json'), '{"v":1,"person":"owner","machine":"mac","project":"p","account":"a@b"}\n');
+    assert.equal(toolServer.readSetupConfig(onlyCfg), null, 'readSetupConfig: missing identity.json -> null');
+    assert.equal(toolServer.readSetup(onlyCfg), null, 'readSetup: missing identity.json -> null');
+
+    // Valid setup with real robot string.
+    const validRobot = path.join(base, 'valid-robot');
+    const created = loadOrCreateIdentity(validRobot);
+    const id = idText(created.id);
+    const robotEmail = 'mac-bot@proj.iam.gserviceaccount.com';
+    const cfg = { v: 1, harness: 'antigravity', person: 'owner', machine: 'mac-a', project: 'proj', account: ACCOUNT_A, robot: robotEmail };
+    fs.writeFileSync(path.join(validRobot, 'config.json'), `${JSON.stringify(cfg, null, 2)}\n`);
+
+    const setupCfg = toolServer.readSetupConfig(validRobot);
+    assert.deepEqual(setupCfg, { config: cfg, robot: robotEmail });
+
+    const setup = toolServer.readSetup(validRobot);
+    assert.ok(setup !== null && typeof setup === 'object');
+    assert.deepEqual(setup.config, cfg);
+    assert.equal(idText(setup.identity.id), id);
+    assert.equal(setup.robot, robotEmail);
+    assert.equal(setup.inboxSubscription, `inbox-${id}`);
+    assert.equal(setup.directorySubscription, `dir-${id}`);
+    assert.match(setup.inboxSubscription, /^inbox-[a-z2-7]{26}$/);
+    assert.match(setup.directorySubscription, /^dir-[a-z2-7]{26}$/);
+
+    // Preserves config.robot ?? null without normalizing "", blanks, or {} to null.
+    for (const [label, robotField, expectedRobot] of [
+      ['missing', undefined, null],
+      ['null', null, null],
+      ['empty string', '', ''],
+      ['whitespace only', '  \t\n ', '  \t\n '],
+      ['object', {}, {}],
+    ]) {
+      const dir = path.join(base, `robot-${label.replace(/\s+/g, '-')}`);
+      loadOrCreateIdentity(dir);
+      const c = { v: 1, person: 'owner', machine: 'mac-a', project: 'proj', account: ACCOUNT_A };
+      if (robotField !== undefined) c.robot = robotField;
+      fs.writeFileSync(path.join(dir, 'config.json'), `${JSON.stringify(c)}\n`);
+      assert.deepEqual(toolServer.readSetupConfig(dir).robot, expectedRobot, `readSetupConfig preserves robot (${label})`);
+      assert.deepEqual(toolServer.readSetup(dir).robot, expectedRobot, `readSetup preserves robot (${label})`);
+    }
+
+    // Damaged identity.json: readSetupConfig does NOT load identity.json; readSetup throws.
+    for (const [label, badContent] of [
+      ['truncated JSON', '{ truncated'],
+      ['missing key fields', '{"v":1}'],
+    ]) {
+      const dir = path.join(base, `bad-id-${label.replace(/\s+/g, '-')}`);
+      fs.mkdirSync(dir, { recursive: true });
+      fs.writeFileSync(path.join(dir, IDENTITY_FILE), badContent);
+      fs.writeFileSync(path.join(dir, 'config.json'), `${JSON.stringify(cfg)}\n`);
+      assert.deepEqual(
+        toolServer.readSetupConfig(dir),
+        { config: cfg, robot: robotEmail },
+        `readSetupConfig must not throw on damaged identity.json (${label})`,
+      );
+      assert.throws(() => toolServer.readSetup(dir), `readSetup must throw on damaged identity.json (${label})`);
+    }
+
+    // Damaged config.json throws in both.
+    const badCfgDir = path.join(base, 'bad-cfg');
+    loadOrCreateIdentity(badCfgDir);
+    fs.writeFileSync(path.join(badCfgDir, 'config.json'), '{ broken');
+    assert.throws(() => toolServer.readSetupConfig(badCfgDir), 'readSetupConfig throws on damaged config.json');
+    assert.throws(() => toolServer.readSetup(badCfgDir), 'readSetup throws on damaged config.json');
+  });
+
+  test('149.3c core/tool-server.js chatsLog(dir) appends newline-terminated lines with 0600 mode and swallows missing-dir errors', (t) => {
+    assert.equal(typeof toolServer.chatsLog, 'function', 'chatsLog must be exported');
+
+    const dir = makeTempDir(t, 'issue149-chatslog-');
+    const log = toolServer.chatsLog(dir);
+    assert.equal(typeof log, 'function');
+    log('2026-12-22T00:00:00.000Z kb/home moved from chat a to chat b');
+    log('second line');
+
+    const logFile = path.join(dir, 'chats.log');
+    assert.equal(
+      fs.readFileSync(logFile, 'utf8'),
+      '2026-12-22T00:00:00.000Z kb/home moved from chat a to chat b\nsecond line\n',
+    );
+    if (process.platform !== 'win32') {
+      assert.equal(fs.statSync(logFile).mode & 0o777, 0o600, 'chats.log mode must be 0600 on POSIX');
+    }
+
+    const missingDir = path.join(dir, 'does-not-exist');
+    const missingLog = toolServer.chatsLog(missingDir);
+    assert.doesNotThrow(() => missingLog('ignored'));
+    assert.equal(fs.existsSync(missingDir), false, 'must not create missing dir');
+  });
+
+  test('149.3d open server/mailroom stops (standby) when config.robot changes from null to "", blanks, or {} across all five harnesses', { timeout: 30_000, concurrency: true }, async (t) => {
+    const PROJECT = 'agent-msg-test';
+    const B_KB = 'owner/mac-b/codex/kb';
+    const FAST = { takeoverMs: 300, renewMs: 50, acquireEveryMs: 30, pollMs: 20, retryMs: 80, minEmptyGapMs: 10 };
+    const leaseHolder = (store) => store.db.prepare('SELECT holder FROM lease WHERE one = 1').get()?.holder ?? null;
+
+    function setupHarnessHome(st, harness) {
+      const home = makeTempDir(st, `issue149-robot-${harness}-`);
+      const dir = path.join(home, '.agent-msg', harness);
+      const identity = loadOrCreateIdentity(dir);
+      const id = idText(identity.id);
+      const address = `owner/mac-a/${harness}`;
+      const code = friendCode({ id: identity.id, ...cardKeys(identity) });
+      const config = {
+        v: 1,
+        harness,
+        person: 'owner',
+        machine: 'mac-a',
+        project: PROJECT,
+        account: ACCOUNT_A,
+        robot: null,
+        fallback: 'main',
+      };
+      fs.writeFileSync(path.join(dir, 'config.json'), `${JSON.stringify(config, null, 2)}\n`, { mode: 0o600 });
+
+      // Pre-seed a fresh own card so startup does not publish to Pub/Sub.
+      const store = openStore(path.join(dir, 'store.db'));
+      try {
+        storeCard(store, makeCard({ identity, address, account: ACCOUNT_A, now: Date.now() }).card);
+        recordPublishedCard(store, { project: PROJECT, address, account: ACCOUNT_A, code });
+      } finally {
+        store.close();
+      }
+      return { home, dir, identity, id, address, config };
+    }
+
+    function setRobot(dir, config, nextRobot) {
+      fs.writeFileSync(
+        path.join(dir, 'config.json'),
+        `${JSON.stringify({ ...config, robot: nextRobot }, null, 2)}\n`,
+        { mode: 0o600 },
+      );
+    }
+
+    const transitions = [
+      ['empty string', ''],
+      ['blanks', '   '],
+      ['object', {}],
+    ];
+
+    const harnesses = [
+      {
+        name: 'codex',
+        kind: 'tool-server',
+        start: ({ home, pubsub, input, output, mailroom }) =>
+          startCodexToolServer({
+            home,
+            env: {},
+            parentExecutable: CODEX_APP_BIN,
+            input,
+            output,
+            pubsub,
+            tokens: TOKENS,
+            certs,
+            queue: async () => ({ ok: true }),
+            wakeEveryMs: 60_000,
+            submitTimeoutMs: 250,
+            mailroom,
+          }),
+      },
+      {
+        name: 'claude-code',
+        kind: 'tool-server',
+        start: ({ home, pubsub, input, output, mailroom }) =>
+          runClaudeToolServer({
+            home,
+            env: { CLAUDE_CODE_ENTRYPOINT: 'claude-desktop' },
+            input,
+            output,
+            pubsub,
+            tokens: TOKENS,
+            certs,
+            submitTimeoutMs: 250,
+            mailroom,
+          }),
+      },
+      {
+        name: 'copilot',
+        kind: 'tool-server',
+        start: ({ home, pubsub, input, output, mailroom }) =>
+          startCopilotToolServer({
+            home,
+            env: {},
+            gate: () => true,
+            input,
+            output,
+            pubsub,
+            tokens: TOKENS,
+            certs,
+            send: async () => ({ ok: true }),
+            wakeEveryMs: 60_000,
+            submitTimeoutMs: 250,
+            mailroom,
+          }),
+      },
+      {
+        name: 'antigravity',
+        kind: 'mailroom',
+        start: ({ home, pubsub, mailroom }) =>
+          startAntigravityMailroom({
+            home,
+            env: {},
+            pubsub,
+            tokens: TOKENS,
+            certs,
+            checkChat: async () => ({ status: 'open', runState: 'IDLE' }),
+            sendMessage: async () => true,
+            log: () => {},
+            mailroom,
+          }),
+      },
+      {
+        name: 'orca',
+        kind: 'mailroom',
+        start: ({ home, pubsub, mailroom }) =>
+          startOrcaMailroom({
+            home,
+            orcaBin: '/usr/bin/true',
+            orca: async () => ({ ok: true, result: { worktrees: [] } }),
+            openTerminal: async () => ({ terminalId: 't1' }),
+            closeTerminal: async () => {},
+            pubsub,
+            tokens: TOKENS,
+            certs,
+            log: () => {},
+            mailroom,
+          }),
+      },
+    ];
+
+    const pending = [];
+    for (const h of harnesses) {
+      for (const [label, nextRobot] of transitions) {
+        pending.push(t.test(`${h.name}: robot null -> ${label}`, async (st) => {
+          const me = setupHarnessHome(st, h.name);
+          const google = fakeGoogle({ emptyWaitMs: 10 });
+          google.addSubscription(`inbox-${me.id}`);
+          google.addSubscription(`dir-${me.id}`);
+          const pubsub = google.client(`robot-${h.name}-${label}`);
+          let state = null;
+          const errors = [];
+          const mailroom = {
+            ...FAST,
+            onState: (next) => { state = next; },
+            onError: (e) => errors.push(e),
+          };
+
+          const checkStore = openStore(path.join(me.dir, 'store.db'));
+          st.after(() => checkStore.close());
+          befriendOn(checkStore, me.identity, B);
+
+          let client = null;
+          if (h.kind === 'tool-server') {
+            const { input, output } = mcpStreams();
+            client = mcpClient(input, output, { timeoutMs: 10_000 });
+            const server = await h.start({ home: me.home, pubsub, input, output, mailroom });
+            st.after(async () => {
+              client.end();
+              await within(server.closed, 5000, `${h.name} closed`).catch(() => {});
+            });
+            await client.initialize();
+          } else {
+            const running = await h.start({ home: me.home, pubsub, mailroom });
+            st.after(() => within(running.stop(), 5000, `${h.name} stop`).catch(() => {}));
+          }
+
+          await waitFor(() => state === 'active', { timeoutMs: 5000, what: `${h.name} active` });
+
+          if (client) {
+            const whoBefore = await client.call('whoami', { name: 'kb', chat_ticket: issueTicket(checkStore, { chat: 'c1' }) });
+            assert.notEqual(whoBefore.isError, true, `${h.name} baseline whoami`);
+          }
+          assert.equal(pubsub.publishes.length, 0, `${h.name}: zero publishes before change`);
+
+          setRobot(me.dir, me.config, nextRobot);
+
+          await waitFor(
+            () => state === 'standby' && errors.some((e) => e?.code === 'AGENT_MSG_CONFIG_CHANGED'),
+            { timeoutMs: 2000, what: `${h.name} standby + AGENT_MSG_CONFIG_CHANGED after robot -> ${label}` },
+          );
+          await waitFor(() => leaseHolder(checkStore) === null, { timeoutMs: 2000, what: `${h.name} lease released` });
+          const callsAfterStop = pubsub.calls.length;
+
+          if (client) {
+            const whoAfter = await client.call('whoami', { chat_ticket: issueTicket(checkStore, { chat: 'c1' }) });
+            assert.equal(whoAfter.isError, true, `${h.name} whoami must refuse after robot -> ${label}`);
+            const sendAfter = await client.call('send', {
+              to: B_KB,
+              body: 'must be refused after robot change',
+              chat_ticket: issueTicket(checkStore, { chat: 'c1' }),
+            });
+            assert.equal(sendAfter.isError, true, `${h.name} send must refuse after robot -> ${label}`);
+          }
+
+          await sleep(120);
+          assert.equal(state, 'standby', `${h.name} stays in standby`);
+          assert.equal(noticeRows(checkStore).length, 0, `${h.name}: nothing queued in outbox`);
+          assert.equal(pubsub.publishes.length, 0, `${h.name}: nothing published`);
+          assert.equal(pubsub.calls.length, callsAfterStop, `${h.name}: no Pub/Sub activity after standby`);
+        }));
+      }
+    }
+    await Promise.all(pending);
+  });
+
+  test('149.3e startAntigravityToolServer with damaged identity.json still initializes and serves friends list and ticketed inbox while failing whoami', async (t) => {
+    for (const [label, badIdentity] of [
+      ['truncated JSON', '{ truncated'],
+      ['missing key fields', '{"v":1}'],
+    ]) {
+      await t.test(label, async (st) => {
+        const home = makeTempDir(st, 'issue149-agy-badid-');
+        const dir = path.join(home, '.agent-msg', 'antigravity');
+        fs.mkdirSync(dir, { recursive: true });
+        fs.writeFileSync(path.join(dir, IDENTITY_FILE), badIdentity);
+        fs.writeFileSync(
+          path.join(dir, 'config.json'),
+          `${JSON.stringify({ v: 1, harness: 'antigravity', person: 'owner', machine: 'mac-a', project: 'proj', account: ACCOUNT_A, robot: null })}\n`,
+        );
+
+        const store = openStore(path.join(dir, 'store.db'));
+        st.after(() => store.close());
+        setChat(store, { chat: 'conv-1', bot: 'kb' });
+
+        const google = fakeGoogle({ emptyWaitMs: 10 });
+        const { input, output } = mcpStreams();
+        const client = mcpClient(input, output, { timeoutMs: 10_000 });
+
+        const server = await startAntigravityToolServer({
+          home,
+          env: {},
+          parentExecutable: APP_LS,
+          input,
+          output,
+          pubsub: google.client('agy-badid'),
+          tokens: TOKENS,
+          certs,
+        });
+        st.after(async () => {
+          client.end();
+          await within(server.closed, 5000, 'agy server closed').catch(() => {});
+        });
+
+        const initReply = await client.initialize();
+        assert.equal(initReply.error, undefined, `initialize succeeded (${label})`);
+
+        const friendsRes = await client.call('friends', { action: 'list' });
+        assert.notEqual(friendsRes.isError, true, `friends list succeeds (${label}): ${friendsRes.content.map((c) => c.text).join('')}`);
+
+        const inboxRes = await client.call('inbox', { chat_ticket: issueTicket(store, { chat: 'conv-1' }) });
+        assert.notEqual(inboxRes.isError, true, `ticketed inbox succeeds (${label}): ${inboxRes.content.map((c) => c.text).join('')}`);
+        const inboxText = inboxRes.content.map((c) => c.text).join('');
+        assert.ok(!/not set up/i.test(inboxText), `inbox must not claim not set up (${label}): ${inboxText}`);
+
+        const whoRes = await client.call('whoami', { chat_ticket: issueTicket(store, { chat: 'conv-1' }) });
+        assert.equal(whoRes.isError, true, `whoami fails on damaged identity (${label}): ${whoRes.content.map((c) => c.text).join('')}`);
+      });
+    }
+  });
+});
+
+// ============================================================ 4. core/chats.js Claude state helpers
+
+describe('Issue 149.4: core/chats.js shared Claude waiter and chat state helpers', () => {
+  test('149.4a CLAUDE_WAITER_KEY, writeClaudeWaiter, readClaudeWaiter, clearClaudeWaiter', (t) => {
+    assert.equal(typeof chats.CLAUDE_WAITER_KEY, 'function');
+    assert.equal(typeof chats.writeClaudeWaiter, 'function');
+    assert.equal(typeof chats.readClaudeWaiter, 'function');
+    assert.equal(typeof chats.clearClaudeWaiter, 'function');
+
+    assert.equal(chats.CLAUDE_WAITER_KEY('sess-1'), 'claude-code/waiter/sess-1');
+
+    const dir = makeTempDir(t, 'issue149-waiter-');
+    const store = openStore(path.join(dir, 'store.db'));
+    t.after(() => store.close());
+
+    // Absent -> null.
+    assert.equal(chats.readClaudeWaiter(store, 'sess-1'), null);
+
+    // Exact JSON written and read back.
+    chats.writeClaudeWaiter(store, 'sess-1', { pid: 1234, until: 1700000000000 });
+    assert.equal(store.getState('claude-code/waiter/sess-1'), '{"pid":1234,"until":1700000000000}');
+    assert.deepEqual(chats.readClaudeWaiter(store, 'sess-1'), { pid: 1234, until: 1700000000000 });
+
+    // clearClaudeWaiter with non-matching pid does not delete.
+    chats.clearClaudeWaiter(store, 'sess-1', 9999);
+    assert.deepEqual(chats.readClaudeWaiter(store, 'sess-1'), { pid: 1234, until: 1700000000000 });
+
+    // clearClaudeWaiter with matching pid deletes the key.
+    chats.clearClaudeWaiter(store, 'sess-1', 1234);
+    assert.equal(store.getState('claude-code/waiter/sess-1'), null);
+    assert.equal(chats.readClaudeWaiter(store, 'sess-1'), null);
+
+    // clearClaudeWaiter on absent key does not throw.
+    assert.doesNotThrow(() => chats.clearClaudeWaiter(store, 'sess-1', 1234));
+
+    // Older record without `until` or with non-finite `until` -> until: null.
+    for (const [label, raw] of [
+      ['missing until', '{"pid":4321}'],
+      ['null until', '{"pid":4321,"until":null}'],
+      ['string until', '{"pid":4321,"until":"1700000000000"}'],
+    ]) {
+      store.setState(chats.CLAUDE_WAITER_KEY('old'), raw);
+      assert.deepEqual(chats.readClaudeWaiter(store, 'old'), { pid: 4321, until: null }, label);
+    }
+
+    // Malformed / non-object / non-integer pid -> null.
+    for (const raw of ['{bad json', 'null', '123', '"str"', '[]', '{}', '{"pid":1.5,"until":1}', '{"pid":"123","until":1}', '{"pid":null}']) {
+      store.setState(chats.CLAUDE_WAITER_KEY('bad'), raw);
+      assert.equal(chats.readClaudeWaiter(store, 'bad'), null, `malformed waiter ${raw} -> null`);
+    }
+  });
+
+  test('149.4b CLAUDE_CHAT_KEY, writeClaudeChat, readClaudeChat (and plugins/claude-code CHAT_KEY)', (t) => {
+    assert.equal(typeof chats.CLAUDE_CHAT_KEY, 'function');
+    assert.equal(typeof chats.writeClaudeChat, 'function');
+    assert.equal(typeof chats.readClaudeChat, 'function');
+
+    assert.equal(chats.CLAUDE_CHAT_KEY('sess-2'), 'claude-code/chat/sess-2');
+    assert.equal(CLAUDE_PLUGIN_CHAT_KEY('sess-2'), 'claude-code/chat/sess-2');
+
+    const dir = makeTempDir(t, 'issue149-chat-');
+    const store = openStore(path.join(dir, 'store.db'));
+    t.after(() => store.close());
+
+    // Absent -> null.
+    assert.equal(chats.readClaudeChat(store, 'sess-2'), null);
+
+    // Exact JSON written with real local string and read back.
+    chats.writeClaudeChat(store, 'sess-2', { pid: 2222, local: 'local_abc123' });
+    assert.equal(store.getState('claude-code/chat/sess-2'), '{"pid":2222,"local":"local_abc123"}');
+    assert.deepEqual(chats.readClaudeChat(store, 'sess-2'), { pid: 2222, local: 'local_abc123' });
+
+    // Empty / missing / non-string local normalized to null on write.
+    for (const [label, payload] of [
+      ['empty local', { pid: 2222, local: '' }],
+      ['null local', { pid: 2222, local: null }],
+      ['omitted local', { pid: 2222 }],
+      ['non-string local', { pid: 2222, local: 99 }],
+    ]) {
+      chats.writeClaudeChat(store, 'norm', payload);
+      assert.equal(store.getState('claude-code/chat/norm'), '{"pid":2222,"local":null}', `write ${label}`);
+      assert.deepEqual(chats.readClaudeChat(store, 'norm'), { pid: 2222, local: null }, `read ${label}`);
+    }
+
+    // Raw string local preserved on read; non-string or missing local becomes null.
+    store.setState(chats.CLAUDE_CHAT_KEY('raw-empty'), '{"pid":3333,"local":""}');
+    assert.deepEqual(chats.readClaudeChat(store, 'raw-empty'), { pid: 3333, local: '' });
+    store.setState(chats.CLAUDE_CHAT_KEY('raw-spaces'), '{"pid":3333,"local":"  host  "}');
+    assert.deepEqual(chats.readClaudeChat(store, 'raw-spaces'), { pid: 3333, local: '  host  ' });
+    store.setState(chats.CLAUDE_CHAT_KEY('raw-missing'), '{"pid":3333}');
+    assert.deepEqual(chats.readClaudeChat(store, 'raw-missing'), { pid: 3333, local: null });
+    store.setState(chats.CLAUDE_CHAT_KEY('raw-num'), '{"pid":3333,"local":123}');
+    assert.deepEqual(chats.readClaudeChat(store, 'raw-num'), { pid: 3333, local: null });
+
+    // Malformed / non-object / non-integer pid -> null.
+    for (const raw of ['{bad json', 'null', '123', '"str"', '[]', '{}', '{"pid":2.5,"local":"a"}', '{"pid":"2222","local":"a"}', '{"pid":null}']) {
+      store.setState(chats.CLAUDE_CHAT_KEY('bad'), raw);
+      assert.equal(chats.readClaudeChat(store, 'bad'), null, `malformed chat ${raw} -> null`);
+    }
+  });
+});
+
+// ============================================================ 5. core/lease.js defaults
+
+describe('Issue 149.5: core/lease.js default lease durations', () => {
+  test('149.5 core/lease.js exports DEFAULT_TAKEOVER_MS (45000) and DEFAULT_RENEW_MS (15000)', () => {
+    assert.equal(lease.DEFAULT_TAKEOVER_MS, 45_000);
+    assert.equal(lease.DEFAULT_RENEW_MS, 15_000);
+  });
+});
+
+// ============================================================ 6. Copilot APP_EXECUTABLE & unused Claude config.js
+
+describe('Issue 149.6: Copilot APP_EXECUTABLE and removal of unused plugins/claude-code/lib/config.js', () => {
+  test('149.6a plugins/copilot/scripts/gate.js and waker.js expose the same APP_EXECUTABLE constant', () => {
+    assert.equal(copilotGate.APP_EXECUTABLE, COPILOT_APP_BIN);
+    assert.equal(copilotWaker.APP_EXECUTABLE, copilotGate.APP_EXECUTABLE);
+  });
+
+  test('149.6b unused plugins/claude-code/lib/config.js is absent', () => {
+    assert.equal(
+      fs.existsSync(path.join(REPO_ROOT, 'plugins', 'claude-code', 'lib', 'config.js')),
+      false,
+      'plugins/claude-code/lib/config.js should be removed',
+    );
+  });
+});

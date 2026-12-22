@@ -12,28 +12,19 @@
 // Until setup has run (identity.json + config.json), logs one line and waits
 // without creating files or exiting in a restart loop.
 
-import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { setTimeout as delay } from 'node:timers/promises';
 import { sidecarOn } from '../../scripts/gate.js';
 import { HARNESS, antigravityDir, fallbackOf } from '../../scripts/config.js';
-import { identityReader, loadOrCreateIdentity, IDENTITY_FILE } from '../../core/identity.js';
+import { STORE_FILE, readSetup } from '../../core/tool-server.js';
+import { identityReader } from '../../core/identity.js';
 import { openStore } from '../../core/store.js';
-import { idText } from '../../core/friends.js';
 import { startMailroom } from '../../core/mailroom.js';
 import { topicsReader } from '../../core/pubsub.js';
 import { startAntigravityWaker, conversationChecker, agentapiSender } from './waker.js';
 
-const CONFIG_FILE = 'config.json';
-const STORE_FILE = 'store.db';
 const STOP_WAIT_MS = 5000;
-
-function readSetup(dir) {
-  if (!fs.existsSync(path.join(dir, IDENTITY_FILE)) || !fs.existsSync(path.join(dir, CONFIG_FILE))) return null;
-  const config = JSON.parse(fs.readFileSync(path.join(dir, CONFIG_FILE), 'utf8'));
-  return { config, initial: loadOrCreateIdentity(dir) };
-}
 
 function defaultLog(line) {
   process.stderr.write(`${line}\n`);
@@ -91,7 +82,7 @@ export async function startAntigravityMailroom({
     if (!ready) return false;
     starting = true;
     try {
-      const { config, initial } = ready;
+      const { config, robot, inboxSubscription, directorySubscription } = ready;
       const readTopics = topicsReader(dir, config);
       let usePubsub = pubsub;
       let useTokens = tokens;
@@ -105,7 +96,7 @@ export async function startAntigravityMailroom({
         usePubsub ??= (makePubSub ?? createPubSub)({
           project: config.project,
           account: config.account,
-          impersonate: config.robot ?? undefined,
+          impersonate: robot ?? undefined,
           tokens: useTokens,
         });
         useCerts ??= googleCerts();
@@ -114,7 +105,6 @@ export async function startAntigravityMailroom({
 
       const identity = identityReader(dir);
       const address = `${config.person}/${config.machine}/${HARNESS}`;
-      const robot = config.robot ?? null;
       const fallback = () => fallbackOf(home);
       store = openStore(path.join(dir, STORE_FILE));
       mailroom = startMailroom({
@@ -126,8 +116,8 @@ export async function startAntigravityMailroom({
         robot,
         pubsub: usePubsub,
         tokens: useTokens,
-        inboxSubscription: `inbox-${idText(initial.id)}`,
-        directorySubscription: `dir-${idText(initial.id)}`,
+        inboxSubscription,
+        directorySubscription,
         certs: useCerts,
         fallback,
         onError: (error) => log(`agent-msg antigravity mailroom: ${error?.message ?? error}`),

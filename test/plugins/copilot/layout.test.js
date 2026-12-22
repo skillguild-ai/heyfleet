@@ -35,20 +35,6 @@ function inside(dir, file) {
   return rel !== '' && !rel.startsWith('..') && !path.isAbsolute(rel);
 }
 
-function listTree(dir) {
-  const out = [];
-  if (!fs.existsSync(dir)) return out;
-  const walk = (abs, rel) => {
-    for (const entry of fs.readdirSync(abs, { withFileTypes: true })) {
-      const r = rel ? `${rel}/${entry.name}` : entry.name;
-      out.push(r);
-      if (entry.isDirectory()) walk(path.join(abs, entry.name), r);
-    }
-  };
-  walk(dir, '');
-  return out.sort();
-}
-
 function parseStrictFrontmatter(text) {
   const match = /^---\r?\n([\s\S]*?)\r?\n---\r?\n/.exec(text);
   assert.ok(match, 'strict YAML frontmatter between --- lines at the top');
@@ -336,25 +322,6 @@ test('36.6 plugins/copilot/README.md setup section quotes the approval notice, w
   const { body } = markdownSection(readme, 2, /^Setup, install, refresh and uninstall$/);
   const paragraphs = body.split(/\n[ \t]*\n/).filter((p) => p.includes('permissionRequest'));
   assert.deepEqual(paragraphs.map(oneLine), [`> ${APPROVAL_NOTICE}`]);
-});
-
-test('36.2 plugins/copilot/core/ matches repo core/ byte-for-byte', () => {
-  const srcCore = path.join(repoRoot, 'core');
-  const dstCore = path.join(pluginDir, 'core');
-  assert.ok(fs.statSync(dstCore).isDirectory(), 'plugins/copilot/core/ exists');
-
-  const srcEntries = listTree(srcCore);
-  const dstEntries = listTree(dstCore);
-  assert.ok(srcEntries.length > 0, 'repo core/ is non-empty');
-  assert.deepEqual(dstEntries, srcEntries, 'exact same file tree as core/');
-
-  for (const rel of srcEntries) {
-    const srcPath = path.join(srcCore, rel);
-    const dstPath = path.join(dstCore, rel);
-    if (fs.statSync(srcPath).isFile()) {
-      assert.deepEqual(fs.readFileSync(dstPath), fs.readFileSync(srcPath), `byte-identical: core/${rel}`);
-    }
-  }
 });
 
 test('36.2 repo README.md harness lists include GitHub Copilot, plugins/copilot/, and --harness copilot', () => {

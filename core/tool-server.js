@@ -22,24 +22,29 @@ import { fileURLToPath } from 'node:url';
 import { setTimeout as delay } from 'node:timers/promises';
 import { agentMsgDir, loadOrCreateIdentity, identityReader, IDENTITY_FILE } from './identity.js';
 import { openStore } from './store.js';
-import { idText } from './friends.js';
+import { CONFIG_FILE, STORE_FILE, inboxSubscription } from './setup.js';
+import { directorySubscription } from './directory.js';
 import { createTools } from './tools.js';
 import { redeemTicket, readFallback } from './chats.js';
 import { startMailroom } from './mailroom.js';
 import { topicsReader, CONFIG_CHANGED, CONFIG_CHANGE_KEY } from './pubsub.js';
 import { serveMcp } from './mcp.js';
 
-const CONFIG_FILE = 'config.json';
-const STORE_FILE = 'store.db';
+export { STORE_FILE };
 const CHATS_LOG = 'chats.log';
+const MANIFESTS = ['../plugin.json', '../.claude-plugin/plugin.json', '../orca-plugin.json', '../package.json'];
 
-function packageVersion() {
-  try {
-    const file = fileURLToPath(new URL('../package.json', import.meta.url));
-    return JSON.parse(fs.readFileSync(file, 'utf8')).version ?? '0.0.0';
-  } catch {
-    return '0.0.0'; // a plugin's copy of core/ has no package.json beside it
+export function packageVersion(baseUrl = import.meta.url) {
+  for (const rel of MANIFESTS) {
+    try {
+      const file = fileURLToPath(new URL(rel, baseUrl));
+      const version = JSON.parse(fs.readFileSync(file, 'utf8')).version;
+      if (typeof version === 'string' && version.trim() !== '') return version;
+    } catch {
+      // try the next manifest location
+    }
   }
+  return '0.0.0';
 }
 
 export const TOOL_DEFINITIONS = [
@@ -113,12 +118,35 @@ export const TOOL_DEFINITIONS = [
   },
 ];
 
-const ERROR_STATUSES = new Set(['not-sent', 'refused']);
+export const ERROR_STATUSES = new Set(['not-sent', 'refused']);
 
-function readSetup(dir) {
+export function readSetupConfig(dir) {
   if (!fs.existsSync(path.join(dir, IDENTITY_FILE)) || !fs.existsSync(path.join(dir, CONFIG_FILE))) return null;
   const config = JSON.parse(fs.readFileSync(path.join(dir, CONFIG_FILE), 'utf8'));
-  return { config, identity: loadOrCreateIdentity(dir) };
+  return { config, robot: config?.robot ?? null };
+}
+
+export function readSetup(dir) {
+  const base = readSetupConfig(dir);
+  if (!base) return null;
+  const identity = loadOrCreateIdentity(dir);
+  return {
+    ...base,
+    identity,
+    inboxSubscription: inboxSubscription(identity.id),
+    directorySubscription: directorySubscription(identity.id),
+  };
+}
+
+// A move of a chat's pair is logged in one line in chats.log.
+export function chatsLog(dir) {
+  return (line) => {
+    try {
+      fs.appendFileSync(path.join(dir, CHATS_LOG), `${line}\n`, { mode: 0o600 });
+    } catch {
+      // the log is a record only; the move is stored
+    }
+  };
 }
 
 export { readFallback };
@@ -146,7 +174,7 @@ export async function startToolServer({
   let mailroom = null;
   let tools = null;
   if (ready) {
-    const { config, identity: initial } = ready;
+    const { config, robot, inboxSubscription: inboxSub, directorySubscription: dirSub } = ready;
     let lastConfigError = null;
     const rawReadTopics = topicsReader(dir, config);
     const readTopics = () => {
@@ -156,7 +184,6 @@ export async function startToolServer({
     };
     const identity = identityReader(dir);
     const address = `${config.person}/${config.machine}/${harness}`;
-    const robot = config.robot ?? null;
     const usePubsub =
       pubsub ??
       makePubSub?.({
@@ -190,22 +217,15 @@ export async function startToolServer({
       robot,
       pubsub: usePubsub,
       tokens,
-      inboxSubscription: `inbox-${idText(initial.id)}`,
-      directorySubscription: `dir-${idText(initial.id)}`,
+      inboxSubscription: inboxSub,
+      directorySubscription: dirSub,
       certs,
       fallback,
       ...mailroomOptions,
       onError,
       topics: readTopics,
     });
-    // A move of a chat's pair is logged in one line in chats.log.
-    const log = (line) => {
-      try {
-        fs.appendFileSync(path.join(dir, CHATS_LOG), `${line}\n`, { mode: 0o600 });
-      } catch {
-        // the log is a record only; the move is stored
-      }
-    };
+    const log = chatsLog(dir);
     tools = createTools({
       store,
       identity,

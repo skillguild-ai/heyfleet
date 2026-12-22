@@ -21,15 +21,14 @@
 //   is an error; for a chat Orca does not show it is none, as in the other
 //   harnesses.
 
-import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { setTimeout as delay } from 'node:timers/promises';
-import { agentMsgDir, loadOrCreateIdentity, identityReader, IDENTITY_FILE } from '../core/identity.js';
+import { agentMsgDir, identityReader } from '../core/identity.js';
 import { openStore } from '../core/store.js';
 import { createTools } from '../core/tools.js';
 import { topicsReader } from '../core/pubsub.js';
-import { TOOL_DEFINITIONS } from '../core/tool-server.js';
+import { TOOL_DEFINITIONS, ERROR_STATUSES, STORE_FILE, packageVersion, readSetup, chatsLog } from '../core/tool-server.js';
 import { serveMcp } from '../core/mcp.js';
 import { HOME, readFallback } from '../core/chats.js';
 import { resolveCaller } from '../lib/caller.js';
@@ -37,13 +36,6 @@ import { ensureHome, homeKey } from '../lib/bots.js';
 import { findOrca, orcaRunner } from '../lib/orca-cli.js';
 
 const HARNESS = 'orca';
-const ERROR_STATUSES = new Set(['not-sent', 'refused']);
-
-function readSetup(dir) {
-  if (!fs.existsSync(path.join(dir, IDENTITY_FILE)) || !fs.existsSync(path.join(dir, 'config.json'))) return null;
-  const config = JSON.parse(fs.readFileSync(path.join(dir, 'config.json'), 'utf8'));
-  return { config, identity: loadOrCreateIdentity(dir) };
-}
 
 const refused = (text) => ({ status: 'refused', text: `refused: ${text}` });
 
@@ -54,25 +46,19 @@ export async function startOrcaToolServer({ home = os.homedir(), env = process.e
   let tools = null;
   let readTopics = null;
   if (ready) {
-    const { config } = ready;
+    const { config, robot } = ready;
     readTopics = topicsReader(dir, config);
     // Read again when identity.json changes, so a key rotation applies
     // without a restart.
     const identity = identityReader(dir);
-    store = openStore(path.join(dir, 'store.db'));
-    const log = (line) => {
-      try {
-        fs.appendFileSync(path.join(dir, 'chats.log'), `${line}\n`, { mode: 0o600 });
-      } catch {
-        // the log is a record only
-      }
-    };
+    store = openStore(path.join(dir, STORE_FILE));
+    const log = chatsLog(dir);
     tools = createTools({
       store,
       identity,
       address: `${config.person}/${config.machine}/${HARNESS}`,
       account: config.account,
-      robot: config.robot ?? null,
+      robot,
       fallback: () => readFallback(dir),
       log,
       submitTimeoutMs,
@@ -134,7 +120,7 @@ export async function startOrcaToolServer({ home = os.homedir(), env = process.e
       return { text: result.text, isError: error };
     },
   }));
-  const served = serveMcp({ input, output, server: { name: 'agent-msg', version: '0.0.0' }, tools: definitions });
+  const served = serveMcp({ input, output, server: { name: 'agent-msg', version: packageVersion() }, tools: definitions });
   const closed = served.closed.then(() => store?.close());
   return { closed };
 }

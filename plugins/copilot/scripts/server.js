@@ -18,7 +18,7 @@ import { APP_EXECUTABLE, processOn } from './gate.js';
 import { startWaker, copilotSend, clearWake } from './waker.js';
 import { agentMsgDir } from '../core/identity.js';
 import { readFallback } from '../core/chats.js';
-import { startToolServer } from '../core/tool-server.js';
+import { startToolServer, packageVersion } from '../core/tool-server.js';
 import { serveMcp } from '../core/mcp.js';
 
 const HARNESS = 'copilot';
@@ -48,7 +48,7 @@ export async function startCopilotToolServer({
   onCall,
 } = {}) {
   if (!gate({ env })) {
-    const served = serveMcp({ input, output, server: { name: 'agent-msg', version: '0.0.0' }, tools: [] });
+    const served = serveMcp({ input, output, server: { name: 'agent-msg', version: packageVersion() }, tools: [] });
     return { on: false, closed: served.closed, mailroom: null };
   }
 

@@ -76,6 +76,7 @@ import {
 } from './friends.js';
 import { cardKeys, getCard, readCard } from './directory.js';
 import { backoffMs } from './pubsub.js';
+import { DEFAULT_TAKEOVER_MS } from './lease.js';
 import { refusal } from './errors.js';
 
 export const RESULTS = Object.freeze({
@@ -89,7 +90,7 @@ export const RESULTS = Object.freeze({
 
 export const MAX_WAITING_NOTICES_PER_PEER = 50;
 export const MAX_WAITING_NOTICES = MAX_KEPT_HELLOS;
-export const BATCH_BUDGET_MS = 45000;
+export const BATCH_BUDGET_MS = DEFAULT_TAKEOVER_MS;
 
 const KINDS = new Set(['hello', 'accept', 'rotate', 'notice']);
 const WAITING_KIND = { hello: 'waiting-hello', accept: 'waiting-accept' };

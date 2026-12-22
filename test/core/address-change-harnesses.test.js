@@ -125,6 +125,21 @@ const textOf = (res) => res.content.map((c) => c.text).join('');
 const readJson = (file) => JSON.parse(fs.readFileSync(file, 'utf8'));
 const leaseHolder = (store) => store.db.prepare('SELECT holder FROM lease WHERE one = 1').get()?.holder ?? null;
 
+// Tracks which subscriptions have finished at least one pull() call so a test
+// can wait until initial inbox + directory pulls settle into minEmptyGapMs.
+function trackPulls(pubsub) {
+  const completed = new Set();
+  const origPull = pubsub.pull.bind(pubsub);
+  pubsub.pull = async (sub, opts) => {
+    try {
+      return await origPull(sub, opts);
+    } finally {
+      completed.add(sub);
+    }
+  };
+  return completed;
+}
+
 function patchConfig(dir, patch) {
   const file = path.join(dir, 'config.json');
   const next = { ...readJson(file), ...patch };
@@ -251,6 +266,7 @@ describe('Issue 142 harnesses.1: startToolServer (Claude Code, Codex, Copilot)',
         google.addSubscription(`inbox-${me.id}`);
         google.addSubscription(`dir-${me.id}`);
         const pubsub = google.client('ts-codex');
+        const pulled = trackPulls(pubsub);
         const errors = [];
         const { input, output } = mcpStreams();
         const client = mcpClient(input, output, { timeoutMs: 10_000 });
@@ -264,7 +280,7 @@ describe('Issue 142 harnesses.1: startToolServer (Claude Code, Codex, Copilot)',
           tokens: TOKENS,
           certs,
           submitTimeoutMs: 300,
-          mailroom: { ...FAST, pollMs: 5000, onError: (e) => errors.push(e) },
+          mailroom: { ...FAST, pollMs: 30000, retryMs: 30000, minEmptyGapMs: 30000, onError: (e) => errors.push(e) },
         });
         st.after(async () => {
           client.end();
@@ -297,6 +313,15 @@ describe('Issue 142 harnesses.1: startToolServer (Claude Code, Codex, Copilot)',
           'pre-seeded card still fresh before config change',
         );
 
+        // Wait for initial inbox and directory pulls to complete so pull loops
+        // and outbox loop stay asleep for 30 s and the due card refresh itself
+        // observes the config change.
+        await waitFor(
+          () => pulled.has(`inbox-${me.id}`) && pulled.has(`dir-${me.id}`),
+          { timeoutMs: 5000, what: 'initial inbox and directory pulls completed' },
+        );
+        const pullsBeforePatch = pubsub.pulls;
+
         // Change config.json and store a newer card with the new address — NO server.mailroom.kick()!
         patchConfig(me.dir, patch);
         storeCard(checkStore, makeSignedCard(me.identity, { address: newAddress, now: Date.now() }));
@@ -323,6 +348,7 @@ describe('Issue 142 harnesses.1: startToolServer (Claude Code, Codex, Copilot)',
         assert.deepEqual(publishedCards, [], 'must NOT publish any card with the old address');
 
         assert.equal(server.mailroom.state, 'standby');
+        assert.equal(pubsub.pulls, pullsBeforePatch, 'pull loops stayed asleep; scheduled card refresh triggered stop');
         await waitFor(() => leaseHolder(checkStore) === null, {
           timeoutMs: 3000,
           what: 'lease released',
@@ -685,6 +711,7 @@ describe('Issue 142 harnesses.2: Antigravity mailroom sidecar and tool server', 
       google.addSubscription(`inbox-${me.id}`);
       google.addSubscription(`dir-${me.id}`);
       const pubsub = google.client('agy-sc-1');
+      const pulled = trackPulls(pubsub);
       const errors = [];
 
       const sc = await startAntigravityMailroom({
@@ -696,12 +723,16 @@ describe('Issue 142 harnesses.2: Antigravity mailroom sidecar and tool server', 
         checkChat: async () => ({ status: 'open', runState: 'IDLE' }),
         sendMessage: async () => true,
         log: () => {},
-        mailroom: { ...FAST, pollMs: 5000, onError: (e) => errors.push(e) },
+        mailroom: { ...FAST, pollMs: 30000, retryMs: 30000, minEmptyGapMs: 30000, onError: (e) => errors.push(e) },
       });
       st.after(() => within(sc.stop(), 5000, 'sidecar stop').catch(() => {}));
 
       await waitFor(() => sc.mailroom.state === 'active', { timeoutMs: 5000, what: 'sidecar active' });
-      await sleep(30);
+      await waitFor(
+        () => pulled.has(`inbox-${me.id}`) && pulled.has(`dir-${me.id}`),
+        { timeoutMs: 5000, what: 'sidecar initial inbox and directory pulls completed' },
+      );
+      const pullsBeforePatch = pubsub.pulls;
       assert.equal(pubsub.publishes.filter((p) => p.topic === DIRECTORY_TOPIC).length, 0, 'pre-seeded card still fresh');
 
       const checkStore = openStore(path.join(me.dir, 'store.db'));
@@ -729,6 +760,7 @@ describe('Issue 142 harnesses.2: Antigravity mailroom sidecar and tool server', 
         .map((p) => readCard(p.messages[0]).address);
       assert.deepEqual(cardAddrs, [], 'no old-address card republished');
       assert.equal(sc.mailroom.state, 'standby');
+      assert.equal(pubsub.pulls, pullsBeforePatch, 'pull loops stayed asleep; scheduled card refresh triggered stop');
       await waitFor(() => leaseHolder(checkStore) === null, { timeoutMs: 3000, what: 'sidecar lease released' });
 
       const callsAfterStop = pubsub.calls.length;
@@ -751,6 +783,7 @@ describe('Issue 142 harnesses.2: Antigravity mailroom sidecar and tool server', 
       google.addSubscription(`inbox-${me.id}`);
       google.addSubscription(`dir-${me.id}`);
       const pubsub = google.client('agy-sc-2');
+      const pulled = trackPulls(pubsub);
       const logged = [];
 
       const sc = await startAntigravityMailroom({
@@ -762,12 +795,16 @@ describe('Issue 142 harnesses.2: Antigravity mailroom sidecar and tool server', 
         checkChat: async () => ({ status: 'open', runState: 'IDLE' }),
         sendMessage: async () => true,
         log: (...a) => logged.push(a.join(' ')),
-        mailroom: { ...FAST, pollMs: 5000 },
+        mailroom: { ...FAST, pollMs: 30000, retryMs: 30000, minEmptyGapMs: 30000 },
       });
       st.after(() => within(sc.stop(), 5000, 'sidecar stop').catch(() => {}));
 
       await waitFor(() => sc.mailroom.state === 'active', { timeoutMs: 5000, what: 'sidecar active' });
-      await sleep(30);
+      await waitFor(
+        () => pulled.has(`inbox-${me.id}`) && pulled.has(`dir-${me.id}`),
+        { timeoutMs: 5000, what: 'sidecar initial inbox and directory pulls completed' },
+      );
+      const pullsBeforePatch = pubsub.pulls;
       assert.equal(pubsub.publishes.filter((p) => p.topic === DIRECTORY_TOPIC).length, 0);
 
       const checkStore = openStore(path.join(me.dir, 'store.db'));
@@ -795,6 +832,7 @@ describe('Issue 142 harnesses.2: Antigravity mailroom sidecar and tool server', 
         .map((p) => readCard(p.messages[0]).address);
       assert.deepEqual(cardAddrs, [], 'no old-address card republished');
       assert.equal(sc.mailroom.state, 'standby');
+      assert.equal(pubsub.pulls, pullsBeforePatch, 'pull loops stayed asleep; scheduled card refresh triggered stop');
       await waitFor(() => leaseHolder(checkStore) === null, { timeoutMs: 3000, what: 'sidecar lease released' });
 
       const restartLog = logged.find((l) => /config\.json|restart|quit/i.test(l));
@@ -988,6 +1026,7 @@ describe('Issue 142 harnesses.3: Orca mailroom and tool server', () => {
       google.addSubscription(`inbox-${me.id}`);
       google.addSubscription(`dir-${me.id}`);
       const pubsub = google.client('orca-mr-1');
+      const pulled = trackPulls(pubsub);
       const errors = [];
 
       const running = await startOrcaMailroom({
@@ -999,13 +1038,17 @@ describe('Issue 142 harnesses.3: Orca mailroom and tool server', () => {
         pubsub,
         tokens: TOKENS,
         certs,
-        mailroom: { ...FAST, pollMs: 5000, onError: (e) => errors.push(e) },
+        mailroom: { ...FAST, pollMs: 30000, retryMs: 30000, minEmptyGapMs: 30000, onError: (e) => errors.push(e) },
         log: () => {},
       });
       st.after(() => within(running.stop(), 5000, 'orca mailroom stop').catch(() => {}));
 
       await waitFor(() => running.mailroom.state === 'active', { timeoutMs: 5000, what: 'orca active' });
-      await sleep(30);
+      await waitFor(
+        () => pulled.has(`inbox-${me.id}`) && pulled.has(`dir-${me.id}`),
+        { timeoutMs: 5000, what: 'orca initial inbox and directory pulls completed' },
+      );
+      const pullsBeforePatch = pubsub.pulls;
       assert.equal(pubsub.publishes.filter((p) => p.topic === DIRECTORY_TOPIC).length, 0);
 
       const checkStore = openStore(path.join(me.dir, 'store.db'));
@@ -1033,6 +1076,7 @@ describe('Issue 142 harnesses.3: Orca mailroom and tool server', () => {
         .map((p) => readCard(p.messages[0]).address);
       assert.deepEqual(cardAddrs, [], 'no old-address card republished');
       assert.equal(running.mailroom.state, 'standby');
+      assert.equal(pubsub.pulls, pullsBeforePatch, 'pull loops stayed asleep; scheduled card refresh triggered stop');
       await waitFor(() => leaseHolder(checkStore) === null, { timeoutMs: 3000, what: 'orca lease released' });
 
       const callsAfterStop = pubsub.calls.length;
@@ -1055,6 +1099,7 @@ describe('Issue 142 harnesses.3: Orca mailroom and tool server', () => {
       google.addSubscription(`inbox-${me.id}`);
       google.addSubscription(`dir-${me.id}`);
       const pubsub = google.client('orca-mr-2');
+      const pulled = trackPulls(pubsub);
       const logged = [];
 
       const running = await startOrcaMailroom({
@@ -1066,13 +1111,17 @@ describe('Issue 142 harnesses.3: Orca mailroom and tool server', () => {
         pubsub,
         tokens: TOKENS,
         certs,
-        mailroom: { ...FAST, pollMs: 5000 },
+        mailroom: { ...FAST, pollMs: 30000, retryMs: 30000, minEmptyGapMs: 30000 },
         log: (...a) => logged.push(a.join(' ')),
       });
       st.after(() => within(running.stop(), 5000, 'orca mailroom stop').catch(() => {}));
 
       await waitFor(() => running.mailroom.state === 'active', { timeoutMs: 5000, what: 'orca active' });
-      await sleep(30);
+      await waitFor(
+        () => pulled.has(`inbox-${me.id}`) && pulled.has(`dir-${me.id}`),
+        { timeoutMs: 5000, what: 'orca initial inbox and directory pulls completed' },
+      );
+      const pullsBeforePatch = pubsub.pulls;
       assert.equal(pubsub.publishes.filter((p) => p.topic === DIRECTORY_TOPIC).length, 0);
 
       const checkStore = openStore(path.join(me.dir, 'store.db'));
@@ -1100,6 +1149,7 @@ describe('Issue 142 harnesses.3: Orca mailroom and tool server', () => {
         .map((p) => readCard(p.messages[0]).address);
       assert.deepEqual(cardAddrs, [], 'no old-address card republished');
       assert.equal(running.mailroom.state, 'standby');
+      assert.equal(pubsub.pulls, pullsBeforePatch, 'pull loops stayed asleep; scheduled card refresh triggered stop');
       await waitFor(() => leaseHolder(checkStore) === null, { timeoutMs: 3000, what: 'orca lease released' });
 
       const restartLog = logged.find((l) => /config\.json|restart|quit/i.test(l));

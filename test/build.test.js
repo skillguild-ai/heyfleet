@@ -241,11 +241,42 @@ test('criterion 1 (CLI via symlinked dir): started through a directory link, it 
   }
 });
 
+// List every file and directory under dir (recursively, dot-files included) as
+// sorted forward-slash relative paths.
+function listTree(dir) {
+  const out = [];
+  if (!fs.existsSync(dir)) return out;
+  const walk = (abs, rel) => {
+    for (const entry of fs.readdirSync(abs, { withFileTypes: true })) {
+      const childRel = rel ? `${rel}/${entry.name}` : entry.name;
+      out.push(childRel);
+      if (entry.isDirectory()) walk(path.join(abs, entry.name), childRel);
+    }
+  };
+  walk(dir, '');
+  return out.sort();
+}
+
 test('criterion 7: the committed plugin cores in this repo match core/', () => {
-  const core = readTree(path.join(REPO_ROOT, 'core'));
+  const srcCore = path.join(REPO_ROOT, 'core');
+  const coreEntries = listTree(srcCore);
+  const coreFiles = readTree(srcCore);
   // Guard: an empty core/ would make the comparison pass by accident.
-  assert.ok(Object.keys(core).length > 0, 'core/ in the repo should hold at least one file');
-  for (const p of ['claude-code', 'codex', 'orca']) {
-    assert.deepEqual(readTree(path.join(REPO_ROOT, 'plugins', p, 'core')), core, `plugins/${p}/core`);
+  assert.ok(coreEntries.length > 0, 'core/ in the repo should hold at least one entry');
+  assert.ok(Object.keys(coreFiles).length > 0, 'core/ in the repo should hold at least one file');
+
+  const pluginsDir = path.join(REPO_ROOT, 'plugins');
+  const pluginDirs = fs
+    .readdirSync(pluginsDir, { withFileTypes: true })
+    .filter((entry) => entry.isDirectory())
+    .map((entry) => entry.name)
+    .sort();
+  assert.ok(pluginDirs.length > 0, 'plugins/ in the repo should hold at least one plugin');
+
+  for (const p of pluginDirs) {
+    const dstCore = path.join(pluginsDir, p, 'core');
+    assert.ok(fs.existsSync(dstCore) && fs.statSync(dstCore).isDirectory(), `plugins/${p}/core/ exists and is a directory`);
+    assert.deepEqual(listTree(dstCore), coreEntries, `plugins/${p}/core/ has exact same file & directory tree as core/`);
+    assert.deepEqual(readTree(dstCore), coreFiles, `plugins/${p}/core/ is byte-for-byte identical to core/`);
   }
 });

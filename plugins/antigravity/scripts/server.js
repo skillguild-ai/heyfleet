@@ -17,17 +17,15 @@
 // Which chat calls comes only from the PreToolUse hook's one-time chat_ticket
 // in the tool arguments; undocumented _meta fields are never read.
 
-import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
-import { fileURLToPath } from 'node:url';
 import { setTimeout as delay } from 'node:timers/promises';
 import { toolServerOn, parentExecutable as executableOf } from './gate.js';
 import { HARNESS, antigravityDir, fallbackOf } from './config.js';
-import { TOOL_DEFINITIONS } from '../core/tool-server.js';
-import { identityReader, IDENTITY_FILE } from '../core/identity.js';
+import { TOOL_DEFINITIONS, ERROR_STATUSES, STORE_FILE, packageVersion, readSetupConfig, chatsLog } from '../core/tool-server.js';
+import { identityReader } from '../core/identity.js';
 import { openStore } from '../core/store.js';
-import { Lease } from '../core/lease.js';
+import { Lease, DEFAULT_TAKEOVER_MS, DEFAULT_RENEW_MS } from '../core/lease.js';
 import { runOutboxRequest } from '../core/outbox.js';
 import { createPublisher } from '../core/publisher.js';
 import { bindPubSub } from '../core/pinned.js';
@@ -35,26 +33,6 @@ import { topicsReader } from '../core/pubsub.js';
 import { createTools } from '../core/tools.js';
 import { redeemTicket } from '../core/chats.js';
 import { serveMcp } from '../core/mcp.js';
-
-const CONFIG_FILE = 'config.json';
-const STORE_FILE = 'store.db';
-const CHATS_LOG = 'chats.log';
-const ERROR_STATUSES = new Set(['not-sent', 'refused']);
-
-function packageVersion() {
-  try {
-    const file = fileURLToPath(new URL('../plugin.json', import.meta.url));
-    return JSON.parse(fs.readFileSync(file, 'utf8')).version ?? '0.0.0';
-  } catch {
-    return '0.0.0';
-  }
-}
-
-function readSetup(dir) {
-  if (!fs.existsSync(path.join(dir, IDENTITY_FILE)) || !fs.existsSync(path.join(dir, CONFIG_FILE))) return null;
-  const config = JSON.parse(fs.readFileSync(path.join(dir, CONFIG_FILE), 'utf8'));
-  return { config };
-}
 
 export async function startAntigravityToolServer({
   home = os.homedir(),
@@ -69,8 +47,8 @@ export async function startAntigravityToolServer({
   clock = Date.now,
   submitTimeoutMs = 10000,
   pollMs = 50,
-  takeoverMs = 45000,
-  renewMs = 15000,
+  takeoverMs = DEFAULT_TAKEOVER_MS,
+  renewMs = DEFAULT_RENEW_MS,
   leaseRetryMs = 100,
   onCall,
 } = {}) {
@@ -81,7 +59,7 @@ export async function startAntigravityToolServer({
   }
 
   const dir = antigravityDir(home);
-  const ready = readSetup(dir);
+  const ready = readSetupConfig(dir);
   let store = null;
   let tools = null;
   let identity = null;
@@ -147,7 +125,7 @@ export async function startAntigravityToolServer({
         identity,
         pubsub: guardedPubsub,
         account: ready.config.account,
-        robot: ready.config.robot ?? null,
+        robot: ready.robot,
         tokens,
         clock,
         topic: () => readTopics().messagesTopic,
@@ -175,28 +153,21 @@ export async function startAntigravityToolServer({
   }
 
   if (ready) {
-    const { config } = ready;
+    const { config, robot } = ready;
     readTopics = topicsReader(dir, config);
     usePubsub =
       pubsub ??
       makePubSub?.({
         project: config.project,
         account: config.account,
-        impersonate: config.robot ?? undefined,
+        impersonate: robot ?? undefined,
         tokens,
       });
     identity = identityReader(dir);
     const address = `${config.person}/${config.machine}/${HARNESS}`;
-    const robot = config.robot ?? null;
     const fallback = () => fallbackOf(home);
     store = openStore(path.join(dir, STORE_FILE));
-    const log = (line) => {
-      try {
-        fs.appendFileSync(path.join(dir, CHATS_LOG), `${line}\n`, { mode: 0o600 });
-      } catch {
-        // the log is a record only; the move is stored
-      }
-    };
+    const log = chatsLog(dir);
     tools = createTools({
       store,
       identity,

@@ -339,22 +339,6 @@ test('22.1 skills/agent-msg/SKILL.md has valid frontmatter (name agent-msg, desc
   assert.match(body, /whoami/, 'skill explains whoami');
 });
 
-test('22.1 plugins/antigravity/core/ matches repo core/ byte-for-byte', () => {
-  const srcCore = path.join(repoRoot, 'core');
-  const dstCore = path.join(pluginDir, 'core');
-  assert.ok(fs.statSync(dstCore).isDirectory(), 'plugins/antigravity/core/ exists');
-  const srcEntries = listTree(srcCore);
-  const dstEntries = listTree(dstCore);
-  assert.deepEqual(dstEntries, srcEntries, 'exact same file tree as core/');
-  for (const rel of srcEntries) {
-    const s = path.join(srcCore, rel);
-    const d = path.join(dstCore, rel);
-    if (fs.statSync(s).isFile()) {
-      assert.deepEqual(fs.readFileSync(d), fs.readFileSync(s), `byte-identical: core/${rel}`);
-    }
-  }
-});
-
 test('22.1 agy plugin validate --strict --json passes with 0 errors and 0 warnings', (t) => {
   const probe = spawnSync('agy', ['--version'], { encoding: 'utf8', timeout: 5000 });
   if (probe.error?.code === 'ENOENT') {

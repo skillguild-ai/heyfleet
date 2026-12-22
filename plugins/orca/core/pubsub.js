@@ -7,12 +7,13 @@ import { createHash } from 'node:crypto';
 import fs from 'node:fs';
 import path from 'node:path';
 import { setTimeout as delay } from 'node:timers/promises';
+import { DEFAULT_TAKEOVER_MS } from './lease.js';
 
 export const MAX_PULL_MESSAGES = 50;
 export const ACK_DEADLINE_SECONDS = 60;
 export const RETENTION_SECONDS = 604800; // 7 days
 
-const PULL_TIMEOUT_LIMIT_MS = 45000; // the lease expires after 45 s (design.md)
+const PULL_TIMEOUT_LIMIT_MS = DEFAULT_TAKEOVER_MS; // the lease expires after 45 s (design.md)
 const MAX_BACKOFF_MS = 60000;
 
 const RETRYABLE = new Set(['RATE_LIMITED', 'UNAVAILABLE', 'TIMEOUT', 'NETWORK']);

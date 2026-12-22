@@ -18,9 +18,9 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import readline from 'node:readline';
-import { agentMsgDir, loadOrCreateIdentity, identityReader, IDENTITY_FILE } from '../core/identity.js';
+import { agentMsgDir, identityReader } from '../core/identity.js';
+import { STORE_FILE, readSetup } from '../core/tool-server.js';
 import { openStore } from '../core/store.js';
-import { idText } from '../core/friends.js';
 import { startMailroom } from '../core/mailroom.js';
 import { topicsReader } from '../core/pubsub.js';
 import { readFallback } from '../core/chats.js';
@@ -30,12 +30,6 @@ import { startWaker } from '../lib/waker.js';
 import { findOrca, orcaRunner } from '../lib/orca-cli.js';
 
 const HARNESS = 'orca';
-
-function readSetup(dir) {
-  if (!fs.existsSync(path.join(dir, IDENTITY_FILE)) || !fs.existsSync(path.join(dir, 'config.json'))) return null;
-  const config = JSON.parse(fs.readFileSync(path.join(dir, 'config.json'), 'utf8'));
-  return { config, identity: loadOrCreateIdentity(dir) };
-}
 
 export async function startOrcaMailroom({
   home = os.homedir(),
@@ -60,18 +54,18 @@ export async function startOrcaMailroom({
   // The first identity names the subscriptions (a rotation keeps the id);
   // core reads identity.json again when it changes, so new keys apply
   // without a restart.
-  const { config, identity: initial } = ready;
+  const { config, robot, inboxSubscription, directorySubscription } = ready;
   const readTopics = topicsReader(dir, config);
   const usePubsub =
     pubsub ??
     makePubSub?.({
       project: config.project,
       account: config.account,
-      impersonate: config.robot ?? undefined,
+      impersonate: robot ?? undefined,
       tokens,
     });
   const identity = identityReader(dir);
-  const store = openStore(path.join(dir, 'store.db'));
+  const store = openStore(path.join(dir, STORE_FILE));
   const fallback = () => readFallback(dir);
   const mailroom = startMailroom({
     store,
@@ -79,11 +73,11 @@ export async function startOrcaMailroom({
     project: config.project,
     address: `${config.person}/${config.machine}/${HARNESS}`,
     account: config.account,
-    robot: config.robot ?? null,
+    robot,
     pubsub: usePubsub,
     tokens,
-    inboxSubscription: `inbox-${idText(initial.id)}`,
-    directorySubscription: `dir-${idText(initial.id)}`,
+    inboxSubscription,
+    directorySubscription,
     certs,
     fallback,
     onError: (error) => log(`agent-msg mailroom: ${error?.message ?? error}`),
