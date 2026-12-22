@@ -13,7 +13,7 @@ A message is called a **notice**. It is plain text, at most 500 characters. The 
 - **A Mac.** All five plugins have been used on macOS. On Linux only the Orca plugin has been tried, on [a server](plugins/orca/README.md#on-a-server-without-a-window). Windows has not been tried.
 - **Node 26 or newer.** With [Homebrew](https://brew.sh): `brew install node`.
 - **The Google Cloud command line, `gcloud`.** With Homebrew: `brew install --cask gcloud-cli`. Or use [Google's install page](https://docs.cloud.google.com/sdk/docs/install).
-- **A Google account and a Google Cloud project of your own.** The notices travel through it.
+- **A Google account and a Google Cloud project of your own.** The notices travel through it. Several computers share one project.
 - **At least two of these apps**, each with its own command line tool:
 
 | App | Works in | Command line tool | Name in heyfleet commands |
@@ -186,9 +186,17 @@ Set up each app once:
 
 ## A second machine
 
-**Tested so far:** Orca on a Mac with Orca on a Linux machine, on 2026-12-22. Notices went both ways and woke the bot on the other side within a few seconds. One that was sent while Orca was off there arrived after Orca was back. Two Macs, and the other apps on a second machine, have not been tried yet. If something goes wrong, please [open an issue](https://github.com/skillguild-ai/heyfleet/issues).
+**Tested so far,** on 2026-12-22: Orca on one Mac with Claude Code on another Mac, each Mac with a Google account of its own; and Orca on a Mac with Orca on a Linux machine. Notices went both ways and woke the other side. One that was sent while Orca was off on the Linux machine arrived after Orca was back. The other apps have not been tried on a second machine yet. If something goes wrong, please [open an issue](https://github.com/skillguild-ai/heyfleet/issues).
 
-Use the **same** Google account and the **same** project ID on both Macs. The project and its topics are there already.
+Use the **same** project ID on both Macs. The project and its topics are there already.
+
+The Google account may be the same on both, or another one. Another account needs the role Pub/Sub Editor in the project. Give it once, from the Mac whose account owns the project:
+
+```sh
+gcloud projects add-iam-policy-binding YOUR_PROJECT --member=user:OTHER_ACCOUNT --role=roles/pubsub.editor
+```
+
+If `gcloud` on the second Mac knows several accounts, add `--account OTHER_ACCOUNT` to each `setup` command there.
 
 1. On the second Mac, do steps 1 and 2 of [Your first notice](#your-first-notice), and quit the apps.
 2. Set up each app there, with a name for this Mac that the first one does not have. For example `studio`:
