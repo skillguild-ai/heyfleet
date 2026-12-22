@@ -47,6 +47,8 @@ import {
   MESSAGES_TOPIC,
   DIRECTORY_TOPIC,
   topicsFromConfig,
+  normAddressPart,
+  restartAdvice,
 } from './pubsub.js';
 import { openStore } from './store.js';
 import { Lease } from './lease.js';
@@ -312,10 +314,13 @@ function validProject(value) {
 }
 
 // Writes a file whole, owner-only: a private temporary file, then a rename.
-// Only when its content changes; returns whether it wrote.
-function writeIfChanged(file, content) {
+// Only when its content changes; returns whether it wrote and the previous
+// file contents (null if the file did not exist).
+function writeIfChangedWithPrevious(file, content) {
+  let previous = null;
   try {
-    if (fs.readFileSync(file, 'utf8') === content) return false;
+    previous = fs.readFileSync(file, 'utf8');
+    if (previous === content) return { written: false, previous };
   } catch (error) {
     if (error.code !== 'ENOENT') throw error;
   }
@@ -334,7 +339,11 @@ function writeIfChanged(file, content) {
     fs.rmSync(tmp, { force: true });
     throw error;
   }
-  return true;
+  return { written: true, previous };
+}
+
+function writeIfChanged(file, content) {
+  return writeIfChangedWithPrevious(file, content).written;
 }
 
 function defaults(options) {
@@ -686,8 +695,25 @@ export async function setup(options = {}) {
       ...(messagesTopic !== MESSAGES_TOPIC ? { messagesTopic } : {}),
       ...(directoryTopic !== DIRECTORY_TOPIC ? { directoryTopic } : {}),
     };
-    if (writeIfChanged(path.join(dir, CONFIG_FILE), `${JSON.stringify(config, null, 2)}\n`)) changes.push('config');
+    const { written, previous } = writeIfChangedWithPrevious(path.join(dir, CONFIG_FILE), `${JSON.stringify(config, null, 2)}\n`);
+    if (written) changes.push('config');
     configWritten = true;
+    if (hadIdentity && written && previous !== null) {
+      let prevConfig = null;
+      try {
+        const parsed = JSON.parse(previous);
+        if (parsed !== null && typeof parsed === 'object' && !Array.isArray(parsed)) prevConfig = parsed;
+      } catch {
+        prevConfig = null;
+      }
+      if (
+        prevConfig !== null &&
+        (normAddressPart(prevConfig.person) !== normAddressPart(person) ||
+          normAddressPart(prevConfig.machine) !== normAddressPart(machine))
+      ) {
+        notes.push(`address changed to ${address}; ${restartAdvice(harness)}`);
+      }
+    }
 
     step = 'store';
     const storeFile = path.join(dir, STORE_FILE);

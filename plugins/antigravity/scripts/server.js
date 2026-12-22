@@ -211,6 +211,7 @@ export async function startAntigravityToolServer({
       kick: (requestId) => {
         kickedRequestId = typeof requestId === 'string' && requestId !== '' ? requestId : null;
       },
+      checkConfig: readTopics,
     });
   }
 

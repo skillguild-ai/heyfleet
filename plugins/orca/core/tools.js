@@ -32,6 +32,7 @@ import { enqueue, waitForResult } from './outbox.js';
 import { readInbox } from './notices.js';
 import { inTransaction } from './store.js';
 import { chatIdentity, setChat, currentFallback, HOME } from './chats.js';
+import { CONFIG_CHANGED, restartAdvice } from './pubsub.js';
 
 const NAME = /^[a-z0-9-]{1,32}$/;
 const CODE = /^[A-Z2-7]{52}$/;
@@ -126,14 +127,26 @@ export function createTools({
   botFather,
   log = () => {},
   onInboxRead,
+  checkConfig,
 } = {}) {
-  const isCodex = address?.split('/')[2] === 'codex';
+  const harness = address?.split('/')[2];
+  const isCodex = harness === 'codex';
   const label = robot ?? account;
   const ownCode = () => {
     const current = resolveIdentity(identity);
     return friendCode({ id: current.id, ...cardKeys(current) });
   };
   const wait = (requestId) => waitForResult(store, requestId, { timeoutMs: submitTimeoutMs, pollMs });
+  function configProblem() {
+    if (typeof checkConfig !== 'function') return null;
+    try {
+      checkConfig();
+      return null;
+    } catch (error) {
+      if (error?.code === CONFIG_CHANGED) return error.message;
+      return `config.json could not be read or is invalid; fix it or run setup, then ${restartAdvice(harness)} to restart it`;
+    }
+  }
 
   // ------------------------------------------------------------ whoami
 
@@ -154,8 +167,10 @@ export function createTools({
     ].join('\n');
 
   async function whoami({ name, bot, chat: chatName } = {}, { chat } = {}) {
-    const code = ownCode();
     const held = identityOf(chat);
+    const cfgError = configProblem();
+    if (cfgError) return { status: 'refused', identity: held, text: `refused: ${cfgError}` };
+    const code = ownCode();
     const hasName = name !== undefined && name !== null;
     const hasBot = bot !== undefined && bot !== null;
     if (hasName && hasBot && name !== bot) {
@@ -280,6 +295,8 @@ export function createTools({
   // unless it names another address. A chat with none (a temporary chat)
   // names `from` and must give a reply-to.
   async function send({ from, to, body, wake = false, lifetime = MAX_LIFETIME_S, reply_to: replyTo, retry } = {}, { chat } = {}) {
+    const cfgError = configProblem();
+    if (cfgError) return notSent(cfgError);
     if (retry !== undefined) return retrySend(retry);
     const held = identityOf(chat);
     if (!held && (replyTo === undefined || replyTo === null)) {

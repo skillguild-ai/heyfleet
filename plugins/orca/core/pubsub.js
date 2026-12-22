@@ -3,6 +3,7 @@
 // for a named account. The token goes only into the Authorization header.
 // Nothing here logs, and no error carries a token, message data, an attribute
 // value or the text of Google's answer.
+import { createHash } from 'node:crypto';
 import fs from 'node:fs';
 import path from 'node:path';
 import { setTimeout as delay } from 'node:timers/promises';
@@ -95,26 +96,82 @@ export function requireTopics(config) {
   return { messagesTopic, directoryTopic };
 }
 
+export const CONFIG_CHANGED = 'AGENT_MSG_CONFIG_CHANGED';
+export const CONFIG_CHANGE_KEY = Symbol('configChangeKey');
+
+export const APP_NAMES = Object.freeze({
+  'claude-code': 'Claude',
+  codex: 'Codex',
+  orca: 'Orca',
+  antigravity: 'Antigravity',
+  copilot: 'GitHub Copilot',
+});
+
+export function appNameFor(harness) {
+  return APP_NAMES[harness] ?? null;
+}
+
+export function restartAdvice(harness) {
+  const app = appNameFor(harness);
+  return app ? `quit ${app} and open it again` : 'quit the app and open it again';
+}
+
+export function normAddressPart(value) {
+  if (typeof value !== 'string') return null;
+  const trimmed = value.trim().toLowerCase();
+  return trimmed === '' ? null : trimmed;
+}
+
 // Validates the initial config snapshot immediately and binds it to the
-// project, account and robot used to build the Pub/Sub client. Each reload
-// re-reads and validates config.json, rejecting damaged documents, invalid or
-// colliding topic pairs, or a project/account/robot change that needs a
-// process restart.
+// project, account, robot, person and machine used to build the client and
+// address. Each reload re-reads and validates config.json, rejecting damaged
+// documents, invalid or colliding topic pairs, or a project/account/robot/
+// person/machine change (including a field missing where it stood before or
+// added where it was missing) that needs the app to be quit and opened again.
 export function topicsReader(dir, initialConfig) {
   requireTopics(initialConfig);
+  const boundHarness = initialConfig.harness;
   const boundProject = initialConfig.project;
   const boundAccount = initialConfig.account;
   const boundRobot = initialConfig.robot ?? null;
+  const boundPerson = normAddressPart(initialConfig.person);
+  const boundMachine = normAddressPart(initialConfig.machine);
   const file = path.join(dir, 'config.json');
   return () => {
-    const config = JSON.parse(fs.readFileSync(file, 'utf8'));
+    let config;
+    try {
+      config = JSON.parse(fs.readFileSync(file, 'utf8'));
+    } catch {
+      throw new Error('config.json could not be read or is not valid JSON');
+    }
     const topics = requireTopics(config);
-    if (
-      config.project !== boundProject ||
-      config.account !== boundAccount ||
-      (config.robot ?? null) !== boundRobot
-    ) {
-      throw new Error('config.json changed project, account, or robot; restart the process to apply it');
+    const nextPerson = normAddressPart(config.person);
+    const nextMachine = normAddressPart(config.machine);
+    const changed = [];
+    if (config.project !== boundProject) changed.push('project');
+    if (config.account !== boundAccount) changed.push('account');
+    if ((config.robot ?? null) !== boundRobot) changed.push('robot');
+    const addressChanged = [];
+    if (nextPerson !== boundPerson) addressChanged.push('person');
+    if (nextMachine !== boundMachine) addressChanged.push('machine');
+    if (addressChanged.length > 0) changed.push(`address (${addressChanged.join(', ')})`);
+    if (changed.length > 0) {
+      const error = new Error(
+        `config.json changed ${changed.join(', ')}; ${restartAdvice(boundHarness)} to restart it`,
+      );
+      error.code = CONFIG_CHANGED;
+      error[CONFIG_CHANGE_KEY] = createHash('sha256')
+        .update(
+          JSON.stringify([
+            config.project ?? null,
+            config.account ?? null,
+            config.robot ?? null,
+            nextPerson,
+            nextMachine,
+          ]),
+        )
+        .digest('hex');
+      throw error;
     }
     return topics;
   };

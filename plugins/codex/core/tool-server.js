@@ -26,7 +26,7 @@ import { idText } from './friends.js';
 import { createTools } from './tools.js';
 import { redeemTicket, readFallback } from './chats.js';
 import { startMailroom } from './mailroom.js';
-import { topicsReader } from './pubsub.js';
+import { topicsReader, CONFIG_CHANGED, CONFIG_CHANGE_KEY } from './pubsub.js';
 import { serveMcp } from './mcp.js';
 
 const CONFIG_FILE = 'config.json';
@@ -129,6 +129,7 @@ export async function startToolServer({
   home = os.homedir(),
   input,
   output,
+  stderr,
   pubsub,
   makePubSub,
   tokens,
@@ -146,7 +147,13 @@ export async function startToolServer({
   let tools = null;
   if (ready) {
     const { config, identity: initial } = ready;
-    const readTopics = topicsReader(dir, config);
+    let lastConfigError = null;
+    const rawReadTopics = topicsReader(dir, config);
+    const readTopics = () => {
+      const topics = rawReadTopics();
+      lastConfigError = null;
+      return topics;
+    };
     const identity = identityReader(dir);
     const address = `${config.person}/${config.machine}/${harness}`;
     const robot = config.robot ?? null;
@@ -161,6 +168,19 @@ export async function startToolServer({
     // Read at each use: setup may change it while this server stays open.
     const fallback = () => readFallback(dir);
     store = openStore(path.join(dir, STORE_FILE));
+    const callerOnError = mailroomOptions.onError;
+    const onError = (error) => {
+      if (error?.code === CONFIG_CHANGED) {
+        const key = error[CONFIG_CHANGE_KEY] ?? error.message;
+        if (key !== lastConfigError) {
+          lastConfigError = key;
+          if (!callerOnError) {
+            (stderr ?? process.stderr).write(`agent-msg tool server: ${error.message}\n`);
+          }
+        }
+      }
+      callerOnError?.(error);
+    };
     mailroom = startMailroom({
       store,
       identity,
@@ -175,6 +195,7 @@ export async function startToolServer({
       certs,
       fallback,
       ...mailroomOptions,
+      onError,
       topics: readTopics,
     });
     // A move of a chat's pair is logged in one line in chats.log.
@@ -196,6 +217,7 @@ export async function startToolServer({
       log,
       onInboxRead,
       kick: () => mailroom.kick(),
+      checkConfig: readTopics,
     });
   }
 

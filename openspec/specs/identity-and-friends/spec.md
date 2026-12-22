@@ -315,12 +315,12 @@ An identity SHALL be able to replace its keys with `agent-msg rotate --harness <
 #### Scenario: Rotation confirmed too late
 
 - **WHEN** A's `rotate` notice expires after 7 days before B's owner confirms it
-- **THEN** `confirm` SHALL find nothing pending, and `add` of A's new code SHALL be refused once A's new card is known (without that card yet, `add` first returns `waiting-for-card` and is refused when the card arrives); the owner recovers by removing A and adding A's new code on B (or running `agent-msg connect` on one machine)
+- **THEN** `confirm` SHALL find nothing pending, and `add` of A's new code SHALL be refused once A's new card is known (without that card yet, `add` first returns `waiting-for-card` and is refused when the card arrives); the owner recovers by removing A and adding A's new code on B (or running `agent-msg connect` when both are on one machine)
 
 #### Scenario: Moved address on another machine
 
 - **WHEN** setup changes A's address prefix without rotating keys, and B is a friend on another machine
-- **THEN** B SHALL keep A's pinned old address (a new card does not update it; sending to the new address reports "not friends yet" and adding the same code reports "already friends") until B's owner removes A and adds A again, and on A itself open app chats must be started again after such a change
+- **THEN** B SHALL keep A's pinned old address (a new card does not update it; sending to the new address reports "not friends yet" and adding the same code reports "already friends") until B's owner removes A and adds A again; on A itself, setup SHALL print a note telling the owner to quit that app and open it again, any open mailroom SHALL stop publishing and release its lease rather than republishing the old address, and `whoami` and `send` in open chats SHALL refuse with that same advice until the app is quit and opened again
 
 ### Requirement: Custom Pub/Sub topic names
 
@@ -349,3 +349,27 @@ Setup SHALL accept `--messages-topic <name>` and `--directory-topic <name>` to o
 
 - **WHEN** an identity has a confirmed friend (with or without a current card), a peer added whose answer has not arrived, a pending add not yet processed by the mailroom, and a friend with a pending key rotation
 - **THEN** `friends` `list` SHALL print each entry's address or `(no card yet)`, friend code, account when known, and its state as `friend`, `added (waiting for their confirmed answer)`, `waiting-for-card`, or `pending rotation <code>`
+
+### Requirement: Open apps stop when setup changes the address
+
+When `config.json` changes `person` or `machine` — including a field missing where it stood before or added where it was missing — just as for `project`, `account`, or `robot`, an open mailroom SHALL stop publishing, release its lease, and report a plain-words error telling the user to quit the app and open it again (naming Claude, Codex, Orca, Antigravity, or GitHub Copilot where known), logged once per change to stderr in Claude Code, Codex and Copilot. In an open chat of any harness, `whoami` and `send` SHALL refuse with that same advice instead of returning or using the old address. Case or surrounding-space differences and repeat setups with the same names SHALL NOT stop a running app. When `setup` replaces `config.json` with another address on an existing setup, it SHALL print a one-line note telling the owner to quit that app and open it again.
+
+#### Scenario: Running mailroom does not republish old address
+
+- **WHEN** a mailroom is running for `owner/mac-a/<harness>`, `config.json` is changed to machine `mac-b` (or person `alice`, or a field is removed or added where it stood or was missing before), and a card refresh becomes due or the next loop tick runs
+- **THEN** the running mailroom SHALL publish no card with `owner/mac-a/<harness>`, SHALL stop Pub/Sub activity and release its lease, and SHALL report a plain-words error telling the user to quit the app (by name where known) and open it again; in `core/tool-server.js` (Claude Code, Codex, Copilot) without a caller `onError`, `AGENT_MSG_CONFIG_CHANGED` SHALL be written once per change to stderr rather than on every standby round
+
+#### Scenario: Open chat whoami and send refuse after address or project change
+
+- **WHEN** a chat's tool server is open in any supported harness (Claude Code, Codex, Copilot, Antigravity, or Orca) and `config.json` changes `person`, `machine`, `project`, `account`, or `robot`
+- **THEN** `whoami` SHALL be refused without returning the old address and without changing chat identity, and `send` SHALL be refused as "not sent" without queueing a notice or embedding the old address, both naming the cause and telling the user to quit the app (Claude, Codex, Orca, Antigravity, or GitHub Copilot) and open it again
+
+#### Scenario: Setup prints restart note only when this run replaced the address
+
+- **WHEN** `agent-msg setup` replaces `config.json` with a different `person` or `machine` on an identity that was already set up
+- **THEN** setup SHALL include a one-line note telling the owner to quit that app (Claude, Codex, Orca, Antigravity, or GitHub Copilot) and open it again (without printing any account name or secret), and SHALL NOT include that note on a fresh setup, on a Phase 1 failure, when `person` and `machine` stay the same, or when a concurrent setup already wrote that address before this run wrote `config.json`
+
+#### Scenario: Harmless config variations do not stop a running app
+
+- **WHEN** a running app reloads `config.json` where `person` or `machine` has different letter case or surrounding spaces, or after `setup` runs again with the same `person` and `machine`
+- **THEN** the running mailroom and open chats SHALL continue working normally without stopping or refusing

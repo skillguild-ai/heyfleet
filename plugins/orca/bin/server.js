@@ -26,6 +26,7 @@ import { setTimeout as delay } from 'node:timers/promises';
 import { agentMsgDir, loadOrCreateIdentity, identityReader, IDENTITY_FILE } from '../core/identity.js';
 import { openStore } from '../core/store.js';
 import { createTools } from '../core/tools.js';
+import { topicsReader } from '../core/pubsub.js';
 import { TOOL_DEFINITIONS } from '../core/tool-server.js';
 import { serveMcp } from '../core/mcp.js';
 import { HOME, readFallback } from '../core/chats.js';
@@ -49,8 +50,10 @@ export async function startOrcaToolServer({ home = os.homedir(), env = process.e
   const ready = readSetup(dir);
   let store = null;
   let tools = null;
+  let readTopics = null;
   if (ready) {
     const { config } = ready;
+    readTopics = topicsReader(dir, config);
     // Read again when identity.json changes, so a key rotation applies
     // without a restart.
     const identity = identityReader(dir);
@@ -71,6 +74,7 @@ export async function startOrcaToolServer({ home = os.homedir(), env = process.e
       fallback: () => readFallback(dir),
       log,
       submitTimeoutMs,
+      checkConfig: readTopics,
     });
   }
   const run = orca ?? orcaRunner({ bin: findOrca({ env, home }), env });
@@ -78,6 +82,13 @@ export async function startOrcaToolServer({ home = os.homedir(), env = process.e
   async function whoami(args, caller) {
     const given = (value) => value !== undefined && value !== null;
     const chat = caller.kind === 'home' || caller.kind === 'own' ? caller.key : undefined;
+    if (readTopics) {
+      try {
+        readTopics();
+      } catch {
+        return tools.whoami({}, { chat });
+      }
+    }
     // name, or bot as its alias; both and different is core's refusal.
     if (given(args.name) && given(args.bot) && args.name !== args.bot) return tools.whoami(args, { chat });
     const wanted = given(args.name) ? args.name : given(args.bot) ? args.bot : null;

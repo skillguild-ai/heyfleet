@@ -121,6 +121,7 @@ export async function startAntigravityMailroom({
         directorySubscription: `dir-${idText(initial.id)}`,
         certs: useCerts,
         fallback,
+        onError: (error) => log(`agent-msg antigravity mailroom: ${error?.message ?? error}`),
         ...mailroomOptions,
         topics: readTopics,
       });
