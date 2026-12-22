@@ -108,7 +108,9 @@ const shape = (project, name, opts) => ({
 
 export function fakeGoogle() {
   const subs = new Map(); // full name 'projects/<p>/subscriptions/<s>' -> Google's shape
+  const missingTopics = new Set(); // full name 'projects/<p>/topics/<t>' absent in Google
   const full = (project, name) => `projects/${project}/subscriptions/${name}`;
+  const topicFull = (project, name) => `projects/${project}/topics/${name}`;
   const calls = []; // { op, name, opts, client }; client = makePubSub's argument
   const published = []; // { topic, messages, client }
   const made = []; // every makePubSub argument
@@ -132,6 +134,14 @@ export function fakeGoogle() {
     made.push(client);
     const record = (op, name, opts) => calls.push({ op, name, opts, client });
     return {
+      async getTopic(name) {
+        record('getTopic', name);
+        const error = failing('getTopic', name);
+        if (error) throw error;
+        const key = topicFull(client.project, name);
+        if (missingTopics.has(key)) return null;
+        return { name: key };
+      },
       async getSubscription(name) {
         record('getSubscription', name);
         const error = failing('getSubscription', name);
@@ -162,6 +172,9 @@ export function fakeGoogle() {
           throw new PubSubError('ALREADY_EXISTS', `createSubscription ${name}: HTTP 409 ALREADY_EXISTS`, 409);
         }
         const key = full(client.project, name);
+        if (missingTopics.has(topicFull(client.project, opts.topic))) {
+          throw new PubSubError('NOT_FOUND', `createSubscription ${name}: HTTP 404 NOT_FOUND`, 404);
+        }
         if (subs.has(key)) {
           throw new PubSubError('ALREADY_EXISTS', `createSubscription ${name}: HTTP 409 ALREADY_EXISTS`, 409);
         }
@@ -229,6 +242,14 @@ export function fakeGoogle() {
         if (value === undefined) delete sub[key];
         else sub[key] = value;
       }
+    },
+    // Mark a topic as missing (getTopic answers null / 404, createSubscription throws NOT_FOUND).
+    missingTopic(name, project = PROJECT) {
+      missingTopics.add(topicFull(project, name));
+    },
+    // Restore a topic previously marked missing.
+    addTopic(name, project = PROJECT) {
+      missingTopics.delete(topicFull(project, name));
     },
     mark: () => calls.length,
     since: (mark) => calls.slice(mark),

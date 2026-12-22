@@ -153,6 +153,7 @@ async function runSetup(values, options, { stdin, stdout, stderr, say }) {
   if (!r.ok) {
     for (const problem of r.problems) stderr.write(`problem: ${problem}\n`);
     if (r.changes.length > 0) stderr.write(`done so far: ${r.changes.join(', ')}\n`);
+    for (const note of r.notes ?? []) stderr.write(`note: ${note}\n`);
     if (r.fallbackDefaulted) {
       stderr.write(`note: fallback defaulted to ${r.fallback} (no terminal); use --fallback <name> to change it\n`);
     }
@@ -166,6 +167,7 @@ async function runSetup(values, options, { stdin, stdout, stderr, say }) {
   if (r.messagesTopic !== MESSAGES_TOPIC || r.directoryTopic !== DIRECTORY_TOPIC) {
     say(`topics: messages=${r.messagesTopic}, directory=${r.directoryTopic}`);
   }
+  for (const note of r.notes ?? []) say(`note: ${note}`);
   say(`fallback: ${r.fallback}`);
   if (r.fallbackDefaulted) say('note: fallback defaulted to main (no terminal); use --fallback <name> to change it');
   say(`card: ${r.card === 'mailroom' ? 'the running mailroom publishes it' : r.card}`);

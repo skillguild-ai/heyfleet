@@ -285,6 +285,16 @@ export function createPubSub({
     await call('seek', subscription, 'POST', `/subscriptions/${encodeURIComponent(subscription)}:seek`, { time: new Date(ms).toISOString() }, timeoutMs, attempts, guard);
   }
 
+  async function getTopic(topic) {
+    needName(topic, 'topic', 'getTopic');
+    try {
+      return await call('getTopic', topic, 'GET', `/topics/${encodeURIComponent(topic)}`);
+    } catch (err) {
+      if (err instanceof PubSubError && err.code === 'NOT_FOUND') return null;
+      throw err;
+    }
+  }
+
   async function getSubscription(subscription) {
     needName(subscription, 'subscription', 'getSubscription');
     try {
@@ -307,5 +317,5 @@ export function createPubSub({
     return call('createSubscription', subscription, 'PUT', `/subscriptions/${encodeURIComponent(subscription)}`, body);
   }
 
-  return { publish, pull, acknowledge, seek, getSubscription, createSubscription };
+  return { publish, pull, acknowledge, seek, getTopic, getSubscription, createSubscription };
 }

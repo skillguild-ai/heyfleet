@@ -255,6 +255,15 @@ function setupAgain(
   return parts.join(' ');
 }
 
+const topicCreateCommand = (name, { project, directory }) =>
+  directory
+    ? `gcloud pubsub topics create ${name} --message-retention-duration=31d --project ${project}`
+    : `gcloud pubsub topics create ${name} --project ${project}`;
+
+const missingTopicProblem = (kind, name, { project, directory, retry }) =>
+  `${kind} topic ${name} does not exist in project ${project}. Create it ` +
+  `(${topicCreateCommand(name, { project, directory })}) and ${retry} again.`;
+
 const subscriptionProblem = (
   name,
   wrong,
@@ -561,8 +570,10 @@ export async function setup(options = {}) {
   const makePubSub = pubsubFactory(options.makePubSub, tokens);
   let owner = null;
   let foundInbox = false;
+  const notes = [];
   if (signedIn && project && validTopics && !saved.damaged) {
     owner = makePubSub({ project, account });
+    const uncheckedTopics = [];
     try {
       if (known) {
         const id = idText(known.id);
@@ -590,8 +601,31 @@ export async function setup(options = {}) {
       } else {
         await owner.getSubscription(PROBE);
       }
+      let topicError = null;
+      for (const [kind, topic, directory] of [
+        ['messages', messagesTopic, false],
+        ['directory', directoryTopic, true],
+      ]) {
+        try {
+          const found = await owner.getTopic(topic);
+          if (found === null) {
+            problems.push(missingTopicProblem(kind, topic, { project, directory, retry }));
+          }
+        } catch (error) {
+          if (error?.code === 'PERMISSION_DENIED') uncheckedTopics.push(topic);
+          else if (!topicError) topicError = error;
+        }
+      }
+      if (topicError) throw topicError;
     } catch (error) {
       problems.push(`Pub/Sub in project ${project} did not answer as it should (${error.message}).`);
+    }
+    if (uncheckedTopics.length > 0) {
+      const what =
+        uncheckedTopics.length === 1
+          ? `topic ${uncheckedTopics[0]} exists`
+          : `topics ${uncheckedTopics.join(' and ')} exist`;
+      notes.push(`could not check whether ${what} in project ${project} (permission denied on pubsub.topics.get)`);
     }
   }
 
@@ -613,7 +647,7 @@ export async function setup(options = {}) {
     }
   }
 
-  if (problems.length > 0) return { ok: false, problems, changes: [] };
+  if (problems.length > 0) return { ok: false, problems, changes: [], notes };
 
   // ---------------- phase 2: writes, each skipped when already done
 
@@ -624,6 +658,7 @@ export async function setup(options = {}) {
     incomplete: true,
     problems: [problem],
     changes,
+    notes,
     ...(configWritten ? { fallback, fallbackDefaulted } : {}),
   });
   let step = 'identity';
@@ -738,6 +773,7 @@ export async function setup(options = {}) {
     return {
       ok: true,
       problems: [],
+      notes,
       harness,
       id,
       code,
