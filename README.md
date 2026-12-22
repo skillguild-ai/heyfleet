@@ -10,7 +10,7 @@ A message is called a **notice**. It is plain text, at most 500 characters. The 
 
 ## What you need
 
-- **A Mac.** The plugins have been used on macOS only. On Linux only the automated tests run. Windows has not been tried.
+- **A Mac.** All five plugins have been used on macOS. On Linux only the Orca plugin has been tried, on [a server](plugins/orca/README.md#on-a-server-without-a-window). Windows has not been tried.
 - **Node 26 or newer.** With [Homebrew](https://brew.sh): `brew install node`.
 - **The Google Cloud command line, `gcloud`.** With Homebrew: `brew install --cask gcloud-cli`. Or use [Google's install page](https://docs.cloud.google.com/sdk/docs/install).
 - **A Google account and a Google Cloud project of your own.** The notices travel through it.
@@ -186,7 +186,7 @@ Set up each app once:
 
 ## A second machine
 
-**We have not yet tested notices between two real machines.** It is built for this, and the steps below follow from how it works. If something goes wrong, please [open an issue](https://github.com/skillguild-ai/heyfleet/issues).
+**Tested so far:** Orca on a Mac with Orca on a Linux machine, on 2026-12-22. Notices went both ways and woke the bot on the other side within a few seconds. One that was sent while Orca was off there arrived after Orca was back. Two Macs, and the other apps on a second machine, have not been tried yet. If something goes wrong, please [open an issue](https://github.com/skillguild-ai/heyfleet/issues).
 
 Use the **same** Google account and the **same** project ID on both Macs. The project and its topics are there already.
 

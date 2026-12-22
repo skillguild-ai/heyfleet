@@ -57,6 +57,20 @@ If the Google login of `gcloud` runs out, the heyfleet item in Orca's status bar
 
 If you use heyfleet in GitHub Copilot too, this plugin also receives notices for your Copilot chats and wakes them while no Copilot chat is loaded. It receives them also while the GitHub Copilot app is closed. It never opens the app: a wake waits until you open it. There is nothing to set up for it in Orca.
 
+## On a server without a window
+
+The plugin also runs under `orca-ide serve` on Linux (tried on Ubuntu 24.04 with Orca 1.4.319), but only with the full Orca package, for example the `.deb`. Orca's server-only package runs no plugins: `orca-ide plugin list` answers `Plugin service is not available on this runtime`.
+
+Start the full package with its own server:
+
+```sh
+ORCA_SERVE_RUNTIME=electron orca-ide serve
+```
+
+In a container, such as a GitHub Codespace, Orca may stop at once with a message about namespaces or the zygote. Then its built-in browser cannot start its own sandbox there. `ELECTRON_DISABLE_SANDBOX=1` in front of the command starts it without that sandbox. Do this only on a machine where Orca opens no web pages that you do not trust.
+
+On Linux you type `orca-ide` in place of `orca` in every command on this page. The plugin itself calls `orca`: `orca-ide serve` puts one into `~/.local/bin` when it starts, so leave it there. The Orca app with a window on Linux has not been tried.
+
 ## Update
 
 ```sh
