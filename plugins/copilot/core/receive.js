@@ -772,7 +772,6 @@ export async function runInbox({
   minEmptyGapMs = 5000,
   batchBudgetMs = BATCH_BUDGET_MS,
   signal,
-  onIdle,
   onError,
   fallback,
   botFather,
@@ -793,7 +792,6 @@ export async function runInbox({
       minEmptyGapMs,
       batchBudgetMs,
       signal,
-      onIdle,
       onError,
     });
   } finally {
@@ -809,10 +807,9 @@ function quietly(fn, ...args) {
   }
 }
 
-async function loop({ lease, stillMine, pubsub, subscription, getSelf, clock, sleep, certs, minEmptyGapMs, batchBudgetMs, signal, onIdle, onError }) {
+async function loop({ lease, stillMine, pubsub, subscription, getSelf, clock, sleep, certs, minEmptyGapMs, batchBudgetMs, signal, onError }) {
   const counts = { pulls: 0, received: 0, stored: 0, applied: 0, waiting: 0, duplicate: 0, refused: 0, temporary: 0 };
   let errors = 0;
-  let empty = 0;
   let lastEmptyStart = null;
   for (;;) {
     if (signal?.aborted) return counts;
@@ -834,12 +831,9 @@ async function loop({ lease, stillMine, pubsub, subscription, getSelf, clock, sl
       counts.pulls += 1;
       errors = 0;
       if (!Array.isArray(batch) || batch.length === 0) {
-        empty += 1;
         lastEmptyStart = started;
-        quietly(onIdle, { emptyPulls: empty });
         continue;
       }
-      empty = 0;
       lastEmptyStart = null;
       const { counts: got } = await handleBatch(lease, stillMine, getSelf, pubsub, subscription, batch, clock, certs, returned + batchBudgetMs);
       for (const [key, value] of Object.entries(got)) counts[key] += value;

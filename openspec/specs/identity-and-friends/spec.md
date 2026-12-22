@@ -122,6 +122,11 @@ An identity's friend code SHALL be the RFC 4648 base32 encoding (uppercase, no p
 - **WHEN** the owner gives the first 8 characters of a code
 - **THEN** adding SHALL be refused with "give the whole friend code"
 
+#### Scenario: Own friend code refused
+
+- **WHEN** the owner calls `friends` with action `add` or `confirm` and this identity's own friend code
+- **THEN** the call SHALL be refused with `"that is this identity's own code"`
+
 ### Requirement: Cards help find each other and grant nothing
 
 Each mailroom SHALL publish its identity's card to the directory and refresh it while it runs. A card carries the identity id, address prefix, four public keys, account label, refresh time and expiry. It is signed with the keys it carries. A card SHALL be checked against its own keys, and its code recomputed. It is then kept only as a candidate: it SHALL never make anyone a friend, reach a chat or wake a chat. A newcomer SHALL find cards published before it joined. For each identity id, the latest valid card counts.
@@ -169,6 +174,16 @@ Friends SHALL be made either by both owners adding each other's whole code, whic
 
 - **WHEN** the owner adds a code that matches no card yet
 - **THEN** the mailroom SHALL keep it and send the hello when that card appears
+
+#### Scenario: Hello or accept before the sender's card arrives
+
+- **WHEN** a `hello` or `accept` arrives while no current card for its sender is stored
+- **THEN** the mailroom SHALL keep it without reaching a chat until the earlier of its expiry and 7 days after receipt, and SHALL apply it if a current card arrives while it is still unexpired and it passes the checks (refusing and logging it if invalid or expired)
+
+#### Scenario: Friend add waits 10 seconds and answers queued
+
+- **WHEN** the owner calls `friends` action `add` for a peer whose current card is stored, and the add is still pending after 10 seconds
+- **THEN** `friends` SHALL answer `"queued"` naming the peer's address and the card's account, and keep the add pending for the mailroom
 
 #### Scenario: Notice before friendship
 
@@ -239,6 +254,11 @@ The owner SHALL be able to remove a friend on one side. From then on, that side 
 - **WHEN** B creates a notice to A, A's owner removes B and later adds B again, and a notice created at or before the removal, by the times that the two sides signed and recorded, arrives on A (or waited while friendship was not yet recorded)
 - **THEN** A SHALL refuse and drop it as stale rather than storing it, and it SHALL never reach a chat
 
+#### Scenario: Removing an already-removed friend again
+
+- **WHEN** the owner calls `friends` action `remove` a second time for a removed peer whose `friends` record retains its code
+- **THEN** `friends` SHALL answer `"removed"` again rather than `"not a friend"`
+
 ### Requirement: Connect every identity on one machine
 
 `agent-msg connect` SHALL make every two identities set up in one home folder friends on both sides, each side holding the other's current friend code, keys and address, read from the other's own files, with no letter, no card and no Google call, also while a mailroom runs or an app is closed. It SHALL NOT bring back a friend that the owner removed. It SHALL NOT write to a pair that is already current. It SHALL skip and name a pair where a side has another friend at the same address, or whose identities use different projects or topics. It SHALL leave out and name an identity whose setup or rotation has not finished, including an identity whose saved Google Cloud project ID in `config.json` fails setup's standard project ID rule (stating that reason without quoting config values). A pair whose keys, address, project, topics or setup change during the run SHALL be done again or named as not done, and SHALL NOT be reported as connected or already friends; the next run SHALL finish it. It SHALL NOT create a store that is missing. Its output, errors included, SHALL hold no account name and no key. At the next round of that identity's mailroom after `agent-msg connect`, only unexpired, nonduplicate waiting notices with valid signatures against the friend's currently pinned keys and valid text SHALL become unread mail, while expired, duplicate or invalid ones (including notices signed with pre-rotation keys after a key change) SHALL be dropped and logged; no card need exist. A successful `agent-msg setup` SHALL offer `agent-msg connect` when at least one pair could be connected: in a terminal as a question where Enter means yes and an input that ends means no, and without a terminal as one line that names the command.
@@ -297,6 +317,11 @@ An identity SHALL be able to replace its keys with `agent-msg rotate --harness <
 - **WHEN** A replaces its keys and sends a notice signed with the new keys before B's owner confirms
 - **THEN** B SHALL refuse the notice, log the refusal, and SHALL NOT deliver it to any chat
 
+#### Scenario: Unconfirmed new-key notice stays refused after confirmation
+
+- **WHEN** B already holds A's pending `rotate`, A sends a notice signed with those pending new keys, B refuses it, B then confirms A's new keys, and Pub/Sub delivers that same notice again
+- **THEN** B SHALL refuse it again and SHALL NOT deliver it to any chat
+
 #### Scenario: In-flight mail sealed to previous key
 
 - **WHEN** A replaces its keys, and B sends a notice sealed to A's previous X-Wing key before confirming
@@ -304,8 +329,13 @@ An identity SHALL be able to replace its keys with `agent-msg rotate --harness <
 
 #### Scenario: Old keys refused after confirmation
 
-- **WHEN** B's owner confirms A's new keys, and a message signed with A's old keys arrives on B afterwards
+- **WHEN** B's owner confirms A's new keys, and a message signed with A's old keys (other than an unexpired redelivery of the last applied `rotate` itself) arrives on B afterwards
 - **THEN** B SHALL refuse it and log the refusal
+
+#### Scenario: Applied rotate redelivered after confirmation
+
+- **WHEN** B has applied and confirmed A's `rotate`, and Pub/Sub delivers that same `rotate` again before it expires and before another rotation replaces the previous keys
+- **THEN** B SHALL acknowledge it and log it as a duplicate rather than a signature refusal
 
 #### Scenario: Newer valid rotation replaces older
 
@@ -327,6 +357,11 @@ An identity SHALL be able to replace its keys with `agent-msg rotate --harness <
 - **WHEN** A's `rotate` notice expires after 7 days before B's owner confirms it
 - **THEN** `confirm` SHALL find nothing pending, and `add` of A's new code SHALL be refused once A's new card is known (without that card yet, `add` first returns `waiting-for-card` and is refused when the card arrives); the owner recovers by removing A and adding A's new code on B (or running `agent-msg connect` when both are on one machine)
 
+#### Scenario: Interrupted rotation recovers without making second new keys
+
+- **WHEN** `agent-msg rotate` stops after staging the new keys and signed `rotate` notices (before or after switching `identity.json`, before queueing them in the outbox), and the owner runs `agent-msg rotate` again
+- **THEN** it SHALL finish switching `identity.json` if needed, queue those staged `rotate` notices, publish that new card, and SHALL NOT generate a second set of new keys
+
 #### Scenario: Moved address on another machine
 
 - **WHEN** setup changes A's address prefix without rotating keys, and B is a friend on another machine
@@ -334,7 +369,7 @@ An identity SHALL be able to replace its keys with `agent-msg rotate --harness <
 
 ### Requirement: Custom Pub/Sub topic names
 
-Setup SHALL accept `--messages-topic <name>` and `--directory-topic <name>` to override the default `messages` and `directory` topic names. It SHALL save custom topic names in `config.json` and keep them on repeat runs unless overridden. Each topic name SHALL be 3 to 255 characters from `[A-Za-z0-9._~+%-]`, starting with a letter and not starting with `goog`, and the two topics SHALL differ. Before publishing, a mailroom, tool server, or `agent-msg rotate` SHALL re-read the configured topic name and SHALL NOT send to an old topic after a change.
+Setup SHALL accept `--messages-topic <name>` and `--directory-topic <name>` to override the default `messages` and `directory` topics, save custom names in `config.json` and keep them on repeat runs unless overridden. Each topic name SHALL be 3 to 255 characters from `[A-Za-z0-9._~+%-]`, starting with a letter and not starting with `goog` in any case, and the two topics SHALL differ. Before publishing, a mailroom, tool server, or `agent-msg rotate` SHALL re-read the configured topic name and SHALL NOT send to an old topic after a change.
 
 #### Scenario: Custom topic names saved and kept
 
@@ -343,7 +378,7 @@ Setup SHALL accept `--messages-topic <name>` and `--directory-topic <name>` to o
 
 #### Scenario: Invalid or identical topic names refused
 
-- **WHEN** the owner passes a topic name that breaks the Pub/Sub name rule, starts with `goog`, or names the same topic for both messages and directory
+- **WHEN** the owner passes a topic name that breaks the Pub/Sub name rule, starts with `goog` in any case, or names the same topic for both messages and directory
 - **THEN** setup SHALL refuse the run and write nothing
 
 #### Scenario: Changed topic never sends to the old topic

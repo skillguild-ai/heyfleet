@@ -52,6 +52,11 @@ Each identity SHALL have at most one active mailroom at a time. The mailroom is 
 - **WHEN** the active mailroom is paused, another process takes over, and the first one then resumes
 - **THEN** the first SHALL NOT commit, acknowledge or pull anything more
 
+#### Scenario: Config unreadable or identity settings changed
+
+- **WHEN** `config.json` cannot be read or parsed, or changes `project`, `account` or `robot` while a mailroom holds the lease
+- **THEN** the mailroom SHALL stop pulling and publishing, release its lease, and stay in standby until `config.json` matches again or the process restarts
+
 ### Requirement: Stored before acknowledged
 
 The mailroom SHALL commit each message to the identity's local database before it acknowledges it to Google. It SHALL acknowledge duplicates of stored messages. It SHALL record a permanent refusal (bad signature, not friends, expired, too long) and then acknowledge it. It SHALL NOT acknowledge after a temporary failure (disk, database busy), so Google delivers the message again.
@@ -68,7 +73,7 @@ The mailroom SHALL commit each message to the identity's local database before i
 
 ### Requirement: Messages wait while no mailroom runs
 
-When no mailroom of an identity is running, its messages SHALL wait in Google for up to 7 days. When a mailroom starts, it SHALL keep pulling. It SHALL report "idle" after empty pulls, without claiming that everything has arrived.
+When no mailroom of an identity is running, its messages SHALL wait in Google for up to 7 days. When a mailroom starts, it SHALL keep pulling.
 
 #### Scenario: Codex opened next day
 
@@ -188,8 +193,13 @@ Each plugin SHALL tell and wake the chat a notice is for in its harness's own wa
 
 #### Scenario: Lifetime outside allowed range
 
-- **WHEN** an agent calls `send` with a `lifetime` below 1 second, above 604800 seconds, or not an integer
-- **THEN** `send` SHALL return "not sent" stating that lifetime must be 1 to 604800 seconds
+- **WHEN** an agent makes a fresh `send` with an integer `lifetime` below 1 second or above 604800 seconds, or with a `lifetime` that is not a whole number (directly or over MCP)
+- **THEN** an out-of-range integer or a direct non-integer call SHALL return "not sent" stating that lifetime must be 1 to 604800 seconds, and a non-integer `lifetime` over MCP SHALL be refused before `send` runs with JSON-RPC error `-32602` stating `"invalid arguments: argument lifetime must be of type integer"`
+
+#### Scenario: Retry after an unknown outcome stays unknown
+
+- **WHEN** a notice had an attempt that may have reached Google with an unknown outcome, and a later publisher attempt on `retry` fails definitely (Google refuses, the sender is offline, or the friend was removed)
+- **THEN** `send` SHALL still return "outcome unknown" with the same message id rather than "not sent"
 
 ### Requirement: Chats are told by a fixed hint, as the wake table says
 

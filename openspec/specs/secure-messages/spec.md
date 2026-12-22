@@ -141,3 +141,8 @@ No outcome SHALL by itself refuse a notice from a friend. Both ends SHALL log ev
 
 - **WHEN** an identity publishes a card using a robot account
 - **THEN** the card SHALL carry the account as a signed label with no Google ID token, and receivers SHALL log it as "label only"
+
+#### Scenario: Google's public keys cannot be read
+
+- **WHEN** a robot-account notice arrives and Google's public key list cannot be fetched or is not a usable list
+- **THEN** the mailroom SHALL treat it as a temporary failure, leaving it unstored, unrefused and unacknowledged, so that Google can deliver it again

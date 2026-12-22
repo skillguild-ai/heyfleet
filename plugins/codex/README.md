@@ -31,11 +31,13 @@ The Codex plugin (issue 16). Layout as the Codex app spike (task 3) found Codex 
   - A definite failure (no bundled `codex`, a spawn error, a non-zero exit) while this tool server still holds that
     lease generation writes one line to the tool server's log and counts as not queued: it releases this wake's
     reservations inside `lease.commit`, the notice stays unread, and the hint shows at the chat's next prompt.
-  - A timeout (killed with `SIGKILL`) is an unknown outcome (the queue may have happened): one log line, the
-    reservation stays, so that chat gets no hint for those notices; they stay unread and show at the next `inbox` call.
-  - Wake-off notices: no wake; the hint at the next prompt (unless claimed alongside a wake-on notice in a round that
-    then lost the lease; see below). A notice no chat routes to (neither its chat, nor its name's `home`, nor the
-    fallback's `home` is set) stays unread, with one line in the audit log.
+  - An uncertain outcome — a 15 s timeout (killed with `SIGKILL`), termination by any signal, child output exceeding
+    the output limit, or a stop when the app closes the tool server — leaves open whether the queue happened: one log
+    line, the reservations and hold stay, so that chat gets no separate hint for those notices; they stay unread for
+    the next `inbox` call and are counted by later hints.
+  - Wake-off notices: no wake; the hint at the next prompt (unless claimed alongside a wake-on notice in an
+    unknown-outcome round or one that lost the lease; see above and below). A notice no chat routes to (neither its
+    chat, nor its name's `home`, nor the fallback's `home` is set) stays unread, with one line in the audit log.
   - Only the process that holds the lease wakes, tied to the lease generation the round started under (checked inside
     every commit, right before the queue, and right after it). If the lease is lost after claiming notices for a chat,
     before `codex queue` runs or while it is in flight, the old round logs one line, writes nothing more and stops: its

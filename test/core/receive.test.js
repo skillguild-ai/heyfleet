@@ -1252,18 +1252,6 @@ test('runInbox: after a pull that returned messages the next pull starts at once
   assert.ok(sleepsAtSecond.every((ms) => ms <= 0), `no wait: ${JSON.stringify(sleepsAtSecond)}`);
 });
 
-// spec "Messages wait while no mailroom runs": report idle after empty pulls.
-test('runInbox calls onIdle after each empty pull with the count of empty pulls in a row', RUN, async (t) => {
-  const ctx = setup(t);
-  befriend(ctx.store, B);
-  const time = fakeTime();
-  const controller = new AbortController();
-  const idle = [];
-  const ps = fakePubSub({ controller, pulls: [[], [], [notice({ n: 1 }).pulled], []] });
-  await receive.runInbox(inboxArgs(ctx, ps, time, controller, { onIdle: (x) => idle.push(x) }));
-  assert.deepEqual(idle.slice(0, 4), [{ emptyPulls: 1 }, { emptyPulls: 2 }, { emptyPulls: 1 }, { emptyPulls: 2 }]);
-});
-
 // design.md Pull loop: back off from 1 s up to 60 s; back to 1 s after a good pull.
 test('runInbox backs off 1000, 2000, 4000, 8000 ms on pull errors, through onError, and resets after a good pull', RUN, async (t) => {
   const ctx = setup(t);
