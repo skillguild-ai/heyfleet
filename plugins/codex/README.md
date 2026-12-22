@@ -36,7 +36,7 @@ The tool gives the agent an address such as `sam/macbook/codex/shop/home`. If yo
 - **Read:** "Read your heyfleet inbox."
 - **Friends:** Two apps must be friends before they can write to each other. On one machine, run `heyfleet connect` in the terminal.
 
-A notice sent with "wake on" tries to start a turn in the chat. You then see a message that begins with `heyfleet: 1 unread for shop`. This works only while the app is open and has that chat loaded. If nothing happens, open the chat and ask for the inbox. Each wake counts as normal Codex use. For other notices, only the agent gets a hint when you next write in the chat; you do not see it.
+A notice sent with "wake on" tries to start a turn in the chat. You then see a message that begins with `heyfleet: 1 unread for shop`. This works only while the app is open, with at least one chat open that has heyfleet. If the app has not loaded that chat, for example because it was not opened since the app started, heyfleet opens it for you after about 30 seconds, or 5 minutes after the chat was last used. It does that only while another app is in front, and the ChatGPT window stays in the background; the window then shows that chat. If nothing happens, open the chat and ask for the inbox. Each wake counts as normal Codex use. For other notices, only the agent gets a hint when you next write in the chat; you do not see it.
 
 ## Update
 
@@ -89,8 +89,14 @@ Layout as the Codex app accepts it:
   15 s limit. The open app
   then starts a turn in that chat (about 9 s later in the trial), showing the text as a user message. The text starts
   with `heyfleet:`, gives that chat's unread count and says to read them with the inbox tool; it never carries notice text.
-  - One queued wake per receiving chat at a time: none again until that chat calls `inbox`, or 15 minutes after the
-    last. Two chats of one name (`shop/home` and `shop/review`) are woken, counted and held apart.
+  - One queued wake per receiving chat at a time: no second line while one waits in Codex's queue, and once it has
+    started, none again until that chat calls `inbox`, or 15 minutes later. Two chats of one name (`shop/home` and `shop/review`) are woken, counted and held apart.
+  - Codex starts a queued line only in a chat that the app has loaded. When a line has waited 30 s, the waker opens
+    its chat once with `/usr/bin/open -g codex://threads/<chat>` (`scripts/opener.js`), if a wake-on notice is still
+    unread there. It waits while ChatGPT is in front (asked with `/usr/bin/lsappinfo`), and for 5 minutes after the
+    chat's last prompt or `inbox` call or after it took its name, because a turn can still be running. One chat in
+    30 s at most. A line that has not started an hour after that, or an hour after the queueing if its chat
+    was never opened, counts as lost.
   - Chat by chat, right before each queue, it checks again which wake-on notices that chat still has due,
     and reserves for that chat the notices the count covers. A prompt during the queue does not hint them again; a
     notice that arrives during the queue is hinted at the next prompt.
@@ -124,7 +130,9 @@ Layout as the Codex app accepts it:
   `from` and `reply_to` and receives nothing.
 - Hint hook (`scripts/hint.js`, UserPromptSubmit): at each prompt, a chat with an identity claims its current
   notices not yet announced there and gets `heyfleet: N unread for <name>` in the turn. A chat with no identity gets
-  nothing. The time and the identity are read inside the claim's write transaction.
+  nothing. The time and the identity are read inside the claim's write transaction. The hook also tells the waker that
+  a queued line of ours has started. When such a line starts with nothing unread, the hook stops it (`decision:
+  "block"`) before the model runs. It never stops any other prompt.
 - Fallback: the name in `config.json` `fallback` (default `main`; `setup --fallback <name>`; an older `botFather` key is read when `fallback` is absent).
 
 ### On only in the Codex app
@@ -148,7 +156,9 @@ Limits:
   hint in the app.
 - The hooks read the chat record, which Codex's docs call not a stable interface; if Codex changes its first line,
   the hooks go quiet (off), they do not misfire.
-- The wake needs the app's bundled `codex` to be the tool server's parent, and the app open with the chat loaded.
+- The wake needs the app's bundled `codex` to be the tool server's parent, and the app open with at least one chat
+  loaded that has this plugin.
+- A turn that runs longer than 5 minutes without another prompt can have its chat opened once, in the background.
 
 ### Install from a clone
 

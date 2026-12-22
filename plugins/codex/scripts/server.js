@@ -8,15 +8,17 @@
 // While this process's mailroom holds the lease, the waker wakes the chat the
 // routing picks (a chat that holds an identity) when a wake-on notice for it
 // arrives, by queueing one message to it with the app's own codex, the
-// executable the gate checked (waker.js). A successful inbox call from a chat
-// ends that chat's outstanding wake. No
-// desktop notification (owner, 2026-12-19). Off: an MCP server with no tools,
-// which opens nothing and writes nothing.
+// executable the gate checked (waker.js), and by loading the chat in the
+// background when that message does not start (opener.js). A successful inbox
+// call from a chat ends that chat's outstanding wake. No desktop notification
+// (owner, 2026-12-19). Off: an MCP server with no tools, which opens nothing
+// and writes nothing.
 
 import os from 'node:os';
 import { setTimeout as delay } from 'node:timers/promises';
 import { toolServerOn, parentExecutable as executableOf } from './gate.js';
-import { startWaker, codexQueue, clearWake } from './waker.js';
+import { startWaker, codexQueue, inboxRead } from './waker.js';
+import { chatOpener } from './opener.js';
 import { fallbackOf } from './config.js';
 import { startToolServer, packageVersion } from '../core/tool-server.js';
 import { serveMcp } from '../core/mcp.js';
@@ -34,6 +36,9 @@ export async function startCodexToolServer({
   tokens,
   certs,
   queue = codexQueue(parentExecutable),
+  // Loads a chat that the app has not loaded (opener.js). Only main() makes
+  // the real one, so no test can open an app by leaving it out.
+  opener = null,
   wakeEveryMs = 1000,
   holdMs,
   log,
@@ -70,7 +75,8 @@ export async function startCodexToolServer({
     submitTimeoutMs,
     // A chat that read its inbox may be woken again at once. The hold ends
     // inside the read's own transaction: a wake recorded after the read stays.
-    onInboxRead: (store, chat) => clearWake(store, chat),
+    // A line that still waits in Codex's queue stays held (waker.js).
+    onInboxRead: (store, chat) => inboxRead(store, chat),
     onCall,
     onInputEnd: stopWaker,
   });
@@ -80,7 +86,7 @@ export async function startCodexToolServer({
   // Not set up: no mailroom, no waker.
   const lease = server.mailroom?.lease ?? null;
   if (lease && !closing) {
-    waker = startWaker({ store: lease.store, lease, queue, everyMs: wakeEveryMs, holdMs, log, onError: mailroomOptions.onError, fallback: () => fallbackOf(home) });
+    waker = startWaker({ store: lease.store, lease, queue, opener, everyMs: wakeEveryMs, holdMs, log, onError: mailroomOptions.onError, fallback: () => fallbackOf(home) });
   }
   const closed = server.closed.then(() => stopWaker());
   return { on: true, closed, mailroom: server.mailroom };
@@ -109,6 +115,7 @@ export async function main(deps = {}) {
     home,
     env,
     parentExecutable: parent,
+    opener: chatOpener(),
     input,
     output,
     makePubSub,

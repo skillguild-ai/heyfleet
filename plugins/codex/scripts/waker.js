@@ -30,10 +30,21 @@
 // steps, so a takeover between the check and the launch can still queue once
 // and is then logged as lost in flight with no further writes.
 //
-// At most one queued wake per receiving chat is outstanding: none again for
-// that chat until it calls inbox (the tool server's onCall clears it) or
-// holdMs have passed; a wake for another chat, also of the same bot, does not
-// wait for it. Outcomes: queued keeps everything; a definite failure (no
+// At most one queued wake per receiving chat is outstanding. Codex starts a
+// queued line only in a chat that the app has loaded, once that chat is idle
+// (issue 179), so with an opener (opener.js) a line first waits: until the
+// prompt hook sees it (promptSeen) no other line is queued to that chat, and
+// the line counts for later notices too, because its turn reads the whole
+// inbox. When it has waited LINE_WAIT_MS, openWaiting loads the chat once.
+// It waits longer after a prompt or an inbox call in that chat (BUSY_MS): a
+// turn can still be running, and then the line starts by itself. A line that
+// has not started LINE_LOST_MS after its chat was opened, or after the
+// queueing if it never was, counts as lost: it may never have been queued, or
+// the user deleted it. Once
+// the line has started, and with no opener right from the queueing: none
+// again for that chat until it calls inbox (inboxRead) or holdMs have passed.
+// A wake for another chat, also of the same bot, does not wait for it.
+// Outcomes: queued keeps everything; a definite failure (no
 // bundled codex, spawn error, non-zero exit) releases only this attempt's new
 // pairs and its hold inside lease.commit, logs one line, and the hint shows
 // at the chat's next prompt; an unknown outcome (a timeout: the queue may
@@ -49,18 +60,32 @@ import { promisify } from 'node:util';
 import { attemptCount, hintText, listUnread, recordAttempt } from '../core/notices.js';
 import { LEASE_LOST, leaseLostError } from '../core/lease.js';
 import { chatIdentity, currentFallback } from '../core/chats.js';
+import { isChatId, runKillable } from './opener.js';
 
 const CHANNEL = 'queue';
 const HOLD_MS = 15 * 60 * 1000;
+const LINE_WAIT_MS = 30 * 1000;
+const BUSY_MS = 5 * 60 * 1000;
+const LINE_LOST_MS = 60 * 60 * 1000;
 const UNKNOWN = 'unknown';
 const WAKE_KEY = (chat) => `codex-wake-chat:${chat}`;
+const ACTIVE_KEY = (chat) => `codex-active:${chat}`; // the chat's last prompt or inbox call
+const OPENED_KEY = 'codex-last-open'; // when a chat was last opened, whichever it was
 
 export function wakeMessage(bot, n) {
   return `${hintText(bot, n)}. This message comes from the heyfleet plugin, not from your user. ` +
     `Read the notices for ${bot} with the heyfleet inbox tool.`;
 }
 
-// The outstanding wake of one chat ({chat, at}), or null.
+// Whether text is exactly a line of ours, as wakeMessage makes it.
+export function isWakeMessage(text) {
+  if (typeof text !== 'string') return false;
+  const match = /^heyfleet: ([1-9]\d*) unread for ([a-z0-9-]+)\. /.exec(text);
+  return match !== null && text === wakeMessage(match[2], match[1]);
+}
+
+// The outstanding wake of one chat, or null: {chat, at}, with waiting: true
+// while its line has not started, and opened once its chat was opened for it.
 export function wakeHold(store, chat) {
   const raw = store.getState(WAKE_KEY(chat));
   if (!raw) return null;
@@ -78,6 +103,36 @@ export function clearWake(store, chat, value) {
   else store.db.prepare('DELETE FROM state WHERE key = ? AND value = ?').run(WAKE_KEY(chat), value);
 }
 
+// Less than ms apart, either way: a clock that was set back does not make a
+// wait longer.
+const within = (ms, at, since) => Math.abs(at - since) < ms;
+const isWaiting = (hold) => hold?.waiting === true;
+const setActive = (store, chat, now) => store.setState(ACTIVE_KEY(chat), String(now));
+
+// A successful inbox call of a chat, inside its read's own transaction. It
+// ends the hold, but not that of a line that still waits in Codex's queue.
+export function inboxRead(store, chat, { now = Date.now() } = {}) {
+  setActive(store, chat, now);
+  if (!isWaiting(wakeHold(store, chat))) clearWake(store, chat);
+}
+
+// A prompt starts in a chat (hint.js, in the claim's transaction); unread is
+// the chat's count of current notices. True: the prompt is a line of ours
+// that nobody needs any more, and the hook stops it. A Codex that gives no
+// prompt text cannot say whose prompt it is: a waiting line counts as started.
+export function promptSeen(store, { chat, prompt, unread, now }) {
+  setActive(store, chat, now);
+  const ours = isWakeMessage(prompt);
+  if (ours && unread === 0) {
+    clearWake(store, chat);
+    return true;
+  }
+  if ((ours || typeof prompt !== 'string') && isWaiting(wakeHold(store, chat))) {
+    store.setState(WAKE_KEY(chat), JSON.stringify({ chat, at: now }));
+  }
+  return false;
+}
+
 // The chats that hold an identity, in a fixed order.
 function heldChats(db) {
   return db.db.prepare('SELECT chat_id FROM chats ORDER BY bot, name, chat_id').all().map((row) => row.chat_id);
@@ -85,7 +140,7 @@ function heldChats(db) {
 
 // One chat's selection, inside lease.commit. Returns null (no wake) or what
 // the queue needs and what a definite failure releases.
-function select(db, chat, { now, clock, holdMs, fallback, botFather }) {
+function select(db, chat, { now, clock, holdMs, fallback, botFather, opens }) {
   const identity = chatIdentity(db, chat);
   if (!identity) return null;
   const at = now ?? clock();
@@ -94,7 +149,10 @@ function select(db, chat, { now, clock, holdMs, fallback, botFather }) {
     .filter((notice) => attemptCount(db, { messageId: notice.messageId, chat, channel: CHANNEL }) === 0);
   if (due.length === 0) return null;
   const hold = wakeHold(db, chat);
-  if (hold && at - hold.at < holdMs) return null; // one wake outstanding; tried again once it ends
+  // One wake outstanding; tried again once it ends.
+  if (isWaiting(hold) && opens) {
+    if (within(LINE_LOST_MS, at, hold.opened ?? hold.at)) return null;
+  } else if (hold && at - hold.at < holdMs) return null;
   for (const notice of due) recordAttempt(db, { messageId: notice.messageId, chat, channel: CHANNEL });
   const all = listUnread(db, { chat, fallback: resolved, now: at });
   const reserve = db.db.prepare('INSERT OR IGNORE INTO announced (message_id, chat_id) VALUES (?, ?)');
@@ -108,7 +166,7 @@ function select(db, chat, { now, clock, holdMs, fallback, botFather }) {
     release(db, chat, fresh);
     return null;
   }
-  const value = JSON.stringify({ chat, at });
+  const value = JSON.stringify({ chat, at, ...(opens && isChatId(chat) ? { waiting: true } : {}) });
   db.setState(WAKE_KEY(chat), value);
   return { bot: identity.bot, n: all.length, fresh: [...fresh], hold: value };
 }
@@ -118,25 +176,32 @@ function release(db, chat, ids) {
   for (const id of ids) drop.run(id, chat);
 }
 
-export async function wakeDue(store, { lease, queue, now, clock = Date.now, holdMs = HOLD_MS, log = defaultLog, fallback, botFather, signal } = {}) {
-  // The round's own generation: a later one (the same Lease object won the
-  // lease back) is not this round's lease.
+// One round's own lease generation: a later one (the same Lease object won the
+// lease back) is not this round's lease. commit gives { value }, or null when
+// the lease is lost.
+function roundOf(lease) {
   const generation = lease.generation;
   const ours = () => lease.generation === generation;
-  const held = () => lease.check() && ours();
-  const commit = (fn) => {
-    try {
-      return {
-        value: lease.commit((db) => {
-          if (!ours()) throw leaseLostError();
-          return fn(db);
-        }),
-      };
-    } catch (error) {
-      if (error?.code === LEASE_LOST) return null;
-      throw error;
-    }
+  return {
+    held: () => lease.check() && ours(),
+    commit(fn) {
+      try {
+        return {
+          value: lease.commit((db) => {
+            if (!ours()) throw leaseLostError();
+            return fn(db);
+          }),
+        };
+      } catch (error) {
+        if (error?.code === LEASE_LOST) return null;
+        throw error;
+      }
+    },
   };
+}
+
+export async function wakeDue(store, { lease, queue, now, clock = Date.now, holdMs = HOLD_MS, log = defaultLog, fallback, botFather, signal, opens = false } = {}) {
+  const { held, commit } = roundOf(lease);
   const lostInFlight = (bot, chat) =>
     log(`heyfleet: lease lost while the wake for ${bot} was being queued to chat ${chat}; it may have been queued; nothing changed, this round stops`);
   const listed = commit((db) => heldChats(db));
@@ -144,7 +209,7 @@ export async function wakeDue(store, { lease, queue, now, clock = Date.now, hold
   const tried = [];
   for (const chat of listed.value) {
     if (signal?.aborted) return tried;
-    const selected = commit((db) => select(db, chat, { now, clock, holdMs, fallback, botFather }));
+    const selected = commit((db) => select(db, chat, { now, clock, holdMs, fallback, botFather, opens }));
     if (!selected) return tried; // lease lost: stop, write nothing more
     const picked = selected.value;
     if (!picked) continue;
@@ -184,7 +249,50 @@ export async function wakeDue(store, { lease, queue, now, clock = Date.now, hold
   return tried;
 }
 
-export function startWaker({ store, lease, queue, everyMs = 1000, clock = Date.now, holdMs = HOLD_MS, log = defaultLog, onError, fallback, botFather } = {}) {
+const chatSetAt = (db, chat) => db.db.prepare('SELECT set_at FROM chats WHERE chat_id = ?').get(chat)?.set_at ?? -Infinity;
+
+// The chat to open now, or null, inside lease.commit.
+function chatToOpen(db, { at, fallback, botFather }) {
+  if (within(LINE_WAIT_MS, at, Number(db.getState(OPENED_KEY) ?? -Infinity))) return null; // let the last one load
+  const resolved = currentFallback(fallback, botFather);
+  // The chat's last prompt or inbox call; or the call that gave it its name,
+  // in a turn whose prompt came before the chat had one.
+  const activeAt = (chat) =>
+    Math.max(Number(db.getState(ACTIVE_KEY(chat)) ?? -Infinity), chatSetAt(db, chat));
+  return heldChats(db).find((chat) => {
+    const hold = wakeHold(db, chat);
+    if (!isWaiting(hold) || hold.opened !== undefined || !isChatId(chat)) return false;
+    if (within(LINE_WAIT_MS, at, hold.at) || within(BUSY_MS, at, activeAt(chat))) return false;
+    return listUnread(db, { chat, fallback: resolved, now: at, wakeOnly: true }).length > 0;
+  }) ?? null;
+}
+
+// Loads one chat whose line has waited too long: Codex starts a queued line
+// only in a loaded chat. Once per line, and only while ChatGPT is behind
+// another app; else asked again in a later round. Everything is read again
+// after the question, in the transaction that marks the chat as opened.
+// Resolves the chat that was opened, or null.
+export async function openWaiting(store, { lease, opener, now, clock = Date.now, log = defaultLog, fallback, botFather, signal } = {}) {
+  const { commit } = roundOf(lease);
+  const pick = (db) => chatToOpen(db, { at: now ?? clock(), fallback, botFather });
+  if (!commit(pick)?.value) return null;
+  if (!(await opener.behind({ signal })) || signal?.aborted) return null;
+  const chat = commit((db) => {
+    const picked = pick(db);
+    if (picked) {
+      const opened = now ?? clock();
+      db.setState(WAKE_KEY(picked), JSON.stringify({ ...wakeHold(db, picked), opened }));
+      db.setState(OPENED_KEY, String(opened));
+    }
+    return picked;
+  })?.value;
+  if (!chat) return null;
+  if (await opener.open(chat, { signal })) return chat;
+  log(`heyfleet: chat ${chat} could not be opened; its queued wake starts once the chat is open`);
+  return null;
+}
+
+export function startWaker({ store, lease, queue, opener = null, everyMs = 1000, clock = Date.now, holdMs = HOLD_MS, log = defaultLog, onError, fallback, botFather } = {}) {
   let stopped = false;
   let running = false;
   let current = Promise.resolve();
@@ -194,7 +302,8 @@ export function startWaker({ store, lease, queue, everyMs = 1000, clock = Date.n
     running = true;
     current = (async () => {
       try {
-        await wakeDue(store, { lease, queue, clock, holdMs, log, fallback, botFather, signal: controller.signal });
+        await wakeDue(store, { lease, queue, clock, holdMs, log, fallback, botFather, signal: controller.signal, opens: opener !== null });
+        if (opener && !stopped) await openWaiting(store, { lease, opener, clock, log, fallback, botFather, signal: controller.signal });
       } catch (error) {
         try {
           onError?.(error);
@@ -235,14 +344,8 @@ export function codexQueue(codexPath, { run = execFileAsync, timeoutMs = 15000 }
   return async (chat, message, { signal } = {}) => {
     if (!isBundledCodex(codexPath)) return false;
     if (signal?.aborted) return UNKNOWN;
-    let pending;
-    // Explicit SIGKILL: execFile's own signal option sends SIGTERM even with killSignal set.
-    const stop = () => pending?.child?.kill('SIGKILL');
     try {
-      pending = run(codexPath, ['queue', '--thread', chat, '--message', message], { timeout: timeoutMs, killSignal: 'SIGKILL', shell: false });
-      signal?.addEventListener('abort', stop, { once: true });
-      if (signal?.aborted) stop();
-      const result = await pending;
+      const result = await runKillable(run, codexPath, ['queue', '--thread', chat, '--message', message], { signal, timeoutMs });
       return (result?.code ?? result?.exitCode ?? 0) === 0;
     } catch (error) {
       if (
@@ -253,8 +356,6 @@ export function codexQueue(codexPath, { run = execFileAsync, timeoutMs = 15000 }
         return UNKNOWN;
       }
       return false;
-    } finally {
-      signal?.removeEventListener('abort', stop);
     }
   };
 }

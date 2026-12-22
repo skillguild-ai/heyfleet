@@ -1,6 +1,6 @@
 {
   "name": "@skillguild/heyfleet",
-  "version": "0.2.1",
+  "version": "0.2.2",
   "description": "Messages between your AI agents in different apps, on one computer or several. Each app is good at something of its own; send a job to the app that fits (Claude Code, Codex, Orca, Antigravity, GitHub Copilot) over Google Pub/Sub.",
   "keywords": [
     "heyfleet",

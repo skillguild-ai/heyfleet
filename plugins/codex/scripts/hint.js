@@ -9,6 +9,11 @@
 // chat with no identity gets nothing and claims nothing. The hint never
 // carries the notice text.
 //
+// The hook also tells the waker what it saw (waker.js promptSeen, issue 179):
+// that this chat is active, and that a queued line of ours has started. A line
+// of ours that starts when the chat has nothing unread is stopped here, before
+// the model runs: `codex queue` cannot take a line back.
+//
 // The gate (gate.js hookOn) comes first. Off, or no store yet, or no
 // session_id: nothing printed, nothing opened, nothing created. The script
 // always exits 0.
@@ -18,8 +23,10 @@ import os from 'node:os';
 import path from 'node:path';
 import { hookOn } from './gate.js';
 import { fallbackOf } from './config.js';
-import { openStore } from '../core/store.js';
+import { openStore, inTransaction } from '../core/store.js';
+import { chatIdentity } from '../core/chats.js';
 import { claimAnnouncements } from '../core/notices.js';
+import { clearWake, isWakeMessage, promptSeen } from './waker.js';
 
 const storeFile = (home) => path.join(home, '.heyfleet', 'codex', 'store.db');
 
@@ -34,7 +41,17 @@ export function hintFor({ input, env, home, now, clock = Date.now } = {}) {
   try {
     // One write transaction: the time, the chat's identity, the fallback and
     // the routing are read after the lock is taken.
-    const { hint } = claimAnnouncements(store, { chat, fallback: () => fallbackOf(home), now, clock });
+    const { hint, stop } = inTransaction(store, () => {
+      if (!chatIdentity(store, chat)) {
+        const ours = isWakeMessage(input.prompt);
+        if (ours) clearWake(store, chat); // else it would hold up the chat's next name
+        return { hint: null, stop: ours };
+      }
+      const at = now ?? clock();
+      const { hint, unread } = claimAnnouncements(store, { chat, fallback: () => fallbackOf(home), now: at });
+      return { hint, stop: promptSeen(store, { chat, prompt: input.prompt, unread, now: at }) };
+    });
+    if (stop) return JSON.stringify({ decision: 'block', reason: 'heyfleet: nothing unread any more, so this wake is not needed.' });
     if (!hint) return '';
     return JSON.stringify({ hookSpecificOutput: { hookEventName: 'UserPromptSubmit', additionalContext: hint } });
   } finally {

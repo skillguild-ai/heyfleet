@@ -1,0 +1,1349 @@
+// Tests for issue 179: a Codex chat that was not opened since the ChatGPT app
+// started is woken too. The waker (plugins/codex/scripts/waker.js: isWakeMessage,
+// wakeHold, wakeDue with `opens`, inboxRead, promptSeen, openWaiting,
+// startWaker with `opener`), the prompt hook (hint.js hintFor) and the tool
+// server (server.js startCodexToolServer with `opener`).
+// Requirement: work/issue-179/interface.md.
+// Spec: openspec/changes/wake-unloaded-codex-chat/specs/harness-plugins/spec.md
+//   "Codex plugin in the Codex app" (scenarios "A second notice while the line
+//   still waits", "The line starts after its notices were read", "The user's
+//   own prompt is never stopped") and "A Codex chat that is not loaded is woken
+//   too" (all its scenarios).
+//
+// The limits, written out here and never read from the code under test: a line
+// is given 30 s; a chat can be busy for 5 min after its last prompt or inbox
+// call, or after it took its name; the hold after the line started is 15 min; a
+// line is lost 1 h after its chat was opened, or after it was queued when its
+// chat was never opened; at most one chat is opened in 30 s. After a clock was
+// set back each of these, but not the 15 min, counts by the distance.
+//
+// Notices are stored through receiveBatch in a real store under <repo>/.tmp.
+// The queue and the opener are stand-ins that record their calls: no test runs
+// codex, open or lsappinfo. opener.js itself: opener-issue179.test.js.
+
+import { test } from 'node:test';
+import assert from 'node:assert/strict';
+import fs from 'node:fs';
+import path from 'node:path';
+import { spawnSync } from 'node:child_process';
+import * as waker from '../../../plugins/codex/scripts/waker.js';
+import { hintFor } from '../../../plugins/codex/scripts/hint.js';
+import { startCodexToolServer } from '../../../plugins/codex/scripts/server.js';
+import { inTransaction, openStore } from '../../../core/store.js';
+import { Lease } from '../../../core/lease.js';
+import { setChat } from '../../../core/chats.js';
+import { markRead, readInbox } from '../../../core/notices.js';
+import { removeFriend } from '../../../core/friends.js';
+import { scratch, sleep, waitFor } from '../../core/helpers/procs.js';
+import { B, C, DAY, HOUR, MINUTE, SECOND, T0, certs } from '../../core/helpers/messages.js';
+import { fakeGoogle } from '../../core/helpers/google.js';
+import { mcpStreams, mcpClient } from '../../core/helpers/mcp-client.js';
+import {
+  APP_CODEX, FAST, TOKENS, codexChat, codexStore, hintObject, hookInput, makeHome, pluginDir, preToolCall,
+  queueRecorder, transcript, unreadLine, within,
+} from './helpers.js';
+
+const { wakeDue, wakeHold, wakeMessage, startWaker } = waker;
+
+const NOW = T0 + 5 * MINUTE; // when the first line is queued, in most tests
+const GIVEN = 30 * SECOND; // what a line is given to start by itself
+const BUSY = 5 * MINUTE;
+const HOLD = 15 * MINUTE;
+const LOST = HOUR;
+const APART = 30 * SECOND; // between two opened chats
+const SOON = 2 * SECOND; // real time: how long a test waits for something that must come
+
+const CHAT = '019b3a51-7d10-7c21-9a01-0a1b2c3d4e5f';
+const OTHER = '019b3a52-1f00-7abc-8def-112233445566';
+
+// A new export of waker.js, looked up when it is called, so that a missing one
+// fails the test that needs it, by name, after its set-up ran.
+const added = (name) => (...args) => {
+  assert.equal(typeof waker[name], 'function', `waker.js exports ${name}`);
+  return waker[name](...args);
+};
+const isWakeMessage = added('isWakeMessage');
+const inboxRead = added('inboxRead');
+const promptSeen = added('promptSeen');
+const openWaiting = added('openWaiting');
+
+// An opener that records its calls. `behind` and `open` are the answers, or
+// functions that give them; both can be changed while the test runs.
+function fakeOpener({ behind = true, open = true } = {}) {
+  const say = { behind, open };
+  const asked = [];
+  const opened = [];
+  return {
+    say,
+    asked,
+    opened,
+    opener: {
+      behind: async (options) => {
+        asked.push(options);
+        return typeof say.behind === 'function' ? say.behind(options) : say.behind;
+      },
+      open: async (chat, options) => {
+        opened.push(chat);
+        return typeof say.open === 'function' ? say.open(chat, options) : say.open;
+      },
+    },
+  };
+}
+
+// chat takes bot/name at `now`, as whoami does. The time is always given: a
+// chat that took its name a moment ago counts as busy, so the present time of
+// the machine must not get into a test that runs on T0.
+function takeName(store, chat, bot, name, now) {
+  assert.equal(setChat(store, { chat, bot, name, now }).status, 'set', `set-up: ${chat} takes ${bot}/${name}`);
+}
+
+function world(t, { opener: answers } = {}) {
+  const s = scratch(t, 'issue179-');
+  const home = path.join(s.dir, 'home');
+  const ctx = codexStore(s, home);
+  const { store, lease } = ctx;
+  const desktop = transcript(s.dir, 'Codex Desktop');
+  const q = queueRecorder(true);
+  const o = fakeOpener(answers);
+  const logged = [];
+  const log = (...args) => logged.push(args.join(' '));
+  let n = 0;
+  return {
+    s, home, ctx, store, lease, desktop, q, o, logged, log,
+    take: (chat, bot, name = 'home', now = T0 - DAY) => takeName(store, chat, bot, name, now),
+    // One notice, wake-on for kb and current for a day unless told otherwise.
+    notice: async (options = {}, now = NOW) => {
+      n += 1;
+      const [made] = await ctx.seed([{ n, toBot: 'kb', wake: true, expires: T0 + DAY, ...options }], { now });
+      return made;
+    },
+    // One round of the waker, as startWaker does it with an opener.
+    wake: (now, options = {}) => wakeDue(store, { lease, queue: q.queue, now, log, opens: true, ...options }),
+    round: (now, options = {}) => openWaiting(store, { lease, opener: o.opener, now, log, ...options }),
+    hold: (chat = CHAT) => wakeHold(store, chat),
+    // The prompt hook in that chat. prompt undefined: an older Codex that gives none.
+    prompt: (now, prompt, chat = CHAT, env = {}) => {
+      const input = hookInput({ session: chat, transcriptPath: desktop, prompt });
+      if (prompt === undefined) delete input.prompt;
+      return hintFor({ input, env, home, now });
+    },
+    // A successful inbox call from that chat, as the tool server makes it.
+    inbox: (now, chat = CHAT) => inTransaction(store, () => {
+      const read = readInbox(store, { chat, now });
+      inboxRead(store, chat, { now });
+      return read.map((x) => x.body);
+    }),
+    // The text of the last line queued to that chat.
+    line: (chat = CHAT) => q.calls.findLast(([to]) => to === chat)[1],
+  };
+}
+
+// CHAT holds kb/home and one line waits in it since NOW.
+async function waitingWorld(t, options) {
+  const w = world(t, options);
+  await w.take(CHAT, 'kb');
+  w.first = await w.notice();
+  assert.deepEqual(await w.wake(NOW), [{ bot: 'kb', chat: CHAT, ok: true }], 'set-up: the line is queued');
+  return w;
+}
+
+const WAITING = { chat: CHAT, at: NOW, waiting: true };
+
+// A second connection to the same store with a lease of its own: another tool
+// server of the same identity. take() takes the lease over from its holder.
+function otherServer(w) {
+  const store = openStore(w.ctx.file);
+  w.s.onCleanup(() => store.close());
+  const lease = new Lease(store, { holder: 'other', takeoverMs: 0, renewMs: 60_000 });
+  w.s.onCleanup(() => lease.release());
+  return {
+    store,
+    lease,
+    take: () => waitFor(() => lease.tryAcquire() === true, { timeoutMs: SOON, intervalMs: 2, what: 'the other server to take the lease' }),
+  };
+}
+
+function rows(store) {
+  const all = (sql) => store.db.prepare(sql).all().map((row) => ({ ...row }));
+  return {
+    announced: all('SELECT * FROM announced ORDER BY chat_id, message_id'),
+    attempts: all('SELECT * FROM attempts ORDER BY chat_id, message_id, channel'),
+    state: all('SELECT * FROM state ORDER BY key'),
+    messages: all('SELECT message_id, state FROM messages ORDER BY message_id'),
+    chats: all('SELECT * FROM chats ORDER BY chat_id'),
+  };
+}
+
+function assertStopped(out, what = 'the prompt is stopped') {
+  assert.notEqual(out, '', what);
+  const said = JSON.parse(out);
+  assert.deepEqual(Object.keys(said).sort(), ['decision', 'reason'], `${what}: only a decision and its reason`);
+  assert.equal(said.decision, 'block', what);
+  assert.ok(typeof said.reason === 'string' && said.reason.trim() !== '', `${what}: a reason`);
+}
+
+function assertOneLine(logged) {
+  assert.equal(logged.length, 1, `one line to log: ${JSON.stringify(logged)}`);
+  assert.ok(!logged[0].trim().includes('\n'), `on one line: ${JSON.stringify(logged[0])}`);
+  assert.ok(!/notice \d+ body/.test(logged[0]), `no notice text: ${logged[0]}`);
+}
+
+// ============================================================ isWakeMessage
+
+// Texts that resemble the line `wakeMessage('kb', 1)` or hold it.
+const LINE = wakeMessage('kb', 1);
+const NOT_OURS = [
+  ['empty', ''],
+  ['the hint alone', unreadLine(1, 'kb')],
+  ['the first sentence', `${unreadLine(1, 'kb')}.`],
+  ['a question about it', `What does "${LINE}" mean?`],
+  ['quoted', `"${LINE}"`],
+  ['words before', `Look: ${LINE}`],
+  ['words after', `${LINE} Then stop.`],
+  ['a line after', `${LINE}\nThen stop.`],
+  ['a line before', `Read this:\n${LINE}`],
+  ['a space before', ` ${LINE}`],
+  ['a space after', `${LINE} `],
+  ['a line end after', `${LINE}\n`],
+  ['twice', `${LINE}\n${LINE}`],
+  ['the last letter missing', LINE.slice(0, -1)],
+  ['other case', LINE.toUpperCase()],
+  ['two names', LINE.replace(' for kb.', ' for ops.')],
+  ['a count with a zero before it', LINE.replace(' 1 ', ' 01 ')],
+  ['no count', LINE.replace(' 1 ', '  ')],
+  ['a word as the count', LINE.replace(' 1 ', ' one ')],
+];
+
+test('179 isWakeMessage: true for each text wakeMessage makes, false for anything that only resembles or holds it', () => {
+  for (const [bot, n] of [['kb', 1], ['kb', 27], ['reviewer-2', 3], ['a', 1000], ['0', 1]]) {
+    assert.equal(isWakeMessage(wakeMessage(bot, n)), true, wakeMessage(bot, n));
+  }
+  for (const [what, text] of NOT_OURS) {
+    assert.notEqual(text, LINE, `set-up: ${what} differs from the line`);
+    assert.equal(isWakeMessage(text), false, what);
+  }
+  for (const value of [undefined, null, 5, true, {}, [LINE]]) assert.equal(isWakeMessage(value), false, String(value));
+});
+
+// ============================================================ the hold of a line that waits
+
+test('179 wakeDue with opens keeps a line queued to a UUID chat as waiting', async (t) => {
+  const w = await waitingWorld(t);
+  assert.deepEqual(w.hold(), WAITING);
+});
+
+// Today's behaviour, which must stay.
+test('179 as today without opens, or for a chat id that is no UUID: the hold is { chat, at }, it ends after 15 min, and nothing is ever opened', async (t) => {
+  const cases = [
+    ['a UUID, without opens', CHAT, { opens: false }],
+    ['a UUID, opens not given', CHAT, { opens: undefined }],
+    ['no UUID, with opens', 'chat-1', {}],
+    ['a UUID with more behind it, with opens', `${CHAT}-x`, {}],
+  ];
+  for (const [what, chat, options] of cases) {
+    await t.test(what, async (st) => {
+      const w = world(st);
+      await w.take(chat, 'kb');
+      await w.notice();
+      assert.deepEqual(await w.wake(NOW, options), [{ bot: 'kb', chat, ok: true }]);
+      assert.deepEqual(w.hold(chat), { chat, at: NOW });
+      await w.notice({}, NOW + SECOND);
+      assert.deepEqual(await w.wake(NOW + HOLD - 1, options), [], 'held');
+      assert.deepEqual(await w.wake(NOW + HOLD, options), [{ bot: 'kb', chat, ok: true }], 'the hold ended after 15 min');
+      assert.equal(w.q.calls.length, 2);
+    });
+  }
+});
+
+test('179 openWaiting never opens a chat whose id is no UUID, nor one whose line was not kept as waiting', async (t) => {
+  for (const [what, chat, options] of [['no UUID', 'chat-1', {}], ['not kept as waiting', CHAT, { opens: false }]]) {
+    await t.test(what, async (st) => {
+      const w = world(st);
+      await w.take(chat, 'kb');
+      await w.notice();
+      await w.wake(NOW, options);
+      for (const later of [GIVEN, BUSY, HOLD, 2 * HOUR]) assert.equal(await w.round(NOW + later), null, `${later} ms later`);
+      assert.deepEqual(w.o.opened, []);
+    });
+  }
+});
+
+test('179 a line that definitely was not queued leaves no hold, and its chat is not opened', async (t) => {
+  const w = world(t);
+  await w.take(CHAT, 'kb');
+  await w.notice();
+  assert.deepEqual(await w.wake(NOW, { queue: async () => false }), [{ bot: 'kb', chat: CHAT, ok: false }]);
+  assert.equal(w.hold(), null);
+  assert.equal(await w.round(NOW + GIVEN), null);
+  assert.deepEqual(w.o.opened, []);
+  assert.deepEqual(JSON.parse(w.prompt(NOW + MINUTE, 'hello')), hintObject(unreadLine(1, 'kb')), 'the hint shows, as today');
+});
+
+test("179 a line with an 'unknown' queue outcome waits and gets its chat opened like any other", async (t) => {
+  const w = world(t);
+  await w.take(CHAT, 'kb');
+  await w.notice();
+  assert.deepEqual(await w.wake(NOW, { queue: async () => 'unknown' }), [{ bot: 'kb', chat: CHAT, ok: false, unknown: true }]);
+  assert.deepEqual(w.hold(), WAITING);
+  await w.notice({}, NOW + SECOND);
+  assert.deepEqual(await w.wake(NOW + HOLD), [], 'no second line');
+  assert.equal(await w.round(NOW + GIVEN - 1), null);
+  assert.equal(await w.round(NOW + GIVEN), CHAT);
+  assert.deepEqual(w.hold(), { ...WAITING, opened: NOW + GIVEN });
+});
+
+// Spec scenario "A second notice while the line still waits".
+test('179 while a line waits no second one is queued to that chat before the line is lost, also after 15 min, and the turn it starts reads all notices', async (t) => {
+  const w = await waitingWorld(t);
+  await w.notice({}, NOW + SECOND);
+  for (const later of [2 * SECOND, HOLD - 1, HOLD, HOLD + MINUTE, LOST - 1]) {
+    assert.deepEqual(await w.wake(NOW + later), [], `${later} ms later`);
+  }
+  assert.deepEqual(w.hold(), WAITING, 'it still waits');
+  assert.equal(w.q.calls.length, 1);
+
+  assert.deepEqual(JSON.parse(w.prompt(NOW + LOST - 1, w.line())), hintObject(unreadLine(2, 'kb')), 'the line starts, and notice 2 is told');
+  assert.deepEqual(w.inbox(NOW + LOST + SECOND), ['notice 1 body', 'notice 2 body']);
+});
+
+test('179 a line that waits in one chat does not hold back the wake of another chat of the same name', async (t) => {
+  const w = await waitingWorld(t);
+  await w.take(OTHER, 'kb', 'review');
+  await w.notice({ toChat: 'review' }, NOW + SECOND);
+  assert.deepEqual(await w.wake(NOW + 2 * SECOND), [{ bot: 'kb', chat: OTHER, ok: true }]);
+  assert.deepEqual(w.hold(OTHER), { chat: OTHER, at: NOW + 2 * SECOND, waiting: true });
+});
+
+// ============================================================ the chat is opened, once
+
+// Spec scenario "The chat was not opened since the app started".
+test('179 a line that waited 30 s: its chat is opened, not a moment before, and its hold says when', async (t) => {
+  const w = await waitingWorld(t);
+  assert.equal(await w.round(NOW), null);
+  assert.equal(await w.round(NOW + GIVEN - 1), null, 'just before 30 s');
+  assert.deepEqual(w.o.opened, []);
+  assert.deepEqual(w.o.asked, [], 'the front app is asked only right before a chat is opened');
+  assert.deepEqual(w.hold(), WAITING);
+
+  assert.equal(await w.round(NOW + GIVEN), CHAT, 'at 30 s');
+  assert.deepEqual(w.o.opened, [CHAT]);
+  assert.equal(w.o.asked.length, 1);
+  assert.deepEqual(w.hold(), { ...WAITING, opened: NOW + GIVEN });
+});
+
+test('179 openWaiting takes the time from clock when no now is given, and hands its signal to the opener', async (t) => {
+  const w = await waitingWorld(t);
+  const { signal } = new AbortController();
+  const seen = [];
+  w.o.say.behind = (options) => { seen.push(options?.signal); return true; };
+  w.o.say.open = (chat, options) => { seen.push(options?.signal); return true; };
+  assert.equal(await w.round(undefined, { clock: () => NOW + GIVEN - 1, signal }), null);
+  assert.equal(await w.round(undefined, { clock: () => NOW + GIVEN, signal }), CHAT);
+  assert.deepEqual(seen, [signal, signal]);
+});
+
+test('179 for one line a chat is opened once only, also when it never starts and more notices come', async (t) => {
+  const w = await waitingWorld(t);
+  assert.equal(await w.round(NOW + GIVEN), CHAT);
+  await w.notice({}, NOW + GIVEN + SECOND);
+  for (const later of [1, GIVEN, 2 * GIVEN, BUSY, HOLD, LOST - 1, LOST, LOST + GIVEN, 5 * HOUR]) {
+    assert.equal(await w.round(NOW + GIVEN + later), null, `${later} ms after it was opened`);
+  }
+  assert.deepEqual(w.o.opened, [CHAT]);
+});
+
+test('179 a failed open is logged in one line, gives null and is not repeated for that line', async (t) => {
+  const w = await waitingWorld(t, { opener: { open: false } });
+  assert.equal(await w.round(NOW + GIVEN), null);
+  assert.deepEqual(w.o.opened, [CHAT], 'tried');
+  assertOneLine(w.logged);
+  w.o.say.open = true;
+  for (const later of [1, GIVEN, BUSY, HOLD, LOST, 5 * HOUR]) assert.equal(await w.round(NOW + GIVEN + later), null, `${later} ms later`);
+  assert.deepEqual(w.o.opened, [CHAT], 'not repeated');
+  assert.equal(w.logged.length, 1, 'nor logged again');
+});
+
+test('179 after another tool server took the lease, a chat that was opened (or whose open failed) is not opened again', async (t) => {
+  for (const open of [true, false]) {
+    await t.test(open ? 'opened' : 'the open failed', async (st) => {
+      const w = await waitingWorld(st, { opener: { open } });
+      await w.round(NOW + GIVEN);
+      assert.deepEqual(w.o.opened, [CHAT], 'set-up: tried by the first');
+      const next = otherServer(w);
+      await next.take();
+      const o = fakeOpener();
+      for (const later of [1, GIVEN, BUSY, HOLD, LOST, 5 * HOUR]) {
+        assert.equal(await openWaiting(next.store, { lease: next.lease, opener: o.opener, now: NOW + GIVEN + later, log: () => {} }), null);
+      }
+      assert.deepEqual(o.opened, []);
+    });
+  }
+});
+
+// Spec scenario "The line starts by itself".
+test('179 a line that started by itself: its chat is not opened, also not while its notices stay unread', async (t) => {
+  const w = await waitingWorld(t);
+  assert.equal(w.prompt(NOW + GIVEN - 1, w.line()), '', 'the line starts; its notice was told already');
+  for (const later of [GIVEN, BUSY, BUSY + GIVEN, HOLD, HOLD + GIVEN, 5 * HOUR]) assert.equal(await w.round(NOW + later), null, `${later} ms later`);
+  assert.deepEqual(w.o.opened, []);
+});
+
+// ============================================================ a busy chat
+
+// Spec scenario "A busy chat".
+test('179 a chat with a prompt in the last 5 min is not opened before they are over', async (t) => {
+  await t.test('a prompt before the line was queued', async (st) => {
+    const w = world(st);
+    await w.take(CHAT, 'kb');
+    const at = NOW - 2 * MINUTE;
+    assert.equal(w.prompt(at, 'please build it'), '', 'nothing unread yet');
+    await w.notice();
+    await w.wake(NOW);
+    assert.equal(await w.round(NOW + GIVEN), null);
+    assert.equal(await w.round(at + BUSY - 1), null, 'just before 5 min');
+    assert.deepEqual(w.o.opened, []);
+    assert.equal(await w.round(at + BUSY), CHAT, 'at 5 min');
+  });
+  await t.test('an old prompt: the 30 s still count from the line', async (st) => {
+    const w = world(st);
+    await w.take(CHAT, 'kb');
+    w.prompt(NOW - BUSY, 'please build it');
+    await w.notice();
+    await w.wake(NOW);
+    assert.equal(await w.round(NOW + GIVEN - 1), null);
+    assert.equal(await w.round(NOW + GIVEN), CHAT);
+  });
+  await t.test('a prompt while the line waits; the last one counts', async (st) => {
+    const w = await waitingWorld(st);
+    w.prompt(NOW + 10 * SECOND, 'first');
+    w.prompt(NOW + 5 * MINUTE, 'second');
+    assert.equal(await w.round(NOW + 10 * SECOND + BUSY), null, 'the second prompt is not 5 min old');
+    assert.equal(await w.round(NOW + 5 * MINUTE + BUSY - 1), null);
+    assert.equal(await w.round(NOW + 5 * MINUTE + BUSY), CHAT);
+  });
+  await t.test('a prompt in another chat does not count', async (st) => {
+    const w = await waitingWorld(st);
+    await w.take(OTHER, 'ops');
+    w.prompt(NOW + 10 * SECOND, 'hello', OTHER);
+    assert.equal(await w.round(NOW + GIVEN), CHAT);
+  });
+});
+
+test('179 a chat with an inbox call in the last 5 min is not opened before they are over', async (t) => {
+  const w = await waitingWorld(t);
+  const at = NOW + 10 * SECOND;
+  assert.deepEqual(w.inbox(at), ['notice 1 body']);
+  await w.notice({}, NOW + 20 * SECOND);
+  assert.equal(await w.round(NOW + GIVEN), null);
+  assert.equal(await w.round(at + BUSY - 1), null);
+  assert.deepEqual(w.o.opened, []);
+  assert.equal(await w.round(at + BUSY), CHAT);
+});
+
+test('179 a chat that took its name in the last 5 min is not opened before they are over', async (t) => {
+  const taken = async (st, at) => {
+    const w = world(st);
+    await w.take(CHAT, 'kb', 'home', at);
+    await w.notice();
+    assert.deepEqual(await w.wake(NOW), [{ bot: 'kb', chat: CHAT, ok: true }], 'set-up: queued');
+    return w;
+  };
+  await t.test('a minute before the line', async (st) => {
+    const at = NOW - MINUTE;
+    const w = await taken(st, at);
+    assert.equal(await w.round(NOW + GIVEN), null);
+    assert.equal(await w.round(at + BUSY - 1), null, 'just before 5 min');
+    assert.deepEqual(w.o.opened, []);
+    assert.deepEqual(w.hold(), WAITING, 'nothing marked as opened');
+    assert.equal(await w.round(at + BUSY), CHAT, 'at 5 min');
+  });
+  await t.test('5 min ago when the 30 s are over', async (st) => {
+    const w = await taken(st, NOW + GIVEN - BUSY);
+    assert.equal(await w.round(NOW + GIVEN - 1), null);
+    assert.equal(await w.round(NOW + GIVEN), CHAT);
+  });
+  await t.test('a millisecond less', async (st) => {
+    const w = await taken(st, NOW + GIVEN - BUSY + 1);
+    assert.equal(await w.round(NOW + GIVEN), null);
+    assert.equal(await w.round(NOW + GIVEN + 1), CHAT);
+  });
+  await t.test('a prompt after the name was taken: the later one counts', async (st) => {
+    const w = await taken(st, NOW - MINUTE);
+    w.prompt(NOW + 10 * SECOND, 'hello');
+    assert.equal(await w.round(NOW - MINUTE + BUSY), null);
+    assert.equal(await w.round(NOW + 10 * SECOND + BUSY), CHAT);
+  });
+  await t.test('an older prompt than the name: the name counts', async (st) => {
+    const w = world(st);
+    await w.take(CHAT, 'ops');
+    w.prompt(NOW - 4 * MINUTE, 'hello');
+    w.store.db.prepare('DELETE FROM chats WHERE chat_id = ?').run(CHAT);
+    await w.take(CHAT, 'kb', 'home', NOW - MINUTE);
+    await w.notice();
+    await w.wake(NOW);
+    assert.equal(await w.round(NOW - 4 * MINUTE + BUSY), null);
+    assert.equal(await w.round(NOW - MINUTE + BUSY), CHAT);
+  });
+  await t.test('another chat that took its name does not count', async (st) => {
+    const w = await waitingWorld(st);
+    await w.take(OTHER, 'ops', 'home', NOW + SECOND);
+    assert.equal(await w.round(NOW + GIVEN), CHAT);
+  });
+});
+
+// ============================================================ ChatGPT in front
+
+// Spec scenario "ChatGPT is in front" (the opener says false too when ChatGPT
+// does not run or gives no clear answer).
+test('179 while ChatGPT is in front or does not run nothing is opened or marked as opened; later it is, however long that took', async (t) => {
+  const w = await waitingWorld(t, { opener: { behind: false } });
+  for (const later of [GIVEN, GIVEN + SECOND, HOLD, 4 * HOUR]) {
+    assert.equal(await w.round(NOW + later), null);
+    assert.deepEqual(w.hold(), WAITING, 'nothing marked as opened');
+    assert.deepEqual(await w.wake(NOW + later), []);
+  }
+  assert.equal(w.o.asked.length, 4, 'asked again each time');
+  assert.deepEqual(w.o.opened, []);
+  w.o.say.behind = true;
+  assert.equal(await w.round(NOW + 4 * HOUR + SECOND), CHAT);
+  assert.deepEqual(w.hold(), { ...WAITING, opened: NOW + 4 * HOUR + SECOND });
+});
+
+test('179 what changes while the front app is asked counts: the line started, a prompt or an inbox call came, or the notice was read', async (t) => {
+  const changes = [
+    ['the line started', (w) => w.prompt(NOW + GIVEN, w.line())],
+    ['a prompt came', (w) => w.prompt(NOW + GIVEN, 'hello')],
+    ['an inbox call came', (w) => w.inbox(NOW + GIVEN)],
+    ['the notice was read', (w) => markRead(w.store, [w.first.id])],
+  ];
+  for (const [what, change] of changes) {
+    await t.test(what, async (st) => {
+      const w = await waitingWorld(st);
+      w.o.say.behind = () => { change(w); return true; };
+      assert.equal(await w.round(NOW + GIVEN), null);
+      assert.deepEqual(w.o.opened, []);
+      assert.equal(w.hold()?.opened, undefined, 'nothing marked as opened');
+    });
+  }
+});
+
+// ============================================================ still needed?
+
+// Spec scenario "The notices were read in another way".
+test('179 a chat with no unread wake-on notice left is not opened, and the front app is not asked', async (t) => {
+  const cases = [
+    ['read', {}, (w, made) => markRead(w.store, [made.id])],
+    ['expired just now', { expires: NOW + GIVEN }],
+    ['from a removed friend', { from: C }, (w) => removeFriend(w.store, { peerId: C.id, now: NOW + SECOND })],
+    ['read, a wake-off notice is left', {}, async (w, made) => {
+      markRead(w.store, [made.id]);
+      await w.notice({ wake: false }, NOW + SECOND);
+    }],
+    ['the name moved to another chat', {}, (w) => w.take(OTHER, 'kb')],
+  ];
+  for (const [what, options, change] of cases) {
+    await t.test(what, async (st) => {
+      const w = world(st);
+      await w.take(CHAT, 'kb');
+      const made = await w.notice(options);
+      assert.deepEqual(await w.wake(NOW), [{ bot: 'kb', chat: CHAT, ok: true }], 'set-up: queued');
+      await change?.(w, made);
+      for (const later of [GIVEN, 2 * GIVEN, BUSY + GIVEN, HOLD + GIVEN]) assert.equal(await w.round(NOW + later), null);
+      assert.deepEqual(w.o.opened, []);
+      assert.deepEqual(w.o.asked, []);
+    });
+  }
+});
+
+test('179 a notice that has not expired yet still counts', async (t) => {
+  const w = world(t);
+  await w.take(CHAT, 'kb');
+  await w.notice({ expires: NOW + GIVEN + 1 });
+  await w.wake(NOW);
+  assert.equal(await w.round(NOW + GIVEN), CHAT);
+});
+
+test('179 the notices of a waiting line were read, then a new one comes: no second line, and the chat is opened for it', async (t) => {
+  const w = await waitingWorld(t);
+  markRead(w.store, [w.first.id]);
+  assert.equal(await w.round(NOW + MINUTE), null);
+  await w.notice({}, NOW + 2 * MINUTE);
+  assert.deepEqual(await w.wake(NOW + 2 * MINUTE + SECOND), [], 'the line that waits counts for it');
+  assert.equal(await w.round(NOW + 2 * MINUTE + 2 * SECOND), CHAT);
+  assert.equal(w.q.calls.length, 1);
+});
+
+test('179 openWaiting routes with the fallback it is given', async (t) => {
+  const w = world(t);
+  await w.take(CHAT, 'zeus');
+  await w.notice({ toBot: 'nobody' });
+  const fallback = () => 'zeus';
+  assert.deepEqual(await w.wake(NOW, { fallback }), [{ bot: 'zeus', chat: CHAT, ok: true }]);
+  assert.equal(await w.round(NOW + GIVEN), null, 'the contrast: with the default fallback the notice is not for this chat');
+  assert.equal(await w.round(NOW + GIVEN, { fallback }), CHAT);
+});
+
+// ============================================================ one chat in 30 s
+
+async function twoWaiting(t, options) {
+  const w = await waitingWorld(t, options);
+  await w.take(OTHER, 'ops');
+  w.second = await w.notice({ toBot: 'ops' });
+  assert.deepEqual(await w.wake(NOW), [{ bot: 'ops', chat: OTHER, ok: true }], 'set-up: both wait');
+  return w;
+}
+const theOther = (chat) => (chat === CHAT ? OTHER : CHAT);
+
+test('179 two chats wait: one is opened, the other not before 30 s later, then neither again', async (t) => {
+  const w = await twoWaiting(t);
+  const at = NOW + MINUTE;
+  const first = await w.round(at);
+  assert.ok([CHAT, OTHER].includes(first), String(first));
+  assert.deepEqual(w.o.opened, [first], 'one in a round');
+  assert.equal(await w.round(at + 1), null);
+  assert.equal(await w.round(at + APART - 1), null, 'just before 30 s');
+  assert.equal(w.hold(theOther(first)).opened, undefined, 'the other is not marked');
+  assert.equal(await w.round(at + APART), theOther(first), 'at 30 s');
+  for (const later of [2 * APART, 3 * APART, HOUR]) assert.equal(await w.round(at + later), null);
+  assert.deepEqual(w.o.opened, [first, theOther(first)]);
+});
+
+// The line that starts takes its waiting hold with it; the 30 s must stay.
+test('179 the 30 s between two chats hold also when the first one\'s line has started, was stopped, or another tool server took over', async (t) => {
+  const botOf = (chat) => (chat === CHAT ? 'kb' : 'ops');
+  const cases = [
+    ['its line started', (w, first, at) => assert.equal(w.prompt(at + 9 * SECOND, w.line(first), first), '')],
+    ['its line was stopped', (w, first, at) => {
+      markRead(w.store, [(first === CHAT ? w.first : w.second).id]);
+      assertStopped(w.prompt(at + 9 * SECOND, w.line(first), first), `${botOf(first)}'s line`);
+    }],
+    ['another server took over', () => {}],
+  ];
+  for (const [what, then] of cases) {
+    await t.test(what, async (st) => {
+      const w = await twoWaiting(st);
+      const at = NOW + MINUTE;
+      const first = await w.round(at);
+      assert.ok([CHAT, OTHER].includes(first), 'set-up: one was opened');
+      then(w, first, at);
+      const next = otherServer(w);
+      await next.take();
+      const round = (now) => openWaiting(next.store, { lease: next.lease, opener: w.o.opener, now, log: () => {} });
+      assert.equal(await round(at + 10 * SECOND), null);
+      assert.equal(await round(at + APART - 1), null);
+      assert.equal(await round(at + APART), theOther(first));
+    });
+  }
+});
+
+test('179 a failed open counts for the 30 s between two chats too', async (t) => {
+  const w = await twoWaiting(t, { opener: { open: false } });
+  const at = NOW + MINUTE;
+  assert.equal(await w.round(at), null);
+  assert.equal(w.o.opened.length, 1, 'one try in a round');
+  const [first] = w.o.opened;
+  w.o.say.open = true;
+  assert.equal(await w.round(at + 1), null);
+  assert.equal(await w.round(at + APART - 1), null, 'just before 30 s');
+  assert.equal(await w.round(at + APART), theOther(first), 'at 30 s');
+  assert.deepEqual(w.o.opened, [first, theOther(first)]);
+});
+
+test('179 a waiting chat that may not be opened now does not keep another one from being opened', async (t) => {
+  for (const [stuck, free] of [[CHAT, OTHER], [OTHER, CHAT]]) {
+    await t.test(`${stuck === CHAT ? 'the first' : 'the second'} is busy`, async (st) => {
+      const w = await twoWaiting(st);
+      w.prompt(NOW + SECOND, 'hello', stuck);
+      assert.equal(await w.round(NOW + GIVEN), free);
+    });
+    await t.test(`${stuck === CHAT ? 'the first' : 'the second'} has nothing unread`, async (st) => {
+      const w = await twoWaiting(st);
+      markRead(w.store, [(stuck === CHAT ? w.first : w.second).id]);
+      assert.equal(await w.round(NOW + GIVEN), free);
+    });
+  }
+});
+
+// ============================================================ a line that never started
+
+test('179 a line that has not started 1 h after its chat was opened is lost: a later notice queues a new line, and that one opens the chat once more', async (t) => {
+  const w = await waitingWorld(t);
+  const opened = NOW + 10 * MINUTE;
+  assert.equal(await w.round(opened), CHAT);
+  await w.notice({}, opened + MINUTE);
+  assert.deepEqual(await w.wake(NOW + LOST), [], '1 h after it was queued is not enough');
+  assert.deepEqual(await w.wake(opened + LOST - 1), [], 'just before 1 h');
+  const again = opened + LOST;
+  assert.deepEqual(await w.wake(again), [{ bot: 'kb', chat: CHAT, ok: true }], 'at 1 h');
+  assert.equal(w.q.calls.length, 2);
+  assert.ok(w.line().startsWith(unreadLine(2, 'kb')), w.line());
+  assert.deepEqual(w.hold(), { chat: CHAT, at: again, waiting: true }, 'a new line, not opened yet');
+
+  assert.equal(await w.round(again + GIVEN - 1), null);
+  assert.equal(await w.round(again + GIVEN), CHAT);
+  assert.equal(await w.round(again + 2 * GIVEN), null);
+  assert.deepEqual(w.o.opened, [CHAT, CHAT]);
+});
+
+test('179 a lost line alone queues nothing: there must be a later notice', async (t) => {
+  const w = await waitingWorld(t);
+  await w.round(NOW + GIVEN);
+  assert.deepEqual(w.o.opened, [CHAT], 'set-up: opened');
+  assert.deepEqual(await w.wake(NOW + GIVEN + LOST), []);
+  assert.equal(w.q.calls.length, 1);
+});
+
+test('179 a line whose open failed is lost after 1 h too', async (t) => {
+  const w = await waitingWorld(t, { opener: { open: false } });
+  await w.round(NOW + GIVEN);
+  await w.notice({}, NOW + MINUTE);
+  assert.deepEqual(await w.wake(NOW + GIVEN + LOST - 1), []);
+  assert.deepEqual(await w.wake(NOW + GIVEN + LOST), [{ bot: 'kb', chat: CHAT, ok: true }]);
+});
+
+// Spec scenario "The line never starts and its chat is never opened". Without
+// this hour the chat could be locked out for ever: the user deleted the line, or
+// it was never queued.
+test('179 a line whose chat was never opened is lost 1 h after it was queued: the next notice queues a new line, and that one opens the chat', async (t) => {
+  // From here a notice that nobody told or read yet is there, and the hour ends.
+  const endsAtTheHour = async (w, wake = w.wake) => {
+    await w.notice({}, NOW + LOST - 30 * SECOND);
+    assert.deepEqual(await wake(NOW + LOST - 1), [], 'just before 1 h');
+    assert.deepEqual(w.hold(), WAITING);
+    assert.deepEqual(await wake(NOW + LOST), [{ bot: 'kb', chat: CHAT, ok: true }], 'at 1 h');
+    assert.deepEqual(w.hold(), { chat: CHAT, at: NOW + LOST, waiting: true }, 'a new line');
+    assert.deepEqual(w.o.opened, [], 'never opened until now');
+  };
+
+  await t.test('ChatGPT was in front all the time', async (st) => {
+    const w = await waitingWorld(st, { opener: { behind: false } });
+    for (let later = MINUTE; later < LOST; later += MINUTE) {
+      assert.equal(await w.round(NOW + later), null);
+      assert.deepEqual(await w.wake(NOW + later), []);
+    }
+    await endsAtTheHour(w);
+    w.o.say.behind = true;
+    assert.equal(await w.round(NOW + LOST + GIVEN - 1), null, 'the new line is given its own 30 s');
+    assert.equal(await w.round(NOW + LOST + GIVEN), CHAT);
+  });
+
+  for (const [what, use] of [
+    ['prompts came all the time', (w, now) => w.prompt(now, 'hello')],
+    ['inbox calls came all the time', (w, now) => w.inbox(now)],
+  ]) {
+    await t.test(what, async (st) => {
+      const w = await waitingWorld(st);
+      use(w, NOW + SECOND);
+      for (let later = MINUTE; later < LOST; later += MINUTE) {
+        assert.equal(await w.round(NOW + later), null, 'in use');
+        use(w, NOW + later);
+        assert.deepEqual(w.hold(), WAITING, 'the hour does not move');
+      }
+      await endsAtTheHour(w);
+    });
+  }
+
+  await t.test("the queue outcome was 'unknown'", async (st) => {
+    const w = world(st);
+    await w.take(CHAT, 'kb');
+    await w.notice();
+    await w.wake(NOW, { queue: async () => 'unknown' });
+    await endsAtTheHour(w);
+  });
+
+  await t.test('the lease was lost between the claim and the queue: nothing was queued', async (st) => {
+    const w = world(st);
+    await w.take(CHAT, 'kb');
+    await w.notice();
+    const next = otherServer(w);
+    let lost = false;
+    const lease = new Proxy(w.lease, {
+      get(target, prop) {
+        if (prop === 'commit') {
+          return (fn) => {
+            const result = target.commit(fn);
+            if (!lost && w.hold()) lost = next.lease.tryAcquire();
+            return result;
+          };
+        }
+        const value = Reflect.get(target, prop, target);
+        return typeof value === 'function' ? value.bind(target) : value;
+      },
+    });
+    assert.deepEqual(await w.wake(NOW, { lease }), []);
+    assert.equal(lost, true, 'set-up: the lease was lost right after the claim');
+    assert.deepEqual(w.q.calls, [], 'set-up: nothing was queued');
+    assert.deepEqual(w.hold(), WAITING, 'set-up: the hold is there');
+    // ctx.seed stores under the lease it is given: the new holder's.
+    w.notice = (options, now) => w.ctx.seed([{ n: 2, toBot: 'kb', wake: true, expires: T0 + DAY }], { now, seedLease: next.lease });
+    await endsAtTheHour(w, (now) => wakeDue(next.store, { lease: next.lease, queue: w.q.queue, now, log: () => {}, opens: true }));
+    assert.equal(w.q.calls.length, 1);
+  });
+});
+
+test('179 an old line that nothing replaced has its chat opened after the hour too, and is then lost 1 h after that', async (t) => {
+  const w = await waitingWorld(t, { opener: { behind: false } });
+  assert.equal(await w.round(NOW + GIVEN), null);
+  w.o.say.behind = true;
+  const opened = NOW + 2 * HOUR;
+  assert.equal(await w.round(opened), CHAT);
+  await w.notice({}, opened + MINUTE);
+  assert.deepEqual(await w.wake(opened + LOST - 1), [], 'the hour counts from the opening');
+  assert.deepEqual(await w.wake(opened + LOST), [{ bot: 'kb', chat: CHAT, ok: true }]);
+});
+
+// ============================================================ a clock that was set back
+
+test('179 a clock set back by less than a limit still waits; by the limit or more it goes on', async (t) => {
+  await t.test('the 30 s of a line', async (st) => {
+    const w = await waitingWorld(st);
+    assert.equal(await w.round(NOW - 1), null);
+    assert.equal(await w.round(NOW - GIVEN + 1), null);
+    assert.deepEqual(w.o.opened, []);
+    assert.equal(await w.round(NOW - GIVEN), CHAT);
+  });
+  await t.test('the 30 s of a line, two hours back', async (st) => {
+    const w = await waitingWorld(st);
+    assert.equal(await w.round(NOW - 2 * HOUR), CHAT);
+  });
+
+  await t.test('the 30 s between two chats', async (st) => {
+    const w = await twoWaiting(st);
+    const at = NOW + 5 * MINUTE;
+    const first = await w.round(at);
+    assert.ok([CHAT, OTHER].includes(first), 'set-up: one was opened');
+    assert.equal(await w.round(at - 1), null);
+    assert.equal(await w.round(at - APART + 1), null);
+    assert.equal(await w.round(at - APART), theOther(first));
+  });
+
+  const at = NOW + 20 * MINUTE; // the last activity; the clock is set back after it
+  const activities = [
+    ['a prompt', (w) => w.prompt(at, 'hello')],
+    ['an inbox call', async (w) => { w.inbox(at); await w.notice({}, at); }],
+    ['a name just taken', () => {}, at],
+  ];
+  for (const [what, act, taken = T0 - DAY] of activities) {
+    await t.test(`the 5 min after ${what}`, async (st) => {
+      const w = world(st);
+      await w.take(CHAT, 'kb', 'home', taken);
+      await w.notice();
+      await w.wake(NOW);
+      await act(w);
+      assert.equal(await w.round(at - 1), null);
+      assert.equal(await w.round(at - BUSY + 1), null);
+      assert.deepEqual(w.o.opened, []);
+      assert.equal(await w.round(at - BUSY), CHAT);
+    });
+  }
+
+  await t.test('the hour of a line whose chat was never opened', async (st) => {
+    const w = await waitingWorld(st);
+    await w.notice();
+    assert.deepEqual(await w.wake(NOW - 1), []);
+    assert.deepEqual(await w.wake(NOW - LOST + 1), []);
+    assert.deepEqual(await w.wake(NOW - LOST), [{ bot: 'kb', chat: CHAT, ok: true }]);
+    assert.deepEqual(w.hold(), { chat: CHAT, at: NOW - LOST, waiting: true });
+  });
+  await t.test('the hour of a line whose chat was opened', async (st) => {
+    const w = await waitingWorld(st);
+    const opened = NOW + 2 * HOUR;
+    assert.equal(await w.round(opened), CHAT);
+    await w.notice({}, opened);
+    assert.deepEqual(await w.wake(opened - 1), []);
+    assert.deepEqual(await w.wake(opened - LOST + 1), []);
+    assert.deepEqual(await w.wake(opened - LOST), [{ bot: 'kb', chat: CHAT, ok: true }]);
+  });
+});
+
+// ============================================================ the line starts
+
+test('179 once the line started, an ordinary hold of 15 min runs from that moment; then a new line is queued', async (t) => {
+  for (const [what, open] of [['by itself', false], ['after its chat was opened', true]]) {
+    await t.test(what, async (st) => {
+      const w = await waitingWorld(st);
+      if (open) assert.equal(await w.round(NOW + GIVEN), CHAT);
+      const started = NOW + 20 * MINUTE;
+      assert.equal(w.prompt(started, w.line()), '');
+      assert.deepEqual(w.hold(), { chat: CHAT, at: started }, 'an ordinary hold from the start');
+      await w.notice({}, started + SECOND);
+      assert.deepEqual(await w.wake(started + HOLD - 1), [], 'held');
+      assert.deepEqual(await w.wake(started + HOLD), [{ bot: 'kb', chat: CHAT, ok: true }]);
+      assert.deepEqual(w.hold(), { chat: CHAT, at: started + HOLD, waiting: true });
+    });
+  }
+});
+
+test('179 once the line started, an inbox call ends the hold: the next notice queues a line at once', async (t) => {
+  const w = await waitingWorld(t);
+  w.prompt(NOW + 9 * SECOND, w.line());
+  assert.deepEqual(w.inbox(NOW + 15 * SECOND), ['notice 1 body']);
+  assert.equal(w.hold(), null);
+  await w.notice({}, NOW + 20 * SECOND);
+  assert.deepEqual(await w.wake(NOW + 21 * SECOND), [{ bot: 'kb', chat: CHAT, ok: true }]);
+});
+
+test('179 our line that starts where no line waits leaves an ordinary hold as it was', async (t) => {
+  await t.test('a chat whose id is no UUID: the 15 min run from the queue, as today', async (st) => {
+    const w = world(st);
+    await w.take('chat-1', 'kb');
+    await w.notice();
+    await w.wake(NOW);
+    assert.equal(w.prompt(NOW + 9 * SECOND, w.line('chat-1'), 'chat-1'), '');
+    assert.deepEqual(w.hold('chat-1'), { chat: 'chat-1', at: NOW });
+    await w.notice({}, NOW + 10 * SECOND);
+    assert.deepEqual(await w.wake(NOW + HOLD - 1), []);
+    assert.deepEqual(await w.wake(NOW + HOLD), [{ bot: 'kb', chat: 'chat-1', ok: true }]);
+  });
+  await t.test('a second line after the first one started', async (st) => {
+    const w = await waitingWorld(st);
+    assert.equal(w.prompt(NOW + 9 * SECOND, w.line()), '');
+    assert.equal(w.prompt(NOW + 5 * MINUTE, w.line()), '', 'its notice is still unread');
+    assert.deepEqual(w.hold(), { chat: CHAT, at: NOW + 9 * SECOND });
+  });
+});
+
+test('179 an inbox call while the line still waits does not free it: no second line comes beside it', async (t) => {
+  const w = await waitingWorld(t);
+  assert.deepEqual(w.inbox(NOW + 10 * SECOND), ['notice 1 body']);
+  assert.deepEqual(w.hold(), WAITING);
+  await w.notice({}, NOW + 11 * SECOND);
+  for (const later of [12 * SECOND, HOLD + MINUTE]) assert.deepEqual(await w.wake(NOW + later), []);
+  assert.equal(w.q.calls.length, 1);
+});
+
+test('179 inboxRead ends an ordinary hold, of its own chat only, and takes the present time when none is given', async (t) => {
+  const w = await twoWaiting(t);
+  for (const chat of [CHAT, OTHER]) w.prompt(NOW + SECOND, w.line(chat), chat);
+  inTransaction(w.store, () => inboxRead(w.store, CHAT));
+  assert.equal(w.hold(CHAT), null);
+  assert.deepEqual(w.hold(OTHER), { chat: OTHER, at: NOW + SECOND });
+  inTransaction(w.store, () => inboxRead(w.store, CHAT));
+  assert.equal(w.hold(CHAT), null, 'no hold: nothing to end');
+});
+
+test('179 an older Codex that gives the hook no prompt: any prompt counts as the line having started, and is not stopped', async (t) => {
+  const w = await waitingWorld(t);
+  assert.equal(w.prompt(NOW + 9 * SECOND, undefined), '');
+  assert.deepEqual(w.hold(), { chat: CHAT, at: NOW + 9 * SECOND });
+
+  const read = await waitingWorld(t);
+  markRead(read.store, [read.first.id]);
+  assert.equal(read.prompt(NOW + 9 * SECOND, undefined), '', 'nothing unread: still not stopped');
+  assert.equal(read.hold()?.waiting, undefined, 'it does not wait any more');
+});
+
+test('179 an older Codex that gives the hook no prompt: where no line waits it makes no hold, and the next notice is queued at once', async (t) => {
+  const w = world(t);
+  await w.take(CHAT, 'kb');
+  assert.equal(w.prompt(NOW - SECOND, undefined), '', 'nothing unread');
+  assert.equal(w.hold(), null);
+  await w.notice({ wake: false });
+  assert.deepEqual(JSON.parse(w.prompt(NOW, undefined)), hintObject(unreadLine(1, 'kb')), 'the hint, as today');
+  assert.equal(w.hold(), null);
+  await w.notice({}, NOW + SECOND);
+  assert.deepEqual(await w.wake(NOW + 2 * SECOND), [{ bot: 'kb', chat: CHAT, ok: true }]);
+});
+
+// ============================================================ the hook stops a line with nothing to read
+
+test('179 promptSeen: true only for our line with nothing unread', async (t) => {
+  const cases = [
+    ['our line, one unread', LINE, 1, false, { chat: CHAT, at: NOW + SECOND }],
+    ['our line, nothing unread', LINE, 0, true, null],
+    ['our line with another count, nothing unread', wakeMessage('kb', 9), 0, true, null],
+    ['a user\'s prompt, nothing unread', 'hello', 0, false, WAITING],
+    ['a user\'s prompt, one unread', 'hello', 1, false, WAITING],
+    ['an empty prompt', '', 0, false, WAITING],
+  ];
+  for (const [what, prompt, unread, stop, hold] of cases) {
+    await t.test(what, async (st) => {
+      const w = await waitingWorld(st);
+      const said = inTransaction(w.store, () => promptSeen(w.store, { chat: CHAT, prompt, unread, now: NOW + SECOND }));
+      assert.equal(said, stop);
+      assert.deepEqual(w.hold(), hold);
+    });
+  }
+});
+
+// Spec scenario "The line starts after its notices were read".
+test('179 the hook stops our line when nothing is unread any more, and the next wake-on notice is queued at once', async (t) => {
+  const changes = [
+    ['read with inbox', (w) => w.inbox(NOW + SECOND)],
+    ['read in another way', (w) => markRead(w.store, [w.first.id])],
+  ];
+  for (const [what, change] of changes) {
+    await t.test(what, async (st) => {
+      const w = await waitingWorld(st);
+      change(w);
+      const out = w.prompt(NOW + MINUTE, w.line());
+      assertStopped(out);
+      assert.ok(!out.includes('notice 1 body'), 'no notice text');
+      assert.equal(w.hold(), null);
+      await w.notice({}, NOW + MINUTE + SECOND);
+      assert.deepEqual(await w.wake(NOW + MINUTE + 2 * SECOND), [{ bot: 'kb', chat: CHAT, ok: true }]);
+    });
+  }
+});
+
+test('179 the hook stops our line also in a chat whose id is no UUID, and a second line with nothing left', async (t) => {
+  await t.test('no UUID', async (st) => {
+    const w = world(st);
+    await w.take('chat-1', 'kb');
+    const made = await w.notice();
+    await w.wake(NOW);
+    markRead(w.store, [made.id]);
+    assertStopped(w.prompt(NOW + SECOND, w.line('chat-1'), 'chat-1'));
+    assert.equal(w.hold('chat-1'), null);
+  });
+  await t.test('two lines, the first read everything', async (st) => {
+    const w = await waitingWorld(st);
+    assert.equal(w.prompt(NOW + SECOND, w.line()), '');
+    w.inbox(NOW + 2 * SECOND);
+    assertStopped(w.prompt(NOW + MINUTE, w.line()));
+  });
+});
+
+test('179 our line is not stopped while a notice is unread: only a wake-off one is left, or a new one came', async (t) => {
+  await t.test('only a wake-off notice is left; it was not told yet, so the hint shows', async (st) => {
+    const w = await waitingWorld(st);
+    markRead(w.store, [w.first.id]);
+    await w.notice({ wake: false }, NOW + SECOND);
+    assert.deepEqual(JSON.parse(w.prompt(NOW + MINUTE, w.line())), hintObject(unreadLine(1, 'kb')));
+    assert.deepEqual(w.hold(), { chat: CHAT, at: NOW + MINUTE });
+  });
+  await t.test('the line\'s own notice is unread', async (st) => {
+    const w = await waitingWorld(st);
+    assert.equal(w.prompt(NOW + MINUTE, w.line()), '', 'told by the line already');
+  });
+  await t.test('its notices expired, a new one came', async (st) => {
+    const w = world(st);
+    await w.take(CHAT, 'kb');
+    await w.notice({ expires: NOW + MINUTE });
+    await w.wake(NOW);
+    await w.notice({}, NOW + SECOND);
+    assert.deepEqual(JSON.parse(w.prompt(NOW + MINUTE, w.line())), hintObject(unreadLine(1, 'kb')));
+  });
+});
+
+test('179 our line whose notices all expired is stopped', async (t) => {
+  const w = world(t);
+  await w.take(CHAT, 'kb');
+  await w.notice({ expires: NOW + MINUTE });
+  await w.wake(NOW);
+  assertStopped(w.prompt(NOW + MINUTE, w.line()));
+});
+
+// Spec scenario "The user's own prompt is never stopped". The first half (the
+// prompt goes through) holds today; that the line then still waits is new.
+test('179 a user\'s prompt that resembles or holds our line is never stopped, with nothing unread, and the line stays waiting', async (t) => {
+  const w = await waitingWorld(t);
+  markRead(w.store, [w.first.id]);
+  let now = NOW;
+  for (const [what, prompt] of [['a plain prompt', 'hello'], ...NOT_OURS]) {
+    now += SECOND;
+    assert.equal(w.prompt(now, prompt), '', what);
+    assert.deepEqual(w.hold(), WAITING, `${what}: the line still waits`);
+  }
+});
+
+test('179 the hint for a user\'s prompt is as before while a line waits, and the line stays waiting', async (t) => {
+  const w = await waitingWorld(t);
+  assert.equal(w.prompt(NOW + SECOND, 'hello'), '', 'notice 1 was told by the line');
+  await w.notice({}, NOW + 2 * SECOND);
+  assert.deepEqual(JSON.parse(w.prompt(NOW + 3 * SECOND, 'hello')), hintObject(unreadLine(2, 'kb')));
+  assert.equal(w.prompt(NOW + 4 * SECOND, 'hello'), '', 'hinted once');
+  assert.deepEqual(w.hold(), WAITING);
+});
+
+test('179 in a chat that holds no identity any more a user\'s prompt writes nothing; our line is stopped and that chat\'s hold is removed, and nothing else is written', async (t) => {
+  const w = await waitingWorld(t);
+  await w.take(OTHER, 'kb'); // kb/home moves away from CHAT
+  await w.notice({}, NOW + SECOND);
+  assert.deepEqual(await w.wake(NOW + SECOND), [{ bot: 'kb', chat: OTHER, ok: true }], 'set-up: a line waits in the other chat too');
+  const before = rows(w.store);
+  assert.equal(w.prompt(NOW + 2 * SECOND, 'hello'), '');
+  assert.deepEqual(rows(w.store), before, 'nothing written for a user\'s prompt');
+
+  assertStopped(w.prompt(NOW + 3 * SECOND, w.line()));
+  assert.equal(w.hold(), null, 'its hold is gone');
+  const state = before.state.filter((row) => row.key !== `codex-wake-chat:${CHAT}`);
+  assert.equal(state.length, before.state.length - 1, 'set-up: the hold was one row');
+  assert.deepEqual(rows(w.store), { ...before, state }, 'nothing else written');
+});
+
+// Spec scenario "The line starts in a chat that lost its name".
+test('179 a chat lost its name, its line was stopped, and it takes a new name: a wake-on notice for that is queued at once', async (t) => {
+  const w = await waitingWorld(t);
+  await w.take(OTHER, 'kb');
+  assertStopped(w.prompt(NOW + 2 * SECOND, w.line()));
+  await w.take(CHAT, 'ops', 'home', NOW + 3 * SECOND);
+  await w.notice({ toBot: 'ops' }, NOW + 4 * SECOND);
+  const woken = await w.wake(NOW + 5 * SECOND);
+  assert.deepEqual(woken.filter((x) => x.chat === CHAT), [{ bot: 'ops', chat: CHAT, ok: true }]);
+  assert.deepEqual(w.hold(), { chat: CHAT, at: NOW + 5 * SECOND, waiting: true });
+});
+
+// Today's behaviour, which must stay.
+test('179 with the gate off, no store or no session the hook says nothing to our line either', async (t) => {
+  const w = await waitingWorld(t);
+  markRead(w.store, [w.first.id]);
+  const before = rows(w.store);
+  assert.equal(w.prompt(NOW + SECOND, w.line(), CHAT, { ORCA_X: '1' }), '', 'under Orca');
+  const terminal = hookInput({ session: CHAT, prompt: w.line(), transcriptPath: transcript(w.s.dir, 'codex-tui') });
+  assert.equal(hintFor({ input: terminal, env: {}, home: w.home, now: NOW + SECOND }), '', 'in the terminal');
+  assert.equal(w.prompt(NOW + SECOND, w.line(), ''), '', 'no session');
+  assert.deepEqual(rows(w.store), before);
+  const bare = path.join(w.s.dir, 'bare');
+  fs.mkdirSync(bare);
+  assert.equal(hintFor({ input: hookInput({ session: CHAT, prompt: w.line(), transcriptPath: w.desktop }), env: {}, home: bare, now: NOW }), '', 'no store');
+  assert.deepEqual(fs.readdirSync(bare), []);
+});
+
+// The real command of hooks/hooks.json, run as Codex runs it (hint.test.js).
+test('179 the real hook command prints the block JSON for our line with nothing unread, and exits 0', { skip: process.platform === 'win32', timeout: 30_000 }, async (t) => {
+  const s = scratch(t, 'issue179-hook-');
+  const home = path.join(s.dir, 'home');
+  const base = Date.now() - MINUTE;
+  const ctx = codexStore(s, home, { base });
+  takeName(ctx.store, CHAT, 'kb', 'home', Date.now() - DAY);
+  const [made] = await ctx.seed([{ n: 1, toBot: 'kb', wake: true }], { now: base + SECOND });
+  const q = queueRecorder(true);
+  await wakeDue(ctx.store, { lease: ctx.lease, queue: q.queue, opens: true, log: () => {} });
+  assert.equal(q.calls.length, 1, 'set-up: the line is queued');
+  markRead(ctx.store, [made.id]);
+  const hooks = JSON.parse(fs.readFileSync(path.join(pluginDir, 'hooks', 'hooks.json'), 'utf8'));
+  const r = spawnSync('/bin/sh', ['-c', hooks.hooks.UserPromptSubmit[0].hooks[0].command], {
+    cwd: s.dir,
+    env: { PATH: `${path.dirname(process.execPath)}:/usr/bin:/bin`, HOME: home, PLUGIN_ROOT: pluginDir },
+    input: JSON.stringify(hookInput({ session: CHAT, transcriptPath: transcript(s.dir, 'Codex Desktop'), prompt: q.calls[0][1] })),
+    encoding: 'utf8',
+    timeout: 20_000,
+  });
+  assert.equal(r.status, 0, `exit 0; stderr: ${r.stderr}`);
+  assertStopped(r.stdout);
+  assert.equal(wakeHold(ctx.store, CHAT), null);
+});
+
+// ============================================================ the lease
+
+test('179 a mailroom that lost the lease opens nothing and writes nothing; the new holder opens the chat', async (t) => {
+  const w = await waitingWorld(t);
+  const next = otherServer(w);
+  await next.take();
+  const before = rows(w.store);
+  assert.equal(await w.round(NOW + GIVEN), null);
+  assert.deepEqual(w.o.opened, []);
+  assert.deepEqual(rows(w.store), before);
+  const o = fakeOpener();
+  assert.equal(await openWaiting(next.store, { lease: next.lease, opener: o.opener, now: NOW + GIVEN, log: () => {} }), CHAT);
+  assert.deepEqual(o.opened, [CHAT]);
+});
+
+test('179 the lease is lost while the front app is asked: nothing is opened or written; the new holder opens the chat', async (t) => {
+  const w = await waitingWorld(t);
+  const next = otherServer(w);
+  let before = null;
+  w.o.say.behind = async () => {
+    await next.take();
+    before = rows(w.store);
+    return true;
+  };
+  assert.equal(await w.round(NOW + GIVEN), null);
+  assert.ok(before, 'set-up: the front app was asked, and the lease lost meanwhile');
+  assert.deepEqual(w.o.opened, []);
+  assert.deepEqual(rows(w.store), before, 'nothing written after the takeover');
+  const o = fakeOpener();
+  assert.equal(await openWaiting(next.store, { lease: next.lease, opener: o.opener, now: NOW + GIVEN, log: () => {} }), CHAT);
+});
+
+test('179 the same Lease loses the lease and wins it back while the front app is asked: nothing is opened or written in that round; the next round opens the chat', async (t) => {
+  const w = await waitingWorld(t);
+  const next = otherServer(w);
+  const generation = w.lease.generation;
+  let before = null;
+  w.o.say.behind = async () => {
+    if (before) return true;
+    await next.take();
+    next.lease.release();
+    assert.equal(w.lease.check(), false, 'set-up: the Lease sees that it lost');
+    assert.equal(w.lease.tryAcquire(), true, 'set-up: and wins it back');
+    before = rows(w.store);
+    return true;
+  };
+  assert.equal(await w.round(NOW + GIVEN), null);
+  assert.ok(before, 'set-up: the front app was asked');
+  assert.notEqual(w.lease.generation, generation, 'set-up: a new generation');
+  assert.deepEqual(w.o.opened, []);
+  assert.deepEqual(rows(w.store), before);
+  assert.equal(await w.round(NOW + GIVEN + SECOND), CHAT);
+});
+
+// ============================================================ startWaker
+
+function startedWaker(t, w, { now, ...options }) {
+  const time = { now };
+  const errors = [];
+  const running = startWaker({ store: w.store, lease: w.lease, queue: w.q.queue, everyMs: 10, clock: () => time.now, log: w.log, onError: (e) => errors.push(e), ...options });
+  t.after(() => running.stop());
+  return { time, errors, running };
+}
+
+test('179 startWaker with an opener queues the line as waiting, opens the chat once after 30 s, and a new waker does not open it again', { timeout: 30_000 }, async (t) => {
+  const w = world(t);
+  await w.take(CHAT, 'kb');
+  await w.notice();
+  const one = startedWaker(t, w, { now: NOW, opener: w.o.opener });
+  await waitFor(() => w.q.calls.length === 1, { timeoutMs: SOON, what: 'the line to be queued' });
+  await waitFor(() => w.hold()?.waiting === true, { timeoutMs: SOON, what: 'the line to be kept as waiting' });
+  one.time.now = NOW + GIVEN - 1;
+  await sleep(150); // an absence: many rounds of 10 ms
+  assert.deepEqual(w.o.opened, [], 'not before 30 s');
+  one.time.now = NOW + GIVEN;
+  await waitFor(() => w.o.opened.length > 0, { timeoutMs: SOON, what: 'the chat to be opened' });
+  one.time.now = NOW + 5 * MINUTE;
+  await sleep(150);
+  await one.running.stop();
+
+  const two = startedWaker(t, w, { now: NOW + 10 * MINUTE, opener: w.o.opener });
+  await sleep(150);
+  await two.running.stop();
+  assert.deepEqual(w.o.opened, [CHAT], 'once');
+  assert.equal(w.q.calls.length, 1, 'and one line');
+  assert.deepEqual([...one.errors, ...two.errors], []);
+});
+
+// Today's behaviour, which must stay.
+test('179 startWaker without an opener is as today: { chat, at }, and a new line after 15 min', { timeout: 30_000 }, async (t) => {
+  const w = world(t);
+  await w.take(CHAT, 'kb');
+  await w.notice();
+  const { time, errors } = startedWaker(t, w, { now: NOW });
+  await waitFor(() => w.q.calls.length === 1, { timeoutMs: SOON, what: 'the line to be queued' });
+  assert.deepEqual(w.hold(), { chat: CHAT, at: NOW });
+  await w.notice({}, NOW + SECOND);
+  time.now = NOW + HOLD;
+  await waitFor(() => w.q.calls.length === 2, { timeoutMs: SOON, what: 'the second line after 15 min' });
+  assert.deepEqual(errors, []);
+});
+
+test('179 stop() aborts an opener that asks or opens, and ends; nothing is opened after it', { timeout: 30_000 }, async (t) => {
+  // Settles only when its signal aborts, with the answer given.
+  const untilAbort = (answer) => ({ signal }) => new Promise((resolve) => {
+    if (signal.aborted) resolve(answer);
+    else signal.addEventListener('abort', () => resolve(answer), { once: true });
+  });
+  await t.test('while the front app is asked', async (st) => {
+    const w = await waitingWorld(st);
+    w.o.say.behind = untilAbort(true); // a yes that comes too late
+    const { running } = startedWaker(st, w, { now: NOW + GIVEN, opener: w.o.opener });
+    await waitFor(() => w.o.asked.length === 1, { timeoutMs: SOON, what: 'the front app to be asked' });
+    await within(running.stop(), SOON, 'the waker to stop');
+    assert.deepEqual(w.o.opened, []);
+    assert.deepEqual(w.hold(), WAITING, 'not marked: the next mailroom opens it');
+  });
+  await t.test('while the chat is opened', async (st) => {
+    const w = await waitingWorld(st);
+    const open = untilAbort(false);
+    w.o.say.open = (chat, options) => open(options);
+    const { running } = startedWaker(st, w, { now: NOW + GIVEN, opener: w.o.opener });
+    await waitFor(() => w.o.opened.length === 1, { timeoutMs: SOON, what: 'the open to run' });
+    await within(running.stop(), SOON, 'the waker to stop');
+    assert.deepEqual(w.o.opened, [CHAT]);
+  });
+});
+
+// ============================================================ the tool server
+
+// The test keeps the lease, so the server's own waker never runs.
+const QUIET = { takeoverMs: 600_000, renewMs: 60_000, acquireEveryMs: 60_000, pollMs: 50, retryMs: 1000, minEmptyGapMs: 10 };
+
+// A Codex home on the real clock, CHAT holding kb/home and one notice seeded.
+async function serverWorld(t) {
+  const s = scratch(t, 'issue179-srv-');
+  const b = makeHome(s, 'home', 'codex', { machine: 'mac-b', account: 'b-msg@example.com' });
+  const google = fakeGoogle({ emptyWaitMs: 20 });
+  google.addSubscription(`inbox-${b.id}`);
+  google.addSubscription(`dir-${b.id}`);
+  const base = Date.now() - 10 * MINUTE;
+  const ctx = codexStore(s, b.home, { base });
+  takeName(ctx.store, CHAT, 'kb', 'home', Date.now() - DAY);
+  const notice = (n) => ctx.seed([{ n, from: B, toBot: 'kb', wake: true, expires: base + DAY }], { now: Date.now() });
+  await notice(1);
+  const q = queueRecorder(true);
+  const wake = (now, queue = q.queue) => wakeDue(ctx.store, { lease: ctx.lease, queue, now, opens: true, log: () => {} });
+  const start = async (options) => {
+    const { input, output } = mcpStreams();
+    const client = mcpClient(input, output, { timeoutMs: SOON });
+    const server = await startCodexToolServer({
+      home: b.home, env: {}, parentExecutable: APP_CODEX, input, output, pubsub: google.client('codex'), tokens: TOKENS, certs,
+      queue: q.queue, wakeEveryMs: 20, log: () => {}, mailroom: FAST, ...options,
+    });
+    const end = () => {
+      client.end();
+      return within(server.closed, SOON, 'the server to close');
+    };
+    t.after(end);
+    assert.equal(server.on, true, 'set-up: the server is on');
+    await client.initialize();
+    return { client, end };
+  };
+  return { s, b, ctx, q, wake, notice, start };
+}
+
+test('179 startCodexToolServer passes its opener to the waker: a line that waits since a minute has its chat opened once, and closing aborts a running open', { timeout: 60_000 }, async (t) => {
+  const w = await serverWorld(t);
+  const at = Date.now() - MINUTE;
+  assert.deepEqual(await w.wake(at), [{ bot: 'kb', chat: CHAT, ok: true }], 'set-up: queued a minute ago');
+  w.ctx.lease.release();
+  let aborted = false;
+  const o = fakeOpener({
+    open: (chat, { signal }) => new Promise((resolve) => {
+      signal.addEventListener('abort', () => { aborted = true; resolve(false); }, { once: true });
+    }),
+  });
+  const { end } = await w.start({ opener: o.opener });
+  await waitFor(() => o.opened.length > 0, { timeoutMs: SOON, what: 'the chat to be opened' });
+  assert.equal(aborted, false);
+  await end();
+  assert.equal(aborted, true, 'closing the server aborted it');
+  assert.deepEqual(o.opened, [CHAT]);
+  assert.equal(w.q.calls.length, 1, 'no second line');
+});
+
+// Today's behaviour, which must stay.
+test('179 startCodexToolServer without an opener is as today: the hold is { chat, at }', { timeout: 60_000 }, async (t) => {
+  const w = await serverWorld(t);
+  w.ctx.lease.release();
+  await w.start({});
+  await waitFor(() => w.q.calls.length === 1, { timeoutMs: SOON, what: 'the line to be queued' });
+  assert.deepEqual(Object.keys(wakeHold(w.ctx.store, CHAT)).sort(), ['at', 'chat']);
+});
+
+test('179 startCodexToolServer: an inbox call while the line waits leaves it waiting and counts as activity; after the line started it ends the hold', { timeout: 60_000 }, async (t) => {
+  const w = await serverWorld(t);
+  const at = Date.now() - MINUTE;
+  await w.wake(at);
+  const { client } = await w.start({ mailroom: QUIET, opener: fakeOpener().opener });
+  const { chatFor } = await codexChat();
+  const desktop = transcript(w.s.dir, 'Codex Desktop');
+  const inbox = () => client.text('inbox', JSON.parse(chatFor({
+    input: preToolCall({ session: CHAT, transcriptPath: desktop, tool: 'inbox', args: {} }), env: {}, home: w.b.home,
+  })).hookSpecificOutput.updatedInput);
+
+  assert.ok((await inbox()).includes('notice 1 body'), 'set-up: read');
+  const readAt = Date.now();
+  assert.deepEqual(wakeHold(w.ctx.store, CHAT), { chat: CHAT, at, waiting: true });
+  await w.notice(2);
+  assert.deepEqual(await w.wake(Date.now()), [], 'no second line');
+  const o = fakeOpener();
+  const round = (now) => openWaiting(w.ctx.store, { lease: w.ctx.lease, opener: o.opener, now, log: () => {} });
+  assert.equal(await round(readAt + BUSY - MINUTE), null, 'busy since the inbox call');
+  assert.equal(await round(readAt + BUSY), CHAT);
+
+  const input = hookInput({ session: CHAT, transcriptPath: desktop, prompt: w.q.calls[0][1] });
+  hintFor({ input, env: {}, home: w.b.home });
+  assert.equal(wakeHold(w.ctx.store, CHAT)?.waiting, undefined, 'set-up: the line started');
+  assert.ok((await inbox()).includes('notice 2 body'), 'set-up: read again');
+  assert.equal(wakeHold(w.ctx.store, CHAT), null);
+});
