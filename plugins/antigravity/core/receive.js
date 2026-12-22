@@ -68,6 +68,7 @@ import {
   pinnedKeys,
   pinnedAddress,
   pendingRotateKeys,
+  askAgain,
   receiveHello,
   receiveAccept,
   receiveRotate,
@@ -681,6 +682,7 @@ async function settle(lease, stillMine, getSelf, clock, certs, onError) {
       )
       .all(WAITING_NOTICE);
     for (const { id } of friends) promoteNotices(s, id, now, self.botFather);
+    askAgain(s, { self: { id: self.id, code: self.code }, now });
   });
   const rows = store.db
     .prepare(

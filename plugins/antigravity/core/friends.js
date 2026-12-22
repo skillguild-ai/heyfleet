@@ -34,6 +34,7 @@ import { getCard, readCard, storeCard } from './directory.js';
 
 export const NOT_FRIENDS = 'AGENT_MSG_NOT_FRIENDS';
 export const MAX_KEPT_HELLOS = 1000;
+export const ASK_AGAIN_MS = 6 * 60 * 60 * 1000;
 
 const ID = 16;
 const CODE = 32;
@@ -175,22 +176,26 @@ function setFriend(store, peerId, { code, keys, address, now = Date.now() } = {}
 
 const stale = (friend, created) => friend?.removed_at != null && created <= friend.removed_at;
 
-function queue(store, { requestId, kind, to, request, senderCode, receiverCode, now }) {
-  const payload = JSON.stringify({
+const outboxPayload = ({ to, request, senderCode, receiverCode }) =>
+  JSON.stringify({
     to: hex(to),
     request: hex(request),
     senderCode: hex(senderCode),
     receiverCode: hex(receiverCode),
   });
+
+function queue(store, { requestId, kind, to, request, senderCode, receiverCode, now }) {
   store.db
     .prepare(
       `INSERT OR IGNORE INTO outbox (request_id, kind, payload, status, created)
        VALUES (?, ?, ?, 'pending', ?)`,
     )
-    .run(requestId, kind, payload, now);
+    .run(requestId, kind, outboxPayload({ to, request, senderCode, receiverCode }), now);
 }
 
-// One accept per (peer, hello request): a hello answered twice queues one row.
+// One accept per (peer, hello request): a repeated hello with the same
+// request replaces the row as pending with both current codes and a new seq,
+// so the mailroom notices and sends it at once.
 function queueAccept(store, { self, peerId, peerCode, request, now }) {
   const requestId = createHash('sha256')
     .update('agent-msg/1 accept')
@@ -199,14 +204,53 @@ function queueAccept(store, { self, peerId, peerCode, request, now }) {
     .digest()
     .subarray(0, ID)
     .toString('hex');
-  queue(store, {
-    requestId,
-    kind: 'accept',
-    to: peerId,
-    request,
-    senderCode: self.code,
-    receiverCode: peerCode,
-    now,
+  store.db
+    .prepare(
+      `INSERT OR REPLACE INTO outbox (request_id, kind, payload, status, result, created)
+       VALUES (?, 'accept', ?, 'pending', NULL, ?)`,
+    )
+    .run(requestId, outboxPayload({ to: peerId, request, senderCode: self.code, receiverCode: peerCode }), now);
+}
+
+export function askAgain(store, { self, now = Date.now() } = {}) {
+  self = checkSelf(self);
+  return inTransaction(store, () => {
+    const peers = store.db
+      .prepare(`SELECT id, outstanding_request FROM friends WHERE state = 'added'`)
+      .all();
+    if (peers.length === 0) return { queued: 0 };
+    const wanted = new Map();
+    for (const friend of peers) {
+      if (friend.outstanding_request) wanted.set(hex(idFromText(friend.id)), friend.outstanding_request);
+    }
+    if (wanted.size === 0) return { queued: 0 };
+    const due = [];
+    const hellos = store.db.prepare(
+      `SELECT status, created, payload FROM outbox WHERE kind = 'hello' ORDER BY seq DESC`,
+    );
+    for (const entry of hellos.iterate()) {
+      const payload = JSON.parse(entry.payload);
+      const request = wanted.get(payload.to);
+      if (request === undefined) continue;
+      wanted.delete(payload.to);
+      if (
+        entry.status === 'done' &&
+        payload.request === request &&
+        typeof entry.created === 'number' &&
+        now - entry.created >= ASK_AGAIN_MS
+      ) {
+        due.push({ ...payload, senderCode: hex(self.code) });
+      }
+      if (wanted.size === 0) break;
+    }
+    const insert = store.db.prepare(
+      `INSERT INTO outbox (request_id, kind, payload, status, created)
+       VALUES (?, 'hello', ?, 'pending', ?)`,
+    );
+    for (const payload of due) {
+      insert.run(hex(randomBytes(ID)), JSON.stringify(payload), now);
+    }
+    return { queued: due.length };
   });
 }
 
@@ -234,6 +278,13 @@ export function addFriend(store, { self, peer, now = Date.now() } = {}) {
            outstanding_request = excluded.outstanding_request`,
       )
       .run(idText(peerId), codeText(peerCode), now, hex(request));
+    store.db
+      .prepare(
+        `UPDATE outbox SET status = 'done', result = ?
+         WHERE status = 'pending' AND kind = 'hello'
+           AND json_extract(payload, '$.to') = ?`,
+      )
+      .run(JSON.stringify({ status: 'cancelled' }), hex(peerId));
     queue(store, {
       requestId: hex(request),
       kind: 'hello',
