@@ -241,26 +241,28 @@ export function createTools({
     };
   }
 
-  // The peer at an address prefix: a friend (from pinned address and pinned
-  // keys, falling back to a matching card for pre-18 rows, so an unconfirmed
-  // newer card in `cards` does not break sending before confirmation), else
-  // an added peer whose stored card names that address and matches its code.
-  function friendAt(prefix) {
-    const now = clock();
+  // All confirmed friends at an address prefix (by pinned address, falling
+  // back to a matching card for pre-18 rows, before checking usable keys so a
+  // missing key never hides a duplicate holder or falls through to an added
+  // peer); if none exist, all added peers whose stored card matches their code
+  // and names that address. Removed peers do not count.
+  function friendsAt(prefix, now = clock()) {
+    const friends = [];
     const rows = store.db.prepare(`SELECT id, code FROM friends WHERE state = 'friend'`).all();
     for (const { id, code } of rows) {
       const addr = pinnedAddress(store, id, { now });
-      const keys = pinnedKeys(store, id, { now });
-      if (addr === prefix && keys !== null) return { state: 'friend', id, address: addr, code };
+      if (addr === prefix) friends.push({ state: 'friend', id, address: addr, code });
     }
-    const added = store.db.prepare(`SELECT id, code FROM friends WHERE state = 'added'`).all();
-    for (const { id, code } of added) {
+    if (friends.length > 0) return friends;
+    const added = [];
+    const addedRows = store.db.prepare(`SELECT id, code FROM friends WHERE state = 'added'`).all();
+    for (const { id, code } of addedRows) {
       const card = getCard(store, { id }, { now });
       if (card && card.code === code && card.address === prefix) {
-        return { state: 'added', id, address: card.address, code };
+        added.push({ state: 'added', id, address: card.address, code });
       }
     }
-    return null;
+    return added;
   }
 
   async function queueNotice(payload) {
@@ -328,26 +330,46 @@ export function createTools({
     if (!Number.isInteger(lifetime) || lifetime < 1 || lifetime > MAX_LIFETIME_S) {
       return notSent(`lifetime must be 1 to ${MAX_LIFETIME_S} seconds`);
     }
-    const card = friendAt(target.prefix);
-    if (!card) return notSent('not friends yet');
-    if (card.state !== 'friend') {
-      return notSent(
-        "not friends yet: you added them and are waiting for their confirmed answer. It comes while a chat is running in their agent's app. If it stays like this, add their code again.",
-      );
-    }
-    const created = clock();
-    return queueNotice({
-      messageId: randomBytes(16).toString('hex'),
-      to: idFromText(card.id).toString('hex'),
-      fromBot: sender,
-      toBot: target.bot,
-      toChat: target.chat,
-      replyTo: reply,
-      wake: wake === true,
-      body: cleaned,
-      created,
-      expires: created + lifetime * 1000,
+    const queued = inTransaction(store, () => {
+      const created = clock();
+      const matches = friendsAt(target.prefix, created);
+      if (matches.length === 0) return { refused: notSent('not friends yet') };
+      if (matches.length > 1) {
+        return {
+          refused: notSent(
+            `more than one friend holds ${target.prefix}; give one of those machines another name (agent-msg setup --harness ${target.harness} --machine <name>), then remove and add that friend again here, and look at friends list: if both still show the same address, wait a minute and do it again`,
+          ),
+        };
+      }
+      const [card] = matches;
+      if (card.state !== 'friend') {
+        return {
+          refused: notSent(
+            "not friends yet: you added them and are waiting for their confirmed answer. It comes while a chat is running in their agent's app. If it stays like this, add their code again.",
+          ),
+        };
+      }
+      if (pinnedKeys(store, card.id, { now: created }) === null) {
+        return { refused: notSent('not friends yet') };
+      }
+      const payload = {
+        messageId: randomBytes(16).toString('hex'),
+        to: idFromText(card.id).toString('hex'),
+        fromBot: sender,
+        toBot: target.bot,
+        toChat: target.chat,
+        replyTo: reply,
+        wake: wake === true,
+        body: cleaned,
+        created,
+        expires: created + lifetime * 1000,
+      };
+      const requestId = enqueue(store, { kind: 'notice', payload });
+      return { requestId, payload };
     });
+    if (queued.refused) return queued.refused;
+    kick(queued.requestId);
+    return sendResult(queued.payload, await wait(queued.requestId));
   }
 
   // ------------------------------------------------------------ inbox
@@ -388,50 +410,90 @@ export function createTools({
   const cardByCode = (code) => getCard(store, { code }, { now: clock() });
   const pendingAdds = () =>
     store.db
-      .prepare(`SELECT request_id, payload FROM outbox WHERE kind = 'add' AND status = 'pending' ORDER BY seq`)
+      .prepare(`SELECT request_id, payload, created FROM outbox WHERE kind = 'add' AND status = 'pending' ORDER BY seq`)
       .all()
-      .map((row) => ({ requestId: row.request_id, code: JSON.parse(row.payload)?.code }));
+      .map((row) => ({ requestId: row.request_id, code: JSON.parse(row.payload)?.code, created: row.created }));
+
+  // A pending add counts as an active peer only when the peer is not already a
+  // friend (same code is already listed; another code would be refused as a
+  // key change) and no later removal voided that queued add.
+  function isActivePendingAdd(id, created) {
+    const existing = store.db.prepare('SELECT state, removed_at FROM friends WHERE id = ?').get(id);
+    if (existing?.state === 'friend') return false;
+    if (existing?.removed_at != null && created != null && existing.removed_at > created) return false;
+    return true;
+  }
 
   function list() {
-    const now = clock();
-    const entries = [];
-    const listed = new Set();
-    const rows = store.db.prepare(`SELECT id, code, state, account_last_seen FROM friends WHERE state IN ('friend', 'added')`).all();
-    for (const row of rows) {
-      const card = getCard(store, { id: row.id }, { now });
-      const match = card && card.code === row.code ? card : null;
-      const addr = row.state === 'friend' ? pinnedAddress(store, row.id, { now }) : match?.address ?? null;
-      const entry = {
-        address: addr,
-        code: row.code,
-        state: row.state,
-        account: match?.account ?? row.account_last_seen ?? null,
-      };
-      if (row.state === 'friend') {
-        const [pending] = pendingRotations(store, { peerId: row.id, now });
-        if (pending) {
-          entry.pendingRotation = {
-            code: pending.code,
-            account: pending.account,
-            created: pending.created,
-            expires: pending.expires,
-          };
+    const entries = inTransaction(store, () => {
+      const now = clock();
+      const rowsOut = [];
+      const listed = new Set();
+      const peerIds = new WeakMap();
+      const idsByAddress = new Map();
+      const noteAddress = (addr, id) => {
+        if (addr === null || !id) return;
+        let ids = idsByAddress.get(addr);
+        if (!ids) {
+          ids = new Set();
+          idsByAddress.set(addr, ids);
         }
+        ids.add(id);
+      };
+      const rows = store.db.prepare(`SELECT id, code, state, account_last_seen FROM friends WHERE state IN ('friend', 'added')`).all();
+      for (const row of rows) {
+        const card = getCard(store, { id: row.id }, { now });
+        const match = card && card.code === row.code ? card : null;
+        const addr = row.state === 'friend' ? pinnedAddress(store, row.id, { now }) : match?.address ?? null;
+        const entry = {
+          address: addr,
+          code: row.code,
+          state: row.state,
+          account: match?.account ?? row.account_last_seen ?? null,
+        };
+        if (row.state === 'friend') {
+          const [pending] = pendingRotations(store, { peerId: row.id, now });
+          if (pending) {
+            entry.pendingRotation = {
+              code: pending.code,
+              account: pending.account,
+              created: pending.created,
+              expires: pending.expires,
+            };
+          }
+        }
+        peerIds.set(entry, row.id);
+        noteAddress(addr, row.id);
+        rowsOut.push(entry);
+        listed.add(row.code);
       }
-      entries.push(entry);
-      listed.add(row.code);
-    }
-    for (const { code } of pendingAdds()) {
-      if (typeof code !== 'string' || listed.has(code)) continue;
-      listed.add(code);
-      const card = getCard(store, { code }, { now });
-      entries.push({
-        address: card?.address ?? null,
-        code,
-        state: 'waiting-for-card',
-        account: card?.account ?? null,
-      });
-    }
+      const pendingEntries = new Map();
+      for (const { code, created } of pendingAdds()) {
+        if (typeof code !== 'string') continue;
+        const card = getCard(store, { code }, { now });
+        const active = card !== null && isActivePendingAdd(card.id, created);
+        if (active) noteAddress(card.address, card.id);
+        if (listed.has(code)) {
+          if (active && pendingEntries.has(code)) peerIds.set(pendingEntries.get(code), card.id);
+          continue;
+        }
+        listed.add(code);
+        const entry = {
+          address: card?.address ?? null,
+          code,
+          state: 'waiting-for-card',
+          account: card?.account ?? null,
+        };
+        if (active) peerIds.set(entry, card.id);
+        pendingEntries.set(code, entry);
+        rowsOut.push(entry);
+      }
+      for (const entry of rowsOut) {
+        const ids = entry.address !== null ? idsByAddress.get(entry.address) : null;
+        if (ids && ids.size > 1 && ids.has(peerIds.get(entry))) entry.duplicateAddress = true;
+      }
+      return rowsOut;
+    });
     entries.sort((x, y) => {
       if (x.address !== y.address) {
         if (x.address === null) return 1;
@@ -446,6 +508,7 @@ export function createTools({
       if (f.pendingRotation) {
         text += ` — pending rotation ${f.pendingRotation.code}${f.pendingRotation.account ? ` (account ${f.pendingRotation.account})` : ''}`;
       }
+      if (f.duplicateAddress) text += ' — same address as another friend';
       return text;
     };
     return { friends: entries, text: entries.length === 0 ? 'no friends yet' : entries.map(line).join('\n') };
