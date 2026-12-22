@@ -449,10 +449,27 @@ const sameRecord = (a, b) =>
   a.code === b.code &&
   topicOf(a) === topicOf(b);
 
-async function publishPinned(lease, stillMine, { pubsub, identity, address, account, topic, now, lifetimeMs, project }) {
+// Thrown right before the request when the directory topic in config.json
+// is no longer the one the card was meant for (issue 122): nothing is sent
+// or recorded. The refresh tries again on the new topic: at once in the
+// mailroom, whose outbox loop kicks it when the directory topic changes.
+const TOPIC_CHANGED = 'AGENT_MSG_TOPIC_CHANGED';
+
+function topicChangedError() {
+  const error = new Error('directory topic changed before the card went out');
+  error.code = TOPIC_CHANGED;
+  return error;
+}
+
+async function publishPinned(lease, stillMine, { pubsub, identity, address, account, topic, topicNow, now, lifetimeMs, project }) {
   const current = resolveIdentity(identity);
   const { data, attributes, card } = makeCard({ identity: current, address, account, now, lifetimeMs });
-  await bindPubSub(pubsub, stillMine).publish(topic, [{ data, attributes }]);
+  const guard = topicNow
+    ? () => {
+        if (topicNow() !== topic) throw topicChangedError();
+      }
+    : undefined;
+  await bindPubSub(pubsub, stillMine).publish(topic, [{ data, attributes }], { guard });
   commitPinned(lease, stillMine, (store) => {
     storeCard(store, card);
     if (project !== undefined) recordPublishedCard(store, { project, address, account, code: card.code, topic });
@@ -481,8 +498,9 @@ export async function publishCard({
   project,
 } = {}) {
   const stillMine = pin(lease);
-  const currentTopic = typeof topic === 'function' ? topic() : topic;
-  return publishPinned(lease, stillMine, { pubsub, identity, address, account, topic: currentTopic, now, lifetimeMs, project });
+  const topicNow = typeof topic === 'function' ? topic : undefined;
+  const currentTopic = topicNow ? topicNow() : topic;
+  return publishPinned(lease, stillMine, { pubsub, identity, address, account, topic: currentTopic, topicNow, now, lifetimeMs, project });
 }
 
 const sameKeys = (a, b) => Object.keys(a).every((k) => Buffer.from(a[k]).equals(Buffer.from(b[k])));
@@ -504,7 +522,8 @@ export async function refreshCard({
   project,
 } = {}) {
   const stillMine = pin(lease);
-  const currentTopic = typeof topic === 'function' ? topic() : topic;
+  const topicNow = typeof topic === 'function' ? topic : undefined;
+  const currentTopic = topicNow ? topicNow() : topic;
   const current = resolveIdentity(identity);
   const own = getCard(lease.store, { id: current.id }, { now });
   // With a project, the card is fresh only when the store's record of the
@@ -528,7 +547,7 @@ export async function refreshCard({
     sameKeys(own.keys, cardKeys(current)) &&
     recorded;
   if (fresh) return { outcome: 'fresh', due: dueOf(own, intervalMs) };
-  const published = await publishPinned(lease, stillMine, { pubsub, identity: current, address, account, topic: currentTopic, now, lifetimeMs, project });
+  const published = await publishPinned(lease, stillMine, { pubsub, identity: current, address, account, topic: currentTopic, topicNow, now, lifetimeMs, project });
   return { outcome: 'published', due: dueOf(published, intervalMs), ...published };
 }
 

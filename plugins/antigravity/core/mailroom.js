@@ -169,6 +169,7 @@ export function startMailroom({
     });
     const newest = store.db.prepare(`SELECT max(seq) AS seq FROM outbox WHERE status = 'pending'`);
     let seen = 0;
+    let lastMessagesTopic;
     let lastCode = currentCode();
     let lastFull = -Infinity;
     let errors = 0;
@@ -179,11 +180,16 @@ export function startMailroom({
         refresh.kick();
       }
       try {
-        const dirTopic = checkConfig().directoryTopic;
-        if (dirTopic !== lastDirectoryTopic) {
-          lastDirectoryTopic = dirTopic;
+        const current = checkConfig();
+        if (current.directoryTopic !== lastDirectoryTopic) {
+          lastDirectoryTopic = current.directoryTopic;
           refresh.kick();
         }
+        // A row deferred because the messages topic changed goes again within
+        // one poll, not after retryMs: one extra drain for each change
+        // (issue 122 review).
+        if (lastMessagesTopic !== undefined && current.messagesTopic !== lastMessagesTopic) kicked = true;
+        lastMessagesTopic = current.messagesTopic;
       } catch (error) {
         quietly(onError, error);
         return;
@@ -224,7 +230,11 @@ export function startMailroom({
       } catch (error) {
         configBroken = true;
         session?.abort();
-        lease.release();
+        // The publisher reads the topic while store.db holds the write lock
+        // (issue 122 review). A release then would wait on our own lock, so
+        // it runs right after that transaction has rolled back.
+        if (store.db.isTransaction) queueMicrotask(() => lease.release());
+        else lease.release();
         throw error;
       }
     };

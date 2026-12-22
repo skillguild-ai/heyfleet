@@ -9,6 +9,8 @@
 //   (nothing can have reached Google) or outcome unknown (the request may
 //   have gone out). Never deferred: the agent decides about a retry, and
 //   a retry reuses the row's message id, so the receiver drops a repeat.
+//   The one exception: the messages topic changed before the request went
+//   out (issue 122), so nothing was sent and the row waits for the next round.
 // - hello and accept (queued by core/friends.js): the message id comes from
 //   the request id (messageIdFor), so a retry after a failure or a take-over
 //   is the same message. Without the peer's current card, or when the publish
@@ -18,6 +20,9 @@
 //
 // Before each publish the lease must still be held under the generation the
 // call began with: a holder that lost the lease publishes nothing.
+// The messages topic is read again right before the request: if config.json
+// now names another topic, nothing goes out, no attempt or audit line is
+// written, and the row is deferred to the next round (issue 122).
 //
 // Each attempt writes one audit line (direction out): never a body or token.
 
@@ -123,6 +128,16 @@ class NotWanted extends Error {
   }
 }
 
+// Thrown by the final guard when the messages topic in config.json changed
+// since the target was taken (setup switched it during a token lookup): the
+// publish does not go out and the row waits for the next round, on the new
+// topic (issue 122).
+class TopicChanged extends Error {
+  constructor() {
+    super('messages topic changed');
+  }
+}
+
 // Thrown by the final guard when the recipient's pinned key changed during a
 // Google lookup so the caller re-seals to the newly pinned key.
 class PinChanged extends Error {
@@ -210,6 +225,18 @@ export function createPublisher({
       }
       const message = sealFramed({ kind, to: target, signed, signatures, idToken: token });
       let reached = false;
+      // The messages topic now in config.json, compared with the target. A
+      // topic that cannot be read now (config.json cut off or invalid) counts
+      // as changed: nothing goes out and the row waits (issue 122 review).
+      const sameTopic = () => {
+        let now;
+        try {
+          now = currentTopic();
+        } catch {
+          throw new TopicChanged();
+        }
+        if (now !== targetTopic) throw new TopicChanged();
+      };
       const guard = () => {
         if (resolvePin) {
           const current = resolvePin();
@@ -221,7 +248,23 @@ export function createPublisher({
           const refused = refusal();
           if (refused) throw new NotWanted(refused);
         }
-        if (track) commit(stillMine, (s) => recordAttempt(s, { messageId: track, channel: ATTEMPTED }));
+        if (track) {
+          // The topic is compared once the write lock is held, in the same
+          // transaction as the attempt: a change while this waited for the
+          // lock rolls back and records nothing. If the wait for the lock
+          // gave up, nothing went out either; a changed topic then defers.
+          try {
+            commit(stillMine, (s) => {
+              sameTopic();
+              recordAttempt(s, { messageId: track, channel: ATTEMPTED });
+            });
+          } catch (error) {
+            if (!(error instanceof TopicChanged) && error?.code !== LEASE_LOST) sameTopic();
+            throw error;
+          }
+        } else {
+          sameTopic();
+        }
         reached = true;
       };
       try {
@@ -230,6 +273,7 @@ export function createPublisher({
       } catch (error) {
         if (error?.code === LEASE_LOST) throw error;
         if (error instanceof PinChanged) continue;
+        if (error instanceof TopicChanged) return { result: { status: 'deferred' }, token };
         if (error instanceof NotWanted) return { result: error.result, token };
         const result = classify(error);
         if (result.status === 'not-sent' && reached && track) {
@@ -311,6 +355,7 @@ export function createPublisher({
       resolvePin: () => friendPin(to) ?? { refusal: { status: 'not-sent', reason: 'not friends yet' } },
       track: messageId,
     });
+    if (raw.status === 'deferred') return DEFER;
     const result = settled(messageId, raw);
     audit(stillMine, { messageId, kind: 'notice', to, token, result });
     return { ...result, messageId };
@@ -347,6 +392,7 @@ export function createPublisher({
       refusal: () => (stillWanted(requestId) ? null : { status: 'cancelled' }),
     });
     if (result.status === 'cancelled') return { status: 'cancelled' };
+    if (result.status === 'deferred') return DEFER;
     audit(stillMine, { messageId: hex(messageId), kind, to, token, result });
     return result.status === 'published' ? { status: 'published', messageId: hex(messageId) } : DEFER;
   }
