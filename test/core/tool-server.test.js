@@ -254,9 +254,10 @@ test('Claude Code to Codex through the tools: whoami, add both ways, send, and t
     await waitFor(() => checkA.getState('card-published') !== null, { timeoutMs: 10_000, what: "A's card record" });
     assert.deepEqual(JSON.parse(checkA.getState('card-published')), { project: PROJECT, address: a.address, account: a.account, code: a.code });
 
+    // Issue 128 (task 49): exact whole text for `friends add` with status `added`.
     assert.equal(
       await A.client.text('friends', { action: 'add', code: b.code }),
-      `added ${b.address}; their card names account ${b.account}. You become friends once they add your code too.`,
+      `added ${b.address}; their card names account ${b.account}. You become friends when their answer is confirmed: they must add your code too, with a chat running in their agent's app.`,
     );
     // A's hello reaches B first, so B's add makes them friends at once.
     await waitFor(() => keptHellos(checkB, a.identity.id).length === 1, { timeoutMs: 30_000, what: "A's hello kept on B" });

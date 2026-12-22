@@ -310,24 +310,24 @@ test('a Claude Code identity and a Codex identity on this Mac exchange a notice 
       what: 'each side to have the other side\'s card from the live directory',
     });
 
+    // Issue 128 (task 49): exact whole text for `friends add` with status `added`.
+    const addedText = (address, acct) =>
+      `added ${address}; their card names account ${acct}. You become friends when their answer is confirmed: they must add your code too, with a chat running in their agent's app.`;
+
     // A adds B. B cannot have sent a hello yet, so A is "added" (or the mailroom
     // was busy past the tool's wait: "queued").
     const addB = await A.text('friends', { action: 'add', code: b.code });
     assert.ok(
-      [
-        `added ${b.address}; their card names account ${ROBOT}. You become friends once they add your code too.`,
-        `queued: the mailroom adds ${b.address} when it runs; their card names account ${ROBOT}`,
-      ].includes(addB),
+      addB === addedText(b.address, ROBOT) ||
+        addB === `queued: the mailroom adds ${b.address} when it runs; their card names account ${ROBOT}`,
       `A's add: ${addB}`,
     );
     // B adds A. Whether A's hello has reached B yet decides between the two.
     const addA = await B.text('friends', { action: 'add', code: a.code });
     assert.ok(
-      [
-        `friends with ${a.address} now; their card names account ${ROBOT}`,
-        `added ${a.address}; their card names account ${ROBOT}. You become friends once they add your code too.`,
-        `queued: the mailroom adds ${a.address} when it runs; their card names account ${ROBOT}`,
-      ].includes(addA),
+      addA === `friends with ${a.address} now; their card names account ${ROBOT}` ||
+        addA === addedText(a.address, ROBOT) ||
+        addA === `queued: the mailroom adds ${a.address} when it runs; their card names account ${ROBOT}`,
       `B's add: ${addA}`,
     );
 

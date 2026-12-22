@@ -74,6 +74,13 @@ function howTold(harness, wake) {
 
 const isName = (value) => typeof value === 'string' && NAME.test(value);
 
+// person/machine/harness, without a name.
+function isPrefix(to) {
+  if (typeof to !== 'string') return false;
+  const parts = to.split('/');
+  return parts.length === 3 && parts.every(isName);
+}
+
 // person/machine/harness/bot, optionally /chat.
 function parseAddress(to) {
   if (typeof to !== 'string') return null;
@@ -219,16 +226,24 @@ export function createTools({
     };
   }
 
-  // The friend at an address prefix: resolved from pinned address and pinned
-  // keys (falling back to a matching card for pre-18 rows), so an unconfirmed
-  // newer card in `cards` does not break sending before confirmation.
+  // The peer at an address prefix: a friend (from pinned address and pinned
+  // keys, falling back to a matching card for pre-18 rows, so an unconfirmed
+  // newer card in `cards` does not break sending before confirmation), else
+  // an added peer whose stored card names that address and matches its code.
   function friendAt(prefix) {
     const now = clock();
     const rows = store.db.prepare(`SELECT id, code FROM friends WHERE state = 'friend'`).all();
     for (const { id, code } of rows) {
       const addr = pinnedAddress(store, id, { now });
       const keys = pinnedKeys(store, id, { now });
-      if (addr === prefix && keys !== null) return { id, address: addr, code };
+      if (addr === prefix && keys !== null) return { state: 'friend', id, address: addr, code };
+    }
+    const added = store.db.prepare(`SELECT id, code FROM friends WHERE state = 'added'`).all();
+    for (const { id, code } of added) {
+      const card = getCard(store, { id }, { now });
+      if (card && card.code === code && card.address === prefix) {
+        return { state: 'added', id, address: card.address, code };
+      }
     }
     return null;
   }
@@ -273,7 +288,13 @@ export function createTools({
     const sender = held ? held.bot : from;
     if (!isName(sender)) return notSent('from must be a name');
     const target = parseAddress(to);
-    if (!target) return notSent('to must be person/machine/harness/name, optionally /chat');
+    if (!target) {
+      return notSent(
+        isPrefix(to)
+          ? 'to must be person/machine/harness/name, optionally /chat; ask the receiver which name it receives under'
+          : 'to must be person/machine/harness/name, optionally /chat',
+      );
+    }
     let reply;
     if (replyTo === undefined || replyTo === null) reply = fullAddress(held);
     else if (parseAddress(replyTo)) reply = replyTo;
@@ -292,6 +313,11 @@ export function createTools({
     }
     const card = friendAt(target.prefix);
     if (!card) return notSent('not friends yet');
+    if (card.state !== 'friend') {
+      return notSent(
+        "not friends yet: you added them and are waiting for their confirmed answer. It comes while a chat is running in their agent's app. If it stays like this, add their code again.",
+      );
+    }
     const created = clock();
     return queueNotice({
       messageId: randomBytes(16).toString('hex'),
@@ -391,7 +417,8 @@ export function createTools({
       return x.code < y.code ? -1 : x.code > y.code ? 1 : 0;
     });
     const line = (f) => {
-      let text = `${f.address ?? '(no card yet)'} — ${f.state} — ${f.code}${f.account ? ` — account ${f.account}` : ''}`;
+      const state = f.state === 'added' ? 'added (waiting for their confirmed answer)' : f.state;
+      let text = `${f.address ?? '(no card yet)'} — ${state} — ${f.code}${f.account ? ` — account ${f.account}` : ''}`;
       if (f.pendingRotation) {
         text += ` — pending rotation ${f.pendingRotation.code}${f.pendingRotation.account ? ` (account ${f.pendingRotation.account})` : ''}`;
       }
@@ -418,7 +445,10 @@ export function createTools({
     const named = result.account ?? card.account;
     switch (outcome.status === 'done' ? result.status : 'queued') {
       case 'added':
-        return { status: 'added', text: `added ${where}; their card names account ${named}. You become friends once they add your code too.` };
+        return {
+          status: 'added',
+          text: `added ${where}; their card names account ${named}. You become friends when their answer is confirmed: they must add your code too, with a chat running in their agent's app.`,
+        };
       case 'friend':
         return { status: 'friend', text: `friends with ${where} now; their card names account ${named}` };
       case 'already-friends':

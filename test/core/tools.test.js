@@ -348,18 +348,22 @@ for (const [what, over, text] of REFUSALS) {
 }
 
 // interface: to is 4 or 5 parts (the 5th is the chat name); else not sent.
-for (const to of [
-  'owner/mac-b/codex',
-  'owner/mac-b/codex/kb/review/x',
-  'owner/mac-b/codex/kb/',
-  'owner/mac-b/codex/kb/Review',
-  `owner/mac-b/codex/kb/${'a'.repeat(33)}`,
-  'Owner/mac-b/codex/kb',
-  'owner//codex/kb',
-  `owner/mac-b/codex/${'a'.repeat(33)}`,
-  'owner/mac-b/codex/kb ',
-  42,
-  undefined,
+// Issue 128 (task 49): a valid 3-part person/machine/harness gets the missing-name
+// hint; every other malformed `to` keeps the exact sentence without the hint.
+const BAD_TO_HINT_REASON = 'to must be person/machine/harness/name, optionally /chat; ask the receiver which name it receives under';
+const BAD_TO_PLAIN_REASON = 'to must be person/machine/harness/name, optionally /chat';
+for (const [to, expectedReason] of [
+  ['owner/mac-b/codex', BAD_TO_HINT_REASON],
+  ['owner/mac-b/codex/kb/review/x', BAD_TO_PLAIN_REASON],
+  ['owner/mac-b/codex/kb/', BAD_TO_PLAIN_REASON],
+  ['owner/mac-b/codex/kb/Review', BAD_TO_PLAIN_REASON],
+  [`owner/mac-b/codex/kb/${'a'.repeat(33)}`, BAD_TO_PLAIN_REASON],
+  ['Owner/mac-b/codex/kb', BAD_TO_PLAIN_REASON],
+  ['owner//codex/kb', BAD_TO_PLAIN_REASON],
+  [`owner/mac-b/codex/${'a'.repeat(33)}`, BAD_TO_PLAIN_REASON],
+  ['owner/mac-b/codex/kb ', BAD_TO_PLAIN_REASON],
+  [42, BAD_TO_PLAIN_REASON],
+  [undefined, BAD_TO_PLAIN_REASON],
 ]) {
   test(`send refuses to ${JSON.stringify(to)} and writes nothing`, T, async (t) => {
     const ctx = home(t);
@@ -368,7 +372,8 @@ for (const to of [
     const out = await ctx.tools.send(sendArgs({ to }), { chat: C1 });
     assert.equal(out.status, 'not-sent');
     assert.equal(out.messageId, null);
-    assert.match(out.text, /^not sent: to must be person\/machine\/harness\/name/);
+    assert.equal(out.reason, expectedReason);
+    assert.equal(out.text, `not sent: ${expectedReason}`);
     assert.equal(noticeRows(ctx.store).length, 0, 'no outbox row');
   });
 }
@@ -418,7 +423,6 @@ for (const [who, c] of [['a temporary chat', { chat: null }], ['a chat with an i
 for (const [what, arrange, to] of [
   ['no friend and no card at that address', () => {}, 'owner/mac-c/orca/kb'],
   ['a card but no friend', (ctx) => putCard(ctx.store, C), 'owner/mac-c/orca/kb'],
-  ['a peer added but not a friend yet', (ctx) => { putCard(ctx.store, C); addOn(ctx.store, A, C); }, 'owner/mac-c/orca/kb'],
   ['a removed friend', (ctx) => { befriendOn(ctx.store, A, B); removeFriend(ctx.store, { peerId: B.id, now: NOW }); }, 'owner/mac-b/codex/kb'],
   ['a friend whose code is not the code of the card at that address', (ctx) => { putCard(ctx.store, B2); befriendOn(ctx.store, A, B, { card: false }); }, 'owner/mac-b2/codex/kb'],
   ['a friend at another address', (ctx) => befriendOn(ctx.store, A, B), 'owner/mac-x/codex/kb'],
@@ -434,6 +438,21 @@ for (const [what, arrange, to] of [
     assert.equal(noticeRows(ctx.store).length, 0);
   });
 }
+
+// Issue 128 (task 49): send to an added peer refuses with exact whole text.
+test('send to a peer added but not a friend yet: not sent with exact waiting-for-confirmed-answer text, and writes nothing', T, async (t) => {
+  const ctx = home(t);
+  putCard(ctx.store, C);
+  addOn(ctx.store, A, C);
+  const out = await ctx.tools.send(sendArgs({ to: 'owner/mac-c/orca/kb' }), { chat: null });
+  const expectedReason =
+    "not friends yet: you added them and are waiting for their confirmed answer. It comes while a chat is running in their agent's app. If it stays like this, add their code again.";
+  assert.equal(out.status, 'not-sent');
+  assert.equal(out.messageId, null);
+  assert.equal(out.reason, expectedReason);
+  assert.equal(out.text, `not sent: ${expectedReason}`);
+  assert.equal(noticeRows(ctx.store).length, 0);
+});
 
 // ------------------------------------------------------------ send: queued and published
 
@@ -947,8 +966,17 @@ test('friends list: friends and added peers with their cards, adds waiting for a
     ...nulls,
   ];
   assert.deepEqual(out.friends, expected);
-  const line = (f) => `${f.address ?? '(no card yet)'} — ${f.state} — ${f.code}${f.account ? ` — account ${f.account}` : ''}`;
-  assert.equal(out.text, expected.map(line).join('\n'));
+  // Issue 128 (task 49): exact whole-line check; added peers show
+  // `added (waiting for their confirmed answer)` while state stays 'added'.
+  assert.equal(
+    out.text,
+    expected
+      .map(
+        (f) =>
+          `${f.address ?? '(no card yet)'} — ${f.state === 'added' ? 'added (waiting for their confirmed answer)' : f.state} — ${f.code}${f.account ? ` — account ${f.account}` : ''}`,
+      )
+      .join('\n'),
+  );
 });
 
 for (const code of ['', '   ', codeOf(C).slice(0, 8), codeOf(C) + 'A', codeOf(C).slice(0, 51) + '1', codeOf(C).slice(0, 51) + '=', undefined, 52]) {
@@ -989,7 +1017,11 @@ test('friends add with a stored card: queued for the mailroom, added, and the re
   holder(ctx);
   const out = await ctx.tools.friends({ action: 'add', code: `  ${codeOf(C).toLowerCase()} ` });
   assert.equal(out.status, 'added');
-  assert.equal(out.text, `added owner/mac-c/orca; their card names account ${ACCOUNT_C}. You become friends once they add your code too.`);
+  // Issue 128 (task 49): exact whole text for `friends add` with status `added`.
+  assert.equal(
+    out.text,
+    `added owner/mac-c/orca; their card names account ${ACCOUNT_C}. You become friends when their answer is confirmed: they must add your code too, with a chat running in their agent's app.`,
+  );
   const rows = rowsOfKind(ctx.store, 'add');
   assert.equal(rows.length, 1);
   assert.deepEqual(rows[0].payload, { code: codeOf(C) }, 'the code trimmed and uppercased');

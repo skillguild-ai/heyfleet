@@ -520,7 +520,22 @@ test('29.3 send refuses invalid from, to, and reply_to with "name" words (never 
 
   const badTo = await ctx.tools.send({ from: 'kb', to: 'owner/mac-b/codex', body: 'hi', reply_to: replyTo }, { chat: null });
   assert.equal(badTo.status, 'not-sent');
-  assert.equal(badTo.text, 'not sent: to must be person/machine/harness/name, optionally /chat');
+  // Issue 128 (task 49): valid 3-part person/machine/harness without a name
+  // gets the exact hint text; other malformed `to` values keep the exact old text without the hint.
+  assert.equal(
+    badTo.reason,
+    'to must be person/machine/harness/name, optionally /chat; ask the receiver which name it receives under',
+  );
+  assert.equal(
+    badTo.text,
+    'not sent: to must be person/machine/harness/name, optionally /chat; ask the receiver which name it receives under',
+  );
+  assert.doesNotMatch(badTo.text, FORBIDDEN_BOT_WORDS, badTo.text);
+
+  const malformedTo = await ctx.tools.send({ from: 'kb', to: 'owner//codex/kb', body: 'hi', reply_to: replyTo }, { chat: null });
+  assert.equal(malformedTo.status, 'not-sent');
+  assert.equal(malformedTo.reason, 'to must be person/machine/harness/name, optionally /chat');
+  assert.equal(malformedTo.text, 'not sent: to must be person/machine/harness/name, optionally /chat');
 
   const badReply = await ctx.tools.send({ from: 'kb', to: 'owner/mac-b/codex/kb', body: 'hi', reply_to: 'owner/mac-b' }, { chat: null });
   assert.equal(badReply.status, 'not-sent');
