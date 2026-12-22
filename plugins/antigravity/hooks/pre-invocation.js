@@ -1,9 +1,8 @@
-// Antigravity PreInvocation hook (issue 31; design.md "Each plugin":
-// Antigravity, Wake-off). Records the seen chat in state (never touches
-// `chats`), and ONLY at invocationNum === 0 checks and claims current notices
-// for this chat under one write transaction (reading the fallback inside the
-// lock). Prints the exact injectSteps shape only if it claimed at least one
-// notice; otherwise prints {}.
+// Antigravity PreInvocation hook (issue 31, issue 148; design.md "Each plugin":
+// Antigravity, Wake-off). ONLY at invocationNum === 0 checks and claims current
+// notices for this chat under one write transaction (reading the fallback
+// inside the lock). Prints the exact injectSteps shape only if it claimed at
+// least one notice; otherwise prints {}.
 // Off outside the Antigravity desktop app or under ORCA_*: opens nothing,
 // creates nothing, claims nothing, prints {}.
 
@@ -22,16 +21,12 @@ export function preInvocationFor({ input, env, home, now, clock = Date.now } = {
   if (!hookOn({ env, transcriptPath: input.transcriptPath })) return '{}';
   const chat = input.conversationId;
   if (typeof chat !== 'string' || chat === '') return '{}';
+  if (input.invocationNum !== 0) return '{}';
   const file = storeFile(home);
   if (!fs.existsSync(file)) return '{}';
   const store = openStore(file);
   try {
     return inTransaction(store, () => {
-      store.setState(
-        `antigravity-chat:${chat}`,
-        JSON.stringify({ conversationId: chat, transcriptPath: input.transcriptPath, seenAt: now ?? clock() }),
-      );
-      if (input.invocationNum !== 0) return '{}';
       const { hint } = claimAnnouncements(store, {
         chat,
         fallback: () => fallbackOf(home),

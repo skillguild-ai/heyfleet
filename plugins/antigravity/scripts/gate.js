@@ -51,8 +51,8 @@ export function parentExecutable(pid) {
     // no /proc, or no such process: ask ps
   }
   try {
-    const result = spawnSync('ps', ['-o', 'comm=', '-p', String(pid)], { encoding: 'utf8', timeout: 5000 });
-    const name = result.status === 0 ? result.stdout.trim() : '';
+    const result = spawnSync('/bin/ps', ['-o', 'comm=', '-p', String(pid)], { encoding: 'utf8', timeout: 5000 });
+    const name = result.status === 0 && !result.error ? result.stdout.replace(/\r?\n$/, '') : '';
     if (name !== '') return name;
   } catch {
     // ps unavailable or blocked (e.g. macOS Seatbelt sandbox)

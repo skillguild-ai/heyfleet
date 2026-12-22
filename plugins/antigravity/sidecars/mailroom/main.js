@@ -15,6 +15,7 @@
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
+import { setTimeout as delay } from 'node:timers/promises';
 import { sidecarOn } from '../../scripts/gate.js';
 import { HARNESS, antigravityDir, fallbackOf } from '../../scripts/config.js';
 import { identityReader, loadOrCreateIdentity, IDENTITY_FILE } from '../../core/identity.js';
@@ -26,6 +27,7 @@ import { startAntigravityWaker, conversationChecker, agentapiSender } from './wa
 
 const CONFIG_FILE = 'config.json';
 const STORE_FILE = 'store.db';
+const STOP_WAIT_MS = 5000;
 
 function readSetup(dir) {
   if (!fs.existsSync(path.join(dir, IDENTITY_FILE)) || !fs.existsSync(path.join(dir, CONFIG_FILE))) return null;
@@ -60,8 +62,15 @@ export async function startAntigravityMailroom({
   let store = null;
   let mailroom = null;
   let waker = null;
+  let wakerStopping = null;
+  let stopping = null;
   let setupTimer = null;
   let starting = false;
+
+  const stopWaker = () => {
+    if (waker && !wakerStopping) wakerStopping = waker.stop();
+    return wakerStopping;
+  };
 
   const resolvedCheck =
     checkChat ??
@@ -168,20 +177,34 @@ export async function startAntigravityMailroom({
     get mailroom() {
       return mailroom;
     },
-    async stop() {
-      stopped = true;
-      if (setupTimer) {
-        clearInterval(setupTimer);
-        setupTimer = null;
-      }
-      waker?.stop();
-      waker = null;
-      if (mailroom) {
-        await mailroom.stop();
+    stop() {
+      if (stopping) return stopping;
+      stopping = (async () => {
+        stopped = true;
+        if (setupTimer) {
+          clearInterval(setupTimer);
+          setupTimer = null;
+        }
+        const wakerStopping = stopWaker() ?? Promise.resolve();
+        waker = null;
+        const mailroomStopping = mailroom ? mailroom.stop() : Promise.resolve();
         mailroom = null;
-      }
-      store?.close();
-      store = null;
+        const waitAbort = new AbortController();
+        try {
+          await Promise.race([
+            Promise.allSettled([mailroomStopping, wakerStopping]),
+            delay(STOP_WAIT_MS, undefined, { ref: false, signal: waitAbort.signal }).catch(() => {}),
+          ]);
+        } finally {
+          waitAbort.abort();
+        }
+        if (store) {
+          const s = store;
+          store = null;
+          s.close();
+        }
+      })();
+      return stopping;
     },
   };
 }

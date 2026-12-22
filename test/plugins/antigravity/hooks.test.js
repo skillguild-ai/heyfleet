@@ -2,15 +2,16 @@
 // PreInvocation hooks (hooks/session-start.js, hooks/pre-invocation.js, and
 // the real commands in hooks.json).
 //
-// Requirement: issue-31.md (22.1, 22.2) & interface.md section 3.
-//   - SessionStart records seen chat in `state` without touching `chats`,
-//     returns '{}', creates nothing when off or no store.
+// Requirement: issue-31.md (22.1, 22.2), issue-148 (point 6) & interface.md.
+//   - SessionStart returns '{}', never touches `chats`, and writes nothing to
+//     `state` (no `antigravity-chat:*` row); creates nothing when off or no store.
 //   - PreInvocation injects exact `{"injectSteps":[{"systemMessage":{"systemMessage":"agent-msg: N unread for <name>"}}]}`
-//     with no extra keys and no notice body, ONLY at invocationNum === 0;
-//     two turns without calling inbox give one hint; chat with no identity
-//     gets '{}' and claims nothing; routes via named chat, home, and dynamic
-//     core readFallback; only current unread unexpired from-friend notices;
-//     off or missing store creates and claims nothing.
+//     with no extra keys and no notice body, ONLY at invocationNum === 0, and
+//     writes no `antigravity-chat:*` row to `state` (for invocationNum === 0 or
+//     any other invocationNum); two turns without calling inbox give one hint;
+//     chat with no identity gets '{}' and claims nothing; routes via named chat,
+//     home, and dynamic core readFallback; only current unread unexpired
+//     from-friend notices; off or missing store creates and claims nothing.
 
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
@@ -36,6 +37,14 @@ const posixOnly = { skip: process.platform === 'win32', timeout: 30_000 };
 function stateRow(store, conversationId) {
   const row = store.db.prepare('SELECT value FROM state WHERE key = ?').get(`antigravity-chat:${conversationId}`);
   return row ? JSON.parse(row.value) : null;
+}
+
+function antigravityChatRows(store) {
+  return store.db.prepare("SELECT key, value FROM state WHERE key LIKE 'antigravity-chat:%' ORDER BY key").all();
+}
+
+function allStateRows(store) {
+  return store.db.prepare('SELECT key, value FROM state ORDER BY key').all();
 }
 
 function chatsCount(store) {
@@ -71,9 +80,10 @@ function runPluginHook(hookKey, eventName, { home, stdin, env = {} }) {
 
 // ============================================================ SessionStart
 
-test('22.1 sessionStartFor records seen chat in state without touching chats and returns {}', async (t) => {
+test('22.1 / issue-148 sessionStartFor returns {} and writes nothing to chats or state (no antigravity-chat:* row)', async (t) => {
   const { sessionStartFor } = await loadSessionStart();
   const w = hookWorld(t);
+  const stateBefore = allStateRows(w.ctx.store);
   const out = sessionStartFor({
     input: sessionInput({ conversationId: 'conv-42', transcriptPath: APP_TRANSCRIPT }),
     env: {},
@@ -82,18 +92,17 @@ test('22.1 sessionStartFor records seen chat in state without touching chats and
   });
   assert.equal(out, '{}');
   assert.equal(chatsCount(w.ctx.store), 0, 'never writes to chats table');
-  const saved = stateRow(w.ctx.store, 'conv-42');
-  assert.ok(saved, 'state row recorded under antigravity-chat:conv-42');
-  assert.equal(saved.conversationId, 'conv-42');
-  assert.equal(saved.transcriptPath, APP_TRANSCRIPT);
-  assert.equal(typeof saved.seenAt, 'number');
+  assert.equal(stateRow(w.ctx.store, 'conv-42'), null, 'no antigravity-chat:conv-42 row written');
+  assert.deepEqual(antigravityChatRows(w.ctx.store), [], 'no antigravity-chat:* rows in state');
+  assert.deepEqual(allStateRows(w.ctx.store), stateBefore, 'writes nothing at all to state');
 });
 
-test('22.1 sessionStartFor when off, missing conversationId, or missing store returns {} and creates/writes nothing', async (t) => {
+test('22.1 / issue-148 sessionStartFor when off, missing conversationId, desktop app, or missing store returns {} and creates/writes nothing', async (t) => {
   const { sessionStartFor } = await loadSessionStart();
 
   // With existing store: off / invalid inputs write nothing to state or chats.
   const w = hookWorld(t);
+  const stateBefore = allStateRows(w.ctx.store);
   const offCases = [
     ['ORCA_PANE_KEY', sessionInput({ conversationId: 'conv-orca1' }), { ORCA_PANE_KEY: 'p1' }],
     ['ORCA_AGENT_PANE', sessionInput({ conversationId: 'conv-orca2' }), { ORCA_AGENT_PANE: '1' }],
@@ -107,13 +116,15 @@ test('22.1 sessionStartFor when off, missing conversationId, or missing store re
   for (const [label, input, env] of offCases) {
     assert.equal(sessionStartFor({ input, env, home: w.home, now: NOW }), '{}', label);
   }
-  const seenRows = w.ctx.store.db.prepare("SELECT key FROM state WHERE key LIKE 'antigravity-chat:%'").all();
-  assert.deepEqual(seenRows, [], 'no seen chats recorded when off or missing conversationId');
+  assert.deepEqual(antigravityChatRows(w.ctx.store), [], 'no antigravity-chat:* rows when off or missing conversationId');
   assert.equal(chatsCount(w.ctx.store), 0);
 
-  // Positive contrast: desktop app input records seen chat.
+  // Desktop app input also returns '{}' and writes no antigravity-chat:* row (issue 148 point 6).
   assert.equal(sessionStartFor({ input: sessionInput({ conversationId: 'conv-ok' }), env: {}, home: w.home, now: NOW }), '{}');
-  assert.equal(stateRow(w.ctx.store, 'conv-ok')?.conversationId, 'conv-ok');
+  assert.equal(stateRow(w.ctx.store, 'conv-ok'), null, 'desktop app SessionStart writes no antigravity-chat:conv-ok row');
+  assert.deepEqual(antigravityChatRows(w.ctx.store), [], 'no antigravity-chat:* rows after desktop app SessionStart');
+  assert.deepEqual(allStateRows(w.ctx.store), stateBefore, 'state unchanged after SessionStart');
+  assert.equal(chatsCount(w.ctx.store), 0);
 
   // Missing store: creates nothing under home, even if config.json exists.
   const s2 = scratch(t, 'issue31-ss-nostore-');
@@ -128,15 +139,18 @@ test('22.1 sessionStartFor when off, missing conversationId, or missing store re
   assert.deepEqual(listTree(bareHome), ['.agent-msg', '.agent-msg/antigravity', '.agent-msg/antigravity/config.json']);
 });
 
-test('22.1 real SessionStart hook command records seen chat, prints {}, exits 0; safe on bad stdin/off/no store', posixOnly, (t) => {
+test('22.1 / issue-148 real SessionStart hook command prints {}, exits 0, writes no antigravity-chat:* row; safe on bad stdin/off/no store', posixOnly, (t) => {
   const w = hookWorld(t);
+  const stateBefore = allStateRows(w.ctx.store);
   const ok = runPluginHook('agent-msg-session', 'SessionStart', {
     home: w.home,
     stdin: JSON.stringify(sessionInput({ conversationId: 'conv-cli-run' })),
   });
   assert.equal(ok.status, 0, `stderr: ${ok.stderr}`);
   assert.deepEqual(JSON.parse(ok.stdout), {});
-  assert.equal(stateRow(w.ctx.store, 'conv-cli-run')?.conversationId, 'conv-cli-run');
+  assert.equal(stateRow(w.ctx.store, 'conv-cli-run'), null, 'CLI SessionStart writes no antigravity-chat:conv-cli-run row');
+  assert.deepEqual(antigravityChatRows(w.ctx.store), [], 'CLI SessionStart writes no antigravity-chat:* rows');
+  assert.deepEqual(allStateRows(w.ctx.store), stateBefore, 'CLI SessionStart writes nothing to state');
   assert.equal(chatsCount(w.ctx.store), 0);
 
   for (const bad of ['{not json', '', 'null', '[]']) {
@@ -186,7 +200,8 @@ test('22.1 preInvocationFor at invocationNum 0 returns exact injectSteps shape w
   assert.deepEqual(Object.keys(parsed.injectSteps[0]), ['systemMessage'], 'no extra step keys');
   assert.deepEqual(Object.keys(parsed.injectSteps[0].systemMessage), ['systemMessage'], 'no extra systemMessage keys');
   assert.ok(!out.includes('SECRET-NOTICE-TEXT'), 'notice body never enters hook output');
-  assert.equal(stateRow(w.ctx.store, 'conv-1')?.conversationId, 'conv-1', 'records seen chat in state');
+  assert.equal(stateRow(w.ctx.store, 'conv-1'), null, 'writes no antigravity-chat:conv-1 row in state');
+  assert.deepEqual(antigravityChatRows(w.ctx.store), [], 'writes no antigravity-chat:* rows in state');
 });
 
 test('22.2 two turns without calling inbox give one hint; a new notice later hints with total unread count', async (t) => {
@@ -237,6 +252,7 @@ test('22.1 preInvocationFor only claims and hints at invocationNum === 0 (1, 2, 
     });
     assert.equal(out, '{}', `invocationNum=${JSON.stringify(inv)} returns {}`);
   }
+  assert.deepEqual(antigravityChatRows(w.ctx.store), [], 'invocationNum !== 0 writes no antigravity-chat:* row in state');
 
   // Contrast: nothing was claimed above, so invocationNum === 0 still gets the hint.
   const zero = preInvocationFor({
@@ -246,6 +262,7 @@ test('22.1 preInvocationFor only claims and hints at invocationNum === 0 (1, 2, 
     now: NOW,
   });
   assert.deepEqual(JSON.parse(zero), hintEnvelope(unreadLine(1, 'kb')));
+  assert.deepEqual(antigravityChatRows(w.ctx.store), [], 'invocationNum === 0 writes no antigravity-chat:* row in state');
 });
 
 test('22.1 preInvocationFor: chat with no identity returns {} and claims nothing', async (t) => {
@@ -478,7 +495,8 @@ test('22.1/22.2 real PreInvocation hook command hints once on turn 1 (invocation
     assert.deepEqual(JSON.parse(r.stdout), {}, `${label}: prints {}`);
   }
 
-  // Turn 1 (invocationNum 0): exact hint, no notice body.
+  // Turn 1 (invocationNum 0): exact hint, no notice body, and no antigravity-chat:* row in state.
+  assert.deepEqual(antigravityChatRows(ctx.store), [], 'CLI invocationNum 1 wrote no antigravity-chat:* row');
   const t1 = runPluginHook('agent-msg-hint', 'PreInvocation', {
     home,
     stdin: JSON.stringify(preInvocationInput({ conversationId: 'conv-1', invocationNum: 0 })),
@@ -486,6 +504,7 @@ test('22.1/22.2 real PreInvocation hook command hints once on turn 1 (invocation
   assert.equal(t1.status, 0, t1.stderr);
   assert.deepEqual(JSON.parse(t1.stdout), hintEnvelope(unreadLine(1, 'kb')));
   assert.ok(!t1.stdout.includes('PRIVATE-BODY'));
+  assert.deepEqual(antigravityChatRows(ctx.store), [], 'CLI invocationNum 0 turn 1 writes no antigravity-chat:* row');
 
   // Turn 2 (invocationNum 0) without calling inbox: {}.
   const t2 = runPluginHook('agent-msg-hint', 'PreInvocation', {
@@ -494,6 +513,7 @@ test('22.1/22.2 real PreInvocation hook command hints once on turn 1 (invocation
   });
   assert.equal(t2.status, 0, t2.stderr);
   assert.deepEqual(JSON.parse(t2.stdout), {});
+  assert.deepEqual(antigravityChatRows(ctx.store), [], 'CLI invocationNum 0 turn 2 writes no antigravity-chat:* row');
 
   // Missing store: exits 0, prints {}, creates nothing.
   const bareHome = path.join(s.dir, 'bare-home');

@@ -3,13 +3,20 @@
 # recorded by `agent-msg setup --harness antigravity` (design.md "Each plugin").
 # Off under any ORCA_ variable (checked before reading ~/.agent-msg).
 
-if env | grep -q '^ORCA_[^=]*='; then
+if /usr/bin/env | /usr/bin/grep -q '^ORCA_[^=]*='; then
   exit 0
 fi
 
-dir="${HOME}/.agent-msg/antigravity"
-node_file="${dir}/node-path"
-gcloud_file="${dir}/gcloud-dir"
+cr=$(printf '\r')
+
+read_first_line() {
+  line=""
+  [ -f "$1" ] || return 1
+  IFS= read -r line < "$1" 2>/dev/null || [ -n "$line" ] || return 1
+  while case "$line" in *"$cr") line=${line%"$cr"} ;; *) false ;; esac; do :; done
+  [ -n "$line" ] || return 1
+  return 0
+}
 
 stop=0
 sleep_pid=""
@@ -25,29 +32,46 @@ trap on_stop TERM INT HUP
 logged=0
 while :; do
   node_path=""
-  if [ -f "$node_file" ]; then
-    node_path=$(head -n 1 "$node_file" 2>/dev/null | tr -d '\r\n')
-  fi
-  if [ -n "$node_path" ] && [ -x "$node_path" ]; then
-    break
+  if [ -n "${HOME:-}" ] && read_first_line "${HOME}/.agent-msg/antigravity/node-path"; then
+    case "$line" in
+      /*)
+        if [ -f "$line" ] && [ -x "$line" ]; then
+          node_path=$line
+          break
+        fi
+        ;;
+    esac
   fi
   if [ "$logged" -eq 0 ]; then
     echo "agent-msg antigravity sidecar: not set up yet; run agent-msg setup --harness antigravity" >&2
     logged=1
   fi
-  sleep 5 &
+  if [ -x /bin/sleep ]; then
+    /bin/sleep 5 &
+  elif [ -x /usr/bin/sleep ]; then
+    /usr/bin/sleep 5 &
+  else
+    sleep 5 &
+  fi
   sleep_pid=$!
   wait "$sleep_pid" 2>/dev/null || true
   sleep_pid=""
   [ "$stop" -eq 0 ] || exit 0
 done
 
-if [ -f "$gcloud_file" ]; then
-  gcloud_dir=$(head -n 1 "$gcloud_file" 2>/dev/null | tr -d '\r\n')
-  if [ -n "$gcloud_dir" ] && [ -d "$gcloud_dir" ]; then
-    PATH="${gcloud_dir}:${PATH}"
-    export PATH
-  fi
+if [ -n "${HOME:-}" ] && read_first_line "${HOME}/.agent-msg/antigravity/gcloud-dir"; then
+  case "$line" in
+    /*)
+      if [ -d "$line" ]; then
+        if [ -n "${PATH:-}" ]; then
+          PATH="${line}:${PATH}"
+        else
+          PATH="${line}"
+        fi
+        export PATH
+      fi
+      ;;
+  esac
 fi
 
 exec "$node_path" ./main.js

@@ -243,10 +243,19 @@ export async function startAntigravityToolServer({
     },
   }));
 
-  const served = serveMcp({ input, output, server: { name: 'agent-msg', version }, tools: definitions });
-  const closed = served.closed.then(async () => {
+  const releaseAll = () => {
     stopped = true;
     for (const releaseNow of [...activeReleases]) releaseNow();
+  };
+  const served = serveMcp({
+    input,
+    output,
+    server: { name: 'agent-msg', version },
+    tools: definitions,
+    onInputEnd: releaseAll,
+  });
+  const closed = served.closed.then(async () => {
+    releaseAll();
     store?.close();
   });
   return { on: true, closed, tools };

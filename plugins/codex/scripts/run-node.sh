@@ -14,7 +14,7 @@ major() {
 run() {
   node=$1
   shift
-  [ -x "$node" ] || return 0
+  [ -f "$node" ] && [ -x "$node" ] || return 0
   m=$(major "$node") || return 0
   case "$m" in ''|*[!0-9]*) return 0 ;; esac
   [ "$m" -ge "$want" ] || return 0
@@ -22,14 +22,18 @@ run() {
 }
 
 old_ifs=$IFS
+set -f
 IFS=:
-for dir in $PATH; do
+for dir in ${PATH:-}; do
   IFS=$old_ifs
+  set +f
   [ -n "$dir" ] || dir=.
   run "$dir/node" "$@"
+  set -f
   IFS=:
 done
 IFS=$old_ifs
+set +f
 run /opt/homebrew/bin/node "$@"
 run /usr/local/bin/node "$@"
 

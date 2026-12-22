@@ -69,11 +69,12 @@ const CLOSED_RUN_STATES = new Set([
 ]);
 
 export function conversationChecker({ lsAddress, csrfToken = '', fetch = globalThis.fetch, timeoutMs = 10000 } = {}) {
-  return async (conversationId) => {
+  return async (conversationId, { signal } = {}) => {
     if (!isLoopbackAddress(lsAddress)) {
       return { status: 'error', reason: lsAddress ? 'address is not loopback' : 'no ANTIGRAVITY_LS_ADDRESS' };
     }
     const host = lsAddress === '::1' ? '[::1]' : lsAddress;
+    const fetchSignal = signal ? AbortSignal.any([AbortSignal.timeout(timeoutMs), signal]) : AbortSignal.timeout(timeoutMs);
     try {
       const res = await fetch(`http://${host}/product.v1.ConversationService/GetConversation`, {
         method: 'POST',
@@ -83,7 +84,7 @@ export function conversationChecker({ lsAddress, csrfToken = '', fetch = globalT
           'x-antigravity-csrf-token': csrfToken ?? '',
         },
         body: JSON.stringify({ conversationId }),
-        signal: AbortSignal.timeout(timeoutMs),
+        signal: fetchSignal,
         // Carries the CSRF token: never follow a redirect away from loopback.
         redirect: 'error',
       });
@@ -121,17 +122,25 @@ export function conversationChecker({ lsAddress, csrfToken = '', fetch = globalT
 // Runs plain `<exe> agentapi send-message <conversationId> <message>` with no
 // shell and never --as-user. Resolves true (exit 0), false (definite failure:
 // non-absolute exe, spawn failure, or confirmed nonzero exit with no signal),
-// or 'unknown' (timeout or signal termination without confirmed exit). Never throws.
+// or 'unknown' (timeout, signal termination, maxBuffer, or stopped on sidecar
+// stop). Never throws.
 export function agentapiSender({ exe, env = process.env, run = execFileAsync, timeoutMs = 15000 } = {}) {
-  return async (conversationId, message) => {
+  return async (conversationId, message, { signal } = {}) => {
     if (typeof exe !== 'string' || !path.isAbsolute(exe)) return false;
+    if (signal?.aborted) return UNKNOWN;
+    let pending;
+    // Explicit SIGKILL: execFile's own signal option sends SIGTERM even with killSignal set.
+    const stop = () => pending?.child?.kill('SIGKILL');
     try {
-      const result = await run(exe, ['agentapi', 'send-message', conversationId, message], {
+      pending = run(exe, ['agentapi', 'send-message', conversationId, message], {
         env,
         timeout: timeoutMs,
         killSignal: 'SIGKILL',
         shell: false,
       });
+      signal?.addEventListener('abort', stop, { once: true });
+      if (signal?.aborted) stop();
+      const result = await pending;
       if (typeof result?.signal === 'string' && result.signal !== '') return UNKNOWN;
       if (result?.code === null || result?.exitCode === null) return UNKNOWN;
       return (result?.code ?? result?.exitCode ?? 0) === 0;
@@ -144,6 +153,8 @@ export function agentapiSender({ exe, env = process.env, run = execFileAsync, ti
         return UNKNOWN;
       }
       return false;
+    } finally {
+      signal?.removeEventListener('abort', stop);
     }
   };
 }
@@ -217,7 +228,7 @@ function claimForSend(db, chat, { now, clock, fallback }) {
 
 export async function wakeDue(
   store,
-  { lease, checkChat, sendMessage, now, clock = Date.now, log = defaultLog, fallback } = {},
+  { lease, checkChat, sendMessage, now, clock = Date.now, log = defaultLog, fallback, signal } = {},
 ) {
   let stillMine;
   try {
@@ -240,6 +251,7 @@ export async function wakeDue(
   }
   const tried = [];
   for (const chat of chats) {
+    if (signal?.aborted) return tried;
     let peek;
     try {
       peek = commit((db) => peekDue(db, chat, { now, clock, fallback }));
@@ -252,10 +264,11 @@ export async function wakeDue(
 
     let check;
     try {
-      check = await checkChat(chat);
+      check = await (signal ? checkChat(chat, { signal }) : checkChat(chat));
     } catch (error) {
       check = { status: 'error', reason: error?.message ?? 'error' };
     }
+    if (signal?.aborted) return tried;
 
     if (!check || check.status !== 'open') {
       let recorded;
@@ -302,7 +315,7 @@ export async function wakeDue(
 
     let outcome = false;
     try {
-      outcome = await sendMessage(chat, wakeMessage(name, n));
+      outcome = await (signal ? sendMessage(chat, wakeMessage(name, n), { signal }) : sendMessage(chat, wakeMessage(name, n)));
     } catch {
       outcome = false;
     }
@@ -357,20 +370,32 @@ export function startAntigravityWaker({
 } = {}) {
   let stopped = false;
   let running = false;
-  const round = async () => {
+  let current = Promise.resolve();
+  const controller = new AbortController();
+  const round = () => {
     if (stopped || running) return;
     running = true;
-    try {
-      await wakeDue(store, { lease, checkChat, sendMessage, clock, log, fallback });
-    } catch (error) {
+    current = (async () => {
       try {
-        onError?.(error);
-      } catch {
-        // a failing callback stops nothing
+        await wakeDue(store, {
+          lease,
+          checkChat,
+          sendMessage,
+          clock,
+          log,
+          fallback,
+          signal: controller.signal,
+        });
+      } catch (error) {
+        try {
+          onError?.(error);
+        } catch {
+          // a failing callback stops nothing
+        }
+      } finally {
+        running = false;
       }
-    } finally {
-      running = false;
-    }
+    })();
   };
   const timer = setInterval(round, everyMs);
   timer.unref?.();
@@ -379,6 +404,8 @@ export function startAntigravityWaker({
     stop() {
       stopped = true;
       clearInterval(timer);
+      controller.abort();
+      return current;
     },
   };
 }
