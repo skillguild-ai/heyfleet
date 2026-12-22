@@ -18,12 +18,18 @@
 // takes over within takeoverMs plus acquireEveryMs (under a minute).
 // stop() ends it all and releases the lease, so another process can take it
 // at once.
+//
+// A try that gets no Google token (a TokenError) never reaches onError. The
+// inbox pulls that get none are counted, and onLogin is told once when the
+// login fails and once when it works again (core/login.js, issue 173). The
+// other loops are not counted: they often wait for the same gcloud run.
 
 import { setTimeout as delay } from 'node:timers/promises';
 import { performance } from 'node:perf_hooks';
 import { Lease, LEASE_LOST, DEFAULT_TAKEOVER_MS, DEFAULT_RENEW_MS } from './lease.js';
 import { bindPubSub } from './pinned.js';
 import { runInbox } from './receive.js';
+import { isTokenError, watchLogin } from './login.js';
 import { readDirectory, startCardRefresh, cardKeys } from './directory.js';
 import { friendCode } from './friend-code.js';
 import { resolveIdentity } from './identity.js';
@@ -67,7 +73,9 @@ export function startMailroom({
   pollMs = 500,
   retryMs = 30000,
   minEmptyGapMs = 5000,
-  onError,
+  loginTries,
+  onError: tellError,
+  onLogin,
   onState,
   fallback,
   botFather,
@@ -87,8 +95,13 @@ export function startMailroom({
   let kicked = false;
   const pendingRefreshes = new Set();
 
+  const onError = (error) => {
+    if (!isTokenError(error)) tellError?.(error);
+  };
+
   const stopAll = new AbortController();
   const lease = new Lease(store, { ...(holder ? { holder } : {}), takeoverMs, renewMs, onLost: () => session?.abort() });
+  const login = watchLogin({ lease, clock, tries: loginTries, onLogin });
 
   function setState(next) {
     if (state === next) return;
@@ -119,10 +132,36 @@ export function startMailroom({
     });
   }
 
+  // core/pubsub.js runs the guard when it has the token, before the request.
+  // The caller's own guard comes last: its lease check stays the last step.
+  function watched(client) {
+    const withLogin = (opts) => ({
+      ...opts,
+      guard: () => {
+        login.works();
+        opts?.guard?.();
+      },
+    });
+    return {
+      publish: (topic, messages, opts) => client.publish(topic, messages, withLogin(opts)),
+      pull: (subscription, opts) => client.pull(subscription, withLogin(opts)),
+      acknowledge: (subscription, ackIds, opts) => client.acknowledge(subscription, ackIds, withLogin(opts)),
+      seek: (subscription, time, opts) => client.seek(subscription, time, withLogin(opts)),
+    };
+  }
+
   async function inboxLoop(signal, client) {
+    const pull = async (...args) => {
+      try {
+        return await client.pull(...args);
+      } catch (error) {
+        if (isTokenError(error)) login.failed(error);
+        throw error;
+      }
+    };
     await runInbox({
       lease,
-      pubsub: client,
+      pubsub: { ...client, pull },
       subscription: inboxSubscription,
       identity,
       clock,
@@ -243,7 +282,8 @@ export function startMailroom({
         throw error;
       }
     };
-    const guardedPubsub = bindPubSub(pubsub, checkConfig);
+    const guardedPubsub = watched(bindPubSub(pubsub, checkConfig));
+    login.begin();
     setState('active');
     const refresh = startCardRefresh({
       lease,

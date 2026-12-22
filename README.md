@@ -277,6 +277,7 @@ Some problems show only in a chat:
 |---|---|
 | The agent has no heyfleet tools | Use the desktop app, not a terminal chat. Quit the app and open it again. |
 | The agent says `not set up`, but you did run setup | The app was open before setup. Quit it and open it again. |
+| `notices do not travel: …` | Run `gcloud auth login`. The text goes away about a minute later. |
 | `not friends yet` | On one machine, run `heyfleet connect`. Between two machines, both sides must add each other's friend code. |
 | `this chat has no identity` | Give the chat a name with `whoami`. If that fails in every Codex chat, trust the two hooks in **Settings > Hooks** and open a new chat. |
 | `too long: put it in an issue and send the link` | A notice has at most 500 characters. |

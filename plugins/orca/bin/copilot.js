@@ -70,6 +70,7 @@ export async function startCopilotMailroom({
     log,
     mailroom: {
       acquireEveryMs: ACQUIRE_EVERY_MS,
+      onLogin: (_problem, line) => log(`heyfleet Copilot mailroom: ${line}`),
       ...mailroom,
       onError(error) {
         // Other settings, or none: end. The worker starts this again with the

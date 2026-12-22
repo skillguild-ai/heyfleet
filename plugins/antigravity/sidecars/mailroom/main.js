@@ -121,6 +121,7 @@ export async function startAntigravityMailroom({
         certs: useCerts,
         fallback,
         onError: (error) => log(`heyfleet antigravity mailroom: ${error?.message ?? error}`),
+        onLogin: (_problem, line) => log(`heyfleet antigravity mailroom: ${line}`),
         ...mailroomOptions,
         topics: readTopics,
       });

@@ -53,6 +53,8 @@ A notice sent with "wake on" goes to the bot's chat as Orca mail. Every bot in O
 
 While your Mac is idle, the plugin can also reopen a Claude Code chat that has stopped listening. It does this only when the Claude app is running and you have not touched the keyboard or mouse for 10 minutes.
 
+If the Google login of `gcloud` runs out, the heyfleet item in Orca's status bar shows `heyfleet: Google login`. Run `gcloud auth login`. The item goes back to normal about a minute later.
+
 If you use heyfleet in GitHub Copilot too, this plugin also receives notices for your Copilot chats and wakes them while no Copilot chat is loaded. It receives them also while the GitHub Copilot app is closed. It never opens the app: a wake waits until you open it. There is nothing to set up for it in Orca.
 
 ## Update
@@ -102,7 +104,7 @@ The spec is `openspec/specs/harness-plugins/spec.md`, "Orca plugin is Orca's mai
 
 - `orca-plugin.json`: a trusted worker with `workspace:read` (to find a bot's folder workspace)
   and `terminal:send` (to open and close the terminal a send runs in). The status bar item
-  keeps the worker running while the plugin is on.
+  keeps the worker running while the plugin is on, and shows when the Google login failed.
 - `worker.mjs`: runs on Orca's own Node (24), imports no core file. It starts `bin/mailroom.js`
   on the Node 26 that setup records in `~/.heyfleet/orca/node-path`, starts it again when it
   exits, and opens and closes terminals for it (a line protocol on the child's standard input

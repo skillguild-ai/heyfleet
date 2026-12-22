@@ -221,6 +221,7 @@ export async function startToolServer({
       directorySubscription: dirSub,
       certs,
       fallback,
+      onLogin: (_problem, line) => (stderr ?? process.stderr).write(`heyfleet tool server: ${line}\n`),
       ...mailroomOptions,
       onError,
       topics: readTopics,

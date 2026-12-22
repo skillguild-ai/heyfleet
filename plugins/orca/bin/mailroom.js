@@ -6,13 +6,14 @@
 // It runs core's mailroom for the `orca` identity (receive, directory, cards,
 // outbox, under the lease) and the waker (lib/waker.js), which delivers each
 // wake-on notice for an Orca bot as Orca mail sent from a terminal. Only the
-// worker can open and close terminals (Orca's host API), so this process asks
-// it, one JSON object per line on standard output, and reads its answers on
-// standard input (see worker.mjs). Nothing else goes to standard output; log
-// lines go to standard error. When a pipe to the worker closes (it stopped),
-// the mailroom stops, releases the lease and the process exits. A delivery
-// that is under way is ended first (issue 147), within its STOP_MS, so the
-// lease is given up well inside the 5 s that main() allows.
+// worker can open and close terminals and change the status bar item (Orca's
+// host API), so this process asks it, one JSON object per line on standard
+// output, and reads its answers on standard input (see worker.mjs). Nothing
+// else goes to standard output; log lines go to standard error. When a pipe to
+// the worker closes (it stopped), the mailroom stops, releases the lease and
+// the process exits. A delivery that is under way is ended first (issue 147),
+// within its STOP_MS, so the lease is given up well inside the 5 s that main()
+// allows.
 
 import fs from 'node:fs';
 import os from 'node:os';
@@ -37,6 +38,7 @@ export async function startOrcaMailroom({
   orca,
   openTerminal,
   closeTerminal,
+  showLogin,
   pubsub,
   makePubSub,
   tokens,
@@ -81,6 +83,10 @@ export async function startOrcaMailroom({
     certs,
     fallback,
     onError: (error) => log(`heyfleet mailroom: ${error?.message ?? error}`),
+    onLogin(problem, line) {
+      log(`heyfleet mailroom: ${line}`);
+      showLogin?.(problem);
+    },
     ...mailroomOptions,
     topics: readTopics,
   });
@@ -189,6 +195,10 @@ function workerChannel(input, output) {
       const answer = await request({ op: 'close', terminalId });
       if (answer.ok !== true) throw new Error(answer.error ?? 'not closed');
     },
+    // The status bar item; whether it could be shown changes nothing here.
+    showLogin(problem) {
+      request({ op: 'login', problem });
+    },
   };
 }
 
@@ -222,6 +232,7 @@ export async function main(deps = {}) {
     orca: deps.orca ?? orcaRunner({ bin: orcaBin }),
     openTerminal: channel.openTerminal,
     closeTerminal: channel.closeTerminal,
+    showLogin: channel.showLogin,
     makePubSub,
     tokens,
     certs,

@@ -15,6 +15,8 @@
 //     -> {"id":1,"ok":true,"terminalId":"…"} or {"id":1,"ok":false,"error":"…"}
 //     (the terminal opens in the folder workspace whose path is that folder)
 //   {"id":2,"op":"close","terminalId":"…"} -> {"id":2,"ok":true} or ok false
+//   {"id":3,"op":"login","problem":"…" or null} -> {"id":3,"ok":true} or ok false
+//     (the status bar item shows that the Google login failed, or is as before)
 // The child's standard error goes to the plugin's log.
 //
 // The reopener (task 31.2, issue 65): every reopenEveryMs this worker also
@@ -42,6 +44,7 @@ import { spawn as spawnChild } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
 
 const HERE = path.dirname(fileURLToPath(import.meta.url));
+const STATUS_ITEM = JSON.parse(fs.readFileSync(path.join(HERE, 'orca-plugin.json'), 'utf8')).contributes.statusBarItems[0];
 const harnessDir = (home, harness) => path.join(home, '.heyfleet', harness);
 
 function readNodePath(home, harness = 'orca') {
@@ -101,6 +104,16 @@ async function answer(host, message) {
   }
   if (message?.op === 'close') {
     await host.call('terminal.close', { terminalId: message.terminalId });
+    return { ok: true };
+  }
+  if (message?.op === 'login') {
+    const { problem } = message;
+    await host.call('statusBar.update', {
+      id: STATUS_ITEM.id,
+      ...(problem
+        ? { text: 'heyfleet: Google login', tone: 'warning', tooltip: `heyfleet: ${problem}` }
+        : { text: STATUS_ITEM.text, tone: 'neutral', tooltip: STATUS_ITEM.tooltip }),
+    });
     return { ok: true };
   }
   return { ok: false, error: 'unknown op' };

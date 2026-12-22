@@ -31,6 +31,7 @@ import {
 import { enqueue, waitForResult } from './outbox.js';
 import { readInbox } from './notices.js';
 import { inTransaction } from './store.js';
+import { loginProblem } from './login.js';
 import { chatIdentity, setChat, currentFallback, HOME } from './chats.js';
 import { CONFIG_CHANGED, restartAdvice } from './pubsub.js';
 
@@ -608,5 +609,19 @@ export function createTools({
     return confirm(whole);
   }
 
-  return { whoami, send, inbox, friends };
+  // While the Google login counts as failed, send and inbox say so
+  // (core/login.js). In inbox it stands before the notices, so that it never
+  // looks like the end of one.
+  const withLogin = (tool, place) => async (...args) => {
+    const result = await tool(...args);
+    const problem = loginProblem(store);
+    return problem ? { ...result, text: place(result.text, problem) } : result;
+  };
+
+  return {
+    whoami,
+    send: withLogin(send, (text, problem) => `${text}\n${problem}`),
+    inbox: withLogin(inbox, (text, problem) => `${problem}\n\n${text}`),
+    friends,
+  };
 }
