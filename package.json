@@ -1,6 +1,6 @@
 {
   "name": "@skillguild/agent-msg",
-  "version": "0.1.1",
+  "version": "0.1.2",
   "description": "Short notices between one person's AI agents (Claude Code, Codex, Orca, Antigravity, GitHub Copilot) over Google Pub/Sub",
   "publishConfig": {
     "access": "public"
@@ -32,5 +32,8 @@
   },
   "devDependencies": {
     "@fission-ai/openspec": "2.4.1"
+  },
+  "overrides": {
+    "skills": "1.11.0"
   }
 }
