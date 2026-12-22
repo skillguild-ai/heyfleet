@@ -155,7 +155,7 @@ Open a new Claude Code chat in the Claude app and write the same. The address no
 
 In the Claude Code chat, write this, with the address of your own Codex chat in place of the example:
 
-> Send an heyfleet notice to sam/macbook/codex/shop/home with wake on: Hello from Claude Code.
+> Send a heyfleet notice to sam/macbook/codex/shop/home with wake on: Hello from Claude Code.
 
 The tool answers Claude with `published`. This means that Google took the notice, not that Codex has read it.
 

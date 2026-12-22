@@ -53,7 +53,7 @@ test('R6 hooks.json has one UserPromptSubmit command hook whose plugin paths exi
 test('R6 mcp.json starts heyfleet over stdio with a ./ command inside the plugin that exists and can run', () => {
   const mcp = readJson(path.join(pluginDir, 'mcp.json'));
   const entry = mcp.mcpServers?.['heyfleet'];
-  assert.ok(entry, 'an heyfleet server');
+  assert.ok(entry, 'a heyfleet server');
   assert.equal(entry.type, 'stdio');
   assert.equal(typeof entry.command, 'string');
   assert.ok(entry.command.startsWith('./'), `a contained ./ path: ${entry.command}`);

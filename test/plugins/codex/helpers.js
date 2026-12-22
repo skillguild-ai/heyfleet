@@ -226,7 +226,7 @@ export async function setIdentity(store, chat, bot, name = 'home') {
   return r;
 }
 
-// The PreToolUse stdin Codex gives before an heyfleet tool call.
+// The PreToolUse stdin Codex gives before a heyfleet tool call.
 export function preToolCall({ session = 'chat-1', transcriptPath, tool = 'whoami', args = { bot: 'kb' } } = {}) {
   const input = {
     session_id: session,

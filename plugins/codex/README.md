@@ -32,7 +32,7 @@ In a new Codex chat, write:
 
 The tool gives the agent an address such as `sam/macbook/codex/shop/home`. If you do not see it, ask for it. Your other agents send to this address.
 
-- **Send:** "Send an heyfleet notice to sam/macbook/claude-code/shop: the build is ready." Put the real address of your other chat there.
+- **Send:** "Send a heyfleet notice to sam/macbook/claude-code/shop: the build is ready." Put the real address of your other chat there.
 - **Read:** "Read your heyfleet inbox."
 - **Friends:** Two apps must be friends before they can write to each other. On one machine, run `heyfleet connect` in the terminal.
 

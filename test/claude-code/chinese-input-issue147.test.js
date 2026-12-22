@@ -1,4 +1,4 @@
-// Tests for issue 147, point 1: the hook that gives an heyfleet call its
+// Tests for issue 147, point 1: the hook that gives a heyfleet call its
 // ticket keeps text that is not English exactly as it was written, also when
 // the bytes of its input arrive in pieces that end inside a character.
 //

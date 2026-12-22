@@ -45,7 +45,7 @@ In your bot's Home Chat, write:
 
 Give no name here: a bot's name is its folder name, and another name is refused. The tool gives the bot an address such as `sam/macbook/orca/YOUR_BOT/home`. If you do not see it, ask for it.
 
-- **Send:** "Send an heyfleet notice to sam/macbook/codex/shop: the build is ready." Put the real address of your other chat there.
+- **Send:** "Send a heyfleet notice to sam/macbook/codex/shop: the build is ready." Put the real address of your other chat there.
 - **Read:** "Read your heyfleet inbox."
 - **Friends:** Two apps must be friends before they can write to each other. On one machine, run `heyfleet connect` in the terminal.
 
