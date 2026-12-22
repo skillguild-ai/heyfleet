@@ -1,5 +1,5 @@
-// Tests for the Copilot plugin's waker (issue 88, tasks.md box 36.4):
-// plugins/copilot/scripts/waker.js: APP_EXECUTABLE, wakeMessage, wakeHold,
+// Tests for Copilot's waker (issue 88, tasks.md box 36.4; moved to core in
+// issue 177), core/copilot-waker.js: APP_EXECUTABLE, wakeMessage, wakeHold,
 // clearWake, wakeDue, startWaker, copilotSend.
 //
 // Requirement: issue 88 (box 36.4) and design.md "Copilot plugin (task 35,
@@ -37,19 +37,19 @@ import path from 'node:path';
 import { pathToFileURL } from 'node:url';
 import { execFile } from 'node:child_process';
 import { promisify } from 'node:util';
-import { claimAnnouncements, attemptCount, readInbox } from '../../../core/notices.js';
-import { issueTicket } from '../../../core/chats.js';
-import { Lease } from '../../../core/lease.js';
-import { scratch, waitFor, sleep, repoRoot } from '../../core/helpers/procs.js';
-import { T0, MINUTE } from '../../core/helpers/messages.js';
-import { codexStore, setIdentity, unreadLine } from '../codex/helpers.js';
+import { claimAnnouncements, attemptCount, readInbox } from '../../core/notices.js';
+import { issueTicket } from '../../core/chats.js';
+import { Lease } from '../../core/lease.js';
+import { scratch, waitFor, sleep, repoRoot } from './helpers/procs.js';
+import { T0, MINUTE } from './helpers/messages.js';
+import { codexStore, setIdentity, unreadLine } from '../plugins/codex/helpers.js';
 import {
   APP, sendRecorder, pausedSend, runRecorder, exitError, spawnError, timeoutError,
   intruderOn, watchLease, snapshot, claimedIds, logRecorder, assertOneLine, assertOneLeaseLine,
-} from './waker-helpers.js';
+} from '../plugins/copilot/waker-helpers.js';
 
 // The module under test, loaded once; a missing module fails each test by name.
-const WAKER = pathToFileURL(path.join(repoRoot, 'plugins', 'copilot', 'scripts', 'waker.js')).href;
+const WAKER = pathToFileURL(path.join(repoRoot, 'core', 'copilot-waker.js')).href;
 let loaded = null;
 let loadError = null;
 try {

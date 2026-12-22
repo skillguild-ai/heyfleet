@@ -53,6 +53,8 @@ A notice sent with "wake on" goes to the bot's chat as Orca mail. Every bot in O
 
 While your Mac is idle, the plugin can also reopen a Claude Code chat that has stopped listening. It does this only when the Claude app is running and you have not touched the keyboard or mouse for 10 minutes.
 
+If you use heyfleet in GitHub Copilot too, this plugin also receives notices for your Copilot chats and wakes them while no Copilot chat is loaded. It receives them also while the GitHub Copilot app is closed. It never opens the app: a wake waits until you open it. There is nothing to set up for it in Orca.
+
 ## Update
 
 ```sh
@@ -117,6 +119,11 @@ The spec is `openspec/specs/harness-plugins/spec.md`, "Orca plugin is Orca's mai
   the Claude Code identity's store and the app's chat records; it does nothing when the Claude
   Code identity is not set up. design.md, "Reopening a stopped Claude Code home chat when the Mac
   is idle".
+- `bin/copilot.js`: Copilot's mailroom and waker, for the time when no Copilot chat is loaded.
+  The worker runs it on the Node of `~/.heyfleet/copilot/node-path`, only while Copilot is set up
+  and `~/.copilot/settings.json` has the heyfleet plugin on. Copilot's lease decides between it
+  and a loaded chat. It wakes a chat only while the GitHub Copilot app runs. design.md, "Copilot's
+  mailroom in the Orca plugin".
 - `lib/waker.js`: each wake-on notice for an Orca bot goes as one Orca mail, wrapped as `inbox`
   shows it, to the chat the routing picks: a bot's home goes with no `--chat` (its Home Chat), a
   named chat with `--chat <its Orca chat id>`; a name that is no Orca bot goes to the fallback's

@@ -40,7 +40,7 @@ import {
   copilotSend,
   wakeDue as copilotWakeDue,
   wakeHold as copilotWakeHold,
-} from '../../plugins/copilot/scripts/waker.js';
+} from '../../core/copilot-waker.js';
 import {
   antigravityStore,
   setIdentity as setAgIdentity,

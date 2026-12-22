@@ -5,8 +5,9 @@
 // wake an unloaded idle chat in 2.6 s without bringing the app forward, and
 // refuse an archived chat with exit 1 ("not found: session <id>").
 //
-// The tool server that holds the mailroom's lease runs it, one receiving chat
-// at a time, as plugins/codex/scripts/waker.js does: each chat that holds an
+// The process that holds the mailroom's lease runs it, a loaded chat's tool
+// server or the Orca plugin's child (copilot-server.js), one receiving chat at
+// a time, as plugins/codex/scripts/waker.js does: each chat that holds an
 // identity (core/chats.js) and to which the routing gives a current wake-on
 // notice not yet tried on channel `send` for that chat. One write transaction
 // under lease.commit takes those notices, checks the chat's hold, counts the
@@ -33,13 +34,18 @@
 // that catches SIGTERM and exits 0 is not taken for a send. The line sent is
 // fixed and never carries notice text. Wake-off notices, notices the routing
 // gives no chat, and chats with no identity are never sent.
+//
+// ready (issue 177): a process that the app did not start gives this question,
+// "does the app run?" (copilot-app.js copilotReady). It is asked only when a
+// wake would be tried now, and before anything is written, so that a closed
+// app costs no attempt: on a no the round stops, and the next one asks again.
 
 import { execFile } from 'node:child_process';
 import { promisify } from 'node:util';
-import { attemptCount, hintText, listUnread, recordAttempt } from '../core/notices.js';
-import { LEASE_LOST, leaseLostError } from '../core/lease.js';
-import { chatIdentity, currentFallback } from '../core/chats.js';
-import { APP_EXECUTABLE } from './gate.js';
+import { attemptCount, hintText, listUnread, recordAttempt } from './notices.js';
+import { LEASE_LOST, leaseLostError } from './lease.js';
+import { chatIdentity, currentFallback } from './chats.js';
+import { APP_EXECUTABLE } from './copilot-app.js';
 
 export { APP_EXECUTABLE };
 
@@ -76,6 +82,15 @@ function heldChats(db) {
   return db.db.prepare('SELECT chat_id FROM chats ORDER BY bot, name, chat_id').all().map((row) => row.chat_id);
 }
 
+// The wake-on notices to wake one chat for now, or [].
+function dueNotices(db, chat, { at, holdMs, fallback }) {
+  const due = listUnread(db, { chat, fallback, now: at, wakeOnly: true })
+    .filter((notice) => attemptCount(db, { messageId: notice.messageId, chat, channel: CHANNEL }) === 0);
+  if (due.length === 0) return due;
+  const hold = wakeHold(db, chat);
+  return hold && at - hold.at < holdMs ? [] : due; // one wake outstanding; tried again once it ends
+}
+
 // One chat's selection, inside lease.commit. Returns null (no wake) or what
 // the send needs and what a definite failure releases.
 function select(db, chat, { now, clock, holdMs, fallback, botFather }) {
@@ -83,11 +98,8 @@ function select(db, chat, { now, clock, holdMs, fallback, botFather }) {
   if (!identity) return null;
   const at = now ?? clock();
   const resolved = currentFallback(fallback, botFather);
-  const due = listUnread(db, { chat, fallback: resolved, now: at, wakeOnly: true })
-    .filter((notice) => attemptCount(db, { messageId: notice.messageId, chat, channel: CHANNEL }) === 0);
+  const due = dueNotices(db, chat, { at, holdMs, fallback: resolved });
   if (due.length === 0) return null;
-  const hold = wakeHold(db, chat);
-  if (hold && at - hold.at < holdMs) return null; // one wake outstanding; tried again once it ends
   for (const notice of due) recordAttempt(db, { messageId: notice.messageId, chat, channel: CHANNEL });
   const all = listUnread(db, { chat, fallback: resolved, now: at });
   const reserve = db.db.prepare('INSERT OR IGNORE INTO announced (message_id, chat_id) VALUES (?, ?)');
@@ -111,7 +123,7 @@ function release(db, chat, ids) {
   for (const id of ids) drop.run(id, chat);
 }
 
-export async function wakeDue(store, { lease, send, now, clock = Date.now, holdMs = HOLD_MS, log = defaultLog, fallback, botFather, signal } = {}) {
+export async function wakeDue(store, { lease, send, ready, now, clock = Date.now, holdMs = HOLD_MS, log = defaultLog, fallback, botFather, signal } = {}) {
   // The round's own generation: a later one (the same Lease object won the
   // lease back) is not this round's lease.
   const generation = lease.generation;
@@ -137,6 +149,18 @@ export async function wakeDue(store, { lease, send, now, clock = Date.now, holdM
   const tried = [];
   for (const chat of listed.value) {
     if (signal?.aborted) return tried;
+    if (ready) {
+      const waiting = commit((db) => dueNotices(db, chat, { at: now ?? clock(), holdMs, fallback: currentFallback(fallback, botFather) }).length > 0);
+      if (!waiting) return tried;
+      if (!waiting.value) continue;
+      let runs = false;
+      try {
+        runs = await ready();
+      } catch {
+        // no answer is a no
+      }
+      if (!runs || signal?.aborted) return tried;
+    }
     const selected = commit((db) => select(db, chat, { now, clock, holdMs, fallback, botFather }));
     if (!selected) return tried; // lease lost: stop, write nothing more
     const picked = selected.value;
@@ -177,7 +201,7 @@ export async function wakeDue(store, { lease, send, now, clock = Date.now, holdM
   return tried;
 }
 
-export function startWaker({ store, lease, send, everyMs = 1000, clock = Date.now, holdMs = HOLD_MS, log = defaultLog, onError, fallback, botFather } = {}) {
+export function startWaker({ store, lease, send, ready, everyMs = 1000, clock = Date.now, holdMs = HOLD_MS, log = defaultLog, onError, fallback, botFather } = {}) {
   let stopped = false;
   let running = false;
   let current = Promise.resolve();
@@ -187,7 +211,7 @@ export function startWaker({ store, lease, send, everyMs = 1000, clock = Date.no
     running = true;
     current = (async () => {
       try {
-        await wakeDue(store, { lease, send, clock, holdMs, log, fallback, botFather, signal: controller.signal });
+        await wakeDue(store, { lease, send, ready, clock, holdMs, log, fallback, botFather, signal: controller.signal });
       } catch (error) {
         try {
           onError?.(error);

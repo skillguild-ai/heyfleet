@@ -16,7 +16,7 @@ import { repoRoot, scratch } from '../core/helpers/procs.js';
 import { T0, MINUTE } from '../core/helpers/messages.js';
 import { codexStore, setIdentity } from './codex/helpers.js';
 import { logRecorder } from './copilot/waker-helpers.js';
-import { wakeDue } from '../../plugins/copilot/scripts/waker.js';
+import { wakeDue } from '../../core/copilot-waker.js';
 
 const HARNESSES = ['claude-code', 'codex', 'orca', 'antigravity', 'copilot'];
 const ALL_HARNESS_LABELS = ['Claude Code', 'Codex', 'Orca', 'Antigravity', 'GitHub Copilot'];

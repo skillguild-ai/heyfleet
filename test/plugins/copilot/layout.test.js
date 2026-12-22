@@ -11,7 +11,7 @@
 //
 // Out of scope here (owned by parallel issues 87-89): scripts/gate.js,
 // scripts/session-start.js, scripts/pre-tool-use.js, scripts/permission-request.js,
-// scripts/waker.js, and scripts/server.js are NOT asserted to exist yet.
+// and scripts/server.js are NOT asserted to exist yet.
 
 import { test } from 'node:test';
 import assert from 'node:assert/strict';

@@ -42,7 +42,7 @@ import {
   copilotSend,
   startWaker as startCopilotWaker,
   wakeHold as copilotWakeHold,
-} from '../../plugins/copilot/scripts/waker.js';
+} from '../../core/copilot-waker.js';
 import { scratch, waitFor, sleep } from '../core/helpers/procs.js';
 import { mcpStreams, mcpClient } from '../core/helpers/mcp-client.js';
 import { fakeGoogle } from '../core/helpers/google.js';

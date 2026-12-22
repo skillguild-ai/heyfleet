@@ -9,7 +9,7 @@
 //
 // Spec: docs/design.md (mailroom lease and
 //   wake table) and openspec/specs/harness-plugins/spec.md ("Antigravity plugin in the
-//   desktop app only"). Pattern: test/plugins/copilot/waker.test.js.
+//   desktop app only"). Pattern: test/core/copilot-waker.test.js.
 //
 // Node 26 built-ins only; all scratch files stay under <repo>/.tmp via
 // scratch(t, ...); never runs the real `agentapi` binary or touches the

@@ -28,7 +28,8 @@ import { startAntigravityMailroom } from '../plugins/antigravity/sidecars/mailro
 import { startOrcaToolServer } from '../plugins/orca/bin/server.js';
 import { startOrcaMailroom } from '../plugins/orca/bin/mailroom.js';
 import * as copilotGate from '../plugins/copilot/scripts/gate.js';
-import * as copilotWaker from '../plugins/copilot/scripts/waker.js';
+import * as copilotWaker from '../core/copilot-waker.js';
+import * as copilotApp from '../core/copilot-app.js';
 import { mcpStreams, mcpClient } from './core/helpers/mcp-client.js';
 import { fakeGoogle } from './core/helpers/google.js';
 import { B, ACCOUNT_A, certs } from './core/helpers/messages.js';
@@ -887,9 +888,10 @@ describe('Issue 149.5: core/lease.js default lease durations', () => {
 // ============================================================ 6. Copilot APP_EXECUTABLE & unused Claude config.js
 
 describe('Issue 149.6: Copilot APP_EXECUTABLE and removal of unused plugins/claude-code/lib/config.js', () => {
-  test('149.6a plugins/copilot/scripts/gate.js and waker.js expose the same APP_EXECUTABLE constant', () => {
+  test('149.6a plugins/copilot/scripts/gate.js, core/copilot-waker.js and core/copilot-app.js expose the same APP_EXECUTABLE constant', () => {
     assert.equal(copilotGate.APP_EXECUTABLE, COPILOT_APP_BIN);
     assert.equal(copilotWaker.APP_EXECUTABLE, copilotGate.APP_EXECUTABLE);
+    assert.equal(copilotApp.APP_EXECUTABLE, copilotGate.APP_EXECUTABLE);
   });
 
   test('149.6b unused plugins/claude-code/lib/config.js is absent', () => {

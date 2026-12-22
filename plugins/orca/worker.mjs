@@ -23,21 +23,65 @@
 // most one stopped Claude Code home chat, only while nobody uses the Mac. Its
 // standard error goes to the log; a line starting "heyfleet reopen: skip" is
 // logged only the first time this worker sees that exact line.
+//
+// Copilot (issue 177): a third child, bin/copilot.js, runs Copilot's mailroom
+// and wakes its chats while no Copilot chat is loaded. It runs on the Node of
+// ~/.heyfleet/copilot/node-path, only while Copilot is set up and its heyfleet
+// plugin is on; the worker looks every copilotEveryMs, stops the child when
+// that has ended, and says so once. When the set-up is another one than the
+// child was started on, the child is stopped and started again. It asks nothing
+// of the worker, and shares no timer or state with the other two. Its standard
+// error goes to the log; a line equal to its line before is dropped.
 
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import readline from 'node:readline';
+import { createHash } from 'node:crypto';
 import { spawn as spawnChild } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
 
 const HERE = path.dirname(fileURLToPath(import.meta.url));
-const NODE_PATH = (home) => path.join(home, '.heyfleet', 'orca', 'node-path');
+const harnessDir = (home, harness) => path.join(home, '.heyfleet', harness);
 
-function readNodePath(home) {
+function readNodePath(home, harness = 'orca') {
   try {
-    const value = fs.readFileSync(NODE_PATH(home), 'utf8').trim();
+    const value = fs.readFileSync(path.join(harnessDir(home, harness), 'node-path'), 'utf8').trim();
     return path.isAbsolute(value) && fs.existsSync(value) ? value : null;
+  } catch {
+    return null;
+  }
+}
+
+const orNull = (fn) => {
+  try {
+    return fn();
+  } catch {
+    return null;
+  }
+};
+
+// What to run Copilot's mailroom on, { node, key }, or null when Copilot is not
+// set up or its heyfleet plugin is not on: `copilot plugin uninstall` leaves the
+// set-up, but its chats then have no inbox tool to be woken for. key names this
+// set-up: the runtime paths, the identity (only a hash of it, as the file holds
+// the private keys) and which file store.db is. Setup and `heyfleet rotate`
+// change them, normal use does not. config.json is not in it: the child ends by
+// itself when that names another account, project or address.
+function copilotSetUp(home) {
+  const file = (name) => path.join(harnessDir(home, 'copilot'), name);
+  const node = readNodePath(home, 'copilot');
+  if (!node || !fs.existsSync(file('config.json'))) return null;
+  try {
+    const { enabledPlugins } = JSON.parse(fs.readFileSync(path.join(home, '.copilot', 'settings.json'), 'utf8'));
+    if (!Object.entries(enabledPlugins).some(([name, on]) => name.startsWith('heyfleet@') && on === true)) return null;
+    const key = createHash('sha256').update(JSON.stringify([
+      node,
+      orNull(() => fs.readFileSync(file('gcloud-dir'), 'utf8')),
+      fs.readFileSync(file('identity.json'), 'utf8'),
+      orNull(() => fs.statSync(file('store.db')).ino),
+    ])).digest('hex');
+    return { node, key };
   } catch {
     return null;
   }
@@ -71,6 +115,8 @@ export function startWorker({
   checkEveryMs = 60000,
   reopenScript = path.join(HERE, 'bin', 'reopen.js'),
   reopenEveryMs = 300_000,
+  copilotScript = path.join(HERE, 'bin', 'copilot.js'),
+  copilotEveryMs = 5000,
   log = () => {},
 } = {}) {
   let stopped = false;
@@ -172,6 +218,71 @@ export function startWorker({
     });
   }
 
+  // Copilot's mailroom.
+  let copilot = null;
+  let copilotEnded = null;
+  let copilotKey = null;
+  let copilotStopping = false;
+  let copilotTimer = null;
+  let copilotRan = false;
+  let toldNoCopilot = false;
+  let copilotLine = null;
+
+  function checkCopilot() {
+    if (stopped) return;
+    clearTimeout(copilotTimer);
+    copilotTimer = setTimeout(checkCopilot, copilotEveryMs);
+    const setUp = copilotSetUp(home);
+    if (setUp && !copilot) startCopilot(setUp);
+    if (setUp && setUp.key === copilotKey) return;
+    if (!setUp && !toldNoCopilot && (copilotRan || fs.existsSync(harnessDir(home, 'copilot')))) {
+      log('heyfleet: Copilot is not set up, or its heyfleet plugin is off: no wake for Copilot chats from here');
+      toldNoCopilot = true;
+    }
+    if (copilot && !copilotStopping) {
+      copilotStopping = true;
+      stopChild(copilot, copilotEnded);
+    }
+  }
+
+  function startCopilot({ node, key }) {
+    copilotRan = true;
+    copilotKey = key;
+    let proc;
+    try {
+      proc = spawn(node, [copilotScript], { stdio: ['pipe', 'ignore', 'pipe'], cwd: path.dirname(copilotScript) });
+    } catch (error) {
+      copilotLog(`heyfleet: Copilot's mailroom did not start: ${error?.message ?? error}`);
+      return; // the next look tries again
+    }
+    copilot = proc;
+    copilotStopping = false;
+    // Its end is its exit, or an error with no pid: it never started. Not
+    // `close`, which waits for everyone who holds its standard error open.
+    copilotEnded = new Promise((resolve) => {
+      proc.once('exit', resolve);
+      proc.on('error', (error) => {
+        copilotLog(`heyfleet: Copilot's mailroom: ${error?.message ?? error}`);
+        if (proc.pid === undefined) resolve();
+      });
+    });
+    proc.stdin?.on('error', () => {});
+    // readline gives a read error of its input on again as its own.
+    if (proc.stderr) readline.createInterface({ input: proc.stderr }).on('line', copilotLog).on('error', () => {});
+    copilotEnded.then(() => {
+      copilot = null;
+      if (stopped) return;
+      clearTimeout(copilotTimer);
+      copilotTimer = setTimeout(checkCopilot, restartMs);
+    });
+  }
+
+  function copilotLog(line) {
+    if (line === copilotLine) return;
+    copilotLine = line;
+    log(line);
+  }
+
   async function stopChild(proc, done) {
     if (!proc) return;
     proc.kill('SIGTERM');
@@ -185,16 +296,18 @@ export function startWorker({
 
   start();
   schedulePass();
+  checkCopilot();
 
   return {
     async stop() {
       stopped = true;
       clearTimeout(timer);
       clearTimeout(passTimer);
-      // Both stop at the same time; the mailroom's standard input stays open
+      clearTimeout(copilotTimer);
+      // All stop at the same time; the mailroom's standard input stays open
       // until it ends, so a delivery that is under way still gets the answers
       // to its open and close requests.
-      await Promise.all([stopChild(pass, passEnded), stopChild(child, exited)]);
+      await Promise.all([stopChild(pass, passEnded), stopChild(child, exited), stopChild(copilot, copilotEnded)]);
     },
   };
 }

@@ -9,7 +9,7 @@
 //   specs/harness-plugins/spec.md "Copilot plugin in the desktop app only"
 //   (Notice for an idle chat, Send fails, Inside Orca, Command line).
 //
-// What gate.js, the hooks, waker.js and core do by themselves has its own
+// What gate.js, the hooks and core do by themselves has its own
 // tests; here it is their wiring in one server. The process ancestry is a fake
 // process table, `send` a recorder, Google the in-memory fake. No test runs
 // the GitHub Copilot app, `copilot` or gcloud: see the spawn guard in

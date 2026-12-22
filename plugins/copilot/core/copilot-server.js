@@ -1,0 +1,74 @@
+// The Copilot tool server (design.md "Copilot plugin", "Mailroom and lease"):
+// core's tool server for the `copilot` identity, with the waker
+// (copilot-waker.js) on the lease of its mailroom. A loaded Copilot chat runs
+// it with that chat's MCP client (plugins/copilot/scripts/server.js); the Orca
+// plugin runs it with no client, for the time when no chat is loaded
+// (plugins/orca/bin/copilot.js, issue 177).
+
+import os from 'node:os';
+import { startWaker, clearWake } from './copilot-waker.js';
+import { heyfleetDir } from './identity.js';
+import { readFallback } from './chats.js';
+import { startToolServer } from './tool-server.js';
+
+const HARNESS = 'copilot';
+
+export async function startCopilotServer({
+  home = os.homedir(),
+  input,
+  output,
+  pubsub,
+  makePubSub,
+  tokens,
+  certs,
+  send,
+  // Asked before a wake is tried; see copilot-waker.js.
+  ready,
+  wakeEveryMs = 1000,
+  holdMs,
+  // The waker's clock; the mailroom has its own (mailroom.clock).
+  clock,
+  log,
+  mailroom: mailroomOptions = {},
+  submitTimeoutMs,
+  // Test seam: called after each tool call, as core's onCall. No product
+  // caller passes it; it lets a test act between a read and its return.
+  onCall,
+} = {}) {
+  let waker = null;
+  let closing = false;
+  let wakerStopping = null;
+  const stopWaker = () => {
+    closing = true;
+    if (waker && !wakerStopping) wakerStopping = waker.stop();
+    return wakerStopping;
+  };
+
+  const server = await startToolServer({
+    harness: HARNESS,
+    home,
+    input,
+    output,
+    pubsub,
+    makePubSub,
+    tokens,
+    certs,
+    mailroom: mailroomOptions,
+    submitTimeoutMs,
+    // A chat that read its inbox may be woken again at once. The hold ends
+    // inside the read's own transaction: a wake recorded after the read stays.
+    onInboxRead: (store, chat) => clearWake(store, chat),
+    onCall,
+    onInputEnd: stopWaker,
+  });
+  // The waker runs with the mailroom's own lease on the mailroom's store, so
+  // it writes and sends only while this process holds the lease. Not set up:
+  // no mailroom, no waker.
+  const lease = server.mailroom?.lease ?? null;
+  const dir = heyfleetDir(HARNESS, { home });
+  if (lease && !closing) {
+    waker = startWaker({ store: lease.store, lease, send, ready, everyMs: wakeEveryMs, clock, holdMs, log, onError: mailroomOptions.onError, fallback: () => readFallback(dir) });
+  }
+  const closed = server.closed.then(() => stopWaker());
+  return { closed, mailroom: server.mailroom };
+}

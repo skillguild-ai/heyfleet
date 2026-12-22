@@ -22,8 +22,9 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { spawnSync } from 'node:child_process';
+import { APP_EXECUTABLE } from '../core/copilot-app.js';
 
-export const APP_EXECUTABLE = '/Applications/GitHub Copilot.app/Contents/MacOS/github';
+export { APP_EXECUTABLE };
 export const APP_CLIENT = 'github/autopilot';
 
 const MAX_ANCESTORS = 6;

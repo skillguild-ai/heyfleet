@@ -926,8 +926,25 @@ function assertValidDescription(text, where, { requireRouting = true } = {}) {
   assert.doesNotMatch(text, ORCA_CENTRE_RE, `${where}: description must never claim Orca is the centre; got: ${JSON.stringify(text)}`);
 }
 
+// The version is not pinned: each release raises it. It is one version, 0.2.0 (the
+// first under the name heyfleet) or a later one, and all that carry one agree.
+function assertHeyfleetVersion(version, where) {
+  const m = /^(0|[1-9]\d*)\.(0|[1-9]\d*)\.(0|[1-9]\d*)$/.exec(version);
+  assert.ok(m, `${where}: a version x.y.z; got: ${JSON.stringify(version)}`);
+  const [major, minor] = m.slice(1).map(Number);
+  assert.ok(major > 0 || minor >= 2, `${where}: 0.2.0 or later; got: ${version}`);
+}
+
+// Every version that a marketplace gives for itself or for a plugin is `version`.
+function assertMarketplaceVersions(marketplace, version, where) {
+  const given = [['version', marketplace], ['metadata.version', marketplace.metadata], ...(marketplace.plugins ?? []).map((plugin, i) => [`plugins[${i}].version`, plugin])];
+  for (const [name, holder] of given) {
+    if (holder && Object.hasOwn(holder, 'version')) assert.equal(holder.version, version, `${where} ${name}`);
+  }
+}
+
 describe('Issue 164.1.5: package, manifests, marketplaces, heyfleet-orca, and shortened Google README', () => {
-  test('164.1.5a package.json has @skillguild/heyfleet, heyfleet bin, skillguild-ai/heyfleet URLs, version 0.2.0, and tagline description', () => {
+  test('164.1.5a package.json has @skillguild/heyfleet, heyfleet bin, skillguild-ai/heyfleet URLs, version 0.2.0 or later (the same in package-lock.json), and tagline description', () => {
     const pkg = readRepoJson('package.json');
     assert.equal(pkg.name, '@skillguild/heyfleet');
     assert.deepEqual(pkg.bin, { heyfleet: 'core/cli.js' });
@@ -935,33 +952,41 @@ describe('Issue 164.1.5: package, manifests, marketplaces, heyfleet-orca, and sh
     assert.equal(pkg.repository?.url, 'git+https://github.com/skillguild-ai/heyfleet.git');
     assert.equal(pkg.homepage, 'https://github.com/skillguild-ai/heyfleet#readme');
     assert.equal(pkg.bugs?.url, 'https://github.com/skillguild-ai/heyfleet/issues');
-    assert.equal(pkg.version, '0.2.0');
+    assertHeyfleetVersion(pkg.version, 'package.json');
+    const lock = readRepoJson('package-lock.json');
+    assert.equal(lock.version, pkg.version, 'package-lock.json version');
+    assert.equal(lock.packages?.['']?.version, pkg.version, 'package-lock.json packages[""].version');
     assertValidDescription(pkg.description, 'package.json');
   });
 
-  test('164.1.5b three marketplaces use name heyfleet, tagline descriptions, and version 0.2.0 where versioned', () => {
+  test('164.1.5b three marketplaces use name heyfleet, tagline descriptions, and package.json\'s version where versioned', () => {
+    const { version } = readRepoJson('package.json');
     const claudeMp = readRepoJson('.claude-plugin/marketplace.json');
     assert.equal(claudeMp.name, 'heyfleet');
     assert.equal(claudeMp.plugins?.length, 1);
     assert.equal(claudeMp.plugins[0].name, 'heyfleet');
+    assertMarketplaceVersions(claudeMp, version, '.claude-plugin/marketplace.json');
     assertValidDescription(claudeMp.plugins[0].description, '.claude-plugin/marketplace.json plugins[0]');
 
     const agentsMp = readRepoJson('.agents/plugins/marketplace.json');
     assert.equal(agentsMp.name, 'heyfleet');
     assert.equal(agentsMp.plugins?.length, 1);
     assert.equal(agentsMp.plugins[0].name, 'heyfleet');
+    assertMarketplaceVersions(agentsMp, version, '.agents/plugins/marketplace.json');
 
     const ghMp = readRepoJson('.github/plugin/marketplace.json');
     assert.equal(ghMp.name, 'heyfleet');
-    assert.equal(ghMp.metadata?.version, '0.2.0', '.github/plugin/marketplace.json metadata.version');
+    assertMarketplaceVersions(ghMp, version, '.github/plugin/marketplace.json');
+    assert.equal(ghMp.metadata?.version, version, '.github/plugin/marketplace.json metadata.version');
     assertValidDescription(ghMp.metadata?.description, '.github/plugin/marketplace.json metadata', { requireRouting: false });
     assert.equal(ghMp.plugins?.length, 1);
     assert.equal(ghMp.plugins[0].name, 'heyfleet');
-    assert.equal(ghMp.plugins[0].version, '0.2.0', '.github/plugin/marketplace.json plugins[0].version');
+    assert.equal(ghMp.plugins[0].version, version, '.github/plugin/marketplace.json plugins[0].version');
     assertValidDescription(ghMp.plugins[0].description, '.github/plugin/marketplace.json plugins[0]');
   });
 
-  test('164.1.5c five plugin manifests use name heyfleet, version 0.2.0, and tagline descriptions without claiming Orca is the centre', () => {
+  test('164.1.5c five plugin manifests use name heyfleet, package.json\'s version, and tagline descriptions without claiming Orca is the centre', () => {
+    const { version } = readRepoJson('package.json');
     const manifests = [
       'plugins/claude-code/.claude-plugin/plugin.json',
       'plugins/codex/plugin.json',
@@ -977,7 +1002,7 @@ describe('Issue 164.1.5: package, manifests, marketplaces, heyfleet-orca, and sh
       } else {
         assert.equal(m.name, 'heyfleet', `${rel}: name`);
       }
-      assert.equal(m.version, '0.2.0', `${rel}: version`);
+      assert.equal(m.version, version, `${rel}: version`);
       assertValidDescription(m.description, rel);
     }
   });

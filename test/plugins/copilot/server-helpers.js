@@ -21,7 +21,7 @@ import { syncBuiltinESMExports } from 'node:module';
 import path from 'node:path';
 import { pathToFileURL } from 'node:url';
 import { promisify } from 'node:util';
-import { scratch } from '../../core/helpers/procs.js';
+import { repoRoot, scratch } from '../../core/helpers/procs.js';
 import { certs, MINUTE } from '../../core/helpers/messages.js';
 import { fakeGoogle } from '../../core/helpers/google.js';
 import { mcpStreams, mcpClient } from '../../core/helpers/mcp-client.js';
@@ -55,7 +55,7 @@ assert.equal(execFile, childProcess.execFile, 'the spawn guard also covers named
 // ------------------------------------------------------------ the modules
 
 export const loadServer = () => import(pathToFileURL(path.join(scriptsDir, 'server.js')).href);
-export const loadWaker = () => import(pathToFileURL(path.join(scriptsDir, 'waker.js')).href);
+export const loadWaker = () => import(pathToFileURL(path.join(repoRoot, 'core', 'copilot-waker.js')).href);
 
 // An executable that is not there. Every server here gets it, beside `send`,
 // so a server that ignored `send` would still not find the app.
