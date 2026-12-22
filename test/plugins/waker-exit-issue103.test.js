@@ -793,14 +793,15 @@ test('42.5 Contrast (Copilot): with stdin kept open, a copilotSend surrogate exi
   try {
     assert.equal(server.on, true);
     await client.initialize();
-    await waitFor(() => settled === 1 && fs.existsSync(surrogate.doneFile), {
+    await waitFor(() => settled === 2 && fs.existsSync(surrogate.doneFile), {
       timeoutMs: 10_000,
-      what: 'fast-exit Copilot surrogate to complete',
+      what: 'fast-exit Copilot surrogate to complete the send and the read of the queue (issue 172)',
     });
     await sleep(50);
 
     const launches = readLaunches(surrogate.launchesFile);
-    assert.equal(launches.length, 1, 'surrogate ran once');
+    assert.equal(launches.length, 2, 'surrogate ran for one send, then for one read of the queue');
+    assert.deepEqual(launches[1].argv, ['session', 'queue', CHAT_1, '--json']);
     assert.deepEqual(launches[0].argv.slice(0, 3), ['session', 'send', CHAT_1]);
     assert.ok(launches[0].argv[3].startsWith(unreadLine(1, 'kb')), launches[0].argv[3]);
     assert.ok(!launches[0].argv[3].includes(secretBody), 'no notice text in wake message');
@@ -865,6 +866,13 @@ test("42.5 pre-aborted signal: codexQueue and copilotSend start no child (run no
     const live = new AbortController();
     const ok = await sender('chat-1', 'heyfleet: 1 unread for kb', { signal: live.signal });
     assert.equal(ok, true, 'unaborted signal must return true');
-    assert.equal(runs.length, 1, 'unaborted signal must invoke run once');
+    assert.deepEqual(
+      runs.map(([file, args]) => [file, args]),
+      [
+        [APP_EXECUTABLE, ['session', 'send', 'chat-1', 'heyfleet: 1 unread for kb']],
+        [APP_EXECUTABLE, ['session', 'queue', 'chat-1', '--json']],
+      ],
+      'unaborted signal must invoke run once for the send, then once to read the queue (issue 172)',
+    );
   });
 });

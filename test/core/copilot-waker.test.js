@@ -110,7 +110,8 @@ test('copilotSend runs the app\'s github once with exactly session send <chat> <
   const message = 'heyfleet: 1 unread for kb; "quoted" $HOME `x` *; rm -rf /';
   const r = runRecorder();
   assert.equal(await copilotSend(APP, { run: r.run, timeoutMs: 1234 })('1a2b3c4d-1111-4222-8333-944445555666', message), true);
-  assert.equal(r.runs.length, 1, 'run once');
+  assert.equal(r.runs.length, 2, 'one send, then one read of the chat\'s queue (issue 172)');
+  assert.deepEqual(r.runs[1].slice(0, 2), [APP, ['session', 'queue', '1a2b3c4d-1111-4222-8333-944445555666', '--json']]);
   const [file, argv, opts] = r.runs[0];
   assert.equal(file, APP);
   assert.deepEqual(argv, ['session', 'send', '1a2b3c4d-1111-4222-8333-944445555666', message]);
@@ -255,7 +256,8 @@ test('a wake-on notice runs github session send for the chat holding the name, n
   const r = runRecorder();
   const send = W().copilotSend(APP, { run: r.run });
   assert.deepEqual(await w.wake(send), [{ bot: 'kb', chat: 'chat-1', ok: true }]);
-  assert.equal(r.runs.length, 1, 'one run');
+  assert.equal(r.runs.length, 2, 'one send, then one read of the chat\'s queue (issue 172)');
+  assert.deepEqual(r.runs[1].slice(0, 2), [APP, ['session', 'queue', 'chat-1', '--json']]);
   const [file, argv, opts] = r.runs[0];
   assert.equal(file, APP);
   assert.deepEqual(argv, ['session', 'send', 'chat-1', fixedLine('kb', 2)], 'N counts every unread notice for the chat');

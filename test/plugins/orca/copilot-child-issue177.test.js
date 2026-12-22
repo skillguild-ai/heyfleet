@@ -168,7 +168,10 @@ test('with its own ready and send: when ps shows the app, the wake is the app\'s
   await waitFor(() => programs.runs.some(([, file]) => file === APP), { timeoutMs: LONG, what: 'the send' });
   await sleep(200); // an absence: about ten more rounds
   const sends = programs.runs.filter(([, file]) => file !== '/bin/ps');
-  assert.deepEqual(sends.map(([, file, args]) => [file, args]), [[APP, ['session', 'send', CHAT_1, wakeLine('kb', 1)]]]);
+  assert.deepEqual(sends.map(([, file, args]) => [file, args]), [
+    [APP, ['session', 'send', CHAT_1, wakeLine('kb', 1)]],
+    [APP, ['session', 'queue', CHAT_1, '--json']], // issue 172: one read of the chat's queue
+  ]);
   assert.equal(attempts(w.store, id), 1);
 });
 

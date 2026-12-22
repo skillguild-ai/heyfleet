@@ -35,6 +35,9 @@
 // fixed and never carries notice text. Wake-off notices, notices the routing
 // gives no chat, and chats with no identity are never sent.
 //
+// A chat in a turn (issue 172): the app queues the line behind that turn, so
+// copilotSend then moves it into the turn. Nothing of the round depends on it.
+//
 // ready (issue 177): a process that the app did not start gives this question,
 // "does the app run?" (copilot-app.js copilotReady). It is asked only when a
 // wake would be tried now, and before anything is written, so that a closed
@@ -238,28 +241,37 @@ export function startWaker({ store, lease, send, ready, everyMs = 1000, clock = 
 
 const execFileAsync = promisify(execFile);
 
-// A chat id the app's command line cannot read as a flag.
-function isSafeChat(chat) {
-  return typeof chat === 'string' && chat !== '' && !chat.startsWith('-');
+// An argument (a chat id, a queue item's id) the app's command line cannot read
+// as a flag.
+function isSafeArgument(value) {
+  return typeof value === 'string' && value !== '' && !value.startsWith('-');
 }
 
 // The app's own github, no shell, no other flags, a time limit. Resolves true
 // (sent), false (definite failure: not the app's github, unsafe chat id,
 // spawn error, non-zero exit) or 'unknown' (timed out, maxBuffer, or stopped
-// on close: it may have been sent). Never throws.
+// on close: it may have been sent). Never throws. A line that was sent to a
+// chat in a turn is then moved into that turn; the answer is true either way.
 export function copilotSend(appExecutable, { run = execFileAsync, timeoutMs = 15000 } = {}) {
-  return async (chat, message, { signal } = {}) => {
-    if (appExecutable !== APP_EXECUTABLE || !isSafeChat(chat)) return false;
-    if (signal?.aborted) return UNKNOWN;
+  const github = async (args, signal) => {
     let pending;
     // Explicit SIGKILL: execFile's own signal option sends SIGTERM even with killSignal set.
     const stop = () => pending?.child?.kill('SIGKILL');
     try {
-      pending = run(appExecutable, ['session', 'send', chat, message], { timeout: timeoutMs, killSignal: 'SIGKILL', shell: false });
+      pending = run(appExecutable, args, { timeout: timeoutMs, killSignal: 'SIGKILL', shell: false });
       signal?.addEventListener('abort', stop, { once: true });
       if (signal?.aborted) stop();
-      const result = await pending;
-      return (result?.code ?? result?.exitCode ?? 0) === 0;
+      return await pending;
+    } finally {
+      signal?.removeEventListener('abort', stop);
+    }
+  };
+  return async (chat, message, { signal } = {}) => {
+    if (appExecutable !== APP_EXECUTABLE || !isSafeArgument(chat)) return false;
+    if (signal?.aborted) return UNKNOWN;
+    try {
+      const result = await github(['session', 'send', chat, message], signal);
+      if ((result?.code ?? result?.exitCode ?? 0) !== 0) return false;
     } catch (error) {
       if (
         error?.killed === true ||
@@ -269,10 +281,27 @@ export function copilotSend(appExecutable, { run = execFileAsync, timeoutMs = 15
         return UNKNOWN;
       }
       return false;
-    } finally {
-      signal?.removeEventListener('abort', stop);
     }
+    await moveIntoTurn(github, chat, message, signal);
+    return true;
   };
+}
+
+// The app queues a line sent to a chat that is in a turn (issue 172). This
+// moves our own line, the newest with exactly this text, into the running turn
+// by its id; what the user queued stays. An idle chat's queue is empty, and a
+// chat that is not loaded has none. The line is sent already, so a failure
+// here changes nothing and is not logged. Never throws.
+async function moveIntoTurn(github, chat, message, signal) {
+  if (signal?.aborted) return;
+  try {
+    const { items } = JSON.parse((await github(['session', 'queue', chat, '--json'], signal)).stdout);
+    const ours = items.findLast((item) => item?.kind === 'message' && item.display_text === message);
+    if (!isSafeArgument(ours?.id) || signal?.aborted) return;
+    await github(['session', 'queue', 'send-now', chat, ours.id, '--json'], signal);
+  } catch {
+    // it starts a turn of its own after the running one
+  }
 }
 
 function defaultLog(line) {
