@@ -85,6 +85,7 @@ export function startMailroom({
   let session = null; // the AbortController of the active run
   let wake = null; // resolves the standby or outbox wait early
   let kicked = false;
+  const pendingRefreshes = new Set();
 
   const stopAll = new AbortController();
   const lease = new Lease(store, { ...(holder ? { holder } : {}), takeoverMs, renewMs, onLost: () => session?.abort() });
@@ -143,8 +144,10 @@ export function startMailroom({
         errors = 0;
         await pause(minEmptyGapMs, signal);
       } catch (error) {
-        if (isLost(error) || signal.aborted) throw error;
+        if (isLost(error)) throw error;
+        if (error?.code === 'ABORTED') return;
         quietly(onError, error);
+        if (signal.aborted) return;
         await pause(backoffMs(errors), signal);
         errors += 1;
       }
@@ -265,7 +268,9 @@ export function startMailroom({
         guard((s) => outboxLoop(s, refresh, guardedPubsub, checkConfig)),
       ]);
     } finally {
-      refresh.stop();
+      const refreshDone = refresh.stop();
+      pendingRefreshes.add(refreshDone);
+      refreshDone.finally(() => pendingRefreshes.delete(refreshDone));
       stopAll.signal.removeEventListener('abort', onStop);
       session = null;
       if (configBroken) lease.release();
@@ -322,6 +327,7 @@ export function startMailroom({
         lease.release();
       }
       await running;
+      await Promise.all([...pendingRefreshes]);
       setState('stopped');
     },
   };

@@ -172,6 +172,17 @@ export function startWorker({
     });
   }
 
+  async function stopChild(proc, done) {
+    if (!proc) return;
+    proc.kill('SIGTERM');
+    const killer = setTimeout(() => proc.kill('SIGKILL'), 6000);
+    try {
+      await done;
+    } finally {
+      clearTimeout(killer);
+    }
+  }
+
   start();
   schedulePass();
 
@@ -180,21 +191,10 @@ export function startWorker({
       stopped = true;
       clearTimeout(timer);
       clearTimeout(passTimer);
-      const running = pass;
-      if (running) {
-        running.kill('SIGTERM');
-        const killer = setTimeout(() => running.kill('SIGKILL'), 6000);
-        await passEnded;
-        clearTimeout(killer);
-      }
-      const proc = child;
-      if (!proc) return;
-      // Its standard input stays open: a delivery that is under way still needs
-      // the answers to its open and close requests.
-      proc.kill('SIGTERM');
-      const killer = setTimeout(() => proc.kill('SIGKILL'), 6000);
-      await exited;
-      clearTimeout(killer);
+      // Both stop at the same time; the mailroom's standard input stays open
+      // until it ends, so a delivery that is under way still gets the answers
+      // to its open and close requests.
+      await Promise.all([stopChild(pass, passEnded), stopChild(child, exited)]);
     },
   };
 }

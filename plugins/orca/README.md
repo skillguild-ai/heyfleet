@@ -73,5 +73,7 @@ each other by Orca mail.
    and puts `skills/agent-msg/` into that bot's skills folder. The tool server runs from
    `<this folder>/bin/server.js`, so keep this folder in place while any bot uses it.
 
+`orca plugin restart local.agent-msg` stops the plugin and leaves it off. To bring it back, switch it off and on in Orca under Settings > Plugins, or quit Orca and open it again.
+
 Remove: `orca plugin uninstall local.agent-msg` (or `orca plugin dev unload <this folder>`), and
 `orca bot tools rm agent-msg --bot <bot>` for each bot that has the tool server.

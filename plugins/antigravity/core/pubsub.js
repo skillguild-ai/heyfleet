@@ -188,6 +188,62 @@ const needText = (value, what) => {
   if (typeof value !== 'string' || !value) throw new TypeError(`createPubSub needs ${what}`);
 };
 
+const abortedError = (op, name) => new PubSubError('ABORTED', `${op} ${name}: aborted`);
+
+function awaitToken(promise, op, name, signal) {
+  if (!signal) return promise;
+  if (signal.aborted) {
+    promise.catch(() => {});
+    return Promise.reject(abortedError(op, name));
+  }
+  return new Promise((resolve, reject) => {
+    const onAbort = () => {
+      promise.catch(() => {});
+      reject(abortedError(op, name));
+    };
+    signal.addEventListener('abort', onAbort, { once: true });
+    promise.then(
+      (value) => {
+        signal.removeEventListener('abort', onAbort);
+        resolve(value);
+      },
+      (err) => {
+        signal.removeEventListener('abort', onAbort);
+        reject(err);
+      },
+    );
+  });
+}
+
+async function waitRetry(sleepFn, ms, signal) {
+  if (!signal) {
+    await sleepFn(ms);
+    return;
+  }
+  if (signal.aborted) return;
+  if (sleepFn === delay) {
+    await delay(ms, undefined, { signal, ref: false }).catch(() => {});
+    return;
+  }
+  await new Promise((resolve, reject) => {
+    const onAbort = () => resolve();
+    signal.addEventListener('abort', onAbort, { once: true });
+    Promise.resolve()
+      .then(() => sleepFn(ms, { signal }))
+      .then(
+        () => {
+          signal.removeEventListener('abort', onAbort);
+          resolve();
+        },
+        (err) => {
+          signal.removeEventListener('abort', onAbort);
+          if (signal.aborted) resolve();
+          else reject(err);
+        },
+      );
+  });
+}
+
 export function createPubSub({
   project,
   account,
@@ -213,20 +269,26 @@ export function createPubSub({
   // guard, when given, runs after the token lookup and before each request,
   // retries included. If it throws, its error propagates at once: no request,
   // no retry (the mailroom passes its lease check, issue 13).
-  async function once(op, name, method, path, body, timeout, guard) {
-    const token = await tokens.accessToken({ account, impersonate });
+  async function once(op, name, method, path, body, timeout, guard, signal) {
+    if (signal?.aborted) throw abortedError(op, name);
+    const token = signal
+      ? await awaitToken(Promise.resolve(tokens.accessToken({ account, impersonate })), op, name, signal)
+      : await tokens.accessToken({ account, impersonate });
     guard?.();
+    if (signal?.aborted) throw abortedError(op, name);
     const headers = { Authorization: `Bearer ${token}` };
     if (body !== undefined) headers['Content-Type'] = 'application/json';
+    const requestSignal = signal ? AbortSignal.any([AbortSignal.timeout(timeout), signal]) : AbortSignal.timeout(timeout);
     let res;
     try {
       res = await fetch(base + path, {
         method,
         headers,
         body: body === undefined ? undefined : JSON.stringify(body),
-        signal: AbortSignal.timeout(timeout),
+        signal: requestSignal,
       });
     } catch (err) {
+      if (signal?.aborted) throw abortedError(op, name);
       if (err?.name === 'TimeoutError') throw new PubSubError('TIMEOUT', `${op} ${name}: no answer within ${timeout} ms`);
       const error = new PubSubError('NETWORK', `${op} ${name}: request failed (${err?.cause?.code ?? err?.name ?? 'error'})`);
       // The cause's code (ENOTFOUND, ECONNREFUSED, ...) tells a publish that
@@ -245,6 +307,7 @@ export function createPubSub({
     try {
       text = await res.text();
     } catch (err) {
+      if (signal?.aborted) throw abortedError(op, name);
       if (err?.name === 'TimeoutError') throw new PubSubError('TIMEOUT', `${op} ${name}: no answer within ${timeout} ms`);
       throw new PubSubError('NETWORK', `${op} ${name}: answer cut off`);
     }
@@ -263,16 +326,19 @@ export function createPubSub({
   // Retries a retryable error up to `tries` in all, with jitter: each sleep
   // lies between half and all of backoffMs(attempt), so clients that fail
   // together do not retry together.
-  async function call(op, name, method, path, body, timeout = timeoutMs, tries = attempts, guard = undefined) {
+  async function call(op, name, method, path, body, timeout = timeoutMs, tries = attempts, guard = undefined, signal = undefined) {
     for (let attempt = 0; ; attempt++) {
+      if (signal?.aborted) throw abortedError(op, name);
       try {
-        return await once(op, name, method, path, body, timeout, guard);
+        return await once(op, name, method, path, body, timeout, guard, signal);
       } catch (err) {
+        if (err instanceof PubSubError && err.retryable && signal?.aborted) throw abortedError(op, name);
         if (!(err instanceof PubSubError) || !err.retryable || attempt + 1 >= tries) {
-          if (attempt > 0 && err instanceof Error) err.afterRetry = true;
+          if (attempt > 0 && err instanceof Error && err.code !== 'ABORTED') err.afterRetry = true;
           throw err;
         }
-        await sleep(Math.round(backoffMs(attempt) * (0.5 + random() / 2)));
+        await waitRetry(sleep, Math.round(backoffMs(attempt) * (0.5 + random() / 2)), signal);
+        if (signal?.aborted) throw abortedError(op, name);
       }
     }
   }
@@ -302,15 +368,18 @@ export function createPubSub({
     return json.messageIds;
   }
 
-  async function pull(subscription, { maxMessages = MAX_PULL_MESSAGES, guard } = {}) {
+  async function pull(subscription, { maxMessages = MAX_PULL_MESSAGES, guard, signal } = {}) {
     needName(subscription, 'subscription', 'pull');
     if (!Number.isInteger(maxMessages) || maxMessages < 1 || maxMessages > MAX_PULL_MESSAGES) {
       throw new TypeError(`pull needs maxMessages from 1 to ${MAX_PULL_MESSAGES}`);
     }
+    if (signal !== undefined && !(signal instanceof AbortSignal)) {
+      throw new TypeError('pull needs signal as an AbortSignal');
+    }
     if (pulling.has(subscription)) throw new PubSubError('BUSY', `pull ${subscription}: a pull is already in flight`);
     pulling.add(subscription);
     try {
-      const json = await call('pull', subscription, 'POST', `/subscriptions/${encodeURIComponent(subscription)}:pull`, { maxMessages }, pullTimeoutMs, attempts, guard);
+      const json = await call('pull', subscription, 'POST', `/subscriptions/${encodeURIComponent(subscription)}:pull`, { maxMessages }, pullTimeoutMs, attempts, guard, signal);
       const received = json.receivedMessages ?? [];
       if (!Array.isArray(received)) throw new PubSubError('BAD_RESPONSE', `pull ${subscription}: receivedMessages is not a list`);
       return received.map((item) => {

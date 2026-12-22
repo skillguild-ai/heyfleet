@@ -808,6 +808,9 @@ function quietly(fn, ...args) {
   }
 }
 
+const pause = (sleep, ms, signal) =>
+  sleep === delay && signal ? delay(Math.max(0, ms), undefined, { signal, ref: false }).catch(() => {}) : sleep(ms);
+
 async function loop({ lease, stillMine, pubsub, subscription, getSelf, clock, sleep, certs, minEmptyGapMs, batchBudgetMs, signal, onError }) {
   const counts = { pulls: 0, received: 0, stored: 0, applied: 0, waiting: 0, duplicate: 0, refused: 0, temporary: 0 };
   let errors = 0;
@@ -821,13 +824,19 @@ async function loop({ lease, stillMine, pubsub, subscription, getSelf, clock, sl
       if (lastEmptyStart !== null) {
         const wait = lastEmptyStart + minEmptyGapMs - clock();
         if (wait > 0) {
-          await sleep(wait);
+          await pause(sleep, wait, signal);
           if (signal?.aborted) return counts;
           stillMine();
         }
       }
       const started = clock();
-      const batch = await pubsub.pull(subscription);
+      let batch;
+      try {
+        batch = await pubsub.pull(subscription, signal ? { signal } : undefined);
+      } catch (error) {
+        if (error?.code === 'ABORTED') return counts;
+        throw error;
+      }
       const returned = clock();
       counts.pulls += 1;
       errors = 0;
@@ -841,7 +850,8 @@ async function loop({ lease, stillMine, pubsub, subscription, getSelf, clock, sl
     } catch (error) {
       if (error?.code === LEASE_LOST) throw error;
       quietly(onError, error);
-      await sleep(backoffMs(errors));
+      if (signal?.aborted) return counts;
+      await pause(sleep, backoffMs(errors), signal);
       errors += 1;
       if (signal?.aborted) return counts;
     }

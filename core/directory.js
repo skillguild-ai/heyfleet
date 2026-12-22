@@ -356,12 +356,22 @@ export async function readDirectory({
     stillMine();
     if (lastEmptyStart !== null) {
       const wait = lastEmptyStart + minEmptyGapMs - clock();
-      if (wait > 0) await sleep(wait);
+      if (wait > 0) {
+        if (sleep === delay && signal) await delay(wait, undefined, { signal, ref: false }).catch(() => {});
+        else await sleep(wait);
+      }
       if (signal?.aborted) return { caughtUp: false, ...counts };
       stillMine();
     }
     const started = clock();
-    const batch = await google.pull(subscription);
+    let batch;
+    try {
+      batch = await google.pull(subscription, signal ? { signal } : undefined);
+    } catch (error) {
+      if (error?.code === LEASE_LOST) throw error;
+      if (error?.code === 'ABORTED') return { caughtUp: false, ...counts };
+      throw error;
+    }
     if (batch.length === 0) {
       empty += 1;
       if (empty >= emptyPulls) return { caughtUp: true, ...counts };
@@ -570,12 +580,16 @@ export function startCardRefresh({
   let timer = null;
   let inFlight = false;
   let pendingKick = false;
+  let current = Promise.resolve();
   const later = (ms) => {
     if (!running) return;
     if (timer) clearTimeout(timer);
-    timer = setTimeout(tick, Math.max(0, ms));
+    timer = setTimeout(run, Math.max(0, ms));
     timer.unref();
   };
+  function run() {
+    current = tick();
+  }
   async function tick() {
     timer = null;
     if (!running) return;
@@ -583,6 +597,7 @@ export function startCardRefresh({
     pendingKick = false;
     try {
       const { due } = await refreshCard({ lease, pubsub, identity, address, account, topic, now: clock(), intervalMs, lifetimeMs, project });
+      if (!running) return;
       if (pendingKick) later(0);
       else later(due - clock());
     } catch (error) {
@@ -595,6 +610,7 @@ export function startCardRefresh({
       } catch {
         // a failing onError does not stop the refresh
       }
+      if (!running) return;
       later(pendingKick ? 0 : retryMs);
     } finally {
       inFlight = false;
@@ -613,6 +629,7 @@ export function startCardRefresh({
     pendingKick = false;
     if (timer) clearTimeout(timer);
     timer = null;
+    return current;
   }
   later(0);
   return {
@@ -620,6 +637,9 @@ export function startCardRefresh({
     kick,
     get running() {
       return running;
+    },
+    get done() {
+      return current;
     },
   };
 }
