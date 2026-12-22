@@ -366,18 +366,19 @@ export function createTools({
     }
     // onInboxRead runs in the read's own transaction, so what it clears (a
     // Codex wake hold) is what this read answers, not a later one.
-    const notices = inTransaction(store, () => {
+    const { notices, held } = inTransaction(store, () => {
       const read = readInbox(store, { chat, fallback: currentFallback(fallback, botFather), clock });
-      if (read !== null) onInboxRead?.(store, chat);
-      return read;
+      if (read === null) return { notices: null, held: null };
+      const who = identityOf(chat);
+      onInboxRead?.(store, chat);
+      return { notices: read, held: who };
     });
     if (notices === null) return noIdentity;
-    const held = identityOf(chat);
-    const own = held ? `${held.bot}/${held.name}` : chat;
+    const own = `${held.bot}/${held.name}`;
     return {
       status: 'ok',
       notices,
-      text: notices.length === 0 ? `no unread notices for ${own}` : notices.map((n) => wrapNotice(n, held?.bot)).join('\n\n'),
+      text: notices.length === 0 ? `no unread notices for ${own}` : notices.map((n) => wrapNotice(n, held.bot)).join('\n\n'),
     };
   }
 
@@ -423,7 +424,13 @@ export function createTools({
     for (const { code } of pendingAdds()) {
       if (typeof code !== 'string' || listed.has(code)) continue;
       listed.add(code);
-      entries.push({ address: null, code, state: 'waiting-for-card', account: null });
+      const card = getCard(store, { code }, { now });
+      entries.push({
+        address: card?.address ?? null,
+        code,
+        state: 'waiting-for-card',
+        account: card?.account ?? null,
+      });
     }
     entries.sort((x, y) => {
       if (x.address !== y.address) {
@@ -472,6 +479,8 @@ export function createTools({
         return { status: 'already-friends', text: `already friends with ${where}` };
       case 'refused':
         return { status: 'refused', text: `not added: ${result.reason}` };
+      case 'cancelled':
+        return { status: 'cancelled', text: `cancelled: ${where} was removed` };
       default:
         return { status: 'queued', text: `queued: the mailroom adds ${card.address} when it runs; their card names account ${card.account}` };
     }

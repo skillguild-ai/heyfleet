@@ -32,7 +32,7 @@ import { randomBytes } from 'node:crypto';
 import { setTimeout as delay } from 'node:timers/promises';
 import { agentMsgDir, readIdentity, prepareRotation, finishRotation } from './identity.js';
 import { createTokenHelper } from './gcloud-tokens.js';
-import { createPubSub, DIRECTORY_TOPIC, topicsFromConfig } from './pubsub.js';
+import { CONFIG_CHANGED, createPubSub, DIRECTORY_TOPIC, topicsFromConfig, topicsReader } from './pubsub.js';
 import { openStore, inTransaction } from './store.js';
 import { Lease } from './lease.js';
 import {
@@ -49,7 +49,7 @@ import { friendCode } from './friend-code.js';
 import { idText, idFromText } from './friends.js';
 import { runOutbox } from './outbox.js';
 import { createPublisher } from './publisher.js';
-import { HARNESSES, CONFIG_FILE } from './setup.js';
+import { HARNESSES, CONFIG_FILE, validProject } from './setup.js';
 
 const STORE_FILE = 'store.db';
 const PENDING_ROTATION_KEY = 'pending-rotation';
@@ -160,6 +160,21 @@ function outboxCounts(store, requestIds) {
   return { friendsQueued, friendsPublished, friendsPending };
 }
 
+function pendingRotateNote({ harness, counts, error }) {
+  const howMany = `${counts.friendsPending} of ${counts.friendsQueued} rotate notice(s) are not sent yet`;
+  if (!error) {
+    return `${howMany}; do not run rotate again — the mailroom will send them later.`;
+  }
+  const reason = error?.message ?? String(error);
+  if (error?.code === CONFIG_CHANGED) {
+    return `${howMany} (${reason}); do not run rotate again — once restarted, the mailroom will send them.`;
+  }
+  if (typeof error?.message === 'string' && error.message.startsWith(CONFIG_FILE)) {
+    return `${howMany} (${reason}); do not run rotate again — repair ${CONFIG_FILE} or ${runSetup(harness)}, and the mailroom will send them.`;
+  }
+  return `${howMany} (${reason}); do not run rotate again — the mailroom will send them later.`;
+}
+
 const gcloudMissing = (gcloud) => `${gcloud} was not found: install the Google Cloud CLI (gcloud), sign in, then try again.`;
 const gcloudBroken = (error) => `gcloud could not be run (${error?.message ?? error}): check the gcloud install, then try again.`;
 
@@ -217,19 +232,25 @@ export async function rotate(options = {}) {
   } else {
     person = text(saved.config.person);
     machine = text(saved.config.machine);
-    project = text(saved.config.project);
+    const hasRawProject =
+      saved.config.project !== undefined && saved.config.project !== null && saved.config.project !== '';
+    project = validProject(saved.config.project);
     account = text(saved.config.account);
     robot = text(saved.config.robot) ?? null;
     topics = topicsFromConfig(saved.config);
-    if (!person || !machine || !project || !account) {
+    if (!project && hasRawProject) {
+      problems.push(
+        `${CONFIG_FILE} project is not a supported Google Cloud project ID (6 to 30 lowercase letters, digits or hyphens, starting with a letter and not ending with a hyphen; legacy domain-scoped IDs are not supported): ${runSetup(harness)} --project <id>`,
+      );
+    }
+    if (!person || !machine || (!project && !hasRawProject) || !account) {
       problems.push(`${CONFIG_FILE} is incomplete: ${runSetup(harness)}`);
-    } else {
-      if (!PART.test(person)) {
-        problems.push(`person "${person}" must be 1 to 32 of a-z, 0-9 and -: fix config.json or run ${runSetup(harness)}.`);
-      }
-      if (!PART.test(machine)) {
-        problems.push(`machine "${machine}" must be 1 to 32 of a-z, 0-9 and -: fix config.json or run ${runSetup(harness)}.`);
-      }
+    }
+    if (person && !PART.test(person)) {
+      problems.push(`person "${person}" must be 1 to 32 of a-z, 0-9 and -: fix config.json or run ${runSetup(harness)}.`);
+    }
+    if (machine && !PART.test(machine)) {
+      problems.push(`machine "${machine}" must be 1 to 32 of a-z, 0-9 and -: fix config.json or run ${runSetup(harness)}.`);
     }
     if (topics.problems.length > 0) {
       problems.push(`${CONFIG_FILE} has invalid topics (${topics.problems.join(' ')}): ${runSetup(harness)}`);
@@ -241,7 +262,7 @@ export async function rotate(options = {}) {
   }
 
   let tokens = options.tokens ?? null;
-  if (account) {
+  if (account && project) {
     if (!tokens) {
       const gcloudPath = findGcloud(gcloud, env, platform);
       if (!gcloudPath) problems.push(gcloudMissing(gcloud));
@@ -270,7 +291,7 @@ export async function rotate(options = {}) {
     }
   }
 
-  if (problems.length > 0) return { ok: false, rotated: false, problems };
+  if (problems.length > 0) return { ok: false, rotated: false, problems, notes: [] };
 
   // ---------------- phase 2: durable staging, atomic switch, and outbox commit
 
@@ -289,6 +310,8 @@ export async function rotate(options = {}) {
   let current = null;
   let requestIds = [];
   let outboxCommitted = false;
+  let card = null;
+  const notes = [];
 
   try {
     store = openStore(storeFile);
@@ -405,17 +428,21 @@ export async function rotate(options = {}) {
 
     // ---------------- phase 3: publish new card (and drain outbox if lease is free)
 
-    const wanted = {
-      project,
-      address,
-      account: label,
-      code,
-      ...(topics.directoryTopic !== DIRECTORY_TOPIC ? { topic: topics.directoryTopic } : {}),
+    const readTopics = topicsReader(dir, { harness, ...saved.config });
+    const wantedNow = () => {
+      const { directoryTopic } = readTopics();
+      return {
+        project,
+        address,
+        account: label,
+        code,
+        ...(directoryTopic !== DIRECTORY_TOPIC ? { topic: directoryTopic } : {}),
+      };
     };
-    let card = null;
+    let drainError = null;
     lease = new Lease(store);
     for (let waited = 0; card === null; waited += leasePollMs) {
-      if (cardFresh(store, { identity: current, wanted, now: now() })) {
+      if (cardFresh(store, { identity: current, wanted: wantedNow(), now: now() })) {
         card = 'mailroom';
         break;
       }
@@ -427,7 +454,7 @@ export async function rotate(options = {}) {
           identity: current,
           address,
           account: label,
-          topic: topics.directoryTopic,
+          topic: () => readTopics().directoryTopic,
           now: now(),
           project,
         });
@@ -440,9 +467,13 @@ export async function rotate(options = {}) {
           robot,
           tokens,
           clock: now,
-          topic: topics.messagesTopic,
+          topic: () => readTopics().messagesTopic,
         });
-        await runOutbox(lease, handler);
+        try {
+          await runOutbox(lease, handler);
+        } catch (error) {
+          drainError = error;
+        }
         break;
       }
       if (waited + leasePollMs > leaseWaitMs) {
@@ -460,6 +491,7 @@ export async function rotate(options = {}) {
           robot,
           card: 'pending',
           ...counts,
+          notes,
           problems: [
             `keys rotated and ${counts.friendsQueued} rotate notice(s) queued, but the new card is not published yet ` +
               `(another process holds the mailroom lease); do not run rotate again — let the running mailroom ` +
@@ -468,17 +500,28 @@ export async function rotate(options = {}) {
         };
       }
       await sleep(leasePollMs);
-      if (cardFresh(store, { identity: current, wanted, now: now() })) {
+      if (cardFresh(store, { identity: current, wanted: wantedNow(), now: now() })) {
         card = 'mailroom';
         break;
       }
     }
 
     const counts = outboxCounts(store, requestIds);
+    if (counts.friendsPending > 0) {
+      if (!drainError) {
+        try {
+          readTopics();
+        } catch (error) {
+          drainError = error;
+        }
+      }
+      notes.push(pendingRotateNote({ harness, counts, error: drainError }));
+    }
     return {
       ok: true,
       rotated: true,
       problems: [],
+      notes,
       harness,
       id,
       code,
@@ -492,13 +535,13 @@ export async function rotate(options = {}) {
     };
   } catch (error) {
     if (!rotated) {
-      return { ok: false, rotated: false, problems: [`rotate failed: ${error?.message ?? error}`] };
+      return { ok: false, rotated: false, problems: [`rotate failed: ${error?.message ?? error}`], notes };
     }
     const counts = outboxCommitted
       ? outboxCounts(store, requestIds)
       : { friendsQueued: 0, friendsPublished: 0, friendsPending: 0 };
     const detail = outboxCommitted
-      ? `keys rotated and ${counts.friendsQueued} rotate notice(s) queued, but publishing the new card failed ` +
+      ? `keys rotated and ${counts.friendsQueued} rotate notice(s) queued, but it is not confirmed that the new card is published ` +
         `(${error?.message ?? error}); do not run rotate again — let the mailroom publish it or ${runSetup(harness)}.`
       : `keys rotated, but queueing the staged rotate notices failed (${error?.message ?? error}); ` +
         `the signed notices are staged in store.db — run agent-msg rotate --harness ${harness} again to recover them.`;
@@ -515,6 +558,7 @@ export async function rotate(options = {}) {
       robot,
       card: 'pending',
       ...counts,
+      notes,
       problems: [detail],
     };
   } finally {

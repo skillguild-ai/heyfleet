@@ -170,7 +170,7 @@ async function runSetup(values, options, { stdin, stdout, stderr, say }) {
   for (const note of r.notes ?? []) say(`note: ${note}`);
   say(`fallback: ${r.fallback}`);
   if (r.fallbackDefaulted) say('note: fallback defaulted to main (no terminal); use --fallback <name> to change it');
-  say(`card: ${r.card === 'mailroom' ? 'the running mailroom publishes it' : r.card}`);
+  say(`card: ${r.card === 'mailroom' ? 'the running mailroom published it' : r.card}`);
   say(r.alreadySetUp ? 'already set up' : `done: ${r.changes.join(', ')}`);
   say(`friend code: ${r.code}`);
   if (r.harness === 'antigravity') {
@@ -246,6 +246,7 @@ async function runRotate(values, options, say, stderr) {
   const r = await rotate({ ...options, ...values });
   if (!r.ok) {
     for (const problem of r.problems) stderr.write(`problem: ${problem}\n`);
+    for (const note of r.notes ?? []) stderr.write(`note: ${note}\n`);
     if (r.rotated && r.code) stderr.write(`new friend code: ${r.code}\n`);
     return 1;
   }
@@ -256,6 +257,7 @@ async function runRotate(values, options, say, stderr) {
   say(`account: ${r.account}${r.robot ? ` (publishing as ${r.robot})` : ''}`);
   say(`card: ${r.card === 'mailroom' ? 'the running mailroom published it' : r.card}`);
   say(`rotate notices: ${r.friendsQueued} queued (${r.friendsPublished} published, ${r.friendsPending} pending)`);
+  for (const note of r.notes ?? []) say(`note: ${note}`);
   say(`previous friend code: ${r.previousCode}`);
   say(`new friend code: ${r.code}`);
   say("confirm the new friend code on each friend's side");

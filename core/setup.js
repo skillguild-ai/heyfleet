@@ -308,7 +308,7 @@ const PROJECT_ID = /^[a-z][a-z0-9-]{4,28}[a-z0-9]$/;
 
 // A Google Cloud project ID: 6 to 30 lowercase letters, digits or hyphens,
 // starting with a letter and not ending with a hyphen.
-function validProject(value) {
+export function validProject(value) {
   if (typeof value !== 'string') return undefined;
   return PROJECT_ID.test(value) ? value : undefined;
 }
@@ -445,7 +445,12 @@ export async function setup(options = {}) {
     );
   }
   let account = options.account ?? text(prior.account);
-  const robot = options.robot ?? text(prior.robot) ?? null;
+  const hasExplicitRobot = options.robot !== undefined;
+  const badExplicitRobot = hasExplicitRobot && (typeof options.robot !== 'string' || options.robot.trim() === '');
+  if (badExplicitRobot) {
+    problems.push(`robot "${options.robot}" must not be empty: give --robot <email>.`);
+  }
+  const robot = hasExplicitRobot ? (badExplicitRobot ? null : options.robot) : (text(prior.robot) ?? null);
   const mergedTopics = {
     ...(options.messagesTopic !== undefined
       ? { messagesTopic: options.messagesTopic }
@@ -786,7 +791,10 @@ export async function setup(options = {}) {
         );
       }
       await sleep(leasePollMs);
-      if (cardFresh(store, { identity, wanted, now: now() })) card = 'mailroom';
+      if (cardFresh(store, { identity, wanted, now: now() })) {
+        card = 'mailroom';
+        changes.push('card');
+      }
     }
 
     if (NEEDS_NODE_AND_GCLOUD.has(harness)) {

@@ -15,7 +15,7 @@
 import fs from 'node:fs';
 import path from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
-import { HARNESSES, STORE_FILE, readConfig, recordedCard } from './setup.js';
+import { HARNESSES, STORE_FILE, readConfig, recordedCard, validProject } from './setup.js';
 import { agentMsgDir, readIdentity } from './identity.js';
 import { topicsFromConfig } from './pubsub.js';
 import { cardKeys } from './directory.js';
@@ -67,6 +67,16 @@ function load(harness, home) {
   const file = path.join(dir, STORE_FILE);
   if (!identity || problems.length > 0 || typeof config.account !== 'string' || !config.account || !fs.existsSync(file)) {
     return notSetUp;
+  }
+  if (!validProject(config.project)) {
+    const hasRawProject = config.project !== undefined && config.project !== null && config.project !== '';
+    return hasRawProject
+      ? {
+          harness,
+          left: 'setup',
+          why: `config.json has an invalid Google Cloud project ID for ${harness}; run agent-msg setup --harness ${harness} --project <id>, then ${AGAIN}`,
+        }
+      : notSetUp;
   }
   try {
     const keys = cardKeys(identity);
