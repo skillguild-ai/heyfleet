@@ -17,7 +17,9 @@
 // - whoami takes the chat's own Orca bot as its name (bot is an alias), or
 //   is refused;
 // - a worker, or a chat Orca does not show, has no identity: it sends only
-//   with from and reply_to, and has no inbox.
+//   with from and reply_to, and has no inbox. For a worker, whoami with a name
+//   is an error; for a chat Orca does not show it is none, as in the other
+//   harnesses.
 
 import fs from 'node:fs';
 import os from 'node:os';
@@ -128,7 +130,7 @@ export async function startOrcaToolServer({ home = os.homedir(), env = process.e
       const result =
         definition.name === 'whoami' ? await whoami(args, caller) : await tools[definition.name](args, { chat: caller.key });
       const error =
-        ERROR_STATUSES.has(result.status) || (definition.name === 'whoami' && result.status === 'no-identity');
+        ERROR_STATUSES.has(result.status) || (definition.name === 'whoami' && caller.kind === 'worker' && result.status === 'no-identity');
       return { text: result.text, isError: error };
     },
   }));

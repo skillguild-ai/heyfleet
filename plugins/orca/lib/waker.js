@@ -24,6 +24,12 @@
 // and stops the round with no further send and no write, whatever a send gave:
 // the claim stays, so that chat is told at most once, and the notice stays
 // unread for the bot's inbox action.
+//
+// stop() starts nothing new, ends the send that is under way and the lookup
+// of the bots, and gives a promise that ends with the round (issue 147, as in
+// Codex since issue 103). The outcome of a send that was ended is uncertain.
+// The mailroom waits for that promise before it gives up the lease, so the
+// round writes only while the lease is its own.
 
 import { attemptCount, listUnread, markRead, recordAttempt } from '../core/notices.js';
 import { chatIdentity, currentFallback } from '../core/chats.js';
@@ -78,9 +84,10 @@ function roundLease(lease, generation) {
 // Every write runs in the round's commit, so after a takeover this round
 // writes nothing more and stops. generation is the round's own; startWaker
 // gives the one its round started under.
-export async function wakeDue(store, { lease, generation = lease.generation, bots, deliver, fallback, botFather, now, clock = Date.now, log = defaultLog } = {}) {
+export async function wakeDue(store, { lease, generation = lease.generation, bots, deliver, fallback, botFather, now, clock = Date.now, log = defaultLog, signal } = {}) {
   const round = roundLease(lease, generation);
   const done = [];
+  if (signal?.aborted) return done;
   let chats;
   try {
     chats = round.commit((db) => heldChats(db));
@@ -90,6 +97,7 @@ export async function wakeDue(store, { lease, generation = lease.generation, bot
   }
   for (const chat of chats) {
     for (;;) {
+      if (signal?.aborted) return done;
       let picked;
       try {
         picked = round.commit((db) => claimNext(db, chat, { at: now ?? clock(), fallback, botFather }));
@@ -112,6 +120,7 @@ export async function wakeDue(store, { lease, generation = lease.generation, bot
             chatId: isHomeKey(chat) ? null : chat,
             text: wrapNotice(notice, bot),
             path: target.path,
+            ...(signal ? { signal } : {}),
           })) ?? { outcome: 'uncertain' };
         } catch {
           result = { outcome: 'uncertain' };
@@ -140,19 +149,20 @@ export async function wakeDue(store, { lease, generation = lease.generation, bot
   return done;
 }
 
-export function startWaker({ store, lease, deliver, getBots, everyMs = 1000, fallback, botFather, log = defaultLog, onError } = {}) {
+export function startWaker({ store, lease, deliver, getBots, everyMs = 1000, fallback, botFather, gone, log = defaultLog, onError } = {}) {
   let stopped = false;
   let running = false;
+  let current = Promise.resolve();
+  const controller = new AbortController();
+  const { signal } = controller;
   const round = async () => {
-    if (stopped || running) return;
-    running = true;
     try {
       const generation = lease.generation; // the whole round's, from before getBots
-      const bots = await getBots();
+      const bots = await getBots({ signal });
       const own = roundLease(lease, generation);
-      if (bots && own.held()) {
-        own.commit((db) => syncHomes(db, bots));
-        await wakeDue(store, { lease, generation, bots, deliver, fallback, botFather, log });
+      if (bots && !signal.aborted && own.held()) {
+        own.commit((db) => syncHomes(db, bots, { gone }));
+        await wakeDue(store, { lease, generation, bots, deliver, fallback, botFather, log, signal });
       }
     } catch (error) {
       if (!lost(error)) {
@@ -166,13 +176,20 @@ export function startWaker({ store, lease, deliver, getBots, everyMs = 1000, fal
       running = false;
     }
   };
-  const timer = setInterval(round, everyMs);
+  const next = () => {
+    if (stopped || running) return;
+    running = true;
+    current = round();
+  };
+  const timer = setInterval(next, everyMs);
   timer.unref?.();
-  round();
+  next();
   return {
     stop() {
       stopped = true;
       clearInterval(timer);
+      controller.abort();
+      return current;
     },
   };
 }

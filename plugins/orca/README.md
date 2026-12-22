@@ -35,7 +35,8 @@ each other by Orca mail.
   is absent), with the addressee named. Accepted (exit 0, `ok: true`, a message id): the notice is read. Refused (a non-zero
   exit with `ok: false` and an error code) or not sent: it stays unread for the bot's `inbox`.
   Anything else: it stays unread and that chat is not told again. Wake-off notices wait for
-  `inbox`.
+  `inbox`. When the mailroom stops, a send that is under way is ended and its terminal closed;
+  without a result it counts as "anything else".
 - `lib/deliver.js`: the send, `orca orchestration send --to bot:<id> [--chat <id>] --type handoff
   --subject 'agent-msg notice' --body-file <file> --json`, typed into a terminal opened in the
   receiving bot's folder workspace. The notice text is only in the file.
@@ -46,7 +47,8 @@ each other by Orca mail.
 ## Which chat calls, and names
 
 - A chat receives notices under a name. An Orca bot's name is its folder name under
-  `~/.orca/bots/`. Only a bot that `orca worktree ps` lists as a bot home counts.
+  `~/.orca/bots/`. Only a bot that `orca worktree ps` lists as a bot home counts. A deleted bot's
+  named chats lose their names after about 10 minutes, and their notices go to the fallback.
 - The tool server takes the calling chat from its own `ORCA_AGENT_SESSION_ID` and looks it up
   with `orca worktree ps --json` and `orca bot chats --bot <id> --json`. The Home Chat is
   `<name>/home` without `whoami`. Another own chat of the bot names itself once with `whoami`,

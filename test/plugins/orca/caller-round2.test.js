@@ -132,7 +132,7 @@ for (const [what, fault] of AMBIGUOUS.filter(([w]) => ['the agent has no parentP
     const w = await serverWorld(t, fault);
     const chat = await w.serve(OWN_S);
     const set = await chat.call('whoami', { bot: 'kb', chat: 'review' });
-    assert.equal(set.isError, true, `not set: ${textOf(set)}`);
+    assert.notEqual(set.isError, true, `not set, and no error: ${textOf(set)}`);
     assert.equal(chatIdentity(w.store, OWN_S), null, 'no identity set');
 
     // As if it had taken kb/review earlier: it still cannot read now.

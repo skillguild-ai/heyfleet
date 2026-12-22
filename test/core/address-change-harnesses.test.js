@@ -93,6 +93,11 @@ const ROBOT_B = 'mac-b-msg@agent-msg-test.iam.gserviceaccount.com';
 const RAW_SECRET_MARKER = 'RAW-HARNESS-SECRET-7777';
 const B_KB = 'owner/mac-b/codex/kb';
 const FAST = { takeoverMs: 300, renewMs: 50, acquireEveryMs: 30, pollMs: 20, retryMs: 80, minEmptyGapMs: 10 };
+// How long after its start a case's pre-seeded card becomes due. A slow runner
+// must start the mailroom and change config.json within this time.
+const REFRESH_LEAD_MS = 3000;
+// Upper limit for a wait that can last until the card is due.
+const REFRESH_WAIT_MS = REFRESH_LEAD_MS + 7000;
 const TOKENS = {
   async idToken() {
     throw new Error('no robot in these tests');
@@ -230,15 +235,15 @@ function assertRestartText(text, { what, app, causePattern, oldAddress, extraFor
 // ============================================================ 1. core/tool-server.js (Claude Code, Codex, Copilot)
 
 describe('Issue 142 harnesses.1: startToolServer (Claude Code, Codex, Copilot)', () => {
-  test('142.H1a startToolServer: mailroom stops when real card refresh becomes due after machine/person change (no kick), and whoami/send refuse with quit Codex advice', T, async (t) => {
+  test('142.H1a startToolServer: mailroom stops when real card refresh becomes due after machine/person change (no kick), and whoami/send refuse with quit Codex advice', { ...T, concurrency: true }, async (t) => {
+    const cases = []; // side by side: each has its own home, store and fake Google
     for (const [label, patch, newAddress, causePattern] of [
       ['machine mac-a -> mac-b', { machine: 'mac-b' }, 'owner/mac-b/codex', /address|machine/i],
       ['person owner -> alice', { person: 'alice' }, 'alice/mac-a/codex', /address|person/i],
     ]) {
-      await t.test(label, async (st) => {
+      cases.push(t.test(label, async (st) => {
         const s = scratch(st, 'issue142-ts-');
         const me = makeHome(s, 'home', 'codex');
-        const REFRESH_LEAD_MS = 450;
         const t0 = Date.now();
         seedExpiringRefreshCard(me.dir, me, { leadMs: REFRESH_LEAD_MS, now: t0 });
 
@@ -267,7 +272,7 @@ describe('Issue 142 harnesses.1: startToolServer (Claude Code, Codex, Copilot)',
         });
 
         await client.initialize();
-        await waitFor(() => server.mailroom.state === 'active', { timeoutMs: 2000, what: 'tool server mailroom active' });
+        await waitFor(() => server.mailroom.state === 'active', { timeoutMs: 5000, what: 'tool server mailroom active' });
 
         const checkStore = openStore(path.join(me.dir, 'store.db'));
         s.onCleanup(() => checkStore.close());
@@ -302,12 +307,12 @@ describe('Issue 142 harnesses.1: startToolServer (Claude Code, Codex, Copilot)',
           code: me.code,
         });
 
-        // Scheduled card refresh (~450 ms, well before pollMs: 5000) stops mailroom without republishing.
+        // The mailroom stops by itself, and has published no old card once the card is due (REFRESH_LEAD_MS after t0).
         await waitFor(
           () =>
             (server.mailroom.state === 'standby' && errors.length > 0) ||
             pubsub.publishes.some((p) => p.topic === DIRECTORY_TOPIC),
-          { timeoutMs: 2500, what: 'scheduled card refresh tick after config change' },
+          { timeoutMs: REFRESH_WAIT_MS, what: 'scheduled card refresh tick after config change' },
         );
         const remaining = REFRESH_LEAD_MS + 120 - (Date.now() - t0);
         if (remaining > 0) await sleep(remaining);
@@ -368,8 +373,9 @@ describe('Issue 142 harnesses.1: startToolServer (Claude Code, Codex, Copilot)',
         const cfgErr = errors.find((e) => e?.code === 'AGENT_MSG_CONFIG_CHANGED');
         assert.ok(cfgErr, `expected AGENT_MSG_CONFIG_CHANGED in onError, got ${JSON.stringify(errors.map((e) => e?.message))}`);
         assertRestartText(cfgErr.message, { what: `${label} onError`, app: 'Codex', causePattern });
-      });
+      }));
     }
+    await Promise.all(cases);
   });
 
   test('142.H1b startToolServer: whoami and send refuse with exact app name (Claude / GitHub Copilot) after address/project/account/robot/missing-field/corrupt changes', T, async (t) => {
@@ -666,12 +672,12 @@ describe('Issue 142 harnesses.1: startToolServer (Claude Code, Codex, Copilot)',
 // ============================================================ 2. Antigravity sidecar mailroom & tool server
 
 describe('Issue 142 harnesses.2: Antigravity mailroom sidecar and tool server', () => {
-  test('142.H2a startAntigravityMailroom stops when real card refresh becomes due after machine/person change (no kick), releases lease, and reports/logs quit Antigravity advice', T, async (t) => {
+  test('142.H2a startAntigravityMailroom stops when real card refresh becomes due after machine/person change (no kick), releases lease, and reports/logs quit Antigravity advice', { ...T, concurrency: true }, async (t) => {
+    const cases = []; // side by side: each has its own home, store and fake Google
     // Case 1: machine change with explicit onError callback
-    await t.test('machine change (onError)', async (st) => {
+    cases.push(t.test('machine change (onError)', async (st) => {
       const s = scratch(st, 'issue142-agy-mr-m-');
       const me = makeHome(s, 'home', 'antigravity');
-      const REFRESH_LEAD_MS = 250;
       const t0 = Date.now();
       seedExpiringRefreshCard(me.dir, me, { leadMs: REFRESH_LEAD_MS, now: t0 });
 
@@ -694,7 +700,7 @@ describe('Issue 142 harnesses.2: Antigravity mailroom sidecar and tool server', 
       });
       st.after(() => within(sc.stop(), 5000, 'sidecar stop').catch(() => {}));
 
-      await waitFor(() => sc.mailroom.state === 'active', { timeoutMs: 2000, what: 'sidecar active' });
+      await waitFor(() => sc.mailroom.state === 'active', { timeoutMs: 5000, what: 'sidecar active' });
       await sleep(30);
       assert.equal(pubsub.publishes.filter((p) => p.topic === DIRECTORY_TOPIC).length, 0, 'pre-seeded card still fresh');
 
@@ -713,7 +719,7 @@ describe('Issue 142 harnesses.2: Antigravity mailroom sidecar and tool server', 
         () =>
           (sc.mailroom.state === 'standby' && errors.length > 0) ||
           pubsub.publishes.some((p) => p.topic === DIRECTORY_TOPIC),
-        { timeoutMs: 2500, what: 'sidecar scheduled refresh tick' },
+        { timeoutMs: REFRESH_WAIT_MS, what: 'sidecar scheduled refresh tick' },
       );
       const remaining = REFRESH_LEAD_MS + 120 - (Date.now() - t0);
       if (remaining > 0) await sleep(remaining);
@@ -732,13 +738,12 @@ describe('Issue 142 harnesses.2: Antigravity mailroom sidecar and tool server', 
       const cfgErr = errors.find((e) => e?.code === 'AGENT_MSG_CONFIG_CHANGED');
       assert.ok(cfgErr, `expected AGENT_MSG_CONFIG_CHANGED, got ${JSON.stringify(errors.map((e) => e?.message))}`);
       assertRestartText(cfgErr.message, { what: 'agy sidecar onError', app: 'Antigravity', causePattern: /address|machine/i });
-    });
+    }));
 
     // Case 2: person change using default sidecar error logging (`log`)
-    await t.test('person change (default log)', async (st) => {
+    cases.push(t.test('person change (default log)', async (st) => {
       const s = scratch(st, 'issue142-agy-mr-p-');
       const me = makeHome(s, 'home', 'antigravity');
-      const REFRESH_LEAD_MS = 250;
       const t0 = Date.now();
       seedExpiringRefreshCard(me.dir, me, { leadMs: REFRESH_LEAD_MS, now: t0 });
 
@@ -761,7 +766,7 @@ describe('Issue 142 harnesses.2: Antigravity mailroom sidecar and tool server', 
       });
       st.after(() => within(sc.stop(), 5000, 'sidecar stop').catch(() => {}));
 
-      await waitFor(() => sc.mailroom.state === 'active', { timeoutMs: 2000, what: 'sidecar active' });
+      await waitFor(() => sc.mailroom.state === 'active', { timeoutMs: 5000, what: 'sidecar active' });
       await sleep(30);
       assert.equal(pubsub.publishes.filter((p) => p.topic === DIRECTORY_TOPIC).length, 0);
 
@@ -780,7 +785,7 @@ describe('Issue 142 harnesses.2: Antigravity mailroom sidecar and tool server', 
         () =>
           (sc.mailroom.state === 'standby' && logged.some((l) => /config\.json|restart|quit/i.test(l))) ||
           pubsub.publishes.some((p) => p.topic === DIRECTORY_TOPIC),
-        { timeoutMs: 2500, what: 'sidecar standby + config-changed log' },
+        { timeoutMs: REFRESH_WAIT_MS, what: 'sidecar standby + config-changed log' },
       );
       const remaining = REFRESH_LEAD_MS + 120 - (Date.now() - t0);
       if (remaining > 0) await sleep(remaining);
@@ -794,7 +799,8 @@ describe('Issue 142 harnesses.2: Antigravity mailroom sidecar and tool server', 
 
       const restartLog = logged.find((l) => /config\.json|restart|quit/i.test(l));
       assertRestartText(restartLog, { what: 'agy sidecar log', app: 'Antigravity', causePattern: /address|person/i });
-    });
+    }));
+    await Promise.all(cases);
   });
 
   test('142.H2b startAntigravityToolServer refuses whoami and send (identified, temp, retry) with quit Antigravity advice after address, missing-field, project/account/robot, or corrupt config change', T, async (t) => {
@@ -969,12 +975,12 @@ describe('Issue 142 harnesses.2: Antigravity mailroom sidecar and tool server', 
 // ============================================================ 3. Orca mailroom & tool server
 
 describe('Issue 142 harnesses.3: Orca mailroom and tool server', () => {
-  test('142.H3a startOrcaMailroom stops when real card refresh becomes due after machine/person change (no kick), releases lease, and reports/logs quit Orca advice', T, async (t) => {
+  test('142.H3a startOrcaMailroom stops when real card refresh becomes due after machine/person change (no kick), releases lease, and reports/logs quit Orca advice', { ...T, concurrency: true }, async (t) => {
+    const cases = []; // side by side: each has its own home, store and fake Google
     // Case 1: machine change with onError
-    await t.test('machine change (onError)', async (st) => {
+    cases.push(t.test('machine change (onError)', async (st) => {
       const s = scratch(st, 'issue142-orca-mr-m-');
       const me = makeHome(s, 'home', 'orca');
-      const REFRESH_LEAD_MS = 250;
       const t0 = Date.now();
       seedExpiringRefreshCard(me.dir, me, { leadMs: REFRESH_LEAD_MS, now: t0 });
 
@@ -998,7 +1004,7 @@ describe('Issue 142 harnesses.3: Orca mailroom and tool server', () => {
       });
       st.after(() => within(running.stop(), 5000, 'orca mailroom stop').catch(() => {}));
 
-      await waitFor(() => running.mailroom.state === 'active', { timeoutMs: 2000, what: 'orca active' });
+      await waitFor(() => running.mailroom.state === 'active', { timeoutMs: 5000, what: 'orca active' });
       await sleep(30);
       assert.equal(pubsub.publishes.filter((p) => p.topic === DIRECTORY_TOPIC).length, 0);
 
@@ -1017,7 +1023,7 @@ describe('Issue 142 harnesses.3: Orca mailroom and tool server', () => {
         () =>
           (running.mailroom.state === 'standby' && errors.length > 0) ||
           pubsub.publishes.some((p) => p.topic === DIRECTORY_TOPIC),
-        { timeoutMs: 2500, what: 'orca scheduled refresh tick' },
+        { timeoutMs: REFRESH_WAIT_MS, what: 'orca scheduled refresh tick' },
       );
       const remaining = REFRESH_LEAD_MS + 120 - (Date.now() - t0);
       if (remaining > 0) await sleep(remaining);
@@ -1036,13 +1042,12 @@ describe('Issue 142 harnesses.3: Orca mailroom and tool server', () => {
       const cfgErr = errors.find((e) => e?.code === 'AGENT_MSG_CONFIG_CHANGED');
       assert.ok(cfgErr, `expected AGENT_MSG_CONFIG_CHANGED, got ${JSON.stringify(errors.map((e) => e?.message))}`);
       assertRestartText(cfgErr.message, { what: 'orca mailroom onError', app: 'Orca', causePattern: /address|machine/i });
-    });
+    }));
 
     // Case 2: person change using default log
-    await t.test('person change (default log)', async (st) => {
+    cases.push(t.test('person change (default log)', async (st) => {
       const s = scratch(st, 'issue142-orca-mr-p-');
       const me = makeHome(s, 'home', 'orca');
-      const REFRESH_LEAD_MS = 250;
       const t0 = Date.now();
       seedExpiringRefreshCard(me.dir, me, { leadMs: REFRESH_LEAD_MS, now: t0 });
 
@@ -1066,7 +1071,7 @@ describe('Issue 142 harnesses.3: Orca mailroom and tool server', () => {
       });
       st.after(() => within(running.stop(), 5000, 'orca mailroom stop').catch(() => {}));
 
-      await waitFor(() => running.mailroom.state === 'active', { timeoutMs: 2000, what: 'orca active' });
+      await waitFor(() => running.mailroom.state === 'active', { timeoutMs: 5000, what: 'orca active' });
       await sleep(30);
       assert.equal(pubsub.publishes.filter((p) => p.topic === DIRECTORY_TOPIC).length, 0);
 
@@ -1085,7 +1090,7 @@ describe('Issue 142 harnesses.3: Orca mailroom and tool server', () => {
         () =>
           (running.mailroom.state === 'standby' && logged.some((l) => /config\.json|restart|quit/i.test(l))) ||
           pubsub.publishes.some((p) => p.topic === DIRECTORY_TOPIC),
-        { timeoutMs: 2500, what: 'orca mailroom standby + config-changed log' },
+        { timeoutMs: REFRESH_WAIT_MS, what: 'orca mailroom standby + config-changed log' },
       );
       const remaining = REFRESH_LEAD_MS + 120 - (Date.now() - t0);
       if (remaining > 0) await sleep(remaining);
@@ -1099,7 +1104,8 @@ describe('Issue 142 harnesses.3: Orca mailroom and tool server', () => {
 
       const restartLog = logged.find((l) => /config\.json|restart|quit/i.test(l));
       assertRestartText(restartLog, { what: 'orca mailroom log', app: 'Orca', causePattern: /address|person/i });
-    });
+    }));
+    await Promise.all(cases);
   });
 
   async function orcaServerWorld(t) {

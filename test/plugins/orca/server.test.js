@@ -297,7 +297,7 @@ test('D3 no identity: no ORCA_AGENT_SESSION_ID, a chat id worktree ps does not s
       const w = await world(st, { seed: [{ n: 1, toBot: 'kb', body: 'for kb home' }] });
       const chat = await w.serve(env, opts);
       const who = await chat.call('whoami', { bot: 'kb' });
-      assert.equal(who.isError, true, `${what}: ${textOf(who)}`);
+      assert.notEqual(who.isError, true, `${what}: ${textOf(who)}`);
       assert.match(textOf(who), /no identity/i);
       assert.match(await chat.text('whoami', {}), /no identity/i);
       assert.match(await chat.text('inbox', {}), /no identity/i);

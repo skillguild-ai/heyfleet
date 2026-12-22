@@ -189,7 +189,8 @@ export function startWorker({
       }
       const proc = child;
       if (!proc) return;
-      proc.stdin.end();
+      // Its standard input stays open: a delivery that is under way still needs
+      // the answers to its open and close requests.
       proc.kill('SIGTERM');
       const killer = setTimeout(() => proc.kill('SIGKILL'), 6000);
       await exited;

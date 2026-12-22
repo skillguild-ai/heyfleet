@@ -11,6 +11,11 @@
 // `chats` table holds that pair under a fixed key per bot, orca-home:<bot>,
 // so the core's routing, claims and attempts work unchanged, and a new Home
 // Chat (`orca bot new-chat`) takes over the bot's unread home notices.
+//
+// A named chat holds its name only while its bot exists (issue 147): once the
+// bot is gone, the row goes, and a notice for that name reaches the fallback.
+// A home row comes back by itself; a named chat's row does not, so it goes
+// only after the bot was missing from many good lists in a row (botWatch).
 
 import fs from 'node:fs';
 import path from 'node:path';
@@ -19,6 +24,10 @@ import { HOME } from '../core/chats.js';
 
 export const HOME_KEY_PREFIX = 'orca-home:';
 const NAME = /^[a-z0-9-]{1,32}$/;
+// The mailroom reads a new list 30 s after the last good one, so 21 good
+// lists in a row span at least 10 minutes. Lists are counted, not time: a
+// sleeping Mac or a clock that jumps deletes nothing.
+export const GONE_AFTER_LISTS = 21;
 
 export const homeKey = (bot) => `${HOME_KEY_PREFIX}${bot}`;
 export const isHomeKey = (chat) => typeof chat === 'string' && chat.startsWith(HOME_KEY_PREFIX);
@@ -32,21 +41,50 @@ function botId(folder) {
   }
 }
 
-// The bots `orca worktree ps --json` lists as bot homes, by agent-msg name.
-export function orcaBots({ ps, home } = {}) {
-  const bots = new Map();
+// The bot homes `orca worktree ps --json` lists: agent-msg name to folder.
+function listedHomes({ ps, home }) {
+  const homes = new Map();
   const root = path.join(home, '.orca', 'bots');
   const rows = ps?.result?.worktrees;
-  if (!Array.isArray(rows)) return bots;
+  if (!Array.isArray(rows)) return homes;
   for (const row of rows) {
     if (row?.botHome !== true || typeof row.path !== 'string') continue;
     if (path.dirname(row.path) !== root) continue;
     const name = path.basename(row.path);
-    if (!NAME.test(name) || row.path !== path.join(root, name) || bots.has(name)) continue;
-    const id = botId(row.path);
-    if (id) bots.set(name, { name, id, path: row.path });
+    if (NAME.test(name) && row.path === path.join(root, name)) homes.set(name, row.path);
+  }
+  return homes;
+}
+
+// The bots of those homes whose bot.json gives an id, by agent-msg name.
+export function orcaBots({ ps, home } = {}) {
+  const bots = new Map();
+  for (const [name, folder] of listedHomes({ ps, home })) {
+    const id = botId(folder);
+    if (id) bots.set(name, { name, id, path: folder });
   }
   return bots;
+}
+
+// Which bots are really gone, in the memory of the running mailroom. saw()
+// takes one good list and the time just before it was asked for. gone() is
+// true for a bot in none of the last goneAfterLists good lists, and only when
+// all of those were asked for after the row was set: one short list never
+// takes the name of a new bot's chat. A bot home whose bot.json cannot be read
+// at that moment is listed all the same.
+export function botWatch({ goneAfterLists = GONE_AFTER_LISTS } = {}) {
+  const lastSeen = new Map(); // bot name -> number of the last list that had it
+  const askedAt = []; // of the last goneAfterLists lists, oldest first
+  let lists = 0;
+  return {
+    saw({ ps, home, at }) {
+      lists += 1;
+      askedAt.push(at);
+      if (askedAt.length > goneAfterLists) askedAt.shift();
+      for (const name of listedHomes({ ps, home }).keys()) lastSeen.set(name, lists);
+    },
+    gone: (bot, setAt) => setAt < askedAt[0] && lists - (lastSeen.get(bot) ?? 0) >= goneAfterLists,
+  };
 }
 
 function names(bots) {
@@ -55,13 +93,17 @@ function names(bots) {
 }
 
 // Each bot given holds <bot>/home under its home key; the home keys of bots
-// no longer given are removed. Named chats stay as they are.
-export function syncHomes(store, bots) {
+// no longer given are removed. A named chat stays, unless gone(bot, set_at)
+// says its bot is really gone.
+export function syncHomes(store, bots, { gone = () => false } = {}) {
   const wanted = new Set(names(bots).filter((name) => NAME.test(name)));
   inTransaction(store, () => {
-    const rows = store.db.prepare(`SELECT chat_id, bot FROM chats WHERE chat_id LIKE '${HOME_KEY_PREFIX}%'`).all();
+    const rows = store.db.prepare('SELECT chat_id, bot, set_at FROM chats').all();
     const drop = store.db.prepare('DELETE FROM chats WHERE chat_id = ?');
-    for (const row of rows) if (!wanted.has(row.bot) || row.chat_id !== homeKey(row.bot)) drop.run(row.chat_id);
+    for (const row of rows) {
+      const stale = isHomeKey(row.chat_id) ? !wanted.has(row.bot) || row.chat_id !== homeKey(row.bot) : gone(row.bot, row.set_at);
+      if (stale) drop.run(row.chat_id);
+    }
     for (const name of wanted) ensureHome(store, name);
   });
 }

@@ -9,8 +9,10 @@
 // worker can open and close terminals (Orca's host API), so this process asks
 // it, one JSON object per line on standard output, and reads its answers on
 // standard input (see worker.mjs). Nothing else goes to standard output; log
-// lines go to standard error. When standard input ends (the worker stopped),
-// the mailroom stops, releases the lease and the process exits.
+// lines go to standard error. When a pipe to the worker closes (it stopped),
+// the mailroom stops, releases the lease and the process exits. A delivery
+// that is under way is ended first (issue 147), within its STOP_MS, so the
+// lease is given up well inside the 5 s that main() allows.
 
 import fs from 'node:fs';
 import os from 'node:os';
@@ -22,7 +24,7 @@ import { idText } from '../core/friends.js';
 import { startMailroom } from '../core/mailroom.js';
 import { topicsReader } from '../core/pubsub.js';
 import { readFallback } from '../core/chats.js';
-import { orcaBots } from '../lib/bots.js';
+import { botWatch, orcaBots } from '../lib/bots.js';
 import { deliverMail } from '../lib/deliver.js';
 import { startWaker } from '../lib/waker.js';
 import { findOrca, orcaRunner } from '../lib/orca-cli.js';
@@ -48,6 +50,7 @@ export async function startOrcaMailroom({
   mailroom: mailroomOptions = {},
   wakeEveryMs = 1000,
   botsEveryMs = 30000,
+  goneAfterLists,
   deliverTimeoutMs = 60000,
   log = (line) => process.stderr.write(`${line}\n`),
 } = {}) {
@@ -89,14 +92,17 @@ export async function startOrcaMailroom({
   });
 
   // The Orca bots, read again every botsEveryMs; the last good list stays
-  // when a read fails.
+  // when a read fails. An answer without a list of worktrees is no list.
   let bots = null;
   let readAt = -Infinity;
-  const getBots = async () => {
-    if (Date.now() - readAt >= botsEveryMs) {
+  const watch = botWatch({ goneAfterLists });
+  const getBots = async ({ signal } = {}) => {
+    const at = Date.now();
+    if (at - readAt >= botsEveryMs) {
       try {
-        const ps = await orca(['worktree', 'ps']);
-        if (ps?.ok === true) {
+        const ps = await orca(['worktree', 'ps'], { signal });
+        if (ps?.ok === true && Array.isArray(ps.result?.worktrees)) {
+          watch.saw({ ps, home, at });
           bots = orcaBots({ ps, home });
           readAt = Date.now();
         }
@@ -109,14 +115,14 @@ export async function startOrcaMailroom({
 
   const deliver = (args) =>
     deliverMail({ ...args, orcaBin, dir: path.join(dir, 'mail'), openTerminal, closeTerminal, timeoutMs: deliverTimeoutMs });
-  const waker = startWaker({ store, lease: mailroom.lease, deliver, getBots, everyMs: wakeEveryMs, fallback, log });
+  const waker = startWaker({ store, lease: mailroom.lease, deliver, getBots, everyMs: wakeEveryMs, fallback, gone: watch.gone, log });
 
   let stopping = null;
   return {
     mailroom,
     stop() {
       stopping ??= (async () => {
-        waker.stop();
+        await waker.stop(); // its round writes under the lease and in the store
         await mailroom.stop();
         store.close();
       })();
@@ -126,9 +132,31 @@ export async function startOrcaMailroom({
 }
 
 // The worker's side of the line protocol: requests out on stdout, answers in on stdin.
+// When the worker or Orca dies, both pipes close and no answer can come any
+// more: a close request fails at once, and nothing is written. An open request
+// that was sent already stays without an answer, never a failure: its terminal
+// may be sending. whenClosed is told first of all, so that the waker is stopped
+// before the round goes on to a notice that can no longer be sent.
 function workerChannel(input, output) {
   let next = 1;
-  const waiting = new Map();
+  const waiting = new Map(); // id -> { op, resolve }
+  let closed = false;
+  let tellClosed = () => {};
+  const noWorker = { ok: false, error: 'the worker is gone' };
+  const onClosed = () => {
+    if (closed) return;
+    closed = true;
+    tellClosed();
+    for (const [id, { op, resolve }] of waiting) {
+      if (op !== 'close') continue;
+      waiting.delete(id);
+      resolve(noWorker);
+    }
+  };
+  input.once('end', onClosed);
+  input.once('close', onClosed);
+  output.once('close', onClosed);
+  output.on('error', onClosed); // EPIPE: without a listener it would end the process
   readline.createInterface({ input }).on('line', (line) => {
     let answer;
     try {
@@ -139,15 +167,23 @@ function workerChannel(input, output) {
     const pending = waiting.get(answer?.id);
     if (!pending) return;
     waiting.delete(answer.id);
-    pending(answer);
+    pending.resolve(answer);
   });
   const request = (message) =>
     new Promise((resolve) => {
+      if (closed) {
+        resolve(noWorker);
+        return;
+      }
       const id = next++;
-      waiting.set(id, resolve);
+      waiting.set(id, { op: message.op, resolve });
       output.write(`${JSON.stringify({ id, ...message })}\n`);
     });
   return {
+    whenClosed(fn) {
+      if (closed) fn();
+      else tellClosed = fn;
+    },
     async openTerminal({ path: where, title, command }) {
       const answer = await request({ op: 'open', path: where, title, command });
       // ok false: the worker opened nothing. ok true without an id: a
@@ -206,13 +242,27 @@ export async function main(deps = {}) {
       resolve();
     };
     input.once('end', onEnd);
+    channel.whenClosed?.(() => {
+      running.stop();
+      onEnd();
+    });
     if (deps.input === undefined) process.once('SIGTERM', onSig);
   });
   await quit;
-  await Promise.race([running.stop(), new Promise((resolve) => setTimeout(resolve, 5000).unref())]);
+  // This timer also keeps the process alive while it stops: with standard input
+  // ended, nothing else may, and it would exit with the lease still held.
+  let timer;
+  const limit = new Promise((resolve) => {
+    timer = setTimeout(resolve, 5000);
+  });
+  await Promise.race([running.stop(), limit]);
+  clearTimeout(timer);
 }
 
 if (import.meta.main) {
+  // A log line that nobody reads any more (the worker died) must not end the
+  // process before it has given up the lease.
+  process.stderr.on('error', () => {});
   main().then(
     () => process.exit(0),
     (error) => {

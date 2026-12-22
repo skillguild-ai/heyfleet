@@ -25,7 +25,13 @@
 // must not be blank.
 // The terminal this opened is closed in every case, bounded by the same
 // deadline (a close that does not answer in time is dropped); its files are
-// removed.
+// removed. Without them the command line cannot send any more: the shell finds
+// no place for its output files.
+//
+// signal: the mailroom stops (issue 147). The send is not waited for: a
+// result that is there is judged, else the outcome is uncertain, and its
+// terminal is closed. The terminal's id (when it is still opening) and the
+// close get STOP_MS together, so the mailroom can give up its lease in time.
 
 import fs from 'node:fs';
 import path from 'node:path';
@@ -33,6 +39,7 @@ import { randomBytes } from 'node:crypto';
 import { setTimeout as delay } from 'node:timers/promises';
 
 export const SUBJECT = 'agent-msg notice';
+export const STOP_MS = 2000;
 const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/;
 const SAFE_PATH = /^\/[^'\n\r\0]*$/;
 
@@ -69,8 +76,9 @@ export function judge(exit, out) {
 }
 
 const TIMED_OUT = Symbol('timed-out');
+const STOPPED = Symbol('stopped');
 
-function raceDeadline(promise, end) {
+function raceDeadline(promise, end, stopped) {
   const guarded = Promise.resolve(promise);
   guarded.catch(() => {});
   const left = end - Date.now();
@@ -80,7 +88,7 @@ function raceDeadline(promise, end) {
     timer = setTimeout(() => resolve(TIMED_OUT), left);
     timer.unref?.();
   });
-  return Promise.race([guarded, timeout]).finally(() => clearTimeout(timer));
+  return Promise.race(stopped ? [guarded, timeout, stopped] : [guarded, timeout]).finally(() => clearTimeout(timer));
 }
 
 export async function deliverMail({
@@ -94,11 +102,14 @@ export async function deliverMail({
   closeTerminal,
   timeoutMs = 60000,
   pollMs = 250,
+  signal,
 } = {}) {
   if (typeof botId !== 'string' || !UUID.test(botId)) return { outcome: 'failed' };
   if (chatId !== null && (typeof chatId !== 'string' || !UUID.test(chatId))) return { outcome: 'failed' };
   if (typeof text !== 'string' || text === '') return { outcome: 'failed' };
   if (![orcaBin, dir].every((p) => typeof p === 'string' && SAFE_PATH.test(p))) return { outcome: 'failed' };
+
+  if (signal?.aborted) return { outcome: 'failed' }; // nothing was sent
 
   const runDir = path.join(dir, randomBytes(8).toString('hex'));
   const files = {
@@ -110,6 +121,18 @@ export async function deliverMail({
   let createdDir = false;
   let terminalId = null;
   let end = 0;
+  let onAbort;
+  const stopped = signal && new Promise((resolve) => {
+    onAbort = () => resolve(STOPPED);
+    signal.addEventListener('abort', onAbort, { once: true });
+  });
+  // Waits for a promise until the deadline; a stop brings the deadline near.
+  const bounded = async (promise) => {
+    const first = await raceDeadline(promise, end, stopped);
+    if (first !== STOPPED) return first;
+    end = Math.min(end, Date.now() + STOP_MS);
+    return raceDeadline(promise, end);
+  };
   try {
     try {
       fs.mkdirSync(dir, { recursive: true, mode: 0o700 });
@@ -127,7 +150,7 @@ export async function deliverMail({
     end = Date.now() + timeoutMs;
     try {
       const opening = Promise.resolve(openTerminal({ path: where, title: 'agent-msg', command }));
-      const opened = await raceDeadline(opening, end);
+      const opened = await bounded(opening);
       if (opened === TIMED_OUT) {
         opening.then(
           (late) => {
@@ -158,13 +181,13 @@ export async function deliverMail({
         return judge(readExit(files.exit), readJson(files.out));
       }
       const left = end - Date.now();
-      if (left <= 0) return { outcome: 'uncertain' };
-      await delay(Math.min(pollMs, left));
+      if (left <= 0 || signal?.aborted) return { outcome: 'uncertain' };
+      await delay(Math.min(pollMs, left), undefined, { signal }).catch(() => {}); // a stop ends the pause
     }
   } finally {
     if (terminalId !== null) {
       try {
-        await raceDeadline(closeTerminal(terminalId), end);
+        await bounded(closeTerminal(terminalId));
       } catch {
         // closing is tidying; the outcome stands
       }
@@ -176,5 +199,6 @@ export async function deliverMail({
         // tidying only; the outcome stands
       }
     }
+    signal?.removeEventListener('abort', onAbort);
   }
 }
