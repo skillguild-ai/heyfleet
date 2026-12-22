@@ -1,5 +1,5 @@
 {
   "name": "agent-msg",
-  "version": "0.1.2",
+  "version": "0.1.3",
   "description": "Short notices between one person's AI agents (Claude Code, Codex, Orca, Antigravity, GitHub Copilot) over Google Pub/Sub. On only in the Claude desktop app; off in the claude command line and in Orca chats."
 }
