@@ -91,9 +91,10 @@ export function claimAnnouncements(store, { chat, fallback, botFather, now, cloc
   });
 }
 
-// Counted before the caller tries, so a crash between the attempt and the
-// record repeats it at most once. Per (message, receiving chat, channel); ''
-// when there is no receiving chat (the publisher's own counts).
+// Counted before the caller tries (in the same transaction as the claim for
+// wakes), so a crash after the send never causes a repeat. Per (message,
+// receiving chat, channel); '' when there is no receiving chat (the
+// publisher's own counts).
 export function recordAttempt(store, { messageId, chat = '', channel } = {}) {
   needText(messageId, 'messageId');
   needText(channel, 'channel');

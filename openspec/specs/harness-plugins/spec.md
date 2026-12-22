@@ -8,16 +8,21 @@ Defines how agent-msg ships and runs as a native plugin in each supported deskto
 
 ### Requirement: One native plugin per harness, no layer on another
 
-agent-msg SHALL ship as five native plugins, each installed with its harness's own command: Claude Code, Codex, Orca, Antigravity and GitHub Copilot. Each installed plugin SHALL carry its own copy of the shared core. It SHALL start from its own install folder, whatever the chat's working folder is.
+agent-msg SHALL ship as five native plugins, each installed with its harness's own command: Claude Code, Codex, Orca, Antigravity and GitHub Copilot. Each plugin SHALL carry its own copy of the shared core. It SHALL start from its own install folder, whatever the chat's working folder is. Copied installs (Codex and Antigravity) SHALL run without the repo checkout, while live-folder installs (Copilot from the local marketplace, Claude Code from a local folder marketplace, and Orca's tool server) SHALL run from a folder that stays in place.
 
 #### Scenario: Installed from the repo
 
-- **WHEN** the owner installs each plugin from skillguild-ai/agent-msg and opens a chat in an unrelated folder
+- **WHEN** the owner installs a copied plugin (Codex or Antigravity) from skillguild-ai/agent-msg and opens a chat in an unrelated folder
 - **THEN** the plugin SHALL start and find its core without the repo being checked out
+
+#### Scenario: Live-folder installs keep their folder
+
+- **WHEN** the owner installs GitHub Copilot from the local marketplace, installs Claude Code from a local folder marketplace, or registers Orca's tool server from a plugin folder
+- **THEN** the plugin SHALL start from that folder whatever the chat's working folder is, and that folder SHALL stay in place while the plugin is installed
 
 ### Requirement: Claude Code plugin in the desktop app only
 
-The Claude Code plugin SHALL work in Claude Code inside the Claude desktop app. It SHALL switch itself off (no tools, no hooks, no mailroom) when it finds it is running in the `claude` command line or inside an Orca chat (owner, 2026-12-18). The Codex plugin SHALL follow the same rule for the Codex command line where Codex lets it tell the difference.
+The Claude Code plugin SHALL work in Claude Code inside the Claude desktop app only. It SHALL switch itself off, with no tools, no hooks and no mailroom, when it finds it is running in the `claude` command line or inside an Orca chat (owner, 2026-12-18). Its PreToolUse hook SHALL deny `Read`, `Write`, `Edit`, `MultiEdit`, `NotebookEdit`, `Grep`, `Glob` and `Bash` calls targeting `~/.agent-msg`, telling the agent to use the agent-msg tools instead. The Codex plugin SHALL follow the same off rule inside an Orca chat and in the Codex command line where Codex lets it tell the difference.
 
 #### Scenario: Desktop
 
@@ -33,6 +38,11 @@ The Claude Code plugin SHALL work in Claude Code inside the Claude desktop app. 
 
 - **WHEN** the owner runs `claude` in a terminal with the plugin installed
 - **THEN** the plugin SHALL stay off
+
+#### Scenario: Deny access to ~/.agent-msg
+
+- **WHEN** a Claude Code desktop chat calls `Read`, `Write`, `Edit`, `MultiEdit`, `NotebookEdit`, `Grep` or `Glob` on a path or search folder inside `~/.agent-msg`, or `Bash` with a command naming `.agent-msg` as a path segment
+- **THEN** the plugin's PreToolUse hook SHALL deny the call and tell the agent to use the agent-msg tools instead
 
 ### Requirement: The Claude Code home chat keeps listening
 
@@ -55,7 +65,7 @@ A Claude Code chat that holds an identity SHALL be woken by the Stop hook's `asy
 
 ### Requirement: A stopped Claude Code home chat is reopened when the Mac is idle
 
-The owner said yes on 2026-12-20 (do it, only when nobody is using the Mac). The Orca plugin's worker SHALL, every 5 minutes while Orca runs, with no two passes at once, look for Claude Code desktop chats on this Mac that hold a name's `home` and whose listener has stopped: no live waiter is recorded and the chat's recorded Claude Code process is not alive, at two looks at least 60 s apart; a chat with no process recorded SHALL count as unknown and be skipped. It SHALL reopen a chat only when, checked again right before the reopen with nothing in between, the Claude app is running (it SHALL never start it), Claude is not the front app, and the Mac has had no keyboard or mouse input for at least 10 minutes; and only when the chat was not reopened or tried in the last hour, and the app's own record of it is the only match for its current ids, can be read, is not archived, and shows no turn cut short by the app quitting. A chat that fails a check SHALL be skipped and the pass SHALL go on to the next. It SHALL reopen at most one chat per pass, with the app's link `claude://code/continue?session=<the app's local id>` and nothing else: no prompt, no typing, no click. About 15 s after the reopen it SHALL put the screen back: hide Claude if it was hidden before, and bring back the app that was in front; but if keyboard or mouse input came after the reopen, it SHALL leave the screen as it is. The reopen itself SHALL cost no model turn: the reopened chat's waiter SHALL be armed by a SessionStart hook on `resume` and SHALL wake it only as a waiter armed by Stop does. A named chat, a chat with no identity, and a chat the owner archived or deleted SHALL never be reopened. design.md, "Reopening a stopped Claude Code home chat when the Mac is idle", gives how each check is made.
+The owner said yes on 2026-12-20 (do it, only when nobody is using the Mac). The Orca plugin's worker SHALL, every 5 minutes while Orca runs, with no two passes at once, look for Claude Code desktop chats on this Mac that hold a name's `home` and whose listener has stopped: no live waiter is recorded and the chat's recorded Claude Code process is not alive, at two looks at least 60 s apart. A chat with no process recorded SHALL count as unknown and be skipped. It SHALL reopen a chat only when, checked again right before the reopen with nothing in between, the Claude app is running (it SHALL never start it), Claude is not the front app, the Mac has had no keyboard or mouse input for at least 10 minutes, Claude's chat records lie under exactly one account folder, the system clock has not moved backwards and has not jumped more than 30 seconds since the attempt was recorded, the chat was not reopened or tried in the last hour, and the app's own record of it is the only match for its current ids, can be read, is not archived, and shows no turn cut short by the app quitting. A chat that fails a check while candidates are picked SHALL be skipped and the pass SHALL go on to the next; if a check fails during the last checks right before the reopen, the pass SHALL remove the attempt and end without trying another chat in that pass. It SHALL reopen at most one chat per pass, with the app's link `claude://code/continue?session=<the app's local id>` and nothing else: no prompt, no typing, no click. About 15 s after the reopen it SHALL put the screen back: hide Claude if it was hidden before, and bring back the app that was in front; if keyboard or mouse input came after the reopen, it SHALL leave the screen as it is. The reopen itself SHALL cost no model turn: the reopened chat's waiter SHALL be armed by a SessionStart hook on `resume` and SHALL wake it only as a waiter armed by Stop does. A named chat, a chat with no identity, and a chat the owner archived or deleted SHALL never be reopened. design.md, "Reopening a stopped Claude Code home chat when the Mac is idle", gives how each check is made.
 
 #### Scenario: Stopped home chat, nobody at the Mac
 
@@ -80,7 +90,7 @@ The owner said yes on 2026-12-20 (do it, only when nobody is using the Mac). The
 #### Scenario: Owner comes back just before the reopen
 
 - **WHEN** a pass has chosen the stopped chat holding `kb/home` after 12 idle minutes, and the owner moves the mouse while the pass records its attempt
-- **THEN** the pass SHALL NOT open the link, and SHALL remove that attempt
+- **THEN** the pass SHALL NOT open the link, SHALL remove that attempt, and SHALL end the pass
 
 #### Scenario: Owner comes back during the reopen
 
@@ -137,9 +147,24 @@ The owner said yes on 2026-12-20 (do it, only when nobody is using the Mac). The
 - **WHEN** the chat holding `kb/review` has stopped, and the Mac is idle
 - **THEN** it SHALL NOT be reopened
 
+#### Scenario: Zero or multiple account folders
+
+- **WHEN** Claude's chat records lie under zero account folders or more than one account/organization folder
+- **THEN** the pass SHALL NOT reopen any chat
+
+#### Scenario: Clock moved backwards or jumped over 30 seconds
+
+- **WHEN** the system clock moves backwards or jumps more than 30 seconds between recording the attempt and the last check before opening
+- **THEN** the pass SHALL NOT open the link, SHALL remove the attempt, and SHALL end the pass
+
+#### Scenario: Failure in last checks ends the pass
+
+- **WHEN** a candidate chat fails any check during the last checks right before opening the link, even if another stopped home chat exists
+- **THEN** the pass SHALL remove the attempt and end without trying the next chat in that pass
+
 ### Requirement: Codex plugin in the Codex app
 
-The Codex plugin SHALL give Codex chats in the Codex app the agent-msg tools and the next-turn hint. The Codex mailroom SHALL run in the plugin's tool server while a Codex chat is open. When a wake-on notice arrives and a chat of the app holds the routing's pick, the mailroom SHALL try to wake that chat by queueing one message to it with the app's own `codex queue` (owner, 2026-12-19). The message SHALL start with `agent-msg:`, give the unread count for the name and say to read them with the inbox tool, and SHALL carry no notice text. At most one queued wake per receiving chat SHALL be outstanding: none again for that chat until it calls inbox or 15 minutes have passed; a wake for another chat of the same name SHALL NOT wait for it. A queue that definitely failed while this mailroom still holds that lease generation SHALL count as not queued, be logged, and leave the notice unread for the next-turn hint. A queue whose outcome is unknown (a timeout) SHALL be logged and keep its claim, so that chat is told at most once; the notice SHALL stay unread for the next inbox call. When the mailroom loses the lease after claiming notices for a chat, before `codex queue` runs or while it is in flight, the old round SHALL log one line, write nothing more and stop; its claims, attempt and hold SHALL stay (for wake-on and wake-off notices alike), and those notices SHALL stay unread for that chat's inbox and be counted by a later hint. Wake-off notices SHALL get the next-turn hint only, in the chat the routing picks (subject to the lease-loss rule above).
+The Codex plugin SHALL give Codex chats in the Codex desktop app the agent-msg tools and the next-turn hint. It SHALL switch itself off, with no tools, no hooks and no mailroom, inside Orca (whenever any `ORCA_` environment variable is present) and in the standalone Codex command line where Codex lets it tell the difference. The Codex mailroom SHALL run in the plugin's tool server while a Codex chat is open. When a wake-on notice arrives and a chat of the app holds the routing's pick, the mailroom SHALL try to wake that chat by queueing one message to it with the app's own `codex queue` (owner, 2026-12-19). The message SHALL start with `agent-msg:`, give the unread count for the name and say to read them with the inbox tool, and SHALL carry no notice text. At most one queued wake per receiving chat SHALL be outstanding: none again for that chat until it calls `inbox` or 15 minutes have passed. A wake for another chat of the same name SHALL NOT wait for it. A queue that definitely failed while this mailroom is still active SHALL count as not queued, be logged in one line, and leave the notice unread and eligible for the next-turn hint. A queue whose outcome is uncertain — a timeout, termination by any signal, child output exceeding the output limit, or a stop when the app closes the tool server — SHALL be logged in one line; the chat SHALL be told at most once, that notice SHALL get no hint of its own, and it SHALL stay unread for the next `inbox` call and be counted by later hints. On a mailroom takeover before `codex queue` runs, nothing SHALL be sent, one line SHALL be logged, and the old round SHALL stop; on a takeover while `codex queue` is in flight, the wake may already have arrived, one line SHALL be logged, and the old round SHALL stop with no repeat and no separate hint; in both cases those notices (wake-on and wake-off alike) SHALL get no hint of their own, stay unread for that chat's `inbox`, and be counted by later hints. Wake-off notices SHALL get the next-turn hint only, in the chat the routing picks, subject to the takeover and uncertain-outcome rules above.
 
 #### Scenario: Notice for an open Codex chat
 
@@ -148,18 +173,38 @@ The Codex plugin SHALL give Codex chats in the Codex app the agent-msg tools and
 
 #### Scenario: Queue fails
 
-- **WHEN** a wake-on notice arrives for name `kb` on Codex and queueing the wake definitely fails (no bundled `codex`, a spawn error or a non-zero exit) while this mailroom still holds that lease generation
+- **WHEN** a wake-on notice arrives for name `kb` on Codex and queueing the wake definitely fails (no bundled `codex`, a spawn error or a non-zero exit) while this mailroom is still active
 - **THEN** one line SHALL be logged, the notice SHALL stay unread, and the chat SHALL show the hint at its next turn
 
 #### Scenario: Queue times out
 
 - **WHEN** a wake-on notice arrives for name `kb` on Codex and queueing the wake times out
-- **THEN** one line SHALL be logged, the chat SHALL get no hint for that notice, and the notice SHALL stay unread and show at the next inbox call
+- **THEN** one line SHALL be logged, the chat SHALL be told at most once and get no hint of its own for that notice, and the notice SHALL stay unread for the next `inbox` call and be counted by later hints
+
+#### Scenario: Queue outcome unknown on signal, output overflow or server close
+
+- **WHEN** `codex queue` is terminated by any signal, exceeds the child output limit, or is stopped because the app closed the tool server
+- **THEN** one line SHALL be logged, the chat SHALL be told at most once and get no hint of its own for that notice, and the notice SHALL stay unread for the next `inbox` call and be counted by later hints
 
 #### Scenario: No chat holds the name
 
 - **WHEN** a wake-on notice arrives for name `kb` on Codex, no chat holds `kb/home`, the fallback is `main`, and a chat holds `main/home`
 - **THEN** the chat holding `main/home` SHALL be woken as for its own notice, and no other chat SHALL be told
+
+#### Scenario: Inside Orca
+
+- **WHEN** an Orca chat that runs Codex underneath starts with the Codex plugin installed
+- **THEN** that chat SHALL have no agent-msg tools or hooks from the Codex plugin and SHALL NOT start a Codex mailroom
+
+#### Scenario: Command line
+
+- **WHEN** the owner runs a standalone `codex` command in a terminal with the plugin installed
+- **THEN** the plugin SHALL stay off where Codex's parent executable and transcript originator distinguish it from the desktop app (known limits: the app's bundled `codex` run by hand from a terminal, and a desktop chat resumed in a terminal)
+
+#### Scenario: Mailroom takeover before or during queue
+
+- **WHEN** another mailroom takes over after the active Codex mailroom picked notices for a chat, either before `codex queue` starts or while it is in flight
+- **THEN** before dispatch nothing SHALL be sent, and during dispatch the old round SHALL stop with no repeat and no separate hint; in both cases one line SHALL be logged, the old round SHALL write nothing more, and those notices SHALL get no hint of their own, stay unread for `inbox`, and be counted by later hints
 
 ### Requirement: Orca plugin is Orca's mailroom
 
@@ -202,7 +247,7 @@ The Orca plugin SHALL run the mailroom for the `orca` identity inside the Orca a
 
 ### Requirement: Antigravity plugin in the desktop app only
 
-The Antigravity plugin SHALL work in chats of Google's Antigravity desktop app (owner, 2026-12-19). Its mailroom SHALL run while the app runs, whether or not a chat is open. The plugin SHALL switch itself off (no tools, no hooks, no mailroom, nothing opened in the store) in the `agy` command line and inside Orca's Antigravity chats. A wake-on notice SHALL reach an idle chat it is for by the path design.md names after the spike of task 21, with no desktop notification. To identify the calling chat and keep a woken chat from waiting for the owner, the plugin's PreToolUse ticket hook SHALL act only on `whoami`, `send` and `inbox` of this plugin's own server (exact lazy `ServerName` and `ToolName`, or exact eager tool names), answering `auto_approve` with a one-time ticket in `overwrite` (honouring explicit user-configured rules, per Google's docs), and SHALL print nothing for `friends`, other servers or near names. Setup SHALL tell the owner once about allowing `friends` only and how to take that back, and the install ask to the owner SHALL state that the plugin approves its own three tools.
+The Antigravity plugin SHALL work in chats of Google's Antigravity desktop app only (owner, 2026-12-19). Its mailroom SHALL run while the app runs, whether or not a chat is open. The plugin SHALL switch itself off (no tools, no hooks, no mailroom, nothing opened in the store) whenever any `ORCA_` environment variable is set (including an empty one) and in the `agy` command line. A wake-on notice SHALL reach an idle chat it is for by the path design.md names after the spike of task 21, with no desktop notification. A lookup failure or a definite send failure SHALL leave the notice unread and eligible for the next-turn hint. When a wake send's outcome is uncertain — a timeout, termination by any signal, or child output exceeding the output limit — or a mailroom takeover happens during the send, one line SHALL be logged; the chat SHALL be told at most once, that notice SHALL get no hint of its own, and it SHALL stay unread for the next `inbox` call and be counted by later hints. On a takeover before the send, nothing SHALL be sent, and the notice SHALL stay unread for `inbox` and be counted by later hints. To identify the calling chat and keep a woken chat from waiting for the owner, the plugin's PreToolUse ticket hook SHALL act only on `whoami`, `send` and `inbox` of this plugin's own server (exact lazy `ServerName` and `ToolName`, or exact eager tool names), answering `auto_approve` with a one-time ticket in `overwrite` (honouring explicit user-configured rules, per Google's docs), and SHALL print nothing for `friends`, other servers or near names. Setup SHALL tell the owner once about allowing `friends` only and how to take that back, and the install ask to the owner SHALL state that the plugin approves its own three tools.
 
 #### Scenario: Desktop
 
@@ -221,7 +266,7 @@ The Antigravity plugin SHALL work in chats of Google's Antigravity desktop app (
 
 #### Scenario: Idle chat that cannot be woken
 
-- **WHEN** a wake-on notice arrives for name `kb` whose Antigravity chat is open and idle, and no wake path works for such a chat
+- **WHEN** a wake-on notice arrives for name `kb` whose Antigravity chat is open and idle, and no wake path works for such a chat (or lookup or the send fails definitely)
 - **THEN** no turn SHALL start, and the chat SHALL get the hint at its next turn
 
 #### Scenario: Closed chat
@@ -229,9 +274,19 @@ The Antigravity plugin SHALL work in chats of Google's Antigravity desktop app (
 - **WHEN** a wake-on notice arrives for name `kb` whose recorded Antigravity chat has been closed while the app runs
 - **THEN** no turn SHALL start in that chat, and the notice SHALL stay unread for `kb`
 
+#### Scenario: PreToolUse ticket hook scope and setup notice
+
+- **WHEN** the Antigravity PreToolUse hook sees `call_mcp_tool` for this server's `whoami`, `send` or `inbox` (exact lazy `ServerName` and `ToolName`, or exact eager names) versus `friends`, another server, or a near name
+- **THEN** it SHALL answer `auto_approve` with a one-time ticket in `overwrite` (honouring explicit user-configured rules) only for those three tools and print nothing for every other call; setup SHALL tell the owner about allowing `friends` only and how to take it back, and the install ask SHALL state that the plugin approves its own three tools
+
+#### Scenario: Send outcome unknown
+
+- **WHEN** `agentapi send-message` times out, is terminated by any signal, or exceeds the child output limit, or a takeover happens during the send
+- **THEN** one line SHALL be logged, the chat SHALL be told at most once and get no hint of its own for that notice, and the notice SHALL stay unread for the next `inbox` call and be counted by later hints
+
 #### Scenario: Inside Orca
 
-- **WHEN** an Orca chat that runs Antigravity underneath starts with the Antigravity plugin installed
+- **WHEN** an Orca chat that runs Antigravity underneath starts with any `ORCA_` environment variable set
 - **THEN** that chat SHALL have no agent-msg tools or hooks from the Antigravity plugin, and SHALL NOT start an Antigravity mailroom
 
 #### Scenario: Command line
@@ -241,27 +296,32 @@ The Antigravity plugin SHALL work in chats of Google's Antigravity desktop app (
 
 ### Requirement: Copilot plugin in the desktop app only
 
-The GitHub Copilot plugin SHALL work in chats of the GitHub Copilot desktop app only (owner, 2026-12-20). It SHALL switch itself off (no tools, no hooks, no mailroom, nothing opened in the store) when any `ORCA_` environment variable is present (including an empty one) and in the `copilot` command line. Its mailroom SHALL run in the plugin's tool server of a loaded desktop app chat, under the lease. To identify the calling chat and keep a woken chat from waiting at an approval card, the plugin's `permissionRequest` hook SHALL answer `allow` only for `whoami`, `send` and `inbox` of this plugin's own server (never `friends`, other servers or near names), and its `preToolUse` hook SHALL add a one-time ticket for the calling chat's `sessionId` to those same three tools, replacing any `chat_ticket` the caller passed. Setup and the install ask to the owner SHALL state that the plugin allows its own three tools and leaves `friends` to the app's own approval setting: a card in a chat that asks for approval, none in a chat set to approve everything (the plugin does not force a card). When a wake-on notice arrives and a chat holds the routing's pick while the app is open and a tool server holds the lease, the mailroom SHALL try to wake that chat by running `/Applications/GitHub Copilot.app/Contents/MacOS/github session send <chat id> <fixed line>` with no shell and a time limit, as the Codex plugin runs `codex queue`, only if at least one due wake-on notice is newly claimed for that chat. The fixed line SHALL start with `agent-msg:`, give the unread count for the name, say it comes from the plugin and not the user, and say to read them with the inbox tool, and SHALL carry no notice text. At most one wake per receiving chat SHALL be outstanding: none again for that chat until it calls `inbox` or 15 minutes have passed; a wake for another chat of the same name SHALL NOT wait for it. A send that definitely failed (missing or wrong app executable, spawn error, or exit not 0, for example an archived chat answering "not found") SHALL be logged in one line and, while this process still holds the lease, release only this wake's new claims and its hold, leaving the notice unread for the chat's next turn (`sessionStart` hint if resumed) or its inbox. A send that times out SHALL be logged in one line and keep its claims, so that chat is told at most once, while the notice stays unread for the next inbox call. A process that loses the lease after claiming notices for a chat (before dispatch or while a send is in flight) SHALL log one line and stop at once without spawning a send and without writing to the store (its claims, attempt and hold stay, for wake-on and wake-off notices alike; those notices stay unread for that chat's inbox and are counted by a later hint). Wake-off notices SHALL NOT start a turn and SHALL stay unread for the chat's next session start or its inbox. No desktop notification SHALL be shown.
+The GitHub Copilot plugin SHALL work in chats of the GitHub Copilot desktop app only (owner, 2026-12-20). It SHALL switch itself off (no tools, no hooks, no mailroom, nothing opened in the store) when any `ORCA_` environment variable is present (including an empty one) and in the `copilot` command line. Its mailroom SHALL run in the plugin's tool server of a loaded desktop app chat. To identify the calling chat and keep a woken chat from waiting at an approval card, calling `whoami`, `send` or `inbox` of this plugin's own server SHALL need no approval card (through the plugin's `permissionRequest` hook answering `allow` only for those three tools, never `friends`, other servers or near names), and the `preToolUse` hook SHALL add a one-time ticket for the calling chat's `sessionId` to those same three tools, replacing any `chat_ticket` the caller passed. Setup and the install ask to the owner SHALL state that the plugin allows its own three tools and leaves `friends` to the app's own approval setting: an approval card in a chat that asks for approval, and no card in a chat set to approve everything, without the plugin forcing a card. When a wake-on notice arrives and a chat holds the routing's pick while the app is open and a loaded chat's tool server runs the mailroom, the mailroom SHALL try to wake that chat by running `/Applications/GitHub Copilot.app/Contents/MacOS/github session send <chat id> <fixed line>` with no shell and a time limit, as the Codex plugin runs `codex queue`, only if at least one due wake-on notice has not yet been announced in that chat. The fixed line SHALL start with `agent-msg:`, give the unread count for the name, say it comes from the plugin and not the user, and say to read them with the inbox tool, and SHALL carry no notice text. At most one wake per receiving chat SHALL be outstanding: none again for that chat until it calls `inbox` or 15 minutes have passed. A wake for another chat of the same name SHALL NOT wait for it. A send that definitely failed (missing or wrong app executable, spawn error, or exit not 0, for example an archived chat answering "not found") while this mailroom is still active SHALL be logged in one line and leave the notice unread and eligible for the chat's next session start (`sessionStart` hint if resumed) or its `inbox`. A send whose outcome is uncertain — a timeout, termination by any signal, child output exceeding the output limit, or a stop when the app closes the tool server — SHALL be logged in one line; the chat SHALL be told at most once, that notice SHALL get no hint of its own, and it SHALL stay unread for the next `inbox` call and be counted by later hints. On a mailroom takeover before dispatch, nothing SHALL be sent, one line SHALL be logged, and the old round SHALL stop without writing; on a takeover while a send is in flight, the wake may already have arrived, one line SHALL be logged, and the old round SHALL stop without writing, with no repeat and no separate hint; in both cases those notices (wake-on and wake-off alike) SHALL get no hint of their own, stay unread for that chat's `inbox`, and be counted by later hints. Wake-off notices SHALL NOT start a turn and SHALL stay unread for the chat's next session start or its `inbox` (subject to the takeover and uncertain-outcome rules above). No desktop notification SHALL be shown.
 
 #### Scenario: Desktop
 
 - **WHEN** the owner sends the first message in a chat of the GitHub Copilot desktop app (opening the chat alone starts no tool server)
-- **THEN** the plugin's tools, hooks and skill SHALL load in that chat, and calling `whoami`, `send` or `inbox` SHALL need no approval card (through the `permissionRequest` allow for agent-msg's own three tools only), while `friends` and other servers' tools SHALL follow the chat's own approval setting in the app: an approval card in a chat that asks for approval, and no card in a chat set to approve everything
+- **THEN** the plugin's tools, hooks and skill SHALL load in that chat, calling `whoami`, `send` or `inbox` SHALL need no approval card (through `permissionRequest` allow and `preToolUse` replacing any caller-passed `chat_ticket` with a one-time ticket for `sessionId`), and `friends` and other servers' tools SHALL follow the chat's own approval setting: an approval card in a chat that asks for approval, and no card in a chat set to approve everything, without the plugin forcing a card
 
 #### Scenario: Notice for an idle chat
 
-- **WHEN** a wake-on notice arrives for name `kb` on Copilot while the app is open, at least one loaded chat's tool server holds the mailroom lease, an idle chat holds `kb/home` (whether loaded or unloaded) with no wake currently held for it, the notice has not yet been announced in that chat, and no backlog of earlier wakes blocks the waker
+- **WHEN** a wake-on notice arrives for name `kb` on Copilot while the app is open, at least one loaded chat's tool server runs the mailroom, an idle chat holds `kb/home` (whether loaded or unloaded) with no earlier wake still outstanding for it, the notice has not yet been announced in that chat, and no backlog of earlier wakes blocks the waker
 - **THEN** within one minute the mailroom SHALL run `/Applications/GitHub Copilot.app/Contents/MacOS/github session send <chat id> <fixed line>` with no shell and a time limit, carrying only the fixed `agent-msg:` line with the unread count and never the notice text
 
 #### Scenario: Send fails
 
-- **WHEN** a wake-on notice arrives for name `kb` on Copilot and `github session send` definitely fails (for example exits non-zero on an archived chat with "not found", or a spawn error) while this mailroom still holds the lease
-- **THEN** one line SHALL be logged, this wake's new claims and hold SHALL be released, and the notice SHALL stay unread for the chat's next turn or its inbox
+- **WHEN** a wake-on notice arrives for name `kb` on Copilot and `github session send` definitely fails (for example exits non-zero on an archived chat with "not found", or a spawn error) while this mailroom is still active
+- **THEN** one line SHALL be logged, and the notice SHALL stay unread and eligible for the chat's next session start or its `inbox`
 
 #### Scenario: Send times out
 
 - **WHEN** a wake-on notice arrives for name `kb` on Copilot and `github session send` times out
-- **THEN** one line SHALL be logged, this wake's claims SHALL stay so that chat is told at most once, and the notice SHALL stay unread and show at the chat's next inbox call
+- **THEN** one line SHALL be logged, the chat SHALL be told at most once and get no hint of its own for that notice, and the notice SHALL stay unread for the next `inbox` call and be counted by later hints
+
+#### Scenario: Send outcome unknown on signal, output overflow or server close
+
+- **WHEN** `github session send` is terminated by any signal, exceeds the child output limit, or is stopped because the app closed the tool server
+- **THEN** one line SHALL be logged, the chat SHALL be told at most once and get no hint of its own for that notice, and the notice SHALL stay unread for the next `inbox` call and be counted by later hints
 
 #### Scenario: App not running
 
@@ -270,8 +330,13 @@ The GitHub Copilot plugin SHALL work in chats of the GitHub Copilot desktop app 
 
 #### Scenario: No chat holds the name
 
-- **WHEN** a wake-on notice arrives for name `kb` on Copilot while the app is open and a loaded chat's tool server holds the mailroom lease, no chat holds `kb/home`, the fallback is `main`, a chat holds `main/home` with no wake currently held for it, the notice has not yet been announced in it, and no backlog of earlier wakes blocks the waker
+- **WHEN** a wake-on notice arrives for name `kb` on Copilot while the app is open and a loaded chat's tool server runs the mailroom, no chat holds `kb/home`, the fallback is `main`, a chat holds `main/home` with no earlier wake still outstanding for it, the notice has not yet been announced in it, and no backlog of earlier wakes blocks the waker
 - **THEN** within one minute the mailroom SHALL attempt to wake the chat holding `main/home` as for its own notice (and if that stored chat is closed or archived, the attempt fails as in Send fails), and no other chat SHALL be told
+
+#### Scenario: Mailroom takeover before or during send
+
+- **WHEN** another mailroom takes over after the active Copilot mailroom picked notices for a chat, either before `github session send` starts or while it is in flight
+- **THEN** before dispatch nothing SHALL be sent, and during dispatch the old round SHALL stop with no repeat and no separate hint; in both cases one line SHALL be logged, the old round SHALL write nothing more, and those notices SHALL get no hint of their own, stay unread for `inbox`, and be counted by later hints
 
 #### Scenario: Inside Orca
 
@@ -285,12 +350,17 @@ The GitHub Copilot plugin SHALL work in chats of the GitHub Copilot desktop app 
 
 ### Requirement: The same tools everywhere
 
-In Claude Code, Codex, Antigravity and GitHub Copilot the plugin SHALL give these tools: `whoami` (own address and friend code; with a name, given as `name` or by its older alias `bot`, and an optional chat name, sets the chat's identity), `send` (to, body, wake, lifetime, reply-to, and `from` for a chat with no identity), `inbox` (read the calling chat's unread notices), and `friends` (list; add with a whole code the owner gives; remove; confirm a friend's new keys). Orca bots SHALL get the same actions in the way design.md says. The results SHALL be the same in every harness.
+In Claude Code, Codex, Antigravity and GitHub Copilot the plugin SHALL give four tools. `whoami` SHALL return the own address and friend code, and when given a name (`name` or its older alias `bot`, with an optional `chat` name) SHALL set the chat's identity. `send` SHALL take `to`, `body`, `wake`, `lifetime` (1 to 604800 seconds), `reply_to`, `retry`, and `from` for a chat with no identity. `inbox` SHALL read the calling chat's unread notices. `friends` SHALL support `list`, `add` with a whole friend code the owner gives, `remove`, and `confirm` for a friend's new keys. Orca bots SHALL get the same actions in the way design.md says. The results SHALL be the same in every harness, except that in Codex `whoami` with a name and `inbox` SHALL append Codex's hook-trust sentence when the plugin's hooks did not run in that chat.
 
 #### Scenario: Claude Code to Codex
 
 - **WHEN** a Claude Code agent sends "tests pass, see PR #4" to `owner/mac-mini/codex/kb`
 - **THEN** the Codex chat holding `kb/home` SHALL read that exact text with `inbox`
+
+#### Scenario: Codex adds hook-trust advice when hooks did not run
+
+- **WHEN** a Codex chat calls `whoami` with a name or `inbox` without a hook ticket
+- **THEN** the result SHALL report no identity and SHALL append Codex's sentence telling the user to trust the hooks in Settings > Hooks in the Codex app
 
 ### Requirement: A skill that teaches the habit
 
@@ -303,7 +373,7 @@ Each plugin SHALL include a skill. A persistent chat calls `whoami` with its nam
 
 ### Requirement: A chat with no identity is asked once
 
-At the first agent-msg use in a chat with no identity, the skill SHALL tell the agent to ask its user one question, once per chat: should this chat receive notices? Yes: it takes a name with `whoami` (in a project, the folder's name made to fit the name rule is suggested) and is persistent. No: it is temporary and only sends, with a reply-to. Where the agent's own instructions already say which it is, it SHALL follow them without asking.
+At the first agent-msg use in a chat with no identity, the skill SHALL tell the agent to ask its user one question, once per chat: should this chat receive notices? Yes: it takes a name with `whoami` (in a project, the folder's name made to fit the name rule is suggested) and is persistent. No: it is temporary and only sends, with a reply-to; the agent SHALL ask once for a reply-to address unless one was already given, SHALL never make one up, and SHALL refuse to send without one. Where the agent's own instructions already say which it is, it SHALL follow them without asking.
 
 #### Scenario: First use in a project
 
@@ -323,7 +393,7 @@ At the first agent-msg use in a chat with no identity, the skill SHALL tell the 
 #### Scenario: No
 
 - **WHEN** the user answers no, and later asks for another notice in the same chat
-- **THEN** the agent SHALL NOT call `whoami` with a name, SHALL send with `from` and a reply-to, and SHALL NOT ask the question again in that chat
+- **THEN** the agent SHALL NOT call `whoami` with a name, SHALL ask once for a reply-to address if not already given (never making one up and refusing to send without one), SHALL send with `from` and that reply-to, and SHALL NOT ask the persistence question again in that chat
 
 #### Scenario: A second Orca chat
 
@@ -351,7 +421,7 @@ What a user or an agent reads from agent-msg (the skill, tool descriptions and p
 
 ### Requirement: The fallback is chosen at setup
 
-Setup SHALL ask once per machine and harness which name receives notices that match no one, offering `main`, and record it in `config.json` as `fallback`. `--fallback <name>` (or the older `--bot-father`) SHALL give it without asking. An older `botFather` key SHALL be read when `fallback` is absent. A later run SHALL keep the recorded one without asking, unless `--fallback` names another. The owner's machines use `bot-father`.
+Setup SHALL ask once per machine and harness which name receives notices that match no one, offering `main`, and record it in `config.json` as `fallback`. `--fallback <name>` (or the older `--bot-father`) SHALL give it without asking. An older `botFather` key SHALL be read when `fallback` is absent. A later run SHALL keep the recorded one without asking, unless `--fallback` names another.
 
 #### Scenario: First setup in a terminal
 
@@ -370,9 +440,24 @@ Setup SHALL ask once per machine and harness which name receives notices that ma
 
 ### Requirement: Setup and doctor
 
-A setup command SHALL do the owner's one-time setup per machine and harness: check Node 26 and gcloud, make the keys, create the two subscriptions, record the fallback, publish the card, and print the friend code. Setup SHALL write nothing until every check passes. A `doctor` command SHALL report in plain words what is missing or wrong, including a subscription that expired or has the wrong filter. A `rotate` command (`agent-msg rotate --harness <h>`) SHALL replace an identity's keys while keeping its identity id and inbox, queue a `rotate` notice for each current friend, and publish the new card; it is owner-only like setup, with no agent tool.
+A setup command (`agent-msg setup`) SHALL do the owner's one-time setup per machine and harness: check Node 26, gcloud and prerequisites, make the keys, create the two subscriptions on existing topics without creating topics, record the fallback, publish the card, and print the friend code. Setup SHALL write nothing until every check passes. A `doctor` command (`agent-msg doctor`) SHALL report in plain words what is missing or wrong, failing and exiting 1 when a subscription is missing (for example expired) or has the wrong filter, while an inactive mailroom alone SHALL pass. For Codex, `doctor` SHALL report `trusted (2 hooks)` when both hooks are enabled and trusted, SHALL fail when a readable non-empty hook selection misses either hook or has a disabled or untrusted hook, and SHALL report `not known` without failing when the hook selection is empty, unreadable, timed out, or the bundled Codex app binary is unavailable. A `rotate` command (`agent-msg rotate --harness <h>`) SHALL replace an identity's keys while keeping its identity id and inbox, queue a `rotate` notice for each current friend, and publish the new card; it is owner-only like setup, with no agent tool.
 
 #### Scenario: Doctor on a healthy machine
 
-- **WHEN** the owner runs `doctor` after setup
-- **THEN** it SHALL report the identity, the friend code, the two subscriptions, the fallback, the active mailroom and "ok"
+- **WHEN** the owner runs `doctor` after setup on a healthy machine (whether the mailroom is currently running or not)
+- **THEN** it SHALL report the identity, the friend code, the two subscriptions, the fallback, the mailroom status (`running` or `not running`) and "ok", and exit 0
+
+#### Scenario: Doctor flags missing or wrong subscription
+
+- **WHEN** a subscription has expired or is missing, or has the wrong filter or topic, and the owner runs `doctor`
+- **THEN** `doctor` SHALL report the subscription problem in plain words and exit 1
+
+#### Scenario: Codex hooks not trusted
+
+- **WHEN** the owner runs `agent-msg doctor --harness codex` and the bundled Codex app returns a readable non-empty agent-msg hook selection missing either hook or containing a disabled or untrusted hook
+- **THEN** `doctor` SHALL fail the `hooks` check, tell the owner to switch on and trust both hooks in Settings > Hooks in the Codex app, and exit 1
+
+#### Scenario: Codex hooks not known
+
+- **WHEN** the owner runs `agent-msg doctor --harness codex` and the hook query returns zero matching hooks, times out, cannot be read, or the bundled Codex binary is unavailable
+- **THEN** `doctor` SHALL report `not known` for `hooks` and SHALL NOT fail the check on that account

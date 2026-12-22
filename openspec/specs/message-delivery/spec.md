@@ -26,7 +26,7 @@ Every card, hello, accept, rotate and notice SHALL travel through Google Cloud P
 
 ### Requirement: Each identity has a lasting inbox in Google
 
-Setup SHALL create, with the owner's Google login, two subscriptions per identity that never expire: an inbox on `messages` filtered on that identity's id, and a reader on `directory`. Setup SHALL check existing subscriptions and their filters, and reuse them when they match. Publishing and pulling SHALL work with either a robot account or a personal account that has publish and subscribe rights.
+Setup SHALL create, with the owner's Google login, two subscriptions per identity that never expire: an inbox on the messages topic (`messages` by default) filtered on that identity's id, and a reader on the directory topic (`directory` by default). Both topics SHALL already exist before setup runs, and setup SHALL NOT create them. Setup SHALL check existing subscriptions and their filters, and reuse them when they match. Publishing and pulling SHALL work with either a robot account or a personal account that has publish and subscribe rights.
 
 #### Scenario: Idle for two months
 
@@ -111,7 +111,7 @@ A chat with no identity is a temporary chat. Whether the calling chat has an ide
 
 ### Requirement: Routing on the receiving side
 
-The receiving mailroom SHALL pick the chat that a notice is for from the identities set up on that harness and machine: the chat holding the name and chat name the notice is for; if no chat name is given or nobody holds it, the chat holding the name's `home`; if nobody holds that either, the chat holding the `home` of that identity's fallback, the name setup records (`main` by default; `bot-father` on the owner's machines), with the original addressee shown. If no chat holds that either, the notice SHALL stay unread and the mailroom SHALL log one line when it stores it; it SHALL be delivered when a chat later takes that name or the fallback. A chat that is set up but closed still owns its notices. The pick SHALL be made again each time the notice is announced and each time it is read, inside the read's transaction, so a chat that sets its identity later gets the notices still unread for it: that chat SHALL get its own hint and wake (an earlier attempt for another chat does not count for it), and the chat the notice was picked for before SHALL no longer read it. Counting, claiming, holding and releasing wakes SHALL be per receiving chat, not per name, in every harness.
+The receiving mailroom SHALL pick the chat that a notice is for from the identities set up on that harness and machine: the chat holding the name and chat name the notice is for; if no chat name is given or nobody holds it, the chat holding the name's `home`; if nobody holds that either, the chat holding the `home` of that identity's fallback, the name setup records (`main` by default), with the original addressee shown. If no chat holds that either, the notice SHALL stay unread and the mailroom SHALL log one line when it stores it; it SHALL be delivered when a chat later takes that name or the fallback. A chat that is set up but closed still owns its notices. The pick SHALL be made again each time the notice is announced and each time it is read, so a chat that sets its identity later gets the notices still unread for it: that chat SHALL get its own hint and wake (an earlier attempt for another chat does not count for it), and the chat the notice was picked for before SHALL no longer read it. Counting, claiming, holding and releasing wakes SHALL be per receiving chat, not per name, in every harness.
 
 #### Scenario: Named chat
 
@@ -169,16 +169,26 @@ Each plugin SHALL tell and wake the chat a notice is for in its harness's own wa
 
 ### Requirement: The sender learns what happened
 
-`send` SHALL return one of: "published" (Google accepted it), "not sent" (refused before publishing: offline, not friends, too long, no reply-to), or "outcome unknown" (the connection broke after the request went out). A retry SHALL reuse the same message id. "Published" SHALL mean only that Google accepted the notice. A "published" result SHALL also say how the receiver's harness is told, taken from the result texts in design.md, which follow the wake table: for wake on, a wake that harness tries, with the notice left unread for the chat's next turn or inbox if the wake does not come. It SHALL NOT promise a turn, and SHALL NOT promise only a next-turn hint where that harness tries a wake.
+`send` SHALL accept `lifetime` (an integer from 1 to 604800 seconds, default 604800) and `retry` (the message id of an earlier send, which SHALL reuse the same message id). `send` SHALL return one of three outcomes: "published" when Google accepted the notice; "not sent" when refused before publishing because the sender is offline, not friends, the body is too long, no reply-to was given, or the lifetime is outside 1 to 604800 seconds; or "outcome unknown" when the connection broke after the request went out or no result came within 10 seconds, in which case the notice may still go out. "Published" SHALL mean only that Google accepted the notice. A "published" result SHALL also say how the receiver's harness is told, taken from the result texts in design.md, which follow the wake table: for wake on, the wake that harness tries, with the notice left unread for the chat's next turn, next session start, or inbox (as that harness's row in design.md says) if the wake does not come. It SHALL NOT promise a turn, and SHALL NOT promise only a next-turn hint where that harness tries a wake.
 
 #### Scenario: Send to Codex, wake on
 
 - **WHEN** a Claude Code agent sends a notice with wake on to a name on Codex
 - **THEN** `send` SHALL return "published; Codex tries to wake the receiving chat while the app is open; if it does not wake, the notice stays unread for that chat's next turn or inbox"
 
+#### Scenario: No result within 10 seconds and retry
+
+- **WHEN** `send` receives no result from the mailroom within 10 seconds
+- **THEN** `send` SHALL return "outcome unknown" with the message id (the notice may still go out), and calling `send` with `retry` set to that id SHALL reuse the same message id
+
+#### Scenario: Lifetime outside allowed range
+
+- **WHEN** an agent calls `send` with a `lifetime` below 1 second, above 604800 seconds, or not an integer
+- **THEN** `send` SHALL return "not sent" stating that lifetime must be 1 to 604800 seconds
+
 ### Requirement: Chats are told by a fixed hint, as the wake table says
 
-A notice SHALL reach a chat as unread mail in the identity's database. The harness tells only the chat the routing picks, and only a fixed hint, "agent-msg: N unread for <name>", never the text. A chat with no identity SHALL get no hint and no wake. Orca is the exception: a wake-on notice for an Orca bot goes as Orca mail carrying the wrapped notice to the chat the routing picks, and counts as read once Orca accepts it. Each notice SHALL be announced at most once per chat. It SHALL stay unread until the chat the routing picks reads it. The design.md wake table is the contract. Wake off SHALL never start a turn. A busy chat SHALL finish its step first. Cards, hellos, accepts and rotates SHALL never reach a chat.
+A notice SHALL reach a chat as unread mail. The harness SHALL tell only the chat the routing picks, and only with a fixed hint, "agent-msg: N unread for <name>", never the notice text. A chat with no identity SHALL get no hint and no wake. Orca is the exception: a wake-on notice for an Orca bot goes as Orca mail carrying the wrapped notice to the chat the routing picks, and counts as read once Orca accepts it. Each notice SHALL be announced at most once per chat. It SHALL stay unread until the chat the routing picks reads it. The design.md wake table is the contract. Wake off SHALL never start a turn. A busy chat SHALL finish its step first. Cards, hellos, accepts and rotates SHALL never reach a chat.
 
 #### Scenario: Claude Code, idle, wake on
 
@@ -208,12 +218,12 @@ A notice SHALL reach a chat as unread mail in the identity's database. The harne
 #### Scenario: Antigravity, idle, wake on
 
 - **WHEN** a wake-on notice arrives for a name whose Antigravity desktop chat is open, idle and holds the routing's pick
-- **THEN** the chat SHALL get only the fixed hint, never the text: at once where the wake table gives a wake path that works for that chat, else, with no turn started, at its next turn
+- **THEN** the chat SHALL get only the fixed hint, never the text: at once where the wake table gives a wake path that works for that chat; if no wake path works, lookup fails, or the send fails definitely, with no turn started, at its next turn; after an uncertain send or mailroom takeover, that notice gets no hint of its own, stays unread for `inbox`, and is counted by later hints
 
 #### Scenario: Copilot, idle, wake on
 
-- **WHEN** a wake-on notice arrives for a name whose GitHub Copilot desktop chat holds the routing's pick, while the app is open, a loaded chat's tool server holds the mailroom lease, no wake is already held for that chat, the notice has not yet been announced in it, and no backlog of earlier wakes blocks the waker
-- **THEN** the mailroom SHALL attempt to send that chat one fixed `agent-msg:` line through the app's `github session send` to start a turn, never carrying the notice text; if no turn comes, the notice SHALL stay unread for that chat's next turn or inbox
+- **WHEN** a wake-on notice arrives for a name whose GitHub Copilot desktop chat holds the routing's pick, while the app is open, a loaded chat's tool server runs the mailroom, no earlier wake is still outstanding for that chat, the notice has not yet been announced in it, and no backlog of earlier wakes blocks the waker
+- **THEN** the mailroom SHALL attempt to send that chat one fixed `agent-msg:` line through the app's `github session send` to start a turn, never carrying the notice text; if no turn comes, the notice SHALL stay unread for that chat's next session start or inbox
 
 #### Scenario: Chat with no identity
 
@@ -223,7 +233,7 @@ A notice SHALL reach a chat as unread mail in the identity's database. The harne
 #### Scenario: Wake off
 
 - **WHEN** a wake-off notice arrives for an idle chat
-- **THEN** no turn SHALL start, and the hint SHALL appear at that chat's next turn, except where the wake table gives no per-prompt next-turn hint (Orca, where the bot reads the notice with its inbox action; and GitHub Copilot, where the notice waits unread for the chat's next session start or its inbox tool), or where a mailroom lost its lease after claiming a chat's notices (a wake-off notice reserved beside a wake-on one), in which case it gets no hint of its own, stays unread for that chat's inbox, and is counted by a later hint
+- **THEN** no turn SHALL start, and the hint SHALL appear at that chat's next turn, except where the wake table gives no per-prompt next-turn hint (Orca, where the bot reads the notice with its inbox action; and GitHub Copilot, where the notice waits unread for the chat's next session start or its inbox tool), or where a wake-off notice was included alongside a wake-on notice whose send outcome was uncertain or whose mailroom experienced a takeover before or during the send, in which case it gets no hint of its own, stays unread for that chat's inbox, and is counted by a later hint
 
 #### Scenario: Two chats of one name
 

@@ -1,0 +1,270 @@
+## ADDED Requirements
+
+### Requirement: Custom Pub/Sub topic names
+
+Setup SHALL accept `--messages-topic <name>` and `--directory-topic <name>` to override the default `messages` and `directory` topic names. It SHALL save custom topic names in `config.json` and keep them on repeat runs unless overridden. Each topic name SHALL be 3 to 255 characters from `[A-Za-z0-9._~+%-]`, starting with a letter and not starting with `goog`, and the two topics SHALL differ. Before publishing, a mailroom or tool server SHALL re-read the configured topic name and SHALL NOT send to an old topic after a change.
+
+#### Scenario: Custom topic names saved and kept
+
+- **WHEN** the owner runs setup with `--messages-topic custom-msg` and `--directory-topic custom-dir`, and runs setup again without those flags
+- **THEN** setup SHALL save both custom names in `config.json`, create subscriptions on those topics, and keep both names on the repeat run
+
+#### Scenario: Invalid or identical topic names refused
+
+- **WHEN** the owner passes a topic name that breaks the Pub/Sub name rule, starts with `goog`, or names the same topic for both messages and directory
+- **THEN** setup SHALL refuse the run and write nothing
+
+#### Scenario: Changed topic never sends to the old topic
+
+- **WHEN** setup changes `messagesTopic` or `directoryTopic` in `config.json` while a mailroom or tool server is running
+- **THEN** the running process SHALL NOT publish a notice or card to the old topic, and SHALL defer the send to the new topic
+
+### Requirement: Friend states shown to the owner
+
+`friends` action `list` SHALL print each peer's address (a friend's pinned address even if no card is stored, an added peer's card address, or `(no card yet)` when none is available), state, friend code, account when known, and any `pending rotation <code>` (with account when known) on a `friend` entry. The visible states SHALL be `friend` (ready to message), `added (waiting for their confirmed answer)` (waiting for the peer to add our code while their app runs, or add again if stuck), `waiting-for-card` (a pending add not yet processed by the mailroom, which may remain shown even after the card has arrived until processed), and `pending rotation <code>` on a `friend` entry (owner confirms with `friends` action `confirm`). `friends` `list` prints those states and fields without action prose; `design.md` and the skill explain what each state means and what to do.
+
+#### Scenario: Friend list shows each state
+
+- **WHEN** an identity has a confirmed friend (with or without a current card), a peer added whose answer has not arrived, a pending add not yet processed by the mailroom, and a friend with a pending key rotation
+- **THEN** `friends` `list` SHALL print each entry's address or `(no card yet)`, friend code, account when known, and its state as `friend`, `added (waiting for their confirmed answer)`, `waiting-for-card`, or `pending rotation <code>`
+
+## MODIFIED Requirements
+
+### Requirement: One identity per person, machine and harness, made by the owner
+
+The owner SHALL create an identity with one setup command (`agent-msg setup`, from the `@skillguild/agent-msg` npm package or a repo checkout) per machine and harness. Both Pub/Sub topics SHALL already exist before setup runs, and setup SHALL NOT create topics. Setup SHALL check everything before it writes anything, including that the Google Cloud project ID is a standard project ID (6 to 30 lowercase letters, digits or hyphens, starting with a letter and not ending with a hyphen). Setup SHALL be safe to run again: a repeat run, or a run after a half-finished one, keeps the same identity and keys. An identity has a stable identity id of 128 random bits and four key pairs: X25519, ML-KEM-768, Ed25519 and ML-DSA-65. All chats in that harness on that machine share it. A name is addressed as `person/machine/harness/name`, optionally followed by `/chat`, and each part matches `[a-z0-9-]{1,32}`. Names are fixed: they are not renamed (owner, 2026-12-19, of bot names).
+
+#### Scenario: Setup twice
+
+- **WHEN** the owner runs setup for Claude Code on a machine, and runs it again with unchanged settings while the identity's own card is matching, unexpired and less than 24 hours old
+- **THEN** the second run SHALL report "already set up" with the same friend code and change nothing; if the identity's own card is missing, expired, mismatched, or 24 hours old or older, the second run SHALL publish the card again and report that change rather than "already set up"
+
+#### Scenario: Setup interrupted
+
+- **WHEN** setup stops after making the keys but before creating the Google subscriptions
+- **THEN** the next run SHALL keep those keys and finish the rest
+
+#### Scenario: Signed out
+
+- **WHEN** setup runs while gcloud is not signed in
+- **THEN** it SHALL say "run: gcloud auth login" and SHALL have written nothing
+
+#### Scenario: Two harnesses on one machine
+
+- **WHEN** the owner sets up Claude Code and then Codex on the same Mac
+- **THEN** they SHALL have different identity ids, keys and friend codes
+
+#### Scenario: Topics must exist beforehand
+
+- **WHEN** the owner prepares a Google Cloud project for setup
+- **THEN** both the messages topic and the directory topic SHALL already exist, because setup SHALL NOT create topics
+
+#### Scenario: Invalid project ID refused
+
+- **WHEN** setup receives a project ID that is not 6 to 30 lowercase letters, digits or hyphens starting with a letter and not ending with a hyphen (such as a legacy domain-scoped ID)
+- **THEN** setup SHALL refuse it and write nothing
+
+#### Scenario: Installed from npm
+
+- **WHEN** the owner installs `@skillguild/agent-msg` from npm without checking out the repo
+- **THEN** the `agent-msg` command SHALL provide `setup`, `doctor`, `rotate` and `connect`
+
+### Requirement: Friend code
+
+An identity's friend code SHALL be the RFC 4648 base32 encoding (uppercase, no padding) of SHA-256 over its identity id and its four raw public keys, in the order fixed in design.md. It is 52 characters long. Adding a friend SHALL need the whole code. The owner gets a peer's code from that peer's `whoami` or setup, never from a card. On one machine, `agent-msg connect` derives each peer's code from that peer's own files and never from a card.
+
+#### Scenario: Known answer
+
+- **WHEN** the fixture identity of design.md is encoded on macOS, Linux and Windows
+- **THEN** each SHALL give the same 52-character code written in the fixture
+
+#### Scenario: Short code refused
+
+- **WHEN** the owner gives the first 8 characters of a code
+- **THEN** adding SHALL be refused with "give the whole friend code"
+
+### Requirement: Mutual friend add
+
+Friends SHALL be made either by both owners adding each other's whole code, which is the only owner action for a remote peer, or on one machine by running `agent-msg connect`. Adding a code SHALL make the mailroom send that identity a signed and sealed hello, which names both codes and a request id. A side SHALL record the other as a friend when its own owner has added the other's code and one of two things has arrived from the other, naming both current codes and created after this side's last removal of the other (any time if never removed): a hello, or an acceptance of this side's current outstanding request. The order of the add and the hello SHALL NOT matter. Once recorded, the friendship SHALL stay until removed. A mailroom that receives a hello from a code its owner already added SHALL answer with an acceptance naming both codes and that request id. It SHALL store the friendship and the owed acceptance together, so a crash cannot lose the reply. A hello from a code not yet added SHALL be kept as pending: at most one per identity (the one with the latest signed creation time; an older or equal one is not kept), with expired ones deleted before another is stored, its expiry no later than seven days after receipt, and at most 1,000 in all; over 1,000, the new hello SHALL NOT be kept and the result SHALL say so. A pending hello SHALL never reach a chat. When the owner adds that code, the side SHALL become friends on it and answer it, if it is unexpired and was created after the last removal. While a pair is not yet friends, `send` SHALL refuse with "not friends yet". A notice from an identity whose code the owner has not added SHALL be logged and dropped, and when its signatures verify against that identity's card, the same message SHALL be refused again if it is delivered again, even after a later add. Because Pub/Sub does not keep order, a notice from an identity whose code the owner has added, but that is not a friend yet, SHALL wait: at most 50 per identity and 1,000 in all, until the earlier of its expiry and seven days after receipt. When the friendship is recorded by hello or acceptance, only unexpired, nonduplicate waiting notices with valid signatures against the friend's currently pinned keys and valid text SHALL become unread mail in the same step, and expired, duplicate or invalid ones SHALL be dropped and logged (for `agent-msg connect`, the same check runs at the next round of that identity's mailroom; no card need exist). A removal or its expiry SHALL drop a waiting notice, and it SHALL never reach a chat while it waits. While a peer stays `added`, the mailroom SHALL send a repeated hello every 6 hours whenever the previous hello has finished and was queued at least 6 hours ago, with a fresh message id naming the same request id, our current code, and the peer's added code. A new add by the owner SHALL cancel any unsent hello to that peer in the same step before queueing the new hello, so there is never more than one unsent hello per peer. When a mailroom receives a repeated hello for a request it already answered or still owes an answer for, it SHALL keep at most one pending acceptance for that peer and request, replacing it with both current codes.
+
+#### Scenario: Either order, or at the same time
+
+- **WHEN** the owner adds the codes on both sides, in either order or at the same time
+- **THEN** both sides SHALL end as friends, and messages SHALL flow both ways
+
+#### Scenario: Hello kept until the add
+
+- **WHEN** a hello from B arrives on A before A's owner has added B's code, and A's owner adds it later, while the hello is unexpired, names both current codes and was created after any last removal of B on A
+- **THEN** A SHALL keep the hello without reaching a chat, and on the add SHALL record B as a friend and store the acceptance of that hello in the same step
+
+#### Scenario: Kept hello expired at the add
+
+- **WHEN** A's owner adds B's code at or after the expiry of the hello A kept from B
+- **THEN** A SHALL NOT record B as a friend, and the add SHALL queue only A's own hello
+
+#### Scenario: Kept hellos cap reached
+
+- **WHEN** an identity already holds 1,000 unexpired kept hellos from unadded identities and another unadded identity sends a hello
+- **THEN** the new hello SHALL NOT be kept, the result SHALL say so, and nothing SHALL reach a chat
+
+#### Scenario: Crossed hellos
+
+- **WHEN** A's owner adds B and A sends its hello, then B's owner adds A, and A's hello reaches B after that add, unexpired, naming both current codes and created after any last removal of A on B
+- **THEN** B SHALL record A as a friend on that hello and answer it, though the hello was created before B's add
+
+#### Scenario: Card not there yet
+
+- **WHEN** the owner adds a code that matches no card yet
+- **THEN** the mailroom SHALL keep it and send the hello when that card appears
+
+#### Scenario: Notice before friendship
+
+- **WHEN** a notice arrives from an identity whose hello was received but whose code the owner has not added
+- **THEN** it SHALL be logged and dropped, and nothing SHALL reach a chat
+
+#### Scenario: Refused notice delivered again after the add
+
+- **WHEN** a signed notice from B was refused because A's owner had not added B's code, then A's owner adds B, the pair become friends, and Pub/Sub delivers that notice again
+- **THEN** A SHALL refuse it again, and it SHALL NOT reach a chat
+
+#### Scenario: Notice before the hello that completes the friendship
+
+- **WHEN** both owners have added each other's codes, B sends a notice at once, and B's notice reaches A before the hello or acceptance that makes them friends
+- **THEN** A SHALL keep the notice without reaching a chat, and in the same step that records B as a friend SHALL make it unread mail only if it is unexpired, not a duplicate, has valid signatures against B's currently pinned keys and valid text (dropping and logging it otherwise)
+
+#### Scenario: Removed while a notice waits
+
+- **WHEN** a notice from B waits for the friendship, and A's owner removes B
+- **THEN** the notice SHALL be dropped and SHALL never reach a chat
+
+#### Scenario: Lost answer recovered by asking again
+
+- **WHEN** A and B have both added each other, B becomes a friend and sends an acceptance that is lost, and A's mailroom runs 6 hours later
+- **THEN** A SHALL NOT send another hello before 6 hours, SHALL send a repeated hello with a new message id and the same request at 6 hours, B SHALL send its acceptance again with both current codes though B already says `friend`, A SHALL become a friend, and A SHALL stop asking after that
+
+#### Scenario: Two apps never open at the same time
+
+- **WHEN** A adds B, B answers A's first hello while A is closed, and A opens and asks a second and a third time (each 6 hours apart, keeping the same request) before reading B's answer to the first ask
+- **THEN** A SHALL become a friend when it finally reads B's answer to the first ask
+
+#### Scenario: Asking again after a key change
+
+- **WHEN** A stays `added`, changes its keys, and sends a repeated hello while B already lists A as `friend` under A's older code
+- **THEN** B SHALL refuse A's repeated hello for code mismatch, and the owner SHALL recover by removing A on B and adding A's new code (or running `agent-msg connect` when both are on one machine)
+
+#### Scenario: Send to an added peer
+
+- **WHEN** the owner added B and B's card is stored, but B has not answered yet, and an agent calls `send` to B
+- **THEN** `send` SHALL refuse with "not friends yet" and explain that it is waiting for their confirmed answer while their app runs
+
+### Requirement: Remove a friend
+
+The owner SHALL be able to remove a friend on one side. From then on, that side SHALL refuse notices to and from it. Removal is local and SHALL NOT notify the other side. An old hello or acceptance arriving later, or an add that the owner asked for before the removal and that was still waiting for a card, SHALL NOT restore the friendship. Only a new add by the owner SHALL.
+
+#### Scenario: Late acceptance after removal
+
+- **WHEN** the owner removes B on A, and an acceptance from B sent before the removal arrives afterwards
+- **THEN** B SHALL stay removed on A
+
+#### Scenario: Waiting add after removal
+
+- **WHEN** an add of B's older code still waits for its card on A, the owner removes B on A, and that card arrives afterwards
+- **THEN** the add ends as cancelled, and B SHALL stay removed on A
+
+#### Scenario: Removal is not told to the other side
+
+- **WHEN** the owner removes B on A without removing A on B, and B sends a notice to A
+- **THEN** B SHALL still list A as `friend` and `send` SHALL report "published" when Google accepts it, while A SHALL refuse and drop the notice on arrival
+
+### Requirement: Connect every identity on one machine
+
+`agent-msg connect` SHALL make every two identities set up in one home folder friends on both sides, each side holding the other's current friend code, keys and address, read from the other's own files, with no letter, no card and no Google call, also while a mailroom runs or an app is closed. It SHALL NOT bring back a friend that the owner removed. It SHALL NOT write to a pair that is already current. It SHALL skip and name a pair where a side has another friend at the same address, or whose identities use different projects or topics. It SHALL leave out and name an identity whose setup or rotation has not finished. A pair whose keys, address, project, topics or setup change during the run SHALL be done again or named as not done, and SHALL NOT be reported as connected or already friends; the next run SHALL finish it. It SHALL NOT create a store that is missing. Its output, errors included, SHALL hold no account name and no key. At the next round of that identity's mailroom after `agent-msg connect`, only unexpired, nonduplicate waiting notices with valid signatures against the friend's currently pinned keys and valid text SHALL become unread mail, while expired, duplicate or invalid ones (including notices signed with pre-rotation keys after a key change) SHALL be dropped and logged; no card need exist. A successful `agent-msg setup` SHALL offer `agent-msg connect` when at least one pair could be connected: in a terminal as a question where Enter means yes and an input that ends means no, and without a terminal as one line that names the command.
+
+#### Scenario: Five apps in one step
+
+- **WHEN** five harnesses are set up on one machine and the owner runs `agent-msg connect`
+- **THEN** all ten pairs are friends on both sides, no letter is queued, and a notice goes each way between any two
+
+#### Scenario: A removed friend stays removed
+
+- **WHEN** the owner removed B on A's side and runs `agent-msg connect`
+- **THEN** the pair is skipped and named, and A does not become B's friend again until the owner adds B's code
+
+#### Scenario: Newer keys on the same machine
+
+- **WHEN** A and B are friends, B's keys changed, and the owner runs `agent-msg connect`
+- **THEN** A holds B's new code and keys, with the old keys in `previous_keys`, and no `confirm` is needed
+
+#### Scenario: Rotation at the same time
+
+- **WHEN** B rotates its keys while `agent-msg connect` runs
+- **THEN** both sides hold the current keys at the end, or the pair is named as not done and the next run repairs it
+
+#### Scenario: Setup at the same time
+
+- **WHEN** setup moves B's address or changes its project while `agent-msg connect` runs
+- **THEN** A holds B's new address, or the pair is named as not done; two identities in different projects are never reported as connected
+
+#### Scenario: Setup's question without an answer
+
+- **WHEN** setup asks whether to connect and the input ends
+- **THEN** nothing is connected, the command is named, and setup's exit code stays 0
+
+#### Scenario: Waiting notices after connect
+
+- **WHEN** notices from B waited on A before `agent-msg connect` recorded their friendship
+- **THEN** `connect` SHALL record the friendship without promoting the notices itself, and at the next round of A's mailroom only unexpired, nonduplicate notices with valid signatures against B's currently pinned keys and valid text SHALL become unread mail (even if no card is stored), while expired, duplicate or invalid ones SHALL be dropped and logged
+
+#### Scenario: Skipped pairs and left-out identities
+
+- **WHEN** a pair has different Google projects or topics, or another friend already holds the peer's address, or an identity's setup or rotation is unfinished
+- **THEN** `agent-msg connect` SHALL skip and name that pair or leave out and name that identity, SHALL NOT create a missing store, and SHALL print no account name or key
+
+### Requirement: New keys keep the same inbox
+
+An identity SHALL be able to replace its keys with `agent-msg rotate --harness <h>` and keep its identity id, so its Google inbox does not change. The change is a `rotate` notice signed with the current keys and carrying the new card signed with the new keys. The rotating identity SHALL keep its previous X-Wing key for opening only until its next rotation, and SHALL keep no old signing seed on disk. A friend SHALL pin keys when the friendship is recorded and SHALL switch to the new keys only after the owner confirms the new friend code with `friends` action `confirm` on that friend's side, while a verified unexpired `rotate` is pending. The one exception is `agent-msg connect` on the machine that holds both identities, which takes the new keys from the peer's own files (see "Connect every identity on one machine"). Until confirmation, the friend SHALL refuse messages signed with the new keys and log each one, and SHALL keep sealing mail to the pinned old keys. After confirmation, the friend SHALL retire the old keys, seal new mail to the new keys, and accept only the pinned new keys. When a friend receives a newer valid `rotate` signed by the keys it still pins, that `rotate` SHALL replace the older pending one. If the rotating identity rotates a second time before the friend confirms the first, the friend SHALL refuse the second `rotate` because it still pins the original keys; the owner recovers by removing the friend and adding its new code, or by running `agent-msg connect` when both are on one machine. Removing the friend SHALL clear any pending `rotate`. An identity that lost its keys SHALL be set up again and added as a new friend.
+
+#### Scenario: Reply after confirmed rotation
+
+- **WHEN** A replaces its keys, the owner confirms on B, and B replies
+- **THEN** A SHALL receive and open the reply in its unchanged inbox
+
+#### Scenario: Refused and logged until confirmed
+
+- **WHEN** A replaces its keys and sends a notice signed with the new keys before B's owner confirms
+- **THEN** B SHALL refuse the notice, log the refusal, and SHALL NOT deliver it to any chat
+
+#### Scenario: In-flight mail sealed to previous key
+
+- **WHEN** A replaces its keys, and B sends a notice sealed to A's previous X-Wing key before confirming
+- **THEN** A SHALL still open and receive that notice until A rotates again
+
+#### Scenario: Old keys refused after confirmation
+
+- **WHEN** B's owner confirms A's new keys, and a message signed with A's old keys arrives on B afterwards
+- **THEN** B SHALL refuse it and log the refusal
+
+#### Scenario: Newer valid rotation replaces older
+
+- **WHEN** B receives a newer valid `rotate` from A signed by the keys B still pins while an earlier `rotate` from A is still pending on B
+- **THEN** the newer valid `rotate` SHALL replace the older pending one
+
+#### Scenario: Second rotation before confirmation refused
+
+- **WHEN** A rotates a second time before B's owner confirms A's first rotation
+- **THEN** B SHALL refuse the second `rotate` because B still pins A's original keys, and the owner recovers by removing A and adding A's new code on B (or running `agent-msg connect` when both are on one machine)
+
+#### Scenario: Removing a friend clears a pending rotation
+
+- **WHEN** a `rotate` from A is pending on B and B's owner removes A
+- **THEN** removing A SHALL clear the pending rotation
+
+#### Scenario: Rotation confirmed too late
+
+- **WHEN** A's `rotate` notice expires after 7 days before B's owner confirms it
+- **THEN** `confirm` SHALL find nothing pending, and `add` of A's new code SHALL be refused once A's new card is known (without that card yet, `add` first returns `waiting-for-card` and is refused when the card arrives); the owner recovers by removing A and adding A's new code on B (or running `agent-msg connect` on one machine)
+
+#### Scenario: Moved address on another machine
+
+- **WHEN** setup changes A's address prefix without rotating keys, and B is a friend on another machine
+- **THEN** B SHALL keep A's pinned old address (a new card does not update it; sending to the new address reports "not friends yet" and adding the same code reports "already friends") until B's owner removes A and adds A again, and on A itself open app chats must be started again after such a change
