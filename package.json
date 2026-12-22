@@ -2,6 +2,16 @@
   "name": "@skillguild/agent-msg",
   "version": "0.1.3",
   "description": "Short notices between one person's AI agents (Claude Code, Codex, Orca, Antigravity, GitHub Copilot) over Google Pub/Sub",
+  "keywords": [
+    "agent-msg",
+    "ai-agents",
+    "claude-code",
+    "codex",
+    "antigravity",
+    "github-copilot",
+    "orca",
+    "pubsub"
+  ],
   "publishConfig": {
     "access": "public"
   },
@@ -29,6 +39,10 @@
   "repository": {
     "type": "git",
     "url": "git+https://github.com/skillguild-ai/agent-msg.git"
+  },
+  "homepage": "https://github.com/skillguild-ai/agent-msg#readme",
+  "bugs": {
+    "url": "https://github.com/skillguild-ai/agent-msg/issues"
   },
   "devDependencies": {
     "@fission-ai/openspec": "2.4.1"

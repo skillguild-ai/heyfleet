@@ -1,13 +1,102 @@
-# agent-msg plugin: orca
+# agent-msg for Orca
 
-The Orca plugin of agent-msg (issue 17; spec `openspec/specs/harness-plugins/spec.md`,
-"Orca plugin is Orca's mailroom"; `docs/design.md`, the Orca row of the wake table and
-"Each plugin"). It carries notices between Orca and the other harnesses only: Orca bots talk to
-each other by Orca mail.
+This plugin lets your Orca bots send notices to your agents in other apps, and receive them. For example, a bot points your Codex chat to an issue with a job for the browser or Computer Use of the ChatGPT desktop app, and gets a notice back when it is done.
+
+Between themselves, Orca bots write with Orca's own mail: `orca orchestration send --to bot:<name>`. Orca offers this for a bot on a paired computer too.
+
+It has been tried with Orca bots that run on Claude. Bots that run on Codex have not been tried. It needs Orca 1.4.300 or newer.
+
+## Install the plugin
+
+Set Orca up first, once: [Add another app](../../README.md#add-another-app). Give a real bot as the name that receives notices that match no one. Leave Orca open.
+
+1. Ask Orca to install the plugin:
+
+   ```sh
+   orca plugin install "$(npm root -g)/@skillguild/agent-msg/plugins/orca"
+   ```
+
+   Orca shows what the plugin may do, and a fingerprint. The plugin runs with your user's rights, reads your list of workspaces, and opens a terminal to hand over a notice.
+2. If you agree, run the same command again with the fingerprint:
+
+   ```sh
+   orca plugin install "$(npm root -g)/@skillguild/agent-msg/plugins/orca" --approve <fingerprint>
+   ```
+
+3. Run `orca plugin list`. You should see `local.agent-msg` and `running`. If plugins are switched off in Orca, switch them on in **Settings > Plugins**.
+
+Now give the tools to each bot that should send notices or read its inbox. Put the bot's folder name in place of `YOUR_BOT`:
+
+```sh
+orca bot tools add "$(cat ~/.agent-msg/orca/node-path) $(npm root -g)/@skillguild/agent-msg/plugins/orca/bin/server.js" --bot YOUR_BOT --name agent-msg
+mkdir -p ~/.orca/bots/YOUR_BOT/skills
+mkdir ~/.orca/bots/YOUR_BOT/skills/agent-msg && cp "$(npm root -g)/@skillguild/agent-msg/plugins/orca/skills/agent-msg/SKILL.md" ~/.orca/bots/YOUR_BOT/skills/agent-msg/
+```
+
+The first command adds the four tools. The others add the skill, a text that tells the bot how to use them. If you see `File exists`, that bot already has a skill with this name, and nothing was copied. Look at that skill before you replace it.
+
+The tools run from the folder where npm put them, so keep this folder in place while a bot uses them. They also call the `orca` command each time, so keep that installed.
+
+## Use
+
+In your bot's Home Chat, write:
+
+> Call the agent-msg whoami tool.
+
+Give no name here: a bot's name is its folder name, and another name is refused. The tool gives the bot an address such as `sam/macbook/orca/YOUR_BOT/home`. If you do not see it, ask for it.
+
+- **Send:** "Send an agent-msg notice to sam/macbook/codex/shop: the build is ready." Put the real address of your other chat there.
+- **Read:** "Read your agent-msg inbox."
+- **Friends:** Two apps must be friends before they can write to each other. On one machine, run `agent-msg connect` in the terminal.
+
+A notice sent with "wake on" goes to the bot's chat as Orca mail. Every bot in Orca can get such mail, also a bot without the tools. Other notices wait until the bot reads its inbox. There is no hint for them.
+
+While your Mac is idle, the plugin can also reopen a Claude Code chat that has stopped listening. It does this only when the Claude app is running and you have not touched the keyboard or mouse for 10 minutes.
+
+## Update
+
+```sh
+npm install -g @skillguild/agent-msg
+orca plugin update local.agent-msg
+```
+
+If Orca asks for approval, run the command that it shows. Then copy the skill to each bot again:
+
+```sh
+cp "$(npm root -g)/@skillguild/agent-msg/plugins/orca/skills/agent-msg/SKILL.md" ~/.orca/bots/YOUR_BOT/skills/agent-msg/
+```
+
+Do not use `orca plugin restart local.agent-msg`: it stops the plugin and leaves it off. To bring it back, switch it off and on in Orca under **Settings > Plugins**, or quit Orca and open it again.
+
+## Remove
+
+Leave Orca installed and open until this is done: the commands need it.
+
+1. For each bot that has the tools:
+
+   ```sh
+   orca bot tools rm agent-msg --bot YOUR_BOT
+   rm ~/.orca/bots/YOUR_BOT/skills/agent-msg/SKILL.md
+   rmdir ~/.orca/bots/YOUR_BOT/skills/agent-msg
+   ```
+
+   If `rmdir` says `Directory not empty`, something else is in that folder. Leave it.
+
+2. Remove the plugin:
+
+   ```sh
+   orca plugin uninstall local.agent-msg
+   ```
+
+Your keys and your notices stay on this computer. To delete them too, see [Remove everything](../../README.md#remove-everything).
+
+## For developers
 
 `core/` in this folder is a copy of the repo's `core/`, made by `npm run build`. Do not edit it here.
 
-## What is in it
+The spec is `openspec/specs/harness-plugins/spec.md`, "Orca plugin is Orca's mailroom". The design is in `docs/design.md`: the Orca row of the wake table, and "Each plugin".
+
+### What is in it
 
 - `orca-plugin.json`: a trusted worker with `workspace:read` (to find a bot's folder workspace)
   and `terminal:send` (to open and close the terminal a send runs in). The status bar item
@@ -18,7 +107,7 @@ each other by Orca mail.
   and output, described in `worker.mjs`). Until setup has run it logs one line and waits.
 - `bin/mailroom.js`: core's mailroom for the `orca` identity (receive, directory, cards, outbox,
   under the lease) and the waker.
-- `bin/reopen.js` and `lib/reopen.js` (issue 65): every 5 minutes, one pass at a time, the worker
+- `bin/reopen.js` and `lib/reopen.js`: every 5 minutes, one pass at a time, the worker
   runs `bin/reopen.js` on the same Node 26. A pass reopens at most one Claude Code desktop chat
   that holds a name's `home` and whose listener has stopped (the app stopped its session), with
   the app's link `claude://code/continue?session=<local id>`, and only when Claude runs, is not in
@@ -40,11 +129,11 @@ each other by Orca mail.
 - `lib/deliver.js`: the send, `orca orchestration send --to bot:<id> [--chat <id>] --type handoff
   --subject 'agent-msg notice' --body-file <file> --json`, typed into a terminal opened in the
   receiving bot's folder workspace. The notice text is only in the file.
-- `bin/server.js`: the tool server for Orca bots (`whoami`, `send`, `inbox`, `friends`), given to
-  a bot by whoever keeps it (below). It runs no mailroom; its writes go through the outbox.
+- `bin/server.js`: the tool server for Orca bots (`whoami`, `send`, `inbox`, `friends`), added to
+  each bot (see Install). It runs no mailroom; its writes go through the outbox.
 - `skills/agent-msg/SKILL.md`: the habit, for a bot's skills folder.
 
-## Which chat calls, and names
+### Which chat calls, and names
 
 - A chat receives notices under a name. An Orca bot's name is its folder name under
   `~/.orca/bots/`. Only a bot that `orca worktree ps` lists as a bot home counts. A deleted bot's
@@ -54,26 +143,9 @@ each other by Orca mail.
   `<name>/home` without `whoami`. Another own chat of the bot names itself once with `whoami`,
   the bot's name and a chat name (`home` stays with the Home Chat). A worker, or a chat Orca does not list, has no identity: it sends with
   `from` and `reply_to`, and has no inbox.
-- Status: supported for Orca's Claude chats; the live checks of issue 17 (two chats at once, home
-  and named routes, the fallback, the value missing) passed on 2026-12-20. Orca's Codex chats were
-  not tried.
+- Tested live with Orca's Claude chats: two chats at once, home and named routes, the fallback, the
+  value missing. Orca's Codex chats were not tried.
 
-## Set up and install
+### Install from a clone
 
-1. `agent-msg setup --harness orca` (records Node 26 and gcloud's folder too). During its checks
-   in a terminal, setup asks once which name receives notices that match no one (offering
-   `main`); pass `--fallback <name>` to set it without asking. When a pair on this Mac can be
-   connected or updated, setup offers to run `agent-msg connect` in a terminal (without a terminal
-   it only names the command); you can also run `agent-msg connect` later.
-2. Install the plugin from this folder: `orca plugin install <this folder>` (or, for a test,
-   `orca plugin dev load <this folder>`). Orca prints what it would grant and an approval
-   fingerprint; the owner approves with `--approve <fingerprint>`.
-3. For each bot that should send and read notices, whoever keeps the bot adds the tool server:
-   `orca bot tools add '<node 26> <this folder>/bin/server.js' --bot <bot> --name agent-msg`,
-   and puts `skills/agent-msg/` into that bot's skills folder. The tool server runs from
-   `<this folder>/bin/server.js`, so keep this folder in place while any bot uses it.
-
-`orca plugin restart local.agent-msg` stops the plugin and leaves it off. To bring it back, switch it off and on in Orca under Settings > Plugins, or quit Orca and open it again.
-
-Remove: `orca plugin uninstall local.agent-msg` (or `orca plugin dev unload <this folder>`), and
-`orca bot tools rm agent-msg --bot <bot>` for each bot that has the tool server.
+Use `node core/cli.js setup --harness orca` and `orca plugin install <folder of the clone>/plugins/orca`. For a test, `orca plugin dev load <that folder>` loads it as a development plugin, and `orca plugin dev unload <that folder>` takes it out.

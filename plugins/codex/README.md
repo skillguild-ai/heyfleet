@@ -1,8 +1,74 @@
-# agent-msg plugin: codex
+# agent-msg for Codex
+
+This plugin lets your Codex chats send notices to your agents in other apps, and receive them. It works in the ChatGPT desktop app (`ChatGPT.app`) only. In a `codex` terminal chat and in Orca it stays off.
+
+## Install the plugin
+
+If you followed [Your first notice](../../README.md#your-first-notice) with Codex, this is done already. If not, set the app up first, once: [Add another app](../../README.md#add-another-app).
+
+1. Quit the ChatGPT app. Open the Terminal app, not a terminal inside Orca.
+2. Run:
+
+   ```sh
+   codex plugin marketplace add "$(npm root -g)/@skillguild/agent-msg"
+   codex plugin add agent-msg@agent-msg
+   ```
+
+   You should see ``Added plugin `agent-msg` ``.
+3. Open the ChatGPT app and go to **Settings > Hooks**. **Know this before you trust the hooks:** the two agent-msg hooks, `UserPromptSubmit` and `PreToolUse`, let Codex use `whoami`, `send` and `inbox` without asking you each time. Without them, a chat cannot take a name and cannot read notices. If that is fine for you, trust both.
+4. Check it in the terminal:
+
+   ```sh
+   agent-msg doctor --harness codex
+   ```
+
+   You should see `hooks: trusted (2 hooks)`, and `ok` as the last line. If you see `hooks: not known`, `doctor` could not check them: look in **Settings > Hooks** yourself.
+
+## Use
+
+In a new Codex chat, write:
+
+> Call the agent-msg whoami tool with name shop.
+
+The tool gives the agent an address such as `sam/macbook/codex/shop/home`. If you do not see it, ask for it. Your other agents send to this address.
+
+- **Send:** "Send an agent-msg notice to sam/macbook/claude-code/shop: the build is ready." Put the real address of your other chat there.
+- **Read:** "Read your agent-msg inbox."
+- **Friends:** Two apps must be friends before they can write to each other. On one machine, run `agent-msg connect` in the terminal.
+
+A notice sent with "wake on" tries to start a turn in the chat. You then see a message that begins with `agent-msg: 1 unread for shop`. This works only while the app is open and has that chat loaded. If nothing happens, open the chat and ask for the inbox. Each wake counts as normal Codex use. For other notices, only the agent gets a hint when you next write in the chat; you do not see it.
+
+## Update
+
+1. Quit the ChatGPT app.
+2. Run:
+
+   ```sh
+   npm install -g @skillguild/agent-msg
+   codex plugin add agent-msg@agent-msg
+   ```
+
+3. Open the app and trust the two hooks again in **Settings > Hooks**. Codex asks for this after every change of the plugin. Until then, Codex chats cannot receive.
+
+## Remove
+
+1. Quit the ChatGPT app.
+2. Run:
+
+   ```sh
+   codex plugin remove agent-msg@agent-msg
+   codex plugin marketplace remove agent-msg
+   ```
+
+The file `~/.codex/config.toml` can still hold entries that begin with `[hooks.state."agent-msg@agent-msg:`. They come from trusting the hooks and do nothing without the plugin. Leave them, or delete each one whole: its line in square brackets and the lines under it, up to the next line in square brackets.
+
+Your keys and your notices stay on this computer. To delete them too, see [Remove everything](../../README.md#remove-everything).
+
+## For developers
 
 `core/` in this folder is a copy of the repo's `core/`, made by `npm run build`. Do not edit it here.
 
-The Codex plugin (issue 16). Layout as the Codex app spike (task 3) found Codex accepts it:
+Layout as the Codex app accepts it:
 
 - `plugin.json`: names the hooks file in `extensions["com.openai"].hooks` (without it Codex found no hooks).
 - `mcp.json`: the tool server, `./scripts/run-node.sh ./scripts/server.js` (a stdio command must be a `./` path).
@@ -11,11 +77,11 @@ The Codex plugin (issue 16). Layout as the Codex app spike (task 3) found Codex 
 - `scripts/run-node.sh`: runs the first Node 26 or newer on PATH, then Homebrew's, then `/usr/local/bin`'s.
 - The repo's `.agents/plugins/marketplace.json` lists this folder as plugin `agent-msg` of marketplace `agent-msg`.
 
-## What it does
+### What it does
 
 - Tool server (`scripts/server.js`): the four tools of core (`whoami`, `send`, `inbox`, `friends`) and the mailroom
   of the `codex` identity, under the lease. The Codex app keeps the tool server up between turns, so the mailroom
-  runs while the app has a chat loaded. No desktop notifications (the owner's choice, 2026-12-19).
+  runs while the app has a chat loaded. No desktop notifications.
 - Wake (`scripts/waker.js`, in the tool server that holds the lease): when a wake-on notice is stored and routing
   gives it to an app chat (the chat the notice names, else the name's `home` chat, else the fallback's `home` chat), it runs the app's own `codex` (the
   executable of the tool server's parent, and only if it is the Codex CLI bundled in
@@ -24,7 +90,7 @@ The Codex plugin (issue 16). Layout as the Codex app spike (task 3) found Codex 
   then starts a turn in that chat (about 9 s later in the trial), showing the text as a user message. The text starts
   with `agent-msg:`, gives that chat's unread count and says to read them with the inbox tool; it never carries notice text.
   - One queued wake per receiving chat at a time: none again until that chat calls `inbox`, or 15 minutes after the
-    last. Two chats of one name (`kb/home` and `kb/review`) are woken, counted and held apart.
+    last. Two chats of one name (`shop/home` and `shop/review`) are woken, counted and held apart.
   - Chat by chat, right before each queue, it checks again which wake-on notices that chat still has due,
     and reserves for that chat the notices the count covers. A prompt during the queue does not hint them again; a
     notice that arrives during the queue is hinted at the next prompt.
@@ -61,13 +127,13 @@ The Codex plugin (issue 16). Layout as the Codex app spike (task 3) found Codex 
   nothing. The time and the identity are read inside the claim's write transaction.
 - Fallback: the name in `config.json` `fallback` (default `main`; `setup --fallback <name>`; an older `botFather` key is read when `fallback` is absent).
 
-## On only in the Codex app
+### On only in the Codex app
 
 Every entry point checks first, before it opens the store or writes anything:
 
 - Off when any `ORCA_` variable is set, even an empty one (Orca's Codex chats).
 - Tool server: on only when its parent process's executable lies inside `ChatGPT.app/Contents/` (the app's own
-  `codex`). The terminal `codex` and Orca's Codex chats run `codex` from elsewhere (on this Mac
+  `codex`). The terminal `codex` and Orca's Codex chats run `codex` from elsewhere (for example
   `~/.local/bin/codex`). Off, it answers MCP with no tools.
 - Hooks: on only when the chat's record (`transcript_path`) starts with `originator` `Codex Desktop`. Orca writes
   `orca_desktop`, the terminal `codex-tui`, `codex exec` `codex_exec`. Off, they print nothing.
@@ -84,63 +150,12 @@ Limits:
   the hooks go quiet (off), they do not misfire.
 - The wake needs the app's bundled `codex` to be the tool server's parent, and the app open with the chat loaded.
 
-## Install, test, remove (needs the owner's yes; task 16.2)
+### Install from a clone
 
-What setup does, before you run it. `agent-msg setup --harness codex`:
+Use `node core/cli.js setup --harness codex` and `codex plugin marketplace add <folder of the clone>`. To see later what the install changed, first copy `~/.codex/config.toml`. After removing the plugin, compare the two.
 
-- uses the Google account you name with `--account`, else the saved account in `config.json`, else gcloud's active account; the project you name with
-  `--project`, else the saved project in `config.json` for `codex` (pass `--project` on a rerun to switch), else gcloud's active project (`gcloud config get-value project`); optional custom Pub/Sub topic names with `--messages-topic` and `--directory-topic` (default `messages` and `directory`, saved in `config.json` when overridden); a robot account only if you name one with `--robot`; and the fallback name
-  you name with `--fallback` (or asks once in a terminal during checks, offering `main`; with no terminal and no
-  option, records `main` and names `--fallback` to change it);
-- creates local keys in `~/.agent-msg/codex/` (identity, config, store);
-- creates two Pub/Sub subscriptions in that project, `inbox-<id>` and `dir-<id>`, that never expire;
-- publishes this identity's card (address, keys, account) on the `directory` topic (or your configured `--directory-topic`). A published card cannot be
-  recalled; it lapses after 30 days unless a mailroom refreshes it.
+After you quit the app, `doctor` shows the mailroom as not running after about a minute.
 
-Steps:
+### Trust after an update
 
-1. Check the account, project and robot you mean to use: `gcloud config get-value account` and
-   `gcloud config get-value project`. The project needs two shared topics, `messages` and `directory` by default
-   (`gcloud pubsub topics list --project <project>`); setup does not create them. If they do not exist, create them
-   once, with permission: `gcloud pubsub topics create messages --project <project>` and
-   `gcloud pubsub topics create directory --message-retention-duration=31d --project <project>` (or pass
-   `--messages-topic <name>` and `--directory-topic <name>` to setup if using custom topic names).
-   Then, from a checkout of the merged repo:
-   `node core/cli.js setup --harness codex --account <your account> --project <project>` (add `--robot <email>` only
-   if you use one, and `--fallback <name>` to set the fallback without being asked). When a pair on this Mac can be
-   connected or updated, setup offers to run `agent-msg connect` in a terminal (without a terminal it only names the
-   command); you can also run `agent-msg connect` later. `node core/cli.js doctor --harness codex` then shows the
-   identity, the friend code, the fallback, the two subscription names and the mailroom.
-2. Back up Codex's settings to a new file that a second run cannot overwrite:
-   `cp -n ~/.codex/config.toml ~/.codex/config.toml.before-agent-msg-$(date +%Y%m%d-%H%M%S)`
-3. Install: `codex plugin marketplace add skillguild-ai/agent-msg`, then `codex plugin add agent-msg@agent-msg`. The repo is
-   private: if Codex cannot fetch it, give it a local checkout instead, `codex plugin marketplace add <folder>`.
-4. Quit and reopen the Codex app. In Settings > Hooks, trust the two agent-msg hooks (UserPromptSubmit and
-   PreToolUse).
-5. Test in a new app chat, opened in an unrelated folder: ask it to call agent-msg `whoami` with name `kb`. It shows
-   an address ending in `/codex/kb/home` and the friend code. `doctor` shows the mailroom running.
-6. A live notice needs a second identity (for example the Claude Code plugin's). On one machine, accepting setup's
-   offer or running `agent-msg connect` in a terminal connects both apps without exchanging codes; across machines (or
-   by hand), each owner side adds the other's whole friend code with `friends` (action add). Before sending, `friends`
-   (list) on both sides must show the other as `friend`. Then send a wake-on notice to `<person>/<machine>/codex/kb`: within a minute the idle chat starts a turn with a
-   message `agent-msg: 1 unread for kb …` and calls `inbox`. Send a wake-off notice: no turn starts, and the chat's
-   next prompt shows `agent-msg: 1 unread for kb`; `inbox` shows the text.
-7. Switch the same chat between the app and the terminal (`codex resume` in a terminal, then back in the app), and
-   note where the hint shows (see Limits).
-
-Remove (the trial only):
-
-1. Quit the Codex app first.
-2. `codex plugin remove agent-msg@agent-msg`, then `codex plugin marketplace remove agent-msg`.
-3. Compare `~/.codex/config.toml` with the backup (`diff`), and delete only what the trial added and the commands
-   did not remove: the `[hooks.state."agent-msg@agent-msg:…"]` entries that trusting the hooks added.
-4. Reopen the app; after about a minute, `doctor` shows the mailroom not running.
-
-Removing the plugin keeps the local identity (`~/.agent-msg/codex/`) and the cloud resources (the two
-subscriptions, and the published card until it lapses). Retiring this identity for good is a separate step:
-first record the two subscription names from `doctor`, then delete `~/.agent-msg/codex/`; deleting the two
-subscriptions in Google Cloud is done separately, with permission.
-
-## Update
-
-Codex runs an installed copy under `~/.codex/plugins/cache/`, so a change here needs `codex plugin add` again. Codex ties hook trust to the whole installed plugin folder: after every update that changes any file of the plugin (`SKILL.md`, the README, `core/`, a script, or a new file), Codex lists both hooks as `modified` and then, as far as we can tell, does not run them until they are trusted again in Settings > Hooks in the Codex app; until then Codex chats get no hook ticket and count as temporary (`whoami` sets no name and `inbox` is refused). `agent-msg doctor --harness codex` checks whether both hooks are trusted. Collect changes and update seldom.
+Codex runs an installed copy under `~/.codex/plugins/cache/`, so a change here needs `codex plugin add` again. Codex ties hook trust to the whole installed plugin folder: after every update that changes any file of the plugin (`SKILL.md`, the README, `core/`, a script, or a new file), Codex lists both hooks as `modified` and then, as far as we can tell, does not run them until they are trusted again in Settings > Hooks in the Codex app; until then Codex chats get no hook ticket and count as temporary (`whoami` sets no name and `inbox` is refused). `agent-msg doctor --harness codex` checks whether both hooks are trusted.
