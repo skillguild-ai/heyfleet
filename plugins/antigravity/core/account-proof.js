@@ -71,8 +71,10 @@ const defaultCerts = googleCerts();
 const result = (outcome, reason) => ({ outcome, reason });
 const mismatch = (reason) => result(OUTCOMES.MISMATCH, reason);
 
+const BASE64URL = /^[A-Za-z0-9_-]+$/;
+
 function decodePart(part) {
-  if (!/^[A-Za-z0-9_-]+$/.test(part)) return null;
+  if (!BASE64URL.test(part)) return null;
   try {
     const value = JSON.parse(Buffer.from(part, 'base64url').toString('utf8'));
     return value && typeof value === 'object' && !Array.isArray(value) ? value : null;
@@ -88,6 +90,7 @@ export async function checkAccountProof({ token, signedBytes, label, certs = def
   const parts = text.split('.');
   if (parts.length !== 3) return mismatch('malformed');
   const [h, p, s] = parts;
+  if (!BASE64URL.test(s) || s.length % 4 === 1) return mismatch('malformed');
   const header = decodePart(h);
   const claims = decodePart(p);
   if (!header || !claims) return mismatch('malformed');

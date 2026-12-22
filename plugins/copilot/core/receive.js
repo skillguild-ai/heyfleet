@@ -100,7 +100,7 @@ const ED_SIG = 64;
 const ML_SIG = 3309;
 const CARD_ATTRS = Object.freeze({ v: '1', k: 'card' });
 // Outcomes of core/friends.js that refuse the message.
-const FRIEND_REFUSALS = new Set(['stale', 'code-mismatch', 'not-for-us', 'expired', 'not-added', 'unknown-request']);
+const FRIEND_REFUSALS = new Set(['stale', 'code-mismatch', 'not-for-us', 'expired', 'not-added', 'unknown-request', 'full']);
 const ROTATE_REFUSALS = new Set(['not-for-us', 'expired', 'not-friends', 'stale', 'same-keys']);
 
 const hex = (value) => Buffer.from(value).toString('hex');
@@ -307,6 +307,7 @@ async function check(store, self, plaintext, kind, info, now, certs, { allowWait
   if (m.kind === 'notice') info.toBot = m.payload.toBot;
   if (m.kind !== kind) return new Refused('kind');
   if (!Buffer.from(m.to).equals(self.id)) return new Refused('not-for-us');
+  if (m.kind !== 'notice') info.toBot = self.idText;
   if (now >= m.expires) return new Refused('expired');
   if (m.kind === 'rotate') return checkRotate(store, parts, m, info, now, certs);
   if (m.kind === 'notice') return checkNotice(store, parts, m, info, now, certs);
@@ -464,6 +465,7 @@ function commitNotice(store, checked, info, now, botFather) {
   if (friend?.friend && checked.verified) {
     const currentKeys = pinnedKeys(store, m.from, { now });
     if (!currentKeys) return refuse(store, info, 'no-matching-card');
+    let address = checked.address;
     if (friend.code !== checked.verifiedCode || !sameKeys(currentKeys, checked.verifiedKeys)) {
       if (!signaturesOk(checked.parts, currentKeys)) {
         const pending = pendingRotateKeys(store, m.from, { now });
@@ -474,13 +476,17 @@ function commitNotice(store, checked, info, now, botFather) {
         return refuse(store, info, 'signature', record);
       }
       const addr = pinnedAddress(store, m.from, { now });
-      return storeNotice(store, m, info, addr ? `${addr}/${m.payload.fromBot}` : null, botFather);
+      address = addr ? `${addr}/${m.payload.fromBot}` : null;
     }
-    return storeNotice(store, m, info, checked.address, botFather);
+    if (friend.removedAt != null && m.created <= friend.removedAt) return refuse(store, info, 'stale');
+    return storeNotice(store, m, info, address, botFather);
   }
   // A friend whose card was not there at the check keeps it waiting too; the
   // next settleWaiting checks it against the card.
-  if (friend?.ownerAddedAt != null) return waitForFriendship(store, checked, info, now);
+  if (friend?.ownerAddedAt != null) {
+    if (friend.removedAt != null && m.created <= friend.removedAt) return refuse(store, info, 'stale');
+    return waitForFriendship(store, checked, info, now);
+  }
   // Removed since the check.
   const record = checked.verified ? { messageId: info.messageId, from: info.from, expires: m.expires } : null;
   return refuse(store, info, 'not-friends', record);
@@ -489,7 +495,7 @@ function commitNotice(store, checked, info, now, botFather) {
 // The waiting notices of a peer that is a friend now become mail, each after
 // its check against the friend's pinned keys; the rest are dropped and logged.
 function promoteNotices(store, from, now, botFather) {
-  const friend = store.db.prepare('SELECT code, state FROM friends WHERE id = ?').get(from);
+  const friend = store.db.prepare('SELECT code, state, removed_at FROM friends WHERE id = ?').get(from);
   if (friend?.state !== 'friend') return 0;
   const keys = pinnedKeys(store, from, { now });
   const addr = pinnedAddress(store, from, { now });
@@ -516,6 +522,7 @@ function promoteNotices(store, from, now, botFather) {
     if (!keys) refuse(store, info, 'no-matching-card');
     else if (!signaturesOk(parts, keys)) refuse(store, info, 'signature');
     else if (!isCleanText(m.payload.body)) refuse(store, info, 'text');
+    else if (friend.removed_at != null && m.created <= friend.removed_at) refuse(store, info, 'stale');
     else if (isKnown(store, row.message_id)) audit(store, info, 'duplicate');
     else {
       storeNotice(store, m, info, addr ? `${addr}/${m.payload.fromBot}` : null, botFather);
@@ -695,7 +702,7 @@ async function settle(lease, stillMine, getSelf, clock, certs, onError) {
     const now = clock();
     const self = getSelf();
     const kind = row.kind === 'waiting-hello' ? 'hello' : 'accept';
-    const info = { messageId: row.message_id, kind, from: row.from_id, toBot: null, account: null, accountOutcome: null };
+    const info = { messageId: row.message_id, kind, from: row.from_id, toBot: self.idText, account: null, accountOutcome: null };
     const take = (s) =>
       Number(s.db.prepare('DELETE FROM pending WHERE message_id = ? AND kind = ?').run(row.message_id, row.kind).changes) > 0;
     const expire = () =>

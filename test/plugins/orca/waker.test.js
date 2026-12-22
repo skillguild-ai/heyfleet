@@ -261,19 +261,42 @@ test('AC9 a wake-off notice is never delivered and stays unread for inbox', asyn
 
 test('AC9 expired and non-friend notices are not delivered (a due one beside them is)', async (t) => {
   const cases = [
-    { name: 'expired at its expiry', seed: { n: 2, toBot: 'ops', wake: true, expires: T0 + HOUR }, now: T0 + HOUR },
-    { name: 'from a removed friend', seed: { n: 2, from: C, toBot: 'ops', wake: true }, after: (store) => removeFriend(store, { peerId: C.id, now: T0 + 3 * MINUTE }), now: NOW },
+    {
+      name: 'expired at its expiry',
+      seed: { n: 2, toBot: 'ops', wake: true, expires: T0 + HOUR },
+      now: T0 + HOUR,
+      expectedState: 'unread',
+    },
+    {
+      name: 'from a removed friend',
+      seed: { n: 2, from: C, toBot: 'ops', wake: true },
+      after: (store) => removeFriend(store, { peerId: C.id, now: T0 + 3 * MINUTE }),
+      now: NOW,
+      expectedState: 'read',
+    },
+    {
+      name: 'unread notice from a removed friend (written straight into the store)',
+      seed: { n: 2, from: C, toBot: 'ops', wake: true },
+      after: (store, made) => {
+        removeFriend(store, { peerId: C.id, now: T0 + 3 * MINUTE });
+        store.db.prepare("UPDATE messages SET state = 'unread' WHERE message_id = ?").run(made[1].id);
+        assert.equal(messageState(store, made[1].id), 'unread', 'set-up: notice is still unread');
+      },
+      now: NOW,
+      expectedState: 'unread',
+    },
   ];
   for (const c of cases) {
     await t.test(c.name, async (st) => {
       const w = world(st);
       const made = await w.ctx.seed([{ n: 1, toBot: 'kb', wake: true, expires: T0 + 2 * HOUR }, c.seed]);
-      c.after?.(w.ctx.store);
+      c.after?.(w.ctx.store, made);
       const result = await w.wake(w.deliverer(), { now: c.now });
       assert.deepEqual(result, [{ bot: 'kb', chat: 'orca-home:kb', messageId: made[0].id, outcome: 'delivered' }]);
       assert.deepEqual(w.calls.map((x) => x.botId), [KB_ID]);
-      assert.equal(messageState(w.ctx.store, made[1].id), 'unread');
+      assert.equal(messageState(w.ctx.store, made[1].id), c.expectedState);
       assert.equal(announced(w.ctx.store, made[1].id, 'orca-home:ops'), false);
+      assert.equal(attemptCount(w.ctx.store, { messageId: made[1].id, chat: 'orca-home:ops', channel: 'orca-mail' }), 0);
     });
   }
 });

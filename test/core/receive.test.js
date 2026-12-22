@@ -43,6 +43,7 @@ import {
   fakePubSub, acks, fakeTime, timedPulls, leaseLost,
 } from './helpers/messages.js';
 
+const A_ID = idText(A.id);
 const B_ID = idText(B.id);
 const C_ID = idText(C.id);
 const ZERO = Object.freeze({ received: 0, stored: 0, applied: 0, waiting: 0, duplicate: 0, refused: 0, temporary: 0 });
@@ -683,7 +684,7 @@ test('a hello from an added code: applied "friend", the accept queued, a read he
   assert.equal(rows.length, 1);
   assertFields(rows[0], { message_id: m.idHex, kind: 'hello', state: 'read', body: null }, 'hello row');
   assert.deepEqual(acks(ps).map((c) => c.ackIds), [['ack-1']]);
-  assertFields(lastAudit(ctx.store), { direction: 'in', id: m.idHex, kind: 'hello', from: B_ID, to: null, result: 'friend' }, 'audit');
+  assertFields(lastAudit(ctx.store), { direction: 'in', id: m.idHex, kind: 'hello', from: B_ID, to: A_ID, result: 'friend' }, 'audit');
 });
 
 // interface: a redelivered applied hello is a duplicate and queues nothing more.

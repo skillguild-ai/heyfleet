@@ -328,6 +328,7 @@ export function removeFriend(store, { peerId, now = Date.now() } = {}) {
   peerId = bytes(peerId, ID, 'peerId');
   return inTransaction(store, () => {
     if (!row(store, peerId) && keptRows(store, peerId).length === 0) return { outcome: 'unknown' };
+    const id = idText(peerId);
     store.db
       .prepare(
         `INSERT INTO friends (id, state, removed_at) VALUES (?, 'removed', ?)
@@ -335,11 +336,14 @@ export function removeFriend(store, { peerId, now = Date.now() } = {}) {
            outstanding_request = NULL, pinned_keys = NULL, previous_keys = NULL,
            address = NULL, removed_at = excluded.removed_at`,
       )
-      .run(idText(peerId), now);
+      .run(id, now);
+    store.db
+      .prepare(`UPDATE messages SET state = 'read' WHERE kind = 'notice' AND from_id = ? AND state = 'unread'`)
+      .run(id);
     // Kept hellos, waiting notices (issue 13) and pending rotations (issue 18) go too.
     store.db
       .prepare(`DELETE FROM pending WHERE kind IN (?, 'waiting-notice', ?) AND from_id = ?`)
-      .run(KEPT, PENDING_ROTATE, idText(peerId));
+      .run(KEPT, PENDING_ROTATE, id);
     store.db
       .prepare(
         `UPDATE outbox SET status = 'done', result = ?

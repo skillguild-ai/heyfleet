@@ -460,8 +460,13 @@ export function createTools({
     }
     const requestId = enqueue(store, { kind: 'add', payload: { code }, now: clock() });
     kick(requestId);
-    if (!card) {
-      return { status: 'waiting-for-card', text: 'kept: no card with this code has arrived yet; the hello goes out when it does' };
+    if (!card || card.stale) {
+      return {
+        status: 'waiting-for-card',
+        text: card
+          ? 'kept: no current card with this code is here yet; the hello goes out when one arrives'
+          : 'kept: no card with this code has arrived yet; the hello goes out when it does',
+      };
     }
     const outcome = await wait(requestId);
     const result = outcome.result ?? {};

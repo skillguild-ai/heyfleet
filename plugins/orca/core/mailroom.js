@@ -194,23 +194,25 @@ export function startMailroom({
         quietly(onError, error);
         return;
       }
-      const pending = newest.get().seq ?? 0;
-      // Intervals run on real elapsed time; `clock` is for message times.
-      const due = performance.now() - lastFull >= retryMs;
-      if (kicked || pending > seen || (due && pending > 0)) {
-        kicked = false;
-        seen = pending;
-        lastFull = performance.now();
-        try {
+      let pending = 0;
+      try {
+        pending = newest.get().seq ?? 0;
+        // Intervals run on real elapsed time; `clock` is for message times.
+        const due = performance.now() - lastFull >= retryMs;
+        if (kicked || pending > seen || (due && pending > 0)) {
+          kicked = false;
           await runOutbox(lease, handler);
-          errors = 0;
-        } catch (error) {
-          if (isLost(error) || signal.aborted) throw error;
-          quietly(onError, error);
-          await pause(backoffMs(errors), signal);
-          errors += 1;
-          continue;
+          seen = pending;
+          lastFull = performance.now();
         }
+        errors = 0;
+      } catch (error) {
+        if (isLost(error) || signal.aborted) throw error;
+        quietly(onError, error);
+        await pause(backoffMs(errors), signal);
+        errors += 1;
+        if (pending > 0) kicked = true;
+        continue;
       }
       await waitOrKick(Math.min(pollMs, retryMs), signal);
     }

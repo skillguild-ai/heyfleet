@@ -131,6 +131,7 @@ export function readCard({ data, attributes } = {}) {
   if (!(data instanceof Uint8Array)) throw format('card data must be bytes');
   if (attributes?.v !== ATTRIBUTES.v) throw format('attribute v must be 1');
   if (attributes?.k !== ATTRIBUTES.k) throw format('attribute k must be card');
+  if (attributes.to !== undefined) throw format('a card must have no to attribute');
   const buffer = Buffer.from(data.buffer, data.byteOffset, data.byteLength);
   const [signed, ed25519, mldsa] = unframe(buffer);
   if (ed25519.length !== ED_SIG || mldsa.length !== ML_SIG) throw format('card signatures have the wrong length');

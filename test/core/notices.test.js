@@ -598,13 +598,13 @@ test('readInbox does not give an expired notice and leaves it unread', async (t)
 });
 
 // spec scenario "Friend removed after storing".
-test('Friend removed after storing: readInbox does not show it, and it stays unread', async (t) => {
+test('Friend removed after storing: readInbox does not show it, and removeFriend marks it read', async (t) => {
   const ctx = await friendSetup(t);
   const a = noticeOf({ n: 1 });
   await seed(ctx, [a]);
   removeFriend(ctx.store, { peerId: B.id, now: NOW + 1 });
   assert.deepEqual(notices.readInbox(ctx.store, { chat: HOME, now: LATER }), []);
-  assert.equal(stateOf(ctx.store, a.id), 'unread');
+  assert.equal(stateOf(ctx.store, a.id), 'read');
 });
 
 // spec scenario "Redelivered after it was read": acknowledged, not shown or hinted again.
