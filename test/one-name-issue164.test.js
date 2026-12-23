@@ -1002,7 +1002,8 @@ describe('package, manifests, marketplaces, heyfleet-orca, and shortened Google 
       const m = readRepoJson(rel);
       if (rel === ORCA_MANIFEST) {
         assert.equal(m.id, 'heyfleet', `${rel}: id`);
-        assert.match(String(m.name), /^heyfleet$/i, `${rel}: name`);
+        // The name that people read, with a capital since 2026-12-23. The id has none.
+        assert.equal(m.name, 'Heyfleet', `${rel}: name`);
       } else {
         assert.equal(m.name, 'heyfleet', `${rel}: name`);
       }
