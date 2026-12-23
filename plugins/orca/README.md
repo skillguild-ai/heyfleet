@@ -25,6 +25,14 @@ Set Orca up first, once: [Add another app](../../README.md#add-another-app). Giv
 
 3. Run `orca plugin list`. You should see `local.heyfleet` and `running`. If plugins are switched off in Orca, switch them on in **Settings > Plugins**.
 
+**From Orca's plugin directory:** you can take the plugin from there instead. In steps 1 and 2, use this command:
+
+```sh
+orca plugin install skillguild-ai.heyfleet
+```
+
+The rest stays the same: set Orca up first, and give your bots the tools below. Both come from the npm package, not from the directory. The plugin then has the name `skillguild-ai.heyfleet`: use it wherever this page says `local.heyfleet`. Install only one of the two. If you have one and want the other, remove the first with `orca plugin uninstall` and its name.
+
 Now give the tools to each bot that should send notices or read its inbox. Put the bot's folder name in place of `YOUR_BOT`:
 
 ```sh
@@ -84,6 +92,8 @@ npm install -g @skillguild/heyfleet
 orca plugin update local.heyfleet
 ```
 
+If your plugin came from Orca's directory, the second command is `orca plugin update skillguild-ai.heyfleet`. Orca can also update that one by itself; the npm package it cannot.
+
 If Orca asks for approval, run the command that it shows. Then copy the skill to each bot again:
 
 ```sh
@@ -111,6 +121,8 @@ Leave Orca installed and open until this is done: the commands need it.
    ```sh
    orca plugin uninstall local.heyfleet
    ```
+
+   If it came from Orca's directory, the name is `skillguild-ai.heyfleet`.
 
 Your keys and your notices stay on this computer. To delete them too, see [Remove everything](../../README.md#remove-everything).
 

@@ -108,7 +108,7 @@ Run only the install commands there. Stop where the page tells the user to open 
 - For `orca bot tools add`, do not read the Node path from the file. Take it from the line `node-path:` of `heyfleet doctor --harness orca`, without the version in brackets.
 - Look at each chosen bot, also when the plugin is there already: `orca bot tools --bot <bot>` lists its tools. Add the tools and the skill where they are missing.
 
-**Check:** the `plugin list` commands of part 1 show heyfleet; without `agy`, the folder from part 1 is there. For Orca, the list shows `local.heyfleet` and `running`.
+**Check:** the `plugin list` commands of part 1 show heyfleet; without `agy`, the folder from part 1 is there. For Orca, the list shows `local.heyfleet`, or `skillguild-ai.heyfleet` if it came from Orca's plugin directory, and `running`. Never install both.
 
 ## 7. Open the apps
 
