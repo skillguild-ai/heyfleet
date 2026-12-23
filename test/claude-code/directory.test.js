@@ -1,6 +1,9 @@
 // The Claude Code plugin is ready for Claude's plugin directory (2026-12-23):
 // the manifest fields a person sees there, the icon, the privacy policy, the
-// hosts the plugin reaches, and no `bin` folder, which claude.ai refuses.
+// hosts the plugin reaches, and no top-level folder with the name in OLD, below:
+// claude.ai does not install a plugin that has one, says
+// https://claude.com/docs/plugins/platform-support, and `claude plugin validate`
+// notes it.
 // This file is scanned by its own test, so the old folder stands here only in
 // pieces.
 
@@ -12,6 +15,7 @@ import { spawnSync } from 'node:child_process';
 import { PLUGIN_DIR, repoRoot } from './helpers.js';
 
 const PLUGIN = 'plugins/claude-code';
+const OLD = 'bin';
 const read = (rel) => fs.readFileSync(path.join(repoRoot, rel), 'utf8');
 const manifest = JSON.parse(read(`${PLUGIN}/.claude-plugin/plugin.json`));
 const pkg = JSON.parse(read('package.json'));
@@ -60,8 +64,8 @@ test('directory: the root README links to PRIVACY.md, and the npm package carrie
   assert.ok(pkg.files.includes('PRIVACY.md'), 'files of package.json names PRIVACY.md');
 });
 
-test('directory: the plugin has no `bin` folder, and each file that a hook or .mcp.json starts is there', () => {
-  assert.ok(!fs.readdirSync(PLUGIN_DIR).includes('bin'), `${PLUGIN} has no bin folder: claude.ai refuses it`);
+test(`directory: the plugin has no \`${OLD}\` folder, and each file that a hook or .mcp.json starts is there`, () => {
+  assert.ok(!fs.readdirSync(PLUGIN_DIR).includes(OLD), `${PLUGIN} has no ${OLD} folder: claude.ai does not install a plugin with one (https://claude.com/docs/plugins/platform-support)`);
   const files = repoFiles();
   const hooks = Object.values(JSON.parse(read(`${PLUGIN}/hooks/hooks.json`)).hooks).flat().flatMap((group) => group.hooks);
   const servers = Object.values(JSON.parse(read(`${PLUGIN}/.mcp.json`)).mcpServers);
@@ -77,8 +81,13 @@ test('directory: the plugin has no `bin` folder, and each file that a hook or .m
 
 // The Orca plugin has a folder of the same name, with a server.js in it. So a
 // short path counts only where this plugin must be meant: in its own folder and
-// tests, and anywhere for a file name that the Orca plugin does not have.
-const PATH_INTO_OLD = /([^\s'"`(]*?)(?<!\w)bin[\\/]+([\w-]*)/g;
+// tests, and anywhere for a file name that the Orca plugin does not have. The
+// same holds for the bare name with a word such as "folder" beside it: elsewhere
+// it can be a general sentence. In this plugin's own texts, name the folder of
+// the Orca plugin by its path. A slash behind the name is not needed: two texts
+// without one had passed (2026-12-23).
+const PATH_INTO_OLD = /([^\s'"`(]*?)(?<!\w)bin(?![\w-]|\.\w)(?:([\\/]+)([\w-]*))?/g;
+const NAMED_FOLDER = /(?<![\w\\/.-])bin['"`*]*\s+(?:folder|directory|dir)\b|\b(?:folder|directory|dir)\s+(?:(?:named|called)\s+)?['"`*]*bin(?![\w\\/-]|\.\w)|\bin\s+`bin`(?!\s+(?:of|in)\s+`?package\.json)/;
 const OLD_AS_ARGUMENT = /(?:claude-code['"`]|PLUGIN_DIR)\s*,\s*['"`]bin\b/;
 const ONLY_HERE = ['chat', 'guard', 'prompt', 'stdin', 'waiter'];
 
@@ -86,8 +95,10 @@ function pointsToOld(file, line) {
   if (!line.includes('bin')) return false;
   if (OLD_AS_ARGUMENT.test(line)) return true;
   const own = file.startsWith(`${PLUGIN}/`) || file.startsWith('test/claude-code/');
-  return [...line.matchAll(PATH_INTO_OLD)].some(([, before, name]) =>
-    /(?:claude-code|CLAUDE_PLUGIN_ROOT\}?)[\\/]+$/.test(before) || (/^(?:\.{1,2}[\\/])*$/.test(before) && (own || ONLY_HERE.includes(name))));
+  if (own && NAMED_FOLDER.test(line)) return true;
+  return [...line.matchAll(PATH_INTO_OLD)].some(([, before, slash, name]) =>
+    /(?:claude-code|CLAUDE_PLUGIN_ROOT\}?)[\\/]+$/.test(before)
+    || ((before || slash) && /^(?:\.{1,2}[\\/])*$/.test(before) && (own || ONLY_HERE.includes(name))));
 }
 
 test('directory: nothing outside the archive points to the old folder of the plugin', () => {
@@ -104,10 +115,20 @@ test('directory: the search for the old folder tells this plugin from the Orca p
     ['docs/a.md', old(`see ${PLUGIN}/`, 'server.js')], ['docs/a.md', old('(Claude Code `', 'chat.js`)')], [own, old('(`', 'server.js`)')],
     ['test/claude-code/a.test.js', old("import '../", "x.js'")], ['a.json', old('"node \\"${CLAUDE_PLUGIN_ROOT}/', 'server.js\\""')],
     ['a.js', ["'claude-code', '", "')"].join('bin')],
+    // With no slash behind it (2026-12-23: two such texts had passed).
+    ['docs/design.md', `The entry points are in \`${PLUGIN}/${OLD}\`.`], ['docs/a.md', `see ${PLUGIN}/${OLD}`], ['a.json', `"\${CLAUDE_PLUGIN_ROOT}/${OLD}"`],
+    [own, `the \`${OLD}\` folder of this plugin`], [own, `The ${OLD} directory holds the hooks`], [own, `the folder \`${OLD}\``],
+    [own, `The programs are in \`${OLD}\`.`], [own, `[programs](./${OLD})`], ['test/claude-code/a.test.js', `// runs what is in the ${OLD} folder`],
+    ['test/claude-code/a.test.js', `new URL('../../${PLUGIN}/${OLD}', here)`],
   ]) assert.ok(pointsToOld(file, line), `found in ${file}: ${line}`);
   for (const [file, line] of [
     ['docs/a.md', old('`', 'server.js` of Orca')], [own, old('plugins/orca/', 'server.js')], [own, old('#!/', 'sh')], [own, old('/usr/', 'env')],
     ['docs/a.md', old('`<plugin folder>/', 'server.js`')], [own, '`scripts/server.js`'], ['a.js', ["'orca', '", "')"].join('bin')],
+    ['docs/design.md', `claude.ai does not install a plugin with a \`${OLD}/\` folder`], ['docs/a.md', `the \`${OLD}\` folder of a plugin`],
+    ['docs/a.md', `plugins/orca/${OLD}`], [own, `the server in \`plugins/orca/${OLD}\`.`], [own, `the \`../orca/${OLD}\` folder`],
+    [own, `the /usr/${OLD} folder`], [own, `PATH=/usr/${OLD}:/${OLD}`], [own, `"${OLD}": { "heyfleet": "core/cli.js" }`],
+    [own, `the command in \`${OLD}\` of package.json`], [own, `the ${OLD}ary folder`], [own, `a folder ${OLD}aries`], [own, `./${OLD}.js`],
+    ['docs/a.md', `${PLUGIN}/${OLD}ary`], ['docs/a.md', `${PLUGIN}/${OLD}.js`], ['test/claude-code/a.test.js', `for (const ${OLD} of ['chat'])`],
   ]) assert.ok(!pointsToOld(file, line), `passes in ${file}: ${line}`);
 });
 

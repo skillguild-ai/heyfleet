@@ -13,14 +13,14 @@ What Heyfleet stores is in the folder `~/.heyfleet`, with one folder for each ap
 | **Your keys.** The private keys of each app. After `heyfleet rotate`, also one older key, to open notices that were still on the way. | Until you delete the folder. The older key goes at the next `rotate`. |
 | **Your settings.** The names of you, your computer and the app, your Google Cloud project ID and your Google account. | Until you delete the folder. |
 | **Notices,** sent and received, as plain text. With each one: who sent it, to whom, when, and the Google account of the sender. | Until you delete the folder, also after they are read and after you remove a friend. |
-| **Notices and friend requests that wait,** for example for a sender who is not your friend yet. | Up to 7 days, then Heyfleet deletes them. A notice from a sender who becomes your friend in that time is then kept like the others. |
+| **Notices and friend requests that wait,** for example for a sender who is not your friend yet. | They count for up to 7 days. After that, Heyfleet deletes them the next time it fetches messages in that app; if you do not open the app again, they stay. A friend request from an app that you did not add goes later: when the next such request comes, or when you add or remove that app. A notice from a sender who becomes your friend in time is then kept like the others. |
 | **Your friends,** and the card of each app in your Google project: its address, its ID, its public keys and its Google account. | Until you delete the folder. |
 | **A log of the messages:** when, from whom, to whom, which Google account, and what became of it. It never holds the text of a notice. | Until you delete the folder. |
 | **Which chat has which name:** the ID that the app gives the chat, and for Claude Code also the number of its running process. | Until you delete the folder. |
 
 Heyfleet does not store your Google password or a Google login. It asks Google's command line tool `gcloud` for a short-lived pass and keeps that in memory only. Your login stays with `gcloud`.
 
-When something fails, a plugin gives its app a short line about the problem, and the app may keep it in its own log. These lines hold no text of a notice and no key.
+When something fails, a plugin gives its app a short line about the problem, and the app may keep it in its own log. These lines can hold the names and IDs of chats and the IDs of notices. When a settings file of Heyfleet is damaged, a line can also quote a few characters of it, for example a piece of your Google account or of the project ID. They hold no text of a notice and no key. They stay in the app's log until you delete them there.
 
 ## What goes to Google Cloud
 
@@ -60,7 +60,7 @@ Nothing. If you open an issue on GitHub, what you write there is public.
 
 1. Remove the plugin from each app, delete the folder `~/.heyfleet` and remove the command, as in [Remove everything](README.md#remove-everything). Do this on each of your computers: a notice is stored on the side that sent it and on the side that got it.
 2. In your Google Cloud project, the two topics (`messages` and `directory`, or the names you gave) and the subscriptions `inbox-<id>` and `dir-<id>` of each app stay. The project is yours, and you can delete them there. If you leave them, Google deletes the waiting messages after 7 days and the cards after 31 days.
-3. Notices that were in a chat stay in the history of that app. Delete the chat there. In Orca, a notice is also an Orca mail.
+3. Notices that were in a chat stay in the history of that app. Delete the chat there. In Orca, a notice is also an Orca mail. The lines about problems stay in the app's own log.
 
 ## More
 
