@@ -22,6 +22,13 @@ Set the app up first, once: [Add another app](../../README.md#add-another-app).
 
    You should see `mailroom: running`, and `ok` as the last line. The mailroom is the part that fetches notices. Here it runs while the app is open, even with no chat open.
 
+**Without the `agy` command,** copy the plugin into the app's plugin folder instead. Google [describes this way](https://antigravity.google/docs/plugins) too:
+
+```sh
+mkdir -p ~/.gemini/config/plugins
+rsync -a --delete "$(npm root -g)/@skillguild/heyfleet/plugins/antigravity/" ~/.gemini/config/plugins/heyfleet/
+```
+
 ## Use
 
 In a new Antigravity chat, write:
@@ -38,6 +45,12 @@ Every notice tries to start a turn in the chat; if one runs, the hint comes into
 
 Antigravity does not ask before it uses `whoami`, `send` and `inbox`: the plugin approves these three, unless you made a rule of your own against it. For `friends`, Antigravity asks you, and it saves your answer if you allow it.
 
+## What it uses of Antigravity
+
+The plugin works from inside the app, with the parts that Google made for plugins: tools, hooks, a skill, and a sidecar, a helper program that the app itself starts and stops. To wake a chat, the sidecar uses the app's own command `agentapi send-message`. Before that it asks the app, on your Mac only, whether the chat is still there and not archived. Google's pages do not describe this one question.
+
+It never uses Antigravity's Google sign-in, never changes the app, and never controls it from outside. Your notices travel with the login of `gcloud`.
+
 ## Update
 
 1. Quit the Antigravity app.
@@ -48,18 +61,27 @@ Antigravity does not ask before it uses `whoami`, `send` and `inbox`: the plugin
    agy plugin install "$(npm root -g)/@skillguild/heyfleet/plugins/antigravity"
    ```
 
+   Without the `agy` command, run this instead:
+
+   ```sh
+   npm install -g @skillguild/heyfleet
+   rsync -a --delete "$(npm root -g)/@skillguild/heyfleet/plugins/antigravity/" ~/.gemini/config/plugins/heyfleet/
+   ```
+
 3. Open the app.
 
 ## Remove
 
-1. Quit the Antigravity app.
-2. Run:
+1. Uninstall the plugin in one of two ways:
+   - **With the `agy` command:** quit the Antigravity app, then run:
 
-   ```sh
-   agy plugin uninstall heyfleet
-   ```
+     ```sh
+     agy plugin uninstall heyfleet
+     ```
 
-3. Some small things can stay behind. They do no harm, so you can leave them. If you want them gone, do this while the app is closed:
+   - **Without it:** in the open app, go to **Plugins**, then the **Installed** tab, click **⋮** beside heyfleet and choose to uninstall it. Google describes this button; we have not tried it.
+
+2. Some small things can stay behind. They do no harm, so you can leave them. If you want them gone, quit the app first, then:
    - In `~/.gemini/config/config.json`, remove the entries `sidecars."heyfleet/mailroom"` and `mcp(heyfleet_heyfleet/friends)`. Remove the comma that belongs to each entry too, or Antigravity cannot read the file.
    - Delete the folders `~/.gemini/antigravity/sidecar_data/heyfleet/` and `~/.gemini/antigravity/plugin_data/heyfleet/`.
 
