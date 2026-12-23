@@ -6,13 +6,13 @@ Defines how notices travel between harnesses over Google Cloud Pub/Sub, how each
 
 ## Requirements
 
-### Requirement: Between harnesses only
+### Requirement: Between harnesses, or between two computers
 
-heyfleet SHALL carry notices between harnesses: one job can cross harnesses, for example where each harness runs a fleet of its own. Inside one harness, that harness's own mail SHALL be used (Orca mail in Orca): heyfleet adds no code path and no refusal for a notice between two chats of one identity, and does not test it.
+heyfleet SHALL carry notices between harnesses: one job can cross harnesses, for example where each harness runs a fleet of its own. Between two computers it SHALL carry them whatever the harness. Inside one harness on one computer, that harness's own mail SHALL be used (Orca mail in Orca): `send` answers "not friends yet" for a notice between two chats of one identity, because an identity cannot be its own friend.
 
 #### Scenario: Two Orca bots
 
-- **WHEN** an Orca bot has something to tell another Orca bot
+- **WHEN** an Orca bot has something to tell another Orca bot on the same computer
 - **THEN** the skill SHALL tell it to use Orca mail, not heyfleet
 
 ### Requirement: One road, Google Pub/Sub
@@ -35,7 +35,7 @@ Setup SHALL create, with the owner's Google login, two subscriptions per identit
 
 ### Requirement: One mailroom per identity
 
-Each identity SHALL have at most one active mailroom at a time. The mailroom is a program, not an AI, and only it talks to Google. It pulls the identity's inbox and directory, checks each message, stores it, acknowledges it, hands it to the right chat, and publishes what the chats send and what the owner changes. In each harness it runs where docs/design.md says. A process that has lost the mailroom role SHALL stop pulling, committing and acknowledging. When the mailroom stops or loses its lease while an inbox or directory pull is waiting on Google, for an access token, or between retry attempts, it SHALL end that pull at once without reporting an error; any other error SHALL still be reported. A stop SHALL let a publish under way (a notice or a card) finish within the time the harness gives the process to stop. Where the mailroom runs in open chats' processes, another of them SHALL take over within one minute when the active one stops.
+Each identity SHALL have at most one active mailroom at a time. The mailroom is a program, not an AI, and in the apps only it talks to Google; besides it, `setup`, `rotate` and `doctor` do, when the owner runs them. It pulls the identity's inbox and directory, checks each message, stores it, acknowledges it, hands it to the right chat, and publishes what the chats send and what the owner changes. In each harness it runs where docs/design.md says. A process that has lost the mailroom role SHALL stop pulling, committing and acknowledging. When the mailroom stops or loses its lease while an inbox or directory pull is waiting on Google, for an access token, or between retry attempts, it SHALL end that pull at once without reporting an error; any other error SHALL still be reported. A stop SHALL let a publish under way (a notice or a card) finish within the time the harness gives the process to stop. Where the mailroom runs in open chats' processes, another program of that identity (another open chat's process, for Copilot also the one in the Orca plugin) SHALL take over within one minute when the active one stops, and about one minute after it crashed.
 
 #### Scenario: Two chats open
 
@@ -45,7 +45,7 @@ Each identity SHALL have at most one active mailroom at a time. The mailroom is 
 #### Scenario: Mailroom chat closed
 
 - **WHEN** the chat whose process runs the mailroom is closed while another chat of that identity stays open
-- **THEN** the other chat's process SHALL become the mailroom within one minute
+- **THEN** the other chat's process, or for Copilot the one in the Orca plugin, SHALL become the mailroom within one minute
 
 #### Scenario: Paused mailroom wakes up late
 
@@ -54,8 +54,8 @@ Each identity SHALL have at most one active mailroom at a time. The mailroom is 
 
 #### Scenario: Config unreadable or identity settings changed
 
-- **WHEN** `config.json` cannot be read or parsed, or changes `project`, `account` or `robot` while a mailroom holds the lease
-- **THEN** the mailroom SHALL stop pulling and publishing, release its lease, and stay in standby until `config.json` matches again or the process restarts
+- **WHEN** `config.json` cannot be read or parsed, or changes `project`, `account`, `robot`, `person` or `machine` while a mailroom holds the lease
+- **THEN** the mailroom SHALL stop pulling and publishing, release its lease, and stay in standby until `config.json` matches again or the process restarts; Copilot's mailroom in the Orca plugin ends when the settings changed, and is started again with the new ones
 
 #### Scenario: Stop or lease loss while pulls are waiting
 
@@ -121,7 +121,7 @@ A chat with no identity is a temporary chat. Whether the calling chat has an ide
 
 ### Requirement: Routing on the receiving side
 
-The receiving mailroom SHALL pick the chat that a notice is for from the identities set up on that harness and machine: the chat holding the name and chat name the notice is for; if no chat name is given or nobody holds it, the chat holding the name's `home`; if nobody holds that either, the chat holding the `home` of that identity's fallback, the name setup records (`main` by default), with the original addressee shown. If no chat holds that either, the notice SHALL stay unread and the mailroom SHALL log one line when it stores it; it SHALL be delivered when a chat later takes that name or the fallback. A chat that is set up but closed still owns its notices. The pick SHALL be made again each time the notice is announced and each time it is read, so a chat that sets its identity later gets the notices still unread for it: that chat SHALL get its own hint and wake (an earlier attempt for another chat does not count for it), and the chat the notice was picked for before SHALL no longer read it. Counting, claiming, holding and releasing wakes SHALL be per receiving chat, not per name, in every harness.
+The receiving mailroom SHALL pick the chat that a notice is for from the identities set up on that harness and machine: the chat holding the name and chat name the notice is for; if no chat name is given or nobody holds it, the chat holding the name's `home`; if nobody holds that either, the chat holding the `home` of that identity's fallback, the name setup records (`main` by default), with the original addressee shown. If no chat holds that either, the notice SHALL stay unread and the mailroom SHALL log one line when it stores it; it SHALL be delivered when a chat later takes that name or the fallback. A chat that is set up but closed still owns its notices. The pick SHALL be made again each time the notice is announced and each time it is read, so a chat that sets its identity later gets the notices still unread for it: that chat SHALL get its own hint and wake (an earlier attempt for another chat does not count for it), and the chat the notice was picked for before SHALL no longer read it. Counting, claiming, holding and releasing wakes SHALL be per receiving chat, not per name, in every harness. An Orca bot's Home Chat SHALL count as one receiving chat, whichever chat is the Home Chat at the time.
 
 #### Scenario: Named chat
 
@@ -228,7 +228,7 @@ When the active mailroom gets no Google token from `gcloud` for its inbox pull f
 
 ### Requirement: Every notice wakes its chat
 
-Every notice SHALL wake the chat it is for, as soon as that chat's harness can. There SHALL be no quiet notice, and `send` SHALL have no switch for one. Each plugin SHALL tell and wake the chat a notice is for in its harness's own way, as the wake table says. Several notices that wait for one chat SHALL come with one wake, except in Orca, where each comes as one mail. There SHALL be no relay agent and no resident relay chat in any harness. A chat that polls for other chats SHALL be used only where a harness's chat cannot be woken from outside, and only after the owner says yes. No plugin SHALL show a desktop notification.
+Every notice SHALL wake the chat it is for, as soon as that chat's harness can. There SHALL be no quiet notice, and `send` SHALL have no switch for one. Each plugin SHALL tell and wake the chat a notice is for in its harness's own way, as the wake table says. Several notices that wait for one chat SHALL come with one wake, except in Orca, where each comes as one mail. There SHALL be no relay agent and no resident relay chat in any harness. A chat that polls for other chats would be allowed only where a harness's chat cannot be woken from outside, and only after the owner says yes; there is none. No plugin SHALL show a desktop notification.
 
 #### Scenario: Any harness
 
@@ -252,7 +252,7 @@ Every notice SHALL wake the chat it is for, as soon as that chat's harness can. 
 
 ### Requirement: The sender learns what happens to a notice
 
-`send` SHALL accept `lifetime` (an integer from 1 to 604800 seconds, default 604800) and `retry` (the message id of an earlier send, which SHALL reuse the same message id). `send` SHALL return one of three outcomes: "published" when Google accepted the notice; "not sent" when refused before publishing because the sender is offline, not friends, the body is too long, no reply-to was given, the lifetime is outside 1 to 604800 seconds, the notice has expired, or its receiver was removed as a friend after the notice was written; or "outcome unknown" when the connection broke after the request went out or no result came within 10 seconds, in which case the notice may still go out. "Published" SHALL mean only that Google accepted the notice. A notice whose end has passed SHALL NOT be published any more, on a `retry` or from the outbox. When a retry can never go out again (the notice has expired, or its receiver was removed after it was written), the answer SHALL NOT advise one, also when it is "outcome unknown" because an earlier attempt may have reached Google. A `retry` of a notice whose last attempt is finished and that can never go out again SHALL be answered at once with the earlier outcome and that reason, and SHALL queue nothing. A `retry` of a notice that its receiver has reported reading SHALL NOT send it again, and SHALL be answered as for a published notice. Whether a notice may still go SHALL be decided in the transaction that records the attempt, so that a removal comes either before the attempt and stops it, or after it. A "published" result SHALL also say how the receiver's harness is told, taken from the result texts in docs/design.md, which follow the wake table: what the harness tries now, for an idle chat and for one in a turn, and that the notice stays unread for the chat's next turn, next session start, or inbox (as that harness's row in docs/design.md says) if the chat cannot be woken. When the notice has expired by the time of the answer, this part SHALL instead say that it has expired and is no longer delivered. This part of the answer SHALL be the same with and without `fyi`. For a notice sent without `fyi`, a "published" answer SHALL also say in one line whether the sender is told when nobody reads it, as it stands at the time of the answer, also on a `retry`:
+`send` SHALL accept `lifetime` (an integer from 1 to 604800 seconds, default 604800) and `retry` (the message id of an earlier send, which SHALL reuse the same message id). `send` SHALL return one of three outcomes: "published" when Google accepted the notice; "not sent" when refused before publishing because the sender is offline, not friends, the body is too long, no reply-to was given or it is malformed, two friends hold the receiver's address, `config.json` was changed or cannot be read, the lifetime is outside 1 to 604800 seconds, the notice has expired, or its receiver was removed as a friend after the notice was written; or "outcome unknown" when the connection broke after the request went out or no result came within 10 seconds, in which case the notice may still go out. Where the tool server started before setup, `send` answers "not set up" instead, as every tool does. "Published" SHALL mean only that Google accepted the notice. A notice whose end has passed SHALL NOT be published any more, on a `retry` or from the outbox. When a retry can never go out again (the notice has expired, or its receiver was removed after it was written), the answer SHALL NOT advise one, also when it is "outcome unknown" because an earlier attempt may have reached Google. A `retry` of a notice whose last attempt is finished and that can never go out again SHALL be answered at once with the earlier outcome and that reason, and SHALL queue nothing. A `retry` of a notice that its receiver has reported reading SHALL NOT send it again, and SHALL be answered as for a published notice. Whether a notice may still go SHALL be decided in the transaction that records the attempt, so that a removal comes either before the attempt and stops it, or after it. A "published" result SHALL also say how the receiver's harness is told, taken from the result texts in docs/design.md, which follow the wake table: what the harness tries now, for an idle chat and for one in a turn, and that the notice stays unread for the chat's next turn, next session start, or inbox (as that harness's row in docs/design.md says) if the chat cannot be woken. When the notice has expired by the time of the answer, this part SHALL instead say that it has expired and is no longer delivered. This part of the answer SHALL be the same with and without `fyi`. For a notice sent without `fyi`, a "published" answer SHALL also say in one line whether the sender is told when nobody reads it, as it stands at the time of the answer, also on a `retry`:
 
 - that heyfleet tells a chat of this app if nobody reads it within 30 minutes (or before it expires, when it expires earlier). The chat named SHALL be the one that the routing picks now, so the fallback's when no chat holds the name; when it picks none, the line SHALL say that no chat here can be told now, and which names no chat holds;
 - when the receiver has not reported reading a notice so far, that the sender is not told and that silence says nothing;
@@ -345,7 +345,7 @@ For a notice sent with `fyi: true` it SHALL NOT have such a line. It SHALL NOT p
 
 ### Requirement: A chat is told by a fixed hint, as the wake table says
 
-A notice SHALL reach a chat as unread mail. The harness SHALL tell only the chat the routing picks, and only with a fixed hint, "heyfleet: N unread for <name>", never the notice text. A chat with no identity SHALL get no hint and no wake. Orca is the exception: a notice for an Orca bot goes as Orca mail carrying the wrapped notice to the chat the routing picks, and counts as read once Orca accepts it. Each notice SHALL be announced at most once per chat. It SHALL stay unread until the chat the routing picks reads it. The docs/design.md wake table is the contract. A busy chat SHALL finish its step first. Cards, hellos, accepts, rotates and reads SHALL never reach a chat.
+A notice SHALL reach a chat as unread mail. The harness SHALL tell only the chat the routing picks, and only with a fixed hint that starts with "heyfleet: N unread for <name>", never the notice text; what follows differs by app. A chat with no identity SHALL get no hint and no wake. Orca is the exception: a notice for an Orca bot goes as Orca mail carrying the wrapped notice to the chat the routing picks, and counts as read once Orca accepts it. Each notice SHALL be announced at most once per chat. It SHALL stay unread until the chat the routing picks reads it. The docs/design.md wake table is the contract. A busy chat SHALL finish its step first. Cards, hellos, accepts, rotates and reads SHALL never reach a chat.
 
 #### Scenario: Claude Code, idle
 
@@ -379,7 +379,7 @@ A notice SHALL reach a chat as unread mail. The harness SHALL tell only the chat
 
 #### Scenario: Copilot, idle
 
-- **WHEN** a notice arrives for a name whose GitHub Copilot desktop chat holds the routing's pick, while the app is open, a loaded chat's tool server runs the mailroom, no earlier wake is still outstanding for that chat, the notice has not yet been announced in it, and no backlog of earlier wakes blocks the waker
+- **WHEN** a notice arrives for a name whose GitHub Copilot desktop chat holds the routing's pick, while the app is open, a mailroom runs (in a loaded chat's tool server or in the Orca plugin), no earlier wake is still outstanding for that chat, the notice has not yet been announced in it, and no backlog of earlier wakes blocks the waker
 - **THEN** the mailroom SHALL attempt to send that chat one fixed `heyfleet:` line through the app's `github session send` to start a turn, never carrying the notice text; if no turn comes, the notice SHALL stay unread for that chat's next session start or inbox
 
 #### Scenario: Chat with no identity

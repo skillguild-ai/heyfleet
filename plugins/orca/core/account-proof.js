@@ -1,6 +1,7 @@
 // The receiver's check of a Google ID token attached to a message
 // (docs/design.md, "Talking to Google without a library").
-// It only decides what to log. No outcome refuses a message.
+// It only decides which outcome is logged and shown with the notice. No outcome
+// refuses a message.
 import { createHash, createPublicKey, verify } from 'node:crypto';
 
 export const OUTCOMES = Object.freeze({

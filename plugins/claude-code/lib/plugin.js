@@ -47,8 +47,9 @@ const SQLITE_BUSY = 5;
 // it is no waiter of ours, and a new Stop does not wait for it.
 const ENDING_MS = 60_000;
 const BUSY = Symbol('busy');
-// The chat's own Claude Code process, recorded by each hook that runs in a
-// chat with an identity: { pid: the hook's parent, local: the
+// The chat's own Claude Code process, recorded by the prompt hook and the
+// waiter (Stop, and SessionStart on resume) in a chat with an identity, not by
+// the two hooks that run before a tool: { pid: the hook's parent, local: the
 // app's local chat id from CLAUDE_CODE_HOST_SESSION_ID, or null }. The Orca
 // plugin's reopener reads it to tell a stopped home chat.
 export { CLAUDE_CHAT_KEY as CHAT_KEY };

@@ -1,10 +1,11 @@
-// The tool server of one harness's plugin (docs/design.md "Mailroom: one per
-// identity" and "Each plugin"; spec harness-plugins "The same tools
-// everywhere"): a stdio MCP server with the tools whoami, send,
+// The tool server of the Claude Code, Codex and Copilot plugins
+// (docs/design.md "Mailroom: one per identity" and "Each plugin"; spec
+// harness-plugins "The same tools everywhere"): a stdio MCP server with the tools whoami, send,
 // inbox and friends, and, in the same process, the mailroom runner, which
-// takes the lease when it is free.
+// takes the lease when it is free. Orca and Antigravity have tool servers of
+// their own (plugins/orca/bin/server.js, plugins/antigravity/scripts/server.js).
 //
-//   node core/tool-server.js --harness <claude-code|codex|orca|antigravity|copilot> [--home <dir>]
+//   node core/tool-server.js --harness <claude-code|codex|copilot> [--home <dir>]
 //
 // It reads ~/.heyfleet/<harness>/identity.json and config.json, as
 // `heyfleet setup` left them. Not set up: the four tools are listed, and

@@ -26,8 +26,10 @@
 # publish.yml, no environment). The publish job asks GitHub for a short-lived
 # identity token, and npm checks it.
 #
-# Provenance is not requested while the repo is private (npm does not support
-# provenance from a private repository), so npm publish omits --provenance.
+# npm publish omits --provenance. With trusted publishing, npm adds provenance
+# by itself when this repository and the package are public, and does not
+# support it from a private repository (docs.npmjs.com/trusted-publishers, read
+# 2026-12-23).
 
 name: Publish
 

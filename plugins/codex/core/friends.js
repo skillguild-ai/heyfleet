@@ -303,8 +303,10 @@ export function addFriend(store, { self, peer, now = Date.now(), queued } = {}) 
       receiverCode: peerCode,
       now,
     });
-    // A kept hello is never stale here: a removal drops kept hellos, and a
-    // hello created before the removal is refused, not kept. The receiver
+    // A kept hello is not checked against the last removal: a removal drops kept
+    // hellos, and a hello created before it is refused, not kept. Only a removal
+    // that did no more than cancel an add notes no time: an older hello can come
+    // in after it and counts here. The receiver
     // code is checked again in case our own code changed (a key rotation).
     let outcome = 'added';
     for (const kept of keptRows(store, peerId)) {

@@ -5,9 +5,11 @@
 // For each pulled message, in this order:
 // 1. Verify, writing nothing: attributes v, k and to; open the seal; decode
 //    the signed bytes; the signed kind and receiver; expiry; the sender's
-//    keys (a card whose code is the friend's for a notice, the newest current
-//    card for a hello or accept); both signatures; the notice text rule; the
-//    account proof. The time is read for each message.
+//    keys (for a notice, rotate or read the ones pinned for that friend; for
+//    a notice of a peer that is added but not a friend yet, its stored card,
+//    if there is one; for a hello or accept, the newest card, if it is
+//    current); both signatures; the notice text rule; the account proof. The
+//    time is read for each message.
 // 2. One transaction, under the lease's pinned generation, with the time read
 //    again after the write lock is taken and the expiry checked again: a
 //    duplicate is found by its message id; else the notice is stored, or
@@ -15,8 +17,9 @@
 //    core/friends.js (friendship and owed accept together, and the waiting
 //    notices of a new friend become mail), or a hello or accept whose card
 //    has not arrived waits; and one audit line. A permanent refusal gets only
-//    its audit line (and, for a verified notice from a sender not added, a
-//    row in `refused`, so a redelivery is refused again).
+//    its audit line (and, for a verified notice from a sender not added, or
+//    one signed with a friend's new keys that wait for a confirm, a row in
+//    `refused`, so a redelivery is refused again).
 // 3. Acknowledge every message but those that failed for a temporary reason
 //    (a busy or broken store, the account-proof check throwing) or that the
 //    batch's time budget left unhandled: Google delivers those again.
@@ -166,8 +169,9 @@ function unframe(data) {
 }
 
 class Refused {
-  // record: for a verified notice from a sender not added, the row that
-  // makes the refusal last ({ messageId, from, expires }).
+  // record: for a verified notice from a sender not added, or one signed with
+  // new keys that wait for a confirm, the row that makes the refusal last
+  // ({ messageId, from, expires, reason }).
   constructor(reason, record = null) {
     this.reason = reason;
     this.record = record;

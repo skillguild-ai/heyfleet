@@ -25,7 +25,8 @@
 //   or account publishes again.
 //
 // doctor() reports what is there and what is wrong, and changes nothing:
-// no file or folder made, no mode fixed, store.db opened read-only, and only
+// no file or folder made, no mode fixed, store.db opened read-only (SQLite can
+// leave its own side files, store.db-wal and store.db-shm), and only
 // getSubscription asked of Google.
 //
 // gcloud runs only to read the active account and project and, through the

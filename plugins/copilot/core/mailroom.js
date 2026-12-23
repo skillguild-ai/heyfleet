@@ -2,7 +2,7 @@
 // message-delivery "One mailroom per identity").
 //
 // It runs inside a process of the identity (the tool server of a chat, for
-// Claude Code and Codex). It takes the lease when it is free; while it holds
+// Claude Code, Codex and Copilot). It takes the lease when it is free; while it holds
 // it, it is the identity's one mailroom and runs, under the lease:
 // - the receive loop on the inbox subscription (core/receive.js runInbox);
 // - the directory, read again and again (core/directory.js readDirectory);
@@ -14,8 +14,8 @@
 // When another process takes the lease over, everything stops at once (the
 // lease's own checks throw before any pull, publish, commit or ack), and the
 // runner goes back to standby, trying to take the lease again every
-// acquireEveryMs. So when the mailroom's chat closes, another chat's runner
-// takes over within takeoverMs plus acquireEveryMs (under a minute).
+// acquireEveryMs. So when the mailroom's process crashes, another runner
+// takes over after about takeoverMs plus acquireEveryMs (about a minute).
 // stop() ends it all and releases the lease, so another process can take it
 // at once.
 //

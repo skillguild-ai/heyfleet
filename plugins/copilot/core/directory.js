@@ -251,10 +251,12 @@ const soughtKey = (subscription, topic = DIRECTORY_TOPIC) =>
 const pendingSeekKey = (subscription, topic = DIRECTORY_TOPIC, project) =>
   `directory-seek-pending:${project ?? ''}:${subscription}:${topic}`;
 
-// Matches core/publisher.js REFUSED_STATUS: only HTTP statuses that prove
+// As core/publisher.js REFUSED_STATUS, only HTTP statuses that prove
 // Google definitely refused the request (never HTTP 499 client-cancelled or
-// 5xx). Without an HTTP status, only TokenError, definite auth/permission/
-// not-found/rate-limit codes, or offline network codes are definite refusals.
+// 5xx). 409 is missing here: the subscription is there (ALREADY_EXISTS), and
+// joinDirectory handles that before it asks this. Without an HTTP status, only
+// TokenError, definite auth/permission/not-found/rate-limit codes, or offline
+// network codes are definite refusals.
 const DEFINITE_HTTP_REFUSED = new Set([400, 401, 403, 404, 413, 429]);
 const DEFINITE_NO_STATUS = new Set(['UNAUTHENTICATED', 'PERMISSION_DENIED', 'NOT_FOUND', 'RATE_LIMITED']);
 const OFFLINE_NETWORK = new Set(['ENOTFOUND', 'ECONNREFUSED', 'EAI_AGAIN', 'ENETUNREACH', 'EHOSTUNREACH']);
