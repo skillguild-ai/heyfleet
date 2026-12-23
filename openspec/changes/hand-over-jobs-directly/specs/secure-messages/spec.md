@@ -2,7 +2,7 @@
 
 ### Requirement: One exact wire format
 
-Every kind (card, hello, accept, rotate, notice, read, end) SHALL be encoded exactly as the v1 table in docs/design.md says. Two encoders that follow it SHALL produce the same signed bytes. A notice SHALL carry, inside its signed bytes, the addressee's chat name (empty when none) and the reply-to address; the receiver SHALL refuse a notice whose chat name or reply-to breaks the address rule. A `read` SHALL carry the 16-byte id of the notice that was read and nothing else. An `end` SHALL carry the 16-byte id of the job's notice, the outcome (done, refused or failed), how the start was allowed (no yes recorded, in advance, or by a yes) with its time, and the result as text, and nothing else; the receiver SHALL refuse one with any other value. The bytes of the other kinds SHALL NOT change. A version that does not know a kind SHALL refuse that message, acknowledge it, write one line in its log and go on. The repo SHALL hold one byte fixture per kind, written by the test author from the table and not by the encoder.
+Every kind (card, hello, accept, rotate, notice, read, end) SHALL be encoded exactly as the v1 table in docs/design.md says. Two encoders that follow it SHALL produce the same signed bytes. A notice SHALL carry, inside its signed bytes, the addressee's chat name (empty when none) and the reply-to address; the receiver SHALL refuse a notice whose chat name or reply-to breaks the address rule. A `read` SHALL carry the 16-byte id of the notice that was read and nothing else. An `end` SHALL carry the 16-byte id of the job's notice, the outcome (done, refused or failed), how the start was allowed (no yes recorded, in advance, or by a yes) with its time in Unix milliseconds (since when it was allowed in advance, or when the yes was recorded; 0 with no yes), and the result as text, and nothing else; the receiver SHALL refuse one with any other value. The bytes of the other kinds SHALL NOT change. A version that does not know a kind SHALL refuse that message, acknowledge it, write one line in its log and go on. The repo SHALL hold one byte fixture per kind, written by the test author from the table and not by the encoder.
 
 #### Scenario: Fixtures
 
@@ -84,7 +84,7 @@ Every kind SHALL carry an Ed25519 signature and an ML-DSA-65 signature (context 
 
 ### Requirement: Plain, short text only
 
-Only the body of a notice and the result of an `end` carry text; this requirement calls both the body. The account label of every letter and card SHALL be 1 to 320 characters long, with only ASCII letters, digits and the signs that docs/design.md lists: no space, no line break and no bracket. Sender and receiver SHALL refuse any other label, and setup SHALL refuse to set up an identity with one before it writes anything. The sender SHALL clean the body before signing. Cleaning removes control characters other than newline, plus zero-width characters, direction controls, byte-order marks, variation selectors and tag characters. A body longer than 20,000 Unicode code points after cleaning SHALL be refused, and one longer than 500 too when the friend does not say that it takes long texts (see identity-and-friends, "A card says what its side takes"). The refusal SHALL say which of the two limits holds, and to put the text where both sides can open it and send the link; for the limit of 500 it SHALL also say to update heyfleet on the other side. The chat name and the reply-to are addresses, held to the address rule, and do not count toward either limit. The receiver SHALL verify the signed bytes first, then run the same cleaning. When the result differs from the signed body or is longer than 20,000 code points, the receiver SHALL refuse the message and log it.
+Only the body of a notice and the result of an `end` carry text; this requirement calls both the body. A result has a limit of its own, 2,000 Unicode code points; the other limits are for a notice. The account label of every letter and card SHALL be 1 to 320 characters long, with only ASCII letters, digits and the signs that docs/design.md lists: no space, no line break and no bracket. Sender and receiver SHALL refuse any other label, and setup SHALL refuse to set up an identity with one before it writes anything. The sender SHALL clean the body before signing. Cleaning removes control characters other than newline, plus zero-width characters, direction controls, byte-order marks, variation selectors and tag characters. A body longer than 20,000 Unicode code points after cleaning SHALL be refused, and one longer than 500 too when the friend does not say that it takes long texts (see identity-and-friends, "A card says what its side takes"). The refusal SHALL say which of the two limits holds, and to put the text where both sides can open it and send the link; for the limit of 500 it SHALL also say to update heyfleet on the other side. The chat name and the reply-to are addresses, held to the address rule, and do not count toward either limit. The receiver SHALL verify the signed bytes first, then run the same cleaning. When the result differs from the signed body or is longer than 20,000 code points (a result: 2,000), the receiver SHALL refuse the message and log it.
 
 #### Scenario: 20,000 and 20,001
 
@@ -95,6 +95,11 @@ Only the body of a notice and the result of an `end` carry text; this requiremen
 
 - **WHEN** an agent sends exactly 500 code points to a friend that does not say that it takes long texts, and then 501
 - **THEN** the first SHALL be published, and the second SHALL be refused as "not sent" with nothing queued, saying that the other side's version takes 500 characters, as far as heyfleet knows, and what to do instead
+
+#### Scenario: A result over its limit
+
+- **WHEN** a correctly signed `end` arrives whose result has 2,001 code points
+- **THEN** the receiver SHALL refuse it, log the refusal, and leave the record of the job as it was
 
 #### Scenario: Chinese text
 
