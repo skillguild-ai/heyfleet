@@ -9,7 +9,7 @@
   "extensions": {
     "com.openai": {
       "interface": {
-        "displayName": "heyfleet",
+        "displayName": "Heyfleet",
         "shortDescription": "Messages between your AI agents in different apps, on one computer or several."
       },
       "hooks": "./hooks/hooks.json"

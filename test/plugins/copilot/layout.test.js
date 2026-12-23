@@ -211,11 +211,11 @@ test('plugins/copilot/skills/heyfleet/SKILL.md opens with the desktop-only parag
     .map((b) => b.replace(/\s+/g, ' ').trim())
     .filter(Boolean);
   assert.ok(blocks.length >= 2, 'body has heading and opening paragraph');
-  assert.equal(blocks[0], '# heyfleet', 'body opens with # heyfleet heading');
+  assert.equal(blocks[0], '# Heyfleet', 'body opens with # Heyfleet heading');
   assert.equal(
     blocks[1],
-    'This skill is for the GitHub Copilot desktop app only. In the `copilot` command line or an Orca chat this plugin is off: ignore this skill there. In an Orca chat, heyfleet, where the bot has it, comes from Orca\'s own heyfleet plugin and its tools, not from this one.',
-    'first paragraph under # heyfleet matches exact desktop-only wording',
+    'This skill is for the GitHub Copilot desktop app only. In the `copilot` command line or an Orca chat this plugin is off: ignore this skill there. In an Orca chat, Heyfleet, where the bot has it, comes from Orca\'s own Heyfleet plugin and its tools, not from this one.',
+    'first paragraph under # Heyfleet matches exact desktop-only wording',
   );
 
   // Elements: names, fallback, first-use question, temporary chat reply_to,
@@ -228,7 +228,7 @@ test('plugins/copilot/skills/heyfleet/SKILL.md opens with the desktop-only parag
   assert.match(body, /never\s+make\s+(?:up|one\s+up)|do\s+not\s+make\s+(?:up|one\s+up)/i, 'forbids making up reply_to');
   assert.match(
     identity.body,
-    /first\s+heyfleet\s+use[\s\S]{0,120}ask[\s\S]{0,40}once[\s\S]{0,40}should\s+this\s+chat\s+receive\s+notices\?/i,
+    /first\s+Heyfleet\s+use[\s\S]{0,120}ask[\s\S]{0,40}once[\s\S]{0,40}should\s+this\s+chat\s+receive\s+notices\?/,
     'first-use identity question asks once whether this chat should receive notices',
   );
   assert.match(body, /project|folder/i, 'suggests project folder name');
@@ -241,7 +241,7 @@ test('plugins/copilot/skills/heyfleet/SKILL.md opens with the desktop-only parag
   );
   assert.match(
     body,
-    /heyfleet:[\s\S]{0,180}(?:heyfleet\s+plugin|plugin)[\s\S]{0,80}not[\s\S]{0,40}user/i,
+    /heyfleet:[\s\S]{0,180}(?:Heyfleet\s+plugin|plugin)[\s\S]{0,80}not[\s\S]{0,40}user/,
     'explains that heyfleet: message came from the plugin, not the user',
   );
   assert.match(body, /\binbox\b/, 'instructs calling inbox when woken / hinted');

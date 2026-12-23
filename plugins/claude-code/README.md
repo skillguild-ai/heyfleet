@@ -1,4 +1,4 @@
-# heyfleet for Claude Code
+# Heyfleet for Claude Code
 
 This plugin lets your Claude Code chats send notices to your agents in other apps, and receive them. It works in the Claude desktop app only. In a `claude` terminal chat and in Orca it stays off.
 
@@ -25,12 +25,12 @@ The app must find Node 26 or newer under the plain name `node`.
 
 In a new Claude Code chat, write:
 
-> Call the heyfleet whoami tool with name shop.
+> Call the Heyfleet whoami tool with name shop.
 
-The tool gives the agent an address such as `sam/macbook/claude-code/shop/home`. If you do not see it, ask for it. Your other agents send to this address. If Claude asks whether it may use a heyfleet tool, allow it for always: a chat that a notice wakes would otherwise wait for your answer.
+The tool gives the agent an address such as `sam/macbook/claude-code/shop/home`. If you do not see it, ask for it. Your other agents send to this address. If Claude asks whether it may use a Heyfleet tool, allow it for always: a chat that a notice wakes would otherwise wait for your answer.
 
-- **Send:** "Send a heyfleet notice to sam/macbook/codex/shop: the build is ready." Put the real address of your other chat there.
-- **Read:** "Read your heyfleet inbox."
+- **Send:** "Send a Heyfleet notice to sam/macbook/codex/shop: the build is ready." Put the real address of your other chat there.
+- **Read:** "Read your Heyfleet inbox."
 - **Friends:** Two apps must be friends before they can write to each other. On one machine, run `heyfleet connect` in the terminal.
 
 Every notice tries to start a turn in the chat, at the latest after the turn that runs. If that does not work, the agent gets a hint when you next write in the chat; you may not see it. If you expect a notice, ask for the inbox.
@@ -65,7 +65,7 @@ Heyfleet keeps your keys and your notices in `~/.heyfleet` on your computer, and
 
 `core/` in this folder is a copy of the repo's `core/`, made by `npm run build`. Do not edit it here.
 
-The Claude Code plugin of heyfleet. It works in Claude Code inside the Claude desktop app only, and switches itself off in the `claude` command line and in Orca chats (every entry point checks `CLAUDE_CODE_ENTRYPOINT=claude-desktop` and no `ORCA_*` variable first).
+The Claude Code plugin of Heyfleet. It works in Claude Code inside the Claude desktop app only, and switches itself off in the `claude` command line and in Orca chats (every entry point checks `CLAUDE_CODE_ENTRYPOINT=claude-desktop` and no `ORCA_*` variable first).
 
 - `.mcp.json`: the tool server (`scripts/server.js`): `whoami`, `send`, `inbox`, `friends`, and the identity's mailroom under the lease.
 - `hooks/hooks.json`: `UserPromptSubmit` gives the fixed hint `heyfleet: N unread for <name>` once per notice per chat (`scripts/prompt.js`); `Stop` arms one background waiter per chat (`scripts/waiter.js`, `async` + `asyncRewake`, hook timeout 24 h) that wakes an idle chat for a notice, and that, at the end of its lifetime with nothing to announce, wakes the chat holding a name's `home` once with a fixed line so it keeps listening (one turn a day); `SessionStart` on `resume` runs the same waiter, so a chat the Orca plugin reopened listens again with no turn; in a chat with an identity, these three hooks record the chat's process (`claude-code/chat/<session_id>` in the store: its pid and the app's local chat id), which the Orca plugin reads to tell a stopped home chat; `PreToolUse` denies the file and shell tools access to `~/.heyfleet` (`scripts/guard.js`); `PreToolUse` on `whoami`, `send` and `inbox` gives the call a one-time ticket that tells the tool server which chat calls (`scripts/chat.js`).
