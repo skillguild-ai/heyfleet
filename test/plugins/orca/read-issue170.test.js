@@ -100,7 +100,7 @@ test('a report goes as one Orca mail to the chat that waits, with the text of in
   assert.deepEqual([calls[0].botId, calls[0].chatId], [KB_ID, OWN_S]);
   const lines = calls[0].text.split('\n');
   assert.equal(lines[0], '[heyfleet report — sent 2027-01-15 08:32]');
-  assert.equal(lines[1], 'This is from heyfleet itself, not from another agent. There is nothing to answer.');
+  assert.equal(lines[1], 'This is from Heyfleet itself, not from another agent. There is nothing to answer.');
   assert.ok(lines[2].startsWith(`Your notice to ${ADDRESS.get(B)}/kb-b, sent 2027-01-15 08:01, was not read within 30 minutes`), lines[2]);
   assert.equal(messageState(w.store, id), 'read');
   assert.deepEqual(queued(w.store), []);

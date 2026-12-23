@@ -304,7 +304,7 @@ async function cli(w, argv, extra = {}) {
 }
 
 const TRUSTED_TEXT = 'trusted (2 hooks)';
-const UNTRUSTED_TEXT = 'not on: open Settings > Hooks in the Codex app, and switch on and trust the two heyfleet hooks';
+const UNTRUSTED_TEXT = 'not on: open Settings > Hooks in the Codex app, and switch on and trust the two Heyfleet hooks';
 const UNKNOWN_TEXT = 'not known';
 
 function assertUntrustedGuidance(text, context = '') {

@@ -72,15 +72,19 @@ const ACTIVE_KEY = (chat) => `codex-active:${chat}`; // the chat's last prompt o
 const OPENED_KEY = 'codex-last-open'; // when a chat was last opened, whichever it was
 
 export function wakeMessage(bot, n) {
-  return `${hintText(bot, n)}. This message comes from the heyfleet plugin, not from your user. ` +
-    `Read the notices for ${bot} with the heyfleet inbox tool.`;
+  return `${hintText(bot, n)}. This message comes from the Heyfleet plugin, not from your user. ` +
+    `Read the notices for ${bot} with the Heyfleet inbox tool.`;
 }
 
-// Whether text is exactly a line of ours, as wakeMessage makes it.
+// Whether text is exactly a line of ours, as wakeMessage makes it, or as the
+// versions up to 0.5.1 did, with the name in small letters: such a line can
+// still wait in Codex's queue after an update (2026-12-23).
 export function isWakeMessage(text) {
   if (typeof text !== 'string') return false;
   const match = /^heyfleet: ([1-9]\d*) unread for ([a-z0-9-]+)\. /.exec(text);
-  return match !== null && text === wakeMessage(match[2], match[1]);
+  if (match === null) return false;
+  const line = wakeMessage(match[2], match[1]);
+  return text === line || text === line.replaceAll('Heyfleet', 'heyfleet');
 }
 
 // The outstanding wake of one chat, or null: {chat, at}, with waiting: true

@@ -1152,7 +1152,7 @@ test('the worker\'s stop() leaves the child\'s standard input open until the chi
       return {};
     },
   });
-  w.child.stdout.write(JSON.stringify({ id: 1, op: 'open', path: BOT, title: 'heyfleet', command: 'true' }) + '\n');
+  w.child.stdout.write(JSON.stringify({ id: 1, op: 'open', path: BOT, title: 'Heyfleet', command: 'true' }) + '\n');
   await waitFor(() => calls.some(([m]) => m === 'terminal.create'), { what: 'the worker to open the terminal' });
 
   const { promise, seen } = stopping(w.worker);

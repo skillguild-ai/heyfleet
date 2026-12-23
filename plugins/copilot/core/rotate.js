@@ -197,7 +197,7 @@ export async function rotate(options = {}) {
   // ---------------- phase 1: checks; nothing is written
 
   if (!(major(nodeVersion) >= NEED_NODE)) {
-    problems.push(`this is Node ${nodeVersion}; heyfleet needs Node 26 or newer.`);
+    problems.push(`this is Node ${nodeVersion}; Heyfleet needs Node 26 or newer.`);
   }
 
   let at;

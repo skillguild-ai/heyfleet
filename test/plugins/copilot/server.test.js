@@ -43,8 +43,8 @@ const B_ADDRESS = 'owner/mac-b/codex'; // the friend B of a seeded store
 const T = { timeout: 60_000 };
 
 const fixedLine = (name, n) =>
-  `heyfleet: ${n} unread for ${name}. This message comes from the heyfleet plugin, not from your user. ` +
-  `Read the notices for ${name} with the heyfleet inbox tool.`;
+  `heyfleet: ${n} unread for ${name}. This message comes from the Heyfleet plugin, not from your user. ` +
+  `Read the notices for ${name} with the Heyfleet inbox tool.`;
 
 // ============================================================ off
 

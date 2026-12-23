@@ -49,7 +49,7 @@ const CODEX_HOOKS_NOTE =
 // A worker of an Orca bot can never set a name, so no answer sends it to whoami.
 const WORKER = 'a worker is temporary';
 
-const REPORT = 'This is from heyfleet itself, not from another agent. There is nothing to answer.';
+const REPORT = 'This is from Heyfleet itself, not from another agent. There is nothing to answer.';
 
 const FYI = 'For your information: the sender expects nothing back, so do not answer. If you waited for this, go on with your work.';
 

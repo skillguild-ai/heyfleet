@@ -103,7 +103,7 @@ test('two machines: a notice that is read comes back as a `read` and nothing is 
 
     // The second: now it is judged, and it is read in time.
     const second = await send('second');
-    assert.match(second.text, /If nobody reads it within 30 minutes, heyfleet tells asker\/home here\./);
+    assert.match(second.text, /If nobody reads it within 30 minutes, Heyfleet tells asker\/home here\./);
     time.now += 10 * MINUTE;
     await readOnB('second');
     await settled(second.messageId);

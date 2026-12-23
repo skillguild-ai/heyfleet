@@ -288,7 +288,7 @@ Run `heyfleet doctor`. It checks each app that is set up. The last line is `ok`,
 | You see | What to do |
 |---|---|
 | `not set up: run heyfleet setup …` | Run that command. |
-| `heyfleet needs Node 26 or newer` | Install a newer Node. |
+| `Heyfleet needs Node 26 or newer` | Install a newer Node. |
 | `EACCES` from `npm install -g` | Your user may not write in npm's folder. Install Node with Homebrew, or run the command again with `sudo` in front of it. |
 | `gcloud was not found` | Install `gcloud`, then open a new terminal window. |
 | `gcloud has no valid login for …` | Run `gcloud auth login` with that account. |

@@ -167,7 +167,7 @@ The spec is [openspec/specs/harness-plugins/spec.md](https://github.com/skillgui
   Anything else: it stays unread and that chat is not told again. When the mailroom stops, a send that is under way is ended and its terminal closed;
   without a result it counts as "anything else".
 - `lib/deliver.js`: the send, `orca orchestration send --to bot:<id> [--chat <id>] --type handoff
-  --subject 'heyfleet notice' --body-file <file> --json`, typed into a terminal opened in the
+  --subject 'Heyfleet notice' --body-file <file> --json`, typed into a terminal opened in the
   receiving bot's folder workspace. The notice text is only in the file.
 - `bin/server.js`: the tool server for Orca bots (`whoami`, `send`, `inbox`, `friends`), added to
   each bot (see Install). It runs no mailroom; its writes go through the outbox.
