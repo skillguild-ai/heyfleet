@@ -42,7 +42,7 @@ const HARNESS = 'orca';
 // description does too: an agent follows it before it is refused.
 const WHOAMI_IN_ORCA = {
   description:
-    'Your heyfleet address, this identity\'s friend code and Google account, and this chat\'s identity. ' +
+    'Your Heyfleet address, this identity\'s friend code and Google account, and this chat\'s identity. ' +
     'The Home Chat of an Orca bot receives notices without a call. Another persistent chat of the bot calls it once ' +
     'with the Orca bot\'s name and a chat name other than home; that is set once. A worker, or another temporary chat, ' +
     'never sets one. Others add you with the whole friend code.',

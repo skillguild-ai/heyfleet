@@ -1,4 +1,4 @@
-# heyfleet for Orca
+# Heyfleet for Orca
 
 This plugin lets your Orca bots send notices to your agents in other apps, and receive them. For example, a bot points your Codex chat to an issue with a job for the browser or Computer Use of the ChatGPT desktop app, and gets a notice back when it is done.
 
@@ -49,21 +49,21 @@ The tools run from the folder where npm put them, so keep this folder in place w
 
 In your bot's Home Chat, write:
 
-> Call the heyfleet whoami tool.
+> Call the Heyfleet whoami tool.
 
 Give no name here: a bot's name is its folder name, and another name is refused. The tool gives the bot an address such as `sam/macbook/orca/YOUR_BOT/home`. If you do not see it, ask for it.
 
-- **Send:** "Send a heyfleet notice to sam/macbook/codex/shop: the build is ready." Put the real address of your other chat there.
-- **Read:** "Read your heyfleet inbox."
+- **Send:** "Send a Heyfleet notice to sam/macbook/codex/shop: the build is ready." Put the real address of your other chat there.
+- **Read:** "Read your Heyfleet inbox."
 - **Friends:** Two apps must be friends before they can write to each other. On one machine, run `heyfleet connect` in the terminal.
 
 Every notice goes to the bot's chat as Orca mail, and the bot starts a turn with it. Every bot in Orca can get such mail, also a bot without the tools. If Orca does not take the mail, the notice waits until the bot reads its inbox. If the notice was for a chat that you deleted in Orca, it goes to the bot's Home Chat. There is no hint for it.
 
-While your Mac is idle, the plugin can also reopen a Claude Code chat that has stopped listening. It does this only when Orca is set up for heyfleet (`heyfleet setup --harness orca`), the Claude app is running and you have not touched the keyboard or mouse for 10 minutes.
+While your Mac is idle, the plugin can also reopen a Claude Code chat that has stopped listening. It does this only when Orca is set up for Heyfleet (`heyfleet setup --harness orca`), the Claude app is running and you have not touched the keyboard or mouse for 10 minutes.
 
-If the Google login of `gcloud` runs out, the heyfleet item in Orca's status bar shows `heyfleet: Google login`. Run `gcloud auth login`. The item goes back to normal about a minute later.
+If the Google login of `gcloud` runs out, the Heyfleet item in Orca's status bar shows `heyfleet: Google login`. Run `gcloud auth login`. The item goes back to normal about a minute later.
 
-If you use heyfleet in GitHub Copilot too, this plugin also receives notices for your Copilot chats and wakes them while no Copilot chat is loaded. It receives them also while the GitHub Copilot app is closed. It never opens the app: a wake waits until you open it. There is nothing to set up for it in Orca.
+If you use Heyfleet in GitHub Copilot too, this plugin also receives notices for your Copilot chats and wakes them while no Copilot chat is loaded. It receives them also while the GitHub Copilot app is closed. It never opens the app: a wake waits until you open it. There is nothing to set up for it in Orca.
 
 ## On a server without a window
 
@@ -155,7 +155,7 @@ The spec is [openspec/specs/harness-plugins/spec.md](https://github.com/skillgui
   is idle".
 - `bin/copilot.js`: Copilot's mailroom and waker, for the time when no Copilot chat is loaded.
   The worker runs it on the Node of `~/.heyfleet/copilot/node-path`, only while Copilot is set up
-  and `~/.copilot/settings.json` has the heyfleet plugin on. Copilot's lease decides between it
+  and `~/.copilot/settings.json` has the Heyfleet plugin on. Copilot's lease decides between it
   and a loaded chat. It wakes a chat only while the GitHub Copilot app runs. docs/design.md, "Copilot's
   mailroom in the Orca plugin".
 - `lib/waker.js`: each notice for an Orca bot goes as one Orca mail, wrapped as `inbox`
