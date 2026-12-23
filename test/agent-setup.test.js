@@ -197,7 +197,7 @@ function badOtherCommands(text) {
   });
 }
 
-// The table of apps in the README: name, command line tool, name in heyfleet
+// The table of apps in the README: name, command line tool, name in Heyfleet
 // commands, and the name of the app in /Applications.
 function appTable(text) {
   return [...text.matchAll(/^\| *([^|]+?) *\| *([^|]+?) *\| *`([\w-]+)` *\| *`([\w-]+)` *\|$/gm)].map(([, name, where, tool, harness]) => ({
@@ -223,7 +223,7 @@ function appProblems(text, table) {
 const TOOLS = TOOL_DEFINITIONS.map((tool) => tool.name);
 
 function toolProblems(text) {
-  const named = [...all(text, /\bheyfleet (\w+) tool\b/g), ...all(text, /\bcall(?: the)? `(\w+)`/gi)];
+  const named = [...all(text, /\bHeyfleet (\w+) tool\b/g), ...all(text, /\bcall(?: the)? `(\w+)`/gi)];
   const addresses = [...text.replace(/https?:\S+|\]\([^)]*\)/g, '').matchAll(/(?<![\w./~@-])[a-z0-9-]+(?:\/[a-z0-9-]+){3,}/g)].map((m) => m[0]);
   return [
     ...(named.length ? [] : ['it names no tool']),
@@ -517,7 +517,7 @@ describe('the checkers find a bad sample', () => {
     finds(appProblems('```sh\ncommand -v codex\n```', table), 'ChatGPT.app');
     const say = 'Call `whoami`. It shows `sam/macbook/codex/main/home`.';
     clean(toolProblems(say));
-    finds(toolProblems(`${say} Call the heyfleet notify tool.`), 'notify');
+    finds(toolProblems(`${say} Call the Heyfleet notify tool.`), 'notify');
     finds(toolProblems(`${say} Not sam/macbook/chatgpt/main.`), 'sam/macbook/chatgpt/main');
     const output = 'codex:\n  friend code: ABC\nok\n';
     clean(unknownSpans('`friend code:` and `ok` and `doctor`', output, ['doctor']));

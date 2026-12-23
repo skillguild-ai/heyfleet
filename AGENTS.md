@@ -1,8 +1,8 @@
-# heyfleet
+# Heyfleet
 
 ## Specs and design
 
-- `openspec/specs/` says what heyfleet does now.
+- `openspec/specs/` says what Heyfleet does now.
 - `docs/design.md` says how it works now.
 - `openspec/changes/archive/` holds what was done and tested.
 - A change of behaviour starts with one change folder in `openspec/changes/<name>/` for one issue. Its last pull request also updates `docs/design.md` and archives the change.
@@ -17,3 +17,4 @@
 - Run OpenSpec only through `node scripts/openspec.js`, which switches its usage statistics off.
 - Edit shared code in `core/` only. The plugin copies under `plugins/*/core/` are written by `npm run build`, never by hand.
 - In comments and texts, give the reason and the date, not the number of an issue or a pull request.
+- Write the name as **Heyfleet** where a person reads it: titles, sentences, display names. Keep `heyfleet` where it is typed or read by a program: the command, the package, ids, folders, tool servers, log lines, and the start `heyfleet:` of the lines in a chat.

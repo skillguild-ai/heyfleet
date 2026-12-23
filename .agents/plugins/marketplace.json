@@ -1,6 +1,6 @@
 {
   "name": "heyfleet",
-  "interface": { "displayName": "heyfleet" },
+  "interface": { "displayName": "Heyfleet" },
   "plugins": [
     {
       "name": "heyfleet",
