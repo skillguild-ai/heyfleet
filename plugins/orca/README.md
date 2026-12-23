@@ -35,7 +35,7 @@ mkdir ~/.orca/bots/YOUR_BOT/skills/heyfleet && cp "$(npm root -g)/@skillguild/he
 
 The first command adds the four tools. The others add the skill, a text that tells the bot how to use them. If you see `File exists`, that bot already has a skill with this name, and nothing was copied. Look at that skill before you replace it.
 
-The tools run from the folder where npm put them, so keep this folder in place while a bot uses them. They also call the `orca` command each time, so keep that installed.
+The tools run from the folder where npm put them, so keep this folder in place while a bot uses them. They also call the `orca` command (on Linux `orca-ide`) each time, so keep that installed.
 
 ## Use
 
@@ -69,7 +69,13 @@ ORCA_SERVE_RUNTIME=electron orca-ide serve
 
 In a container, such as a GitHub Codespace, Orca may stop at once with a message about namespaces or the zygote. Then its built-in browser cannot start its own sandbox there. `ELECTRON_DISABLE_SANDBOX=1` in front of the command starts it without that sandbox. Do this only on a machine where Orca opens no web pages that you do not trust.
 
-On Linux you type `orca-ide` in place of `orca` in every command on this page. The plugin itself calls `orca`: `orca-ide serve` puts one into `~/.local/bin` when it starts, so leave it there. The Orca app with a window on Linux has not been tried.
+## The orca command on Linux
+
+On Linux you type `orca-ide` in place of `orca` in every command on this page. On many Linux desktops `/usr/bin/orca` is another program, the GNOME screen reader.
+
+The plugin looks for `orca-ide` on `PATH`, then in `~/.local/bin`. If there is none, it takes the `orca` in `~/.local/bin`, which `orca-ide serve` puts there when it starts. It never starts `/usr/bin/orca`, also not through a link.
+
+On 2026-12-22 the plugin ran on a server that had no screen reader. At that time it still looked for `orca`. The search described here has been tested only with made-up files. Not tried: the Orca app with a window on Linux, and a computer that also has the screen reader.
 
 ## Update
 

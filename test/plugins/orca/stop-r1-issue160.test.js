@@ -38,6 +38,7 @@ import {
   ownChat,
   orcaStore,
   leaseHolder,
+  ORCA_COMMAND,
 } from './helpers.js';
 
 const POSIX = { skip: process.platform === 'win32' ? 'fake orca/gcloud are shell scripts' : false, timeout: 25_000 };
@@ -184,7 +185,7 @@ function writeChildSupportFiles(s, kb) {
   fs.mkdirSync(binDir, { recursive: true });
   fs.writeFileSync(path.join(binDir, 'ps.json'), JSON.stringify(psOf([botHome(kb.path, 'kb', [ownChat(HOME_S)])])));
 
-  const orcaBin = path.join(binDir, 'orca');
+  const orcaBin = path.join(binDir, ORCA_COMMAND);
   fs.writeFileSync(
     orcaBin,
     [

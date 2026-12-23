@@ -50,7 +50,7 @@ import { fakeGoogle } from '../../core/helpers/google.js';
 import {
   A, KB_ID, OPS_ID, OWN_S, HOME_S, FAST, TOKENS, pluginDir,
   makeBotFolder, psOf, botHome, ownChat, fakeOrcaBin, terminals, orcaStore, orcaDir, holdHome,
-  announcedRows, messageState, leaseHolder, listTree, within,
+  announcedRows, messageState, leaseHolder, listTree, within, ORCA_COMMAND,
 } from './helpers.js';
 import { snapshot, watchLease, logRecorder, assertOneLine } from '../copilot/waker-helpers.js';
 
@@ -822,7 +822,7 @@ async function childWorld(t) {
     fs.writeFileSync(path.join(bin, name), ['#!/bin/sh', ...lines, ''].join('\n'));
     fs.chmodSync(path.join(bin, name), 0o755);
   };
-  script('orca', [
+  script(ORCA_COMMAND, [
     `d='${bin}'`,
     'case "$1" in',
     '  worktree) cat "$d/ps.json"; exit 0 ;;',

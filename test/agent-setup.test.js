@@ -152,7 +152,7 @@ function orcaPlaces(t) {
     return false;
   });
   try {
-    findOrca({ env: { PATH: '' } });
+    findOrca({ env: { PATH: '' }, platform: 'darwin' }); // the guide is for macOS
   } finally {
     mock.mock.restore();
   }

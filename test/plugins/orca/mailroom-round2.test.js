@@ -37,7 +37,7 @@ import { fakeGoogle } from '../../core/helpers/google.js';
 import {
   A, HOUR, notice, KB_ID, HOME_S, FAST, TOKENS, WRAP, pluginDir,
   makeBotFolder, psOf, botHome, ownChat, fakeOrca, fakeOrcaBin, terminals, orcaStore,
-  messageState, within,
+  messageState, within, ORCA_COMMAND,
 } from './helpers.js';
 
 const posixOnly = { skip: process.platform === 'win32' ? 'the fake orca is a shell script' : false, timeout: 60_000 };
@@ -81,7 +81,7 @@ function fakeOrcaForChild(dir, ps) {
   fs.mkdirSync(dir, { recursive: true });
   fs.writeFileSync(path.join(dir, 'ps.json'), JSON.stringify(ps));
   fs.writeFileSync(path.join(dir, 'ok.json'), JSON.stringify({ ok: true, result: { messageId: 'orca-child-1' } }) + '\n');
-  const bin = path.join(dir, 'orca');
+  const bin = path.join(dir, ORCA_COMMAND);
   fs.writeFileSync(
     bin,
     [

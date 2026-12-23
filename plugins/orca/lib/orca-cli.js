@@ -10,18 +10,23 @@ import { execFile } from 'node:child_process';
 
 const APP_ORCA = '/Applications/Orca.app/Contents/Resources/bin/orca';
 
-// The orca executable: on PATH, else ~/.local/bin/orca (where a test's
-// worker found it), else the app's own.
-export function findOrca({ env = process.env, home } = {}) {
-  for (const dir of (env.PATH ?? '').split(path.delimiter)) {
-    if (!dir || !path.isAbsolute(dir)) continue;
-    const file = path.join(dir, 'orca');
-    if (fs.existsSync(file)) return file;
-  }
-  for (const file of [home && path.join(home, '.local', 'bin', 'orca'), APP_ORCA]) {
-    if (file && fs.existsSync(file)) return file;
-  }
-  return null;
+// Orca's own command.
+//
+// On Linux it is `orca-ide`: /usr/bin/orca there is the GNOME screen reader
+// (Orca's docs, "Install", "The CLI command is orca-ide", read 2026-12-22). So
+// `orca-ide` on PATH, else in ~/.local/bin (the AppImage puts it there), else
+// ~/.local/bin/orca, which `orca-ide serve` writes when it starts. Any other
+// `orca` on PATH is left alone, and so is a link that ends at the screen reader.
+//
+// Elsewhere: `orca` on PATH, else ~/.local/bin/orca (where a test's worker
+// found it), else the app's own.
+export function findOrca({ env = process.env, home, platform = process.platform, screenReader = '/usr/bin/orca' } = {}) {
+  const linux = platform === 'linux';
+  const command = linux ? 'orca-ide' : 'orca';
+  const onPath = (env.PATH ?? '').split(path.delimiter).filter((dir) => path.isAbsolute(dir)).map((dir) => path.join(dir, command));
+  const local = (name) => (home ? [path.join(home, '.local', 'bin', name)] : []);
+  const places = linux ? [...onPath, ...local('orca-ide'), ...local('orca')] : [...onPath, ...local('orca'), APP_ORCA];
+  return places.find((file) => fs.existsSync(file) && !(linux && fs.realpathSync(file) === screenReader)) ?? null;
 }
 
 export function orcaRunner({ bin, env = process.env, timeoutMs = 15000 } = {}) {
