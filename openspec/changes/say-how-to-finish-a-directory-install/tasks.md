@@ -14,4 +14,4 @@
 - [x] 3.1 Try the steps in a home folder of its own, and versions of command and plugin that differ
 - [x] 3.2 Update `docs/design.md`
 - [x] 3.3 Run the tests, `npm run spec:validate`, and at least four deliberate breaks in a scratch copy
-- [ ] 3.4 Answer the review, then archive `openspec/changes/say-how-to-finish-a-directory-install/` as the last commit
+- [x] 3.4 Answer the review, then archive `openspec/changes/say-how-to-finish-a-directory-install/` as the last commit

@@ -5,7 +5,7 @@ Someone who adds Heyfleet from the plugin directory of an app has the plugin, bu
 ## What Changes
 
 - In an app that is not set up, the four tools name the install of the `heyfleet` command too, for a computer that does not have it. The answer stays one sentence and starts as before.
-- The READMEs of the Claude Code, the GitHub Copilot and the Orca plugin say first what Heyfleet is good for. Then comes a part for people who installed from a directory: what is missing, the easy way, the way by hand, and where to go on. Further down, the pages say how to have the plugin only once, how such a copy is updated, and that command and plugin should have the same version. What happens when the versions differ is in `docs/design.md`, with its trial.
+- The READMEs of the Claude Code, the GitHub Copilot and the Orca plugin say first what Heyfleet is good for. Then comes a part for people who installed from a directory: what is missing, the easy way, the way by hand, and where to go on. Further down, the pages say how to have the plugin only once, how such a copy is updated, that command and plugin should have the same version, and what a trial showed when they differ.
 - The guide for an AI agent covers this way too.
 
 ## Impact

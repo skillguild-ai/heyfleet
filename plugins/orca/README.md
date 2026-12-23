@@ -8,7 +8,7 @@ It has been tried with Orca bots that run on Claude. Bots that run on Codex have
 
 ## If you added it from Orca's directory
 
-You have the plugin now. Still missing: the `heyfleet` command, the keys of this app, and two topics in a Google Cloud project of your own. Your bots also need the tools, which the directory does not bring. Until then, the plugin does nothing. One app alone has nobody to write to, so you also need a second app, or another computer with Heyfleet.
+You have the plugin now. Still missing: the `heyfleet` command, the keys of this app, and two topics in a Google Cloud project of your own. Your bots also need the tools, which the directory does not bring. Until then, the plugin only shows `Set up Heyfleet` in Orca's status bar. One app alone has nobody to write to, so you also need a second app, or another computer with Heyfleet.
 
 **The easy way: let an AI do it.** Write this in the chat of an Orca bot:
 
@@ -29,7 +29,7 @@ heyfleet setup --harness orca --project YOUR_PROJECT
 
 If you use Heyfleet in another app or on another computer already, take the same project and leave out the three lines in the middle: Pub/Sub is on, and the topics are there. At the question about the name that receives notices, type the folder name of one of your bots.
 
-Of the part "Install the plugin" below, leave out steps 1 to 3: you have the plugin. Do what stands there under "Give the tools to your bots": the tools and the skill of the bots come from the npm package. For the second app, see [Add another app](https://github.com/skillguild-ai/heyfleet/blob/main/README.md#add-another-app).
+Of the part "Install the plugin" below, leave out steps 1 to 3: you have the plugin. Do what stands there under "Give the tools to your bots": the tools and the skill of the bots come from the npm package. For the second app, see [Add another app](https://github.com/skillguild-ai/heyfleet/blob/main/README.md#add-another-app); for another computer, see [A second machine](https://github.com/skillguild-ai/heyfleet/blob/main/README.md#a-second-machine).
 
 ## Install the plugin
 
@@ -96,7 +96,7 @@ The Heyfleet item in Orca's status bar says what is going on. Point at it to rea
 |---|---|
 | `Heyfleet` | All is well. The tooltip says how many notices came in today. |
 | `From Codex`, or another app | A notice from that app came in less than a minute ago. The text of the notice is never shown there. |
-| `Set up Heyfleet` | Orca is not set up for Heyfleet yet. Do what [Install the plugin](#install-the-plugin) says first. The item changes about a minute later. |
+| `Set up Heyfleet` | Orca is not set up for Heyfleet yet. Do what [Install the plugin](#install-the-plugin) says first, or, for a plugin from Orca's directory, the first part of this page. The item changes about a minute later. |
 | `Google login` | The Google login of `gcloud` ran out. Run `gcloud auth login`. The item goes back about a minute later. |
 
 If you use Heyfleet in GitHub Copilot too, this plugin also receives notices for your Copilot chats and wakes them while no Copilot chat is loaded. It receives them also while the GitHub Copilot app is closed. It never opens the app: a wake waits until you open it. There is nothing to set up for it in Orca.
@@ -128,7 +128,7 @@ npm install -g @skillguild/heyfleet
 orca plugin update local.heyfleet
 ```
 
-If your plugin came from Orca's directory, the second command is `orca plugin update skillguild-ai.heyfleet`. Orca can also update that one by itself; the npm package it cannot. Plugin and command should have the same version: compare `orca plugin list` with `npm ls -g @skillguild/heyfleet`.
+If your plugin came from Orca's directory, the second command is `orca plugin update skillguild-ai.heyfleet`. Orca can also update that one by itself; the npm package it cannot. Plugin and command should have the same version: compare `orca plugin list` with `npm ls -g @skillguild/heyfleet`, and update the older one. In a trial on 2026-12-23, with a stand-in for Google, the versions 0.3.0, 0.4.0 and 0.5.1 worked together in every mix; but with 0.3.0 on one side, nobody is told whether a notice was read.
 
 If Orca asks for approval, run the command that it shows. Then copy the skill to each bot again:
 

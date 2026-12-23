@@ -2,7 +2,7 @@
 
 Each app is good at something of its own. With this plugin, your GitHub Copilot chats can send a job to your agent in the app that fits, and get a notice back.
 
-The plugin works in the GitHub Copilot desktop app only, and the app must be in the Applications folder. In a `copilot` terminal chat and in Orca it stays off.
+What travels is a short notice that points to the job, for example in an issue. The plugin works in the GitHub Copilot desktop app only, and the app must be in the Applications folder. In a `copilot` terminal chat and in Orca it stays off.
 
 ## If you added it from Copilot's directory
 
@@ -29,7 +29,7 @@ heyfleet setup --harness copilot --project YOUR_PROJECT
 
 If you use Heyfleet in another app or on another computer already, take the same project and leave out the three lines in the middle: Pub/Sub is on, and the topics are there. At the question about the name that receives notices, press Enter.
 
-Then open the GitHub Copilot app and go on with the part "Use" below. Leave out "Install the plugin": you have it. For the second app, see [Add another app](https://github.com/skillguild-ai/heyfleet/blob/main/README.md#add-another-app).
+Then open the GitHub Copilot app and go on with the part "Use" below. Leave out "Install the plugin": you have it. For the second app, see [Add another app](https://github.com/skillguild-ai/heyfleet/blob/main/README.md#add-another-app); for another computer, see [A second machine](https://github.com/skillguild-ai/heyfleet/blob/main/README.md#a-second-machine).
 
 ## Setup, install, refresh and uninstall
 
@@ -86,7 +86,7 @@ npm install -g @skillguild/heyfleet
 
 Chats that are open keep the old version until the app restarts.
 
-If the plugin came from Copilot's directory, this line updates only the command. Copilot updates the plugin by itself when a session starts; you can also run `copilot plugin update` with its whole name. Plugin and command should have the same version: compare `copilot plugin list` with `npm ls -g @skillguild/heyfleet`.
+If the plugin came from Copilot's directory, this line updates only the command. Copilot updates the plugin by itself when a session starts; you can also run `copilot plugin update` with its whole name. Plugin and command should have the same version: compare `copilot plugin list` with `npm ls -g @skillguild/heyfleet`, and update the older one. In a trial on 2026-12-23, with a stand-in for Google, the versions 0.3.0, 0.4.0 and 0.5.1 worked together in every mix; but with 0.3.0 on one side, nobody is told whether a notice was read.
 
 - **Owner-only:** only you, the person at the Mac, quit and reopen the GitHub Copilot app.
 - Agents and automated tests must **never quit or restart** it: that would stop your other chats.

@@ -46,9 +46,9 @@ const stepsFor = (harness) => [
 
 const ONCE = 'Have the plugin only once';
 const PAGES = {
-  'claude-code': { uninstall: 'claude plugin uninstall heyfleet@heyfleet --scope user', list: 'claude plugin list', update: 'Update', next: 'Use' },
-  copilot: { uninstall: 'copilot plugin uninstall heyfleet@heyfleet', list: 'copilot plugin list', update: 'Refresh (after an update)', next: 'Use' },
-  orca: { uninstall: 'orca plugin uninstall local.heyfleet', list: 'orca plugin list', update: 'Update', next: 'Give the tools to your bots' },
+  'claude-code': { uninstall: 'claude plugin uninstall heyfleet@heyfleet --scope user', list: 'claude plugin list', update: 'Update', next: 'Use', remove: 'Remove' },
+  copilot: { uninstall: 'copilot plugin uninstall heyfleet@heyfleet', list: 'copilot plugin list', update: 'Refresh (after an update)', next: 'Use', remove: 'Uninstall' },
+  orca: { uninstall: 'orca plugin uninstall local.heyfleet', list: 'orca plugin list', update: 'Update', next: 'Give the tools to your bots', remove: 'Remove' },
 };
 
 const pageOf = (harness) => `plugins/${harness}/README.md`;
@@ -75,7 +75,7 @@ function partOf(harness, title) {
   return { part: text.slice(at, end), at, level, rel };
 }
 
-for (const [harness, { uninstall, list, update, next }] of Object.entries(PAGES)) {
+for (const [harness, { uninstall, list, update, next, remove }] of Object.entries(PAGES)) {
   test(`${harness} page: it starts with what Heyfleet is good for, in at most two sentences, and then says where the plugin works`, () => {
     const rel = pageOf(harness);
     const [top] = read(rel).split(/^(?=## )/m);
@@ -155,7 +155,57 @@ for (const [harness, { uninstall, list, update, next }] of Object.entries(PAGES)
     const commands = [...codeOf(part), ...spansOf(part)];
     for (const command of [list, 'npm ls -g @skillguild/heyfleet']) assert.ok(commands.includes(command), `${rel}: it shows a version: ${command}`);
   });
+
+  // A trial with 0.3.0 on one side showed what the reader would not notice
+  // (2026-12-23): nobody is told whether a notice was read.
+  test(`${harness} page: "${update}" says to update the older one, and what goes wrong with 0.3.0 when the versions differ`, () => {
+    const { part, rel } = partOf(harness, update);
+    const sentences = sentencesOf(part);
+    assert.ok(sentences.some((s) => /\bupdat/i.test(s) && /\bolder\b/i.test(s)), `${rel}: it says to update the older one`);
+    assert.ok(sentences.some((s) => /\b0\.3\.0\b/.test(s) && /\b(?:nobody|no one|not|never)\b/i.test(s) && /\b(?:told|tells?|learns?|knows?|hears?)\b/.test(s) && /\bnotices?\b.*\bread\b/.test(s)),
+      `${rel}: one sentence names 0.3.0 and says that nobody is told whether a notice was read`);
+  });
+
+  test(`${harness} page: above the first ## heading it says that a notice points to the job, for example in an issue`, () => {
+    const rel = pageOf(harness);
+    const sentences = sentencesOf(read(rel).split(/^(?=## )/m)[0]).filter((s) => /\bpoints?\b/.test(s) && /\bissue\b/.test(s));
+    assert.ok(sentences.length > 0, `${rel}: one sentence with the pointing and the issue`);
+    // The Orca page shows it with an example, and calls nothing short.
+    if (harness !== 'orca') assert.ok(sentences.some((s) => /\bshort\b/.test(s) && /\bnotices?\b/.test(s)), `${rel}: what travels is a short notice: ${sentences.join(' ')}`);
+  });
+
+  test(`${harness} page: that part leads to a second app and, beside it, to a second computer`, () => {
+    const { part, rel } = directoryPart(harness);
+    const both = ['## Add another app', '## A second machine'].map((heading) => {
+      assert.ok(read('README.md').split('\n').includes(heading), `the root README has the heading "${heading}"`);
+      return `${REPO_URL}/blob/main/README.md#${heading.slice(3).toLowerCase().replaceAll(' ', '-')}`;
+    });
+    assert.ok(blocksOf(part).some((block) => both.every((target) => linksOf(block).includes(target))), `${rel}: one paragraph links both: ${both.join(' ')}`);
+  });
+
+  test(`${harness} page: "${remove}" says that a copy from the directory has another name`, () => {
+    const { part, rel } = partOf(harness, remove);
+    assert.ok(sentencesOf(part).some((s) => /\bdirectory\b/.test(s) && /\bname\b/.test(s)), `${rel}: a sentence on the name of a copy from the directory`);
+  });
 }
+
+// The other two find Node through the path that setup writes down.
+test('claude-code page: that part says that the app must find Node under the plain name node', () => {
+  const { part, rel } = directoryPart('claude-code');
+  assert.ok(sentencesOf(part).some((s) => s.includes('`node`') && /\bapp\b/.test(s) && /\bfinds?\b/.test(s)), rel);
+});
+
+test('claude-code page: "Update" says that `claude plugin update` is not for heyfleet@synced', () => {
+  const { part, rel } = partOf('claude-code', 'Update');
+  assert.ok(sentencesOf(part).some((s) => s.includes('`claude plugin update') && s.includes('`heyfleet@synced`') && /\b(?:not|never|cannot)\b|n't\b/i.test(s)), rel);
+});
+
+// The directory brings the plugin only: without this step a bot has no tools.
+test('orca page: that part leads to "Give the tools to your bots"', () => {
+  const { part, rel } = directoryPart('orca');
+  const { next } = PAGES.orca;
+  assert.ok(sentencesOf(part).some((s) => s.includes(next) && !/\b(?:leave out|skip|not)\b/i.test(s)), `${rel}: a sentence that sends the reader to "${next}"`);
+});
 
 test('copilot page: that part says, above its first command, that the plugin approves whoami, send and inbox by itself', () => {
   const { part, rel } = directoryPart('copilot');
