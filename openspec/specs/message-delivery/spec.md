@@ -336,7 +336,7 @@ A notice SHALL reach a chat as unread mail. The harness SHALL tell only the chat
 #### Scenario: The wake did not work
 
 - **WHEN** a wake for a notice definitely failed in Claude Code, Codex, Antigravity or GitHub Copilot, and the notice is still unread
-- **THEN** the chat SHALL get the hint at its next turn, or in GitHub Copilot at its next session start; in Orca, which has no such hint, the notice SHALL wait for the bot's inbox action
+- **THEN** the chat SHALL get the hint at its next turn, or in GitHub Copilot at its next session start; in Orca, which has no such hint, the notice SHALL wait for the bot's inbox action, or go to the bot's Home Chat when it was for a named chat that was deleted
 
 #### Scenario: Two chats of one name
 

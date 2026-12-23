@@ -242,8 +242,8 @@ The Orca plugin SHALL run the mailroom for the `orca` identity inside the Orca a
 
 #### Scenario: Orca mail refused
 
-- **WHEN** Orca refuses the plugin's send for a notice to an Orca bot's named chat because the bot no longer has that chat, and the send exits non-zero with a readable `ok: false` and an error code
-- **THEN** the notice SHALL stay unread for the bot's inbox action, and its claim for that chat SHALL be released
+- **WHEN** Orca refuses the plugin's send for a notice to an Orca bot, and the send exits non-zero with a readable `ok: false` and an error code
+- **THEN** the claim for that chat SHALL be released, and the notice SHALL stay unread: for the inbox action of that chat, or, when the notice was for a named chat that was deleted, for the bot's Home Chat (see "A deleted Orca chat gives up its name")
 
 #### Scenario: Orca send result unreadable
 
@@ -662,3 +662,22 @@ Setup SHALL ask once per machine and harness which name receives notices that ma
 
 - **WHEN** a harness's `config.json` holds the fallback `triage`, a chat holds `triage/home`, and setup runs again with no `--fallback`
 - **THEN** setup SHALL NOT ask, and a notice for a name nobody set up SHALL go to the chat holding `triage/home`
+
+### Requirement: A deleted Orca chat gives up its name
+
+When Orca refuses a mail to a named chat of an Orca bot, the running Orca mailroom SHALL ask Orca for all chats of that bot, the closed ones included. When a good list does not have the chat, neither open nor closed, the mailroom SHALL remove that chat's row from the `orca` identity's store in the transaction that releases the claim, and log one line. Every notice still unread for that name SHALL then follow the usual routing, so to the bot's Home Chat. A chat on the list SHALL keep its name and its notices, whatever the reason of the refusal. A good list is an answer with `ok: true` in which every chat has an id and one is the bot's Home Chat (`home: true`): a bot has one, so a list without it is not the whole list. A list that fails, that has no Home Chat, such as an empty one, or that cannot be read SHALL change no row. After a result other than a refusal, after the lease is lost and when the mailroom stops, no list SHALL be asked for.
+
+#### Scenario: Notice for a deleted chat
+
+- **WHEN** the Orca chat that holds `kb/review` was deleted, a notice for `kb/review` comes, Orca refuses the mail, and a good list of the chats of `kb` does not have that chat
+- **THEN** the row of `kb/review` SHALL be removed, and the notice SHALL go as Orca mail to the Home Chat of `kb`
+
+#### Scenario: Notice for a closed chat
+
+- **WHEN** Orca refuses the mail for `kb/review`, and the list has that chat as closed
+- **THEN** the chat SHALL keep `kb/review`, and the notice SHALL stay unread for that chat
+
+#### Scenario: The list of chats is no good
+
+- **WHEN** Orca refuses the mail for `kb/review`, and the list of chats fails, is empty, has no Home Chat or cannot be read
+- **THEN** the chat SHALL keep `kb/review`, and the notice SHALL stay unread

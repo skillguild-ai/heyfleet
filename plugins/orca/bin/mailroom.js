@@ -25,7 +25,7 @@ import { openStore } from '../core/store.js';
 import { startMailroom } from '../core/mailroom.js';
 import { topicsReader } from '../core/pubsub.js';
 import { readFallback } from '../core/chats.js';
-import { botWatch, orcaBots } from '../lib/bots.js';
+import { botWatch, chatGone, orcaBots } from '../lib/bots.js';
 import { deliverMail } from '../lib/deliver.js';
 import { startWaker } from '../lib/waker.js';
 import { findOrca, orcaRunner } from '../lib/orca-cli.js';
@@ -115,7 +115,17 @@ export async function startOrcaMailroom({
 
   const deliver = (args) =>
     deliverMail({ ...args, orcaBin, dir: path.join(dir, 'mail'), openTerminal, closeTerminal, timeoutMs: deliverTimeoutMs });
-  const waker = startWaker({ store, lease: mailroom.lease, deliver, getBots, everyMs: wakeEveryMs, fallback, gone: watch.gone, log });
+  const waker = startWaker({
+    store,
+    lease: mailroom.lease,
+    deliver,
+    chatGone: (args) => chatGone({ ...args, orca }),
+    getBots,
+    everyMs: wakeEveryMs,
+    fallback,
+    gone: watch.gone,
+    log,
+  });
 
   let stopping = null;
   return {

@@ -14,7 +14,8 @@
 // A named chat holds its name only while its bot exists: once the
 // bot is gone, the row goes, and a notice for that name reaches the fallback.
 // A home row comes back by itself; a named chat's row does not, so it goes
-// only after the bot was missing from many good lists in a row (botWatch).
+// only after the bot was missing from many good lists in a row (botWatch), or
+// once Orca refused a mail to the chat and no longer lists it (chatGone).
 
 import fs from 'node:fs';
 import path from 'node:path';
@@ -84,6 +85,22 @@ export function botWatch({ goneAfterLists = GONE_AFTER_LISTS } = {}) {
     },
     gone: (bot, setAt) => setAt < askedAt[0] && lists - (lastSeen.get(bot) ?? 0) >= goneAfterLists,
   };
+}
+
+// Whether a bot no longer has a chat, neither open nor closed. True only from
+// a good list: ok, each chat with an id, and the bot's Home Chat among them. A
+// bot has one, so a list without it, such as an empty one, is not the whole
+// list. Without --all the command hides closed chats (orca bot chats --help).
+export async function chatGone({ orca, botId, chatId, signal } = {}) {
+  try {
+    const answer = await orca(['bot', 'chats', '--bot', botId, '--all'], { signal });
+    const chats = answer?.ok === true ? answer.result?.chats : null;
+    if (!Array.isArray(chats) || !chats.some((chat) => chat?.home === true)) return false;
+    if (!chats.every((chat) => typeof chat?.id === 'string' && chat.id !== '')) return false;
+    return !chats.some((chat) => chat.id === chatId);
+  } catch {
+    return false;
+  }
 }
 
 function names(bots) {

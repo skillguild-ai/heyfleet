@@ -15,6 +15,11 @@
 // unread for the bot's inbox action; uncertain: the claim stays, so that chat
 // is told at most once, the notice stays unread, and one line is logged.
 //
+// After a refusal for a named chat, chatGone asks Orca whether the bot still
+// has that chat, because Orca's error code does not say it. When it was
+// deleted, its row goes with the claim: only that chat could read the notice,
+// and nobody can open it. The routing then picks the bot's Home Chat.
+//
 // A round belongs to the lease generation it started under. The
 // mailroom reuses one Lease object, which takes a new generation when it wins
 // the lease back, so every commit and every check of the round also asks that
@@ -61,6 +66,8 @@ function claimNext(db, chat, { at, fallback }) {
   return null;
 }
 
+const dropChat = (db, chat) => db.db.prepare('DELETE FROM chats WHERE chat_id = ?').run(chat);
+
 const releaseIn = (db, chat, messageId) =>
   db.db.prepare('DELETE FROM announced WHERE message_id = ? AND chat_id = ?').run(messageId, chat);
 
@@ -83,7 +90,7 @@ function roundLease(lease, generation) {
 // Every write runs in the round's commit, so after a takeover this round
 // writes nothing more and stops. generation is the round's own; startWaker
 // gives the one its round started under.
-export async function wakeDue(store, { lease, generation = lease.generation, bots, deliver, fallback, now, clock = Date.now, log = defaultLog, signal } = {}) {
+export async function wakeDue(store, { lease, generation = lease.generation, bots, deliver, chatGone, fallback, now, clock = Date.now, log = defaultLog, signal } = {}) {
   const round = roundLease(lease, generation);
   const done = [];
   if (signal?.aborted) return done;
@@ -127,18 +134,34 @@ export async function wakeDue(store, { lease, generation = lease.generation, bot
       }
       const outcome = SETTLED.has(result.outcome) ? result.outcome : 'uncertain';
       done.push({ bot, chat, messageId: notice.messageId, outcome });
+      let gone = false;
+      // Not asked once the round is over: the answer could change nothing.
+      if (outcome === 'refused' && chatGone && !isHomeKey(chat) && !signal?.aborted && round.held()) {
+        try {
+          gone = (await chatGone({ botId: target.id, chatId: chat, signal })) === true;
+        } catch {
+          // no answer: the chat keeps its name
+        }
+      }
       try {
         // Asked before any write, for every outcome: a commit that waits on
         // another writer can fail as busy before it sees the loss.
         if (!round.held()) throw leaseLostError();
         if (outcome === 'delivered') round.commit(() => markRead(store, [notice.messageId], { now: now ?? clock() }));
-        else if (outcome !== 'uncertain') round.commit((db) => releaseIn(db, chat, notice.messageId));
+        else if (outcome !== 'uncertain') {
+          round.commit((db) => {
+            releaseIn(db, chat, notice.messageId);
+            if (gone) dropChat(db, chat);
+          });
+        }
       } catch (error) {
         if (!lost(error)) throw error;
         log(`heyfleet: notice ${notice.messageId} for ${bot}: ${outcome}, not recorded (this mailroom lost the lease); its claim stays`);
         return done;
       }
-      if (outcome === 'refused' || outcome === 'failed') {
+      if (gone) {
+        log(`heyfleet: notice ${notice.messageId} for ${bot} not delivered as Orca mail (${result.errorCode ?? outcome}): its chat was deleted in Orca, so that chat's name is given up and the notice goes the usual way`);
+      } else if (outcome === 'refused' || outcome === 'failed') {
         log(`heyfleet: notice ${notice.messageId} for ${bot} not delivered as Orca mail (${result.errorCode ?? outcome}); it stays unread for the bot's inbox action`);
       } else if (outcome === 'uncertain') {
         log(`heyfleet: notice ${notice.messageId} for ${bot} may not have reached Orca; it stays unread for the bot's inbox action`);
@@ -148,7 +171,7 @@ export async function wakeDue(store, { lease, generation = lease.generation, bot
   return done;
 }
 
-export function startWaker({ store, lease, deliver, getBots, everyMs = 1000, fallback, gone, log = defaultLog, onError } = {}) {
+export function startWaker({ store, lease, deliver, chatGone, getBots, everyMs = 1000, fallback, gone, log = defaultLog, onError } = {}) {
   let stopped = false;
   let running = false;
   let current = Promise.resolve();
@@ -161,7 +184,7 @@ export function startWaker({ store, lease, deliver, getBots, everyMs = 1000, fal
       const own = roundLease(lease, generation);
       if (bots && !signal.aborted && own.held()) {
         own.commit((db) => syncHomes(db, bots, { gone }));
-        await wakeDue(store, { lease, generation, bots, deliver, fallback, log, signal });
+        await wakeDue(store, { lease, generation, bots, deliver, chatGone, fallback, log, signal });
       }
     } catch (error) {
       if (!lost(error)) {
