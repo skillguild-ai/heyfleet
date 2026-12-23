@@ -4,8 +4,8 @@ import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import path from 'node:path';
-import { spawnSync } from 'node:child_process';
-import { repoRoot, scratch } from './core/helpers/procs.js';
+import { packedFiles } from './core/helpers/npm-pack.js';
+import { repoRoot } from './core/helpers/procs.js';
 
 const read = (rel) => fs.readFileSync(path.join(repoRoot, rel), 'utf8');
 
@@ -63,22 +63,6 @@ test('every manifest says MIT', () => {
 });
 
 test('the npm package holds both LICENSE files', (t) => {
-  const { dir } = scratch(t, 'licence-');
-  const args = ['pack', '--dry-run', '--json', '--ignore-scripts'];
-  // Under npm test, npm says where it is; else it is on PATH (a .cmd file on Windows, which needs a shell).
-  const cli = process.env.npm_execpath;
-  const [command, first] = /npm-cli\.js$/.test(cli ?? '') ? [process.execPath, [cli]] : ['npm', []];
-  const res = spawnSync(command, [...first, ...args], {
-    cwd: repoRoot,
-    encoding: 'utf8',
-    maxBuffer: 1 << 26,
-    timeout: 60000,
-    shell: command === 'npm' && process.platform === 'win32',
-    env: { ...process.env, npm_config_cache: dir, npm_config_update_notifier: 'false' },
-  });
-  assert.equal(res.status, 0, `npm pack: ${res.error ?? res.stderr}`);
-  const out = JSON.parse(res.stdout);
-  const [pack] = Object.values(out); // a list, or an object by package name in newer versions of npm
-  const files = pack.files.map((f) => f.path);
+  const files = packedFiles(t);
   for (const rel of ['LICENSE', 'plugins/orca/LICENSE']) assert.ok(files.includes(rel), `the package holds ${rel}`);
 });
