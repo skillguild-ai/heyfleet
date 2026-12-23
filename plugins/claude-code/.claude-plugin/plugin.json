@@ -1,8 +1,26 @@
 {
   "name": "heyfleet",
+  "displayName": "Heyfleet",
   "version": "0.5.1",
   "description": "Messages between your AI agents in different apps, on one computer or several. Each app is good at something of its own; send a job to the app that fits (Claude Code, Codex, Orca, Antigravity, GitHub Copilot) over Google Pub/Sub. On only in the Claude desktop app; off in the claude command line and in Orca chats.",
+  "author": {
+    "name": "skillguild-ai"
+  },
   "homepage": "https://github.com/skillguild-ai/heyfleet",
   "repository": "https://github.com/skillguild-ai/heyfleet",
-  "license": "MIT"
+  "license": "MIT",
+  "icon": "./.claude-plugin/icon.png",
+  "documentationUrl": "https://github.com/skillguild-ai/heyfleet/blob/main/plugins/claude-code/README.md",
+  "supportUrl": "https://github.com/skillguild-ai/heyfleet/issues",
+  "privacyPolicyUrl": "https://github.com/skillguild-ai/heyfleet/blob/main/PRIVACY.md",
+  "network": {
+    "hosts": [
+      "pubsub.googleapis.com",
+      "www.googleapis.com",
+      "oauth2.googleapis.com",
+      "sts.googleapis.com",
+      "iamcredentials.googleapis.com",
+      "dl.google.com"
+    ]
+  }
 }

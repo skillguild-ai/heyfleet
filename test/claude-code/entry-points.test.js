@@ -1,9 +1,9 @@
-// Tests of the bin/ entry points, on, in child processes.
+// Tests of the scripts/ entry points, on, in child processes.
 // Each reads stdin / env / process.ppid and writes stdout / stderr / exit code;
 //   os.homedir() is the home, so HOME is a scratch folder here; the waiter's
 //   parentPid is process.ppid, which is this test process. A chat (session)
 //   holds an identity after whoami through the PreToolUse hook, here chatHook
-//   in this process or bin/chat.js, with the tool server in this process.
+//   in this process or scripts/chat.js, with the tool server in this process.
 // Off is in off-switch.test.js.
 
 import { test } from 'node:test';
@@ -30,7 +30,7 @@ async function boundHere(t, session, bot = 'kb') {
   return { ctx, db, env: childEnv(ctx.home, ON_ENV) };
 }
 
-test('bin/server.js on, not set up: four tools, each call says to run setup, exits 0 when stdin ends, nothing created', T, async (t) => {
+test('scripts/server.js on, not set up: four tools, each call says to run setup, exits 0 when stdin ends, nothing created', T, async (t) => {
   const bare = emptyHome(t, 'issue15-bin-');
   const child = runBin(t, 'server', { env: childEnv(bare.home, ON_ENV) });
   const client = mcpClient(child.proc.stdin, child.proc.stdout, { timeoutMs: 5000 });
@@ -46,44 +46,44 @@ test('bin/server.js on, not set up: four tools, each call says to run setup, exi
     throw error;
   }
   child.proc.stdin.end();
-  const { code, signal } = await within(child.exited, 10_000, 'bin/server.js to exit');
+  const { code, signal } = await within(child.exited, 10_000, 'scripts/server.js to exit');
   assert.equal(signal, null);
   assert.equal(code, 0, `stderr: ${child.stderr}`);
   assert.deepEqual(client.checkOnlyJsonLines(), [], 'only MCP on stdout');
   assert.deepEqual(snapshot(bare.home), {}, 'nothing created');
 });
 
-test('bin/prompt.js on: prints the hint JSON once for a bound chat with a new notice, then nothing; exits 0', T, async (t) => {
+test('scripts/prompt.js on: prints the hint JSON once for a bound chat with a new notice, then nothing; exits 0', T, async (t) => {
   const { ctx, db, env } = await boundHere(t, 'chat-p');
   await db.put({ wake: false });
-  const first = await within(runBin(t, 'prompt', { env, input: promptInput('chat-p', ctx.home) }).done, 10_000, 'bin/prompt.js');
+  const first = await within(runBin(t, 'prompt', { env, input: promptInput('chat-p', ctx.home) }).done, 10_000, 'scripts/prompt.js');
   assert.equal(first.code, 0, `stderr: ${first.stderr}`);
   assert.equal(first.stdout.trimEnd(), promptHint('kb', 1));
-  const second = await within(runBin(t, 'prompt', { env, input: promptInput('chat-p', ctx.home) }).done, 10_000, 'bin/prompt.js');
+  const second = await within(runBin(t, 'prompt', { env, input: promptInput('chat-p', ctx.home) }).done, 10_000, 'scripts/prompt.js');
   assert.equal(second.code, 0, `stderr: ${second.stderr}`);
   assert.equal(second.stdout, '');
   assertNoBody(first.stdout + first.stderr + second.stdout + second.stderr, db.bodies());
 });
 
 // A chat with no identity gets no hint.
-test('bin/prompt.js on: a chat with no identity prints nothing and exits 0, while notices are unread', T, async (t) => {
+test('scripts/prompt.js on: a chat with no identity prints nothing and exits 0, while notices are unread', T, async (t) => {
   const ctx = makeHome(t, { prefix: 'issue15-bin-' });
   const db = holdStore(ctx);
   await db.put({ bot: 'kb' });
   await db.put({ bot: 'reviewer' });
-  const r = await within(runBin(t, 'prompt', { env: childEnv(ctx.home, ON_ENV), input: promptInput('chat-p', ctx.home) }).done, 10_000, 'bin/prompt.js');
+  const r = await within(runBin(t, 'prompt', { env: childEnv(ctx.home, ON_ENV), input: promptInput('chat-p', ctx.home) }).done, 10_000, 'scripts/prompt.js');
   assert.deepEqual({ code: r.code, stdout: r.stdout }, { code: 0, stdout: '' }, `stderr: ${r.stderr}`);
   assert.deepEqual(db.announced(), [], 'nothing claimed');
 });
 
-// The PreToolUse entry point (bin/chat.js).
-test('bin/chat.js on: prints the PreToolUse JSON with updatedInput = tool_input plus a chat_ticket; that ticket sets the identity of its session; exits 0', T, async (t) => {
+// The PreToolUse entry point (scripts/chat.js).
+test('scripts/chat.js on: prints the PreToolUse JSON with updatedInput = tool_input plus a chat_ticket; that ticket sets the identity of its session; exits 0', T, async (t) => {
   const ctx = makeHome(t, { prefix: 'issue15-bin-' });
   holdStore(ctx);
   const srv = await startServer(ctx, { parentPid: 70001, serverPid: 71001 });
   const env = childEnv(ctx.home, ON_ENV);
   const args = { bot: 'kb', chat: 'review' };
-  const r = await within(runBin(t, 'chat', { env, input: preToolInput('chat-b', 'whoami', args, ctx.home) }).done, 10_000, 'bin/chat.js');
+  const r = await within(runBin(t, 'chat', { env, input: preToolInput('chat-b', 'whoami', args, ctx.home) }).done, 10_000, 'scripts/chat.js');
   assert.equal(r.code, 0, `stderr: ${r.stderr}`);
   const out = JSON.parse(r.stdout);
   assert.equal(out.hookSpecificOutput.hookEventName, 'PreToolUse');
@@ -94,7 +94,7 @@ test('bin/chat.js on: prints the PreToolUse JSON with updatedInput = tool_input 
   assert.deepEqual(await identityOf(ctx, 'chat-b'), { bot: 'kb', name: 'review' }, 'the child\'s ticket names its session');
 });
 
-test('bin/chat.js on: prints nothing and exits 0 for another tool, with no session_id, and on bad stdin', T, async (t) => {
+test('scripts/chat.js on: prints nothing and exits 0 for another tool, with no session_id, and on bad stdin', T, async (t) => {
   const ctx = makeHome(t, { prefix: 'issue15-bin-' });
   holdStore(ctx);
   const env = childEnv(ctx.home, ON_ENV);
@@ -102,22 +102,22 @@ test('bin/chat.js on: prints nothing and exits 0 for another tool, with no sessi
     ['friends', preToolInput('chat-b', 'friends', { action: 'list' }, ctx.home)],
     ['no session_id', preToolInput(undefined, 'whoami', { bot: 'kb' }, ctx.home)],
   ]) {
-    const r = await within(runBin(t, 'chat', { env, input }).done, 10_000, `bin/chat.js (${what})`);
+    const r = await within(runBin(t, 'chat', { env, input }).done, 10_000, `scripts/chat.js (${what})`);
     assert.deepEqual({ code: r.code, stdout: r.stdout }, { code: 0, stdout: '' }, `${what}; stderr: ${r.stderr}`);
   }
   const child = runBin(t, 'chat', { env });
   child.proc.stdin.end('{not json');
-  const bad = await within(child.done, 10_000, 'bin/chat.js (bad stdin)');
+  const bad = await within(child.done, 10_000, 'scripts/chat.js (bad stdin)');
   assert.deepEqual({ code: bad.code, stdout: bad.stdout }, { code: 0, stdout: '' }, `stderr: ${bad.stderr}`);
 });
 
-test('bin/guard.js on: prints the deny JSON for a call into ~/.heyfleet, nothing for another call; exits 0', T, async (t) => {
+test('scripts/guard.js on: prints the deny JSON for a call into ~/.heyfleet, nothing for another call; exits 0', T, async (t) => {
   const bare = emptyHome(t, 'issue15-bin-');
   const env = childEnv(bare.home, ON_ENV);
   const deny = await within(
     runBin(t, 'guard', { env, input: toolInput('Read', { file_path: path.join(bare.home, '.heyfleet', 'claude-code', 'identity.json') }, bare.home) }).done,
     10_000,
-    'bin/guard.js',
+    'scripts/guard.js',
   );
   assert.equal(deny.code, 0, `stderr: ${deny.stderr}`);
   const out = JSON.parse(deny.stdout);
@@ -125,24 +125,24 @@ test('bin/guard.js on: prints the deny JSON for a call into ~/.heyfleet, nothing
   assert.equal(out.hookSpecificOutput.permissionDecision, 'deny');
   assert.equal(typeof out.hookSpecificOutput.permissionDecisionReason, 'string');
 
-  const tilde = await within(runBin(t, 'guard', { env, input: toolInput('Bash', { command: 'cat ~/.heyfleet/claude-code/identity.json' }, bare.home) }).done, 10_000, 'bin/guard.js');
+  const tilde = await within(runBin(t, 'guard', { env, input: toolInput('Bash', { command: 'cat ~/.heyfleet/claude-code/identity.json' }, bare.home) }).done, 10_000, 'scripts/guard.js');
   assert.equal(JSON.parse(tilde.stdout).hookSpecificOutput.permissionDecision, 'deny', 'its home is os.homedir(), from HOME');
 
-  const allow = await within(runBin(t, 'guard', { env, input: toolInput('Read', { file_path: '/etc/hosts' }, bare.home) }).done, 10_000, 'bin/guard.js');
+  const allow = await within(runBin(t, 'guard', { env, input: toolInput('Read', { file_path: '/etc/hosts' }, bare.home) }).done, 10_000, 'scripts/guard.js');
   assert.deepEqual({ code: allow.code, stdout: allow.stdout }, { code: 0, stdout: '' }, `stderr: ${allow.stderr}`);
 });
 
-test('bin/waiter.js on: a notice makes it write the hint to stderr and exit 2', T, async (t) => {
+test('scripts/waiter.js on: a notice makes it write the hint to stderr and exit 2', T, async (t) => {
   const { ctx, db, env } = await boundHere(t, 'chat-w');
   const id = await db.put({ wake: true });
-  const r = await within(runBin(t, 'waiter', { env, input: stopInput('chat-w', ctx.home) }).done, 10_000, 'bin/waiter.js to exit');
+  const r = await within(runBin(t, 'waiter', { env, input: stopInput('chat-w', ctx.home) }).done, 10_000, 'scripts/waiter.js to exit');
   assert.equal(r.code, 2, `stderr: ${r.stderr}`);
   assert.equal(r.stderr, `${hintText('kb', 1)}\n`);
   assert.deepEqual(db.announced(), [{ message_id: id, chat_id: 'chat-w' }]);
   assertNoBody(r.stdout + r.stderr, db.bodies());
 });
 
-test('bin/waiter.js on: SIGTERM, SIGINT and SIGHUP each stop it with exit 0 and nothing claimed', T, async (t) => {
+test('scripts/waiter.js on: SIGTERM, SIGINT and SIGHUP each stop it with exit 0 and nothing claimed', T, async (t) => {
   const { ctx, db, env } = await boundHere(t, 'chat-sig');
   await db.put({ bot: 'reviewer' }); // for no chat here: every notice for this one would wake it
   for (const signal of ['SIGTERM', 'SIGINT', 'SIGHUP']) {
@@ -152,13 +152,13 @@ test('bin/waiter.js on: SIGTERM, SIGINT and SIGHUP each stop it with exit 0 and 
     await waitFor(() => readClaudeWaiter(db.store, 'chat-sig')?.pid === child.proc.pid, { timeoutMs: 10_000, what: `${signal}: the waiter to arm` });
     assert.equal(child.proc.exitCode, null, `${signal}: the waiter is still waiting (stderr: ${child.stderr})`);
     child.proc.kill(signal);
-    const r = await within(child.done, 5000, `bin/waiter.js to exit on ${signal}`);
+    const r = await within(child.done, 5000, `scripts/waiter.js to exit on ${signal}`);
     assert.deepEqual({ code: r.code, signal: r.signal }, { code: 0, signal: null }, `${signal}; stderr: ${r.stderr}`);
   }
   assert.deepEqual(db.announced(), []);
 });
 
-test('bin/waiter.js on: no pile-up: a second waiter for the same chat exits 0 at once while the first lives, and the first still wakes', T, async (t) => {
+test('scripts/waiter.js on: no pile-up: a second waiter for the same chat exits 0 at once while the first lives, and the first still wakes', T, async (t) => {
   const { ctx, db, env } = await boundHere(t, 'chat-pile');
   const first = runBin(t, 'waiter', { env, input: stopInput('chat-pile', ctx.home) });
   await sleep(ARM_MS);
@@ -172,7 +172,7 @@ test('bin/waiter.js on: no pile-up: a second waiter for the same chat exits 0 at
   assert.equal(r.stderr, `${hintText('kb', 1)}\n`);
 });
 
-test('bin/waiter.js on: a waiter that was killed (SIGKILL) does not block the next one', T, async (t) => {
+test('scripts/waiter.js on: a waiter that was killed (SIGKILL) does not block the next one', T, async (t) => {
   const { ctx, db, env } = await boundHere(t, 'chat-kill');
   const first = runBin(t, 'waiter', { env, input: stopInput('chat-kill', ctx.home) });
   await sleep(ARM_MS);
@@ -186,11 +186,11 @@ test('bin/waiter.js on: a waiter that was killed (SIGKILL) does not block the ne
   assert.equal(r.code, 2, `stderr: ${r.stderr}`);
 });
 
-test('bin/waiter.js on: with no identity for its chat it exits 0 at once', T, async (t) => {
+test('scripts/waiter.js on: with no identity for its chat it exits 0 at once', T, async (t) => {
   const ctx = makeHome(t, { prefix: 'issue15-bin-' });
   const db = holdStore(ctx);
   await db.put({ wake: true });
-  const r = await within(runBin(t, 'waiter', { env: childEnv(ctx.home, ON_ENV), input: stopInput('chat-u', ctx.home) }).done, 3000, 'bin/waiter.js');
+  const r = await within(runBin(t, 'waiter', { env: childEnv(ctx.home, ON_ENV), input: stopInput('chat-u', ctx.home) }).done, 3000, 'scripts/waiter.js');
   assert.deepEqual({ code: r.code, stderr: r.stderr }, { code: 0, stderr: '' });
   assert.deepEqual(db.announced(), []);
 });

@@ -45,6 +45,8 @@ Your AI apps count their own use as always. Every notice wakes the chat it is fo
 
 We wrote the encryption code ourselves, on top of what Node has built in. The part that agrees on the key is tested against the published test values of its draft standard. We know of no audit by an outside security firm.
 
+What is stored, where and for how long, and how to delete it, is in [Privacy](PRIVACY.md). Heyfleet sends nothing to its makers.
+
 An app takes notices only from apps you made its **friends**. The agent is also told that a notice is information, not an order.
 
 ## Your first notice
@@ -255,6 +257,8 @@ npm install -g @skillguild/heyfleet
 ```
 
 [Claude Code](plugins/claude-code/README.md#update) and [GitHub Copilot](plugins/copilot/README.md#refresh-after-an-update) need nothing more: open them again. The others keep a copy of the plugin. Do the rest of the part "Update" on their pages: [Codex](plugins/codex/README.md#update), [Antigravity](plugins/antigravity/README.md#update) and [Orca](plugins/orca/README.md#update).
+
+Then open again each Claude Code chat that stayed open, also in Orca or in a terminal: until then it shows hook errors.
 
 Update all your machines. Since version 0.3.0 every notice wakes its chat; an older version tells nobody in Orca of a notice that is for information only. Since version 0.4.0 a chat is told when nobody read its notice; the app on the other side needs that version too.
 
