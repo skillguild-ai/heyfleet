@@ -10,8 +10,8 @@ import path from 'node:path';
 import { spawnSync } from 'node:child_process';
 import { repoRoot } from './core/helpers/procs.js';
 
-// Not read: records of past work, and the copies of core/ (another test keeps them equal to it).
-const isRead = (file) => !/^(?:openspec\/changes\/archive|spikes|plugins\/[^/]+\/core)\//.test(file);
+// Not read: the copies of core/ (another test keeps them equal to it).
+const isRead = (file) => !/^plugins\/[^/]+\/core\//.test(file);
 
 function trackedFiles() {
   const res = spawnSync('git', ['ls-files', '-z'], { cwd: repoRoot, encoding: 'utf8', maxBuffer: 1 << 26 });
@@ -61,10 +61,10 @@ test('the scan reads the files that matter', () => {
     assert.ok(files.includes(file), `${file} is listed`);
     assert.ok(textOf(file).length > 0, `${file} has a text`);
   }
-  assert.ok(isRead('openspec/changes/some-change/proposal.md'), 'an open change is read');
-  for (const file of ['openspec/changes/archive/some-change/proposal.md', 'spikes/a.md', 'plugins/orca/core/a.js']) {
-    assert.ok(!isRead(file), `${file} is not read`);
+  for (const file of ['openspec/changes/some-change/proposal.md', 'openspec/changes/archive/some-change/proposal.md']) {
+    assert.ok(isRead(file), `${file} is read`);
   }
+  assert.ok(!isRead('plugins/orca/core/a.js'), 'a copy of core/ is not read');
 });
 
 // The samples are joined from pieces, because this file is scanned too.
