@@ -30,6 +30,7 @@ import { createTools } from '../core/tools.js';
 import { topicsReader } from '../core/pubsub.js';
 import { TOOL_DEFINITIONS, ERROR_STATUSES, STORE_FILE, notSetUpText, packageVersion, readSetup, chatsLog } from '../core/tool-server.js';
 import { serveMcp } from '../core/mcp.js';
+import { startProblem } from '../core/problems.js';
 import { HOME, readFallback } from '../core/chats.js';
 import { resolveCaller } from '../lib/caller.js';
 import { ensureHome, homeKey } from '../lib/bots.js';
@@ -152,7 +153,7 @@ if (import.meta.main) {
     .then(
       () => process.exit(0),
       (error) => {
-        process.stderr.write(`heyfleet tool server: ${error?.message ?? error}\n`);
+        process.stderr.write(`heyfleet tool server: ${startProblem(error, HARNESS)}\n`);
         process.exit(1);
       },
     );

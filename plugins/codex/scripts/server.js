@@ -22,6 +22,7 @@ import { chatOpener } from './opener.js';
 import { fallbackOf } from './config.js';
 import { startToolServer, packageVersion } from '../core/tool-server.js';
 import { serveMcp } from '../core/mcp.js';
+import { startProblem } from '../core/problems.js';
 
 const HARNESS = 'codex';
 
@@ -133,7 +134,7 @@ if (import.meta.main) {
   main().then(
     () => process.exit(0),
     (error) => {
-      process.stderr.write(`heyfleet tool server: ${error?.message ?? error}\n`);
+      process.stderr.write(`heyfleet tool server: ${startProblem(error, 'codex')}\n`);
       process.exit(1);
     },
   );

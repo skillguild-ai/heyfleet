@@ -33,6 +33,7 @@ import { topicsReader } from '../core/pubsub.js';
 import { createTools } from '../core/tools.js';
 import { redeemTicket } from '../core/chats.js';
 import { serveMcp } from '../core/mcp.js';
+import { startProblem } from '../core/problems.js';
 
 export async function startAntigravityToolServer({
   home = os.homedir(),
@@ -268,7 +269,7 @@ if (import.meta.main) {
   main().then(
     () => process.exit(0),
     (error) => {
-      process.stderr.write(`heyfleet tool server: ${error?.message ?? error}\n`);
+      process.stderr.write(`heyfleet tool server: ${startProblem(error, HARNESS)}\n`);
       process.exit(1);
     },
   );
