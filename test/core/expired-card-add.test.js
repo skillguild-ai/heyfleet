@@ -176,7 +176,7 @@ test('friends add with an expired card returns waiting-for-card immediately with
       identity: A,
       address: ADDRESS_A,
       account: ACCOUNT_A,
-      submitTimeoutMs: 5000,
+      submitTimeoutMs: 20_000,
       pollMs: 20,
       kick: () => {},
       clock: () => now,
@@ -188,7 +188,7 @@ test('friends add with an expired card returns waiting-for-card immediately with
 
     assert.equal(out.status, 'waiting-for-card', `${label}: status must be waiting-for-card`);
     assert.equal(out.text, EXPIRED_CARD_TEXT, `${label}: exact expired-card wording`);
-    assert.ok(elapsed < 1500, `${label}: must return immediately without waiting submitTimeoutMs (elapsed ${Math.round(elapsed)} ms)`);
+    assert.ok(elapsed < 5000, `${label}: must return immediately without waiting submitTimeoutMs (elapsed ${Math.round(elapsed)} ms)`);
     const [row] = rowsOfKind(ctx.store, 'add');
     assert.equal(row.status, 'pending');
     assert.deepEqual(row.payload, { code: codeOf(C) });
@@ -202,7 +202,7 @@ test('friends add with an expired card returns waiting-for-card immediately with
       identity: A,
       address: ADDRESS_A,
       account: ACCOUNT_A,
-      submitTimeoutMs: 5000,
+      submitTimeoutMs: 20_000,
       pollMs: 20,
       kick: () => {},
       clock: () => T0,
@@ -214,7 +214,7 @@ test('friends add with an expired card returns waiting-for-card immediately with
 
     assert.equal(out.status, 'waiting-for-card');
     assert.equal(out.text, NO_CARD_TEXT, 'no card keeps original wording');
-    assert.ok(elapsed < 1500, `no card returns immediately (elapsed ${Math.round(elapsed)} ms)`);
+    assert.ok(elapsed < 5000, `no card returns immediately (elapsed ${Math.round(elapsed)} ms)`);
   }
 
   // Boundary: 1 ms before expiry (now === expires - 1) is a current card, so it waits for mailroom (returns queued here).

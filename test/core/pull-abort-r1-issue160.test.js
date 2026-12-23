@@ -36,6 +36,7 @@ import { Lease } from '../../core/lease.js';
 import { friendCode } from '../../core/friend-code.js';
 import { setChat } from '../../core/chats.js';
 import { scratch, sleep, waitFor } from './helpers/procs.js';
+import { longBackoff } from './helpers/long-backoff.js';
 import {
   A,
   B,
@@ -62,7 +63,8 @@ const ADDRESS_A = 'owner/mac-a/claude-code';
 // machine stands still: a live holder keeps its lease, and only a release frees it.
 const FAST = { takeoverMs: 600_000, renewMs: 50, acquireEveryMs: 30, pollMs: 20, retryMs: 100, minEmptyGapMs: 10 };
 const T = { timeout: 25_000 };
-const STOP_BUDGET_MS = 1000;
+// What a stop may take on a busy machine; a pull is held far longer.
+const STOP_BUDGET_MS = 5000;
 const HOLD_PULL_MS = 18_000;
 const POSIX = { skip: process.platform === 'win32' ? 'fake gcloud is a shebang script' : false, timeout: 25_000 };
 
@@ -616,7 +618,7 @@ describe('card publish on stop (core/directory.js & core/mailroom.js)', () => {
 // ============================================================ 2. Pull waiting on access token
 
 describe('pull stops waiting on accessToken on abort (core/pubsub.js & core/mailroom.js)', () => {
-  test('pull({ signal }) aborts while tokens.accessToken is pending: rejects ABORTED within 1 s, frees BUSY lock at once, sends no HTTP request on late token', T, async (t) => {
+  test('pull({ signal }) aborts while tokens.accessToken is pending: rejects ABORTED at once, frees BUSY lock at once, sends no HTTP request on late token', T, async (t) => {
     const g = await createHttpGoogle(t, (rec, res) => sendJson(res, 200, {}));
     const t1Entered = deferred();
     const t1Gate = deferred();
@@ -876,7 +878,7 @@ poll();
     }
   });
 
-  test('startMailroom: stop() while both inbox and directory pulls wait on paused tokens.accessToken finishes within 1 s, calls onError zero times, sends zero pulls after late token, and leaves subscriptions usable', T, async (t) => {
+  test('startMailroom: stop() while both inbox and directory pulls wait on paused tokens.accessToken finishes at once, calls onError zero times, sends zero pulls after late token, and leaves subscriptions usable', T, async (t) => {
     const s = scratch(t, 'issue160r1-room-tokstop-');
     const file = path.join(s.dir, 'store.db');
     const check = openStore(file);
@@ -939,7 +941,7 @@ poll();
     }
   });
 
-  test('startMailroom: lost lease while both inbox and directory pulls wait on paused tokens.accessToken reaches standby within 1 s, calls onError zero times, sends zero pulls after late token, and leaves subscriptions usable', T, async (t) => {
+  test('startMailroom: lost lease while both inbox and directory pulls wait on paused tokens.accessToken reaches standby at once, calls onError zero times, sends zero pulls after late token, and leaves subscriptions usable', T, async (t) => {
     const s = scratch(t, 'issue160r1-room-toklost-');
     const file = path.join(s.dir, 'store.db');
     const check = openStore(file);
@@ -1133,6 +1135,7 @@ describe('preserve unrelated errors (core/pubsub.js, core/receive.js, core/direc
   });
 
   test('startMailroom: config.json machine changes BEFORE a pull -> HEYFLEET_CONFIG_CHANGED is reported via onError, lease released, standby reached fast without backoff', T, async (t) => {
+    longBackoff(t);
     const s = scratch(t, 'issue160r1-cfg-before-');
     const initial = writeConfig(s.dir);
     const file = path.join(s.dir, 'store.db');
@@ -1170,12 +1173,12 @@ describe('preserve unrelated errors (core/pubsub.js, core/receive.js, core/direc
       pullTimeoutMs: 30_000,
     });
     // Long pollMs / acquireEveryMs / retryMs so ONLY the pull path sees the
-    // config change and any accidental backoff sleep would exceed STOP_BUDGET_MS.
+    // config change; a backoff sleep (longBackoff) would exceed STOP_BUDGET_MS.
     const room = startRealRoom(s, file, pubsub, {
       topics: topicsReader(s.dir, initial),
       pollMs: 60_000,
       acquireEveryMs: 60_000,
-      retryMs: 5000,
+      retryMs: 60_000,
       minEmptyGapMs: 5,
     });
 
@@ -1199,7 +1202,7 @@ describe('preserve unrelated errors (core/pubsub.js, core/receive.js, core/direc
       writeConfig(s.dir, { machine: 'mac-a' });
 
       assert.ok(performance.now() - changedAt < STOP_BUDGET_MS, 'no retry backoff kept the loop alive');
-      await waitFor(() => leaseHolder(check) === null, { timeoutMs: 1000, what: 'lease released' });
+      await waitFor(() => leaseHolder(check) === null, { timeoutMs: STOP_BUDGET_MS, what: 'lease released' });
       const cfgErr = room.errors.find((e) => e?.code === 'HEYFLEET_CONFIG_CHANGED');
       assert.ok(
         cfgErr,
@@ -1215,6 +1218,7 @@ describe('preserve unrelated errors (core/pubsub.js, core/receive.js, core/direc
   });
 
   test('startMailroom: config.json machine changes DURING a pull token lookup -> HEYFLEET_CONFIG_CHANGED is reported via onError, lease released, standby reached fast without backoff', T, async (t) => {
+    longBackoff(t);
     const s = scratch(t, 'issue160r1-cfg-during-tok-');
     const initial = writeConfig(s.dir);
     const file = path.join(s.dir, 'store.db');
@@ -1246,7 +1250,7 @@ describe('preserve unrelated errors (core/pubsub.js, core/receive.js, core/direc
       topics: topicsReader(s.dir, initial),
       pollMs: 60_000,
       acquireEveryMs: 60_000,
-      retryMs: 5000,
+      retryMs: 60_000,
       minEmptyGapMs: 5,
     });
 
@@ -1270,7 +1274,7 @@ describe('preserve unrelated errors (core/pubsub.js, core/receive.js, core/direc
       writeConfig(s.dir, { machine: 'mac-a' });
 
       assert.ok(performance.now() - releasedAt < STOP_BUDGET_MS, 'no backoff kept the loop alive');
-      await waitFor(() => leaseHolder(check) === null, { timeoutMs: 1000, what: 'lease released' });
+      await waitFor(() => leaseHolder(check) === null, { timeoutMs: STOP_BUDGET_MS, what: 'lease released' });
       const cfgErr = room.errors.find((e) => e?.code === 'HEYFLEET_CONFIG_CHANGED');
       assert.ok(
         cfgErr,
@@ -1421,7 +1425,8 @@ describe('preserve unrelated errors (core/pubsub.js, core/receive.js, core/direc
     assert.equal(caught, permErr, 'readDirectory must silence only code === ABORTED, not arbitrary errors when signal.aborted is true');
   });
 
-  test('startMailroom: in-flight inbox acknowledgement answered with HTTP 403 after stop() is reported via onError (PERMISSION_DENIED) and exits within 1 s without backoff', T, async (t) => {
+  test('startMailroom: in-flight inbox acknowledgement answered with HTTP 403 after stop() is reported via onError (PERMISSION_DENIED) and exits at once without backoff', T, async (t) => {
+    longBackoff(t);
     const s = scratch(t, 'issue160r1-room-inbox-ack403-');
     const file = path.join(s.dir, 'store.db');
     const check = openStore(file);
@@ -1457,7 +1462,7 @@ describe('preserve unrelated errors (core/pubsub.js, core/receive.js, core/direc
       tokens: fakeTokens(),
       pullTimeoutMs: 30_000,
     });
-    const room = startRealRoom(s, file, pubsub, { retryMs: 5000 });
+    const room = startRealRoom(s, file, pubsub, { retryMs: 60_000 });
 
     try {
       await within(ackArrived.promise, 3000, 'inbox acknowledge to reach HTTP server');
@@ -1489,7 +1494,8 @@ describe('preserve unrelated errors (core/pubsub.js, core/receive.js, core/direc
     }
   });
 
-  test('startMailroom: in-flight directory acknowledgement answered with HTTP 403 after stop() is reported via onError (PERMISSION_DENIED) and exits within 1 s without backoff', T, async (t) => {
+  test('startMailroom: in-flight directory acknowledgement answered with HTTP 403 after stop() is reported via onError (PERMISSION_DENIED) and exits at once without backoff', T, async (t) => {
+    longBackoff(t);
     const s = scratch(t, 'issue160r1-room-dir-ack403-');
     const file = path.join(s.dir, 'store.db');
     const check = openStore(file);
@@ -1523,8 +1529,8 @@ describe('preserve unrelated errors (core/pubsub.js, core/receive.js, core/direc
       tokens: fakeTokens(),
       pullTimeoutMs: 30_000,
     });
-    // Long retryMs (5000 ms) so any accidental backoff sleep in directoryLoop fails STOP_BUDGET_MS.
-    const room = startRealRoom(s, file, pubsub, { retryMs: 5000 });
+    // Any backoff sleep in directoryLoop (longBackoff) would exceed STOP_BUDGET_MS.
+    const room = startRealRoom(s, file, pubsub, { retryMs: 60_000 });
 
     try {
       await within(ackArrived.promise, 3000, 'directory acknowledge to reach HTTP server');

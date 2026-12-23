@@ -113,14 +113,14 @@ for (const [name, variant] of OFF_ENVS) {
     const { value, ms } = await untouched(ctx, () =>
       timed(() =>
         within(
-          waiter({ env: envOf(ctx.home, variant), home: ctx.home, input: stopInput('chat-1'), parentPid: PARENT, selfPid: 82001, isAlive: () => true }),
-          3000,
+          waiter({ env: envOf(ctx.home, variant), home: ctx.home, input: stopInput('chat-1'), parentPid: PARENT, selfPid: 82001, isAlive: () => true, pollMs: 60_000 }),
+          5000,
           'the waiter',
         ),
       ),
     );
     assert.deepEqual(value, { code: 0, stderr: '' });
-    assert.ok(ms < 500, `at once (${ms} ms)`);
+    assert.ok(ms < 5000, `at once (${ms} ms)`);
   });
 
   test(`off (${name}): guardHook allows (prints nothing) and creates nothing under home`, T, async (t) => {
@@ -162,10 +162,10 @@ test('off: with a chat holding kb/home and a notice stored, no entry point hints
     assert.equal(await chatIdentity({ env, home: ctx.home, input: promptInput('chat-1') }), null, `${name}: chatIdentity`);
     assert.equal(await promptHook({ env, home: ctx.home, input: promptInput('chat-1'), parentPid: PARENT, isAlive: () => true }), '', `${name}: promptHook`);
     const { value, ms } = await timed(() =>
-      within(waiter({ env, home: ctx.home, input: stopInput('chat-1'), parentPid: PARENT, selfPid: 82001, isAlive: () => true, pollMs: 20 }), 3000, 'waiter'),
+      within(waiter({ env, home: ctx.home, input: stopInput('chat-1'), parentPid: PARENT, selfPid: 82001, isAlive: () => true, pollMs: 60_000 }), 5000, 'waiter'),
     );
     assert.deepEqual(value, { code: 0, stderr: '' }, `${name}: waiter`);
-    assert.ok(ms < 500, `${name}: waiter at once (${ms} ms)`);
+    assert.ok(ms < 5000, `${name}: waiter at once (${ms} ms)`);
     assert.equal(await guardHook({ env, home: ctx.home, input: denyWorthy(ctx.home) }), '', `${name}: guardHook`);
     assert.equal(await chatHook({ env, home: ctx.home, input: preToolInput('chat-2', 'whoami', { bot: 'kb' }) }), '', `${name}: chatHook`);
   }

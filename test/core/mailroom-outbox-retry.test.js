@@ -297,7 +297,7 @@ test('contrast: healthy store with large retryMs publishes promptly with zero er
       identity: A,
       address: ADDRESS_A,
       account: ACCOUNT_A,
-      submitTimeoutMs: 5000,
+      submitTimeoutMs: 15_000,
       pollMs: 20,
       kick: () => room.kick(),
       clock: () => NOW,
@@ -311,7 +311,7 @@ test('contrast: healthy store with large retryMs publishes promptly with zero er
     const elapsed = performance.now() - start;
 
     assert.equal(out.status, 'published');
-    assert.ok(elapsed < 1000, `healthy send should finish quickly (elapsed ${Math.round(elapsed)} ms)`);
+    assert.ok(elapsed < 5000, `healthy send should finish quickly (elapsed ${Math.round(elapsed)} ms)`);
     assert.deepEqual(errors, []);
     assert.equal(pubsub.publishes.filter((p) => p.topic === 'messages').length, 1);
   });

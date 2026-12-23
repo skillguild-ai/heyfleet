@@ -122,7 +122,9 @@ function nothingShown(room, store) {
   assert.deepEqual(tokenErrors(room), [], 'no failed try reached onError');
 }
 
-describe('a Google login that ran out: the mailroom', { concurrency: true }, () => {
+// Six at a time: all 26 at once share one thread and one disk, and on a busy
+// machine a test of 4 seconds took 20.
+describe('a Google login that ran out: the mailroom', { concurrency: 6 }, () => {
   // -------------------------------------------------------- core/login.js
 
   test('core/login.js: the key, the sentence, and loginProblem while the key is there', T, async (t) => {

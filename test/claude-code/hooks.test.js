@@ -286,11 +286,11 @@ test('waiter: one waiter per chat, no pile-up: a second Stop while the first wai
   assert.equal((await settlesWithin(first, 200)).settled, false, 'the first waiter is armed');
 
   const second = await timed(() =>
-    within(waiter({ env, home: ctx.home, input: stopInput('chat-1'), parentPid: P1, selfPid: W2, isAlive: () => true }), 3000, 'the second waiter'),
+    within(waiter({ env, home: ctx.home, input: stopInput('chat-1'), parentPid: P1, selfPid: W2, isAlive: () => true, pollMs: 60_000 }), 5000, 'the second waiter'),
   );
   assert.equal(second.value.code, 0);
   assert.equal(second.value.stderr ?? '', '');
-  assert.ok(second.ms < 500, `at once (${second.ms} ms; its own pollMs is 1000)`);
+  assert.ok(second.ms < 5000, `at once (${second.ms} ms; its own pollMs is 60000)`);
 
   const id = await db.put({ wake: true });
   assert.deepEqual(await within(first, 5000, 'the first waiter'), { code: 2, stderr: `${hintText('kb', 1)}\n` }, 'the first one still wakes');
@@ -364,18 +364,18 @@ test('waiter: resolves { code: 0, stderr: "" } at once with no session_id, or wh
   const { ctx, db, env } = await chatWithIdentity(t);
   await db.put({ wake: true });
   const noSession = await timed(() =>
-    within(waiter({ env, home: ctx.home, input: { hook_event_name: 'Stop', cwd: '/' }, parentPid: P1, selfPid: W1, isAlive: () => true }), 3000, 'waiter'),
+    within(waiter({ env, home: ctx.home, input: { hook_event_name: 'Stop', cwd: '/' }, parentPid: P1, selfPid: W1, isAlive: () => true, pollMs: 60_000 }), 5000, 'waiter'),
   );
   assert.deepEqual(noSession.value, { code: 0, stderr: '' });
-  assert.ok(noSession.ms < 500, `at once (${noSession.ms} ms)`);
+  assert.ok(noSession.ms < 5000, `at once (${noSession.ms} ms)`);
   assert.deepEqual(db.announced(), []);
 
   const bare = emptyHome(t);
   const notSetUp = await timed(() =>
-    within(waiter({ env: envOf(bare.home, ON_ENV), home: bare.home, input: stopInput('chat-1'), parentPid: P1, selfPid: W2, isAlive: () => true }), 3000, 'waiter'),
+    within(waiter({ env: envOf(bare.home, ON_ENV), home: bare.home, input: stopInput('chat-1'), parentPid: P1, selfPid: W2, isAlive: () => true, pollMs: 60_000 }), 5000, 'waiter'),
   );
   assert.deepEqual(notSetUp.value, { code: 0, stderr: '' });
-  assert.ok(notSetUp.ms < 500, `at once (${notSetUp.ms} ms)`);
+  assert.ok(notSetUp.ms < 5000, `at once (${notSetUp.ms} ms)`);
   assert.deepEqual(snapshot(bare.home), {}, 'nothing created under a home that is not set up');
 });
 
@@ -406,10 +406,10 @@ test('runToolServer: a whoami that names a bot without the hook\'s ticket sets n
   assert.equal(await identityOf(ctx, 'chat-1'), null);
   assert.equal(await promptHook({ env, home: ctx.home, input: promptInput('chat-1'), parentPid: P1, isAlive: () => true }), '');
   const { value, ms } = await timed(() =>
-    within(waiter({ env, home: ctx.home, input: stopInput('chat-1'), parentPid: P1, selfPid: W1, isAlive: () => true }), 3000, 'waiter'),
+    within(waiter({ env, home: ctx.home, input: stopInput('chat-1'), parentPid: P1, selfPid: W1, isAlive: () => true, pollMs: 60_000 }), 5000, 'waiter'),
   );
   assert.deepEqual(value, { code: 0, stderr: '' }, 'a chat with no identity gets no waiter');
-  assert.ok(ms < 500, `at once (${ms} ms)`);
+  assert.ok(ms < 5000, `at once (${ms} ms)`);
   assert.deepEqual(db.announced(), []);
 });
 

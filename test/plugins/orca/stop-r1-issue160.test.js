@@ -44,7 +44,8 @@ import {
 const POSIX = { skip: process.platform === 'win32' ? 'fake orca/gcloud are shell scripts' : false, timeout: 25_000 };
 const HOLD_PULL_MS = 18_000;
 const CARD_PAUSE_MS = 250;
-const STOP_BUDGET_MS = 1000;
+// What a stop may take on a busy machine; a pull is held far longer.
+const STOP_BUDGET_MS = 5000;
 const INBOX_A = `inbox-${idText(A.id)}`;
 const DIR_A = `dir-${idText(A.id)}`;
 

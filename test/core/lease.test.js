@@ -17,6 +17,7 @@ import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import path from 'node:path';
+import { DatabaseSync } from 'node:sqlite';
 import { openStore } from '../../core/store.js';
 import { Lease } from '../../core/lease.js';
 import { scratch, sleep, waitFor } from './helpers/procs.js';
@@ -44,6 +45,29 @@ async function holderProcess(s, file, holder, opts = {}) {
   const c = await s.worker({ file, lease: true, holder, takeoverMs: TAKEOVER, renewMs: RENEW, ...opts });
   assert.equal(c.startError, null, `${holder} could not start: ${JSON.stringify(c.startError)}`);
   return c;
+}
+
+// Pauses a process between two of its writes. Paused inside one, it would keep
+// SQLite's write lock, and nobody could take over while it stands still.
+async function pause(child, file) {
+  const probe = new DatabaseSync(file, { timeout: 0 });
+  try {
+    for (let tries = 0; tries < 200; tries += 1) {
+      child.kill('SIGSTOP');
+      await sleep(20); // the signal needs a moment to arrive
+      try {
+        probe.exec('BEGIN IMMEDIATE; ROLLBACK');
+        return;
+      } catch (error) {
+        if (error.errcode !== 5) throw error; // SQLITE_BUSY
+      }
+      child.kill('SIGCONT');
+      await sleep(7);
+    }
+    assert.fail('the process was inside a write at each of 200 pauses');
+  } finally {
+    probe.close();
+  }
 }
 
 function assertLeaseLost(fn, what) {
@@ -290,12 +314,12 @@ test('processes racing for an expired lease: exactly one wins, generation +1', a
   const s = scratch(t);
   const store = open(s);
   // A holder in this process that never renews in time (renewMs far above takeoverMs).
-  const stale = new Lease(store, { holder: 'stale', takeoverMs: TAKEOVER, renewMs: 60000 });
+  const stale = new Lease(store, { holder: 'stale', takeoverMs: STEADY_TAKEOVER, renewMs: 60000 });
   s.onCleanup(() => stale.release());
   assert.equal(stale.tryAcquire(), true);
   // Timing is the point: the lease must be older than takeoverMs before the race.
-  await sleep(TAKEOVER + 200);
-  await race(s, store, 6);
+  await sleep(STEADY_TAKEOVER + 200);
+  await race(s, store, 6, { takeoverMs: STEADY_TAKEOVER }); // the winner keeps it, however late a racer comes
   assert.equal(stale.check(), false, 'the stale holder has lost it');
 });
 
@@ -316,8 +340,8 @@ test('a paused holder that resumes after a take-over commits and acknowledges no
     assert.equal(before.ok, true, `A can commit while it holds the lease: ${JSON.stringify(before.error)}`);
     assert.deepEqual(store.auditLog().map((e) => e.id), ['A-before']);
 
-    a.kill('SIGSTOP');
-    const won = await b.request('pollAcquire', { deadlineMs: 5 * TAKEOVER, intervalMs: 10 });
+    await pause(a, store.file);
+    const won = await b.request('pollAcquire', { deadlineMs: TAKEOVER + SLOW, intervalMs: 10 });
     assert.equal(won.value, true, 'B takes over while A is paused');
     assert.equal(won.generation, got.generation + 1);
     a.kill('SIGCONT');
@@ -357,7 +381,7 @@ test('a holder whose renewal finds a new generation learns it lost, with no othe
   const b = await holderProcess(s, store.file, 'B');
   const got = await a.request('tryAcquire');
   assert.equal(got.value, true, 'A takes the fresh lease');
-  const won = await b.request('pollAcquire', { deadlineMs: 5 * TAKEOVER, intervalMs: 10 });
+  const won = await b.request('pollAcquire', { deadlineMs: TAKEOVER + SLOW, intervalMs: 10 });
   assert.equal(won.value, true, 'B takes over before A renews again');
   assert.equal(won.generation, got.generation + 1);
 
@@ -386,8 +410,8 @@ test('a resumed stale holder does not keep a dead successor\'s lease alive',
     const got = await a.request('tryAcquire');
     assert.equal(got.value, true, 'A takes the fresh lease');
 
-    a.kill('SIGSTOP');
-    const wonB = await b.request('pollAcquire', { deadlineMs: 5 * TAKEOVER, intervalMs: 10 });
+    await pause(a, store.file);
+    const wonB = await b.request('pollAcquire', { deadlineMs: TAKEOVER + SLOW, intervalMs: 10 });
     assert.equal(wonB.value, true, 'B takes over while A is paused');
     a.kill('SIGCONT');
     // Timing is the point: A's renewal timer gets several turns while A is idle.
@@ -401,7 +425,7 @@ test('a resumed stale holder does not keep a dead successor\'s lease alive',
     assert.ok(after <= TAKEOVER + RENEW + SLOW, `C took over ${after} ms after B died (takeoverMs ${TAKEOVER})`);
     assert.equal(wonC.generation, wonB.generation + 1);
 
-    const lost = await a.waitMessage('lost', 2000).catch(() => null);
+    const lost = await a.waitMessage('lost', SLOW).catch(() => null);
     assert.ok(lost, 'A reported the loss by itself (onLost)');
     const state = await a.request('state'); // reads held and the onLost count only
     assert.equal(state.held, false, 'A knows it lost the lease');

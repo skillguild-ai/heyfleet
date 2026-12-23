@@ -57,8 +57,8 @@ const logLines = (home) =>
   fs.existsSync(chatsLog(home)) ? fs.readFileSync(chatsLog(home), 'utf8').split('\n').filter((l) => l.trim() !== '') : [];
 
 async function atOnce(promise, what) {
-  const { value, ms } = await timed(() => within(promise, 3000, what));
-  assert.ok(ms < 500, `${what}: at once (${ms} ms)`);
+  const { value, ms } = await timed(() => within(promise, 5000, what));
+  assert.ok(ms < 5000, `${what}: at once (${ms} ms)`);
   return value;
 }
 

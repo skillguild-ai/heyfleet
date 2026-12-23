@@ -26,6 +26,7 @@ import { friendCode } from '../../core/friend-code.js';
 import { setChat } from '../../core/chats.js';
 import { listUnread } from '../../core/notices.js';
 import { scratch, sleep, waitFor } from './helpers/procs.js';
+import { longBackoff } from './helpers/long-backoff.js';
 import {
   A,
   B,
@@ -60,7 +61,10 @@ const ADDRESS_A = 'owner/mac-a/claude-code';
 // machine stands still: a live holder keeps its lease, and only a release frees it.
 const FAST = { takeoverMs: 600_000, renewMs: 50, acquireEveryMs: 30, pollMs: 20, retryMs: 100, minEmptyGapMs: 10 };
 const T = { timeout: 25_000 };
-const STOP_BUDGET_MS = 1000;
+// What a stop may take on a busy machine. What a stop must not wait for (a held
+// pull, a pause) takes far longer.
+const STOP_BUDGET_MS = 5000;
+const LONG_PAUSE_MS = 18_000;
 const HOLD_PULL_MS = 18_000;
 
 const TOKEN_PREFIX = 'ya29.ISSUE160-TOKEN-SECRET-';
@@ -410,7 +414,7 @@ describe('1. core/pubsub.js pull({ signal })', () => {
     assert.deepEqual(await pubsub.pull(SUB), []);
   });
 
-  test('aborts during a retry backoff pause between attempts within 1 s and makes no further attempt', T, async (t) => {
+  test('aborts during a retry backoff pause between attempts at once and makes no further attempt', T, async (t) => {
     let failFirst = true;
     const g = await createHttpGoogle(t, (rec, res) => {
       if (failFirst) {
@@ -418,21 +422,21 @@ describe('1. core/pubsub.js pull({ signal })', () => {
       }
       sendJson(res, 200, {});
     });
-    // Use real default sleep with random () => 1 so attempt 0 backoff is 1000 ms,
-    // attempt 1 backoff is 2000 ms (3000 ms total without abort).
+    // Real default sleep. The pause is 1000 * (0.5 + random() / 2) ms, so this
+    // random makes the first one LONG_PAUSE_MS.
     const pubsub = createPubSub({
       project: PROJECT,
       account: OWNER,
       endpoint: g.endpoint,
       tokens: fakeTokens(),
       attempts: 3,
-      random: () => 1,
+      random: () => (LONG_PAUSE_MS / 1000 - 0.5) * 2,
     });
 
     const ac = new AbortController();
     const pending = pubsub.pull(SUB, { signal: ac.signal });
     await waitFor(() => g.requests.length === 1, { timeoutMs: 3000, what: 'first 503 attempt' });
-    await sleep(30); // now inside the 1000 ms backoff pause
+    await sleep(30); // now inside the long backoff pause
 
     const started = performance.now();
     ac.abort();
@@ -603,14 +607,14 @@ describe('2. core/receive.js (runInbox) and core/directory.js (readDirectory)', 
       subscription: SUBSCRIPTION,
       identity: A,
       certs,
-      minEmptyGapMs: 2500,
+      minEmptyGapMs: LONG_PAUSE_MS,
       signal: ac.signal,
       onError: (e) => errors.push(e),
     });
 
     try {
       await waitFor(() => g.requests.length === 1 && g.requests[0].finished, { timeoutMs: 3000, what: 'first empty pull' });
-      await sleep(30); // inside 2500 ms empty-pull gap sleep
+      await sleep(30); // inside the long empty-pull gap sleep
       const started = performance.now();
       ac.abort();
       await within(loop, STOP_BUDGET_MS, 'runInbox to end during empty-pull gap');
@@ -624,6 +628,7 @@ describe('2. core/receive.js (runInbox) and core/directory.js (readDirectory)', 
   });
 
   test('runInbox ends its retry backoff wait at once when signal aborts (default sleep)', T, async (t) => {
+    longBackoff(t, { attempt: 1, ms: LONG_PAUSE_MS });
     const ctx = setupReceive(t, { prefix: 'issue160-rx-backoff-' });
     const g = await createHttpGoogle(t, (rec, res) =>
       sendJson(res, 500, { error: { code: 500, message: 'down', status: 'INTERNAL' } }),
@@ -649,12 +654,12 @@ describe('2. core/receive.js (runInbox) and core/directory.js (readDirectory)', 
     });
 
     try {
-      // 1st error sleeps 1000 ms; 2nd error enters a 2000 ms backoff sleep.
-      await waitFor(() => errors.length === 2, { timeoutMs: 3000, what: 'second pull error before 2000 ms backoff' });
+      // 1st error sleeps 1000 ms; 2nd error enters the long backoff sleep.
+      await waitFor(() => errors.length === 2, { timeoutMs: 3000, what: 'second pull error before the long backoff' });
       await sleep(30);
       const started = performance.now();
       ac.abort();
-      await within(loop, STOP_BUDGET_MS, 'runInbox to end during 2000 ms retry backoff');
+      await within(loop, STOP_BUDGET_MS, 'runInbox to end during the long retry backoff');
       assert.ok(performance.now() - started < STOP_BUDGET_MS);
       assert.equal(errors.length, 2, 'no extra onError after abort');
       assert.equal(g.requests.length, 2, 'no third pull after abort');
@@ -853,13 +858,13 @@ describe('2. core/receive.js (runInbox) and core/directory.js (readDirectory)', 
       lease: ctx.lease,
       pubsub,
       subscription: DIR_A,
-      minEmptyGapMs: 2500,
+      minEmptyGapMs: LONG_PAUSE_MS,
       signal: ac.signal,
     });
 
     try {
       await waitFor(() => g.requests.length === 1 && g.requests[0].finished, { timeoutMs: 3000, what: 'first empty directory pull' });
-      await sleep(30); // inside 2500 ms gap sleep
+      await sleep(30); // inside the long gap sleep
       const started = performance.now();
       ac.abort();
       const out = await within(loop, STOP_BUDGET_MS, 'readDirectory to end during empty-pull gap');
@@ -1008,7 +1013,7 @@ describe('3. core/mailroom.js (startMailroom)', () => {
     return { m, store: roomStore, errors, states };
   }
 
-  test('stop() with both inbox and directory HTTP pulls held open (18 s) finishes within 1 s, releases lease, sets stopped, calls onError zero times', T, async (t) => {
+  test('stop() with both inbox and directory HTTP pulls held open (18 s) finishes at once, releases lease, sets stopped, calls onError zero times', T, async (t) => {
     const s = scratch(t, 'issue160-room-stop-');
     const file = path.join(s.dir, 'store.db');
     const check = openStore(file);
@@ -1058,7 +1063,7 @@ describe('3. core/mailroom.js (startMailroom)', () => {
     }
   });
 
-  test('stop() during a retry pause between pull attempts finishes within 1 s with no extra onError', T, async (t) => {
+  test('stop() during a retry pause between pull attempts finishes at once with no extra onError', T, async (t) => {
     const s = scratch(t, 'issue160-room-retry-');
     const file = path.join(s.dir, 'store.db');
     const check = openStore(file);
@@ -1069,30 +1074,30 @@ describe('3. core/mailroom.js (startMailroom)', () => {
       if (rec.op === 'publish') return sendJson(res, 200, { messageIds: ['card-1'] });
       sendJson(res, 200, {});
     });
-    // Real default sleep with attempts: 4 and random: () => 1 ->
-    // attempt 1 -> 1000 ms pause -> attempt 2 -> 2000 ms pause -> attempt 3.
+    // Real default sleep, and a random that makes the pause after the first
+    // attempt LONG_PAUSE_MS.
     const pubsub = createPubSub({
       project: PROJECT,
       account: ACCOUNT_A,
       endpoint: g.endpoint,
       tokens: fakeTokens(),
       attempts: 4,
-      random: () => 1,
+      random: () => (LONG_PAUSE_MS / 1000 - 0.5) * 2,
     });
     const room = startRealRoom(s, file, pubsub);
 
     try {
       await waitFor(() => room.m.state === 'active', { timeoutMs: 3000, what: 'mailroom active' });
-      // Wait for attempt 2 on both loops so both sit inside the 2000 ms retry pause.
+      // Wait for attempt 1 on both loops so both sit inside the long retry pause.
       await waitFor(
-        () => g.pullsFor(INBOX_A).length >= 2 && g.pullsFor(DIR_A).length >= 2,
-        { timeoutMs: 3000, what: 'both loops to enter 2000 ms retry pause after 2nd 503' },
+        () => g.pullsFor(INBOX_A).length >= 1 && g.pullsFor(DIR_A).length >= 1,
+        { timeoutMs: 3000, what: 'both loops to enter the long retry pause after the 503' },
       );
-      await sleep(30); // inside 2000 ms retry backoff pause
+      await sleep(30); // inside the long retry pause
 
       const pullsBeforeStop = g.requests.filter((r) => r.op === 'pull').length;
       const started = performance.now();
-      await within(room.m.stop(), STOP_BUDGET_MS, 'mailroom.stop() during 2000 ms retry pause');
+      await within(room.m.stop(), STOP_BUDGET_MS, 'mailroom.stop() during the long retry pause');
       const elapsed = performance.now() - started;
 
       assert.ok(elapsed < STOP_BUDGET_MS, `stop() took ${elapsed.toFixed(1)} ms`);
@@ -1107,7 +1112,7 @@ describe('3. core/mailroom.js (startMailroom)', () => {
     }
   });
 
-  test('lost lease with both inbox and directory HTTP pulls held open ends both pulls at once, transitions to standby within 1 s, and calls onError zero times', T, async (t) => {
+  test('lost lease with both inbox and directory HTTP pulls held open ends both pulls at once, transitions to standby at once, and calls onError zero times', T, async (t) => {
     const s = scratch(t, 'issue160-room-lost-');
     const file = path.join(s.dir, 'store.db');
     const other = openStore(file);
@@ -1162,7 +1167,7 @@ describe('3. core/mailroom.js (startMailroom)', () => {
     }
   });
 
-  test('a message that arrived before stop() stays stored and acknowledged while subsequent held-open inbox and directory pulls abort within 1 s', T, async (t) => {
+  test('a message that arrived before stop() stays stored and acknowledged while subsequent held-open inbox and directory pulls abort at once', T, async (t) => {
     const s = scratch(t, 'issue160-room-arrived-');
     const file = path.join(s.dir, 'store.db');
     const check = openStore(file);
@@ -1225,7 +1230,7 @@ describe('3. core/mailroom.js (startMailroom)', () => {
     }
   });
 
-  test('stop() mid-verification releases the lease immediately, commits and acks nothing after lease release, aborts held directory pull within 1 s, and reports zero errors', T, async (t) => {
+  test('stop() mid-verification releases the lease immediately, commits and acks nothing after lease release, aborts held directory pull at once, and reports zero errors', T, async (t) => {
     const s = scratch(t, 'issue160-room-midverify-');
     const file = path.join(s.dir, 'store.db');
     const check = openStore(file);
@@ -1397,7 +1402,7 @@ describe('3. core/mailroom.js (startMailroom)', () => {
 // ============================================================ 4. core/tool-server.js
 
 describe('4. core/tool-server.js (startToolServer and main) stop with held HTTP pulls', () => {
-  test('startToolServer: ending stdin with both inbox and directory HTTP pulls held open finishes within 1 s, releases lease, logs zero pull-abort errors', T, async (t) => {
+  test('startToolServer: ending stdin with both inbox and directory HTTP pulls held open finishes at once, releases lease, logs zero pull-abort errors', T, async (t) => {
     const s = scratch(t, 'issue160-ts-start-');
     const me = makeHome(s, 'home', 'claude-code');
     const inboxSub = `inbox-${me.id}`;
@@ -1458,7 +1463,7 @@ describe('4. core/tool-server.js (startToolServer and main) stop with held HTTP 
     }
   });
 
-  test('core/tool-server.js main(): ending stdin with both inbox and directory HTTP pulls held open finishes within 1 s, releases lease, logs zero pull-abort errors', T, async (t) => {
+  test('core/tool-server.js main(): ending stdin with both inbox and directory HTTP pulls held open finishes at once, releases lease, logs zero pull-abort errors', T, async (t) => {
     const s = scratch(t, 'issue160-ts-main-');
     const me = makeHome(s, 'home', 'codex');
     const inboxSub = `inbox-${me.id}`;

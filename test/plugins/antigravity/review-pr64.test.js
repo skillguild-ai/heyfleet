@@ -324,8 +324,8 @@ test('Antigravity tool server releases lease by submitTimeoutMs on slow publish,
 
   let releaseSlow;
   const slowGate = new Promise((resolve) => { releaseSlow = resolve; });
-  // Fallback release after 1500 ms so an unfixed implementation finishes and fails clearly instead of hanging.
-  const fallbackTimer = setTimeout(() => releaseSlow(), 1500);
+  // Fallback release after 15 s so an unfixed implementation finishes and fails clearly instead of hanging.
+  const fallbackTimer = setTimeout(() => releaseSlow(), 15_000);
   t.after(() => {
     clearTimeout(fallbackTimer);
     releaseSlow();
@@ -348,7 +348,7 @@ test('Antigravity tool server releases lease by submitTimeoutMs on slow publish,
   };
 
   const { input, output } = mcpStreams();
-  const client = mcpClient(input, output, { timeoutMs: 10_000 });
+  const client = mcpClient(input, output, { timeoutMs: 20_000 });
   const server = await startAntigravityToolServer({
     home: agy.home,
     env: {},
@@ -382,8 +382,8 @@ test('Antigravity tool server releases lease by submitTimeoutMs on slow publish,
     const elapsed = Date.now() - startedAt;
     const text = res.content.map((c) => c.text).join('');
 
-    // 1) Returns "outcome unknown" promptly by the 250 ms call deadline (well before 1500 ms).
-    assert.ok(elapsed < 700, `send must return promptly by submitTimeoutMs (250 ms), took ${elapsed} ms`);
+    // 1) Returns "outcome unknown" promptly by the 250 ms call deadline (well before 15 s).
+    assert.ok(elapsed < 5000, `send must return promptly by submitTimeoutMs (250 ms), took ${elapsed} ms`);
     assert.match(text, /outcome unknown/i, `expected "outcome unknown", got: ${text}`);
     assert.equal(publishCalls.length, 1, 'publish attempt was started');
 

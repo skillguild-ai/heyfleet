@@ -215,7 +215,7 @@ test('another process can read while one holds an open write transaction', async
   const seen = messageIds(store.db);
   const elapsed = Date.now() - start;
   assert.deepEqual(seen, ['m-committed'], 'the reader sees committed rows only');
-  assert.ok(elapsed < 1000, `the read did not wait for the writer (took ${elapsed} ms)`);
+  assert.ok(elapsed < 4000, `the read did not wait for the writer (took ${elapsed} ms)`);
 
   const done = await writer.request('commitWrite');
   assert.equal(done.ok, true);

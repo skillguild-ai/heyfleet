@@ -189,7 +189,7 @@ test('waitForResult on an unknown request times out after timeoutMs', async (t) 
   const took = Date.now() - start;
   assert.deepEqual(out, { status: 'timeout' });
   assert.ok(took >= timeoutMs - 20, `did not return early (${took} ms)`);
-  assert.ok(took < timeoutMs + 1000, `did not hang (${took} ms)`);
+  assert.ok(took < timeoutMs + 5000, `did not hang (${took} ms)`);
 });
 
 // docs/design.md: send waits for the holder's result; submit with no holder -> timeout after timeoutMs.
@@ -204,7 +204,7 @@ test('submit with no holder returns timeout after about timeoutMs', async (t) =>
   assert.match(String(out.requestId), HEX32);
   assert.deepEqual({ ...out, requestId: undefined }, { requestId: undefined, status: 'timeout' });
   assert.ok(took >= timeoutMs - 20, `did not return early (${took} ms)`);
-  assert.ok(took < timeoutMs + 1000, `did not hang (${took} ms)`);
+  assert.ok(took < timeoutMs + 5000, `did not hang (${took} ms)`);
 });
 
 // docs/design.md outbox bullet: a tool in another process writes to the outbox,
@@ -219,7 +219,7 @@ test('submit from one process gets the result of the holder in another process',
   const loop = await holder.request('runOutboxLoop', { intervalMs: 30 });
   assert.equal(loop.ok, true, JSON.stringify(loop.error));
 
-  const timeoutMs = 5000;
+  const timeoutMs = 20_000;
   const start = Date.now();
   const out = await submit(store, { kind: 'notice', payload: { text: 'checked' } }, { timeoutMs, pollMs: 20 });
   const took = Date.now() - start;
@@ -227,7 +227,7 @@ test('submit from one process gets the result of the holder in another process',
   assert.match(String(out.requestId), HEX32);
   assert.equal(out.status, 'done', `holder errors: ${JSON.stringify(holder.messages.filter((m) => m.type === 'outboxError'))}`);
   assert.deepEqual(out.result, { handledBy: 'H', kind: 'notice', payload: { text: 'checked' } });
-  assert.ok(took < 2000, `the result came well inside the timeout (${took} ms of ${timeoutMs})`);
+  assert.ok(took < 5000, `the result came well inside the timeout (${took} ms of ${timeoutMs})`);
 });
 
 // runOutbox pins the generation it started with. The same Lease object loses

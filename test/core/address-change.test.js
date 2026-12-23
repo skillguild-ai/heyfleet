@@ -420,7 +420,7 @@ describe('running mailroom stops on person or machine change without republishin
 
       // Wait until mailroom is active and its initial refresh check has run
       // (seeing the pre-seeded card is fresh and scheduling the refresh).
-      await waitFor(() => m.state === 'active', { timeoutMs: 2000, what: 'mailroom active' });
+      await waitFor(() => m.state === 'active', { timeoutMs: 5000, what: 'mailroom active' });
       await sleep(30); // let initial later(0) refresh tick complete while card is still fresh
       assert.equal(
         pubsub.publishes.filter((p) => p.topic === DIRECTORY_TOPIC).length,
