@@ -56,6 +56,13 @@ function readNodePath(home, harness = 'orca') {
   }
 }
 
+// Gives onLine each line of a child's output. readline gives a read error of its
+// input on again as its own: without a listener that would end the worker, and
+// every mailroom with it (2026-12-22). The child's end is seen on the child.
+function readLines(input, onLine, onError = () => {}) {
+  readline.createInterface({ input }).on('line', onLine).on('error', onError);
+}
+
 const orNull = (fn) => {
   try {
     return fn();
@@ -158,8 +165,8 @@ export function startWorker({
     exited = new Promise((resolve) => proc.once('close', resolve));
     proc.on('error', (error) => log(`heyfleet: mailroom did not start: ${error?.message ?? error}`));
     proc.stdin.on('error', () => {});
-    readline.createInterface({ input: proc.stderr }).on('line', (line) => log(line));
-    readline.createInterface({ input: proc.stdout }).on('line', async (line) => {
+    readLines(proc.stderr, (line) => log(line));
+    readLines(proc.stdout, async (line) => {
       let message;
       try {
         message = JSON.parse(line);
@@ -172,7 +179,14 @@ export function startWorker({
       } catch (error) {
         reply = { ok: false, error: error?.message ?? String(error) };
       }
-      if (!proc.stdin.destroyed) proc.stdin.write(`${JSON.stringify({ id: message?.id, ...reply })}\n`);
+      if (proc.stdin.writable) proc.stdin.write(`${JSON.stringify({ id: message?.id, ...reply })}\n`);
+    }, (error) => {
+      // The mailroom's requests come on this pipe. Living on without it, it
+      // would claim the next notice and never wake the bot. The end of its
+      // standard input tells it that nobody listens: it gives its lease back
+      // and ends by itself (2026-12-22).
+      log(`heyfleet: the mailroom's requests cannot be read, it is started again: ${error?.message ?? error}`);
+      proc.stdin.end();
     });
     proc.once('close', () => {
       if (child === proc) child = null;
@@ -224,7 +238,7 @@ export function startWorker({
     pass = proc;
     passEnded = new Promise((resolve) => proc.once('close', resolve));
     proc.on('error', (error) => log(`heyfleet reopen: did not start: ${error?.message ?? error}`));
-    if (proc.stderr) readline.createInterface({ input: proc.stderr }).on('line', passLine);
+    if (proc.stderr) readLines(proc.stderr, passLine);
     proc.once('close', () => {
       if (pass === proc) pass = null;
       if (!stopped && passDue) startPass();
@@ -280,8 +294,7 @@ export function startWorker({
       });
     });
     proc.stdin?.on('error', () => {});
-    // readline gives a read error of its input on again as its own.
-    if (proc.stderr) readline.createInterface({ input: proc.stderr }).on('line', copilotLog).on('error', () => {});
+    if (proc.stderr) readLines(proc.stderr, copilotLog);
     copilotEnded.then(() => {
       copilot = null;
       if (stopped) return;
