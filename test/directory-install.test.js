@@ -1,7 +1,9 @@
 // A plugin that a person added from the directory of an app comes without the
 // heyfleet command, keys and topics (2026-12-23). The directory shows the README
-// of the plugin, so that page starts with what is still to do. Held here is what
-// the reader needs (place, order, commands, links), not the wording.
+// of the plugin, also to people who have not decided yet: so that page first says
+// what Heyfleet is good for, then what is still to do, and only below that how to
+// have the plugin once and how to update it. Held here is what the reader needs
+// (place, order, commands, links), not the wording.
 
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
@@ -18,7 +20,13 @@ const codeOf = (text) => [...text.matchAll(FENCE)].flatMap((m) => m[3].replace(/
 const proseOf = (text) => text.replace(FENCE, '');
 // Paragraphs and list items, each in one line.
 const blocksOf = (text) => proseOf(text).split(/\n\s*\n|\n(?=\s*(?:[-*]|\d+\.)\s)/).map((block) => block.replace(/\s+/g, ' ').trim()).filter(Boolean);
-const sentencesOf = (text) => blocksOf(text).flatMap((block) => block.split(/(?<=[.!?:;])\s+/));
+const sentencesOf = (text) => blocksOf(text).flatMap((block) => block.split(/(?<=[.!?])\s+/));
+const spansOf = (text) => [...proseOf(text).matchAll(/`([^`]+)`/g)].map((m) => m[1].replace(/\s+/g, ' '));
+const linksOf = (text) => {
+  const prose = proseOf(text);
+  return [...prose.matchAll(/\]\(\s*<?([^)\s>]*)/g), ...prose.matchAll(/^ {0,3}\[[^\]]+\]:\s*(\S+)/gm), ...prose.matchAll(/\b(?:href|src)="([^"]*)"/g)].map((m) => m[1]);
+};
+const notWhole = (text) => linksOf(text).filter((target) => !/^https:\/\//.test(target));
 
 // The steps as the root README has them, so that the two pages cannot drift.
 const rootCode = codeOf(read('README.md'));
@@ -36,22 +44,51 @@ const stepsFor = (harness) => [
   step(/^heyfleet setup --harness claude-code --project YOUR_PROJECT$/).replace('claude-code', harness),
 ];
 
+const ONCE = 'Have the plugin only once';
 const PAGES = {
-  'claude-code': 'claude plugin uninstall heyfleet@heyfleet --scope user',
-  copilot: 'copilot plugin uninstall heyfleet@heyfleet',
-  orca: 'orca plugin uninstall local.heyfleet',
+  'claude-code': { uninstall: 'claude plugin uninstall heyfleet@heyfleet --scope user', list: 'claude plugin list', update: 'Update', next: 'Use' },
+  copilot: { uninstall: 'copilot plugin uninstall heyfleet@heyfleet', list: 'copilot plugin list', update: 'Refresh (after an update)', next: 'Use' },
+  orca: { uninstall: 'orca plugin uninstall local.heyfleet', list: 'orca plugin list', update: 'Update', next: 'Give the tools to your bots' },
 };
 
-// The part for these people: { part, before } where before is what stands above it.
+const pageOf = (harness) => `plugins/${harness}/README.md`;
+
+// The part for these people, and its place among the ## parts (0 is what stands above them).
 function directoryPart(harness) {
-  const rel = `plugins/${harness}/README.md`;
+  const rel = pageOf(harness);
   const parts = read(rel).split(/^(?=## )/m);
   const at = parts.findIndex((part) => /^## If you added it from .+ directory\n/.test(part));
   assert.notEqual(at, -1, `${rel} has the heading "## If you added it from <...> directory"`);
   return { part: parts[at], at, rel };
 }
 
-for (const [harness, uninstall] of Object.entries(PAGES)) {
+// The part under the one heading with this title, down to the next heading of its
+// level or above: { part, at, level, rel }, where at is its place in the page.
+function partOf(harness, title) {
+  const rel = pageOf(harness);
+  const text = read(rel);
+  const headings = [...text.replace(FENCE, (block) => block.replace(/[^\n]/g, ' ')).matchAll(/^(#{1,6}) +(.+?) *$/gm)];
+  const found = headings.filter((m) => m[2] === title);
+  assert.equal(found.length, 1, `${rel} has one heading "${title}"`);
+  const [{ index: at, 1: { length: level } }] = found;
+  const end = headings.find((m) => m.index > at && m[1].length <= level)?.index;
+  return { part: text.slice(at, end), at, level, rel };
+}
+
+for (const [harness, { uninstall, list, update, next }] of Object.entries(PAGES)) {
+  test(`${harness} page: it starts with what Heyfleet is good for, in at most two sentences, and then says where the plugin works`, () => {
+    const rel = pageOf(harness);
+    const [top] = read(rel).split(/^(?=## )/m);
+    const [title, first = '', ...rest] = top.split(/\n\s*\n/).map((block) => block.replace(/\s+/g, ' ').trim()).filter(Boolean);
+    assert.match(title, /^# [^#]*$/, `${rel}: the title, and nothing between it and the first paragraph`);
+    assert.match(first, /^[\p{L}*]/u, `${rel}: a paragraph of text comes first: ${first}`);
+    assert.match(first, /\beach app\b[^.]*\bgood at\b/i, `${rel}: each app is good at something of its own: ${first}`);
+    assert.match(first, /\bjobs?\b[^.]*\bfits?\b/i, `${rel}: a job goes to the app that fits: ${first}`);
+    assert.ok(sentencesOf(first).length <= 2, `${rel}: no more than two sentences: ${first}`);
+    assert.doesNotMatch(first, /\bmissing\b|\bnot set up\b/i, `${rel}: what is missing comes later: ${first}`);
+    assert.ok(rest.some((block) => /\b(?:works?|runs?|needs?)\b/.test(block)), `${rel}: a paragraph after it says where the plugin works`);
+  });
+
   test(`${harness} page: the part for a plugin from the directory is the first one`, () => {
     const { at, rel } = directoryPart(harness);
     assert.equal(at, 1, `${rel}: no other ## heading stands before it`);
@@ -79,30 +116,43 @@ for (const [harness, uninstall] of Object.entries(PAGES)) {
     assert.ok(part.split('\n').some((line) => line.trim() === offer), `${rel}: ${offer}`);
   });
 
-  test(`${harness} page: that part keeps the plugin once: it removes the copy of the npm package and does not install it`, () => {
+  test(`${harness} page: that part leaves out "Install the plugin", and holds nothing on removing, versions or updates`, () => {
     const { part, rel } = directoryPart(harness);
-    const code = codeOf(part);
-    const spans = [...proseOf(part).matchAll(/`([^`]+)`/g)].map((m) => m[1].replace(/\s+/g, ' '));
-    assert.ok([...code, ...spans].includes(uninstall), `${rel}: the whole command: ${uninstall}`);
-    const wrong = code.filter((line) => /\bplugin (?:uninstall|remove)\b/.test(line) && line !== uninstall);
-    assert.deepEqual(wrong, [], `${rel}: no other command to copy that removes a plugin: it could hit the copy to keep`);
-    assert.deepEqual(code.filter((line) => /\bplugin (?:marketplace add|install)\b.*npm root/.test(line)), [], `${rel}: no command that installs the second copy`);
-  });
-
-  test(`${harness} page: that part says how it is updated, that both versions should be the same, and what happens when they differ`, () => {
-    const { part, rel } = directoryPart(harness);
-    const sentences = sentencesOf(part);
-    assert.ok(sentences.some((s) => /\bupdat/i.test(s)), `${rel}: how it is updated`);
-    assert.ok(sentences.some((s) => /\bsame\b.*\bversions?\b|\bversions?\b.*\bsame\b/i.test(s)), `${rel}: the same version`);
-    assert.ok(sentences.some((s) => /\bdiffer|\bolder\b|\bnewer\b|\bnot the same\b/i.test(s)), `${rel}: what happens when they differ`);
+    assert.ok(sentencesOf(part).some((s) => s.includes('Install the plugin') && /\b(?:leave out|skip|not need|do not)\b/i.test(s)), `${rel}: it says to leave out the part "Install the plugin"`);
+    const removing = [...codeOf(part), ...spansOf(part)].filter((line) => /\bplugin (?:marketplace )?(?:uninstall|remove|rm)\b/.test(line));
+    assert.deepEqual(removing, [], `${rel}: a command that removes a plugin belongs under "${ONCE}"`);
+    assert.deepEqual(sentencesOf(part).filter((s) => /\bversions?\b|\bupdat/i.test(s)), [], `${rel}: this belongs under "${update}"`);
   });
 
   test(`${harness} page: the links of that part are whole addresses, because the directory shows it outside the repo`, () => {
     const { part, rel } = directoryPart(harness);
-    const prose = proseOf(part);
-    const targets = [...prose.matchAll(/\]\(\s*<?([^)\s>]*)/g), ...prose.matchAll(/^ {0,3}\[[^\]]+\]:\s*(\S+)/gm), ...prose.matchAll(/\b(?:href|src)="([^"]*)"/g)].map((m) => m[1]);
-    assert.deepEqual(targets.filter((target) => !/^https:\/\//.test(target)), [], `${rel}: links that work only inside the repo`);
-    assert.ok(targets.some((target) => target.startsWith(`${REPO_URL}/`)), `${rel}: at least one link leads on into the repo`);
+    assert.deepEqual(notWhole(part), [], `${rel}: links that work only inside the repo`);
+    assert.ok(linksOf(part).some((target) => target.startsWith(`${REPO_URL}/`)), `${rel}: at least one link leads on into the repo`);
+  });
+
+  test(`${harness} page: "${ONCE}" stands between "Install the plugin" and "${next}"`, () => {
+    const once = partOf(harness, ONCE);
+    assert.equal(once.level, 3, `${once.rel}: ### ${ONCE}`);
+    assert.ok(partOf(harness, 'Install the plugin').at < once.at, `${once.rel}: after "Install the plugin"`);
+    for (const title of new Set([next, 'Use'])) assert.ok(once.at < partOf(harness, title).at, `${once.rel}: before "${title}"`);
+  });
+
+  test(`${harness} page: "${ONCE}" removes the copy of the npm package and does not install it`, () => {
+    const { part, rel } = partOf(harness, ONCE);
+    const code = codeOf(part);
+    assert.ok([...code, ...spansOf(part)].includes(uninstall), `${rel}: the whole command: ${uninstall}`);
+    const wrong = code.filter((line) => /\bplugin (?:uninstall|remove)\b/.test(line) && line !== uninstall);
+    assert.deepEqual(wrong, [], `${rel}: no other command to copy that removes a plugin: it could hit the copy to keep`);
+    assert.deepEqual(code.filter((line) => /\bplugin (?:marketplace add|install)\b.*npm root/.test(line)), [], `${rel}: no command that installs the second copy`);
+    assert.deepEqual(notWhole(part), [], `${rel}: links that work only inside the repo`);
+  });
+
+  test(`${harness} page: "${update}" covers a copy from the directory, wants the same version of plugin and command, and names the commands that show both`, () => {
+    const { part, rel } = partOf(harness, update);
+    assert.ok(blocksOf(part).some((block) => /\bdirectory\b/.test(block) && /\bupdat|\bnew versions?\b/i.test(block)), `${rel}: how a copy from the directory is updated`);
+    assert.ok(sentencesOf(part).some((s) => /\bplugin\b/.test(s) && /\bcommand\b/.test(s) && /\bsame version\b/.test(s)), `${rel}: one sentence says that plugin and command should have the same version`);
+    const commands = [...codeOf(part), ...spansOf(part)];
+    for (const command of [list, 'npm ls -g @skillguild/heyfleet']) assert.ok(commands.includes(command), `${rel}: it shows a version: ${command}`);
   });
 }
 
@@ -128,4 +178,9 @@ test('guide: a plugin from a directory is kept, and the npm copy is not installe
   const about = guide.filter((block) => /\bdirectory\b/.test(block));
   assert.ok(about.some((block) => /\b(?:keep|kept|stays?|leave)\b/i.test(block) && /\b(?:not|never|n't|no)\b[^.]*\b(?:install|add|beside|second)/i.test(block)),
     'one paragraph or list item says both');
+});
+
+test(`guide: when both copies are there, it points to the commands under "${ONCE}" of the app's page`, () => {
+  assert.ok(guide.some((block) => /\bdirectory\b/.test(block) && /\bremov/i.test(block) && block.includes(`"${ONCE}"`)), `it names the part "${ONCE}"`);
+  assert.deepEqual(guide.filter((block) => /\btop of the page\b/i.test(block)), [], 'the commands no longer stand at the top of the page');
 });

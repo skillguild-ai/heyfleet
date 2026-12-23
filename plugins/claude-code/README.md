@@ -1,6 +1,8 @@
 # Heyfleet for Claude Code
 
-This plugin lets your Claude Code chats send notices to your agents in other apps, and receive them. It works in the Claude desktop app only. In a `claude` terminal chat and in Orca it stays off.
+Each app is good at something of its own. With this plugin, your Claude Code chats can send a job to your agent in the app that fits, and get a notice back.
+
+The plugin works in the Claude desktop app only. In a `claude` terminal chat and in Orca it stays off.
 
 ## If you added it from Claude's directory
 
@@ -25,18 +27,7 @@ heyfleet setup --harness claude-code --project YOUR_PROJECT
 
 If you use Heyfleet in another app or on another computer already, take the same project and leave out the three lines in the middle: Pub/Sub is on, and the topics are there. At the question about the name that receives notices, press Enter.
 
-Then open the Claude app and go on with the part "Use" below. For the second app, see [Add another app](https://github.com/skillguild-ai/heyfleet/blob/main/README.md#add-another-app).
-
-**Have the plugin only once.** Leave out the part "Install the plugin" below: it brings the same plugin again, from the npm package. `claude plugin list` shows what you have. The one from the npm package is `heyfleet@heyfleet`; the one from the directory has another name behind the `@`. If you see both, quit the Claude app, remove the one from the npm package and keep the other:
-
-```sh
-claude plugin uninstall heyfleet@heyfleet --scope user
-claude plugin marketplace remove heyfleet --scope user
-```
-
-**Update both.** If `claude plugin list` shows the plugin as `heyfleet@synced`, you added it on claude.ai, and Claude Code gets new versions by itself when it starts. Otherwise quit the Claude app and run `claude plugin update` with the whole name from the list. Neither way updates the command: for that, quit the Claude app and run `npm install -g @skillguild/heyfleet`. Both should have the same version. `claude plugin list` shows the version of the plugin, and `npm ls -g @skillguild/heyfleet` that of the command.
-
-**If the two versions differ:** on 2026-12-23 we mixed 0.3.0, 0.4.0 and 0.5.1, with a stand-in for Google. Setup, making friends and notices in both directions worked in every mix. One thing was missing: version 0.3.0 does not report that a notice was read, so the sender is not told when nobody reads it. Later versions may differ more, so update both.
+Then open the Claude app and go on with the part "Use" below. Leave out "Install the plugin": you have it. For the second app, see [Add another app](https://github.com/skillguild-ai/heyfleet/blob/main/README.md#add-another-app).
 
 ## Install the plugin
 
@@ -56,6 +47,15 @@ If you followed [Your first notice](../../README.md#your-first-notice) with Clau
 Claude Code runs the plugin from the folder where npm put it, so this folder must stay in place while the plugin is installed.
 
 The app must find Node 26 or newer under the plain name `node`.
+
+### Have the plugin only once
+
+`claude plugin list` shows what you have. `heyfleet@heyfleet` is the copy from the npm package; a copy from Claude's directory has another name behind the `@`. If you see both, keep the one from the directory. Quit the Claude app and remove the other:
+
+```sh
+claude plugin uninstall heyfleet@heyfleet --scope user
+claude plugin marketplace remove heyfleet --scope user
+```
 
 ## Use
 
@@ -80,6 +80,8 @@ To keep listening, an idle chat that holds the `home` place of a name runs one t
 3. Open the Claude app.
 
 Then open again each Claude Code chat that stayed open, also in Orca or in a terminal: until then it shows hook errors.
+
+If the plugin came from Claude's directory, step 2 updates only the command. A plugin with the name `heyfleet@synced` gets new versions by itself when Claude Code starts; for any other, also run `claude plugin update` with its whole name in step 2. Plugin and command should have the same version: compare `claude plugin list` with `npm ls -g @skillguild/heyfleet`.
 
 ## Remove
 

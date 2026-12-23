@@ -1,6 +1,6 @@
 # Heyfleet for Orca
 
-This plugin lets your Orca bots send notices to your agents in other apps, and receive them. For example, a bot points your Codex chat to an issue with a job for the browser or Computer Use of the ChatGPT desktop app, and gets a notice back when it is done.
+Each app is good at something of its own; with this plugin, your Orca bots can send a job to your agent in the app that fits. For example, a bot points your Codex chat to an issue with a job for the browser or Computer Use of the ChatGPT desktop app, and gets a notice back when it is done.
 
 Between themselves, Orca bots write with Orca's own mail: `orca orchestration send --to bot:<name>`. Orca offers this for a bot on a paired computer too.
 
@@ -29,17 +29,7 @@ heyfleet setup --harness orca --project YOUR_PROJECT
 
 If you use Heyfleet in another app or on another computer already, take the same project and leave out the three lines in the middle: Pub/Sub is on, and the topics are there. At the question about the name that receives notices, type the folder name of one of your bots.
 
-Then do the part "Give the tools to your bots" below: the tools and the skill of the bots come from the npm package. For the second app, see [Add another app](https://github.com/skillguild-ai/heyfleet/blob/main/README.md#add-another-app).
-
-**Have the plugin only once.** Leave out the part "Install the plugin" below: it brings the same plugin again, from the npm package. `orca plugin list` shows what you have. The one from the directory is `skillguild-ai.heyfleet`: use this name wherever this page says `local.heyfleet`. If you see `local.heyfleet` too, remove it and keep the other:
-
-```sh
-orca plugin uninstall local.heyfleet
-```
-
-**Update both.** `orca plugin update skillguild-ai.heyfleet` updates the plugin, but not the npm package, which holds the command and the tools of the bots. Both should have the same version. So do the whole part "Update" below. `orca plugin list` shows the version of the plugin, and `npm ls -g @skillguild/heyfleet` that of the package.
-
-**If the two versions differ:** on 2026-12-23 we mixed 0.3.0, 0.4.0 and 0.5.1, with a stand-in for Google. Setup, making friends and notices in both directions worked in every mix. One thing was missing: version 0.3.0 does not report that a notice was read, so the sender is not told when nobody reads it. Later versions may differ more, so update both.
+Of the part "Install the plugin" below, leave out steps 1 to 3: you have the plugin. Do what stands there under "Give the tools to your bots": the tools and the skill of the bots come from the npm package. For the second app, see [Add another app](https://github.com/skillguild-ai/heyfleet/blob/main/README.md#add-another-app).
 
 ## Install the plugin
 
@@ -61,6 +51,14 @@ Set Orca up first, once: [Add another app](../../README.md#add-another-app). Giv
 3. Run `orca plugin list`. You should see `local.heyfleet` and `running`. If plugins are switched off in Orca, switch them on in **Settings > Plugins**.
 
 You can also take the plugin from Orca's directory: in steps 1 and 2, write `orca plugin install skillguild-ai.heyfleet` in place of the command there. Then do as the first part of this page says.
+
+### Have the plugin only once
+
+`orca plugin list` shows what you have. `local.heyfleet` is the copy from the npm package; the one from Orca's directory is `skillguild-ai.heyfleet`: use that name wherever this page says `local.heyfleet`. If you see both, keep the one from the directory and remove the other:
+
+```sh
+orca plugin uninstall local.heyfleet
+```
 
 ### Give the tools to your bots
 
@@ -123,7 +121,7 @@ npm install -g @skillguild/heyfleet
 orca plugin update local.heyfleet
 ```
 
-If your plugin came from Orca's directory, the second command is `orca plugin update skillguild-ai.heyfleet`. Orca can also update that one by itself; the npm package it cannot.
+If your plugin came from Orca's directory, the second command is `orca plugin update skillguild-ai.heyfleet`. Orca can also update that one by itself; the npm package it cannot. Plugin and command should have the same version: compare `orca plugin list` with `npm ls -g @skillguild/heyfleet`.
 
 If Orca asks for approval, run the command that it shows. Then copy the skill to each bot again:
 

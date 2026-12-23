@@ -1,6 +1,8 @@
 # Heyfleet for GitHub Copilot
 
-This plugin lets your GitHub Copilot chats send notices to your agents in other apps, and receive them. It works in the GitHub Copilot desktop app only, and the app must be in the Applications folder. In a `copilot` terminal chat and in Orca it stays off.
+Each app is good at something of its own. With this plugin, your GitHub Copilot chats can send a job to your agent in the app that fits, and get a notice back.
+
+The plugin works in the GitHub Copilot desktop app only, and the app must be in the Applications folder. In a `copilot` terminal chat and in Orca it stays off.
 
 ## If you added it from Copilot's directory
 
@@ -27,18 +29,7 @@ heyfleet setup --harness copilot --project YOUR_PROJECT
 
 If you use Heyfleet in another app or on another computer already, take the same project and leave out the three lines in the middle: Pub/Sub is on, and the topics are there. At the question about the name that receives notices, press Enter.
 
-Then open the GitHub Copilot app and go on with the part "Use" below. For the second app, see [Add another app](https://github.com/skillguild-ai/heyfleet/blob/main/README.md#add-another-app).
-
-**Have the plugin only once.** Leave out the part "Install the plugin" below: it brings the same plugin again, from the npm package. `copilot plugin list` shows what you have. The one from the npm package is `heyfleet@heyfleet`; the one from the directory has another name behind the `@`, such as `awesome-copilot`. If you see both switched on, quit the app, remove the one from the npm package and keep the other. Always give the whole name: `heyfleet` alone can switch off the wrong one.
-
-```sh
-copilot plugin uninstall heyfleet@heyfleet
-copilot plugin marketplace remove heyfleet
-```
-
-**Update both.** Copilot updates the plugin from its own directory by itself when a session starts, or with `copilot plugin update` and the whole name. It does not update the command: run `npm install -g @skillguild/heyfleet`, and open the app again. Keep both at the same version: `copilot plugin list` shows the version of the plugin, and `npm ls -g @skillguild/heyfleet` that of the command.
-
-**If the two versions differ:** on 2026-12-23 we mixed 0.3.0, 0.4.0 and 0.5.1, with a stand-in for Google. Setup, making friends and notices in both directions worked in every mix. One thing was missing: version 0.3.0 does not report that a notice was read, so the sender is not told when nobody reads it. Later versions may differ more, so update both.
+Then open the GitHub Copilot app and go on with the part "Use" below. Leave out "Install the plugin": you have it. For the second app, see [Add another app](https://github.com/skillguild-ai/heyfleet/blob/main/README.md#add-another-app).
 
 ## Setup, install, refresh and uninstall
 
@@ -60,6 +51,15 @@ copilot plugin install heyfleet@heyfleet
 You should see that the plugin is `loaded live` and that nothing was copied. Copilot runs it from the folder where npm put it, so keep this folder in place while the plugin is installed.
 
 Open the GitHub Copilot app.
+
+### Have the plugin only once
+
+`copilot plugin list` shows what you have. `heyfleet@heyfleet` is the copy from the npm package; a copy from Copilot's directory has another name behind the `@`, such as `awesome-copilot`. If you see both switched on, keep the one from the directory. Quit the GitHub Copilot app and remove the other, with its whole name: `heyfleet` alone can switch off the wrong one.
+
+```sh
+copilot plugin uninstall heyfleet@heyfleet
+copilot plugin marketplace remove heyfleet
+```
 
 ### Use
 
@@ -85,6 +85,8 @@ npm install -g @skillguild/heyfleet
 ```
 
 Chats that are open keep the old version until the app restarts.
+
+If the plugin came from Copilot's directory, this line updates only the command. Copilot updates the plugin by itself when a session starts; you can also run `copilot plugin update` with its whole name. Plugin and command should have the same version: compare `copilot plugin list` with `npm ls -g @skillguild/heyfleet`.
 
 - **Owner-only:** only you, the person at the Mac, quit and reopen the GitHub Copilot app.
 - Agents and automated tests must **never quit or restart** it: that would stop your other chats.
