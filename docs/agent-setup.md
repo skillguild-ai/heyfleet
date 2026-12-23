@@ -66,7 +66,7 @@ Then ask, all at once:
 
 ## 3. Install Node, `gcloud` and Heyfleet
 
-Install only what is missing or too old. The commands for Node and `gcloud` are under [What you need](../README.md#what-you-need). For Heyfleet, compare the two `npm` lines of part 1. If it is missing, run `npm install -g @skillguild/heyfleet`. If it is older, first ask your user to quit the apps that have the plugin, but not Orca and not the app you run in; then run the same command.
+Install only what is missing or too old. The commands for Node and `gcloud` are under [What you need](../README.md#what-you-need). For Heyfleet, compare the two `npm` lines of part 1. If it is missing, run `npm install -g @skillguild/heyfleet`. If it is older, first ask your user to quit the apps that have the plugin, but not Orca and not the app you run in; then run the same command. Claude Code chats that stay open, also in Orca or in a terminal, show hook errors until they are opened again. If you run in the Claude app, that holds for your own chat too: do not use Heyfleet in it before part 7.
 
 **Check:** `heyfleet doctor` runs. `problem: not set up` is right at this point.
 

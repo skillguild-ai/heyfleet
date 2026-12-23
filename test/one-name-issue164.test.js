@@ -914,12 +914,18 @@ const TAGLINE_PREFIX_RE = /^messages between your AI agents in different apps, o
 const ROUTING_RE = /\b(?:job|work|task|app that|does it well|best|fits|another app)\b/i;
 const ORCA_CENTRE_RE = /\borca\b.{0,40}\b(?:centre|center|main team|hub|primary)\b|\b(?:centre|center|main team|hub|primary)\b.{0,40}\borca\b/i;
 
+// The Orca manifest is the page of the plugin in Orca's directory. Since 2026-12-23
+// it has a text of its own there: not the shared first sentence, and it explains
+// the routing by an example, a bot that asks another app to do something.
+const ORCA_MANIFEST = 'plugins/orca/orca-plugin.json';
+const ORCA_ROUTING_RE = /\bask\b[^.]*\b(?:Claude Code|Codex|Antigravity|GitHub Copilot)\b[^.]*\bto\b/;
+
 function assertValidDescription(text, where, { requireRouting = true } = {}) {
   assert.equal(typeof text, 'string', `${where}: description must be a string`);
-  assert.match(text, TAGLINE_PREFIX_RE, `${where}: description must start with "${TAGLINE}"; got: ${JSON.stringify(text)}`);
+  if (where !== ORCA_MANIFEST) assert.match(text, TAGLINE_PREFIX_RE, `${where}: description must start with "${TAGLINE}"; got: ${JSON.stringify(text)}`);
   if (requireRouting) {
     assert.ok(text.length > TAGLINE.length + 5, `${where}: description must include routing rationale after the tagline`);
-    assert.match(text, ROUTING_RE, `${where}: description must explain routing work to the app that fits; got: ${JSON.stringify(text)}`);
+    assert.match(text, where === ORCA_MANIFEST ? ORCA_ROUTING_RE : ROUTING_RE, `${where}: description must explain routing work to the app that fits; got: ${JSON.stringify(text)}`);
   }
   assert.doesNotMatch(text, ORCA_CENTRE_RE, `${where}: description must never claim Orca is the centre; got: ${JSON.stringify(text)}`);
 }
@@ -983,20 +989,21 @@ describe('package, manifests, marketplaces, heyfleet-orca, and shortened Google 
     assertValidDescription(ghMp.plugins[0].description, '.github/plugin/marketplace.json plugins[0]');
   });
 
-  test('five plugin manifests use name heyfleet, package.json\'s version, and tagline descriptions without claiming Orca is the centre', () => {
+  test('five plugin manifests use name heyfleet, package.json\'s version, and tagline descriptions (Orca: its own text) without claiming Orca is the centre', () => {
     const { version } = readRepoJson('package.json');
     const manifests = [
       'plugins/claude-code/.claude-plugin/plugin.json',
       'plugins/codex/plugin.json',
       'plugins/copilot/plugin.json',
       'plugins/antigravity/plugin.json',
-      'plugins/orca/orca-plugin.json',
+      ORCA_MANIFEST,
     ];
     for (const rel of manifests) {
       const m = readRepoJson(rel);
-      if (rel === 'plugins/orca/orca-plugin.json') {
+      if (rel === ORCA_MANIFEST) {
         assert.equal(m.id, 'heyfleet', `${rel}: id`);
-        assert.match(String(m.name), /^heyfleet$/i, `${rel}: name`);
+        // The name that people read, with a capital since 2026-12-23. The id has none.
+        assert.equal(m.name, 'Heyfleet', `${rel}: name`);
       } else {
         assert.equal(m.name, 'heyfleet', `${rel}: name`);
       }

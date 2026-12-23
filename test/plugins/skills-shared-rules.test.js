@@ -654,8 +654,17 @@ describe('Copilot waker definite-failure log line', () => {
 
 // ------------------------------------------------------------ Section 4: Plugin manifest descriptions
 
-describe('plugin manifest descriptions name all five harnesses including GitHub Copilot', () => {
-  for (const harness of HARNESSES) {
+// The Orca manifest is the page of the plugin in Orca's directory. Since 2026-12-23
+// it has a short text of its own there: Orca, and another app as an example.
+test(`${MANIFEST_FILES.orca} description names Orca and another harness`, () => {
+  const { description } = JSON.parse(readRepoFile(MANIFEST_FILES.orca));
+  assert.equal(typeof description, 'string', 'description must be a string');
+  const named = ALL_HARNESS_LABELS.filter((label) => description.includes(label));
+  assert.ok(named.includes('Orca') && named.length >= 2, `it names ${JSON.stringify(named)}: ${JSON.stringify(description)}`);
+});
+
+describe('the other plugin manifest descriptions name all five harnesses including GitHub Copilot', () => {
+  for (const harness of HARNESSES.filter((name) => name !== 'orca')) {
     const rel = MANIFEST_FILES[harness];
     test(`${rel} description names all five harnesses`, () => {
       const manifest = JSON.parse(readRepoFile(rel));

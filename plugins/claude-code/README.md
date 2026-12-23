@@ -43,6 +43,8 @@ To keep listening, an idle chat that holds the `home` place of a name runs one t
 2. Run `npm install -g @skillguild/heyfleet`.
 3. Open the Claude app.
 
+Then open again each Claude Code chat that stayed open, also in Orca or in a terminal: until then it shows hook errors.
+
 ## Remove
 
 1. Quit the Claude app.
