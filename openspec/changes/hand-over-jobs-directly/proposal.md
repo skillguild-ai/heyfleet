@@ -1,0 +1,38 @@
+## Why
+
+Today a notice says "look at this", and the work itself has to stand in an issue or a pull request. That forces a job into a repository also when the repository is public, or when the job holds something that does not belong there. The aim behind the rule was a record and more safety, and an issue is not needed for either (2026-12-23).
+
+So a message may hold the whole job. Whether the receiving agent starts at once hangs on one question: did its user allow this sender in advance? Both sides keep a record, wherever the job stands.
+
+## What Changes
+
+- **Long texts.** A text may have up to 20,000 characters, up from 500, when the friend's version takes it. `inbox` gives a text that is too long for one answer in parts, so that no app cuts it.
+- **The sender knows before sending.** The card says what its side takes. To a friend whose card does not say it, a text over 500 characters is not sent, and `send` says what to do instead. An older version is never sent something that it would drop.
+- **A link is welcome, never needed.** Any repository, document or file will do that both sides can open.
+- **Permission in advance.** `heyfleet allow` gives, lists and takes back the permission, for one sender and one receiving name or wider. `heyfleet connect` offers it for the apps of one computer. Each time a warning comes first, and the default is no. No tool gives it, and no message can.
+- **With permission the receiver starts at once. Without it, it asks its user first.** This holds for every sender. Who the sender is, or whether it is the same person, plays no role.
+- **The end of a job travels back.** A seventh kind of message, `end`, says done, refused or failed, with the result, and how the start was allowed.
+- **A record on both sides.** `heyfleet log` shows and searches it. It says plainly when the other side has not reported an end.
+
+What does not change: friends, keys, encryption, the way through Pub/Sub, the bytes of the six kinds, when a chat is woken, and the questions that each app itself asks. There is no new server and no new cloud service.
+
+## Capabilities
+
+### New Capabilities
+
+None.
+
+### Modified Capabilities
+
+- `message-delivery`: jobs, reading in parts, the end of a job, the record.
+- `secure-messages`: the kind `end`, the limit of a text.
+- `harness-plugins`: parameters of `send` and `inbox`, the shared rules of the five skills.
+- `identity-and-friends`: what a card says about its side, the permission, the question after `heyfleet connect`.
+
+## Impact
+
+- `core/`: `clean-text.js`, `wire.js`, `directory.js`, `receive.js`, `publisher.js`, `notices.js`, `sent.js`, `tools.js`, `tool-server.js`, `friends.js`, `store.js`, `connect.js`, `cli.js`, `doctor.js`; new: the permission and the log. In the plugins: Orca's delivery, the two servers that Orca and Antigravity have of their own, and the five skills.
+- Store: one new table, `allowed`, and new columns in `cards`, `messages` and `sent`. An older store gets them when it is opened, and an older version can go on working on it.
+- Texts: README, `PRIVACY.md`, `docs/agent-setup.md`, `docs/design.md`, the plugin READMEs and the context in `openspec/config.yaml`. The list is in design.md.
+- **After the update, a message that expects something waits for the user until the sender is allowed.** Until now such a message could start work through the issue it linked. The release notes say so and name `heyfleet connect` and `heyfleet allow`.
+- Cost: one more small Pub/Sub message for each job that ends, and one turn in the chat that waits for it.
