@@ -146,7 +146,8 @@ async function terminalAnswer(stdin, stdout, question) {
 
 async function runSetup(values, options, { stdin, stdout, stderr, say }) {
   const ask = options.ask ?? terminalAsk(stdin, stdout);
-  const r = await setup({ ...options, ...(ask ? { ask } : {}), ...values });
+  const tell = (text) => say(`note: ${text}`);
+  const r = await setup({ tell, ...options, ...(ask ? { ask } : {}), ...values });
   if (!r.ok) {
     for (const problem of r.problems) stderr.write(`problem: ${problem}\n`);
     if (r.changes.length > 0) stderr.write(`done so far: ${r.changes.join(', ')}\n`);

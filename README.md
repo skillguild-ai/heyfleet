@@ -212,7 +212,7 @@ If `gcloud` on the second Mac knows several accounts, add `--account OTHER_ACCOU
    heyfleet setup --harness codex --project YOUR_PROJECT --machine studio
    ```
 
-3. Run `heyfleet doctor` on both Macs and compare the `address` lines. The middle part must differ, as in `sam/macbook/codex` and `sam/studio/codex`. If it does not, stop: run step 2 again with another name.
+3. Run `heyfleet doctor` on both Macs and compare the `address` lines. The middle part must differ, as in `sam/macbook/codex` and `sam/studio/codex`. If it does not, stop: run step 2 again with another name. Later, once an app has been open and has read the list of all apps, `doctor` also tells you by itself when another computer has the same address.
 4. On the second Mac, do steps 7 to 9.
 5. Make friends. `heyfleet connect` works only inside one Mac. Between Macs, you exchange the 52-character `friend code` of each app, which `doctor` shows. In a chat of the app on the first Mac, write "Add this heyfleet friend: " and the code of the app on the second Mac. Then do the same the other way round.
 6. Keep a chat open in both apps, and ask **both**: "List my heyfleet friends." Each must show the other one as `friend`. `added (waiting for their confirmed answer)` means that the other side has not answered yet.
@@ -285,6 +285,7 @@ Run `heyfleet doctor`. It checks each app that is set up. The last line is `ok`,
 | `gcloud has no valid login for …` | Run `gcloud auth login` with that account. |
 | `inbox-… is missing` or `dir-… is missing` | Run setup for that app again. |
 | `the card expired on …` | Run setup for that app again. |
+| `another computer uses the address …` | Give one of the two computers another name: run the command in that line. Then quit that app and open it again, and on each other computer remove this friend and add it again. |
 | `hooks: not on: open Settings > Hooks …` | In the ChatGPT app, trust the two heyfleet hooks in **Settings > Hooks**. |
 
 Two lines can stand above an `ok` and still explain why nothing arrives. `mailroom: not running` means that nothing fetches notices: open the app, write something in a chat that has a name, and run `doctor` again. `hooks: not known` means that `doctor` could not check the Codex hooks: look in **Settings > Hooks** yourself.

@@ -7,7 +7,9 @@
 // - Phase 1 checks everything and writes nothing: Node 26, gcloud and its
 //   login (and the robot, when one is set), Pub/Sub, and any subscription a
 //   stopped run left behind (the full check of core/subscriptions.js). Every
-//   problem found is returned.
+//   problem found is returned. Then, when the store holds a current card of another
+//   identity with this address, setup says it here, and refuses to newly take
+//   an address that another computer uses.
 // - Phase 2 writes, each step skipped when already done, so a run that
 //   stopped at any step is finished by running setup again: identity.json,
 //   config.json, store.db, the inbox inbox-<id> (filter attributes.to =
@@ -59,6 +61,8 @@ import {
   joinDirectory,
   publishCard,
   publishedCard,
+  sameAddressCard,
+  CARD_IN_USE_MS,
   CARD_REFRESH_MS,
 } from './directory.js';
 import { subscriptionProblems } from './subscriptions.js';
@@ -408,6 +412,61 @@ function cardFresh(store, { identity, wanted, now }) {
   );
 }
 
+// ------------------------------------------------------------ the same address
+
+const day = (ms) => new Date(ms).toISOString().slice(0, 10);
+
+// What setup and doctor say about another identity's card with this address
+// (sameAddressCard). `command` is the setup command without --machine.
+function sameAddressText({ address, created, expires, inUse }, command) {
+  const rename = `give this computer another name: ${command} --machine <new-name>`;
+  return inUse
+    ? `another computer uses the address ${address} (its card is of ${day(created)}). A notice for one of the two ` +
+        `can reach the other: ${rename}`
+    : `there is another card with the address ${address}, of ${day(created)}. If you set this app up again after ` +
+        `~/.heyfleet was deleted, or do not use that computer any more, it is an old card: there is nothing to do, and ` +
+        `it ends on ${day(expires)}. If another computer of yours has this name, a notice for one of the two can reach ` +
+        `the other: ${rename}`;
+}
+
+// When the name is free if the other computer stopped using it, to the minute
+// and never too early.
+const freeFrom = ({ created }) =>
+  `${new Date(Math.ceil((created + CARD_IN_USE_MS) / 60_000) * 60_000).toISOString().slice(0, 16).replace('T', ' ')} UTC`;
+
+// The address this identity last published. When its own card cannot be read,
+// the store's record of the last publish says it.
+function ownAddress(db, id, now) {
+  try {
+    const own = getCard({ db }, { id }, { now });
+    if (own) return own.address;
+  } catch {
+    // a damaged row
+  }
+  return publishedCard(stateOf(db))?.address;
+}
+
+// The other card with this address in store.db, opened read-only, and whether
+// this identity has published its own card with the address already. The
+// identity is read here and not before the questions to Google: another first
+// setup can have made it since. A store that cannot be read says nothing here:
+// the steps after this one report it.
+function sameAddressIn(dir, { address, topic, now }) {
+  const file = path.join(dir, STORE_FILE);
+  let db = null;
+  try {
+    if (!fs.existsSync(file)) return null;
+    const id = readIdentity(dir)?.id;
+    db = new DatabaseSync(file, { readOnly: true, timeout: 5000 });
+    const other = sameAddressCard({ db }, { id, address, topic }, { now });
+    return other && { other, held: id !== undefined && ownAddress(db, id, now) === address };
+  } catch {
+    return null;
+  } finally {
+    db?.close();
+  }
+}
+
 // ------------------------------------------------------------ setup
 
 export async function setup(options = {}) {
@@ -632,6 +691,26 @@ export async function setup(options = {}) {
     }
   }
 
+  // Only when all other checks passed: a read-only open can leave SQLite's own
+  // side files, and a setup that stops for another reason need not open it.
+  let sameAddress = null;
+  if (problems.length === 0) {
+    const address = `${person}/${machine}/${harness}`;
+    const found = sameAddressIn(dir, { address, topic: directoryTopic, now: now() });
+    if (found) {
+      sameAddress = sameAddressText(found.other, retry);
+      if (found.other.inUse && !found.held) {
+        // A refused run saves nothing: its command repeats what it was given.
+        const given = ['person', 'account', 'robot', 'fallback'].filter((name) => options[name] !== undefined);
+        const again = [retry, ...given.map((name) => `--${name} ${options[name]}`)].join(' ');
+        problems.push(
+          `${sameAddressText(found.other, again)}. If that computer does not use heyfleet any more, the name is free from ${freeFrom(found.other)}: ` +
+            `run this setup again then.`,
+        );
+      }
+    }
+  }
+
   if (!hasExplicitFallback && fallback === undefined && problems.length === 0) {
     if (typeof options.ask === 'function') {
       const answer = await options.ask(FALLBACK_QUESTION);
@@ -651,6 +730,13 @@ export async function setup(options = {}) {
   }
 
   if (problems.length > 0) return { ok: false, problems, changes: [], notes };
+
+  // Said now, before the card with this address goes out: a note in the result
+  // comes after it.
+  if (sameAddress) {
+    if (typeof options.tell === 'function') options.tell(sameAddress);
+    else notes.push(sameAddress);
+  }
 
   // ---------------- phase 2: writes, each skipped when already done
 
@@ -993,6 +1079,15 @@ async function doctorOne(harness, deps) {
       add('mailroom', true, 'not running');
     } else {
       add('card', ...cardCheck(db, { id, code: result.code, config, harness, at }));
+      if (result.address && topics.problems.length === 0) {
+        let other = null;
+        try {
+          other = sameAddressCard({ db }, { id, address: result.address, topic: topics.directoryTopic }, { now: at });
+        } catch {
+          // the card check has said that the store cannot be read
+        }
+        if (other) add('same-address', !other.inUse, sameAddressText(other, runSetup(harness)));
+      }
       let running = false;
       try {
         const row = db.prepare('SELECT holder, heartbeat FROM lease WHERE one = 1').get();
@@ -1037,13 +1132,16 @@ async function doctorOne(harness, deps) {
   return done();
 }
 
+// What publishedCard reads, for a store opened read-only.
+const stateOf = (db) => ({
+  getState: (key) => db.prepare('SELECT value FROM state WHERE key = ?').get(key)?.value ?? null,
+});
+
 // The store's record of the last published card, and the card that config.json
 // and the identity give now: same says that setup finished (doctor, connect).
 export function recordedCard(db, { code, config, harness }) {
   // A store from before the state table has no record: publishedCard gives null.
-  const published = publishedCard({
-    getState: (key) => db.prepare('SELECT value FROM state WHERE key = ?').get(key)?.value ?? null,
-  });
+  const published = publishedCard(stateOf(db));
   const now = config
     ? wantedCard({
         project: text(config.project),

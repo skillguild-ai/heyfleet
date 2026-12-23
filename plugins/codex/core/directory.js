@@ -34,13 +34,16 @@ import { LEASE_LOST } from './lease.js';
 import { pin, bindPubSub } from './pinned.js';
 import { OUTCOMES } from './account-proof.js';
 import { subscriptionProblems, projectOf } from './subscriptions.js';
-import { DIRECTORY_TOPIC } from './pubsub.js';
+import { DIRECTORY_TOPIC, normAddressPart } from './pubsub.js';
 
 const DAY = 86_400_000;
 export { DIRECTORY_TOPIC };
 export const DIRECTORY_SEEK_BACK_MS = 31 * DAY;
 export const CARD_REFRESH_MS = DAY;
 export const CARD_LIFETIME_MS = MAX_CARD_LIFETIME_MS;
+// A running mailroom makes its card new every day: a card younger than two
+// refreshes belongs to an app that is in use.
+export const CARD_IN_USE_MS = 2 * CARD_REFRESH_MS;
 export const SIGNATURE = 'HEYFLEET_SIGNATURE';
 
 const ID = 16;
@@ -251,6 +254,37 @@ function definitelyNotCreated(error) {
   if (DEFINITE_NO_STATUS.has(error?.code)) return true;
   if (error?.code === 'NETWORK' && OFFLINE_NETWORK.has(error?.networkCode)) return true;
   return false;
+}
+
+// The newest current card of another identity with this address, or null
+// (docs/design.md "On each machine"). inUse: another computer made it. This
+// computer's own old card, from before ~/.heyfleet was deleted, was never made
+// again, so it is older than the seek back of the setup that came after. Reads
+// store.db only. A row that cannot be read counts as no card: it must not
+// stop setup or doctor. No id: the store was kept, its identity was not.
+export function sameAddressCard({ db }, { id, address, topic = DIRECTORY_TOPIC }, { now = Date.now() } = {}) {
+  const norm = (value) => value.split('/').map(normAddressPart).join('/');
+  const own = id === undefined ? null : idOf(id);
+  let newest = null;
+  for (const row of db.prepare('SELECT data FROM cards WHERE id IS NOT ?').all(own)) {
+    let card;
+    try {
+      card = view(fromRow(row), now);
+    } catch {
+      continue;
+    }
+    if (card.stale || norm(card.address) !== norm(address)) continue;
+    if (newest === null || card.created > newest.created) newest = card;
+  }
+  if (newest === null) return null;
+  let sought = null;
+  try {
+    sought = own && db.prepare('SELECT value FROM state WHERE key = ?').get(soughtKey(directorySubscription(own), topic));
+  } catch {
+    // a store from before the state table: the moment is not known
+  }
+  const inUse = Boolean(sought) && newest.created > Number(sought.value) && now - newest.created < CARD_IN_USE_MS;
+  return { address: newest.address, created: newest.created, expires: newest.expires, inUse };
 }
 
 export async function joinDirectory({
