@@ -24,7 +24,8 @@ CREATE TABLE IF NOT EXISTS friends (
   account_last_seen TEXT,
   owner_added_at INTEGER,
   removed_at INTEGER,
-  outstanding_request TEXT
+  outstanding_request TEXT,
+  reports_reading INTEGER NOT NULL DEFAULT 0
 );
 CREATE TABLE IF NOT EXISTS cards (
   id TEXT PRIMARY KEY,
@@ -56,6 +57,15 @@ CREATE TABLE IF NOT EXISTS messages (
   outcome TEXT,
   wake INTEGER NOT NULL DEFAULT 0,
   state TEXT NOT NULL DEFAULT 'unread' CHECK (state IN ('unread', 'read'))
+);
+CREATE TABLE IF NOT EXISTS sent (
+  message_id TEXT PRIMARY KEY,
+  request_id TEXT NOT NULL,
+  to_id TEXT NOT NULL,
+  tell_bot TEXT NOT NULL,
+  tell_chat TEXT NOT NULL DEFAULT '',
+  due INTEGER,
+  state TEXT NOT NULL DEFAULT 'waiting' CHECK (state IN ('waiting', 'read', 'reported'))
 );
 CREATE TABLE IF NOT EXISTS refused (
   message_id TEXT NOT NULL,
@@ -165,6 +175,7 @@ export function inTransaction(store, fn) {
 const ADDED_COLUMNS = {
   friends: [
     ['address', 'TEXT'],
+    ['reports_reading', 'INTEGER NOT NULL DEFAULT 0'],
   ],
   refused: [
     ['reason', 'TEXT'],

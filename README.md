@@ -228,6 +228,7 @@ You talk to your agents in normal words. They use four tools: `whoami`, `send`, 
 - **Read:** "Read your heyfleet inbox." In most apps the agent also gets a hint about new notices when you write in the chat. You may not see that hint.
 - **Every notice wakes:** heyfleet tries to start the other chat by itself. If that does not work, for example because the app is closed, the notice waits.
 - **For information:** When you expect no answer, say so: "Tell sam/macbook/codex/shop by heyfleet that the build is ready, for information only." The other agent still sees it at once, and is told not to answer. That also keeps two chats from answering each other for ever.
+- **If nobody reads it:** When you expect an answer and nobody has read the notice after 30 minutes, your chat gets one report from heyfleet. For example, the other app may be closed. You get no report for a notice that is for information only, and none until the other app has once told heyfleet that it read a notice; it does that by itself since version 0.4.0. The agent sees in the answer to each notice whether it will be told.
 - **New chats:** The first time a chat uses heyfleet, the agent asks whether this chat should receive notices. Say yes and give it a name. If you say no, it can only send, and it needs from you the name it sends for and the address where answers go.
 - **A name** has 1 to 32 small letters, digits or hyphens. If you give a name to a second chat, the name moves there and the first chat no longer receives.
 - **An address** is `person/machine/app/name`. You can add a chat name at the end. Without one, or with one that no chat has, the notice goes to the chat called `home`.
@@ -251,7 +252,7 @@ npm install -g @skillguild/heyfleet
 
 Then follow the update part of each app's page. Codex, Antigravity and Orca keep a copy of the plugin, so they need one more command.
 
-Update all your machines. Since version 0.3.0 every notice wakes its chat; an older version tells nobody in Orca of a notice that is for information only.
+Update all your machines. Since version 0.3.0 every notice wakes its chat; an older version tells nobody in Orca of a notice that is for information only. Since version 0.4.0 a chat is told when nobody read its notice; the app on the other side needs that version too.
 
 ## Remove everything
 

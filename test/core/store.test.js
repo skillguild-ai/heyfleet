@@ -20,8 +20,9 @@ import { DatabaseSync } from 'node:sqlite';
 import { scratch } from './helpers/procs.js';
 import { MAIN_SCHEMA } from './helpers/main-schema.js';
 import { PRE_CHAT_SCHEMA } from './helpers/pre-chat-schema.js';
+import { SCHEMA_0_3_0 } from './helpers/schema-0.3.0.js';
 
-const TABLES = ['friends', 'cards', 'pending', 'messages', 'announced', 'attempts', 'outbox', 'lease', 'audit', 'chats', 'tickets'];
+const TABLES = ['friends', 'cards', 'pending', 'messages', 'announced', 'attempts', 'outbox', 'lease', 'audit', 'chats', 'tickets', 'sent'];
 
 // node:sqlite rows have a null prototype; compare plain copies.
 const plain = (row) => ({ ...row });
@@ -70,8 +71,8 @@ test('the busy timeout is 5 seconds', (t) => {
   assert.equal(Object.values(row)[0], 5000);
 });
 
-// docs/design.md "On each machine": the nine tables, and chats and tickets.
-test('all nine tables exist, and chats and tickets', (t) => {
+// docs/design.md "On each machine": the nine tables, chats and tickets, and sent (2026-12-22).
+test('all nine tables exist, and chats, tickets and sent', (t) => {
   const s = scratch(t);
   const store = open(s);
   const names = store.db.prepare("SELECT name FROM sqlite_master WHERE type = 'table'").all().map((r) => r.name);
@@ -577,4 +578,104 @@ test('a store made by main before from_bot, wake and from_address also opens wit
   for (const name of ['to_chat', 'reply_to']) assert.ok(columns(store.db, 'messages').includes(name), `messages has ${name}`);
   assert.ok(columns(store.db, 'attempts').includes('chat_id'));
   assert.ok(columns(store.db, 'chats').includes('chat_id'));
+});
+
+// ---- a store made by version 0.3.0 opens, and 0.3.0 can go on working on it ----
+// From 2026-12-22 the store lists the sent notices that expect something
+// (table sent) and knows which friends report reading (friends.reports_reading).
+// After an update, parts of 0.3.0 can still run beside this version for a while.
+
+const FRIEND_030 = { id: 'friend-x', code: 'CODE', address: 'owner/mac-b/codex', state: 'friend', owner_added_at: 5 };
+
+function store030(s) {
+  const file = path.join(s.dir, 'store.db');
+  const old = new DatabaseSync(file);
+  old.exec('PRAGMA journal_mode = WAL');
+  old.exec(SCHEMA_0_3_0);
+  insertMessage(old, 'from-030');
+  insertMessage(old, 'read-030', 'read');
+  const f = FRIEND_030;
+  old.prepare('INSERT INTO friends (id, code, address, state, owner_added_at) VALUES (?, ?, ?, ?, ?)').run(f.id, f.code, f.address, f.state, f.owner_added_at);
+  old.prepare(`INSERT INTO outbox (request_id, kind, payload, status, created) VALUES ('r1', 'notice', '{"messageId":"aa"}', 'pending', 7)`).run();
+  old.prepare(`INSERT INTO chats (chat_id, bot, name, set_at) VALUES ('c1', 'kb', 'home', 3)`).run();
+  old.prepare(`INSERT INTO audit (time, direction, id) VALUES (9, 'out', 'aa')`).run();
+  old.close();
+  return file;
+}
+const OLD_TABLES = [...SCHEMA_0_3_0.matchAll(/CREATE TABLE IF NOT EXISTS (\w+)/g)].map((m) => m[1]);
+const allRows = (db) => Object.fromEntries(OLD_TABLES.map((name) => [name, db.prepare(`SELECT * FROM ${name} ORDER BY rowid`).all().map(plain)]));
+
+test('openStore on a store of 0.3.0 adds the table sent and friends.reports_reading, and loses nothing', (t) => {
+  const s = scratch(t);
+  const file = store030(s);
+  const raw = new DatabaseSync(file);
+  const before = allRows(raw);
+  raw.close();
+  const store = openStore(file);
+  s.onCleanup(() => store.close());
+  assert.deepEqual(columns(store.db, 'sent').sort(), ['due', 'message_id', 'request_id', 'state', 'tell_bot', 'tell_chat', 'to_id']);
+  assert.ok(columns(store.db, 'friends').includes('reports_reading'));
+  assert.equal(store.db.prepare('SELECT count(*) AS n FROM sent').get().n, 0, 'notices sent before are not listed');
+  const after = allRows(store.db);
+  assert.equal(after.friends.length, 1);
+  assert.equal(after.friends[0].reports_reading, 0, 'a friend from before has reported nothing yet');
+  delete after.friends[0].reports_reading;
+  assert.deepEqual(after, before);
+});
+
+test('opening a store upgraded from 0.3.0 again changes nothing', (t) => {
+  const s = scratch(t);
+  const file = store030(s);
+  const first = openStore(file);
+  first.db.prepare('UPDATE friends SET reports_reading = 1').run();
+  first.db.prepare("INSERT INTO sent (message_id, request_id, to_id, tell_bot, tell_chat, due) VALUES ('aa', 'r1', 'friend-x', 'kb', '', 11)").run();
+  const shape = (db) => ({ rows: allRows(db), sent: db.prepare('SELECT * FROM sent').all().map(plain), columns: columns(db, 'sent') });
+  const after1 = shape(first.db);
+  first.close();
+  const second = openStore(file);
+  s.onCleanup(() => second.close());
+  assert.deepEqual(shape(second.db), after1);
+});
+
+test('sent: one row for each notice, waiting with no time to be read until told otherwise', (t) => {
+  const s = scratch(t);
+  const store = open(s);
+  const insert = store.db.prepare("INSERT INTO sent (message_id, request_id, to_id, tell_bot, tell_chat) VALUES (?, 'r', 'friend-x', 'kb', '')");
+  insert.run('aa');
+  assert.deepEqual(plain(store.db.prepare('SELECT due, state FROM sent').get()), { due: null, state: 'waiting' });
+  assert.throws(() => insert.run('aa'));
+});
+
+// The statements 0.3.0 runs on these tables, as they stand in that version.
+test('the statements of 0.3.0 still work on an upgraded store, also with a report in it', (t) => {
+  const s = scratch(t);
+  const file = store030(s);
+  const upgraded = openStore(file);
+  s.onCleanup(() => upgraded.close());
+  upgraded.db.prepare(
+    `INSERT INTO messages (message_id, kind, to_bot, to_chat, body, created, expires, state) VALUES ('report-aa', 'report', 'kb', '', 'x', 1, 9000, 'unread')`,
+  ).run();
+  upgraded.db.prepare("INSERT INTO sent (message_id, request_id, to_id, tell_bot, tell_chat) VALUES ('aa', 'r1', 'friend-x', 'kb', '')").run();
+
+  const old = new DatabaseSync(file, { timeout: 5000 });
+  s.onCleanup(() => old.close());
+  old.exec(SCHEMA_0_3_0); // what its openStore runs first
+  old.prepare(
+    `INSERT INTO friends (id, code, state, owner_added_at, outstanding_request) VALUES (?, ?, 'added', ?, ?)
+     ON CONFLICT (id) DO UPDATE SET code = excluded.code`,
+  ).run('friend-y', 'CODE-Y', 6, 'q');
+  assert.equal(old.prepare("SELECT reports_reading FROM friends WHERE id = 'friend-y'").get().reports_reading, 0);
+  old.prepare(
+    `INSERT INTO messages (message_id, kind, from_id, from_bot, from_address, to_bot, to_chat, reply_to, body,
+                           created, expires, account, outcome, wake, state)
+     VALUES ('new-030', 'notice', 'friend-x', 'b', 'a', 'kb', '', 'r', 'hi', 1, 9000, 'acc', 'label only', 1, 'unread')`,
+  ).run();
+  const unread = old.prepare("SELECT message_id FROM messages m WHERE m.kind = 'notice' AND m.state = 'unread' ORDER BY message_id").all().map((r) => r.message_id);
+  assert.deepEqual(unread, ['from-030', 'new-030'], 'it shows notices and leaves the report alone');
+  const read = old.prepare("UPDATE messages SET state = 'read' WHERE message_id = ? AND kind = 'notice' AND state = 'unread'");
+  assert.equal(Number(read.run('new-030').changes), 1);
+  assert.equal(Number(read.run('report-aa').changes), 0);
+  old.prepare("INSERT INTO outbox (request_id, kind, payload, status, created) VALUES ('r2', 'notice', '{}', 'pending', 8)").run();
+  old.prepare(`INSERT INTO friends (id, state, removed_at) VALUES (?, 'removed', ?) ON CONFLICT (id) DO UPDATE SET state = 'removed', removed_at = excluded.removed_at`).run('friend-x', 12);
+  assert.equal(old.prepare("SELECT state FROM friends WHERE id = 'friend-x'").get().state, 'removed');
 });

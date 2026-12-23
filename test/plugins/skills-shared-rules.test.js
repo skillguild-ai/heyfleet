@@ -169,6 +169,29 @@ const SHARED_RULES = [
     },
   },
   {
+    // From 2026-12-22: the sender hears when nobody read a notice, and must know when silence says nothing.
+    name: 'told-when-nobody-reads',
+    check(harness, body) {
+      const item = blocks(body).find(
+        (b) => /\b(?:nobody|no\s+one|not)\b[^.\n]{0,60}\bread\w*\b/i.test(b) && /\b30[\s-]+minutes?\b/i.test(b),
+      );
+      assert.ok(item, `[${harness}] must say in one item what happens when nobody reads a notice within 30 minutes`);
+      assert.match(item, /\b(?:tells?|told|reports?|hears?)\b/i, `[${harness}] the sender is told`);
+      const said = sentencesAndLines(item);
+      const exception = said.filter((s) => /\b(?:not|never|no|unless|except|only)\b/i.test(s)).join(' ');
+      assert.match(exception, /\bfyi\b|\bfor\s+(?:your\s+)?information\b/i, `[${harness}] not for a notice for information`);
+      assert.match(
+        exception,
+        /\b(?:not|never|nothing|no)\b[^.\n]{0,60}\breport\w*\b|\breport\w*\b[^.\n]{0,60}\b(?:not|never|nothing|before|earlier)\b/i,
+        `[${harness}] nor when the receiver has not reported reading so far`,
+      );
+      assert.ok(
+        said.some((s) => /\b(?:not|never|nothing|n't)\b[^.\n]{0,60}\b(?:answer\w*|repl(?:y|ies|ied)|respond)\b/i.test(s)),
+        `[${harness}] such a report is not answered`,
+      );
+    },
+  },
+  {
     name: 'no-thank-you-replies',
     check(harness, body) {
       const ctx = `[${harness} / no-thank-you-replies]`;

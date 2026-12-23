@@ -712,6 +712,8 @@ describe('core/cli.js for copilot', { skip: SKIP }, () => {
 // ============================================================ 6. core/tools.js send() result texts
 
 describe('core/tools.js send() result texts for a copilot receiver', () => {
+  // Neither friend here has reported reading a notice, and a send without fyi says so (2026-12-22).
+  const NOT_TOLD = 'This receiver has not reported reading a notice so far, so you are not told if nobody reads this one; silence says nothing.\n';
   function toolsWorld(t) {
     const ctx = setupStore(t, { prefix: 'issue85-tools-', acquire: false });
     befriendOn(ctx.store, A, COPILOT_PEER);
@@ -750,7 +752,7 @@ describe('core/tools.js send() result texts for a copilot receiver', () => {
         const out = await tools.send(baseSend({ to, ...over }), { chat: null });
         assert.equal(out.status, 'published', out.text);
         assert.match(out.messageId, HEX32);
-        assert.equal(out.text, `published; ${COPILOT_TOLD}\nid: ${out.messageId}`);
+        assert.equal(out.text, `published; ${COPILOT_TOLD}\n${over.fyi === true ? '' : NOT_TOLD}id: ${out.messageId}`);
         assert.ok(!/\bbot\b/i.test(out.text), `no "bot" word: ${out.text}`);
       }
     }
@@ -758,6 +760,6 @@ describe('core/tools.js send() result texts for a copilot receiver', () => {
     // Contrast: a codex receiver gives the Codex text
     const codexOut = await tools.send(baseSend({ to: 'owner/mac-b/codex/kb' }), { chat: null });
     assert.equal(codexOut.status, 'published');
-    assert.equal(codexOut.text, `published; ${CODEX_TOLD}\nid: ${codexOut.messageId}`);
+    assert.equal(codexOut.text, `published; ${CODEX_TOLD}\n${NOT_TOLD}id: ${codexOut.messageId}`);
   });
 });

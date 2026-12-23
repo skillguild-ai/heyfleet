@@ -340,14 +340,15 @@ export function removeFriend(store, { peerId, now = Date.now() } = {}) {
     store.db
       .prepare(`UPDATE messages SET state = 'read' WHERE kind = 'notice' AND from_id = ? AND state = 'unread'`)
       .run(id);
-    // Kept hellos, waiting notices and pending rotations go too.
+    // Kept hellos, waiting notices, pending rotations and the list of what we sent go too.
+    store.db.prepare('DELETE FROM sent WHERE to_id = ?').run(id);
     store.db
       .prepare(`DELETE FROM pending WHERE kind IN (?, 'waiting-notice', ?) AND from_id = ?`)
       .run(KEPT, PENDING_ROTATE, id);
     store.db
       .prepare(
         `UPDATE outbox SET status = 'done', result = ?
-         WHERE status = 'pending' AND kind IN ('hello', 'accept', 'rotate')
+         WHERE status = 'pending' AND kind IN ('hello', 'accept', 'rotate', 'read')
            AND json_extract(payload, '$.to') = ?`,
       )
       .run(JSON.stringify({ status: 'cancelled' }), hex(peerId));

@@ -195,6 +195,17 @@ const inputs = {
     account: 'peer@example.com',
     payload: { fromBot: 'bot-2', toBot: 'kb', toChat: '', replyTo: 'owner/mac-x/codex/bot-2', wake: false, body: 'ok' },
   },
+  // The peer says that it read the notice of the fixture `notice`.
+  read: {
+    kind: 'read',
+    from: peer.id,
+    to: me.id,
+    id: hex(seq(0xa0, 16)),
+    created: T + 10_800_000 + 99,
+    expires: T + 10_800_000 + 99 + 7 * DAY,
+    account: 'peer@example.com',
+    payload: { notice: hex(seq(0x80, 16)) },
+  },
 };
 
 const fromHex = (input) => {
@@ -213,7 +224,7 @@ for (const name of ['card', 'cardNewKeys', 'hello', 'accept']) {
   messages[name] = { input: inputs[name], hex: hex(assemble(fromHex(inputs[name]))) };
 }
 inputs.rotate.payload.card = messages.cardNewKeys.hex;
-for (const name of ['rotate', 'notice', 'noticeQuiet']) {
+for (const name of ['rotate', 'notice', 'noticeQuiet', 'read']) {
   messages[name] = { input: inputs[name], hex: hex(assemble(fromHex(inputs[name]))) };
 }
 

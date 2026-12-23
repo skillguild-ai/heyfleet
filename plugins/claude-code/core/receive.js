@@ -74,7 +74,8 @@ import {
   MAX_KEPT_HELLOS,
 } from './friends.js';
 import { cardKeys, getCard, readCard } from './directory.js';
-import { backoffMs } from './pubsub.js';
+import { ACK_DEADLINE_SECONDS, MAX_PULL_TIMEOUT_MS, backoffMs } from './pubsub.js';
+import { noteRead, reportUnread } from './sent.js';
 import { DEFAULT_TAKEOVER_MS } from './lease.js';
 import { refusal } from './errors.js';
 
@@ -91,7 +92,7 @@ export const MAX_WAITING_NOTICES_PER_PEER = 50;
 export const MAX_WAITING_NOTICES = MAX_KEPT_HELLOS;
 export const BATCH_BUDGET_MS = DEFAULT_TAKEOVER_MS;
 
-const KINDS = new Set(['hello', 'accept', 'rotate', 'notice']);
+const KINDS = new Set(['hello', 'accept', 'rotate', 'notice', 'read']);
 const WAITING_KIND = { hello: 'waiting-hello', accept: 'waiting-accept' };
 const WAITING_NOTICE = 'waiting-notice';
 const PENDING_ROTATE = 'pending-rotate';
@@ -288,10 +289,21 @@ async function checkRotate(store, parts, m, info, now, certs) {
   return { m, card, verifiedCode: friend.code, verifiedKeys: keys, parts };
 }
 
+// A `read` comes from a friend and is checked against its pinned keys.
+async function checkRead(store, parts, m, info, now, certs) {
+  const friend = getFriend(store, m.from);
+  if (!friend?.friend) return new Refused('not-friends');
+  const keys = pinnedKeys(store, m.from, { now });
+  if (!keys) return new Refused('no-matching-card');
+  if (!signaturesOk(parts, keys)) return new Refused('signature');
+  info.accountOutcome = await accountProof(parts, m, certs, now);
+  return { m, verifiedCode: friend.code, verifiedKeys: keys, parts };
+}
+
 // Checks the opened plaintext of a message of kind `kind`. Fills `info` as it
 // learns. Returns a Refused; { waiting: true, m } (a hello or accept with no
 // current card, when allowed; else NO_CARD_YET); { m, verified, address } for
-// a notice; { m, card } for a rotate; or { m, card } for a hello or accept.
+// a notice; { m } and the keys it was checked with for a read; { m, card } for a rotate; or { m, card } for a hello or accept.
 async function check(store, self, plaintext, kind, info, now, certs, { allowWaiting }) {
   let parts;
   let m;
@@ -311,6 +323,7 @@ async function check(store, self, plaintext, kind, info, now, certs, { allowWait
   if (now >= m.expires) return new Refused('expired');
   if (m.kind === 'rotate') return checkRotate(store, parts, m, info, now, certs);
   if (m.kind === 'notice') return checkNotice(store, parts, m, info, now, certs);
+  if (m.kind === 'read') return checkRead(store, parts, m, info, now, certs);
 
   const card = currentCard(store, m.from, now);
   if (!card) return allowWaiting ? { waiting: true, m } : NO_CARD_YET;
@@ -551,16 +564,35 @@ function apply(store, self, m, info, now, expires = m.expires, card = null) {
   return { result: RESULTS.APPLIED, reason: outcome };
 }
 
+// Why a message checked against a friend's pinned keys no longer counts now
+// that the write lock is held, or null.
+function friendRefusal(store, checked, now) {
+  const { m } = checked;
+  const friend = getFriend(store, m.from);
+  if (!friend?.friend) return 'not-friends';
+  const currentKeys = pinnedKeys(store, m.from, { now });
+  if (!currentKeys) return 'no-matching-card';
+  if (friend.code !== checked.verifiedCode || !sameKeys(currentKeys, checked.verifiedKeys)) {
+    if (!signaturesOk(checked.parts, currentKeys)) return 'signature';
+  }
+  return friend.removedAt != null && m.created <= friend.removedAt ? 'stale' : null;
+}
+
+function commitRead(store, checked, info, now) {
+  const { m } = checked;
+  const refused = friendRefusal(store, checked, now);
+  if (refused) return refuse(store, info, refused);
+  const settled = noteRead(store, { from: info.from, messageId: hex(m.payload.notice) });
+  insertMessage(store, m, info, { state: 'read' });
+  audit(store, info, (settled ? 'noted' : 'no such notice') + noteAccount(store, info.from, m.account));
+  return { result: RESULTS.APPLIED, reason: null };
+}
+
 function commitRotate(store, self, checked, info, now) {
   const { m, card } = checked;
   if (checked.duplicatePrev || !card) return refuse(store, info, 'signature');
-  const friend = getFriend(store, m.from);
-  if (!friend?.friend) return refuse(store, info, 'not-friends');
-  const currentKeys = pinnedKeys(store, m.from, { now });
-  if (!currentKeys) return refuse(store, info, 'no-matching-card');
-  if (friend.code !== checked.verifiedCode || !sameKeys(currentKeys, checked.verifiedKeys)) {
-    if (!signaturesOk(checked.parts, currentKeys)) return refuse(store, info, 'signature');
-  }
+  const refused = friendRefusal(store, checked, now);
+  if (refused) return refuse(store, info, refused);
   const { outcome } = receiveRotate(store, { self: { id: self.id }, message: m, card, now });
   if (ROTATE_REFUSALS.has(outcome)) return refuse(store, info, outcome);
   insertMessage(store, m, info, { state: 'read' });
@@ -581,6 +613,7 @@ function commitOne(store, self, checked, info, clock) {
   }
   if (m.kind === 'notice') return commitNotice(store, checked, info, now, self.fallback);
   if (m.kind === 'rotate') return commitRotate(store, self, checked, info, now);
+  if (m.kind === 'read') return commitRead(store, checked, info, now);
   if (checked.waiting) {
     store.db
       .prepare(
@@ -812,6 +845,14 @@ async function loop({ lease, stillMine, pubsub, subscription, getSelf, clock, sl
   const counts = { pulls: 0, received: 0, stored: 0, applied: 0, waiting: 0, duplicate: 0, refused: 0, temporary: 0 };
   let errors = 0;
   let lastEmptyStart = null;
+  // What Google handed out and nobody acknowledged (in a pull whose answer was
+  // lost, or left over here) comes again only after the ack deadline. An empty
+  // pull that began before that does not show that no `read` waits. At the
+  // start, the mailroom before this one can still have a pull open.
+  let provesFrom = clock() + ACK_DEADLINE_SECONDS * 1000 + MAX_PULL_TIMEOUT_MS;
+  const heldBack = () => {
+    provesFrom = Math.max(provesFrom, clock() + ACK_DEADLINE_SECONDS * 1000);
+  };
   for (;;) {
     if (signal?.aborted) return counts;
     stillMine();
@@ -829,7 +870,7 @@ async function loop({ lease, stillMine, pubsub, subscription, getSelf, clock, sl
       const started = clock();
       let batch;
       try {
-        batch = await pubsub.pull(subscription, signal ? { signal } : undefined);
+        batch = await pubsub.pull(subscription, { ...(signal ? { signal } : {}), onRetry: heldBack });
       } catch (error) {
         if (error?.code === 'ABORTED') return counts;
         throw error;
@@ -839,15 +880,18 @@ async function loop({ lease, stillMine, pubsub, subscription, getSelf, clock, sl
       errors = 0;
       if (!Array.isArray(batch) || batch.length === 0) {
         lastEmptyStart = started;
+        if (started >= provesFrom) commitPinned(lease, stillMine, (s) => reportUnread(s, { since: started, now: clock() }));
         continue;
       }
       lastEmptyStart = null;
       const { counts: got } = await handleBatch(lease, stillMine, getSelf, pubsub, subscription, batch, clock, certs, returned + batchBudgetMs);
       for (const [key, value] of Object.entries(got)) counts[key] += value;
+      if (got.temporary > 0) heldBack();
     } catch (error) {
       if (error?.code === LEASE_LOST) throw error;
       quietly(onError, error);
       if (signal?.aborted) return counts;
+      heldBack();
       await pause(sleep, backoffMs(errors), signal);
       errors += 1;
       if (signal?.aborted) return counts;

@@ -72,7 +72,8 @@ export const TOOL_DEFINITIONS = [
       'can, and costs a turn there. A chat with an identity sends under its name, and ' +
       'replies go to it unless reply_to names another address. A chat with no identity gives from and ' +
       'reply_to. Answers published, not sent, or outcome unknown; after an unknown outcome, send again with ' +
-      'retry set to the id it gave, so the receiver gets it once.',
+      'retry set to the id it gave, so the receiver gets it once. Its answer also says whether you are told when ' +
+      'nobody reads the notice within 30 minutes.',
     inputSchema: {
       type: 'object',
       properties: {

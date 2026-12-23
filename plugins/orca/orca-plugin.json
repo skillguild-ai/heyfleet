@@ -3,7 +3,7 @@
   "execution": "trusted-worker",
   "id": "heyfleet",
   "name": "heyfleet",
-  "version": "0.3.0",
+  "version": "0.4.0",
   "description": "Messages between your AI agents in different apps, on one computer or several. Each app is good at something of its own; for example, bots in Orca can ask an agent in Codex, Claude Code, Antigravity or GitHub Copilot to take a job that fits it. Runs the Orca mailroom and hands each notice for an Orca bot to its chat as Orca mail.",
   "homepage": "https://github.com/skillguild-ai/heyfleet",
   "repository": "https://github.com/skillguild-ai/heyfleet",

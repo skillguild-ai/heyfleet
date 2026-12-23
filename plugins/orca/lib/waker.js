@@ -131,7 +131,7 @@ export async function wakeDue(store, { lease, generation = lease.generation, bot
         // Asked before any write, for every outcome: a commit that waits on
         // another writer can fail as busy before it sees the loss.
         if (!round.held()) throw leaseLostError();
-        if (outcome === 'delivered') round.commit(() => markRead(store, [notice.messageId]));
+        if (outcome === 'delivered') round.commit(() => markRead(store, [notice.messageId], { now: now ?? clock() }));
         else if (outcome !== 'uncertain') round.commit((db) => releaseIn(db, chat, notice.messageId));
       } catch (error) {
         if (!lost(error)) throw error;

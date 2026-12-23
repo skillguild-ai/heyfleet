@@ -1,5 +1,5 @@
 // Tests of the signed bytes of docs/design.md,
-// "Wire format v1", for the five kinds, with strict UTF-8 and lifetime bounds.
+// "Wire format v1", for the six kinds, with strict UTF-8 and lifetime bounds.
 // Expected bytes come from test/core/fixtures/encoding-fixtures.json, built by
 // build-encoding-fixtures.js from the docs/design.md table (not from core/) and
 // re-assembled in Python by check-encoding-fixtures.py. Malformed variants are
@@ -19,8 +19,8 @@ const doc = JSON.parse(
   readFileSync(new URL('./fixtures/encoding-fixtures.json', import.meta.url), 'utf8'),
 );
 const fx = doc.messages;
-const KINDS = ['card', 'hello', 'accept', 'rotate', 'notice'];
-const FIXTURES = ['card', 'cardNewKeys', 'hello', 'accept', 'rotate', 'notice', 'noticeQuiet'];
+const KINDS = ['card', 'hello', 'accept', 'rotate', 'notice', 'read'];
+const FIXTURES = ['card', 'cardNewKeys', 'hello', 'accept', 'rotate', 'notice', 'noticeQuiet', 'read'];
 
 const hex = (b) => Buffer.from(b).toString('hex');
 const unhex = (s) => new Uint8Array(Buffer.from(s, 'hex'));
@@ -105,9 +105,9 @@ test('decodeSigned refuses a wrong magic', () => {
   }
 });
 
-test('decodeSigned refuses an unknown kind byte (0, 6, 255)', () => {
+test('decodeSigned refuses an unknown kind byte (0, 7, 255)', () => {
   const m = msg('notice');
-  for (const k of [0, 6, 255]) {
+  for (const k of [0, 7, 255]) {
     assert.throws(() => decodeSigned(withField(m, 'kind', u8(k))), FORMAT, `kind ${k}`);
   }
 });
@@ -137,7 +137,7 @@ for (const name of FIXTURES) {
 }
 
 test('decodeSigned refuses extra bytes inside the payload, after its last field', () => {
-  for (const name of ['card', 'hello', 'accept', 'rotate', 'notice']) {
+  for (const name of ['card', 'hello', 'accept', 'rotate', 'notice', 'read']) {
     // the fixture's payload body plus one 0x00, under an honest length prefix
     const body = decodePayloadBody(Buffer.from(fx[name].hex, 'hex'));
     const longer = Buffer.concat([body, Buffer.from([0])]);
@@ -379,7 +379,7 @@ function lifetimeCases(kind) {
   };
 }
 
-const KIND_FIXTURE = { card: 'card', hello: 'hello', accept: 'accept', rotate: 'rotate', notice: 'notice' };
+const KIND_FIXTURE = { card: 'card', hello: 'hello', accept: 'accept', rotate: 'rotate', notice: 'notice', read: 'read' };
 
 for (const kind of KINDS) {
   test(`encodeSigned ${kind}: lifetime at the bounds passes, one past refuses`, () => {
@@ -584,7 +584,7 @@ test('encodeSigned takes a 500-code-point body and refuses 501 with the exact me
 
 const ZERO_TO = new Uint8Array(16);
 
-for (const kind of ['hello', 'accept', 'rotate', 'notice']) {
+for (const kind of ['hello', 'accept', 'rotate', 'notice', 'read']) {
   test(`encodeSigned refuses ${kind === 'accept' ? 'an' : 'a'} ${kind} whose to is 16 zero bytes; its real to encodes`, () => {
     const real = msg(kind);
     assert.equal(hex(encodeSigned(real)), fx[kind].hex);
@@ -801,4 +801,43 @@ test('helpers/messages.js rawSigned agrees with encodeSigned for a notice and a 
   const { sample, hello } = helperAgreement();
   sameBytes(rawSigned(sample), encodeSigned(sample), 'notice');
   sameBytes(rawSigned(hello), encodeSigned(hello), 'hello');
+});
+
+// ------------------------------------------------------------ the kind read
+
+// The sixth kind (2026-12-22): the receiving side says which notice was read.
+test('the read payload is one field, the 16-byte id of the notice (written out by hand)', () => {
+  const out = Buffer.from(encodeSigned(msg('read')));
+  // 2 kind: u8 6 (read), after the 14 bytes of the magic
+  assert.equal(out.subarray(14, 15).toString('hex'), '06');
+  // 9 payload: u32 length 20, then u32 length 16 and the id 80..8f; nothing after it
+  assert.equal(out.subarray(-24).toString('hex'), '00000014' + '00000010' + '808182838485868788898a8b8c8d8e8f');
+  assert.equal(fx.read.input.payload.notice, fx.notice.input.id, 'the fixture reads the notice of the fixture notice');
+});
+
+test('KINDS gives read the byte 6 and leaves the others as they were; a report of heyfleet itself has none', async () => {
+  const { KINDS: table } = await import('../../core/wire.js');
+  assert.deepEqual({ ...table }, { card: 1, hello: 2, accept: 3, rotate: 4, notice: 5, read: 6 });
+  assert.throws(() => encodeSigned({ ...msg('read'), kind: 'report' }), FORMAT);
+});
+
+test('encodeSigned and decodeSigned refuse a read whose notice id is not 16 bytes', () => {
+  assert.equal(hex(encodeSigned(msg('read'))), fx.read.hex, 'contrast: 16 bytes');
+  for (const n of [0, 15, 17, 32]) {
+    const m = msg('read');
+    m.payload.notice = filled(n);
+    assert.throws(() => encodeSigned(m), FORMAT, `encode ${n} bytes`);
+    assert.throws(() => decodeSigned(withPayloadField(msg('read'), 0, bytes(filled(n)))), FORMAT, `decode ${n} bytes`);
+  }
+  for (const notice of [undefined, null, fx.read.input.payload.notice]) {
+    const m = msg('read');
+    m.payload.notice = notice;
+    assert.throws(() => encodeSigned(m), FORMAT, `encode ${notice}`);
+  }
+});
+
+test('helpers/messages.js rawSigned agrees with encodeSigned for a read', async () => {
+  const { rawSigned, helperAgreement } = await import('./helpers/messages.js');
+  const { read } = helperAgreement();
+  sameBytes(rawSigned(read), encodeSigned(read), 'read');
 });

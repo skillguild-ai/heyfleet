@@ -15,6 +15,8 @@
 //   the request id (messageIdFor), so a retry after a failure or a take-over
 //   is the same message. Without the peer's current card, or when the publish
 //   did not succeed, the row is deferred and a later drain tries again.
+// - read (queued when a notice was read, core/notices.js): deferred and tried
+//   again like them, for at most 7 days from the reading.
 // - add (queued by the friends tool): adds the peer once its card is stored,
 //   under the lease; until then deferred. The hello it queues is a later row.
 //
@@ -39,6 +41,7 @@ import { LEASE_LOST } from './lease.js';
 import { DEFER, inCommit } from './outbox.js';
 import { pin, bindPubSub } from './pinned.js';
 import { recordAttempt, attemptCount } from './notices.js';
+import { neverOut, wentOut } from './sent.js';
 import { MESSAGES_TOPIC } from './pubsub.js';
 
 export { MESSAGES_TOPIC };
@@ -198,6 +201,7 @@ export function createPublisher({
 
   // Publishes already-signed bytes with their signatures (either made now
   // for notice/hello/accept or made at rotate time for rotate). When
+  // `track` is the payload of a notice, whose attempts are counted. When
   // `resolvePin` is provided (for friend notices and rotates), the recipient's
   // exact pinned keys are resolved after the token lookup and re-checked in
   // the pre-publish guard; if a confirmation changed the pin in between, it
@@ -256,7 +260,9 @@ export function createPublisher({
           try {
             commit(stillMine, (s) => {
               sameTopic();
-              recordAttempt(s, { messageId: track, channel: ATTEMPTED });
+              // The first attempt that may be out starts the time to be read.
+              if (mayBeOut(track.messageId) === 0) wentOut(s, track, clock());
+              recordAttempt(s, { messageId: track.messageId, channel: ATTEMPTED });
             });
           } catch (error) {
             if (!(error instanceof TopicChanged) && error?.code !== LEASE_LOST) sameTopic();
@@ -277,7 +283,10 @@ export function createPublisher({
         if (error instanceof NotWanted) return { result: error.result, token };
         const result = classify(error);
         if (result.status === 'not-sent' && reached && track) {
-          commit(stillMine, (s) => recordAttempt(s, { messageId: track, channel: REFUSED }));
+          commit(stillMine, (s) => {
+            recordAttempt(s, { messageId: track.messageId, channel: REFUSED });
+            if (mayBeOut(track.messageId) === 0) neverOut(s, track);
+          });
         }
         return { result, token };
       }
@@ -306,12 +315,14 @@ export function createPublisher({
     return friendPin(to) ? null : { status: 'not-sent', reason: 'not friends yet' };
   }
 
+  // The attempts so far that may have reached Google.
+  const mayBeOut = (messageId) =>
+    attemptCount(store, { messageId, channel: ATTEMPTED }) - attemptCount(store, { messageId, channel: REFUSED });
+
   // "Not sent" only when every attempt so far was definitely refused.
   function settled(messageId, result) {
     if (result.status !== 'not-sent') return result;
-    const tried = attemptCount(store, { messageId, channel: ATTEMPTED });
-    const refused = attemptCount(store, { messageId, channel: REFUSED });
-    return tried > refused ? { status: 'unknown', reason: 'an earlier attempt may have reached Google' } : result;
+    return mayBeOut(messageId) > 0 ? { status: 'unknown', reason: 'an earlier attempt may have reached Google' } : result;
   }
 
   async function notice(stillMine, requestId, payload) {
@@ -354,7 +365,7 @@ export function createPublisher({
         body: payload.body,
       },
       resolvePin: () => friendPin(to) ?? { refusal: { status: 'not-sent', reason: 'not friends yet' } },
-      track: messageId,
+      track: payload,
     });
     if (raw.status === 'deferred') return DEFER;
     const result = settled(messageId, raw);
@@ -398,20 +409,46 @@ export function createPublisher({
     return result.status === 'published' ? { status: 'published', messageId: hex(messageId) } : DEFER;
   }
 
+  // The pin of a row to a friend (resolvePin). Without the friendship, or when
+  // a removal cancelled the row (core/friends.js removeFriend), it is cancelled.
+  const friendRowPin = (requestId, to) => () => {
+    if (!stillWanted(requestId)) return { refusal: { status: 'cancelled' } };
+    const friend = store.db.prepare('SELECT code, state FROM friends WHERE id = ?').get(to);
+    if (friend?.state !== 'friend') return { refusal: { status: 'cancelled' } };
+    const keys = pinnedKeys(store, to, { now: clock() });
+    if (!keys) return { refusal: { status: 'deferred' } };
+    return { code: friend.code, keys };
+  };
+
+  // `created` is when the notice was read.
+  async function readRow(stillMine, requestId, payload, created) {
+    const peerId = fromHex(payload.to);
+    const to = idText(peerId);
+    const expires = created + WEEK;
+    if (clock() >= expires) return { status: 'expired' };
+    const messageId = messageIdFor(requestId);
+    const { result, token } = await attempt(stillMine, {
+      kind: 'read',
+      to: { id: peerId },
+      messageId,
+      created,
+      expires,
+      payload: { notice: fromHex(payload.notice) },
+      resolvePin: friendRowPin(requestId, to),
+    });
+    if (result.status === 'cancelled') return result;
+    if (result.status === 'deferred') return DEFER;
+    audit(stillMine, { messageId: hex(messageId), kind: 'read', to, token, result });
+    return result.status === 'published' ? { status: 'published', messageId: hex(messageId) } : DEFER;
+  }
+
   // Pre-signed rotate row: signed with the old signing keys at
   // rotate time, sealed to the friend's pinned X-Wing key here.
   async function rotateRow(stillMine, requestId, payload) {
     const peerId = fromHex(payload.to);
     const to = idText(peerId);
     const messageId = payload.messageId;
-    const resolveRotatePin = () => {
-      if (!stillWanted(requestId)) return { refusal: { status: 'cancelled' } };
-      const friend = store.db.prepare('SELECT code, state FROM friends WHERE id = ?').get(to);
-      if (friend?.state !== 'friend') return { refusal: { status: 'cancelled' } };
-      const keys = pinnedKeys(store, to, { now: clock() });
-      if (!keys) return { refusal: { status: 'deferred' } };
-      return { code: friend.code, keys };
-    };
+    const resolveRotatePin = friendRowPin(requestId, to);
     const initial = resolveRotatePin();
     if (initial.refusal) {
       if (initial.refusal.status === 'deferred') return DEFER;
@@ -480,6 +517,8 @@ export function createPublisher({
         return helloOrAccept(stillMine, kind, requestId, payload);
       case 'rotate':
         return rotateRow(stillMine, requestId, payload);
+      case 'read':
+        return readRow(stillMine, requestId, payload, created);
       case 'add':
         return add(stillMine, requestId, payload, created);
       default:

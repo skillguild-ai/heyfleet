@@ -1,4 +1,4 @@
-// Wire format v1: the signed bytes of the five kinds (docs/design.md).
+// Wire format v1: the signed bytes of the six kinds (docs/design.md).
 //
 // Primitives: u8; u64 = 8-byte big-endian unsigned; bytes = 4-byte big-endian
 // length, then the bytes; str = bytes holding strict UTF-8.
@@ -22,6 +22,8 @@
 //           information (`fyi` in send and inbox). Every notice wakes its
 //           receiver. The byte keeps its old name: until 2026-12-22 it said
 //           whether to wake, and an older receiver still stays quiet at 0.
+//   read:   bytes id of the notice that was read (16). Added on 2026-12-22; a
+//           version from before refuses the kind and acknowledges it.
 //
 // Lifetime, expires - created in ms: at least 1 s; at most 30 days for a
 // card and 7 days for every other kind.
@@ -31,7 +33,7 @@ import { refusal } from './errors.js';
 
 export const MAGIC = 'heyfleet/1';
 const MAGIC_BYTES = Buffer.from(MAGIC);
-export const KINDS = { card: 1, hello: 2, accept: 3, rotate: 4, notice: 5 };
+export const KINDS = { card: 1, hello: 2, accept: 3, rotate: 4, notice: 5, read: 6 };
 const KIND_NAMES = Object.fromEntries(Object.entries(KINDS).map(([k, v]) => [v, k]));
 
 export const MIN_LIFETIME_MS = 1000;
@@ -175,6 +177,8 @@ function encodePayload(message) {
       if (cleanText(p.body) !== p.body) throw refusal('HEYFLEET_TEXT', 'body is not clean text');
       return [fromBot, toBot, toChat, replyTo, u8(p.wake ? 1 : 0), body];
     }
+    case 'read':
+      return [fixed(p.notice, ID, 'notice')];
   }
 }
 
@@ -290,6 +294,9 @@ function decodePayload(kind, from, raw) {
       payload = { fromBot, toBot, toChat, replyTo, wake: wake === 1, body };
       break;
     }
+    case 'read':
+      payload = { notice: r.fixed(ID, 'notice') };
+      break;
   }
   r.end();
   return payload;

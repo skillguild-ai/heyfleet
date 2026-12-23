@@ -18,7 +18,7 @@ from pathlib import Path
 
 doc = json.loads((Path(__file__).parent / "encoding-fixtures.json").read_text("utf-8"))
 
-KIND = {"card": 1, "hello": 2, "accept": 3, "rotate": 4, "notice": 5}
+KIND = {"card": 1, "hello": 2, "accept": 3, "rotate": 4, "notice": 5, "read": 6}
 
 
 def b(x: bytes) -> bytes:
@@ -46,6 +46,9 @@ def payload(kind, p) -> bytes:
             s(p["fromBot"]) + s(p["toBot"]) + s(p["toChat"]) + s(p["replyTo"])
             + bytes([1 if p["wake"] else 0]) + s(p["body"])
         )
+    if kind == "read":
+        # The id of the notice that was read, and nothing else.
+        return b(h(p["notice"]))
     raise ValueError(kind)
 
 

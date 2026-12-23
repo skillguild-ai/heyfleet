@@ -10,7 +10,8 @@
 //   mailroom's code" (every tool output checked), "Reminder at friend add";
 //   openspec/specs/message-delivery/spec.md "A temporary chat sends with a reply-to"
 //   (every scenario), "The sender learns what happens to a notice" (published texts
-//   from docs/design.md's result-text table, the same with and without fyi),
+//   from docs/design.md's result-text table, the same with and without fyi; the
+//   line on whether the sender is told is tested in read-send-issue170.test.js),
 //   "Every notice wakes its chat" (a notice an older version stored as quiet),
 //   "Reading a notice" (wrapped with sender, reply-to and, when it is not the
 //   calling chat's bot, the addressee; the line of a notice for information;
@@ -152,7 +153,9 @@ function holder(ctx, { notice: onNotice = (row) => ({ status: 'published', messa
 // A temporary chat's send: from and reply_to named (spec "Temporary chat with reply-to").
 const TEMP_REPLY_TO = 'owner/mac-a/claude-code/kb-a/home';
 const sendArgs = (over = {}) => ({ from: 'kb-a', reply_to: TEMP_REPLY_TO, to: 'owner/mac-b/codex/kb', body: 'tests pass, see PR #4', ...over });
-const publishedText = (how, id) => `published; ${how}\nid: ${id}`;
+// The friends in this file have never reported reading a notice, and a send without fyi says so (2026-12-22).
+const NOT_TOLD = 'This receiver has not reported reading a notice so far, so you are not told if nobody reads this one; silence says nothing.';
+const publishedText = (how, id, { fyi = false } = {}) => `published; ${how}\n${fyi ? '' : `${NOT_TOLD}\n`}id: ${id}`;
 const unknownText = (reason, id) => `outcome unknown: ${reason}; send again with retry "${id}" to resend it with the same id`;
 // docs/design.md "send result texts", Codex row.
 const CODEX_TOLD = "Codex tries to wake the receiving chat now, or after its running turn. If it cannot be woken, the notice stays unread for that chat's next turn or inbox";
@@ -712,7 +715,7 @@ const HOW = [
   [OTHER, 'the receiving app tries to wake that chat. If it cannot be woken, the notice stays unread for its inbox'],
 ];
 
-test("send: published says what the receiver's harness does now and what happens when the chat cannot be woken, the same with and without fyi", T, async (t) => {
+test("send: published says what the receiver's harness does now and what happens when the chat cannot be woken, the same with and without fyi; only without it, also whether the sender is told", T, async (t) => {
   const ctx = home(t);
   for (const [who] of HOW) befriendOn(ctx.store, A, who);
   holder(ctx);
@@ -722,7 +725,7 @@ test("send: published says what the receiver's harness does now and what happens
     for (const over of [{}, { fyi: true }, { fyi: false }, { wake: false }, { wake: false, fyi: true }]) {
       const out = await ctx.tools.send(sendArgs({ to, ...over }), { chat: null });
       assert.equal(out.status, 'published', `${to} ${JSON.stringify(over)}`);
-      assert.equal(out.text, publishedText(how, out.messageId), `${to} ${JSON.stringify(over)}`);
+      assert.equal(out.text, publishedText(how, out.messageId, over), `${to} ${JSON.stringify(over)}`);
     }
   }
 });

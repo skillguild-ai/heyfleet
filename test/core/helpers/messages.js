@@ -1,10 +1,10 @@
 // Shared test helpers for the receive loop (receive.test.js, notices.test.js,
 // receive.live.js): fixed identities, hand-built Pub/Sub messages of the kinds
-// hello, accept, rotate and notice, friend set-up, Google ID tokens with a fake
+// hello, accept, rotate, notice and read, friend set-up, Google ID tokens with a fake
 // key set, and a fake Pub/Sub client. Not a test file (no .test.js suffix).
 //
 // Messages are built from the parts of a Pub/Sub message of a hello, accept,
-// rotate or notice (docs/design.md "Wire format v1"):
+// rotate, notice or read (docs/design.md "Wire format v1"):
 //   attributes { v: '1', k, to }, to = receiver id as 26 lowercase base32
 //   data = seal(receiver X-Wing public key, attributes, plaintext)
 //   plaintext = bytes signed ‖ bytes Ed25519 sig ‖ bytes ML-DSA sig ‖ bytes token
@@ -93,7 +93,7 @@ function u64(n) {
   b.writeBigUInt64BE(BigInt(n));
   return b;
 }
-const KIND_BYTE = { card: 1, hello: 2, accept: 3, rotate: 4, notice: 5 };
+const KIND_BYTE = { card: 1, hello: 2, accept: 3, rotate: 4, notice: 5, read: 6 };
 
 // The signed bytes, straight from the docs/design.md table, with no checks at all.
 export function rawSigned({ kind, from, to, id, created, expires, account, payload }) {
@@ -113,6 +113,8 @@ export function rawSigned({ kind, from, to, id, created, expires, account, paylo
     p = frame(payload.request, payload.senderCode, payload.receiverCode);
   } else if (kind === 'rotate') {
     p = frame(payload.card, payload.ed25519, payload.mldsa);
+  } else if (kind === 'read') {
+    p = frame(payload.notice); // the id of the notice that was read, nothing after it
   } else {
     throw new Error(`rawSigned: no payload layout for ${kind}`);
   }
@@ -177,6 +179,7 @@ export function defaultPayload(kind, from, to) {
     const sig = signBoth(card, seedsOf(B2));
     return { card, ed25519: sig.ed25519, mldsa: sig.mldsa };
   }
+  if (kind === 'read') return { notice: mid(0x99) };
   throw new Error(`no default payload for ${kind}`);
 }
 
@@ -276,7 +279,8 @@ export function helperAgreement() {
     payload: { fromBot: 'kb-b', toBot: 'kb', toChat: 'review', replyTo: REPLY_TO, wake: true, body: 'é漢😀' },
   };
   const hello = { ...sample, kind: 'hello', payload: { request: req(1), senderCode: Buffer.alloc(32, 1), receiverCode: Buffer.alloc(32, 2) } };
-  return { sample, hello };
+  const read = { ...sample, kind: 'read', payload: { notice: mid(9) } };
+  return { sample, hello, read };
 }
 
 // ------------------------------------------------------------ store, lease, friends

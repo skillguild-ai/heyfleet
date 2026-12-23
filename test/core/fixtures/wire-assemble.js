@@ -27,7 +27,7 @@ export const bytes = (x, len = x.length) => Buffer.concat([u32(len), Buffer.from
 // str(s): a JS string as UTF-8, or raw bytes as they are (for invalid UTF-8).
 export const str = (s) => bytes(typeof s === 'string' ? Buffer.from(s, 'utf8') : Buffer.from(s));
 
-export const KIND = { card: 1, hello: 2, accept: 3, rotate: 4, notice: 5 };
+export const KIND = { card: 1, hello: 2, accept: 3, rotate: 4, notice: 5, read: 6 };
 
 export const MAGIC = 'heyfleet/1';
 
@@ -45,6 +45,9 @@ export function payloadFields(kind, p) {
       // str from bot; str to bot; str to chat (empty when
       // none); str reply-to (a full address); u8 wake; str body.
       return [str(p.fromBot), str(p.toBot), str(p.toChat), str(p.replyTo), u8(p.wake ? 1 : 0), str(p.body)];
+    case 'read':
+      // bytes(16): the id of the notice that was read, and nothing else.
+      return [bytes(p.notice)];
     default:
       throw new Error(`unknown kind ${kind}`);
   }
@@ -93,6 +96,7 @@ const PAYLOAD_BYTES = {
   accept: ['request', 'senderCode', 'receiverCode'],
   rotate: ['card', 'ed25519', 'mldsa'],
   notice: [],
+  read: ['notice'],
 };
 
 const unhex = (s) => new Uint8Array(Buffer.from(s, 'hex'));

@@ -47,6 +47,7 @@ A message in your chat that starts with `heyfleet:` came from the heyfleet plugi
 - Every notice wakes its receiver, and each wake costs a turn in that chat. The table shows when the chat sees it.
 - Set `fyi: true` when you expect nothing back, for example in an answer that closes a matter. The receiver is woken all the same and is told not to answer. Leave it out when you expect an answer or an action.
 - After "outcome unknown", send again with `retry` set to the id it gave, so the receiver gets it once.
+- When you expect an answer or an action and nobody has read the notice after 30 minutes, heyfleet tells the chat that waits for the answer, once, with a `[heyfleet report`. You are not told for a notice with `fyi: true`, nor when the receiver has not reported reading a notice so far; the answer of `send` says which it is. A report is not answered, and sending the notice again does not help: tell your user, or take another way.
 
 | Receiving app | Chat is idle | Chat is in a turn | App is closed, or the chat cannot be woken |
 |---|---|---|---|

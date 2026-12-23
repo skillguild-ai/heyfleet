@@ -13,7 +13,7 @@ export const MAX_PULL_MESSAGES = 50;
 export const ACK_DEADLINE_SECONDS = 60;
 export const RETENTION_SECONDS = 604800; // 7 days
 
-const PULL_TIMEOUT_LIMIT_MS = DEFAULT_TAKEOVER_MS; // the lease expires after 45 s (docs/design.md)
+export const MAX_PULL_TIMEOUT_MS = DEFAULT_TAKEOVER_MS; // the lease expires after 45 s (docs/design.md)
 const MAX_BACKOFF_MS = 60000;
 
 const RETRYABLE = new Set(['RATE_LIMITED', 'UNAVAILABLE', 'TIMEOUT', 'NETWORK']);
@@ -259,8 +259,8 @@ export function createPubSub({
   needText(project, 'project');
   needText(account, 'account');
   if (typeof tokens?.accessToken !== 'function') throw new TypeError('createPubSub needs tokens');
-  if (!(pullTimeoutMs > 0 && pullTimeoutMs < PULL_TIMEOUT_LIMIT_MS)) {
-    throw new TypeError(`createPubSub needs pullTimeoutMs above 0 and under ${PULL_TIMEOUT_LIMIT_MS}`);
+  if (!(pullTimeoutMs > 0 && pullTimeoutMs < MAX_PULL_TIMEOUT_MS)) {
+    throw new TypeError(`createPubSub needs pullTimeoutMs above 0 and under ${MAX_PULL_TIMEOUT_MS}`);
   }
   if (!Number.isInteger(attempts) || attempts < 1) throw new TypeError('createPubSub needs attempts of 1 or more');
   const base = `${endpoint.replace(/\/+$/, '')}/v1/projects/${encodeURIComponent(project)}`;
@@ -326,7 +326,7 @@ export function createPubSub({
   // Retries a retryable error up to `tries` in all, with jitter: each sleep
   // lies between half and all of backoffMs(attempt), so clients that fail
   // together do not retry together.
-  async function call(op, name, method, path, body, timeout = timeoutMs, tries = attempts, guard = undefined, signal = undefined) {
+  async function call(op, name, method, path, body, timeout = timeoutMs, tries = attempts, guard = undefined, signal = undefined, onRetry = undefined) {
     for (let attempt = 0; ; attempt++) {
       if (signal?.aborted) throw abortedError(op, name);
       try {
@@ -337,6 +337,7 @@ export function createPubSub({
           if (attempt > 0 && err instanceof Error && err.code !== 'ABORTED') err.afterRetry = true;
           throw err;
         }
+        onRetry?.();
         await waitRetry(sleep, Math.round(backoffMs(attempt) * (0.5 + random() / 2)), signal);
         if (signal?.aborted) throw abortedError(op, name);
       }
@@ -368,7 +369,9 @@ export function createPubSub({
     return json.messageIds;
   }
 
-  async function pull(subscription, { maxMessages = MAX_PULL_MESSAGES, guard, signal } = {}) {
+  // onRetry() is told of each try that failed and is repeated here: Google can
+  // have handed out messages in it, which come again only after the ack deadline.
+  async function pull(subscription, { maxMessages = MAX_PULL_MESSAGES, guard, signal, onRetry } = {}) {
     needName(subscription, 'subscription', 'pull');
     if (!Number.isInteger(maxMessages) || maxMessages < 1 || maxMessages > MAX_PULL_MESSAGES) {
       throw new TypeError(`pull needs maxMessages from 1 to ${MAX_PULL_MESSAGES}`);
@@ -379,7 +382,7 @@ export function createPubSub({
     if (pulling.has(subscription)) throw new PubSubError('BUSY', `pull ${subscription}: a pull is already in flight`);
     pulling.add(subscription);
     try {
-      const json = await call('pull', subscription, 'POST', `/subscriptions/${encodeURIComponent(subscription)}:pull`, { maxMessages }, pullTimeoutMs, attempts, guard, signal);
+      const json = await call('pull', subscription, 'POST', `/subscriptions/${encodeURIComponent(subscription)}:pull`, { maxMessages }, pullTimeoutMs, attempts, guard, signal, onRetry);
       const received = json.receivedMessages ?? [];
       if (!Array.isArray(received)) throw new PubSubError('BAD_RESPONSE', `pull ${subscription}: receivedMessages is not a list`);
       return received.map((item) => {

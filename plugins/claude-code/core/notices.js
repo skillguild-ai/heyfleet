@@ -17,18 +17,24 @@
 //
 // The sender's address is the one stored at receipt, from the card that
 // verified the notice; a later card cannot change it.
+//
+// A report of heyfleet itself (core/sent.js) is current while it is unread and
+// unexpired; it has no friend behind it.
 
 import { inTransaction } from './store.js';
 import { chatIdentity, ROUTE_SQL, currentFallback } from './chats.js';
+import { idFromText } from './friends.js';
+import { enqueue } from './outbox.js';
 
 // Current notices routed to the chat :chat (docs/design.md "Chat identity,
 // routing and reply-to"): the routing is worked out again in each query, so a
 // chat that sets its identity later gets the notices still unread for it, and
 // the chat they were routed to before no longer does. A row from before chat
 // names (to_chat NULL) routes as if no chat was named.
-const CURRENT = `m.kind = 'notice' AND m.state = 'unread' AND m.expires > :now
-  AND EXISTS (SELECT 1 FROM friends f WHERE f.id = m.from_id AND f.state = 'friend'
-              AND (f.removed_at IS NULL OR m.created > f.removed_at))
+const CURRENT = `m.state = 'unread' AND m.expires > :now
+  AND (m.kind = 'report' OR (m.kind = 'notice'
+    AND EXISTS (SELECT 1 FROM friends f WHERE f.id = m.from_id AND f.state = 'friend'
+                AND (f.removed_at IS NULL OR m.created > f.removed_at))))
   AND ${ROUTE_SQL.replaceAll("m.to_chat <> ''", "COALESCE(m.to_chat, '') <> ''")} = :chat`;
 
 function needText(value, name) {
@@ -46,6 +52,7 @@ function current(store, { chat, fallback, now }) {
     .all({ chat, fallback, now });
   return rows.map((row) => ({
     messageId: row.message_id,
+    ...(row.kind === 'report' ? { report: true } : {}),
     from: row.from_id,
     fromBot: row.from_bot,
     fromAddress: row.from_address ?? null,
@@ -116,14 +123,25 @@ export function attemptCount(store, { messageId, chat = '', channel } = {}) {
   );
 }
 
-export function markRead(store, messageIds) {
+// Each notice that expects something also queues one `read` for its sender, in
+// this transaction: the notice is read and reported, or neither. Only the
+// outbox is written; the mailroom publishes it.
+export function markRead(store, messageIds, { now = Date.now() } = {}) {
   if (!Array.isArray(messageIds)) throw new TypeError('markRead needs an array of message ids');
   return inTransaction(store, () => {
     const update = store.db.prepare(
-      `UPDATE messages SET state = 'read' WHERE message_id = ? AND kind = 'notice' AND state = 'unread'`,
+      `UPDATE messages SET state = 'read' WHERE message_id = ? AND kind IN ('notice', 'report') AND state = 'unread'
+       RETURNING kind, from_id, wake`,
     );
     let changed = 0;
-    for (const id of messageIds) changed += Number(update.run(id).changes);
+    for (const id of messageIds) {
+      const row = update.get(id);
+      if (!row) continue;
+      changed += 1;
+      if (row.kind === 'notice' && row.wake !== 0) {
+        enqueue(store, { kind: 'read', payload: { to: idFromText(row.from_id).toString('hex'), notice: id }, now });
+      }
+    }
     return changed;
   });
 }
@@ -137,7 +155,7 @@ export function readInbox(store, { chat, fallback, now, clock = Date.now } = {})
     if (!chatIdentity(store, chat)) return null;
     now ??= clock();
     const notices = current(store, { chat, fallback: currentFallback(fallback), now });
-    markRead(store, notices.map((notice) => notice.messageId));
+    markRead(store, notices.map((notice) => notice.messageId), { now });
     return notices;
   });
 }
