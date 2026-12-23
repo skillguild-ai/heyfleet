@@ -1,15 +1,20 @@
 // The name of the product is written Heyfleet where people read it, and
 // heyfleet where it is typed or read by a program (2026-12-23). The texts for
 // people are searched for a name in the wrong form; the display names, and the
-// names that programs read, are held one by one.
+// names that programs read, are held one by one. In a code span both forms can be
+// right, because the pages also quote there what an app shows (`Set up Heyfleet`):
+// a capital is wrong in it only where the name has the shape of something typed.
 
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import path from 'node:path';
 import { spawnSync } from 'node:child_process';
-import { repoRoot } from './core/helpers/procs.js';
+import { repoRoot, scratch } from './core/helpers/procs.js';
+import { mcpStreams, mcpClient } from './core/helpers/mcp-client.js';
 import { hintText } from '../core/notices.js';
+import { TOOL_DEFINITIONS } from '../core/tool-server.js';
+import { startOrcaToolServer } from '../plugins/orca/bin/server.js';
 import { wakeMessage as copilotWake } from '../core/copilot-waker.js';
 import { wakeMessage as codexWake } from '../plugins/codex/scripts/waker.js';
 import { RENEW_LINE } from '../plugins/claude-code/lib/plugin.js';
@@ -23,39 +28,47 @@ const skillOf = (harness) => `plugins/${harness}/skills/heyfleet/SKILL.md`;
 
 const blank = (text) => text.replace(/[^\n]/g, ' ');
 
+const SPAN = /(?<!`)(`+)(?!`)(?:(?!\n[ \t>]*\n)[\s\S])*?(?<!`)\1(?!`)/g; // a code span, also over a line end
 // What a program reads or a person types, in the order in which it is taken out
-// of the prose. The name in it must be lower case.
+// of the prose. The name in it must be lower case; in a span only in a TYPED_SHAPE.
 const TYPED = [
   /(?<=^---\n(?:.*\n)*?)name: .*/, // the front matter of a skill
   /^[ \t>]*(`{3,}|~{3,})[^\n]*\n[\s\S]*?^[ \t>]*\1[`~]*[ \t]*$/gm, // a code block
-  /(?<!`)(`+)(?!`)(?:(?!\n[ \t>]*\n)[\s\S])*?(?<!`)\1(?!`)/g, // a code span, also over a line end
+  SPAN,
   /\[heyfleet (?:notice|report)(?![^\]\n]*\]\()/gi, // the start of a notice or a report, but no link
   /(?<=\])\([^()\s]*\)/g, // the target of a link
   /https?:\/\/[^\s<>()"'`]+/g,
   /[\w~.@/-]*[@/.]heyfleet(?!\w)[\w@/-]*|(?<![\w-])heyfleet[@/][\w.-]+/gi, // a path, a package, heyfleet@heyfleet
+  /\w*[\p{L}\d]_+heyfleet\w*|heyfleet_+[\p{L}\d]\w*/giu, // mcp__heyfleet__whoami, but not _Heyfleet_ in italics
   /(?<![\w-])heyfleet-orca(?!\w)/gi, // the tool server in Orca
   /(?<=["“])heyfleet:(?= (?:N|\d+) unread|["”])/gi, // the start of a line that the plugins write into a chat
 ];
-// Right in both forms: the field that holds the display name, and what Orca's
-// status bar shows, which is not the matter of this test.
-const EITHER = /displayName\W{1,5}Heyfleet|[Hh]eyfleet: Google login/g;
+const COMMANDS = [...read('core/cli.js').matchAll(/^ {2}heyfleet (\w+)/gm)].map((m) => m[1]); // from its usage text
+const TYPED_SHAPE = new RegExp([
+  String.raw`(?<=[@/.:_-])heyfleet`, // joined to what stands before it
+  String.raw`heyfleet(?=[@/_-]|\.[\p{L}\d]|:(?!\s))`, // or behind it; "Heyfleet: " can be a title that an app shows
+  String.raw`heyfleet(?=:\s+\S+\s+unread)`, // but not in the line that the plugins write into a chat
+  String.raw`(?<=\[)heyfleet(?=[\s>]+(?:notice|report))`,
+  String.raw`heyfleet(?=[\s>]+(?:${COMMANDS.join('|')})(?![\p{L}\d]))`,
+].join('|'), 'giu');
 
 // The names in the wrong form: { index, name, want }.
 function wrongNames(text) {
   let prose = text.replace(/<!--[\s\S]*?-->/g, blank);
-  const typed = [];
+  const wrong = [];
   for (const pattern of TYPED) {
     prose = prose.replace(pattern, (match, ...args) => {
-      typed.push({ index: args.find((arg) => typeof arg === 'number'), text: match.replace(EITHER, blank) });
+      const start = args.find((arg) => typeof arg === 'number');
+      const shaped = new Set([...match.matchAll(TYPED_SHAPE)].map((m) => m.index));
+      for (const { 0: name, index } of match.matchAll(/heyfleet/gi)) {
+        const shown = pattern === SPAN && name === 'Heyfleet' && !shaped.has(index);
+        if (!shown && !['heyfleet', 'HEYFLEET'].includes(name)) wrong.push({ index: start + index, name, want: 'heyfleet' });
+      }
       return blank(match);
     });
   }
-  const wrong = [...prose.matchAll(/(?<!\w)heyfleet(?!\w)/gi)]
-    .filter((m) => m[0] !== 'Heyfleet').map((m) => ({ index: m.index, name: m[0], want: 'Heyfleet' }));
-  for (const part of typed) {
-    for (const m of part.text.matchAll(/heyfleet/gi)) {
-      if (!['heyfleet', 'HEYFLEET'].includes(m[0])) wrong.push({ index: part.index + m.index, name: m[0], want: 'heyfleet' });
-    }
+  for (const { 0: name, index } of prose.matchAll(/(?<![\p{L}\d])heyfleet(?![\p{L}\d])/giu)) {
+    if (name !== 'Heyfleet') wrong.push({ index, name, want: 'Heyfleet, or put it in a code span' });
   }
   return wrong.sort((a, b) => a.index - b.index);
 }
@@ -69,15 +82,15 @@ function descriptionsOf(text) {
   return out;
 }
 
-function report(file) {
-  const text = file.endsWith('.json') ? descriptionsOf(read(file)) : read(file);
+function report(where, text) {
   return wrongNames(text).map(({ index, name, want }) => {
     const around = text.slice(Math.max(0, index - 40), index + 50).replace(/\s+/g, ' ').trim();
-    return `${file}:${text.slice(0, index).split('\n').length}: ${name}, not ${want}: … ${around} …`;
+    return `${where}:${text.slice(0, index).split('\n').length}: ${name}: write ${want}: … ${around} …`;
   });
 }
+const none = (found) => assert.equal(found.length, 0, `${found.length} found:\n${found.join('\n')}\n`);
 
-const PAGES = ['README.md', 'PRIVACY.md', 'docs/agent-setup.md', ...HARNESSES.flatMap((harness) => [`plugins/${harness}/README.md`, skillOf(harness)])];
+const PAGES = ['README.md', 'PRIVACY.md', 'docs/agent-setup.md', 'core/README.md', ...HARNESSES.flatMap((harness) => [`plugins/${harness}/README.md`, skillOf(harness)])];
 
 // Every JSON file with a description, but those of the Orca plugin itself, which
 // change on their own.
@@ -91,8 +104,7 @@ function manifests() {
 
 for (const file of PAGES) {
   test(`product name: ${file} writes Heyfleet for people and heyfleet for programs`, () => {
-    const found = report(file);
-    assert.equal(found.length, 0, `${found.length} found:\n${found.join('\n')}\n`);
+    none(report(file, read(file)));
   });
 }
 
@@ -102,8 +114,25 @@ test('product name: the descriptions in the manifests write Heyfleet for people'
     'plugins/claude-code/.claude-plugin/plugin.json', 'plugins/codex/plugin.json', 'plugins/copilot/plugin.json', 'plugins/antigravity/plugin.json']) {
     assert.ok(files.includes(file), `${file} is searched`);
   }
-  const found = files.flatMap(report);
-  assert.equal(found.length, 0, `${found.length} found:\n${found.join('\n')}\n`);
+  none(files.flatMap((file) => report(file, descriptionsOf(read(file)))));
+});
+
+// Each app shows these in its list of tools.
+test('product name: the descriptions of the tools, in core and as the Orca tool server lists them, write Heyfleet for people', async (t) => {
+  const { input, output } = mcpStreams();
+  const client = mcpClient(input, output);
+  const server = await startOrcaToolServer({ home: scratch(t, 'product-name-').dir, env: {}, orca: async () => ({ ok: false }), input, output });
+  let listed;
+  try {
+    await client.initialize();
+    listed = (await client.request('tools/list')).result.tools;
+  } finally {
+    client.end();
+    await server.closed;
+  }
+  const lists = { 'core/tool-server.js': TOOL_DEFINITIONS, 'plugins/orca/bin/server.js': listed };
+  none(Object.entries(lists).flatMap(([file, tools]) => tools.flatMap(({ name, description }) => report(`${file}, ${name}`, description))));
+  for (const [file, tools] of Object.entries(lists)) assert.match(tools.find(({ name }) => name === 'whoami').description, /\bHeyfleet\b/, `${file}: whoami names the product`);
 });
 
 test('product name: the search tells a name that people read from one that programs read', () => {
@@ -113,19 +142,24 @@ test('product name: the search tells a name that people read from one that progr
     '> Send a heyfleet notice to sam/macbook/codex/shop.', '"Read your heyfleet inbox."', '[heyfleet plugin for Orca](../orca/README.md)',
     '[a heyfleet notice](#x)', '[heyfleet notice](#x)', 'the HeyFleet app', 'HEYFLEET is here', '`a` heyfleet `b`', '```sh\nx\n```\nheyfleet\n```sh\ny\n```',
     '---\nname: heyfleet\ndescription: Send heyfleet notices\n---\n', 'an open ` tick\n\nheyfleet `x`',
+    '_heyfleet_', 'the hook heyfleet-hint', 'the file heyfleet.log', '`HeyFleet`',
   ]) assert.equal(names(text).length, 1, `one wrong name: ${text}`);
   for (const text of [
-    'Run `Heyfleet doctor`.', '```sh\nHeyfleet doctor\n```', '1. Do:\n   ```sh\n   Heyfleet doctor\n   ```', '``Added plugin `Heyfleet` ``', '`[Heyfleet\nnotice`',
+    'Run `Heyfleet doctor`.', '```sh\nHeyfleet doctor\n```', '1. Do:\n   ```sh\n   Heyfleet doctor\n   ```', '`[Heyfleet\nnotice`',
+    '`Heyfleet\nsetup --harness codex`', '`~/.Heyfleet`', '`@skillguild/Heyfleet`', '`Heyfleet@heyfleet`', '`Heyfleet-orca`', '`Heyfleet.log`', '`Heyfleet:`',
+    '`Heyfleet: 2 unread for shop`', '`Heyfleet: N unread for <name>`', '`mcp__Heyfleet__whoami`', 'mcp__Heyfleet__whoami', 'Heyfleet_heyfleet',
     '[a](plugins/Heyfleet/a.md)', 'https://github.com/skillguild-ai/Heyfleet', '~/.Heyfleet', 'Heyfleet@heyfleet', '@skillguild/Heyfleet',
     '"Heyfleet: N unread for <name>"', '"[Heyfleet notice"', '---\nname: Heyfleet\ndescription: x\n---\n',
   ]) assert.deepEqual(names(text), ['Heyfleet'], `a capital where a program reads: ${text}`);
   for (const text of [
     '# Heyfleet for Codex', 'Send a Heyfleet notice, by Heyfleet.', "Heyfleet's files", '**Heyfleet:** first', 'Run `heyfleet doctor`.', '```sh\nheyfleet doctor\n```',
+    '`Heyfleet`', '`Set up Heyfleet`', '`Set up Heyfleet.`', '`Heyfleet: Google login`', '``Added plugin `Heyfleet` ``', '_Heyfleet_', 'mcp__heyfleet__whoami',
     '``Added plugin `heyfleet` ``', '`[heyfleet notice —\nfrom sam`', '[Heyfleet](plugins/heyfleet/a.md#heyfleet)', 'See https://github.com/skillguild-ai/heyfleet.',
     'in ~/.heyfleet, @skillguild/heyfleet, heyfleet@heyfleet, local.heyfleet and heyfleet-orca', '`$HEYFLEET_ROOT`',
     'when you see "heyfleet: N unread for <name>"', 'headed \\"[heyfleet notice\\" or "[heyfleet report"', '`displayName: "Heyfleet"`',
     '---\nname: heyfleet\ndescription: Send Heyfleet notices\n---\n',
   ]) assert.deepEqual(names(text), [], `nothing wrong: ${text}`);
+  assert.deepEqual(report('a.md', 'One.\nThe file heyfleet.log'), ['a.md:2: heyfleet: write Heyfleet, or put it in a code span: … One. The file heyfleet.log …']);
   assert.equal(descriptionsOf('{\n"name": "heyfleet",\n"shortDescription": "a \\"b\\" heyfleet" }').trim(), 'a \\"b\\" heyfleet');
 });
 

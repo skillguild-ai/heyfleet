@@ -53,7 +53,7 @@ export const TOOL_DEFINITIONS = [
   {
     name: 'whoami',
     description:
-      'Your heyfleet address, this identity\'s friend code and Google account, and this chat\'s identity. ' +
+      'Your Heyfleet address, this identity\'s friend code and Google account, and this chat\'s identity. ' +
       'A persistent chat calls it once with its name (and a chat name, default home) to receive notices; ' +
       'that is set once. A temporary chat never sets one. Others add you with the whole friend code.',
     inputSchema: {
