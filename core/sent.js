@@ -14,6 +14,7 @@
 // wire is stored under the kind it was signed with, and no such kind exists
 // there (core/wire.js), so no message from outside can be a report.
 
+import { currentFallback, routeChat, HOME } from './chats.js';
 import { pinnedAddress, idText } from './friends.js';
 import { MAX_LIFETIME_MS } from './wire.js';
 
@@ -62,15 +63,56 @@ export function neverOut(store, { messageId }) {
   store.db.prepare('UPDATE sent SET due = NULL WHERE message_id = ?').run(messageId);
 }
 
-// What `send` says about it, or null: not listed, or settled already.
-export function toldWhenUnread(store, payload) {
-  const row = store.db.prepare('SELECT * FROM sent WHERE message_id = ?').get(payload.messageId);
-  if (row?.state !== 'waiting') return null;
+// Why this notice can never go out again, or null. A removal ends the notices
+// written before it for good, also after a new add. It marked their rows
+// (removeFriend in core/friends.js). Any row with this message id counts, so a
+// row that a retry queues while the removal happens is covered by the older one.
+export function neverAgain(store, { messageId, expires }, now) {
+  if (now >= expires) return 'it has expired, so it does not go out any more';
+  const removed = store.db
+    .prepare(
+      `SELECT 1 FROM outbox WHERE kind = 'notice' AND json_extract(payload, '$.messageId') = ?
+         AND json_extract(payload, '$.receiverRemoved') = 1 LIMIT 1`,
+    )
+    .get(messageId);
+  return removed ? 'its receiver was removed as a friend after it was written, so it does not go out any more' : null;
+}
+
+export const wasRead = (store, { messageId }) =>
+  store.db.prepare(`SELECT 1 FROM sent WHERE message_id = ? AND state = 'read'`).get(messageId) !== undefined;
+
+const NOT_TOLD = 'so you are not told if nobody reads';
+
+// What `send` says about it, as it stands now: a retry can come long after the
+// notice went out. null for a notice for information. The chat named is the
+// one that the routing picks now, as it does for the report.
+export function toldWhenUnread(store, payload, { fallback, now }) {
+  if (payload.fyi === true) return null;
+  const row = store.db
+    .prepare('SELECT s.*, f.state AS friend, f.reports_reading FROM sent s LEFT JOIN friends f ON f.id = s.to_id WHERE s.message_id = ?')
+    .get(payload.messageId);
+  if (row?.state === 'read') return 'The receiver has reported reading this notice.';
+  const over = row?.state === 'reported' || now >= (row?.due ?? Infinity);
+  const when = row?.due !== payload.expires ? 'within 30 minutes' : over ? 'before it expired' : 'before it expires';
+  if (row?.state === 'reported') return `heyfleet has already reported that nobody read it ${when}; no second report comes.`;
+  // Not listed: its receiver was removed since, or an older version sent it.
+  if (row?.friend !== 'friend') return 'You are not told if nobody reads it; silence says nothing.';
   if (row.due === null) {
-    return 'This receiver has not reported reading a notice so far, so you are not told if nobody reads this one; silence says nothing.';
+    return row.reports_reading === 1
+      ? `This receiver first reported reading a notice after the first try of this one, ${NOT_TOLD} it; silence says nothing.`
+      : `This receiver has not reported reading a notice so far, ${NOT_TOLD} this one; silence says nothing.`;
   }
-  const when = row.due === payload.expires ? 'before it expires' : 'within 30 minutes';
-  return `If nobody reads it ${when}, heyfleet tells ${row.tell_bot}/${row.tell_chat || 'home'} here.`;
+  const unread = `nobody ${over ? 'read' : 'reads'} it ${when}`;
+  const fallbackName = currentFallback(fallback);
+  const pairs = {
+    named: `${row.tell_bot}/${row.tell_chat || HOME}`,
+    home: `${row.tell_bot}/${HOME}`,
+    fallback: `${fallbackName}/${HOME}`,
+  };
+  // The pair comes from the routing's own answer: the chat may be gone by now.
+  const { via } = routeChat(store, { bot: row.tell_bot, chat: row.tell_chat, fallback: fallbackName });
+  if (via !== null) return `If ${unread}, heyfleet tells ${pairs[via]} here.`;
+  return `No chat here can be told now if ${unread}: none holds ${[...new Set(Object.values(pairs))].join(' or ')}.`;
 }
 
 // A verified `read` of the friend `from` for the notice `messageId`. True when
@@ -90,13 +132,18 @@ function reportText(store, { to_id: toId, due }, { toBot, toChat, body, created,
   const words = [...body.trim().replace(/\s+/g, ' ')];
   const excerpt = words.slice(0, EXCERPT).join('') + (words.length > EXCERPT ? '…' : '');
   const when = due === expires ? 'before it expired' : 'within 30 minutes';
-  const next =
+  // Two reasons, and nothing here can tell which one holds: a receiver that
+  // refuses a notice drops it without a word.
+  const closed = 'The app there may be closed or its chat busy';
+  const refused = 'that side does not take your notices, for example because it removed you or has not confirmed your new keys';
+  const why =
     now < expires
-      ? `The notice still waits there until ${localTime(expires)}, so sending it again does not help.`
-      : 'The notice has expired and is no longer delivered.';
+      ? `${closed}: then the notice waits there until ${localTime(expires)}, and sending it again does not help. ` +
+        `Or ${refused}: then it was dropped, and a new one arrives only once that is settled.`
+      : `${closed}, or ${refused}. The notice has expired and is no longer delivered.`;
   return (
     `Your notice to ${address}, sent ${localTime(created)}, was not read ${when}, as far as heyfleet knows: "${excerpt}"\n` +
-    `The app there may be closed, or its chat may be busy. ${next} Tell your user, or take another way.`
+    `${why} Tell your user, or take another way.`
   );
 }
 

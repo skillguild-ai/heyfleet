@@ -16,6 +16,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { openStore } from '../../core/store.js';
 import * as storeModule from '../../core/store.js';
+import { idText, removeFriend } from '../../core/friends.js';
 import { DatabaseSync } from 'node:sqlite';
 import { scratch } from './helpers/procs.js';
 import { MAIN_SCHEMA } from './helpers/main-schema.js';
@@ -620,7 +621,23 @@ test('openStore on a store of 0.3.0 adds the table sent and friends.reports_read
   assert.equal(after.friends.length, 1);
   assert.equal(after.friends[0].reports_reading, 0, 'a friend from before has reported nothing yet');
   delete after.friends[0].reports_reading;
+  // 2026-12-22: outbox may get columns of its own; what 0.3.0 wrote stays.
+  after.outbox = after.outbox.map((row, i) => Object.fromEntries(Object.keys(before.outbox[i] ?? row).map((key) => [key, row[key]])));
   assert.deepEqual(after, before);
+});
+
+test('a friend can be removed on a store upgraded from 0.3.0, with a notice of 0.3.0 to that friend in the outbox', (t) => {
+  const s = scratch(t);
+  const file = store030(s);
+  const peerId = Buffer.alloc(16, 7);
+  const old = new DatabaseSync(file);
+  old.prepare("INSERT INTO friends (id, code, state, owner_added_at) VALUES (?, 'CODE-Z', 'friend', 5)").run(idText(peerId));
+  old.prepare("INSERT INTO outbox (request_id, kind, payload, status, created) VALUES ('r9', 'notice', ?, 'pending', 7)").run(JSON.stringify({ messageId: 'bb', to: peerId.toString('hex') }));
+  old.close();
+  const store = openStore(file);
+  s.onCleanup(() => store.close());
+  assert.deepEqual(removeFriend(store, { peerId, now: 9 }), { outcome: 'removed' });
+  assert.equal(store.db.prepare('SELECT state FROM friends WHERE id = ?').get(idText(peerId)).state, 'removed');
 });
 
 test('opening a store upgraded from 0.3.0 again changes nothing', (t) => {

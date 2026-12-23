@@ -29,7 +29,7 @@ import { verifyBoth } from '../../core/signature.js';
 import { getFriend, isFriend, keptHellos, removeFriend } from '../../core/friends.js';
 import * as receive from '../../core/receive.js';
 import {
-  A, B, C, B2, T0, NOW, MINUTE, HOUR, DAY, WEEK, HEX32,
+  A, B, C, B2, T0, NOW, SECOND, MINUTE, HOUR, DAY, WEEK, HEX32,
   ACCOUNT_A, ACCOUNT_B, ACCOUNT_C, certs, hex, mid, req, codeRaw,
   makeToken, setup, takeOver, loseAndRetake, fakePubSub, leaseLost,
 } from './helpers/messages.js';
@@ -394,9 +394,10 @@ for (const [what, arrange] of [
   ['added but not a friend yet', (ctx) => { putCard(ctx.store, B); addOn(ctx.store, A, B); }],
   ['a friend with no card stored', (ctx) => befriendOn(ctx.store, A, B, { card: false })],
   ['a friend whose stored card has another code', (ctx) => { putCard(ctx.store, B2); befriendOn(ctx.store, A, B, { card: false }); }],
-  ['a removed friend', async (ctx) => {
+  // 2026-12-22: such a notice is in no outbox, so the removal ended nothing. One
+  // that was in the outbox has a reason of its own, in the next test.
+  ['a removed friend, with no row in the outbox,', (ctx) => {
     befriendOn(ctx.store, A, B);
-    const { removeFriend } = await import('../../core/friends.js');
     removeFriend(ctx.store, { peerId: B.id, now: T0 });
   }],
 ]) {
@@ -419,6 +420,28 @@ for (const [what, arrange] of [
     });
   });
 }
+
+// A notice in the outbox, as send leaves it, for a test of the handler alone.
+function rowInOutbox(ctx, over = {}) {
+  const row = noticeRow(over);
+  return { ...row, requestId: enqueue(ctx.store, { kind: 'notice', payload: row.payload, now: NOW }) };
+}
+
+// 2026-12-22: this said "not friends yet", as if a new add could still send it.
+// Only the order in the store counts, not the time of the removal.
+const REMOVED_SINCE = 'its receiver was removed as a friend after it was written, so it does not go out any more';
+test('createPublisher: a notice that was in the outbox when its receiver was removed is not sent and never will be', T, async (t) => {
+  for (const at of [T0 - HOUR, T0, T0 + SECOND]) {
+    const ctx = sender(t);
+    const row = rowInOutbox(ctx);
+    removeFriend(ctx.store, { peerId: B.id, now: at });
+    const pubsub = pubsubStub();
+    const result = await publisher(ctx, { pubsub })(row);
+    assert.deepEqual(result, { status: 'not-sent', reason: REMOVED_SINCE, messageId: hex(mid(7)) });
+    assert.equal(pubsub.calls.length, 0, 'nothing published');
+    assert.equal(lineFor(ctx.store, hex(mid(7))).result, `not sent: ${REMOVED_SINCE}`);
+  }
+});
 
 function networkError(code) {
   const e = new PubSubError('NETWORK', `publish messages: request failed (${code ?? 'error'})`);
@@ -965,13 +988,16 @@ test('an add cancelled after the drain picked it, before its handler ran, adds n
 
 // ------------------------------------------------------------ removal while the token is fetched
 
-test('a friend removed while the ID token is pending: nothing published, not friends yet', T, async (t) => {
+// 2026-12-22: the notice was written before the removal, so the reason is that it
+// does not go out any more; it was "not friends yet".
+test('a friend removed while the ID token is pending: nothing published, and the notice does not go out any more', T, async (t) => {
   const ctx = sender(t);
   const pubsub = pubsubStub();
+  const row = rowInOutbox(ctx); // a removal ends what the outbox holds
   const tokens = tokensStub({ during: () => { removeFriend(ctx.store, { peerId: B.id, now: NOW }); } });
-  const result = await publisher(ctx, { pubsub, tokens, account: OWNER, robot: ROBOT })(noticeRow());
+  const result = await publisher(ctx, { pubsub, tokens, account: OWNER, robot: ROBOT })(row);
   assert.equal(tokens.calls.length, 1, 'set-up: the token was asked for');
-  assert.deepEqual(result, { status: 'not-sent', reason: 'not friends yet', messageId: hex(mid(7)) });
+  assert.deepEqual(result, { status: 'not-sent', reason: REMOVED_SINCE, messageId: hex(mid(7)) });
   assert.equal(pubsub.calls.length, 0, 'nothing published');
 });
 

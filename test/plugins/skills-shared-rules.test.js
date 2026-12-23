@@ -192,6 +192,40 @@ const SHARED_RULES = [
     },
   },
   {
+    // From 2026-12-22: the skills said flatly that sending again does not help.
+    // That is wrong when the other side dropped the notice.
+    name: 'sending-again-after-a-report',
+    check(harness, body) {
+      const ctx = `[${harness} / sending-again-after-a-report]`;
+      const item = blocks(body).find((b) => b.includes('[heyfleet report') && /\b30[\s-]+minutes?\b/i.test(b));
+      assert.ok(item, `${ctx} must have the item on the report`);
+      const said = sentencesAndLines(item);
+      const flat = said.filter(
+        (s) =>
+          /\b(?:again|resend\w*)\b[^.\n]{0,60}\b(?:not|never|no|n't)\b[^.\n]{0,20}\b(?:help|use|point)\w*/i.test(s) &&
+          !/\b(?:if|when|while|then|may|might|can|could|case|as\s+long\s+as|unless)\b/i.test(s),
+      );
+      assert.deepEqual(flat, [], `${ctx} must not say with no condition that sending again does not help`);
+      assert.match(
+        item,
+        /\b(?:may|might|can|could|if|either)\b[^.\n]{0,80}\bwait(?:s|ing)?\b|\bwait(?:s|ing)?\b[^.\n]{0,40}\b(?:perhaps|maybe)\b/i,
+        `${ctx} the notice may still wait there`,
+      );
+      assert.match(item, /\bremov\w*\b/i, `${ctx} or the other side removed this one`);
+      assert.match(
+        item,
+        /\bconfirm\w*\b[^.\n]{0,40}\bkeys?\b|\bkeys?\b[^.\n]{0,40}\bconfirm\w*/i,
+        `${ctx} or it has not confirmed the new keys`,
+      );
+      assert.match(item, /\b(?:drop\w*|refus\w*|discard\w*|thrown\s+away)\b/i, `${ctx} then the notice was dropped`);
+      assert.match(
+        item,
+        /\b(?:once|after|until|when|before)\b[^.\n]{0,60}\b(?:settled|sorted|solved|cleared|confirm\w*|add(?:s|ed)?|friends?)\b/i,
+        `${ctx} and a new one arrives only once that is settled`,
+      );
+    },
+  },
+  {
     name: 'no-thank-you-replies',
     check(harness, body) {
       const ctx = `[${harness} / no-thank-you-replies]`;

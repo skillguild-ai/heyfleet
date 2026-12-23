@@ -8,7 +8,7 @@ import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { B, C, NOW, MINUTE, ADDRESS } from './helpers/messages.js';
 import {
-  KB_HOME, KB_REVIEW, world, readOf, sentRow, sentRows, NO_CLEAR_ANSWER, REFUSED_BY_GOOGLE,
+  KB_HOME, KB_REVIEW, QA_HOME, QA_REVIEW, world, readOf, sentRow, sentRows, NO_CLEAR_ANSWER, REFUSED_BY_GOOGLE,
 } from './helpers/read-report.js';
 
 const T = { timeout: 30_000 };
@@ -27,8 +27,10 @@ test('The receiver reports what it reads: send says that heyfleet tells the chat
   }
 });
 
+// 2026-12-22: send names only a chat that is there, so each name of this test is
+// held by a chat now. What it says when nobody holds one: sender-truth.test.js.
 test('send names the chat of reply_to when that is in this app, else the home of the name that sends', T, async (t) => {
-  const w = await world(t, { holds: [[KB_REVIEW, 'kb', 'review']] });
+  const w = await world(t, { holds: [[KB_HOME, 'kb'], [KB_REVIEW, 'kb', 'review'], [QA_HOME, 'qa'], [QA_REVIEW, 'qa', 'review']] });
   for (const [reply, name] of [
     [`${HERE}/qa/review`, 'qa/review'],
     [`${HERE}/qa`, 'qa/home'],
@@ -82,21 +84,25 @@ test('a retry that goes out less than 30 minutes before the end: send speaks of 
   assert.equal(again.text, answer(TOLD_AT_END('kb/home'), messageId));
 });
 
-test('a retry of a published notice says the same again; once it was read, the line is gone', T, async (t) => {
+// 2026-12-22: the line was gone once the notice was read, and the sender could
+// not know why. Every answer without fyi has the line now.
+test('a retry of a published notice says the same again; once it was read, the line says that', T, async (t) => {
   const w = await world(t);
   const first = await w.send();
   assert.equal(first.text, answer(TOLD('kb/home'), first.messageId), 'set-up');
   assert.equal((await w.send({ retry: first.messageId })).text, first.text);
   await w.receive([readOf(first.messageId)]);
-  assert.equal((await w.send({ retry: first.messageId })).text, answer(null, first.messageId));
+  assert.equal((await w.send({ retry: first.messageId })).text, answer('The receiver has reported reading this notice.', first.messageId));
 });
 
-test('a retry of a notice that was reported has no such line', T, async (t) => {
+// 2026-12-22: it had no line; now it says that the report came, for the same reason.
+test('a retry of a notice that was reported says so, and that no second report comes', T, async (t) => {
   const w = await world(t);
   const { messageId } = await w.send();
   await w.run([{ at: NOW + 20 * MINUTE }, { at: NOW + 31 * MINUTE }]);
   assert.equal(w.reports().length, 1, 'set-up: reported');
-  assert.equal((await w.send({ retry: messageId })).text, answer(null, messageId));
+  assert.equal((await w.send({ retry: messageId })).text,
+    answer('heyfleet has already reported that nobody read it within 30 minutes; no second report comes.', messageId));
 });
 
 test('"outcome unknown" and "not sent" keep their texts, with no line about being told', T, async (t) => {

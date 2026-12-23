@@ -11,6 +11,8 @@
 //   a retry reuses the row's message id, so the receiver drops a repeat.
 //   The one exception: the messages topic changed before the request went
 //   out, so nothing was sent and the row waits for the next round.
+//   A notice past its end, or written before its receiver was removed, never
+//   goes out any more (noticePin).
 // - hello and accept (queued by core/friends.js): the message id comes from
 //   the request id (messageIdFor), so a retry after a failure or a take-over
 //   is the same message. Without the peer's current card, or when the publish
@@ -41,7 +43,7 @@ import { LEASE_LOST } from './lease.js';
 import { DEFER, inCommit } from './outbox.js';
 import { pin, bindPubSub } from './pinned.js';
 import { recordAttempt, attemptCount } from './notices.js';
-import { neverOut, wentOut } from './sent.js';
+import { neverAgain, neverOut, wentOut } from './sent.js';
 import { MESSAGES_TOPIC } from './pubsub.js';
 
 export { MESSAGES_TOPIC };
@@ -241,7 +243,7 @@ export function createPublisher({
         }
         if (now !== targetTopic) throw new TopicChanged();
       };
-      const guard = () => {
+      const stillGood = () => {
         if (resolvePin) {
           const current = resolvePin();
           if (current.refusal) throw new NotWanted(current.refusal);
@@ -252,24 +254,29 @@ export function createPublisher({
           const refused = refusal();
           if (refused) throw new NotWanted(refused);
         }
+        sameTopic();
+      };
+      const guard = () => {
         if (track) {
-          // The topic is compared once the write lock is held, in the same
-          // transaction as the attempt: a change while this waited for the
-          // lock rolls back and records nothing. If the wait for the lock
-          // gave up, nothing went out either; a changed topic then defers.
+          // Friend, end, keys and topic are looked at once the write lock is
+          // held, in the same transaction as the attempt: a change while this
+          // waited for the lock rolls back and records nothing. If the wait
+          // for the lock gave up, nothing went out either; a changed topic
+          // then defers.
           try {
             commit(stillMine, (s) => {
-              sameTopic();
+              stillGood();
               // The first attempt that may be out starts the time to be read.
               if (mayBeOut(track.messageId) === 0) wentOut(s, track, clock());
               recordAttempt(s, { messageId: track.messageId, channel: ATTEMPTED });
             });
           } catch (error) {
-            if (!(error instanceof TopicChanged) && error?.code !== LEASE_LOST) sameTopic();
+            const decided = error instanceof NotWanted || error instanceof PinChanged || error instanceof TopicChanged;
+            if (!decided && error?.code !== LEASE_LOST) sameTopic();
             throw error;
           }
         } else {
-          sameTopic();
+          stillGood();
         }
         reached = true;
       };
@@ -310,9 +317,11 @@ export function createPublisher({
     return { code: friend.code, keys };
   }
 
-  // Why a notice to this peer cannot go now, or null.
-  function noticeRefusal(to) {
-    return friendPin(to) ? null : { status: 'not-sent', reason: 'not friends yet' };
+  // The pin of a notice (resolvePin), or why it cannot go now.
+  function noticePin(to, payload) {
+    const never = neverAgain(store, payload, clock());
+    const pin = never ? null : friendPin(to);
+    return pin ?? { refusal: { status: 'not-sent', reason: never ?? 'not friends yet' } };
   }
 
   // The attempts so far that may have reached Google.
@@ -332,7 +341,7 @@ export function createPublisher({
     // v1: a row an older build wrote has no reply-to; none is inferred for it.
     const early = typeof payload.replyTo !== 'string'
       ? { status: 'not-sent', reason: 'no reply-to (written by an older build)' }
-      : noticeRefusal(to);
+      : noticePin(to, payload).refusal;
     if (early) {
       const result = settled(messageId, early);
       const entry = { messageId, kind: 'notice', to, token: null, result };
@@ -364,7 +373,7 @@ export function createPublisher({
         wake: payload.fyi !== true,
         body: payload.body,
       },
-      resolvePin: () => friendPin(to) ?? { refusal: { status: 'not-sent', reason: 'not friends yet' } },
+      resolvePin: () => noticePin(to, payload),
       track: payload,
     });
     if (raw.status === 'deferred') return DEFER;

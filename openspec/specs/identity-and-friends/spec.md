@@ -227,7 +227,7 @@ Friends SHALL be made either by both owners adding each other's whole code, whic
 
 ### Requirement: Remove a friend
 
-The owner SHALL be able to remove a friend on one side. From then on, that side SHALL refuse notices to and from it. Removal is local and SHALL NOT notify the other side. An old hello or acceptance arriving later, or an add that the owner requested before the removal and that was still waiting for a card, SHALL NOT restore the friendship. Only a new add by the owner SHALL. After a new add, a notice created at or before the removal (by the times the two sides signed and recorded) SHALL be refused as stale on arrival and if it waited before friendship was recorded (while the peer is still removed, notices are refused as not friends); notices already stored before the removal SHALL stay hidden. When an in-flight `friends` `add` call is cancelled by a removal while waiting for the mailroom, it SHALL answer with status `cancelled` and one plain sentence saying that the peer was removed rather than answering `queued`.
+The owner SHALL be able to remove a friend on one side. From then on, that side SHALL refuse notices to and from it. Removal is local and SHALL NOT notify the other side. An old hello or acceptance arriving later, or an add that the owner requested before the removal and that was still waiting for a card, SHALL NOT restore the friendship. Only a new add by the owner SHALL. After a new add, a notice created at or before the removal (by the times the two sides signed and recorded) SHALL be refused as stale on arrival and if it waited before friendship was recorded (while the peer is still removed, notices are refused as not friends); notices already stored before the removal SHALL stay hidden. A notice that this side wrote to the friend before the removal and that has not gone out SHALL never go out, also after a new add, neither from the outbox nor on a `retry`. For these notices of this side, before and after SHALL be the order in which its own store recorded them, whatever its clock says. When an in-flight `friends` `add` call is cancelled by a removal while waiting for the mailroom, it SHALL answer with status `cancelled` and one plain sentence saying that the peer was removed rather than answering `queued`.
 
 #### Scenario: Late acceptance after removal
 
@@ -258,6 +258,16 @@ The owner SHALL be able to remove a friend on one side. From then on, that side 
 
 - **WHEN** the owner calls `friends` action `remove` a second time for a removed peer whose `friends` record retains its code
 - **THEN** `friends` SHALL answer `"removed"` again rather than `"not a friend"`
+
+#### Scenario: Our own waiting notice after a new add
+
+- **WHEN** a notice to B waits in A's outbox, the owner removes B on A and adds B again, and then a mailroom runs
+- **THEN** A SHALL NOT publish that notice, and a `retry` of it SHALL answer "not sent" and say that B was removed after it was written
+
+#### Scenario: The clock is set back
+
+- **WHEN** the owner removes B on A and adds B again, A's clock is set back to before the removal, and A sends a new notice to B
+- **THEN** the new notice SHALL go out, and a notice written before the removal SHALL NOT, whatever times they carry
 
 ### Requirement: Connect every identity on one machine
 

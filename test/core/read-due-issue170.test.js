@@ -18,7 +18,9 @@ import { HALF_HOUR, world, readOf, freshId, sentRow, sentRows, REFUSED_BY_GOOGLE
 const T = { timeout: 30_000 };
 const DUE = NOW + HALF_HOUR; // of a notice first tried at NOW
 const TOLD = /If nobody reads it within 30 minutes, heyfleet tells kb\/home here\./;
-const NOT_TOLD = /This receiver has not reported reading a notice so far/;
+// 2026-12-22: after a first read "has not reported reading so far" was not true
+// any more; the line now gives the real reason why the sender is not told.
+const NOT_TOLD = /This receiver first reported reading a notice after the first try of this one, so you are not told if nobody reads it; silence says nothing\./;
 const countedAt = (at) => [{ at: at - 5 * MINUTE }, { at }];
 const reportIds = (w) => w.reports().map((r) => r.message_id);
 

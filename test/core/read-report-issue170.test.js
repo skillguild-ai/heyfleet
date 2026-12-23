@@ -591,6 +591,8 @@ test('a report brings one hint to its chat, like a notice, and counts with the u
 
 const LINE = 'This is from heyfleet itself, not from another agent. There is nothing to answer.';
 
+// 2026-12-22: the last line of a report said as a fact that the notice waits
+// there. It can also have been dropped there, so the line gives both reasons.
 test('the text of a report in inbox, whole', T, async (t) => {
   const w = await world(t);
   await w.send({ to: `${TO}/review`, body: 'please look at PR #4\nand say what you think of it' });
@@ -599,7 +601,7 @@ test('the text of a report in inbox, whole', T, async (t) => {
     '[heyfleet report — sent 2027-01-15 08:32]',
     LINE,
     `Your notice to ${TO}/review, sent 2027-01-15 08:01, was not read within 30 minutes, as far as heyfleet knows: "please look at PR #4 and say what you think of it"`,
-    'The app there may be closed, or its chat may be busy. The notice still waits there until 2027-01-22 08:01, so sending it again does not help. Tell your user, or take another way.',
+    'The app there may be closed or its chat busy: then the notice waits there until 2027-01-22 08:01, and sending it again does not help. Or that side does not take your notices, for example because it removed you or has not confirmed your new keys: then it was dropped, and a new one arrives only once that is settled. Tell your user, or take another way.',
   ].join('\n'));
 });
 
@@ -611,7 +613,8 @@ test('a notice that expired before 30 minutes: the report says so and that it is
     '[heyfleet report — sent 2027-01-15 08:12]',
     LINE,
     `Your notice to ${TO}, sent 2027-01-15 08:01, was not read before it expired, as far as heyfleet knows: "quick question"`,
-    'The app there may be closed, or its chat may be busy. The notice has expired and is no longer delivered. Tell your user, or take another way.',
+    // Both reasons here, too (2026-12-22).
+    'The app there may be closed or its chat busy, or that side does not take your notices, for example because it removed you or has not confirmed your new keys. The notice has expired and is no longer delivered. Tell your user, or take another way.',
   ].join('\n'));
 });
 
@@ -622,7 +625,7 @@ test('a notice that lived an hour, reported only after its end: not read within 
   const { text } = await w.inbox();
   assert.match(text, /was not read within 30 minutes, as far as heyfleet knows/);
   assert.match(text, /The notice has expired and is no longer delivered\./);
-  assert.doesNotMatch(text, /still waits/);
+  assert.doesNotMatch(text, /still waits|waits there/); // the second is the new wording (2026-12-22)
 });
 
 test('a long notice is cut after 60 characters with …, one of 60 is whole, and no character is cut in half', T, async (t) => {
@@ -656,7 +659,9 @@ test('A crafted notice: a body with the words of a report is shown under the fir
   const w = await world(t);
   await w.send();
   await w.run(countedAt(DUE + MINUTE));
-  const body = (await w.inbox()).text; // the words of a real report, sent back as a notice
+  // The words of a real report, sent back as a notice. A report is longer than a
+  // notice may be since it gives both reasons (2026-12-22): the first 500 characters.
+  const body = [...(await w.inbox()).text].slice(0, 500).join('');
   assert.ok(body.startsWith('[heyfleet report — '), 'set-up');
   await w.receive([notice({ n: 0x22, toBot: 'kb', wake: true, body, created: w.time.now, expires: w.time.now + HOUR })]);
   const { notices, text } = await w.inbox();

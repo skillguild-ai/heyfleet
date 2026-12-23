@@ -30,7 +30,7 @@ import {
 } from './friends.js';
 import { enqueue, waitForResult } from './outbox.js';
 import { readInbox } from './notices.js';
-import { listSent, localTime, toldWhenUnread } from './sent.js';
+import { listSent, localTime, neverAgain, toldWhenUnread, wasRead } from './sent.js';
 import { inTransaction } from './store.js';
 import { loginProblem } from './login.js';
 import { chatIdentity, setChat, currentFallback, HOME } from './chats.js';
@@ -207,23 +207,20 @@ export function createTools({
     const addr = pinnedAddress(store, toId, { now }) ?? getCard(store, { id: toId }, { now })?.address;
     const harness = addr?.split('/')[2];
     const messageId = payload.messageId;
-    if (outcome.status === 'timeout') return unknown('still waiting for the mailroom', messageId);
-    const result = outcome.result ?? {};
+    let result = outcome.status === 'timeout' ? { reason: 'still waiting for the mailroom' } : outcome.result ?? {};
+    // The receiver's `read` proves that Google had it, whatever an attempt said.
+    if (wasRead(store, payload)) result = { status: 'published' };
     if (result.status === 'published') {
-      const lines = [`published; ${TOLD[harness] ?? TOLD_OTHER}`, toldWhenUnread(store, payload), `id: ${messageId}`];
+      const what = now >= payload.expires ? 'it has expired since then and is no longer delivered' : TOLD[harness] ?? TOLD_OTHER;
+      const lines = [`published; ${what}`, toldWhenUnread(store, payload, { fallback, now }), `id: ${messageId}`];
       return { status: 'published', messageId, text: lines.filter(Boolean).join('\n') };
     }
     if (result.status === 'not-sent') return notSent(result.reason, messageId);
-    return unknown(result.reason ?? 'the mailroom gave no result', messageId);
-  }
-
-  function unknown(reason, messageId) {
-    return {
-      status: 'unknown',
-      messageId,
-      reason,
-      text: `outcome unknown: ${reason}; send again with retry "${messageId}" to resend it with the same id`,
-    };
+    // No retry is advised for a notice that can never go out again.
+    const reason = result.reason ?? 'the mailroom gave no result';
+    const never = neverAgain(store, payload, now);
+    const next = never ? `${never}\nid: ${messageId}` : `send again with retry "${messageId}" to resend it with the same id`;
+    return { status: 'unknown', messageId, reason, text: `outcome unknown: ${reason}; ${next}` };
   }
 
   // All confirmed friends at an address prefix (by pinned address, falling
@@ -269,12 +266,16 @@ export function createTools({
         : undefined;
     if (!row) return notSent('no earlier send with that id');
     const payload = JSON.parse(row.payload);
+    const earlier = { status: 'done', result: JSON.parse(row.result ?? 'null') };
+    if (wasRead(store, payload)) return sendResult(payload, earlier);
     if (row.status === 'pending') {
       kick(row.request_id);
       return sendResult(payload, await wait(row.request_id));
     }
-    const earlier = JSON.parse(row.result ?? 'null');
-    if (earlier?.status === 'published') return sendResult(payload, { status: 'done', result: earlier });
+    if (earlier.result?.status === 'published') return sendResult(payload, earlier);
+    // Nothing is queued for a notice that can never go out.
+    const never = neverAgain(store, payload, clock());
+    if (never) return earlier.result?.status === 'not-sent' ? notSent(never, id) : sendResult(payload, earlier);
     return queueNotice(payload);
   }
 

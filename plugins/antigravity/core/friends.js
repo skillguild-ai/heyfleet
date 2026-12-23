@@ -352,6 +352,15 @@ export function removeFriend(store, { peerId, now = Date.now() } = {}) {
            AND json_extract(payload, '$.to') = ?`,
       )
       .run(JSON.stringify({ status: 'cancelled' }), hex(peerId));
+    // Our notices to it, sent or not, are marked: none may go out from here on,
+    // also after a new add (neverAgain in core/sent.js). A mark and not the
+    // time, because this store knows the order and a clock can be set back.
+    store.db
+      .prepare(
+        `UPDATE outbox SET payload = json_set(payload, '$.receiverRemoved', 1)
+         WHERE kind = 'notice' AND json_extract(payload, '$.to') = ?`,
+      )
+      .run(hex(peerId));
     return { outcome: 'removed' };
   });
 }
