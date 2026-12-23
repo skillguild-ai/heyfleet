@@ -195,8 +195,11 @@ test('log gets one string per line: a wake that fails, and an error of the mailr
   let fail = true;
   const broken = w.google.client('broken', { pull: () => (fail ? new Error('the network is down') : null) });
   const second = await start(t, w.home, w.google, { pubsub: broken, log });
-  await waitFor(() => calls.some(([line]) => String(line).includes('the network is down')), { timeoutMs: LONG, what: 'the error in the log' });
-  assert.ok(calls.every((args) => args.length === 1 && typeof args[0] === 'string' && !args[0].trim().includes('\n')), JSON.stringify(calls));
+  await waitFor(() => calls.length > 0, { timeoutMs: LONG, what: 'the error in the log' });
+  // Its kind only: the text of an unknown error can hold a secret.
+  const line = 'heyfleet Copilot mailroom: the mailroom has a problem: Error. If notices do not arrive, run heyfleet doctor --harness copilot';
+  await waitFor(() => broken.pulls > 3, { timeoutMs: LONG, what: 'more pulls that fail' });
+  assert.deepEqual(calls, [[line]], 'one line, however often it fails');
   assert.equal(second.isClosed(), false, 'an error of Google ends nothing');
   fail = false;
   const pulls = broken.pulls;

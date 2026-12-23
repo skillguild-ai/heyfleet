@@ -94,9 +94,10 @@ test('no report within 105 seconds of the start of the loop: an empty pull at 10
 
 // Each of these holds the report back for 60 seconds of its own, which end
 // before the 105 seconds after the start do: the longer time decides.
-for (const [what, step, keys] of [
-  ['a pull that fails', () => ({ give: new Error('the network is down') })],
-  ['a message left for Google to deliver again', () => ({ give: [waitsForKeys(DUE + HOUR)] }), { certs: noKeys }],
+// `told` is what onError hears: a failed message is told by its kind only.
+for (const [what, step, { told, temporary }, keys] of [
+  ['a pull that fails', () => ({ give: new Error('the network is down') }), { told: ['the network is down'], temporary: 0 }],
+  ['a message left for Google to deliver again', () => ({ give: [waitsForKeys(DUE + HOUR)] }), { told: ['Error'], temporary: 1 }, { certs: noKeys }],
 ]) {
   test(`${what} soon after the start does not make the 105 seconds shorter`, T, async (t) => {
     const w = await world(t);
@@ -109,7 +110,8 @@ for (const [what, step, keys] of [
       { at: start + 104_999 },
       { at: start + 105_000 },
     ], keys);
-    assert.equal(errors.length + counts.temporary, 1, 'set-up: it happened once');
+    assert.deepEqual(errors, told, 'set-up: it happened once');
+    assert.equal(counts.temporary, temporary, 'set-up: the messages left');
     assert.deepEqual(seen, [0, 0, 0, 0, 0, 1]);
   });
 }

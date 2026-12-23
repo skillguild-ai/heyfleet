@@ -20,7 +20,7 @@ import os from 'node:os';
 import path from 'node:path';
 import readline from 'node:readline';
 import { heyfleetDir, identityReader } from '../core/identity.js';
-import { STORE_FILE, readSetup } from '../core/tool-server.js';
+import { STORE_FILE, problemLines, readSetup } from '../core/tool-server.js';
 import { openStore } from '../core/store.js';
 import { startMailroom } from '../core/mailroom.js';
 import { topicsReader } from '../core/pubsub.js';
@@ -69,6 +69,7 @@ export async function startOrcaMailroom({
   const identity = identityReader(dir);
   const store = openStore(path.join(dir, STORE_FILE));
   const fallback = () => readFallback(dir);
+  const lines = { harness: HARNESS, from: 'heyfleet mailroom', write: (line) => log(line.trimEnd()) };
   const mailroom = startMailroom({
     store,
     identity,
@@ -82,12 +83,12 @@ export async function startOrcaMailroom({
     directorySubscription,
     certs,
     fallback,
-    onError: (error) => log(`heyfleet mailroom: ${error?.message ?? error}`),
     onLogin(problem, line) {
       log(`heyfleet mailroom: ${line}`);
       showLogin?.(problem);
     },
     ...mailroomOptions,
+    onError: mailroomOptions.onError ?? problemLines(lines),
     topics: readTopics,
   });
 
@@ -125,6 +126,7 @@ export async function startOrcaMailroom({
     fallback,
     gone: watch.gone,
     log,
+    onError: mailroomOptions.onError ?? problemLines({ ...lines, what: 'waking chats failed' }),
   });
 
   let stopping = null;

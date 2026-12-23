@@ -20,7 +20,7 @@ import { copilotSend } from '../core/copilot-waker.js';
 import { startCopilotServer } from '../core/copilot-server.js';
 import { heyfleetDir } from '../core/identity.js';
 import { CONFIG_CHANGED } from '../core/pubsub.js';
-import { readSetupConfig } from '../core/tool-server.js';
+import { problemLines, readSetupConfig } from '../core/tool-server.js';
 
 const HARNESS = 'copilot';
 // A chat that the app unloads can leave its lease behind, which costs 45 s; a
@@ -56,6 +56,13 @@ export async function startCopilotMailroom({
     ending = true;
     input.end();
   };
+  // Other settings, or none: end. The worker starts this again with the new
+  // ones, or not at all.
+  const endOr = (tell) => (error) => {
+    if (error?.code === CONFIG_CHANGED || !isSetUp(dir)) end();
+    else tell(error);
+  };
+  const lines = { harness: HARNESS, from: 'heyfleet Copilot mailroom', write: (line) => log(line.trimEnd()) };
   const server = await startCopilotServer({
     home,
     input,
@@ -72,13 +79,9 @@ export async function startCopilotMailroom({
       acquireEveryMs: ACQUIRE_EVERY_MS,
       onLogin: (_problem, line) => log(`heyfleet Copilot mailroom: ${line}`),
       ...mailroom,
-      onError(error) {
-        // Other settings, or none: end. The worker starts this again with the
-        // new ones, or not at all.
-        if (error?.code === CONFIG_CHANGED || !isSetUp(dir)) end();
-        else log(`heyfleet Copilot mailroom: ${error?.message ?? error}`);
-      },
+      onError: endOr(problemLines(lines)),
     },
+    onWakeError: endOr(problemLines({ ...lines, what: 'waking chats failed' })),
   });
   if (!server.mailroom) end();
   return {

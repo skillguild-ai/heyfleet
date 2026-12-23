@@ -21,8 +21,8 @@ import os from 'node:os';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { setTimeout as delay } from 'node:timers/promises';
-import { performance } from 'node:perf_hooks';
 import { heyfleetDir, loadOrCreateIdentity, identityReader, IDENTITY_FILE } from './identity.js';
+import { newProblems, problemText } from './problems.js';
 import { openStore } from './store.js';
 import { CONFIG_FILE, STORE_FILE, inboxSubscription } from './setup.js';
 import { directorySubscription } from './directory.js';
@@ -155,31 +155,13 @@ export function chatsLog(dir) {
 
 export { readFallback };
 
-const PROBLEM_OVER_MS = 10 * 60_000;
-
-// Our own errors hold no secret and no text of a message. Another error can
-// quote what it failed on (JSON.parse does), so only its kind is said.
-function problemText(error) {
-  if (error?.name === 'PubSubError') return error.message;
-  // Its message holds the path, which these lines leave out: they get copied.
-  if (error?.code === 'HEYFLEET_IDENTITY') return `${IDENTITY_FILE} is damaged or cannot be read`;
-  if (error?.code === 'ERR_SQLITE_ERROR') return `${STORE_FILE}: ${error.errstr}`;
-  if (!(error instanceof Error)) return 'an unknown error';
-  return error.code === undefined ? error.name : `${error.name} ${error.code}`;
-}
-
-// One line for each new problem of the mailroom, not one for each try. Its
-// loops try again within minutes, so a problem that has not come back for
-// PROBLEM_OVER_MS was over.
-export function problemLines({ harness, write, now = () => performance.now() }) {
-  const lastSeen = new Map();
+// One line for each new problem of the mailroom, or of what else `what` names,
+// not one for each try. `from` begins the line.
+export function problemLines({ harness, write, what = 'the mailroom has a problem', from = 'heyfleet tool server', now }) {
+  const isNew = newProblems({ now });
   return (error) => {
     const text = problemText(error);
-    const at = now();
-    const last = lastSeen.get(text);
-    lastSeen.set(text, at);
-    if (last !== undefined && at - last < PROBLEM_OVER_MS) return;
-    write(`heyfleet tool server: the mailroom has a problem: ${text}. If notices do not arrive, run heyfleet doctor --harness ${harness}\n`);
+    if (isNew(text)) write(`${from}: ${what}: ${text}. If notices do not arrive, run heyfleet doctor --harness ${harness}\n`);
   };
 }
 
@@ -204,6 +186,7 @@ export async function startToolServer({
   let store = null;
   let mailroom = null;
   let tools = null;
+  let onWakeError;
   if (ready) {
     const { config, robot, inboxSubscription: inboxSub, directorySubscription: dirSub } = ready;
     let lastConfigError = null;
@@ -239,6 +222,8 @@ export async function startToolServer({
         const step = error.code === CONFIG_UNREADABLE ? `. The mailroom stands still: run heyfleet doctor --harness ${harness}` : '';
         write(`heyfleet tool server: ${error.message}${step}\n`);
       });
+    // For the waker of Codex and Copilot, which runs beside this mailroom.
+    onWakeError = mailroomOptions.onError ?? problemLines({ harness, write, what: 'waking chats failed' });
     mailroom = startMailroom({
       store,
       identity,
@@ -311,7 +296,7 @@ export async function startToolServer({
     await Promise.allSettled([mailroomStopping ?? mailroom?.stop(), extraStopping]);
     store?.close();
   });
-  return { closed, mailroom, tools };
+  return { closed, mailroom, tools, onWakeError };
 }
 
 function argValue(argv, name) {

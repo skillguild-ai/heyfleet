@@ -1137,7 +1137,7 @@ async function doctorOne(harness, deps) {
       ]) {
         try {
           const found = await readAgain(owner, sub, wait);
-          if (found === null) add(name, false, `${sub} is missing (it may have expired): ${runSetup(harness)}`);
+          if (found === null) add(name, false, `${sub} is missing. Most likely somebody deleted it, because setup makes it without an expiry: ${runSetup(harness)}`);
           else {
             const wrong = subscriptionProblems(found, { project, name: sub, ...spec });
             if (wrong.length) {

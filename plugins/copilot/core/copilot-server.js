@@ -17,6 +17,7 @@ export async function startCopilotServer({
   home = os.homedir(),
   input,
   output,
+  stderr,
   pubsub,
   makePubSub,
   tokens,
@@ -30,6 +31,8 @@ export async function startCopilotServer({
   clock,
   log,
   mailroom: mailroomOptions = {},
+  // Gets each error of the waker, in place of mailroom.onError.
+  onWakeError,
   submitTimeoutMs,
   // Test seam: called after each tool call, as core's onCall. No product
   // caller passes it; it lets a test act between a read and its return.
@@ -49,6 +52,7 @@ export async function startCopilotServer({
     home,
     input,
     output,
+    stderr,
     pubsub,
     makePubSub,
     tokens,
@@ -67,7 +71,7 @@ export async function startCopilotServer({
   const lease = server.mailroom?.lease ?? null;
   const dir = heyfleetDir(HARNESS, { home });
   if (lease && !closing) {
-    waker = startWaker({ store: lease.store, lease, send, ready, everyMs: wakeEveryMs, clock, holdMs, log, onError: mailroomOptions.onError, fallback: () => readFallback(dir) });
+    waker = startWaker({ store: lease.store, lease, send, ready, everyMs: wakeEveryMs, clock, holdMs, log, onError: onWakeError ?? server.onWakeError, fallback: () => readFallback(dir) });
   }
   const closed = server.closed.then(() => stopWaker());
   return { closed, mailroom: server.mailroom };

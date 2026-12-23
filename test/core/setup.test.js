@@ -1059,12 +1059,20 @@ describe('doctor finds what is missing or wrong (harness-plugins "Setup and doct
     return { w, r, d, h: d.harnesses[0] };
   }
 
-  test('a missing inbox (it expired): read again for existsWaitMs, then reported with run setup', async (t) => {
+  // Setup makes both subscriptions without an expiry, so a missing one did not
+  // run out: somebody deleted it.
+  function assertDeleted(text) {
+    assert.match(text, /missing/i);
+    assert.match(text, /deleted/i);
+    assert.doesNotMatch(text, /expired/i);
+    assert.ok(text.includes('heyfleet setup --harness codex'), `names the setup command: ${text}`);
+  }
+
+  test('a missing inbox (it was deleted): read again for existsWaitMs, then reported with run setup', async (t) => {
     const { w, r, h } = await doctorAfter(t, (w, r) => w.google.remove(`inbox-${r.id}`));
     const c = check(h, 'inbox');
     assert.equal(c.ok, false);
-    assert.match(c.text, /missing/i);
-    assert.match(c.text, /setup/);
+    assertDeleted(c.text);
     const gets = w.google.ops(w.google.calls, 'getSubscription').filter((g) => g.name === `inbox-${r.id}`);
     assert.ok(gets.length > 2, 'read again before it counts as missing');
     assert.equal(check(h, 'directory').ok, true);
@@ -1085,7 +1093,7 @@ describe('doctor finds what is missing or wrong (harness-plugins "Setup and doct
   test('a missing directory subscription: reported', async (t) => {
     const { h } = await doctorAfter(t, (w, r) => w.google.remove(`dir-${r.id}`));
     assert.equal(check(h, 'directory').ok, false);
-    assert.match(check(h, 'directory').text, /missing/i);
+    assertDeleted(check(h, 'directory').text);
   });
 
   test('a stale card: reported', async (t) => {

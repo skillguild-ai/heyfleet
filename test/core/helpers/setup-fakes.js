@@ -230,7 +230,7 @@ export function fakeGoogle() {
     },
     // The stored subscription, or undefined.
     get: (name, project = PROJECT) => subs.get(full(project, name)),
-    // Delete a stored subscription (it expired).
+    // Delete a stored subscription, as somebody in the project can.
     remove(name, project = PROJECT) {
       assert.ok(subs.delete(full(project, name)), `fake has no subscription ${name}`);
     },

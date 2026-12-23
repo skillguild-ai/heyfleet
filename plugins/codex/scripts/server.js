@@ -31,6 +31,7 @@ export async function startCodexToolServer({
   parentExecutable = null,
   input,
   output,
+  stderr,
   pubsub,
   makePubSub,
   tokens,
@@ -67,6 +68,7 @@ export async function startCodexToolServer({
     home,
     input,
     output,
+    stderr,
     pubsub,
     makePubSub,
     tokens,
@@ -86,7 +88,7 @@ export async function startCodexToolServer({
   // Not set up: no mailroom, no waker.
   const lease = server.mailroom?.lease ?? null;
   if (lease && !closing) {
-    waker = startWaker({ store: lease.store, lease, queue, opener, everyMs: wakeEveryMs, holdMs, log, onError: mailroomOptions.onError, fallback: () => fallbackOf(home) });
+    waker = startWaker({ store: lease.store, lease, queue, opener, everyMs: wakeEveryMs, holdMs, log, onError: server.onWakeError, fallback: () => fallbackOf(home) });
   }
   const closed = server.closed.then(() => stopWaker());
   return { on: true, closed, mailroom: server.mailroom };

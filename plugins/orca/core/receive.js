@@ -22,7 +22,8 @@
 //    `refused`, so a redelivery is refused again).
 // 3. Acknowledge every message but those that failed for a temporary reason
 //    (a busy or broken store, the account-proof check throwing) or that the
-//    batch's time budget left unhandled: Google delivers those again.
+//    batch's time budget left unhandled: Google delivers those again. Then
+//    runInbox tells onError why messages failed, once for each new problem.
 //
 // A crash before the commit leaves nothing, and Google delivers again; a
 // crash after it finds the message id stored, so the redelivery is a
@@ -82,6 +83,7 @@ import { ACK_DEADLINE_SECONDS, MAX_PULL_TIMEOUT_MS, backoffMs } from './pubsub.j
 import { noteRead, reportUnread } from './sent.js';
 import { DEFAULT_TAKEOVER_MS } from './lease.js';
 import { refusal } from './errors.js';
+import { messageProblem, newProblems, problemText } from './problems.js';
 
 export const RESULTS = Object.freeze({
   STORED: 'stored',
@@ -642,10 +644,11 @@ function commitOne(store, self, checked, info, clock) {
 
 // ------------------------------------------------------------ a batch
 
-async function handleBatch(lease, stillMine, getSelf, pubsub, subscription, batch, clock, certs, deadline) {
+async function handleBatch(lease, stillMine, getSelf, pubsub, subscription, batch, clock, certs, deadline, tellFailure) {
   const store = lease.store;
   const counts = { received: 0, stored: 0, applied: 0, waiting: 0, duplicate: 0, refused: 0, temporary: 0 };
   const results = [];
+  const failures = [];
   let late = false;
   for (const message of batch) {
     const info = { messageId: null, kind: null, from: null, toBot: null, account: null, accountOutcome: null };
@@ -663,6 +666,7 @@ async function handleBatch(lease, stillMine, getSelf, pubsub, subscription, batc
         outcome = commitPinned(lease, stillMine, (s) => commitOne(s, self, checked, info, clock));
       } catch (error) {
         if (error?.code === LEASE_LOST) throw error;
+        failures.push(error);
         outcome = { result: RESULTS.TEMPORARY, reason: String(error?.code ?? error?.name ?? 'error') };
       }
     }
@@ -681,9 +685,14 @@ async function handleBatch(lease, stillMine, getSelf, pubsub, subscription, batc
   const ackIds = results
     .filter((r) => r.result !== RESULTS.TEMPORARY && typeof r.ackId === 'string' && r.ackId)
     .map((r) => r.ackId);
-  if (ackIds.length > 0) {
-    stillMine();
-    await lease.ack(() => pubsub.acknowledge(subscription, ackIds));
+  try {
+    if (ackIds.length > 0) {
+      stillMine();
+      await lease.ack(() => pubsub.acknowledge(subscription, ackIds));
+    }
+  } finally {
+    // Last, so that nothing the caller does then can cost an acknowledgement.
+    for (const error of failures) tellFailure?.(error);
   }
   return { results, counts };
 }
@@ -857,6 +866,12 @@ const pause = (sleep, ms, signal) =>
 
 async function loop({ lease, stillMine, pubsub, subscription, getSelf, clock, sleep, certs, minEmptyGapMs, batchBudgetMs, signal, onError }) {
   const counts = { pulls: 0, received: 0, stored: 0, applied: 0, waiting: 0, duplicate: 0, refused: 0, temporary: 0 };
+  // Google delivers a message that failed again and again.
+  const isNew = newProblems();
+  const tellFailure = (error) => {
+    const text = problemText(error);
+    if (isNew(text)) quietly(onError, messageProblem(text));
+  };
   let errors = 0;
   let lastEmptyStart = null;
   // What Google handed out and nobody acknowledged (in a pull whose answer was
@@ -898,7 +913,7 @@ async function loop({ lease, stillMine, pubsub, subscription, getSelf, clock, sl
         continue;
       }
       lastEmptyStart = null;
-      const { counts: got } = await handleBatch(lease, stillMine, getSelf, pubsub, subscription, batch, clock, certs, returned + batchBudgetMs);
+      const { counts: got } = await handleBatch(lease, stillMine, getSelf, pubsub, subscription, batch, clock, certs, returned + batchBudgetMs, tellFailure);
       for (const [key, value] of Object.entries(got)) counts[key] += value;
       if (got.temporary > 0) heldBack();
     } catch (error) {

@@ -26,6 +26,14 @@ const validKeySet = (json) =>
   json.keys.length > 0 &&
   json.keys.every((k) => k !== null && typeof k === 'object');
 
+// Its message never holds the raw reason: it goes into logs (core/problems.js).
+class CertsError extends Error {
+  constructor(reason) {
+    super(`could not fetch Google's certs: ${reason}`);
+    this.name = 'CertsError';
+  }
+}
+
 // Fetches Google's public keys, cached for the response's max-age. The whole
 // request, body included, must finish within timeoutMs. Concurrent calls share
 // one request. Failures are never cached, so the next call tries again.
@@ -37,19 +45,21 @@ export function googleCerts({ fetch = globalThis.fetch, now = Date.now, timeoutM
   async function load() {
     const signal = AbortSignal.timeout(timeoutMs);
     const timedOut = new Promise((_, reject) => {
-      signal.addEventListener('abort', () => reject(new Error("could not fetch Google's certs: timed out")), {
+      signal.addEventListener('abort', () => reject(new CertsError('timed out')), {
         once: true,
       });
     });
     const request = (async () => {
-      const res = await fetch(GOOGLE_CERTS_URL, { signal });
-      if (!res.ok) throw new Error(`could not fetch Google's certs: HTTP ${res.status}`);
-      const json = await res.json();
+      const res = await fetch(GOOGLE_CERTS_URL, { signal }).catch(() => {
+        throw new CertsError('no connection');
+      });
+      if (!res.ok) throw new CertsError(`HTTP ${res.status}`);
+      const json = await res.json().catch(() => null); // not JSON: no usable keys
       return { json, cacheControl: res.headers.get('cache-control') ?? '' };
     })();
     request.catch(() => {}); // a late failure after the timeout is not unhandled
     const { json, cacheControl } = await Promise.race([request, timedOut]);
-    if (!validKeySet(json)) throw new Error("could not fetch Google's certs: no usable keys");
+    if (!validKeySet(json)) throw new CertsError('no usable keys');
     const maxAge = /(?:^|,)\s*max-age=(\d+)/i.exec(cacheControl);
     cached = maxAge ? json : null;
     until = maxAge ? now() + Number(maxAge[1]) * 1000 : 0;

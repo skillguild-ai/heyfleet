@@ -17,7 +17,7 @@ import path from 'node:path';
 import { setTimeout as delay } from 'node:timers/promises';
 import { sidecarOn } from '../../scripts/gate.js';
 import { HARNESS, antigravityDir, fallbackOf } from '../../scripts/config.js';
-import { STORE_FILE, readSetup } from '../../core/tool-server.js';
+import { STORE_FILE, problemLines, readSetup } from '../../core/tool-server.js';
 import { identityReader } from '../../core/identity.js';
 import { openStore } from '../../core/store.js';
 import { startMailroom } from '../../core/mailroom.js';
@@ -57,6 +57,9 @@ export async function startAntigravityMailroom({
   let stopping = null;
   let setupTimer = null;
   let starting = false;
+
+  const lines = { harness: HARNESS, from: 'heyfleet antigravity mailroom', write: (line) => log(line.trimEnd()) };
+  const onError = mailroomOptions.onError ?? problemLines(lines);
 
   const stopWaker = () => {
     if (waker && !wakerStopping) wakerStopping = waker.stop();
@@ -120,9 +123,9 @@ export async function startAntigravityMailroom({
         directorySubscription,
         certs: useCerts,
         fallback,
-        onError: (error) => log(`heyfleet antigravity mailroom: ${error?.message ?? error}`),
         onLogin: (_problem, line) => log(`heyfleet antigravity mailroom: ${line}`),
         ...mailroomOptions,
+        onError,
         topics: readTopics,
       });
       waker = startAntigravityWaker({
@@ -132,7 +135,7 @@ export async function startAntigravityMailroom({
         sendMessage: resolvedSend,
         everyMs: wakeEveryMs,
         log,
-        onError: mailroomOptions.onError,
+        onError: mailroomOptions.onError ?? problemLines({ ...lines, what: 'waking chats failed' }),
         fallback,
       });
       if (setupTimer) {
@@ -151,7 +154,7 @@ export async function startAntigravityMailroom({
     setupTimer = setInterval(() => {
       tryStart().catch((error) => {
         try {
-          mailroomOptions.onError?.(error);
+          onError(error);
         } catch {
           // ignore
         }

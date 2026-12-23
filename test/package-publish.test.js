@@ -74,7 +74,7 @@ function assertPublishOnlyWorkflow(yamlText) {
   for (const call of publishCalls) {
     assert.match(call, /\bnpm publish --ignore-scripts\b/, `npm publish runs with --ignore-scripts: ${call}`);
   }
-  assert.ok(!publishRun.includes('--provenance'), 'omit --provenance while repo is private');
+  assert.ok(!publishRun.includes('--provenance'), 'omit --provenance: npm adds it by itself for a public repo, and does not support it from a private one');
 
   // The gate is mandatory: with GitHub's default step controls a failed step
   // stops the job, so no later step runs. Nothing may change that: no
