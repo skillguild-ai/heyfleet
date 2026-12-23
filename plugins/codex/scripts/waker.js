@@ -102,8 +102,8 @@ export function clearWake(store, chat, value) {
   else store.db.prepare('DELETE FROM state WHERE key = ? AND value = ?').run(WAKE_KEY(chat), value);
 }
 
-// Less than ms apart, either way: a clock that was set back does not make a
-// wait longer.
+// Less than ms apart, either way: a clock that was set back by a day does not
+// make a wait a day longer. One such change makes it at most three times as long.
 const within = (ms, at, since) => Math.abs(at - since) < ms;
 const isWaiting = (hold) => hold?.waiting === true;
 const setActive = (store, chat, now) => store.setState(ACTIVE_KEY(chat), String(now));
@@ -150,7 +150,7 @@ function select(db, chat, { now, clock, holdMs, fallback, opens }) {
   // One wake outstanding; tried again once it ends.
   if (isWaiting(hold) && opens) {
     if (within(LINE_LOST_MS, at, hold.opened ?? hold.at)) return null;
-  } else if (hold && at - hold.at < holdMs) return null;
+  } else if (hold && within(holdMs, at, hold.at)) return null;
   for (const notice of due) recordAttempt(db, { messageId: notice.messageId, chat, channel: CHANNEL });
   const reserve = db.db.prepare('INSERT OR IGNORE INTO announced (message_id, chat_id) VALUES (?, ?)');
   const fresh = new Set();

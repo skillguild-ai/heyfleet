@@ -341,9 +341,30 @@ function resolvePath(home, base, value) {
   return path.resolve(base, value);
 }
 
+// Without regard to case: on a Mac disk `.HeyFleet` is the same folder.
 function insideStore(home, resolved) {
-  const root = path.join(home, '.heyfleet');
-  return resolved === root || resolved.startsWith(root + path.sep);
+  const root = path.join(home, '.heyfleet').toLowerCase();
+  const wanted = resolved.toLowerCase();
+  return wanted === root || wanted.startsWith(root + path.sep);
+}
+
+// A Glob pattern with each of its brace lists written out: `{a,b}/*` is `a/*`
+// and `b/*`. The innermost braces go first. Null: more than MAX_FORMS.
+const MAX_FORMS = 100;
+function braceForms(pattern) {
+  let forms = [pattern];
+  for (let at = 0; at < forms.length; ) {
+    const list = /\{([^{}]*)\}/.exec(forms[at]);
+    if (!list) {
+      at += 1;
+      continue;
+    }
+    const [before, after] = [forms[at].slice(0, list.index), forms[at].slice(list.index + list[0].length)];
+    const written = list[1].split(',').map((one) => before + one + after);
+    forms = [...forms.slice(0, at), ...written, ...forms.slice(at + 1)];
+    if (forms.length > MAX_FORMS) return null;
+  }
+  return forms;
 }
 
 const given = (value) => typeof value === 'string' && value !== '';
@@ -354,15 +375,19 @@ function touchesStore(home, tool, args, cwd) {
     // The search folder is `path`, else the working folder.
     const dir = resolvePath(home, base, given(args.path) ? args.path : base);
     if (insideStore(home, dir)) return true;
-    return tool === 'Glob' && given(args.pattern) && insideStore(home, resolvePath(home, dir, args.pattern));
+    if (tool !== 'Glob' || !given(args.pattern)) return false;
+    const forms = braceForms(args.pattern);
+    // Too many to look at each: its text decides, as for a Bash command.
+    if (forms === null) return SHELL_SEGMENT.test(args.pattern);
+    return forms.some((one) => insideStore(home, resolvePath(home, dir, one)));
   }
   return (FILE_FIELDS[tool] ?? []).some((field) => given(args[field]) && insideStore(home, resolvePath(home, base, args[field])));
 }
 
-// `.heyfleet` as a whole path segment: after a slash, a quote or ~, and
-// followed by the end, a slash, a quote or a space; not `.heyfleet-old`,
-// not the command word `heyfleet`.
-const SHELL_SEGMENT = /(^|[\/"'~\s=:])\.heyfleet(?![A-Za-z0-9._-])/;
+// `.heyfleet` as a whole path segment, in any case: between a sign that can
+// stand before a path in a shell and one that can end a segment. Not
+// `.heyfleet-old`, not the command word `heyfleet`, not `\.heyfleet` in a search.
+const SHELL_SEGMENT = /(?<=^|[\s/"'~=:<>{,(;&|`@])\.heyfleet(?=$|[\s/"'`;&|<>{}),:*$\\])/i;
 
 export function guardHook({ env, home, input } = {}) {
   if (!pluginOn(env)) return '';

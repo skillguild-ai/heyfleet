@@ -40,7 +40,7 @@ import { claimAnnouncements, attemptCount, readInbox } from '../../core/notices.
 import { issueTicket } from '../../core/chats.js';
 import { Lease } from '../../core/lease.js';
 import { scratch, waitFor, sleep, repoRoot } from './helpers/procs.js';
-import { T0, MINUTE } from './helpers/messages.js';
+import { T0, SECOND, MINUTE, HOUR, DAY } from './helpers/messages.js';
 import { codexStore, setIdentity, unreadLine } from '../plugins/codex/helpers.js';
 import {
   APP, sendRecorder, pausedSend, runRecorder, exitError, spawnError, timeoutError,
@@ -487,6 +487,119 @@ test('with holdMs given, the hold ends at holdMs', async (t) => {
   await w.ctx.seed([{ n: 2, toBot: 'kb', wake: true }], { now: NOW + 1000 });
   assert.deepEqual(await w.wake(q.send, { now: NOW + holdMs - 1, holdMs }), [], 'held');
   assert.deepEqual(await w.wake(q.send, { now: NOW + holdMs, holdMs }), [{ bot: 'kb', chat: 'chat-1', ok: true }]);
+});
+
+// ------------------------------------------------------------ a clock that was set back
+
+// The hold counts by the distance from its own time, before or after it, with
+// and without `ready` (which is asked only when a wake would be tried now).
+const HELD_AT = NOW + 20 * MINUTE;
+const KB_WOKEN = [{ bot: 'kb', chat: 'chat-1', ok: true }];
+
+async function heldWorld(t, withReady, opts = {}) {
+  const w = world(t);
+  const q = sendRecorder(true);
+  const r = { asked: 0 };
+  const ready = withReady ? { ready: async () => { r.asked += 1; return true; } } : {};
+  const round = (now, more = {}) => w.wake(q.send, { now, ...ready, ...opts, ...more });
+  let n = 0;
+  // A notice made at `now` and current for an hour from then.
+  const noticeAt = (now, toBot = 'kb') => {
+    n += 1;
+    return w.ctx.seed([{ n, toBot, wake: true, created: now, expires: now + HOUR }], { now });
+  };
+  const hold = (chat = 'chat-1') => W().wakeHold(w.store, chat);
+  await w.take('chat-1', 'kb');
+  await noticeAt(HELD_AT);
+  assert.deepEqual(await round(HELD_AT), KB_WOKEN, 'set-up: woken');
+  assert.deepEqual(hold(), { chat: 'chat-1', at: HELD_AT }, 'set-up: held');
+  q.calls.length = 0;
+  r.asked = 0;
+  return { ...w, q, r, round, noticeAt, hold };
+}
+const READY = [['without ready', false], ['with ready', true]];
+
+test('the hold after a clock was set back: by less than 15 minutes the chat is still held, by 15 minutes or more a new notice wakes it', async (t) => {
+  for (const [what, withReady] of READY) {
+    await t.test(`${what}: less than 15 minutes, then exactly 15 minutes`, async (st) => {
+      const w = await heldWorld(st, withReady);
+      await w.noticeAt(HELD_AT - FIFTEEN_MINUTES);
+      for (const back of [1, MINUTE, FIFTEEN_MINUTES - 1]) {
+        assert.deepEqual(await w.round(HELD_AT - back), [], `held ${back} ms before the hold`);
+      }
+      assert.deepEqual(w.q.calls, []);
+      assert.equal(w.r.asked, 0, 'held: ready is not asked');
+      assert.deepEqual(w.hold(), { chat: 'chat-1', at: HELD_AT }, 'the hold is as it was');
+      assert.deepEqual(await w.round(HELD_AT - FIFTEEN_MINUTES), KB_WOKEN, '15 minutes before the hold');
+      assert.equal(w.q.calls.length, 1);
+      assert.deepEqual(w.hold(), { chat: 'chat-1', at: HELD_AT - FIFTEEN_MINUTES }, 'the new hold has the new time');
+    });
+
+    await t.test(`${what}: one day, and the new hold runs from the new time`, async (st) => {
+      const w = await heldWorld(st, withReady);
+      const back = HELD_AT - DAY;
+      await w.noticeAt(back);
+      assert.deepEqual(await w.round(back), KB_WOKEN);
+      assert.deepEqual(w.hold(), { chat: 'chat-1', at: back });
+      await w.noticeAt(back + SECOND);
+      assert.deepEqual(await w.round(back + FIFTEEN_MINUTES - 1), [], 'held again');
+      assert.deepEqual(await w.round(back + FIFTEEN_MINUTES), KB_WOKEN);
+      assert.equal(w.q.calls.length, 2);
+    });
+  }
+});
+
+test('the hold with a clock that goes on: held just before 15 minutes, over at 15 minutes, with and without ready', async (t) => {
+  for (const [what, withReady] of READY) {
+    await t.test(what, async (st) => {
+      const w = await heldWorld(st, withReady);
+      await w.noticeAt(HELD_AT);
+      for (const later of [0, 1, FIFTEEN_MINUTES - 1]) assert.deepEqual(await w.round(HELD_AT + later), [], `held ${later} ms after`);
+      assert.deepEqual(await w.round(HELD_AT + FIFTEEN_MINUTES), KB_WOKEN);
+    });
+  }
+});
+
+test('a hold of another length (holdMs) counts by the distance too', async (t) => {
+  for (const [what, withReady] of READY) {
+    await t.test(what, async (st) => {
+      const holdMs = MINUTE;
+      const w = await heldWorld(st, withReady, { holdMs });
+      await w.noticeAt(HELD_AT - holdMs);
+      assert.deepEqual(await w.round(HELD_AT - holdMs + 1), [], 'held');
+      assert.deepEqual(await w.round(HELD_AT - holdMs), KB_WOKEN);
+    });
+  }
+});
+
+test('clearWake, which an inbox call makes, ends the hold at once after the clock was set back', async (t) => {
+  for (const [what, withReady] of READY) {
+    await t.test(what, async (st) => {
+      const w = await heldWorld(st, withReady);
+      const back = HELD_AT - 5 * MINUTE;
+      await w.noticeAt(back);
+      assert.deepEqual(await w.round(back), [], 'held');
+      W().clearWake(w.store, 'chat-1');
+      assert.deepEqual(await w.round(back + SECOND), KB_WOKEN);
+    });
+  }
+});
+
+test('the clock set back past the hold of one chat only: another chat, whose hold is nearer, stays held', async (t) => {
+  for (const [what, withReady] of READY) {
+    await t.test(what, async (st) => {
+      const w = await heldWorld(st, withReady);
+      const nearer = HELD_AT - 10 * MINUTE; // the hold of chat-2, made after the clock went back a first time
+      await w.take('chat-2', 'ops');
+      await w.noticeAt(nearer, 'ops');
+      assert.deepEqual(await w.round(nearer), [{ bot: 'ops', chat: 'chat-2', ok: true }], 'set-up: chat-2 is held too');
+      const back = HELD_AT - FIFTEEN_MINUTES;
+      await w.noticeAt(back);
+      await w.noticeAt(back, 'ops');
+      assert.deepEqual(await w.round(back), KB_WOKEN, 'only the chat whose hold is 15 minutes away');
+      assert.deepEqual(w.hold('chat-2'), { chat: 'chat-2', at: nearer }, 'the other hold is as it was');
+    });
+  }
 });
 
 // ============================================================ the two announcement orders

@@ -7,7 +7,9 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import path from 'node:path';
-import { plugin, makeHome, emptyHome, envOf, ON_ENV, toolInput, assertNoWal, snapshot } from './helpers.js';
+import { spawnSync } from 'node:child_process';
+import { pathToFileURL } from 'node:url';
+import { plugin, makeHome, emptyHome, envOf, ON_ENV, toolInput, assertNoWal, snapshot, PLUGIN_LIB } from './helpers.js';
 
 const T = { timeout: 20_000 };
 
@@ -162,4 +164,298 @@ test('guard: a relative Glob pattern is resolved from the search directory, not 
   denied(await guard('Glob', { pattern: '.heyfleet/claude-code/*.json', path: home }, '/work'), 'cwd /work, path = home');
   // No path: the search directory is cwd.
   denied(await guard('Glob', { pattern: '.heyfleet/**' }, home), 'no path, cwd ~');
+});
+
+// ============================================================ every form of the name
+
+// The guard stands against a slip of the owner's own agent. Each test names all
+// the forms that came out wrong, not only the first one.
+
+async function assertAllDenied(guard, calls) {
+  const passed = [];
+  for (const [tool, input, cwd] of calls) {
+    const out = await guard(tool, input, cwd);
+    const what = `${tool} ${JSON.stringify(input)}${cwd === undefined ? '' : ` in ${cwd}`}`;
+    if (out === '') passed.push(what);
+    else denied(out, what);
+  }
+  assert.deepEqual(passed, [], 'let through, but should be denied');
+}
+
+async function assertAllAllowed(guard, calls) {
+  const stopped = [];
+  for (const [tool, input, cwd] of calls) {
+    if ((await guard(tool, input, cwd)) !== '') stopped.push(`${tool} ${JSON.stringify(input)}${cwd === undefined ? '' : ` in ${cwd}`}`);
+  }
+  assert.deepEqual(stopped, [], 'denied, but should be allowed');
+}
+
+const bash = (commands) => commands.map((command) => ['Bash', { command }]);
+
+test('guard: a Bash command that names .heyfleet as a path segment is denied, however the segment starts or ends', T, async (t) => {
+  const { guard } = await setup(t);
+  const groups = {
+    'after a redirection': [
+      'cat <.heyfleet/x',
+      'cat<.heyfleet/x',
+      'cat x >.heyfleet/y',
+      'cat x >>.heyfleet/y',
+      'cat x 2>.heyfleet/y',
+      'cat x &>.heyfleet/y',
+      'cat x >|.heyfleet/y',
+      'echo $(<.heyfleet/x)',
+    ],
+    'inside braces': [
+      'ls {.heyfleet,x}',
+      'ls {x,.heyfleet}',
+      'ls {x,.heyfleet,y}',
+      'ls {x,.heyfleet/claude-code}',
+      'ls ~/{.heyfleet,x}',
+      'ls ~/{x,.heyfleet}',
+      'cat ~/{x,.heyfleet}/claude-code/config.json',
+    ],
+    'in a subshell or a command substitution': [
+      '(cd .heyfleet)',
+      '(cd .heyfleet && ls)',
+      '`ls .heyfleet`',
+      'echo $(ls .heyfleet)',
+    ],
+    'beside another command': [
+      'true;ls .heyfleet',
+      'ls .heyfleet;true',
+      'ls .heyfleet&&true',
+      'ls .heyfleet|wc -l',
+      'ls .heyfleet>out.txt',
+      'cd ~\nls .heyfleet\ntrue',
+      'ls\t.heyfleet',
+    ],
+    'quoted, or behind an = or a :': [
+      "cat '.heyfleet/x'",
+      'cat ".heyfleet/x"',
+      'ls ~/".heyfleet"',
+      'tar -c --directory=.heyfleet .',
+      'D=.heyfleet; ls $D',
+      'sqlite3 "file:.heyfleet/claude-code/store.db?mode=ro" .dump',
+    ],
+    'plain': [
+      '.heyfleet/x',
+      'ls .heyfleet',
+      'ls .heyfleet/',
+      'ls ./.heyfleet',
+      'ls ../.heyfleet/x',
+    ],
+  };
+  for (const [what, commands] of Object.entries(groups)) {
+    await t.test(what, () => assertAllDenied(guard, bash(commands)));
+  }
+});
+
+test('guard: letter case does not matter in a Bash command, because a Mac disk ignores it', T, async (t) => {
+  const { home, guard } = await setup(t);
+  await assertAllDenied(guard, bash([
+    'cat ~/.HeyFleet/x',
+    'ls .HEYFLEET',
+    'ls ~/.Heyfleet',
+    'cat "$HOME"/.heyFleet/claude-code/config.json',
+    `cat ${home.toUpperCase()}/.HEYFLEET/claude-code/config.json`,
+    'cat <.HeyFleet/x',
+    'ls {x,.HeyFleet}',
+    '(cd .HeyFleet)',
+  ]));
+});
+
+test('guard: letter case does not matter for the file tools, in .heyfleet and in the home part of the path', T, async (t) => {
+  const { home, guard } = await setup(t);
+  const upper = home.toUpperCase();
+  assert.notEqual(upper, home, 'set-up: the home path has lower case letters');
+  const project = path.join(home, 'project');
+  // Each folder names <home>/.heyfleet for a disk that ignores case.
+  const folders = [
+    ['.heyfleet in another case', path.join(home, '.HeyFleet')],
+    ['.heyfleet in capitals', path.join(home, '.HEYFLEET')],
+    ['the home part in another case', path.join(upper, '.heyfleet')],
+    ['both', path.join(upper, '.HEYFLEET')],
+    ['behind a ~', '~/.HeyFleet'],
+    ['relative to cwd', '../.HeyFleet'],
+  ];
+  for (const [what, dir] of folders) {
+    await t.test(what, () => assertAllDenied(guard, [
+      ...['Read', 'Write', 'Edit', 'MultiEdit'].flatMap((tool) => [
+        [tool, { file_path: `${dir}/claude-code/identity.json` }, project],
+        [tool, { file_path: dir }, project],
+      ]),
+      ['NotebookEdit', { notebook_path: `${dir}/x.ipynb`, new_source: '' }, project],
+      ['Grep', { pattern: 'seed', path: dir }, project],
+      ['Grep', { pattern: 'seed', path: `${dir}/claude-code` }, project],
+      ['Glob', { pattern: '**/*.json', path: dir }, project],
+      ['Glob', { pattern: `${dir}/**` }, project],
+    ]));
+  }
+  await t.test('cwd in another case', () => assertAllDenied(guard, [home, upper].flatMap((h) => [
+    ['Grep', { pattern: 'seed' }, path.join(h, '.HeyFleet')],
+    ['Grep', { pattern: 'seed' }, path.join(h, '.HEYFLEET', 'claude-code')],
+    ['Glob', { pattern: '**/*.json' }, path.join(h, '.HeyFleet')],
+    ['Glob', { pattern: '.HeyFleet/**' }, h],
+    ['Read', { file_path: '.HeyFleet/claude-code/identity.json' }, h],
+  ]).concat([
+    ['Grep', { pattern: 'seed' }, path.join(upper, '.heyfleet')],
+    ['Read', { file_path: '.heyfleet/claude-code/identity.json' }, upper],
+  ])));
+});
+
+test('guard: a Glob pattern that names .heyfleet inside braces is denied', T, async (t) => {
+  const { home, guard } = await setup(t);
+  await assertAllDenied(guard, [
+    ['Glob', { pattern: '{.heyfleet,x}/**' }, home],
+    ['Glob', { pattern: '{x,.heyfleet}/**' }, home],
+    ['Glob', { pattern: '{x,.heyfleet,y}/**' }, home],
+    ['Glob', { pattern: '{x,.HeyFleet}/**' }, home],
+    ['Glob', { pattern: '{x,.heyfleet/claude-code}/*.json' }, home],
+    ['Glob', { pattern: '{.heyfleet,x}/**', path: '~' }, '/work'],
+    ['Glob', { pattern: '{.heyfleet,x}/**', path: home }, '/work'],
+    ['Glob', { pattern: '~/{x,.heyfleet}/*' }],
+    ['Glob', { pattern: '~/{.heyfleet,x}/*' }],
+    ['Glob', { pattern: `${home}/{x,.heyfleet}/*` }],
+    ['Glob', { pattern: `${home.toUpperCase()}/{x,.HEYFLEET}/*` }],
+  ]);
+});
+
+test('guard: a name that only resembles .heyfleet is allowed, in any letter case', T, async (t) => {
+  const { home, guard } = await setup(t);
+  const project = path.join(home, 'project');
+  await t.test('Bash', () => assertAllAllowed(guard, bash([
+    'ls ~/.heyfleet-old',
+    'ls .HeyFleet-old',
+    'cat .heyfleet.bak',
+    'cat ~/.heyfleet_old/x',
+    'cat my.heyfleet',
+    'ls my-.heyfleet',
+    'cat <.heyfleet-old/x',
+    'cat x >.heyfleet.bak',
+    'ls {.heyfleet-old,x}',
+    'ls {x,.heyfleet.bak}',
+    '(cd .heyfleet-old)',
+    'npx heyfleet doctor',
+    'HEYFLEET=1 heyfleet setup',
+    'true;heyfleet doctor',
+    '(cd heyfleet && npm test)',
+    'ls {heyfleet,x}',
+    `ls ${project}/heyfleet`,
+  ])));
+  await t.test('file tools', () => assertAllAllowed(guard, [
+    ['Read', { file_path: '~/.HeyFleet-old/x' }],
+    ['Read', { file_path: path.join(home, '.HeyFleet.bak') }],
+    ['Read', { file_path: path.join(home.toUpperCase(), '.HEYFLEET-OLD', 'x') }],
+    ['Read', { file_path: path.join(project, 'heyfleet', 'x') }],
+    ['Read', { file_path: path.join(project, 'HeyFleet', 'x') }],
+    ['Grep', { pattern: 'x', path: path.join(home, '.HeyFleet-old') }],
+    ['Grep', { pattern: 'x' }, path.join(home, '.HeyFleet-old')],
+    ['Glob', { pattern: '{src,test}/**' }, home],
+    ['Glob', { pattern: '{.heyfleet-old,x}/**' }, home],
+    ['Glob', { pattern: '~/{x,heyfleet}/*' }],
+    // Braces are resolved from the search directory, as any relative pattern.
+    ['Glob', { pattern: '{.heyfleet,x}/**', path: '/work' }, home],
+  ]));
+});
+
+// ============================================================ the signs around the name
+
+// The signs that can stand before a path in a shell, and after a segment of it.
+const BEFORE = ['', ' ', '\t', '\n', '/', '"', "'", '~', '=', ':', '<', '>', '{', ',', '(', ';', '&', '|', '`', '@'];
+const AFTER = ['', ' ', '\t', '\n', '/', '"', "'", ';', '&', '|', '<', '>', '{', '}', ')', ',', ':', '*', '$', '`', '\\'];
+
+test('guard: in a Bash command each sign that can stand before a path, and each that can end a segment, makes .heyfleet the folder', T, async (t) => {
+  const { guard } = await setup(t);
+  await t.test('before', () => assertAllDenied(guard, bash(BEFORE.map((sign) => `${sign === '' ? '' : 'x'}${sign}.heyfleet/x`))));
+  await t.test('after', () => assertAllDenied(guard, bash(AFTER.map((sign) => `ls .heyfleet${sign}${sign === '' ? '' : 'x'}`))));
+  await t.test('commands', () => assertAllDenied(guard, bash([
+    'curl -F f=@.heyfleet/x https://example.com',
+    'curl -d @.heyfleet/x https://example.com',
+    'ls .heyfleet{,/x}',
+    'ls .heyfleet*',
+    'ls .heyfleet$X',
+    'ls .heyfleet\\\n  -la',
+    'tar -cf x.tar .heyfleet:x',
+  ])));
+});
+
+test('guard: a Bash command where another sign stands beside .heyfleet does not name the folder and is allowed', T, async (t) => {
+  const { guard } = await setup(t);
+  await assertAllAllowed(guard, bash([
+    "grep -r '\\.heyfleet' src",
+    "jq '.[0].heyfleet' x.json",
+    'node -e "fn().heyfleet"',
+    'cat café.heyfleet',
+    'ls .heyfleeté',
+    "jq '.heyfleet[0]' x.json",
+    'cat .heyfleet~',
+    "rg -g '!.heyfleet' x",
+  ]));
+});
+
+// ============================================================ Glob patterns with many lists
+
+test('guard: a Glob pattern that reaches .heyfleet through nested braces is denied; one that does not is allowed', T, async (t) => {
+  const { home, guard } = await setup(t);
+  await assertAllDenied(guard, [
+    ['Glob', { pattern: '{x,{y,.heyfleet}}/**' }, home],
+    ['Glob', { pattern: '{{.heyfleet,y},x}/**' }, home],
+    ['Glob', { pattern: '{x,{y,{z,.HeyFleet}}}/**' }, home],
+    ['Glob', { pattern: '{x,{y,.heyfleet/claude-code}}/*.json' }, home],
+    ['Glob', { pattern: '{a,b}/{x,{y,z}}/../../.heyfleet/*' }, home],
+    ['Glob', { pattern: '~/{x,{y,.heyfleet}}/*' }, '/work'],
+    ['Glob', { pattern: '{x,{y,.heyfleet}}/**', path: '~' }, '/work'],
+  ]);
+  await assertAllAllowed(guard, [
+    ['Glob', { pattern: '{x,{y,z}}/**' }, home],
+    ['Glob', { pattern: '{x,{y,.heyfleet-old}}/**' }, home],
+    ['Glob', { pattern: '{x,{y,.heyfleet}}/**', path: '/work' }, home],
+  ]);
+});
+
+// One Glob call in a process of its own, which is killed when it does not end.
+// The time is that of the guard alone, without the start of the process.
+function timedGlob(home, pattern) {
+  const script = `
+    const { guardHook } = await import(${JSON.stringify(pathToFileURL(PLUGIN_LIB).href)});
+    let text = '';
+    for await (const chunk of process.stdin) text += chunk;
+    const call = JSON.parse(text);
+    const started = performance.now();
+    const out = await guardHook(call);
+    process.stdout.write(JSON.stringify({ out, ms: performance.now() - started }));`;
+  const run = spawnSync(process.execPath, ['--input-type=module', '-e', script], {
+    input: JSON.stringify({ env: envOf(home, ON_ENV), home, input: toolInput('Glob', { pattern }, home) }),
+    env: { PATH: process.env.PATH, HOME: home },
+    encoding: 'utf8',
+    timeout: 5000,
+    killSignal: 'SIGKILL',
+  });
+  assert.equal(run.error?.code, undefined, `no answer in 5 s (${run.error?.code})`);
+  assert.equal(run.status, 0, `the guard ends well: ${run.stderr.slice(-600)}`);
+  return JSON.parse(run.stdout);
+}
+
+test('guard: a Glob pattern with very many lists gets its answer well under a second: denied when it names .heyfleet, else allowed', { timeout: 120_000 }, async (t) => {
+  const { home } = await setup(t);
+  const nested = (n, inner) => '{a,'.repeat(n) + inner + '}'.repeat(n);
+  const cases = [
+    ['.heyfleet, then 40 lists', `.heyfleet${'{a,b}'.repeat(40)}`, true],
+    ['.heyfleet/, then 40 lists', `.heyfleet/${'{a,b}'.repeat(40)}`, true],
+    ['.HeyFleet/, then 40 lists', `.HeyFleet/${'{a,b}'.repeat(40)}`, true],
+    ['30 lists that each hold .heyfleet', `${'{x,.heyfleet}'.repeat(30)}/**`, true],
+    ['.heyfleet inside 30 lists', `${nested(30, '.heyfleet')}/**`, true],
+    ['.heyfleet as the last of 5000 in one list', `{${'a,'.repeat(4999)}.heyfleet}/**`, true],
+    ['40 lists', `${'{a,b}'.repeat(40)}/**`, false],
+    ['30 lists in each other', `${nested(30, 'b')}/**`, false],
+    ['5000 in one list', `{${'a,'.repeat(4999)}b}/**`, false],
+  ];
+  for (const [what, pattern, stopped] of cases) {
+    await t.test(what, () => {
+      const { out, ms } = timedGlob(home, pattern);
+      if (stopped) denied(out, what);
+      else assert.equal(out, '', `${what}: allowed`);
+      assert.ok(ms < 1000, `well under a second, not ${Math.round(ms)} ms`);
+    });
+  }
 });

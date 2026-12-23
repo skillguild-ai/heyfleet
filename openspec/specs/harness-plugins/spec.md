@@ -587,7 +587,7 @@ While Orca is open and its heyfleet plugin is on, the plugin SHALL also serve Gi
 
 ### Requirement: A Codex chat that is not loaded is woken too
 
-Codex starts a queued message only in a chat that the ChatGPT app has loaded. On macOS, when a queued line has waited 30 seconds in a chat, the Codex mailroom SHALL load that chat once for that line, by opening the documented link `codex://threads/<chat id>` in the background. It SHALL do so only while the chat still has an unread notice, and only when that chat had no prompt, made no `inbox` call and took no name in the last 5 minutes: until then the chat can be busy with a turn, after which the line starts by itself. Right before it opens a chat, it SHALL ask which app is in front, and how long nobody has used the keyboard or the mouse. While ChatGPT is in front or does not run, while somebody used either in the last 5 seconds, or while a question gets no clear answer, it SHALL open nothing and ask again later. ChatGPT can bring itself to the front when it gets the link. When it is in front within 3 seconds after the opening, the mailroom SHALL at once bring back the app that was in front before, and SHALL do so at most once for each opening. It SHALL move nothing once those 3 seconds are over, when somebody used the keyboard or the mouse since it asked for the 5 seconds without input, when another app than ChatGPT is in front, or when a question gets no clear answer. None of this SHALL need a permission of macOS, and wakes for other chats SHALL go on meanwhile. It SHALL open at most one chat in 30 seconds. A chat id that is not a UUID SHALL never be opened. A line that has not started one hour after its chat was opened, or one hour after it was queued when its chat was never opened, SHALL count as lost, so that a later notice can queue a new one. A clock that was set back SHALL NOT make any of these times longer than they are. A failed open SHALL be logged in one line and not repeated for that line. Only the mailroom that holds the lease SHALL open a chat.
+Codex starts a queued message only in a chat that the ChatGPT app has loaded. On macOS, when a queued line has waited 30 seconds in a chat, the Codex mailroom SHALL load that chat once for that line, by opening the documented link `codex://threads/<chat id>` in the background. It SHALL do so only while the chat still has an unread notice, and only when that chat had no prompt, made no `inbox` call and took no name in the last 5 minutes: until then the chat can be busy with a turn, after which the line starts by itself. Right before it opens a chat, it SHALL ask which app is in front, and how long nobody has used the keyboard or the mouse. While ChatGPT is in front or does not run, while somebody used either in the last 5 seconds, or while a question gets no clear answer, it SHALL open nothing and ask again later. ChatGPT can bring itself to the front when it gets the link. When it is in front within 3 seconds after the opening, the mailroom SHALL at once bring back the app that was in front before, and SHALL do so at most once for each opening. It SHALL move nothing once those 3 seconds are over, when somebody used the keyboard or the mouse since it asked for the 5 seconds without input, when another app than ChatGPT is in front, or when a question gets no clear answer. None of this SHALL need a permission of macOS, and wakes for other chats SHALL go on meanwhile. It SHALL open at most one chat in 30 seconds. A chat id that is not a UUID SHALL never be opened. A line that has not started one hour after its chat was opened, or one hour after it was queued when its chat was never opened, SHALL count as lost, so that a later notice can queue a new one. A clock that is set back once SHALL NOT make any of these times more than three times as long. A failed open SHALL be logged in one line and not repeated for that line. Only the mailroom that holds the lease SHALL open a chat.
 
 #### Scenario: The chat was not opened since the app started
 
@@ -681,3 +681,17 @@ When Orca refuses a mail to a named chat of an Orca bot, the running Orca mailro
 
 - **WHEN** Orca refuses the mail for `kb/review`, and the list of chats fails, is empty, has no Home Chat or cannot be read
 - **THEN** the chat SHALL keep `kb/review`, and the notice SHALL stay unread
+
+### Requirement: A clock that was set back does not hold wakes for long
+
+After a wake, the Codex and the GitHub Copilot mailroom hold further wakes for that chat until it calls `inbox` or 15 minutes have passed. The 15 minutes SHALL count as passed when the clock is 15 minutes or more away from the time of the wake, before or after it. So a clock that is set back once SHALL NOT make the hold more than three times as long.
+
+#### Scenario: The clock goes back a day
+
+- **WHEN** a chat was woken, has not called `inbox`, the clock is then set back by a day, and a new notice comes for that chat
+- **THEN** the mailroom SHALL try to wake the chat again at once
+
+#### Scenario: A small correction of the clock
+
+- **WHEN** a chat was woken, has not called `inbox`, and the clock is then set back by some seconds
+- **THEN** the chat SHALL still be held

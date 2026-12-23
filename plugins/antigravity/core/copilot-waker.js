@@ -91,7 +91,9 @@ function dueNotices(db, chat, { at, holdMs, fallback }) {
     .filter((notice) => attemptCount(db, { messageId: notice.messageId, chat, channel: CHANNEL }) === 0);
   if (due.length === 0) return due;
   const hold = wakeHold(db, chat);
-  return hold && at - hold.at < holdMs ? [] : due; // one wake outstanding; tried again once it ends
+  // One wake outstanding; tried again once it ends. Either way, so that a clock
+  // that was set back by a day does not hold the chat for a day.
+  return hold && Math.abs(at - hold.at) < holdMs ? [] : due;
 }
 
 // One chat's selection, inside lease.commit. Returns null (no wake) or what
