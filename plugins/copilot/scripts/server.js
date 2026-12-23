@@ -19,6 +19,7 @@ import { copilotSend } from '../core/copilot-waker.js';
 import { startCopilotServer } from '../core/copilot-server.js';
 import { packageVersion } from '../core/tool-server.js';
 import { serveMcp } from '../core/mcp.js';
+import { startProblem } from '../core/problems.js';
 
 export async function startCopilotToolServer({
   home = os.homedir(),
@@ -83,7 +84,7 @@ if (import.meta.main) {
   main().then(
     () => process.exit(0),
     (error) => {
-      process.stderr.write(`heyfleet tool server: ${error?.message ?? error}\n`);
+      process.stderr.write(`heyfleet tool server: ${startProblem(error, 'copilot')}\n`);
       process.exit(1);
     },
   );

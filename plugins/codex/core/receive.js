@@ -73,6 +73,7 @@ import {
   pinnedAddress,
   pendingRotateKeys,
   askAgain,
+  dropExpiredHellos,
   receiveHello,
   receiveAccept,
   receiveRotate,
@@ -735,6 +736,7 @@ async function settle(lease, stillMine, getSelf, clock, certs, onError) {
     const self = getSelf();
     s.db.prepare('DELETE FROM refused WHERE expires <= ?').run(now);
     s.db.prepare('DELETE FROM pending WHERE kind = ? AND expires <= ?').run(PENDING_ROTATE, now);
+    dropExpiredHellos(s, now);
     counts.expired += dropExpiredNotices(s, now);
     // Waiting notices of senders who are friends now.
     const friends = s.db

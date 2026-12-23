@@ -28,6 +28,13 @@ export function problemText(error) {
   return error.code === undefined ? error.name : `${error.name} ${error.code}`;
 }
 
+// What a program says when it cannot start. A damaged config.json gets the safe
+// words and the step; any other error is said as it is.
+export function startProblem(error, harness) {
+  if (error?.code === CONFIG_UNREADABLE) return `${problemText(error)}. Run heyfleet doctor --harness ${harness}`;
+  return error?.message ?? String(error);
+}
+
 // Gives (text) => boolean: whether that text is a new problem.
 export function newProblems({ now = () => performance.now() } = {}) {
   const lastSeen = new Map();

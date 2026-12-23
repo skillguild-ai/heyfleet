@@ -22,6 +22,7 @@ import readline from 'node:readline';
 import { heyfleetDir, identityReader } from '../core/identity.js';
 import { STORE_FILE, problemLines, readSetup } from '../core/tool-server.js';
 import { openStore } from '../core/store.js';
+import { startProblem } from '../core/problems.js';
 import { startMailroom } from '../core/mailroom.js';
 import { topicsReader } from '../core/pubsub.js';
 import { readFallback } from '../core/chats.js';
@@ -283,7 +284,7 @@ if (import.meta.main) {
   main().then(
     () => process.exit(0),
     (error) => {
-      process.stderr.write(`heyfleet orca mailroom: ${error?.message ?? error}\n`);
+      process.stderr.write(`heyfleet orca mailroom: ${startProblem(error, HARNESS)}\n`);
       process.exit(1);
     },
   );
