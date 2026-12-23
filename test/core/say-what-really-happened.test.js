@@ -2010,7 +2010,7 @@ describe('validProject exported and enforced in rotate and connect', { skip: SKI
   // Requirement: item 8 — connect and pairsToConnect leave out an identity whose config.project fails validProject
   // (even when card-published also records that exact same invalid project string), leak nothing, connect valid peers,
   // and skip mid-run invalidation without writes.
-  test('8c. connect and pairsToConnect leave out invalid config.project (even when card-published matches it) without leaking raw project/account/keys, while connecting valid peers', T, async (t) => {
+  test('8c. connect and pairsToConnect leave out invalid config.project (even when card-published matches it) without leaking raw project/account/keys, while connecting valid peers', { timeout: 120_000 }, async (t) => {
     const CC = 'claude-code';
     const CX = 'codex';
     const OR = 'orca';

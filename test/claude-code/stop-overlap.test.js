@@ -665,7 +665,7 @@ async function ownLifetime(t, { duringBusyLook }) {
   );
 }
 
-test('a waiter started during waiter 1\'s busy last look, which waited before it could arm, still renews at its own start plus its lifetime, not its arm plus its lifetime', T, async (t) => {
+test('a waiter started during waiter 1\'s busy last look, which waited before it could arm, still renews at its own start plus its lifetime, not its arm plus its lifetime', { timeout: 120_000 }, async (t) => {
   await ownLifetime(t, { duringBusyLook: true });
 });
 

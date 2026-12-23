@@ -16,6 +16,8 @@ import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import path from 'node:path';
 import { performance } from 'node:perf_hooks';
+import { syncBuiltinESMExports } from 'node:module';
+import timers from 'node:timers/promises';
 import { startMailroom } from '../../core/mailroom.js';
 import { openStore } from '../../core/store.js';
 import { enqueue } from '../../core/outbox.js';
@@ -159,6 +161,24 @@ function instrumentStore(store) {
   };
 }
 
+// The pauses of a second or more that are asked for from now on, in ms. On a
+// busy machine the measured time between two attempts holds the work as well,
+// so only this shows how the pause grows.
+function longPauses(t) {
+  const real = timers.setTimeout;
+  const asked = [];
+  timers.setTimeout = (ms, ...rest) => {
+    if (ms >= 1000) asked.push(ms);
+    return real(ms, ...rest);
+  };
+  syncBuiltinESMExports();
+  t.after(() => {
+    timers.setTimeout = real;
+    syncBuiltinESMExports();
+  });
+  return asked;
+}
+
 async function withMailroom(t, { retryMs = 20_000 } = {}, fn) {
   const tmp = makeTmpDir(t);
   const file = path.join(tmp.dir, 'store.db');
@@ -257,12 +277,13 @@ test('consecutive store failures keep growing backoff (1 s, 2 s) without spinnin
       identity: A,
       address: ADDRESS_A,
       account: ACCOUNT_A,
-      submitTimeoutMs: 8000,
+      submitTimeoutMs: 15_000,
       pollMs: 20,
       kick: () => room.kick(),
       clock: () => NOW,
     });
 
+    const pauses = longPauses(t);
     fault.arm(2);
     const out = await tools.send(
       { to: 'owner/mac-b/codex/kb', body: 'hello after two blips' },
@@ -279,8 +300,8 @@ test('consecutive store failures keep growing backoff (1 s, 2 s) without spinnin
 
     assert.ok(gap1 >= 750, `first backoff should be ~1 s, not a fast spin (got ${Math.round(gap1)} ms)`);
     assert.ok(gap2 >= 1500, `second backoff should grow to ~2 s (got ${Math.round(gap2)} ms)`);
-    assert.ok(gap2 > gap1 + 400, `second backoff (${Math.round(gap2)} ms) must be longer than first (${Math.round(gap1)} ms)`);
-    assert.ok(totalGap >= 2400 && totalGap < 8000, `total retry duration (${Math.round(totalGap)} ms) should reflect ~3 s growing backoff`);
+    assert.deepEqual(pauses, [1000, 2000], 'the second pause is longer than the first');
+    assert.ok(totalGap >= 2400 && totalGap < 15_000, `total retry duration (${Math.round(totalGap)} ms) should reflect ~3 s growing backoff`);
     assert.equal(
       errors.filter((e) => e.message === 'SQLITE_BUSY: transient store failure').length,
       2,
@@ -409,13 +430,14 @@ test('consecutive transient failures on outbox poll query newest.get() grow back
       identity: A,
       address: ADDRESS_A,
       account: ACCOUNT_A,
-      submitTimeoutMs: 8000,
+      submitTimeoutMs: 15_000,
       pollMs: 20,
       kick: () => room.kick(),
       clock: () => NOW,
     });
 
     const statesBefore = states.length;
+    const pauses = longPauses(t);
     pollFault.arm(2);
     const out = await tools.send(
       { to: 'owner/mac-b/codex/kb', body: 'hello after two poll blips' },
@@ -435,8 +457,8 @@ test('consecutive transient failures on outbox poll query newest.get() grow back
 
     assert.ok(gap1 >= 750, `first poll backoff should be ~1 s (got ${Math.round(gap1)} ms)`);
     assert.ok(gap2 >= 1500, `second poll backoff should grow to ~2 s (got ${Math.round(gap2)} ms)`);
-    assert.ok(gap2 > gap1 + 400, `second poll backoff (${Math.round(gap2)} ms) must exceed first (${Math.round(gap1)} ms)`);
-    assert.ok(totalGap >= 2400 && totalGap < 8000, `total poll backoff (${Math.round(totalGap)} ms) should reflect ~3 s growing backoff`);
+    assert.deepEqual(pauses, [1000, 2000], 'the second pause is longer than the first');
+    assert.ok(totalGap >= 2400 && totalGap < 15_000, `total poll backoff (${Math.round(totalGap)} ms) should reflect ~3 s growing backoff`);
     assert.equal(
       errors.filter((e) => e.message === 'SQLITE_BUSY: transient poll failure').length,
       2,

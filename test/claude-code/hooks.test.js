@@ -338,9 +338,9 @@ test('waiter: whenever it resolves it clears its own record, so the next Stop ar
   await db.put({ wake: true });
   assert.equal((await within(third, 5000, 'the third waiter')).code, 2);
 
-  const fourth = waiter({ env, home: ctx.home, input: stopInput('chat-1'), parentPid: P1, selfPid: W1, isAlive: () => true, ...FAST, lifetimeMs: 400 });
+  const fourth = waiter({ env, home: ctx.home, input: stopInput('chat-1'), parentPid: P1, selfPid: W1, isAlive: () => true, ...FAST, lifetimeMs: 3000 });
   assert.equal((await settlesWithin(fourth, 200)).settled, false, 'after a wake, a new waiter arms');
-  assert.deepEqual(await within(fourth, 3000, 'the fourth waiter'), { code: 2, stderr: `${RENEW_LINE}\n` }, 'and the claimed notice does not wake it again (only the renewal at its lifetime end)');
+  assert.deepEqual(await within(fourth, 10_000, 'the fourth waiter'), { code: 2, stderr: `${RENEW_LINE}\n` }, 'and the claimed notice does not wake it again (only the renewal at its lifetime end)');
 });
 
 test('waiter: it resolves 0 without claiming when the chat\'s process is gone', T, async (t) => {

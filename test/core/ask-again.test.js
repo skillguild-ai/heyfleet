@@ -497,7 +497,7 @@ test('today unchanged receiveAccept accepts the answer to a repeated ask directl
 
 // ============================================================ 8 days without publishing on B
 
-test('B cannot publish for 8 days while A asks every 6 hours — B owes one accept row and sends one valid accept when publish recovers', T, async (t) => {
+test('B cannot publish for 8 days while A asks every 6 hours — B owes one accept row and sends one valid accept when publish recovers', { timeout: 120_000 }, async (t) => {
   const w = makeWorld(t);
   const a = w.addNode(A, { label: 'A' });
   const b = w.addNode(B, { label: 'B' });

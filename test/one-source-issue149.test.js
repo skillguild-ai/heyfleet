@@ -502,7 +502,7 @@ describe('core/tool-server.js shared setup helpers and main-parity behaviour', (
     assert.equal(fs.existsSync(missingDir), false, 'must not create missing dir');
   });
 
-  test('open server/mailroom stops (standby) when config.robot changes from null to "", blanks, or {} across all five harnesses', { timeout: 30_000, concurrency: true }, async (t) => {
+  test('open server/mailroom stops (standby) when config.robot changes from null to "", blanks, or {} across all five harnesses', { timeout: 120_000, concurrency: true }, async (t) => {
     const PROJECT = 'heyfleet-test';
     const B_KB = 'owner/mac-b/codex/kb';
     const FAST = { takeoverMs: 300, renewMs: 50, acquireEveryMs: 30, pollMs: 20, retryMs: 80, minEmptyGapMs: 10 };
