@@ -26,8 +26,10 @@ import {
 import { A, fakeOrca, orcaStore } from './helpers.js';
 import { copilotSetUp, googleForA } from './copilot-helpers.js';
 
-const T = { timeout: 60_000 };
-const LONG = 20_000;
+// Only an upper limit: on 2026-12-22 a busy runner took more than 20 s for a step
+// that is due after a few seconds.
+const LONG = 60_000;
+const T = { timeout: 180_000 };
 
 function orcaHome(t, prefix) {
   const s = scratch(t, prefix);
@@ -127,7 +129,7 @@ describe('a Google login that ran out, the mailrooms of the Orca plugin', { conc
       input.end();
       await within(ended, 10_000, 'main()').catch(() => {});
     });
-    await waitFor(() => requests.length > 0, { timeoutMs: 40_000, what: 'the first login request' });
+    await waitFor(() => requests.length > 0, { timeoutMs: LONG, what: 'the first login request' });
     out = false;
     // The next pull is up to 16 s away; a notice goes out at once, and it has a token.
     const tools = createTools({ store: w.store, identity: A, address: 'owner/mac-a/orca', account: ACCOUNT_A });

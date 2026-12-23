@@ -12,6 +12,13 @@ on:
   pull_request:
   workflow_dispatch:
 
+# A new push to a pull request stops the older check of that pull request.
+# Every other run has a group of its own (its run id), so nothing stops a check
+# of main or takes its place, neither while it runs nor while it waits.
+concurrency:
+  group: ${{ github.workflow }}-${{ github.event.pull_request.number || github.run_id }}
+  cancel-in-progress: true
+
 permissions:
   contents: read
 
@@ -26,7 +33,7 @@ jobs:
           node-version: 26
           cache: npm
       - run: npm ci --ignore-scripts
-      - run: npm test
+      - run: node --test --test-concurrency=3 "test/**/*.test.js"
       - run: npm run spec:validate
 
   macos-windows:

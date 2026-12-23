@@ -205,6 +205,11 @@ test('sidecar on, not set up: logs one line, creates nothing, waits cleanly, sto
 
 // ============================================================ One puller & one hint across sidecar restart
 
+// The sidecars and the tool server share one lease. The time for a take-over is
+// far longer than a busy machine stands still, so a living holder keeps the
+// lease, and only its release gives it to the next one.
+const STEADY = { ...FAST, takeoverMs: 600_000 };
+
 test('one puller and one hint across a sidecar restart (tool server takes and gives up the lease meanwhile)', { timeout: 120_000 }, async (t) => {
   const { startAntigravityToolServer } = await loadServer();
   const { startAntigravityMailroom } = await loadMailroom();
@@ -267,7 +272,7 @@ test('one puller and one hint across a sidecar restart (tool server takes and gi
       sendMessage: send.sendMessage,
       wakeEveryMs: 20,
       log: () => {},
-      mailroom: { ...FAST, onError: (e) => errors.push(e) },
+      mailroom: { ...STEADY, onError: (e) => errors.push(e) },
     });
     cleanups.push(async () => { if (sc1) await sc1.stop(); });
     assert.equal(sc1.on, true);
@@ -287,7 +292,7 @@ test('one puller and one hint across a sidecar restart (tool server takes and gi
       certs,
       submitTimeoutMs: 10_000,
       pollMs: 20,
-      takeoverMs: 300,
+      takeoverMs: STEADY.takeoverMs,
       renewMs: 50,
       leaseRetryMs: 20,
     });
@@ -377,7 +382,7 @@ test('one puller and one hint across a sidecar restart (tool server takes and gi
       sendMessage: send.sendMessage,
       wakeEveryMs: 20,
       log: () => {},
-      mailroom: { ...FAST, onError: (e) => errors.push(e) },
+      mailroom: { ...STEADY, onError: (e) => errors.push(e) },
     });
     cleanups.push(async () => { await sc2.stop(); });
     await waitFor(() => sc2.mailroom.state === 'active', { timeoutMs: 10_000, what: 'sidecar 2 active' });

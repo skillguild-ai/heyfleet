@@ -34,8 +34,10 @@ import {
 
 const INBOX = `inbox-${idText(A.id)}`;
 const DIR = `dir-${idText(A.id)}`;
-const T = { timeout: 60_000 };
-const LONG = 20_000; // for a step that is due after a few seconds
+// Only an upper limit: on 2026-12-22 a busy runner took more than 20 s for a step
+// that is due after a few seconds.
+const LONG = 60_000;
+const T = { timeout: 180_000 };
 const POSIX = { ...T, skip: process.platform === 'win32' ? 'the stand-in for gcloud is a shell script' : false };
 
 const START = [PROBLEM, STARTED];
@@ -146,7 +148,7 @@ describe('a Google login that ran out: the mailroom', { concurrency: true }, () 
     await sleep(1000);
     assert.equal(room.inbox(), 4);
     nothingShown(room, store);
-    await waitFor(() => room.logins.length > 0, { timeoutMs: 30_000, what: 'the start of the failure' });
+    await waitFor(() => room.logins.length > 0, { timeoutMs: LONG, what: 'the start of the failure' });
     assert.deepEqual(room.logins, [START]);
     assert.deepEqual(room.at, [5], 'at the fifth inbox pull');
     assert.notEqual(loginKey(store), null, 'the key is in the store');

@@ -94,8 +94,10 @@ const RAW_SECRET_MARKER = 'RAW-HARNESS-SECRET-7777';
 const B_KB = 'owner/mac-b/codex/kb';
 const FAST = { takeoverMs: 300, renewMs: 50, acquireEveryMs: 30, pollMs: 20, retryMs: 80, minEmptyGapMs: 10 };
 // How long after its start a case's pre-seeded card becomes due. A slow runner
-// must start the mailroom and change config.json within this time.
-const REFRESH_LEAD_MS = 3000;
+// must start the mailroom and change config.json within this time (on
+// 2026-12-23 that took one more than 3 s). Less than the 30 s for which the
+// other loops sleep.
+const REFRESH_LEAD_MS = 10_000;
 // Upper limit for a wait that can last until the card is due.
 const REFRESH_WAIT_MS = REFRESH_LEAD_MS + 7000;
 const TOKENS = {

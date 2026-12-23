@@ -58,7 +58,9 @@ const SUB = 'test-sub';
 const INBOX_A = `inbox-${idText(A.id)}`;
 const DIR_A = `dir-${idText(A.id)}`;
 const ADDRESS_A = 'owner/mac-a/claude-code';
-const FAST = { takeoverMs: 300, renewMs: 50, acquireEveryMs: 30, pollMs: 20, retryMs: 100, minEmptyGapMs: 10 };
+// No test here is about a take-over, so the time for it is far longer than a busy
+// machine stands still: a live holder keeps its lease, and only a release frees it.
+const FAST = { takeoverMs: 600_000, renewMs: 50, acquireEveryMs: 30, pollMs: 20, retryMs: 100, minEmptyGapMs: 10 };
 const T = { timeout: 25_000 };
 const STOP_BUDGET_MS = 1000;
 const HOLD_PULL_MS = 18_000;

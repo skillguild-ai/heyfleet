@@ -66,8 +66,10 @@ import { peer, codeOf, putCard, rowsOfKind } from './helpers/peers.js';
 const SIX_HOURS = 6 * HOUR;
 const T = { timeout: 30_000 };
 const PROJECT = 'heyfleet-test';
+// No test here is about a take-over, so the time for it is far longer than a busy
+// machine stands still: a live holder keeps its lease, and only a release frees it.
 const FAST = {
-  takeoverMs: 1000,
+  takeoverMs: 600_000,
   renewMs: 100,
   acquireEveryMs: 30,
   pollMs: 20,

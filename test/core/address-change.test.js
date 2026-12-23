@@ -372,10 +372,11 @@ describe('running mailroom stops on person or machine change without republishin
       s.onCleanup(() => checkStore.close());
       s.onCleanup(() => store.close());
 
-      // Pre-seed store.db with A's card created (CARD_REFRESH_MS - 180) ms ago,
+      // Pre-seed store.db with A's card created (CARD_REFRESH_MS - REFRESH_LEAD_MS) ago,
       // matching recordPublishedCard for ADDRESS_A, so the initial refresh check
-      // sees it as fresh and schedules the real card refresh tick ~180 ms later.
-      const REFRESH_LEAD_MS = 180;
+      // sees it as fresh and schedules the real card refresh tick for then. A busy
+      // machine must get from here to the change of config.json within this time.
+      const REFRESH_LEAD_MS = 5000;
       const seededCard = makeSignedCard(A, { address: ADDRESS_A, now: NOW - CARD_REFRESH_MS + REFRESH_LEAD_MS });
       storeCard(store, seededCard);
       recordPublishedCard(store, {
@@ -413,12 +414,12 @@ describe('running mailroom stops on person or machine change without republishin
         ...FAST,
         // Much longer than REFRESH_LEAD_MS so startCardRefresh's own scheduled
         // tick() fires BEFORE outboxLoop's next poll.
-        pollMs: 5000,
+        pollMs: 30_000,
       });
       t.after(() => within(m.stop(), 5000, 'mailroom stop').catch(() => {}));
 
       // Wait until mailroom is active and its initial refresh check has run
-      // (seeing the pre-seeded card is fresh and scheduling the refresh ~180 ms out).
+      // (seeing the pre-seeded card is fresh and scheduling the refresh).
       await waitFor(() => m.state === 'active', { timeoutMs: 2000, what: 'mailroom active' });
       await sleep(30); // let initial later(0) refresh tick complete while card is still fresh
       assert.equal(
@@ -441,14 +442,14 @@ describe('running mailroom stops on person or machine change without republishin
         });
       }
 
-      // Wait for startCardRefresh's scheduled tick (~180 ms) to trigger either
+      // Wait for startCardRefresh's scheduled tick to trigger either
       // standby+error (right) or a directory publish (the bug) — well
-      // before pollMs (5000 ms).
+      // before pollMs (30 s).
       await waitFor(
         () =>
           (m.state === 'standby' && errors.length > 0) ||
           pubsub.publishes.some((p) => p.topic === DIRECTORY_TOPIC),
-        { timeoutMs: 2500, what: 'scheduled card refresh tick after config change' },
+        { timeoutMs: REFRESH_LEAD_MS + 7000, what: 'scheduled card refresh tick after config change' },
       );
 
       // Ensure we are past the refresh due time before checking published cards.

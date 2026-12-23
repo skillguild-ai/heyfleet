@@ -28,8 +28,10 @@ import {
   PROBLEM, ENDED, STARTED, STEADY, NO_TOKENS, ACCOUNT, MARKER, loginKey, within, gated, standInGcloud,
 } from './helpers/login-issue173.js';
 
-const T = { timeout: 60_000 };
-const LONG = 20_000;
+// Only an upper limit: on 2026-12-22 a busy runner took more than 20 s for a step
+// that is due after a few seconds.
+const LONG = 60_000;
+const T = { timeout: 180_000 };
 const SEND = { from: 'kb-a', reply_to: 'owner/mac-a/claude-code/kb-a', to: 'owner/mac-b/codex/kb', body: 'hello' };
 const NOT_FRIENDS = 'not sent: not friends yet';
 const NO_INBOX = 'this chat has no identity, so it has no inbox: set a name for this chat with whoami';
