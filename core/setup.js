@@ -175,6 +175,7 @@ function needHarness(harness, fn) {
 }
 
 const runSetup = (harness) => `run heyfleet setup --harness ${harness}`;
+const runDoctor = (harness) => `run heyfleet doctor --harness ${harness}`;
 
 // ------------------------------------------------------------ small helpers
 
@@ -413,6 +414,73 @@ function cardFresh(store, { identity, wanted, now }) {
   );
 }
 
+// ------------------------------------------------------------ what to do
+
+// The first of these paths that is there and that the user may not use so, and
+// how to repair it. Such a file can be whole, so nothing here says to delete it.
+function rightsStep(paths, need, what) {
+  for (const file of paths) {
+    if (!fs.existsSync(file)) continue;
+    const folder = fs.statSync(file).isDirectory();
+    try {
+      fs.accessSync(file, folder ? need | fs.constants.X_OK : need);
+    } catch {
+      const mode = folder ? 700 : 600;
+      return `your user has no right to ${what} ${file}: make your user its owner, run chmod ${mode} on it, and try again.`;
+    }
+  }
+  return null;
+}
+
+const identityProblem = (error, { harness, dir }) =>
+  rightsStep([path.join(dir, IDENTITY_FILE)], fs.constants.R_OK, 'read') ??
+  `${error.message}: the identity is damaged, and setup does not replace it. Put the file back from a backup. Without one, ` +
+    `this app's friends, chat names and unread notices are lost, and it gets a new friend code: quit your agent apps, ` +
+    `delete the folder ${dir}, and ${runSetup(harness)} with the options you gave it the first time. Then add each other ` +
+    `again on both sides: each friend removes the old code and adds the new one, and you add each friend here.`;
+
+// Every file here is made or replaced in the folder, and SQLite writes to the
+// store's side files, so the rights of all of them count.
+const storeRights = (dir) =>
+  rightsStep(
+    [dir, ...['', '-wal', '-shm'].map((end) => path.join(dir, `${STORE_FILE}${end}`))],
+    fs.constants.R_OK | fs.constants.W_OK,
+    'read and write',
+  );
+
+// The codes of a store that SQLite refuses, and of our own card in it when it is
+// damaged so that setup cannot replace it. HEYFLEET_FORMAT is none of them: such a
+// row counts as no card (fromRow in directory.js), and setup writes a new one.
+const STORE_ERRORS = new Set(['ERR_SQLITE_ERROR', 'HEYFLEET_UTF8', 'HEYFLEET_LIFETIME', 'HEYFLEET_SIGNATURE']);
+const SQLITE_DAMAGED = new Set([11, 26]); // SQLITE_CORRUPT, SQLITE_NOTADB
+
+// The step for an error of the store, or of our own card in it. `again` is the
+// command that met it. Only what is damaged is ever to be deleted.
+function storeStep(error, { dir, harness, again }) {
+  const retry = `quit your agent apps and ${again} again.`;
+  if (error?.code === 'ERR_SQLITE_ERROR' && !SQLITE_DAMAGED.has(error.errcode & 0xff)) {
+    return `${retry} If this problem stays, look whether the disk is full.`;
+  }
+  return (
+    `${retry} If this problem stays, delete ${STORE_FILE}, ${STORE_FILE}-wal and ${STORE_FILE}-shm in ${dir}, and ` +
+    `${runSetup(harness)}. Your friend code stays the same, but the friends, chat names and unread notices of this app ` +
+    `are lost: add the friends again.`
+  );
+}
+
+// What can be done about an error of Google: `who` asked for it.
+function googleStep(error, { project, who = 'your account' }) {
+  if (error?.code === 'PERMISSION_DENIED') {
+    return (
+      `switch on Pub/Sub (gcloud services enable pubsub.googleapis.com --project ${project}); if that does not help, ` +
+      `the owner of the project must give ${who} the role Pub/Sub Editor (roles/pubsub.editor)`
+    );
+  }
+  if (error?.code === 'UNAUTHENTICATED' || error?.name === 'TokenError') return LOGIN;
+  if (error?.code === 'NOT_FOUND') return `check that the project ${project} and its two topics exist`;
+  return 'check the internet connection';
+}
+
 // ------------------------------------------------------------ the same address
 
 const day = (ms) => new Date(ms).toISOString().slice(0, 10);
@@ -632,11 +700,13 @@ export async function setup(options = {}) {
     }
   }
 
+  const rights = storeRights(dir);
+  if (rights) problems.push(rights);
   let known = null; // an identity a stopped run left
   try {
     known = readIdentity(dir);
   } catch (error) {
-    problems.push(`${error.message}: the identity is damaged; setup does not replace it.`);
+    problems.push(identityProblem(error, { harness, dir }));
   }
 
   const makePubSub = pubsubFactory(options.makePubSub, tokens);
@@ -690,7 +760,7 @@ export async function setup(options = {}) {
       }
       if (topicError) throw topicError;
     } catch (error) {
-      problems.push(`Pub/Sub in project ${project} did not answer as it should (${error.message}).`);
+      problems.push(`Pub/Sub in project ${project} did not answer as it should (${error.message}): ${googleStep(error, { project })}. Then ${phase1Retry} again.`);
     }
     if (uncheckedTopics.length > 0) {
       const what =
@@ -909,9 +979,14 @@ export async function setup(options = {}) {
       alreadySetUp: changes.length === 0,
     };
   } catch (error) {
-    return stopped(
-      `setup stopped at the ${step} step: ${error?.message ?? error}; ${retry} again to finish (what is done stays done).`,
-    );
+    const what = `setup stopped at the ${step} step: ${error?.message ?? error}; `;
+    if (STORE_ERRORS.has(error?.code)) return stopped(`${what}${storeStep(error, { dir, harness, again: retry })}`);
+    // The card goes out as the robot, when there is one.
+    const first =
+      error?.name === 'PubSubError' || error?.name === 'TokenError'
+        ? `${googleStep(error, { project, ...(step === 'card' && robot ? { who: 'the robot account' } : {}) })}, then `
+        : '';
+    return stopped(`${what}${first}${retry} again to finish (what is done stays done).`);
   } finally {
     lease?.release();
     store?.close();
@@ -963,16 +1038,17 @@ async function doctorOne(harness, deps) {
 
   add('node', major(nodeVersion) >= NEED_NODE, major(nodeVersion) >= NEED_NODE ? `Node ${nodeVersion}` : nodeTooOld(nodeVersion));
 
+  const rights = storeRights(dir);
   // identity
   let identity;
   try {
     identity = readIdentity(dir);
   } catch (error) {
-    add('identity', false, `${error.message}: the identity is damaged.`);
+    add('identity', false, identityProblem(error, { harness, dir }));
     return done();
   }
   if (!identity) {
-    add('identity', false, `not set up: ${runSetup(harness)}`);
+    add('identity', false, rights ?? `not set up: ${runSetup(harness)}`);
     return done();
   }
   const id = idText(identity.id);
@@ -1068,7 +1144,12 @@ async function doctorOne(harness, deps) {
             } else add(name, true, `${sub} ok`);
           }
         } catch (error) {
-          add(name, false, `Pub/Sub in project ${project} could not read ${sub} (${error.message}).`);
+          add(
+            name,
+            false,
+            `Pub/Sub in project ${project} could not read ${sub} (${error.message}): ` +
+              `${googleStep(error, { project })}. Then ${runDoctor(harness)} again.`,
+          );
         }
       }
     }
@@ -1077,10 +1158,11 @@ async function doctorOne(harness, deps) {
   // card and mailroom, from store.db opened read-only
   const storeFile = path.join(dir, STORE_FILE);
   let db = null;
+  if (rights) add('card', false, rights);
   try {
-    if (fs.existsSync(storeFile)) db = new DatabaseSync(storeFile, { readOnly: true, timeout: 5000 });
+    if (!rights && fs.existsSync(storeFile)) db = new DatabaseSync(storeFile, { readOnly: true, timeout: 5000 });
   } catch (error) {
-    add('card', false, `${storeFile} could not be read (${error.message}).`);
+    add('card', false, `${storeFile} could not be read (${error.message}): ${storeStep(error, { dir, harness, again: runDoctor(harness) })}`);
   }
   try {
     const at = now();
@@ -1088,7 +1170,7 @@ async function doctorOne(harness, deps) {
       if (!checks.some((c) => c.name === 'card')) add('card', false, `${STORE_FILE} is missing: ${runSetup(harness)}`);
       add('mailroom', true, 'not running');
     } else {
-      add('card', ...cardCheck(db, { id, code: result.code, config, harness, at }));
+      add('card', ...cardCheck(db, { id, code: result.code, config, harness, dir, at }));
       if (result.address && topics.problems.length === 0) {
         let other = null;
         try {
@@ -1166,12 +1248,12 @@ export function recordedCard(db, { code, config, harness }) {
 
 // The card check: the record of the last publish matches what config.json
 // and the identity now give, and the own card is there and unexpired.
-function cardCheck(db, { id, code, config, harness, at }) {
+function cardCheck(db, { id, code, config, harness, dir, at }) {
   let own;
   try {
     own = getCard({ db }, { id }, { now: at });
   } catch (error) {
-    return [false, `the card could not be read (${error.message}).`];
+    return [false, `the card could not be read (${error.message}): ${storeStep(error, { dir, harness, again: runDoctor(harness) })}`];
   }
   if (!own) return [false, `no card of this identity is published: ${runSetup(harness)}`];
   if (own.stale) {

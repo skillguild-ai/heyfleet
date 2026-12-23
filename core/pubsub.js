@@ -99,6 +99,7 @@ export function requireTopics(config) {
 
 export const CONFIG_CHANGED = 'HEYFLEET_CONFIG_CHANGED';
 export const CONFIG_CHANGE_KEY = Symbol('configChangeKey');
+export const CONFIG_UNREADABLE = 'HEYFLEET_CONFIG_UNREADABLE';
 
 export const APP_NAMES = Object.freeze({
   'claude-code': 'Claude',
@@ -129,6 +130,7 @@ export function normAddressPart(value) {
 // documents, invalid or colliding topic pairs, or a project/account/robot/
 // person/machine change (including a field missing where it stood before or
 // added where it was missing) that needs the app to be quit and opened again.
+// The code of the error says which: CONFIG_UNREADABLE or CONFIG_CHANGED.
 export function topicsReader(dir, initialConfig) {
   requireTopics(initialConfig);
   const boundHarness = initialConfig.harness;
@@ -140,12 +142,18 @@ export function topicsReader(dir, initialConfig) {
   const file = path.join(dir, 'config.json');
   return () => {
     let config;
+    let topics;
     try {
-      config = JSON.parse(fs.readFileSync(file, 'utf8'));
-    } catch {
-      throw new Error('config.json could not be read or is not valid JSON');
+      try {
+        config = JSON.parse(fs.readFileSync(file, 'utf8'));
+      } catch {
+        throw new Error('config.json could not be read or is not valid JSON');
+      }
+      topics = requireTopics(config);
+    } catch (error) {
+      error.code = CONFIG_UNREADABLE;
+      throw error;
     }
-    const topics = requireTopics(config);
     const nextPerson = normAddressPart(config.person);
     const nextMachine = normAddressPart(config.machine);
     const changed = [];

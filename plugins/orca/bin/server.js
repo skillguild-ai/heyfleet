@@ -37,6 +37,24 @@ import { findOrca, orcaRunner } from '../lib/orca-cli.js';
 
 const HARNESS = 'orca';
 
+// What whoami takes here differs from the other apps (see above), so its
+// description does too: an agent follows it before it is refused.
+const WHOAMI_IN_ORCA = {
+  description:
+    'Your heyfleet address, this identity\'s friend code and Google account, and this chat\'s identity. ' +
+    'The Home Chat of an Orca bot receives notices without a call. Another persistent chat of the bot calls it once ' +
+    'with the Orca bot\'s name and a chat name other than home; that is set once. A worker, or another temporary chat, ' +
+    'never sets one. Others add you with the whole friend code.',
+  inputSchema: {
+    type: 'object',
+    properties: {
+      name: { type: 'string', description: 'the name of this chat\'s own Orca bot; sets this chat\'s identity, together with chat' },
+      bot: { type: 'string', description: 'older alias for name' },
+      chat: { type: 'string', description: 'this chat\'s name, [a-z0-9-]{1,32}, needed with name; the Home Chat\'s own name, home, is refused in every other chat' },
+    },
+  },
+};
+
 const refused = (text) => ({ status: 'refused', text: `refused: ${text}` });
 
 export async function startOrcaToolServer({ home = os.homedir(), env = process.env, orca, input, output, submitTimeoutMs = 10000 } = {}) {
@@ -68,6 +86,7 @@ export async function startOrcaToolServer({ home = os.homedir(), env = process.e
   const run = orca ?? orcaRunner({ bin: findOrca({ env, home }), env });
 
   async function whoami(args, caller) {
+    if (caller.kind === 'worker') return tools.whoami(args, { worker: true });
     const given = (value) => value !== undefined && value !== null;
     const chat = caller.kind === 'home' || caller.kind === 'own' ? caller.key : undefined;
     if (readTopics) {
@@ -80,7 +99,7 @@ export async function startOrcaToolServer({ home = os.homedir(), env = process.e
     // name, or bot as its alias; both and different is core's refusal.
     if (given(args.name) && given(args.bot) && args.name !== args.bot) return tools.whoami(args, { chat });
     const wanted = given(args.name) ? args.name : given(args.bot) ? args.bot : null;
-    if (wanted === null || caller.kind === 'none' || caller.kind === 'worker') {
+    if (wanted === null || caller.kind === 'none') {
       return tools.whoami(args, { chat });
     }
     const own = caller.bot.name;
@@ -108,13 +127,14 @@ export async function startOrcaToolServer({ home = os.homedir(), env = process.e
 
   const definitions = TOOL_DEFINITIONS.map((definition) => ({
     ...definition,
+    ...(definition.name === 'whoami' ? WHOAMI_IN_ORCA : {}),
     call: async (input) => {
       if (!tools) return { text: `not set up: run heyfleet setup --harness ${HARNESS}`, isError: true };
       // A chat_ticket or any other field never names the chat here.
       const { chat_ticket: _ignored, ...args } = input && typeof input === 'object' ? input : {};
       const caller = await callerOf();
       const result =
-        definition.name === 'whoami' ? await whoami(args, caller) : await tools[definition.name](args, { chat: caller.key });
+        definition.name === 'whoami' ? await whoami(args, caller) : await tools[definition.name](args, { chat: caller.key, worker: caller.kind === 'worker' });
       const error =
         ERROR_STATUSES.has(result.status) || (definition.name === 'whoami' && caller.kind === 'worker' && result.status === 'no-identity');
       return { text: result.text, isError: error };

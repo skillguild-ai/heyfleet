@@ -20,6 +20,7 @@ import os from 'node:os';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { setTimeout as delay } from 'node:timers/promises';
+import { performance } from 'node:perf_hooks';
 import { heyfleetDir, loadOrCreateIdentity, identityReader, IDENTITY_FILE } from './identity.js';
 import { openStore } from './store.js';
 import { CONFIG_FILE, STORE_FILE, inboxSubscription } from './setup.js';
@@ -27,7 +28,7 @@ import { directorySubscription } from './directory.js';
 import { createTools } from './tools.js';
 import { redeemTicket, readFallback } from './chats.js';
 import { startMailroom } from './mailroom.js';
-import { topicsReader, CONFIG_CHANGED, CONFIG_CHANGE_KEY } from './pubsub.js';
+import { topicsReader, CONFIG_CHANGED, CONFIG_CHANGE_KEY, CONFIG_UNREADABLE } from './pubsub.js';
 import { serveMcp } from './mcp.js';
 
 export { STORE_FILE };
@@ -153,6 +154,34 @@ export function chatsLog(dir) {
 
 export { readFallback };
 
+const PROBLEM_OVER_MS = 10 * 60_000;
+
+// Our own errors hold no secret and no text of a message. Another error can
+// quote what it failed on (JSON.parse does), so only its kind is said.
+function problemText(error) {
+  if (error?.name === 'PubSubError') return error.message;
+  // Its message holds the path, which these lines leave out: they get copied.
+  if (error?.code === 'HEYFLEET_IDENTITY') return `${IDENTITY_FILE} is damaged or cannot be read`;
+  if (error?.code === 'ERR_SQLITE_ERROR') return `${STORE_FILE}: ${error.errstr}`;
+  if (!(error instanceof Error)) return 'an unknown error';
+  return error.code === undefined ? error.name : `${error.name} ${error.code}`;
+}
+
+// One line for each new problem of the mailroom, not one for each try. Its
+// loops try again within minutes, so a problem that has not come back for
+// PROBLEM_OVER_MS was over.
+export function problemLines({ harness, write, now = () => performance.now() }) {
+  const lastSeen = new Map();
+  return (error) => {
+    const text = problemText(error);
+    const at = now();
+    const last = lastSeen.get(text);
+    lastSeen.set(text, at);
+    if (last !== undefined && at - last < PROBLEM_OVER_MS) return;
+    write(`heyfleet tool server: the mailroom has a problem: ${text}. If notices do not arrive, run heyfleet doctor --harness ${harness}\n`);
+  };
+}
+
 export async function startToolServer({
   harness,
   home = os.homedir(),
@@ -196,19 +225,19 @@ export async function startToolServer({
     // Read at each use: setup may change it while this server stays open.
     const fallback = () => readFallback(dir);
     store = openStore(path.join(dir, STORE_FILE));
-    const callerOnError = mailroomOptions.onError;
-    const onError = (error) => {
-      if (error?.code === CONFIG_CHANGED) {
+    const write = (line) => (stderr ?? process.stderr).write(line);
+    const tellProblem = problemLines({ harness, write });
+    // A caller that takes the errors itself gets each one, and no line is written.
+    const onError =
+      mailroomOptions.onError ??
+      ((error) => {
+        if (error?.code !== CONFIG_CHANGED && error?.code !== CONFIG_UNREADABLE) return tellProblem(error);
         const key = error[CONFIG_CHANGE_KEY] ?? error.message;
-        if (key !== lastConfigError) {
-          lastConfigError = key;
-          if (!callerOnError) {
-            (stderr ?? process.stderr).write(`heyfleet tool server: ${error.message}\n`);
-          }
-        }
-      }
-      callerOnError?.(error);
-    };
+        if (key === lastConfigError) return;
+        lastConfigError = key;
+        const step = error.code === CONFIG_UNREADABLE ? `. The mailroom stands still: run heyfleet doctor --harness ${harness}` : '';
+        write(`heyfleet tool server: ${error.message}${step}\n`);
+      });
     mailroom = startMailroom({
       store,
       identity,
@@ -222,7 +251,7 @@ export async function startToolServer({
       directorySubscription: dirSub,
       certs,
       fallback,
-      onLogin: (_problem, line) => (stderr ?? process.stderr).write(`heyfleet tool server: ${line}\n`),
+      onLogin: (_problem, line) => write(`heyfleet tool server: ${line}\n`),
       ...mailroomOptions,
       onError,
       topics: readTopics,

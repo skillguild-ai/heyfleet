@@ -154,8 +154,8 @@ Limits:
   there; a program that writes `Codex Desktop` as its originator turns the hooks on.
 - The first line of the record names the client that started the chat, not the one using it now. A chat started
   in the app and resumed in a terminal (without `ORCA_`) still says `Codex Desktop`: there the hint hook runs and
-  can use up that chat's hint while the tools are off. The reverse, a terminal chat resumed in the app, gets no
-  hint in the app.
+  can use up that chat's hint while the tools are off. The reverse, a terminal chat resumed in the app, has
+  its hooks off there: it can take no name, has no inbox and gets no hint. Start a new chat in the app instead.
 - The hooks read the chat record, which Codex's docs call not a stable interface; if Codex changes its first line,
   the hooks go quiet (off), they do not misfire.
 - The wake needs the app's bundled `codex` to be the tool server's parent, and the app open with at least one chat

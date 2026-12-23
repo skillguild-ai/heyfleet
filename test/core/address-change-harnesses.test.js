@@ -17,7 +17,7 @@
 //   2. `core/tool-server.js` without a caller `mailroom.onError` writes ONE line
 //      to stderr (defaulting to process.stderr) for `HEYFLEET_CONFIG_CHANGED`
 //      once per distinct change (not on every standby round; resets on active or
-//      new distinct change), while keeping non-config mailroom errors silent.
+//      new distinct change), and one line for each other new problem.
 //   3. Open tool servers (startToolServer, startAntigravityToolServer,
 //      startOrcaToolServer) return MCP isError: true on `whoami` and `send`
 //      after `person`, `machine` (including missing <-> present), `project`,
@@ -529,9 +529,9 @@ describe('changed config.json: startToolServer (Claude Code, Codex, Copilot)', (
   });
 
   // Point 2: core/tool-server.js without caller mailroom.onError logs
-  // HEYFLEET_CONFIG_CHANGED once per distinct change to stderr, and stays silent
-  // for non-config errors.
-  test('startToolServer without mailroom.onError writes HEYFLEET_CONFIG_CHANGED once per change to stderr and keeps other errors silent', T, async (t) => {
+  // HEYFLEET_CONFIG_CHANGED once per distinct change to stderr, and one line for
+  // each other new problem.
+  test('startToolServer without mailroom.onError writes HEYFLEET_CONFIG_CHANGED once per change to stderr and one line for another error', T, async (t) => {
     await t.test('Codex default process.stderr: once per change across standby rounds, second distinct change, and restore + change again', async (st) => {
       const s = scratch(st, 'issue142-ts-stderr-codex-');
       const me = makeHome(s, 'home', 'codex');
@@ -650,7 +650,7 @@ describe('changed config.json: startToolServer (Claude Code, Codex, Copilot)', (
       });
     }
 
-    await t.test('transient non-HEYFLEET_CONFIG_CHANGED mailroom error writes nothing to stderr when no onError is passed', async (st) => {
+    await t.test('transient non-HEYFLEET_CONFIG_CHANGED mailroom error writes one line to stderr, without its text, when no onError is passed', async (st) => {
       const s = scratch(st, 'issue142-ts-stderr-transient-');
       const me = makeHome(s, 'home', 'codex');
       const google = fakeGoogle({ emptyWaitMs: 10 });
@@ -692,7 +692,10 @@ describe('changed config.json: startToolServer (Claude Code, Codex, Copilot)', (
         what: 'mailroom to hit transient pull error and keep pulling',
       });
       assert.equal(server.mailroom.state, 'active');
-      assert.deepEqual(errCap.lines, [], `non-config errors must write nothing to stderr, got:\n${errCap.text}`);
+      assert.equal(errCap.lines.length, 1, `expected strictly 1 stderr line for another error, got:\n${errCap.text}`);
+      assert.ok(errCap.lines[0].startsWith('heyfleet tool server: '), errCap.lines[0]);
+      assert.ok(errCap.lines[0].includes('heyfleet doctor --harness codex'), errCap.lines[0]);
+      assert.ok(!errCap.text.includes('transient pull boom'), `an unknown error is named by its kind only: ${errCap.text}`);
     });
   });
 });

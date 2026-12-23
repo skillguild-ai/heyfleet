@@ -1,0 +1,258 @@
+// Tests that whoami, send and inbox send no chat to a step that cannot work
+// for it.
+//
+// Written by another author than the code, from the requirement (spec
+// harness-plugins "An answer fits the chat that asked") and the public
+// interface: createTools, whose tools take { chat } or { worker: true } as
+// their second argument, and the tools as MCP gives them (startToolServer).
+// The Orca tool server has its own tests in
+// test/plugins/orca/say-what-is-wrong.test.js.
+
+process.env.TZ = 'UTC';
+
+import { test, describe } from 'node:test';
+import assert from 'node:assert/strict';
+import fs from 'node:fs';
+import path from 'node:path';
+import { createTools } from '../../core/tools.js';
+import { startToolServer } from '../../core/tool-server.js';
+import { startAntigravityToolServer } from '../../plugins/antigravity/scripts/server.js';
+import { chatIdentity, issueTicket } from '../../core/chats.js';
+import { loadOrCreateIdentity } from '../../core/identity.js';
+import { openStore } from '../../core/store.js';
+import { scratch } from './helpers/procs.js';
+import { A, NOW, ACCOUNT_A, outboxRows, setup as setupStore } from './helpers/messages.js';
+import { fakeGoogle } from './helpers/google.js';
+import { mcpStreams, mcpClient } from './helpers/mcp-client.js';
+import { APP_LS } from '../plugins/antigravity/helpers.js';
+
+const T = { timeout: 60_000 };
+const TO = 'owner/mac-b/codex/kb';
+const CHAT = '44000000-0000-4000-8000-0000000000c1';
+const NOT_KNOWN = 'not set: this harness did not say which chat calls';
+const NO_NAME = "this chat has no name; give reply_to, or set this chat's name with whoami";
+const FORBIDDEN_BOT_WORDS = /(?<![a-z])bots?(?![a-z])/i;
+
+function makeTools(t, harness) {
+  const ctx = setupStore(t, { prefix: 'wrong-answers-' });
+  const tools = createTools({
+    store: ctx.store,
+    identity: A,
+    address: `owner/mac-a/${harness}`,
+    account: ACCOUNT_A,
+    robot: null,
+    submitTimeoutMs: 2000,
+    pollMs: 10,
+    kick: () => {},
+    clock: () => NOW,
+    log: () => {},
+  });
+  return { ...ctx, tools };
+}
+
+// ------------------------------------------------------------ a worker
+
+// It says what a worker is and how it sends, and names no step that fails.
+function assertWorkerAnswer(text, what) {
+  assert.match(text, /\bworker\b/i, `${what}: says that it is a worker: ${text}`);
+  assert.match(text, /\btemporary\b/i, `${what}: says that it is temporary: ${text}`);
+  assert.match(text, /\bfrom\b/, `${what}: names from: ${text}`);
+  assert.match(text, /\breply_to\b/, `${what}: names reply_to: ${text}`);
+  assert.doesNotMatch(text, /\b(with|call|use|run) whoami\b/i, `${what}: whoami is no step for it: ${text}`);
+  // "cannot set a name" is true and may stand there; "set a name" may not.
+  assert.doesNotMatch(text, /(?<!\b(cannot|can't|not|never) )\bset (a|this chat's|the chat's) name\b|\bgive only name\b/i, `${what}: it can set no name: ${text}`);
+  assert.doesNotMatch(text, /did not say/i, `${what}: who calls is known: ${text}`);
+}
+
+describe('a worker of an Orca bot', () => {
+  for (const [what, args] of [
+    ['no name', {}],
+    ['a name', { name: 'kb' }],
+    ['a name by its older alias', { bot: 'kb' }],
+    ['a name and a chat name', { name: 'kb', chat: 'review' }],
+    ['two names', { name: 'kb', bot: 'ops' }],
+    ['a name with other characters', { name: 'Not A Name' }],
+  ]) {
+    test(`whoami with ${what}: a worker is temporary, and from and reply_to are the way`, T, async (t) => {
+      const { store, tools } = makeTools(t, 'orca');
+      const out = await tools.whoami(args, { worker: true });
+      assertWorkerAnswer(out.text, 'whoami');
+      assert.match(out.text, /no identity/i, out.text);
+      assert.equal(out.identity, null);
+      assert.equal(store.db.prepare('SELECT count(*) AS n FROM chats').get().n, 0, 'no name is set');
+    });
+  }
+
+  test('whoami without a name still gives the address, the friend code and the account', T, async (t) => {
+    const { tools } = makeTools(t, 'orca');
+    const worker = await tools.whoami({}, { worker: true });
+    const other = await tools.whoami({}, { chat: null });
+    assert.equal(worker.status, 'ok');
+    for (const field of ['address', 'code', 'account']) {
+      assert.equal(worker[field], other[field], field);
+      assert.ok(worker.text.includes(worker[field]), `${field}: ${worker.text}`);
+    }
+  });
+
+  test('send without reply_to: not sent, and why', T, async (t) => {
+    const { store, tools } = makeTools(t, 'orca');
+    for (const args of [{ to: TO, body: 'done' }, { from: 'kb', to: TO, body: 'done' }, { from: 'kb', to: TO, body: 'done', reply_to: null }]) {
+      const out = await tools.send(args, { worker: true });
+      assert.equal(out.status, 'not-sent');
+      assertWorkerAnswer(out.text, 'send');
+    }
+    assert.deepEqual(outboxRows(store), []);
+  });
+
+  test('inbox: a worker has none', T, async (t) => {
+    const { tools } = makeTools(t, 'orca');
+    const out = await tools.inbox({}, { worker: true });
+    assert.equal(out.status, 'no-identity');
+    assert.deepEqual(out.notices, []);
+    assertWorkerAnswer(out.text, 'inbox');
+    assert.match(out.text, /no identity/i, out.text);
+    assert.match(out.text, /\binbox\b/i, out.text);
+  });
+});
+
+describe('a chat that is no worker keeps its answers', () => {
+  for (const harness of ['claude-code', 'orca', 'antigravity', 'copilot']) {
+    test(`${harness}: a chat that nobody named, and one without a name`, T, async (t) => {
+      const { tools } = makeTools(t, harness);
+      for (const calling of [undefined, {}, { chat: null }, { chat: null, worker: false }]) {
+        const named = await tools.whoami({ name: 'kb' }, calling);
+        assert.equal(named.status, 'no-identity');
+        assert.ok(named.text.includes(NOT_KNOWN), named.text);
+        assert.doesNotMatch(named.text, /\bworker\b|\bterminal\b/i, named.text);
+      }
+      for (const calling of [{ chat: null }, { chat: CHAT }]) {
+        assert.match((await tools.whoami({}, calling)).text, /set a name with whoami/);
+        assert.ok((await tools.send({ from: 'kb', to: TO, body: 'done' }, calling)).text.includes(NO_NAME));
+        const inbox = await tools.inbox({}, calling);
+        assert.match(inbox.text, /set a name for this chat with whoami/);
+        assert.doesNotMatch(inbox.text, /\bworker\b|\bterminal\b/i, inbox.text);
+      }
+    });
+  }
+});
+
+// ------------------------------------------------------------ Codex without a ticket
+
+describe('a Codex chat whose call has no ticket of the hook', () => {
+  function assertBothCauses(text, what) {
+    // Started in a terminal: no name, and a new chat in the app is the way out.
+    assert.match(text, /\bterminal\b[^\n]*\b(no|not|cannot|never)\b[^\n]*\bname\b/i, `${what}: which can take no name: ${text}`);
+    assert.match(text, /\bnew chat\b[^\n]*\bCodex app\b/i, `${what}: a new chat in the Codex app helps: ${text}`);
+    // Started in the app: Codex runs a hook only when it is switched on and
+    // trusted, so the step is both, in one sentence.
+    assert.ok(text.includes('Settings > Hooks'), `${what}: ${text}`);
+    assert.match(
+      text,
+      /\bstarted in the app\b[^.]*\bswitch on\b[^.]*\btrust\b[^.]*\bhooks\b[^.]*Settings > Hooks[^.]*\bCodex app\b/i,
+      `${what}: switch on and trust the hooks: ${text}`,
+    );
+    assert.doesNotMatch(text, FORBIDDEN_BOT_WORDS, `${what}: ${text}`);
+  }
+
+  test('whoami with a name: both causes, each with its step', T, async (t) => {
+    const { tools } = makeTools(t, 'codex');
+    for (const calling of [undefined, { chat: null }, { chat: '' }]) {
+      for (const args of [{ name: 'kb' }, { bot: 'kb' }, { name: 'kb', chat: 'review' }]) {
+        assertBothCauses((await tools.whoami(args, calling)).text, `whoami ${JSON.stringify(args)}`);
+      }
+    }
+  });
+
+  test('inbox: both causes, each with its step', T, async (t) => {
+    const { tools } = makeTools(t, 'codex');
+    for (const calling of [undefined, { chat: null }, { chat: '' }]) {
+      assertBothCauses((await tools.inbox({}, calling)).text, 'inbox');
+    }
+  });
+
+  // No name can be set in such a call, whatever the cause.
+  const OFFER = /\bset a name with whoami\b/i;
+  const NAMED = [{}, { name: 'kb' }, { bot: 'kb' }, { name: 'kb', chat: 'review' }];
+
+  test('whoami without a ticket, with and without a name: no line offers to set a name with whoami', T, async (t) => {
+    const { tools } = makeTools(t, 'codex');
+    for (const calling of [undefined, { chat: null }, { chat: '' }]) {
+      for (const args of NAMED) {
+        const { text } = await tools.whoami(args, calling);
+        assert.doesNotMatch(text, OFFER, `${JSON.stringify(args)}: ${text}`);
+        for (const word of [/no identity/i, /\bfrom\b/, /\breply_to\b/]) assert.match(text, word, 'a temporary chat can still send');
+      }
+    }
+    // With a ticket a name can be set, so there the line stays.
+    assert.match((await tools.whoami({}, { chat: CHAT })).text, OFFER);
+  });
+
+  test('the same through the tool server of Codex', T, async (t) => {
+    const s = scratch(t, 'wrong-codex-');
+    const home = path.join(s.dir, 'home');
+    const dir = path.join(home, '.heyfleet', 'codex');
+    loadOrCreateIdentity(dir);
+    const config = { v: 1, harness: 'codex', person: 'owner', machine: 'mac-a', project: 'heyfleet-test', account: ACCOUNT_A, robot: null };
+    fs.writeFileSync(path.join(dir, 'config.json'), JSON.stringify(config));
+    const { input, output } = mcpStreams();
+    const client = mcpClient(input, output, { timeoutMs: 20_000 });
+    const none = async () => {
+      throw new Error('no token in these tests');
+    };
+    const server = await startToolServer({
+      harness: 'codex', home, input, output, pubsub: fakeGoogle().client('server'), tokens: { idToken: none, accessToken: none }, mailroom: { onError: () => {} },
+    });
+    const store = openStore(path.join(dir, 'store.db'));
+    try {
+      await client.initialize();
+      for (const args of [...NAMED, { chat_ticket: 'f'.repeat(32) }]) {
+        const text = await client.text('whoami', args);
+        assert.match(text, /no identity/i, text);
+        assert.doesNotMatch(text, OFFER, `${JSON.stringify(args)}: ${text}`);
+      }
+      assert.match(await client.text('whoami', { chat_ticket: issueTicket(store, { chat: CHAT }) }), OFFER);
+    } finally {
+      store.close();
+      client.end();
+      await server.closed;
+    }
+  });
+
+  test('with a ticket there is no word of a terminal or of hooks', T, async (t) => {
+    const { store, tools } = makeTools(t, 'codex');
+    const inbox = await tools.inbox({}, { chat: CHAT });
+    const named = await tools.whoami({ name: 'kb' }, { chat: CHAT });
+    assert.deepEqual(chatIdentity(store, CHAT), { bot: 'kb', name: 'home' });
+    for (const { text } of [inbox, named]) assert.doesNotMatch(text, /\bterminal\b|\bhooks?\b/i, text);
+  });
+});
+
+// ------------------------------------------------------------ the description
+
+describe('the description of whoami outside Orca', () => {
+  const START = {
+    'claude-code': (o) => startToolServer({ harness: 'claude-code', ...o }),
+    codex: (o) => startToolServer({ harness: 'codex', ...o }),
+    copilot: (o) => startToolServer({ harness: 'copilot', ...o }),
+    antigravity: (o) => startAntigravityToolServer({ env: {}, parentExecutable: APP_LS, ...o }),
+  };
+  for (const [harness, start] of Object.entries(START)) {
+    test(`${harness}: the chat name still defaults to home, and no Orca bot is named`, T, async (t) => {
+      const s = scratch(t, 'wrong-list-');
+      const { input, output } = mcpStreams();
+      const client = mcpClient(input, output, { timeoutMs: 20_000 });
+      const server = await start({ home: path.join(s.dir, 'home'), input, output });
+      try {
+        await client.initialize();
+        const { tools } = (await client.request('tools/list')).result;
+        const whoami = tools.find((tool) => tool.name === 'whoami');
+        assert.match(whoami.description, /default home/);
+        assert.match(whoami.inputSchema.properties.chat.description, /default home/);
+        assert.doesNotMatch(JSON.stringify(whoami), /Orca/, 'nothing about Orca');
+      } finally {
+        client.end();
+        await server.closed;
+      }
+    });
+  }
+});
