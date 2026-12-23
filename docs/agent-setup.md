@@ -5,8 +5,8 @@ You are an AI agent, and your user asked you to set up heyfleet on their Mac. he
 ## Rules
 
 - **Ask once.** Show your user the plan (part 2) and wait for a yes. After that, ask again only for something that is not in the plan.
-- **Some steps are for your user only:** the Google login, the trust of the Codex hooks, the approval of the plugin in Orca, and quitting and opening apps. Do not do these yourself, and do not look for a way around them. Say what to click or run, and what they will see. Then wait.
-- **No secrets.** Do not print tokens or keys. Do not open files in `~/.heyfleet`; use the `heyfleet` command. Addresses, friend codes and the name of the account are fine in this chat, but not in a public place, such as an issue.
+- **Some steps are for your user only:** the Google login, switching on and trusting the Codex hooks, the approval of the plugin in Orca, and quitting and opening apps. Do not do these yourself, and do not look for a way around them. Say what to click or run, and what they will see. Then wait.
+- **No secrets.** Do not print tokens or keys. Do not open files in `~/.heyfleet`; use the `heyfleet` command. If a message says to repair or delete something there, show it to your user: that step is theirs. Addresses, friend codes and the name of the account are fine in this chat, but not in a public place, such as an issue.
 - **Never delete** a Google project, topic or subscription, and do not tell your user to. If a message of heyfleet proposes it, show the message and leave the decision to your user.
 - **Never use `sudo`,** and do not install Homebrew yourself. If something needs a password, give your user the command.
 - **When a step fails,** do what the message says; heyfleet puts it after `problem:`. If the same step fails twice, stop and show your user the message.
@@ -38,9 +38,9 @@ gcloud pubsub topics list --quiet --project YOUR_PROJECT --format='value(name,me
 
 Run each line by itself. An error is an answer too: it says what is missing.
 
-- **Apps:** each app needs its own command line tool. The table under [What you need](../README.md#what-you-need) has the pairs, and the name of each app in heyfleet commands. If `orca` is not found but the app is there, write `/Applications/Orca.app/Contents/Resources/bin/orca` in its place everywhere. If another tool is missing, ask your user to install it from the maker of the app, or leave that app out and say so in the report.
+- **Apps:** each app but Antigravity needs its own command line tool. The table under [What you need](../README.md#what-you-need) has the pairs, and the name of each app in heyfleet commands. If `orca` is not found but the app is there, write `/Applications/Orca.app/Contents/Resources/bin/orca` in its place everywhere. Without `agy`, use the other way on the page of Antigravity; the plugin is there if the folder `~/.gemini/config/plugins/heyfleet` is. If another tool is missing, ask your user to install it from the maker of the app, or leave that app out and say so in the report.
 - **Node** must be 26 or newer.
-- **heyfleet:** before the first install, it is normal that the command is not found. `doctor` changes nothing. It lists each app that is set up, with its project. If an app is set up already, keep its project, and do not ask for another one.
+- **heyfleet:** before the first install, it is normal that the command is not found. `doctor` changes nothing of heyfleet's; two side files of its database can appear. It lists each app that is set up, with its project. If an app is set up already, keep its project, and do not ask for another one.
 - **Google:** if `projects list` asks for a login, the login is missing or has run out. Then ask your user for it now, as in step 1 of part 4, because the plan needs what you see here. If `gcloud` itself is missing, look here again after the login, before you create anything. Run the last line for each project that could be the right one. An error there mostly means that Pub/Sub is off. If a project has the topics `messages` and `directory`, they may come from heyfleet on another computer: ask in part 2.
 
 ## 2. Show the plan and ask
@@ -49,9 +49,9 @@ If your user wrote "Go on with the heyfleet setup", they agreed to the plan befo
 
 - what is there and what is missing;
 - what you will install or update: Node, `gcloud`, heyfleet, and a plugin in each app;
-- what the plugins may do: in Codex, Antigravity and GitHub Copilot, the agent can then read its notices and send new ones without asking each time;
-- what changes in their Google project: Pub/Sub is switched on, and gets two topics and two subscriptions for each app. Billing is between them and Google. The [free monthly amount](../README.md#what-it-costs) of Pub/Sub is far more than short notices need, and a notice that wakes a chat starts one turn there;
-- who can read what: notices and keys lie on this Mac as plain text. Others with access to the Google project see when a notice went to which app and how long it is, and the address and Google account of each app, but not the text ([more](../README.md#who-can-read-the-messages));
+- what the plugins may do: in Codex, Antigravity and GitHub Copilot, the plugin approves its own tools whoami, send and inbox, so the agent uses them without asking each time. For the tool friends, the app decides whether it asks;
+- what changes in their Google project: Pub/Sub is switched on, and gets two topics and two subscriptions for each app. Billing is between them and Google. The free monthly amount of Pub/Sub is enough for one computer, but two that run day and night can use a little more. Every notice starts a turn in the chat it wakes ([more on both](../README.md#what-it-costs));
+- who can read what: notices and keys lie on this Mac as plain text. Others with access to the Google project see when a message went to which app, its length and its kind, such as a notice or a friend request, and the address and Google account of each app, but not the text ([more](../README.md#who-can-read-the-messages));
 - that the apps on this Mac become friends, so that they can write to each other;
 - that you will ask them to quit and open the apps, which stops the work that runs in them.
 
@@ -61,12 +61,12 @@ Then ask, all at once:
 2. Which apps? At least two on this Mac, or one if another computer has heyfleet.
 3. Which Google account, if there are several, and which project: one from the list, or the ID for a new one? The rules for an ID are in the [README](../README.md#3-pick-or-create-a-google-cloud-project). If the project has the two topics but heyfleet is on no other computer: what are they for?
 4. Under which name should the chat in each app receive notices? Propose `main`. If a chat has that name already, it moves to the new chat.
-5. With Orca: which bots get the tools, and which one receives the notices that match no name? A bot's name is its folder name in `~/.orca/bots`.
+5. With Orca: which bots get the tools, and which one receives the notices that match no name? A bot's name is its folder name. Take the names from `orca worktree ps`, which marks each bot with "home of bot"; the folder `~/.orca/bots` also holds bots that are gone.
 6. May I go on?
 
 ## 3. Install Node, `gcloud` and heyfleet
 
-Install only what is missing or too old. The commands for Node and `gcloud` are under [What you need](../README.md#what-you-need). For heyfleet, compare the two `npm` lines of part 1. If it is missing or older, run `npm install -g @skillguild/heyfleet`.
+Install only what is missing or too old. The commands for Node and `gcloud` are under [What you need](../README.md#what-you-need). For heyfleet, compare the two `npm` lines of part 1. If it is missing, run `npm install -g @skillguild/heyfleet`. If it is older, first ask your user to quit the apps that have the plugin, but not Orca and not the app you run in; then run the same command.
 
 **Check:** `heyfleet doctor` runs. `problem: not set up` is right at this point.
 
@@ -96,11 +96,11 @@ heyfleet setup --harness <name> --project YOUR_PROJECT
 
 Then make the apps friends with `heyfleet connect`. The skill of heyfleet leaves this command to the user; the yes to your plan covers it here.
 
-**Check:** setup prints `friend code:` for each app. `connect` names each pair as `connected`, or counts it under `already friends`, with `0 failed`. `heyfleet doctor` ends with `ok`, or with `1 problem` if that is only the trust of the Codex hooks. This proves the setup only, not the plugins.
+**Check:** setup prints `friend code:` for each app. `connect` names each pair as `connected`, or counts it under `already friends`, with `0 failed`. `heyfleet doctor` ends with `ok`, or with `1 problem` if that is only the Codex hooks, which your user switches on and trusts in part 7. This proves the setup only, not the plugins.
 
 ## 6. Install the plugins
 
-You saw in part 1 which apps have the plugin. If it is there and you did not update heyfleet, there is nothing to do, except for the bots of Orca. If you updated heyfleet, do the section "Update" (for Copilot "Refresh") of the app's page. If it is not there, do the section "Install the plugin": [Claude Code](../plugins/claude-code/README.md#install-the-plugin), [Codex](../plugins/codex/README.md#install-the-plugin), [Antigravity](../plugins/antigravity/README.md#install-the-plugin), [GitHub Copilot](../plugins/copilot/README.md#install-the-plugin), [Orca](../plugins/orca/README.md#install-the-plugin).
+You saw in part 1 which apps have the plugin. If it is there and you did not update heyfleet, there is nothing to do, except for the bots of Orca. If you updated heyfleet, do the rest of the section "Update" (for Copilot "Refresh") of the app's page: the `npm install` is done already. Claude Code and Copilot need no other command, only to be opened again in part 7. If it is not there, do the section "Install the plugin": [Claude Code](../plugins/claude-code/README.md#install-the-plugin), [Codex](../plugins/codex/README.md#install-the-plugin), [Antigravity](../plugins/antigravity/README.md#install-the-plugin), [GitHub Copilot](../plugins/copilot/README.md#install-the-plugin), [Orca](../plugins/orca/README.md#install-the-plugin).
 
 Run only the install commands there. Stop where the page tells the user to open the app: part 7 goes on from there. **Orca** must be open for its commands; if it is closed, ask your user to open it. It is different in three places:
 
@@ -108,15 +108,15 @@ Run only the install commands there. Stop where the page tells the user to open 
 - For `orca bot tools add`, do not read the Node path from the file. Take it from the line `node-path:` of `heyfleet doctor --harness orca`, without the version in brackets.
 - Look at each chosen bot, also when the plugin is there already: `orca bot tools --bot <bot>` lists its tools. Add the tools and the skill where they are missing.
 
-**Check:** the `plugin list` commands of part 1 show heyfleet. For Orca, the list shows `local.heyfleet` and `running`.
+**Check:** the `plugin list` commands of part 1 show heyfleet; without `agy`, the folder from part 1 is there. For Orca, the list shows `local.heyfleet` and `running`.
 
 ## 7. Open the apps
 
 Ask your user to open the chosen apps that are closed now. If you run inside an app that you changed, its turn is last: see [Where you run](#where-you-run).
 
-**Codex:** the ChatGPT app must have been restarted after the plugin came in. If you run inside it, do this after the restart. Before you ask for the trust, say what it means: the two heyfleet hooks let Codex read and send notices without asking each time, and without them a Codex chat cannot receive any. If your user agrees, they open **Settings > Hooks** in the ChatGPT app, switch both heyfleet hooks on, and trust both.
+**Codex:** the ChatGPT app must have been restarted after the plugin came in. If you run inside it, do this after the restart. Before you ask for the trust, say what it means: the two heyfleet hooks let Codex use the tools whoami, send and inbox without asking each time, and without them a Codex chat cannot receive notices. If your user agrees, they open **Settings > Hooks** in the ChatGPT app, switch both heyfleet hooks on, and trust both.
 
-**Check:** `heyfleet doctor` ends with `ok`, and Codex shows `hooks: trusted (2 hooks)`. Until the hooks are trusted, `1 problem` is right. With `hooks: not known`, ask your user to look in **Settings > Hooks**.
+**Check:** `heyfleet doctor` ends with `ok`, and Codex shows `hooks: trusted (2 hooks)`. Until both hooks are on and trusted, `1 problem` is right. With `hooks: not known`, ask your user to look in **Settings > Hooks**.
 
 ## 8. Give the chats their names
 
@@ -128,7 +128,7 @@ For all other apps, send your user one message with a line for each app. Where a
 
 In Orca they write it in the bot's Home Chat and leave out "with name main": the bot's name is its folder name. If Claude Code or Orca asks whether it may use a heyfleet tool, they allow it, for always if they can choose: a chat that is woken would wait for the answer. Tell them to keep these chats: a deleted chat receives nothing.
 
-**Check:** each chat shows its address, such as `sam/macbook/codex/main/home`. `heyfleet doctor` shows `mailroom: running` for every chosen app. If one says `not running`, ask your user to write something in the named chat of that app, and look again.
+**Check:** each chat shows its address, such as `sam/macbook/codex/main/home`. `heyfleet doctor` shows `mailroom: running` for every chosen app. If one says `not running`, ask your user to write something in the named chat of that app, and look again after a minute. For Orca that does not help: ask them to keep Orca open and go to **Settings > Plugins**. There they switch the heyfleet plugin on, or off and on again if it is on already.
 
 ## 9. Send test notices in a ring
 

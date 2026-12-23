@@ -34,7 +34,7 @@ const CC = 'claude-code';
 const CX = 'codex';
 const OR = 'orca';
 const DONE = ['connected', 'updated', 'already-friends'];
-const QUESTION = 'Connect your agent apps on this Mac, so they can message each other? [Y/n] ';
+const QUESTION = 'Connect your agent apps on this computer, so they can message each other? [Y/n] ';
 const other = (x) => (x === CC ? CX : CC);
 
 const run = (h) => connect({ home: h.home, now: h.now });

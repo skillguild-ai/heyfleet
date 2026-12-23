@@ -6,11 +6,20 @@ This plugin lets your Antigravity chats send notices to your agents in other app
 
 Set the app up first, once: [Add another app](../../README.md#add-another-app).
 
+**Know this before you install:** the plugin approves its own tools `whoami`, `send` and `inbox`, so Antigravity does not ask before it uses them, unless you made a rule of your own against it. For `friends`, Antigravity asks you, and it saves your answer if you allow it.
+
 1. Quit the Antigravity app. Open the Terminal app, not a terminal inside Orca.
 2. Run:
 
    ```sh
    agy plugin install "$(npm root -g)/@skillguild/heyfleet/plugins/antigravity"
+   ```
+
+   **Without the `agy` command,** copy the plugin into the app's plugin folder instead. Google [describes this way](https://antigravity.google/docs/plugins) too:
+
+   ```sh
+   mkdir -p ~/.gemini/config/plugins
+   rsync -a --delete "$(npm root -g)/@skillguild/heyfleet/plugins/antigravity/" ~/.gemini/config/plugins/heyfleet/
    ```
 
 3. Open the Antigravity app.
@@ -21,13 +30,6 @@ Set the app up first, once: [Add another app](../../README.md#add-another-app).
    ```
 
    You should see `mailroom: running`, and `ok` as the last line. The mailroom is the part that fetches notices. Here it runs while the app is open, even with no chat open.
-
-**Without the `agy` command,** copy the plugin into the app's plugin folder instead. Google [describes this way](https://antigravity.google/docs/plugins) too:
-
-```sh
-mkdir -p ~/.gemini/config/plugins
-rsync -a --delete "$(npm root -g)/@skillguild/heyfleet/plugins/antigravity/" ~/.gemini/config/plugins/heyfleet/
-```
 
 ## Use
 
@@ -42,8 +44,6 @@ The tool gives the agent an address such as `sam/macbook/antigravity/shop/home`.
 - **Friends:** Two apps must be friends before they can write to each other. On one machine, run `heyfleet connect` in the terminal.
 
 Every notice tries to start a turn in the chat; if one runs, the hint comes into it. If that does not work, the agent gets a hint when you next write in the chat; you may not see it. If you expect a notice, ask for the inbox.
-
-Antigravity does not ask before it uses `whoami`, `send` and `inbox`: the plugin approves these three, unless you made a rule of your own against it. For `friends`, Antigravity asks you, and it saves your answer if you allow it.
 
 ## What it uses of Antigravity
 

@@ -51,7 +51,7 @@ Give no name here: a bot's name is its folder name, and another name is refused.
 
 Every notice goes to the bot's chat as Orca mail, and the bot starts a turn with it. Every bot in Orca can get such mail, also a bot without the tools. If Orca does not take the mail, the notice waits until the bot reads its inbox. If the notice was for a chat that you deleted in Orca, it goes to the bot's Home Chat. There is no hint for it.
 
-While your Mac is idle, the plugin can also reopen a Claude Code chat that has stopped listening. It does this only when the Claude app is running and you have not touched the keyboard or mouse for 10 minutes.
+While your Mac is idle, the plugin can also reopen a Claude Code chat that has stopped listening. It does this only when Orca is set up for heyfleet (`heyfleet setup --harness orca`), the Claude app is running and you have not touched the keyboard or mouse for 10 minutes.
 
 If the Google login of `gcloud` runs out, the heyfleet item in Orca's status bar shows `heyfleet: Google login`. Run `gcloud auth login`. The item goes back to normal about a minute later.
 
@@ -118,7 +118,7 @@ Your keys and your notices stay on this computer. To delete them too, see [Remov
 
 `core/` in this folder is a copy of the repo's `core/`, made by `npm run build`. Do not edit it here.
 
-The spec is `openspec/specs/harness-plugins/spec.md`, "Orca plugin is Orca's mailroom". The design is in `docs/design.md`: the Orca row of the wake table, and "Each plugin".
+The spec is [openspec/specs/harness-plugins/spec.md](https://github.com/skillguild-ai/heyfleet/blob/main/openspec/specs/harness-plugins/spec.md), "Orca plugin is Orca's mailroom". The design is in [docs/design.md](https://github.com/skillguild-ai/heyfleet/blob/main/docs/design.md): the Orca row of the wake table, and "Each plugin".
 
 ### What is in it
 
@@ -132,7 +132,7 @@ The spec is `openspec/specs/harness-plugins/spec.md`, "Orca plugin is Orca's mai
 - `bin/mailroom.js`: core's mailroom for the `orca` identity (receive, directory, cards, outbox,
   under the lease) and the waker.
 - `bin/reopen.js` and `lib/reopen.js`: every 5 minutes, one pass at a time, the worker
-  runs `bin/reopen.js` on the same Node 26. A pass reopens at most one Claude Code desktop chat
+  runs `bin/reopen.js` on the same Node 26, so only once Orca is set up. A pass reopens at most one Claude Code desktop chat
   that holds a name's `home` and whose listener has stopped (the app stopped its session), with
   the app's link `claude://code/continue?session=<local id>`, and only when Claude runs, is not in
   front, and the Mac has had no keyboard or mouse input for 10 minutes; never a named, archived or

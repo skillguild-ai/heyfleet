@@ -31,7 +31,7 @@ import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import path from 'node:path';
 import { spawn } from 'node:child_process';
-import { startToolServer } from '../../core/tool-server.js';
+import { TOOL_DEFINITIONS, startToolServer } from '../../core/tool-server.js';
 import { loadOrCreateIdentity } from '../../core/identity.js';
 import { openStore } from '../../core/store.js';
 import { getCard, cardKeys } from '../../core/directory.js';
@@ -410,6 +410,14 @@ test('the send tool says that every notice wakes its receiver, that this is a tu
     client.end();
     await within(server.closed, 5000, 'closed');
   }
+});
+
+// Two computers can have the same app (2026-12-23), so another harness is not the only case.
+test('the send tool names an agent in another harness or on another computer', () => {
+  const { description } = TOOL_DEFINITIONS.find((tool) => tool.name === 'send');
+  const whom = description.split(/(?<=\.)\s+/).find((s) => /\bagent\b/i.test(s)) ?? '';
+  assert.match(whom, /\b(?:another|other|different)\s+(?:harness(?:es)?|apps?)\b/i, description);
+  assert.match(whom, /\bor\b[^.]*\b(?:another|other|different)\s+(?:computers?|machines?)\b/i, description);
 });
 
 // ------------------------------------------------------------ tickets, onCall, fallback, chats.log

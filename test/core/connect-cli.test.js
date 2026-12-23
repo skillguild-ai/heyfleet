@@ -26,8 +26,8 @@ const OR = 'orca';
 const AG = 'antigravity';
 const CP = 'copilot';
 const CLI = fileURLToPath(new URL('../../core/cli.js', import.meta.url));
-const QUESTION = 'Connect your agent apps on this Mac, so they can message each other? [Y/n] ';
-const NOTE = 'your agent apps on this Mac are not all connected: run heyfleet connect';
+const QUESTION = 'Connect your agent apps on this computer, so they can message each other? [Y/n] ';
+const NOTE = 'your agent apps on this computer are not all connected: run heyfleet connect';
 const COMMAND = 'heyfleet connect';
 
 const noTerminal = () => {

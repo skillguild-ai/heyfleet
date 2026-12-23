@@ -232,7 +232,7 @@ test('plugins/copilot/skills/heyfleet/SKILL.md opens with the desktop-only parag
     'first-use identity question asks once whether this chat should receive notices',
   );
   assert.match(body, /project|folder/i, 'suggests project folder name');
-  assert.match(body, /same harness/i, 'same-harness messages use that harness\'s own mail');
+  assert.match(body, /same app\b[^.]*\bsame computer\b[^.]*\bapp has\b/i, 'chats of one app on the same computer use what the app has');
   assert.match(body, /issue|pull request/i, 'short notice plus link to issue or pull request');
   assert.match(
     body,

@@ -68,8 +68,8 @@ export const TOOL_DEFINITIONS = [
     name: 'send',
     description:
       'Send a short notice (plain text, at most 500 characters) to an agent of the same owner in another ' +
-      'harness, at person/machine/harness/name or person/machine/harness/name/chat. Send a notice plus a link to ' +
-      'the issue or pull request that holds the real work. Every notice wakes the receiving chat, as soon as its app ' +
+      'harness or on another computer, at person/machine/harness/name or person/machine/harness/name/chat. ' +
+      'Send a notice plus a link to the issue or pull request that holds the real work. Every notice wakes the receiving chat, as soon as its app ' +
       'can, and costs a turn there. A chat with an identity sends under its name, and ' +
       'replies go to it unless reply_to names another address. A chat with no identity gives from and ' +
       'reply_to. Answers published, not sent, or outcome unknown; after an unknown outcome, send again with ' +

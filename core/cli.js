@@ -22,7 +22,7 @@ const USAGE = `usage:
   heyfleet connect
 `;
 
-const CONNECT_QUESTION = 'Connect your agent apps on this Mac, so they can message each other? [Y/n] ';
+const CONNECT_QUESTION = 'Connect your agent apps on this computer, so they can message each other? [Y/n] ';
 
 const SETUP_OPTIONS = [
   'harness',
@@ -188,7 +188,7 @@ async function offerConnect(options, { ask, say, stderr }) {
   try {
     if (pairsToConnect(options) === 0) return;
     if (!ask) {
-      say('your agent apps on this Mac are not all connected: run heyfleet connect');
+      say('your agent apps on this computer are not all connected: run heyfleet connect');
       return;
     }
     let answer = null;

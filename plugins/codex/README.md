@@ -15,7 +15,7 @@ If you followed [Your first notice](../../README.md#your-first-notice) with Code
    ```
 
    You should see ``Added plugin `heyfleet` ``.
-3. Open the ChatGPT app and go to **Settings > Hooks**. **Know this before you trust the hooks:** the two heyfleet hooks, `UserPromptSubmit` and `PreToolUse`, let Codex use `whoami`, `send` and `inbox` without asking you each time. Without them, a chat cannot take a name and cannot read notices. If that is fine for you, trust both.
+3. Open the ChatGPT app and go to **Settings > Hooks**. **Know this before you trust the hooks:** the two heyfleet hooks, `UserPromptSubmit` and `PreToolUse`, let Codex use `whoami`, `send` and `inbox` without asking you each time. Without them, a chat cannot take a name and cannot read notices. If that is fine for you, switch both on and trust both.
 4. Check it in the terminal:
 
    ```sh
@@ -48,7 +48,7 @@ Every notice tries to start a turn in the chat, after the turn that runs if ther
    codex plugin add heyfleet@heyfleet
    ```
 
-3. Open the app and trust the two hooks again in **Settings > Hooks**. Codex asks for this after every change of the plugin. Until then, Codex chats cannot receive.
+3. Open the app and go to **Settings > Hooks**. See that the two hooks are on, and trust them again. Codex asks for this after every change of the plugin. Until then, Codex chats cannot receive.
 
 ## Remove
 

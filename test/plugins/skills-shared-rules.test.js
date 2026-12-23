@@ -117,7 +117,86 @@ function sentencesAndLines(text) {
 
 // ------------------------------------------------------------ Section 1: Shared rules
 
+const SAME_COMPUTER = /\b(?:same|one)\s+(?:computer|machine)\b/i;
+const SAME_APP = /\b(?:same|one)\s+(?:app|harness)\b|\b(?:another|other)\s+(?:Orca|Codex|Copilot|Antigravity|Claude\s+Code)\s+(?:bot|chat|agent)s?\b/i;
+const NOT_BY_HEYFLEET = /\b(?:not|never|n't|without|instead\s+of|rather\s+than)\b[^.;]{0,60}\bheyfleet\b|\bheyfleet\b[^.;]{0,40}\b(?:not|never|n't)\b/i;
+
+const NOTICE_ASKED = /\bnotice\b[^.;]{0,20}\b(?:asks?|asked|says?|said|wants?|wanted)\b/i;
+const LINKED_WORK = /\bissue\b[^.;]{0,20}\bpull\s+request\b/i;
+const actItem = (body) =>
+  blocks(body).find((b) => sentencesAndLines(b).some((s) => /\bact\b[^.;]*\bonly\b|\bonly\b[^.;]*\bact\b/i.test(s) && LINKED_WORK.test(s) && /\blink/i.test(s)));
+// What an agent does when a notice wants something: the sentences that bring in the user.
+const tellUserSentences = (body) =>
+  sentencesAndLines(body).filter(
+    (s) =>
+      /\b(?:tell|ask)\b[^.;]*\buser\b/i.test(s) &&
+      /\bnotice\b[^.;]*\b(?:asks?|wants?|needs?|seems?|looks?|requires?|requests?)\b/i.test(s),
+  );
+
 const SHARED_RULES = [
+  {
+    // Two computers can have the same app (2026-12-23), and then heyfleet is the way between them.
+    name: 'same-app-on-the-same-computer',
+    check(harness, body) {
+      const ctx = `[${harness} / same-app-on-the-same-computer]`;
+      const own = harness === 'orca' ? /\bOrca(?:'s)?\s+(?:own\s+)?mail\b/i : /\b(?:what|whatever)\b[^.;,]{0,20}\bapp\b[^.;,]{0,20}\b(?:has|have|offers?)\b/i;
+      const bans = sentencesAndLines(body).filter((s) => SAME_APP.test(s) && NOT_BY_HEYFLEET.test(s));
+      assert.ok(
+        bans.some((s) => SAME_COMPUTER.test(s) && own.test(s)),
+        `${ctx} must send a chat of the same app on the same computer to what the app has, not to heyfleet`,
+      );
+      assert.deepEqual(bans.filter((s) => !SAME_COMPUTER.test(s)), [], `${ctx} must not forbid heyfleet between two computers`);
+    },
+  },
+  {
+    // The main use is a job behind a link. The user decides only when there is none (2026-12-23).
+    name: 'notice-that-asks-for-work',
+    check(harness, body) {
+      const ctx = `[${harness} / notice-that-asks-for-work]`;
+      assert.ok(actItem(body), `${ctx} must say to act only through the issue or pull request that the notice links`);
+      const ban = sentencesAndLines(body).find((s) => /\b(?:never|do\s+not|don't)\b/i.test(s) && /\bbecause\b/i.test(s) && NOTICE_ASKED.test(s) && /\binstall\b/i.test(s));
+      assert.ok(ban, `${ctx} must forbid acts because a notice asked`);
+      for (const act of [/\brun\b[^.;,]*\bcommand/i, /\bchange\b[^.;,]*\bsetting/i, /\bapprove\b/i, /\bmerge\b/i]) {
+        assert.match(ban, act, `${ctx} the ban names each act`);
+      }
+      const told = tellUserSentences(body);
+      assert.ok(told.length > 0, `${ctx} must say when to tell the user`);
+      for (const s of told) {
+        assert.ok(
+          LINKED_WORK.test(s) && /\b(?:no|not|n't|neither|without)\b[^.;,]*\b(?:issue|pull\s+request)\b|\b(?:issue|pull\s+request)\b[^.;,]*\b(?:not|n't)\b/i.test(s),
+          `${ctx} must bring in the user only when no linked issue or pull request holds it: ${s}`,
+        );
+        assert.match(s, /\bdecides?\b/i, `${ctx} the user decides`);
+      }
+    },
+  },
+  {
+    name: 'states-of-a-friend',
+    check(harness, body) {
+      const ctx = `[${harness} / states-of-a-friend]`;
+      const section = markdownSection(unwrapMarkdown(body), 2, /^Friends$/, ctx);
+      const marks = [...section.matchAll(/`(added|waiting-for-card|pending rotation)\b[^`]*`/g)];
+      // The words on a state go from its name to the next state, or to the end of the item.
+      const words = (state) => {
+        const i = marks.findIndex((m) => m[1] === state);
+        assert.ok(i >= 0, `${ctx} must name \`${state}\` in the section Friends`);
+        return section.slice(marks[i].index + marks[i][0].length, marks[i + 1]?.index).split('\n')[0];
+      };
+      const added = words('added');
+      const waiting = words('waiting-for-card');
+      const rotation = words('pending rotation');
+      assert.match(added, /\b(?:answer|confirm|accept)\w*/i, `${ctx} added: their answer is not here yet: ${added}`);
+      assert.match(waiting, /\bcard\b/i, `${ctx} waiting-for-card: their card is not here yet: ${waiting}`);
+      for (const s of [added, waiting]) {
+        assert.doesNotMatch(s, /(?<!\b(?:not|never|neither|nothing)\b[^.;]*)\b(?:needs?|ask|tell)\b[^.;]*\b(?:user|owner)\b/i, `${ctx} only pending rotation needs the user: ${s}`);
+      }
+      assert.match(rotation, /\bnew\s+keys?\b|\bkeys?\b[^.;]*\b(?:new|changed?)\b/i, `${ctx} pending rotation: that friend has new keys: ${rotation}`);
+      assert.match(rotation, /\b(?:whole|full)\s+(?:new\s+|52-character\s+)*(?:friend\s+)?code\b/i, `${ctx} confirmed with the whole code: ${rotation}`);
+      assert.match(rotation, /\bnew\s+(?:52-character\s+)?(?:friend\s+)?code\b/i, `${ctx} and with the new one: ${rotation}`);
+      const only = sentencesAndLines(section).filter((s) => s.includes('`pending rotation') && /\bonly\b[^.;:]*`pending rotation|`pending rotation[^.;:]*\bonly\b/i.test(s));
+      assert.ok(only.some((s) => /\b(?:user|owner)\b/i.test(s)), `${ctx} only pending rotation needs the user`);
+    },
+  },
   {
     name: 'every-notice-wakes-and-costs-a-turn',
     check(harness, body) {
@@ -372,6 +451,17 @@ describe('shared skill rules across all five harnesses', () => {
   }
 });
 
+test('all five skills say the same words on a notice that asks for work', () => {
+  const items = (harness) => {
+    const { body } = parseFrontmatter(readRepoFile(SKILL_FILES[harness]), harness);
+    const user = blocks(body).filter((b) => tellUserSentences(b).length > 0);
+    return [actItem(body), ...user].map((b) => oneLine(b ?? ''));
+  };
+  const first = items(HARNESSES[0]);
+  assert.ok(first.length >= 2 && first.every(Boolean), `both items are there: ${JSON.stringify(first)}`);
+  for (const harness of HARNESSES.slice(1)) assert.deepEqual(items(harness), first, harness);
+});
+
 // ------------------------------------------------------------ The table of what happens on the other side
 
 // The sender can choose rightly only when it knows what each app does with a
@@ -457,6 +547,29 @@ describe('the table of what happens to a notice in each receiving app', () => {
       assert.match(orca, /\bonly\b[^.;]*\binbox\b|\binbox\b[^.;]*\bonly\b/i, orca);
       assert.doesNotMatch(orca, NEXT_TURN, orca);
       assert.doesNotMatch(orca, NEXT_START, orca);
+    });
+
+    // An app that was closed wakes the chat once it is open again (2026-12-23):
+    // only a wake that failed waits for the chat's next turn or session start.
+    test(`${harness}: the app was closed: the notice comes by itself once Codex, Antigravity or GitHub Copilot is open again`, () => {
+      const rows = tableRows(harness);
+      for (const [app, later] of [['Codex', NEXT_TURN], ['Antigravity', NEXT_TURN], ['GitHub Copilot', NEXT_START]]) {
+        const [, , closed] = rows[app];
+        const clauses = closed.split(/[;.]\s*/);
+        const waits = clauses.filter((c) => later.test(c));
+        for (const c of waits) assert.match(c, /\bfail\w*|\b(?:could|can|did)\s*(?:not|n't)\b/i, `${app}: only a wake that failed waits: ${closed}`);
+        const opened = clauses.filter((c) => !waits.includes(c)).join('; ');
+        assert.match(opened, /\bturn\s+starts?\b|\bstarts?\s+a\s+turn\b|\bby\s+itself\b/i, `${app}: it comes by itself: ${closed}`);
+        assert.match(opened, /\b(?:once|when|after|as\s+soon\s+as)\b[^;]*\bapp\b[^;,]*\b(?:open(?:ed|s)?|runs?|running)\b/i, `${app}: once the app is open: ${closed}`);
+        if (app === 'GitHub Copilot') {
+          assert.match(opened, /\bOrca\b[^;,]*\b(?:open|runs?|running)\b[^;,]*\bheyfleet\s+plugin\b/i, `needs Orca open with its heyfleet plugin: ${closed}`);
+          assert.match(opened, /\b(?:else|otherwise|or)\b[^;]*\b(?:writes?|messages?)\b[^;]*\bany\b[^;]*\bCopilot\s+chat\b/i, `else a message in any Copilot chat: ${closed}`);
+        }
+      }
+      const [, , claude] = rows['Claude Code'];
+      assert.doesNotMatch(claude, /\bstarts?\b|\bopen\w*\b|\bby\s+itself\b/i, `Claude Code waits for the chat's next turn: ${claude}`);
+      const [, , orca] = rows.Orca;
+      assert.match(orca, /\bmail\b[^;]*\bonce\s+Orca\s+(?:runs|is\s+(?:open|running))\b/i, orca);
     });
   }
 });

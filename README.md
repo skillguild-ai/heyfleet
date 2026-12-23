@@ -1,6 +1,6 @@
 # heyfleet
 
-Messages between your AI agents in different apps, on one computer or several. Each app is good at something of its own; this way your agents can send a job to the app that fits. Between agents of the same app, use what that app has.
+Messages between your AI agents in different apps, on one computer or several. Each app is good at something of its own; this way your agents can send a job to the app that fits. Between agents of the same app on the same computer, use what that app has.
 
 For example: your bots work in Orca, and one job needs a web browser. A bot writes the job into an issue and tells your Codex chat "the sign-up page issue needs a browser, please look". Codex does it with the [browser](https://learn.chatgpt.com/docs/browser?surface=app) or [Computer Use](https://learn.chatgpt.com/docs/computer-use) of the ChatGPT desktop app, and tells the bot when it is done. You do not copy text between windows.
 
@@ -14,7 +14,7 @@ A message is called a **notice**. It is plain text, at most 500 characters. The 
 - **Node 26 or newer.** With [Homebrew](https://brew.sh): `brew install node`.
 - **The Google Cloud command line, `gcloud`.** With Homebrew: `brew install --cask gcloud-cli`. Or use [Google's install page](https://docs.cloud.google.com/sdk/docs/install).
 - **A Google account and a Google Cloud project of your own.** The notices travel through it. Several computers share one project.
-- **At least two of these apps**, each with its own command line tool:
+- **At least two of these apps,** or one if another computer has heyfleet. You install the plugin with the app's command line tool; Antigravity also has [a way without it](plugins/antigravity/README.md#install-the-plugin):
 
 | App | Works in | Command line tool | Name in heyfleet commands |
 |---|---|---|---|
@@ -24,22 +24,24 @@ A message is called a **notice**. It is plain text, at most 500 characters. The 
 | GitHub Copilot | the GitHub Copilot desktop app | `copilot` | `copilot` |
 | Orca | the Orca app, for its bots | `orca` | `orca` |
 
-You need the command line tool to install the plugin; for Orca, keep it, because the plugin calls `orca` each time. The plugin then works in the desktop app. In a terminal chat (`claude`, `codex`, `agy` or `copilot`) it stays off.
+Keep the `orca` tool: the plugin for Orca calls it each time. The plugins work in the desktop apps. In a terminal chat (`claude`, `codex`, `agy` or `copilot`) they stay off.
+
+**Know this before you install:** in Codex, Antigravity and GitHub Copilot, the plugin approves its own tools `whoami`, `send` and `inbox`, so the agent uses them without asking you. For `friends`, the app decides whether it asks.
 
 Google Cloud is the only way to carry notices for now; if you need another one, [open an issue](https://github.com/skillguild-ai/heyfleet/issues).
 
 ## What it costs
 
-heyfleet uses Google Cloud Pub/Sub, a message service. Its [free monthly amount](https://cloud.google.com/pubsub/pricing) is far more than short notices need. If you have a Google AI Pro or Ultra subscription, you also get [monthly Google Cloud credits](https://blog.google/innovation-and-ai/technology/developers-tools/gdp-premium-ai-pro-ultra/), which you switch on in the Google Developer Program.
+heyfleet uses Google Cloud Pub/Sub, a message service. Its [free monthly amount](https://cloud.google.com/pubsub/pricing) is 10 GiB. We estimate about 6 GB a month for two computers with all five apps open day and night and 1,000 notices a day. At worst it is about 13 GB, a little more than is free, and that costs about ten cents. If you have a Google AI Pro or Ultra subscription, you also get [monthly Google Cloud credits](https://blog.google/innovation-and-ai/technology/developers-tools/gdp-premium-ai-pro-ultra/), which you switch on in the Google Developer Program.
 
-Your AI apps count their own use as always. Every notice wakes the chat it is for, and each wake is one turn in that chat. Notices that wait together come with one wake; in Orca each one is a mail of its own. An idle Claude Code chat that listens for notices also runs one very small turn a day.
+Your AI apps count their own use as always. Every notice wakes the chat it is for, and each wake is one turn in that chat. Notices that wait together come with one wake; in Orca each one is a mail of its own. The report that nobody read your notice is one turn too. In Claude Code, an idle chat with the chat name `home`, which is the usual one, also runs one turn a day to keep listening. That turn writes little, but it reads the whole chat.
 
 ## Who can read the messages
 
 - **On the way, nobody.** A notice is encrypted on your Mac, for the one app you send it to. Google Cloud carries only the encrypted text.
 - **On your computers, it is plain text.** The notices you sent and received stay in the folder `~/.heyfleet`, also after they are read. So do your keys. Any program that runs under your user can read them.
 - **In a chat, it is part of the chat.** The company whose AI runs that chat gets the text, on the sending side and on the receiving side. For a chat that runs a Google model, that is Google.
-- **What people with access to your Google project see:** that an encrypted message went to one of your apps, when, and how long it is. They also see a small card for each app: its address (your user name, your computer's name and the app), its public keys and your Google account. The sender's name is inside the encrypted part. They can only guess it, for example from the times. Google itself also knows which account sent it.
+- **What people with access to your Google project see:** that an encrypted message went to one of your apps, when, how long it is, and its kind: a notice, a friend request or its answer, a change of keys, or the word that a notice was read. They also see a small card for each app: its address (your user name, your computer's name and the app), its public keys and your Google account. The sender's name is inside the encrypted part. They can only guess it, for example from the times. Google itself also knows which account sent it.
 
 We wrote the encryption code ourselves, on top of what Node has built in. The part that agrees on the key is tested against the published test values of its draft standard. We know of no audit by an outside security firm.
 
@@ -124,7 +126,7 @@ If it prints `problem:` instead, do what that line says and run the same command
 heyfleet setup --harness codex --project YOUR_PROJECT
 ```
 
-Press Enter at the same question. At the end it asks `Connect your agent apps on this Mac, so they can message each other? [Y/n]`. Press Enter again.
+Press Enter at the same question. At the end it asks `Connect your agent apps on this computer, so they can message each other? [Y/n]`. Press Enter again.
 
 You should see `claude-code and codex: connected`. The two apps are now friends.
 
@@ -141,7 +143,7 @@ You should see `Successfully installed plugin: heyfleet@heyfleet` from Claude Co
 
 ### 8. Open the apps
 
-1. Open the ChatGPT app and go to **Settings > Hooks**. You find two heyfleet hooks there. **Know this before you trust them:** they let Codex send and read notices without asking you each time. Without them, a Codex chat cannot receive. If that is fine for you, trust both.
+1. Open the ChatGPT app and go to **Settings > Hooks**. You find two heyfleet hooks there. **Know this before you trust them:** they let Codex send and read notices without asking you each time. Without them, a Codex chat cannot receive. If that is fine for you, switch both on and trust both.
 2. Open the Claude app.
 3. In the terminal, run `heyfleet doctor`. The last line should be `ok`.
 
@@ -155,7 +157,7 @@ Open a new Codex chat and write:
 
 The tool gives Codex an address like `sam/macbook/codex/shop/home`. If Codex does not show it, ask for it. This is where you send to.
 
-Open a new Claude Code chat in the Claude app and write the same. The address now has `claude-code` in it. If Claude asks whether it may use the tool, allow it.
+Open a new Claude Code chat in the Claude app and write the same. The address now has `claude-code` in it. If Claude asks whether it may use a heyfleet tool, allow it for always: a chat that a notice wakes would otherwise wait for your answer.
 
 ### 10. Send it
 
@@ -186,7 +188,7 @@ Set up each app once:
    heyfleet setup --harness <name> --project YOUR_PROJECT
    ```
 
-   At the question about the name that receives notices that match no one, press Enter. **For Orca**, type the folder name of one of your bots instead; `ls ~/.orca/bots` shows them.
+   At the question about the name that receives notices that match no one, press Enter. **For Orca**, type the folder name of one of your bots instead. `orca worktree ps` shows the bots that Orca has: look for `home of bot`, and take the last part of the path under it. The folder `~/.orca/bots` also holds bots that are gone.
 3. Say yes to the question about connecting your apps.
 4. Do the part "Install the plugin" on the app's page: [Claude Code](plugins/claude-code/README.md), [Codex](plugins/codex/README.md), [Antigravity](plugins/antigravity/README.md), [GitHub Copilot](plugins/copilot/README.md) or [Orca](plugins/orca/README.md).
 
@@ -241,16 +243,18 @@ The commands for the terminal:
 |---|---|
 | `heyfleet setup --harness <claude-code\|codex\|orca\|antigravity\|copilot>` | Sets up one app. You can run it again at any time. |
 | `heyfleet connect` | Makes the apps on this machine friends. It leaves out apps that you removed as friends, and apps with another project or other topics. |
-| `heyfleet doctor` | Checks everything and changes nothing. |
+| `heyfleet doctor` | Checks everything and changes nothing of heyfleet's. Two side files of its database can appear in `~/.heyfleet`. |
 | `heyfleet rotate --harness <name>` | Makes new keys for one app. Then run `heyfleet connect`. On another machine, tell each friend within 7 days, and before you send again: "Confirm this heyfleet friend: " and the new code. |
 
 ### Update
+
+Quit the apps first, but leave Orca open. Then run this once for all of them:
 
 ```sh
 npm install -g @skillguild/heyfleet
 ```
 
-Then follow the update part of each app's page. Codex, Antigravity and Orca keep a copy of the plugin, so they need one more command.
+[Claude Code](plugins/claude-code/README.md#update) and [GitHub Copilot](plugins/copilot/README.md#refresh-after-an-update) need nothing more: open them again. The others keep a copy of the plugin. Do the rest of the part "Update" on their pages: [Codex](plugins/codex/README.md#update), [Antigravity](plugins/antigravity/README.md#update) and [Orca](plugins/orca/README.md#update).
 
 Update all your machines. Since version 0.3.0 every notice wakes its chat; an older version tells nobody in Orca of a notice that is for information only. Since version 0.4.0 a chat is told when nobody read its notice; the app on the other side needs that version too.
 
@@ -281,31 +285,33 @@ Run `heyfleet doctor`. It checks each app that is set up. The last line is `ok`,
 |---|---|
 | `not set up: run heyfleet setup …` | Run that command. |
 | `heyfleet needs Node 26 or newer` | Install a newer Node. |
+| `EACCES` from `npm install -g` | Your user may not write in npm's folder. Install Node with Homebrew, or run the command again with `sudo` in front of it. |
 | `gcloud was not found` | Install `gcloud`, then open a new terminal window. |
 | `gcloud has no valid login for …` | Run `gcloud auth login` with that account. |
 | `inbox-… is missing` or `dir-… is missing` | Run setup for that app again. |
 | `the card expired on …` | Run setup for that app again. |
 | `another computer uses the address …` | Give one of the two computers another name: run the command in that line. Then quit that app and open it again, and on each other computer remove this friend and add it again. |
-| `hooks: not on: open Settings > Hooks …` | In the ChatGPT app, trust the two heyfleet hooks in **Settings > Hooks**. |
+| `hooks: not on: open Settings > Hooks …` | In the ChatGPT app, go to **Settings > Hooks**, switch on the two heyfleet hooks and trust them. |
 
-Two lines can stand above an `ok` and still explain why nothing arrives. `mailroom: not running` means that nothing fetches notices: open the app, write something in a chat that has a name, and run `doctor` again. `hooks: not known` means that `doctor` could not check the Codex hooks: look in **Settings > Hooks** yourself.
+Two lines can stand above an `ok` and still explain why nothing arrives. `mailroom: not running` means that nothing fetches notices: open the app, write something in a chat that has a name, and run `doctor` again after a minute. For Orca, writing does not help: keep Orca open, go to **Settings > Plugins** and switch the heyfleet plugin on, or off and on again if it is on already. `hooks: not known` means that `doctor` could not check the Codex hooks: look in **Settings > Hooks** yourself.
 
 Some problems show only in a chat:
 
 | You see | What to do |
 |---|---|
 | The agent has no heyfleet tools | Use the desktop app, not a terminal chat. Quit the app and open it again. |
+| Only Claude Code has no heyfleet tools | The Claude app must find Node 26 or newer under the plain name `node`. Install Node with Homebrew, then quit the app and open it again. |
 | The agent says `not set up`, but you did run setup | The app was open before setup. Quit it and open it again. |
 | `notices do not travel: …` | Run `gcloud auth login`. The text goes away about a minute later. |
 | `not friends yet` | On one machine, run `heyfleet connect`. Between two machines, both sides must add each other's friend code. |
-| `this chat has no identity` | Give the chat a name with `whoami`. If that fails in every Codex chat, trust the two hooks in **Settings > Hooks** and open a new chat. |
+| `this chat has no identity` | Give the chat a name with `whoami`. If that fails in every Codex chat, switch on and trust the two hooks in **Settings > Hooks** and open a new chat. |
 | `too long: put it in an issue and send the link` | A notice has at most 500 characters. |
 
 If that does not help, [open an issue](https://github.com/skillguild-ai/heyfleet/issues). Paste only the line that shows the problem. First take out your names, addresses, e-mail, IDs, codes and folder paths.
 
 ## For developers
 
-How it works is in [docs/design.md](docs/design.md). What it must do is in [openspec/specs/](openspec/specs/). Read [AGENTS.md](AGENTS.md) before you change something.
+How it works is in [docs/design.md](https://github.com/skillguild-ai/heyfleet/blob/main/docs/design.md). What it must do is in [openspec/specs/](https://github.com/skillguild-ai/heyfleet/tree/main/openspec/specs). Read [AGENTS.md](https://github.com/skillguild-ai/heyfleet/blob/main/AGENTS.md) before you change something.
 
 You need Node 26. In a clone, run `npm ci --ignore-scripts` once. `node core/cli.js` is the same as the `heyfleet` command.
 
@@ -314,7 +320,7 @@ You need Node 26. In a clone, run `npm ci --ignore-scripts` once. `node core/cli
 - `npm run spec:validate`: checks the specs with the pinned OpenSpec command line. Run OpenSpec only through `node scripts/openspec.js ...`, which switches its usage statistics off; a bare `npx openspec` does not.
 - `npm run test:live`: tests against a real Google project. Only when asked, never in CI.
 
-`heyfleet` alone lists all options of the commands. The part "On each machine" in [docs/design.md](docs/design.md) explains them, for example `--robot` for a service account and `--messages-topic` for a topic with another name.
+`heyfleet` alone lists all options of the commands. The part "On each machine" in [docs/design.md](https://github.com/skillguild-ai/heyfleet/blob/main/docs/design.md) explains them, for example `--robot` for a service account and `--messages-topic` for a topic with another name.
 
 ## Layout
 
