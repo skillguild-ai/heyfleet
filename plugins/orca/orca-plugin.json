@@ -28,7 +28,8 @@
       {
         "id": "mailroom",
         "text": "Heyfleet",
-        "tooltip": "Heyfleet: the Orca mailroom runs while this plugin is on"
+        "icon": "flag",
+        "tooltip": "Heyfleet is on"
       }
     ]
   },
