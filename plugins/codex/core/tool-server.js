@@ -219,8 +219,10 @@ export async function startToolServer({
         const key = error[CONFIG_CHANGE_KEY] ?? error.message;
         if (key === lastConfigError) return;
         lastConfigError = key;
-        const step = error.code === CONFIG_UNREADABLE ? `. The mailroom stands still: run heyfleet doctor --harness ${harness}` : '';
-        write(`heyfleet tool server: ${error.message}${step}\n`);
+        const text = error.code === CONFIG_UNREADABLE
+          ? `${problemText(error)}. The mailroom stands still: run heyfleet doctor --harness ${harness}`
+          : error.message;
+        write(`heyfleet tool server: ${text}\n`);
       });
     // For the waker of Codex and Copilot, which runs beside this mailroom.
     onWakeError = mailroomOptions.onError ?? problemLines({ harness, write, what: 'waking chats failed' });

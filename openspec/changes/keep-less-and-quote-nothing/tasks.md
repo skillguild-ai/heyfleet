@@ -13,7 +13,7 @@
 - [x] 3.2 One reader of `config.json` for the programs that start, and the line that they write
 - [x] 3.3 `docs/design.md`
 - [x] 3.4 `PRIVACY.md`
-- [ ] 3.5 `npm run build`, `npm test`, `npm run spec:validate`
+- [x] 3.5 `npm run build`, `npm test`, `npm run spec:validate`
 - [x] 3.6 At least four deliberate breaks in a scratch copy, each caught by a test
 
 ## 4. Review and archive

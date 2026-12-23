@@ -247,10 +247,10 @@ export async function rotate(options = {}) {
       problems.push(`${CONFIG_FILE} is incomplete: ${runSetup(harness)}`);
     }
     if (person && !PART.test(person)) {
-      problems.push(`person "${person}" must be 1 to 32 of a-z, 0-9 and -: fix config.json or run ${runSetup(harness)}.`);
+      problems.push(`person "${person}" must be 1 to 32 of a-z, 0-9 and -: fix config.json or ${runSetup(harness)}.`);
     }
     if (machine && !PART.test(machine)) {
-      problems.push(`machine "${machine}" must be 1 to 32 of a-z, 0-9 and -: fix config.json or run ${runSetup(harness)}.`);
+      problems.push(`machine "${machine}" must be 1 to 32 of a-z, 0-9 and -: fix config.json or ${runSetup(harness)}.`);
     }
     if (topics.problems.length > 0) {
       problems.push(`${CONFIG_FILE} has invalid topics (${topics.problems.join(' ')}): ${runSetup(harness)}`);

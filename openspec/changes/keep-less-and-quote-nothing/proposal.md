@@ -6,6 +6,7 @@ While the privacy page was checked against the code on 2026-12-23, two places we
 
 - Each round of the mailroom deletes the kept friend requests that ran out, as it does with the other rows that ran out. A request that has not run out stays.
 - A program that cannot start because of a damaged `config.json` says that `config.json` is damaged and names `heyfleet doctor`. It uses the words that the mailroom has for it already, and quotes nothing of the file.
+- A damaged `identity.json` is named in the same way, at the start and in the answer of `whoami`. Until now both held the whole path of the file, with the name of the user's home folder.
 
 ## Impact
 

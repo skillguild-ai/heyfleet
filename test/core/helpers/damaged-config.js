@@ -20,7 +20,7 @@ export const { account: ACCOUNT, project: PROJECT, machine: MACHINE } = VALUES;
 export const configOf = (harness) => ({ v: 1, harness, ...VALUES, robot: null, fallback: 'main' });
 
 // As setup writes it.
-const whole = (harness) => `${JSON.stringify(configOf(harness), null, 2)}\n`;
+export const whole = (harness) => `${JSON.stringify(configOf(harness), null, 2)}\n`;
 
 // The words for a file that cannot be read or is no JSON.
 export const NOT_READABLE = 'config.json could not be read or is not valid JSON';
@@ -46,6 +46,15 @@ export const BAD_TOPICS = {
 export function setUpDir(dir, text) {
   loadOrCreateIdentity(dir);
   fs.writeFileSync(path.join(dir, 'config.json'), text, { mode: 0o600 });
+}
+
+// The words for an identity.json that cannot be used.
+export const IDENTITY_DAMAGED = 'identity.json is damaged or cannot be read';
+
+// Cuts identity.json off near its end, in the middle of a key.
+export function damageIdentity(dir) {
+  const file = path.join(dir, 'identity.json');
+  fs.writeFileSync(file, fs.readFileSync(file, 'utf8').slice(0, -20));
 }
 
 const WIDTH = 5;

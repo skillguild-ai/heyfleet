@@ -1,5 +1,6 @@
-// Tests that a damaged config.json is named and never quoted: the readers of
-// core/tool-server.js, startProblem of core/problems.js, and the commands of
+// Tests that a damaged config.json or identity.json is named, with no piece and
+// no folder of it: the readers of core/tool-server.js and its running tool
+// server, startProblem of core/problems.js, core/tools.js, and the commands of
 // core/cli.js. The programs themselves are in
 // test/plugins/damaged-config-at-start.test.js.
 //
@@ -16,9 +17,18 @@ import path from 'node:path';
 import { inspect } from 'node:util';
 import { main } from '../../core/cli.js';
 import { CONFIG_UNREADABLE, requireTopics } from '../../core/pubsub.js';
-import { readSetup, readSetupConfig } from '../../core/tool-server.js';
-import { ACCOUNT, BAD_TOPICS, MACHINE, NOT_READABLE, NO_JSON, NO_SETUP, assertQuotesNothing, configOf, piecesIn, setUpDir } from './helpers/damaged-config.js';
-import { scratch } from './helpers/procs.js';
+import { identityReader, readIdentity } from '../../core/identity.js';
+import { openStore } from '../../core/store.js';
+import { readSetup, readSetupConfig, startToolServer } from '../../core/tool-server.js';
+import { createTools } from '../../core/tools.js';
+import {
+  ACCOUNT, BAD_TOPICS, IDENTITY_DAMAGED, MACHINE, NOT_READABLE, NO_JSON, NO_SETUP,
+  assertQuotesNothing, configOf, damageIdentity, piecesIn, setUpDir, whole,
+} from './helpers/damaged-config.js';
+import { fakeGoogle } from './helpers/google.js';
+import { mcpClient, mcpStreams } from './helpers/mcp-client.js';
+import { certs } from './helpers/messages.js';
+import { scratch, waitFor } from './helpers/procs.js';
 import { OWNER, PROJECT, SKIP, sink, world } from './helpers/setup-fakes.js';
 
 const H = 'codex';
@@ -110,11 +120,95 @@ describe('startProblem: what a program says that cannot start', () => {
     assert.equal(startProblem(same, H), 'config.json: messagesTopic and directoryTopic must be different topics. Run heyfleet doctor --harness codex');
   });
 
+  test('identity.json: the safe words without its folder, and doctor for that harness', async (t) => {
+    const startProblem = await load();
+    const { dir } = scratch(t, 'damaged-config-');
+    setUpDir(dir, whole(H));
+    damageIdentity(dir);
+    const error = thrownBy(() => readIdentity(dir));
+    assert.ok(error.message.includes(dir), 'set-up: its message holds the folder');
+    assert.equal(startProblem(error, 'orca'), `${IDENTITY_DAMAGED}. Run heyfleet doctor --harness orca`);
+  });
+
   test('any other error: its message, as before', async () => {
     const startProblem = await load();
-    for (const error of [new Error('not set up: run heyfleet setup --harness orca'), Object.assign(new Error('the folder/identity.json is not valid JSON'), { code: 'HEYFLEET_IDENTITY' })]) {
-      assert.equal(startProblem(error, 'orca'), error.message);
-    }
+    const error = new Error('not set up: run heyfleet setup --harness orca');
+    assert.equal(startProblem(error, 'orca'), error.message);
+  });
+});
+
+test('createTools: whoami, and an add, with a damaged identity.json throw the safe words', async (t) => {
+  const s = scratch(t, 'damaged-config-');
+  setUpDir(s.dir, whole(H));
+  const store = openStore(path.join(s.dir, 'store.db'));
+  s.onCleanup(() => store.close());
+  const tools = createTools({ store, identity: identityReader(s.dir), address: 'owner/mac-a/orca', account: ACCOUNT });
+  damageIdentity(s.dir);
+  const wanted = { name: 'Error', message: `${IDENTITY_DAMAGED}. Run heyfleet doctor --harness orca` };
+  await assert.rejects(async () => tools.whoami({}, {}), wanted);
+  await assert.rejects(async () => tools.friends({ action: 'add', code: 'A'.repeat(52) }), wanted);
+});
+
+describe('a tool server that already runs', () => {
+  // On, over a whole set-up, with its mailroom active.
+  async function running(t) {
+    const s = scratch(t, 'damaged-config-');
+    const home = path.join(s.dir, 'private-home');
+    const dir = path.join(home, '.heyfleet', H);
+    setUpDir(dir, whole(H));
+    const { inboxSubscription, directorySubscription } = readSetup(dir);
+    const google = fakeGoogle({ emptyWaitMs: 10 });
+    google.addSubscription(inboxSubscription);
+    google.addSubscription(directorySubscription);
+    const { input, output } = mcpStreams();
+    const client = mcpClient(input, output);
+    const lines = [];
+    const server = await startToolServer({
+      harness: H, home, input, output, certs,
+      stderr: { write: (line) => lines.push(line) },
+      pubsub: google.client('server'),
+      tokens: { accessToken: async () => 'token', idToken: async () => 'token' },
+      mailroom: { acquireEveryMs: 20, pollMs: 20, retryMs: 20, minEmptyGapMs: 10 },
+    });
+    t.after(async () => {
+      client.end();
+      await server.closed;
+    });
+    await waitFor(() => server.mailroom.state === 'active', { timeoutMs: 20_000, what: 'the mailroom to run' });
+    return { dir, client, lines };
+  }
+
+  test('identity.json is damaged: whoami answers with the safe words and doctor', { timeout: 60_000 }, async (t) => {
+    const { dir, client } = await running(t);
+    damageIdentity(dir);
+    assert.deepEqual(await client.call('whoami'), {
+      content: [{ type: 'text', text: `error: ${IDENTITY_DAMAGED}. Run heyfleet doctor --harness ${H}` }],
+      isError: true,
+    });
+  });
+
+  test('identity.json is gone: whoami answers the same, and as before once it is back', { timeout: 60_000 }, async (t) => {
+    const { dir, client } = await running(t);
+    const file = path.join(dir, 'identity.json');
+    const before = await client.call('whoami');
+    assert.ok(!before.isError, 'set-up: whoami answers');
+    fs.renameSync(file, `${file}.away`);
+    assert.deepEqual(await client.call('whoami'), {
+      content: [{ type: 'text', text: `error: ${IDENTITY_DAMAGED}. Run heyfleet doctor --harness ${H}` }],
+      isError: true,
+    });
+    fs.renameSync(`${file}.away`, file);
+    assert.deepEqual(await client.call('whoami'), before);
+  });
+
+  test('its topics cannot be used any more: the line has one full stop before its next sentence', { timeout: 60_000 }, async (t) => {
+    const { dir, lines } = await running(t);
+    fs.writeFileSync(path.join(dir, 'config.json'), BAD_TOPICS['a topic with a space'](H));
+    await waitFor(() => lines.length > 0, { timeoutMs: 20_000, what: 'the line' });
+    assert.deepEqual(lines, [
+      'heyfleet tool server: config.json: messagesTopic must be a valid Pub/Sub topic name (3 to 255 characters starting with a letter, not goog*). ' +
+        `The mailroom stands still: run heyfleet doctor --harness ${H}\n`,
+    ]);
   });
 });
 
@@ -149,6 +243,21 @@ describe('the commands in the terminal', { skip: SKIP }, () => {
       assert.equal(fs.readFileSync(file, 'utf8'), text(H), 'the file is left as it is');
     });
   }
+});
+
+// The user has to see which word to repair, so this one word is shown.
+test('rotate with a person or machine name that is not valid: how to repair it, said once', { skip: SKIP }, async (t) => {
+  const w = world(t);
+  const deps = (stdout, stderr) => ({ stdout, stderr, ...w.deps() });
+  assert.equal(await main(['setup', '--harness', H], deps(sink(), sink())), 0, 'set-up');
+  fs.writeFileSync(path.join(w.dir(H), 'config.json'), JSON.stringify({ ...configOf(H), person: 'Not Valid', machine: 'no_good' }));
+  const stderr = sink();
+  assert.equal(await main(['rotate', '--harness', H], deps(sink(), stderr)), 1);
+  const about = stderr.lines.filter((line) => line.includes('must be 1 to 32'));
+  const step = 'must be 1 to 32 of a-z, 0-9 and -: fix config.json or run heyfleet setup --harness codex.';
+  assert.deepEqual(about, [`problem: person "Not Valid" ${step}`, `problem: machine "no_good" ${step}`]);
+  assertQuotesNothing(about.join('\n'), { what: 'the two lines' });
+  assert.ok(!about.join('').includes(w.home), 'no folder');
 });
 
 test('set-up: the whole file is read as it is', (t) => {
