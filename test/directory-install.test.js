@@ -141,6 +141,7 @@ for (const [harness, { uninstall, list, update, next }] of Object.entries(PAGES)
     const { part, rel } = partOf(harness, ONCE);
     const code = codeOf(part);
     assert.ok([...code, ...spansOf(part)].includes(uninstall), `${rel}: the whole command: ${uninstall}`);
+    assert.ok(sentencesOf(part).some((s) => /\bkeep\b[^.]*\bdirectory\b/i.test(s)), `${rel}: the text keeps the copy from the directory, as the command does`);
     const wrong = code.filter((line) => /\bplugin (?:uninstall|remove)\b/.test(line) && line !== uninstall);
     assert.deepEqual(wrong, [], `${rel}: no other command to copy that removes a plugin: it could hit the copy to keep`);
     assert.deepEqual(code.filter((line) => /\bplugin (?:marketplace add|install)\b.*npm root/.test(line)), [], `${rel}: no command that installs the second copy`);
