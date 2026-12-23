@@ -129,14 +129,16 @@ const CODE_SPAN = /(?<![\\`])(`+)(?!`)((?:(?!\n[ \t]*\n)[\s\S])*?)(?<!`)\1(?!`)/
 const maskCode = (text) => maskFences(text).replace(CODE_SPAN, blank).replace(/<!--[\s\S]*?-->/g, blank);
 
 // GitHub's slug of one heading: its shown text in lower case, without
-// punctuation other than - and _, and each space as a hyphen.
+// punctuation other than - and _, and each space as a hyphen. An HTML tag
+// becomes \u0001 first, so that the text on its two sides cannot join into a new
+// tag; the last line takes that mark out with the punctuation.
 function slugOf(heading) {
   const spans = [];
   const shown = heading
     .replace(CODE_SPAN, (_, ticks, code) => `\u0000${spans.push(code) - 1}\u0000`)
     .replace(/!\[[^\]]*\]\([^)]*\)/g, '')
     .replace(/\[([^\]]*)\](?:\([^)]*\)|\[[^\]]*\])/g, '$1')
-    .replace(/<\/?[a-z][^>]*>/gi, '')
+    .replace(/<\/?[a-z][^>]*>/gi, '\u0001')
     .replace(/&(?:[a-z]+|#\d+);/gi, '')
     .replace(/(?<![\p{L}\p{N}_\\])(_{1,3})(?=\S)(.*?\S)\1(?![\p{L}\p{N}_])/gu, '$2')
     .replace(/\u0000(\d+)\u0000/g, (_, n) => spans[n]);
@@ -331,6 +333,12 @@ describe('the link checker finds what is broken and leaves the rest', () => {
       ["## What's next? ##", 'whats-next'],
       ['## Step 1 - Google', 'step-1---google'],
       ['Underlined\n==========', 'underlined'],
+      // Tags. The anchors are those that GitHub gave on 2026-12-23.
+      ['## <a id="x"></a> Alpha beta', '-alpha-beta'],
+      ['## Gamma <b>delta</b>', 'gamma-delta'],
+      ['## Eps <a id="y"></a>', 'eps-'],
+      ['## Zeta <<b>i>eta', 'zeta-ieta'],
+      ['## Theta &<b></b>amp; iota', 'theta-amp-iota'],
     ]) {
       assert.deepEqual([...anchorsOf(heading)], [anchor], heading);
     }

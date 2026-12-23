@@ -314,7 +314,9 @@ describe(`${CATALOG} of this repository`, () => {
 
 // ============================================================ 2. The pages
 
-const withoutComments = (text) => text.replace(/<!--[\s\S]*?-->/g, '');
+// Blanks the comments. The spaces keep the text before and after a comment apart,
+// so that the two cannot join into a new comment. Line numbers stay the same.
+const withoutComments = (text) => text.replace(/<!--[\s\S]*?-->/g, (comment) => comment.replace(/[^\n]/g, ' '));
 
 // The lines of a Markdown text, each with whether it is code in a fence.
 function linesOf(text) {
@@ -372,6 +374,14 @@ describe('the check of the pages finds a name and a command only where they are'
     assert.ok(names('It is owner.tool.', 'owner.tool'), 'at the end of a sentence');
     const second = textOf(sectionOf(page, 'Second').filter(({ code }) => !code));
     assert.ok(!names(second, 'owner.tool'), second);
+  });
+
+  // What GitHub shows for these texts was checked on 2026-12-23.
+  test('a comment hides only its own text, and what is left makes no new comment or heading', () => {
+    const shown = (text) => textOf(linesOf(text));
+    assert.ok(names(shown('Take <!<!-- x -->-- owner.tool --> here'), 'owner.tool'), 'a name beside a comment');
+    assert.ok(!names(shown('Take <!-- one\nowner.tool\ntwo --> here'), 'owner.tool'), 'a name in a comment of three lines');
+    assert.throws(() => sectionOf('<!-- x -->## Third', 'Third'), /no section "Third"/);
   });
 
   test('a command counts only as a whole', () => {
