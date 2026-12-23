@@ -599,9 +599,10 @@ test('while waiter 1 is alive in its last minute and has not cleared its record,
 // with a 12 s lifetime and a 1 s poll. It is the home chat's waiter, so it
 // renews at the end of its own lifetime. The child prints Date.now() just
 // before it calls waiter() and when that ends; the renewal must come 12 s after
-// the start, within 1 s: its last look takes a few ms with the lock free, and
-// 1 s is well under the 3 s or more it waited, so a lifetime counted from the
-// arm would fall outside. Waiter 1 is on the hand clock, as in probe(). Two starts:
+// the start and well before 12 s from the writer's release: no arm is possible
+// before the release, so a lifetime counted from the arm would come later than
+// that. The release is 3.2 s or more after the start; a busy machine gets three
+// quarters of it. Waiter 1 is on the hand clock, as in probe(). Two starts:
 // - during waiter 1's busy last look: its store open and its arm wait on the
 //   writer's lock, then on waiter 1;
 // - before waiter 1's deadline, before the lock: it opens the store at once and
@@ -655,9 +656,12 @@ async function ownLifetime(t, { duringBusyLook }) {
   const at = printed('end') - start;
   assert.equal(w2.exit.code, 2, `the home chat's waiter renews: exit 2 (stderr ${JSON.stringify(w2.stderr)})`);
   assert.equal(w2.stderr, P.RENEW_LINE + '\n', 'with RENEW_LINE');
+  const locked = lockOwner.sentAt - startSeenAt;
+  assert.ok(locked >= 3000, `set-up: the writer let go at least 3 s after the start (${locked} ms)`);
+  const latest = OWN_LIFE + Math.round(locked * 0.75);
   assert.ok(
-    at >= OWN_LIFE && at <= OWN_LIFE + 1000,
-    `it renewed ${at} ms after its own start; expected ${OWN_LIFE} to ${OWN_LIFE + 1000} ms (it armed about ${waited} ms after its start; counted from the arm it would be about ${waited + OWN_LIFE} ms)`,
+    at >= OWN_LIFE && at <= latest,
+    `it renewed ${at} ms after its own start; expected ${OWN_LIFE} to ${latest} ms (it armed about ${waited} ms after its start; counted from the arm it would be about ${waited + OWN_LIFE} ms)`,
   );
 }
 
