@@ -1,4 +1,4 @@
-# heyfleet for Antigravity
+# Heyfleet for Antigravity
 
 This plugin lets your Antigravity chats send notices to your agents in other apps, and receive them. It works in the Antigravity desktop app only. In an `agy` terminal chat and in Orca it stays off.
 
@@ -35,12 +35,12 @@ Set the app up first, once: [Add another app](../../README.md#add-another-app).
 
 In a new Antigravity chat, write:
 
-> Call the heyfleet whoami tool with name shop.
+> Call the Heyfleet whoami tool with name shop.
 
 The tool gives the agent an address such as `sam/macbook/antigravity/shop/home`. If you do not see it, ask for it. Your other agents send to this address.
 
-- **Send:** "Send a heyfleet notice to sam/macbook/codex/shop: the build is ready." Put the real address of your other chat there.
-- **Read:** "Read your heyfleet inbox."
+- **Send:** "Send a Heyfleet notice to sam/macbook/codex/shop: the build is ready." Put the real address of your other chat there.
+- **Read:** "Read your Heyfleet inbox."
 - **Friends:** Two apps must be friends before they can write to each other. On one machine, run `heyfleet connect` in the terminal.
 
 Every notice tries to start a turn in the chat; if one runs, the hint comes into it. If that does not work, the agent gets a hint when you next write in the chat; you may not see it. If you expect a notice, ask for the inbox.
@@ -79,7 +79,7 @@ It never uses Antigravity's Google sign-in, never changes the app, and never con
      agy plugin uninstall heyfleet
      ```
 
-   - **Without it:** in the open app, go to **Plugins**, then the **Installed** tab, click **⋮** beside heyfleet and choose to uninstall it. Google describes this button; we have not tried it.
+   - **Without it:** in the open app, go to **Plugins**, then the **Installed** tab, click **⋮** beside Heyfleet and choose to uninstall it. Google describes this button; we have not tried it.
 
 2. Some small things can stay behind. They do no harm, so you can leave them. If you want them gone, quit the app first, then:
    - In `~/.gemini/config/config.json`, remove the entries `sidecars."heyfleet/mailroom"` and `mcp(heyfleet_heyfleet/friends)`. Remove the comma that belongs to each entry too, or Antigravity cannot read the file.
