@@ -98,7 +98,8 @@ function fakeChild() {
 }
 
 // updates: the parameters of each statusBar.update, also of one that fails.
-function workerWorld(t, { nodePath = true, update = () => ({}) } = {}) {
+// handlers: the answers of other methods of the host.
+function workerWorld(t, { nodePath = true, update = () => ({}), handlers = {} } = {}) {
   const s = scratch(t, 'orca-status-worker-');
   const home = path.join(s.dir, 'home');
   const node = path.join(s.dir, 'node');
@@ -123,6 +124,7 @@ function workerWorld(t, { nodePath = true, update = () => ({}) } = {}) {
     home,
     host: {
       call(method, params) { // not async: a failing update throws at once
+        if (Object.hasOwn(handlers, method)) return handlers[method];
         if (method !== 'statusBar.update') throw new Error(`no stand-in for ${method}`);
         w.updates.push(params);
         return update(w.updates.length);
@@ -156,6 +158,23 @@ test('each status has its icon, text, tone and one-sentence tooltip, and is answ
     assertForm(w.updates[i], status);
   }
   assert.deepEqual(w.logs, []);
+});
+
+test('an update that Orca never answers holds up no other request: a terminal is still opened', T, async (t) => {
+  const bot = '/Users/someone/.orca/bots/kb';
+  const w = workerWorld(t, {
+    update: () => new Promise(() => {}),
+    handlers: {
+      'workspace.list': { workspaces: [{ id: 'ws-kb', kind: 'folder', path: bot }] },
+      'terminal.create': { terminalId: 'term-1' },
+    },
+  });
+  const child = await w.child(1);
+  child.stdout.write(`${JSON.stringify({ id: 100, op: 'status', state: 'well', today: 0 })}\n`);
+  await waitFor(() => w.updates.length === 1, { what: 'the update that hangs' });
+  const { id, ...answer } = await w.ask(child, { op: 'open', path: bot, title: 'heyfleet', command: 'true' });
+  assert.deepEqual(answer, { ok: true, terminalId: 'term-1' });
+  assert.deepEqual(child.answers.map((a) => a.id), [id], 'set-up: the update has no answer yet');
 });
 
 test('the op `login` is gone', T, async (t) => {

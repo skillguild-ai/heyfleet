@@ -92,16 +92,15 @@ describe('a Google login that ran out, the mailrooms of the Orca plugin', { conc
     assert.deepEqual(room.lines, [`heyfleet mailroom: ${STARTED}`, `heyfleet mailroom: ${ENDED}`]);
   });
 
-  test('started again while the login counts as failed, and the login works by then: the status bar item ends on all is well', T, async (t) => {
+  test('started again while the login counts as failed, and the login works by then: the status bar item shows the failure, then that all is well', T, async (t) => {
     const w = orcaHome(t, 'issue173-orca-');
     writeKey(w.store); // by the mailroom process before this one
     const shown = [];
     const room = await startOrca(t, w.home, () => false, { showStatus: (status) => shown.push(status) });
     await waitFor(() => room.lines.length > 0, { timeoutMs: LONG, what: 'the end' });
     await sleep(200);
-    assert.deepEqual(shown.at(-1), WELL);
     // Until the first request has its token, the login counts as failed.
-    assert.deepEqual(shown.slice(0, -1), shown.length > 1 ? [LOGIN] : []);
+    assert.deepEqual(shown, [LOGIN, WELL]);
     assert.deepEqual(room.lines, [`heyfleet mailroom: ${ENDED}`]);
     assert.equal(loginKey(w.store), null);
   });

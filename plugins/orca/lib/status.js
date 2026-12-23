@@ -37,6 +37,9 @@ const CAME_IN = `
 
 // Calls show(status) at the first look and then whenever the status is another one:
 //   { state: 'login', problem }, { state: 'notice', app, today } or { state: 'well', today }
+// One more state, { state: 'setup' }, does not come from here: bin/mailroom.js
+// shows it when the setup is not finished, before it ends, and the worker while
+// node-path is missing, because no mailroom runs then.
 export function startStatus({ store, show, everyMs = 1000, noticeMs = 60_000, clock = Date.now }) {
   let day = null;
   let seen = 0;

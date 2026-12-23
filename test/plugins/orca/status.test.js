@@ -182,6 +182,14 @@ test('the number is that of the day so far: at local midnight it starts again', 
   assert.deepEqual(w.at(midnight + 24 * HOUR), [well(0)]);
 });
 
+test('the first look of all comes just after midnight: a notice from just before it is still shown, and does not count today', (t) => {
+  const midnight = local(2026, 11, 24);
+  const w = world(t, midnight + 20 * SECOND);
+  w.cameIn(CODEX, midnight - 10 * SECOND);
+  w.start();
+  assert.deepEqual(w.shown, [from('Codex', 0)]);
+});
+
 test('a day of 25 hours counts from its own midnight', (t) => {
   const midnight = local(2026, 10, 1);
   assert.equal(local(2026, 10, 2) - midnight, 25 * HOUR, 'set-up: the clocks go back on this day');
