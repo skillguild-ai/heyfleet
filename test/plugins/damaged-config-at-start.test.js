@@ -43,7 +43,7 @@ const startedBy = (parent) => ['--import', `data:text/javascript,${encodeURIComp
 `)}`];
 
 const SERVER = 'heyfleet tool server';
-const CLAUDE_CODE_PROGRAMS = 'plugins/claude-code/bin';
+const CLAUDE_CODE_PROGRAMS = 'plugins/claude-code/scripts';
 const PROGRAMS = [
   // With --home, and no set-up in the user's own home.
   { file: 'core/tool-server.js', harness: 'claude-code', from: SERVER, args: (home) => ['--harness', 'claude-code', '--home', home] },

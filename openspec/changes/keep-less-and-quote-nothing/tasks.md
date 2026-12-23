@@ -12,7 +12,7 @@
 - [x] 3.1 The mailroom's round deletes kept requests that ran out
 - [x] 3.2 One reader of `config.json` for the programs that start, and the line that they write
 - [x] 3.3 `docs/design.md`
-- [ ] 3.4 `PRIVACY.md`, once it is on main
+- [x] 3.4 `PRIVACY.md`
 - [ ] 3.5 `npm run build`, `npm test`, `npm run spec:validate`
 - [x] 3.6 At least four deliberate breaks in a scratch copy, each caught by a test
 
