@@ -61,7 +61,14 @@ Every notice goes to the bot's chat as Orca mail, and the bot starts a turn with
 
 While your Mac is idle, the plugin can also reopen a Claude Code chat that has stopped listening. It does this only when Orca is set up for heyfleet (`heyfleet setup --harness orca`), the Claude app is running and you have not touched the keyboard or mouse for 10 minutes.
 
-If the Google login of `gcloud` runs out, the heyfleet item in Orca's status bar shows `heyfleet: Google login`. Run `gcloud auth login`. The item goes back to normal about a minute later.
+The Heyfleet item in Orca's status bar says what is going on. Point at it to read more.
+
+| It shows | What it means |
+|---|---|
+| `Heyfleet` | All is well. The tooltip says how many notices came in today. |
+| `From Codex`, or another app | A notice from that app came in less than a minute ago. The text of the notice is never shown there. |
+| `Set up Heyfleet` | Orca is not set up for Heyfleet yet. Do what [Install the plugin](#install-the-plugin) says first. The item changes about a minute later. |
+| `Google login` | The Google login of `gcloud` ran out. Run `gcloud auth login`. The item goes back about a minute later. |
 
 If you use heyfleet in GitHub Copilot too, this plugin also receives notices for your Copilot chats and wakes them while no Copilot chat is loaded. It receives them also while the GitHub Copilot app is closed. It never opens the app: a wake waits until you open it. There is nothing to set up for it in Orca.
 
@@ -136,13 +143,15 @@ The spec is [openspec/specs/harness-plugins/spec.md](https://github.com/skillgui
 
 - `orca-plugin.json`: a trusted worker with `workspace:read` (to find a bot's folder workspace)
   and `terminal:send` (to open and close the terminal a send runs in). The status bar item
-  keeps the worker running while the plugin is on, and shows when the Google login failed.
+  keeps the worker running while the plugin is on, and says what is going on.
 - `worker.mjs`: runs on Orca's own Node (24), imports no core file. It starts `bin/mailroom.js`
   on the Node 26 that setup records in `~/.heyfleet/orca/node-path`, starts it again when it
   exits, and opens and closes terminals for it (a line protocol on the child's standard input
-  and output, described in `worker.mjs`). Until setup has run it logs one line and waits.
+  and output, described in `worker.mjs`). Until setup has run it logs one line, shows
+  `Set up Heyfleet` on the status bar item, and waits.
 - `bin/mailroom.js`: core's mailroom for the `orca` identity (receive, directory, cards, outbox,
   under the lease) and the waker.
+- `lib/status.js`: finds out from the store what the status bar item should show.
 - `bin/reopen.js` and `lib/reopen.js`: every 5 minutes, one pass at a time, the worker
   runs `bin/reopen.js` on the same Node 26, so only once Orca is set up. A pass reopens at most one Claude Code desktop chat
   that holds a name's `home` and whose listener has stopped (the app stopped its session), with

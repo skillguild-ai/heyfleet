@@ -1,9 +1,9 @@
 // Tests of the status bar item for a Google login that ran out: plugins/orca/worker.mjs answers the
-// mailroom's `login` requests by host.call('statusBar.update', ...).
+// mailroom's `status` requests by host.call('statusBar.update', ...).
 //
 // Requirement: spec message-delivery "A Google login that ran out is shown" (in
 //   Orca the status bar item shows it while it lasts, and the plugin asks for no
-//   new access).
+//   new access). The other forms of the item are in status-worker.test.js.
 //
 // Orca's host API and the child process are stand-ins, as in worker.test.js.
 
@@ -22,8 +22,15 @@ import { pluginDir, within } from './helpers.js';
 const T = { timeout: 20_000 };
 const manifest = JSON.parse(fs.readFileSync(path.join(pluginDir, 'orca-plugin.json'), 'utf8'));
 const item = manifest.contributes.statusBarItems.find((x) => x.id === 'mailroom');
-const FAILED = { id: 'mailroom', text: 'heyfleet: Google login', tone: 'warning', tooltip: `heyfleet: ${PROBLEM}` };
-const AS_BEFORE = { id: 'mailroom', text: item.text, tone: 'neutral', tooltip: item.tooltip };
+const FAILED = { id: 'mailroom', icon: 'warning', text: 'Google login', tone: 'warning', tooltip: `Heyfleet: ${PROBLEM}` };
+const LOGIN = { op: 'status', state: 'login', problem: PROBLEM };
+const WELL = { op: 'status', state: 'well', today: 2 };
+
+function assertAsBefore([method, { tooltip, ...rest }]) {
+  assert.equal(method, 'statusBar.update');
+  assert.deepEqual(rest, { id: 'mailroom', icon: 'flag', text: item.text, tone: 'neutral' });
+  assert.doesNotMatch(tooltip, /login/i);
+}
 
 // Starts the worker with a child that only the test drives: ask(request) writes
 // a request on its standard output and gives the answer from its standard input.
@@ -78,12 +85,13 @@ async function world(t, statusBarUpdate) {
   return { ask, calls, logs };
 }
 
-test('a login request with a problem shows it on the status bar item; one with null puts the manifest\'s text and tooltip back; each is answered', T, async (t) => {
+test('a failed login is shown on the status bar item; when all is well the manifest\'s text is back; each request is answered', T, async (t) => {
   const w = await world(t, () => ({}));
-  assert.deepEqual(await w.ask({ id: 3, op: 'login', problem: PROBLEM }), { id: 3, ok: true });
+  assert.deepEqual(await w.ask({ id: 3, ...LOGIN }), { id: 3, ok: true });
   assert.deepEqual(w.calls, [['statusBar.update', FAILED]]);
-  assert.deepEqual(await w.ask({ id: 4, op: 'login', problem: null }), { id: 4, ok: true });
-  assert.deepEqual(w.calls, [['statusBar.update', FAILED], ['statusBar.update', AS_BEFORE]]);
+  assert.deepEqual(await w.ask({ id: 4, ...WELL }), { id: 4, ok: true });
+  assert.equal(w.calls.length, 2);
+  assertAsBefore(w.calls[1]);
   assert.deepEqual(w.logs, [], 'the lines in the log are the mailroom\'s own');
 });
 
@@ -93,11 +101,11 @@ test('a status bar call that throws is answered with ok false and the error, and
     if (broken) throw new Error('no such method: statusBar.update');
     return {};
   });
-  assert.deepEqual(await w.ask({ id: 3, op: 'login', problem: PROBLEM }), { id: 3, ok: false, error: 'no such method: statusBar.update' });
+  assert.deepEqual(await w.ask({ id: 3, ...LOGIN }), { id: 3, ok: false, error: 'no such method: statusBar.update' });
   assert.deepEqual(await w.ask({ id: 4, op: 'close', terminalId: 'term-1' }), { id: 4, ok: true });
   broken = false;
-  assert.deepEqual(await w.ask({ id: 5, op: 'login', problem: null }), { id: 5, ok: true });
-  assert.deepEqual(w.calls.at(-1), ['statusBar.update', AS_BEFORE]);
+  assert.deepEqual(await w.ask({ id: 5, ...WELL }), { id: 5, ok: true });
+  assertAsBefore(w.calls.at(-1));
 });
 
 test('the plugin asks Orca for no new access', T, () => {

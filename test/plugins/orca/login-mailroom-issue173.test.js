@@ -3,7 +3,7 @@
 //
 // Requirement: spec message-delivery "A Google login that ran out is shown":
 //   the log lines of the mailrooms, and Orca's status bar item
-//   (the `login` request of main() to the worker).
+//   (the `status` requests of main() to the worker).
 //
 // Real stores in a scratch home; Google in memory behind a gate that plays "no
 // token" with the TokenError of the plugin's own core copy. The orca CLI is a
@@ -30,6 +30,8 @@ import { copilotSetUp, googleForA } from './copilot-helpers.js';
 // that is due after a few seconds.
 const LONG = 60_000;
 const T = { timeout: 180_000 };
+const WELL = { state: 'well', today: 0 }; // no notice comes in here
+const LOGIN = { state: 'login', problem: PROBLEM };
 
 function orcaHome(t, prefix) {
   const s = scratch(t, prefix);
@@ -54,6 +56,7 @@ async function startOrca(t, home, gate, options = {}) {
     tokens: NO_TOKENS,
     certs,
     mailroom: { ...STEADY, loginTries: 2 },
+    statusEveryMs: 600_000, // so what is shown was told at once, not found by a later look
     log: (line) => lines.push(line),
     ...options,
   });
@@ -61,25 +64,25 @@ async function startOrca(t, home, gate, options = {}) {
 }
 
 describe('a Google login that ran out, the mailrooms of the Orca plugin', { concurrency: true }, () => {
-  test('Orca\'s mailroom logs one line at the start and one at the end, and tells showLogin the sentence, then null', T, async (t) => {
+  test('Orca\'s mailroom logs one line at the start and one at the end, and tells showStatus of each at once', T, async (t) => {
     const w = orcaHome(t, 'issue173-orca-');
     let out = true;
     const shown = [];
-    const room = await startOrca(t, w.home, () => out, { showLogin: (problem) => shown.push(problem) });
-    await waitFor(() => shown.length > 0, { timeoutMs: LONG, what: 'the start' });
+    const room = await startOrca(t, w.home, () => out, { showStatus: (status) => shown.push(status) });
+    await waitFor(() => shown.length > 1, { timeoutMs: LONG, what: 'the start' });
     await sleep(200);
-    assert.deepEqual(shown, [PROBLEM]);
+    assert.deepEqual(shown, [WELL, LOGIN]);
     assert.deepEqual(room.lines, [`heyfleet mailroom: ${STARTED}`]);
     assert.notEqual(loginKey(w.store), null);
     out = false;
-    await waitFor(() => shown.length > 1, { timeoutMs: LONG, what: 'the end' });
+    await waitFor(() => shown.length > 2, { timeoutMs: LONG, what: 'the end' });
     await sleep(200);
-    assert.deepEqual(shown, [PROBLEM, null]);
+    assert.deepEqual(shown, [WELL, LOGIN, WELL]);
     assert.deepEqual(room.lines, [`heyfleet mailroom: ${STARTED}`, `heyfleet mailroom: ${ENDED}`]);
     assert.equal(loginKey(w.store), null);
   });
 
-  test('without showLogin the log lines come all the same', T, async (t) => {
+  test('without showStatus the log lines come all the same', T, async (t) => {
     const w = orcaHome(t, 'issue173-orca-');
     let out = true;
     const room = await startOrca(t, w.home, () => out);
@@ -89,20 +92,22 @@ describe('a Google login that ran out, the mailrooms of the Orca plugin', { conc
     assert.deepEqual(room.lines, [`heyfleet mailroom: ${STARTED}`, `heyfleet mailroom: ${ENDED}`]);
   });
 
-  test('started again while the login counts as failed, and the login works by then: showLogin gets null, so the status bar item is as before', T, async (t) => {
+  test('started again while the login counts as failed, and the login works by then: the status bar item ends on all is well', T, async (t) => {
     const w = orcaHome(t, 'issue173-orca-');
     writeKey(w.store); // by the mailroom process before this one
     const shown = [];
-    const room = await startOrca(t, w.home, () => false, { showLogin: (problem) => shown.push(problem) });
-    await waitFor(() => shown.length > 0, { timeoutMs: LONG, what: 'the end' });
+    const room = await startOrca(t, w.home, () => false, { showStatus: (status) => shown.push(status) });
+    await waitFor(() => room.lines.length > 0, { timeoutMs: LONG, what: 'the end' });
     await sleep(200);
-    assert.deepEqual(shown, [null]);
+    assert.deepEqual(shown.at(-1), WELL);
+    // Until the first request has its token, the login counts as failed.
+    assert.deepEqual(shown.slice(0, -1), shown.length > 1 ? [LOGIN] : []);
     assert.deepEqual(room.lines, [`heyfleet mailroom: ${ENDED}`]);
     assert.equal(loginKey(w.store), null);
   });
 
   // main() takes no loginTries, so this one waits for the default five (15 s).
-  test('main() sends the worker one `login` request with the sentence and one with null, also when the worker answers that it could not show it', T, async (t) => {
+  test('main() sends the worker one `status` request for each change, also when the worker answers that it could not show it', T, async (t) => {
     const w = orcaHome(t, 'issue173-main-');
     const input = new PassThrough();
     const output = new PassThrough();
@@ -110,7 +115,7 @@ describe('a Google login that ran out, the mailrooms of the Orca plugin', { conc
     readline.createInterface({ input: output }).on('line', (line) => {
       const request = JSON.parse(line);
       requests.push(request);
-      const answer = requests.length === 1 ? { ok: false, error: 'the host has no status bar' } : { ok: true };
+      const answer = requests.length < 3 ? { ok: false, error: 'the host has no status bar' } : { ok: true };
       input.write(`${JSON.stringify({ id: request.id, ...answer })}\n`);
     });
     let out = true;
@@ -129,16 +134,16 @@ describe('a Google login that ran out, the mailrooms of the Orca plugin', { conc
       input.end();
       await within(ended, 10_000, 'main()').catch(() => {});
     });
-    await waitFor(() => requests.length > 0, { timeoutMs: LONG, what: 'the first login request' });
+    await waitFor(() => requests.length > 1, { timeoutMs: LONG, what: 'the request about the failed login' });
     out = false;
     // The next pull is up to 16 s away; a notice goes out at once, and it has a token.
     const tools = createTools({ store: w.store, identity: A, address: 'owner/mac-a/orca', account: ACCOUNT_A });
     const sent = await tools.send({ from: 'kb', reply_to: 'owner/mac-a/orca/kb', to: 'owner/mac-b/codex/kb', body: 'hello' });
     assert.equal(sent.status, 'published', sent.text);
-    await waitFor(() => requests.length > 1, { timeoutMs: LONG, what: 'the second login request' });
+    await waitFor(() => requests.length > 2, { timeoutMs: LONG, what: 'the request about the login that works' });
     await sleep(200);
-    assert.deepEqual(requests.map(({ id, ...rest }) => rest), [{ op: 'login', problem: PROBLEM }, { op: 'login', problem: null }]);
-    assert.ok(requests.every((r) => Number.isInteger(r.id)) && requests[0].id !== requests[1].id, 'each with an id of its own');
+    assert.deepEqual(requests.map(({ id, ...rest }) => rest), [WELL, LOGIN, WELL].map((status) => ({ op: 'status', ...status })));
+    assert.ok(requests.every((r) => Number.isInteger(r.id)) && new Set(requests.map((r) => r.id)).size === 3, 'each with an id of its own');
     input.end();
     await within(ended, 10_000, 'main() to end when its input ends');
   });
