@@ -162,13 +162,22 @@ export function readCard({ data, attributes } = {}) {
 // -------------------------------------------------------------- the store
 
 // Rows were checked when they were stored; they are read back the same way.
-const fromRow = (row) => readCard({ data: row.data, attributes: ATTRIBUTES });
+// A row that an older version stored and that is refused now (the rule for the
+// account label came on 2026-12-22) counts as no card: null.
+function fromRow(row) {
+  try {
+    return readCard({ data: row.data, attributes: ATTRIBUTES });
+  } catch (error) {
+    if (error?.code === 'HEYFLEET_FORMAT') return null;
+    throw error;
+  }
+}
 
 export function storeCard(store, card) {
   return inTransaction(store, () => {
     const row = store.db.prepare('SELECT created, data FROM cards WHERE id = ?').get(card.id);
-    if (row) {
-      const kept = fromRow(row);
+    const kept = row ? fromRow(row) : null;
+    if (kept) {
       if (kept.messageId === card.messageId) return { outcome: 'duplicate' };
       const newer =
         card.created > kept.created || (card.created === kept.created && card.messageId > kept.messageId);
@@ -193,13 +202,14 @@ function view(card, now) {
 export function getCard(store, { id, code } = {}, { now = Date.now() } = {}) {
   if (id !== undefined) {
     const row = store.db.prepare('SELECT data FROM cards WHERE id = ?').get(idOf(id));
-    return row ? view(fromRow(row), now) : null;
+    const card = row ? fromRow(row) : null;
+    return card ? view(card, now) : null;
   }
   if (typeof code !== 'string') throw new TypeError('getCard needs an id or a code');
   const wanted = code.toUpperCase();
   for (const row of store.db.prepare('SELECT data FROM cards').all()) {
     const card = fromRow(row);
-    if (card.code === wanted) return view(card, now);
+    if (card?.code === wanted) return view(card, now);
   }
   return null;
 }
@@ -208,7 +218,9 @@ export function listCards(store, { now = Date.now() } = {}) {
   return store.db
     .prepare('SELECT data FROM cards')
     .all()
-    .map((row) => view(fromRow(row), now))
+    .map(fromRow)
+    .filter((card) => card !== null)
+    .map((card) => view(card, now))
     .sort((a, b) => (a.address < b.address ? -1 : a.address > b.address ? 1 : a.id < b.id ? -1 : a.id > b.id ? 1 : 0));
 }
 

@@ -177,8 +177,13 @@ Friends SHALL be made either by both owners adding each other's whole code, whic
 
 #### Scenario: Hello or accept before the sender's card arrives
 
-- **WHEN** a `hello` or `accept` arrives while no current card for its sender is stored
+- **WHEN** a `hello` or `accept` of at most 8 KB arrives while no current card for its sender is stored and fewer than 1,000 unexpired ones wait for a card
 - **THEN** the mailroom SHALL keep it without reaching a chat until the earlier of its expiry and 7 days after receipt, and SHALL apply it if a current card arrives while it is still unexpired and it passes the checks (refusing and logging it if invalid or expired)
+
+#### Scenario: Too many letters wait for a card, or one is too large
+
+- **WHEN** a `hello` or `accept` arrives while no current card for its sender is stored, and 1,000 unexpired hellos and accepts already wait for a card, or its opened bytes are over 8 KB
+- **THEN** the mailroom SHALL NOT keep it, and SHALL refuse, log and acknowledge it
 
 #### Scenario: Friend add waits 10 seconds and answers queued
 

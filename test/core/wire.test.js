@@ -262,12 +262,10 @@ test('decodeSigned refuses invalid UTF-8 in the card address', () => {
   }
 });
 
-test('decodeSigned accepts valid multi-byte UTF-8 in the account and body (contrast)', () => {
+test('decodeSigned accepts valid multi-byte UTF-8 in the body (contrast)', () => {
   const m = msg('notice');
-  m.account = 'é-测试-😀@example.com';
   m.payload.body = 'é 测试 😀';
   const out = decodeSigned(assemble(m));
-  assert.equal(out.account, 'é-测试-😀@example.com');
   assert.equal(out.payload.body, 'é 测试 😀');
 });
 
@@ -276,20 +274,19 @@ test('decodeSigned keeps a leading byte-order mark (EF BB BF) in a str field; it
   // A stripped mark would hide an unclean body from the receiver's re-clean.
   const BOM = Buffer.from([0xef, 0xbb, 0xbf]);
   const m = msg('notice');
-  const account = Buffer.concat([BOM, Buffer.from(m.account, 'utf8')]);
   const body = Buffer.concat([BOM, Buffer.from(m.payload.body, 'utf8')]);
   const inner = payloadFields('notice', m.payload);
   inner[5] = str(body); // the body
   const fs = fields(m);
-  fs[F.account] = str(account);
   fs[F.payload] = bytes(Buffer.concat(inner));
   const raw = Buffer.concat(fs);
-  assert.equal(raw.subarray(95, 98).toString('hex'), 'efbbbf'); // account bytes start with the mark
   assert.ok(raw.includes(Buffer.concat([BOM, Buffer.from(m.payload.body, 'utf8')])));
   const out = decodeSigned(raw);
-  assert.equal(out.account, '\uFEFF' + m.account);
   assert.equal(out.payload.body, '\uFEFF' + m.payload.body);
   assert.equal(isCleanText(out.payload.body), false);
+  // a marked account label is not a label
+  const marked = str(Buffer.concat([BOM, Buffer.from(m.account, 'utf8')]));
+  assert.throws(() => decodeSigned(withField(m, 'account', marked)), FORMAT);
   // and a marked magic is not the magic
   assert.throws(
     () => decodeSigned(withField(m, 'magic', str(Buffer.concat([BOM, Buffer.from('heyfleet/1')])))),

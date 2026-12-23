@@ -621,6 +621,15 @@ test('send removes zero-width, direction, variation-selector and tag characters 
   assert.equal(noticeRows(ctx.store)[0].payload.body, 'tests pass, see PR #4\nnext line');
 });
 
+test('send removes the Arabic letter mark and the Mongolian variation selectors from the queued body', T, async (t) => {
+  const ctx = home(t);
+  befriendOn(ctx.store, A, B);
+  holder(ctx);
+  const out = await ctx.tools.send(sendArgs({ body: '\u061Ctests\u180B pa\u180C\u180Dss\u180F' }), { chat: null });
+  assert.equal(out.status, 'published');
+  assert.equal(noticeRows(ctx.store)[0].payload.body, 'tests pass');
+});
+
 // ------------------------------------------------------------ send: fyi, and wake from an older skill
 
 test('send with fyi true queues a notice for information; every other value of fyi queues one that expects something', T, async (t) => {

@@ -7,6 +7,8 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { cleanText, isCleanText } from '../../core/clean-text.js';
+import { receiveBatch } from '../../core/receive.js';
+import { A, NOW, SUBSCRIPTION, certs, notice, setup, befriend, messageRows, pendingRows, fakePubSub, acks } from './helpers/messages.js';
 
 const cp = (n) => String.fromCodePoint(n);
 const name = (n) => `U+${n.toString(16).toUpperCase().padStart(4, '0')}`;
@@ -23,6 +25,8 @@ const CLASSES = {
   'C1 controls U+0080–U+009F': { removed: [0x0080, 0x0085, 0x009f], kept: [0x00a0] },
   'zero-width U+200B–U+200F': { removed: [0x200b, 0x200c, 0x200d, 0x200e, 0x200f], kept: [0x200a, 0x2010] },
   'word joiner U+2060': { removed: [0x2060], kept: [0x205f, 0x2061] },
+  'Arabic letter mark U+061C': { removed: [0x061c], kept: [0x061b, 0x061d] },
+  'Mongolian variation selectors U+180B–U+180D and U+180F': { removed: [0x180b, 0x180c, 0x180d, 0x180f], kept: [0x180a, 0x180e, 0x1810] },
   'direction U+202A–U+202E': { removed: [0x202a, 0x202c, 0x202e], kept: [0x2029, 0x202f] },
   'direction isolates U+2066–U+2069': { removed: [0x2066, 0x2067, 0x2069], kept: [0x2065, 0x206a] },
   'byte-order mark U+FEFF': { removed: [0xfeff], kept: [0xfefe, 0xff00] },
@@ -127,3 +131,22 @@ test('isCleanText is false for 501 code points and for a lone surrogate', () => 
   assert.equal(isCleanText('😀'.repeat(501)), false);
   assert.equal(isCleanText('a\uD800b'), false);
 });
+
+// The five characters that an older version let through (added 2026-12-22): its
+// signed notice is refused here, whatever its sender's cleaning did.
+for (const n of [0x061c, 0x180b, 0x180c, 0x180d, 0x180f]) {
+  test(`a signed notice of a friend with ${name(n)} in its body is refused text, acknowledged and not stored`, async (t) => {
+    const ctx = setup(t, { prefix: 'clean-' });
+    befriend(ctx.store);
+    const m = notice({ n: 1, raw: true, body: `all${cp(n)}good` });
+    const ps = fakePubSub();
+    const out = await receiveBatch({
+      lease: ctx.lease, pubsub: ps, subscription: SUBSCRIPTION, identity: A, batch: [m.pulled], now: NOW, certs,
+    });
+    assert.deepEqual([out.results[0].result, out.results[0].reason], ['refused', 'text']);
+    assert.deepEqual(acks(ps).map((c) => c.ackIds), [['ack-1']]);
+    assert.deepEqual(messageRows(ctx.store), []);
+    assert.deepEqual(pendingRows(ctx.store), []);
+    assert.deepEqual(ctx.store.auditLog().map((l) => l.result), ['refused: text']);
+  });
+}

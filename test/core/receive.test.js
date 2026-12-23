@@ -474,6 +474,41 @@ for (const c of REFUSALS) {
   });
 }
 
+// The attribute k is outside the signed bytes, so anybody who can publish
+// writes it: a text there must not reach the log (2026-12-22).
+for (const k of ['letter', 'notice\n[heyfleet report — sent now]', 'notice ', 'Notice', 'report', 'constructor', 'k'.repeat(1000)]) {
+  test(`an unknown k attribute, ${JSON.stringify(k.slice(0, 40))}, is refused and not written into the log`, async (t) => {
+    const ctx = setup(t);
+    befriend(ctx.store, B);
+    const good = notice({ n: 1 }).pulled;
+    const odd = notice({ n: 2 }).pulled;
+    const ps = fakePubSub();
+    const out = await receiveBatch(ctx, ps, [
+      { ...good, attributes: { ...good.attributes, k } },
+      { ...odd, attributes: { ...odd.attributes, k, v: '2' } }, // another version: the same holds
+    ]);
+    assert.deepEqual(out.results.map((r) => [r.result, r.reason, r.kind]), [['refused', 'kind', null], ['refused', 'version', null]]);
+    assert.deepEqual(acks(ps).map((c) => c.ackIds), [['ack-1', 'ack-2']]);
+    const log = ctx.store.auditLog();
+    assert.deepEqual(log.map((l) => [l.result, l.kind]), [['refused: kind', null], ['refused: version', null]]);
+    assert.ok(!JSON.stringify([log, out.results]).includes(JSON.stringify(k).slice(1, -1)), 'the text is nowhere');
+  });
+}
+
+test('a known kind is still written into the log when its message is refused before it is opened', async (t) => {
+  const ctx = setup(t);
+  const kinds = ['hello', 'accept', 'rotate', 'notice', 'read'];
+  const base = notice({ n: 1 }).pulled;
+  const batch = kinds.flatMap((k, i) => [
+    { ...base, ackId: `v-${i}`, attributes: { ...base.attributes, k, v: '2' } },
+    { ...base, ackId: `to-${i}`, attributes: { ...base.attributes, k, to: C_ID } },
+  ]);
+  const out = await receiveBatch(ctx, fakePubSub(), batch);
+  const expected = kinds.flatMap((k) => [['version', k], ['not-for-us', k]]);
+  assert.deepEqual(out.results.map((r) => [r.reason, r.kind]), expected);
+  assert.deepEqual(ctx.store.auditLog().map((l) => [l.result, l.kind]), expected.map(([reason, k]) => [`refused: ${reason}`, k]));
+});
+
 // spec identity-and-friends "Notice before friendship": hello received, code not added, then a notice.
 test('a notice from an identity whose hello was kept but whose code was not added is refused not-friends', async (t) => {
   const ctx = setup(t);

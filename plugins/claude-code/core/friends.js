@@ -31,6 +31,7 @@ import { encodeBase32, friendCode } from './friend-code.js';
 import { refusal } from './errors.js';
 import { inTransaction } from './store.js';
 import { getCard, readCard, storeCard } from './directory.js';
+import { isAccountLabel } from './wire.js';
 
 export const NOT_FRIENDS = 'HEYFLEET_NOT_FRIENDS';
 export const MAX_KEPT_HELLOS = 1000;
@@ -551,6 +552,10 @@ export function receiveRotate(store, { self, message, card, now = Date.now() } =
   });
 }
 
+// A pending rotation that an older version stored with an account label that is
+// refused now (the rule came on 2026-12-22) counts as none.
+const refusedNow = (data) => data.account != null && !isAccountLabel(data.account);
+
 export function pendingRotations(store, { peerId, now = Date.now() } = {}) {
   const rows =
     peerId !== undefined
@@ -574,6 +579,7 @@ export function pendingRotations(store, { peerId, now = Date.now() } = {}) {
   for (const r of rows) {
     const data = JSON.parse(r.data);
     if (typeof data.cardExpires === 'number' && now >= data.cardExpires) continue;
+    if (refusedNow(data)) continue;
     out.push({
       id: r.from_id,
       messageId: r.message_id,
@@ -618,7 +624,7 @@ export function confirmRotation(store, { code, now, clock = Date.now } = {}) {
     let found = null;
     for (const r of rows) {
       const data = JSON.parse(r.data);
-      if (data.code === wanted) {
+      if (data.code === wanted && !refusedNow(data)) {
         found = { row: r, data };
         break;
       }

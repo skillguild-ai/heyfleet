@@ -68,6 +68,7 @@ import {
 import { subscriptionProblems } from './subscriptions.js';
 import { friendCode } from './friend-code.js';
 import { idText } from './friends.js';
+import { isAccountLabel } from './wire.js';
 import { DEFAULT_FALLBACK, fallbackFromConfig, readFallback, isName } from './chats.js';
 
 export const HARNESSES = Object.freeze(['claude-code', 'codex', 'orca', 'antigravity', 'copilot']);
@@ -597,6 +598,15 @@ export async function setup(options = {}) {
             : gcloudBroken(error, phase1Retry),
         );
       }
+    }
+    // The name that every letter and card will carry, before anything is written.
+    const label = robot ?? account;
+    if (label && !isAccountLabel(label)) {
+      runs = false;
+      problems.push(
+        `${robot ? 'the robot account' : 'the account'} "${label.replace(/[^\x20-\x7e\p{L}]/gu, '?')}" cannot be used: it must be an email address or a ` +
+          `principal:// name of 1 to 320 characters, with no space, bracket or letter outside a-z. Give ${robot ? '--robot' : '--account'} <email>.`,
+      );
     }
     if (account && runs) {
       try {

@@ -133,7 +133,7 @@ const inputs = {
     id: hex(seq(0x40, 16)),
     created: T + 60_000 + 7,
     expires: T + 60_000 + 7 + 7 * DAY,
-    account: 'owner-é-测试@example.com',
+    account: "o'neil+tag@example.com",
     payload: {
       request: hex(seq(0x50, 16)),
       senderCode: me.friendCodeRaw,

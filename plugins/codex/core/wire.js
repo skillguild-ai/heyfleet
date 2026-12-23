@@ -53,6 +53,10 @@ const ROTATE_SIGNATURES = [
   ['mldsa', 3309],
 ];
 const NAME = /^[a-z0-9-]{1,32}$/;
+// What an email address or a principal:// name needs, and no more: the label is
+// printed in front of a notice, so it must not hold a space, a line break or a
+// bracket. 320 is the longest email address.
+const ACCOUNT = /^[A-Za-z0-9!#$%&'*+\-/=?^_`{|}~.@:]{1,320}$/;
 
 const format = (message) => refusal('HEYFLEET_FORMAT', message);
 const utf8 = new TextDecoder('utf-8', { fatal: true, ignoreBOM: true });
@@ -71,6 +75,13 @@ function checkAddress(value, parts, name) {
   if (pieces.length !== parts || !pieces.every((piece) => NAME.test(piece))) {
     throw format(`${name} must be ${parts} part(s) of [a-z0-9-]{1,32}`);
   }
+}
+
+// Whether value can be the account label of a letter or card.
+export const isAccountLabel = (value) => typeof value === 'string' && ACCOUNT.test(value);
+
+function checkAccount(value) {
+  if (!isAccountLabel(value)) throw format('account must be an email address or a principal:// name of 1 to 320 characters');
 }
 
 // A chat name, or '' for none.
@@ -194,6 +205,7 @@ export function encodeSigned(message) {
   const expires = u64(message.expires, 'expires');
   checkLifetime(message.kind, message.created, message.expires);
   const account = str(message.account, 'account');
+  checkAccount(message.account);
   const payload = Buffer.concat(encodePayload(message));
   return Buffer.concat([str(MAGIC, 'magic'), u8(kind), from, to, id, created, expires, account, bytes(payload)]);
 }
@@ -324,6 +336,7 @@ function decode(data, expectedKind) {
   const created = r.u64('created');
   const expires = r.u64('expires');
   const account = r.str('account');
+  checkAccount(account);
   const raw = r.bytes();
   r.end();
   const payload = decodePayload(kind, from, raw);

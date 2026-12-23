@@ -36,7 +36,8 @@
 //   current card of the sender is stored. settleWaiting then verifies it and
 //   deletes the waiting row before it calls receiveHello or receiveAccept, in
 //   the same transaction, because a kept hello uses the same message id.
-//   The row's capped expiry goes with it.
+//   The row's capped expiry goes with it. Anybody who can publish can send one,
+//   so at most MAX_WAITING_LETTERS wait, none over MAX_WAITING_LETTER_BYTES.
 // - waiting-notice: a notice from a sender the owner has added but that is
 //   not a friend yet (Pub/Sub does not keep order). It becomes mail in the
 //   transaction that makes the friendship, after its check against the
@@ -50,7 +51,7 @@
 
 import { routeChat, currentFallback } from './chats.js';
 import { setTimeout as delay } from 'node:timers/promises';
-import { decodeSigned } from './wire.js';
+import { decodeSigned, KINDS as WIRE_KINDS } from './wire.js';
 import { verifyBoth } from './signature.js';
 import { open } from './seal.js';
 import { checkAccountProof } from './account-proof.js';
@@ -90,6 +91,9 @@ export const RESULTS = Object.freeze({
 
 export const MAX_WAITING_NOTICES_PER_PEER = 50;
 export const MAX_WAITING_NOTICES = MAX_KEPT_HELLOS;
+export const MAX_WAITING_LETTERS = MAX_KEPT_HELLOS; // hellos and accepts together
+// A real one: under 4 KB, and a Google ID token of about 1 KB.
+export const MAX_WAITING_LETTER_BYTES = 8 * 1024;
 export const BATCH_BUDGET_MS = DEFAULT_TAKEOVER_MS;
 
 const KINDS = new Set(['hello', 'accept', 'rotate', 'notice', 'read']);
@@ -335,7 +339,8 @@ async function check(store, self, plaintext, kind, info, now, certs, { allowWait
 
 async function verifyMessage(store, self, message, now, certs, info) {
   const a = message?.attributes ?? {};
-  if (typeof a.k === 'string') info.kind = a.k;
+  // Nobody signed the attribute: only a kind that we know goes into the log.
+  if (typeof a.k === 'string' && Object.hasOwn(WIRE_KINDS, a.k)) info.kind = a.k;
   if (a.v !== '1') return new Refused('version');
   if (!KINDS.has(a.k)) return new Refused('kind');
   if (a.to !== self.idText) return new Refused('not-for-us');
@@ -615,6 +620,11 @@ function commitOne(store, self, checked, info, clock) {
   if (m.kind === 'rotate') return commitRotate(store, self, checked, info, now);
   if (m.kind === 'read') return commitRead(store, checked, info, now);
   if (checked.waiting) {
+    if (checked.plaintext.length > MAX_WAITING_LETTER_BYTES) return refuse(store, info, 'too-large');
+    const { n } = store.db
+      .prepare(`SELECT count(*) AS n FROM pending WHERE kind IN ('waiting-hello', 'waiting-accept') AND expires > ?`)
+      .get(now);
+    if (n >= MAX_WAITING_LETTERS) return refuse(store, info, 'full');
     store.db
       .prepare(
         `INSERT INTO pending (message_id, kind, from_id, created, expires, data) VALUES (?, ?, ?, ?, ?, ?)`,
