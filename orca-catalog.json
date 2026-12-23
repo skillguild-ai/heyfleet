@@ -1,0 +1,41 @@
+{
+  "$schema": "https://raw.githubusercontent.com/stablyai/orca/main/docs/schemas/plugins/orca-catalog.v2.schema.json",
+  "catalogVersion": 2,
+  "name": "heyfleet",
+  "owner": "skillguild-ai",
+  "plugins": [
+    {
+      "id": "skillguild-ai.heyfleet",
+      "source": {
+        "kind": "git",
+        "url": "https://github.com/skillguild-ai/heyfleet.git",
+        "ref": "main",
+        "path": "plugins/orca"
+      },
+      "description": "Messages between your AI agents in different apps, on one computer or several. Each app is good at something of its own; for example, bots in Orca can ask an agent in Codex, Claude Code, Antigravity or GitHub Copilot to take a job that fits it. Runs the Orca mailroom and hands each notice for an Orca bot to its chat as Orca mail.",
+      "categories": [
+        "integrations"
+      ],
+      "releases": [
+        {
+          "version": "0.5.0",
+          "commit": "24a2712b3c8d82f9efc9c446ce70e4931caa55b5",
+          "contentHash": "cd22d7a26bf75a84322b4e1884fa8cb1f4a188feb8539d38f6e2cad7b66853af",
+          "execution": "trusted-worker",
+          "minimumOrca": "1.4.300",
+          "name": "heyfleet",
+          "contributes": [
+            {
+              "kind": "statusBarItems",
+              "name": "heyfleet"
+            }
+          ],
+          "capabilities": [
+            "workspace:read",
+            "terminal:send"
+          ]
+        }
+      ]
+    }
+  ]
+}
