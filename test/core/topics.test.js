@@ -38,7 +38,7 @@ import { Lease } from '../../core/lease.js';
 import { idText } from '../../core/friends.js';
 import { friendCode } from '../../core/friend-code.js';
 import { issueTicket } from '../../core/chats.js';
-import { main as claudeServerMain } from '../../plugins/claude-code/bin/server.js';
+import { main as claudeServerMain } from '../../plugins/claude-code/scripts/server.js';
 import { main as codexServerMain } from '../../plugins/codex/scripts/server.js';
 import { main as copilotServerMain } from '../../plugins/copilot/scripts/server.js';
 import { startAntigravityToolServer, main as agyServerMain } from '../../plugins/antigravity/scripts/server.js';
@@ -1328,7 +1328,7 @@ describe('runtime mailrooms and tool servers honor custom topics from config.jso
         const { input, output } = mcpStreams();
         return coreServerMain(['--harness', 'codex', '--home', home], { input, output, makePubSub: countingFactory, tokens: TOKENS, certs });
       }],
-      ['plugins/claude-code/bin/server.js', 'claude-code', (home) => {
+      ['plugins/claude-code/scripts/server.js', 'claude-code', (home) => {
         const { input, output } = mcpStreams();
         return claudeServerMain({
           home,

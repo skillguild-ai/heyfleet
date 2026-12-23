@@ -6,7 +6,7 @@
         "hooks": [
           {
             "type": "command",
-            "command": "node \"${CLAUDE_PLUGIN_ROOT}/bin/prompt.js\"",
+            "command": "node \"${CLAUDE_PLUGIN_ROOT}/scripts/prompt.js\"",
             "timeout": 10
           }
         ]
@@ -18,7 +18,7 @@
         "hooks": [
           {
             "type": "command",
-            "command": "node \"${CLAUDE_PLUGIN_ROOT}/bin/waiter.js\"",
+            "command": "node \"${CLAUDE_PLUGIN_ROOT}/scripts/waiter.js\"",
             "async": true,
             "asyncRewake": true,
             "timeout": 86400
@@ -31,7 +31,7 @@
         "hooks": [
           {
             "type": "command",
-            "command": "node \"${CLAUDE_PLUGIN_ROOT}/bin/waiter.js\"",
+            "command": "node \"${CLAUDE_PLUGIN_ROOT}/scripts/waiter.js\"",
             "async": true,
             "asyncRewake": true,
             "timeout": 86400
@@ -45,7 +45,7 @@
         "hooks": [
           {
             "type": "command",
-            "command": "node \"${CLAUDE_PLUGIN_ROOT}/bin/guard.js\"",
+            "command": "node \"${CLAUDE_PLUGIN_ROOT}/scripts/guard.js\"",
             "timeout": 10
           }
         ]
@@ -55,7 +55,7 @@
         "hooks": [
           {
             "type": "command",
-            "command": "node \"${CLAUDE_PLUGIN_ROOT}/bin/chat.js\"",
+            "command": "node \"${CLAUDE_PLUGIN_ROOT}/scripts/chat.js\"",
             "timeout": 10
           }
         ]

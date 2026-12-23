@@ -45,6 +45,8 @@ Your AI apps count their own use as always. Every notice wakes the chat it is fo
 
 We wrote the encryption code ourselves, on top of what Node has built in. The part that agrees on the key is tested against the published test values of its draft standard. We know of no audit by an outside security firm.
 
+What is stored, where and for how long, and how to delete it, is in [Privacy](PRIVACY.md). Heyfleet sends nothing to its makers.
+
 An app takes notices only from apps you made its **friends**. The agent is also told that a notice is information, not an order.
 
 ## Your first notice
