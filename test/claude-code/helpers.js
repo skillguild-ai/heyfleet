@@ -32,11 +32,11 @@ export { scratch, repoRoot, sleep, waitFor, certs, fakeGoogle, mcpStreams, mcpCl
 export const PLUGIN_DIR = path.join(repoRoot, 'plugins', 'claude-code');
 export const PLUGIN_LIB = path.join(PLUGIN_DIR, 'lib', 'plugin.js');
 export const BIN = {
-  server: path.join(PLUGIN_DIR, 'bin', 'server.js'),
-  prompt: path.join(PLUGIN_DIR, 'bin', 'prompt.js'),
-  waiter: path.join(PLUGIN_DIR, 'bin', 'waiter.js'),
-  guard: path.join(PLUGIN_DIR, 'bin', 'guard.js'),
-  chat: path.join(PLUGIN_DIR, 'bin', 'chat.js'),
+  server: path.join(PLUGIN_DIR, 'scripts', 'server.js'),
+  prompt: path.join(PLUGIN_DIR, 'scripts', 'prompt.js'),
+  waiter: path.join(PLUGIN_DIR, 'scripts', 'waiter.js'),
+  guard: path.join(PLUGIN_DIR, 'scripts', 'guard.js'),
+  chat: path.join(PLUGIN_DIR, 'scripts', 'chat.js'),
 };
 
 // The plugin's public module, loaded per test, so a missing module fails each
@@ -420,7 +420,7 @@ export async function endsIn(t, seen, ms, step) {
 
 // ------------------------------------------------------------ child processes
 
-// Runs a bin/ entry point with `input` (an object, written as JSON) on stdin.
+// Runs a scripts/ entry point with `input` (an object, written as JSON) on stdin.
 // Killed (SIGKILL) when the test ends if still running.
 export function runBin(t, name, { env, input, cwd = repoRoot } = {}) {
   const child = spawn(process.execPath, [BIN[name]], { cwd, env, stdio: ['pipe', 'pipe', 'pipe'] });

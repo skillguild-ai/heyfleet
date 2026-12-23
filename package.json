@@ -28,6 +28,7 @@
     ".github/plugin/",
     "docs/agent-setup.md",
     "README.md",
+    "PRIVACY.md",
     "LICENSE"
   ],
   "engines": {

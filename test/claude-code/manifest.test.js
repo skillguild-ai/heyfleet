@@ -3,7 +3,7 @@
 //   .mcp.json and hooks/hooks.json; the Stop hook arms one asyncRewake
 //   waiter with a long hook timeout); openspec/specs/harness-plugins/spec.md "A skill
 //   that teaches the habit" (scenario "Notice asks for a command").
-// The bin/ files are only checked to exist; their behaviour is tested in the
+// The scripts/ files are only checked to exist; their behaviour is tested in the
 // other files.
 
 import { test } from 'node:test';
@@ -23,25 +23,25 @@ test('manifest: .claude-plugin/plugin.json names the plugin heyfleet, with a ver
   assert.ok(json.description.length > 0);
 });
 
-test('manifest: .mcp.json has one stdio server named heyfleet: node ${CLAUDE_PLUGIN_ROOT}/bin/server.js', () => {
+test('manifest: .mcp.json has one stdio server named heyfleet: node ${CLAUDE_PLUGIN_ROOT}/scripts/server.js', () => {
   const json = readJson(PLUGIN_DIR, '.mcp.json');
   const servers = json.mcpServers ?? json;
   assert.deepEqual(Object.keys(servers), ['heyfleet']);
   const server = servers['heyfleet'];
   assert.equal(server.command, 'node');
-  assert.deepEqual(server.args, ['${CLAUDE_PLUGIN_ROOT}/bin/server.js']);
+  assert.deepEqual(server.args, ['${CLAUDE_PLUGIN_ROOT}/scripts/server.js']);
   if ('type' in server) assert.equal(server.type, 'stdio');
   assert.equal(server.url, undefined, 'not a remote server');
 });
 
-// There is no PostToolUse hook (bin/bind.js); a second PreToolUse group runs
-// bin/chat.js on the heyfleet whoami, send and inbox tools.
+// There is no PostToolUse hook (scripts/bind.js); a second PreToolUse group runs
+// scripts/chat.js on the heyfleet whoami, send and inbox tools.
 // There is a SessionStart entry; its shape is checked in reopen-hooks.test.js.
 test('manifest: hooks/hooks.json has the UserPromptSubmit, Stop (async, asyncRewake, timeout 86400), SessionStart and two PreToolUse hooks, and no PostToolUse hook', () => {
   const json = readJson(PLUGIN_DIR, 'hooks', 'hooks.json');
   const hooks = json.hooks;
   assert.deepEqual(Object.keys(hooks).sort(), ['PreToolUse', 'SessionStart', 'Stop', 'UserPromptSubmit']);
-  assert.ok(!JSON.stringify(json).includes('bind.js'), 'nothing runs bin/bind.js');
+  assert.ok(!JSON.stringify(json).includes('bind.js'), 'nothing runs scripts/bind.js');
   const only = (event) => {
     assert.equal(hooks[event].length, 1, `${event}: one group`);
     assert.equal(hooks[event][0].hooks.length, 1, `${event}: one hook`);
@@ -50,13 +50,13 @@ test('manifest: hooks/hooks.json has the UserPromptSubmit, Stop (async, asyncRew
 
   const prompt = only('UserPromptSubmit');
   assert.equal(prompt.hook.type, 'command');
-  assert.equal(prompt.hook.command, 'node "${CLAUDE_PLUGIN_ROOT}/bin/prompt.js"');
+  assert.equal(prompt.hook.command, 'node "${CLAUDE_PLUGIN_ROOT}/scripts/prompt.js"');
   assert.equal(prompt.hook.timeout, 10);
   assert.ok(!prompt.hook.async, 'the hint hook is not async');
 
   const stop = only('Stop');
   assert.equal(stop.hook.type, 'command');
-  assert.equal(stop.hook.command, 'node "${CLAUDE_PLUGIN_ROOT}/bin/waiter.js"');
+  assert.equal(stop.hook.command, 'node "${CLAUDE_PLUGIN_ROOT}/scripts/waiter.js"');
   assert.equal(stop.hook.async, true);
   assert.equal(stop.hook.asyncRewake, true);
   assert.equal(stop.hook.timeout, 86400);
@@ -64,9 +64,9 @@ test('manifest: hooks/hooks.json has the UserPromptSubmit, Stop (async, asyncRew
   const pre = hooks.PreToolUse;
   assert.equal(pre.length, 2, 'PreToolUse: two groups');
   const byCommand = (script) => {
-    const groups = pre.filter((g) => g.hooks.some((h) => h.command === `node "\${CLAUDE_PLUGIN_ROOT}/bin/${script}"`));
-    assert.equal(groups.length, 1, `one group runs bin/${script}`);
-    assert.equal(groups[0].hooks.length, 1, `bin/${script}: one hook`);
+    const groups = pre.filter((g) => g.hooks.some((h) => h.command === `node "\${CLAUDE_PLUGIN_ROOT}/scripts/${script}"`));
+    assert.equal(groups.length, 1, `one group runs scripts/${script}`);
+    assert.equal(groups[0].hooks.length, 1, `scripts/${script}: one hook`);
     return { group: groups[0], hook: groups[0].hooks[0] };
   };
 
@@ -85,7 +85,7 @@ test('manifest: hooks/hooks.json has the UserPromptSubmit, Stop (async, asyncRew
   assert.equal(guard.hook.timeout, 10);
 });
 
-test('manifest: the five bin/ entry points and lib/plugin.js exist', () => {
+test('manifest: the five scripts/ entry points and lib/plugin.js exist', () => {
   for (const file of [...Object.values(BIN), path.join(PLUGIN_DIR, 'lib', 'plugin.js')]) {
     assert.ok(fs.statSync(file).isFile(), path.relative(repoRoot, file));
   }

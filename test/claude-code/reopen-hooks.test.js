@@ -12,7 +12,7 @@
 // The seam: promptHook and waiter in this process, with made-up pids and an
 // injected isAlive; chats get their identity through core setChat (what
 // whoami stores); notices go into store.db through the real receive path
-// (helpers holdStore). Two tests run the real bin/ entry points as child
+// (helpers holdStore). Two tests run the real scripts/ entry points as child
 // processes, to see that a hook records its own parent's pid.
 
 import { test } from 'node:test';
@@ -261,16 +261,16 @@ test('with the plugin off, a waiter writes no process record', T, async (t) => {
 
 // The real hook entry points, run as Claude Code runs them: the hook's parent
 // is this test process, so the record's pid is process.pid.
-test('bin/prompt.js records this process (its parent) and CLAUDE_CODE_HOST_SESSION_ID from its environment', T, async (t) => {
+test('scripts/prompt.js records this process (its parent) and CLAUDE_CODE_HOST_SESSION_ID from its environment', T, async (t) => {
   const w = world(t);
   w.hold('chat-1', 'kb');
   const run = runBin(t, 'prompt', { env: childEnv(w.ctx.home, { ...ON_ENV, CLAUDE_CODE_HOST_SESSION_ID: LOCAL }), input: promptInput('chat-1') });
-  const done = await within(run.done, 15_000, 'bin/prompt.js to exit');
+  const done = await within(run.done, 15_000, 'scripts/prompt.js to exit');
   assert.equal(done.code, 0, `exit 0 (stderr: ${done.stderr})`);
   assert.deepEqual(w.record('chat-1'), { pid: process.pid, local: LOCAL });
 });
 
-test('bin/waiter.js on SessionStart resume records this process and arms; on SIGTERM it exits 0', T, async (t) => {
+test('scripts/waiter.js on SessionStart resume records this process and arms; on SIGTERM it exits 0', T, async (t) => {
   const w = world(t);
   w.hold('chat-1', 'kb');
   const before = Date.now();
@@ -280,18 +280,18 @@ test('bin/waiter.js on SessionStart resume records this process and arms; on SIG
   assert.deepEqual(w.record('chat-1'), { pid: process.pid, local: LOCAL });
   assertWaiterRecord(w.state(waiterKey('chat-1')), { pid: run.proc.pid, lifetimeMs: DEFAULT_LIFETIME, before, after }, 'the waiter records its own pid');
   run.proc.kill('SIGTERM');
-  const done = await within(run.done, 10_000, 'bin/waiter.js to exit');
+  const done = await within(run.done, 10_000, 'scripts/waiter.js to exit');
   assert.equal(done.code, 0, `exit 0 (stderr: ${done.stderr})`);
 });
 
-test('bin/waiter.js on SessionStart startup exits 0 at once and writes nothing', T, async (t) => {
+test('scripts/waiter.js on SessionStart startup exits 0 at once and writes nothing', T, async (t) => {
   const w = world(t);
   w.hold('chat-1', 'kb');
   await w.db.put({ bot: 'kb', wake: true });
   const before = w.allState();
   const announcedBefore = w.db.announced();
   const run = runBin(t, 'waiter', { env: childEnv(w.ctx.home, { ...ON_ENV, CLAUDE_CODE_HOST_SESSION_ID: LOCAL }), input: sessionStart('chat-1', 'startup') });
-  const done = await within(run.done, 10_000, 'bin/waiter.js to exit');
+  const done = await within(run.done, 10_000, 'scripts/waiter.js to exit');
   assert.equal(done.code, 0, `exit 0 (stderr: ${done.stderr})`);
   assert.equal(done.stderr, '', 'no hint');
   assert.deepEqual(w.allState(), before, 'the state table is unchanged');
@@ -458,7 +458,7 @@ test('a SessionStart resume waiter of a home chat gives the daily renewal at its
 
 // ============================================================ hooks.json
 
-test('hooks.json has one SessionStart group, matcher "resume", running bin/waiter.js async with asyncRewake and timeout 86400; Stop is unchanged', T, () => {
+test('hooks.json has one SessionStart group, matcher "resume", running scripts/waiter.js async with asyncRewake and timeout 86400; Stop is unchanged', T, () => {
   const hooks = JSON.parse(fs.readFileSync(path.join(PLUGIN_DIR, 'hooks', 'hooks.json'), 'utf8')).hooks;
   assert.ok(Array.isArray(hooks.SessionStart), 'a SessionStart entry');
   assert.equal(hooks.SessionStart.length, 1, 'one group');
@@ -467,7 +467,7 @@ test('hooks.json has one SessionStart group, matcher "resume", running bin/waite
   assert.equal(group.hooks.length, 1, 'one hook');
   const hook = group.hooks[0];
   assert.equal(hook.type, 'command');
-  assert.equal(hook.command, 'node "${CLAUDE_PLUGIN_ROOT}/bin/waiter.js"');
+  assert.equal(hook.command, 'node "${CLAUDE_PLUGIN_ROOT}/scripts/waiter.js"');
   assert.equal(hook.async, true);
   assert.equal(hook.asyncRewake, true);
   assert.equal(hook.timeout, 86400);
@@ -475,6 +475,6 @@ test('hooks.json has one SessionStart group, matcher "resume", running bin/waite
   assert.equal(hooks.Stop.length, 1);
   assert.equal(hooks.Stop[0].matcher, undefined, 'Stop has no matcher, as before');
   assert.deepEqual(hooks.Stop[0].hooks, [
-    { type: 'command', command: 'node "${CLAUDE_PLUGIN_ROOT}/bin/waiter.js"', async: true, asyncRewake: true, timeout: 86400 },
+    { type: 'command', command: 'node "${CLAUDE_PLUGIN_ROOT}/scripts/waiter.js"', async: true, asyncRewake: true, timeout: 86400 },
   ]);
 });
