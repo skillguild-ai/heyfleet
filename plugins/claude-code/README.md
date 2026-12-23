@@ -34,7 +34,7 @@ claude plugin uninstall heyfleet@heyfleet --scope user
 claude plugin marketplace remove heyfleet --scope user
 ```
 
-**Update both.** Claude Code gets new versions of the plugin from the directory by itself. It does not update the command. Both should have the same version. If not, quit the Claude app and run `npm install -g @skillguild/heyfleet`. `claude plugin list` shows the version of the plugin, and `npm ls -g @skillguild/heyfleet` that of the command.
+**Update both.** If `claude plugin list` shows the plugin as `heyfleet@synced`, you added it on claude.ai, and Claude Code gets new versions by itself when it starts. Otherwise quit the Claude app and run `claude plugin update` with the whole name from the list. Neither way updates the command: for that, quit the Claude app and run `npm install -g @skillguild/heyfleet`. Both should have the same version. `claude plugin list` shows the version of the plugin, and `npm ls -g @skillguild/heyfleet` that of the command.
 
 **If the two versions differ:** on 2026-12-23 we mixed 0.3.0, 0.4.0 and 0.5.1, with a stand-in for Google. Setup, making friends and notices in both directions worked in every mix. One thing was missing: version 0.3.0 does not report that a notice was read, so the sender is not told when nobody reads it. Later versions may differ more, so update both.
 

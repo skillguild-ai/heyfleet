@@ -37,7 +37,7 @@ Then do the part "Give the tools to your bots" below: the tools and the skill of
 orca plugin uninstall local.heyfleet
 ```
 
-**Update both.** Orca can update the plugin from the directory by itself, but not the npm package, which holds the command and the tools of the bots. Both should have the same version. If not, do the part "Update" below. `orca plugin list` shows the version of the plugin, and `npm ls -g @skillguild/heyfleet` that of the package.
+**Update both.** `orca plugin update skillguild-ai.heyfleet` updates the plugin, but not the npm package, which holds the command and the tools of the bots. Both should have the same version. So do the whole part "Update" below. `orca plugin list` shows the version of the plugin, and `npm ls -g @skillguild/heyfleet` that of the package.
 
 **If the two versions differ:** on 2026-12-23 we mixed 0.3.0, 0.4.0 and 0.5.1, with a stand-in for Google. Setup, making friends and notices in both directions worked in every mix. One thing was missing: version 0.3.0 does not report that a notice was read, so the sender is not told when nobody reads it. Later versions may differ more, so update both.
 
