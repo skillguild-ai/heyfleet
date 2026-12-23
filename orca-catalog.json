@@ -12,7 +12,7 @@
         "ref": "main",
         "path": "plugins/orca"
       },
-      "description": "Messages between your AI agents in different apps, on one computer or several. For example, bots in Orca can ask an agent in Codex, Claude Code, Antigravity or GitHub Copilot to take a job that fits it. The plugin runs the Orca mailroom and hands each notice for a bot to its chat as Orca mail.",
+      "description": "Messages between your AI agents in different apps, on one computer or several. For example, bots in Orca can ask an agent in Codex, Claude Code, Antigravity or GitHub Copilot to do a job that fits it. The plugin runs the Orca mailroom and hands each notice for a bot to its chat as Orca mail.",
       "categories": [
         "integrations"
       ],
