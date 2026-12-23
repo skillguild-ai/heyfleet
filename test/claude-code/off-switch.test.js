@@ -6,7 +6,7 @@
 //   Claude Code (off unless CLAUDE_CODE_ENTRYPOINT is claude-desktop; off when
 //   Orca's variables are present; the check comes before the database is
 //   opened; when off the tool server lists no tools and the hooks print
-//   nothing). The PreToolUse hook chatHook (bin/chat.js) and
+//   nothing). The PreToolUse hook chatHook (scripts/chat.js) and
 //   chatIdentity are off in the same cases.
 //
 // Each off case runs on a home that IS set up, with store.db holding a friend
@@ -173,10 +173,10 @@ test('off: with a chat holding kb/home and a notice stored, no entry point hints
   assert.deepEqual(await chatIdentity({ env: envOf(ctx.home, ON_ENV), home: ctx.home, input: promptInput('chat-1') }), { bot: 'kb', name: 'home' }, 'chat-1 still holds kb/home');
 });
 
-// ============================================================ the bin/ entry points, in child processes
+// ============================================================ the scripts/ entry points, in child processes
 
 for (const [name, variant] of OFF_ENVS) {
-  test(`off (${name}): bin/server.js lists no tools, exits 0 when stdin ends, and creates nothing under home`, T, async (t) => {
+  test(`off (${name}): scripts/server.js lists no tools, exits 0 when stdin ends, and creates nothing under home`, T, async (t) => {
     const ctx = await offHome(t);
     await untouched(ctx, async () => {
       const child = runBin(t, 'server', { env: childEnv(ctx.home, variant) });
@@ -190,41 +190,41 @@ for (const [name, variant] of OFF_ENVS) {
         throw error;
       }
       child.proc.stdin.end();
-      const { code, signal } = await within(child.exited, 5000, 'bin/server.js to exit');
+      const { code, signal } = await within(child.exited, 5000, 'scripts/server.js to exit');
       assert.equal(signal, null);
       assert.equal(code, 0, `exit code; stderr: ${child.stderr}`);
       assert.deepEqual(client.checkOnlyJsonLines(), [], 'only MCP on stdout');
     });
   });
 
-  test(`off (${name}): bin/prompt.js prints nothing, exits 0, and creates nothing under home`, T, async (t) => {
+  test(`off (${name}): scripts/prompt.js prints nothing, exits 0, and creates nothing under home`, T, async (t) => {
     const ctx = await offHome(t);
     const r = await untouched(ctx, () =>
-      within(runBin(t, 'prompt', { env: childEnv(ctx.home, variant), input: promptInput('chat-1', ctx.home) }).done, 5000, 'bin/prompt.js'),
+      within(runBin(t, 'prompt', { env: childEnv(ctx.home, variant), input: promptInput('chat-1', ctx.home) }).done, 5000, 'scripts/prompt.js'),
     );
     assert.deepEqual({ code: r.code, signal: r.signal, stdout: r.stdout }, { code: 0, signal: null, stdout: '' }, `stderr: ${r.stderr}`);
   });
 
-  test(`off (${name}): bin/waiter.js exits 0 at once with nothing on stderr, and creates nothing under home`, T, async (t) => {
+  test(`off (${name}): scripts/waiter.js exits 0 at once with nothing on stderr, and creates nothing under home`, T, async (t) => {
     const ctx = await offHome(t);
     const r = await untouched(ctx, () =>
-      within(runBin(t, 'waiter', { env: childEnv(ctx.home, variant), input: stopInput('chat-1', ctx.home) }).done, 5000, 'bin/waiter.js'),
+      within(runBin(t, 'waiter', { env: childEnv(ctx.home, variant), input: stopInput('chat-1', ctx.home) }).done, 5000, 'scripts/waiter.js'),
     );
     assert.deepEqual({ code: r.code, signal: r.signal, stderr: r.stderr, stdout: r.stdout }, { code: 0, signal: null, stderr: '', stdout: '' });
   });
 
-  test(`off (${name}): bin/guard.js prints nothing for a call into ~/.heyfleet, exits 0, and creates nothing under home`, T, async (t) => {
+  test(`off (${name}): scripts/guard.js prints nothing for a call into ~/.heyfleet, exits 0, and creates nothing under home`, T, async (t) => {
     const ctx = await offHome(t);
     const r = await untouched(ctx, () =>
-      within(runBin(t, 'guard', { env: childEnv(ctx.home, variant), input: denyWorthy(ctx.home) }).done, 5000, 'bin/guard.js'),
+      within(runBin(t, 'guard', { env: childEnv(ctx.home, variant), input: denyWorthy(ctx.home) }).done, 5000, 'scripts/guard.js'),
     );
     assert.deepEqual({ code: r.code, signal: r.signal, stdout: r.stdout }, { code: 0, signal: null, stdout: '' }, `stderr: ${r.stderr}`);
   });
 
-  test(`off (${name}): bin/chat.js prints nothing, exits 0, and creates nothing under home`, T, async (t) => {
+  test(`off (${name}): scripts/chat.js prints nothing, exits 0, and creates nothing under home`, T, async (t) => {
     const ctx = await offHome(t);
     const r = await untouched(ctx, () =>
-      within(runBin(t, 'chat', { env: childEnv(ctx.home, variant), input: preToolInput('chat-1', 'whoami', { bot: 'kb' }, ctx.home) }).done, 5000, 'bin/chat.js'),
+      within(runBin(t, 'chat', { env: childEnv(ctx.home, variant), input: preToolInput('chat-1', 'whoami', { bot: 'kb' }, ctx.home) }).done, 5000, 'scripts/chat.js'),
     );
     assert.deepEqual({ code: r.code, signal: r.signal, stdout: r.stdout }, { code: 0, signal: null, stdout: '' }, `stderr: ${r.stderr}`);
   });
@@ -259,11 +259,11 @@ test('off: no entry point creates .heyfleet in a home that has none', T, async (
 // open (no EOF is ever sent here).
 for (const [name, variant] of OFF_ENVS) {
   for (const bin of ['prompt', 'guard', 'waiter', 'chat']) {
-    test(`off (${name}): bin/${bin}.js exits 0 at once with stdin still open, printing nothing`, T, async (t) => {
+    test(`off (${name}): scripts/${bin}.js exits 0 at once with stdin still open, printing nothing`, T, async (t) => {
       const ctx = await offHome(t);
       const r = await untouched(ctx, async () => {
         const child = runBin(t, bin, { env: childEnv(ctx.home, variant) }); // stdin is never written or ended
-        return within(child.done, 3000, `bin/${bin}.js to exit with stdin open`);
+        return within(child.done, 3000, `scripts/${bin}.js to exit with stdin open`);
       });
       assert.deepEqual({ code: r.code, signal: r.signal, stdout: r.stdout, stderr: r.stderr }, { code: 0, signal: null, stdout: '', stderr: '' });
     });

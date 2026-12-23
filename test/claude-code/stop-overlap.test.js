@@ -19,8 +19,8 @@
 // real pidAlive and its own process.pid as selfPid; its parentPid (the chat's
 // Claude Code process) is this test process, which stays alive. A waiter with a
 // short lifetime is a small module run with `node -e` that calls the public
-// waiter() of plugins/claude-code/lib/plugin.js, as bin/waiter.js does (and ends
-// on SIGTERM the same way); a new Stop is bin/waiter.js itself, the hook's real
+// waiter() of plugins/claude-code/lib/plugin.js, as scripts/waiter.js does (and ends
+// on SIGTERM the same way); a new Stop is scripts/waiter.js itself, the hook's real
 // entry point, with the hook's JSON on stdin. The writer is another node
 // process that takes the store's write lock (BEGIN IMMEDIATE on store.db) and
 // lets it go on command. Identities are set with whoami through the hook and an
@@ -99,7 +99,7 @@ const GIVE_UP_LIMIT = 20_000;
 // ------------------------------------------------------------ processes
 
 // A waiter with a chosen lifetime and poll, in its own process. It calls the
-// public waiter() as bin/waiter.js does: env and home of the process, the
+// public waiter() as scripts/waiter.js does: env and home of the process, the
 // Stop input, parentPid = its parent (this test process), selfPid and isAlive
 // left to their defaults; SIGTERM aborts it and it exits 0.
 // With handClock, its Date and setTimeout stand still (see the top). It says
@@ -170,7 +170,7 @@ if (stderr) process.stderr.write(stderr);
 process.exit(code);
 `;
 
-// Preloaded into a new Stop (bin/waiter.js, unchanged) by the test that needs its
+// Preloaded into a new Stop (scripts/waiter.js, unchanged) by the test that needs its
 // first try inside waiter 1's last poll: Date.now() stands still at
 // ISSUE100_HELD until SIGUSR2, so that try reads that moment however late the
 // process starts. On SIGUSR2 it says what Date.now() last gave, and the clock
@@ -184,7 +184,7 @@ process.on('SIGUSR2', () => { console.log('read ' + last); held = null; });
 process.on('exit', () => { if (held !== null) console.log('read ' + last); });
 `;
 const preload = (env, code) => `${env.NODE_OPTIONS ?? ''} --import=data:text/javascript,${encodeURIComponent(code)}`.trim();
-// Preloaded into a new Stop (bin/waiter.js, unchanged) that must meet the lock at
+// Preloaded into a new Stop (scripts/waiter.js, unchanged) that must meet the lock at
 // its open: it says so each time SQLite gives up on the lock.
 const SAY_BUSY = `
 import { DatabaseSync } from 'node:sqlite';
@@ -292,7 +292,7 @@ async function homeChat(t) {
 
   // A waiter with a chosen lifetime and poll, in its own process.
   const waiterChild = (opts) => nodeChild(t, WAITER_CHILD, { ...env, ISSUE63_WAITER: JSON.stringify({ chat: CHAT, ...opts }) }, { stdin: opts.handClock ? 'pipe' : 'ignore' });
-  // A new Stop for the chat: bin/waiter.js with the hook's input.
+  // A new Stop for the chat: scripts/waiter.js with the hook's input.
   const stop = (extra = {}) => {
     const run = runBin(t, 'waiter', { env: { ...env, ...extra }, input: stopInput(CHAT) });
     run.pid = run.proc.pid;
@@ -386,7 +386,7 @@ async function endLifetime(w1, lockedAt) {
 // test is about). Waiter 1 must end quietly: exit 0, no hint.
 const WHY_63 = 'The new waiter saw waiter 1\'s record with a live pid and armed nothing, then waiter 1 ended quietly, so nothing listens for the home chat';
 
-const STOP_POLL = 1000; // bin/waiter.js: the default poll
+const STOP_POLL = 1000; // scripts/waiter.js: the default poll
 const FIRST_TRY_LEFT = 500;
 
 // Waits until a new Stop, started with NEW_STOP as its host session id, has made
