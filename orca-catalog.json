@@ -12,7 +12,7 @@
         "ref": "main",
         "path": "plugins/orca"
       },
-      "description": "Messages between your AI agents in different apps, on one computer or several. For example, bots in Orca can ask an agent in Codex, Claude Code, Antigravity or GitHub Copilot to do a job that fits it. The plugin runs the Orca mailroom and hands each notice for a bot to its chat as Orca mail.",
+      "description": "Your AI agents in different apps, finally talking to each other. A bot in Orca can ask Codex to check a page in its browser, and hears back when it's done. No copying between windows, no server to run, encrypted on the way. Uses your own Google Cloud project.",
       "categories": [
         "integrations"
       ],
