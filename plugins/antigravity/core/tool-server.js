@@ -122,6 +122,13 @@ export const TOOL_DEFINITIONS = [
   },
 ];
 
+// What each tool answers until its app is set up. A plugin from the directory
+// of an app comes without the heyfleet command (2026-12-23), so the install is
+// named too.
+export function notSetUpText(harness) {
+  return `not set up: run heyfleet setup --harness ${harness} (if there is no heyfleet command yet, first run npm install -g @skillguild/heyfleet)`;
+}
+
 export const ERROR_STATUSES = new Set(['not-sent', 'refused']);
 
 export function readSetupConfig(dir) {
@@ -258,7 +265,7 @@ export async function startToolServer({
     });
   }
 
-  const notSetUp = `not set up: run heyfleet setup --harness ${harness}`;
+  const notSetUp = notSetUpText(harness);
   const definitions = TOOL_DEFINITIONS.map((definition) => ({
     ...definition,
     call: async (input) => {

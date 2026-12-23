@@ -20,6 +20,7 @@
 
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
+import { notSetUp } from '../core/helpers/not-set-up.js';
 import {
   plugin, makeHome, emptyHome, holdStore, startServer, envOf, ON_ENV,
   promptInput, stopInput, promptHint, hintText, assertNoBody, whoamiAs, textAs, textOf, identityOf,
@@ -421,7 +422,7 @@ test('runToolServer when on but not set up: four tools, each call says to run se
   const tools = (await srv.client.request('tools/list')).result.tools;
   assert.deepEqual(tools.map((x) => x.name).sort(), ['friends', 'inbox', 'send', 'whoami']);
   const result = await srv.client.call('whoami', { bot: 'kb' });
-  assert.deepEqual(result, { content: [{ type: 'text', text: 'not set up: run heyfleet setup --harness claude-code' }], isError: true });
+  assert.deepEqual(result, { content: [{ type: 'text', text: notSetUp('claude-code') }], isError: true });
   assert.equal(await chatIdentity({ env: envOf(bare.home, ON_ENV), home: bare.home, input: promptInput('chat-1') }), null);
   await srv.end();
   assert.deepEqual(snapshot(bare.home), {}, 'nothing created');

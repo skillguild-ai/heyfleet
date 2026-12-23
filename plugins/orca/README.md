@@ -6,6 +6,41 @@ Between themselves, Orca bots write with Orca's own mail: `orca orchestration se
 
 It has been tried with Orca bots that run on Claude. Bots that run on Codex have not been tried. It needs Orca 1.4.300 or newer.
 
+## If you added it from Orca's directory
+
+You have the plugin now. Still missing: the `heyfleet` command, the keys of this app, and two topics in a Google Cloud project of your own. Your bots also need the tools, which the directory does not bring. Until then, the plugin does nothing. One app alone has nobody to write to, so you also need a second app, or another computer with Heyfleet.
+
+**The easy way: let an AI do it.** Write this in the chat of an Orca bot:
+
+> Set up Heyfleet for me: read https://github.com/skillguild-ai/heyfleet/blob/main/docs/agent-setup.md in full and follow it.
+
+It first shows you what it would change and asks for your yes.
+
+**Or do it yourself.** You need a Mac, Node 26 and `gcloud`: see [What you need](https://github.com/skillguild-ai/heyfleet/blob/main/README.md#what-you-need). You also need the ID of a Google Cloud project: see [how to pick or create one](https://github.com/skillguild-ai/heyfleet/blob/main/README.md#3-pick-or-create-a-google-cloud-project). Leave Orca open, and use the Terminal app. Run these lines one by one, with your ID in place of `YOUR_PROJECT`:
+
+```sh
+npm install -g @skillguild/heyfleet
+gcloud auth login
+gcloud services enable pubsub.googleapis.com --project YOUR_PROJECT
+gcloud pubsub topics create messages --project YOUR_PROJECT
+gcloud pubsub topics create directory --message-retention-duration=31d --project YOUR_PROJECT
+heyfleet setup --harness orca --project YOUR_PROJECT
+```
+
+If you use Heyfleet in another app or on another computer already, take the same project and leave out the three lines in the middle: Pub/Sub is on, and the topics are there. At the question about the name that receives notices, type the folder name of one of your bots.
+
+Then do the part "Give the tools to your bots" below: the tools and the skill of the bots come from the npm package. For the second app, see [Add another app](https://github.com/skillguild-ai/heyfleet/blob/main/README.md#add-another-app).
+
+**Have the plugin only once.** Leave out the part "Install the plugin" below: it brings the same plugin again, from the npm package. `orca plugin list` shows what you have. The one from the directory is `skillguild-ai.heyfleet`: use this name wherever this page says `local.heyfleet`. If you see `local.heyfleet` too, remove it and keep the other:
+
+```sh
+orca plugin uninstall local.heyfleet
+```
+
+**Update both.** Orca can update the plugin from the directory by itself, but not the npm package, which holds the command and the tools of the bots. Both should have the same version. If not, do the part "Update" below. `orca plugin list` shows the version of the plugin, and `npm ls -g @skillguild/heyfleet` that of the package.
+
+**If the two versions differ:** on 2026-12-23 we mixed 0.3.0, 0.4.0 and 0.5.1, with a stand-in for Google. Setup, making friends and notices in both directions worked in every mix. One thing was missing: version 0.3.0 does not report that a notice was read, so the sender is not told when nobody reads it. Later versions may differ more, so update both.
+
 ## Install the plugin
 
 Set Orca up first, once: [Add another app](../../README.md#add-another-app). Give a real bot as the name that receives notices that match no one. Leave Orca open.
@@ -25,15 +60,11 @@ Set Orca up first, once: [Add another app](../../README.md#add-another-app). Giv
 
 3. Run `orca plugin list`. You should see `local.heyfleet` and `running`. If plugins are switched off in Orca, switch them on in **Settings > Plugins**.
 
-**From Orca's plugin directory:** you can take the plugin from there instead. In steps 1 and 2, use this command:
+You can also take the plugin from Orca's directory: in steps 1 and 2, write `orca plugin install skillguild-ai.heyfleet` in place of the command there. Then do as the first part of this page says.
 
-```sh
-orca plugin install skillguild-ai.heyfleet
-```
+### Give the tools to your bots
 
-The rest stays the same: set Orca up first, and give your bots the tools below. Both come from the npm package, not from the directory. The plugin then has the name `skillguild-ai.heyfleet`: use it wherever this page says `local.heyfleet`. Install only one of the two. If you have one and want the other, remove the first with `orca plugin uninstall` and its name.
-
-Now give the tools to each bot that should send notices or read its inbox. Put the bot's folder name in place of `YOUR_BOT`:
+Do this for each bot that should send notices or read its inbox. Put the bot's folder name in place of `YOUR_BOT`:
 
 ```sh
 orca bot tools add "$(cat ~/.heyfleet/orca/node-path) $(npm root -g)/@skillguild/heyfleet/plugins/orca/bin/server.js" --bot YOUR_BOT --name heyfleet-orca

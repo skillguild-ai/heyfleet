@@ -2,6 +2,44 @@
 
 This plugin lets your GitHub Copilot chats send notices to your agents in other apps, and receive them. It works in the GitHub Copilot desktop app only, and the app must be in the Applications folder. In a `copilot` terminal chat and in Orca it stays off.
 
+## If you added it from Copilot's directory
+
+You have the plugin now. Still missing: the `heyfleet` command, the keys of this app, and two topics in a Google Cloud project of your own. Until then, the tools of the plugin answer `not set up`. One app alone has nobody to write to, so you also need a second app, or another computer with Heyfleet.
+
+**Know this first:** the plugin approves its own tools `whoami`, `send` and `inbox`, so Copilot uses them without asking you. For `friends`, the app decides whether it asks. If that is not fine for you, remove the plugin.
+
+**The easy way: let an AI do it.** Write this in a new Copilot chat:
+
+> Set up Heyfleet for me: read https://github.com/skillguild-ai/heyfleet/blob/main/docs/agent-setup.md in full and follow it.
+
+It first shows you what it would change and asks for your yes.
+
+**Or do it yourself.** You need a Mac, Node 26 and `gcloud`: see [What you need](https://github.com/skillguild-ai/heyfleet/blob/main/README.md#what-you-need). You also need the ID of a Google Cloud project: see [how to pick or create one](https://github.com/skillguild-ai/heyfleet/blob/main/README.md#3-pick-or-create-a-google-cloud-project). Quit the GitHub Copilot app, and use the Terminal app. Run these lines one by one, with your ID in place of `YOUR_PROJECT`:
+
+```sh
+npm install -g @skillguild/heyfleet
+gcloud auth login
+gcloud services enable pubsub.googleapis.com --project YOUR_PROJECT
+gcloud pubsub topics create messages --project YOUR_PROJECT
+gcloud pubsub topics create directory --message-retention-duration=31d --project YOUR_PROJECT
+heyfleet setup --harness copilot --project YOUR_PROJECT
+```
+
+If you use Heyfleet in another app or on another computer already, take the same project and leave out the three lines in the middle: Pub/Sub is on, and the topics are there. At the question about the name that receives notices, press Enter.
+
+Then open the GitHub Copilot app and go on with the part "Use" below. For the second app, see [Add another app](https://github.com/skillguild-ai/heyfleet/blob/main/README.md#add-another-app).
+
+**Have the plugin only once.** Leave out the part "Install the plugin" below: it brings the same plugin again, from the npm package. `copilot plugin list` shows what you have. The one from the npm package is `heyfleet@heyfleet`; the one from the directory has another name behind the `@`, such as `awesome-copilot`. If you see both switched on, quit the app, remove the one from the npm package and keep the other. Always give the whole name: `heyfleet` alone can switch off the wrong one.
+
+```sh
+copilot plugin uninstall heyfleet@heyfleet
+copilot plugin marketplace remove heyfleet
+```
+
+**Update both.** Copilot updates the plugin from its own directory by itself when a session starts, or with `copilot plugin update` and the whole name. It does not update the command: run `npm install -g @skillguild/heyfleet`, and open the app again. Keep both at the same version: `copilot plugin list` shows the version of the plugin, and `npm ls -g @skillguild/heyfleet` that of the command.
+
+**If the two versions differ:** on 2026-12-23 we mixed 0.3.0, 0.4.0 and 0.5.1, with a stand-in for Google. Setup, making friends and notices in both directions worked in every mix. One thing was missing: version 0.3.0 does not report that a notice was read, so the sender is not told when nobody reads it. Later versions may differ more, so update both.
+
 ## Setup, install, refresh and uninstall
 
 ### Install the plugin
@@ -53,7 +91,7 @@ Chats that are open keep the old version until the app restarts.
 
 ### Uninstall
 
-1. Run `copilot plugin uninstall heyfleet`. It says that the plugin is disabled and that nothing was removed.
+1. Run `copilot plugin uninstall heyfleet@heyfleet`. If the plugin came from the directory, take its whole name from `copilot plugin list`. It says that the plugin is disabled and that nothing was removed.
 2. Run `copilot plugin marketplace remove heyfleet`.
 3. In `~/.copilot/settings.json`, the entry `"heyfleet@heyfleet": false` stays under `enabledPlugins`. It only says that the plugin is off, so you can leave it. If you remove it, remove the comma that belongs to it too, or Copilot cannot read the file.
 4. Delete the folder `~/.copilot/plugin-data/heyfleet/` if it is there.

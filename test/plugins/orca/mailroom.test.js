@@ -141,3 +141,8 @@ test('a notice for information from Google is mailed to its bot\'s Home Chat too
     'the build is done',
   ]);
 });
+
+test('on a home that is not set up the mailroom does not start, and its log line names the setup only', async (t) => {
+  const s = scratch(t, 'orca-room-bare-');
+  await assert.rejects(startOrcaMailroom({ home: s.dir, certs, log: () => {} }), { message: 'not set up: run heyfleet setup --harness orca' });
+});

@@ -22,7 +22,7 @@ import path from 'node:path';
 import { setTimeout as delay } from 'node:timers/promises';
 import { toolServerOn, parentExecutable as executableOf } from './gate.js';
 import { HARNESS, antigravityDir, fallbackOf } from './config.js';
-import { TOOL_DEFINITIONS, ERROR_STATUSES, STORE_FILE, packageVersion, readSetupConfig, chatsLog } from '../core/tool-server.js';
+import { TOOL_DEFINITIONS, ERROR_STATUSES, STORE_FILE, notSetUpText, packageVersion, readSetupConfig, chatsLog } from '../core/tool-server.js';
 import { identityReader } from '../core/identity.js';
 import { openStore } from '../core/store.js';
 import { Lease, DEFAULT_TAKEOVER_MS, DEFAULT_RENEW_MS } from '../core/lease.js';
@@ -186,7 +186,7 @@ export async function startAntigravityToolServer({
     });
   }
 
-  const notSetUp = `not set up: run heyfleet setup --harness ${HARNESS}`;
+  const notSetUp = notSetUpText(HARNESS);
   const definitions = TOOL_DEFINITIONS.map((definition) => ({
     ...definition,
     call: async (rawInput) => {
