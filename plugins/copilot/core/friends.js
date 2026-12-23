@@ -19,7 +19,7 @@
 // A hello from a code not added yet is kept in `pending` with kind
 // 'kept-hello' (hellos still waiting for their card are the receive loop's rows).
 // At most one per peer (the latest signed `created`), expired ones purged
-// before another is stored, expiry capped at receipt + 7 days, and at most
+// in each round of the mailroom and before another is stored, expiry capped at receipt + 7 days, and at most
 // MAX_KEPT_HELLOS in all.
 //
 // A hello waiting for its card and a kept hello share the pending
@@ -376,6 +376,10 @@ function precheck(self, m, friend, now) {
   return null;
 }
 
+export function dropExpiredHellos(store, now) {
+  store.db.prepare('DELETE FROM pending WHERE kind = ? AND expires <= ?').run(KEPT, now);
+}
+
 export function receiveHello(store, { self, message, now = Date.now(), keys, address } = {}) {
   self = checkSelf(self);
   const m = checkMessage(message, 'hello');
@@ -384,7 +388,7 @@ export function receiveHello(store, { self, message, now = Date.now(), keys, add
     const refused = precheck(self, m, friend, now);
     if (refused) return { outcome: refused };
     if (friend?.owner_added_at == null) {
-      store.db.prepare('DELETE FROM pending WHERE kind = ? AND expires <= ?').run(KEPT, now);
+      dropExpiredHellos(store, now);
       const [kept] = keptRows(store, m.from);
       if (kept) {
         if (kept.message_id === hex(m.id)) return { outcome: 'kept' };

@@ -22,6 +22,7 @@ import { identityReader } from '../../core/identity.js';
 import { openStore } from '../../core/store.js';
 import { startMailroom } from '../../core/mailroom.js';
 import { topicsReader } from '../../core/pubsub.js';
+import { startProblem } from '../../core/problems.js';
 import { startAntigravityWaker, conversationChecker, agentapiSender } from './waker.js';
 
 const STOP_WAIT_MS = 5000;
@@ -204,7 +205,10 @@ export async function startAntigravityMailroom({
 }
 
 if (import.meta.main) {
-  const handle = await startAntigravityMailroom({ home: os.homedir(), env: process.env });
+  const handle = await startAntigravityMailroom({ home: os.homedir(), env: process.env }).catch((error) => {
+    process.stderr.write(`heyfleet antigravity mailroom: ${startProblem(error, HARNESS)}\n`);
+    process.exit(1);
+  });
   if (!handle.on) {
     process.exit(0);
   }
