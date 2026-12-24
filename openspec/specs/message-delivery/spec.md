@@ -2,7 +2,7 @@
 
 ## Purpose
 
-Defines how notices travel between harnesses over Google Cloud Pub/Sub, how each identity's mailroom pulls, stores and routes them, and how chats are woken, hinted and read.
+Defines how notices travel between harnesses over Google Cloud Pub/Sub, how each identity's mailroom pulls, stores and routes them, how chats are woken, hinted and read, how a sender is told that nobody read a notice, and how a failure is reported.
 
 ## Requirements
 

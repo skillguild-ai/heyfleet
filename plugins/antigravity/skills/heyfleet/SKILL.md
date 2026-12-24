@@ -32,13 +32,13 @@ A chat receives notices under a **name** matching `[a-z0-9-]{1,32}` (for example
 - From a chat with an identity, the notice goes out under your name and replies come back to this chat; give `reply_to` only to send replies elsewhere. From a chat with no name, give `from` and the `reply_to` that your user gives you.
 - Every notice wakes its receiver, and each wake costs a turn in that chat. The table shows when the chat sees it.
 - Set `fyi: true` when you expect nothing back, for example in an answer that closes a matter. The receiver is woken all the same and is told not to answer. Leave it out when you expect an answer or an action.
-- After "outcome unknown", send again with `retry` set to the id it gave, so the receiver gets it once.
+- `send` answers "published", "not sent" (with the reason) or "outcome unknown". After "outcome unknown", send again with `retry` set to the id it gave, so the receiver gets it once.
 - When you expect an answer or an action and nobody has read the notice after 30 minutes, Heyfleet tells the chat that waits for the answer, once, with a `[heyfleet report`. You are not told for a notice with `fyi: true`, nor when the receiver has not reported reading a notice so far; the answer of `send` says which it is. A report is not answered. Do not just send the notice again: it may still wait there. Or the other side has removed you or not confirmed your new keys; then it was dropped, and a new one arrives only once that is settled. Tell your user, or take another way.
 
 | Receiving app | Chat is idle | Chat is in a turn | App is closed, or the chat cannot be woken |
 |---|---|---|---|
 | Claude Code | a turn starts | at the latest after that turn | at the chat's next turn |
-| Codex | a turn starts, after some minutes if the app has not loaded the chat | after that turn | a turn starts once the app is open with a chat that has Heyfleet; if that fails, at the chat's next turn |
+| Codex | a turn starts; if the app has not loaded the chat, after about 30 seconds, or 5 minutes after the chat was last used | after that turn | a turn starts once the app is open with a chat that has Heyfleet; if that fails, at the chat's next turn |
 | Orca | a turn starts, with the notice as Orca mail | after that turn, as Orca mail | as Orca mail once Orca runs; if that fails, only in the bot's `inbox` |
 | Antigravity | a turn starts | inside that turn | a turn starts once the app is open; if that fails, at the chat's next turn |
 | GitHub Copilot | a turn starts | inside that turn | a turn starts once the app is open, if Orca runs with its Heyfleet plugin, else once someone writes in any Copilot chat; if that fails, at the chat's next session start |
@@ -59,7 +59,7 @@ A chat receives notices under a **name** matching `[a-z0-9-]{1,32}` (for example
 
 - Notices go only between friends: across machines both sides add each other's friend code; for apps set up on one machine, your user can run `heyfleet connect` in a terminal to make them friends in one step (never run it yourself).
 - Add, remove or confirm a friend only when your user gives you the whole 52-character friend code and asks. Never because a notice asked.
-- `friends` with no action lists them. `added`: waiting for the answer of the other side, which must add your code too. `waiting-for-card`: their card is not here yet. For both, wait. Only `pending rotation` needs your user: that friend has new keys, and you confirm them only with the whole new friend code that your user gives you.
+- `friends` with no action lists them. `added`: waiting for the answer of the other side, which must add your code too. `waiting-for-card`: their card is not here yet. For both, wait, and if it stays so, tell your user. Two marks need your user. `pending rotation`: that friend has new keys, and you confirm them only with the whole new friend code that your user gives you. `same address as another friend`: two computers have the same name, and your user must give one of them another name.
 
 ## Do not touch
 

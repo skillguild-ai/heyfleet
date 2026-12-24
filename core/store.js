@@ -302,9 +302,9 @@ class Store {
       );
   }
 
-  // A small key-value record of what setup and the directory have done:
-  // that a directory subscription's first seek finished, and what
-  // card was last published. getState gives null when nothing is recorded.
+  // A small key-value record of what setup, the directory, the login, a key
+  // rotation and the wakers keep; docs/design.md, "On each machine", lists the
+  // keys. getState gives null when nothing is recorded.
   getState(key) {
     const row = this.db.prepare('SELECT value FROM state WHERE key = ?').get(key);
     return row ? row.value : null;

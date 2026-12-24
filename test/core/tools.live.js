@@ -296,7 +296,7 @@ test('a Claude Code identity and a Codex identity on this Mac exchange a notice 
 
     // A temporary chat: no ticket, so no identity; whoami still gives the prefix and the friend code.
     const whoA = await A.text('whoami', {});
-    assert.ok(whoA.includes(a.address) && whoA.includes(a.code) && whoA.includes('no identity'), `A's whoami: ${whoA}`);
+    assert.ok(whoA.includes(a.address) && whoA.includes(a.code) && whoA.includes('no name'), `A's whoami: ${whoA}`);
     // Persistent chat sets its identity: B's chat takes kb/home.
     const whoB = await B.text('whoami', { bot: 'kb', chat_ticket: issueTicket(storeB, { chat: SESSION_B }) });
     assert.ok(whoB.includes(`${b.address}/kb/home`) && whoB.includes(b.code), `B's whoami: ${whoB}`);

@@ -31,7 +31,7 @@ Then open the Claude app and go on with the part "Use" below. Leave out "Install
 
 ## Install the plugin
 
-If you followed [Your first notice](../../README.md#your-first-notice) with Claude Code, this is done already. If not, set the app up first, once: [Add another app](../../README.md#add-another-app).
+If you followed [Your first notice](https://github.com/skillguild-ai/heyfleet/blob/main/README.md#your-first-notice) with Claude Code, this is done already. If not, set the app up first, once: [Add another app](https://github.com/skillguild-ai/heyfleet/blob/main/README.md#add-another-app).
 
 1. Quit the Claude app. Open the Terminal app, not a terminal inside Orca.
 2. Run:
@@ -95,7 +95,7 @@ If the plugin came from Claude's directory, run only `claude plugin uninstall` w
 
 A folder `~/.claude/plugins/cache/heyfleet` can stay behind. If it is empty, you can delete it.
 
-Your keys and your notices stay on this computer. To delete them too, see [Remove everything](../../README.md#remove-everything).
+Your keys and your notices stay on this computer. To delete them too, see [Remove everything](https://github.com/skillguild-ai/heyfleet/blob/main/README.md#remove-everything).
 
 ## What it stores and sends
 

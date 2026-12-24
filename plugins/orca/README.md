@@ -33,7 +33,7 @@ Of the part "Install the plugin" below, leave out steps 1 to 3: you have the plu
 
 ## Install the plugin
 
-Set Orca up first, once: [Add another app](../../README.md#add-another-app). Give a real bot as the name that receives notices that match no one. Leave Orca open.
+Set Orca up first, once: [Add another app](https://github.com/skillguild-ai/heyfleet/blob/main/README.md#add-another-app). Give a real bot as the name that receives notices that match no one. Leave Orca open.
 
 1. Ask Orca to install the plugin:
 
@@ -95,7 +95,7 @@ The Heyfleet item in Orca's status bar says what is going on. Point at it to rea
 | It shows | What it means |
 |---|---|
 | `Heyfleet` | All is well. The tooltip says how many notices came in today. |
-| `From Codex`, or another app | A notice from that app came in less than a minute ago. The text of the notice is never shown there. |
+| `From Codex`, or another app | A notice for Orca from that app came in less than a minute ago. The text of the notice is never shown there. |
 | `Set up Heyfleet` | Orca is not set up for Heyfleet yet. Do what [Install the plugin](#install-the-plugin) says first, or, for a plugin from Orca's directory, the first part of this page. The item changes about a minute later. |
 | `Heyfleet problem` | No notices come in: Heyfleet does not run, or it cannot reach Google. Run `heyfleet doctor --harness orca`; it says what to do. If it finds nothing, quit Orca and open it again. The item goes back by itself, about two minutes after the problem ends at the latest. |
 | `Google login` | The Google login of `gcloud` ran out. Run `gcloud auth login`. The item goes back about a minute later. |
@@ -161,7 +161,7 @@ Leave Orca installed and open until this is done: the commands need it.
 
    If it came from Orca's directory, the name is `skillguild-ai.heyfleet`.
 
-Your keys and your notices stay on this computer. To delete them too, see [Remove everything](../../README.md#remove-everything).
+Your keys and your notices stay on this computer. To delete them too, see [Remove everything](https://github.com/skillguild-ai/heyfleet/blob/main/README.md#remove-everything).
 
 ## What it stores and sends
 

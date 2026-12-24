@@ -1,6 +1,5 @@
 # npm test on Linux for every pull request and every push to main. macOS and
-# Windows only when started by hand (macOS minutes count ten times on a
-# private repo).
+# Windows only when started by hand.
 # The Linux job runs on the runner named by the repo variable LINUX_RUNNER,
 # or on ubuntu-latest while it is not set. Live Google tests
 # (npm run test:live) never run here.
