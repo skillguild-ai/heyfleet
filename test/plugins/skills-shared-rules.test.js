@@ -131,7 +131,11 @@ const OWN_LABEL = { 'claude-code': 'Claude Code', codex: 'Codex', orca: 'Orca', 
 const PAIRED_IN_ORCA = /,?\s*\bor\s+(?:on\s+|to\s+)?(?:an?|one|another)(?:\s+(?:computer|machine))?(?:\s+(?:that|which)\s+is)?\s+paired\s+(?:in|with|through)\s+Orca\b/i;
 const OTHER_PLACE = /\b(?:or|and|nor|also|plus)\b|\b(?:computer|machine|mac|network)s?\b|\b(?:any|every|else)where\b|\b(?:another|other|any|every|all|different)\s+(?:apps?|harness(?:es)?)\b/i;
 function bansMore(harness, sentence) {
-  const rest = (harness === 'orca' ? sentence.replace(PAIRED_IN_ORCA, '') : sentence).replace(SAME_COMPUTER, '');
+  let rest = sentence;
+  for (const allowed of harness === 'orca' ? [PAIRED_IN_ORCA, SAME_COMPUTER] : [SAME_COMPUTER]) {
+    const found = allowed.exec(rest); // each allowed part counts once only
+    if (found) rest = rest.slice(0, found.index) + rest.slice(found.index + found[0].length);
+  }
   const others = Object.values(OWN_LABEL).filter((label) => label !== OWN_LABEL[harness]);
   return OTHER_PLACE.test(rest) || others.some((label) => rest.includes(label));
 }
