@@ -433,7 +433,7 @@ function rightsStep(paths, need, what) {
   return null;
 }
 
-const identityProblem = (error, { harness, dir }) =>
+export const identityProblem = (error, { harness, dir }) =>
   rightsStep([path.join(dir, IDENTITY_FILE)], fs.constants.R_OK, 'read') ??
   `${error.message}: the identity is damaged, and setup does not replace it. Put the file back from a backup. Without one, ` +
     `this app's friends, chat names and unread notices are lost, and it gets a new friend code: quit your agent apps, ` +
@@ -1088,6 +1088,7 @@ async function doctorOne(harness, deps) {
         `${CONFIG_FILE} project is not a supported Google Cloud project ID (6 to 30 lowercase letters, digits or hyphens, starting with a letter and not ending with a hyphen; legacy domain-scoped IDs are not supported)${extra}: ${runSetup(harness)} --project <id>`,
       );
     } else if (!project || !account) add('config', false, `${CONFIG_FILE} has no project or account: ${runSetup(harness)}`);
+    else if (!result.address) add('config', false, `${CONFIG_FILE} has no name for the user or for the computer: ${runSetup(harness)}`);
     else if (topics.problems.length > 0) {
       add('config', false, `${CONFIG_FILE} has invalid topics (${topics.problems.join(' ')}): ${runSetup(harness)}`);
     } else {

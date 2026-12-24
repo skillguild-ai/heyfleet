@@ -32,6 +32,8 @@ import {
   HOME,
   CLAUDE_CHAT_KEY,
   readClaudeWaiter,
+  claudeWaiterOver,
+  WAITER_ENDING_MS,
   writeClaudeWaiter,
   clearClaudeWaiter,
   writeClaudeChat,
@@ -41,11 +43,6 @@ import { serveMcp } from '../core/mcp.js';
 
 export const HARNESS = 'claude-code';
 const SQLITE_BUSY = 5;
-// A live waiter whose lifetime ends within this time may still end without
-// waking the chat (a busy last look), so a new Stop waits for it.
-// One further past its end than this has outlived the hook's time limit, so
-// it is no waiter of ours, and a new Stop does not wait for it.
-const ENDING_MS = 60_000;
 const BUSY = Symbol('busy');
 // The chat's own Claude Code process, recorded by the prompt hook and the
 // waiter (Stop, and SessionStart on resume) in a chat with an identity, not by
@@ -224,8 +221,9 @@ export async function waiter({
     // One waiter per chat: arm only when no live waiter is recorded. A live
     // one within a minute of its end may still end quietly (a busy last
     // look), so this Stop waits for it to end or clear its record, then arms.
-    // A record with no `until` (an older waiter) is never waited
-    // for. An arm that finds the store busy tries again at the next poll.
+    // A record whose waiter must be gone by now is taken over, whatever
+    // process has its number. One with no `until` (an older waiter) is never
+    // waited for. An arm that finds the store busy tries again at the next poll.
     // After a wait, a Stop whose own chat process is gone (the chat may run
     // again in a new one) neither arms nor records it; at
     // the first try that process has just run this hook.
@@ -237,9 +235,8 @@ export async function waiter({
             if (!heldBy(store, chat)) return 'no';
             recordProcess(store, { chat, env, parentPid });
             const record = readClaudeWaiter(store, chat);
-            if (record && record.pid !== selfPid && isAlive(record.pid)) {
-              const left = Number.isFinite(record.until) ? record.until - Date.now() : NaN;
-              return Math.abs(left) <= ENDING_MS ? 'wait' : 'no';
+            if (record && record.pid !== selfPid && !claudeWaiterOver(record) && isAlive(record.pid)) {
+              return record.until !== null && record.until - Date.now() <= WAITER_ENDING_MS ? 'wait' : 'no';
             }
             writeClaudeWaiter(store, chat, { pid: selfPid, until: deadline });
             return 'armed';

@@ -97,6 +97,7 @@ The Heyfleet item in Orca's status bar says what is going on. Point at it to rea
 | `Heyfleet` | All is well. The tooltip says how many notices came in today. |
 | `From Codex`, or another app | A notice from that app came in less than a minute ago. The text of the notice is never shown there. |
 | `Set up Heyfleet` | Orca is not set up for Heyfleet yet. Do what [Install the plugin](#install-the-plugin) says first, or, for a plugin from Orca's directory, the first part of this page. The item changes about a minute later. |
+| `Heyfleet problem` | No notices come in: Heyfleet does not run, or it cannot reach Google. Run `heyfleet doctor --harness orca`; it says what to do. If it finds nothing, quit Orca and open it again. The item goes back by itself, about two minutes after the problem ends at the latest. |
 | `Google login` | The Google login of `gcloud` ran out. Run `gcloud auth login`. The item goes back about a minute later. |
 
 If you use Heyfleet in GitHub Copilot too, this plugin also receives notices for your Copilot chats and wakes them while no Copilot chat is loaded. It receives them also while the GitHub Copilot app is closed. It never opens the app: a wake waits until you open it. There is nothing to set up for it in Orca.
@@ -161,6 +162,10 @@ Leave Orca installed and open until this is done: the commands need it.
    If it came from Orca's directory, the name is `skillguild-ai.heyfleet`.
 
 Your keys and your notices stay on this computer. To delete them too, see [Remove everything](../../README.md#remove-everything).
+
+## What it stores and sends
+
+What Heyfleet stores and sends, and who can read it, is in [Privacy](https://github.com/skillguild-ai/heyfleet/blob/main/PRIVACY.md). It sends nothing to its makers.
 
 ## For developers
 

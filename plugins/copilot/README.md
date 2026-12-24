@@ -103,6 +103,10 @@ If the plugin came from Copilot's directory, this line updates only the command.
 
 Your keys and your notices stay on this computer. To delete them too, see [Remove everything](../../README.md#remove-everything).
 
+## What it stores and sends
+
+What Heyfleet stores and sends, and who can read it, is in [Privacy](https://github.com/skillguild-ai/heyfleet/blob/main/PRIVACY.md). It sends nothing to its makers.
+
 ## For developers
 
 `core/` in this folder is a copy of the repo's `core/`, made by `npm run build`. Do not edit it here.

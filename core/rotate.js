@@ -49,7 +49,7 @@ import { friendCode } from './friend-code.js';
 import { idText, idFromText } from './friends.js';
 import { runOutbox } from './outbox.js';
 import { createPublisher } from './publisher.js';
-import { HARNESSES, CONFIG_FILE, validProject } from './setup.js';
+import { HARNESSES, CONFIG_FILE, identityProblem, validProject } from './setup.js';
 
 const STORE_FILE = 'store.db';
 const PENDING_ROTATION_KEY = 'pending-rotation';
@@ -215,7 +215,7 @@ export async function rotate(options = {}) {
     existing = readIdentity(dir);
     if (!existing) problems.push(`not set up: ${runSetup(harness)}`);
   } catch (error) {
-    problems.push(`${error.message}: the identity is damaged; rotate does not replace it.`);
+    problems.push(identityProblem(error, { harness, dir }));
   }
 
   const saved = readConfig(dir);

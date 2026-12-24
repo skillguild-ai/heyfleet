@@ -6,7 +6,8 @@
 // bin/mailroom.js, as a child process on system Node 26, by the full path
 // setup recorded in ~/.heyfleet/orca/node-path. Until setup has run, it logs
 // one line, shows it on the status bar item and looks again every checkEveryMs.
-// A child that exits is started again after restartMs.
+// A child that exits is started again after restartMs. When it has ended twice in
+// a row, soon after its start, the item says that Heyfleet has a problem.
 //
 // The child cannot open terminals; this worker can (capability
 // terminal:send). The child asks on its standard output, one JSON object per
@@ -18,7 +19,9 @@
 //   {"id":3,"op":"status","state":"notice","app":"Codex","today":4} -> {"id":3,"ok":true} or ok false
 //     (what the status bar item shows; the states are in lib/status.js, and
 //     "setup" when the setup is not finished)
-// The child's standard error goes to the plugin's log.
+// The child's standard error goes to the plugin's log; a line equal to its line
+// before is dropped, so a file that is damaged at each start gets one line. After
+// sameLineMs without it, the same problem is a new one.
 //
 // The reopener: every reopenEveryMs this worker also
 // runs bin/reopen.js on the same Node 26, one pass at a time (a pass still
@@ -34,12 +37,13 @@
 // that has ended, and says so once. When the set-up is another one than the
 // child was started on, the child is stopped and started again. It asks nothing
 // of the worker, and shares no timer or state with the other two. Its standard
-// error goes to the log; a line equal to its line before is dropped.
+// error goes to the log by the same rule.
 
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import readline from 'node:readline';
+import { performance } from 'node:perf_hooks';
 import { createHash } from 'node:crypto';
 import { spawn as spawnChild } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
@@ -98,7 +102,7 @@ function copilotSetUp(home) {
   }
 }
 
-// The four forms of the status bar item (spec harness-plugins "The Orca status
+// The five forms of the status bar item (spec harness-plugins "The Orca status
 // bar item says what is going on"). Orca takes 64 characters of text and 256 of
 // tooltip. app is a name from the fixed list in lib/status.js.
 function statusItem({ state, app, problem, today }) {
@@ -111,10 +115,20 @@ function statusItem({ state, app, problem, today }) {
         tone: 'accent',
         tooltip: 'Heyfleet is not set up yet: in a terminal, run npm install -g @skillguild/heyfleet and then heyfleet setup --harness orca',
       };
+    case 'problem':
+      return {
+        icon: 'warning',
+        text: 'Heyfleet problem',
+        tone: 'warning',
+        tooltip: 'Heyfleet: no notices come in now; to see why, run heyfleet doctor --harness orca in a terminal, and if it finds nothing, quit Orca and open it again',
+      };
     case 'login':
       return { icon: 'warning', text: 'Google login', tone: 'warning', tooltip: `Heyfleet: ${problem}` };
-    case 'notice':
-      return { icon: 'flag', text: `From ${app}`, tone: 'accent', tooltip: `Heyfleet: a notice from ${app} has just come in, and ${count}` };
+    case 'notice': {
+      // With none today, this one is from the last minute of yesterday.
+      const when = today ? 'has just come in' : 'came in just before midnight';
+      return { icon: 'flag', text: `From ${app}`, tone: 'accent', tooltip: `Heyfleet: a notice from ${app} ${when}, and ${count}` };
+    }
     case 'well':
       return { icon: STATUS_ITEM.icon, text: STATUS_ITEM.text, tone: 'neutral', tooltip: `Heyfleet is on, and ${count}` };
     default:
@@ -124,6 +138,20 @@ function statusItem({ state, app, problem, today }) {
 
 async function showStatus(host, status) {
   await host.call('statusBar.update', { id: STATUS_ITEM.id, ...statusItem(status) });
+}
+
+// Logs each line, but not one that is the same as the line before it, unless that
+// one last came sameLineMs ago (the 10 minutes of core/problems.js).
+function withoutRepeats(log, sameLineMs) {
+  let last = null;
+  let at = 0;
+  return (line) => {
+    const now = performance.now();
+    const again = line === last && now - at < sameLineMs;
+    last = line;
+    at = now;
+    if (!again) log(line);
+  };
 }
 
 async function answer(host, message) {
@@ -160,6 +188,8 @@ export function startWorker({
   reopenEveryMs = 300_000,
   copilotScript = path.join(HERE, 'bin', 'copilot.js'),
   copilotEveryMs = 5000,
+  steadyMs = 60_000,
+  sameLineMs = 600_000,
   log = () => {},
 } = {}) {
   let stopped = false;
@@ -168,6 +198,8 @@ export function startWorker({
   let toldMissing = false;
   let exited = null;
   let status = null; // the last one that the item was to show
+  let ends = 0; // of the mailroom, in a row
+  const mailroomLog = withoutRepeats(log, sameLineMs);
 
   // For the worker's own looks: an update that fails stops nothing.
   const show = (next) => {
@@ -186,6 +218,7 @@ export function startWorker({
     if (!node) {
       if (!toldMissing) log('heyfleet: not set up for Orca (no node-path): run heyfleet setup --harness orca');
       toldMissing = true;
+      ends = 0;
       show({ state: 'setup' });
       later(start, checkEveryMs);
       return;
@@ -194,9 +227,11 @@ export function startWorker({
     const proc = spawn(node, [mailroomScript], { stdio: ['pipe', 'pipe', 'pipe'], cwd: path.dirname(mailroomScript) });
     child = proc;
     exited = new Promise((resolve) => proc.once('close', resolve));
-    proc.on('error', (error) => log(`heyfleet: mailroom did not start: ${error?.message ?? error}`));
+    const startedAt = performance.now();
+    let saidSetup = false; // then its end is no problem
+    proc.on('error', (error) => mailroomLog(`heyfleet: mailroom did not start: ${error?.message ?? error}`));
     proc.stdin.on('error', () => {});
-    readLines(proc.stderr, (line) => log(line));
+    readLines(proc.stderr, mailroomLog);
     readLines(proc.stdout, async (line) => {
       let message;
       try {
@@ -204,7 +239,10 @@ export function startWorker({
       } catch {
         return;
       }
-      if (message?.op === 'status') status = message;
+      if (message?.op === 'status') {
+        status = message;
+        saidSetup = message.state === 'setup';
+      }
       let reply;
       try {
         reply = await answer(host, message);
@@ -222,9 +260,15 @@ export function startWorker({
     });
     proc.once('close', () => {
       if (child === proc) child = null;
-      // Nobody else ends its minute now.
-      if (!stopped && status?.state === 'notice') show({ state: 'well', today: status.today });
-      if (!stopped) later(start, restartMs);
+      if (stopped) return;
+      if (saidSetup) ends = 0;
+      else ends = performance.now() - startedAt < steadyMs ? ends + 1 : 1;
+      if (ends > 1) {
+        if (status?.state !== 'problem') show({ state: 'problem' });
+      } else if (status?.state === 'notice') {
+        show({ state: 'well', today: status.today }); // nobody else ends its minute now
+      }
+      later(start, restartMs);
     });
   }
 
@@ -287,7 +331,7 @@ export function startWorker({
   let copilotTimer = null;
   let copilotRan = false;
   let toldNoCopilot = false;
-  let copilotLine = null;
+  const copilotLog = withoutRepeats(log, sameLineMs);
 
   function checkCopilot() {
     if (stopped) return;
@@ -335,12 +379,6 @@ export function startWorker({
       clearTimeout(copilotTimer);
       copilotTimer = setTimeout(checkCopilot, restartMs);
     });
-  }
-
-  function copilotLog(line) {
-    if (line === copilotLine) return;
-    copilotLine = line;
-    log(line);
   }
 
   async function stopChild(proc, done) {

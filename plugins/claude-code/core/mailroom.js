@@ -23,6 +23,7 @@
 // inbox pulls that get none are counted, and onLogin is told once when the
 // login fails and once when it works again (core/login.js). The
 // other loops are not counted: they often wait for the same gcloud run.
+// onPull is told each time Google has answered an inbox pull.
 
 import { setTimeout as delay } from 'node:timers/promises';
 import { performance } from 'node:perf_hooks';
@@ -76,6 +77,7 @@ export function startMailroom({
   loginTries,
   onError: tellError,
   onLogin,
+  onPull,
   onState,
   fallback,
 } = {}) {
@@ -151,12 +153,15 @@ export function startMailroom({
 
   async function inboxLoop(signal, client) {
     const pull = async (...args) => {
+      let batch;
       try {
-        return await client.pull(...args);
+        batch = await client.pull(...args);
       } catch (error) {
         if (isTokenError(error)) login.failed(error);
         throw error;
       }
+      quietly(onPull);
+      return batch;
     };
     await runInbox({
       lease,

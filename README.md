@@ -312,7 +312,7 @@ Some problems show only in a chat:
 | The agent says `not set up`, but you did run setup | The app was open before setup. Quit it and open it again. |
 | `notices do not travel: …` | Run `gcloud auth login`. The text goes away about a minute later. |
 | `not friends yet` | On one machine, run `heyfleet connect`. Between two machines, both sides must add each other's friend code. |
-| `this chat has no identity` | Give the chat a name with `whoami`. If that fails in every Codex chat, switch on and trust the two hooks in **Settings > Hooks** and open a new chat. |
+| `this chat has no name` | Give the chat a name with `whoami`. If that fails in every Codex chat, switch on and trust the two hooks in **Settings > Hooks** and open a new chat. |
 | `too long: put it in an issue and send the link` | A notice has at most 500 characters. |
 
 If that does not help, [open an issue](https://github.com/skillguild-ai/heyfleet/issues). Paste only the line that shows the problem. First take out your names, addresses, e-mail, IDs, codes and folder paths.

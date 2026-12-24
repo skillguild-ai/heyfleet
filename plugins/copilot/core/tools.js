@@ -47,7 +47,9 @@ const CODEX_HOOKS_NOTE =
   "The plugin's hooks did not run in this chat. A chat that was started in a terminal can take no name and has no inbox, " +
   'also when it is open in the app: start a new chat in the Codex app. In a chat that was started in the app, switch on ' +
   'and trust the hooks in Settings > Hooks in the Codex app.';
-// A worker of an Orca bot can never set a name, so no answer sends it to whoami.
+// The answers to a chat with no name say what is missing and offer no step to
+// take one: an agent that reads such a step takes a name that its user has not
+// asked for, and may take it from another chat (2026-12-23).
 const WORKER = 'a worker is temporary';
 
 const REPORT = 'This is from Heyfleet itself, not from another agent. There is nothing to answer.';
@@ -84,9 +86,28 @@ function parseAddress(to) {
   return { prefix: parts.slice(0, 3).join('/'), harness: parts[2], bot: parts[3], chat: parts[4] ?? '' };
 }
 
+// Whether a reader could take this line for the first line of a notice or a
+// report: apart from blanks and signs, it begins with a bracket and the words
+// "heyfleet notice" or "heyfleet report". A letter that is not ASCII counts as
+// the one in its place, because many look the same. A word with no ASCII letter
+// at all is another word, in Russian or Chinese for example.
+const INVISIBLE = /[\s\p{Default_Ignorable_Code_Point}\p{M}\u2800]/gu;
+const LOOKS_LIKE = { i: 'i1l|', l: 'l1i|', o: 'o0' };
+const spelled = (word) => [...word].map((c) => `(?:[${LOOKS_LIKE[c] ?? c}]|(?!\\p{ASCII})\\p{L})`).join('');
+const FIRST_LINE = new RegExp(
+  `^[^\\p{L}\\p{N}>]*\\p{Ps}[^\\p{L}\\p{N}]*(${spelled('heyfleet')})[^\\p{L}\\p{N}]*(${spelled('notice')}|${spelled('report')})`,
+  'u',
+);
+function looksFirst(line) {
+  const words = FIRST_LINE.exec(line.normalize('NFKC').toLowerCase().replace(INVISIBLE, ''));
+  return words !== null && [words[1], words[2]].every((word) => /[a-z]/.test(word));
+}
+const quoteFirstLines = (body) => body.replace(/[^\n\v\f\r\u0085\u2028\u2029]+/g, (line) => (looksFirst(line) ? `> ${line}` : line));
+
 // The inbox wrapper (docs/design.md "Guard against poisoning"). A notice the
 // routing gave to another bot's chat (the fallback's) names its addressee. A
-// report of heyfleet itself has a first line of its own.
+// report of heyfleet itself has a first line of its own. No line of a notice's
+// text may pass for one, so such a line is quoted (2026-12-23).
 export function wrapNotice(notice, ownBot) {
   const addressee = notice.toChat ? `${notice.toBot}/${notice.toChat}` : notice.toBot;
   const forOther = notice.toBot !== ownBot ? [`for ${addressee}`] : [];
@@ -96,7 +117,7 @@ export function wrapNotice(notice, ownBot) {
   const parts = [`from ${notice.fromAddress ?? `${notice.from}/${notice.fromBot}`}`, ...forOther];
   if (notice.replyTo) parts.push(`reply to ${notice.replyTo}`);
   parts.push(`account ${notice.account} (${notice.accountOutcome})`, `sent ${localTime(notice.created)}`);
-  return [`[heyfleet notice — ${parts.join(', ')}]`, ...(notice.fyi ? [FYI] : []), WRAP, notice.body].join('\n');
+  return [`[heyfleet notice — ${parts.join(', ')}]`, ...(notice.fyi ? [FYI] : []), WRAP, quoteFirstLines(notice.body)].join('\n');
 }
 
 function normalCode(code) {
@@ -151,13 +172,13 @@ export function createTools({
   // it sets the chat's identity, once; a pair another chat holds moves here.
   const identityOf = (chat) => (typeof chat === 'string' && chat !== '' ? chatIdentity(store, chat) : null);
   const fullAddress = (identity) => `${address}/${identity.bot}/${identity.name}`;
-  const NAMELESS = 'a temporary chat: send with from and reply_to';
-  const whoText = (own, identity, code, extra, nameless = `${NAMELESS}, or set a name with whoami`) =>
+  const NAMELESS = 'no name, so it receives nothing (a temporary chat: send with from and reply_to)';
+  const whoText = (own, identity, code, extra, nameless = NAMELESS) =>
     [
       `address: ${own}`,
       identity
         ? `this chat: ${identity.bot}/${identity.name}`
-        : `this chat: no identity (${nameless})`,
+        : `this chat: ${nameless}`,
       `friend code: ${code}`,
       `account: ${label}`,
       ...(extra ? [extra] : []),
@@ -173,25 +194,22 @@ export function createTools({
     const targetName = hasName ? name : hasBot ? bot : undefined;
     if (worker) {
       const none = { address, code, account: label, identity: null };
-      const how = `${WORKER}: send with from and reply_to`;
+      const how = `no identity (${WORKER}: send with from and reply_to)`;
       if (targetName === undefined) return { status: 'ok', ...none, text: whoText(address, null, code, undefined, how) };
       return { status: 'no-identity', ...none, text: whoText(address, null, code, `not set: ${WORKER} and takes no name`, how) };
     }
     if (hasName && hasBot && name !== bot) {
       return { status: 'refused', identity: held, text: 'not set: conflicting name arguments; give only name' };
     }
-    // In Codex a chat without a ticket can take no name as it is.
-    const noTicket = typeof chat !== 'string' || chat === '';
-    const nameless = isCodex && noTicket ? NAMELESS : undefined;
     if (targetName === undefined) {
       const own = held ? fullAddress(held) : address;
-      return { status: 'ok', address: own, code, account: label, identity: held, text: whoText(own, held, code, undefined, nameless) };
+      return { status: 'ok', address: own, code, account: label, identity: held, text: whoText(own, held, code) };
     }
     const wanted = { bot: targetName, name: chatName === undefined || chatName === null ? HOME : chatName };
     if (!isName(wanted.bot) || !isName(wanted.name)) {
       return { status: 'refused', identity: held, text: 'not set: name and chat must be [a-z0-9-]{1,32}' };
     }
-    if (noTicket) {
+    if (typeof chat !== 'string' || chat === '') {
       const reason = 'not set: this harness did not say which chat calls, so this chat has no identity and cannot set one here';
       return {
         status: 'no-identity',
@@ -199,7 +217,7 @@ export function createTools({
         code,
         account: label,
         identity: null,
-        text: whoText(address, null, code, isCodex ? `${reason}. ${CODEX_HOOKS_NOTE}` : reason, nameless),
+        text: whoText(address, null, code, isCodex ? `${reason}. ${CODEX_HOOKS_NOTE}` : reason),
       };
     }
     const { status } = setChat(store, { chat, bot: wanted.bot, name: wanted.name, now: clock(), log });
@@ -311,7 +329,7 @@ export function createTools({
     const held = identityOf(chat);
     if (!held && (replyTo === undefined || replyTo === null)) {
       if (worker) return notSent(`${WORKER} and has no address of its own; give from and reply_to`);
-      return notSent("this chat has no name; give reply_to, or set this chat's name with whoami");
+      return notSent('this chat has no name, so a send needs reply_to, an address that a chat holds');
     }
     const sender = held ? held.bot : from;
     if (!isName(sender)) return notSent('from must be a name');
@@ -389,12 +407,13 @@ export function createTools({
   // The notices the routing gives the calling chat, read now. Arguments
   // never name the chat. A chat with no identity reads nothing.
   async function inbox(_args = {}, { chat, worker = false } = {}) {
-    const noInbox = 'this chat has no identity, so it has no inbox';
-    const noIdentityText = `${noInbox}: ${worker ? `${WORKER}. Send with from and reply_to; an answer goes to that reply_to` : 'set a name for this chat with whoami'}`;
+    const noInbox = 'this chat has no name, so it has no inbox';
     const noIdentity = {
       status: 'no-identity',
       notices: [],
-      text: noIdentityText,
+      text: worker
+        ? `this chat has no identity, so it has no inbox: ${WORKER}. Send with from and reply_to; an answer goes to that reply_to`
+        : noInbox,
     };
     if (typeof chat !== 'string' || chat === '') {
       return isCodex ? { ...noIdentity, text: `${noInbox}. ${CODEX_HOOKS_NOTE}` } : noIdentity;

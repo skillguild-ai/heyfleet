@@ -131,10 +131,17 @@ export function notSetUpText(harness) {
 
 export const ERROR_STATUSES = new Set(['not-sent', 'refused']);
 
+const SETUP_VALUES = ['project', 'account', 'person', 'machine'];
+
 export function readSetupConfig(dir) {
   if (!fs.existsSync(path.join(dir, IDENTITY_FILE)) || !fs.existsSync(path.join(dir, CONFIG_FILE))) return null;
   const config = readConfigFile(dir);
-  return { config, robot: config?.robot ?? null };
+  if (SETUP_VALUES.some((name) => typeof config?.[name] !== 'string' || config[name] === '')) {
+    const error = new Error('config.json does not hold a setup');
+    error.code = CONFIG_UNREADABLE;
+    throw error;
+  }
+  return { config, robot: config.robot ?? null };
 }
 
 export function readSetup(dir) {

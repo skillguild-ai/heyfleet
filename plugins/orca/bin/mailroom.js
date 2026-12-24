@@ -28,7 +28,7 @@ import { topicsReader } from '../core/pubsub.js';
 import { readFallback } from '../core/chats.js';
 import { botWatch, chatGone, orcaBots } from '../lib/bots.js';
 import { deliverMail } from '../lib/deliver.js';
-import { startStatus } from '../lib/status.js';
+import { startStatus, watchPulls } from '../lib/status.js';
 import { startWaker } from '../lib/waker.js';
 import { findOrca, orcaRunner } from '../lib/orca-cli.js';
 
@@ -42,6 +42,7 @@ export async function startOrcaMailroom({
   closeTerminal,
   showStatus,
   statusEveryMs = 1000,
+  stuckMs,
   pubsub,
   makePubSub,
   tokens,
@@ -77,6 +78,8 @@ export async function startOrcaMailroom({
   const fallback = () => readFallback(dir);
   const lines = { harness: HARNESS, from: 'heyfleet mailroom', write: (line) => log(line.trimEnd()) };
   let status = null;
+  const pulls = watchPulls({ stuckMs });
+  const tellProblem = mailroomOptions.onError ?? problemLines(lines);
   const mailroom = startMailroom({
     store,
     identity,
@@ -90,16 +93,21 @@ export async function startOrcaMailroom({
     directorySubscription,
     certs,
     fallback,
-    onLogin(_problem, line) {
+    onLogin(problem, line) {
+      if (problem) pulls.works();
       log(`heyfleet mailroom: ${line}`);
       status?.look();
     },
     ...mailroomOptions,
-    onError: mailroomOptions.onError ?? problemLines(lines),
+    onError(error) {
+      pulls.failed();
+      tellProblem(error);
+    },
+    onPull: pulls.works,
     topics: readTopics,
   });
 
-  if (showStatus) status = startStatus({ store, show: showStatus, everyMs: statusEveryMs });
+  if (showStatus) status = startStatus({ store, show: showStatus, everyMs: statusEveryMs, stuck: pulls.stuck });
 
   // The Orca bots, read again every botsEveryMs; the last good list stays
   // when a read fails. An answer without a list of worktrees is no list.
