@@ -13,4 +13,4 @@
 
 - [x] 3.1 Update `README.md`, the pages of the plugins and `docs/design.md`
 - [x] 3.2 Run the tests, `npm run spec:validate`, and at least four deliberate breaks in a scratch copy
-- [ ] 3.3 Answer the review, then archive `openspec/changes/used-when-the-user-asks/` as the last commit
+- [x] 3.3 Answer the review, then archive `openspec/changes/used-when-the-user-asks/` as the last commit
