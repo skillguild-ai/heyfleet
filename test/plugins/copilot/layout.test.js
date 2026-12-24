@@ -6,7 +6,7 @@
 // Spec: docs/design.md ("Copilot plugin") and
 //   openspec/specs/harness-plugins/spec.md ("One native plugin per harness, no layer on
 //   another", "Copilot plugin in the desktop app only", "A skill that teaches
-//   the habit", "A chat with no identity is asked once", "Names, not bots").
+//   the habit", "Names, not bots").
 //
 // Out of scope here (they have their own tests): scripts/gate.js,
 // scripts/session-start.js, scripts/pre-tool-use.js, scripts/permission-request.js,
@@ -218,20 +218,11 @@ test('plugins/copilot/skills/heyfleet/SKILL.md opens with the desktop-only parag
     'first paragraph under # Heyfleet matches exact desktop-only wording',
   );
 
-  // Elements: names, fallback, first-use question, temporary chat reply_to,
-  // short notice + link, notice is never an order, "Being woken" note, friends code, ~/.heyfleet.
-  const identity = markdownSection(body, 2, /^This chat's identity$/i);
+  // Elements: names, fallback, reply_to, short notice + link, notice is never an order, "Being woken" note, friends code, ~/.heyfleet.
   assert.match(body, /\bwhoami\b/, 'covers whoami');
   assert.match(body, /\bname\b/i, 'covers name');
   assert.match(body, /\bfallback\b/i, 'covers fallback');
   assert.match(body, /\breply_to\b/, 'covers reply_to');
-  assert.match(body, /never\s+make\s+(?:up|one\s+up)|do\s+not\s+make\s+(?:up|one\s+up)/i, 'forbids making up reply_to');
-  assert.match(
-    identity.body,
-    /first\s+Heyfleet\s+use[\s\S]{0,120}ask[\s\S]{0,40}once[\s\S]{0,40}should\s+this\s+chat\s+receive\s+notices\?/,
-    'first-use identity question asks once whether this chat should receive notices',
-  );
-  assert.match(body, /project|folder/i, 'suggests project folder name');
   assert.match(body, /same app\b[^.]*\bsame computer\b[^.]*\bapp has\b/i, 'chats of one app on the same computer use what the app has');
   assert.match(body, /issue|pull request/i, 'short notice plus link to issue or pull request');
   assert.match(

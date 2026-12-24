@@ -15,6 +15,9 @@ import { T0, MINUTE } from '../core/helpers/messages.js';
 import { codexStore, setIdentity } from './codex/helpers.js';
 import { logRecorder } from './copilot/waker-helpers.js';
 import { wakeDue } from '../../core/copilot-waker.js';
+import { TOOL_DEFINITIONS } from '../../core/tool-server.js';
+import { startOrcaToolServer } from '../../plugins/orca/bin/server.js';
+import { mcpStreams, mcpClient } from '../core/helpers/mcp-client.js';
 
 const HARNESSES = ['claude-code', 'codex', 'orca', 'antigravity', 'copilot'];
 const ALL_HARNESS_LABELS = ['Claude Code', 'Codex', 'Orca', 'Antigravity', 'GitHub Copilot'];
@@ -132,6 +135,25 @@ const tellUserSentences = (body) =>
       /\b(?:tell|ask)\b[^.;]*\buser\b/i.test(s) &&
       /\bnotice\b[^.;]*\b(?:asks?|wants?|needs?|seems?|looks?|requires?|requests?)\b/i.test(s),
   );
+
+// The first time the user asks for Heyfleet, the agent may help them choose (2026-12-23).
+const firstTime = (body) => blocks(body).find((b) => sentencesAndLines(b).some((s) => /\bfirst\s+(?:time|asks?)\b/i.test(s) && /\buser\b[^.;]*\basks?\b/i.test(s))) ?? '';
+
+const firstTimeProblems = (passage) => [
+  [passage !== '', 'a passage on the first time that the user asks'],
+  [/\b(?:may|can|could)\b[^.;]*\b(?:help|ask|offer|suggest)\b/i.test(passage) && !/\b(?:must|always|have\s+to|need\s+to)\b/i.test(passage), 'the agent may help, and need not'],
+  [/\bname\b/i.test(passage), 'a choice: the name of this chat'],
+  [/\b(?:send|notices?)\b[^.]*\b(?:by\s+(?:it|your|them)sel(?:f|ves)|on\s+(?:its|your)\s+own)\b/i.test(passage) && /\bonly\b[^.;]*\bask\w*|\bwhen\s+(?:they\s+are\s+|it\s+is\s+|you\s+are\s+)?asked\b/i.test(passage), 'a choice: send by itself, or only when asked'],
+  [/\bthis\s+chat\b[^.;]*\bproject\b|\bproject\b[^.;]*\bthis\s+chat\b/i.test(passage), 'a choice: for this chat, or for the whole project'],
+  [/\b(?:not|never|nothing|no|without|n't)\b[^.;]*\bagain\b/i.test(passage), 'nothing is asked again'],
+].filter(([ok]) => !ok).map(([, what]) => what);
+
+// What was left of the old procedure (2026-12-23): a question that the agent had to
+// ask at the first use in a chat with no name, a branch for Yes and one for No, and a
+// name made from the folder. The passage above is not part of it.
+const oldProcedure = (body) =>
+  blocks(body).filter((b) => b !== firstTime(body)
+    && /\bfirst\s+Heyfleet\s+use\b|\bask\s+(?:(?:your|the)\s+user\s+|them\s+)?once\b|\bask\s+what\s+name\b|\bask\s+(?:this\s+question\s+)?again\b|\bshould\s+this\s+chat\b|^[-*]\s+\W*(?:Yes|No)\b\W*:|\bsuggest\w*\b[^.;]*\bfolder\b/i.test(b));
 
 const SHARED_RULES = [
   {
@@ -323,37 +345,28 @@ const SHARED_RULES = [
     },
   },
   {
-    name: 'existing-reply-to',
+    name: 'facts-on-a-name',
     check(harness, body) {
-      const ctx = `[${harness} / existing-reply-to]`;
-      const replyBlocks = blocks(body).filter((b) => /\breply_to\b|\breply\s+address\b/i.test(b));
-      assert.ok(replyBlocks.length > 0, `${ctx} must discuss reply_to for temporary chats`);
-      const hasRule = replyBlocks.some((b) =>
-        sentencesAndLines(b).some((s) => {
-          const mentionsAlreadyGave =
-            /\b(?:user|they)\b[^.\n]{0,50}\balready\s+gave\b/i.test(s) ||
-            /\balready\s+gave\b[^.\n]{0,60}\b(?:reply_to|reply\s+address|address|one|it)\b/i.test(s) ||
-            /\balready[- ]given\b[^.\n]{0,40}\b(?:reply_to|reply\s+address|address)\b/i.test(s) ||
-            /\b(?:reply_to|reply\s+address|address|one)\b[^.\n]{0,40}\b(?:the\s+|your\s+)?user\s+already\s+gave\b/i.test(s);
-          if (!mentionsAlreadyGave) return false;
-          const clauses = s.split(/;\s*/);
-          const negatesUse = clauses.some((c) =>
-            /\b(?:do\s+not|don't|never|not\s+to)\b[^.,;\n]{0,25}\buse\b[^.;\n]{0,30}\b(?:it|that|the\s+address|as\s+it\s+is)\b/i.test(
-              c,
-            ),
-          );
-          if (negatesUse) return false;
-          return clauses.some(
-            (c) =>
-              (/\buse\s+(?:it|that|the|a)\b/i.test(c) || /\bas\s+it\s+is\b/i.test(c)) &&
-              !/\b(?:do\s+not|don't|never|not\s+to)\b[^.,;\n]{0,25}\buse\b/i.test(c),
-          );
-        }),
-      );
-      assert.ok(
-        hasRule,
-        `${ctx} must instruct temporary chats to use a reply_to / reply address the user already gave as it is`,
-      );
+      const has = (what, ...all) => assert.ok(sentencesAndLines(body).some((s) => all.every((re) => re.test(s))), `[${harness} / facts-on-a-name] ${what}`);
+      has('what a name is for: a chat receives notices under it', /\bnotices?\b/i, /\breceiv\w*|\breach\w*|\bget(?:s|ting)?\b/i, /\bname\b/i);
+      has('`whoami` with a name sets it', /`whoami`/, /\bname\b/i, /\b(?:call\w*|sets?|gives?|takes?|holds?)\b/i);
+      has('it stays', /\bonce\b|\bstays?\b|\bkeeps?\b|\b(?:cannot|does\s+not|never)\s+changes?\b/i, /\b(?:name|it)\b/i, /\b(?:set|name|chat)\b/i);
+      const send = blocks(body).filter((b) => /`from`/.test(b) && /`reply_to`/.test(b) && /\bno\s+(?:name|identity)\b|\bwithout\s+(?:a\s+name|an\s+identity)\b|\btemporary\s+chat\b/i.test(b));
+      assert.ok(send.some((b) => /\breply_to\b[^.]*\b(?:holds?|exists?|real(?:ly)?|belongs?)\b/i.test(b)),
+        `[${harness} / facts-on-a-name] a chat with no name gives \`from\` and a \`reply_to\` that a chat really holds`);
+    },
+  },
+  {
+    name: 'help-at-the-first-request',
+    check(harness, body) {
+      assert.deepEqual(firstTimeProblems(firstTime(body)), [], `[${harness} / help-at-the-first-request] missing in: ${firstTime(body)}`);
+    },
+  },
+  {
+    // It led an agent to ask for a name, and to take one, when nobody had asked for it.
+    name: 'no-question-that-an-agent-must-ask',
+    check(harness, body) {
+      assert.deepEqual(oldProcedure(body), [], `[${harness} / no-question-that-an-agent-must-ask] this is still there`);
     },
   },
   {
@@ -460,6 +473,183 @@ test('all five skills say the same words on a notice that asks for work', () => 
   const first = items(HARNESSES[0]);
   assert.ok(first.length >= 2 && first.every(Boolean), `both items are there: ${JSON.stringify(first)}`);
   for (const harness of HARNESSES.slice(1)) assert.deepEqual(items(harness), first, harness);
+});
+
+// A notice can ask for work or an answer, too (2026-12-23): an example in quotes shows one.
+const REQUEST = /\bplease\b|\b(?:can|could|would|will)\s+you\b/i;
+const examplesOf = (body, label) => [...markdownSection(unwrapMarkdown(body), 2, /^Sending$/, label).matchAll(/"([^"]+)"|“([^”]+)”/g)].map((m) => m[1] ?? m[2]);
+
+for (const harness of HARNESSES) {
+  test(`${harness}: the part on sending shows a request as an example, beside finished work`, () => {
+    const examples = examplesOf(parseFrontmatter(readRepoFile(SKILL_FILES[harness]), harness).body, harness);
+    assert.ok(examples.some((e) => REQUEST.test(e)) && examples.some((e) => /\b(?:pass|passed|done|ready|finished|merged)\b/i.test(e) && !REQUEST.test(e)), JSON.stringify(examples));
+  });
+}
+
+// Every chat that uses the skill pays for its text. Before the texts that pushed an
+// agent went out, the five files had 39191 bytes together (2026-12-23).
+test('the five skills together are shorter than they were', () => {
+  const bytes = HARNESSES.reduce((sum, harness) => sum + Buffer.byteLength(readRepoFile(SKILL_FILES[harness])), 0);
+  assert.ok(bytes < 39191, `${bytes} bytes`);
+});
+
+test('all five skills say the same words on the first time that the user asks', () => {
+  const passage = (harness) => oneLine(firstTime(parseFrontmatter(readRepoFile(SKILL_FILES[harness]), harness).body));
+  const first = passage(HARNESSES[0]);
+  assert.notEqual(first, '', 'the passage is there');
+  for (const harness of HARNESSES.slice(1)) assert.equal(passage(harness), first, harness);
+});
+
+test('the checks of that passage and of the old procedure tell one from the other', () => {
+  const GOOD = 'The first time your user asks for Heyfleet or its setup, you may help them choose what is still open, in one go: a name for this chat, whether it may send notices by itself or only when asked, '
+    + 'and whether that holds for this chat or the whole project. What they chose stays and is not asked again; a clear request is just done.';
+  assert.deepEqual([firstTimeProblems(firstTime(GOOD)), oldProcedure(GOOD)], [[], []]);
+  for (const [text, problem] of [
+    [GOOD.replace('your user asks for Heyfleet', 'you use Heyfleet'), 'a passage on the first time that the user asks'],
+    [GOOD.replace('you may help them choose', 'you must ask them to choose'), 'the agent may help, and need not'],
+    [GOOD.replace('a name for this chat, ', ''), 'a choice: the name of this chat'],
+    [GOOD.replace('whether it may send notices by itself or only when asked, ', ''), 'a choice: send by itself, or only when asked'],
+    [GOOD.replace(' or the whole project', ''), 'a choice: for this chat, or for the whole project'],
+    [GOOD.replace(' and is not asked again', ''), 'nothing is asked again'],
+  ]) assert.ok(firstTimeProblems(firstTime(text)).includes(problem), `${problem}: ${text}`);
+  for (const text of [
+    '- **Otherwise, at the first Heyfleet use, ask your\n  user once**: which name?', 'Should this chat receive notices?', '- **Yes**: call `whoami`.', '- **No**: this chat is temporary.',
+    'In a project, suggest the folder\'s name.', 'Outside a project, ask what name to use.', 'Do not ask this question again in this chat.', 'With no address, ask once where replies go.',
+  ]) assert.equal(oldProcedure(text).length, 1, text);
+  for (const text of ['- Add a friend only when your user asks.', '- `whoami` with a name gives this chat that name. It stays.', '- No chat holds that name.', 'The name of an Orca bot is its folder name.']) {
+    assert.deepEqual(oldProcedure(text), [], text);
+  }
+});
+
+// ------------------------------------------------------------ When an agent uses Heyfleet
+
+// Heyfleet is a plain tool: an agent uses it when its user asks it to contact another
+// agent or has allowed that, when the user asks about Heyfleet itself, or when a
+// notice waits (2026-12-23). Before that, three descriptions
+// also named an occasion of the agent's own, and `whoami` read like something to do
+// in each new chat. An app loads these texts into every chat.
+const ON_REQUEST = /\b(?:user|owner)\b[^.;]*\b(?:asks?|asked|wants?|says?|told|tells?)\b/i;
+const asksForContact = (use) => use.split(/[.;]/).some((part) => /\bagents?\b/i.test(part) && /\b(?:user|owner)\b.*\basks?\b.*\b(?:contact|reach|tell|write|message|send|talk|speak)\b/i.test(part));
+const ABOUT_ITSELF = /\b(?:user|owner)\b[^.;]*\basks?\b[^.;]*\bheyfleet\b/i;
+// A notice is also for a question or a request, not only for work that is finished.
+const FINISHED_WORK = /\b(?:is|are|was|were|been|something)\s+(?:done|finished|ready|completed?)\b|\b(?:finished|completed|done)\s+work\b/i;
+const ALLOWED = /\ballow\w*|\bpermit\w*|\bpermission\b/i;
+// "when you want to tell …" is the agent's own occasion; "when you see a line …" is not.
+const OWN_OCCASION = /\b(?:when|whenever|if|once|after)\s+you\s+(?!see\b|get\b|receive\b|find\b|are\s+(?:asked|told|allowed)\b)|\b(?:by\s+yourself|on\s+your\s+own|your\s+own\s+(?:decision|initiative))\b/i;
+
+const useOf = (description) => /(?:^|[.!?]\s+)(Use\b[\s\S]*)$/.exec(oneLine(description))?.[1] ?? '';
+
+function occasionProblems(harness, description) {
+  const use = useOf(description);
+  const news = harness === 'orca'
+    ? /\bmail\b/i.test(use) && use.includes('"[heyfleet notice"') && use.includes('"[heyfleet report"')
+    : use.includes('"heyfleet:');
+  return [
+    [asksForContact(use), 'the user asks to contact another agent'],
+    [ALLOWED.test(use), 'the user has allowed it'],
+    [ABOUT_ITSELF.test(use), 'the user asks about Heyfleet itself'],
+    [!FINISHED_WORK.test(use), 'contact for any reason, not only for finished work'],
+    [news, 'a notice waits'],
+    [!OWN_OCCASION.test(description), 'no occasion of the agent\'s own'],
+  ].filter(([ok]) => !ok).map(([, what]) => what);
+}
+
+// Two texts without the start and the end that they share.
+function differing(a, b) {
+  let start = 0;
+  while (start < Math.min(a.length, b.length) && a[start] === b[start]) start += 1;
+  let end = 0;
+  while (end < Math.min(a.length, b.length) - start && a.at(-1 - end) === b.at(-1 - end)) end += 1;
+  return [a.slice(start, a.length - end), b.slice(start, b.length - end)];
+}
+const sameButForTheNews = (use, orca) => differing(use, orca).every((part) => !/\b(?:user|owner|asks?|friend)\b/i.test(part) && !ALLOWED.test(part));
+
+// The sentences of a tool's description that tell an agent to call it, with no word of the user.
+const pushes = (description) =>
+  sentencesAndLines(description).filter((s) => !ON_REQUEST.test(s) && !ALLOWED.test(s)
+    && /\b(?:calls?|uses?)\s+(?:it|this|whoami|send|inbox|friends)\b|\b(?:at|on|from)\s+the\s+(?:start|beginning)\b|\bfirst\s+thing\b/i.test(s) || OWN_OCCASION.test(s));
+
+const namesTheChat = (description) =>
+  sentencesAndLines(description).some((s) => /\bname\b/i.test(s) && /\bchat\b/i.test(s) && /\b(?:gives?|given|sets?|takes?)\b/i.test(s))
+  && /\bonce\b|\bstays?\b|\bkeeps?\b|\bcannot\s+change\b/i.test(description);
+
+describe('an agent uses Heyfleet when its user asks for it or has allowed it', () => {
+  const descriptionOf = (harness) => parseFrontmatter(readRepoFile(SKILL_FILES[harness]), SKILL_FILES[harness]).fields.description;
+
+  for (const harness of HARNESSES) {
+    test(`${harness}: the description of the skill names these occasions, and none of the agent's own`, () => {
+      const description = descriptionOf(harness);
+      assert.deepEqual(occasionProblems(harness, description), [], useOf(description) || description);
+    });
+  }
+
+  test('the occasions are the same in every app; Orca differs only in what announces a notice', () => {
+    const [first, ...others] = HARNESSES.filter((harness) => harness !== 'orca');
+    const use = useOf(descriptionOf(first));
+    for (const harness of others) assert.equal(useOf(descriptionOf(harness)), use, `${harness} and ${first}`);
+    const orca = useOf(descriptionOf('orca'));
+    assert.ok(sameButForTheNews(use, orca), `Orca: these parts differ: ${JSON.stringify(differing(use, orca))}`);
+  });
+
+  test('the tools say what they do, in core and in Orca, and none tells an agent to call it', async (t) => {
+    const { input, output } = mcpStreams();
+    const client = mcpClient(input, output);
+    const server = await startOrcaToolServer({ home: scratch(t, 'used-when-asked-').dir, env: {}, orca: async () => ({ ok: false }), input, output });
+    let listed;
+    try {
+      await client.initialize();
+      listed = (await client.request('tools/list')).result.tools;
+    } finally {
+      client.end();
+      await server.closed;
+    }
+    for (const [where, tools] of [['core', TOOL_DEFINITIONS], ['Orca', listed]]) {
+      assert.deepEqual(tools.flatMap(({ name, description }) => pushes(description).map((s) => `${name}: ${s}`)), [], `${where}: this tells an agent to call it`);
+      assert.ok(namesTheChat(tools.find(({ name }) => name === 'whoami').description), `${where}: whoami with a name gives this chat that name, set once`);
+    }
+  });
+
+  // Made-up texts: the skills and tools need not have these words.
+  const NEWS = 'a line that starts with "heyfleet:" says that a notice waits';
+  const MAIL = 'mail headed "[heyfleet notice" or "[heyfleet report" arrives';
+  const ASKED = 'when your user asks you to contact another agent, or has allowed you to';
+  const ITSELF = 'when your user asks about Heyfleet itself, such as its setup or a friend code';
+  const use = (news, asked = ASKED, itself = ITSELF) => `For this app only. Use ${asked}; ${itself}; or when ${news}.`;
+
+  test('the check of a description takes other good words and refuses an occasion of the agent\'s own', () => {
+    for (const asked of [ASKED, 'if you are allowed to write to another agent, or your user asks you to send one a question', 'only when the owner asks you to tell an agent something or gave permission for it']) {
+      assert.deepEqual(occasionProblems('codex', use(NEWS, asked)), [], use(NEWS, asked));
+      assert.deepEqual(occasionProblems('orca', use(MAIL, asked)), [], use(MAIL, asked));
+    }
+    assert.deepEqual(occasionProblems('codex', use('you see "heyfleet: N unread for <name>"')), []);
+    const own = 'no occasion of the agent\'s own';
+    const contact = 'the user asks to contact another agent';
+    for (const [text, problems, harness = 'codex'] of [
+      [`${use(NEWS)} Also use it when you want to tell another agent something.`, [own]],
+      [use(NEWS, `when you finish a job, ${ASKED}`), [own]],
+      [use(NEWS, `by your own decision, or ${ASKED}`), [own]],
+      [use(NEWS, 'when your user asks you to contact another agent'), ['the user has allowed it']],
+      [use(NEWS, 'when contact with another agent is allowed'), [contact]],
+      [use(NEWS, 'when your user asks you to tell another agent that something is done, or has allowed you to'), ['contact for any reason, not only for finished work']],
+      [use(NEWS, ASKED, 'when there is a friend code'), ['the user asks about Heyfleet itself']],
+      [use('something is new'), ['a notice waits']],
+      [use(NEWS), ['a notice waits'], 'orca'],
+    ]) assert.deepEqual(occasionProblems(harness, text), problems, text);
+    assert.ok(sameButForTheNews(useOf(use(NEWS)), useOf(use(MAIL))));
+    assert.ok(!sameButForTheNews(useOf(use(NEWS)), useOf(use(MAIL, 'when your user asks you to contact another agent'))), 'Orca leaves out what is allowed');
+    assert.ok(!sameButForTheNews(useOf(use(NEWS)), useOf(`${use(MAIL)} Or when your user gives a friend code.`)), 'Orca has one more');
+  });
+
+  test('the check of a tool takes other good words and refuses one that tells an agent to call it', () => {
+    for (const text of ['With a name it gives this chat that name, set once.', 'Give a name to set the name of this chat; it cannot change later.', 'Shows your address. If name is given, this chat takes that name and keeps it.']) {
+      assert.deepEqual([pushes(text), namesTheChat(text)], [[], true], text);
+    }
+    for (const text of ['A persistent chat calls it once with its name.', 'Call this at the start of a chat.', 'Use it when you want to receive notices.', 'Another persistent chat of the bot calls it once with a chat name.']) {
+      assert.equal(pushes(text).length, 1, text);
+    }
+    assert.deepEqual(pushes('Remove a friend: call it only when your user asks.'), []);
+    for (const text of ['Your address and friend code.', 'With a name it gives this chat that name.']) assert.ok(!namesTheChat(text), text);
+  });
 });
 
 // ------------------------------------------------------------ The table of what happens on the other side
@@ -684,7 +874,43 @@ describe('the other plugin manifest descriptions name all five harnesses includi
 const FOLDER_STAY_RE =
   /\b(?:stay(?:s)?\s+in\s+place|must\s+stay|keep\b[^.\n]{0,40}\bin\s+place|leave\b[^.\n]{0,40}\bin\s+place|not\s+(?:delete|remove|move)\b[^.\n]{0,40}\b(?:folder|directory|checkout))\b/i;
 
+// What is missing in a paragraph on what a chat loads. In four apps a hook looks for
+// notices; in Orca they come as mail (2026-12-23).
+function loadsProblems(paragraph) {
+  const p = oneLine(paragraph);
+  const orca = sentencesAndLines(p).filter((s) => /\bOrca\b/.test(s));
+  const noHook = /\b(?:no|not|without|never)\b|n't\b/i;
+  return [
+    [p.length <= 700, 'short'],
+    [/\bskill\b/i.test(p) && /\bdescription\b/i.test(p), 'the short description of the skill'],
+    [/\bfour\b[^.]*\btools\b/i.test(p) || ['whoami', 'send', 'inbox', 'friends'].every((tool) => p.includes(tool)), 'the four tools'],
+    [/\bhook\b/i.test(p) && /\bunread\b/i.test(p) && /\b(?:this|your|the\s+same)\s+(?:computer|machine|Mac)\b/i.test(p), 'a hook that looks for unread notices on this computer'],
+    [/\bnothing\b|\bsilent\b|\bquiet\b/i.test(p), 'it adds nothing when there are none'],
+    [orca.some((s) => /\bmail\b/i.test(s)), 'in Orca a notice comes as mail'],
+    [!orca.some((s) => /\bhook\b/i.test(s) && !noHook.test(s)) && !/\b(?:all|every|each)\b(?:\s+\w+)?\s+apps?\b[^.]*\bhook\b/i.test(p), 'no hook in Orca'],
+  ].filter(([ok]) => !ok).map(([, what]) => what);
+}
+
 describe('READMEs', () => {
+  test('README.md says in one short paragraph what a chat loads, and claims no hook for Orca', () => {
+    const about = paragraphs(readRepoFile('README.md')).filter((p) => /\bhook\b/i.test(p) && /\bskill\b/i.test(p));
+    assert.ok(about.length > 0, 'a paragraph that names the skill and the hook');
+    assert.ok(about.some((p) => loadsProblems(p).length === 0), JSON.stringify(about.map((p) => [p, loadsProblems(p)]), null, 1));
+  });
+
+  test('the check of that paragraph refuses a hook for Orca and a part left out', () => {
+    const HOOK = 'In Claude Code, Codex, Antigravity and GitHub Copilot a hook looks for unread notices on this computer and adds nothing when there are none.';
+    const good = `A chat loads the short description of the skill and the four tools. ${HOOK} In Orca a notice comes as mail.`;
+    assert.deepEqual(loadsProblems(good), []);
+    for (const [text, problems] of [
+      [good.replace('and GitHub Copilot a hook', 'GitHub Copilot and Orca a hook'), ['no hook in Orca']],
+      [good.replace(/In Claude Code.* a hook/, 'In every app a hook'), ['no hook in Orca']],
+      [good.replace(' In Orca a notice comes as mail.', ''), ['in Orca a notice comes as mail']],
+      [good.replace(' and adds nothing when there are none', ''), ['it adds nothing when there are none']],
+      [good.replace(' and the four tools', ''), ['the four tools']],
+    ]) assert.deepEqual(loadsProblems(text), problems, text);
+  });
+
   test('README.md says that every notice wakes its receiver, and no README tells of a notice with wake on or off', () => {
     assert.match(oneLine(readRepoFile('README.md')), /\b(?:every|each|all)\s+notices?\b[^.]*\bwakes?\b/i, 'README.md');
     for (const rel of ['README.md', ...HARNESSES.map((h) => `plugins/${h}/README.md`)]) {

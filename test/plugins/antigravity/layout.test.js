@@ -4,7 +4,7 @@
 //
 // Spec: openspec/specs/harness-plugins/spec.md "One native plugin per harness, no layer
 //   on another", "Antigravity plugin in the desktop app only", "A skill that
-//   teaches the habit", "A chat with no identity is asked once", "Names, not bots".
+//   teaches the habit", "Names, not bots".
 
 import { test } from 'node:test';
 import assert from 'node:assert/strict';

@@ -73,7 +73,7 @@ Layout as the Codex app accepts it:
 - `plugin.json`: names the hooks file in `extensions["com.openai"].hooks` (without it Codex found no hooks).
 - `mcp.json`: the tool server, `./scripts/run-node.sh ./scripts/server.js` (a stdio command must be a `./` path).
 - `hooks/hooks.json`: the UserPromptSubmit hint hook, `scripts/hint.js`, and the PreToolUse chat hook, `scripts/chat.js`.
-- `skills/heyfleet/SKILL.md`: the first-use question (persistent name or temporary chat), how to send, and how to treat a notice.
+- `skills/heyfleet/SKILL.md`: when to use Heyfleet, chats with a name and chats with none, how to send, and how to treat a notice.
 - `scripts/run-node.sh`: runs the first Node 26 or newer on PATH, then Homebrew's, then `/usr/local/bin`'s.
 - The repo's `.agents/plugins/marketplace.json` lists this folder as plugin `heyfleet` of marketplace `heyfleet`.
 
