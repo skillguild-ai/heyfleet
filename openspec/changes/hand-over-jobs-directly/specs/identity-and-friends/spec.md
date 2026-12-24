@@ -2,21 +2,21 @@
 
 ### Requirement: A card says what its side takes
 
-Each published card SHALL say, beside its signed bytes, whether its side takes long texts and whether it takes jobs, which means that its chats are told what a job is and that it takes an `end`. A version that does not know this SHALL take the card as any other. A side SHALL use what the newest stored card with the friend's current code says; when it says nothing, or no card is stored, the friend SHALL count as a version that takes 500 characters and no jobs. A job of any length to a friend that does not say that it takes jobs SHALL still go out, and the answer of `send` SHALL add one line: as far as heyfleet knows, that version starts work only through an issue or pull request that the message links, and reports no end. An unknown word SHALL count for nothing. After an update or a step back to an older version, the next card SHALL correct it, and an updated mailroom SHALL publish its card at its start. This SHALL grant nothing: it decides only what is sent to that friend and what `send` says.
+Each published card SHALL say, beside its signed bytes, whether its side takes long texts and whether it takes jobs, which means that its chats are told what a job is and that it takes an `end`. A version that does not know this SHALL take the card as any other. A side SHALL use what the newest stored card with the friend's current code says; when it says nothing, or no card is stored, the friend SHALL count as a version that takes 500 characters and no jobs. A job of any length to a friend that does not say that it takes jobs SHALL still go out, and the answer of `send` SHALL add one line: as far as Heyfleet knows, that version starts work only through an issue or pull request that the message links, and reports no end. An unknown word SHALL count for nothing. After an update or a step back to an older version, the next card SHALL correct it, and an updated mailroom SHALL publish its card at its start. This SHALL grant nothing: it decides only what is sent to that friend and what `send` says.
 
 #### Scenario: An older version gets the new card
 
-- **WHEN** version 0.5.0 reads a card that says what its side takes
+- **WHEN** version 0.5.2 reads a card that says what its side takes
 - **THEN** it SHALL store the card, and messages SHALL flow as before
 
 #### Scenario: The friend was updated
 
-- **WHEN** a friend updates heyfleet and opens the app, and this side's mailroom has read the new card
+- **WHEN** a friend updates Heyfleet and opens the app, and this side's mailroom has read the new card
 - **THEN** `send` SHALL take a text over 500 characters for that friend
 
 #### Scenario: A short job to an older version
 
-- **WHEN** an agent sends a job of 300 characters without a link to a friend with version 0.5.1
+- **WHEN** an agent sends a job of 300 characters without a link to a friend with version 0.5.2
 - **THEN** it SHALL be published, and `send` SHALL add the line that this version starts work only through a link and reports no end; for a notice for information it SHALL NOT
 
 #### Scenario: Connected but never opened
@@ -30,7 +30,7 @@ A user SHALL be able to allow a friend in advance, so that its jobs start withou
 
 `heyfleet allow` SHALL list all permissions of this computer, each with its date and the command that takes it back; give one; and take one back with `--remove`. Taking back SHALL need no question, and when a wider permission still covers the sender, the answer SHALL name it. Giving SHALL be refused when no friend, or more than one, holds the address.
 
-Before a permission is given, the command SHALL say in plain words: which sender and which receiver it covers; that texts from this sender will start work without a question; that this also holds when the sender was misled by something it read; that heyfleet does not check what a text asks for; that what the app itself asks for stays as it is; and how to list and take back. It SHALL say that every chat of the sending app is meant. When the receiver is one name, it SHALL say that the name goes to the chat that asked for it last, except in Orca, where a name is a bot. It SHALL then ask, and only the typed word `yes` SHALL count.
+Before a permission is given, the command SHALL say in plain words: which sender and which receiver it covers; that texts from this sender will start work without a question; that this also holds when the sender was misled by something it read; that Heyfleet does not check what a text asks for; that what the app itself asks for stays as it is; and how to list and take back. It SHALL say that every chat of the sending app is meant. When the receiver is one name, it SHALL say that the name goes to the chat that asked for it last, except in Orca, where a name is a bot. It SHALL then ask, and only the typed word `yes` SHALL count.
 
 Only the user SHALL give a permission. No tool SHALL do it. The command SHALL refuse to give one, and SHALL change nothing, when its input or its output is no terminal or when it finds that an agent's session runs it; it SHALL then say to open a terminal of one's own. It SHALL have no option that skips the question. Each giving and taking back SHALL be recorded with its time. The README SHALL say that this is a guard and no lock against an agent that may run any command as the user.
 
@@ -66,7 +66,7 @@ Only the user SHALL give a permission. No tool SHALL do it. The command SHALL re
 
 #### Scenario: Removed by an older version
 
-- **WHEN** a program of version 0.5.1 that still runs removes an allowed friend, and the friend is added again
+- **WHEN** a program of version 0.5.2 that still runs removes an allowed friend, and the friend is added again
 - **THEN** its jobs SHALL need the user's yes, and `heyfleet allow` SHALL NOT list the old permission
 
 #### Scenario: Another identity at the same address
@@ -98,7 +98,7 @@ After `heyfleet connect` has made its pairs, also when `heyfleet setup` started 
 - **WHEN** the user has allowed one app for one name of another, and runs `heyfleet connect`
 - **THEN** the question SHALL NOT cover that pair, and the permission SHALL stay as narrow as it is
 
-#### Scenario: An agent sets heyfleet up
+#### Scenario: An agent sets Heyfleet up
 
 - **WHEN** an agent runs `heyfleet setup` or `heyfleet connect` in its shell
 - **THEN** no permission SHALL be asked for or given, and one line SHALL name the command for the user

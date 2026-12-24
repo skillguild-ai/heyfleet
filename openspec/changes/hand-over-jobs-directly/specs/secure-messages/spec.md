@@ -31,7 +31,7 @@ Every kind (card, hello, accept, rotate, notice, read, end) SHALL be encoded exa
 
 #### Scenario: A version from before the seventh kind
 
-- **WHEN** version 0.5.0 pulls an `end`
+- **WHEN** version 0.5.2 pulls an `end`
 - **THEN** it SHALL refuse it with one line in its log, acknowledge it, show nothing, and go on with the next message
 
 #### Scenario: An `end` with an unknown outcome
@@ -41,7 +41,7 @@ Every kind (card, hello, accept, rotate, notice, read, end) SHALL be encoded exa
 
 ### Requirement: Only the receiver can read a message
 
-Every hello, accept, rotate, notice, read and end SHALL be sealed for its one receiver with X-Wing (X25519 + ML-KEM-768). Each message SHALL get a fresh encapsulation, and its 32-byte shared secret SHALL serve as a single-use AES-256-GCM key, with the associated data of docs/design.md. Google and every other identity SHALL see only sealed bytes plus three attributes: version, kind and receiver identity id. Google also knows which account sent the message, and when. A card SHALL NOT be sealed: it is signed on the directory topic, and Google can read its address prefix, public keys, account label and what its side takes.
+Every hello, accept, rotate, notice, read and end SHALL be sealed for its one receiver with X-Wing (X25519 + ML-KEM-768). Each message SHALL get a fresh encapsulation, and its 32-byte shared secret SHALL serve as a single-use AES-256-GCM key, with the associated data of docs/design.md. The X-Wing code differs from the draft in one point: when the X25519 part of a ciphertext is a low-order point, opening fails, where the draft would compute a secret. Google and every other identity SHALL see only sealed bytes plus three attributes: version, kind and receiver identity id. Google also knows which account sent the message, and when. A card SHALL NOT be sealed: it is signed on the directory topic, and Google can read its address prefix, public keys, account label and what its side takes.
 
 #### Scenario: Another identity's keys
 
@@ -84,7 +84,7 @@ Every kind SHALL carry an Ed25519 signature and an ML-DSA-65 signature (context 
 
 ### Requirement: Plain, short text only
 
-Only the body of a notice and the result of an `end` carry text; this requirement calls both the body. A result has a limit of its own, 2,000 Unicode code points; the other limits are for a notice. The account label of every letter and card SHALL be 1 to 320 characters long, with only ASCII letters, digits and the signs that docs/design.md lists: no space, no line break and no bracket. Sender and receiver SHALL refuse any other label, and setup SHALL refuse to set up an identity with one before it writes anything. The sender SHALL clean the body before signing. Cleaning removes control characters other than newline, plus zero-width characters, direction controls, byte-order marks, variation selectors and tag characters. A body longer than 20,000 Unicode code points after cleaning SHALL be refused, and one longer than 500 too when the friend does not say that it takes long texts (see identity-and-friends, "A card says what its side takes"). The refusal SHALL say which of the two limits holds, and to put the text where both sides can open it and send the link; for the limit of 500 it SHALL also say to update heyfleet on the other side. The chat name and the reply-to are addresses, held to the address rule, and do not count toward either limit. The receiver SHALL verify the signed bytes first, then run the same cleaning. When the result differs from the signed body or is longer than 20,000 code points (a result: 2,000), the receiver SHALL refuse the message and log it.
+Only the body of a notice and the result of an `end` carry text; this requirement calls both the body. A result has a limit of its own, 2,000 Unicode code points; the other limits are for a notice. The account label of every letter and card SHALL be 1 to 320 characters long, with only ASCII letters, digits and the signs that docs/design.md lists: no space, no line break, no parenthesis and none of `[`, `]`, `<` and `>`. Sender and receiver SHALL refuse any other label, and setup SHALL refuse to set up an identity with one before it writes anything. The sender SHALL clean the body before signing. Cleaning removes control characters other than newline, plus zero-width characters, direction controls, byte-order marks, variation selectors and tag characters. A body longer than 20,000 Unicode code points after cleaning SHALL be refused, and one longer than 500 too when the friend does not say that it takes long texts (see identity-and-friends, "A card says what its side takes"). The refusal SHALL say which of the two limits holds, and to put the text where both sides can open it and send the link; for the limit of 500 it SHALL also say to update Heyfleet on the other side. The chat name and the reply-to are addresses, held to the address rule, and do not count toward either limit. The receiver SHALL verify the signed bytes first, then run the same cleaning. When the result differs from the signed body or is longer than 20,000 code points (a result: 2,000), the receiver SHALL refuse the message and log it.
 
 #### Scenario: 20,000 and 20,001
 
@@ -94,7 +94,7 @@ Only the body of a notice and the result of an `end` carry text; this requiremen
 #### Scenario: 500 and 501
 
 - **WHEN** an agent sends exactly 500 code points to a friend that does not say that it takes long texts, and then 501
-- **THEN** the first SHALL be published, and the second SHALL be refused as "not sent" with nothing queued, saying that the other side's version takes 500 characters, as far as heyfleet knows, and what to do instead
+- **THEN** the first SHALL be published, and the second SHALL be refused as "not sent" with nothing queued, saying that the other side's version takes 500 characters, as far as Heyfleet knows, and what to do instead
 
 #### Scenario: A result over its limit
 

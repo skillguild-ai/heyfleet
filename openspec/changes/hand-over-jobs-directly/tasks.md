@@ -13,16 +13,16 @@ Order: steps 1, 2 and 3 can run side by side, but task 2.4 waits for the results
 - [ ] 2.1 Tests: the scenarios of "Plain, short text only" for a notice, "Heyfleet's lines stand above the text" for a notice, a later part and Orca mail, "One message at a time, long ones in parts" without the list of open jobs, and "A card says what its side takes", with Chinese text and characters of 4 bytes
 - [ ] 2.2 `takes` on the card with the word `long`, its column in `cards`, and its place in the record of the last published card
 - [ ] 2.3 The limit by friend in `send`, with its two refusals, and 20,000 on the receiving side; the new limit in the tool descriptions, the five skills and the README
-- [ ] 2.4 `inbox` with one message, `id` and `part`, the lines above the text, also in Orca's mail; the numbers from step 1
+- [ ] 2.4 `inbox` with one message, `id` and `part`, the lines above the text, also in Orca's mail, each first line with `[heyfleet notice` or `[heyfleet report` as now; the quoting of each part with the pattern that is there (`FIRST_LINE`); the numbers from step 1
 - [ ] 2.5 What an answer left unread is announced again after 5 minutes, in Claude Code, Codex, Antigravity and Copilot
-- [ ] 2.6 Run the published 0.5.1 against the new card and against a store of this version
+- [ ] 2.6 Run the published 0.5.2 against the new card and against a store of this version
 
 ## 3. The permission
 
 - [ ] 3.1 Tests: the scenarios of "Permission in advance is the user's"; the guard with and without a terminal and with each mark of an agent
 - [ ] 3.2 The table `allowed`, its lookup by name, and its end when the friend is removed
 - [ ] 3.3 `heyfleet allow`: list, give with the warning, take back. It works; the README and the help of the command name it with step 5
-- [ ] 3.4 Run the published 0.5.1 against a store of this version, with a friend removed there and added again
+- [ ] 3.4 Run the published 0.5.2 against a store of this version, with a friend removed there and added again
 
 ## 4. The end of a job and what is recorded
 
@@ -30,8 +30,8 @@ Order: steps 1, 2 and 3 can run side by side, but task 2.4 waits for the results
 - [ ] 4.2 The kind `end` on the wire, its publishing for up to 7 days, and its checks on arrival. The card does not say `jobs` yet
 - [ ] 4.3 The new columns in `messages` and `sent`; removing a friend marks its rows and deletes none
 - [ ] 4.4 `send` with `ends` and `outcome`, its refusals, and the notice to an older version
-- [ ] 4.5 The end as an unread message for the chat that waits, with heyfleet's lines above the result
-- [ ] 4.6 Run the published 0.5.1 against an `end` and against a store of this version
+- [ ] 4.5 The end as an unread message for the chat that waits, with Heyfleet's lines above the result, and the result quoted as every text
+- [ ] 4.6 Run the published 0.5.2 against an `end` and against a store of this version
 
 ## 5. What the agents are told
 
@@ -45,7 +45,7 @@ Order: steps 1, 2 and 3 can run side by side, but task 2.4 waits for the results
 
 ## 6. The record
 
-- [ ] 6.1 Tests: the scenarios of "Both sides keep a record", with a store from 0.5.1
+- [ ] 6.1 Tests: the scenarios of "Both sides keep a record", with a store from 0.5.2
 - [ ] 6.2 `heyfleet log` with its filters and with an id; its part in the README
 - [ ] 6.3 `PRIVACY.md`: read it whole against design.md, "The record"; what is kept, where, for how long and how to delete it
 
