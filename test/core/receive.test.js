@@ -165,11 +165,11 @@ test('a batch is acknowledged in one call, in batch order, leaving out the tempo
   assert.deepEqual(acks(ps), [{ op: 'acknowledge', sub: SUBSCRIPTION, ackIds: ['ack-1', 'ack-2', 'ack-4'] }]);
 });
 
-// spec secure-messages "Plain, short text only": at most 500 code points; boundary at 500.
-test('a body of exactly 500 code points (astral characters) is stored', async (t) => {
+// spec secure-messages "Plain, short text only": at most 20,000 code points (since 2026-12-24); boundary at 20,000.
+test('a body of exactly 20,000 code points (astral characters) is stored', async (t) => {
   const ctx = setup(t);
   befriend(ctx.store, B);
-  const body = '😀'.repeat(500); // 500 code points, 1000 UTF-16 units
+  const body = '😀'.repeat(20_000); // 20,000 code points, 40,000 UTF-16 units
   const m = notice({ n: 1, body });
   const out = await receiveBatch(ctx, fakePubSub(), [m.pulled]);
   assert.equal(out.results[0].result, 'stored');
@@ -434,9 +434,9 @@ const REFUSALS = [
     known: { messageId: hex(mid(1)), from: B_ID },
   },
   {
-    name: 'a body of 501 code points',
+    name: 'a body of 20,001 code points',
     reason: 'text',
-    build: () => notice({ n: 1, raw: true, body: 'a'.repeat(501) }),
+    build: () => notice({ n: 1, raw: true, body: 'a'.repeat(20_001) }),
     known: { messageId: hex(mid(1)), from: B_ID },
   },
   {

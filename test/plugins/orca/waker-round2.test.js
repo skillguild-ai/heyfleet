@@ -27,7 +27,8 @@ import assert from 'node:assert/strict';
 import path from 'node:path';
 import { wakeDue } from '../../../plugins/orca/lib/waker.js';
 import { setChat } from '../../../core/chats.js';
-import { readInbox, attemptCount } from '../../../core/notices.js';
+import { attemptCount } from '../../../core/notices.js';
+import { readAll } from '../../core/helpers/read-all.js';
 import { removeFriend } from '../../../core/friends.js';
 import { openStore } from '../../../core/store.js';
 import { Lease } from '../../../core/lease.js';
@@ -109,7 +110,7 @@ const NOT_DUE = [
   {
     what: '(d) the chat reads its inbox during the first send',
     second: { n: 2, toBot: 'kb', toChat: 'review', wake: true, body: 'second' },
-    during: (w) => readInbox(w.other, { chat: REVIEW, now: NOW }),
+    during: (w) => readAll(w.other, { chat: REVIEW, now: NOW }),
   },
 ];
 

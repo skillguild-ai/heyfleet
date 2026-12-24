@@ -21,7 +21,8 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { execFile } from 'node:child_process';
 import { promisify } from 'node:util';
-import { attemptCount, readInbox } from '../../../core/notices.js';
+import { attemptCount } from '../../../core/notices.js';
+import { readAll } from '../../core/helpers/read-all.js';
 import { Lease } from '../../../core/lease.js';
 import { openStore } from '../../../core/store.js';
 import { scratch, sleep, waitFor } from '../../core/helpers/procs.js';
@@ -346,7 +347,7 @@ test('wakeDue with agentapiSender and a SIGTERM-trapping child yields unknown, l
     '{}',
   );
   // Notice stays unread for inbox.
-  assert.deepEqual(readInbox(w.store, { chat: 'conv-1', now: NOW + 200 }).map((x) => x.messageId), [made.id]);
+  assert.deepEqual(readAll(w.store, { chat: 'conv-1', now: NOW + 200 }).map((x) => x.messageId), [made.id]);
 
   // Does not retry on a subsequent wakeDue round.
   const send2 = sendRecorder(true);

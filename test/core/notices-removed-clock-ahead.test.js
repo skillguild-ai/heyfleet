@@ -27,6 +27,7 @@ import {
   SUBSCRIPTION, certs, mid, notice, redeliver,
   befriend, addOnly, messageRows, fakePubSub, acks,
 } from './helpers/messages.js';
+import { readAll } from './helpers/read-all.js';
 
 const CHAT = 'chat-kb-home';
 const AHEAD_CREATED = NOW + 5 * MINUTE; // B's clock is 5 minutes ahead of A's NOW
@@ -108,7 +109,7 @@ test('removed friend notice with created > removed_at is hidden in listUnread, c
       `claimAnnouncements must claim nothing at now=${checkNow}`,
     );
     assert.deepEqual(
-      notices.readInbox(ctx.store, { chat: CHAT, now: checkNow }),
+      readAll(ctx.store, { chat: CHAT, now: checkNow }),
       [],
       `readInbox must return [] at now=${checkNow}`,
     );
@@ -184,7 +185,7 @@ test('clock-ahead notice stored before removal stays hidden after re-add (friend
     'claimAnnouncements claims the new notice from B (not the old pre-removal one)',
   );
 
-  const inbox = notices.readInbox(ctx.store, { chat: CHAT, now: readdedAt + 700 });
+  const inbox = readAll(ctx.store, { chat: CHAT, now: readdedAt + 700 });
   assert.deepEqual(
     inbox.map((n) => n.messageId),
     [fromC.idHex, newFromB.idHex],
@@ -217,7 +218,7 @@ test('clock-ahead notice stored before removal stays hidden after re-add (friend
   );
   assert.equal(stateOf(ctx.store, oldFromB.idHex), 'read', 'old notice remains read');
   assert.deepEqual(notices.listUnread(ctx.store, { chat: CHAT, now: readdedAt + 900 }), []);
-  assert.deepEqual(notices.readInbox(ctx.store, { chat: CHAT, now: readdedAt + 900 }), []);
+  assert.deepEqual(readAll(ctx.store, { chat: CHAT, now: readdedAt + 900 }), []);
 });
 
 test('the guard in core/notices.js: AND f.state = \'friend\' still hides a legacy unread row from a removed or added peer with created > removed_at, while current friend C is returned', async (t) => {
@@ -265,7 +266,7 @@ test('the guard in core/notices.js: AND f.state = \'friend\' still hides a legac
       { claimed: 1, unread: 1, hint: 'heyfleet: 1 unread for kb' },
       `${peerState}: claimAnnouncements claims only C`,
     );
-    const inbox = notices.readInbox(ctx.store, { chat: CHAT, now: afterNow });
+    const inbox = readAll(ctx.store, { chat: CHAT, now: afterNow });
     assert.deepEqual(
       inbox.map((n) => n.messageId),
       [fromC.idHex],

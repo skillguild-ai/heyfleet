@@ -14,6 +14,11 @@ Each published card SHALL say, beside its signed bytes, whether its side takes l
 - **WHEN** a friend updates Heyfleet and opens the app, and this side's mailroom has read the new card
 - **THEN** `send` SHALL take a text over 500 characters for that friend
 
+#### Scenario: The older version here read the friend's card first
+
+- **WHEN** version 0.5.2 on this side stored the new card of an updated friend, then this side is updated too, and its mailroom runs
+- **THEN** the mailroom SHALL read the directory again, and `send` SHALL then take a text over 500 characters for that friend, without waiting for the friend's next card
+
 #### Scenario: A short job to an older version
 
 - **WHEN** an agent sends a job of 300 characters without a link to a friend with version 0.5.2

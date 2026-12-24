@@ -49,7 +49,7 @@ The other design was a job alone, and notices for information together, with the
 ```
 [heyfleet notice — job <id>, from …
 [heyfleet notice — job <id>, part 2 of 3, from …
-[heyfleet notice — for information, from …
+[heyfleet notice — for information, id <id>, from …
 [heyfleet notice — end of job <id>: done, from …
 [heyfleet report — sent …
 [heyfleet report — open jobs]
@@ -81,7 +81,7 @@ The list stands in the answer with no message, and not below the last message, b
 
 ## 2. What an older version does, and how the sender knows
 
-[tried] with the published 0.4.0 and 0.5.0 on 2026-12-23. The older version is 0.5.2 now; it was not run yet, and tasks 2.6, 3.4 and 4.6 do it.
+[tried] with the published 0.4.0 and 0.5.0 on 2026-12-23. The older version is 0.5.2 now. On 2026-12-24 it was run against the new card, a text of 501 characters and a store of this version (task 2.6): it does the same, and goes on working on that store. Tasks 3.4 and 4.6 do the rest.
 
 | It gets | What it does |
 |---|---|
@@ -91,7 +91,8 @@ The list stands in the answer with no message, and not below the last message, b
 
 So the sender has to know before it sends. The card gets one more Pub/Sub attribute, **`takes`**: words with commas between them, `long` (a text up to 20,000 characters) and `jobs` (its chats are told what a job is, and it takes the kind `end`). A word that a version does not know counts for nothing.
 
-- The mailroom stores it with the card, in a new column of `cards`. It counts for a friend when that card's code is the friend's code.
+- The mailroom stores it with the card, in a new column of `cards`. It counts for a friend when that card's code is the friend's code. The column also names the card by its message id: an older program that stores a newer card there leaves the column as it was ([tried] with 0.5.2 on 2026-12-24), and an old word must not count for the newer card.
+- When two apps are updated one after the other, the older program of the second one often stores the new card of the first, without its word. So the column names the card also when the card says nothing. When a mailroom takes the lease and finds a current card that the column does not name, it seeks its directory subscription back 31 days, once, as a first setup does; the cards come again, and the one that is there gets its word. A mark that says "done once" was dropped: an older program can take over later and store a card again (section 8).
 - No card yet, or no `takes`: the friend counts as an older version. After `heyfleet connect` there can be friends with no card; it comes when the mailroom has read the directory.
 - The record of the last published card (`card-published`) gets the same value. An updated app then publishes a new card at its start and not a day later. A version that is set back publishes its own card after a day at the latest, and the friend counts as older again.
 - The attribute is not signed. Only accounts that may publish in the user's own Google project can write one, and a wrong one can at most have a long text refused, or dropped by an old version and reported after 30 minutes. It never grants anything.
