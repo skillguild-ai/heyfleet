@@ -36,12 +36,17 @@ const CAME_IN = `
      AND a.direction = 'in' AND a.kind = 'notice' AND a.result LIKE 'stored%'
    ORDER BY a.seq`;
 
+const ASLEEP_MS = 10_000;
+
 // Whether the mailroom runs but cannot work: it has met a problem (failed), and
 // for stuckMs since then Google has answered no pull (works). One failed try is
 // no such thing: the next empty pull comes back after about 20 s. While the
 // login fails no other problem is known to go on, so that start ends it too.
+// Two looks (stuck) far apart mean that the computer slept: the time before that
+// counts for nothing.
 export function watchPulls({ stuckMs = 60_000, now = () => performance.now() } = {}) {
   let since = null;
+  let looked = now();
   return {
     failed() {
       since ??= now();
@@ -49,7 +54,11 @@ export function watchPulls({ stuckMs = 60_000, now = () => performance.now() } =
     works() {
       since = null;
     },
-    stuck: () => since !== null && now() - since >= stuckMs,
+    stuck() {
+      if (now() - looked > ASLEEP_MS) since = null;
+      looked = now();
+      return since !== null && looked - since >= stuckMs;
+    },
   };
 }
 

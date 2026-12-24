@@ -314,6 +314,8 @@ export function createPublisher({
       // An older tool server can queue a text that this version does not send
       // (2026-12-23). Thrown on, it would stop the drain at this row each time.
       if (!NOT_ENCODED.has(error?.code)) throw error;
+      // Only a notice has somebody who waits for an answer; another row waits.
+      if (kind !== 'notice') return { result: { status: 'deferred' }, token: null };
       return { result: { status: 'not-sent', reason: `it cannot be sent as it is (${error.message})` }, token: null };
     }
     const signatures = signBoth(signed, { ed25519: current.ed25519Seed, mldsa: current.mldsaSeed });

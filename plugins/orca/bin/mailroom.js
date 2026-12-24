@@ -103,7 +103,7 @@ export async function startOrcaMailroom({
       pulls.failed();
       tellProblem(error);
     },
-    onPull: pulls.works,
+    onWorks: pulls.works,
     topics: readTopics,
   });
 
