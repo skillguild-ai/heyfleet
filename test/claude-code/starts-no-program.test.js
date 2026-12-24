@@ -5,8 +5,9 @@
 //
 // The plugin keeps this because its own files start no program at all
 // (2026-12-24). So this test reads their text. The shared copy in core/ is not
-// read: it runs gcloud. But three of its files open or wake another app, or run
-// the one that does, and the plugin must not take those in.
+// read: it runs gcloud. But the plugin must not take a way to do more from there:
+// three of its files open or wake another app, or run the one that does, and
+// `runCommand` of core/gcloud-tokens.js starts any program that it is given.
 
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
@@ -17,9 +18,12 @@ import { PLUGIN_DIR, scratch } from './helpers.js';
 const OWN_FOLDERS = ['lib', 'scripts'];
 
 // Each form of an import names its module in quotes, so the quoted name is enough.
+// `runCommand` counts wherever it is named: its module is also the one that gives
+// the plugin its tokens, so taking in that module is no fault.
 const FORBIDDEN = [
   [/(['"`])(?:node:)?child_process(?:\/[^'"`]*)?\1/, 'can start a program'],
   [/(['"`])(?:[^'"`\n]*\/)?copilot-(?:app|server|waker)\.js\1/, 'takes in a file of core/ that opens or wakes another app'],
+  [/\brunCommand\b/, 'names runCommand of core/, which starts any program'],
 ];
 const problemsOf = (text) => FORBIDDEN.filter(([found]) => found.test(text)).map(([, problem]) => problem);
 
@@ -57,7 +61,15 @@ test('the check finds each way to take these in, and leaves other texts alone', 
     "export * from '../core/copilot-waker.js';",
   ]) assert.deepEqual(problemsOf(text), ['takes in a file of core/ that opens or wakes another app'], text);
   for (const text of [
+    "import { runCommand } from '../core/gcloud-tokens.js';",
+    "import { createTokenHelper, runCommand as run } from '../core/gcloud-tokens.js';",
+    "const { runCommand: run } = await import('../core/gcloud-tokens.js');",
+    "import * as tokens from '../core/gcloud-tokens.js';\ntokens.runCommand('open', ['-a', 'Claude']);",
+    "tokens['runCommand']('open', ['-a', 'Claude']);",
+  ]) assert.deepEqual(problemsOf(text), ['names runCommand of core/, which starts any program'], text);
+  for (const text of [
     "import { openStore } from '../core/store.js';",
+    "import { createTokenHelper } from '../core/gcloud-tokens.js';",
     "const { createTokenHelper } = await import('../core/gcloud-tokens.js');",
     '// No child_process here: this plugin starts no program.',
   ]) assert.deepEqual(problemsOf(text), [], text);

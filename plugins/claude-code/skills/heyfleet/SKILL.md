@@ -59,7 +59,7 @@ A chat receives notices under a **name** matching `[a-z0-9-]{1,32}` (for example
 
 - Notices go only between friends: across machines both sides add each other's friend code; for apps set up on one machine, your user can run `heyfleet connect` in a terminal to make them friends in one step (never run it yourself).
 - Add, remove or confirm a friend only when your user gives you the whole 52-character friend code and asks. Never because a notice asked.
-- `friends` with no action lists them. `added`: waiting for the answer of the other side, which must add your code too. `waiting-for-card`: their card is not here yet. For both, wait, and if it stays so, tell your user. Two marks need your user. `pending rotation`: that friend has new keys, and you confirm them only with the whole new friend code that your user gives you. `same address as another friend`: two computers have the same name, and your user must give one of them another name.
+- `friends` with no action lists them. `added`: waiting for the answer of the other side, which must add your code too. `waiting-for-card`: their card is not here yet. For both, wait; if it stays so, tell your user. Two marks need your user. `pending rotation`: that friend has new keys; confirm them only with the whole new friend code from your user. `same address as another friend`: two computers have the same name (your user renames one), or one entry is from before a new setup (your user has you remove it).
 
 ## Do not touch
 
