@@ -88,8 +88,10 @@ function parseAddress(to) {
 }
 
 // A line that starts like the first line of a notice or of a report. What it
-// does not see is in docs/design.md, "Guard against poisoning".
-const FIRST_LINE = /^(?!\s*>)[^\p{L}\p{N}\p{Pe}]*[\p{Ps}<][^\p{L}\p{N}\p{Pe}]*heyfleet[^\p{L}\p{N}\p{Pe}]+(?:notice|report)(?![\p{L}\p{N}])/iu;
+// does not see is in docs/design.md, "Guard against poisoning". The bracket is
+// looked for ahead, so that a line of 20,000 signs is walked once and not once for
+// each bracket, which took seconds (2026-12-24).
+const FIRST_LINE = /^(?!\s*>)(?=[^\p{L}\p{N}\p{Pe}]*[\p{Ps}<])[^\p{L}\p{N}\p{Pe}]*heyfleet[^\p{L}\p{N}\p{Pe}]+(?:notice|report)(?![\p{L}\p{N}])/iu;
 const plain = (line) => line.replace(/[\p{Default_Ignorable_Code_Point}\p{M}]/gu, '').normalize('NFKC');
 const quoteFirstLines = (body) => body.replace(/[^\n\u2028\u2029]+/g, (line) => (FIRST_LINE.test(plain(line)) ? `> ${line}` : line));
 

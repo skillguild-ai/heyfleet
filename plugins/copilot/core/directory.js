@@ -180,10 +180,15 @@ function fromRow(row) {
 
 export function storeCard(store, card) {
   return inTransaction(store, () => {
-    const row = store.db.prepare('SELECT created, data FROM cards WHERE id = ?').get(card.id);
+    const row = store.db.prepare('SELECT data, takes FROM cards WHERE id = ?').get(card.id);
     const kept = row ? fromRow(row) : null;
+    const takes = `${card.messageId} ${card.takes ?? ''}`;
     if (kept) {
-      if (kept.messageId === card.messageId) return { outcome: 'duplicate' };
+      if (kept.messageId === card.messageId) {
+        // An older program stored it: its words are learned now.
+        if (!row.takes?.startsWith(card.messageId)) store.db.prepare('UPDATE cards SET takes = ? WHERE id = ?').run(takes, card.id);
+        return { outcome: 'duplicate' };
+      }
       const newer =
         card.created > kept.created || (card.created === kept.created && card.messageId > kept.messageId);
       if (!newer) return { outcome: 'superseded' };
@@ -194,7 +199,7 @@ export function storeCard(store, card) {
          ON CONFLICT (id) DO UPDATE SET created = excluded.created,
            expires = excluded.expires, data = excluded.data, takes = excluded.takes`,
       )
-      .run(card.id, card.created, card.expires, card.data, card.takes === null ? null : `${card.messageId} ${card.takes}`);
+      .run(card.id, card.created, card.expires, card.data, takes);
     return { outcome: 'stored' };
   });
 }
@@ -228,6 +233,12 @@ export function takesLong(store, id) {
   const card = fromRow(row);
   const [messageId, words] = row.takes.split(' ');
   return card?.code === row.code && card.messageId === messageId && words.split(',').includes('long');
+}
+
+// Whether an older program stored a card that is still current here: the column
+// does not name it. Then the mailroom reads the directory again (2026-12-24).
+export function missesWords(store, now) {
+  return store.db.prepare('SELECT 1 FROM cards WHERE expires > ? AND ifnull(instr(data, unhex(substr(takes, 1, 32))), 0) = 0').get(now) !== undefined;
 }
 
 export function listCards(store, { now = Date.now() } = {}) {
