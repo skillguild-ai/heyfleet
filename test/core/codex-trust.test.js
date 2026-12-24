@@ -304,7 +304,7 @@ async function cli(w, argv, extra = {}) {
 }
 
 const TRUSTED_TEXT = 'trusted (2 hooks)';
-const UNTRUSTED_TEXT = 'not on: open Settings > Hooks in the Codex app, and switch on and trust the two heyfleet hooks';
+const UNTRUSTED_TEXT = 'not on: open Settings > Hooks in the Codex app, and switch on and trust the two Heyfleet hooks';
 const UNKNOWN_TEXT = 'not known';
 
 function assertUntrustedGuidance(text, context = '') {
@@ -1133,18 +1133,18 @@ describe('Codex no-ticket guidance in createTools', () => {
       const out = await tools.inbox({}, calling);
       assert.equal(out.status, 'no-identity', JSON.stringify(calling));
       assert.deepEqual(out.notices, []);
-      assert.match(out.text, /this chat has no identity/i, out.text);
+      assert.match(out.text, /this chat has no name/i, out.text);
       assertCodexNoTicketGuidance(out.text, `codex inbox ${JSON.stringify(calling)}`);
     }
   });
 
-  test('Codex inbox WITH a valid ticket (chat has no name yet) keeps normal no-identity text and does NOT mention hooks or Settings > Hooks', T, async (t) => {
+  test('Codex inbox WITH a valid ticket (chat has no name yet) keeps its text on a chat with no name and does NOT mention hooks or Settings > Hooks', T, async (t) => {
     const { store, tools } = makeDirectTools(t, { address: 'owner/mac-a/codex' });
     setChat(store, { chat: C2, bot: 'other', now: NOW });
     const out = await tools.inbox({}, { chat: C1 });
     assert.equal(out.status, 'no-identity');
     assert.deepEqual(out.notices, []);
-    assert.match(out.text, /this chat has no identity/i, out.text);
+    assert.match(out.text, /this chat has no name/i, out.text);
     assert.doesNotMatch(out.text, /Settings > Hooks/, out.text);
     assert.doesNotMatch(out.text, /\bhooks?\b/i, out.text);
     assert.doesNotMatch(out.text, FORBIDDEN_BOT_WORDS, out.text);
@@ -1162,7 +1162,7 @@ describe('Codex no-ticket guidance in createTools', () => {
       }
       const inb = await tools.inbox({}, { chat: null });
       assert.equal(inb.status, 'no-identity', harness);
-      assert.match(inb.text, /this chat has no identity/i, inb.text);
+      assert.match(inb.text, /this chat has no name/i, inb.text);
       assert.doesNotMatch(inb.text, /Settings > Hooks/, `${harness} inbox`);
       assert.doesNotMatch(inb.text, /\bhooks?\b/i, `${harness} inbox`);
     }
@@ -1180,14 +1180,14 @@ describe('Codex no-ticket guidance through startToolServer (MCP)', () => {
         assertCodexNoTicketGuidance(who, `codex MCP whoami ${JSON.stringify(args)}`);
       }
       const inb = await h.client.text('inbox', { ...extra });
-      assert.match(inb, /this chat has no identity/i, inb);
+      assert.match(inb, /this chat has no name/i, inb);
       assertCodexNoTicketGuidance(inb, 'codex MCP inbox no ticket');
     }
 
     // Valid ticket for a chat that has not called whoami yet: hooks DID run.
     const validTicket = issueTicket(h.store, { chat: C1 });
     const inbWithTicket = await h.client.text('inbox', { chat_ticket: validTicket });
-    assert.match(inbWithTicket, /this chat has no identity/i, inbWithTicket);
+    assert.match(inbWithTicket, /this chat has no name/i, inbWithTicket);
     assert.doesNotMatch(inbWithTicket, /Settings > Hooks/, inbWithTicket);
     assert.doesNotMatch(inbWithTicket, /\bhooks?\b/i, inbWithTicket);
     assert.doesNotMatch(inbWithTicket, FORBIDDEN_BOT_WORDS, inbWithTicket);
@@ -1202,7 +1202,7 @@ describe('Codex no-ticket guidance through startToolServer (MCP)', () => {
       assert.doesNotMatch(who, /\bhooks?\b/i, `${harness} MCP whoami`);
 
       const inb = await h.client.text('inbox', {});
-      assert.match(inb, /this chat has no identity/i, `${harness}: ${inb}`);
+      assert.match(inb, /this chat has no name/i, `${harness}: ${inb}`);
       assert.doesNotMatch(inb, /Settings > Hooks/, `${harness} MCP inbox`);
       assert.doesNotMatch(inb, /\bhooks?\b/i, `${harness} MCP inbox`);
     }

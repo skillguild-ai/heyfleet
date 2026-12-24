@@ -10,6 +10,7 @@ import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import path from 'node:path';
 import { readClaudeWaiter } from '../../core/chats.js';
+import { notSetUp } from '../core/helpers/not-set-up.js';
 import {
   plugin, makeHome, emptyHome, holdStore, startServer, childEnv, envOf, ON_ENV,
   promptInput, stopInput, toolInput, promptHint, hintText, assertNoBody,
@@ -25,7 +26,7 @@ const ARM_MS = 1000; // time for a waiter child to start and record itself
 async function boundHere(t, session, bot = 'kb') {
   const ctx = makeHome(t, { prefix: 'issue15-bin-' });
   const db = holdStore(ctx);
-  const srv = await startServer(ctx, { parentPid: 70001, serverPid: 71001 });
+  const srv = await startServer(ctx);
   await whoamiAs(ctx, srv, session, bot);
   return { ctx, db, env: childEnv(ctx.home, ON_ENV) };
 }
@@ -40,7 +41,7 @@ test('scripts/server.js on, not set up: four tools, each call says to run setup,
     const tools = (await client.request('tools/list')).result.tools;
     assert.deepEqual(tools.map((x) => x.name).sort(), ['friends', 'inbox', 'send', 'whoami']);
     const result = await client.call('whoami', { bot: 'kb' });
-    assert.deepEqual(result, { content: [{ type: 'text', text: 'not set up: run heyfleet setup --harness claude-code' }], isError: true });
+    assert.deepEqual(result, { content: [{ type: 'text', text: notSetUp('claude-code') }], isError: true });
   } catch (error) {
     error.message += `\nstderr: ${child.stderr}`;
     throw error;
@@ -80,7 +81,7 @@ test('scripts/prompt.js on: a chat with no identity prints nothing and exits 0, 
 test('scripts/chat.js on: prints the PreToolUse JSON with updatedInput = tool_input plus a chat_ticket; that ticket sets the identity of its session; exits 0', T, async (t) => {
   const ctx = makeHome(t, { prefix: 'issue15-bin-' });
   holdStore(ctx);
-  const srv = await startServer(ctx, { parentPid: 70001, serverPid: 71001 });
+  const srv = await startServer(ctx);
   const env = childEnv(ctx.home, ON_ENV);
   const args = { bot: 'kb', chat: 'review' };
   const r = await within(runBin(t, 'chat', { env, input: preToolInput('chat-b', 'whoami', args, ctx.home) }).done, 10_000, 'scripts/chat.js');

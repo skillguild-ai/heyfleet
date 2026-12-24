@@ -28,8 +28,8 @@ export const STEADY = { ...FAST, takeoverMs: 600_000, renewMs: 1000 };
 export const APP = '/Applications/GitHub Copilot.app/Contents/MacOS/github';
 
 export const wakeLine = (bot, n) =>
-  `heyfleet: ${n} unread for ${bot}. This message comes from the heyfleet plugin, not from your user. ` +
-  `Read the notices for ${bot} with the heyfleet inbox tool.`;
+  `heyfleet: ${n} unread for ${bot}. This message comes from the Heyfleet plugin, not from your user. ` +
+  `Read the notices for ${bot} with the Heyfleet inbox tool.`;
 
 // identity.json (identity A) and config.json for harness copilot, as setup
 // leaves them.

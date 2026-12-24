@@ -85,8 +85,9 @@ test('to a Home Chat: one terminal in the bot folder, no text on the command lin
   assert.deepEqual(pick(r), { outcome: 'delivered', messageId: 'msg-home-1' });
 
   assert.equal(w.term.opened.length, 1);
-  const [{ path: where, command }] = w.term.opened;
+  const [{ path: where, title, command }] = w.term.opened;
   assert.equal(where, w.botFolder, 'the terminal opens in the receiving bot folder');
+  assert.equal(title, 'Heyfleet', 'the title that a person sees on the terminal');
   assert.equal(typeof command, 'string');
   for (const part of ['PWNED', 'done, see PR #4', 'This is a notice from another agent']) {
     assert.ok(!command.includes(part), `the command line holds no notice text (${part})`);
@@ -99,13 +100,13 @@ test('to a Home Chat: one terminal in the bot folder, no text on the command lin
     'orchestration', 'send',
     '--to', `bot:${KB_ID}`,
     '--type', 'handoff',
-    '--subject', 'heyfleet notice',
+    '--subject', 'Heyfleet notice',
     '--body-file', file,
     '--json',
   ]);
   assert.ok(path.isAbsolute(file) && file.startsWith(w.dir + path.sep), `the body file is in dir: ${file}`);
   assert.equal(w.fake.body(), TEXT, 'the body file holds exactly the text');
-  assert.equal(SUBJECT, 'heyfleet notice', 'SUBJECT is the fixed words used');
+  assert.equal(SUBJECT, 'Heyfleet notice', 'SUBJECT is the fixed words used');
   for (const name of ['PWNED', 'PWNED2', 'PWNED3']) {
     assert.equal(fs.existsSync(path.join(w.botFolder, name)), false, `the shell ran nothing of the text (${name})`);
   }
@@ -122,7 +123,7 @@ test('to a named chat: --chat <chatId> right after --to bot:<botId>', posixOnly,
     '--to', `bot:${KB_ID}`,
     '--chat', OWN_S,
     '--type', 'handoff',
-    '--subject', 'heyfleet notice',
+    '--subject', 'Heyfleet notice',
     '--body-file', argv[11],
     '--json',
   ]);

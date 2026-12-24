@@ -158,7 +158,8 @@ export function identityReader(dir) {
   let cached = null;
   let tag = null;
   return function readCurrentIdentity() {
-    const st = fs.statSync(file);
+    const st = fs.statSync(file, { throwIfNoEntry: false });
+    if (!st) throw identityError(`${file} does not exist`);
     const nextTag = `${st.ino}:${st.mtimeMs}:${st.ctimeMs}:${st.size}`;
     if (cached && tag === nextTag) return cached;
     cached = parse(file);

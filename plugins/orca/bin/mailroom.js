@@ -22,11 +22,13 @@ import readline from 'node:readline';
 import { heyfleetDir, identityReader } from '../core/identity.js';
 import { STORE_FILE, problemLines, readSetup } from '../core/tool-server.js';
 import { openStore } from '../core/store.js';
+import { startProblem } from '../core/problems.js';
 import { startMailroom } from '../core/mailroom.js';
 import { topicsReader } from '../core/pubsub.js';
 import { readFallback } from '../core/chats.js';
 import { botWatch, chatGone, orcaBots } from '../lib/bots.js';
 import { deliverMail } from '../lib/deliver.js';
+import { startStatus, watchPulls } from '../lib/status.js';
 import { startWaker } from '../lib/waker.js';
 import { findOrca, orcaRunner } from '../lib/orca-cli.js';
 
@@ -38,7 +40,9 @@ export async function startOrcaMailroom({
   orca,
   openTerminal,
   closeTerminal,
-  showLogin,
+  showStatus,
+  statusEveryMs = 1000,
+  stuckMs,
   pubsub,
   makePubSub,
   tokens,
@@ -52,7 +56,10 @@ export async function startOrcaMailroom({
 } = {}) {
   const dir = heyfleetDir(HARNESS, { home });
   const ready = readSetup(dir);
-  if (!ready) throw new Error(`not set up: run heyfleet setup --harness ${HARNESS}`);
+  if (!ready) {
+    showStatus?.({ state: 'setup' });
+    throw new Error(`not set up: run heyfleet setup --harness ${HARNESS}`);
+  }
   // The first identity names the subscriptions (a rotation keeps the id);
   // core reads identity.json again when it changes, so new keys apply
   // without a restart.
@@ -70,6 +77,9 @@ export async function startOrcaMailroom({
   const store = openStore(path.join(dir, STORE_FILE));
   const fallback = () => readFallback(dir);
   const lines = { harness: HARNESS, from: 'heyfleet mailroom', write: (line) => log(line.trimEnd()) };
+  let status = null;
+  const pulls = watchPulls({ stuckMs });
+  const tellProblem = mailroomOptions.onError ?? problemLines(lines);
   const mailroom = startMailroom({
     store,
     identity,
@@ -84,13 +94,20 @@ export async function startOrcaMailroom({
     certs,
     fallback,
     onLogin(problem, line) {
+      if (problem) pulls.works();
       log(`heyfleet mailroom: ${line}`);
-      showLogin?.(problem);
+      status?.look();
     },
     ...mailroomOptions,
-    onError: mailroomOptions.onError ?? problemLines(lines),
+    onError(error) {
+      pulls.failed();
+      tellProblem(error);
+    },
+    onWorks: pulls.works,
     topics: readTopics,
   });
+
+  if (showStatus) status = startStatus({ store, show: showStatus, everyMs: statusEveryMs, stuck: pulls.stuck });
 
   // The Orca bots, read again every botsEveryMs; the last good list stays
   // when a read fails. An answer without a list of worktrees is no list.
@@ -134,6 +151,7 @@ export async function startOrcaMailroom({
     mailroom,
     stop() {
       stopping ??= (async () => {
+        status?.stop();
         await waker.stop(); // its round writes under the lease and in the store
         await mailroom.stop();
         store.close();
@@ -208,8 +226,8 @@ function workerChannel(input, output) {
       if (answer.ok !== true) throw new Error(answer.error ?? 'not closed');
     },
     // The status bar item; whether it could be shown changes nothing here.
-    showLogin(problem) {
-      request({ op: 'login', problem });
+    showStatus(status) {
+      request({ op: 'status', ...status });
     },
   };
 }
@@ -244,7 +262,7 @@ export async function main(deps = {}) {
     orca: deps.orca ?? orcaRunner({ bin: orcaBin }),
     openTerminal: channel.openTerminal,
     closeTerminal: channel.closeTerminal,
-    showLogin: channel.showLogin,
+    showStatus: channel.showStatus,
     makePubSub,
     tokens,
     certs,
@@ -283,7 +301,7 @@ if (import.meta.main) {
   main().then(
     () => process.exit(0),
     (error) => {
-      process.stderr.write(`heyfleet orca mailroom: ${error?.message ?? error}\n`);
+      process.stderr.write(`heyfleet orca mailroom: ${startProblem(error, HARNESS)}\n`);
       process.exit(1);
     },
   );

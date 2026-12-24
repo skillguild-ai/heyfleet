@@ -11,16 +11,16 @@ What Heyfleet stores is in the folder `~/.heyfleet`, with one folder for each ap
 | What | How long |
 |---|---|
 | **Your keys.** The private keys of each app. After `heyfleet rotate`, also one older key, to open notices that were still on the way. | Until you delete the folder. The older key goes at the next `rotate`. |
-| **Your settings.** The names of you, your computer and the app, your Google Cloud project ID and your Google account. | Until you delete the folder. |
+| **Your settings.** The names of you, your computer and the app, your Google Cloud project ID, your Google account, the service account if you use one, the names of the two topics, and the name that receives notices for names nobody has. For Orca, Antigravity and GitHub Copilot also two paths on your computer: to Node, and to the folder of `gcloud`. | Until you delete the folder. |
 | **Notices,** sent and received, as plain text. With each one: who sent it, to whom, when, and the Google account of the sender. | Until you delete the folder, also after they are read and after you remove a friend. |
-| **Notices and friend requests that wait,** for example for a sender who is not your friend yet. | They count for up to 7 days. After that, Heyfleet deletes them the next time it fetches messages in that app; if you do not open the app again, they stay. A friend request from an app that you did not add goes later: when the next such request comes, or when you add or remove that app. A notice from a sender who becomes your friend in time is then kept like the others. |
+| **Notices and friend requests that wait,** for example for a sender who is not your friend yet. | They count for up to 7 days. After that, Heyfleet deletes them the next time it fetches messages in that app; if you do not open the app again, they stay. A notice from a sender who becomes your friend in time is then kept like the others. |
 | **Your friends,** and the card of each app in your Google project: its address, its ID, its public keys and its Google account. | Until you delete the folder. |
 | **A log of the messages:** when, from whom, to whom, which Google account, and what became of it. It never holds the text of a notice. | Until you delete the folder. |
 | **Which chat has which name:** the ID that the app gives the chat, and for Claude Code also the number of its running process. | Until you delete the folder. |
 
 Heyfleet does not store your Google password or a Google login. It asks Google's command line tool `gcloud` for a short-lived pass and keeps that in memory only. Your login stays with `gcloud`.
 
-When something fails, a plugin gives its app a short line about the problem, and the app may keep it in its own log. These lines can hold the names and IDs of chats and the IDs of notices. When a settings file of Heyfleet is damaged, a line can also quote a few characters of it, for example a piece of your Google account or of the project ID. They hold no text of a notice and no key. They stay in the app's log until you delete them there.
+When something fails, a plugin gives its app a short line about the problem, and the app may keep it in its own log. These lines can hold the names and IDs of chats and the IDs of notices. When a settings file of Heyfleet is damaged, the line names the file and quotes nothing of it. No line holds the text of a notice or a key. They stay in the app's log until you delete them there.
 
 ## What goes to Google Cloud
 

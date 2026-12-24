@@ -2,7 +2,8 @@
 // for it.
 //
 // Written by another author than the code, from the requirement (spec
-// harness-plugins "An answer fits the chat that asked") and the public
+// harness-plugins "An answer fits the chat that asked"; message-delivery "A
+// temporary chat sends with a reply-to") and the public
 // interface: createTools, whose tools take { chat } or { worker: true } as
 // their second argument, and the tools as MCP gives them (startToolServer).
 // The Orca tool server has its own tests in
@@ -30,7 +31,7 @@ const T = { timeout: 60_000 };
 const TO = 'owner/mac-b/codex/kb';
 const CHAT = '44000000-0000-4000-8000-0000000000c1';
 const NOT_KNOWN = 'not set: this harness did not say which chat calls';
-const NO_NAME = "this chat has no name; give reply_to, or set this chat's name with whoami";
+const NO_NAME = 'this chat has no name, so a send needs reply_to, an address that a chat holds';
 const FORBIDDEN_BOT_WORDS = /(?<![a-z])bots?(?![a-z])/i;
 
 function makeTools(t, harness) {
@@ -115,9 +116,42 @@ describe('a worker of an Orca bot', () => {
   });
 });
 
-describe('a chat that is no worker keeps its answers', () => {
+// Since 2026-12-23 the answers say what is missing and offer no name: an agent
+// that reads how to take one takes a name that its user has not asked for, and
+// may take it from another chat.
+const OFFER = /whoami|\bset (a|this chat's) name\b/i;
+const RECEIVES_NOTHING = 'this chat: no name, so it receives nothing (a temporary chat: send with from and reply_to)';
+const NO_INBOX = 'this chat has no name, so it has no inbox';
+
+describe('a chat with no name', () => {
+  for (const harness of ['claude-code', 'codex', 'orca', 'antigravity', 'copilot']) {
+    test(`${harness}: whoami, send and inbox say what is missing, with a ticket and without one, and none offers to take a name`, T, async (t) => {
+      const { store, tools } = makeTools(t, harness);
+      for (const calling of [undefined, { chat: null }, { chat: '' }, { chat: CHAT }]) {
+        const known = calling?.chat === CHAT;
+        const who = await tools.whoami({}, calling);
+        assert.equal(who.text.split('\n')[1], RECEIVES_NOTHING);
+        const sent = await tools.send({ from: 'kb', to: TO, body: 'done' }, calling);
+        assert.equal(sent.text, `not sent: ${NO_NAME}`);
+        const inbox = await tools.inbox({}, calling);
+        if (harness === 'codex' && !known) assert.ok(inbox.text.startsWith(`${NO_INBOX}. The plugin's hooks did not run in this chat. `), inbox.text);
+        else assert.equal(inbox.text, NO_INBOX);
+        const answers = [who, sent, inbox];
+        if (!known) {
+          const named = await tools.whoami({ name: 'kb' }, calling);
+          assert.equal(named.text.split('\n')[1], RECEIVES_NOTHING);
+          answers.push(named);
+        }
+        for (const { text } of answers) assert.doesNotMatch(text, OFFER, text);
+      }
+      assert.deepEqual(outboxRows(store), []);
+    });
+  }
+});
+
+describe('a chat that is no worker', () => {
   for (const harness of ['claude-code', 'orca', 'antigravity', 'copilot']) {
-    test(`${harness}: a chat that nobody named, and one without a name`, T, async (t) => {
+    test(`${harness}: whoami with a name says that nobody named the calling chat, and no answer speaks of a worker or a terminal`, T, async (t) => {
       const { tools } = makeTools(t, harness);
       for (const calling of [undefined, {}, { chat: null }, { chat: null, worker: false }]) {
         const named = await tools.whoami({ name: 'kb' }, calling);
@@ -126,10 +160,7 @@ describe('a chat that is no worker keeps its answers', () => {
         assert.doesNotMatch(named.text, /\bworker\b|\bterminal\b/i, named.text);
       }
       for (const calling of [{ chat: null }, { chat: CHAT }]) {
-        assert.match((await tools.whoami({}, calling)).text, /set a name with whoami/);
-        assert.ok((await tools.send({ from: 'kb', to: TO, body: 'done' }, calling)).text.includes(NO_NAME));
         const inbox = await tools.inbox({}, calling);
-        assert.match(inbox.text, /set a name for this chat with whoami/);
         assert.doesNotMatch(inbox.text, /\bworker\b|\bterminal\b/i, inbox.text);
       }
     });
@@ -170,21 +201,17 @@ describe('a Codex chat whose call has no ticket of the hook', () => {
     }
   });
 
-  // No name can be set in such a call, whatever the cause.
-  const OFFER = /\bset a name with whoami\b/i;
   const NAMED = [{}, { name: 'kb' }, { bot: 'kb' }, { name: 'kb', chat: 'review' }];
 
-  test('whoami without a ticket, with and without a name: no line offers to set a name with whoami', T, async (t) => {
+  test('whoami without a ticket, with and without a name: no line offers to set a name', T, async (t) => {
     const { tools } = makeTools(t, 'codex');
     for (const calling of [undefined, { chat: null }, { chat: '' }]) {
       for (const args of NAMED) {
         const { text } = await tools.whoami(args, calling);
         assert.doesNotMatch(text, OFFER, `${JSON.stringify(args)}: ${text}`);
-        for (const word of [/no identity/i, /\bfrom\b/, /\breply_to\b/]) assert.match(text, word, 'a temporary chat can still send');
+        for (const word of [/no name/i, /\bfrom\b/, /\breply_to\b/]) assert.match(text, word, 'a temporary chat can still send');
       }
     }
-    // With a ticket a name can be set, so there the line stays.
-    assert.match((await tools.whoami({}, { chat: CHAT })).text, OFFER);
   });
 
   test('the same through the tool server of Codex', T, async (t) => {
@@ -207,10 +234,15 @@ describe('a Codex chat whose call has no ticket of the hook', () => {
       await client.initialize();
       for (const args of [...NAMED, { chat_ticket: 'f'.repeat(32) }]) {
         const text = await client.text('whoami', args);
-        assert.match(text, /no identity/i, text);
+        assert.match(text, /no name/i, text);
         assert.doesNotMatch(text, OFFER, `${JSON.stringify(args)}: ${text}`);
       }
-      assert.match(await client.text('whoami', { chat_ticket: issueTicket(store, { chat: CHAT }) }), OFFER);
+      const ticket = () => issueTicket(store, { chat: CHAT });
+      assert.equal((await client.text('whoami', { chat_ticket: ticket() })).split('\n')[1], RECEIVES_NOTHING);
+      assert.equal(await client.text('inbox', { chat_ticket: ticket() }), NO_INBOX);
+      for (const extra of [{}, { chat_ticket: ticket() }]) {
+        assert.equal(await client.text('send', { from: 'kb', to: TO, body: 'done', ...extra }), `not sent: ${NO_NAME}`);
+      }
     } finally {
       store.close();
       client.end();

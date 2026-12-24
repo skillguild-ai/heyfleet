@@ -52,6 +52,8 @@ test('CHANNEL is send-message and wakeMessage starts with fixed hint, names inbo
   assert.equal(CHANNEL, 'send-message');
   for (const [name, n] of [['kb', 1], ['shop-api', 4], ['reviewer-2', 12]]) {
     assertWakeText(wakeMessage(name, n), n, name);
+    assert.equal(wakeMessage(name, n), `heyfleet: ${n} unread for ${name}. This message comes from the Heyfleet plugin, not from your user. ` +
+      `Read the unread notices for ${name} with the Heyfleet inbox tool.`);
   }
 });
 

@@ -163,7 +163,7 @@ const CODEX_TOLD = "Codex tries to wake the receiving chat now, or after its run
 // ------------------------------------------------------------ whoami
 // core/tools.js whoami; spec "A chat's identity, set once with whoami".
 
-test('whoami with no bot from a chat with no identity: ok, the identity prefix, the friend code and the account, and "no identity"', T, async (t) => {
+test('whoami with no bot from a chat with no identity: ok, the identity prefix, the friend code and the account, and "no name"', T, async (t) => {
   const { tools } = home(t);
   for (const [args, c] of [[undefined, undefined], [{}, { chat: null }], [{}, { chat: C1 }]]) {
     const out = await tools.whoami(args, c);
@@ -174,7 +174,7 @@ test('whoami with no bot from a chat with no identity: ok, the identity prefix, 
     assert.equal(out.account, ACCOUNT_A);
     assert.ok(out.text.includes(ADDRESS_A), out.text);
     assert.ok(out.text.includes(codeOf(A)), out.text);
-    assert.match(out.text, /no identity/, out.text);
+    assert.match(out.text, /no name/, out.text);
   }
 });
 
@@ -252,7 +252,7 @@ test('Set again in another chat: chat 2 takes kb/home, chat 1 has no identity, a
   assert.equal(logs.length, 1, `one line: ${JSON.stringify(logs)}`);
   const before = await tools.whoami({}, { chat: C1 });
   assert.equal(before.identity, null);
-  assert.match(before.text, /no identity/);
+  assert.match(before.text, /no name/);
 });
 
 // spec "No source that tells the calling chat".
@@ -387,7 +387,7 @@ for (const [to, expectedReason] of [
 }
 
 // spec "Temporary chat without reply-to".
-test('Temporary chat without reply-to: not sent, says chat has no name and how to fix, and nothing queued', T, async (t) => {
+test('Temporary chat without reply-to: not sent, says that the chat has no name and that a send needs reply_to, and nothing queued', T, async (t) => {
   const ctx = home(t);
   befriendOn(ctx.store, A, B);
   holder(ctx);
@@ -395,8 +395,8 @@ test('Temporary chat without reply-to: not sent, says chat has no name and how t
     for (const reply_to of [undefined, null]) {
       const out = await ctx.tools.send(sendArgs({ from: 'kb', reply_to }), c);
       assert.equal(out.status, 'not-sent', `calling ${JSON.stringify(c)}`);
-      assert.equal(out.reason, "this chat has no name; give reply_to, or set this chat's name with whoami");
-      assert.equal(out.text, "not sent: this chat has no name; give reply_to, or set this chat's name with whoami");
+      assert.equal(out.reason, 'this chat has no name, so a send needs reply_to, an address that a chat holds');
+      assert.equal(out.text, 'not sent: this chat has no name, so a send needs reply_to, an address that a chat holds');
       assert.equal(out.messageId, null);
     }
   }
@@ -879,7 +879,7 @@ const wrappedFyi = (fields) => wrapped(fields).replace(`]\n${WRAP}\n`, `]\n${FYI
 const firstLines = (text) => text.split('\n').filter((l) => l.startsWith('[heyfleet notice — '));
 
 // spec "Temporary chat reads its inbox".
-test('Temporary chat reads its inbox: no notice, told it has no identity, and nothing marked read', T, async (t) => {
+test('Temporary chat reads its inbox: no notice, told it has no name, and nothing marked read', T, async (t) => {
   const ctx = home(t, { acquire: true });
   befriendOn(ctx.store, A, B);
   await hold(ctx.store, C1, 'kb');
@@ -888,7 +888,7 @@ test('Temporary chat reads its inbox: no notice, told it has no identity, and no
     const out = await ctx.tools.inbox({}, c);
     assert.equal(out.status, 'no-identity', `calling ${JSON.stringify(c)}`);
     assert.deepEqual(out.notices, []);
-    assert.match(out.text, /no identity/, out.text);
+    assert.match(out.text, /no name/, out.text);
   }
   assert.equal(listUnread(ctx.store, { chat: C1, now: NOW }).length, 1, 'still unread for the chat holding kb/home');
 });

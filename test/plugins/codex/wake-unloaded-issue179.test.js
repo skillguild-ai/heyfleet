@@ -192,6 +192,17 @@ function assertOneLine(logged) {
 
 // ============================================================ isWakeMessage
 
+// The line as this version writes it, and as the version before it did, with the
+// name in small letters (2026-12-23). An update leaves such a line in Codex's
+// queue, so the old one counts as ours too. Written out here, and not taken from
+// the code: only these two forms were ever queued.
+const lineOf = (name) => (bot, n) =>
+  `heyfleet: ${n} unread for ${bot}. This message comes from the ${name} plugin, not from your user. ` +
+  `Read the notices for ${bot} with the ${name} inbox tool.`;
+const newLine = lineOf('Heyfleet');
+const oldLine = lineOf('heyfleet');
+const OLD = oldLine('kb', 1);
+
 // Texts that resemble the line `wakeMessage('kb', 1)` or hold it.
 const LINE = wakeMessage('kb', 1);
 const NOT_OURS = [
@@ -214,14 +225,27 @@ const NOT_OURS = [
   ['a count with a zero before it', LINE.replace(' 1 ', ' 01 ')],
   ['no count', LINE.replace(' 1 ', '  ')],
   ['a word as the count', LINE.replace(' 1 ', ' one ')],
+  ['a capital at the start', LINE.replace(/^heyfleet/, 'Heyfleet')],
+  ['the old line with a capital at the start', OLD.replace(/^heyfleet/, 'Heyfleet')],
+  ['the old line in a sentence', `Look: ${OLD}`],
+  ['the old line with words after', `${OLD} Then stop.`],
+  ['the old line with a line after', `${OLD}\nThen stop.`],
+  ['the old line with another sentence', OLD.replace('not from your user', 'and from your user')],
+  ['the old line without its last sentence', OLD.slice(0, OLD.indexOf(' Read the notices'))],
+  ['the old line with two names', OLD.replace(' for kb.', ' for ops.')],
+  ['the old line with a count with a zero before it', OLD.replace(' 1 ', ' 01 ')],
+  ['old in the first sentence, new in the second', OLD.replace('heyfleet inbox', 'Heyfleet inbox')],
+  ['new in the first sentence, old in the second', OLD.replace('heyfleet plugin', 'Heyfleet plugin')],
 ];
 
-test('isWakeMessage: true for each text wakeMessage makes, false for anything that only resembles or holds it', () => {
+test('isWakeMessage: true for each text wakeMessage makes, now and in the version before, false for anything that only resembles or holds it', () => {
   for (const [bot, n] of [['kb', 1], ['kb', 27], ['reviewer-2', 3], ['a', 1000], ['0', 1]]) {
+    assert.equal(wakeMessage(bot, n), newLine(bot, n));
     assert.equal(isWakeMessage(wakeMessage(bot, n)), true, wakeMessage(bot, n));
+    assert.equal(isWakeMessage(oldLine(bot, n)), true, oldLine(bot, n));
   }
   for (const [what, text] of NOT_OURS) {
-    assert.notEqual(text, LINE, `set-up: ${what} differs from the line`);
+    assert.ok(![LINE, OLD].includes(text), `set-up: ${what} differs from the line`);
     assert.equal(isWakeMessage(text), false, what);
   }
   for (const value of [undefined, null, 5, true, {}, [LINE]]) assert.equal(isWakeMessage(value), false, String(value));
@@ -1079,6 +1103,8 @@ test('promptSeen: true only for our line with nothing unread', async (t) => {
     ['our line, one unread', LINE, 1, false, { chat: CHAT, at: NOW + SECOND }],
     ['our line, nothing unread', LINE, 0, true, null],
     ['our line with another count, nothing unread', wakeMessage('kb', 9), 0, true, null],
+    ['the line of the version before, one unread', OLD, 1, false, { chat: CHAT, at: NOW + SECOND }],
+    ['the line of the version before, nothing unread', OLD, 0, true, null],
     ['a user\'s prompt, nothing unread', 'hello', 0, false, WAITING],
     ['a user\'s prompt, one unread', 'hello', 1, false, WAITING],
     ['an empty prompt', '', 0, false, WAITING],
@@ -1111,6 +1137,29 @@ test('the hook stops our line when nothing is unread any more, and the next noti
       assert.deepEqual(await w.wake(NOW + MINUTE + 2 * SECOND), [{ bot: 'kb', chat: CHAT, ok: true }]);
     });
   }
+});
+
+// An update of the plugin while a line waits in Codex's queue (2026-12-23).
+test('the hook takes a line that the version before this one queued as ours', async (t) => {
+  await t.test('nothing unread any more: it is stopped, and the next notice is queued at once', async (st) => {
+    const w = await waitingWorld(st);
+    markRead(w.store, [w.first.id]);
+    assertStopped(w.prompt(NOW + MINUTE, OLD));
+    assert.equal(w.hold(), null);
+    await w.notice({}, NOW + MINUTE + SECOND);
+    assert.deepEqual(await w.wake(NOW + MINUTE + 2 * SECOND), [{ bot: 'kb', chat: CHAT, ok: true }]);
+  });
+  await t.test('still unread: it goes through, and the line does not wait any more', async (st) => {
+    const w = await waitingWorld(st);
+    assert.equal(w.prompt(NOW + MINUTE, OLD), '', 'not stopped');
+    assert.deepEqual(w.hold(), { chat: CHAT, at: NOW + MINUTE });
+  });
+  await t.test('the chat holds no identity any more: it is stopped, and its hold is gone', async (st) => {
+    const w = await waitingWorld(st);
+    await w.take(OTHER, 'kb');
+    assertStopped(w.prompt(NOW + MINUTE, OLD));
+    assert.equal(w.hold(), null);
+  });
 });
 
 test('the hook stops our line also in a chat whose id is no UUID, and a second line with nothing left', async (t) => {

@@ -15,7 +15,7 @@ import os from 'node:os';
 import path from 'node:path';
 import { heyfleetDir, IDENTITY_FILE } from '../core/identity.js';
 import { openStore, inTransaction } from '../core/store.js';
-import { HOME, readClaudeWaiter, readClaudeChat } from '../core/chats.js';
+import { HOME, claudeWaiterOver, readClaudeWaiter, readClaudeChat } from '../core/chats.js';
 
 export const CLAUDE_BUNDLE = 'com.anthropic.claudefordesktop';
 export const IDLE_MS = 600_000;
@@ -101,9 +101,9 @@ function readRecords(folder) {
 }
 
 // Per-chat checks 1, 2 and 6 read only the store.
-function stopped(store, chat, isAlive) {
+function stopped(store, chat, { isAlive, now }) {
   const waiter = readClaudeWaiter(store, chat);
-  if (waiter && isAlive(waiter.pid)) return 'a live waiter';
+  if (waiter && !claudeWaiterOver(waiter, now) && isAlive(waiter.pid)) return 'a live waiter';
   const proc = readClaudeChat(store, chat);
   if (!proc) return 'no process recorded';
   if (isAlive(proc.pid)) return 'its process is alive';
@@ -127,7 +127,7 @@ function triedLately(store, local, now) {
 function checkChat(store, row, records, { isAlive, now, hour = true }) {
   const chat = row.chat_id;
   if (row.name !== HOME) return { why: 'not a home chat' };
-  const why = stopped(store, chat, isAlive);
+  const why = stopped(store, chat, { isAlive, now });
   if (why) return { why };
   if (records.some((r) => Array.isArray(r.previousCliSessionIds) && r.previousCliSessionIds.includes(chat))) {
     return { why: 'ids changed (an earlier session id)' };
@@ -243,9 +243,9 @@ export async function runPass({
       const attempt = inTransaction(store, () => {
         const current = store.db.prepare('SELECT name FROM chats WHERE chat_id = ?').get(chat);
         if (current?.name !== HOME) return { why: 'not a home chat' };
-        const why = stopped(store, chat, isAlive);
-        if (why) return { why };
         const at = now();
+        const why = stopped(store, chat, { isAlive, now: at });
+        if (why) return { why };
         if (triedLately(store, local, at)) return { why: 'tried in the last hour' };
         const before = store.getState(key);
         store.setState(key, JSON.stringify({ at }));

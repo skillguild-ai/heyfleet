@@ -234,6 +234,28 @@ test('the child\'s standard error goes to the log line by line, but not a line t
 
 // ============================================================ apart from Orca's own children
 
+// From 2026-12-23: a child that ends at once and starts again every few seconds
+// with the same line filled the log. The same line again is not logged, from the
+// next child neither, unless it did not come for sameLineMs.
+test('a Copilot child that ends again and again with the same line gives one line in the log; the line is logged again when it did not come for sameLineMs', T, async (t) => {
+  const w = world(t);
+  w.start({ sameLineMs: 1500 });
+  const line = 'config.json is damaged';
+  const logged = () => w.logs.filter((l) => l.includes(line)).length;
+  for (let n = 1; n <= 3; n += 1) {
+    await w.childs(n);
+    const { child } = w.of('copilot')[n - 1];
+    child.stderr.write(`${line}\n`);
+    await sleep(50);
+    child.exit(1);
+  }
+  await w.childs(4);
+  assert.equal(logged(), 1, w.logs.join('\n'));
+  await sleep(1600);
+  w.of('copilot')[3].child.stderr.write(`${line}\n`);
+  await waitFor(() => logged() === 2, { what: 'the line again' });
+});
+
 test('a Copilot child that crashes again and again, does not start, or makes spawn throw: it is tried again, and the mailroom and the reopener go on untouched', T, async (t) => {
   const failures = [
     ['crashes', ({ child }) => setImmediate(() => child.close(1, null))],

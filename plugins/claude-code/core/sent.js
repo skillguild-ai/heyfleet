@@ -94,7 +94,7 @@ export function toldWhenUnread(store, payload, { fallback, now }) {
   if (row?.state === 'read') return 'The receiver has reported reading this notice.';
   const over = row?.state === 'reported' || now >= (row?.due ?? Infinity);
   const when = row?.due !== payload.expires ? 'within 30 minutes' : over ? 'before it expired' : 'before it expires';
-  if (row?.state === 'reported') return `heyfleet has already reported that nobody read it ${when}; no second report comes.`;
+  if (row?.state === 'reported') return `Heyfleet has already reported that nobody read it ${when}; no second report comes.`;
   // Not listed: its receiver was removed since, or an older version sent it.
   if (row?.friend !== 'friend') return 'You are not told if nobody reads it; silence says nothing.';
   if (row.due === null) {
@@ -111,7 +111,7 @@ export function toldWhenUnread(store, payload, { fallback, now }) {
   };
   // The pair comes from the routing's own answer: the chat may be gone by now.
   const { via } = routeChat(store, { bot: row.tell_bot, chat: row.tell_chat, fallback: fallbackName });
-  if (via !== null) return `If ${unread}, heyfleet tells ${pairs[via]} here.`;
+  if (via !== null) return `If ${unread}, Heyfleet tells ${pairs[via]} here.`;
   return `No chat here can be told now if ${unread}: none holds ${[...new Set(Object.values(pairs))].join(' or ')}.`;
 }
 
@@ -142,7 +142,7 @@ function reportText(store, { to_id: toId, due }, { toBot, toChat, body, created,
         `Or ${refused}: then it was dropped, and a new one arrives only once that is settled.`
       : `${closed}, or ${refused}. The notice has expired and is no longer delivered.`;
   return (
-    `Your notice to ${address}, sent ${localTime(created)}, was not read ${when}, as far as heyfleet knows: "${excerpt}"\n` +
+    `Your notice to ${address}, sent ${localTime(created)}, was not read ${when}, as far as Heyfleet knows: "${excerpt}"\n` +
     `${why} Tell your user, or take another way.`
   );
 }

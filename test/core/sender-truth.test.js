@@ -43,20 +43,20 @@ const END = NOW + 10 * MINUTE; // of a notice of SHORT, written at NOW
 
 const CODEX = "published; Codex tries to wake the receiving chat now, or after its running turn. If it cannot be woken, the notice stays unread for that chat's next turn or inbox";
 const OVER = 'published; it has expired since then and is no longer delivered';
-const TOLD = (chat) => `If nobody reads it within 30 minutes, heyfleet tells ${chat} here.`;
-const TOLD_AT_END = (chat) => `If nobody reads it before it expires, heyfleet tells ${chat} here.`;
+const TOLD = (chat) => `If nobody reads it within 30 minutes, Heyfleet tells ${chat} here.`;
+const TOLD_AT_END = (chat) => `If nobody reads it before it expires, Heyfleet tells ${chat} here.`;
 const NO_CHAT = (names) => `No chat here can be told now if nobody reads it within 30 minutes: none holds ${names}.`;
 const NO_CHAT_AT_END = (names) => `No chat here can be told now if nobody reads it before it expires: none holds ${names}.`;
 // Once the time is over and no report has come yet.
-const TOLD_PAST = (chat) => `If nobody read it within 30 minutes, heyfleet tells ${chat} here.`;
-const TOLD_AT_END_PAST = (chat) => `If nobody read it before it expired, heyfleet tells ${chat} here.`;
+const TOLD_PAST = (chat) => `If nobody read it within 30 minutes, Heyfleet tells ${chat} here.`;
+const TOLD_AT_END_PAST = (chat) => `If nobody read it before it expired, Heyfleet tells ${chat} here.`;
 const NO_CHAT_PAST = (names) => `No chat here can be told now if nobody read it within 30 minutes: none holds ${names}.`;
 const NO_CHAT_AT_END_PAST = (names) => `No chat here can be told now if nobody read it before it expired: none holds ${names}.`;
 const NO_READ_YET = 'This receiver has not reported reading a notice so far, so you are not told if nobody reads this one; silence says nothing.';
 const READ_LATER = 'This receiver first reported reading a notice after the first try of this one, so you are not told if nobody reads it; silence says nothing.';
 const WAS_READ = 'The receiver has reported reading this notice.';
-const REPORTED = 'heyfleet has already reported that nobody read it within 30 minutes; no second report comes.';
-const REPORTED_AT_END = 'heyfleet has already reported that nobody read it before it expired; no second report comes.';
+const REPORTED = 'Heyfleet has already reported that nobody read it within 30 minutes; no second report comes.';
+const REPORTED_AT_END = 'Heyfleet has already reported that nobody read it before it expired; no second report comes.';
 const NOT_LISTED = 'You are not told if nobody reads it; silence says nothing.';
 
 const published = (first, line, id) => [first, ...(line ? [line] : []), `id: ${id}`].join('\n');

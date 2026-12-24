@@ -14,6 +14,7 @@ import { pathToFileURL } from 'node:url';
 import { attemptCount } from '../../core/notices.js';
 import { scratch, waitFor, repoRoot } from './helpers/procs.js';
 import { certs } from './helpers/messages.js';
+import { notSetUp } from './helpers/not-set-up.js';
 import { TOKENS, TOOL_NAMES } from '../plugins/codex/helpers.js';
 import { CHAT_1, setIdentity } from '../plugins/copilot/helpers.js';
 import { sendRecorder } from '../plugins/copilot/waker-helpers.js';
@@ -76,7 +77,7 @@ test('startCopilotServer in a home that is not set up: mailroom null, a call say
     const one = await start(openWith, { home, google: googleFor() });
     assert.equal(one.server.mailroom, null);
     await one.client.initialize();
-    assert.match(await one.client.text('whoami'), /heyfleet setup --harness copilot/);
+    assert.equal(await one.client.text('whoami'), notSetUp('copilot'));
     await one.close();
     assert.deepEqual(one.pubsub.calls, []);
     assert.deepEqual(one.sent, []);

@@ -14,8 +14,8 @@ import {
 const T = { timeout: 30_000 };
 const CODEX = "Codex tries to wake the receiving chat now, or after its running turn. If it cannot be woken, the notice stays unread for that chat's next turn or inbox";
 const NOT_TOLD = 'This receiver has not reported reading a notice so far, so you are not told if nobody reads this one; silence says nothing.';
-const TOLD = (chat) => `If nobody reads it within 30 minutes, heyfleet tells ${chat} here.`;
-const TOLD_AT_END = (chat) => `If nobody reads it before it expires, heyfleet tells ${chat} here.`;
+const TOLD = (chat) => `If nobody reads it within 30 minutes, Heyfleet tells ${chat} here.`;
+const TOLD_AT_END = (chat) => `If nobody reads it before it expires, Heyfleet tells ${chat} here.`;
 const answer = (line, id) => ['published; ' + CODEX, ...(line ? [line] : []), `id: ${id}`].join('\n');
 const HERE = 'owner/mac-a/claude-code';
 
@@ -102,7 +102,7 @@ test('a retry of a notice that was reported says so, and that no second report c
   await w.run([{ at: NOW + 20 * MINUTE }, { at: NOW + 31 * MINUTE }]);
   assert.equal(w.reports().length, 1, 'set-up: reported');
   assert.equal((await w.send({ retry: messageId })).text,
-    answer('heyfleet has already reported that nobody read it within 30 minutes; no second report comes.', messageId));
+    answer('Heyfleet has already reported that nobody read it within 30 minutes; no second report comes.', messageId));
 });
 
 test('"outcome unknown" and "not sent" keep their texts, with no line about being told', T, async (t) => {

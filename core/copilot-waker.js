@@ -58,8 +58,8 @@ const UNKNOWN = 'unknown';
 const WAKE_KEY = (chat) => `copilot-wake-chat:${chat}`;
 
 export function wakeMessage(bot, n) {
-  return `${hintText(bot, n)}. This message comes from the heyfleet plugin, not from your user. ` +
-    `Read the notices for ${bot} with the heyfleet inbox tool.`;
+  return `${hintText(bot, n)}. This message comes from the Heyfleet plugin, not from your user. ` +
+    `Read the notices for ${bot} with the Heyfleet inbox tool.`;
 }
 
 // The outstanding wake of one chat ({chat, at}), or null.

@@ -24,6 +24,7 @@ import { openStore } from '../../../core/store.js';
 import { getCard } from '../../../core/directory.js';
 import { keptHellos } from '../../../core/friends.js';
 import { scratch, waitFor, sleep } from '../../core/helpers/procs.js';
+import { notSetUp } from '../../core/helpers/not-set-up.js';
 import { certs } from '../../core/helpers/messages.js';
 import { mcpClient } from '../../core/helpers/mcp-client.js';
 import { TOKENS, TOOL_NAMES, makeHome, within } from '../codex/helpers.js';
@@ -43,8 +44,8 @@ const B_ADDRESS = 'owner/mac-b/codex'; // the friend B of a seeded store
 const T = { timeout: 60_000 };
 
 const fixedLine = (name, n) =>
-  `heyfleet: ${n} unread for ${name}. This message comes from the heyfleet plugin, not from your user. ` +
-  `Read the notices for ${name} with the heyfleet inbox tool.`;
+  `heyfleet: ${n} unread for ${name}. This message comes from the Heyfleet plugin, not from your user. ` +
+  `Read the notices for ${name} with the Heyfleet inbox tool.`;
 
 // ============================================================ off
 
@@ -203,7 +204,7 @@ test('on but not set up (nothing there, or only one of the two files): four tool
       for (const tool of TOOL_NAMES) {
         const result = await client.call(tool, {});
         assert.equal(result.isError, true, `${name}: ${tool}`);
-        assert.match(result.content[0].text, /heyfleet setup --harness copilot/, `${name}: ${tool}`);
+        assert.equal(result.content.map((c) => c.text).join(''), notSetUp('copilot'), `${name}: ${tool}`);
       }
       await close();
       assert.deepEqual(pubsub.calls, [], `${name}: no Google call`);
@@ -287,7 +288,7 @@ test('a missing, already used, unknown or expired ticket is a temporary chat: wh
       assert.deepEqual(chatRows(w.store), [[CHAT_1, 'kb/home']], `${name}: whoami sets nothing`);
 
       const read = await client.text('inbox', await ticket());
-      assert.match(read, /no identity/i, `${name}: inbox`);
+      assert.match(read, /no name/i, `${name}: inbox`);
       assert.ok(!read.includes(notice.body), `${name}: inbox gives no notice`);
       assert.equal(noticeState(w.store, notice.id), 'unread', `${name}: inbox consumes nothing`);
 

@@ -41,7 +41,7 @@ const T = { timeout: 20_000 };
 async function world(t, opts = {}) {
   const ctx = makeHome(t, { prefix: 'issue43-cc-', ...opts });
   const db = holdStore(ctx);
-  const srv = await startServer(ctx, { parentPid: P1, serverPid: 71001 });
+  const srv = await startServer(ctx);
   const env = envOf(ctx.home, ON_ENV);
   const P = await plugin();
   const stop = new AbortController(); // ends any waiter still running when the test ends
@@ -132,10 +132,10 @@ test('whoami with a bot, through the hook, sets the chat\'s identity (chat name 
   assert.equal(await identityOf(ctx, 'chat-3'), null);
 });
 
-test('whoami without a bot in a chat with no identity sets none and says "no identity"', T, async (t) => {
+test('whoami without a bot in a chat with no identity sets none and says "no name"', T, async (t) => {
   const { ctx, srv } = await world(t);
   const text = await textAs(ctx, srv, 'chat-1', 'whoami', {});
-  assert.match(text, /no identity/i);
+  assert.match(text, /no name/i);
   assert.ok(text.includes(PREFIX), `the identity prefix: ${text}`);
   assert.equal(await identityOf(ctx, 'chat-1'), null);
 });
@@ -177,7 +177,7 @@ test('a ticket is single use: a second call with it counts as a call with no cha
   const { ctx, srv } = await world(t);
   const updated = await hooked(ctx, 'chat-1', 'whoami', {});
   const first = textOf(await srv.client.call('whoami', updated));
-  assert.match(first, /no identity/i, 'set-up: chat-1 has none yet');
+  assert.match(first, /no name/i, 'set-up: chat-1 has none yet');
   const second = textOf(await srv.client.call('whoami', { bot: 'kb', chat_ticket: updated.chat_ticket }));
   assert.match(second, /no identity/i, `the used ticket tells no chat: ${second}`);
   assert.equal(await identityOf(ctx, 'chat-1'), null);
@@ -220,7 +220,7 @@ test('send naming a bot (from) and inbox naming a bot never set an identity', T,
   await callAs(ctx, srv, 'chat-1', 'inbox', { bot: 'kb' });
   await callAs(ctx, srv, 'chat-1', 'inbox', { bot: 'kb', chat: 'home' });
   assert.equal(await identityOf(ctx, 'chat-1'), null);
-  assert.match(await textAs(ctx, srv, 'chat-1', 'whoami', {}), /no identity/i);
+  assert.match(await textAs(ctx, srv, 'chat-1', 'whoami', {}), /no name/i);
   // With the PostToolUse bind hook gone, the next prompt gives no hint.
   await db.put({ bot: 'kb' });
   assert.equal(await prompt('chat-1'), '');
@@ -248,7 +248,7 @@ test('two chats at once each get their own identity; a third chat taking kb/home
   await db.put({ bot: 'kb' });
   assert.equal(await prompt('chat-1'), '', 'chat 1 gets no hint');
   assert.equal(await prompt('chat-3'), promptHint('kb', 1), 'chat 3 does');
-  assert.match(await textAs(ctx, srv, 'chat-1', 'inbox', {}), /no identity/i, 'chat 1\'s inbox is refused');
+  assert.match(await textAs(ctx, srv, 'chat-1', 'inbox', {}), /no name/i, 'chat 1\'s inbox is refused');
   assert.equal(db.stateOf(db.announced('chat-3')[0].message_id), 'unread');
 });
 
@@ -298,7 +298,7 @@ test('inbox from a chat with no identity is refused with nothing marked read, al
   const id = await db.put({ bot: 'kb', body });
   for (const args of [{}, { bot: 'kb' }, { bot: 'kb', chat: 'home' }]) {
     const text = await textAs(ctx, srv, 'chat-t', 'inbox', args);
-    assert.match(text, /no identity/i, JSON.stringify(args));
+    assert.match(text, /no name/i, JSON.stringify(args));
     assert.ok(!text.includes(body), 'no notice shown');
     assert.equal(db.stateOf(id), 'unread', `${JSON.stringify(args)}: nothing marked read`);
   }
@@ -314,7 +314,7 @@ test('inbox from a chat with no identity is refused with nothing marked read, al
 test('send from a chat with no identity and no reply_to is not sent, with the reason', T, async (t) => {
   const { ctx, srv } = await world(t);
   const text = await textAs(ctx, srv, 'chat-t', 'send', { from: 'kb', to: 'owner/mac-b/codex/kb', body: 'checked, see PR #4' });
-  assert.equal(text, "not sent: this chat has no name; give reply_to, or set this chat's name with whoami");
+  assert.equal(text, 'not sent: this chat has no name, so a send needs reply_to, an address that a chat holds');
 });
 
 // ============================================================ routing per receiving chat

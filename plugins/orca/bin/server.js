@@ -28,8 +28,9 @@ import { heyfleetDir, identityReader } from '../core/identity.js';
 import { openStore } from '../core/store.js';
 import { createTools } from '../core/tools.js';
 import { topicsReader } from '../core/pubsub.js';
-import { TOOL_DEFINITIONS, ERROR_STATUSES, STORE_FILE, packageVersion, readSetup, chatsLog } from '../core/tool-server.js';
+import { TOOL_DEFINITIONS, ERROR_STATUSES, STORE_FILE, notSetUpText, packageVersion, readSetup, chatsLog } from '../core/tool-server.js';
 import { serveMcp } from '../core/mcp.js';
+import { startProblem } from '../core/problems.js';
 import { HOME, readFallback } from '../core/chats.js';
 import { resolveCaller } from '../lib/caller.js';
 import { ensureHome, homeKey } from '../lib/bots.js';
@@ -41,10 +42,10 @@ const HARNESS = 'orca';
 // description does too: an agent follows it before it is refused.
 const WHOAMI_IN_ORCA = {
   description:
-    'Your heyfleet address, this identity\'s friend code and Google account, and this chat\'s identity. ' +
-    'The Home Chat of an Orca bot receives notices without a call. Another persistent chat of the bot calls it once ' +
-    'with the Orca bot\'s name and a chat name other than home; that is set once. A worker, or another temporary chat, ' +
-    'never sets one. Others add you with the whole friend code.',
+    'Your Heyfleet address, this identity\'s friend code and Google account, and this chat\'s identity. ' +
+    'The Home Chat of an Orca bot has its name without a call. In another chat of the bot, the Orca bot\'s name and ' +
+    'a chat name other than home give that chat its name; that is set once. A worker never takes one. ' +
+    'Others add you with the whole friend code.',
   inputSchema: {
     type: 'object',
     properties: {
@@ -129,7 +130,7 @@ export async function startOrcaToolServer({ home = os.homedir(), env = process.e
     ...definition,
     ...(definition.name === 'whoami' ? WHOAMI_IN_ORCA : {}),
     call: async (input) => {
-      if (!tools) return { text: `not set up: run heyfleet setup --harness ${HARNESS}`, isError: true };
+      if (!tools) return { text: notSetUpText(HARNESS), isError: true };
       // A chat_ticket or any other field never names the chat here.
       const { chat_ticket: _ignored, ...args } = input && typeof input === 'object' ? input : {};
       const caller = await callerOf();
@@ -152,7 +153,7 @@ if (import.meta.main) {
     .then(
       () => process.exit(0),
       (error) => {
-        process.stderr.write(`heyfleet tool server: ${error?.message ?? error}\n`);
+        process.stderr.write(`heyfleet tool server: ${startProblem(error, HARNESS)}\n`);
         process.exit(1);
       },
     );

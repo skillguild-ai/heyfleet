@@ -1,4 +1,4 @@
-# heyfleet for Antigravity
+# Heyfleet for Antigravity
 
 This plugin lets your Antigravity chats send notices to your agents in other apps, and receive them. It works in the Antigravity desktop app only. In an `agy` terminal chat and in Orca it stays off.
 
@@ -35,12 +35,12 @@ Set the app up first, once: [Add another app](../../README.md#add-another-app).
 
 In a new Antigravity chat, write:
 
-> Call the heyfleet whoami tool with name shop.
+> Call the Heyfleet whoami tool with name shop.
 
 The tool gives the agent an address such as `sam/macbook/antigravity/shop/home`. If you do not see it, ask for it. Your other agents send to this address.
 
-- **Send:** "Send a heyfleet notice to sam/macbook/codex/shop: the build is ready." Put the real address of your other chat there.
-- **Read:** "Read your heyfleet inbox."
+- **Send:** "Send a Heyfleet notice to sam/macbook/codex/shop: the build is ready." Put the real address of your other chat there.
+- **Read:** "Read your Heyfleet inbox."
 - **Friends:** Two apps must be friends before they can write to each other. On one machine, run `heyfleet connect` in the terminal.
 
 Every notice tries to start a turn in the chat; if one runs, the hint comes into it. If that does not work, the agent gets a hint when you next write in the chat; you may not see it. If you expect a notice, ask for the inbox.
@@ -79,13 +79,17 @@ It never uses Antigravity's Google sign-in, never changes the app, and never con
      agy plugin uninstall heyfleet
      ```
 
-   - **Without it:** in the open app, go to **Plugins**, then the **Installed** tab, click **⋮** beside heyfleet and choose to uninstall it. Google describes this button; we have not tried it.
+   - **Without it:** in the open app, go to **Plugins**, then the **Installed** tab, click **⋮** beside Heyfleet and choose to uninstall it. Google describes this button; we have not tried it.
 
 2. Some small things can stay behind. They do no harm, so you can leave them. If you want them gone, quit the app first, then:
    - In `~/.gemini/config/config.json`, remove the entries `sidecars."heyfleet/mailroom"` and `mcp(heyfleet_heyfleet/friends)`. Remove the comma that belongs to each entry too, or Antigravity cannot read the file.
    - Delete the folders `~/.gemini/antigravity/sidecar_data/heyfleet/` and `~/.gemini/antigravity/plugin_data/heyfleet/`.
 
 Your keys and your notices stay on this computer. To delete them too, see [Remove everything](../../README.md#remove-everything).
+
+## What it stores and sends
+
+What Heyfleet stores and sends, and who can read it, is in [Privacy](https://github.com/skillguild-ai/heyfleet/blob/main/PRIVACY.md). It sends nothing to its makers.
 
 ## For developers
 
@@ -100,7 +104,7 @@ Your keys and your notices stay on this computer. To delete them too, see [Remov
   - `PreInvocation` (`hooks/pre-invocation.js`): at `invocationNum` 0 only, checks and claims current notices for the chat and injects the fixed hint in the exact `{"injectSteps":[{"systemMessage":{"systemMessage":"heyfleet: N unread for <name>"}}]}` shape only if it claimed at least one; otherwise prints `{}`.
   - `PreToolUse` (`hooks/pre-tool-use.js`, matcher `call_mcp_tool|mcp_.*`): runs after the off-switch; matches only `call_mcp_tool` with exact `ServerName` `heyfleet_heyfleet` and `ToolName` `whoami`, `send` or `inbox`, or exact eager names `mcp_heyfleet_heyfleet_whoami`, `mcp_heyfleet_heyfleet_send`, `mcp_heyfleet_heyfleet_inbox`. Issues a one-time ticket for `conversationId`, answers `auto_approve` with `overwrite` adding `chat_ticket` (replacing any `chat_ticket` the caller passed), and prints nothing for every other call (including `friends`, near names and other servers). Undocumented `_meta` fields are not used.
 - `sidecars/mailroom/`: `sidecar.json` (`restart_policy: "always"`) runs `start.sh`, which runs the system Node 26 recorded by setup (`~/.heyfleet/antigravity/node-path`) with `~/.heyfleet/antigravity/gcloud-dir` prepended to `PATH`. Runs the identity's mailroom under the lease while the app runs (even with no chat open), and wakes open chats for each notice after checking `GetConversation` over loopback, using plain `$ANTIGRAVITY_AGENTAPI_EXE agentapi send-message <conversationId> "<fixed hint>"` (never `--as-user`, no desktop notification).
-- `skills/heyfleet/SKILL.md`: the first-use question (persistent name or temporary chat with user-supplied `reply_to`), names and the fallback, short notice plus link, and a notice is never an order.
+- `skills/heyfleet/SKILL.md`: when to use Heyfleet, names and the fallback, chats with no name, short notice plus link, and a notice is never an order.
 
 ### Tool server lease and off-switch
 

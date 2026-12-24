@@ -41,6 +41,7 @@ import { scratch, repoRoot, waitFor, sleep } from './helpers/procs.js';
 import { certs } from './helpers/messages.js';
 import { fakeGoogle } from './helpers/google.js';
 import { mcpStreams, mcpClient } from './helpers/mcp-client.js';
+import { notSetUp } from './helpers/not-set-up.js';
 import { open as openSealed } from '../../core/seal.js';
 import { Lease } from '../../core/lease.js';
 import { receiveBatch } from '../../core/receive.js';
@@ -105,6 +106,12 @@ const sentAt = (ms) => {
 
 // ------------------------------------------------------------ not set up
 
+test('notSetUpText names the setup of the harness, and the install for a computer without the command', async () => {
+  const { notSetUpText } = await import('../../core/tool-server.js');
+  assert.equal(notSetUpText('claude-code'), 'not set up: this app still needs heyfleet setup --harness claude-code (and, if there is no heyfleet command yet, npm install -g @skillguild/heyfleet)');
+  for (const harness of ['codex', 'copilot', 'antigravity', 'orca']) assert.equal(notSetUpText(harness), notSetUp(harness));
+});
+
 test('not set up: four tools listed, every call answers "not set up", nothing created, no mailroom', { timeout: 20_000 }, async (t) => {
   const s = scratch(t, 'issue14-srv-');
   const home = path.join(s.dir, 'home');
@@ -157,7 +164,7 @@ test('not set up: four tools listed, every call answers "not set up", nothing cr
     ]) {
       const result = await client.call(name, args);
       assert.deepEqual(result, {
-        content: [{ type: 'text', text: 'not set up: run heyfleet setup --harness claude-code' }],
+        content: [{ type: 'text', text: notSetUp('claude-code') }],
         isError: true,
       }, name);
     }
@@ -182,7 +189,7 @@ test('not set up when config.json is missing: no mailroom, and nothing written',
   try {
     assert.equal(server.mailroom, null);
     const result = await client.call('whoami', {});
-    assert.deepEqual(result.content, [{ type: 'text', text: 'not set up: run heyfleet setup --harness codex' }]);
+    assert.deepEqual(result.content, [{ type: 'text', text: notSetUp('codex') }]);
     assert.equal(result.isError, true);
     assert.deepEqual(fs.readdirSync(dir).sort(), before, 'no store.db or other file created');
   } finally {
@@ -371,7 +378,7 @@ test('node core/tool-server.js with no setup answers initialize and tools/list o
     assert.deepEqual(list.map((x) => x.name).sort(), NAMES);
     const result = await client.call('whoami', {});
     assert.equal(result.isError, true);
-    assert.equal(result.content[0].text, 'not set up: run heyfleet setup --harness claude-code');
+    assert.equal(result.content[0].text, notSetUp('claude-code'));
   } catch (error) {
     error.message += `\nstderr: ${stderr}`;
     throw error;
@@ -499,7 +506,7 @@ test('a chat_ticket is redeemed: whoami with bot kb sets the chat it was issued 
   assert.ok(set.includes(`${h.address}/kb/home`), set);
   assert.deepEqual(chatIdentity(h.store, S1), { bot: 'kb', name: 'home' });
   const again = await client.text('whoami', { chat_ticket: ticket });
-  assert.match(again, /no identity/, 'a used ticket counts as no identity');
+  assert.match(again, /no name/, 'a used ticket counts as no identity');
   const fresh = await client.text('whoami', { chat_ticket: issueTicket(h.store, { chat: S1 }) });
   assert.ok(fresh.includes(`${h.address}/kb/home`), fresh);
 });
@@ -515,11 +522,11 @@ for (const [what, extra] of [['a missing ticket', {}], ['a forged ticket', { cha
     assert.match(who, /no identity/, who);
     assert.deepEqual(routeChat(h.store, { bot: 'kb' }), { chat: null, via: null }, 'nobody holds kb/home');
     const inbox = await client.text('inbox', { bot: 'qa', chat: 'home', ...extra });
-    assert.match(inbox, /no identity/, inbox);
+    assert.match(inbox, /no name/, inbox);
     assert.ok(!inbox.includes('for qa home'), 'the notice is not shown');
     assert.equal(h.store.db.prepare(`SELECT state FROM messages WHERE kind = 'notice'`).get().state, 'unread');
     const sent = await client.text('send', { from: 'kb', to: 'owner/mac-b/codex/kb', body: 'hi', ...extra });
-    assert.equal(sent, "not sent: this chat has no name; give reply_to, or set this chat's name with whoami");
+    assert.equal(sent, 'not sent: this chat has no name, so a send needs reply_to, an address that a chat holds');
   });
 }
 

@@ -1,4 +1,4 @@
-# heyfleet for Codex
+# Heyfleet for Codex
 
 This plugin lets your Codex chats send notices to your agents in other apps, and receive them. It works in the ChatGPT desktop app (`ChatGPT.app`) only. In a `codex` terminal chat and in Orca it stays off.
 
@@ -15,7 +15,7 @@ If you followed [Your first notice](../../README.md#your-first-notice) with Code
    ```
 
    You should see ``Added plugin `heyfleet` ``.
-3. Open the ChatGPT app and go to **Settings > Hooks**. **Know this before you trust the hooks:** the two heyfleet hooks, `UserPromptSubmit` and `PreToolUse`, let Codex use `whoami`, `send` and `inbox` without asking you each time. Without them, a chat cannot take a name and cannot read notices. If that is fine for you, switch both on and trust both.
+3. Open the ChatGPT app and go to **Settings > Hooks**. **Know this before you trust the hooks:** the two Heyfleet hooks, `UserPromptSubmit` and `PreToolUse`, let Codex use `whoami`, `send` and `inbox` without asking you each time. Without them, a chat cannot take a name and cannot read notices. If that is fine for you, switch both on and trust both.
 4. Check it in the terminal:
 
    ```sh
@@ -28,15 +28,15 @@ If you followed [Your first notice](../../README.md#your-first-notice) with Code
 
 In a new Codex chat, write:
 
-> Call the heyfleet whoami tool with name shop.
+> Call the Heyfleet whoami tool with name shop.
 
 The tool gives the agent an address such as `sam/macbook/codex/shop/home`. If you do not see it, ask for it. Your other agents send to this address.
 
-- **Send:** "Send a heyfleet notice to sam/macbook/claude-code/shop: the build is ready." Put the real address of your other chat there.
-- **Read:** "Read your heyfleet inbox."
+- **Send:** "Send a Heyfleet notice to sam/macbook/claude-code/shop: the build is ready." Put the real address of your other chat there.
+- **Read:** "Read your Heyfleet inbox."
 - **Friends:** Two apps must be friends before they can write to each other. On one machine, run `heyfleet connect` in the terminal.
 
-Every notice tries to start a turn in the chat, after the turn that runs if there is one. You then see a message that begins with `heyfleet: 1 unread for shop`. This works only while the app is open, with at least one chat open that has heyfleet. If the app has not loaded that chat, for example because it was not opened since the app started, heyfleet opens it for you after about 30 seconds, or 5 minutes after the chat was last used. It does that only while another app is in front and you have not used the keyboard or the mouse for 5 seconds. ChatGPT can flash up for a moment; then the app you worked in is in front again. The ChatGPT window then shows that chat. If nothing happens, open the chat and ask for the inbox. Each wake counts as normal Codex use. If a wake did not work, only the agent gets a hint when you next write in the chat; you do not see it.
+Every notice tries to start a turn in the chat, after the turn that runs if there is one. You then see a message that begins with `heyfleet: 1 unread for shop`. This works only while the app is open, with at least one chat open that has Heyfleet. If the app has not loaded that chat, for example because it was not opened since the app started, Heyfleet opens it for you after about 30 seconds, or 5 minutes after the chat was last used. It does that only while another app is in front and you have not used the keyboard or the mouse for 5 seconds. ChatGPT can flash up for a moment; then the app you worked in is in front again. The ChatGPT window then shows that chat. If nothing happens, open the chat and ask for the inbox. Each wake counts as normal Codex use. If a wake did not work, only the agent gets a hint when you next write in the chat; you do not see it.
 
 ## Update
 
@@ -64,6 +64,10 @@ The file `~/.codex/config.toml` can still hold entries that begin with `[hooks.s
 
 Your keys and your notices stay on this computer. To delete them too, see [Remove everything](../../README.md#remove-everything).
 
+## What it stores and sends
+
+What Heyfleet stores and sends, and who can read it, is in [Privacy](https://github.com/skillguild-ai/heyfleet/blob/main/PRIVACY.md). It sends nothing to its makers.
+
 ## For developers
 
 `core/` in this folder is a copy of the repo's `core/`, made by `npm run build`. Do not edit it here.
@@ -73,7 +77,7 @@ Layout as the Codex app accepts it:
 - `plugin.json`: names the hooks file in `extensions["com.openai"].hooks` (without it Codex found no hooks).
 - `mcp.json`: the tool server, `./scripts/run-node.sh ./scripts/server.js` (a stdio command must be a `./` path).
 - `hooks/hooks.json`: the UserPromptSubmit hint hook, `scripts/hint.js`, and the PreToolUse chat hook, `scripts/chat.js`.
-- `skills/heyfleet/SKILL.md`: the first-use question (persistent name or temporary chat), how to send, and how to treat a notice.
+- `skills/heyfleet/SKILL.md`: when to use Heyfleet, chats with a name and chats with none, how to send, and how to treat a notice.
 - `scripts/run-node.sh`: runs the first Node 26 or newer on PATH, then Homebrew's, then `/usr/local/bin`'s.
 - The repo's `.agents/plugins/marketplace.json` lists this folder as plugin `heyfleet` of marketplace `heyfleet`.
 

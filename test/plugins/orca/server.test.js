@@ -38,6 +38,7 @@ import { listUnread } from '../../../core/notices.js';
 import { scratch } from '../../core/helpers/procs.js';
 import { MINUTE } from '../../core/helpers/messages.js';
 import { mcpStreams, mcpClient } from '../../core/helpers/mcp-client.js';
+import { notSetUp } from '../../core/helpers/not-set-up.js';
 import { fakeHolder } from '../../core/helpers/peers.js';
 import {
   KB_ID, HELPER_ID, HOME_S, OWN_S, OWN2_S, WORKER_S, HELPER_S, PROJECT_S, UNKNOWN_S, TOOL_NAMES, WRAP,
@@ -47,7 +48,7 @@ import {
 
 const ADDRESS = 'owner/mac-a/orca';
 const B_KB = 'owner/mac-b/codex/kb-b'; // B's card address (helpers/messages.js ADDRESS) and a bot
-const NOT_SET_UP = 'not set up: run heyfleet setup --harness orca';
+const NOT_SET_UP = notSetUp('orca');
 
 // A home set up for orca with kb and shop-helper as Orca bots, notices seeded
 // (real clock: the server reads Date.now), and the seed lease released, so no
@@ -216,7 +217,7 @@ test('an own chat with no name yet: whoami with no chat name, with home, or with
   assert.equal(chatIdentity(w.store, OWN2_S), null, 'no identity set');
   assert.deepEqual(chatIdentity(w.store, 'orca-home:kb'), { bot: 'kb', name: 'home' }, 'kb/home did not move');
   assert.equal(chatIdentity(w.store, 'orca-home:ops'), null);
-  assert.match(await own.text('inbox', {}), /no identity/i);
+  assert.match(await own.text('inbox', {}), /no name/i);
   assert.equal(listUnread(w.store, { chat: 'orca-home:kb' }).length, 1, 'nothing consumed');
 });
 
@@ -297,8 +298,8 @@ test('no identity: no ORCA_AGENT_SESSION_ID, a chat id worktree ps does not show
       const who = await chat.call('whoami', { bot: 'kb' });
       assert.notEqual(who.isError, true, `${what}: ${textOf(who)}`);
       assert.match(textOf(who), /no identity/i);
-      assert.match(await chat.text('whoami', {}), /no identity/i);
-      assert.match(await chat.text('inbox', {}), /no identity/i);
+      assert.match(await chat.text('whoami', {}), /no name/i);
+      assert.match(await chat.text('inbox', {}), /no name/i);
       assert.equal(listUnread(w.store, { chat: 'orca-home:kb' }).length, 1, 'nothing consumed');
       const rows = w.store.db.prepare('SELECT chat_id, bot, name FROM chats ORDER BY chat_id').all().map((r) => ({ ...r }));
       assert.deepEqual(rows, [

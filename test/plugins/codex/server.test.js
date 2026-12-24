@@ -42,6 +42,7 @@ import { scratch, waitFor, sleep } from '../../core/helpers/procs.js';
 import { certs, MINUTE } from '../../core/helpers/messages.js';
 import { fakeGoogle } from '../../core/helpers/google.js';
 import { mcpStreams, mcpClient } from '../../core/helpers/mcp-client.js';
+import { notSetUp } from '../../core/helpers/not-set-up.js';
 import { hintFor } from '../../../plugins/codex/scripts/hint.js';
 import { APP_CODEX, FAST, TOKENS, TOOL_NAMES, makeHome, listTree, within, pluginDir, codexStore, transcript, preToolCall, setIdentity, codexChat, queueRecorder, unreadLine, hookInput, hintObject } from './helpers.js';
 
@@ -114,6 +115,34 @@ test('off outside the app or under Orca: initialize works, no tools, no mailroom
     client.end();
     await within(server.closed, 10_000, 'on: closed');
   }
+});
+
+// ------------------------------------------------------------ on, not set up
+
+test('on but not set up: four tools, each call answers the setup line as an error, no mailroom, nothing created', { timeout: 30_000 }, async (t) => {
+  const s = scratch(t, 'codex-bare-');
+  const home = path.join(s.dir, 'bare');
+  fs.mkdirSync(home);
+  const pubsub = fakeGoogle({ emptyWaitMs: 20 }).client('bare');
+  const { input, output } = mcpStreams();
+  const client = mcpClient(input, output);
+  const server = await startCodexToolServer({
+    home, env: {}, parentExecutable: APP_CODEX, input, output, pubsub, tokens: TOKENS, certs, queue: async () => true, wakeEveryMs: 20, mailroom: FAST,
+  });
+  try {
+    assert.equal(server.on, true);
+    assert.equal(server.mailroom, null, 'no mailroom');
+    await client.initialize();
+    assert.deepEqual((await client.request('tools/list')).result.tools.map((x) => x.name).sort(), TOOL_NAMES);
+    for (const tool of TOOL_NAMES) {
+      assert.deepEqual(await client.call(tool, {}), { content: [{ type: 'text', text: notSetUp('codex') }], isError: true }, tool);
+    }
+  } finally {
+    client.end();
+    await within(server.closed, 5000, 'closed');
+  }
+  assert.deepEqual(listTree(home), [], 'nothing created under home');
+  assert.equal(pubsub.calls.length, 0, 'no Google call');
 });
 
 // ------------------------------------------------------------ the real command
@@ -274,7 +303,7 @@ test('Claude Code to the Codex app: a notice to a bound bot, one for information
     assert.ok(tmpSent.startsWith('published'), tmpSent);
     await B.client.text('inbox', fromChat('chat-tmp', 'inbox', { bot: 'ops' }));
     assert.equal(hintFor({ input: hookInput({ session: 'chat-tmp', transcriptPath: desktop }), env: {}, home: b.home }), '');
-    assert.match(await B.client.text('whoami', fromChat('chat-tmp', 'whoami', {})), /no identity/i);
+    assert.match(await B.client.text('whoami', fromChat('chat-tmp', 'whoami', {})), /no name/i);
 
     // Spec "Default reply-to": the chat holding kb/home sends for its own bot
     // (a `from` it passes is ignored) with reply-to itself, to a named chat.

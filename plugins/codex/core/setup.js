@@ -91,7 +91,7 @@ export const BUNDLED_CODEX_PATHS = Object.freeze([
 ]);
 const CODEX_HOOK_PREFIX = 'heyfleet@heyfleet:';
 const CODEX_HOOKS_TIMEOUT_MS = 5000;
-const CODEX_HOOKS_BAD = 'not on: open Settings > Hooks in the Codex app, and switch on and trust the two heyfleet hooks';
+const CODEX_HOOKS_BAD = 'not on: open Settings > Hooks in the Codex app, and switch on and trust the two Heyfleet hooks';
 const CODEX_HOOKS_UNKNOWN = Object.freeze({ ok: true, status: 'unknown', text: 'not known' });
 
 function evalCodexHooks(data) {
@@ -371,7 +371,7 @@ function pubsubFactory(makePubSub, tokens) {
 
 const gcloudMissing = (gcloud, again = 'run setup') =>
   `${gcloud} was not found: install the Google Cloud CLI (gcloud), sign in, then ${again} again.`;
-const nodeTooOld = (version) => `this is Node ${version}; heyfleet needs Node 26 or newer.`;
+const nodeTooOld = (version) => `this is Node ${version}; Heyfleet needs Node 26 or newer.`;
 // gcloud ran and refused (reason 'exit') is a login or role problem; anything
 // else (could not start, stopped, an unsafe argument, unreadable output) is
 // gcloud itself not running, with its reason.
@@ -433,7 +433,7 @@ function rightsStep(paths, need, what) {
   return null;
 }
 
-const identityProblem = (error, { harness, dir }) =>
+export const identityProblem = (error, { harness, dir }) =>
   rightsStep([path.join(dir, IDENTITY_FILE)], fs.constants.R_OK, 'read') ??
   `${error.message}: the identity is damaged, and setup does not replace it. Put the file back from a backup. Without one, ` +
     `this app's friends, chat names and unread notices are lost, and it gets a new friend code: quit your agent apps, ` +
@@ -785,7 +785,7 @@ export async function setup(options = {}) {
         const given = ['person', 'account', 'robot', 'fallback'].filter((name) => options[name] !== undefined);
         const again = [retry, ...given.map((name) => `--${name} ${options[name]}`)].join(' ');
         problems.push(
-          `${sameAddressText(found.other, again)}. If that computer does not use heyfleet any more, the name is free from ${freeFrom(found.other)}: ` +
+          `${sameAddressText(found.other, again)}. If that computer does not use Heyfleet any more, the name is free from ${freeFrom(found.other)}: ` +
             `run this setup again then.`,
         );
       }
@@ -1088,7 +1088,10 @@ async function doctorOne(harness, deps) {
         `${CONFIG_FILE} project is not a supported Google Cloud project ID (6 to 30 lowercase letters, digits or hyphens, starting with a letter and not ending with a hyphen; legacy domain-scoped IDs are not supported)${extra}: ${runSetup(harness)} --project <id>`,
       );
     } else if (!project || !account) add('config', false, `${CONFIG_FILE} has no project or account: ${runSetup(harness)}`);
-    else if (topics.problems.length > 0) {
+    else if (!result.address) {
+      const missing = ['person', 'machine'].filter((name) => !text(config[name])).join(' or ');
+      add('config', false, `${CONFIG_FILE} has no ${missing}: ${runSetup(harness)}`);
+    } else if (topics.problems.length > 0) {
       add('config', false, `${CONFIG_FILE} has invalid topics (${topics.problems.join(' ')}): ${runSetup(harness)}`);
     } else {
       const topicNote =

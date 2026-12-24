@@ -6,7 +6,7 @@
 //   - Tool server off (Orca / agy parent): initialize ok, tools/list empty,
 //     nothing created, no lease, no Google calls.
 //   - Tool server on, not set up: 4 tools listed, calls return
-//     `not set up: run heyfleet setup --harness antigravity`, nothing created.
+//     the setup line of test/core/helpers/not-set-up.js, nothing created.
 //   - Sidecar off (Orca): nothing opened/created, no lease, no mailroom.
 //   - Sidecar on, not set up: logs one line, creates nothing, waits cleanly,
 //     stops cleanly.
@@ -28,6 +28,7 @@ import { keptHellos } from '../../../core/friends.js';
 import { listUnread } from '../../../core/notices.js';
 import { main as cliMain } from '../../../core/cli.js';
 import { scratch, waitFor, sleep } from '../../core/helpers/procs.js';
+import { notSetUp } from '../../core/helpers/not-set-up.js';
 import { certs } from '../../core/helpers/messages.js';
 import { fakeGoogle } from '../../core/helpers/google.js';
 import { mcpStreams, mcpClient } from '../../core/helpers/mcp-client.js';
@@ -122,7 +123,7 @@ test('tool server on, not set up: lists 4 tools, every call returns setup error,
       assert.equal(res.isError, true, `${tool}: isError true`);
       assert.equal(
         res.content.map((c) => c.text).join(''),
-        'not set up: run heyfleet setup --harness antigravity',
+        notSetUp('antigravity'),
         `${tool}: exact setup prompt`,
       );
     }

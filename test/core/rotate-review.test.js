@@ -3,7 +3,7 @@
 // confirm, a publish that fails.
 // Spec:
 //   - openspec/specs/identity-and-friends/spec.md
-//     ("New keys keep the same inbox", "Private keys stay inside the mailroom's code")
+//     ("New keys keep the same inbox", "Private keys stay inside Heyfleet's code")
 //   - docs/design.md
 //
 // All temp folders live under scratch(t) (<repo>/.tmp). Every worker is stopped

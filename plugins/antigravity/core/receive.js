@@ -73,6 +73,7 @@ import {
   pinnedAddress,
   pendingRotateKeys,
   askAgain,
+  dropExpiredHellos,
   receiveHello,
   receiveAccept,
   receiveRotate,
@@ -220,7 +221,8 @@ async function accountProof(parts, m, certs, now) {
 //   sender's card;
 // - added, not a friend yet: it waits, checked now when a card is stored;
 // - a friend: the keys pinned for that friend (falling back to a matching card
-//   for pre-18 rows), so an unconfirmed newer card in `cards` never unpins it.
+//   for rows from before keys were pinned), so an unconfirmed newer card in
+//   `cards` never unpins it.
 async function checkNotice(store, parts, m, info, now, certs) {
   const friend = getFriend(store, m.from);
   if (friend?.ownerAddedAt == null) {
@@ -735,6 +737,7 @@ async function settle(lease, stillMine, getSelf, clock, certs, onError) {
     const self = getSelf();
     s.db.prepare('DELETE FROM refused WHERE expires <= ?').run(now);
     s.db.prepare('DELETE FROM pending WHERE kind = ? AND expires <= ?').run(PENDING_ROTATE, now);
+    dropExpiredHellos(s, now);
     counts.expired += dropExpiredNotices(s, now);
     // Waiting notices of senders who are friends now.
     const friends = s.db

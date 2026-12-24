@@ -69,8 +69,8 @@ const FIFTEEN_MINUTES = 15 * 60 * 1000;
 const CHANNEL = 'send';
 
 const fixedLine = (bot, n) =>
-  `heyfleet: ${n} unread for ${bot}. This message comes from the heyfleet plugin, not from your user. ` +
-  `Read the notices for ${bot} with the heyfleet inbox tool.`;
+  `heyfleet: ${n} unread for ${bot}. This message comes from the Heyfleet plugin, not from your user. ` +
+  `Read the notices for ${bot} with the Heyfleet inbox tool.`;
 
 function world(t, prefix = 'issue88-wake-') {
   const s = scratch(t, prefix);

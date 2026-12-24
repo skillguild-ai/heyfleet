@@ -1,12 +1,41 @@
-# heyfleet for GitHub Copilot
+# Heyfleet for GitHub Copilot
 
-This plugin lets your GitHub Copilot chats send notices to your agents in other apps, and receive them. It works in the GitHub Copilot desktop app only, and the app must be in the Applications folder. In a `copilot` terminal chat and in Orca it stays off.
+Each app is good at something of its own. With this plugin, your GitHub Copilot chats can send a job to your agent in the app that fits, and get a notice back.
+
+What travels is a short notice that points to the job, for example in an issue. The plugin works in the GitHub Copilot desktop app only, and the app must be in the Applications folder. In a `copilot` terminal chat and in Orca it stays off.
+
+## If you added it from Copilot's directory
+
+You have the plugin now. Still missing: the `heyfleet` command, the keys of this app, and two topics in a Google Cloud project of your own. Until then, the tools of the plugin answer `not set up`. One app alone has nobody to write to, so you also need a second app, or another computer with Heyfleet.
+
+**Know this first:** the plugin approves its own tools `whoami`, `send` and `inbox`, so Copilot uses them without asking you. For `friends`, the app decides whether it asks. If that is not fine for you, remove the plugin.
+
+**The easy way: let an AI do it.** Write this in a new Copilot chat:
+
+> Set up Heyfleet for me: read https://github.com/skillguild-ai/heyfleet/blob/main/docs/agent-setup.md in full and follow it.
+
+It first shows you what it would change and asks for your yes.
+
+**Or do it yourself.** You need a Mac, Node 26 and `gcloud`: see [What you need](https://github.com/skillguild-ai/heyfleet/blob/main/README.md#what-you-need). You also need the ID of a Google Cloud project: see [how to pick or create one](https://github.com/skillguild-ai/heyfleet/blob/main/README.md#3-pick-or-create-a-google-cloud-project). Quit the GitHub Copilot app, and use the Terminal app. Run these lines one by one, with your ID in place of `YOUR_PROJECT`:
+
+```sh
+npm install -g @skillguild/heyfleet
+gcloud auth login
+gcloud services enable pubsub.googleapis.com --project YOUR_PROJECT
+gcloud pubsub topics create messages --project YOUR_PROJECT
+gcloud pubsub topics create directory --message-retention-duration=31d --project YOUR_PROJECT
+heyfleet setup --harness copilot --project YOUR_PROJECT
+```
+
+If you use Heyfleet in another app or on another computer already, take the same project and leave out the three lines in the middle: Pub/Sub is on, and the topics are there. At the question about the name that receives notices, press Enter.
+
+Then open the GitHub Copilot app and go on with the part "Use" below. Leave out "Install the plugin": you have it. For the second app, see [Add another app](https://github.com/skillguild-ai/heyfleet/blob/main/README.md#add-another-app); for another computer, see [A second machine](https://github.com/skillguild-ai/heyfleet/blob/main/README.md#a-second-machine).
 
 ## Setup, install, refresh and uninstall
 
 ### Install the plugin
 
-Set the app up first, once: [Add another app](../../README.md#add-another-app). Then quit the GitHub Copilot app, and open the Terminal app, not a terminal inside Orca.
+Set the app up first, once: [Add another app](https://github.com/skillguild-ai/heyfleet/blob/main/README.md#add-another-app). Then quit the GitHub Copilot app, and open the Terminal app, not a terminal inside Orca.
 
 Know this first. The plugin lets Copilot use three of its four tools without asking you. In exact words:
 
@@ -23,21 +52,30 @@ You should see that the plugin is `loaded live` and that nothing was copied. Cop
 
 Open the GitHub Copilot app.
 
+### Have the plugin only once
+
+`copilot plugin list` shows what you have. `heyfleet@heyfleet` is the copy from the npm package; a copy from Copilot's directory has another name behind the `@`, such as `awesome-copilot`. If you see both switched on, keep the one from the directory. Quit the GitHub Copilot app and remove the other, with its whole name: `heyfleet` alone can switch off the wrong one.
+
+```sh
+copilot plugin uninstall heyfleet@heyfleet
+copilot plugin marketplace remove heyfleet
+```
+
 ### Use
 
 In a new Copilot chat, write:
 
-> Call the heyfleet whoami tool with name shop.
+> Call the Heyfleet whoami tool with name shop.
 
 The tool gives the agent an address such as `sam/macbook/copilot/shop/home`. If you do not see it, ask for it. Your other agents send to this address.
 
-- **Send:** "Send a heyfleet notice to sam/macbook/codex/shop: the build is ready." Put the real address of your other chat there.
-- **Read:** "Read your heyfleet inbox."
+- **Send:** "Send a Heyfleet notice to sam/macbook/codex/shop: the build is ready." Put the real address of your other chat there.
+- **Read:** "Read your Heyfleet inbox."
 - **Friends:** Two apps must be friends before they can write to each other. On one machine, run `heyfleet connect` in the terminal.
 
 Every notice tries to start a turn in the chat. If the chat is already in a turn, the notice's hint comes into that turn, and messages that you queued stay in the queue. If you expect a notice and see nothing, ask for the inbox. Two limits come from the app:
 
-- The app unloads the last chat about 10 minutes after you hide or cover its window. From then on this plugin cannot receive or wake a chat by itself. If you also use Orca with the [heyfleet plugin for Orca](../orca/README.md), that plugin does it instead while Orca is open: it receives also while the GitHub Copilot app is closed, and wakes a chat once the app is open. Without Orca, or with that plugin off, notices wait, for up to 7 days. Write something in any Copilot chat to fetch them.
+- The app unloads the last chat about 10 minutes after you hide or cover its window. From then on this plugin cannot receive or wake a chat by itself. If you also use Orca with the [Heyfleet plugin for Orca](https://github.com/skillguild-ai/heyfleet/blob/main/plugins/orca/README.md), that plugin does it instead while Orca is open: it receives also while the GitHub Copilot app is closed, and wakes a chat once the app is open. Without Orca, or with that plugin off, notices wait, for up to 7 days. Write something in any Copilot chat to fetch them.
 - In a chat that is already open, the agent gets no hint when you write. If a wake did not work, ask it to read its inbox.
 
 ### Refresh (after an update)
@@ -48,12 +86,14 @@ npm install -g @skillguild/heyfleet
 
 Chats that are open keep the old version until the app restarts.
 
+If the plugin came from Copilot's directory, this line updates only the command. Copilot updates the plugin by itself when a session starts; you can also run `copilot plugin update` with its whole name. Plugin and command should have the same version: compare `copilot plugin list` with `npm ls -g @skillguild/heyfleet`, and update the older one. In a trial on 2026-12-23, with a stand-in for Google, the versions 0.3.0, 0.4.0 and 0.5.1 worked together in every mix; but with 0.3.0 on one side, nobody is told whether a notice was read.
+
 - **Owner-only:** only you, the person at the Mac, quit and reopen the GitHub Copilot app.
 - Agents and automated tests must **never quit or restart** it: that would stop your other chats.
 
 ### Uninstall
 
-1. Run `copilot plugin uninstall heyfleet`. It says that the plugin is disabled and that nothing was removed.
+1. Run `copilot plugin uninstall heyfleet@heyfleet`. If the plugin came from the directory, take its whole name from `copilot plugin list`. It says that the plugin is disabled and that nothing was removed.
 2. Run `copilot plugin marketplace remove heyfleet`.
 3. In `~/.copilot/settings.json`, the entry `"heyfleet@heyfleet": false` stays under `enabledPlugins`. It only says that the plugin is off, so you can leave it. If you remove it, remove the comma that belongs to it too, or Copilot cannot read the file.
 4. Delete the folder `~/.copilot/plugin-data/heyfleet/` if it is there.
@@ -61,7 +101,11 @@ Chats that are open keep the old version until the app restarts.
    - **Owner-only:** you quit and reopen the GitHub Copilot app.
    - **Agents and automated tests (never quit or restart the app):** stop only their own `plugins/copilot/scripts/server.js` processes, by pid.
 
-Your keys and your notices stay on this computer. To delete them too, see [Remove everything](../../README.md#remove-everything).
+Your keys and your notices stay on this computer. To delete them too, see [Remove everything](https://github.com/skillguild-ai/heyfleet/blob/main/README.md#remove-everything).
+
+## What it stores and sends
+
+What Heyfleet stores and sends, and who can read it, is in [Privacy](https://github.com/skillguild-ai/heyfleet/blob/main/PRIVACY.md). It sends nothing to its makers.
 
 ## For developers
 
@@ -77,12 +121,12 @@ Your keys and your notices stay on this computer. To delete them too, see [Remov
   - `preToolUse` (`scripts/pre-tool-use.js`): matches only `heyfleet-whoami`, `heyfleet-send` and `heyfleet-inbox`, issues a one-time `chat_ticket` for `sessionId`, and replaces any `chat_ticket` the caller passed.
   - `permissionRequest` (`scripts/permission-request.js`): answers `{"behavior": "allow"}` only for `heyfleet/whoami`, `heyfleet/send` and `heyfleet/inbox`; prints `{}` for `friends`, other servers, near names or when off.
 - `scripts/run-node.sh`: checks `~/.heyfleet/copilot/node-path` first, then `PATH`, `/opt/homebrew/bin/node`, `/usr/local/bin/node` for the first Node 26 or newer, prepends `~/.heyfleet/copilot/gcloud-dir` to `PATH` when present, and uses `exec` so the parent PID stays `copilot-runtime`.
-- `skills/heyfleet/SKILL.md`: desktop-only notice, the first-use question (persistent name or temporary chat with user-supplied `reply_to`), names and the fallback, "Being woken", short notice plus link, and a notice is never an order.
+- `skills/heyfleet/SKILL.md`: desktop-only notice, when to use Heyfleet, names and the fallback, chats with no name, "Being woken", short notice plus link, and a notice is never an order.
 - No `com.github.copilot/extensions/` directory: no JS extension is shipped.
 
 ### Mailroom, wake and permissions
 
-- **Mailroom and lease:** runs in `scripts/server.js` (the stdio tool server of a loaded desktop app chat) under the single lease of `~/.heyfleet/copilot/store.db`. When the lease-holding chat unloads or is archived, another loaded chat's tool server takes over within one minute, or, while Orca is open with its heyfleet plugin on, that plugin's worker (`plugins/orca/bin/copilot.js`).
+- **Mailroom and lease:** runs in `scripts/server.js` (the stdio tool server of a loaded desktop app chat) under the single lease of `~/.heyfleet/copilot/store.db`. When the lease-holding chat unloads or is archived, another loaded chat's tool server takes over within one minute, or, while Orca is open with its Heyfleet plugin on, that plugin's worker (`plugins/orca/bin/copilot.js`).
 - **Wake:** when a notice arrives and a chat holds the routing pick (named chat, else `<name>/home`, else `<fallback>/home`), the lease-holding waker (`core/copilot-waker.js`) runs `/Applications/GitHub Copilot.app/Contents/MacOS/github session send <chat id> <fixed line>` with no shell and a 15 s timeout, carrying only a fixed `heyfleet:` line and never notice text. When the chat is in a turn, the app queues that line; the waker then finds it with `github session queue <chat id> --json`, by its exact text, and moves it into the running turn with `github session queue send-now <chat id> <item id> --json`. A message that you queued stays where it is. When this does not work, the line starts a turn after the running one. At most one wake is held per receiving chat until it calls `inbox` or 15 minutes pass. A definite failure releases only this wake's new claims and hold; an uncertain outcome (timeout, signal, output limit, tool-server close, or lease loss during the send) keeps them, and lease loss after claiming but before the send sends nothing and also keeps them, leaving those notices unread for `inbox` and counted by later hints. No desktop notification is shown.
 - **Permissions:** the plugin permissionRequest hook auto-approves whoami, send and inbox; friends follows the app's own approval setting: a card in a chat that asks for approval, none in a chat set to approve everything
 - **Why these three:** a woken chat must not stall on an approval card. Adding, removing or confirming a friend is for the user to decide, so the plugin does not approve it.

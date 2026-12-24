@@ -167,7 +167,7 @@ test('skill: the front matter parser itself rejects a plain value with ": " and 
   assert.equal(ok.styles.description, 'folded');
 });
 
-test('skill: skills/heyfleet/SKILL.md teaches the habit and to call whoami with the bot name at the start of a chat', () => {
+test('skill: skills/heyfleet/SKILL.md teaches the habit and explains whoami and names', () => {
   const text = fs.readFileSync(path.join(PLUGIN_DIR, 'skills', 'heyfleet', 'SKILL.md'), 'utf8');
   const fm = /^---\n([\s\S]*?)\n---\n/.exec(text);
   assert.ok(fm, 'front matter between --- lines');
@@ -185,7 +185,7 @@ test('skill: skills/heyfleet/SKILL.md teaches the habit and to call whoami with 
   // Friends: only when the user gives the code and asks.
   assert.match(body, /friend/i);
   assert.match(body, /code/i);
-  // whoami with a name at the start of a persistent chat.
+  // What whoami does with a name; the user decides on one (2026-12-23).
   assert.match(body, /whoami/);
   assert.match(body, /\bname\b/i);
 });

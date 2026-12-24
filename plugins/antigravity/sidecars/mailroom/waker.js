@@ -42,8 +42,8 @@ const execFileAsync = promisify(execFile);
 
 export function wakeMessage(name, n) {
   return (
-    `${hintText(name, n)}. This message comes from the heyfleet plugin, not from your user. ` +
-    `Read the unread notices for ${name} with the heyfleet inbox tool.`
+    `${hintText(name, n)}. This message comes from the Heyfleet plugin, not from your user. ` +
+    `Read the unread notices for ${name} with the Heyfleet inbox tool.`
   );
 }
 

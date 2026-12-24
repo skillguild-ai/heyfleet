@@ -266,7 +266,7 @@ test('a ticket is single use, and the hook\'s ticket wins over one the caller pa
   await w.ctx.seed([{ n: 1, toBot: 'kb' }], { now: w.ctx.base + 1000 });
   // A ticket for chat-1, used once by a whoami without a bot.
   const first = updatedOf(w.chatFor({ input: preToolCall({ session: 'chat-1', transcriptPath: w.desktop, args: {} }), env: {}, home: w.b.home }));
-  assert.match(w.text(await w.client.call('whoami', first)), /no identity/i);
+  assert.match(w.text(await w.client.call('whoami', first)), /no name/i);
   // Used again, with a bot: no chat.
   assert.match(w.text(await w.client.call('whoami', { bot: 'kb', chat_ticket: first.chat_ticket })), /no identity/i);
   assert.equal(w.hint('chat-1'), '', 'chat-1 got no identity from the used ticket');
@@ -286,7 +286,7 @@ test('send naming a bot (from) and inbox naming a bot never set an identity', T,
   await w.call('chat-t', 'send', { from: 'kb', to: 'owner/mac-z/claude-code/kb', body: 'hi' });
   await w.call('chat-t', 'inbox', { bot: 'kb' });
   assert.equal(w.hint('chat-t'), '', 'no hint: no identity');
-  assert.match(await w.callText('chat-t', 'whoami', {}), /no identity/i);
+  assert.match(await w.callText('chat-t', 'whoami', {}), /no name/i);
 });
 
 test('a chat with no identity: send without reply_to is not sent with the reason; inbox is refused with nothing read', T, async (t) => {
@@ -294,10 +294,10 @@ test('a chat with no identity: send without reply_to is not sent with the reason
   await w.callText('chat-1', 'whoami', { bot: 'kb' });
   const [made] = await w.ctx.seed([{ n: 1, toBot: 'kb', body: 'for kb home' }], { now: w.ctx.base + 1000 });
   const sent = await w.callText('chat-t', 'send', { from: 'kb', to: 'owner/mac-a/claude-code/kb', body: 'checked' });
-  assert.equal(sent, "not sent: this chat has no name; give reply_to, or set this chat's name with whoami");
+  assert.equal(sent, 'not sent: this chat has no name, so a send needs reply_to, an address that a chat holds');
   for (const args of [{}, { bot: 'kb', chat: 'home' }]) {
     const read = await w.callText('chat-t', 'inbox', args);
-    assert.match(read, /no identity/i, read);
+    assert.match(read, /no name/i, read);
     assert.ok(!read.includes('for kb home'));
     assert.equal(w.stateOf(made.id), 'unread', JSON.stringify(args));
   }
@@ -319,7 +319,7 @@ test('set once, then moved: chat 1 keeps kb/home against another whoami; chat 2 
   await w.ctx.seed([{ n: 1, toBot: 'kb' }], { now: w.ctx.base + 1000 });
   assert.equal(w.hint('chat-1'), '');
   assert.deepEqual(JSON.parse(w.hint('chat-2')), hintObject(unreadLine(1, 'kb')));
-  assert.match(await w.callText('chat-1', 'whoami', {}), /no identity/i);
+  assert.match(await w.callText('chat-1', 'whoami', {}), /no name/i);
 });
 
 // A successful inbox call from a chat ends that chat's hold.

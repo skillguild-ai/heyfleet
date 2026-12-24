@@ -26,8 +26,8 @@ const FIFTEEN_MINUTES = 15 * MINUTE;
 const T = { timeout: 30_000 };
 
 const line = (bot, n) =>
-  `heyfleet: ${n} unread for ${bot}. This message comes from the heyfleet plugin, not from your user. ` +
-  `Read the notices for ${bot} with the heyfleet inbox tool.`;
+  `heyfleet: ${n} unread for ${bot}. This message comes from the Heyfleet plugin, not from your user. ` +
+  `Read the notices for ${bot} with the Heyfleet inbox tool.`;
 
 // ready(): records each call and answers `answer` (a value, or a function).
 function readyRecorder(answer) {

@@ -477,7 +477,7 @@ test('startToolServer routes unknown names to main/home by default and for an in
 
 test('send refusal from a chat with no identity and no reply_to reads the exact message (createTools and MCP)', T, async (t) => {
   const { issueTicket } = await chats();
-  const WANT_REASON = "this chat has no name; give reply_to, or set this chat's name with whoami";
+  const WANT_REASON = 'this chat has no name, so a send needs reply_to, an address that a chat holds';
   const WANT_TEXT = `not sent: ${WANT_REASON}`;
 
   const ctx = makeTools(t);
@@ -529,20 +529,18 @@ test('send refuses invalid from, to, and reply_to with "name" words (never "bot"
   assert.equal(badReply.text, 'not sent: reply_to must be person/machine/harness/name, optionally /chat');
 });
 
-test('inbox and whoami from a chat with no identity say how to set a name with whoami', T, async (t) => {
+test('inbox and whoami from a chat with no identity say that it has no name, in words without "bot"', T, async (t) => {
   const ctx = makeTools(t);
   for (const c of [{ chat: C1 }, { chat: null }]) {
     const who = await ctx.tools.whoami({}, c);
     assert.equal(who.status, 'ok');
     assert.equal(who.identity, null);
-    assert.match(who.text, /whoami/, `whoami mentions whoami: ${who.text}`);
     assert.match(who.text, /\bname\b/i, `whoami mentions name: ${who.text}`);
     assert.doesNotMatch(who.text, FORBIDDEN_BOT_WORDS, `whoami avoids bot words: ${who.text}`);
 
     const inb = await ctx.tools.inbox({}, c);
     assert.equal(inb.status, 'no-identity');
     assert.deepEqual(inb.notices, []);
-    assert.match(inb.text, /whoami/, `inbox mentions whoami: ${inb.text}`);
     assert.match(inb.text, /\bname\b/i, `inbox mentions name: ${inb.text}`);
     assert.doesNotMatch(inb.text, FORBIDDEN_BOT_WORDS, `inbox avoids bot words: ${inb.text}`);
   }
