@@ -1,6 +1,6 @@
 Each numbered step is one pull request with one review. In each, the tests come first, from another author than the code, and are seen to fail for the expected reason. Each step that touches `core/` runs `npm run build` and `npm run spec:validate`. Each step corrects `PRIVACY.md` for what it makes true.
 
-Order: steps 1, 2 and 3 can run side by side, but task 2.4 waits for the results of step 1, so step 2 merges after it. Step 4 needs step 2. Step 5 needs steps 2, 3 and 4. Step 6 needs step 4 and can run beside step 5. Step 7 comes last. Main can be released after each merge: until step 5 no agent is told to start a job, no app says that it takes jobs, and `heyfleet connect` asks nothing new.
+Order: steps 1, 2 and 3 can run side by side. Step 2 takes the numbers of design.md as constants in one place (`core/limits.js`); step 1 is done before a release and corrects them if it must. Step 4 needs step 2. Step 5 needs steps 2, 3 and 4. Step 6 needs step 4 and can run beside step 5. Step 7 comes last. Main can be released after each merge: until step 5 no agent is told to start a job, no app says that it takes jobs, and `heyfleet connect` asks nothing new.
 
 ## 1. Try the limits in the live apps (no product code)
 
@@ -10,12 +10,12 @@ Order: steps 1, 2 and 3 can run side by side, but task 2.4 waits for the results
 
 ## 2. Long texts, one message at a time
 
-- [ ] 2.1 Tests: the scenarios of "Plain, short text only" for a notice, "Heyfleet's lines stand above the text" for a notice, a later part and Orca mail, "One message at a time, long ones in parts" without the list of open jobs, and "A card says what its side takes", with Chinese text and characters of 4 bytes
-- [ ] 2.2 `takes` on the card with the word `long`, its column in `cards`, and its place in the record of the last published card
-- [ ] 2.3 The limit by friend in `send`, with its two refusals, and 20,000 on the receiving side; the new limit in the tool descriptions, the five skills and the README
-- [ ] 2.4 `inbox` with one message, `id` and `part`, the lines above the text, also in Orca's mail, each first line with `[heyfleet notice` or `[heyfleet report` as now; the quoting of each part with the pattern that is there (`FIRST_LINE`); the numbers from step 1
-- [ ] 2.5 What an answer left unread is announced again after 5 minutes, in Claude Code, Codex, Antigravity and Copilot
-- [ ] 2.6 Run the published 0.5.2 against the new card and against a store of this version
+- [x] 2.1 Tests: the scenarios of "Plain, short text only" for a notice, "Heyfleet's lines stand above the text" for a notice, a later part and Orca mail, "One message at a time, long ones in parts" without the list of open jobs, and "A card says what its side takes", with Chinese text and characters of 4 bytes
+- [x] 2.2 `takes` on the card with the word `long`, its column in `cards`, and its place in the record of the last published card
+- [x] 2.3 The limit by friend in `send`, with its two refusals, and 20,000 on the receiving side; the new limit in the tool descriptions, the five skills and the README
+- [x] 2.4 `inbox` with one message, `id` and `part`, the lines above the text, also in Orca's mail, each first line with `[heyfleet notice` or `[heyfleet report` as now; the quoting of each part with the pattern that is there (`FIRST_LINE`); the numbers from step 1
+- [x] 2.5 What an answer left unread is announced again after 5 minutes, in Claude Code, Codex, Antigravity and Copilot
+- [x] 2.6 Run the published 0.5.2 against the new card and against a store of this version
 
 ## 3. The permission
 

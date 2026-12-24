@@ -31,7 +31,8 @@ CREATE TABLE IF NOT EXISTS cards (
   id TEXT PRIMARY KEY,
   created INTEGER,
   expires INTEGER,
-  data BLOB
+  data BLOB,
+  takes TEXT
 );
 CREATE TABLE IF NOT EXISTS pending (
   message_id TEXT PRIMARY KEY,
@@ -176,6 +177,9 @@ const ADDED_COLUMNS = {
   friends: [
     ['address', 'TEXT'],
     ['reports_reading', 'INTEGER NOT NULL DEFAULT 0'],
+  ],
+  cards: [
+    ['takes', 'TEXT'],
   ],
   refused: [
     ['reason', 'TEXT'],

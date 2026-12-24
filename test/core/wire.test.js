@@ -31,7 +31,7 @@ const FORMAT = { code: 'HEYFLEET_FORMAT' };
 const UTF8 = { code: 'HEYFLEET_UTF8' };
 const LIFETIME = { code: 'HEYFLEET_LIFETIME' };
 const TEXT = { code: 'HEYFLEET_TEXT' };
-const TOO_LONG = { code: 'HEYFLEET_TEXT', message: 'too long: put it in an issue and send the link' };
+const TOO_LONG = { code: 'HEYFLEET_TEXT', message: 'too long: a text has at most 20,000 characters. Put it where both sides can open it and send the link.' };
 
 const DAY = 86_400_000;
 const CARD_MAX = 2_592_000_000; // 30 days
@@ -562,18 +562,18 @@ test('encodeSigned refuses a notice body that is not already clean', () => {
   }
 });
 
-test('encodeSigned takes a 500-code-point body and refuses 501 with the exact message', () => {
+test('encodeSigned takes a 20,000-code-point body and refuses 20,001 with the exact message', () => {
   const ok = msg('notice');
-  ok.payload.body = '😀'.repeat(250) + 'a'.repeat(250); // 500 code points, 750 UTF-16 units
+  ok.payload.body = '😀'.repeat(10_000) + 'a'.repeat(10_000); // 20,000 code points, 30,000 UTF-16 units
   assert.equal(hex(encodeSigned(ok)), hex(assemble(ok)));
   const allEmoji = msg('notice');
-  allEmoji.payload.body = '😀'.repeat(500);
+  allEmoji.payload.body = '😀'.repeat(20_000);
   assert.equal(hex(encodeSigned(allEmoji)), hex(assemble(allEmoji)));
   const long = msg('notice');
-  long.payload.body = '😀'.repeat(501);
+  long.payload.body = '😀'.repeat(20_001);
   assert.throws(() => encodeSigned(long), TOO_LONG);
   const longAscii = msg('notice');
-  longAscii.payload.body = 'a'.repeat(501);
+  longAscii.payload.body = 'a'.repeat(20_001);
   assert.throws(() => encodeSigned(longAscii), TOO_LONG);
 });
 
@@ -780,14 +780,14 @@ test('a reply-to of 4 or 5 parts, each at the edges of [a-z0-9-]{1,32}, encodes 
   }
 });
 
-test('a notice body of 500 code points still fits beside the longest to chat and reply-to', () => {
+test('a notice body of 20,000 code points still fits beside the longest to chat and reply-to', () => {
   const long = 'z9-'.repeat(10) + 'ab';
   const m = msg('notice');
   m.payload.toChat = long;
   m.payload.replyTo = `${long}/${long}/${long}/${long}/${long}`;
-  m.payload.body = '😀'.repeat(500);
+  m.payload.body = '😀'.repeat(20_000);
   sameBytes(encodeSigned(m), assemble(m), 'm');
-  m.payload.body = '😀'.repeat(501);
+  m.payload.body = '😀'.repeat(20_001);
   assert.throws(() => encodeSigned(m), TOO_LONG);
 });
 

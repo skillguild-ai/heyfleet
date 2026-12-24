@@ -20,22 +20,35 @@
 //
 // A report of heyfleet itself (core/sent.js) is current while it is unread and
 // unexpired; it has no friend behind it.
+//
+// An answer of `inbox` gives one notice (2026-12-24). A chat that reads it and
+// starts to work would never hear of the others, because one hint claimed them
+// all. So noteLeft keeps what an answer left unread, and announceAgain gives
+// their claims back ANNOUNCE_AGAIN_MS later: then the app's own hint or wake
+// tells of them as of new ones. Not at once, because the wakers look every
+// second and would wake a chat that is about to call `inbox` again. The note
+// goes with the claims, and only another answer of `inbox` writes a new one, so
+// a chat that reads nothing more is told once more and not again and again.
 
 import { inTransaction } from './store.js';
 import { chatIdentity, ROUTE_SQL, currentFallback } from './chats.js';
 import { idFromText } from './friends.js';
 import { enqueue } from './outbox.js';
 
+export const ANNOUNCE_AGAIN_MS = 5 * 60 * 1000;
+const LEFT = 'left-unread:'; // + the chat's id, in `state`
+const LEFT_END = 'left-unread;'; // the first key after all of them
+
 // Current notices routed to the chat :chat (docs/design.md "Chat identity,
 // routing and reply-to"): the routing is worked out again in each query, so a
 // chat that sets its identity later gets the notices still unread for it, and
 // the chat they were routed to before no longer does. A row from before chat
 // names (to_chat NULL) routes as if no chat was named.
-const CURRENT = `m.state = 'unread' AND m.expires > :now
-  AND (m.kind = 'report' OR (m.kind = 'notice'
+const FOR_CHAT = `(m.kind = 'report' OR (m.kind = 'notice'
     AND EXISTS (SELECT 1 FROM friends f WHERE f.id = m.from_id AND f.state = 'friend'
                 AND (f.removed_at IS NULL OR m.created > f.removed_at))))
   AND ${ROUTE_SQL.replaceAll("m.to_chat <> ''", "COALESCE(m.to_chat, '') <> ''")} = :chat`;
+const CURRENT = `m.state = 'unread' AND m.expires > :now AND ${FOR_CHAT}`;
 
 function needText(value, name) {
   if (typeof value !== 'string' || value === '') throw new TypeError(`${name} must be a non-empty string`);
@@ -46,26 +59,37 @@ export function hintText(bot, n) {
   return `heyfleet: ${n} unread for ${bot}`;
 }
 
+const noticeOf = (row) => ({
+  messageId: row.message_id,
+  ...(row.kind === 'report' ? { report: true } : {}),
+  from: row.from_id,
+  fromBot: row.from_bot,
+  fromAddress: row.from_address ?? null,
+  toBot: row.to_bot,
+  toChat: row.to_chat ?? '',
+  replyTo: row.reply_to ?? null,
+  fyi: row.wake === 0, // the column has the wire's byte (wire.js, "notice")
+  body: row.body,
+  created: row.created,
+  expires: row.expires,
+  account: row.account,
+  accountOutcome: row.outcome,
+});
+
 function current(store, { chat, fallback, now }) {
-  const rows = store.db
+  return store.db
     .prepare(`SELECT * FROM messages m WHERE ${CURRENT} ORDER BY m.created, m.message_id`)
-    .all({ chat, fallback, now });
-  return rows.map((row) => ({
-    messageId: row.message_id,
-    ...(row.kind === 'report' ? { report: true } : {}),
-    from: row.from_id,
-    fromBot: row.from_bot,
-    fromAddress: row.from_address ?? null,
-    toBot: row.to_bot,
-    toChat: row.to_chat ?? '',
-    replyTo: row.reply_to ?? null,
-    fyi: row.wake === 0, // the column has the wire's byte (wire.js, "notice")
-    body: row.body,
-    created: row.created,
-    expires: row.expires,
-    account: row.account,
-    accountOutcome: row.outcome,
-  }));
+    .all({ chat, fallback, now })
+    .map(noticeOf);
+}
+
+// One notice by its id, for the chat that the routing picks now: unread, or read
+// before, then also after its lifetime. Not one that expired unread.
+function byId(store, { chat, fallback, now, id }) {
+  const row = store.db
+    .prepare(`SELECT * FROM messages m WHERE m.message_id = :id AND (m.state = 'read' OR m.expires > :now) AND ${FOR_CHAT}`)
+    .get({ chat, fallback, now, id });
+  return row ? noticeOf(row) : null;
 }
 
 // The current notices routed to chat, oldest first; [] for a chat with no identity.
@@ -76,8 +100,8 @@ export function listUnread(store, { chat, fallback, now = Date.now() } = {}) {
 }
 
 // The claim is one statement: each (message, chat) pair is inserted once, so
-// a notice is announced at most once per chat. A chat with no identity
-// claims nothing.
+// a notice is announced at most once per chat, until announceAgain gives the
+// claim back. A chat with no identity claims nothing.
 export function claimAnnouncements(store, { chat, fallback, now, clock = Date.now } = {}) {
   needText(chat, 'chat');
   return inTransaction(store, () => {
@@ -146,16 +170,53 @@ export function markRead(store, messageIds, { now = Date.now() } = {}) {
   });
 }
 
-// Read and marked in one transaction (BEGIN IMMEDIATE), so two chats reading
-// at once never both get the same notice, and the routing is the one at the
-// time of the read. null, with nothing read, for a chat with no identity.
-export function readInbox(store, { chat, fallback, now, clock = Date.now } = {}) {
+// The oldest unread notice, or the one with this id, and the ids of those still
+// unread after it. Read and marked in one transaction (BEGIN IMMEDIATE), so two
+// chats reading at once never both get the same notice, and the routing is the
+// one at the time of the read. A long text counts as read with its first part.
+// null, with nothing read, for a chat with no identity.
+export function readInbox(store, { chat, fallback, now, clock = Date.now, id, part = 1 } = {}) {
   needText(chat, 'chat');
   return inTransaction(store, () => {
     if (!chatIdentity(store, chat)) return null;
     now ??= clock();
-    const notices = current(store, { chat, fallback: currentFallback(fallback), now });
-    markRead(store, notices.map((notice) => notice.messageId), { now });
-    return notices;
+    const at = { chat, fallback: currentFallback(fallback), now };
+    const notice = id === undefined ? (current(store, at)[0] ?? null) : byId(store, { ...at, id });
+    if (notice && part === 1) markRead(store, [notice.messageId], { now });
+    return { notice, left: current(store, at).map((other) => other.messageId) };
+  });
+}
+
+// What an answer of `inbox` left unread, in the transaction of that answer.
+export function noteLeft(store, { chat, left, now = Date.now() }) {
+  if (left.length > 0) store.setState(LEFT + chat, JSON.stringify({ at: now, left }));
+  else store.db.prepare('DELETE FROM state WHERE key = ?').run(LEFT + chat);
+}
+
+// The notes that are old enough. A clock that was set back does not hold one up.
+function dueNotes(store, now) {
+  return store.db
+    .prepare('SELECT key, value FROM state WHERE key >= ? AND key < ?')
+    .all(LEFT, LEFT_END)
+    .map(({ key, value }) => ({ key, ...JSON.parse(value) }))
+    .filter(({ at }) => Math.abs(now - at) >= ANNOUNCE_AGAIN_MS);
+}
+
+export const againDue = (store, now) => dueNotes(store, now).length > 0;
+
+// Gives back the claims of what each due note names: the rows in `announced`,
+// and the chat's own in `attempts`, without which no app tries a wake again.
+export function announceAgain(store, { now = Date.now() } = {}) {
+  return inTransaction(store, () => {
+    const notes = dueNotes(store, now);
+    for (const { key, left } of notes) {
+      const chat = key.slice(LEFT.length);
+      for (const table of ['announced', 'attempts']) {
+        const drop = store.db.prepare(`DELETE FROM ${table} WHERE message_id = ? AND chat_id = ?`);
+        for (const id of left) drop.run(id, chat);
+      }
+      store.db.prepare('DELETE FROM state WHERE key = ?').run(key);
+    }
+    return notes.length;
   });
 }

@@ -28,7 +28,8 @@ import assert from 'node:assert/strict';
 import path from 'node:path';
 import { wakeDue, startWaker } from '../../../plugins/orca/lib/waker.js';
 import { setChat, chatIdentity } from '../../../core/chats.js';
-import { attemptCount, readInbox } from '../../../core/notices.js';
+import { attemptCount } from '../../../core/notices.js';
+import { readAll } from '../../core/helpers/read-all.js';
 import { openStore } from '../../../core/store.js';
 import { Lease } from '../../../core/lease.js';
 import { scratch, waitFor } from '../../core/helpers/procs.js';
@@ -221,7 +222,7 @@ for (const [name, answer] of ANSWERS.slice(0, 3)) {
     assert.deepEqual(result.map((r) => [r.messageId, r.outcome]).sort(), rest.map((m) => [m.id, 'delivered']).sort());
     for (const m of rest) assert.equal(messageState(w.store, m.id), 'read');
     const chat = inFlight.body.startsWith('kb') ? 'orca-home:kb' : 'orca-home:ops';
-    assert.deepEqual(readInbox(w.store, { chat, now: NOW + 2000 }).map((n) => n.messageId), [inFlight.id]);
+    assert.deepEqual(readAll(w.store, { chat, now: NOW + 2000 }).map((n) => n.messageId), [inFlight.id]);
   });
 }
 

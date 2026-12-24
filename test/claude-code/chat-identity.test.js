@@ -351,6 +351,8 @@ test('kb/home and kb/review both held: a notice for kb or kb/nobody tells only k
   assert.ok(rev.length > 0);
   await textAs(ctx, srv, 'chat-home', 'inbox', {});
   assert.equal(db.stateOf(forKb), 'read');
+  assert.equal(db.stateOf(forNobody), 'unread', 'one in each answer (2026-12-24)');
+  await textAs(ctx, srv, 'chat-home', 'inbox', {});
   assert.equal(db.stateOf(forNobody), 'read');
 });
 

@@ -14,11 +14,12 @@ process.env.TZ = 'UTC'; // the inbox wrapper prints the local time
 
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { createTools, wrapNotice } from '../../core/tools.js';
+import { createTools } from '../../core/tools.js';
 import { setChat } from '../../core/chats.js';
 import { listUnread } from '../../core/notices.js';
 import { receiveBatch } from '../../core/receive.js';
 import { waitFor } from './helpers/procs.js';
+import { inboxAll } from './helpers/read-all.js';
 import { A, B, C, NOW, ACCOUNT_A, SUBSCRIPTION, certs, notice, setup, otherConnection, fakePubSub } from './helpers/messages.js';
 import { befriendOn, codeOf, fakeHolder, notices as noticeRows } from './helpers/peers.js';
 import { PROBLEM, writeKey, removeKey } from './helpers/login-issue173.js';
@@ -83,20 +84,26 @@ test('send with retry, and a send during which the login fails, say it too', T, 
   assert.equal(noticeRows(w.store).length, 1, 'not sent twice');
 });
 
-test('inbox with notices: the sentence first, an empty line, then the notices as ever; they are read', T, async (t) => {
-  const w = home(t);
-  setChat(w.store, { chat: CHAT, bot: 'kb', now: NOW });
-  w.holder.stop();
-  assert.equal(w.lease.tryAcquire(), true);
-  const batch = [1, 2].map((n) => notice({ n, body: `build ${n} is green` }).pulled);
-  await receiveBatch({ lease: w.lease, pubsub: fakePubSub(), subscription: SUBSCRIPTION, identity: A, batch, now: NOW, certs });
-  w.fail();
-  const out = await w.tools.inbox({}, { chat: CHAT });
-  assert.equal(out.status, 'ok');
+test('inbox with notices: in each answer the sentence first, an empty line, then the notice as ever; they are read', T, async (t) => {
+  // Twice the same two notices: read while the login works, and while it fails.
+  const answers = async (failing) => {
+    const w = home(t);
+    setChat(w.store, { chat: CHAT, bot: 'kb', now: NOW });
+    w.holder.stop();
+    assert.equal(w.lease.tryAcquire(), true);
+    const batch = [1, 2].map((n) => notice({ n, body: `build ${n} is green` }).pulled);
+    await receiveBatch({ lease: w.lease, pubsub: fakePubSub(), subscription: SUBSCRIPTION, identity: A, batch, now: NOW, certs });
+    if (failing) w.fail();
+    const out = await inboxAll(w.tools, { chat: CHAT });
+    assert.deepEqual(listUnread(w.store, { chat: CHAT, now: NOW }), []);
+    return out;
+  };
+  const usual = await answers(false);
+  assert.ok(usual.texts.every((text) => text.startsWith('[heyfleet notice — ')), 'set-up: as ever');
+  const out = await answers(true);
   assert.deepEqual(out.notices.map((n) => n.body), ['build 1 is green', 'build 2 is green']);
-  assert.equal(out.text, `${PROBLEM}\n\n${out.notices.map((n) => wrapNotice(n, 'kb')).join('\n\n')}`);
+  assert.deepEqual(out.texts, usual.texts.map((text) => `${PROBLEM}\n\n${text}`));
   assert.ok(!JSON.stringify(out.notices).includes('gcloud'), 'the notices themselves are untouched');
-  assert.deepEqual(listUnread(w.store, { chat: CHAT, now: NOW }), []);
 });
 
 test('inbox without notices, from a chat with no identity, and from no known chat: the sentence, an empty line, the usual text', T, async (t) => {

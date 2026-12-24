@@ -26,7 +26,8 @@ import { createTools } from '../../core/tools.js';
 import { getFriend, isFriend, removeFriend, idText } from '../../core/friends.js';
 import { setChat } from '../../core/chats.js';
 import * as receive from '../../core/receive.js';
-import { listUnread, readInbox } from '../../core/notices.js';
+import { listUnread } from '../../core/notices.js';
+import { readAll } from './helpers/read-all.js';
 import { repoRoot } from './helpers/procs.js';
 import {
   A, B, C, T0, MINUTE, HOUR,
@@ -438,7 +439,7 @@ test('after add with expired card and drain, notice arriving before B\'s new car
 
   const unread = listUnread(ctx.store, { chat: CHAT, now: T0 + 6000 });
   assert.deepEqual(unread.map((n) => n.messageId), [fromB.idHex], 'promoted notice appears in listUnread');
-  const inbox = readInbox(ctx.store, { chat: CHAT, now: T0 + 6000 });
+  const inbox = readAll(ctx.store, { chat: CHAT, now: T0 + 6000 });
   assert.deepEqual(inbox.map((n) => n.messageId), [fromB.idHex], 'promoted notice returned by readInbox');
   assert.equal(inbox[0].body, 'hello before my new card arrived');
 });

@@ -8,6 +8,8 @@
 // - the directory, read again and again (core/directory.js readDirectory);
 // - the card refresh (startCardRefresh), recording each card it publishes as
 //   setup does (recordPublishedCard), so setup and doctor see it;
+// - the claims of what an answer of `inbox` left unread, given back 5 minutes
+//   later (core/notices.js announceAgain), so that the chat is told again;
 // - the outbox drain (core/outbox.js runOutbox, with core/publisher.js), at
 //   once on kick(), when polling sees a new pending row, and over every
 //   pending row each retryMs, so deferred rows are tried again.
@@ -36,6 +38,7 @@ import { readDirectory, startCardRefresh, cardKeys } from './directory.js';
 import { friendCode } from './friend-code.js';
 import { resolveIdentity } from './identity.js';
 import { runOutbox } from './outbox.js';
+import { againDue, announceAgain } from './notices.js';
 import { createPublisher } from './publisher.js';
 import { backoffMs, MESSAGES_TOPIC, DIRECTORY_TOPIC, requireTopics } from './pubsub.js';
 
@@ -241,6 +244,8 @@ export function startMailroom({
       }
       let pending = 0;
       try {
+        const now = clock();
+        if (againDue(store, now)) lease.commit((s) => announceAgain(s, { now }));
         pending = newest.get().seq ?? 0;
         // Intervals run on real elapsed time; `clock` is for message times.
         const due = performance.now() - lastFull >= retryMs;

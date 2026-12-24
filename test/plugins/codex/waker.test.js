@@ -33,7 +33,8 @@ import path from 'node:path';
 import { wakeMessage, wakeDue, startWaker, codexQueue, isBundledCodex } from '../../../plugins/codex/scripts/waker.js';
 import { hintFor } from '../../../plugins/codex/scripts/hint.js';
 import { scratch, waitFor, sleep } from '../../core/helpers/procs.js';
-import { attemptCount, markRead, readInbox } from '../../../core/notices.js';
+import { attemptCount, markRead } from '../../../core/notices.js';
+import { readAll } from '../../core/helpers/read-all.js';
 import { removeFriend } from '../../../core/friends.js';
 import { C, T0, MINUTE, HOUR } from '../../core/helpers/messages.js';
 import { codexStore, transcript, hookInput, hintObject, setIdentity, queueRecorder, unreadLine, scriptsDir } from './helpers.js';
@@ -245,8 +246,8 @@ test('a new chat taking kx/home gets its own wake for a notice the fallback\'s c
   assert.deepEqual(q.calls.map(([chat]) => chat), ['chat-fallback', 'chat-kx']);
   assertWakeText(q.calls[1][1], 1, 'kx', ['for kx only']);
 
-  assert.deepEqual(readInbox(w.ctx.store, { chat: 'chat-fallback', now: NOW + 2000 }), [], 'the fallback\'s chat no longer reads it');
-  assert.deepEqual(readInbox(w.ctx.store, { chat: 'chat-kx', now: NOW + 2000 }).map((x) => x.messageId), [made.id]);
+  assert.deepEqual(readAll(w.ctx.store, { chat: 'chat-fallback', now: NOW + 2000 }), [], 'the fallback\'s chat no longer reads it');
+  assert.deepEqual(readAll(w.ctx.store, { chat: 'chat-kx', now: NOW + 2000 }).map((x) => x.messageId), [made.id]);
 });
 
 // Spec scenario "No fallback chat either".
@@ -290,7 +291,7 @@ test('a notice for information wakes its chat like any other, once, and leaves t
   assert.equal(w.hint('chat-1', NOW + 1000), '', 'told by the wake: no hint');
   for (const later of [2000, BIG_HOLD, HOUR / 2]) assert.deepEqual(await w.wake(q.queue, { now: NOW + later }), [], `not again ${later} ms later`);
   assert.equal(q.calls.length, 1);
-  assert.deepEqual(readInbox(w.ctx.store, { chat: 'chat-1', now: NOW + HOUR / 2 }).map((n) => n.messageId), [made.id], 'unread until the chat reads it');
+  assert.deepEqual(readAll(w.ctx.store, { chat: 'chat-1', now: NOW + HOUR / 2 }).map((n) => n.messageId), [made.id], 'unread until the chat reads it');
 });
 
 test('notices for information and another one that wait for a chat come with one wake that counts them all', async (t) => {
@@ -421,7 +422,7 @@ test("an 'unknown' outcome keeps the chat's claims and hold, logs one line; the 
   await w.ctx.seed([{ n: 2, toBot: 'kb', wake: true }], { now: NOW + 1500 });
   const q = queueRecorder(true);
   assert.deepEqual(await w.wake(q.queue, { now: NOW + 2000, holdMs: BIG_HOLD }), [], 'the hold is kept');
-  assert.deepEqual(readInbox(w.ctx.store, { chat: 'chat-1', now: NOW + 3000 }).map((x) => x.body), ['the body of notice 1', 'notice 2 body']);
+  assert.deepEqual(readAll(w.ctx.store, { chat: 'chat-1', now: NOW + 3000 }).map((x) => x.body), ['the body of notice 1', 'notice 2 body']);
 });
 
 // ------------------------------------------------------------ startWaker

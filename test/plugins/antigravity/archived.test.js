@@ -22,7 +22,8 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import path from 'node:path';
-import { readInbox, attemptCount } from '../../../core/notices.js';
+import { attemptCount } from '../../../core/notices.js';
+import { readAll } from '../../core/helpers/read-all.js';
 import { scratch } from '../../core/helpers/procs.js';
 import { T0, MINUTE } from '../../core/helpers/messages.js';
 import {
@@ -176,7 +177,7 @@ test('wakeDue does not wake an archived chat: no send, gone result, one attempt,
     hintEnvelope(unreadLine(1, 'kb')),
   );
   assert.deepEqual(
-    readInbox(w.ctx.store, { chat: 'conv-archived', now: NOW + 3000 }).map((x) => x.messageId),
+    readAll(w.ctx.store, { chat: 'conv-archived', now: NOW + 3000 }).map((x) => x.messageId),
     [made.id],
   );
 });
@@ -204,7 +205,7 @@ for (const [label, annotations] of [['no archived key', NOT_ARCHIVED], ['annotat
     assert.ok(send.calls[0][1].startsWith(unreadLine(1, 'kb')), `fixed hint: ${send.calls[0][1]}`);
     assert.ok(!send.calls[0][1].includes('OPEN-BODY-70'), 'no notice body in the wake');
     // The woken notice is still unread for inbox.
-    assert.deepEqual(readInbox(w.ctx.store, { chat: 'conv-open', now: NOW + 100 }).map((x) => x.messageId), [made.id]);
+    assert.deepEqual(readAll(w.ctx.store, { chat: 'conv-open', now: NOW + 100 }).map((x) => x.messageId), [made.id]);
   });
 }
 
@@ -235,6 +236,6 @@ test('in one round an archived chat gets no wake while an unarchived control cha
   assert.deepEqual(send.calls.map(([chat]) => chat), ['conv-control'], 'only the control chat is sent to');
   assert.equal(attemptCount(w.ctx.store, { messageId: mKb.id, chat: 'conv-archived', channel: CHANNEL }), 1);
   assert.equal(announcedFor(w.ctx.store, 'conv-archived'), 0, 'no claim held for the archived chat');
-  assert.deepEqual(readInbox(w.ctx.store, { chat: 'conv-archived', now: NOW + 100 }).map((x) => x.messageId), [mKb.id]);
-  assert.deepEqual(readInbox(w.ctx.store, { chat: 'conv-control', now: NOW + 100 }).map((x) => x.messageId), [mQa.id]);
+  assert.deepEqual(readAll(w.ctx.store, { chat: 'conv-archived', now: NOW + 100 }).map((x) => x.messageId), [mKb.id]);
+  assert.deepEqual(readAll(w.ctx.store, { chat: 'conv-control', now: NOW + 100 }).map((x) => x.messageId), [mQa.id]);
 });
