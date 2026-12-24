@@ -3,7 +3,7 @@
   "execution": "trusted-worker",
   "id": "heyfleet",
   "name": "Heyfleet",
-  "version": "0.5.1",
+  "version": "0.5.2",
   "description": "Your AI agents in different apps, finally talking to each other. A bot in Orca can ask Codex to check a page in its browser, and hears back when it's done. No copying between windows, no server to run, encrypted on the way. Uses your own Google Cloud project.",
   "homepage": "https://github.com/skillguild-ai/heyfleet",
   "repository": "https://github.com/skillguild-ai/heyfleet",
