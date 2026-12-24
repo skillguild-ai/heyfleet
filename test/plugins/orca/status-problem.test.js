@@ -42,10 +42,12 @@ const LOGIN = { state: 'login', problem: PROBLEM };
 
 const refusal = (sub) => new PubSubError('PERMISSION_DENIED', `pull ${sub}: HTTP 403 PERMISSION_DENIED`, 403);
 
-function setUpHome(t) {
+// leaseHeld: another process holds the lease of the store, for the whole test.
+function setUpHome(t, { leaseHeld = false } = {}) {
   const s = scratch(t, 'orca-problem-');
   const home = path.join(s.dir, 'home');
-  orcaStore(s, home, { base: Date.now() - MINUTE, identity: true }).lease.release();
+  const { lease } = orcaStore(s, home, { base: Date.now() - MINUTE, identity: true });
+  if (!leaseHeld) lease.release();
   return { s, home, google: googleForA() };
 }
 
@@ -53,8 +55,8 @@ function setUpHome(t) {
 // subscription, or nothing. noToken(sub, n): whether gcloud gives no token for
 // it, so that nothing goes to Google. Of each inbox pull `pulls` keeps the time and
 // whether Google answered it.
-async function start(t, { pull = () => {}, noToken = () => false, stuckMs }) {
-  const w = setUpHome(t);
+async function start(t, { pull = () => {}, noToken = () => false, stuckMs, leaseHeld }) {
+  const w = setUpHome(t, { leaseHeld });
   const counts = new Map();
   Object.assign(w, { shown: [], times: [], pulls: [] });
   const client = w.google.client('orca', {
@@ -117,6 +119,24 @@ describe('a mailroom that runs and cannot work', { concurrency: true }, () => {
     fs.writeFileSync(file, good);
     await w.shows(3, 'the end of the problem');
     assert.deepEqual(w.shown.slice(2), [WELL]);
+  });
+
+  // It never pulls, so no answered pull can end the problem.
+  test('a mailroom that waits because another process holds the lease: damaged settings are a problem for as long as they last, and then all is well', T, async (t) => {
+    const w = await start(t, { stuckMs: 300, leaseHeld: true });
+    await sleep(600); // an absence: to wait for the lease is no problem
+    assert.deepEqual(w.shown, [WELL]);
+    const file = path.join(orcaDir(w.home), 'config.json');
+    const good = fs.readFileSync(file, 'utf8');
+    fs.writeFileSync(file, good.slice(0, -5));
+    await w.shows(2, 'the problem');
+    await sleep(600); // an absence: 30 looks
+    assert.deepEqual(w.shown, [WELL, STUCK]);
+    fs.writeFileSync(file, good);
+    await w.shows(3, 'the end of the problem');
+    await sleep(600);
+    assert.deepEqual(w.shown, [WELL, STUCK, WELL]);
+    assert.equal(w.pulls.length, 0, 'set-up: it never had the lease');
   });
 
   test('a login that failed is no problem of this kind, also when Google refused a pull before', T, async (t) => {

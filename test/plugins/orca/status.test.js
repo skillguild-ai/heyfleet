@@ -1,5 +1,7 @@
 // Tests of what Orca's status bar item says: plugins/orca/lib/status.js
-// startStatus({ store, show, everyMs, noticeMs, clock, stuck }) -> { look(), stop() }.
+// startStatus({ store, show, everyMs, noticeMs, clock, stuck }) -> { look(), stop() },
+// and watchPulls({ stuckMs, now }) -> { failed(), works(), stuck() }, which says
+// whether the mailroom cannot work.
 //
 // Requirement: spec harness-plugins "The Orca status bar item says what is going
 //   on" (2026-12-23: the item showed the same word all day, and said that all is
@@ -17,7 +19,7 @@ process.env.TZ = 'America/New_York';
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import path from 'node:path';
-import { startStatus } from '../../../plugins/orca/lib/status.js';
+import { startStatus, watchPulls } from '../../../plugins/orca/lib/status.js';
 import { openStore } from '../../../core/store.js';
 import { scratch } from '../../core/helpers/procs.js';
 import { PROBLEM, removeKey, writeKey } from '../../core/helpers/login-issue173.js';
@@ -245,6 +247,69 @@ test('started while the mailroom cannot work: the first look says so', (t) => {
   const w = world(t);
   w.start({ stuck: () => true });
   assert.deepEqual(w.shown, [STUCK]);
+});
+
+// Looks at watchPulls once a second, as the mailroom does.
+function pullWorld() {
+  const w = { now: 5 * MINUTE };
+  w.pulls = watchPulls({ stuckMs: MINUTE, now: () => w.now });
+  // The answers of the looks in the next `ms`.
+  w.looks = (ms) => Array.from({ length: ms / SECOND }, () => {
+    w.now += SECOND;
+    return w.pulls.stuck();
+  });
+  return w;
+}
+const none = (answers) => assert.ok(!answers.includes(true), `a problem at look ${answers.indexOf(true) + 1}`);
+
+test('pulls that fail for stuckMs are a problem, not before, until one works', () => {
+  const w = pullWorld();
+  none(w.looks(2 * MINUTE));
+  w.pulls.failed();
+  none(w.looks(30 * SECOND));
+  w.pulls.failed(); // the time runs from the first one
+  none(w.looks(29 * SECOND));
+  assert.deepEqual(w.looks(3 * SECOND).slice(1), [true, true]);
+  w.pulls.works();
+  none(w.looks(2 * MINUTE));
+});
+
+// From 2026-12-23: after a night with the lid closed the item said a problem.
+test('the time that the computer slept does not count: only a new failure starts a new time', () => {
+  for (const before of [5 * SECOND, 2 * MINUTE]) { // no problem yet, and one that is shown
+    const w = pullWorld();
+    none(w.looks(SECOND));
+    w.pulls.failed();
+    assert.equal(w.looks(before).at(-1), before > MINUTE, 'set-up');
+    w.now += 8 * HOUR;
+    assert.equal(w.pulls.stuck(), false, 'the first look after the sleep');
+    none(w.looks(2 * MINUTE));
+    w.pulls.failed();
+    none(w.looks(59 * SECOND));
+    assert.deepEqual(w.looks(3 * SECOND).slice(1), [true, true]);
+  }
+});
+
+test('a pull that fails right after the sleep, before the first look, is no problem yet', () => {
+  const w = pullWorld();
+  none(w.looks(SECOND));
+  w.pulls.failed();
+  none(w.looks(5 * SECOND));
+  w.now += 8 * HOUR;
+  w.pulls.failed();
+  assert.equal(w.pulls.stuck(), false);
+  none(w.looks(30 * SECOND));
+});
+
+test('a gap of more than 10 s between two looks is a sleep, a shorter one is not', () => {
+  for (const [gap, stuck] of [[9 * SECOND, true], [11 * SECOND, false]]) {
+    const w = pullWorld();
+    none(w.looks(SECOND));
+    w.pulls.failed();
+    none(w.looks(55 * SECOND));
+    w.now += gap;
+    assert.equal(w.pulls.stuck(), stuck, `${gap} ms`);
+  }
 });
 
 test('started on a store with notices: an old one is not shown as new, one of 30 s ago is, for the rest of its minute', (t) => {

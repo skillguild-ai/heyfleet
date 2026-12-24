@@ -133,7 +133,7 @@ const OTHER = [
 ];
 
 for (const [kind, over, queue] of OTHER) {
-  test(`${kind}: a row that cannot be encoded waits, what is behind it goes out, and it goes too once it can`, T, async (t) => {
+  test(`${kind}: a row that cannot be encoded waits with no line in the log, what is behind it goes out, and it goes too once it can`, T, async (t) => {
     const w = await world(t, { start: NOW });
     queue(w.store);
     const [row] = rowsOfKind(w.store, kind).filter((r) => r.status === 'pending');
@@ -142,10 +142,11 @@ for (const [kind, over, queue] of OTHER) {
     await queued(w, NEXT);
     const state = () => rowsOfKind(w.store, kind).find((r) => r.request_id === row.request_id);
 
-    for (const round of [1, 2]) {
+    for (const round of [1, 2, 3]) {
       await w.drain();
       assert.deepEqual([state().status, state().result], ['pending', null], `round ${round}`);
       assert.deepEqual(received(w), [NEXT], `round ${round}`);
+      assert.deepEqual(out(w).filter((l) => l.kind === kind), [], `round ${round}`);
     }
 
     change(w.store, row.request_id, row.payload);
@@ -173,6 +174,32 @@ test('a damaged identity.json is no fault of the notice: the round fails, and bo
   }
   await w.drain();
   assert.deepEqual(received(w), [NEXT]);
+});
+
+// The file may be in the middle of a change: one read fails, the next one works.
+test('an identity that cannot be read once, at any read of a round, makes no notice "not sent"; it goes out later', T, async (t) => {
+  let fails = 0;
+  for (let nth = 1; ; nth += 1) {
+    const w = await world(t);
+    await queued(w, BODY);
+    let reads = 0;
+    const handler = createPublisher({
+      lease: w.lease, pubsub: { publish: async () => 'google-1' }, account: ACCOUNT_A, clock: w.clock,
+      identity: () => {
+        reads += 1;
+        if (reads === nth) throw Object.assign(new Error('identity.json is not valid JSON'), { code: 'HEYFLEET_IDENTITY' });
+        return A;
+      },
+    });
+    await runOutbox(w.lease, handler).catch((e) => assert.equal(e.code, 'HEYFLEET_IDENTITY'));
+    if (reads < nth) break; // a round reads it less often than that
+    fails += 1;
+    assert.ok(['pending', 'published'].includes(notices(w.store)[0].result?.status ?? notices(w.store)[0].status), `read ${nth}: ${JSON.stringify(notices(w.store)[0])}`);
+    assert.deepEqual(out(w).filter((l) => /^not sent/.test(l.result)), [], `read ${nth}`);
+    await w.drain();
+    assert.equal(notices(w.store)[0].result?.status, 'published', `read ${nth}: it goes out in a later round`);
+  }
+  assert.ok(fails > 0, 'set-up: a round reads the identity');
 });
 
 test('a mailroom that lost the lease writes no answer for it; the one that took over does', T, async (t) => {
