@@ -395,7 +395,7 @@ In Claude Code, Codex, Antigravity and GitHub Copilot the plugin SHALL give four
 #### Scenario: Tool server started before setup
 
 - **WHEN** an enabled harness tool server starts before `heyfleet setup` has been run for that harness
-- **THEN** it SHALL list all four tools without creating files or starting a mailroom, and every schema-valid tool call SHALL answer `"not set up"` (naming the setup command) even after setup runs, until the tool server starts again
+- **THEN** it SHALL list all four tools without creating files or starting a mailroom, and every schema-valid tool call SHALL answer `"not set up"` in one sentence that names the setup command of that harness and, for a computer without the `heyfleet` command, how to install it, even after setup runs, until the tool server starts again
 
 #### Scenario: A call from an older skill
 

@@ -10,6 +10,7 @@ import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import path from 'node:path';
 import { readClaudeWaiter } from '../../core/chats.js';
+import { notSetUp } from '../core/helpers/not-set-up.js';
 import {
   plugin, makeHome, emptyHome, holdStore, startServer, childEnv, envOf, ON_ENV,
   promptInput, stopInput, toolInput, promptHint, hintText, assertNoBody,
@@ -40,7 +41,7 @@ test('scripts/server.js on, not set up: four tools, each call says to run setup,
     const tools = (await client.request('tools/list')).result.tools;
     assert.deepEqual(tools.map((x) => x.name).sort(), ['friends', 'inbox', 'send', 'whoami']);
     const result = await client.call('whoami', { bot: 'kb' });
-    assert.deepEqual(result, { content: [{ type: 'text', text: 'not set up: run heyfleet setup --harness claude-code' }], isError: true });
+    assert.deepEqual(result, { content: [{ type: 'text', text: notSetUp('claude-code') }], isError: true });
   } catch (error) {
     error.message += `\nstderr: ${child.stderr}`;
     throw error;

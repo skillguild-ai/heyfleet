@@ -41,6 +41,7 @@ import { scratch, repoRoot, waitFor, sleep } from './helpers/procs.js';
 import { certs } from './helpers/messages.js';
 import { fakeGoogle } from './helpers/google.js';
 import { mcpStreams, mcpClient } from './helpers/mcp-client.js';
+import { notSetUp } from './helpers/not-set-up.js';
 import { open as openSealed } from '../../core/seal.js';
 import { Lease } from '../../core/lease.js';
 import { receiveBatch } from '../../core/receive.js';
@@ -105,6 +106,12 @@ const sentAt = (ms) => {
 
 // ------------------------------------------------------------ not set up
 
+test('notSetUpText names the setup of the harness, and the install for a computer without the command', async () => {
+  const { notSetUpText } = await import('../../core/tool-server.js');
+  assert.equal(notSetUpText('claude-code'), 'not set up: run heyfleet setup --harness claude-code (if there is no heyfleet command yet, first run npm install -g @skillguild/heyfleet)');
+  for (const harness of ['codex', 'copilot', 'antigravity', 'orca']) assert.equal(notSetUpText(harness), notSetUp(harness));
+});
+
 test('not set up: four tools listed, every call answers "not set up", nothing created, no mailroom', { timeout: 20_000 }, async (t) => {
   const s = scratch(t, 'issue14-srv-');
   const home = path.join(s.dir, 'home');
@@ -157,7 +164,7 @@ test('not set up: four tools listed, every call answers "not set up", nothing cr
     ]) {
       const result = await client.call(name, args);
       assert.deepEqual(result, {
-        content: [{ type: 'text', text: 'not set up: run heyfleet setup --harness claude-code' }],
+        content: [{ type: 'text', text: notSetUp('claude-code') }],
         isError: true,
       }, name);
     }
@@ -182,7 +189,7 @@ test('not set up when config.json is missing: no mailroom, and nothing written',
   try {
     assert.equal(server.mailroom, null);
     const result = await client.call('whoami', {});
-    assert.deepEqual(result.content, [{ type: 'text', text: 'not set up: run heyfleet setup --harness codex' }]);
+    assert.deepEqual(result.content, [{ type: 'text', text: notSetUp('codex') }]);
     assert.equal(result.isError, true);
     assert.deepEqual(fs.readdirSync(dir).sort(), before, 'no store.db or other file created');
   } finally {
@@ -371,7 +378,7 @@ test('node core/tool-server.js with no setup answers initialize and tools/list o
     assert.deepEqual(list.map((x) => x.name).sort(), NAMES);
     const result = await client.call('whoami', {});
     assert.equal(result.isError, true);
-    assert.equal(result.content[0].text, 'not set up: run heyfleet setup --harness claude-code');
+    assert.equal(result.content[0].text, notSetUp('claude-code'));
   } catch (error) {
     error.message += `\nstderr: ${stderr}`;
     throw error;

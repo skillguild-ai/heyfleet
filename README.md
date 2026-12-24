@@ -134,6 +134,8 @@ You should see `claude-code and codex: connected`. The two apps are now friends.
 
 ### 7. Install the two plugins
 
+If you added a plugin from the directory of its app, do not install it again here: leave out its two lines, and read the first part of its page.
+
 ```sh
 claude plugin marketplace add "$(npm root -g)/@skillguild/heyfleet" --scope user
 claude plugin install heyfleet@heyfleet --scope user
@@ -192,7 +194,7 @@ Set up each app once:
 
    At the question about the name that receives notices that match no one, press Enter. **For Orca**, type the folder name of one of your bots instead. `orca worktree ps` shows the bots that Orca has: look for `home of bot`, and take the last part of the path under it. The folder `~/.orca/bots` also holds bots that are gone.
 3. Say yes to the question about connecting your apps.
-4. Do the part "Install the plugin" on the app's page: [Claude Code](plugins/claude-code/README.md), [Codex](plugins/codex/README.md), [Antigravity](plugins/antigravity/README.md), [GitHub Copilot](plugins/copilot/README.md) or [Orca](plugins/orca/README.md).
+4. If you added the plugin from the directory of the app, you have it already: read the first part of the app's page instead. Otherwise do the part "Install the plugin" on the app's page: [Claude Code](plugins/claude-code/README.md), [Codex](plugins/codex/README.md), [Antigravity](plugins/antigravity/README.md), [GitHub Copilot](plugins/copilot/README.md) or [Orca](plugins/orca/README.md).
 
 ## A second machine
 
@@ -260,6 +262,8 @@ npm install -g @skillguild/heyfleet
 
 Then open again each Claude Code chat that stayed open, also in Orca or in a terminal: until then it shows hook errors.
 
+A plugin that you added from the directory of its app gets its new versions from there, not from npm. Run the `npm` line for the command all the same, so that both have the same version.
+
 Update all your machines. Since version 0.3.0 every notice wakes its chat; an older version tells nobody in Orca of a notice that is for information only. Since version 0.4.0 a chat is told when nobody read its notice; the app on the other side needs that version too.
 
 ## Remove everything
@@ -287,7 +291,7 @@ Run `heyfleet doctor`. It checks each app that is set up. The last line is `ok`,
 
 | You see | What to do |
 |---|---|
-| `not set up: run heyfleet setup …` | Run that command. |
+| `not set up: run heyfleet setup …` | Run that command. If there is no `heyfleet` command, the plugin came from the directory of its app: read the first part of its page, for [Claude Code](plugins/claude-code/README.md), [GitHub Copilot](plugins/copilot/README.md) or [Orca](plugins/orca/README.md). |
 | `heyfleet needs Node 26 or newer` | Install a newer Node. |
 | `EACCES` from `npm install -g` | Your user may not write in npm's folder. Install Node with Homebrew, or run the command again with `sudo` in front of it. |
 | `gcloud was not found` | Install `gcloud`, then open a new terminal window. |

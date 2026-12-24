@@ -24,6 +24,7 @@ import { openStore } from '../../../core/store.js';
 import { getCard } from '../../../core/directory.js';
 import { keptHellos } from '../../../core/friends.js';
 import { scratch, waitFor, sleep } from '../../core/helpers/procs.js';
+import { notSetUp } from '../../core/helpers/not-set-up.js';
 import { certs } from '../../core/helpers/messages.js';
 import { mcpClient } from '../../core/helpers/mcp-client.js';
 import { TOKENS, TOOL_NAMES, makeHome, within } from '../codex/helpers.js';
@@ -203,7 +204,7 @@ test('on but not set up (nothing there, or only one of the two files): four tool
       for (const tool of TOOL_NAMES) {
         const result = await client.call(tool, {});
         assert.equal(result.isError, true, `${name}: ${tool}`);
-        assert.match(result.content[0].text, /heyfleet setup --harness copilot/, `${name}: ${tool}`);
+        assert.equal(result.content.map((c) => c.text).join(''), notSetUp('copilot'), `${name}: ${tool}`);
       }
       await close();
       assert.deepEqual(pubsub.calls, [], `${name}: no Google call`);

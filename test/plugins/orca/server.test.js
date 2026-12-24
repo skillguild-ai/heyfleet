@@ -38,6 +38,7 @@ import { listUnread } from '../../../core/notices.js';
 import { scratch } from '../../core/helpers/procs.js';
 import { MINUTE } from '../../core/helpers/messages.js';
 import { mcpStreams, mcpClient } from '../../core/helpers/mcp-client.js';
+import { notSetUp } from '../../core/helpers/not-set-up.js';
 import { fakeHolder } from '../../core/helpers/peers.js';
 import {
   KB_ID, HELPER_ID, HOME_S, OWN_S, OWN2_S, WORKER_S, HELPER_S, PROJECT_S, UNKNOWN_S, TOOL_NAMES, WRAP,
@@ -47,7 +48,7 @@ import {
 
 const ADDRESS = 'owner/mac-a/orca';
 const B_KB = 'owner/mac-b/codex/kb-b'; // B's card address (helpers/messages.js ADDRESS) and a bot
-const NOT_SET_UP = 'not set up: run heyfleet setup --harness orca';
+const NOT_SET_UP = notSetUp('orca');
 
 // A home set up for orca with kb and shop-helper as Orca bots, notices seeded
 // (real clock: the server reads Date.now), and the seed lease released, so no

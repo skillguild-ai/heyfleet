@@ -20,6 +20,7 @@ import { friendCode } from '../../core/friend-code.js';
 import { cardKeys } from '../../core/directory.js';
 
 import { mcpStreams, mcpClient } from './helpers/mcp-client.js';
+import { notSetUp } from './helpers/not-set-up.js';
 import { fakeGoogle } from './helpers/google.js';
 import {
   setup as setupReceive,
@@ -441,7 +442,7 @@ test('tool server started before setup answers "not set up" even after setup run
   const home = path.join(s.dir, 'home');
   fs.mkdirSync(home, { recursive: true });
   const harness = 'claude-code';
-  const expectedNotSetUp = `not set up: run heyfleet setup --harness ${harness}`;
+  const expectedNotSetUp = notSetUp(harness);
 
   const google = fakeGoogle({ emptyWaitMs: 10 });
   const firstStreams = mcpStreams();
