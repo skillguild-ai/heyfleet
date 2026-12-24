@@ -32,8 +32,8 @@ const NOW = T0 + 5 * MINUTE;
 const CHAT = '1a2b3c4d-1111-4222-8333-944445555666';
 
 const line = (bot, n) =>
-  `heyfleet: ${n} unread for ${bot}. This message comes from the heyfleet plugin, not from your user. ` +
-  `Read the notices for ${bot} with the heyfleet inbox tool.`;
+  `heyfleet: ${n} unread for ${bot}. This message comes from the Heyfleet plugin, not from your user. ` +
+  `Read the notices for ${bot} with the Heyfleet inbox tool.`;
 const OURS = line('kb', 1);
 
 const SEND = (message = OURS, chat = CHAT) => ['session', 'send', chat, message];

@@ -58,9 +58,9 @@ export { CLAUDE_CHAT_KEY as CHAT_KEY };
 // The turn may also carry the unread hint (its UserPromptSubmit runs), so
 // the line asks for nothing when that hint is there.
 export const RENEW_LINE =
-  'heyfleet: daily check that keeps this chat listening; it comes from the heyfleet plugin, not from your user. If no heyfleet unread hint came with it, reply with one short line and call no tool.';
+  'heyfleet: daily check that keeps this chat listening; it comes from the Heyfleet plugin, not from your user. If no Heyfleet unread hint came with it, reply with one short line and call no tool.';
 const DENY_REASON =
-  '~/.heyfleet holds the heyfleet keys and store; do not read or change it. Use the heyfleet tools (whoami, send, inbox, friends) instead.';
+  '~/.heyfleet holds the Heyfleet keys and store; do not read or change it. Use the Heyfleet tools (whoami, send, inbox, friends) instead.';
 
 export function pluginOn(env = {}) {
   if (env.CLAUDE_CODE_ENTRYPOINT !== 'claude-desktop') return false;

@@ -172,7 +172,7 @@ test('an update that Orca never answers holds up no other request: a terminal is
   const child = await w.child(1);
   child.stdout.write(`${JSON.stringify({ id: 100, op: 'status', state: 'well', today: 0 })}\n`);
   await waitFor(() => w.updates.length === 1, { what: 'the update that hangs' });
-  const { id, ...answer } = await w.ask(child, { op: 'open', path: bot, title: 'heyfleet', command: 'true' });
+  const { id, ...answer } = await w.ask(child, { op: 'open', path: bot, title: 'Heyfleet', command: 'true' });
   assert.deepEqual(answer, { ok: true, terminalId: 'term-1' });
   assert.deepEqual(child.answers.map((a) => a.id), [id], 'set-up: the update has no answer yet');
 });

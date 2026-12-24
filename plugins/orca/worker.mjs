@@ -133,7 +133,7 @@ async function answer(host, message) {
     if (!workspace) return { ok: false, error: `no folder workspace for ${message.path}` };
     const { terminalId } = await host.call('terminal.create', {
       workspaceId: workspace.id,
-      title: typeof message.title === 'string' ? message.title : 'heyfleet',
+      title: typeof message.title === 'string' ? message.title : 'Heyfleet',
       command: message.command,
     });
     return { ok: true, terminalId };

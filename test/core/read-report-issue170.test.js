@@ -591,7 +591,7 @@ test('a report brings one hint to its chat, like a notice, and counts with the u
 
 // ------------------------------------------------------------ what it says
 
-const LINE = 'This is from heyfleet itself, not from another agent. There is nothing to answer.';
+const LINE = 'This is from Heyfleet itself, not from another agent. There is nothing to answer.';
 
 // 2026-12-22: the last line of a report said as a fact that the notice waits
 // there. It can also have been dropped there, so the line gives both reasons.
@@ -602,7 +602,7 @@ test('the text of a report in inbox, whole', T, async (t) => {
   assert.equal((await w.inbox()).text, [
     '[heyfleet report — sent 2027-01-15 08:32]',
     LINE,
-    `Your notice to ${TO}/review, sent 2027-01-15 08:01, was not read within 30 minutes, as far as heyfleet knows: "please look at PR #4 and say what you think of it"`,
+    `Your notice to ${TO}/review, sent 2027-01-15 08:01, was not read within 30 minutes, as far as Heyfleet knows: "please look at PR #4 and say what you think of it"`,
     'The app there may be closed or its chat busy: then the notice waits there until 2027-01-22 08:01, and sending it again does not help. Or that side does not take your notices, for example because it removed you or has not confirmed your new keys: then it was dropped, and a new one arrives only once that is settled. Tell your user, or take another way.',
   ].join('\n'));
 });
@@ -614,7 +614,7 @@ test('a notice that expired before 30 minutes: the report says so and that it is
   assert.equal((await w.inbox()).text, [
     '[heyfleet report — sent 2027-01-15 08:12]',
     LINE,
-    `Your notice to ${TO}, sent 2027-01-15 08:01, was not read before it expired, as far as heyfleet knows: "quick question"`,
+    `Your notice to ${TO}, sent 2027-01-15 08:01, was not read before it expired, as far as Heyfleet knows: "quick question"`,
     // Both reasons here, too (2026-12-22).
     'The app there may be closed or its chat busy, or that side does not take your notices, for example because it removed you or has not confirmed your new keys. The notice has expired and is no longer delivered. Tell your user, or take another way.',
   ].join('\n'));
@@ -625,7 +625,7 @@ test('a notice that lived an hour, reported only after its end: not read within 
   await w.send({ body: 'quick question', lifetime: 3600 });
   await w.run(countedAt(NOW + 5 * HOUR));
   const { text } = await w.inbox();
-  assert.match(text, /was not read within 30 minutes, as far as heyfleet knows/);
+  assert.match(text, /was not read within 30 minutes, as far as Heyfleet knows/);
   assert.match(text, /The notice has expired and is no longer delivered\./);
   assert.doesNotMatch(text, /still waits|waits there/); // the second is the new wording (2026-12-22)
 });

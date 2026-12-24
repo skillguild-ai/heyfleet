@@ -36,13 +36,13 @@ async function setup(t) {
   return { ctx, home, am, guard };
 }
 
-test('guard: the deny reason says ~/.heyfleet holds heyfleet\'s keys and store, and to use the heyfleet tools', T, async (t) => {
+test('guard: the deny reason says ~/.heyfleet holds the Heyfleet keys and store, and to use the Heyfleet tools', T, async (t) => {
   const { am, guard } = await setup(t);
   const reason = denied(await guard('Read', { file_path: path.join(am, 'claude-code', 'identity.json') }), 'Read identity.json');
   assert.ok(reason.includes('~/.heyfleet'), reason);
   assert.match(reason, /key/i);
   assert.match(reason, /store/i);
-  assert.match(reason, /heyfleet tools/);
+  assert.match(reason, /Heyfleet tools/);
 });
 
 test('guard: Read, Write, Edit and MultiEdit of a file_path in or at <home>/.heyfleet are denied', T, async (t) => {

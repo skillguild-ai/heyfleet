@@ -82,8 +82,8 @@ function descriptionsOf(text) {
   return out;
 }
 
-function report(where, text) {
-  return wrongNames(text).map(({ index, name, want }) => {
+function report(where, text, search = wrongNames) {
+  return search(text).map(({ index, name, want }) => {
     const around = text.slice(Math.max(0, index - 40), index + 50).replace(/\s+/g, ' ').trim();
     return `${where}:${text.slice(0, index).split('\n').length}: ${name}: write ${want}: … ${around} …`;
   });
@@ -115,6 +115,96 @@ test('product name: the descriptions in the manifests write Heyfleet for people'
     assert.ok(files.includes(file), `${file} is searched`);
   }
   none(files.flatMap((file) => report(file, descriptionsOf(read(file)))));
+});
+
+// ------------------------------------------------------------ the search in the programs
+
+// Where the name in a program is typed, read by a program, or stands in a line for
+// a log (2026-12-23). Everything else is in a sentence for people. The search goes by
+// what stands around the name, without reading the code as code. So it does not see:
+// a sentence behind a command's word ("the heyfleet setup is old"), a line given to a
+// log or print function on the same line, one that begins as a log line does
+// ("heyfleet says: x"), or a name put together from parts.
+const PROGRAM_SHAPES = [
+  new RegExp(String.raw`(?<![\w-])heyfleet (?:${COMMANDS.join('|')})(?!\w)`, 'g'),
+  /heyfleet(?= command\b)/g, // the command itself, as in "there is no heyfleet command yet"
+  /(?<=^[^'"`\n]*\b\w*[lL]og\(.*)heyfleet/gm, // log('… its heyfleet plugin is off')
+  /(?<=['"`]|\/\^)heyfleet(?: (?:[\w-]+|\$\{\w+\})){0,3}:/g, // 'heyfleet: …', 'heyfleet tool server: …'
+  /(?<=\bfrom(?::| =) ['"])heyfleet [\w ]+(?=['"])/g, // the start of such a line, given on its own
+  /(?<=\bSymbol\(['"])heyfleet [\w -]+(?=['"]\))/g,
+  /(?<=[`'"]\[)heyfleet (?:notice|report)(?= — )/g, // the first line of a notice or a report
+  /(?<!\btitle\b.*)(?<=(['"`]))heyfleet(?=\1)/g, // an id, but not a title that an app shows
+];
+const PROGRAM_NAME = /(?<![\w.@/*-])heyfleet(?![\w@/-]|\.[\p{L}\d])/giu;
+
+// The code with its comments blanked, each at its place.
+const codeOf = (text) => text.replace(/^[ \t]*\/\*[\s\S]*?\*\//gm, blank).replace(/(?:^|(?<=\s))\/\/.*$|^[ \t]*#(?!\w).*$/gm, blank);
+
+function wrongInCode(text) {
+  let code = codeOf(text);
+  const wrong = [...code.matchAll(TYPED_SHAPE)].filter(({ 0: name }) => name === 'Heyfleet').map(({ index, 0: name }) => ({ index, name, want: 'heyfleet' }));
+  for (const shape of PROGRAM_SHAPES) code = code.replace(shape, blank);
+  for (const { 0: name, index } of code.matchAll(PROGRAM_NAME)) if (name !== 'Heyfleet') wrong.push({ index, name, want: 'Heyfleet' });
+  return wrong.sort((a, b) => a.index - b.index);
+}
+
+// The programs, without the copies of core that the build puts into the plugins.
+function programs() {
+  const res = spawnSync('git', ['ls-files', '-z', '--cached', '--others', '--exclude-standard', 'core', 'plugins', 'scripts'], { cwd: repoRoot, encoding: 'utf8' });
+  assert.equal(res.status, 0, `git ls-files: ${res.error ?? res.stderr}`);
+  return [...new Set(res.stdout.split('\0'))].filter((file) => /\.(?:m?js|sh)$/.test(file) && !/^plugins\/[^/]+\/core\//.test(file) && fs.existsSync(path.join(repoRoot, file)));
+}
+
+test('product name: what the programs say writes Heyfleet for people', () => {
+  const files = programs();
+  for (const file of ['core/setup.js', 'core/tools.js', 'plugins/claude-code/lib/plugin.js', 'plugins/codex/scripts/waker.js', 'plugins/antigravity/sidecars/mailroom/waker.js',
+    'plugins/antigravity/hooks/pre-invocation.js', 'plugins/copilot/scripts/server.js', 'plugins/orca/bin/mailroom.js', 'plugins/orca/lib/deliver.js', 'plugins/orca/worker.mjs']) {
+    assert.ok(files.includes(file), `${file} is searched`);
+  }
+  none(files.flatMap((file) => report(file, read(file), wrongInCode)));
+});
+
+// A code span on a page can quote such a sentence, and the search of the pages lets
+// the small name through there. It stands before another word only in a command, in
+// the first line of a notice or a report, and in a log line (2026-12-23). A log line is
+// known by its start: the span begins with the name, then come one to three words and
+// a colon. So a short sentence of that shape passes too ("heyfleet says: x").
+const QUOTED = new RegExp(String.raw`(?<![\w.@/[-])heyfleet(?= (?!(?:${COMMANDS.join('|')})(?!\w))[a-z])(?!(?<=\`heyfleet)(?:\s+[A-Za-z-]+){1,3}:)`, 'g');
+const wrongQuotes = (text) => [...text.matchAll(QUOTED)].map(({ 0: name, index }) => ({ index, name, want: 'Heyfleet' }));
+
+test('product name: a page that quotes what the programs say quotes Heyfleet', () => {
+  none(PAGES.flatMap((file) => report(file, read(file), wrongQuotes)));
+});
+
+test('product name: the search for quotes tells a sentence from a log line and a command', () => {
+  for (const text of [
+    '`heyfleet needs Node 26 or newer`', '`heyfleet needs Node 26: install it`', '`heyfleet has already reported that nobody read it within 30 minutes: no second report comes`',
+    '`was not read, as far as heyfleet knows: "x"`', '`heyfleet: 2 unread for shop. This comes from the heyfleet plugin: read it`', "`--subject 'heyfleet notice'`",
+  ]) assert.equal(wrongQuotes(text).length, 1, `one wrong name: ${text}`);
+  for (const text of [
+    '`heyfleet tool server: config.json could not be read`', '`heyfleet mailroom: notices do not travel`', '`heyfleet Copilot mailroom: x`', '`heyfleet antigravity mailroom: x`',
+    '`heyfleet setup --harness codex`', '`heyfleet: 2 unread for shop`', '`[heyfleet notice — from sam`', '`Heyfleet needs Node 26 or newer`',
+  ]) assert.deepEqual(wrongQuotes(text), [], `nothing wrong: ${text}`);
+});
+
+test('product name: the search in the programs tells a sentence from what is typed or logged', () => {
+  const names = (text) => wrongInCode(text).map(({ name }) => name);
+  for (const text of [
+    "const A = 'This is from heyfleet itself.';", '`${hint}. This comes from the heyfleet plugin.`', "'heyfleet: daily check; it comes from the heyfleet plugin'",
+    '`this is Node ${v}; heyfleet needs Node 26`', '`heyfleet has already reported it ${when}; no more`', '`as far as heyfleet knows: "${x}"`', "'~/.heyfleet holds the heyfleet keys'",
+    "SUBJECT = 'heyfleet notice';", "open({ title: 'heyfleet', command })", "title: given ? message.title : 'heyfleet',", "'the HeyFleet app'", 'echo "heyfleet is off"',
+    "'it is only from heyfleet.'", "'it is only from heyfleet.\\n'", '`it is only from heyfleet.`', "'no heyfleet command yet, and no heyfleet plugin'", "'the heyfleet commands'",
+    "say('Heyfleet is on; heyfleet is off')", "say('run Heyfleet setup --harness codex')", "'~/.Heyfleet/x'", "'mcp__Heyfleet__whoami'", "'@skillguild/Heyfleet'",
+  ]) assert.equal(names(text).length, 1, `one wrong name: ${text}`);
+  for (const text of [
+    "const A = 'This is from Heyfleet itself.';", '// of heyfleet itself', 'x(); // the heyfleet hooks', '/* the heyfleet hooks\n   of heyfleet */', '# the heyfleet hooks',
+    '`run heyfleet setup --harness ${h}`', '`heyfleet ${command} failed: ${e}`', "'heyfleet connect failed: run heyfleet connect again'", "'heyfleet: 2 unread'", '/^heyfleet: (\\d+) unread/', '`heyfleet tool server: ${e}`',
+    "log('heyfleet: its heyfleet plugin is off')", "copilotLog(`its heyfleet plugin`)", "from: 'heyfleet mailroom'", "from = 'heyfleet tool server'", "Symbol('heyfleet outbox defer')",
+    '`[heyfleet notice — ${x}]`', "name: 'heyfleet',", "'heyfleet/1 accept'", "'heyfleet@heyfleet:'", "'not heyfleet/1'", '/^mcp__.*heyfleet.*__(whoami)$/', 'heyfleetDir(h)', "'HEYFLEET_FORMAT'",
+    "'remove mcp(heyfleet_heyfleet/friends) from it'", "path.join(home, '.heyfleet', 'x')", "'local.heyfleet'", "'the file heyfleet.log'",
+    '`not set up: run heyfleet setup (if there is no heyfleet command yet, first run npm install -g @skillguild/heyfleet)`',
+  ]) assert.deepEqual(names(text), [], `nothing wrong: ${text}`);
+  assert.deepEqual(report('a.js', "// heyfleet\nsay('the heyfleet hooks');", wrongInCode), ["a.js:2: heyfleet: write Heyfleet: … // heyfleet say('the heyfleet hooks'); …"]);
 });
 
 // Each app shows these in its list of tools.
