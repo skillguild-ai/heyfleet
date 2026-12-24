@@ -245,7 +245,11 @@ const OWN_TERMINAL = 'only the user gives a permission: open a terminal window o
 const receiverText = (app, name) =>
   `${name ? `the chats named ${name}` : 'every chat'} in ${APP_NAMES[app]} on this computer`;
 const receiverArg = (app, name) => (name ? `${app}/${name}` : app);
-const allowCommand = (sender, app, name) => `heyfleet allow ${sender} --to ${receiverArg(app, name)}`;
+// An address may begin with a hyphen: behind -- it is not read as an option.
+const takeBackCommand = (sender, app, name) =>
+  sender.startsWith('-')
+    ? `heyfleet allow --to ${receiverArg(app, name)} --remove -- ${sender}`
+    : `heyfleet allow ${sender} --to ${receiverArg(app, name)} --remove`;
 
 const warning = (sender, app, name) => `From now on, texts from any chat in ${sender} will start work in ${receiverText(app, name)} without a question to you.
 
@@ -253,7 +257,7 @@ const warning = (sender, app, name) => `From now on, texts from any chat in ${se
 - Heyfleet does not check what a text asks for.
 - What the app itself asks you for stays as it is. What it does not ask about, it does.
 ${name && app !== 'orca' ? `- The name ${name} goes to the chat there that asked for it last.\n` : ''}- To see all permissions: heyfleet allow
-- To take this one back: ${allowCommand(sender, app, name)} --remove
+- To take this one back: ${takeBackCommand(sender, app, name)}
 `;
 const ALLOW_QUESTION = 'Type yes to allow it. Anything else means no: ';
 
@@ -311,7 +315,7 @@ function listPermissions(options, say, problem) {
       for (const { address, name, since } of withStore(app, options, listAllowed)) {
         count += 1;
         say(`${address} may start work in ${receiverText(app, name)}, since ${new Date(since).toISOString().slice(0, 10)}`);
-        say(`  to take it back: ${allowCommand(address, app, name)} --remove`);
+        say(`  to take it back: ${takeBackCommand(address, app, name)}`);
       }
     } catch (error) {
       code = problem(error.message);
@@ -334,7 +338,7 @@ function removePermission(sender, app, name, options, say, problem) {
   );
   if (gone) say(`taken back: ${sender} for ${receiverText(app, name)}; it stays a friend`);
   for (const { name: other } of left) {
-    say(`${sender} may still start work in ${receiverText(app, other)}; to take that back: ${allowCommand(sender, app, other)} --remove`);
+    say(`${sender} may still start work in ${receiverText(app, other)}; to take that back: ${takeBackCommand(sender, app, other)}`);
   }
   return gone ? 0 : problem(`${sender} has no permission for ${receiverText(app, name)}; heyfleet allow lists all`);
 }

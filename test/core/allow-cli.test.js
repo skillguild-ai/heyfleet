@@ -414,6 +414,42 @@ describe('heyfleet allow takes back and lists', () => {
     assert.deepEqual(permissions(h), []);
   });
 
+  test('each printed command that takes back works as it stands, also for an address that begins with a hyphen', T, async (t) => {
+    const address = '-sam/macbook/codex';
+    const places = {
+      'the warning': async (h) => (await inTerminal(h, ['allow', '--to', CC, '--', address], typing('yes'))).out,
+      'the list': async (h, give) => {
+        give('web');
+        return (await cli(h, ['allow'])).out;
+      },
+      'the answer to --remove': async (h, give) => {
+        give('');
+        give('web');
+        return (await cli(h, ['allow', '--to', 'claude-code/web', '--remove', '--', address])).out;
+      },
+    };
+    const found = {};
+    for (const [place, print] of Object.entries(places)) {
+      const h = connectHome(t);
+      await h.install(CC);
+      const friend = peer(0x10, address);
+      h.befriendSide(CC, friend);
+      const out = await print(h, (name) => h.withStore(CC, (store) => allow(store, { from: friend.id, name })));
+      assert.equal(permissions(h).length, 1, `${place}: one permission is there to take back: ${out}`);
+      // All that stands behind the program's name goes in, up to the end of the line.
+      const [command, ...more] = out.split('\n').map((l) => l.match(/heyfleet allow .*--remove.*$/)?.[0]).filter(Boolean);
+      assert.ok(command && more.length === 0, `${place} prints one such command: ${out}`);
+      const { code, err } = await cli(h, command.trim().split(/\s+/).slice(1));
+      found[place] = { command, code, says: lines(err)[0] ?? '', left: permissions(h).length };
+    }
+    const works = (to) => ({ command: `heyfleet allow --to ${to} --remove -- ${address}`, code: 0, says: '', left: 0 });
+    assert.deepEqual(found, {
+      'the warning': works('claude-code'),
+      'the list': works('claude-code/web'),
+      'the answer to --remove': works('claude-code'),
+    });
+  });
+
   test('the list has every app of this home, and not what ended when an older version removed the friend', T, async (t) => {
     const { h, sam } = await homeWithFriend(t, CX, OR);
     const mac = peer(0x18, 'sam/studio/claude-code');

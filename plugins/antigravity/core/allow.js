@@ -9,7 +9,9 @@
 // A permission belongs to the friend's identity, not to its address. It counts
 // while the friend is one, and only when it is from after the last removal: a
 // program of version 0.5.2 or older removes a friend without knowing this
-// table, but it writes removed_at.
+// table, but it writes removed_at. One exception: when the clock was set back
+// between the permission and such a removal, the permission counts again after a
+// new add. The list shows it, and the user can take it back.
 
 import { inTransaction } from './store.js';
 
