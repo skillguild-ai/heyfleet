@@ -1,13 +1,21 @@
 #!/usr/bin/env node
 // The heyfleet command: `heyfleet setup --harness <h>`,
-// `heyfleet doctor [--harness <h>]`, `heyfleet rotate --harness <h>`, and
-// `heyfleet connect`, which setup offers at its end.
-// The work is in core/setup.js, core/rotate.js and core/connect.js; this file
-// reads the arguments and prints. Exit codes: 0 ok, 1 problems, 2 usage.
+// `heyfleet doctor [--harness <h>]`, `heyfleet rotate --harness <h>`,
+// `heyfleet connect`, which setup offers at its end, and `heyfleet allow`, which
+// the usage does not name while no job looks at a permission (2026-12-24).
+// The work is in core/setup.js, core/rotate.js, core/connect.js and
+// core/allow.js; this file reads the arguments and prints. Exit codes: 0 ok,
+// 1 problems, 2 usage.
 
+import fs from 'node:fs';
+import path from 'node:path';
 import { createInterface } from 'node:readline/promises';
 import { parseArgs } from 'node:util';
-import { HARNESSES, setup, doctor } from './setup.js';
+import { HARNESSES, STORE_FILE, setup, doctor } from './setup.js';
+import { heyfleetDir } from './identity.js';
+import { inTransaction, openStore } from './store.js';
+import { isName } from './chats.js';
+import { APP_NAMES, allow, friendsAt, inAgentSession, listAllowed, takeBack } from './allow.js';
 import { MESSAGES_TOPIC, DIRECTORY_TOPIC } from './pubsub.js';
 import { rotate } from './rotate.js';
 import { connect, pairsToConnect } from './connect.js';
@@ -38,11 +46,15 @@ const SETUP_OPTIONS = [
 const DOCTOR_OPTIONS = ['harness'];
 const ROTATE_OPTIONS = ['harness'];
 const CONNECT_OPTIONS = [];
+const ALLOW_OPTIONS = ['to', 'remove'];
 
 function parse(argv) {
   const { values, positionals, tokens } = parseArgs({
     args: argv,
-    options: Object.fromEntries(SETUP_OPTIONS.map((name) => [name, { type: 'string' }])),
+    options: {
+      ...Object.fromEntries([...SETUP_OPTIONS, 'to'].map((name) => [name, { type: 'string' }])),
+      remove: { type: 'boolean' },
+    },
     allowPositionals: true,
     strict: true,
     tokens: true,
@@ -54,8 +66,8 @@ function parse(argv) {
     if (seen.has(token.name)) return null;
     seen.add(token.name);
   }
-  if (positionals.length !== 1) return null;
-  const [command] = positionals;
+  const [command, sender, ...more] = positionals;
+  if (more.length > 0 || (sender !== undefined && command !== 'allow')) return null;
   const allowed =
     command === 'setup'
       ? SETUP_OPTIONS
@@ -65,11 +77,17 @@ function parse(argv) {
           ? ROTATE_OPTIONS
           : command === 'connect'
             ? CONNECT_OPTIONS
-            : null;
+            : command === 'allow'
+              ? ALLOW_OPTIONS
+              : null;
   if (!allowed) return null;
   if (Object.keys(values).some((name) => !allowed.includes(name))) return null;
   if ((command === 'setup' || command === 'rotate') && values.harness === undefined) return null;
   if (values.harness !== undefined && !HARNESSES.includes(values.harness)) return null;
+  if (command === 'allow') {
+    if ((sender === undefined) !== (values.to === undefined) || (values.remove && values.to === undefined)) return null;
+    return { command, values: { ...values, sender } };
+  }
   // Kebab-case flags reach setup in camelCase.
   const {
     'messages-topic': messagesTopic,
@@ -104,6 +122,7 @@ export async function main(argv, deps = {}) {
     if (command === 'setup') return await runSetup(values, options, { stdin, stdout, stderr, say });
     if (command === 'doctor') return await runDoctor(values, options, say);
     if (command === 'connect') return runConnect(options, say, stderr);
+    if (command === 'allow') return await runAllow(values, options, { stdin, stdout, stderr, say });
     return await runRotate(values, options, say, stderr);
   } catch (error) {
     stderr.write(`heyfleet ${command} failed: ${error?.message ?? error}\n`);
@@ -217,6 +236,138 @@ function runConnect(options, say, stderr) {
     else if (text) say(text);
   }
   return ok ? 0 : 1;
+}
+
+// ------------------------------------------------------------ allow
+
+const OWN_TERMINAL = 'only the user gives a permission: open a terminal window of your own and run the command there';
+
+const receiverText = (app, name) =>
+  `${name ? `the chats named ${name}` : 'every chat'} in ${APP_NAMES[app]} on this computer`;
+const receiverArg = (app, name) => (name ? `${app}/${name}` : app);
+const allowCommand = (sender, app, name) => `heyfleet allow ${sender} --to ${receiverArg(app, name)}`;
+
+const warning = (sender, app, name) => `From now on, texts from any chat in ${sender} will start work in ${receiverText(app, name)} without a question to you.
+
+- This also holds when ${sender} was misled by something it read, such as a web page or a mail.
+- Heyfleet does not check what a text asks for.
+- What the app itself asks you for stays as it is. What it does not ask about, it does.
+${name && app !== 'orca' ? `- The name ${name} goes to the chat there that asked for it last.\n` : ''}- To see all permissions: heyfleet allow
+- To take this one back: ${allowCommand(sender, app, name)} --remove
+`;
+const ALLOW_QUESTION = 'Type yes to allow it. Anything else means no: ';
+
+const storeFile = (app, { home }) => path.join(heyfleetDir(app, { home }), STORE_FILE);
+
+// Runs fn on the store of one app that is set up. The error of a store can
+// quote what is in it, so it is replaced by fixed words.
+function withStore(app, options, fn) {
+  let store = null;
+  try {
+    store = openStore(storeFile(app, options), { now: options.now, create: false });
+    return fn(store);
+  } catch {
+    throw new Error(`the store of ${app} could not be read or written; run heyfleet doctor --harness ${app}`);
+  } finally {
+    store?.close();
+  }
+}
+
+async function runAllow({ sender, to, remove }, options, { stdin, stdout, stderr, say }) {
+  const problem = (text) => {
+    stderr.write(`problem: ${text}\n`);
+    return 1;
+  };
+  try {
+    if (sender === undefined) return listPermissions(options, say, problem);
+    if (sender.split('/').length > 3) {
+      return problem(
+        'a sender is a whole app, such as sam/macbook/codex, and not one name in it: the name is what the sending app says, and nobody checks it',
+      );
+    }
+    const [app, name = '', ...rest] = to.split('/');
+    if (!HARNESSES.includes(app) || rest.length > 0 || (to.includes('/') && !isName(name))) {
+      return problem(`--to needs an app (${HARNESSES.join(', ')}), or an app and one name in it, such as claude-code/web`);
+    }
+    if (!remove) {
+      if (inAgentSession(options.env ?? process.env)) return problem(`this is the session of an agent; ${OWN_TERMINAL}`);
+      if (!stdin.isTTY || !stdout.isTTY) return problem(`this is no terminal; ${OWN_TERMINAL}`);
+    }
+    if (!fs.existsSync(storeFile(app, options))) {
+      return problem(`${app} is not set up on this computer; run heyfleet setup --harness ${app}`);
+    }
+    if (remove) return removePermission(sender, app, name, options, say, problem);
+    return await givePermission(sender, app, name, options, { stdin, stdout, say, problem });
+  } catch (error) {
+    return problem(error.message);
+  }
+}
+
+function listPermissions(options, say, problem) {
+  let count = 0;
+  let code = 0;
+  for (const app of HARNESSES.filter((h) => fs.existsSync(storeFile(h, options)))) {
+    try {
+      for (const { address, name, since } of withStore(app, options, listAllowed)) {
+        count += 1;
+        say(`${address} may start work in ${receiverText(app, name)}, since ${new Date(since).toISOString().slice(0, 10)}`);
+        say(`  to take it back: ${allowCommand(address, app, name)} --remove`);
+      }
+    } catch (error) {
+      code = problem(error.message);
+    }
+  }
+  if (count === 0 && code === 0) say('no permission is given');
+  return code;
+}
+
+function removePermission(sender, app, name, options, say, problem) {
+  const { gone, left } = withStore(app, options, (store) =>
+    inTransaction(store, () => {
+      // Two friends can hold one address: taking back means both.
+      const taken = friendsAt(store, sender).map((from) => takeBack(store, { from, name }));
+      return {
+        gone: taken.includes(true),
+        left: listAllowed(store).filter((entry) => entry.address === sender && (name === '' || entry.name === '')),
+      };
+    }),
+  );
+  if (gone) say(`taken back: ${sender} for ${receiverText(app, name)}; it stays a friend`);
+  for (const { name: other } of left) {
+    say(`${sender} may still start work in ${receiverText(app, other)}; to take that back: ${allowCommand(sender, app, other)} --remove`);
+  }
+  return gone ? 0 : problem(`${sender} has no permission for ${receiverText(app, name)}; heyfleet allow lists all`);
+}
+
+async function givePermission(sender, app, name, options, { stdin, stdout, say, problem }) {
+  const { ids, already } = withStore(app, options, (store) => {
+    const found = friendsAt(store, sender);
+    return { ids: found, already: listAllowed(store).some((entry) => entry.from === found[0] && entry.name === name) };
+  });
+  if (ids.length === 0) return problem(`${app} has no confirmed friend at ${sender}`);
+  if (ids.length > 1) return problem(`${app} has more than one friend at ${sender}; remove the wrong one first`);
+  if (already) {
+    say(`already allowed: ${sender} for ${receiverText(app, name)}`);
+    return 0;
+  }
+  say(warning(sender, app, name));
+  const answer = await terminalAnswer(stdin, stdout, ALLOW_QUESTION);
+  if (answer?.trim() !== 'yes') {
+    say('nothing was allowed');
+    return 0;
+  }
+  // The question can stand for hours: the same friend must still be there.
+  const done = withStore(app, options, (store) =>
+    inTransaction(store, () => {
+      const now = friendsAt(store, sender);
+      if (now.length !== 1 || now[0] !== ids[0]) return false;
+      allow(store, { from: ids[0], name });
+      return true;
+    }),
+  );
+  if (!done) return problem(`the friends of ${app} changed meanwhile, so nothing was allowed; run the command again`);
+  say(`allowed: ${sender} for ${receiverText(app, name)}`);
+  return 0;
 }
 
 async function runDoctor(values, options, say) {

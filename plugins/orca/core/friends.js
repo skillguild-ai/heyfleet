@@ -343,8 +343,10 @@ export function removeFriend(store, { peerId, now = Date.now() } = {}) {
     store.db
       .prepare(`UPDATE messages SET state = 'read' WHERE kind = 'notice' AND from_id = ? AND state = 'unread'`)
       .run(id);
-    // Kept hellos, waiting notices, pending rotations and the list of what we sent go too.
+    // Kept hellos, waiting notices, pending rotations, the list of what we sent
+    // and the permissions in advance go too.
     store.db.prepare('DELETE FROM sent WHERE to_id = ?').run(id);
+    store.db.prepare('DELETE FROM allowed WHERE from_id = ?').run(id);
     store.db
       .prepare(`DELETE FROM pending WHERE kind IN (?, 'waiting-notice', ?) AND from_id = ?`)
       .run(KEPT, PENDING_ROTATE, id);
