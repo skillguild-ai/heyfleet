@@ -113,13 +113,16 @@ test('a worker that gives from and reply_to can send', T, async (t) => {
   assert.equal(rows[0].payload.replyTo, `${ADDRESS}/kb/home`);
 });
 
-test('the bot\'s own chats get no word of a worker', T, async (t) => {
+// Since 2026-12-23 no answer offers a name: a chat that reads of it takes one
+// that its user has not asked for.
+test('the bot\'s own chats get no word of a worker, nor of a way to take a name', T, async (t) => {
   const w = await world(t);
   const own = await w.serve(OWN_S);
   for (const [tool, args] of [['whoami', {}], ['inbox', {}], ['send', { from: 'kb', to: B_KB, body: 'done' }]]) {
     const text = textOf(await own.call(tool, args));
     assert.doesNotMatch(text, /\bworker\b/i, text);
-    assert.match(text, /whoami/, `whoami is the step for this chat: ${text}`);
+    assert.match(text, /\bno name\b/, text);
+    assert.doesNotMatch(text, /whoami|\bset (a|this chat's) name\b/i, text);
   }
   const named = await own.call('whoami', { name: 'kb', chat: 'review' });
   assert.notEqual(named.isError, true, textOf(named));

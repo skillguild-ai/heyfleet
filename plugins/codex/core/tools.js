@@ -86,23 +86,43 @@ function parseAddress(to) {
   return { prefix: parts.slice(0, 3).join('/'), harness: parts[2], bot: parts[3], chat: parts[4] ?? '' };
 }
 
-// Whether a reader could take this line for the first line of a notice or a
-// report: apart from blanks and signs, it begins with a bracket and the words
-// "heyfleet notice" or "heyfleet report". A letter that is not ASCII counts as
-// the one in its place, because many look the same. A word with no ASCII letter
-// at all is another word, in Russian or Chinese for example.
+// Whether a reader could take this text for the first line of a notice or a
+// report: apart from blanks and signs, it begins with an open bracket and the
+// words "heyfleet notice" or "heyfleet report". A letter that is not ASCII
+// counts as the one in its place, because many look the same. A word with no
+// ASCII letter at all counts only when each of its letters is one of ALIKE:
+// else it is another word, in Russian or Chinese for example. A bracket that is
+// closed before the words, as in "- [ ] heyfleet notice", opens no first line.
 const INVISIBLE = /[\s\p{Default_Ignorable_Code_Point}\p{M}\u2800]/gu;
-const LOOKS_LIKE = { i: 'i1l|', l: 'l1i|', o: 'o0' };
-const spelled = (word) => [...word].map((c) => `(?:[${LOOKS_LIKE[c] ?? c}]|(?!\\p{ASCII})\\p{L})`).join('');
-const FIRST_LINE = new RegExp(
-  `^[^\\p{L}\\p{N}>]*\\p{Ps}[^\\p{L}\\p{N}]*(${spelled('heyfleet')})[^\\p{L}\\p{N}]*(${spelled('notice')}|${spelled('report')})`,
-  'u',
-);
-function looksFirst(line) {
-  const words = FIRST_LINE.exec(line.normalize('NFKC').toLowerCase().replace(INVISIBLE, ''));
-  return words !== null && [words[1], words[2]].every((word) => /[a-z]/.test(word));
+const PLAIN = { i: 'i1l|', l: 'l1i|', o: 'o0' };
+// Small capitals, then Cyrillic, Greek, Armenian and Cherokee, in small letters.
+const ALIKE = {
+  c: 'ᴄсςσꮯ', e: 'ᴇеεꭼ', f: 'ꜰϝ', h: 'ʜһнηհꮋ', i: 'ɪіιıꭵ', l: 'ʟӏꮮ', n: 'ɴпνηոռ',
+  o: 'ᴏоοօ', p: 'ᴘрρꮲ', r: 'ʀгꭱ', t: 'ᴛтτꭲ', y: 'ʏуүυγꭹ',
+};
+const spelled = (word, other) => [...word].map((c) => `\\|?(?:[${PLAIN[c] ?? c}${ALIKE[c]}]${other})`).join('');
+const FIRST_WORDS = ['notice', 'report'].map((second) => {
+  const words = ['heyfleet', second];
+  return {
+    near: new RegExp(`^${words.map((word) => `(${spelled(word, '|(?!\\p{ASCII})\\p{L}')})`).join('')}`, 'u'),
+    alike: words.map((word) => new RegExp(`^${spelled(word, '')}$`, 'u')),
+  };
+});
+function looksFirst(text) {
+  const plain = text.normalize('NFKD').toLowerCase().replace(INVISIBLE, '');
+  const signs = /^[^\p{L}\p{N}]*/u.exec(plain)[0];
+  if (signs.startsWith('>') || !/[\p{Ps}<]/u.test(signs.split(/\p{Pe}/u).at(-1))) return false;
+  const rest = plain.slice(signs.length).replace(/[^\p{L}\p{N}|]/gu, '').replace(/\|+/g, '|');
+  return FIRST_WORDS.some(({ near, alike }) => {
+    const found = near.exec(rest);
+    return found !== null && alike.every((word, n) => /[a-z]/.test(found[n + 1]) || word.test(found[n + 1]));
+  });
 }
-const quoteFirstLines = (body) => body.replace(/[^\n\v\f\r\u0085\u2028\u2029]+/g, (line) => (looksFirst(line) ? `> ${line}` : line));
+// A line begins after U+2028 and U+2029 too. Not every program breaks a line
+// there, so each one is looked at together with what follows it.
+const quoteLine = (line) =>
+  line.replace(/[^\u2028\u2029]+/g, (part, at) => (looksFirst(line.slice(at)) ? `> ${part}` : part));
+const quoteFirstLines = (body) => body.split('\n').map(quoteLine).join('\n');
 
 // The inbox wrapper (docs/design.md "Guard against poisoning"). A notice the
 // routing gave to another bot's chat (the fallback's) names its addressee. A

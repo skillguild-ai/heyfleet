@@ -217,7 +217,7 @@ test('an own chat with no name yet: whoami with no chat name, with home, or with
   assert.equal(chatIdentity(w.store, OWN2_S), null, 'no identity set');
   assert.deepEqual(chatIdentity(w.store, 'orca-home:kb'), { bot: 'kb', name: 'home' }, 'kb/home did not move');
   assert.equal(chatIdentity(w.store, 'orca-home:ops'), null);
-  assert.match(await own.text('inbox', {}), /no identity/i);
+  assert.match(await own.text('inbox', {}), /no name/i);
   assert.equal(listUnread(w.store, { chat: 'orca-home:kb' }).length, 1, 'nothing consumed');
 });
 
@@ -298,8 +298,8 @@ test('no identity: no ORCA_AGENT_SESSION_ID, a chat id worktree ps does not show
       const who = await chat.call('whoami', { bot: 'kb' });
       assert.notEqual(who.isError, true, `${what}: ${textOf(who)}`);
       assert.match(textOf(who), /no identity/i);
-      assert.match(await chat.text('whoami', {}), /no identity/i);
-      assert.match(await chat.text('inbox', {}), /no identity/i);
+      assert.match(await chat.text('whoami', {}), /no name/i);
+      assert.match(await chat.text('inbox', {}), /no name/i);
       assert.equal(listUnread(w.store, { chat: 'orca-home:kb' }).length, 1, 'nothing consumed');
       const rows = w.store.db.prepare('SELECT chat_id, bot, name FROM chats ORDER BY chat_id').all().map((r) => ({ ...r }));
       assert.deepEqual(rows, [

@@ -506,7 +506,7 @@ test('a chat_ticket is redeemed: whoami with bot kb sets the chat it was issued 
   assert.ok(set.includes(`${h.address}/kb/home`), set);
   assert.deepEqual(chatIdentity(h.store, S1), { bot: 'kb', name: 'home' });
   const again = await client.text('whoami', { chat_ticket: ticket });
-  assert.match(again, /no identity/, 'a used ticket counts as no identity');
+  assert.match(again, /no name/, 'a used ticket counts as no identity');
   const fresh = await client.text('whoami', { chat_ticket: issueTicket(h.store, { chat: S1 }) });
   assert.ok(fresh.includes(`${h.address}/kb/home`), fresh);
 });
@@ -522,11 +522,11 @@ for (const [what, extra] of [['a missing ticket', {}], ['a forged ticket', { cha
     assert.match(who, /no identity/, who);
     assert.deepEqual(routeChat(h.store, { bot: 'kb' }), { chat: null, via: null }, 'nobody holds kb/home');
     const inbox = await client.text('inbox', { bot: 'qa', chat: 'home', ...extra });
-    assert.match(inbox, /no identity/, inbox);
+    assert.match(inbox, /no name/, inbox);
     assert.ok(!inbox.includes('for qa home'), 'the notice is not shown');
     assert.equal(h.store.db.prepare(`SELECT state FROM messages WHERE kind = 'notice'`).get().state, 'unread');
     const sent = await client.text('send', { from: 'kb', to: 'owner/mac-b/codex/kb', body: 'hi', ...extra });
-    assert.equal(sent, "not sent: this chat has no name; give reply_to, or set this chat's name with whoami");
+    assert.equal(sent, 'not sent: this chat has no name, so a send needs reply_to, an address that a chat holds');
   });
 }
 

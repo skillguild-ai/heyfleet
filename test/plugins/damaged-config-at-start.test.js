@@ -16,7 +16,7 @@ import path from 'node:path';
 import { spawn } from 'node:child_process';
 import { APP_EXECUTABLE } from '../../core/copilot-app.js';
 import {
-  BAD_TOPICS, IDENTITY_DAMAGED, NOT_READABLE, NO_JSON, NO_SETUP, assertQuotesNothing, damageIdentity, setUpDir, whole,
+  BAD_TOPICS, IDENTITY_DAMAGED, LACKS, NOT_READABLE, NO_JSON, NO_SETUP, assertQuotesNothing, damageIdentity, setUpDir, whole,
 } from '../core/helpers/damaged-config.js';
 import { mcpClient } from '../core/helpers/mcp-client.js';
 import { repoRoot, scratch } from '../core/helpers/procs.js';
@@ -109,7 +109,7 @@ describe('a program that cannot start because of its settings', { concurrency: t
       const line = await lineOf(t, program, NO_JSON['the quote before the account is missing']);
       assert.equal(line, `${from}: ${NOT_READABLE}${step}`);
     });
-    for (const [what, text] of [['null', NO_SETUP.null], ['a topic that cannot be used', BAD_TOPICS['a topic with a space']]]) {
+    for (const [what, text] of [['null', NO_SETUP.null], ['an empty object', LACKS['an empty object']], ['no machine', LACKS['no machine']], ['a topic that cannot be used', BAD_TOPICS['a topic with a space']]]) {
       test(`${file}, ${what}: one line with config.json and doctor, exit code 1`, T, async (t) => {
         const line = await lineOf(t, program, text);
         assert.ok(line.startsWith(`${from}: config.json`), line);

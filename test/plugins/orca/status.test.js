@@ -1,8 +1,9 @@
 // Tests of what Orca's status bar item says: plugins/orca/lib/status.js
-// startStatus({ store, show, everyMs, noticeMs, clock }) -> { look(), stop() }.
+// startStatus({ store, show, everyMs, noticeMs, clock, stuck }) -> { look(), stop() }.
 //
 // Requirement: spec harness-plugins "The Orca status bar item says what is going
-//   on" (2026-12-23: the item showed the same word all day).
+//   on" (2026-12-23: the item showed the same word all day, and said that all is
+//   well while Heyfleet did not run).
 //
 // Real stores in a scratch folder. The clock is the test's own, so no test waits
 // for a minute or for midnight. Rows are written as core/receive.js writes them
@@ -35,6 +36,7 @@ const SECRET = 'the secret words of the sender';
 const well = (today) => ({ state: 'well', today });
 const from = (app, today) => ({ state: 'notice', app, today });
 const LOGIN = { state: 'login', problem: PROBLEM };
+const STUCK = { state: 'problem' };
 
 function world(t, now = NOON) {
   const s = scratch(t, 'orca-status-');
@@ -216,6 +218,33 @@ test('a login that failed wins over a notice; when it works again within the min
   assert.deepEqual(w.at(NOON + 2 * MINUTE), []);
   removeKey(w.store);
   assert.deepEqual(w.at(NOON + 2 * MINUTE), [well(2)]);
+});
+
+test('a mailroom that cannot work wins over a failed login and a notice; the notices of that time are counted when it works again', (t) => {
+  const w = world(t);
+  let stuck = false;
+  w.start({ stuck: () => stuck });
+  assert.deepEqual(w.shown, [well(0)], 'it can work');
+  stuck = true;
+  assert.deepEqual(w.at(NOON + SECOND), [STUCK]);
+  w.cameIn(CODEX, NOON + 2 * SECOND);
+  writeKey(w.store);
+  assert.deepEqual(w.at(NOON + 2 * SECOND), [], 'neither a notice nor the login hides it');
+  stuck = false;
+  assert.deepEqual(w.at(NOON + 3 * SECOND), [LOGIN]);
+  removeKey(w.store);
+  assert.deepEqual(w.at(NOON + 4 * SECOND), [from('Codex', 1)]);
+  stuck = true;
+  assert.deepEqual(w.at(NOON + HOUR), [STUCK]);
+  assert.deepEqual(w.at(NOON + 2 * HOUR), [], 'said once');
+  stuck = false;
+  assert.deepEqual(w.at(NOON + 3 * HOUR), [well(1)]);
+});
+
+test('started while the mailroom cannot work: the first look says so', (t) => {
+  const w = world(t);
+  w.start({ stuck: () => true });
+  assert.deepEqual(w.shown, [STUCK]);
 });
 
 test('started on a store with notices: an old one is not shown as new, one of 30 s ago is, for the rest of its minute', (t) => {

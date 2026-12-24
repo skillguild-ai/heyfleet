@@ -34,7 +34,7 @@ const LONG = 60_000;
 const T = { timeout: 180_000 };
 const SEND = { from: 'kb-a', reply_to: 'owner/mac-a/claude-code/kb-a', to: 'owner/mac-b/codex/kb', body: 'hello' };
 const NOT_FRIENDS = 'not sent: not friends yet';
-const NO_INBOX = 'this chat has no identity, so it has no inbox: set a name for this chat with whoami';
+const NO_INBOX = 'this chat has no name, so it has no inbox';
 
 function world(t) {
   const servers = [];

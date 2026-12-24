@@ -288,7 +288,7 @@ test('a missing, already used, unknown or expired ticket is a temporary chat: wh
       assert.deepEqual(chatRows(w.store), [[CHAT_1, 'kb/home']], `${name}: whoami sets nothing`);
 
       const read = await client.text('inbox', await ticket());
-      assert.match(read, /no identity/i, `${name}: inbox`);
+      assert.match(read, /no name/i, `${name}: inbox`);
       assert.ok(!read.includes(notice.body), `${name}: inbox gives no notice`);
       assert.equal(noticeState(w.store, notice.id), 'unread', `${name}: inbox consumes nothing`);
 

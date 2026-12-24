@@ -397,7 +397,7 @@ test('no ticket, unknown ticket, or already-used ticket counts as no identity; o
   const used = parseLazyDecision(
     w.ticketFor({ input: lazyToolInput({ conversationId: 'conv-used', toolName: 'whoami', args: {} }), env: {}, home: w.agy.home }),
   ).chat_ticket;
-  assert.match(w.textOf(await w.client.call('whoami', { chat_ticket: used })), /no identity/i);
+  assert.match(w.textOf(await w.client.call('whoami', { chat_ticket: used })), /no name/i);
 
   const peerPrefix = ADDRESS.get(B);
   const badTickets = [
@@ -414,7 +414,7 @@ test('no ticket, unknown ticket, or already-used ticket counts as no identity; o
 
     // inbox refused without marking any notice read
     const read = w.textOf(await w.client.call('inbox', { ...extra }));
-    assert.match(read, /no identity/i, `${label} inbox: ${read}`);
+    assert.match(read, /no name/i, `${label} inbox: ${read}`);
     assert.ok(!read.includes('OWNER-ONLY-NOTICE'), `${label}: did not leak notice`);
     assert.equal(w.stateOf(made.id), 'unread', `${label}: notice still unread`);
 
@@ -423,7 +423,7 @@ test('no ticket, unknown ticket, or already-used ticket counts as no identity; o
     assert.equal(badSend.isError, true, `${label} send without reply_to must error`);
     assert.equal(
       w.textOf(badSend),
-      "not sent: this chat has no name; give reply_to, or set this chat's name with whoami",
+      'not sent: this chat has no name, so a send needs reply_to, an address that a chat holds',
       label,
     );
 
@@ -470,7 +470,7 @@ test('_meta["antigravity.google/conversation_id"] is NEVER used as chat identity
   });
   assert.equal(inboxReply.error, undefined);
   const inboxText = w.textOf(inboxReply.result);
-  assert.match(inboxText, /no identity/i, `inbox ignores _meta: ${inboxText}`);
+  assert.match(inboxText, /no name/i, `inbox ignores _meta: ${inboxText}`);
   assert.ok(!inboxText.includes('META-MUST-NOT-READ'));
   assert.equal(w.stateOf(made.id), 'unread', 'notice stays unread');
 

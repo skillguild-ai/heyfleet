@@ -1088,8 +1088,10 @@ async function doctorOne(harness, deps) {
         `${CONFIG_FILE} project is not a supported Google Cloud project ID (6 to 30 lowercase letters, digits or hyphens, starting with a letter and not ending with a hyphen; legacy domain-scoped IDs are not supported)${extra}: ${runSetup(harness)} --project <id>`,
       );
     } else if (!project || !account) add('config', false, `${CONFIG_FILE} has no project or account: ${runSetup(harness)}`);
-    else if (!result.address) add('config', false, `${CONFIG_FILE} has no name for the user or for the computer: ${runSetup(harness)}`);
-    else if (topics.problems.length > 0) {
+    else if (!result.address) {
+      const missing = ['person', 'machine'].filter((name) => !text(config[name])).join(' or ');
+      add('config', false, `${CONFIG_FILE} has no ${missing}: ${runSetup(harness)}`);
+    } else if (topics.problems.length > 0) {
       add('config', false, `${CONFIG_FILE} has invalid topics (${topics.problems.join(' ')}): ${runSetup(harness)}`);
     } else {
       const topicNote =

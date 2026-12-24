@@ -138,7 +138,7 @@ for (const [what, fault] of AMBIGUOUS.filter(([w]) => ['the agent has no parentP
     // As if it had taken kb/review earlier: it still cannot read now.
     setChat(w.store, { chat: OWN_S, bot: 'kb', name: 'review' });
     const read = await chat.text('inbox', {});
-    assert.match(read, /no identity/i, read);
+    assert.match(read, /no name/i, read);
     assert.ok(!read.includes('for the review chat'), 'the notice is not shown');
     assert.equal(messageState(w.store, w.made[0].id), 'unread', 'nothing marked read');
     assert.equal(listUnread(w.store, { chat: OWN_S }).length, 1);
