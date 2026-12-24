@@ -19,10 +19,10 @@ Order: steps 1, 2 and 3 can run side by side, but task 2.4 waits for the results
 
 ## 3. The permission
 
-- [ ] 3.1 Tests: the scenarios of "Permission in advance is the user's"; the guard with and without a terminal and with each mark of an agent
-- [ ] 3.2 The table `allowed`, its lookup by name, and its end when the friend is removed
-- [ ] 3.3 `heyfleet allow`: list, give with the warning, take back. It works; the README and the help of the command name it with step 5
-- [ ] 3.4 Run the published 0.5.2 against a store of this version, with a friend removed there and added again
+- [x] 3.1 Tests: the scenarios of "Permission in advance is the user's"; the guard with and without a terminal and with each mark of an agent
+- [x] 3.2 The table `allowed`, its lookup by name, and its end when the friend is removed
+- [x] 3.3 `heyfleet allow`: list, give with the warning, take back. It works; the README and the help of the command name it with step 5
+- [x] 3.4 Run the published 0.5.2 against a store of this version, with a friend removed there and added again
 
 ## 4. The end of a job and what is recorded
 
