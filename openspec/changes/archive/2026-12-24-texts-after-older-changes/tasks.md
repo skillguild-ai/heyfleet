@@ -16,5 +16,5 @@
 
 ## 4. Review and archive
 
-- [ ] 4.1 Answer the review round
-- [ ] 4.2 Archive this change as the last commit
+- [x] 4.1 Answer the review round
+- [x] 4.2 Archive this change as the last commit
