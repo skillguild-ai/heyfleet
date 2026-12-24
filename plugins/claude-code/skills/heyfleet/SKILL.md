@@ -29,7 +29,7 @@ A chat receives notices under a **name** matching `[a-z0-9-]{1,32}` (for example
 
 - Send a short notice plus a link to the issue or pull request that holds the real thing: "tests pass, see https://github.com/owner/repo/pull/4", or "please look at the sign-up page, see https://github.com/owner/repo/issues/12". At most 500 characters, plain text.
 - `to` is a full address: `person/machine/harness/name`, optionally `/chat`. Without a chat name the notice goes to that name's `home` chat.
-- From a chat with an identity, the notice goes out under your name and replies come back to this chat; give `reply_to` only to send replies elsewhere. From a chat with no name, give `from` and `reply_to`.
+- From a chat with an identity, the notice goes out under your name and replies come back to this chat; give `reply_to` only to send replies elsewhere. From a chat with no name, give `from` and the `reply_to` that your user gives you.
 - Every notice wakes its receiver, and each wake costs a turn in that chat. The table shows when the chat sees it.
 - Set `fyi: true` when you expect nothing back, for example in an answer that closes a matter. The receiver is woken all the same and is told not to answer. Leave it out when you expect an answer or an action.
 - After "outcome unknown", send again with `retry` set to the id it gave, so the receiver gets it once.
