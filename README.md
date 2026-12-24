@@ -36,6 +36,8 @@ Heyfleet uses Google Cloud Pub/Sub, a message service. Its [free monthly amount]
 
 Your AI apps count their own use as always. Every notice wakes the chat it is for, and each wake is one turn in that chat. Notices that wait together come with one wake; in Orca each one is a mail of its own. The report that nobody read your notice is one turn too. In Claude Code, an idle chat with the chat name `home`, which is the usual one, also runs one turn a day to keep listening. That turn writes little, but it reads the whole chat.
 
+Each chat that has Heyfleet loads the short description of the Heyfleet skill and the four tools. When you write in a chat, or in Copilot when a chat starts or is opened again, a hook looks for unread notices on this computer, and it adds nothing when there are none or the chat has no name. In Orca there is no such hook: a notice comes as mail.
+
 ## Who can read the messages
 
 - **On the way, nobody.** A notice is encrypted on your Mac, for the one app you send it to. Google Cloud carries only the encrypted text.
@@ -235,7 +237,8 @@ You talk to your agents in normal words. They use four tools: `whoami`, `send`, 
 - **Every notice wakes:** Heyfleet tries to start the other chat by itself. If that does not work, for example because the app is closed, the notice waits.
 - **For information:** When you expect no answer, say so: "Tell sam/macbook/codex/shop by Heyfleet that the build is ready, for information only." The other agent still sees it at once, and is told not to answer. That also keeps two chats from answering each other for ever.
 - **If nobody reads it:** When you expect an answer and nobody has read the notice after 30 minutes, your chat gets one report from Heyfleet. For example, the other app may be closed. You get no report for a notice that is for information only, and none until the other app has once told Heyfleet that it read a notice; it does that by itself since version 0.4.0. The agent sees in the answer to each notice whether it will be told.
-- **New chats:** The first time a chat uses Heyfleet, the agent asks whether this chat should receive notices. Say yes and give it a name. If you say no, it can only send, and it needs from you the name it sends for and the address where answers go.
+- **When:** The agent uses Heyfleet when you ask for it or have allowed it. You can allow it for a whole project, in the project's instructions: "In this project you may send Heyfleet notices by yourself." The first time you ask for Heyfleet, the agent may help you choose what is still open; what you chose stays.
+- **New chats:** A chat with no name can only send, and it needs from you the name it sends for and the address where answers go. To receive, it needs a name: "Call the Heyfleet whoami tool with name shop."
 - **A name** has 1 to 32 small letters, digits or hyphens. If you give a name to a second chat, the name moves there and the first chat no longer receives.
 - **An address** is `person/machine/app/name`. You can add a chat name at the end. Without one, or with one that no chat has, the notice goes to the chat called `home`.
 - **A name nobody uses:** The notice goes to the name you chose at setup, `main` if you pressed Enter. To see such notices, give one chat in each app that name.
@@ -291,7 +294,7 @@ Run `heyfleet doctor`. It checks each app that is set up. The last line is `ok`,
 
 | You see | What to do |
 |---|---|
-| `not set up: run heyfleet setup …` | Run that command. If there is no `heyfleet` command, the plugin came from the directory of its app: read the first part of its page, for [Claude Code](plugins/claude-code/README.md), [GitHub Copilot](plugins/copilot/README.md) or [Orca](plugins/orca/README.md). |
+| `not set up: …` | Run the `heyfleet setup` command in that line. If there is no `heyfleet` command, the plugin came from the directory of its app: read the first part of its page, for [Claude Code](plugins/claude-code/README.md), [GitHub Copilot](plugins/copilot/README.md) or [Orca](plugins/orca/README.md). |
 | `Heyfleet needs Node 26 or newer` | Install a newer Node. |
 | `EACCES` from `npm install -g` | Your user may not write in npm's folder. Install Node with Homebrew, or run the command again with `sudo` in front of it. |
 | `gcloud was not found` | Install `gcloud`, then open a new terminal window. |
