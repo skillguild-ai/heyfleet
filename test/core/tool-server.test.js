@@ -108,7 +108,7 @@ const sentAt = (ms) => {
 
 test('notSetUpText names the setup of the harness, and the install for a computer without the command', async () => {
   const { notSetUpText } = await import('../../core/tool-server.js');
-  assert.equal(notSetUpText('claude-code'), 'not set up: run heyfleet setup --harness claude-code (if there is no heyfleet command yet, first run npm install -g @skillguild/heyfleet)');
+  assert.equal(notSetUpText('claude-code'), 'not set up: this app still needs heyfleet setup --harness claude-code (and, if there is no heyfleet command yet, npm install -g @skillguild/heyfleet)');
   for (const harness of ['codex', 'copilot', 'antigravity', 'orca']) assert.equal(notSetUpText(harness), notSetUp(harness));
 });
 

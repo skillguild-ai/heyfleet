@@ -202,7 +202,7 @@ test('product name: the search in the programs tells a sentence from what is typ
     "log('heyfleet: its heyfleet plugin is off')", "copilotLog(`its heyfleet plugin`)", "from: 'heyfleet mailroom'", "from = 'heyfleet tool server'", "Symbol('heyfleet outbox defer')",
     '`[heyfleet notice — ${x}]`', "name: 'heyfleet',", "'heyfleet/1 accept'", "'heyfleet@heyfleet:'", "'not heyfleet/1'", '/^mcp__.*heyfleet.*__(whoami)$/', 'heyfleetDir(h)', "'HEYFLEET_FORMAT'",
     "'remove mcp(heyfleet_heyfleet/friends) from it'", "path.join(home, '.heyfleet', 'x')", "'local.heyfleet'", "'the file heyfleet.log'",
-    '`not set up: run heyfleet setup (if there is no heyfleet command yet, first run npm install -g @skillguild/heyfleet)`',
+    '`not set up: this app still needs heyfleet setup --harness ${h} (and, if there is no heyfleet command yet, npm install -g @skillguild/heyfleet)`',
   ]) assert.deepEqual(names(text), [], `nothing wrong: ${text}`);
   assert.deepEqual(report('a.js', "// heyfleet\nsay('the heyfleet hooks');", wrongInCode), ["a.js:2: heyfleet: write Heyfleet: … // heyfleet say('the heyfleet hooks'); …"]);
 });

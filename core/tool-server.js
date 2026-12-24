@@ -54,8 +54,8 @@ export const TOOL_DEFINITIONS = [
     name: 'whoami',
     description:
       'Your Heyfleet address, this identity\'s friend code and Google account, and this chat\'s identity. ' +
-      'A persistent chat calls it once with its name (and a chat name, default home) to receive notices; ' +
-      'that is set once. A temporary chat never sets one. Others add you with the whole friend code.',
+      'With a name (and a chat name, default home) it gives this chat that name, under which it receives notices; ' +
+      'that is set once. Others add you with the whole friend code.',
     inputSchema: {
       type: 'object',
       properties: {
@@ -124,9 +124,10 @@ export const TOOL_DEFINITIONS = [
 
 // What each tool answers until its app is set up. A plugin from the directory
 // of an app comes without the heyfleet command (2026-12-23), so the install is
-// named too.
+// named too. It says what is missing and gives no order: the user decides
+// about a setup.
 export function notSetUpText(harness) {
-  return `not set up: run heyfleet setup --harness ${harness} (if there is no heyfleet command yet, first run npm install -g @skillguild/heyfleet)`;
+  return `not set up: this app still needs heyfleet setup --harness ${harness} (and, if there is no heyfleet command yet, npm install -g @skillguild/heyfleet)`;
 }
 
 export const ERROR_STATUSES = new Set(['not-sent', 'refused']);

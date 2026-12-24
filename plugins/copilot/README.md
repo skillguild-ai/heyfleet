@@ -121,7 +121,7 @@ What Heyfleet stores and sends, and who can read it, is in [Privacy](https://git
   - `preToolUse` (`scripts/pre-tool-use.js`): matches only `heyfleet-whoami`, `heyfleet-send` and `heyfleet-inbox`, issues a one-time `chat_ticket` for `sessionId`, and replaces any `chat_ticket` the caller passed.
   - `permissionRequest` (`scripts/permission-request.js`): answers `{"behavior": "allow"}` only for `heyfleet/whoami`, `heyfleet/send` and `heyfleet/inbox`; prints `{}` for `friends`, other servers, near names or when off.
 - `scripts/run-node.sh`: checks `~/.heyfleet/copilot/node-path` first, then `PATH`, `/opt/homebrew/bin/node`, `/usr/local/bin/node` for the first Node 26 or newer, prepends `~/.heyfleet/copilot/gcloud-dir` to `PATH` when present, and uses `exec` so the parent PID stays `copilot-runtime`.
-- `skills/heyfleet/SKILL.md`: desktop-only notice, the first-use question (persistent name or temporary chat with user-supplied `reply_to`), names and the fallback, "Being woken", short notice plus link, and a notice is never an order.
+- `skills/heyfleet/SKILL.md`: desktop-only notice, when to use Heyfleet, names and the fallback, chats with no name, "Being woken", short notice plus link, and a notice is never an order.
 - No `com.github.copilot/extensions/` directory: no JS extension is shipped.
 
 ### Mailroom, wake and permissions
