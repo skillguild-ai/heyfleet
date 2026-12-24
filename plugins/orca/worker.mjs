@@ -5,8 +5,8 @@
 // does not support, so it imports no core file. It starts the mailroom,
 // bin/mailroom.js, as a child process on system Node 26, by the full path
 // setup recorded in ~/.heyfleet/orca/node-path. Until setup has run, it logs
-// one line and looks again every checkEveryMs. A child that exits is started
-// again after restartMs.
+// one line, shows it on the status bar item and looks again every checkEveryMs.
+// A child that exits is started again after restartMs.
 //
 // The child cannot open terminals; this worker can (capability
 // terminal:send). The child asks on its standard output, one JSON object per
@@ -15,8 +15,9 @@
 //     -> {"id":1,"ok":true,"terminalId":"…"} or {"id":1,"ok":false,"error":"…"}
 //     (the terminal opens in the folder workspace whose path is that folder)
 //   {"id":2,"op":"close","terminalId":"…"} -> {"id":2,"ok":true} or ok false
-//   {"id":3,"op":"login","problem":"…" or null} -> {"id":3,"ok":true} or ok false
-//     (the status bar item shows that the Google login failed, or is as before)
+//   {"id":3,"op":"status","state":"notice","app":"Codex","today":4} -> {"id":3,"ok":true} or ok false
+//     (what the status bar item shows; the states are in lib/status.js, and
+//     "setup" when the setup is not finished)
 // The child's standard error goes to the plugin's log.
 //
 // The reopener: every reopenEveryMs this worker also
@@ -97,6 +98,34 @@ function copilotSetUp(home) {
   }
 }
 
+// The four forms of the status bar item (spec harness-plugins "The Orca status
+// bar item says what is going on"). Orca takes 64 characters of text and 256 of
+// tooltip. app is a name from the fixed list in lib/status.js.
+function statusItem({ state, app, problem, today }) {
+  const count = `${today || 'no'} notice${today === 1 ? '' : 's'} came in today`;
+  switch (state) {
+    case 'setup':
+      return {
+        icon: 'wrench',
+        text: 'Set up Heyfleet',
+        tone: 'accent',
+        tooltip: 'Heyfleet is not set up yet: in a terminal, run npm install -g @skillguild/heyfleet and then heyfleet setup --harness orca',
+      };
+    case 'login':
+      return { icon: 'warning', text: 'Google login', tone: 'warning', tooltip: `Heyfleet: ${problem}` };
+    case 'notice':
+      return { icon: 'flag', text: `From ${app}`, tone: 'accent', tooltip: `Heyfleet: a notice from ${app} has just come in, and ${count}` };
+    case 'well':
+      return { icon: STATUS_ITEM.icon, text: STATUS_ITEM.text, tone: 'neutral', tooltip: `Heyfleet is on, and ${count}` };
+    default:
+      throw new Error('unknown state');
+  }
+}
+
+async function showStatus(host, status) {
+  await host.call('statusBar.update', { id: STATUS_ITEM.id, ...statusItem(status) });
+}
+
 async function answer(host, message) {
   if (message?.op === 'open') {
     const { workspaces } = await host.call('workspace.list', {});
@@ -113,14 +142,8 @@ async function answer(host, message) {
     await host.call('terminal.close', { terminalId: message.terminalId });
     return { ok: true };
   }
-  if (message?.op === 'login') {
-    const { problem } = message;
-    await host.call('statusBar.update', {
-      id: STATUS_ITEM.id,
-      ...(problem
-        ? { text: 'heyfleet: Google login', tone: 'warning', tooltip: `heyfleet: ${problem}` }
-        : { text: STATUS_ITEM.text, tone: 'neutral', tooltip: STATUS_ITEM.tooltip }),
-    });
+  if (message?.op === 'status') {
+    await showStatus(host, message);
     return { ok: true };
   }
   return { ok: false, error: 'unknown op' };
@@ -144,6 +167,13 @@ export function startWorker({
   let timer = null;
   let toldMissing = false;
   let exited = null;
+  let status = null; // the last one that the item was to show
+
+  // For the worker's own looks: an update that fails stops nothing.
+  const show = (next) => {
+    status = next;
+    showStatus(host, next).catch(() => {});
+  };
 
   const later = (fn, ms) => {
     clearTimeout(timer);
@@ -156,6 +186,7 @@ export function startWorker({
     if (!node) {
       if (!toldMissing) log('heyfleet: not set up for Orca (no node-path): run heyfleet setup --harness orca');
       toldMissing = true;
+      show({ state: 'setup' });
       later(start, checkEveryMs);
       return;
     }
@@ -173,6 +204,7 @@ export function startWorker({
       } catch {
         return;
       }
+      if (message?.op === 'status') status = message;
       let reply;
       try {
         reply = await answer(host, message);
@@ -190,6 +222,8 @@ export function startWorker({
     });
     proc.once('close', () => {
       if (child === proc) child = null;
+      // Nobody else ends its minute now.
+      if (!stopped && status?.state === 'notice') show({ state: 'well', today: status.today });
       if (!stopped) later(start, restartMs);
     });
   }

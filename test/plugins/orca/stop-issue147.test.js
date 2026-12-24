@@ -847,7 +847,9 @@ async function childWorld(t) {
 }
 
 // The real bin/mailroom.js as a child. onRequest(request, answer) plays the
-// worker: it sees each request and may answer it.
+// worker: it sees each request and may answer it. What the child says for the
+// status bar item (op `status`, since 2026-12-23) is no part of a send, and it
+// waits for no answer: it is left out here.
 function startChild(t, w, onRequest) {
   const child = spawn(process.execPath, [path.join(pluginDir, 'bin', 'mailroom.js')], { cwd: w.s.dir, env: w.env, stdio: ['pipe', 'pipe', 'pipe'] });
   const out = { child, requests: [], stderr: '' };
@@ -862,6 +864,7 @@ function startChild(t, w, onRequest) {
   });
   readline.createInterface({ input: child.stdout }).on('line', (line) => {
     const request = JSON.parse(line);
+    if (request.op === 'status') return;
     out.requests.push(request);
     onRequest(request, (reply) => {
       if (!child.stdin.writableEnded && !child.stdin.destroyed) child.stdin.write(JSON.stringify({ id: request.id, ...reply }) + '\n');

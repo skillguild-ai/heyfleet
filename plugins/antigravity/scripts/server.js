@@ -22,7 +22,7 @@ import path from 'node:path';
 import { setTimeout as delay } from 'node:timers/promises';
 import { toolServerOn, parentExecutable as executableOf } from './gate.js';
 import { HARNESS, antigravityDir, fallbackOf } from './config.js';
-import { TOOL_DEFINITIONS, ERROR_STATUSES, STORE_FILE, packageVersion, readSetupConfig, chatsLog } from '../core/tool-server.js';
+import { TOOL_DEFINITIONS, ERROR_STATUSES, STORE_FILE, notSetUpText, packageVersion, readSetupConfig, chatsLog } from '../core/tool-server.js';
 import { identityReader } from '../core/identity.js';
 import { openStore } from '../core/store.js';
 import { Lease, DEFAULT_TAKEOVER_MS, DEFAULT_RENEW_MS } from '../core/lease.js';
@@ -33,6 +33,7 @@ import { topicsReader } from '../core/pubsub.js';
 import { createTools } from '../core/tools.js';
 import { redeemTicket } from '../core/chats.js';
 import { serveMcp } from '../core/mcp.js';
+import { startProblem } from '../core/problems.js';
 
 export async function startAntigravityToolServer({
   home = os.homedir(),
@@ -186,7 +187,7 @@ export async function startAntigravityToolServer({
     });
   }
 
-  const notSetUp = `not set up: run heyfleet setup --harness ${HARNESS}`;
+  const notSetUp = notSetUpText(HARNESS);
   const definitions = TOOL_DEFINITIONS.map((definition) => ({
     ...definition,
     call: async (rawInput) => {
@@ -268,7 +269,7 @@ if (import.meta.main) {
   main().then(
     () => process.exit(0),
     (error) => {
-      process.stderr.write(`heyfleet tool server: ${error?.message ?? error}\n`);
+      process.stderr.write(`heyfleet tool server: ${startProblem(error, HARNESS)}\n`);
       process.exit(1);
     },
   );

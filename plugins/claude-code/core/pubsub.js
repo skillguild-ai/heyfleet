@@ -93,8 +93,23 @@ export function topicsFromConfig(config) {
 
 export function requireTopics(config) {
   const { messagesTopic, directoryTopic, problems } = topicsFromConfig(config);
-  if (problems.length > 0) throw new TypeError(`config.json: ${problems.join(' ')}`);
+  if (problems.length > 0) throw unreadable(new TypeError(`config.json: ${problems.join(' ')}`));
   return { messagesTopic, directoryTopic };
+}
+
+function unreadable(error) {
+  error.code = CONFIG_UNREADABLE;
+  return error;
+}
+
+// What config.json holds. The error of JSON.parse quotes the text around the
+// fault, a piece of the account for example, so it never leaves here.
+export function readConfigFile(dir) {
+  try {
+    return JSON.parse(fs.readFileSync(path.join(dir, 'config.json'), 'utf8'));
+  } catch {
+    throw unreadable(new Error('config.json could not be read or is not valid JSON'));
+  }
 }
 
 export const CONFIG_CHANGED = 'HEYFLEET_CONFIG_CHANGED';
@@ -139,21 +154,9 @@ export function topicsReader(dir, initialConfig) {
   const boundRobot = initialConfig.robot ?? null;
   const boundPerson = normAddressPart(initialConfig.person);
   const boundMachine = normAddressPart(initialConfig.machine);
-  const file = path.join(dir, 'config.json');
   return () => {
-    let config;
-    let topics;
-    try {
-      try {
-        config = JSON.parse(fs.readFileSync(file, 'utf8'));
-      } catch {
-        throw new Error('config.json could not be read or is not valid JSON');
-      }
-      topics = requireTopics(config);
-    } catch (error) {
-      error.code = CONFIG_UNREADABLE;
-      throw error;
-    }
+    const config = readConfigFile(dir);
+    const topics = requireTopics(config);
     const nextPerson = normAddressPart(config.person);
     const nextMachine = normAddressPart(config.machine);
     const changed = [];

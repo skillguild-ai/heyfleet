@@ -19,6 +19,7 @@ import { APP_EXECUTABLE, copilotReady } from '../core/copilot-app.js';
 import { copilotSend } from '../core/copilot-waker.js';
 import { startCopilotServer } from '../core/copilot-server.js';
 import { heyfleetDir } from '../core/identity.js';
+import { startProblem } from '../core/problems.js';
 import { CONFIG_CHANGED } from '../core/pubsub.js';
 import { problemLines, readSetupConfig } from '../core/tool-server.js';
 
@@ -122,7 +123,7 @@ if (import.meta.main) {
   main().then(
     () => process.exit(0),
     (error) => {
-      process.stderr.write(`heyfleet Copilot mailroom: ${error?.message ?? error}\n`);
+      process.stderr.write(`heyfleet Copilot mailroom: ${startProblem(error, HARNESS)}\n`);
       process.exit(1);
     },
   );

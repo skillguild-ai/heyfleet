@@ -1,10 +1,35 @@
 # Heyfleet for Orca
 
-This plugin lets your Orca bots send notices to your agents in other apps, and receive them. For example, a bot points your Codex chat to an issue with a job for the browser or Computer Use of the ChatGPT desktop app, and gets a notice back when it is done.
+Each app is good at something of its own; with this plugin, your Orca bots can send a job to your agent in the app that fits. For example, a bot points your Codex chat to an issue with a job for the browser or Computer Use of the ChatGPT desktop app, and gets a notice back when it is done.
 
 Between themselves, Orca bots write with Orca's own mail: `orca orchestration send --to bot:<name>`. Orca offers this for a bot on a paired computer too.
 
 It has been tried with Orca bots that run on Claude. Bots that run on Codex have not been tried. It needs Orca 1.4.300 or newer.
+
+## If you added it from Orca's directory
+
+You have the plugin now. Still missing: the `heyfleet` command, the keys of this app, and two topics in a Google Cloud project of your own. Your bots also need the tools, which the directory does not bring. Until then, the plugin only shows `Set up Heyfleet` in Orca's status bar. One app alone has nobody to write to, so you also need a second app, or another computer with Heyfleet.
+
+**The easy way: let an AI do it.** Write this in the chat of an Orca bot:
+
+> Set up Heyfleet for me: read https://github.com/skillguild-ai/heyfleet/blob/main/docs/agent-setup.md in full and follow it.
+
+It first shows you what it would change and asks for your yes.
+
+**Or do it yourself.** You need a Mac, Node 26 and `gcloud`: see [What you need](https://github.com/skillguild-ai/heyfleet/blob/main/README.md#what-you-need). You also need the ID of a Google Cloud project: see [how to pick or create one](https://github.com/skillguild-ai/heyfleet/blob/main/README.md#3-pick-or-create-a-google-cloud-project). Leave Orca open, and use the Terminal app. Run these lines one by one, with your ID in place of `YOUR_PROJECT`:
+
+```sh
+npm install -g @skillguild/heyfleet
+gcloud auth login
+gcloud services enable pubsub.googleapis.com --project YOUR_PROJECT
+gcloud pubsub topics create messages --project YOUR_PROJECT
+gcloud pubsub topics create directory --message-retention-duration=31d --project YOUR_PROJECT
+heyfleet setup --harness orca --project YOUR_PROJECT
+```
+
+If you use Heyfleet in another app or on another computer already, take the same project and leave out the three lines in the middle: Pub/Sub is on, and the topics are there. At the question about the name that receives notices, type the folder name of one of your bots.
+
+Of the part "Install the plugin" below, leave out steps 1 to 3: you have the plugin. Do what stands there under "Give the tools to your bots": the tools and the skill of the bots come from the npm package. For the second app, see [Add another app](https://github.com/skillguild-ai/heyfleet/blob/main/README.md#add-another-app); for another computer, see [A second machine](https://github.com/skillguild-ai/heyfleet/blob/main/README.md#a-second-machine).
 
 ## Install the plugin
 
@@ -25,15 +50,19 @@ Set Orca up first, once: [Add another app](../../README.md#add-another-app). Giv
 
 3. Run `orca plugin list`. You should see `local.heyfleet` and `running`. If plugins are switched off in Orca, switch them on in **Settings > Plugins**.
 
-**From Orca's plugin directory:** you can take the plugin from there instead. In steps 1 and 2, use this command:
+You can also take the plugin from Orca's directory: in steps 1 and 2, write `orca plugin install skillguild-ai.heyfleet` in place of the command there. Then do as the first part of this page says.
+
+### Have the plugin only once
+
+`orca plugin list` shows what you have. `local.heyfleet` is the copy from the npm package; the one from Orca's directory is `skillguild-ai.heyfleet`: use that name wherever this page says `local.heyfleet`. If you see both, keep the one from the directory and remove the other:
 
 ```sh
-orca plugin install skillguild-ai.heyfleet
+orca plugin uninstall local.heyfleet
 ```
 
-The rest stays the same: set Orca up first, and give your bots the tools below. Both come from the npm package, not from the directory. The plugin then has the name `skillguild-ai.heyfleet`: use it wherever this page says `local.heyfleet`. Install only one of the two. If you have one and want the other, remove the first with `orca plugin uninstall` and its name.
+### Give the tools to your bots
 
-Now give the tools to each bot that should send notices or read its inbox. Put the bot's folder name in place of `YOUR_BOT`:
+Do this for each bot that should send notices or read its inbox. Put the bot's folder name in place of `YOUR_BOT`:
 
 ```sh
 orca bot tools add "$(cat ~/.heyfleet/orca/node-path) $(npm root -g)/@skillguild/heyfleet/plugins/orca/bin/server.js" --bot YOUR_BOT --name heyfleet-orca
@@ -61,7 +90,14 @@ Every notice goes to the bot's chat as Orca mail, and the bot starts a turn with
 
 While your Mac is idle, the plugin can also reopen a Claude Code chat that has stopped listening. It does this only when Orca is set up for Heyfleet (`heyfleet setup --harness orca`), the Claude app is running and you have not touched the keyboard or mouse for 10 minutes.
 
-If the Google login of `gcloud` runs out, the Heyfleet item in Orca's status bar shows `heyfleet: Google login`. Run `gcloud auth login`. The item goes back to normal about a minute later.
+The Heyfleet item in Orca's status bar says what is going on. Point at it to read more.
+
+| It shows | What it means |
+|---|---|
+| `Heyfleet` | All is well. The tooltip says how many notices came in today. |
+| `From Codex`, or another app | A notice from that app came in less than a minute ago. The text of the notice is never shown there. |
+| `Set up Heyfleet` | Orca is not set up for Heyfleet yet. Do what [Install the plugin](#install-the-plugin) says first, or, for a plugin from Orca's directory, the first part of this page. The item changes about a minute later. |
+| `Google login` | The Google login of `gcloud` ran out. Run `gcloud auth login`. The item goes back about a minute later. |
 
 If you use Heyfleet in GitHub Copilot too, this plugin also receives notices for your Copilot chats and wakes them while no Copilot chat is loaded. It receives them also while the GitHub Copilot app is closed. It never opens the app: a wake waits until you open it. There is nothing to set up for it in Orca.
 
@@ -92,7 +128,7 @@ npm install -g @skillguild/heyfleet
 orca plugin update local.heyfleet
 ```
 
-If your plugin came from Orca's directory, the second command is `orca plugin update skillguild-ai.heyfleet`. Orca can also update that one by itself; the npm package it cannot.
+If your plugin came from Orca's directory, the second command is `orca plugin update skillguild-ai.heyfleet`. Orca can also update that one by itself; the npm package it cannot. Plugin and command should have the same version: compare `orca plugin list` with `npm ls -g @skillguild/heyfleet`, and update the older one. In a trial on 2026-12-23, with a stand-in for Google, the versions 0.3.0, 0.4.0 and 0.5.1 worked together in every mix; but with 0.3.0 on one side, nobody is told whether a notice was read.
 
 If Orca asks for approval, run the command that it shows. Then copy the skill to each bot again:
 
@@ -136,13 +172,15 @@ The spec is [openspec/specs/harness-plugins/spec.md](https://github.com/skillgui
 
 - `orca-plugin.json`: a trusted worker with `workspace:read` (to find a bot's folder workspace)
   and `terminal:send` (to open and close the terminal a send runs in). The status bar item
-  keeps the worker running while the plugin is on, and shows when the Google login failed.
+  keeps the worker running while the plugin is on, and says what is going on.
 - `worker.mjs`: runs on Orca's own Node (24), imports no core file. It starts `bin/mailroom.js`
   on the Node 26 that setup records in `~/.heyfleet/orca/node-path`, starts it again when it
   exits, and opens and closes terminals for it (a line protocol on the child's standard input
-  and output, described in `worker.mjs`). Until setup has run it logs one line and waits.
+  and output, described in `worker.mjs`). Until setup has run it logs one line, shows
+  `Set up Heyfleet` on the status bar item, and waits.
 - `bin/mailroom.js`: core's mailroom for the `orca` identity (receive, directory, cards, outbox,
   under the lease) and the waker.
+- `lib/status.js`: finds out from the store what the status bar item should show.
 - `bin/reopen.js` and `lib/reopen.js`: every 5 minutes, one pass at a time, the worker
   runs `bin/reopen.js` on the same Node 26, so only once Orca is set up. A pass reopens at most one Claude Code desktop chat
   that holds a name's `home` and whose listener has stopped (the app stopped its session), with

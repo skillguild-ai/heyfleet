@@ -22,14 +22,14 @@ import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { setTimeout as delay } from 'node:timers/promises';
 import { heyfleetDir, loadOrCreateIdentity, identityReader, IDENTITY_FILE } from './identity.js';
-import { newProblems, problemText } from './problems.js';
+import { newProblems, problemText, startProblem } from './problems.js';
 import { openStore } from './store.js';
 import { CONFIG_FILE, STORE_FILE, inboxSubscription } from './setup.js';
 import { directorySubscription } from './directory.js';
 import { createTools } from './tools.js';
 import { redeemTicket, readFallback } from './chats.js';
 import { startMailroom } from './mailroom.js';
-import { topicsReader, CONFIG_CHANGED, CONFIG_CHANGE_KEY, CONFIG_UNREADABLE } from './pubsub.js';
+import { topicsReader, readConfigFile, CONFIG_CHANGED, CONFIG_CHANGE_KEY, CONFIG_UNREADABLE } from './pubsub.js';
 import { serveMcp } from './mcp.js';
 
 export { STORE_FILE };
@@ -122,11 +122,18 @@ export const TOOL_DEFINITIONS = [
   },
 ];
 
+// What each tool answers until its app is set up. A plugin from the directory
+// of an app comes without the heyfleet command (2026-12-23), so the install is
+// named too.
+export function notSetUpText(harness) {
+  return `not set up: run heyfleet setup --harness ${harness} (if there is no heyfleet command yet, first run npm install -g @skillguild/heyfleet)`;
+}
+
 export const ERROR_STATUSES = new Set(['not-sent', 'refused']);
 
 export function readSetupConfig(dir) {
   if (!fs.existsSync(path.join(dir, IDENTITY_FILE)) || !fs.existsSync(path.join(dir, CONFIG_FILE))) return null;
-  const config = JSON.parse(fs.readFileSync(path.join(dir, CONFIG_FILE), 'utf8'));
+  const config = readConfigFile(dir);
   return { config, robot: config?.robot ?? null };
 }
 
@@ -219,8 +226,10 @@ export async function startToolServer({
         const key = error[CONFIG_CHANGE_KEY] ?? error.message;
         if (key === lastConfigError) return;
         lastConfigError = key;
-        const step = error.code === CONFIG_UNREADABLE ? `. The mailroom stands still: run heyfleet doctor --harness ${harness}` : '';
-        write(`heyfleet tool server: ${error.message}${step}\n`);
+        const text = error.code === CONFIG_UNREADABLE
+          ? `${problemText(error)}. The mailroom stands still: run heyfleet doctor --harness ${harness}`
+          : error.message;
+        write(`heyfleet tool server: ${text}\n`);
       });
     // For the waker of Codex and Copilot, which runs beside this mailroom.
     onWakeError = mailroomOptions.onError ?? problemLines({ harness, write, what: 'waking chats failed' });
@@ -258,7 +267,7 @@ export async function startToolServer({
     });
   }
 
-  const notSetUp = `not set up: run heyfleet setup --harness ${harness}`;
+  const notSetUp = notSetUpText(harness);
   const definitions = TOOL_DEFINITIONS.map((definition) => ({
     ...definition,
     call: async (input) => {
@@ -323,10 +332,11 @@ export async function main(argv, deps = {}) {
 }
 
 if (import.meta.main) {
-  main(process.argv.slice(2)).then(
+  const argv = process.argv.slice(2);
+  main(argv).then(
     () => process.exit(0),
     (error) => {
-      process.stderr.write(`heyfleet tool server: ${error?.message ?? error}\n`);
+      process.stderr.write(`heyfleet tool server: ${startProblem(error, argValue(argv, '--harness'))}\n`);
       process.exit(1);
     },
   );

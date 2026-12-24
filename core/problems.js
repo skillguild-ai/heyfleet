@@ -12,6 +12,8 @@ import { STORE_FILE } from './setup.js';
 const MESSAGE_PROBLEM = 'MessageProblem';
 const SAFE_MESSAGE = new Set(['PubSubError', 'CertsError', MESSAGE_PROBLEM]);
 
+const IDENTITY_PROBLEM = 'HEYFLEET_IDENTITY';
+
 // The loops try again within minutes, so a problem that has not come back for
 // this long was over.
 const PROBLEM_OVER_MS = 10 * 60_000;
@@ -22,10 +24,18 @@ export function problemText(error) {
   if (SAFE_MESSAGE.has(error?.name)) return error.message;
   if (error?.code === CONFIG_CHANGED || error?.code === CONFIG_UNREADABLE) return error.message.replace(/\.$/, '');
   // Its message holds the path.
-  if (error?.code === 'HEYFLEET_IDENTITY') return `${IDENTITY_FILE} is damaged or cannot be read`;
+  if (error?.code === IDENTITY_PROBLEM) return `${IDENTITY_FILE} is damaged or cannot be read`;
   if (error?.code === 'ERR_SQLITE_ERROR') return `${STORE_FILE}: ${error.errstr}`;
   if (!(error instanceof Error)) return 'an unknown error';
   return error.code === undefined ? error.name : `${error.name} ${error.code}`;
+}
+
+// What a program says when it cannot start, and a tool that cannot answer. A
+// damaged config.json or identity.json gets the safe words and the step; any
+// other error is said as it is.
+export function startProblem(error, harness) {
+  if (error?.code === CONFIG_UNREADABLE || error?.code === IDENTITY_PROBLEM) return `${problemText(error)}. Run heyfleet doctor --harness ${harness}`;
+  return error?.message ?? String(error);
 }
 
 // Gives (text) => boolean: whether that text is a new problem.

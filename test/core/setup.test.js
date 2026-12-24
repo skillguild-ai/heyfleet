@@ -1009,7 +1009,7 @@ describe('doctor changes nothing', { skip: SKIP }, () => {
     assert.equal(d.ok, false);
     assert.deepEqual(d.harnesses, []);
     assert.equal(d.problems.length, 1);
-    assert.ok(d.problems[0].includes('run heyfleet setup --harness'));
+    assert.equal(d.problems[0], 'not set up: run heyfleet setup --harness <harness>', 'no install line: who runs doctor has the command');
     assert.deepEqual(fs.readdirSync(w.home), [], 'no .heyfleet made');
     assert.deepEqual(w.google.calls, []);
   });
@@ -1018,7 +1018,7 @@ describe('doctor changes nothing', { skip: SKIP }, () => {
     const w = world(t);
     const d = await doctor({ harness: 'codex', ...w.deps() });
     assert.equal(d.ok, false);
-    assert.ok(d.problems.some((p) => p.includes('run heyfleet setup --harness codex')));
+    assert.ok(d.problems.some((p) => p.endsWith('not set up: run heyfleet setup --harness codex')), d.problems.join('\n'));
     assert.deepEqual(fs.readdirSync(w.home), [], 'no .heyfleet made');
   });
 

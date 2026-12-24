@@ -33,6 +33,7 @@ import { readInbox } from './notices.js';
 import { listSent, localTime, neverAgain, toldWhenUnread, wasRead } from './sent.js';
 import { inTransaction } from './store.js';
 import { loginProblem } from './login.js';
+import { startProblem } from './problems.js';
 import { chatIdentity, setChat, currentFallback, HOME } from './chats.js';
 import { CONFIG_CHANGED, restartAdvice } from './pubsub.js';
 
@@ -123,7 +124,12 @@ export function createTools({
   const isCodex = harness === 'codex';
   const label = robot ?? account;
   const ownCode = () => {
-    const current = resolveIdentity(identity);
+    let current;
+    try {
+      current = resolveIdentity(identity);
+    } catch (error) {
+      throw new Error(startProblem(error, harness)); // its own message can hold the path
+    }
     return friendCode({ id: current.id, ...cardKeys(current) });
   };
   const wait = (requestId) => waitForResult(store, requestId, { timeoutMs: submitTimeoutMs, pollMs });

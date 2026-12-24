@@ -103,7 +103,7 @@ describe('core/rotate.js: validation, Phase 1 checks, Phase 2/3 rotation with an
       const res = await rotate({ harness: 'codex', ...w.deps() });
       assert.equal(res.ok, false);
       assert.equal(res.rotated, false);
-      assert.ok(res.problems.length > 0);
+      assert.deepEqual(res.problems.filter((p) => p.startsWith('not set up')), ['not set up: run heyfleet setup --harness codex']);
       assert.deepEqual(snapshot(w.home), before, 'nothing created');
       assert.equal(w.google.published.length, 0);
     }

@@ -4,6 +4,7 @@
 import os from 'node:os';
 import { setTimeout as delay } from 'node:timers/promises';
 import { pluginOn, runToolServer } from '../lib/plugin.js';
+import { startProblem } from '../core/problems.js';
 
 export async function main(deps = {}) {
   const env = deps.env ?? process.env;
@@ -29,7 +30,7 @@ if (import.meta.main) {
   main().then(
     () => process.exit(0),
     (error) => {
-      process.stderr.write(`heyfleet tool server: ${error?.message ?? error}\n`);
+      process.stderr.write(`heyfleet tool server: ${startProblem(error, 'claude-code')}\n`);
       process.exit(1);
     },
   );
