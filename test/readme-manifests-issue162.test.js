@@ -49,6 +49,31 @@ describe('package.json and the five plugin manifests say where the project lives
   }
 });
 
+// What a stranger reads before the install, from 2026-12-23: which apps talk to
+// each other, where the plugin is on, and what leaves the computer.
+describe('the texts that a stranger reads first', () => {
+  test('the Claude Code marketplace names the five apps, and says in a sentence of its own that the plugin is on only in the Claude desktop app', () => {
+    const { description } = JSON.parse(readRepo('.claude-plugin/marketplace.json')).plugins[0];
+    for (const app of ['Claude Code', 'Codex', 'Orca', 'Antigravity', 'GitHub Copilot']) {
+      assert.ok(description.includes(app), `${app} is missing: ${description}`);
+    }
+    const sentences = description.split(/(?<=[.!?])\s+/);
+    const own = sentences.filter((s) => /\bonly\b/i.test(s) && s.includes('Claude desktop app'));
+    assert.equal(own.length, 1, `one sentence on the Claude desktop app: ${description}`);
+    assert.doesNotMatch(own[0], /[()]|Codex|Orca|Antigravity|Copilot/, 'the sentence is about that alone');
+  });
+
+  test('the page of each plugin links to the page on privacy', () => {
+    const without = ['orca', 'copilot', 'codex', 'antigravity', 'claude-code'].map((name) => `plugins/${name}/README.md`)
+      .filter((rel) => !readRepo(rel).includes(`](${REPO_URL}/blob/main/PRIVACY.md)`));
+    assert.deepEqual(without, []);
+  });
+
+  test('no text of the Orca manifest says "on your Mac": Orca runs on other computers too', () => {
+    assert.doesNotMatch(readRepo('plugins/orca/orca-plugin.json'), /on your Mac/i);
+  });
+});
+
 // ============================================================ 2. Build
 
 // A root for build() that holds the real package.json and the real manifests,

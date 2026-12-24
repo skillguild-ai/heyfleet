@@ -4,7 +4,9 @@
 // What there is to say is tested in status.test.js.
 //
 // Requirement: spec harness-plugins "The Orca status bar item says what is going
-//   on" (2026-12-23: the item showed the same word all day).
+//   on" (2026-12-23: the item showed the same word all day, and said that all is
+//   well while Heyfleet did not run), and message-delivery "A mailroom that
+//   fails says so once" (the line of a mailroom that ends at each start).
 //
 // Orca's host API is a stand-in, and so is the mailroom's child process, except
 // in the last test. Google is in memory; the notices are real and sealed.
@@ -36,6 +38,8 @@ const NEVER = 600_000;
 const APPS = ['Claude Code', 'Codex', 'Antigravity', 'GitHub Copilot', 'Orca', 'another app'];
 const INSTALL = 'npm install -g @skillguild/heyfleet';
 const SETUP = 'heyfleet setup --harness orca';
+const DOCTOR = 'heyfleet doctor --harness orca';
+const STUCK = { state: 'problem' };
 const BODY = 'the secret words of the sender';
 
 const manifest = JSON.parse(fs.readFileSync(path.join(pluginDir, 'orca-plugin.json'), 'utf8'));
@@ -44,6 +48,7 @@ const manifest = JSON.parse(fs.readFileSync(path.join(pluginDir, 'orca-plugin.js
 
 const FORMS = {
   setup: { icon: 'wrench', text: 'Set up Heyfleet', tone: 'accent' },
+  problem: { icon: 'warning', text: 'Heyfleet problem', tone: 'warning' },
   login: { icon: 'warning', text: 'Google login', tone: 'warning' },
   well: { icon: 'flag', text: 'Heyfleet', tone: 'neutral' },
 };
@@ -69,10 +74,18 @@ function assertForm(params, status) {
     assert.ok(tooltip.includes(INSTALL) && tooltip.includes(SETUP), tooltip);
   } else if (status.state === 'login') {
     assert.equal(tooltip, `Heyfleet: ${status.problem}`);
+  } else if (status.state === 'problem') {
+    assert.match(tooltip, /\bno notices\b/i);
+    assert.ok(tooltip.includes(DOCTOR), tooltip);
   } else {
     assertNumber(tooltip, status.today);
-    if (status.state === 'notice') assert.ok(tooltip.includes(status.app), tooltip);
-    else assert.match(tooltip, /Heyfleet.*\bon\b/);
+    assert.match(tooltip, /\btoday\b/);
+    if (status.state === 'notice') {
+      assert.ok(tooltip.includes(status.app), tooltip);
+      // With none today, it came in just before midnight.
+      assert.match(tooltip, status.today === 0 ? /\bjust before midnight\b/ : /\bjust come in\b/);
+      assert.doesNotMatch(tooltip, status.today === 0 ? /\bjust come in\b/ : /\bmidnight\b/);
+    } else assert.match(tooltip, /Heyfleet.*\bon\b/);
   }
 }
 
@@ -99,7 +112,8 @@ function fakeChild() {
 
 // updates: the parameters of each statusBar.update, also of one that fails.
 // handlers: the answers of other methods of the host.
-function workerWorld(t, { nodePath = true, update = () => ({}), handlers = {} } = {}) {
+// options: more options of startWorker.
+function workerWorld(t, { nodePath = true, update = () => ({}), handlers = {}, options = {} } = {}) {
   const s = scratch(t, 'orca-status-worker-');
   const home = path.join(s.dir, 'home');
   const node = path.join(s.dir, 'node');
@@ -138,8 +152,10 @@ function workerWorld(t, { nodePath = true, update = () => ({}), handlers = {} } 
       w.children.push(child);
       return child;
     },
+    ...options,
   });
-  t.after(() => within(worker.stop(), 5000, 'stop()'));
+  w.stop = () => within(worker.stop(), 5000, 'stop()');
+  t.after(w.stop);
   return w;
 }
 
@@ -148,6 +164,7 @@ test('each status has its icon, text, tone and one-sentence tooltip, and is answ
   const child = await w.child(1);
   const statuses = [
     { state: 'setup' },
+    STUCK,
     { state: 'login', problem: PROBLEM },
     ...APPS.map((app, i) => ({ state: 'notice', app, today: i })), // 0: it came in just before midnight
     ...[0, 1, 2, 1234].map((today) => ({ state: 'well', today })),
@@ -214,8 +231,8 @@ test('node-path is gone when the mailroom has ended: the item ends on the setup'
   assert.equal(w.children.length, 1);
 });
 
-test('a mailroom that ends while `From …` is shown: the worker shows that all is well, with the same number; it changes nothing else at an end', T, async (t) => {
-  const w = workerWorld(t);
+test('a mailroom that ends while `From …` is shown: the worker shows that all is well, with the same number; it changes nothing else at the end of one that ran long enough', T, async (t) => {
+  const w = workerWorld(t, { options: { steadyMs: 0 } });
   const show = async (n, status) => w.ask(await w.child(n), { op: 'status', ...status });
   await show(1, { state: 'well', today: 7 });
   const [seven] = w.updates;
@@ -232,6 +249,111 @@ test('a mailroom that ends while `From …` is shown: the worker shows that all 
   w.children[3].end(1);
   await w.child(5);
   assert.deepEqual(w.updates.slice(3).map((p) => p.text), ['Google login', 'Heyfleet']);
+});
+
+// ------------------------------------------------------------ a mailroom that does not run
+
+const texts = (w) => w.updates.map((p) => p.text);
+const isStuck = (params) => assertForm(params, STUCK);
+
+test('Damaged settings: a mailroom that ends soon after its start, twice in a row, is shown as a problem, once, whatever its exit was', T, async (t) => {
+  for (const end of [[1], [0], [null, 'SIGKILL']]) {
+    const w = workerWorld(t);
+    (await w.child(1)).end(...end);
+    await w.child(2);
+    assert.deepEqual(w.updates, [], 'one restart is no problem');
+    for (const n of [2, 3, 4, 5]) (await w.child(n)).end(...end);
+    await w.child(6);
+    assert.deepEqual(texts(w), ['Heyfleet problem']);
+    isStuck(w.updates[0]);
+  }
+});
+
+test('the next status of a mailroom replaces the problem; when that one ends soon too, the problem is back', T, async (t) => {
+  const w = workerWorld(t);
+  for (const n of [1, 2, 3]) {
+    const child = await w.child(n);
+    await w.ask(child, { op: 'status', state: 'well', today: 0 });
+    child.end(1);
+  }
+  await w.child(4);
+  assert.deepEqual(texts(w), ['Heyfleet', 'Heyfleet', 'Heyfleet problem', 'Heyfleet', 'Heyfleet problem']);
+});
+
+test('One restart: `From …` becomes that all is well at the first end, and a problem at the second', T, async (t) => {
+  const w = workerWorld(t);
+  for (const n of [1, 2]) {
+    const child = await w.child(n);
+    await w.ask(child, { op: 'status', state: 'notice', app: 'Codex', today: n });
+    child.end(1);
+    await w.child(n + 1);
+    if (n === 1) assert.deepEqual(texts(w), ['From Codex', 'Heyfleet']);
+  }
+  isStuck(w.updates.at(-1));
+});
+
+test('a mailroom that ran for steadyMs or longer is no problem when it ends, however often', T, async (t) => {
+  const w = workerWorld(t, { options: { steadyMs: 0 } });
+  for (const n of [1, 2, 3, 4]) (await w.child(n)).end(1);
+  await w.child(5);
+  const after = workerWorld(t, { options: { steadyMs: 100 } });
+  (await after.child(1)).end(1);
+  const second = await after.child(2);
+  await sleep(150);
+  second.end(1);
+  await after.child(3);
+  assert.deepEqual([w.updates, after.updates], [[], []]);
+});
+
+test('a mailroom that says that the setup is not finished, and ends: the item stays on the setup', T, async (t) => {
+  const w = workerWorld(t);
+  for (const n of [1, 2, 3]) {
+    const child = await w.child(n);
+    await w.ask(child, { op: 'status', state: 'setup' });
+    child.end(1);
+  }
+  await w.child(4);
+  assert.deepEqual([...new Set(texts(w))], [FORMS.setup.text]);
+});
+
+test('the end of the mailroom when Orca stops the plugin is no problem', T, async (t) => {
+  const w = workerWorld(t);
+  (await w.child(1)).end(1);
+  await w.child(2);
+  await w.stop();
+  assert.deepEqual(w.updates, []);
+});
+
+// Orca's log.
+test('The Orca mailroom ends at each start: a line equal to the one before it is logged once, across the starts too; another line, and the first one after it, are logged', T, async (t) => {
+  const w = workerWorld(t);
+  for (const n of [1, 2, 3, 4]) {
+    const child = await w.child(n);
+    child.stderr.write('config.json is damaged\n');
+    await waitFor(() => child.stderr.readableLength === 0, { what: 'the line to be read' });
+    await sleep(20);
+    child.end(1);
+  }
+  const child = await w.child(5);
+  assert.deepEqual(w.logs, ['config.json is damaged']);
+  child.stderr.write('config.json is damaged\nanother\nanother\nconfig.json is damaged\n');
+  await waitFor(() => w.logs.length > 2, { what: 'the other lines' });
+  assert.deepEqual(w.logs, ['config.json is damaged', 'another', 'config.json is damaged']);
+});
+
+test('the same line is logged again when it did not come for sameLineMs, and not while it goes on coming', T, async (t) => {
+  const w = workerWorld(t, { options: { sameLineMs: 1500 } });
+  const child = await w.child(1);
+  const line = 'config.json is damaged';
+  for (let i = 0; i < 7; i += 1) { // 1.8 s in all, longer than sameLineMs
+    child.stderr.write(`${line}\n`);
+    await sleep(300);
+  }
+  assert.deepEqual(w.logs, [line]);
+  await sleep(1600);
+  child.stderr.write(`${line}\n`);
+  await waitFor(() => w.logs.length === 2, { what: 'the line again' });
+  assert.deepEqual(w.logs, [line, line]);
 });
 
 test('the manifest: the item has the flag, and the plugin asks for no new access', T, () => {

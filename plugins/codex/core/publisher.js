@@ -12,7 +12,7 @@
 //   The one exception: the messages topic changed before the request went
 //   out, so nothing was sent and the row waits for the next round.
 //   A notice past its end, or written before its receiver was removed, never
-//   goes out any more (noticePin).
+//   goes out any more (noticePin). One that cannot be encoded is not sent.
 // - hello and accept (queued by core/friends.js): the message id comes from
 //   the request id (messageIdFor), so a retry after a failure or a take-over
 //   is the same message. Without the peer's current card, or when the publish
@@ -121,6 +121,9 @@ function classify(error) {
   }
   return { status: 'unknown', reason: 'the publish failed' };
 }
+
+// The refusals of encodeSigned. Their messages name a field and no value.
+const NOT_ENCODED = new Set(['HEYFLEET_FORMAT', 'HEYFLEET_TEXT', 'HEYFLEET_UTF8', 'HEYFLEET_LIFETIME']);
 
 const auditResult = ({ status, reason }) =>
   status === 'published' ? 'published' : status === 'not-sent' ? `not sent: ${reason}` : `outcome unknown: ${reason}`;
@@ -304,7 +307,17 @@ export function createPublisher({
   // One attempt: sign with current identity, token (with a robot), then publish.
   async function attempt(stillMine, { kind, to, messageId, created, expires, payload, resolvePin, refusal, track }) {
     const current = currentIdentity();
-    const signed = signedBytes({ identity: current, kind, to, messageId, created, expires, account: label, payload });
+    let signed;
+    try {
+      signed = signedBytes({ identity: current, kind, to, messageId, created, expires, account: label, payload });
+    } catch (error) {
+      // An older tool server can queue a text that this version does not send
+      // (2026-12-23). Thrown on, it would stop the drain at this row each time.
+      if (!NOT_ENCODED.has(error?.code)) throw error;
+      // Only a notice has somebody who waits for an answer; another row waits.
+      if (kind !== 'notice') return { result: { status: 'deferred' }, token: null };
+      return { result: { status: 'not-sent', reason: `it cannot be sent as it is (${error.message})` }, token: null };
+    }
     const signatures = signBoth(signed, { ed25519: current.ed25519Seed, mldsa: current.mldsaSeed });
     return publishSigned(stillMine, { kind, to, signed, signatures, resolvePin, refusal, track });
   }

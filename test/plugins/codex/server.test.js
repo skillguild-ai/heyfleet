@@ -303,7 +303,7 @@ test('Claude Code to the Codex app: a notice to a bound bot, one for information
     assert.ok(tmpSent.startsWith('published'), tmpSent);
     await B.client.text('inbox', fromChat('chat-tmp', 'inbox', { bot: 'ops' }));
     assert.equal(hintFor({ input: hookInput({ session: 'chat-tmp', transcriptPath: desktop }), env: {}, home: b.home }), '');
-    assert.match(await B.client.text('whoami', fromChat('chat-tmp', 'whoami', {})), /no identity/i);
+    assert.match(await B.client.text('whoami', fromChat('chat-tmp', 'whoami', {})), /no name/i);
 
     // Spec "Default reply-to": the chat holding kb/home sends for its own bot
     // (a `from` it passes is ignored) with reply-to itself, to a named chat.

@@ -22,7 +22,7 @@ import { openStore } from '../../core/store.js';
 import { readSetup, readSetupConfig, startToolServer } from '../../core/tool-server.js';
 import { createTools } from '../../core/tools.js';
 import {
-  ACCOUNT, BAD_TOPICS, IDENTITY_DAMAGED, MACHINE, NOT_READABLE, NO_JSON, NO_SETUP,
+  ACCOUNT, BAD_TOPICS, IDENTITY_DAMAGED, LACKS, MACHINE, NOT_READABLE, NO_JSON, NO_SETUP,
   assertQuotesNothing, configOf, damageIdentity, piecesIn, setUpDir, whole,
 } from './helpers/damaged-config.js';
 import { fakeGoogle } from './helpers/google.js';
@@ -70,6 +70,20 @@ describe('readSetupConfig and readSetup', () => {
       const { dir } = scratch(t, 'damaged-config-');
       setUpDir(dir, text(H));
       assertUnreadable(dir);
+    });
+  }
+
+  for (const [what, text] of Object.entries({ ...NO_SETUP, ...LACKS })) {
+    test(`valid JSON that holds no setup, ${what}: the code, and words that name config.json and quote nothing`, (t) => {
+      const { dir } = scratch(t, 'damaged-config-');
+      setUpDir(dir, text(H));
+      for (const [name, read] of Object.entries(readers)) {
+        const error = thrownBy(() => read(dir));
+        assert.equal(error.code, CONFIG_UNREADABLE, `${name}: ${error.message}`);
+        assert.match(error.message, /^config\.json/, name);
+        assert.ok(!error.message.includes(dir), `${name}: no folder`);
+        assertQuotesNothing(inspect(error, { depth: 10, showHidden: true }), { what: name });
+      }
     });
   }
 
@@ -199,6 +213,15 @@ describe('a tool server that already runs', () => {
     });
     fs.renameSync(`${file}.away`, file);
     assert.deepEqual(await client.call('whoami'), before);
+  });
+
+  // Holds before and after 2026-12-23: only a program that starts reads it as no setup.
+  test('its person is gone: the line is still the one for changed settings', { timeout: 60_000 }, async (t) => {
+    const { dir, lines } = await running(t);
+    fs.writeFileSync(path.join(dir, 'config.json'), LACKS['no person'](H));
+    await waitFor(() => lines.length > 0, { timeoutMs: 20_000, what: 'the line' });
+    assert.equal(lines.length, 1);
+    assert.match(lines[0], /config\.json changed address \(person\); /);
   });
 
   test('its topics cannot be used any more: the line has one full stop before its next sentence', { timeout: 60_000 }, async (t) => {

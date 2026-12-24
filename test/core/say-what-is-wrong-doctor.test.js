@@ -2,7 +2,8 @@
 //
 // Written by another author than the code, from the requirement (spec
 // harness-plugins "Each problem of setup and doctor names a step") and the
-// public interface: setup() and doctor() of core/setup.js.
+// public interface: setup() and doctor() of core/setup.js, and rotate() of
+// core/rotate.js for identity.json.
 //
 // Where the text tells the user to delete something, a test does what it says
 // and looks whether doctor is then content. The texts are matched on what the
@@ -14,6 +15,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
 import { setup, doctor } from '../../core/setup.js';
+import { rotate } from '../../core/rotate.js';
 import { openStore } from '../../core/store.js';
 import { readCard } from '../../core/directory.js';
 import { setChat } from '../../core/chats.js';
@@ -21,6 +23,7 @@ import { listUnread } from '../../core/notices.js';
 import { SKIP, DAY, OWNER, PROJECT, ROBOT, world, identityFromFile, assertNoSecrets } from './helpers/setup-fakes.js';
 import { B, ACCOUNT_B, REPLY_TO, befriend, storeCardOf, hex, mid } from './helpers/messages.js';
 import { idText } from './helpers/peers.js';
+import { MISSING } from './helpers/damaged-config.js';
 
 const T = { timeout: 60_000 };
 const SETUP = 'heyfleet setup --harness codex';
@@ -298,6 +301,44 @@ describe('an own card in store.db that is no longer in the form of a card', { sk
       assert.equal(identityFromFile(h.dir).code, h.code);
       assert.deepEqual(content(h), before, 'the friends, chat names and unread notices are still there');
     });
+  }
+});
+
+// Since 2026-12-23 rotate says the same: it said only that it does not replace
+// the identity, and no step.
+describe('rotate and an identity.json that it cannot use', { skip: SKIP }, () => {
+  for (const [what, spoil, skip] of [
+    ['is damaged', (h) => fs.writeFileSync(h.identity, fs.readFileSync(h.identity, 'utf8').slice(0, -10)), false],
+    ['may not be read', (h) => fs.chmodSync(h.identity, 0o000), NO_ROOT],
+  ]) {
+    test(`it ${what}: the words of doctor, and nothing is written`, { ...T, skip }, async (t) => {
+      const h = await setUp(t);
+      spoil(h);
+      const before = fs.readdirSync(h.dir).sort();
+      const r = await rotate({ harness: 'codex', ...h.w.deps() });
+      assert.deepEqual([r.ok, r.rotated], [false, false]);
+      assert.deepEqual(r.problems, [check(await look(h.w), 'identity').text]);
+      assert.deepEqual(fs.readdirSync(h.dir).sort(), before);
+    });
+  }
+});
+
+// ------------------------------------------------------------ config.json without a value
+
+test('doctor: a config.json that lacks the project, the account, the person or the machine is a problem that names it and setup', { ...T, skip: SKIP }, async (t) => {
+  const h = await setUp(t);
+  const file = path.join(h.dir, 'config.json');
+  const config = JSON.parse(fs.readFileSync(file, 'utf8'));
+  for (const name of MISSING) {
+    for (const value of [undefined, '']) {
+      fs.writeFileSync(file, JSON.stringify({ ...config, [name]: value }));
+      const d = await look(h.w);
+      const found = check(d, 'config');
+      assert.equal(found?.ok, false, `${name}: ${JSON.stringify(found)}`);
+      for (const word of ['config.json', name, SETUP]) assert.ok(found.text.includes(word), `${name}, ${word}: ${found.text}`);
+      assertDeletesNothing(found.text);
+      assert.equal(d.ok, false);
+    }
   }
 });
 

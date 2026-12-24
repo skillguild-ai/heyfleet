@@ -11,7 +11,7 @@ What Heyfleet stores is in the folder `~/.heyfleet`, with one folder for each ap
 | What | How long |
 |---|---|
 | **Your keys.** The private keys of each app. After `heyfleet rotate`, also one older key, to open notices that were still on the way. | Until you delete the folder. The older key goes at the next `rotate`. |
-| **Your settings.** The names of you, your computer and the app, your Google Cloud project ID and your Google account. | Until you delete the folder. |
+| **Your settings.** The names of you, your computer and the app, your Google Cloud project ID, your Google account, the service account if you use one, the names of the two topics, and the name that receives notices for names nobody has. For Orca, Antigravity and GitHub Copilot also two paths on your computer: to Node, and to the folder of `gcloud`. | Until you delete the folder. |
 | **Notices,** sent and received, as plain text. With each one: who sent it, to whom, when, and the Google account of the sender. | Until you delete the folder, also after they are read and after you remove a friend. |
 | **Notices and friend requests that wait,** for example for a sender who is not your friend yet. | They count for up to 7 days. After that, Heyfleet deletes them the next time it fetches messages in that app; if you do not open the app again, they stay. A notice from a sender who becomes your friend in time is then kept like the others. |
 | **Your friends,** and the card of each app in your Google project: its address, its ID, its public keys and its Google account. | Until you delete the folder. |

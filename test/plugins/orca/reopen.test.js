@@ -497,6 +497,27 @@ test('a live waiter recorded: skipped; qa/home is opened', T, async (t) => {
   });
 });
 
+// More than a minute past its until, the process with that number is another
+// program (2026-12-23: such a record kept the chat from ever being reopened).
+test('a waiter recorded more than a minute past its until is no live one, though its process number is in use: the stopped chat is opened', T, async (t) => {
+  const w = world(t);
+  const kb = w.stopped('sess-kb', 'kb');
+  w.setState(waiterKey('sess-kb'), JSON.stringify({ pid: 82003, until: w.now() - 61_000 }));
+  w.alive.add(82003);
+  assertOpened(w, await w.run(), kb);
+});
+
+for (const [label, until] of [['30 s past its until', -30_000], ['before its until', 3_600_000]]) {
+  test(`a live waiter ${label}: skipped; qa/home is opened`, T, async (t) => {
+    await skipsOnly(t, (ww) => {
+      const kb = ww.stopped('sess-kb', 'kb');
+      ww.setState(waiterKey('sess-kb'), JSON.stringify({ pid: 82004, until: ww.now() + until }));
+      ww.alive.add(82004);
+      return kb;
+    });
+  });
+}
+
 for (const [label, value] of [['an unparsable waiter record', 'not json {'], ['a waiter record whose pid is dead', JSON.stringify({ pid: 82002 })]]) {
   test(`${label} is no live waiter: the stopped chat is opened`, T, async (t) => {
     const w = world(t);

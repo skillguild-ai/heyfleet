@@ -2,7 +2,7 @@
 // "The Orca status bar item says what is going on"). The worker writes the
 // words; this file only finds out what is going on.
 //
-// All of it is read from the store, again and again: the login that failed, and
+// All but `stuck` is read from the store, again and again: the login that failed, and
 // the audit rows of the notices that came in, with the time the store took
 // each. So a mailroom that was started again says the same as the one before.
 // The audit table is never emptied, so after the first look of a day only its
@@ -11,6 +11,7 @@
 // Of a sender only the app is shown, by a name from APPS. An address is a
 // friend's own text, so nothing else of it is used.
 
+import { performance } from 'node:perf_hooks';
 import { loginProblem } from '../core/login.js';
 
 const APPS = new Map([
@@ -35,12 +36,39 @@ const CAME_IN = `
      AND a.direction = 'in' AND a.kind = 'notice' AND a.result LIKE 'stored%'
    ORDER BY a.seq`;
 
+const ASLEEP_MS = 10_000;
+
+// Whether the mailroom runs but cannot work: it has met a problem (failed), and
+// for stuckMs since then Google has answered no pull (works). One failed try is
+// no such thing: the next empty pull comes back after about 20 s. While the
+// login fails no other problem is known to go on, so that start ends it too.
+// Two looks (stuck) far apart mean that the computer slept: the time before that
+// counts for nothing.
+export function watchPulls({ stuckMs = 60_000, now = () => performance.now() } = {}) {
+  let since = null;
+  let looked = now();
+  return {
+    failed() {
+      since ??= now();
+    },
+    works() {
+      since = null;
+    },
+    stuck() {
+      if (now() - looked > ASLEEP_MS) since = null;
+      looked = now();
+      return since !== null && looked - since >= stuckMs;
+    },
+  };
+}
+
 // Calls show(status) at the first look and then whenever the status is another one:
-//   { state: 'login', problem }, { state: 'notice', app, today } or { state: 'well', today }
+//   { state: 'problem' }, { state: 'login', problem }, { state: 'notice', app, today } or { state: 'well', today }
+// The worker shows the first by itself too, when the mailroom ends again and again.
 // One more state, { state: 'setup' }, does not come from here: bin/mailroom.js
 // shows it when the setup is not finished, before it ends, and the worker while
 // node-path is missing, because no mailroom runs then.
-export function startStatus({ store, show, everyMs = 1000, noticeMs = 60_000, clock = Date.now }) {
+export function startStatus({ store, show, everyMs = 1000, noticeMs = 60_000, clock = Date.now, stuck = () => false }) {
   let day = null;
   let seen = 0;
   let today = 0;
@@ -59,6 +87,7 @@ export function startStatus({ store, show, everyMs = 1000, noticeMs = 60_000, cl
     newest = rows.at(-1) ?? newest;
     day = midnight;
     seen = last;
+    if (stuck()) return { state: 'problem' };
     const problem = loginProblem(store);
     if (problem) return { state: 'login', problem };
     // A time after now: the clock was set back since.

@@ -152,6 +152,12 @@ export function readClaudeWaiter(store, chat) {
   return { pid: record.pid, until: Number.isFinite(record.until) ? record.until : null };
 }
 
+// A waiter's process is gone by a minute after its `until` at the latest: the
+// hook's time limit ends it. So a process that still has that number then is
+// another program (2026-12-23). A record with no `until` tells nothing.
+export const WAITER_ENDING_MS = 60_000;
+export const claudeWaiterOver = ({ until }, now = Date.now()) => until !== null && now - until > WAITER_ENDING_MS;
+
 export function writeClaudeWaiter(store, chat, { pid, until }) {
   store.setState(CLAUDE_WAITER_KEY(chat), JSON.stringify({ pid, until }));
 }

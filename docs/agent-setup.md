@@ -121,7 +121,7 @@ Ask your user to open the chosen apps that are closed now. If you run inside an 
 
 ## 8. Give the chats their names
 
-Only a chat inside the desktop app can take a name. If you run in such a chat and have the Heyfleet tools, call `whoami` with no name first. If the answer says `this chat: no identity`, call `whoami` with the name from question 4. Otherwise keep the name it shows. In Orca, give no name: the Home Chat of a bot has its name already, and other chats stay without one.
+Only a chat inside the desktop app can take a name. If you run in such a chat and have the Heyfleet tools, call `whoami` with no name first. If the answer says `this chat: no name`, call `whoami` with the name from question 4. Otherwise keep the name it shows. In Orca, give no name: the Home Chat of a bot has its name already, and other chats stay without one.
 
 For all other apps, send your user one message with a line for each app. Where a chat has the name already, for example from an earlier try, they keep it. Elsewhere they open a new chat and write this, with their name in place of `main`:
 

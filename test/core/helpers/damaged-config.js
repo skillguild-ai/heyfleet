@@ -37,6 +37,17 @@ export const NO_SETUP = {
   'null': () => 'null\n',
   'a list': (harness) => `[${whole(harness)}]\n`,
 };
+// An object without a value that every setup writes: missing, empty or no text.
+export const MISSING = ['project', 'account', 'person', 'machine'];
+export const without = (name, value) => (harness) => `${JSON.stringify({ ...configOf(harness), [name]: value }, null, 2)}\n`;
+export const LACKS = {
+  'an empty object': () => '{}\n',
+  ...Object.fromEntries(MISSING.flatMap((name) => [
+    [`no ${name}`, without(name, undefined)],
+    [`${name} is empty`, without(name, '')],
+    [`${name} is no text`, without(name, 7)],
+  ])),
+};
 export const BAD_TOPICS = {
   'a topic with a space': (harness) => JSON.stringify({ ...configOf(harness), messagesTopic: `${PROJECT} topic` }),
   'the same topic twice': (harness) => JSON.stringify({ ...configOf(harness), messagesTopic: PROJECT, directoryTopic: PROJECT }),

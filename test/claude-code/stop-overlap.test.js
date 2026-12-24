@@ -57,9 +57,9 @@
 // The test with more than 5 s of lock left at the new Stop's open runs with
 // no pause, on every platform.
 //
-// Three more tests run in process (made-up pids and an
+// The other tests run in process (made-up pids and an
 // injected isAlive, as reopen-hooks.test.js does): a waiting Stop whose own
-// chat process is gone, and a holder stuck alive long past its until.
+// chat process is gone, and records that are far from their until.
 
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
@@ -824,30 +824,57 @@ test('a Stop waiting for an old waiter, whose own chat process P1 is gone and wh
   assert.ok(live.isAlive(json(CHAT_PROC_KEY).pid), 'the recorded process is alive, so the reopener does not reopen this chat');
 });
 
-// A new Stop waits only while the holder
-// is within a minute either side of its until. A holder alive several minutes
-// past its until cannot be one of our waiters still in its time limit (the
-// hook's 86 400 s limit would have ended it), so the Stop arms nothing and
-// ends at once. The contrast: 30 s past its until, it waits.
-test('a Stop facing a live holder whose until is 5 minutes past ends 0 at once and leaves the record; 30 s past, it waits', T, async (t) => {
-  const { db, run, state } = await inProcess(t);
+// A new Stop waits only while the holder is within a minute either side of its
+// until. A process that is alive more than a minute past it is none of our
+// waiters (the hook's 86 400 s limit would have ended it): the number belongs to
+// another program now, so the Stop takes the record over (2026-12-23: until then
+// it armed nothing, for as long as that other program ran).
+test('The process number of a dead waiter is in use again: a Stop more than a minute past the record\'s until takes it over at once, and a notice wakes the chat', T, async (t) => {
+  const { db, run, state, json } = await inProcess(t);
+  for (const [n, past] of [61_000, 5 * 60_000, 30 * 86_400_000].entries()) {
+    db.store.setState(WAITER_KEY, JSON.stringify({ pid: W1, until: Date.now() - past }));
+    const began = Date.now();
+    const next = run(stopInput(CHAT), { parentPid: P1, selfPid: W2, lifetimeMs: 600_000, pollMs: 300 });
+    assert.equal(json(WAITER_KEY)?.pid, W2, `${past} ms past: it armed with its first try`);
+    const { until } = json(WAITER_KEY);
+    assert.ok(until >= began + 600_000 && until <= Date.now() + 600_000, 'with its own end');
+    await db.put({ bot: 'kb', wake: true });
+    assert.deepEqual(await within(next.promise, 5000, 'the new waiter to wake the chat'), { code: 2, stderr: `${hintText('kb', n + 1)}\n` });
+    assert.equal(state(WAITER_KEY), null);
+  }
+});
 
-  const stuck = JSON.stringify({ pid: W1, until: Date.now() - 5 * 60_000 });
-  db.store.setState(WAITER_KEY, stuck);
-  const late = run(stopInput(CHAT), { parentPid: P1, selfPid: W2, lifetimeMs: 600_000, pollMs: 1000 });
-  const r = await settlesWithin(late.promise, 500);
-  late.abort();
-  assert.ok(r.settled, 'a Stop facing a holder 5 minutes past its until ends at once (within 500 ms; its poll is 1000 ms), and does not wait behind it');
-  assert.deepEqual(r.value, { code: 0, stderr: '' }, 'it ends quietly');
-  assert.equal(state(WAITER_KEY), stuck, 'it leaves the record as it was');
+test('a waiter that is stuck alive past its until and ends after all leaves the record of the one that took over', T, async (t) => {
+  const { db, run, json } = await inProcess(t);
+  const old = run(stopInput(CHAT), { parentPid: P1, selfPid: W1, lifetimeMs: 600_000, pollMs: 300 });
+  assert.equal(json(WAITER_KEY)?.pid, W1, 'set-up: the old one armed');
+  db.store.setState(WAITER_KEY, JSON.stringify({ pid: W1, until: Date.now() - 61_000 }));
+  const next = run(stopInput(CHAT), { parentPid: P1, selfPid: W2, lifetimeMs: 600_000, pollMs: 300 });
+  old.abort();
+  assert.deepEqual(await within(old.promise, 3000, 'the old waiter to end'), { code: 0, stderr: '' });
+  assert.equal(json(WAITER_KEY)?.pid, W2);
+  assert.equal((await settlesWithin(next.promise, 100)).settled, false, 'the new one listens');
+});
+
+test('a Stop facing a live holder up to a minute past its until waits; one that is minutes ahead of it, or has none, keeps its record and the Stop ends 0 at once', T, async (t) => {
+  const { db, run, state } = await inProcess(t);
 
   const recent = JSON.stringify({ pid: W1, until: Date.now() - 30_000 });
   db.store.setState(WAITER_KEY, recent);
   const waiting = run(stopInput(CHAT), { parentPid: P1, selfPid: W3, lifetimeMs: 600_000, pollMs: 200 });
-  assert.equal((await settlesWithin(waiting.promise, 1000)).settled, false, 'the contrast: 30 s past its until, the Stop waits for the holder');
+  assert.equal((await settlesWithin(waiting.promise, 1000)).settled, false, '30 s past its until, the Stop waits for the holder');
   assert.equal(state(WAITER_KEY), recent, 'and does not take the record while the holder lives');
   waiting.abort();
   assert.deepEqual(await within(waiting.promise, 3000, 'the waiting Stop to end on abort'), { code: 0, stderr: '' });
+
+  // The last two: a record of an older version.
+  for (const record of [{ pid: W1, until: Date.now() + 5 * 60_000 }, { pid: W1 }, { pid: W1, until: null }]) {
+    const text = JSON.stringify(record);
+    db.store.setState(WAITER_KEY, text);
+    const late = run(stopInput(CHAT), { parentPid: P1, selfPid: W2, lifetimeMs: 600_000, pollMs: 5000 });
+    assert.deepEqual(await within(late.promise, 3000, `the Stop to end, ${text}`), { code: 0, stderr: '' });
+    assert.equal(state(WAITER_KEY), text, 'it leaves the record as it was');
+  }
 });
 
 // ============================================================ the waiter's own deadline
