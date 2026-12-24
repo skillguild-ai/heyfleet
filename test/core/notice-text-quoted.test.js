@@ -77,6 +77,10 @@ test('A text that only names Heyfleet, and every other line, stays exactly as it
     '[]', '[', '[[wiki]]', '[1] https://example.com', '  indented\u00A0text  ', '', ' ', '\u3000', '- [ ] open', '> a quote', '{ "a": [1] }',
     '- [ ] heyfleet notice: read it', '[x] heyfleet report sent', // the bracket is closed before the words
     '【报告】已完成', '［完了］次へ', '[Готово] отчёт', '[Нет] ответа', '[Έτοιμο]', '[סיום]',
+    // As many letters after the bracket as the two words have, or more, but other letters.
+    '[Собрание завтра', '[Собрание завтра] 3 abc', '[Собрание завтра в 3 abc]', '[Εργασίες σήμερα', '[Εργασίες σήμερα: 3 abc]',
+    '【今天的会议改到明天下午三点请大家准时参加】', '[今天的会议改到明天下午三点请大家准时参加 3 abc]', '［会議の資料は明日の午後までに共有します］ v2 abc',
+    '[การประชุมเลื่อนไปเป็นวันพรุ่งนี้ 3 abc]',
     'cafe\u0301 und café, ﬁne, ｆｕｌｌ, 𝐛𝐨𝐥𝐝, ⓞⓚ, co\u00ADoperate', '👍🏽 [ok]', 'one\u2028two\u2029three',
   ];
   for (const line of lines) {
