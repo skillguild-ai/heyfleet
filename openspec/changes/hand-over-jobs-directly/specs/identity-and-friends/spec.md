@@ -31,7 +31,7 @@ Each published card SHALL say, beside its signed bytes, whether its side takes l
 
 ### Requirement: Permission in advance is the user's
 
-A user SHALL be able to allow a friend in advance, so that its jobs start without a question. Nothing SHALL be allowed by default, whoever the friend is. A permission SHALL name a sender, which is the app of one friend with every name in it, and a receiver, which is one app of this computer or one name in it. A single name of the sender SHALL be refused, because the sending app does not check it. It SHALL be kept in the store of the receiving app only and SHALL never be sent to anyone. It belongs to the friend's identity and not to the address. It SHALL stay when the friend's new keys are confirmed, and SHALL end when the friend is removed, also when a program of an older version removes it; a new add SHALL NOT bring it back.
+A user SHALL be able to allow a friend in advance, so that its jobs start without a question. Nothing SHALL be allowed by default, whoever the friend is. A permission SHALL name a sender, which is the app of one friend with every name in it, and a receiver, which is one app of this computer or one name in it. A single name of the sender SHALL be refused, because the sending app does not check it. It SHALL be kept in the store of the receiving app only and SHALL never be sent to anyone. It belongs to the friend's identity and not to the address. It SHALL stay when the friend's new keys are confirmed, and SHALL end when the friend is removed, also when a program of an older version removes it; a new add SHALL NOT bring it back. One exception: when the clock was set back between the permission and a removal by an older version, the permission counts again after a new add; `heyfleet allow` SHALL then list it, and the user can take it back.
 
 `heyfleet allow` SHALL list all permissions of this computer, each with its date and the command that takes it back; give one; and take one back with `--remove`. Taking back SHALL need no question, and when a wider permission still covers the sender, the answer SHALL name it. Giving SHALL be refused when no friend, or more than one, holds the address.
 
@@ -71,7 +71,7 @@ Only the user SHALL give a permission. No tool SHALL do it. The command SHALL re
 
 #### Scenario: Removed by an older version
 
-- **WHEN** a program of version 0.5.2 that still runs removes an allowed friend, and the friend is added again
+- **WHEN** a program of version 0.5.2 that still runs removes an allowed friend, with a clock that was not set back since the permission, and the friend is added again
 - **THEN** its jobs SHALL need the user's yes, and `heyfleet allow` SHALL NOT list the old permission
 
 #### Scenario: Another identity at the same address

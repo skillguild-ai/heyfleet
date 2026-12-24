@@ -131,6 +131,12 @@ CREATE TABLE IF NOT EXISTS audit (
   outcome TEXT,
   result TEXT
 );
+CREATE TABLE IF NOT EXISTS allowed (
+  from_id TEXT NOT NULL,
+  to_name TEXT NOT NULL,
+  since INTEGER NOT NULL,
+  PRIMARY KEY (from_id, to_name)
+);
 `;
 
 // The log holds these fields and nothing else: never a body, never a token.

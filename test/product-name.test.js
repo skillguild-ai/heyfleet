@@ -43,7 +43,9 @@ const TYPED = [
   /(?<![\w-])heyfleet-orca(?!\w)/gi, // the tool server in Orca
   /(?<=["“])heyfleet:(?= (?:N|\d+) unread|["”])/gi, // the start of a line that the plugins write into a chat
 ];
-const COMMANDS = [...read('core/cli.js').matchAll(/^ {2}heyfleet (\w+)/gm)].map((m) => m[1]); // from its usage text
+// The commands of the usage text, and `allow`: it works, but the usage does not
+// name it while no job looks at a permission (2026-12-24).
+const COMMANDS = [...[...read('core/cli.js').matchAll(/^ {2}heyfleet (\w+)/gm)].map((m) => m[1]), 'allow'];
 const TYPED_SHAPE = new RegExp([
   String.raw`(?<=[@/.:_-])heyfleet`, // joined to what stands before it
   String.raw`heyfleet(?=[@/_-]|\.[\p{L}\d]|:(?!\s))`, // or behind it; "Heyfleet: " can be a title that an app shows
@@ -194,11 +196,11 @@ test('product name: the search in the programs tells a sentence from what is typ
     '`this is Node ${v}; heyfleet needs Node 26`', '`heyfleet has already reported it ${when}; no more`', '`as far as heyfleet knows: "${x}"`', "'~/.heyfleet holds the heyfleet keys'",
     "SUBJECT = 'heyfleet notice';", "open({ title: 'heyfleet', command })", "title: given ? message.title : 'heyfleet',", "'the HeyFleet app'", 'echo "heyfleet is off"',
     "'it is only from heyfleet.'", "'it is only from heyfleet.\\n'", '`it is only from heyfleet.`', "'no heyfleet command yet, and no heyfleet plugin'", "'the heyfleet commands'",
-    "say('Heyfleet is on; heyfleet is off')", "say('run Heyfleet setup --harness codex')", "'~/.Heyfleet/x'", "'mcp__Heyfleet__whoami'", "'@skillguild/Heyfleet'",
+    "say('Heyfleet is on; heyfleet is off')", "say('run Heyfleet setup --harness codex')", "say('Heyfleet allow lists all')", "'what heyfleet allows'", "'~/.Heyfleet/x'", "'mcp__Heyfleet__whoami'", "'@skillguild/Heyfleet'",
   ]) assert.equal(names(text).length, 1, `one wrong name: ${text}`);
   for (const text of [
     "const A = 'This is from Heyfleet itself.';", '// of heyfleet itself', 'x(); // the heyfleet hooks', '/* the heyfleet hooks\n   of heyfleet */', '# the heyfleet hooks',
-    '`run heyfleet setup --harness ${h}`', '`heyfleet ${command} failed: ${e}`', "'heyfleet connect failed: run heyfleet connect again'", "'heyfleet: 2 unread'", '/^heyfleet: (\\d+) unread/', '`heyfleet tool server: ${e}`',
+    '`run heyfleet setup --harness ${h}`', "say('heyfleet allow lists all')", '`heyfleet ${command} failed: ${e}`', "'heyfleet connect failed: run heyfleet connect again'", "'heyfleet: 2 unread'", '/^heyfleet: (\\d+) unread/', '`heyfleet tool server: ${e}`',
     "log('heyfleet: its heyfleet plugin is off')", "copilotLog(`its heyfleet plugin`)", "from: 'heyfleet mailroom'", "from = 'heyfleet tool server'", "Symbol('heyfleet outbox defer')",
     '`[heyfleet notice — ${x}]`', "name: 'heyfleet',", "'heyfleet/1 accept'", "'heyfleet@heyfleet:'", "'not heyfleet/1'", '/^mcp__.*heyfleet.*__(whoami)$/', 'heyfleetDir(h)', "'HEYFLEET_FORMAT'",
     "'remove mcp(heyfleet_heyfleet/friends) from it'", "path.join(home, '.heyfleet', 'x')", "'local.heyfleet'", "'the file heyfleet.log'",
@@ -235,7 +237,7 @@ test('product name: the search tells a name that people read from one that progr
     '_heyfleet_', 'the hook heyfleet-hint', 'the file heyfleet.log', '`HeyFleet`',
   ]) assert.equal(names(text).length, 1, `one wrong name: ${text}`);
   for (const text of [
-    'Run `Heyfleet doctor`.', '```sh\nHeyfleet doctor\n```', '1. Do:\n   ```sh\n   Heyfleet doctor\n   ```', '`[Heyfleet\nnotice`',
+    'Run `Heyfleet doctor`.', 'Run `Heyfleet allow`.', '```sh\nHeyfleet doctor\n```', '1. Do:\n   ```sh\n   Heyfleet doctor\n   ```', '`[Heyfleet\nnotice`',
     '`Heyfleet\nsetup --harness codex`', '`~/.Heyfleet`', '`@skillguild/Heyfleet`', '`Heyfleet@heyfleet`', '`Heyfleet-orca`', '`Heyfleet.log`', '`Heyfleet:`',
     '`Heyfleet: 2 unread for shop`', '`Heyfleet: N unread for <name>`', '`mcp__Heyfleet__whoami`', 'mcp__Heyfleet__whoami', 'Heyfleet_heyfleet',
     '[a](plugins/Heyfleet/a.md)', 'https://github.com/skillguild-ai/Heyfleet', '~/.Heyfleet', 'Heyfleet@heyfleet', '@skillguild/Heyfleet',

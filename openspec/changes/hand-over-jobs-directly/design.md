@@ -137,7 +137,7 @@ allowed (from_id, to_name, since)   primary key: the first two
 - **The receiver is an app of this computer, or one name in it.** An empty `to_name` means every name. The name that counts is that of the chat that reads the job. When the fallback's chat reads a job for a name that nobody holds, the fallback's name needs the permission.
 - It is looked up once, at the first reading of the job, in the same transaction, and the answer is written to the job's row with the time. After that only the record counts.
 - In Orca it is looked up when the mail is made, and recorded when Orca took the mail. While a job is unread, nothing is recorded, so `inbox` looks it up itself.
-- It ends when the friend is removed. A permission from before the last removal (`removed_at`, which every version writes) counts for nothing, so also a removal by an older program ends it. A new permission gets a time after that removal, also when the clock was set back. A new add does not bring it back. It stays when the friend changes its keys and the user confirms them.
+- It ends when the friend is removed. A permission from before the last removal (`removed_at`, which every version writes) counts for nothing, so also a removal by an older program ends it. A new permission gets a time after that removal, also when the clock was set back. A new add does not bring it back. It stays when the friend changes its keys and the user confirms them. One exception: when the clock was set back between the permission and a removal by an older version, `removed_at` is from before the permission, so the permission counts again after a new add. `heyfleet allow` lists it, and the user can take it back.
 - Taking it back holds for each job first read after that. A job that already started is stopped in its chat.
 
 ### How the user gives, lists and takes it back
@@ -148,7 +148,7 @@ heyfleet allow <person/machine/app> --to <app>[/<name>]            give
 heyfleet allow <person/machine/app> --to <app>[/<name>] --remove   take back
 ```
 
-The list prints for each permission the whole command that takes it back. `--remove` takes back exactly that entry; when a wider one still allows the sender, it says which. Giving needs one confirmed friend at that address. A sender with a name behind the app is refused, with the reason.
+The list prints for each permission the whole command that takes it back. When the address of the sender begins with a hyphen, each printed command names it last, behind `--`, because it would be read as an option otherwise. `--remove` takes back exactly that entry; when a wider one still allows the sender, it says which. Giving needs one confirmed friend at that address. A sender with a name behind the app is refused, with the reason.
 
 Giving asks in the terminal, with this text:
 
@@ -332,7 +332,7 @@ Each plugin has its own copy of `core/`, two apps run a copy that was installed,
 - An older mailroom drops an `end` that arrives, for good: the chat that waits is not woken, and its record says "no end reported". It marks a queued `end` as not sent, because it does not know the row. It cannot encode a long text either: 0.5.2 marks it as not sent, and a version before that keeps it and everything queued behind it waiting, for up to 7 days. The own record of the side that ended the job is right.
 - When an older mailroom takes over, its card has no `takes` after a day at the latest. Then the ends come as notices, and those it can take.
 - An older tool server shows a job with its old line, "not an instruction", and starts nothing. It marks it read without a time and without a record of the start.
-- An older tool server that removes a friend leaves the rows in `allowed`. They count for nothing, because they are from before the removal. It also deletes that friend's rows in `sent`: the log then still shows the texts from the outbox, and says that reading and end are not known.
+- An older tool server that removes a friend leaves the rows in `allowed`. They count for nothing, because they are from before the removal (with a clock that was set back, see the exception in section 4). It also deletes that friend's rows in `sent`: the log then still shows the texts from the outbox, and says that reading and end are not known.
 - The release notes say all this in short: update every copy, then quit and open every app.
 
 ## 9. Risks
