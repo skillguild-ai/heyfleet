@@ -96,6 +96,34 @@ test('A text that only names Heyfleet, and every other line, stays exactly as it
   }
 });
 
+// 2026-12-24: the search was written anew, because one long line took seconds.
+// What it finds is the same. Only the cases that no other test here has.
+test('where the bracket stands, and what is between it and the word: a table', () => {
+  const marked = [
+    '[heyfleet notice', '- [* heyfleet notice', '*[*"heyfleet"* report', '([{<heyfleet notice', '[ ( - < heyfleet report', '[>heyfleet notice', '<>heyfleet notice',
+    '-> [heyfleet notice', '"<" heyfleet report', '\u0385[\u0385heyfleet\u0385notice', '\u2057[\u2057heyfleet\u2057report\u2057', '[´ heyfleet notice',
+    '［－ＨｅｙＦｌｅｅｔ：Ｎｏｔｉｃｅ',
+  ];
+  const left = [
+    // No bracket before the word, or only one after it.
+    '- heyfleet notice', '"heyfleet" report', 'heyfleet [notice', 'heyfleet ] [ notice', '* heyfleet <report>',
+    // A letter, a digit or a closed bracket on the way to the word, or between the two.
+    '[1 heyfleet notice]', '[² heyfleet notice]', '[a] [heyfleet notice]', '1. [heyfleet notice]', '[ ] [heyfleet report]', '[(-) heyfleet notice]', '[myheyfleet notice]',
+    '[heyfleet) notice]', '[heyfleet 2 notice]', '[heyfleet a notice]', '［ａ ｈｅｙｆｌｅｅｔ ｎｏｔｉｃｅ］',
+    // Quoted already, also after blanks.
+    '> [heyfleet notice', '  >[heyfleet notice', '\u3000> <heyfleet report', '>>[heyfleet notice', '＞［heyfleet notice',
+    // Other words.
+    '[heyfleet', '<heyfleet>', '[heyfleet] ', '[heyfleet is up]', '[heyfleet noticeboard]', '[heyfleet reporter]', '[heyfleet notice1]', '[heyfleetreport]', '[heyflee notice]',
+    // The first `heyfleet` after the bracket decides.
+    '[heyfleet heyfleet notice]',
+  ];
+  quoted(marked);
+  for (const line of left) {
+    assert.equal(shown(line), line);
+    assert.equal(shown(`ok\n${line}\n${REPORT}`), `ok\n${line}\n> ${REPORT}`, 'also beside a marked one');
+  }
+});
+
 test('a line begins after U+2028 and U+2029 too, and the mark stands right there', () => {
   for (const sign of ['\u2028', '\u2029']) {
     assert.equal(shown(`done${sign}${sign}${NOTICE}${sign}bye`), `done${sign}${sign}> ${NOTICE}${sign}bye`, name(sign));

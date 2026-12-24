@@ -195,6 +195,25 @@ test('not in Orca: there each message comes as a mail of its own', T, async (t) 
   assert.deepEqual(w.announced(), [...w.home].sort());
 });
 
+// 2026-12-24: the note holds the time of the answer. With a clock set back by
+// hours, "five minutes later" would else come only after those hours.
+test('a clock set back by more than five minutes does not hold it up; one set back by less changes nothing', T, async (t) => {
+  const w = await filled(t);
+  w.tell();
+  await w.inbox();
+  assert.equal(notices.againDue(w.store, NOW - FIVE + 1), false, 'a little back');
+  assert.equal(w.again(NOW - FIVE + 1), 0);
+  assert.equal(w.announced().length, 3, 'nothing is taken back');
+  assert.equal(notices.againDue(w.store, NOW + FIVE), true, 'and the five minutes still end when they did');
+
+  for (const back of [FIVE + 1, HOUR, 400 * DAY]) assert.equal(notices.againDue(w.store, NOW - back), true, `${back} ms back`);
+  w.time.now = NOW - 2 * HOUR;
+  assert.equal(w.again(), 1);
+  assert.equal(w.tell(), 'heyfleet: 2 unread for kb');
+  assert.equal(notices.againDue(w.store, w.time.now), false);
+  assert.equal(w.again(), 0, 'once');
+});
+
 test('a store that never had an answer has nothing to take back', T, async (t) => {
   const w = await filled(t);
   w.tell();

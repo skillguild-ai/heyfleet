@@ -11,10 +11,14 @@ import { DatabaseSync } from 'node:sqlite';
 import * as directory from '../../core/directory.js';
 import { openStore } from '../../core/store.js';
 import { idText, removeFriend } from '../../core/friends.js';
+import { startMailroom } from '../../core/mailroom.js';
+import { createTools } from '../../core/tools.js';
+import { setChat } from '../../core/chats.js';
 import { friendCode } from '../../core/friend-code.js';
-import { scratch } from './helpers/procs.js';
+import { scratch, sleep, waitFor } from './helpers/procs.js';
+import { fakeGoogle } from './helpers/google.js';
 import { MAIN_SCHEMA } from './helpers/main-schema.js';
-import { A, B, B2, C, NOW, DAY, MINUTE, ACCOUNT_A, ACCOUNT_B, ADDRESS, setup } from './helpers/messages.js';
+import { A, B, B2, C, NOW, DAY, MINUTE, ACCOUNT_A, ACCOUNT_B, ADDRESS, certs, messageRows, notice, otherConnection, setup, takeOver } from './helpers/messages.js';
 import { befriendOn, addOn, cardKeys } from './helpers/peers.js';
 
 const T = { timeout: 30_000 };
@@ -165,6 +169,337 @@ test('a store of an older version gets the column when it is opened; its cards s
   assert.equal(directory.takesLong(store, ID_B), true);
   openStore(file).close(); // opening it again changes nothing
   assert.equal(directory.takesLong(store, ID_B), true);
+});
+
+// ------------------------------------------------------------ the same card seen again
+
+// Until 2026-12-24 a card that was there already gave its word never, so a friend
+// that was updated counted as old until its next card, up to a day.
+
+const again = (store, card, outcome = 'duplicate') => assert.deepEqual(directory.storeCard(store, card), { outcome });
+
+test('a card that an older program stored gives its word when it is seen again', (t) => {
+  const { store } = setup(t, { prefix: 'card-takes-' });
+  befriendOn(store, A, B, { card: false });
+  const first = pulled(make(B, { now: NOW }));
+  storeAsOlder(store, first);
+  assert.equal(directory.takesLong(store, ID_B), false, 'set-up: the store has no word');
+  again(store, first);
+  assert.equal(directory.takesLong(store, ID_B), true);
+
+  const second = pulled(make(B, { now: NOW + MINUTE }));
+  storeAsOlder(store, second);
+  assert.equal(directory.takesLong(store, ID_B), false, 'set-up: the word there is that of the card before');
+  again(store, second);
+  assert.equal(directory.takesLong(store, ID_B), true);
+
+  const third = pulled(make(B, { now: NOW + 2 * MINUTE, takes: null }));
+  storeAsOlder(store, third);
+  again(store, third);
+  assert.equal(directory.takesLong(store, ID_B), false, 'a card that says nothing gives no word');
+  assert.equal(directory.getCard(store, { id: B.id }, { now: NOW }).messageId, third.messageId, 'the card is as it was');
+});
+
+test('seeing the card again gives a stranger nothing', (t) => {
+  const { store } = setup(t, { prefix: 'card-takes-' });
+  const card = pulled(make(C));
+  storeAsOlder(store, card);
+  again(store, card);
+  assert.equal(directory.takesLong(store, idText(C.id)), false);
+});
+
+test('what the store knows of a card stays: the same card with another word changes nothing, in either direction', (t) => {
+  const { store } = setup(t, { prefix: 'card-takes-' });
+  befriendOn(store, A, B, { card: false });
+  // The attribute is not signed, so the same card can come with another one.
+  const both = (now) => {
+    const { data } = make(B, { now });
+    const as = (takes) => directory.readCard({ data, attributes: { v: '1', k: 'card', ...takes } });
+    return [as({ takes: 'long' }), as({})];
+  };
+  const [long, silent] = both(NOW);
+  assert.equal(directory.storeCard(store, long).outcome, 'stored');
+  again(store, silent);
+  assert.equal(directory.takesLong(store, ID_B), true, 'stored with the word');
+
+  const [long2, silent2] = both(NOW + 1);
+  assert.equal(directory.storeCard(store, silent2).outcome, 'stored');
+  again(store, long2);
+  assert.equal(directory.takesLong(store, ID_B), false, 'stored without it');
+
+  const [long3, silent3] = both(NOW + 2);
+  storeAsOlder(store, long3);
+  again(store, silent3);
+  again(store, long3);
+  assert.equal(directory.takesLong(store, ID_B), false, 'an older program stored it, and it was seen without the word first');
+
+  const [long4, silent4] = both(NOW + 3);
+  storeAsOlder(store, long4);
+  again(store, long4);
+  again(store, silent4);
+  assert.equal(directory.takesLong(store, ID_B), true, 'and with the word first');
+});
+
+test('an older card that is seen again never gives its word to the newer one', (t) => {
+  const { store } = setup(t, { prefix: 'card-takes-' });
+  befriendOn(store, A, B, { card: false });
+  const old = pulled(make(B, { now: NOW }));
+  const card = pulled(make(B, { now: NOW + MINUTE, takes: null }));
+  for (const put of [storeAsOlder, directory.storeCard]) {
+    store.db.prepare('DELETE FROM cards').run();
+    directory.storeCard(store, old);
+    put(store, card);
+    again(store, old, 'superseded');
+    assert.equal(directory.takesLong(store, ID_B), false);
+    again(store, card);
+    again(store, old, 'superseded');
+    assert.equal(directory.takesLong(store, ID_B), false);
+  }
+});
+
+// ------------------------------------------------------------ the mailroom has the cards sent again
+
+const INBOX = `inbox-${idText(A.id)}`;
+const DIR = directory.directorySubscription(A.id);
+const SEEK = { op: 'seek', sub: DIR, time: NOW - directory.DIRECTORY_SEEK_BACK_MS };
+
+// A's store with B as a friend, no card yet, and a Google that keeps all cards.
+// w.time is the clock of every mailroom and tool here.
+function older(t) {
+  const ctx = setup(t, { prefix: 'card-takes-', acquire: false });
+  befriendOn(ctx.store, A, B, { card: false });
+  const google = fakeGoogle({ emptyWaitMs: 10 });
+  google.addSubscription(INBOX);
+  google.addSubscription(DIR);
+  const w = { ...ctx, google, time: { now: NOW } };
+  w.publish = (who, opts) => {
+    const { data, attributes } = make(who, opts);
+    return google.client('peer').publish('directory', [{ data, attributes }]);
+  };
+  // An older program is the mailroom for a while: it takes what waits and stores it its way.
+  w.olderRuns = async () => {
+    const client = google.client('older');
+    for (;;) {
+      const batch = await client.pull(DIR);
+      if (batch.length === 0) return;
+      for (const message of batch) {
+        const card = directory.readCard(message);
+        const kept = directory.getCard(w.store, { id: card.id }, { now: w.time.now });
+        if (!kept || card.created > kept.created) storeAsOlder(w.store, card);
+      }
+      await client.acknowledge(DIR, batch.map((m) => m.ackId));
+    }
+  };
+  // This version, on a connection of its own, with fast loops.
+  w.start = ({ hooks, change = () => {}, ...over } = {}) => {
+    const client = google.client('room', hooks);
+    change(client);
+    const errors = [];
+    const room = startMailroom({
+      store: otherConnection(ctx.s, ctx.file), identity: A, project: PROJECT, address: ADDRESS_A, account: ACCOUNT_A,
+      pubsub: client,
+      tokens: {
+        async idToken() { throw new Error('no robot in this test'); },
+        async accessToken() { throw new Error('no token in this test'); },
+      },
+      inboxSubscription: INBOX, directorySubscription: DIR, certs, clock: () => w.time.now, holder: 'room',
+      takeoverMs: 600_000, renewMs: 50, acquireEveryMs: 30, pollMs: 20, retryMs: 100, minEmptyGapMs: 10,
+      onError: (error) => errors.push(error),
+      ...over,
+    });
+    ctx.s.onCleanup(() => room.stop());
+    const pulls = (sub) => client.calls.filter((c) => c.op === 'pull' && c.sub === sub).length;
+    return {
+      room, client, errors, stop: () => room.stop(),
+      seeks: () => client.calls.filter((c) => c.op === 'seek'),
+      // It has looked through the directory: nothing waits there, and it pulled some times more.
+      async read() {
+        await waitFor(() => pulls(DIR) > 0 && google.queued(DIR) + google.outstanding(DIR) === 0, { timeoutMs: 10_000, what: 'the directory to be read' });
+        const before = pulls(DIR);
+        await waitFor(() => pulls(DIR) >= before + 5 && google.queued(DIR) + google.outstanding(DIR) === 0, { timeoutMs: 10_000, what: 'more pulls' });
+      },
+      long: () => waitFor(() => directory.takesLong(w.store, ID_B), { timeoutMs: 10_000, what: "the word of B's card" }),
+    };
+  };
+  return w;
+}
+
+test('a mailroom that finds a card of an older program goes back 31 days in the directory, before it reads it, once', T, async (t) => {
+  const w = older(t);
+  keep(w.store, C, { now: NOW }); // known: it does not hide the other one
+  await w.publish(B, { now: NOW - DAY });
+  await w.olderRuns();
+  assert.equal(directory.takesLong(w.store, ID_B), false, 'set-up');
+
+  const one = w.start();
+  await one.long();
+  await one.read();
+  await one.stop();
+  assert.deepEqual(one.seeks(), [SEEK], 'one seek, of the directory and not of the inbox');
+  const ops = one.client.calls.filter((c) => c.sub === DIR).map((c) => c.op);
+  assert.equal(ops[0], 'seek', 'before the first pull of the directory');
+  assert.deepEqual(one.errors.map((e) => e.message), []);
+
+  const two = w.start();
+  await two.read();
+  await two.stop();
+  assert.deepEqual(two.seeks(), [], 'the next start knows all cards');
+  assert.equal(directory.takesLong(w.store, ID_B), true);
+});
+
+test('a card that says nothing is known after it came back: the next start does not go back again', T, async (t) => {
+  const w = older(t);
+  await w.publish(B, { takes: null });
+  await w.olderRuns();
+  const one = w.start();
+  await one.read();
+  await one.stop();
+  assert.deepEqual(one.seeks(), [SEEK]);
+  const two = w.start();
+  await two.read();
+  await two.stop();
+  assert.deepEqual(two.seeks(), []);
+  assert.equal(directory.takesLong(w.store, ID_B), false);
+});
+
+for (const [what, fill] of [
+  ['no cards', () => {}],
+  ['cards that this version stored, with a word and without', (store) => {
+    keep(store, B, { takes: null });
+    keep(store, C);
+  }],
+  // A card lives 30 days, and ends at that moment.
+  ['only a card of an older program that has expired', (store) => storeAsOlder(store, pulled(make(B, { now: NOW - 30 * DAY })))],
+]) {
+  test(`the mailroom does not go back in the directory for ${what}`, T, async (t) => {
+    const w = older(t);
+    fill(w.store);
+    const one = w.start();
+    await one.read();
+    await one.stop();
+    assert.deepEqual(one.seeks(), []);
+    assert.deepEqual(one.errors.map((e) => e.message), []);
+  });
+}
+
+test('a damaged row counts as no card, so the card that comes back takes its place, with its word; the next start does not go back again', T, async (t) => {
+  const w = older(t);
+  await w.publish(B);
+  await w.olderRuns(); // the card was taken and acknowledged: only a seek brings it again
+  storeAsOlder(w.store, { id: ID_B, created: NOW, expires: NOW + DAY, data: Buffer.from('no card') });
+  assert.equal(directory.getCard(w.store, { id: B.id }, { now: NOW }), null, 'set-up: the row cannot be read');
+
+  const one = w.start();
+  await one.long();
+  await one.read();
+  await one.stop();
+  assert.deepEqual(one.seeks(), [SEEK]);
+  assert.deepEqual(one.errors.map((e) => e.message), []);
+
+  const two = w.start();
+  await two.read();
+  await two.stop();
+  assert.deepEqual(two.seeks(), []);
+  assert.equal(directory.takesLong(w.store, ID_B), true);
+});
+
+test('a card that does not come back: one seek, however many rounds of reading follow', T, async (t) => {
+  const w = older(t);
+  storeAsOlder(w.store, pulled(make(B))); // never published here: no seek can bring its word
+  const one = w.start();
+  // A round of reading ends after two empty pulls, so twelve are at least three rounds.
+  const pullsAfterSeek = () => {
+    const calls = one.client.calls.filter((c) => c.sub === DIR);
+    const at = calls.findIndex((c) => c.op === 'seek');
+    return at < 0 ? 0 : calls.slice(at).filter((c) => c.op === 'pull').length;
+  };
+  await waitFor(() => pullsAfterSeek() >= 12, { timeoutMs: 10_000, what: 'three rounds of reading after the seek' });
+  assert.equal(one.room.state, 'active');
+  await one.stop();
+  assert.deepEqual(one.seeks(), [SEEK]);
+  assert.equal(directory.takesLong(w.store, ID_B), false, 'set-up: its word never became known');
+  assert.deepEqual(one.errors.map((e) => e.message), []);
+});
+
+test('a seek that fails is told and tried again after a pause; the inbox is read meanwhile, the directory after it', T, async (t) => {
+  const w = older(t);
+  assert.equal(setChat(w.store, { chat: 'chat-kb', bot: 'kb', now: NOW }).status, 'set', 'set-up');
+  await w.publish(B);
+  await w.olderRuns();
+  let fails = true;
+  const one = w.start({ hooks: { seek: () => (fails ? new Error('the test lets the seek fail') : undefined) } });
+  await waitFor(() => one.seeks().length > 0, { timeoutMs: 5000, what: 'the first try' });
+  const { data, attributes } = notice({ created: NOW }).pulled;
+  await w.google.client('peer').publish('messages', [{ data, attributes }]);
+  await waitFor(() => messageRows(w.store).length === 1, { timeoutMs: 10_000, what: 'the notice to be stored' });
+  await sleep(300);
+  assert.equal(one.seeks().length <= 2, true, `a pause of about a second between the tries, not ${one.seeks().length} at once`);
+  assert.equal(directory.takesLong(w.store, ID_B), false);
+  assert.equal(one.room.state, 'active');
+
+  fails = false;
+  await one.long();
+  const tries = one.seeks();
+  assert.ok(tries.length >= 2, 'tried again');
+  for (const seek of tries) assert.deepEqual(seek, SEEK);
+  assert.deepEqual(one.errors.map((e) => e.message), tries.slice(1).map(() => 'the test lets the seek fail'), 'each failure is told, and nothing else');
+  await w.publish(C);
+  await waitFor(() => directory.getCard(w.store, { id: C.id }, { now: NOW }) !== null, { timeoutMs: 10_000, what: "C's card" });
+  assert.equal(one.seeks().length, tries.length, 'not again after it worked');
+  await one.stop();
+});
+
+test('no seek goes out for a mailroom that lost the lease while it waited for its token', T, async (t) => {
+  const w = older(t);
+  await w.publish(B);
+  await w.olderRuns();
+  let waits = false;
+  let go;
+  const token = new Promise((resolve) => { go = resolve; });
+  const one = w.start({
+    renewMs: 600_000, // so that another process can take the lease
+    change(client) {
+      const { seek } = client;
+      client.seek = async (...args) => {
+        waits = true;
+        await token;
+        return seek(...args); // runs the guard first, as the real client does
+      };
+    },
+  });
+  await waitFor(() => waits, { timeoutMs: 5000, what: 'the seek to begin' });
+  await takeOver(w.s, w.file);
+  go();
+  await waitFor(() => one.room.state === 'standby', { timeoutMs: 5000, what: 'the mailroom to stand by' });
+  await one.stop();
+  assert.deepEqual(one.seeks(), []);
+});
+
+test('the friend was updated while an older program ran here: after the update `send` takes a long text for it, and so again when the older one ran in between', T, async (t) => {
+  const w = older(t);
+  assert.equal(setChat(w.store, { chat: 'chat-kb', bot: 'kb', now: NOW }).status, 'set', 'set-up');
+  let one = null;
+  const tools = createTools({
+    store: w.store, identity: A, address: ADDRESS_A, account: ACCOUNT_A, submitTimeoutMs: 10_000, pollMs: 5,
+    clock: () => w.time.now, kick: () => one?.room.kick(),
+  });
+  const send = () => tools.send({ to: `${ADDRESS.get(B)}/kb-b`, body: 'x'.repeat(501) }, { chat: 'chat-kb' });
+
+  for (const round of ['the first time', 'the older one ran in between']) {
+    w.time.now += MINUTE;
+    await w.publish(B, { now: w.time.now });
+    await w.olderRuns();
+    assert.equal((await send()).status, 'not-sent', `${round}: set-up, refused before`);
+    one = w.start();
+    await one.long();
+    const out = await send();
+    assert.equal(out.status, 'published', `${round}: ${out.text}`);
+    await one.read();
+    await one.stop();
+    assert.equal(one.seeks().length, 1, round);
+    assert.deepEqual(one.errors.map((e) => e.message), [], round);
+  }
+  assert.equal(w.google.published.filter((p) => p.topic === 'messages').length, 2);
 });
 
 // ------------------------------------------------------------ the own card

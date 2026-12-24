@@ -38,7 +38,6 @@ test('core/limits.js holds the limits', async () => {
   const limits = await import('../../core/limits.js');
   assert.equal(limits.MAX_CODE_POINTS, 20_000);
   assert.equal(limits.OLD_MAX_CODE_POINTS, 500);
-  assert.equal(limits.MAX_ANSWER_BYTES, 9500);
   assert.equal(limits.MAX_PART_BYTES, 7500);
   assert.equal(limits.countBytes(''), 0);
   assert.equal(limits.countBytes('a é 字 😀'), 1 + 1 + 2 + 1 + 3 + 1 + 4);
