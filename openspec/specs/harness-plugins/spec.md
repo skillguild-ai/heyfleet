@@ -46,7 +46,7 @@ The Claude Code plugin SHALL work in Claude Code inside the Claude desktop app o
 
 ### Requirement: The Claude Code home chat keeps listening
 
-A Claude Code chat that holds an identity SHALL be woken by the Stop hook's `asyncRewake` waiter, as the wake table says, with a hook time limit of 24 hours. For the chat that currently holds a name's `home` only, shortly before its waiter runs out with nothing to announce, the plugin SHALL check again that this chat still holds that `home`, and then wake it once with a fixed short line, so the chat ends a tiny turn and its Stop arms a new waiter (cost: one small turn a day for each home chat that stays idle). A chat that no longer holds the `home`, and a named chat, get no such turn. When another process keeps the store locked for that whole last look, there is no such turn that day either, and the chat listens again after its next turn. When the app has stopped the chat's session, the Claude Code plugin itself SHALL NOT open, show or bring forward the Claude app or that chat: no supported way to send a stopped desktop chat a new prompt was found (2026-12-19), and every road that restarts one from outside brings the app to the front (tested 2026-12-20). Only the Orca plugin SHALL reopen a stopped home chat, and only as "A stopped Claude Code home chat is reopened when the Mac is idle" says. Until the chat listens again, the hint SHALL follow the next-turn rule of message-delivery: at the first prompt at which a notice the routing still picks for that chat is stored locally, still eligible and not yet announced in that chat.
+A Claude Code chat that holds an identity SHALL be woken by the Stop hook's `asyncRewake` waiter, as the wake table says, with a hook time limit of 24 hours. For the chat that currently holds a name's `home` only, shortly before its waiter runs out with nothing to announce, the plugin SHALL check again that this chat still holds that `home`, and then wake it once with a fixed short line, so the chat ends a tiny turn and its Stop arms a new waiter (cost: one small turn a day for each home chat that stays idle). A chat that no longer holds the `home`, and a named chat, get no such turn. A waiter that died without clearing its record SHALL NOT keep its chat without one: once the time at which it had to end is more than a minute ago, the next Stop SHALL arm a new waiter, also when another program has that process number now. A record with no such time, from an older version, counts as before. When another process keeps the store locked for that whole last look, there is no such turn that day either, and the chat listens again after its next turn. When the app has stopped the chat's session, the Claude Code plugin itself SHALL NOT open, show or bring forward the Claude app or that chat: no supported way to send a stopped desktop chat a new prompt was found (2026-12-19), and every road that restarts one from outside brings the app to the front (tested 2026-12-20). Only the Orca plugin SHALL reopen a stopped home chat, and only as "A stopped Claude Code home chat is reopened when the Mac is idle" says. Until the chat listens again, the hint SHALL follow the next-turn rule of message-delivery: at the first prompt at which a notice the routing still picks for that chat is stored locally, still eligible and not yet announced in that chat.
 
 #### Scenario: Idle for a day
 
@@ -63,9 +63,14 @@ A Claude Code chat that holds an identity SHALL be woken by the Stop hook's `asy
 - **WHEN** chat 1's waiter nears its 24 hours, and chat 2 has taken `kb/home` in the meantime
 - **THEN** chat 1 SHALL get no renewal turn
 
+#### Scenario: The process number of a dead waiter is in use again
+
+- **WHEN** a chat's waiter died with its record left behind, its time ended more than a minute ago, another program now has its process number, and the chat ends a turn
+- **THEN** a new waiter SHALL be armed, and a notice after that SHALL wake the chat
+
 ### Requirement: A stopped Claude Code home chat is reopened when the Mac is idle
 
-The Orca plugin's worker SHALL, every 5 minutes while Orca runs and heyfleet is set up for Orca itself (a pass runs on the Node that this setup recorded), with no two passes at once, look for Claude Code desktop chats on this Mac that hold a name's `home` and whose listener has stopped: no live waiter is recorded and the chat's recorded Claude Code process is not alive, at two looks at least 60 s apart. A chat with no process recorded SHALL count as unknown and be skipped. It SHALL reopen a chat only when, checked again right before the reopen with nothing in between, the Claude app is running (it SHALL never start it), Claude is not the front app, the Mac has had no keyboard or mouse input for at least 10 minutes, Claude's chat records lie under exactly one account folder, the system clock has not moved backwards and has not jumped more than 30 seconds since the attempt was recorded, the chat was not reopened or tried in the last hour, and the app's own record of it is the only match for its current ids, can be read, is not archived, and shows no turn cut short by the app quitting. A chat that fails a check while candidates are picked SHALL be skipped and the pass SHALL go on to the next; if a check fails during the last checks right before the reopen, the pass SHALL remove the attempt and end without trying another chat in that pass. It SHALL reopen at most one chat per pass, with the app's link `claude://code/continue?session=<the app's local id>` and nothing else: no prompt, no typing, no click. About 15 s after the reopen it SHALL put the screen back: hide Claude if it was hidden before, and bring back the app that was in front; if keyboard or mouse input came after the reopen, it SHALL leave the screen as it is. The reopen itself SHALL cost no model turn: the reopened chat's waiter SHALL be armed by a SessionStart hook on `resume` and SHALL wake it only as a waiter armed by Stop does. A named chat, a chat with no identity, and a chat the owner archived or deleted SHALL never be reopened. docs/design.md, "Reopening a stopped Claude Code home chat when the Mac is idle", gives how each check is made.
+The Orca plugin's worker SHALL, every 5 minutes while Orca runs and heyfleet is set up for Orca itself (a pass runs on the Node that this setup recorded), with no two passes at once, look for Claude Code desktop chats on this Mac that hold a name's `home` and whose listener has stopped: no live waiter is recorded and the chat's recorded Claude Code process is not alive, at two looks at least 60 s apart. A recorded waiter whose time ended more than a minute ago SHALL NOT count as live, also when its process number is in use. A chat with no process recorded SHALL count as unknown and be skipped. It SHALL reopen a chat only when, checked again right before the reopen with nothing in between, the Claude app is running (it SHALL never start it), Claude is not the front app, the Mac has had no keyboard or mouse input for at least 10 minutes, Claude's chat records lie under exactly one account folder, the system clock has not moved backwards and has not jumped more than 30 seconds since the attempt was recorded, the chat was not reopened or tried in the last hour, and the app's own record of it is the only match for its current ids, can be read, is not archived, and shows no turn cut short by the app quitting. A chat that fails a check while candidates are picked SHALL be skipped and the pass SHALL go on to the next; if a check fails during the last checks right before the reopen, the pass SHALL remove the attempt and end without trying another chat in that pass. It SHALL reopen at most one chat per pass, with the app's link `claude://code/continue?session=<the app's local id>` and nothing else: no prompt, no typing, no click. About 15 s after the reopen it SHALL put the screen back: hide Claude if it was hidden before, and bring back the app that was in front; if keyboard or mouse input came after the reopen, it SHALL leave the screen as it is. The reopen itself SHALL cost no model turn: the reopened chat's waiter SHALL be armed by a SessionStart hook on `resume` and SHALL wake it only as a waiter armed by Stop does. A named chat, a chat with no identity, and a chat the owner archived or deleted SHALL never be reopened. docs/design.md, "Reopening a stopped Claude Code home chat when the Mac is idle", gives how each check is made.
 
 #### Scenario: Stopped home chat, nobody at the Mac
 
@@ -390,7 +395,7 @@ In Claude Code, Codex, Antigravity and GitHub Copilot the plugin SHALL give four
 #### Scenario: Codex adds hook-trust advice when hooks did not run
 
 - **WHEN** a Codex chat calls `whoami` with a name or `inbox` without a hook ticket
-- **THEN** the result SHALL report no identity and SHALL append Codex's sentence telling the user to switch on and trust the hooks in Settings > Hooks in the Codex app
+- **THEN** the result SHALL say that the chat has no name and SHALL append Codex's sentence telling the user to switch on and trust the hooks in Settings > Hooks in the Codex app
 
 #### Scenario: Tool server started before setup
 
@@ -689,11 +694,11 @@ After a wake, the Codex and the GitHub Copilot mailroom hold further wakes for t
 
 ### Requirement: Each problem of setup and doctor names a step
 
-Each problem that `setup` or `doctor` reports SHALL say what the user can do about it. For a damaged `identity.json` it SHALL be: put it back from a backup, or else delete the app's folder and run setup, with what is lost (the app's friends, chat names and unread notices, and its friend code) and that both sides add each other again. For a `store.db` that SQLite calls damaged, or an own card in it that still has the form of a card but whose content was changed, it SHALL be: quit the agent apps and try again, and only if the problem stays, delete the store and run setup, with the warning that friends, chat names and unread notices of this app are lost. An own card in the store that no longer has the form of a card SHALL count as no card: `doctor` SHALL say to run setup, and setup SHALL publish a new one in its place. When the user has no right to read `identity.json`, or no right to read and write `store.db`, one of its side files that is there, or the app's folder, the step SHALL be to repair that right, and it SHALL name that file. `doctor` SHALL report such a right of the store also when it could read the store itself. For any other error of the store, such as one that is busy or a full disk, the step SHALL be to quit the agent apps and try again, and to look at the free space of the disk. Only for a damaged file SHALL a problem tell the user to delete something. For a subscription that is missing, `doctor` SHALL say that most likely somebody deleted it, because setup makes it without an expiry, and to run setup. For a subscription that cannot be read, the step SHALL fit Google's answer: Pub/Sub switched on and the role for a refusal, a new login for a login that does not count, the project and its topics for one that Google does not find, and the internet connection for the rest. When the robot account may not publish the card, the role SHALL be named as missing for the robot account.
+Each problem that `setup` or `doctor` reports SHALL say what the user can do about it. For a damaged `identity.json` it SHALL be, in `rotate` too: put it back from a backup, or else delete the app's folder and run setup, with what is lost (the app's friends, chat names and unread notices, and its friend code) and that both sides add each other again. For a `store.db` that SQLite calls damaged, or an own card in it that still has the form of a card but whose content was changed, it SHALL be: quit the agent apps and try again, and only if the problem stays, delete the store and run setup, with the warning that friends, chat names and unread notices of this app are lost. An own card in the store that no longer has the form of a card SHALL count as no card: `doctor` SHALL say to run setup, and setup SHALL publish a new one in its place. When the user has no right to read `identity.json`, or no right to read and write `store.db`, one of its side files that is there, or the app's folder, the step SHALL be to repair that right, and it SHALL name that file. `doctor` SHALL report such a right of the store also when it could read the store itself. For any other error of the store, such as one that is busy or a full disk, the step SHALL be to quit the agent apps and try again, and to look at the free space of the disk. Only for a damaged file SHALL a problem tell the user to delete something. For a subscription that is missing, `doctor` SHALL say that most likely somebody deleted it, because setup makes it without an expiry, and to run setup. For a subscription that cannot be read, the step SHALL fit Google's answer: Pub/Sub switched on and the role for a refusal, a new login for a login that does not count, the project and its topics for one that Google does not find, and the internet connection for the rest. When the robot account may not publish the card, the role SHALL be named as missing for the robot account.
 
 #### Scenario: Damaged identity
 
-- **WHEN** `identity.json` is damaged and the user runs `doctor` or `setup`
+- **WHEN** `identity.json` is damaged and the user runs `doctor`, `setup` or `rotate`
 - **THEN** the problem SHALL name the backup, the folder to delete, the setup command, and what is lost
 
 #### Scenario: Damaged store
@@ -728,7 +733,7 @@ Each problem that `setup` or `doctor` reports SHALL say what the user can do abo
 
 ### Requirement: An answer fits the chat that asked
 
-`whoami`, `send` and `inbox` SHALL NOT send a chat to a step that cannot work for it. A worker of an Orca bot is temporary: its answers SHALL say so and name `from` and `reply_to`, and SHALL NOT tell it to set a name or say that the calling chat is not known. In Orca, the description of `whoami` SHALL say that the name is the chat's own Orca bot, that a chat other than the Home Chat needs a chat name other than `home`, and that a worker sets none; it SHALL NOT offer `home` as the default. In Codex, the advice for a call without a hook ticket SHALL name both causes: a chat that was started in a terminal, where only a new chat in the Codex app helps, and hooks that are switched off or not trusted, which the user switches on and trusts; no line of a `whoami` answer to such a call SHALL offer to set a name.
+`whoami`, `send` and `inbox` SHALL NOT send a chat to a step that cannot work for it. In every app, their answers to a chat with no name SHALL say what is missing, and SHALL NOT offer a step to take a name, because an agent would take a name that its user has not asked for: `send` without `reply_to` says that a send then needs `reply_to`, `inbox` that the chat has no inbox, and `whoami` that it receives nothing. A worker of an Orca bot is temporary: its answers SHALL say so and name `from` and `reply_to`, and SHALL NOT tell it to set a name or say that the calling chat is not known. In Orca, the description of `whoami` SHALL say that the name is the chat's own Orca bot, that a chat other than the Home Chat needs a chat name other than `home`, and that a worker sets none; it SHALL NOT offer `home` as the default. In Codex, the advice for a call without a hook ticket SHALL name both causes: a chat that was started in a terminal, where only a new chat in the Codex app helps, and hooks that are switched off or not trusted, which the user switches on and trusts.
 
 #### Scenario: Worker of an Orca bot asks
 
@@ -740,16 +745,22 @@ Each problem that `setup` or `doctor` reports SHALL say what the user can do abo
 - **WHEN** such a chat calls `whoami` with a name, or `inbox`
 - **THEN** the answer SHALL say that a chat started in a terminal can take no name, and to start a new chat in the Codex app
 
+#### Scenario: A chat that nobody named asks
+
+- **WHEN** a chat with no name, in any app, calls `whoami` without a name, `send` without `reply_to`, or `inbox`
+- **THEN** each answer SHALL say that the chat has no name and what follows from that, and none SHALL say to set a name or name `whoami` as a step
+
 ### Requirement: The Orca status bar item says what is going on
 
 The Orca plugin's item in Orca's status bar SHALL show one of these, the first that is true:
 
 1. Not set up: Orca has no finished setup of Heyfleet. Icon `wrench`, text `Set up Heyfleet`, tone accent; the tooltip SHALL name the two commands `npm install -g @skillguild/heyfleet` and `heyfleet setup --harness orca`.
-2. The Google login counts as failed (see "A Google login that ran out is shown"). Icon `warning`, text `Google login`, tone warning; the tooltip SHALL name `gcloud auth login`.
-3. A notice for an Orca bot came in less than one minute ago. Icon `flag`, text `From` and the usual name of the sender's app (Claude Code, Codex, Antigravity, GitHub Copilot or Orca), tone accent. With several, the newest SHALL count, and its minute.
-4. All is well. Icon `flag`, text `Heyfleet`, tone neutral; the tooltip SHALL say that Heyfleet is on and how many notices came in since midnight, local time.
+2. Heyfleet does not run or cannot work: the mailroom ended soon after its start, more than once in a row, or for about a minute it has met problems and got no answer from Google when it asked for notices. Icon `warning`, text `Heyfleet problem`, tone warning; the tooltip SHALL say that no notices come in and name `heyfleet doctor --harness orca`.
+3. The Google login counts as failed (see "A Google login that ran out is shown"). Icon `warning`, text `Google login`, tone warning; the tooltip SHALL name `gcloud auth login`.
+4. A notice for an Orca bot came in less than one minute ago. Icon `flag`, text `From` and the usual name of the sender's app (Claude Code, Codex, Antigravity, GitHub Copilot or Orca), tone accent. With several, the newest SHALL count, and its minute.
+5. All is well. Icon `flag`, text `Heyfleet`, tone neutral; the tooltip SHALL say that Heyfleet is on and how many notices came in since midnight, local time.
 
-The tooltip SHALL be one sentence. The item SHALL follow a change by itself within a few seconds; the end of the setup may take about a minute. It SHALL show no text of a notice and nothing else that a sender chose: when the app of a sender is none of the five or not known, the text SHALL be `From another app`. An update of the item that Orca refuses SHALL change nothing for the mailroom. The plugin SHALL ask Orca for no new access for the item.
+The tooltip SHALL be one sentence. With a notice from just before midnight, the tooltip SHALL say so, and not that it has just come in and that none came in today. The item SHALL follow a change by itself within a few seconds; the end of the setup, and the start and the end of a problem while the mailroom runs, may take about two minutes. A mailroom that ends and runs again at its next start SHALL NOT show as a problem, nor SHALL one that waits because another process does the work. The time that the computer slept SHALL NOT count. The item does not show a problem with a single notice, with sending or with waking a chat; Orca's log does. It SHALL show no text of a notice and nothing else that a sender chose: when the app of a sender is none of the five or not known, the text SHALL be `From another app`. An update of the item that Orca refuses SHALL change nothing for the mailroom. The plugin SHALL ask Orca for no new access for the item.
 
 #### Scenario: Just installed
 
@@ -780,3 +791,23 @@ The tooltip SHALL be one sentence. The item SHALL follow a change by itself with
 
 - **WHEN** each update of the item fails, as on a server without a window
 - **THEN** notices SHALL reach their bots as before
+
+#### Scenario: Damaged settings
+
+- **WHEN** `config.json` of Orca is damaged and Orca starts
+- **THEN** the item SHALL show `Heyfleet problem` within a few seconds, with `heyfleet doctor --harness orca` in its tooltip, and `Heyfleet` again by itself soon after the file is repaired
+
+#### Scenario: Settings changed under a running mailroom
+
+- **WHEN** setup changes the address while the mailroom of Orca runs, or Google refuses every pull
+- **THEN** the item SHALL show `Heyfleet problem` after about a minute, for as long as that lasts
+
+#### Scenario: One restart
+
+- **WHEN** the mailroom ends once and works again when the plugin has started it again
+- **THEN** the item SHALL NOT show `Heyfleet problem`
+
+#### Scenario: A notice just before midnight
+
+- **WHEN** a notice came in at 23:59:40 and it is now 00:00:10
+- **THEN** the tooltip SHALL say that the notice came in just before midnight and that none came in today
