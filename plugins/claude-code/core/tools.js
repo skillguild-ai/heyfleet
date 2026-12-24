@@ -252,9 +252,9 @@ export function createTools({
   }
 
   // All confirmed friends at an address prefix (by pinned address, falling
-  // back to a matching card for pre-18 rows, before checking usable keys so a
-  // missing key never hides a duplicate holder or falls through to an added
-  // peer); if none exist, all added peers whose stored card matches their code
+  // back to a matching card for rows from before keys were pinned, before
+  // checking usable keys so a missing key never hides a duplicate holder or
+  // falls through to an added peer); if none exist, all added peers whose stored card matches their code
   // and names that address. Removed peers do not count.
   function friendsAt(prefix, now = clock()) {
     const friends = [];

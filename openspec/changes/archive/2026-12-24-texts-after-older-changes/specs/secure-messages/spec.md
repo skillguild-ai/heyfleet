@@ -1,0 +1,124 @@
+## MODIFIED Requirements
+
+### Requirement: Only the receiver can read a message
+
+Every hello, accept, rotate, notice and read SHALL be sealed for its one receiver with X-Wing (X25519 + ML-KEM-768). Each message SHALL get a fresh encapsulation, and its 32-byte shared secret SHALL serve as a single-use AES-256-GCM key, with the associated data of docs/design.md. The X-Wing code differs from the draft in one point: when the X25519 part of a ciphertext is a low-order point, opening fails, where the draft would compute a secret. Google and every other identity SHALL see only sealed bytes plus three attributes: version, kind and receiver identity id. Google also knows which account sent the message, and when. A card SHALL NOT be sealed: it is signed on the directory topic, and Google can read its address prefix, public keys and account label.
+
+#### Scenario: Another identity's keys
+
+- **WHEN** an identity other than the receiver tries to open the sealed bytes
+- **THEN** opening SHALL fail
+
+#### Scenario: One changed byte
+
+- **WHEN** any byte of the sealed data or of the three attributes is changed
+- **THEN** opening SHALL fail
+
+#### Scenario: X-Wing conformance
+
+- **WHEN** the X-Wing code runs the decapsulation test vectors of draft-connolly-cfrg-xwing-kem-11 from their seeds
+- **THEN** every shared secret SHALL match the draft byte for byte, the combiner SHALL give the draft's combined result from the component values that the fixture step works out (the draft gives only the combined result), and a fresh encapsulation SHALL open with the matching key
+
+#### Scenario: Cards are signed but not sealed
+
+- **WHEN** an identity publishes its card to the directory topic
+- **THEN** the card SHALL carry both signatures over unsealed bytes, so Google can read its address prefix, public keys and account label
+
+### Requirement: No duplicates, nothing stale
+
+The mailroom SHALL store each message id at most once until its expiry, also across restarts and redeliveries. A message SHALL count as expired when the time is at or after its expiry. A message SHALL be refused when its lifetime is under 1 second or over 7 days, or, for a card, over 30 days. The default lifetime of a notice is 7 days. A `read` lives 7 days from the reading.
+
+#### Scenario: Redelivered after it was read
+
+- **WHEN** Pub/Sub delivers a notice again after a chat has read it
+- **THEN** the mailroom SHALL acknowledge it and SHALL NOT show it or hint about it again
+
+#### Scenario: Expired on arrival
+
+- **WHEN** a notice arrives at or after its expiry
+- **THEN** it SHALL be logged, acknowledged and dropped, and SHALL never reach a chat
+
+### Requirement: Plain, short text only
+
+Only notice bodies carry text. The account label of every letter and card SHALL be 1 to 320 characters long, with only ASCII letters, digits and the signs that docs/design.md lists: no space, no line break, no parenthesis and none of `[`, `]`, `<` and `>`. Sender and receiver SHALL refuse any other label, and setup SHALL refuse to set up an identity with one before it writes anything. The sender SHALL clean the body before signing. Cleaning removes control characters other than newline, plus zero-width characters, direction controls, byte-order marks, variation selectors and tag characters. A body longer than 500 Unicode code points after cleaning SHALL be refused. The chat name and the reply-to are addresses, held to the address rule, and do not count toward the 500. The receiver SHALL verify the signed bytes first, then run the same cleaning. When the result differs from the signed body or is longer than 500 code points, the receiver SHALL refuse the notice and log it.
+
+#### Scenario: 500 and 501
+
+- **WHEN** an agent sends exactly 500 code points, and then 501
+- **THEN** the first SHALL be published and the second refused with "too long: put it in an issue and send the link"
+
+#### Scenario: Hidden characters
+
+- **WHEN** an agent sends a body with zero-width characters or Unicode tag characters
+- **THEN** the published body SHALL have them removed
+
+#### Scenario: A label with a line of its own
+
+- **WHEN** a friend's correctly signed notice arrives whose account label holds a line break and the first line of a report
+- **THEN** the receiver SHALL refuse it, log the refusal without the label, and show nothing of it in `inbox`
+
+#### Scenario: A card with text in its label
+
+- **WHEN** a correctly signed card arrives whose account label holds a space or a line break
+- **THEN** it SHALL be refused and not stored, and `friends` SHALL show nothing of it
+
+#### Scenario: Setup with an account that cannot be a label
+
+- **WHEN** setup runs with a robot, or with no robot and an account, that breaks the rule of the label
+- **THEN** it SHALL write and publish nothing, and say which account it is and what to give instead
+
+#### Scenario: A pending rotation from an older version
+
+- **WHEN** an older version stored a pending rotation whose card has a label that breaks the rule
+- **THEN** `friends` SHALL NOT list it, and a confirm SHALL answer as if there were none
+
+#### Scenario: Labels in use
+
+- **WHEN** the account is a user's email address or a robot account
+- **THEN** the label SHALL pass
+
+### Requirement: The sending Google account is logged, and checked where Google can
+
+Each message SHALL carry the sender's Google account as a signed label. For every kind except a card, a sender that publishes as a robot (service) account SHALL also attach a Google ID token whose audience is `msg:` followed by the lowercase hex SHA-256 of the signed bytes. Cards SHALL carry no Google ID token. The receiver SHALL run the token checks in the order fixed in docs/design.md, stopping at the first decisive result (key lookup precedes signature, issuer and audience; audience precedes expiry; expiry precedes not-yet-valid and email checks), and SHALL record exactly one of these, unless Google's public keys cannot be read, which is a temporary failure and records none:
+
+- "label only": no token;
+- "late, not checked": key lookup finds no matching Google key, or checks reach expiry after signature, issuer and audience pass and the token has expired;
+- "token did not match": the first failed validation check (malformed token or header, bad RS256 signature, wrong issuer `https://accounts.google.com`, wrong audience, invalid time fields, not yet valid, `email_verified` not true, or `email` not equal to the signed label);
+- "verified by Google": all checks pass in order.
+
+No outcome SHALL by itself refuse a notice from a friend. Both ends SHALL log every message sent or received (time, id, kind, from, to, account, outcome and result), never a body and never a token. The line for a refused card, or for a message refused before its signed bytes could be read, has no id, sender or account. A changed account SHALL only be logged.
+
+#### Scenario: Robot account within the hour
+
+- **WHEN** a notice sent as a robot account arrives within the token's hour and Google's signature, issuer `https://accounts.google.com`, audience, time window, verified email and match against the signed label all check out
+- **THEN** the receiver's log SHALL show that account as "verified by Google"
+
+#### Scenario: Token from another message
+
+- **WHEN** a token made for one message is attached to another (even if the token is also expired, because audience is checked before expiry) or another validation check fails first
+- **THEN** the log SHALL show "token did not match" and the notice SHALL still be delivered
+
+#### Scenario: Next-day delivery
+
+- **WHEN** a robot-account notice is opened the next day and either Google's key is no longer published or signature, issuer and audience pass and the token has expired
+- **THEN** the log SHALL show "late, not checked"
+
+#### Scenario: Account changes
+
+- **WHEN** a friend that used account X sends with account Y
+- **THEN** the notice SHALL be delivered and the log SHALL show "account changed from X to Y"
+
+#### Scenario: Reminder at friend add
+
+- **WHEN** the owner adds a new friend whose current card is here
+- **THEN** the reply SHALL show the account named on that friend's card
+
+#### Scenario: Cards carry no Google ID token
+
+- **WHEN** an identity publishes a card using a robot account
+- **THEN** the card SHALL carry the account as a signed label with no Google ID token, and receivers SHALL log it as "label only"
+
+#### Scenario: Google's public keys cannot be read
+
+- **WHEN** a robot-account notice arrives and Google's public key list cannot be fetched or is not a usable list
+- **THEN** the mailroom SHALL treat it as a temporary failure, leaving it unstored, unrefused and unacknowledged, so that Google can deliver it again

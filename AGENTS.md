@@ -16,5 +16,5 @@
 - Run `npm run test:live` only when asked.
 - Run OpenSpec only through `node scripts/openspec.js`, which switches its usage statistics off.
 - Edit shared code in `core/` only. The plugin copies under `plugins/*/core/` are written by `npm run build`, never by hand.
-- In comments and texts, give the reason and the date, not the number of an issue or a pull request.
-- Write the name as **Heyfleet** where a person reads it: titles, sentences, display names. Keep `heyfleet` where it is typed or read by a program: the command, the package, ids, folders, tool servers, log lines, and the start `heyfleet:` of the lines in a chat.
+- In comments and texts, give the reason and the date, not the number of an issue or a pull request. A test file that has a number in its name keeps it.
+- Write the name as **Heyfleet** where a person reads it: titles, sentences, display names. Keep `heyfleet` where it is typed or read by a program: the command, the package, ids, folders, tool servers, log lines, and the start `heyfleet:` of the lines in a chat. The capital is for what a user reads: pages, tool answers and status texts; the design, the specs and comments follow when a sentence is changed anyway.
