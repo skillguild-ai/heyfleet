@@ -32,10 +32,11 @@ for (const plugin of PLUGINS) {
     assert.doesNotMatch(inbox.description, /\bparts?\b/i, inbox.description);
     assert.doesNotMatch(inbox.description, /\b20,000\b/, inbox.description);
     const { properties, required = [] } = inbox.inputSchema;
-    assert.deepEqual(Object.keys(properties), ['id']);
+    assert.deepEqual(Object.keys(properties).sort(), ['id', 'yes']);
     assert.equal(properties.id?.type, 'string');
+    assert.equal(properties.yes?.type, 'string');
     assert.ok(properties.id.description && !/\bparts?\b/i.test(properties.id.description), properties.id.description);
-    assert.ok(!required.includes('id'), 'id is optional');
+    assert.ok(!required.includes('id') && !required.includes('yes'), 'id and yes are optional');
   });
 
   test(`${plugin}: its skill names 7,500 bytes, omits parts, and keeps the one-message-at-a-time rule`, () => {
@@ -66,12 +67,12 @@ test('through the tool server and the hook, as a chat calls it: a 7,500-byte Chi
   const answer = await textAs(ctx, srv, 'chat-1', 'inbox', {});
   assert.ok(bytes(answer) < MAX_ANSWER_BYTES, `${bytes(answer)} bytes`);
   const { first, text } = take(answer);
-  assert.ok(first.startsWith(`[heyfleet notice — id ${id}, from `), first);
+  assert.ok(first.startsWith(`[heyfleet notice — job ${id}, from `), first);
   assert.doesNotMatch(first, /\bpart\b/i, first);
   assert.equal(text, body);
 
   const empty = await textAs(ctx, srv, 'chat-1', 'inbox', {});
-  assert.match(empty, /no unread notices/i, empty);
+  assert.ok(empty.startsWith('[heyfleet report — open jobs]') && empty.includes(id), empty);
 
   const again = await textAs(ctx, srv, 'chat-1', 'inbox', { id });
   assert.equal(take(again).text, body);

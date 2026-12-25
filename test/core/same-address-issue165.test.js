@@ -587,7 +587,8 @@ test('friends add of second peer at same address when hello was kept succeeds as
 
   const out = await ctx.tools.friends({ action: 'add', code: codeOf(P2) });
   assert.equal(out.status, 'friend');
-  assert.equal(out.text, `friends with ${SAME_ADDR} now; their card names account ${ACCOUNT.get(P2)}`);
+  assert.equal(out.text.split('\n')[0], `friends with ${SAME_ADDR} now; their card names account ${ACCOUNT.get(P2)}`);
+  assert.ok(out.text.includes('heyfleet allow'), out.text);
   assert.equal(isFriend(ctx.store, P2.id), true);
 
   const listed = await ctx.tools.friends({ action: 'list' });
@@ -604,9 +605,10 @@ test('friends add of second peer at same address with no hello yet succeeds as a
   const out = await ctx.tools.friends({ action: 'add', code: codeOf(P2) });
   assert.equal(out.status, 'added');
   assert.equal(
-    out.text,
+    out.text.split('\n')[0],
     `added ${SAME_ADDR}; their card names account ${ACCOUNT.get(P2)}. You become friends when their answer is confirmed: they must add your code too, with a chat running in their agent's app.`,
   );
+  assert.ok(out.text.includes('heyfleet allow'), out.text);
   assert.ok(getFriend(ctx.store, P2.id)?.ownerAddedAt != null, 'P2 add was persisted');
 
   const listed = await ctx.tools.friends({ action: 'list' });
@@ -621,7 +623,8 @@ test('friends add of second peer at same address with no mailroom succeeds as qu
 
   const out = await ctx.tools.friends({ action: 'add', code: codeOf(P2) });
   assert.equal(out.status, 'queued');
-  assert.equal(out.text, `queued: the mailroom adds ${SAME_ADDR} when it runs; their card names account ${ACCOUNT.get(P2)}`);
+  assert.equal(out.text.split('\n')[0], `queued: the mailroom adds ${SAME_ADDR} when it runs; their card names account ${ACCOUNT.get(P2)}`);
+  assert.ok(out.text.includes('heyfleet allow'), out.text);
   assert.equal(rowsOfKind(ctx.store, 'add').filter((r) => r.status === 'pending').length, 1);
 
   const listed = await ctx.tools.friends({ action: 'list' });

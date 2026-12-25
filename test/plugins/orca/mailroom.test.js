@@ -90,8 +90,8 @@ test('a notice from Google for kb is mailed to kb\'s Home Chat through a termina
   assert.deepEqual(argv.slice(0, 4), ['orchestration', 'send', '--to', `bot:${KB_ID}`]);
   assert.ok(!argv.includes('--chat'), 'to the Home Chat: no --chat');
   const text = orcaBin.body();
-  assert.ok(text.startsWith(`[heyfleet notice — id ${m.idHex}, from `), text);
-  assert.ok(text.includes(WRAP), 'wrapped as outside information');
+  assert.ok(text.startsWith(`[heyfleet notice — job ${m.idHex}, from `), text);
+  assert.ok(!text.includes(WRAP), 'a job carries job lines, not WRAP');
   assert.ok(text.endsWith(`\n${LAST_MAIL}\n${body}`), 'the exact body');
 
   assert.equal(term.opened.length, 1, 'one terminal');

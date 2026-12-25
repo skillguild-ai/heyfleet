@@ -84,7 +84,7 @@ test('a notice for kb goes to kb\'s Home Chat (chatId null, kb\'s id and folder)
   const w = world(t);
   const [made] = await w.ctx.seed([{ n: 1, toBot: 'kb', wake: true, body: 'tests pass, see PR #4' }]);
   const texts = w.textsFor('orca-home:kb', 'kb');
-  assert.ok(texts[made.id].includes(WRAP) && texts[made.id].endsWith('tests pass, see PR #4'), 'set-up: the expected text');
+  assert.ok(texts[made.id].startsWith(`[heyfleet notice — job ${made.id}, `) && texts[made.id].endsWith('tests pass, see PR #4'), 'set-up: the expected text');
 
   const result = await w.wake(w.deliverer({ outcome: 'delivered', messageId: 'orca-1' }));
   assert.deepEqual(w.calls, [{ botId: KB_ID, chatId: null, text: texts[made.id], path: KB.path }]);
@@ -151,7 +151,7 @@ test('a notice for a name that is no Orca bot goes to the fallback\'s Home Chat 
   const texts = Object.fromEntries(
     listUnread(w.ctx.store, { chat: 'orca-home:shop-helper', fallback: 'shop-helper', now: NOW }).map((n) => [n.messageId, wrapNotice(n, 'shop-helper')]),
   );
-  assert.ok(texts[made.id].includes('for kx') && texts[made.id].includes(WRAP), 'set-up: the wrapping names the addressee');
+  assert.ok(texts[made.id].includes('for kx') && texts[made.id].startsWith(`[heyfleet notice — job ${made.id}, `), 'set-up: the wrapping names the addressee');
 
   const result = await w.wake(w.deliverer(), { fallback: 'shop-helper' });
   assert.deepEqual(w.calls, [{ botId: HELPER_ID, chatId: null, text: texts[made.id], path: HELPER.path }]);
@@ -270,8 +270,10 @@ test('a notice for information is mailed like any other, one mail each, and only
   assert.ok(infoHead.startsWith(`[heyfleet notice — for information, id ${made[0].id}, from `), infoHead);
   assert.deepEqual(info, [FYI, WRAP, LAST_MAIL, 'the build is done']);
   const [otherHead, ...other] = linesOf('please review');
-  assert.ok(otherHead.startsWith(`[heyfleet notice — id ${made[1].id}, from `), otherHead);
-  assert.deepEqual(other, [WRAP, LAST_MAIL, 'please review'], 'nothing about what is expected');
+  assert.ok(otherHead.startsWith(`[heyfleet notice — job ${made[1].id}, from `), otherHead);
+  assert.ok(!other.includes(FYI) && !other.includes(WRAP), `job has no FYI/WRAP: ${other.join('\n')}`);
+  assert.equal(other.at(-2), LAST_MAIL);
+  assert.equal(other.at(-1), 'please review');
   for (const m of made) assert.equal(messageState(w.ctx.store, m.id), 'read');
   assert.deepEqual(await w.wake(w.deliverer(), { now: NOW + 1000 }), [], 'each once');
 });

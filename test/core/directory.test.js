@@ -435,10 +435,10 @@ test('makeCard and readCard round trip; the code is recomputed from the keys', (
     messageId: mid(7),
   });
   assert.ok(Buffer.isBuffer(made.data));
-  assert.deepEqual(made.attributes, { v: '1', k: 'card', takes: 'long' });
-  const expected = expectedCard(A, made.data, { messageId: mid(7), takes: 'long' });
+  assert.deepEqual(made.attributes, { v: '1', k: 'card', takes: 'long,jobs' });
+  const expected = expectedCard(A, made.data, { messageId: mid(7), takes: 'long,jobs' });
   assert.deepEqual(made.card, expected);
-  const read = readCard({ data: made.data, attributes: { v: '1', k: 'card', takes: 'long' } });
+  const read = readCard({ data: made.data, attributes: { v: '1', k: 'card', takes: 'long,jobs' } });
   assert.deepEqual(read, expected);
   assert.match(read.code, CODE52);
   assert.equal(read.code, friendCode({ id: A.id, ...cardKeys(A) }));
@@ -1723,11 +1723,11 @@ test('publishCard publishes the card on the directory topic, stores it and audit
   assert.equal(pubs.length, 1, 'one attempt');
   assert.equal(pubs[0].topic, 'directory');
   assert.equal(pubs[0].messages.length, 1);
-  assert.deepEqual({ ...pubs[0].messages[0].attributes }, { v: '1', k: 'card', takes: 'long' });
+  assert.deepEqual({ ...pubs[0].messages[0].attributes }, { v: '1', k: 'card', takes: 'long,jobs' });
   const sent = readCard(ps.published[0]);
   assert.deepEqual(
     { ...sent, data: null },
-    { ...expectedCard(A, null, { messageId: Buffer.from(out.messageId, 'hex'), takes: 'long' }), data: null },
+    { ...expectedCard(A, null, { messageId: Buffer.from(out.messageId, 'hex'), takes: 'long,jobs' }), data: null },
   );
   assert.deepEqual(
     getCard(store, { id: A.id }, { now: T0 }),

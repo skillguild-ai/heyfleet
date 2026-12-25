@@ -187,7 +187,7 @@ test('two own chats at once: one sets kb/review, the other is kb/home; each inbo
   const reviewRead = await review.text('inbox', {});
   assert.ok(reviewRead.includes('for the review chat'), reviewRead);
   assert.ok(!reviewRead.includes('for the home chat'), reviewRead);
-  assert.ok(reviewRead.includes(WRAP), 'wrapped as outside information');
+  assert.ok(reviewRead.startsWith('[heyfleet notice — job '), 'wrapped as a job');
 
   const homeRead = await home.text('inbox', {});
   assert.ok(homeRead.includes('for the home chat'), homeRead);

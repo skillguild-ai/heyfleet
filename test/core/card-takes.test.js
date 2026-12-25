@@ -38,16 +38,16 @@ const keep = (store, who, opts) => {
 
 // ------------------------------------------------------------ on the wire
 
-test('makeCard says `long` for this version, nothing for an older one, and another text as it is', () => {
-  assert.deepEqual(make(B).attributes, { v: '1', k: 'card', takes: 'long' });
+test('makeCard says `long,jobs` for this version, nothing for an older one, and another text as it is', () => {
+  assert.deepEqual(make(B).attributes, { v: '1', k: 'card', takes: 'long,jobs' });
   assert.deepEqual(make(B, { takes: null }).attributes, { v: '1', k: 'card' });
-  assert.deepEqual(make(B, { takes: 'long,jobs' }).attributes, { v: '1', k: 'card', takes: 'long,jobs' });
+  assert.deepEqual(make(B, { takes: 'long' }).attributes, { v: '1', k: 'card', takes: 'long' });
 });
 
 test('readCard gives what the attribute says, or null', () => {
-  assert.equal(pulled(make(B)).takes, 'long');
+  assert.equal(pulled(make(B)).takes, 'long,jobs');
   assert.equal(pulled(make(B, { takes: null })).takes, null);
-  assert.equal(pulled(make(B, { takes: 'long,jobs' })).takes, 'long,jobs');
+  assert.equal(pulled(make(B, { takes: 'long' })).takes, 'long');
 });
 
 test('the attribute is not signed: a changed, strange or missing one never refuses the card, and changes nothing else in it', () => {
@@ -524,13 +524,13 @@ test('after an update from 0.5.2 the card goes out again, once, with the word', 
   store.setState(KEY, JSON.stringify({ project: PROJECT, address: ADDRESS_A, account: ACCOUNT_A, code: CODE_A }));
   assert.equal((await refresh(NOW + MINUTE)).outcome, 'published', 'fresh, but it does not say what this side takes');
   assert.equal((await refresh(NOW + 2 * MINUTE)).outcome, 'fresh', 'not again');
-  assert.deepEqual(pubsub.calls.map((m) => m.attributes.takes), ['long', 'long']);
-  assert.equal(directory.publishedCard(store).takes, 'long');
+  assert.deepEqual(pubsub.calls.map((m) => m.attributes.takes), ['long,jobs', 'long,jobs']);
+  assert.equal(directory.publishedCard(store).takes, 'long,jobs');
 });
 
-test('the record of the published card carries the word', (t) => {
+test('the record of the published card carries the words', (t) => {
   const { store } = setup(t, { prefix: 'card-takes-' });
   const record = { project: PROJECT, address: ADDRESS_A, account: ACCOUNT_A, code: CODE_A };
   directory.recordPublishedCard(store, record);
-  assert.deepEqual(directory.publishedCard(store), { ...record, takes: 'long' });
+  assert.deepEqual(directory.publishedCard(store), { ...record, takes: 'long,jobs' });
 });

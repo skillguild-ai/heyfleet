@@ -570,10 +570,12 @@ test('readInbox gives the current notices routed to the chat, oldest first, one 
   const a = noticeOf({ n: 1, created: T0 + 2 });
   const b = noticeOf({ n: 2, created: T0 + 1, toChat: 'nobody' });
   await seed(ctx, [a, b]);
-  assert.deepEqual(notices.readInbox(ctx.store, { chat: HOME, now: LATER }), { notice: b.expected, left: [a.id] });
+  const first = notices.readInbox(ctx.store, { chat: HOME, now: LATER });
+  assert.deepEqual({ notice: first.notice, left: first.left }, { notice: b.expected, left: [a.id] });
   assert.equal(stateOf(ctx.store, b.id), 'read');
   assert.equal(stateOf(ctx.store, a.id), 'unread', 'the next one waits');
-  assert.deepEqual(notices.readInbox(ctx.store, { chat: HOME, now: LATER }), { notice: a.expected, left: [] });
+  const second = notices.readInbox(ctx.store, { chat: HOME, now: LATER });
+  assert.deepEqual({ notice: second.notice, left: second.left }, { notice: a.expected, left: [] });
   assert.equal(stateOf(ctx.store, a.id), 'read');
   assert.deepEqual(notices.listUnread(ctx.store, { chat: HOME, now: LATER }), []);
 });

@@ -150,13 +150,19 @@ test('a side that updates (a newer card with the word) takes long texts at the n
   assert.equal(queued(w.store).length, 1);
 });
 
-test('a short text to a side of an older version gets the answer it always got', T, async (t) => {
+test('a short fyi notice to a side of an older version gets the answer it always got; a job adds the no-jobs line', T, async (t) => {
   const w = await world(t);
-  const before = await w.send();
+  const beforeFyi = await w.send({ fyi: true });
   cardSaying(w.store, B, null);
-  const after = await w.send();
+  const afterFyi = await w.send({ fyi: true });
   const plain = ({ text, messageId }) => text.replaceAll(messageId, '<id>');
-  assert.equal(plain(after), plain(before));
+  assert.equal(plain(afterFyi), plain(beforeFyi));
+
+  const afterJob = await w.send({ body: 'please check' });
+  assert.ok(
+    afterJob.text.includes('As far as Heyfleet knows, the version there starts work only through an issue or pull request that the message links, and it reports no end.'),
+    afterJob.text,
+  );
 });
 
 // ------------------------------------------------------------ receiving

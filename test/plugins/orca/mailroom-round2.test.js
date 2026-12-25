@@ -160,6 +160,6 @@ test('the mailroom child: the worker answers open with ok true and no terminalId
   s.onCleanup(() => check.close());
   await waitFor(() => messageState(check, made.id) === 'read', { timeoutMs: 10_000, what: `the notice to read as read (stderr: ${stderr.slice(0, 500)})` });
   const text = fake.body();
-  assert.ok(text?.includes(WRAP) && text.endsWith('from the child test'), `the mail text: ${text}`);
+  assert.ok(text?.startsWith(`[heyfleet notice — job ${made.id}, `) && text.endsWith('from the child test'), `the mail text: ${text}`);
   assert.deepEqual(requests.filter((r) => r.op === 'close'), [], 'no close request: there is no terminal id');
 });

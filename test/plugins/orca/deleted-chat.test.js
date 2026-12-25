@@ -167,7 +167,7 @@ test('a refused notice for a deleted chat: its row goes, and the Home Chat gets 
   const w = world(t);
   const [made] = await w.seed([{ n: 1, body: 'please review the change' }]);
   const text = w.inboxText(REVIEW, made.id);
-  assert.ok(text.includes(WRAP) && text.endsWith('please review the change'), 'set-up: the expected text');
+  assert.ok(text.startsWith(`[heyfleet notice — job ${made.id}, `) && text.endsWith('please review the change'), 'set-up: the expected text');
   const logged = logRecorder();
 
   const result = await w.wakeAgain({ chatGone: w.answers(true), log: logged.log });
@@ -563,7 +563,7 @@ test('the mailroom: a notice for kb/review, whose chat was deleted, reaches the 
     await waitFor(() => messageState(m.check, id) === 'read', { timeoutMs: 15_000, what: 'the notice to be mailed to the Home Chat' });
     const sends = m.sends();
     assert.deepEqual(sends.map((x) => x.chat), [REVIEW, null], 'first to the chat, then to the Home Chat');
-    assert.ok(sends[1].text.includes(WRAP) && sends[1].text.endsWith('please review the change'), sends[1].text);
+    assert.ok(sends[1].text.startsWith(`[heyfleet notice — job ${id}, `) && sends[1].text.endsWith('please review the change'), sends[1].text);
     assert.equal(chatIdentity(m.check, REVIEW), null, 'the deleted chat holds no name');
     assert.deepEqual(m.listsAsked(), [ALL_CHATS_OF_KB]);
   });

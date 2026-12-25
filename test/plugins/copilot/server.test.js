@@ -388,12 +388,14 @@ test('Claude Code to Copilot over the fake Google: every notice, one for informa
     assert.equal(noticeState(p.storeB, id), 'unread', 'a wake reads nothing');
     assert.equal(noticeState(p.storeB, info), 'unread');
 
-    const [head, wrap, last, ...text] = (await p.B.from(CHAT_1, 'inbox')).split('\n');
-    assert.ok(head.startsWith(`[heyfleet notice — id ${id}, from ${p.a.address}/dev`), head);
+    const got = await p.B.from(CHAT_1, 'inbox');
+    const at = got.indexOf(`\n${LAST}\n`);
+    assert.ok(at > 0, got);
+    const head = got.slice(0, at).split('\n')[0];
+    assert.ok(head.startsWith(`[heyfleet notice — job ${id}, from ${p.a.address}/dev`), head);
     assert.ok(head.includes(`reply to ${p.replyTo}`), head);
-    assert.equal(wrap, WRAP);
-    assert.equal(last, LAST);
-    assert.equal(text.join('\n'), body, 'the exact text');
+    assert.ok(!got.slice(0, at).includes(WRAP), got);
+    assert.equal(got.slice(at + LAST.length + 2), body, 'the exact text');
     assert.deepEqual((await p.B.from(CHAT_2, 'inbox')).split('\n').slice(1), [
       'For your information: the sender expects nothing back, so do not answer. If you waited for this, go on with your work.',
       WRAP,

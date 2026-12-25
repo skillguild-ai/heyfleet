@@ -527,7 +527,7 @@ test('wrong calls: exit 2 with the usage, nothing is asked and nothing changes; 
     const what = argv.join(' ');
     assert.equal(r.code, 2, `${what}: ${r.out}${r.err}`);
     assert.match(r.err, /^usage:/, what);
-    assert.ok(!r.err.includes('heyfleet allow'), 'the usage does not name the command yet');
+    assert.ok(r.err.includes('heyfleet allow'), 'the usage names the command');
     assert.equal(r.out, '', what);
     assert.deepEqual(h.dump(CC), before, what);
   }
