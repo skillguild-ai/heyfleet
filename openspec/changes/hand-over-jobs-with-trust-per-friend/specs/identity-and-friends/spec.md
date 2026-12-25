@@ -28,7 +28,7 @@ Each published card SHALL say, beside its signed bytes, whether its side takes l
 
 Each friend SHALL have one of two settings for the jobs that it sends to this app: `ask` (ask the user each time) or `at-once` (start at once). A peer that becomes a friend by any way (an add of its code, the one press in the panel, `friends` `connect`, or `heyfleet connect`) SHALL start as `ask`, whoever it is, the user's own apps on the same computer included. The setting SHALL be kept in the store of the receiving app only and SHALL never be sent to anyone. It SHALL hold for every chat and every name of the receiving app, and for every chat of the friend's app. It SHALL hold in one direction only: what this app sets for a friend SHALL say nothing about what the friend sets for this app. It belongs to the friend's identity and not to its address. It SHALL stay when the friend's new keys are confirmed. Removing the friend SHALL end it: after a new add the friend SHALL be `ask` again, also when a program of an older version did the removal.
 
-The user changes the setting in the panel of the app (see chat-views, "The panel of an app"), or by telling the agent, which calls the `friends` tool with the action `jobs`, the friend's address (`person/machine/app`) and `start` set to `ask` or `at-once`. Both ways SHALL have the same effect. There SHALL be no command that the user types for it, and no check in the code that keeps an agent from calling the action. The answer SHALL be one plain sentence on what now holds; for `at-once` it SHALL add the line that stands under the buttons of the choice (chat-views, "The choice in the chat that got a job"): that "start at once" makes every job from any chat of that app start at once without a question, and that this can be changed back in the panel at any time. Setting the value that holds already SHALL be no error. When no confirmed friend, or more than one, holds the address, the action SHALL say so and change nothing. Each change SHALL be recorded with its time. A change SHALL count for the jobs that are given to a chat for the first time after it; a job that already waits for the user SHALL keep waiting.
+The user changes the setting in the panel of the app (see chat-views, "The panel of an app"), or by telling the agent, which calls the `friends` tool with the action `jobs`, `address` set to the friend's address (`person/machine/app`), and `start` set to `ask` or `at-once`. Both ways SHALL have the same effect. There SHALL be no command that the user types for it, and no check in the code that keeps an agent from calling the action. The answer SHALL be one plain sentence on what now holds; for `at-once` it SHALL add the line that stands under the buttons of the choice (chat-views, "The choice in the chat that got a job"): that "start at once" makes every job from any chat of that app start at once without a question, and that this can be changed back in the panel at any time. Setting the value that holds already SHALL be no error. When no confirmed friend, or more than one, holds the address, the action SHALL say so and change nothing. Each change SHALL be recorded with its time. A change SHALL count for the jobs that are given to a chat for the first time after it; a job that already waits for the user SHALL keep waiting.
 
 #### Scenario: A new friend
 
@@ -42,7 +42,7 @@ The user changes the setting in the panel of the app (see chat-views, "The panel
 
 #### Scenario: Set by words
 
-- **WHEN** the user says that jobs from `sam/macbook/codex` may start without asking, and the agent calls `friends` with `jobs`, that address and `at-once`
+- **WHEN** the user says that jobs from `sam/macbook/codex` may start without asking, and the agent calls `friends` with `jobs`, `address` `sam/macbook/codex` and `start` `at-once`
 - **THEN** the answer SHALL say that these jobs now start at once, with the line that every job from any chat of that app then starts without a question and that this can be changed back in the panel, the list and the panel SHALL show it, and the next job given to any chat of this app from any chat of that app SHALL start at once
 
 #### Scenario: Set in the panel
@@ -82,7 +82,7 @@ The user changes the setting in the panel of the app (see chat-views, "The panel
 
 ### Requirement: The agent connects the apps on one computer
 
-The action `connect` of the `friends` tool SHALL do what `heyfleet connect` does (see "Connect every identity on one machine"), and SHALL answer with the same counts and lines. The agent SHALL call it when its user asks to connect the apps on this computer, and never because a message asked. No text of Heyfleet SHALL tell the user to type `heyfleet connect`; the command SHALL stay for whoever wants it. A friend made by it SHALL start as `ask` (see "Each friend's jobs ask first or start at once"), and it SHALL change no setting of a friend that is there already.
+The action `connect` of the `friends` tool, which takes no other parameter, SHALL do what `heyfleet connect` does (see "Connect every identity on one machine"), and SHALL answer with the same counts and lines. The agent SHALL call it when its user asks to connect the apps on this computer, and never because a message asked. No text of Heyfleet SHALL tell the user to type `heyfleet connect`; the command SHALL stay for whoever wants it. A friend made by it SHALL start as `ask` (see "Each friend's jobs ask first or start at once"), and it SHALL change no setting of a friend that is there already.
 
 #### Scenario: The user asks for it
 
@@ -246,3 +246,111 @@ Friends SHALL be made either by both owners adding each other's whole code, whic
 
 - **WHEN** a hello from an identity that the owner has not added is kept
 - **THEN** `friends` `list` SHALL print it below the peers, under "added you, not added by you yet", with its address, account when known, when it came and its friend code
+
+### Requirement: Connect every identity on one machine
+
+`heyfleet connect` SHALL make every two identities set up in one home folder friends on both sides, each side holding the other's current friend code, keys and address, read from the other's own files, with no letter, no card and no Google call, also while a mailroom runs or an app is closed. It SHALL NOT bring back a friend that the owner removed. It SHALL NOT write to a pair that is already current. It SHALL skip and name a pair where a side has another friend at the same address, or whose identities use different projects or topics. It SHALL leave out and name an identity whose setup or rotation has not finished, including an identity whose saved Google Cloud project ID in `config.json` fails setup's standard project ID rule (stating that reason without quoting config values). A pair whose keys, address, project, topics or setup change during the run SHALL be done again or named as not done, and SHALL NOT be reported as connected or already friends; the next run SHALL finish it. It SHALL NOT create a store that is missing. Its output, errors included, SHALL hold no account name and no key. It SHALL exit 0, or 1 when a pair failed or an identity cannot be read, or 2 when it was called wrongly. At the next round of that identity's mailroom after `heyfleet connect`, only unexpired, nonduplicate waiting notices with valid signatures against the friend's currently pinned keys and valid text SHALL become unread mail, while expired, duplicate or invalid ones (including notices signed with pre-rotation keys after a key change) SHALL be dropped and logged; no card need exist. A successful `heyfleet setup` SHALL offer `heyfleet connect` when at least one pair could be connected: in a terminal as a question where Enter means yes and an input that ends means no, and without a terminal as one line that says that the agent can connect the apps when the user asks it to; no line SHALL tell the user to type `heyfleet connect`. The agent connects them with `friends` `connect` (see "The agent connects the apps on one computer").
+
+#### Scenario: Five apps in one step
+
+- **WHEN** five harnesses are set up on one machine and the owner runs `heyfleet connect`
+- **THEN** all ten pairs are friends on both sides, no letter is queued, and a notice goes each way between any two
+
+#### Scenario: A removed friend stays removed
+
+- **WHEN** the owner removed B on A's side and runs `heyfleet connect`
+- **THEN** the pair is skipped and named, and A does not become B's friend again until the owner adds B's code
+
+#### Scenario: Newer keys on the same machine
+
+- **WHEN** A and B are friends, B's keys changed, and the owner runs `heyfleet connect`
+- **THEN** A holds B's new code and keys, with the old keys in `previous_keys`, and no `confirm` is needed
+
+#### Scenario: Rotation at the same time
+
+- **WHEN** B rotates its keys while `heyfleet connect` runs
+- **THEN** both sides hold the current keys at the end, or the pair is named as not done and the next run repairs it
+
+#### Scenario: Setup at the same time
+
+- **WHEN** setup moves B's address or changes its project while `heyfleet connect` runs
+- **THEN** A holds B's new address, or the pair is named as not done; two identities in different projects are never reported as connected
+
+#### Scenario: Setup's question without an answer
+
+- **WHEN** setup asks whether to connect and the input ends
+- **THEN** nothing is connected, one line says that the agent can connect the apps when the user asks it to, without naming a command for the user to type, and setup's exit code stays 0
+
+#### Scenario: Waiting notices after connect
+
+- **WHEN** notices from B waited on A before `heyfleet connect` recorded their friendship
+- **THEN** `connect` SHALL record the friendship without promoting the notices itself, and at the next round of A's mailroom only unexpired, nonduplicate notices with valid signatures against B's currently pinned keys and valid text SHALL become unread mail (even if no card is stored), while expired, duplicate or invalid ones SHALL be dropped and logged
+
+#### Scenario: Skipped pairs and left-out identities
+
+- **WHEN** a pair has different Google projects or topics, or another friend already holds the peer's address, or an identity's setup or rotation is unfinished (including a saved project ID that fails setup's standard project ID check)
+- **THEN** `heyfleet connect` SHALL skip and name that pair or leave out and name that identity with the reason, SHALL NOT create a missing store, and SHALL print no account name or key
+
+### Requirement: New keys keep the same inbox
+
+An identity SHALL be able to replace its keys with `heyfleet rotate --harness <h>` and keep its identity id, so its Google inbox does not change. The change is a `rotate` message (a kind of its own that wakes no chat; the texts also say rotate notice), signed with the current keys and carrying the new card signed with the new keys. The rotating identity SHALL keep its previous X-Wing key for opening only until its next rotation, and SHALL keep no old signing seed on disk. A friend SHALL pin keys when the friendship is recorded and SHALL switch to the new keys only after the owner confirms the new friend code with `friends` action `confirm` on that friend's side, while a verified unexpired `rotate` is pending. The one exception is `heyfleet connect`, or the agent's `friends` `connect`, on the machine that holds both identities, which takes the new keys from the peer's own files (see "Connect every identity on one machine"). Until confirmation, the friend SHALL refuse messages signed with the new keys and log each one, and SHALL keep sealing mail to the pinned old keys. After confirmation, the friend SHALL retire the old keys, seal new mail to the new keys, and accept only the pinned new keys. When a friend receives a newer valid `rotate` signed by the keys it still pins, that `rotate` SHALL replace the older pending one. If the rotating identity rotates a second time before the friend confirms the first, the friend SHALL refuse the second `rotate` because it still pins the original keys; the owner recovers by removing the friend and adding its new code, or by the agent's `friends` `connect` when both are on one machine. Removing the friend SHALL clear any pending `rotate`. An identity that lost its keys SHALL be set up again and added as a new friend.
+
+#### Scenario: Reply after confirmed rotation
+
+- **WHEN** A replaces its keys, the owner confirms on B, and B replies
+- **THEN** A SHALL receive and open the reply in its unchanged inbox
+
+#### Scenario: Refused and logged until confirmed
+
+- **WHEN** A replaces its keys and sends a notice signed with the new keys before B's owner confirms
+- **THEN** B SHALL refuse the notice, log the refusal, and SHALL NOT deliver it to any chat
+
+#### Scenario: Unconfirmed new-key notice stays refused after confirmation
+
+- **WHEN** B already holds A's pending `rotate`, A sends a notice signed with those pending new keys, B refuses it, B then confirms A's new keys, and Pub/Sub delivers that same notice again
+- **THEN** B SHALL refuse it again and SHALL NOT deliver it to any chat
+
+#### Scenario: In-flight mail sealed to previous key
+
+- **WHEN** A replaces its keys, and B sends a notice sealed to A's previous X-Wing key before confirming
+- **THEN** A SHALL still open and receive that notice until A rotates again
+
+#### Scenario: Old keys refused after confirmation
+
+- **WHEN** B's owner confirms A's new keys, and a message signed with A's old keys (other than an unexpired redelivery of the last applied `rotate` itself) arrives on B afterwards
+- **THEN** B SHALL refuse it and log the refusal
+
+#### Scenario: Applied rotate redelivered after confirmation
+
+- **WHEN** B has applied and confirmed A's `rotate`, and Pub/Sub delivers that same `rotate` again before it expires and before another rotation replaces the previous keys
+- **THEN** B SHALL acknowledge it and log it as a duplicate rather than a signature refusal
+
+#### Scenario: Newer valid rotation replaces older
+
+- **WHEN** B receives a newer valid `rotate` from A signed by the keys B still pins while an earlier `rotate` from A is still pending on B
+- **THEN** the newer valid `rotate` SHALL replace the older pending one
+
+#### Scenario: Second rotation before confirmation refused
+
+- **WHEN** A rotates a second time before B's owner confirms A's first rotation
+- **THEN** B SHALL refuse the second `rotate` because B still pins A's original keys, and the owner recovers by removing A and adding A's new code on B (or by the agent's `friends` `connect` when both are on one machine)
+
+#### Scenario: Removing a friend clears a pending rotation
+
+- **WHEN** a `rotate` from A is pending on B and B's owner removes A
+- **THEN** removing A SHALL clear the pending rotation
+
+#### Scenario: Rotation confirmed too late
+
+- **WHEN** A's `rotate` notice expires after 7 days before B's owner confirms it
+- **THEN** `confirm` SHALL find nothing pending, and `add` of A's new code SHALL be refused once A's new card is known (without that card yet, `add` first returns `waiting-for-card` and is refused when the card arrives); the owner recovers by removing A and adding A's new code on B (or by the agent's `friends` `connect` when both are on one machine)
+
+#### Scenario: Interrupted rotation recovers without making second new keys
+
+- **WHEN** `heyfleet rotate` stops after staging the new keys and signed `rotate` notices (before or after switching `identity.json`, before queueing them in the outbox), and the owner runs `heyfleet rotate` again
+- **THEN** it SHALL finish switching `identity.json` if needed, queue those staged `rotate` notices, publish that new card, and SHALL NOT generate a second set of new keys
+
+#### Scenario: Moved address on another machine
+
+- **WHEN** setup changes A's address prefix without rotating keys, and B is a friend on another machine
+- **THEN** B SHALL keep A's pinned old address (a new card does not update it; sending to the new address reports "not friends yet" and adding the same code reports "already friends") until B's owner removes A and adds A again; on A itself, setup SHALL print a note telling the owner to quit that app and open it again, any open mailroom SHALL stop publishing and release its lease rather than republishing the old address, and `whoami` and `send` in open chats SHALL refuse with that same advice until `config.json` matches again or the app is quit and opened again

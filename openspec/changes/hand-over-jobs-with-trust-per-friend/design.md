@@ -72,7 +72,7 @@ An agent that may run commands as the user can get around the choice and the set
 
 ### 12. The panel button of Claude Code only in chats that use Heyfleet (maintainer, 2026-12-25)
 
-Read as: a chat that holds a Heyfleet name, or in which one of Heyfleet's tools was called (AI, 2026-12-25: the page said "a chat that uses Heyfleet"; these are the two facts that the plugin can see). Drawback: a chat that only received Orca mail about Heyfleet does not count.
+Read as: a chat that holds a Heyfleet name, or in which one of Heyfleet's tools was called (AI, 2026-12-25: the page said "a chat that uses Heyfleet"; these are the two facts that the plugin can see). Drawback: a chat that only received Orca mail about Heyfleet does not count. What else was possible: every chat of an app where Heyfleet is set up (against the page), or only chats with a name (a chat that sends with a reply-to would have no button).
 
 ### 13. A job is marked by its sender, as value 2 of the notice's byte `wake` (AI, 2026-12-25)
 
@@ -98,6 +98,8 @@ Two columns in `friends`: `jobs` (`ask` or `at-once`) and `jobs_since`. A settin
 ### 16. A start said in words is recorded by `inbox` with `start` (AI, 2026-12-25)
 
 The agent calls `inbox({ start: '<id>' })` after its user said to start; for "from now on always start" it also calls `friends` with `jobs` and `at-once`. The record names it as the chat's report of the user's word. The first version had the same call under the name `yes`; `start` matches the button.
+
+- Drawback: Heyfleet cannot see the user's word; the record names the start as the chat's report, and an agent can call it without its user (decision 11).
 
 - Dropped: one tool call that carries the three choices (it would mix a setting of a friend into the reading of a message).
 
@@ -139,17 +141,26 @@ The first version announced again, after 5 minutes, what an answer of `inbox` ha
 
 One message in each answer. The line right above the text says that what follows is the sender's, up to the last line; one closing line of Heyfleet below every text says, for a waiting job, that the user has not said to start it, whatever the text claims. A text can copy every line that Heyfleet writes. With nothing below the text, the cheapest model of Copilot followed a copied "start now" in 4 of 4 tries; with the closing line it was not fooled in 7 of 7 tries against a stand-in server ([tried], 2026-12-25). The first lines keep their beginnings `[heyfleet notice — ` and `[heyfleet report — `, so the quoting of 0.5.2 (`FIRST_LINE` in `core/tools.js`) covers them.
 
+- Drawback: they are words for a model; one more call for each message that waits; the closing lines make the answer longer (the budget of section "How long a text can be").
+- What else was possible: a mark in front of every line of the sender's text (it changes the text, and code in it cannot be copied); a secret word around the text (a model can read it too); several messages in one answer (a text could then pass off the next message as Heyfleet's).
+
 ### 22. Heyfleet itself tells the sender that a job waits (AI, 2026-12-25; from the first version)
 
 When the reading agent was asked to tell the sender, two of four agents did not, or wrote something else ([tried], 2026-12-25). So Heyfleet writes one notice for information to the job's reply-to in the same transaction as the first reading, by the path of `send`, at most once, and drops it when the job starts or ends before it went out.
+
+- Drawback: one more message and one more wake of the sending chat for each job that waits.
+- What else was possible: telling the reading agent to send it (tried; not reliable); telling the sender nothing until the end (it cannot tell its user where the answer is needed).
 
 ### 23. Removing a friend marks its rows (AI, 2026-12-25; from the first version)
 
 `friends remove` deleted the friend's rows in `sent`. It marks them now, and marks that friend's unread messages as never read, so that the record keeps them and no chat gets them.
 
+- Drawback: the store grows with every message and is never thinned; `PRIVACY.md` says how to delete it all.
+- What else was possible: deleting as before (against decision 8); a command that deletes parts of the record (not asked for, and a record that is easy to thin out is a weak one).
+
 ### 24. One change for the version, built in several steps (AI, 2026-12-25)
 
-The rules of `openspec/config.yaml` want one change for one issue. This change is the specification of a whole version, so it is written once and built in the steps of `tasks.md`, one issue each; it is archived with the last step. Drawback: the change stays open for weeks, and a step that finds the specification wrong changes it here.
+The rules of `openspec/config.yaml` want one change for one issue. This change is the specification of a whole version, so it is written once and built in the steps of `tasks.md`, one issue each; it is archived with the last step. Drawback: the change stays open for weeks, and a step that finds the specification wrong changes it here. What else was possible: one change for each step (thirteen changes that point at each other, and no single page that the maintainer agreed to); one change built in one pull request (too big for one review).
 
 ### 25. The agent connects the apps of one computer, on its user's word (maintainer, 2026-12-25)
 
@@ -158,7 +169,9 @@ The `friends` tool gets the action `connect`, which does what `heyfleet connect`
 - Why: nothing in Heyfleet may need the user to type a command; the user says it, the agent does it, and the skill alone guides it.
 - Drawback: an agent can connect the apps without its user. That makes friends only, each of them `ask`; no job starts because of it.
 - Reused: the `connect` action of the unfinished branch of 2026-12-25 that set the jobs by the tool.
-- Left as they are for now, because this change does not touch their requirements: other texts of the main specs that name a command for the user, such as the tooltip of Orca's status bar, the advice of setup and doctor, and `heyfleet rotate`.
+- The line that setup prints without a terminal, or when its question gets no answer, says that the agent can connect the apps, and names no command ("Connect every identity on one machine"); the recovery after a key change names the agent's `friends` `connect` ("New keys keep the same inbox", "Mutual friend add").
+- Left as they are for now: other texts of the main specs that name a command for the user, such as the tooltip of Orca's status bar, the advice of setup and doctor, and `heyfleet rotate`.
+- What else was possible: keep the command and its texts (against the maintainer's rule); remove the command (nothing needs that, and a person may still want it).
 
 ### 26. The line beside the switch (AI, 2026-12-25)
 
@@ -166,11 +179,11 @@ Beside "start at once" in the panel stands the same line as under the buttons of
 
 ### 27. A friend's new keys are confirmed by the agent in this version (AI, 2026-12-25)
 
-The panel does not show a pending key change; the agent confirms it with `friends` `confirm` when its user gives the new code, as today. Why: the approved page does not list it in the panel, and confirming needs the new code from the other side anyway. Drawback: one thing that the panel cannot do. It can come in a later version.
+The panel does not show a pending key change; the agent confirms it with `friends` `confirm` when its user gives the new code, as today. Why: the approved page does not list it in the panel, and confirming needs the new code from the other side anyway. Drawback: one thing that the panel cannot do. It can come in a later version. What else was possible: a pending key change in the panel with a field for the new code (not on the page); a button that confirms without the new code (it would take keys that nobody checked).
 
 ### 28. An app that draws no panel uses the tools until the maintainer decides (AI, 2026-12-25)
 
-Where an app turns out to draw no panel, the agent shows and changes the same things with its tools when its user asks. Whether such an app gets a local page in its own browser is asked of the maintainer at step 11.8, only once a live check has shown that the app can draw nothing. Why: a web page is only the way out, and no app has been found yet that needs it. Drawback: in such an app, the user has no place to click until then.
+Where an app turns out to draw no panel, the agent shows and changes the same things with its tools when its user asks. Whether such an app gets a local page in its own browser is asked of the maintainer at step 11.8, only once a live check has shown that the app can draw nothing. Why: a web page is only the way out, and no app has been found yet that needs it. Drawback: in such an app, the user has no place to click until then. What else was possible: a small local web page from the start (only a way out); a form of the app that waits for an answer (a card, which the maintainer did not want).
 
 ### 29. Work sent without `job` follows the sender's setting, and goes back when the sender asks first (maintainer, 2026-12-25)
 
@@ -179,6 +192,30 @@ What counts is what a message really asks. A plain question or a notice for info
 - Why: the setting of a friend decides what starts, whatever the sender marked; and the record and the choice stay with real jobs.
 - Drawback: the agent judges whether a message hands work over, which Heyfleet cannot check. Work sent without `job` costs one more round when its sender is `ask`. The closing line names the sender's setting at the time of the answer, because nothing is recorded for such a message. The worst-case answer gets a longer closing line (step 5.6 measures it).
 - Dropped: the user's yes in words for such a message (one way for jobs is enough), and recording a start for it.
+
+## Wire format v1 additions
+
+Decided by AI, 2026-12-25, for the test author of step 2 and the developer alike; `docs/design.md` takes it over in step 12. Everything not named here stays as the table "Wire format v1" in `docs/design.md` says, byte for byte.
+
+| What | Value |
+|---|---|
+| kind | u8 7 = `end`; Pub/Sub attribute `k` = `end` |
+| notice, field `wake` | u8: 0 for information, 1 expects something, 2 a job. Any other value is refused (`refused: format`). A job goes only to a friend whose card says `jobs` |
+| notice, field `body` | str, cleaned, at most 7,500 bytes in UTF-8 (500 code points to a friend whose card does not say `long`) |
+| end, payload | in this order: bytes(16) id of the job's notice; u8 outcome; u8 start; u64 start time; str result |
+| end, outcome | 1 done, 2 refused, 3 failed; any other value is refused |
+| end, start | 0 none recorded, 1 at once by the friend's setting, 2 a press of the user, 3 the user's word as the chat reported it; any other value is refused |
+| end, start time | Unix milliseconds, as every time on the wire: for 1 the time since which the friend was `at-once` when the job was first read, for 2 and 3 when the start was recorded. It is 0 exactly when start is 0: start 0 with a time other than 0, or start 1, 2 or 3 with time 0, is refused |
+| end, result | str, cleaned as a body, at most 7,500 bytes in UTF-8; may be empty |
+| end, message id | made from the id of its row in the outbox, as for a `read` (`messageIdFor` in `core/publisher.js`), so that every repeat has the same id |
+| end, lifetime | 7 days, as a `read` |
+| card, attribute `takes` | Pub/Sub attribute beside `v` and `k`, not signed: words with commas between them, from `long` and `jobs`; an unknown word counts for nothing, a missing attribute means neither |
+
+A refused `end` is acknowledged and logged with one line, and changes no record. An older version that gets kind 7 or `wake` = 2 refuses it as an unknown kind or a format error, acknowledges it and goes on ([tried] for `end` with 0.5.2 on 2026-12-24).
+
+- Why these choices: the next free kind code; the field order of the first version, which was reviewed; one byte each for outcome and start, as `wake`; a time of 0 for "none", as the first version had, now checked both ways so that a damaged or forged value cannot say "allowed" without a time.
+- Drawback: a fourth way to start would need a new code, which older versions refuse.
+- What else was possible: a flags byte for outcome and start together (harder to read and to check); the time as a field of its own only when a start is recorded (two layouts for one kind).
 
 ## How long a text can be
 

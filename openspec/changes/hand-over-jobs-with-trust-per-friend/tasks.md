@@ -1,22 +1,22 @@
 Each numbered step is one issue and one pull request with one review, by a model of another maker than its author's. In each, the tests come first, from another author than the code, and are seen to fail for the reason expected. Each step that touches `core/` runs `npm run build` and `npm run spec:validate`, and corrects `PRIVACY.md` for what it makes true. Each step says what it reuses from the first version of direct jobs, which was merged in December 2026 and taken off `main` again: its code is copied by hand from those commits, never merged.
 
-Order: 1, 2, 3 and 4 can run side by side; 5 needs 1, 2 and 3; 6 needs 2; 7, 8, 9 and 10 need 5 and can run side by side; 11 needs 7 to 10; 12 and 13 come last. Main can be released after each merge: until step 5 no app says that it takes jobs, so nobody sends one; from step 5 on, jobs work in every app by words, and the buttons come app by app, each only after its live check.
+Order: 1, 3 and 4 can run side by side; 2 needs 1 (the limit of 7,500 bytes and what a card says); 5 needs 1, 2 and 3; 6 needs 1 and 2; 7 needs 5; 8 and 10 need 3, 4 and 5 and can run beside 7; 9 needs 4, 7 and 8, because the mod uses the page-only tools of the choice and the panel; 11 needs 6 to 10; 12 and 13 come last. Main can be released after each merge: until step 5 no app says that it takes jobs, so nobody sends one; from step 5 on, jobs work in every app by words, and the buttons come app by app, each only after its live check.
 
 ## 1. Long texts, one message at a time
 
 Reuses: long texts and one message for each answer; the limit of 7,500 bytes with no parts; tabs as spaces.
 
-- [ ] 1.1 Tests: "Plain, short text only", "One message at a time" (without the list of open jobs), "Heyfleet's lines stand above the text" for a message that is no job and for Orca mail, "A card says what its side takes" for `long`, with Chinese text and characters of 4 bytes
+- [ ] 1.1 Tests: "Plain, short text only", "One message at a time" (without the list of open jobs), "Heyfleet's lines stand above the text" for a message that is no job and for Orca mail, with the boundary line and the closing line but without the sender's setting in it (that part comes with step 5), "A card says what its side takes" for `long`, with Chinese text and characters of 4 bytes
 - [ ] 1.2 `takes` on the card with the word `long`, its column in `cards`, the record of the last published card, and reading the directory back once
 - [ ] 1.3 The limit by friend in `send`, its two refusals, 7,500 UTF-8 bytes on both sides, tabs as spaces
-- [ ] 1.4 `inbox` with one message and `id`, the lines above the text and the closing line below, also in Orca's mail; the quoting with `FIRST_LINE`; the worst-case answer under 10,240 bytes
+- [ ] 1.4 `inbox` with one message and `id`, the lines above the text and the closing line below (without the sender's setting), also in Orca's mail; the quoting with `FIRST_LINE`; the worst-case answer under 10,240 bytes
 - [ ] 1.5 Run the published 0.5.2 against the new card and against a store of this version
 
 ## 2. The end of a job and what is recorded
 
 Reuses: how a job ended travels back and what both sides keep; the record's columns. Not reused: the refusal of `done` for a job with no start recorded.
 
-- [ ] 2.1 Tests: "The end of a job travels back", the wire format of `end` with a byte fixture written from the table in design.md, "A result over its limit"
+- [ ] 2.1 Tests: "The end of a job travels back", the wire format of `end` with a byte fixture written from the table in design.md ("Wire format v1 additions"), "A result over its limit"
 - [ ] 2.2 The kind `end` on the wire, its publishing for up to 7 days, its checks on arrival, and the end as an unread message for the chat that waits
 - [ ] 2.3 The new columns in `messages` and `sent`; removing a friend marks its rows and deletes none
 - [ ] 2.4 `send` with `ends` and `outcome`, its refusals, and the notice for a sender that stepped back to an older version; the card does not say `jobs` yet
@@ -26,10 +26,10 @@ Reuses: how a job ended travels back and what both sides keep; the record's colu
 
 Reuses: the `friends` actions `jobs` and `connect` of the unfinished branch of 2026-12-25, with the setting made per friend; its check against a removal by an older version.
 
-- [ ] 3.1 Tests: "Each friend's jobs ask first or start at once", "The agent connects the apps on one computer", "Friend states shown to the owner"
+- [ ] 3.1 Tests: "Each friend's jobs ask first or start at once", "The agent connects the apps on one computer", "Connect every identity on one machine" (setup's line), "New keys keep the same inbox" (the recovery), "Friend states shown to the owner"
 - [ ] 3.2 The columns `jobs` and `jobs_since` in `friends`, their end at a removal, and the row in `audit` for each change
 - [ ] 3.3 `friends` with `jobs`, its line for `at-once`, and `ask` or `at-once` in `friends` `list`
-- [ ] 3.4 `friends` with `connect`, doing what `heyfleet connect` does; no text tells the user to type the command
+- [ ] 3.4 `friends` with `connect`, doing what `heyfleet connect` does; setup's line without a terminal or without an answer, and the recovery after a key change, name the agent and no command
 - [ ] 3.5 Run the published 0.5.2 against a store of this version, with a friend removed there and added again
 
 ## 4. Those who added this side
@@ -43,7 +43,7 @@ Reuses: the hellos kept since 0.4 and their deletion when they run out.
 
 Reuses: what the agents are told about a job; the notice that the sender gets once while a job waits; the list of open jobs. Not reused: the permission in advance, `heyfleet allow`, the question after `heyfleet connect`, and the refusal of `done`.
 
-- [ ] 5.1 Tests: "A job travels in the message", "A job starts at once only when its sender is set to start at once", "Notices and questions are no jobs", "Heyfleet's lines stand above the text" for a job, "The sender is told once that a job waits", "One message at a time" with the list of open jobs, "A skill that teaches the habit", also for Orca mail
+- [ ] 5.1 Tests: "A job travels in the message", "A job starts at once only when its sender is set to start at once", "Notices and questions are no jobs", "Heyfleet's lines stand above the text" for a job and, for a message that is no job, the closing line with the sender's setting, "The sender is told once that a job waits", "One message at a time" with the list of open jobs, "A skill that teaches the habit", also for Orca mail
 - [ ] 5.2 `send` with `job`, the byte `wake` = 2, the word `jobs` on the card, and the line for a friend without it
 - [ ] 5.3 The lines of a job by its record, in `inbox` and in Orca's mail, with the way out by words in every app; `inbox` with `start`; the line above and the closing line below a message that is no job, with the sender's setting
 - [ ] 5.4 Heyfleet's notice to the sender while a job waits
