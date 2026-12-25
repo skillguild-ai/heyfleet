@@ -16,7 +16,7 @@ import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import * as receive from '../../core/receive.js';
 import { setChat } from '../../core/chats.js';
-import { removeFriend } from '../../core/friends.js';
+import { removeFriend, idText } from '../../core/friends.js';
 import {
   A, B, C, T0, MINUTE, HOUR,
   SUBSCRIPTION, certs, hex, mid, notice, befriend, storeCardOf, fakePubSub, setup,
@@ -36,10 +36,10 @@ const SET_KQ = BASE - 9 * HOUR; // chat-1 took kq/home
 const SET_HELPER = BASE - 2 * HOUR; // chat-2 took shop-helper/review
 
 // A notice made by the shared helper, stored through receiveBatch.
-const make = ({ n, from = B, toBot = 'kq', toChat = '', expires = BASE + HOUR }) =>
-  notice({ n, from, toBot, toChat, body: `notice ${n}`, created: BASE + n, expires });
+const make = ({ n, from = B, toBot = 'kq', toChat = '', created = BASE + n, expires = BASE + HOUR }) =>
+  notice({ n, from, toBot, toChat, body: `notice ${n}`, created, expires });
 
-async function seed(ctx, list) {
+async function seed(ctx, list, { now = RECEIVED } = {}) {
   const made = list.map(make);
   const out = await receive.receiveBatch({
     lease: ctx.lease,
@@ -47,7 +47,7 @@ async function seed(ctx, list) {
     subscription: SUBSCRIPTION,
     identity: A,
     batch: made.map((m) => m.pulled),
-    now: RECEIVED,
+    now,
     certs,
   });
   assert.deepEqual(out.results.map((r) => r.result), made.map(() => 'stored'), 'set-up: notices stored through receiveBatch');
@@ -249,4 +249,25 @@ test('listMailboxes: fallback is true only on the fallback name\'s home row, als
     { bot: 'main', name: 'desk', chat: 'chat-4', since: BASE - HOUR, fallback: false },
     { bot: 'main', name: 'home', chat: 'chat-3', since: BASE - HOUR, fallback: true },
   ]);
+});
+
+// The rule `removed_at IS NULL OR created > removed_at`: C was removed and is a
+// friend again, so the state alone lets its rows through. n 7 came before the
+// removal and is set back to unread with no removal mark, as an older version's
+// removeFriend left such rows; it must stay out. A notice that came after the
+// removal counts.
+test('listMailboxes: a friend removed and added again: a message from before the removal is left out, one from after counts', T, async (t) => {
+  const ctx = await world(t);
+  const { store } = ctx;
+  store.db.prepare(`UPDATE messages SET state = 'unread', removed = NULL WHERE message_id = ?`).run(hex(mid(7)));
+  const readded = RECEIVED + 2 * MINUTE;
+  befriend(store, C, { now: readded, card: false, helloId: mid(0xf2) });
+  const row = store.db.prepare('SELECT state, removed_at FROM friends WHERE id = ?').get(idText(C.id));
+  assert.equal(row.state, 'friend', 'set-up: C is a friend again');
+  assert.ok(row.removed_at != null && Number(row.removed_at) > BASE + 7, 'set-up: C\'s removal is still recorded, after n 7 came');
+  await seed(ctx, [{ n: 12, from: C, toBot: 'back', toChat: '', created: readded + MINUTE }], { now: readded + 2 * MINUTE });
+  const { listMailboxes } = await loadModule();
+  const bots = listMailboxes(store, { fallback: 'main', now: NOW }).map((m) => m.bot);
+  assert.ok(!bots.includes('gone'), 'the message from before the removal is left out');
+  assert.ok(bots.includes('back'), 'the message from after the removal counts');
 });

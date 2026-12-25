@@ -20,11 +20,13 @@ const LIMIT_MS = 240_000;
 
 // Without NODE_TEST_CONTEXT: node --test sets it for its children, and a test
 // runner that inherits it reports to this one and exits 0 whatever its tests gave.
-// HOME is an empty temporary home: the check runs the plugin's worker, which
-// must not find the user's own ~/.heyfleet and start a mailroom on it.
+// HOME is an empty temporary home: the check and panel-ui/worker.test.ts run
+// the plugin's worker, which must not find the user's own ~/.heyfleet and
+// start a mailroom on it. worker.test.ts runs only when HOME equals
+// HEYFLEET_PANEL_TEST_HOME.
 function run(bin, args, cwd, home) {
   const { NODE_TEST_CONTEXT: _context, ...rest } = process.env;
-  const env = { ...rest, HOME: home };
+  const env = { ...rest, HOME: home, HEYFLEET_PANEL_TEST_HOME: home };
   const out = spawnSync(bin, args, { cwd, encoding: 'utf8', timeout: LIMIT_MS, killSignal: 'SIGKILL', env });
   return { ...out, shown: `$ orca ${args.join(' ')}\nexit ${out.status} ${out.signal ?? ''}\n${out.stdout}\n${out.stderr}` };
 }
@@ -42,8 +44,8 @@ test('the panel passes Orca\'s test kit and Orca\'s offline check', { timeout: 2
   fs.mkdirSync(home);
   fs.cpSync(pluginDir, copy, { recursive: true, dereference: true });
   fs.mkdirSync(path.join(copy, 'src'), { recursive: true });
-  const tests = fs.readdirSync(UI_TESTS).filter((name) => name.endsWith('.test.tsx'));
-  assert.ok(tests.length > 0, 'there are panel tests to copy');
+  const tests = fs.readdirSync(UI_TESTS).filter((name) => /\.test\.tsx?$/.test(name));
+  assert.ok(tests.includes('panel.test.tsx') && tests.includes('worker.test.ts'), `the panel and worker tests are copied: ${tests}`);
   for (const name of tests) fs.copyFileSync(path.join(UI_TESTS, name), path.join(copy, 'src', name));
 
   const tested = run(bin, ['plugin', 'test', copy], copy, home);
