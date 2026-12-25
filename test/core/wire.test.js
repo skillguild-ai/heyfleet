@@ -848,8 +848,8 @@ test('the end payload is the id of the job, outcome, start, start time and resul
   Object.assign(m.payload, { outcome: 'failed', start: 'advance', startAt: 1797588000001, result: 'ok' });
   const out = Buffer.from(encodeSigned(m));
   assert.equal(out.subarray(14, 15).toString('hex'), '07', 'kind');
-  assert.equal(out.subarray(-44).toString('hex'), [
-    '00000028', // the payload: 40 bytes
+  assert.equal(out.subarray(-40).toString('hex'), [
+    '00000024', // the payload: 36 bytes
     '00000010', '909192939495969798999a9b9c9d9e9f',
     '03', // failed
     '01', // allowed in advance

@@ -9,11 +9,12 @@ process.env.TZ = 'UTC'; // the answer can have a local time
 
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
+import { cleanText } from '../../core/clean-text.js';
 import { removeFriend } from '../../core/friends.js';
 import { A, B, C, NOW, MINUTE, HOUR, DAY, HEX32, ADDRESS, REPLY_TO, hex } from './helpers/messages.js';
 import { befriendOn } from './helpers/peers.js';
 import {
-  KB_HOME, KB_REVIEW, QA_HOME, MAIN_HOME, world, readRequests, sentRows, NO_CLEAR_ANSWER, REFUSED_BY_GOOGLE,
+  HALF_HOUR, KB_HOME, KB_REVIEW, QA_HOME, MAIN_HOME, world, readRequests, sentRows, NO_CLEAR_ANSWER, REFUSED_BY_GOOGLE,
 } from './helpers/read-report.js';
 import {
   JOBS, LONG, OLD, NOTHING, arrives, cardSays, endRows, forbid, handOver, messageRow, noticeRows, readIt, received, recordOf, settled, tables,
@@ -299,6 +300,59 @@ test('The result is too long: refused, says so and records nothing; a shorter on
     assert.notEqual((await end(w, { ends: id, outcome: 'done', body: 'short' })).status, 'refused');
     assert.equal(jobRecord(w, id).result, 'short');
   }
+});
+
+// The limit of that friend is known late, when the notice is made (2026-12-24).
+test('a job that is still unread stays unread when its end is too long for an older version, and its sender hears nothing', T, async (t) => {
+  const { w, id } = await done(t, { takes: OLD, read: false });
+  assert.match((await refusedAndUnchanged(w, { ends: id, outcome: 'done', body: 'x'.repeat(600) })).text, /too long/);
+  assert.deepEqual(jobRecord(w, id), { ...NOTHING, state: 'unread' });
+  assert.deepEqual(readRequests(w.store), []);
+  assert.equal((await end(w, { ends: id, outcome: 'done', body: 'short' })).status, 'published', 'contrast: a short result');
+  assert.deepEqual([jobRecord(w, id).state, readRequests(w.store).length], ['read', 1]);
+});
+
+// The most letters that one text can have, by the rule of the code, which can change.
+function longestText() {
+  const fits = (n) => {
+    try {
+      return cleanText('x'.repeat(n)).length === n;
+    } catch {
+      return false;
+    }
+  };
+  let [low, high] = [1, 1_000_000];
+  assert.ok(fits(low) && !fits(high), 'set-up: the limit is between them');
+  while (high - low > 1) {
+    const middle = Math.floor((low + high) / 2);
+    if (fits(middle)) low = middle;
+    else high = middle;
+  }
+  return low;
+}
+
+test('to a side that takes long texts and no end, the word of the outcome counts for the limit: a result that fits only without it is refused', T, async (t) => {
+  const { w, id } = await done(t, { takes: LONG });
+  const most = longestText() - 'done: '.length;
+  for (const n of [longestText(), most + 1]) {
+    assert.match((await refusedAndUnchanged(w, { ends: id, outcome: 'done', body: 'x'.repeat(n) })).text, /too long/, `${n} letters`);
+  }
+  assert.equal((await end(w, { ends: id, outcome: 'done', body: 'x'.repeat(most) })).status, 'published');
+  assert.equal(noticeRows(w.store).length, 1);
+  assert.equal(noticeRows(w.store)[0].payload.body.length, longestText());
+  assert.equal(jobRecord(w, id).result.length, most);
+});
+
+test('a report of Heyfleet is no job: the chat that got it cannot end it, unread or read', T, async (t) => {
+  const w = await world(t);
+  const { messageId } = await w.send();
+  await w.run([{ at: NOW + 20 * MINUTE }, { at: NOW + HALF_HOUR + MINUTE }]);
+  const report = `report-${messageId}`;
+  const row = messageRow(w.store, report);
+  assert.deepEqual([row?.kind, row?.wake, row?.state], ['report', 1, 'unread'], 'set-up: the report is there, and looks as if it expects something');
+  await refusedAndUnchanged(w, { ends: report, outcome: 'done' });
+  await readIt(w, report);
+  await refusedAndUnchanged(w, { ends: report, outcome: 'done' });
 });
 
 test('an id that is not a job of this chat is refused: unknown, none at all, a notice for information, one that this side sent', T, async (t) => {
