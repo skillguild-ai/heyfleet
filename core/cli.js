@@ -21,6 +21,7 @@ import { MESSAGES_TOPIC, DIRECTORY_TOPIC } from './pubsub.js';
 import { rotate } from './rotate.js';
 import { connect, pairsToConnect } from './connect.js';
 import { formatEntryDetail, formatLogList, parseDate, readLog } from './log.js';
+import { localTime } from './sent.js';
 
 const USAGE = `usage:
   heyfleet setup --harness <${HARNESSES.join('|')}>
@@ -473,7 +474,7 @@ function listPermissions(options, say, problem) {
     try {
       for (const { address, name, since } of withStore(app, options, listAllowed)) {
         count += 1;
-        say(`${address} may start work in ${receiverText(app, name)}, since ${new Date(since).toISOString().slice(0, 10)}`);
+        say(`${address} may start work in ${receiverText(app, name)}, since ${localTime(since).slice(0, 10)}`);
         say(`  to take it back: ${takeBackCommand(address, app, name)}`);
       }
     } catch (error) {

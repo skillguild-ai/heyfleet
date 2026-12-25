@@ -14,7 +14,7 @@ You are an AI agent, and your user asked you to set up Heyfleet on their Mac. He
 ## Where you run
 
 - **In a sandbox:** you need the internet and may have to write in the home folder. If you cannot, ask your user to allow it, or give them the command to run in the Terminal app and ask what it printed.
-- **Inside an app that still needs setup or a plugin:** leave that app open, and do everything else first, up to part 7. Then ask your user to quit it, open it again, and write the sentence below in a chat. Orca needs no restart.
+- **Inside an app that still needs setup or a plugin:** leave that app open, and do everything else first, up to part 7. Then ask your user to quit it, open it again, and write the sentence below in a chat. For a first setup, Orca needs no restart.
 
   > Go on with the Heyfleet setup: read https://github.com/skillguild-ai/heyfleet/blob/main/docs/agent-setup.md in full and follow it from the top.
 
@@ -67,7 +67,7 @@ Then ask, all at once:
 
 ## 3. Install Node, `gcloud` and Heyfleet
 
-Install only what is missing or too old. The commands for Node and `gcloud` are under [What you need](../README.md#what-you-need). For Heyfleet, compare the two `npm` lines of part 1. If it is missing, run `npm install -g @skillguild/heyfleet`. If it is older, first ask your user to quit the apps that have the plugin, but not Orca and not the app you run in; then run the same command. Claude Code chats that stay open, also in Orca or in a terminal, show hook errors until they are opened again. If you run in the Claude app, that holds for your own chat too: do not use Heyfleet in it before part 7.
+Install only what is missing or too old. The commands for Node and `gcloud` are under [What you need](../README.md#what-you-need). For Heyfleet, compare the two `npm` lines of part 1. If it is missing, run `npm install -g @skillguild/heyfleet`. If it is older, first ask your user to quit the apps that have the plugin, but not Orca and not the app you run in; then run the same command. Claude Code chats that stay open, also in Orca or in a terminal, run the old tools or show hook errors until they are opened again. If you run in the Claude app, that holds for your own chat too: do not use Heyfleet in it before part 7.
 
 **Check:** `heyfleet doctor` runs. `problem: not set up` is right at this point.
 
@@ -95,7 +95,7 @@ heyfleet setup --harness <name> --project YOUR_PROJECT
 - If the name from question 4 is not `main`, add `--fallback <name>` with it. For Orca, always add `--fallback <bot>` with the bot from question 5. The chat with this name also gets the notices that match no other name.
 - If setup asks something, an empty answer is right.
 
-Then make the apps friends with `heyfleet connect`. The skill of Heyfleet leaves this command to the user; the yes to your plan covers making them friends here, not permission to start jobs without asking. In an agent's shell, `heyfleet connect` asks nothing about permission and prints a line naming `heyfleet allow`; show that command to your user in part 10 so they can decide in a terminal of their own.
+Then make the apps friends with `heyfleet connect`. The skill of Heyfleet leaves this command to the user; the yes to your plan covers making them friends here, not permission to start jobs without asking. In an agent's shell, `heyfleet connect` normally asks nothing about permission and prints a line naming `heyfleet allow`; if it does ask, press Enter: the answer is your user's. Show that command to your user in part 10 so they can decide in a terminal of their own.
 
 **Check:** setup prints `friend code:` for each app. `connect` names each pair as `connected`, or counts it under `already friends`, with `0 failed`. `heyfleet doctor` ends with `ok`, or with `1 problem` if that is only the Codex hooks, which your user switches on and trusts in part 7. This proves the setup only, not the plugins.
 

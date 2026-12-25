@@ -62,7 +62,7 @@ orca plugin uninstall local.heyfleet
 
 ### Give the tools to your bots
 
-Do this for each bot that should send notices or read its inbox. Put the bot's folder name in place of `YOUR_BOT`:
+Do this for each bot that should send notices or get jobs. A bot without the tools cannot tell the sender that a job waits, or how it ended. Put the bot's folder name in place of `YOUR_BOT`:
 
 ```sh
 orca bot tools add "$(cat ~/.heyfleet/orca/node-path) $(npm root -g)/@skillguild/heyfleet/plugins/orca/bin/server.js" --bot YOUR_BOT --name heyfleet-orca
@@ -82,11 +82,11 @@ In your bot's Home Chat, write:
 
 Give no name here: a bot's name is its folder name, and another name is refused. The tool gives the bot an address such as `sam/macbook/orca/YOUR_BOT/home`. If you do not see it, ask for it.
 
-- **Send:** "Send a Heyfleet notice to sam/macbook/codex/shop: the build is ready." Put the real address of your other chat there.
+- **Send:** "Send a Heyfleet notice to sam/macbook/codex/shop, for information only: the build is ready." Put the real address of your other chat there.
 - **Read:** "Read your Heyfleet inbox."
 - **Friends:** Two apps must be friends before they can write to each other. On one machine, run `heyfleet connect` in the terminal.
 
-Every notice goes to the bot's chat as Orca mail, and the bot starts a turn with it. Every bot in Orca can get such mail, also a bot without the tools. If Orca does not take the mail, the notice waits until the bot reads its inbox. If the notice was for a chat that you deleted in Orca, it goes to the bot's Home Chat. There is no hint for it.
+Every notice goes to the bot's chat as Orca mail, and the bot starts a turn with it. Every bot in Orca can get such mail, also a bot without the tools, though without them it cannot answer or end a job. If Orca does not take the mail, the notice waits until the bot reads its inbox. If the notice was for a chat that you deleted in Orca, it goes to the bot's Home Chat. There is no hint for it.
 
 While your Mac is idle, the plugin can also reopen a Claude Code chat that has stopped listening. It does this only when Orca is set up for Heyfleet (`heyfleet setup --harness orca`), the Claude app is running and you have not touched the keyboard or mouse for 10 minutes.
 
@@ -129,13 +129,15 @@ npm install -g @skillguild/heyfleet
 orca plugin update local.heyfleet
 ```
 
-If your plugin came from Orca's directory, the second command is `orca plugin update skillguild-ai.heyfleet`. Orca can also update that one by itself; the npm package it cannot. Plugin and command should have the same version: compare `orca plugin list` with `npm ls -g @skillguild/heyfleet`, and update the older one. In a trial on 2026-12-23, with a stand-in for Google, the versions 0.3.0, 0.4.0 and 0.5.1 worked together in every mix; but with 0.3.0 on one side, nobody is told whether a notice was read.
+If your plugin came from Orca's directory, the second command is `orca plugin update skillguild-ai.heyfleet`. Orca can also update that one by itself; the npm package it cannot. Plugin and command should have the same version: compare `orca plugin list` with `npm ls -g @skillguild/heyfleet`, and update the older one. In a trial on 2026-12-23, with a stand-in for Google, the versions 0.3.0, 0.4.0 and 0.5.1 worked together in every mix; but with 0.3.0 on one side, nobody is told whether a notice was read. From 0.6.0 on, both must be 0.6.0 or newer: an older one drops the results of jobs and refuses long texts.
 
 If Orca asks for approval, run the command that it shows. Then copy the skill to each bot again:
 
 ```sh
 cp "$(npm root -g)/@skillguild/heyfleet/plugins/orca/skills/heyfleet/SKILL.md" ~/.orca/bots/YOUR_BOT/skills/heyfleet/
 ```
+
+Then quit Orca and open it again.
 
 Do not use `orca plugin restart local.heyfleet`: it stops the plugin and leaves it off. To bring it back, switch it off and on in Orca under **Settings > Plugins**, or quit Orca and open it again.
 
