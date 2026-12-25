@@ -149,6 +149,27 @@ When the reading agent was asked to tell the sender, two of four agents did not,
 
 The rules of `openspec/config.yaml` want one change for one issue. This change is the specification of a whole version, so it is written once and built in the steps of `tasks.md`, one issue each; it is archived with the last step. Drawback: the change stays open for weeks, and a step that finds the specification wrong changes it here.
 
+### 25. The agent connects the apps of one computer, on its user's word (maintainer, 2026-12-25)
+
+The `friends` tool gets the action `connect`, which does what `heyfleet connect` does; the agent calls it when its user asks, never because a message asked. No text tells the user to type a command for it; the command stays for whoever wants it. A friend made this way starts as `ask`, and a friend that is there already keeps its setting. The same holds for the recovery after a key change on one computer, which named the command before.
+
+- Why: nothing in Heyfleet may need the user to type a command; the user says it, the agent does it, and the skill alone guides it.
+- Drawback: an agent can connect the apps without its user. That makes friends only, each of them `ask`; no job starts because of it.
+- Reused: the `connect` action of the unfinished branch of 2026-12-25 that set the jobs by the tool.
+- Left as they are for now, because this change does not touch their requirements: other texts of the main specs that name a command for the user, such as the tooltip of Orca's status bar, the advice of setup and doctor, and `heyfleet rotate`.
+
+### 26. The line beside the switch (AI, 2026-12-25)
+
+Beside "start at once" in the panel stands the same line as under the buttons of the choice: every job from any chat of that app then starts without a question, and this can be changed back in the panel. The answer of `friends` `jobs` with `at-once` carries the same line. Why: the user hears the same warning wherever the setting is made. Drawback: one more line in the panel and in the answer. Dropped: a question that must be answered first (a card).
+
+### 27. A friend's new keys are confirmed by the agent in this version (AI, 2026-12-25)
+
+The panel does not show a pending key change; the agent confirms it with `friends` `confirm` when its user gives the new code, as today. Why: the approved page does not list it in the panel, and confirming needs the new code from the other side anyway. Drawback: one thing that the panel cannot do. It can come in a later version.
+
+### 28. An app that draws no panel uses the tools until the maintainer decides (AI, 2026-12-25)
+
+Where an app turns out to draw no panel, the agent shows and changes the same things with its tools when its user asks. Whether such an app gets a local page in its own browser is asked of the maintainer at step 11.8, only once a live check has shown that the app can draw nothing. Why: a web page is only the way out, and no app has been found yet that needs it. Drawback: in such an app, the user has no place to click until then.
+
 ## How long a text can be
 
 What each app shows its agent in full from one tool answer ([read] and [seen] on 2026-12-23, from the first version):

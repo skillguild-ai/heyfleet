@@ -7,7 +7,7 @@ The next version lets an agent hand a whole job to another agent in one message.
 ## What Changes
 
 - **A job in one message.** `send` with `job: true`. Up to 7,500 bytes of UTF-8 (about 7,500 English letters or 2,500 Chinese characters), for every text. A link is optional. A longer text is not sent, and the answer says what to do instead; nothing is split into parts. A friend on an older version keeps 500 characters and gets no jobs, and `send` says so.
-- **Each friend is "ask me each time" or "start at once".** A new friend starts as "ask", the user's own apps included. The setting holds in one direction, and a friend that is removed and added again is "ask". The user changes it in the panel or by telling the agent (`friends` with `jobs`). There is no command to type and no guard.
+- **Each friend is "ask me each time" or "start at once".** A new friend starts as "ask", the user's own apps included. The setting holds in one direction, and a friend that is removed and added again is "ask". The user changes it in the panel or by telling the agent (`friends` with `jobs`). There is no command to type and no guard. The agent also connects the apps of one computer when its user asks (`friends` with `connect`), instead of telling the user to type `heyfleet connect`.
 - **The choice in the chat.** A job from a friend that is "ask" shows three buttons in the chat that got it: "Start", "Do not", "From now on always start". Saying it in words counts the same (`inbox` with `start`). Notices and questions get no buttons. Where an app cannot draw the buttons, the agent asks in words, with at most one line about the panel.
 - **A panel per app** for its own identity: who it is, its address, copy its friend code, add a friend, the friends with their switch, remove a friend, and "added you, not added by you yet" with one press to add. Those entries go away by themselves after seven days at the latest.
 - **The end of a job travels back.** `send` with `ends` and `outcome` (done, refused or failed) and a short result, at any time; the sending chat is woken. While a job waits for the user, Heyfleet tells the sender once.
@@ -29,8 +29,8 @@ The next version lets an agent hand a whole job to another agent in one message.
 
 - `message-delivery`: jobs, the start, notices and questions, one message at a time, the lines around a text, the notice that a job waits, the end of a job, the record, the cost.
 - `secure-messages`: the kind `end`, the value 2 of `wake`, the limit of a text, tabs as spaces.
-- `identity-and-friends`: what a card says about its side, the setting of each friend, the list of those who added this side.
-- `harness-plugins`: the parameters and tools (`job`, `ends`, `start`, `jobs`, `log`, `show_choice`, `open_panel`), and the shared rules of the five skills.
+- `identity-and-friends`: what a card says about its side, the setting of each friend, the agent's `connect`, the list of those who added this side.
+- `harness-plugins`: the parameters and tools (`job`, `ends`, `start`, `jobs`, `connect`, `log`, `show_choice`, `open_panel`), and the shared rules of the five skills.
 
 ## Impact
 

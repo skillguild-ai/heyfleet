@@ -24,12 +24,13 @@ Reuses: how a job ended travels back and what both sides keep; the record's colu
 
 ## 3. The setting of each friend
 
-Reuses: the `friends` action that set "ask" or "at once" on the unfinished branch of 2026-12-25, made per friend; its check against a removal by an older version. Not reused: its `connect` action.
+Reuses: the `friends` actions `jobs` and `connect` of the unfinished branch of 2026-12-25, with the setting made per friend; its check against a removal by an older version.
 
-- [ ] 3.1 Tests: "Each friend's jobs ask first or start at once", "Friend states shown to the owner"
+- [ ] 3.1 Tests: "Each friend's jobs ask first or start at once", "The agent connects the apps on one computer", "Friend states shown to the owner"
 - [ ] 3.2 The columns `jobs` and `jobs_since` in `friends`, their end at a removal, and the row in `audit` for each change
-- [ ] 3.3 `friends` with `jobs`, and `ask` or `at-once` in `friends` `list`
-- [ ] 3.4 Run the published 0.5.2 against a store of this version, with a friend removed there and added again
+- [ ] 3.3 `friends` with `jobs`, its line for `at-once`, and `ask` or `at-once` in `friends` `list`
+- [ ] 3.4 `friends` with `connect`, doing what `heyfleet connect` does; no text tells the user to type the command
+- [ ] 3.5 Run the published 0.5.2 against a store of this version, with a friend removed there and added again
 
 ## 4. Those who added this side
 
@@ -104,7 +105,7 @@ No product code, except the switches of step 7.4. Each check uses test identitie
 - [ ] 12.1 README: a job in the message, the setting of each friend, the choice, the panel, the record, that the buttons are no lock, the cost of about 0.33 US dollars a month at most
 - [ ] 12.2 `PRIVACY.md` read whole against design.md: what is kept, where, for how long, and how to delete it
 - [ ] 12.3 `docs/agent-setup.md`, the plugin READMEs, `docs/design.md`, and the context in `openspec/config.yaml`
-- [ ] 12.4 Read all public texts once for a place that trusts a sender because it is the same person, or that names a command for the user to type
+- [ ] 12.4 Read all public texts once for a place that trusts a sender because it is the same person, or that tells the user to type a command for jobs, friends, the choice or the panel
 
 ## 13. Release notes and closing the change
 

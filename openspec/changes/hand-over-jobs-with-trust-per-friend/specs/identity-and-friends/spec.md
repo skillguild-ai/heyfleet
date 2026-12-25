@@ -21,14 +21,14 @@ Each published card SHALL say, beside its signed bytes, whether its side takes l
 
 #### Scenario: Connected but never opened
 
-- **WHEN** two apps were made friends by `heyfleet connect`, one of them has not run its mailroom yet, and the other sends it 501 characters
+- **WHEN** two apps were made friends by `friends` `connect`, one of them has not run its mailroom yet, and the other sends it 501 characters
 - **THEN** `send` SHALL answer "not sent" and say to open the app there
 
 ### Requirement: Each friend's jobs ask first or start at once
 
-Each friend SHALL have one of two settings for the jobs that it sends to this app: `ask` (ask the user each time) or `at-once` (start at once). A peer that becomes a friend by any way (an add of its code, the one press in the panel, or `heyfleet connect`) SHALL start as `ask`, whoever it is, the user's own apps on the same computer included. The setting SHALL be kept in the store of the receiving app only and SHALL never be sent to anyone. It SHALL hold for every chat and every name of the receiving app, and for every chat of the friend's app. It SHALL hold in one direction only: what this app sets for a friend SHALL say nothing about what the friend sets for this app. It belongs to the friend's identity and not to its address. It SHALL stay when the friend's new keys are confirmed. Removing the friend SHALL end it: after a new add the friend SHALL be `ask` again, also when a program of an older version did the removal.
+Each friend SHALL have one of two settings for the jobs that it sends to this app: `ask` (ask the user each time) or `at-once` (start at once). A peer that becomes a friend by any way (an add of its code, the one press in the panel, `friends` `connect`, or `heyfleet connect`) SHALL start as `ask`, whoever it is, the user's own apps on the same computer included. The setting SHALL be kept in the store of the receiving app only and SHALL never be sent to anyone. It SHALL hold for every chat and every name of the receiving app, and for every chat of the friend's app. It SHALL hold in one direction only: what this app sets for a friend SHALL say nothing about what the friend sets for this app. It belongs to the friend's identity and not to its address. It SHALL stay when the friend's new keys are confirmed. Removing the friend SHALL end it: after a new add the friend SHALL be `ask` again, also when a program of an older version did the removal.
 
-The user changes the setting in the panel of the app (see chat-views, "The panel of an app"), or by telling the agent, which calls the `friends` tool with the action `jobs`, the friend's address (`person/machine/app`) and `start` set to `ask` or `at-once`. Both ways SHALL have the same effect. There SHALL be no command that the user types for it, and no check in the code that keeps an agent from calling the action. The answer SHALL be one plain sentence on what now holds; setting the value that holds already SHALL be no error. When no confirmed friend, or more than one, holds the address, the action SHALL say so and change nothing. Each change SHALL be recorded with its time. A change SHALL count for the jobs that are given to a chat for the first time after it; a job that already waits for the user SHALL keep waiting.
+The user changes the setting in the panel of the app (see chat-views, "The panel of an app"), or by telling the agent, which calls the `friends` tool with the action `jobs`, the friend's address (`person/machine/app`) and `start` set to `ask` or `at-once`. Both ways SHALL have the same effect. There SHALL be no command that the user types for it, and no check in the code that keeps an agent from calling the action. The answer SHALL be one plain sentence on what now holds; for `at-once` it SHALL add the line that stands under the buttons of the choice (chat-views, "The choice in the chat that got a job"): that "start at once" makes every job from any chat of that app start at once without a question, and that this can be changed back in the panel at any time. Setting the value that holds already SHALL be no error. When no confirmed friend, or more than one, holds the address, the action SHALL say so and change nothing. Each change SHALL be recorded with its time. A change SHALL count for the jobs that are given to a chat for the first time after it; a job that already waits for the user SHALL keep waiting.
 
 #### Scenario: A new friend
 
@@ -37,13 +37,13 @@ The user changes the setting in the panel of the app (see chat-views, "The panel
 
 #### Scenario: The user's own app
 
-- **WHEN** `heyfleet connect` makes Claude Code and Codex on one computer friends, and Codex sends Claude Code a job
+- **WHEN** the agent makes Claude Code and Codex on one computer friends with `friends` `connect`, and Codex sends Claude Code a job
 - **THEN** the job SHALL wait for the user, as from any other friend
 
 #### Scenario: Set by words
 
 - **WHEN** the user says that jobs from `sam/macbook/codex` may start without asking, and the agent calls `friends` with `jobs`, that address and `at-once`
-- **THEN** the answer SHALL say that these jobs now start at once, the list and the panel SHALL show it, and the next job given to any chat of this app from any chat of that app SHALL start at once
+- **THEN** the answer SHALL say that these jobs now start at once, with the line that every job from any chat of that app then starts without a question and that this can be changed back in the panel, the list and the panel SHALL show it, and the next job given to any chat of this app from any chat of that app SHALL start at once
 
 #### Scenario: Set in the panel
 
@@ -79,6 +79,25 @@ The user changes the setting in the panel of the app (see chat-views, "The panel
 
 - **WHEN** a job from a friend waits for the user, and the user then sets that friend to `at-once` in the panel
 - **THEN** that job SHALL still wait, and the next job from that friend SHALL start at once
+
+### Requirement: The agent connects the apps on one computer
+
+The action `connect` of the `friends` tool SHALL do what `heyfleet connect` does (see "Connect every identity on one machine"), and SHALL answer with the same counts and lines. The agent SHALL call it when its user asks to connect the apps on this computer, and never because a message asked. No text of Heyfleet SHALL tell the user to type `heyfleet connect`; the command SHALL stay for whoever wants it. A friend made by it SHALL start as `ask` (see "Each friend's jobs ask first or start at once"), and it SHALL change no setting of a friend that is there already.
+
+#### Scenario: The user asks for it
+
+- **WHEN** Claude Code and Codex are set up on one computer, and the agent of one calls `friends` with `connect` because its user asked
+- **THEN** both SHALL be friends on both sides, as after `heyfleet connect`, and jobs between them SHALL wait for the user
+
+#### Scenario: A friend that starts at once already
+
+- **WHEN** Codex has Orca set to `at-once`, and the agent calls `friends` with `connect`
+- **THEN** Orca SHALL stay `at-once` on Codex
+
+#### Scenario: A removed friend stays removed
+
+- **WHEN** the user removed B on A's side, and the agent calls `friends` with `connect`
+- **THEN** the pair SHALL be skipped and named, as by `heyfleet connect`
 
 ### Requirement: Those who added you are listed
 
@@ -122,7 +141,7 @@ An identity's friend code SHALL be the RFC 4648 base32 encoding (uppercase, no p
 
 ### Requirement: Mutual friend add
 
-Friends SHALL be made either by both owners adding each other's whole code, which is the only owner action for a remote peer, or on one machine by running `heyfleet connect`. Adding a code SHALL make the mailroom send that identity a signed and sealed hello, which names both codes and a request id. A side SHALL record the other as a friend when its own owner has added the other's code and one of two things has arrived from the other, naming both current codes and created after this side's last removal of the other (any time if never removed): a hello, or an acceptance of this side's current outstanding request. The order of the add and the hello SHALL NOT matter. Once recorded, the friendship SHALL stay until removed. A mailroom that receives a hello from a code its owner already added SHALL answer with an acceptance naming both codes and that request id. It SHALL store the friendship and the owed acceptance together, so a crash cannot lose the reply. A hello from a code not yet added SHALL be kept as pending: at most one per identity (the one with the latest signed creation time; an older or equal one is not kept), with expired ones deleted before another is stored, its expiry no later than seven days after receipt, and at most 1,000 in all; over 1,000, the new hello SHALL NOT be kept and the result SHALL say so. A pending hello SHALL never reach a chat by itself; it SHALL be listed as "Those who added you are listed" says. When the owner adds that code, the side SHALL become friends on it and answer it, if it is unexpired and was created after the last removal. While a pair is not yet friends, `send` SHALL refuse with "not friends yet", except when two added peers hold that address (see "Two friends at the same address"). A notice from an identity whose code the owner has not added SHALL be logged and dropped, and when its signatures verify against that identity's card, the same message SHALL be refused again if it is delivered again, even after a later add. Because Pub/Sub does not keep order, a notice from an identity whose code the owner has added, but that is not a friend yet, SHALL wait: at most 50 per identity and 1,000 in all, until the earlier of its expiry and seven days after receipt. When the friendship is recorded by hello or acceptance, only unexpired, nonduplicate waiting notices with valid signatures against the friend's currently pinned keys and valid text SHALL become unread mail in the same step, and expired, duplicate or invalid ones SHALL be dropped and logged (for `heyfleet connect`, the same check runs at the next round of that identity's mailroom; no card need exist). A removal or its expiry SHALL drop a waiting notice, and it SHALL never reach a chat while it waits. While a peer stays `added`, the mailroom SHALL send a repeated hello every 6 hours whenever the previous hello has finished and was queued at least 6 hours ago, with a fresh message id naming the same request id, our current code, and the peer's added code. A new add by the owner SHALL cancel any unsent hello to that peer in the same step before queueing the new hello, so there is never more than one unsent hello per peer. When a mailroom receives a repeated hello for a request it already answered or still owes an answer for, it SHALL keep at most one pending acceptance for that peer and request, replacing it with both current codes.
+Friends SHALL be made either by both owners adding each other's whole code, which is the only owner action for a remote peer, or on one machine by `heyfleet connect`, which the agent does with `friends` `connect` when its user asks (see "The agent connects the apps on one computer"). Adding a code SHALL make the mailroom send that identity a signed and sealed hello, which names both codes and a request id. A side SHALL record the other as a friend when its own owner has added the other's code and one of two things has arrived from the other, naming both current codes and created after this side's last removal of the other (any time if never removed): a hello, or an acceptance of this side's current outstanding request. The order of the add and the hello SHALL NOT matter. Once recorded, the friendship SHALL stay until removed. A mailroom that receives a hello from a code its owner already added SHALL answer with an acceptance naming both codes and that request id. It SHALL store the friendship and the owed acceptance together, so a crash cannot lose the reply. A hello from a code not yet added SHALL be kept as pending: at most one per identity (the one with the latest signed creation time; an older or equal one is not kept), with expired ones deleted before another is stored, its expiry no later than seven days after receipt, and at most 1,000 in all; over 1,000, the new hello SHALL NOT be kept and the result SHALL say so. A pending hello SHALL never reach a chat by itself; it SHALL be listed as "Those who added you are listed" says. When the owner adds that code, the side SHALL become friends on it and answer it, if it is unexpired and was created after the last removal. While a pair is not yet friends, `send` SHALL refuse with "not friends yet", except when two added peers hold that address (see "Two friends at the same address"). A notice from an identity whose code the owner has not added SHALL be logged and dropped, and when its signatures verify against that identity's card, the same message SHALL be refused again if it is delivered again, even after a later add. Because Pub/Sub does not keep order, a notice from an identity whose code the owner has added, but that is not a friend yet, SHALL wait: at most 50 per identity and 1,000 in all, until the earlier of its expiry and seven days after receipt. When the friendship is recorded by hello or acceptance, only unexpired, nonduplicate waiting notices with valid signatures against the friend's currently pinned keys and valid text SHALL become unread mail in the same step, and expired, duplicate or invalid ones SHALL be dropped and logged (for `heyfleet connect`, the same check runs at the next round of that identity's mailroom; no card need exist). A removal or its expiry SHALL drop a waiting notice, and it SHALL never reach a chat while it waits. While a peer stays `added`, the mailroom SHALL send a repeated hello every 6 hours whenever the previous hello has finished and was queued at least 6 hours ago, with a fresh message id naming the same request id, our current code, and the peer's added code. A new add by the owner SHALL cancel any unsent hello to that peer in the same step before queueing the new hello, so there is never more than one unsent hello per peer. When a mailroom receives a repeated hello for a request it already answered or still owes an answer for, it SHALL keep at most one pending acceptance for that peer and request, replacing it with both current codes.
 
 #### Scenario: Either order, or at the same time
 
@@ -207,7 +226,7 @@ Friends SHALL be made either by both owners adding each other's whole code, whic
 #### Scenario: Asking again after a key change
 
 - **WHEN** A stays `added`, changes its keys, and sends a repeated hello while B already lists A as `friend` under A's older code
-- **THEN** B SHALL refuse A's repeated hello for code mismatch, and the owner SHALL recover by removing A on B and adding A's new code (or running `heyfleet connect` when both are on one machine)
+- **THEN** B SHALL refuse A's repeated hello for code mismatch, and the owner SHALL recover by removing A on B and adding A's new code (or by the agent's `friends` `connect` when both are on one machine)
 
 #### Scenario: Send to an added peer
 

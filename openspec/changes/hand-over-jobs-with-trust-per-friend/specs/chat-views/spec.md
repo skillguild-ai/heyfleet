@@ -63,7 +63,7 @@ Each time the choice is drawn, also after the app or the computer was started ag
 
 ### Requirement: The panel of an app
 
-Each app SHALL have a panel for its own Heyfleet identity only, which shows and changes: who it is (the app, and whether Heyfleet is connected there), its address, a button that copies its friend code, a field to add a friend by its whole code, the list of friends, each with its app, its address and a switch for its jobs, "ask me each time" or "start at once", a way to remove a friend, and the entries of "added you, not added by you yet" (identity-and-friends, "Those who added you are listed"), each with a button that adds it. Every change in the panel SHALL do exactly what the same change by the agent does (`friends` `add`, `remove` and `jobs`), and SHALL be recorded the same way. The panel SHALL show the state that holds each time it is opened or drawn, and after each change. It SHALL show nothing of another app's identity. No step of the panel SHALL need a command that the user types.
+Each app SHALL have a panel for its own Heyfleet identity only, which shows and changes: who it is (the app, and whether Heyfleet is connected there), its address, a button that copies its friend code, a field to add a friend by its whole code, the list of friends, each with its app, its address and a switch for its jobs, "ask me each time" or "start at once", with the line beside the switch that "start at once" makes every job from any chat of that app start at once without a question, and that this can be changed back in the panel at any time, a way to remove a friend, and the entries of "added you, not added by you yet" (identity-and-friends, "Those who added you are listed"), each with a button that adds it. Every change in the panel SHALL do exactly what the same change by the agent does (`friends` `add`, `remove` and `jobs`), and SHALL be recorded the same way. The panel SHALL show the state that holds each time it is opened or drawn, and after each change. It SHALL show nothing of another app's identity. No step of the panel SHALL need a command that the user types.
 
 #### Scenario: What the panel shows
 
@@ -74,6 +74,11 @@ Each app SHALL have a panel for its own Heyfleet identity only, which shows and 
 
 - **WHEN** the user switches a friend from "ask me each time" to "start at once" in the panel
 - **THEN** `friends` `list` in a chat of that app SHALL show `at-once` for it, as after the agent's `friends` `jobs`
+
+#### Scenario: The line beside the switch
+
+- **WHEN** the user looks at a friend's switch in the panel
+- **THEN** the line beside "start at once" SHALL say the same as the line under the buttons of the choice
 
 #### Scenario: Remove
 
