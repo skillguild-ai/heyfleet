@@ -80,7 +80,7 @@ Every kind SHALL carry an Ed25519 signature and an ML-DSA-65 signature (context 
 
 ### Requirement: No duplicates, nothing stale
 
-The mailroom SHALL store each message id at most once until its expiry, also across restarts and redeliveries. A message SHALL count as expired when the time is at or after its expiry. A message SHALL be refused when its lifetime is under 1 second or over 7 days, or, for a card, over 30 days. The default lifetime of a notice is 7 days. A `read` lives 7 days from the reading.
+The mailroom SHALL store each message id at most once until its expiry, also across restarts and redeliveries. A message SHALL count as expired when the time is at or after its expiry. A message SHALL be refused when its lifetime is under 1 second or over 7 days, or, for a card, over 30 days. The default lifetime of a notice is 7 days. A `read` lives 7 days from the reading, and an `end` lives 7 days from the ending.
 
 #### Scenario: Redelivered after it was read
 

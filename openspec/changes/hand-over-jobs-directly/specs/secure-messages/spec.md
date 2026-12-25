@@ -61,7 +61,7 @@ Every hello, accept, rotate, notice, read and end SHALL be sealed for its one re
 #### Scenario: Cards are signed but not sealed
 
 - **WHEN** an identity publishes its card to the directory topic
-- **THEN** the card SHALL carry both signatures over unsealed bytes, so Google can read its address prefix, public keys and account label
+- **THEN** the card SHALL carry both signatures over unsealed bytes, with its `takes` attribute beside them, so Google can read its address prefix, public keys, account label and what its side takes
 
 ### Requirement: Every message is signed twice
 
