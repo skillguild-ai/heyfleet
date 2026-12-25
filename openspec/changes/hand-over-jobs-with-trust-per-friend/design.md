@@ -313,6 +313,14 @@ In an app that draws no panel, the rule for such apps says that the agent shows 
 - Drawback: one more action on `friends`; in apps where `friends` needs the user's approval, listing needs it too.
 - What else was possible: the list in the answer of `whoami` without a name (a longer answer on every such call); in `friends` `list` (a longer list each time).
 
+### 46. The words and the reader of a move (AI, 2026-12-25)
+
+The chat that takes a pair gets one more line in its `whoami` answer: `<bot>/<name> was held by chat <id> since <time>. It now belongs to this chat, and chat <id> receives nothing under it any more.` The chat that lost it gets, while it holds no name, one more line in `whoami` without a name, `<bot>/<name> moved from this chat to chat <id> at <time>.`, and the same sentence after `this chat has no name, so it has no inbox.` in `inbox`. Both times are written as the notices write theirs (`localTime`, local time to the minute). `setChat` gives back `since`, the `set_at` of the row it deletes, beside `moved`. The tools get the log as a function `readChatsLog` that gives the whole text of `chats.log`; each tool server passes `chatsLogReader(dir)`. `lastMoveAway` in `core/chats.js` takes the last well-formed line whose old chat id is exactly the calling chat's; a line it cannot read is skipped. Nothing is read for an Orca worker or a call with no chat id.
+
+- Why: the words name only the pair, the other chat's id and the times (decision 42); a reader given as a function keeps `core/tools.js` free of paths, as the writer `log` does, and lets a test give a log that cannot be read.
+- Drawback: a chat id that itself holds ` to chat ` would make the new id of its line ambiguous; the old id is still matched exactly, so the line is never given to the wrong chat. The minute drops the seconds of the move.
+- What else was possible: the time in ISO form as in the log (unlike every other time in an answer); a path given to the tools (each tool would read files itself).
+
 ## Wire format v1 additions
 
 Decided by AI, 2026-12-25, for the test author of step 2 and the developer alike; `docs/design.md` takes it over in step 12. Everything not named here stays as the table "Wire format v1" in `docs/design.md` says, byte for byte.

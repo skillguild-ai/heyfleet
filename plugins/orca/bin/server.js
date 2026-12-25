@@ -28,7 +28,7 @@ import { heyfleetDir, identityReader } from '../core/identity.js';
 import { openStore } from '../core/store.js';
 import { createTools } from '../core/tools.js';
 import { topicsReader } from '../core/pubsub.js';
-import { TOOL_DEFINITIONS, ERROR_STATUSES, STORE_FILE, notSetUpText, packageVersion, readSetup, chatsLog } from '../core/tool-server.js';
+import { TOOL_DEFINITIONS, ERROR_STATUSES, STORE_FILE, notSetUpText, packageVersion, readSetup, chatsLog, chatsLogReader } from '../core/tool-server.js';
 import { serveMcp } from '../core/mcp.js';
 import { startProblem } from '../core/problems.js';
 import { HOME, readFallback } from '../core/chats.js';
@@ -80,6 +80,7 @@ export async function startOrcaToolServer({ home = os.homedir(), env = process.e
       robot,
       fallback: () => readFallback(dir),
       log,
+      readChatsLog: chatsLogReader(dir),
       submitTimeoutMs,
       checkConfig: readTopics,
       home,

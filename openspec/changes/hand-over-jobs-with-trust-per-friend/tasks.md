@@ -43,10 +43,10 @@ Reuses: the hellos kept since 0.4 and their deletion when they run out.
 
 Built now, before step 5 (decisions 39, 41 and 42). Reuses nothing of the first version. Reads no file of another app.
 
-- [ ] 14.1 Tests: "A name that moves is said on both sides", with `chats.log` missing and without a line for the chat, and "An answer fits the chat that asked" for the chat that lost its name; in each plugin, and in Orca for a named chat of an Orca bot
-- [ ] 14.2 `setChat` gives back the chat that held the pair and its `set_at`, read in the transaction that moves it; the answer of `whoami` says the move, naming that chat by its id in the app
-- [ ] 14.3 For a chat that holds no name, `whoami` without a name and `inbox` read the last line of `chats.log` that moves a pair away from that chat, and say to which chat (its id) it went and when, with no hint how to take a name; nothing new is kept
-- [ ] 14.4 `PRIVACY.md`, also its part on what the AI company of each chat sees: the answer of a chat that takes or lost a name shows the id of the other chat of the same app and the times of the move, and nothing else of it; the move is already in `chats.log`; nothing new is kept
+- [x] 14.1 Tests: "A name that moves is said on both sides", with `chats.log` missing and without a line for the chat, and "An answer fits the chat that asked" for the chat that lost its name; in each plugin, and in Orca for a named chat of an Orca bot
+- [x] 14.2 `setChat` gives back the chat that held the pair and its `set_at`, read in the transaction that moves it; the answer of `whoami` says the move, naming that chat by its id in the app
+- [x] 14.3 For a chat that holds no name, `whoami` without a name and `inbox` read the last line of `chats.log` that moves a pair away from that chat, and say to which chat (its id) it went and when, with no hint how to take a name; nothing new is kept
+- [x] 14.4 `PRIVACY.md`, also its part on what the AI company of each chat sees: the answer of a chat that takes or lost a name shows the id of the other chat of the same app and the times of the move, and nothing else of it; the move is already in `chats.log`; nothing new is kept
 
 ## 5. Jobs, told to the agents
 

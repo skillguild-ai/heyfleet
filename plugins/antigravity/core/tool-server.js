@@ -183,6 +183,12 @@ export function chatsLog(dir) {
   };
 }
 
+// The whole text of chats.log, for the answer of a chat whose name moved
+// away; it throws when the file is missing or cannot be read (2026-12-25).
+export function chatsLogReader(dir) {
+  return () => fs.readFileSync(path.join(dir, CHATS_LOG), 'utf8');
+}
+
 export { readFallback };
 
 // One line for each new problem of the mailroom, or of what else `what` names,
@@ -284,6 +290,7 @@ export async function startToolServer({
       ...(submitTimeoutMs !== undefined ? { submitTimeoutMs } : {}),
       fallback,
       log,
+      readChatsLog: chatsLogReader(dir),
       onInboxRead,
       kick: () => mailroom.kick(),
       checkConfig: readTopics,

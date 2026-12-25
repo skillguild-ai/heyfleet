@@ -335,7 +335,7 @@ test('after kq/home moves to another chat, the new chat is told and reads, and t
   await seed(ctx, [a]);
   assert.equal(notices.claimAnnouncements(ctx.store, { chat: 'chat-old', now: LATER }).claimed, 1, 'set-up: the old chat was told');
   const { setChat } = await chats();
-  assert.deepEqual(setChat(ctx.store, { chat: 'chat-new', bot: 'kq', now: LATER }), { status: 'set', moved: 'chat-old' });
+  assert.deepEqual(setChat(ctx.store, { chat: 'chat-new', bot: 'kq', now: LATER }), { status: 'set', moved: 'chat-old', since: T0 });
   assert.deepEqual(notices.claimAnnouncements(ctx.store, { chat: 'chat-old', now: LATER }), { claimed: 0, unread: 0, hint: null });
   assert.equal(readAll(ctx.store, { chat: 'chat-old', now: LATER }), null, 'the old chat has no identity now');
   assert.deepEqual(notices.claimAnnouncements(ctx.store, { chat: 'chat-new', now: LATER }), { claimed: 1, unread: 1, hint: 'heyfleet: 1 unread for kq' });
