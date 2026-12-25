@@ -15,6 +15,7 @@ import { getCard, takesJobs } from './directory.js';
 import { idText } from './friends.js';
 import { mayBeOut } from './publisher.js';
 import { localTime, neverAgain } from './sent.js';
+import { countsAsJob } from './notices.js';
 
 export const DEFAULT_LIMIT = 50;
 
@@ -80,7 +81,9 @@ function received(store, row, { friend, cardAddress, ownAddress }) {
     from: row.from_address ?? joinParts(friend?.address ?? cardAddress(row.from_id) ?? row.from_id ?? '', row.from_bot),
     to: joinParts(ownAddress, row.to_bot, row.to_chat),
     replyTo: row.reply_to ?? null,
-    kind: kindOfWake(row.wake),
+    // A job that an older version read keeps no record and counts as no job (2026-12-25).
+    // A job marked read when its friend was removed was never read and stays a job.
+    kind: row.wake === 2 && row.removed == null && !countsAsJob(row) ? 'message' : kindOfWake(row.wake),
     body: row.body ?? '',
     account: row.account ?? null,
     accountOutcome: row.outcome ?? null,
@@ -173,7 +176,8 @@ function allEntries(store, ownAddress, now) {
       row,
       payload,
       anyPublished: Boolean(prev?.anyPublished || status === 'published'),
-      anyUnknown: Boolean(prev?.anyUnknown || (row.status === 'done' && status !== 'published' && status !== 'not-sent')),
+      // A notice that a job waits, dropped before it went out, was not sent (2026-12-25).
+      anyUnknown: Boolean(prev?.anyUnknown || (row.status === 'done' && status !== 'published' && status !== 'not-sent' && status !== 'cancelled')),
       receiverRemoved: Boolean(prev?.receiverRemoved || payload.receiverRemoved === 1),
     });
   }

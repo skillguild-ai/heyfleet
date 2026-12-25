@@ -359,7 +359,7 @@ Step 5 has no `show_choice` and no panel yet. The lines of a waiting job say to 
 
 ### 56. A job that an older version read keeps no record and counts as no job (AI, 2026-12-25)
 
-A row with the byte `wake` 2 that is read, with no `read_at`, no `start` and no end, was marked read by a program that does not know the record (`countsAsJob` in `core/notices.js`). It is shown as a message that is no job, is not listed as open, and `inbox` `start` and `send` `ends` refuse it as no job. Why: the spec says such a message counts as no job, and these four columns are what the record of this version always writes at a reading. Drawback: none known; a reading by this version always writes `read_at`. What else was possible: a column that marks the reading of this version (one more column for what `read_at` already says).
+A row with the byte `wake` 2 that is read, with no `read_at`, no `start` and no end, was marked read by a program that does not know the record (`countsAsJob` in `core/notices.js`). It is shown as a message that is no job, also in `log` (a row marked read at a friend's removal keeps `removed` and stays a job there, never read), is not listed as open, and `inbox` `start` and `send` `ends` refuse it as no job. Why: the spec says such a message counts as no job, and these four columns are what the record of this version always writes at a reading. Drawback: none known; a reading by this version always writes `read_at`. What else was possible: a column that marks the reading of this version (one more column for what `read_at` already says).
 
 ### 57. Orca: what the mail says of a job is decided at the claim, and recorded once Orca took it (AI, 2026-12-25)
 
@@ -372,6 +372,10 @@ An answer with no message lists the open jobs of the chat as a report, `[heyflee
 ### 59. `inbox` with `start` in Orca, for a job still unread (AI, 2026-12-25)
 
 In Orca a job can be unread when its mail was not taken; the bot may still hear of it and its user may say to start it. `inbox` with `start` then marks it read (with one `read` to its sender) and records the start by the user's word, in one transaction; no notice that it waits is written, because it does not wait. Outside Orca the chat must read the job first. Why: the spec names this exception for Orca only. Drawback: such a job's record has no reading before its start. What else was possible: refusing it in Orca too (the bot could not start a job whose mail failed without reading it first, which it can do anyway).
+
+### 60. A wait notice that is dropped is shown as cancelled, and a job sent as a plain message carries its warning on every send (AI, 2026-12-25)
+
+The notice that a job waits is dropped when the job started or ended before it went out; the outbox records it as `cancelled`, and `log` shows it so, never as an outcome unknown. A job sent to a friend without `jobs` keeps a flag `plainJob` in the stored payload, never on the wire, so that a send that is retried from the outbox gives the same line that the friend's app does not know jobs. Why: the record must say what happened, and the warning belongs to the message, not to the first try. Drawback: one more field in the stored payload. What else was possible: looking up the friend's card again at the retry (the card may have changed since the send).
 
 ## Wire format v1 additions
 

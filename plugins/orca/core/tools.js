@@ -299,7 +299,7 @@ function receiverAtIn(store, target, now) {
 }
 
 // Queues a notice in the caller's transaction, or says why its text is refused.
-function writeNoticeIn(store, address, { friend, target, fromBot, replyTo, fyi, job = false, body, created, lifetime = MAX_LIFETIME_S, waitsFor = null }) {
+function writeNoticeIn(store, address, { friend, target, fromBot, replyTo, fyi, job = false, plainJob = false, body, created, lifetime = MAX_LIFETIME_S, waitsFor = null }) {
   // A version from before 2026-12-25 refuses a longer text without a word.
   if ([...body].length > OLD_MAX_CODE_POINTS && !takesLong(store, friend.id)) {
     return {
@@ -323,6 +323,9 @@ function writeNoticeIn(store, address, { friend, target, fromBot, replyTo, fyi, 
     // For a mailroom of 0.2.x still running after an update, which reads only this; it can go when none can be left (2026-12-22).
     wake: !fyi,
     ...(job ? { job: true } : {}),
+    // A job that went as a plain message to a version that takes no jobs; for
+    // the answer of send and of a retry only, it never goes out (2026-12-25).
+    ...(plainJob ? { plainJob: true } : {}),
     body,
     created,
     expires: created + lifetime * 1000,
@@ -511,7 +514,7 @@ export function createTools({
     if (wasRead(store, payload)) result = { status: 'published' };
     if (result.status === 'published') {
       const what = now >= payload.expires ? 'it has expired since then and is no longer delivered' : TOLD[harness] ?? TOLD_OTHER;
-      const lines = [`published; ${what}`, toldWhenUnread(store, payload, { fallback, now }), `id: ${messageId}`];
+      const lines = [`published; ${what}`, toldWhenUnread(store, payload, { fallback, now }), payload.plainJob === true ? NO_JOBS : null, `id: ${messageId}`];
       return { status: 'published', messageId, text: lines.filter(Boolean).join('\n') };
     }
     if (result.status === 'not-sent') return notSent(result.reason, messageId);
@@ -605,14 +608,11 @@ export function createTools({
       if (refused) return { refused };
       // A version that takes no jobs gets a plain message that expects something.
       const asJob = job === true && takesJobs(store, friend.id);
-      const written = writeNotice({ friend, target, fromBot: sender, replyTo: reply, fyi: fyi === true, job: asJob, body: cleaned, created, lifetime });
-      return { ...written, plain: job === true && !asJob };
+      return writeNotice({ friend, target, fromBot: sender, replyTo: reply, fyi: fyi === true, job: asJob, plainJob: job === true && !asJob, body: cleaned, created, lifetime });
     });
     if (queued.refused) return queued.refused;
     kick(queued.requestId);
-    const result = sendResult(queued.payload, await wait(queued.requestId));
-    if (!queued.plain || result.status !== 'published') return result;
-    return { ...result, text: result.text.replace(/\nid: [0-9a-f]{32}$/, (id) => `\n${NO_JOBS}${id}`) };
+    return sendResult(queued.payload, await wait(queued.requestId));
   }
 
   // ------------------------------------------------------------ the end of a job
