@@ -7,8 +7,10 @@
 // and only when its receiver has sent a `read` before: an older version sends
 // none, so its silence says nothing, and neither does a later first `read`
 // about the notices before it. A `read` settles its notice (noteRead, the
-// receive loop). A notice whose time is over is reported once (reportUnread,
-// the receive loop, after an empty pull that counts).
+// receive loop), and so does the `end` of a job (noteEnd). A notice whose time
+// is over is reported once (reportUnread, the receive loop, after an empty pull
+// that counts). A row whose receiver was removed as a friend stays for the
+// record only: nothing here counts it (2026-12-25).
 //
 // A report is a row in `messages` with a kind of its own. What comes from the
 // wire is stored under the kind it was signed with, and no such kind exists
@@ -96,7 +98,7 @@ export function toldWhenUnread(store, payload, { fallback, now }) {
   const when = row?.due !== payload.expires ? 'within 30 minutes' : over ? 'before it expired' : 'before it expires';
   if (row?.state === 'reported') return `Heyfleet has already reported that nobody read it ${when}; no second report comes.`;
   // Not listed: its receiver was removed since, or an older version sent it.
-  if (row?.friend !== 'friend') return 'You are not told if nobody reads it; silence says nothing.';
+  if (row?.friend !== 'friend' || row.removed !== null) return 'You are not told if nobody reads it; silence says nothing.';
   if (row.due === null) {
     return row.reports_reading === 1
       ? `This receiver first reported reading a notice after the first try of this one, ${NOT_TOLD} it; silence says nothing.`
@@ -115,16 +117,46 @@ export function toldWhenUnread(store, payload, { fallback, now }) {
   return `No chat here can be told now if ${unread}: none holds ${[...new Set(Object.values(pairs))].join(' or ')}.`;
 }
 
-// A verified `read` of the friend `from` for the notice `messageId`. True when
-// it settled a notice that went to that friend; a report still unread goes.
-export function noteRead(store, { from, messageId }) {
+const dropReport = (store, messageId) =>
+  store.db.prepare(`UPDATE messages SET state = 'read' WHERE message_id = ? AND kind = 'report'`).run(reportId(messageId));
+
+// A verified `read` of the friend `from` for the notice `messageId`, signed at
+// `at`. True when it settled a notice that went to that friend; a report still
+// unread goes. The first time of reading stays.
+export function noteRead(store, { from, messageId, at = null }) {
   store.db.prepare('UPDATE friends SET reports_reading = 1 WHERE id = ?').run(from);
   const { changes } = store.db
-    .prepare(`UPDATE sent SET state = 'read' WHERE message_id = ? AND to_id = ?`)
-    .run(messageId, from);
+    .prepare(
+      `UPDATE sent SET state = 'read', read_at = COALESCE(read_at, ?)
+       WHERE message_id = ? AND to_id = ? AND removed IS NULL`,
+    )
+    .run(at, messageId, from);
   if (Number(changes) === 0) return false;
-  store.db.prepare(`UPDATE messages SET state = 'read' WHERE message_id = ? AND kind = 'report'`).run(reportId(messageId));
+  dropReport(store, messageId);
   return true;
+}
+
+// The row in `messages` that shows the end of a job to the chat that waits.
+// The ids of messages from the wire are hex, so none is like it.
+export const endId = (messageId) => `end-${messageId}`;
+
+// A verified `end` of the friend `from`, signed at `at`. Only the first one for
+// a job that went to that friend counts, also when its `read` is not here yet.
+// Gives the chat to tell and the job's outbox payload, or null when nothing
+// changed.
+export function noteEnd(store, { from, messageId, at, outcome, start, startAt, result }) {
+  const job = store.db
+    .prepare(
+      `UPDATE sent SET state = 'read', ended = ?, ended_at = ?, result = ?, start = ?, start_at = ?
+       WHERE message_id = ? AND to_id = ? AND ended IS NULL AND removed IS NULL
+         AND (SELECT json_extract(o.payload, '$.job') FROM outbox o WHERE o.request_id = sent.request_id) = 1
+       RETURNING tell_bot, tell_chat, request_id`,
+    )
+    .get(outcome, at, result, start, startAt === 0 ? null : startAt, messageId, from);
+  if (!job) return null;
+  dropReport(store, messageId);
+  const { payload } = store.db.prepare('SELECT payload FROM outbox WHERE request_id = ?').get(job.request_id);
+  return { tellBot: job.tell_bot, tellChat: job.tell_chat, payload: JSON.parse(payload) };
 }
 
 function reportText(store, { to_id: toId, due }, { toBot, toChat, body, created, expires }, now) {
@@ -154,7 +186,7 @@ export function reportUnread(store, { since, now }) {
   const rows = store.db
     .prepare(
       `SELECT s.*, o.payload FROM sent s
-       JOIN outbox o ON o.request_id = s.request_id WHERE s.state = 'waiting' AND s.due <= ?
+       JOIN outbox o ON o.request_id = s.request_id WHERE s.state = 'waiting' AND s.due <= ? AND s.removed IS NULL
          AND EXISTS (SELECT 1 FROM friends f WHERE f.id = s.to_id AND f.state = 'friend')`,
     )
     .all(since);

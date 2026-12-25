@@ -861,7 +861,9 @@ test('removal, new add and new notice in one millisecond: the older notice does 
   await w.drain();
   assert.deepEqual(notices(w.store).map((r) => [r.payload.messageId, r.result.status]), [[before, 'not-sent'], [after, 'published']]);
   assert.equal(tries(w), 1);
-  assert.deepEqual(sentRows(w.store).map((r) => r.message_id), [after], 'the new one is listed');
+  // Since 2026-12-25 a removal deletes no row of the record: the older one stays, marked.
+  assert.deepEqual(sentRows(w.store).filter((r) => r.removed === null).map((r) => r.message_id), [after], 'the new one is listed');
+  assert.deepEqual(sentRows(w.store).filter((r) => r.removed !== null).map((r) => r.message_id), [before], 'the older one is marked');
 
   const third = await queued(w, { body: 'before the second removal' });
   remove(w, NOW + 1);
@@ -964,7 +966,8 @@ test('a removal changes no row of another kind that is finished, and no row to a
 test('a removal that fails as a whole ends no notice', T, async (t) => {
   const w = await world(t);
   await queued(w);
-  w.store.db.exec(`CREATE TRIGGER no_removal BEFORE DELETE ON sent BEGIN SELECT RAISE(ABORT, 'the test lets no removal through'); END`);
+  // A removal marks the rows of `sent` since 2026-12-25 (the column removed), and deletes none.
+  w.store.db.exec(`CREATE TRIGGER no_removal BEFORE UPDATE OF removed ON sent BEGIN SELECT RAISE(ABORT, 'the test lets no removal through'); END`);
   assert.throws(() => removeFriend(w.store, { peerId: B.id, now: NOW + MINUTE }));
   await w.drain();
   assert.equal(tries(w), 1);

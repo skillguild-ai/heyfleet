@@ -17,8 +17,9 @@
 //   the request id (messageIdFor), so a retry after a failure or a take-over
 //   is the same message. Without the peer's current card, or when the publish
 //   did not succeed, the row is deferred and a later drain tries again.
-// - read (queued when a notice was read, core/notices.js): deferred and tried
-//   again like them, for at most 7 days from the reading.
+// - read (queued when a notice was read, core/notices.js) and end (queued when
+//   a job was ended, core/tools.js): deferred and tried again like them, for
+//   at most 7 days from the reading or the end, with the same message id.
 // - add (queued by the friends tool): adds the peer once its card is stored,
 //   under the lease; until then deferred. The hello it queues is a later row.
 //
@@ -384,6 +385,8 @@ export function createPublisher({
         replyTo: payload.replyTo,
         // An older build's row has no fyi: it goes out as one that expects something.
         wake: payload.fyi !== true,
+        // A job (2026-12-25): the byte wake is 2.
+        ...(payload.job === true ? { job: true } : {}),
         body: payload.body,
       },
       resolvePin: () => noticePin(to, payload),
@@ -442,25 +445,25 @@ export function createPublisher({
     return { code: friend.code, keys };
   };
 
-  // `created` is when the notice was read.
-  async function readRow(stillMine, requestId, payload, created) {
-    const peerId = fromHex(payload.to);
+  // A `read` or an `end`; `created` is when the notice was read or the job ended.
+  async function reportRow(stillMine, kind, requestId, { to: toHex, notice, ...rest }, created) {
+    const peerId = fromHex(toHex);
     const to = idText(peerId);
     const expires = created + WEEK;
     if (clock() >= expires) return { status: 'expired' };
     const messageId = messageIdFor(requestId);
     const { result, token } = await attempt(stillMine, {
-      kind: 'read',
+      kind,
       to: { id: peerId },
       messageId,
       created,
       expires,
-      payload: { notice: fromHex(payload.notice) },
+      payload: kind === 'end' ? { notice: fromHex(notice), ...rest } : { notice: fromHex(notice) },
       resolvePin: friendRowPin(requestId, to),
     });
     if (result.status === 'cancelled') return result;
     if (result.status === 'deferred') return DEFER;
-    audit(stillMine, { messageId: hex(messageId), kind: 'read', to, token, result });
+    audit(stillMine, { messageId: hex(messageId), kind, to, token, result });
     return result.status === 'published' ? { status: 'published', messageId: hex(messageId) } : DEFER;
   }
 
@@ -540,7 +543,8 @@ export function createPublisher({
       case 'rotate':
         return rotateRow(stillMine, requestId, payload);
       case 'read':
-        return readRow(stillMine, requestId, payload, created);
+      case 'end':
+        return reportRow(stillMine, kind, requestId, payload, created);
       case 'add':
         return add(stillMine, requestId, payload, created);
       default:

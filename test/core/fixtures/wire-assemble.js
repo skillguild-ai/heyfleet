@@ -27,7 +27,14 @@ export const bytes = (x, len = x.length) => Buffer.concat([u32(len), Buffer.from
 // str(s): a JS string as UTF-8, or raw bytes as they are (for invalid UTF-8).
 export const str = (s) => bytes(typeof s === 'string' ? Buffer.from(s, 'utf8') : Buffer.from(s));
 
-export const KIND = { card: 1, hello: 2, accept: 3, rotate: 4, notice: 5, read: 6 };
+export const KIND = { card: 1, hello: 2, accept: 3, rotate: 4, notice: 5, read: 6, end: 7 };
+
+// The end of a job (design.md of the change hand-over-jobs-with-trust-per-friend,
+// "Wire format v1 additions"): u8 outcome and u8 start. A number is written as
+// it is, so a test can build a value that the table refuses.
+export const OUTCOME = { done: 1, refused: 2, failed: 3 };
+export const START = { none: 0, 'at-once': 1, press: 2, word: 3 };
+const byName = (table, v) => (typeof v === 'number' ? v : table[v]);
 
 export const MAGIC = 'heyfleet/1';
 
@@ -44,10 +51,15 @@ export function payloadFields(kind, p) {
     case 'notice':
       // str from bot; str to bot; str to chat (empty when
       // none); str reply-to (a full address); u8 wake; str body.
-      return [str(p.fromBot), str(p.toBot), str(p.toChat), str(p.replyTo), u8(p.wake ? 1 : 0), str(p.body)];
+      // wake: 0 for information, 1 expects something, 2 a job (the additions).
+      return [str(p.fromBot), str(p.toBot), str(p.toChat), str(p.replyTo), u8(p.job ? 2 : p.wake ? 1 : 0), str(p.body)];
     case 'read':
       // bytes(16): the id of the notice that was read, and nothing else.
       return [bytes(p.notice)];
+    case 'end':
+      // bytes(16) id of the job's notice; u8 outcome; u8 start; u64 start
+      // time; str result.
+      return [bytes(p.notice), u8(byName(OUTCOME, p.outcome)), u8(byName(START, p.start)), u64(p.startAt), str(p.result)];
     default:
       throw new Error(`unknown kind ${kind}`);
   }
@@ -97,6 +109,7 @@ const PAYLOAD_BYTES = {
   rotate: ['card', 'ed25519', 'mldsa'],
   notice: [],
   read: ['notice'],
+  end: ['notice'],
 };
 
 const unhex = (s) => new Uint8Array(Buffer.from(s, 'hex'));

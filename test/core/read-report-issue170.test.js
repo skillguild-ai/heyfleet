@@ -454,6 +454,14 @@ test('Google took it: the time to be read ends 30 minutes after that, and the no
     tell_chat: 'home',
     due: DUE,
     state: 'waiting',
+    // The record of 2026-12-25 (change hand-over-jobs-with-trust-per-friend): nothing known yet.
+    read_at: null,
+    start: null,
+    start_at: null,
+    ended: null,
+    ended_at: null,
+    result: null,
+    removed: null,
   });
 });
 
@@ -692,12 +700,14 @@ test('no message from Google becomes a report: the kind `report` is refused, and
 
 test('after the friend is removed nothing about it is listed or reported, and a read still queued to it is cancelled', T, async (t) => {
   const w = await world(t, { friends: [B, C] });
-  await w.send();
+  const gone = await w.send();
   const other = await w.send({ to: `${ADDRESS.get(C)}/ops` });
   const toB = enqueue(w.store, { kind: 'read', payload: { to: hex(B.id), notice: hex(freshId()) }, now: NOW });
   const toC = enqueue(w.store, { kind: 'read', payload: { to: hex(C.id), notice: hex(freshId()) }, now: NOW });
   removeFriend(w.store, { peerId: B.id, now: NOW + MINUTE });
-  assert.deepEqual(sentRows(w.store).map((r) => r.message_id), [other.messageId]);
+  // Since 2026-12-25 a removal deletes nothing of the record: the row stays, marked.
+  const marks = Object.fromEntries(sentRows(w.store).map((r) => [r.message_id, r.removed]));
+  assert.deepEqual(marks, { [gone.messageId]: NOW + MINUTE, [other.messageId]: null });
   const byId = Object.fromEntries(readRequests(w.store).map((r) => [r.request_id, [r.status, r.result]]));
   assert.deepEqual(byId, { [toB]: ['done', { status: 'cancelled' }], [toC]: ['pending', null] });
   const { seen } = await w.run([...countedAt(DUE + MINUTE), { at: DUE + HOUR }]);

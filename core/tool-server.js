@@ -75,7 +75,8 @@ export const TOOL_DEFINITIONS = [
       'replies go to it unless reply_to names another address. A chat with no identity gives from and ' +
       'reply_to. Answers published, not sent, or outcome unknown; after an unknown outcome, send again with ' +
       'retry set to the id it gave, so the receiver gets it once. Its answer also says whether you are told when ' +
-      'nobody reads the notice within 30 minutes.',
+      'nobody reads the notice within 30 minutes. With ends and outcome it ends a job that this chat got, at any time, and ' +
+      'the chat that sent the job is told.',
     inputSchema: {
       type: 'object',
       properties: {
@@ -101,6 +102,12 @@ export const TOOL_DEFINITIONS = [
             'default this chat',
         },
         retry: { type: 'string', description: 'the id of an earlier send to send again with the same id' },
+        ends: {
+          type: 'string',
+          description:
+            'the id of a job that this chat got, to end it instead of sending a notice; goes only with outcome and body, the result (at most 7,500 bytes, may be empty)',
+        },
+        outcome: { type: 'string', enum: ['done', 'refused', 'failed'], description: 'how the job of ends ended' },
       },
     },
   },

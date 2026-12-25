@@ -180,6 +180,44 @@
         }
       },
       "hex": "0000000a686579666c6565742f310600000010f0f1f2f3f4f5f6f7f8f9fafbfcfdfeff00000010000102030405060708090a0b0c0d0e0f00000010a0a1a2a3a4a5a6a7a8a9aaabacadaeaf000001a2893ce8e3000001a2ad496ce30000001070656572406578616d706c652e636f6d0000001400000010808182838485868788898a8b8c8d8e8f"
+    },
+    "end": {
+      "input": {
+        "kind": "end",
+        "from": "f0f1f2f3f4f5f6f7f8f9fafbfcfdfeff",
+        "to": "000102030405060708090a0b0c0d0e0f",
+        "id": "b0b1b2b3b4b5b6b7b8b9babbbcbdbebf",
+        "created": 1797602400003,
+        "expires": 1798207200003,
+        "account": "peer@example.com",
+        "payload": {
+          "notice": "808182838485868788898a8b8c8d8e8f",
+          "outcome": "done",
+          "start": "press",
+          "startAt": 1797591700011,
+          "result": "完成 ✅ all checks green.\nPR #7 merged 😀"
+        }
+      },
+      "hex": "0000000a686579666c6565742f310700000010f0f1f2f3f4f5f6f7f8f9fafbfcfdfeff00000010000102030405060708090a0b0c0d0e0f00000010b0b1b2b3b4b5b6b7b8b9babbbcbdbebf000001a28973d703000001a2ad805b030000001070656572406578616d706c652e636f6d0000005000000010808182838485868788898a8b8c8d8e8f0102000001a288d0922b0000002ee5ae8ce6889020e29c8520616c6c20636865636b7320677265656e2e0a5052202337206d657267656420f09f9880"
+    },
+    "endRefused": {
+      "input": {
+        "kind": "end",
+        "from": "f0f1f2f3f4f5f6f7f8f9fafbfcfdfeff",
+        "to": "000102030405060708090a0b0c0d0e0f",
+        "id": "c0c1c2c3c4c5c6c7c8c9cacbcccdcecf",
+        "created": 1797606000000,
+        "expires": 1797692400000,
+        "account": "peer@example.com",
+        "payload": {
+          "notice": "808182838485868788898a8b8c8d8e8f",
+          "outcome": "refused",
+          "start": "none",
+          "startAt": 0,
+          "result": ""
+        }
+      },
+      "hex": "0000000a686579666c6565742f310700000010f0f1f2f3f4f5f6f7f8f9fafbfcfdfeff00000010000102030405060708090a0b0c0d0e0f00000010c0c1c2c3c4c5c6c7c8c9cacbcccdcecf000001a289aac580000001a28ed121800000001070656572406578616d706c652e636f6d0000002200000010808182838485868788898a8b8c8d8e8f0200000000000000000000000000"
     }
   }
 }

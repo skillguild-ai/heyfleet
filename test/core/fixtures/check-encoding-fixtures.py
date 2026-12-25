@@ -18,7 +18,11 @@ from pathlib import Path
 
 doc = json.loads((Path(__file__).parent / "encoding-fixtures.json").read_text("utf-8"))
 
-KIND = {"card": 1, "hello": 2, "accept": 3, "rotate": 4, "notice": 5, "read": 6}
+KIND = {"card": 1, "hello": 2, "accept": 3, "rotate": 4, "notice": 5, "read": 6, "end": 7}
+# The kind end and the wake value 2 of a job: the table "Wire format v1
+# additions" in openspec/changes/hand-over-jobs-with-trust-per-friend/design.md.
+OUTCOME = {"done": 1, "refused": 2, "failed": 3}
+START = {"none": 0, "at-once": 1, "press": 2, "word": 3}
 
 
 def b(x: bytes) -> bytes:
@@ -44,11 +48,19 @@ def payload(kind, p) -> bytes:
         # To chat and reply-to sit between to bot and wake.
         return (
             s(p["fromBot"]) + s(p["toBot"]) + s(p["toChat"]) + s(p["replyTo"])
-            + bytes([1 if p["wake"] else 0]) + s(p["body"])
+            + bytes([2 if p.get("job") else 1 if p["wake"] else 0]) + s(p["body"])
         )
     if kind == "read":
         # The id of the notice that was read, and nothing else.
         return b(h(p["notice"]))
+    if kind == "end":
+        # Id of the job's notice; u8 outcome; u8 start; u64 start time; str result.
+        if (p["start"] == "none") != (p["startAt"] == 0):
+            raise ValueError("start time is 0 exactly when start is none")
+        return (
+            b(h(p["notice"])) + bytes([OUTCOME[p["outcome"]], START[p["start"]]])
+            + struct.pack(">Q", p["startAt"]) + s(p["result"])
+        )
     raise ValueError(kind)
 
 
