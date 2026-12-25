@@ -8,13 +8,15 @@
 // chat is loaded. Which chat calls comes only from the one-time ticket of the
 // preToolUse hook. While this process's mailroom holds the lease, the waker
 // (core/copilot-waker.js) wakes the chat the routing picks when a
-// notice for it arrives, with the app's own `github session send`. A successful inbox call from a chat ends that chat's
-// outstanding wake. No desktop notification. Off: an MCP
+// notice for it arrives, with the app's own `github session send`, once the app
+// has run for 20 seconds (core/copilot-app.js). A successful inbox call from a
+// chat ends that chat's outstanding wake. No desktop notification. Off: an MCP
 // server with no tools, which opens nothing and writes nothing.
 
 import os from 'node:os';
 import { setTimeout as delay } from 'node:timers/promises';
 import { APP_EXECUTABLE, processOn } from './gate.js';
+import { copilotReady } from '../core/copilot-app.js';
 import { copilotSend } from '../core/copilot-waker.js';
 import { startCopilotServer } from '../core/copilot-server.js';
 import { packageVersion } from '../core/tool-server.js';
@@ -34,6 +36,8 @@ export async function startCopilotToolServer({
   tokens,
   certs,
   send = copilotSend(appExecutable),
+  // The app starts this server while it is still starting itself.
+  ready = copilotReady(),
   // wakeEveryMs, holdMs, clock, log, mailroom, submitTimeoutMs, onCall: as
   // core/copilot-server.js takes them.
   ...options
@@ -42,7 +46,7 @@ export async function startCopilotToolServer({
     const served = serveMcp({ input, output, server: { name: 'heyfleet', version: packageVersion() }, tools: [] });
     return { on: false, closed: served.closed, mailroom: null };
   }
-  const server = await startCopilotServer({ home, input, output, pubsub, makePubSub, tokens, certs, send, ...options });
+  const server = await startCopilotServer({ home, input, output, pubsub, makePubSub, tokens, certs, send, ready, ...options });
   return { on: true, ...server };
 }
 
