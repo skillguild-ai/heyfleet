@@ -11,7 +11,7 @@ export async function main(deps = {}) {
   const home = deps.home ?? os.homedir();
   const input = deps.input ?? process.stdin;
   const output = deps.output ?? process.stdout;
-  const options = { env, home, input, output };
+  const options = { env, home, input, output, parentPid: deps.parentPid ?? process.ppid };
   if (pluginOn(env)) {
     const { createPubSub } = await import('../core/pubsub.js');
     const { createTokenHelper } = await import('../core/gcloud-tokens.js');

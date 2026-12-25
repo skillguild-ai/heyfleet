@@ -80,12 +80,11 @@ export async function startOrcaMailroom({
   let status = null;
   const pulls = watchPulls({ stuckMs });
   const tellProblem = mailroomOptions.onError ?? problemLines(lines);
-  const address = `${config.person}/${config.machine}/${HARNESS}`;
   const mailroom = startMailroom({
     store,
     identity,
     project: config.project,
-    address,
+    address: `${config.person}/${config.machine}/${HARNESS}`,
     account: config.account,
     robot,
     pubsub: usePubsub,
@@ -143,8 +142,6 @@ export async function startOrcaMailroom({
     everyMs: wakeEveryMs,
     fallback,
     gone: watch.gone,
-    address,
-    kick: () => mailroom.kick(),
     log,
     onError: mailroomOptions.onError ?? problemLines({ ...lines, what: 'waking chats failed' }),
   });

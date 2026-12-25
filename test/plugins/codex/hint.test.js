@@ -25,8 +25,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { spawnSync } from 'node:child_process';
 import { hintFor } from '../../../plugins/codex/scripts/hint.js';
-import { markRead } from '../../../core/notices.js';
-import { readAll } from '../../core/helpers/read-all.js';
+import { markRead, readInbox } from '../../../core/notices.js';
 import { removeFriend } from '../../../core/friends.js';
 import { scratch } from '../../core/helpers/procs.js';
 import { C, T0, MINUTE, HOUR } from '../../core/helpers/messages.js';
@@ -129,8 +128,8 @@ test('a notice for a name nobody set up is hinted in the fallback\'s home (defau
   assert.deepEqual(parsed(at('chat-fallback')), hintObject('heyfleet: 1 unread for main'));
   await w.take('chat-kx', 'kx');
   assert.deepEqual(parsed(at('chat-kx', NOW + 1000)), hintObject('heyfleet: 1 unread for kx'), 'though the fallback\'s chat was told before');
-  assert.deepEqual(readAll(w.ctx.store, { chat: 'chat-fallback', now: NOW + 2000 }), [], 'the fallback\'s chat no longer reads it');
-  assert.deepEqual(readAll(w.ctx.store, { chat: 'chat-kx', now: NOW + 2000 }).map((x) => x.messageId), [made.id]);
+  assert.deepEqual(readInbox(w.ctx.store, { chat: 'chat-fallback', now: NOW + 2000 }), [], 'the fallback\'s chat no longer reads it');
+  assert.deepEqual(readInbox(w.ctx.store, { chat: 'chat-kx', now: NOW + 2000 }).map((x) => x.messageId), [made.id]);
 });
 
 test('only kb/review held and no fallback chat: a notice for kb is hinted nowhere', async (t) => {
@@ -162,7 +161,7 @@ test('only current notices are hinted: not read, expired or from a removed frien
     },
     {
       name: 'read through inbox',
-      after: (store) => assert.equal(readAll(store, { chat: 'chat-zz', now: NOW }).length, 1, 'set-up: read'),
+      after: (store) => assert.equal(readInbox(store, { chat: 'chat-zz', now: NOW }).length, 1, 'set-up: read'),
       now: NOW,
     },
     { name: 'expired at its expiry', now: T0 + HOUR },
@@ -199,7 +198,7 @@ test('a notice read by the chat holding kb/home is not hinted to a chat that tak
   await w.take('chat-1', 'kb');
   await w.ctx.seed([{ n: 1, toBot: 'kb' }]);
   assert.deepEqual(parsed(w.hint(hookInput({ session: 'chat-1', transcriptPath: w.desktop }))), hintObject('heyfleet: 1 unread for kb'));
-  assert.equal(readAll(w.ctx.store, { chat: 'chat-1', now: NOW }).length, 1);
+  assert.equal(readInbox(w.ctx.store, { chat: 'chat-1', now: NOW }).length, 1);
   await w.take('chat-2', 'kb');
   assert.equal(w.hint(hookInput({ session: 'chat-2', transcriptPath: w.desktop })), '');
 });

@@ -28,7 +28,6 @@ import { idText } from '../../../core/friends.js';
 import { scratch, waitFor } from '../../core/helpers/procs.js';
 import { certs, MINUTE } from '../../core/helpers/messages.js';
 import { fakeGoogle } from '../../core/helpers/google.js';
-import { LAST_MAIL, CLOSE_INFO, closeWaits } from '../../core/helpers/answers.js';
 import {
   A, HOUR, notice, KB_ID, HELPER_ID, HOME_S, HELPER_S, FAST, TOKENS, WRAP,
   makeBotFolder, psOf, botHome, ownChat, fakeOrca, fakeOrcaBin, terminals, orcaStore, orcaDir,
@@ -90,10 +89,9 @@ test('a notice from Google for kb is mailed to kb\'s Home Chat through a termina
   assert.deepEqual(argv.slice(0, 4), ['orchestration', 'send', '--to', `bot:${KB_ID}`]);
   assert.ok(!argv.includes('--chat'), 'to the Home Chat: no --chat');
   const text = orcaBin.body();
-  assert.ok(text.startsWith(`[heyfleet notice — job ${m.idHex}, from `), text);
-  assert.ok(!text.includes(WRAP), 'a job carries job lines, not WRAP');
-  // 2026-12-25: closing line of Heyfleet stands below the sender's text.
-  assert.ok(text.endsWith(`\n${LAST_MAIL}\n${body}\n${closeWaits(m.idHex)}`), 'the exact body and closing line');
+  assert.ok(text.startsWith('[heyfleet notice — from '), text);
+  assert.ok(text.includes(WRAP), 'wrapped as outside information');
+  assert.ok(text.endsWith(body), 'the exact body');
 
   assert.equal(term.opened.length, 1, 'one terminal');
   assert.equal(term.opened[0].path, kb.path, 'opened in kb\'s folder');
@@ -136,13 +134,11 @@ test('a notice for information from Google is mailed to its bot\'s Home Chat too
   assert.equal(term.opened.length, 1, 'one mail');
   assert.deepEqual(orcaBin.argv().slice(0, 4), ['orchestration', 'send', '--to', `bot:${KB_ID}`]);
   const [head, ...rest] = orcaBin.body().split('\n');
-  assert.ok(head.startsWith(`[heyfleet notice — for information, id ${info.idHex}, from `), head);
+  assert.ok(head.startsWith('[heyfleet notice — from '), head);
   assert.deepEqual(rest, [
     'For your information: the sender expects nothing back, so do not answer. If you waited for this, go on with your work.',
     WRAP,
-    LAST_MAIL,
     'the build is done',
-    CLOSE_INFO,
   ]);
 });
 

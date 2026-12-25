@@ -36,8 +36,7 @@ import path from 'node:path';
 import { pathToFileURL } from 'node:url';
 import { execFile } from 'node:child_process';
 import { promisify } from 'node:util';
-import { claimAnnouncements, attemptCount } from '../../core/notices.js';
-import { readAll } from './helpers/read-all.js';
+import { claimAnnouncements, attemptCount, readInbox } from '../../core/notices.js';
 import { issueTicket } from '../../core/chats.js';
 import { Lease } from '../../core/lease.js';
 import { scratch, waitFor, sleep, repoRoot } from './helpers/procs.js';
@@ -865,7 +864,7 @@ test('a time-out (\'unknown\') keeps the claims and the hold and logs one line; 
   const q = sendRecorder(true);
   assert.deepEqual(await w.wake(q.send, { now: NOW + 2000, holdMs: BIG_HOLD }), [], 'held');
   assert.deepEqual(q.calls, []);
-  assert.deepEqual(readAll(w.store, { chat: 'chat-1', now: NOW + 3000 }).map((x) => x.body), ['the body of notice 1', 'notice 2 body']);
+  assert.deepEqual(readInbox(w.store, { chat: 'chat-1', now: NOW + 3000 }).map((x) => x.body), ['the body of notice 1', 'notice 2 body']);
 });
 
 test('a killed github session send (time-out) through copilotSend gives the unknown outcome and keeps the claim and the hold', async (t) => {
@@ -897,7 +896,7 @@ test('a definite failure for a notice for information gives its claim back, so t
       assert.equal(tried?.ok, false, 'it was tried');
       assert.equal(w.attempts(info.id, 'chat-1'), 1);
       assert.equal(w.sessionStart('chat-1', NOW + 1000).hint, hint);
-      assert.deepEqual(readAll(w.store, { chat: 'chat-1', now: NOW + 2000 }).map((n) => n.messageId), [info.id], 'unread for inbox either way');
+      assert.deepEqual(readInbox(w.store, { chat: 'chat-1', now: NOW + 2000 }).map((n) => n.messageId), [info.id], 'unread for inbox either way');
     });
   }
 });

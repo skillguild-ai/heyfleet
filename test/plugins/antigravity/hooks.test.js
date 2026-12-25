@@ -19,8 +19,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { spawn, spawnSync } from 'node:child_process';
 import { DatabaseSync } from 'node:sqlite';
-import { markRead } from '../../../core/notices.js';
-import { readAll } from '../../core/helpers/read-all.js';
+import { markRead, readInbox } from '../../../core/notices.js';
 import { removeFriend } from '../../../core/friends.js';
 import { scratch, sleep } from '../../core/helpers/procs.js';
 import { C, T0, MINUTE, HOUR } from '../../core/helpers/messages.js';
@@ -414,7 +413,7 @@ test('preInvocationFor hints only current unread, unexpired, from-friend notices
   const { preInvocationFor } = await loadPreInvocation();
   const cases = [
     { name: 'read via markRead', after: (store, made) => assert.equal(markRead(store, [made[1].id]), 1), now: NOW },
-    { name: 'read via readInbox', after: (store) => assert.equal(readAll(store, { chat: 'conv-zz', now: NOW }).length, 1), now: NOW },
+    { name: 'read via readInbox', after: (store) => assert.equal(readInbox(store, { chat: 'conv-zz', now: NOW }).length, 1), now: NOW },
     { name: 'expired at exact expires', now: T0 + HOUR },
     { name: 'sender removed', from: C, after: (store) => removeFriend(store, { peerId: C.id, now: T0 + 3 * MINUTE }), now: NOW },
   ];

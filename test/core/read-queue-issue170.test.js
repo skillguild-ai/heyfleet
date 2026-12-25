@@ -10,7 +10,6 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { claimAnnouncements, listUnread, markRead, readInbox } from '../../core/notices.js';
-import { readAll } from './helpers/read-all.js';
 import { removeFriend } from '../../core/friends.js';
 import { DEFER, enqueue } from '../../core/outbox.js';
 import { messageIdFor } from '../../core/publisher.js';
@@ -61,7 +60,7 @@ test('three notices of two friends are three reads, each to its own sender', T, 
   const w = await receiver(t, { friends: [B, C] });
   const list = [from(1), from(2, { from: C }), from(3)];
   await stored(w, ...list);
-  assert.equal(readAll(w.store, { chat: KB_HOME, now: LATER }).length, 3);
+  readInbox(w.store, { chat: KB_HOME, now: LATER });
   const byNotice = (a, b) => a.notice.localeCompare(b.notice);
   assert.deepEqual(queued(w.store).sort(byNotice), [rowFor(list[0]), rowFor(list[1], C), rowFor(list[2])].sort(byNotice));
 });
@@ -71,7 +70,7 @@ test('For information, no `read`: only the notice beside it that expects somethi
   const quiet = from(1, { wake: false });
   const asks = from(2);
   await stored(w, quiet, asks);
-  assert.equal(readAll(w.store, { chat: KB_HOME, now: LATER }).length, 2);
+  assert.equal(readInbox(w.store, { chat: KB_HOME, now: LATER }).length, 2);
   assert.equal(stateOf(w.store, quiet.idHex), 'read');
   assert.deepEqual(queued(w.store), [rowFor(asks)]);
 });
@@ -105,9 +104,8 @@ test('readInbox takes the time of the read from its clock', T, async (t) => {
 
 test('when the read cannot be queued, the notice stays unread and nothing is queued, for inbox and for markRead', T, async (t) => {
   const w = await receiver(t);
-  // The one that asks for a read is the older one: inbox gives that one first (2026-12-24).
-  const [m, quiet] = [from(1), from(2, { wake: false })];
-  await stored(w, m, quiet);
+  const [quiet, m] = [from(1, { wake: false }), from(2)];
+  await stored(w, quiet, m);
   failOnQueuedRead(w.store);
   assert.throws(() => readInbox(w.store, { chat: KB_HOME, now: LATER }), /lets no read be queued/);
   assert.throws(() => markRead(w.store, [quiet.idHex, m.idHex], { now: LATER }), /lets no read be queued/);

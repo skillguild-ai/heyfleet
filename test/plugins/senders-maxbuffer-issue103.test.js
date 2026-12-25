@@ -22,8 +22,7 @@ import assert from 'node:assert/strict';
 import path from 'node:path';
 import { execFile } from 'node:child_process';
 import { promisify } from 'node:util';
-import { attemptCount, claimAnnouncements, listUnread } from '../../core/notices.js';
-import { readAll } from '../core/helpers/read-all.js';
+import { attemptCount, claimAnnouncements, listUnread, readInbox } from '../../core/notices.js';
 import { scratch } from '../core/helpers/procs.js';
 import { T0, MINUTE } from '../core/helpers/messages.js';
 import {
@@ -351,7 +350,7 @@ test('Antigravity wakeDue keeps announced claims and unread notice when agentapi
   );
   assertOneLine(logs.lines, [secretWake, secretPassive]);
   assert.deepEqual(
-    readAll(ctx.store, { chat, now: NOW }).map((n) => n.messageId).sort(),
+    readInbox(ctx.store, { chat, now: NOW }).map((n) => n.messageId).sort(),
     [wakeNotice.id, passiveNotice.id].sort(),
     'notices still show at the next inbox call',
   );
@@ -411,7 +410,7 @@ test('Codex wakeDue keeps announced claims, wake hold, and unread notice when co
   );
   assertOneLine(logs.lines, [secretWake, secretPassive]);
   assert.deepEqual(
-    readAll(ctx.store, { chat, now: NOW }).map((n) => n.messageId).sort(),
+    readInbox(ctx.store, { chat, now: NOW }).map((n) => n.messageId).sort(),
     [wakeNotice.id, passiveNotice.id].sort(),
     'notices still show at the next inbox call',
   );
@@ -471,7 +470,7 @@ test('Copilot wakeDue keeps announced claims, wake hold, and unread notice when 
   );
   assertOneLine(logs.lines, [secretWake, secretPassive]);
   assert.deepEqual(
-    readAll(ctx.store, { chat, now: NOW }).map((n) => n.messageId).sort(),
+    readInbox(ctx.store, { chat, now: NOW }).map((n) => n.messageId).sort(),
     [wakeNotice.id, passiveNotice.id].sort(),
     'notices still show at the next inbox call',
   );

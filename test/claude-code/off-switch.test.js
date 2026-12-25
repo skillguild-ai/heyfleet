@@ -27,6 +27,7 @@ import {
 
 const T = { timeout: 20_000 };
 const PARENT = 80001;
+const SERVER = 81001;
 
 // A set-up home with a current notice; every store connection closed.
 async function offHome(t) {
@@ -80,7 +81,7 @@ for (const [name, variant] of OFF_ENVS) {
       const { input, output } = mcpStreams();
       const client = mcpClient(input, output, { timeoutMs: 5000 });
       const result = await runToolServer({
-        env: envOf(ctx.home, variant), home: ctx.home, input, output,
+        env: envOf(ctx.home, variant), home: ctx.home, input, output, parentPid: PARENT, serverPid: SERVER,
         pubsub, tokens: TOKENS, certs, mailroom: QUIET_MAILROOM,
       });
       try {
@@ -152,7 +153,7 @@ test('off: with a chat holding kb/home and a notice stored, no entry point hints
   const { promptHook, waiter, guardHook, chatIdentity, chatHook } = await plugin();
   const ctx = makeHome(t, { prefix: 'issue15-off-' });
   const db = holdStore(ctx);
-  const srv = await startServer(ctx);
+  const srv = await startServer(ctx, { parentPid: PARENT, serverPid: SERVER });
   await whoamiAs(ctx, srv, 'chat-1', 'kb');
   await db.put({ wake: true });
 
@@ -238,7 +239,7 @@ test('off: no entry point creates .heyfleet in a home that has none', T, async (
   const env = envOf(ctx.home, { CLAUDE_CODE_ENTRYPOINT: 'orca', ORCA_AGENT_SESSION_ID: 'x' });
   const { input, output } = mcpStreams();
   const client = mcpClient(input, output, { timeoutMs: 5000 });
-  const result = await runToolServer({ env, home: ctx.home, input, output, pubsub: fakeGoogle().client('x'), tokens: TOKENS, certs, mailroom: QUIET_MAILROOM });
+  const result = await runToolServer({ env, home: ctx.home, input, output, parentPid: PARENT, serverPid: SERVER, pubsub: fakeGoogle().client('x'), tokens: TOKENS, certs, mailroom: QUIET_MAILROOM });
   await client.initialize();
   client.end();
   await within(result.closed, 5000, 'closed');

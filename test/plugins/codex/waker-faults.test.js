@@ -33,8 +33,7 @@ import { wakeDue, wakeHold, codexQueue } from '../../../plugins/codex/scripts/wa
 import { hintFor } from '../../../plugins/codex/scripts/hint.js';
 import { openStore } from '../../../core/store.js';
 import { Lease } from '../../../core/lease.js';
-import { attemptCount } from '../../../core/notices.js';
-import { readAll } from '../../core/helpers/read-all.js';
+import { attemptCount, readInbox } from '../../../core/notices.js';
 import { scratch, waitFor } from '../../core/helpers/procs.js';
 import { T0, MINUTE } from '../../core/helpers/messages.js';
 import { codexStore, transcript, hookInput, setIdentity, queueRecorder } from './helpers.js';
@@ -254,7 +253,7 @@ test('a notice for information and another one after lease takeover before queue
   assert.deepEqual([other, info].map((m) => w.attempts(m.id, 'chat-a')), [1, 1], 'both attempts stay');
   assert.notEqual(wakeHold(w.store, 'chat-a'), null, 'the hold stays');
   assert.equal(w.hint('chat-a', NOW + 1000), '', 'both notices were claimed: prompt hint returns empty string');
-  const inbox = readAll(w.store, { chat: 'chat-a', now: NOW + 1000 });
+  const inbox = readInbox(w.store, { chat: 'chat-a', now: NOW + 1000 });
   assert.deepEqual(
     inbox.map((m) => m.body).sort(),
     ['info secret body', 'other secret body'],

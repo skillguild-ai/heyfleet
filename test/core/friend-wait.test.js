@@ -179,8 +179,7 @@ function assertAddedListLine(line, { address, code, account }) {
 }
 
 function assertFriendsAddAddedText(text, { address, account }) {
-  assert.equal(text.split('\n')[0], friendsAddAddedText({ address, account }));
-  assert.ok(text.includes('heyfleet allow'), `names heyfleet allow: ${text}`);
+  assert.equal(text, friendsAddAddedText({ address, account }));
 }
 
 function assertMissingNameToRefusal(out, label = '') {
@@ -500,8 +499,7 @@ test('req 4 contrast: friends add with status friend, already-friends, queued, a
     holder(ctx);
     const out = await ctx.tools.friends({ action: 'add', code: codeOf(C) });
     assert.equal(out.status, 'friend');
-    assert.equal(out.text.split('\n')[0], `friends with owner/mac-c/orca now; their card names account ${ACCOUNT_C}`);
-    assert.ok(out.text.includes('heyfleet allow'), out.text);
+    assert.equal(out.text, `friends with owner/mac-c/orca now; their card names account ${ACCOUNT_C}`);
     assert.equal(isFriend(ctx.store, C.id), true);
   }
 
@@ -520,8 +518,7 @@ test('req 4 contrast: friends add with status friend, already-friends, queued, a
     putCard(ctx.store, C);
     const out = await ctx.tools.friends({ action: 'add', code: codeOf(C) });
     assert.equal(out.status, 'queued');
-    assert.equal(out.text.split('\n')[0], `queued: the mailroom adds owner/mac-c/orca when it runs; their card names account ${ACCOUNT_C}`);
-    assert.ok(out.text.includes('heyfleet allow'), out.text);
+    assert.equal(out.text, `queued: the mailroom adds owner/mac-c/orca when it runs; their card names account ${ACCOUNT_C}`);
   }
 
   // waiting-for-card
@@ -529,8 +526,7 @@ test('req 4 contrast: friends add with status friend, already-friends, queued, a
     const ctx = home(t);
     const out = await ctx.tools.friends({ action: 'add', code: codeOf(E) });
     assert.equal(out.status, 'waiting-for-card');
-    assert.equal(out.text.split('\n')[0], 'kept: no card with this code has arrived yet; the hello goes out when it does');
-    assert.ok(out.text.includes('heyfleet allow'), out.text);
+    assert.equal(out.text, 'kept: no card with this code has arrived yet; the hello goes out when it does');
   }
 });
 

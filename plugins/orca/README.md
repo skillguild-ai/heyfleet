@@ -1,8 +1,8 @@
 # Heyfleet for Orca
 
-Each app is good at something of its own; with this plugin, your Orca bots can send a job directly to your agent in the app that fits. For example, a bot sends a job for the browser or Computer Use of the ChatGPT desktop app to your Codex chat, and gets the result back when it is done.
+Each app is good at something of its own; with this plugin, your Orca bots can send a job to your agent in the app that fits. For example, a bot points your Codex chat to an issue with a job for the browser or Computer Use of the ChatGPT desktop app, and gets a notice back when it is done.
 
-A message can hold the whole job; a link is welcome, not needed. See the main [README](https://github.com/skillguild-ai/heyfleet/blob/main/README.md#everyday-use) on jobs and permission in advance. Between themselves, Orca bots write with Orca's own mail: `orca orchestration send --to bot:<name>`. Orca offers this for a bot on a paired computer too.
+Between themselves, Orca bots write with Orca's own mail: `orca orchestration send --to bot:<name>`. Orca offers this for a bot on a paired computer too.
 
 It has been tried with Orca bots that run on Claude. Bots that run on Codex have not been tried. It needs Orca 1.4.300 or newer.
 
@@ -33,7 +33,7 @@ Of the part "Install the plugin" below, leave out steps 1 to 3: you have the plu
 
 ## Install the plugin
 
-Set Orca up first, once: [Add another app](https://github.com/skillguild-ai/heyfleet/blob/main/README.md#add-another-app). Give a real bot as the name that receives notices that match no one. Leave Orca open.
+Set Orca up first, once: [Add another app](../../README.md#add-another-app). Give a real bot as the name that receives notices that match no one. Leave Orca open.
 
 1. Ask Orca to install the plugin:
 
@@ -62,7 +62,7 @@ orca plugin uninstall local.heyfleet
 
 ### Give the tools to your bots
 
-Do this for each bot that should send notices or get jobs. A bot without the tools cannot record a yes or say how a job ended. Put the bot's folder name in place of `YOUR_BOT`:
+Do this for each bot that should send notices or read its inbox. Put the bot's folder name in place of `YOUR_BOT`:
 
 ```sh
 orca bot tools add "$(cat ~/.heyfleet/orca/node-path) $(npm root -g)/@skillguild/heyfleet/plugins/orca/bin/server.js" --bot YOUR_BOT --name heyfleet-orca
@@ -82,7 +82,7 @@ In your bot's Home Chat, write:
 
 Give no name here: a bot's name is its folder name, and another name is refused. The tool gives the bot an address such as `sam/macbook/orca/YOUR_BOT/home`. If you do not see it, ask for it.
 
-- **Send:** "Send a Heyfleet notice to sam/macbook/codex/shop, for information only: the build is ready." Put the real address of your other chat there.
+- **Send:** "Send a Heyfleet notice to sam/macbook/codex/shop: the build is ready." Put the real address of your other chat there.
 - **Read:** "Read your Heyfleet inbox."
 - **Friends:** Two apps must be friends before they can write to each other. On one machine, run `heyfleet connect` in the terminal.
 
@@ -95,7 +95,7 @@ The Heyfleet item in Orca's status bar says what is going on. Point at it to rea
 | It shows | What it means |
 |---|---|
 | `Heyfleet` | All is well. The tooltip says how many notices came in today. |
-| `From Codex`, or another app | A notice for Orca from that app came in less than a minute ago. The text of the notice is never shown there. |
+| `From Codex`, or another app | A notice from that app came in less than a minute ago. The text of the notice is never shown there. |
 | `Set up Heyfleet` | Orca is not set up for Heyfleet yet. Do what [Install the plugin](#install-the-plugin) says first, or, for a plugin from Orca's directory, the first part of this page. The item changes about a minute later. |
 | `Heyfleet problem` | No notices come in: Heyfleet does not run, or it cannot reach Google. Run `heyfleet doctor --harness orca`; it says what to do. If it finds nothing, quit Orca and open it again. The item goes back by itself, about two minutes after the problem ends at the latest. |
 | `Google login` | The Google login of `gcloud` ran out. Run `gcloud auth login`. The item goes back about a minute later. |
@@ -129,15 +129,13 @@ npm install -g @skillguild/heyfleet
 orca plugin update local.heyfleet
 ```
 
-If your plugin came from Orca's directory, the second command is `orca plugin update skillguild-ai.heyfleet`. Orca can also update that one by itself; the npm package it cannot. Plugin and command should have the same version: compare `orca plugin list` with `npm ls -g @skillguild/heyfleet`, and update the older one. In a trial on 2026-12-23, with a stand-in for Google, the versions 0.3.0, 0.4.0 and 0.5.1 worked together in every mix; but with 0.3.0 on one side, nobody is told whether a notice was read. From 0.6.0 on, both must be 0.6.0 or newer: an older one drops the results of jobs and refuses long texts.
+If your plugin came from Orca's directory, the second command is `orca plugin update skillguild-ai.heyfleet`. Orca can also update that one by itself; the npm package it cannot. Plugin and command should have the same version: compare `orca plugin list` with `npm ls -g @skillguild/heyfleet`, and update the older one. In a trial on 2026-12-23, with a stand-in for Google, the versions 0.3.0, 0.4.0 and 0.5.1 worked together in every mix; but with 0.3.0 on one side, nobody is told whether a notice was read.
 
 If Orca asks for approval, run the command that it shows. Then copy the skill to each bot again:
 
 ```sh
 cp "$(npm root -g)/@skillguild/heyfleet/plugins/orca/skills/heyfleet/SKILL.md" ~/.orca/bots/YOUR_BOT/skills/heyfleet/
 ```
-
-Then quit Orca and open it again.
 
 Do not use `orca plugin restart local.heyfleet`: it stops the plugin and leaves it off. To bring it back, switch it off and on in Orca under **Settings > Plugins**, or quit Orca and open it again.
 
@@ -163,7 +161,7 @@ Leave Orca installed and open until this is done: the commands need it.
 
    If it came from Orca's directory, the name is `skillguild-ai.heyfleet`.
 
-Your keys and your notices stay on this computer. To delete them too, see [Remove everything](https://github.com/skillguild-ai/heyfleet/blob/main/README.md#remove-everything).
+Your keys and your notices stay on this computer. To delete them too, see [Remove everything](../../README.md#remove-everything).
 
 ## What it stores and sends
 

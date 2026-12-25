@@ -73,17 +73,6 @@ function pathProblem(folder, id) {
 // The name that Orca gives a contribution in a release entry, by its kind.
 const CONTRIBUTION_NAME = { statusBarItems: (item) => item.text };
 
-// Why the newest entry is not compared with the manifest, or null when it is.
-// Only an entry with the version of the manifest is. Orca's directory shows the
-// newest version tag by itself (seen on 2026-12-23), so the file gets no entry for
-// each release, and an older newest entry is the usual case and no fault.
-function whyNotCompared(catalog, manifest) {
-  const version = listOf(listOf(catalog?.plugins)[0]?.releases)[0]?.version;
-  if (version === manifest.version) return null;
-  return `nothing compared: the newest entry of the catalog is ${show(version)} and the manifest is ${show(manifest.version)}; `
-    + 'the file needs no entry for each release, because Orca\'s directory shows the newest version tag by itself';
-}
-
 // Everything that is wrong with a catalog, as a list of texts. The newest entry
 // must fit the manifest when both have the same version. An older one is not
 // compared: an entry names a commit, so it can only be written after that commit
@@ -137,7 +126,7 @@ function catalogProblems(catalog, manifest, newestAllowed) {
   });
 
   const [newest] = releases;
-  if (!newest || whyNotCompared(catalog, manifest)) return problems;
+  if (!newest || newest.version !== manifest.version) return problems;
   mustBe('newest release: execution', newest.execution, manifest.execution);
   mustBe('newest release: minimumOrca', newest.minimumOrca, manifest.engines.orca.replace(/^>=\s*/, ''));
   mustBe('newest release: name', newest.name, manifest.name);
@@ -309,14 +298,6 @@ describe('the check of the catalog finds what is broken', () => {
     assert.ok(problems.some((problem) => problem.includes('0.10.0 stands after the older 0.9.0')), problems.join('\n') || 'nothing found');
   });
 
-  test('it says why it compared nothing, and only then', () => {
-    const { catalog, manifest } = sample();
-    const why = whyNotCompared(catalog, manifest);
-    for (const part of ['nothing compared', '"0.10.0"', '"0.10.1"']) assert.ok(why?.includes(part), `${part}: ${why}`);
-    catalog.plugins[0].releases[0].version = manifest.version;
-    assert.equal(whyNotCompared(catalog, manifest), null);
-  });
-
   test('a catalog that is no object, or has no parts, gives problems and no crash', () => {
     const { manifest } = sample();
     for (const broken of [null, [], 'x', {}, { plugins: {} }, { plugins: [null] }, { plugins: [{ releases: [null] }] }]) {
@@ -328,15 +309,6 @@ describe('the check of the catalog finds what is broken', () => {
 describe(`${CATALOG} of this repository`, () => {
   test('it lists the Orca plugin, and its releases have nothing wrong', () => {
     assert.deepEqual(catalogProblems(readCatalog(), realManifest, packageVersion), []);
-  });
-
-  // Skipped with the reason when there is nothing to compare: the test above is
-  // green then too, and would not say so (2026-12-24).
-  test('its newest release fits the manifest of the same version', (t) => {
-    const catalog = readCatalog();
-    const why = whyNotCompared(catalog, realManifest);
-    if (why) return t.skip(why);
-    assert.deepEqual(catalogProblems(catalog, realManifest, packageVersion), []);
   });
 });
 

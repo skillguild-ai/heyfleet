@@ -29,6 +29,8 @@ import {
 
 const P1 = 70001; // chat 1's Claude Code process
 const P2 = 70002; // chat 2's
+const S1 = 71001; // tool server pids
+const S2 = 71002;
 const W1 = 72001; // waiter pids
 const W2 = 72002;
 const W3 = 72003;
@@ -46,7 +48,7 @@ function liveness() {
 async function chatWithIdentity(t, { bot = 'kb' } = {}) {
   const ctx = makeHome(t);
   const db = holdStore(ctx);
-  const srv = await startServer(ctx);
+  const srv = await startServer(ctx, { parentPid: P1, serverPid: S1 });
   await whoamiAs(ctx, srv, 'chat-1', bot);
   return { ctx, db, srv, env: envOf(ctx.home, ON_ENV) };
 }
@@ -150,7 +152,7 @@ test('a notice the waiter claimed just before the session stops gets no hint, st
 
   // The chat comes back (same session id) in a new process with a new tool
   // server; its identity is the session's, so it needs no second whoami.
-  const again = await startServer(ctx);
+  const again = await startServer(ctx, { parentPid: P2, serverPid: S2 });
   const hint = await promptHook({ env, home: ctx.home, input: promptInput('chat-1'), parentPid: P2, isAlive: live.isAlive });
   assert.equal(hint, '', 'no hint in that chat');
   assert.equal(db.stateOf(id), 'unread', 'it stays unread');
@@ -383,7 +385,7 @@ test('waiter: resolves { code: 0, stderr: "" } at once with no session_id, or wh
 test('runToolServer when on gives the four core tools and resolves closed when input ends', T, async (t) => {
   const ctx = makeHome(t);
   holdStore(ctx);
-  const srv = await startServer(ctx);
+  const srv = await startServer(ctx, { parentPid: P1, serverPid: S1 });
   assert.equal(srv.result.on, true);
   const tools = (await srv.client.request('tools/list')).result.tools;
   assert.deepEqual(tools.map((x) => x.name).sort(), ['friends', 'inbox', 'send', 'whoami']);
@@ -398,7 +400,7 @@ test('runToolServer: a whoami that names a bot without the hook\'s ticket sets n
   const ctx = makeHome(t);
   const db = holdStore(ctx);
   const env = envOf(ctx.home, ON_ENV);
-  const srv = await startServer(ctx);
+  const srv = await startServer(ctx, { parentPid: P1, serverPid: S1 });
   const text = textOf(await srv.client.call('whoami', { bot: 'kb' }));
   assert.match(text, /no identity/i, text);
   await db.put({ wake: true });
@@ -415,7 +417,7 @@ test('runToolServer: a whoami that names a bot without the hook\'s ticket sets n
 test('runToolServer when on but not set up: four tools, each call says to run setup, nothing is created', T, async (t) => {
   const { chatIdentity } = await plugin();
   const bare = emptyHome(t);
-  const srv = await startServer(bare);
+  const srv = await startServer(bare, { parentPid: P1, serverPid: S1 });
   assert.equal(srv.result.on, true);
   const tools = (await srv.client.request('tools/list')).result.tools;
   assert.deepEqual(tools.map((x) => x.name).sort(), ['friends', 'inbox', 'send', 'whoami']);

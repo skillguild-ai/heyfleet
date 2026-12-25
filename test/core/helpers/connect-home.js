@@ -25,7 +25,6 @@ import { readCard, storeCard } from '../../../core/directory.js';
 import { world, identityFromFile, sink } from './setup-fakes.js';
 import { fakeGoogle } from './google.js';
 import { certs, makeToken } from './messages.js';
-import { inboxAll } from './read-all.js';
 
 const DAY = 86_400_000;
 const HOUR = 3_600_000;
@@ -309,7 +308,7 @@ export function connectHome(t) {
     const chat = `chat-of-${h}`;
     const named = await reader.whoami({ name: 'main' }, { chat });
     assert.ok(['set', 'same'].includes(named.status), named.text);
-    return (await inboxAll(reader, { chat })).notices; // one in each answer since 2026-12-24
+    return (await reader.inbox({}, { chat })).notices;
   }
 
   async function readsNotice(h, body, fromAddress) {

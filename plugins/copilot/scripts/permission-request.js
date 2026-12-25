@@ -5,8 +5,8 @@
 // inbox, and nothing else: friends keeps Copilot's approval (adding a friend
 // is the owner's act), as do other servers and near names (exact match only).
 //
-// The tool's name is checked first, then the gate (gate.js hookOn). It opens
-// no store. Anything else, or off: {}. The script always exits 0.
+// The gate (gate.js hookOn) comes first. It opens no store. Anything else,
+// or off: {}. The script always exits 0.
 
 import os from 'node:os';
 import { hookOn } from './gate.js';

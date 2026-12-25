@@ -20,8 +20,7 @@ import path from 'node:path';
 import { openStore } from '../../../core/store.js';
 import { Lease } from '../../../core/lease.js';
 import { enqueue, DEFER, inCommit } from '../../../core/outbox.js';
-import { attemptCount } from '../../../core/notices.js';
-import { readAll } from '../../core/helpers/read-all.js';
+import { attemptCount, readInbox } from '../../../core/notices.js';
 import { open } from '../../../core/seal.js';
 import { decodeSigned } from '../../../core/wire.js';
 import { scratch, sleep, waitFor } from '../../core/helpers/procs.js';
@@ -634,7 +633,7 @@ test('real child stopped by SIGTERM (code: null, signal: SIGTERM, killed: false)
       'PreInvocation at invocationNum 0 must NOT double-hint',
     );
     assert.deepEqual(
-      readAll(w.ctx.store, { chat: 'conv-1', now: NOW + 200 }).map((x) => x.messageId),
+      readInbox(w.ctx.store, { chat: 'conv-1', now: NOW + 200 }).map((x) => x.messageId),
       [m1.id],
       'notice stays unread for inbox',
     );

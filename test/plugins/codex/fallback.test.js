@@ -17,7 +17,7 @@ import { wakeDue, startWaker } from '../../../plugins/codex/scripts/waker.js';
 import { hintFor } from '../../../plugins/codex/scripts/hint.js';
 import { startCodexToolServer } from '../../../plugins/codex/scripts/server.js';
 import { openStore } from '../../../core/store.js';
-import { readAll } from '../../core/helpers/read-all.js';
+import { readInbox } from '../../../core/notices.js';
 import { Lease } from '../../../core/lease.js';
 import { scratch, waitFor, sleep } from '../../core/helpers/procs.js';
 import { certs, T0, MINUTE } from '../../core/helpers/messages.js';
@@ -250,8 +250,8 @@ test('Codex: fallback "triage" in config.json routes hint, wake, and inbox to tr
     assert.equal(hint('chat-triage'), '');
     assert.equal(hint('chat-ops'), '');
     assert.deepEqual(JSON.parse(hint('chat-intake')), hintObject(unreadLine(2, 'intake')));
-    // One in each answer since 2026-12-24, the oldest first.
-    for (const body of ['BODY-intake-wake', 'BODY-intake-info']) assert.ok((await inbox('chat-intake')).includes(body), 'intake/home reads it');
+    const read = await inbox('chat-intake');
+    for (const body of ['BODY-intake-wake', 'BODY-intake-info']) assert.ok(read.includes(body), 'intake/home reads it');
     assert.equal(q.calls.length, 3);
   } finally {
     intruder.release();
@@ -298,8 +298,8 @@ test('wakeDue mid-round fallback change during chat-alpha queue: wakes chat-alph
     { bot: 'triage', chat: 'chat-triage', ok: true },
   ]);
   assert.ok(calls[1][1].startsWith(unreadLine(1, 'triage')), calls[1][1]);
-  assert.deepEqual(readAll(ctx.store, { chat: 'chat-ops', fallback: 'triage', now: NOW }), []);
-  assert.deepEqual(readAll(ctx.store, { chat: 'chat-triage', fallback: 'triage', now: NOW }).map((n) => n.body), ['for unknown kx']);
+  assert.deepEqual(readInbox(ctx.store, { chat: 'chat-ops', fallback: 'triage', now: NOW }), []);
+  assert.deepEqual(readInbox(ctx.store, { chat: 'chat-triage', fallback: 'triage', now: NOW }).map((n) => n.body), ['for unknown kx']);
 });
 
 // Within one chat's selection transaction, the fallback

@@ -342,7 +342,6 @@ test('an inbox call from the woken chat ends its hold; an inbox from another cha
 
   await w.callText('chat-1', 'inbox');
   assert.equal(wakeHold(w.ctx.store, 'chat-1'), null, 'its own inbox ends it');
-  await w.callText('chat-1', 'inbox'); // the second of the two: one in each answer (2026-12-24)
   await w.ctx.seed([{ n: 3, toBot: 'kb', wake: true }], { now: Date.now() });
   assert.deepEqual(await wake(), [{ bot: 'kb', chat: 'chat-1', ok: true }], 'a fresh notice wakes at once');
   assert.ok(q.calls[1][1].startsWith(unreadLine(1, 'kb')), q.calls[1][1]);

@@ -27,11 +27,7 @@ export const bytes = (x, len = x.length) => Buffer.concat([u32(len), Buffer.from
 // str(s): a JS string as UTF-8, or raw bytes as they are (for invalid UTF-8).
 export const str = (s) => bytes(typeof s === 'string' ? Buffer.from(s, 'utf8') : Buffer.from(s));
 
-export const KIND = { card: 1, hello: 2, accept: 3, rotate: 4, notice: 5, read: 6, end: 7 };
-
-// The words of an end's two bytes. 0 of the start: no yes is recorded.
-export const OUTCOME = { done: 1, refused: 2, failed: 3 };
-export const START = { waits: 0, advance: 1, yes: 2 };
+export const KIND = { card: 1, hello: 2, accept: 3, rotate: 4, notice: 5, read: 6 };
 
 export const MAGIC = 'heyfleet/1';
 
@@ -52,10 +48,6 @@ export function payloadFields(kind, p) {
     case 'read':
       // bytes(16): the id of the notice that was read, and nothing else.
       return [bytes(p.notice)];
-    case 'end':
-      // bytes(16): the id of the job's notice; u8 outcome; u8 start; u64 since when
-      // the sender was allowed, or when the yes was recorded, 0 with start 0; str result.
-      return [bytes(p.notice), u8(OUTCOME[p.outcome]), u8(START[p.start]), u64(p.startAt), str(p.result)];
     default:
       throw new Error(`unknown kind ${kind}`);
   }
@@ -105,7 +97,6 @@ const PAYLOAD_BYTES = {
   rotate: ['card', 'ed25519', 'mldsa'],
   notice: [],
   read: ['notice'],
-  end: ['notice'],
 };
 
 const unhex = (s) => new Uint8Array(Buffer.from(s, 'hex'));

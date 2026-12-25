@@ -25,7 +25,6 @@ import {
   makeMessage, notice, setup, befriend, addOnly, storeCardOf,
   messageRows, pendingRows, fakePubSub, fakeTime, acks,
 } from './helpers/messages.js';
-import { inboxAll } from './helpers/read-all.js';
 import { cardKeys, codeOf, idText, putCard } from './helpers/peers.js';
 
 const FORMAT = { code: 'HEYFLEET_FORMAT' };
@@ -76,7 +75,7 @@ const LABEL_TEXT = /verified by Google|heyfleet report|x@example\.com/;
 // ------------------------------------------------------------ encodeSigned, decodeSigned
 
 const fx = JSON.parse(readFileSync(new URL('./fixtures/encoding-fixtures.json', import.meta.url), 'utf8')).messages;
-const KINDS = ['card', 'hello', 'accept', 'rotate', 'notice', 'read', 'end'];
+const KINDS = ['card', 'hello', 'accept', 'rotate', 'notice', 'read'];
 const withLabel = (kind, account) => ({ ...toMessage(structuredClone(fx[kind].input)), account });
 
 test('the longest label of these tests has 320 characters', () => {
@@ -165,13 +164,11 @@ const receiveBatch = (ctx, ps, batch, extra = {}) =>
 const accountSeen = (store) =>
   store.db.prepare('SELECT account_last_seen AS seen FROM friends WHERE id = ?').get(B_ID)?.seen ?? null;
 
-// What the inbox action answers to the chat that holds kb/home on A, one answer
-// for each message (2026-12-24), below each other.
+// What the inbox action answers to the chat that holds kb/home on A.
 async function inboxText(store) {
   assert.equal(setChat(store, { chat: CHAT, bot: 'kb', name: 'home', now: NOW }).status, 'set', 'set-up: the chat holds kb/home');
   const tools = createTools({ store, identity: A, address: ADDRESS.get(A), account: ACCOUNT_A, clock: () => NOW });
-  const { texts, last } = await inboxAll(tools, { chat: CHAT });
-  return [...texts, last.text].join('\n');
+  return (await tools.inbox({}, { chat: CHAT })).text;
 }
 
 // One letter refused `format`: acknowledged, not kept, and none of its label

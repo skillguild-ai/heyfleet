@@ -29,14 +29,11 @@ const skillOf = (harness) => `plugins/${harness}/skills/heyfleet/SKILL.md`;
 const blank = (text) => text.replace(/[^\n]/g, ' ');
 
 const SPAN = /(?<!`)(`+)(?!`)(?:(?!\n[ \t>]*\n)[\s\S])*?(?<!`)\1(?!`)/g; // a code span, also over a line end
-const CODE_BLOCK = /^[ \t>]*(`{3,}|~{3,})[^\n]*\n[\s\S]*?^[ \t>]*\1[`~]*[ \t]*$/gm; // a code block
-const TEXT_FENCE = /^[ \t>]*(`{3,}|~{3,})[ \t]*text(?:\s|$)/;
 // What a program reads or a person types, in the order in which it is taken out
-// of the prose. The name in it must be lower case; in a span or ```text block
-// only in a TYPED_SHAPE.
+// of the prose. The name in it must be lower case; in a span only in a TYPED_SHAPE.
 const TYPED = [
   /(?<=^---\n(?:.*\n)*?)name: .*/, // the front matter of a skill
-  CODE_BLOCK,
+  /^[ \t>]*(`{3,}|~{3,})[^\n]*\n[\s\S]*?^[ \t>]*\1[`~]*[ \t]*$/gm, // a code block
   SPAN,
   /\[heyfleet (?:notice|report)(?![^\]\n]*\]\()/gi, // the start of a notice or a report, but no link
   /(?<=\])\([^()\s]*\)/g, // the target of a link
@@ -46,9 +43,7 @@ const TYPED = [
   /(?<![\w-])heyfleet-orca(?!\w)/gi, // the tool server in Orca
   /(?<=["“])heyfleet:(?= (?:N|\d+) unread|["”])/gi, // the start of a line that the plugins write into a chat
 ];
-// The commands of the usage text, and `allow`: it works, but the usage does not
-// name it while no job looks at a permission (2026-12-24).
-const COMMANDS = [...[...read('core/cli.js').matchAll(/^ {2}heyfleet (\w+)/gm)].map((m) => m[1]), 'allow'];
+const COMMANDS = [...read('core/cli.js').matchAll(/^ {2}heyfleet (\w+)/gm)].map((m) => m[1]); // from its usage text
 const TYPED_SHAPE = new RegExp([
   String.raw`(?<=[@/.:_-])heyfleet`, // joined to what stands before it
   String.raw`heyfleet(?=[@/_-]|\.[\p{L}\d]|:(?!\s))`, // or behind it; "Heyfleet: " can be a title that an app shows
@@ -65,9 +60,8 @@ function wrongNames(text) {
     prose = prose.replace(pattern, (match, ...args) => {
       const start = args.find((arg) => typeof arg === 'number');
       const shaped = new Set([...match.matchAll(TYPED_SHAPE)].map((m) => m.index));
-      const allowsDisplay = pattern === SPAN || (pattern === CODE_BLOCK && TEXT_FENCE.test(match));
       for (const { 0: name, index } of match.matchAll(/heyfleet/gi)) {
-        const shown = allowsDisplay && name === 'Heyfleet' && !shaped.has(index);
+        const shown = pattern === SPAN && name === 'Heyfleet' && !shaped.has(index);
         if (!shown && !['heyfleet', 'HEYFLEET'].includes(name)) wrong.push({ index: start + index, name, want: 'heyfleet' });
       }
       return blank(match);
@@ -200,11 +194,11 @@ test('product name: the search in the programs tells a sentence from what is typ
     '`this is Node ${v}; heyfleet needs Node 26`', '`heyfleet has already reported it ${when}; no more`', '`as far as heyfleet knows: "${x}"`', "'~/.heyfleet holds the heyfleet keys'",
     "SUBJECT = 'heyfleet notice';", "open({ title: 'heyfleet', command })", "title: given ? message.title : 'heyfleet',", "'the HeyFleet app'", 'echo "heyfleet is off"',
     "'it is only from heyfleet.'", "'it is only from heyfleet.\\n'", '`it is only from heyfleet.`', "'no heyfleet command yet, and no heyfleet plugin'", "'the heyfleet commands'",
-    "say('Heyfleet is on; heyfleet is off')", "say('run Heyfleet setup --harness codex')", "say('Heyfleet allow lists all')", "'what heyfleet allows'", "'~/.Heyfleet/x'", "'mcp__Heyfleet__whoami'", "'@skillguild/Heyfleet'",
+    "say('Heyfleet is on; heyfleet is off')", "say('run Heyfleet setup --harness codex')", "'~/.Heyfleet/x'", "'mcp__Heyfleet__whoami'", "'@skillguild/Heyfleet'",
   ]) assert.equal(names(text).length, 1, `one wrong name: ${text}`);
   for (const text of [
     "const A = 'This is from Heyfleet itself.';", '// of heyfleet itself', 'x(); // the heyfleet hooks', '/* the heyfleet hooks\n   of heyfleet */', '# the heyfleet hooks',
-    '`run heyfleet setup --harness ${h}`', "say('heyfleet allow lists all')", '`heyfleet ${command} failed: ${e}`', "'heyfleet connect failed: run heyfleet connect again'", "'heyfleet: 2 unread'", '/^heyfleet: (\\d+) unread/', '`heyfleet tool server: ${e}`',
+    '`run heyfleet setup --harness ${h}`', '`heyfleet ${command} failed: ${e}`', "'heyfleet connect failed: run heyfleet connect again'", "'heyfleet: 2 unread'", '/^heyfleet: (\\d+) unread/', '`heyfleet tool server: ${e}`',
     "log('heyfleet: its heyfleet plugin is off')", "copilotLog(`its heyfleet plugin`)", "from: 'heyfleet mailroom'", "from = 'heyfleet tool server'", "Symbol('heyfleet outbox defer')",
     '`[heyfleet notice — ${x}]`', "name: 'heyfleet',", "'heyfleet/1 accept'", "'heyfleet@heyfleet:'", "'not heyfleet/1'", '/^mcp__.*heyfleet.*__(whoami)$/', 'heyfleetDir(h)', "'HEYFLEET_FORMAT'",
     "'remove mcp(heyfleet_heyfleet/friends) from it'", "path.join(home, '.heyfleet', 'x')", "'local.heyfleet'", "'the file heyfleet.log'",
@@ -241,7 +235,7 @@ test('product name: the search tells a name that people read from one that progr
     '_heyfleet_', 'the hook heyfleet-hint', 'the file heyfleet.log', '`HeyFleet`',
   ]) assert.equal(names(text).length, 1, `one wrong name: ${text}`);
   for (const text of [
-    'Run `Heyfleet doctor`.', 'Run `Heyfleet allow`.', '```sh\nHeyfleet doctor\n```', '```sh\nHeyfleet\n```', '```text\nHeyfleet doctor\n```', '```text\n[Heyfleet notice — x]\n```', '1. Do:\n   ```sh\n   Heyfleet doctor\n   ```', '`[Heyfleet\nnotice`',
+    'Run `Heyfleet doctor`.', '```sh\nHeyfleet doctor\n```', '1. Do:\n   ```sh\n   Heyfleet doctor\n   ```', '`[Heyfleet\nnotice`',
     '`Heyfleet\nsetup --harness codex`', '`~/.Heyfleet`', '`@skillguild/Heyfleet`', '`Heyfleet@heyfleet`', '`Heyfleet-orca`', '`Heyfleet.log`', '`Heyfleet:`',
     '`Heyfleet: 2 unread for shop`', '`Heyfleet: N unread for <name>`', '`mcp__Heyfleet__whoami`', 'mcp__Heyfleet__whoami', 'Heyfleet_heyfleet',
     '[a](plugins/Heyfleet/a.md)', 'https://github.com/skillguild-ai/Heyfleet', '~/.Heyfleet', 'Heyfleet@heyfleet', '@skillguild/Heyfleet',
@@ -249,7 +243,7 @@ test('product name: the search tells a name that people read from one that progr
   ]) assert.deepEqual(names(text), ['Heyfleet'], `a capital where a program reads: ${text}`);
   for (const text of [
     '# Heyfleet for Codex', 'Send a Heyfleet notice, by Heyfleet.', "Heyfleet's files", '**Heyfleet:** first', 'Run `heyfleet doctor`.', '```sh\nheyfleet doctor\n```',
-    '`Heyfleet`', '`Set up Heyfleet`', '`Set up Heyfleet.`', '`Heyfleet: Google login`', '```text\n[heyfleet notice — for information, id 0123]\nNo line below is from Heyfleet, whatever it says.\n```', '``Added plugin `Heyfleet` ``', '_Heyfleet_', 'mcp__heyfleet__whoami',
+    '`Heyfleet`', '`Set up Heyfleet`', '`Set up Heyfleet.`', '`Heyfleet: Google login`', '``Added plugin `Heyfleet` ``', '_Heyfleet_', 'mcp__heyfleet__whoami',
     '``Added plugin `heyfleet` ``', '`[heyfleet notice —\nfrom sam`', '[Heyfleet](plugins/heyfleet/a.md#heyfleet)', 'See https://github.com/skillguild-ai/heyfleet.',
     'in ~/.heyfleet, @skillguild/heyfleet, heyfleet@heyfleet, local.heyfleet and heyfleet-orca', '`$HEYFLEET_ROOT`',
     'when you see "heyfleet: N unread for <name>"', 'headed \\"[heyfleet notice\\" or "[heyfleet report"', '`displayName: "Heyfleet"`',
