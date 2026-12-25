@@ -6,18 +6,18 @@ When Orca refuses a mail to a named chat of an Orca bot, the running Orca mailro
 
 #### Scenario: Notice for a deleted chat
 
-- **WHEN** the Orca chat that holds `kb/review` was deleted, a notice for `kb/review` comes, Orca refuses the mail, and a good list of the chats of `kb` does not have that chat
-- **THEN** the row of `kb/review` SHALL be removed, and the notice SHALL go as Orca mail to the Home Chat of `kb`
+- **WHEN** the Orca chat that holds `kq/review` was deleted, a notice for `kq/review` comes, Orca refuses the mail, and a good list of the chats of `kq` does not have that chat
+- **THEN** the row of `kq/review` SHALL be removed, and the notice SHALL go as Orca mail to the Home Chat of `kq`
 
 #### Scenario: Notice for a closed chat
 
-- **WHEN** Orca refuses the mail for `kb/review`, and the list has that chat as closed
-- **THEN** the chat SHALL keep `kb/review`, and the notice SHALL stay unread for that chat
+- **WHEN** Orca refuses the mail for `kq/review`, and the list has that chat as closed
+- **THEN** the chat SHALL keep `kq/review`, and the notice SHALL stay unread for that chat
 
 #### Scenario: The list of chats is no good
 
-- **WHEN** Orca refuses the mail for `kb/review`, and the list of chats fails, is empty, has no Home Chat or cannot be read
-- **THEN** the chat SHALL keep `kb/review`, and the notice SHALL stay unread
+- **WHEN** Orca refuses the mail for `kq/review`, and the list of chats fails, is empty, has no Home Chat or cannot be read
+- **THEN** the chat SHALL keep `kq/review`, and the notice SHALL stay unread
 
 ## MODIFIED Requirements
 
@@ -27,12 +27,12 @@ The Orca plugin SHALL run the mailroom for the `orca` identity inside the Orca a
 
 #### Scenario: Notice to an Orca bot
 
-- **WHEN** a Claude Code agent sends a notice to `owner/mac-mini/orca/kb`
-- **THEN** the Orca bot `kb` SHALL receive it as Orca mail in its Home Chat, wrapped as outside information
+- **WHEN** a Claude Code agent sends a notice to `owner/mac-mini/orca/kq`
+- **THEN** the Orca bot `kq` SHALL receive it as Orca mail in its Home Chat, wrapped as outside information
 
 #### Scenario: Notice to a named Orca chat
 
-- **WHEN** an Orca chat of bot `kb` has taken `kb/review`, and a Claude Code agent sends a notice to `owner/mac-mini/orca/kb/review`
+- **WHEN** an Orca chat of bot `kq` has taken `kq/review`, and a Claude Code agent sends a notice to `owner/mac-mini/orca/kq/review`
 - **THEN** it SHALL be sent as Orca mail to that chat's Orca chat id, not to the Home Chat
 
 #### Scenario: Orca mail refused
@@ -47,15 +47,15 @@ The Orca plugin SHALL run the mailroom for the `orca` identity inside the Orca a
 
 #### Scenario: Orca chat names another bot
 
-- **WHEN** a chat of the Orca bot `kb` calls `whoami` with bot `kc`
+- **WHEN** a chat of the Orca bot `kq` calls `whoami` with bot `kc`
 - **THEN** the call SHALL be refused, and the chat's identity SHALL stay as it was
 
 #### Scenario: Worker of an Orca bot
 
-- **WHEN** a worker of the Orca bot `kb`, running in `kb`'s home folder, calls `whoami` with `kb`
+- **WHEN** a worker of the Orca bot `kq`, running in `kq`'s home folder, calls `whoami` with `kq`
 - **THEN** the call SHALL be refused, and the worker SHALL be able to send only with a reply-to
 
 #### Scenario: Orca bot sends
 
-- **WHEN** the Orca bot `kb` sends "done, see the pull request" to the name `qa` on Claude Code
+- **WHEN** the Orca bot `kq` sends "done, see the pull request" to the name `qa` on Claude Code
 - **THEN** the Claude Code chat holding `qa/home` SHALL read that exact text with `inbox`

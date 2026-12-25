@@ -109,7 +109,7 @@ A notice SHALL reach a chat as unread mail. The harness SHALL tell only the chat
 
 #### Scenario: Chat with no identity
 
-- **WHEN** a notice arrives for `kb`, and a chat with no identity is open and idle next to the chat holding `kb/home`
+- **WHEN** a notice arrives for `kq`, and a chat with no identity is open and idle next to the chat holding `kq/home`
 - **THEN** the chat with no identity SHALL get no hint and no wake, at once or at its next turn
 
 #### Scenario: The wake did not work
@@ -119,8 +119,8 @@ A notice SHALL reach a chat as unread mail. The harness SHALL tell only the chat
 
 #### Scenario: Two chats of one name
 
-- **WHEN** chats holding `kb/home` and `kb/review` are open, and a notice comes for `kb`
-- **THEN** only the chat holding `kb/home` SHALL be told
+- **WHEN** chats holding `kq/home` and `kq/review` are open, and a notice comes for `kq`
+- **THEN** only the chat holding `kq/home` SHALL be told
 
 ### Requirement: One road, Google Pub/Sub
 
@@ -200,5 +200,5 @@ The report SHALL be one unread message of heyfleet itself for the chat that wait
 
 #### Scenario: Two chats of one name
 
-- **WHEN** chats holding `kb/home` and `kb/review` are open, `kb/review` sent the notice and nobody read it
-- **THEN** only `kb/review` SHALL get the report
+- **WHEN** chats holding `kq/home` and `kq/review` are open, `kq/review` sent the notice and nobody read it
+- **THEN** only `kq/review` SHALL get the report

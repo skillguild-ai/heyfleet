@@ -8,7 +8,7 @@ import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { B, C, NOW, MINUTE, ADDRESS } from './helpers/messages.js';
 import {
-  KB_HOME, KB_REVIEW, QA_HOME, QA_REVIEW, world, readOf, sentRow, sentRows, NO_CLEAR_ANSWER, REFUSED_BY_GOOGLE,
+  KQ_HOME, KQ_REVIEW, QA_HOME, QA_REVIEW, world, readOf, sentRow, sentRows, NO_CLEAR_ANSWER, REFUSED_BY_GOOGLE,
 } from './helpers/read-report.js';
 
 const T = { timeout: 30_000 };
@@ -20,8 +20,8 @@ const answer = (line, id) => ['published; ' + CODEX, ...(line ? [line] : []), `i
 const HERE = 'owner/mac-a/claude-code';
 
 test('The receiver reports what it reads: send says that heyfleet tells the chat that sends, by name and chat', T, async (t) => {
-  const w = await world(t, { holds: [[KB_HOME, 'kb'], [KB_REVIEW, 'kb', 'review']] });
-  for (const [chat, name] of [[KB_HOME, 'kb/home'], [KB_REVIEW, 'kb/review']]) {
+  const w = await world(t, { holds: [[KQ_HOME, 'kq'], [KQ_REVIEW, 'kq', 'review']] });
+  for (const [chat, name] of [[KQ_HOME, 'kq/home'], [KQ_REVIEW, 'kq/review']]) {
     const out = await w.send({}, { chat });
     assert.equal(out.text, answer(TOLD(name), out.messageId));
   }
@@ -30,14 +30,14 @@ test('The receiver reports what it reads: send says that heyfleet tells the chat
 // 2026-12-22: send names only a chat that is there, so each name of this test is
 // held by a chat now. What it says when nobody holds one: sender-truth.test.js.
 test('send names the chat of reply_to when that is in this app, else the home of the name that sends', T, async (t) => {
-  const w = await world(t, { holds: [[KB_HOME, 'kb'], [KB_REVIEW, 'kb', 'review'], [QA_HOME, 'qa'], [QA_REVIEW, 'qa', 'review']] });
+  const w = await world(t, { holds: [[KQ_HOME, 'kq'], [KQ_REVIEW, 'kq', 'review'], [QA_HOME, 'qa'], [QA_REVIEW, 'qa', 'review']] });
   for (const [reply, name] of [
     [`${HERE}/qa/review`, 'qa/review'],
     [`${HERE}/qa`, 'qa/home'],
-    [`${ADDRESS.get(C)}/qa/review`, 'kb/home'],
-    [`${HERE}-2/qa/review`, 'kb/home'], // another app whose address only starts like this one
+    [`${ADDRESS.get(C)}/qa/review`, 'kq/home'],
+    [`${HERE}-2/qa/review`, 'kq/home'], // another app whose address only starts like this one
   ]) {
-    const out = await w.send({ reply_to: reply }, { chat: KB_REVIEW });
+    const out = await w.send({ reply_to: reply }, { chat: KQ_REVIEW });
     assert.equal(out.text, answer(TOLD(name), out.messageId), reply);
   }
 });
@@ -61,15 +61,15 @@ test('one friend that reports says nothing about another', T, async (t) => {
   const other = await w.send({ to: `${ADDRESS.get(C)}/ops` });
   assert.equal(other.text.split('\n')[1], NOT_TOLD);
   const known = await w.send();
-  assert.equal(known.text, answer(TOLD('kb/home'), known.messageId));
+  assert.equal(known.text, answer(TOLD('kq/home'), known.messageId));
 });
 
 test('a notice that expires in less than 30 minutes: send speaks of its end', T, async (t) => {
   const w = await world(t);
   const short = await w.send({ lifetime: 1799 });
-  assert.equal(short.text, answer(TOLD_AT_END('kb/home'), short.messageId));
+  assert.equal(short.text, answer(TOLD_AT_END('kq/home'), short.messageId));
   const longer = await w.send({ lifetime: 1801 });
-  assert.equal(longer.text, answer(TOLD('kb/home'), longer.messageId));
+  assert.equal(longer.text, answer(TOLD('kq/home'), longer.messageId));
 });
 
 // The notice lives an hour from its writing; only 15 minutes are left when it goes out.
@@ -81,7 +81,7 @@ test('a retry that goes out less than 30 minutes before the end: send speaks of 
   w.time.now = NOW + 45 * MINUTE;
   const again = await w.send({ retry: messageId });
   assert.equal(sentRow(w.store, messageId).due, NOW + 60 * MINUTE);
-  assert.equal(again.text, answer(TOLD_AT_END('kb/home'), messageId));
+  assert.equal(again.text, answer(TOLD_AT_END('kq/home'), messageId));
 });
 
 // 2026-12-22: the line was gone once the notice was read, and the sender could
@@ -89,7 +89,7 @@ test('a retry that goes out less than 30 minutes before the end: send speaks of 
 test('a retry of a published notice says the same again; once it was read, the line says that', T, async (t) => {
   const w = await world(t);
   const first = await w.send();
-  assert.equal(first.text, answer(TOLD('kb/home'), first.messageId), 'set-up');
+  assert.equal(first.text, answer(TOLD('kq/home'), first.messageId), 'set-up');
   assert.equal((await w.send({ retry: first.messageId })).text, first.text);
   await w.receive([readOf(first.messageId)]);
   assert.equal((await w.send({ retry: first.messageId })).text, answer('The receiver has reported reading this notice.', first.messageId));

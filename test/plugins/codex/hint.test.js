@@ -51,72 +51,72 @@ const parsed = (text) => {
 
 // ------------------------------------------------------------ the hint
 
-test('one unread notice for kb gives the chat holding kb/home exactly the hint JSON, with no notice text', async (t) => {
+test('one unread notice for kq gives the chat holding kq/home exactly the hint JSON, with no notice text', async (t) => {
   const w = world(t);
-  await w.take('chat-1', 'kb');
-  await w.ctx.seed([{ n: 1, toBot: 'kb', body: 'tests pass, see PR #4' }]);
+  await w.take('chat-1', 'kq');
+  await w.ctx.seed([{ n: 1, toBot: 'kq', body: 'tests pass, see PR #4' }]);
   const out = w.hint(hookInput({ session: 'chat-1', transcriptPath: w.desktop }));
   assert.deepEqual(parsed(out), {
-    hookSpecificOutput: { hookEventName: 'UserPromptSubmit', additionalContext: 'heyfleet: 1 unread for kb' },
+    hookSpecificOutput: { hookEventName: 'UserPromptSubmit', additionalContext: 'heyfleet: 1 unread for kq' },
   });
   assert.ok(!out.includes('tests pass'), 'no notice text in the output');
   assert.equal(out.trim().split('\n').length, 1, 'one JSON object, on one line or less');
 });
 
 // Spec "Chat with no identity".
-test('a chat with no identity gets no hint and claims nothing, while another chat holds kb/home', async (t) => {
+test('a chat with no identity gets no hint and claims nothing, while another chat holds kq/home', async (t) => {
   const w = world(t);
-  await w.take('chat-1', 'kb');
-  await w.ctx.seed([{ n: 1, toBot: 'kb', wake: true }, { n: 2, toBot: 'ops' }, { n: 3, toBot: 'kx' }]);
+  await w.take('chat-1', 'kq');
+  await w.ctx.seed([{ n: 1, toBot: 'kq', wake: true }, { n: 2, toBot: 'ops' }, { n: 3, toBot: 'kx' }]);
   assert.equal(w.hint(hookInput({ session: 'chat-t', transcriptPath: w.desktop })), '');
   assert.equal(w.hint(hookInput({ session: 'chat-t', transcriptPath: w.desktop })), '');
   // It claimed nothing: when it takes ops/home it gets ops' notice.
   await w.take('chat-t', 'ops');
   assert.deepEqual(parsed(w.hint(hookInput({ session: 'chat-t', transcriptPath: w.desktop }))), hintObject('heyfleet: 1 unread for ops'));
-  assert.deepEqual(parsed(w.hint(hookInput({ session: 'chat-1', transcriptPath: w.desktop }))), hintObject('heyfleet: 1 unread for kb'));
+  assert.deepEqual(parsed(w.hint(hookInput({ session: 'chat-1', transcriptPath: w.desktop }))), hintObject('heyfleet: 1 unread for kq'));
 });
 
 test('N counts all current unread notices routed to the chat, also those announced before', async (t) => {
   const w = world(t);
-  await w.take('chat-1', 'kb');
-  await w.ctx.seed([{ n: 1, toBot: 'kb' }, { n: 2, toBot: 'kb' }]);
-  assert.deepEqual(parsed(w.hint(hookInput({ session: 'chat-1', transcriptPath: w.desktop }))), hintObject('heyfleet: 2 unread for kb'));
+  await w.take('chat-1', 'kq');
+  await w.ctx.seed([{ n: 1, toBot: 'kq' }, { n: 2, toBot: 'kq' }]);
+  assert.deepEqual(parsed(w.hint(hookInput({ session: 'chat-1', transcriptPath: w.desktop }))), hintObject('heyfleet: 2 unread for kq'));
 
   // A third arrives: only it is new in this chat, but all three are unread.
-  await w.ctx.seed([{ n: 3, toBot: 'kb' }], { now: NOW });
-  assert.deepEqual(parsed(w.hint(hookInput({ session: 'chat-1', transcriptPath: w.desktop }))), hintObject('heyfleet: 3 unread for kb'));
+  await w.ctx.seed([{ n: 3, toBot: 'kq' }], { now: NOW });
+  assert.deepEqual(parsed(w.hint(hookInput({ session: 'chat-1', transcriptPath: w.desktop }))), hintObject('heyfleet: 3 unread for kq'));
 });
 
 test('each notice is hinted once per chat: the next prompt in the same chat prints nothing', async (t) => {
   const w = world(t);
-  await w.take('chat-1', 'kb');
-  await w.ctx.seed([{ n: 1, toBot: 'kb' }]);
+  await w.take('chat-1', 'kq');
+  await w.ctx.seed([{ n: 1, toBot: 'kq' }]);
   const input = hookInput({ session: 'chat-1', transcriptPath: w.desktop });
-  assert.deepEqual(parsed(w.hint(input)), hintObject('heyfleet: 1 unread for kb'));
+  assert.deepEqual(parsed(w.hint(input)), hintObject('heyfleet: 1 unread for kq'));
   assert.equal(w.hint(input), '', 'second prompt');
   assert.equal(w.hint({ ...input, prompt: 'another prompt', turn_id: 'turn-3' }), '', 'third prompt');
 });
 
 // Spec scenarios "Two chats of one bot", "Named chat", "No chat name, or a chat nobody holds".
-test('kb/home and kb/review held: a notice for kb or kb/nobody is hinted only in kb/home, one for kb/review only in kb/review', async (t) => {
+test('kq/home and kq/review held: a notice for kq or kq/nobody is hinted only in kq/home, one for kq/review only in kq/review', async (t) => {
   const w = world(t);
-  await w.take('chat-home', 'kb');
-  await w.take('chat-rev', 'kb', 'review');
+  await w.take('chat-home', 'kq');
+  await w.take('chat-rev', 'kq', 'review');
   const at = (chat) => w.hint(hookInput({ session: chat, transcriptPath: w.desktop }));
-  await w.ctx.seed([{ n: 1, toBot: 'kb' }, { n: 2, toBot: 'kb', toChat: 'nobody' }]);
+  await w.ctx.seed([{ n: 1, toBot: 'kq' }, { n: 2, toBot: 'kq', toChat: 'nobody' }]);
   assert.equal(at('chat-rev'), '');
-  assert.deepEqual(parsed(at('chat-home')), hintObject('heyfleet: 2 unread for kb'));
-  await w.ctx.seed([{ n: 3, toBot: 'kb', toChat: 'review' }], { now: NOW });
+  assert.deepEqual(parsed(at('chat-home')), hintObject('heyfleet: 2 unread for kq'));
+  await w.ctx.seed([{ n: 3, toBot: 'kq', toChat: 'review' }], { now: NOW });
   assert.equal(at('chat-home'), '');
-  assert.deepEqual(parsed(at('chat-rev')), hintObject('heyfleet: 1 unread for kb'));
+  assert.deepEqual(parsed(at('chat-rev')), hintObject('heyfleet: 1 unread for kq'));
 });
 
 test('a chat is hinted only for its own notices: notices for other bots give it no line', async (t) => {
   const w = world(t);
-  await w.take('chat-1', 'kb');
+  await w.take('chat-1', 'kq');
   await w.take('chat-2', 'ops');
-  await w.ctx.seed([{ n: 1, toBot: 'zeta' }, { n: 2, toBot: 'ops' }, { n: 3, toBot: 'kb' }]);
-  assert.deepEqual(parsed(w.hint(hookInput({ session: 'chat-1', transcriptPath: w.desktop }))), hintObject('heyfleet: 1 unread for kb'));
+  await w.ctx.seed([{ n: 1, toBot: 'zeta' }, { n: 2, toBot: 'ops' }, { n: 3, toBot: 'kq' }]);
+  assert.deepEqual(parsed(w.hint(hookInput({ session: 'chat-1', transcriptPath: w.desktop }))), hintObject('heyfleet: 1 unread for kq'));
 });
 
 // Spec scenarios "Name nobody set up" and "Set up later" (default fallback is main).
@@ -132,24 +132,24 @@ test('a notice for a name nobody set up is hinted in the fallback\'s home (defau
   assert.deepEqual(readInbox(w.ctx.store, { chat: 'chat-kx', now: NOW + 2000 }).map((x) => x.messageId), [made.id]);
 });
 
-test('only kb/review held and no fallback chat: a notice for kb is hinted nowhere', async (t) => {
+test('only kq/review held and no fallback chat: a notice for kq is hinted nowhere', async (t) => {
   const w = world(t);
-  await w.take('chat-rev', 'kb', 'review');
-  await w.ctx.seed([{ n: 1, toBot: 'kb' }]);
+  await w.take('chat-rev', 'kq', 'review');
+  await w.ctx.seed([{ n: 1, toBot: 'kq' }]);
   assert.equal(w.hint(hookInput({ session: 'chat-rev', transcriptPath: w.desktop })), '');
-  // The contrast: a notice named for kb/review is hinted there.
-  await w.ctx.seed([{ n: 2, toBot: 'kb', toChat: 'review' }], { now: NOW });
-  assert.deepEqual(parsed(w.hint(hookInput({ session: 'chat-rev', transcriptPath: w.desktop }))), hintObject('heyfleet: 1 unread for kb'));
+  // The contrast: a notice named for kq/review is hinted there.
+  await w.ctx.seed([{ n: 2, toBot: 'kq', toChat: 'review' }], { now: NOW });
+  assert.deepEqual(parsed(w.hint(hookInput({ session: 'chat-rev', transcriptPath: w.desktop }))), hintObject('heyfleet: 1 unread for kq'));
 });
 
 test('a notice for information and another one are both hinted', async (t) => {
   const w = world(t);
-  await w.take('chat-1', 'kb');
+  await w.take('chat-1', 'kq');
   await w.ctx.seed([
-    { n: 1, toBot: 'kb', wake: true },
-    { n: 2, toBot: 'kb', wake: false },
+    { n: 1, toBot: 'kq', wake: true },
+    { n: 2, toBot: 'kq', wake: false },
   ]);
-  assert.deepEqual(parsed(w.hint(hookInput({ session: 'chat-1', transcriptPath: w.desktop }))), hintObject('heyfleet: 2 unread for kb'));
+  assert.deepEqual(parsed(w.hint(hookInput({ session: 'chat-1', transcriptPath: w.desktop }))), hintObject('heyfleet: 2 unread for kq'));
 });
 
 test('only current notices are hinted: not read, expired or from a removed friend', async (t) => {
@@ -175,51 +175,51 @@ test('only current notices are hinted: not read, expired or from a removed frien
   for (const c of cases) {
     await t.test(c.name, async (st) => {
       const w = world(st);
-      await w.take('chat-1', 'kb');
+      await w.take('chat-1', 'kq');
       await w.take('chat-zz', 'zz');
-      // The two notices: one for kb (lives two hours), one for zz.
+      // The two notices: one for kq (lives two hours), one for zz.
       const made = await w.ctx.seed([
-        { n: 1, toBot: 'kb', expires: T0 + 2 * HOUR },
+        { n: 1, toBot: 'kq', expires: T0 + 2 * HOUR },
         { n: 2, toBot: 'zz', from: c.from, expires: T0 + HOUR },
       ]);
       c.after?.(w.ctx.store, made);
       assert.equal(w.hint(hookInput({ session: 'chat-zz', transcriptPath: w.desktop }), { now: c.now }), '');
-      // The contrast: kb's notice is current at every `now` here.
+      // The contrast: kq's notice is current at every `now` here.
       assert.deepEqual(
         parsed(w.hint(hookInput({ session: 'chat-1', transcriptPath: w.desktop }), { now: c.now })),
-        hintObject('heyfleet: 1 unread for kb'),
+        hintObject('heyfleet: 1 unread for kq'),
       );
     });
   }
 });
 
-test('a notice read by the chat holding kb/home is not hinted to a chat that takes kb/home afterwards', async (t) => {
+test('a notice read by the chat holding kq/home is not hinted to a chat that takes kq/home afterwards', async (t) => {
   const w = world(t);
-  await w.take('chat-1', 'kb');
-  await w.ctx.seed([{ n: 1, toBot: 'kb' }]);
-  assert.deepEqual(parsed(w.hint(hookInput({ session: 'chat-1', transcriptPath: w.desktop }))), hintObject('heyfleet: 1 unread for kb'));
+  await w.take('chat-1', 'kq');
+  await w.ctx.seed([{ n: 1, toBot: 'kq' }]);
+  assert.deepEqual(parsed(w.hint(hookInput({ session: 'chat-1', transcriptPath: w.desktop }))), hintObject('heyfleet: 1 unread for kq'));
   assert.equal(readInbox(w.ctx.store, { chat: 'chat-1', now: NOW }).length, 1);
-  await w.take('chat-2', 'kb');
+  await w.take('chat-2', 'kq');
   assert.equal(w.hint(hookInput({ session: 'chat-2', transcriptPath: w.desktop })), '');
 });
 
 test('no unread notice: prints nothing', async (t) => {
   const w = world(t);
-  await w.take('chat-1', 'kb');
+  await w.take('chat-1', 'kq');
   assert.equal(w.hint(hookInput({ transcriptPath: w.desktop })), '');
-  await w.ctx.seed([{ n: 1, toBot: 'kb' }]);
-  assert.deepEqual(parsed(w.hint(hookInput({ transcriptPath: w.desktop }))), hintObject('heyfleet: 1 unread for kb'), 'the contrast');
+  await w.ctx.seed([{ n: 1, toBot: 'kq' }]);
+  assert.deepEqual(parsed(w.hint(hookInput({ transcriptPath: w.desktop }))), hintObject('heyfleet: 1 unread for kq'), 'the contrast');
 });
 
 test('no session_id: prints nothing and claims nothing', async (t) => {
   const w = world(t);
-  await w.take('chat-1', 'kb');
-  await w.ctx.seed([{ n: 1, toBot: 'kb' }]);
+  await w.take('chat-1', 'kq');
+  await w.ctx.seed([{ n: 1, toBot: 'kq' }]);
   const input = hookInput({ transcriptPath: w.desktop });
   delete input.session_id;
   assert.equal(w.hint(input), '');
   assert.equal(w.hint({ ...input, session_id: '' }), '', 'empty session_id');
-  assert.deepEqual(parsed(w.hint({ ...input, session_id: 'chat-1' })), hintObject('heyfleet: 1 unread for kb'), 'the contrast');
+  assert.deepEqual(parsed(w.hint({ ...input, session_id: 'chat-1' })), hintObject('heyfleet: 1 unread for kq'), 'the contrast');
 });
 
 test('no store yet: prints nothing and creates nothing', (t) => {
@@ -242,8 +242,8 @@ test('no store yet: prints nothing and creates nothing', (t) => {
 
 test('off: under Orca, in the terminal, in codex exec or with no good record the hook prints nothing and claims nothing', async (t) => {
   const w = world(t);
-  await w.take('chat-1', 'kb');
-  await w.ctx.seed([{ n: 1, toBot: 'kb' }]);
+  await w.take('chat-1', 'kq');
+  await w.ctx.seed([{ n: 1, toBot: 'kq' }]);
   const empty = path.join(w.s.dir, 'empty.jsonl');
   fs.writeFileSync(empty, '');
   const off = [
@@ -262,7 +262,7 @@ test('off: under Orca, in the terminal, in codex exec or with no good record the
   // The same chat in the app: the notice was not claimed by any off call.
   assert.deepEqual(
     parsed(w.hint(hookInput({ session: 'chat-1', transcriptPath: w.desktop }))),
-    hintObject('heyfleet: 1 unread for kb'),
+    hintObject('heyfleet: 1 unread for kq'),
   );
 });
 
@@ -316,14 +316,14 @@ test('the real hook command prints the hint JSON for a Codex Desktop chat, from 
   // The script uses the real clock: notices made just now.
   const base = Date.now() - MINUTE;
   const ctx = codexStore(s, home, { base });
-  await setIdentity(ctx.store, 'chat-1', 'kb');
-  await ctx.seed([{ n: 1, toBot: 'kb' }, { n: 2, toBot: 'kb' }, { n: 3, toBot: 'ops' }], { now: base + 1000 });
+  await setIdentity(ctx.store, 'chat-1', 'kq');
+  await ctx.seed([{ n: 1, toBot: 'kq' }, { n: 2, toBot: 'kq' }, { n: 3, toBot: 'ops' }], { now: base + 1000 });
   const desktop = transcript(s.dir, 'Codex Desktop');
   const stdin = JSON.stringify(hookInput({ transcriptPath: desktop }));
 
   const first = runHook(s, { home, stdin });
   assert.equal(first.status, 0, `exit 0; stderr: ${first.stderr}`);
-  assert.deepEqual(JSON.parse(first.stdout), hintObject('heyfleet: 2 unread for kb'));
+  assert.deepEqual(JSON.parse(first.stdout), hintObject('heyfleet: 2 unread for kq'));
 
   const second = runHook(s, { home, stdin });
   assert.equal(second.status, 0, `exit 0; stderr: ${second.stderr}`);
@@ -335,8 +335,8 @@ test('the real hook command prints nothing under Orca or for an Orca chat record
   const home = path.join(s.dir, 'home');
   const base = Date.now() - MINUTE;
   const ctx = codexStore(s, home, { base });
-  await setIdentity(ctx.store, 'chat-1', 'kb');
-  await ctx.seed([{ n: 1, toBot: 'kb' }], { now: base + 1000 });
+  await setIdentity(ctx.store, 'chat-1', 'kq');
+  await ctx.seed([{ n: 1, toBot: 'kq' }], { now: base + 1000 });
 
   const underOrca = runHook(s, { home, stdin: JSON.stringify(hookInput({ transcriptPath: transcript(s.dir, 'Codex Desktop') })), env: { ORCA_AGENT_SESSION_ID: 'x' } });
   assert.equal(underOrca.status, 0, `stderr: ${underOrca.stderr}`);
@@ -349,7 +349,7 @@ test('the real hook command prints nothing under Orca or for an Orca chat record
   // The contrast: the app's record, same chat, same home.
   const app = runHook(s, { home, stdin: JSON.stringify(hookInput({ transcriptPath: transcript(s.dir, 'Codex Desktop') })) });
   assert.equal(app.status, 0, `stderr: ${app.stderr}`);
-  assert.deepEqual(JSON.parse(app.stdout), hintObject('heyfleet: 1 unread for kb'));
+  assert.deepEqual(JSON.parse(app.stdout), hintObject('heyfleet: 1 unread for kq'));
 });
 
 test('the real hook command exits 0 and prints nothing on bad or empty stdin', posixOnly, async (t) => {
@@ -357,8 +357,8 @@ test('the real hook command exits 0 and prints nothing on bad or empty stdin', p
   const home = path.join(s.dir, 'home');
   const base = Date.now() - MINUTE;
   const ctx = codexStore(s, home, { base });
-  await setIdentity(ctx.store, 'chat-1', 'kb');
-  await ctx.seed([{ n: 1, toBot: 'kb' }], { now: base + 1000 });
+  await setIdentity(ctx.store, 'chat-1', 'kq');
+  await ctx.seed([{ n: 1, toBot: 'kq' }], { now: base + 1000 });
   for (const stdin of ['{not json', '', 'null', '[]', '"text"', '{"session_id":']) {
     const r = runHook(s, { home, stdin });
     assert.equal(r.status, 0, `stdin ${JSON.stringify(stdin)}: exit 0; stderr: ${r.stderr}`);
@@ -367,7 +367,7 @@ test('the real hook command exits 0 and prints nothing on bad or empty stdin', p
   // The contrast: good stdin, same home, gives the hint.
   const good = runHook(s, { home, stdin: JSON.stringify(hookInput({ transcriptPath: transcript(s.dir, 'Codex Desktop') })) });
   assert.equal(good.status, 0, `stderr: ${good.stderr}`);
-  assert.deepEqual(JSON.parse(good.stdout), hintObject('heyfleet: 1 unread for kb'));
+  assert.deepEqual(JSON.parse(good.stdout), hintObject('heyfleet: 1 unread for kq'));
 });
 
 test('the real hook command with no store prints nothing and creates nothing', posixOnly, (t) => {

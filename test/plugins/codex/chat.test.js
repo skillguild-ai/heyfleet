@@ -68,10 +68,10 @@ test('chatFor: for whoami, inbox and send it allows the call with updatedInput =
   const { chatFor } = await codexChat();
   const w = hookWorld(t);
   const calls = [
-    ['whoami', { bot: 'kb', chat: 'review' }],
+    ['whoami', { bot: 'kq', chat: 'review' }],
     ['inbox', {}],
-    ['send', { to: 'owner/mac-a/claude-code/kb', body: 'tests pass, see PR #4', wake: true, reply_to: 'owner/mac-b/codex/kb/home' }],
-    ['mcp__heyfleet__send', { from: 'kb', to: 'owner/mac-a/claude-code/kb', body: 'hi', reply_to: 'owner/mac-b/codex/kb/home' }],
+    ['send', { to: 'owner/mac-a/claude-code/kq', body: 'tests pass, see PR #4', wake: true, reply_to: 'owner/mac-b/codex/kq/home' }],
+    ['mcp__heyfleet__send', { from: 'kq', to: 'owner/mac-a/claude-code/kq', body: 'hi', reply_to: 'owner/mac-b/codex/kq/home' }],
   ];
   const tickets = new Set();
   for (const [tool, args] of calls) {
@@ -87,9 +87,9 @@ test('chatFor replaces a chat_ticket the caller passed', T, async (t) => {
   const { chatFor } = await codexChat();
   const w = hookWorld(t);
   const passed = 'ab'.repeat(16);
-  const updated = updatedOf(chatFor({ input: preToolCall({ session: 'chat-2', transcriptPath: w.desktop, args: { bot: 'kb', chat_ticket: passed } }), env: {}, home: w.home }));
+  const updated = updatedOf(chatFor({ input: preToolCall({ session: 'chat-2', transcriptPath: w.desktop, args: { bot: 'kq', chat_ticket: passed } }), env: {}, home: w.home }));
   assert.notEqual(updated.chat_ticket, passed);
-  assert.equal(updated.bot, 'kb');
+  assert.equal(updated.bot, 'kq');
 });
 
 test('chatFor gives "" off (under Orca, not the app, no good record), for another tool, and with no session_id', T, async (t) => {
@@ -226,99 +226,99 @@ async function serverWorld(t) {
 
 test('whoami through the hook sets the calling chat\'s identity: its hints come for its notices, and whoami answers its 5-part address', T, async (t) => {
   const w = await serverWorld(t);
-  const [forKb, forReview] = await w.ctx.seed([
-    { n: 1, toBot: 'kb', body: 'BODY-for kb' },
-    { n: 2, toBot: 'kb', toChat: 'review', body: 'BODY-for kb review' },
+  const [forKq, forReview] = await w.ctx.seed([
+    { n: 1, toBot: 'kq', body: 'BODY-for kq' },
+    { n: 2, toBot: 'kq', toChat: 'review', body: 'BODY-for kq review' },
   ], { now: w.ctx.base + 1000 });
   assert.equal(w.hint('chat-1'), '', 'no identity yet: no hint');
-  const said = await w.callText('chat-1', 'whoami', { bot: 'kb' });
-  assert.ok(said.includes(`${w.b.address}/kb/home`), said);
-  // Nobody holds kb/review yet, so the notice for kb/review routes to kb/home too
+  const said = await w.callText('chat-1', 'whoami', { bot: 'kq' });
+  assert.ok(said.includes(`${w.b.address}/kq/home`), said);
+  // Nobody holds kq/review yet, so the notice for kq/review routes to kq/home too
   // (spec "Routing on the receiving side").
-  assert.deepEqual(JSON.parse(w.hint('chat-1')), hintObject(unreadLine(2, 'kb')));
+  assert.deepEqual(JSON.parse(w.hint('chat-1')), hintObject(unreadLine(2, 'kq')));
 
-  // chat-2 takes kb/review: the routing is made again, so the notice for
-  // kb/review is chat-2's (its own hint, though chat-1 was told), and chat-1
+  // chat-2 takes kq/review: the routing is made again, so the notice for
+  // kq/review is chat-2's (its own hint, though chat-1 was told), and chat-1
   // no longer reads it.
-  await w.callText('chat-2', 'whoami', { bot: 'kb', chat: 'review' });
-  assert.deepEqual(JSON.parse(w.hint('chat-2')), hintObject(unreadLine(1, 'kb')), 'each chat its own notices');
-  assert.ok((await w.callText('chat-2', 'whoami', {})).includes(`${w.b.address}/kb/review`));
+  await w.callText('chat-2', 'whoami', { bot: 'kq', chat: 'review' });
+  assert.deepEqual(JSON.parse(w.hint('chat-2')), hintObject(unreadLine(1, 'kq')), 'each chat its own notices');
+  assert.ok((await w.callText('chat-2', 'whoami', {})).includes(`${w.b.address}/kq/review`));
   const one = await w.callText('chat-1', 'inbox');
-  assert.ok(one.includes('BODY-for kb') && !one.includes('BODY-for kb review'), `chat-1 reads only the notice for kb: ${one}`);
-  assert.equal(w.stateOf(forKb.id), 'read');
+  assert.ok(one.includes('BODY-for kq') && !one.includes('BODY-for kq review'), `chat-1 reads only the notice for kq: ${one}`);
+  assert.equal(w.stateOf(forKq.id), 'read');
   assert.equal(w.stateOf(forReview.id), 'unread', 'still unread for chat-2');
-  assert.ok((await w.callText('chat-2', 'inbox')).includes('BODY-for kb review'));
+  assert.ok((await w.callText('chat-2', 'inbox')).includes('BODY-for kq review'));
   assert.equal(w.stateOf(forReview.id), 'read');
 });
 
 test('whoami without the hook\'s ticket, or with a forged one, sets nothing and reports no identity', T, async (t) => {
   const w = await serverWorld(t);
-  for (const args of [{ bot: 'kb' }, { bot: 'kb', chat_ticket: 'cd'.repeat(16) }, { bot: 'kb', chat_ticket: 'chat-1' }]) {
+  for (const args of [{ bot: 'kq' }, { bot: 'kq', chat_ticket: 'cd'.repeat(16) }, { bot: 'kq', chat_ticket: 'chat-1' }]) {
     const said = w.text(await w.client.call('whoami', args));
     assert.match(said, /no identity/i, `${JSON.stringify(args)}: ${said}`);
   }
-  await w.callText('chat-1', 'whoami', { bot: 'kb' });
-  assert.deepEqual(w.logLines(), [], 'kb/home was free: no move');
+  await w.callText('chat-1', 'whoami', { bot: 'kq' });
+  assert.deepEqual(w.logLines(), [], 'kq/home was free: no move');
 });
 
 test('a ticket is single use, and the hook\'s ticket wins over one the caller passed', T, async (t) => {
   const w = await serverWorld(t);
-  await w.ctx.seed([{ n: 1, toBot: 'kb' }], { now: w.ctx.base + 1000 });
+  await w.ctx.seed([{ n: 1, toBot: 'kq' }], { now: w.ctx.base + 1000 });
   // A ticket for chat-1, used once by a whoami without a bot.
   const first = updatedOf(w.chatFor({ input: preToolCall({ session: 'chat-1', transcriptPath: w.desktop, args: {} }), env: {}, home: w.b.home }));
   assert.match(w.text(await w.client.call('whoami', first)), /no name/i);
   // Used again, with a bot: no chat.
-  assert.match(w.text(await w.client.call('whoami', { bot: 'kb', chat_ticket: first.chat_ticket })), /no identity/i);
+  assert.match(w.text(await w.client.call('whoami', { bot: 'kq', chat_ticket: first.chat_ticket })), /no identity/i);
   assert.equal(w.hint('chat-1'), '', 'chat-1 got no identity from the used ticket');
 
   // chat-2's hook gets chat-1's unused ticket as input; the call counts for chat-2.
   const unused = updatedOf(w.chatFor({ input: preToolCall({ session: 'chat-1', transcriptPath: w.desktop, args: {} }), env: {}, home: w.b.home })).chat_ticket;
-  await w.call('chat-2', 'whoami', { bot: 'kb', chat_ticket: unused });
-  assert.deepEqual(JSON.parse(w.hint('chat-2')), hintObject(unreadLine(1, 'kb')), 'chat-2 holds kb/home');
+  await w.call('chat-2', 'whoami', { bot: 'kq', chat_ticket: unused });
+  assert.deepEqual(JSON.parse(w.hint('chat-2')), hintObject(unreadLine(1, 'kq')), 'chat-2 holds kq/home');
   assert.equal(w.hint('chat-1'), '', 'chat-1 holds nothing');
 });
 
 // Spec scenario "Send does not set it".
 test('send naming a bot (from) and inbox naming a bot never set an identity', T, async (t) => {
   const w = await serverWorld(t);
-  await w.ctx.seed([{ n: 1, toBot: 'kb' }], { now: w.ctx.base + 1000 });
-  await w.call('chat-t', 'send', { from: 'kb', to: 'owner/mac-z/claude-code/kb', body: 'hi', reply_to: `${w.b.address}/kb/home` });
-  await w.call('chat-t', 'send', { from: 'kb', to: 'owner/mac-z/claude-code/kb', body: 'hi' });
-  await w.call('chat-t', 'inbox', { bot: 'kb' });
+  await w.ctx.seed([{ n: 1, toBot: 'kq' }], { now: w.ctx.base + 1000 });
+  await w.call('chat-t', 'send', { from: 'kq', to: 'owner/mac-z/claude-code/kq', body: 'hi', reply_to: `${w.b.address}/kq/home` });
+  await w.call('chat-t', 'send', { from: 'kq', to: 'owner/mac-z/claude-code/kq', body: 'hi' });
+  await w.call('chat-t', 'inbox', { bot: 'kq' });
   assert.equal(w.hint('chat-t'), '', 'no hint: no identity');
   assert.match(await w.callText('chat-t', 'whoami', {}), /no name/i);
 });
 
 test('a chat with no identity: send without reply_to is not sent with the reason; inbox is refused with nothing read', T, async (t) => {
   const w = await serverWorld(t);
-  await w.callText('chat-1', 'whoami', { bot: 'kb' });
-  const [made] = await w.ctx.seed([{ n: 1, toBot: 'kb', body: 'for kb home' }], { now: w.ctx.base + 1000 });
-  const sent = await w.callText('chat-t', 'send', { from: 'kb', to: 'owner/mac-a/claude-code/kb', body: 'checked' });
+  await w.callText('chat-1', 'whoami', { bot: 'kq' });
+  const [made] = await w.ctx.seed([{ n: 1, toBot: 'kq', body: 'for kq home' }], { now: w.ctx.base + 1000 });
+  const sent = await w.callText('chat-t', 'send', { from: 'kq', to: 'owner/mac-a/claude-code/kq', body: 'checked' });
   assert.equal(sent, 'not sent: this chat has no name, so a send needs reply_to, an address that a chat holds');
-  for (const args of [{}, { bot: 'kb', chat: 'home' }]) {
+  for (const args of [{}, { bot: 'kq', chat: 'home' }]) {
     const read = await w.callText('chat-t', 'inbox', args);
     assert.match(read, /no name/i, read);
-    assert.ok(!read.includes('for kb home'));
+    assert.ok(!read.includes('for kq home'));
     assert.equal(w.stateOf(made.id), 'unread', JSON.stringify(args));
   }
-  assert.ok((await w.callText('chat-1', 'inbox')).includes('for kb home'), 'the contrast: kb/home reads it');
+  assert.ok((await w.callText('chat-1', 'inbox')).includes('for kq home'), 'the contrast: kq/home reads it');
   assert.equal(w.stateOf(made.id), 'read');
 });
 
 // Spec scenarios "Set once" and "Set again in another chat".
-test('set once, then moved: chat 1 keeps kb/home against another whoami; chat 2 taking kb/home leaves chat 1 with nothing, one line logged', T, async (t) => {
+test('set once, then moved: chat 1 keeps kq/home against another whoami; chat 2 taking kq/home leaves chat 1 with nothing, one line logged', T, async (t) => {
   const w = await serverWorld(t);
-  await w.callText('chat-1', 'whoami', { bot: 'kb' });
+  await w.callText('chat-1', 'whoami', { bot: 'kq' });
   await w.callText('chat-1', 'whoami', { bot: 'qa' });
   await w.callText('chat-3', 'whoami', { bot: 'qa' });
   assert.deepEqual(w.logLines(), [], 'chat 1\'s refused whoami took nothing');
-  await w.callText('chat-2', 'whoami', { bot: 'kb' });
+  await w.callText('chat-2', 'whoami', { bot: 'kq' });
   const lines = w.logLines();
   assert.equal(lines.length, 1, JSON.stringify(lines));
-  for (const part of ['kb', 'chat-1', 'chat-2']) assert.ok(lines[0].includes(part), `${part}: ${lines[0]}`);
-  await w.ctx.seed([{ n: 1, toBot: 'kb' }], { now: w.ctx.base + 1000 });
+  for (const part of ['kq', 'chat-1', 'chat-2']) assert.ok(lines[0].includes(part), `${part}: ${lines[0]}`);
+  await w.ctx.seed([{ n: 1, toBot: 'kq' }], { now: w.ctx.base + 1000 });
   assert.equal(w.hint('chat-1'), '');
-  assert.deepEqual(JSON.parse(w.hint('chat-2')), hintObject(unreadLine(1, 'kb')));
+  assert.deepEqual(JSON.parse(w.hint('chat-2')), hintObject(unreadLine(1, 'kq')));
   assert.match(await w.callText('chat-1', 'whoami', {}), /no name/i);
 });
 
@@ -327,22 +327,22 @@ test('an inbox call from the woken chat ends its hold; an inbox from another cha
   const { wakeDue } = await import('../../../plugins/codex/scripts/waker.js');
   const { wakeHold } = await waker();
   const w = await serverWorld(t);
-  await w.callText('chat-1', 'whoami', { bot: 'kb' });
+  await w.callText('chat-1', 'whoami', { bot: 'kq' });
   await w.callText('chat-2', 'whoami', { bot: 'ops' });
-  await w.ctx.seed([{ n: 1, toBot: 'kb', wake: true }], { now: w.ctx.base + 1000 });
+  await w.ctx.seed([{ n: 1, toBot: 'kq', wake: true }], { now: w.ctx.base + 1000 });
   const q = queueRecorder(true);
   const wake = () => wakeDue(w.ctx.store, { lease: w.ctx.lease, queue: q.queue, holdMs: 600_000, log: () => {} });
-  assert.deepEqual(await wake(), [{ bot: 'kb', chat: 'chat-1', ok: true }]);
+  assert.deepEqual(await wake(), [{ bot: 'kq', chat: 'chat-1', ok: true }]);
   assert.notEqual(wakeHold(w.ctx.store, 'chat-1'), null, 'held after the wake');
 
   await w.callText('chat-2', 'inbox');
   assert.notEqual(wakeHold(w.ctx.store, 'chat-1'), null, 'another chat\'s inbox leaves the hold');
-  await w.ctx.seed([{ n: 2, toBot: 'kb', wake: true }], { now: Date.now() });
+  await w.ctx.seed([{ n: 2, toBot: 'kq', wake: true }], { now: Date.now() });
   assert.deepEqual(await wake(), [], 'still held');
 
   await w.callText('chat-1', 'inbox');
   assert.equal(wakeHold(w.ctx.store, 'chat-1'), null, 'its own inbox ends it');
-  await w.ctx.seed([{ n: 3, toBot: 'kb', wake: true }], { now: Date.now() });
-  assert.deepEqual(await wake(), [{ bot: 'kb', chat: 'chat-1', ok: true }], 'a fresh notice wakes at once');
-  assert.ok(q.calls[1][1].startsWith(unreadLine(1, 'kb')), q.calls[1][1]);
+  await w.ctx.seed([{ n: 3, toBot: 'kq', wake: true }], { now: Date.now() });
+  assert.deepEqual(await wake(), [{ bot: 'kq', chat: 'chat-1', ok: true }], 'a fresh notice wakes at once');
+  assert.ok(q.calls[1][1].startsWith(unreadLine(1, 'kq')), q.calls[1][1]);
 });

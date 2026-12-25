@@ -16,18 +16,18 @@ The Antigravity plugin SHALL work in chats of Google's Antigravity desktop app o
 
 #### Scenario: Idle chat, wake on
 
-- **WHEN** a wake-on notice arrives for name `kb` whose Antigravity chat holds `kb/home`, is open and idle, and task 21 showed a wake path that works for such a chat
+- **WHEN** a wake-on notice arrives for name `kq` whose Antigravity chat holds `kq/home`, is open and idle, and task 21 showed a wake path that works for such a chat
 - **THEN** that chat SHALL get the fixed hint without anyone typing
 
 #### Scenario: Idle chat that cannot be woken
 
-- **WHEN** a wake-on notice arrives for name `kb` whose Antigravity chat is open and idle, and no wake path works for such a chat (or lookup or the send fails definitely)
+- **WHEN** a wake-on notice arrives for name `kq` whose Antigravity chat is open and idle, and no wake path works for such a chat (or lookup or the send fails definitely)
 - **THEN** no turn SHALL start, and the chat SHALL get the hint at its next turn
 
 #### Scenario: Closed chat
 
-- **WHEN** a wake-on notice arrives for name `kb` whose recorded Antigravity chat has been closed while the app runs
-- **THEN** no turn SHALL start in that chat, and the notice SHALL stay unread for `kb`
+- **WHEN** a wake-on notice arrives for name `kq` whose recorded Antigravity chat has been closed while the app runs
+- **THEN** no turn SHALL start in that chat, and the notice SHALL stay unread for `kq`
 
 #### Scenario: PreToolUse ticket hook scope and setup notice
 

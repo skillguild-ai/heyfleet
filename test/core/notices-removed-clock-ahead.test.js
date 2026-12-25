@@ -28,7 +28,7 @@ import {
   befriend, addOnly, messageRows, fakePubSub, acks,
 } from './helpers/messages.js';
 
-const CHAT = 'chat-kb-home';
+const CHAT = 'chat-kq-home';
 const AHEAD_CREATED = NOW + 5 * MINUTE; // B's clock is 5 minutes ahead of A's NOW
 const EXPIRES = NOW + HOUR;
 const REMOVED_AT = NOW + 1; // strictly earlier than AHEAD_CREATED
@@ -46,7 +46,7 @@ function setupCtx(t) {
     fs.rmSync(dir, { recursive: true, force: true });
   });
   assert.equal(lease.tryAcquire(), true, 'test lease acquired');
-  assert.equal(setChat(store, { chat: CHAT, bot: 'kb', name: 'home', now: T0 }).status, 'set');
+  assert.equal(setChat(store, { chat: CHAT, bot: 'kq', name: 'home', now: T0 }).status, 'set');
   return { dir, file, store, lease };
 }
 
@@ -77,7 +77,7 @@ test('removed friend notice with created > removed_at is hidden in listUnread, c
   const fromB = notice({
     n: 1,
     from: B,
-    toBot: 'kb',
+    toBot: 'kq',
     created: AHEAD_CREATED,
     expires: EXPIRES,
     wake: true,
@@ -123,7 +123,7 @@ test('clock-ahead notice stored before removal stays hidden after re-add (friend
   const oldFromB = notice({
     n: 1,
     from: B,
-    toBot: 'kb',
+    toBot: 'kq',
     created: AHEAD_CREATED, // > REMOVED_AT
     expires: EXPIRES,
     wake: true,
@@ -132,7 +132,7 @@ test('clock-ahead notice stored before removal stays hidden after re-add (friend
   const fromC = notice({
     n: 2,
     from: C,
-    toBot: 'kb',
+    toBot: 'kq',
     created: NOW,
     expires: EXPIRES,
     wake: true,
@@ -157,7 +157,7 @@ test('clock-ahead notice stored before removal stays hidden after re-add (friend
   assert.equal(stateOf(ctx.store, fromC.idHex), 'unread', 'removeFriend must leave other friends\' notices unread');
   assert.deepEqual(
     notices.claimAnnouncements(ctx.store, { chat: CHAT, now: checkNow }),
-    { claimed: 1, unread: 1, hint: 'heyfleet: 1 unread for kb' },
+    { claimed: 1, unread: 1, hint: 'heyfleet: 1 unread for kq' },
     'claimAnnouncements must not claim or count the pre-removal notice',
   );
 
@@ -165,7 +165,7 @@ test('clock-ahead notice stored before removal stays hidden after re-add (friend
   const newFromB = notice({
     n: 3,
     from: B,
-    toBot: 'kb',
+    toBot: 'kq',
     created: readdedAt + 500,
     expires: EXPIRES,
     wake: true,
@@ -180,7 +180,7 @@ test('clock-ahead notice stored before removal stays hidden after re-add (friend
   );
   assert.deepEqual(
     notices.claimAnnouncements(ctx.store, { chat: CHAT, now: readdedAt + 700 }),
-    { claimed: 1, unread: 2, hint: 'heyfleet: 2 unread for kb' },
+    { claimed: 1, unread: 2, hint: 'heyfleet: 2 unread for kq' },
     'claimAnnouncements claims the new notice from B (not the old pre-removal one)',
   );
 
@@ -229,7 +229,7 @@ test('the guard in core/notices.js: AND f.state = \'friend\' still hides a legac
     const fromB = notice({
       n: 1,
       from: B,
-      toBot: 'kb',
+      toBot: 'kq',
       created: AHEAD_CREATED,
       expires: EXPIRES,
       wake: true,
@@ -238,7 +238,7 @@ test('the guard in core/notices.js: AND f.state = \'friend\' still hides a legac
     const fromC = notice({
       n: 2,
       from: C,
-      toBot: 'kb',
+      toBot: 'kq',
       created: AHEAD_CREATED,
       expires: EXPIRES,
       wake: true,
@@ -262,7 +262,7 @@ test('the guard in core/notices.js: AND f.state = \'friend\' still hides a legac
     );
     assert.deepEqual(
       notices.claimAnnouncements(ctx.store, { chat: CHAT, now: afterNow }),
-      { claimed: 1, unread: 1, hint: 'heyfleet: 1 unread for kb' },
+      { claimed: 1, unread: 1, hint: 'heyfleet: 1 unread for kq' },
       `${peerState}: claimAnnouncements claims only C`,
     );
     const inbox = notices.readInbox(ctx.store, { chat: CHAT, now: afterNow });

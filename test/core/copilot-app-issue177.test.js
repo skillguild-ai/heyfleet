@@ -120,7 +120,7 @@ test('only the app itself counts: its path alone, or with an argument that start
     assert.equal(await ask(table(['10:00', args])), true, args);
   }
   const others = [
-    `${APP} session send 1a2b3c4d-1111-4222-8333-944445555666 heyfleet: 1 unread for kb`, // the command line tool
+    `${APP} session send 1a2b3c4d-1111-4222-8333-944445555666 heyfleet: 1 unread for kq`, // the command line tool
     `${APP} session list --json`,
     `${APP} session`,
     `${APP}-something`,

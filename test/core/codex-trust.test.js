@@ -1116,7 +1116,7 @@ async function startHarnessServer(t, harness) {
 describe('Codex no-ticket guidance in createTools', () => {
   test('Codex whoami with name or bot and no ticket keeps existing text and explains hooks + Settings > Hooks (no "bot" word)', T, async (t) => {
     const { tools } = makeDirectTools(t, { address: 'owner/mac-a/codex' });
-    for (const args of [{ name: 'kb' }, { bot: 'kb' }]) {
+    for (const args of [{ name: 'kq' }, { bot: 'kq' }]) {
       for (const calling of [undefined, {}, { chat: null }, { chat: '' }]) {
         const out = await tools.whoami(args, calling);
         assert.equal(out.status, 'no-identity', `${JSON.stringify(args)} ${JSON.stringify(calling)}`);
@@ -1153,7 +1153,7 @@ describe('Codex no-ticket guidance in createTools', () => {
   test('other harnesses (claude-code, orca, antigravity, copilot): whoami and inbox without a ticket stay unchanged (no hooks or Settings > Hooks)', T, async (t) => {
     for (const harness of OTHER_HARNESSES) {
       const { tools } = makeDirectTools(t, { address: `owner/mac-a/${harness}` });
-      for (const args of [{ name: 'kb' }, { bot: 'kb' }]) {
+      for (const args of [{ name: 'kq' }, { bot: 'kq' }]) {
         const who = await tools.whoami(args, { chat: null });
         assert.equal(who.status, 'no-identity', harness);
         assert.match(who.text, /not set: this harness did not say which chat calls/i, who.text);
@@ -1174,7 +1174,7 @@ describe('Codex no-ticket guidance through startToolServer (MCP)', () => {
     const h = await startHarnessServer(t, 'codex');
 
     for (const extra of [{}, { chat_ticket: '0123456789abcdef0123456789abcdef' }]) {
-      for (const args of [{ name: 'kb' }, { bot: 'kb' }]) {
+      for (const args of [{ name: 'kq' }, { bot: 'kq' }]) {
         const who = await h.client.text('whoami', { ...args, ...extra });
         assert.match(who, /not set: this harness did not say which chat calls/i, who);
         assertCodexNoTicketGuidance(who, `codex MCP whoami ${JSON.stringify(args)}`);
@@ -1196,7 +1196,7 @@ describe('Codex no-ticket guidance through startToolServer (MCP)', () => {
   test('other harnesses over MCP (claude-code, orca, antigravity, copilot): whoami and inbox without ticket do NOT mention hooks or Settings > Hooks', T, async (t) => {
     for (const harness of OTHER_HARNESSES) {
       const h = await startHarnessServer(t, harness);
-      const who = await h.client.text('whoami', { name: 'kb' });
+      const who = await h.client.text('whoami', { name: 'kq' });
       assert.match(who, /not set: this harness did not say which chat calls/i, `${harness}: ${who}`);
       assert.doesNotMatch(who, /Settings > Hooks/, `${harness} MCP whoami`);
       assert.doesNotMatch(who, /\bhooks?\b/i, `${harness} MCP whoami`);

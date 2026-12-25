@@ -1105,7 +1105,7 @@ describe('runtime mailrooms and tool servers honor custom topics from config.jso
       const res = await client.text('send', {
         from: 'ci',
         reply_to: `${me.address}/ci/home`,
-        to: 'owner/mac-b/codex/kb',
+        to: 'owner/mac-b/codex/kq',
         body: 'transient drain custom topic',
       });
       assert.ok(res.startsWith('published'), res);
@@ -1450,7 +1450,7 @@ describe('runtime mailrooms and tool servers honor custom topics from config.jso
       const firstSend = await client.text('send', {
         from: 'ci',
         reply_to: `owner/mac-mini/codex/ci/home`,
-        to: 'owner/mac-b/codex/kb',
+        to: 'owner/mac-b/codex/kq',
         body: 'before switch',
       });
       assert.ok(firstSend.startsWith('published'), firstSend);
@@ -1468,7 +1468,7 @@ describe('runtime mailrooms and tool servers honor custom topics from config.jso
       const secondSend = await client.text('send', {
         from: 'ci',
         reply_to: `owner/mac-mini/codex/ci/home`,
-        to: 'owner/mac-b/codex/kb',
+        to: 'owner/mac-b/codex/kq',
         body: 'after switch',
       });
       assert.ok(secondSend.startsWith('published'), secondSend);
@@ -1519,7 +1519,7 @@ describe('runtime mailrooms and tool servers honor custom topics from config.jso
       await client.call('send', {
         from: 'ci',
         reply_to: `${me.address}/ci/home`,
-        to: 'owner/mac-b/codex/kb',
+        to: 'owner/mac-b/codex/kq',
         body: 'must not route to project A',
       });
       await sleep(120);
@@ -1561,7 +1561,7 @@ describe('runtime mailrooms and tool servers honor custom topics from config.jso
       await agyClient.call('send', {
         from: 'ci',
         reply_to: `${agy.address}/ci/home`,
-        to: 'owner/mac-b/codex/kb',
+        to: 'owner/mac-b/codex/kq',
         body: 'must not drain to project A',
       });
       assert.deepEqual(agyPub.publishes, [], 'Antigravity transient drain published nothing on project switch');
@@ -1619,7 +1619,7 @@ describe('runtime mailrooms and tool servers honor custom topics from config.jso
         await client.call('send', {
           from: 'ci',
           reply_to: `${me.address}/ci/home`,
-          to: 'owner/mac-b/codex/kb',
+          to: 'owner/mac-b/codex/kq',
           body: 'must not publish while config invalid',
         });
         await sleep(120);
@@ -1637,7 +1637,7 @@ describe('runtime mailrooms and tool servers honor custom topics from config.jso
       const res = await client.text('send', {
         from: 'ci',
         reply_to: `${me.address}/ci/home`,
-        to: 'owner/mac-b/codex/kb',
+        to: 'owner/mac-b/codex/kq',
         body: 'resumed on custom topic',
       });
       assert.ok(res.startsWith('published'), res);

@@ -40,7 +40,7 @@ const QUIET = { takeoverMs: 600_000, renewMs: 60_000, acquireEveryMs: 60_000, po
 const HOLD = 600_000;
 
 // A Codex home, its store seeded under the test's lease, chat-1 holding
-// kb/home and a wake already queued for it (notice 1: hold present).
+// kq/home and a wake already queued for it (notice 1: hold present).
 async function heldWorld(t, prefix) {
   const s = scratch(t, prefix);
   const b = makeHome(s, 'home', 'codex', { machine: 'mac-b', account: 'b-msg@example.com' });
@@ -48,11 +48,11 @@ async function heldWorld(t, prefix) {
   google.addSubscription(`inbox-${b.id}`);
   google.addSubscription(`dir-${b.id}`);
   const ctx = codexStore(s, b.home, { base: Date.now() - MINUTE });
-  await setIdentity(ctx.store, 'chat-1', 'kb');
+  await setIdentity(ctx.store, 'chat-1', 'kq');
   const q = queueRecorder(true);
   const wake = () => wakeDue(ctx.store, { lease: ctx.lease, queue: q.queue, holdMs: HOLD, log: () => {} });
-  const [first] = await ctx.seed([{ n: 1, toBot: 'kb', wake: true, body: 'BODY-1' }], { now: Date.now() });
-  assert.deepEqual(await wake(), [{ bot: 'kb', chat: 'chat-1', ok: true }], 'set-up: the first wake');
+  const [first] = await ctx.seed([{ n: 1, toBot: 'kq', wake: true, body: 'BODY-1' }], { now: Date.now() });
+  assert.deepEqual(await wake(), [{ bot: 'kq', chat: 'chat-1', ok: true }], 'set-up: the first wake');
   assert.notEqual(wakeHold(ctx.store, 'chat-1'), null, 'set-up: held');
   const { chatFor } = await codexChat();
   const desktop = transcript(s.dir, 'Codex Desktop');
@@ -74,7 +74,7 @@ function lateWake(w) {
     seen.calls += 1;
     seen.atOnCall = wakeHold(w.ctx.store, 'chat-1');
     seen.afterRead = (async () => {
-      await w.ctx.seed([{ n: 2, toBot: 'kb', wake: true }], { now: Date.now() });
+      await w.ctx.seed([{ n: 2, toBot: 'kq', wake: true }], { now: Date.now() });
       return w.wake();
     })();
     return seen.afterRead;
@@ -87,12 +87,12 @@ async function assertLateWakeHolds(w, seen) {
   await sleep(100); // anything the server still does after onCall
   assert.equal(seen.calls, 1, 'onCall saw chat-1\'s inbox once');
   assert.equal(seen.atOnCall, null, 'the hold present at the read is gone by onCall');
-  assert.deepEqual(second, [{ bot: 'kb', chat: 'chat-1', ok: true }], 'the wake for notice 2 was queued');
+  assert.deepEqual(second, [{ bot: 'kq', chat: 'chat-1', ok: true }], 'the wake for notice 2 was queued');
   assert.notEqual(wakeHold(w.ctx.store, 'chat-1'), null, 'its hold survives the inbox call');
-  assert.ok(w.q.calls[1][1].startsWith(unreadLine(1, 'kb')), w.q.calls[1][1]);
+  assert.ok(w.q.calls[1][1].startsWith(unreadLine(1, 'kq')), w.q.calls[1][1]);
 
   // While that wake is outstanding, a further notice queues nothing.
-  await w.ctx.seed([{ n: 3, toBot: 'kb', wake: true }], { now: Date.now() });
+  await w.ctx.seed([{ n: 3, toBot: 'kq', wake: true }], { now: Date.now() });
   assert.deepEqual(await w.wake(), [], 'no second wake while held');
   assert.equal(w.q.calls.length, 2);
 }

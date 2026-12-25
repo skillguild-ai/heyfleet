@@ -21,8 +21,8 @@ A named Orca chat SHALL hold its name only while its bot is in Orca's list of bo
 
 #### Scenario: Closed chat of a bot that exists
 
-- **WHEN** the Orca chat that holds `kb/review` is closed and the bot `kb` is still listed
-- **THEN** a notice for `kb/review` SHALL stay with that chat, not go to the fallback
+- **WHEN** the Orca chat that holds `kq/review` is closed and the bot `kq` is still listed
+- **THEN** a notice for `kq/review` SHALL stay with that chat, not go to the fallback
 
 ### Requirement: A stopping Orca mailroom ends its delivery
 
@@ -30,7 +30,7 @@ When the Orca mailroom stops, it SHALL start no new delivery, SHALL end the one 
 
 #### Scenario: Orca mailroom stops during a send
 
-- **WHEN** the Orca mailroom stops while a notice for `kb` is being sent as Orca mail and no result is there
+- **WHEN** the Orca mailroom stops while a notice for `kq` is being sent as Orca mail and no result is there
 - **THEN** the send's terminal SHALL be closed, one line SHALL be logged, the claim SHALL stay, the notice SHALL stay unread, no other notice SHALL be sent, and only then SHALL the lease be free
 
 #### Scenario: Orca dies during a send

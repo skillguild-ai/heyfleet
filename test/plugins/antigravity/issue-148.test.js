@@ -911,7 +911,7 @@ test('startAntigravityToolServer releases transient lease AT ONCE on stdin EOF d
     now,
     cardOpts: { now, address: peer.address, account: peer.account },
   });
-  setIdentity(store, 'conv-kb', 'kb');
+  setIdentity(store, 'conv-kq', 'kq');
 
   const paused = pausedNoticePublish(google.client('agy-tool'));
   const { input, output } = mcpStreams();
@@ -944,7 +944,7 @@ test('startAntigravityToolServer releases transient lease AT ONCE on stdin EOF d
     const decision = JSON.parse(
       ticketFor({
         input: lazyToolInput({
-          conversationId: 'conv-kb',
+          conversationId: 'conv-kq',
           toolName: 'send',
           args: { to: `${peer.address}/alpha`, body: 'slow send during EOF' },
         }),
@@ -1021,7 +1021,7 @@ test('restarted sidecar takes the lease released on tool-server EOF and drains t
     now,
     cardOpts: { now, address: peer.address, account: peer.account },
   });
-  setIdentity(store, 'conv-kb', 'kb');
+  setIdentity(store, 'conv-kq', 'kq');
 
   const paused = pausedNoticePublish(google.client('agy-tool'));
   const { input, output } = mcpStreams();
@@ -1050,7 +1050,7 @@ test('restarted sidecar takes the lease released on tool-server EOF and drains t
     const decision = JSON.parse(
       ticketFor({
         input: lazyToolInput({
-          conversationId: 'conv-kb',
+          conversationId: 'conv-kq',
           toolName: 'send',
           args: { to: `${peer.address}/alpha`, body: 'handed off on EOF' },
         }),
@@ -1122,7 +1122,7 @@ test('startAntigravityToolServer cancels leaseRetryMs timer on stdin EOF and nev
     now,
     cardOpts: { now, address: peer.address, account: peer.account },
   });
-  setIdentity(store, 'conv-kb', 'kb');
+  setIdentity(store, 'conv-kq', 'kq');
 
   // External holder holds the lease so the tool server must wait on leaseRetryMs.
   const extLease = new Lease(store, { holder: 'external-holder', takeoverMs: 600_000, renewMs: 60_000 });
@@ -1153,7 +1153,7 @@ test('startAntigravityToolServer cancels leaseRetryMs timer on stdin EOF and nev
     const decision = JSON.parse(
       ticketFor({
         input: lazyToolInput({
-          conversationId: 'conv-kb',
+          conversationId: 'conv-kq',
           toolName: 'send',
           args: { to: `${peer.address}/alpha`, body: 'waiting on retry when EOF' },
         }),
@@ -1213,7 +1213,7 @@ test('agentapiSender respects { signal }: pre-aborted returns unknown without ru
   const preAborted = new AbortController();
   preAborted.abort();
   assert.equal(
-    await fakeSend('conv-1', 'heyfleet: 1 unread for kb', { signal: preAborted.signal }),
+    await fakeSend('conv-1', 'heyfleet: 1 unread for kq', { signal: preAborted.signal }),
     'unknown',
     'pre-aborted signal resolves unknown',
   );
@@ -1222,7 +1222,7 @@ test('agentapiSender respects { signal }: pre-aborted returns unknown without ru
   // Positive contrast: non-aborted signal invokes child and returns true.
   const fresh = new AbortController();
   assert.equal(
-    await fakeSend('conv-1', 'heyfleet: 1 unread for kb', { signal: fresh.signal }),
+    await fakeSend('conv-1', 'heyfleet: 1 unread for kq', { signal: fresh.signal }),
     true,
     'non-aborted signal runs and returns true',
   );
@@ -1232,7 +1232,7 @@ test('agentapiSender respects { signal }: pre-aborted returns unknown without ru
   const surrogate = makeHangingAgentapiSurrogate(t, s, 'agentapi-abort');
   const realSend = agentapiSender({ exe: surrogate.exePath, timeoutMs: 15_000 });
   const ac = new AbortController();
-  const pending = realSend('conv-1', 'heyfleet: 1 unread for kb', { signal: ac.signal });
+  const pending = realSend('conv-1', 'heyfleet: 1 unread for kq', { signal: ac.signal });
 
   await waitFor(() => fs.existsSync(surrogate.pidFile), {
     timeoutMs: 5000,
@@ -1304,10 +1304,10 @@ test('wakeDue passes { signal } only when provided, stops before second chat, an
   {
     const s = scratch(t, 'issue148-wakedue-opts-');
     const ctx = antigravityStore(s, path.join(s.dir, 'home'));
-    setIdentity(ctx.store, 'conv-1', 'kb');
+    setIdentity(ctx.store, 'conv-1', 'kq');
     setIdentity(ctx.store, 'conv-2', 'ops');
     await ctx.seed([
-      { n: 1, toBot: 'kb', wake: true },
+      { n: 1, toBot: 'kq', wake: true },
       { n: 2, toBot: 'ops', wake: true },
     ]);
 
@@ -1323,7 +1323,7 @@ test('wakeDue passes { signal } only when provided, stops before second chat, an
     assert.equal(checkArgsNoSig[0].length, 1, 'checkChat omits options arg when signal not given');
     assert.equal(sendArgsNoSig[0].length, 2, 'sendMessage omits options arg when signal not given');
 
-    await ctx.seed([{ n: 3, toBot: 'kb', wake: true }], { now: NOW + 1000 });
+    await ctx.seed([{ n: 3, toBot: 'kq', wake: true }], { now: NOW + 1000 });
     const ac = new AbortController();
     const checkArgsSig = [];
     const sendArgsSig = [];
@@ -1345,8 +1345,8 @@ test('wakeDue passes { signal } only when provided, stops before second chat, an
   {
     const s = scratch(t, 'issue148-wakedue-abort-check-');
     const ctx = antigravityStore(s, path.join(s.dir, 'home'));
-    setIdentity(ctx.store, 'conv-1', 'kb');
-    const [n1] = await ctx.seed([{ n: 1, toBot: 'kb', wake: true, body: 'ABORT-CHECK-SECRET' }]);
+    setIdentity(ctx.store, 'conv-1', 'kq');
+    const [n1] = await ctx.seed([{ n: 1, toBot: 'kq', wake: true, body: 'ABORT-CHECK-SECRET' }]);
 
     const ac = new AbortController();
     const checkEntered = deferred();
@@ -1381,10 +1381,10 @@ test('wakeDue passes { signal } only when provided, stops before second chat, an
   {
     const s = scratch(t, 'issue148-wakedue-abort-send-');
     const ctx = antigravityStore(s, path.join(s.dir, 'home'));
-    setIdentity(ctx.store, 'conv-a', 'kb');
+    setIdentity(ctx.store, 'conv-a', 'kq');
     setIdentity(ctx.store, 'conv-b', 'ops');
     const [n1, n2] = await ctx.seed([
-      { n: 1, toBot: 'kb', wake: true, body: 'SECRET-FIRST-CHAT' },
+      { n: 1, toBot: 'kq', wake: true, body: 'SECRET-FIRST-CHAT' },
       { n: 2, toBot: 'ops', wake: true, body: 'SECRET-SECOND-CHAT' },
     ]);
 
@@ -1413,7 +1413,7 @@ test('wakeDue passes { signal } only when provided, stops before second chat, an
     assert.equal(sent.length, 1, 'did not send to second chat after abort');
     assert.equal(res.length, 1, 'returns only the first tried chat');
     const firstChat = sent[0][0];
-    const firstBot = firstChat === 'conv-a' ? 'kb' : 'ops';
+    const firstBot = firstChat === 'conv-a' ? 'kq' : 'ops';
     const firstNotice = firstChat === 'conv-a' ? n1 : n2;
     const secondChat = firstChat === 'conv-a' ? 'conv-b' : 'conv-a';
     const secondNotice = firstChat === 'conv-a' ? n2 : n1;
@@ -1435,12 +1435,12 @@ test('startAntigravityWaker.stop() returns a Promise that aborts and waits for t
   const s = scratch(t, 'issue148-waker-stop-');
   const surrogate = makeHangingAgentapiSurrogate(t, s, 'waker-direct');
   const ctx = antigravityStore(s, path.join(s.dir, 'home'));
-  setIdentity(ctx.store, 'conv-kb', 'kb');
+  setIdentity(ctx.store, 'conv-kq', 'kq');
   setIdentity(ctx.store, 'conv-ops', 'ops');
 
   const [nWake, nPassive, nOps] = await ctx.seed([
-    { n: 1, toBot: 'kb', wake: true, body: 'WAKER-STOP-SECRET-KB' },
-    { n: 2, toBot: 'kb', wake: false, body: 'WAKER-STOP-PASSIVE-KB' },
+    { n: 1, toBot: 'kq', wake: true, body: 'WAKER-STOP-SECRET-KQ' },
+    { n: 2, toBot: 'kq', wake: false, body: 'WAKER-STOP-PASSIVE-KQ' },
     { n: 3, toBot: 'ops', wake: true, body: 'WAKER-STOP-SECRET-OPS' },
   ]);
 
@@ -1493,11 +1493,11 @@ test('startAntigravityWaker.stop() returns a Promise that aborts and waits for t
 
     const launches = readLaunches(surrogate.launchesFile);
     const wokenChat = launches[0].argv[2];
-    const wokenBot = wokenChat === 'conv-kb' ? 'kb' : 'ops';
-    const wokenIds = wokenChat === 'conv-kb' ? [nWake.id, nPassive.id].sort() : [nOps.id];
-    const wokenPrimary = wokenChat === 'conv-kb' ? nWake.id : nOps.id;
-    const skippedChat = wokenChat === 'conv-kb' ? 'conv-ops' : 'conv-kb';
-    const skippedNotice = wokenChat === 'conv-kb' ? nOps.id : nWake.id;
+    const wokenBot = wokenChat === 'conv-kq' ? 'kq' : 'ops';
+    const wokenIds = wokenChat === 'conv-kq' ? [nWake.id, nPassive.id].sort() : [nOps.id];
+    const wokenPrimary = wokenChat === 'conv-kq' ? nWake.id : nOps.id;
+    const skippedChat = wokenChat === 'conv-kq' ? 'conv-ops' : 'conv-kq';
+    const skippedNotice = wokenChat === 'conv-kq' ? nOps.id : nWake.id;
 
     assert.deepEqual(claimedIds(ctx.store, wokenChat), wokenIds, 'claims stay in announced');
     assert.equal(attemptCount(ctx.store, { messageId: wokenPrimary, chat: wokenChat, channel: CHANNEL }), 1, 'attempt count stays 1');
@@ -1506,7 +1506,7 @@ test('startAntigravityWaker.stop() returns a Promise that aborts and waits for t
     assertOneUncertainLogLine(logs, {
       bot: wokenBot,
       chat: wokenChat,
-      secrets: ['WAKER-STOP-SECRET-KB', 'WAKER-STOP-PASSIVE-KB', 'WAKER-STOP-SECRET-OPS'],
+      secrets: ['WAKER-STOP-SECRET-KQ', 'WAKER-STOP-PASSIVE-KQ', 'WAKER-STOP-SECRET-OPS'],
     });
     assert.deepEqual(errors, [], 'no waker errors');
   } finally {
@@ -1528,16 +1528,16 @@ test('startAntigravityMailroom.stop() kills & reaps in-flight SIGTERM-trapping w
 
   const base = Date.now() - MINUTE;
   const ctx = antigravityStoreFor(s, homeMeta, { base });
-  setIdentity(ctx.store, 'conv-kb', 'kb');
+  setIdentity(ctx.store, 'conv-kq', 'kq');
   setIdentity(ctx.store, 'conv-ops', 'ops');
 
-  const secretWake = 'sidecar-stop-secret-wake-kb-148';
-  const secretPassive = 'sidecar-stop-secret-passive-kb-148';
+  const secretWake = 'sidecar-stop-secret-wake-kq-148';
+  const secretPassive = 'sidecar-stop-secret-passive-kq-148';
   const secretOps = 'sidecar-stop-secret-wake-ops-148';
   const [nWake, nPassive, nOps] = await ctx.seed(
     [
-      { n: 1, toBot: 'kb', wake: true, body: secretWake },
-      { n: 2, toBot: 'kb', wake: false, body: secretPassive },
+      { n: 1, toBot: 'kq', wake: true, body: secretWake },
+      { n: 2, toBot: 'kq', wake: false, body: secretPassive },
       { n: 3, toBot: 'ops', wake: true, body: secretOps },
     ],
     { now: base + 1000 },
@@ -1586,11 +1586,11 @@ test('startAntigravityMailroom.stop() kills & reaps in-flight SIGTERM-trapping w
     const launches = readLaunches(surrogate.launchesFile);
     assert.equal(launches.length, 1, 'second chat must NOT be woken when sidecar stops');
     const wokenChat = launches[0].argv[2];
-    const wokenBot = wokenChat === 'conv-kb' ? 'kb' : 'ops';
-    const wokenIds = wokenChat === 'conv-kb' ? [nWake.id, nPassive.id].sort() : [nOps.id];
-    const wokenPrimary = wokenChat === 'conv-kb' ? nWake.id : nOps.id;
-    const skippedChat = wokenChat === 'conv-kb' ? 'conv-ops' : 'conv-kb';
-    const skippedNotice = wokenChat === 'conv-kb' ? nOps.id : nWake.id;
+    const wokenBot = wokenChat === 'conv-kq' ? 'kq' : 'ops';
+    const wokenIds = wokenChat === 'conv-kq' ? [nWake.id, nPassive.id].sort() : [nOps.id];
+    const wokenPrimary = wokenChat === 'conv-kq' ? nWake.id : nOps.id;
+    const skippedChat = wokenChat === 'conv-kq' ? 'conv-ops' : 'conv-kq';
+    const skippedNotice = wokenChat === 'conv-kq' ? nOps.id : nWake.id;
 
     // 3: outcome stays unknown — claims & attempt stay, notices stay unread, PreInvocation returns '{}', 1 log line.
     assert.deepEqual(claimedIds(ctx.store, wokenChat), wokenIds, 'announced claim stays for woken chat');
@@ -1641,11 +1641,11 @@ test('startAntigravityMailroom.stop() releases the lease AT ONCE while wake roun
 
     const base = Date.now() - MINUTE;
     const ctx = antigravityStoreFor(s, homeMeta, { base });
-    setIdentity(ctx.store, 'conv-kb', 'kb');
+    setIdentity(ctx.store, 'conv-kq', 'kq');
     setIdentity(ctx.store, 'conv-ops', 'ops');
-    const [nKb, nOps] = await ctx.seed(
+    const [nKq, nOps] = await ctx.seed(
       [
-        { n: 1, toBot: 'kb', wake: true, body: 'LATE-SETTLE-SECRET-KB' },
+        { n: 1, toBot: 'kq', wake: true, body: 'LATE-SETTLE-SECRET-KQ' },
         { n: 2, toBot: 'ops', wake: true, body: 'LATE-SETTLE-SECRET-OPS' },
       ],
       { now: base + 1000 },
@@ -1728,10 +1728,10 @@ test('startAntigravityMailroom.stop() releases the lease AT ONCE while wake roun
       assert.equal(checkedChats.length, 1, `no second chat checked (lateOutcome=${String(lateOutcome)})`);
       assert.equal(sentChats.length, 1, `no second chat woken (lateOutcome=${String(lateOutcome)})`);
       const wokenChat = sentChats[0];
-      const wokenBot = wokenChat === 'conv-kb' ? 'kb' : 'ops';
-      const wokenNotice = wokenChat === 'conv-kb' ? nKb : nOps;
-      const skippedChat = wokenChat === 'conv-kb' ? 'conv-ops' : 'conv-kb';
-      const skippedNotice = wokenChat === 'conv-kb' ? nOps : nKb;
+      const wokenBot = wokenChat === 'conv-kq' ? 'kq' : 'ops';
+      const wokenNotice = wokenChat === 'conv-kq' ? nKq : nOps;
+      const skippedChat = wokenChat === 'conv-kq' ? 'conv-ops' : 'conv-kq';
+      const skippedNotice = wokenChat === 'conv-kq' ? nOps : nKq;
 
       assert.deepEqual(claimedIds(ctx.store, wokenChat), [wokenNotice.id], `announced claim stays after lease release (lateOutcome=${String(lateOutcome)})`);
       assert.equal(attemptCount(ctx.store, { messageId: wokenNotice.id, chat: wokenChat, channel: CHANNEL }), 1, `attempts count stays 1 (lateOutcome=${String(lateOutcome)})`);
@@ -1741,7 +1741,7 @@ test('startAntigravityMailroom.stop() releases the lease AT ONCE while wake roun
       assertOneUncertainLogLine(logs, {
         bot: wokenBot,
         chat: wokenChat,
-        secrets: ['LATE-SETTLE-SECRET-KB', 'LATE-SETTLE-SECRET-OPS'],
+        secrets: ['LATE-SETTLE-SECRET-KQ', 'LATE-SETTLE-SECRET-OPS'],
       });
       assert.equal(leaseHolder(ctx.store), null, 'lease remains released');
       assert.deepEqual(errors, [], 'no mailroom errors');
@@ -1762,8 +1762,8 @@ test('startAntigravityMailroom.stop() releases the lease AT ONCE while wake roun
 
     const base = Date.now() - MINUTE;
     const ctx = antigravityStoreFor(s, homeMeta, { base });
-    setIdentity(ctx.store, 'conv-kb', 'kb');
-    const [n1] = await ctx.seed([{ n: 1, toBot: 'kb', wake: true, body: 'CONTRAST-SECRET' }], { now: base + 1000 });
+    setIdentity(ctx.store, 'conv-kq', 'kq');
+    const [n1] = await ctx.seed([{ n: 1, toBot: 'kq', wake: true, body: 'CONTRAST-SECRET' }], { now: base + 1000 });
     ctx.lease.release();
 
     const logs = [];
@@ -1784,8 +1784,8 @@ test('startAntigravityMailroom.stop() releases the lease AT ONCE while wake roun
       await sleep(100);
       const launches = readLaunches(fast.launchesFile);
       assert.equal(launches.length, 1);
-      assert.ok(launches[0].argv[3].startsWith(unreadLine(1, 'kb')), launches[0].argv[3]);
-      assert.deepEqual(claimedIds(ctx.store, 'conv-kb'), [n1.id]);
+      assert.ok(launches[0].argv[3].startsWith(unreadLine(1, 'kq')), launches[0].argv[3]);
+      assert.deepEqual(claimedIds(ctx.store, 'conv-kq'), [n1.id]);
       assert.deepEqual(logs, [], 'no error logs on clean wake');
     } finally {
       await within(sc.stop(), 5000, 'contrast sidecar stop');
@@ -1809,16 +1809,16 @@ test('startAntigravityMailroom.stop() releases lease within 1 s and resolves wit
 
   const base = Date.now() - MINUTE;
   const ctx = antigravityStoreFor(s, homeMeta, { base });
-  setIdentity(ctx.store, 'conv-kb', 'kb');
+  setIdentity(ctx.store, 'conv-kq', 'kq');
   setIdentity(ctx.store, 'conv-ops', 'ops');
 
-  const secretWake = 'descendant-stop-secret-wake-kb-148';
-  const secretPassive = 'descendant-stop-secret-passive-kb-148';
+  const secretWake = 'descendant-stop-secret-wake-kq-148';
+  const secretPassive = 'descendant-stop-secret-passive-kq-148';
   const secretOps = 'descendant-stop-secret-wake-ops-148';
   const [nWake, nPassive, nOps] = await ctx.seed(
     [
-      { n: 1, toBot: 'kb', wake: true, body: secretWake },
-      { n: 2, toBot: 'kb', wake: false, body: secretPassive },
+      { n: 1, toBot: 'kq', wake: true, body: secretWake },
+      { n: 2, toBot: 'kq', wake: false, body: secretPassive },
       { n: 3, toBot: 'ops', wake: true, body: secretOps },
     ],
     { now: base + 1000 },
@@ -1917,10 +1917,10 @@ test('startAntigravityMailroom.stop() releases lease within 1 s and resolves wit
     const launches = readLaunches(surrogate.launchesFile);
     assert.equal(launches.length, 1, 'second chat was never woken');
     const wokenChat = launches[0].argv[2];
-    const wokenIds = wokenChat === 'conv-kb' ? [nWake.id, nPassive.id].sort() : [nOps.id];
-    const wokenPrimary = wokenChat === 'conv-kb' ? nWake.id : nOps.id;
-    const skippedChat = wokenChat === 'conv-kb' ? 'conv-ops' : 'conv-kb';
-    const skippedNotice = wokenChat === 'conv-kb' ? nOps.id : nWake.id;
+    const wokenIds = wokenChat === 'conv-kq' ? [nWake.id, nPassive.id].sort() : [nOps.id];
+    const wokenPrimary = wokenChat === 'conv-kq' ? nWake.id : nOps.id;
+    const skippedChat = wokenChat === 'conv-kq' ? 'conv-ops' : 'conv-kq';
+    const skippedNotice = wokenChat === 'conv-kq' ? nOps.id : nWake.id;
 
     assert.deepEqual(claimedIds(ctx.store, wokenChat), wokenIds, 'announced claim stays in store.db');
     assert.equal(attemptCount(ctx.store, { messageId: wokenPrimary, chat: wokenChat, channel: CHANNEL }), 1, 'attempts count stays 1');

@@ -58,9 +58,9 @@ export function appHome(s, harness) {
       await google.client('sender').publish('messages', [{ data: m.pulled.data, attributes: m.pulled.attributes }]);
       return m.idHex;
     },
-    // A chat that is the bot kb, with one unread notice.
+    // A chat that is the bot kq, with one unread notice.
     async chatWithNotice(chat, n) {
-      assert.equal(setChat(store, { chat, bot: 'kb', name: 'home' }).status, 'set', 'set-up: the chat has a name');
+      assert.equal(setChat(store, { chat, bot: 'kq', name: 'home' }).status, 'set', 'set-up: the chat has a name');
       const lease = new Lease(store, { holder: 'seed', renewMs: 60_000 });
       assert.equal(lease.tryAcquire(), true, 'set-up: the seed lease is taken');
       const out = await receiveBatch({ lease, pubsub: fakePubSub(), subscription: INBOX, identity: A, batch: [make(n).pulled], now: Date.now(), certs });

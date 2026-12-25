@@ -99,7 +99,7 @@ function world(t) {
       store, identity: A, address: 'owner/mac-a/claude-code', account: ACCOUNT_A,
       submitTimeoutMs: 10_000, pollMs: 10, clock: () => NOW, kick: () => room.m.kick(),
     });
-    return (body) => tools.send({ from: 'kb-a', reply_to: 'owner/mac-a/claude-code/kb-a', to: 'owner/mac-b/codex/kb', body });
+    return (body) => tools.send({ from: 'kq-a', reply_to: 'owner/mac-a/claude-code/kq-a', to: 'owner/mac-b/codex/kq', body });
   };
 
   // Takes the lease from whoever holds it, and keeps it until release().

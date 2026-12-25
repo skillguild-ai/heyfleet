@@ -60,16 +60,16 @@ const active = (child) => waitFor(() => child.mailroom.state === 'active', { tim
 // ============================================================ the wake
 
 test('with no chat loaded, each notice from Google, one for information too, is stored and wakes its named chat once', T, async (t) => {
-  const w = await copilotSetUp(t, 'issue177-child-', { chats: { [CHAT_1]: 'kb', [CHAT_2]: 'ops' } });
+  const w = await copilotSetUp(t, 'issue177-child-', { chats: { [CHAT_1]: 'kq', [CHAT_2]: 'ops' } });
   const chats = w.store.db.prepare('SELECT * FROM chats ORDER BY chat_id').all();
   const child = await start(t, w.home, w.google);
   await active(child);
   const [info] = await w.publish([{ n: 1, toBot: 'ops', wake: false, body: 'a secret body' }]);
   await waitFor(() => child.sent.length > 0, { timeoutMs: LONG, what: 'the wake for the notice for information' });
-  const [other] = await w.publish([{ n: 2, toBot: 'kb', wake: true, body: 'a secret body' }]);
+  const [other] = await w.publish([{ n: 2, toBot: 'kq', wake: true, body: 'a secret body' }]);
   await waitFor(() => child.sent.length > 1, { timeoutMs: LONG, what: 'the wake for the other one' });
   await sleep(200); // an absence: about ten more rounds
-  assert.deepEqual(child.sent, [[CHAT_2, wakeLine('ops', 1)], [CHAT_1, wakeLine('kb', 1)]], 'one wake each, with no notice text');
+  assert.deepEqual(child.sent, [[CHAT_2, wakeLine('ops', 1)], [CHAT_1, wakeLine('kq', 1)]], 'one wake each, with no notice text');
   for (const [id, chat] of [[info, CHAT_2], [other, CHAT_1]]) {
     assert.equal(messageState(w.store, id), 'unread', 'its chat reads it');
     assert.equal(attempts(w.store, id, chat), 1);
@@ -94,7 +94,7 @@ test('the fallback name of config.json is read at each round, and changing it do
 });
 
 test('the child asks Google for the inbox of Copilot\'s own identity, through makePubSub with Copilot\'s project and account when no pubsub is given', T, async (t) => {
-  const w = await copilotSetUp(t, 'issue177-child-', { chats: { [CHAT_1]: 'kb' } });
+  const w = await copilotSetUp(t, 'issue177-child-', { chats: { [CHAT_1]: 'kq' } });
   const asked = [];
   const pubsub = w.google.client('made');
   const child = await start(t, w.home, w.google, {
@@ -118,12 +118,12 @@ test('the child asks Google for the inbox of Copilot\'s own identity, through ma
 // ============================================================ the app closed
 
 test('the app closed: notices are stored, nothing is sent, no attempt, no claim, no hold; opened again: one wake that counts them all', T, async (t) => {
-  const w = await copilotSetUp(t, 'issue177-child-', { chats: { [CHAT_1]: 'kb' } });
+  const w = await copilotSetUp(t, 'issue177-child-', { chats: { [CHAT_1]: 'kq' } });
   let open = false;
   let asked = 0;
   const child = await start(t, w.home, w.google, { ready: async () => { asked += 1; return open; } });
   await active(child);
-  const ids = await w.publish([{ n: 1, toBot: 'kb', wake: true }, { n: 2, toBot: 'kb', wake: false }]); // the second for information
+  const ids = await w.publish([{ n: 1, toBot: 'kq', wake: true }, { n: 2, toBot: 'kq', wake: false }]); // the second for information
   await waitFor(() => ids.every((id) => messageState(w.store, id) === 'unread'), { timeoutMs: LONG, what: 'both notices stored' });
   const from = asked;
   await waitFor(() => asked >= from + 5, { timeoutMs: LONG, what: 'five more rounds that ask whether the app runs' });
@@ -136,12 +136,12 @@ test('the app closed: notices are stored, nothing is sent, no attempt, no claim,
   open = true;
   await waitFor(() => child.sent.length > 0, { timeoutMs: LONG, what: 'the wake after the app is open' });
   await sleep(200); // an absence: about ten more rounds
-  assert.deepEqual(child.sent, [[CHAT_1, wakeLine('kb', 2)]]);
+  assert.deepEqual(child.sent, [[CHAT_1, wakeLine('kq', 2)]]);
   assert.deepEqual(ids.map((id) => attempts(w.store, id)), [1, 1]);
 });
 
 test('with its own ready and send: while ps shows no app, only ps runs, never the app\'s github, and no attempt is used', T, async (t) => {
-  const w = await copilotSetUp(t, 'issue177-child-', { chats: { [CHAT_1]: 'kb' } });
+  const w = await copilotSetUp(t, 'issue177-child-', { chats: { [CHAT_1]: 'kq' } });
   programs.runs.length = 0;
   programs.answer = async (file) => {
     if (file === '/bin/ps') return { stdout: `   10:00 /sbin/launchd\n   10:00 ${APP} session send x y\n`, stderr: '' };
@@ -150,7 +150,7 @@ test('with its own ready and send: while ps shows no app, only ps runs, never th
   t.after(() => { programs.answer = null; programs.runs.length = 0; });
   const child = await start(t, w.home, w.google, { send: undefined, ready: undefined });
   await active(child);
-  const [id] = await w.publish([{ n: 1, toBot: 'kb', wake: true }]);
+  const [id] = await w.publish([{ n: 1, toBot: 'kq', wake: true }]);
   await waitFor(() => programs.runs.length > 0, { timeoutMs: LONG, what: 'the question to ps' });
   await sleep(300); // an absence: about 15 rounds
   assert.deepEqual(programs.runs.map(([, file]) => file), ['/bin/ps'], 'ps once (a no is kept for 10 s), nothing else');
@@ -159,18 +159,18 @@ test('with its own ready and send: while ps shows no app, only ps runs, never th
 });
 
 test('with its own ready and send: when ps shows the app, the wake is the app\'s own github session send, once', T, async (t) => {
-  const w = await copilotSetUp(t, 'issue177-child-', { chats: { [CHAT_1]: 'kb' } });
+  const w = await copilotSetUp(t, 'issue177-child-', { chats: { [CHAT_1]: 'kq' } });
   programs.runs.length = 0;
   programs.answer = async (file) => ({ stdout: file === '/bin/ps' ? `   10:00 ${APP}\n` : '', stderr: '' });
   t.after(() => { programs.answer = null; programs.runs.length = 0; });
   const child = await start(t, w.home, w.google, { send: undefined, ready: undefined });
   await active(child);
-  const [id] = await w.publish([{ n: 1, toBot: 'kb', wake: true }]);
+  const [id] = await w.publish([{ n: 1, toBot: 'kq', wake: true }]);
   await waitFor(() => programs.runs.some(([, file]) => file === APP), { timeoutMs: LONG, what: 'the send' });
   await sleep(200); // an absence: about ten more rounds
   const sends = programs.runs.filter(([, file]) => file !== '/bin/ps');
   assert.deepEqual(sends.map(([, file, args]) => [file, args]), [
-    [APP, ['session', 'send', CHAT_1, wakeLine('kb', 1)]],
+    [APP, ['session', 'send', CHAT_1, wakeLine('kq', 1)]],
     [APP, ['session', 'queue', CHAT_1, '--json']], // one read of the chat's queue
   ]);
   assert.equal(attempts(w.store, id), 1);
@@ -179,12 +179,12 @@ test('with its own ready and send: when ps shows the app, the wake is the app\'s
 // ============================================================ the log
 
 test('log gets one string per line: a wake that fails, and an error of the mailroom', T, async (t) => {
-  const w = await copilotSetUp(t, 'issue177-child-', { chats: { [CHAT_1]: 'kb' } });
+  const w = await copilotSetUp(t, 'issue177-child-', { chats: { [CHAT_1]: 'kq' } });
   const calls = [];
   const log = (...args) => calls.push(args);
   const child = await start(t, w.home, w.google, { send: async () => false, log });
   await active(child);
-  await w.publish([{ n: 1, toBot: 'kb', wake: true, body: 'a secret body' }]);
+  await w.publish([{ n: 1, toBot: 'kq', wake: true, body: 'a secret body' }]);
   await waitFor(() => calls.length > 0, { timeoutMs: LONG, what: 'the line of the failed wake' });
   await sleep(200); // an absence: a failed wake is not tried again
   assert.ok(calls.every((args) => args.length === 1 && typeof args[0] === 'string'), JSON.stringify(calls));
@@ -209,7 +209,7 @@ test('log gets one string per line: a wake that fails, and an error of the mailr
 // ============================================================ stop
 
 test('stop() releases the lease, resolves and resolves closed; a second stop() is fine and nothing runs on', T, async (t) => {
-  const w = await copilotSetUp(t, 'issue177-child-', { chats: { [CHAT_1]: 'kb' } });
+  const w = await copilotSetUp(t, 'issue177-child-', { chats: { [CHAT_1]: 'kq' } });
   const child = await start(t, w.home, w.google);
   await active(child);
   assert.notEqual(leaseHolder(w.store), null);
@@ -219,14 +219,14 @@ test('stop() releases the lease, resolves and resolves closed; a second stop() i
   assert.equal(leaseHolder(w.store), null, 'the lease is free');
   await within(child.stop(), 1000, 'a second stop()');
   const calls = child.pubsub.calls.length;
-  await w.publish([{ n: 1, toBot: 'kb', wake: true }]);
+  await w.publish([{ n: 1, toBot: 'kq', wake: true }]);
   await sleep(200); // an absence: ten rounds
   assert.equal(child.pubsub.calls.length, calls, 'no more calls to Google');
   assert.deepEqual(child.sent, []);
 });
 
 test('stop() ends a send under way: it does not wait for the send\'s own end; the claim, the attempt and the hold stay', T, async (t) => {
-  const w = await copilotSetUp(t, 'issue177-child-', { chats: { [CHAT_1]: 'kb' } });
+  const w = await copilotSetUp(t, 'issue177-child-', { chats: { [CHAT_1]: 'kq' } });
   let begun = 0;
   let aborted = 0;
   // As copilotSend: it ends early, 'unknown', only when its signal says so.
@@ -237,7 +237,7 @@ test('stop() ends a send under way: it does not wait for the send\'s own end; th
     });
   const child = await start(t, w.home, w.google, { send });
   await active(child);
-  const [id] = await w.publish([{ n: 1, toBot: 'kb', wake: true }]);
+  const [id] = await w.publish([{ n: 1, toBot: 'kq', wake: true }]);
   await waitFor(() => begun === 1, { timeoutMs: LONG, what: 'the send to begin' });
   await within(child.stop(), 5000, 'stop() with a send under way');
   assert.equal(aborted, 1);
@@ -248,13 +248,13 @@ test('stop() ends a send under way: it does not wait for the send\'s own end; th
 });
 
 test('stop() while it asks whether the app runs: nothing sent, no attempt', T, async (t) => {
-  const w = await copilotSetUp(t, 'issue177-child-', { chats: { [CHAT_1]: 'kb' } });
+  const w = await copilotSetUp(t, 'issue177-child-', { chats: { [CHAT_1]: 'kq' } });
   let answer;
   const gate = new Promise((resolve) => { answer = resolve; });
   let asked = 0;
   const child = await start(t, w.home, w.google, { ready: () => { asked += 1; return gate; } });
   await active(child);
-  const [id] = await w.publish([{ n: 1, toBot: 'kb', wake: true }]);
+  const [id] = await w.publish([{ n: 1, toBot: 'kq', wake: true }]);
   await waitFor(() => asked > 0, { timeoutMs: LONG, what: 'the question' });
   const stopped = child.stop();
   answer(true);
@@ -302,7 +302,7 @@ test('when config.json changes its account, project or address, or a set-up file
   ];
   for (const [what, change] of changes) {
     await t.test(what, async (st) => {
-      const w = await copilotSetUp(st, 'issue177-gone-', { chats: { [CHAT_1]: 'kb' } });
+      const w = await copilotSetUp(st, 'issue177-gone-', { chats: { [CHAT_1]: 'kq' } });
       const child = await start(st, w.home, w.google);
       await active(child);
       change(w);
@@ -340,14 +340,14 @@ test('a child on standby, whose lease a chat holds, stops by itself too when Cop
 });
 
 test('started again after a change of address, the child works with the new settings', T, async (t) => {
-  const w = await copilotSetUp(t, 'issue177-child-', { chats: { [CHAT_1]: 'kb' } });
+  const w = await copilotSetUp(t, 'issue177-child-', { chats: { [CHAT_1]: 'kq' } });
   const first = await start(t, w.home, w.google);
   await active(first);
   writeConfig(w.home, { machine: 'mac-new' });
   await within(first.closed, 30_000, 'closed');
   const second = await start(t, w.home, w.google);
   await active(second);
-  const [id] = await w.publish([{ n: 1, toBot: 'kb', wake: true }]);
+  const [id] = await w.publish([{ n: 1, toBot: 'kq', wake: true }]);
   await waitFor(() => second.sent.length > 0, { timeoutMs: LONG, what: 'the wake by the second child' });
   assert.equal(storedCount(w.store, id), 1);
   assert.deepEqual(first.sent, []);
@@ -357,7 +357,7 @@ test('started again after a change of address, the child works with the new sett
 // ============================================================ how soon it takes over
 
 test('by default the child asks for a free lease every 5 s, so a wake comes within a minute also after a chat that died (45 s takeover)', T, async (t) => {
-  const w = await copilotSetUp(t, 'issue177-child-', { chats: { [CHAT_1]: 'kb' } });
+  const w = await copilotSetUp(t, 'issue177-child-', { chats: { [CHAT_1]: 'kq' } });
   const chat = new Lease(openStore(w.file), { holder: 'a chat', renewMs: 600_000 });
   t.after(() => {
     chat.release();
@@ -391,9 +391,9 @@ test('by default the child asks for a free lease every 5 s, so a wake comes with
 });
 
 test('on standby the child wakes nobody, though a notice is due; once the lease is free it wakes for the notice that the last chat left', T, async (t) => {
-  const w = await copilotSetUp(t, 'issue177-child-', { chats: { [CHAT_1]: 'kb' } });
+  const w = await copilotSetUp(t, 'issue177-child-', { chats: { [CHAT_1]: 'kq' } });
   assert.equal(w.ctx.lease.tryAcquire(), true, 'set-up: another mailroom holds the lease, and wakes nobody itself');
-  const [due] = await w.ctx.seed([{ n: 1, toBot: 'kb', wake: true }], { now: Date.now() });
+  const [due] = await w.ctx.seed([{ n: 1, toBot: 'kq', wake: true }], { now: Date.now() });
   let asked = 0;
   const child = await start(t, w.home, w.google, { ready: async () => { asked += 1; return true; } });
   await sleep(300); // an absence: about 15 rounds
@@ -404,15 +404,15 @@ test('on standby the child wakes nobody, though a notice is due; once the lease 
   w.ctx.lease.release();
   await waitFor(() => child.sent.length > 0, { timeoutMs: LONG, what: 'the wake once the lease is free' });
   await sleep(200); // an absence: about ten more rounds
-  assert.deepEqual(child.sent, [[CHAT_1, wakeLine('kb', 1)]]);
+  assert.deepEqual(child.sent, [[CHAT_1, wakeLine('kq', 1)]]);
 });
 
 test('a chat that died without giving the lease back: the child takes over and wakes for a notice that came meanwhile', T, async (t) => {
-  const w = await copilotSetUp(t, 'issue177-child-', { chats: { [CHAT_1]: 'kb' } });
+  const w = await copilotSetUp(t, 'issue177-child-', { chats: { [CHAT_1]: 'kq' } });
   const dead = await w.s.worker({ file: w.file, lease: true, holder: 'a chat', takeoverMs: 600_000, renewMs: 50 });
   assert.equal((await dead.request('tryAcquire')).value, true, 'set-up: a process holds the lease');
   const child = await start(t, w.home, w.google, { mailroom: { ...FAST, takeoverMs: 2000, renewMs: 100 } });
-  const [id] = await w.publish([{ n: 1, toBot: 'kb', wake: true }]);
+  const [id] = await w.publish([{ n: 1, toBot: 'kq', wake: true }]);
   await sleep(200); // an absence: several tries for the lease
   assert.equal(leaseHolder(w.store), 'a chat', 'a live holder keeps it');
   assert.deepEqual(child.sent, []);
@@ -420,6 +420,6 @@ test('a chat that died without giving the lease back: the child takes over and w
   await dead.exited;
   assert.equal(leaseHolder(w.store), 'a chat', 'set-up: it did not give the lease back');
   await waitFor(() => child.sent.length > 0, { timeoutMs: LONG, what: 'the wake after the takeover' });
-  assert.deepEqual(child.sent, [[CHAT_1, wakeLine('kb', 1)]]);
+  assert.deepEqual(child.sent, [[CHAT_1, wakeLine('kq', 1)]]);
   assert.equal(storedCount(w.store, id), 1);
 });

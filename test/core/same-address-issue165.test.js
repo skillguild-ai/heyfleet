@@ -30,7 +30,7 @@ import {
 } from './helpers/peers.js';
 
 const ADDRESS_A = 'owner/mac-a/claude-code';
-const TEMP_REPLY_TO = `${ADDRESS_A}/kb-a/home`;
+const TEMP_REPLY_TO = `${ADDRESS_A}/kq-a/home`;
 const T = { timeout: 30_000 };
 const C1 = '0b7f9a52-6c1e-4d0b-8f3e-000000001651';
 
@@ -183,14 +183,14 @@ test('two confirmed friends at same address: send refuses from named and tempora
   befriendOn(ctx.store, A, P1);
   befriendOn(ctx.store, A, P2);
   befriendOn(ctx.store, A, OTHER);
-  holdChat(ctx.store, C1, 'kb-a', 'home');
+  holdChat(ctx.store, C1, 'kq-a', 'home');
   holder(ctx);
 
   const cases = [
-    ['named chat, 4-part to', { to: `${SAME_ADDR}/kb`, body: 'hello 4-part' }, { chat: C1 }],
-    ['named chat, 5-part to', { to: `${SAME_ADDR}/kb/home`, body: 'hello 5-part' }, { chat: C1 }],
-    ['temporary chat, 4-part to', { from: 'kb-a', reply_to: TEMP_REPLY_TO, to: `${SAME_ADDR}/kb`, body: 'temp 4-part' }, { chat: null }],
-    ['temporary chat, 5-part to', { from: 'kb-a', reply_to: TEMP_REPLY_TO, to: `${SAME_ADDR}/kb/home`, body: 'temp 5-part' }, { chat: null }],
+    ['named chat, 4-part to', { to: `${SAME_ADDR}/kq`, body: 'hello 4-part' }, { chat: C1 }],
+    ['named chat, 5-part to', { to: `${SAME_ADDR}/kq/home`, body: 'hello 5-part' }, { chat: C1 }],
+    ['temporary chat, 4-part to', { from: 'kq-a', reply_to: TEMP_REPLY_TO, to: `${SAME_ADDR}/kq`, body: 'temp 4-part' }, { chat: null }],
+    ['temporary chat, 5-part to', { from: 'kq-a', reply_to: TEMP_REPLY_TO, to: `${SAME_ADDR}/kq/home`, body: 'temp 5-part' }, { chat: null }],
   ];
 
   for (const [label, args, callCtx] of cases) {
@@ -204,7 +204,7 @@ test('two confirmed friends at same address: send refuses from named and tempora
   assert.equal(ctx.kicks.length, 0, 'kick never called for colliding sends');
 
   // Contrast: friend at a different address still sends normally.
-  const ok = await ctx.tools.send({ to: `${OTHER_ADDR}/kb`, body: 'reaches studio' }, { chat: C1 });
+  const ok = await ctx.tools.send({ to: `${OTHER_ADDR}/kq`, body: 'reaches studio' }, { chat: C1 });
   assert.equal(ok.status, 'published', ok.text);
   assert.match(ok.messageId, HEX32);
   assert.equal(noticeRows(ctx.store).length, 1);
@@ -223,10 +223,10 @@ test('two confirmed friends at another harness (orca): refusal names that harnes
   const ctx = home(t);
   befriendOn(ctx.store, A, O1);
   befriendOn(ctx.store, A, O2);
-  holdChat(ctx.store, C1, 'kb-a');
+  holdChat(ctx.store, C1, 'kq-a');
   holder(ctx);
 
-  const out = await ctx.tools.send({ to: `${ORCA_SAME_ADDR}/kb`, body: 'hi orca' }, { chat: C1 });
+  const out = await ctx.tools.send({ to: `${ORCA_SAME_ADDR}/kq`, body: 'hi orca' }, { chat: C1 });
   assert.equal(out.status, 'not-sent');
   assert.equal(out.messageId, null);
   assert.equal(out.reason, dupReason(ORCA_SAME_ADDR, 'orca'));
@@ -240,10 +240,10 @@ test('three confirmed friends at the same address: send refuses and friends list
   befriendOn(ctx.store, A, P1);
   befriendOn(ctx.store, A, P2);
   befriendOn(ctx.store, A, P3);
-  holdChat(ctx.store, C1, 'kb-a');
+  holdChat(ctx.store, C1, 'kq-a');
   holder(ctx);
 
-  const out = await ctx.tools.send({ to: `${SAME_ADDR}/kb`, body: 'three way' }, { chat: C1 });
+  const out = await ctx.tools.send({ to: `${SAME_ADDR}/kq`, body: 'three way' }, { chat: C1 });
   assert.equal(out.status, 'not-sent');
   assert.equal(out.messageId, null);
   assert.equal(out.reason, dupReason(SAME_ADDR, 'codex'));
@@ -267,7 +267,7 @@ test('one confirmed friend + one added peer with stored card at same address: fr
   befriendOn(ctx.store, A, P1);
   putCard(ctx.store, P2);
   addOn(ctx.store, A, P2);
-  holdChat(ctx.store, C1, 'kb-a');
+  holdChat(ctx.store, C1, 'kq-a');
   holder(ctx);
 
   // friends list marks both immediately while keeping their states unchanged.
@@ -277,7 +277,7 @@ test('one confirmed friend + one added peer with stored card at same address: fr
   assertMarkedDuplicate(listed, codeOf(P2), { address: SAME_ADDR, state: 'added', account: ACCOUNT.get(P2) });
 
   // While P2 is still unconfirmed (added), send still publishes to the sole confirmed friend P1.
-  const whileAdded = await ctx.tools.send({ to: `${SAME_ADDR}/kb`, body: 'reaches sole friend P1' }, { chat: C1 });
+  const whileAdded = await ctx.tools.send({ to: `${SAME_ADDR}/kq`, body: 'reaches sole friend P1' }, { chat: C1 });
   assert.equal(whileAdded.status, 'published', whileAdded.text);
   assert.equal(noticeRows(ctx.store).length, 1);
   assert.equal(noticeRows(ctx.store)[0].payload.to, hex(P1.id));
@@ -285,7 +285,7 @@ test('one confirmed friend + one added peer with stored card at same address: fr
   // Once P2 also becomes a confirmed friend at SAME_ADDR, send refuses and queues/kicks nothing.
   befriendOn(ctx.store, A, P2, { card: false });
   const kicksBefore = ctx.kicks.length;
-  const blocked = await ctx.tools.send({ to: `${SAME_ADDR}/kb`, body: 'blocked once both are friends' }, { chat: C1 });
+  const blocked = await ctx.tools.send({ to: `${SAME_ADDR}/kq`, body: 'blocked once both are friends' }, { chat: C1 });
   assert.equal(blocked.status, 'not-sent');
   assert.equal(blocked.messageId, null);
   assert.equal(blocked.reason, dupReason(SAME_ADDR, 'codex'));
@@ -298,10 +298,10 @@ test('contrast: an added peer with no stored card does not collide with a friend
   const ctx = home(t);
   befriendOn(ctx.store, A, P1);
   addOn(ctx.store, A, P2); // P2 has no card stored
-  holdChat(ctx.store, C1, 'kb-a');
+  holdChat(ctx.store, C1, 'kq-a');
   holder(ctx);
 
-  const out = await ctx.tools.send({ to: `${SAME_ADDR}/kb`, body: 'ok for P1' }, { chat: C1 });
+  const out = await ctx.tools.send({ to: `${SAME_ADDR}/kq`, body: 'ok for P1' }, { chat: C1 });
   assert.equal(out.status, 'published', out.text);
   assert.equal(noticeRows(ctx.store)[0].payload.to, hex(P1.id));
 
@@ -316,10 +316,10 @@ test('contrast: an added peer whose stored card has a mismatched code does not c
   // NOCARD1 is added with NOCARD1's code, but the stored card for NOCARD1.id belongs to NOCARD1_MISMATCH (different keys/code) at SAME_ADDR.
   addOn(ctx.store, A, NOCARD1);
   putCard(ctx.store, NOCARD1_MISMATCH, { address: SAME_ADDR, account: ACCOUNT.get(NOCARD1), now: T0 - HOUR });
-  holdChat(ctx.store, C1, 'kb-a');
+  holdChat(ctx.store, C1, 'kq-a');
   holder(ctx);
 
-  const out = await ctx.tools.send({ to: `${SAME_ADDR}/kb`, body: 'mismatched card ignored' }, { chat: C1 });
+  const out = await ctx.tools.send({ to: `${SAME_ADDR}/kq`, body: 'mismatched card ignored' }, { chat: C1 });
   assert.equal(out.status, 'published', out.text);
   assert.equal(noticeRows(ctx.store)[0].payload.to, hex(P1.id));
 
@@ -346,8 +346,8 @@ test('one confirmed friend + one non-void pending add whose stored card holds sa
   assertMarkedDuplicate(listed, codeOf(P2), { address: SAME_ADDR, state: 'waiting-for-card', account: ACCOUNT.get(P2) });
 
   // While P2 is still unconfirmed (waiting-for-card), send still queues for the sole confirmed friend P1.
-  holdChat(ctx.store, C1, 'kb-a');
-  const out = await ctx.tools.send({ to: `${SAME_ADDR}/kb`, body: 'reaches sole friend P1' }, { chat: C1 });
+  holdChat(ctx.store, C1, 'kq-a');
+  const out = await ctx.tools.send({ to: `${SAME_ADDR}/kq`, body: 'reaches sole friend P1' }, { chat: C1 });
   assert.equal(out.status, 'unknown', out.text);
   assert.equal(out.reason, 'still waiting for the mailroom');
   assert.equal(noticeRows(ctx.store).length, 1);
@@ -367,8 +367,8 @@ test('one confirmed friend + pending add queued before card arrived, then card a
   assertMarkedDuplicate(listed, codeOf(P2), { address: SAME_ADDR, state: 'waiting-for-card', account: ACCOUNT.get(P2) });
 
   // While P2 is unconfirmed, send still queues for the sole confirmed friend P1.
-  holdChat(ctx.store, C1, 'kb-a');
-  const out = await ctx.tools.send({ to: `${SAME_ADDR}/kb`, body: 'card arrived late, P1 still sole friend' }, { chat: C1 });
+  holdChat(ctx.store, C1, 'kq-a');
+  const out = await ctx.tools.send({ to: `${SAME_ADDR}/kq`, body: 'card arrived late, P1 still sole friend' }, { chat: C1 });
   assert.equal(out.status, 'unknown', out.text);
   assert.equal(out.reason, 'still waiting for the mailroom');
   assert.equal(noticeRows(ctx.store).length, 1);
@@ -381,8 +381,8 @@ test('contrast: a single waiting-for-card peer alone (even queued twice for same
   assert.equal((await ctx.tools.friends({ action: 'add', code: codeOf(P2) })).status, 'queued');
   assert.equal((await ctx.tools.friends({ action: 'add', code: codeOf(P2) })).status, 'queued');
 
-  holdChat(ctx.store, C1, 'kb-a');
-  const out = await ctx.tools.send({ to: `${SAME_ADDR}/kb`, body: 'not friends yet' }, { chat: C1 });
+  holdChat(ctx.store, C1, 'kq-a');
+  const out = await ctx.tools.send({ to: `${SAME_ADDR}/kq`, body: 'not friends yet' }, { chat: C1 });
   assert.equal(out.status, 'not-sent');
   assert.equal(out.messageId, null);
   assert.equal(out.reason, 'not friends yet');
@@ -409,8 +409,8 @@ test('contrast: a pending add whose card has the same identity id as an existing
 
   // While P1_ROT's add row is still pending in outbox, send to SAME_ADDR must NOT refuse for duplicate address:
   // it queues a notice to P1's identity id (and with a real publisher it publishes to P1).
-  holdChat(ctx.store, C1, 'kb-a');
-  const out = await ctx.tools.send({ to: `${SAME_ADDR}/kb`, body: 'same identity not duplicate' }, { chat: C1 });
+  holdChat(ctx.store, C1, 'kq-a');
+  const out = await ctx.tools.send({ to: `${SAME_ADDR}/kq`, body: 'same identity not duplicate' }, { chat: C1 });
   assert.equal(out.status, 'unknown', out.text);
   assert.equal(out.reason, 'still waiting for the mailroom');
   assert.match(out.messageId, HEX32);
@@ -445,8 +445,8 @@ test('contrast: a pending add for an already-friend identity (rotated code) whos
   assert.ok(!listed.text.includes('same address as another friend'), listed.text);
 
   // Send to SAME_ADDR still queues for P2 (the sole active peer at SAME_ADDR).
-  holdChat(ctx.store, C1, 'kb-a');
-  const out = await ctx.tools.send({ to: `${SAME_ADDR}/kb`, body: 'reaches P2' }, { chat: C1 });
+  holdChat(ctx.store, C1, 'kq-a');
+  const out = await ctx.tools.send({ to: `${SAME_ADDR}/kq`, body: 'reaches P2' }, { chat: C1 });
   assert.equal(out.status, 'unknown', out.text);
   assert.equal(out.reason, 'still waiting for the mailroom');
   assert.equal(noticeRows(ctx.store).length, 1);
@@ -485,8 +485,8 @@ test('contrast: a pending add voided by a later removed_at > created does not tr
   assertMarkedDuplicate(listedActive, codeOf(P1), { address: SAME_ADDR, state: 'friend', account: ACCOUNT.get(P1) });
   assertMarkedDuplicate(listedActive, codeOf(P2), { address: SAME_ADDR, state: 'waiting-for-card', account: ACCOUNT.get(P2) });
 
-  holdChat(ctx.store, C1, 'kb-a', 'home', now);
-  const queuedNotice = await ctx.tools.send({ to: `${SAME_ADDR}/kb`, body: 're-added still unconfirmed, P1 sole friend' }, { chat: C1 });
+  holdChat(ctx.store, C1, 'kq-a', 'home', now);
+  const queuedNotice = await ctx.tools.send({ to: `${SAME_ADDR}/kq`, body: 're-added still unconfirmed, P1 sole friend' }, { chat: C1 });
   assert.equal(queuedNotice.status, 'unknown', queuedNotice.text);
   assert.equal(queuedNotice.reason, 'still waiting for the mailroom');
   assert.equal(noticeRows(ctx.store).length, 1);
@@ -506,9 +506,9 @@ test('two added peers whose stored cards hold the same address: send refuses wit
   // Single added peer at another address as contrast.
   putCard(ctx.store, OTHER);
   addOn(ctx.store, A, OTHER);
-  holdChat(ctx.store, C1, 'kb-a');
+  holdChat(ctx.store, C1, 'kq-a');
 
-  const out = await ctx.tools.send({ to: `${SAME_ADDR}/kb`, body: 'two added' }, { chat: C1 });
+  const out = await ctx.tools.send({ to: `${SAME_ADDR}/kq`, body: 'two added' }, { chat: C1 });
   assert.equal(out.status, 'not-sent');
   assert.equal(out.messageId, null);
   assert.equal(out.reason, dupReason(SAME_ADDR, 'codex'));
@@ -517,7 +517,7 @@ test('two added peers whose stored cards hold the same address: send refuses wit
   assert.equal(ctx.kicks.length, 0);
 
   // Contrast: single added peer at OTHER_ADDR still gets the single-added waiting text.
-  const single = await ctx.tools.send({ to: `${OTHER_ADDR}/kb`, body: 'one added' }, { chat: C1 });
+  const single = await ctx.tools.send({ to: `${OTHER_ADDR}/kq`, body: 'one added' }, { chat: C1 });
   assert.equal(single.status, 'not-sent');
   assert.equal(
     single.reason,
@@ -547,10 +547,10 @@ test('excluded peers: removed friend, unadded directory card, and unadded kept h
   putCard(ctx.store, P3);
   keptHelloOn(ctx.store, A, P3, { now: NOW - MINUTE });
 
-  holdChat(ctx.store, C1, 'kb-a');
+  holdChat(ctx.store, C1, 'kq-a');
   holder(ctx);
 
-  const out = await ctx.tools.send({ to: `${SAME_ADDR}/kb`, body: 'only P1 is active' }, { chat: C1 });
+  const out = await ctx.tools.send({ to: `${SAME_ADDR}/kq`, body: 'only P1 is active' }, { chat: C1 });
   assert.equal(out.status, 'published', out.text);
   assert.equal(noticeRows(ctx.store).length, 1);
   assert.equal(noticeRows(ctx.store)[0].payload.to, hex(P1.id));
@@ -636,13 +636,13 @@ test('friends add of second peer at same address with no mailroom succeeds as qu
 test('send retry after unknown outcome keeps original receiver id even after a second friend is added at the same address', T, async (t) => {
   const ctx = home(t);
   befriendOn(ctx.store, A, P1);
-  holdChat(ctx.store, C1, 'kb-a');
+  holdChat(ctx.store, C1, 'kq-a');
 
   // First send gets unknown outcome while P1 is sole friend.
   const failHolder = holder(ctx, {
     notice: (row) => ({ status: 'unknown', reason: 'connection reset', messageId: row.payload.messageId }),
   });
-  const first = await ctx.tools.send({ to: `${SAME_ADDR}/kb`, body: 'intended for P1' }, { chat: C1 });
+  const first = await ctx.tools.send({ to: `${SAME_ADDR}/kq`, body: 'intended for P1' }, { chat: C1 });
   assert.equal(first.status, 'unknown');
   assert.match(first.messageId, HEX32);
   failHolder.stop();
@@ -670,10 +670,10 @@ test('send retry after unknown outcome keeps original receiver id even after a s
 test('send retry of a still-pending outbox row keeps original receiver id after a second friend is added at the same address', T, async (t) => {
   const ctx = home(t, { submitTimeoutMs: 150 });
   befriendOn(ctx.store, A, P1);
-  holdChat(ctx.store, C1, 'kb-a');
+  holdChat(ctx.store, C1, 'kq-a');
 
   // Queued with no mailroom while P1 is sole friend.
-  const first = await ctx.tools.send({ to: `${SAME_ADDR}/kb`, body: 'queued for P1' }, { chat: C1 });
+  const first = await ctx.tools.send({ to: `${SAME_ADDR}/kq`, body: 'queued for P1' }, { chat: C1 });
   assert.equal(first.status, 'unknown');
   assert.equal(first.reason, 'still waiting for the mailroom');
 
@@ -696,9 +696,9 @@ test('send retry of a still-pending outbox row keeps original receiver id after 
 test('a notice row already waiting in outbox is published by createPublisher to its stored receiver id even after a second friend is added at the same address', T, async (t) => {
   const ctx = home(t, { submitTimeoutMs: 150, acquire: true });
   befriendOn(ctx.store, A, P1);
-  holdChat(ctx.store, C1, 'kb-a');
+  holdChat(ctx.store, C1, 'kq-a');
 
-  const first = await ctx.tools.send({ to: `${SAME_ADDR}/kb`, body: 'waiting in outbox' }, { chat: C1 });
+  const first = await ctx.tools.send({ to: `${SAME_ADDR}/kq`, body: 'waiting in outbox' }, { chat: C1 });
   assert.equal(first.status, 'unknown');
   assert.equal(noticeRows(ctx.store).length, 1);
   assert.equal(noticeRows(ctx.store)[0].status, 'pending');
@@ -745,11 +745,11 @@ test('recovery by removing one of two colliding friends clears friends list mark
   const ctx = home(t);
   befriendOn(ctx.store, A, P1);
   befriendOn(ctx.store, A, P2);
-  holdChat(ctx.store, C1, 'kb-a');
+  holdChat(ctx.store, C1, 'kq-a');
   holder(ctx);
 
   // Confirm collision before removal.
-  assert.equal((await ctx.tools.send({ to: `${SAME_ADDR}/kb`, body: 'blocked' }, { chat: C1 })).status, 'not-sent');
+  assert.equal((await ctx.tools.send({ to: `${SAME_ADDR}/kq`, body: 'blocked' }, { chat: C1 })).status, 'not-sent');
 
   // Remove P2.
   const rm = await ctx.tools.friends({ action: 'remove', code: codeOf(P2) });
@@ -761,7 +761,7 @@ test('recovery by removing one of two colliding friends clears friends list mark
   assertNotDuplicate(listed, codeOf(P1), { address: SAME_ADDR, state: 'friend', account: ACCOUNT.get(P1) });
 
   // Send now publishes to P1.
-  const ok = await ctx.tools.send({ to: `${SAME_ADDR}/kb`, body: 'now goes to P1' }, { chat: C1 });
+  const ok = await ctx.tools.send({ to: `${SAME_ADDR}/kq`, body: 'now goes to P1' }, { chat: C1 });
   assert.equal(ok.status, 'published', ok.text);
   assert.equal(noticeRows(ctx.store).length, 1);
   assert.equal(noticeRows(ctx.store)[0].payload.to, hex(P1.id));
@@ -772,7 +772,7 @@ test('recovery for two confirmed friends: storing renamed card alone does not cl
   const ctx = home(t, { clock: () => now });
   befriendOn(ctx.store, A, P1);
   befriendOn(ctx.store, A, P2);
-  holdChat(ctx.store, C1, 'kb-a', 'home', now);
+  holdChat(ctx.store, C1, 'kq-a', 'home', now);
   holder(ctx, { now: () => now });
 
   // Storing a newer card for P2 with a renamed machine does NOT overwrite P2's pinned address.
@@ -782,7 +782,7 @@ test('recovery for two confirmed friends: storing renamed card alone does not cl
   assertMarkedDuplicate(stillListed, codeOf(P1), { address: SAME_ADDR, state: 'friend', account: ACCOUNT.get(P1) });
   assertMarkedDuplicate(stillListed, codeOf(P2), { address: SAME_ADDR, state: 'friend', account: ACCOUNT.get(P2) });
 
-  const stillBlocked = await ctx.tools.send({ to: `${SAME_ADDR}/kb`, body: 'still pinned' }, { chat: C1 });
+  const stillBlocked = await ctx.tools.send({ to: `${SAME_ADDR}/kq`, body: 'still pinned' }, { chat: C1 });
   assert.equal(stillBlocked.status, 'not-sent');
   assert.equal(stillBlocked.reason, dupReason(SAME_ADDR, 'codex'));
 
@@ -802,9 +802,9 @@ test('recovery for two confirmed friends: storing renamed card alone does not cl
   assertNotDuplicate(cleared, codeOf(P2), { address: RENAMED_ADDR, state: 'friend', account: ACCOUNT.get(P2) });
 
   // Send works to both addresses and routes to the right identity id.
-  const toP1 = await ctx.tools.send({ to: `${SAME_ADDR}/kb`, body: 'for P1' }, { chat: C1 });
+  const toP1 = await ctx.tools.send({ to: `${SAME_ADDR}/kq`, body: 'for P1' }, { chat: C1 });
   assert.equal(toP1.status, 'published', toP1.text);
-  const toP2 = await ctx.tools.send({ to: `${RENAMED_ADDR}/kb`, body: 'for P2' }, { chat: C1 });
+  const toP2 = await ctx.tools.send({ to: `${RENAMED_ADDR}/kq`, body: 'for P2' }, { chat: C1 });
   assert.equal(toP2.status, 'published', toP2.text);
 
   const rows = noticeRows(ctx.store);
@@ -817,7 +817,7 @@ test('recovery by confirming a key rotation whose carried card has a new machine
   const ctx = home(t, { acquire: true });
   befriendOn(ctx.store, A, P1);
   befriendOn(ctx.store, A, P2);
-  holdChat(ctx.store, C1, 'kb-a');
+  holdChat(ctx.store, C1, 'kq-a');
 
   // Build and deliver a signed key rotation from P2 carrying a new card at RENAMED_ADDR.
   const rotCreated = NOW - MINUTE;
@@ -861,7 +861,7 @@ test('recovery by confirming a key rotation whose carried card has a new machine
   const p2Before = beforeConfirm.friends.find((f) => f.code === codeOf(P2));
   assert.equal(p2Before.duplicateAddress, true);
   assert.equal(p2Before.pendingRotation?.code, codeOf(P2_ROT));
-  assert.equal((await ctx.tools.send({ to: `${SAME_ADDR}/kb`, body: 'before confirm' }, { chat: C1 })).status, 'not-sent');
+  assert.equal((await ctx.tools.send({ to: `${SAME_ADDR}/kq`, body: 'before confirm' }, { chat: C1 })).status, 'not-sent');
 
   // Confirm the rotation.
   ctx.lease.release();
@@ -876,9 +876,9 @@ test('recovery by confirming a key rotation whose carried card has a new machine
 
   // Send works to both addresses.
   holder(ctx);
-  const toP1 = await ctx.tools.send({ to: `${SAME_ADDR}/kb`, body: 'after confirm P1' }, { chat: C1 });
+  const toP1 = await ctx.tools.send({ to: `${SAME_ADDR}/kq`, body: 'after confirm P1' }, { chat: C1 });
   assert.equal(toP1.status, 'published', toP1.text);
-  const toP2 = await ctx.tools.send({ to: `${RENAMED_ADDR}/kb`, body: 'after confirm P2' }, { chat: C1 });
+  const toP2 = await ctx.tools.send({ to: `${RENAMED_ADDR}/kq`, body: 'after confirm P2' }, { chat: C1 });
   assert.equal(toP2.status, 'published', toP2.text);
 
   const rows = noticeRows(ctx.store);
@@ -892,14 +892,14 @@ test('recovery for one friend + one added peer: storing a newer card with anothe
   befriendOn(ctx.store, A, P1);
   putCard(ctx.store, P2);
   addOn(ctx.store, A, P2);
-  holdChat(ctx.store, C1, 'kb-a');
+  holdChat(ctx.store, C1, 'kq-a');
   holder(ctx);
 
   // Duplicate mark active before new card, while send still reaches sole confirmed friend P1.
   const before = await ctx.tools.friends({ action: 'list' });
   assertMarkedDuplicate(before, codeOf(P1), { address: SAME_ADDR, state: 'friend', account: ACCOUNT.get(P1) });
   assertMarkedDuplicate(before, codeOf(P2), { address: SAME_ADDR, state: 'added', account: ACCOUNT.get(P2) });
-  const beforeSend = await ctx.tools.send({ to: `${SAME_ADDR}/kb`, body: 'still reaches P1 before card' }, { chat: C1 });
+  const beforeSend = await ctx.tools.send({ to: `${SAME_ADDR}/kq`, body: 'still reaches P1 before card' }, { chat: C1 });
   assert.equal(beforeSend.status, 'published', beforeSend.text);
 
   // Store P2's newer card with RENAMED_ADDR (same keys/code).
@@ -911,7 +911,7 @@ test('recovery for one friend + one added peer: storing a newer card with anothe
   assertNotDuplicate(after, codeOf(P1), { address: SAME_ADDR, state: 'friend', account: ACCOUNT.get(P1) });
   assertNotDuplicate(after, codeOf(P2), { address: RENAMED_ADDR, state: 'added', account: ACCOUNT.get(P2) });
 
-  const afterSend = await ctx.tools.send({ to: `${SAME_ADDR}/kb`, body: 'reaches P1 after card' }, { chat: C1 });
+  const afterSend = await ctx.tools.send({ to: `${SAME_ADDR}/kq`, body: 'reaches P1 after card' }, { chat: C1 });
   assert.equal(afterSend.status, 'published', afterSend.text);
   assert.equal(noticeRows(ctx.store).length, 2);
   assert.equal(noticeRows(ctx.store)[0].payload.to, hex(P1.id));

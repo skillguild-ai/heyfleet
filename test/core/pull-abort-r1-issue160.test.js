@@ -1433,7 +1433,7 @@ describe('preserve unrelated errors (core/pubsub.js, core/receive.js, core/direc
     s.onCleanup(() => check.close());
     seedFreshOwnCard(check);
     befriendOn(check, A, B);
-    setChat(check, { chat: 'chat-kb', bot: 'kb', now: NOW });
+    setChat(check, { chat: 'chat-kq', bot: 'kq', now: NOW });
 
     const m = notice({ n: 1, body: 'mailroom inbox ack 403 after stop' });
     const ackArrived = deferred();

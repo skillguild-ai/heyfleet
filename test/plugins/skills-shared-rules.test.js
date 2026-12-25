@@ -746,7 +746,7 @@ describe('harness-specific skill differences stay intact', () => {
 describe('Copilot waker definite-failure log line', () => {
   const NOW = T0 + 5 * MINUTE;
   const EXPECTED_LINE =
-    'heyfleet: wake for kb not sent to chat chat-1; its notices stay unread for the next session start or inbox';
+    'heyfleet: wake for kq not sent to chat chat-1; its notices stay unread for the next session start or inbox';
 
   for (const [label, send] of [
     ['send returns false', async () => false],
@@ -756,8 +756,8 @@ describe('Copilot waker definite-failure log line', () => {
       const s = scratch(t, 'issue139-copilot-waker-');
       const home = path.join(s.dir, 'home');
       const ctx = codexStore(s, home);
-      await setIdentity(ctx.store, 'chat-1', 'kb');
-      await ctx.seed([{ n: 1, toBot: 'kb', wake: true, body: 'secret notice text' }]);
+      await setIdentity(ctx.store, 'chat-1', 'kq');
+      await ctx.seed([{ n: 1, toBot: 'kq', wake: true, body: 'secret notice text' }]);
 
       const rec = logRecorder();
       const results = await wakeDue(ctx.store, {
@@ -767,7 +767,7 @@ describe('Copilot waker definite-failure log line', () => {
         log: rec.log,
       });
 
-      assert.deepEqual(results, [{ bot: 'kb', chat: 'chat-1', ok: false }]);
+      assert.deepEqual(results, [{ bot: 'kq', chat: 'chat-1', ok: false }]);
       assert.equal(rec.lines.length, 1, `expected one log line, got: ${JSON.stringify(rec.lines)}`);
       assert.equal(rec.lines[0], EXPECTED_LINE);
       assert.ok(rec.lines[0].includes('next session start or inbox'), rec.lines[0]);

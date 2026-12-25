@@ -161,43 +161,43 @@ function rewriteConfig(dir, change) {
 
 // ============================================================ whoami takes name; bot stays an alias
 
-test('whoami with name "kb" holds kb/home, and with chat "review" holds kb/review', T, async (t) => {
+test('whoami with name "kq" holds kq/home, and with chat "review" holds kq/review', T, async (t) => {
   const { chatIdentity } = await chats();
   const { store, tools } = makeTools(t);
 
-  const homeRes = await tools.whoami({ name: 'kb' }, { chat: C1 });
+  const homeRes = await tools.whoami({ name: 'kq' }, { chat: C1 });
   assert.equal(homeRes.status, 'set');
-  assert.equal(homeRes.address, `${ADDRESS_A}/kb/home`);
-  assert.deepEqual(chatIdentity(store, C1), { bot: 'kb', name: 'home' });
+  assert.equal(homeRes.address, `${ADDRESS_A}/kq/home`);
+  assert.deepEqual(chatIdentity(store, C1), { bot: 'kq', name: 'home' });
 
-  const revRes = await tools.whoami({ name: 'kb', chat: 'review' }, { chat: C2 });
+  const revRes = await tools.whoami({ name: 'kq', chat: 'review' }, { chat: C2 });
   assert.equal(revRes.status, 'set');
-  assert.equal(revRes.address, `${ADDRESS_A}/kb/review`);
-  assert.deepEqual(chatIdentity(store, C2), { bot: 'kb', name: 'review' });
+  assert.equal(revRes.address, `${ADDRESS_A}/kq/review`);
+  assert.deepEqual(chatIdentity(store, C2), { bot: 'kq', name: 'review' });
 
-  const sameRes = await tools.whoami({ name: 'kb' }, { chat: C1 });
+  const sameRes = await tools.whoami({ name: 'kq' }, { chat: C1 });
   assert.equal(sameRes.status, 'same');
 });
 
-test('whoami with bot "kb" (alias) holds kb/home', T, async (t) => {
+test('whoami with bot "kq" (alias) holds kq/home', T, async (t) => {
   const { chatIdentity } = await chats();
   const { store, tools } = makeTools(t);
-  const res = await tools.whoami({ bot: 'kb' }, { chat: C1 });
+  const res = await tools.whoami({ bot: 'kq' }, { chat: C1 });
   assert.equal(res.status, 'set');
-  assert.equal(res.address, `${ADDRESS_A}/kb/home`);
-  assert.deepEqual(chatIdentity(store, C1), { bot: 'kb', name: 'home' });
+  assert.equal(res.address, `${ADDRESS_A}/kq/home`);
+  assert.deepEqual(chatIdentity(store, C1), { bot: 'kq', name: 'home' });
 });
 
-test('whoami with name "kb" and bot "qa" is refused and sets nothing (createTools and MCP)', T, async (t) => {
+test('whoami with name "kq" and bot "qa" is refused and sets nothing (createTools and MCP)', T, async (t) => {
   const { chatIdentity, issueTicket, routeChat } = await chats();
 
   // Through createTools
   const { store, tools } = makeTools(t);
-  const res = await tools.whoami({ name: 'kb', bot: 'qa' }, { chat: C1 });
+  const res = await tools.whoami({ name: 'kq', bot: 'qa' }, { chat: C1 });
   assert.equal(res.status, 'refused');
   assert.equal(res.identity, null);
   assert.equal(chatIdentity(store, C1), null);
-  assert.deepEqual(routeChat(store, { bot: 'kb' }), { chat: null, via: null });
+  assert.deepEqual(routeChat(store, { bot: 'kq' }), { chat: null, via: null });
   assert.deepEqual(routeChat(store, { bot: 'qa' }), { chat: null, via: null });
 
   // Also refused from a chat that already holds an identity (keeps what it held)
@@ -210,28 +210,28 @@ test('whoami with name "kb" and bot "qa" is refused and sets nothing (createTool
   // Through startToolServer MCP
   const h = makeServerHome(t);
   const { client } = await serve(t, h);
-  const mcpRes = await client.call('whoami', { name: 'kb', bot: 'qa', chat_ticket: issueTicket(h.store, { chat: C2 }) });
+  const mcpRes = await client.call('whoami', { name: 'kq', bot: 'qa', chat_ticket: issueTicket(h.store, { chat: C2 }) });
   assert.equal(chatIdentity(h.store, C2), null);
-  assert.deepEqual(routeChat(h.store, { bot: 'kb' }), { chat: null, via: null });
+  assert.deepEqual(routeChat(h.store, { bot: 'kq' }), { chat: null, via: null });
   assert.deepEqual(routeChat(h.store, { bot: 'qa' }), { chat: null, via: null });
   const text = mcpRes.content.map((c) => c.text).join('');
-  assert.ok(!text.includes(`${h.address}/kb/home`) && !text.includes(`${h.address}/qa/home`), text);
+  assert.ok(!text.includes(`${h.address}/kq/home`) && !text.includes(`${h.address}/qa/home`), text);
 });
 
-test('whoami with name "kb" and bot "kb" is taken and sets kb/home (createTools and MCP)', T, async (t) => {
+test('whoami with name "kq" and bot "kq" is taken and sets kq/home (createTools and MCP)', T, async (t) => {
   const { chatIdentity, issueTicket } = await chats();
 
   const { store, tools } = makeTools(t);
-  const res = await tools.whoami({ name: 'kb', bot: 'kb' }, { chat: C1 });
+  const res = await tools.whoami({ name: 'kq', bot: 'kq' }, { chat: C1 });
   assert.equal(res.status, 'set');
-  assert.equal(res.address, `${ADDRESS_A}/kb/home`);
-  assert.deepEqual(chatIdentity(store, C1), { bot: 'kb', name: 'home' });
+  assert.equal(res.address, `${ADDRESS_A}/kq/home`);
+  assert.deepEqual(chatIdentity(store, C1), { bot: 'kq', name: 'home' });
 
   const h = makeServerHome(t);
   const { client } = await serve(t, h);
-  const text = await client.text('whoami', { name: 'kb', bot: 'kb', chat_ticket: issueTicket(h.store, { chat: C2 }) });
-  assert.ok(text.includes(`${h.address}/kb/home`), text);
-  assert.deepEqual(chatIdentity(h.store, C2), { bot: 'kb', name: 'home' });
+  const text = await client.text('whoami', { name: 'kq', bot: 'kq', chat_ticket: issueTicket(h.store, { chat: C2 }) });
+  assert.ok(text.includes(`${h.address}/kq/home`), text);
+  assert.deepEqual(chatIdentity(h.store, C2), { bot: 'kq', name: 'home' });
 });
 
 test('whoami refuses invalid name, invalid chat, empty name with no bot, and name with empty bot, setting nothing', T, async (t) => {
@@ -239,19 +239,19 @@ test('whoami refuses invalid name, invalid chat, empty name with no bot, and nam
   const { store, tools } = makeTools(t);
   const badCases = [
     { name: '' },
-    { name: 'kb', bot: '' },
-    { name: '', bot: 'kb' },
+    { name: 'kq', bot: '' },
+    { name: '', bot: 'kq' },
     { name: '', bot: '' },
-    { name: 'KB' },
-    { name: 'kb/home' },
-    { name: 'k b' },
-    { name: 'k_b' },
+    { name: 'KQ' },
+    { name: 'kq/home' },
+    { name: 'k q' },
+    { name: 'k_q' },
     { name: 'a'.repeat(33) },
     { name: 7 },
-    { name: 'kb', chat: '' },
-    { name: 'kb', chat: 'Home' },
-    { name: 'kb', chat: 'a/b' },
-    { name: 'kb', chat: 'a'.repeat(33) },
+    { name: 'kq', chat: '' },
+    { name: 'kq', chat: 'Home' },
+    { name: 'kq', chat: 'a/b' },
+    { name: 'kq', chat: 'a'.repeat(33) },
   ];
   for (const args of badCases) {
     const out = await tools.whoami(args, { chat: C1 });
@@ -482,7 +482,7 @@ test('send refusal from a chat with no identity and no reply_to reads the exact 
 
   const ctx = makeTools(t);
   befriendOn(ctx.store, A, B);
-  const res = await ctx.tools.send({ from: 'kb', to: 'owner/mac-b/codex/kb', body: 'hi' }, { chat: C1 });
+  const res = await ctx.tools.send({ from: 'kq', to: 'owner/mac-b/codex/kq', body: 'hi' }, { chat: C1 });
   assert.equal(res.status, 'not-sent');
   assert.equal(res.messageId, null);
   assert.equal(res.reason, WANT_REASON);
@@ -492,20 +492,20 @@ test('send refusal from a chat with no identity and no reply_to reads the exact 
   // Also via MCP
   const h = makeServerHome(t);
   const { client } = await serve(t, h);
-  const mcpText = await client.text('send', { from: 'kb', to: 'owner/mac-b/codex/kb', body: 'hi', chat_ticket: issueTicket(h.store, { chat: C1 }) });
+  const mcpText = await client.text('send', { from: 'kq', to: 'owner/mac-b/codex/kq', body: 'hi', chat_ticket: issueTicket(h.store, { chat: C1 }) });
   assert.equal(mcpText, WANT_TEXT);
 });
 
 test('send refuses invalid from, to, and reply_to with "name" words (never "bot")', T, async (t) => {
   const ctx = makeTools(t);
   befriendOn(ctx.store, A, B);
-  const replyTo = `${ADDRESS_A}/kb/home`;
+  const replyTo = `${ADDRESS_A}/kq/home`;
 
-  const badFrom = await ctx.tools.send({ from: 'BAD', to: 'owner/mac-b/codex/kb', body: 'hi', reply_to: replyTo }, { chat: null });
+  const badFrom = await ctx.tools.send({ from: 'BAD', to: 'owner/mac-b/codex/kq', body: 'hi', reply_to: replyTo }, { chat: null });
   assert.equal(badFrom.status, 'not-sent');
   assert.equal(badFrom.text, 'not sent: from must be a name');
 
-  const badTo = await ctx.tools.send({ from: 'kb', to: 'owner/mac-b/codex', body: 'hi', reply_to: replyTo }, { chat: null });
+  const badTo = await ctx.tools.send({ from: 'kq', to: 'owner/mac-b/codex', body: 'hi', reply_to: replyTo }, { chat: null });
   assert.equal(badTo.status, 'not-sent');
   // A valid 3-part person/machine/harness without a name
   // gets the exact hint text; other malformed `to` values keep the exact old text without the hint.
@@ -519,12 +519,12 @@ test('send refuses invalid from, to, and reply_to with "name" words (never "bot"
   );
   assert.doesNotMatch(badTo.text, FORBIDDEN_BOT_WORDS, badTo.text);
 
-  const malformedTo = await ctx.tools.send({ from: 'kb', to: 'owner//codex/kb', body: 'hi', reply_to: replyTo }, { chat: null });
+  const malformedTo = await ctx.tools.send({ from: 'kq', to: 'owner//codex/kq', body: 'hi', reply_to: replyTo }, { chat: null });
   assert.equal(malformedTo.status, 'not-sent');
   assert.equal(malformedTo.reason, 'to must be person/machine/harness/name, optionally /chat');
   assert.equal(malformedTo.text, 'not sent: to must be person/machine/harness/name, optionally /chat');
 
-  const badReply = await ctx.tools.send({ from: 'kb', to: 'owner/mac-b/codex/kb', body: 'hi', reply_to: 'owner/mac-b' }, { chat: null });
+  const badReply = await ctx.tools.send({ from: 'kq', to: 'owner/mac-b/codex/kq', body: 'hi', reply_to: 'owner/mac-b' }, { chat: null });
   assert.equal(badReply.status, 'not-sent');
   assert.equal(badReply.text, 'not sent: reply_to must be person/machine/harness/name, optionally /chat');
 });
@@ -720,7 +720,7 @@ test('allowed exceptions: user data named shop-bot and Orca receiver result text
   assert.ok(named.text.includes('shop-bot/home'), named.text);
 
   for (const fyi of [true, false]) {
-    const toOrca = await ctx.tools.send({ to: 'owner/mac-q/orca/kb', body: 'hello orca', fyi }, { chat: C1 });
+    const toOrca = await ctx.tools.send({ to: 'owner/mac-q/orca/kq', body: 'hello orca', fyi }, { chat: C1 });
     assert.equal(toOrca.status, 'published');
     assert.ok(toOrca.text.includes("the bot's inbox action"), toOrca.text);
   }

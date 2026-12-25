@@ -11,12 +11,12 @@ The GitHub Copilot plugin SHALL work in chats of the GitHub Copilot desktop app 
 
 #### Scenario: Notice for an idle chat
 
-- **WHEN** a wake-on notice arrives for name `kb` on Copilot while the app is open, a mailroom runs (in a loaded chat's tool server or in the Orca plugin), an idle chat holds `kb/home` (whether loaded or unloaded) with no earlier wake still outstanding for it, the notice has not yet been announced in that chat, and no backlog of earlier wakes blocks the waker
+- **WHEN** a wake-on notice arrives for name `kq` on Copilot while the app is open, a mailroom runs (in a loaded chat's tool server or in the Orca plugin), an idle chat holds `kq/home` (whether loaded or unloaded) with no earlier wake still outstanding for it, the notice has not yet been announced in that chat, and no backlog of earlier wakes blocks the waker
 - **THEN** within one minute the mailroom SHALL run `/Applications/GitHub Copilot.app/Contents/MacOS/github session send <chat id> <fixed line>` with no shell and a time limit, carrying only the fixed `heyfleet:` line with the unread count and never the notice text
 
 #### Scenario: Notice for a chat in a turn
 
-- **WHEN** a wake-on notice arrives for name `kb` on Copilot under the same conditions, but the chat that holds `kb/home` is in a turn, and the user has a message of their own in that chat's queue
+- **WHEN** a wake-on notice arrives for name `kq` on Copilot under the same conditions, but the chat that holds `kq/home` is in a turn, and the user has a message of their own in that chat's queue
 - **THEN** within one minute the fixed line SHALL be sent and moved from the queue into the running turn, no further turn SHALL start for it, and the user's message SHALL stay in the queue
 
 #### Scenario: The line cannot be moved into the turn
@@ -26,12 +26,12 @@ The GitHub Copilot plugin SHALL work in chats of the GitHub Copilot desktop app 
 
 #### Scenario: Send fails
 
-- **WHEN** a wake-on notice arrives for name `kb` on Copilot and `github session send` definitely fails (for example exits non-zero on an archived chat with "not found", or a spawn error) while this mailroom is still active
+- **WHEN** a wake-on notice arrives for name `kq` on Copilot and `github session send` definitely fails (for example exits non-zero on an archived chat with "not found", or a spawn error) while this mailroom is still active
 - **THEN** one line SHALL be logged, and the notice SHALL stay unread and eligible for the chat's next session start or its `inbox`
 
 #### Scenario: Send times out
 
-- **WHEN** a wake-on notice arrives for name `kb` on Copilot and `github session send` times out
+- **WHEN** a wake-on notice arrives for name `kq` on Copilot and `github session send` times out
 - **THEN** one line SHALL be logged, the chat SHALL be told at most once and get no hint of its own for that notice, and the notice SHALL stay unread for the next `inbox` call and be counted by later hints
 
 #### Scenario: Send outcome unknown on signal, output overflow or server close
@@ -41,12 +41,12 @@ The GitHub Copilot plugin SHALL work in chats of the GitHub Copilot desktop app 
 
 #### Scenario: App not running
 
-- **WHEN** the GitHub Copilot desktop app is closed (or no chat has loaded a tool server), the Orca plugin does not serve Copilot (Orca is closed or not installed, or its heyfleet plugin is off), and a notice arrives for name `kb` on Copilot
+- **WHEN** the GitHub Copilot desktop app is closed (or no chat has loaded a tool server), the Orca plugin does not serve Copilot (Orca is closed or not installed, or its heyfleet plugin is off), and a notice arrives for name `kq` on Copilot
 - **THEN** no Copilot mailroom SHALL run, nothing SHALL start the app, and the notice SHALL wait in Google (up to 7 days) until a Copilot app chat loads a tool server or the Orca plugin serves Copilot
 
 #### Scenario: No chat holds the name
 
-- **WHEN** a wake-on notice arrives for name `kb` on Copilot while the app is open and a mailroom runs (in a loaded chat's tool server or in the Orca plugin), no chat holds `kb/home`, the fallback is `main`, a chat holds `main/home` with no earlier wake still outstanding for it, the notice has not yet been announced in it, and no backlog of earlier wakes blocks the waker
+- **WHEN** a wake-on notice arrives for name `kq` on Copilot while the app is open and a mailroom runs (in a loaded chat's tool server or in the Orca plugin), no chat holds `kq/home`, the fallback is `main`, a chat holds `main/home` with no earlier wake still outstanding for it, the notice has not yet been announced in it, and no backlog of earlier wakes blocks the waker
 - **THEN** within one minute the mailroom SHALL attempt to wake the chat holding `main/home` as for its own notice (and if that stored chat is closed or archived, the attempt fails as in Send fails), and no other chat SHALL be told
 
 #### Scenario: Mailroom takeover before or during send

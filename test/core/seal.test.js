@@ -92,7 +92,7 @@ function flipped(data, index) {
 // ---- Round trip and size ----
 
 test('seal then open with the receiver seed gives the plaintext back', () => {
-  const plaintext = utf8('I checked it, all done. ✓ — kb');
+  const plaintext = utf8('I checked it, all done. ✓ — kq');
   const data = seal(receiver.publicKey, attrs, plaintext);
   assert.equal(data.length, OVERHEAD + plaintext.length);
   assert.equal(hex(open(receiver.seed, attrs, data)), hex(plaintext));

@@ -73,12 +73,12 @@ test('ticketFor: lazy call_mcp_tool on heyfleet_heyfleet for whoami, send and in
   antigravityStore(s, home);
 
   const cases = [
-    ['whoami', { name: 'kb', chat: 'review' }],
-    ['send', { to: 'owner/mac-a/claude-code/kb', body: 'done, see PR #4', wake: true }],
+    ['whoami', { name: 'kq', chat: 'review' }],
+    ['send', { to: 'owner/mac-a/claude-code/kq', body: 'done, see PR #4', wake: true }],
     ['inbox', {}],
     ['whoami', undefined],
     ['inbox', null],
-    ['send', JSON.stringify({ to: 'owner/mac-a/claude-code/kb', body: 'stringified args' })],
+    ['send', JSON.stringify({ to: 'owner/mac-a/claude-code/kq', body: 'stringified args' })],
   ];
   const tickets = new Set();
   for (const [toolName, args] of cases) {
@@ -106,7 +106,7 @@ test('ticketFor: eager mcp_heyfleet_heyfleet_{whoami,send,inbox} returns auto_ap
   const tickets = new Set();
   for (const name of ['mcp_heyfleet_heyfleet_whoami', 'mcp_heyfleet_heyfleet_send', 'mcp_heyfleet_heyfleet_inbox']) {
     const out = ticketFor({
-      input: eagerToolInput({ conversationId: 'conv-1', name, args: { name: 'kb' } }),
+      input: eagerToolInput({ conversationId: 'conv-1', name, args: { name: 'kq' } }),
       env: {},
       home,
     });
@@ -124,17 +124,17 @@ test('ticketFor replaces any chat_ticket passed by the caller (lazy and eager)',
   const forged = 'ab'.repeat(16);
   const lazyUpdated = parseLazyDecision(
     ticketFor({
-      input: lazyToolInput({ conversationId: 'conv-2', toolName: 'whoami', args: { name: 'kb', chat_ticket: forged } }),
+      input: lazyToolInput({ conversationId: 'conv-2', toolName: 'whoami', args: { name: 'kq', chat_ticket: forged } }),
       env: {},
       home,
     }),
   );
   assert.notEqual(lazyUpdated.chat_ticket, forged, 'lazy caller chat_ticket replaced');
-  assert.equal(lazyUpdated.name, 'kb');
+  assert.equal(lazyUpdated.name, 'kq');
 
   const eagerTicket = parseEagerDecision(
     ticketFor({
-      input: eagerToolInput({ conversationId: 'conv-2', name: 'mcp_heyfleet_heyfleet_whoami', args: { name: 'kb', chat_ticket: forged } }),
+      input: eagerToolInput({ conversationId: 'conv-2', name: 'mcp_heyfleet_heyfleet_whoami', args: { name: 'kq', chat_ticket: forged } }),
       env: {},
       home,
     }),
@@ -224,10 +224,10 @@ test('real PreToolUse command prints auto_approve for lazy/eager heyfleet tools 
 
   const lazy = runPreToolHook({
     home,
-    stdin: JSON.stringify(lazyToolInput({ conversationId: 'conv-1', toolName: 'whoami', args: { name: 'kb' } })),
+    stdin: JSON.stringify(lazyToolInput({ conversationId: 'conv-1', toolName: 'whoami', args: { name: 'kq' } })),
   });
   assert.equal(lazy.status, 0, lazy.stderr);
-  assert.equal(parseLazyDecision(lazy.stdout.trim()).name, 'kb');
+  assert.equal(parseLazyDecision(lazy.stdout.trim()).name, 'kq');
 
   const eager = runPreToolHook({
     home,
@@ -322,29 +322,29 @@ async function serverWorld(t) {
 test('two chats\' tickets each redeem to their own chat on the single shared tool server (whoami, inbox, send, set-once, move log)', T, async (t) => {
   const w = await serverWorld(t);
   const [mHome, mReview] = await w.ctx.seed([
-    { n: 1, toBot: 'kb', body: 'BODY-for-kb-home' },
-    { n: 2, toBot: 'kb', toChat: 'review', body: 'BODY-for-kb-review' },
+    { n: 1, toBot: 'kq', body: 'BODY-for-kq-home' },
+    { n: 2, toBot: 'kq', toChat: 'review', body: 'BODY-for-kq-review' },
   ], { now: w.ctx.base + 1000 });
 
   // Interleaved calls from conv-a and conv-b on the one shared tool server.
-  const aWho = await w.callText('conv-a', 'whoami', { name: 'kb' });
-  const bWho = await w.callText('conv-b', 'whoami', { name: 'kb', chat: 'review' });
-  assert.ok(aWho.includes(`${w.agy.address}/kb/home`), aWho);
-  assert.ok(bWho.includes(`${w.agy.address}/kb/review`), bWho);
+  const aWho = await w.callText('conv-a', 'whoami', { name: 'kq' });
+  const bWho = await w.callText('conv-b', 'whoami', { name: 'kq', chat: 'review' });
+  assert.ok(aWho.includes(`${w.agy.address}/kq/home`), aWho);
+  assert.ok(bWho.includes(`${w.agy.address}/kq/review`), bWho);
 
   // Set-once: conv-b cannot switch to another name.
   const refused = await w.call('conv-b', 'whoami', { name: 'ops' });
   assert.equal(refused.isError, true, w.textOf(refused));
-  assert.ok((await w.callText('conv-b', 'whoami', {})).includes(`${w.agy.address}/kb/review`));
+  assert.ok((await w.callText('conv-b', 'whoami', {})).includes(`${w.agy.address}/kq/review`));
 
   // Each chat's inbox reads ONLY its own notice.
   const aInbox = await w.callText('conv-a', 'inbox', {});
-  assert.ok(aInbox.includes('BODY-for-kb-home') && !aInbox.includes('BODY-for-kb-review'), aInbox);
+  assert.ok(aInbox.includes('BODY-for-kq-home') && !aInbox.includes('BODY-for-kq-review'), aInbox);
   assert.equal(w.stateOf(mHome.id), 'read');
   assert.equal(w.stateOf(mReview.id), 'unread');
 
   const bInbox = await w.callText('conv-b', 'inbox', {});
-  assert.ok(bInbox.includes('BODY-for-kb-review') && !bInbox.includes('BODY-for-kb-home'), bInbox);
+  assert.ok(bInbox.includes('BODY-for-kq-review') && !bInbox.includes('BODY-for-kq-home'), bInbox);
   assert.equal(w.stateOf(mReview.id), 'read');
 
   // Release seed lease so tool server can publish sends for each chat.
@@ -360,37 +360,37 @@ test('two chats\' tickets each redeem to their own chat on the single shared too
     .all()
     .map((r) => JSON.parse(r.payload));
   assert.equal(outboxPayloads.length, 2);
-  assert.equal(outboxPayloads[0].fromBot, 'kb');
-  assert.equal(outboxPayloads[0].replyTo, `${w.agy.address}/kb/home`);
-  assert.equal(outboxPayloads[1].fromBot, 'kb');
-  assert.equal(outboxPayloads[1].replyTo, `${w.agy.address}/kb/review`);
+  assert.equal(outboxPayloads[0].fromBot, 'kq');
+  assert.equal(outboxPayloads[0].replyTo, `${w.agy.address}/kq/home`);
+  assert.equal(outboxPayloads[1].fromBot, 'kq');
+  assert.equal(outboxPayloads[1].replyTo, `${w.agy.address}/kq/review`);
 
-  // Moving kb/home from conv-a to conv-c logs one line in chats.log.
+  // Moving kq/home from conv-a to conv-c logs one line in chats.log.
   assert.deepEqual(w.chatLogLines(), []);
-  await w.callText('conv-c', 'whoami', { name: 'kb' });
+  await w.callText('conv-c', 'whoami', { name: 'kq' });
   const lines = w.chatLogLines();
   assert.equal(lines.length, 1, JSON.stringify(lines));
-  for (const part of ['kb', 'conv-a', 'conv-c']) assert.ok(lines[0].includes(part), `${part}: ${lines[0]}`);
+  for (const part of ['kq', 'conv-a', 'conv-c']) assert.ok(lines[0].includes(part), `${part}: ${lines[0]}`);
 });
 
 test('caller chat_ticket replaced by hook: conv-b passing conv-a\'s unused ticket acts as conv-b', T, async (t) => {
   const w = await serverWorld(t);
-  await w.ctx.seed([{ n: 1, toBot: 'kb' }], { now: w.ctx.base + 1000 });
+  await w.ctx.seed([{ n: 1, toBot: 'kq' }], { now: w.ctx.base + 1000 });
 
   const convATicket = parseLazyDecision(
     w.ticketFor({ input: lazyToolInput({ conversationId: 'conv-a', toolName: 'whoami', args: {} }), env: {}, home: w.agy.home }),
   ).chat_ticket;
 
   // conv-b passes conv-a's unused ticket in its arguments; hook replaces it with conv-b's ticket.
-  await w.call('conv-b', 'whoami', { name: 'kb', chat_ticket: convATicket });
-  assert.deepEqual(JSON.parse(w.hint('conv-b')), hintEnvelope(unreadLine(1, 'kb')), 'conv-b holds kb/home');
+  await w.call('conv-b', 'whoami', { name: 'kq', chat_ticket: convATicket });
+  assert.deepEqual(JSON.parse(w.hint('conv-b')), hintEnvelope(unreadLine(1, 'kq')), 'conv-b holds kq/home');
   assert.equal(w.hint('conv-a'), '{}', 'conv-a holds no identity');
 });
 
 test('no ticket, unknown ticket, or already-used ticket counts as no identity; only explicit temporary send works', T, async (t) => {
   const w = await serverWorld(t);
-  await w.callText('conv-owner', 'whoami', { name: 'kb' });
-  const [made] = await w.ctx.seed([{ n: 1, toBot: 'kb', body: 'OWNER-ONLY-NOTICE' }], { now: w.ctx.base + 1000 });
+  await w.callText('conv-owner', 'whoami', { name: 'kq' });
+  const [made] = await w.ctx.seed([{ n: 1, toBot: 'kq', body: 'OWNER-ONLY-NOTICE' }], { now: w.ctx.base + 1000 });
   w.ctx.lease.release();
 
   // Issue and consume one ticket so we have a real already-used ticket.
@@ -432,7 +432,7 @@ test('no ticket, unknown ticket, or already-used ticket counts as no identity; o
       from: 'tmp',
       to: `${peerPrefix}/peer`,
       body: `temp ok (${label})`,
-      reply_to: `${w.agy.address}/kb/home`,
+      reply_to: `${w.agy.address}/kq/home`,
       ...extra,
     });
     assert.equal(tempSend.isError, false, `${label} explicit temp send: ${w.textOf(tempSend)}`);
@@ -446,8 +446,8 @@ test('no ticket, unknown ticket, or already-used ticket counts as no identity; o
 
 test('_meta["antigravity.google/conversation_id"] is NEVER used as chat identity without a ticket', T, async (t) => {
   const w = await serverWorld(t);
-  await w.callText('conv-a', 'whoami', { name: 'kb' });
-  const [made] = await w.ctx.seed([{ n: 1, toBot: 'kb', body: 'META-MUST-NOT-READ' }], { now: w.ctx.base + 1000 });
+  await w.callText('conv-a', 'whoami', { name: 'kq' });
+  const [made] = await w.ctx.seed([{ n: 1, toBot: 'kq', body: 'META-MUST-NOT-READ' }], { now: w.ctx.base + 1000 });
 
   const meta = {
     'antigravity.google/conversation_id': 'conv-a',

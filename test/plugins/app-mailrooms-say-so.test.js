@@ -26,7 +26,7 @@ import { startCopilotMailroom } from '../../plugins/orca/bin/copilot.js';
 import { startAntigravityMailroom } from '../../plugins/antigravity/sidecars/mailroom/main.js';
 import { A, C, ACCOUNT_B, DAY, HOUR, addOnly, certs as goodCerts, makeMessage, makeToken, mid, storeCardOf } from '../core/helpers/messages.js';
 import { repoRoot, scratch, sleep, waitFor } from '../core/helpers/procs.js';
-import { FAST, KB_ID, HOME_S, TOKENS, botHome, fakeOrca, fakeOrcaBin, makeBotFolder, ownChat, psOf, terminals } from './orca/helpers.js';
+import { FAST, KQ_ID, HOME_S, TOKENS, botHome, fakeOrca, fakeOrcaBin, makeBotFolder, ownChat, psOf, terminals } from './orca/helpers.js';
 import { ACCOUNT, BROKEN_WRITE, INBOX, NOTICE, QUOTE, TOKEN, appHome, assertNothingPrivate, brokenCerts, countBrokenCommits } from './app-home.js';
 
 const T = { timeout: 60_000 };
@@ -44,15 +44,15 @@ const POSIX = process.platform === 'win32' ? 'the fake orca is a shell script' :
 // program's own handle; wakes, when given, are the answers of its last step.
 const PROGRAMS = {
   Orca: {
-    from: 'heyfleet mailroom', harness: 'orca', core: 'orca', chat: 'orca-home:kb',
+    from: 'heyfleet mailroom', harness: 'orca', core: 'orca', chat: 'orca-home:kq',
     start: (options) =>
       startOrcaMailroom({
         orcaBin: '/nonexistent/orca', orca: fakeOrca().orca, openTerminal: async () => { throw new Error('no terminal'); }, closeTerminal: async () => {}, ...options,
       }),
     // Orca wakes a chat with a mail, which the fake orca takes: then the notice is read.
     waking(t, s, w) {
-      const kb = makeBotFolder(w.home, 'kb', KB_ID);
-      const { orca } = fakeOrca({ ps: psOf([botHome(kb.path, 'kb', [ownChat(HOME_S)])]) });
+      const kq = makeBotFolder(w.home, 'kq', KQ_ID);
+      const { orca } = fakeOrca({ ps: psOf([botHome(kq.path, 'kq', [ownChat(HOME_S)])]) });
       const { bin } = fakeOrcaBin(path.join(s.dir, 'fake-orca'), { stdout: `${JSON.stringify({ ok: true, result: { messageId: 'mail-1' } })}\n` });
       const { opened, openTerminal, closeTerminal } = terminals(t);
       return { options: { orca, orcaBin: bin, openTerminal, closeTerminal }, woken: () => opened.length };
@@ -329,13 +329,13 @@ for (const [name, app] of Object.entries(APP)) {
 describe('a single wake that fails keeps its own line', () => {
   const ID = '01'.repeat(16); // of the notice
   for (const [what, name, options, line] of [
-    ['no terminal', 'Orca', {}, `heyfleet: notice ${ID} for kb not delivered as Orca mail (failed); it stays unread for the bot's inbox action`],
-    ['refused', 'Copilot in the Orca plugin', { send: async () => false }, 'heyfleet: wake for kb not sent to chat chat-1; its notices stay unread for the next session start or inbox'],
-    ['no clear answer', 'Copilot in the Orca plugin', { send: async () => 'unknown' }, 'heyfleet: wake for kb in chat chat-1 may not have been sent; its notices stay unread for inbox'],
-    ['refused', 'Antigravity', { sendMessage: async () => false }, 'heyfleet: wake for kb not delivered to chat chat-1; the hint shows at its next turn'],
-    ['no clear answer', 'Antigravity', { sendMessage: async () => 'unknown' }, 'heyfleet: wake for kb in chat chat-1 may not have been delivered; its notices stay unread for inbox'],
-    ['a closed chat', 'Antigravity', { checkChat: async () => ({ status: 'gone' }) }, 'heyfleet: chat chat-1 is gone or closed; no wake for kb'],
-    ['a chat that cannot be checked', 'Antigravity', { checkChat: async () => ({ status: 'error', reason: 'http 500' }) }, 'heyfleet: could not check chat chat-1 (http 500); no wake for kb; the hint shows at its next turn'],
+    ['no terminal', 'Orca', {}, `heyfleet: notice ${ID} for kq not delivered as Orca mail (failed); it stays unread for the bot's inbox action`],
+    ['refused', 'Copilot in the Orca plugin', { send: async () => false }, 'heyfleet: wake for kq not sent to chat chat-1; its notices stay unread for the next session start or inbox'],
+    ['no clear answer', 'Copilot in the Orca plugin', { send: async () => 'unknown' }, 'heyfleet: wake for kq in chat chat-1 may not have been sent; its notices stay unread for inbox'],
+    ['refused', 'Antigravity', { sendMessage: async () => false }, 'heyfleet: wake for kq not delivered to chat chat-1; the hint shows at its next turn'],
+    ['no clear answer', 'Antigravity', { sendMessage: async () => 'unknown' }, 'heyfleet: wake for kq in chat chat-1 may not have been delivered; its notices stay unread for inbox'],
+    ['a closed chat', 'Antigravity', { checkChat: async () => ({ status: 'gone' }) }, 'heyfleet: chat chat-1 is gone or closed; no wake for kq'],
+    ['a chat that cannot be checked', 'Antigravity', { checkChat: async () => ({ status: 'error', reason: 'http 500' }) }, 'heyfleet: could not check chat chat-1 (http 500); no wake for kq; the hint shows at its next turn'],
   ]) {
     test(`${name}, ${what}`, T, async (t) => {
       const program = PROGRAMS[name];
@@ -343,8 +343,8 @@ describe('a single wake that fails keeps its own line', () => {
       await w.chatWithNotice(program.chat, 1);
       let more = {};
       if (name === 'Orca') {
-        const kb = makeBotFolder(w.home, 'kb', KB_ID);
-        more = { orca: fakeOrca({ ps: psOf([botHome(kb.path, 'kb', [ownChat(HOME_S)])]) }).orca };
+        const kq = makeBotFolder(w.home, 'kq', KQ_ID);
+        more = { orca: fakeOrca({ ps: psOf([botHome(kq.path, 'kq', [ownChat(HOME_S)])]) }).orca };
       }
       await run(program, w, { ...more, ...options }, async ({ lines }) => {
         await waitFor(() => lines.length > 0, { timeoutMs: LONG, what: 'the line' });

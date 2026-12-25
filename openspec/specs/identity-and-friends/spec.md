@@ -61,38 +61,38 @@ A chat SHALL have an identity only after it calls `whoami` with a name and, opti
 
 #### Scenario: Persistent chat sets its identity
 
-- **WHEN** a new Claude Code chat calls `whoami` with name `kb` and no chat name
-- **THEN** it SHALL hold `kb/home`, and `whoami` SHALL answer its address `person/machine/claude-code/kb/home` and the friend code
+- **WHEN** a new Claude Code chat calls `whoami` with name `kq` and no chat name
+- **THEN** it SHALL hold `kq/home`, and `whoami` SHALL answer its address `person/machine/claude-code/kq/home` and the friend code
 
 #### Scenario: The old parameter name
 
-- **WHEN** a new chat calls `whoami` with `bot` `kb` and no `name`
-- **THEN** it SHALL hold `kb/home`, as with `name` `kb`
+- **WHEN** a new chat calls `whoami` with `bot` `kq` and no `name`
+- **THEN** it SHALL hold `kq/home`, as with `name` `kq`
 
 #### Scenario: Name and bot disagree
 
-- **WHEN** a chat with no identity calls `whoami` with `name` `kb` and `bot` `qa`
+- **WHEN** a chat with no identity calls `whoami` with `name` `kq` and `bot` `qa`
 - **THEN** the call SHALL be refused, and the chat SHALL still have no identity
 
 #### Scenario: Send does not set it
 
-- **WHEN** a chat with no identity calls `send` with `from` `kb` and a reply-to address, and then `inbox`
+- **WHEN** a chat with no identity calls `send` with `from` `kq` and a reply-to address, and then `inbox`
 - **THEN** it SHALL still have no identity
 
 #### Scenario: Set again in another chat
 
-- **WHEN** chat 1 holds `kb/home`, and chat 2 then calls `whoami` with name `kb`
-- **THEN** chat 2 SHALL hold `kb/home`, chat 1 SHALL hold no identity, and one line SHALL be logged
+- **WHEN** chat 1 holds `kq/home`, and chat 2 then calls `whoami` with name `kq`
+- **THEN** chat 2 SHALL hold `kq/home`, chat 1 SHALL hold no identity, and one line SHALL be logged
 
 #### Scenario: Set once
 
-- **WHEN** a chat holds `kb/home` and calls `whoami` with name `qa`
-- **THEN** the call SHALL be refused, and the chat SHALL still hold `kb/home`
+- **WHEN** a chat holds `kq/home` and calls `whoami` with name `qa`
+- **THEN** the call SHALL be refused, and the chat SHALL still hold `kq/home`
 
 #### Scenario: No source that tells the calling chat
 
-- **WHEN** a chat calls `whoami` with name `kb` in a harness whose plugin has no verified hook or per-chat value that tells it the calling chat, or the value is absent for that call
-- **THEN** `whoami` SHALL report that the chat has no identity, and no chat SHALL hold `kb/home` because of the call
+- **WHEN** a chat calls `whoami` with name `kq` in a harness whose plugin has no verified hook or per-chat value that tells it the calling chat, or the value is absent for that call
+- **THEN** `whoami` SHALL report that the chat has no identity, and no chat SHALL hold `kq/home` because of the call
 
 #### Scenario: Never published
 
@@ -441,7 +441,7 @@ A fresh `send` SHALL resolve the target address prefix (`person/machine/harness`
 #### Scenario: Two friends hold the same address
 
 - **WHEN** an identity has a confirmed friend at `sam/macbook/codex` and the owner adds a second machine whose card also carries `sam/macbook/codex`
-- **THEN** the second add SHALL succeed without being lost, `friends` `list` SHALL read a consistent snapshot and mark both entries as sharing the same address (both while the second peer is `added` or `waiting-for-card` and once both are `friend`), `send` to `sam/macbook/codex/kb` SHALL still reach the sole confirmed friend while the second peer is unconfirmed and SHALL resolve and enqueue atomically, queueing nothing and answering `"not sent"` (naming `sam/macbook/codex`, `heyfleet setup --harness codex --machine <name>`, removing and re-adding that friend here, and checking `friends list` and repeating after a minute if both still show the same address) once both are confirmed friends (even if one confirmed friend lacks usable keys or uses the legacy unpinned-address fallback), an earlier send's `retry` and any notice already queued in the outbox SHALL keep its stored receiver id, and once one of the two friends is removed or replaced with another address both `friends` `list` and `send` SHALL work again without the warning
+- **THEN** the second add SHALL succeed without being lost, `friends` `list` SHALL read a consistent snapshot and mark both entries as sharing the same address (both while the second peer is `added` or `waiting-for-card` and once both are `friend`), `send` to `sam/macbook/codex/kq` SHALL still reach the sole confirmed friend while the second peer is unconfirmed and SHALL resolve and enqueue atomically, queueing nothing and answering `"not sent"` (naming `sam/macbook/codex`, `heyfleet setup --harness codex --machine <name>`, removing and re-adding that friend here, and checking `friends list` and repeating after a minute if both still show the same address) once both are confirmed friends (even if one confirmed friend lacks usable keys or uses the legacy unpinned-address fallback), an earlier send's `retry` and any notice already queued in the outbox SHALL keep its stored receiver id, and once one of the two friends is removed or replaced with another address both `friends` `list` and `send` SHALL work again without the warning
 
 ### Requirement: One name, heyfleet
 

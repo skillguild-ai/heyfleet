@@ -21,30 +21,30 @@ import { scratch } from '../../core/helpers/procs.js';
 import { MINUTE } from '../../core/helpers/messages.js';
 import { mcpStreams, mcpClient } from '../../core/helpers/mcp-client.js';
 import {
-  KB_ID, HOME_S, OWN_S, WORKER_S,
+  KQ_ID, HOME_S, OWN_S, WORKER_S,
   makeBotFolder, psOf, chatsOf, botHome, ownChat, workerChat, fakeOrca, orcaStore, holdHome, noticeRows, within,
 } from './helpers.js';
 
 const T = { timeout: 60_000 };
 const ADDRESS = 'owner/mac-a/orca';
-const B_KB = 'owner/mac-b/codex/kb-b';
+const B_KQ = 'owner/mac-b/codex/kq-b';
 const textOf = (result) => result.content.map((c) => c.text).join('');
 const chatRows = (store) => store.db.prepare('SELECT chat_id, bot, name FROM chats ORDER BY chat_id').all().map((r) => ({ ...r }));
 
-// A home set up for orca, with the bot kb and one unread notice for kb/home.
+// A home set up for orca, with the bot kq and one unread notice for kq/home.
 async function world(t) {
   const s = scratch(t, 'wrong-orca-');
   const home = path.join(s.dir, 'home');
   const base = Date.now() - MINUTE;
   const ctx = orcaStore(s, home, { base, identity: true });
-  const kb = makeBotFolder(home, 'kb', KB_ID);
-  holdHome(ctx.store, 'kb');
-  await ctx.seed([{ n: 1, toBot: 'kb', body: 'for kb home' }], { now: base + 1000 });
+  const kq = makeBotFolder(home, 'kq', KQ_ID);
+  holdHome(ctx.store, 'kq');
+  await ctx.seed([{ n: 1, toBot: 'kq', body: 'for kq home' }], { now: base + 1000 });
   ctx.lease.release();
-  const chats = chatsOf('kb', [{ id: HOME_S, home: true }, { id: OWN_S, home: false }]);
+  const chats = chatsOf('kq', [{ id: HOME_S, home: true }, { id: OWN_S, home: false }]);
   const { orca } = fakeOrca({
-    ps: psOf([botHome(kb.path, 'kb', [ownChat(HOME_S), ownChat(OWN_S), workerChat(WORKER_S)])]),
-    chats: { [KB_ID]: chats, kb: chats },
+    ps: psOf([botHome(kq.path, 'kq', [ownChat(HOME_S), ownChat(OWN_S), workerChat(WORKER_S)])]),
+    chats: { [KQ_ID]: chats, kq: chats },
   });
   const serve = async (id) => {
     const { input, output } = mcpStreams();
@@ -79,14 +79,14 @@ test('a worker: whoami with or without a name, send without reply_to, and inbox 
   const before = chatRows(w.store);
   for (const [tool, args, isError] of [
     ['whoami', {}, false],
-    ['whoami', { name: 'kb' }, true],
-    ['whoami', { bot: 'kb' }, true],
-    ['whoami', { name: 'kb', chat: 'review' }, true],
+    ['whoami', { name: 'kq' }, true],
+    ['whoami', { bot: 'kq' }, true],
+    ['whoami', { name: 'kq', chat: 'review' }, true],
     ['whoami', { name: 'other' }, true],
-    ['whoami', { name: 'kb', bot: 'other' }, true],
+    ['whoami', { name: 'kq', bot: 'other' }, true],
     ['whoami', { name: 'Not A Name' }, true],
-    ['send', { to: B_KB, body: 'done' }, true],
-    ['send', { from: 'kb', to: B_KB, body: 'done' }, true],
+    ['send', { to: B_KQ, body: 'done' }, true],
+    ['send', { from: 'kq', to: B_KQ, body: 'done' }, true],
     ['inbox', {}, false],
   ]) {
     await t.test(`${tool} ${JSON.stringify(args)}`, async () => {
@@ -98,19 +98,19 @@ test('a worker: whoami with or without a name, send without reply_to, and inbox 
   }
   assert.deepEqual(chatRows(w.store), before, 'no name set or moved');
   assert.deepEqual(noticeRows(w.store), [], 'nothing to send');
-  assert.equal(listUnread(w.store, { chat: 'orca-home:kb' }).length, 1, 'the notice of the Home Chat is still unread');
+  assert.equal(listUnread(w.store, { chat: 'orca-home:kq' }).length, 1, 'the notice of the Home Chat is still unread');
 });
 
 // What the answers tell a worker to do works.
 test('a worker that gives from and reply_to can send', T, async (t) => {
   const w = await world(t);
   const worker = await w.serve(WORKER_S);
-  const sent = await worker.call('send', { from: 'kb', reply_to: `${ADDRESS}/kb/home`, to: B_KB, body: 'done' });
+  const sent = await worker.call('send', { from: 'kq', reply_to: `${ADDRESS}/kq/home`, to: B_KQ, body: 'done' });
   assert.notEqual(sent.isError, true, textOf(sent));
   const rows = noticeRows(w.store);
   assert.equal(rows.length, 1);
-  assert.equal(rows[0].payload.fromBot, 'kb');
-  assert.equal(rows[0].payload.replyTo, `${ADDRESS}/kb/home`);
+  assert.equal(rows[0].payload.fromBot, 'kq');
+  assert.equal(rows[0].payload.replyTo, `${ADDRESS}/kq/home`);
 });
 
 // Since 2026-12-23 no answer offers a name: a chat that reads of it takes one
@@ -118,15 +118,15 @@ test('a worker that gives from and reply_to can send', T, async (t) => {
 test('the bot\'s own chats get no word of a worker, nor of a way to take a name', T, async (t) => {
   const w = await world(t);
   const own = await w.serve(OWN_S);
-  for (const [tool, args] of [['whoami', {}], ['inbox', {}], ['send', { from: 'kb', to: B_KB, body: 'done' }]]) {
+  for (const [tool, args] of [['whoami', {}], ['inbox', {}], ['send', { from: 'kq', to: B_KQ, body: 'done' }]]) {
     const text = textOf(await own.call(tool, args));
     assert.doesNotMatch(text, /\bworker\b/i, text);
     assert.match(text, /\bno name\b/, text);
     assert.doesNotMatch(text, /whoami|\bset (a|this chat's) name\b/i, text);
   }
-  const named = await own.call('whoami', { name: 'kb', chat: 'review' });
+  const named = await own.call('whoami', { name: 'kq', chat: 'review' });
   assert.notEqual(named.isError, true, textOf(named));
-  assert.ok(textOf(named).includes(`${ADDRESS}/kb/review`), textOf(named));
+  assert.ok(textOf(named).includes(`${ADDRESS}/kq/review`), textOf(named));
 });
 
 test('the description of whoami says what Orca accepts, and does not offer home as the default', T, async (t) => {

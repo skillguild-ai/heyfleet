@@ -42,7 +42,7 @@ function setupCtx(t) {
     fs.rmSync(dir, { recursive: true, force: true });
   });
   assert.equal(lease.tryAcquire(), true, 'test lease acquired');
-  setChat(store, { chat: 'chat-kb', bot: 'kb', now: T0 });
+  setChat(store, { chat: 'chat-kq', bot: 'kq', now: T0 });
   return { dir, file, store, lease };
 }
 
@@ -107,7 +107,7 @@ test('pre-removal notice arriving after re-add (friend) is refused as stale, ack
   assert.deepEqual(acks(ps).map((c) => c.ackIds), [['ack-1']]);
   assert.deepEqual(messageRows(ctx.store).filter((r) => r.kind === 'notice'), []);
   assert.deepEqual(pendingRows(ctx.store), []);
-  assert.deepEqual(listUnread(ctx.store, { chat: 'chat-kb', now: ARRIVAL }), []);
+  assert.deepEqual(listUnread(ctx.store, { chat: 'chat-kq', now: ARRIVAL }), []);
   assert.equal(auditFor(ctx.store, oldNotice.idHex).at(-1)?.result, 'refused: stale');
 });
 
@@ -131,7 +131,7 @@ test('boundary: created === removed_at is refused as stale; created === removed_
   assert.equal(auditFor(ctx.store, atRemoval.idHex).at(-1)?.result, 'refused: stale');
   assert.equal(auditFor(ctx.store, justAfter.idHex).at(-1)?.result, 'stored');
 
-  const unread = listUnread(ctx.store, { chat: 'chat-kb', now: ARRIVAL });
+  const unread = listUnread(ctx.store, { chat: 'chat-kq', now: ARRIVAL });
   assert.deepEqual(unread.map((n) => n.messageId), [justAfter.idHex]);
   assert.equal(unread[0].body, '1 ms after removal');
 });
@@ -200,7 +200,7 @@ test('pre-removal waiting-notice in pending is refused as stale upon promotion v
   );
   assert.equal(auditFor(ctx.store, staleNotice.idHex).at(-1)?.result, 'refused: stale');
   assert.equal(auditFor(ctx.store, freshNotice.idHex).at(-1)?.result, 'stored');
-  assert.deepEqual(listUnread(ctx.store, { chat: 'chat-kb', now: ARRIVAL }).map((n) => n.messageId), [freshNotice.idHex]);
+  assert.deepEqual(listUnread(ctx.store, { chat: 'chat-kq', now: ARRIVAL }).map((n) => n.messageId), [freshNotice.idHex]);
 });
 
 test('pre-removal waiting-notice in pending is refused as stale upon promotion via settleWaiting; post-removal is stored', async (t) => {

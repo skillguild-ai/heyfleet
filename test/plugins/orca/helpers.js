@@ -48,14 +48,14 @@ export const TOKENS = {
 };
 
 // Orca bot ids (bot.json `id`) and Orca chat ids, all lowercase UUIDs.
-export const KB_ID = '0b5e8c1a-1111-4aaa-8bbb-00000000000a';
+export const KQ_ID = '0b5e8c1a-1111-4aaa-8bbb-00000000000a';
 export const HELPER_ID = '0b5e8c1a-2222-4aaa-8bbb-00000000000b';
 export const OPS_ID = '0b5e8c1a-3333-4aaa-8bbb-00000000000c';
 export const KX_ID = '0b5e8c1a-4444-4aaa-8bbb-00000000000d';
-export const HOME_S = 'c0ffee00-0000-4000-8000-000000000001'; // kb's Home Chat
-export const OWN_S = 'c0ffee00-0000-4000-8000-000000000002'; // another own chat of kb
-export const OWN2_S = 'c0ffee00-0000-4000-8000-000000000003'; // a third own chat of kb
-export const WORKER_S = 'c0ffee00-0000-4000-8000-000000000004'; // a worker of kb
+export const HOME_S = 'c0ffee00-0000-4000-8000-000000000001'; // kq's Home Chat
+export const OWN_S = 'c0ffee00-0000-4000-8000-000000000002'; // another own chat of kq
+export const OWN2_S = 'c0ffee00-0000-4000-8000-000000000003'; // a third own chat of kq
+export const WORKER_S = 'c0ffee00-0000-4000-8000-000000000004'; // a worker of kq
 export const HELPER_S = 'c0ffee00-0000-4000-8000-000000000005'; // shop-helper's Home Chat
 export const PROJECT_S = 'c0ffee00-0000-4000-8000-000000000006'; // a chat in a project worktree
 export const UNKNOWN_S = 'c0ffee00-0000-4000-8000-000000000007'; // not in any listing
@@ -195,7 +195,7 @@ export function orcaStore(s, home, { base = T0, identity = false } = {}) {
 
   // A notice from `from` to bot `toBot` (chat name `toChat`, '' = none): id
   // mid(n), created base + n ms, expires base + HOUR unless given.
-  const make = ({ n, from = B, toBot = 'kb', toChat = '', wake = false, body = `notice ${n} body`, created = base + n, expires = base + HOUR }) => ({
+  const make = ({ n, from = B, toBot = 'kq', toChat = '', wake = false, body = `notice ${n} body`, created = base + n, expires = base + HOUR }) => ({
     id: hex(mid(n)),
     body,
     m: notice({ n, from, toBot, toChat, wake, body, created, expires }),

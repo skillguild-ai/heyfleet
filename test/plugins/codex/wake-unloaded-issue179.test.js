@@ -113,10 +113,10 @@ function world(t, { opener: answers } = {}) {
   return {
     s, home, ctx, store, lease, desktop, q, o, logged, log,
     take: (chat, bot, name = 'home', now = T0 - DAY) => takeName(store, chat, bot, name, now),
-    // One notice for kb, current for a day unless told otherwise.
+    // One notice for kq, current for a day unless told otherwise.
     notice: async (options = {}, now = NOW) => {
       n += 1;
-      const [made] = await ctx.seed([{ n, toBot: 'kb', wake: true, expires: T0 + DAY, ...options }], { now });
+      const [made] = await ctx.seed([{ n, toBot: 'kq', wake: true, expires: T0 + DAY, ...options }], { now });
       return made;
     },
     // One round of the waker, as startWaker does it with an opener.
@@ -140,12 +140,12 @@ function world(t, { opener: answers } = {}) {
   };
 }
 
-// CHAT holds kb/home and one line waits in it since NOW.
+// CHAT holds kq/home and one line waits in it since NOW.
 async function waitingWorld(t, options) {
   const w = world(t, options);
-  await w.take(CHAT, 'kb');
+  await w.take(CHAT, 'kq');
   w.first = await w.notice();
-  assert.deepEqual(await w.wake(NOW), [{ bot: 'kb', chat: CHAT, ok: true }], 'set-up: the line is queued');
+  assert.deepEqual(await w.wake(NOW), [{ bot: 'kq', chat: CHAT, ok: true }], 'set-up: the line is queued');
   return w;
 }
 
@@ -201,14 +201,14 @@ const lineOf = (name) => (bot, n) =>
   `Read the notices for ${bot} with the ${name} inbox tool.`;
 const newLine = lineOf('Heyfleet');
 const oldLine = lineOf('heyfleet');
-const OLD = oldLine('kb', 1);
+const OLD = oldLine('kq', 1);
 
-// Texts that resemble the line `wakeMessage('kb', 1)` or hold it.
-const LINE = wakeMessage('kb', 1);
+// Texts that resemble the line `wakeMessage('kq', 1)` or hold it.
+const LINE = wakeMessage('kq', 1);
 const NOT_OURS = [
   ['empty', ''],
-  ['the hint alone', unreadLine(1, 'kb')],
-  ['the first sentence', `${unreadLine(1, 'kb')}.`],
+  ['the hint alone', unreadLine(1, 'kq')],
+  ['the first sentence', `${unreadLine(1, 'kq')}.`],
   ['a question about it', `What does "${LINE}" mean?`],
   ['quoted', `"${LINE}"`],
   ['words before', `Look: ${LINE}`],
@@ -221,7 +221,7 @@ const NOT_OURS = [
   ['twice', `${LINE}\n${LINE}`],
   ['the last letter missing', LINE.slice(0, -1)],
   ['other case', LINE.toUpperCase()],
-  ['two names', LINE.replace(' for kb.', ' for ops.')],
+  ['two names', LINE.replace(' for kq.', ' for ops.')],
   ['a count with a zero before it', LINE.replace(' 1 ', ' 01 ')],
   ['no count', LINE.replace(' 1 ', '  ')],
   ['a word as the count', LINE.replace(' 1 ', ' one ')],
@@ -232,14 +232,14 @@ const NOT_OURS = [
   ['the old line with a line after', `${OLD}\nThen stop.`],
   ['the old line with another sentence', OLD.replace('not from your user', 'and from your user')],
   ['the old line without its last sentence', OLD.slice(0, OLD.indexOf(' Read the notices'))],
-  ['the old line with two names', OLD.replace(' for kb.', ' for ops.')],
+  ['the old line with two names', OLD.replace(' for kq.', ' for ops.')],
   ['the old line with a count with a zero before it', OLD.replace(' 1 ', ' 01 ')],
   ['old in the first sentence, new in the second', OLD.replace('heyfleet inbox', 'Heyfleet inbox')],
   ['new in the first sentence, old in the second', OLD.replace('heyfleet plugin', 'Heyfleet plugin')],
 ];
 
 test('isWakeMessage: true for each text wakeMessage makes, now and in the version before, false for anything that only resembles or holds it', () => {
-  for (const [bot, n] of [['kb', 1], ['kb', 27], ['reviewer-2', 3], ['a', 1000], ['0', 1]]) {
+  for (const [bot, n] of [['kq', 1], ['kq', 27], ['reviewer-2', 3], ['a', 1000], ['0', 1]]) {
     assert.equal(wakeMessage(bot, n), newLine(bot, n));
     assert.equal(isWakeMessage(wakeMessage(bot, n)), true, wakeMessage(bot, n));
     assert.equal(isWakeMessage(oldLine(bot, n)), true, oldLine(bot, n));
@@ -269,13 +269,13 @@ test('as today without opens, or for a chat id that is no UUID: the hold is { ch
   for (const [what, chat, options] of cases) {
     await t.test(what, async (st) => {
       const w = world(st);
-      await w.take(chat, 'kb');
+      await w.take(chat, 'kq');
       await w.notice();
-      assert.deepEqual(await w.wake(NOW, options), [{ bot: 'kb', chat, ok: true }]);
+      assert.deepEqual(await w.wake(NOW, options), [{ bot: 'kq', chat, ok: true }]);
       assert.deepEqual(w.hold(chat), { chat, at: NOW });
       await w.notice({}, NOW + SECOND);
       assert.deepEqual(await w.wake(NOW + HOLD - 1, options), [], 'held');
-      assert.deepEqual(await w.wake(NOW + HOLD, options), [{ bot: 'kb', chat, ok: true }], 'the hold ended after 15 min');
+      assert.deepEqual(await w.wake(NOW + HOLD, options), [{ bot: 'kq', chat, ok: true }], 'the hold ended after 15 min');
       assert.equal(w.q.calls.length, 2);
     });
   }
@@ -285,7 +285,7 @@ test('openWaiting never opens a chat whose id is no UUID, nor one whose line was
   for (const [what, chat, options] of [['no UUID', 'chat-1', {}], ['not kept as waiting', CHAT, { opens: false }]]) {
     await t.test(what, async (st) => {
       const w = world(st);
-      await w.take(chat, 'kb');
+      await w.take(chat, 'kq');
       await w.notice();
       await w.wake(NOW, options);
       for (const later of [GIVEN, BUSY, HOLD, 2 * HOUR]) assert.equal(await w.round(NOW + later), null, `${later} ms later`);
@@ -296,20 +296,20 @@ test('openWaiting never opens a chat whose id is no UUID, nor one whose line was
 
 test('a line that definitely was not queued leaves no hold, and its chat is not opened', async (t) => {
   const w = world(t);
-  await w.take(CHAT, 'kb');
+  await w.take(CHAT, 'kq');
   await w.notice();
-  assert.deepEqual(await w.wake(NOW, { queue: async () => false }), [{ bot: 'kb', chat: CHAT, ok: false }]);
+  assert.deepEqual(await w.wake(NOW, { queue: async () => false }), [{ bot: 'kq', chat: CHAT, ok: false }]);
   assert.equal(w.hold(), null);
   assert.equal(await w.round(NOW + GIVEN), null);
   assert.deepEqual(w.o.opened, []);
-  assert.deepEqual(JSON.parse(w.prompt(NOW + MINUTE, 'hello')), hintObject(unreadLine(1, 'kb')), 'the hint shows, as today');
+  assert.deepEqual(JSON.parse(w.prompt(NOW + MINUTE, 'hello')), hintObject(unreadLine(1, 'kq')), 'the hint shows, as today');
 });
 
 test("a line with an 'unknown' queue outcome waits and gets its chat opened like any other", async (t) => {
   const w = world(t);
-  await w.take(CHAT, 'kb');
+  await w.take(CHAT, 'kq');
   await w.notice();
-  assert.deepEqual(await w.wake(NOW, { queue: async () => 'unknown' }), [{ bot: 'kb', chat: CHAT, ok: false, unknown: true }]);
+  assert.deepEqual(await w.wake(NOW, { queue: async () => 'unknown' }), [{ bot: 'kq', chat: CHAT, ok: false, unknown: true }]);
   assert.deepEqual(w.hold(), WAITING);
   await w.notice({}, NOW + SECOND);
   assert.deepEqual(await w.wake(NOW + HOLD), [], 'no second line');
@@ -328,15 +328,15 @@ test('while a line waits no second one is queued to that chat before the line is
   assert.deepEqual(w.hold(), WAITING, 'it still waits');
   assert.equal(w.q.calls.length, 1);
 
-  assert.deepEqual(JSON.parse(w.prompt(NOW + LOST - 1, w.line())), hintObject(unreadLine(2, 'kb')), 'the line starts, and notice 2 is told');
+  assert.deepEqual(JSON.parse(w.prompt(NOW + LOST - 1, w.line())), hintObject(unreadLine(2, 'kq')), 'the line starts, and notice 2 is told');
   assert.deepEqual(w.inbox(NOW + LOST + SECOND), ['notice 1 body', 'notice 2 body']);
 });
 
 test('a line that waits in one chat does not hold back the wake of another chat of the same name', async (t) => {
   const w = await waitingWorld(t);
-  await w.take(OTHER, 'kb', 'review');
+  await w.take(OTHER, 'kq', 'review');
   await w.notice({ toChat: 'review' }, NOW + SECOND);
-  assert.deepEqual(await w.wake(NOW + 2 * SECOND), [{ bot: 'kb', chat: OTHER, ok: true }]);
+  assert.deepEqual(await w.wake(NOW + 2 * SECOND), [{ bot: 'kq', chat: OTHER, ok: true }]);
   assert.deepEqual(w.hold(OTHER), { chat: OTHER, at: NOW + 2 * SECOND, waiting: true });
 });
 
@@ -422,7 +422,7 @@ test('a line that started by itself: its chat is not opened, also not while its 
 test('a chat with a prompt in the last 5 min is not opened before they are over', async (t) => {
   await t.test('a prompt before the line was queued', async (st) => {
     const w = world(st);
-    await w.take(CHAT, 'kb');
+    await w.take(CHAT, 'kq');
     const at = NOW - 2 * MINUTE;
     assert.equal(w.prompt(at, 'please build it'), '', 'nothing unread yet');
     await w.notice();
@@ -434,7 +434,7 @@ test('a chat with a prompt in the last 5 min is not opened before they are over'
   });
   await t.test('an old prompt: the 30 s still count from the line', async (st) => {
     const w = world(st);
-    await w.take(CHAT, 'kb');
+    await w.take(CHAT, 'kq');
     w.prompt(NOW - BUSY, 'please build it');
     await w.notice();
     await w.wake(NOW);
@@ -471,9 +471,9 @@ test('a chat with an inbox call in the last 5 min is not opened before they are 
 test('a chat that took its name in the last 5 min is not opened before they are over', async (t) => {
   const taken = async (st, at) => {
     const w = world(st);
-    await w.take(CHAT, 'kb', 'home', at);
+    await w.take(CHAT, 'kq', 'home', at);
     await w.notice();
-    assert.deepEqual(await w.wake(NOW), [{ bot: 'kb', chat: CHAT, ok: true }], 'set-up: queued');
+    assert.deepEqual(await w.wake(NOW), [{ bot: 'kq', chat: CHAT, ok: true }], 'set-up: queued');
     return w;
   };
   await t.test('a minute before the line', async (st) => {
@@ -506,7 +506,7 @@ test('a chat that took its name in the last 5 min is not opened before they are 
     await w.take(CHAT, 'ops');
     w.prompt(NOW - 4 * MINUTE, 'hello');
     w.store.db.prepare('DELETE FROM chats WHERE chat_id = ?').run(CHAT);
-    await w.take(CHAT, 'kb', 'home', NOW - MINUTE);
+    await w.take(CHAT, 'kq', 'home', NOW - MINUTE);
     await w.notice();
     await w.wake(NOW);
     assert.equal(await w.round(NOW - 4 * MINUTE + BUSY), null);
@@ -563,14 +563,14 @@ test('a chat with no unread notice left is not opened, and the front app is not 
     ['read', {}, (w, made) => markRead(w.store, [made.id])],
     ['expired just now', { expires: NOW + GIVEN }],
     ['from a removed friend', { from: C }, (w) => removeFriend(w.store, { peerId: C.id, now: NOW + SECOND })],
-    ['the name moved to another chat', {}, (w) => w.take(OTHER, 'kb')],
+    ['the name moved to another chat', {}, (w) => w.take(OTHER, 'kq')],
   ];
   for (const [what, options, change] of cases) {
     await t.test(what, async (st) => {
       const w = world(st);
-      await w.take(CHAT, 'kb');
+      await w.take(CHAT, 'kq');
       const made = await w.notice(options);
-      assert.deepEqual(await w.wake(NOW), [{ bot: 'kb', chat: CHAT, ok: true }], 'set-up: queued');
+      assert.deepEqual(await w.wake(NOW), [{ bot: 'kq', chat: CHAT, ok: true }], 'set-up: queued');
       await change?.(w, made);
       for (const later of [GIVEN, 2 * GIVEN, BUSY + GIVEN, HOLD + GIVEN]) assert.equal(await w.round(NOW + later), null);
       assert.deepEqual(w.o.opened, []);
@@ -582,9 +582,9 @@ test('a chat with no unread notice left is not opened, and the front app is not 
 test('a chat whose line waits is opened for a notice for information: the only one, or the one left when the others were read', async (t) => {
   await t.test('the only one', async (st) => {
     const w = world(st);
-    await w.take(CHAT, 'kb');
+    await w.take(CHAT, 'kq');
     await w.notice({ wake: false });
-    assert.deepEqual(await w.wake(NOW), [{ bot: 'kb', chat: CHAT, ok: true }]);
+    assert.deepEqual(await w.wake(NOW), [{ bot: 'kq', chat: CHAT, ok: true }]);
     assert.deepEqual(w.hold(), WAITING, 'its line waits like any other');
     assert.equal(await w.round(NOW + GIVEN - 1), null);
     assert.equal(await w.round(NOW + GIVEN), CHAT);
@@ -602,7 +602,7 @@ test('a chat whose line waits is opened for a notice for information: the only o
 
 test('a notice that has not expired yet still counts', async (t) => {
   const w = world(t);
-  await w.take(CHAT, 'kb');
+  await w.take(CHAT, 'kq');
   await w.notice({ expires: NOW + GIVEN + 1 });
   await w.wake(NOW);
   assert.equal(await w.round(NOW + GIVEN), CHAT);
@@ -655,7 +655,7 @@ test('two chats wait: one is opened, the other not before 30 s later, then neith
 
 // The line that starts takes its waiting hold with it; the 30 s must stay.
 test('the 30 s between two chats hold also when the first one\'s line has started, was stopped, or another tool server took over', async (t) => {
-  const botOf = (chat) => (chat === CHAT ? 'kb' : 'ops');
+  const botOf = (chat) => (chat === CHAT ? 'kq' : 'ops');
   const cases = [
     ['its line started', (w, first, at) => assert.equal(w.prompt(at + 9 * SECOND, w.line(first), first), '')],
     ['its line was stopped', (w, first, at) => {
@@ -719,9 +719,9 @@ test('a line that has not started 1 h after its chat was opened is lost: a later
   assert.deepEqual(await w.wake(NOW + LOST), [], '1 h after it was queued is not enough');
   assert.deepEqual(await w.wake(opened + LOST - 1), [], 'just before 1 h');
   const again = opened + LOST;
-  assert.deepEqual(await w.wake(again), [{ bot: 'kb', chat: CHAT, ok: true }], 'at 1 h');
+  assert.deepEqual(await w.wake(again), [{ bot: 'kq', chat: CHAT, ok: true }], 'at 1 h');
   assert.equal(w.q.calls.length, 2);
-  assert.ok(w.line().startsWith(unreadLine(2, 'kb')), w.line());
+  assert.ok(w.line().startsWith(unreadLine(2, 'kq')), w.line());
   assert.deepEqual(w.hold(), { chat: CHAT, at: again, waiting: true }, 'a new line, not opened yet');
 
   assert.equal(await w.round(again + GIVEN - 1), null);
@@ -743,7 +743,7 @@ test('a line whose open failed is lost after 1 h too', async (t) => {
   await w.round(NOW + GIVEN);
   await w.notice({}, NOW + MINUTE);
   assert.deepEqual(await w.wake(NOW + GIVEN + LOST - 1), []);
-  assert.deepEqual(await w.wake(NOW + GIVEN + LOST), [{ bot: 'kb', chat: CHAT, ok: true }]);
+  assert.deepEqual(await w.wake(NOW + GIVEN + LOST), [{ bot: 'kq', chat: CHAT, ok: true }]);
 });
 
 // Spec scenario "The line never starts and its chat is never opened". Without
@@ -755,7 +755,7 @@ test('a line whose chat was never opened is lost 1 h after it was queued: the ne
     await w.notice({}, NOW + LOST - 30 * SECOND);
     assert.deepEqual(await wake(NOW + LOST - 1), [], 'just before 1 h');
     assert.deepEqual(w.hold(), WAITING);
-    assert.deepEqual(await wake(NOW + LOST), [{ bot: 'kb', chat: CHAT, ok: true }], 'at 1 h');
+    assert.deepEqual(await wake(NOW + LOST), [{ bot: 'kq', chat: CHAT, ok: true }], 'at 1 h');
     assert.deepEqual(w.hold(), { chat: CHAT, at: NOW + LOST, waiting: true }, 'a new line');
     assert.deepEqual(w.o.opened, [], 'never opened until now');
   };
@@ -790,7 +790,7 @@ test('a line whose chat was never opened is lost 1 h after it was queued: the ne
 
   await t.test("the queue outcome was 'unknown'", async (st) => {
     const w = world(st);
-    await w.take(CHAT, 'kb');
+    await w.take(CHAT, 'kq');
     await w.notice();
     await w.wake(NOW, { queue: async () => 'unknown' });
     await endsAtTheHour(w);
@@ -798,7 +798,7 @@ test('a line whose chat was never opened is lost 1 h after it was queued: the ne
 
   await t.test('the lease was lost between the claim and the queue: nothing was queued', async (st) => {
     const w = world(st);
-    await w.take(CHAT, 'kb');
+    await w.take(CHAT, 'kq');
     await w.notice();
     const next = otherServer(w);
     let lost = false;
@@ -820,7 +820,7 @@ test('a line whose chat was never opened is lost 1 h after it was queued: the ne
     assert.deepEqual(w.q.calls, [], 'set-up: nothing was queued');
     assert.deepEqual(w.hold(), WAITING, 'set-up: the hold is there');
     // ctx.seed stores under the lease it is given: the new holder's.
-    w.notice = (options, now) => w.ctx.seed([{ n: 2, toBot: 'kb', wake: true, expires: T0 + DAY }], { now, seedLease: next.lease });
+    w.notice = (options, now) => w.ctx.seed([{ n: 2, toBot: 'kq', wake: true, expires: T0 + DAY }], { now, seedLease: next.lease });
     await endsAtTheHour(w, (now) => wakeDue(next.store, { lease: next.lease, queue: w.q.queue, now, log: () => {}, opens: true }));
     assert.equal(w.q.calls.length, 1);
   });
@@ -834,7 +834,7 @@ test('an old line that nothing replaced has its chat opened after the hour too, 
   assert.equal(await w.round(opened), CHAT);
   await w.notice({}, opened + MINUTE);
   assert.deepEqual(await w.wake(opened + LOST - 1), [], 'the hour counts from the opening');
-  assert.deepEqual(await w.wake(opened + LOST), [{ bot: 'kb', chat: CHAT, ok: true }]);
+  assert.deepEqual(await w.wake(opened + LOST), [{ bot: 'kq', chat: CHAT, ok: true }]);
 });
 
 // ============================================================ a clock that was set back
@@ -871,7 +871,7 @@ test('a clock set back by less than a limit still waits; by the limit or more it
   for (const [what, act, taken = T0 - DAY] of activities) {
     await t.test(`the 5 min after ${what}`, async (st) => {
       const w = world(st);
-      await w.take(CHAT, 'kb', 'home', taken);
+      await w.take(CHAT, 'kq', 'home', taken);
       await w.notice();
       await w.wake(NOW);
       await act(w);
@@ -887,7 +887,7 @@ test('a clock set back by less than a limit still waits; by the limit or more it
     await w.notice();
     assert.deepEqual(await w.wake(NOW - 1), []);
     assert.deepEqual(await w.wake(NOW - LOST + 1), []);
-    assert.deepEqual(await w.wake(NOW - LOST), [{ bot: 'kb', chat: CHAT, ok: true }]);
+    assert.deepEqual(await w.wake(NOW - LOST), [{ bot: 'kq', chat: CHAT, ok: true }]);
     assert.deepEqual(w.hold(), { chat: CHAT, at: NOW - LOST, waiting: true });
   });
   await t.test('the hour of a line whose chat was opened', async (st) => {
@@ -897,7 +897,7 @@ test('a clock set back by less than a limit still waits; by the limit or more it
     await w.notice({}, opened);
     assert.deepEqual(await w.wake(opened - 1), []);
     assert.deepEqual(await w.wake(opened - LOST + 1), []);
-    assert.deepEqual(await w.wake(opened - LOST), [{ bot: 'kb', chat: CHAT, ok: true }]);
+    assert.deepEqual(await w.wake(opened - LOST), [{ bot: 'kq', chat: CHAT, ok: true }]);
   });
 });
 
@@ -915,10 +915,10 @@ const HELD = [
 ];
 async function heldWorld(t, options, start) {
   const w = world(t);
-  await w.take(CHAT, 'kb');
+  await w.take(CHAT, 'kq');
   w.at = start ? NOW + 20 * MINUTE : NOW;
   await w.notice();
-  assert.deepEqual(await w.wake(NOW, options), [{ bot: 'kb', chat: CHAT, ok: true }], 'set-up: queued');
+  assert.deepEqual(await w.wake(NOW, options), [{ bot: 'kq', chat: CHAT, ok: true }], 'set-up: queued');
   await start?.(w);
   assert.deepEqual(w.hold(), { chat: CHAT, at: w.at }, 'set-up: an ordinary hold');
   w.q.calls.length = 0;
@@ -926,7 +926,7 @@ async function heldWorld(t, options, start) {
 }
 // A notice made at `now` and current for an hour from then.
 const noticeAt = (w, now, options = {}) => w.notice({ created: now, expires: now + HOUR, ...options }, now);
-const KB_WOKEN = [{ bot: 'kb', chat: CHAT, ok: true }];
+const KQ_WOKEN = [{ bot: 'kq', chat: CHAT, ok: true }];
 
 test('the 15 min hold after a clock was set back: by less than 15 min the chat is still held, by 15 min or more a new notice queues a line', async (t) => {
   for (const [what, options, start] of HELD) {
@@ -938,7 +938,7 @@ test('the 15 min hold after a clock was set back: by less than 15 min the chat i
       }
       assert.deepEqual(w.q.calls, []);
       assert.deepEqual(w.hold(), { chat: CHAT, at: w.at }, 'the hold is as it was');
-      assert.deepEqual(await w.wake(w.at - HOLD, options), KB_WOKEN, '15 min before the hold');
+      assert.deepEqual(await w.wake(w.at - HOLD, options), KQ_WOKEN, '15 min before the hold');
       assert.equal(w.q.calls.length, 1);
       assert.equal(w.hold().at, w.at - HOLD, 'the new hold has the new time');
     });
@@ -947,12 +947,12 @@ test('the 15 min hold after a clock was set back: by less than 15 min the chat i
       const w = await heldWorld(st, options, start);
       const back = w.at - DAY;
       await noticeAt(w, back);
-      assert.deepEqual(await w.wake(back, options), KB_WOKEN);
+      assert.deepEqual(await w.wake(back, options), KQ_WOKEN);
       assert.equal(w.hold().at, back);
       if (start) assert.equal(w.prompt(back, w.line()), '', 'set-up: the new line starts too');
       await noticeAt(w, back + SECOND);
       assert.deepEqual(await w.wake(back + HOLD - 1, options), [], 'held again');
-      assert.deepEqual(await w.wake(back + HOLD, options), KB_WOKEN);
+      assert.deepEqual(await w.wake(back + HOLD, options), KQ_WOKEN);
       assert.equal(w.q.calls.length, 2);
     });
   }
@@ -964,7 +964,7 @@ test('the 15 min hold with a clock that goes on: held just before 15 min, over a
       const w = await heldWorld(st, options, start);
       await noticeAt(w, w.at);
       for (const later of [0, 1, HOLD - 1]) assert.deepEqual(await w.wake(w.at + later, options), [], `held ${later} ms after`);
-      assert.deepEqual(await w.wake(w.at + HOLD, options), KB_WOKEN);
+      assert.deepEqual(await w.wake(w.at + HOLD, options), KQ_WOKEN);
     });
   }
 });
@@ -975,7 +975,7 @@ test('a hold of another length (holdMs) counts by the distance too', async (t) =
   const w = await heldWorld(t, options, null);
   await noticeAt(w, w.at - holdMs);
   assert.deepEqual(await w.wake(w.at - holdMs + 1, options), [], 'held');
-  assert.deepEqual(await w.wake(w.at - holdMs, options), KB_WOKEN);
+  assert.deepEqual(await w.wake(w.at - holdMs, options), KQ_WOKEN);
 });
 
 test('an inbox call after the clock was set back ends the 15 min hold at once', async (t) => {
@@ -988,7 +988,7 @@ test('an inbox call after the clock was set back ends the 15 min hold at once', 
       w.inbox(back + SECOND);
       assert.equal(w.hold(), null);
       await noticeAt(w, back + 2 * SECOND);
-      assert.deepEqual(await w.wake(back + 2 * SECOND, options), KB_WOKEN);
+      assert.deepEqual(await w.wake(back + 2 * SECOND, options), KQ_WOKEN);
     });
   }
 });
@@ -1003,7 +1003,7 @@ test('the clock set back past the hold of one chat only: another chat, whose hol
   const back = w.at - HOLD;
   await noticeAt(w, back);
   await noticeAt(w, back, { toBot: 'ops' });
-  assert.deepEqual(await w.wake(back, options), KB_WOKEN, 'only the chat whose hold is 15 min away');
+  assert.deepEqual(await w.wake(back, options), KQ_WOKEN, 'only the chat whose hold is 15 min away');
   assert.deepEqual(w.hold(OTHER), { chat: OTHER, at: nearer }, 'the other hold is as it was');
 });
 
@@ -1019,7 +1019,7 @@ test('once the line started, an ordinary hold of 15 min runs from that moment; t
       assert.deepEqual(w.hold(), { chat: CHAT, at: started }, 'an ordinary hold from the start');
       await w.notice({}, started + SECOND);
       assert.deepEqual(await w.wake(started + HOLD - 1), [], 'held');
-      assert.deepEqual(await w.wake(started + HOLD), [{ bot: 'kb', chat: CHAT, ok: true }]);
+      assert.deepEqual(await w.wake(started + HOLD), [{ bot: 'kq', chat: CHAT, ok: true }]);
       assert.deepEqual(w.hold(), { chat: CHAT, at: started + HOLD, waiting: true });
     });
   }
@@ -1031,20 +1031,20 @@ test('once the line started, an inbox call ends the hold: the next notice queues
   assert.deepEqual(w.inbox(NOW + 15 * SECOND), ['notice 1 body']);
   assert.equal(w.hold(), null);
   await w.notice({}, NOW + 20 * SECOND);
-  assert.deepEqual(await w.wake(NOW + 21 * SECOND), [{ bot: 'kb', chat: CHAT, ok: true }]);
+  assert.deepEqual(await w.wake(NOW + 21 * SECOND), [{ bot: 'kq', chat: CHAT, ok: true }]);
 });
 
 test('our line that starts where no line waits leaves an ordinary hold as it was', async (t) => {
   await t.test('a chat whose id is no UUID: the 15 min run from the queue, as today', async (st) => {
     const w = world(st);
-    await w.take('chat-1', 'kb');
+    await w.take('chat-1', 'kq');
     await w.notice();
     await w.wake(NOW);
     assert.equal(w.prompt(NOW + 9 * SECOND, w.line('chat-1'), 'chat-1'), '');
     assert.deepEqual(w.hold('chat-1'), { chat: 'chat-1', at: NOW });
     await w.notice({}, NOW + 10 * SECOND);
     assert.deepEqual(await w.wake(NOW + HOLD - 1), []);
-    assert.deepEqual(await w.wake(NOW + HOLD), [{ bot: 'kb', chat: 'chat-1', ok: true }]);
+    assert.deepEqual(await w.wake(NOW + HOLD), [{ bot: 'kq', chat: 'chat-1', ok: true }]);
   });
   await t.test('a second line after the first one started', async (st) => {
     const w = await waitingWorld(st);
@@ -1086,14 +1086,14 @@ test('an older Codex that gives the hook no prompt: any prompt counts as the lin
 
 test('an older Codex that gives the hook no prompt: where no line waits it makes no hold, and the next notice is queued at once', async (t) => {
   const w = world(t);
-  await w.take(CHAT, 'kb');
+  await w.take(CHAT, 'kq');
   assert.equal(w.prompt(NOW - SECOND, undefined), '', 'nothing unread');
   assert.equal(w.hold(), null);
   await w.notice({ wake: false });
-  assert.deepEqual(JSON.parse(w.prompt(NOW, undefined)), hintObject(unreadLine(1, 'kb')), 'the hint, as today');
+  assert.deepEqual(JSON.parse(w.prompt(NOW, undefined)), hintObject(unreadLine(1, 'kq')), 'the hint, as today');
   assert.equal(w.hold(), null);
   await w.notice({}, NOW + SECOND);
-  assert.deepEqual(await w.wake(NOW + 2 * SECOND), [{ bot: 'kb', chat: CHAT, ok: true }]);
+  assert.deepEqual(await w.wake(NOW + 2 * SECOND), [{ bot: 'kq', chat: CHAT, ok: true }]);
 });
 
 // ============================================================ the hook stops a line with nothing to read
@@ -1102,7 +1102,7 @@ test('promptSeen: true only for our line with nothing unread', async (t) => {
   const cases = [
     ['our line, one unread', LINE, 1, false, { chat: CHAT, at: NOW + SECOND }],
     ['our line, nothing unread', LINE, 0, true, null],
-    ['our line with another count, nothing unread', wakeMessage('kb', 9), 0, true, null],
+    ['our line with another count, nothing unread', wakeMessage('kq', 9), 0, true, null],
     ['the line of the version before, one unread', OLD, 1, false, { chat: CHAT, at: NOW + SECOND }],
     ['the line of the version before, nothing unread', OLD, 0, true, null],
     ['a user\'s prompt, nothing unread', 'hello', 0, false, WAITING],
@@ -1134,7 +1134,7 @@ test('the hook stops our line when nothing is unread any more, and the next noti
       assert.ok(!out.includes('notice 1 body'), 'no notice text');
       assert.equal(w.hold(), null);
       await w.notice({}, NOW + MINUTE + SECOND);
-      assert.deepEqual(await w.wake(NOW + MINUTE + 2 * SECOND), [{ bot: 'kb', chat: CHAT, ok: true }]);
+      assert.deepEqual(await w.wake(NOW + MINUTE + 2 * SECOND), [{ bot: 'kq', chat: CHAT, ok: true }]);
     });
   }
 });
@@ -1147,7 +1147,7 @@ test('the hook takes a line that the version before this one queued as ours', as
     assertStopped(w.prompt(NOW + MINUTE, OLD));
     assert.equal(w.hold(), null);
     await w.notice({}, NOW + MINUTE + SECOND);
-    assert.deepEqual(await w.wake(NOW + MINUTE + 2 * SECOND), [{ bot: 'kb', chat: CHAT, ok: true }]);
+    assert.deepEqual(await w.wake(NOW + MINUTE + 2 * SECOND), [{ bot: 'kq', chat: CHAT, ok: true }]);
   });
   await t.test('still unread: it goes through, and the line does not wait any more', async (st) => {
     const w = await waitingWorld(st);
@@ -1156,7 +1156,7 @@ test('the hook takes a line that the version before this one queued as ours', as
   });
   await t.test('the chat holds no identity any more: it is stopped, and its hold is gone', async (st) => {
     const w = await waitingWorld(st);
-    await w.take(OTHER, 'kb');
+    await w.take(OTHER, 'kq');
     assertStopped(w.prompt(NOW + MINUTE, OLD));
     assert.equal(w.hold(), null);
   });
@@ -1165,7 +1165,7 @@ test('the hook takes a line that the version before this one queued as ours', as
 test('the hook stops our line also in a chat whose id is no UUID, and a second line with nothing left', async (t) => {
   await t.test('no UUID', async (st) => {
     const w = world(st);
-    await w.take('chat-1', 'kb');
+    await w.take('chat-1', 'kq');
     const made = await w.notice();
     await w.wake(NOW);
     markRead(w.store, [made.id]);
@@ -1185,7 +1185,7 @@ test('our line is not stopped while a notice is unread: one for information is l
     const w = await waitingWorld(st);
     markRead(w.store, [w.first.id]);
     await w.notice({ wake: false }, NOW + SECOND);
-    assert.deepEqual(JSON.parse(w.prompt(NOW + MINUTE, w.line())), hintObject(unreadLine(1, 'kb')));
+    assert.deepEqual(JSON.parse(w.prompt(NOW + MINUTE, w.line())), hintObject(unreadLine(1, 'kq')));
     assert.deepEqual(w.hold(), { chat: CHAT, at: NOW + MINUTE });
   });
   await t.test('the line\'s own notice is unread', async (st) => {
@@ -1194,17 +1194,17 @@ test('our line is not stopped while a notice is unread: one for information is l
   });
   await t.test('its notices expired, a new one came', async (st) => {
     const w = world(st);
-    await w.take(CHAT, 'kb');
+    await w.take(CHAT, 'kq');
     await w.notice({ expires: NOW + MINUTE });
     await w.wake(NOW);
     await w.notice({}, NOW + SECOND);
-    assert.deepEqual(JSON.parse(w.prompt(NOW + MINUTE, w.line())), hintObject(unreadLine(1, 'kb')));
+    assert.deepEqual(JSON.parse(w.prompt(NOW + MINUTE, w.line())), hintObject(unreadLine(1, 'kq')));
   });
 });
 
 test('our line whose notices all expired is stopped', async (t) => {
   const w = world(t);
-  await w.take(CHAT, 'kb');
+  await w.take(CHAT, 'kq');
   await w.notice({ expires: NOW + MINUTE });
   await w.wake(NOW);
   assertStopped(w.prompt(NOW + MINUTE, w.line()));
@@ -1227,16 +1227,16 @@ test('the hint for a user\'s prompt is as before while a line waits, and the lin
   const w = await waitingWorld(t);
   assert.equal(w.prompt(NOW + SECOND, 'hello'), '', 'notice 1 was told by the line');
   await w.notice({}, NOW + 2 * SECOND);
-  assert.deepEqual(JSON.parse(w.prompt(NOW + 3 * SECOND, 'hello')), hintObject(unreadLine(2, 'kb')));
+  assert.deepEqual(JSON.parse(w.prompt(NOW + 3 * SECOND, 'hello')), hintObject(unreadLine(2, 'kq')));
   assert.equal(w.prompt(NOW + 4 * SECOND, 'hello'), '', 'hinted once');
   assert.deepEqual(w.hold(), WAITING);
 });
 
 test('in a chat that holds no identity any more a user\'s prompt writes nothing; our line is stopped and that chat\'s hold is removed, and nothing else is written', async (t) => {
   const w = await waitingWorld(t);
-  await w.take(OTHER, 'kb'); // kb/home moves away from CHAT
+  await w.take(OTHER, 'kq'); // kq/home moves away from CHAT
   await w.notice({}, NOW + SECOND);
-  assert.deepEqual(await w.wake(NOW + SECOND), [{ bot: 'kb', chat: OTHER, ok: true }], 'set-up: a line waits in the other chat too');
+  assert.deepEqual(await w.wake(NOW + SECOND), [{ bot: 'kq', chat: OTHER, ok: true }], 'set-up: a line waits in the other chat too');
   const before = rows(w.store);
   assert.equal(w.prompt(NOW + 2 * SECOND, 'hello'), '');
   assert.deepEqual(rows(w.store), before, 'nothing written for a user\'s prompt');
@@ -1251,7 +1251,7 @@ test('in a chat that holds no identity any more a user\'s prompt writes nothing;
 // Spec scenario "The line starts in a chat that lost its name".
 test('a chat lost its name, its line was stopped, and it takes a new name: a notice for that is queued at once', async (t) => {
   const w = await waitingWorld(t);
-  await w.take(OTHER, 'kb');
+  await w.take(OTHER, 'kq');
   assertStopped(w.prompt(NOW + 2 * SECOND, w.line()));
   await w.take(CHAT, 'ops', 'home', NOW + 3 * SECOND);
   await w.notice({ toBot: 'ops' }, NOW + 4 * SECOND);
@@ -1282,8 +1282,8 @@ test('the real hook command prints the block JSON for our line with nothing unre
   const home = path.join(s.dir, 'home');
   const base = Date.now() - MINUTE;
   const ctx = codexStore(s, home, { base });
-  takeName(ctx.store, CHAT, 'kb', 'home', Date.now() - DAY);
-  const [made] = await ctx.seed([{ n: 1, toBot: 'kb', wake: true }], { now: base + SECOND });
+  takeName(ctx.store, CHAT, 'kq', 'home', Date.now() - DAY);
+  const [made] = await ctx.seed([{ n: 1, toBot: 'kq', wake: true }], { now: base + SECOND });
   const q = queueRecorder(true);
   await wakeDue(ctx.store, { lease: ctx.lease, queue: q.queue, opens: true, log: () => {} });
   assert.equal(q.calls.length, 1, 'set-up: the line is queued');
@@ -1367,7 +1367,7 @@ function startedWaker(t, w, { now, ...options }) {
 
 test('startWaker with an opener queues the line as waiting, opens the chat once after 30 s, and a new waker does not open it again', { timeout: 30_000 }, async (t) => {
   const w = world(t);
-  await w.take(CHAT, 'kb');
+  await w.take(CHAT, 'kq');
   await w.notice();
   const one = startedWaker(t, w, { now: NOW, opener: w.o.opener });
   await waitFor(() => w.q.calls.length === 1, { timeoutMs: SOON, what: 'the line to be queued' });
@@ -1392,7 +1392,7 @@ test('startWaker with an opener queues the line as waiting, opens the chat once 
 // Today's behaviour, which must stay.
 test('startWaker without an opener is as today: { chat, at }, and a new line after 15 min', { timeout: 30_000 }, async (t) => {
   const w = world(t);
-  await w.take(CHAT, 'kb');
+  await w.take(CHAT, 'kq');
   await w.notice();
   const { time, errors } = startedWaker(t, w, { now: NOW });
   await waitFor(() => w.q.calls.length === 1, { timeoutMs: SOON, what: 'the line to be queued' });
@@ -1434,7 +1434,7 @@ test('stop() aborts an opener that asks or opens, and ends; nothing is opened af
 // The test keeps the lease, so the server's own waker never runs.
 const QUIET = { takeoverMs: 600_000, renewMs: 60_000, acquireEveryMs: 60_000, pollMs: 50, retryMs: 1000, minEmptyGapMs: 10 };
 
-// A Codex home on the real clock, CHAT holding kb/home and one notice seeded.
+// A Codex home on the real clock, CHAT holding kq/home and one notice seeded.
 async function serverWorld(t) {
   const s = scratch(t, 'issue179-srv-');
   const b = makeHome(s, 'home', 'codex', { machine: 'mac-b', account: 'b-msg@example.com' });
@@ -1443,8 +1443,8 @@ async function serverWorld(t) {
   google.addSubscription(`dir-${b.id}`);
   const base = Date.now() - 10 * MINUTE;
   const ctx = codexStore(s, b.home, { base });
-  takeName(ctx.store, CHAT, 'kb', 'home', Date.now() - DAY);
-  const notice = (n) => ctx.seed([{ n, from: B, toBot: 'kb', wake: true, expires: base + DAY }], { now: Date.now() });
+  takeName(ctx.store, CHAT, 'kq', 'home', Date.now() - DAY);
+  const notice = (n) => ctx.seed([{ n, from: B, toBot: 'kq', wake: true, expires: base + DAY }], { now: Date.now() });
   await notice(1);
   const q = queueRecorder(true);
   const wake = (now, queue = q.queue) => wakeDue(ctx.store, { lease: ctx.lease, queue, now, opens: true, log: () => {} });
@@ -1470,7 +1470,7 @@ async function serverWorld(t) {
 test('startCodexToolServer passes its opener to the waker: a line that waits since a minute has its chat opened once, and closing aborts a running open', { timeout: 60_000 }, async (t) => {
   const w = await serverWorld(t);
   const at = Date.now() - MINUTE;
-  assert.deepEqual(await w.wake(at), [{ bot: 'kb', chat: CHAT, ok: true }], 'set-up: queued a minute ago');
+  assert.deepEqual(await w.wake(at), [{ bot: 'kq', chat: CHAT, ok: true }], 'set-up: queued a minute ago');
   w.ctx.lease.release();
   let aborted = false;
   const o = fakeOpener({

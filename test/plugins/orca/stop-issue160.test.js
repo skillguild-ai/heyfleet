@@ -29,7 +29,7 @@ import { scratch, waitFor } from '../../core/helpers/procs.js';
 import { certs, MINUTE } from '../../core/helpers/messages.js';
 import {
   A,
-  KB_ID,
+  KQ_ID,
   HOME_S,
   PROJECT,
   FAST,
@@ -207,7 +207,7 @@ describe('1. plugins/orca/bin/mailroom.js stops held HTTP pulls at once', () => 
     const home = path.join(s.dir, 'home');
     const ctx = orcaStore(s, home, { base: Date.now() - MINUTE, identity: true });
     ctx.lease.release();
-    const kb = makeBotFolder(home, 'kb', KB_ID);
+    const kq = makeBotFolder(home, 'kq', KQ_ID);
     const check = openStore(ctx.file);
     s.onCleanup(() => check.close());
 
@@ -225,7 +225,7 @@ describe('1. plugins/orca/bin/mailroom.js stops held HTTP pulls at once', () => 
     const running = await startOrcaMailroom({
       home,
       orcaBin: '/usr/bin/true',
-      orca: async () => psOf([botHome(kb.path, 'kb', [ownChat(HOME_S)])]),
+      orca: async () => psOf([botHome(kq.path, 'kq', [ownChat(HOME_S)])]),
       openTerminal: async () => ({ terminalId: 'term-unused' }),
       closeTerminal: async () => {},
       pubsub,
@@ -268,7 +268,7 @@ describe('1. plugins/orca/bin/mailroom.js stops held HTTP pulls at once', () => 
     const home = path.join(s.dir, 'home');
     const ctx = orcaStore(s, home, { base: Date.now() - MINUTE, identity: true });
     ctx.lease.release();
-    const kb = makeBotFolder(home, 'kb', KB_ID);
+    const kq = makeBotFolder(home, 'kq', KQ_ID);
     const check = openStore(ctx.file);
     s.onCleanup(() => check.close());
 
@@ -284,7 +284,7 @@ describe('1. plugins/orca/bin/mailroom.js stops held HTTP pulls at once', () => 
       orcaBin: '/usr/bin/true',
       tokens,
       certs,
-      orca: async () => psOf([botHome(kb.path, 'kb', [ownChat(HOME_S)])]),
+      orca: async () => psOf([botHome(kq.path, 'kq', [ownChat(HOME_S)])]),
       makePubSub: ({ project, account, robot }) =>
         createPubSub({
           project,

@@ -29,7 +29,7 @@ import { scratch, sleep, waitFor } from '../../core/helpers/procs.js';
 import { MINUTE } from '../../core/helpers/messages.js';
 import {
   A,
-  KB_ID,
+  KQ_ID,
   HOME_S,
   pluginDir,
   makeBotFolder,
@@ -181,10 +181,10 @@ async function createChildHttpGoogle(t) {
   };
 }
 
-function writeChildSupportFiles(s, kb) {
+function writeChildSupportFiles(s, kq) {
   const binDir = path.join(s.dir, 'bin');
   fs.mkdirSync(binDir, { recursive: true });
-  fs.writeFileSync(path.join(binDir, 'ps.json'), JSON.stringify(psOf([botHome(kb.path, 'kb', [ownChat(HOME_S)])])));
+  fs.writeFileSync(path.join(binDir, 'ps.json'), JSON.stringify(psOf([botHome(kq.path, 'kq', [ownChat(HOME_S)])])));
 
   const orcaBin = path.join(binDir, ORCA_COMMAND);
   fs.writeFileSync(
@@ -247,12 +247,12 @@ describe('real Orca mailroom child process: stop lets an in-flight card publish 
       const home = path.join(s.dir, 'home');
       const ctx = orcaStore(s, home, { base: Date.now() - MINUTE, identity: true });
       ctx.lease.release();
-      const kb = makeBotFolder(home, 'kb', KB_ID);
+      const kq = makeBotFolder(home, 'kq', KQ_ID);
       const check = openStore(ctx.file);
       s.onCleanup(() => check.close());
 
       const g = await createChildHttpGoogle(t);
-      const { binDir, preloadUrl } = writeChildSupportFiles(s, kb);
+      const { binDir, preloadUrl } = writeChildSupportFiles(s, kq);
 
       const child = spawn(
         process.execPath,

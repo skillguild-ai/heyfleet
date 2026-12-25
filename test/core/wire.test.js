@@ -326,7 +326,7 @@ test('decodeSigned refuses a rotate whose inner card names another identity id',
 const BAD_ADDRESSES = [
   'Owner/mac-mini/claude-code',
   'owner/mac-mini',
-  'owner/mac-mini/claude-code/kb',
+  'owner/mac-mini/claude-code/kq',
   'owner//claude-code',
   '/mac-mini/claude-code',
   'owner/mac-mini/',
@@ -338,7 +338,7 @@ const BAD_ADDRESSES = [
   'owner/mac-mini/claude-code\n',
   '',
 ];
-const BAD_BOTS = ['', 'KB', 'kb/x', 'k b', 'k_b', 'kb\n', 'kö', 'a'.repeat(33)];
+const BAD_BOTS = ['', 'KQ', 'kq/x', 'k q', 'k_q', 'kq\n', 'kö', 'a'.repeat(33)];
 
 test('decodeSigned refuses a bad card address prefix', () => {
   const m = msg('card');
@@ -682,18 +682,18 @@ const sameBytes = (got, want, what) => assert.ok(Buffer.from(got).equals(Buffer.
 test('the notice fixture carries to chat "review" and a 5-part reply-to; the quiet one no chat and a 4-part reply-to', () => {
   const loud = decodeSigned(unhex(fx.notice.hex)).payload;
   assert.equal(loud.toChat, 'review');
-  assert.equal(loud.replyTo, 'owner/mac-mini/claude-code/kb/home');
+  assert.equal(loud.replyTo, 'owner/mac-mini/claude-code/kq/home');
   const quiet = decodeSigned(unhex(fx.noticeQuiet.hex)).payload;
   assert.equal(quiet.toChat, '');
   assert.equal(quiet.replyTo, 'owner/mac-x/codex/bot-2');
 });
 
 test('the notice payload is laid out from bot, to bot, to chat, reply-to, wake, body (written out by hand)', () => {
-  const m = msg('noticeQuiet'); // fromBot bot-2, toBot kb, toChat '', replyTo owner/mac-x/codex/bot-2, wake 0, body ok
+  const m = msg('noticeQuiet'); // fromBot bot-2, toBot kq, toChat '', replyTo owner/mac-x/codex/bot-2, wake 0, body ok
   const body = decodePayloadBody(Buffer.from(encodeSigned(m)));
   const want =
     '00000005' + Buffer.from('bot-2').toString('hex') +
-    '00000002' + Buffer.from('kb').toString('hex') +
+    '00000002' + Buffer.from('kq').toString('hex') +
     '00000000' +
     '00000017' + Buffer.from('owner/mac-x/codex/bot-2').toString('hex') +
     '00' +
@@ -703,7 +703,7 @@ test('the notice payload is laid out from bot, to bot, to chat, reply-to, wake, 
 
 test('a notice payload in the layout from before (no to chat, no reply-to) is refused on decode', () => {
   const m = msg('noticeQuiet');
-  const old = Buffer.concat([str('bot-2'), str('kb'), u8(0), str('ok')]);
+  const old = Buffer.concat([str('bot-2'), str('kq'), u8(0), str('ok')]);
   assert.throws(() => decodeSigned(withField(m, 'payload', bytes(old))), FORMAT);
 });
 
@@ -717,7 +717,7 @@ test('encodeSigned refuses a notice with no reply-to (the old payload shape)', (
   assert.throws(() => encodeSigned(n), FORMAT);
 });
 
-const BAD_CHATS = ['KB', 'kb/x', 'k b', 'k_b', 'kb\n', 'kö', 'a'.repeat(33), 'home ', ' home'];
+const BAD_CHATS = ['KQ', 'kq/x', 'k q', 'k_q', 'kq\n', 'kö', 'a'.repeat(33), 'home ', ' home'];
 
 test('encodeSigned and decodeSigned refuse a bad to chat name; an empty one means none', () => {
   for (const c of BAD_CHATS) {
@@ -745,20 +745,20 @@ const BAD_REPLY_TO = [
   '',
   'owner',
   'owner/mac-mini/claude-code',
-  'owner/mac-mini/claude-code/kb/home/x', // six parts
-  'owner/mac-mini/claude-code/kb/',
+  'owner/mac-mini/claude-code/kq/home/x', // six parts
+  'owner/mac-mini/claude-code/kq/',
   'owner/mac-mini/claude-code//home',
-  'owner//claude-code/kb',
-  '/mac-mini/claude-code/kb',
-  'Owner/mac-mini/claude-code/kb',
-  'owner/mac-mini/claude-code/KB',
-  'owner/mac-mini/claude-code/kb/Home',
-  'owner/mac-mini/claude-code/kb/ho me',
-  'owner/mac-mini/claude-code/kb_x',
+  'owner//claude-code/kq',
+  '/mac-mini/claude-code/kq',
+  'Owner/mac-mini/claude-code/kq',
+  'owner/mac-mini/claude-code/KQ',
+  'owner/mac-mini/claude-code/kq/Home',
+  'owner/mac-mini/claude-code/kq/ho me',
+  'owner/mac-mini/claude-code/kq_x',
   `owner/mac-mini/claude-code/${'a'.repeat(33)}`,
-  `owner/mac-mini/claude-code/kb/${'a'.repeat(33)}`,
-  'owner/mac-mini/claude-code/kb\n',
-  'owner/mäc/claude-code/kb',
+  `owner/mac-mini/claude-code/kq/${'a'.repeat(33)}`,
+  'owner/mac-mini/claude-code/kq\n',
+  'owner/mäc/claude-code/kq',
 ];
 
 test('encodeSigned and decodeSigned refuse a reply-to that is not 4 or 5 valid parts', () => {

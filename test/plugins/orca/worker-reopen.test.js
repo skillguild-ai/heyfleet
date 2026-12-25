@@ -257,7 +257,7 @@ test('no node-path: no pass is spawned; once node-path is there, a pass starts a
 
 test('each standard error line of a pass is logged; a line starting "heyfleet reopen: skip" only the first time that exact line is seen', T, async (t) => {
   const w = world(t);
-  const SKIP_A = 'heyfleet reopen: skip sess-kb: archived';
+  const SKIP_A = 'heyfleet reopen: skip sess-kq: archived';
   const SKIP_B = 'heyfleet reopen: skip sess-qa: process alive';
   const OPENED = 'heyfleet reopen: opened sess-zz local_zz';
   const OTHER = 'heyfleet reopen: could not read the screen';

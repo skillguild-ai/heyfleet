@@ -574,10 +574,10 @@ test('req 5: any malformed to that is not a valid 3-part person/machine/harness 
   setChat(ctx.store, { chat: C1, bot: 'alpha', now: NOW });
 
   const malformed = [
-    'owner//codex/kb',
-    'owner/mac-b/codex/kb/review/x',
-    'owner/mac-b/codex/kb/',
-    'owner/mac-b/codex/kb/Review',
+    'owner//codex/kq',
+    'owner/mac-b/codex/kq/review/x',
+    'owner/mac-b/codex/kq/',
+    'owner/mac-b/codex/kq/Review',
     'Owner/mac-b/codex',
     'owner//codex',
     'owner/mac-b',

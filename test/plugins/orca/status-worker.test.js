@@ -26,7 +26,7 @@ import { scratch, sleep, waitFor } from '../../core/helpers/procs.js';
 import { MINUTE, certs } from '../../core/helpers/messages.js';
 import { PROBLEM } from '../../core/helpers/login-issue173.js';
 import {
-  C, FAST, HOME_S, KB_ID, TOKENS,
+  C, FAST, HOME_S, KQ_ID, TOKENS,
   botHome, fakeOrca, fakeOrcaBin, makeBotFolder, messageState, orcaDir, orcaStore, ownChat, pluginDir, psOf, terminals, within,
 } from './helpers.js';
 import { googleForA, publish } from './copilot-helpers.js';
@@ -178,11 +178,11 @@ test('each status has its icon, text, tone and one-sentence tooltip, and is answ
 });
 
 test('an update that Orca never answers holds up no other request: a terminal is still opened', T, async (t) => {
-  const bot = '/Users/someone/.orca/bots/kb';
+  const bot = '/Users/someone/.orca/bots/kq';
   const w = workerWorld(t, {
     update: () => new Promise(() => {}),
     handlers: {
-      'workspace.list': { workspaces: [{ id: 'ws-kb', kind: 'folder', path: bot }] },
+      'workspace.list': { workspaces: [{ id: 'ws-kq', kind: 'folder', path: bot }] },
       'terminal.create': { terminalId: 'term-1' },
     },
   });
@@ -365,19 +365,19 @@ test('the manifest: the item has the flag, and the plugin asks for no new access
 
 // ------------------------------------------------------------ with the mailroom
 
-// A home that is set up, with bot kb and its Home Chat.
+// A home that is set up, with bot kq and its Home Chat.
 function homeWorld(t) {
   const s = scratch(t, 'orca-status-mailroom-');
   const home = path.join(s.dir, 'home');
   const { store, file, lease } = orcaStore(s, home, { base: Date.now() - MINUTE, identity: true });
   lease.release();
-  const kb = makeBotFolder(home, 'kb', KB_ID);
+  const kq = makeBotFolder(home, 'kq', KQ_ID);
   const bin = fakeOrcaBin(path.join(s.dir, 'fake-orca'), { stdout: `${JSON.stringify({ ok: true, result: { messageId: 'mail-1' } })}\n` });
   const google = googleForA();
   return {
-    s, home, kb, store, file, bin, google,
+    s, home, kq, store, file, bin, google,
     terminals: terminals(t),
-    orca: fakeOrca({ ps: psOf([botHome(kb.path, 'kb', [ownChat(HOME_S)])]) }).orca,
+    orca: fakeOrca({ ps: psOf([botHome(kq.path, 'kq', [ownChat(HOME_S)])]) }).orca,
   };
 }
 
@@ -396,8 +396,8 @@ async function wholeWay(t, w, update) {
           updates.push(params);
           return update();
         }
-        if (method === 'workspace.list') return { workspaces: [{ id: 'ws-kb', kind: 'folder', path: w.kb.path }] };
-        if (method === 'terminal.create') return w.terminals.openTerminal({ path: w.kb.path, title: params.title, command: params.command });
+        if (method === 'workspace.list') return { workspaces: [{ id: 'ws-kq', kind: 'folder', path: w.kq.path }] };
+        if (method === 'terminal.create') return w.terminals.openTerminal({ path: w.kq.path, title: params.title, command: params.command });
         if (method === 'terminal.close') return w.terminals.closeTerminal(params.terminalId);
         throw new Error(`no stand-in for ${method}`);
       },
@@ -461,7 +461,7 @@ describe('with a real notice', { concurrency: true }, () => {
     const params = await waitFor(() => updates.find((p) => p.text !== 'Heyfleet'), { timeoutMs: LONG, what: 'the notice on the item' });
     assertForm(params, { state: 'notice', app: 'Codex', today: 1 });
     // the text, the sending bot and its machine
-    for (const secret of [BODY, 'kb-b', 'mac-b']) assert.ok(!JSON.stringify(updates).includes(secret), secret);
+    for (const secret of [BODY, 'kq-b', 'mac-b']) assert.ok(!JSON.stringify(updates).includes(secret), secret);
   });
 
   test('when Orca refuses every update, the notice reaches its bot all the same', POSIX, async (t) => {

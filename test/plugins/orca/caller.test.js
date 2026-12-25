@@ -22,37 +22,37 @@ import path from 'node:path';
 import { resolveCaller } from '../../../plugins/orca/lib/caller.js';
 import { scratch } from '../../core/helpers/procs.js';
 import {
-  KB_ID, HELPER_ID, HOME_S, OWN_S, WORKER_S, HELPER_S, PROJECT_S, UNKNOWN_S,
+  KQ_ID, HELPER_ID, HOME_S, OWN_S, WORKER_S, HELPER_S, PROJECT_S, UNKNOWN_S,
   makeBotFolder, psOf, chatsOf, botHome, ownChat, workerChat, fakeOrca,
 } from './helpers.js';
 
 function world(t, { ps, chats } = {}) {
   const s = scratch(t, 'orca-caller-');
   const home = path.join(s.dir, 'home');
-  const kb = makeBotFolder(home, 'kb', KB_ID);
+  const kq = makeBotFolder(home, 'kq', KQ_ID);
   const helper = makeBotFolder(home, 'shop-helper', HELPER_ID);
   const project = path.join(s.dir, 'projects', 'app');
   const defaultPs = psOf([
-    botHome(kb.path, 'kb', [ownChat(HOME_S), ownChat(OWN_S), workerChat(WORKER_S)]),
+    botHome(kq.path, 'kq', [ownChat(HOME_S), ownChat(OWN_S), workerChat(WORKER_S)]),
     botHome(helper.path, 'Shop Helper', [ownChat(HELPER_S)]),
     { path: project, botHome: false, bot: null, agents: [ownChat(PROJECT_S)] },
   ]);
-  const kbChats = chatsOf('kb', [{ id: HOME_S, home: true }, { id: OWN_S, home: false }]);
+  const kqChats = chatsOf('kq', [{ id: HOME_S, home: true }, { id: OWN_S, home: false }]);
   const helperChats = chatsOf('Shop Helper', [{ id: HELPER_S, home: true }]);
   const fake = fakeOrca({
     ps: ps ?? defaultPs,
-    chats: chats ?? { [KB_ID]: kbChats, kb: kbChats, [HELPER_ID]: helperChats, 'shop-helper': helperChats },
+    chats: chats ?? { [KQ_ID]: kqChats, kq: kqChats, [HELPER_ID]: helperChats, 'shop-helper': helperChats },
   });
   const resolve = (env) => resolveCaller({ env, home, orca: fake.orca });
-  return { s, home, kb, helper, fake, resolve };
+  return { s, home, kq, helper, fake, resolve };
 }
 
 const env = (id) => ({ PATH: '/usr/bin:/bin', ORCA_AGENT_SESSION_ID: id });
 
-test('the Home Chat of kb is kind home, with its chat id and kb', async (t) => {
+test('the Home Chat of kq is kind home, with its chat id and kq', async (t) => {
   const w = world(t);
   const r = await w.resolve(env(HOME_S));
-  assert.deepEqual(r, { kind: 'home', chatId: HOME_S, bot: { name: 'kb', id: KB_ID, path: w.kb.path } });
+  assert.deepEqual(r, { kind: 'home', chatId: HOME_S, bot: { name: 'kq', id: KQ_ID, path: w.kq.path } });
 });
 
 test('the Home Chat of a bot shown as "Shop Helper" is kind home for shop-helper (its folder name, not "Shop Helper")', async (t) => {
@@ -61,13 +61,13 @@ test('the Home Chat of a bot shown as "Shop Helper" is kind home for shop-helper
   assert.deepEqual(r, { kind: 'home', chatId: HELPER_S, bot: { name: 'shop-helper', id: HELPER_ID, path: w.helper.path } });
 });
 
-test('another own chat of kb is kind own, with its chat id and kb', async (t) => {
+test('another own chat of kq is kind own, with its chat id and kq', async (t) => {
   const w = world(t);
   const r = await w.resolve(env(OWN_S));
-  assert.deepEqual(r, { kind: 'own', chatId: OWN_S, bot: { name: 'kb', id: KB_ID, path: w.kb.path } });
+  assert.deepEqual(r, { kind: 'own', chatId: OWN_S, bot: { name: 'kq', id: KQ_ID, path: w.kq.path } });
 });
 
-test('a worker of kb (parentPaneKey set) is kind worker', async (t) => {
+test('a worker of kq (parentPaneKey set) is kind worker', async (t) => {
   const w = world(t);
   const r = await w.resolve(env(WORKER_S));
   assert.equal(r.kind, 'worker');
@@ -98,10 +98,10 @@ test('a chat in a workspace that is not a bot home is kind none', async (t) => {
 test('a chat listed under a bot home whose folder has no bot.json is kind none', async (t) => {
   const s = scratch(t, 'orca-caller-');
   const home = path.join(s.dir, 'home');
-  const kb = makeBotFolder(home, 'kb', KB_ID, { botJson: null });
+  const kq = makeBotFolder(home, 'kq', KQ_ID, { botJson: null });
   const fake = fakeOrca({
-    ps: psOf([botHome(kb.path, 'kb', [ownChat(HOME_S)])]),
-    chats: { [KB_ID]: chatsOf('kb', [{ id: HOME_S, home: true }]) },
+    ps: psOf([botHome(kq.path, 'kq', [ownChat(HOME_S)])]),
+    chats: { [KQ_ID]: chatsOf('kq', [{ id: HOME_S, home: true }]) },
   });
   const r = await resolveCaller({ env: env(HOME_S), home, orca: fake.orca });
   assert.equal(r.kind, 'none');
@@ -112,8 +112,8 @@ test('an orca call that fails gives kind none: ps rejects, ps answers ok false, 
   const failures = [
     ['worktree ps rejects', { ps: new Error('orca: not running') }],
     ['worktree ps answers ok false', { ps: { ok: false, error: { code: 'runtime_error', message: 'no runtime' } } }],
-    ['bot chats rejects', { chats: { [KB_ID]: new Error('orca: timed out'), kb: new Error('orca: timed out') } }],
-    ['bot chats answers ok false', { chats: { [KB_ID]: { ok: false, error: { code: 'not_found' } }, kb: { ok: false, error: { code: 'not_found' } } } }],
+    ['bot chats rejects', { chats: { [KQ_ID]: new Error('orca: timed out'), kq: new Error('orca: timed out') } }],
+    ['bot chats answers ok false', { chats: { [KQ_ID]: { ok: false, error: { code: 'not_found' } }, kq: { ok: false, error: { code: 'not_found' } } } }],
   ];
   for (const [what, opts] of failures) {
     await t.test(what, async (st) => {
@@ -132,5 +132,5 @@ test('the calls made are worktree ps and bot chats for the bot\'s id', async (t)
   await w.resolve(env(OWN_S));
   const calls = w.fake.calls.map((c) => c.filter((x) => x !== '--json'));
   assert.ok(calls.some((c) => c[0] === 'worktree' && c[1] === 'ps'), JSON.stringify(calls));
-  assert.ok(calls.some((c) => c[0] === 'bot' && c[1] === 'chats' && c.includes('--bot') && c[c.indexOf('--bot') + 1] === KB_ID), JSON.stringify(calls));
+  assert.ok(calls.some((c) => c[0] === 'bot' && c[1] === 'chats' && c.includes('--bot') && c[c.indexOf('--bot') + 1] === KQ_ID), JSON.stringify(calls));
 });

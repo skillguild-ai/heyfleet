@@ -40,8 +40,8 @@ test('startCopilotServer gives the four tools, runs the mailroom and wakes; with
   for (const withReady of [true, false]) {
     await t.test(withReady ? 'with ready' : 'without ready', async (st) => {
       const w = copilotWorld(st, 'issue177-core-server-');
-      await setIdentity(w.store, CHAT_1, 'kb');
-      const [due] = await w.seed([{ n: 1, toBot: 'kb', wake: true }]);
+      await setIdentity(w.store, CHAT_1, 'kq');
+      const [due] = await w.seed([{ n: 1, toBot: 'kq', wake: true }]);
       w.ctx.lease.release();
       let open = false;
       let asked = 0;

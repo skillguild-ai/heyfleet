@@ -664,12 +664,12 @@ describe('Upgrade/backfill of an old store from before key pinning (core/store.j
     assert.equal(rcvC.results[0].result, 'refused');
     assert.equal(rcvC.results[0].reason, 'no-matching-card');
 
-    await setChat(store, { chat: 'c1', bot: 'kb-a', name: 'home', now: T0 });
+    await setChat(store, { chat: 'c1', bot: 'kq-a', name: 'home', now: T0 });
     const tools = createTools({
       store, identity: A, address: ADDRESS_A, account: ACCOUNT_A, robot: null,
       submitTimeoutMs: 200, pollMs: 10, kick: () => {}, clock: () => NOW,
     });
-    const sendC = await tools.send({ to: `${ADDRESS.get(C)}/kb`, body: 'to mismatched C' }, { chat: 'c1' });
+    const sendC = await tools.send({ to: `${ADDRESS.get(C)}/kq`, body: 'to mismatched C' }, { chat: 'c1' });
     assert.equal(sendC.status, 'not-sent');
     assert.match(sendC.text, /not friends yet/i);
 
@@ -700,10 +700,10 @@ describe('Upgrade/backfill of an old store from before key pinning (core/store.j
       payload: {
         messageId: hex(mid(12)),
         to: hex(B.id),
-        fromBot: 'kb-a',
-        toBot: 'kb',
+        fromBot: 'kq-a',
+        toBot: 'kq',
         toChat: '',
-        replyTo: `${ADDRESS_A}/kb-a/home`,
+        replyTo: `${ADDRESS_A}/kq-a/home`,
         wake: false,
         body: 'before confirm after upgrade',
         created: T0,
@@ -752,7 +752,7 @@ describe('Pin-change race during async Google lookups (core/receive.js, core/pub
   test('receiveBatch refuses old-key notice if friend rotation is confirmed on a second connection during async certs lookup', T, async (t) => {
     const ctx = setup(t, { prefix: 'r3-rcv-notice-' });
     befriend(ctx.store, B);
-    await setChat(ctx.store, { chat: 'c1', bot: 'kb', name: 'home', now: T0 });
+    await setChat(ctx.store, { chat: 'c1', bot: 'kq', name: 'home', now: T0 });
 
     // Stage pending rotation B -> B2.
     const rot = buildDecodedRotate({ from: B, to: A, newWho: B2, id: mid(0x31), created: T0, expires: NOW + DAY });
@@ -887,10 +887,10 @@ describe('Pin-change race during async Google lookups (core/receive.js, core/pub
       payload: {
         messageId: hex(mid(35)),
         to: hex(B.id),
-        fromBot: 'kb-a',
-        toBot: 'kb',
+        fromBot: 'kq-a',
+        toBot: 'kq',
         toChat: '',
-        replyTo: `${ADDRESS_A}/kb-a/home`,
+        replyTo: `${ADDRESS_A}/kq-a/home`,
         wake: false,
         body: 'notice racing confirm during idToken',
         created: T0,
@@ -1001,10 +1001,10 @@ describe('Pin-change race during async Google lookups (core/receive.js, core/pub
           payload: {
             messageId: hex(mid(38)),
             to: hex(B.id),
-            fromBot: 'kb-a',
-            toBot: 'kb',
+            fromBot: 'kq-a',
+            toBot: 'kq',
             toChat: '',
-            replyTo: `${ADDRESS_A}/kb-a/home`,
+            replyTo: `${ADDRESS_A}/kq-a/home`,
             wake: false,
             body: 'removed mid-token',
             created: T0,
@@ -1081,7 +1081,7 @@ describe('Persist refused sender + ID for notices signed by pending proposed key
   test('notice signed by pending proposed B2 is recorded in refused and still refused on redelivery after confirm, while a new B2 notice is accepted', T, async (t) => {
     const ctx = setup(t, { prefix: 'r4-pending-refuse-' });
     befriend(ctx.store, B);
-    await setChat(ctx.store, { chat: 'c1', bot: 'kb', name: 'home', now: T0 });
+    await setChat(ctx.store, { chat: 'c1', bot: 'kq', name: 'home', now: T0 });
 
     // Verified rotate B -> B2 is pending on A (expires NOW + DAY).
     const rot = buildRotatePulled({ from: B, to: A, newWho: B2, id: mid(0x41), created: T0, expires: NOW + DAY, ackId: 'ack-rot-4' });

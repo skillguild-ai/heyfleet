@@ -185,7 +185,7 @@ async function withMailroom(t, { retryMs = 20_000 } = {}, fn) {
   const toolStore = openStore(file);
   tmp.onCleanup(() => toolStore.close());
   befriendOn(toolStore, A, B);
-  setChat(toolStore, { chat: 'chat-a', bot: 'kb-a', now: NOW });
+  setChat(toolStore, { chat: 'chat-a', bot: 'kq-a', now: NOW });
 
   const roomStore = openStore(file);
   tmp.onCleanup(() => roomStore.close());
@@ -252,7 +252,7 @@ test('single transient store failure retries after ~1 s backoff so send succeeds
     fault.arm(1);
     const start = performance.now();
     const out = await tools.send(
-      { to: 'owner/mac-b/codex/kb', body: 'hello after one blip' },
+      { to: 'owner/mac-b/codex/kq', body: 'hello after one blip' },
       { chat: 'chat-a' },
     );
     const elapsed = performance.now() - start;
@@ -286,7 +286,7 @@ test('consecutive store failures keep growing backoff (1 s, 2 s) without spinnin
     const pauses = longPauses(t);
     fault.arm(2);
     const out = await tools.send(
-      { to: 'owner/mac-b/codex/kb', body: 'hello after two blips' },
+      { to: 'owner/mac-b/codex/kq', body: 'hello after two blips' },
       { chat: 'chat-a' },
     );
 
@@ -326,7 +326,7 @@ test('contrast: healthy store with large retryMs publishes promptly with zero er
 
     const start = performance.now();
     const out = await tools.send(
-      { to: 'owner/mac-b/codex/kb', body: 'healthy send' },
+      { to: 'owner/mac-b/codex/kq', body: 'healthy send' },
       { chat: 'chat-a' },
     );
     const elapsed = performance.now() - start;
@@ -401,7 +401,7 @@ test('single transient failure on outbox poll query newest.get() keeps mailroom 
     pollFault.arm(1);
     const start = performance.now();
     const out = await tools.send(
-      { to: 'owner/mac-b/codex/kb', body: 'hello after one poll blip' },
+      { to: 'owner/mac-b/codex/kq', body: 'hello after one poll blip' },
       { chat: 'chat-a' },
     );
     const elapsed = performance.now() - start;
@@ -440,7 +440,7 @@ test('consecutive transient failures on outbox poll query newest.get() grow back
     const pauses = longPauses(t);
     pollFault.arm(2);
     const out = await tools.send(
-      { to: 'owner/mac-b/codex/kb', body: 'hello after two poll blips' },
+      { to: 'owner/mac-b/codex/kq', body: 'hello after two poll blips' },
       { chat: 'chat-a' },
     );
     const transitions = states.slice(statesBefore);

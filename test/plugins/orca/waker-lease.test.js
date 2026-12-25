@@ -33,20 +33,20 @@ import { openStore } from '../../../core/store.js';
 import { Lease } from '../../../core/lease.js';
 import { scratch, waitFor } from '../../core/helpers/procs.js';
 import { T0, MINUTE } from '../../core/helpers/messages.js';
-import { KB_ID, OPS_ID, OWN_S, orcaStore, holdHome, announcedRows, messageState } from './helpers.js';
+import { KQ_ID, OPS_ID, OWN_S, orcaStore, holdHome, announcedRows, messageState } from './helpers.js';
 import { intruderOn, watchLease, pausedSend, snapshot, logRecorder, assertOneLine } from '../copilot/waker-helpers.js';
 
 const NOW = T0 + 5 * MINUTE; // after the seeded notices arrived, before they expire
-const KB = { name: 'kb', id: KB_ID, path: '/Users/someone/.orca/bots/kb' };
+const KQ = { name: 'kq', id: KQ_ID, path: '/Users/someone/.orca/bots/kq' };
 const OPS = { name: 'ops', id: OPS_ID, path: '/Users/someone/.orca/bots/ops' };
 const DELIVERED = { outcome: 'delivered', messageId: 'orca-1' };
 
-// Two notices for kb's Home Chat and two for ops's: whichever chat comes
+// Two notices for kq's Home Chat and two for ops's: whichever chat comes
 // first, one notice is left in it and another chat waits.
 const NOTICES = [
-  { n: 1, toBot: 'kb', wake: true, body: 'kb first secret' },
+  { n: 1, toBot: 'kq', wake: true, body: 'kq first secret' },
   { n: 2, toBot: 'ops', wake: true, body: 'ops first secret' },
-  { n: 3, toBot: 'kb', wake: true, body: 'kb second secret' },
+  { n: 3, toBot: 'kq', wake: true, body: 'kq second secret' },
   { n: 4, toBot: 'ops', wake: true, body: 'ops second secret' },
 ];
 const BODIES = NOTICES.map((x) => x.body);
@@ -54,7 +54,7 @@ const BODIES = NOTICES.map((x) => x.body);
 async function world(t, { list = NOTICES } = {}) {
   const s = scratch(t, 'orca-lease-');
   const ctx = orcaStore(s, path.join(s.dir, 'home'));
-  for (const b of [KB, OPS]) holdHome(ctx.store, b.name);
+  for (const b of [KQ, OPS]) holdHome(ctx.store, b.name);
   const made = await ctx.seed(list);
   const { intruder } = intruderOn(s, ctx.file);
   const calls = [];
@@ -72,7 +72,7 @@ async function world(t, { list = NOTICES } = {}) {
       return answer;
     },
     wake: (deliver, opts = {}) =>
-      wakeDue(ctx.store, { lease: ctx.lease, bots: new Map([['kb', KB], ['ops', OPS]]), deliver, now: NOW, log: () => {}, ...opts }),
+      wakeDue(ctx.store, { lease: ctx.lease, bots: new Map([['kq', KQ], ['ops', OPS]]), deliver, now: NOW, log: () => {}, ...opts }),
   };
 }
 
@@ -106,7 +106,7 @@ const bodyOf = (args) => BODIES.find((b) => args.text.endsWith(b));
 const madeFor = (w, args) => w.made.find((m) => m.body === bodyOf(args));
 const claimedAnywhere = (store) => announcedRows(store).map((r) => r.message_id);
 const attemptsOf = (store, id) =>
-  ['orca-home:kb', 'orca-home:ops', OWN_S].reduce((sum, chat) => sum + attemptCount(store, { messageId: id, chat, channel: 'orca-mail' }), 0);
+  ['orca-home:kq', 'orca-home:ops', OWN_S].reduce((sum, chat) => sum + attemptCount(store, { messageId: id, chat, channel: 'orca-mail' }), 0);
 
 // Whole words: "released" is not a lease, and a lease alone is not a loss.
 function assertLeaseLine(lines, secrets = BODIES) {
@@ -220,7 +220,7 @@ for (const [name, answer] of ANSWERS.slice(0, 3)) {
     assert.deepEqual(w.calls.map(bodyOf).sort(), rest.map((m) => m.body).sort(), 'the later round delivers the rest');
     assert.deepEqual(result.map((r) => [r.messageId, r.outcome]).sort(), rest.map((m) => [m.id, 'delivered']).sort());
     for (const m of rest) assert.equal(messageState(w.store, m.id), 'read');
-    const chat = inFlight.body.startsWith('kb') ? 'orca-home:kb' : 'orca-home:ops';
+    const chat = inFlight.body.startsWith('kq') ? 'orca-home:kq' : 'orca-home:ops';
     assert.deepEqual(readInbox(w.store, { chat, now: NOW + 2000 }).map((n) => n.messageId), [inFlight.id]);
   });
 }
@@ -293,14 +293,14 @@ for (const [name, answer] of ANSWERS.slice(0, 2)) {
 
 // ------------------------------------------------------------ D: startWaker
 
-// startWaker over one notice for kb, with no home rows yet, so a home sync is
+// startWaker over one notice for kq, with no home rows yet, so a home sync is
 // seen in `chats`. The test resolves each getBots call itself: gates[i] is the
 // i-th call's. A second call means the first round has ended.
 async function running(t, { wrap = (lease) => lease } = {}) {
   const s = scratch(t, 'orca-lease-');
   const base = Date.now() - MINUTE; // startWaker reads the real clock
   const ctx = orcaStore(s, path.join(s.dir, 'home'), { base });
-  const [made] = await ctx.seed([{ n: 1, toBot: 'kb', wake: true, body: 'for kb' }], { now: base + 1000 });
+  const [made] = await ctx.seed([{ n: 1, toBot: 'kq', wake: true, body: 'for kq' }], { now: base + 1000 });
   const { intruder } = intruderOn(s, ctx.file);
   const calls = [];
   const gates = [];
@@ -311,7 +311,7 @@ async function running(t, { wrap = (lease) => lease } = {}) {
       calls.push(args);
       return DELIVERED;
     },
-    getBots: () => new Promise((resolve) => gates.push(() => resolve(new Map([['kb', KB]])))),
+    getBots: () => new Promise((resolve) => gates.push(() => resolve(new Map([['kq', KQ]])))),
     everyMs: 10,
     log: () => {},
     onError: () => {},
@@ -329,8 +329,8 @@ async function running(t, { wrap = (lease) => lease } = {}) {
 async function assertLaterRoundWorks(r) {
   r.gates[1]();
   await waitFor(() => messageState(r.store, r.made.id) === 'read', { timeoutMs: 5000, what: 'the later round to deliver the notice' });
-  assert.deepEqual(r.calls.map((c) => [c.botId, c.chatId]), [[KB_ID, null]], 'delivered once, to the Home Chat');
-  assert.deepEqual(chatIdentity(r.store, 'orca-home:kb'), { bot: 'kb', name: 'home' }, 'the later round synced the homes');
+  assert.deepEqual(r.calls.map((c) => [c.botId, c.chatId]), [[KQ_ID, null]], 'delivered once, to the Home Chat');
+  assert.deepEqual(chatIdentity(r.store, 'orca-home:kq'), { bot: 'kq', name: 'home' }, 'the later round synced the homes');
 }
 
 test('D startWaker: lease lost and won back by the same Lease while getBots is pending: that round syncs no homes and delivers nothing; the next one works', { timeout: 20_000 }, async (t) => {
@@ -352,7 +352,7 @@ test('D startWaker: lease lost and won back by the same Lease right after the ho
     wrap: (real, { ctx, intruder }) =>
       watchLease(real, {
         afterCommit: () => {
-          if (after || !chatIdentity(ctx.store, 'orca-home:kb')) return;
+          if (after || !chatIdentity(ctx.store, 'orca-home:kq')) return;
           loseAndRegain(real, intruder);
           after = snapshot(ctx.store);
         },

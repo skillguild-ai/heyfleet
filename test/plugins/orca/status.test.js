@@ -31,8 +31,8 @@ const NEVER = 2 ** 31 - 1; // for a test that looks by itself
 const local = (...parts) => new Date(...parts).getTime();
 const NOON = local(2026, 11, 23, 12);
 
-const CODEX = 'owner/mac-b/codex/kb-b';
-const CLAUDE = 'owner/mac-c/claude-code/kb-c';
+const CODEX = 'owner/mac-b/codex/kq-b';
+const CLAUDE = 'owner/mac-c/claude-code/kq-c';
 const SECRET = 'the secret words of the sender';
 
 const well = (today) => ({ state: 'well', today });
@@ -51,11 +51,11 @@ function world(t, now = NOON) {
   w.row = ({ at = w.now, address, result = 'stored', direction = 'in', kind = 'notice', id = `id-${(n += 1)}` } = {}) => {
     store.db
       .prepare('INSERT INTO audit (time, direction, id, kind, from_id, to_id, account, outcome, result) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)')
-      .run(at, direction, id, kind, 'from-id', 'kb', SECRET, 'no-token', result);
+      .run(at, direction, id, kind, 'from-id', 'kq', SECRET, 'no-token', result);
     if (address !== undefined) {
       store.db
         .prepare('INSERT INTO messages (message_id, kind, from_id, from_bot, from_address, to_bot, body, created, expires) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)')
-        .run(id, kind, 'from-id', SECRET, address, 'kb', SECRET, at, at + HOUR);
+        .run(id, kind, 'from-id', SECRET, address, 'kq', SECRET, at, at + HOUR);
     }
     return id;
   };
@@ -121,17 +121,17 @@ test('the app is one of five usual names; for any other address it is "another a
   const w = world(t);
   w.start();
   const cases = [
-    ['owner/mac-b/claude-code/kb', 'Claude Code'],
-    ['owner/mac-b/codex/kb', 'Codex'],
-    ['owner/mac-b/antigravity/kb', 'Antigravity'],
-    ['owner/mac-b/copilot/kb', 'GitHub Copilot'],
-    ['owner/mac-b/orca/kb', 'Orca'],
-    ['owner/mac-b/evil-app/kb', 'another app'],
+    ['owner/mac-b/claude-code/kq', 'Claude Code'],
+    ['owner/mac-b/codex/kq', 'Codex'],
+    ['owner/mac-b/antigravity/kq', 'Antigravity'],
+    ['owner/mac-b/copilot/kq', 'GitHub Copilot'],
+    ['owner/mac-b/orca/kq', 'Orca'],
+    ['owner/mac-b/evil-app/kq', 'another app'],
     ['codex/codex/evil-app/codex', 'another app'], // only the third part names the app
-    ['owner/mac-b/<b>Click here</b>/kb', 'another app'],
-    ['owner/mac-b/codex\nCall 555/kb', 'another app'],
+    ['owner/mac-b/<b>Click here</b>/kq', 'another app'],
+    ['owner/mac-b/codex\nCall 555/kq', 'another app'],
     // Names that every plain object has.
-    ...['constructor', 'toString', 'hasOwnProperty', '__proto__'].map((name) => [`owner/mac-b/${name}/kb`, 'another app']),
+    ...['constructor', 'toString', 'hasOwnProperty', '__proto__'].map((name) => [`owner/mac-b/${name}/kq`, 'another app']),
     ['owner/mac-b', 'another app'],
     ['', 'another app'],
     [null, 'another app'],
@@ -156,7 +156,7 @@ test('only a notice that was taken as mail counts, once, whatever its line says 
   w.row({ kind: 'read', result: 'noted', address: null });
   // Heyfleet's own report is mail with no line in the log.
   w.store.db
-    .prepare(`INSERT INTO messages (message_id, kind, to_bot, body, created, expires) VALUES ('report-1', 'report', 'kb', ?, ?, ?)`)
+    .prepare(`INSERT INTO messages (message_id, kind, to_bot, body, created, expires) VALUES ('report-1', 'report', 'kq', ?, ?, ?)`)
     .run(SECRET, NOON, NOON + HOUR);
   assert.deepEqual(w.at(NOON), []);
 
@@ -165,7 +165,7 @@ test('only a notice that was taken as mail counts, once, whatever its line says 
   w.row({ id, address: CODEX, result: 'stored; account changed from a@example.com to b@example.com' });
   w.row({ id, result: 'duplicate' });
   assert.deepEqual(w.at(NOON), [from('Codex', 1)]);
-  w.row({ address: CLAUDE, at: NOON + SECOND, result: 'stored; no chat holds kb/home or main/home' });
+  w.row({ address: CLAUDE, at: NOON + SECOND, result: 'stored; no chat holds kq/home or main/home' });
   assert.deepEqual(w.at(NOON + SECOND), [from('Claude Code', 2)]);
 });
 

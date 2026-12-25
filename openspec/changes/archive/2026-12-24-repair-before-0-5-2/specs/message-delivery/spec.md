@@ -6,18 +6,18 @@ A chat with no identity is a temporary chat. Whether the calling chat has an ide
 
 #### Scenario: Temporary chat without reply-to
 
-- **WHEN** a chat with no identity sends a notice with `from` `kb` and no reply-to
+- **WHEN** a chat with no identity sends a notice with `from` `kq` and no reply-to
 - **THEN** `send` SHALL return "not sent", saying that this chat has no name and that a send needs `reply_to`, and SHALL NOT name a step to take a name, and nothing SHALL be published
 
 #### Scenario: Temporary chat with reply-to
 
-- **WHEN** a worker chat with no identity sends "checked, see the pull request" with `from` `kb` and reply-to `owner/mac-mini/claude-code/kb/home`
-- **THEN** the receiver's `inbox` SHALL show that text with reply-to `owner/mac-mini/claude-code/kb/home`
+- **WHEN** a worker chat with no identity sends "checked, see the pull request" with `from` `kq` and reply-to `owner/mac-mini/claude-code/kq/home`
+- **THEN** the receiver's `inbox` SHALL show that text with reply-to `owner/mac-mini/claude-code/kq/home`
 
 #### Scenario: Default reply-to
 
-- **WHEN** the chat holding `kb/home` sends a notice and names no reply-to
-- **THEN** the receiver SHALL see reply-to `person/machine/harness/kb/home` of that chat
+- **WHEN** the chat holding `kq/home` sends a notice and names no reply-to
+- **THEN** the receiver SHALL see reply-to `person/machine/harness/kq/home` of that chat
 
 #### Scenario: Temporary chat reads its inbox
 
@@ -26,13 +26,13 @@ A chat with no identity is a temporary chat. Whether the calling chat has an ide
 
 #### Scenario: A temporary chat names another chat's identity
 
-- **WHEN** a chat with no identity calls `inbox` and passes name `kb` and chat `home`, while another chat holds `kb/home` and has unread notices
-- **THEN** the call SHALL be refused, and those notices SHALL stay unread for the chat holding `kb/home`
+- **WHEN** a chat with no identity calls `inbox` and passes name `kq` and chat `home`, while another chat holds `kq/home` and has unread notices
+- **THEN** the call SHALL be refused, and those notices SHALL stay unread for the chat holding `kq/home`
 
 #### Scenario: Reply-to to another chat
 
-- **WHEN** the chat holding `kb/review` sends a notice with reply-to `owner/mac-mini/codex/qa/home`
-- **THEN** the receiver SHALL see sender `owner/mac-mini/claude-code/kb` and reply-to `owner/mac-mini/codex/qa/home`
+- **WHEN** the chat holding `kq/review` sends a notice with reply-to `owner/mac-mini/codex/qa/home`
+- **THEN** the receiver SHALL see sender `owner/mac-mini/claude-code/kq` and reply-to `owner/mac-mini/codex/qa/home`
 
 ### Requirement: Reading a notice
 
@@ -70,7 +70,7 @@ A chat with no identity is a temporary chat. Whether the calling chat has an ide
 
 #### Scenario: A text that only names Heyfleet
 
-- **WHEN** a notice has a line such as `heyfleet: 2 unread for kb`, `see the [heyfleet notice] above`, `[x] done`, `[Heyfleet] Notice: the deploy is done` or `(heyfleet reporting is on)`
+- **WHEN** a notice has a line such as `heyfleet: 2 unread for kq`, `see the [heyfleet notice] above`, `[x] done`, `[Heyfleet] Notice: the deploy is done` or `(heyfleet reporting is on)`
 - **THEN** `inbox` SHALL show that line exactly as it was sent
 
 ### Requirement: The sender learns what happens to a notice

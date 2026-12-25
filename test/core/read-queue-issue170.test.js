@@ -22,13 +22,13 @@ import {
 } from './helpers/messages.js';
 import { addOn, befriendOn, idText, putCard } from './helpers/peers.js';
 import {
-  KB_HOME, KB_REVIEW, world, readOf, freshId, readRequests, sentRow, stateOf, failOnQueuedRead,
+  KQ_HOME, KQ_REVIEW, world, readOf, freshId, readRequests, sentRow, stateOf, failOnQueuedRead,
   REFUSED_BY_GOOGLE, NO_CLEAR_ANSWER,
 } from './helpers/read-report.js';
 
 const T = { timeout: 30_000 };
 const LATER = NOW + 10 * MINUTE; // when the chat reads
-const from = (n, over = {}) => notice({ n, toBot: 'kb', wake: true, created: NOW - SECOND, expires: NOW + DAY, ...over });
+const from = (n, over = {}) => notice({ n, toBot: 'kq', wake: true, created: NOW - SECOND, expires: NOW + DAY, ...over });
 const rowFor = (m, who = B, created = LATER) => ({ to: hex(who.id), notice: m.idHex, created });
 const queued = (store) => readRequests(store).map((r) => ({ ...r.payload, created: r.created }));
 
@@ -60,7 +60,7 @@ test('three notices of two friends are three reads, each to its own sender', T, 
   const w = await receiver(t, { friends: [B, C] });
   const list = [from(1), from(2, { from: C }), from(3)];
   await stored(w, ...list);
-  readInbox(w.store, { chat: KB_HOME, now: LATER });
+  readInbox(w.store, { chat: KQ_HOME, now: LATER });
   const byNotice = (a, b) => a.notice.localeCompare(b.notice);
   assert.deepEqual(queued(w.store).sort(byNotice), [rowFor(list[0]), rowFor(list[1], C), rowFor(list[2])].sort(byNotice));
 });
@@ -70,7 +70,7 @@ test('For information, no `read`: only the notice beside it that expects somethi
   const quiet = from(1, { wake: false });
   const asks = from(2);
   await stored(w, quiet, asks);
-  assert.equal(readInbox(w.store, { chat: KB_HOME, now: LATER }).length, 2);
+  assert.equal(readInbox(w.store, { chat: KQ_HOME, now: LATER }).length, 2);
   assert.equal(stateOf(w.store, quiet.idHex), 'read');
   assert.deepEqual(queued(w.store), [rowFor(asks)]);
 });
@@ -98,7 +98,7 @@ test('markRead with no time given takes the time of the call', T, async (t) => {
 test('readInbox takes the time of the read from its clock', T, async (t) => {
   const w = await receiver(t);
   await stored(w, from(1));
-  readInbox(w.store, { chat: KB_HOME, clock: () => LATER + 7 });
+  readInbox(w.store, { chat: KQ_HOME, clock: () => LATER + 7 });
   assert.deepEqual(queued(w.store).map((r) => r.created), [LATER + 7]);
 });
 
@@ -107,7 +107,7 @@ test('when the read cannot be queued, the notice stays unread and nothing is que
   const [quiet, m] = [from(1, { wake: false }), from(2)];
   await stored(w, quiet, m);
   failOnQueuedRead(w.store);
-  assert.throws(() => readInbox(w.store, { chat: KB_HOME, now: LATER }), /lets no read be queued/);
+  assert.throws(() => readInbox(w.store, { chat: KQ_HOME, now: LATER }), /lets no read be queued/);
   assert.throws(() => markRead(w.store, [quiet.idHex, m.idHex], { now: LATER }), /lets no read be queued/);
   assert.equal(stateOf(w.store, m.idHex), 'unread');
   assert.equal(stateOf(w.store, quiet.idHex), 'unread', 'one transaction for the whole read');
@@ -121,7 +121,7 @@ test('when an inbox call fails after the read, both the mark and the queued read
   w.time.now = LATER;
   let inside = null; // what is queued inside the transaction, right before it fails
   const tools = w.toolsWith({ onInboxRead: () => { inside = queued(w.store); throw new Error('the harness failed'); } });
-  await assert.rejects(tools.inbox({}, { chat: KB_HOME }), /the harness failed/);
+  await assert.rejects(tools.inbox({}, { chat: KQ_HOME }), /the harness failed/);
   assert.deepEqual(inside, [rowFor(m)], 'it was queued in that transaction');
   assert.equal(stateOf(w.store, m.idHex), 'unread');
   assert.deepEqual(queued(w.store), []);
@@ -132,14 +132,14 @@ test('a hint, a look at the list, an expired notice and a repeat of a notice alr
   const short = from(1, { expires: LATER });
   const m = from(2);
   await stored(w, short, m);
-  claimAnnouncements(w.store, { chat: KB_HOME, now: LATER });
-  listUnread(w.store, { chat: KB_HOME, now: LATER });
+  claimAnnouncements(w.store, { chat: KQ_HOME, now: LATER });
+  listUnread(w.store, { chat: KQ_HOME, now: LATER });
   assert.deepEqual(queued(w.store), [], 'told of, not read');
-  readInbox(w.store, { chat: KB_HOME, now: LATER });
+  readInbox(w.store, { chat: KQ_HOME, now: LATER });
   assert.deepEqual(queued(w.store), [rowFor(m)], 'the expired one was not read');
   const [again] = await w.receive([{ pulled: redeliver(m.pulled, 'ack-again') }], { now: LATER });
   assert.equal(again.result, 'duplicate');
-  readInbox(w.store, { chat: KB_HOME, now: LATER + SECOND });
+  readInbox(w.store, { chat: KQ_HOME, now: LATER + SECOND });
   assert.equal(queued(w.store).length, 1);
 });
 
@@ -153,12 +153,12 @@ test('removing a friend marks its notices read without anybody having read them:
 });
 
 test('two chats of one name: the read is queued when the chat that the notice is for reads it, not the other', T, async (t) => {
-  const w = await receiver(t, { holds: [[KB_HOME, 'kb'], [KB_REVIEW, 'kb', 'review']] });
+  const w = await receiver(t, { holds: [[KQ_HOME, 'kq'], [KQ_REVIEW, 'kq', 'review']] });
   const m = from(1, { toChat: 'review' });
   await stored(w, m);
-  readInbox(w.store, { chat: KB_HOME, now: LATER });
+  readInbox(w.store, { chat: KQ_HOME, now: LATER });
   assert.deepEqual(queued(w.store), []);
-  readInbox(w.store, { chat: KB_REVIEW, now: LATER });
+  readInbox(w.store, { chat: KQ_REVIEW, now: LATER });
   assert.deepEqual(queued(w.store), [rowFor(m)]);
 });
 
@@ -283,8 +283,8 @@ test('a read reaches no chat: no hint, nothing in the list, nothing in inbox, an
   const { messageId } = await w.send();
   const [result] = await w.receive([readOf(messageId)]);
   assert.equal(result.result, 'applied');
-  assert.deepEqual(claimAnnouncements(w.store, { chat: KB_HOME, now: NOW }), { claimed: 0, unread: 0, hint: null });
-  assert.deepEqual(listUnread(w.store, { chat: KB_HOME, now: NOW }), []);
+  assert.deepEqual(claimAnnouncements(w.store, { chat: KQ_HOME, now: NOW }), { claimed: 0, unread: 0, hint: null });
+  assert.deepEqual(listUnread(w.store, { chat: KQ_HOME, now: NOW }), []);
   assert.equal((await w.inbox()).notices.length, 0);
   assert.deepEqual(readRequests(w.store), []);
 });

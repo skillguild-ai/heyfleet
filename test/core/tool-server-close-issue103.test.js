@@ -224,10 +224,10 @@ test('Claude Code runToolServer: stdin EOF with a pending send releases the leas
     await waitFor(() => leaseHolder(store) !== null, { timeoutMs: 5000, what: 'server 1 to acquire the lease' });
 
     sendPromise = client1.call('send', {
-      from: 'kb',
-      to: `${peer.address}/kb`,
+      from: 'kq',
+      to: `${peer.address}/kq`,
       body: 'in-flight notice during Claude Code close',
-      reply_to: `${self.address}/kb/home`,
+      reply_to: `${self.address}/kq/home`,
     });
     sendPromise.finally(() => { sendSettled = true; });
 
@@ -314,7 +314,7 @@ test('core startToolServer with no second mailroom during close: lease releases 
     now,
     cardOpts: { now, address: sender.address, account: sender.account },
   });
-  await setIdentity(receiverStore, 'rx-chat-1', 'kb');
+  await setIdentity(receiverStore, 'rx-chat-1', 'kq');
 
   const pausedPub = pausedNoticePublish(google.client('sender-1'));
   const streams1 = mcpStreams();
@@ -339,14 +339,14 @@ test('core startToolServer with no second mailroom during close: lease releases 
   let rxServer = null;
   let rxClient = null;
   const body = 'notice kept pending across close and delivered by next mailroom';
-  const replyTo = `${sender.address}/kb-a/home`;
+  const replyTo = `${sender.address}/kq-a/home`;
 
   try {
     await client1.initialize();
     await waitFor(() => leaseHolder(senderStore) !== null, { timeoutMs: 5000, what: 'server 1 to acquire the lease' });
 
     sendPromise = client1
-      .call('send', { from: 'kb-a', to: `${receiver.address}/kb`, body, reply_to: replyTo })
+      .call('send', { from: 'kq-a', to: `${receiver.address}/kq`, body, reply_to: replyTo })
       .then((res) => {
         leaseAtSendEnd = leaseHolder(senderStore);
         return res;
@@ -424,8 +424,8 @@ test('core startToolServer with no second mailroom during close: lease releases 
       { timeoutMs: 10_000, what: 'receiver to store the published notice' },
     );
     assert.equal(unread[0].body, body);
-    assert.equal(unread[0].fromBot, 'kb-a');
-    assert.equal(unread[0].toBot, 'kb');
+    assert.equal(unread[0].fromBot, 'kq-a');
+    assert.equal(unread[0].toBot, 'kq');
     assert.equal(unread[0].replyTo, replyTo);
     assert.deepEqual(errors, [], 'no mailroom errors');
   } finally {
@@ -449,11 +449,11 @@ test('Copilot startCopilotToolServer: stdin EOF with wake 1 paused and send pend
   const ctx = copilotStore(s, home.home, { base: Date.now() - MINUTE });
   const { store } = ctx;
 
-  await setIdentity(store, CHAT_1, 'kb');
+  await setIdentity(store, CHAT_1, 'kq');
   await setIdentity(store, CHAT_2, 'ops');
   const [notice1, notice2] = await ctx.seed(
     [
-      { n: 1, toBot: 'kb', wake: true, body: 'wake 1 for kb' },
+      { n: 1, toBot: 'kq', wake: true, body: 'wake 1 for kq' },
       { n: 2, toBot: 'ops', wake: true, body: 'wake 2 for ops' },
     ],
     { now: Date.now() },
@@ -498,10 +498,10 @@ test('Copilot startCopilotToolServer: stdin EOF with wake 1 paused and send pend
     assert.ok(leaseHolder(store), 'server 1 holds the lease');
 
     sendPromise = client1.call('send', {
-      from: 'kb',
-      to: `${B_ADDRESS}/kb-b`,
+      from: 'kq',
+      to: `${B_ADDRESS}/kq-b`,
       body: 'copilot notice pending at EOF',
-      reply_to: `${home.address}/kb/home`,
+      reply_to: `${home.address}/kq/home`,
     });
     sendPromise.finally(() => { sendSettled = true; });
 
@@ -591,13 +591,13 @@ test('Codex startCodexToolServer: stdin EOF with wake 1 paused and send pending 
   const ctx = codexStore(s, home.home, { base: Date.now() - MINUTE });
   const { store } = ctx;
 
-  const CHAT_KB = 'codex-chat-1';
+  const CHAT_KQ = 'codex-chat-1';
   const CHAT_OPS = 'codex-chat-2';
-  await setIdentity(store, CHAT_KB, 'kb');
+  await setIdentity(store, CHAT_KQ, 'kq');
   await setIdentity(store, CHAT_OPS, 'ops');
   const [notice1, notice2] = await ctx.seed(
     [
-      { n: 1, toBot: 'kb', wake: true, body: 'codex wake 1 for kb' },
+      { n: 1, toBot: 'kq', wake: true, body: 'codex wake 1 for kq' },
       { n: 2, toBot: 'ops', wake: true, body: 'codex wake 2 for ops' },
     ],
     { now: Date.now() },
@@ -637,14 +637,14 @@ test('Codex startCodexToolServer: stdin EOF with wake 1 paused and send pending 
   try {
     await client1.initialize();
     await within(paused.started, 10_000, 'wake 1 to start');
-    assert.deepEqual(paused.calls.map(([chat]) => chat), [CHAT_KB], 'wake 1 started for chat 1');
+    assert.deepEqual(paused.calls.map(([chat]) => chat), [CHAT_KQ], 'wake 1 started for chat 1');
     assert.ok(leaseHolder(store), 'server 1 holds the lease');
 
     sendPromise = client1.call('send', {
-      from: 'kb',
-      to: `${B_ADDRESS}/kb-b`,
+      from: 'kq',
+      to: `${B_ADDRESS}/kq-b`,
       body: 'codex notice pending at EOF',
-      reply_to: `${home.address}/kb/home`,
+      reply_to: `${home.address}/kq/home`,
     });
     sendPromise.finally(() => { sendSettled = true; });
 
@@ -665,12 +665,12 @@ test('Codex startCodexToolServer: stdin EOF with wake 1 paused and send pending 
     paused.release(true);
     await sleep(100);
     assert.equal(paused.calls.length, 1, 'no second wake dispatched after EOF');
-    assert.deepEqual(paused.calls.map(([chat]) => chat), [CHAT_KB]);
+    assert.deepEqual(paused.calls.map(([chat]) => chat), [CHAT_KQ]);
     assert.deepEqual(claimedIds(store, CHAT_OPS), [], 'chat 2 notice stays unclaimed in announced');
     assert.equal(store.getState(`codex-wake-chat:${CHAT_OPS}`), null, 'chat 2 has no wake hold');
     // Normative rule: chat 1's claim and hold stay.
-    assert.deepEqual(claimedIds(store, CHAT_KB), [notice1.id], 'chat 1 claim stays');
-    assert.ok(store.getState(`codex-wake-chat:${CHAT_KB}`), 'chat 1 hold stays');
+    assert.deepEqual(claimedIds(store, CHAT_KQ), [notice1.id], 'chat 1 claim stays');
+    assert.ok(store.getState(`codex-wake-chat:${CHAT_KQ}`), 'chat 1 hold stays');
     assert.equal(sendSettled, false, 'send is still pending until server 2 takes over');
 
     // Start a second Codex server (takeoverMs = 600_000): it takes the lease
@@ -736,8 +736,8 @@ test('store closes and server.closed resolves only after an in-flight wake round
         const home = makeHome(s, 'copilot', 'copilot', { machine: 'mac-b', account: 'b-msg@example.com' });
         const google = googleFor(home);
         const ctx = copilotStore(s, home.home, { base: Date.now() - MINUTE });
-        await setIdentity(ctx.store, CHAT_1, 'kb');
-        await ctx.seed([{ n: 1, toBot: 'kb', wake: true, body: 'wake in flight for copilot' }], { now: Date.now() });
+        await setIdentity(ctx.store, CHAT_1, 'kq');
+        await ctx.seed([{ n: 1, toBot: 'kq', wake: true, body: 'wake in flight for copilot' }], { now: Date.now() });
         clearOutbox(ctx.store);
         ctx.lease.release();
         return {
@@ -767,8 +767,8 @@ test('store closes and server.closed resolves only after an in-flight wake round
         const home = makeHome(s, 'codex', 'codex', { machine: 'mac-b', account: 'b-msg@example.com' });
         const google = googleFor(home);
         const ctx = codexStore(s, home.home, { base: Date.now() - MINUTE });
-        await setIdentity(ctx.store, 'codex-chat-1', 'kb');
-        await ctx.seed([{ n: 1, toBot: 'kb', wake: true, body: 'wake in flight for codex' }], { now: Date.now() });
+        await setIdentity(ctx.store, 'codex-chat-1', 'kq');
+        await ctx.seed([{ n: 1, toBot: 'kq', wake: true, body: 'wake in flight for codex' }], { now: Date.now() });
         clearOutbox(ctx.store);
         ctx.lease.release();
         return {

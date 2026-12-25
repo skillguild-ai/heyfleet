@@ -64,8 +64,8 @@ export const ADDRESS = new Map([
   [B2, 'owner/mac-b2/codex'],
 ]);
 export const SUBSCRIPTION = `inbox-${idText(A.id)}`;
-// The default reply-to of a notice B sends: B's own bot kb-b, its home chat.
-export const REPLY_TO = 'owner/mac-b/codex/kb-b/home';
+// The default reply-to of a notice B sends: B's own bot kq-b, its home chat.
+export const REPLY_TO = 'owner/mac-b/codex/kq-b/home';
 
 export const hex = (b) => Buffer.from(b).toString('hex');
 export const mid = (n) => Buffer.alloc(16, n); // message ids
@@ -160,7 +160,7 @@ export function makeToken({ signed, email, iatMs = T0, expMs = T0 + HOUR, aud = 
 // ------------------------------------------------------------ messages
 
 export function defaultPayload(kind, from, to) {
-  if (kind === 'notice') return { fromBot: 'kb-b', toBot: 'kb', toChat: '', replyTo: REPLY_TO, wake: false, body: 'checked, all good' };
+  if (kind === 'notice') return { fromBot: 'kq-b', toBot: 'kq', toChat: '', replyTo: REPLY_TO, wake: false, body: 'checked, all good' };
   if (kind === 'hello' || kind === 'accept') {
     return { request: req(1), senderCode: codeRaw(from), receiverCode: codeRaw(to) };
   }
@@ -253,8 +253,8 @@ export const redeliver = (pulled, ackId) => ({ ...pulled, ackId, messageId: pull
 export function notice({
   n = 1,
   from = B,
-  fromBot = 'kb-b',
-  toBot = 'kb',
+  fromBot = 'kq-b',
+  toBot = 'kq',
   toChat = '',
   replyTo = REPLY_TO,
   wake = false,
@@ -276,7 +276,7 @@ export function helperAgreement() {
     created: T0,
     expires: T0 + HOUR,
     account: ACCOUNT_B,
-    payload: { fromBot: 'kb-b', toBot: 'kb', toChat: 'review', replyTo: REPLY_TO, wake: true, body: 'é漢😀' },
+    payload: { fromBot: 'kq-b', toBot: 'kq', toChat: 'review', replyTo: REPLY_TO, wake: true, body: 'é漢😀' },
   };
   const hello = { ...sample, kind: 'hello', payload: { request: req(1), senderCode: Buffer.alloc(32, 1), receiverCode: Buffer.alloc(32, 2) } };
   const read = { ...sample, kind: 'read', payload: { notice: mid(9) } };

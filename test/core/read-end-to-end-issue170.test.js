@@ -22,7 +22,7 @@ import { A, B, NOW, SECOND, MINUTE, HOUR, DAY, ACCOUNT_A, ACCOUNT_B, ADDRESS, ce
 import { befriendOn, idText } from './helpers/peers.js';
 import { fakeGoogle } from './helpers/google.js';
 import { scratch, waitFor } from './helpers/procs.js';
-import { KB_HOME, world, readRequests, reportRows, sentRow, stateOf } from './helpers/read-report.js';
+import { KQ_HOME, world, readRequests, reportRows, sentRow, stateOf } from './helpers/read-report.js';
 
 const FAST = { takeoverMs: 5000, renewMs: 500, acquireEveryMs: 30, pollMs: 20, retryMs: 100, minEmptyGapMs: 10 };
 const TOKENS = {
@@ -152,9 +152,9 @@ function refusalOf030({ attributes: a }) {
 
 async function withOneRead(t) {
   const w = await world(t, { reporting: [] });
-  const [result] = await w.receive([notice({ n: 1, toBot: 'kb', wake: true, created: NOW - SECOND, expires: NOW + DAY })]);
+  const [result] = await w.receive([notice({ n: 1, toBot: 'kq', wake: true, created: NOW - SECOND, expires: NOW + DAY })]);
   assert.equal(result.result, 'stored', 'set-up');
-  readInbox(w.store, { chat: KB_HOME, now: NOW });
+  readInbox(w.store, { chat: KQ_HOME, now: NOW });
   assert.equal(readRequests(w.store).length, 1, 'set-up: one read is queued');
   return w;
 }
@@ -176,8 +176,8 @@ test('an old mailroom of 0.3.0 closes a queued read as not sent: the notice stay
   assert.equal(await w.drain(), 0, 'this version does not take it up again');
   assert.equal(w.store.db.prepare('SELECT count(*) AS n FROM outbox').get().n, before);
   // The next notice is read and answered for as usual.
-  await w.receive([notice({ n: 2, toBot: 'kb', wake: true, created: NOW - SECOND, expires: NOW + DAY })]);
-  readInbox(w.store, { chat: KB_HOME, now: NOW });
+  await w.receive([notice({ n: 2, toBot: 'kq', wake: true, created: NOW - SECOND, expires: NOW + DAY })]);
+  readInbox(w.store, { chat: KQ_HOME, now: NOW });
   assert.equal(await w.drain(), 1);
   assert.equal(w.google.messages.at(-1).attributes.k, 'read');
 });

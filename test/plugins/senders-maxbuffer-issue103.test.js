@@ -167,7 +167,7 @@ test("agentapiSender returns 'unknown' on ERR_CHILD_PROCESS_STDIO_MAXBUFFER", as
         throw err;
       },
     });
-    const outcome = await send('conv-1', 'heyfleet: 1 unread for kb');
+    const outcome = await send('conv-1', 'heyfleet: 1 unread for kq');
     assert.equal(called, 1, label);
     assert.equal(outcome, 'unknown', `${label}: must return 'unknown'`);
   }
@@ -202,7 +202,7 @@ test("codexQueue returns 'unknown' on ERR_CHILD_PROCESS_STDIO_MAXBUFFER", async 
         throw err;
       },
     });
-    const outcome = await queue('chat-1', 'heyfleet: 1 unread for kb');
+    const outcome = await queue('chat-1', 'heyfleet: 1 unread for kq');
     assert.equal(called, 1, label);
     assert.equal(outcome, 'unknown', `${label}: must return 'unknown'`);
   }
@@ -234,7 +234,7 @@ test("copilotSend returns 'unknown' on ERR_CHILD_PROCESS_STDIO_MAXBUFFER", async
         throw err;
       },
     });
-    const outcome = await send(COPILOT_CHAT, 'heyfleet: 1 unread for kb');
+    const outcome = await send(COPILOT_CHAT, 'heyfleet: 1 unread for kq');
     assert.equal(called, 1, label);
     assert.equal(outcome, 'unknown', `${label}: must return 'unknown'`);
   }
@@ -264,7 +264,7 @@ test("agentapiSender returns 'unknown' when a real Node child exceeds execFile m
     await t.test(stream, async (st) => {
       const runner = makeRealOverflowRunner(st, stream);
       const send = agentapiSender({ exe: AG_EXE, run: runner.run, timeoutMs: 10_000 });
-      const outcome = await send('conv-1', 'heyfleet: 1 unread for kb');
+      const outcome = await send('conv-1', 'heyfleet: 1 unread for kq');
       assert.equal(runner.calls.length, 1, `${stream}: run once`);
       assertRealMaxBufferError(runner.rawError, `agentapiSender ${stream}`);
       assert.equal(outcome, 'unknown', `agentapiSender ${stream} overflow must return 'unknown'`);
@@ -277,7 +277,7 @@ test("codexQueue returns 'unknown' when a real Node child exceeds execFile maxBu
     await t.test(stream, async (st) => {
       const runner = makeRealOverflowRunner(st, stream);
       const queue = codexQueue(APP_CODEX, { run: runner.run, timeoutMs: 10_000 });
-      const outcome = await queue('chat-1', 'heyfleet: 1 unread for kb');
+      const outcome = await queue('chat-1', 'heyfleet: 1 unread for kq');
       assert.equal(runner.calls.length, 1, `${stream}: run once`);
       assertRealMaxBufferError(runner.rawError, `codexQueue ${stream}`);
       assert.equal(outcome, 'unknown', `codexQueue ${stream} overflow must return 'unknown'`);
@@ -290,7 +290,7 @@ test("copilotSend returns 'unknown' when a real Node child exceeds execFile maxB
     await t.test(stream, async (st) => {
       const runner = makeRealOverflowRunner(st, stream);
       const send = copilotSend(COPILOT_APP, { run: runner.run, timeoutMs: 10_000 });
-      const outcome = await send(COPILOT_CHAT, 'heyfleet: 1 unread for kb');
+      const outcome = await send(COPILOT_CHAT, 'heyfleet: 1 unread for kq');
       assert.equal(runner.calls.length, 1, `${stream}: run once`);
       assertRealMaxBufferError(runner.rawError, `copilotSend ${stream}`);
       assert.equal(outcome, 'unknown', `copilotSend ${stream} overflow must return 'unknown'`);
@@ -305,13 +305,13 @@ test('Antigravity wakeDue keeps announced claims and unread notice when agentapi
   const home = path.join(s.dir, 'home');
   const ctx = antigravityStore(s, home);
   const chat = 'conv-1';
-  setAgIdentity(ctx.store, chat, 'kb');
+  setAgIdentity(ctx.store, chat, 'kq');
 
   const secretWake = 'antigravity-secret-wake-body-103';
   const secretPassive = 'antigravity-secret-passive-body-103';
   const [wakeNotice, passiveNotice] = await ctx.seed([
-    { n: 1, toBot: 'kb', wake: true, body: secretWake },
-    { n: 2, toBot: 'kb', wake: false, body: secretPassive },
+    { n: 1, toBot: 'kq', wake: true, body: secretWake },
+    { n: 2, toBot: 'kq', wake: false, body: secretPassive },
   ]);
 
   const runner = makeRealOverflowRunner(t, 'stdout');
@@ -327,7 +327,7 @@ test('Antigravity wakeDue keeps announced claims and unread notice when agentapi
   });
 
   assertRealMaxBufferError(runner.rawError, 'Antigravity wakeDue');
-  assert.deepEqual(tried, [{ name: 'kb', chat, ok: false, unknown: true }]);
+  assert.deepEqual(tried, [{ name: 'kq', chat, ok: false, unknown: true }]);
   assert.deepEqual(
     claimedIds(ctx.store, chat),
     [wakeNotice.id, passiveNotice.id].sort(),
@@ -361,13 +361,13 @@ test('Codex wakeDue keeps announced claims, wake hold, and unread notice when co
   const home = path.join(s.dir, 'home');
   const ctx = codexStore(s, home);
   const chat = 'chat-1';
-  await setCodexIdentity(ctx.store, chat, 'kb');
+  await setCodexIdentity(ctx.store, chat, 'kq');
 
   const secretWake = 'codex-secret-wake-body-103';
   const secretPassive = 'codex-secret-passive-body-103';
   const [wakeNotice, passiveNotice] = await ctx.seed([
-    { n: 1, toBot: 'kb', wake: true, body: secretWake },
-    { n: 2, toBot: 'kb', wake: false, body: secretPassive },
+    { n: 1, toBot: 'kq', wake: true, body: secretWake },
+    { n: 2, toBot: 'kq', wake: false, body: secretPassive },
   ]);
 
   const runner = makeRealOverflowRunner(t, 'stdout');
@@ -382,7 +382,7 @@ test('Codex wakeDue keeps announced claims, wake hold, and unread notice when co
   });
 
   assertRealMaxBufferError(runner.rawError, 'Codex wakeDue');
-  assert.deepEqual(tried, [{ bot: 'kb', chat, ok: false, unknown: true }]);
+  assert.deepEqual(tried, [{ bot: 'kq', chat, ok: false, unknown: true }]);
   assert.deepEqual(
     claimedIds(ctx.store, chat),
     [wakeNotice.id, passiveNotice.id].sort(),
@@ -421,13 +421,13 @@ test('Copilot wakeDue keeps announced claims, wake hold, and unread notice when 
   const home = path.join(s.dir, 'home');
   const ctx = copilotStore(s, home);
   const chat = COPILOT_CHAT;
-  await setCopilotIdentity(ctx.store, chat, 'kb');
+  await setCopilotIdentity(ctx.store, chat, 'kq');
 
   const secretWake = 'copilot-secret-wake-body-103';
   const secretPassive = 'copilot-secret-passive-body-103';
   const [wakeNotice, passiveNotice] = await ctx.seed([
-    { n: 1, toBot: 'kb', wake: true, body: secretWake },
-    { n: 2, toBot: 'kb', wake: false, body: secretPassive },
+    { n: 1, toBot: 'kq', wake: true, body: secretWake },
+    { n: 2, toBot: 'kq', wake: false, body: secretPassive },
   ]);
 
   const runner = makeRealOverflowRunner(t, 'stdout');
@@ -442,7 +442,7 @@ test('Copilot wakeDue keeps announced claims, wake hold, and unread notice when 
   });
 
   assertRealMaxBufferError(runner.rawError, 'Copilot wakeDue');
-  assert.deepEqual(tried, [{ bot: 'kb', chat, ok: false, unknown: true }]);
+  assert.deepEqual(tried, [{ bot: 'kq', chat, ok: false, unknown: true }]);
   assert.deepEqual(
     claimedIds(ctx.store, chat),
     [wakeNotice.id, passiveNotice.id].sort(),

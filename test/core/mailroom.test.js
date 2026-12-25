@@ -150,15 +150,15 @@ test('with a robot, the card names the robot', T, async (t) => {
 test('the receive loop stores a notice from a friend and acknowledges it', T, async (t) => {
   await withRooms(t, async ({ store, google, make }) => {
     befriendOn(store, A, B);
-    // Notices are listed per receiving chat; a chat holds kb/home.
+    // Notices are listed per receiving chat; a chat holds kq/home.
     const { setChat } = await import('../../core/chats.js');
-    setChat(store, { chat: 'chat-kb', bot: 'kb', now: NOW });
+    setChat(store, { chat: 'chat-kq', bot: 'kq', now: NOW });
     const room = make();
     await active(room);
     const m = notice({ n: 1, body: 'build 41 is green' });
     await google.client('peer').publish('messages', [{ data: m.pulled.data, attributes: m.pulled.attributes }]);
-    await waitFor(() => listUnread(store, { chat: 'chat-kb', now: NOW }).length === 1, { timeoutMs: 3000, what: 'the notice to be stored' });
-    assert.equal(listUnread(store, { chat: 'chat-kb', now: NOW })[0].body, 'build 41 is green');
+    await waitFor(() => listUnread(store, { chat: 'chat-kq', now: NOW }).length === 1, { timeoutMs: 3000, what: 'the notice to be stored' });
+    assert.equal(listUnread(store, { chat: 'chat-kq', now: NOW })[0].body, 'build 41 is green');
     await waitFor(() => room.pubsub.calls.some((c) => c.op === 'acknowledge' && c.sub === INBOX), { timeoutMs: 3000, what: 'the acknowledgement' });
     assert.equal(google.outstanding(INBOX), 0, 'nothing left unacknowledged');
   });

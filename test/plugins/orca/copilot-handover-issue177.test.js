@@ -25,13 +25,13 @@ import { publish, storedCount, wakeLine } from './copilot-helpers.js';
 
 const T = { timeout: 60_000 };
 const LONG = 20_000;
-const B_ADDRESS = 'owner/mac-b/codex/kb-b'; // the friend B of a seeded store
+const B_ADDRESS = 'owner/mac-b/codex/kq-b'; // the friend B of a seeded store
 const load = () => import(pathToFileURL(path.join(pluginDir, 'bin', 'copilot.js')).href);
 
-// CHAT_1 is kb, CHAT_2 is ops; the lease is free.
+// CHAT_1 is kq, CHAT_2 is ops; the lease is free.
 async function world(t) {
   const w = copilotWorld(t, 'issue177-hand-');
-  await setIdentity(w.store, CHAT_1, 'kb');
+  await setIdentity(w.store, CHAT_1, 'kq');
   await setIdentity(w.store, CHAT_2, 'ops');
   w.ctx.lease.release();
   const { startCopilotMailroom } = await load();
@@ -68,11 +68,11 @@ test('the child holds the lease and a chat loads: one mailroom; a notice is stor
   await withServers(async (open) => {
     const chat = await open({ home: w.home, google: w.google, label: 'chat' });
     assert.equal(chat.server.mailroom.state, 'standby');
-    const [id] = await w.publish([{ n: 1, toBot: 'kb', wake: true, body: 'the build is green' }]);
+    const [id] = await w.publish([{ n: 1, toBot: 'kq', wake: true, body: 'the build is green' }]);
     await waitFor(() => child.sent.length > 0, { timeoutMs: LONG, what: 'the wake' });
     assert.equal(await w.sessionStart(CHAT_1), '{}', 'the wake announced it: no hint beside it');
     await sleep(200); // an absence: about ten rounds of both wakers
-    assert.deepEqual(child.sent, [[CHAT_1, wakeLine('kb', 1)]]);
+    assert.deepEqual(child.sent, [[CHAT_1, wakeLine('kq', 1)]]);
     assert.deepEqual(chat.sent, [], 'the chat\'s own waker sends nothing');
     assert.equal(storedCount(w.store, id), 1);
     assert.equal(pulls(chat.pubsub), 0, 'the chat\'s server does not ask Google');
@@ -93,7 +93,7 @@ test('the child holds the lease and a chat loads: one mailroom; a notice is stor
     assert.equal(chat.server.mailroom.state, 'standby');
 
     // Reading ended the outstanding wake: the next notice wakes at once.
-    await w.publish([{ n: 2, toBot: 'kb', wake: true }]);
+    await w.publish([{ n: 2, toBot: 'kq', wake: true }]);
     await waitFor(() => child.sent.length === 2, { timeoutMs: LONG, what: 'the wake after the read' });
   });
   assert.equal(child.mailroom.state, 'active', 'the chat\'s close changes nothing for the child');
@@ -106,7 +106,7 @@ test('the child stops while a chat is loaded: the chat\'s server takes the lease
   await withServers(async (open) => {
     // It tries for the lease only when told to, so that there is a gap.
     const chat = await open({ home: w.home, google: w.google, label: 'chat', mailroom: { ...STEADY, acquireEveryMs: 600_000 } });
-    const [first] = await w.publish([{ n: 1, toBot: 'kb', wake: true }]);
+    const [first] = await w.publish([{ n: 1, toBot: 'kq', wake: true }]);
     await waitFor(() => child.sent.length > 0, { timeoutMs: LONG, what: 'the wake by the child' });
     await within(child.stop(), 10_000, 'the child\'s stop()');
     assert.equal(leaseHolder(w.store), null, 'the gap: nobody holds the lease');
@@ -115,7 +115,7 @@ test('the child stops while a chat is loaded: the chat\'s server takes the lease
     await waitFor(() => chat.sent.length > 0, { timeoutMs: LONG, what: 'the wake by the chat\'s server' });
     clearWake(w.store, CHAT_1); // so that only the attempt keeps the first from a second wake
     await sleep(200); // an absence: about ten rounds
-    assert.deepEqual(child.sent, [[CHAT_1, wakeLine('kb', 1)]]);
+    assert.deepEqual(child.sent, [[CHAT_1, wakeLine('kq', 1)]]);
     assert.deepEqual(chat.sent, [[CHAT_2, wakeLine('ops', 1)]]);
     assert.deepEqual([first, second].map((id) => storedCount(w.store, id)), [1, 1]);
   });
@@ -129,7 +129,7 @@ test('a chat holds the lease, the child stands by, the last chat closes: the chi
     const chat = await open({ home: w.home, google: w.google, label: 'chat' });
     await becomes(chat.server.mailroom, 'active', 'the chat\'s server to take the lease');
     child = await w.child({ mailroom: { ...STEADY, acquireEveryMs: 600_000 } });
-    [first] = await w.publish([{ n: 1, toBot: 'kb', wake: true }]);
+    [first] = await w.publish([{ n: 1, toBot: 'kq', wake: true }]);
     await waitFor(() => chat.sent.length > 0, { timeoutMs: LONG, what: 'the wake by the chat\'s server' });
     child.mailroom.kick(); // a try for a lease that a live chat holds
     await sleep(200); // an absence: about ten rounds of the child
@@ -137,7 +137,7 @@ test('a chat holds the lease, the child stands by, the last chat closes: the chi
     assert.deepEqual(child.sent, []);
     assert.equal(pulls(child.pubsub), 0, 'on standby the child does not ask Google');
     await chat.close();
-    assert.deepEqual(chat.sent, [[CHAT_1, wakeLine('kb', 1)]]);
+    assert.deepEqual(chat.sent, [[CHAT_1, wakeLine('kq', 1)]]);
   });
   assert.equal(leaseHolder(w.store), null, 'the gap: nobody holds the lease');
   const [second] = await w.publish([{ n: 2, toBot: 'ops', wake: true }]);
@@ -158,7 +158,7 @@ test('the chat\'s process died with the lease after its wake: the child takes ov
   let first;
   await withServers(async (open) => {
     const chat = await open({ home: w.home, google: w.google, label: 'chat' });
-    [first] = await w.publish([{ n: 1, toBot: 'kb', wake: true }]);
+    [first] = await w.publish([{ n: 1, toBot: 'kq', wake: true }]);
     await waitFor(() => chat.sent.length > 0, { timeoutMs: LONG, what: 'the wake by the chat\'s server' });
   });
   // A second chat's process: a real one, that holds the lease and is killed.
@@ -181,9 +181,9 @@ test('while the app is closed the child stores notices; the app opens and a chat
   let open = false;
   const child = await w.child({ ready: async () => open });
   await becomes(child.mailroom, 'active', 'the child to take the lease');
-  const ids = await w.publish([{ n: 1, toBot: 'kb', wake: true }, { n: 2, toBot: 'ops', wake: true }]);
+  const ids = await w.publish([{ n: 1, toBot: 'kq', wake: true }, { n: 2, toBot: 'ops', wake: true }]);
   await w.stored(ids);
-  assert.equal(JSON.parse(await w.sessionStart(CHAT_1)).additionalContext, 'heyfleet: 1 unread for kb', 'nothing was claimed while the app was closed');
+  assert.equal(JSON.parse(await w.sessionStart(CHAT_1)).additionalContext, 'heyfleet: 1 unread for kq', 'nothing was claimed while the app was closed');
   open = true;
   await waitFor(() => child.sent.length > 0, { timeoutMs: LONG, what: 'the wake of the other chat' });
   await sleep(200); // an absence: about ten rounds
@@ -194,10 +194,10 @@ test('while the app is closed the child stores notices; the app opens and a chat
 test('a notice for information that the child stored wakes its chat, which is told once: no hint beside the wake when it starts', T, async (t) => {
   const w = await world(t);
   const child = await w.child();
-  const [id] = await w.publish([{ n: 1, toBot: 'kb', wake: false }]);
+  const [id] = await w.publish([{ n: 1, toBot: 'kq', wake: false }]);
   await waitFor(() => child.sent.length > 0, { timeoutMs: LONG, what: 'the wake' });
   assert.equal(await w.sessionStart(CHAT_1), '{}');
-  assert.deepEqual(child.sent, [[CHAT_1, wakeLine('kb', 1)]]);
+  assert.deepEqual(child.sent, [[CHAT_1, wakeLine('kq', 1)]]);
   assert.equal(noticeState(w.store, id), 'unread');
 });
 
@@ -205,9 +205,9 @@ test('a wake for a notice for information that definitely failed: the chat is hi
   const w = await world(t);
   const refused = sendRecorder(false);
   await w.child({ send: refused.send });
-  const [id] = await w.publish([{ n: 1, toBot: 'kb', wake: false }]);
+  const [id] = await w.publish([{ n: 1, toBot: 'kq', wake: false }]);
   await waitFor(() => refused.calls.length > 0 && holdOf(w.store, CHAT_1) === null, { timeoutMs: LONG, what: 'the failed wake to be given back' });
-  assert.equal(JSON.parse(await w.sessionStart(CHAT_1)).additionalContext, 'heyfleet: 1 unread for kb');
+  assert.equal(JSON.parse(await w.sessionStart(CHAT_1)).additionalContext, 'heyfleet: 1 unread for kq');
   assert.equal(await w.sessionStart(CHAT_1), '{}');
   assert.equal(refused.calls.length, 1, 'tried once');
   assert.equal(w.attempts(id, CHAT_1), 1);

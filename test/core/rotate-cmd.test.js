@@ -533,10 +533,10 @@ describe('End-to-end two-tool-server key rotation without restarting either serv
       const srvA = await start(a);
       const srvB = await start(b);
 
-      // 1. Both chats set kb/home via whoami.
-      const wA1 = await srvA.callText('whoami', { bot: 'kb', chat_ticket: issueTicket(checkA, { chat: SESSION_A }) });
+      // 1. Both chats set kq/home via whoami.
+      const wA1 = await srvA.callText('whoami', { bot: 'kq', chat_ticket: issueTicket(checkA, { chat: SESSION_A }) });
       assert.ok(wA1.includes(a.code), wA1);
-      const wB1 = await srvB.callText('whoami', { bot: 'kb', chat_ticket: issueTicket(checkB, { chat: SESSION_B }) });
+      const wB1 = await srvB.callText('whoami', { bot: 'kq', chat_ticket: issueTicket(checkB, { chat: SESSION_B }) });
       assert.ok(wB1.includes(b.code), wB1);
 
       // Wait for cards and befriend each other.
@@ -582,7 +582,7 @@ describe('End-to-end two-tool-server key rotation without restarting either serv
       // 4. Before B confirms:
       // 4a. A sends a notice signed with A's NEW keys -> B refuses & logs it; B's inbox stays empty!
       const earlySend = await srvA.callText('send', {
-        to: `${b.address}/kb`,
+        to: `${b.address}/kq`,
         body: 'before confirm from A new keys',
         chat_ticket: issueTicket(checkA, { chat: SESSION_A }),
       });
@@ -596,7 +596,7 @@ describe('End-to-end two-tool-server key rotation without restarting either serv
 
       // 4b. Meanwhile B sends a notice to A -> sealed to A's OLD pinned X-Wing key -> A opens with previous.xwingSeed!
       const inFlightSend = await srvB.callText('send', {
-        to: `${a.address}/kb`,
+        to: `${a.address}/kq`,
         body: 'in flight to A old key',
         chat_ticket: issueTicket(checkB, { chat: SESSION_B }),
       });
@@ -624,7 +624,7 @@ describe('End-to-end two-tool-server key rotation without restarting either serv
       // 6. After B confirms:
       // 6a. A sends a notice signed with A's NEW keys -> B reads it in inbox!
       const postSend = await srvA.callText('send', {
-        to: `${b.address}/kb`,
+        to: `${b.address}/kq`,
         body: 'after confirm from A new keys',
         chat_ticket: issueTicket(checkA, { chat: SESSION_A }),
       });
@@ -640,7 +640,7 @@ describe('End-to-end two-tool-server key rotation without restarting either serv
 
       // 6b. B replies -> sealed to A's NEW X-Wing key -> A reads it in its unchanged inbox!
       const replySend = await srvB.callText('send', {
-        to: `${a.address}/kb`,
+        to: `${a.address}/kq`,
         body: 'reply sealed to A new key',
         chat_ticket: issueTicket(checkB, { chat: SESSION_B }),
       });

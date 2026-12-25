@@ -17,11 +17,11 @@ import { wakeDue } from '../../../plugins/orca/lib/waker.js';
 import { scratch } from '../../core/helpers/procs.js';
 import { B, C, T0, NOW as SENT, MINUTE, ADDRESS, hex } from '../../core/helpers/messages.js';
 import { world as sendingSide, readRequests, failOnQueuedRead } from '../../core/helpers/read-report.js';
-import { KB_ID, HELPER_ID, OWN_S, orcaStore, holdHome, messageState } from './helpers.js';
+import { KQ_ID, HELPER_ID, OWN_S, orcaStore, holdHome, messageState } from './helpers.js';
 
 const NOW = T0 + 5 * MINUTE; // the round's time
 const bot = (name, id) => ({ name, id, path: `/Users/someone/.orca/bots/${name}` });
-const BOTS = new Map([bot('kb', KB_ID), bot('shop-helper', HELPER_ID)].map((b) => [b.name, b]));
+const BOTS = new Map([bot('kq', KQ_ID), bot('shop-helper', HELPER_ID)].map((b) => [b.name, b]));
 
 function deliverer(answer) {
   const calls = [];
@@ -33,7 +33,7 @@ const queued = (store) => readRequests(store).map((r) => ({ ...r.payload, create
 function receiving(t) {
   const s = scratch(t, 'orca-read-');
   const ctx = orcaStore(s, path.join(s.dir, 'home'));
-  holdHome(ctx.store, 'kb');
+  holdHome(ctx.store, 'kq');
   return ctx;
 }
 
@@ -89,19 +89,19 @@ test('when marking the delivered notice read fails, no read is queued', async (t
 });
 
 test('a report goes as one Orca mail to the chat that waits, with the text of inbox, is then read, and queues no read', async (t) => {
-  const w = await sendingSide(t, { holds: [['orca-home:kb', 'kb'], [OWN_S, 'kb', 'review']] });
+  const w = await sendingSide(t, { holds: [['orca-home:kq', 'kq'], [OWN_S, 'kq', 'review']] });
   const { messageId } = await w.send({}, { chat: OWN_S });
   await w.run([{ at: SENT + 20 * MINUTE }, { at: SENT + 31 * MINUTE }]);
   assert.equal(w.reports().length, 1, 'set-up: reported');
   const { deliver, calls } = deliverer(DELIVERED);
   const done = await wake(w, deliver, { now: w.time.now });
   const id = `report-${messageId}`;
-  assert.deepEqual(done, [{ bot: 'kb', chat: OWN_S, messageId: id, outcome: 'delivered' }]);
-  assert.deepEqual([calls[0].botId, calls[0].chatId], [KB_ID, OWN_S]);
+  assert.deepEqual(done, [{ bot: 'kq', chat: OWN_S, messageId: id, outcome: 'delivered' }]);
+  assert.deepEqual([calls[0].botId, calls[0].chatId], [KQ_ID, OWN_S]);
   const lines = calls[0].text.split('\n');
   assert.equal(lines[0], '[heyfleet report — sent 2027-01-15 08:32]');
   assert.equal(lines[1], 'This is from Heyfleet itself, not from another agent. There is nothing to answer.');
-  assert.ok(lines[2].startsWith(`Your notice to ${ADDRESS.get(B)}/kb-b, sent 2027-01-15 08:01, was not read within 30 minutes`), lines[2]);
+  assert.ok(lines[2].startsWith(`Your notice to ${ADDRESS.get(B)}/kq-b, sent 2027-01-15 08:01, was not read within 30 minutes`), lines[2]);
   assert.equal(messageState(w.store, id), 'read');
   assert.deepEqual(queued(w.store), []);
   assert.deepEqual(await wake(w, deliver, { now: w.time.now + MINUTE }), [], 'once');

@@ -25,7 +25,7 @@ import { chatIdentity, setChat } from '../../../core/chats.js';
 import { openStore } from '../../../core/store.js';
 import { scratch } from '../../core/helpers/procs.js';
 import {
-  KB_ID, HELPER_ID, OPS_ID, KX_ID, HOME_S, OWN_S, WORKER_S, HELPER_S,
+  KQ_ID, HELPER_ID, OPS_ID, KX_ID, HOME_S, OWN_S, WORKER_S, HELPER_S,
   makeBotFolder, psOf, botHome, ownChat, workerChat, botPath,
 } from './helpers.js';
 
@@ -36,7 +36,7 @@ const asObject = (map) => {
 
 test('homeKey is orca-home: plus the bot name', () => {
   assert.equal(HOME_KEY_PREFIX, 'orca-home:');
-  assert.equal(homeKey('kb'), 'orca-home:kb');
+  assert.equal(homeKey('kq'), 'orca-home:kq');
   assert.equal(homeKey('shop-helper'), 'orca-home:shop-helper');
 });
 
@@ -45,14 +45,14 @@ test('homeKey is orca-home: plus the bot name', () => {
 test('orcaBots keeps the listed bot homes with a bot.json id, keyed by folder name (one shown as "Shop Helper" is shop-helper)', (t) => {
   const s = scratch(t, 'orca-bots-');
   const home = path.join(s.dir, 'home');
-  const kb = makeBotFolder(home, 'kb', KB_ID);
+  const kq = makeBotFolder(home, 'kq', KQ_ID);
   const helper = makeBotFolder(home, 'shop-helper', HELPER_ID);
   const ps = psOf([
-    botHome(kb.path, 'kb', [ownChat(HOME_S), workerChat(WORKER_S)]),
+    botHome(kq.path, 'kq', [ownChat(HOME_S), workerChat(WORKER_S)]),
     botHome(helper.path, 'Shop Helper', [ownChat(HELPER_S)]),
   ]);
   assert.deepEqual(asObject(orcaBots({ ps, home })), {
-    kb: { name: 'kb', id: KB_ID, path: kb.path },
+    kq: { name: 'kq', id: KQ_ID, path: kq.path },
     'shop-helper': { name: 'shop-helper', id: HELPER_ID, path: helper.path },
   });
 });
@@ -61,14 +61,14 @@ test('orcaBots skips an unlisted folder, a project worktree, paths not directly 
   const s = scratch(t, 'orca-bots-');
   const home = path.join(s.dir, 'home');
   const other = path.join(s.dir, 'other-home');
-  const kb = makeBotFolder(home, 'kb', KB_ID);
+  const kq = makeBotFolder(home, 'kq', KQ_ID);
   makeBotFolder(home, 'old-bot', OPS_ID); // an archived-looking leftover: not listed
   const noJson = makeBotFolder(home, 'no-json', KX_ID, { botJson: null });
   const badJson = makeBotFolder(home, 'bad-json', KX_ID, { botJson: '{ not json' });
   const noId = makeBotFolder(home, 'no-id', KX_ID, { botJson: { name: 'no-id' } });
   const badName = makeBotFolder(home, 'Big_Bot', KX_ID);
   const longName = makeBotFolder(home, 'a'.repeat(33), KX_ID);
-  const nested = path.join(kb.path, 'sub');
+  const nested = path.join(kq.path, 'sub');
   fs.mkdirSync(nested, { recursive: true });
   fs.writeFileSync(path.join(nested, 'bot.json'), JSON.stringify({ id: KX_ID }));
   const elsewhere = makeBotFolder(other, 'far', KX_ID); // another home's bots folder
@@ -77,7 +77,7 @@ test('orcaBots skips an unlisted folder, a project worktree, paths not directly 
   fs.writeFileSync(path.join(project, 'bot.json'), JSON.stringify({ id: KX_ID }));
 
   const ps = psOf([
-    botHome(kb.path, 'kb', [ownChat(HOME_S)]),
+    botHome(kq.path, 'kq', [ownChat(HOME_S)]),
     { path: project, botHome: false, bot: null, agents: [ownChat(OWN_S)] },
     { path: botPath(home, 'project-like'), botHome: false, bot: null, agents: [] },
     botHome(nested, 'sub', []),
@@ -88,22 +88,22 @@ test('orcaBots skips an unlisted folder, a project worktree, paths not directly 
     botHome(badName.path, 'Big_Bot', []),
     botHome(longName.path, 'long', []),
   ]);
-  assert.deepEqual(asObject(orcaBots({ ps, home })), { kb: { name: 'kb', id: KB_ID, path: kb.path } });
+  assert.deepEqual(asObject(orcaBots({ ps, home })), { kq: { name: 'kq', id: KQ_ID, path: kq.path } });
 });
 
 test('a listed folder whose bot.json is fine but whose entry is not a bot home is no bot', (t) => {
   const s = scratch(t, 'orca-bots-');
   const home = path.join(s.dir, 'home');
-  const kb = makeBotFolder(home, 'kb', KB_ID);
+  const kq = makeBotFolder(home, 'kq', KQ_ID);
   const ops = makeBotFolder(home, 'ops', OPS_ID);
-  const ps = psOf([botHome(kb.path, 'kb'), { path: ops.path, botHome: false, bot: 'ops', agents: [] }]);
-  assert.deepEqual([...orcaBots({ ps, home }).keys()], ['kb']);
+  const ps = psOf([botHome(kq.path, 'kq'), { path: ops.path, botHome: false, bot: 'ops', agents: [] }]);
+  assert.deepEqual([...orcaBots({ ps, home }).keys()], ['kq']);
 });
 
 test('no worktrees listed: no bots, even with bot folders on disk', (t) => {
   const s = scratch(t, 'orca-bots-');
   const home = path.join(s.dir, 'home');
-  makeBotFolder(home, 'kb', KB_ID);
+  makeBotFolder(home, 'kq', KQ_ID);
   assert.equal(orcaBots({ ps: psOf([]), home }).size, 0);
 });
 
@@ -122,41 +122,41 @@ const chatRows = (store) =>
 test('syncHomes gives each bot given the row orca-home:<bot> holding <bot>/home', (t) => {
   const { store } = storeIn(t);
   const bots = new Map([
-    ['kb', { name: 'kb', id: KB_ID, path: '/h/.orca/bots/kb' }],
+    ['kq', { name: 'kq', id: KQ_ID, path: '/h/.orca/bots/kq' }],
     ['shop-helper', { name: 'shop-helper', id: HELPER_ID, path: '/h/.orca/bots/shop-helper' }],
   ]);
   syncHomes(store, bots);
-  assert.deepEqual(chatIdentity(store, 'orca-home:kb'), { bot: 'kb', name: 'home' });
+  assert.deepEqual(chatIdentity(store, 'orca-home:kq'), { bot: 'kq', name: 'home' });
   assert.deepEqual(chatIdentity(store, 'orca-home:shop-helper'), { bot: 'shop-helper', name: 'home' });
-  assert.deepEqual(chatRows(store).map((r) => r.chat_id), ['orca-home:kb', 'orca-home:shop-helper']);
+  assert.deepEqual(chatRows(store).map((r) => r.chat_id), ['orca-home:kq', 'orca-home:shop-helper']);
   // Again: the same rows, nothing added.
   syncHomes(store, bots);
   assert.deepEqual(chatRows(store), [
-    { chat_id: 'orca-home:kb', bot: 'kb', name: 'home' },
+    { chat_id: 'orca-home:kq', bot: 'kq', name: 'home' },
     { chat_id: 'orca-home:shop-helper', bot: 'shop-helper', name: 'home' },
   ]);
 });
 
 test('syncHomes takes any iterable of { name }', (t) => {
   const { store } = storeIn(t);
-  syncHomes(store, [{ name: 'ops' }, { name: 'kb' }]);
+  syncHomes(store, [{ name: 'ops' }, { name: 'kq' }]);
   assert.deepEqual(chatRows(store), [
-    { chat_id: 'orca-home:kb', bot: 'kb', name: 'home' },
+    { chat_id: 'orca-home:kq', bot: 'kq', name: 'home' },
     { chat_id: 'orca-home:ops', bot: 'ops', name: 'home' },
   ]);
 });
 
 test('syncHomes removes orca-home: rows of bots no longer given and leaves named chats as they were', (t) => {
   const { store } = storeIn(t);
-  syncHomes(store, [{ name: 'kb' }, { name: 'gone' }, { name: 'ops' }]);
-  setChat(store, { chat: OWN_S, bot: 'kb', name: 'review' });
+  syncHomes(store, [{ name: 'kq' }, { name: 'gone' }, { name: 'ops' }]);
+  setChat(store, { chat: OWN_S, bot: 'kq', name: 'review' });
   setChat(store, { chat: OWN_S.replace(/2$/, '9'), bot: 'gone', name: 'review' });
-  syncHomes(store, [{ name: 'kb' }, { name: 'shop-helper' }]);
+  syncHomes(store, [{ name: 'kq' }, { name: 'shop-helper' }]);
   assert.deepEqual(chatRows(store), [
-    { chat_id: OWN_S, bot: 'kb', name: 'review' },
+    { chat_id: OWN_S, bot: 'kq', name: 'review' },
     { chat_id: OWN_S.replace(/2$/, '9'), bot: 'gone', name: 'review' },
     { chat_id: 'orca-home:shop-helper', bot: 'shop-helper', name: 'home' },
-    { chat_id: 'orca-home:kb', bot: 'kb', name: 'home' },
+    { chat_id: 'orca-home:kq', bot: 'kq', name: 'home' },
   ].sort((a, b) => a.chat_id.localeCompare(b.chat_id)));
   assert.equal(chatIdentity(store, 'orca-home:gone'), null);
   assert.equal(chatIdentity(store, 'orca-home:ops'), null);
@@ -164,8 +164,8 @@ test('syncHomes removes orca-home: rows of bots no longer given and leaves named
 
 test('syncHomes with no bots removes every orca-home: row and nothing else', (t) => {
   const { store } = storeIn(t);
-  syncHomes(store, [{ name: 'kb' }]);
-  setChat(store, { chat: OWN_S, bot: 'kb', name: 'review' });
+  syncHomes(store, [{ name: 'kq' }]);
+  setChat(store, { chat: OWN_S, bot: 'kq', name: 'review' });
   syncHomes(store, new Map());
-  assert.deepEqual(chatRows(store), [{ chat_id: OWN_S, bot: 'kb', name: 'review' }]);
+  assert.deepEqual(chatRows(store), [{ chat_id: OWN_S, bot: 'kq', name: 'review' }]);
 });

@@ -258,10 +258,10 @@ function queueWaitingNotice(dir, { toPeer = B, now, n = 7 } = {}) {
     const payload = {
       messageId: hex(mid(n)),
       to: hex(toPeer.id),
-      fromBot: 'kb-a',
-      toBot: 'kb',
+      fromBot: 'kq-a',
+      toBot: 'kq',
       toChat: '',
-      replyTo: 'owner/mac-mini/codex/kb-a/home',
+      replyTo: 'owner/mac-mini/codex/kq-a/home',
       wake: false,
       body: `waiting notice ${n}`,
       created: now - 1000,
@@ -1137,7 +1137,7 @@ describe('inbox resolves chat identity in the same transaction as readInbox', ()
   // returns `no unread notices for <bot>/<name>`, never leaking raw chat id.
   test('6a. 0 unread notices when another chat takes (bot, name) during onInboxRead returns bot/name and never leaks raw chat id', T, async (t) => {
     const ctx = setupStore(t, { prefix: 'issue146-inbox-empty-' });
-    assert.equal(setChat(ctx.store, { chat: C1, bot: 'kb', name: 'home', now: NOW }).status, 'set');
+    assert.equal(setChat(ctx.store, { chat: C1, bot: 'kq', name: 'home', now: NOW }).status, 'set');
 
     let moved = false;
     const tools = createTools({
@@ -1148,19 +1148,19 @@ describe('inbox resolves chat identity in the same transaction as readInbox', ()
       robot: null,
       clock: () => NOW,
       onInboxRead(store) {
-        const res = setChat(store, { chat: C2, bot: 'kb', name: 'home', now: NOW + 1 });
+        const res = setChat(store, { chat: C2, bot: 'kq', name: 'home', now: NOW + 1 });
         assert.equal(res.status, 'set');
         moved = true;
       },
     });
 
     const out = await tools.inbox({}, { chat: C1 });
-    assert.equal(moved, true, 'set-up: onInboxRead moved kb/home to C2');
-    assert.deepEqual(chatIdentity(ctx.store, C2), { bot: 'kb', name: 'home' });
+    assert.equal(moved, true, 'set-up: onInboxRead moved kq/home to C2');
+    assert.deepEqual(chatIdentity(ctx.store, C2), { bot: 'kq', name: 'home' });
     assert.equal(chatIdentity(ctx.store, C1), null);
     assert.equal(out.status, 'ok');
     assert.deepEqual(out.notices, []);
-    assert.equal(out.text, 'no unread notices for kb/home');
+    assert.equal(out.text, 'no unread notices for kq/home');
     assert.ok(!out.text.includes(C1), `must never leak raw harness chat id: ${out.text}`);
   });
 

@@ -94,7 +94,7 @@ test('CHAT_KEY(session_id) is "claude-code/chat/" + session_id', T, async () => 
 test('promptHook in a chat with an identity records { pid: parentPid, local: CLAUDE_CODE_HOST_SESSION_ID }', T, async (t) => {
   const w = world(t);
   const P = await plugin();
-  w.hold('chat-1', 'kb');
+  w.hold('chat-1', 'kq');
   const out = await P.promptHook({ env: w.env(LOCAL), home: w.ctx.home, input: promptInput('chat-1'), parentPid: P1 });
   assert.equal(out, '', 'nothing to hint');
   assert.deepEqual(w.record('chat-1'), { pid: P1, local: LOCAL });
@@ -104,7 +104,7 @@ test('promptHook in a chat with an identity records { pid: parentPid, local: CLA
 test('promptHook with no CLAUDE_CODE_HOST_SESSION_ID, or an empty one, records local: null', T, async (t) => {
   const w = world(t);
   const P = await plugin();
-  w.hold('chat-1', 'kb');
+  w.hold('chat-1', 'kq');
   w.hold('chat-2', 'qa');
   await P.promptHook({ env: w.env(), home: w.ctx.home, input: promptInput('chat-1'), parentPid: P1 });
   await P.promptHook({ env: w.env(''), home: w.ctx.home, input: promptInput('chat-2'), parentPid: P2 });
@@ -115,17 +115,17 @@ test('promptHook with no CLAUDE_CODE_HOST_SESSION_ID, or an empty one, records l
 test('promptHook records the process also when it gives a hint', T, async (t) => {
   const w = world(t);
   const P = await plugin();
-  w.hold('chat-1', 'kb');
-  await w.db.put({ bot: 'kb', wake: false });
+  w.hold('chat-1', 'kq');
+  await w.db.put({ bot: 'kq', wake: false });
   const out = await P.promptHook({ env: w.env(LOCAL), home: w.ctx.home, input: promptInput('chat-1'), parentPid: P1 });
-  assert.equal(out, promptHint('kb', 1), 'set-up: the hint is given');
+  assert.equal(out, promptHint('kq', 1), 'set-up: the hint is given');
   assert.deepEqual(w.record('chat-1'), { pid: P1, local: LOCAL });
 });
 
 test('each hook replaces the record: a later hook with another parent and no CLAUDE_CODE_HOST_SESSION_ID writes { pid: <new>, local: null }', T, async (t) => {
   const w = world(t);
   const P = await plugin();
-  w.hold('chat-1', 'kb');
+  w.hold('chat-1', 'kq');
   await P.promptHook({ env: w.env(LOCAL), home: w.ctx.home, input: promptInput('chat-1'), parentPid: P1 });
   assert.deepEqual(w.record('chat-1'), { pid: P1, local: LOCAL });
   await P.promptHook({ env: w.env(), home: w.ctx.home, input: promptInput('chat-1'), parentPid: P2 });
@@ -137,17 +137,17 @@ test('each hook replaces the record: a later hook with another parent and no CLA
 test('a chat with no identity gets no process record from promptHook', T, async (t) => {
   const w = world(t);
   const P = await plugin();
-  w.hold('chat-kb', 'kb'); // another chat has one
+  w.hold('chat-kq', 'kq'); // another chat has one
   await P.promptHook({ env: w.env(LOCAL), home: w.ctx.home, input: promptInput('chat-none'), parentPid: P1 });
   assert.equal(w.state(chatKey('chat-none')), null);
-  await P.promptHook({ env: w.env(LOCAL), home: w.ctx.home, input: promptInput('chat-kb'), parentPid: P2 });
-  assert.deepEqual(w.record('chat-kb'), { pid: P2, local: LOCAL }, 'the contrast: the chat with an identity is recorded');
+  await P.promptHook({ env: w.env(LOCAL), home: w.ctx.home, input: promptInput('chat-kq'), parentPid: P2 });
+  assert.deepEqual(w.record('chat-kq'), { pid: P2, local: LOCAL }, 'the contrast: the chat with an identity is recorded');
 });
 
 test('promptHook writes no record when parentPid is not a positive integer', T, async (t) => {
   const w = world(t);
   const P = await plugin();
-  w.hold('chat-1', 'kb');
+  w.hold('chat-1', 'kq');
   for (const parentPid of [undefined, null, 0, -5, 1.5, '70101', Number.NaN]) {
     await P.promptHook({ env: w.env(LOCAL), home: w.ctx.home, input: promptInput('chat-1'), parentPid });
     assert.equal(w.state(chatKey('chat-1')), null, `parentPid ${String(parentPid)}: no record`);
@@ -157,7 +157,7 @@ test('promptHook writes no record when parentPid is not a positive integer', T, 
 test('promptHook writes no record when session_id is missing or empty', T, async (t) => {
   const w = world(t);
   const P = await plugin();
-  w.hold('chat-1', 'kb');
+  w.hold('chat-1', 'kq');
   const before = w.allState();
   await P.promptHook({ env: w.env(LOCAL), home: w.ctx.home, input: { hook_event_name: 'UserPromptSubmit', cwd: '/', prompt: 'hi' }, parentPid: P1 });
   await P.promptHook({ env: w.env(LOCAL), home: w.ctx.home, input: promptInput(''), parentPid: P1 });
@@ -167,7 +167,7 @@ test('promptHook writes no record when session_id is missing or empty', T, async
 test('with the plugin off, promptHook writes no record', T, async (t) => {
   const w = world(t);
   const P = await plugin();
-  w.hold('chat-1', 'kb');
+  w.hold('chat-1', 'kq');
   for (const [label, variant] of OFF_ENVS) {
     const env = envOf(w.ctx.home, { ...variant, CLAUDE_CODE_HOST_SESSION_ID: LOCAL });
     assert.equal(await P.promptHook({ env, home: w.ctx.home, input: promptInput('chat-1'), parentPid: P1 }), '', label);
@@ -186,7 +186,7 @@ test('with setup missing, promptHook writes nothing and makes no folder', T, asy
 test('chatHook and guardHook write no process record', T, async (t) => {
   const w = world(t);
   const P = await plugin();
-  w.hold('chat-1', 'kb');
+  w.hold('chat-1', 'kq');
   const env = w.env(LOCAL);
   await P.chatHook({ env, home: w.ctx.home, input: preToolInput('chat-1', 'inbox'), parentPid: P1 });
   await P.guardHook({ env, home: w.ctx.home, input: { ...preToolInput('chat-1', 'Read', { file_path: '/tmp/x' }) }, parentPid: P1 });
@@ -196,7 +196,7 @@ test('chatHook and guardHook write no process record', T, async (t) => {
 test('the Stop waiter records the process when it starts, with local, while it waits', T, async (t) => {
   const w = world(t);
   const P = await plugin();
-  w.hold('chat-1', 'kb');
+  w.hold('chat-1', 'kq');
   const live = liveness();
   const before = Date.now();
   const running = P.waiter({ env: w.env(LOCAL), home: w.ctx.home, input: stopInput('chat-1'), parentPid: P1, selfPid: W1, isAlive: live.isAlive, signal: w.stop.signal, ...LONG });
@@ -211,7 +211,7 @@ test('the Stop waiter records the process when it starts, with local, while it w
 test('a Stop waiter that does not arm, because a live waiter is recorded, still records the process', T, async (t) => {
   const w = world(t);
   const P = await plugin();
-  w.hold('chat-1', 'kb');
+  w.hold('chat-1', 'kq');
   w.db.store.setState(waiterKey('chat-1'), JSON.stringify({ pid: W1 }));
   const live = liveness();
   const value = await within(
@@ -243,7 +243,7 @@ test('a waiter in a chat with no identity writes no process record', T, async (t
 test('with the plugin off, a waiter writes no process record', T, async (t) => {
   const w = world(t);
   const P = await plugin();
-  w.hold('chat-1', 'kb');
+  w.hold('chat-1', 'kq');
   const live = liveness();
   for (const [label, variant] of OFF_ENVS) {
     const env = envOf(w.ctx.home, { ...variant, CLAUDE_CODE_HOST_SESSION_ID: LOCAL });
@@ -263,7 +263,7 @@ test('with the plugin off, a waiter writes no process record', T, async (t) => {
 // is this test process, so the record's pid is process.pid.
 test('scripts/prompt.js records this process (its parent) and CLAUDE_CODE_HOST_SESSION_ID from its environment', T, async (t) => {
   const w = world(t);
-  w.hold('chat-1', 'kb');
+  w.hold('chat-1', 'kq');
   const run = runBin(t, 'prompt', { env: childEnv(w.ctx.home, { ...ON_ENV, CLAUDE_CODE_HOST_SESSION_ID: LOCAL }), input: promptInput('chat-1') });
   const done = await within(run.done, 15_000, 'scripts/prompt.js to exit');
   assert.equal(done.code, 0, `exit 0 (stderr: ${done.stderr})`);
@@ -272,7 +272,7 @@ test('scripts/prompt.js records this process (its parent) and CLAUDE_CODE_HOST_S
 
 test('scripts/waiter.js on SessionStart resume records this process and arms; on SIGTERM it exits 0', T, async (t) => {
   const w = world(t);
-  w.hold('chat-1', 'kb');
+  w.hold('chat-1', 'kq');
   const before = Date.now();
   const run = runBin(t, 'waiter', { env: childEnv(w.ctx.home, { ...ON_ENV, CLAUDE_CODE_HOST_SESSION_ID: LOCAL }), input: sessionStart('chat-1', 'resume') });
   await waitFor(() => w.state(waiterKey('chat-1')) !== null, { timeoutMs: 10_000, what: 'the SessionStart waiter to arm' });
@@ -286,8 +286,8 @@ test('scripts/waiter.js on SessionStart resume records this process and arms; on
 
 test('scripts/waiter.js on SessionStart startup exits 0 at once and writes nothing', T, async (t) => {
   const w = world(t);
-  w.hold('chat-1', 'kb');
-  await w.db.put({ bot: 'kb', wake: true });
+  w.hold('chat-1', 'kq');
+  await w.db.put({ bot: 'kq', wake: true });
   const before = w.allState();
   const announcedBefore = w.db.announced();
   const run = runBin(t, 'waiter', { env: childEnv(w.ctx.home, { ...ON_ENV, CLAUDE_CODE_HOST_SESSION_ID: LOCAL }), input: sessionStart('chat-1', 'startup') });
@@ -304,8 +304,8 @@ for (const source of ['startup', 'clear', 'compact', undefined]) {
   test(`SessionStart with source ${source ?? '(missing)'}: { code: 0, stderr: "" } at once, nothing written, nothing armed or claimed, also with a notice waiting`, T, async (t) => {
     const w = world(t);
     const P = await plugin();
-    w.hold('chat-1', 'kb');
-    await w.db.put({ bot: 'kb', wake: true });
+    w.hold('chat-1', 'kq');
+    await w.db.put({ bot: 'kq', wake: true });
     const before = w.allState();
     const announcedBefore = w.db.announced();
     const live = liveness();
@@ -323,7 +323,7 @@ for (const source of ['startup', 'clear', 'compact', undefined]) {
 test('SessionStart resume arms a waiter (its record { pid: selfPid }) that wakes the chat with the hint for a notice stored later', T, async (t) => {
   const w = world(t);
   const P = await plugin();
-  w.hold('chat-1', 'kb');
+  w.hold('chat-1', 'kq');
   const live = liveness();
   const before = Date.now();
   const running = P.waiter({ env: w.env(LOCAL), home: w.ctx.home, input: sessionStart('chat-1', 'resume'), parentPid: P1, selfPid: W1, isAlive: live.isAlive, signal: w.stop.signal, ...LONG });
@@ -331,8 +331,8 @@ test('SessionStart resume arms a waiter (its record { pid: selfPid }) that wakes
   assert.equal((await settlesWithin(running, 300)).settled, false, 'armed and waiting: no turn with nothing to announce');
   assertWaiterRecord(w.state(waiterKey('chat-1')), { pid: W1, lifetimeMs: LONG.lifetimeMs, before, after }, 'its record');
   assert.deepEqual(w.record('chat-1'), { pid: P1, local: LOCAL });
-  const id = await w.db.put({ bot: 'kb', wake: true });
-  assert.deepEqual(await within(running, 5000, 'the waiter to wake'), { code: 2, stderr: `${hintText('kb', 1)}\n` });
+  const id = await w.db.put({ bot: 'kq', wake: true });
+  assert.deepEqual(await within(running, 5000, 'the waiter to wake'), { code: 2, stderr: `${hintText('kq', 1)}\n` });
   assert.deepEqual(w.db.announced(), [{ message_id: id, chat_id: 'chat-1' }], 'claimed for this chat');
   assert.equal(w.db.stateOf(id), 'unread');
 });
@@ -341,15 +341,15 @@ test('SessionStart resume arms a waiter (its record { pid: selfPid }) that wakes
 for (const [what, wake] of [['a notice', true], ['a notice for information', false]]) test(`SessionStart resume with ${what} already waiting, not yet announced in the chat, wakes it with the hint and claims it`, T, async (t) => {
   const w = world(t);
   const P = await plugin();
-  w.hold('chat-1', 'kb');
-  const id = await w.db.put({ bot: 'kb', wake });
+  w.hold('chat-1', 'kq');
+  const id = await w.db.put({ bot: 'kq', wake });
   const live = liveness();
   const value = await within(
     P.waiter({ env: w.env(LOCAL), home: w.ctx.home, input: sessionStart('chat-1', 'resume'), parentPid: P1, selfPid: W1, isAlive: live.isAlive, signal: w.stop.signal, ...LONG }),
     5000,
     'the waiter to wake',
   );
-  assert.deepEqual(value, { code: 2, stderr: `${hintText('kb', 1)}\n` });
+  assert.deepEqual(value, { code: 2, stderr: `${hintText('kq', 1)}\n` });
   assert.deepEqual(w.db.announced(), [{ message_id: id, chat_id: 'chat-1' }]);
 });
 
@@ -357,12 +357,12 @@ for (const [what, wake] of [['a notice', true], ['a notice for information', fal
 test('a notice a Stop waiter claimed before the stop gives the reopened chat\'s SessionStart waiter no hint, and stays unread', T, async (t) => {
   const w = world(t);
   const P = await plugin();
-  w.hold('chat-1', 'kb');
+  w.hold('chat-1', 'kq');
   const live = liveness();
   const first = P.waiter({ env: w.env(LOCAL), home: w.ctx.home, input: stopInput('chat-1'), parentPid: P1, selfPid: W1, isAlive: live.isAlive, signal: w.stop.signal, ...LONG });
   assert.equal((await settlesWithin(first, 200)).settled, false, 'set-up: the Stop waiter is armed');
-  const id = await w.db.put({ bot: 'kb', wake: true });
-  assert.deepEqual(await within(first, 5000, 'the Stop waiter to wake'), { code: 2, stderr: `${hintText('kb', 1)}\n` }, 'set-up: claimed by the Stop waiter');
+  const id = await w.db.put({ bot: 'kq', wake: true });
+  assert.deepEqual(await within(first, 5000, 'the Stop waiter to wake'), { code: 2, stderr: `${hintText('kq', 1)}\n` }, 'set-up: claimed by the Stop waiter');
   live.kill(P1); // the app stops the session before the turn runs
 
   const reopened = P.waiter({ env: w.env(LOCAL), home: w.ctx.home, input: sessionStart('chat-1', 'resume'), parentPid: P2, selfPid: W2, isAlive: live.isAlive, signal: w.stop.signal, ...LONG });
@@ -377,7 +377,7 @@ test('a notice a Stop waiter claimed before the stop gives the reopened chat\'s 
 test('at most one waiter per chat: a SessionStart resume waiter does not arm while a Stop waiter lives, and keeps its record', T, async (t) => {
   const w = world(t);
   const P = await plugin();
-  w.hold('chat-1', 'kb');
+  w.hold('chat-1', 'kq');
   const live = liveness();
   const before = Date.now();
   const stopWaiter = P.waiter({ env: w.env(LOCAL), home: w.ctx.home, input: stopInput('chat-1'), parentPid: P1, selfPid: W1, isAlive: live.isAlive, signal: w.stop.signal, ...LONG });
@@ -392,15 +392,15 @@ test('at most one waiter per chat: a SessionStart resume waiter does not arm whi
   assertWaiterRecord(w.state(waiterKey('chat-1')), { pid: W1, lifetimeMs: LONG.lifetimeMs, before, after }, 'the Stop waiter keeps its record');
 
   // The live one still wakes the chat, once.
-  const id = await w.db.put({ bot: 'kb', wake: true });
-  assert.deepEqual(await within(stopWaiter, 5000, 'the Stop waiter to wake'), { code: 2, stderr: `${hintText('kb', 1)}\n` });
+  const id = await w.db.put({ bot: 'kq', wake: true });
+  assert.deepEqual(await within(stopWaiter, 5000, 'the Stop waiter to wake'), { code: 2, stderr: `${hintText('kq', 1)}\n` });
   assert.deepEqual(w.db.announced(), [{ message_id: id, chat_id: 'chat-1' }]);
 });
 
 test('at most one waiter per chat: a Stop waiter does not arm while a SessionStart resume waiter lives', T, async (t) => {
   const w = world(t);
   const P = await plugin();
-  w.hold('chat-1', 'kb');
+  w.hold('chat-1', 'kq');
   const live = liveness();
   const before = Date.now();
   const resumed = P.waiter({ env: w.env(LOCAL), home: w.ctx.home, input: sessionStart('chat-1', 'resume'), parentPid: P1, selfPid: W1, isAlive: live.isAlive, signal: w.stop.signal, ...LONG });
@@ -418,7 +418,7 @@ test('at most one waiter per chat: a Stop waiter does not arm while a SessionSta
 test('SessionStart resume arms when the recorded waiter is dead (the waiter of the stopped session)', T, async (t) => {
   const w = world(t);
   const P = await plugin();
-  w.hold('chat-1', 'kb');
+  w.hold('chat-1', 'kq');
   w.db.store.setState(waiterKey('chat-1'), JSON.stringify({ pid: W1 }));
   const live = liveness([W1, P1]);
   const before = Date.now();
@@ -433,7 +433,7 @@ test('SessionStart resume arms when the recorded waiter is dead (the waiter of t
 test('a SessionStart resume waiter ends with { code: 0, stderr: "" } when the chat\'s process is gone, and clears its record', T, async (t) => {
   const w = world(t);
   const P = await plugin();
-  w.hold('chat-1', 'kb');
+  w.hold('chat-1', 'kq');
   const live = liveness();
   const running = P.waiter({ env: w.env(LOCAL), home: w.ctx.home, input: sessionStart('chat-1', 'resume'), parentPid: P1, selfPid: W1, isAlive: live.isAlive, signal: w.stop.signal, ...LONG });
   assert.equal((await settlesWithin(running, 200)).settled, false, 'armed');
@@ -445,7 +445,7 @@ test('a SessionStart resume waiter ends with { code: 0, stderr: "" } when the ch
 test('a SessionStart resume waiter of a home chat gives the daily renewal at its lifetime end, as a Stop waiter does', T, async (t) => {
   const w = world(t);
   const P = await plugin();
-  w.hold('chat-1', 'kb');
+  w.hold('chat-1', 'kq');
   const live = liveness();
   const value = await within(
     P.waiter({ env: w.env(LOCAL), home: w.ctx.home, input: sessionStart('chat-1', 'resume'), parentPid: P1, selfPid: W1, isAlive: live.isAlive, signal: w.stop.signal, pollMs: 20, lifetimeMs: 400 }),

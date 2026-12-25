@@ -65,7 +65,7 @@ async function world(t) {
   const s = scratch(t, 'issue177-ready-');
   const ctx = codexStore(s, path.join(s.dir, 'home')); // the file name is cosmetic
   const { store, lease, file } = ctx;
-  await setIdentity(store, 'chat-1', 'kb');
+  await setIdentity(store, 'chat-1', 'kq');
   return {
     s, ctx, store, lease, file, startWaker, wakeHold,
     wake: (send, ready, opts = {}) => wakeDue(store, { lease, send, ready, now: NOW, log: () => {}, ...opts }),
@@ -94,7 +94,7 @@ test('ready is not asked when no wake would be tried: no notice, one for no chat
   await none('no notice');
   await w.ctx.seed([{ n: 2, toBot: 'nobody', wake: true }]);
   await none('a notice for no chat');
-  await w.ctx.seed([{ n: 3, toBot: 'kb', wake: true }]);
+  await w.ctx.seed([{ n: 3, toBot: 'kq', wake: true }]);
   await none('an expired notice', { now: T0 + 2 * HOUR });
   readInbox(w.store, { chat: 'chat-1', now: NOW });
   await none('a read notice');
@@ -102,19 +102,19 @@ test('ready is not asked when no wake would be tried: no notice, one for no chat
 
   // One is woken: then neither the same notice nor, while its wake is
   // outstanding, a new one is a reason to ask.
-  await w.ctx.seed([{ n: 4, toBot: 'kb', wake: true }]);
-  assert.deepEqual(await w.wake(q.send, r.ready), [{ bot: 'kb', chat: 'chat-1', ok: true }]);
+  await w.ctx.seed([{ n: 4, toBot: 'kq', wake: true }]);
+  assert.deepEqual(await w.wake(q.send, r.ready), [{ bot: 'kq', chat: 'chat-1', ok: true }]);
   assert.ok(r.asked >= 1, 'asked before the wake');
   r.asked = 0;
   await none('already tried, the hold over', { now: NOW + FIFTEEN_MINUTES + 1 });
-  await w.ctx.seed([{ n: 5, toBot: 'kb', wake: true }]);
+  await w.ctx.seed([{ n: 5, toBot: 'kq', wake: true }]);
   await none('a new notice while a wake is outstanding', { now: NOW + 1000 });
   assert.equal(q.calls.length, 1);
 });
 
 test('ready is asked before anything is written; its yes gives exactly the wake that there is without ready', T, async (t) => {
   const w = await world(t);
-  const [expects, forInfo] = await w.ctx.seed([{ n: 1, toBot: 'kb', wake: true }, { n: 2, toBot: 'kb', wake: false }]);
+  const [expects, forInfo] = await w.ctx.seed([{ n: 1, toBot: 'kq', wake: true }, { n: 2, toBot: 'kq', wake: false }]);
   const before = snapshot(w.store);
   const seen = [];
   const q = sendRecorder(() => {
@@ -126,9 +126,9 @@ test('ready is asked before anything is written; its yes gives exactly the wake 
     assert.deepEqual(snapshot(w.store), before, 'nothing written yet');
     return true;
   });
-  assert.deepEqual(await w.wake(q.send, r.ready), [{ bot: 'kb', chat: 'chat-1', ok: true }]);
+  assert.deepEqual(await w.wake(q.send, r.ready), [{ bot: 'kq', chat: 'chat-1', ok: true }]);
   assert.deepEqual(seen, ['ready', 'send']);
-  assert.deepEqual(q.calls, [['chat-1', line('kb', 2)]]);
+  assert.deepEqual(q.calls, [['chat-1', line('kq', 2)]]);
   assert.equal(w.attempts(expects.id), 1);
   assert.equal(w.attempts(forInfo.id), 1);
   assert.deepEqual(w.claimed(), [expects.id, forInfo.id].sort());
@@ -144,7 +144,7 @@ test('while ready says no, or throws, nothing is sent and nothing is written (no
   for (const [what, no, wake] of noes) {
     await t.test(what, async (st) => {
       const w = await world(st);
-      const [a] = await w.ctx.seed([{ n: 1, toBot: 'kb', wake }]);
+      const [a] = await w.ctx.seed([{ n: 1, toBot: 'kq', wake }]);
       const before = snapshot(w.store);
       const q = sendRecorder(true);
       const r = readyRecorder(no);
@@ -157,9 +157,9 @@ test('while ready says no, or throws, nothing is sent and nothing is written (no
       assert.equal(w.attempts(a.id), 0);
 
       r.answer = true;
-      assert.deepEqual(await w.wake(q.send, r.ready, { now: NOW + 6000 }), [{ bot: 'kb', chat: 'chat-1', ok: true }]);
+      assert.deepEqual(await w.wake(q.send, r.ready, { now: NOW + 6000 }), [{ bot: 'kq', chat: 'chat-1', ok: true }]);
       assert.deepEqual(await w.wake(q.send, r.ready, { now: NOW + FIFTEEN_MINUTES + 7000 }), []);
-      assert.deepEqual(q.calls, [['chat-1', line('kb', 1)]], 'one wake');
+      assert.deepEqual(q.calls, [['chat-1', line('kq', 1)]], 'one wake');
       assert.equal(w.attempts(a.id), 1);
     });
   }
@@ -167,7 +167,7 @@ test('while ready says no, or throws, nothing is sent and nothing is written (no
 
 test('a ready that throws at once, not as a promise, counts as no', T, async (t) => {
   const w = await world(t);
-  await w.ctx.seed([{ n: 1, toBot: 'kb', wake: true }]);
+  await w.ctx.seed([{ n: 1, toBot: 'kq', wake: true }]);
   const before = snapshot(w.store);
   const q = sendRecorder(true);
   assert.deepEqual(await w.wake(q.send, () => { throw new Error('boom'); }), []);
@@ -177,10 +177,10 @@ test('a ready that throws at once, not as a promise, counts as no', T, async (t)
 
 test('a wake that ready allowed and that then fails keeps its attempt, as without ready: not tried again', T, async (t) => {
   const w = await world(t);
-  const [a] = await w.ctx.seed([{ n: 1, toBot: 'kb', wake: true }]);
+  const [a] = await w.ctx.seed([{ n: 1, toBot: 'kq', wake: true }]);
   const q = sendRecorder(false);
   const r = readyRecorder(true);
-  assert.deepEqual(await w.wake(q.send, r.ready), [{ bot: 'kb', chat: 'chat-1', ok: false }]);
+  assert.deepEqual(await w.wake(q.send, r.ready), [{ bot: 'kq', chat: 'chat-1', ok: false }]);
   assert.deepEqual(await w.wake(q.send, r.ready, { now: NOW + 1000 }), []);
   assert.equal(q.calls.length, 1);
   assert.equal(w.attempts(a.id), 1);
@@ -195,7 +195,7 @@ test('a notice that the chat reads, or is told of by its session start, while re
   for (const [what, act] of meanwhile) {
     await t.test(what, async (st) => {
       const w = await world(st);
-      await w.ctx.seed([{ n: 1, toBot: 'kb', wake: true }]);
+      await w.ctx.seed([{ n: 1, toBot: 'kq', wake: true }]);
       const q = sendRecorder(true);
       const r = readyRecorder(() => {
         act(w.store);
@@ -211,7 +211,7 @@ test('a notice that the chat reads, or is told of by its session start, while re
 
 test('the lease taken over while ready is asked: nothing sent, nothing written', T, async (t) => {
   const w = await world(t);
-  await w.ctx.seed([{ n: 1, toBot: 'kb', wake: true }]);
+  await w.ctx.seed([{ n: 1, toBot: 'kq', wake: true }]);
   const before = snapshot(w.store);
   const { intruder } = intruderOn(w.s, w.file);
   const q = sendRecorder(true);
@@ -227,7 +227,7 @@ test('the lease taken over while ready is asked: nothing sent, nothing written',
 
 test('the lease lost and won back while ready is asked: that round sends and writes nothing; the next round wakes', T, async (t) => {
   const w = await world(t);
-  await w.ctx.seed([{ n: 1, toBot: 'kb', wake: true }]);
+  await w.ctx.seed([{ n: 1, toBot: 'kq', wake: true }]);
   const before = snapshot(w.store);
   const q = sendRecorder(true);
   const p = pausedReady();
@@ -238,13 +238,13 @@ test('the lease lost and won back while ready is asked: that round sends and wri
   assert.deepEqual(await round, []);
   assert.deepEqual(q.calls, []);
   assert.deepEqual(snapshot(w.store), before);
-  assert.deepEqual(await w.wake(q.send, p.ready), [{ bot: 'kb', chat: 'chat-1', ok: true }]);
+  assert.deepEqual(await w.wake(q.send, p.ready), [{ bot: 'kq', chat: 'chat-1', ok: true }]);
   assert.equal(q.calls.length, 1);
 });
 
 test('startWaker passes ready on: no rounds of sends while it says no, one wake once it says yes', T, async (t) => {
   const w = await world(t);
-  const [a] = await w.ctx.seed([{ n: 1, toBot: 'kb', wake: true }]);
+  const [a] = await w.ctx.seed([{ n: 1, toBot: 'kq', wake: true }]);
   const before = snapshot(w.store);
   const q = sendRecorder(true);
   const r = readyRecorder(false);
@@ -259,12 +259,12 @@ test('startWaker passes ready on: no rounds of sends while it says no, one wake 
   await waitFor(() => q.calls.length > 0, { what: 'the wake' });
   await waitFor(() => w.attempts(a.id) === 1, { what: 'the attempt' });
   await waker.stop();
-  assert.deepEqual(q.calls, [['chat-1', line('kb', 1)]]);
+  assert.deepEqual(q.calls, [['chat-1', line('kq', 1)]]);
 });
 
 test('stop() while ready is being asked: nothing is sent and nothing is written, though ready then says yes', T, async (t) => {
   const w = await world(t);
-  await w.ctx.seed([{ n: 1, toBot: 'kb', wake: true }]);
+  await w.ctx.seed([{ n: 1, toBot: 'kq', wake: true }]);
   const before = rows(w.store);
   const q = sendRecorder(true);
   const p = pausedReady();

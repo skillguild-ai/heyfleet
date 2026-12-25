@@ -164,17 +164,17 @@ test('chats: one row per chat id, and one chat per (bot, name)', (t) => {
   const s = scratch(t);
   const store = open(s);
   const add = store.db.prepare('INSERT INTO chats (chat_id, bot, name, set_at) VALUES (?, ?, ?, ?)');
-  add.run('chat-a', 'kb', 'home', 1);
+  add.run('chat-a', 'kq', 'home', 1);
   assert.throws(() => add.run('chat-a', 'qa', 'home', 2), 'a chat holds one pair at most');
-  assert.throws(() => add.run('chat-b', 'kb', 'home', 2), 'one chat per bot and chat name');
-  add.run('chat-b', 'kb', 'review', 2);
+  assert.throws(() => add.run('chat-b', 'kq', 'home', 2), 'one chat per bot and chat name');
+  add.run('chat-b', 'kq', 'review', 2);
   add.run('chat-c', 'qa', 'home', 3);
   assert.throws(() => store.db.prepare('INSERT INTO chats (chat_id, bot, name) VALUES (?, NULL, ?)').run('chat-d', 'home'), 'bot NOT NULL');
-  assert.throws(() => store.db.prepare('INSERT INTO chats (chat_id, bot, name) VALUES (?, ?, NULL)').run('chat-d', 'kb'), 'name NOT NULL');
+  assert.throws(() => store.db.prepare('INSERT INTO chats (chat_id, bot, name) VALUES (?, ?, NULL)').run('chat-d', 'kq'), 'name NOT NULL');
   const rows = store.db.prepare('SELECT chat_id, bot, name FROM chats ORDER BY chat_id').all().map(plain);
   assert.deepEqual(rows, [
-    { chat_id: 'chat-a', bot: 'kb', name: 'home' },
-    { chat_id: 'chat-b', bot: 'kb', name: 'review' },
+    { chat_id: 'chat-a', bot: 'kq', name: 'home' },
+    { chat_id: 'chat-b', bot: 'kq', name: 'review' },
     { chat_id: 'chat-c', bot: 'qa', name: 'home' },
   ]);
 });
@@ -598,7 +598,7 @@ function store030(s) {
   const f = FRIEND_030;
   old.prepare('INSERT INTO friends (id, code, address, state, owner_added_at) VALUES (?, ?, ?, ?, ?)').run(f.id, f.code, f.address, f.state, f.owner_added_at);
   old.prepare(`INSERT INTO outbox (request_id, kind, payload, status, created) VALUES ('r1', 'notice', '{"messageId":"aa"}', 'pending', 7)`).run();
-  old.prepare(`INSERT INTO chats (chat_id, bot, name, set_at) VALUES ('c1', 'kb', 'home', 3)`).run();
+  old.prepare(`INSERT INTO chats (chat_id, bot, name, set_at) VALUES ('c1', 'kq', 'home', 3)`).run();
   old.prepare(`INSERT INTO audit (time, direction, id) VALUES (9, 'out', 'aa')`).run();
   old.close();
   return file;
@@ -645,7 +645,7 @@ test('opening a store upgraded from 0.3.0 again changes nothing', (t) => {
   const file = store030(s);
   const first = openStore(file);
   first.db.prepare('UPDATE friends SET reports_reading = 1').run();
-  first.db.prepare("INSERT INTO sent (message_id, request_id, to_id, tell_bot, tell_chat, due) VALUES ('aa', 'r1', 'friend-x', 'kb', '', 11)").run();
+  first.db.prepare("INSERT INTO sent (message_id, request_id, to_id, tell_bot, tell_chat, due) VALUES ('aa', 'r1', 'friend-x', 'kq', '', 11)").run();
   const shape = (db) => ({ rows: allRows(db), sent: db.prepare('SELECT * FROM sent').all().map(plain), columns: columns(db, 'sent') });
   const after1 = shape(first.db);
   first.close();
@@ -657,7 +657,7 @@ test('opening a store upgraded from 0.3.0 again changes nothing', (t) => {
 test('sent: one row for each notice, waiting with no time to be read until told otherwise', (t) => {
   const s = scratch(t);
   const store = open(s);
-  const insert = store.db.prepare("INSERT INTO sent (message_id, request_id, to_id, tell_bot, tell_chat) VALUES (?, 'r', 'friend-x', 'kb', '')");
+  const insert = store.db.prepare("INSERT INTO sent (message_id, request_id, to_id, tell_bot, tell_chat) VALUES (?, 'r', 'friend-x', 'kq', '')");
   insert.run('aa');
   assert.deepEqual(plain(store.db.prepare('SELECT due, state FROM sent').get()), { due: null, state: 'waiting' });
   assert.throws(() => insert.run('aa'));
@@ -670,9 +670,9 @@ test('the statements of 0.3.0 still work on an upgraded store, also with a repor
   const upgraded = openStore(file);
   s.onCleanup(() => upgraded.close());
   upgraded.db.prepare(
-    `INSERT INTO messages (message_id, kind, to_bot, to_chat, body, created, expires, state) VALUES ('report-aa', 'report', 'kb', '', 'x', 1, 9000, 'unread')`,
+    `INSERT INTO messages (message_id, kind, to_bot, to_chat, body, created, expires, state) VALUES ('report-aa', 'report', 'kq', '', 'x', 1, 9000, 'unread')`,
   ).run();
-  upgraded.db.prepare("INSERT INTO sent (message_id, request_id, to_id, tell_bot, tell_chat) VALUES ('aa', 'r1', 'friend-x', 'kb', '')").run();
+  upgraded.db.prepare("INSERT INTO sent (message_id, request_id, to_id, tell_bot, tell_chat) VALUES ('aa', 'r1', 'friend-x', 'kq', '')").run();
 
   const old = new DatabaseSync(file, { timeout: 5000 });
   s.onCleanup(() => old.close());
@@ -685,7 +685,7 @@ test('the statements of 0.3.0 still work on an upgraded store, also with a repor
   old.prepare(
     `INSERT INTO messages (message_id, kind, from_id, from_bot, from_address, to_bot, to_chat, reply_to, body,
                            created, expires, account, outcome, wake, state)
-     VALUES ('new-030', 'notice', 'friend-x', 'b', 'a', 'kb', '', 'r', 'hi', 1, 9000, 'acc', 'label only', 1, 'unread')`,
+     VALUES ('new-030', 'notice', 'friend-x', 'b', 'a', 'kq', '', 'r', 'hi', 1, 9000, 'acc', 'label only', 1, 'unread')`,
   ).run();
   const unread = old.prepare("SELECT message_id FROM messages m WHERE m.kind = 'notice' AND m.state = 'unread' ORDER BY message_id").all().map((r) => r.message_id);
   assert.deepEqual(unread, ['from-030', 'new-030'], 'it shows notices and leaves the report alone');

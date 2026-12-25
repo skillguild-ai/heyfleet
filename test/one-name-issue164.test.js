@@ -148,10 +148,10 @@ describe('wire, seal, signature, directory, and receive enforce heyfleet/1', () 
       expires: T0 + HOUR,
       account: ACCOUNT_B,
       payload: {
-        fromBot: 'kb-b',
-        toBot: 'kb',
+        fromBot: 'kq-b',
+        toBot: 'kq',
         toChat: '',
-        replyTo: 'owner/mac-b/codex/kb-b/home',
+        replyTo: 'owner/mac-b/codex/kq-b/home',
         wake: false,
         body: 'hello under one name',
       },
@@ -387,7 +387,7 @@ describe('wire, seal, signature, directory, and receive enforce heyfleet/1', () 
 
 // Populates a harness data directory (under either the old dot folder or
 // .heyfleet) with identity A, config.json, and a store holding 1 unread notice
-// for kb/home bound to `chatId`.
+// for kq/home bound to `chatId`.
 async function populateHarnessData(dir, harness, chatId) {
   fs.mkdirSync(dir, { recursive: true, mode: 0o700 });
   const idFields = {
@@ -417,7 +417,7 @@ async function populateHarnessData(dir, harness, chatId) {
     assert.equal(lease.tryAcquire(), true);
     try {
       befriend(store, B, { now: T0 - DAY });
-      const msg = notice({ n: 41, from: B, toBot: 'kb', toChat: '', body: 'unread in populated folder' });
+      const msg = notice({ n: 41, from: B, toBot: 'kq', toChat: '', body: 'unread in populated folder' });
       const out = await receiveBatch({
         lease,
         pubsub: fakePubSub(),
@@ -428,7 +428,7 @@ async function populateHarnessData(dir, harness, chatId) {
         certs,
       });
       assert.equal(out.results[0].result, 'stored');
-      const set = setChat(store, { chat: chatId, bot: 'kb', name: 'home' });
+      const set = setChat(store, { chat: chatId, bot: 'kq', name: 'home' });
       assert.equal(set.status, 'set');
     } finally {
       lease.release();
@@ -485,7 +485,7 @@ describe('data stays under ~/.heyfleet only and ignores the old data folder', ()
     await populateHarnessData(path.join(oldRoot, 'codex'), 'codex', 'codex-chat-1');
     await populateHarnessData(path.join(oldRoot, 'copilot'), 'copilot', COPILOT_CHAT_1);
     await populateHarnessData(path.join(oldRoot, 'antigravity'), 'antigravity', 'conv-1');
-    await populateHarnessData(path.join(oldRoot, 'orca'), 'orca', 'orca-home:kb');
+    await populateHarnessData(path.join(oldRoot, 'orca'), 'orca', 'orca-home:kq');
 
     const before = snapshot(oldRoot);
     assert.ok(Object.keys(before).length > 0, 'precondition: old folder populated for all harnesses');
@@ -567,7 +567,7 @@ describe('data stays under ~/.heyfleet only and ignores the old data folder', ()
       input: { session_id: 'claude-chat-1', hook_event_name: 'UserPromptSubmit' },
       now: NOW,
     });
-    assert.match(String(claudePositive), /heyfleet: 1 unread for kb/, 'positive control: .heyfleet/claude-code produces unread hint');
+    assert.match(String(claudePositive), /heyfleet: 1 unread for kq/, 'positive control: .heyfleet/claude-code produces unread hint');
 
     await populateHarnessData(path.join(home, '.heyfleet', 'codex'), 'codex', 'codex-chat-1');
     const codexPositive = codexHintFor({
@@ -576,7 +576,7 @@ describe('data stays under ~/.heyfleet only and ignores the old data folder', ()
       home,
       now: NOW,
     });
-    assert.match(JSON.stringify(codexPositive), /heyfleet: 1 unread for kb/, 'positive control: .heyfleet/codex produces unread hint');
+    assert.match(JSON.stringify(codexPositive), /heyfleet: 1 unread for kq/, 'positive control: .heyfleet/codex produces unread hint');
 
     await populateHarnessData(path.join(home, '.heyfleet', 'copilot'), 'copilot', COPILOT_CHAT_1);
     const copilotPositive = copilotSessionStartFor({
@@ -586,7 +586,7 @@ describe('data stays under ~/.heyfleet only and ignores the old data folder', ()
       now: NOW,
       ...copilotLookups(copilotAppAncestry()),
     });
-    assert.match(String(copilotPositive), /heyfleet: 1 unread for kb/, 'positive control: .heyfleet/copilot produces unread hint');
+    assert.match(String(copilotPositive), /heyfleet: 1 unread for kq/, 'positive control: .heyfleet/copilot produces unread hint');
 
     await populateHarnessData(path.join(home, '.heyfleet', 'antigravity'), 'antigravity', 'conv-1');
     const agyPositive = antigravityPreInvocationFor({
@@ -595,7 +595,7 @@ describe('data stays under ~/.heyfleet only and ignores the old data folder', ()
       home,
       now: NOW,
     });
-    assert.match(JSON.stringify(agyPositive), /heyfleet: 1 unread for kb/, 'positive control: .heyfleet/antigravity produces unread hint');
+    assert.match(JSON.stringify(agyPositive), /heyfleet: 1 unread for kq/, 'positive control: .heyfleet/antigravity produces unread hint');
 
     assert.deepEqual(snapshot(oldRoot), before, 'old data folder remains untouched even after positive controls');
   });
@@ -1104,8 +1104,8 @@ describe('package, manifests, marketplaces, heyfleet-orca, and shortened Google 
 
     // 1. Lazy call_mcp_tool on heyfleet_heyfleet accepts whoami, send, inbox.
     for (const [toolName, args] of [
-      ['whoami', { name: 'kb' }],
-      ['send', { to: 'owner/mac-a/claude-code/kb', body: 'hi' }],
+      ['whoami', { name: 'kq' }],
+      ['send', { to: 'owner/mac-a/claude-code/kq', body: 'hi' }],
       ['inbox', {}],
     ]) {
       const out = antigravityTicketFor({

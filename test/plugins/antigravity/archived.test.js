@@ -126,8 +126,8 @@ test('wakeDue does not wake an archived chat: no send, gone result, one attempt,
   const { wakeDue, conversationChecker, CHANNEL } = await loadWaker();
   const { preInvocationFor } = await loadPreInvocation();
   const w = world(t);
-  w.take('conv-archived', 'kb');
-  const [made] = await w.ctx.seed([{ n: 1, toBot: 'kb', wake: true, body: 'ARCHIVED-BODY-70' }]);
+  w.take('conv-archived', 'kq');
+  const [made] = await w.ctx.seed([{ n: 1, toBot: 'kq', wake: true, body: 'ARCHIVED-BODY-70' }]);
 
   const { fetch, asked } = stubFetch((id) => conversationBody(id, ARCHIVED));
   const checkChat = checkerOver(conversationChecker, fetch);
@@ -142,7 +142,7 @@ test('wakeDue does not wake an archived chat: no send, gone result, one attempt,
     log: (...a) => logged.push(a),
   });
   assert.deepEqual(send.calls, [], 'no send-message to an archived chat');
-  assert.deepEqual(res1, [{ name: 'kb', chat: 'conv-archived', ok: false, gone: true }]);
+  assert.deepEqual(res1, [{ name: 'kq', chat: 'conv-archived', ok: false, gone: true }]);
   assert.deepEqual(asked, ['conv-archived'], 'the chat was looked up once');
   assert.equal(
     attemptCount(w.ctx.store, { messageId: made.id, chat: 'conv-archived', channel: CHANNEL }),
@@ -173,7 +173,7 @@ test('wakeDue does not wake an archived chat: no send, gone result, one attempt,
       home: w.home,
       now: NOW + 2000,
     })),
-    hintEnvelope(unreadLine(1, 'kb')),
+    hintEnvelope(unreadLine(1, 'kq')),
   );
   assert.deepEqual(
     readInbox(w.ctx.store, { chat: 'conv-archived', now: NOW + 3000 }).map((x) => x.messageId),
@@ -185,8 +185,8 @@ for (const [label, annotations] of [['no archived key', NOT_ARCHIVED], ['annotat
   test(`wakeDue still wakes the chat when the same 200 lookup has ${label}`, T, async (t) => {
     const { wakeDue, conversationChecker } = await loadWaker();
     const w = world(t);
-    w.take('conv-open', 'kb');
-    const [made] = await w.ctx.seed([{ n: 1, toBot: 'kb', wake: true, body: 'OPEN-BODY-70' }]);
+    w.take('conv-open', 'kq');
+    const [made] = await w.ctx.seed([{ n: 1, toBot: 'kq', wake: true, body: 'OPEN-BODY-70' }]);
 
     const { fetch, asked } = stubFetch((id) => conversationBody(id, annotations));
     const send = sendRecorder(true);
@@ -197,11 +197,11 @@ for (const [label, annotations] of [['no archived key', NOT_ARCHIVED], ['annotat
       now: NOW,
       log: () => {},
     });
-    assert.deepEqual(res, [{ name: 'kb', chat: 'conv-open', ok: true }]);
+    assert.deepEqual(res, [{ name: 'kq', chat: 'conv-open', ok: true }]);
     assert.deepEqual(asked, ['conv-open']);
     assert.equal(send.calls.length, 1, 'sendMessage called once');
     assert.equal(send.calls[0][0], 'conv-open');
-    assert.ok(send.calls[0][1].startsWith(unreadLine(1, 'kb')), `fixed hint: ${send.calls[0][1]}`);
+    assert.ok(send.calls[0][1].startsWith(unreadLine(1, 'kq')), `fixed hint: ${send.calls[0][1]}`);
     assert.ok(!send.calls[0][1].includes('OPEN-BODY-70'), 'no notice body in the wake');
     // The woken notice is still unread for inbox.
     assert.deepEqual(readInbox(w.ctx.store, { chat: 'conv-open', now: NOW + 100 }).map((x) => x.messageId), [made.id]);
@@ -211,10 +211,10 @@ for (const [label, annotations] of [['no archived key', NOT_ARCHIVED], ['annotat
 test('in one round an archived chat gets no wake while an unarchived control chat is woken', T, async (t) => {
   const { wakeDue, conversationChecker, CHANNEL } = await loadWaker();
   const w = world(t);
-  w.take('conv-archived', 'kb');
+  w.take('conv-archived', 'kq');
   w.take('conv-control', 'qa');
-  const [mKb, mQa] = await w.ctx.seed([
-    { n: 1, toBot: 'kb', wake: true },
+  const [mKq, mQa] = await w.ctx.seed([
+    { n: 1, toBot: 'kq', wake: true },
     { n: 2, toBot: 'qa', wake: true },
   ]);
 
@@ -228,13 +228,13 @@ test('in one round an archived chat gets no wake while an unarchived control cha
     log: () => {},
   });
   assert.deepEqual([...res].sort((a, b) => a.chat.localeCompare(b.chat)), [
-    { name: 'kb', chat: 'conv-archived', ok: false, gone: true },
+    { name: 'kq', chat: 'conv-archived', ok: false, gone: true },
     { name: 'qa', chat: 'conv-control', ok: true },
   ]);
   assert.deepEqual([...asked].sort(), ['conv-archived', 'conv-control']);
   assert.deepEqual(send.calls.map(([chat]) => chat), ['conv-control'], 'only the control chat is sent to');
-  assert.equal(attemptCount(w.ctx.store, { messageId: mKb.id, chat: 'conv-archived', channel: CHANNEL }), 1);
+  assert.equal(attemptCount(w.ctx.store, { messageId: mKq.id, chat: 'conv-archived', channel: CHANNEL }), 1);
   assert.equal(announcedFor(w.ctx.store, 'conv-archived'), 0, 'no claim held for the archived chat');
-  assert.deepEqual(readInbox(w.ctx.store, { chat: 'conv-archived', now: NOW + 100 }).map((x) => x.messageId), [mKb.id]);
+  assert.deepEqual(readInbox(w.ctx.store, { chat: 'conv-archived', now: NOW + 100 }).map((x) => x.messageId), [mKq.id]);
   assert.deepEqual(readInbox(w.ctx.store, { chat: 'conv-control', now: NOW + 100 }).map((x) => x.messageId), [mQa.id]);
 });

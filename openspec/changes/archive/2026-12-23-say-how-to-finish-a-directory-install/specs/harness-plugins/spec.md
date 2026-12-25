@@ -6,8 +6,8 @@ In Claude Code, Codex, Antigravity and GitHub Copilot the plugin SHALL give four
 
 #### Scenario: Claude Code to Codex
 
-- **WHEN** a Claude Code agent sends "tests pass, see the pull request" to `owner/mac-mini/codex/kb`
-- **THEN** the Codex chat holding `kb/home` SHALL read that exact text with `inbox`
+- **WHEN** a Claude Code agent sends "tests pass, see the pull request" to `owner/mac-mini/codex/kq`
+- **THEN** the Codex chat holding `kq/home` SHALL read that exact text with `inbox`
 
 #### Scenario: Codex adds hook-trust advice when hooks did not run
 

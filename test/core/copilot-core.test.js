@@ -737,9 +737,9 @@ describe('core/tools.js send() result texts for a copilot receiver', () => {
   }
 
   const baseSend = (over = {}) => ({
-    from: 'kb-a',
-    reply_to: 'owner/mac-a/claude-code/kb-a/home',
-    to: 'owner/mac-c/copilot/kb',
+    from: 'kq-a',
+    reply_to: 'owner/mac-a/claude-code/kq-a/home',
+    to: 'owner/mac-c/copilot/kq',
     body: 'tests pass, see PR #85',
     ...over,
   });
@@ -747,7 +747,7 @@ describe('core/tools.js send() result texts for a copilot receiver', () => {
   test('to a copilot receiver (4-part and 5-part), with and without fyi: the exact Copilot text, with no bot wording', async (t) => {
     const { tools } = toolsWorld(t);
 
-    for (const to of ['owner/mac-c/copilot/kb', 'owner/mac-c/copilot/kb/review']) {
+    for (const to of ['owner/mac-c/copilot/kq', 'owner/mac-c/copilot/kq/review']) {
       for (const over of [{}, { fyi: true }, { fyi: false }]) {
         const out = await tools.send(baseSend({ to, ...over }), { chat: null });
         assert.equal(out.status, 'published', out.text);
@@ -758,7 +758,7 @@ describe('core/tools.js send() result texts for a copilot receiver', () => {
     }
 
     // Contrast: a codex receiver gives the Codex text
-    const codexOut = await tools.send(baseSend({ to: 'owner/mac-b/codex/kb' }), { chat: null });
+    const codexOut = await tools.send(baseSend({ to: 'owner/mac-b/codex/kq' }), { chat: null });
     assert.equal(codexOut.status, 'published');
     assert.equal(codexOut.text, `published; ${CODEX_TOLD}\n${NOT_TOLD}id: ${codexOut.messageId}`);
   });

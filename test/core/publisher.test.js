@@ -40,7 +40,7 @@ import {
 const ROBOT = 'mac-a-msg@my-gcp-project.iam.gserviceaccount.com';
 const OWNER = 'owner@example.com';
 const BODY = 'zebra 41 is green';
-const REPLY_A = 'owner/mac-a/claude-code/kb-a/home'; // the sender's reply-to
+const REPLY_A = 'owner/mac-a/claude-code/kq-a/home'; // the sender's reply-to
 const T = { timeout: 30_000 };
 
 // ------------------------------------------------------------ helpers
@@ -149,8 +149,8 @@ const noticeRow = (over = {}) => ({
   payload: {
     messageId: hex(mid(7)),
     to: hex(B.id),
-    fromBot: 'kb-a',
-    toBot: 'kb',
+    fromBot: 'kq-a',
+    toBot: 'kq',
     toChat: '',
     replyTo: REPLY_A, // every notice row carries its reply-to
     fyi: false,
@@ -196,7 +196,7 @@ const sealNotice = (over = {}) =>
     created: T0,
     expires: T0 + HOUR,
     account: ACCOUNT_A,
-    payload: { fromBot: 'kb-a', toBot: 'kb', toChat: 'review', replyTo: REPLY_A, wake: true, body: BODY },
+    payload: { fromBot: 'kq-a', toBot: 'kq', toChat: 'review', replyTo: REPLY_A, wake: true, body: BODY },
     ...over,
   });
 
@@ -212,7 +212,7 @@ test('sealMessage: attributes, signed bytes and plaintext layout of a notice', (
     created: T0,
     expires: T0 + HOUR,
     account: ACCOUNT_A,
-    payload: { fromBot: 'kb-a', toBot: 'kb', toChat: 'review', replyTo: REPLY_A, wake: true, body: BODY },
+    payload: { fromBot: 'kq-a', toBot: 'kq', toChat: 'review', replyTo: REPLY_A, wake: true, body: BODY },
   });
   assert.ok(Buffer.from(out.signed).equals(expected), 'signed bytes as wire.js encodes them');
   const { parts } = opened(B, out);
@@ -233,8 +233,8 @@ test('sealMessage: a notice is accepted by receiveBatch on the receiver', T, asy
   assert.equal(got.results[0].result, 'stored', JSON.stringify(got.results[0]));
   const row = messageRow(rctx.store, hex(mid(5)));
   assert.equal(row.body, BODY);
-  assert.equal(row.from_bot, 'kb-a');
-  assert.equal(row.to_bot, 'kb');
+  assert.equal(row.from_bot, 'kq-a');
+  assert.equal(row.to_bot, 'kq');
   assert.equal(row.wake, 1);
   assert.equal(row.account, ACCOUNT_A);
   assert.equal(row.outcome, 'label only');
@@ -312,7 +312,7 @@ test('createPublisher: a notice row is sealed with the row\'s values, published 
   assert.equal(message.created, T0, 'the row\'s created, not the clock');
   assert.equal(message.expires, T0 + HOUR, 'the row\'s expires');
   assert.equal(message.account, ACCOUNT_A, 'label = account when no robot');
-  assert.deepEqual({ ...message.payload }, { fromBot: 'kb-a', toBot: 'kb', toChat: '', replyTo: REPLY_A, wake: true, body: BODY });
+  assert.deepEqual({ ...message.payload }, { fromBot: 'kq-a', toBot: 'kq', toChat: '', replyTo: REPLY_A, wake: true, body: BODY });
   assert.equal(parts[3].length, 0, 'no token without a robot');
 
   const got = await deliverTo(rctx, B, messages[0]);
@@ -353,7 +353,7 @@ for (const [what, row, byte] of [
     const { message, signed } = opened(B, sealed);
     assert.deepEqual(
       { ...message.payload },
-      { fromBot: 'kb-a', toBot: 'kb', toChat: '', replyTo: REPLY_A, wake: byte === 1, body: BODY },
+      { fromBot: 'kq-a', toBot: 'kq', toChat: '', replyTo: REPLY_A, wake: byte === 1, body: BODY },
       'the payload of the format, and no fyi in it',
     );
     // The byte itself: right before the length and the text of the body, at the end.
@@ -838,7 +838,7 @@ test('accepted, lease lost before the result commit, the next holder gets 403 on
     kick: () => kicked(),
     clock: () => NOW,
   });
-  const sending = tools.send({ from: 'kb-a', to: 'owner/mac-b/codex/kb', body: BODY, reply_to: REPLY_A }); // no calling chat, so reply_to is given
+  const sending = tools.send({ from: 'kq-a', to: 'owner/mac-b/codex/kq', body: BODY, reply_to: REPLY_A }); // no calling chat, so reply_to is given
   await kick;
 
   // Holder 1: Google accepts the publish; then another holder takes the lease

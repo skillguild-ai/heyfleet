@@ -114,12 +114,12 @@ function world(t, { nodePath = true, handlers = {} } = {}) {
   return { s, home, node, nodePathFile, writeNodePath, mailroomScript, spawned, hostCalls, host, logs, start };
 }
 
-const BOT = '/Users/someone/.orca/bots/kb';
+const BOT = '/Users/someone/.orca/bots/kq';
 const WORKSPACES = {
   workspaces: [
-    { id: 'ws-tree', kind: 'worktree', path: BOT, name: 'kb worktree' },
+    { id: 'ws-tree', kind: 'worktree', path: BOT, name: 'kq worktree' },
     { id: 'ws-other', kind: 'folder', path: '/Users/someone/.orca/bots/ops', name: 'ops' },
-    { id: 'ws-kb', kind: 'folder', path: BOT, name: 'kb' },
+    { id: 'ws-kq', kind: 'folder', path: BOT, name: 'kq' },
     { id: 'ws-sub', kind: 'folder', path: `${BOT}/sub`, name: 'sub' },
   ],
 };
@@ -163,7 +163,7 @@ test('open: the folder workspace whose path equals the request\'s path, then ter
   assert.deepEqual(await child.answerTo(1), { id: 1, ok: true, terminalId: 'term-77' });
   const create = w.hostCalls.filter((c) => c.method === 'terminal.create');
   assert.equal(create.length, 1);
-  assert.equal(create[0].params.workspaceId, 'ws-kb', 'the folder workspace, not the worktree');
+  assert.equal(create[0].params.workspaceId, 'ws-kq', 'the folder workspace, not the worktree');
   assert.equal(create[0].params.command, command, 'the command as given');
   assert.equal(create[0].params.title, 'Heyfleet');
   assert.ok(w.hostCalls.some((c) => c.method === 'workspace.list'), 'workspace.list was called');

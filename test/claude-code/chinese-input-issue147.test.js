@@ -23,7 +23,7 @@ import { makeHome, childEnv, preToolInput, within, sleep, ON_ENV, PLUGIN_DIR, TO
 const T = { skip: process.platform === 'win32' ? 'the hook command is run by /bin/sh' : false, timeout: 60_000 };
 const PADDING = 'x'.repeat(2 * 1024 * 1024);
 const GAP_MS = 200; // between two pieces
-const TO = 'owner/mac-b/codex/kb-b';
+const TO = 'owner/mac-b/codex/kq-b';
 const BODY = '你好，构建完成了：见 PR 147 𠮷。谢谢';
 
 // The one command hooks.json gives for a call of the heyfleet tool `tool`.

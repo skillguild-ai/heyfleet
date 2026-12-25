@@ -312,9 +312,9 @@ test('one puller and one hint across a sidecar restart (tool server takes and gi
     const agyText = async (conversationId, toolName, args = {}) =>
       (await agyCall(conversationId, toolName, args)).content.map((c) => c.text).join('');
 
-    // Register conv-kb as kb/home, and befriend Peer <-> Antigravity.
-    const who = await agyText('conv-kb', 'whoami', { name: 'kb' });
-    assert.ok(who.includes(`${agy.address}/kb/home`), who);
+    // Register conv-kq as kq/home, and befriend Peer <-> Antigravity.
+    const who = await agyText('conv-kq', 'whoami', { name: 'kq' });
+    assert.ok(who.includes(`${agy.address}/kq/home`), who);
 
     await waitFor(() => getCard(checkPeer, { code: agy.code }) !== null, { timeoutMs: 20_000, what: 'agy card on peer' });
     await waitFor(() => getCard(checkAgy, { code: peer.code }) !== null, { timeoutMs: 20_000, what: 'peer card on agy' });
@@ -334,17 +334,17 @@ test('one puller and one hint across a sidecar restart (tool server takes and gi
     const replyToPeer = `${peer.address}/alpha/home`;
     const send1 = await peerClient.call('send', {
       from: 'alpha',
-      to: `${agy.address}/kb`,
+      to: `${agy.address}/kq`,
       body: 'notice-1 before restart',
       reply_to: replyToPeer,
     });
     assert.equal(send1.isError, false, send1.content[0].text);
-    await waitFor(() => send.calls.length >= 1, { timeoutMs: 15_000, what: 'sidecar 1 wakes conv-kb for N1' });
+    await waitFor(() => send.calls.length >= 1, { timeoutMs: 15_000, what: 'sidecar 1 wakes conv-kq for N1' });
     assert.equal(send.calls.length, 1);
-    assert.equal(send.calls[0][0], 'conv-kb');
-    assert.ok(send.calls[0][1].startsWith(unreadLine(1, 'kb')), send.calls[0][1]);
+    assert.equal(send.calls[0][0], 'conv-kq');
+    assert.ok(send.calls[0][1].startsWith(unreadLine(1, 'kq')), send.calls[0][1]);
     assert.equal(
-      preInvocationFor({ input: preInvocationInput({ conversationId: 'conv-kb', invocationNum: 0 }), env: {}, home: agy.home }),
+      preInvocationFor({ input: preInvocationInput({ conversationId: 'conv-kq', invocationNum: 0 }), env: {}, home: agy.home }),
       '{}',
       'no duplicate PreInvocation hint for N1',
     );
@@ -356,7 +356,7 @@ test('one puller and one hint across a sidecar restart (tool server takes and gi
     assert.equal(leaseHolder(), null, 'sidecar 1 released the lease on stop');
 
     const publishesBefore = toolPubSub.publishes.length;
-    const midSend = await agyCall('conv-kb', 'send', {
+    const midSend = await agyCall('conv-kq', 'send', {
       to: `${peer.address}/alpha`,
       body: 'sent while sidecar down',
     });
@@ -393,7 +393,7 @@ test('one puller and one hint across a sidecar restart (tool server takes and gi
     await sleep(150);
     assert.equal(send.calls.length, 1, 'no second wake for N1 after sidecar restart');
     assert.equal(
-      preInvocationFor({ input: preInvocationInput({ conversationId: 'conv-kb', invocationNum: 0 }), env: {}, home: agy.home }),
+      preInvocationFor({ input: preInvocationInput({ conversationId: 'conv-kq', invocationNum: 0 }), env: {}, home: agy.home }),
       '{}',
       'no second PreInvocation hint for N1 after sidecar restart',
     );
@@ -401,17 +401,17 @@ test('one puller and one hint across a sidecar restart (tool server takes and gi
     // 6) A brand-new notice N2, for information, arrives -> pulled by sidecar 2, woken ONCE (count 2).
     const send2 = await peerClient.call('send', {
       from: 'alpha',
-      to: `${agy.address}/kb`,
+      to: `${agy.address}/kq`,
       body: 'notice-2 for information after restart',
       fyi: true,
       reply_to: replyToPeer,
     });
     assert.equal(send2.isError, false, send2.content[0].text);
-    await waitFor(() => send.calls.length >= 2, { timeoutMs: 15_000, what: 'sidecar 2 wakes conv-kb for N2' });
-    assert.ok(send.calls[1][1].startsWith(unreadLine(2, 'kb')), send.calls[1][1]);
-    assert.equal(listUnread(checkAgy, { chat: 'conv-kb' }).length, 2, 'a wake reads nothing');
+    await waitFor(() => send.calls.length >= 2, { timeoutMs: 15_000, what: 'sidecar 2 wakes conv-kq for N2' });
+    assert.ok(send.calls[1][1].startsWith(unreadLine(2, 'kq')), send.calls[1][1]);
+    assert.equal(listUnread(checkAgy, { chat: 'conv-kq' }).length, 2, 'a wake reads nothing');
     assert.equal(
-      preInvocationFor({ input: preInvocationInput({ conversationId: 'conv-kb', invocationNum: 0 }), env: {}, home: agy.home }),
+      preInvocationFor({ input: preInvocationInput({ conversationId: 'conv-kq', invocationNum: 0 }), env: {}, home: agy.home }),
       '{}',
       'N2 already claimed by wake, no duplicate hint',
     );
@@ -419,23 +419,23 @@ test('one puller and one hint across a sidecar restart (tool server takes and gi
     // 7) A brand-new notice N3 arrives -> pulled by sidecar 2, woken ONCE (count 3).
     const send3 = await peerClient.call('send', {
       from: 'alpha',
-      to: `${agy.address}/kb`,
+      to: `${agy.address}/kq`,
       body: 'notice-3 after restart',
       reply_to: replyToPeer,
     });
     assert.equal(send3.isError, false, send3.content[0].text);
-    await waitFor(() => send.calls.length >= 3, { timeoutMs: 15_000, what: 'sidecar 2 wakes conv-kb for N3' });
+    await waitFor(() => send.calls.length >= 3, { timeoutMs: 15_000, what: 'sidecar 2 wakes conv-kq for N3' });
     assert.equal(send.calls.length, 3);
-    assert.ok(send.calls[2][1].startsWith(unreadLine(3, 'kb')), send.calls[2][1]);
+    assert.ok(send.calls[2][1].startsWith(unreadLine(3, 'kq')), send.calls[2][1]);
     assert.equal(
-      preInvocationFor({ input: preInvocationInput({ conversationId: 'conv-kb', invocationNum: 0 }), env: {}, home: agy.home }),
+      preInvocationFor({ input: preInvocationInput({ conversationId: 'conv-kq', invocationNum: 0 }), env: {}, home: agy.home }),
       '{}',
       'N3 already claimed by wake, no duplicate hint',
     );
 
     // 8) While Sidecar 2 holds the lease, tool server `send` delegates to Sidecar 2 without stealing the lease.
     const toolPublishesWhileSc2 = toolPubSub.publishes.length;
-    const sendWhileSc2 = await agyCall('conv-kb', 'send', {
+    const sendWhileSc2 = await agyCall('conv-kq', 'send', {
       to: `${peer.address}/alpha`,
       body: 'sent while sidecar 2 holds lease',
     });
@@ -444,7 +444,7 @@ test('one puller and one hint across a sidecar restart (tool server takes and gi
     assert.equal(sc2.mailroom.state, 'active', 'sidecar 2 kept its lease');
 
     // 9) Read all 3 notices in inbox, and verify tool server NEVER pulled across the whole test.
-    const inboxOut = await agyText('conv-kb', 'inbox', {});
+    const inboxOut = await agyText('conv-kq', 'inbox', {});
     for (const body of ['notice-1 before restart', 'notice-2 for information after restart', 'notice-3 after restart']) {
       assert.ok(inboxOut.includes(body), `inbox contains "${body}": ${inboxOut}`);
     }

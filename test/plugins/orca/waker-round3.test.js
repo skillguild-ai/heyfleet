@@ -26,13 +26,13 @@ import { wrapNotice } from '../../../core/tools.js';
 import { listUnread, attemptCount } from '../../../core/notices.js';
 import { scratch } from '../../core/helpers/procs.js';
 import { T0, MINUTE } from '../../core/helpers/messages.js';
-import { KB_ID, HELPER_ID, OPS_ID, orcaStore, holdHome, announcedRows, messageState } from './helpers.js';
+import { KQ_ID, HELPER_ID, OPS_ID, orcaStore, holdHome, announcedRows, messageState } from './helpers.js';
 
 const NOW = T0 + 5 * MINUTE;
 const TRIAGE_ID = '0b5e8c1a-5555-4aaa-8bbb-00000000000e';
 const MAIN_ID = '0b5e8c1a-6666-4aaa-8bbb-00000000000f';
 const orcaBot = (name, id) => ({ name, id, path: `/Users/someone/.orca/bots/${name}` });
-const KB = orcaBot('kb', KB_ID);
+const KQ = orcaBot('kq', KQ_ID);
 const HELPER = orcaBot('shop-helper', HELPER_ID);
 const OPS = orcaBot('ops', OPS_ID);
 const TRIAGE = orcaBot('triage', TRIAGE_ID);
@@ -65,7 +65,7 @@ function world(t, bots) {
 // change, no claim at triage takes n2, and by the next round at the latest n2
 // is mailed to ops, once, whatever order the chats are visited in.
 test('fallback as a function that changes between two claims of one round: the next claim no longer routes the second notice to the old fallback, and it reaches the new fallback\'s Orca Home Chat by the next round', async (t) => {
-  const w = world(t, [KB, TRIAGE, OPS]);
+  const w = world(t, [KQ, TRIAGE, OPS]);
   const [n1, n2] = await w.ctx.seed([
     { n: 1, toBot: 'kx', wake: true, body: 'for kx' },
     { n: 2, toBot: 'ky', wake: true, body: 'for ky' },
@@ -95,7 +95,7 @@ test('fallback as a function that changes between two claims of one round: the n
 });
 
 test('fallback as a function that changes between rounds: the next round\'s notice goes to the new fallback', async (t) => {
-  const w = world(t, [KB, TRIAGE, OPS]);
+  const w = world(t, [KQ, TRIAGE, OPS]);
   let value = 'triage';
   const fallback = () => value;
   const [n1] = await w.ctx.seed([{ n: 1, toBot: 'kx', wake: true }]);
@@ -110,7 +110,7 @@ test('fallback as a function that changes between rounds: the next round\'s noti
 });
 
 test('fallback ops as a string: a notice for an unknown name goes to ops\'s Home Chat, not to main\'s or another Orca bot\'s', async (t) => {
-  const w = world(t, [KB, OPS, MAIN, HELPER]);
+  const w = world(t, [KQ, OPS, MAIN, HELPER]);
   const [n1] = await w.ctx.seed([{ n: 1, toBot: 'kx', wake: true }]);
   const result = await w.wake(w.deliver(), { fallback: 'ops' });
   assert.deepEqual(w.calls.map((c) => c.botId), [OPS_ID]);
@@ -120,7 +120,7 @@ test('fallback ops as a string: a notice for an unknown name goes to ops\'s Home
 // ------------------------------------------------------------ no value: main
 
 test('no fallback given: a notice for a name nobody holds goes to the Orca bot main\'s Home Chat', async (t) => {
-  const w = world(t, [KB, HELPER, MAIN]);
+  const w = world(t, [KQ, HELPER, MAIN]);
   const [n1] = await w.ctx.seed([{ n: 1, toBot: 'kx', wake: true, body: 'for kx' }]);
   const texts = w.textsAt('main');
   const result = await w.wake(w.deliver());
@@ -130,7 +130,7 @@ test('no fallback given: a notice for a name nobody holds goes to the Orca bot m
 });
 
 test('no fallback given and no Orca bot main: the notice stays unread, mailed to no one (not to shop-helper)', async (t) => {
-  const w = world(t, [KB, HELPER]);
+  const w = world(t, [KQ, HELPER]);
   const [n1] = await w.ctx.seed([{ n: 1, toBot: 'kx', wake: true }]);
   for (let i = 0; i < 2; i++) await w.wake(w.deliver(), { now: NOW + i * 1000 });
   assert.deepEqual(w.calls, [], 'no mail');

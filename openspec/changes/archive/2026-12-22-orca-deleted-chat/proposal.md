@@ -1,6 +1,6 @@
 ## Why
 
-A notice to a named chat of an Orca bot, such as `kb/review`, whose chat was deleted in Orca is seen by nobody. Orca refuses the mail, and the notice stays unread "for the bot's inbox action". But the row of the deleted chat keeps the name, so the routing still picks that chat, and only that chat could read the notice. It waits there until it expires.
+A notice to a named chat of an Orca bot, such as `kq/review`, whose chat was deleted in Orca is seen by nobody. Orca refuses the mail, and the notice stays unread "for the bot's inbox action". But the row of the deleted chat keeps the name, so the routing still picks that chat, and only that chat could read the notice. It waits there until it expires.
 
 ## What Changes
 

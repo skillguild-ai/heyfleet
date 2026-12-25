@@ -17,7 +17,7 @@
 // the clock says "400 ms before expiry" while the marker is missing and "400
 // ms after expiry" once it exists. Each call starts while the lock is held
 // (checked: no marker). Only a chat with an identity gets a hint,
-// so chat-1 holds kb/home (core setChat, as whoami leaves it).
+// so chat-1 holds kq/home (core setChat, as whoami leaves it).
 
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
@@ -30,17 +30,17 @@ import { EXPIRES, holdWriteLock, markerClock, world } from './lock.js';
 
 test('hintFor with no now, without a lock: the clock says current, so it hints', async (t) => {
   const w = world(t);
-  await setIdentity(w.ctx.store, 'chat-1', 'kb');
-  await w.ctx.seed([{ n: 1, toBot: 'kb', expires: EXPIRES }]);
+  await setIdentity(w.ctx.store, 'chat-1', 'kq');
+  await w.ctx.seed([{ n: 1, toBot: 'kq', expires: EXPIRES }]);
   const { clock } = markerClock(w.marker);
   const out = hintFor({ input: hookInput({ session: 'chat-1', transcriptPath: w.desktop }), env: {}, home: w.home, clock });
-  assert.deepEqual(JSON.parse(out), hintObject('heyfleet: 1 unread for kb'));
+  assert.deepEqual(JSON.parse(out), hintObject('heyfleet: 1 unread for kq'));
 });
 
 test('hintFor with no now, started while another process holds the write lock past expiry: no hint, nothing claimed', { timeout: 30_000 }, async (t) => {
   const w = world(t);
-  await setIdentity(w.ctx.store, 'chat-1', 'kb');
-  await w.ctx.seed([{ n: 1, toBot: 'kb', expires: EXPIRES }]);
+  await setIdentity(w.ctx.store, 'chat-1', 'kq');
+  await w.ctx.seed([{ n: 1, toBot: 'kq', expires: EXPIRES }]);
   const { clock } = markerClock(w.marker);
   const holder = await holdWriteLock(t, w.ctx.file, w.marker);
   assert.equal(fs.existsSync(w.marker), false, 'set-up: the lock is still held as the call starts');
@@ -50,5 +50,5 @@ test('hintFor with no now, started while another process holds the write lock pa
 
   // Nothing was claimed in chat-1: at a time before expiry it is hinted there.
   const later = hintFor({ input: hookInput({ session: 'chat-1', transcriptPath: w.desktop }), env: {}, home: w.home, now: EXPIRES - 1000 });
-  assert.deepEqual(JSON.parse(later), hintObject('heyfleet: 1 unread for kb'));
+  assert.deepEqual(JSON.parse(later), hintObject('heyfleet: 1 unread for kq'));
 });

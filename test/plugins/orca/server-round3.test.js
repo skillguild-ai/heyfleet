@@ -6,8 +6,8 @@
 //   main); inbox reads the notices routed to the fallback's home when
 //   this chat holds it. whoami takes { name, bot, chat }, bot an alias of
 //   name: both given and different -> refused, sets nothing, isError
-//   ("not set: conflicting name arguments; give only name"); name kb alone,
-//   bot kb alone or both kb -> as before with bot kb. The rules of identity
+//   ("not set: conflicting name arguments; give only name"); name kq alone,
+//   bot kq alone or both kq -> as before with bot kq. The rules of identity
 //   in Orca stay. Words: the fixed parts of the server's own answers say name, not
 //   bot; "Orca bot" is allowed for Orca's own bots.
 // Spec: docs/design.md "Names, the fallback and the first question".
@@ -29,7 +29,7 @@ import { scratch } from '../../core/helpers/procs.js';
 import { MINUTE } from '../../core/helpers/messages.js';
 import { mcpStreams, mcpClient } from '../../core/helpers/mcp-client.js';
 import {
-  KB_ID, OPS_ID, HELPER_ID, HOME_S, OWN_S, OWN2_S,
+  KQ_ID, OPS_ID, HELPER_ID, HOME_S, OWN_S, OWN2_S,
   makeBotFolder, psOf, chatsOf, botHome, ownChat, fakeOrca, orcaStore, holdHome, messageState, within, orcaDir,
 } from './helpers.js';
 
@@ -42,7 +42,7 @@ const MAIN_S = 'c0ffee00-0000-4000-8000-000000000013'; // main's Home Chat
 const HELPER_S = 'c0ffee00-0000-4000-8000-000000000014'; // shop-helper's Home Chat
 
 const ORCA_BOTS = {
-  kb: { id: KB_ID, home: HOME_S, own: [OWN_S, OWN2_S] },
+  kq: { id: KQ_ID, home: HOME_S, own: [OWN_S, OWN2_S] },
   ops: { id: OPS_ID, home: OPS_S, own: [] },
   triage: { id: TRIAGE_ID, home: TRIAGE_S, own: [] },
   main: { id: MAIN_ID, home: MAIN_S, own: [] },
@@ -99,7 +99,7 @@ const textOf = (result) => result.content.map((c) => c.text).join('');
 // ------------------------------------------------------------ the fallback key, through inbox
 
 test('config.json with fallback triage: the notice for a name nobody holds is read from triage\'s Home Chat, not from ops\'s', { timeout: 30_000 }, async (t) => {
-  const w = await world(t, { bots: ['kb', 'triage', 'ops'], config: { fallback: 'triage' }, seed: [{ n: 1, toBot: 'kx', body: 'for nobody yet' }] });
+  const w = await world(t, { bots: ['kq', 'triage', 'ops'], config: { fallback: 'triage' }, seed: [{ n: 1, toBot: 'kx', body: 'for nobody yet' }] });
   const ops = await w.serve(OPS_S);
   const triage = await w.serve(TRIAGE_S);
   const opsRead = await ops.text('inbox', {});
@@ -111,7 +111,7 @@ test('config.json with fallback triage: the notice for a name nobody holds is re
 });
 
 test('the fallback is read from config.json at each call: changed from triage to ops while the server runs, the next inbox of ops\'s Home Chat gets the notice', { timeout: 30_000 }, async (t) => {
-  const w = await world(t, { bots: ['kb', 'triage', 'ops'], config: { fallback: 'triage' }, seed: [{ n: 1, toBot: 'kx', body: 'moved to ops' }] });
+  const w = await world(t, { bots: ['kq', 'triage', 'ops'], config: { fallback: 'triage' }, seed: [{ n: 1, toBot: 'kx', body: 'moved to ops' }] });
   const ops = await w.serve(OPS_S);
   assert.ok(!(await ops.text('inbox', {})).includes('moved to ops'), 'set-up: with fallback triage, ops does not get it');
   w.setConfig({ fallback: 'ops' });
@@ -122,7 +122,7 @@ test('the fallback is read from config.json at each call: changed from triage to
 // ------------------------------------------------------------ no value: main
 
 test('config.json with no fallback: the notice for a name nobody holds is read from main\'s Home Chat, not from shop-helper\'s', { timeout: 30_000 }, async (t) => {
-  const w = await world(t, { bots: ['kb', 'main', 'shop-helper'], config: { fallback: undefined }, seed: [{ n: 1, toBot: 'kx', body: 'for the fallback main' }] });
+  const w = await world(t, { bots: ['kq', 'main', 'shop-helper'], config: { fallback: undefined }, seed: [{ n: 1, toBot: 'kx', body: 'for the fallback main' }] });
   const helper = await w.serve(HELPER_S);
   assert.ok(!(await helper.text('inbox', {})).includes('for the fallback main'), 'shop-helper is no fallback by default');
   const main = await w.serve(MAIN_S);
@@ -132,53 +132,53 @@ test('config.json with no fallback: the notice for a name nobody holds is read f
 });
 
 test('no fallback value and no Orca bot main: the notice stays unread', { timeout: 30_000 }, async (t) => {
-  const w = await world(t, { bots: ['kb', 'shop-helper'], seed: [{ n: 1, toBot: 'kx', body: 'nobody gets this' }] });
+  const w = await world(t, { bots: ['kq', 'shop-helper'], seed: [{ n: 1, toBot: 'kx', body: 'nobody gets this' }] });
   const helper = await w.serve(HELPER_S);
-  const kb = await w.serve(HOME_S);
+  const kq = await w.serve(HOME_S);
   assert.ok(!(await helper.text('inbox', {})).includes('nobody gets this'));
-  assert.ok(!(await kb.text('inbox', {})).includes('nobody gets this'));
+  assert.ok(!(await kq.text('inbox', {})).includes('nobody gets this'));
   assert.equal(messageState(w.store, w.made[0].id), 'unread');
 });
 
 // ------------------------------------------------------------ whoami name
 
-test('whoami with name in the Home Chat: name kb alone and name kb with bot kb are taken as bot kb was; name kb with bot qa is refused', { timeout: 30_000 }, async (t) => {
-  const w = await world(t, { bots: ['kb', 'ops'] });
+test('whoami with name in the Home Chat: name kq alone and name kq with bot kq are taken as bot kq was; name kq with bot qa is refused', { timeout: 30_000 }, async (t) => {
+  const w = await world(t, { bots: ['kq', 'ops'] });
   const home = await w.serve(HOME_S);
-  for (const args of [{ name: 'kb' }, { name: 'kb', bot: 'kb' }, { bot: 'kb' }]) {
+  for (const args of [{ name: 'kq' }, { name: 'kq', bot: 'kq' }, { bot: 'kq' }]) {
     const r = await home.call('whoami', args);
     assert.notEqual(r.isError, true, `${JSON.stringify(args)}: ${textOf(r)}`);
-    assert.ok(textOf(r).includes(`${ADDRESS}/kb/home`), `${JSON.stringify(args)}: ${textOf(r)}`);
+    assert.ok(textOf(r).includes(`${ADDRESS}/kq/home`), `${JSON.stringify(args)}: ${textOf(r)}`);
   }
-  const conflict = await home.call('whoami', { name: 'kb', bot: 'qa' });
+  const conflict = await home.call('whoami', { name: 'kq', bot: 'qa' });
   assert.equal(conflict.isError, true, textOf(conflict));
   assert.match(textOf(conflict), /conflicting name/);
   assert.equal(chatIdentity(w.store, HOME_S), null, 'no row under the Home Chat\'s id');
-  assert.deepEqual(chatIdentity(w.store, 'orca-home:kb'), { bot: 'kb', name: 'home' });
+  assert.deepEqual(chatIdentity(w.store, 'orca-home:kq'), { bot: 'kq', name: 'home' });
   const other = await home.call('whoami', { name: 'ops' });
   assert.equal(other.isError, true, `another Orca bot's name is refused: ${textOf(other)}`);
 });
 
-test('whoami with name in another own chat: name kb with chat review sets kb/review; name and bot different is refused and sets nothing; the same is taken', { timeout: 30_000 }, async (t) => {
-  const w = await world(t, { bots: ['kb', 'ops'] });
+test('whoami with name in another own chat: name kq with chat review sets kq/review; name and bot different is refused and sets nothing; the same is taken', { timeout: 30_000 }, async (t) => {
+  const w = await world(t, { bots: ['kq', 'ops'] });
   const first = await w.serve(OWN_S);
   const second = await w.serve(OWN2_S);
 
-  const refused = await second.call('whoami', { name: 'kb', bot: 'qa', chat: 'review' });
+  const refused = await second.call('whoami', { name: 'kq', bot: 'qa', chat: 'review' });
   assert.equal(refused.isError, true, textOf(refused));
   assert.match(textOf(refused), /conflicting name/);
   assert.equal(chatIdentity(w.store, OWN2_S), null, 'sets nothing');
 
-  const set = await first.call('whoami', { name: 'kb', chat: 'review' });
+  const set = await first.call('whoami', { name: 'kq', chat: 'review' });
   assert.notEqual(set.isError, true, textOf(set));
-  assert.ok(textOf(set).includes(`${ADDRESS}/kb/review`), textOf(set));
-  assert.deepEqual(chatIdentity(w.store, OWN_S), { bot: 'kb', name: 'review' });
+  assert.ok(textOf(set).includes(`${ADDRESS}/kq/review`), textOf(set));
+  assert.deepEqual(chatIdentity(w.store, OWN_S), { bot: 'kq', name: 'review' });
 
-  const same = await second.call('whoami', { name: 'kb', bot: 'kb', chat: 'triage-notes' });
+  const same = await second.call('whoami', { name: 'kq', bot: 'kq', chat: 'triage-notes' });
   assert.notEqual(same.isError, true, textOf(same));
-  assert.deepEqual(chatIdentity(w.store, OWN2_S), { bot: 'kb', name: 'triage-notes' });
+  assert.deepEqual(chatIdentity(w.store, OWN2_S), { bot: 'kq', name: 'triage-notes' });
 
-  const home = await first.call('whoami', { name: 'kb', chat: 'home' });
+  const home = await first.call('whoami', { name: 'kq', chat: 'home' });
   assert.equal(home.isError, true, `home stays with the Home Chat: ${textOf(home)}`);
 });
 
@@ -191,14 +191,14 @@ function assertWords(text, what) {
 }
 
 test('the Orca server\'s whoami refusals say name, never bot (but as Orca bot)', { timeout: 30_000 }, async (t) => {
-  const w = await world(t, { bots: ['kb', 'ops'], config: { fallback: 'ops' } });
+  const w = await world(t, { bots: ['kq', 'ops'], config: { fallback: 'ops' } });
   const home = await w.serve(HOME_S);
   const own = await w.serve(OWN_S);
   const cases = [
     ['another name in the Home Chat', home, { name: 'ops' }],
-    ['home in a second chat', own, { name: 'kb', chat: 'home' }],
-    ['no chat name in a second chat', own, { name: 'kb' }],
-    ['a second set in the Home Chat', home, { name: 'kb', chat: 'review' }],
+    ['home in a second chat', own, { name: 'kq', chat: 'home' }],
+    ['no chat name in a second chat', own, { name: 'kq' }],
+    ['a second set in the Home Chat', home, { name: 'kq', chat: 'review' }],
   ];
   for (const [what, client, args] of cases) {
     const r = await client.call('whoami', args);

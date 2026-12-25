@@ -26,12 +26,12 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { deliverMail } from '../../../plugins/orca/lib/deliver.js';
 import { scratch } from '../../core/helpers/procs.js';
-import { KB_ID, OWN_S, fakeOrcaBin, terminals, listTree } from './helpers.js';
+import { KQ_ID, OWN_S, fakeOrcaBin, terminals, listTree } from './helpers.js';
 
 const posixOnly = { skip: process.platform === 'win32' ? 'the fake orca is a shell script' : false, timeout: 30_000 };
 const TEXT = 'done, see PR #4';
 const OK = (id = 'msg-123') => JSON.stringify({ ok: true, result: { messageId: id } }) + '\n';
-const REFUSED = (code = 'runtime_error') => JSON.stringify({ ok: false, error: { code, message: 'kb has no chat' } }) + '\n';
+const REFUSED = (code = 'runtime_error') => JSON.stringify({ ok: false, error: { code, message: 'kq has no chat' } }) + '\n';
 const pick = (r) =>
   Object.fromEntries(['outcome', 'messageId', 'errorCode'].filter((k) => r?.[k] !== undefined).map((k) => [k, r[k]]));
 
@@ -40,14 +40,14 @@ function world(t, orcaOptions = {}, termOptions = {}) {
   // starts (no terminal id) writes in the folder that scratch removes.
   const term = terminals(t, termOptions);
   const s = scratch(t, 'orca-deliver2-');
-  const botFolder = path.join(s.dir, 'home', '.orca', 'bots', 'kb');
+  const botFolder = path.join(s.dir, 'home', '.orca', 'bots', 'kq');
   fs.mkdirSync(botFolder, { recursive: true });
   const dir = path.join(s.dir, 'mail');
   fs.mkdirSync(dir, { recursive: true });
   const fake = fakeOrcaBin(path.join(s.dir, 'fake-orca'), orcaOptions);
   const send = (opts = {}) =>
     deliverMail({
-      orcaBin: fake.bin, botId: KB_ID, chatId: null, text: TEXT, path: botFolder, dir,
+      orcaBin: fake.bin, botId: KQ_ID, chatId: null, text: TEXT, path: botFolder, dir,
       openTerminal: term.openTerminal, closeTerminal: term.closeTerminal, timeoutMs: 10_000, pollMs: 20, ...opts,
     });
   return { s, botFolder, dir, fake, term, send };
@@ -57,7 +57,7 @@ function world(t, orcaOptions = {}, termOptions = {}) {
 
 for (const [what, orcaOptions] of [
   ['a clean success', { stdout: OK('msg-late'), code: 0 }],
-  ['a clean refusal', { stdout: REFUSED('runtime_error'), stderr: 'error: kb has no chat\n', code: 1 }],
+  ['a clean refusal', { stdout: REFUSED('runtime_error'), stderr: 'error: kq has no chat\n', code: 1 }],
 ]) {
   test(`${what} that appears after timeoutMs, found by a poll that wakes after the deadline, is uncertain`, posixOnly, async (t) => {
     // The send ends at about 700 ms; the polls are at 500 and 1000 ms; the deadline is 560 ms.

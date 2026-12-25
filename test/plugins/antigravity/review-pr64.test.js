@@ -230,7 +230,7 @@ test('Antigravity tool server send drains only its own notice, leaves unrelated 
   // Sidecar is down: release seed lease and clear setup outbox rows so our seeded rows are exact.
   ctx.lease.release();
   ctx.store.db.prepare('DELETE FROM outbox').run();
-  setIdentity(ctx.store, 'conv-kb', 'kb');
+  setIdentity(ctx.store, 'conv-kq', 'kq');
 
   // Seed unrelated older pending rows: one `hello` and one older `notice`.
   const olderHelloId = enqueue(ctx.store, {
@@ -248,10 +248,10 @@ test('Antigravity tool server send drains only its own notice, leaves unrelated 
     payload: {
       messageId: hex(mid(0x55)),
       to: hex(B.id),
-      fromBot: 'kb',
+      fromBot: 'kq',
       toBot: 'alpha',
       toChat: '',
-      replyTo: `${agy.address}/kb/home`,
+      replyTo: `${agy.address}/kq/home`,
       wake: false,
       body: 'unrelated older pending notice',
       created: now - 5000,
@@ -282,7 +282,7 @@ test('Antigravity tool server send drains only its own notice, leaves unrelated 
     await client.initialize();
     const args = { to: `${ADDRESS.get(B)}/alpha`, body: 'caller own notice' };
     const decision = JSON.parse(
-      ticketFor({ input: lazyToolInput({ conversationId: 'conv-kb', toolName: 'send', args }), env: {}, home: agy.home }),
+      ticketFor({ input: lazyToolInput({ conversationId: 'conv-kq', toolName: 'send', args }), env: {}, home: agy.home }),
     );
     const res = await client.call('send', decision.overwrite.Arguments);
     const text = res.content.map((c) => c.text).join('');
@@ -320,7 +320,7 @@ test('Antigravity tool server releases lease by submitTimeoutMs on slow publish,
   const ctx = antigravityStoreFor(s, agy, { base: now });
   ctx.lease.release();
   ctx.store.db.prepare('DELETE FROM outbox').run();
-  setIdentity(ctx.store, 'conv-kb', 'kb');
+  setIdentity(ctx.store, 'conv-kq', 'kq');
 
   let releaseSlow;
   const slowGate = new Promise((resolve) => { releaseSlow = resolve; });
@@ -374,7 +374,7 @@ test('Antigravity tool server releases lease by submitTimeoutMs on slow publish,
     await client.initialize();
     const args = { to: `${ADDRESS.get(B)}/alpha`, body: 'slow publish notice' };
     const decision = JSON.parse(
-      ticketFor({ input: lazyToolInput({ conversationId: 'conv-kb', toolName: 'send', args }), env: {}, home: agy.home }),
+      ticketFor({ input: lazyToolInput({ conversationId: 'conv-kq', toolName: 'send', args }), env: {}, home: agy.home }),
     );
 
     const startedAt = Date.now();
@@ -427,8 +427,8 @@ test('takeover during await sendMessage prevents old holder from deleting claim 
   // Case A: another Lease takes over while sendMessage is pending, then sendMessage returns false.
   await t.test('takeover held by another lease during sendMessage', async (st) => {
     const w = wakeWorld(st);
-    w.take('conv-1', 'kb');
-    const [m1] = await w.ctx.seed([{ n: 1, toBot: 'kb', wake: true }]);
+    w.take('conv-1', 'kq');
+    const [m1] = await w.ctx.seed([{ n: 1, toBot: 'kq', wake: true }]);
 
     const otherStore = openStore(w.ctx.file);
     w.s.onCleanup(() => otherStore.close());
@@ -472,8 +472,8 @@ test('takeover during await sendMessage prevents old holder from deleting claim 
   // Case B: lease is taken over, released, and retaken by the SAME Lease object under a newer generation during sendMessage.
   await t.test('takeover and retake under newer generation during sendMessage', async (st) => {
     const w = wakeWorld(st);
-    w.take('conv-1', 'kb');
-    const [m1] = await w.ctx.seed([{ n: 1, toBot: 'kb', wake: true }]);
+    w.take('conv-1', 'kq');
+    const [m1] = await w.ctx.seed([{ n: 1, toBot: 'kq', wake: true }]);
 
     const otherStore = openStore(w.ctx.file);
     w.s.onCleanup(() => otherStore.close());
@@ -511,8 +511,8 @@ test('takeover during await sendMessage prevents old holder from deleting claim 
   // Contrast: with NO takeover, a definite false from sendMessage releases the claim and PreInvocation hints at next turn.
   await t.test('contrast: no takeover and sendMessage returns false releases claim', async (st) => {
     const w = wakeWorld(st);
-    w.take('conv-1', 'kb');
-    const [m1] = await w.ctx.seed([{ n: 1, toBot: 'kb', wake: true }]);
+    w.take('conv-1', 'kq');
+    const [m1] = await w.ctx.seed([{ n: 1, toBot: 'kq', wake: true }]);
 
     await wakeDue(w.ctx.store, {
       lease: w.ctx.lease,
@@ -529,7 +529,7 @@ test('takeover during await sendMessage prevents old holder from deleting claim 
     );
     assert.deepEqual(
       JSON.parse(preInvocationFor({ input: preInvocationInput({ conversationId: 'conv-1', invocationNum: 0 }), env: {}, home: w.home, now: NOW + 100 })),
-      hintEnvelope(unreadLine(1, 'kb')),
+      hintEnvelope(unreadLine(1, 'kq')),
     );
   });
 });
@@ -547,8 +547,8 @@ test('takeover during await checkChat (open, gone, error — held or retaken) co
     for (const retake of [false, true]) {
       await t.test(`checkChat=${label}, retake=${retake}`, async (st) => {
         const w = wakeWorld(st);
-        w.take('conv-1', 'kb');
-        const [m1] = await w.ctx.seed([{ n: 1, toBot: 'kb', wake: true }]);
+        w.take('conv-1', 'kq');
+        const [m1] = await w.ctx.seed([{ n: 1, toBot: 'kq', wake: true }]);
 
         const otherStore = openStore(w.ctx.file);
         w.s.onCleanup(() => otherStore.close());
@@ -607,8 +607,8 @@ test('real child stopped by SIGTERM (code: null, signal: SIGTERM, killed: false)
   // 1) Real child terminated by SIGTERM without timeout (killed: false) -> 'unknown', claim kept in wakeDue.
   await t.test('real child killed by SIGTERM (killed: false) -> unknown and claim stays', async (st) => {
     const w = wakeWorld(st);
-    w.take('conv-1', 'kb');
-    const [m1] = await w.ctx.seed([{ n: 1, toBot: 'kb', wake: true, body: 'SIGTERM-SECRET-BODY' }]);
+    w.take('conv-1', 'kq');
+    const [m1] = await w.ctx.seed([{ n: 1, toBot: 'kq', wake: true, body: 'SIGTERM-SECRET-BODY' }]);
 
     const sigtermExe = makeScript(w.s.dir, 'sigterm-exe', 'kill -TERM $$');
     const sender = agentapiSender({ exe: sigtermExe, timeoutMs: 10_000 });
@@ -621,7 +621,7 @@ test('real child stopped by SIGTERM (code: null, signal: SIGTERM, killed: false)
       now: NOW,
       log: () => {},
     });
-    assert.deepEqual(res, [{ name: 'kb', chat: 'conv-1', ok: false, unknown: true }]);
+    assert.deepEqual(res, [{ name: 'kq', chat: 'conv-1', ok: false, unknown: true }]);
     assert.equal(
       w.ctx.store.db.prepare('SELECT count(*) AS n FROM announced WHERE message_id = ? AND chat_id = ?').get(m1.id, 'conv-1').n,
       1,
@@ -642,8 +642,8 @@ test('real child stopped by SIGTERM (code: null, signal: SIGTERM, killed: false)
   // 2) Contrast: definite non-zero exit (code 1) returns false and releases fresh claim.
   await t.test('contrast: real child exiting with code 1 returns false and releases claim', async (st) => {
     const w = wakeWorld(st);
-    w.take('conv-1', 'kb');
-    const [m1] = await w.ctx.seed([{ n: 1, toBot: 'kb', wake: true }]);
+    w.take('conv-1', 'kq');
+    const [m1] = await w.ctx.seed([{ n: 1, toBot: 'kq', wake: true }]);
 
     const exit1Exe = makeScript(w.s.dir, 'exit1-exe', 'exit 1');
     const sender = agentapiSender({ exe: exit1Exe, timeoutMs: 10_000 });
@@ -656,7 +656,7 @@ test('real child stopped by SIGTERM (code: null, signal: SIGTERM, killed: false)
       now: NOW,
       log: () => {},
     });
-    assert.deepEqual(res, [{ name: 'kb', chat: 'conv-1', ok: false }]);
+    assert.deepEqual(res, [{ name: 'kq', chat: 'conv-1', ok: false }]);
     assert.equal(
       w.ctx.store.db.prepare('SELECT count(*) AS n FROM announced WHERE message_id = ? AND chat_id = ?').get(m1.id, 'conv-1').n,
       0,
@@ -664,15 +664,15 @@ test('real child stopped by SIGTERM (code: null, signal: SIGTERM, killed: false)
     );
     assert.deepEqual(
       JSON.parse(preInvocationFor({ input: preInvocationInput({ conversationId: 'conv-1', invocationNum: 0 }), env: {}, home: w.home, now: NOW + 100 })),
-      hintEnvelope(unreadLine(1, 'kb')),
+      hintEnvelope(unreadLine(1, 'kq')),
     );
   });
 
   // 3) Contrast: missing binary (ENOENT spawn failure) returns false and releases fresh claim.
   await t.test('contrast: missing binary (ENOENT) returns false and releases claim', async (st) => {
     const w = wakeWorld(st);
-    w.take('conv-1', 'kb');
-    const [m1] = await w.ctx.seed([{ n: 1, toBot: 'kb', wake: true }]);
+    w.take('conv-1', 'kq');
+    const [m1] = await w.ctx.seed([{ n: 1, toBot: 'kq', wake: true }]);
 
     const missingExe = path.join(w.s.dir, 'does-not-exist-agentapi');
     const sender = agentapiSender({ exe: missingExe, timeoutMs: 10_000 });
@@ -685,7 +685,7 @@ test('real child stopped by SIGTERM (code: null, signal: SIGTERM, killed: false)
       now: NOW,
       log: () => {},
     });
-    assert.deepEqual(res, [{ name: 'kb', chat: 'conv-1', ok: false }]);
+    assert.deepEqual(res, [{ name: 'kq', chat: 'conv-1', ok: false }]);
     assert.equal(
       w.ctx.store.db.prepare('SELECT count(*) AS n FROM announced WHERE message_id = ? AND chat_id = ?').get(m1.id, 'conv-1').n,
       0,
@@ -693,7 +693,7 @@ test('real child stopped by SIGTERM (code: null, signal: SIGTERM, killed: false)
     );
     assert.deepEqual(
       JSON.parse(preInvocationFor({ input: preInvocationInput({ conversationId: 'conv-1', invocationNum: 0 }), env: {}, home: w.home, now: NOW + 100 })),
-      hintEnvelope(unreadLine(1, 'kb')),
+      hintEnvelope(unreadLine(1, 'kq')),
     );
   });
 });
@@ -765,8 +765,8 @@ test('wakeDue with conversationChecker returning HTTP 200 {} skips sendMessage, 
   const { conversationChecker, wakeDue, CHANNEL } = await loadWaker();
   const { preInvocationFor } = await loadPreInvocation();
   const w = wakeWorld(t);
-  w.take('conv-1', 'kb');
-  const [m1] = await w.ctx.seed([{ n: 1, toBot: 'kb', wake: true, body: 'EMPTY-200-BODY' }]);
+  w.take('conv-1', 'kq');
+  const [m1] = await w.ctx.seed([{ n: 1, toBot: 'kq', wake: true, body: 'EMPTY-200-BODY' }]);
 
   let fetchCalls = 0;
   const checkChat = conversationChecker({
@@ -787,7 +787,7 @@ test('wakeDue with conversationChecker returning HTTP 200 {} skips sendMessage, 
     now: NOW,
     log: (...a) => logged.push(a),
   });
-  assert.deepEqual(res1, [{ name: 'kb', chat: 'conv-1', ok: false }]);
+  assert.deepEqual(res1, [{ name: 'kq', chat: 'conv-1', ok: false }]);
   assert.deepEqual(send.calls, [], 'sendMessage must NOT be called on HTTP 200 {}');
   assert.equal(attemptCount(w.ctx.store, { messageId: m1.id, chat: 'conv-1', channel: CHANNEL }), 1, 'attempt recorded');
   assert.equal(w.ctx.store.db.prepare('SELECT count(*) AS n FROM announced').get().n, 0, 'announced must NOT be claimed');
@@ -808,6 +808,6 @@ test('wakeDue with conversationChecker returning HTTP 200 {} skips sendMessage, 
   // PreInvocation at invocationNum 0 still delivers the next-turn hint.
   assert.deepEqual(
     JSON.parse(preInvocationFor({ input: preInvocationInput({ conversationId: 'conv-1', invocationNum: 0 }), env: {}, home: w.home, now: NOW + 2000 })),
-    hintEnvelope(unreadLine(1, 'kb')),
+    hintEnvelope(unreadLine(1, 'kq')),
   );
 });

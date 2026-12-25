@@ -240,16 +240,16 @@ test('Codex startCodexToolServer (default queue): stdin EOF stops and reaps in-f
 
   const base = Date.now() - MINUTE;
   const ctx = codexStore(s, b.home, { base });
-  await setCodexIdentity(ctx.store, 'chat-kb', 'kb');
+  await setCodexIdentity(ctx.store, 'chat-kq', 'kq');
   await setCodexIdentity(ctx.store, 'chat-ops', 'ops');
 
-  const secretWake = 'codex-exit-secret-wake-kb-103';
-  const secretPassive = 'codex-exit-secret-passive-kb-103';
+  const secretWake = 'codex-exit-secret-wake-kq-103';
+  const secretPassive = 'codex-exit-secret-passive-kq-103';
   const secretOps = 'codex-exit-secret-wake-ops-103';
   const [nWake, nPassive, nOps] = await ctx.seed(
     [
-      { n: 1, toBot: 'kb', wake: true, body: secretWake },
-      { n: 2, toBot: 'kb', wake: false, body: secretPassive },
+      { n: 1, toBot: 'kq', wake: true, body: secretWake },
+      { n: 2, toBot: 'kq', wake: false, body: secretPassive },
       { n: 3, toBot: 'ops', wake: true, body: secretOps },
     ],
     { now: base + 1000 },
@@ -303,21 +303,21 @@ test('Codex startCodexToolServer (default queue): stdin EOF stops and reaps in-f
       'stopped Codex child must not write its completion marker',
     );
     assert.deepEqual(
-      claimedIds(ctx.store, 'chat-kb'),
+      claimedIds(ctx.store, 'chat-kq'),
       [nWake.id, nPassive.id].sort(),
       'claims in announced must stay for both notices on uncertain exit',
     );
     assert.equal(
-      attemptCount(ctx.store, { messageId: nWake.id, chat: 'chat-kb', channel: 'queue' }),
+      attemptCount(ctx.store, { messageId: nWake.id, chat: 'chat-kq', channel: 'queue' }),
       1,
       'attempt count must stay 1',
     );
-    const hold = codexWakeHold(ctx.store, 'chat-kb');
-    assert.ok(hold && hold.chat === 'chat-kb', `wake hold for chat-kb must stay: ${JSON.stringify(hold)}`);
+    const hold = codexWakeHold(ctx.store, 'chat-kq');
+    assert.ok(hold && hold.chat === 'chat-kq', `wake hold for chat-kq must stay: ${JSON.stringify(hold)}`);
     assert.equal(noticeState(ctx.store, nWake.id), 'unread', 'the notice must stay unread');
     assert.equal(noticeState(ctx.store, nPassive.id), 'unread', 'the notice for information must stay unread');
     assert.equal(
-      claimAnnouncements(ctx.store, { chat: 'chat-kb' }).claimed,
+      claimAnnouncements(ctx.store, { chat: 'chat-kq' }).claimed,
       0,
       'claimed notices get no duplicate hint of their own',
     );
@@ -335,8 +335,8 @@ test('Codex startCodexToolServer (default queue): stdin EOF stops and reaps in-f
     assert.equal(noticeState(ctx.store, nOps.id), 'unread', 'second chat notice stays unread');
 
     assertOneInFlightLogLine(logs.lines, {
-      bot: 'kb',
-      chat: 'chat-kb',
+      bot: 'kq',
+      chat: 'chat-kq',
       secrets: [secretWake, secretPassive, secretOps],
     });
     assert.deepEqual(errors, [], 'no mailroom errors');
@@ -360,16 +360,16 @@ test('Copilot startCopilotToolServer (copilotSend surrogate): stdin EOF stops an
 
   const base = Date.now() - MINUTE;
   const ctx = copilotStore(s, b.home, { base });
-  await setCopilotIdentity(ctx.store, CHAT_1, 'kb');
+  await setCopilotIdentity(ctx.store, CHAT_1, 'kq');
   await setCopilotIdentity(ctx.store, CHAT_2, 'ops');
 
-  const secretWake = 'copilot-exit-secret-wake-kb-103';
-  const secretPassive = 'copilot-exit-secret-passive-kb-103';
+  const secretWake = 'copilot-exit-secret-wake-kq-103';
+  const secretPassive = 'copilot-exit-secret-passive-kq-103';
   const secretOps = 'copilot-exit-secret-wake-ops-103';
   const [nWake, nPassive, nOps] = await ctx.seed(
     [
-      { n: 1, toBot: 'kb', wake: true, body: secretWake },
-      { n: 2, toBot: 'kb', wake: false, body: secretPassive },
+      { n: 1, toBot: 'kq', wake: true, body: secretWake },
+      { n: 2, toBot: 'kq', wake: false, body: secretPassive },
       { n: 3, toBot: 'ops', wake: true, body: secretOps },
     ],
     { now: base + 1000 },
@@ -463,7 +463,7 @@ test('Copilot startCopilotToolServer (copilotSend surrogate): stdin EOF stops an
     assert.equal(noticeState(ctx.store, nOps.id), 'unread', 'second chat notice stays unread');
 
     assertOneInFlightLogLine(logs.lines, {
-      bot: 'kb',
+      bot: 'kq',
       chat: CHAT_1,
       secrets: [secretWake, secretPassive, secretOps],
     });
@@ -484,16 +484,16 @@ test('Codex startWaker.stop() with codexQueue: kills and reaps in-flight SIGTERM
   const home = path.join(s.dir, 'home');
   const base = Date.now() - MINUTE;
   const ctx = codexStore(s, home, { base });
-  await setCodexIdentity(ctx.store, 'chat-kb', 'kb');
+  await setCodexIdentity(ctx.store, 'chat-kq', 'kq');
   await setCodexIdentity(ctx.store, 'chat-ops', 'ops');
 
-  const secretWake = 'codex-waker-stop-secret-kb-103';
-  const secretPassive = 'codex-waker-stop-passive-kb-103';
+  const secretWake = 'codex-waker-stop-secret-kq-103';
+  const secretPassive = 'codex-waker-stop-passive-kq-103';
   const secretOps = 'codex-waker-stop-secret-ops-103';
   const [nWake, nPassive, nOps] = await ctx.seed(
     [
-      { n: 1, toBot: 'kb', wake: true, body: secretWake },
-      { n: 2, toBot: 'kb', wake: false, body: secretPassive },
+      { n: 1, toBot: 'kq', wake: true, body: secretWake },
+      { n: 2, toBot: 'kq', wake: false, body: secretPassive },
       { n: 3, toBot: 'ops', wake: true, body: secretOps },
     ],
     { now: base + 1000 },
@@ -536,17 +536,17 @@ test('Codex startWaker.stop() with codexQueue: kills and reaps in-flight SIGTERM
       'stopped Codex child must not write its marker',
     );
     assert.deepEqual(
-      claimedIds(ctx.store, 'chat-kb'),
+      claimedIds(ctx.store, 'chat-kq'),
       [nWake.id, nPassive.id].sort(),
       'claims stay when waker.stop() interrupts an in-flight wake',
     );
     assert.equal(
-      attemptCount(ctx.store, { messageId: nWake.id, chat: 'chat-kb', channel: 'queue' }),
+      attemptCount(ctx.store, { messageId: nWake.id, chat: 'chat-kq', channel: 'queue' }),
       1,
       'attempt count stays 1',
     );
-    const hold = codexWakeHold(ctx.store, 'chat-kb');
-    assert.ok(hold && hold.chat === 'chat-kb', `wake hold stays: ${JSON.stringify(hold)}`);
+    const hold = codexWakeHold(ctx.store, 'chat-kq');
+    assert.ok(hold && hold.chat === 'chat-kq', `wake hold stays: ${JSON.stringify(hold)}`);
     assert.equal(noticeState(ctx.store, nWake.id), 'unread', 'the notice stays unread');
     assert.equal(noticeState(ctx.store, nPassive.id), 'unread', 'the notice for information stays unread');
 
@@ -575,16 +575,16 @@ test('Copilot startWaker.stop() with copilotSend: kills and reaps in-flight SIGT
   const home = path.join(s.dir, 'home');
   const base = Date.now() - MINUTE;
   const ctx = copilotStore(s, home, { base });
-  await setCopilotIdentity(ctx.store, CHAT_1, 'kb');
+  await setCopilotIdentity(ctx.store, CHAT_1, 'kq');
   await setCopilotIdentity(ctx.store, CHAT_2, 'ops');
 
-  const secretWake = 'copilot-waker-stop-secret-kb-103';
-  const secretPassive = 'copilot-waker-stop-passive-kb-103';
+  const secretWake = 'copilot-waker-stop-secret-kq-103';
+  const secretPassive = 'copilot-waker-stop-passive-kq-103';
   const secretOps = 'copilot-waker-stop-secret-ops-103';
   const [nWake, nPassive, nOps] = await ctx.seed(
     [
-      { n: 1, toBot: 'kb', wake: true, body: secretWake },
-      { n: 2, toBot: 'kb', wake: false, body: secretPassive },
+      { n: 1, toBot: 'kq', wake: true, body: secretWake },
+      { n: 2, toBot: 'kq', wake: false, body: secretPassive },
       { n: 3, toBot: 'ops', wake: true, body: secretOps },
     ],
     { now: base + 1000 },
@@ -679,10 +679,10 @@ test('Contrast (Codex): with stdin kept open, a default-queue surrogate exiting 
 
   const base = Date.now() - MINUTE;
   const ctx = codexStore(s, b.home, { base });
-  await setCodexIdentity(ctx.store, 'chat-kb', 'kb');
+  await setCodexIdentity(ctx.store, 'chat-kq', 'kq');
 
   const secretBody = 'codex-contrast-secret-body-103';
-  const [nWake] = await ctx.seed([{ n: 1, toBot: 'kb', wake: true, body: secretBody }], { now: base + 1000 });
+  const [nWake] = await ctx.seed([{ n: 1, toBot: 'kq', wake: true, body: secretBody }], { now: base + 1000 });
   ctx.lease.release();
 
   const logs = logRecorder();
@@ -720,18 +720,18 @@ test('Contrast (Codex): with stdin kept open, a default-queue surrogate exiting 
 
     const launches = readLaunches(surrogate.launchesFile);
     assert.equal(launches.length, 1, 'surrogate ran once');
-    assert.deepEqual(launches[0].argv.slice(0, 4), ['queue', '--thread', 'chat-kb', '--message']);
-    assert.ok(launches[0].argv[4].startsWith(unreadLine(1, 'kb')), launches[0].argv[4]);
+    assert.deepEqual(launches[0].argv.slice(0, 4), ['queue', '--thread', 'chat-kq', '--message']);
+    assert.ok(launches[0].argv[4].startsWith(unreadLine(1, 'kq')), launches[0].argv[4]);
     assert.ok(!launches[0].argv[4].includes(secretBody), 'no notice text in wake message');
-    assert.deepEqual(claimedIds(ctx.store, 'chat-kb'), [nWake.id], 'claim kept after clean exit 0');
+    assert.deepEqual(claimedIds(ctx.store, 'chat-kq'), [nWake.id], 'claim kept after clean exit 0');
     assert.equal(
-      attemptCount(ctx.store, { messageId: nWake.id, chat: 'chat-kb', channel: 'queue' }),
+      attemptCount(ctx.store, { messageId: nWake.id, chat: 'chat-kq', channel: 'queue' }),
       1,
       'attempt count is 1',
     );
-    assert.ok(codexWakeHold(ctx.store, 'chat-kb'), 'wake hold kept after clean exit 0');
+    assert.ok(codexWakeHold(ctx.store, 'chat-kq'), 'wake hold kept after clean exit 0');
     assert.deepEqual(
-      listUnread(ctx.store, { chat: 'chat-kb' }).map((n) => n.messageId),
+      listUnread(ctx.store, { chat: 'chat-kq' }).map((n) => n.messageId),
       [nWake.id],
       'notice stays unread for inbox',
     );
@@ -754,10 +754,10 @@ test('Contrast (Copilot): with stdin kept open, a copilotSend surrogate exiting 
 
   const base = Date.now() - MINUTE;
   const ctx = copilotStore(s, b.home, { base });
-  await setCopilotIdentity(ctx.store, CHAT_1, 'kb');
+  await setCopilotIdentity(ctx.store, CHAT_1, 'kq');
 
   const secretBody = 'copilot-contrast-secret-body-103';
-  const [nWake] = await ctx.seed([{ n: 1, toBot: 'kb', wake: true, body: secretBody }], { now: base + 1000 });
+  const [nWake] = await ctx.seed([{ n: 1, toBot: 'kq', wake: true, body: secretBody }], { now: base + 1000 });
   ctx.lease.release();
 
   let settled = 0;
@@ -802,7 +802,7 @@ test('Contrast (Copilot): with stdin kept open, a copilotSend surrogate exiting 
     assert.equal(launches.length, 2, 'surrogate ran for one send, then for one read of the queue');
     assert.deepEqual(launches[1].argv, ['session', 'queue', CHAT_1, '--json']);
     assert.deepEqual(launches[0].argv.slice(0, 3), ['session', 'send', CHAT_1]);
-    assert.ok(launches[0].argv[3].startsWith(unreadLine(1, 'kb')), launches[0].argv[3]);
+    assert.ok(launches[0].argv[3].startsWith(unreadLine(1, 'kq')), launches[0].argv[3]);
     assert.ok(!launches[0].argv[3].includes(secretBody), 'no notice text in wake message');
     assert.deepEqual(claimedIds(ctx.store, CHAT_1), [nWake.id], 'claim kept after clean exit 0');
     assert.equal(
@@ -838,12 +838,12 @@ test("pre-aborted signal: codexQueue and copilotSend start no child (run not cal
 
     const aborted = new AbortController();
     aborted.abort();
-    const outcome = await sender('chat-1', 'heyfleet: 1 unread for kb', { signal: aborted.signal });
+    const outcome = await sender('chat-1', 'heyfleet: 1 unread for kq', { signal: aborted.signal });
     assert.equal(outcome, 'unknown', "already-aborted signal must resolve 'unknown'");
     assert.equal(runs.length, 0, 'already-aborted signal must not invoke run');
 
     const live = new AbortController();
-    const ok = await sender('chat-1', 'heyfleet: 1 unread for kb', { signal: live.signal });
+    const ok = await sender('chat-1', 'heyfleet: 1 unread for kq', { signal: live.signal });
     assert.equal(ok, true, 'unaborted signal must return true');
     assert.equal(runs.length, 1, 'unaborted signal must invoke run once');
   });
@@ -858,17 +858,17 @@ test("pre-aborted signal: codexQueue and copilotSend start no child (run not cal
 
     const aborted = new AbortController();
     aborted.abort();
-    const outcome = await sender('chat-1', 'heyfleet: 1 unread for kb', { signal: aborted.signal });
+    const outcome = await sender('chat-1', 'heyfleet: 1 unread for kq', { signal: aborted.signal });
     assert.equal(outcome, 'unknown', "already-aborted signal must resolve 'unknown'");
     assert.equal(runs.length, 0, 'already-aborted signal must not invoke run');
 
     const live = new AbortController();
-    const ok = await sender('chat-1', 'heyfleet: 1 unread for kb', { signal: live.signal });
+    const ok = await sender('chat-1', 'heyfleet: 1 unread for kq', { signal: live.signal });
     assert.equal(ok, true, 'unaborted signal must return true');
     assert.deepEqual(
       runs.map(([file, args]) => [file, args]),
       [
-        [APP_EXECUTABLE, ['session', 'send', 'chat-1', 'heyfleet: 1 unread for kb']],
+        [APP_EXECUTABLE, ['session', 'send', 'chat-1', 'heyfleet: 1 unread for kq']],
         [APP_EXECUTABLE, ['session', 'queue', 'chat-1', '--json']],
       ],
       'unaborted signal must invoke run once for the send, then once to read the queue',

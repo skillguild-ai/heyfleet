@@ -158,7 +158,7 @@ test('not set up: four tools listed, every call answers "not set up", nothing cr
 
     for (const [name, args] of [
       ['whoami', {}],
-      ['send', { from: 'kb', to: 'owner/mac-b/codex/kb', body: 'hi' }],
+      ['send', { from: 'kq', to: 'owner/mac-b/codex/kq', body: 'hi' }],
       ['inbox', {}],
       ['friends', { action: 'list' }],
     ]) {
@@ -248,10 +248,10 @@ test('Claude Code to Codex through the tools: whoami, add both ways, send, and t
     assert.ok(A.server.tools, 'A has its tools');
 
     // Each chat sets its identity with whoami; the chat comes from a ticket.
-    const setA = await A.client.text('whoami', { bot: 'kb-a', chat_ticket: await ticket(checkA, SESSION_A) });
-    assert.ok(setA.includes(`${a.address}/kb-a/home`) && setA.includes(a.code), setA);
-    const setB = await B.client.text('whoami', { bot: 'kb', chat_ticket: await ticket(checkB, SESSION_B) });
-    assert.ok(setB.includes(`${b.address}/kb/home`) && setB.includes(b.code), setB);
+    const setA = await A.client.text('whoami', { bot: 'kq-a', chat_ticket: await ticket(checkA, SESSION_A) });
+    assert.ok(setA.includes(`${a.address}/kq-a/home`) && setA.includes(a.code), setA);
+    const setB = await B.client.text('whoami', { bot: 'kq', chat_ticket: await ticket(checkB, SESSION_B) });
+    assert.ok(setB.includes(`${b.address}/kq/home`) && setB.includes(b.code), setB);
 
     // Each mailroom publishes its card; each reads the other's from the directory.
     await waitFor(() => getCard(checkA, { code: b.code }) !== null, { timeoutMs: 30_000, what: "B's card on A" });
@@ -282,7 +282,7 @@ test('Claude Code to Codex through the tools: whoami, add both ways, send, and t
     assert.equal(await B.client.text('friends', {}), `${a.address} — friend — ${a.code} — account ${a.account}`);
 
     const sendTicket = await ticket(checkA, SESSION_A);
-    const sent = await A.client.call('send', { to: `${b.address}/kb`, body: 'tests pass, see PR #4', chat_ticket: sendTicket });
+    const sent = await A.client.call('send', { to: `${b.address}/kq`, body: 'tests pass, see PR #4', chat_ticket: sendTicket });
     assert.equal(sent.isError, false);
     const match = /^published; Codex tries to wake the receiving chat now, or after its running turn\. If it cannot be woken, the notice stays unread for that chat's next turn or inbox\nThis receiver has not reported reading a notice so far, so you are not told if nobody reads this one; silence says nothing\.\nid: ([0-9a-f]{32})$/.exec(sent.content[0].text);
     assert.ok(match, `published text: ${sent.content[0].text}`);
@@ -293,7 +293,7 @@ test('Claude Code to Codex through the tools: whoami, add both ways, send, and t
     assert.equal(notices.length, 1, 'one notice published');
     assert.deepEqual(notices[0].message.attributes, { v: '1', k: 'notice', to: b.id });
 
-    // The notice is stored on B; the chat holding kb/home reads it with its ticket.
+    // The notice is stored on B; the chat holding kq/home reads it with its ticket.
     await waitFor(() => checkB.db.prepare(`SELECT count(*) AS n FROM messages WHERE kind = 'notice'`).get().n === 1, {
       timeoutMs: 30_000,
       intervalMs: 100,
@@ -303,14 +303,14 @@ test('Claude Code to Codex through the tools: whoami, add both ways, send, and t
     // spec "Default reply-to": the reply-to is the sending chat's own bot and chat.
     assert.equal(
       text,
-      `[heyfleet notice — from ${a.address}/kb-a, reply to ${a.address}/kb-a/home, account ${a.account} (label only), sent ${sentAt(created)}]\n${WRAP}\ntests pass, see PR #4`,
+      `[heyfleet notice — from ${a.address}/kq-a, reply to ${a.address}/kq-a/home, account ${a.account} (label only), sent ${sentAt(created)}]\n${WRAP}\ntests pass, see PR #4`,
     );
     const stored = checkB.db.prepare('SELECT message_id, state FROM messages WHERE kind = ?').all('notice');
     assert.deepEqual(stored.map((r) => ({ ...r })), [{ message_id: messageId, state: 'read' }]);
     assert.ok(!(await B.client.text('inbox', { chat_ticket: await ticket(checkB, SESSION_B) })).includes('tests pass'), 'read once');
 
     // spec "For information": the same road with fyi, and the line in the receiver's inbox.
-    const info = await A.client.text('send', { to: `${b.address}/kb`, body: 'merged, all done', fyi: true, chat_ticket: await ticket(checkA, SESSION_A) });
+    const info = await A.client.text('send', { to: `${b.address}/kq`, body: 'merged, all done', fyi: true, chat_ticket: await ticket(checkA, SESSION_A) });
     assert.match(info, /^published; /);
     await waitFor(() => checkB.db.prepare(`SELECT count(*) AS n FROM messages WHERE kind = 'notice'`).get().n === 2, {
       timeoutMs: 30_000,
@@ -319,7 +319,7 @@ test('Claude Code to Codex through the tools: whoami, add both ways, send, and t
     });
     const infoLines = (await B.client.text('inbox', { chat_ticket: await ticket(checkB, SESSION_B) })).split('\n');
     assert.deepEqual(infoLines.slice(1), [FYI, WRAP, 'merged, all done']);
-    assert.ok(infoLines[0].startsWith(`[heyfleet notice — from ${a.address}/kb-a, `), infoLines[0]);
+    assert.ok(infoLines[0].startsWith(`[heyfleet notice — from ${a.address}/kq-a, `), infoLines[0]);
     assert.deepEqual(A.errors.concat(B.errors).map((e) => e.message), [], 'no mailroom errors');
 
     // spec identity-and-friends "Never published": no card, notice or outbox row carries a chat id or a ticket.
@@ -497,18 +497,18 @@ async function serve(t, h, { onCall } = {}) {
 const S1 = '3a1f5d9e-0c4b-4b7a-9e2d-0000000000s1';
 const S2 = '3a1f5d9e-0c4b-4b7a-9e2d-0000000000s2';
 
-test('a chat_ticket is redeemed: whoami with bot kb sets the chat it was issued for, and the same ticket does not work twice', { timeout: 30_000 }, async (t) => {
+test('a chat_ticket is redeemed: whoami with bot kq sets the chat it was issued for, and the same ticket does not work twice', { timeout: 30_000 }, async (t) => {
   const h = homeA(t);
   const { issueTicket, chatIdentity } = await chats();
   const { client } = await serve(t, h);
   const ticket = issueTicket(h.store, { chat: S1 });
-  const set = await client.text('whoami', { bot: 'kb', chat_ticket: ticket });
-  assert.ok(set.includes(`${h.address}/kb/home`), set);
-  assert.deepEqual(chatIdentity(h.store, S1), { bot: 'kb', name: 'home' });
+  const set = await client.text('whoami', { bot: 'kq', chat_ticket: ticket });
+  assert.ok(set.includes(`${h.address}/kq/home`), set);
+  assert.deepEqual(chatIdentity(h.store, S1), { bot: 'kq', name: 'home' });
   const again = await client.text('whoami', { chat_ticket: ticket });
   assert.match(again, /no name/, 'a used ticket counts as no identity');
   const fresh = await client.text('whoami', { chat_ticket: issueTicket(h.store, { chat: S1 }) });
-  assert.ok(fresh.includes(`${h.address}/kb/home`), fresh);
+  assert.ok(fresh.includes(`${h.address}/kq/home`), fresh);
 });
 
 for (const [what, extra] of [['a missing ticket', {}], ['a forged ticket', { chat_ticket: '0123456789abcdef0123456789abcdef' }], ['a ticket that is not a string', { chat_ticket: 12345 }]]) {
@@ -518,14 +518,14 @@ for (const [what, extra] of [['a missing ticket', {}], ['a forged ticket', { cha
     setChat(h.store, { chat: S2, bot: 'qa' });
     await seedNotices(h, [{ toBot: 'qa', body: 'for qa home' }]);
     const { client } = await serve(t, h);
-    const who = await client.text('whoami', { bot: 'kb', ...extra });
+    const who = await client.text('whoami', { bot: 'kq', ...extra });
     assert.match(who, /no identity/, who);
-    assert.deepEqual(routeChat(h.store, { bot: 'kb' }), { chat: null, via: null }, 'nobody holds kb/home');
+    assert.deepEqual(routeChat(h.store, { bot: 'kq' }), { chat: null, via: null }, 'nobody holds kq/home');
     const inbox = await client.text('inbox', { bot: 'qa', chat: 'home', ...extra });
     assert.match(inbox, /no name/, inbox);
     assert.ok(!inbox.includes('for qa home'), 'the notice is not shown');
     assert.equal(h.store.db.prepare(`SELECT state FROM messages WHERE kind = 'notice'`).get().state, 'unread');
-    const sent = await client.text('send', { from: 'kb', to: 'owner/mac-b/codex/kb', body: 'hi', ...extra });
+    const sent = await client.text('send', { from: 'kq', to: 'owner/mac-b/codex/kq', body: 'hi', ...extra });
     assert.equal(sent, 'not sent: this chat has no name, so a send needs reply_to, an address that a chat holds');
   });
 }
@@ -533,22 +533,22 @@ for (const [what, extra] of [['a missing ticket', {}], ['a forged ticket', { cha
 test('two chats at once: each call gets its own identity from its own ticket', { timeout: 30_000 }, async (t) => {
   const h = homeA(t);
   const { issueTicket, chatIdentity } = await chats();
-  await seedNotices(h, [{ toBot: 'kb', body: 'for kb' }, { toBot: 'qa', toChat: 'review', body: 'for qa review' }]);
+  await seedNotices(h, [{ toBot: 'kq', body: 'for kq' }, { toBot: 'qa', toChat: 'review', body: 'for qa review' }]);
   const { client } = await serve(t, h);
   const [one, two] = await Promise.all([
-    client.text('whoami', { bot: 'kb', chat_ticket: issueTicket(h.store, { chat: S1 }) }),
+    client.text('whoami', { bot: 'kq', chat_ticket: issueTicket(h.store, { chat: S1 }) }),
     client.text('whoami', { bot: 'qa', chat: 'review', chat_ticket: issueTicket(h.store, { chat: S2 }) }),
   ]);
-  assert.ok(one.includes(`${h.address}/kb/home`), one);
+  assert.ok(one.includes(`${h.address}/kq/home`), one);
   assert.ok(two.includes(`${h.address}/qa/review`), two);
-  assert.deepEqual(chatIdentity(h.store, S1), { bot: 'kb', name: 'home' });
+  assert.deepEqual(chatIdentity(h.store, S1), { bot: 'kq', name: 'home' });
   assert.deepEqual(chatIdentity(h.store, S2), { bot: 'qa', name: 'review' });
   const [in1, in2] = await Promise.all([
     client.text('inbox', { chat_ticket: issueTicket(h.store, { chat: S1 }) }),
     client.text('inbox', { chat_ticket: issueTicket(h.store, { chat: S2 }) }),
   ]);
-  assert.ok(in1.includes('for kb') && !in1.includes('for qa review'), in1);
-  assert.ok(in2.includes('for qa review') && !in2.includes('\nfor kb'), in2);
+  assert.ok(in1.includes('for kq') && !in1.includes('for qa review'), in1);
+  assert.ok(in2.includes('for qa review') && !in2.includes('\nfor kq'), in2);
 });
 
 test('onCall gets the tool, the calling chat (or null) and the result after each call', { timeout: 30_000 }, async (t) => {
@@ -556,7 +556,7 @@ test('onCall gets the tool, the calling chat (or null) and the result after each
   const { issueTicket } = await chats();
   const calls = [];
   const { client } = await serve(t, h, { onCall: (c) => calls.push(c) });
-  await client.text('whoami', { bot: 'kb', chat_ticket: issueTicket(h.store, { chat: S1 }) });
+  await client.text('whoami', { bot: 'kq', chat_ticket: issueTicket(h.store, { chat: S1 }) });
   await client.text('inbox', { chat_ticket: issueTicket(h.store, { chat: S1 }) });
   await client.text('inbox', {});
   await client.text('friends', { action: 'list' });
@@ -594,13 +594,13 @@ test('a move of a pair is one line in ~/.heyfleet/<harness>/chats.log', { timeou
   const { issueTicket } = await chats();
   const { client } = await serve(t, h);
   const file = path.join(h.dir, 'chats.log');
-  await client.text('whoami', { bot: 'kb', chat_ticket: issueTicket(h.store, { chat: S1 }) });
+  await client.text('whoami', { bot: 'kq', chat_ticket: issueTicket(h.store, { chat: S1 }) });
   const before = fs.existsSync(file) ? fs.readFileSync(file, 'utf8').split('\n').filter((l) => l.trim() !== '') : [];
   assert.deepEqual(before, [], 'a first set is no move');
-  await client.text('whoami', { bot: 'kb', chat_ticket: issueTicket(h.store, { chat: S2 }) });
+  await client.text('whoami', { bot: 'kq', chat_ticket: issueTicket(h.store, { chat: S2 }) });
   const lines = fs.readFileSync(file, 'utf8').split('\n').filter((l) => l.trim() !== '');
   assert.equal(lines.length, 1, `one line: ${JSON.stringify(lines)}`);
-  for (const part of ['kb', S1, S2]) assert.ok(lines[0].includes(part), `the line names ${part}: ${lines[0]}`);
+  for (const part of ['kq', S1, S2]) assert.ok(lines[0].includes(part), `the line names ${part}: ${lines[0]}`);
 });
 
 // startToolServer
@@ -653,7 +653,7 @@ test('over MCP, send with wake true or false works as if it was not there, also 
   const { client } = await serve(t, h);
   // The test's own lease carries the row out, as a mailroom would.
   const sent = async (over) => {
-    const args = { from: 'kb', reply_to: `${h.address}/kb/home`, to: 'owner/mac-b/codex/kb', body: 'hi', ...over };
+    const args = { from: 'kq', reply_to: `${h.address}/kq/home`, to: 'owner/mac-b/codex/kq', body: 'hi', ...over };
     const answer = client.call('send', args);
     await waitFor(async () => (await runOutbox(h.lease, (row) => ({ status: 'published', messageId: row.payload.messageId }))) === 1, { what: 'the row of the send' });
     const { isError, content } = await answer;

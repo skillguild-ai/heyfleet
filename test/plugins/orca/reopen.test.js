@@ -197,9 +197,9 @@ test('reopen.js exports CLAUDE_BUNDLE, IDLE_MS, LOOK_GAP_MS, RESTORE_MS, RETRY_M
 // Spec "Stopped home chat, nobody at the Mac".
 test('a stopped home chat, Claude hidden, Chrome in front, idle 12 minutes: opened once with exactly its continue link, the attempt written first, the screen put back', T, async (t) => {
   const w = world(t);
-  const kb = w.stopped('sess-kb', 'kb');
+  const kq = w.stopped('sess-kq', 'kq');
   const result = await w.run();
-  assertOpened(w, result, kb);
+  assertOpened(w, result, kq);
 
   // Two looks 60 s apart, then 15 s before putting the screen back.
   assert.deepEqual(w.sleeps(), [GAP, RESTORE], 'sleep(60 s) between the looks, sleep(15 s) after the open');
@@ -215,7 +215,7 @@ test('a stopped home chat, Claude hidden, Chrome in front, idle 12 minutes: open
   assert.equal(w.atOpen.length, 1);
   assert.notEqual(w.atOpen[0].attempt, null, 'the attempt is in the store when open is called');
   assert.deepEqual(JSON.parse(w.atOpen[0].attempt), { at: T0 + GAP }, 'written with now() of the pass, after the 60 s look');
-  assert.deepEqual(w.attempt(kb.local), { at: T0 + GAP }, 'and kept after the pass');
+  assert.deepEqual(w.attempt(kq.local), { at: T0 + GAP }, 'and kept after the pass');
 
   // Claude was hidden: hidden again; hiding brought Chrome back, so no activate.
   const hides = w.calls.map((c, i) => (c[0] === 'hide' ? i : -1)).filter((i) => i >= 0);
@@ -226,14 +226,14 @@ test('a stopped home chat, Claude hidden, Chrome in front, idle 12 minutes: open
 
   const opened = w.logs.filter((line) => line.startsWith('heyfleet reopen: opened '));
   assert.equal(opened.length, 1, `one "opened" line: ${JSON.stringify(w.logs)}`);
-  assert.ok(opened[0].includes('sess-kb') && opened[0].includes(kb.local), 'it names the session_id and the local id');
+  assert.ok(opened[0].includes('sess-kq') && opened[0].includes(kq.local), 'it names the session_id and the local id');
 });
 
 test('Claude hidden before, and hiding does not bring Chrome back: hide, then activate(Chrome) once', T, async (t) => {
   const w = world(t);
   w.hideBringsBack = false;
-  const kb = w.stopped('sess-kb', 'kb');
-  assertOpened(w, await w.run(), kb);
+  const kq = w.stopped('sess-kq', 'kq');
+  assertOpened(w, await w.run(), kq);
   const names = w.calls.map((c) => c[0]);
   const iHide = names.indexOf('hide');
   assert.ok(iHide >= 0, 'hide was called');
@@ -245,8 +245,8 @@ test('Claude hidden before, and hiding does not bring Chrome back: hide, then ac
 test('Claude shown behind Chrome (not hidden) before: hide is never called; activate(Chrome) brings Chrome back', T, async (t) => {
   const w = world(t);
   w.screen = { running: true, hidden: false, front: CHROME };
-  const kb = w.stopped('sess-kb', 'kb');
-  assertOpened(w, await w.run(), kb);
+  const kq = w.stopped('sess-kq', 'kq');
+  assertOpened(w, await w.run(), kq);
   assert.deepEqual(w.named('hide'), [], 'Claude was not hidden, so it is not hidden now');
   assert.deepEqual(w.named('activate'), [['activate', CHROME]]);
   assert.deepEqual(w.screen, { running: true, hidden: false, front: CHROME });
@@ -256,8 +256,8 @@ test('another app in front (not Chrome): that app is the one brought back', T, a
   const w = world(t);
   w.hideBringsBack = false;
   w.screen = { running: true, hidden: true, front: 'com.apple.Terminal' };
-  const kb = w.stopped('sess-kb', 'kb');
-  assertOpened(w, await w.run(), kb);
+  const kq = w.stopped('sess-kq', 'kq');
+  assertOpened(w, await w.run(), kq);
   assert.deepEqual(w.named('activate'), [['activate', 'com.apple.Terminal']]);
 });
 
@@ -268,9 +268,9 @@ test('input 5 s after the open: the screen is left alone (no hide, no activate);
   w.onSleep = (ms) => {
     if (ms === RESTORE) w.lastInput = w.clock + 5000; // the owner moves the mouse 5 s after the open
   };
-  const kb = w.stopped('sess-kb', 'kb');
+  const kq = w.stopped('sess-kq', 'kq');
   const result = await w.run();
-  assertOpened(w, result, kb);
+  assertOpened(w, result, kq);
   assert.deepEqual(w.named('hide'), [], 'no hide');
   assert.deepEqual(w.named('activate'), [], 'no app switch');
   assert.equal(w.screen.front, CLAUDE, 'Claude stays in front, as the owner found it');
@@ -278,8 +278,8 @@ test('input 5 s after the open: the screen is left alone (no hide, no activate);
 
 test('a process record with local null: opened with the app record\'s sessionId', T, async (t) => {
   const w = world(t);
-  const kb = w.stopped('sess-kb', 'kb', { recordedLocal: null });
-  assertOpened(w, await w.run(), kb);
+  const kq = w.stopped('sess-kq', 'kq', { recordedLocal: null });
+  assertOpened(w, await w.run(), kq);
 });
 
 // ============================================================ pass-wide "no" at the start
@@ -288,22 +288,22 @@ test('a process record with local null: opened with the app record\'s sessionId'
 test('Claude not running: nothing opened, nothing written, no sleep (Claude is never started)', T, async (t) => {
   const w = world(t);
   w.screen = { running: false, hidden: false, front: CHROME };
-  const kb = w.stopped('sess-kb', 'kb');
+  const kq = w.stopped('sess-kq', 'kq');
   const result = await w.run();
   assertNothing(w, result);
   assert.deepEqual(w.sleeps(), [], 'the pass ends at once');
-  assert.equal(w.attempt(kb.local), null, 'no attempt written');
+  assert.equal(w.attempt(kq.local), null, 'no attempt written');
 });
 
 // Spec "Claude in front".
 test('Claude is the front app: nothing opened, Claude keeps showing its chat', T, async (t) => {
   const w = world(t);
   w.screen = { running: true, hidden: false, front: CLAUDE };
-  const kb = w.stopped('sess-kb', 'kb');
+  const kq = w.stopped('sess-kq', 'kq');
   const result = await w.run();
   assertNothing(w, result);
   assert.deepEqual(w.sleeps(), []);
-  assert.equal(w.attempt(kb.local), null);
+  assert.equal(w.attempt(kq.local), null);
   assert.deepEqual(w.screen, { running: true, hidden: false, front: CLAUDE });
 });
 
@@ -316,43 +316,43 @@ for (const [label, setIdle] of [
   test(`${label}: nothing opened, shown or brought forward`, T, async (t) => {
     const w = world(t);
     setIdle(w);
-    const kb = w.stopped('sess-kb', 'kb');
+    const kq = w.stopped('sess-kq', 'kq');
     const result = await w.run();
     assertNothing(w, result);
     assert.deepEqual(w.sleeps(), []);
-    assert.equal(w.attempt(kb.local), null);
+    assert.equal(w.attempt(kq.local), null);
   });
 }
 
 test('idle exactly 10 minutes (600 000 ms) is enough', T, async (t) => {
   const w = world(t);
   w.idle = () => IDLE; // also at the check right before the open and after it
-  const kb = w.stopped('sess-kb', 'kb');
-  assertOpened(w, await w.run(), kb);
+  const kq = w.stopped('sess-kq', 'kq');
+  assertOpened(w, await w.run(), kq);
 });
 
 test('records under two account folders: nothing opened, and one line starting "heyfleet reopen: skip"', T, async (t) => {
   const w = world(t);
-  const kb = w.stopped('sess-kb', 'kb');
+  const kq = w.stopped('sess-kq', 'kq');
   w.record({ local: localOf('other'), cli: 'sess-other', account: 'acct-2' });
   const result = await w.run();
   assertNothing(w, result);
   assert.deepEqual(w.sleeps(), []);
-  assert.equal(w.attempt(kb.local), null);
+  assert.equal(w.attempt(kq.local), null);
   assert.equal(w.logs.filter((line) => line.startsWith(SKIP)).length, 1, `one skip line: ${JSON.stringify(w.logs)}`);
 });
 
 test('records under two organization folders of one account: nothing opened', T, async (t) => {
   const w = world(t);
-  w.stopped('sess-kb', 'kb');
+  w.stopped('sess-kq', 'kq');
   w.record({ local: localOf('other'), cli: 'sess-other', org: 'org-2' });
   assertNothing(w, await w.run());
 });
 
 test('no records folder (sessionsDir missing, or its folders hold no local_*.json): nothing opened', T, async (t) => {
   const w = world(t);
-  w.hold('sess-kb', 'kb');
-  w.proc('sess-kb', 81500, localOf('kb'));
+  w.hold('sess-kq', 'kq');
+  w.proc('sess-kq', 81500, localOf('kq'));
   assertNothing(w, await w.run(), 'sessionsDir missing');
 
   const dir = path.join(w.sessionsDir, 'acct-1', 'org-1');
@@ -363,11 +363,11 @@ test('no records folder (sessionsDir missing, or its folders hold no local_*.jso
 
 test('a second folder that holds no local_*.json does not count: the chat is opened', T, async (t) => {
   const w = world(t);
-  const kb = w.stopped('sess-kb', 'kb');
+  const kq = w.stopped('sess-kq', 'kq');
   const other = path.join(w.sessionsDir, 'acct-2', 'org-1');
   fs.mkdirSync(other, { recursive: true });
   fs.writeFileSync(path.join(other, 'archived-sessions.idx'), '');
-  assertOpened(w, await w.run(), kb);
+  assertOpened(w, await w.run(), kq);
 });
 
 // ============================================================ pass-wide "no" at the last check
@@ -377,10 +377,10 @@ test('Claude quits during the 60 s between the looks: nothing opened, no attempt
   w.onSleep = (ms) => {
     if (ms === GAP) w.screen.running = false;
   };
-  const kb = w.stopped('sess-kb', 'kb');
+  const kq = w.stopped('sess-kq', 'kq');
   const result = await w.run();
   assertNothing(w, result);
-  assert.equal(w.state(reopenKey(kb.local)), null, 'the attempt is removed (it was absent)');
+  assert.equal(w.state(reopenKey(kq.local)), null, 'the attempt is removed (it was absent)');
 });
 
 test('Claude comes to the front during the 60 s between the looks: nothing opened, no attempt left', T, async (t) => {
@@ -388,9 +388,9 @@ test('Claude comes to the front during the 60 s between the looks: nothing opene
   w.onSleep = (ms) => {
     if (ms === GAP) Object.assign(w.screen, { hidden: false, front: CLAUDE });
   };
-  const kb = w.stopped('sess-kb', 'kb');
+  const kq = w.stopped('sess-kq', 'kq');
   assertNothing(w, await w.run());
-  assert.equal(w.state(reopenKey(kb.local)), null);
+  assert.equal(w.state(reopenKey(kq.local)), null);
   assert.equal(w.screen.front, CLAUDE);
 });
 
@@ -398,10 +398,10 @@ test('Claude comes to the front during the 60 s between the looks: nothing opene
 // the attempt is in the store; there the owner has just moved the mouse.
 test('input while the attempt is written: nothing opened, and the attempt is removed (absent, as before)', T, async (t) => {
   const w = world(t);
-  const kb = w.stopped('sess-kb', 'kb');
+  const kq = w.stopped('sess-kq', 'kq');
   let sawAttempt = false;
   w.idle = (ww) => {
-    if (ww.state(reopenKey(kb.local)) !== null) {
+    if (ww.state(reopenKey(kq.local)) !== null) {
       sawAttempt = true;
       return 1000;
     }
@@ -410,17 +410,17 @@ test('input while the attempt is written: nothing opened, and the attempt is rem
   const result = await w.run();
   assert.equal(sawAttempt, true, 'idleMs was read with the attempt in the store');
   assertNothing(w, result);
-  assert.equal(w.state(reopenKey(kb.local)), null, 'the attempt is removed');
+  assert.equal(w.state(reopenKey(kq.local)), null, 'the attempt is removed');
 });
 
 test('input while the attempt is written, with an older attempt (2 h ago) recorded: the key goes back to exactly that value', T, async (t) => {
   const w = world(t);
-  const kb = w.stopped('sess-kb', 'kb');
+  const kq = w.stopped('sess-kq', 'kq');
   const earlier = JSON.stringify({ at: T0 - 2 * HOUR });
-  w.setState(reopenKey(kb.local), earlier);
+  w.setState(reopenKey(kq.local), earlier);
   let sawAttempt = false;
   w.idle = (ww) => {
-    if (ww.state(reopenKey(kb.local)) !== earlier) {
+    if (ww.state(reopenKey(kq.local)) !== earlier) {
       sawAttempt = true;
       return 1000;
     }
@@ -429,15 +429,15 @@ test('input while the attempt is written, with an older attempt (2 h ago) record
   const result = await w.run();
   assert.equal(sawAttempt, true, 'idleMs was read with the new attempt in the store');
   assertNothing(w, result);
-  assert.equal(w.state(reopenKey(kb.local)), earlier, 'back to the earlier value');
+  assert.equal(w.state(reopenKey(kq.local)), earlier, 'back to the earlier value');
 });
 
 test('Claude quits while the attempt is written (screen read after it says not running): nothing opened, the attempt removed', T, async (t) => {
   const w = world(t);
-  const kb = w.stopped('sess-kb', 'kb');
+  const kq = w.stopped('sess-kq', 'kq');
   let sawAttempt = false;
   w.onScreen = (state, ww) => {
-    if (ww.state(reopenKey(kb.local)) !== null) {
+    if (ww.state(reopenKey(kq.local)) !== null) {
       sawAttempt = true;
       return { ...state, running: false };
     }
@@ -446,54 +446,54 @@ test('Claude quits while the attempt is written (screen read after it says not r
   const result = await w.run();
   assert.equal(sawAttempt, true, 'screen was read with the attempt in the store');
   assertNothing(w, result);
-  assert.equal(w.state(reopenKey(kb.local)), null);
+  assert.equal(w.state(reopenKey(kq.local)), null);
 });
 
 test('records under a second account appear during the 60 s: nothing opened, no attempt left', T, async (t) => {
   const w = world(t);
-  const kb = w.stopped('sess-kb', 'kb');
+  const kq = w.stopped('sess-kq', 'kq');
   w.onSleep = (ms) => {
     if (ms === GAP) w.record({ local: localOf('other'), cli: 'sess-other', account: 'acct-2' });
   };
   assertNothing(w, await w.run());
-  assert.equal(w.state(reopenKey(kb.local)), null);
+  assert.equal(w.state(reopenKey(kq.local)), null);
 });
 
 // ============================================================ per-chat "no": skip that chat, go on
 
-// Each case: kb's chat fails one check; qa's stopped home chat passes all, and
+// Each case: kq's chat fails one check; qa's stopped home chat passes all, and
 // is the one opened.
 async function skipsOnly(t, setUp, { logged = true } = {}) {
   const w = world(t);
-  const kb = setUp(w);
+  const kq = setUp(w);
   const qa = w.stopped('sess-qa', 'qa');
   const result = await w.run();
   assertOpened(w, result, qa);
-  if (logged) assert.ok(w.skipped(kb.session ?? 'sess-kb'), `a skip line names sess-kb: ${JSON.stringify(w.logs)}`);
+  if (logged) assert.ok(w.skipped(kq.session ?? 'sess-kq'), `a skip line names sess-kq: ${JSON.stringify(w.logs)}`);
   assert.ok(!w.skipped('sess-qa'), 'qa is not skipped');
-  return { w, kb, qa };
+  return { w, kq, qa };
 }
 
 // Spec "Named chat".
-test('a named chat (kb/review) is never a candidate; qa/home is opened', T, async (t) => {
-  const { w, kb } = await skipsOnly(t, (ww) => ww.stopped('sess-kb', 'kb', { name: 'review' }), { logged: false });
-  assert.equal(w.attempt(kb.local), null);
+test('a named chat (kq/review) is never a candidate; qa/home is opened', T, async (t) => {
+  const { w, kq } = await skipsOnly(t, (ww) => ww.stopped('sess-kq', 'kq', { name: 'review' }), { logged: false });
+  assert.equal(w.attempt(kq.local), null);
 });
 
 test('a chat with no identity (no row in chats) is not opened; qa/home is', T, async (t) => {
   await skipsOnly(t, (ww) => {
-    ww.proc('sess-kb', 81600, localOf('sess-kb'));
-    ww.record({ local: localOf('sess-kb'), cli: 'sess-kb' });
-    return { session: 'sess-kb', local: localOf('sess-kb') };
+    ww.proc('sess-kq', 81600, localOf('sess-kq'));
+    ww.record({ local: localOf('sess-kq'), cli: 'sess-kq' });
+    return { session: 'sess-kq', local: localOf('sess-kq') };
   }, { logged: false });
 });
 
 test('a live waiter recorded: skipped; qa/home is opened', T, async (t) => {
   await skipsOnly(t, (ww) => {
-    const kb = ww.stopped('sess-kb', 'kb');
-    ww.waiter('sess-kb', 82001);
+    const kq = ww.stopped('sess-kq', 'kq');
+    ww.waiter('sess-kq', 82001);
     ww.alive.add(82001);
-    return kb;
+    return kq;
   });
 });
 
@@ -501,19 +501,19 @@ test('a live waiter recorded: skipped; qa/home is opened', T, async (t) => {
 // program (2026-12-23: such a record kept the chat from ever being reopened).
 test('a waiter recorded more than a minute past its until is no live one, though its process number is in use: the stopped chat is opened', T, async (t) => {
   const w = world(t);
-  const kb = w.stopped('sess-kb', 'kb');
-  w.setState(waiterKey('sess-kb'), JSON.stringify({ pid: 82003, until: w.now() - 61_000 }));
+  const kq = w.stopped('sess-kq', 'kq');
+  w.setState(waiterKey('sess-kq'), JSON.stringify({ pid: 82003, until: w.now() - 61_000 }));
   w.alive.add(82003);
-  assertOpened(w, await w.run(), kb);
+  assertOpened(w, await w.run(), kq);
 });
 
 for (const [label, until] of [['30 s past its until', -30_000], ['before its until', 3_600_000]]) {
   test(`a live waiter ${label}: skipped; qa/home is opened`, T, async (t) => {
     await skipsOnly(t, (ww) => {
-      const kb = ww.stopped('sess-kb', 'kb');
-      ww.setState(waiterKey('sess-kb'), JSON.stringify({ pid: 82004, until: ww.now() + until }));
+      const kq = ww.stopped('sess-kq', 'kq');
+      ww.setState(waiterKey('sess-kq'), JSON.stringify({ pid: 82004, until: ww.now() + until }));
       ww.alive.add(82004);
-      return kb;
+      return kq;
     });
   });
 }
@@ -521,82 +521,82 @@ for (const [label, until] of [['30 s past its until', -30_000], ['before its unt
 for (const [label, value] of [['an unparsable waiter record', 'not json {'], ['a waiter record whose pid is dead', JSON.stringify({ pid: 82002 })]]) {
   test(`${label} is no live waiter: the stopped chat is opened`, T, async (t) => {
     const w = world(t);
-    const kb = w.stopped('sess-kb', 'kb');
-    w.setState(waiterKey('sess-kb'), value);
-    assertOpened(w, await w.run(), kb);
+    const kq = w.stopped('sess-kq', 'kq');
+    w.setState(waiterKey('sess-kq'), value);
+    assertOpened(w, await w.run(), kq);
   });
 }
 
 // Spec "Turn running".
 test('a live chat process (a turn running, no waiter): skipped; qa/home is opened', T, async (t) => {
   await skipsOnly(t, (ww) => {
-    const kb = ww.stopped('sess-kb', 'kb');
-    ww.alive.add(kb.pid);
-    return kb;
+    const kq = ww.stopped('sess-kq', 'kq');
+    ww.alive.add(kq.pid);
+    return kq;
   });
 });
 
 // Spec "Process not recorded".
 test('no process recorded: skipped; qa/home is opened', T, async (t) => {
   await skipsOnly(t, (ww) => {
-    ww.hold('sess-kb', 'kb');
-    ww.record({ local: localOf('sess-kb'), cli: 'sess-kb' });
-    return { session: 'sess-kb', local: localOf('sess-kb') };
+    ww.hold('sess-kq', 'kq');
+    ww.record({ local: localOf('sess-kq'), cli: 'sess-kq' });
+    return { session: 'sess-kq', local: localOf('sess-kq') };
   });
 });
 
 for (const [label, value] of [
   ['unparsable', 'not json {'],
-  ['a pid that is not an integer', JSON.stringify({ pid: 'x', local: localOf('sess-kb') })],
-  ['no pid', JSON.stringify({ local: localOf('sess-kb') })],
+  ['a pid that is not an integer', JSON.stringify({ pid: 'x', local: localOf('sess-kq') })],
+  ['no pid', JSON.stringify({ local: localOf('sess-kq') })],
 ]) {
   test(`a process record with ${label}: skipped; qa/home is opened`, T, async (t) => {
     await skipsOnly(t, (ww) => {
-      const kb = ww.stopped('sess-kb', 'kb');
-      ww.setState(chatKey('sess-kb'), value);
-      return kb;
+      const kq = ww.stopped('sess-kq', 'kq');
+      ww.setState(chatKey('sess-kq'), value);
+      return kq;
     });
   });
 }
 
 // Spec "Archived or deleted chat": a deleted chat has no record.
 test('no app record (the chat was deleted): skipped; qa/home is opened', T, async (t) => {
-  await skipsOnly(t, (ww) => ww.stopped('sess-kb', 'kb', { record: null }));
+  await skipsOnly(t, (ww) => ww.stopped('sess-kq', 'kq', { record: null }));
 });
 
 test('two app records with the chat\'s cliSessionId: skipped; qa/home is opened', T, async (t) => {
   await skipsOnly(t, (ww) => {
-    const kb = ww.stopped('sess-kb', 'kb', { recordedLocal: null });
-    ww.record({ local: localOf('kb-twin'), cli: 'sess-kb' });
-    return kb;
+    const kq = ww.stopped('sess-kq', 'kq', { recordedLocal: null });
+    ww.record({ local: localOf('kq-twin'), cli: 'sess-kq' });
+    return kq;
   });
 });
 
-for (const [label, raw] of [['not JSON', '{ "sessionId": "local_'], ['a JSON array', '[1, 2]'], ['JSON null', 'null'], ['a JSON string', '"sess-kb"']]) {
+for (const [label, raw] of [['not JSON', '{ "sessionId": "local_'], ['a JSON array', '[1, 2]'], ['JSON null', 'null'], ['a JSON string', '"sess-kq"']]) {
   test(`the chat's app record is ${label} (unreadable): skipped; qa/home is opened`, T, async (t) => {
-    await skipsOnly(t, (ww) => ww.stopped('sess-kb', 'kb', { record: { raw } }));
+    await skipsOnly(t, (ww) => ww.stopped('sess-kq', 'kq', { record: { raw } }));
   });
 }
 
 // Spec "Ids changed".
 test('ids changed: another record lists the chat\'s session_id in previousCliSessionIds: skipped; qa/home is opened', T, async (t) => {
   await skipsOnly(t, (ww) => {
-    const kb = ww.stopped('sess-kb', 'kb');
-    ww.record({ local: localOf('kb-new'), cli: 'sess-kb-new', previousCliSessionIds: ['sess-older', 'sess-kb'] });
-    return kb;
+    const kq = ww.stopped('sess-kq', 'kq');
+    ww.record({ local: localOf('kq-new'), cli: 'sess-kq-new', previousCliSessionIds: ['sess-older', 'sess-kq'] });
+    return kq;
   });
 });
 
 test('ids changed: the session_id only in previousCliSessionIds of the record with the recorded local id: skipped; qa/home is opened', T, async (t) => {
   await skipsOnly(t, (ww) => {
-    const kb = ww.stopped('sess-kb', 'kb', { record: null });
-    ww.record({ local: kb.local, cli: 'sess-kb-new', previousCliSessionIds: ['sess-kb'] });
-    return kb;
+    const kq = ww.stopped('sess-kq', 'kq', { record: null });
+    ww.record({ local: kq.local, cli: 'sess-kq-new', previousCliSessionIds: ['sess-kq'] });
+    return kq;
   });
 });
 
 test('ids changed: the recorded local id differs from the record\'s sessionId: skipped; qa/home is opened', T, async (t) => {
-  await skipsOnly(t, (ww) => ww.stopped('sess-kb', 'kb', { recordedLocal: localOf('kb-elsewhere') }));
+  await skipsOnly(t, (ww) => ww.stopped('sess-kq', 'kq', { recordedLocal: localOf('kq-elsewhere') }));
 });
 
 for (const [label, record] of [
@@ -605,78 +605,78 @@ for (const [label, record] of [
   ['isArchived "false" (a string)', { isArchived: 'false' }],
 ]) {
   test(`an app record with ${label}: skipped; qa/home is opened`, T, async (t) => {
-    await skipsOnly(t, (ww) => ww.stopped('sess-kb', 'kb', { record }));
+    await skipsOnly(t, (ww) => ww.stopped('sess-kq', 'kq', { record }));
   });
 }
 
 // Spec "Turn cut short by a quit".
 for (const [label, value] of [['a time', T0 - HOUR], ['an ISO date', '2026-12-20T10:00:00.000Z']]) {
   test(`interruptedByQuitAt set (${label}): skipped; qa/home is opened`, T, async (t) => {
-    await skipsOnly(t, (ww) => ww.stopped('sess-kb', 'kb', { record: { interruptedByQuitAt: value } }));
+    await skipsOnly(t, (ww) => ww.stopped('sess-kq', 'kq', { record: { interruptedByQuitAt: value } }));
   });
 }
 
 test('interruptedByQuitAt null does not block: the chat is opened', T, async (t) => {
   const w = world(t);
-  const kb = w.stopped('sess-kb', 'kb', { record: { interruptedByQuitAt: null } });
-  assertOpened(w, await w.run(), kb);
+  const kq = w.stopped('sess-kq', 'kq', { record: { interruptedByQuitAt: null } });
+  assertOpened(w, await w.run(), kq);
 });
 
 // Spec "At most once an hour".
-test('an attempt 30 minutes ago: skipped; qa/home is opened; kb\'s attempt is unchanged', T, async (t) => {
+test('an attempt 30 minutes ago: skipped; qa/home is opened; kq\'s attempt is unchanged', T, async (t) => {
   const recent = JSON.stringify({ at: T0 - 30 * MIN });
-  const { w, kb } = await skipsOnly(t, (ww) => {
-    const chat = ww.stopped('sess-kb', 'kb');
+  const { w, kq } = await skipsOnly(t, (ww) => {
+    const chat = ww.stopped('sess-kq', 'kq');
     ww.setState(reopenKey(chat.local), recent);
     return chat;
   });
-  assert.equal(w.state(reopenKey(kb.local)), recent);
+  assert.equal(w.state(reopenKey(kq.local)), recent);
 });
 
 for (const [label, ago] of [['61 minutes', 61 * MIN], ['exactly one hour', HOUR]]) {
   test(`an attempt ${label} ago does not block: opened, and the attempt is now`, T, async (t) => {
     const w = world(t);
-    const kb = w.stopped('sess-kb', 'kb');
-    w.setState(reopenKey(kb.local), JSON.stringify({ at: T0 - ago }));
-    assertOpened(w, await w.run(), kb);
-    assert.deepEqual(w.attempt(kb.local), { at: T0 + GAP });
+    const kq = w.stopped('sess-kq', 'kq');
+    w.setState(reopenKey(kq.local), JSON.stringify({ at: T0 - ago }));
+    assertOpened(w, await w.run(), kq);
+    assert.deepEqual(w.attempt(kq.local), { at: T0 + GAP });
   });
 }
 
 test('the hour is kept by the app\'s local id: after the chat\'s session_id changed, an attempt 30 minutes ago on its local id still blocks it', T, async (t) => {
   const { w } = await skipsOnly(t, (ww) => {
-    // The same desktop chat, now with session_id sess-kb-2 (its earlier one is gone from the store).
-    const chat = ww.stopped('sess-kb-2', 'kb', { local: localOf('kb') });
-    ww.setState(reopenKey(localOf('kb')), JSON.stringify({ at: T0 - 30 * MIN }));
+    // The same desktop chat, now with session_id sess-kq-2 (its earlier one is gone from the store).
+    const chat = ww.stopped('sess-kq-2', 'kq', { local: localOf('kq') });
+    ww.setState(reopenKey(localOf('kq')), JSON.stringify({ at: T0 - 30 * MIN }));
     return chat;
   });
-  assert.equal(w.state('claude-code/reopen/sess-kb-2'), null, 'nothing is keyed by the session_id');
+  assert.equal(w.state('claude-code/reopen/sess-kq-2'), null, 'nothing is keyed by the session_id');
 });
 
 test('after a reopen the attempt is keyed by the local id, not by the session_id', T, async (t) => {
   const w = world(t);
-  const kb = w.stopped('sess-kb', 'kb');
-  assertOpened(w, await w.run(), kb);
-  assert.deepEqual(w.attempt(kb.local), { at: T0 + GAP });
-  assert.equal(w.state(reopenKey('sess-kb')), null);
+  const kq = w.stopped('sess-kq', 'kq');
+  assertOpened(w, await w.run(), kq);
+  assert.deepEqual(w.attempt(kq.local), { at: T0 + GAP });
+  assert.equal(w.state(reopenKey('sess-kq')), null);
 });
 
 // Spec "A skipped chat does not hold up another".
 test('an archived stopped chat first and an eligible one second: exactly one open, for the second', T, async (t) => {
   const w = world(t);
-  const kb = w.stopped('sess-a-kb', 'kb', { record: { isArchived: true } });
+  const kq = w.stopped('sess-a-kq', 'kq', { record: { isArchived: true } });
   const qa = w.stopped('sess-b-qa', 'qa');
   const result = await w.run();
   assertOpened(w, result, qa);
-  assert.equal(w.attempt(kb.local), null, 'no attempt for the archived chat');
-  assert.ok(w.skipped('sess-a-kb'));
+  assert.equal(w.attempt(kq.local), null, 'no attempt for the archived chat');
+  assert.ok(w.skipped('sess-a-kq'));
 });
 
 // ============================================================ the two looks
 
 test('no chat passes the first look: the pass ends with no sleep and no open', T, async (t) => {
   const w = world(t);
-  w.stopped('sess-kb', 'kb', { record: { isArchived: true } });
+  w.stopped('sess-kq', 'kq', { record: { isArchived: true } });
   const result = await w.run();
   assertNothing(w, result);
   assert.deepEqual(w.sleeps(), [], 'no sleep');
@@ -690,54 +690,54 @@ test('no chats at all: no sleep and no open', T, async (t) => {
 });
 
 for (const [label, change] of [
-  ['its process is alive again', (w, kb) => w.alive.add(kb.pid)],
-  ['a live waiter is recorded', (w) => { w.waiter('sess-kb', 82100); w.alive.add(82100); }],
-  ['a new process is recorded and alive', (w, kb) => { w.proc('sess-kb', 82200, kb.local); w.alive.add(82200); }],
-  ['the owner archived it', (w, kb) => w.record({ local: kb.local, cli: 'sess-kb', isArchived: true })],
-  ['the owner deleted it', (w, kb) => fs.rmSync(kb.file)],
-  ['its record shows a quit cut a turn short', (w, kb) => w.record({ local: kb.local, cli: 'sess-kb', interruptedByQuitAt: T0 })],
+  ['its process is alive again', (w, kq) => w.alive.add(kq.pid)],
+  ['a live waiter is recorded', (w) => { w.waiter('sess-kq', 82100); w.alive.add(82100); }],
+  ['a new process is recorded and alive', (w, kq) => { w.proc('sess-kq', 82200, kq.local); w.alive.add(82200); }],
+  ['the owner archived it', (w, kq) => w.record({ local: kq.local, cli: 'sess-kq', isArchived: true })],
+  ['the owner deleted it', (w, kq) => fs.rmSync(kq.file)],
+  ['its record shows a quit cut a turn short', (w, kq) => w.record({ local: kq.local, cli: 'sess-kq', interruptedByQuitAt: T0 })],
 ]) {
   test(`at the second look, 60 s later, ${label}: not opened, no attempt written`, T, async (t) => {
     const w = world(t);
-    const kb = w.stopped('sess-kb', 'kb');
+    const kq = w.stopped('sess-kq', 'kq');
     w.onSleep = (ms) => {
-      if (ms === GAP) change(w, kb);
+      if (ms === GAP) change(w, kq);
     };
     const result = await w.run();
     assert.deepEqual(w.sleeps(), [GAP], 'one 60 s sleep between the looks');
     assertNothing(w, result);
-    assert.equal(w.state(reopenKey(kb.local)), null);
+    assert.equal(w.state(reopenKey(kq.local)), null);
   });
 }
 
 test('the first candidate is alive again at the second look; the next candidate is opened', T, async (t) => {
   const w = world(t);
-  // kb was never tried, qa was tried 2 h ago: kb is tried first.
-  const kb = w.stopped('sess-kb', 'kb');
+  // kq was never tried, qa was tried 2 h ago: kq is tried first.
+  const kq = w.stopped('sess-kq', 'kq');
   const qa = w.stopped('sess-qa', 'qa');
   w.setState(reopenKey(qa.local), JSON.stringify({ at: T0 - 2 * HOUR }));
   w.onSleep = (ms) => {
-    if (ms === GAP) w.alive.add(kb.pid);
+    if (ms === GAP) w.alive.add(kq.pid);
   };
   assertOpened(w, await w.run(), qa);
-  assert.equal(w.attempt(kb.local), null);
+  assert.equal(w.attempt(kq.local), null);
 });
 
 // ============================================================ one per pass, in order
 
 test('two eligible chats: one open per pass; the next pass opens the other; a third opens nothing (both tried within the hour)', T, async (t) => {
   const w = world(t);
-  const kb = w.stopped('sess-kb', 'kb');
+  const kq = w.stopped('sess-kq', 'kq');
   const qa = w.stopped('sess-qa', 'qa');
   const first = await w.run();
   assert.equal(w.opens().length, 1, 'one open in the first pass');
   const firstChat = first.opened?.chat;
-  assert.ok(['sess-kb', 'sess-qa'].includes(firstChat), `the first pass opened one of them (${JSON.stringify(first)})`);
+  assert.ok(['sess-kq', 'sess-qa'].includes(firstChat), `the first pass opened one of them (${JSON.stringify(first)})`);
 
   w.clock += 5 * MIN;
   const second = await w.run();
   assert.equal(w.opens().length, 2, 'one more open in the second pass');
-  const expected = firstChat === 'sess-kb' ? qa : kb;
+  const expected = firstChat === 'sess-kq' ? qa : kq;
   assert.deepEqual(second.opened, { chat: expected.session, local: expected.local }, 'the other chat');
   assert.deepEqual(w.opens()[1], linkOf(expected.local));
 
@@ -772,7 +772,7 @@ test('candidates are tried oldest last attempt first, never tried first', T, asy
 test('not set up (no ~/.heyfleet/claude-code): nothing opened, nothing made', T, async (t) => {
   const ctx = emptyHome(t, 'issue65-reopen-');
   const w = world(t); // only for its fakes and sessionsDir
-  w.record({ local: localOf('kb'), cli: 'sess-kb' });
+  w.record({ local: localOf('kq'), cli: 'sess-kq' });
   const result = await w.run({ home: ctx.home });
   assertNothing(w, result);
   assert.equal(fs.existsSync(agentDir(ctx.home)), false, 'no folder made');
@@ -781,7 +781,7 @@ test('not set up (no ~/.heyfleet/claude-code): nothing opened, nothing made', T,
 for (const missing of ['identity.json', 'config.json', 'store.db']) {
   test(`not set up (no ${missing}): nothing opened, and no file is made or changed there`, T, async (t) => {
     const w = world(t);
-    w.stopped('sess-kb', 'kb');
+    w.stopped('sess-kq', 'kq');
     w.store.close();
     for (const suffix of ['-wal', '-shm']) fs.rmSync(storeFile(w.home) + suffix, { force: true });
     fs.rmSync(path.join(agentDir(w.home), missing));
