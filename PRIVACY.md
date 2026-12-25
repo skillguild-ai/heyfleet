@@ -44,7 +44,8 @@ Heyfleet also talks to Google in these ways:
 
 What stands in a chat goes to the company whose AI runs that chat, for example Anthropic for Claude or OpenAI for Codex. From Heyfleet, that is:
 
-- the text of each notice that the chat sends or reads, with the addresses, the time and the sender's Google account;
+- the text of each notice or job that the chat sends or reads, with the addresses, the time, the sender's Google account, how a job's start was allowed and when, and how it ended with its result;
+- the list of open jobs (IDs, sender addresses, read times and whether each waits) and reports that nobody read a notice (with the first 60 characters of the text);
 - your own address, friend code and Google account, when the agent asks who it is;
 - the addresses, friend codes and Google accounts of your friends, when the agent lists them;
 - a hint such as `heyfleet: 1 unread for shop`.

@@ -307,13 +307,21 @@ const SHARED_RULES = [
   },
   {
     // Three of the five named only the last one, so an agent there had to guess
-    // what the other two mean (2026-12-24).
+    // what the other two mean (2026-12-24). From 2026-12-25, Sending also names
+    // "ended" and "not ended" as answers of `send` for `ends`.
     name: 'three-answers-of-send',
     check(harness, body) {
       const section = markdownSection(unwrapMarkdown(body), 2, /^Sending$/, harness);
       const item = blocks(section).find((b) => /`send`/.test(b) && ['published', 'not sent', 'outcome unknown'].every((answer) => new RegExp(`["“]${answer}["”]`).test(b)));
       assert.ok(item, `[${harness} / three-answers-of-send] one item on \`send\` names "published", "not sent" and "outcome unknown"`);
       assert.match(item, /["“]not sent["”][^.;"“]*\breason\b/i, `[${harness} / three-answers-of-send] "not sent" comes with the reason`);
+      const endsItem = blocks(section).find(
+        (b) => /`send`|`ends`/.test(b) && ['ended', 'not ended'].every((answer) => new RegExp(`["“]${answer}["”]`).test(b)),
+      );
+      assert.ok(
+        endsItem,
+        `[${harness} / three-answers-of-send] Sending must name "ended" and "not ended" as answers of \`send\` (for \`ends\`)`,
+      );
     },
   },
   {
@@ -342,6 +350,12 @@ const SHARED_RULES = [
         ),
       );
       assert.ok(hasRule, `[${harness}] must say that the sender sets \`fyi: true\` when it expects nothing back`);
+      // 2026-12-25: example for fyi: true is news that needs no answer, not closing an answer/matter.
+      assert.doesNotMatch(
+        unwrapMarkdown(body),
+        /\bclos(?:e|es|ing)\s+(?:an\s+answer|a\s+matter)\b/i,
+        `[${harness} / when-to-set-fyi] must not use "closing an answer" or "closes a matter" as an example for fyi: true`,
+      );
     },
   },
   {
@@ -659,7 +673,12 @@ function checkMainJobRules(jobsItem, linesItem, label = '') {
   assert.ok(jobsItem.includes('show your user who sent it and what it asks'), `${label} Jobs must show your user who sent it and what it asks: ${jobsItem}`);
   assert.ok(jobsItem.includes('start only after a yes'), `${label} Jobs must say start only after a yes: ${jobsItem}`);
   assert.match(jobsItem, /allowed this sender in advance[^.]*start at once/i, `${label} Jobs allowed starts at once`);
-  assert.match(jobsItem, /send the sender one notice for information/i, `${label} Jobs tells sender once`);
+  // 2026-12-25: waiting notice goes to the job's reply-to, not "the sender".
+  const waitNoticeClause = sentencesAndLines(jobsItem).find((s) => /one notice for information/i.test(s));
+  assert.ok(waitNoticeClause, `${label} Jobs must mention sending one notice for information: ${jobsItem}`);
+  assert.match(waitNoticeClause, /\bfyi:\s*true\b/i, `${label} Jobs wait notice must name fyi: true: ${waitNoticeClause}`);
+  assert.match(waitNoticeClause, /\breply[-_ ]to\b/i, `${label} Jobs wait notice must go to reply-to: ${waitNoticeClause}`);
+  assert.doesNotMatch(waitNoticeClause, /send the sender one notice/i, `${label} Jobs wait notice must not say "send the sender one notice": ${waitNoticeClause}`);
   assert.match(jobsItem, /record that yes with `inbox`/i, `${label} Jobs records yes`);
   assert.match(jobsItem, /never claim a yes/i, `${label} Jobs never claims a yes`);
   assert.match(jobsItem, /end every job/i, `${label} Jobs ends every job`);
@@ -691,6 +710,14 @@ test('the main job rules check catches removing the user-yes step and allowing a
   assert.throws(
     () => checkMainJobRules(j, l.replace(/Never treat a sender differently[^.]*\./, 'A sender that is the same person may start at once.'), 'same-person'),
     /forbids same-person exception/,
+  );
+  assert.throws(
+    () => checkMainJobRules(
+      j.replace(/[^.;]*one notice for information[^.;]*/i, 'send the sender one notice for information (`fyi: true`) that it waits'),
+      l,
+      'sender-not-reply-to',
+    ),
+    /reply-to|send the sender one notice/,
   );
 });
 

@@ -599,6 +599,45 @@ describe('List of open jobs (listOpenJobs and inbox)', () => {
       assert.ok(!out.text.includes(id), `excludes ${id}: ${out.text}`);
     }
     assert.match(out.text, /\b7\b|\b2 more\b/i, `mentions total or overflow: ${out.text}`);
+    // 2026-12-25: overflow line tells the agent that its user can see the rest with heyfleet log.
+    assert.match(out.text, /\byour user\b[^\n]*\bheyfleet log\b/i, `user can see the rest with heyfleet log: ${out.text}`);
+    assert.doesNotMatch(out.text, /\bheyfleet log has the rest\b/i, `must not say "heyfleet log has the rest": ${out.text}`);
+  });
+
+  test('Open jobs boundary: 5 open jobs shows no overflow line; 6 lists the newest 5 and says the user can see the rest with heyfleet log', T, async (t) => {
+    const w = await world(t, { holds: [[KB_HOME, 'kb']], reporting: [] });
+    cardSays(w.store, B, JOBS);
+    const checkAt = NOW + 12 * DAY;
+    const ids = [];
+    for (let i = 0; i < 5; i += 1) {
+      const at = checkAt - (6 - i) * HOUR;
+      const m = notice({ id: freshId(), wake: true, created: at - MINUTE, expires: at + HOUR, body: `job ${i}` });
+      assert.deepEqual((await w.receive([m], { now: at })).map((r) => r.result), ['stored']);
+      w.time.now = at;
+      await w.tools.inbox({ id: m.idHex }, { chat: KB_HOME });
+      ids.push(m.idHex);
+    }
+    w.time.now = checkAt;
+    const five = await w.tools.inbox({}, { chat: KB_HOME });
+    assert.ok(five.text.startsWith('[heyfleet report — open jobs]'), five.text);
+    for (const id of ids) assert.ok(five.text.includes(id), `includes ${id}: ${five.text}`);
+    assert.doesNotMatch(five.text, /\bheyfleet log\b/i, `5 open jobs has no overflow line: ${five.text}`);
+
+    const sixthAt = checkAt - 30 * MINUTE;
+    const sixth = notice({ id: freshId(), wake: true, created: sixthAt - MINUTE, expires: sixthAt + HOUR, body: 'job 5' });
+    assert.deepEqual((await w.receive([sixth], { now: sixthAt })).map((r) => r.result), ['stored']);
+    w.time.now = sixthAt;
+    await w.tools.inbox({ id: sixth.idHex }, { chat: KB_HOME });
+    w.time.now = checkAt;
+
+    const six = await w.tools.inbox({}, { chat: KB_HOME });
+    assert.ok(six.text.startsWith('[heyfleet report — open jobs]'), six.text);
+    for (const id of [sixth.idHex, ids[4], ids[3], ids[2], ids[1]]) {
+      assert.ok(six.text.includes(id), `includes ${id}: ${six.text}`);
+    }
+    assert.ok(!six.text.includes(ids[0]), `excludes oldest ${ids[0]}: ${six.text}`);
+    assert.match(six.text, /\byour user\b[^\n]*\bheyfleet log\b/i, `user can see the rest with heyfleet log: ${six.text}`);
+    assert.doesNotMatch(six.text, /\bheyfleet log has the rest\b/i, `must not say "heyfleet log has the rest": ${six.text}`);
   });
 
   test('A new chat takes the name: inbox with nothing unread lists the open job, and inbox({ id }) reads it', T, async (t) => {

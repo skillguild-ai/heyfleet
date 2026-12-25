@@ -10,6 +10,7 @@ import { test, describe } from 'node:test';
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import path from 'node:path';
+import { execFileSync } from 'node:child_process';
 import { DatabaseSync } from 'node:sqlite';
 import {
   DEFAULT_LIMIT,
@@ -25,11 +26,13 @@ import { idText, removeFriend } from '../../core/friends.js';
 import { scratch } from './helpers/procs.js';
 import { SCHEMA_0_5_2 } from './helpers/schema-0.5.2.js';
 import { removeAsOlderVersion } from './helpers/older-remove.js';
+import { LACKS, NO_JSON, NO_SETUP } from './helpers/damaged-config.js';
 import { identity, hex, MINUTE, HOUR, DAY } from './helpers/messages.js';
 import { befriendOn } from './helpers/peers.js';
 
 const T = { timeout: 30_000 };
 const APPS = ['claude-code', 'codex', 'orca', 'antigravity', 'copilot'];
+const NO_WORD_JOBS = 'no end reported (as far as Heyfleet knows, its version cannot report one)';
 const STORE_ERROR = /not a database|sqlite|malformed|disk image|database is locked|SQLITE_BUSY/i;
 
 function removeAs052(db, peerIdText, removedAt) {
@@ -186,6 +189,7 @@ function makeHome(t, { person = 'owner', machine = 'mac' } = {}) {
     removed = null,
     extraOutbox = [],
     attempts = [],
+    kept = {}, // toAddress and fromAddress, as `send` writes them since 2026-12-25
   } = {}) {
     const payload = {
       messageId: id,
@@ -199,6 +203,7 @@ function makeHome(t, { person = 'owner', machine = 'mac' } = {}) {
       body,
       created,
       expires,
+      ...kept,
     };
     const insOutbox = store.db.prepare(
       `INSERT INTO outbox (request_id, kind, payload, status, result, created) VALUES (?, 'notice', ?, ?, ?, ?)`,
@@ -259,6 +264,24 @@ function makeHome(t, { person = 'owner', machine = 'mac' } = {}) {
   return { s, home, appDir, storePath, ownAddr, writeConfig, initApp, addPeer, addReceived, addSent, addAttempt };
 }
 
+// What the log says of the reading: the line `read:` of the detail, which the list must say too.
+function readingOf(entry) {
+  const [, text] = /^read: (.*)$/m.exec(formatEntryDetail(entry));
+  const line = formatEntryLine(entry);
+  assert.ok(line.includes(entry.fyi ? `|  for information; ${text}  |` : `|  ${text}; `), `the list says "${text}" too: ${line}`);
+  return text;
+}
+
+// parseDate(...call) for each call, as UTC text or null, in a process of its own that runs in `zone`.
+function parsedIn(zone, calls) {
+  const code = `const { parseDate } = await import(${JSON.stringify(new URL('../../core/log.js', import.meta.url).href)});
+    console.log(JSON.stringify(${JSON.stringify(calls)}.map((call) => parseDate(...call))));`;
+  const out = execFileSync(process.execPath, ['--input-type=module', '-e', code], {
+    env: { ...process.env, TZ: zone }, encoding: 'utf8', stdio: 'pipe', timeout: 20_000,
+  });
+  return JSON.parse(out).map((ms) => (ms === null ? null : new Date(ms).toISOString()));
+}
+
 // ============================================================ parseDate
 
 describe('parseDate', () => {
@@ -316,6 +339,40 @@ describe('parseDate', () => {
       assert.equal(parseDate(bad, 'end'), null, `expected null (end) for ${JSON.stringify(bad)}`);
     }
   });
+
+  // The instants are worked out by hand from the rules of each zone (2026-12-25).
+  for (const [zone, why, cases] of [
+    ['Africa/Cairo', 'the clock goes from 00:00 to 01:00 on 2026-04-24, and from 24:00 back to 23:00 on 2026-10-29', [
+      ['2026-04-24', 'start', '2026-04-23T22:00:00.000Z'], // 01:00 +03:00
+      ['2026-04-24', 'end', '2026-04-24T20:59:59.999Z'],
+      ['2026-04-23', 'end', '2026-04-23T21:59:59.999Z'], // the next day starts with the gap
+      ['2026-10-29', 'end', '2026-10-29T21:59:59.999Z'], // the second 23:59, +02:00
+      ['2026-10-30', 'start', '2026-10-29T22:00:00.000Z'],
+      ['2026-04-24 01:00', 'start', '2026-04-23T22:00:00.000Z'],
+      ['2026-04-24 00:30', 'start', null], // in the gap
+      ['2026-04-24 00:30', 'end', null],
+    ]],
+    ['America/Santiago', 'the clock goes from 00:00 to 01:00 on 2026-09-06, and from 24:00 back to 23:00 on 2026-04-04', [
+      ['2026-09-06', 'start', '2026-09-06T04:00:00.000Z'], // 01:00 -03:00
+      ['2026-09-05', 'end', '2026-09-06T03:59:59.999Z'],
+      ['2026-04-04', 'end', '2026-04-05T03:59:59.999Z'], // the second 23:59, -04:00
+    ]],
+    ['America/Havana', 'the clock goes from 01:00 back to 00:00 on 2026-11-01', [
+      ['2026-11-01', 'start', '2026-11-01T04:00:00.000Z'], // the first 00:00, -04:00
+      ['2026-11-01', 'end', '2026-11-02T04:59:59.999Z'],
+    ]],
+    ['Pacific/Apia', '2011-12-30 was left out', [
+      ['2011-12-30', 'start', null],
+      ['2011-12-30', 'end', null],
+      ['2011-12-29', 'end', '2011-12-30T09:59:59.999Z'], // -10:00
+      ['2011-12-31', 'start', '2011-12-30T10:00:00.000Z'], // +14:00
+    ]],
+  ]) {
+    test(`a date is the whole local day in ${zone}, where ${why}`, T, () => {
+      const got = parsedIn(zone, cases.map(([text, edge]) => [text, edge]));
+      assert.deepEqual(cases.map(([text, edge], i) => [text, edge, got[i]]), cases);
+    });
+  }
 });
 
 // ============================================================ aggregation, order, limit
@@ -525,6 +582,56 @@ describe('readLog filtering by address and time', () => {
   });
 });
 
+// ============================================================ the addresses of the time of sending
+
+describe('a sent notice shows the addresses of the time of sending', () => {
+  const OWN_ADDR = 'owner/mac/claude-code';
+  const kept = { toAddress: SAM_ADDR, fromAddress: OWN_ADDR };
+
+  test('the receiver: also after it got another address, and after it was removed and its card is gone', T, (t) => {
+    const h = makeHome(t);
+    const store = h.initApp('claude-code');
+    h.addPeer(store, PEER_SAM, { address: SAM_ADDR });
+    const id = h.addSent(store, { kept, toChat: 'home' });
+    const older = h.addSent(store, { created: BASE - MINUTE }); // an older version kept no address
+    const found = (to) => readLog({ home: h.home, to }).entries.map((entry) => [entry.id, entry.to]);
+    const shown = [id, `${SAM_ADDR}/shop/home`];
+
+    const moved = 'sam/new-mac/codex'; // as a rotate of the friend writes it
+    store.db.prepare('UPDATE friends SET address = ? WHERE id = ?').run(moved, idText(PEER_SAM.id));
+    assert.deepEqual(found(SAM_ADDR), [shown]);
+    assert.deepEqual(found(moved), [[older, `${moved}/shop`]], 'without a kept address: the one of today');
+
+    assert.deepEqual(removeFriend(store, { peerId: PEER_SAM.id, now: BASE + MINUTE }), { outcome: 'removed' });
+    store.db.prepare('DELETE FROM cards WHERE id = ?').run(idText(PEER_SAM.id));
+    assert.deepEqual(found(SAM_ADDR), [shown]);
+    const [entry] = readLog({ home: h.home, id }).entries;
+    for (const text of [formatEntryLine(entry), formatEntryDetail(entry)]) {
+      assert.ok(text.includes(shown[1]) && !text.includes(idText(PEER_SAM.id)), text);
+    }
+  });
+
+  test('the sender: also after this computer or person got another name, and with a damaged config.json', T, (t) => {
+    const h = makeHome(t);
+    const store = h.initApp('claude-code');
+    h.addPeer(store, PEER_SAM, { address: SAM_ADDR });
+    const id = h.addSent(store, { kept });
+    const older = h.addSent(store, { created: BASE - MINUTE });
+    const found = (from) => readLog({ home: h.home, from }).entries.map((entry) => [entry.id, entry.from]);
+    const shown = [id, `${OWN_ADDR}/web`];
+
+    for (const [change, now] of [[{ machine: 'new-mac' }, 'owner/new-mac/claude-code'], [{ person: 'kim' }, 'kim/mac/claude-code']]) {
+      h.writeConfig('claude-code', change);
+      assert.deepEqual(found(OWN_ADDR), [shown]);
+      assert.deepEqual(found(now), [[older, `${now}/web`]], 'without a kept address: the one of today');
+    }
+
+    fs.writeFileSync(path.join(h.appDir('claude-code'), 'config.json'), 'no JSON');
+    assert.deepEqual(found(OWN_ADDR), [shown]);
+    assert.equal(readLog({ home: h.home, from: OWN_ADDR }).problems.length, 1, 'the problem is still named');
+  });
+});
+
 // ============================================================ detail mode & two local apps
 
 describe('readLog by id and formatEntryDetail', () => {
@@ -724,7 +831,7 @@ describe('status wordings for sent jobs, received notices, fyi, retries, and rem
     });
     const idFyi = h.addSent(store, { created: BASE + 12_000, peer: PEER_OLD, fyi: true, body: 'heads up only' });
 
-    const byId = new Map(readLog({ home: h.home }).entries.map((e) => [e.id, e]));
+    const byId = new Map(readLog({ home: h.home, now: BASE + HOUR }).entries.map((e) => [e.id, e]));
     const show = (id) => ({
       entry: byId.get(id),
       line: formatEntryLine(byId.get(id)),
@@ -777,8 +884,8 @@ describe('status wordings for sent jobs, received notices, fyi, retries, and rem
       const { entry, line, detail } = show(idSentOld);
       assert.equal(entry.peerTakesJobs, false);
       assert.ok(line.includes('no end reported'), line);
-      assert.ok(line.includes('its version cannot report one'), line);
-      assert.ok(detail.includes('its version cannot report one'), detail);
+      assert.ok(line.includes(NO_WORD_JOBS), line);
+      assert.ok(detail.includes(NO_WORD_JOBS), detail);
     }
 
     // Read with time -> read <local time> + no end reported
@@ -916,7 +1023,7 @@ describe('status wordings for sent jobs, received notices, fyi, retries, and rem
       body: 'reported despite unknown publish',
     });
 
-    const byId = new Map(readLog({ home: h.home }).entries.map((e) => [e.id, e]));
+    const byId = new Map(readLog({ home: h.home, now: BASE + HOUR }).entries.map((e) => [e.id, e]));
     const checkBoth = (id, fn) => {
       const entry = byId.get(id);
       assert.ok(entry, `entry ${id} present`);
@@ -964,7 +1071,7 @@ describe('status wordings for sent jobs, received notices, fyi, retries, and rem
 
     const idUnread = h.addReceived(store, { created: BASE + 1000, state: 'unread', body: 'unread job' });
     const idWaits = h.addReceived(store, { created: BASE + 2000, state: 'read', readAt: tRead, start: 'waits', body: 'waits job' });
-    const idNullStart = h.addReceived(store, { created: BASE + 3000, state: 'read', readAt: tRead, start: null, body: 'pre-step-5 read with time' });
+    const idNullStart = h.addReceived(store, { created: BASE + 3000, state: 'read', readAt: tRead, start: null, body: 'read by an older version, with time' });
     const idAdvance = h.addReceived(store, { created: BASE + 4000, state: 'read', readAt: tRead, start: 'advance', startAt: tAdv, body: 'allowed job' });
     const idYes = h.addReceived(store, { created: BASE + 5000, state: 'read', readAt: tRead, start: 'yes', startAt: tYes, body: 'yes job' });
     const idNoTime = h.addReceived(store, { created: BASE + 6000, state: 'read', readAt: null, start: null, body: 'old read job' });
@@ -972,6 +1079,9 @@ describe('status wordings for sent jobs, received notices, fyi, retries, and rem
       created: BASE + 7000, state: 'read', readAt: tRead, start: 'waits', ended: 'done', endedAt: tEnd, result: 'completed', body: 'ended no yes',
     });
     const idFyi = h.addReceived(store, { created: BASE + 8000, fyi: true, state: 'read', readAt: tRead, body: 'fyi info' });
+    const idEndedNullStart = h.addReceived(store, {
+      created: BASE + 9000, state: 'read', readAt: tRead, start: null, ended: 'done', endedAt: tEnd, result: 'completed', body: 'ended with no start kept',
+    });
 
     const byId = new Map(readLog({ home: h.home }).entries.map((e) => [e.id, e]));
     const line = (id) => formatEntryLine(byId.get(id));
@@ -985,12 +1095,11 @@ describe('status wordings for sent jobs, received notices, fyi, retries, and rem
     assert.ok(line(idWaits).includes('no end reported'), line(idWaits));
     assert.equal((detail(idWaits).match(/waits for a yes/g) ?? []).length, 1, `waits for a yes must appear once:\n${detail(idWaits)}`);
 
-    // start === null with read_at -> only "read <time>", NEVER "waits for a yes".
-    assert.match(line(idNullStart), /read\b.*2026-12-01[ T]12:15/, line(idNullStart));
-    assert.ok(!line(idNullStart).includes('waits for a yes'), line(idNullStart));
+    // start === null (an older version marked it as read) waits for a yes, as `inbox` says: the spec
+    // counts a job with no record so. This test said the opposite until 2026-12-25.
+    assert.equal(readingOf(byId.get(idNullStart)), 'read, waits for a yes (2026-12-01 12:15)');
+    assert.equal(readingOf(byId.get(idWaits)), 'read, waits for a yes (2026-12-01 12:15)', 'the same words as with a start');
     assert.ok(line(idNullStart).includes('no end reported'), line(idNullStart));
-    assert.match(detail(idNullStart), /read\b.*2026-12-01[ T]12:15/, detail(idNullStart));
-    assert.ok(!detail(idNullStart).includes('waits for a yes'), detail(idNullStart));
 
     // start === 'advance' -> "allowed in advance, since", NOT "by a yes".
     assert.match(line(idAdvance), /allowed in advance,\s*since/i, line(idAdvance));
@@ -1007,12 +1116,15 @@ describe('status wordings for sent jobs, received notices, fyi, retries, and rem
     assert.ok(line(idYes).includes('no end reported'));
     assert.ok(!/allowed in advance/i.test(detail(idYes)), detail(idYes));
 
-    // start === null without read_at -> "read, time not kept", NEVER "waits for a yes".
-    assert.ok(line(idNoTime).includes('read, time not kept'), line(idNoTime));
-    assert.ok(!line(idNoTime).includes('waits for a yes'), line(idNoTime));
+    // start === null without read_at -> the same, and that the time is not kept.
+    assert.equal(readingOf(byId.get(idNoTime)), 'read, time not kept; waits for a yes');
     assert.ok(line(idNoTime).includes('no end reported'), line(idNoTime));
-    assert.ok(detail(idNoTime).includes('read, time not kept'), detail(idNoTime));
-    assert.ok(!detail(idNoTime).includes('waits for a yes'), detail(idNoTime));
+
+    // Allowed, ended or for information: waits for nobody.
+    for (const id of [idAdvance, idYes, idEndedNoYes, idEndedNullStart, idFyi]) {
+      assert.equal(readingOf(byId.get(id)), 'read 2026-12-01 12:15');
+      assert.ok(!detail(id).includes('waits for a yes'), detail(id));
+    }
 
     assert.ok(line(idEndedNoYes).includes('no yes recorded'), line(idEndedNoYes));
     assert.match(line(idEndedNoYes), /\bdone\b/i);
@@ -1021,7 +1133,119 @@ describe('status wordings for sent jobs, received notices, fyi, retries, and rem
 
     assert.ok(line(idFyi).includes('for information'), line(idFyi));
     assert.ok(!line(idFyi).includes('no end reported'), line(idFyi));
-    assert.ok(!line(idFyi).includes('waits for a yes'), line(idFyi));
+  });
+
+  test('a sent job that ended with no report of reading says "read" and no time; "time not kept" is for an older version', T, (t) => {
+    const h = makeHome(t);
+    const store = h.initApp('claude-code');
+    h.addPeer(store, PEER_SAM, { address: SAM_ADDR });
+    const read = { sentState: 'read', readAt: null };
+    const ended = h.addSent(store, { ...read, start: 'waits', ended: 'done', endedAt: BASE + HOUR, result: 'all good' });
+    const older = h.addSent(store, read);
+
+    const reading = (id) => readingOf(readLog({ home: h.home, id }).entries[0]);
+    assert.equal(reading(ended), 'read');
+    assert.equal(reading(older), 'read, time not kept');
+  });
+
+  test('no end reported: "as far as Heyfleet knows" when the card of the receiver is missing or lacks the word, and nothing more when it has it', T, (t) => {
+    const h = makeHome(t);
+    const store = h.initApp('claude-code');
+    h.addPeer(store, PEER_SAM, { address: SAM_ADDR, takes: 'long,jobs' });
+    h.addPeer(store, PEER_OLD, { address: OLD_ADDR, takes: 'long' });
+    h.addPeer(store, PEER_SAM2, { address: SAM2_ADDR, takes: 'long,jobs' });
+    store.db.prepare('DELETE FROM cards WHERE id = ?').run(idText(PEER_SAM2.id));
+
+    for (const [what, peer, end] of [
+      ['the word is there', PEER_SAM, 'no end reported'],
+      ['no such word', PEER_OLD, NO_WORD_JOBS],
+      ['no card', PEER_SAM2, NO_WORD_JOBS],
+    ]) {
+      const [entry] = readLog({ home: h.home, id: h.addSent(store, { peer }) }).entries;
+      assert.equal(/^end: (.*)$/m.exec(formatEntryDetail(entry))[1], end, what);
+      assert.ok(formatEntryLine(entry).includes(`; ${end}  |`), `${what}: ${formatEntryLine(entry)}`);
+    }
+  });
+
+  for (const fyi of [false, true]) {
+    const what = fyi ? 'notice for information' : 'job';
+    const pending = { fyi, outboxStatus: 'pending', outboxResult: null };
+    const maybeOut = { ...pending, attempts: [{ channel: 'publish', count: 1 }] };
+
+    test(`a pending ${what} is "not sent yet" until it expires, and "not sent" from then on`, T, (t) => {
+      const h = makeHome(t);
+      const store = h.initApp('claude-code');
+      h.addPeer(store, PEER_SAM, { address: SAM_ADDR });
+      const expires = BASE + HOUR;
+      const id = h.addSent(store, { ...pending, expires });
+      const out = h.addSent(store, { ...maybeOut, expires });
+      const reading = (which, now) => readingOf(readLog({ home: h.home, id: which, now }).entries[0]);
+      assert.equal(reading(id, expires - 1), 'not sent yet');
+      assert.equal(reading(id, expires), 'not sent');
+      assert.equal(reading(out, expires), 'outcome unknown', 'an earlier attempt may have reached Google');
+
+      // With no `now` it is the time of the computer.
+      const created = Date.now() - HOUR;
+      assert.equal(reading(h.addSent(store, { ...pending, created, expires: created + DAY })), 'not sent yet');
+      assert.equal(reading(h.addSent(store, { ...pending, created, expires: created + MINUTE })), 'not sent');
+    });
+
+    test(`a pending ${what} is "not sent" once its receiver was removed, also after a new add; a later one can go out`, T, (t) => {
+      const h = makeHome(t);
+      const store = h.initApp('claude-code');
+      h.addPeer(store, PEER_SAM, { address: SAM_ADDR });
+      const before = h.addSent(store, pending);
+      const out = h.addSent(store, maybeOut);
+      const reading = (id) => readingOf(readLog({ home: h.home, id, now: BASE + HOUR }).entries[0]);
+      assert.equal(reading(before), 'not sent yet');
+
+      assert.deepEqual(removeFriend(store, { peerId: PEER_SAM.id, now: BASE + MINUTE }), { outcome: 'removed' });
+      assert.equal(reading(before), 'not sent');
+      assert.equal(reading(out), 'outcome unknown', 'an earlier attempt may have reached Google');
+
+      befriendOn(store, OWN, PEER_SAM, { now: BASE + 2 * MINUTE, card: false, keepRows: true }); // the outbox stays
+      const after = h.addSent(store, { ...pending, created: BASE + 3 * MINUTE });
+      assert.equal(reading(before), 'not sent');
+      assert.equal(reading(after), 'not sent yet');
+    });
+  }
+
+  test('a retry that was queued while the receiver was removed has no mark of its own, and is "not sent" too', T, (t) => {
+    const h = makeHome(t);
+    const store = h.initApp('claude-code');
+    h.addPeer(store, PEER_SAM, { address: SAM_ADDR });
+    const id = h.addSent(store, {
+      outboxResult: { status: 'not-sent', reason: 'refused' },
+      extraOutbox: [{ requestId: 'req-late-retry', status: 'pending', result: null }],
+    });
+    const reading = () => readingOf(readLog({ home: h.home, id, now: BASE + HOUR }).entries[0]);
+    assert.equal(reading(), 'not sent yet');
+    store.db.prepare(`UPDATE outbox SET payload = json_set(payload, '$.receiverRemoved', 1) WHERE request_id = ?`).run(`req-${id}`);
+    assert.equal(reading(), 'not sent');
+  });
+
+  test('damaged rows in the outbox hide no other entry', T, (t) => {
+    const h = makeHome(t);
+    const store = h.initApp('claude-code');
+    h.addPeer(store, PEER_SAM, { address: SAM_ADDR });
+    const sent = h.addSent(store, { created: BASE });
+    const waiting = h.addSent(store, { created: BASE + 1000, outboxStatus: 'pending', outboxResult: null });
+    const insert = store.db.prepare(`INSERT INTO outbox (request_id, kind, payload, status, created) VALUES (?, 'notice', ?, 'pending', ?)`);
+    ['{"messageId":"cut o', 'null', '[]', '', null].forEach((payload, i) => insert.run(`damaged-${i}`, payload, BASE));
+
+    const { entries, problems } = readLog({ home: h.home, now: BASE + HOUR });
+    assert.deepEqual(problems, []);
+    assert.deepEqual(entries.map((entry) => [entry.id, readingOf(entry)]), [[waiting, 'not sent yet'], [sent, 'sent']]);
+  });
+
+  test('a damaged row in the outbox does not turn the notice to a removed receiver back into "not sent yet"', T, (t) => {
+    const h = makeHome(t);
+    const store = h.initApp('claude-code');
+    h.addPeer(store, PEER_SAM, { address: SAM_ADDR });
+    store.db.prepare(`INSERT INTO outbox (request_id, kind, payload, status, created) VALUES ('damaged', 'notice', '{"messageId":"cut o', 'done', ?)`).run(BASE);
+    const id = h.addSent(store, { outboxStatus: 'pending', outboxResult: null });
+    store.db.prepare(`UPDATE outbox SET payload = json_set(payload, '$.receiverRemoved', 1) WHERE request_id = ?`).run(`req-${id}`);
+    assert.equal(readingOf(readLog({ home: h.home, id, now: BASE + HOUR }).entries[0]), 'not sent');
   });
 
   test('retried sent notice appears once with the latest status', T, (t) => {
@@ -1104,12 +1328,12 @@ describe('status wordings for sent jobs, received notices, fyi, retries, and rem
     assert.ok(!formatEntryDetail(byId.get(idGood)).includes('its version cannot report one'));
 
     // Mismatched messageId -> MUST say "its version cannot report one".
-    assert.ok(formatEntryLine(byId.get(idBadMid)).includes('its version cannot report one'), formatEntryLine(byId.get(idBadMid)));
-    assert.ok(formatEntryDetail(byId.get(idBadMid)).includes('its version cannot report one'), formatEntryDetail(byId.get(idBadMid)));
+    assert.ok(formatEntryLine(byId.get(idBadMid)).includes(NO_WORD_JOBS), formatEntryLine(byId.get(idBadMid)));
+    assert.ok(formatEntryDetail(byId.get(idBadMid)).includes(NO_WORD_JOBS), formatEntryDetail(byId.get(idBadMid)));
 
     // Mismatched code -> MUST say "its version cannot report one".
-    assert.ok(formatEntryLine(byId.get(idBadCode)).includes('its version cannot report one'), formatEntryLine(byId.get(idBadCode)));
-    assert.ok(formatEntryDetail(byId.get(idBadCode)).includes('its version cannot report one'), formatEntryDetail(byId.get(idBadCode)));
+    assert.ok(formatEntryLine(byId.get(idBadCode)).includes(NO_WORD_JOBS), formatEntryLine(byId.get(idBadCode)));
+    assert.ok(formatEntryDetail(byId.get(idBadCode)).includes(NO_WORD_JOBS), formatEntryDetail(byId.get(idBadCode)));
   });
 
   test('removed friend: jobs in both directions stay with preserved addresses; sent open job says "receiver was removed"; unread says "never read, the sender was removed", already-read stays read', T, (t) => {
@@ -1332,7 +1556,7 @@ describe('0.5.2 stores, read-only guarantee, WAL concurrency, locked and corrupt
     assert.deepEqual(out.problems, []);
     assert.equal(out.entries.length, 7);
 
-    // Strictly read-only: NO columns were added to the 0.5.2 database.
+    // No columns were added to the 0.5.2 database.
     const check = new DatabaseSync(file, { readOnly: true });
     const schemaAfter = columnsOf(check);
     check.close();
@@ -1358,11 +1582,11 @@ describe('0.5.2 stores, read-only guarantee, WAL concurrency, locked and corrupt
 
     assert.ok(line(idSentRead).includes('read, time not kept'), line(idSentRead));
     assert.ok(line(idSentRead).includes('no end reported'), line(idSentRead));
-    assert.ok(line(idSentRead).includes('its version cannot report one'), line(idSentRead));
+    assert.ok(line(idSentRead).includes(NO_WORD_JOBS), line(idSentRead));
 
     assert.match(line(idSentWait), /\bsent\b/i);
     assert.ok(line(idSentWait).includes('no end reported'));
-    assert.ok(line(idSentWait).includes('its version cannot report one'), line(idSentWait));
+    assert.ok(line(idSentWait).includes(NO_WORD_JOBS), line(idSentWait));
 
     assert.ok(line(idSentReported).includes('reported as not read'), line(idSentReported));
     assert.ok(line(idSentReported).includes('no end reported'), line(idSentReported));
@@ -1374,6 +1598,61 @@ describe('0.5.2 stores, read-only guarantee, WAL concurrency, locked and corrupt
     assert.ok(deletedLine.includes('text kept in outbox only'), deletedLine);
     assert.ok(deletedLine.includes('receiver was removed'), deletedLine);
     assert.ok(deletedLine.includes('no end reported'), deletedLine);
+  });
+
+  // SQLite writes the log of a store (store.db-wal) into it, and deletes it, when the last connection that
+  // may write closes, although that one wrote nothing. So a store whose app stopped without closing it shows
+  // how it was opened (2026-12-25).
+  test('a store is opened for reading only: one whose app stopped stays as it was, byte for byte', T, (t) => {
+    const h = makeHome(t);
+    const running = h.initApp('codex');
+    h.addPeer(running, PEER_SAM, { address: SAM_ADDR });
+    const id = h.addReceived(running);
+    h.writeConfig('claude-code');
+    const files = ['store.db', 'store.db-wal'];
+    for (const name of files) fs.copyFileSync(path.join(h.appDir('codex'), name), path.join(h.appDir('claude-code'), name));
+    const content = () => files.map((name) => {
+      const file = path.join(h.appDir('claude-code'), name);
+      return fs.existsSync(file) ? fs.readFileSync(file).toString('base64') : 'gone';
+    });
+    const before = content();
+    assert.ok(before[1].length > 0, 'set-up: the log holds what the app wrote');
+
+    const { entries, problems } = readLog({ home: h.home });
+    assert.deepEqual(problems, []);
+    assert.deepEqual(entries.map((entry) => [entry.app, entry.id]), [['claude-code', id], ['codex', id]]);
+    content().forEach((now, i) => assert.ok(now === before[i], `${files[i]} changed`));
+  });
+
+  test('a damaged or missing config.json beside a store: its entries stay, one problem line names the app, the file and doctor, also when a filter matches nothing', T, (t) => {
+    const h = makeHome(t);
+    const damaged = h.initApp('claude-code');
+    const healthy = h.initApp('codex');
+    h.addPeer(damaged, PEER_SAM, { address: SAM_ADDR });
+    h.addPeer(healthy, PEER_SAM, { address: SAM_ADDR });
+    const own = h.addReceived(damaged, { created: BASE + 1000 });
+    const other = h.addReceived(healthy, { created: BASE });
+    fs.mkdirSync(h.appDir('orca')); // no store there, so no problem
+    fs.writeFileSync(path.join(h.appDir('orca'), 'config.json'), 'no JSON');
+    const file = path.join(h.appDir('claude-code'), 'config.json');
+
+    assert.deepEqual(readLog({ home: h.home }).problems, [], 'set-up: all is well before');
+    const names = ['an empty object', 'no person', 'person is empty', 'person is no text', 'no machine', 'machine is empty', 'machine is no text'];
+    const lacks = Object.fromEntries(names.map((name) => [name, LACKS[name]]));
+    for (const [what, text] of Object.entries({ ...NO_JSON, ...NO_SETUP, ...lacks, 'no file': null })) {
+      if (text === null) fs.rmSync(file);
+      else fs.writeFileSync(file, text('claude-code'));
+      for (const [filter, expected] of [[{}, [own, other]], [{ to: h.ownAddr('claude-code') }, []], [{ to: h.ownAddr('codex') }, [other]], [{ id: own }, [own]]]) {
+        const at = `${what}, ${JSON.stringify(filter)}`;
+        const { entries, problems } = readLog({ home: h.home, ...filter });
+        assert.deepEqual(entries.map((entry) => entry.id), expected, at);
+        assert.equal(problems.length, 1, `${at}: one problem, not ${JSON.stringify(problems)}`);
+        for (const part of ['config.json', 'run heyfleet doctor --harness claude-code']) {
+          assert.ok(problems[0].includes(part), `${at}: "${part}" is missing in: ${problems[0]}`);
+        }
+        assert.ok(!problems[0].includes('\n'), `${at}: one line`);
+      }
+    }
   });
 
   test('missing home creates nothing; works while WAL writer holds transaction; locked and corrupt stores report fixed problems without raw SQLite text', T, (t) => {

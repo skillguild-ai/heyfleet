@@ -436,7 +436,7 @@ function rightsStep(paths, need, what) {
 export const identityProblem = (error, { harness, dir }) =>
   rightsStep([path.join(dir, IDENTITY_FILE)], fs.constants.R_OK, 'read') ??
   `${error.message}: the identity is damaged, and setup does not replace it. Put the file back from a backup. Without one, ` +
-    `this app's friends, chat names and unread notices are lost, and it gets a new friend code: quit your agent apps, ` +
+    `this app's friends, permissions, chat names, unread notices and record of notices and jobs are lost, and it gets a new friend code: quit your agent apps, ` +
     `delete the folder ${dir}, and ${runSetup(harness)} with the options you gave it the first time. Then add each other ` +
     `again on both sides: each friend removes the old code and adds the new one, and you add each friend here.`;
 
@@ -464,7 +464,7 @@ function storeStep(error, { dir, harness, again }) {
   }
   return (
     `${retry} If this problem stays, delete ${STORE_FILE}, ${STORE_FILE}-wal and ${STORE_FILE}-shm in ${dir}, and ` +
-    `${runSetup(harness)}. Your friend code stays the same, but the friends, chat names and unread notices of this app ` +
+    `${runSetup(harness)}. Your friend code stays the same, but the friends, permissions, chat names, unread notices and record of notices and jobs of this app ` +
     `are lost: add the friends again.`
   );
 }
