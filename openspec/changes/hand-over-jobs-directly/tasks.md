@@ -46,9 +46,9 @@ Order: steps 1, 2 and 3 can run side by side. Step 2 takes the numbers of design
 
 ## 6. The record
 
-- [ ] 6.1 Tests: the scenarios of "Both sides keep a record", with a store from 0.5.2
-- [ ] 6.2 `heyfleet log` with its filters and with an id; its part in the README
-- [ ] 6.3 `PRIVACY.md`: read it whole against design.md, "The record"; what is kept, where, for how long and how to delete it
+- [x] 6.1 Tests: the scenarios of "Both sides keep a record", with a store from 0.5.2
+- [x] 6.2 `heyfleet log` with its filters and with an id; its part in the README
+- [x] 6.3 `PRIVACY.md`: read it whole against design.md, "The record"; what is kept, where, for how long and how to delete it
 
 ## 7. Close the change
 
