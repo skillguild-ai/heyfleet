@@ -178,6 +178,61 @@ test('lastMoveAway gives null for an empty text, a text that is not a string, an
   assert.deepEqual(chats.lastMoveAway(`${malformed}\n${moveLine(at(9), 'kq/home', 'a', 'b')}\n${malformed}`, 'a'), { at: at(9), bot: 'kq', name: 'home', to: 'b' });
 });
 
+// Review of the change, 2026-12-25: a damaged chats.log never puts junk into an answer.
+test('lastMoveAway reads a CRLF chats.log as an LF one: the \\r is not part of the line', () => {
+  const lines = [moveLine(at(9), 'kq/home', 'c1', 'c2'), moveLine(at(10), 'qa/home', 'c1', 'c3')];
+  const want = { at: at(10), bot: 'qa', name: 'home', to: 'c3' };
+  assert.deepEqual(chats.lastMoveAway(`${lines.join('\r\n')}\r\n`, 'c1'), want, 'CRLF with a final CRLF');
+  assert.deepEqual(chats.lastMoveAway(lines.join('\r\n'), 'c1'), want, 'CRLF without a final CRLF');
+  assert.deepEqual(chats.lastMoveAway(`${lines.join('\r\n')}\r\n`, 'c2'), null, 'a move to c2 is no move away from it');
+});
+
+const GOOD = moveLine(at(9), 'kq/home', 'c1', 'c2');
+const GOOD_MOVE = { at: at(9), bot: 'kq', name: 'home', to: 'c2' };
+const T10 = iso(at(10));
+// Lines that move a pair away from c1, each not exactly the form Heyfleet writes.
+const DAMAGED = [
+  ['a to id of only spaces', `${T10} qa/home moved from chat c1 to chat    `],
+  ['a to id followed by NUL', `${T10} qa/home moved from chat c1 to chat c3\x00`],
+  ['a to id followed by ESC [31m', `${T10} qa/home moved from chat c1 to chat c3\x1b[31m`],
+  ['a to id with a tab', `${T10} qa/home moved from chat c1 to chat c3\tx`],
+  ['a to id of 201 characters', `${T10} qa/home moved from chat c1 to chat ${'x'.repeat(201)}`],
+  ['an empty to id', `${T10} qa/home moved from chat c1 to chat `],
+  ['a half-written line run together with the next move', `${T10} kq/home moved from chat c1 to chat ${iso(at(11))} qa/home moved from chat c4 to chat c3`],
+  ['a time of 1', `1 qa/home moved from chat c1 to chat c3`],
+  ['a time of 2027', `2027 qa/home moved from chat c1 to chat c3`],
+  ['a time without milliseconds', `2027-01-15T10:00:00Z qa/home moved from chat c1 to chat c3`],
+  ['a time with an offset', `2027-01-15T10:00:00.000+00:00 qa/home moved from chat c1 to chat c3`],
+  ['a bot in capitals', `${T10} QA/home moved from chat c1 to chat c3`],
+  ['a name of 33 characters', `${T10} qa/${'n'.repeat(33)} moved from chat c1 to chat c3`],
+  ['a space before the line', ` ${T10} qa/home moved from chat c1 to chat c3`],
+  ['a space after the line', `${T10} qa/home moved from chat c1 to chat c3 `],
+  ['two spaces between parts', `${T10} qa/home moved from chat c1  to chat c3`],
+];
+
+test('lastMoveAway skips a line that is not exactly the form Heyfleet writes, and gives the earlier good line for the chat', () => {
+  for (const [what, line] of DAMAGED) {
+    assert.equal(chats.lastMoveAway(`${line}\n`, 'c1'), null, `${what}: skipped alone`);
+    assert.deepEqual(chats.lastMoveAway(`${GOOD}\n${line}\n`, 'c1'), GOOD_MOVE, `${what}: the good line before it is given`);
+    assert.deepEqual(chats.lastMoveAway(`${GOOD}\r\n${line}\r\n`, 'c1'), GOOD_MOVE, `${what}, CRLF: the good line before it is given`);
+  }
+  assert.equal(chats.lastMoveAway(`${DAMAGED[6][1]}\n`, 'c4'), null, 'the run-together line is no move away from c4 either');
+  // Contrast: ids at the edges of the shape are read.
+  const edge = 'A.b_c:d@e-9';
+  const long = 'y'.repeat(200);
+  assert.deepEqual(chats.lastMoveAway(`${moveLine(at(10), 'qa/home', edge, long)}\n`, edge), { at: at(10), bot: 'qa', name: 'home', to: long });
+  assert.deepEqual(chats.lastMoveAway(`${moveLine(at(10), `${'b'.repeat(32)}/-`, long, edge)}\n`, long), { at: at(10), bot: 'b'.repeat(32), name: '-', to: edge });
+});
+
+test('lastMoveAway never matches a chat id passed in that is not of the id shape', () => {
+  const long = 'x'.repeat(201);
+  const text = [GOOD, `${T10} qa/home moved from chat ${long} to chat c3`, `${T10} qa/home moved from chat c1 to chat c3`].join('\n');
+  for (const chat of ['', ' ', 'c1 ', ' c1', 'c1\x00', 'c1\r', 'c\t1', long, undefined, null, 5]) {
+    assert.equal(chats.lastMoveAway(text, chat), null, JSON.stringify(chat));
+  }
+  assert.deepEqual(chats.lastMoveAway(text, 'c1'), { at: at(10), bot: 'qa', name: 'home', to: 'c3' }, 'contrast: c1 itself is matched');
+});
+
 test('chatsLog writes and chatsLogReader reads the same chats.log: the move setChat logged is found by lastMoveAway', T, (t) => {
   const { store } = setup(t, { prefix: 'name-moves-', acquire: false });
   const dir = scratch(t, 'name-moves-dir-').dir;
@@ -299,6 +354,30 @@ test('No line in the log: with chats.log missing, unreadable, with lines only fo
       assert.deepEqual(await tools.whoami({}, { chat: C1 }), today.whoami, `${what}: whoami, call ${call}`);
     }
   }
+});
+
+// Review of the change, 2026-12-25: a damaged chats.log never puts junk into an answer.
+test('a damaged line in chats.log leaves the lost chat\'s answers as today\'s, and a CRLF chats.log gives the normal move sentence', T, async (t) => {
+  const today = await todays(t, [['whoami', 'whoami', {}, C1], ['inbox', 'inbox', {}, C1]]);
+  const damaged = [
+    ['a to id followed by ESC [31m', `${T10} kq/home moved from chat ${C1} to chat ${C2}\x1b[31m\n`],
+    ['a to id followed by NUL', `${T10} kq/home moved from chat ${C1} to chat ${C2}\x00\n`],
+    ['a to id of only spaces', `${T10} kq/home moved from chat ${C1} to chat    \n`],
+    ['a half-written line run together with the next move', `${T10} kq/home moved from chat ${C1} to chat ${iso(at(11))} qa/home moved from chat ${C3} to chat ${C2}\n`],
+    ['a time of 2027', `2027 kq/home moved from chat ${C1} to chat ${C2}\n`],
+  ];
+  for (const [what, log] of damaged) {
+    const { tools } = home(t, { readChatsLog: () => log });
+    assert.deepEqual(await tools.inbox({}, { chat: C1 }), today.inbox, `${what}: inbox`);
+    assert.deepEqual(await tools.whoami({}, { chat: C1 }), today.whoami, `${what}: whoami`);
+  }
+  const { tools } = home(t, { readChatsLog: () => `${moveLine(at(10), 'kq/home', C1, C2)}\r\n` });
+  const sentence = `kq/home moved from this chat to chat ${C2} at 2027-01-15 10:00.`;
+  const inbox = await tools.inbox({}, { chat: C1 });
+  assert.equal(inbox.text, `${NO_INBOX} ${sentence}`);
+  const who = await tools.whoami({}, { chat: C1 });
+  assert.equal(who.text, `${today.whoami.text}\n${sentence}`);
+  for (const text of [inbox.text, who.text]) assert.ok(!text.includes('\r'), `no CR in the answer: ${JSON.stringify(text)}`);
 });
 
 // ============================================================ no hint, no message
