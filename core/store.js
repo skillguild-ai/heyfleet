@@ -173,7 +173,27 @@ export function inTransaction(store, fn) {
 // Columns added after the first stores were made. CREATE TABLE IF NOT EXISTS
 // leaves an older table as it was, so each missing column is added here, in
 // the same transaction as the schema. Running it again changes nothing.
+//
+// RECORD is what each side keeps of a message beside its text (2026-12-25,
+// spec message-delivery "Both sides keep a record"):
+// - read_at: when it was first read. In `sent`, as the other side signed its
+//   `read`. NULL with the state read: an older version read it, it ended
+//   before a `read` came, or it was never read because its friend was removed.
+// - start, start_at: how the start of a job was allowed, `none`, `at-once`,
+//   `press` or `word` (core/wire.js STARTS), and when. NULL: none recorded.
+// - ended, ended_at, result: `done`, `refused` or `failed`, when, and the text.
+// - removed: when its friend was removed; from then on nothing counts for it.
+const RECORD = [
+  ['read_at', 'INTEGER'],
+  ['start', 'TEXT'],
+  ['start_at', 'INTEGER'],
+  ['ended', 'TEXT'],
+  ['ended_at', 'INTEGER'],
+  ['result', 'TEXT'],
+  ['removed', 'INTEGER'],
+];
 const ADDED_COLUMNS = {
+  sent: RECORD,
   friends: [
     ['address', 'TEXT'],
     ['reports_reading', 'INTEGER NOT NULL DEFAULT 0'],
@@ -192,6 +212,7 @@ const ADDED_COLUMNS = {
     ['wake', 'INTEGER NOT NULL DEFAULT 0'],
     ['to_chat', 'TEXT'],
     ['reply_to', 'TEXT'],
+    ...RECORD,
   ],
 };
 

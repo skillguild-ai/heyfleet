@@ -340,18 +340,22 @@ export function removeFriend(store, { peerId, now = Date.now() } = {}) {
            address = NULL, removed_at = excluded.removed_at`,
       )
       .run(id, now);
+    // The record of its messages and of ours to it stays, marked: its unread
+    // ones were never read, no chat gets them, and nothing that comes later
+    // counts for them. No due time is left in `sent`, so that an older version
+    // on this store reports none of them as unread either (2026-12-25).
     store.db
-      .prepare(`UPDATE messages SET state = 'read' WHERE kind = 'notice' AND from_id = ? AND state = 'unread'`)
-      .run(id);
-    // Kept hellos, waiting notices, pending rotations and the list of what we sent go too.
-    store.db.prepare('DELETE FROM sent WHERE to_id = ?').run(id);
+      .prepare(`UPDATE messages SET state = 'read', removed = ? WHERE kind IN ('notice', 'end') AND from_id = ? AND state = 'unread'`)
+      .run(now, id);
+    store.db.prepare('UPDATE sent SET removed = ?, due = NULL WHERE to_id = ? AND removed IS NULL').run(now, id);
+    // Kept hellos, waiting notices and pending rotations go.
     store.db
       .prepare(`DELETE FROM pending WHERE kind IN (?, 'waiting-notice', ?) AND from_id = ?`)
       .run(KEPT, PENDING_ROTATE, id);
     store.db
       .prepare(
         `UPDATE outbox SET status = 'done', result = ?
-         WHERE status = 'pending' AND kind IN ('hello', 'accept', 'rotate', 'read')
+         WHERE status = 'pending' AND kind IN ('hello', 'accept', 'rotate', 'read', 'end')
            AND json_extract(payload, '$.to') = ?`,
       )
       .run(JSON.stringify({ status: 'cancelled' }), hex(peerId));

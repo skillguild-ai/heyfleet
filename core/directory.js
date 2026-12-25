@@ -229,7 +229,7 @@ export function getCard(store, { id, code } = {}, { now = Date.now() } = {}) {
 }
 
 // Whether the newest card of this friend has the word (`long` for a text over
-// 500 characters, 2026-12-25). The column names the card that the words came
+// 500 characters, `jobs` for a job and the kind `end`, 2026-12-25). The column names the card that the words came
 // with: an older program that stores a newer card leaves the column as it was,
 // and then the friend counts as an older version until the words are learned.
 function takesWord(store, id, word) {
@@ -246,6 +246,7 @@ function takesWord(store, id, word) {
 }
 
 export const takesLong = (store, id) => takesWord(store, id, 'long');
+export const takesJobs = (store, id) => takesWord(store, id, 'jobs');
 
 // Whether a current card here is not the one its words were recorded for: an
 // older program stored it. Then the mailroom reads the directory again, once
