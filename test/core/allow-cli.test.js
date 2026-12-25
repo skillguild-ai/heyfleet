@@ -4,7 +4,7 @@
 // advance is the user's"), not from the code. The homes are temporary, gcloud
 // and Pub/Sub are fakes, and a terminal is a pair of streams.
 
-// Not UTC, so a date in local time shows as a wrong one.
+// Not UTC, so a date in UTC shows as a wrong one (2026-12-25: allow lists days in local time).
 process.env.TZ = 'Pacific/Kiritimati';
 
 import { test, describe } from 'node:test';
@@ -112,12 +112,15 @@ function assertRefused(r, what) {
 // ============================================================ giving
 
 describe('heyfleet allow gives', () => {
-  test('the typed yes allows; the list shows the sender, the receiver, the day in UTC and a command that takes it back', T, async (t) => {
+  test('the typed yes allows; the list shows the sender, the receiver, the day in local time and a command that takes it back', T, async (t) => {
     const { h, sam } = await homeWithFriend(t, CX);
     h.befriendSide(CX, sam);
-    // 12:00 UTC is already the next day where this test runs.
+    // 12:00 UTC is already the next day in Pacific/Kiritimati (UTC+14).
     h.tick(((36 - new Date(h.now()).getUTCHours()) % 24) * HOUR);
-    const day = new Date(h.now()).toISOString().slice(0, 10);
+    const utcDay = new Date(h.now()).toISOString().slice(0, 10);
+    const nowDate = new Date(h.now());
+    const localDay = `${nowDate.getFullYear()}-${String(nowDate.getMonth() + 1).padStart(2, '0')}-${String(nowDate.getDate()).padStart(2, '0')}`;
+    assert.notEqual(localDay, utcDay, 'set-up: local day and UTC day differ');
     const untouched = h.dump(CX);
     const queued = h.outbox(CC);
 
@@ -146,9 +149,10 @@ describe('heyfleet allow gives', () => {
     const list = await cli(h, ['allow']);
     assert.equal(list.code, 0, list.err);
     const [entry, command, ...rest] = lines(list.out);
-    for (const part of [SENDER, 'the chats named web in Claude Code on this computer', day]) {
+    for (const part of [SENDER, 'the chats named web in Claude Code on this computer', localDay]) {
       assert.ok(entry.includes(part), `"${part}" is missing in: ${entry}`);
     }
+    assert.ok(!entry.includes(utcDay), `UTC day "${utcDay}" must not appear in: ${entry}`);
     assert.ok(command?.includes(takeBackLine('claude-code/web')), list.out);
     assert.deepEqual(rest, []);
 

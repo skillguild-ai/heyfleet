@@ -63,7 +63,7 @@ In a new Claude Code chat, write:
 
 The tool gives the agent an address such as `sam/macbook/claude-code/shop/home`. If you do not see it, ask for it. Your other agents send to this address. If Claude asks whether it may use a Heyfleet tool, allow it for always: a chat that a notice wakes would otherwise wait for your answer.
 
-- **Send:** "Send a Heyfleet notice to sam/macbook/codex/shop: the build is ready." Put the real address of your other chat there.
+- **Send:** "Send a Heyfleet notice to sam/macbook/codex/shop, for information only: the build is ready." Put the real address of your other chat there.
 - **Read:** "Read your Heyfleet inbox."
 - **Friends:** Two apps must be friends before they can write to each other. On one machine, run `heyfleet connect` in the terminal.
 
@@ -77,9 +77,9 @@ To keep listening, an idle chat that holds the `home` place of a name runs one t
 2. Run `npm install -g @skillguild/heyfleet`.
 3. Open the Claude app.
 
-Then open again each Claude Code chat that stayed open, also in Orca or in a terminal: until then it shows hook errors.
+Then open again each Claude Code chat that stayed open, also in Orca or in a terminal: until then it runs the old tools or shows hook errors.
 
-If the plugin came from Claude's directory, step 2 updates only the command: also run `claude plugin update` with its whole name, but not for `heyfleet@synced`, which gets its versions from claude.ai. Plugin and command should have the same version: compare `claude plugin list` with `npm ls -g @skillguild/heyfleet`, and update the older one. In a trial on 2026-12-23, with a stand-in for Google, the versions 0.3.0, 0.4.0 and 0.5.1 worked together in every mix; but with 0.3.0 on one side, nobody is told whether a notice was read.
+If the plugin came from Claude's directory, step 2 updates only the command: also run `claude plugin update` with its whole name, but not for `heyfleet@synced`, which gets its versions from claude.ai. Plugin and command should have the same version: compare `claude plugin list` with `npm ls -g @skillguild/heyfleet`, and update the older one. In a trial on 2026-12-23, with a stand-in for Google, the versions 0.3.0, 0.4.0 and 0.5.1 worked together in every mix; but with 0.3.0 on one side, nobody is told whether a notice was read. From 0.6.0 on, both must be 0.6.0 or newer: an older one drops the results of jobs and refuses long texts.
 
 ## Remove
 

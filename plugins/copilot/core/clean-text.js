@@ -1,10 +1,10 @@
 // cleanText(): the one shared guard against hidden characters (docs/design.md,
-// "Guard against poisoning"). It removes C0/C1 controls except "\n" (DEL
-// U+007F included), zero-width U+200B-U+200F and U+2060, direction controls
-// U+061C, U+202A-U+202E and U+2066-U+2069, U+FEFF, variation selectors
-// U+180B-U+180D, U+180F, U+FE00-U+FE0F and U+E0100-U+E01EF, and tags
-// U+E0000-U+E007F. Then it counts UTF-8 bytes: MAX_TEXT_BYTES at most
-// (core/limits.js).
+// "Guard against poisoning"). It turns each tab into one space, then removes
+// other C0/C1 controls except "\n" (DEL U+007F included), zero-width
+// U+200B-U+200F and U+2060, direction controls U+061C, U+202A-U+202E and
+// U+2066-U+2069, U+FEFF, variation selectors U+180B-U+180D, U+180F,
+// U+FE00-U+FE0F and U+E0100-U+E01EF, and tags U+E0000-U+E007F. Then it counts
+// UTF-8 bytes: MAX_TEXT_BYTES at most (core/limits.js).
 
 import { refusal } from './errors.js';
 import { countBytes, MAX_TEXT_BYTES } from './limits.js';
@@ -26,7 +26,7 @@ const REMOVED =
 export function cleanText(text) {
   if (typeof text !== 'string') throw new TypeError('text must be a string');
   if (!text.isWellFormed()) throw refusal('HEYFLEET_UTF8', 'text has a lone surrogate');
-  const cleaned = text.replace(REMOVED, '');
+  const cleaned = text.replaceAll('\t', ' ').replace(REMOVED, '');
   const bytes = countBytes(cleaned);
   if (bytes > MAX_TEXT_BYTES) throw refusal('HEYFLEET_TEXT', tooLong(bytes));
   return cleaned;

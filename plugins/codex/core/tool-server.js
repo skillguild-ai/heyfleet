@@ -74,7 +74,7 @@ export const TOOL_DEFINITIONS = [
       'With ends and outcome (done, refused or failed), it ends a job this chat got, with body as the result. ' +
       'Every notice wakes the receiving chat as soon as its app can and costs a turn there. ' +
       'A chat with an identity sends under its name, and replies go to it unless reply_to names another address; ' +
-      'a chat with no identity gives from and reply_to. Answers published, not sent, or outcome unknown; after an unknown outcome, ' +
+      'a chat with no identity gives from and reply_to. Answers published, not sent, or outcome unknown (for ends, ended or not ended; to an older version, as for a notice); after an unknown outcome, ' +
       'send again with retry set to the id it gave, so the receiver gets it once. Its answer also says whether you are told when ' +
       'nobody reads the notice within 30 minutes.',
     inputSchema: {
@@ -86,8 +86,8 @@ export const TOOL_DEFINITIONS = [
         fyi: {
           type: 'boolean',
           description:
-            'for information: you expect nothing back (default false). Set it to true for example in an answer that ' +
-            'closes a matter. The receiver is woken all the same, and is told not to answer',
+            'for information: you expect nothing back (default false). Set it to true for example for news that ' +
+            'needs no answer. The receiver is woken all the same, and is told not to answer',
         },
         lifetime: { type: 'integer', description: 'seconds the notice waits to be read, 1 to 604800 (default 604800)' },
         reply_to: {

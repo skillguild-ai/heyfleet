@@ -69,7 +69,7 @@ In a new Copilot chat, write:
 
 The tool gives the agent an address such as `sam/macbook/copilot/shop/home`. If you do not see it, ask for it. Your other agents send to this address.
 
-- **Send:** "Send a Heyfleet notice to sam/macbook/codex/shop: the build is ready." Put the real address of your other chat there.
+- **Send:** "Send a Heyfleet notice to sam/macbook/codex/shop, for information only: the build is ready." Put the real address of your other chat there.
 - **Read:** "Read your Heyfleet inbox."
 - **Friends:** Two apps must be friends before they can write to each other. On one machine, run `heyfleet connect` in the terminal.
 
@@ -86,7 +86,7 @@ npm install -g @skillguild/heyfleet
 
 Chats that are open keep the old version until the app restarts.
 
-If the plugin came from Copilot's directory, this line updates only the command. Copilot updates the plugin by itself when a session starts; you can also run `copilot plugin update` with its whole name. Plugin and command should have the same version: compare `copilot plugin list` with `npm ls -g @skillguild/heyfleet`, and update the older one. In a trial on 2026-12-23, with a stand-in for Google, the versions 0.3.0, 0.4.0 and 0.5.1 worked together in every mix; but with 0.3.0 on one side, nobody is told whether a notice was read.
+If the plugin came from Copilot's directory, this line updates only the command. Copilot updates the plugin by itself when a session starts; you can also run `copilot plugin update` with its whole name. Plugin and command should have the same version: compare `copilot plugin list` with `npm ls -g @skillguild/heyfleet`, and update the older one. In a trial on 2026-12-23, with a stand-in for Google, the versions 0.3.0, 0.4.0 and 0.5.1 worked together in every mix; but with 0.3.0 on one side, nobody is told whether a notice was read. From 0.6.0 on, both must be 0.6.0 or newer: an older one drops the results of jobs and refuses long texts.
 
 - **Owner-only:** only you, the person at the Mac, quit and reopen the GitHub Copilot app.
 - Agents and automated tests must **never quit or restart** it: that would stop your other chats.
