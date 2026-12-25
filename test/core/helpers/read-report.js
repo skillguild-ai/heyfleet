@@ -151,9 +151,9 @@ export async function world(t, { friends = [B], reporting = friends, holds = [[K
   w.inbox = (chat = KB_HOME) => w.tools.inbox({}, { chat });
   w.reports = () => reportRows(store);
 
-  w.receive = async (messages, { now = time.now } = {}) => {
+  w.receive = async (messages, { now = time.now, certs: keys = certs } = {}) => {
     const out = await receiveBatch({
-      lease, pubsub: fakePubSub(), subscription: SUBSCRIPTION, identity: A, batch: messages.map((m) => m.pulled), now, certs,
+      lease, pubsub: fakePubSub(), subscription: SUBSCRIPTION, identity: A, batch: messages.map((m) => m.pulled), now, certs: keys,
     });
     return out.results;
   };

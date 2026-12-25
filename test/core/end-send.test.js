@@ -128,6 +128,21 @@ test('the reply_to is in another app than the sender: the answer names it and sa
   assert.ok(!(await end(same.w, { ends: same.id, outcome: 'done' })).text.includes(ELSEWHERE));
 });
 
+// The contrast is the test above: there the answer does name the other app.
+test('a job from before chat names has no reply_to: its end goes to its sender, and the answer names nobody else', T, async (t) => {
+  const { w, id } = await done(t);
+  w.store.db.prepare('UPDATE messages SET to_chat = NULL, reply_to = NULL WHERE message_id = ?').run(id);
+  const from = messageRow(w.store, id).from_address;
+  assert.equal(from, `${ADDRESS.get(B)}/kb-b`, 'set-up');
+  const { status, text } = await end(w, { ends: id, outcome: 'done', body: 'all done' });
+  assert.equal(status, 'ended', text);
+  assert.deepEqual(endRows(w.store).map(({ payload }) => [payload.to, payload.notice]), [[hex(B.id), id]]);
+  assert.deepEqual(noticeRows(w.store), []);
+  assert.doesNotMatch(text, /\bnull\b|undefined|another app/i);
+  const others = [...text.matchAll(/[a-z0-9-]+(?:\/[a-z0-9-]+){2,4}/g)].map(([address]) => address).filter((address) => address !== from);
+  assert.deepEqual(others, [], text);
+});
+
 // ------------------------------------------------------------ the sender has an older version
 
 test('The other side has an older version: one notice for information goes to the reply_to, no end, and the record has the end', T, async (t) => {

@@ -12,7 +12,7 @@ process.env.TZ = 'UTC'; // the answers have local times
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { cardKeys } from '../../core/directory.js';
-import { removeFriend } from '../../core/friends.js';
+import { confirmRotation, removeFriend } from '../../core/friends.js';
 import { claimAnnouncements, listUnread } from '../../core/notices.js';
 import { DEFER, enqueue } from '../../core/outbox.js';
 import { messageIdFor } from '../../core/publisher.js';
@@ -21,9 +21,9 @@ import { verifyBoth } from '../../core/signature.js';
 import { wrapNotice } from '../../core/tools.js';
 import { decodeSigned } from '../../core/wire.js';
 import {
-  A, B, B2, C, NOW, MINUTE, HOUR, DAY, WEEK, ACCOUNT_A, ADDRESS, hex, redeliver,
+  A, B, B2, C, NOW, MINUTE, HOUR, DAY, WEEK, ACCOUNT_A, ADDRESS, certs, hex, makeMessage, makeToken, redeliver,
 } from './helpers/messages.js';
-import { befriendOn, idText, peer, putCard } from './helpers/peers.js';
+import { befriendOn, codeOf, idText, peer, putCard } from './helpers/peers.js';
 import { LAST, LAST_MAIL, LOOKS_FIRST, MAX_ANSWER_BYTES, assertOnlyQuoted, assertWaiting, bytes, split } from './helpers/answers.js';
 import { PROBLEM, writeKey } from './helpers/login-issue173.js';
 import {
@@ -309,6 +309,77 @@ test('the friend was removed: an end for a job from before does not count, also 
   const { messageId: next } = await w.send();
   isTaken(await comes(w, endOf(next, { created: LATER + 5 * MINUTE })));
   assert.equal(sentRow(w.store, next).ended, 'done', 'contrast: a job from after the new add');
+});
+
+// The other side of a removal: the job is new, and the end is older than the friendship.
+test('an end made before the friend was removed does not count for a job from after the new add', T, async (t) => {
+  const w = await world(t);
+  const [removed, added, sent] = [NOW + 10 * MINUTE, NOW + 11 * MINUTE, NOW + 15 * MINUTE];
+  removeFriend(w.store, { peerId: B.id, now: removed });
+  befriendOn(w.store, A, B, { now: added, card: false });
+  w.time.now = sent;
+  const { messageId: id } = await w.send();
+  const record = sentRow(w.store, id);
+  w.time.now = sent + 2 * MINUTE;
+  for (const created of [NOW, removed - 1, removed]) {
+    const { result, line } = await nothingButOneLine(w, endOf(id, { created }));
+    assert.deepEqual([result.result, result.reason, line.result], ['refused', 'stale', 'refused: stale'], `${created - removed} ms from the removal`);
+  }
+  assert.deepEqual(sentRow(w.store, id), record);
+  assert.deepEqual(unread(w), []);
+  isTaken(await comes(w, endOf(id, { created: sent + MINUTE })));
+  assert.deepEqual([sentRow(w.store, id).ended, sentRow(w.store, id).ended_at], ['done', sent + MINUTE], 'contrast: one made after the job');
+  assert.deepEqual(unread(w), [mailOf(id)]);
+});
+
+// The keys of Google are fetched before the store is locked, so the owner can change
+// the friendship in between. What holds then is what counts. The end names another
+// account than the friend had before, so that taking note of it would show.
+const OTHER_ACCOUNT = 'b-other@my-gcp-project.iam.gserviceaccount.com';
+const lastSeen = (w) => w.store.db.prepare('SELECT account_last_seen AS seen FROM friends WHERE id = ?').get(idText(B.id)).seen;
+const withAccount = (id) => endOf(id, {
+  created: ENDED, account: OTHER_ACCOUNT, token: (signed) => makeToken({ signed, email: OTHER_ACCOUNT, iatMs: ENDED, expMs: LATER + HOUR }),
+});
+for (const [what, reason, change] of [
+  ['confirms new keys of the friend, and the end has the old ones', 'signature', (w) =>
+    assert.equal(confirmRotation(w.store, { code: codeOf(B2), now: LATER }).outcome, 'confirmed', 'set-up')],
+  ['removes the friend', 'not-friends', (w) =>
+    assert.equal(removeFriend(w.store, { peerId: B.id, now: LATER }).outcome, 'removed', 'set-up')],
+]) {
+  test(`while the account of the sender is checked, the owner ${what}: refused (${reason}), and nothing is written for it`, T, async (t) => {
+    const { w, id } = await handedOver(t);
+    const [rotate] = await w.receive([makeMessage({ kind: 'rotate', id: freshId(), created: NOW, expires: NOW + DAY })]);
+    assert.equal(rotate.result, 'applied', `set-up: new keys wait for the owner (${rotate.reason})`);
+    const end = withAccount(id);
+    await settled(w);
+    let calls = 0;
+    let left = null; // the store as the owner left it
+    const [result] = await w.receive([end], {
+      certs: async () => {
+        calls += 1;
+        if (left === null) {
+          change(w);
+          left = tables(w.store);
+        }
+        return certs();
+      },
+    });
+    assert.ok(calls > 0, 'the check of the account came first');
+    assert.deepEqual([result.result, result.reason], ['refused', reason]);
+    const after = tables(w.store);
+    assert.deepEqual(without(after, 'audit'), without(left, 'audit'));
+    assert.deepEqual(after.audit.slice(left.audit.length).map((line) => [line.kind, line.result]), [['end', `refused: ${reason}`]]);
+    assert.equal(sentRow(w.store, id).ended, null);
+    assert.notEqual(lastSeen(w), OTHER_ACCOUNT);
+    assert.deepEqual(unread(w), []);
+  });
+}
+
+test('contrast: the same end, while nobody changes the friendship, counts, and its account is noted', T, async (t) => {
+  const { w, id } = await handedOver(t);
+  isTaken(await comes(w, withAccount(id)));
+  assert.equal(sentRow(w.store, id).ended, 'done');
+  assert.equal(lastSeen(w), OTHER_ACCOUNT);
 });
 
 // ------------------------------------------------------------ what the chat reads

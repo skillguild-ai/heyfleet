@@ -13,7 +13,7 @@ import { DatabaseSync } from 'node:sqlite';
 import { removeFriend } from '../../core/friends.js';
 import { listUnread, markRead } from '../../core/notices.js';
 import { openStore } from '../../core/store.js';
-import { A, B, C, NOW, MINUTE, HOUR, hex, ADDRESS } from './helpers/messages.js';
+import { A, B, C, NOW, MINUTE, HOUR, DAY, hex, ADDRESS } from './helpers/messages.js';
 import { befriendOn, idText } from './helpers/peers.js';
 import { scratch } from './helpers/procs.js';
 import { removeAsOlderVersion } from './helpers/older-remove.js';
@@ -142,6 +142,55 @@ test('a retry of an old job after the removal and a new add sends nothing, promi
   assert.match(two.text, /was removed as a friend/);
   assert.equal(w.google.messages.length, tries);
   assert.deepEqual(sentRows(w.store), rows);
+});
+
+// The clock of the friend's computer runs ahead (2026-12-24): what it wrote before the
+// removal has a later time than the removal, and looks like something from after it.
+const AHEAD = REMOVED + HOUR;
+const showsNothing = async (w, ids) => {
+  for (const now of [REMOVED + 2 * MINUTE, AHEAD + MINUTE]) {
+    w.time.now = now;
+    const unknown = await w.tools.inbox({ id: 'ff'.repeat(16) }, { chat: KB_HOME });
+    assert.equal(unknown.status, 'refused', 'set-up');
+    for (const id of ids) assert.deepEqual(await w.tools.inbox({ id }, { chat: KB_HOME }), unknown, `${id}, ${now - REMOVED} ms after the removal`);
+  }
+};
+
+test('a notice of a clock that runs ahead, unread when the friend is removed, is not shown by its id after a new add', T, async (t) => {
+  const w = await world(t);
+  const id = await arrives(w, { created: AHEAD, expires: AHEAD + DAY, body: 'the secret plan' });
+  remove(w);
+  const { state, read_at, removed } = messageRecord(w, id);
+  assert.deepEqual({ state, read_at, removed }, { state: 'read', read_at: null, removed: REMOVED }, 'set-up: marked');
+  addAgain(w);
+  await showsNothing(w, [id]);
+  assert.deepEqual(unread(w), []);
+});
+
+test('an end of a clock that runs ahead, unread when the friend is removed, is not shown by the id of its job after a new add', T, async (t) => {
+  const w = await world(t);
+  const { messageId: id } = await w.send();
+  await w.receive([endOf(id, { created: AHEAD })]);
+  assert.deepEqual(unread(w), [`end-${id}`], 'set-up: it waits');
+  remove(w);
+  const { state, read_at, removed } = messageRecord(w, `end-${id}`);
+  assert.deepEqual({ state, read_at, removed }, { state: 'read', read_at: null, removed: REMOVED }, 'set-up: marked');
+  addAgain(w);
+  await showsNothing(w, [id, `end-${id}`]);
+  assert.deepEqual(unread(w), []);
+});
+
+test('contrast: a notice of a clock that runs ahead that was read before the removal is still shown by its id after a new add', T, async (t) => {
+  const w = await world(t);
+  const id = await arrives(w, { created: AHEAD, expires: AHEAD + DAY });
+  await w.tools.inbox({ id }, { chat: KB_HOME });
+  assert.equal(messageRecord(w, id).read_at, NOW, 'set-up: read');
+  remove(w);
+  addAgain(w);
+  w.time.now = REMOVED + 2 * MINUTE;
+  const out = await w.tools.inbox({ id }, { chat: KB_HOME });
+  assert.equal(out.status, 'ok', out.text);
+  assert.ok(out.text.endsWith('please check the numbers'), out.text);
 });
 
 // ------------------------------------------------------------ a store of 0.5.2
