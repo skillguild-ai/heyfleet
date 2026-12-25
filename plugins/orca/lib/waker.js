@@ -36,6 +36,7 @@
 // round writes only while the lease is its own.
 
 import { attemptCount, listUnread, markRead, recordAttempt } from '../core/notices.js';
+import { allowedSince } from '../core/allow.js';
 import { chatIdentity, currentFallback } from '../core/chats.js';
 import { LEASE_LOST, leaseLostError } from '../core/lease.js';
 import { wrapNotice } from '../core/tools.js';
@@ -61,7 +62,15 @@ function claimNext(db, chat, { at, fallback }) {
   for (const notice of due) {
     if (attemptCount(db, { messageId: notice.messageId, chat, channel: CHANNEL }) !== 0) continue;
     recordAttempt(db, { messageId: notice.messageId, chat, channel: CHANNEL });
-    if (Number(reserve.run(notice.messageId, chat).changes) > 0) return { bot: identity.bot, notice };
+    if (Number(reserve.run(notice.messageId, chat).changes) > 0) {
+      const isJob = !notice.report && !notice.end && !notice.fyi;
+      let mailStart = null;
+      if (isJob) {
+        const since = allowedSince(db, { from: notice.from, name: identity.bot });
+        mailStart = since !== null ? { start: 'advance', startAt: since } : { start: 'waits', startAt: null };
+      }
+      return { bot: identity.bot, notice, mailStart };
+    }
   }
   return null;
 }
@@ -112,7 +121,7 @@ export async function wakeDue(store, { lease, generation = lease.generation, bot
         throw error;
       }
       if (!picked) break;
-      const { bot, notice } = picked;
+      const { bot, notice, mailStart } = picked;
       const target = bots?.get?.(bot) ?? null;
       let result = { outcome: 'failed' };
       if (target) {
@@ -121,10 +130,11 @@ export async function wakeDue(store, { lease, generation = lease.generation, bot
           return done;
         }
         try {
+          const mailNotice = mailStart ? { ...notice, firstRead: true, ...mailStart } : notice;
           result = (await deliver({
             botId: target.id,
             chatId: isHomeKey(chat) ? null : chat,
-            text: wrapNotice(notice, bot),
+            text: wrapNotice(mailNotice, bot),
             path: target.path,
             ...(signal ? { signal } : {}),
           })) ?? { outcome: 'uncertain' };
@@ -147,7 +157,14 @@ export async function wakeDue(store, { lease, generation = lease.generation, bot
         // Asked before any write, for every outcome: a commit that waits on
         // another writer can fail as busy before it sees the loss.
         if (!round.held()) throw leaseLostError();
-        if (outcome === 'delivered') round.commit(() => markRead(store, [notice.messageId], { now: now ?? clock() }));
+        if (outcome === 'delivered') {
+          round.commit(() =>
+            markRead(store, [notice.messageId], {
+              now: now ?? clock(),
+              ...(mailStart ? { start: mailStart.start, startAt: mailStart.startAt } : {}),
+            }),
+          );
+        }
         else if (outcome !== 'uncertain') {
           round.commit((db) => {
             releaseIn(db, chat, notice.messageId);

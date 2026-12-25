@@ -261,19 +261,22 @@ test('Claude Code to Codex through the tools: whoami, add both ways, send, and t
 
     // The tool server gave the mailroom config.json's project: the card record names it.
     await waitFor(() => checkA.getState('card-published') !== null, { timeoutMs: 10_000, what: "A's card record" });
-    assert.deepEqual(JSON.parse(checkA.getState('card-published')), { project: PROJECT, address: a.address, account: a.account, code: a.code, takes: 'long' });
+    assert.deepEqual(JSON.parse(checkA.getState('card-published')), { project: PROJECT, address: a.address, account: a.account, code: a.code, takes: 'long,jobs' });
 
-    // Exact whole text for `friends add` with status `added`.
+    const addedText = await A.client.text('friends', { action: 'add', code: b.code });
     assert.equal(
-      await A.client.text('friends', { action: 'add', code: b.code }),
+      addedText.split('\n')[0],
       `added ${b.address}; their card names account ${b.account}. You become friends when their answer is confirmed: they must add your code too, with a chat running in their agent's app.`,
     );
+    assert.ok(addedText.includes('heyfleet allow'), addedText);
     // A's hello reaches B first, so B's add makes them friends at once.
     await waitFor(() => keptHellos(checkB, a.identity.id).length === 1, { timeoutMs: 30_000, what: "A's hello kept on B" });
+    const friendText = await B.client.text('friends', { action: 'add', code: a.code });
     assert.equal(
-      await B.client.text('friends', { action: 'add', code: a.code }),
+      friendText.split('\n')[0],
       `friends with ${a.address} now; their card names account ${a.account}`,
     );
+    assert.ok(friendText.includes('heyfleet allow'), friendText);
     // B's accept reaches A.
     const friendLine = `${b.address} — friend — ${b.code} — account ${b.account}`;
     await waitFor(async () => (await A.client.text('friends', { action: 'list' })) === friendLine, {
@@ -303,10 +306,13 @@ test('Claude Code to Codex through the tools: whoami, add both ways, send, and t
     });
     const text = await B.client.text('inbox', { chat_ticket: await ticket(checkB, SESSION_B) });
     // spec "Default reply-to": the reply-to is the sending chat's own bot and chat.
+    const jobLines = text.split('\n');
     assert.equal(
-      text,
-      `[heyfleet notice — id ${messageId}, from ${a.address}/kb-a, reply to ${a.address}/kb-a/home, account ${a.account} (label only), sent ${sentAt(created)}]\n${WRAP}\n${LAST}\ntests pass, see PR #4`,
+      jobLines[0],
+      `[heyfleet notice — job ${messageId}, from ${a.address}/kb-a, reply to ${a.address}/kb-a/home, account ${a.account} (label only), sent ${sentAt(created)}]`,
     );
+    assert.ok(!text.includes(WRAP), text);
+    assert.ok(text.endsWith(`\n${LAST}\ntests pass, see PR #4`), text);
     const stored = checkB.db.prepare('SELECT message_id, state FROM messages WHERE kind = ?').all('notice');
     assert.deepEqual(stored.map((r) => ({ ...r })), [{ message_id: messageId, state: 'read' }]);
     assert.ok(!(await B.client.text('inbox', { chat_ticket: await ticket(checkB, SESSION_B) })).includes('tests pass'), 'read once');
@@ -320,7 +326,10 @@ test('Claude Code to Codex through the tools: whoami, add both ways, send, and t
       what: 'the notice for information stored on B',
     });
     const infoLines = (await B.client.text('inbox', { chat_ticket: await ticket(checkB, SESSION_B) })).split('\n');
-    assert.deepEqual(infoLines.slice(1), [FYI, WRAP, LAST, 'merged, all done']);
+    assert.equal(infoLines[1], FYI);
+    assert.equal(infoLines[2], WRAP);
+    assert.match(infoLines[3], /\b1\b.*\bopen job\b/i, infoLines[3]);
+    assert.deepEqual(infoLines.slice(4), [LAST, 'merged, all done']);
     assert.match(infoLines[0], /^\[heyfleet notice — for information, id [0-9a-f]{32}, from /);
     assert.ok(infoLines[0].includes(`, from ${a.address}/kb-a, `), infoLines[0]);
     assert.deepEqual(A.errors.concat(B.errors).map((e) => e.message), [], 'no mailroom errors');

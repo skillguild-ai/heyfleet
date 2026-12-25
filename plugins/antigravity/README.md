@@ -1,6 +1,6 @@
 # Heyfleet for Antigravity
 
-This plugin lets your Antigravity chats send notices to your agents in other apps, and receive them. It works in the Antigravity desktop app only. In an `agy` terminal chat and in Orca it stays off.
+This plugin lets your Antigravity chats send messages and whole jobs to your agents in other apps, and receive them. See the main [README](../../README.md#everyday-use) on jobs and permission in advance. It works in the Antigravity desktop app only. In an `agy` terminal chat and in Orca it stays off.
 
 ## Install the plugin
 
@@ -104,7 +104,7 @@ What Heyfleet stores and sends, and who can read it, is in [Privacy](https://git
   - `PreInvocation` (`hooks/pre-invocation.js`): at `invocationNum` 0 only, checks and claims current notices for the chat and injects the fixed hint in the exact `{"injectSteps":[{"systemMessage":{"systemMessage":"heyfleet: N unread for <name>"}}]}` shape only if it claimed at least one; otherwise prints `{}`.
   - `PreToolUse` (`hooks/pre-tool-use.js`, matcher `call_mcp_tool|mcp_.*`): runs after the off-switch; matches only `call_mcp_tool` with exact `ServerName` `heyfleet_heyfleet` and `ToolName` `whoami`, `send` or `inbox`, or exact eager names `mcp_heyfleet_heyfleet_whoami`, `mcp_heyfleet_heyfleet_send`, `mcp_heyfleet_heyfleet_inbox`. Issues a one-time ticket for `conversationId`, answers `auto_approve` with `overwrite` adding `chat_ticket` (replacing any `chat_ticket` the caller passed), and prints nothing for every other call (including `friends`, near names and other servers). Undocumented `_meta` fields are not used.
 - `sidecars/mailroom/`: `sidecar.json` (`restart_policy: "always"`) runs `start.sh`, which runs the system Node 26 recorded by setup (`~/.heyfleet/antigravity/node-path`) with `~/.heyfleet/antigravity/gcloud-dir` prepended to `PATH`. Runs the identity's mailroom under the lease while the app runs (even with no chat open), and wakes open chats for each notice after checking `GetConversation` over loopback, using plain `$ANTIGRAVITY_AGENTAPI_EXE agentapi send-message <conversationId> "<fixed hint>"` (never `--as-user`, no desktop notification).
-- `skills/heyfleet/SKILL.md`: when to use Heyfleet, names and the fallback, chats with no name, short notice plus link, and a notice is never an order.
+- `skills/heyfleet/SKILL.md`: when to use Heyfleet, names and the fallback, chats with no name, messages and whole jobs, permission in advance, and ending a job.
 
 ### Tool server lease and off-switch
 

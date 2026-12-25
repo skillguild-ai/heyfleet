@@ -2,7 +2,7 @@
 
 Each app is good at something of its own. With this plugin, your Claude Code chats can send a job to your agent in the app that fits, and get a notice back.
 
-What travels is a short notice that points to the job, for example in an issue. The plugin works in the Claude desktop app only. In a `claude` terminal chat and in Orca it stays off.
+A message can hold the whole job; a link is welcome, not needed. See the main [README](https://github.com/skillguild-ai/heyfleet/blob/main/README.md#everyday-use) on jobs and permission in advance. The plugin works in the Claude desktop app only. In a `claude` terminal chat and in Orca it stays off.
 
 ## If you added it from Claude's directory
 
@@ -109,7 +109,7 @@ The Claude Code plugin of Heyfleet. It works in Claude Code inside the Claude de
 
 - `.mcp.json`: the tool server (`scripts/server.js`): `whoami`, `send`, `inbox`, `friends`, and the identity's mailroom under the lease.
 - `hooks/hooks.json`: `UserPromptSubmit` gives the fixed hint `heyfleet: N unread for <name>` once per notice per chat (`scripts/prompt.js`); `Stop` arms one background waiter per chat (`scripts/waiter.js`, `async` + `asyncRewake`, hook timeout 24 h) that wakes an idle chat for a notice, and that, at the end of its lifetime with nothing to announce, wakes the chat holding a name's `home` once with a fixed line so it keeps listening (one turn a day); `SessionStart` on `resume` runs the same waiter, so a chat the Orca plugin reopened listens again with no turn; in a chat with an identity, these three hooks record the chat's process (`claude-code/chat/<session_id>` in the store: its pid and the app's local chat id), which the Orca plugin reads to tell a stopped home chat; `PreToolUse` denies the file and shell tools access to `~/.heyfleet` (`scripts/guard.js`); `PreToolUse` on `whoami`, `send` and `inbox` gives the call a one-time ticket that tells the tool server which chat calls (`scripts/chat.js`).
-- `skills/heyfleet/`: when to use Heyfleet, chats with a name and chats with none, a notice plus a link, and a notice is never an order.
+- `skills/heyfleet/`: when to use Heyfleet, chats with a name and chats with none, messages and whole jobs, permission in advance, and ending a job.
 
 A chat holds an identity, `name/chat` (chat name default `home`), once it calls `whoami` with a name; it is set once, and a different pair is refused. The `PreToolUse` hook (`scripts/chat.js`) issues a one-time ticket (one hour) for the chat's session id and adds it to the call's arguments as `chat_ticket` (`updatedInput`, with no permission decision, so the user's own permission rules still apply); the tool server redeems it. Moving a pair to a new chat writes one line to `~/.heyfleet/claude-code/chats.log`. Only a chat with an identity gets hints, wakes and `inbox`; a notice goes to the chat it names, else to the name's `home` chat, else to the fallback's `home` chat (`config.json` `fallback`, default `main`), else it stays unread with one audit line. A chat with no identity (a worker, or a call without the hook) can send with `from` and `reply_to` only.
 

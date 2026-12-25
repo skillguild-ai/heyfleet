@@ -188,7 +188,8 @@ test('friends add with an expired card returns waiting-for-card immediately with
     const elapsed = performance.now() - start;
 
     assert.equal(out.status, 'waiting-for-card', `${label}: status must be waiting-for-card`);
-    assert.equal(out.text, EXPIRED_CARD_TEXT, `${label}: exact expired-card wording`);
+    assert.equal(out.text.split('\n')[0], EXPIRED_CARD_TEXT, `${label}: exact expired-card wording`);
+    assert.ok(out.text.includes('heyfleet allow'), `${label}: names heyfleet allow`);
     assert.ok(elapsed < 5000, `${label}: must return immediately without waiting submitTimeoutMs (elapsed ${Math.round(elapsed)} ms)`);
     const [row] = rowsOfKind(ctx.store, 'add');
     assert.equal(row.status, 'pending');
@@ -214,7 +215,8 @@ test('friends add with an expired card returns waiting-for-card immediately with
     const elapsed = performance.now() - start;
 
     assert.equal(out.status, 'waiting-for-card');
-    assert.equal(out.text, NO_CARD_TEXT, 'no card keeps original wording');
+    assert.equal(out.text.split('\n')[0], NO_CARD_TEXT, 'no card keeps original wording');
+    assert.ok(out.text.includes('heyfleet allow'), 'names heyfleet allow');
     assert.ok(elapsed < 5000, `no card returns immediately (elapsed ${Math.round(elapsed)} ms)`);
   }
 

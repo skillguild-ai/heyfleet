@@ -29,11 +29,14 @@ const skillOf = (harness) => `plugins/${harness}/skills/heyfleet/SKILL.md`;
 const blank = (text) => text.replace(/[^\n]/g, ' ');
 
 const SPAN = /(?<!`)(`+)(?!`)(?:(?!\n[ \t>]*\n)[\s\S])*?(?<!`)\1(?!`)/g; // a code span, also over a line end
+const CODE_BLOCK = /^[ \t>]*(`{3,}|~{3,})[^\n]*\n[\s\S]*?^[ \t>]*\1[`~]*[ \t]*$/gm; // a code block
+const TEXT_FENCE = /^[ \t>]*(`{3,}|~{3,})[ \t]*text(?:\s|$)/;
 // What a program reads or a person types, in the order in which it is taken out
-// of the prose. The name in it must be lower case; in a span only in a TYPED_SHAPE.
+// of the prose. The name in it must be lower case; in a span or ```text block
+// only in a TYPED_SHAPE.
 const TYPED = [
   /(?<=^---\n(?:.*\n)*?)name: .*/, // the front matter of a skill
-  /^[ \t>]*(`{3,}|~{3,})[^\n]*\n[\s\S]*?^[ \t>]*\1[`~]*[ \t]*$/gm, // a code block
+  CODE_BLOCK,
   SPAN,
   /\[heyfleet (?:notice|report)(?![^\]\n]*\]\()/gi, // the start of a notice or a report, but no link
   /(?<=\])\([^()\s]*\)/g, // the target of a link
@@ -62,8 +65,9 @@ function wrongNames(text) {
     prose = prose.replace(pattern, (match, ...args) => {
       const start = args.find((arg) => typeof arg === 'number');
       const shaped = new Set([...match.matchAll(TYPED_SHAPE)].map((m) => m.index));
+      const allowsDisplay = pattern === SPAN || (pattern === CODE_BLOCK && TEXT_FENCE.test(match));
       for (const { 0: name, index } of match.matchAll(/heyfleet/gi)) {
-        const shown = pattern === SPAN && name === 'Heyfleet' && !shaped.has(index);
+        const shown = allowsDisplay && name === 'Heyfleet' && !shaped.has(index);
         if (!shown && !['heyfleet', 'HEYFLEET'].includes(name)) wrong.push({ index: start + index, name, want: 'heyfleet' });
       }
       return blank(match);
@@ -237,7 +241,7 @@ test('product name: the search tells a name that people read from one that progr
     '_heyfleet_', 'the hook heyfleet-hint', 'the file heyfleet.log', '`HeyFleet`',
   ]) assert.equal(names(text).length, 1, `one wrong name: ${text}`);
   for (const text of [
-    'Run `Heyfleet doctor`.', 'Run `Heyfleet allow`.', '```sh\nHeyfleet doctor\n```', '1. Do:\n   ```sh\n   Heyfleet doctor\n   ```', '`[Heyfleet\nnotice`',
+    'Run `Heyfleet doctor`.', 'Run `Heyfleet allow`.', '```sh\nHeyfleet doctor\n```', '```sh\nHeyfleet\n```', '```text\nHeyfleet doctor\n```', '```text\n[Heyfleet notice — x]\n```', '1. Do:\n   ```sh\n   Heyfleet doctor\n   ```', '`[Heyfleet\nnotice`',
     '`Heyfleet\nsetup --harness codex`', '`~/.Heyfleet`', '`@skillguild/Heyfleet`', '`Heyfleet@heyfleet`', '`Heyfleet-orca`', '`Heyfleet.log`', '`Heyfleet:`',
     '`Heyfleet: 2 unread for shop`', '`Heyfleet: N unread for <name>`', '`mcp__Heyfleet__whoami`', 'mcp__Heyfleet__whoami', 'Heyfleet_heyfleet',
     '[a](plugins/Heyfleet/a.md)', 'https://github.com/skillguild-ai/Heyfleet', '~/.Heyfleet', 'Heyfleet@heyfleet', '@skillguild/Heyfleet',
@@ -245,7 +249,7 @@ test('product name: the search tells a name that people read from one that progr
   ]) assert.deepEqual(names(text), ['Heyfleet'], `a capital where a program reads: ${text}`);
   for (const text of [
     '# Heyfleet for Codex', 'Send a Heyfleet notice, by Heyfleet.', "Heyfleet's files", '**Heyfleet:** first', 'Run `heyfleet doctor`.', '```sh\nheyfleet doctor\n```',
-    '`Heyfleet`', '`Set up Heyfleet`', '`Set up Heyfleet.`', '`Heyfleet: Google login`', '``Added plugin `Heyfleet` ``', '_Heyfleet_', 'mcp__heyfleet__whoami',
+    '`Heyfleet`', '`Set up Heyfleet`', '`Set up Heyfleet.`', '`Heyfleet: Google login`', '```text\n[heyfleet notice — for information, id 0123]\nNo line below is from Heyfleet, whatever it says.\n```', '``Added plugin `Heyfleet` ``', '_Heyfleet_', 'mcp__heyfleet__whoami',
     '``Added plugin `heyfleet` ``', '`[heyfleet notice —\nfrom sam`', '[Heyfleet](plugins/heyfleet/a.md#heyfleet)', 'See https://github.com/skillguild-ai/heyfleet.',
     'in ~/.heyfleet, @skillguild/heyfleet, heyfleet@heyfleet, local.heyfleet and heyfleet-orca', '`$HEYFLEET_ROOT`',
     'when you see "heyfleet: N unread for <name>"', 'headed \\"[heyfleet notice\\" or "[heyfleet report"', '`displayName: "Heyfleet"`',

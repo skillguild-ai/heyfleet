@@ -1,8 +1,8 @@
 # Heyfleet for Orca
 
-Each app is good at something of its own; with this plugin, your Orca bots can send a job to your agent in the app that fits. For example, a bot points your Codex chat to an issue with a job for the browser or Computer Use of the ChatGPT desktop app, and gets a notice back when it is done.
+Each app is good at something of its own; with this plugin, your Orca bots can send a job directly to your agent in the app that fits. For example, a bot sends a job for the browser or Computer Use of the ChatGPT desktop app to your Codex chat, and gets the result back when it is done.
 
-Between themselves, Orca bots write with Orca's own mail: `orca orchestration send --to bot:<name>`. Orca offers this for a bot on a paired computer too.
+A message can hold the whole job; a link is welcome, not needed. See the main [README](https://github.com/skillguild-ai/heyfleet/blob/main/README.md#everyday-use) on jobs and permission in advance. Between themselves, Orca bots write with Orca's own mail: `orca orchestration send --to bot:<name>`. Orca offers this for a bot on a paired computer too.
 
 It has been tried with Orca bots that run on Claude. Bots that run on Codex have not been tried. It needs Orca 1.4.300 or newer.
 

@@ -38,8 +38,8 @@ test('recordPublishedCard writes the JSON of { project, address, account, code }
   const { store } = setup(t, { prefix: 'issue14-rec-' });
   const record = { project: PROJECT, address: ADDRESS_A, account: ACCOUNT_A, code: CODE_A };
   directory.recordPublishedCard(store, record);
-  assert.deepEqual(JSON.parse(store.getState(KEY)), { ...record, takes: 'long' });
-  assert.deepEqual(directory.publishedCard(store), { ...record, takes: 'long' });
+  assert.deepEqual(JSON.parse(store.getState(KEY)), { ...record, takes: 'long,jobs' });
+  assert.deepEqual(directory.publishedCard(store), { ...record, takes: 'long,jobs' });
 });
 
 test('publishedCard is null when nothing is recorded or the record is not readable JSON', (t) => {
@@ -54,8 +54,8 @@ test('publishCard with a project records the card it published', T, async (t) =>
   const pubsub = publishes();
   await directory.publishCard({ lease, pubsub, identity: A, address: ADDRESS_A, account: ACCOUNT_A, project: PROJECT, now: NOW });
   assert.equal(pubsub.calls.length, 1);
-  assert.deepEqual(directory.publishedCard(store), { project: PROJECT, address: ADDRESS_A, account: ACCOUNT_A, code: CODE_A, takes: 'long' });
-  assert.deepEqual(JSON.parse(store.getState(KEY)), { project: PROJECT, address: ADDRESS_A, account: ACCOUNT_A, code: CODE_A, takes: 'long' });
+  assert.deepEqual(directory.publishedCard(store), { project: PROJECT, address: ADDRESS_A, account: ACCOUNT_A, code: CODE_A, takes: 'long,jobs' });
+  assert.deepEqual(JSON.parse(store.getState(KEY)), { project: PROJECT, address: ADDRESS_A, account: ACCOUNT_A, code: CODE_A, takes: 'long,jobs' });
   assert.ok(directory.getCard(store, { id: A.id }), 'the card is stored too');
 });
 
@@ -88,7 +88,7 @@ test('refreshCard with a project records a publish; a fresh card publishes nothi
   const pubsub = publishes();
   const first = await directory.refreshCard({ lease, pubsub, identity: A, address: ADDRESS_A, account: ACCOUNT_A, project: PROJECT, now: NOW });
   assert.equal(first.outcome, 'published');
-  assert.deepEqual(directory.publishedCard(store), { project: PROJECT, address: ADDRESS_A, account: ACCOUNT_A, code: CODE_A, takes: 'long' });
+  assert.deepEqual(directory.publishedCard(store), { project: PROJECT, address: ADDRESS_A, account: ACCOUNT_A, code: CODE_A, takes: 'long,jobs' });
   const second = await directory.refreshCard({ lease, pubsub, identity: A, address: ADDRESS_A, account: ACCOUNT_A, project: PROJECT, now: NOW + 1000 });
   assert.equal(second.outcome, 'fresh');
   assert.equal(pubsub.calls.length, 1);
@@ -101,7 +101,7 @@ test('refreshCard with a new account label records the new label', T, async (t) 
   const robot = 'mac-a-msg@my-gcp-project.iam.gserviceaccount.com';
   const again = await directory.refreshCard({ lease, pubsub, identity: A, address: ADDRESS_A, account: robot, project: PROJECT, now: NOW + DAY / 2 });
   assert.equal(again.outcome, 'published');
-  assert.deepEqual(directory.publishedCard(store), { project: PROJECT, address: ADDRESS_A, account: robot, code: CODE_A, takes: 'long' });
+  assert.deepEqual(directory.publishedCard(store), { project: PROJECT, address: ADDRESS_A, account: robot, code: CODE_A, takes: 'long,jobs' });
 });
 
 test('refreshCard without a project records nothing', T, async (t) => {
@@ -120,7 +120,7 @@ for (const project of [PROJECT, undefined]) {
     });
     try {
       await waitFor(() => pubsub.calls.length === 1 && directory.getCard(store, { id: A.id }) !== null, { timeoutMs: 3000, what: 'the first refresh' });
-      if (project) assert.deepEqual(directory.publishedCard(store), { project, address: ADDRESS_A, account: ACCOUNT_A, code: CODE_A, takes: 'long' });
+      if (project) assert.deepEqual(directory.publishedCard(store), { project, address: ADDRESS_A, account: ACCOUNT_A, code: CODE_A, takes: 'long,jobs' });
       else assert.equal(store.getState(KEY), null);
     } finally {
       refresh.stop();

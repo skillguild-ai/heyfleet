@@ -871,14 +871,29 @@ async function deliver(ctx, messages, now = NOW) {
   for (const r of out.results) assert.equal(r.result, 'stored', `set-up: stored (${JSON.stringify(r)})`);
 }
 
-// docs/design.md "Guard against poisoning", the worked example's first line: id (since
-// 2026-12-24), from, reply to, account, sent. `n` is the number of the notice.
-const wrapped = ({ n = 1, from = 'owner/mac-b/codex/kb-b', replyTo = 'owner/mac-b/codex/kb-b/home', account = ACCOUNT_B, outcome = 'label only', sent = '2027-01-15 08:00', body }) =>
-  `[heyfleet notice — id ${hex(mid(n))}, from ${from}, reply to ${replyTo}, account ${account} (${outcome}), sent ${sent}]\n${WRAP}\n${LAST}\n${body}`;
+// docs/design.md "Guard against poisoning": for a notice for information (2026-12-25)
+// the first line says `for information, id <id>` followed by FYI and WRAP; a job
+// says `job <id>` followed by the job lines and no WRAP.
+const jobFirst = ({ n = 1, from = 'owner/mac-b/codex/kb-b', replyTo = 'owner/mac-b/codex/kb-b/home', account = ACCOUNT_B, outcome = 'label only', sent = '2027-01-15 08:00' }) =>
+  `[heyfleet notice — job ${hex(mid(n))}, from ${from}, reply to ${replyTo}, account ${account} (${outcome}), sent ${sent}]`;
 
-// The same for a notice for information: the first line says so (since 2026-12-24),
-// and its line stands right after that one.
-const wrappedFyi = (fields) => wrapped(fields).replace('[heyfleet notice — ', '[heyfleet notice — for information, ').replace(`]\n${WRAP}\n`, `]\n${FYI}\n${WRAP}\n`);
+function assertWrappedJob(text, fields, { waiting = 0, open = 0 } = {}) {
+  const at = text.indexOf(`\n${LAST}\n`);
+  assert.ok(at > 0, `has LAST: ${text}`);
+  const head = text.slice(0, at).split('\n');
+  const body = text.slice(at + LAST.length + 2);
+  assert.equal(head[0], jobFirst(fields));
+  const midLines = head.slice(1);
+  assert.ok(!midLines.includes(WRAP), `job has no WRAP: ${head.join('\n')}`);
+  assert.ok(!midLines.includes(FYI), `job has no FYI: ${head.join('\n')}`);
+  assert.ok(midLines.some((l) => /waits for your user/i.test(l)), head.join('\n'));
+  if (waiting > 0) assert.ok(midLines.some((l) => new RegExp(`\\b${waiting}\\b.*\\binbox\\b`).test(l)), head.join('\n'));
+  if (open > 0) assert.ok(midLines.some((l) => new RegExp(`\\b${open}\\b.*\\bopen jobs?\\b`, 'i').test(l)), head.join('\n'));
+  assert.equal(body, fields.body);
+}
+
+const wrappedFyi = ({ n = 1, from = 'owner/mac-b/codex/kb-b', replyTo = 'owner/mac-b/codex/kb-b/home', account = ACCOUNT_B, outcome = 'label only', sent = '2027-01-15 08:00', body }) =>
+  `[heyfleet notice — for information, id ${hex(mid(n))}, from ${from}, reply to ${replyTo}, account ${account} (${outcome}), sent ${sent}]\n${FYI}\n${WRAP}\n${LAST}\n${body}`;
 
 // Splits inbox text into its notices' first lines.
 const firstLines = (text) => text.split('\n').filter((l) => l.startsWith('[heyfleet notice — '));
@@ -922,13 +937,8 @@ test("inbox: the calling chat's routed notices, each wrapped with sender, reply-
     notice({ n: 3, toBot: 'other', body: 'for another bot' }),
   ]);
   const out = await inboxAll(ctx.tools, { chat: C1 });
-  // The first answer also says that another one waits, in a line above the text.
-  const lines = out.texts[0].split('\n');
-  assert.match(lines.splice(2, 1)[0], /\b1\b.*\binbox\b/);
-  assert.deepEqual(
-    [lines.join('\n'), ...out.texts.slice(1)],
-    [wrapped({ body: 'first: tests pass, see PR #4' }), wrapped({ n: 2, body: 'second\nwith two lines', replyTo: 'owner/mac-b/codex/qa' })],
-  );
+  assertWrappedJob(out.texts[0], { body: 'first: tests pass, see PR #4' }, { waiting: 1 });
+  assertWrappedJob(out.texts[1], { n: 2, body: 'second\nwith two lines', replyTo: 'owner/mac-b/codex/qa' }, { open: 1 });
   assert.deepEqual(out.notices.map((n) => n.messageId), [hex(Buffer.alloc(16, 1)), hex(Buffer.alloc(16, 2))]);
   assert.equal(out.notices[0].body, 'first: tests pass, see PR #4');
   assert.equal(out.notices[1].replyTo, 'owner/mac-b/codex/qa');
@@ -952,7 +962,7 @@ test('inbox: a notice for information says right after its first line that the s
   assert.equal(lines[1], FYI, 'the second line');
   assert.match(lines.splice(3, 1)[0], /\b1\b.*\binbox\b/);
   assert.equal(lines.join('\n'), wrappedFyi({ body: 'merged, all done' }));
-  assert.equal(out.texts[1], wrapped({ n: 2, body: 'please look at PR #4' }));
+  assertWrappedJob(out.texts[1], { n: 2, body: 'please look at PR #4' });
   assert.deepEqual(out.notices.map((n) => n.fyi), [true, false]);
   for (const n of out.notices) assert.ok(!('wake' in n), 'no wake in the notice');
 });
@@ -963,10 +973,13 @@ test("wrapNotice adds the line only when fyi is true, also after a first line th
     replyTo: 'owner/mac-b/codex/kb-b/home', body: 'line one\nline two', created: T0, expires: T0 + HOUR, account: ACCOUNT_B, accountOutcome: 'label only',
   };
   // Without a third argument this is the text of Orca mail (2026-12-24).
-  const first = (info = '') => `[heyfleet notice — ${info}id ${hex(mid(1))}, from owner/mac-b/codex/kb-b, for kx/review, reply to owner/mac-b/codex/kb-b/home, account ${ACCOUNT_B} (label only), sent 2027-01-15 08:00]`;
-  assert.equal(wrapNotice({ ...base, fyi: true }, 'main'), `${first('for information, ')}\n${FYI}\n${WRAP}\n${LAST_MAIL}\nline one\nline two`);
+  const first = (prefix) => `[heyfleet notice — ${prefix}${hex(mid(1))}, from owner/mac-b/codex/kb-b, for kx/review, reply to owner/mac-b/codex/kb-b/home, account ${ACCOUNT_B} (label only), sent 2027-01-15 08:00]`;
+  assert.equal(wrapNotice({ ...base, fyi: true }, 'main'), `${first('for information, id ')}\n${FYI}\n${WRAP}\n${LAST_MAIL}\nline one\nline two`);
   for (const over of [{ fyi: false }, {}, { fyi: undefined }]) {
-    assert.equal(wrapNotice({ ...base, ...over }, 'main'), `${first()}\n${WRAP}\n${LAST_MAIL}\nline one\nline two`, JSON.stringify(over));
+    const text = wrapNotice({ ...base, ...over }, 'main');
+    assert.ok(text.startsWith(`${first('job ')}\n`), JSON.stringify(over));
+    assert.ok(!text.includes(FYI) && !text.includes(WRAP), JSON.stringify(over));
+    assert.ok(text.endsWith(`\n${LAST_MAIL}\nline one\nline two`), JSON.stringify(over));
   }
 });
 
@@ -991,7 +1004,7 @@ test('the reply-to a temporary chat named is shown to the receiver', T, async (t
   await hold(ctx.store, C1, 'kb');
   await deliver(ctx, [notice({ n: 1, fromBot: 'kb-b', replyTo: 'owner/mac-mini/claude-code/kb/home', body: 'checked, see PR #4' })]);
   const out = await ctx.tools.inbox({}, { chat: C1 });
-  assert.equal(out.text, wrapped({ replyTo: 'owner/mac-mini/claude-code/kb/home', body: 'checked, see PR #4' }));
+  assertWrappedJob(out.text, { replyTo: 'owner/mac-mini/claude-code/kb/home', body: 'checked, see PR #4' });
 });
 
 // Arguments are ignored for identity.
@@ -1021,7 +1034,7 @@ test("Name nobody set up: the fallback's home chat (default main) reads the noti
   const lines = out.texts.flatMap(firstLines);
   assert.equal(lines.length, 3, out.texts.join('\n'));
   for (const [i, line] of lines.entries()) {
-    assert.ok(line.startsWith(`[heyfleet notice — id ${hex(mid(i + 1))}, from owner/mac-b/codex/kb-b, `), line);
+    assert.ok(line.startsWith(`[heyfleet notice — job ${hex(mid(i + 1))}, from owner/mac-b/codex/kb-b, `), line);
     assert.ok(line.includes('reply to owner/mac-b/codex/kb-b/home'), line);
     assert.ok(line.endsWith(']'), line);
   }
@@ -1037,7 +1050,7 @@ test('the home chat reading a notice for its own bot with a chat name nobody hol
   await hold(ctx.store, C1, 'kb');
   await deliver(ctx, [notice({ n: 1, toChat: 'nobody', body: 'to a chat nobody holds' })]);
   const out = await ctx.tools.inbox({}, { chat: C1 });
-  assert.equal(out.text, wrapped({ body: 'to a chat nobody holds' }));
+  assertWrappedJob(out.text, { body: 'to a chat nobody holds' });
 });
 
 test('two chats of one bot read at once: each gets the notices routed to it', T, async (t) => {
@@ -1065,7 +1078,7 @@ test('inbox: the time is zero-padded 24-hour local time, and the account outcome
   });
   await deliver(ctx, [m], created + MINUTE);
   const out = await ctx.tools.inbox({}, { chat: C1 });
-  assert.equal(out.text, wrapped({ n: 4, body: 'early', outcome: 'verified by Google', sent: '2027-02-03 04:05' }));
+  assertWrappedJob(out.text, { n: 4, body: 'early', outcome: 'verified by Google', sent: '2027-02-03 04:05' });
 });
 
 test('inbox: a notice that expired before it was read is not shown', T, async (t) => {
@@ -1176,11 +1189,12 @@ test('friends add with a stored card: queued for the mailroom, added, and the re
   holder(ctx);
   const out = await ctx.tools.friends({ action: 'add', code: `  ${codeOf(C).toLowerCase()} ` });
   assert.equal(out.status, 'added');
-  // Exact whole text for `friends add` with status `added`.
+  // First line for `friends add` with status `added`, plus a line naming `heyfleet allow`.
   assert.equal(
-    out.text,
+    out.text.split('\n')[0],
     `added owner/mac-c/orca; their card names account ${ACCOUNT_C}. You become friends when their answer is confirmed: they must add your code too, with a chat running in their agent's app.`,
   );
+  assert.ok(out.text.includes('heyfleet allow'), out.text);
   const rows = rowsOfKind(ctx.store, 'add');
   assert.equal(rows.length, 1);
   assert.deepEqual(rows[0].payload, { code: codeOf(C) }, 'the code trimmed and uppercased');
@@ -1195,7 +1209,8 @@ test('friends add of a peer whose hello was kept: friends now', T, async (t) => 
   holder(ctx);
   const out = await ctx.tools.friends({ action: 'add', code: codeOf(C) });
   assert.equal(out.status, 'friend');
-  assert.equal(out.text, `friends with owner/mac-c/orca now; their card names account ${ACCOUNT_C}`);
+  assert.equal(out.text.split('\n')[0], `friends with owner/mac-c/orca now; their card names account ${ACCOUNT_C}`);
+  assert.ok(out.text.includes('heyfleet allow'), out.text);
   assert.equal(isFriend(ctx.store, C.id), true);
 });
 
@@ -1204,7 +1219,8 @@ test('friends add with a stored card and no mailroom: queued', T, async (t) => {
   putCard(ctx.store, C);
   const out = await ctx.tools.friends({ action: 'add', code: codeOf(C) });
   assert.equal(out.status, 'queued');
-  assert.equal(out.text, `queued: the mailroom adds owner/mac-c/orca when it runs; their card names account ${ACCOUNT_C}`);
+  assert.equal(out.text.split('\n')[0], `queued: the mailroom adds owner/mac-c/orca when it runs; their card names account ${ACCOUNT_C}`);
+  assert.ok(out.text.includes('heyfleet allow'), out.text);
   const rows = rowsOfKind(ctx.store, 'add');
   assert.equal(rows.length, 1);
   assert.equal(rows[0].status, 'pending');
@@ -1216,7 +1232,8 @@ test('friends add with no card of that code: kept at once, without waiting', T, 
   const out = await ctx.tools.friends({ action: 'add', code: codeOf(C) });
   assert.ok(Date.now() - start < 2000, 'it did not wait for the mailroom');
   assert.equal(out.status, 'waiting-for-card');
-  assert.equal(out.text, 'kept: no card with this code has arrived yet; the hello goes out when it does');
+  assert.equal(out.text.split('\n')[0], 'kept: no card with this code has arrived yet; the hello goes out when it does');
+  assert.ok(out.text.includes('heyfleet allow'), out.text);
   const rows = rowsOfKind(ctx.store, 'add');
   assert.equal(rows.length, 1);
   assert.equal(rows[0].status, 'pending');

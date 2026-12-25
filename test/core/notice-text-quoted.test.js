@@ -36,10 +36,7 @@ function shown(body) {
     messageId: '01'.repeat(16), from: 'x', fromBot: 'kb-b', fromAddress: 'owner/mac-b/codex/kb-b', toBot: 'kb', toChat: '',
     replyTo: 'owner/mac-b/codex/kb-b/home', body, created: NOW, expires: NOW + SECOND, account: ACCOUNT_B, accountOutcome: 'label only', fyi: false,
   }, 'kb');
-  const above = `\n${WRAP}\n${LAST_MAIL}\n`;
-  const at = text.indexOf(above);
-  assert.ok(at > 0, 'the lines before the text');
-  return text.slice(at + above.length);
+  return split(text, LAST_MAIL).text;
 }
 
 const name = (text) => [...text].map((c) => `U+${c.codePointAt(0).toString(16).toUpperCase().padStart(4, '0')}`).join(' ');

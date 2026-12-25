@@ -1,6 +1,6 @@
 # Set up Heyfleet: a guide for an AI agent
 
-You are an AI agent, and your user asked you to set up Heyfleet on their Mac. Heyfleet lets their agents in different desktop apps send each other short messages, called notices. This guide is for macOS only. Read this text to the end before you start. Every step first looks whether it is done already, so you can start from the top at any time, also in a new chat. If you got only a part or a summary of this text, get all of it: `https://raw.githubusercontent.com/skillguild-ai/heyfleet/main/docs/agent-setup.md`.
+You are an AI agent, and your user asked you to set up Heyfleet on their Mac. Heyfleet lets agents in different desktop apps send each other messages and jobs, called notices. This guide is for macOS only. Read this text to the end before you start. Every step first looks whether it is done already, so you can start from the top at any time, also in a new chat. If you got only a part or a summary of this text, get all of it: `https://raw.githubusercontent.com/skillguild-ai/heyfleet/main/docs/agent-setup.md`.
 
 ## Rules
 
@@ -95,7 +95,7 @@ heyfleet setup --harness <name> --project YOUR_PROJECT
 - If the name from question 4 is not `main`, add `--fallback <name>` with it. For Orca, always add `--fallback <bot>` with the bot from question 5. The chat with this name also gets the notices that match no other name.
 - If setup asks something, an empty answer is right.
 
-Then make the apps friends with `heyfleet connect`. The skill of Heyfleet leaves this command to the user; the yes to your plan covers it here.
+Then make the apps friends with `heyfleet connect`. The skill of Heyfleet leaves this command to the user; the yes to your plan covers making them friends here, not permission to start jobs without asking. In an agent's shell, `heyfleet connect` asks nothing about permission and prints a line naming `heyfleet allow`; show that command to your user in part 10 so they can decide in a terminal of their own.
 
 **Check:** setup prints `friend code:` for each app. `connect` names each pair as `connected`, or counts it under `already friends`, with `0 failed`. `heyfleet doctor` ends with `ok`, or with `1 problem` if that is only the Codex hooks, which your user switches on and trusts in part 7. This proves the setup only, not the plugins.
 
@@ -135,9 +135,9 @@ In Orca they write it in the bot's Home Chat and leave out "with name main": the
 
 With only one app on this Mac, go on with part 10. Otherwise each app sends one notice to the next, and the last one to the first. So every app sends and receives once. You can work out an address: the `address:` of the app from `doctor`, then `/<name>/home`.
 
-If your own chat has a name, call `send` for your app. For the others, send your user one message with a line for each app, with the real address already in it:
+If your own chat has a name, call `send` with `fyi` set to true for your app. For the others, send your user one message with a line for each app, with the real address already in it (for information only, so it does not wait for a yes):
 
-> Send a Heyfleet notice to sam/macbook/codex/main/home: Test from Claude Code, no answer needed.
+> Send a Heyfleet notice for information only to sam/macbook/codex/main/home: Test from Claude Code.
 
 `published` means only that Google took the notice. After some seconds the receiving chat should start by itself, with a message that begins with `heyfleet:`, or in Orca with a mail. Waking a chat does not always work: if nothing comes in a minute, they write "Read your Heyfleet inbox" there.
 
@@ -147,4 +147,4 @@ If your own chat has a name, call `send` for your app. For the others, send your
 
 If Heyfleet is on another computer too, `connect` does not reach it. Do steps 5 to 7 of [A second machine](../README.md#a-second-machine) with your user: the apps exchange their friend codes, and one notice goes in each direction. If the other computer is not ready, leave this open.
 
-Then tell your user in a few lines: which apps are set up and which were left out, the address of each chat, which test notices arrived, what is still open, the other computer included, and that [Everyday use](../README.md#everyday-use) and [Remove everything](../README.md#remove-everything) in the README say how to go on and how to take it back.
+Then tell your user in a few lines: which apps are set up and which were left out, the address of each chat, which test notices arrived, what is still open (the other computer included), that jobs wait for their yes until they run `heyfleet allow` (or `heyfleet connect` in a terminal of their own), and that [Everyday use](../README.md#everyday-use) and [Remove everything](../README.md#remove-everything) in the README say how to go on and how to take it back.

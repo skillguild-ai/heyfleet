@@ -289,13 +289,14 @@ test('Claude Code to the Codex app: a notice to a bound bot, one for information
     // The exact text with inbox.
     const created = JSON.parse(checkA.db.prepare(`SELECT payload FROM outbox WHERE kind = 'notice' ORDER BY seq LIMIT 1`).get().payload).created;
     const read = await B.client.text('inbox', fromChat('chat-kb', 'inbox', {}));
-    const [head, wrap, above, ...rest] = read.split('\n');
-    assert.ok(head.startsWith('[heyfleet notice — id ') && head.includes(`, from ${a.address}/kb-a,`), head);
+    const at = read.indexOf(`\n${LAST}\n`);
+    assert.ok(at > 0, read);
+    const head = read.slice(0, at).split('\n')[0];
+    assert.ok(head.startsWith('[heyfleet notice — job ') && head.includes(`, from ${a.address}/kb-a,`), head);
     for (const part of [`reply to ${replyTo}`, `account ${a.account}`, `sent ${sentAt(created)}`]) assert.ok(head.includes(part), `${part}: ${head}`);
     assert.ok(!head.includes('for kb'), `no addressee: kb is the calling chat's own bot: ${head}`);
-    assert.equal(wrap, WRAP);
-    assert.equal(above, LAST);
-    assert.equal(rest.join('\n'), body, 'the exact text');
+    assert.ok(!read.slice(0, at).includes(WRAP), read);
+    assert.equal(read.slice(at + LAST.length + 2), body, 'the exact text');
     assert.ok(!(await B.client.text('inbox', fromChat('chat-kb', 'inbox', {}))).includes(body), 'read once');
 
     // Spec "Send does not set it": a chat of B with no identity sends a

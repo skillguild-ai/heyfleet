@@ -17,8 +17,9 @@
 // - Cards carry no token, so the audit records their account as a label
 //   only (OUTCOMES.LABEL_ONLY), apart from what was done with the card.
 // - The attribute `takes` says what the card's side takes: words with commas
-//   between them, `long` for a text over 500 characters (2026-12-24). It is not
-//   signed and grants nothing; a version from before ignores it.
+//   between them, `long` for a text over 500 characters and `jobs` for jobs
+//   and the kind `end` (2026-12-24). It is not signed and grants nothing; a
+//   version from before ignores it.
 //
 // Pub/Sub message of a card: attributes { v: '1', k: 'card', takes }; data =
 // bytes signed ‖ bytes Ed25519 signature ‖ bytes ML-DSA-65 signature.
@@ -54,7 +55,7 @@ const ED_SIG = 64;
 const ML_SIG = 3309;
 const ZERO_ID = Buffer.alloc(ID);
 const ATTRIBUTES = Object.freeze({ v: '1', k: 'card' });
-const TAKES = 'long';
+const TAKES = 'long,jobs';
 const ID_TEXT = /^[a-z2-7]{26}$/;
 
 const format = (message) => refusal('HEYFLEET_FORMAT', message);
@@ -225,7 +226,7 @@ export function getCard(store, { id, code } = {}, { now = Date.now() } = {}) {
 }
 
 // Whether the newest card of this friend has the word: `long` for a text over 500
-// characters, `jobs` for the kind `end` (no card says `jobs` yet, 2026-12-24).
+// characters, `jobs` for jobs and the kind `end` (2026-12-24).
 // The column names the card that the words came with: an older program that
 // stores a newer card leaves the column as it was.
 function takesWord(store, id, word) {

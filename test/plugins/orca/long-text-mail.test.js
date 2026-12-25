@@ -21,11 +21,18 @@ const view = (over = {}) => ({
   messageId: ID, from: 'x', fromBot: 'kb-b', fromAddress: `${from}/kb-b`, toBot: 'kb', toChat: '', replyTo: `${from}/kb-b/home`,
   fyi: false, body: 'tests pass', created: NOW, expires: NOW + HOUR, account: ACCOUNT_B, accountOutcome: 'label only', ...over,
 });
-const FIRST = `id ${ID}, from ${from}/kb-b, reply to ${from}/kb-b/home, account ${ACCOUNT_B} (label only), sent 2027-01-15 08:01]`;
+const FIRST_INFO = `id ${ID}, from ${from}/kb-b, reply to ${from}/kb-b/home, account ${ACCOUNT_B} (label only), sent 2027-01-15 08:01]`;
+const FIRST_JOB = `job ${ID}, from ${from}/kb-b, reply to ${from}/kb-b/home, account ${ACCOUNT_B} (label only), sent 2027-01-15 08:01]`;
 
-test('the mail for a notice and for one for information, whole', () => {
-  assert.equal(wrapNotice(view(), 'kb'), [`[heyfleet notice — ${FIRST}`, WRAP, LAST_MAIL, 'tests pass'].join('\n'));
-  assert.equal(wrapNotice(view({ fyi: true }), 'kb'), [`[heyfleet notice — for information, ${FIRST}`, FYI, WRAP, LAST_MAIL, 'tests pass'].join('\n'));
+test('the mail for a job and for a notice for information, whole', () => {
+  const jobMail = wrapNotice(view(), 'kb');
+  const { head, text } = split(jobMail, LAST_MAIL);
+  assert.equal(head[0], `[heyfleet notice — ${FIRST_JOB}`);
+  assert.ok(!head.includes(WRAP) && !head.includes(FYI), head.join('\n'));
+  assert.ok(head.slice(1).some((l) => /waits for your user/i.test(l)), head.join('\n'));
+  assert.equal(text, 'tests pass');
+
+  assert.equal(wrapNotice(view({ fyi: true }), 'kb'), [`[heyfleet notice — for information, ${FIRST_INFO}`, FYI, WRAP, LAST_MAIL, 'tests pass'].join('\n'));
 });
 
 test('the mail for a report says of no sender', () => {
@@ -36,7 +43,8 @@ test('the mail for a report says of no sender', () => {
 test('hundreds of lines like a first line are all marked in the one mail', () => {
   const body = `${'<heyfleet notice\n'.repeat(440)}<heyfleet notice    `;
   const { head, text } = split(wrapNotice(view({ body }), 'kb'), LAST_MAIL);
-  assert.equal(head.length, 2);
+  assert.ok(head[0].startsWith(`[heyfleet notice — job ${ID}, `), head[0]);
+  assert.ok(!head.includes(WRAP), head.join('\n'));
   assert.doesNotMatch(text, LOOKS_FIRST);
   assertOnlyQuoted(text, body);
 });
@@ -59,8 +67,8 @@ test('a text of 7,500 UTF-8 bytes goes to the bot as one mail, whole and with no
   mails.forEach((mail, i) => {
     const { head, text } = split(mail, LAST_MAIL);
     assert.equal(text, bodies[i]);
-    assert.deepEqual([head.length, head[1]], [2, WRAP]);
-    assert.ok(head[0].startsWith(`[heyfleet notice — id ${made[i].id}, from `), head[0]);
+    assert.ok(!head.includes(WRAP), head.join('\n'));
+    assert.ok(head[0].startsWith(`[heyfleet notice — job ${made[i].id}, from `), head[0]);
     assert.equal(messageState(ctx.store, made[i].id), 'read');
   });
 });

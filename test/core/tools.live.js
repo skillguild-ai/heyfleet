@@ -309,7 +309,7 @@ test('a Claude Code identity and a Codex identity on this Mac exchange a notice 
       what: 'each side to have the other side\'s card from the live directory',
     });
 
-    // Exact whole text for `friends add` with status `added`.
+    // First line for `friends add` with status `added`, plus a line naming `heyfleet allow`.
     const addedText = (address, acct) =>
       `added ${address}; their card names account ${acct}. You become friends when their answer is confirmed: they must add your code too, with a chat running in their agent's app.`;
 
@@ -317,16 +317,18 @@ test('a Claude Code identity and a Codex identity on this Mac exchange a notice 
     // was busy past the tool's wait: "queued").
     const addB = await A.text('friends', { action: 'add', code: b.code });
     assert.ok(
-      addB === addedText(b.address, ROBOT) ||
-        addB === `queued: the mailroom adds ${b.address} when it runs; their card names account ${ROBOT}`,
+      (addB.split('\n')[0] === addedText(b.address, ROBOT) ||
+        addB.split('\n')[0] === `queued: the mailroom adds ${b.address} when it runs; their card names account ${ROBOT}`) &&
+        addB.includes('heyfleet allow'),
       `A's add: ${addB}`,
     );
     // B adds A. Whether A's hello has reached B yet decides between the two.
     const addA = await B.text('friends', { action: 'add', code: a.code });
     assert.ok(
-      addA === `friends with ${a.address} now; their card names account ${ROBOT}` ||
-        addA === addedText(a.address, ROBOT) ||
-        addA === `queued: the mailroom adds ${a.address} when it runs; their card names account ${ROBOT}`,
+      (addA.split('\n')[0] === `friends with ${a.address} now; their card names account ${ROBOT}` ||
+        addA.split('\n')[0] === addedText(a.address, ROBOT) ||
+        addA.split('\n')[0] === `queued: the mailroom adds ${a.address} when it runs; their card names account ${ROBOT}`) &&
+        addA.includes('heyfleet allow'),
       `B's add: ${addA}`,
     );
 
@@ -363,9 +365,10 @@ test('a Claude Code identity and a Codex identity on this Mac exchange a notice 
       { timeoutMs: STEP_DEADLINE_MS, intervalMs: 2000, what: "the notice in B's inbox" },
     );
     assert.equal(
-      inbox,
-      `[heyfleet notice — id ${messageId}, from ${a.address}/kb-a, reply to ${replyTo}, account ${ROBOT} (verified by Google), sent ${sentAt(created)}]\n${WRAP}\n${LAST}\n${BODY}`,
+      inbox.split('\n')[0],
+      `[heyfleet notice — job ${messageId}, from ${a.address}/kb-a, reply to ${replyTo}, account ${ROBOT} (verified by Google), sent ${sentAt(created)}]`,
     );
+    assert.ok(inbox.endsWith(`\n${LAST}\n${BODY}`), inbox);
     const stored = storeB.db.prepare(`SELECT message_id, state FROM messages WHERE kind = 'notice'`).all();
     assert.deepEqual(stored.map((r) => ({ ...r })), [{ message_id: messageId, state: 'read' }], 'stored once, now read');
     const again = await B.text('inbox', { chat_ticket: issueTicket(storeB, { chat: SESSION_B }) });

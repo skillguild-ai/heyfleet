@@ -123,7 +123,10 @@ describe('heyfleet allow gives', () => {
 
     const none = await cli(h, ['allow']);
     assert.equal(none.code, 0, none.err);
-    assert.equal(lines(none.out).length, 1, `one line says that nothing is allowed: ${none.out}`);
+    const noneLines = lines(none.out);
+    assert.equal(noneLines.length, 2, `one line says nothing is allowed and the second shows how to give one: ${none.out}`);
+    assert.match(noneLines[0], /no permission is given/i, none.out);
+    assert.ok(noneLines[1].includes('heyfleet allow') && noneLines[1].includes('--to'), `second line shows form to give one: ${none.out}`);
     assert.ok(!none.out.includes(SENDER));
 
     const r = await inTerminal(h, ['allow', SENDER, '--to', 'claude-code/web'], typing('  yes  '));
@@ -527,7 +530,7 @@ test('wrong calls: exit 2 with the usage, nothing is asked and nothing changes; 
     const what = argv.join(' ');
     assert.equal(r.code, 2, `${what}: ${r.out}${r.err}`);
     assert.match(r.err, /^usage:/, what);
-    assert.ok(!r.err.includes('heyfleet allow'), 'the usage does not name the command yet');
+    assert.ok(r.err.includes('heyfleet allow'), 'the usage names the command');
     assert.equal(r.out, '', what);
     assert.deepEqual(h.dump(CC), before, what);
   }

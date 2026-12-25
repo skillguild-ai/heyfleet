@@ -1,9 +1,8 @@
 #!/usr/bin/env node
 // The heyfleet command: `heyfleet setup --harness <h>`,
 // `heyfleet doctor [--harness <h>]`, `heyfleet rotate --harness <h>`,
-// `heyfleet connect`, which setup offers at its end, `heyfleet log`, and
-// `heyfleet allow`, which the usage does not name while no job looks at a
-// permission (2026-12-24).
+// `heyfleet connect`, which setup offers at its end, `heyfleet allow`, and
+// `heyfleet log`.
 // The work is in core/setup.js, core/rotate.js, core/connect.js, core/allow.js
 // and core/log.js; this file reads the arguments and prints. Exit codes: 0 ok,
 // 1 problems, 2 usage.
@@ -12,11 +11,12 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { createInterface } from 'node:readline/promises';
 import { parseArgs } from 'node:util';
-import { HARNESSES, STORE_FILE, setup, doctor } from './setup.js';
-import { heyfleetDir } from './identity.js';
+import { HARNESSES, STORE_FILE, readConfig, setup, doctor } from './setup.js';
+import { heyfleetDir, readIdentity } from './identity.js';
+import { idText } from './friends.js';
 import { inTransaction, openStore } from './store.js';
 import { isName } from './chats.js';
-import { APP_NAMES, allow, friendsAt, inAgentSession, listAllowed, takeBack } from './allow.js';
+import { APP_NAMES, allow, decidedKey, friendsAt, inAgentSession, listAllowed, takeBack } from './allow.js';
 import { MESSAGES_TOPIC, DIRECTORY_TOPIC } from './pubsub.js';
 import { rotate } from './rotate.js';
 import { connect, pairsToConnect } from './connect.js';
@@ -30,6 +30,7 @@ const USAGE = `usage:
   heyfleet doctor [--harness <${HARNESSES.join('|')}>]
   heyfleet rotate --harness <${HARNESSES.join('|')}>
   heyfleet connect
+  heyfleet allow [<person/machine/app> --to <app>[/<name>] [--remove]]
   heyfleet log [--from <address>] [--to <address>] [--since <date>] [--until <date>]
   heyfleet log <id>
 `;
@@ -132,7 +133,7 @@ export async function main(argv, deps = {}) {
   try {
     if (command === 'setup') return await runSetup(values, options, { stdin, stdout, stderr, say });
     if (command === 'doctor') return await runDoctor(values, options, say);
-    if (command === 'connect') return runConnect(options, say, stderr);
+    if (command === 'connect') return await runConnect(options, { stdin, stdout, stderr, say });
     if (command === 'allow') return await runAllow(values, options, { stdin, stdout, stderr, say });
     if (command === 'log') return runLog(values, options, { stderr, say });
     return await runRotate(values, options, say, stderr);
@@ -210,12 +211,12 @@ async function runSetup(values, options, { stdin, stdout, stderr, say }) {
     say("copilot tools: the plugin permissionRequest hook auto-approves whoami, send and inbox; friends follows the app's own approval setting: a card in a chat that asks for approval, none in a chat set to approve everything");
   }
   const askConnect = options.ask ?? (ask && ((question) => terminalAnswer(stdin, stdout, question)));
-  await offerConnect(options, { ask: askConnect, say, stderr });
+  await offerConnect(options, { ask: askConnect, stdin, stdout, say, stderr });
   return 0;
 }
 
 // Setup is done here: whatever happens to connect does not change its result.
-async function offerConnect(options, { ask, say, stderr }) {
+async function offerConnect(options, { ask, stdin, stdout, say, stderr }) {
   try {
     if (pairsToConnect(options) === 0) return;
     if (!ask) {
@@ -228,15 +229,156 @@ async function offerConnect(options, { ask, say, stderr }) {
     } catch {
       // Not an answer, so not a yes.
     }
-    if (typeof answer === 'string' && ['', 'y', 'yes'].includes(answer.trim().toLowerCase())) runConnect(options, say, stderr);
-    else say('not connected: run heyfleet connect to do it later');
+    if (typeof answer === 'string' && ['', 'y', 'yes'].includes(answer.trim().toLowerCase())) {
+      await runConnect(options, { stdin, stdout, stderr, say });
+    } else say('not connected: run heyfleet connect to do it later');
   } catch {
     // Fixed words: an error of a store can quote what is in it.
     stderr.write('heyfleet connect failed: run heyfleet connect again\n');
   }
 }
 
-function runConnect(options, say, stderr) {
+const FRIEND_OUTCOMES = new Set(['connected', 'updated', 'already-friends']);
+
+function undecidedPairs(pairs, options) {
+  const candidates = pairs.filter((p) => FRIEND_OUTCOMES.has(p.outcome)).map((p) => p.harnesses);
+  if (candidates.length === 0) return [];
+  const apps = [...new Set(candidates.flat())];
+  const info = new Map();
+  for (const app of apps) {
+    const dir = heyfleetDir(app, { home: options.home });
+    let identity;
+    try {
+      identity = readIdentity(dir);
+    } catch {
+      continue;
+    }
+    if (!identity) continue;
+    const { config } = readConfig(dir);
+    try {
+      const id = idText(identity.id);
+      const state = withStore(app, options, (store) => ({
+        id,
+        address: `${config.person}/${config.machine}/${app}`,
+        friends: new Set(store.db.prepare(`SELECT id FROM friends WHERE state = 'friend'`).all().map((r) => r.id)),
+        allowed: new Set(listAllowed(store).map((e) => e.from)),
+        decidedPeers: new Set(
+          store.db
+            .prepare(`SELECT key FROM state WHERE key >= 'allow-decided/' AND key < 'allow-decided0'`)
+            .all()
+            .map((r) => r.key.slice('allow-decided/'.length)),
+        ),
+      }));
+      info.set(app, state);
+    } catch {
+      // An unreadable store is skipped here; connect already reported it.
+    }
+  }
+  return candidates
+    .filter(([a, b]) => {
+      const ia = info.get(a);
+      const ib = info.get(b);
+      if (!ia || !ib) return false;
+      if (!ia.friends.has(ib.id) || !ib.friends.has(ia.id)) return false;
+      if (ia.allowed.has(ib.id) || ib.allowed.has(ia.id)) return false;
+      if (ia.decidedPeers.has(ib.id) || ib.decidedPeers.has(ia.id)) return false;
+      return true;
+    })
+    .map(([a, b]) => ({
+      a,
+      b,
+      idA: info.get(a).id,
+      idB: info.get(b).id,
+      addrA: info.get(a).address,
+      addrB: info.get(b).address,
+    }));
+}
+
+function connectAllowWarning(eligible) {
+  const apps = HARNESSES.filter((h) => eligible.some(({ a, b }) => a === h || b === h));
+  const allPairs = eligible.length === (apps.length * (apps.length - 1)) / 2;
+  const target = allPairs
+    ? apps.map((h) => APP_NAMES[h]).join(', ')
+    : eligible.map(({ a, b }) => `${APP_NAMES[a]} and ${APP_NAMES[b]}`).join(', ');
+  const intro = allPairs
+    ? 'From now on, texts between these apps on this computer will start work without a question to you:'
+    : 'From now on, texts between these pairs of apps on this computer will start work without a question to you:';
+  return {
+    target,
+    text: `${intro}
+${target}
+
+- This holds for every chat in them, also when one was misled by something it read, such as a web page or a mail.
+- Heyfleet does not check what a text asks for.
+- What an app itself asks you for stays as it is. What it does not ask about, it does.
+- To see all permissions, each with the command that takes it back: heyfleet allow
+`,
+  };
+}
+
+async function offerConnectAllow(pairs, options, { stdin, stdout, stderr, say }) {
+  const eligible = undecidedPairs(pairs, options);
+  if (eligible.length === 0) return true;
+  if (inAgentSession(options.env ?? process.env) || !stdin.isTTY || !stdout.isTTY) {
+    say('to allow connected apps to start work without a question, run heyfleet allow or heyfleet connect in a terminal of your own');
+    return true;
+  }
+  const { target, text } = connectAllowWarning(eligible);
+  say(text);
+  const answer = await terminalAnswer(stdin, stdout, ALLOW_QUESTION);
+  if (answer === null) {
+    say('nothing was allowed; run heyfleet allow later if you want an app to start work without a question');
+    return true;
+  }
+  const yes = answer.trim() === 'yes';
+  const stored = [];
+  const notStored = [];
+  const errored = new Set();
+  for (const { a, b, idA, idB, addrA, addrB } of eligible) {
+    for (const [app, peerApp, peerId, peerAddr] of [[a, b, idB, addrB], [b, a, idA, addrA]]) {
+      try {
+        const wrote = withStore(app, options, (store) =>
+          inTransaction(store, () => {
+            const friend = store.db.prepare(`SELECT 1 FROM friends WHERE id = ? AND state = 'friend'`).get(peerId);
+            if (!friend || store.getState(decidedKey(peerId)) !== null) return false;
+            if (!yes) {
+              store.setState(decidedKey(peerId), 'no');
+              return true;
+            }
+            if (listAllowed(store).some((e) => e.from === peerId)) return false;
+            allow(store, { from: peerId, name: '' });
+            return true;
+          }),
+        );
+        if (wrote) stored.push({ app, peerApp });
+        else if (yes) notStored.push({ app, peerApp, peerAddr });
+      } catch (error) {
+        if (!errored.has(app)) {
+          errored.add(app);
+          stderr.write(`problem: ${error.message}\n`);
+        }
+        if (yes) notStored.push({ app, peerApp, peerAddr });
+      }
+    }
+  }
+  if (!yes) {
+    say('nothing was allowed; run heyfleet allow later if you want an app to start work without a question');
+  } else if (notStored.length === 0) {
+    say(`allowed: ${target} may start work for each other without a question`);
+  } else {
+    if (stored.length > 0) {
+      say(`allowed: ${stored.map(({ peerApp, app }) => `${APP_NAMES[peerApp]} -> ${APP_NAMES[app]}`).join(', ')} may start work without a question`);
+    } else {
+      say('nothing was allowed');
+    }
+    for (const { app, peerApp, peerAddr } of notStored) {
+      say(`not stored (${APP_NAMES[peerApp]} -> ${APP_NAMES[app]}): run ${giveCommand(peerAddr, app)}`);
+    }
+  }
+  return errored.size === 0;
+}
+
+async function runConnect(options, { stdin, stdout, stderr, say }) {
   const { ok, pairs, left } = connect(options);
   const count = (outcome) => pairs.filter((p) => p.outcome === outcome).length;
   say(
@@ -247,7 +389,8 @@ function runConnect(options, say, stderr) {
     if (outcome === 'failed' || reason === 'unreadable') stderr.write(`problem: ${text}\n`);
     else if (text) say(text);
   }
-  return ok ? 0 : 1;
+  const allowOk = await offerConnectAllow(pairs, options, { stdin, stdout, stderr, say });
+  return ok && allowOk ? 0 : 1;
 }
 
 // ------------------------------------------------------------ allow
@@ -258,6 +401,10 @@ const receiverText = (app, name) =>
   `${name ? `the chats named ${name}` : 'every chat'} in ${APP_NAMES[app]} on this computer`;
 const receiverArg = (app, name) => (name ? `${app}/${name}` : app);
 // An address may begin with a hyphen: behind -- it is not read as an option.
+const giveCommand = (sender, app) =>
+  sender.startsWith('-')
+    ? `heyfleet allow --to ${app} -- ${sender}`
+    : `heyfleet allow ${sender} --to ${app}`;
 const takeBackCommand = (sender, app, name) =>
   sender.startsWith('-')
     ? `heyfleet allow --to ${receiverArg(app, name)} --remove -- ${sender}`
@@ -333,7 +480,10 @@ function listPermissions(options, say, problem) {
       code = problem(error.message);
     }
   }
-  if (count === 0 && code === 0) say('no permission is given');
+  if (count === 0 && code === 0) {
+    say('no permission is given');
+    say('to give one: heyfleet allow <person/machine/app> --to <app>[/<name>]');
+  }
   return code;
 }
 
