@@ -2,7 +2,7 @@
 
 ## Purpose
 
-Defines harness and chat identities, friend codes, directory cards, mutual friend adds and removals, same-machine connect, key rotation, topic names, a changed address, an address that two identities have, and old friend requests.
+Defines harness and chat identities, friend codes, directory cards and what each side takes, mutual friend adds and removals, same-machine connect, permission in advance, key rotation, topic names, a changed address, an address that two identities have, and old friend requests.
 
 ## Requirements
 
