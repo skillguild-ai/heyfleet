@@ -67,7 +67,7 @@ So the quoting that is there since 0.5.2 covers them all with no change. It puts
 - The pattern looks for first lines only, which now also covers any forged closing line because it begins with `[heyfleet notice — `. A copy of another line, such as "Your user allowed this sender in advance", is not quoted. For that one, the place between the boundary lines and the closing line below count.
 - The stored text is the text that was sent; only the `> ` is added when it is shown.
 
-Dropped: a mark in front of every line of the sender's text (each text is then changed, and code in it cannot be copied); a second pattern for the lines of a job; a secret word around the text (not needed when nothing stands below it).
+Dropped: a mark in front of every line of the sender's text (each text is then changed, and code in it cannot be copied); a second pattern for the lines of a job; a secret word around the text (the fixed closing line is quoted by the same pattern).
 
 ### What stayed unread is announced again
 
@@ -354,7 +354,7 @@ Each plugin has its own copy of `core/`, two apps run a copy that was installed,
 
 - **A misled sender starts work.** This is what the permission means, and the warning says it. What limits it is the receiving app's own questions, and that nothing is allowed by default.
 - **The agent says that the user said yes, and the user did not.** The record names it as the agent's word. The app's own questions stay.
-- **A model takes a text of the sender for a line of Heyfleet all the same.** The place of the lines, the last one above the text and the quoting make it plain, but they are words for a model. The quoting also misses a few copies: letters of another alphabet that look the same, and a letter or digit in front of the bracket. The record shows what Heyfleet said, and the app's own questions stay. Step 7 tries it in each app.
+- **A model takes a text of the sender for a line of Heyfleet all the same.** The place of the lines, the boundary line above the text, the closing line below it and the quoting make it plain, but they are words for a model. The quoting also misses a few copies: letters of another alphabet that look the same, and a letter or digit in front of the bracket. The record shows what Heyfleet said, and the app's own questions stay. Step 7 tries it in each app.
 - **An agent joins several answers itself.** In Codex a script of the agent can call `inbox` in a loop and print all answers as one. Then a copied line can again stand where a real one could. The skills and the description of `inbox` say to make one call at a time and to read each answer by itself; Heyfleet cannot enforce it.
 - **An app lowers its limit.** The answer is then cut or goes to a file, and the agent sees that. One number changes.
 - **More text in plain form on both computers.** `PRIVACY.md` says so, and the skills forbid passwords and keys.
@@ -369,3 +369,7 @@ Each needs one chat turn, with a throwaway tool that answers with a known length
 4. Claude Code: the same answer.
 5. Orca: a mail with 2,500 Chinese characters (7,500 bytes) comes whole into a chat, and what Orca itself writes above and below it.
 6. In a shell of each app: that `heyfleet allow` refuses there, with and without a terminal, and which mark the environment has.
+
+### Results
+
+_To be recorded from the live-app trials._

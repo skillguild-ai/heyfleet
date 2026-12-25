@@ -6,11 +6,11 @@ So a message may hold the whole job. Whether the receiving agent starts at once 
 
 ## What Changes
 
-- **Long texts.** A text may have up to 7,500 bytes in UTF-8 (about 7,500 English letters or 2,500 Chinese characters), up from 500 characters, when the friend's version takes it. One text fits one answer of `inbox`, with no parts. `inbox` gives one message for each call, with all of Heyfleet's own lines above the text, so that no text can pass for them. A line in a text that looks like a first line of Heyfleet is quoted, by the one pattern that does it since 0.5.2.
+- **Long texts.** A text may have up to 7,500 bytes in UTF-8 (about 7,500 English letters or 2,500 Chinese characters), up from 500 characters, when the friend's version takes it. One text fits one answer of `inbox`, with no parts. `inbox` gives one message for each call, with Heyfleet's header lines above the text and one closing line below it, so that no text can pass for them. A line in a text that looks like a first line of Heyfleet is quoted, by the one pattern that does it since 0.5.2.
 - **The sender knows before sending.** The card says what its side takes. To a friend whose card does not say it, a text over 500 characters is not sent, and `send` says what to do instead. An older version is never sent something that it would drop. For a short job it says that the other side starts work only through a link.
 - **A link is welcome, never needed.** Any repository, document or file will do that both sides can open.
 - **Permission in advance.** `heyfleet allow` gives, lists and takes back the permission, for one app as the sender, and one app or one name in it as the receiver. `heyfleet connect` offers it for the apps of one computer. Each time a warning comes first, and the default is no. No tool gives it, and no message can.
-- **With permission the receiver starts at once. Without it, it asks its user first,** and tells the sender once that the job waits. This holds for every sender. Who the sender is, or whether it is the same person, plays no role.
+- **With permission the receiver starts at once. Without it, it asks its user first,** and Heyfleet tells the sender once that the job waits. This holds for every sender. Who the sender is, or whether it is the same person, plays no role.
 - **The end of a job travels back.** A seventh kind of message, `end`, says done, refused or failed, with a short result, and how the start was allowed.
 - **A record on both sides.** `heyfleet log` shows it, by sender, receiver and time. It says plainly when the other side has not reported an end.
 
