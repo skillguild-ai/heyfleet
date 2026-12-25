@@ -124,6 +124,22 @@ const SAME_COMPUTER = /\b(?:same|one)\s+(?:computer|machine)\b/i;
 const SAME_APP = /\b(?:same|one)\s+(?:app|harness)\b|\b(?:another|other)\s+(?:Orca|Codex|Copilot|Antigravity|Claude\s+Code)\s+(?:bot|chat|agent)s?\b/i;
 const NOT_BY_HEYFLEET = /\b(?:not|never|n't|without|instead\s+of|rather\s+than)\b[^.;]{0,60}\bheyfleet\b|\bheyfleet\b[^.;]{0,40}\b(?:not|never|n't)\b/i;
 
+// What a ban on Heyfleet names besides the same computer (2026-12-24). Only Orca's
+// skill may name one thing more, a computer that is paired in Orca, because Orca
+// mail goes there too. Any other place, app or "or" makes the ban wider.
+const OWN_LABEL = { 'claude-code': 'Claude Code', codex: 'Codex', orca: 'Orca', antigravity: 'Antigravity', copilot: 'Copilot' };
+const PAIRED_IN_ORCA = /,?\s*\bor\s+(?:on\s+|to\s+)?(?:an?|one|another)(?:\s+(?:computer|machine))?(?:\s+(?:that|which)\s+is)?\s+paired\s+(?:in|with|through)\s+Orca\b/i;
+const OTHER_PLACE = /\b(?:or|and|nor|also|plus)\b|\b(?:computer|machine|mac|network)s?\b|\b(?:any|every|else)where\b|\b(?:another|other|any|every|all|different)\s+(?:apps?|harness(?:es)?)\b/i;
+function bansMore(harness, sentence) {
+  let rest = sentence;
+  for (const allowed of harness === 'orca' ? [PAIRED_IN_ORCA, SAME_COMPUTER] : [SAME_COMPUTER]) {
+    const found = allowed.exec(rest); // each allowed part counts once only
+    if (found) rest = rest.slice(0, found.index) + rest.slice(found.index + found[0].length);
+  }
+  const others = Object.values(OWN_LABEL).filter((label) => label !== OWN_LABEL[harness]);
+  return OTHER_PLACE.test(rest) || others.some((label) => rest.includes(label));
+}
+
 const NOTICE_ASKED = /\bnotice\b[^.;]{0,20}\b(?:asks?|asked|says?|said|wants?|wanted)\b/i;
 const LINKED_WORK = /\bissue\b[^.;]{0,20}\bpull\s+request\b/i;
 const actItem = (body) =>
@@ -152,6 +168,19 @@ const oldProcedure = (body) =>
   blocks(body).filter((b) => b !== FIRST_REQUEST
     && /\bfirst\s+Heyfleet\s+use\b|\bask\s+(?:(?:your|the)\s+user\s+|them\s+)?once\b|\bask\s+what\s+name\b|\bask\s+(?:this|again)\b|\bshould\s+this\s+chat\b|^[-*]\s+\W*(?:Yes|No)\b\W*:|\bsuggest\w*\b[^.;]*\bfolder\b/i.test(b));
 
+// A state that only takes time: the agent waits, and its user hears of it when it
+// stays (2026-12-24). LASTS is what makes the difference.
+const LASTS = /\b(?:if|when|once|after)\b[^.]*\b(?:stays?|still|remains?|lasts?|long(?:er)?|days?|hours?|(?:nothing|not|n't)\s+(?:changes?|happens?))\b/i;
+const NEEDS_USER = /(?<!\b(?:not|never|neither|nothing|no|without)\b[^.;:,()]*)\b(?:needs?|ask|tell)\b[^.;]*\b(?:user|owner)\b/i;
+const ONLY_ROTATION = /\bonly\s+(?:the\s+\w+\s+)?`pending rotation[^`]*`(?!\s*(?:,|and|or)\s*`same address)|`pending rotation[^`]*`\s+(?:is\s+the\s+only|alone|only)\b|\bonly\s+one\b/i;
+// The parts that tell the agent to add a friend or a code, with no word that its user does it or asks for it.
+const addsByItself = (text) =>
+  sentencesAndLines(text).flatMap((s) => s.split(/[;:]\s*/)).filter(
+    (c) =>
+      /(?:^|[,(]\s*|\b(?:then|and|or|to|you|can|may|just)\s+)(?:re-?)?add\b[^.]*\b(?:codes?|friends?|them|it)\b/i.test(c) &&
+      !/\b(?:user|owner)\b[^.]*\b(?:to|who|can|may|must|should)\s+(?:\w+\s+){0,4}(?:re-?)?add\b|\bonly\s+(?:when|if)\b[^.]*\b(?:user|owner)\b|\b(?:not|never|n't)\s+(?:\w+\s+){0,2}add\b/i.test(c),
+  );
+
 const SHARED_RULES = [
   {
     // Two computers can have the same app (2026-12-23), and then heyfleet is the way between them.
@@ -164,7 +193,7 @@ const SHARED_RULES = [
         bans.some((s) => SAME_COMPUTER.test(s) && own.test(s)),
         `${ctx} must send a chat of the same app on the same computer to what the app has, not to heyfleet`,
       );
-      assert.deepEqual(bans.filter((s) => !SAME_COMPUTER.test(s)), [], `${ctx} must not forbid heyfleet between two computers`);
+      assert.deepEqual(bans.filter((s) => !SAME_COMPUTER.test(s) || bansMore(harness, s)), [], `${ctx} must not forbid heyfleet between two computers`);
     },
   },
   {
@@ -190,30 +219,60 @@ const SHARED_RULES = [
     },
   },
   {
+    // Two marks need the user: a friend with new keys, and two friends with one
+    // address, which the user ends by giving one computer another name (2026-12-24).
     name: 'states-of-a-friend',
     check(harness, body) {
       const ctx = `[${harness} / states-of-a-friend]`;
       const section = markdownSection(unwrapMarkdown(body), 2, /^Friends$/, ctx);
-      const marks = [...section.matchAll(/`(added|waiting-for-card|pending rotation)\b[^`]*`/g)];
+      const marks = [...section.matchAll(/`(added|waiting-for-card|pending rotation|same address as another friend)\b[^`]*`/g)];
       // The words on a state go from its name to the next state, or to the end of the item.
+      // A state can be named twice, first in a list and then with its words.
       const words = (state) => {
-        const i = marks.findIndex((m) => m[1] === state);
-        assert.ok(i >= 0, `${ctx} must name \`${state}\` in the section Friends`);
-        return section.slice(marks[i].index + marks[i][0].length, marks[i + 1]?.index).split('\n')[0];
+        const found = marks.flatMap((m, i) => (m[1] === state ? [section.slice(m.index + m[0].length, marks[i + 1]?.index).split('\n')[0].trim()] : []));
+        assert.ok(found.length > 0, `${ctx} must name \`${state}\` in the section Friends`);
+        return found.join('\n');
       };
       const added = words('added');
       const waiting = words('waiting-for-card');
       const rotation = words('pending rotation');
+      const sameAddress = words('same address as another friend');
       assert.match(added, /\b(?:answer|confirm|accept)\w*/i, `${ctx} added: their answer is not here yet: ${added}`);
       assert.match(waiting, /\bcard\b/i, `${ctx} waiting-for-card: their card is not here yet: ${waiting}`);
-      for (const s of [added, waiting]) {
-        assert.doesNotMatch(s, /(?<!\b(?:not|never|neither|nothing)\b[^.;]*)\b(?:needs?|ask|tell)\b[^.;]*\b(?:user|owner)\b/i, `${ctx} only pending rotation needs the user: ${s}`);
+      const said = sentencesAndLines(section);
+      // "Two marks need your user", or a part that ends in ":", leads in the other two.
+      for (const s of [added, waiting].flatMap(sentencesAndLines).filter((s) => !/\btwo\b|:$/i.test(s))) {
+        assert.ok(!NEEDS_USER.test(s) || LASTS.test(s), `${ctx} added and waiting-for-card need the user only when they stay: ${s}`);
       }
+      assert.ok(said.some((s) => /(?<!\b(?:not|never|n't)\s+)\bwait\b/i.test(s)), `${ctx} added and waiting-for-card: the agent waits`);
+      assert.ok(said.some((s) => LASTS.test(s) && NEEDS_USER.test(s)), `${ctx} and tells its user if it stays like that`);
       assert.match(rotation, /\bnew\s+keys?\b|\bkeys?\b[^.;]*\b(?:new|changed?)\b/i, `${ctx} pending rotation: that friend has new keys: ${rotation}`);
       assert.match(rotation, /\b(?:whole|full)\s+(?:new\s+|52-character\s+)*(?:friend\s+)?code\b/i, `${ctx} confirmed with the whole code: ${rotation}`);
       assert.match(rotation, /\bnew\s+(?:52-character\s+)?(?:friend\s+)?code\b/i, `${ctx} and with the new one: ${rotation}`);
-      const only = sentencesAndLines(section).filter((s) => s.includes('`pending rotation') && /\bonly\b[^.;:]*`pending rotation|`pending rotation[^.;:]*\bonly\b/i.test(s));
-      assert.ok(only.some((s) => /\b(?:user|owner)\b/i.test(s)), `${ctx} only pending rotation needs the user`);
+      assert.ok(
+        sentencesAndLines(sameAddress).some((s) => /\b(?:computer|machine|mac)s?\b/i.test(s) && /\b(?:another|other|different|new)\s+name\b|\brenam\w*/i.test(s)),
+        `${ctx} same address: one of those computers must get another name: ${sameAddress}`,
+      );
+      const needs = said.filter((s) => NEEDS_USER.test(s) && !LASTS.test(s));
+      for (const [mark, text] of [['pending rotation', rotation], ['same address as another friend', sameAddress]]) {
+        assert.ok(
+          needs.some((s) => s.includes(`\`${mark}`) || /\b(?:two|these)\b/i.test(s)) || sentencesAndLines(text).some((s) => needs.includes(s)),
+          `${ctx} ${mark} needs the user`,
+        );
+      }
+      assert.deepEqual(said.filter((s) => ONLY_ROTATION.test(s)), [], `${ctx} pending rotation is not the only one that needs the user`);
+      assert.deepEqual(addsByItself(section), [], `${ctx} the agent does not add a code by itself`);
+    },
+  },
+  {
+    // Three of the five named only the last one, so an agent there had to guess
+    // what the other two mean (2026-12-24).
+    name: 'three-answers-of-send',
+    check(harness, body) {
+      const section = markdownSection(unwrapMarkdown(body), 2, /^Sending$/, harness);
+      const item = blocks(section).find((b) => /`send`/.test(b) && ['published', 'not sent', 'outcome unknown'].every((answer) => new RegExp(`["“]${answer}["”]`).test(b)));
+      assert.ok(item, `[${harness} / three-answers-of-send] one item on \`send\` names "published", "not sent" and "outcome unknown"`);
+      assert.match(item, /["“]not sent["”][^.;"“]*\breason\b/i, `[${harness} / three-answers-of-send] "not sent" comes with the reason`);
     },
   },
   {
@@ -477,6 +536,65 @@ describe('shared skill rules across all five harnesses', () => {
   }
 });
 
+// Runs one shared rule on a made-up text.
+const checkRule = (name, harness, body) => SHARED_RULES.find((rule) => rule.name === name).check(harness, body);
+
+test('the rule on the same computer takes no wider ban', () => {
+  const APP = (where) => `To reach another chat of the same app on ${where}, use what that app has, not Heyfleet.`;
+  const ORCA = (where) => `To reach another Orca bot on ${where}, use Orca mail, not Heyfleet.`;
+  const check = (harness, text) => () => checkRule('same-app-on-the-same-computer', harness, text);
+  for (const [harness, text] of [
+    ['codex', APP('the same computer')],
+    ['orca', ORCA('the same computer')],
+    ['orca', ORCA('the same computer, or on one that is paired in Orca')],
+    ['orca', ORCA('the same machine or a computer paired in Orca')],
+  ]) assert.doesNotThrow(check(harness, text), text);
+  for (const [harness, text] of [
+    ['codex', APP('the same computer, or on another computer')],
+    ['codex', APP('the same computer or any other')],
+    ['codex', APP('the same computer, or anywhere else')],
+    ['codex', APP('the same computer, or on one that is paired in Orca')],
+    ['codex', APP('the same computer').replace('the same app', 'the same app, or of another app,')],
+    ['codex', APP('the same computer').replace('the same app', 'the same app (Codex, Claude Code)')],
+    ['orca', ORCA('the same computer, or on another computer')],
+    ['orca', ORCA('the same computer, on one that is paired in Orca, or on any other')],
+    ['orca', ORCA('the same computer, or on one that is paired in Orca, or on another one')],
+    ['orca', ORCA('the same computer, or on one that is not paired in Orca')],
+    ['orca', `${ORCA('the same computer')} ${ORCA('another computer')}`],
+  ]) assert.throws(check(harness, text), /must not forbid heyfleet between two computers/, text);
+});
+
+test('the rule on the states of a friend takes other good words and refuses each old or wrong part', () => {
+  const WAIT = 'For both, wait; if it stays like that, tell your user.';
+  const ROTATION = '`pending rotation`: that friend has new keys, and you confirm them only with the whole new friend code that your user gives you.';
+  const SAME = '`same address as another friend`: one of those computers must get another name.';
+  const good = '- `added`: waiting for the answer of the other side, which must add your code too. `waiting-for-card`: their card is not here yet. '
+    + `${WAIT} Two marks need your user. ${ROTATION} ${SAME}`;
+  const check = (text) => () => checkRule('states-of-a-friend', 'made-up', `## Friends\n\n${text}\n\n## Do not touch\n`);
+  for (const text of [
+    good,
+    good.replace('user. `pending', 'user: `pending'),
+    good.replace('Two marks need your user. ', 'These need your user: '),
+    good.replace(WAIT, 'Wait. When one of them is still there after a day, tell your user, who can add the code again.'),
+    good.replace('Two marks need your user. ', 'Only `pending rotation` and `same address as another friend` need your user. '),
+    '- `added` (their answer is not here yet) and `waiting-for-card` (their card is not here yet): wait, and if it stays so for long, tell your user.\n'
+      + '- Two marks need your user: `pending rotation` (new keys; confirm them only with the whole new friend code) and `same address as another friend` (one of the two machines needs a new name).',
+  ]) assert.doesNotThrow(check(text), text);
+  for (const [text, problem] of [
+    [good.replace(SAME, ''), /must name `same address as another friend`/],
+    [good.replace('one of those computers must get another name', 'two friends have it'), /must get another name/],
+    [good.replace('Two marks need your user. ', ''), /needs the user/],
+    [good.replace('Two marks need your user. ', 'Only `pending rotation` needs your user. '), /same address as another friend needs the user/],
+    [good.replace(SAME, `${SAME} Only \`pending rotation\` needs your user.`), /not the only one/],
+    [good.replace(WAIT, 'For both, wait.'), /tells its user if it stays/],
+    [good.replace(WAIT, 'If it stays like that, tell your user.'), /the agent waits/],
+    [good.replace(WAIT, `${WAIT} For both, ask your user.`), /only when they stay/],
+    [good.replace(WAIT, 'For both, wait; if it stays like that, tell your user, and add the code again.'), /does not add a code by itself/],
+    [good.replace(WAIT, `${WAIT} Then add their code again.`), /does not add a code by itself/],
+    [good.replace('the whole new friend code', 'the new friend code'), /whole code/],
+  ]) assert.throws(check(text), problem, text);
+});
+
 test('all five skills say the same words on a notice that asks for work', () => {
   const items = (harness) => {
     const { body } = parseFrontmatter(readRepoFile(SKILL_FILES[harness]), harness);
@@ -631,6 +749,30 @@ describe('the table of what happens to a notice in each receiving app', () => {
   test('all five skills carry the same table, character for character', () => {
     const first = skillTable(HARNESSES[0]).join('\n');
     for (const harness of HARNESSES.slice(1)) assert.equal(skillTable(harness).join('\n'), first, harness);
+  });
+
+  // Until 2026-12-24 the cell said "after some minutes"; the app of Codex opens a
+  // chat that it has not loaded much sooner, unless the chat was just in use.
+  const codexIdleProblems = (idle) => [
+    [!/\b(?:some|few|several)\s+minutes\b/i.test(idle), 'no vague time'],
+    [/\babout\s+(?:30|thirty)\s+seconds\b/i.test(idle), 'about 30 seconds'],
+    [/\b(?:not|n't)\s+(?:yet\s+)?loaded\b|\bunloaded\b/i.test(idle), 'when the app has not loaded the chat'],
+    [/\b(?:5|five)\s+minutes\s+after\b[^.;]*\blast\b[^.;]*\bused?\b|\b(?:5|five)\s+minutes\s+after\b[^.;]*\blast\s+use\b/i.test(idle), 'or 5 minutes after the chat was last used'],
+  ].filter(([ok]) => !ok).map(([, what]) => what);
+
+  test('Codex, idle: about 30 seconds when the app has not loaded the chat, or 5 minutes after its last use', () => {
+    for (const harness of HARNESSES) {
+      const [idle] = tableRows(harness).Codex;
+      assert.deepEqual(codexIdleProblems(idle), [], `${harness}: ${idle}`);
+    }
+  });
+
+  test('the check of that cell finds each part that is missing', () => {
+    const good = 'a turn starts; if the app has not loaded the chat, after about 30 seconds, or 5 minutes after the chat was last used';
+    assert.deepEqual(codexIdleProblems(good), []);
+    assert.deepEqual(codexIdleProblems(good.replace('about 30 seconds', 'some minutes')), ['no vague time', 'about 30 seconds']);
+    assert.deepEqual(codexIdleProblems(good.replace('if the app has not loaded the chat, ', '')), ['when the app has not loaded the chat']);
+    assert.deepEqual(codexIdleProblems(good.replace(/, or 5 .*/, '')), ['or 5 minutes after the chat was last used']);
   });
 
   for (const harness of HARNESSES) {

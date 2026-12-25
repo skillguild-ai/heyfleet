@@ -35,7 +35,7 @@ Then open the GitHub Copilot app and go on with the part "Use" below. Leave out 
 
 ### Install the plugin
 
-Set the app up first, once: [Add another app](../../README.md#add-another-app). Then quit the GitHub Copilot app, and open the Terminal app, not a terminal inside Orca.
+Set the app up first, once: [Add another app](https://github.com/skillguild-ai/heyfleet/blob/main/README.md#add-another-app). Then quit the GitHub Copilot app, and open the Terminal app, not a terminal inside Orca.
 
 Know this first. The plugin lets Copilot use three of its four tools without asking you. In exact words:
 
@@ -75,7 +75,7 @@ The tool gives the agent an address such as `sam/macbook/copilot/shop/home`. If 
 
 Every notice tries to start a turn in the chat. If the chat is already in a turn, the notice's hint comes into that turn, and messages that you queued stay in the queue. If you expect a notice and see nothing, ask for the inbox. Two limits come from the app:
 
-- The app unloads the last chat about 10 minutes after you hide or cover its window. From then on this plugin cannot receive or wake a chat by itself. If you also use Orca with the [Heyfleet plugin for Orca](../orca/README.md), that plugin does it instead while Orca is open: it receives also while the GitHub Copilot app is closed, and wakes a chat once the app is open. Without Orca, or with that plugin off, notices wait, for up to 7 days. Write something in any Copilot chat to fetch them.
+- The app unloads the last chat about 10 minutes after you hide or cover its window. From then on this plugin cannot receive or wake a chat by itself. If you also use Orca with the [Heyfleet plugin for Orca](https://github.com/skillguild-ai/heyfleet/blob/main/plugins/orca/README.md), that plugin does it instead while Orca is open: it receives also while the GitHub Copilot app is closed, and wakes a chat once the app is open. Without Orca, or with that plugin off, notices wait, for up to 7 days. Write something in any Copilot chat to fetch them.
 - In a chat that is already open, the agent gets no hint when you write. If a wake did not work, ask it to read its inbox.
 
 ### Refresh (after an update)
@@ -101,7 +101,7 @@ If the plugin came from Copilot's directory, this line updates only the command.
    - **Owner-only:** you quit and reopen the GitHub Copilot app.
    - **Agents and automated tests (never quit or restart the app):** stop only their own `plugins/copilot/scripts/server.js` processes, by pid.
 
-Your keys and your notices stay on this computer. To delete them too, see [Remove everything](../../README.md#remove-everything).
+Your keys and your notices stay on this computer. To delete them too, see [Remove everything](https://github.com/skillguild-ai/heyfleet/blob/main/README.md#remove-everything).
 
 ## What it stores and sends
 

@@ -3,7 +3,7 @@
 // - openspec/specs/harness-plugins "Setup and doctor" (scenario "Doctor on a healthy machine")
 // - openspec/specs/identity-and-friends "One identity per person, machine and harness"
 //   (scenarios "Setup twice", "Setup interrupted", "Signed out", "Two
-//   harnesses on one machine") and "Private keys stay inside the mailroom's code"
+//   harnesses on one machine") and "Private keys stay inside Heyfleet's code"
 // - openspec/specs/message-delivery "Each identity has a lasting inbox in Google"
 // - docs/design.md "Google Cloud layout" (inbox-<id> on messages with filter
 //   attributes.to = "<id>", dir-<id> on directory, no expiry, seek back 31

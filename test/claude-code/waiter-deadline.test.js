@@ -59,7 +59,7 @@ const waiterKey = (chat) => `claude-code/waiter/${chat}`;
 async function world(t) {
   const ctx = makeHome(t, { prefix: 'issue59-cc-' });
   const db = holdStore(ctx);
-  const srv = await startServer(ctx, { parentPid: P1, serverPid: 71001 });
+  const srv = await startServer(ctx);
   const env = envOf(ctx.home, ON_ENV);
   const P = await plugin();
   const stop = new AbortController();
