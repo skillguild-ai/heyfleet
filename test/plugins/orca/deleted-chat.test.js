@@ -40,9 +40,11 @@ import { wakeDue, startWaker } from '../../../plugins/orca/lib/waker.js';
 import { startOrcaMailroom } from '../../../plugins/orca/bin/mailroom.js';
 import { wrapNotice } from '../../../core/tools.js';
 import { setChat, chatIdentity } from '../../../core/chats.js';
-import { listUnread, readInbox, attemptCount } from '../../../core/notices.js';
+import { listUnread, attemptCount } from '../../../core/notices.js';
+import { readAll } from '../../core/helpers/read-all.js';
 import { idText } from '../../../core/friends.js';
 import { openStore } from '../../../core/store.js';
+import { LAST_MAIL, split } from '../../core/helpers/answers.js';
 import { scratch, waitFor } from '../../core/helpers/procs.js';
 import { certs, T0, MINUTE } from '../../core/helpers/messages.js';
 import { fakeGoogle } from '../../core/helpers/google.js';
@@ -166,7 +168,7 @@ test('a refused notice for a deleted chat: its row goes, and the Home Chat gets 
   const w = world(t);
   const [made] = await w.seed([{ n: 1, body: 'please review the change' }]);
   const text = w.inboxText(REVIEW, made.id);
-  assert.ok(text.includes(WRAP) && text.endsWith('please review the change'), 'set-up: the expected text');
+  assert.ok(text.includes(WRAP) && split(text, LAST_MAIL).text === 'please review the change', 'set-up: the expected text');
   const logged = logRecorder();
 
   const result = await w.wakeAgain({ chatGone: w.answers(true), log: logged.log });
@@ -196,7 +198,7 @@ test('a refused notice for a deleted chat, refused at the Home Chat too, is in t
   assert.deepEqual(w.mails.map((m) => m.chatId), [REVIEW, null], 'one mail for each chat');
   assert.equal(w.asked.length, 1, 'the refusal at the Home Chat asks for no list');
   assert.deepEqual(chatIdentity(w.store, KQ_HOME), { bot: 'kq', name: 'home' }, 'the Home Chat keeps its name');
-  const inbox = readInbox(w.store, { chat: KQ_HOME, now: NOW + MINUTE });
+  const inbox = readAll(w.store, { chat: KQ_HOME, now: NOW + MINUTE });
   assert.deepEqual(inbox.map((n) => [n.messageId, n.body]), [[made.id, 'please review the change']]);
 });
 
@@ -232,7 +234,7 @@ test('two notices waiting for a deleted chat both go to the Home Chat, and only 
   const made = await w.seed([{ n: 1, body: 'first body' }, { n: 2, body: 'second body' }]);
   await w.wakeAgain({ chatGone: w.answers(true) });
   const home = w.mails.filter((m) => m.chatId === null);
-  assert.deepEqual(home.map((m) => m.text.split('\n').at(-1)).sort(), ['first body', 'second body'], 'one mail each');
+  assert.deepEqual(home.map((m) => split(m.text, LAST_MAIL).text).sort(), ['first body', 'second body'], 'one mail each');
   for (const m of made) assert.equal(messageState(w.store, m.id), 'read');
   assert.equal(chatIdentity(w.store, REVIEW), null);
   assert.deepEqual(chatIdentity(w.store, OTHER), { bot: 'kq', name: 'notes' }, 'another chat of kq keeps its name');
@@ -247,7 +249,7 @@ test('a notice refused earlier, when the list was no good, goes to the Home Chat
 
   const [late] = await w.seed([{ n: 2, body: 'late body' }]);
   await w.wakeAgain({ chatGone: w.answers(true) });
-  assert.deepEqual(w.mails.filter((m) => m.chatId === null).map((m) => m.text.split('\n').at(-1)).sort(), ['early body', 'late body']);
+  assert.deepEqual(w.mails.filter((m) => m.chatId === null).map((m) => split(m.text, LAST_MAIL).text).sort(), ['early body', 'late body']);
   assert.equal(messageState(w.store, early.id), 'read');
   assert.equal(messageState(w.store, late.id), 'read');
 });
@@ -270,8 +272,8 @@ for (const [name, option, asks] of [
     assert.deepEqual(chatIdentity(w.store, REVIEW), REVIEW_HELD);
     assert.equal(w.claimed(made.id), false, 'the claim is released');
     assert.equal(logged.lines.length, 1, `one log line: ${JSON.stringify(logged.lines)}`);
-    assert.deepEqual(readInbox(w.store, { chat: KQ_HOME, now: NOW + MINUTE }), [], 'not in the inbox of the Home Chat');
-    assert.deepEqual(readInbox(w.store, { chat: REVIEW, now: NOW + MINUTE }).map((n) => n.messageId), [made.id], 'in the inbox of kq/review');
+    assert.deepEqual(readAll(w.store, { chat: KQ_HOME, now: NOW + MINUTE }), [], 'not in the inbox of the Home Chat');
+    assert.deepEqual(readAll(w.store, { chat: REVIEW, now: NOW + MINUTE }).map((n) => n.messageId), [made.id], 'in the inbox of kq/review');
   });
 }
 
@@ -348,7 +350,7 @@ test('a round stopped during a mail that is then refused asks for no list: the c
   assert.equal(w.mails.length, 1, 'no further mail');
   assert.deepEqual(chatIdentity(w.store, REVIEW), REVIEW_HELD);
   assert.equal(w.claimed(made.id), false, 'the claim is released');
-  assert.deepEqual(readInbox(w.store, { chat: REVIEW, now: NOW + MINUTE }).map((n) => n.messageId), [made.id], 'in the inbox of kq/review');
+  assert.deepEqual(readAll(w.store, { chat: REVIEW, now: NOW + MINUTE }).map((n) => n.messageId), [made.id], 'in the inbox of kq/review');
 });
 
 for (const [how, regain] of LOSSES) {
@@ -562,7 +564,7 @@ test('the mailroom: a notice for kq/review, whose chat was deleted, reaches the 
     await waitFor(() => messageState(m.check, id) === 'read', { timeoutMs: 15_000, what: 'the notice to be mailed to the Home Chat' });
     const sends = m.sends();
     assert.deepEqual(sends.map((x) => x.chat), [REVIEW, null], 'first to the chat, then to the Home Chat');
-    assert.ok(sends[1].text.includes(WRAP) && sends[1].text.endsWith('please review the change'), sends[1].text);
+    assert.ok(sends[1].text.includes(WRAP) && split(sends[1].text, LAST_MAIL).text === 'please review the change', sends[1].text);
     assert.equal(chatIdentity(m.check, REVIEW), null, 'the deleted chat holds no name');
     assert.deepEqual(m.listsAsked(), [ALL_CHATS_OF_KQ]);
   });
@@ -581,9 +583,9 @@ test('the mailroom: a notice for kq/review, whose chat is closed, waits for that
     const later = await m.publish({ n: 2, toChat: '', body: 'for home' });
     await waitFor(() => messageState(m.check, later) === 'read', { timeoutMs: 15_000, what: 'the later notice to be mailed' });
 
-    assert.deepEqual(m.sends().map((x) => [x.chat, x.text.split('\n').at(-1)]), [[REVIEW, 'for the closed chat'], [null, 'for home']]);
+    assert.deepEqual(m.sends().map((x) => [x.chat, split(x.text, LAST_MAIL).text]), [[REVIEW, 'for the closed chat'], [null, 'for home']]);
     assert.deepEqual(chatIdentity(m.check, REVIEW), REVIEW_HELD);
-    assert.deepEqual(readInbox(m.check, { chat: REVIEW }).map((n) => n.messageId), [id], 'in the inbox of kq/review');
+    assert.deepEqual(readAll(m.check, { chat: REVIEW }).map((n) => n.messageId), [id], 'in the inbox of kq/review');
     assert.deepEqual(m.listsAsked(), [ALL_CHATS_OF_KQ], 'the list was asked for, with the closed chats');
   });
 });

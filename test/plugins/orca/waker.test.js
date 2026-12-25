@@ -33,7 +33,9 @@ import path from 'node:path';
 import { CHANNEL, wakeDue, startWaker } from '../../../plugins/orca/lib/waker.js';
 import { wrapNotice } from '../../../core/tools.js';
 import { setChat, chatIdentity } from '../../../core/chats.js';
-import { listUnread, readInbox, attemptCount } from '../../../core/notices.js';
+import { listUnread, attemptCount } from '../../../core/notices.js';
+import { readAll } from '../../core/helpers/read-all.js';
+import { LAST_MAIL, CLOSE, split } from '../../core/helpers/answers.js';
 import { removeFriend } from '../../../core/friends.js';
 import { Lease } from '../../../core/lease.js';
 import { scratch, waitFor, sleep } from '../../core/helpers/procs.js';
@@ -82,14 +84,14 @@ test('a notice for kq goes to kq\'s Home Chat (chatId null, kq\'s id and folder)
   const w = world(t);
   const [made] = await w.ctx.seed([{ n: 1, toBot: 'kq', wake: true, body: 'tests pass, see PR #4' }]);
   const texts = w.textsFor('orca-home:kq', 'kq');
-  assert.ok(texts[made.id].includes(WRAP) && texts[made.id].endsWith('tests pass, see PR #4'), 'set-up: the expected text');
+  assert.ok(texts[made.id].includes(WRAP) && split(texts[made.id], LAST_MAIL).text === 'tests pass, see PR #4', 'set-up: the expected text');
 
   const result = await w.wake(w.deliverer({ outcome: 'delivered', messageId: 'orca-1' }));
   assert.deepEqual(w.calls, [{ botId: KQ_ID, chatId: null, text: texts[made.id], path: KQ.path }]);
   assert.deepEqual(result, [{ bot: 'kq', chat: 'orca-home:kq', messageId: made.id, outcome: 'delivered' }]);
 
   assert.equal(messageState(w.ctx.store, made.id), 'read', 'delivered: read');
-  assert.deepEqual(readInbox(w.ctx.store, { chat: 'orca-home:kq', now: NOW + 1000 }), [], 'a later inbox from the Home Chat does not show it');
+  assert.deepEqual(readAll(w.ctx.store, { chat: 'orca-home:kq', now: NOW + 1000 }), [], 'a later inbox from the Home Chat does not show it');
   assert.deepEqual(await w.wake(w.deliverer(), { now: NOW + 2000 }), [], 'a later round delivers nothing');
   assert.equal(w.calls.length, 1);
 });
@@ -114,15 +116,15 @@ test('with kq/review held by an Orca chat: a notice for kq/review goes to that c
   ]);
   const sorted = [...w.calls].sort((a, b) => a.text.localeCompare(b.text));
   assert.deepEqual(
-    w.calls.find((c) => c.text.endsWith('for review')),
+    w.calls.find((c) => split(c.text, LAST_MAIL).text === 'for review'),
     { botId: KQ_ID, chatId: REVIEW, text: reviewTexts[made[0].id], path: KQ.path },
   );
   assert.deepEqual(
-    w.calls.find((c) => c.text.endsWith('for home')),
+    w.calls.find((c) => split(c.text, LAST_MAIL).text === 'for home'),
     { botId: KQ_ID, chatId: null, text: homeTexts[made[1].id], path: KQ.path },
   );
   assert.deepEqual(
-    w.calls.find((c) => c.text.endsWith('for nobody')),
+    w.calls.find((c) => split(c.text, LAST_MAIL).text === 'for nobody'),
     { botId: KQ_ID, chatId: null, text: homeTexts[made[2].id], path: KQ.path },
   );
   assert.equal(sorted.length, 3, 'each notice once');
@@ -191,7 +193,7 @@ for (const [name, answer] of [
 
     assert.deepEqual(await w.wake(w.deliverer(), { now: NOW + 1000 }), [], 'a later round does not try again');
     assert.equal(w.calls.length, 1, 'not delivered twice');
-    const read = readInbox(w.ctx.store, { chat: REVIEW, now: NOW + 2000 });
+    const read = readAll(w.ctx.store, { chat: REVIEW, now: NOW + 2000 });
     assert.deepEqual(read.map((n) => n.messageId), [made.id], 'a later inbox from that chat shows it');
   });
 }
@@ -211,7 +213,7 @@ test('uncertain: the notice stays unread, the claim stays, one log line, and no 
 
   assert.deepEqual(await w.wake(w.deliverer(), { now: NOW + 1000 }), [], 'a later round does not try again');
   assert.equal(w.calls.length, 1, 'not delivered twice');
-  assert.deepEqual(readInbox(w.ctx.store, { chat: 'orca-home:kq', now: NOW + 2000 }).map((n) => n.messageId), [made.id], 'it shows at the next inbox');
+  assert.deepEqual(readAll(w.ctx.store, { chat: 'orca-home:kq', now: NOW + 2000 }).map((n) => n.messageId), [made.id], 'it shows at the next inbox');
 });
 
 test('attempts are per receiving chat: refused at the fallback\'s home (fallback shop-helper), then kx becomes an Orca bot and its own Home Chat gets the mail', async (t) => {
@@ -263,13 +265,13 @@ test('a notice for information is mailed like any other, one mail each, and only
   const result = await w.wake(w.deliverer());
   assert.deepEqual([...result].sort(byId), made.map((m) => ({ bot: 'kq', chat: 'orca-home:kq', messageId: m.id, outcome: 'delivered' })).sort(byId));
   assert.deepEqual(w.calls.map((c) => [c.botId, c.chatId]), [[KQ_ID, null], [KQ_ID, null]]);
-  const linesOf = (body) => w.calls.find((c) => c.text.endsWith(body)).text.split('\n');
+  const linesOf = (body) => w.calls.find((c) => split(c.text, LAST_MAIL).text === body).text.split('\n');
   const [infoHead, ...info] = linesOf('the build is done');
-  assert.ok(infoHead.startsWith('[heyfleet notice — from '), infoHead);
-  assert.deepEqual(info, [FYI, WRAP, 'the build is done']);
+  assert.ok(infoHead.startsWith(`[heyfleet notice — for information, id ${made[0].id}, from `), infoHead);
+  assert.deepEqual(info, [FYI, WRAP, LAST_MAIL, 'the build is done', CLOSE]);
   const [otherHead, ...other] = linesOf('please review');
-  assert.ok(otherHead.startsWith('[heyfleet notice — from '), otherHead);
-  assert.deepEqual(other, [WRAP, 'please review'], 'nothing about what is expected');
+  assert.ok(otherHead.startsWith(`[heyfleet notice — message ${made[1].id}, from `), otherHead);
+  assert.deepEqual(other, [WRAP, LAST_MAIL, 'please review', CLOSE], 'nothing about what is expected');
   for (const m of made) assert.equal(messageState(w.ctx.store, m.id), 'read');
   assert.deepEqual(await w.wake(w.deliverer(), { now: NOW + 1000 }), [], 'each once');
 });
@@ -282,7 +284,7 @@ test('a notice for information alone, which Orca refuses: one mail tried, its cl
   assert.deepEqual(await w.wake(refuse, { now: NOW + 1000 }), []);
   assert.equal(w.calls.length, 1);
   assert.deepEqual(announcedRows(w.ctx.store), []);
-  assert.deepEqual(readInbox(w.ctx.store, { chat: 'orca-home:kq', now: NOW + 5000 }).map((n) => n.messageId), [made.id]);
+  assert.deepEqual(readAll(w.ctx.store, { chat: 'orca-home:kq', now: NOW + 5000 }).map((n) => n.messageId), [made.id]);
 });
 
 // ------------------------------------------------------------ what is never delivered

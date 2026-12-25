@@ -129,7 +129,7 @@ test('a mailroom takes the lease, becomes active, pulls inbox and directory, and
     await waitFor(() => cardPublishes(room).length > 0, { timeoutMs: 3000, what: 'the card to be published' });
     const [{ messages }] = cardPublishes(room);
     assert.equal(messages.length, 1);
-    assert.deepEqual(messages[0].attributes, { v: '1', k: 'card' });
+    assert.deepEqual(messages[0].attributes, { v: '1', k: 'card', takes: 'long' });
     const card = readCard(messages[0]);
     assert.equal(card.id, idText(A.id));
     assert.equal(card.address, ADDRESS_A);
@@ -376,14 +376,14 @@ test('errors that are not a lost lease go to onError and the loops go on', T, as
 
 // ------------------------------------------------------------ the card record
 
-test('the card the mailroom publishes is recorded as { project, address, account: label, code }', T, async (t) => {
+test('the card the mailroom publishes is recorded as { project, address, account: label, code, takes }', T, async (t) => {
   await withRooms(t, async ({ store, make }) => {
     const room = make({ robot: ROBOT });
     await active(room);
     await waitFor(() => store.getState('card-published') !== null, { timeoutMs: 3000, what: 'the card record' });
-    assert.equal(
-      store.getState('card-published'),
-      JSON.stringify({ project: PROJECT, address: ADDRESS_A, account: ROBOT, code: friendCode({ id: A.id, ...cardKeys(A) }) }),
+    assert.deepEqual(
+      JSON.parse(store.getState('card-published')),
+      { project: PROJECT, address: ADDRESS_A, account: ROBOT, code: friendCode({ id: A.id, ...cardKeys(A) }), takes: 'long' },
     );
   });
 });
@@ -434,6 +434,7 @@ test('after the mailroom published the card, setup reports it fresh and does not
       address: first.address,
       account: config.robot ?? config.account,
       code,
+      takes: 'long',
     });
   } finally {
     store.close();

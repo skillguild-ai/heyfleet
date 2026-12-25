@@ -22,6 +22,7 @@ import { PassThrough } from 'node:stream';
 import { startWorker } from '../../../plugins/orca/worker.mjs';
 import { main, startOrcaMailroom } from '../../../plugins/orca/bin/mailroom.js';
 import { openStore } from '../../../core/store.js';
+import { LAST_MAIL, split } from '../../core/helpers/answers.js';
 import { scratch, sleep, waitFor } from '../../core/helpers/procs.js';
 import { MINUTE, certs } from '../../core/helpers/messages.js';
 import { PROBLEM } from '../../core/helpers/login-issue173.js';
@@ -471,7 +472,7 @@ describe('with a real notice', { concurrency: true }, () => {
     const check = openStore(w.file);
     w.s.onCleanup(() => check.close());
     await waitFor(() => messageState(check, id) === 'read', { timeoutMs: LONG, what: 'the notice to be mailed' });
-    assert.ok(w.bin.body().endsWith(BODY));
+    assert.equal(split(w.bin.body(), LAST_MAIL).text, BODY);
     await waitFor(() => updates.some((p) => p.text === 'From Codex'), { timeoutMs: LONG, what: 'the update that Orca refuses' });
   });
 

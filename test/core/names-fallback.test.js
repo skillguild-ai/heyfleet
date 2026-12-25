@@ -36,6 +36,7 @@ import { peer, befriendOn, fakeHolder, notices as noticeRows } from './helpers/p
 import { fakeGoogle } from './helpers/google.js';
 import { mcpStreams, mcpClient } from './helpers/mcp-client.js';
 import { toMessage, toPlain } from './fixtures/wire-assemble.js';
+import { readAll } from './helpers/read-all.js';
 
 const chats = () => import('../../core/chats.js');
 const T = { timeout: 30_000 };
@@ -361,8 +362,8 @@ test('routeChat, listUnread, claimAnnouncements, and readInbox default to "main"
     notices.claimAnnouncements(ctx.store, { chat: C2, fallback: 'triage', now: NOW }),
     { claimed: 1, unread: 1, hint: 'heyfleet: 1 unread for triage' },
   );
-  assert.deepEqual(notices.readInbox(ctx.store, { chat: C3, fallback: 'triage', now: NOW }), []);
-  assert.deepEqual(notices.readInbox(ctx.store, { chat: C2, fallback: 'triage', now: NOW }).map((n) => n.body), ['for unknown kx']);
+  assert.deepEqual(readAll(ctx.store, { chat: C3, fallback: 'triage', now: NOW }), []);
+  assert.deepEqual(readAll(ctx.store, { chat: C2, fallback: 'triage', now: NOW }).map((n) => n.body), ['for unknown kx']);
 });
 
 test('startMailroom accepts fallback as a function and follows live changes', T, async (t) => {
@@ -666,7 +667,7 @@ test('tools/list descriptions, parameter descriptions, and fixed answer words of
   check('send unset bad to', await ctx.tools.send({ from: 'alpha', to: 'owner/mac-b/codex', body: 'hi', reply_to: reply }, { chat: C1 }));
   check('send unset bad reply_to', await ctx.tools.send({ from: 'alpha', to: 'owner/mac-b/codex/gamma', body: 'hi', reply_to: 'bad' }, { chat: C1 }));
   check('send unset empty body', await ctx.tools.send({ from: 'alpha', to: 'owner/mac-b/codex/gamma', body: '', reply_to: reply }, { chat: C1 }));
-  check('send unset too long', await ctx.tools.send({ from: 'alpha', to: 'owner/mac-b/codex/gamma', body: 'x'.repeat(501), reply_to: reply }, { chat: C1 }));
+  check('send unset too long', await ctx.tools.send({ from: 'alpha', to: 'owner/mac-b/codex/gamma', body: 'x'.repeat(7501), reply_to: reply }, { chat: C1 }));
   check('send unset bad lifetime', await ctx.tools.send({ from: 'alpha', to: 'owner/mac-b/codex/gamma', body: 'hi', lifetime: 0, reply_to: reply }, { chat: C1 }));
   check('send unset not friends', await ctx.tools.send({ from: 'alpha', to: 'owner/mac-z/codex/gamma', body: 'hi', reply_to: reply }, { chat: C1 }));
   check('send unset published codex', await ctx.tools.send({ from: 'alpha', to: 'owner/mac-b/codex/gamma', body: 'ok', reply_to: reply }, { chat: C1 }));
