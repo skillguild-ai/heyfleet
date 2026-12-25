@@ -329,6 +329,14 @@ The end that arrives is stored in `messages` with the kind `end` and the id `end
 
 When the job's sender does not say `jobs`, the end goes as a notice for information whose text is the outcome, or the outcome, a colon and the result. When that text is over the friend's limit (500 characters for a version that does not say `long`, or 7,500 bytes with the outcome in front), `send` refuses it with the words of that limit and records nothing, so that a shorter result can follow. Why: the text that goes out has to fit what the other side takes. Drawback: a result near 7,500 bytes cannot go to such a friend as it is. What else was possible: cutting the result (Heyfleet cuts nothing, decision 1).
 
+### 50. The words and the reader of a move (AI, 2026-12-25)
+
+The chat that takes a pair gets one more line in its `whoami` answer: `<bot>/<name> was held by chat <id> since <time>. It now belongs to this chat, and chat <id> receives nothing under it any more.` The chat that lost it gets, while it holds no name, one more line in `whoami` without a name, `<bot>/<name> moved from this chat to chat <id> at <time>.`, and the same sentence after `this chat has no name, so it has no inbox.` in `inbox`. Both times are written as the notices write theirs (`localTime`, local time to the minute). `setChat` gives back `since`, the `set_at` of the row it deletes, beside `moved`. The tools get the log as a function `readChatsLog` that gives the whole text of `chats.log`; each tool server passes `chatsLogReader(dir)`. `lastMoveAway` in `core/chats.js` takes the last line whose old chat id is exactly the calling chat's and that is exactly the form `setChat` writes: the ISO time of `toISOString`, the pair, the words, and chat ids of 1 to 200 letters, digits and `._:@-`; a CR before the end of a line is dropped, and any other line is skipped, so that nothing of a damaged line reaches an answer (after the review of 2026-12-25). Nothing is read for an Orca worker or a call with no chat id.
+
+- Why: the words name only the pair, the other chat's id and the times (decision 42); a reader given as a function keeps `core/tools.js` free of paths, as the writer `log` does, and lets a test give a log that cannot be read.
+- Drawback: a chat whose id has another sign, such as a space, is never told where its name went, only what it is told today; the ids the apps are known to give (UUIDs) fit the shape. The minute drops the seconds of the move.
+- What else was possible: the time in ISO form as in the log (unlike every other time in an answer); a path given to the tools (each tool would read files itself).
+
 ## Wire format v1 additions
 
 Decided by AI, 2026-12-25, for the test author of step 2 and the developer alike; `docs/design.md` takes it over in step 12. Everything not named here stays as the table "Wire format v1" in `docs/design.md` says, byte for byte.

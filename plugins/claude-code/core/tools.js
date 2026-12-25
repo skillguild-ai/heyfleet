@@ -39,7 +39,7 @@ import { listSent, localTime, neverAgain, toldWhenUnread, wasRead } from './sent
 import { inTransaction } from './store.js';
 import { loginProblem } from './login.js';
 import { startProblem } from './problems.js';
-import { chatIdentity, routeChat, setChat, currentFallback, HOME } from './chats.js';
+import { chatIdentity, routeChat, setChat, currentFallback, lastMoveAway, HOME } from './chats.js';
 import { OUTCOMES } from './wire.js';
 import { CONFIG_CHANGED, restartAdvice } from './pubsub.js';
 
@@ -182,6 +182,7 @@ export function createTools({
   clock = Date.now,
   fallback,
   log = () => {},
+  readChatsLog,
   onInboxRead,
   checkConfig,
   home,
@@ -217,6 +218,22 @@ export function createTools({
   // it sets the chat's identity, once; a pair another chat holds moves here.
   const identityOf = (chat) => (typeof chat === 'string' && chat !== '' ? chatIdentity(store, chat) : null);
   const fullAddress = (identity) => `${address}/${identity.bot}/${identity.name}`;
+  // A name that moves is said on both sides (2026-12-25): the chat that took
+  // it hears who held it and since when; a chat with no name hears, from the
+  // last line of chats.log that moves a pair away from it, where its name went
+  // and when. The other chat is named only by its id; no step to take a name.
+  const tookLine = ({ bot: b, name: n }, from, since) =>
+    `${b}/${n} was held by chat ${from} since ${localTime(since)}. It now belongs to this chat, and chat ${from} receives nothing under it any more.`;
+  function lostLine(chat) {
+    if (typeof readChatsLog !== 'function' || typeof chat !== 'string' || chat === '') return null;
+    let move;
+    try {
+      move = lastMoveAway(readChatsLog(), chat);
+    } catch {
+      return null; // the log is a record only
+    }
+    return move ? `${move.bot}/${move.name} moved from this chat to chat ${move.to} at ${localTime(move.at)}.` : null;
+  }
   const NAMELESS = 'no name, so it receives nothing (a temporary chat: send with from and reply_to)';
   const whoText = (own, identity, code, extra, nameless = NAMELESS) =>
     [
@@ -248,7 +265,8 @@ export function createTools({
     }
     if (targetName === undefined) {
       const own = held ? fullAddress(held) : address;
-      return { status: 'ok', address: own, code, account: label, identity: held, text: whoText(own, held, code) };
+      const lost = held ? null : lostLine(chat);
+      return { status: 'ok', address: own, code, account: label, identity: held, text: whoText(own, held, code, lost) };
     }
     const wanted = { bot: targetName, name: chatName === undefined || chatName === null ? HOME : chatName };
     if (!isName(wanted.bot) || !isName(wanted.name)) {
@@ -265,7 +283,7 @@ export function createTools({
         text: whoText(address, null, code, isCodex ? `${reason}. ${CODEX_HOOKS_NOTE}` : reason),
       };
     }
-    const { status } = setChat(store, { chat, bot: wanted.bot, name: wanted.name, now: clock(), log });
+    const { status, moved, since } = setChat(store, { chat, bot: wanted.bot, name: wanted.name, now: clock(), log });
     if (status === 'refused') {
       return {
         status,
@@ -274,7 +292,8 @@ export function createTools({
       };
     }
     const own = fullAddress(wanted);
-    return { status, address: own, code, account: label, identity: wanted, text: whoText(own, wanted, code) };
+    const took = moved !== null && moved !== undefined ? tookLine(wanted, moved, since) : undefined;
+    return { status, address: own, code, account: label, identity: wanted, text: whoText(own, wanted, code, took) };
   }
 
   // ------------------------------------------------------------ send
@@ -581,7 +600,10 @@ export function createTools({
       onInboxRead?.(store, chat);
       return { read: result, held: who };
     });
-    if (read === null) return noIdentity;
+    if (read === null) {
+      const lost = worker ? null : lostLine(chat);
+      return lost ? { ...noIdentity, text: `${noInbox}. ${lost}` } : noIdentity;
+    }
     const { notice, left } = read;
     if (byId && !notice) return { status: 'refused', notices: [], text: 'refused: this chat has no message with that id' };
     if (!notice) return { status: 'ok', notices: [], text: `no unread notices for ${held.bot}/${held.name}` };

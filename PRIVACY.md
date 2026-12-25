@@ -16,7 +16,7 @@ What Heyfleet stores is in the folder `~/.heyfleet`, with one folder for each ap
 | **Notices and friend requests that wait,** for example for a sender who is not your friend yet. | They count for up to 7 days. After that, Heyfleet deletes them the next time it fetches messages in that app; if you do not open the app again, they stay. A notice from a sender who becomes your friend in time is then kept like the others. A friend request is kept with the time it came, and `friends` lists it, with that time, until it runs out or you add its code; nothing about it reaches a chat by itself. |
 | **Your friends,** and the card of each app in your Google project: its address, its ID, its public keys, its Google account and whether it takes long texts. For each friend also whether its jobs ask you first or start at once, and since when. This setting stays on your computer and is never sent. | Until you delete the folder. When you remove a friend, its setting ends. |
 | **A log of the messages:** when, from whom, to whom, which Google account, and what became of it. It never holds the text of a notice. | Until you delete the folder. |
-| **Which chat has which name:** the ID that the app gives the chat, and for Claude Code also the number of its running process. | Until you delete the folder. |
+| **Which chat has which name:** the ID that the app gives the chat, and for Claude Code also the number of its running process. When a name moves from one chat to another, one line in a log: when, which name, and the IDs of both chats. | Until you delete the folder. |
 
 Heyfleet does not store your Google password or a Google login. It asks Google's command line tool `gcloud` for a short-lived pass and keeps that in memory only. Your login stays with `gcloud`.
 
@@ -48,6 +48,7 @@ What stands in a chat goes to the company whose AI runs that chat, for example A
 - your own address, friend code and Google account, when the agent asks who it is;
 - the addresses, friend codes and Google accounts of your friends, and of those who added you and whom you have not added, with when each friend request came, when the agent lists them;
 - whether the jobs of each friend ask you first or start at once, when the agent lists your friends or changes that setting;
+- when a name moves from one chat to another chat of the same app, the ID that the app gives the other chat and the times of the move, in the answers of the chat that takes the name and of the chat that lost it, and nothing else of the other chat;
 - a hint such as `heyfleet: 1 unread for shop`.
 
 So a notice from Claude Code to Codex can be read by both companies. The app also keeps the chat in its own history. What the company and the app do with it is in their own privacy rules, not in ours.

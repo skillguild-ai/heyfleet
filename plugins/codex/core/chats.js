@@ -67,11 +67,13 @@ export function setChat(store, { chat, bot, name = HOME, now = Date.now(), log =
   if (!isName(name)) throw new TypeError('chat name must match [a-z0-9-]{1,32}');
   const outcome = inTransaction(store, () => {
     const held = chatIdentity(store, chat);
-    if (held) return { status: held.bot === bot && held.name === name ? 'same' : 'refused', moved: null };
-    const other = store.db.prepare('SELECT chat_id FROM chats WHERE bot = ? AND name = ?').get(bot, name);
+    if (held) return { status: held.bot === bot && held.name === name ? 'same' : 'refused', moved: null, since: null };
+    // The row of the chat that held the pair is read in the transaction that
+    // deletes it: its set_at is since when that chat held it (2026-12-25).
+    const other = store.db.prepare('SELECT chat_id, set_at FROM chats WHERE bot = ? AND name = ?').get(bot, name);
     if (other) store.db.prepare('DELETE FROM chats WHERE chat_id = ?').run(other.chat_id);
     store.db.prepare('INSERT INTO chats (chat_id, bot, name, set_at) VALUES (?, ?, ?, ?)').run(chat, bot, name, now);
-    return { status: 'set', moved: other ? other.chat_id : null };
+    return { status: 'set', moved: other ? other.chat_id : null, since: other ? Number(other.set_at) : null };
   });
   if (outcome.moved !== null) {
     try {
@@ -81,6 +83,29 @@ export function setChat(store, { chat, bot, name = HOME, now = Date.now(), log =
     }
   }
   return outcome;
+}
+
+// The last line of chats.log that moves a pair away from `chat`, as
+// { at, bot, name, to }, or null. A line counts only when it is exactly the
+// form setChat writes: the ISO time, the pair, the words, and two chat ids of
+// the shape below; a CR before the line's end is dropped. Any other line, such
+// as a damaged or half-written one, is skipped, so that nothing of it reaches
+// an answer (2026-12-25).
+const CHAT_ID = '[A-Za-z0-9._:@-]{1,200}';
+const MOVE_LINE = new RegExp(
+  `^(\\d{4}-\\d{2}-\\d{2}T\\d{2}:\\d{2}:\\d{2}\\.\\d{3}Z) ([a-z0-9-]{1,32})/([a-z0-9-]{1,32}) moved from chat (${CHAT_ID}) to chat (${CHAT_ID})$`,
+);
+export function lastMoveAway(text, chat) {
+  if (typeof text !== 'string' || typeof chat !== 'string' || chat === '') return null;
+  const lines = text.split('\n');
+  for (let i = lines.length - 1; i >= 0; i -= 1) {
+    const match = MOVE_LINE.exec(lines[i].endsWith('\r') ? lines[i].slice(0, -1) : lines[i]);
+    if (!match || match[4] !== chat) continue;
+    const at = Date.parse(match[1]);
+    if (!Number.isFinite(at) || new Date(at).toISOString() !== match[1]) continue;
+    return { at, bot: match[2], name: match[3], to: match[5] };
+  }
+  return null;
 }
 
 const holder = (store, bot, name) =>
