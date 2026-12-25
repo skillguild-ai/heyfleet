@@ -6,7 +6,8 @@
 // the tool server redeems it. Copilot names these tools `heyfleet-<tool>`
 // here (`heyfleet/<tool>` in permissionRequest); exact names only.
 //
-// The gate (gate.js hookOn) comes first. Off, no store yet, no sessionId,
+// The tool's name is checked first, then the gate (gate.js hookOn), and only
+// then the store is opened. Off, no store yet, no sessionId,
 // another tool or arguments that are not an object: {}, nothing opened,
 // nothing created. The script always exits 0.
 

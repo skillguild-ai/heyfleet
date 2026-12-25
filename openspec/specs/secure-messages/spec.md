@@ -37,7 +37,7 @@ Every kind (card, hello, accept, rotate, notice, read) SHALL be encoded exactly 
 
 ### Requirement: Only the receiver can read a message
 
-Every hello, accept, rotate, notice and read SHALL be sealed for its one receiver with X-Wing (X25519 + ML-KEM-768). Each message SHALL get a fresh encapsulation, and its 32-byte shared secret SHALL serve as a single-use AES-256-GCM key, with the associated data of docs/design.md. Google and every other identity SHALL see only sealed bytes plus three attributes: version, kind and receiver identity id. Google also knows which account sent the message, and when. A card SHALL NOT be sealed: it is signed on the directory topic, and Google can read its address prefix, public keys and account label.
+Every hello, accept, rotate, notice and read SHALL be sealed for its one receiver with X-Wing (X25519 + ML-KEM-768). Each message SHALL get a fresh encapsulation, and its 32-byte shared secret SHALL serve as a single-use AES-256-GCM key, with the associated data of docs/design.md. The X-Wing code differs from the draft in one point: when the X25519 part of a ciphertext is a low-order point, opening fails, where the draft would compute a secret. Google and every other identity SHALL see only sealed bytes plus three attributes: version, kind and receiver identity id. Google also knows which account sent the message, and when. A card SHALL NOT be sealed: it is signed on the directory topic, and Google can read its address prefix, public keys and account label.
 
 #### Scenario: Another identity's keys
 
@@ -80,7 +80,7 @@ Every kind SHALL carry an Ed25519 signature and an ML-DSA-65 signature (context 
 
 ### Requirement: No duplicates, nothing stale
 
-The mailroom SHALL store each message id at most once until its expiry, also across restarts and redeliveries. A message SHALL count as expired when the time is at or after its expiry. A message SHALL be refused when its lifetime is under 1 second or over 7 days, or, for a card, over 30 days. The default lifetime of a notice is 7 days.
+The mailroom SHALL store each message id at most once until its expiry, also across restarts and redeliveries. A message SHALL count as expired when the time is at or after its expiry. A message SHALL be refused when its lifetime is under 1 second or over 7 days, or, for a card, over 30 days. The default lifetime of a notice is 7 days. A `read` lives 7 days from the reading.
 
 #### Scenario: Redelivered after it was read
 
@@ -94,7 +94,7 @@ The mailroom SHALL store each message id at most once until its expiry, also acr
 
 ### Requirement: Plain, short text only
 
-Only notice bodies carry text. The account label of every letter and card SHALL be 1 to 320 characters long, with only ASCII letters, digits and the signs that docs/design.md lists: no space, no line break and no bracket. Sender and receiver SHALL refuse any other label, and setup SHALL refuse to set up an identity with one before it writes anything. The sender SHALL clean the body before signing. Cleaning removes control characters other than newline, plus zero-width characters, direction controls, byte-order marks, variation selectors and tag characters. A body longer than 500 Unicode code points after cleaning SHALL be refused. The chat name and the reply-to are addresses, held to the address rule, and do not count toward the 500. The receiver SHALL verify the signed bytes first, then run the same cleaning. When the result differs from the signed body or is longer than 500 code points, the receiver SHALL refuse the notice and log it.
+Only notice bodies carry text. The account label of every letter and card SHALL be 1 to 320 characters long, with only ASCII letters, digits and the signs that docs/design.md lists: no space, no line break, no parenthesis and none of `[`, `]`, `<` and `>`. Sender and receiver SHALL refuse any other label, and setup SHALL refuse to set up an identity with one before it writes anything. The sender SHALL clean the body before signing. Cleaning removes control characters other than newline, plus zero-width characters, direction controls, byte-order marks, variation selectors and tag characters. A body longer than 500 Unicode code points after cleaning SHALL be refused. The chat name and the reply-to are addresses, held to the address rule, and do not count toward the 500. The receiver SHALL verify the signed bytes first, then run the same cleaning. When the result differs from the signed body or is longer than 500 code points, the receiver SHALL refuse the notice and log it.
 
 #### Scenario: 500 and 501
 
@@ -133,14 +133,14 @@ Only notice bodies carry text. The account label of every letter and card SHALL 
 
 ### Requirement: The sending Google account is logged, and checked where Google can
 
-Each message SHALL carry the sender's Google account as a signed label. For every kind except a card, a sender that publishes as a robot (service) account SHALL also attach a Google ID token whose audience is `msg:` followed by the lowercase hex SHA-256 of the signed bytes. Cards SHALL carry no Google ID token. The receiver SHALL run the token checks in the order fixed in docs/design.md, stopping at the first decisive result (key lookup precedes signature, issuer and audience; audience precedes expiry; expiry precedes not-yet-valid and email checks), and SHALL record exactly one of:
+Each message SHALL carry the sender's Google account as a signed label. For every kind except a card, a sender that publishes as a robot (service) account SHALL also attach a Google ID token whose audience is `msg:` followed by the lowercase hex SHA-256 of the signed bytes. Cards SHALL carry no Google ID token. The receiver SHALL run the token checks in the order fixed in docs/design.md, stopping at the first decisive result (key lookup precedes signature, issuer and audience; audience precedes expiry; expiry precedes not-yet-valid and email checks), and SHALL record exactly one of these, unless Google's public keys cannot be read, which is a temporary failure and records none:
 
 - "label only": no token;
 - "late, not checked": key lookup finds no matching Google key, or checks reach expiry after signature, issuer and audience pass and the token has expired;
 - "token did not match": the first failed validation check (malformed token or header, bad RS256 signature, wrong issuer `https://accounts.google.com`, wrong audience, invalid time fields, not yet valid, `email_verified` not true, or `email` not equal to the signed label);
 - "verified by Google": all checks pass in order.
 
-No outcome SHALL by itself refuse a notice from a friend. Both ends SHALL log every message sent or received (time, id, kind, from, to, account, outcome and result), never a body and never a token. The line for a refused card has no id, sender or account. A changed account SHALL only be logged.
+No outcome SHALL by itself refuse a notice from a friend. Both ends SHALL log every message sent or received (time, id, kind, from, to, account, outcome and result), never a body and never a token. The line for a refused card, or for a message refused before its signed bytes could be read, has no id, sender or account. A changed account SHALL only be logged.
 
 #### Scenario: Robot account within the hour
 
