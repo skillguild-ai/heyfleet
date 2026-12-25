@@ -6,9 +6,9 @@
 - `docs/design.md` says how it works now.
 - `openspec/changes/archive/` holds what was done and tested.
 - A change of behaviour starts with one change folder in `openspec/changes/<name>/` for one issue. Its last pull request also updates `docs/design.md` and archives the change.
-- Before the code of a big change, the maintainer says yes to its specification: what a user can do, must do and must allow, what is kept, sent, spent or deleted, and what is promised. Work that follows it needs no further question.
-- When the specification has to change, the maintainer says yes first, also in the middle of the work and after a review finding. Only that part waits. A review is not a yes.
-- Decide the rest yourself. Write a decision that somebody may ask about into the change's `design.md`, under Decisions: what, why, its drawbacks, what else was possible, the date, and who decided, `AI` or `maintainer`.
+- The maintainer says yes to a specification before its code is written: what a user can do, must do and must allow, what is kept, sent, spent or deleted, and what is promised. Work that follows it needs no further question.
+- The same holds when one of these points has to change, small or big, also in the middle of the work and after a review finding. Only that part waits. A review is not a yes.
+- Decide the rest yourself. Write a decision that somebody may ask about into the change's `design.md`, under Decisions, or into `docs/design.md` when there is no change folder: what, why, its drawbacks, what else was possible, the date, and who decided, `AI` or `maintainer`.
 - Do not edit `openspec/specs/` by hand. New or changed requirements enter by archiving a change. Only a Purpose or a typing error may be corrected directly.
 - Archive the change as the last commit, once the review is answered. `validate --all` checks the main specs and open changes, not the archive.
 - A repair that makes the code do what the spec already says needs no change folder.
