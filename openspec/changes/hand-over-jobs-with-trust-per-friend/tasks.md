@@ -70,10 +70,10 @@ Reuses: the record and how it is shown, with one store instead of all.
 
 Reuses: the pages and tools of the views test of 2026-12-25 (choice page, page-only tools, the state asked on each draw).
 
-- [ ] 7.1 Tests: "The choice in the chat that got a job", "A press is checked against the record", against a stand-in app
-- [ ] 7.2 `show_choice`, the fixed page `ui://heyfleet/choice.html`, and the page-only tools `choice_state` and `choice_press`
-- [ ] 7.3 The three presses: the start and Heyfleet's report that wakes the chat; "Do not" as an end; "From now on always start"
-- [ ] 7.4 A switch for each plugin that offers `show_choice`, off until step 11 has seen the choice drawn and pressed in that app
+- [x] 7.1 Tests: "The choice in the chat that got a job", "A press is checked against the record", against a stand-in app
+- [x] 7.2 `show_choice`, the fixed page `ui://heyfleet/choice.html`, and the page-only tools `choice_state` and `choice_press`
+- [x] 7.3 The three presses: the start and Heyfleet's report that wakes the chat; "Do not" as an end; "From now on always start"
+- [x] 7.4 A switch for each plugin that offers `show_choice`, off until step 11 has seen the choice drawn and pressed in that app
 
 ## 8. The panel as a page
 

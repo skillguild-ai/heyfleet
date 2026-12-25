@@ -1,0 +1,248 @@
+// A stand-in app for the page of the choice (step 7 of the change
+// hand-over-jobs-with-trust-per-friend; spec chat-views "The choice in the chat
+// that got a job", "A press is checked against the record"; design.md
+// decision 18). It runs the one inline script of the page with node:vm in a
+// small fake window and DOM, and speaks MCP Apps with it by postMessage
+// JSON-RPC 2.0, as a host would: it answers `ui/initialize`, then sends
+// `ui/notifications/tool-input` and `ui/notifications/tool-result` of the
+// agent's `show_choice` call, and forwards every `tools/call` of the page to
+// the tool server. Not a test file (no .test.js suffix).
+//
+// Also the fixed texts of step 7 that the tests compare, spelled out here and
+// not imported, so a wrong text in the code is caught.
+
+import vm from 'node:vm';
+import assert from 'node:assert/strict';
+import { waitFor } from './procs.js';
+
+// The line under the buttons (spec chat-views; design.md decision 26), the
+// same as AT_ONCE_LINE of core/tools.js.
+export const AT_ONCE_LINE =
+  'Start at once means that every job from any chat of that app starts at once, without a question. This can be changed back in the panel at any time.';
+
+// The first line above the text of a job that waits, when the app offers
+// show_choice: the words part of the step-5 line is replaced.
+export const JOB_CHOICE_TOLD =
+  'This job waits for your user: do not start it. Heyfleet tells the sender that it waits. Call show_choice with this id to show your user the choice, then wait; your user may also answer in words. If your user says to start, call inbox with start set to this id, then do the job; if no, end it as refused.';
+export const JOB_CHOICE = JOB_CHOICE_TOLD.replace('Heyfleet tells the sender that it waits. ', '');
+
+export const CHOICE_URI_TEXT = 'ui://heyfleet/choice.html';
+export const PAGE_MIME_TEXT = 'text/html;profile=mcp-app';
+export const CHOICE_TOOL_NAMES = ['show_choice', 'choice_state', 'choice_press'];
+// The ids the page uses, all present in its HTML.
+export const PAGE_IDS = ['from', 'text', 'said', 'line', 'buttons', 'start', 'do-not', 'always'];
+export const BUTTON_LABELS = { start: 'Start', 'do-not': 'Do not', always: 'From now on always start' };
+
+const INITIALIZE_RESULT = { protocolVersion: '2026-01-26', hostInfo: { name: 'stand-in', version: '1' }, hostCapabilities: {}, hostContext: {} };
+
+const clone = (value) => (value === undefined ? undefined : JSON.parse(JSON.stringify(value)));
+
+// The inline scripts of the page.
+export function scriptsOf(html) {
+  return [...html.matchAll(/<script\b([^>]*)>([\s\S]*?)<\/script>/gi)].map((m) => ({ attrs: m[1], code: m[2] }));
+}
+
+// One fake element per id in the HTML, with the attributes hidden and
+// disabled as the HTML sets them, and the plain text right after its tag.
+function elementsOf(html) {
+  const els = {};
+  for (const m of html.matchAll(/<([a-zA-Z][\w-]*)\b([^>]*)>([^<]*)/g)) {
+    const [, tag, attrs, after] = m;
+    const idMatch = attrs.match(/\bid\s*=\s*"([^"]+)"/) ?? attrs.match(/\bid\s*=\s*'([^']+)'/);
+    if (!idMatch) continue;
+    const listeners = [];
+    const el = {
+      id: idMatch[1],
+      tagName: tag.toUpperCase(),
+      textContent: after.trim(),
+      hidden: /(^|\s)hidden(\s|=|$)/i.test(attrs),
+      disabled: /(^|\s)disabled(\s|=|$)/i.test(attrs),
+      onclick: null,
+      style: {},
+      dataset: {},
+      addEventListener(type, f) {
+        if (type === 'click') listeners.push(f);
+      },
+      removeEventListener() {},
+      setAttribute(name, value) {
+        if (name === 'hidden' || name === 'disabled') el[name] = true;
+        else el[name] = value;
+      },
+      removeAttribute(name) {
+        if (name === 'hidden' || name === 'disabled') el[name] = false;
+      },
+      clickListeners: listeners,
+    };
+    els[el.id] = el;
+  }
+  return els;
+}
+
+// Opens one instance of the page `html`.
+// - call(params): forwards a `tools/call` of the page and resolves with the
+//   whole JSON-RPC reply of the tool server ({ result } or { error }).
+// - toolInput: the arguments of the agent's show_choice call ({ id }).
+// - toolResult: the result of that call, as the tool server gave it.
+// Answers { els, fromPage, replies, toolCalls(name), press(id), close() }.
+export function openPage({ html, call, toolInput, toolResult }) {
+  const scripts = scriptsOf(html);
+  assert.equal(scripts.length, 1, 'the page has one script');
+  assert.doesNotMatch(scripts[0].attrs, /\bsrc\s*=/i, 'the script is inline');
+  const els = elementsOf(html);
+  for (const id of PAGE_IDS) assert.ok(els[id], `the page has an element with the id ${id}`);
+
+  const listeners = [];
+  const fromPage = []; // every message the page posted, in order
+  const replies = []; // { params, reply } of every tools/call the host forwarded
+  const timers = new Set();
+  const logged = [];
+  let closed = false;
+
+  const deliver = (data) =>
+    setImmediate(() => {
+      if (closed) return;
+      for (const f of [...listeners]) f({ source: parent, data: clone(data), origin: 'null' });
+    });
+
+  const parent = {
+    postMessage(message, targetOrigin) {
+      if (closed) return;
+      const m = clone(typeof message === 'string' ? JSON.parse(message) : message);
+      fromPage.push({ message: m, targetOrigin });
+      if (m?.jsonrpc !== '2.0') return;
+      if (typeof m.method === 'string' && m.id !== undefined) {
+        if (m.method === 'ui/initialize') return deliver({ jsonrpc: '2.0', id: m.id, result: INITIALIZE_RESULT });
+        if (m.method === 'tools/call') {
+          Promise.resolve(call(m.params)).then(
+            (reply) => {
+              replies.push({ params: m.params, reply });
+              deliver(reply.error ? { jsonrpc: '2.0', id: m.id, error: reply.error } : { jsonrpc: '2.0', id: m.id, result: reply.result });
+            },
+            (error) => deliver({ jsonrpc: '2.0', id: m.id, error: { code: -32603, message: String(error?.message ?? error) } }),
+          );
+          return;
+        }
+        return deliver({ jsonrpc: '2.0', id: m.id, error: { code: -32601, message: `the stand-in does not know ${m.method}` } });
+      }
+      if (m.method === 'ui/notifications/initialized') {
+        deliver({ jsonrpc: '2.0', method: 'ui/notifications/tool-input', params: { arguments: clone(toolInput) } });
+        deliver({ jsonrpc: '2.0', method: 'ui/notifications/tool-result', params: clone(toolResult) });
+      }
+    },
+  };
+
+  const track = (set, clear) => [
+    (f, ms, ...args) => {
+      const handle = set(() => {
+        timers.delete(handle);
+        if (!closed) f(...args);
+      }, ms);
+      timers.add(handle);
+      return handle;
+    },
+    (handle) => {
+      timers.delete(handle);
+      clear(handle);
+    },
+  ];
+  const [setT, clearT] = track(setTimeout, clearTimeout);
+  const intervals = new Set();
+  const context = {
+    parent,
+    document: {
+      getElementById: (id) => els[id] ?? null,
+      documentElement: { scrollWidth: 480, scrollHeight: 320 },
+    },
+    addEventListener(type, f) {
+      if (type === 'message') listeners.push(f);
+    },
+    removeEventListener(type, f) {
+      const at = listeners.indexOf(f);
+      if (at >= 0) listeners.splice(at, 1);
+    },
+    console: {
+      log: (...a) => logged.push(a),
+      info: (...a) => logged.push(a),
+      warn: (...a) => logged.push(a),
+      error: (...a) => logged.push(a),
+      debug: (...a) => logged.push(a),
+    },
+    setTimeout: setT,
+    clearTimeout: clearT,
+    setInterval: (f, ms, ...args) => {
+      const handle = setInterval(() => !closed && f(...args), ms);
+      intervals.add(handle);
+      return handle;
+    },
+    clearInterval: (handle) => {
+      intervals.delete(handle);
+      clearInterval(handle);
+    },
+    queueMicrotask,
+  };
+  context.window = context;
+  context.self = context;
+  vm.createContext(context);
+  vm.runInContext(scripts[0].code, context, { filename: 'choice-page.js' });
+
+  return {
+    els,
+    fromPage,
+    replies,
+    logged,
+    // The tools/call requests the page sent for the tool `name`.
+    toolCalls: (name) =>
+      fromPage.map((p) => p.message).filter((m) => m?.method === 'tools/call' && m.params?.name === name),
+    // The answered tools/call requests for `name`.
+    answered: (name) => replies.filter((r) => r.params?.name === name),
+    // A press of the user on the button with the id `id`.
+    press(id) {
+      const el = els[id];
+      assert.ok(typeof el.onclick === 'function' || el.clickListeners.length > 0, `the button ${id} can be pressed`);
+      const event = { isTrusted: true, type: 'click', target: el, currentTarget: el, preventDefault() {}, stopPropagation() {} };
+      if (typeof el.onclick === 'function') el.onclick(event);
+      else for (const f of el.clickListeners) f(event);
+    },
+    close() {
+      closed = true;
+      listeners.length = 0;
+      for (const handle of timers) clearTimeout(handle);
+      for (const handle of intervals) clearInterval(handle);
+      timers.clear();
+      intervals.clear();
+    },
+  };
+}
+
+// Waits until the page has asked for the state of its job at least `n` times
+// and drawn the answer: an answered choice_state, and `said` set.
+export async function drawn(page, { n = 1, timeoutMs = 10_000 } = {}) {
+  await waitFor(() => page.answered('choice_state').length >= n && page.els.said.textContent !== '', {
+    timeoutMs,
+    what: 'the page to ask for the state of its job and draw it',
+  });
+  // The answer is drawn in the next turns of the page.
+  await new Promise((resolve) => setTimeout(resolve, 50));
+}
+
+// Presses `id` and waits until the press was answered and drawn.
+export async function pressAndWait(page, id, { timeoutMs = 10_000 } = {}) {
+  const before = page.answered('choice_press').length;
+  page.press(id);
+  await waitFor(() => page.answered('choice_press').length > before, { timeoutMs, what: `the press of ${id} to be answered` });
+  await new Promise((resolve) => setTimeout(resolve, 50));
+  return page.answered('choice_press').at(-1).reply;
+}
+
+// Every row of every table but the lease, as plain objects.
+export function tablesOf(db) {
+  const tables = db.prepare(`SELECT name FROM sqlite_master WHERE type = 'table' AND name <> 'lease' ORDER BY name`).all();
+  return Object.fromEntries(
+    tables.map(({ name }) => [
+      name,
+      db.prepare(`SELECT * FROM "${name}"`).all().map((row) =>
+        Object.fromEntries(Object.entries(row).map(([k, v]) => [k, v instanceof Uint8Array ? Buffer.from(v).toString('base64') : v])),
+      ),
+    ]),
+  );
+}

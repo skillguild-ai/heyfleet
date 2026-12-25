@@ -1,0 +1,236 @@
+// The page of the choice and its tools as definitions (step 7 of the change
+// hand-over-jobs-with-trust-per-friend): core/views.js, and what core/mcp.js
+// serves of them (resources, and a tool's title, annotations, _meta and
+// structuredContent).
+// Written from the requirement and the public interface, not from the code:
+// spec chat-views "The choice in the chat that got a job", "A press is checked
+//   against the record" (the page text is the same on every read; the state
+//   comes only from the program), "No card, no window and no web page";
+// design.md of the change, decisions 3, 18 (one MCP App resource
+//   ui://heyfleet/choice.html of type text/html;profile=mcp-app, drawn below
+//   show_choice; choice_state and choice_press marked for the page alone).
+
+import { test } from 'node:test';
+import assert from 'node:assert/strict';
+import * as views from '../../core/views.js';
+import { serveMcp } from '../../core/mcp.js';
+import { TOOL_DEFINITIONS } from '../../core/tool-server.js';
+import { mcpStreams, mcpClient } from './helpers/mcp-client.js';
+import {
+  CHOICE_URI_TEXT, PAGE_MIME_TEXT, CHOICE_TOOL_NAMES, PAGE_IDS, scriptsOf,
+} from './helpers/choice-page.js';
+
+const T = { timeout: 15_000 };
+const HARNESSES = ['claude-code', 'codex', 'copilot', 'orca', 'antigravity'];
+const byName = (name) => views.CHOICE_TOOLS.find((tool) => tool.name === name);
+
+// ============================================================ core/views.js
+
+test('CHOICE_URI and PAGE_MIME are the resource of design.md decision 18', () => {
+  assert.equal(views.CHOICE_URI, CHOICE_URI_TEXT);
+  assert.equal(views.PAGE_MIME, PAGE_MIME_TEXT);
+});
+
+test('CHOICE_SWITCH: one switch for each of the five plugins, all off until the live checks, and frozen', () => {
+  assert.deepEqual({ ...views.CHOICE_SWITCH }, { 'claude-code': false, codex: false, copilot: false, orca: false, antigravity: false });
+  assert.deepEqual(Object.keys(views.CHOICE_SWITCH).sort(), [...HARNESSES].sort());
+  assert.ok(Object.isFrozen(views.CHOICE_SWITCH), 'frozen');
+});
+
+test('CHOICE_TOOLS has the three tools, each with a name, a title, a description, an input schema, annotations and _meta', () => {
+  assert.ok(Array.isArray(views.CHOICE_TOOLS));
+  assert.deepEqual(views.CHOICE_TOOLS.map((tool) => tool.name).sort(), [...CHOICE_TOOL_NAMES].sort());
+  for (const tool of views.CHOICE_TOOLS) {
+    for (const key of ['name', 'title', 'description', 'inputSchema', 'annotations', '_meta']) {
+      assert.ok(Object.hasOwn(tool, key), `${tool.name} has ${key}`);
+    }
+    assert.equal(typeof tool.title, 'string', tool.name);
+    assert.ok(tool.title.length > 0, tool.name);
+    assert.equal(typeof tool.description, 'string', tool.name);
+    assert.ok(tool.description.length > 0, tool.name);
+    assert.equal(tool.inputSchema.type, 'object', tool.name);
+    assert.equal(tool.inputSchema.properties.id.type, 'string', `${tool.name}: id is a string`);
+    assert.ok(tool.inputSchema.required.includes('id'), `${tool.name}: id is required`);
+  }
+});
+
+test('show_choice is offered to the agent and is drawn with the page of the choice', () => {
+  const tool = byName('show_choice');
+  assert.deepEqual(tool.inputSchema.required, ['id']);
+  assert.equal(tool._meta.ui.resourceUri, CHOICE_URI_TEXT);
+  const visibility = tool._meta.ui.visibility;
+  assert.ok(visibility === undefined || visibility.includes('model'), `the agent sees show_choice: ${JSON.stringify(visibility)}`);
+});
+
+test('choice_state is for the page alone, and takes the id', () => {
+  const tool = byName('choice_state');
+  assert.deepEqual(tool.inputSchema.required, ['id']);
+  assert.deepEqual(tool._meta.ui.visibility, ['app']);
+});
+
+test('choice_press is for the page alone, takes the id and a choice of start, do-not or always, and is not marked as read only', () => {
+  const tool = byName('choice_press');
+  assert.deepEqual([...tool.inputSchema.required].sort(), ['choice', 'id']);
+  assert.deepEqual(tool.inputSchema.properties.choice.enum, ['start', 'do-not', 'always']);
+  assert.deepEqual(tool._meta.ui.visibility, ['app']);
+  assert.equal(tool.annotations.readOnlyHint, false);
+});
+
+test('no definition of the three tools names a lock or a protection', () => {
+  for (const tool of views.CHOICE_TOOLS) {
+    assert.doesNotMatch(`${tool.title}\n${tool.description}`, /\block\b|protect/i, tool.name);
+  }
+});
+
+test('TOOL_DEFINITIONS, the five tools of today, are unchanged: none of the three tools is among them', () => {
+  assert.deepEqual(TOOL_DEFINITIONS.map((tool) => tool.name).sort(), ['friends', 'inbox', 'log', 'send', 'whoami']);
+});
+
+test('CHOICE_PAGE is HTML with one inline script and every element the page uses', () => {
+  const page = views.CHOICE_PAGE;
+  assert.equal(typeof page, 'string');
+  assert.match(page, /<html[\s>]/i);
+  const scripts = scriptsOf(page);
+  assert.equal(scripts.length, 1, 'one script');
+  assert.doesNotMatch(scripts[0].attrs, /\bsrc\s*=/i, 'inline');
+  for (const id of PAGE_IDS) assert.match(page, new RegExp(`\\bid\\s*=\\s*["']${id}["']`), `the element ${id}`);
+});
+
+test('CHOICE_PAGE holds no job id, no address and no data, and loads nothing from the web', () => {
+  const page = views.CHOICE_PAGE;
+  assert.doesNotMatch(page, /[0-9a-f]{32}/, 'no job id');
+  assert.doesNotMatch(page, /owner\/|mac-[a-z]|\/codex\/|@example|gserviceaccount/, 'no address and no account');
+  assert.doesNotMatch(page, /\b(src|href)\s*=\s*["']?https?:/i, 'nothing from the web');
+  assert.doesNotMatch(page, /\bfetch\s*\(|XMLHttpRequest|WebSocket|EventSource/, 'no network call from the page');
+  assert.doesNotMatch(page, /\block\b|protect/i, 'the page calls the choice no lock or protection');
+});
+
+test('CHOICE_PAGE is one fixed string: the same on every read of the module', async () => {
+  const again = await import(`../../core/views.js?again=${Date.now()}`);
+  assert.equal(again.CHOICE_PAGE, views.CHOICE_PAGE);
+});
+
+test('choiceResources() gives the one resource of the choice, whose text is CHOICE_PAGE, the same on every call', () => {
+  const first = views.choiceResources();
+  assert.equal(first.length, 1);
+  const [resource] = first;
+  assert.equal(resource.uri, CHOICE_URI_TEXT);
+  assert.equal(resource.mimeType, PAGE_MIME_TEXT);
+  assert.equal(typeof resource.name, 'string');
+  assert.ok(resource.name.length > 0);
+  assert.equal(resource.text, views.CHOICE_PAGE);
+  assert.equal(views.choiceResources()[0].text, resource.text);
+});
+
+// ============================================================ core/mcp.js
+
+const SERVER = { name: 'heyfleet-test', version: '9.9.9' };
+const PLAIN = {
+  name: 'echo',
+  description: 'Says back what it got.',
+  inputSchema: { type: 'object', properties: { say: { type: 'string' } }, required: ['say'] },
+  call: async (args) => ({ text: `you said: ${args.say}` }),
+};
+const DRAWN = {
+  name: 'drawn',
+  title: 'Drawn',
+  description: 'Answers with structured content.',
+  inputSchema: { type: 'object', properties: { id: { type: 'string' } }, required: ['id'] },
+  annotations: { readOnlyHint: false },
+  _meta: { ui: { resourceUri: 'ui://heyfleet/choice.html', visibility: ['app'] } },
+  call: async (args) => ({ text: JSON.stringify({ id: args.id }), structuredContent: { id: args.id, state: 'waits' } }),
+};
+const RESOURCES = [{ uri: 'ui://heyfleet/choice.html', name: 'choice', mimeType: 'text/html;profile=mcp-app', text: '<html><body>fixed</body></html>' }];
+
+function serve(t, { tools = [PLAIN], resources } = {}) {
+  const { input, output } = mcpStreams();
+  serveMcp({ input, output, server: SERVER, tools, ...(resources === undefined ? {} : { resources }) });
+  const client = mcpClient(input, output, { timeoutMs: 5000 });
+  t.after(() => {
+    if (!input.writableEnded) input.end();
+  });
+  return client;
+}
+
+test('serveMcp without resources: initialize names no resources, and resources/list and resources/read are unknown methods', T, async (t) => {
+  for (const resources of [undefined, []]) {
+    const client = serve(t, { resources });
+    const init = await client.initialize();
+    assert.deepEqual(init.result.capabilities, { tools: {} }, JSON.stringify(resources));
+    for (const method of ['resources/list', 'resources/read']) {
+      const reply = await client.request(method, method === 'resources/read' ? { uri: 'ui://heyfleet/choice.html' } : {});
+      assert.equal(reply.error?.code, -32601, `${method} (${JSON.stringify(resources)}): unknown method`);
+    }
+  }
+});
+
+test('serveMcp with resources: initialize names resources, resources/list lists uri, name and type, resources/read gives the text, the same on every read', T, async (t) => {
+  const client = serve(t, { resources: RESOURCES });
+  const init = await client.initialize();
+  assert.equal(typeof init.result.capabilities.resources, 'object');
+  assert.ok(init.result.capabilities.resources !== null);
+  assert.ok(init.result.capabilities.tools, 'tools stay');
+  const list = await client.request('resources/list', {});
+  assert.equal(list.error, undefined, JSON.stringify(list.error));
+  assert.deepEqual(
+    list.result.resources.map(({ uri, name, mimeType }) => ({ uri, name, mimeType })),
+    [{ uri: 'ui://heyfleet/choice.html', name: 'choice', mimeType: 'text/html;profile=mcp-app' }],
+  );
+  const reads = [];
+  for (let i = 0; i < 2; i += 1) {
+    const read = await client.request('resources/read', { uri: 'ui://heyfleet/choice.html' });
+    assert.equal(read.error, undefined, JSON.stringify(read.error));
+    assert.equal(read.result.contents.length, 1);
+    const [content] = read.result.contents;
+    assert.deepEqual({ uri: content.uri, mimeType: content.mimeType, text: content.text }, {
+      uri: 'ui://heyfleet/choice.html', mimeType: 'text/html;profile=mcp-app', text: '<html><body>fixed</body></html>',
+    });
+    reads.push(JSON.stringify(read.result));
+  }
+  assert.equal(reads[0], reads[1], 'the same on every read');
+});
+
+test('serveMcp: resources/read of an unknown uri is a JSON-RPC error', T, async (t) => {
+  const client = serve(t, { resources: RESOURCES });
+  await client.initialize();
+  for (const params of [{ uri: 'ui://heyfleet/panel.html' }, { uri: 'ui://heyfleet/choice.html?id=1' }, {}]) {
+    const reply = await client.request('resources/read', params);
+    assert.ok(reply.error, `${JSON.stringify(params)}: an error`);
+    assert.equal(typeof reply.error.code, 'number');
+    assert.equal(reply.result, undefined);
+  }
+});
+
+test('serveMcp: tools/list passes on title, annotations and _meta when a tool has them, and adds none to a tool without', T, async (t) => {
+  const client = serve(t, { tools: [PLAIN, DRAWN] });
+  await client.initialize();
+  const { tools } = (await client.request('tools/list')).result;
+  const drawn = tools.find((tool) => tool.name === 'drawn');
+  assert.equal(drawn.title, 'Drawn');
+  assert.deepEqual(drawn.annotations, { readOnlyHint: false });
+  assert.deepEqual(drawn._meta, { ui: { resourceUri: 'ui://heyfleet/choice.html', visibility: ['app'] } });
+  const plain = tools.find((tool) => tool.name === 'echo');
+  for (const key of ['title', 'annotations', '_meta']) assert.equal(Object.hasOwn(plain, key), false, `echo has no ${key}`);
+  assert.equal(Object.hasOwn(drawn, 'call'), false, 'the function stays inside');
+});
+
+test('serveMcp: a tool that answers structuredContent gets it passed on in the tools/call result, beside its text', T, async (t) => {
+  const client = serve(t, { tools: [PLAIN, DRAWN] });
+  await client.initialize();
+  const result = await client.call('drawn', { id: 'abc' });
+  assert.deepEqual(result.structuredContent, { id: 'abc', state: 'waits' });
+  assert.deepEqual(result.content, [{ type: 'text', text: '{"id":"abc"}' }]);
+  const plain = await client.call('echo', { say: 'hi' });
+  assert.equal(Object.hasOwn(plain, 'structuredContent'), false, 'none for a tool that gives none');
+});
+
+test('serveMcp sends no request to the client, also with resources (no elicitation, no card)', T, async (t) => {
+  const client = serve(t, { tools: [PLAIN, DRAWN], resources: RESOURCES });
+  await client.initialize();
+  await client.request('resources/list', {});
+  await client.request('resources/read', { uri: 'ui://heyfleet/choice.html' });
+  await client.call('drawn', { id: 'abc' });
+  const requests = client.messages.filter((m) => typeof m.method === 'string');
+  assert.deepEqual(requests, [], 'the server asks the client nothing');
+  assert.deepEqual(client.checkOnlyJsonLines(), []);
+});
