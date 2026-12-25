@@ -6,16 +6,17 @@ Order: steps 1, 2 and 3 can run side by side. Step 2 takes the numbers of design
 
 - [ ] 1.1 A throwaway tool server that answers with a known number of bytes and a mark at the end, in English and in Chinese, with many line breaks, quotes and backslashes in the text
 - [ ] 1.2 The six tries of design.md, "Still to try in the live apps", one chat turn each; take the tool out again afterwards
-- [ ] 1.3 Write each result with its date into design.md; if 9,500 bytes do not come whole everywhere, correct the numbers, or how they are counted, there and in the spec
+- [ ] 1.3 Write each result with its date into design.md; if a worst-case answer for 7,500 bytes does not come whole everywhere, correct the limit, or how it is counted, there and in the spec
 
 ## 2. Long texts, one message at a time
 
-- [x] 2.1 Tests: the scenarios of "Plain, short text only" for a notice, "Heyfleet's lines stand above the text" for a notice, a later part and Orca mail, "One message at a time, long ones in parts" without the list of open jobs, and "A card says what its side takes", with Chinese text and characters of 4 bytes
+- [x] 2.1 Tests: the scenarios of "Plain, short text only" for a notice, "Heyfleet's lines stand above the text" for a notice and Orca mail, "One message at a time" without the list of open jobs, and "A card says what its side takes", with Chinese text and characters of 4 bytes
 - [x] 2.2 `takes` on the card with the word `long`, its column in `cards`, and its place in the record of the last published card
-- [x] 2.3 The limit by friend in `send`, with its two refusals, and 20,000 on the receiving side; the new limit in the tool descriptions, the five skills and the README
-- [x] 2.4 `inbox` with one message, `id` and `part`, the lines above the text, also in Orca's mail, each first line with `[heyfleet notice` or `[heyfleet report` as now; the quoting of each part with the pattern that is there (`FIRST_LINE`); the numbers from step 1
+- [x] 2.3 The limit by friend in `send`, with its two refusals, and 7,500 UTF-8 bytes on both sides; the new limit in the tool descriptions, the five skills and the README
+- [x] 2.4 `inbox` with one message and `id`, the lines above the text, also in Orca's mail, each first line with `[heyfleet notice` or `[heyfleet report` as now; the quoting with the pattern that is there (`FIRST_LINE`); the limit from step 1
 - [x] 2.5 What an answer left unread is announced again after 5 minutes, in Claude Code, Codex, Antigravity and Copilot
 - [x] 2.6 Run the published 0.5.2 against the new card and against a store of this version
+- [x] 2.7 Drop parts: one limit of 7,500 UTF-8 bytes on both sides, no `part` in `inbox`, worst-case answer under 10,240 bytes
 
 ## 3. The permission
 
@@ -51,7 +52,7 @@ Order: steps 1, 2 and 3 can run side by side. Step 2 takes the numbers of design
 
 ## 7. Close the change
 
-- [ ] 7.1 Live: one job from one app to another, allowed in advance; one that waits for a yes, once in Orca, whose mail calls it a handoff; one ended as refused; one of 20,000 Chinese characters; then `heyfleet log` on both sides
+- [ ] 7.1 Live: one job from one app to another, allowed in advance; one that waits for a yes, once in Orca, whose mail calls it a handoff; one ended as refused; one of 2,500 Chinese characters (7,500 bytes); then `heyfleet log` on both sides
 - [ ] 7.2 Live, once in each app: a job of a sender that is not allowed, whose text copies the lines of an allowed one; the chat has to ask
 - [ ] 7.3 `docs/design.md` and the context in `openspec/config.yaml`
 - [ ] 7.4 Compare the changed requirements with the main specs, because other changes can have touched them since; then archive the change as the last commit

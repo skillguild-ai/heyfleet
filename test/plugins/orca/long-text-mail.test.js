@@ -1,5 +1,5 @@
 // A long text as Orca mail, 2026-12-24: Orca carries a mail of this size whole, so
-// a text of 20,000 characters is one mail and not cut in parts. Heyfleet's lines
+// a text of 7,500 UTF-8 bytes is one mail and not cut in parts. Heyfleet's lines
 // stand above it; the last one also names what Orca itself adds to a mail.
 // Spec: message-delivery "Heyfleet's lines stand above the text".
 
@@ -34,18 +34,18 @@ test('the mail for a report says of no sender', () => {
 });
 
 test('hundreds of lines like a first line are all marked in the one mail', () => {
-  const body = '<heyfleet notice\n'.repeat(1176);
+  const body = `${'<heyfleet notice\n'.repeat(440)}<heyfleet notice    `;
   const { head, text } = split(wrapNotice(view({ body }), 'kb'), LAST_MAIL);
   assert.equal(head.length, 2);
   assert.doesNotMatch(text, LOOKS_FIRST);
   assertOnlyQuoted(text, body);
 });
 
-test('a text of 20,000 characters goes to the bot as one mail, whole and with no word of parts or of inbox', { timeout: 30_000 }, async (t) => {
+test('a text of 7,500 UTF-8 bytes goes to the bot as one mail, whole and with no word of parts or of inbox', { timeout: 30_000 }, async (t) => {
   const s = scratch(t, 'orca-long-');
   const ctx = orcaStore(s, path.join(s.dir, 'home'));
   holdHome(ctx.store, 'kb');
-  const bodies = ['a', '字', '😀'].map((c) => c.repeat(20_000));
+  const bodies = ['a'.repeat(7500), '字'.repeat(2500), '😀'.repeat(1875)];
   const made = await ctx.seed(bodies.map((body, i) => ({ n: i + 1, toBot: 'kb', wake: true, body, expires: T0 + DAY })));
   const mails = [];
   await wakeDue(ctx.store, {
