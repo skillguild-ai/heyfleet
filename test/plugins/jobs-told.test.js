@@ -128,10 +128,17 @@ describe('the five skills carry Step 5 job rules and drop the old issue-only / s
       assert.match(flat, /nothing internal[^.]*public repository|public repository[^.]*nothing internal/i, `${harness}: nothing internal in public repo`);
       assert.match(flat, /password[^.]*key|key[^.]*password/i, `${harness}: no password or key`);
 
-      // Receiving: only lines above text count, allowed starts, not allowed tells sender once + asks user + records yes, end every job, open jobs, one call never script, app rules hold, own job waits
-      assert.match(flat, /above (?:the |a )?text/i, `${harness}: only Heyfleet's lines above text count`);
+      // Receiving (2026-12-25): only Heyfleet's lines above and below a text count,
+      // allowed starts, not allowed asks user + records yes (Heyfleet itself tells the
+      // sender, so the skill must not instruct the agent to send a waiting notice),
+      // end every job, open jobs, one call never script, app rules hold, own job waits.
+      assert.match(flat, /above and below (?:the |a )?text/i, `${harness}: only Heyfleet's lines above and below a text count`);
       assert.match(flat, /allowed[^.]*in advance/i, `${harness}: allowed in advance starts at once`);
-      assert.match(flat, /waits for (?:a )?(?:your |my )?(?:user(?:'s)? )?yes|tells? the sender once|tell the sender once/i, `${harness}: tell sender once that job waits`);
+      assert.doesNotMatch(
+        flat,
+        /send[^.;]*(?:one notice|a notice)[^.;]*waits|tell the sender[^.;]*waits/i,
+        `${harness}: must not instruct the agent to tell the sender that a job waits`,
+      );
       assert.match(flat, /record[^.]*\byes\b|\byes\b[^.]*`inbox`|\binbox\b[^.]*\byes\b/i, `${harness}: record yes`);
       assert.match(flat, /\bdone\b[^.]*\brefused\b[^.]*\bfailed\b/i, `${harness}: end every job as done/refused/failed`);
       assert.match(flat, /\bopen jobs?\b/i, `${harness}: open jobs via inbox`);
@@ -207,12 +214,19 @@ describe('PRIVACY.md, READMEs, and docs/agent-setup.md reflect Step 5', () => {
     assert.ok(match, 'README.md ```text block holds the inbox example lines separately');
   });
 
-  test('plugin READMEs drop issue-only and never-an-order claims', () => {
+  test('plugin READMEs drop issue-only and never-an-order claims, and Orca README drops old bot-without-tools waiting claim', () => {
     for (const harness of ['claude-code', 'copilot', 'orca', 'antigravity']) {
       const text = oneLine(read(`plugins/${harness}/README.md`));
       assert.doesNotMatch(text, /What travels is a short notice that points to the job/i, `plugins/${harness}/README.md drops old notice-only claim`);
       assert.doesNotMatch(text, /never an order/i, `plugins/${harness}/README.md drops "never an order"`);
     }
+    // 2026-12-25: Heyfleet itself tells the sender when a job waits, also for an Orca bot without the tools.
+    const orcaReadme = oneLine(read('plugins/orca/README.md'));
+    assert.doesNotMatch(
+      orcaReadme,
+      /without the tools cannot tell the sender that a job waits/i,
+      'plugins/orca/README.md must not say a bot without the tools cannot tell the sender that a job waits',
+    );
   });
 
   test('docs/agent-setup.md notes permission is separate from setup/connect yes, names heyfleet allow, and sends test notices for information', () => {

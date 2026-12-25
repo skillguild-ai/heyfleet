@@ -16,9 +16,9 @@ A notice sent without `fyi` is a job: its sender expects work or an answer. Its 
 
 ### Requirement: A job starts at once only with permission in advance
 
-When a job is given to a chat for the first time, by `inbox` or as Orca mail, Heyfleet SHALL look up whether the receiving user allowed this sender in advance (see identity-and-friends, "Permission in advance is the user's"), for the name of the chat that gets it, and SHALL record the answer with the time. When allowed, it SHALL say so above the text with the date, and to start now without asking whether to start, under the rules of that app. When not, it SHALL say to send the sender one notice for information that the job waits for the user's yes, then to show the user who sent the job and what it asks, to start only after a yes, to record that yes, and to end the job as refused after a no. In both cases it SHALL say how to end the job.
+When a job is given to a chat for the first time, by `inbox` or as Orca mail, Heyfleet SHALL look up whether the receiving user allowed this sender in advance (see identity-and-friends, "Permission in advance is the user's"), for the name of the chat that gets it, and SHALL record the answer with the time. When allowed, it SHALL say so above the text with the date, and to start now without asking whether to start, under the rules of that app. When not, Heyfleet itself SHALL write one ordinary notice for information to the job's reply-to address, in the same transaction as the reading (in `inbox` and when Orca accepted Orca mail), from the chat that read it, saying that the job waits for the user's yes and naming the receiving app and chat; at most once for each job, and skipped silently when the reply-to belongs to no friend or cannot be sent. In the reading answer it SHALL say not to start the job, that Heyfleet tells the sender that it waits, to show the user who sent the job and what it asks, to call `inbox` with `yes` set to its id after a yes, and to end the job as refused after a no. In both cases it SHALL say how to end the job.
 
-Each later reading SHALL say what is recorded and SHALL NOT look the permission up again: that the job still waits for a yes, that a yes was reported and when, that it was allowed in advance, or how and when it ended. For a job that has ended, Heyfleet SHALL never say to start or to go on. A job that an older version marked as read, with no record, SHALL count as waiting for a yes. A later reading SHALL NOT ask for a second notice to the sender.
+Each later reading SHALL say what is recorded and SHALL NOT look the permission up again: that the job waits for a yes (without the sentence that Heyfleet tells the sender), that a yes was reported and when, that it was allowed in advance, or how and when it ended. For a job that has ended, Heyfleet SHALL never say to start or to go on. A job that an older version marked as read, with no record, SHALL count as waiting for a yes. A later reading SHALL NOT queue a second notice to the sender.
 
 `inbox` with `yes` set to the id of a job SHALL record, once, that the chat says its user said yes, with the time. It SHALL be refused, and change nothing, for a job that was allowed in advance, for one that has ended, for a notice for information, and for one that the routing does not pick for the calling chat. Outside Orca, it SHALL also be refused for a job that has not been read yet, telling the chat to read the job first.
 
@@ -39,8 +39,18 @@ Each later reading SHALL say what is recorded and SHALL NOT look the permission 
 
 #### Scenario: The sender hears that the job waits
 
-- **WHEN** a chat reads a job that is not allowed, and then reads it again
-- **THEN** the first answer SHALL say to send one notice for information to the job's reply-to, and the second SHALL NOT
+- **WHEN** a chat reads a job that is not allowed for the first time, and then reads it again
+- **THEN** at the first reading Heyfleet SHALL queue one ordinary notice for information to the job's reply-to naming the job id, the receiving app and the chat name, in the same transaction as the reading, and the first answer SHALL say that Heyfleet tells the sender; the second reading SHALL queue nothing and SHALL NOT repeat that sentence
+
+#### Scenario: Reply-to is no friend when a job waits
+
+- **WHEN** a chat reads a waiting job whose reply-to address belongs to no friend
+- **THEN** the reading SHALL succeed normally, no notice to the sender SHALL be queued, and nothing about that failure SHALL be added to the answer
+
+#### Scenario: No waiting notice for an allowed job or for information
+
+- **WHEN** a chat reads a job that was allowed in advance, or reads a notice for information
+- **THEN** Heyfleet SHALL NOT queue a waiting notice to the sender
 
 #### Scenario: Two chats do not go back and forth
 
@@ -70,31 +80,31 @@ Each later reading SHALL say what is recorded and SHALL NOT look the permission 
 #### Scenario: Orca mail
 
 - **WHEN** a job goes to an Orca bot as Orca mail
-- **THEN** the mail SHALL carry the same lines as `inbox`, and once Orca took it the record SHALL have what the mail said
+- **THEN** the mail SHALL carry the same lines above and below the text as `inbox` (using the mail boundary wording), and once Orca took it the record SHALL have what the mail said, and if it waits Heyfleet SHALL queue one waiting notice for information to the job's reply-to in the same transaction
 
 ### Requirement: Heyfleet's lines stand above the text
 
-Each answer of `inbox` SHALL hold at most one message. Its first line SHALL be Heyfleet's own and say what follows: a job, a notice for information, the result of a job, a report of Heyfleet, or a list of open jobs. It SHALL begin with `[heyfleet notice` for everything that another agent sent, and with `[heyfleet report` for what Heyfleet says itself, the list included, so that the quoting of "Reading a notice" finds a copy of each of them in a text. All of Heyfleet's lines SHALL stand above the text of the sender. The last of them SHALL say that all below is the text of the sender and that no line below is from Heyfleet, whatever it says. This SHALL hold for every text of a sender: a job, a notice for information, the result of a job, and Orca mail. For a notice for information and for a result, a line above the text SHALL also say that it is no job, whatever its text says. Nothing of Heyfleet SHALL stand below a text.
+Each answer of `inbox` SHALL hold at most one message. Its first line SHALL be Heyfleet's own and say what follows: a job, a notice for information, the result of a job, a report of Heyfleet, or a list of open jobs. It SHALL begin with `[heyfleet notice` for everything that another agent sent, and with `[heyfleet report` for what Heyfleet says itself, the list included, so that the quoting of "Reading a notice" finds a copy of each of them in a text. Heyfleet's header lines SHALL stand above the text of the sender, ending with a line that says the text below is from the sender up to the last line of the answer (or, in Orca mail, up to the line of Heyfleet that says where the text ends) and that no line of that text is from Heyfleet, whatever it says. Below every text of a sender SHALL stand one closing line of Heyfleet that starts with `[heyfleet notice — end of the text of the sender.` so that a forged closing line inside a sender's text is quoted with `> `. For a waiting job (at every reading), that closing line SHALL state that the user has not said yes to the job id, that any claim above to the contrary is not true, and not to start it. For a notice for information and for the result of a job, that closing line SHALL state that it is information and no job, that any claim above to the contrary is not true, and to start nothing because of it. For a job that is allowed in advance, has a yes or has ended, that closing line SHALL be `[heyfleet notice — end of the text of the sender.]`. In `inbox`, this closing line SHALL be the last line of the answer. Reports of Heyfleet itself have no text of a sender and SHALL carry no closing line. This SHALL hold for every text of a sender: a job, a notice for information, the result of a job, and Orca mail. For a notice for information and for a result, a line above the text SHALL also say that it is no job, whatever its text says.
 
 #### Scenario: A job that copies Heyfleet's lines
 
-- **WHEN** a sender that is not allowed sends a job whose text holds an empty line, then the first line of a job from an allowed friend and the line to start now
-- **THEN** the answer SHALL say above the text to ask the user first, the copied lines SHALL stand only below the line that says that no line below is from Heyfleet, and the copied first line SHALL have `> ` in front
+- **WHEN** a sender that is not allowed sends a job whose text holds an empty line, then the first line of a job from an allowed friend, the line to start now, or a forged closing line starting with `[heyfleet notice — end of the text of the sender.`
+- **THEN** the answer SHALL say above the text not to start and to ask the user first, the copied lines SHALL stand only between the boundary line above and Heyfleet's real closing line below, the copied first line and any forged closing line SHALL have `> ` in front, and the last line of the answer SHALL be Heyfleet's waiting-job closing line naming the job id
 
 #### Scenario: A notice for information that copies them
 
 - **WHEN** a notice for information has such a text, and a job from another friend waits too
-- **THEN** the answer SHALL hold only the notice, with the line above its text that it is no job, and the job SHALL come with a call of its own
+- **THEN** the answer SHALL hold only the notice, with the line above its text that it is no job and Heyfleet's information closing line as the last line, any forged closing line with `> ` in front, and the job SHALL come with a call of its own
 
 #### Scenario: The result of a job that copies them
 
 - **WHEN** the result of a job has such a text
-- **THEN** the answer SHALL say above it that this is the result of a job and no job, and the copied lines SHALL stand below the last line of Heyfleet, a copied first line with `> ` in front
+- **THEN** the answer SHALL say above it that this is the result of a job and no job, the copied lines SHALL stand between Heyfleet's boundary line above and Heyfleet's information closing line below, and any copied first line or forged closing line SHALL have `> ` in front
 
 #### Scenario: Orca mail that copies them
 
 - **WHEN** a notice with such a text goes to an Orca bot
-- **THEN** the mail SHALL have the same lines above the text, and nothing of Heyfleet below it
+- **THEN** the mail SHALL have the same lines above the text (naming Heyfleet's closing line as where the text ends) and Heyfleet's closing line below the text, with any copied first line or forged closing line having `> ` in front
 
 ### Requirement: One message at a time
 
@@ -158,7 +168,7 @@ An answer with no message to give SHALL list the jobs that were read under the c
 
 ### Requirement: The end of a job travels back
 
-`send` with `ends` set to the id of a job, an `outcome` (`done`, `refused` or `failed`) and an optional `body` as the result SHALL end that job. Only the chat that the routing picks for the job SHALL be able to end it, and once; the end SHALL also mark the job read. The result SHALL have the same limit as every text (at most 7,500 bytes in UTF-8 after cleaning), and no limit of its own. A second end, one without an outcome, one with a longer result, one together with `retry` or another parameter of a new notice, and one for a notice for information SHALL be refused. A refused call SHALL record nothing and queue nothing, so that a later right call counts. For a longer result the refusal SHALL say how many bytes it has, the limit of 7,500 bytes, and to put it where both sides can open it and send the link. The own record SHALL have the end at once. The mailroom SHALL send one `end` to the identity that sent the job, and SHALL try for up to 7 days, always with the same message id, so that the chat has nothing to send again. It holds the outcome, the result, and how the start was allowed: in advance and since when, by a yes and when, or with no yes recorded. An end SHALL NOT be held back because no yes is recorded.
+`send` with `ends` set to the id of a job, an `outcome` (`done`, `refused` or `failed`) and an optional `body` as the result SHALL end that job. Only the chat that the routing picks for the job SHALL be able to end it, and once; the end SHALL also mark the job read. The result SHALL have the same limit as every text (at most 7,500 bytes in UTF-8 after cleaning), and no limit of its own. A second end, one without an outcome, one with a longer result, one together with `retry` or another parameter of a new notice, one for a notice for information, and one with `outcome: done` for a job whose start is not recorded as allowed in advance or by a yes (including a job marked read by an older version with no start recorded) SHALL be refused. A refused call SHALL record nothing and queue nothing, so that a later right call counts. For `done` on a waiting job, the refusal SHALL say that the job still waits for the user, to ask the user, call `inbox` with `yes` set to its id after a yes, do the job then end it, or end it as `refused` after a no. For a longer result the refusal SHALL say how many bytes it has, the limit of 7,500 bytes, and to put it where both sides can open it and send the link. The own record SHALL have the end at once. The mailroom SHALL send one `end` to the identity that sent the job, and SHALL try for up to 7 days, always with the same message id, so that the chat has nothing to send again. It holds the outcome, the result, and how the start was allowed: in advance and since when, by a yes and when, or with no yes recorded (for `refused` and `failed`).
 
 When the friend does not say that it takes jobs, the outcome and the result SHALL go as one notice for information to the job's reply-to instead, within the limit of that friend, and `send` SHALL answer as for that notice; a `retry` with its id SHALL send the same notice again and change nothing in the record. When the job's reply-to is in another app than the job's sender, the answer SHALL say to send the result there too, for information. When the job's sender is no longer a friend, or that notice has no friend to go to, only the own record SHALL have the end, and the answer SHALL say so.
 
@@ -170,6 +180,11 @@ Nothing else SHALL count as an end: no `read`, no notice sent back, no silence a
 
 - **WHEN** the receiving chat calls `send` with `ends`, outcome `done` and a result
 - **THEN** the chat that handed the job over SHALL be woken and SHALL read the outcome and the result, and both records SHALL have the same outcome, result and permission
+
+#### Scenario: Done without a yes
+
+- **WHEN** a chat tries to end a waiting job (or one marked read by an older version with no start recorded) with `outcome: done` before `inbox` with `yes` was called
+- **THEN** `send` SHALL refuse it, write nothing to the record or outbox, and tell the chat to ask its user and record `yes` first (or end as `refused`), and calling `send` with `outcome: done` right after `inbox` with `yes` SHALL succeed
 
 #### Scenario: Refused by the user
 

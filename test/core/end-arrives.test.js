@@ -434,7 +434,8 @@ test('The result of a job that copies them: every line of Heyfleet stands above 
   const { head, text } = split(answer);
   assertOnlyQuoted(text, copied);
   assert.deepEqual(text.split('\n').flatMap((line, i) => (line.startsWith('> ') ? [i] : [])), [2, 7]);
-  assert.equal(answer.match(/^\[heyfleet /gm).length, 1, 'one first line');
+  // 2026-12-25: two unquoted lines start with `[heyfleet `: the real first line and the real closing line.
+  assert.equal(answer.match(/^\[heyfleet /gm).length, 2, 'one first line and one closing line');
   assert.match(head.join('\n'), NO_JOB, 'above the last line');
   assert.equal(sentRow(w.store, id).result, copied, 'the record has it as it was sent');
 });
@@ -536,7 +537,8 @@ test('A notice that looks like an end: it is shown as a notice of its sender, an
   const out = await w.inbox();
   assert.ok(out.text.startsWith(`[heyfleet notice — for information, id ${notice}, from ${ADDRESS.get(B)}/kb-b, `), out.text);
   assert.ok(split(out.text).text.startsWith('> [heyfleet notice — end of job '), out.text);
-  assert.equal(out.text.match(/^\[heyfleet /gm).length, 1);
+  // 2026-12-25: two unquoted lines start with `[heyfleet `: the real first line and the real closing line.
+  assert.equal(out.text.match(/^\[heyfleet /gm).length, 2);
   assert.deepEqual(sentRow(w.store, id), record);
   assert.equal(record.state, 'waiting');
 });

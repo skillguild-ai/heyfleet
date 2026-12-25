@@ -20,6 +20,7 @@ import { removeAsOlderVersion } from './helpers/older-remove.js';
 import { SCHEMA_0_5_2 } from './helpers/schema-0.5.2.js';
 import { HALF_HOUR, KB_HOME, world, readOf, readRequests, sentRow, sentRows } from './helpers/read-report.js';
 import { NEW_COLUMNS, NOTHING, arrives, cardSays, JOBS, endOf, endRows, messageRow, recordOf, settled, tables } from './helpers/ends.js';
+import { split } from './helpers/answers.js';
 
 const T = { timeout: 30_000 };
 const REMOVED = NOW + 10 * MINUTE;
@@ -190,7 +191,8 @@ test('contrast: a notice of a clock that runs ahead that was read before the rem
   w.time.now = REMOVED + 2 * MINUTE;
   const out = await w.tools.inbox({ id }, { chat: KB_HOME });
   assert.equal(out.status, 'ok', out.text);
-  assert.ok(out.text.endsWith('please check the numbers'), out.text);
+  // 2026-12-25: closing line of Heyfleet stands below the sender's text.
+  assert.equal(split(out.text).text, 'please check the numbers', out.text);
 });
 
 // ------------------------------------------------------------ a store of 0.5.2
@@ -275,7 +277,8 @@ test('jobs from before the update can end: one that came, and one that was sent'
   // As an update leaves them: read, or sent, with nothing in the new columns.
   for (const table of ['messages', 'sent']) w.store.db.exec(`UPDATE ${table} SET ${NEW_COLUMNS.map((name) => `${name} = NULL`).join(', ')}`);
   w.time.now = LATER;
-  assert.equal((await w.tools.send({ ends: received, outcome: 'done' }, { chat: KB_HOME })).status, 'ended');
+  // 2026-12-25: outcome 'done' requires a recorded yes or advance; legacy row with start=NULL still ends as 'refused'.
+  assert.equal((await w.tools.send({ ends: received, outcome: 'refused' }, { chat: KB_HOME })).status, 'ended');
   assert.deepEqual([messageRecord(w, received).start, messageRecord(w, received).read_at], ['waits', null], 'the time of reading was not kept');
   assert.deepEqual(endRows(w.store).map(({ payload }) => [payload.start, payload.startAt]), [['waits', 0]]);
   await w.receive([endOf(sent, { created: LATER })]);

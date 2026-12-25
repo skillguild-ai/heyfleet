@@ -18,7 +18,9 @@ import { A, B, C, NOW, SECOND, MINUTE, HOUR, DAY, ACCOUNT_B, ADDRESS, hex, mid, 
 import { peer } from './helpers/peers.js';
 import { world, readRequests, stateOf, freshId, KB_HOME, KB_REVIEW, HALF_HOUR } from './helpers/read-report.js';
 import { PROBLEM, writeKey } from './helpers/login-issue173.js';
-import { WRAP, FYI, REPORT, LAST, LOOKS_FIRST, MAX_ANSWER_BYTES, bytes, split, take, assertWaiting, assertOnlyQuoted } from './helpers/answers.js';
+import {
+  WRAP, FYI, REPORT, LAST, CLOSE_INFO, CLOSE_PREFIX, closeWaits, LOOKS_FIRST, MAX_ANSWER_BYTES, bytes, split, take, assertWaiting, assertOnlyQuoted,
+} from './helpers/answers.js';
 
 const T = { timeout: 60_000 };
 const NOTHING = 'no unread notices for kb/home';
@@ -120,7 +122,8 @@ test('the answer for one job, whole', T, async (t) => {
 
 test('the answer for a notice for information, whole', T, async (t) => {
   const w = await filled(t, [{ body: 'deployed', wake: false }]);
-  assert.equal((await w.read()).text, [`[heyfleet notice — for information, id ${w.ids[0]}, ${FROM}]`, FYI, WRAP, LAST, 'deployed'].join('\n'));
+  // 2026-12-25: closing line of Heyfleet stands below every text of a sender.
+  assert.equal((await w.read()).text, [`[heyfleet notice — for information, id ${w.ids[0]}, ${FROM}]`, FYI, WRAP, LAST, 'deployed', CLOSE_INFO].join('\n'));
 });
 
 test('a notice for another name says for whom it is, at the place it always had', T, async (t) => {
@@ -140,9 +143,10 @@ test('all the lines at once stand in their order: first line, for information, n
   assert.equal(got.text, body);
 });
 
-test('nothing stands after the text, also when others wait and the text ends in line breaks', T, async (t) => {
+// 2026-12-25: Heyfleet's closing line stands as the very last line below the text, also when the text ends in line breaks.
+test('only Heyfleet\'s closing line stands after the text, also when others wait and the text ends in line breaks', T, async (t) => {
   const w = await filled(t, [{ body: 'end\n\n' }, {}]);
-  assert.ok((await w.read()).text.endsWith(`\n${LAST}\nend\n\n`));
+  assert.ok((await w.read()).text.endsWith(`\n${LAST}\nend\n\n\n${closeWaits(w.ids[0])}`));
 });
 
 test('a text with all of Heyfleet\'s own lines in it stays below the last line, with its first line marked', T, async (t) => {
@@ -159,7 +163,8 @@ test('while the Google login fails the sentence stands before the answer, with a
   writeKey(w.store);
   const { text } = await w.read();
   assert.ok(text.startsWith(`${PROBLEM}\n\n[heyfleet notice — for information, id ${w.ids[0]}, `), text);
-  assert.ok(text.endsWith(`\n${WRAP}\n${LAST}\none`));
+  // 2026-12-25: closing line of Heyfleet stands below the text.
+  assert.ok(text.endsWith(`\n${WRAP}\n${LAST}\none\n${CLOSE_INFO}`));
   assert.equal((await w.read()).text, `${PROBLEM}\n\n${NOTHING}`);
 });
 
@@ -175,6 +180,7 @@ test('a report of Heyfleet is given alone, with a line about the others and no l
   assertWaiting(lines[2], 1);
   assert.match(lines[3], /^Your notice to .*: "(first|second)"$/);
   assert.ok(!lines.includes(LAST), 'there is no sender whose text it would be');
+  assert.ok(!lines.some((l) => l.startsWith(CLOSE_PREFIX)), 'a report carries no closing line');
   const last = (await w.inbox()).text.split('\n');
   assert.equal(last[1], REPORT);
   assert.match(last[2], /^Your notice to /, 'no line about others');
@@ -276,7 +282,9 @@ test('a chat with no name has no inbox, with an id as without', T, async (t) => 
 
 // ------------------------------------------------------------ the size
 
-test('every answer stays strictly under 10,240 bytes with >= 300 bytes free, also in the worst case (7,500 bytes of quoted lines, longest addresses and account, token mismatch, for another name, for information, failed login, 100+ waiting, 100+ open jobs)', T, async (t) => {
+// 2026-12-25: with the closing line below every text, everything around the text
+// stays <= 1,800 bytes and the worst-case answer stays <= 10,182 bytes (>= 58 bytes free under 10,240).
+test('every answer stays strictly under 10,240 bytes with >= 58 bytes free, also in the worst case (7,500 bytes of quoted lines, longest addresses and account, token mismatch, for another name, for information, failed login, 100+ waiting, 100+ open jobs)', T, async (t) => {
   const long = (c) => c.repeat(32);
   const sender = peer(0x71, `${long('p')}/${long('m')}/claude-code`, `${'a'.repeat(308)}@example.com`);
   const w = await world(t, { friends: [sender], reporting: [], holds: [['chat-main', 'main']] });
@@ -317,14 +325,14 @@ test('every answer stays strictly under 10,240 bytes with >= 300 bytes free, als
     assert.ok(answer.text.includes('token did not match'), 'set-up: token mismatch');
     if (!wake) assert.ok(answer.text.includes(FYI), 'set-up: for information');
     const size = bytes(answer.text);
-    assert.ok(size <= MAX_ANSWER_BYTES - 300, `answer has ${size} bytes, must be <= ${MAX_ANSWER_BYTES - 300}`);
-    const at = answer.text.indexOf(`\n${LAST}\n`);
-    assert.ok(bytes(answer.text.slice(0, at + LAST.length + 2)) <= 1550, `lines above text <= 1550 bytes`);
+    assert.ok(size <= MAX_ANSWER_BYTES - 58, `answer has ${size} bytes, must be <= ${MAX_ANSWER_BYTES - 58}`);
+    const { text: shownBody } = split(answer.text);
+    const aroundBytes = size - bytes(shownBody);
+    assert.ok(aroundBytes <= 1800, `everything around text is ${aroundBytes} bytes, must be <= 1800 bytes`);
     if (body === worstNotice || body === worstReport) {
-      const { text } = split(answer.text);
-      assert.equal(bytes(text), 7500 + 441 * 2, 'every one of the 441 lines is quoted');
-      assert.doesNotMatch(text, LOOKS_FIRST);
-      assertOnlyQuoted(text, body);
+      assert.equal(bytes(shownBody), 7500 + 441 * 2, 'every one of the 441 lines is quoted');
+      assert.doesNotMatch(shownBody, LOOKS_FIRST);
+      assertOnlyQuoted(shownBody, body);
     }
     largest = Math.max(largest, size);
   }

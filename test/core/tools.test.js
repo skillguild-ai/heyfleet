@@ -47,7 +47,7 @@ import { open } from '../../core/seal.js';
 import { decodeSigned } from '../../core/wire.js';
 import { sleep } from './helpers/procs.js';
 import { inboxAll } from './helpers/read-all.js';
-import { LAST, LAST_MAIL } from './helpers/answers.js';
+import { LAST, LAST_MAIL, CLOSE_INFO, closeWaits, split } from './helpers/answers.js';
 import {
   A, B, C, B2, T0, NOW, SECOND, MINUTE, HOUR, HEX32, mid,
   ACCOUNT_A, ACCOUNT_B, ACCOUNT_C, certs, hex, codeRaw, selfOf,
@@ -881,10 +881,8 @@ const jobFirst = ({ n = 1, from = 'owner/mac-b/codex/kb-b', replyTo = 'owner/mac
   `[heyfleet notice — job ${hex(mid(n))}, from ${from}, reply to ${replyTo}, account ${account} (${outcome}), sent ${sent}]`;
 
 function assertWrappedJob(text, fields, { waiting = 0, open = 0 } = {}) {
-  const at = text.indexOf(`\n${LAST}\n`);
-  assert.ok(at > 0, `has LAST: ${text}`);
-  const head = text.slice(0, at).split('\n');
-  const body = text.slice(at + LAST.length + 2);
+  // 2026-12-25: split strips Heyfleet's closing line below the sender's text.
+  const { head, text: body, close } = split(text);
   assert.equal(head[0], jobFirst(fields));
   const midLines = head.slice(1);
   assert.ok(!midLines.includes(WRAP), `job has no WRAP: ${head.join('\n')}`);
@@ -893,10 +891,11 @@ function assertWrappedJob(text, fields, { waiting = 0, open = 0 } = {}) {
   if (waiting > 0) assert.ok(midLines.some((l) => new RegExp(`\\b${waiting}\\b.*\\binbox\\b`).test(l)), head.join('\n'));
   if (open > 0) assert.ok(midLines.some((l) => new RegExp(`\\b${open}\\b.*\\bopen jobs?\\b`, 'i').test(l)), head.join('\n'));
   assert.equal(body, fields.body);
+  assert.equal(close, closeWaits(hex(mid(fields.n ?? 1))));
 }
 
 const wrappedFyi = ({ n = 1, from = 'owner/mac-b/codex/kb-b', replyTo = 'owner/mac-b/codex/kb-b/home', account = ACCOUNT_B, outcome = 'label only', sent = '2027-01-15 08:00', body }) =>
-  `[heyfleet notice — for information, id ${hex(mid(n))}, from ${from}, reply to ${replyTo}, account ${account} (${outcome}), sent ${sent}]\n${FYI}\n${WRAP}\n${LAST}\n${body}`;
+  `[heyfleet notice — for information, id ${hex(mid(n))}, from ${from}, reply to ${replyTo}, account ${account} (${outcome}), sent ${sent}]\n${FYI}\n${WRAP}\n${LAST}\n${body}\n${CLOSE_INFO}`;
 
 // Splits inbox text into its notices' first lines.
 const firstLines = (text) => text.split('\n').filter((l) => l.startsWith('[heyfleet notice — '));
@@ -975,14 +974,14 @@ test("wrapNotice adds the line only when fyi is true, also after a first line th
     messageId: hex(mid(1)), from: idText(B.id), fromBot: 'kb-b', fromAddress: 'owner/mac-b/codex/kb-b', toBot: 'kx', toChat: 'review',
     replyTo: 'owner/mac-b/codex/kb-b/home', body: 'line one\nline two', created: T0, expires: T0 + HOUR, account: ACCOUNT_B, accountOutcome: 'label only',
   };
-  // Without a third argument this is the text of Orca mail (2026-12-24).
+  // Without a third argument this is the text of Orca mail (2026-12-25: with Heyfleet's closing line below the text).
   const first = (prefix) => `[heyfleet notice — ${prefix}${hex(mid(1))}, from owner/mac-b/codex/kb-b, for kx/review, reply to owner/mac-b/codex/kb-b/home, account ${ACCOUNT_B} (label only), sent 2027-01-15 08:00]`;
-  assert.equal(wrapNotice({ ...base, fyi: true }, 'main'), `${first('for information, id ')}\n${FYI}\n${WRAP}\n${LAST_MAIL}\nline one\nline two`);
+  assert.equal(wrapNotice({ ...base, fyi: true }, 'main'), `${first('for information, id ')}\n${FYI}\n${WRAP}\n${LAST_MAIL}\nline one\nline two\n${CLOSE_INFO}`);
   for (const over of [{ fyi: false }, {}, { fyi: undefined }]) {
     const text = wrapNotice({ ...base, ...over }, 'main');
     assert.ok(text.startsWith(`${first('job ')}\n`), JSON.stringify(over));
     assert.ok(!text.includes(FYI) && !text.includes(WRAP), JSON.stringify(over));
-    assert.ok(text.endsWith(`\n${LAST_MAIL}\nline one\nline two`), JSON.stringify(over));
+    assert.ok(text.endsWith(`\n${LAST_MAIL}\nline one\nline two\n${closeWaits(hex(mid(1)))}`), JSON.stringify(over));
   }
 });
 
@@ -1044,7 +1043,7 @@ test("Name nobody set up: the fallback's home chat (default main) reads the noti
   assert.match(lines[0], /\bfor kx[,\]]/);
   assert.match(lines[1], /\bfor kx\/review[,\]]/);
   assert.doesNotMatch(lines[2], /\bfor /, 'its own bot: no addressee shown');
-  assert.ok(out.texts[1].endsWith(`\n${LAST}\nfor kx review`), 'the body follows the wrapper');
+  assert.equal(split(out.texts[1]).text, 'for kx review', 'the body follows the wrapper');
 });
 
 test('the home chat reading a notice for its own bot with a chat name nobody holds shows no addressee', T, async (t) => {

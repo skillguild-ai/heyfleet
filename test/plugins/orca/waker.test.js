@@ -35,7 +35,7 @@ import { wrapNotice } from '../../../core/tools.js';
 import { setChat, chatIdentity } from '../../../core/chats.js';
 import { listUnread, attemptCount } from '../../../core/notices.js';
 import { readAll } from '../../core/helpers/read-all.js';
-import { LAST_MAIL } from '../../core/helpers/answers.js';
+import { LAST_MAIL, CLOSE_INFO, closeWaits, split } from '../../core/helpers/answers.js';
 import { removeFriend } from '../../../core/friends.js';
 import { Lease } from '../../../core/lease.js';
 import { scratch, waitFor, sleep } from '../../core/helpers/procs.js';
@@ -84,7 +84,8 @@ test('a notice for kb goes to kb\'s Home Chat (chatId null, kb\'s id and folder)
   const w = world(t);
   const [made] = await w.ctx.seed([{ n: 1, toBot: 'kb', wake: true, body: 'tests pass, see PR #4' }]);
   const texts = w.textsFor('orca-home:kb', 'kb');
-  assert.ok(texts[made.id].startsWith(`[heyfleet notice — job ${made.id}, `) && texts[made.id].endsWith('tests pass, see PR #4'), 'set-up: the expected text');
+  // 2026-12-25: closing line of Heyfleet stands below the sender's text.
+  assert.ok(texts[made.id].startsWith(`[heyfleet notice — job ${made.id}, `) && split(texts[made.id], LAST_MAIL).text === 'tests pass, see PR #4', 'set-up: the expected text');
 
   const result = await w.wake(w.deliverer({ outcome: 'delivered', messageId: 'orca-1' }));
   assert.deepEqual(w.calls, [{ botId: KB_ID, chatId: null, text: texts[made.id], path: KB.path }]);
@@ -116,15 +117,15 @@ test('with kb/review held by an Orca chat: a notice for kb/review goes to that c
   ]);
   const sorted = [...w.calls].sort((a, b) => a.text.localeCompare(b.text));
   assert.deepEqual(
-    w.calls.find((c) => c.text.endsWith('for review')),
+    w.calls.find((c) => split(c.text, LAST_MAIL).text === 'for review'),
     { botId: KB_ID, chatId: REVIEW, text: reviewTexts[made[0].id], path: KB.path },
   );
   assert.deepEqual(
-    w.calls.find((c) => c.text.endsWith('for home')),
+    w.calls.find((c) => split(c.text, LAST_MAIL).text === 'for home'),
     { botId: KB_ID, chatId: null, text: homeTexts[made[1].id], path: KB.path },
   );
   assert.deepEqual(
-    w.calls.find((c) => c.text.endsWith('for nobody')),
+    w.calls.find((c) => split(c.text, LAST_MAIL).text === 'for nobody'),
     { botId: KB_ID, chatId: null, text: homeTexts[made[2].id], path: KB.path },
   );
   assert.equal(sorted.length, 3, 'each notice once');
@@ -265,15 +266,17 @@ test('a notice for information is mailed like any other, one mail each, and only
   const result = await w.wake(w.deliverer());
   assert.deepEqual([...result].sort(byId), made.map((m) => ({ bot: 'kb', chat: 'orca-home:kb', messageId: m.id, outcome: 'delivered' })).sort(byId));
   assert.deepEqual(w.calls.map((c) => [c.botId, c.chatId]), [[KB_ID, null], [KB_ID, null]]);
-  const linesOf = (body) => w.calls.find((c) => c.text.endsWith(body)).text.split('\n');
+  // 2026-12-25: closing line of Heyfleet stands below the sender's text.
+  const linesOf = (body) => w.calls.find((c) => split(c.text, LAST_MAIL).text === body).text.split('\n');
   const [infoHead, ...info] = linesOf('the build is done');
   assert.ok(infoHead.startsWith(`[heyfleet notice — for information, id ${made[0].id}, from `), infoHead);
-  assert.deepEqual(info, [FYI, WRAP, LAST_MAIL, 'the build is done']);
+  assert.deepEqual(info, [FYI, WRAP, LAST_MAIL, 'the build is done', CLOSE_INFO]);
   const [otherHead, ...other] = linesOf('please review');
   assert.ok(otherHead.startsWith(`[heyfleet notice — job ${made[1].id}, from `), otherHead);
   assert.ok(!other.includes(FYI) && !other.includes(WRAP), `job has no FYI/WRAP: ${other.join('\n')}`);
-  assert.equal(other.at(-2), LAST_MAIL);
-  assert.equal(other.at(-1), 'please review');
+  assert.equal(other.at(-3), LAST_MAIL);
+  assert.equal(other.at(-2), 'please review');
+  assert.equal(other.at(-1), closeWaits(made[1].id));
   for (const m of made) assert.equal(messageState(w.ctx.store, m.id), 'read');
   assert.deepEqual(await w.wake(w.deliverer(), { now: NOW + 1000 }), [], 'each once');
 });

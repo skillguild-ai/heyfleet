@@ -23,15 +23,16 @@ import { KB_HOME, KB_REVIEW, MAIN_HOME, world, readRequests, freshId } from './h
 import { JOBS, cardSays, endOf, endRows, messageRow, tables } from './helpers/ends.js';
 import { PROBLEM, writeKey } from './helpers/login-issue173.js';
 import {
-  WRAP, FYI, LAST, LOOKS_FIRST, MAX_ANSWER_BYTES, bytes, split, assertOnlyQuoted,
+  WRAP, FYI, LAST, CLOSE_DONE, CLOSE_INFO, closeWaits, WAITS_FIRST, WAITS_LATER, LOOKS_FIRST, MAX_ANSWER_BYTES, bytes, split, assertOnlyQuoted,
 } from './helpers/answers.js';
 
 const T = { timeout: 60_000 };
 const ID_B = idText(B.id);
 const FROM = `from ${ADDRESS.get(B)}/kb-b, reply to ${REPLY_TO}, account ${ACCOUNT_B} (label only), sent 2027-01-15 08:01`;
-const MIN_FREE_BYTES = 300;
-const MAX_WORST_ANSWER_BYTES = MAX_ANSWER_BYTES - MIN_FREE_BYTES; // 9940
-const MAX_ABOVE_TEXT_BYTES = 1550;
+// 2026-12-25: with the closing line below the text, everything around the text stays <= 1,800 bytes (>= 58 bytes free under 10,240).
+const MIN_FREE_BYTES = 58;
+const MAX_WORST_ANSWER_BYTES = MAX_ANSWER_BYTES - MIN_FREE_BYTES; // 10182
+const MAX_AROUND_TEXT_BYTES = 1800;
 
 // Seeds messages from B to kb (jobs by default unless wake: false).
 async function filled(t, list, opts = {}) {
@@ -46,8 +47,8 @@ async function filled(t, list, opts = {}) {
 }
 
 const jobLines = (text) => {
-  const { head, text: body } = split(text);
-  return { first: head[0], lines: head.slice(1), joined: head.slice(1).join('\n'), body };
+  const { head, text: body, close } = split(text);
+  return { first: head[0], lines: head.slice(1), joined: head.slice(1).join('\n'), body, close };
 };
 
 function assertEndInstruction(linesText, id) {
@@ -62,7 +63,7 @@ function assertEndInstruction(linesText, id) {
 }
 
 function assertAllowedFirstRead(text, id, sinceDate) {
-  const { first, joined } = jobLines(text);
+  const { first, joined, close } = jobLines(text);
   assert.ok(first.startsWith(`[heyfleet notice — job ${id}, `), first);
   assert.ok(!joined.includes(WRAP), `job has no WRAP: ${joined}`);
   assert.ok(!joined.includes(FYI), `job has no FYI: ${joined}`);
@@ -74,26 +75,23 @@ function assertAllowedFirstRead(text, id, sinceDate) {
   assert.match(joined, /\brules of this app\b|\bapp(?:'s)? rules\b/i, joined);
   assert.doesNotMatch(joined, /waits for (?:your|my) user/i, joined);
   assertEndInstruction(joined, id);
+  assert.equal(close, CLOSE_DONE);
 }
 
+// 2026-12-25: Heyfleet itself tells the sender that a job waits, and puts a
+// waiting-job closing line below the sender's text.
 function assertWaitsFirstRead(text, id, fullReplyTo) {
-  const { first, joined } = jobLines(text);
+  const { first, joined, close } = jobLines(text);
   assert.ok(first.startsWith(`[heyfleet notice — job ${id}, `), first);
   assert.ok(!joined.includes(WRAP), `job has no WRAP: ${joined}`);
   assert.ok(!joined.includes(FYI), `job has no FYI: ${joined}`);
-  assert.match(joined, /\bjob\b/i, joined);
-  assert.match(joined, /waits for your user/i, joined);
-  assert.match(joined, /for information|\bfyi\b/i, joined);
-  assert.ok(joined.includes(`job ${id} waits for my user's yes`), `exact wait text to sender: ${joined}`);
-  assert.match(joined, /show your user/i, joined);
-  assert.match(joined, /start only after a yes/i, joined);
-  assert.match(joined, /\binbox\b[^.\n]*\byes\b/i, joined);
-  assert.match(joined, /end[^.\n]*\brefused\b/i, joined);
+  assert.ok(joined.includes(WAITS_FIRST), `exact first-read wait line: ${joined}`);
   assert.doesNotMatch(joined, /\bstart now\b/i, joined);
   if (fullReplyTo) {
     assert.ok(!joined.includes(fullReplyTo), `must not repeat full reply-to in job lines: ${joined}`);
   }
   assertEndInstruction(joined, id);
+  assert.equal(close, closeWaits(id));
 }
 
 // ------------------------------------------------------------ first reading & permission
@@ -150,7 +148,8 @@ describe('A job starts at once only with permission in advance', () => {
     const w = await filled(t, [{ body: 'build is green', wake: false }]);
     allow(w.store, { from: ID_B, name: '', now: NOW - DAY });
     const out = await w.read();
-    assert.equal(out.text, [`[heyfleet notice — for information, id ${w.ids[0]}, ${FROM}]`, FYI, WRAP, LAST, 'build is green'].join('\n'));
+    // 2026-12-25: closing line of Heyfleet stands below every text of a sender.
+    assert.equal(out.text, [`[heyfleet notice — for information, id ${w.ids[0]}, ${FROM}]`, FYI, WRAP, LAST, 'build is green', CLOSE_INFO].join('\n'));
     const row = messageRow(w.store, w.ids[0]);
     assert.deepEqual([row.start, row.start_at], [null, null]);
     assert.deepEqual(w.asked(), []);
@@ -217,15 +216,14 @@ describe('Later readings say what is recorded and do not re-check permission', (
     allow(w.store, { from: ID_B, name: '', now: NOW + 2 * MINUTE });
     w.time.now = NOW + 5 * MINUTE;
     const again = await w.read({ id: w.ids[0] });
-    const { first: head0, joined, body } = jobLines(again.text);
+    const { first: head0, joined, body, close } = jobLines(again.text);
     assert.ok(head0.startsWith(`[heyfleet notice — job ${w.ids[0]}, `), head0);
-    assert.match(joined, /still waits for your user/i, joined);
-    assert.match(joined, /start only after a yes/i, joined);
-    assert.match(joined, /\binbox\b[^.\n]*\byes\b/i, joined);
-    assert.match(joined, /end[^.\n]*\brefused\b/i, joined);
-    assert.ok(!joined.includes("waits for my user's yes"), `must NOT ask for a second notice to sender: ${joined}`);
+    // 2026-12-25: later reading uses WAITS_LATER (without "Heyfleet tells the sender") and keeps closeWaits.
+    assert.ok(joined.includes(WAITS_LATER), `exact later-read wait line: ${joined}`);
+    assert.ok(!joined.includes('Heyfleet tells the sender'), `must NOT repeat first-read sentence: ${joined}`);
     assert.doesNotMatch(joined, /\bstart now\b|\ballowed in advance\b/i, joined);
     assertEndInstruction(joined, w.ids[0]);
+    assert.equal(close, closeWaits(w.ids[0]));
     assert.equal(body, 'check logs');
 
     const row = messageRow(w.store, w.ids[0]);
@@ -278,6 +276,8 @@ describe('Later readings say what is recorded and do not re-check permission', (
       const w = await filled(t, [{ body: `work for ${outcome}` }]);
       w.time.now = NOW + MINUTE;
       await w.read();
+      // 2026-12-25: outcome 'done' requires a recorded yes or advance permission.
+      if (outcome === 'done') assert.equal((await w.read({ yes: w.ids[0] })).status, 'ok');
       const endTime = Date.UTC(2027, 0, 15, 9, 40);
       w.time.now = endTime;
       const ended = await w.tools.send({ ends: w.ids[0], outcome, body: 'summary' }, { chat: KB_HOME });
@@ -286,11 +286,12 @@ describe('Later readings say what is recorded and do not re-check permission', (
       if (outcome === 'refused') allow(w.store, { from: ID_B, name: '', now: endTime + MINUTE });
       w.time.now = endTime + HOUR;
       const again = await w.read({ id: w.ids[0] });
-      const { joined } = jobLines(again.text);
+      const { joined, close } = jobLines(again.text);
       assert.match(joined, new RegExp(`ended as ${outcome}`, 'i'), `${outcome}: ${joined}`);
       assert.ok(joined.includes('2027-01-15 09:40'), `${outcome}: time in ${joined}`);
       assert.match(joined, /do nothing for it/i, `${outcome}: ${joined}`);
       assert.doesNotMatch(joined, /\bstart now\b|\bgo on\b|\bstart only\b|\bcall send\b|\bends\b/i, `${outcome}: no start/go-on/end instruction: ${joined}`);
+      assert.equal(close, CLOSE_DONE, outcome);
     }
   });
 
@@ -299,9 +300,11 @@ describe('Later readings say what is recorded and do not re-check permission', (
     w.store.db.prepare(`UPDATE messages SET state = 'read', read_at = NULL, start = NULL, start_at = NULL WHERE message_id = ?`).run(w.ids[0]);
 
     const again = await w.read({ id: w.ids[0] });
-    const { joined } = jobLines(again.text);
-    assert.match(joined, /still waits for your user/i, joined);
-    assert.ok(!joined.includes("waits for my user's yes"), joined);
+    const { joined, close } = jobLines(again.text);
+    // 2026-12-25: older-version read job uses WAITS_LATER and closeWaits.
+    assert.ok(joined.includes(WAITS_LATER), joined);
+    assert.ok(!joined.includes('Heyfleet tells the sender'), joined);
+    assert.equal(close, closeWaits(w.ids[0]));
     assertEndInstruction(joined, w.ids[0]);
     assert.deepEqual(w.asked(), [], 'no read queued for already-read row');
 
@@ -356,8 +359,9 @@ describe('inbox({ yes }) records a yes once and refuses every invalid case witho
     allow(w.store, { from: ID_B, name: 'kb', now: NOW - DAY });
     await w.read({ id: w.ids[1] });
     takeBack(w.store, { from: ID_B, name: 'kb' });
-    // 2: read then ended
+    // 2: read then ended (2026-12-25: record yes before ending as done)
     await w.read({ id: w.ids[2] });
+    assert.equal((await w.read({ yes: w.ids[2] })).status, 'ok');
     await w.tools.send({ ends: w.ids[2], outcome: 'done' }, { chat: KB_HOME });
     // 3: fyi read
     await w.read({ id: w.ids[3] });
@@ -490,7 +494,8 @@ test('A job that copies Heyfleet lines: waits lines stand above LAST, copied lin
   const { text: body } = split(out.text);
   assertOnlyQuoted(body, spoof);
   assert.doesNotMatch(body, LOOKS_FIRST);
-  assert.equal(out.text.match(/^\[heyfleet /gm).length, 1, 'only one real first line');
+  // 2026-12-25: two unquoted lines start with `[heyfleet `: the real first line and the real closing line.
+  assert.equal(out.text.match(/^\[heyfleet /gm).length, 2, 'only the real first line and real closing line');
   assert.ok(body.includes(`> [heyfleet notice — job ${hex(mid(9))},`), body);
 });
 
@@ -524,6 +529,8 @@ describe('List of open jobs (listOpenJobs and inbox)', () => {
     const idRemoved = await put(checkAt - 2 * DAY, { body: 'SECRET removed friend', from: C });
     w.time.now = checkAt - 2 * DAY;
     await read({ id: idEnded });
+    // 2026-12-25: record yes before ending as done.
+    assert.equal((await read({ yes: idEnded })).status, 'ok');
     await w.tools.send({ ends: idEnded, outcome: 'done' }, { chat: KB_HOME });
     await read({ id: idFyi });
     await read({ id: idReview }, KB_REVIEW);
@@ -701,7 +708,7 @@ describe('List of open jobs (listOpenJobs and inbox)', () => {
     // Contrast 1: reading the legacy read_at IS NULL row by id still works and says it waits for a yes.
     const byId = await w.read({ id: w.ids[0] });
     assert.equal(byId.status, 'ok');
-    assert.match(jobLines(byId.text).joined, /still waits for your user/i, byId.text);
+    assert.ok(jobLines(byId.text).joined.includes(WAITS_LATER), byId.text);
     assert.equal(jobLines(byId.text).body, 'legacy read job');
 
     // Contrast 2: a job with a real read_at within 7 days IS listed.
@@ -719,7 +726,9 @@ describe('List of open jobs (listOpenJobs and inbox)', () => {
 
 // ------------------------------------------------------------ worst-case answer size
 
-test('worst-case answer (7,500-byte quoted body, longest addresses/account, token mismatch, for <32/32>, failed login, 100 unread waiting, 100 other open jobs) stays <= 9,940 bytes (>= 300 bytes free under 10,240) and lines above text <= 1,550 bytes', T, async (t) => {
+// 2026-12-25: with Heyfleet's closing line below the text, everything around the
+// text stays <= 1,800 bytes and total answer stays <= 10,182 bytes (>= 58 bytes free under 10,240).
+test('worst-case answer (7,500-byte quoted body, longest addresses/account, token mismatch, for <32/32>, failed login, 100 unread waiting, 100 other open jobs) stays <= 10,182 bytes (>= 58 bytes free under 10,240) and everything around text <= 1,800 bytes', T, async (t) => {
   const long = (c) => c.repeat(32);
   const account = `${'a'.repeat(308)}@example.com`;
   const sender = peer(0x71, `${long('p')}/${long('m')}/claude-code`, account);
@@ -761,19 +770,15 @@ test('worst-case answer (7,500-byte quoted body, longest addresses/account, toke
     assert.ok(answer.text.startsWith(`${PROBLEM}\n\n`), `${label}: includes login problem`);
     assert.ok(answer.text.includes(`for ${long('t')}/${long('c')}`), `${label}: includes for`);
     assert.ok(answer.text.includes('token did not match'), `${label}: includes token mismatch`);
-    const at = answer.text.indexOf(`\n${LAST}\n`);
-    assert.ok(at > 0, `${label}: has LAST`);
-    const aboveText = answer.text.slice(0, at + LAST.length + 2);
-    const body = answer.text.slice(at + LAST.length + 2);
+    const { head, text: body } = split(answer.text);
     assert.equal(bytes(body), 7500 + 441 * 2, `${label}: all 441 lines quoted`);
     assert.doesNotMatch(body, LOOKS_FIRST, label);
     assertOnlyQuoted(body, expectedBody);
-    const aboveBytes = bytes(aboveText);
     const totalBytes = bytes(answer.text);
-    assert.ok(aboveBytes <= MAX_ABOVE_TEXT_BYTES, `${label}: lines above text are ${aboveBytes} bytes, must be <= ${MAX_ABOVE_TEXT_BYTES}`);
+    const aroundBytes = totalBytes - bytes(body);
+    assert.ok(aroundBytes <= MAX_AROUND_TEXT_BYTES, `${label}: everything around text is ${aroundBytes} bytes, must be <= ${MAX_AROUND_TEXT_BYTES}`);
     assert.ok(totalBytes <= MAX_WORST_ANSWER_BYTES, `${label}: total answer is ${totalBytes} bytes, must be <= ${MAX_WORST_ANSWER_BYTES} (>= ${MIN_FREE_BYTES} bytes free under ${MAX_ANSWER_BYTES})`);
     // Job lines must not repeat full reply-to address (it is already in the first line).
-    const { head } = split(answer.text);
     const firstIdx = head.findIndex((l) => l.startsWith('[heyfleet notice — '));
     assert.ok(firstIdx >= 0, `${label}: has first line`);
     if (label !== 'fyi') assert.ok(head[firstIdx].startsWith('[heyfleet notice — job '), `${label}: job first line`);
