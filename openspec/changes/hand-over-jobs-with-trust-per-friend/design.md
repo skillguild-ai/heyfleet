@@ -36,6 +36,8 @@ For a job that waits, the chat that got it shows three buttons in its record: "S
 
 Notices and questions get no buttons; the agent reads and answers them as it does today.
 
+Work that a message sent without `job` asks for is handled by decision 29.
+
 ### 5. A panel for each app's own identity (maintainer, 2026-12-25)
 
 Who it is and whether it is connected, its address, copy its friend code, add a friend, the friends with their switch, remove a friend, and "added you, not added by you yet" with one press to add. It shows nothing of the other apps.
@@ -77,7 +79,7 @@ Read as: a chat that holds a Heyfleet name, or in which one of Heyfleet's tools 
 `send` takes `job: true`; the notice then carries `wake` = 2. The byte exists since the first version and says today 0 (for information) or 1 (expects something).
 
 - Why: the receiving side must know that a message is a job, because only a job gets the choice (decision 4). A version that does not know the value refuses the notice ([read] in `core/wire.js`: "wake must be 0 or 1"), so an older receiver can never take a job for a plain notice; the sender sends it only to a friend whose card says `jobs`.
-- Drawback: a sender can send work as a question and so skip the choice. The skills say that a message that is no job starts no work beyond the usual rules, and the receiver's own app still asks what it asks.
+- Drawback: work sent without `job` gets no buttons, no recorded start and no `end`. It cannot skip the setting of its sender: when the sender is `ask`, the receiving agent sends it back to be sent as a job (decision 29).
 - Dropped: every message that expects something is a job (the first version; then every question would get buttons, against decision 4); a new kind of message (more code, and the same effect on older versions).
 
 ### 14. A card says what its side takes (AI, 2026-12-25; from the first version)
@@ -169,6 +171,14 @@ The panel does not show a pending key change; the agent confirms it with `friend
 ### 28. An app that draws no panel uses the tools until the maintainer decides (AI, 2026-12-25)
 
 Where an app turns out to draw no panel, the agent shows and changes the same things with its tools when its user asks. Whether such an app gets a local page in its own browser is asked of the maintainer at step 11.8, only once a live check has shown that the app can draw nothing. Why: a web page is only the way out, and no app has been found yet that needs it. Drawback: in such an app, the user has no place to click until then.
+
+### 29. Work sent without `job` follows the sender's setting, and goes back when the sender asks first (maintainer, 2026-12-25)
+
+What counts is what a message really asks. A plain question or a notice for information is answered as usual. A message sent without `job` that in fact hands work over gets no choice and no recorded start. When its sender is `at-once`, the agent does the work under the usual rules of the app, as for a job, and sends that sender one notice for information that it should send work as a job next time. When its sender is `ask`, the agent neither does the work nor asks its user: it sends one notice back (not for information, because the sender has to act) that work goes as a job, and the job that then comes gets the choice. The closing line below a message that is no job says whether the sender's jobs start at once or ask first, and for `ask` that the work is not done and the sender is asked to send it as a job; what the text says about itself still counts for nothing. The two replies are ordinary notices that the skills tell the agent to send; Heyfleet sends nothing itself and gets no new kind.
+
+- Why: the setting of a friend decides what starts, whatever the sender marked; and the record and the choice stay with real jobs.
+- Drawback: the agent judges whether a message hands work over, which Heyfleet cannot check. Work sent without `job` costs one more round when its sender is `ask`. The closing line names the sender's setting at the time of the answer, because nothing is recorded for such a message. The worst-case answer gets a longer closing line (step 5.6 measures it).
+- Dropped: the user's yes in words for such a message (one way for jobs is enough), and recording a start for it.
 
 ## How long a text can be
 

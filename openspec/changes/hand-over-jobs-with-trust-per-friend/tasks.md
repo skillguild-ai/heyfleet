@@ -45,10 +45,10 @@ Reuses: what the agents are told about a job; the notice that the sender gets on
 
 - [ ] 5.1 Tests: "A job travels in the message", "A job starts at once only when its sender is set to start at once", "Notices and questions are no jobs", "Heyfleet's lines stand above the text" for a job, "The sender is told once that a job waits", "One message at a time" with the list of open jobs, "A skill that teaches the habit", also for Orca mail
 - [ ] 5.2 `send` with `job`, the byte `wake` = 2, the word `jobs` on the card, and the line for a friend without it
-- [ ] 5.3 The lines of a job by its record, in `inbox` and in Orca's mail, with the way out by words in every app; `inbox` with `start`
+- [ ] 5.3 The lines of a job by its record, in `inbox` and in Orca's mail, with the way out by words in every app; `inbox` with `start`; the line above and the closing line below a message that is no job, with the sender's setting
 - [ ] 5.4 Heyfleet's notice to the sender while a job waits
-- [ ] 5.5 The five skills and the tool descriptions, also in the servers of Orca and Antigravity
-- [ ] 5.6 Measure the worst-case answer again with the new lines, and shorten the lines if it is over
+- [ ] 5.5 The five skills and the tool descriptions, also in the servers of Orca and Antigravity, with what to do with work sent without `job`
+- [ ] 5.6 Measure the worst-case answer again with the new lines, the closing line of a message that is no job included, and shorten the lines if it is over
 
 ## 6. The record, shown by `log`
 
