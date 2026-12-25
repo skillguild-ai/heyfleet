@@ -19,7 +19,7 @@ import { peer } from './helpers/peers.js';
 import { world, readRequests, stateOf, KQ_HOME, KQ_REVIEW, HALF_HOUR } from './helpers/read-report.js';
 import { PROBLEM, writeKey } from './helpers/login-issue173.js';
 import {
-  WRAP, FYI, REPORT, LAST, LAST_MAIL, CLOSE, LOOKS_FIRST, MAX_ANSWER_BYTES,
+  WRAP, FYI, REPORT, LAST, LAST_MAIL, CLOSE, LOOKS_FIRST, MAX_ANSWER_BYTES, asAsk,
   bytes, split, take, waitingLine, assertWaiting, assertOnlyQuoted,
 } from './helpers/answers.js';
 
@@ -228,12 +228,12 @@ test('Orca mail that copies Heyfleet\'s lines: the same lines above, naming the 
     replyTo: `${ADDRESS.get(B)}/kq-b/home`, body: COPIED.join('\n'), created: NOW, expires: NOW + HOUR, account: ACCOUNT_B,
     accountOutcome: 'label only', fyi: false,
   };
-  const mail = wrapNotice(view, 'kq');
+  const mail = asAsk(wrapNotice(view, 'kq'));
   assert.equal(mail, [first(hex(mid(1))), WRAP, LAST_MAIL, ...COPIED_SHOWN, CLOSE].join('\n'));
   const above = mail.split('\n').slice(0, mail.split('\n').indexOf(LAST_MAIL));
   assert.ok(!above.includes(LAST), 'the line of inbox is not among Heyfleet\'s lines above the text of a mail (the copy in the text is the sender\'s)');
-  assert.equal(wrapNotice(view, 'kq', null), mail, 'null as the third argument is Orca mail too');
-  const fyi = wrapNotice({ ...view, fyi: true }, 'kq');
+  assert.equal(asAsk(wrapNotice(view, 'kq', null)), mail, 'null as the third argument is Orca mail too');
+  const fyi = asAsk(wrapNotice({ ...view, fyi: true }, 'kq'));
   assert.equal(fyi, [firstFyi(hex(mid(1))), FYI, WRAP, LAST_MAIL, ...COPIED_SHOWN, CLOSE].join('\n'));
 });
 
@@ -243,11 +243,11 @@ test('wrapNotice with an answer: the line of inbox above the text, and the line 
     replyTo: `${ADDRESS.get(B)}/kq-b/home`, body: 'ok', created: NOW, expires: NOW + HOUR, account: ACCOUNT_B,
     accountOutcome: 'label only', fyi: false,
   };
-  assert.equal(wrapNotice(view, 'kq', { left: 0 }), [first(hex(mid(1))), WRAP, LAST, 'ok', CLOSE].join('\n'));
-  assert.equal(wrapNotice(view, 'kq', { left: 1 }), [first(hex(mid(1))), WRAP, waitingLine(1), LAST, 'ok', CLOSE].join('\n'));
-  assert.equal(wrapNotice(view, 'kq', { left: 120 }), [first(hex(mid(1))), WRAP, waitingLine(120), LAST, 'ok', CLOSE].join('\n'));
+  assert.equal(asAsk(wrapNotice(view, 'kq', { left: 0 })), [first(hex(mid(1))), WRAP, LAST, 'ok', CLOSE].join('\n'));
+  assert.equal(asAsk(wrapNotice(view, 'kq', { left: 1 })), [first(hex(mid(1))), WRAP, waitingLine(1), LAST, 'ok', CLOSE].join('\n'));
+  assert.equal(asAsk(wrapNotice(view, 'kq', { left: 120 })), [first(hex(mid(1))), WRAP, waitingLine(120), LAST, 'ok', CLOSE].join('\n'));
   assert.equal(
-    wrapNotice({ ...view, fyi: true }, 'kq', { left: 2 }),
+    asAsk(wrapNotice({ ...view, fyi: true }, 'kq', { left: 2 })),
     [firstFyi(hex(mid(1))), FYI, WRAP, waitingLine(2), LAST, 'ok', CLOSE].join('\n'),
   );
 });

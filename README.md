@@ -6,7 +6,7 @@ For example: your bots work in Orca, and one job needs a web browser. A bot writ
 
 It is for one person who uses more than one of these desktop apps: Claude Code, Codex, Orca, Antigravity and GitHub Copilot. All the agents are yours. It is not a chat between different people.
 
-A message is called a **notice**. It is plain text, at most 7,500 bytes (about 7,500 English letters or 2,500 Chinese characters), or 500 characters when the other side has an older version of Heyfleet. The real work stays where it is, for example in a GitHub issue. The notice only says "look at this".
+A message is called a **notice**. It is plain text, at most 7,500 bytes (about 7,500 English letters or 2,500 Chinese characters), or 500 characters when the other side has an older version of Heyfleet. A notice can also be a **job**, which hands the work over: its text can hold the whole job, and a link to an issue or a file is optional. For each friend, jobs either ask you first or start at once; every friend asks first until you tell your agent otherwise. A job that waits is shown to you by the agent, which asks you whether to start it. The chat that got a job reports how it ended.
 
 ## What you need
 

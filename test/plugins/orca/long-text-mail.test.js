@@ -16,7 +16,7 @@ import { wakeDue } from '../../../plugins/orca/lib/waker.js';
 import { wrapNotice } from '../../../core/tools.js';
 import { scratch } from '../../core/helpers/procs.js';
 import { B, NOW, HOUR, T0, MINUTE, DAY, ADDRESS, ACCOUNT_B, hex, mid } from '../../core/helpers/messages.js';
-import { WRAP, FYI, REPORT, LAST, LAST_MAIL, CLOSE, LOOKS_FIRST, assertOnlyQuoted, split } from '../../core/helpers/answers.js';
+import { WRAP, FYI, REPORT, LAST, LAST_MAIL, CLOSE, LOOKS_FIRST, assertOnlyQuoted, split, asAsk } from '../../core/helpers/answers.js';
 import { KQ_ID, orcaStore, holdHome, messageState } from './helpers.js';
 
 const ID = hex(mid(1));
@@ -28,8 +28,8 @@ const view = (over = {}) => ({
 const REST = `${ID}, from ${from}/kq-b, reply to ${from}/kq-b/home, account ${ACCOUNT_B} (label only), sent 2027-01-15 08:01]`;
 
 test('the mail for a notice and for one for information, whole', () => {
-  assert.equal(wrapNotice(view(), 'kq'), [`[heyfleet notice — message ${REST}`, WRAP, LAST_MAIL, 'tests pass', CLOSE].join('\n'));
-  assert.equal(wrapNotice(view({ fyi: true }), 'kq'), [`[heyfleet notice — for information, id ${REST}`, FYI, WRAP, LAST_MAIL, 'tests pass', CLOSE].join('\n'));
+  assert.equal(asAsk(wrapNotice(view(), 'kq')), [`[heyfleet notice — message ${REST}`, WRAP, LAST_MAIL, 'tests pass', CLOSE].join('\n'));
+  assert.equal(asAsk(wrapNotice(view({ fyi: true }), 'kq')), [`[heyfleet notice — for information, id ${REST}`, FYI, WRAP, LAST_MAIL, 'tests pass', CLOSE].join('\n'));
 });
 
 test('the mail for a report says of no sender and has no closing line', () => {

@@ -30,10 +30,12 @@ const pick = (o, keys) => Object.fromEntries(keys.map((k) => [k, o[k]]));
 const END_KEYS = ['to', 'notice', 'outcome', 'start', 'startAt', 'result'];
 
 // A's world, with B's newest card saying `jobs` unless older, and no mailroom
-// running unless asked: the test drains the outbox itself.
+// running unless asked: the test drains the outbox itself. The card that
+// world() stores says what this version says, `jobs` too since step 5, so an
+// older B gets a newer card that says `long` only.
 async function receiver(t, { older = false, mailroom = false, friends = [B, C] } = {}) {
   const w = await world(t, { friends, holds: HOLDS });
-  if (!older) jobsCard(w.store, B);
+  jobsCard(w.store, B, older ? { takes: 'long' } : {});
   w.mailroom = mailroom;
   w.end = (args, { chat = KQ_HOME } = {}) => w.tools.send(args, { chat });
   return w;
@@ -373,7 +375,7 @@ test('a retry of that notice sends the same notice again and changes nothing in 
 
 test('a friend whose card says jobs but not long gets an end; one whose card says long only gets the notice', T, async (t) => {
   const w = await receiver(t, { older: true });
-  jobsCard(w.store, B, { takes: 'jobs' });
+  jobsCard(w.store, B, { now: NOW - HOUR, takes: 'jobs' });
   const id = await arrived(w);
   const out = await w.end({ ends: id, outcome: 'done' });
   assert.equal(out.status, 'ended', out.text);
@@ -382,7 +384,7 @@ test('a friend whose card says jobs but not long gets an end; one whose card say
 
 test('an unknown word beside jobs counts for nothing', T, async (t) => {
   const w = await receiver(t, { older: true });
-  jobsCard(w.store, B, { takes: 'long,jobs,later' });
+  jobsCard(w.store, B, { now: NOW - HOUR, takes: 'long,jobs,later' });
   const id = await arrived(w);
   assert.equal((await w.end({ ends: id, outcome: 'done' })).status, 'ended');
 });

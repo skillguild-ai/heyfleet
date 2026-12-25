@@ -350,10 +350,20 @@ export function createPublisher({
     return mayBeOutHere(messageId) > 0 ? { status: 'unknown', reason: 'an earlier attempt may have reached Google' } : result;
   }
 
+  // Heyfleet's notice that a job waits (payload.waitsFor, core/tools.js
+  // queueWaitNotice) is true only while that job has no start and no end
+  // (2026-12-25); then it is dropped and nothing goes out.
+  function jobStillWaits(jobId) {
+    const job = store.db.prepare(`SELECT start, ended FROM messages WHERE message_id = ? AND kind = 'notice'`).get(jobId);
+    return job !== undefined && job.start === null && job.ended === null;
+  }
+
   async function notice(stillMine, requestId, payload) {
     const messageId = payload.messageId;
     const peerId = fromHex(payload.to);
     const to = idText(peerId);
+    const waitNotice = typeof payload.waitsFor === 'string' && payload.waitsFor !== '';
+    if (waitNotice && !jobStillWaits(payload.waitsFor)) return { status: 'cancelled' };
     // v1: a row an older build wrote has no reply-to; none is inferred for it.
     const early = typeof payload.replyTo !== 'string'
       ? { status: 'not-sent', reason: 'no reply-to (written by an older build)' }
@@ -391,12 +401,16 @@ export function createPublisher({
         ...(payload.job === true ? { job: true } : {}),
         body: payload.body,
       },
-      resolvePin: () => noticePin(to, payload),
+      resolvePin: () => (waitNotice && !jobStillWaits(payload.waitsFor) ? { refusal: { status: 'cancelled' } } : noticePin(to, payload)),
       track: payload,
     });
     if (raw.status === 'deferred') return DEFER;
+    if (waitNotice && raw.status === 'cancelled') return { status: 'cancelled' };
     const result = settled(messageId, raw);
     audit(stillMine, { messageId, kind: 'notice', to, token, result });
+    // No chat waits to send it again, so it is tried again later with the same
+    // id while it can still go out.
+    if (waitNotice && (result.status === 'not-sent' || result.status === 'unknown') && !noticePin(to, payload).refusal) return DEFER;
     return { ...result, messageId };
   }
 

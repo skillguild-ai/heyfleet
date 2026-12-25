@@ -70,8 +70,8 @@ test('two machines: a job is read and ended as done; the sending chat is woken a
   const b = machine(s, google, time, B, ACCOUNT_B, 'helper');
   befriendOn(a.store, A, B);
   befriendOn(b.store, B, A);
-  // A's side says that it takes jobs (no card of this version says so yet); it
-  // is newer than any card that A's mailroom publishes during the test.
+  // A's side says that it takes jobs; this card is newer than any card that
+  // A's mailroom publishes during the test.
   jobsCard(b.store, A, { now: NOW + HOUR });
   for (const m of [a, b]) setChat(m.store, { chat: m.chat, bot: m.bot, now: NOW });
 
@@ -91,6 +91,14 @@ test('two machines: a job is read and ended as done; the sending chat is woken a
     assert.equal(read.notices[0]?.messageId, job.messageId);
     await waitFor(() => sentRowOf(a.store, job.messageId).state === 'read', { timeoutMs: 10_000, what: 'the read back' });
     assert.equal(sentRowOf(a.store, job.messageId).read_at, NOW + MINUTE, 'read_at is the signed time of the read');
+
+    // The helper's user has not set jobs from the asker to start at once, so the
+    // job waits for that user, and the asker's chat is told so once, by a
+    // notice for information (step 5).
+    await waitFor(() => a.unread().length === 1, { timeoutMs: 10_000, what: 'the notice that the job waits' });
+    const told = await a.tools.inbox({}, { chat: a.chat });
+    assert.equal(told.notices[0]?.fyi, true, 'a notice for information');
+    assert.ok(told.text.includes(`Your job ${job.messageId} waits for the user's answer there, `), told.text);
 
     time.now = NOW + 10 * MINUTE;
     const out = await b.tools.send({ ends: job.messageId, outcome: 'done', body: 'all checks green\nPR #4 can merge' }, { chat: b.chat });
@@ -124,7 +132,8 @@ test('two machines: a job is read and ended as done; the sending chat is woken a
 
     // No loop: nothing more travels because of the end.
     const kinds = () => google.published.filter((p) => p.topic === 'messages').map((p) => p.message.attributes.k);
-    assert.deepEqual(kinds(), ['notice', 'read', 'end']);
+    // The notice that the job waits is the second notice; it caused no read.
+    assert.deepEqual(kinds().sort(), ['end', 'notice', 'notice', 'read']);
     assert.deepEqual(a.unread(), []);
     assert.deepEqual(b.unread(), []);
     assert.deepEqual([a.errors, b.errors], [[], []], 'no mailroom errors');

@@ -296,8 +296,15 @@ test('The friend was removed: jobs in both directions are still shown, the unrea
   const removed = await w.tools.friends({ action: 'remove', code: codeOf(B) });
   assert.equal(removed.status, 'removed', `set-up: ${removed.text}`);
 
+  // B is set to ask, so reading B's job queued one notice that it waits to B
+  // (step 5, 2026-12-25): a notice for information that this side sent.
+  const waits = outboxOf(w.store, 'notice').filter((r) => r.payload.waitsFor === readBefore);
+  assert.equal(waits.length, 1, 'set-up: one notice that the job waits');
+  const waitsId = waits[0].payload.messageId;
+
   const out = await okLog(w.tools);
-  assert.deepEqual(new Set(idsOf(out)), new Set([out1, readBefore, unread, unreadMessage]), 'all four are still shown');
+  assert.deepEqual(new Set(idsOf(out)), new Set([out1, readBefore, unread, unreadMessage, waitsId]), 'all four are still shown, and the notice that the job waits');
+  assert.equal(partsOf(out, waitsId)[0], 'for information', 'the notice that the job waits is a notice for information sent from here');
   assert.equal(statusOf(out, out1), 'job; sent; no end reported (the receiver was removed)');
   const neverRead = partsOf(out, unread);
   assert.equal(neverRead[0], 'job');
@@ -602,6 +609,9 @@ function queueFyi(w, when) {
 
 test('a job to a friend whose current card does not say jobs: as far as Heyfleet knows, its version cannot report one', T, async (t) => {
   const w = await world(t);
+  // The card that world() stores says what this version says, jobs too since
+  // step 5 (2026-12-25), so B gets a newer card that says long only.
+  jobsCard(w.store, B, { now: NOW - HOUR, takes: 'long' });
   const job = await sentJob(w, { when: NOW });
   await readThere(w, job, NOW + MINUTE);
   const out = await okLog(w.tools);

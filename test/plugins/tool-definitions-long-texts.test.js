@@ -47,7 +47,7 @@ for (const rel of COPIES) {
   test(`${rel}: inbox takes an optional string id and says that each call gives one message`, async () => {
     const { TOOL_DEFINITIONS } = await import(pathToFileURL(path.join(repoRoot, rel)).href);
     const { description, inputSchema } = TOOL_DEFINITIONS.find((d) => d.name === 'inbox');
-    assert.deepEqual(Object.keys(inputSchema.properties), ['id']);
+    assert.deepEqual(Object.keys(inputSchema.properties).sort(), ['id', 'start'], 'id, and start since step 5');
     assert.equal(inputSchema.properties.id.type, 'string');
     assert.ok(!(inputSchema.required ?? []).includes('id'), 'id is optional');
     assert.match(description, /\bone (unread )?(message|notice)\b/i, description);
