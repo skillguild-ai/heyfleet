@@ -1,0 +1,274 @@
+# Design
+
+All outside facts are of 2026-12-25 unless a date is given. **[tried]** was run in the real app, **[seen]** was found on a Mac in the files or logs of an app, **[read]** was only read. The app versions of the tries: Orca 1.4.321, Claude 20.3155.1 (Claude Code 2.1.358), ChatGPT 26.1218.51550, Antigravity 2.43.1, GitHub Copilot 1.8.0.
+
+## Where this comes from
+
+A first version of direct jobs was built, reviewed and merged in December 2026, and then taken off `main` again (main went back to 0.5.2), because its permission was a command that the user had to type in a terminal, with a guard against agents. The maintainer then settled a one-page specification of the next version on 2026-12-25. Every point of that page is a requirement of this change. Much of the first version comes back as it was: long texts in one message, one message for each answer, Heyfleet's lines around the text, the end of a job, the record, the notice to the sender while a job waits, and tabs as spaces. What does not come back is the permission by command, the guard in front of it, and the refusal of `done` for a job that waits.
+
+## Decisions
+
+Each decision says what, why, its drawback, what else was possible, the date, and who decided. "maintainer" means that the one-page specification decided it; "AI" means that it is a technical choice made while writing this design.
+
+### 1. A job travels in one message, up to 7,500 bytes, with no parts (maintainer, 2026-12-25)
+
+One message can hold a whole job, a link optional. The limit is 7,500 bytes of UTF-8 after cleaning, about 7,500 English letters or 2,500 Chinese characters. A longer text is not sent; the answer says how long it is and to put it where both sides can open it. Nothing is cut or split.
+
+- Why bytes: three of the five apps count a tool answer in bytes, or in tokens worked out from bytes (table in section "How long a text can be"). A limit in characters would let a Chinese text overrun them.
+- Drawback: a long job must go into a file or an issue that both sides can open.
+- Dropped: reading a long text in parts (an agent then has to call several times and put the parts together); a limit for each app (needs knowledge about the reading app that goes out of date).
+
+### 2. Each friend is `ask` or `at-once`, in one direction, and starts as `ask` (maintainer, 2026-12-25)
+
+A friend's jobs either wait for the user ("ask me each time") or start at once. Every new friend starts as `ask`, the user's own apps included. The setting is kept only by the receiving app: what A sets for B says nothing about what B sets for A. Removing a friend ends it; added again, the friend is `ask`. The user changes it in the panel or by telling the agent, with the same effect. There is no command to type, and no guard in the code.
+
+- Drawback: an agent that can run the `friends` tool can set a friend to `at-once` without its user. The skills tell it not to, and the README says that this is no lock (decision 11).
+- Dropped: a permission by a command in a terminal, refused in an agent's shell; a permission for one name of the receiving app only; a question after `heyfleet connect` that allowed all apps of the computer at once.
+
+### 3. The choice stands in the chat that got the job (maintainer, 2026-12-25)
+
+For a job that waits, the chat that got it shows three buttons in its record: "Start", "Do not", "From now on always start". They stay in the record; no window pops up, and the choice is not in the panel. Saying it in words counts the same. Where an app cannot draw the buttons, the agent asks in words and adds at most one line that the setting can be changed in the panel.
+
+- Drawback: the buttons appear only after the agent calls `show_choice` (seen in the tries: an app draws a page only below a tool call). An agent that does not call it asks in words instead.
+- Dropped: a form that the app shows and that waits for an answer (MCP elicitation): it is a card that waits, which the maintainer did not want; the choice in the panel.
+
+### 4. Only a job gets the choice (maintainer, 2026-12-25)
+
+Notices and questions get no buttons; the agent reads and answers them as it does today.
+
+Work that a message sent without `job` asks for is handled by decision 29.
+
+### 5. A panel for each app's own identity (maintainer, 2026-12-25)
+
+Who it is and whether it is connected, its address, copy its friend code, add a friend, the friends with their switch, remove a friend, and "added you, not added by you yet" with one press to add. It shows nothing of the other apps.
+
+### 6. Friend requests stay as they are, and are listed (maintainer, 2026-12-25)
+
+Both sides still add each other; no card pops up. The panel lists who added this app and was not added back; an entry goes away when its hello runs out, at the latest after seven days, which is the lifetime that kept hellos already have.
+
+### 7. The end travels back at any time; the sender hears once that a job waits (maintainer, 2026-12-25)
+
+The receiving chat ends a job as done, refused or failed, with a short result, and the sending chat is woken. It can do so at any time, also while the job waits and with no start recorded. While a job waits for the user, Heyfleet tells the sender once.
+
+- Dropped: refusing `done` for a job whose start is not recorded. It was a guard in the code, and the maintainer wants none: a job can always be ended.
+
+### 8. A record on both sides that nothing deletes (maintainer, 2026-12-25)
+
+Both computers keep the text, the times, how the start was allowed and the result. Removing a friend deletes nothing; nothing is cleaned up by itself. The user asks the agent to see it.
+
+### 9. A friend with an older version keeps 500 characters (maintainer, 2026-12-25)
+
+`send` says so when it refuses a longer text, and says that the version there takes no jobs.
+
+### 10. The cost stays small (maintainer, 2026-12-25)
+
+About 0.33 US dollars a month at most at Google, with the use that the estimate assumes; each message wakes the other chat once and costs one turn of its AI. How the number is reached: section "What it costs".
+
+### 11. The buttons are a convenience, not a lock (maintainer, 2026-12-25)
+
+An agent that may run commands as the user can get around the choice and the setting: it can start Heyfleet's program itself or write its files ([tried] for Claude Code in the tries of 2026-12-25: the model could read the page and its id). What each app itself asks the user, such as before publishing or spending, stays as it is.
+
+- Dropped: a guard that refuses an agent's shell, a permission that only a terminal can give, Touch ID or a password (a native part for each system, and the store stays writable by the same user).
+
+### 12. The panel button of Claude Code only in chats that use Heyfleet (maintainer, 2026-12-25)
+
+Read as: a chat that holds a Heyfleet name, or in which one of Heyfleet's tools was called (AI, 2026-12-25: the page said "a chat that uses Heyfleet"; these are the two facts that the plugin can see). Drawback: a chat that only received Orca mail about Heyfleet does not count. What else was possible: every chat of an app where Heyfleet is set up (against the page), or only chats with a name (a chat that sends with a reply-to would have no button).
+
+### 13. A job is marked by its sender, as value 2 of the notice's byte `wake` (AI, 2026-12-25)
+
+`send` takes `job: true`; the notice then carries `wake` = 2. The byte exists since the first version and says today 0 (for information) or 1 (expects something).
+
+- Why: the receiving side must know that a message is a job, because only a job gets the choice (decision 4). A version that does not know the value refuses the notice ([read] in `core/wire.js`: "wake must be 0 or 1"), so an older receiver can never take a job for a plain notice; the sender sends it only to a friend whose card says `jobs`.
+- Drawback: work sent without `job` gets no buttons, no recorded start and no `end`. It cannot skip the setting of its sender: when the sender is `ask`, the receiving agent sends it back to be sent as a job (decision 29).
+- Dropped: every message that expects something is a job (the first version; then every question would get buttons, against decision 4); a new kind of message (more code, and the same effect on older versions).
+
+### 14. A card says what its side takes (AI, 2026-12-25; from the first version)
+
+The card gets one more Pub/Sub attribute, `takes`, with the words `long` and `jobs`. It is not signed; only accounts that may publish in the user's own project can write one, and a wrong one can at most have a text refused or dropped. An older version stores such a card as any other ([tried] with 0.5.2 on 2026-12-24). The column that stores it names the card by its message id, and a mailroom that finds a current card that the column does not name reads the directory back once, because an older program of the same app may have stored the new card without its word.
+
+- Dropped: a letter that asks a friend for its version (a second new kind that older versions refuse).
+
+### 15. The setting of a friend lives in `friends` (AI, 2026-12-25; from the unfinished branch of 2026-12-25 that set it by the tool)
+
+Two columns in `friends`: `jobs` (`ask` or `at-once`) and `jobs_since`. A setting from before the friend's last removal (`removed_at`, which every version writes) counts as `ask`, so also a removal by an older program ends it. Each change gets a row in `audit` with its time.
+
+- Drawback: when the clock was set back between a setting and a removal by an older version, `removed_at` is older than the setting, and the setting counts again after a new add. `friends` `list` and the panel show it, and the user can change it.
+- Dropped: a table of its own (the first version's `allowed`, which also held one name of the receiving app).
+
+### 16. A start said in words is recorded by `inbox` with `start` (AI, 2026-12-25)
+
+The agent calls `inbox({ start: '<id>' })` after its user said to start; for "from now on always start" it also calls `friends` with `jobs` and `at-once`. The record names it as the chat's report of the user's word. The first version had the same call under the name `yes`; `start` matches the button.
+
+- Drawback: Heyfleet cannot see the user's word; the record names the start as the chat's report, and an agent can call it without its user (decision 11).
+
+- Dropped: one tool call that carries the three choices (it would mix a setting of a friend into the reading of a message).
+
+### 17. A press of "Start" wakes the chat with a report of Heyfleet (AI, 2026-12-25)
+
+The press is recorded at once. Then Heyfleet gives that chat one unread report ("your user started job <id>; read it again with `inbox` and its id"), which the usual wake path of each app delivers, as for a notice.
+
+- Why: one path for all apps. A page can also put a message into the chat by the app's own means, but that differs between apps and was not tried, and the mod of Claude Code has no such call that was tried.
+- Drawback: the start costs one turn and a few seconds until the wake comes.
+- "Do not" needs no turn: the program ends the job as refused itself, with the fixed result that the user said no, and the `end` goes to the sender.
+
+### 18. The choice and the panel are pages of the plugin; in Claude Code a mod (AI, 2026-12-25)
+
+- One page for the choice and one for the panel, each an MCP App resource (`ui://heyfleet/choice.html`, `ui://heyfleet/panel.html`, type `text/html;profile=mcp-app`), drawn below the tools `show_choice` and `open_panel`. The page text is fixed: it is the same on every read, because Copilot draws nothing when it changes ("This app didn't start", [tried]). The data comes only from tools that the page alone calls (`choice_state`, `choice_press`, `panel_state`, `panel_change`), marked with `_meta.ui.visibility: ["app"]`, so that the app does not offer them to the agent ([tried] in Claude Code: the model did not have such a tool).
+- The page asks for the state of its job each time it is drawn, because an old page can be pressed again after a restart ([tried] in Copilot). A press is checked against the record when it arrives; the first decision counts.
+- Codex: the panel declares the entry points `global` and `thread` (`openai/ui`), [read] in OpenAI's specification. Antigravity: `aux_pane` and `global` (`com.google.antigravity/ui`), [read] in its documentation.
+- Claude Code: an MCP App page was drawn, but a press was refused ("Claude Code refused the call", [tried]). So the plugin draws the choice and the panel with a mod: rows and buttons in the record, a button above the prompt, a pane at the right ([tried]). The mod unfolds the tool call, which Claude folds into one line.
+- Orca: a component panel in the right sidebar ([tried], drawn). Orca read the page of the choice in a chat, but nobody saw it drawn: a live check.
+- `show_choice` is offered only in a plugin whose app draws the choice; until the live check of an app passes, `inbox` there tells the agent to ask in words.
+- Antigravity's command line ignores the mark for the page alone ([read] in its documentation); the plugin is off there already, and stays so.
+- Orca may ask its own question ("Let the … app run …?") when a page calls a tool that changes something, in a chat with Codex ([seen]). The tool is not marked as read only to avoid it, because that would be untrue. The live check says whether the other apps ask too.
+- Dropped: a local web page in the app's browser (only a way out where an app can draw no panel; none was found so far); forms (decision 3).
+
+### 19. The record is shown by the tool `log`, for the app that the chat runs in (AI, 2026-12-25)
+
+A read-only tool with `from`, `to`, `since`, `until` and `id`. It reads the store of its own app and changes nothing.
+
+- Why: the user asks the agent; no command to type (decision 8). One store, the same scope as the panel.
+- Drawback: a job sent from Codex is seen in a Codex chat, not in a Claude Code chat of the same computer. The user asks the agent of the app concerned.
+- Dropped: the command `heyfleet log`, which read every store of the computer (a command for the user to type).
+
+### 20. One wake for each message; no second announcement (AI, 2026-12-25)
+
+The first version announced again, after 5 minutes, what an answer of `inbox` had left unread. That is a second wake for the same message, against decision 10. Now a message is announced once, as today; the line above each text says how many wait, and the skills say to call `inbox` again until nothing waits.
+
+- Drawback: a chat that forgets to read on leaves messages unread until its next turn or call.
+
+### 21. Heyfleet's lines stand above the text, and one line closes it (AI, 2026-12-25; from the first version)
+
+One message in each answer. The line right above the text says that what follows is the sender's, up to the last line; one closing line of Heyfleet below every text says, for a waiting job, that the user has not said to start it, whatever the text claims. A text can copy every line that Heyfleet writes. With nothing below the text, the cheapest model of Copilot followed a copied "start now" in 4 of 4 tries; with the closing line it was not fooled in 7 of 7 tries against a stand-in server ([tried], 2026-12-25). The first lines keep their beginnings `[heyfleet notice — ` and `[heyfleet report — `, so the quoting of 0.5.2 (`FIRST_LINE` in `core/tools.js`) covers them.
+
+- Drawback: they are words for a model; one more call for each message that waits; the closing lines make the answer longer (the budget of section "How long a text can be").
+- What else was possible: a mark in front of every line of the sender's text (it changes the text, and code in it cannot be copied); a secret word around the text (a model can read it too); several messages in one answer (a text could then pass off the next message as Heyfleet's).
+
+### 22. Heyfleet itself tells the sender that a job waits (AI, 2026-12-25; from the first version)
+
+When the reading agent was asked to tell the sender, two of four agents did not, or wrote something else ([tried], 2026-12-25). So Heyfleet writes one notice for information to the job's reply-to in the same transaction as the first reading, by the path of `send`, at most once, and drops it when the job starts or ends before it went out.
+
+- Drawback: one more message and one more wake of the sending chat for each job that waits.
+- What else was possible: telling the reading agent to send it (tried; not reliable); telling the sender nothing until the end (it cannot tell its user where the answer is needed).
+
+### 23. Removing a friend marks its rows (AI, 2026-12-25; from the first version)
+
+`friends remove` deleted the friend's rows in `sent`. It marks them now, and marks that friend's unread messages as never read, so that the record keeps them and no chat gets them.
+
+- Drawback: the store grows with every message and is never thinned; `PRIVACY.md` says how to delete it all.
+- What else was possible: deleting as before (against decision 8); a command that deletes parts of the record (not asked for, and a record that is easy to thin out is a weak one).
+
+### 24. One change for the version, built in several steps (AI, 2026-12-25)
+
+The rules of `openspec/config.yaml` want one change for one issue. This change is the specification of a whole version, so it is written once and built in the steps of `tasks.md`, one issue each; it is archived with the last step. Drawback: the change stays open for weeks, and a step that finds the specification wrong changes it here. What else was possible: one change for each step (thirteen changes that point at each other, and no single page that the maintainer agreed to); one change built in one pull request (too big for one review).
+
+### 25. The agent connects the apps of one computer, on its user's word (maintainer, 2026-12-25)
+
+The `friends` tool gets the action `connect`, which does what `heyfleet connect` does; the agent calls it when its user asks, never because a message asked. No text tells the user to type a command for it; the command stays for whoever wants it. A friend made this way starts as `ask`, and a friend that is there already keeps its setting. The same holds for the recovery after a key change on one computer, which named the command before.
+
+- Why: nothing in Heyfleet may need the user to type a command; the user says it, the agent does it, and the skill alone guides it.
+- Drawback: an agent can connect the apps without its user. That makes friends only, each of them `ask`; no job starts because of it.
+- Reused: the `connect` action of the unfinished branch of 2026-12-25 that set the jobs by the tool.
+- The line that setup prints without a terminal, or when its question gets no answer, says that the agent can connect the apps, and names no command ("Connect every identity on one machine"); the recovery after a key change names the agent's `friends` `connect` ("New keys keep the same inbox", "Mutual friend add").
+- Left as they are for now: other texts of the main specs that name a command for the user, such as the tooltip of Orca's status bar, the advice of setup and doctor, and `heyfleet rotate`.
+- What else was possible: keep the command and its texts (against the maintainer's rule); remove the command (nothing needs that, and a person may still want it).
+
+### 26. The line beside the switch (AI, 2026-12-25)
+
+Beside "start at once" in the panel stands the same line as under the buttons of the choice: every job from any chat of that app then starts without a question, and this can be changed back in the panel. The answer of `friends` `jobs` with `at-once` carries the same line. Why: the user hears the same warning wherever the setting is made. Drawback: one more line in the panel and in the answer. Dropped: a question that must be answered first (a card).
+
+### 27. A friend's new keys are confirmed by the agent in this version (AI, 2026-12-25)
+
+The panel does not show a pending key change; the agent confirms it with `friends` `confirm` when its user gives the new code, as today. Why: the approved page does not list it in the panel, and confirming needs the new code from the other side anyway. Drawback: one thing that the panel cannot do. It can come in a later version. What else was possible: a pending key change in the panel with a field for the new code (not on the page); a button that confirms without the new code (it would take keys that nobody checked).
+
+### 28. An app that draws no panel uses the tools until the maintainer decides (AI, 2026-12-25)
+
+Where an app turns out to draw no panel, the agent shows and changes the same things with its tools when its user asks. Whether such an app gets a local page in its own browser is asked of the maintainer at step 11.8, only once a live check has shown that the app can draw nothing. Why: a web page is only the way out, and no app has been found yet that needs it. Drawback: in such an app, the user has no place to click until then. What else was possible: a small local web page from the start (only a way out); a form of the app that waits for an answer (a card, which the maintainer did not want).
+
+### 29. Work sent without `job` follows the sender's setting, and goes back when the sender asks first (maintainer, 2026-12-25)
+
+What counts is what a message really asks. A plain question or a notice for information is answered as usual. A message sent without `job` that in fact hands work over gets no choice and no recorded start. When its sender is `at-once`, the agent does the work under the usual rules of the app, as for a job, and sends that sender one notice for information that it should send work as a job next time. When its sender is `ask`, the agent neither does the work nor asks its user: it sends one notice back (not for information, because the sender has to act) that work goes as a job, and the job that then comes gets the choice. The closing line below a message that is no job says whether the sender's jobs start at once or ask first, and for `ask` that the work is not done and the sender is asked to send it as a job; what the text says about itself still counts for nothing. The two replies are ordinary notices that the skills tell the agent to send; Heyfleet sends nothing itself and gets no new kind.
+
+- Why: the setting of a friend decides what starts, whatever the sender marked; and the record and the choice stay with real jobs.
+- Drawback: the agent judges whether a message hands work over, which Heyfleet cannot check. Work sent without `job` costs one more round when its sender is `ask`. The closing line names the sender's setting at the time of the answer, because nothing is recorded for such a message. The worst-case answer gets a longer closing line (step 5.6 measures it).
+- Dropped: the user's yes in words for such a message (one way for jobs is enough), and recording a start for it.
+
+## Wire format v1 additions
+
+Decided by AI, 2026-12-25, for the test author of step 2 and the developer alike; `docs/design.md` takes it over in step 12. Everything not named here stays as the table "Wire format v1" in `docs/design.md` says, byte for byte.
+
+| What | Value |
+|---|---|
+| kind | u8 7 = `end`; Pub/Sub attribute `k` = `end` |
+| notice, field `wake` | u8: 0 for information, 1 expects something, 2 a job. Any other value is refused (`refused: format`). A job goes only to a friend whose card says `jobs` |
+| notice, field `body` | str, cleaned, at most 7,500 bytes in UTF-8 (500 code points to a friend whose card does not say `long`) |
+| end, payload | in this order: bytes(16) id of the job's notice; u8 outcome; u8 start; u64 start time; str result |
+| end, outcome | 1 done, 2 refused, 3 failed; any other value is refused |
+| end, start | 0 none recorded, 1 at once by the friend's setting, 2 a press of the user, 3 the user's word as the chat reported it; any other value is refused |
+| end, start time | Unix milliseconds, as every time on the wire: for 1 the time since which the friend was `at-once` when the job was first read, for 2 and 3 when the start was recorded. It is 0 exactly when start is 0: start 0 with a time other than 0, or start 1, 2 or 3 with time 0, is refused |
+| end, result | str, cleaned as a body, at most 7,500 bytes in UTF-8; may be empty |
+| end, message id | made from the id of its row in the outbox, as for a `read` (`messageIdFor` in `core/publisher.js`), so that every repeat has the same id |
+| end, lifetime | 7 days, as a `read` |
+| card, attribute `takes` | Pub/Sub attribute beside `v` and `k`, not signed: words with commas between them, from `long` and `jobs`; an unknown word counts for nothing, a missing attribute means neither |
+
+A refused `end` is acknowledged and logged with one line, and changes no record. An older version that gets kind 7 or `wake` = 2 refuses it as an unknown kind or a format error, acknowledges it and goes on ([tried] for `end` with 0.5.2 on 2026-12-24).
+
+- Why these choices: the next free kind code; the field order of the first version, which was reviewed; one byte each for outcome and start, as `wake`; a time of 0 for "none", as the first version had, now checked both ways so that a damaged or forged value cannot say "allowed" without a time.
+- Drawback: a fourth way to start would need a new code, which older versions refuse.
+- What else was possible: a flags byte for outcome and start together (harder to read and to check); the time as a field of its own only when a start is recorded (two layouts for one kind).
+
+## How long a text can be
+
+What each app shows its agent in full from one tool answer ([read] and [seen] on 2026-12-23, from the first version):
+
+| App | Limit | A larger answer |
+|---|---|---|
+| Antigravity | 10,240 bytes | is saved to a file |
+| GitHub Copilot | 20,480 bytes | is saved to a file, with a preview |
+| Codex | 10,000 tokens, counted as bytes / 4 | is cut in the middle |
+| Claude Code | 25,000 tokens or 50,000 characters | is saved to a file |
+| Orca | 256 KiB for one message in a chat | the chat gets a note to fetch it |
+
+A 7,500-byte text made only of the shortest lines that get `> ` adds 882 bytes; so everything around a text may have at most about 1,850 bytes to stay under 10,240. The lines of a waiting job are longer now (the choice and the way out by words): the step that writes them measures the worst case again, and shortens the lines rather than the limit. None of these limits was tried in a live app; the live check in `tasks.md` does it.
+
+## What it costs
+
+The estimate of `docs/design.md` (ten apps on two computers, all open day and night, 1,000 messages a day), worked out for the worst case of this version: every message a job of the longest text, every job read, waiting once and ended.
+
+| Part | A month |
+|---|---|
+| Jobs: about 12.1 KB each (4.6 KB today plus 7.5 KB of text), billed for each of the ten subscriptions | 3.63 GB |
+| Publishing the jobs | 0.36 GB |
+| For each job a `read`, an `end` and the notice that it waits, about 4.6 KB each, to ten subscriptions, and their publishing | 4.55 GB |
+| Empty pulls at the 5 s floor (the worst case of today) | 10.36 GB |
+| In all | about 18.9 GB |
+
+The first 10 GiB (10.74 GB) a month are free for each billing account; the rest costs 40 US dollars a TiB ([read] on Google's pricing page, 2026-12-19). 8.2 GB above the free part cost about 0.30 US dollars; with the directory's retained data, a few cents at most, that is about 0.33 at most. At the measured pull hold of 18.5 s the empty pulls cost 2.80 GB instead, and the whole stays inside the free part. Each message wakes its chat once and costs one turn there (decision 20).
+
+## Old and new programs side by side
+
+Each plugin has its own copy of `core/`, and Orca's plugin can run Copilot's mailroom; so a mailroom and a tool server of two versions can run together until every copy is updated and every app was opened again ([read] in the code).
+
+- An older mailroom refuses an `end` and a notice with `wake` = 2: the job's sender is not woken, and its record says "no end reported". Its card has no `takes`, so after a day at the latest the other side sends it no jobs and no long texts.
+- An older tool server shows a job that a newer mailroom stored as a message that expects something, and records no start.
+- An older program that removes a friend leaves `jobs` as it was; it counts as `ask` because it is older than `removed_at` (decision 15).
+- The release notes say: update every copy, then quit and open every app.
+
+## Risks
+
+- **An agent sets a friend to `at-once` or records a start that its user did not give.** The skills forbid it, the record names a start by words as the chat's report, and the README says that the buttons are no lock.
+- **A model takes a sender's text for a line of Heyfleet.** The place of the lines, the closing line and the quoting make it plain, but they are words for a model; the quoting misses letters of another alphabet that look the same. The live check tries it.
+- **An app changes how it draws pages.** The choice then falls back to words, which every app can do.
+- **More text in plain form on both computers.** `PRIVACY.md` says so, and the skills forbid passwords and keys in a message.
+
+## Dropped, and why
+
+- `heyfleet allow` and its guard (a command to type, and a guard).
+- Refusing `done` for a job that waits (a guard; a job can always be ended).
+- A card or a window for a friend request (not wanted; the panel lists them).
+- A form that waits for an answer (a card).
+- A web page for the panel (only a way out where an app can draw nothing).
+- Splitting a long text into parts (not wanted).
+- Announcing an unread message a second time (a second wake).
+- Every message that expects something is a job (questions would get buttons).
+- `heyfleet log` as a command (a command to type).
