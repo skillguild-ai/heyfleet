@@ -123,10 +123,10 @@ export function listOpenJobs(store, { chat, fallback, now = Date.now(), limit = 
       `SELECT m.message_id, m.from_id, m.from_bot, m.from_address, m.read_at, m.created, m.start, m.start_at
        FROM messages m
        WHERE m.kind = 'notice' AND m.wake <> 0 AND m.state = 'read' AND m.ended IS NULL
-         AND COALESCE(m.read_at, m.created) >= :since
+         AND m.read_at IS NOT NULL AND m.read_at >= :since
          AND (:exclude IS NULL OR m.message_id <> :exclude)
          AND ${FOR_CHAT}
-       ORDER BY COALESCE(m.read_at, m.created) DESC, m.message_id DESC`,
+       ORDER BY m.read_at DESC, m.message_id DESC`,
     )
     .all({ chat, fallback: resolved, since, exclude });
   const jobs = rows.slice(0, limit).map((row) => ({
@@ -239,10 +239,7 @@ export function readInbox(store, { chat, fallback, now, clock = Date.now, id } =
     const resolved = currentFallback(fallback);
     const at = { chat, fallback: resolved, now };
     const row = id === undefined ? (currentRows(store, at)[0] ?? null) : byIdRow(store, { ...at, id });
-    if (!row) {
-      const { total: open } = listOpenJobs(store, { chat, fallback: resolved, now });
-      return { notice: null, left: [], open };
-    }
+    if (!row) return { notice: null, left: [] };
     const notice = noticeOf(row);
     const isJob = row.kind === 'notice' && row.wake !== 0;
     const wasUnread = row.state === 'unread';

@@ -10,7 +10,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { createInterface } from 'node:readline/promises';
 import { parseArgs } from 'node:util';
-import { HARNESSES, STORE_FILE, setup, doctor } from './setup.js';
+import { HARNESSES, STORE_FILE, readConfig, setup, doctor } from './setup.js';
 import { heyfleetDir, readIdentity } from './identity.js';
 import { idText } from './friends.js';
 import { inTransaction, openStore } from './store.js';
@@ -234,17 +234,20 @@ function undecidedPairs(pairs, options) {
   const apps = [...new Set(candidates.flat())];
   const info = new Map();
   for (const app of apps) {
+    const dir = heyfleetDir(app, { home: options.home });
     let identity;
     try {
-      identity = readIdentity(heyfleetDir(app, { home: options.home }));
+      identity = readIdentity(dir);
     } catch {
       continue;
     }
     if (!identity) continue;
+    const { config } = readConfig(dir);
     try {
       const id = idText(identity.id);
       const state = withStore(app, options, (store) => ({
         id,
+        address: `${config.person}/${config.machine}/${app}`,
         friends: new Set(store.db.prepare(`SELECT id FROM friends WHERE state = 'friend'`).all().map((r) => r.id)),
         allowed: new Set(listAllowed(store).map((e) => e.from)),
         decidedPeers: new Set(
@@ -269,7 +272,14 @@ function undecidedPairs(pairs, options) {
       if (ia.decidedPeers.has(ib.id) || ib.decidedPeers.has(ia.id)) return false;
       return true;
     })
-    .map(([a, b]) => ({ a, b, idA: info.get(a).id, idB: info.get(b).id }));
+    .map(([a, b]) => ({
+      a,
+      b,
+      idA: info.get(a).id,
+      idB: info.get(b).id,
+      addrA: info.get(a).address,
+      addrB: info.get(b).address,
+    }));
 }
 
 function connectAllowWarning(eligible) {
@@ -294,49 +304,66 @@ ${target}
   };
 }
 
-async function offerConnectAllow(pairs, options, { stdin, stdout, say }) {
+async function offerConnectAllow(pairs, options, { stdin, stdout, stderr, say }) {
   const eligible = undecidedPairs(pairs, options);
-  if (eligible.length === 0) return;
+  if (eligible.length === 0) return true;
   if (inAgentSession(options.env ?? process.env) || !stdin.isTTY || !stdout.isTTY) {
     say('to allow connected apps to start work without a question, run heyfleet allow or heyfleet connect in a terminal of your own');
-    return;
+    return true;
   }
   const { target, text } = connectAllowWarning(eligible);
   say(text);
   const answer = await terminalAnswer(stdin, stdout, ALLOW_QUESTION);
   if (answer === null) {
     say('nothing was allowed; run heyfleet allow later if you want an app to start work without a question');
-    return;
+    return true;
   }
-  if (answer.trim() === 'yes') {
-    for (const { a, b, idA, idB } of eligible) {
-      for (const [app, peerId] of [[a, idB], [b, idA]]) {
-        withStore(app, options, (store) =>
+  const yes = answer.trim() === 'yes';
+  const stored = [];
+  const notStored = [];
+  const errored = new Set();
+  for (const { a, b, idA, idB, addrA, addrB } of eligible) {
+    for (const [app, peerApp, peerId, peerAddr] of [[a, b, idB, addrB], [b, a, idA, addrA]]) {
+      try {
+        const wrote = withStore(app, options, (store) =>
           inTransaction(store, () => {
             const friend = store.db.prepare(`SELECT 1 FROM friends WHERE id = ? AND state = 'friend'`).get(peerId);
-            if (!friend) return;
-            if (store.getState(decidedKey(peerId)) !== null) return;
-            if (listAllowed(store).some((e) => e.from === peerId)) return;
+            if (!friend || store.getState(decidedKey(peerId)) !== null) return false;
+            if (!yes) {
+              store.setState(decidedKey(peerId), 'no');
+              return true;
+            }
+            if (listAllowed(store).some((e) => e.from === peerId)) return false;
             allow(store, { from: peerId, name: '' });
+            return true;
           }),
         );
+        if (wrote) stored.push({ app, peerApp });
+        else if (yes) notStored.push({ app, peerApp, peerAddr });
+      } catch (error) {
+        if (!errored.has(app)) {
+          errored.add(app);
+          stderr.write(`problem: ${error.message}\n`);
+        }
+        if (yes) notStored.push({ app, peerApp, peerAddr });
       }
     }
-    say(`allowed: ${target} may start work for each other without a question`);
-    return;
   }
-  for (const { a, b, idA, idB } of eligible) {
-    for (const [app, peerId] of [[a, idB], [b, idA]]) {
-      withStore(app, options, (store) =>
-        inTransaction(store, () => {
-          const friend = store.db.prepare(`SELECT 1 FROM friends WHERE id = ? AND state = 'friend'`).get(peerId);
-          if (!friend) return;
-          if (store.getState(decidedKey(peerId)) === null) store.setState(decidedKey(peerId), 'no');
-        }),
-      );
+  if (!yes) {
+    say('nothing was allowed; run heyfleet allow later if you want an app to start work without a question');
+  } else if (notStored.length === 0) {
+    say(`allowed: ${target} may start work for each other without a question`);
+  } else {
+    if (stored.length > 0) {
+      say(`allowed: ${stored.map(({ peerApp, app }) => `${APP_NAMES[peerApp]} -> ${APP_NAMES[app]}`).join(', ')} may start work without a question`);
+    } else {
+      say('nothing was allowed');
+    }
+    for (const { app, peerApp, peerAddr } of notStored) {
+      say(`not stored (${APP_NAMES[peerApp]} -> ${APP_NAMES[app]}): run ${giveCommand(peerAddr, app)}`);
     }
   }
-  say('nothing was allowed; run heyfleet allow later if you want an app to start work without a question');
+  return errored.size === 0;
 }
 
 async function runConnect(options, { stdin, stdout, stderr, say }) {
@@ -350,8 +377,8 @@ async function runConnect(options, { stdin, stdout, stderr, say }) {
     if (outcome === 'failed' || reason === 'unreadable') stderr.write(`problem: ${text}\n`);
     else if (text) say(text);
   }
-  await offerConnectAllow(pairs, options, { stdin, stdout, say });
-  return ok ? 0 : 1;
+  const allowOk = await offerConnectAllow(pairs, options, { stdin, stdout, stderr, say });
+  return ok && allowOk ? 0 : 1;
 }
 
 // ------------------------------------------------------------ allow
@@ -362,6 +389,10 @@ const receiverText = (app, name) =>
   `${name ? `the chats named ${name}` : 'every chat'} in ${APP_NAMES[app]} on this computer`;
 const receiverArg = (app, name) => (name ? `${app}/${name}` : app);
 // An address may begin with a hyphen: behind -- it is not read as an option.
+const giveCommand = (sender, app) =>
+  sender.startsWith('-')
+    ? `heyfleet allow --to ${app} -- ${sender}`
+    : `heyfleet allow ${sender} --to ${app}`;
 const takeBackCommand = (sender, app, name) =>
   sender.startsWith('-')
     ? `heyfleet allow --to ${receiverArg(app, name)} --remove -- ${sender}`
@@ -437,7 +468,10 @@ function listPermissions(options, say, problem) {
       code = problem(error.message);
     }
   }
-  if (count === 0 && code === 0) say('no permission is given');
+  if (count === 0 && code === 0) {
+    say('no permission is given');
+    say('to give one: heyfleet allow <person/machine/app> --to <app>[/<name>]');
+  }
   return code;
 }
 

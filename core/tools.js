@@ -537,7 +537,15 @@ export function createTools({
       if (!held || !job || routed !== chat) return { answer: refused('this chat has no job with that id') };
       if (job.wake === 0) return { answer: refused('that notice is for information and no job') };
       if (job.ended !== null) return { answer: refused(`this job already ended as ${job.ended} on ${localTime(job.ended_at)}`) };
-      const start = job.start ?? 'waits';
+      let start = job.start ?? 'waits';
+      let startAt = job.start_at ?? null;
+      if (job.state === 'unread') {
+        const since = allowedSince(store, { from: job.from_id, name: held.bot });
+        if (since !== null) {
+          start = 'advance';
+          startAt = since;
+        }
+      }
       const friend = store.db
         .prepare(`SELECT id FROM friends WHERE id = ? AND state = 'friend' AND (removed_at IS NULL OR removed_at < ?)`)
         .get(job.from_id, job.created);
@@ -547,7 +555,7 @@ export function createTools({
       if (!friend) {
         answer = 'Only the record here has it: its sender was removed as a friend, so nothing was sent.';
       } else if (takesJobs(store, friend.id)) {
-        const payload = { to: idFromText(friend.id).toString('hex'), notice: job.message_id, outcome, start, startAt: job.start_at ?? 0, result: result.text };
+        const payload = { to: idFromText(friend.id).toString('hex'), notice: job.message_id, outcome, start, startAt: startAt ?? 0, result: result.text };
         queued.requestId = enqueue(store, { kind: 'end', payload, now });
         answer = `Heyfleet tells ${job.from_address ?? 'its sender'} by itself and tries for up to 7 days, so there is nothing to send again.`;
         // A row from before chat names has no reply_to.
@@ -569,8 +577,8 @@ export function createTools({
       }
       markRead(store, [job.message_id], { now });
       store.db
-        .prepare('UPDATE messages SET ended = ?, ended_at = ?, result = ?, start = ? WHERE message_id = ?')
-        .run(outcome, now, result.text, start, job.message_id);
+        .prepare('UPDATE messages SET ended = ?, ended_at = ?, result = ?, start = ?, start_at = ? WHERE message_id = ?')
+        .run(outcome, now, result.text, start, startAt, job.message_id);
       return { ...queued, recorded, answer: { status: 'ended', text: recorded + answer } };
     });
     if (ended.requestId) kick(ended.requestId);
@@ -623,6 +631,7 @@ export function createTools({
         if (job.start === 'advance') return refused(`this job was already allowed in advance, on ${localTime(job.start_at)}`);
         if (job.start === 'yes') return refused(`a yes for this job was already recorded on ${localTime(job.start_at)}`);
         if (job.state === 'unread') {
+          if (harness !== 'orca') return refused('read this job first: call inbox with its id');
           if (allowedSince(store, { from: job.from_id, name: held.bot }) !== null) {
             return refused('this job was already allowed in advance');
           }

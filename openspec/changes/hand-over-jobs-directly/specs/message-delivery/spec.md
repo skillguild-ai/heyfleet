@@ -20,7 +20,7 @@ When a job is given to a chat for the first time, by `inbox` or as Orca mail, He
 
 Each later reading SHALL say what is recorded and SHALL NOT look the permission up again: that the job still waits for a yes, that a yes was reported and when, that it was allowed in advance, or how and when it ended. For a job that has ended, Heyfleet SHALL never say to start or to go on. A job that an older version marked as read, with no record, SHALL count as waiting for a yes. A later reading SHALL NOT ask for a second notice to the sender.
 
-`inbox` with `yes` set to the id of a job SHALL record, once, that the chat says its user said yes, with the time. It SHALL be refused, and change nothing, for a job that was allowed in advance, for one that has ended, for a notice for information, and for one that the routing does not pick for the calling chat.
+`inbox` with `yes` set to the id of a job SHALL record, once, that the chat says its user said yes, with the time. It SHALL be refused, and change nothing, for a job that was allowed in advance, for one that has ended, for a notice for information, and for one that the routing does not pick for the calling chat. Outside Orca, it SHALL also be refused for a job that has not been read yet, telling the chat to read the job first.
 
 #### Scenario: Allowed in advance
 
@@ -104,7 +104,7 @@ Each answer of `inbox` SHALL hold at most one message. Its first line SHALL be H
 
 When an answer leaves messages unread and the chat does not call `inbox` again, these messages SHALL be announced again in that chat, as new ones, 5 minutes after that answer. In Orca they SHALL NOT, because there each notice is a mail of its own.
 
-An answer with no message to give SHALL list the jobs that were read under the calling chat's name and have not ended, newest first, one line each: id, sender, when it was read, and whether it waits for a yes. It SHALL list at most 5, all read in the last 7 days. When a message is given, a line above the text SHALL say how many such jobs there are besides it, if any.
+An answer with no message to give SHALL list the jobs that were read under the calling chat's name and have not ended, newest first, one line each: id, sender, when it was read, and whether it waits for a yes. It SHALL list at most 5, all read in the last 7 days; rows marked read by an older version with no time of reading kept SHALL NOT be listed. When a message is given, a line above the text SHALL say how many such jobs there are besides it, if any.
 
 #### Scenario: A text at the limit in English
 
