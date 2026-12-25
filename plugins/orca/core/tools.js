@@ -842,7 +842,7 @@ export function createTools({
   function choiceOf(id) {
     const row = jobById(id);
     const none = (said, reason) => ({
-      choice: { id: String(id ?? ''), state: 'none', from: null, app: null, machine: null, text: null, start: null, startAt: null, ended: null, endedAt: null, said, line: AT_ONCE_LINE },
+      choice: { id: typeof id === 'string' ? id : '', state: 'none', from: null, app: null, machine: null, text: null, start: null, startAt: null, ended: null, endedAt: null, said, line: AT_ONCE_LINE },
       reason,
       row: null,
     });
@@ -877,13 +877,7 @@ export function createTools({
         row,
       };
     }
-    if (!fromFriend(row)) {
-      return {
-        choice: { ...base, state: 'none', start: null, said: 'Its sender is no longer a friend, so there is nothing to decide here.' },
-        reason: 'its sender is no longer a friend',
-        row: null,
-      };
-    }
+    if (!fromFriend(row)) return none('Its sender is no longer a friend, so there is nothing to decide here.', 'its sender is no longer a friend');
     return { choice: { ...base, state: 'waits', said: 'This job waits for your answer.' }, reason: null, row };
   }
 
@@ -896,7 +890,7 @@ export function createTools({
       status: 'ok',
       id: state.id,
       text:
-        `The choice of job ${state.id} is shown to your user below this call. Do not start the job now: wait for your user. ` +
+        `The choice of job ${state.id} is shown to your user below this call. Wait for your user's decision before you do anything for this job. ` +
         'A press records itself, and after Start Heyfleet tells you with a report. Your user may also answer in words.',
     };
   }
