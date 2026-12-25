@@ -11,9 +11,10 @@
 // chat"), "Friend states shown to the owner" (scenario "Somebody added this
 // side"). The panel is a later step and is not tested here.
 //
-// The new friend is `ask`: that setting comes with the step "Each friend's
-// jobs ask first or start at once", which is not built yet (friend entries
-// have no `jobs` field), so it is not tested here.
+// Since the step "Each friend's jobs ask first or start at once" (2026-12-25)
+// each friend entry carries `jobs` and its line ends ` — jobs: <setting>`;
+// every friend in this file is new, so `ask`. The setting itself is tested in
+// friend-jobs.test.js.
 //
 // Written by another author than the code, 2026-12-25, from the requirement
 // and the public interface of core/tools.js (createTools, `friends` `list` and
@@ -54,7 +55,7 @@ const A_OLD = { ...identity(0x5a), id: A.id };
 const came = (ms) => new Date(ms).toISOString().slice(0, 16).replace('T', ' ');
 const line = ({ address, account, received, code }) =>
   `${address ?? '(no card yet)'}${account ? ` — account ${account}` : ''} — came ${came(received)} — ${code}`;
-const friendLine = (address, who, account) => `${address} — friend — ${codeOf(who)} — account ${account}`;
+const friendLine = (address, who, account) => `${address} — friend — ${codeOf(who)} — account ${account} — jobs: ask`;
 
 // A's store and A's tools; the tools' clock is ctx.now (changeable).
 function home(t, { acquire = true, ...over } = {}) {
@@ -165,7 +166,7 @@ test('nothing kept: addedYou is empty and the text has no such heading', T, asyn
 
   befriendOn(ctx.store, A, C);
   const out = await list(ctx);
-  assert.deepEqual(out.friends, [{ address: 'owner/mac-c/orca', code: codeOf(C), state: 'friend', account: ACCOUNT_C }]);
+  assert.deepEqual(out.friends, [{ address: 'owner/mac-c/orca', code: codeOf(C), state: 'friend', account: ACCOUNT_C, jobs: 'ask' }]);
   assert.equal(out.text, friendLine('owner/mac-c/orca', C, ACCOUNT_C));
   assert.deepEqual(out.addedYou, []);
 });
@@ -178,7 +179,7 @@ test('text for one entry below a peer: the peers as they are, an empty line, the
   putCard(ctx.store, SAM);
   keep(ctx.store, SAM, { now: T0 + 5 * MINUTE });
   const out = await list(ctx);
-  assert.deepEqual(out.friends, [{ address: 'owner/mac-c/orca', code: codeOf(C), state: 'friend', account: ACCOUNT_C }], 'peers unchanged');
+  assert.deepEqual(out.friends, [{ address: 'owner/mac-c/orca', code: codeOf(C), state: 'friend', account: ACCOUNT_C, jobs: 'ask' }], 'peers unchanged');
   assert.equal(
     out.text,
     [
@@ -319,7 +320,7 @@ test('friends add with the code of a kept hello makes the two friends, and the p
   assert.equal(isFriend(ctx.store, SAM.id), true);
   assert.deepEqual(keptRows(ctx.store), [], 'the kept hello is used up');
   const out = await list(ctx);
-  assert.deepEqual(out.friends, [{ address: 'sam/macbook/codex', code: codeOf(SAM), state: 'friend', account: 'sam-codex@example.com' }]);
+  assert.deepEqual(out.friends, [{ address: 'sam/macbook/codex', code: codeOf(SAM), state: 'friend', account: 'sam-codex@example.com', jobs: 'ask' }]);
   assert.equal(out.text, friendLine('sam/macbook/codex', SAM, 'sam-codex@example.com'));
 });
 
