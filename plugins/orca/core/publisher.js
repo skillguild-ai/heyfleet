@@ -348,10 +348,20 @@ export function createPublisher({
     return mayBeOut(store, messageId) > 0 ? { status: 'unknown', reason: 'an earlier attempt may have reached Google' } : result;
   }
 
+  // Whether the job named by Heyfleet's waiting notice still waits for a yes
+  // (2026-12-25): once a yes is recorded or the job has ended, the notice is
+  // no longer true and must not go out.
+  function waitJobStillWaiting(jobId) {
+    const job = store.db.prepare('SELECT start, ended FROM messages WHERE message_id = ?').get(jobId);
+    return Boolean(job && job.ended === null && job.start !== 'yes' && job.start !== 'advance');
+  }
+
   async function notice(stillMine, requestId, payload) {
     const messageId = payload.messageId;
     const peerId = fromHex(payload.to);
     const to = idText(peerId);
+    const isWaitNotice = typeof payload.waitsFor === 'string' && payload.waitsFor !== '';
+    if (isWaitNotice && !waitJobStillWaiting(payload.waitsFor)) return { status: 'cancelled' };
     // v1: a row an older build wrote has no reply-to; none is inferred for it.
     const early = typeof payload.replyTo !== 'string'
       ? { status: 'not-sent', reason: 'no reply-to (written by an older build)' }
@@ -387,12 +397,22 @@ export function createPublisher({
         wake: payload.fyi !== true,
         body: payload.body,
       },
-      resolvePin: () => noticePin(to, payload),
+      resolvePin: () => {
+        if (isWaitNotice && !waitJobStillWaiting(payload.waitsFor)) return { refusal: { status: 'cancelled' } };
+        return noticePin(to, payload);
+      },
       track: payload,
     });
     if (raw.status === 'deferred') return DEFER;
+    if (isWaitNotice && raw.status === 'cancelled') return { status: 'cancelled' };
     const result = settled(messageId, raw);
     audit(stillMine, { messageId, kind: 'notice', to, token, result });
+    // Heyfleet's waiting notice has no caller to retry it, so it defers on
+    // transient failures until it publishes, expires, the friend is removed,
+    // or the job gets a yes or ends (2026-12-25).
+    if (isWaitNotice && (result.status === 'not-sent' || result.status === 'unknown') && !noticePin(to, payload).refusal) {
+      return DEFER;
+    }
     return { ...result, messageId };
   }
 

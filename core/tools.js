@@ -141,7 +141,7 @@ function jobLines(notice) {
         JOB_END,
       ];
     }
-    return [WAITS_FIRST, JOB_END];
+    return [notice.senderTold === false ? WAITS_LATER : WAITS_FIRST, JOB_END];
   }
   if (start === 'yes') {
     return [`Your user said yes to this job on ${localTime(notice.startAt)}, as a chat here reported. Go on with it.`, JOB_END];
@@ -265,7 +265,7 @@ function receiverAt(store, target, now) {
 }
 
 // Queues a notice in the caller's transaction, or says why its text is refused.
-function writeNotice(store, { address, friend, target, fromBot, replyTo, fyi, body, created, lifetime = MAX_LIFETIME_S }) {
+function writeNotice(store, { address, friend, target, fromBot, replyTo, fyi, body, created, lifetime = MAX_LIFETIME_S, waitsFor }) {
   // A version from before 2026-12-24 drops a longer text without a word.
   if ([...body].length > OLD_MAX_CODE_POINTS && !takesLong(store, friend.id)) {
     return {
@@ -291,10 +291,23 @@ function writeNotice(store, { address, friend, target, fromBot, replyTo, fyi, bo
     body,
     created,
     expires: created + lifetime * 1000,
+    ...(waitsFor ? { waitsFor } : {}),
   };
   const requestId = enqueue(store, { kind: 'notice', payload });
   if (!fyi) listSent(store, { requestId, payload, own: address });
   return { requestId, payload };
+}
+
+// Resolves the confirmed friend and target address for Heyfleet's waiting
+// notice, or null when the sender cannot be told (2026-12-25). Shared by inbox
+// and Orca's mail so both apply one rule.
+export function waitingNoticeTarget(store, { address, notice, held, now } = {}) {
+  if (!isPrefix(address) || !notice?.replyTo || !held || !isName(held.bot) || !isName(held.name)) return null;
+  const target = parseAddress(notice.replyTo);
+  if (!target) return null;
+  const { friend, refused } = receiverAt(store, target, now);
+  if (refused) return null;
+  return { friend, target };
 }
 
 // When a job gets its first reading and waits for a yes, Heyfleet itself
@@ -302,11 +315,9 @@ function writeNotice(store, { address, friend, target, fromBot, replyTo, fyi, bo
 // the same transaction as the reading, from the chat that read it (2026-12-25).
 // Skipped silently when the reply-to belongs to no friend or cannot be sent.
 export function tellSenderWaiting(store, { address, notice, held, now } = {}) {
-  if (!isPrefix(address) || !notice?.replyTo || !held || !isName(held.bot) || !isName(held.name)) return null;
-  const target = parseAddress(notice.replyTo);
-  if (!target) return null;
-  const { friend, refused } = receiverAt(store, target, now);
-  if (refused) return null;
+  const resolved = waitingNoticeTarget(store, { address, notice, held, now });
+  if (!resolved) return null;
+  const { friend, target } = resolved;
   const harness = address.split('/')[2];
   const app = APP_NAMES[harness] ?? harness;
   const body = `Your job ${notice.messageId} waits there for the user's yes. Your user can answer in ${app}, in the chat ${held.bot}/${held.name}.`;
@@ -319,6 +330,7 @@ export function tellSenderWaiting(store, { address, notice, held, now } = {}) {
     fyi: true,
     body,
     created: now,
+    waitsFor: notice.messageId,
   });
   return queued.refused ? null : queued.requestId;
 }
@@ -703,18 +715,20 @@ export function createTools({
       }
       const { notice, left, open, job } = readInbox(store, { chat, fallback: fb, clock, id });
       if (id !== undefined && !notice) return refused('this chat has no message with that id');
+      let senderTold;
       if (job?.firstRead && job.start === 'waits' && job.ended === null) {
-        tellSenderWaiting(store, { address, notice, held, now: job.readAt });
+        senderTold = tellSenderWaiting(store, { address, notice, held, now: job.readAt }) !== null;
       }
       // Not in Orca, where each notice is a mail of its own: a claim that stays
       // there means that the mail may have arrived, and it must not come twice.
       if (harness !== 'orca') noteLeft(store, { chat, left, now: clock() });
       onInboxRead?.(store, chat);
       if (notice) {
+        const wrapped = job ? { ...notice, ...job, ...(senderTold !== undefined ? { senderTold } : {}) } : notice;
         return {
           status: 'ok',
           notices: [notice],
-          text: wrapNotice(job ? { ...notice, ...job } : notice, held.bot, { left: left.length, open }),
+          text: wrapNotice(wrapped, held.bot, { left: left.length, open }),
         };
       }
       const { jobs, total } = listOpenJobs(store, { chat, fallback: fb, now: clock() });

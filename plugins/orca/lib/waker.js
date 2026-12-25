@@ -39,7 +39,7 @@ import { attemptCount, listUnread, markRead, recordAttempt } from '../core/notic
 import { allowedSince } from '../core/allow.js';
 import { chatIdentity, currentFallback } from '../core/chats.js';
 import { LEASE_LOST, leaseLostError } from '../core/lease.js';
-import { wrapNotice, tellSenderWaiting } from '../core/tools.js';
+import { wrapNotice, tellSenderWaiting, waitingNoticeTarget } from '../core/tools.js';
 import { isHomeKey, syncHomes } from './bots.js';
 
 export const CHANNEL = 'orca-mail';
@@ -54,7 +54,7 @@ function heldChats(db) {
 // lease.commit: routing (the fallback included), eligibility and the attempt
 // count are read again in that transaction, right before its own send. null
 // when none is due.
-function claimNext(db, chat, { at, fallback }) {
+function claimNext(db, chat, { at, fallback, address }) {
   const identity = chatIdentity(db, chat);
   if (!identity) return null;
   const due = listUnread(db, { chat, fallback: currentFallback(fallback), now: at });
@@ -67,7 +67,13 @@ function claimNext(db, chat, { at, fallback }) {
       let mailStart = null;
       if (isJob) {
         const since = allowedSince(db, { from: notice.from, name: identity.bot });
-        mailStart = since !== null ? { start: 'advance', startAt: since } : { start: 'waits', startAt: null };
+        if (since !== null) {
+          mailStart = { start: 'advance', startAt: since };
+        } else {
+          const senderTold =
+            address !== undefined ? waitingNoticeTarget(db, { address, notice, held: identity, now: at }) !== null : undefined;
+          mailStart = { start: 'waits', startAt: null, ...(senderTold !== undefined ? { senderTold } : {}) };
+        }
       }
       return { bot: identity.bot, chatName: identity.name, notice, mailStart };
     }
@@ -115,7 +121,7 @@ export async function wakeDue(store, { lease, generation = lease.generation, bot
       if (signal?.aborted) return done;
       let picked;
       try {
-        picked = round.commit((db) => claimNext(db, chat, { at: now ?? clock(), fallback }));
+        picked = round.commit((db) => claimNext(db, chat, { at: now ?? clock(), fallback, address }));
       } catch (error) {
         if (lost(error)) return done;
         throw error;
