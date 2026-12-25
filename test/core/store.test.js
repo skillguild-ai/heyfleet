@@ -614,7 +614,10 @@ test('openStore on a store of 0.3.0 adds the table sent and friends.reports_read
   raw.close();
   const store = openStore(file);
   s.onCleanup(() => store.close());
-  assert.deepEqual(columns(store.db, 'sent').sort(), ['due', 'message_id', 'request_id', 'state', 'tell_bot', 'tell_chat', 'to_id']);
+  // The seven columns of the record came on 2026-12-25 (record-stays.test.js).
+  assert.deepEqual(columns(store.db, 'sent').sort(), [
+    'due', 'ended', 'ended_at', 'message_id', 'read_at', 'removed', 'request_id', 'result', 'start', 'start_at', 'state', 'tell_bot', 'tell_chat', 'to_id',
+  ]);
   assert.ok(columns(store.db, 'friends').includes('reports_reading'));
   assert.equal(store.db.prepare('SELECT count(*) AS n FROM sent').get().n, 0, 'notices sent before are not listed');
   const after = allRows(store.db);
@@ -623,6 +626,13 @@ test('openStore on a store of 0.3.0 adds the table sent and friends.reports_read
   delete after.friends[0].reports_reading;
   // 2026-12-22: outbox may get columns of its own; what 0.3.0 wrote stays.
   after.outbox = after.outbox.map((row, i) => Object.fromEntries(Object.keys(before.outbox[i] ?? row).map((key) => [key, row[key]])));
+  // 2026-12-25: messages gets the columns of the record, empty for a row from before.
+  for (const row of after.messages) {
+    for (const key of ['read_at', 'start', 'start_at', 'ended', 'ended_at', 'result', 'removed']) {
+      assert.equal(row[key], null, `${row.message_id}: ${key}`);
+      delete row[key];
+    }
+  }
   assert.deepEqual(after, before);
 });
 

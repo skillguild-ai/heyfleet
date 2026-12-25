@@ -108,9 +108,10 @@ test('decodeSigned refuses a wrong magic', () => {
   }
 });
 
-test('decodeSigned refuses an unknown kind byte (0, 7, 255)', () => {
+// 7 is the kind end since 2026-12-25 (end-wire.test.js); 8 is the first unknown one.
+test('decodeSigned refuses an unknown kind byte (0, 8, 255)', () => {
   const m = msg('notice');
-  for (const k of [0, 7, 255]) {
+  for (const k of [0, 8, 255]) {
     assert.throws(() => decodeSigned(withField(m, 'kind', u8(k))), FORMAT, `kind ${k}`);
   }
 });
@@ -220,10 +221,11 @@ test('decodeSigned refuses rotate signatures of the wrong length (64, 3309)', ()
   }
 });
 
-test('decodeSigned refuses a wake byte other than 0 or 1', () => {
+// 2 is a job since 2026-12-25 (end-wire.test.js, "A job on the wire").
+test('decodeSigned refuses a wake byte other than 0, 1 or 2', () => {
   const m = msg('notice');
   // wake is inner field 4, after to chat and reply-to
-  for (const w of [2, 0x10, 255]) {
+  for (const w of [3, 0x10, 255]) {
     assert.throws(() => decodeSigned(withPayloadField(m, 4, u8(w))), FORMAT, `wake ${w}`);
   }
   // 0 and 1 both decode
@@ -823,7 +825,8 @@ test('the read payload is one field, the 16-byte id of the notice (written out b
 
 test('KINDS gives read the byte 6 and leaves the others as they were; a report of heyfleet itself has none', async () => {
   const { KINDS: table } = await import('../../core/wire.js');
-  assert.deepEqual({ ...table }, { card: 1, hello: 2, accept: 3, rotate: 4, notice: 5, read: 6 });
+  // end, the seventh kind, came on 2026-12-25 (end-wire.test.js).
+  assert.deepEqual({ ...table }, { card: 1, hello: 2, accept: 3, rotate: 4, notice: 5, read: 6, end: 7 });
   assert.throws(() => encodeSigned({ ...msg('read'), kind: 'report' }), FORMAT);
 });
 
