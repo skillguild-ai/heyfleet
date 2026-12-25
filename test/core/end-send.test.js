@@ -343,6 +343,26 @@ test('to a side that takes long texts and no end, the word of the outcome counts
   assert.equal(jobRecord(w, id).result.length, most);
 });
 
+// 2026-12-24: a text has at most 7,500 bytes in UTF-8. What counts is the whole
+// notice, so a number for the result alone would look as if it fits.
+for (const [what, outcome, most, tooLong, size] of [
+  ['done, in letters', 'done', 'x'.repeat(7494), 'x'.repeat(7495), '7,501'],
+  ['refused, in letters', 'refused', 'x'.repeat(7491), 'x'.repeat(7492), '7,501'],
+  ['done, in Chinese', 'done', '字'.repeat(2498), '字'.repeat(2499), '7,503'],
+]) {
+  test(`too long only with the word of the outcome (${what}): the refusal names the bytes of the whole notice, ${size}`, T, async (t) => {
+    const { w, id } = await done(t, { takes: LONG });
+    const { text } = await refusedAndUnchanged(w, { ends: id, outcome, body: tooLong });
+    assert.match(text, /too long/);
+    assert.match(text, new RegExp(`(?<![\\d,])${size}(?![\\d,])`));
+    assert.equal((await end(w, { ends: id, outcome, body: most })).status, 'published');
+    const [{ payload }] = noticeRows(w.store);
+    assert.equal(payload.body, `${outcome}: ${most}`);
+    assert.equal(Buffer.byteLength(payload.body), 7500, 'the last one that fits');
+    assert.equal(jobRecord(w, id).result, most);
+  });
+}
+
 test('a report of Heyfleet is no job: the chat that got it cannot end it, unread or read', T, async (t) => {
   const w = await world(t);
   const { messageId } = await w.send();

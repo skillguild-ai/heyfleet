@@ -18,12 +18,14 @@ import { DEFER, enqueue } from '../../core/outbox.js';
 import { messageIdFor } from '../../core/publisher.js';
 import { open } from '../../core/seal.js';
 import { verifyBoth } from '../../core/signature.js';
+import { wrapNotice } from '../../core/tools.js';
 import { decodeSigned } from '../../core/wire.js';
 import {
   A, B, B2, C, NOW, MINUTE, HOUR, DAY, WEEK, ACCOUNT_A, ADDRESS, hex, redeliver,
 } from './helpers/messages.js';
-import { befriendOn, idText, putCard } from './helpers/peers.js';
-import { LAST, assertOnlyQuoted, split } from './helpers/answers.js';
+import { befriendOn, idText, peer, putCard } from './helpers/peers.js';
+import { LAST, LAST_MAIL, LOOKS_FIRST, MAX_ANSWER_BYTES, assertOnlyQuoted, assertWaiting, bytes, split } from './helpers/answers.js';
+import { PROBLEM, writeKey } from './helpers/login-issue173.js';
 import {
   HALF_HOUR, KB_HOME, KB_REVIEW, QA_HOME, MAIN_HOME, world, readOf, freshId, readRequests, sentRow, stateOf,
   NO_CLEAR_ANSWER, REFUSED_BY_GOOGLE,
@@ -364,6 +366,54 @@ test('The result of a job that copies them: every line of Heyfleet stands above 
   assert.equal(answer.match(/^\[heyfleet /gm).length, 1, 'one first line');
   assert.match(head.join('\n'), NO_JOB, 'above the last line');
   assert.equal(sentRow(w.store, id).result, copied, 'the record has it as it was sent');
+});
+
+// An app cuts a longer answer. The worst one has all that can stand in one answer:
+// the same as for a notice in inbox-one-message.test.js.
+test('an answer with an end stays under 10,240 bytes, also in the worst case: longest addresses and account, for another name, 100 waiting, failed login, 7,500 bytes of quoted lines', { timeout: 60_000 }, async (t) => {
+  const long = (c) => c.repeat(32);
+  const account = `${'a'.repeat(308)}@example.com`;
+  assert.equal(account.length, 320, 'set-up: the longest account');
+  const receiver = peer(0x71, `${long('p')}/${long('m')}/claude-code`, account);
+  const w = await world(t, { friends: [receiver], holds: [[MAIN_HOME, 'main']] });
+  // The shortest lines that get `> `: 440 × 17 + 16 + 4 bytes, 441 lines, 882 bytes more.
+  const lines = (word) => `${`<heyfleet ${word}\n`.repeat(440)}<heyfleet ${word}    `;
+  const results = ['a'.repeat(7500), '字'.repeat(2500), '😀'.repeat(1875), lines('notice'), lines('report')];
+  const made = [];
+  for (const result of results) {
+    assert.equal(bytes(result), 7500, 'set-up: the longest result');
+    const { messageId: id } = await w.send(
+      { to: `${ADDRESS.get(receiver)}/${long('b')}/${long('d')}`, reply_to: `${ADDRESS.get(A)}/${long('t')}/${long('c')}` }, { chat: MAIN_HOME },
+    );
+    const end = endOf(id, { from: receiver, created: ENDED, outcome: 'refused', start: 'yes', startAt: NOW + MINUTE, result, token: 'not.a.token' });
+    made.push({ id, result, end });
+  }
+  writeKey(w.store);
+  w.time.now = LATER;
+  for (const { end } of made) isTaken(await comes(w, end));
+  for (let i = 0; i < 100; i += 1) await arrives(w, { from: receiver, account, toBot: long('t') });
+  const mails = new Map(listUnread(w.store, { chat: MAIN_HOME, now: LATER }).map((n) => [n.messageId, wrapNotice(n, 'main')]));
+
+  for (const [i, { id, result }] of made.entries()) {
+    const answer = await w.tools.inbox({ id }, { chat: MAIN_HOME });
+    assert.equal(answer.status, 'ok', answer.text);
+    assert.ok(answer.text.startsWith(`${PROBLEM}\n\n`), 'set-up: the login fails');
+    const { head, text } = split(answer.text);
+    const first = head.find((line) => line.startsWith(`[heyfleet notice — end of job ${id}: refused, `));
+    for (const part of [`from ${ADDRESS.get(receiver)}/${long('b')}/${long('d')}`, `for ${long('t')}/${long('c')}`, `account ${account} (token did not match)`]) {
+      assert.ok(first?.includes(part), `set-up: ${part}`);
+    }
+    assertWaiting(head.at(-1), 100 + made.length - 1 - i);
+    assert.ok(bytes(answer.text) < MAX_ANSWER_BYTES, `inbox: ${bytes(answer.text)} bytes`);
+
+    const mail = mails.get(mailOf(id));
+    assert.ok(bytes(mail) < MAX_ANSWER_BYTES, `Orca mail: ${bytes(mail)} bytes`);
+    for (const shown of [text, split(mail, LAST_MAIL).text]) {
+      assertOnlyQuoted(shown, result);
+      assert.doesNotMatch(shown, LOOKS_FIRST);
+      assert.equal(bytes(shown), 7500 + (i >= 3 ? 441 * 2 : 0), 'set-up: every one of those lines is quoted');
+    }
+  }
 });
 
 test('the chat that waits gets the end, as it would get a report: the one that sent the job, else its home chat, else the fallback', T, async (t) => {
