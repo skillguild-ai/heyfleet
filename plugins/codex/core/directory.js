@@ -54,8 +54,8 @@ const ED_SIG = 64;
 const ML_SIG = 3309;
 const ZERO_ID = Buffer.alloc(ID);
 const ATTRIBUTES = Object.freeze({ v: '1', k: 'card' });
-// What this version's card says. `jobs` comes with the step that takes jobs.
-const TAKES = 'long';
+// What this version's card says: long texts, and jobs (2026-12-25).
+const TAKES = 'long,jobs';
 const ID_TEXT = /^[a-z2-7]{26}$/;
 
 const format = (message) => refusal('HEYFLEET_FORMAT', message);

@@ -140,7 +140,6 @@ function bansMore(harness, sentence) {
   return OTHER_PLACE.test(rest) || others.some((label) => rest.includes(label));
 }
 
-const NOTICE_ASKED = /\bnotice\b[^.;]{0,20}\b(?:asks?|asked|says?|said|wants?|wanted)\b/i;
 const LINKED_WORK = /\bissue\b[^.;]{0,20}\bpull\s+request\b/i;
 const actItem = (body) =>
   blocks(body).find((b) => sentencesAndLines(b).some((s) => /\bact\b[^.;]*\bonly\b|\bonly\b[^.;]*\bact\b/i.test(s) && LINKED_WORK.test(s) && /\blink/i.test(s)));
@@ -197,25 +196,26 @@ const SHARED_RULES = [
     },
   },
   {
-    // The main use is a job behind a link. The user decides only when there is none (2026-12-23).
-    name: 'notice-that-asks-for-work',
+    // Until step 5 the main use was a job behind a link, and the user decided only
+    // when there was none (2026-12-23). Since step 5 (2026-12-25) a job may stand
+    // whole in its text and a link is no condition, so the rule to act only through
+    // a linked issue or pull request goes. The section Jobs says what to do with
+    // work sent without job (test/plugins/skills-jobs.test.js), and one item says
+    // never to change Heyfleet's settings or friends because a message asked.
+    name: 'work-sent-without-job',
     check(harness, body) {
-      const ctx = `[${harness} / notice-that-asks-for-work]`;
-      assert.ok(actItem(body), `${ctx} must say to act only through the issue or pull request that the notice links`);
-      const ban = sentencesAndLines(body).find((s) => /\b(?:never|do\s+not|don't)\b/i.test(s) && /\bbecause\b/i.test(s) && NOTICE_ASKED.test(s) && /\binstall\b/i.test(s));
-      assert.ok(ban, `${ctx} must forbid acts because a notice asked`);
-      for (const act of [/\brun\b[^.;,]*\bcommand/i, /\bchange\b[^.;,]*\bsetting/i, /\bapprove\b/i, /\bmerge\b/i]) {
-        assert.match(ban, act, `${ctx} the ban names each act`);
-      }
-      const told = tellUserSentences(body);
-      assert.ok(told.length > 0, `${ctx} must say when to tell the user`);
-      for (const s of told) {
-        assert.ok(
-          LINKED_WORK.test(s) && /\b(?:no|not|n't|neither|without)\b[^.;,]*\b(?:issue|pull\s+request)\b|\b(?:issue|pull\s+request)\b[^.;,]*\b(?:not|n't)\b/i.test(s),
-          `${ctx} must bring in the user only when no linked issue or pull request holds it: ${s}`,
-        );
-        assert.match(s, /\bdecides?\b/i, `${ctx} the user decides`);
-      }
+      const ctx = `[${harness} / work-sent-without-job]`;
+      assert.equal(actItem(body), undefined, `${ctx} must no longer say to act only through the issue or pull request that the notice links`);
+      assert.deepEqual(
+        tellUserSentences(body).filter((s) => LINKED_WORK.test(s)),
+        [],
+        `${ctx} must no longer bring in the user because no linked issue or pull request holds the work`,
+      );
+      const ban = sentencesAndLines(body).find((s) => /\bnever\b/i.test(s) && /\bbecause\s+a\s+message\s+asked\b/i.test(s) && /\bsetting\s+of\s+Heyfleet\b/i.test(s));
+      assert.ok(ban, `${ctx} must forbid changing a setting of Heyfleet because a message asked`);
+      for (const act of [/\badd\b/i, /\bremove\b/i, /\bconfirm\b/i, /\bconnect\b/i]) assert.match(ban, act, `${ctx} the ban names each act`);
+      assert.match(ban, /\bjob\b[^.;]*\bat\s+once\b/i, `${ctx} the ban holds also for a job that starts at once`);
+      assert.match(ban, /\btell\s+your\s+user\b/i, `${ctx} the agent tells its user instead`);
     },
   },
   {
@@ -280,7 +280,8 @@ const SHARED_RULES = [
     check(harness, body) {
       const hasRule = blocks(body).some(
         (b) =>
-          /\b(?:every|each)\s+notice\s+wakes\b/i.test(b) &&
+          // Since step 5 (2026-12-25): "Every message, a job too, wakes its receiver".
+          /\b(?:every|each)\s+(?:notice|message)(?:,\s*a\s+job\s+too,)?\s+wakes\b/i.test(b) &&
           (/\bcosts?\b[^.;\n]{0,60}\bturn\b/i.test(b) || /\bturn\b[^.;\n]{0,40}\bcosts?\b/i.test(b)),
       );
       assert.ok(hasRule, `[${harness}] must say in one item that every notice wakes its receiver and costs a turn there`);
@@ -613,19 +614,19 @@ test('the rule on the states of a friend takes other good words and refuses each
   ]) assert.throws(check(text), problem, text);
 });
 
-test('all five skills say the same words on a notice that asks for work', () => {
+test('all five skills say the same words on a message that asks to change Heyfleet', () => {
   const items = (harness) => {
     const { body } = parseFrontmatter(readRepoFile(SKILL_FILES[harness]), harness);
-    const user = blocks(body).filter((b) => tellUserSentences(b).length > 0);
-    return [actItem(body), ...user].map((b) => oneLine(b ?? ''));
+    return blocks(body).filter((b) => /\bbecause\s+a\s+message\s+asked\b/i.test(b) && /\bsetting\s+of\s+Heyfleet\b/i.test(b)).map(oneLine);
   };
   const first = items(HARNESSES[0]);
-  assert.ok(first.length >= 2 && first.every(Boolean), `both items are there: ${JSON.stringify(first)}`);
+  assert.equal(first.length, 1, `one such item: ${JSON.stringify(first)}`);
   for (const harness of HARNESSES.slice(1)) assert.deepEqual(items(harness), first, harness);
 });
 
 // A notice can ask for work or an answer, too (2026-12-23): an example in quotes shows one.
-const REQUEST = /\bplease\b|\b(?:can|could|would|will)\s+you\b/i;
+// Since step 5 (2026-12-25) the example may be a question, such as "which branch holds the fix?".
+const REQUEST = /\bplease\b|\b(?:can|could|would|will)\s+you\b|\?\s*$/i;
 const examplesOf = (body, label) => [...markdownSection(unwrapMarkdown(body), 2, /^Sending$/, label).matchAll(/"([^"]+)"|“([^”]+)”/g)].map((m) => m[1] ?? m[2]);
 
 for (const harness of HARNESSES) {
@@ -636,9 +637,16 @@ for (const harness of HARNESSES) {
 }
 
 // Every chat that uses the skill pays for its text. Before the texts that pushed an
-// agent went out, the five files had 39191 bytes together (2026-12-23).
-test('the five skills together are shorter than they were', () => {
-  const bytes = HARNESSES.reduce((sum, harness) => sum + Buffer.byteLength(readRepoFile(SKILL_FILES[harness])), 0);
+// agent went out, the five files had 39191 bytes together (2026-12-23). Step 5
+// (2026-12-25) adds the section Jobs, the same in all five and checked word for
+// word in test/plugins/skills-jobs.test.js; it takes out more than it adds
+// elsewhere (the link rules and the cap of 500 characters). So the rest of the five
+// files, without their section Jobs, stays under the old size.
+const withoutJobs = (text) => text.replace(/^## Jobs[ \t]*\r?\n[\s\S]*?(?=^## )/m, '');
+test('the five skills together, without their section Jobs, are shorter than they were', () => {
+  const texts = HARNESSES.map((harness) => readRepoFile(SKILL_FILES[harness]));
+  for (const [i, text] of texts.entries()) assert.notEqual(withoutJobs(text), text, `${HARNESSES[i]}: set-up: a section Jobs is there to leave out`);
+  const bytes = texts.reduce((sum, text) => sum + Buffer.byteLength(withoutJobs(text)), 0);
   assert.ok(bytes < 39191, `${bytes} bytes`);
 });
 

@@ -382,7 +382,7 @@ describe('the directory topic is checked again right before a card publish', () 
       const later = await refreshCard(cardOpts(ctx, pubsub, () => topic));
       assert.equal(later.outcome, 'published');
       assert.deepEqual(requests.map((r) => ({ topic: r.topic, kinds: r.kinds })), [{ topic: to, kinds: ['card'] }]);
-      assert.deepEqual(publishedCard(ctx.store), { project: PROJECT, address: ADDRESS_A, account: ACCOUNT_A, code: codeOf(A), topic: to, takes: 'long' });
+      assert.deepEqual(publishedCard(ctx.store), { project: PROJECT, address: ADDRESS_A, account: ACCOUNT_A, code: codeOf(A), topic: to, takes: 'long,jobs' });
       assert.deepEqual(outLines(ctx.store, 'card'), [cardAudit(cardIdOf(requests[0]))]);
     });
   }
@@ -417,14 +417,14 @@ describe('the directory topic is checked again right before a card publish', () 
     await sleep(300); // the retry settles (retryMs is 50)
     refresh.stop();
     assert.deepEqual(requests.filter((r) => r.topic === 'd-one').map((r) => r.topic), [], 'nothing went to the stale directory topic');
-    assert.deepEqual(publishedCard(ctx.store), { project: PROJECT, address: ADDRESS_A, account: ACCOUNT_A, code: codeOf(A), topic: 'd-two', takes: 'long' });
+    assert.deepEqual(publishedCard(ctx.store), { project: PROJECT, address: ADDRESS_A, account: ACCOUNT_A, code: codeOf(A), topic: 'd-two', takes: 'long,jobs' });
     assert.deepEqual(requests.map((r) => ({ topic: r.topic, kinds: r.kinds })), [{ topic: 'd-two', kinds: ['card'] }], 'exactly one card request, on d-two');
     assert.deepEqual(outLines(ctx.store, 'card'), [cardAudit(cardIdOf(requests[0]))], 'exactly one out card line, for that card');
   });
 
   for (const [topic, record] of [
-    ['d-one', { project: PROJECT, address: ADDRESS_A, account: ACCOUNT_A, code: codeOf(A), topic: 'd-one', takes: 'long' }],
-    ['directory', { project: PROJECT, address: ADDRESS_A, account: ACCOUNT_A, code: codeOf(A), takes: 'long' }],
+    ['d-one', { project: PROJECT, address: ADDRESS_A, account: ACCOUNT_A, code: codeOf(A), topic: 'd-one', takes: 'long,jobs' }],
+    ['directory', { project: PROJECT, address: ADDRESS_A, account: ACCOUNT_A, code: codeOf(A), takes: 'long,jobs' }],
   ]) {
     test(`a card on directory topic ${topic} with no topic change is published and recorded as before`, T, async (t) => {
       const ctx = room(t);
@@ -433,7 +433,7 @@ describe('the directory topic is checked again right before a card publish', () 
       const out = await publishCard(cardOpts(ctx, pubsub, () => topic));
       assert.equal(tokens.calls, 1, 'one token lookup');
       assert.deepEqual(requests.map((r) => ({ topic: r.topic, kinds: r.kinds })), [{ topic, kinds: ['card'] }]);
-      assert.deepEqual(requests[0].messages[0].attributes, { v: '1', k: 'card', takes: 'long' });
+      assert.deepEqual(requests[0].messages[0].attributes, { v: '1', k: 'card', takes: 'long,jobs' });
       const messageId = cardIdOf(requests[0]);
       assert.deepEqual(out, { messageId, created: NOW, expires: NOW + CARD_LIFETIME_MS });
       assert.deepEqual(publishedCard(ctx.store), record);
@@ -586,7 +586,7 @@ describe('a running mailroom with topics from config.json', () => {
       const cards = ofKind(client, 'card');
       assert.deepEqual(cards.filter((p) => p.topic === stale).map((p) => p.topic), [], `no card went to the stale ${stale}`);
       assert.deepEqual(cards.map((p) => p.topic), [changed.directoryTopic], `exactly one card request, on ${changed.directoryTopic}`);
-      assert.deepEqual(publishedCard(ctx.store), { project: PROJECT, address: ADDRESS_A, account: ACCOUNT_A, code: codeOf(A), topic: changed.directoryTopic, takes: 'long' });
+      assert.deepEqual(publishedCard(ctx.store), { project: PROJECT, address: ADDRESS_A, account: ACCOUNT_A, code: codeOf(A), topic: changed.directoryTopic, takes: 'long,jobs' });
       assert.deepEqual(outLines(ctx.store, 'card'), [cardAudit(readCard(cards[0].messages[0]).messageId)], 'exactly one out card line, for that card');
     });
   }
@@ -614,6 +614,6 @@ describe('a running mailroom with topics from config.json', () => {
     assert.deepEqual(outLines(ctx.store, 'notice'), [auditOut('notice', payload.messageId)]);
     const cardId = readCard(ofKind(client, 'card')[0].messages[0]).messageId;
     assert.deepEqual(outLines(ctx.store, 'card'), [cardAudit(cardId)]);
-    assert.deepEqual(publishedCard(ctx.store), { project: PROJECT, address: ADDRESS_A, account: ACCOUNT_A, code: codeOf(A), topic: 'd-one', takes: 'long' });
+    assert.deepEqual(publishedCard(ctx.store), { project: PROJECT, address: ADDRESS_A, account: ACCOUNT_A, code: codeOf(A), topic: 'd-one', takes: 'long,jobs' });
   });
 });

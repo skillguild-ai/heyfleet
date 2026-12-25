@@ -142,6 +142,9 @@ export async function startOrcaMailroom({
     everyMs: wakeEveryMs,
     fallback,
     gone: watch.gone,
+    // For the notice that a job waits (2026-12-25).
+    address: `${config.person}/${config.machine}/${HARNESS}`,
+    kick: () => mailroom.kick(),
     log,
     onError: mailroomOptions.onError ?? problemLines({ ...lines, what: 'waking chats failed' }),
   });

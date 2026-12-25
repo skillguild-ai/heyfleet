@@ -35,10 +35,10 @@
 // The mailroom waits for that promise before it gives up the lease, so the
 // round writes only while the lease is its own.
 
-import { attemptCount, listUnread, markRead, recordAttempt } from '../core/notices.js';
+import { attemptCount, firstStart, listUnread, markRead, recordAttempt } from '../core/notices.js';
 import { chatIdentity, currentFallback } from '../core/chats.js';
 import { LEASE_LOST, leaseLostError } from '../core/lease.js';
-import { wrapNotice } from '../core/tools.js';
+import { queueWaitNotice, withSenderJobs, wrapNotice } from '../core/tools.js';
 import { isHomeKey, syncHomes } from './bots.js';
 
 export const CHANNEL = 'orca-mail';
@@ -52,8 +52,11 @@ function heldChats(db) {
 // The next due notice for one chat, claimed and counted, inside
 // lease.commit: routing (the fallback included), eligibility and the attempt
 // count are read again in that transaction, right before its own send. null
-// when none is due.
-function claimNext(db, chat, { at, fallback }) {
+// when none is due. A job's mail says what its first reading records, by the
+// sender's setting now: that start goes into the record once Orca took the
+// mail (2026-12-25). Whether Heyfleet can tell the sender that a job waits is
+// tried here and rolled back, so that the mail says only what holds.
+function claimNext(db, chat, { at, fallback, address }) {
   const identity = chatIdentity(db, chat);
   if (!identity) return null;
   const due = listUnread(db, { chat, fallback: currentFallback(fallback), now: at });
@@ -61,9 +64,26 @@ function claimNext(db, chat, { at, fallback }) {
   for (const notice of due) {
     if (attemptCount(db, { messageId: notice.messageId, chat, channel: CHANNEL }) !== 0) continue;
     recordAttempt(db, { messageId: notice.messageId, chat, channel: CHANNEL });
-    if (Number(reserve.run(notice.messageId, chat).changes) > 0) return { bot: identity.bot, notice };
+    if (Number(reserve.run(notice.messageId, chat).changes) > 0) {
+      if (!notice.job) return { bot: identity.bot, chatName: identity.name, notice: withSenderJobs(db, notice) };
+      const first = firstStart(db, notice.from);
+      const mail = { ...notice, firstRead: true, ...first, readAt: at };
+      if (first.start === null) mail.senderTold = canTellSender(db, { address, notice, held: identity, now: at });
+      return { bot: identity.bot, chatName: identity.name, notice: mail };
+    }
   }
   return null;
+}
+
+// Whether the notice that a job waits could be written now; nothing stays.
+function canTellSender(db, args) {
+  db.db.exec('SAVEPOINT tell_sender');
+  try {
+    return queueWaitNotice(db, args) !== null;
+  } finally {
+    db.db.exec('ROLLBACK TO tell_sender');
+    db.db.exec('RELEASE tell_sender');
+  }
 }
 
 const dropChat = (db, chat) => db.db.prepare('DELETE FROM chats WHERE chat_id = ?').run(chat);
@@ -90,7 +110,7 @@ function roundLease(lease, generation) {
 // Every write runs in the round's commit, so after a takeover this round
 // writes nothing more and stops. generation is the round's own; startWaker
 // gives the one its round started under.
-export async function wakeDue(store, { lease, generation = lease.generation, bots, deliver, chatGone, fallback, now, clock = Date.now, log = defaultLog, signal } = {}) {
+export async function wakeDue(store, { lease, generation = lease.generation, bots, deliver, chatGone, fallback, address, kick, now, clock = Date.now, log = defaultLog, signal } = {}) {
   const round = roundLease(lease, generation);
   const done = [];
   if (signal?.aborted) return done;
@@ -106,13 +126,13 @@ export async function wakeDue(store, { lease, generation = lease.generation, bot
       if (signal?.aborted) return done;
       let picked;
       try {
-        picked = round.commit((db) => claimNext(db, chat, { at: now ?? clock(), fallback }));
+        picked = round.commit((db) => claimNext(db, chat, { at: now ?? clock(), fallback, address }));
       } catch (error) {
         if (lost(error)) return done;
         throw error;
       }
       if (!picked) break;
-      const { bot, notice } = picked;
+      const { bot, chatName, notice } = picked;
       const target = bots?.get?.(bot) ?? null;
       let result = { outcome: 'failed' };
       if (target) {
@@ -143,11 +163,22 @@ export async function wakeDue(store, { lease, generation = lease.generation, bot
           // no answer: the chat keeps its name
         }
       }
+      let waitRequest = null;
       try {
         // Asked before any write, for every outcome: a commit that waits on
         // another writer can fail as busy before it sees the loss.
         if (!round.held()) throw leaseLostError();
-        if (outcome === 'delivered') round.commit(() => markRead(store, [notice.messageId], { now: now ?? clock() }));
+        if (outcome === 'delivered') {
+          // The record gets what the mail said; for a job that waits, the
+          // notice to its sender is written in the same commit.
+          waitRequest = round.commit((db) => {
+            const at = now ?? clock();
+            const start = notice.job ? { start: notice.start, startAt: notice.startAt } : {};
+            const changed = markRead(store, [notice.messageId], { now: at, ...start });
+            if (changed === 0 || !notice.job || notice.start !== null || notice.senderTold !== true) return null;
+            return queueWaitNotice(db, { address, notice, held: { bot, name: chatName }, now: at });
+          });
+        }
         else if (outcome !== 'uncertain') {
           round.commit((db) => {
             releaseIn(db, chat, notice.messageId);
@@ -159,6 +190,7 @@ export async function wakeDue(store, { lease, generation = lease.generation, bot
         log(`heyfleet: notice ${notice.messageId} for ${bot}: ${outcome}, not recorded (this mailroom lost the lease); its claim stays`);
         return done;
       }
+      if (waitRequest) kick?.(waitRequest);
       if (gone) {
         log(`heyfleet: notice ${notice.messageId} for ${bot} not delivered as Orca mail (${result.errorCode ?? outcome}): its chat was deleted in Orca, so that chat's name is given up and the notice goes the usual way`);
       } else if (outcome === 'refused' || outcome === 'failed') {
@@ -171,7 +203,7 @@ export async function wakeDue(store, { lease, generation = lease.generation, bot
   return done;
 }
 
-export function startWaker({ store, lease, deliver, chatGone, getBots, everyMs = 1000, fallback, gone, log = defaultLog, onError } = {}) {
+export function startWaker({ store, lease, deliver, chatGone, getBots, everyMs = 1000, fallback, gone, address, kick, log = defaultLog, onError } = {}) {
   let stopped = false;
   let running = false;
   let current = Promise.resolve();
@@ -184,7 +216,7 @@ export function startWaker({ store, lease, deliver, chatGone, getBots, everyMs =
       const own = roundLease(lease, generation);
       if (bots && !signal.aborted && own.held()) {
         own.commit((db) => syncHomes(db, bots, { gone }));
-        await wakeDue(store, { lease, generation, bots, deliver, chatGone, fallback, log, signal });
+        await wakeDue(store, { lease, generation, bots, deliver, chatGone, fallback, address, kick, log, signal });
       }
     } catch (error) {
       if (!lost(error)) {

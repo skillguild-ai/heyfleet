@@ -47,7 +47,7 @@ import { open } from '../../core/seal.js';
 import { decodeSigned } from '../../core/wire.js';
 import { sleep } from './helpers/procs.js';
 import { inboxAll } from './helpers/read-all.js';
-import { LAST, LAST_MAIL, CLOSE, CLOSE_PREFIX, waitingLine } from './helpers/answers.js';
+import { LAST, LAST_MAIL, CLOSE, CLOSE_PREFIX, waitingLine, asAsk } from './helpers/answers.js';
 import {
   A, B, C, B2, T0, NOW, SECOND, MINUTE, HOUR, HEX32, mid,
   ACCOUNT_A, ACCOUNT_B, ACCOUNT_C, certs, hex, codeRaw, selfOf,
@@ -966,9 +966,9 @@ test("wrapNotice adds the line only when fyi is true, also after a first line th
   };
   // Without a third argument this is the text of Orca mail.
   const first = (info = 'message ') => `[heyfleet notice — ${info}${hex(mid(1))}, from owner/mac-b/codex/kq-b, for kx/review, reply to owner/mac-b/codex/kq-b/home, account ${ACCOUNT_B} (label only), sent 2027-01-15 08:00]`;
-  assert.equal(wrapNotice({ ...base, fyi: true }, 'main'), `${first('for information, id ')}\n${FYI}\n${WRAP}\n${LAST_MAIL}\nline one\nline two\n${CLOSE}`);
+  assert.equal(asAsk(wrapNotice({ ...base, fyi: true }, 'main')), `${first('for information, id ')}\n${FYI}\n${WRAP}\n${LAST_MAIL}\nline one\nline two\n${CLOSE}`);
   for (const over of [{ fyi: false }, {}, { fyi: undefined }]) {
-    assert.equal(wrapNotice({ ...base, ...over }, 'main'), `${first()}\n${WRAP}\n${LAST_MAIL}\nline one\nline two\n${CLOSE}`, JSON.stringify(over));
+    assert.equal(asAsk(wrapNotice({ ...base, ...over }, 'main')), `${first()}\n${WRAP}\n${LAST_MAIL}\nline one\nline two\n${CLOSE}`, JSON.stringify(over));
   }
 });
 

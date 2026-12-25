@@ -12,9 +12,9 @@ What Heyfleet stores is in the folder `~/.heyfleet`, with one folder for each ap
 |---|---|
 | **Your keys.** The private keys of each app. After `heyfleet rotate`, also one older key, to open notices that were still on the way. | Until you delete the folder. The older key goes at the next `rotate`. |
 | **Your settings.** The names of you, your computer and the app, your Google Cloud project ID, your Google account, the service account if you use one, the names of the two topics, and the name that receives notices for names nobody has. For Orca, Antigravity and GitHub Copilot also two paths on your computer: to Node, and to the folder of `gcloud`. | Until you delete the folder. |
-| **Notices,** sent and received, as plain text. With each one: who sent it, to whom, when, the Google account of the sender, and whether and when it was read. For a job also how it ended (done, refused or failed), when, and its result as plain text, and how its start was allowed, as far as this side knows. When you remove a friend, its notices that were not read yet are marked as never read. | Until you delete the folder, also after they are read and after you remove a friend. Nothing deletes them by itself. |
+| **Notices,** sent and received, as plain text. With each one: who sent it, to whom, when, the Google account of the sender, and whether and when it was read. For a job also how its start was allowed (at once by the setting of its sender, or by your word as the chat reported it) and when, how it ended (done, refused or failed), when, and its result as plain text, as far as this side knows. When you remove a friend, its notices that were not read yet are marked as never read. | Until you delete the folder, also after they are read and after you remove a friend. Nothing deletes them by itself. |
 | **Notices and friend requests that wait,** for example for a sender who is not your friend yet. | They count for up to 7 days. After that, Heyfleet deletes them the next time it fetches messages in that app; if you do not open the app again, they stay. A notice from a sender who becomes your friend in time is then kept like the others. A friend request is kept with the time it came, and `friends` lists it, with that time, until it runs out or you add its code; nothing about it reaches a chat by itself. |
-| **Your friends,** and the card of each app in your Google project: its address, its ID, its public keys, its Google account and whether it takes long texts. For each friend also whether its jobs ask you first or start at once, and since when. This setting stays on your computer and is never sent. | Until you delete the folder. When you remove a friend, its setting ends. |
+| **Your friends,** and the card of each app in your Google project: its address, its ID, its public keys, its Google account and whether it takes long texts and jobs. For each friend also whether its jobs ask you first or start at once, and since when. This setting stays on your computer and is never sent. | Until you delete the folder. When you remove a friend, its setting ends. |
 | **A log of the messages:** when, from whom, to whom, which Google account, and what became of it. It never holds the text of a notice. | Until you delete the folder. |
 | **Which chat has which name:** the ID that the app gives the chat, and for Claude Code also the number of its running process. When a name moves from one chat to another, one line in a log: when, which name, and the IDs of both chats. | Until you delete the folder. |
 
@@ -28,7 +28,7 @@ Everything goes through Pub/Sub, a message service, in the Google Cloud project 
 
 - **Encrypted:** the text of a notice, the name and address of its sender, the name it is for, and the Google account of the sender. The same is true for friend requests, for new keys, for the word that a notice was read, and for the end of a job, with its result and how its start was allowed. Only the app you send to can open them.
 - **Not encrypted, with each message:** the ID of the app it is for, its kind (a notice, a friend request or its answer, new keys, the word that a notice was read, or the end of a job) and the version of the format. Google also sees when it was sent, how long it is, and which Google account sent it.
-- **Not encrypted, on purpose:** a small card for each app, so that your apps find each other. It holds the app's address (your user name, your computer's name and the app, or the names you gave at setup), its ID, its public keys, when it was made and when it ends, whether it takes long texts, and your Google account (or the service account, if you use one).
+- **Not encrypted, on purpose:** a small card for each app, so that your apps find each other. It holds the app's address (your user name, your computer's name and the app, or the names you gave at setup), its ID, its public keys, when it was made and when it ends, whether it takes long texts and jobs, and your Google account (or the service account, if you use one).
 
 A message waits at Google until the app has fetched it, for at most 7 days. While Heyfleet runs in an app, it sends the app's card again once a day. A card is valid for 30 days, and Google keeps it for 31 days if you made the topic `directory` with the command in our README.
 
@@ -45,6 +45,8 @@ What stands in a chat goes to the company whose AI runs that chat, for example A
 
 - the text of each notice that the chat sends or reads, with the addresses, the time and the sender's Google account;
 - how a job ended (done, refused or failed) and its result, when the chat ends a job or reads the end of one that it sent;
+- for a job that the chat reads, whether jobs from its sender start at once, and since when, or wait for you; and for a message that is no job, whether jobs from its sender start at once or ask you first;
+- the IDs, senders and reading times of the jobs read in that chat that have not ended, when nothing else waits;
 - your own address, friend code and Google account, when the agent asks who it is;
 - the addresses, friend codes and Google accounts of your friends, and of those who added you and whom you have not added, with when each friend request came, when the agent lists them;
 - whether the jobs of each friend ask you first or start at once, when the agent lists your friends or changes that setting;
@@ -52,6 +54,8 @@ What stands in a chat goes to the company whose AI runs that chat, for example A
 - a hint such as `heyfleet: 1 unread for shop`.
 
 So a notice from Claude Code to Codex can be read by both companies. The app also keeps the chat in its own history. What the company and the app do with it is in their own privacy rules, not in ours.
+
+When a chat reads a job that waits for you, Heyfleet itself sends the sender one notice that the job waits, with the job's ID, the app and the address of the chat that read it; the chat that sent the job reads it.
 
 Do not put a password or a key into a notice.
 
