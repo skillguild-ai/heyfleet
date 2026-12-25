@@ -86,7 +86,7 @@ Give no name here: a bot's name is its folder name, and another name is refused.
 - **Read:** "Read your Heyfleet inbox."
 - **Friends:** Two apps must be friends before they can write to each other. On one machine, run `heyfleet connect` in the terminal.
 
-Every notice goes to the bot's chat as Orca mail, and the bot starts a turn with it. Every bot in Orca can get such mail, also a bot without the tools, though without them it cannot answer or end a job. If Orca does not take the mail, the notice waits until the bot reads its inbox. If the notice was for a chat that you deleted in Orca, it goes to the bot's Home Chat. There is no hint for it.
+Every notice goes to the bot's chat as Orca mail, and the bot starts a turn with it. Every bot in Orca can get such mail, also a bot without the tools. If Orca does not take the mail, the notice waits until the bot reads its inbox. If the notice was for a chat that you deleted in Orca, it goes to the bot's Home Chat. There is no hint for it.
 
 While your Mac is idle, the plugin can also reopen a Claude Code chat that has stopped listening. It does this only when Orca is set up for Heyfleet (`heyfleet setup --harness orca`), the Claude app is running and you have not touched the keyboard or mouse for 10 minutes.
 

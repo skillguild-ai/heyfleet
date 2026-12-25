@@ -209,6 +209,9 @@ for (const [what, fail, status] of [['had an unknown outcome', NO_CLEAR_ANSWER, 
     const first = await end(w, { ends: id, outcome: 'done', body: 'all done' });
     assert.equal(first.status, status, first.text);
     assert.match(first.messageId, HEX32);
+    // 2026-12-25: retry is advised once (not repeated on an unknown outcome) with the notice id.
+    assert.equal((first.text.match(/\bretry\b/gi) ?? []).length, 1, `must advise retry once: ${first.text}`);
+    assert.ok(first.text.includes(first.messageId), `must name messageId ${first.messageId}: ${first.text}`);
     const record = messageRow(w.store, id);
     assert.deepEqual(recordOf(record), ended({ result: 'all done' }), 'the end is recorded all the same');
 

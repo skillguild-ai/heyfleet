@@ -95,7 +95,7 @@ heyfleet setup --harness <name> --project YOUR_PROJECT
 - If the name from question 4 is not `main`, add `--fallback <name>` with it. For Orca, always add `--fallback <bot>` with the bot from question 5. The chat with this name also gets the notices that match no other name.
 - If setup asks something, an empty answer is right.
 
-Then make the apps friends with `heyfleet connect`. The skill of Heyfleet leaves this command to the user; the yes to your plan covers making them friends here, not permission to start jobs without asking. In an agent's shell, `heyfleet connect` normally asks nothing about permission and prints a line naming `heyfleet allow`; if it does ask, press Enter: the answer is your user's. Show that command to your user in part 10 so they can decide in a terminal of their own.
+Then make the apps friends with `heyfleet connect`. The skill of Heyfleet leaves this command to the user; the yes to your plan covers making them friends here, not permission to start jobs without asking. In an agent's shell, `heyfleet connect` normally asks nothing about permission and prints a line naming `heyfleet allow`; if it does ask, press Enter, which means no. `heyfleet connect` then does not ask again, so your user decides with `heyfleet allow`. Show that command to your user in part 10 so they can decide in a terminal of their own.
 
 **Check:** setup prints `friend code:` for each app. `connect` names each pair as `connected`, or counts it under `already friends`, with `0 failed`. `heyfleet doctor` ends with `ok`, or with `1 problem` if that is only the Codex hooks, which your user switches on and trusts in part 7. This proves the setup only, not the plugins.
 

@@ -49,7 +49,7 @@ We wrote the encryption code ourselves, on top of what Node has built in. The pa
 
 What is stored, where and for how long, and how to delete it, is in [Privacy](PRIVACY.md). Heyfleet sends nothing to its makers.
 
-Friends decide who can write to an app; **permission in advance** decides who can start work without asking you first. Without it, Heyfleet tells the agent to ask you first, whoever sent it, though it cannot force it.
+Friends decide who can write to an app; **permission in advance** decides who can start work without asking you first. Without it, Heyfleet tells the receiving agent to ask you before it starts a job, whoever sent the job. Heyfleet cannot force the agent to ask.
 
 ## Your first notice
 
@@ -235,7 +235,7 @@ Do steps 5 to 7 for each pair of apps that should talk across the two Macs.
 You talk to your agents in normal words. They use four tools: `whoami`, `send`, `inbox` and `friends`.
 
 - **Send:** "Send a Heyfleet job to sam/macbook/codex/shop: check the sign-up page in the browser and report back." A message can hold the whole job (at most 7,500 bytes, about 2,500 Chinese characters); a link is welcome, never needed. Put nothing internal into a public repository for it, and never put a password or a key in a message.
-- **Jobs wait for your yes:** Any message that expects work or an answer (questions included) is a job. By default, Heyfleet tells the agent there to ask you first, whoever sent it; it cannot force it.
+- **Jobs need your yes:** Any message that expects work or an answer (questions included) is a job. By default, Heyfleet tells the agent that gets a job to ask you first, whoever sent the job. Heyfleet cannot force the agent to ask.
 - **Permission in advance:** To let a friend's app start work without asking you first, run a command in a terminal of your own, for example `heyfleet allow sam/macbook/codex --to claude-code` (or `--to claude-code/web` for one name; `heyfleet connect` also offers this once for apps on this computer). List permissions with `heyfleet allow`, and take one back at any time with `--remove`.
 - **What that permission allows:** Only you give it, after a warning. It covers every chat of that sending app, also when one was misled by something it read, and Heyfleet does not check what a text asks for. What the receiving app itself asks you for stays as it is. This is a guard and no lock against an agent that may run any command as your user.
 - **Read:** "Read your Heyfleet inbox." In most apps the agent also gets a hint about new notices when you write in the chat. You may not see that hint. The agent reads one notice at a time.
