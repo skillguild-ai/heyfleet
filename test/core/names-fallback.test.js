@@ -615,7 +615,7 @@ test('tools/list descriptions, parameter descriptions, and fixed answer words of
   const h = makeServerHome(t, { harness: 'claude-code', config: { fallback: 'triage' } });
   const { client } = await serve(t, h);
   const list = (await client.request('tools/list')).result.tools;
-  assert.equal(list.length, 4);
+  assert.equal(list.length, 5);
   for (const tool of list) {
     assert.doesNotMatch(tool.description, FORBIDDEN_BOT_WORDS, `tools/list ${tool.name}.description: ${tool.description}`);
     for (const [propName, schema] of Object.entries(tool.inputSchema?.properties ?? {})) {
