@@ -37,9 +37,10 @@ const INITIALIZE_RESULT = { protocolVersion: '2026-01-26', hostInfo: { name: 'st
 
 const clone = (value) => (value === undefined ? undefined : JSON.parse(JSON.stringify(value)));
 
-// The inline scripts of the page.
+// The inline scripts of the page. The end tag is taken as a browser takes it:
+// any case, and with spaces or other characters before its `>`.
 export function scriptsOf(html) {
-  return [...html.matchAll(/<script\b([^>]*)>([\s\S]*?)<\/script>/gi)].map((m) => ({ attrs: m[1], code: m[2] }));
+  return [...html.matchAll(/<script\b([^>]*)>([\s\S]*?)<\/script\b[^>]*>/gi)].map((m) => ({ attrs: m[1], code: m[2] }));
 }
 
 // One fake element per id in the HTML, with the attributes hidden and
