@@ -24,6 +24,15 @@
     }
   ],
   "contributes": {
+    "panels": [
+      {
+        "id": "heyfleet",
+        "title": "Heyfleet",
+        "icon": "flag",
+        "entry": "src/panel.tsx",
+        "ui": "components"
+      }
+    ],
     "statusBarItems": [
       {
         "id": "mailroom",
