@@ -14,6 +14,7 @@ import path from 'node:path';
 import { PassThrough } from 'node:stream';
 import { DatabaseSync } from 'node:sqlite';
 import { main } from '../../core/cli.js';
+import { allow } from '../../core/allow.js';
 import { openStore } from '../../core/store.js';
 import { makeCard, storeCard } from '../../core/directory.js';
 import { idText } from '../../core/friends.js';
@@ -198,6 +199,8 @@ describe('heyfleet log end-to-end with two apps on one computer', () => {
     h.withStore('codex', (store) => {
       const { card } = makeCard({ identity: cc.identity, address: cc.address, account: cc.account, now: h.now(), takes: 'long,jobs' });
       storeCard(store, card);
+      // 2026-12-25: allow claude-code in advance so outcome 'done' succeeds without waiting notice / yes.
+      allow(store, { from: idText(cc.identity.id), name: '', now: h.now() - MINUTE });
     });
 
     const ccTools = h.tools('claude-code');

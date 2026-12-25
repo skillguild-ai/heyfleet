@@ -1131,7 +1131,9 @@ describe('inbox resolves chat identity in the same transaction as readInbox', ()
     for (const r of out.results) assert.equal(r.result, 'stored', `set-up: stored (${JSON.stringify(r)})`);
   }
 
-  const firstLines = (text) => text.split('\n').filter((l) => l.startsWith('[heyfleet notice — '));
+  // 2026-12-25: exclude Heyfleet's closing line below the text so only header first lines are counted.
+  const firstLines = (text) =>
+    text.split('\n').filter((l) => l.startsWith('[heyfleet notice — ') && !l.startsWith('[heyfleet notice — end of the text of the sender.'));
 
   // Requirement: item 6 — 0 unread notices when another chat takes (bot, name) during onInboxRead:
   // returns `no unread notices for <bot>/<name>`, never leaking raw chat id.

@@ -13,10 +13,12 @@ import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import path from 'node:path';
 import { pathToFileURL } from 'node:url';
+import { allow } from '../../../core/allow.js';
+import { idText } from '../../../core/friends.js';
 import { attemptCount } from '../../../core/notices.js';
 import { clearWake } from '../../../core/copilot-waker.js';
 import { waitFor, sleep } from '../../core/helpers/procs.js';
-import { certs } from '../../core/helpers/messages.js';
+import { B, certs } from '../../core/helpers/messages.js';
 import { CHAT_1, CHAT_2, appAncestry, loadSessionStart, lookups, sessionStartInput, setIdentity } from '../copilot/helpers.js';
 import { sendRecorder } from '../copilot/waker-helpers.js';
 import { STEADY, copilotWorld, holdOf, leaseHolder, noticeState, withServers } from '../copilot/server-helpers.js';
@@ -62,6 +64,8 @@ const pulls = (pubsub) => pubsub.calls.filter((c) => c.op === 'pull').length;
 
 test('the child holds the lease and a chat loads: one mailroom; a notice is stored once, woken once, not hinted again at the chat\'s start; the chat reads it, and its send is published by the child', T, async (t) => {
   const w = await world(t);
+  // 2026-12-25: allow B in advance so reading the job does not queue a second (waiting) notice beside the chat's explicit send.
+  allow(w.store, { from: idText(B.id), name: '', now: Date.now() - 60_000 });
   const child = await w.child();
   await becomes(child.mailroom, 'active', 'the child to take the lease');
   const holder = leaseHolder(w.store);

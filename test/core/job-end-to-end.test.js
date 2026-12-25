@@ -11,6 +11,7 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import path from 'node:path';
+import { allow } from '../../core/allow.js';
 import { setChat } from '../../core/chats.js';
 import { startMailroom } from '../../core/mailroom.js';
 import { listUnread } from '../../core/notices.js';
@@ -22,6 +23,7 @@ import { fakeGoogle } from './helpers/google.js';
 import { scratch, waitFor } from './helpers/procs.js';
 import { KB_HOME, readRequests, sentRow } from './helpers/read-report.js';
 import { JOBS, LONG, cardSays, endRows, messageRow, noticeRows, received, recordOf } from './helpers/ends.js';
+import { split } from './helpers/answers.js';
 
 const FAST = { takeoverMs: 5000, renewMs: 500, acquireEveryMs: 30, pollMs: 20, retryMs: 100, minEmptyGapMs: 10 };
 const TOKENS = {
@@ -84,6 +86,9 @@ async function twoMachines(t, takes) {
 
 test('a job goes out, is read and is ended: the asker reads the end, and both records have the same outcome, result and start', { timeout: 60_000 }, async (t) => {
   const { time, google, a, b, kinds } = await twoMachines(t, JOBS);
+  // 2026-12-25: allow A in advance so outcome 'done' succeeds without waiting notice / yes.
+  const allowedAt = NOW - HOUR;
+  allow(b.store, { from: idText(A.id), name: '', now: allowedAt });
   try {
     a.open();
     b.open();
@@ -91,17 +96,17 @@ test('a job goes out, is read and is ended: the asker reads the end, and both re
     assert.equal(job.status, 'published', job.text);
     time.now += 5 * MINUTE;
     const read = time.now;
-    assert.ok((await b.reads('the job on the other machine')).endsWith('please check the numbers'));
+    assert.equal(split(await b.reads('the job on the other machine')).text, 'please check the numbers');
     time.now += HOUR;
     const ended = time.now;
     const out = await b.send({ ends: job.messageId, outcome: 'done', body: '做完了: all numbers are right' });
     assert.equal(out.status, 'ended', out.text);
     const text = await a.reads('the end');
     assert.ok(text.startsWith(`[heyfleet notice — end of job ${job.messageId}: done, `), text);
-    assert.ok(text.endsWith('\n做完了: all numbers are right'), text);
+    assert.equal(split(text).text, '做完了: all numbers are right', text);
     await waitFor(() => sentRow(a.store, job.messageId).read_at !== null, { timeoutMs: 10_000, what: 'the read' });
 
-    const record = { state: 'read', read_at: read, start: 'waits', start_at: null, ended: 'done', ended_at: ended, result: '做完了: all numbers are right', removed: null };
+    const record = { state: 'read', read_at: read, start: 'advance', start_at: allowedAt, ended: 'done', ended_at: ended, result: '做完了: all numbers are right', removed: null };
     assert.deepEqual(recordOf(sentRow(a.store, job.messageId)), record);
     assert.deepEqual(recordOf(messageRow(b.store, job.messageId)), record);
     await waitFor(() => endRows(b.store)[0].status === 'done', { timeoutMs: 10_000, what: 'the end to be sent' });
@@ -116,6 +121,8 @@ test('a job goes out, is read and is ended: the asker reads the end, and both re
 
 test('the asker has an older version: it gets the same words as a notice for information', { timeout: 60_000 }, async (t) => {
   const { a, b, kinds } = await twoMachines(t, LONG);
+  // 2026-12-25: allow A in advance so reading does not queue a separate waiting notice.
+  allow(b.store, { from: idText(A.id), name: '', now: NOW - HOUR });
   try {
     a.open();
     b.open();
@@ -125,7 +132,7 @@ test('the asker has an older version: it gets the same words as a notice for inf
     assert.equal(out.status, 'published', out.text);
     const text = await a.reads('the notice');
     assert.ok(text.startsWith(`[heyfleet notice — for information, id ${out.messageId}, `), text);
-    assert.ok(text.endsWith('\nfailed: no access'), text);
+    assert.equal(split(text).text, 'failed: no access', text);
     assert.deepEqual(kinds().sort(), ['notice', 'notice', 'read']);
     assert.equal(messageRow(b.store, job.messageId).ended, 'failed');
     assert.equal(sentRow(a.store, job.messageId).ended ?? null, null, 'a notice ends nothing in the record of the asker');
