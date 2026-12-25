@@ -222,6 +222,26 @@ test('the setting is kept per friend: B at once leaves C ask', (t) => {
 
 // ============================================================ removed, and added again
 
+test('removeFriend of an at-once friend clears jobs and jobs_since on its row, and they stay NULL after a new add until set again', (t) => {
+  const { store } = setup(t, { prefix: 'jobs-', acquire: false });
+  befriendOn(store, A, B);
+  setJobs(store, { id: idOf(B), start: 'at-once', now: NOW });
+  assert.equal(rowOf(store, B).jobs, 'at-once', 'set-up: at-once');
+  removeFriend(store, { peerId: B.id, now: NOW + MINUTE });
+  let row = rowOf(store, B);
+  assert.equal(row.state, 'removed');
+  assert.equal(row.jobs, null, 'the removal ends the setting in the row itself');
+  assert.equal(row.jobs_since, null);
+  befriendAgain(store, B, NOW + 2 * MINUTE);
+  row = rowOf(store, B);
+  assert.equal(row.state, 'friend', 'set-up: friends again');
+  assert.equal(row.jobs, null, 'still NULL after the new add');
+  assert.equal(row.jobs_since, null);
+  setJobs(store, { id: idOf(B), start: 'at-once', now: NOW + 3 * MINUTE });
+  assert.equal(rowOf(store, B).jobs, 'at-once', 'set again');
+  assert.equal(rowOf(store, B).jobs_since, NOW + 3 * MINUTE);
+});
+
 test('Removed and added again: removeFriend ends at-once, and the friend added again by its hello is ask', (t) => {
   const { store } = setup(t, { prefix: 'jobs-', acquire: false });
   befriendOn(store, A, B);
