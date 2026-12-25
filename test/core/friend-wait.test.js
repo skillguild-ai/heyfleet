@@ -468,8 +468,8 @@ test('req 3: friends list shows added peers (with and without card) as added and
   assert.equal(lines.length, out.friends.length, `one line per entry:\n${out.text}`);
   const lineFor = (who) => lines.find((l) => l.includes(codeOf(who)));
 
-  // Contrast: friend and waiting-for-card keep their exact existing line format.
-  assert.equal(lineFor(B), `owner/mac-b/codex — friend — ${codeOf(B)} — account ${ACCOUNT_B}`);
+  // Contrast: friend and waiting-for-card keep their exact line format (a friend's line also gives its jobs setting since 2026-12-25).
+  assert.equal(lineFor(B), `owner/mac-b/codex — friend — ${codeOf(B)} — account ${ACCOUNT_B} — jobs: ask`);
   assert.equal(lineFor(E), `(no card yet) — waiting-for-card — ${codeOf(E)}`);
 
   // Added peers (with card and without card) show added + waiting for their answer.

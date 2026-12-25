@@ -155,7 +155,8 @@ describe('a rotate between the two writes of connect', () => {
     const p = pairOf(r, CC, CX);
     assert.equal(p.outcome, 'skipped');
     assert.equal(p.reason, 'rotation-pending');
-    assertNames(p.text, CC, CX, `heyfleet rotate --harness ${rotator}`);
+    assertNames(p.text, CC, CX, `run heyfleet rotate --harness ${rotator}, then connect the apps again`);
+    assert.ok(!p.text.includes('heyfleet connect'), p.text);
     assert.equal(h.rowOf(rotator, other(rotator)), null, 'a store with the marker gets no friend');
 
     await h.rotated(rotator);
@@ -212,7 +213,7 @@ describe('the last look after both writes, three times at most', () => {
     h.assertFriends(CC, CX);
   });
 
-  test('keys that change at every look: the pair failed after three tries and the text says to run the command again; a quiet next run connects', T, async (t) => {
+  test('keys that change at every look: the pair failed after three tries and the text says to connect the apps again; a quiet next run connects', T, async (t) => {
     const h = await two(t);
     const codex = rotatingCodex(t, h, Infinity);
     const r = run(h);
@@ -221,7 +222,8 @@ describe('the last look after both writes, three times at most', () => {
     assert.equal(p.outcome, 'failed', JSON.stringify(outcomes(r)));
     assert.equal(r.ok, false);
     assert.equal(codex.writes, 3, 'three tries, no more');
-    assertNames(p.text, CC, CX, 'heyfleet connect');
+    assertNames(p.text, CC, CX, 'they kept changing; connect the apps again');
+    assert.ok(!p.text.includes('heyfleet connect'), p.text);
     assert.ok(DONE.includes(pairOf(run(h), CC, CX).outcome));
     h.assertFriends(CC, CX);
   });

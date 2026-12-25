@@ -27,7 +27,12 @@ const AG = 'antigravity';
 const CP = 'copilot';
 const CLI = fileURLToPath(new URL('../../core/cli.js', import.meta.url));
 const QUESTION = 'Connect your agent apps on this computer, so they can message each other? [Y/n] ';
-const NOTE = 'your agent apps on this computer are not all connected: run heyfleet connect';
+// Since 2026-12-25 no text tells the user to type the command: the agent connects
+// the apps with friends connect when its user asks (spec "Connect every identity on one machine").
+const NOTE = 'your agent apps on this computer are not all connected: your agent can connect them when you ask it to';
+const DECLINED = 'not connected: your agent can connect them when you ask it to';
+const AGENT = 'your agent can connect them when you ask it to';
+const AGAIN = 'connect the apps again';
 const COMMAND = 'heyfleet connect';
 
 const noTerminal = () => {
@@ -154,7 +159,7 @@ describe('heyfleet connect', () => {
     h.assertFriends(CC, OR);
   });
 
-  test('keys that change at every look: exit 1, and the problem line says to run the command again', T, async (t) => {
+  test('keys that change at every look: exit 1, and the problem line says to connect the apps again, naming no command', T, async (t) => {
     const h = connectHome(t);
     await h.installAll(CC, CX);
     let writes = 0;
@@ -168,7 +173,8 @@ describe('heyfleet connect', () => {
     point.stop();
     assert.equal(r.code, 1);
     const [line] = linesOf(r.errLines, CC, CX);
-    assert.ok(line?.startsWith('problem: ') && line.includes(COMMAND), r.err);
+    assert.ok(line?.startsWith('problem: ') && line.includes(AGAIN), r.err);
+    assert.ok(!line.includes(COMMAND), `no command for the user: ${line}`);
   });
 
   test('the output holds no account name, no seed and no key, also for one left out for a changed account and for a skipped pair', T, async (t) => {
@@ -259,7 +265,7 @@ describe('setup offers heyfleet connect, with an ask function', () => {
     ['undefined (the input ended)', undefined],
     ['a throw (the input failed)', ALWAYS],
   ]) {
-    test(`the answer ${what} does not connect, and it names the command; setup still succeeds`, T, async (t) => {
+    test(`the answer ${what} does not connect, and one line says that the agent can connect them, naming no command; setup still succeeds`, T, async (t) => {
       const h = connectHome(t);
       await h.install(CC);
       const questions = [];
@@ -267,7 +273,8 @@ describe('setup offers heyfleet connect, with an ask function', () => {
       assert.deepEqual(questions, [QUESTION]);
       assert.equal(r.code, 0, r.err);
       assertNotConnected(h, CC, CX);
-      assert.ok((r.out + r.err).includes(COMMAND), `names the command: ${r.out}${r.err}`);
+      assert.equal(r.lines.filter((l) => l === DECLINED).length, 1, `the one line: ${r.out}${r.err}`);
+      assert.ok(!(r.out + r.err).includes(COMMAND), `names no command: ${r.out}${r.err}`);
     });
   }
 
@@ -281,7 +288,8 @@ describe('setup offers heyfleet connect, with an ask function', () => {
       assert.equal(asked.code, 0, asked.err);
       assert.equal(silent.code, 0, silent.err);
       const text = asked.out + asked.err + silent.out + silent.err;
-      return { asked: questions.length - n, named: text.includes(COMMAND) };
+      assert.ok(!text.includes(COMMAND), `setup names no command for the user: ${text}`);
+      return { asked: questions.length - n, named: text.includes(AGENT) };
     };
     const QUIET = { asked: 0, named: false };
     const OFFERED = { asked: 1, named: true };
@@ -317,6 +325,7 @@ describe('setup offers heyfleet connect, with an ask function', () => {
     assert.equal(bad.code, 1);
     assert.deepEqual(questions, []);
     assert.ok(!(bad.out + bad.err).includes(COMMAND), bad.err);
+    assert.ok(!(bad.out + bad.err).includes(AGENT), bad.err);
     assertNotConnected(h, CC, OR);
     h.w.setGcloud();
     const good = await cli(h, setupArgs(CX), { ask: asking('', questions) });
@@ -433,7 +442,7 @@ describe('setup offers heyfleet connect, in a terminal and without one', () => {
     ['an input that is destroyed with an error while the question is open', (stdin) => stdin.destroy(new Error('the terminal is gone'))],
     ['an input that is destroyed without an error (only close is emitted) while the question is open', (stdin) => stdin.destroy()],
   ]) {
-    test(`${what} does not connect, does not hang, and names the command`, T, async (t) => {
+    test(`${what} does not connect, does not hang, and says that the agent can connect them`, T, async (t) => {
       const h = connectHome(t);
       await h.install(CC);
       const tty = terminal(atQuestion);
@@ -441,7 +450,8 @@ describe('setup offers heyfleet connect, in a terminal and without one', () => {
       assert.ok(tty.seen, `the question is asked: ${tty.text}`);
       assert.equal(r.code, 0, r.err);
       assertNotConnected(h, CC, CX);
-      assert.ok((tty.text + r.err).replaceAll(QUESTION, '').includes(COMMAND), `names the command: ${tty.text}${r.err}`);
+      assert.ok(tty.text.split('\n').some((l) => l.endsWith(DECLINED)), `the one line: ${tty.text}${r.err}`);
+      assert.ok(!(tty.text + r.err).includes(COMMAND), `names no command: ${tty.text}${r.err}`);
     });
   }
 
@@ -457,7 +467,7 @@ describe('setup offers heyfleet connect, in a terminal and without one', () => {
       await closed;
     }],
   ]) {
-    test(`an input that ${what} before the question does not connect, does not hang, and names the command`, T, async (t) => {
+    test(`an input that ${what} before the question does not connect, does not hang, and says that the agent can connect them`, T, async (t) => {
       const h = connectHome(t);
       await h.install(CC);
       const tty = terminal();
@@ -465,7 +475,8 @@ describe('setup offers heyfleet connect, in a terminal and without one', () => {
       const r = await inTerminal(h, tty);
       assert.equal(r.code, 0, r.err);
       assertNotConnected(h, CC, CX);
-      assert.ok((tty.text + r.err).includes(COMMAND), `names the command: ${tty.text}${r.err}`);
+      assert.ok(tty.text.split('\n').some((l) => l.endsWith(DECLINED)), `the one line: ${tty.text}${r.err}`);
+      assert.ok(!(tty.text + r.err).includes(COMMAND), `names no command: ${tty.text}${r.err}`);
     });
   }
 

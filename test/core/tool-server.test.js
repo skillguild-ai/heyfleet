@@ -153,7 +153,7 @@ test('not set up: four tools listed, every call answers "not set up", nothing cr
     // inbox takes no bot: the calling chat is the harness's.
     assert.deepEqual(byName.inbox.inputSchema.required ?? [], [], 'inbox has no required field');
     assert.equal(byName.inbox.inputSchema.properties?.bot, undefined, 'inbox has no bot argument');
-    assert.deepEqual(byName.friends.inputSchema.properties.action.enum, ['list', 'add', 'remove', 'confirm']);
+    assert.deepEqual(byName.friends.inputSchema.properties.action.enum, ['list', 'add', 'remove', 'confirm', 'jobs', 'connect']);
     assert.equal(byName.friends.inputSchema.properties.code.type, 'string');
 
     for (const [name, args] of [
@@ -273,13 +273,13 @@ test('Claude Code to Codex through the tools: whoami, add both ways, send, and t
       `friends with ${a.address} now; their card names account ${a.account}`,
     );
     // B's accept reaches A.
-    const friendLine = `${b.address} — friend — ${b.code} — account ${b.account}`;
+    const friendLine = `${b.address} — friend — ${b.code} — account ${b.account} — jobs: ask`;
     await waitFor(async () => (await A.client.text('friends', { action: 'list' })) === friendLine, {
       timeoutMs: 30_000,
       intervalMs: 100,
       what: 'A to list B as a friend',
     });
-    assert.equal(await B.client.text('friends', {}), `${a.address} — friend — ${a.code} — account ${a.account}`);
+    assert.equal(await B.client.text('friends', {}), `${a.address} — friend — ${a.code} — account ${a.account} — jobs: ask`);
 
     const sendTicket = await ticket(checkA, SESSION_A);
     const sent = await A.client.call('send', { to: `${b.address}/kq`, body: 'tests pass, see PR #4', chat_ticket: sendTicket });

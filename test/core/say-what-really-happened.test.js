@@ -763,9 +763,10 @@ describe('friends list shows exact-matching card address and account for waiting
     ].sort((x, y) => (x.code < y.code ? -1 : 1));
 
     const expected = [
-      { address: ADDRESS.get(PEER_A), code: codeOf(PEER_A), state: 'friend', account: ACCOUNT.get(PEER_A) },
+      // A friend also gives its jobs setting (2026-12-25); new friends ask.
+      { address: ADDRESS.get(PEER_A), code: codeOf(PEER_A), state: 'friend', account: ACCOUNT.get(PEER_A), jobs: 'ask' },
       { address: ADDRESS.get(PEER_M), code: codeOf(PEER_M), state: 'waiting-for-card', account: ACCOUNT.get(PEER_M) },
-      { address: ADDRESS.get(PEER_Z), code: codeOf(PEER_Z), state: 'friend', account: ACCOUNT.get(PEER_Z) },
+      { address: ADDRESS.get(PEER_Z), code: codeOf(PEER_Z), state: 'friend', account: ACCOUNT.get(PEER_Z), jobs: 'ask' },
       ...nullEntries,
     ];
 
@@ -773,7 +774,7 @@ describe('friends list shows exact-matching card address and account for waiting
     assert.equal(
       out.text,
       expected
-        .map((f) => `${f.address ?? '(no card yet)'} — ${f.state} — ${f.code}${f.account ? ` — account ${f.account}` : ''}`)
+        .map((f) => `${f.address ?? '(no card yet)'} — ${f.state} — ${f.code}${f.account ? ` — account ${f.account}` : ''}${f.jobs ? ` — jobs: ${f.jobs}` : ''}`)
         .join('\n'),
     );
     assert.ok(
@@ -2043,7 +2044,8 @@ describe('validProject exported and enforced in rotate and connect', { skip: SKI
 
         const text = r.left[0].text;
         assert.ok(text.startsWith('codex: left out:'), `must start with "codex: left out:": ${text}`);
-        assertNames(text, 'heyfleet setup --harness codex --project <id>', 'heyfleet connect');
+        assertNames(text, 'run heyfleet setup --harness codex --project <id>, then connect the apps again');
+        assert.ok(!text.includes('heyfleet connect'), text);
         assert.match(text, /project/i, text);
         assert.ok(!text.includes(String(bad)), `must NOT quote raw invalid project value "${bad}": ${text}`);
         assert.ok(!text.includes(OWNER), `must NOT leak owner account: ${text}`);

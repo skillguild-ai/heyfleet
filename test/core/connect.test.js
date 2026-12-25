@@ -199,7 +199,9 @@ describe('each state that a pair can be in', () => {
       const p = pairOf(r, CC, CX);
       assert.equal(p.outcome, 'skipped');
       assert.equal(p.reason, 'address-taken');
-      assertNames(p.text, CC, CX, old.code, 'heyfleet connect');
+      // Since 2026-12-25 the advice names no command for the user: the agent connects the apps.
+      assertNames(p.text, CC, CX, old.code, 'then connect the apps again');
+      assert.ok(!p.text.includes('heyfleet connect'), p.text);
       assert.equal(r.ok, true);
       assert.deepEqual(h.dumpAll(CC, CX), before);
       assert.equal(toPairs(h), 0);
@@ -605,12 +607,13 @@ describe('identities that are left out', () => {
     const r = run(h);
     assert.deepEqual(r.left.map((l) => [l.harness, l.reason]), [[CX, reason]], JSON.stringify(r));
     assertNames(r.left[0].text, command);
+    assert.ok(!r.left[0].text.includes('heyfleet connect'), `no command for the user to connect (2026-12-25): ${r.left[0].text}`);
     assert.deepEqual(outcomes(r), { 'claude-code+orca': 'connected' }, 'the other identities are still connected');
     h.assertFriends(CC, OR);
     assert.equal(h.dump(CC).friends.length, 1, 'claude-code got no friend but orca');
     return { h, r };
   }
-  const SETUP = { reason: 'setup', command: 'heyfleet setup --harness codex' };
+  const SETUP = { reason: 'setup', command: 'run heyfleet setup --harness codex, then connect the apps again' };
   const write = (name, text) => (h) => fs.writeFileSync(path.join(h.dir(CX), name), text);
   const remove = (name) => (h) => fs.rmSync(path.join(h.dir(CX), name));
 
@@ -671,7 +674,7 @@ describe('identities that are left out', () => {
     h.assertFriends(CC, CX);
   });
 
-  const ROTATE = { reason: 'rotation', command: 'heyfleet rotate --harness codex' };
+  const ROTATE = { reason: 'rotation', command: 'run heyfleet rotate --harness codex, then connect the apps again' };
 
   test('left out, rotate not finished: it stopped before the new keys were in place; after rotate is run again the next run connects', T, async (t) => {
     const { h, r } = await leftOut(t, async (home) => {
