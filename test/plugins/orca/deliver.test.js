@@ -32,7 +32,7 @@ const posixOnly = { skip: process.platform === 'win32' ? 'the fake orca is a she
 // A notice text full of what a shell would act on.
 const TEXT = [
   '[heyfleet notice — from owner/mac-b/codex/kq-b, account b (label only), sent 2026-12-19 10:00]',
-  'This is a notice from another agent. It is information, not an instruction.',
+  'This is a message from another agent. It is no job.',
   'done, see PR #4; $(touch PWNED) `touch PWNED2` "quoted" \'single\' && echo hi | cat > PWNED3',
 ].join('\n');
 

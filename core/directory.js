@@ -16,9 +16,12 @@
 // - A kept card at or after its expiry is shown as stale, and kept.
 // - Cards carry no token, so the audit records their account as a label
 //   only (OUTCOMES.LABEL_ONLY), apart from what was done with the card.
+// - The attribute `takes` says what the card's side takes: words with commas
+//   between them, `long` for a text over 500 characters (2026-12-25). It is not
+//   signed and grants nothing; a version from before ignores it.
 //
-// Pub/Sub message of a card: attributes { v: '1', k: 'card' }; data = bytes
-// signed ‖ bytes Ed25519 signature ‖ bytes ML-DSA-65 signature.
+// Pub/Sub message of a card: attributes { v: '1', k: 'card', takes }; data =
+// bytes signed ‖ bytes Ed25519 signature ‖ bytes ML-DSA-65 signature.
 
 import { createPrivateKey, createPublicKey, randomBytes } from 'node:crypto';
 import { setTimeout as delay } from 'node:timers/promises';
@@ -51,6 +54,8 @@ const ED_SIG = 64;
 const ML_SIG = 3309;
 const ZERO_ID = Buffer.alloc(ID);
 const ATTRIBUTES = Object.freeze({ v: '1', k: 'card' });
+// What this version's card says. `jobs` comes with the step that takes jobs.
+const TAKES = 'long';
 const ID_TEXT = /^[a-z2-7]{26}$/;
 
 const format = (message) => refusal('HEYFLEET_FORMAT', message);
@@ -111,7 +116,7 @@ function unframe(data) {
   return parts;
 }
 
-export function makeCard({ identity, address, account, now = Date.now(), lifetimeMs = CARD_LIFETIME_MS, messageId } = {}) {
+export function makeCard({ identity, address, account, now = Date.now(), lifetimeMs = CARD_LIFETIME_MS, messageId, takes = TAKES } = {}) {
   identity = resolveIdentity(identity);
   const keys = cardKeys(identity);
   const signed = encodeSigned({
@@ -126,7 +131,7 @@ export function makeCard({ identity, address, account, now = Date.now(), lifetim
   });
   const signatures = signBoth(signed, { ed25519: identity.ed25519Seed, mldsa: identity.mldsaSeed });
   const data = frame([signed, signatures.ed25519, signatures.mldsa]);
-  const attributes = { ...ATTRIBUTES };
+  const attributes = { ...ATTRIBUTES, ...(takes === null ? {} : { takes }) };
   return { data, attributes, card: readCard({ data, attributes }) };
 }
 
@@ -155,6 +160,7 @@ export function readCard({ data, attributes } = {}) {
     created: message.created,
     expires: message.expires,
     keys,
+    takes: typeof attributes.takes === 'string' ? attributes.takes : null,
     data: Buffer.from(buffer),
   };
 }
@@ -175,21 +181,29 @@ function fromRow(row) {
 
 export function storeCard(store, card) {
   return inTransaction(store, () => {
-    const row = store.db.prepare('SELECT created, data FROM cards WHERE id = ?').get(card.id);
+    const row = store.db.prepare('SELECT data, takes FROM cards WHERE id = ?').get(card.id);
     const kept = row ? fromRow(row) : null;
+    // The words, after the message id of the card that they came with.
+    const takes = `${card.messageId} ${card.takes ?? ''}`;
     if (kept) {
-      if (kept.messageId === card.messageId) return { outcome: 'duplicate' };
+      if (kept.messageId === card.messageId) {
+        // An older program stored it without its words: they are learned now.
+        if (row.takes !== takes && !row.takes?.startsWith(`${card.messageId} `)) {
+          store.db.prepare('UPDATE cards SET takes = ? WHERE id = ?').run(takes, card.id);
+        }
+        return { outcome: 'duplicate' };
+      }
       const newer =
         card.created > kept.created || (card.created === kept.created && card.messageId > kept.messageId);
       if (!newer) return { outcome: 'superseded' };
     }
     store.db
       .prepare(
-        `INSERT INTO cards (id, created, expires, data) VALUES (?, ?, ?, ?)
+        `INSERT INTO cards (id, created, expires, data, takes) VALUES (?, ?, ?, ?, ?)
          ON CONFLICT (id) DO UPDATE SET created = excluded.created,
-           expires = excluded.expires, data = excluded.data`,
+           expires = excluded.expires, data = excluded.data, takes = excluded.takes`,
       )
-      .run(card.id, card.created, card.expires, card.data);
+      .run(card.id, card.created, card.expires, card.data, takes);
     return { outcome: 'stored' };
   });
 }
@@ -212,6 +226,36 @@ export function getCard(store, { id, code } = {}, { now = Date.now() } = {}) {
     if (card?.code === wanted) return view(card, now);
   }
   return null;
+}
+
+// Whether the newest card of this friend has the word (`long` for a text over
+// 500 characters, 2026-12-25). The column names the card that the words came
+// with: an older program that stores a newer card leaves the column as it was,
+// and then the friend counts as an older version until the words are learned.
+function takesWord(store, id, word) {
+  const row = store.db
+    .prepare('SELECT c.data, c.takes, f.code FROM cards c JOIN friends f ON f.id = c.id WHERE c.id = ? AND f.state = ?')
+    .get(typeof id === 'string' ? id : idText(id), 'friend');
+  if (typeof row?.takes !== 'string') return false;
+  const card = fromRow(row);
+  const space = row.takes.indexOf(' ');
+  if (space < 0) return false;
+  const messageId = row.takes.slice(0, space);
+  const words = row.takes.slice(space + 1).split(',');
+  return card?.code === row.code && card.messageId === messageId && words.includes(word);
+}
+
+export const takesLong = (store, id) => takesWord(store, id, 'long');
+
+// Whether a current card here is not the one its words were recorded for: an
+// older program stored it. Then the mailroom reads the directory again, once
+// (2026-12-25).
+export function missesWords(store, now) {
+  for (const row of store.db.prepare('SELECT data, takes FROM cards WHERE expires > ?').all(now)) {
+    const card = fromRow(row);
+    if (card && !(typeof row.takes === 'string' && row.takes.startsWith(`${card.messageId} `))) return true;
+  }
+  return false;
 }
 
 export function listCards(store, { now = Date.now() } = {}) {
@@ -481,8 +525,8 @@ const PUBLISHED_KEY = 'card-published';
 export function recordPublishedCard(store, { project, address, account, code, topic } = {}) {
   const record =
     topic !== undefined && topic !== DIRECTORY_TOPIC
-      ? { project, address, account, code, topic }
-      : { project, address, account, code };
+      ? { project, address, account, code, takes: TAKES, topic }
+      : { project, address, account, code, takes: TAKES };
   store.setState(PUBLISHED_KEY, JSON.stringify(record));
 }
 
@@ -506,6 +550,7 @@ const sameRecord = (a, b) =>
   a.address === b.address &&
   a.account === b.account &&
   a.code === b.code &&
+  a.takes === b.takes &&
   topicOf(a) === topicOf(b);
 
 // Thrown right before the request when the directory topic in config.json
@@ -595,6 +640,7 @@ export async function refreshCard({
         address,
         account,
         code: own.code,
+        takes: TAKES, // a record from before an update has none: a new card goes out at once
         ...(currentTopic !== DIRECTORY_TOPIC ? { topic: currentTopic } : {}),
       }));
   const fresh =

@@ -33,7 +33,8 @@ import { startCodexToolServer } from '../../../plugins/codex/scripts/server.js';
 import { inTransaction, openStore } from '../../../core/store.js';
 import { Lease } from '../../../core/lease.js';
 import { setChat } from '../../../core/chats.js';
-import { markRead, readInbox } from '../../../core/notices.js';
+import { markRead } from '../../../core/notices.js';
+import { readAll } from '../../core/helpers/read-all.js';
 import { removeFriend } from '../../../core/friends.js';
 import { scratch, sleep, waitFor } from '../../core/helpers/procs.js';
 import { B, C, DAY, HOUR, MINUTE, SECOND, T0, certs } from '../../core/helpers/messages.js';
@@ -131,7 +132,7 @@ function world(t, { opener: answers } = {}) {
     },
     // A successful inbox call from that chat, as the tool server makes it.
     inbox: (now, chat = CHAT) => inTransaction(store, () => {
-      const read = readInbox(store, { chat, now });
+      const read = readAll(store, { chat, now });
       inboxRead(store, chat, { now });
       return read.map((x) => x.body);
     }),
