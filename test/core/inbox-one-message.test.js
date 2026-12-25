@@ -282,16 +282,16 @@ test('a chat with no name has no inbox, with an id as without', T, async (t) => 
 
 // ------------------------------------------------------------ the size
 
-// 2026-12-25: with the closing line below every text, everything around the text
-// stays <= 1,800 bytes and the worst-case answer stays <= 10,182 bytes (>= 58 bytes free under 10,240).
-test('every answer stays strictly under 10,240 bytes with >= 58 bytes free, also in the worst case (7,500 bytes of quoted lines, longest addresses and account, token mismatch, for another name, for information, failed login, 100+ waiting, 100+ open jobs)', T, async (t) => {
+// 2026-12-25: with the closing line below every text and 32-char segments in all parts of both addresses,
+// everything around the text stays <= 1,850 bytes and the worst-case answer stays <= 10,232 bytes (>= 8 bytes free under 10,240).
+test('every answer stays strictly under 10,240 bytes with >= 8 bytes free, also in the worst case (7,500 bytes of quoted lines, longest 32-char address segments and account, token mismatch, for another name, for information, failed login, 100+ waiting, 100+ open jobs)', T, async (t) => {
   const long = (c) => c.repeat(32);
-  const sender = peer(0x71, `${long('p')}/${long('m')}/claude-code`, `${'a'.repeat(308)}@example.com`);
+  const sender = peer(0x71, `${long('p')}/${long('m')}/${long('h')}`, `${'a'.repeat(308)}@example.com`);
   const w = await world(t, { friends: [sender], reporting: [], holds: [['chat-main', 'main']] });
   writeKey(w.store);
   const base = {
     from: sender, account: `${'a'.repeat(308)}@example.com`, fromBot: long('b'), toBot: long('t'), toChat: long('c'),
-    replyTo: `${long('p')}/${long('m')}/claude-code/${long('r')}/${long('h')}`,
+    replyTo: `${long('p')}/${long('m')}/${long('h')}/${long('r')}/${long('x')}`,
     created: NOW, expires: NOW + DAY,
   };
   // A hundred other open jobs (already read, not ended).
@@ -325,10 +325,11 @@ test('every answer stays strictly under 10,240 bytes with >= 58 bytes free, also
     assert.ok(answer.text.includes('token did not match'), 'set-up: token mismatch');
     if (!wake) assert.ok(answer.text.includes(FYI), 'set-up: for information');
     const size = bytes(answer.text);
-    assert.ok(size <= MAX_ANSWER_BYTES - 58, `answer has ${size} bytes, must be <= ${MAX_ANSWER_BYTES - 58}`);
+    assert.ok(size <= MAX_ANSWER_BYTES - 8, `answer has ${size} bytes, must be <= ${MAX_ANSWER_BYTES - 8}`);
+    assert.ok(size < MAX_ANSWER_BYTES, `answer has ${size} bytes, must be < ${MAX_ANSWER_BYTES}`);
     const { text: shownBody } = split(answer.text);
     const aroundBytes = size - bytes(shownBody);
-    assert.ok(aroundBytes <= 1800, `everything around text is ${aroundBytes} bytes, must be <= 1800 bytes`);
+    assert.ok(aroundBytes <= 1850, `everything around text is ${aroundBytes} bytes, must be <= 1850 bytes`);
     if (body === worstNotice || body === worstReport) {
       assert.equal(bytes(shownBody), 7500 + 441 * 2, 'every one of the 441 lines is quoted');
       assert.doesNotMatch(shownBody, LOOKS_FIRST);

@@ -1,7 +1,7 @@
 // Direct jobs in `inbox` (2026-12-25): a notice without `fyi` is a job, starts
 // at once only with permission in advance, records its start at first reading,
 // records a user's yes once via `inbox({ yes })`, lists open jobs when nothing
-// waits, and keeps every worst-case answer at least 300 bytes under 10,240.
+// waits, and keeps every worst-case answer strictly under 10,240 bytes.
 // Spec: message-delivery "A job travels in the message", "A job starts at once
 // only with permission in advance", "Heyfleet's lines stand above the text",
 // "One message at a time", and "Reading a notice".
@@ -29,10 +29,11 @@ import {
 const T = { timeout: 60_000 };
 const ID_B = idText(B.id);
 const FROM = `from ${ADDRESS.get(B)}/kb-b, reply to ${REPLY_TO}, account ${ACCOUNT_B} (label only), sent 2027-01-15 08:01`;
-// 2026-12-25: with the closing line below the text, everything around the text stays <= 1,800 bytes (>= 58 bytes free under 10,240).
-const MIN_FREE_BYTES = 58;
-const MAX_WORST_ANSWER_BYTES = MAX_ANSWER_BYTES - MIN_FREE_BYTES; // 10182
-const MAX_AROUND_TEXT_BYTES = 1800;
+// 2026-12-25: with the closing line below the text and 32-char segments in all parts of both addresses,
+// everything around the text stays <= 1,850 bytes (total <= 10,232, >= 8 bytes free under 10,240).
+const MIN_FREE_BYTES = 8;
+const MAX_WORST_ANSWER_BYTES = MAX_ANSWER_BYTES - MIN_FREE_BYTES; // 10232
+const MAX_AROUND_TEXT_BYTES = 1850;
 
 // Seeds messages from B to kb (jobs by default unless wake: false).
 async function filled(t, list, opts = {}) {
@@ -726,17 +727,17 @@ describe('List of open jobs (listOpenJobs and inbox)', () => {
 
 // ------------------------------------------------------------ worst-case answer size
 
-// 2026-12-25: with Heyfleet's closing line below the text, everything around the
-// text stays <= 1,800 bytes and total answer stays <= 10,182 bytes (>= 58 bytes free under 10,240).
-test('worst-case answer (7,500-byte quoted body, longest addresses/account, token mismatch, for <32/32>, failed login, 100 unread waiting, 100 other open jobs) stays <= 10,182 bytes (>= 58 bytes free under 10,240) and everything around text <= 1,800 bytes', T, async (t) => {
+// 2026-12-25: with Heyfleet's closing line below the text and 32-character 3rd address segment in both addresses,
+// everything around the text stays <= 1,850 bytes and total answer stays <= 10,232 bytes (>= 8 bytes free under 10,240).
+test('worst-case answer (7,500-byte quoted body, longest 32-char address segments and account, token mismatch, for <32/32>, failed login, 100 unread waiting, 100 other open jobs) stays <= 10,232 bytes (>= 8 bytes free under 10,240) and everything around text <= 1,850 bytes', T, async (t) => {
   const long = (c) => c.repeat(32);
   const account = `${'a'.repeat(308)}@example.com`;
-  const sender = peer(0x71, `${long('p')}/${long('m')}/claude-code`, account);
+  const sender = peer(0x71, `${long('p')}/${long('m')}/${long('h')}`, account);
   const w = await world(t, { friends: [sender], reporting: [], holds: [[MAIN_HOME, 'main']] });
   cardSays(w.store, sender, JOBS);
   writeKey(w.store);
 
-  const fullReplyTo = `${long('p')}/${long('m')}/claude-code/${long('r')}/${long('h')}`;
+  const fullReplyTo = `${long('p')}/${long('m')}/${long('h')}/${long('r')}/${long('x')}`;
   const base = {
     from: sender, account, fromBot: long('b'), toBot: long('t'), toChat: long('c'),
     replyTo: fullReplyTo, created: NOW, expires: NOW + DAY, token: 'not.a.token',
@@ -778,6 +779,7 @@ test('worst-case answer (7,500-byte quoted body, longest addresses/account, toke
     const aroundBytes = totalBytes - bytes(body);
     assert.ok(aroundBytes <= MAX_AROUND_TEXT_BYTES, `${label}: everything around text is ${aroundBytes} bytes, must be <= ${MAX_AROUND_TEXT_BYTES}`);
     assert.ok(totalBytes <= MAX_WORST_ANSWER_BYTES, `${label}: total answer is ${totalBytes} bytes, must be <= ${MAX_WORST_ANSWER_BYTES} (>= ${MIN_FREE_BYTES} bytes free under ${MAX_ANSWER_BYTES})`);
+    assert.ok(totalBytes < MAX_ANSWER_BYTES, `${label}: total answer ${totalBytes} must be < ${MAX_ANSWER_BYTES}`);
     // Job lines must not repeat full reply-to address (it is already in the first line).
     const firstIdx = head.findIndex((l) => l.startsWith('[heyfleet notice — '));
     assert.ok(firstIdx >= 0, `${label}: has first line`);

@@ -23,7 +23,7 @@ Three of the five limits count bytes, or tokens worked out from bytes. A Chinese
 ### The numbers
 
 - **One text: at most 7,500 bytes in UTF-8** after cleaning, about 7,500 English letters or 2,500 Chinese characters. Both sending and receiving enforce this one limit (`core/limits.js`). A text that does not fit belongs somewhere both sides can open, with a link in the message.
-- **One answer of `inbox`: under 10,240 bytes in all**, the smallest limit found in an app. A 7,500-byte text made only of the shortest lines that get `> ` (441 lines) adds 882 bytes, for 8,382 bytes; therefore **everything around a text (the lines above it, including any login-problem line, the closing line below it, and their newlines) may have at most 1,800 bytes** (at most 10,182 bytes in all, leaving at least 58 bytes free under 10,240; the measured worst case is 1,795 bytes around the text and 10,177 bytes in all). A test checks the worst case (that body with the longest addresses, longest account, token mismatch, fallback addressee, login failure, 100 waiting unread messages and 100 other open jobs).
+- **One answer of `inbox`: under 10,240 bytes in all**, the smallest limit found in an app. A 7,500-byte text made only of the shortest lines that get `> ` (441 lines) adds 882 bytes, for 8,382 bytes; therefore **everything around a text (the lines above it, including any login-problem line, the closing line below it, and their newlines) may have at most 1,850 bytes** (at most 10,232 bytes in all, leaving at least 8 bytes free under 10,240; with 32-character segments in all parts of both addresses, the measured worst case is 1,837 bytes around the text and 10,219 bytes in all, 21 bytes free). A test checks the worst case (that body with the longest 32-character address segments, longest account, token mismatch, fallback addressee, login failure, 100 waiting unread messages and 100 other open jobs).
 
 The same limit holds for every app. Cutting a longer text into parts was dropped: it forced an agent to call `inbox` several times and put the text back together, and a longer text belongs in a file or an issue instead. A limit for each app was dropped too, because it needs knowledge about the reading app that can go out of date.
 
@@ -224,7 +224,7 @@ The first line names the kind, the id and the sender (see section 1). Then comes
 | Read again, allowed in advance | This job was allowed in advance when it was first read, on <time>. Go on with it. |
 | Ended | This job ended as <outcome> on <time>. Do nothing for it. |
 
-A job that an older program marked as read has no record and counts as waiting. The first line already carries the job id and the reply-to address, so the lines above refer to them rather than repeating `reply-to` in full, keeping everything around the text within the 1,800-byte budget. Before an end there is one more line:
+A job that an older program marked as read has no record and counts as waiting. When no waiting notice can be queued at the first reading (for example because the reply-to belongs to no friend), the first reading uses the later wording and omits "Heyfleet tells the sender that it waits." The first line already carries the job id and the reply-to address, so the lines above refer to them rather than repeating `reply-to` in full, keeping everything around the text within the 1,850-byte budget. Before an end there is one more line:
 
 > When over, call send with ends set to this id, outcome done, refused or failed, and a short result as body.
 
@@ -238,7 +238,7 @@ So **Heyfleet itself** writes one ordinary notice for information (`fyi: true`) 
 
 > Your job `<id>` waits there for the user's yes. Your user can answer in `<app>`, in the chat `<name>`.
 
-It uses the same path as `send` (`writeNotice`), with no new kind and no new column, at most once for each job. When the reply-to address belongs to no friend, or the sender cannot be told for another reason, the reading goes on and nothing is said.
+It uses the same path as `send` (`writeNotice`), with no new kind and no new column, at most once for each job, carrying the job id in its outbox payload (`waitsFor`) so the publisher defers failed publishes (`not-sent` or `unknown`) and retries with the same message id until it succeeds, expires, the receiver is no longer a friend, or the job gets a yes or ends in the meantime (in which case the row finishes as cancelled and nothing goes out). When the reply-to address belongs to no friend, or the sender cannot be told for another reason, the reading goes on, nothing is queued, and the first answer omits "Heyfleet tells the sender that it waits." In Orca, if Orca's answer about delivering a waiting-job mail is uncertain, the job stays unread and no waiting notice is queued even though the mail may have arrived with that sentence (and if the bot then records a yes, still none is sent); the end of the job still reaches the sender.
 
 It cannot go back and forth:
 

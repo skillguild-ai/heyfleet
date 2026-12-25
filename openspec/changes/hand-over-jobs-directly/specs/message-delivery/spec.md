@@ -16,7 +16,7 @@ A notice sent without `fyi` is a job: its sender expects work or an answer. Its 
 
 ### Requirement: A job starts at once only with permission in advance
 
-When a job is given to a chat for the first time, by `inbox` or as Orca mail, Heyfleet SHALL look up whether the receiving user allowed this sender in advance (see identity-and-friends, "Permission in advance is the user's"), for the name of the chat that gets it, and SHALL record the answer with the time. When allowed, it SHALL say so above the text with the date, and to start now without asking whether to start, under the rules of that app. When not, Heyfleet itself SHALL write one ordinary notice for information to the job's reply-to address, in the same transaction as the reading (in `inbox` and when Orca accepted Orca mail), from the chat that read it, saying that the job waits for the user's yes and naming the receiving app and chat; at most once for each job, and skipped silently when the reply-to belongs to no friend or cannot be sent. In the reading answer it SHALL say not to start the job, that Heyfleet tells the sender that it waits, to show the user who sent the job and what it asks, to call `inbox` with `yes` set to its id after a yes, and to end the job as refused after a no. In both cases it SHALL say how to end the job.
+When a job is given to a chat for the first time, by `inbox` or as Orca mail, Heyfleet SHALL look up whether the receiving user allowed this sender in advance (see identity-and-friends, "Permission in advance is the user's"), for the name of the chat that gets it, and SHALL record the answer with the time. When allowed, it SHALL say so above the text with the date, and to start now without asking whether to start, under the rules of that app. When not, Heyfleet itself SHALL write one ordinary notice for information to the job's reply-to address, in the same transaction as the reading (in `inbox` and when Orca accepted Orca mail), from the chat that read it, saying that the job waits for the user's yes and naming the receiving app and chat; at most once for each job, and skipped silently when the reply-to belongs to no friend or cannot be sent. If publishing that waiting notice fails (such as no token, offline, or a server error), the mailroom SHALL defer and retry it with the same message id until it is published, expires, the receiver is no longer a friend, or the job receives a yes or ends in the meantime (in which case the pending notice SHALL be cancelled and nothing sent). In the reading answer it SHALL say not to start the job, that Heyfleet tells the sender that it waits (when that notice is queued, and omitted when the reply-to cannot be told), to show the user who sent the job and what it asks, to call `inbox` with `yes` set to its id after a yes, and to end the job as refused after a no. In both cases it SHALL say how to end the job.
 
 Each later reading SHALL say what is recorded and SHALL NOT look the permission up again: that the job waits for a yes (without the sentence that Heyfleet tells the sender), that a yes was reported and when, that it was allowed in advance, or how and when it ended. For a job that has ended, Heyfleet SHALL never say to start or to go on. A job that an older version marked as read, with no record, SHALL count as waiting for a yes. A later reading SHALL NOT queue a second notice to the sender.
 
@@ -45,7 +45,12 @@ Each later reading SHALL say what is recorded and SHALL NOT look the permission 
 #### Scenario: Reply-to is no friend when a job waits
 
 - **WHEN** a chat reads a waiting job whose reply-to address belongs to no friend
-- **THEN** the reading SHALL succeed normally, no notice to the sender SHALL be queued, and nothing about that failure SHALL be added to the answer
+- **THEN** the reading SHALL succeed normally, no notice to the sender SHALL be queued, the answer SHALL omit the sentence that Heyfleet tells the sender, and nothing about that failure SHALL be added to the answer
+
+#### Scenario: Waiting notice survives a failed publish and cancels once settled
+
+- **WHEN** the first publish of Heyfleet's waiting notice fails (no token, offline, or HTTP 503)
+- **THEN** the outbox row SHALL stay pending and a later drain SHALL publish it once with the same message id, unless the job got a yes or ended in the meantime (in which case it SHALL finish as cancelled with nothing sent) or the receiver is no longer a friend or the notice expired
 
 #### Scenario: No waiting notice for an allowed job or for information
 

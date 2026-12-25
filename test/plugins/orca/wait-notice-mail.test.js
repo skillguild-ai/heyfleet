@@ -9,7 +9,8 @@
 //   `delivered` (e.g. via `inbox`), so at most one waiting notice is sent.
 // - None for allowed-in-advance jobs, `fyi: true` notices, job ends, or reports.
 // - Skipped silently when `reply_to` belongs to no friend (unknown, empty/null,
-//   unconfirmed, removed, duplicate).
+//   unconfirmed, removed, duplicate), and the delivered Orca mail omits
+//   "Heyfleet tells the sender that it waits." (uses `WAITS_LATER`).
 // - Reading the waiting notice via Orca mail is for information and queues no
 //   read or second waiting notice.
 // - `startWaker` and `startOrcaMailroom` wire `address` and `kick` end-to-end.
@@ -40,7 +41,7 @@ import { addOn, befriendOn, peer } from '../../core/helpers/peers.js';
 import { fakeGoogle } from '../../core/helpers/google.js';
 import { readRequests, sentRows } from '../../core/helpers/read-report.js';
 import { endOf, messageRow, noticeRows } from '../../core/helpers/ends.js';
-import { CLOSE_INFO, LAST_MAIL, closeWaits, split } from '../../core/helpers/answers.js';
+import { CLOSE_INFO, LAST_MAIL, WAITS_FIRST, WAITS_LATER, closeWaits, split } from '../../core/helpers/answers.js';
 import {
   KB_ID, HELPER_ID, HOME_S, OWN_S, FAST, TOKENS,
   orcaStore, holdHome, makeBotFolder, psOf, botHome, ownChat, fakeOrca, fakeOrcaBin, terminals, messageState, within,
@@ -136,7 +137,9 @@ describe('Heyfleet waiting notice through Orca wakeDue', () => {
       });
 
       assert.equal(deliveredTexts.length, 1, label);
-      assert.equal(split(deliveredTexts[0], LAST_MAIL).close, closeWaits(made.id), label);
+      const deliveredSplit = split(deliveredTexts[0], LAST_MAIL);
+      assert.ok(deliveredSplit.head.includes(WAITS_FIRST), `${label}: confirmed friend uses WAITS_FIRST`);
+      assert.equal(deliveredSplit.close, closeWaits(made.id), label);
 
       const rows = noticeRows(ctx.store);
       assert.equal(rows.length, 1, `${label}: expected 1 waiting notice in outbox`);
@@ -154,6 +157,7 @@ describe('Heyfleet waiting notice through Orca wakeDue', () => {
           toAddress: payload.toAddress,
           fromAddress: payload.fromAddress,
           body: payload.body,
+          waitsFor: payload.waitsFor,
         },
         {
           to: hex(targetPeer.id),
@@ -166,6 +170,7 @@ describe('Heyfleet waiting notice through Orca wakeDue', () => {
           toAddress: ADDRESS.get(targetPeer),
           fromAddress: ORCA_ADDRESS,
           body: `Your job ${made.id} waits there for the user's yes. Your user can answer in Orca, in the chat ${expectedBot}/${expectedChat}.`,
+          waitsFor: made.id,
         },
         label,
       );
@@ -298,7 +303,7 @@ describe('Heyfleet waiting notice through Orca wakeDue', () => {
     assert.equal(noticeRows(ctx.store).length, 1, 'contrast: waiting job from C queued 1 waiting notice');
   });
 
-  test('when reply_to belongs to no friend (unknown, empty/null, unconfirmed, removed, duplicate), Orca mail succeeds and queues no waiting notice', T, async (t) => {
+  test('when reply_to belongs to no friend (unknown, empty/null, unconfirmed, removed, duplicate), Orca mail uses WAITS_LATER, omits "Heyfleet tells the sender that it waits.", and queues no waiting notice', T, async (t) => {
     const { ctx } = setupOrca(t);
     const unconfirmed = peer(0x77, 'owner/mac-unconf-orca/codex');
     const removedPeer = peer(0x78, 'owner/mac-rem-orca/codex');
@@ -321,6 +326,7 @@ describe('Heyfleet waiting notice through Orca wakeDue', () => {
     ctx.store.db.prepare(`UPDATE messages SET reply_to = NULL WHERE message_id = ?`).run(made[1].id);
     ctx.store.db.prepare(`UPDATE messages SET reply_to = '' WHERE message_id = ?`).run(made[2].id);
 
+    const badTexts = [];
     await wakeDue(ctx.store, {
       lease: ctx.lease,
       bots: BOTS,
@@ -328,18 +334,29 @@ describe('Heyfleet waiting notice through Orca wakeDue', () => {
       kick: () => {},
       now: NOW,
       log: () => {},
-      deliver: async () => ({ outcome: 'delivered', messageId: 'm-ok' }),
+      deliver: async ({ text }) => {
+        badTexts.push(text);
+        return { outcome: 'delivered', messageId: `m-ok-${badTexts.length}` };
+      },
     });
 
-    for (const m of made) {
+    assert.equal(badTexts.length, made.length, 'every no-friend job was delivered as Orca mail');
+    for (let i = 0; i < made.length; i += 1) {
+      const m = made[i];
+      const parsed = split(badTexts[i], LAST_MAIL);
+      assert.equal(parsed.text, m.body, m.body);
+      assert.equal(parsed.close, closeWaits(m.id), m.body);
+      assert.ok(parsed.head.includes(WAITS_LATER), `${m.body}: uses WAITS_LATER when no waiting notice will be queued:\n${parsed.head.join('\n')}`);
+      assert.ok(!badTexts[i].includes('Heyfleet tells the sender'), `${m.body}: omits "Heyfleet tells the sender" when nothing is queued`);
       assert.equal(messageState(ctx.store, m.id), 'read', m.id);
       assert.equal(messageRow(ctx.store, m.id).start, 'waits', m.id);
     }
     assert.equal(readRequests(ctx.store).length, made.length, 'reads still queued');
     assert.deepEqual(noticeRows(ctx.store), [], 'no waiting notice queued for any unsendable reply_to');
 
-    // Contrast: a valid reply_to on the same store DOES queue 1 waiting notice.
-    await seedWith(ctx, [{ n: 7, toBot: 'kb', wake: true, replyTo: REPLY_TO, body: 'valid reply_to' }]);
+    // Contrast: a valid reply_to belonging to confirmed friend B uses WAITS_FIRST and queues 1 waiting notice.
+    const [validMade] = await seedWith(ctx, [{ n: 7, toBot: 'kb', wake: true, replyTo: REPLY_TO, body: 'valid reply_to' }]);
+    const validTexts = [];
     await wakeDue(ctx.store, {
       lease: ctx.lease,
       bots: BOTS,
@@ -347,9 +364,16 @@ describe('Heyfleet waiting notice through Orca wakeDue', () => {
       kick: () => {},
       now: NOW + MINUTE,
       log: () => {},
-      deliver: async () => ({ outcome: 'delivered', messageId: 'm-valid' }),
+      deliver: async ({ text }) => {
+        validTexts.push(text);
+        return { outcome: 'delivered', messageId: 'm-valid' };
+      },
     });
+    assert.equal(validTexts.length, 1, 'contrast: valid job delivered');
+    assert.ok(split(validTexts[0], LAST_MAIL).head.includes(WAITS_FIRST), 'contrast: confirmed friend uses WAITS_FIRST');
+    assert.ok(validTexts[0].includes('Heyfleet tells the sender that it waits.'), 'contrast: confirmed friend includes waiting-notice sentence');
     assert.equal(noticeRows(ctx.store).length, 1, 'contrast: valid reply_to queues 1 waiting notice');
+    assert.equal(noticeRows(ctx.store)[0].payload.waitsFor, validMade.id, 'contrast: waitsFor carries job id');
   });
 });
 

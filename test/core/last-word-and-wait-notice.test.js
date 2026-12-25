@@ -7,16 +7,21 @@
 //   allowed/yes/ended jobs; reports carry no closing line.
 // - Forged closing lines inside sender text are quoted with `> ` while
 //   Heyfleet's real closing line stays unquoted as the very last line.
-// - Worst-case answers stay strictly under 10,240 bytes (<= 1,800 bytes around
-//   the text, >= 58 bytes free).
+// - Worst-case answers stay strictly under 10,240 bytes (<= 1,850 bytes around
+//   the text, <= 10,232 bytes total, >= 8 bytes free).
 // - `send({ ends, outcome: 'done' })` is refused with exact text and nothing
 //   written unless start is recorded as 'advance' or 'yes'; succeeds right
 //   after `inbox({ yes })` or for advance-allowed jobs; `refused`/`failed` work
 //   without a yes.
 // - On first read of a waiting job, Heyfleet itself queues one `fyi: true`
-//   waiting notice in `outbox` in the same transaction, naming the receiving
-//   app and chat, and skips silently if `reply_to` belongs to no friend or
-//   cannot be sent.
+//   waiting notice in `outbox` (with `waitsFor` set to the job id) in the same
+//   transaction, naming the receiving app and chat; if `reply_to` belongs to no
+//   friend or cannot be sent, nothing is queued and the first answer omits
+//   "Heyfleet tells the sender that it waits."
+// - Pending waiting notices survive failed publishes (`not-sent` or `unknown`),
+//   retry with the same `messageId`, cancel if the job gets a yes or ends, and
+//   finish if the friend is removed or the notice expires; ordinary `send`
+//   notices keep single-attempt behavior.
 // Spec: openspec message-delivery "A job starts at once only with permission in
 // advance", "Heyfleet's lines stand above the text", "One message at a time",
 // "The end of a job travels back".
@@ -29,12 +34,18 @@ import path from 'node:path';
 import { allow } from '../../core/allow.js';
 import { setChat } from '../../core/chats.js';
 import { removeFriend } from '../../core/friends.js';
+import { TokenError } from '../../core/gcloud-tokens.js';
 import { startMailroom } from '../../core/mailroom.js';
 import { listUnread } from '../../core/notices.js';
+import { PubSubError } from '../../core/pubsub.js';
+import { receiveBatch } from '../../core/receive.js';
+import { open } from '../../core/seal.js';
 import { openStore } from '../../core/store.js';
 import { createTools, wrapNotice } from '../../core/tools.js';
+import { decodeSigned } from '../../core/wire.js';
 import {
-  A, B, C, NOW, SECOND, MINUTE, HOUR, DAY, ACCOUNT_A, ACCOUNT_B, ADDRESS, REPLY_TO, hex, mid, notice,
+  A, B, C, NOW, SECOND, MINUTE, HOUR, DAY, ACCOUNT_A, ACCOUNT_B, ADDRESS, REPLY_TO, SUBSCRIPTION,
+  certs, fakePubSub, hex, mid, notice, setup,
 } from './helpers/messages.js';
 import { addOn, befriendOn, idText, peer } from './helpers/peers.js';
 import { fakeGoogle } from './helpers/google.js';
@@ -90,6 +101,8 @@ describe('Closing line and updated wording in wrapNotice and inbox', () => {
     // Direct wrapNotice checks for both answer != null (inbox) and answer == null (Orca mail).
     const cases = [
       ['waiting job, first read', { start: 'waits', firstRead: true }, WAITS_FIRST, closeWaits(id)],
+      ['waiting job, first read, senderTold true', { start: 'waits', firstRead: true, senderTold: true }, WAITS_FIRST, closeWaits(id)],
+      ['waiting job, first read, senderTold false', { start: 'waits', firstRead: true, senderTold: false }, WAITS_LATER, closeWaits(id)],
       ['waiting job, later read', { start: 'waits', firstRead: false }, WAITS_LATER, closeWaits(id)],
       ['older-version read job (start null)', { state: 'read', start: null, firstRead: false }, WAITS_LATER, closeWaits(id)],
       ['notice for information', { fyi: true }, WRAP, CLOSE_INFO],
@@ -111,8 +124,8 @@ describe('Closing line and updated wording in wrapNotice and inbox', () => {
         if (mustContain) {
           assert.ok(head.includes(mustContain), `${label} (${mode}): missing line "${mustContain}" in:\n${head.join('\n')}`);
         }
-        if (label === 'waiting job, later read' || label === 'older-version read job (start null)') {
-          assert.ok(!head.join('\n').includes('Heyfleet tells the sender'), `${label} (${mode}): must not repeat first-read sentence`);
+        if (mustContain === WAITS_LATER) {
+          assert.ok(!head.join('\n').includes('Heyfleet tells the sender'), `${label} (${mode}): must not promise Heyfleet tells the sender`);
         }
       }
     }
@@ -283,15 +296,16 @@ describe('Closing line and updated wording in wrapNotice and inbox', () => {
     assert.equal(mail.split('\n').filter((l) => l.startsWith('[heyfleet ')).length, 2);
   });
 
-  test('worst-case answer size stays strictly under 10,240 bytes with <= 1,800 bytes around text (>= 58 bytes free)', T, async (t) => {
+  // 2026-12-25: 32-character 3rd address segment in both from and replyTo keeps around-text <= 1,850 bytes and total <= 10,232 (>= 8 bytes free under 10,240).
+  test('worst-case answer size stays strictly under 10,240 bytes with <= 1,850 bytes around text (>= 8 bytes free)', T, async (t) => {
     const long = (c) => c.repeat(32);
     const account = `${'a'.repeat(308)}@example.com`;
-    const sender = peer(0x72, `${long('p')}/${long('m')}/claude-code`, account);
+    const sender = peer(0x72, `${long('p')}/${long('m')}/${long('h')}`, account);
     const w = await world(t, { friends: [sender], reporting: [], holds: [[MAIN_HOME, 'main']] });
     cardSays(w.store, sender, JOBS);
     writeKey(w.store);
 
-    const fullReplyTo = `${long('p')}/${long('m')}/claude-code/${long('r')}/${long('h')}`;
+    const fullReplyTo = `${long('p')}/${long('m')}/${long('h')}/${long('r')}/${long('x')}`;
     const base = {
       from: sender, account, fromBot: long('b'), toBot: long('t'), toChat: long('c'),
       replyTo: fullReplyTo, created: NOW, expires: NOW + DAY, token: 'not.a.token',
@@ -319,13 +333,16 @@ describe('Closing line and updated wording in wrapNotice and inbox', () => {
       assert.ok(answer.text.startsWith(`${PROBLEM}\n\n`), `${label}: includes login problem`);
       assert.ok(answer.text.includes(`for ${long('t')}/${long('c')}`), `${label}: includes fallback addressee`);
       assert.ok(answer.text.includes('token did not match'), `${label}: includes token mismatch`);
-      const { text: shownBody, close } = split(answer.text);
+      const { head, text: shownBody, close } = split(answer.text);
+      if (label === 'waiting job first read') {
+        assert.ok(head.includes(WAITS_FIRST), `${label}: uses longest first-read wording`);
+      }
       assert.equal(close, expectedClose, label);
       assert.equal(bytes(shownBody), 7500 + 441 * 2, `${label}: 441 quoted lines`);
       const totalBytes = bytes(answer.text);
       const aroundBytes = totalBytes - bytes(shownBody);
-      assert.ok(aroundBytes <= 1800, `${label}: around-text is ${aroundBytes} bytes, must be <= 1800`);
-      assert.ok(totalBytes <= MAX_ANSWER_BYTES - 58, `${label}: total is ${totalBytes} bytes, must be <= ${MAX_ANSWER_BYTES - 58}`);
+      assert.ok(aroundBytes <= 1850, `${label}: around-text is ${aroundBytes} bytes, must be <= 1850`);
+      assert.ok(totalBytes <= MAX_ANSWER_BYTES - 8, `${label}: total is ${totalBytes} bytes, must be <= ${MAX_ANSWER_BYTES - 8}`);
       assert.ok(totalBytes < MAX_ANSWER_BYTES, `${label}: total ${totalBytes} must be < ${MAX_ANSWER_BYTES}`);
     }
   });
@@ -445,9 +462,10 @@ describe('Heyfleet tells the sender when a job waits (inbox)', () => {
 
         const out = await tools.inbox({}, { chat: chatId });
         assert.equal(out.status, 'ok', `${harness}/${chatName}: ${out.text}`);
+        assert.ok(split(out.text).head.includes(WAITS_FIRST), `${harness}/${chatName}: first answer includes WAITS_FIRST when notice is queued`);
         assert.equal(messageRow(w.store, id).start, 'waits', `${harness}/${chatName}`);
 
-        // Exactly one waiting notice queued in outbox, with no row in sent.
+        // Exactly one waiting notice queued in outbox, with waitsFor and no row in sent.
         const rows = noticeRows(w.store);
         assert.equal(rows.length, 1, `${harness}/${chatName}: expected 1 waiting notice in outbox`);
         assert.equal(rows[0].status, 'pending', `${harness}/${chatName}: queued pending for mailroom`);
@@ -465,6 +483,7 @@ describe('Heyfleet tells the sender when a job waits (inbox)', () => {
             toAddress: payload.toAddress,
             fromAddress: payload.fromAddress,
             body: payload.body,
+            waitsFor: payload.waitsFor,
           },
           {
             to: hex(targetPeer.id),
@@ -477,6 +496,7 @@ describe('Heyfleet tells the sender when a job waits (inbox)', () => {
             toAddress: ADDRESS.get(targetPeer),
             fromAddress: ownAddress,
             body: `Your job ${id} waits there for the user's yes. Your user can answer in ${appName}, in the chat ${bot}/${chatName}.`,
+            waitsFor: id,
           },
           `${harness}/${chatName}: waiting notice payload`,
         );
@@ -551,7 +571,7 @@ describe('Heyfleet tells the sender when a job waits (inbox)', () => {
     assert.equal(noticeRows(w.store).length, noticesBefore + 1, 'contrast: waiting job queues 1 waiting notice');
   });
 
-  test('when reply_to belongs to no friend (missing, unknown, unconfirmed, removed, duplicate, malformed), reading succeeds silently with no waiting notice queued', T, async (t) => {
+  test('when reply_to belongs to no friend (missing, unknown, unconfirmed, removed, duplicate, malformed), reading succeeds silently, omits "Heyfleet tells the sender that it waits.", and queues no waiting notice', T, async (t) => {
     const unknownPeer = 'nobody/no-mac/codex/ghost/home';
     const unconfirmed = peer(0x73, 'owner/mac-unconf/codex');
     const removedPeer = peer(0x74, 'owner/mac-rem/codex');
@@ -576,6 +596,8 @@ describe('Heyfleet tells the sender when a job waits (inbox)', () => {
       const parsed = split(res.text);
       assert.equal(parsed.text, `job for ${label}`, label);
       assert.equal(parsed.close, closeWaits(id), label);
+      assert.ok(parsed.head.includes(WAITS_LATER), `${label}: uses WAITS_LATER when nothing is queued:\n${parsed.head.join('\n')}`);
+      assert.ok(!res.text.includes('Heyfleet tells the sender'), `${label}: omits "Heyfleet tells the sender" when nothing is queued`);
       assert.doesNotMatch(parsed.head.join('\n'), /could not|no friend|duplicate|not sent|unable to tell|skipped/i, `${label}: nothing added about skipped waiting notice`);
       assert.equal(messageRow(w.store, id).start, 'waits', label);
       assert.equal(noticeRows(w.store).length, 0, `${label}: no waiting notice queued`);
@@ -587,14 +609,20 @@ describe('Heyfleet tells the sender when a job waits (inbox)', () => {
       w.store.db.prepare(`UPDATE messages SET reply_to = ? WHERE message_id = ?`).run(storedReplyTo, id);
       const res = await w.tools.inbox({ id }, { chat: KB_HOME });
       assert.equal(res.status, 'ok', `${label}: reading still succeeds`);
-      assert.equal(split(res.text).text, `job for ${label}`, label);
-      assert.equal(split(res.text).close, closeWaits(id), label);
+      const parsed = split(res.text);
+      assert.equal(parsed.text, `job for ${label}`, label);
+      assert.equal(parsed.close, closeWaits(id), label);
+      assert.ok(parsed.head.includes(WAITS_LATER), `${label}: uses WAITS_LATER when nothing is queued:\n${parsed.head.join('\n')}`);
+      assert.ok(!res.text.includes('Heyfleet tells the sender'), `${label}: omits "Heyfleet tells the sender" when nothing is queued`);
       assert.equal(noticeRows(w.store).length, 0, `${label}: no waiting notice queued`);
     }
 
-    // Contrast: valid reply_to on the same store queues one waiting notice.
+    // Contrast: valid reply_to belonging to confirmed friend B queues one waiting notice and emits WAITS_FIRST.
     const idGood = await arrives(w, { replyTo: REPLY_TO, body: 'valid reply_to' });
-    assert.equal((await w.tools.inbox({ id: idGood }, { chat: KB_HOME })).status, 'ok');
+    const goodRes = await w.tools.inbox({ id: idGood }, { chat: KB_HOME });
+    assert.equal(goodRes.status, 'ok');
+    assert.ok(split(goodRes.text).head.includes(WAITS_FIRST), 'contrast: confirmed friend uses WAITS_FIRST');
+    assert.ok(goodRes.text.includes('Heyfleet tells the sender that it waits.'), 'contrast: confirmed friend includes waiting-notice sentence');
     assert.equal(noticeRows(w.store).length, 1, 'contrast: valid reply_to queues 1 waiting notice');
   });
 
@@ -671,6 +699,239 @@ describe('Heyfleet tells the sender when a job waits (inbox)', () => {
       assert.deepEqual([a.errors, b.errors], [[], []]);
     } finally {
       await Promise.all([a.close(), b.close()]);
+    }
+  });
+});
+
+// ------------------------------------------------------------ 4. Waiting notice survives a failed publish
+
+function unframe(buffer) {
+  const parts = [];
+  for (let at = 0; at < buffer.length;) {
+    const length = buffer.readUInt32BE(at);
+    parts.push(buffer.subarray(at + 4, at + 4 + length));
+    at += 4 + length;
+  }
+  return parts;
+}
+
+function decodePublishedNotice(receiver, published) {
+  const [signed] = unframe(Buffer.from(open(receiver.xwingSeed, published.attributes, published.data)));
+  return decodeSigned(signed);
+}
+
+describe('Waiting notice survives a failed publish and cancels once settled', () => {
+  test('first publish failure (TokenError, offline NETWORK ENOTFOUND, HTTP 503) leaves waiting notice pending and a later drain publishes it once with the exact same messageId', T, async (t) => {
+    const failures = [
+      ['no Google token (TokenError)', () => new TokenError('no token', 'exit')],
+      ['offline (NETWORK ENOTFOUND)', () => Object.assign(new PubSubError('NETWORK', 'offline'), { networkCode: 'ENOTFOUND' })],
+      ['HTTP 503', () => new PubSubError('UNAVAILABLE', 'HTTP 503', 503)],
+    ];
+
+    for (const [label, makeError] of failures) {
+      const w = await world(t, { holds: [[KB_HOME, 'kb']], reporting: [] });
+      w.mailroom = false;
+      const jobId = await arrives(w, { body: `please check (${label})` });
+      assert.equal((await w.tools.inbox({}, { chat: KB_HOME })).status, 'ok', label);
+
+      const [queued] = noticeRows(w.store);
+      assert.ok(queued, `${label}: waiting notice queued`);
+      assert.equal(queued.status, 'pending', label);
+      assert.equal(queued.payload.waitsFor, jobId, `${label}: outbox payload carries waitsFor`);
+      const waitMsgId = queued.payload.messageId;
+
+      // First drain fails: row must stay pending for retry.
+      w.google.fail = (kind) => (kind === 'notice' ? makeError() : null);
+      await w.drain();
+
+      const afterFail = noticeRows(w.store);
+      assert.equal(afterFail.length, 1, label);
+      assert.equal(afterFail[0].status, 'pending', `${label}: waiting notice stays pending after failed publish`);
+      assert.equal(afterFail[0].result, null, `${label}: pending row has no final result yet`);
+      assert.equal(afterFail[0].payload.messageId, waitMsgId, `${label}: messageId preserved while pending`);
+      const firstAttemptNotices = w.google.messages.filter((m) => m.attributes.k === 'notice');
+
+      // Google is back: next drain publishes it once with the exact same messageId.
+      w.google.fail = null;
+      w.time.now += MINUTE;
+      await w.drain();
+
+      const afterRetry = noticeRows(w.store);
+      assert.equal(afterRetry.length, 1, label);
+      assert.equal(afterRetry[0].status, 'done', `${label}: row finishes done after retry`);
+      assert.equal(afterRetry[0].result?.status, 'published', `${label}: result is published`);
+      assert.equal(afterRetry[0].result?.messageId, waitMsgId, `${label}: result keeps same messageId`);
+
+      const allNotices = w.google.messages.filter((m) => m.attributes.k === 'notice');
+      assert.equal(allNotices.length, firstAttemptNotices.length + 1, `${label}: published once on retry`);
+      const pub = allNotices.at(-1);
+      const decoded = decodePublishedNotice(B, pub);
+      assert.equal(decoded.kind, 'notice', label);
+      assert.equal(hex(decoded.id), waitMsgId, `${label}: wire message carries exact same messageId`);
+      assert.equal(decoded.payload.wake, false, `${label}: waiting notice is fyi (wake: false)`);
+      assert.equal(
+        decoded.payload.body,
+        `Your job ${jobId} waits there for the user's yes. Your user can answer in Claude Code, in the chat kb/home.`,
+        label,
+      );
+
+      // Verify receiver stores the delivered waiting notice with the same messageId, and deduplicates any repeat.
+      const recv = setup(t, { prefix: 'wait-retry-recv-' });
+      befriendOn(recv.store, B, A);
+      const delivered = await receiveBatch({
+        lease: recv.lease,
+        pubsub: fakePubSub(),
+        subscription: SUBSCRIPTION,
+        identity: B,
+        batch: [{ ackId: 'ack-wait-1', messageId: 'm-wait-1', data: pub.data, attributes: pub.attributes }],
+        now: w.time.now,
+        certs,
+      });
+      assert.deepEqual(delivered.results.map((r) => r.result), ['stored'], `${label}: receiver stores waiting notice`);
+      assert.equal(messageRow(recv.store, waitMsgId)?.wake, 0, `${label}: receiver stored waiting notice under waitMsgId`);
+
+      // If the first attempt also reached Pub/Sub (e.g. HTTP 503), it had the exact same messageId and deduplicates.
+      if (firstAttemptNotices.length === 1) {
+        const firstDecoded = decodePublishedNotice(B, firstAttemptNotices[0]);
+        assert.equal(hex(firstDecoded.id), waitMsgId, `${label}: first attempt also used waitMsgId`);
+        const dup = await receiveBatch({
+          lease: recv.lease,
+          pubsub: fakePubSub(),
+          subscription: SUBSCRIPTION,
+          identity: B,
+          batch: [{ ackId: 'ack-wait-2', messageId: 'm-wait-2', data: firstAttemptNotices[0].data, attributes: firstAttemptNotices[0].attributes }],
+          now: w.time.now,
+          certs,
+        });
+        assert.deepEqual(dup.results.map((r) => r.result), ['duplicate'], `${label}: duplicate delivery is deduplicated by messageId`);
+      }
+
+      // A further drain publishes nothing more.
+      await w.drain();
+      assert.equal(w.google.messages.filter((m) => m.attributes.k === 'notice').length, allNotices.length, `${label}: no extra publish after done`);
+    }
+  });
+
+  test('job gets inbox({ yes }) before Google is back -> next drain cancels the pending waiting notice and publishes nothing', T, async (t) => {
+    const w = await world(t, { holds: [[KB_HOME, 'kb']], reporting: [] });
+    w.mailroom = false;
+    const jobId = await arrives(w, { body: 'job approved while offline' });
+    assert.equal((await w.tools.inbox({}, { chat: KB_HOME })).status, 'ok');
+
+    w.google.fail = (kind) => (kind === 'notice' ? Object.assign(new PubSubError('NETWORK', 'offline'), { networkCode: 'ENOTFOUND' }) : null);
+    await w.drain();
+    assert.equal(noticeRows(w.store)[0].status, 'pending', 'stays pending while Google is down');
+
+    w.time.now += MINUTE;
+    assert.equal((await w.tools.inbox({ yes: jobId }, { chat: KB_HOME })).status, 'ok');
+
+    w.google.fail = null;
+    const noticesBefore = w.google.messages.filter((m) => m.attributes.k === 'notice').length;
+    await w.drain();
+
+    assert.equal(w.google.messages.filter((m) => m.attributes.k === 'notice').length, noticesBefore, 'nothing published to Google');
+    const [row] = noticeRows(w.store);
+    assert.equal(row.status, 'done', 'waiting notice row finished');
+    assert.equal(row.result?.status, 'cancelled', 'waiting notice cancelled once job got yes');
+  });
+
+  test('job ends as refused or failed before Google is back -> next drain cancels the pending waiting notice and publishes nothing', T, async (t) => {
+    for (const outcome of ['refused', 'failed']) {
+      const w = await world(t, { holds: [[KB_HOME, 'kb']], reporting: [] });
+      cardSays(w.store, B, JOBS);
+      w.mailroom = false;
+      const jobId = await arrives(w, { body: `job ended as ${outcome} while offline` });
+      assert.equal((await w.tools.inbox({}, { chat: KB_HOME })).status, 'ok', outcome);
+
+      w.google.fail = (kind) => (kind === 'notice' ? new TokenError('no token', 'exit') : null);
+      await w.drain();
+      assert.equal(noticeRows(w.store)[0].status, 'pending', `${outcome}: stays pending while Google is down`);
+
+      w.time.now += MINUTE;
+      const ended = await w.tools.send({ ends: jobId, outcome, body: `stopped (${outcome})` }, { chat: KB_HOME });
+      assert.equal(ended.status, 'ended', outcome);
+
+      w.google.fail = null;
+      const noticesBefore = w.google.messages.filter((m) => m.attributes.k === 'notice').length;
+      await w.drain();
+
+      assert.equal(w.google.messages.filter((m) => m.attributes.k === 'notice').length, noticesBefore, `${outcome}: nothing published to Google`);
+      const [row] = noticeRows(w.store);
+      assert.equal(row.status, 'done', `${outcome}: waiting notice row finished`);
+      assert.equal(row.result?.status, 'cancelled', `${outcome}: waiting notice cancelled once job ended`);
+    }
+  });
+
+  test('receiver friend removed before Google is back -> next drain ends the waiting notice row and publishes nothing', T, async (t) => {
+    const w = await world(t, { holds: [[KB_HOME, 'kb']], reporting: [] });
+    w.mailroom = false;
+    await arrives(w, { body: 'job before friend removed' });
+    assert.equal((await w.tools.inbox({}, { chat: KB_HOME })).status, 'ok');
+
+    w.google.fail = (kind) => (kind === 'notice' ? Object.assign(new PubSubError('NETWORK', 'offline'), { networkCode: 'ENOTFOUND' }) : null);
+    await w.drain();
+    assert.equal(noticeRows(w.store)[0].status, 'pending', 'stays pending while Google is down');
+
+    w.time.now += MINUTE;
+    removeFriend(w.store, { peerId: B.id, now: w.time.now });
+
+    w.google.fail = null;
+    const noticesBefore = w.google.messages.filter((m) => m.attributes.k === 'notice').length;
+    await w.drain();
+
+    assert.equal(w.google.messages.filter((m) => m.attributes.k === 'notice').length, noticesBefore, 'nothing published after friend removal');
+    const [row] = noticeRows(w.store);
+    assert.equal(row.status, 'done', 'waiting notice row ends for good when friend is removed');
+    assert.notEqual(row.result?.status, 'published', 'not published');
+  });
+
+  test('waiting notice expires (now >= expires) before Google is back -> next drain ends the waiting notice row and publishes nothing', T, async (t) => {
+    const w = await world(t, { holds: [[KB_HOME, 'kb']], reporting: [] });
+    w.mailroom = false;
+    await arrives(w, { body: 'job before waiting notice expires' });
+    assert.equal((await w.tools.inbox({}, { chat: KB_HOME })).status, 'ok');
+
+    const [{ payload }] = noticeRows(w.store);
+    w.google.fail = (kind) => (kind === 'notice' ? new PubSubError('UNAVAILABLE', 'HTTP 503', 503) : null);
+    await w.drain();
+    assert.equal(noticeRows(w.store)[0].status, 'pending', 'stays pending while Google is down');
+
+    w.time.now = payload.expires;
+    w.google.fail = null;
+    const noticesBefore = w.google.messages.filter((m) => m.attributes.k === 'notice').length;
+    await w.drain();
+
+    assert.equal(w.google.messages.filter((m) => m.attributes.k === 'notice').length, noticesBefore, 'nothing published after expiry');
+    const [row] = noticeRows(w.store);
+    assert.equal(row.status, 'done', 'waiting notice row ends for good once expired');
+    assert.notEqual(row.result?.status, 'published', 'not published');
+  });
+
+  test('ordinary notice from send has no waitsFor and still gets one attempt (done immediately on TokenError, offline ENOTFOUND, and HTTP 503)', T, async (t) => {
+    const cases = [
+      ['no Google token (TokenError)', () => new TokenError('no token', 'exit'), 'not-sent'],
+      ['offline (NETWORK ENOTFOUND)', () => Object.assign(new PubSubError('NETWORK', 'offline'), { networkCode: 'ENOTFOUND' }), 'not-sent'],
+      ['HTTP 503', () => new PubSubError('UNAVAILABLE', 'HTTP 503', 503), 'unknown'],
+    ];
+
+    for (const [label, makeError, expectedStatus] of cases) {
+      const w = await world(t, { holds: [[KB_HOME, 'kb']], reporting: [] });
+      w.google.fail = (kind) => (kind === 'notice' ? makeError() : null);
+
+      const out = await w.tools.send({ to: `${ADDRESS.get(B)}/kb-b`, body: `ordinary send (${label})` }, { chat: KB_HOME });
+      assert.equal(out.status, expectedStatus, `${label}: ${out.text}`);
+
+      const rows = noticeRows(w.store);
+      assert.equal(rows.length, 1, label);
+      assert.equal('waitsFor' in rows[0].payload, false, `${label}: ordinary send notice carries no waitsFor`);
+      assert.equal(rows[0].status, 'done', `${label}: ordinary notice completes immediately, never stays pending`);
+      assert.equal(rows[0].result?.status, expectedStatus, label);
+
+      // A later drain with Google back does not retry the ordinary notice.
+      w.google.fail = null;
+      const noticesBefore = w.google.messages.filter((m) => m.attributes.k === 'notice').length;
+      await w.drain();
+      assert.equal(w.google.messages.filter((m) => m.attributes.k === 'notice').length, noticesBefore, `${label}: ordinary notice is not retried`);
     }
   });
 });
