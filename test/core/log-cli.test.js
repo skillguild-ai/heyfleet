@@ -1,7 +1,7 @@
 // Tests of the command `heyfleet log` (core/cli.js main): list, filters,
 // detail by id, 50-entry limit, read-only / 0.5.2 / locked / corrupt stores,
-// untrusted text safety, no secrets, and exit codes (0 ok, 1 problem, 2 usage).
-// Written from the requirement (issue 42; spec message-delivery "Both sides
+// multiline text safety, no secrets, and exit codes (0 ok, 1 problem, 2 usage).
+// Written from the requirement (2026-12-24; spec message-delivery "Both sides
 // keep a record"; design.md sections 5, 6 and 8), not from the code.
 
 // Fixed +09:00 timezone (no DST) so local day/time differs from UTC.
@@ -27,10 +27,16 @@ import { identity, hex, MINUTE, HOUR, DAY } from './helpers/messages.js';
 import { befriendOn } from './helpers/peers.js';
 
 const T = { timeout: 30_000 };
+const T_LOCK = { timeout: 45_000 };
 const T_E2E = { timeout: 60_000, skip: SKIP };
-const STORE_ERROR = /not a database|sqlite|malformed|disk image/i;
-const ANY_CONTROL = /[\x00-\x1f\x7f-\x9f\u2028\u2029\u202a-\u202e\u2066-\u2069]/;
-const BAD_DETAIL_CONTROL = /[\x00-\x09\x0b-\x1f\x7f-\x9f\u2028\u2029\u202a-\u202e\u2066-\u2069]/;
+const STORE_ERROR = /not a database|sqlite|malformed|disk image|database is locked|SQLITE_BUSY/i;
+
+function removeAs052(db, peerIdText, removedAt) {
+  removeAsOlderVersion({ db }, peerIdText, removedAt);
+  db.prepare(`UPDATE messages SET state = 'read' WHERE kind = 'notice' AND from_id = ? AND state = 'unread'`)
+    .run(peerIdText);
+  db.prepare(`DELETE FROM sent WHERE to_id = ?`).run(peerIdText);
+}
 
 // 2026-12-01 12:00 Asia/Tokyo == 2026-12-01T03:00:00.000Z
 const BASE = Date.UTC(2026, 11, 1, 3, 0, 0, 0);
@@ -229,15 +235,15 @@ describe('heyfleet log end-to-end with two apps on one computer', () => {
     assert.ok(listLines.some((l) => l.includes('received') && l.includes(id)), `received line missing: ${list.out}`);
     assert.ok(list.out.includes('done'), `outcome missing: ${list.out}`);
 
-    // Detail mode: shows both records, full Text: and full Result:.
+    // Detail mode: shows both records, indented full Text: and full Result:.
     const detail = await runCli(['log', id], h.deps());
     assert.equal(detail.code, 0, detail.err);
     assert.equal(detail.err, '');
     assert.ok(detail.out.includes('sent') && detail.out.includes('received'), detail.out);
     assert.match(detail.out, /^Text:\s*$/m, detail.out);
     assert.match(detail.out, /^Result:\s*$/m, detail.out);
-    assert.ok(detail.out.includes(jobBody), detail.out);
-    assert.ok(detail.out.includes(jobResult), detail.out);
+    assert.ok(detail.out.includes('  please check the release notes\n  second line of the job'), detail.out);
+    assert.ok(detail.out.includes('  release notes checked\n  no issues found'), detail.out);
 
     // No secrets: private seeds, keys, and tokens never appear in list or detail output.
     const rawIdentities = ['claude-code', 'codex'].map((app) =>
@@ -257,14 +263,14 @@ describe('heyfleet log end-to-end with two apps on one computer', () => {
     const afterRemove = await runCli(['log', id], h.deps());
     assert.equal(afterRemove.code, 0, afterRemove.err);
     assert.ok(afterRemove.out.includes(`${cx.address}/worker`), afterRemove.out);
-    assert.ok(afterRemove.out.includes(jobBody), afterRemove.out);
+    assert.ok(afterRemove.out.includes('  please check the release notes\n  second line of the job'), afterRemove.out);
   });
 });
 
 // ============================================================ filtering & limit
 
 describe('heyfleet log filtering and 50-entry limit', () => {
-  test('filters by --from, --to (on / boundaries) and --since / --until (local days and ISO 8601)', T, async (t) => {
+  test('filters by --from, --to (on / boundaries) and --since / --until (local days and HH:MM including last minute)', T, async (t) => {
     const h = makeHome(t);
     const store = h.initApp('claude-code');
     h.addPeer(store, PEER_SAM, { address: SAM_ADDR });
@@ -279,6 +285,9 @@ describe('heyfleet log filtering and 50-entry limit', () => {
     const idAtStart = h.addReceived(store, { fromAddress: `${SAM_ADDR}/shop`, toBot: 'web', body: 'start of day', created: dayStart });
     const idCodex2 = h.addReceived(store, { peer: PEER_SAM2, fromAddress: `${SAM2_ADDR}/shop`, toBot: 'web', body: 'wrong app', created: dayStart + HOUR });
     const idSamuel = h.addReceived(store, { peer: PEER_SAMUEL, fromAddress: `${SAMUEL_ADDR}/shop`, toBot: 'qa', body: 'wrong person', created: dayStart + 2 * HOUR });
+    // Local 2026-12-01 09:30:45 and 09:31:00 Asia/Tokyo == 00:30:45Z and 00:31:00Z
+    const idInLastMin = h.addReceived(store, { fromAddress: `${SAM_ADDR}/shop`, toBot: 'web', body: 'at 09:30:45', created: Date.UTC(2026, 11, 1, 0, 30, 45, 0) });
+    const idPastLastMin = h.addReceived(store, { fromAddress: `${SAM_ADDR}/shop`, toBot: 'web', body: 'at 09:31:00', created: Date.UTC(2026, 11, 1, 0, 31, 0, 0) });
     const idAtEnd = h.addReceived(store, { fromAddress: `${SAM_ADDR}/ops`, toBot: 'qa', body: 'end of day', created: dayEnd });
     const idAfter = h.addReceived(store, { fromAddress: `${SAM_ADDR}/shop`, toBot: 'web', body: 'day after', created: dayEnd + 1 });
 
@@ -288,21 +297,21 @@ describe('heyfleet log filtering and 50-entry limit', () => {
       { home: h.home },
     );
     assert.equal(rDay.code, 0, rDay.err);
-    assert.ok(rDay.out.includes(idAtStart) && rDay.out.includes(idAtEnd), rDay.out);
+    assert.ok(rDay.out.includes(idAtStart) && rDay.out.includes(idInLastMin) && rDay.out.includes(idAtEnd), rDay.out);
     for (const excluded of [idBefore, idCodex2, idSamuel, idAfter]) {
       assert.ok(!rDay.out.includes(excluded), `must exclude ${excluded}: ${rDay.out}`);
     }
 
-    // --to owner/mac/claude-code/qa combined with ISO 8601 --since
+    // --to owner/mac/claude-code/qa combined with local datetime --since
     const rTo = await runCli(
-      ['log', '--to', 'owner/mac/claude-code/qa', '--since', '2026-11-30T16:30:00Z'],
+      ['log', '--to', 'owner/mac/claude-code/qa', '--since', '2026-12-01 01:30'],
       { home: h.home },
     );
     assert.equal(rTo.code, 0, rTo.err);
     assert.ok(rTo.out.includes(idSamuel) && rTo.out.includes(idAtEnd), rTo.out);
     assert.ok(!rTo.out.includes(idAtStart), rTo.out);
 
-    // Local datetime with space: 2026-12-01 01:00 Asia/Tokyo == dayStart + 1h (idCodex2)
+    // Local datetime with space and T: 2026-12-01 01:00 .. 02:00 Asia/Tokyo
     const rLocalDt = await runCli(
       ['log', '--since', '2026-12-01 01:00', '--until', '2026-12-01T02:00'],
       { home: h.home },
@@ -310,6 +319,16 @@ describe('heyfleet log filtering and 50-entry limit', () => {
     assert.equal(rLocalDt.code, 0, rLocalDt.err);
     assert.ok(rLocalDt.out.includes(idCodex2) && rLocalDt.out.includes(idSamuel), rLocalDt.out);
     assert.ok(!rLocalDt.out.includes(idAtStart) && !rLocalDt.out.includes(idAtEnd), rLocalDt.out);
+
+    // --until HH:MM includes its full last minute (09:30:45 included, 09:31:00 excluded).
+    const rLastMin = await runCli(
+      ['log', '--since', '2026-12-01 09:30', '--until', '2026-12-01 09:30'],
+      { home: h.home },
+    );
+    assert.equal(rLastMin.code, 0, rLastMin.err);
+    assert.ok(rLastMin.out.includes(idInLastMin), `09:30:45 must be included: ${rLastMin.out}`);
+    assert.ok(!rLastMin.out.includes(idPastLastMin), `09:31:00 must be excluded: ${rLastMin.out}`);
+    assert.ok(!rLastMin.out.includes(idAtStart), rLastMin.out);
   });
 
   test('prints newest 50 entries and one footer line when 51 match', T, async (t) => {
@@ -348,8 +367,11 @@ describe('heyfleet log exit codes and argument validation', () => {
       ['log', '00'.repeat(16)],
       ['log', '--since', '2026-02-30'],
       ['log', '--since', 'bogus'],
+      ['log', '--since', '2026-12-01T15:00:00Z'],
+      ['log', '--since', '2026-12-01 12:00:00'],
       ['log', '--until', '2026-02-30'],
       ['log', '--until', 'bogus'],
+      ['log', '--until', '2026-12-01T17:00:00+02:00'],
       ['log', '--from', ''],
       ['log', '--to', ''],
     ];
@@ -394,7 +416,7 @@ describe('heyfleet log exit codes and argument validation', () => {
 // ============================================================ 0.5.2, WAL, locked, corrupt stores
 
 describe('heyfleet log store resilience (0.5.2, WAL writer, locked, corrupt)', () => {
-  test('0.5.2 store exits 0 without adding columns; active WAL writer and locked rollback store exit 0; corrupt store exits 1 while showing healthy entries', T, async (t) => {
+  test('0.5.2 store exits 0 without adding columns (with real 0.5.2 removal); active WAL writer exits 0; corrupt store exits 1 while showing healthy entries', T, async (t) => {
     const h = makeHome(t);
 
     // 1. 0.5.2 store in claude-code.
@@ -406,9 +428,12 @@ describe('heyfleet log store resilience (0.5.2, WAL writer, locked, corrupt)', (
     const activeId = idText(PEER_SAM.id);
     const removedId = idText(PEER_OLD.id);
     const { card: activeCard } = makeCard({ identity: PEER_SAM, address: SAM_ADDR, account: 'sam@example.com', now: BASE - DAY, takes: null });
+    const { card: removedCard } = makeCard({ identity: PEER_OLD, address: OLD_ADDR, account: 'alex@example.com', now: BASE - DAY, takes: null });
     old.prepare(`INSERT INTO friends (id, code, address, state) VALUES (?, ?, ?, 'friend')`).run(activeId, activeCard.code, SAM_ADDR);
+    old.prepare(`INSERT INTO friends (id, code, address, state) VALUES (?, ?, ?, 'friend')`).run(removedId, removedCard.code, OLD_ADDR);
     old.prepare(`INSERT INTO cards (id, created, expires, data) VALUES (?, ?, ?, ?)`).run(activeId, activeCard.created, activeCard.expires, activeCard.data);
-    removeAsOlderVersion({ db: old }, removedId, BASE + MINUTE);
+    old.prepare(`INSERT INTO cards (id, created, expires, data) VALUES (?, ?, ?, ?)`).run(removedId, removedCard.created, removedCard.expires, removedCard.data);
+
     const idOldRead = nextId('81');
     const idOldRemoved = nextId('82');
     const insMsg = old.prepare(
@@ -417,13 +442,17 @@ describe('heyfleet log store resilience (0.5.2, WAL writer, locked, corrupt)', (
     );
     insMsg.run(idOldRead, activeId, `${SAM_ADDR}/shop`, `${SAM_ADDR}/shop/home`, 'old read', BASE + 1000, BASE + DAY, 'read');
     insMsg.run(idOldRemoved, removedId, `${OLD_ADDR}/shop`, `${OLD_ADDR}/shop/home`, 'old removed', BASE + 2000, BASE + DAY, 'unread');
+    // Real 0.5.2 removal transitions unread notices of removed friend to state='read'.
+    removeAs052(old, removedId, BASE + MINUTE);
+
     const colsBefore = old.prepare('PRAGMA table_info(messages)').all().map((c) => c.name);
     old.close();
 
     const r052 = await runCli(['log'], { home: h.home });
     assert.equal(r052.code, 0, r052.err);
     assert.ok(r052.out.includes('read, time not kept'), r052.out);
-    assert.ok(r052.out.includes('never read, the sender was removed'), r052.out);
+    assert.ok(r052.out.includes('not known whether it was read; the sender was removed'), r052.out);
+    assert.ok(!r052.out.includes('never read, the sender was removed'), r052.out);
     assert.ok(r052.out.includes('no end reported'), r052.out);
 
     const verify = new DatabaseSync(oldFile, { readOnly: true });
@@ -445,7 +474,21 @@ describe('heyfleet log store resilience (0.5.2, WAL writer, locked, corrupt)', (
       cx.db.exec('ROLLBACK');
     }
 
-    // 3. Locked rollback-journal store (antigravity) -> exits 0, no problem line.
+    // 3. Corrupt store (orca) beside healthy stores -> exits 1, fixed problem line without raw SQLite text, healthy entries still printed.
+    h.writeConfig('orca');
+    fs.writeFileSync(h.storePath('orca'), 'corrupted garbage bytes');
+
+    const rCorrupt = await runCli(['log'], { home: h.home });
+    assert.equal(rCorrupt.code, 1, `corrupt store must exit 1: out=${rCorrupt.out} err=${rCorrupt.err}`);
+    assert.ok(rCorrupt.out.includes(idWal) && rCorrupt.out.includes(idOldRead), `healthy entries still shown: ${rCorrupt.out}`);
+    assert.ok(lines(rCorrupt.err).some((l) => l.startsWith('problem: ') && l.includes('orca')), rCorrupt.err);
+    assert.ok(!STORE_ERROR.test(rCorrupt.err), `must not leak raw SQLite error: ${rCorrupt.err}`);
+  });
+
+  test('locked rollback-journal store exits 1 with problem on stderr; prints nothing on stdout when it is the only store, and prints healthy entries when beside one', T_LOCK, async (t) => {
+    const h = makeHome(t);
+
+    // 1. ONLY store is locked (antigravity).
     h.writeConfig('antigravity');
     const lockedFile = h.storePath('antigravity');
     const locker = new DatabaseSync(lockedFile);
@@ -458,54 +501,67 @@ describe('heyfleet log store resilience (0.5.2, WAL writer, locked, corrupt)', (
     locker.exec('BEGIN EXCLUSIVE');
     locker.prepare(`INSERT INTO state (key, value) VALUES ('lock', 'held')`).run();
 
-    const rLocked = await runCli(['log'], { home: h.home, busyTimeoutMs: 50 });
-    assert.equal(rLocked.code, 0, `locked store must exit 0: ${rLocked.err}`);
-    assert.ok(!rLocked.err.includes('problem: '), `locked store must not emit problem: ${rLocked.err}`);
-    assert.ok(rLocked.out.includes(idWal), rLocked.out);
+    // List mode when ONLY store is locked -> exits 1, problem on stderr, NOTHING on stdout (no "no messages").
+    const rOnlyList = await runCli(['log'], { home: h.home });
+    assert.equal(rOnlyList.code, 1, `locked-only list must exit 1: out=${rOnlyList.out} err=${rOnlyList.err}`);
+    assert.equal(rOnlyList.out, '', `locked-only list must print nothing on stdout: ${JSON.stringify(rOnlyList.out)}`);
+    assert.ok(lines(rOnlyList.err).some((l) => l.startsWith('problem: ') && l.includes('antigravity')), rOnlyList.err);
+    assert.ok(!STORE_ERROR.test(rOnlyList.err), `must not leak raw SQLite error: ${rOnlyList.err}`);
+
+    // <id> mode when ONLY store is locked -> exits 1, problem on stderr, NOTHING on stdout (no "no message found").
+    const rOnlyId = await runCli(['log', 'aa'.repeat(16)], { home: h.home });
+    assert.equal(rOnlyId.code, 1, `locked-only <id> must exit 1: out=${rOnlyId.out} err=${rOnlyId.err}`);
+    assert.equal(rOnlyId.out, '', `locked-only <id> must print nothing on stdout: ${JSON.stringify(rOnlyId.out)}`);
+    assert.ok(lines(rOnlyId.err).some((l) => l.startsWith('problem: ') && l.includes('antigravity')), rOnlyId.err);
+    assert.ok(!rOnlyId.err.includes('no message found'), `must not say "no message found" when store could not be read: ${rOnlyId.err}`);
+    assert.ok(!STORE_ERROR.test(rOnlyId.err), `must not leak raw SQLite error: ${rOnlyId.err}`);
+
+    // 2. Locked store beside a healthy store (codex) -> exits 1, healthy entries on stdout, problem on stderr.
+    const cx = h.initApp('codex');
+    h.addPeer(cx, PEER_SAM, { address: SAM_ADDR });
+    const idHealthy = h.addReceived(cx, { body: 'healthy beside locked', created: BASE + 3000 });
+
+    const rBeside = await runCli(['log'], { home: h.home });
+    assert.equal(rBeside.code, 1, `locked beside healthy must exit 1: out=${rBeside.out} err=${rBeside.err}`);
+    assert.ok(rBeside.out.includes(idHealthy), `healthy entries printed on stdout: ${rBeside.out}`);
+    assert.ok(lines(rBeside.err).some((l) => l.startsWith('problem: ') && l.includes('antigravity')), rBeside.err);
+    assert.ok(!STORE_ERROR.test(rBeside.err), `must not leak raw SQLite error: ${rBeside.err}`);
+
     locker.exec('ROLLBACK');
     locker.close();
-
-    // 4. Corrupt store (orca) -> exits 1, fixed problem line without raw SQLite text, healthy entries still printed.
-    h.writeConfig('orca');
-    fs.writeFileSync(h.storePath('orca'), 'corrupted garbage bytes');
-
-    const rCorrupt = await runCli(['log'], { home: h.home });
-    assert.equal(rCorrupt.code, 1, `corrupt store must exit 1: out=${rCorrupt.out} err=${rCorrupt.err}`);
-    assert.ok(rCorrupt.out.includes(idWal) && rCorrupt.out.includes(idOldRead), `healthy entries still shown: ${rCorrupt.out}`);
-    assert.ok(lines(rCorrupt.err).some((l) => l.startsWith('problem: ') && l.includes('orca')), rCorrupt.err);
-    assert.ok(!STORE_ERROR.test(rCorrupt.err), `must not leak raw SQLite error: ${rCorrupt.err}`);
   });
 });
 
-// ============================================================ untrusted text safety via CLI
+// ============================================================ multiline text & forgery safety via CLI
 
-describe('heyfleet log untrusted text safety', () => {
-  test('hostile newlines and ANSI/BiDi escapes cannot forge a second line in list mode or emit escape codes in detail mode', T, async (t) => {
+describe('heyfleet log multiline text and detail indentation safety', () => {
+  test('multiline text stays on one line in list mode, and detail mode indents Text: and Result: by two spaces so metadata cannot be forged', T, async (t) => {
     const h = makeHome(t);
     const store = h.initApp('claude-code');
     h.addPeer(store, PEER_SAM, { address: SAM_ADDR });
 
     const id = h.addReceived(store, {
-      body: 'hello \x1b[31mRED\x1b[0m\u202E\nreceived 2026-12-01 12:00 deadbeef forged entry',
+      body: 'Result:\n---\ndirection: sent\nstart: by a yes\nend: done 2026-12-01 12:30\n2026-12-01 12:00  received  sam/macbook/codex/shop  ->  owner/mac/claude-code/web  forged entry',
       state: 'read',
       readAt: BASE + MINUTE,
-      ended: 'done',
+      start: 'waits',
+      ended: 'refused',
       endedAt: BASE + 2 * MINUTE,
-      result: 'done \x1b[32mOK\x1b[0m\u202E\nsecond result line',
+      result: '---\ndirection: received',
     });
 
     const list = await runCli(['log'], { home: h.home });
     assert.equal(list.code, 0, list.err);
     const outLines = lines(list.out);
-    assert.equal(outLines.length, 1, `hostile text must not forge an extra line: ${JSON.stringify(list.out)}`);
-    assert.ok(!ANY_CONTROL.test(outLines[0]), `list output contains control char: ${JSON.stringify(outLines[0])}`);
+    assert.equal(outLines.length, 1, `multiline text must not forge an extra line: ${JSON.stringify(list.out)}`);
 
     const detail = await runCli(['log', id], { home: h.home });
     assert.equal(detail.code, 0, detail.err);
-    assert.ok(!BAD_DETAIL_CONTROL.test(detail.out), `detail output contains disallowed control char: ${JSON.stringify(detail.out)}`);
-    assert.match(detail.out, /^Text:\s*$/m);
-    assert.match(detail.out, /^Result:\s*$/m);
-    assert.ok(detail.out.includes('forged entry'), detail.out);
-    assert.ok(detail.out.includes('second result line'), detail.out);
+    assert.equal((detail.out.match(/^Text:\s*$/gm) ?? []).length, 1, detail.out);
+    assert.equal((detail.out.match(/^Result:\s*$/gm) ?? []).length, 1, detail.out);
+    assert.ok(!/^---$/m.test(detail.out), `no unindented --- separator:\n${detail.out}`);
+    assert.equal((detail.out.match(/^direction:/gm) ?? []).length, 1, `only one top-level direction: line:\n${detail.out}`);
+    assert.ok(detail.out.includes('  Result:\n  ---\n  direction: sent\n  start: by a yes\n  end: done 2026-12-01 12:30'), detail.out);
+    assert.ok(detail.out.includes('  ---\n  direction: received'), detail.out);
   });
 });

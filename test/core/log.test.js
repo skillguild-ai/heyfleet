@@ -1,5 +1,5 @@
 // Tests of core/log.js: reading and formatting the message log across all apps
-// on this computer (issue 42; spec message-delivery "Both sides keep a record";
+// on this computer (2026-12-24; spec message-delivery "Both sides keep a record";
 // design.md sections 5, 6 and 8).
 // Written from the requirement and public interface only.
 
@@ -30,11 +30,14 @@ import { befriendOn } from './helpers/peers.js';
 
 const T = { timeout: 30_000 };
 const APPS = ['claude-code', 'codex', 'orca', 'antigravity', 'copilot'];
-const STORE_ERROR = /not a database|sqlite|malformed|disk image/i;
-// Any control char (C0, DEL, C1), line/paragraph separator, or BiDi override/isolate.
-const ANY_CONTROL = /[\x00-\x1f\x7f-\x9f\u2028\u2029\u202a-\u202e\u2066-\u2069]/;
-// Any control char EXCEPT \n (permitted in detail mode for multiline text/result).
-const BAD_DETAIL_CONTROL = /[\x00-\x09\x0b-\x1f\x7f-\x9f\u2028\u2029\u202a-\u202e\u2066-\u2069]/;
+const STORE_ERROR = /not a database|sqlite|malformed|disk image|database is locked|SQLITE_BUSY/i;
+
+function removeAs052(db, peerIdText, removedAt) {
+  removeAsOlderVersion({ db }, peerIdText, removedAt);
+  db.prepare(`UPDATE messages SET state = 'read' WHERE kind = 'notice' AND from_id = ? AND state = 'unread'`)
+    .run(peerIdText);
+  db.prepare(`DELETE FROM sent WHERE to_id = ?`).run(peerIdText);
+}
 
 // 2026-12-01 12:00 Asia/Tokyo == 2026-12-01T03:00:00.000Z
 const BASE = Date.UTC(2026, 11, 1, 3, 0, 0, 0);
@@ -182,6 +185,7 @@ function makeHome(t, { person = 'owner', machine = 'mac' } = {}) {
     result = null,
     removed = null,
     extraOutbox = [],
+    attempts = [],
   } = {}) {
     const payload = {
       messageId: id,
@@ -240,10 +244,19 @@ function makeHome(t, { person = 'owner', machine = 'mac' } = {}) {
           removed,
         );
     }
+    for (const att of attempts) {
+      addAttempt(store, { messageId: id, ...att });
+    }
     return id;
   }
 
-  return { s, home, appDir, storePath, ownAddr, writeConfig, initApp, addPeer, addReceived, addSent };
+  function addAttempt(store, { messageId, channel, count = 1, chatId = '' }) {
+    store.db
+      .prepare(`INSERT INTO attempts (message_id, chat_id, channel, count) VALUES (?, ?, ?, ?)`)
+      .run(messageId, chatId, channel, count);
+  }
+
+  return { s, home, appDir, storePath, ownAddr, writeConfig, initApp, addPeer, addReceived, addSent, addAttempt };
 }
 
 // ============================================================ parseDate
@@ -262,18 +275,28 @@ describe('parseDate', () => {
     assert.equal(parseDate('2024-02-29', 'start'), Date.UTC(2024, 1, 28, 15, 0, 0, 0));
   });
 
-  test('accepts local datetime (space and T) and ISO 8601 with Z or timezone offset', T, () => {
-    // 2026-12-01 09:30 Asia/Tokyo == 2026-12-01T00:30:00.000Z
-    assert.equal(parseDate('2026-12-01 09:30', 'start'), Date.UTC(2026, 11, 1, 0, 30, 0, 0));
-    assert.equal(parseDate('2026-12-01T09:30', 'start'), Date.UTC(2026, 11, 1, 0, 30, 0, 0));
-    assert.equal(parseDate('2026-12-01T15:00:00Z'), Date.UTC(2026, 11, 1, 15, 0, 0, 0));
-    assert.equal(parseDate('2026-12-01T15:00:00.500Z'), Date.UTC(2026, 11, 1, 15, 0, 0, 500));
-    assert.equal(parseDate('2026-12-01T17:00:00+02:00'), Date.UTC(2026, 11, 1, 15, 0, 0, 0));
-    assert.equal(parseDate('2026-12-01T10:00:00-05:00'), Date.UTC(2026, 11, 1, 15, 0, 0, 0));
+  test('accepts local YYYY-MM-DD HH:MM and YYYY-MM-DDTHH:MM; start is :00.000 and end is :59.999', T, () => {
+    // 2026-12-01 09:30 Asia/Tokyo (+09:00) == 2026-12-01T00:30:00.000Z .. 00:30:59.999Z
+    const minuteStart = Date.UTC(2026, 11, 1, 0, 30, 0, 0);
+    const minuteEnd = Date.UTC(2026, 11, 1, 0, 30, 59, 999);
+
+    assert.equal(parseDate('2026-12-01 09:30'), minuteStart);
+    assert.equal(parseDate('2026-12-01 09:30', 'start'), minuteStart);
+    assert.equal(parseDate('2026-12-01T09:30', 'start'), minuteStart);
+    assert.equal(parseDate('2026-12-01 09:30', 'end'), minuteEnd);
+    assert.equal(parseDate('2026-12-01T09:30', 'end'), minuteEnd);
   });
 
-  test('rejects invalid calendar dates, out-of-range times, and malformed strings with null', T, () => {
+  test('rejects seconds, milliseconds, time zones, invalid calendar dates, out-of-range times, and malformed strings with null', T, () => {
     for (const bad of [
+      '2026-12-01T15:00:00Z',
+      '2026-12-01T15:00:00.500Z',
+      '2026-12-01T17:00:00+02:00',
+      '2026-12-01T10:00:00-05:00',
+      '2026-12-01 12:00:00',
+      '2026-12-01 14:30:00',
+      '2026-12-01T14:30:00',
+      '2026-12-01 14:30Z',
       '2026-02-30',
       '2026-02-29', // non-leap year
       '2026-04-31',
@@ -329,9 +352,9 @@ describe('readLog aggregation, ordering, and 50-entry limit', () => {
     });
 
     const out = readLog({ home: h.home });
+    assert.deepEqual(Object.keys(out).sort(), ['entries', 'more', 'problems']);
     assert.deepEqual(out.problems, []);
-    assert.deepEqual(out.locked, []);
-    assert.equal(out.total, 5);
+    assert.equal(out.entries.length, 5);
     assert.equal(out.more, 0);
     assert.deepEqual(
       out.entries.map((e) => ({ id: e.id, app: e.app, direction: e.direction, time: e.time })),
@@ -363,7 +386,6 @@ describe('readLog aggregation, ordering, and 50-entry limit', () => {
     }
     const r49 = readLog({ home: h.home });
     assert.equal(r49.entries.length, 49);
-    assert.equal(r49.total, 49);
     assert.equal(r49.more, 0);
     const text49 = formatLogList(r49);
     assert.equal(text49.split('\n').length, 49);
@@ -373,7 +395,6 @@ describe('readLog aggregation, ordering, and 50-entry limit', () => {
     ids.push(h.addReceived(store, { body: 'item 50', created: BASE + 50 * 1000 }));
     const r50 = readLog({ home: h.home });
     assert.equal(r50.entries.length, 50);
-    assert.equal(r50.total, 50);
     assert.equal(r50.more, 0);
     const text50 = formatLogList(r50);
     assert.equal(text50.split('\n').length, 50);
@@ -383,7 +404,6 @@ describe('readLog aggregation, ordering, and 50-entry limit', () => {
     ids.push(h.addReceived(store, { body: 'item 51', created: BASE + 51 * 1000 }));
     const r51 = readLog({ home: h.home });
     assert.equal(r51.entries.length, 50);
-    assert.equal(r51.total, 51);
     assert.equal(r51.more, 1);
     assert.equal(r51.entries[0].id, ids[50], 'newest entry is first');
     assert.equal(r51.entries[49].id, ids[1], '50th newest is last');
@@ -478,6 +498,31 @@ describe('readLog filtering by address and time', () => {
       [before],
     );
   });
+
+  test('until HH:MM includes its full last minute (09:30:45 included, 09:31:00 excluded)', T, (t) => {
+    const h = makeHome(t);
+    const store = h.initApp('claude-code');
+    h.addPeer(store, PEER_SAM, { address: SAM_ADDR });
+
+    // Local 2026-12-01 09:30:xx Asia/Tokyo == 2026-12-01T00:30:xxZ
+    const idBefore = h.addReceived(store, { body: '09:29:59', created: Date.UTC(2026, 11, 1, 0, 29, 59, 999) });
+    const idAtSec45 = h.addReceived(store, { body: '09:30:45', created: Date.UTC(2026, 11, 1, 0, 30, 45, 0) });
+    const idAtEndMs = h.addReceived(store, { body: '09:30:59.999', created: Date.UTC(2026, 11, 1, 0, 30, 59, 999) });
+    const idNextMin = h.addReceived(store, { body: '09:31:00', created: Date.UTC(2026, 11, 1, 0, 31, 0, 0) });
+
+    const since = parseDate('2026-12-01 09:30', 'start');
+    const until = parseDate('2026-12-01 09:30', 'end');
+
+    assert.deepEqual(
+      readLog({ home: h.home, since, until }).entries.map((e) => e.id),
+      [idAtEndMs, idAtSec45],
+    );
+    assert.deepEqual(
+      readLog({ home: h.home, until }).entries.map((e) => e.id),
+      [idAtEndMs, idAtSec45, idBefore],
+    );
+    assert.ok(!readLog({ home: h.home, until }).entries.some((e) => e.id === idNextMin));
+  });
 });
 
 // ============================================================ detail mode & two local apps
@@ -546,8 +591,10 @@ describe('readLog by id and formatEntryDetail', () => {
 
     // Lookup by id returns both sides (sent and received).
     const found = readLog({ home: h.home, id: jobId });
-    assert.equal(found.total, 2);
+    assert.deepEqual(Object.keys(found).sort(), ['entries', 'more', 'problems']);
+    assert.equal(found.entries.length, 2);
     assert.equal(found.more, 0);
+    assert.deepEqual(found.problems, []);
     assert.deepEqual(
       found.entries.map((e) => e.direction).sort(),
       ['received', 'sent'],
@@ -563,21 +610,76 @@ describe('readLog by id and formatEntryDetail', () => {
       const textIdx = detail.indexOf('Text:');
       const resultIdx = detail.indexOf('Result:');
       assert.ok(textIdx < resultIdx, 'Text: precedes Result:');
-      assert.ok(detail.slice(textIdx, resultIdx).includes(body), `full multiline body below Text:: ${detail}`);
-      assert.ok(detail.slice(resultIdx).includes(resultText), `full multiline result below Result:: ${detail}`);
+      assert.ok(
+        detail.slice(textIdx, resultIdx).includes('  line one of the job\n  line two with details'),
+        `every body line indented by two spaces below Text:: ${detail}`,
+      );
+      assert.ok(
+        detail.slice(resultIdx).includes('  fixed the bug\n  all tests green'),
+        `every result line indented by two spaces below Result:: ${detail}`,
+      );
     }
 
-    // Non-ended job detail has Text: and no Result:.
+    // Non-ended job detail has indented Text: and no Result:.
     const open = readLog({ home: h.home, id: openId });
     assert.equal(open.entries.length, 1);
     const openDetail = formatEntryDetail(open.entries[0]);
     assert.match(openDetail, /^Text:\s*$/m);
-    assert.ok(openDetail.includes('still running\nsecond line'));
+    assert.ok(openDetail.includes('  still running\n  second line'), openDetail);
     assert.ok(!/^Result:/m.test(openDetail), `no Result: heading when not ended: ${openDetail}`);
 
-    // Unknown id returns empty.
+    // Unknown id returns empty with exact { entries, more, problems } shape.
     const missing = readLog({ home: h.home, id: 'ff'.repeat(16) });
-    assert.deepEqual(missing, { entries: [], total: 0, more: 0, locked: [], problems: [] });
+    assert.deepEqual(missing, { entries: [], more: 0, problems: [] });
+  });
+
+  test('formatEntryDetail indents every line of Text: and Result: by two spaces so body/result cannot forge metadata or records', T, (t) => {
+    const h = makeHome(t);
+    const store = h.initApp('claude-code');
+    h.addPeer(store, PEER_SAM, { address: SAM_ADDR });
+
+    const forgedBody = 'Result:\n---\ndirection: sent\nstart: by a yes\nend: done 2026-12-01 12:30';
+    const forgedResult = '---\ndirection: received';
+    const id = h.addReceived(store, {
+      body: forgedBody,
+      state: 'read',
+      readAt: BASE + MINUTE,
+      start: 'waits',
+      ended: 'refused',
+      endedAt: BASE + 2 * MINUTE,
+      result: forgedResult,
+    });
+
+    const { entries } = readLog({ home: h.home, id });
+    assert.equal(entries.length, 1);
+    const detail = formatEntryDetail(entries[0]);
+
+    assert.equal((detail.match(/^Text:\s*$/gm) ?? []).length, 1, `single Text: heading:\n${detail}`);
+    assert.equal((detail.match(/^Result:\s*$/gm) ?? []).length, 1, `single top-level Result: heading:\n${detail}`);
+    assert.ok(!/^---$/m.test(detail), `no unindented --- separator inside text or result:\n${detail}`);
+    assert.equal((detail.match(/^direction:/gm) ?? []).length, 1, `only one top-level direction: line:\n${detail}`);
+    assert.ok(!/^start:\s*by a yes$/m.test(detail), `forged start: must be indented:\n${detail}`);
+    assert.ok(!/^end:\s*done 2026-12-01 12:30$/m.test(detail), `forged end: must be indented:\n${detail}`);
+
+    const linesArr = detail.split('\n');
+    const textLineIdx = linesArr.findIndex((l) => /^Text:\s*$/.test(l));
+    const resultLineIdx = linesArr.findIndex((l) => /^Result:\s*$/.test(l));
+    assert.ok(textLineIdx >= 0 && resultLineIdx > textLineIdx, detail);
+
+    const bodyLines = linesArr.slice(textLineIdx + 1, resultLineIdx).filter((l) => l !== '');
+    assert.deepEqual(bodyLines, [
+      '  Result:',
+      '  ---',
+      '  direction: sent',
+      '  start: by a yes',
+      '  end: done 2026-12-01 12:30',
+    ]);
+
+    const resultLines = linesArr.slice(resultLineIdx + 1).filter((l) => l !== '');
+    assert.deepEqual(resultLines, [
+      '  ---',
+      '  direction: received',
+    ]);
   });
 });
 
@@ -596,7 +698,12 @@ describe('status wordings for sent jobs, received notices, fyi, retries, and rem
     const tEnd = Date.UTC(2026, 11, 1, 3, 45);  // 2026-12-01 12:45 Asia/Tokyo
 
     const idPending = h.addSent(store, { created: BASE + 1000, outboxStatus: 'pending', outboxResult: null, body: 'pending job' });
-    const idNotSent = h.addSent(store, { created: BASE + 2000, outboxResult: { status: 'not-sent', reason: 'refused' }, body: 'refused job' });
+    const idNotSent = h.addSent(store, {
+      created: BASE + 2000,
+      outboxResult: { status: 'not-sent', reason: 'refused' },
+      attempts: [{ channel: 'publish', count: 1 }, { channel: 'publish-refused', count: 1 }],
+      body: 'refused job',
+    });
     const idUnknown = h.addSent(store, { created: BASE + 3000, outboxResult: { status: 'unknown', reason: 'HTTP 503' }, body: 'unknown job' });
     const idSentNew = h.addSent(store, { created: BASE + 4000, peer: PEER_SAM, body: 'sent to new peer' });
     const idSentOld = h.addSent(store, { created: BASE + 5000, peer: PEER_OLD, body: 'sent to old peer' });
@@ -624,12 +731,25 @@ describe('status wordings for sent jobs, received notices, fyi, retries, and rem
       detail: formatEntryDetail(byId.get(id)),
     });
 
-    // Pending -> not sent + no end reported
-    for (const id of [idPending, idNotSent]) {
-      const { line, detail } = show(id);
-      assert.match(line, /not sent/i, line);
+    // Pending (0 publish attempts) -> "not sent yet" + "no end reported"
+    {
+      const { line, detail } = show(idPending);
+      assert.match(line, /not sent yet/i, line);
+      assert.ok(!/outcome unknown/i.test(line), line);
       assert.ok(line.includes('no end reported'), line);
-      assert.match(detail, /not sent/i, detail);
+      assert.match(detail, /not sent yet/i, detail);
+      assert.ok(detail.includes('no end reported'), detail);
+    }
+
+    // Definitely refused not-sent -> "not sent" (without "yet") + "no end reported"
+    {
+      const { line, detail } = show(idNotSent);
+      assert.match(line, /\bnot sent\b/i, line);
+      assert.ok(!/not sent yet/i.test(line), line);
+      assert.ok(!/outcome unknown/i.test(line), line);
+      assert.ok(line.includes('no end reported'), line);
+      assert.match(detail, /\bnot sent\b/i, detail);
+      assert.ok(!/not sent yet/i.test(detail), detail);
       assert.ok(detail.includes('no end reported'), detail);
     }
 
@@ -686,17 +806,19 @@ describe('status wordings for sent jobs, received notices, fyi, retries, and rem
       assert.ok(detail.includes('reported as not read'), detail);
     }
 
-    // Done with yes -> yes reported by receiving chat + time, done + end time, NOT "no end reported"
+    // Done with yes -> yes reported by receiving chat + time, done + end time, NOT "allowed in advance" or "no end reported"
     {
       const { line, detail } = show(idDoneYes);
       assert.match(line, /reported.*receiving chat|receiving chat.*reported/i, line);
       assert.match(line, /2026-12-01[ T]12:20/, line);
       assert.match(line, /\bdone\b/i, line);
+      assert.ok(!/allowed in advance/i.test(line), line);
       assert.ok(!line.includes('no end reported'), line);
       assert.match(detail, /reported.*receiving chat|receiving chat.*reported/i, detail);
       assert.match(detail, /2026-12-01[ T]12:20/, detail);
       assert.match(detail, /2026-12-01[ T]12:45/, detail);
-      assert.ok(detail.includes('finished ok'), detail);
+      assert.ok(!/allowed in advance/i.test(detail), detail);
+      assert.ok(detail.includes('  finished ok'), detail);
     }
 
     // Refused with start = 'waits' -> "no yes recorded", refused, NOT "no end reported"
@@ -706,18 +828,20 @@ describe('status wordings for sent jobs, received notices, fyi, retries, and rem
       assert.match(line, /\brefused\b/i, line);
       assert.ok(!line.includes('no end reported'), line);
       assert.ok(detail.includes('no yes recorded'), detail);
-      assert.ok(detail.includes('user said no'), detail);
+      assert.ok(detail.includes('  user said no'), detail);
     }
 
-    // Failed with start = 'advance' -> allowed in advance + date/time, failed, NOT "no end reported"
+    // Failed with start = 'advance' -> "allowed in advance, since" + date/time, failed, NOT "by a yes" or "no end reported"
     {
       const { line, detail } = show(idFailedAdv);
-      assert.match(line, /allowed in advance/i, line);
+      assert.match(line, /allowed in advance,\s*since/i, line);
       assert.match(line, /2026-12-01/, line);
       assert.match(line, /\bfailed\b/i, line);
+      assert.ok(!/by a yes/i.test(line), line);
       assert.ok(!line.includes('no end reported'), line);
-      assert.match(detail, /allowed in advance/i, detail);
-      assert.ok(detail.includes('build broke'), detail);
+      assert.match(detail, /allowed in advance,\s*since/i, detail);
+      assert.ok(!/by a yes/i.test(detail), detail);
+      assert.ok(detail.includes('  build broke'), detail);
     }
 
     // FYI notice -> "for information", NOT "no end reported" or "its version cannot report one"
@@ -732,7 +856,103 @@ describe('status wordings for sent jobs, received notices, fyi, retries, and rem
     }
   });
 
-  test('received notice states and exact wordings (unread, waits for a yes, advance, yes, no read_at, ended with no yes, fyi)', T, (t) => {
+  test('sent delivery edge states: not sent yet vs not sent vs outcome unknown (attempts/retries) and reported priority', T, (t) => {
+    const h = makeHome(t);
+    const store = h.initApp('claude-code');
+    h.addPeer(store, PEER_SAM, { address: SAM_ADDR, takes: 'long,jobs' });
+
+    // (a) Pending outbox row, never tried (0 publish attempts, no earlier unknown row).
+    const idNeverTried = h.addSent(store, {
+      created: BASE + 1000,
+      outboxStatus: 'pending',
+      outboxResult: null,
+      body: 'never tried pending',
+    });
+
+    // (b) Pending outbox row AFTER a publish attempt was started (app closed mid-publish).
+    const idMidPublish = h.addSent(store, {
+      created: BASE + 2000,
+      outboxStatus: 'pending',
+      outboxResult: null,
+      attempts: [{ channel: 'publish', count: 1 }],
+      body: 'pending mid publish',
+    });
+
+    // (c) Earlier outbox row done/unknown AND newer retry outbox row pending.
+    const idUnknownThenPending = h.addSent(store, {
+      created: BASE + 3000,
+      outboxStatus: 'done',
+      outboxResult: { status: 'unknown', reason: 'HTTP 503' },
+      extraOutbox: [
+        { requestId: 'req-retry-pending', status: 'pending', result: null, created: BASE + 3000 + MINUTE },
+      ],
+      body: 'unknown then pending retry',
+    });
+
+    // (d) Outbox says not-sent, AND attempts has publish = 1, publish-refused = 0 (unrefused attempt may be out).
+    const idUnrefusedNotSent = h.addSent(store, {
+      created: BASE + 4000,
+      outboxStatus: 'done',
+      outboxResult: { status: 'not-sent', reason: 'aborted' },
+      attempts: [{ channel: 'publish', count: 1 }],
+      body: 'not-sent with unrefused publish',
+    });
+
+    // (e) Contrast: outbox says not-sent with publish = 1, publish-refused = 1, no earlier unknown.
+    const idRefusedNotSent = h.addSent(store, {
+      created: BASE + 5000,
+      outboxStatus: 'done',
+      outboxResult: { status: 'not-sent', reason: 'refused' },
+      attempts: [{ channel: 'publish', count: 1 }, { channel: 'publish-refused', count: 1 }],
+      body: 'definitely refused not-sent',
+    });
+
+    // (f) sent.state = 'reported' even when outbox result is { status: 'unknown' }.
+    const idReportedOverUnknown = h.addSent(store, {
+      created: BASE + 6000,
+      outboxStatus: 'done',
+      outboxResult: { status: 'unknown', reason: 'HTTP 503' },
+      sentState: 'reported',
+      body: 'reported despite unknown publish',
+    });
+
+    const byId = new Map(readLog({ home: h.home }).entries.map((e) => [e.id, e]));
+    const checkBoth = (id, fn) => {
+      const entry = byId.get(id);
+      assert.ok(entry, `entry ${id} present`);
+      fn(formatEntryLine(entry), 'line');
+      fn(formatEntryDetail(entry), 'detail');
+    };
+
+    // (a) not sent yet
+    checkBoth(idNeverTried, (text, kind) => {
+      assert.match(text, /not sent yet/i, `(a) ${kind}: ${text}`);
+      assert.ok(!/outcome unknown/i.test(text), `(a) ${kind}: ${text}`);
+    });
+
+    // (b), (c), (d) outcome unknown, NEVER not sent or not sent yet
+    for (const [label, id] of [['(b) mid-publish', idMidPublish], ['(c) unknown+pending', idUnknownThenPending], ['(d) unrefused not-sent', idUnrefusedNotSent]]) {
+      checkBoth(id, (text, kind) => {
+        assert.match(text, /outcome unknown/i, `${label} ${kind}: ${text}`);
+        assert.ok(!/not sent/i.test(text), `${label} ${kind} must never say not sent: ${text}`);
+      });
+    }
+
+    // (e) contrast: definitely refused -> not sent (without yet, without outcome unknown)
+    checkBoth(idRefusedNotSent, (text, kind) => {
+      assert.match(text, /\bnot sent\b/i, `(e) ${kind}: ${text}`);
+      assert.ok(!/not sent yet/i.test(text), `(e) ${kind}: ${text}`);
+      assert.ok(!/outcome unknown/i.test(text), `(e) ${kind}: ${text}`);
+    });
+
+    // (f) reported overrides outcome unknown
+    checkBoth(idReportedOverUnknown, (text, kind) => {
+      assert.ok(text.includes('reported as not read'), `(f) ${kind}: ${text}`);
+      assert.ok(!/outcome unknown/i.test(text), `(f) ${kind} must not hide reported behind unknown: ${text}`);
+    });
+  });
+
+  test('received notice states and exact wordings (unread, waits for a yes once, null start, advance, yes, no read_at, ended with no yes, fyi)', T, (t) => {
     const h = makeHome(t);
     const store = h.initApp('claude-code');
     h.addPeer(store, PEER_SAM, { address: SAM_ADDR });
@@ -744,7 +964,7 @@ describe('status wordings for sent jobs, received notices, fyi, retries, and rem
 
     const idUnread = h.addReceived(store, { created: BASE + 1000, state: 'unread', body: 'unread job' });
     const idWaits = h.addReceived(store, { created: BASE + 2000, state: 'read', readAt: tRead, start: 'waits', body: 'waits job' });
-    const idWaitsNull = h.addReceived(store, { created: BASE + 3000, state: 'read', readAt: tRead, start: null, body: 'waits null start' });
+    const idNullStart = h.addReceived(store, { created: BASE + 3000, state: 'read', readAt: tRead, start: null, body: 'pre-step-5 read with time' });
     const idAdvance = h.addReceived(store, { created: BASE + 4000, state: 'read', readAt: tRead, start: 'advance', startAt: tAdv, body: 'allowed job' });
     const idYes = h.addReceived(store, { created: BASE + 5000, state: 'read', readAt: tRead, start: 'yes', startAt: tYes, body: 'yes job' });
     const idNoTime = h.addReceived(store, { created: BASE + 6000, state: 'read', readAt: null, start: null, body: 'old read job' });
@@ -760,22 +980,39 @@ describe('status wordings for sent jobs, received notices, fyi, retries, and rem
     assert.match(line(idUnread), /unread/i);
     assert.ok(line(idUnread).includes('no end reported'));
 
-    for (const id of [idWaits, idWaitsNull]) {
-      assert.ok(line(id).includes('read, waits for a yes'), line(id));
-      assert.ok(line(id).includes('no end reported'), line(id));
-      assert.ok(detail(id).includes('read, waits for a yes'), detail(id));
-    }
+    // start === 'waits' open job -> "read, waits for a yes", and in detail appears ONCE.
+    assert.ok(line(idWaits).includes('read, waits for a yes'), line(idWaits));
+    assert.ok(line(idWaits).includes('no end reported'), line(idWaits));
+    assert.equal((detail(idWaits).match(/waits for a yes/g) ?? []).length, 1, `waits for a yes must appear once:\n${detail(idWaits)}`);
 
-    assert.match(line(idAdvance), /allowed in advance/i);
-    assert.match(line(idAdvance), /2026-12-01/);
+    // start === null with read_at -> only "read <time>", NEVER "waits for a yes".
+    assert.match(line(idNullStart), /read\b.*2026-12-01[ T]12:15/, line(idNullStart));
+    assert.ok(!line(idNullStart).includes('waits for a yes'), line(idNullStart));
+    assert.ok(line(idNullStart).includes('no end reported'), line(idNullStart));
+    assert.match(detail(idNullStart), /read\b.*2026-12-01[ T]12:15/, detail(idNullStart));
+    assert.ok(!detail(idNullStart).includes('waits for a yes'), detail(idNullStart));
+
+    // start === 'advance' -> "allowed in advance, since", NOT "by a yes".
+    assert.match(line(idAdvance), /allowed in advance,\s*since/i, line(idAdvance));
+    assert.match(line(idAdvance), /2026-12-01/, line(idAdvance));
+    assert.ok(!/by a yes/i.test(line(idAdvance)), line(idAdvance));
     assert.ok(line(idAdvance).includes('no end reported'));
+    assert.match(detail(idAdvance), /allowed in advance,\s*since/i, detail(idAdvance));
+    assert.ok(!/by a yes/i.test(detail(idAdvance)), detail(idAdvance));
 
-    assert.match(line(idYes), /reported.*receiving chat|receiving chat.*reported/i);
-    assert.match(line(idYes), /2026-12-01[ T]12:25/);
+    // start === 'yes' -> reported by receiving chat + time, NOT "allowed in advance".
+    assert.match(line(idYes), /reported.*receiving chat|receiving chat.*reported/i, line(idYes));
+    assert.match(line(idYes), /2026-12-01[ T]12:25/, line(idYes));
+    assert.ok(!/allowed in advance/i.test(line(idYes)), line(idYes));
     assert.ok(line(idYes).includes('no end reported'));
+    assert.ok(!/allowed in advance/i.test(detail(idYes)), detail(idYes));
 
+    // start === null without read_at -> "read, time not kept", NEVER "waits for a yes".
     assert.ok(line(idNoTime).includes('read, time not kept'), line(idNoTime));
+    assert.ok(!line(idNoTime).includes('waits for a yes'), line(idNoTime));
     assert.ok(line(idNoTime).includes('no end reported'), line(idNoTime));
+    assert.ok(detail(idNoTime).includes('read, time not kept'), detail(idNoTime));
+    assert.ok(!detail(idNoTime).includes('waits for a yes'), detail(idNoTime));
 
     assert.ok(line(idEndedNoYes).includes('no yes recorded'), line(idEndedNoYes));
     assert.match(line(idEndedNoYes), /\bdone\b/i);
@@ -784,7 +1021,7 @@ describe('status wordings for sent jobs, received notices, fyi, retries, and rem
 
     assert.ok(line(idFyi).includes('for information'), line(idFyi));
     assert.ok(!line(idFyi).includes('no end reported'), line(idFyi));
-    assert.ok(!line(idFyi).includes('read, waits for a yes'), line(idFyi));
+    assert.ok(!line(idFyi).includes('waits for a yes'), line(idFyi));
   });
 
   test('retried sent notice appears once with the latest status', T, (t) => {
@@ -812,7 +1049,7 @@ describe('status wordings for sent jobs, received notices, fyi, retries, and rem
     });
 
     const out = readLog({ home: h.home });
-    assert.equal(out.total, 2, 'retried notice must not be duplicated');
+    assert.equal(out.entries.length, 2, 'retried notice must not be duplicated');
     const retriedEntry = out.entries.find((e) => e.id === idRetried);
     const readEntry = out.entries.find((e) => e.id === idUnknownThenRead);
     assert.ok(retriedEntry && readEntry);
@@ -826,13 +1063,64 @@ describe('status wordings for sent jobs, received notices, fyi, retries, and rem
     assert.ok(!/outcome unknown/i.test(readLine), readLine);
   });
 
-  test('removed friend: jobs in both directions stay with preserved addresses; unread says "never read, the sender was removed", already-read stays read', T, (t) => {
+  test('card takes counts only when its messageId matches the card and the card code matches friends.code', T, (t) => {
+    const h = makeHome(t);
+    const store = h.initApp('claude-code');
+
+    const peerBadMid = identity(0x06);
+    const peerBadCode = identity(0x07);
+    const peerBadCodeOtherKeys = { ...identity(0x17), id: peerBadCode.id };
+
+    // 1. Positive contrast: matching messageId and matching code with `jobs`.
+    h.addPeer(store, PEER_SAM, { address: SAM_ADDR, takes: 'long,jobs' });
+
+    // 2. Card whose `takes` column names a DIFFERENT messageId.
+    h.addPeer(store, peerBadMid, { address: 'mid/mac/codex', takes: 'long,jobs' });
+    store.db
+      .prepare('UPDATE cards SET takes = ? WHERE id = ?')
+      .run(`${'00'.repeat(16)} long,jobs`, idText(peerBadMid.id));
+
+    // 3. Card whose `code` differs from friends.code (even though `takes` matches that card's messageId and has `long,jobs`).
+    h.addPeer(store, peerBadCode, { address: 'code/mac/codex', now: BASE - 2 * DAY, takes: null });
+    const { card: otherKeyCard } = makeCard({
+      identity: peerBadCodeOtherKeys,
+      address: 'code/mac/codex',
+      account: 'sam@example.com',
+      now: BASE - DAY,
+      takes: 'long,jobs',
+    });
+    assert.equal(storeCard(store, otherKeyCard).outcome, 'stored', 'set-up: card with other keys stored');
+    const friendRow = store.db.prepare('SELECT code FROM friends WHERE id = ?').get(idText(peerBadCode.id));
+    assert.notEqual(friendRow.code, otherKeyCard.code, 'set-up: card code differs from friends.code');
+
+    const idGood = h.addSent(store, { created: BASE + 1000, peer: PEER_SAM, body: 'to matching card' });
+    const idBadMid = h.addSent(store, { created: BASE + 2000, peer: peerBadMid, body: 'to mismatched messageId' });
+    const idBadCode = h.addSent(store, { created: BASE + 3000, peer: peerBadCode, body: 'to mismatched code' });
+
+    const byId = new Map(readLog({ home: h.home }).entries.map((e) => [e.id, e]));
+
+    // Positive contrast: does NOT say "its version cannot report one".
+    assert.ok(!formatEntryLine(byId.get(idGood)).includes('its version cannot report one'));
+    assert.ok(!formatEntryDetail(byId.get(idGood)).includes('its version cannot report one'));
+
+    // Mismatched messageId -> MUST say "its version cannot report one".
+    assert.ok(formatEntryLine(byId.get(idBadMid)).includes('its version cannot report one'), formatEntryLine(byId.get(idBadMid)));
+    assert.ok(formatEntryDetail(byId.get(idBadMid)).includes('its version cannot report one'), formatEntryDetail(byId.get(idBadMid)));
+
+    // Mismatched code -> MUST say "its version cannot report one".
+    assert.ok(formatEntryLine(byId.get(idBadCode)).includes('its version cannot report one'), formatEntryLine(byId.get(idBadCode)));
+    assert.ok(formatEntryDetail(byId.get(idBadCode)).includes('its version cannot report one'), formatEntryDetail(byId.get(idBadCode)));
+  });
+
+  test('removed friend: jobs in both directions stay with preserved addresses; sent open job says "receiver was removed"; unread says "never read, the sender was removed", already-read stays read', T, (t) => {
     const h = makeHome(t);
     const store = h.initApp('claude-code');
     h.addPeer(store, PEER_SAM, { address: SAM_ADDR });
+    h.addPeer(store, PEER_SAM2, { address: SAM2_ADDR });
 
     const tRead = Date.UTC(2026, 11, 1, 3, 15); // 2026-12-01 12:15
     const idSent = h.addSent(store, { created: BASE + 1000, peer: PEER_SAM, toBot: 'shop', body: 'sent before removal' });
+    const idSentActive = h.addSent(store, { created: BASE + 1500, peer: PEER_SAM2, toBot: 'shop', body: 'sent to active friend' });
     const idUnreadJob = h.addReceived(store, { created: BASE + 2000, peer: PEER_SAM, fromAddress: `${SAM_ADDR}/shop`, state: 'unread', body: 'unread job before removal' });
     const idUnreadFyi = h.addReceived(store, { created: BASE + 3000, peer: PEER_SAM, fromAddress: `${SAM_ADDR}/shop`, fyi: true, state: 'unread', body: 'unread fyi before removal' });
     const idAlreadyRead = h.addReceived(store, { created: BASE + 4000, peer: PEER_SAM, fromAddress: `${SAM_ADDR}/shop`, state: 'read', readAt: tRead, start: 'waits', body: 'read before removal' });
@@ -840,7 +1128,7 @@ describe('status wordings for sent jobs, received notices, fyi, retries, and rem
     assert.deepEqual(removeFriend(store, { peerId: PEER_SAM.id, now: BASE + 10 * MINUTE }), { outcome: 'removed' });
 
     const out = readLog({ home: h.home });
-    assert.equal(out.total, 4);
+    assert.equal(out.entries.length, 5);
     const byId = new Map(out.entries.map((e) => [e.id, e]));
 
     // Receiver address preserved on sent job even after friends.address became NULL.
@@ -848,6 +1136,21 @@ describe('status wordings for sent jobs, received notices, fyi, retries, and rem
     assert.equal(byId.get(idUnreadJob).from, `${SAM_ADDR}/shop`);
     assert.equal(byId.get(idUnreadFyi).from, `${SAM_ADDR}/shop`);
     assert.equal(byId.get(idAlreadyRead).from, `${SAM_ADDR}/shop`);
+
+    // Sent open job whose receiver was removed explicitly says "receiver was removed" + "no end reported".
+    const sentRemovedLine = formatEntryLine(byId.get(idSent));
+    const sentRemovedDetail = formatEntryDetail(byId.get(idSent));
+    assert.ok(sentRemovedLine.includes('receiver was removed'), sentRemovedLine);
+    assert.ok(sentRemovedLine.includes('no end reported'), sentRemovedLine);
+    assert.ok(sentRemovedDetail.includes('receiver was removed'), sentRemovedDetail);
+    assert.ok(sentRemovedDetail.includes('no end reported'), sentRemovedDetail);
+
+    // Positive contrast: active friend sent open job does NOT say "receiver was removed".
+    const sentActiveLine = formatEntryLine(byId.get(idSentActive));
+    const sentActiveDetail = formatEntryDetail(byId.get(idSentActive));
+    assert.ok(!sentActiveLine.includes('receiver was removed'), sentActiveLine);
+    assert.ok(sentActiveLine.includes('no end reported'), sentActiveLine);
+    assert.ok(!sentActiveDetail.includes('receiver was removed'), sentActiveDetail);
 
     // Unread received notices show "never read, the sender was removed".
     const unreadJobLine = formatEntryLine(byId.get(idUnreadJob));
@@ -864,12 +1167,105 @@ describe('status wordings for sent jobs, received notices, fyi, retries, and rem
     assert.ok(!readLine.includes('never read, the sender was removed'), readLine);
     assert.ok(readLine.includes('read, waits for a yes'), readLine);
   });
+
+  test('time of removal is honored after a friend is added again (old <= removed_at vs new > removed_at)', T, (t) => {
+    const h = makeHome(t);
+    const store = h.initApp('claude-code');
+    h.addPeer(store, PEER_SAM, { address: SAM_ADDR, now: BASE - DAY, takes: 'long,jobs' });
+
+    const tRemove = BASE + 10 * MINUTE;
+
+    // 0.5.2-style notices created BEFORE removal at tRemove.
+    const idOldRecv = h.addReceived(store, {
+      created: tRemove - MINUTE,
+      peer: PEER_SAM,
+      fromAddress: `${SAM_ADDR}/shop`,
+      state: 'unread',
+      readAt: null,
+      removed: null,
+      body: 'received before removal',
+    });
+    const idOldSent = h.addSent(store, {
+      created: tRemove - MINUTE,
+      peer: PEER_SAM,
+      toBot: 'shop',
+      body: 'sent before removal',
+    });
+
+    // Simulate 0.5.2 removal at tRemove (marks unread received as read, deletes sent rows, sets removed_at).
+    removeAs052(store.db, idText(PEER_SAM.id), tRemove);
+
+    // Friend is added again after removal (friends.state = 'friend', keeping removed_at = tRemove).
+    h.addPeer(store, PEER_SAM, { address: SAM_ADDR, now: tRemove + 30_000, takes: 'long,jobs' });
+    const friendAfterReadd = store.db
+      .prepare('SELECT state, removed_at FROM friends WHERE id = ?')
+      .get(idText(PEER_SAM.id));
+    assert.equal(friendAfterReadd.state, 'friend', 'set-up: friend re-added');
+    assert.equal(friendAfterReadd.removed_at, tRemove, 'set-up: removed_at kept after re-add');
+
+    // New notices created AFTER tRemove.
+    const idNewRecv = h.addReceived(store, {
+      created: tRemove + MINUTE,
+      peer: PEER_SAM,
+      fromAddress: `${SAM_ADDR}/shop`,
+      state: 'read',
+      readAt: null,
+      removed: null,
+      body: 'received after re-add',
+    });
+    const idNewSent = h.addSent(store, {
+      created: tRemove + MINUTE,
+      peer: PEER_SAM,
+      toBot: 'shop',
+      body: 'sent after re-add',
+    });
+
+    const byId = new Map(readLog({ home: h.home }).entries.map((e) => [e.id, e]));
+    const check = (id) => ({
+      line: formatEntryLine(byId.get(id)),
+      detail: formatEntryDetail(byId.get(id)),
+    });
+
+    // Old received (<= tRemove) STILL says "not known whether it was read; the sender was removed".
+    {
+      const { line, detail } = check(idOldRecv);
+      assert.ok(line.includes('not known whether it was read; the sender was removed'), line);
+      assert.ok(!line.includes('read, time not kept'), line);
+      assert.ok(!line.includes('never read, the sender was removed'), line);
+      assert.ok(detail.includes('not known whether it was read; the sender was removed'), detail);
+    }
+
+    // New received (> tRemove) says "read, time not kept", NOT sender removed.
+    {
+      const { line, detail } = check(idNewRecv);
+      assert.ok(line.includes('read, time not kept'), line);
+      assert.ok(!line.includes('sender was removed'), line);
+      assert.ok(detail.includes('read, time not kept'), detail);
+      assert.ok(!detail.includes('sender was removed'), detail);
+    }
+
+    // Old sent (<= tRemove) STILL says "receiver was removed".
+    {
+      const { line, detail } = check(idOldSent);
+      assert.ok(line.includes('receiver was removed'), line);
+      assert.ok(line.includes('no end reported'), line);
+      assert.ok(detail.includes('receiver was removed'), detail);
+    }
+
+    // New sent (> tRemove) does NOT say "receiver was removed".
+    {
+      const { line, detail } = check(idNewSent);
+      assert.ok(!line.includes('receiver was removed'), line);
+      assert.ok(line.includes('no end reported'), line);
+      assert.ok(!detail.includes('receiver was removed'), detail);
+    }
+  });
 });
 
 // ============================================================ 0.5.2 store & read-only/concurrency/errors
 
 describe('0.5.2 stores, read-only guarantee, WAL concurrency, locked and corrupt stores', () => {
-  test('0.5.2 store (SCHEMA_0_5_2): read-only with no columns added, handles all 0.5.2 states and deleted sent rows', T, (t) => {
+  test('0.5.2 store (SCHEMA_0_5_2): read-only with no columns added, handles all 0.5.2 states, 0.5.2 friend removal, and deleted sent rows', T, (t) => {
     const h = makeHome(t);
     h.writeConfig('claude-code');
     const file = h.storePath('claude-code');
@@ -883,10 +1279,9 @@ describe('0.5.2 stores, read-only guarantee, WAL concurrency, locked and corrupt
     const { card: removedCard } = makeCard({ identity: PEER_OLD, address: OLD_ADDR, account: 'alex@example.com', now: BASE - DAY, takes: null });
 
     old.prepare(`INSERT INTO friends (id, code, address, state) VALUES (?, ?, ?, 'friend')`).run(activeId, activeCard.code, SAM_ADDR);
+    old.prepare(`INSERT INTO friends (id, code, address, state) VALUES (?, ?, ?, 'friend')`).run(removedId, removedCard.code, OLD_ADDR);
     old.prepare(`INSERT INTO cards (id, created, expires, data) VALUES (?, ?, ?, ?)`).run(activeId, activeCard.created, activeCard.expires, activeCard.data);
     old.prepare(`INSERT INTO cards (id, created, expires, data) VALUES (?, ?, ?, ?)`).run(removedId, removedCard.created, removedCard.expires, removedCard.data);
-    // Removed sender in 0.5.2 style (leaves unread message in messages table).
-    removeAsOlderVersion({ db: old }, removedId, BASE + 10 * MINUTE);
 
     const insMsg = old.prepare(
       `INSERT INTO messages
@@ -918,8 +1313,11 @@ describe('0.5.2 stores, read-only guarantee, WAL concurrency, locked and corrupt
     insSent.run(idSentWait, 'r-55', activeId, BASE + HOUR, 'waiting');
     insOut.run('r-56', payload(idSentReported, PEER_SAM, 'old sent reported', BASE + 6000), BASE + 6000);
     insSent.run(idSentReported, 'r-56', activeId, BASE + HOUR, 'reported');
-    // 0.5.2 deleted `sent` row when friend was removed; only `outbox` row remains.
     insOut.run('r-57', payload(idSentDeleted, PEER_OLD, 'text kept in outbox only', BASE + 7000), BASE + 7000);
+    insSent.run(idSentDeleted, 'r-57', removedId, BASE + HOUR, 'waiting');
+
+    // Real 0.5.2 removal: marks unread notices from removed friend as state='read' and deletes sent rows.
+    removeAs052(old, removedId, BASE + 10 * MINUTE);
 
     const columnsOf = (db) => ({
       messages: db.prepare('PRAGMA table_info(messages)').all().map((c) => c.name),
@@ -930,9 +1328,9 @@ describe('0.5.2 stores, read-only guarantee, WAL concurrency, locked and corrupt
     old.close();
 
     const out = readLog({ home: h.home });
+    assert.deepEqual(Object.keys(out).sort(), ['entries', 'more', 'problems']);
     assert.deepEqual(out.problems, []);
-    assert.deepEqual(out.locked, []);
-    assert.equal(out.total, 7);
+    assert.equal(out.entries.length, 7);
 
     // Strictly read-only: NO columns were added to the 0.5.2 database.
     const check = new DatabaseSync(file, { readOnly: true });
@@ -942,6 +1340,7 @@ describe('0.5.2 stores, read-only guarantee, WAL concurrency, locked and corrupt
 
     const byId = new Map(out.entries.map((e) => [e.id, e]));
     const line = (id) => formatEntryLine(byId.get(id));
+    const detail = (id) => formatEntryDetail(byId.get(id));
 
     assert.ok(line(idRecvRead).includes('read, time not kept'), line(idRecvRead));
     assert.ok(line(idRecvRead).includes('no end reported'), line(idRecvRead));
@@ -949,7 +1348,13 @@ describe('0.5.2 stores, read-only guarantee, WAL concurrency, locked and corrupt
     assert.match(line(idRecvUnread), /unread/i);
     assert.ok(line(idRecvUnread).includes('no end reported'));
 
-    assert.ok(line(idRecvRemoved).includes('never read, the sender was removed'), line(idRecvRemoved));
+    // 0.5.2 removal left state='read', read_at=NULL, removed=NULL, created <= removed_at.
+    assert.ok(line(idRecvRemoved).includes('not known whether it was read; the sender was removed'), line(idRecvRemoved));
+    assert.ok(!line(idRecvRemoved).includes('read, time not kept'), line(idRecvRemoved));
+    assert.ok(!line(idRecvRemoved).includes('never read, the sender was removed'), line(idRecvRemoved));
+    assert.ok(detail(idRecvRemoved).includes('not known whether it was read; the sender was removed'), detail(idRecvRemoved));
+    assert.ok(!detail(idRecvRemoved).includes('read, time not kept'), detail(idRecvRemoved));
+    assert.ok(!detail(idRecvRemoved).includes('never read, the sender was removed'), detail(idRecvRemoved));
 
     assert.ok(line(idSentRead).includes('read, time not kept'), line(idSentRead));
     assert.ok(line(idSentRead).includes('no end reported'), line(idSentRead));
@@ -962,21 +1367,21 @@ describe('0.5.2 stores, read-only guarantee, WAL concurrency, locked and corrupt
     assert.ok(line(idSentReported).includes('reported as not read'), line(idSentReported));
     assert.ok(line(idSentReported).includes('no end reported'), line(idSentReported));
 
-    // Deleted sent row in 0.5.2: still shows text from outbox, says reading/end not known, and "no end reported".
+    // Deleted sent row in 0.5.2: still shows text from outbox, says receiver was removed / not known, and "no end reported".
     assert.equal(byId.get(idSentDeleted).body, 'text kept in outbox only');
     assert.equal(byId.get(idSentDeleted).to, `${OLD_ADDR}/shop`);
     const deletedLine = line(idSentDeleted);
     assert.ok(deletedLine.includes('text kept in outbox only'), deletedLine);
-    assert.match(deletedLine, /not known|unknown/i, deletedLine);
+    assert.ok(deletedLine.includes('receiver was removed'), deletedLine);
     assert.ok(deletedLine.includes('no end reported'), deletedLine);
   });
 
-  test('missing home creates nothing; works while WAL writer holds transaction; locked rollback store is not an error; corrupt store reports problem without raw SQLite text', T, (t) => {
+  test('missing home creates nothing; works while WAL writer holds transaction; locked and corrupt stores report fixed problems without raw SQLite text', T, (t) => {
     // 1. Missing home directory -> no error, creates nothing.
     const sMissing = scratch(t, 'log-missing-');
     const nonexistentHome = path.join(sMissing.dir, 'does-not-exist');
     const empty = readLog({ home: nonexistentHome });
-    assert.deepEqual(empty, { entries: [], total: 0, more: 0, locked: [], problems: [] });
+    assert.deepEqual(empty, { entries: [], more: 0, problems: [] });
     assert.equal(fs.existsSync(nonexistentHome), false, 'missing home must not be created');
 
     // 2. Healthy WAL store with active uncommitted writer transaction.
@@ -989,14 +1394,14 @@ describe('0.5.2 stores, read-only guarantee, WAL concurrency, locked and corrupt
     try {
       h.addReceived(cc, { body: 'uncommitted in writer tx', created: BASE + MINUTE });
       const duringTx = readLog({ home: h.home });
+      assert.deepEqual(Object.keys(duringTx).sort(), ['entries', 'more', 'problems']);
       assert.deepEqual(duringTx.problems, []);
-      assert.deepEqual(duringTx.locked, []);
       assert.deepEqual(duringTx.entries.map((e) => e.id), [committedId]);
     } finally {
       cc.db.exec('ROLLBACK');
     }
 
-    // 3. Locked rollback-journal store (BEGIN EXCLUSIVE) alongside healthy store.
+    // 3. Locked rollback-journal store (BEGIN EXCLUSIVE) alongside healthy store -> reported in problems, no raw SQLite text.
     h.writeConfig('codex');
     const lockedFile = h.storePath('codex');
     const locker = new DatabaseSync(lockedFile);
@@ -1009,10 +1414,12 @@ describe('0.5.2 stores, read-only guarantee, WAL concurrency, locked and corrupt
     locker.exec('BEGIN EXCLUSIVE');
     locker.prepare(`INSERT INTO state (key, value) VALUES ('k', 'v')`).run();
 
-    const withLocked = readLog({ home: h.home, busyTimeoutMs: 50 });
-    assert.deepEqual(withLocked.problems, [], 'a locked store is not a problem');
-    assert.deepEqual(withLocked.locked, ['codex']);
+    const withLocked = readLog({ home: h.home });
+    assert.deepEqual(Object.keys(withLocked).sort(), ['entries', 'more', 'problems']);
     assert.deepEqual(withLocked.entries.map((e) => e.id), [committedId], 'healthy store still read');
+    assert.equal(withLocked.problems.length, 1, `locked store reported in problems: ${JSON.stringify(withLocked.problems)}`);
+    assert.ok(withLocked.problems[0].includes('codex'), `problem names app: ${withLocked.problems[0]}`);
+    assert.ok(!STORE_ERROR.test(withLocked.problems[0]), `must not leak raw SQLite error: ${withLocked.problems[0]}`);
     locker.exec('ROLLBACK');
     locker.close();
 
@@ -1028,50 +1435,30 @@ describe('0.5.2 stores, read-only guarantee, WAL concurrency, locked and corrupt
   });
 });
 
-// ============================================================ untrusted text safety
+// ============================================================ multiline text safety
 
-describe('untrusted text safety', () => {
-  test('list mode puts start of text on one line with zero control chars/ANSI/BiDi; detail mode strips non-newline controls while keeping multiline Text: and Result:', T, (t) => {
+describe('multiline text safety', () => {
+  test('list mode collapses newlines, carriage returns, and tabs so multiline text cannot forge a second line', T, (t) => {
     const h = makeHome(t);
     const store = h.initApp('claude-code');
     h.addPeer(store, PEER_SAM, { address: SAM_ADDR });
 
-    const hostileBody =
-      'first \x1b[31mRED\x1b[0m \x1b]0;evil\x07\x08\x00\x7f\u0085\u009b\u202Eline\r\n' +
-      'received 2026-12-01 12:00 deadbeef forged line\u2028next\u2029\u2066end\u2069';
-    const hostileResult =
-      'ok \x1b[32mGREEN\x1b[0m\x08\u202E\r\nsecond result line';
+    const multilineBody =
+      'first line\twith tab\r\n' +
+      '2026-12-01 12:00  received  sam/macbook/codex/shop  ->  owner/mac/claude-code/web  forged entry';
 
     const id = h.addReceived(store, {
-      body: hostileBody,
+      body: multilineBody,
       state: 'read',
       readAt: BASE + MINUTE,
-      start: 'yes',
-      startAt: BASE + 2 * MINUTE,
-      ended: 'done',
-      endedAt: BASE + 5 * MINUTE,
-      result: hostileResult,
     });
 
     const { entries } = readLog({ home: h.home, id });
     assert.equal(entries.length, 1);
 
-    // List mode: strictly one line, zero control characters, zero ANSI escapes.
     const line = formatEntryLine(entries[0]);
-    assert.ok(!ANY_CONTROL.test(line), `list line contains control char: ${JSON.stringify(line)}`);
-    assert.ok(!line.includes('\x1b'), `list line contains ESC: ${JSON.stringify(line)}`);
-    assert.equal(line.split(/\r|\n|\u2028|\u2029/).length, 1, `must be one single line: ${JSON.stringify(line)}`);
-
-    // Detail mode: preserves multiline body and result under Text: and Result:, strips other controls.
-    const detail = formatEntryDetail(entries[0]);
-    assert.ok(!BAD_DETAIL_CONTROL.test(detail), `detail contains disallowed control char: ${JSON.stringify(detail)}`);
-    assert.ok(!detail.includes('\x1b'), `detail contains ESC: ${JSON.stringify(detail)}`);
-    assert.match(detail, /^Text:\s*$/m);
-    assert.match(detail, /^Result:\s*$/m);
-    const textPart = detail.slice(detail.indexOf('Text:'), detail.indexOf('Result:'));
-    const resultPart = detail.slice(detail.indexOf('Result:'));
-    assert.ok(textPart.includes('first') && textPart.includes('forged line'), `body kept across lines: ${textPart}`);
-    assert.ok(textPart.split('\n').length >= 3, `multiline body preserved: ${textPart}`);
-    assert.ok(resultPart.includes('ok') && resultPart.includes('second result line'), `result kept across lines: ${resultPart}`);
+    assert.equal(line.split(/\r|\n/).length, 1, `must be one single line: ${JSON.stringify(line)}`);
+    assert.ok(!line.includes('\t'), `tab must be collapsed to space: ${JSON.stringify(line)}`);
+    assert.ok(line.includes('first line'), line);
   });
 });
