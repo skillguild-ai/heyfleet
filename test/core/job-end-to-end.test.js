@@ -75,7 +75,8 @@ async function twoMachines(t, takes) {
   const b = machine(s, google, time, B, ACCOUNT_B, 'helper');
   befriendOn(a.store, A, B);
   befriendOn(b.store, B, A);
-  // Ends go to a friend whose card has the word; this version does not publish it yet.
+  // Ends go to a friend whose card has the word `jobs`. A card of this version has it (2026-12-25);
+  // here the test says what stands on the card of the asker.
   cardSays(b.store, A, takes, { now: NOW + 2 * MINUTE });
   const kinds = () => google.published.map((p) => p.message.attributes.k).filter((k) => k !== 'card');
   return { time, google, a, b, kinds };
