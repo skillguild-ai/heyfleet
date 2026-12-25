@@ -36,13 +36,13 @@ Order: steps 1, 2 and 3 can run side by side. Step 2 takes the numbers of design
 
 ## 5. What the agents are told
 
-- [ ] 5.1 Tests: the scenarios of "A job starts at once only with permission in advance", "Heyfleet's lines stand above the text" for a job, "Connect offers the permission" and "A skill that teaches the habit", also for Orca mail; the list of open jobs
-- [ ] 5.2 The lines of a job by its record, in `inbox` and in Orca's mail, `yes`, the start in the job's row, and the list of open jobs
-- [ ] 5.3 The question after `heyfleet connect`, the line without a terminal, and the line in the answer to a friend added
-- [ ] 5.4 The word `jobs` on the card, and the line in the answer of `send` for a friend without it
-- [ ] 5.5 The five skills and the tool descriptions, also in the servers of Orca and Antigravity
-- [ ] 5.6 README, plugin READMEs and `docs/agent-setup.md`, by the list in design.md
-- [ ] 5.7 Read all public texts once for a place that trusts a sender because it is the same person
+- [x] 5.1 Tests: the scenarios of "A job starts at once only with permission in advance", "Heyfleet's lines stand above the text" for a job, "Connect offers the permission" and "A skill that teaches the habit", also for Orca mail; the list of open jobs
+- [x] 5.2 The lines of a job by its record, in `inbox` and in Orca's mail, `yes`, the start in the job's row, and the list of open jobs
+- [x] 5.3 The question after `heyfleet connect`, the line without a terminal, and the line in the answer to a friend added
+- [x] 5.4 The word `jobs` on the card, and the line in the answer of `send` for a friend without it
+- [x] 5.5 The five skills and the tool descriptions, also in the servers of Orca and Antigravity
+- [x] 5.6 README, plugin READMEs and `docs/agent-setup.md`, by the list in design.md
+- [x] 5.7 Read all public texts once for a place that trusts a sender because it is the same person
 
 ## 6. The record
 

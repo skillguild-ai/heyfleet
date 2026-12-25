@@ -33,12 +33,14 @@
 // a chat that reads nothing more is told once more and not again and again.
 
 import { inTransaction } from './store.js';
+import { allowedSince } from './allow.js';
 import { chatIdentity, ROUTE_SQL, currentFallback } from './chats.js';
 import { idFromText } from './friends.js';
 import { enqueue } from './outbox.js';
 import { endId } from './sent.js';
 
 export const ANNOUNCE_AGAIN_MS = 5 * 60 * 1000;
+const OPEN_JOBS_MS = 7 * 24 * 60 * 60 * 1000;
 const LEFT = 'left-unread:'; // + the chat's id, in `state`
 const LEFT_END = 'left-unread;'; // the first key after all of them
 
@@ -87,24 +89,55 @@ const noticeOf = (row) => ({
   accountOutcome: row.outcome,
 });
 
-function current(store, { chat, fallback, now }) {
+function currentRows(store, { chat, fallback, now }) {
   return store.db
     .prepare(`${ROWS} WHERE ${CURRENT} ORDER BY m.created, m.message_id`)
-    .all({ chat, fallback, now })
-    .map(noticeOf);
+    .all({ chat, fallback, now });
 }
+
+const current = (store, at) => currentRows(store, at).map(noticeOf);
 
 // One notice by its id, for the chat that the routing picks now: unread, or read
 // before, then also after its lifetime. Not one that expired unread. The id of a
 // job that this side sent gives its end.
-function byId(store, { chat, fallback, now, id }) {
-  const row = store.db
+function byIdRow(store, { chat, fallback, now, id }) {
+  return (
+    store.db
+      .prepare(
+        `${ROWS} WHERE m.message_id IN (:id, :end) AND (m.state = 'read' OR m.expires > :now) AND ${FOR_CHAT}
+         ORDER BY m.message_id = :id DESC LIMIT 1`,
+      )
+      .get({ chat, fallback, now, id, end: endId(id) }) ?? null
+  );
+}
+
+// Jobs read under this chat's routing in the last 7 days that have not ended,
+// newest first, up to `limit` (default 5). Holds no sender body text.
+export function listOpenJobs(store, { chat, fallback, now = Date.now(), limit = 5, exclude = null } = {}) {
+  needText(chat, 'chat');
+  if (!chatIdentity(store, chat)) return { jobs: [], total: 0 };
+  const resolved = currentFallback(fallback);
+  const since = now - OPEN_JOBS_MS;
+  const rows = store.db
     .prepare(
-      `${ROWS} WHERE m.message_id IN (:id, :end) AND (m.state = 'read' OR m.expires > :now) AND ${FOR_CHAT}
-       ORDER BY m.message_id = :id DESC LIMIT 1`,
+      `SELECT m.message_id, m.from_id, m.from_bot, m.from_address, m.read_at, m.created, m.start, m.start_at
+       FROM messages m
+       WHERE m.kind = 'notice' AND m.wake <> 0 AND m.state = 'read' AND m.ended IS NULL
+         AND COALESCE(m.read_at, m.created) >= :since
+         AND (:exclude IS NULL OR m.message_id <> :exclude)
+         AND ${FOR_CHAT}
+       ORDER BY COALESCE(m.read_at, m.created) DESC, m.message_id DESC`,
     )
-    .get({ chat, fallback, now, id, end: endId(id) });
-  return row ? noticeOf(row) : null;
+    .all({ chat, fallback: resolved, since, exclude });
+  const jobs = rows.slice(0, limit).map((row) => ({
+    messageId: row.message_id,
+    from: row.from_id,
+    fromAddress: row.from_address ?? `${row.from_id}/${row.from_bot}`,
+    readAt: row.read_at ?? null,
+    start: row.start ?? null,
+    startAt: row.start_at ?? null,
+  }));
+  return { jobs, total: rows.length };
 }
 
 // The current notices routed to chat, oldest first; [] for a chat with no identity.
@@ -164,17 +197,23 @@ export function attemptCount(store, { messageId, chat = '', channel } = {}) {
 
 // Each notice that expects something also queues one `read` for its sender, in
 // this transaction: the notice is read and reported, or neither. Only the
-// outbox is written; the mailroom publishes it.
-export function markRead(store, messageIds, { now = Date.now() } = {}) {
+// outbox is written; the mailroom publishes it. When `start` is given, it
+// records how the job started (with `startAt`) on newly read job rows only.
+export function markRead(store, messageIds, { now = Date.now(), start, startAt } = {}) {
   if (!Array.isArray(messageIds)) throw new TypeError('markRead needs an array of message ids');
   return inTransaction(store, () => {
     const update = store.db.prepare(
-      `UPDATE messages SET state = 'read', read_at = ? WHERE message_id = ? AND kind IN ('notice', 'report', 'end') AND state = 'unread'
+      `UPDATE messages SET state = 'read', read_at = ?,
+         start = CASE WHEN kind = 'notice' AND wake <> 0 AND ? IS NOT NULL THEN ? ELSE start END,
+         start_at = CASE WHEN kind = 'notice' AND wake <> 0 AND ? IS NOT NULL THEN ? ELSE start_at END
+       WHERE message_id = ? AND kind IN ('notice', 'report', 'end') AND state = 'unread'
        RETURNING kind, from_id, wake`,
     );
     let changed = 0;
+    const s = start ?? null;
+    const sa = start !== undefined ? (startAt ?? null) : null;
     for (const id of messageIds) {
-      const row = update.get(now, id);
+      const row = update.get(now, s, s, s, sa, id);
       if (!row) continue;
       changed += 1;
       if (row.kind === 'notice' && row.wake !== 0) {
@@ -188,17 +227,49 @@ export function markRead(store, messageIds, { now = Date.now() } = {}) {
 // The oldest unread notice, or the one with this id, and the ids of those still
 // unread after it. Read and marked in one transaction (BEGIN IMMEDIATE), so two
 // chats reading at once never both get the same notice, and the routing is the
-// one at the time of the read. null, with nothing read, for a chat with no
-// identity.
+// one at the time of the read. On the first reading of a job, looks up the
+// permission in advance for the calling chat's name and records it in the same
+// transaction. null, with nothing read, for a chat with no identity.
 export function readInbox(store, { chat, fallback, now, clock = Date.now, id } = {}) {
   needText(chat, 'chat');
   return inTransaction(store, () => {
-    if (!chatIdentity(store, chat)) return null;
+    const identity = chatIdentity(store, chat);
+    if (!identity) return null;
     now ??= clock();
-    const at = { chat, fallback: currentFallback(fallback), now };
-    const notice = id === undefined ? (current(store, at)[0] ?? null) : byId(store, { ...at, id });
-    if (notice) markRead(store, [notice.messageId], { now });
-    return { notice, left: current(store, at).map((other) => other.messageId) };
+    const resolved = currentFallback(fallback);
+    const at = { chat, fallback: resolved, now };
+    const row = id === undefined ? (currentRows(store, at)[0] ?? null) : byIdRow(store, { ...at, id });
+    if (!row) {
+      const { total: open } = listOpenJobs(store, { chat, fallback: resolved, now });
+      return { notice: null, left: [], open };
+    }
+    const notice = noticeOf(row);
+    const isJob = row.kind === 'notice' && row.wake !== 0;
+    const wasUnread = row.state === 'unread';
+    let job = null;
+    if (wasUnread) {
+      if (isJob) {
+        const since = allowedSince(store, { from: row.from_id, name: identity.bot });
+        const start = since !== null ? 'advance' : 'waits';
+        const startAt = since ?? null;
+        markRead(store, [notice.messageId], { now, start, startAt });
+        job = { firstRead: true, start, startAt, readAt: now, ended: row.ended ?? null, endedAt: row.ended_at ?? null };
+      } else {
+        markRead(store, [notice.messageId], { now });
+      }
+    } else if (isJob) {
+      job = {
+        firstRead: false,
+        start: row.start ?? null,
+        startAt: row.start_at ?? null,
+        readAt: row.read_at ?? null,
+        ended: row.ended ?? null,
+        endedAt: row.ended_at ?? null,
+      };
+    }
+    const left = current(store, at).map((other) => other.messageId);
+    const { total: open } = listOpenJobs(store, { chat, fallback: resolved, now, exclude: notice.messageId });
+    return { notice, left, open, ...(job ? { job } : {}) };
   });
 }
 

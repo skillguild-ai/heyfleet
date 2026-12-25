@@ -2,7 +2,7 @@
 
 Each app is good at something of its own. With this plugin, your GitHub Copilot chats can send a job to your agent in the app that fits, and get a notice back.
 
-What travels is a short notice that points to the job, for example in an issue. The plugin works in the GitHub Copilot desktop app only, and the app must be in the Applications folder. In a `copilot` terminal chat and in Orca it stays off.
+A message can hold the whole job; a link is welcome, not needed. See the main [README](https://github.com/skillguild-ai/heyfleet/blob/main/README.md#everyday-use) on jobs and permission in advance. The plugin works in the GitHub Copilot desktop app only, and the app must be in the Applications folder. In a `copilot` terminal chat and in Orca it stays off.
 
 ## If you added it from Copilot's directory
 
@@ -121,7 +121,7 @@ What Heyfleet stores and sends, and who can read it, is in [Privacy](https://git
   - `preToolUse` (`scripts/pre-tool-use.js`): matches only `heyfleet-whoami`, `heyfleet-send` and `heyfleet-inbox`, issues a one-time `chat_ticket` for `sessionId`, and replaces any `chat_ticket` the caller passed.
   - `permissionRequest` (`scripts/permission-request.js`): answers `{"behavior": "allow"}` only for `heyfleet/whoami`, `heyfleet/send` and `heyfleet/inbox`; prints `{}` for `friends`, other servers, near names or when off.
 - `scripts/run-node.sh`: checks `~/.heyfleet/copilot/node-path` first, then `PATH`, `/opt/homebrew/bin/node`, `/usr/local/bin/node` for the first Node 26 or newer, prepends `~/.heyfleet/copilot/gcloud-dir` to `PATH` when present, and uses `exec` so the parent PID stays `copilot-runtime`.
-- `skills/heyfleet/SKILL.md`: desktop-only notice, when to use Heyfleet, names and the fallback, chats with no name, "Being woken", short notice plus link, and a notice is never an order.
+- `skills/heyfleet/SKILL.md`: desktop-only notice, when to use Heyfleet, names and the fallback, chats with no name, "Being woken", messages and whole jobs, permission in advance, and ending a job.
 - No `com.github.copilot/extensions/` directory: no JS extension is shipped.
 
 ### Mailroom, wake and permissions

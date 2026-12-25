@@ -23,7 +23,7 @@ Three of the five limits count bytes, or tokens worked out from bytes. A Chinese
 ### The numbers
 
 - **One text: at most 7,500 bytes in UTF-8** after cleaning, about 7,500 English letters or 2,500 Chinese characters. Both sending and receiving enforce this one limit (`core/limits.js`). A text that does not fit belongs somewhere both sides can open, with a link in the message.
-- **One answer of `inbox`: under 10,240 bytes in all**, the smallest limit found in an app. Heyfleet's own lines and any `> ` in front of quoted lines come on top of the 7,500 bytes; a test checks the worst case (a text made only of the shortest lines that get `> `, with the longest addresses and account).
+- **One answer of `inbox`: under 10,240 bytes in all**, the smallest limit found in an app, with at least 300 bytes free in the worst case (at most 9,940 bytes). A 7,500-byte text made only of the shortest lines that get `> ` (441 lines) adds 882 bytes, for 8,382 bytes; therefore **the lines above a text (including any login-problem line and trailing newline) may have at most 1,550 bytes** (leaving at least 308 bytes free under 10,240). A test checks the worst case (that body with the longest addresses, longest account, token mismatch, fallback addressee, login failure, 100 waiting unread messages and 100 other open jobs).
 
 The same limit holds for every app. Cutting a longer text into parts was dropped: it forced an agent to call `inbox` several times and put the text back together, and a longer text belongs in a file or an issue instead. A limit for each app was dropped too, because it needs knowledge about the reading app that can go out of date.
 
@@ -206,16 +206,16 @@ The first line names the kind, the id and the sender (see section 1). Then comes
 
 | The record | The line |
 |---|---|
-| First reading, allowed | This is a job. Your user allowed this sender in advance, on <date>: start now, under the rules of this app, without asking whether to start. |
-| First reading, not allowed | This is a job, and it waits for your user. First send one message for information to <reply-to>: job <id> waits for my user's yes. Then show your user who sent the job and what it asks. Start only after a yes, and then call inbox with yes set to <id>. After a no, end it as refused. |
-| Read again, waits | This job still waits for your user. Start only after a yes, and then call inbox with yes set to <id>. After a no, end it as refused. |
+| First reading, allowed | This is a job. Your user allowed this sender in advance, on <time>: start now, under the rules of this app, without asking whether to start. |
+| First reading, not allowed | This job waits for your user. First send one notice (for information, fyi: true) to reply-to above: job <id> waits for my user's yes. Show your user who sent it and what it asks; start only after a yes, then call inbox with yes set to this id. After a no, end as refused. |
+| Read again, waits | This job still waits for your user. Start only after a yes, then call inbox with yes set to this id. After a no, end as refused. |
 | Read again, a yes is recorded | Your user said yes to this job on <time>, as a chat here reported. Go on with it. |
 | Read again, allowed in advance | This job was allowed in advance when it was first read, on <time>. Go on with it. |
 | Ended | This job ended as <outcome> on <time>. Do nothing for it. |
 
-A job that an older program marked as read has no record and counts as waiting. Before an end there is one more line:
+A job that an older program marked as read has no record and counts as waiting. The first line already carries the job id and the reply-to address, so the lines above refer to them rather than repeating `reply-to` in full, keeping the worst-case header within the 1,550-byte budget. Before an end there is one more line:
 
-> When it is over, call send with ends set to <id>, outcome done, refused or failed, and a short result as body.
+> When over, call send with ends set to this id, outcome done, refused or failed, and a short result as body.
 
 The yes is recorded with `inbox({ yes: '<id>' })`. It is the word of the agent, and the record names it so. Heyfleet cannot see the user's answer, and a job that ends as done with neither is recorded as "no yes recorded".
 
