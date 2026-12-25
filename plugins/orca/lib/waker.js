@@ -39,7 +39,7 @@ import { attemptCount, listUnread, markRead, recordAttempt } from '../core/notic
 import { allowedSince } from '../core/allow.js';
 import { chatIdentity, currentFallback } from '../core/chats.js';
 import { LEASE_LOST, leaseLostError } from '../core/lease.js';
-import { wrapNotice } from '../core/tools.js';
+import { wrapNotice, tellSenderWaiting } from '../core/tools.js';
 import { isHomeKey, syncHomes } from './bots.js';
 
 export const CHANNEL = 'orca-mail';
@@ -69,7 +69,7 @@ function claimNext(db, chat, { at, fallback }) {
         const since = allowedSince(db, { from: notice.from, name: identity.bot });
         mailStart = since !== null ? { start: 'advance', startAt: since } : { start: 'waits', startAt: null };
       }
-      return { bot: identity.bot, notice, mailStart };
+      return { bot: identity.bot, chatName: identity.name, notice, mailStart };
     }
   }
   return null;
@@ -99,7 +99,7 @@ function roundLease(lease, generation) {
 // Every write runs in the round's commit, so after a takeover this round
 // writes nothing more and stops. generation is the round's own; startWaker
 // gives the one its round started under.
-export async function wakeDue(store, { lease, generation = lease.generation, bots, deliver, chatGone, fallback, now, clock = Date.now, log = defaultLog, signal } = {}) {
+export async function wakeDue(store, { lease, generation = lease.generation, bots, deliver, chatGone, fallback, address, kick, now, clock = Date.now, log = defaultLog, signal } = {}) {
   const round = roundLease(lease, generation);
   const done = [];
   if (signal?.aborted) return done;
@@ -121,7 +121,7 @@ export async function wakeDue(store, { lease, generation = lease.generation, bot
         throw error;
       }
       if (!picked) break;
-      const { bot, notice, mailStart } = picked;
+      const { bot, chatName, notice, mailStart } = picked;
       const target = bots?.get?.(bot) ?? null;
       let result = { outcome: 'failed' };
       if (target) {
@@ -153,17 +153,23 @@ export async function wakeDue(store, { lease, generation = lease.generation, bot
           // no answer: the chat keeps its name
         }
       }
+      let waitNoticeId = null;
       try {
         // Asked before any write, for every outcome: a commit that waits on
         // another writer can fail as busy before it sees the loss.
         if (!round.held()) throw leaseLostError();
         if (outcome === 'delivered') {
-          round.commit(() =>
-            markRead(store, [notice.messageId], {
-              now: now ?? clock(),
+          const at = now ?? clock();
+          waitNoticeId = round.commit(() => {
+            const changed = markRead(store, [notice.messageId], {
+              now: at,
               ...(mailStart ? { start: mailStart.start, startAt: mailStart.startAt } : {}),
-            }),
-          );
+            });
+            if (changed > 0 && mailStart?.start === 'waits') {
+              return tellSenderWaiting(store, { address, notice, held: { bot, name: chatName }, now: at });
+            }
+            return null;
+          });
         }
         else if (outcome !== 'uncertain') {
           round.commit((db) => {
@@ -176,6 +182,7 @@ export async function wakeDue(store, { lease, generation = lease.generation, bot
         log(`heyfleet: notice ${notice.messageId} for ${bot}: ${outcome}, not recorded (this mailroom lost the lease); its claim stays`);
         return done;
       }
+      if (waitNoticeId) kick?.(waitNoticeId);
       if (gone) {
         log(`heyfleet: notice ${notice.messageId} for ${bot} not delivered as Orca mail (${result.errorCode ?? outcome}): its chat was deleted in Orca, so that chat's name is given up and the notice goes the usual way`);
       } else if (outcome === 'refused' || outcome === 'failed') {
@@ -188,7 +195,7 @@ export async function wakeDue(store, { lease, generation = lease.generation, bot
   return done;
 }
 
-export function startWaker({ store, lease, deliver, chatGone, getBots, everyMs = 1000, fallback, gone, log = defaultLog, onError } = {}) {
+export function startWaker({ store, lease, deliver, chatGone, getBots, everyMs = 1000, fallback, gone, address, kick, log = defaultLog, onError } = {}) {
   let stopped = false;
   let running = false;
   let current = Promise.resolve();
@@ -201,7 +208,7 @@ export function startWaker({ store, lease, deliver, chatGone, getBots, everyMs =
       const own = roundLease(lease, generation);
       if (bots && !signal.aborted && own.held()) {
         own.commit((db) => syncHomes(db, bots, { gone }));
-        await wakeDue(store, { lease, generation, bots, deliver, chatGone, fallback, log, signal });
+        await wakeDue(store, { lease, generation, bots, deliver, chatGone, fallback, address, kick, log, signal });
       }
     } catch (error) {
       if (!lost(error)) {

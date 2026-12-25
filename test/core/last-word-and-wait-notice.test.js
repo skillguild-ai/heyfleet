@@ -15,8 +15,8 @@
 //   without a yes.
 // - On first read of a waiting job, Heyfleet itself queues one `fyi: true`
 //   waiting notice in `outbox` in the same transaction, naming the receiving
-//   app and chat, kicks the mailroom after commit, and skips silently if
-//   `reply_to` belongs to no friend or cannot be sent.
+//   app and chat, and skips silently if `reply_to` belongs to no friend or
+//   cannot be sent.
 // Spec: openspec message-delivery "A job starts at once only with permission in
 // advance", "Heyfleet's lines stand above the text", "One message at a time",
 // "The end of a job travels back".
@@ -421,7 +421,7 @@ describe('send with ends refuses outcome done without a recorded yes or advance 
 // ------------------------------------------------------------ 3. Heyfleet tells the sender when a job waits
 
 describe('Heyfleet tells the sender when a job waits (inbox)', () => {
-  test('first read of a waiting job queues one fyi notice in outbox in the same transaction, kicks after commit, and formats app display name for all 5 harnesses', T, async (t) => {
+  test('first read of a waiting job queues one fyi notice in outbox in the same transaction and formats app display name for all 5 harnesses', T, async (t) => {
     const harnesses = [
       ['claude-code', 'Claude Code'],
       ['codex', 'Codex'],
@@ -435,17 +435,8 @@ describe('Heyfleet tells the sender when a job waits (inbox)', () => {
         const w = await world(t, { holds: [[KB_HOME, 'kb'], [KB_REVIEW, 'kb', 'review']], reporting: [], friends: [B, C] });
         w.mailroom = false; // keep outbox pending so we inspect the exact queued row
         const ownAddress = `owner/mac-a/${harness}`;
-        const kickSnapshots = [];
-        const tools = w.toolsWith({
-          address: ownAddress,
-          kick: () => {
-            // Must be called AFTER commit: the waiting notice and read state are already visible.
-            kickSnapshots.push({
-              notices: noticeRows(w.store).length,
-              reads: readRequests(w.store).length,
-            });
-          },
-        });
+        // 2026-12-25: inbox queues the waiting notice in outbox (like read rows) for the mailroom to drain without calling kick.
+        const tools = w.toolsWith({ address: ownAddress });
 
         // Route to C via reply_to on the review chat to prove reply_to (not job sender B) decides target.
         const targetPeer = chatName === 'review' ? C : B;
@@ -459,6 +450,7 @@ describe('Heyfleet tells the sender when a job waits (inbox)', () => {
         // Exactly one waiting notice queued in outbox, with no row in sent.
         const rows = noticeRows(w.store);
         assert.equal(rows.length, 1, `${harness}/${chatName}: expected 1 waiting notice in outbox`);
+        assert.equal(rows[0].status, 'pending', `${harness}/${chatName}: queued pending for mailroom`);
         assert.deepEqual(sentRows(w.store), [], `${harness}/${chatName}: fyi waiting notice adds no sent row`);
         const { payload } = rows[0];
         assert.deepEqual(
@@ -488,9 +480,6 @@ describe('Heyfleet tells the sender when a job waits (inbox)', () => {
           },
           `${harness}/${chatName}: waiting notice payload`,
         );
-
-        assert.ok(kickSnapshots.length >= 1, `${harness}/${chatName}: kick called`);
-        assert.deepEqual(kickSnapshots.at(-1), { notices: 1, reads: 1 }, `${harness}/${chatName}: kick saw committed waiting notice and read`);
 
         // Second reading queues nothing new.
         const again = await tools.inbox({ id }, { chat: chatId });
@@ -584,9 +573,10 @@ describe('Heyfleet tells the sender when a job waits (inbox)', () => {
       const id = await arrives(w, { replyTo, body: `job for ${label}` });
       const res = await w.tools.inbox({ id }, { chat: KB_HOME });
       assert.equal(res.status, 'ok', `${label}: reading still succeeds`);
-      assert.equal(split(res.text).text, `job for ${label}`, label);
-      assert.equal(split(res.text).close, closeWaits(id), label);
-      assert.doesNotMatch(res.text, /could not|failed|no friend|duplicate|not sent/i, `${label}: nothing added about skipped waiting notice`);
+      const parsed = split(res.text);
+      assert.equal(parsed.text, `job for ${label}`, label);
+      assert.equal(parsed.close, closeWaits(id), label);
+      assert.doesNotMatch(parsed.head.join('\n'), /could not|no friend|duplicate|not sent|unable to tell|skipped/i, `${label}: nothing added about skipped waiting notice`);
       assert.equal(messageRow(w.store, id).start, 'waits', label);
       assert.equal(noticeRows(w.store).length, 0, `${label}: no waiting notice queued`);
     }

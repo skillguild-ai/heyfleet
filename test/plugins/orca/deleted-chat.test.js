@@ -235,7 +235,8 @@ test('two notices waiting for a deleted chat both go to the Home Chat, and only 
   const made = await w.seed([{ n: 1, body: 'first body' }, { n: 2, body: 'second body' }]);
   await w.wakeAgain({ chatGone: w.answers(true) });
   const home = w.mails.filter((m) => m.chatId === null);
-  assert.deepEqual(home.map((m) => m.text.split('\n').at(-1)).sort(), ['first body', 'second body'], 'one mail each');
+  // 2026-12-25: closing line of Heyfleet stands below the sender's text.
+  assert.deepEqual(home.map((m) => split(m.text, LAST_MAIL).text).sort(), ['first body', 'second body'], 'one mail each');
   for (const m of made) assert.equal(messageState(w.store, m.id), 'read');
   assert.equal(chatIdentity(w.store, REVIEW), null);
   assert.deepEqual(chatIdentity(w.store, OTHER), { bot: 'kb', name: 'notes' }, 'another chat of kb keeps its name');
@@ -250,7 +251,8 @@ test('a notice refused earlier, when the list was no good, goes to the Home Chat
 
   const [late] = await w.seed([{ n: 2, body: 'late body' }]);
   await w.wakeAgain({ chatGone: w.answers(true) });
-  assert.deepEqual(w.mails.filter((m) => m.chatId === null).map((m) => m.text.split('\n').at(-1)).sort(), ['early body', 'late body']);
+  // 2026-12-25: closing line of Heyfleet stands below the sender's text.
+  assert.deepEqual(w.mails.filter((m) => m.chatId === null).map((m) => split(m.text, LAST_MAIL).text).sort(), ['early body', 'late body']);
   assert.equal(messageState(w.store, early.id), 'read');
   assert.equal(messageState(w.store, late.id), 'read');
 });
@@ -585,7 +587,8 @@ test('the mailroom: a notice for kb/review, whose chat is closed, waits for that
     const later = await m.publish({ n: 2, toChat: '', body: 'for home' });
     await waitFor(() => messageState(m.check, later) === 'read', { timeoutMs: 15_000, what: 'the later notice to be mailed' });
 
-    assert.deepEqual(m.sends().map((x) => [x.chat, x.text.split('\n').at(-1)]), [[REVIEW, 'for the closed chat'], [null, 'for home']]);
+    // 2026-12-25: closing line of Heyfleet stands below the sender's text.
+    assert.deepEqual(m.sends().map((x) => [x.chat, split(x.text, LAST_MAIL).text]), [[REVIEW, 'for the closed chat'], [null, 'for home']]);
     assert.deepEqual(chatIdentity(m.check, REVIEW), REVIEW_HELD);
     assert.deepEqual(readAll(m.check, { chat: REVIEW }).map((n) => n.messageId), [id], 'in the inbox of kb/review');
     assert.deepEqual(m.listsAsked(), [ALL_CHATS_OF_KB], 'the list was asked for, with the closed chats');

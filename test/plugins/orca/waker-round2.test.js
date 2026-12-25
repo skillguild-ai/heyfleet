@@ -194,7 +194,8 @@ for (const [outcome, answer] of [
       now: NOW + 1000,
       log: () => {},
     });
-    assert.deepEqual(later.map((c) => c.text.split('\n').at(-1)).sort(), ['three', 'two'], 'the new holder sends the two never sent, not the one in flight');
+    // 2026-12-25: closing line of Heyfleet stands below the sender's text.
+    assert.deepEqual(later.map((c) => split(c.text, LAST_MAIL).text).sort(), ['three', 'two'], 'the new holder sends the two never sent, not the one in flight');
     assert.equal(attempts(storeB, n1.id, 'orca-home:kb'), 1, 'the one in flight is not tried again');
     assert.equal(messageState(storeB, n2.id), 'read');
     assert.equal(messageState(storeB, n3.id), 'read');

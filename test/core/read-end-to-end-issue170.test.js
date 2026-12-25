@@ -12,6 +12,7 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import path from 'node:path';
+import { allow } from '../../core/allow.js';
 import { setChat } from '../../core/chats.js';
 import { startMailroom } from '../../core/mailroom.js';
 import { listUnread, readInbox } from '../../core/notices.js';
@@ -79,6 +80,8 @@ test('two machines: a notice that is read comes back as a `read` and nothing is 
   const b = machine(s, google, time, B, ACCOUNT_B, 'helper');
   befriendOn(a.store, A, B);
   befriendOn(b.store, B, A);
+  // 2026-12-25: allow A in advance on B so reading does not send waiting notices back to A's inbox.
+  allow(b.store, { from: idText(A.id), name: '', now: NOW - HOUR });
   for (const [m, bot] of [[a, 'asker'], [b, 'helper']]) setChat(m.store, { chat: m.chat, bot, now: NOW });
   const send = async (body) => {
     const out = await a.tools.send({ to: `${ADDRESS.get(B)}/helper`, body }, { chat: a.chat });

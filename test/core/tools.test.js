@@ -47,7 +47,7 @@ import { open } from '../../core/seal.js';
 import { decodeSigned } from '../../core/wire.js';
 import { sleep } from './helpers/procs.js';
 import { inboxAll } from './helpers/read-all.js';
-import { LAST, LAST_MAIL, CLOSE_INFO, closeWaits, split } from './helpers/answers.js';
+import { LAST, LAST_MAIL, CLOSE_PREFIX, CLOSE_INFO, closeWaits, split } from './helpers/answers.js';
 import {
   A, B, C, B2, T0, NOW, SECOND, MINUTE, HOUR, HEX32, mid,
   ACCOUNT_A, ACCOUNT_B, ACCOUNT_C, certs, hex, codeRaw, selfOf,
@@ -897,8 +897,8 @@ function assertWrappedJob(text, fields, { waiting = 0, open = 0 } = {}) {
 const wrappedFyi = ({ n = 1, from = 'owner/mac-b/codex/kb-b', replyTo = 'owner/mac-b/codex/kb-b/home', account = ACCOUNT_B, outcome = 'label only', sent = '2027-01-15 08:00', body }) =>
   `[heyfleet notice — for information, id ${hex(mid(n))}, from ${from}, reply to ${replyTo}, account ${account} (${outcome}), sent ${sent}]\n${FYI}\n${WRAP}\n${LAST}\n${body}\n${CLOSE_INFO}`;
 
-// Splits inbox text into its notices' first lines.
-const firstLines = (text) => text.split('\n').filter((l) => l.startsWith('[heyfleet notice — '));
+// Splits inbox text into its notices' first lines (2026-12-25: excluding Heyfleet's closing line below the text).
+const firstLines = (text) => text.split('\n').filter((l) => l.startsWith('[heyfleet notice — ') && !l.startsWith(CLOSE_PREFIX));
 
 // spec "Temporary chat reads its inbox".
 test('Temporary chat reads its inbox: no notice, told it has no name, and nothing marked read', T, async (t) => {
