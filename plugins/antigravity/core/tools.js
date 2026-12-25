@@ -499,7 +499,10 @@ export function createTools({
           ? store.db.prepare(`SELECT * FROM messages WHERE message_id = ? AND kind = 'notice'`).get(ends)
           : undefined;
       const routed = held && job ? routeChat(store, { bot: job.to_bot, chat: job.to_chat ?? '', fallback: currentFallback(fallback) }).chat : null;
-      if (!held || !job || routed !== chat) return { answer: refused('this chat has no job with that id') };
+      // A job that expired unread, or that was unread when its sender was
+      // removed, was never given to a chat, so no chat can end it (2026-12-25).
+      const given = job && job.removed === null && (job.state === 'read' || now < job.expires);
+      if (!held || !given || routed !== chat) return { answer: refused('this chat has no job with that id') };
       if (job.wake !== 2) return { answer: refused('that message is no job') };
       if (job.ended !== null) return { answer: refused(`this job already ended as ${job.ended} on ${localTime(job.ended_at)}`) };
       const start = job.start ?? 'none';
@@ -509,7 +512,7 @@ export function createTools({
       const recorded = `ended: job ${job.message_id} as ${outcome}. `;
       let answer;
       let queued = {};
-      if (!friend || job.removed !== null) {
+      if (!friend) {
         answer = 'Only the record here has it: its sender is no longer a friend, so nothing was sent.';
       } else if (takesJobs(store, friend.id)) {
         const payload = { to: idFromText(friend.id).toString('hex'), notice: job.message_id, outcome, start, startAt: job.start_at ?? 0, result: result.text };
