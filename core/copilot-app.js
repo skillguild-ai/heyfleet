@@ -24,10 +24,10 @@ function appAgeMs(line) {
   return (((days * 24 + hours) * 60 + minutes) * 60 + seconds) * 1000;
 }
 
-// Returns async () => boolean: the app runs, and has for minAgeMs (a send to
-// an app that is still starting could be refused, and a wake is tried once
-// only). A no is kept for againMs, so a notice that waits for a closed app
-// does not run ps every second. Never throws.
+// Returns async () => boolean: the app runs, and has for minAgeMs (an app
+// that is still starting can drop a line and still exit 0, seen on 2026-12-25,
+// and a wake is tried once only). A no is kept for againMs, so a notice that
+// waits for a closed app does not run ps every second. Never throws.
 export function copilotReady({ run = promisify(execFile), clock = Date.now, minAgeMs = 20_000, againMs = 10_000 } = {}) {
   let noAt = -Infinity;
   return async () => {
