@@ -67,7 +67,8 @@ for (const outcome of ['done', 'refused', 'failed']) {
   });
 }
 
-// Until permissions are asked for, nothing records a start (2026-12-24).
+// `inbox` records a start when it gives a job: `advance` or `waits`, and `yes` once the user said yes
+// (2026-12-25). Here each one is written into the store.
 for (const [start, startAt] of [['advance', NOW - 3 * DAY], ['yes', NOW + 5 * MINUTE], ['waits', null]]) {
   test(`a start that is recorded as "${start}" stays, and goes with the end`, T, async (t) => {
     const { w, id } = await done(t);

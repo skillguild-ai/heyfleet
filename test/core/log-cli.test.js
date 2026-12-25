@@ -485,6 +485,23 @@ describe('heyfleet log store resilience (0.5.2, WAL writer, locked, corrupt)', (
     assert.ok(!STORE_ERROR.test(rCorrupt.err), `must not leak raw SQLite error: ${rCorrupt.err}`);
   });
 
+  test('a damaged config.json beside a store: the entries on stdout, one problem line on stderr and exit 1, also when a filter then matches nothing', T, async (t) => {
+    const h = makeHome(t);
+    const store = h.initApp('codex');
+    h.addPeer(store, PEER_SAM, { address: SAM_ADDR });
+    const id = h.addReceived(store);
+    fs.writeFileSync(path.join(h.appDir('codex'), 'config.json'), '{"person": "own');
+
+    for (const [argv, shown] of [[['log'], true], [['log', id], true], [['log', '--to', h.ownAddr('codex')], false]]) {
+      const r = await runCli(argv, { home: h.home });
+      assert.equal(r.code, 1, `${argv.join(' ')}: out=${r.out} err=${r.err}`);
+      assert.equal(r.out.includes(id), shown, `${argv.join(' ')}: ${r.out}`);
+      if (!shown) assert.equal(r.out, '', 'and no word that there is nothing');
+      assert.equal(lines(r.err).length, 1, r.err);
+      assert.match(r.err, /^problem: .*config\.json.*heyfleet doctor --harness codex/, r.err);
+    }
+  });
+
   test('locked rollback-journal store exits 1 with problem on stderr; prints nothing on stdout when it is the only store, and prints healthy entries when beside one', T_LOCK, async (t) => {
     const h = makeHome(t);
 

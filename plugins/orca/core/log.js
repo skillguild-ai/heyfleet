@@ -16,12 +16,13 @@ import { heyfleetDir } from './identity.js';
 import { getCard, takesJobs } from './directory.js';
 import { idText } from './friends.js';
 import { mayBeOut } from './publisher.js';
-import { localTime } from './sent.js';
+import { localTime, neverAgain } from './sent.js';
 
 export const DEFAULT_LIMIT = 50;
 
 const BUSY_TIMEOUT_MS = 5000;
 const EXCERPT = 60;
+const MINUTE_MS = 60 * 1000;
 const DATE = /^(\d{4})-(\d{2})-(\d{2})(?:[ T](\d{2}):(\d{2}))?$/;
 
 const cmp = (a, b) => (a < b ? -1 : a > b ? 1 : 0);
@@ -34,17 +35,21 @@ const safe = (fn, fallback) => {
   }
 };
 
-// Local date YYYY-MM-DD with optional HH:MM (no seconds, no time zones).
+// Local date YYYY-MM-DD with optional HH:MM (no seconds, no time zones). A date
+// alone is the whole day: from its first moment, which is not 00:00 where the
+// clock goes forward at midnight, to the one before the next day (2026-12-25).
 export function parseDate(text, edge = 'start') {
   if (typeof text !== 'string') return null;
   const m = DATE.exec(text.trim());
   if (!m) return null;
   const [y, mo, d] = [Number(m[1]), Number(m[2]), Number(m[3])];
-  const end = edge === 'end';
-  const [h, min] = m[4] !== undefined ? [Number(m[4]), Number(m[5])] : end ? [23, 59] : [0, 0];
-  const ms = new Date(y, mo - 1, d, h, min, end ? 59 : 0, end ? 999 : 0).getTime();
-  const expected = `${m[1]}-${m[2]}-${m[3]} ${String(h).padStart(2, '0')}:${String(min).padStart(2, '0')}`;
-  return localTime(ms) === expected ? ms : null;
+  const day = `${m[1]}-${m[2]}-${m[3]}`;
+  const timed = m[4] !== undefined;
+  const start = new Date(y, mo - 1, d, Number(m[4] ?? 0), Number(m[5] ?? 0)).getTime();
+  const found = localTime(start);
+  if (timed ? found !== `${day} ${m[4]}:${m[5]}` : !found.startsWith(day)) return null;
+  if (edge !== 'end') return start;
+  return (timed ? start + MINUTE_MS : new Date(y, mo - 1, d + 1).getTime()) - 1;
 }
 
 function matchesAddress(address, filter) {
@@ -60,7 +65,7 @@ function idFromHex(value) {
   return safe(() => idText(Buffer.from(value, 'hex')), null);
 }
 
-function readAppStore(harness, storeFile, ownAddress) {
+function readAppStore(harness, storeFile, ownAddress, now) {
   const db = new DatabaseSync(storeFile, { readOnly: true, timeout: BUSY_TIMEOUT_MS });
   try {
     db.exec('BEGIN');
@@ -132,7 +137,8 @@ function readAppStore(harness, storeFile, ownAddress) {
       const sentRow = sentById.get(messageId) ?? null;
       const toId = idFromHex(payload.to) ?? sentRow?.to_id ?? null;
       const friend = friendsById.get(toId) ?? null;
-      const peerPrefix = friend?.address ?? cardAddress(toId) ?? toId ?? '';
+      // The addresses of the time of sending. An older version did not keep them: then those of today.
+      const toAddress = payload.toAddress ?? friend?.address ?? cardAddress(toId) ?? toId ?? '';
       const created = typeof payload.created === 'number' ? payload.created : typeof row.created === 'number' ? row.created : 0;
       const fyi = payload.fyi === true || (payload.fyi === undefined && payload.wake === false);
       const ended = sentRow?.ended ?? null;
@@ -145,7 +151,10 @@ function readAppStore(harness, storeFile, ownAddress) {
           : mayBeOut(store, messageId) > 0 || anyUnknown
             ? 'unknown'
             : row.status === 'pending'
-              ? 'pending'
+              ? // One damaged row makes the query of neverAgain fail: then the marks read here count.
+                safe(() => neverAgain(store, payload, now), receiverRemoved)
+                ? 'not-sent'
+                : 'pending'
               : 'not-sent';
 
       const readState = fyi
@@ -167,8 +176,8 @@ function readAppStore(harness, storeFile, ownAddress) {
         direction: 'sent',
         app: harness,
         time: created,
-        from: joinParts(ownAddress, payload.fromBot || sentRow?.tell_bot),
-        to: joinParts(peerPrefix, payload.toBot, payload.toChat),
+        from: joinParts(payload.fromAddress ?? ownAddress, payload.fromBot || sentRow?.tell_bot),
+        to: joinParts(toAddress, payload.toBot, payload.toChat),
         replyTo: payload.replyTo ?? null,
         fyi,
         body: typeof payload.body === 'string' ? payload.body : '',
@@ -195,7 +204,7 @@ function readAppStore(harness, storeFile, ownAddress) {
   }
 }
 
-export function readLog({ home = os.homedir(), from, to, since, until, id } = {}) {
+export function readLog({ home = os.homedir(), from, to, since, until, id, now = Date.now() } = {}) {
   const all = [];
   const problems = [];
 
@@ -204,12 +213,11 @@ export function readLog({ home = os.homedir(), from, to, since, until, id } = {}
     const storeFile = path.join(dir, STORE_FILE);
     if (!fs.existsSync(storeFile)) continue;
     const { config } = readConfig(dir);
-    const ownAddress =
-      typeof config?.person === 'string' && config.person && typeof config?.machine === 'string' && config.machine
-        ? `${config.person}/${config.machine}/${harness}`
-        : harness;
+    const known = [config?.person, config?.machine].every((part) => typeof part === 'string' && part !== '');
+    // Without its address a filter can miss entries of this app.
+    if (!known) problems.push(`the config.json of ${harness} gives no address; run heyfleet doctor --harness ${harness}`);
     try {
-      all.push(...readAppStore(harness, storeFile, ownAddress));
+      all.push(...readAppStore(harness, storeFile, known ? `${config.person}/${config.machine}/${harness}` : harness, now));
     } catch {
       problems.push(`the store of ${harness} could not be read; run heyfleet doctor --harness ${harness}`);
     }
@@ -265,7 +273,8 @@ function readText(entry) {
     if (entry.readState === 'removed') return 'never read, the sender was removed';
     if (entry.readState === 'unknown') return 'not known whether it was read; the sender was removed';
     if (entry.readState === 'unread') return 'unread';
-    if (!entry.fyi && entry.ended == null && entry.start === 'waits') {
+    // No start: an older version marked it as read. It waits too, as in `inbox`.
+    if (!entry.fyi && entry.ended == null && (entry.start ?? 'waits') === 'waits') {
       return entry.readAt != null
         ? `read, waits for a yes (${localTime(entry.readAt)})`
         : 'read, time not kept; waits for a yes';
@@ -273,7 +282,10 @@ function readText(entry) {
     return entry.readAt != null ? `read ${localTime(entry.readAt)}` : 'read, time not kept';
   }
   if (entry.fyi) return deliveryText(entry.delivery);
-  if (entry.readState === 'read') return entry.readAt != null ? `read ${localTime(entry.readAt)}` : 'read, time not kept';
+  if (entry.readState === 'read') {
+    if (entry.readAt != null) return `read ${localTime(entry.readAt)}`;
+    return entry.ended != null ? 'read' : 'read, time not kept'; // an end can come with no report of reading
+  }
   if (entry.readState === 'reported') return 'reported as not read';
   if (entry.readState === 'unknown') return 'sent; reading and end not known';
   return entry.readState === 'unread' ? 'sent' : deliveryText(entry.delivery);
@@ -285,7 +297,7 @@ function endText(entry) {
   if (entry.direction === 'sent') {
     if (entry.removed) return 'no end reported (receiver was removed)';
     if (entry.delivery === 'published' && entry.peerTakesJobs === false) {
-      return 'no end reported (its version cannot report one)';
+      return 'no end reported (as far as Heyfleet knows, its version cannot report one)';
     }
   }
   return 'no end reported';

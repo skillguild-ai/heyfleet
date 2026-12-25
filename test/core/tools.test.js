@@ -490,6 +490,9 @@ test('Temporary chat with reply-to: one notice row with from, the reply-to, no c
     body: 'checked, see PR #4',
     created: NOW,
     expires: NOW + 604800 * 1000,
+    // For the log on this computer only: sent-address.test.js (2026-12-25).
+    toAddress: 'owner/mac-b/codex',
+    fromAddress: ADDRESS_A,
   });
   assert.ok(ctx.kicks.length >= 1, 'kick() was called');
 });
