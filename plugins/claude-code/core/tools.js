@@ -448,12 +448,17 @@ export function createTools({
     }
     const byId = id !== undefined && id !== null;
     // onInboxRead runs in the read's own transaction, so what it clears (a
-    // Codex wake hold) is what this read answers, not a later one.
+    // Codex or Copilot wake hold) is what this read answers, not a later one.
+    // The hold lasts until the chat calls inbox (spec harness-plugins), so
+    // every call of a chat with a name ends it, also one refused for its id
+    // (2026-12-25).
     const { read, held } = inTransaction(store, () => {
       const who = identityOf(chat);
       if (!who) return { read: null, held: null };
-      if (byId && (typeof id !== 'string' || !HEX32.test(id))) return { read: { notice: null, left: [] }, held: who };
-      const result = readInbox(store, { chat, fallback: currentFallback(fallback), clock, ...(byId ? { id } : {}) });
+      const readable = !byId || (typeof id === 'string' && HEX32.test(id));
+      const result = readable
+        ? readInbox(store, { chat, fallback: currentFallback(fallback), clock, ...(byId ? { id } : {}) })
+        : { notice: null, left: [] };
       onInboxRead?.(store, chat);
       return { read: result, held: who };
     });

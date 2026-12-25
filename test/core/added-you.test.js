@@ -374,7 +374,7 @@ test('a kept hello reaches no chat: no unread row, no hint, nothing in the inbox
   assert.deepEqual(messageRows(ctx.store).filter((r) => r.state === 'unread'), [], 'no unread message');
   assert.deepEqual(listUnread(ctx.store, { chat: CHAT, now: NOW }), []);
   assert.deepEqual(claimAnnouncements(ctx.store, { chat: CHAT, now: NOW }), { claimed: 0, unread: 0, hint: null }, 'no hint');
-  assert.deepEqual(readInbox(ctx.store, { chat: CHAT, now: NOW }), [], 'nothing new');
+  assert.deepEqual(readInbox(ctx.store, { chat: CHAT, now: NOW }), { notice: null, left: [] }, 'nothing new');
   const inbox = await ctx.tools.inbox({}, { chat: CHAT });
   assert.deepEqual(inbox.notices, [], 'the inbox tool shows nothing');
   assert.deepEqual(ctx.store.db.prepare('SELECT * FROM attempts').all(), [], 'no wake attempt');

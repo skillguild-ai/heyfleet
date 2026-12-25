@@ -211,7 +211,7 @@ The column `takes` of `cards` holds the message id of the card that the words ca
 
 ### 33. `inbox` with an id that this chat cannot read is refused with one text (AI, 2026-12-25)
 
-An unknown id, a malformed one, the id of another chat's message, of one that expired unread and of one whose sender was removed all get `refused: this chat has no message with that id`. Why: the answer must show nothing of another chat's message, and one text tells nothing about which case it is. Drawback: an agent that mistyped the id is not told so. What else was possible: a text for each case (it would say that a message with that id exists for another chat).
+An unknown id, a malformed one, the id of another chat's message, of one that expired unread and of one whose sender was removed all get `refused: this chat has no message with that id`. Why: the answer must show nothing of another chat's message, and one text tells nothing about which case it is. Drawback: an agent that mistyped the id is not told so. What else was possible: a text for each case (it would say that a message with that id exists for another chat). A refused call still counts as a call of `inbox` for the wake hold of Codex and Copilot, which lasts "until it calls `inbox`" (harness-plugins): the chat is awake and working, so the hold ends as for any other call.
 
 ### 34. The limit of 500 characters for an older friend is checked by `send` only (AI, 2026-12-25)
 
