@@ -171,23 +171,25 @@ describe('PRIVACY.md, READMEs, and docs/agent-setup.md reflect Step 5', () => {
     assert.match(readme, /guard[^.]*lock|not a lock/i, 'README.md states heyfleet allow is a guard and not a lock');
     assert.match(readme, /for information|`fyi/i, 'README.md notes first notice is for information');
 
-    // Finding 8: under ## Everyday use, the Jobs & permission item does not lead
-    // with `fyi`, gives a concrete `heyfleet allow ... --to ...` example, states
-    // every chat of the sending app is meant, and states Heyfleet does not check
-    // what a text asks for.
+    // Finding 8: under ## Everyday use, jobs and permission in advance are split
+    // into 2-3 short bullets (not one long bullet starting with `fyi`), giving a
+    // concrete `heyfleet allow ... --to ...` example, stating every chat of that
+    // sending app is meant, and stating Heyfleet does not check what a text asks for.
     const everyday = raw.split(/^## Everyday use\r?\n/m)[1]?.split(/^## /m)[0] ?? '';
     assert.ok(everyday.length > 0, 'README.md has ## Everyday use');
-    const permItem = everyday.split(/\r?\n/).find((l) => /^- \*\*Jobs and permission in advance:/.test(l)) ?? '';
-    assert.ok(permItem.length > 0, 'Everyday use has Jobs and permission in advance bullet');
-    const afterLabel = permItem.replace(/^- \*\*Jobs and permission in advance:\*\*\s*/, '');
-    assert.doesNotMatch(afterLabel.split(/\.\s+/)[0], /`?fyi`?/i, `Jobs & permission item must not start with fyi: ${afterLabel}`);
+    const bullets = everyday.split(/\r?\n/).filter((l) => l.startsWith('- '));
+    const permBullets = bullets.filter((l) => /\b(?:jobs? wait|permission in advance|what that permission allows)\b/i.test(l));
+    assert.ok(permBullets.length >= 2 && permBullets.length <= 3, `expected 2-3 short jobs/permission bullets, got ${permBullets.length}: ${JSON.stringify(permBullets)}`);
+    const firstAfterLabel = permBullets[0].replace(/^- \*\*[^*]+\*\*\s*/, '');
+    assert.doesNotMatch(firstAfterLabel.split(/\.\s+/)[0], /`?fyi`?/i, `first jobs/permission bullet must not start with fyi: ${firstAfterLabel}`);
+    const permText = permBullets.join('\n');
     assert.match(
-      permItem,
+      permText,
       /heyfleet allow [a-z0-9-]+\/[a-z0-9-]+\/[a-z0-9-]+ --to [a-z0-9-]+(?:\/[a-z0-9-]+)?/,
-      `must include a concrete heyfleet allow example: ${permItem}`,
+      `must include a concrete heyfleet allow example: ${permText}`,
     );
-    assert.match(permItem, /every chat of (?:the|that) sending app|every chat in /i, `must state every chat of the sending app is meant: ${permItem}`);
-    assert.match(permItem, /Heyfleet does not check what a text asks for/i, `must state Heyfleet does not check what a text asks for: ${permItem}`);
+    assert.match(permText, /every chat of (?:the|that) sending app|every chat in /i, `must state every chat of the sending app is meant: ${permText}`);
+    assert.match(permText, /Heyfleet does not check what a text asks for/i, `must state Heyfleet does not check what a text asks for: ${permText}`);
   });
 
   test('README.md shows the inbox answer example in a ```text fenced code block on separate lines', () => {

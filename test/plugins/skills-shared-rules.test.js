@@ -237,7 +237,7 @@ const SHARED_RULES = [
       );
       assert.match(
         inboxItem,
-        /\bcall `inbox`\b[\s\S]*\bagain\b[\s\S]*\buntil\b/i,
+        /\bcall `inbox`[\s\S]*\bagain\b[\s\S]*\buntil\b/i,
         `${ctx} calls inbox first and again until nothing waits: ${inboxItem}`,
       );
       if (harness === 'orca') {
