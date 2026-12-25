@@ -283,7 +283,7 @@ async function said(w, who, word, ms = 5000) {
 async function homeChat(t) {
   const ctx = makeHome(t, { prefix: 'issue63-cc-' });
   const db = holdStore(ctx);
-  const srv = await startServer(ctx);
+  const srv = await startServer(ctx, { parentPid: process.pid });
   await whoamiAs(ctx, srv, CHAT, 'kb');
   await srv.end();
   const env = childEnv(ctx.home, ON_ENV);

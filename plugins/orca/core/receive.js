@@ -5,10 +5,10 @@
 // For each pulled message, in this order:
 // 1. Verify, writing nothing: attributes v, k and to; open the seal; decode
 //    the signed bytes; the signed kind and receiver; expiry; the sender's
-//    keys (for a notice, rotate, read or end the ones pinned for that friend; for
+//    keys (for a notice, rotate or read the ones pinned for that friend; for
 //    a notice of a peer that is added but not a friend yet, its stored card,
 //    if there is one; for a hello or accept, the newest card, if it is
-//    current); both signatures; the text rule of a notice or an end; the account proof. The
+//    current); both signatures; the notice text rule; the account proof. The
 //    time is read for each message.
 // 2. One transaction, under the lease's pinned generation, with the time read
 //    again after the write lock is taken and the expiry checked again: a
@@ -81,7 +81,7 @@ import {
 } from './friends.js';
 import { cardKeys, getCard, readCard } from './directory.js';
 import { ACK_DEADLINE_SECONDS, MAX_PULL_TIMEOUT_MS, backoffMs } from './pubsub.js';
-import { endId, noteEnd, noteRead, reportUnread } from './sent.js';
+import { noteRead, reportUnread } from './sent.js';
 import { DEFAULT_TAKEOVER_MS } from './lease.js';
 import { refusal } from './errors.js';
 import { messageProblem, newProblems, problemText } from './problems.js';
@@ -102,7 +102,7 @@ export const MAX_WAITING_LETTERS = MAX_KEPT_HELLOS; // hellos and accepts togeth
 export const MAX_WAITING_LETTER_BYTES = 8 * 1024;
 export const BATCH_BUDGET_MS = DEFAULT_TAKEOVER_MS;
 
-const KINDS = new Set(['hello', 'accept', 'rotate', 'notice', 'read', 'end']);
+const KINDS = new Set(['hello', 'accept', 'rotate', 'notice', 'read']);
 const WAITING_KIND = { hello: 'waiting-hello', accept: 'waiting-accept' };
 const WAITING_NOTICE = 'waiting-notice';
 const PENDING_ROTATE = 'pending-rotate';
@@ -221,8 +221,7 @@ async function accountProof(parts, m, certs, now) {
 //   sender's card;
 // - added, not a friend yet: it waits, checked now when a card is stored;
 // - a friend: the keys pinned for that friend (falling back to a matching card
-//   for rows from before keys were pinned), so an unconfirmed newer card in
-//   `cards` never unpins it.
+//   for pre-18 rows), so an unconfirmed newer card in `cards` never unpins it.
 async function checkNotice(store, parts, m, info, now, certs) {
   const friend = getFriend(store, m.from);
   if (friend?.ownerAddedAt == null) {
@@ -301,14 +300,13 @@ async function checkRotate(store, parts, m, info, now, certs) {
   return { m, card, verifiedCode: friend.code, verifiedKeys: keys, parts };
 }
 
-// A `read` or an `end` comes from a friend and is checked against its pinned keys.
-async function checkFromFriend(store, parts, m, info, now, certs) {
+// A `read` comes from a friend and is checked against its pinned keys.
+async function checkRead(store, parts, m, info, now, certs) {
   const friend = getFriend(store, m.from);
   if (!friend?.friend) return new Refused('not-friends');
   const keys = pinnedKeys(store, m.from, { now });
   if (!keys) return new Refused('no-matching-card');
   if (!signaturesOk(parts, keys)) return new Refused('signature');
-  if (m.kind === 'end' && !isCleanText(m.payload.result)) return new Refused('text');
   info.accountOutcome = await accountProof(parts, m, certs, now);
   return { m, verifiedCode: friend.code, verifiedKeys: keys, parts };
 }
@@ -316,7 +314,7 @@ async function checkFromFriend(store, parts, m, info, now, certs) {
 // Checks the opened plaintext of a message of kind `kind`. Fills `info` as it
 // learns. Returns a Refused; { waiting: true, m } (a hello or accept with no
 // current card, when allowed; else NO_CARD_YET); { m, verified, address } for
-// a notice; { m } and the keys it was checked with for a read or an end; { m, card } for a rotate; or { m, card } for a hello or accept.
+// a notice; { m } and the keys it was checked with for a read; { m, card } for a rotate; or { m, card } for a hello or accept.
 async function check(store, self, plaintext, kind, info, now, certs, { allowWaiting }) {
   let parts;
   let m;
@@ -336,7 +334,7 @@ async function check(store, self, plaintext, kind, info, now, certs, { allowWait
   if (now >= m.expires) return new Refused('expired');
   if (m.kind === 'rotate') return checkRotate(store, parts, m, info, now, certs);
   if (m.kind === 'notice') return checkNotice(store, parts, m, info, now, certs);
-  if (m.kind === 'read' || m.kind === 'end') return checkFromFriend(store, parts, m, info, now, certs);
+  if (m.kind === 'read') return checkRead(store, parts, m, info, now, certs);
 
   const card = currentCard(store, m.from, now);
   if (!card) return allowWaiting ? { waiting: true, m } : NO_CARD_YET;
@@ -416,11 +414,11 @@ function insertMessage(store, m, info, extra) {
   store.db
     .prepare(
       `INSERT INTO messages (message_id, kind, from_id, from_bot, from_address, to_bot, to_chat, reply_to, body,
-                             created, expires, account, outcome, wake, state, ended)
-       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+                             created, expires, account, outcome, wake, state)
+       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
     )
     .run(
-      extra.messageId ?? info.messageId,
+      info.messageId,
       m.kind,
       info.from,
       extra.fromBot ?? null,
@@ -435,7 +433,6 @@ function insertMessage(store, m, info, extra) {
       info.accountOutcome,
       extra.wake ? 1 : 0,
       extra.state,
-      extra.ended ?? null,
     );
 }
 
@@ -597,30 +594,9 @@ function commitRead(store, checked, info, now) {
   const { m } = checked;
   const refused = friendRefusal(store, checked, now);
   if (refused) return refuse(store, info, refused);
-  const settled = noteRead(store, { from: info.from, messageId: hex(m.payload.notice), at: m.created });
+  const settled = noteRead(store, { from: info.from, messageId: hex(m.payload.notice) });
   insertMessage(store, m, info, { state: 'read' });
   audit(store, info, (settled ? 'noted' : 'no such notice') + noteAccount(store, info.from, m.account));
-  return { result: RESULTS.APPLIED, reason: null };
-}
-
-// The end of a job becomes an unread message for the chat that waits for it.
-// One that ends nothing leaves only its audit line; a second delivery is such a
-// one, because the job has ended.
-function commitEnd(store, checked, info, now) {
-  const { m } = checked;
-  const refused = friendRefusal(store, checked, now);
-  if (refused) return refuse(store, info, refused);
-  const { notice, ...end } = m.payload;
-  const jobId = hex(notice);
-  const job = noteEnd(store, { from: info.from, messageId: jobId, at: m.created, ...end });
-  if (job) {
-    const { toBot, toChat } = job.payload;
-    const address = [pinnedAddress(store, m.from, { now }) ?? info.from, toBot, ...(toChat ? [toChat] : [])].join('/');
-    insertMessage(store, m, info, {
-      messageId: endId(jobId), fromBot: toBot, address, toBot: job.toBot, toChat: job.toChat, body: end.result, ended: end.outcome, state: 'unread',
-    });
-  }
-  audit(store, info, (job ? 'noted' : 'no such open job') + noteAccount(store, info.from, m.account));
   return { result: RESULTS.APPLIED, reason: null };
 }
 
@@ -650,7 +626,6 @@ function commitOne(store, self, checked, info, clock) {
   if (m.kind === 'notice') return commitNotice(store, checked, info, now, self.fallback);
   if (m.kind === 'rotate') return commitRotate(store, self, checked, info, now);
   if (m.kind === 'read') return commitRead(store, checked, info, now);
-  if (m.kind === 'end') return commitEnd(store, checked, info, now);
   if (checked.waiting) {
     if (checked.plaintext.length > MAX_WAITING_LETTER_BYTES) return refuse(store, info, 'too-large');
     const { n } = store.db

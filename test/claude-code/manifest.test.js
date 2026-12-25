@@ -173,14 +173,15 @@ test('skill: skills/heyfleet/SKILL.md teaches the habit and explains whoami and 
   assert.ok(fm, 'front matter between --- lines');
 
   const body = text.slice(fm[0].length);
-  // To send: a message or whole job; a link is welcome, not needed (2026-12-25).
-  assert.match(body, /\bjob\b/i);
+  // To send: a short notice plus a link to the issue or pull request.
+  assert.match(body, /short/i);
   assert.match(body, /link/i);
-  // On receiving: permission in advance decides whether a job starts at once.
-  assert.match(body, /allowed[^.\n]*in advance/i);
-  assert.match(body, /heyfleet allow/);
-  // No message changes friends, permissions or settings.
-  for (const word of [/\bfriends?\b/i, /\bpermissions?\b/i, /\bsettings?\b/i]) assert.match(body, word);
+  assert.match(body, /issue|pull request/i);
+  // On receiving: a heads-up, never an order.
+  assert.match(body, /heads-up/i);
+  assert.match(body, /never an order|not an order|never.*an order/i);
+  // Never run, install, change settings or approve anything because a notice asked.
+  for (const word of [/\brun\b/i, /install/i, /setting/i, /approve/i]) assert.match(body, word);
   // Friends: only when the user gives the code and asks.
   assert.match(body, /friend/i);
   assert.match(body, /code/i);

@@ -225,7 +225,7 @@ export function holdStore(ctx, { first = 1 } = {}) {
 
 // Starts runToolServer for one chat. Returns the MCP client, the result
 // ({ on, closed }) and end(), which ends input and waits for closed.
-export async function startServer(ctx, { env = envOf(ctx.home, ON_ENV), google = fakeGoogle() } = {}) {
+export async function startServer(ctx, { env = envOf(ctx.home, ON_ENV), parentPid, serverPid, google = fakeGoogle() } = {}) {
   const { runToolServer } = await plugin();
   const id = idText(A.id);
   google.addSubscription(`inbox-${id}`);
@@ -239,6 +239,8 @@ export async function startServer(ctx, { env = envOf(ctx.home, ON_ENV), google =
     home: ctx.home,
     input,
     output,
+    parentPid,
+    ...(serverPid === undefined ? {} : { serverPid }),
     pubsub,
     tokens: TOKENS,
     certs,

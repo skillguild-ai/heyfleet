@@ -15,7 +15,6 @@ import assert from 'node:assert/strict';
 import path from 'node:path';
 import { pathToFileURL } from 'node:url';
 import { claimAnnouncements, attemptCount, readInbox } from '../../core/notices.js';
-import { readAll } from './helpers/read-all.js';
 import { scratch, waitFor, repoRoot } from './helpers/procs.js';
 import { T0, MINUTE, HOUR, loseAndRetake } from './helpers/messages.js';
 import { codexStore, setIdentity, within } from '../plugins/codex/helpers.js';
@@ -190,7 +189,7 @@ test('a wake that ready allowed and that then fails keeps its attempt, as withou
 
 test('a notice that the chat reads, or is told of by its session start, while ready is asked is not woken for', T, async (t) => {
   const meanwhile = [
-    ['read', (store) => assert.equal(readAll(store, { chat: 'chat-1', now: NOW }).length, 1)],
+    ['read', (store) => assert.equal(readInbox(store, { chat: 'chat-1', now: NOW }).length, 1)],
     ['hinted', (store) => assert.ok(claimAnnouncements(store, { chat: 'chat-1', now: NOW }).hint)],
   ];
   for (const [what, act] of meanwhile) {

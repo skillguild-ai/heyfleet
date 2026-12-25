@@ -39,7 +39,6 @@ import {
   hex, mid, notice, redeliver, makeToken,
   setup, befriend, storeCardOf, messageRows, fakePubSub,
 } from './helpers/messages.js';
-import { readAll } from './helpers/read-all.js';
 
 const LATER = T0 + 10 * MINUTE; // when the bot looks
 const chats = () => import('../../core/chats.js');
@@ -263,7 +262,7 @@ test("Name nobody set up: the chat holding main/home is told with its own name's
   const a = noticeOf({ n: 1, toBot: 'kx' });
   await seed(ctx, [a]);
   assert.deepEqual(notices.claimAnnouncements(ctx.store, { chat: FALLBACK, now: LATER }), { claimed: 1, unread: 1, hint: 'heyfleet: 1 unread for main' });
-  const read = readAll(ctx.store, { chat: FALLBACK, now: LATER });
+  const read = notices.readInbox(ctx.store, { chat: FALLBACK, now: LATER });
   assert.deepEqual(read, [a.expected]);
   assert.equal(read[0].toBot, 'kx');
   assert.equal(stateOf(ctx.store, a.id), 'read');
@@ -281,7 +280,7 @@ test('the fallback name comes from the fallback option', async (t) => {
     notices.claimAnnouncements(ctx.store, { chat: 'chat-boss', fallback: 'boss', now: LATER }),
     { claimed: 1, unread: 1, hint: 'heyfleet: 1 unread for boss' },
   );
-  assert.deepEqual(readAll(ctx.store, { chat: FALLBACK, fallback: 'boss', now: LATER }), []);
+  assert.deepEqual(notices.readInbox(ctx.store, { chat: FALLBACK, fallback: 'boss', now: LATER }), []);
   assert.equal(stateOf(ctx.store, a.id), 'unread', "another fallback's chat read nothing");
 });
 
@@ -309,9 +308,9 @@ test("Set up later: a chat that takes kx/home later is told though the fallback'
   );
   assert.equal(notices.attemptCount(ctx.store, { messageId: a.id, chat: KX, channel: 'queue' }), 0, "the fallback's attempt does not count for the new chat");
   assert.deepEqual(notices.listUnread(ctx.store, { chat: FALLBACK, now: LATER }), []);
-  assert.deepEqual(readAll(ctx.store, { chat: FALLBACK, now: LATER }), []);
+  assert.deepEqual(notices.readInbox(ctx.store, { chat: FALLBACK, now: LATER }), []);
   assert.equal(stateOf(ctx.store, a.id), 'unread', "the fallback's read did not take it");
-  assert.deepEqual(readAll(ctx.store, { chat: KX, now: LATER }), [a.expected]);
+  assert.deepEqual(notices.readInbox(ctx.store, { chat: KX, now: LATER }), [a.expected]);
 });
 
 // spec "No fallback chat either": nobody told, it stays unread.
@@ -323,7 +322,7 @@ test('No fallback chat either: no chat is told and the notice stays unread', asy
     assert.deepEqual(notices.listUnread(ctx.store, { chat, now: LATER }), [], chat);
     assert.deepEqual(notices.claimAnnouncements(ctx.store, { chat, now: LATER }), { claimed: 0, unread: 0, hint: null }, chat);
   }
-  assert.deepEqual(readAll(ctx.store, { chat: HOME, now: LATER }), []);
+  assert.deepEqual(notices.readInbox(ctx.store, { chat: HOME, now: LATER }), []);
   assert.equal(stateOf(ctx.store, a.id), 'unread');
   assert.deepEqual(announcedRows(ctx.store), []);
 });
@@ -337,9 +336,9 @@ test('after kb/home moves to another chat, the new chat is told and reads, and t
   const { setChat } = await chats();
   assert.deepEqual(setChat(ctx.store, { chat: 'chat-new', bot: 'kb', now: LATER }), { status: 'set', moved: 'chat-old' });
   assert.deepEqual(notices.claimAnnouncements(ctx.store, { chat: 'chat-old', now: LATER }), { claimed: 0, unread: 0, hint: null });
-  assert.equal(readAll(ctx.store, { chat: 'chat-old', now: LATER }), null, 'the old chat has no identity now');
+  assert.equal(notices.readInbox(ctx.store, { chat: 'chat-old', now: LATER }), null, 'the old chat has no identity now');
   assert.deepEqual(notices.claimAnnouncements(ctx.store, { chat: 'chat-new', now: LATER }), { claimed: 1, unread: 1, hint: 'heyfleet: 1 unread for kb' });
-  assert.deepEqual(readAll(ctx.store, { chat: 'chat-new', now: LATER }), [a.expected]);
+  assert.deepEqual(notices.readInbox(ctx.store, { chat: 'chat-new', now: LATER }), [a.expected]);
 });
 
 // docs/design.md v1 note: an unread row stored without a chat name routes to home.
@@ -493,7 +492,7 @@ test('a notice an older version stored as quiet is claimed once by its chat, and
     { claimed: 1, unread: 2, hint: 'heyfleet: 2 unread for kb' },
   );
   assert.deepEqual(notices.claimAnnouncements(ctx.store, { chat: HOME, now: LATER }), { claimed: 0, unread: 2, hint: null });
-  assert.deepEqual(readAll(ctx.store, { chat: HOME, now: LATER }), [old.expected, told.expected], 'inbox gives both, for information');
+  assert.deepEqual(notices.readInbox(ctx.store, { chat: HOME, now: LATER }), [old.expected, told.expected], 'inbox gives both, for information');
 });
 
 // spec: "It SHALL stay unread until the chat the routing picks reads it."
@@ -563,20 +562,15 @@ test('markRead counts only notices changed from unread to read', async (t) => {
 
 // ============================================================ readInbox
 
-// spec "Reading a notice": inbox gives the oldest unread notice and marks it read
-// (one in each call since 2026-12-24; it gave all of them before).
-test('readInbox gives the current notices routed to the chat, oldest first, one in each call, and marks that one read in the same call', async (t) => {
+// spec "Reading a notice": inbox returns the unread notices and marks them read.
+test('readInbox gives the current notices routed to the chat, oldest first, and marks them read in the same call', async (t) => {
   const ctx = await friendSetup(t);
   const a = noticeOf({ n: 1, created: T0 + 2 });
   const b = noticeOf({ n: 2, created: T0 + 1, toChat: 'nobody' });
   await seed(ctx, [a, b]);
-  const first = notices.readInbox(ctx.store, { chat: HOME, now: LATER });
-  assert.deepEqual({ notice: first.notice, left: first.left }, { notice: b.expected, left: [a.id] });
-  assert.equal(stateOf(ctx.store, b.id), 'read');
-  assert.equal(stateOf(ctx.store, a.id), 'unread', 'the next one waits');
-  const second = notices.readInbox(ctx.store, { chat: HOME, now: LATER });
-  assert.deepEqual({ notice: second.notice, left: second.left }, { notice: a.expected, left: [] });
+  assert.deepEqual(notices.readInbox(ctx.store, { chat: HOME, now: LATER }), [b.expected, a.expected]);
   assert.equal(stateOf(ctx.store, a.id), 'read');
+  assert.equal(stateOf(ctx.store, b.id), 'read');
   assert.deepEqual(notices.listUnread(ctx.store, { chat: HOME, now: LATER }), []);
 });
 
@@ -586,7 +580,7 @@ test('readInbox for a chat with no identity is null and marks nothing read', asy
   const a = noticeOf({ n: 1 });
   const b = noticeOf({ n: 2, toBot: 'kx' });
   await seed(ctx, [a, b]);
-  assert.equal(readAll(ctx.store, { chat: TEMP, now: LATER }), null);
+  assert.equal(notices.readInbox(ctx.store, { chat: TEMP, now: LATER }), null);
   assert.equal(stateOf(ctx.store, a.id), 'unread');
   assert.equal(stateOf(ctx.store, b.id), 'unread');
 });
@@ -594,8 +588,8 @@ test('readInbox for a chat with no identity is null and marks nothing read', asy
 test('a second readInbox call does not give the same notices again', async (t) => {
   const ctx = await friendSetup(t);
   await seed(ctx, [noticeOf({ n: 1 })]);
-  assert.equal(readAll(ctx.store, { chat: HOME, now: LATER }).length, 1);
-  assert.deepEqual(readAll(ctx.store, { chat: HOME, now: LATER }), []);
+  assert.equal(notices.readInbox(ctx.store, { chat: HOME, now: LATER }).length, 1);
+  assert.deepEqual(notices.readInbox(ctx.store, { chat: HOME, now: LATER }), []);
 });
 
 test('readInbox reads only the notices routed to that chat; the others stay unread', async (t) => {
@@ -604,7 +598,7 @@ test('readInbox reads only the notices routed to that chat; the others stay unre
   const toReview = noticeOf({ n: 2, toChat: 'review' });
   const toReviewer = noticeOf({ n: 3, toBot: 'reviewer' });
   await seed(ctx, [toHome, toReview, toReviewer]);
-  assert.deepEqual(readAll(ctx.store, { chat: HOME, now: LATER }), [toHome.expected]);
+  assert.deepEqual(notices.readInbox(ctx.store, { chat: HOME, now: LATER }), [toHome.expected]);
   assert.equal(stateOf(ctx.store, toReview.id), 'unread');
   assert.equal(stateOf(ctx.store, toReviewer.id), 'unread');
 });
@@ -615,7 +609,7 @@ test('readInbox does not give an expired notice and leaves it unread', async (t)
   const gone = noticeOf({ n: 1, expires: T0 + HOUR });
   const kept = noticeOf({ n: 2, expires: T0 + 2 * HOUR });
   await seed(ctx, [gone, kept]);
-  assert.deepEqual(readAll(ctx.store, { chat: HOME, now: T0 + HOUR }), [kept.expected]);
+  assert.deepEqual(notices.readInbox(ctx.store, { chat: HOME, now: T0 + HOUR }), [kept.expected]);
   assert.equal(stateOf(ctx.store, gone.id), 'unread');
 });
 
@@ -625,7 +619,7 @@ test('Friend removed after storing: readInbox does not show it, and removeFriend
   const a = noticeOf({ n: 1 });
   await seed(ctx, [a]);
   removeFriend(ctx.store, { peerId: B.id, now: NOW + 1 });
-  assert.deepEqual(readAll(ctx.store, { chat: HOME, now: LATER }), []);
+  assert.deepEqual(notices.readInbox(ctx.store, { chat: HOME, now: LATER }), []);
   assert.equal(stateOf(ctx.store, a.id), 'read');
 });
 
@@ -634,7 +628,7 @@ test('a notice redelivered after it was read is a duplicate, stays read and is n
   const ctx = await friendSetup(t);
   const a = noticeOf({ n: 1 });
   await seed(ctx, [a]);
-  assert.equal(readAll(ctx.store, { chat: HOME, now: LATER }).length, 1);
+  assert.equal(notices.readInbox(ctx.store, { chat: HOME, now: LATER }).length, 1);
   const ps = fakePubSub();
   const out = await receive.receiveBatch({
     lease: ctx.lease,
@@ -694,7 +688,7 @@ test('claimAnnouncements without now does not claim a notice that expired while 
 
 test('readInbox without now does not return a notice that expired while it waited for the write lock', { timeout: 20_000 }, async (t) => {
   const { ctx, a } = await noticeExpiringUnderALock(t);
-  assert.deepEqual(readAll(ctx.store, { chat: HOME }), []);
+  assert.deepEqual(notices.readInbox(ctx.store, { chat: HOME }), []);
   assert.equal(stateOf(ctx.store, a.id), 'unread', 'it was not marked read');
 });
 
@@ -703,10 +697,10 @@ test('claimAnnouncements and readInbox read the time from clock() when now is no
   await seed(ctx, [noticeOf({ n: 1, expires: T0 + HOUR })]);
   const atExpiry = () => T0 + HOUR;
   assert.deepEqual(notices.claimAnnouncements(ctx.store, { chat: HOME, clock: atExpiry }), { claimed: 0, unread: 0, hint: null });
-  assert.deepEqual(readAll(ctx.store, { chat: HOME, clock: atExpiry }), []);
+  assert.deepEqual(notices.readInbox(ctx.store, { chat: HOME, clock: atExpiry }), []);
   const before = () => T0 + HOUR - 1;
   assert.equal(notices.claimAnnouncements(ctx.store, { chat: HOME, clock: before }).claimed, 1);
-  assert.equal(readAll(ctx.store, { chat: HOME, clock: before }).length, 1);
+  assert.equal(notices.readInbox(ctx.store, { chat: HOME, clock: before }).length, 1);
 });
 
 // A newer card with B's id but another code must not change
@@ -717,7 +711,7 @@ test('a newer card with the same id and another code does not change a stored no
   await seed(ctx, [a]);
   storeCardOf(ctx.store, B2, { now: T0 - HOUR }); // newer than B's card, address owner/mac-b2/codex
   assert.equal(notices.listUnread(ctx.store, { chat: HOME, now: LATER })[0]?.fromAddress, 'owner/mac-b/codex/kb-b');
-  assert.equal(readAll(ctx.store, { chat: HOME, now: LATER })[0]?.fromAddress, 'owner/mac-b/codex/kb-b');
+  assert.equal(notices.readInbox(ctx.store, { chat: HOME, now: LATER })[0]?.fromAddress, 'owner/mac-b/codex/kb-b');
 });
 
 test('a notice is stored with from_address taken from the card that verified it', async (t) => {

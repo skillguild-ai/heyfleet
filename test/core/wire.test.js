@@ -1,5 +1,5 @@
 // Tests of the signed bytes of docs/design.md,
-// "Wire format v1", for the seven kinds, with strict UTF-8 and lifetime bounds.
+// "Wire format v1", for the six kinds, with strict UTF-8 and lifetime bounds.
 // Expected bytes come from test/core/fixtures/encoding-fixtures.json, built by
 // build-encoding-fixtures.js from the docs/design.md table (not from core/) and
 // re-assembled in Python by check-encoding-fixtures.py. Malformed variants are
@@ -11,7 +11,7 @@ import { readFileSync } from 'node:fs';
 import { encodeSigned, decodeSigned } from '../../core/wire.js';
 import {
   u8, u32, u64, bytes, str, assemble, withField, withPayloadField, toMessage, toPlain,
-  fields, payloadFields, F, OUTCOME, START,
+  fields, payloadFields, F,
 } from './fixtures/wire-assemble.js';
 import { isCleanText } from '../../core/clean-text.js';
 
@@ -19,8 +19,8 @@ const doc = JSON.parse(
   readFileSync(new URL('./fixtures/encoding-fixtures.json', import.meta.url), 'utf8'),
 );
 const fx = doc.messages;
-const KINDS = ['card', 'hello', 'accept', 'rotate', 'notice', 'read', 'end'];
-const FIXTURES = ['card', 'cardNewKeys', 'hello', 'accept', 'rotate', 'notice', 'noticeQuiet', 'read', 'end', 'endQuiet'];
+const KINDS = ['card', 'hello', 'accept', 'rotate', 'notice', 'read'];
+const FIXTURES = ['card', 'cardNewKeys', 'hello', 'accept', 'rotate', 'notice', 'noticeQuiet', 'read'];
 
 const hex = (b) => Buffer.from(b).toString('hex');
 const unhex = (s) => new Uint8Array(Buffer.from(s, 'hex'));
@@ -31,10 +31,7 @@ const FORMAT = { code: 'HEYFLEET_FORMAT' };
 const UTF8 = { code: 'HEYFLEET_UTF8' };
 const LIFETIME = { code: 'HEYFLEET_LIFETIME' };
 const TEXT = { code: 'HEYFLEET_TEXT' };
-const tooLong = (n) => ({
-  code: 'HEYFLEET_TEXT',
-  message: `too long: ${n} bytes, and a text has at most 7,500 (about 7,500 English letters or 2,500 Chinese characters). Put it where both sides can open it and send the link.`,
-});
+const TOO_LONG = { code: 'HEYFLEET_TEXT', message: 'too long: put it in an issue and send the link' };
 
 const DAY = 86_400_000;
 const CARD_MAX = 2_592_000_000; // 30 days
@@ -108,9 +105,9 @@ test('decodeSigned refuses a wrong magic', () => {
   }
 });
 
-test('decodeSigned refuses an unknown kind byte (0, 8, 255)', () => {
+test('decodeSigned refuses an unknown kind byte (0, 7, 255)', () => {
   const m = msg('notice');
-  for (const k of [0, 8, 255]) {
+  for (const k of [0, 7, 255]) {
     assert.throws(() => decodeSigned(withField(m, 'kind', u8(k))), FORMAT, `kind ${k}`);
   }
 });
@@ -140,7 +137,7 @@ for (const name of FIXTURES) {
 }
 
 test('decodeSigned refuses extra bytes inside the payload, after its last field', () => {
-  for (const name of KINDS) {
+  for (const name of ['card', 'hello', 'accept', 'rotate', 'notice', 'read']) {
     // the fixture's payload body plus one 0x00, under an honest length prefix
     const body = decodePayloadBody(Buffer.from(fx[name].hex, 'hex'));
     const longer = Buffer.concat([body, Buffer.from([0])]);
@@ -379,7 +376,7 @@ function lifetimeCases(kind) {
   };
 }
 
-const KIND_FIXTURE = { card: 'card', hello: 'hello', accept: 'accept', rotate: 'rotate', notice: 'notice', read: 'read', end: 'end' };
+const KIND_FIXTURE = { card: 'card', hello: 'hello', accept: 'accept', rotate: 'rotate', notice: 'notice', read: 'read' };
 
 for (const kind of KINDS) {
   test(`encodeSigned ${kind}: lifetime at the bounds passes, one past refuses`, () => {
@@ -565,33 +562,27 @@ test('encodeSigned refuses a notice body that is not already clean', () => {
   }
 });
 
-test('encodeSigned takes a 7,500-byte body and refuses over 7,500 bytes with the exact message', () => {
+test('encodeSigned takes a 500-code-point body and refuses 501 with the exact message', () => {
   const ok = msg('notice');
-  ok.payload.body = '😀'.repeat(1000) + 'a'.repeat(3500); // 7,500 UTF-8 bytes
+  ok.payload.body = '😀'.repeat(250) + 'a'.repeat(250); // 500 code points, 750 UTF-16 units
   assert.equal(hex(encodeSigned(ok)), hex(assemble(ok)));
   const allEmoji = msg('notice');
-  allEmoji.payload.body = '😀'.repeat(1875); // 7,500 UTF-8 bytes
+  allEmoji.payload.body = '😀'.repeat(500);
   assert.equal(hex(encodeSigned(allEmoji)), hex(assemble(allEmoji)));
-  const allCjk = msg('notice');
-  allCjk.payload.body = '字'.repeat(2500); // 7,500 UTF-8 bytes
-  assert.equal(hex(encodeSigned(allCjk)), hex(assemble(allCjk)));
   const long = msg('notice');
-  long.payload.body = '😀'.repeat(1876);
-  assert.throws(() => encodeSigned(long), tooLong('7,504'));
-  const longCjk = msg('notice');
-  longCjk.payload.body = '字'.repeat(2501);
-  assert.throws(() => encodeSigned(longCjk), tooLong('7,503'));
+  long.payload.body = '😀'.repeat(501);
+  assert.throws(() => encodeSigned(long), TOO_LONG);
   const longAscii = msg('notice');
-  longAscii.payload.body = 'a'.repeat(7501);
-  assert.throws(() => encodeSigned(longAscii), tooLong('7,501'));
+  longAscii.payload.body = 'a'.repeat(501);
+  assert.throws(() => encodeSigned(longAscii), TOO_LONG);
 });
 
 // ------- zero receivers, nested rotates, far too large fields, 2^53 times
 
 const ZERO_TO = new Uint8Array(16);
 
-for (const kind of ['hello', 'accept', 'rotate', 'notice', 'read', 'end']) {
-  test(`encodeSigned refuses ${/^[ae]/.test(kind) ? 'an' : 'a'} ${kind} whose to is 16 zero bytes; its real to encodes`, () => {
+for (const kind of ['hello', 'accept', 'rotate', 'notice', 'read']) {
+  test(`encodeSigned refuses ${kind === 'accept' ? 'an' : 'a'} ${kind} whose to is 16 zero bytes; its real to encodes`, () => {
     const real = msg(kind);
     assert.equal(hex(encodeSigned(real)), fx[kind].hex);
     const zero = msg(kind);
@@ -599,7 +590,7 @@ for (const kind of ['hello', 'accept', 'rotate', 'notice', 'read', 'end']) {
     assert.throws(() => encodeSigned(zero), FORMAT);
   });
 
-  test(`decodeSigned refuses ${/^[ae]/.test(kind) ? 'an' : 'a'} ${kind} whose to is 16 zero bytes; its real to decodes`, () => {
+  test(`decodeSigned refuses ${kind === 'accept' ? 'an' : 'a'} ${kind} whose to is 16 zero bytes; its real to decodes`, () => {
     const m = msg(kind);
     assert.deepEqual(toPlain(decodeSigned(withField(m, 'to', bytes(m.to)))), fx[kind].input);
     assert.throws(() => decodeSigned(withField(m, 'to', bytes(ZERO_TO))), FORMAT);
@@ -789,15 +780,15 @@ test('a reply-to of 4 or 5 parts, each at the edges of [a-z0-9-]{1,32}, encodes 
   }
 });
 
-test('a notice body of 7,500 bytes still fits beside the longest to chat and reply-to', () => {
+test('a notice body of 500 code points still fits beside the longest to chat and reply-to', () => {
   const long = 'z9-'.repeat(10) + 'ab';
   const m = msg('notice');
   m.payload.toChat = long;
   m.payload.replyTo = `${long}/${long}/${long}/${long}/${long}`;
-  m.payload.body = '😀'.repeat(1875);
+  m.payload.body = '😀'.repeat(500);
   sameBytes(encodeSigned(m), assemble(m), 'm');
-  m.payload.body = '😀'.repeat(1876);
-  assert.throws(() => encodeSigned(m), tooLong('7,504'));
+  m.payload.body = '😀'.repeat(501);
+  assert.throws(() => encodeSigned(m), TOO_LONG);
 });
 
 // helpers/messages.js builds notices by hand (rawSigned) for inputs the
@@ -821,9 +812,9 @@ test('the read payload is one field, the 16-byte id of the notice (written out b
   assert.equal(fx.read.input.payload.notice, fx.notice.input.id, 'the fixture reads the notice of the fixture notice');
 });
 
-test('KINDS gives read the byte 6 and end the byte 7, and leaves the others as they were; a report of heyfleet itself has none', async () => {
+test('KINDS gives read the byte 6 and leaves the others as they were; a report of heyfleet itself has none', async () => {
   const { KINDS: table } = await import('../../core/wire.js');
-  assert.deepEqual({ ...table }, { card: 1, hello: 2, accept: 3, rotate: 4, notice: 5, read: 6, end: 7 });
+  assert.deepEqual({ ...table }, { card: 1, hello: 2, accept: 3, rotate: 4, notice: 5, read: 6 });
   assert.throws(() => encodeSigned({ ...msg('read'), kind: 'report' }), FORMAT);
 });
 
@@ -846,132 +837,4 @@ test('helpers/messages.js rawSigned agrees with encodeSigned for a read', async 
   const { rawSigned, helperAgreement } = await import('./helpers/messages.js');
   const { read } = helperAgreement();
   sameBytes(rawSigned(read), encodeSigned(read), 'read');
-});
-
-// ------------------------------------------------------------ the kind end
-
-// The seventh kind (2026-12-24): the side that did a job says how it ended.
-// Inner field numbers: 0 notice id, 1 outcome, 2 start, 3 start time, 4 result.
-test('the end payload is the id of the job, outcome, start, start time and result (written out by hand)', () => {
-  const m = msg('endQuiet');
-  Object.assign(m.payload, { outcome: 'failed', start: 'advance', startAt: 1797588000001, result: 'ok' });
-  const out = Buffer.from(encodeSigned(m));
-  assert.equal(out.subarray(14, 15).toString('hex'), '07', 'kind');
-  assert.equal(out.subarray(-40).toString('hex'), [
-    '00000024', // the payload: 36 bytes
-    '00000010', '909192939495969798999a9b9c9d9e9f',
-    '03', // failed
-    '01', // allowed in advance
-    '000001a288981d01', // u64, big-endian
-    '00000002', '6f6b',
-  ].join(''));
-  assert.deepEqual(toPlain(decodeSigned(out).payload), { notice: '909192939495969798999a9b9c9d9e9f', outcome: 'failed', start: 'advance', startAt: 1797588000001, result: 'ok' });
-});
-
-test('an end with no yes recorded and no result has 0, eight 0 bytes and an empty result', () => {
-  assert.equal(Buffer.from(encodeSigned(msg('endQuiet'))).subarray(-14).toString('hex'), '02' + '00' + '0000000000000000' + '00000000');
-});
-
-test('each outcome and each start has its own byte, both ways', () => {
-  for (const [outcome, o] of Object.entries({ done: 1, refused: 2, failed: 3 })) {
-    for (const [start, s, startAt] of [['waits', 0, 0], ['advance', 1, 1], ['yes', 2, Number.MAX_SAFE_INTEGER]]) {
-      const m = msg('end');
-      Object.assign(m.payload, { outcome, start, startAt });
-      const out = Buffer.from(encodeSigned(m));
-      sameBytes(out, assemble(m), `${outcome} ${start}`);
-      assert.deepEqual([...decodePayloadBody(out).subarray(20, 22)], [o, s], `${outcome} ${start}`);
-      const back = decodeSigned(out).payload;
-      assert.deepEqual([back.outcome, back.start, back.startAt], [outcome, start, startAt]);
-    }
-  }
-});
-
-test('an outcome or a start that is not in the table is refused, encoded or decoded', () => {
-  assert.equal(hex(encodeSigned(msg('end'))), fx.end.hex, 'contrast');
-  for (const b of [0, 4, 255]) assert.throws(() => decodeSigned(withPayloadField(msg('end'), 1, u8(b))), FORMAT, `outcome byte ${b}`);
-  for (const b of [3, 255]) assert.throws(() => decodeSigned(withPayloadField(msg('end'), 2, u8(b))), FORMAT, `start byte ${b}`);
-  for (const word of [undefined, null, '', 'Done', 'ended', 1, 'toString']) {
-    const outcome = msg('end');
-    outcome.payload.outcome = word;
-    assert.throws(() => encodeSigned(outcome), FORMAT, `outcome ${word}`);
-    const start = msg('end');
-    start.payload.start = word;
-    assert.throws(() => encodeSigned(start), FORMAT, `start ${word}`);
-  }
-});
-
-test('the start time is 0 exactly when no yes is recorded, encoded and decoded', () => {
-  assert.equal(hex(encodeSigned(msg('end'))), fx.end.hex, 'contrast');
-  for (const [start, startAt] of [['waits', 1], ['waits', 1797588000000], ['advance', 0], ['yes', 0]]) {
-    const m = msg('end');
-    Object.assign(m.payload, { start, startAt });
-    assert.throws(() => encodeSigned(m), FORMAT, `encode ${start} ${startAt}`);
-    assert.throws(() => decodeSigned(assemble(m)), FORMAT, `decode ${start} ${startAt}`);
-  }
-});
-
-test('a start time that is no whole number below 2^53 is refused', () => {
-  assert.equal(hex(encodeSigned(msg('end'))), fx.end.hex, 'contrast');
-  for (const startAt of [undefined, null, -1, 1.5, Number.NaN, '1797588000000', 2 ** 53]) {
-    const m = msg('end');
-    m.payload.startAt = startAt;
-    assert.throws(() => encodeSigned(m), FORMAT, `encode ${startAt}`);
-  }
-  assert.throws(() => decodeSigned(withPayloadField(msg('end'), 3, u64(TWO_53))), FORMAT, 'decode 2^53');
-});
-
-test('encodeSigned and decodeSigned refuse an end whose job id is not 16 bytes', () => {
-  assert.equal(hex(encodeSigned(msg('end'))), fx.end.hex, 'contrast');
-  for (const n of [0, 15, 17, 32]) {
-    const m = msg('end');
-    m.payload.notice = filled(n);
-    assert.throws(() => encodeSigned(m), FORMAT, `encode ${n} bytes`);
-    assert.throws(() => decodeSigned(assemble(m)), FORMAT, `decode ${n} bytes`);
-  }
-});
-
-test('an end lives 7 days at most, not the 30 of a card', () => {
-  const m = msg('end');
-  m.expires = m.created + OTHER_MAX;
-  sameBytes(encodeSigned(m), assemble(m), '7 days');
-  m.expires += 1;
-  assert.throws(() => encodeSigned(m), LIFETIME);
-  assert.throws(() => decodeSigned(assemble(m)), LIFETIME);
-});
-
-test('encodeSigned refuses a result that is not clean or too long; an empty one and a long one that fits are taken', () => {
-  for (const result of ['zero\u200Bwidth', 'tab\there', 'crlf\r\nline', 'bell\u0007', 'bidi\u202Eevil', '\uFEFFbom']) {
-    const m = msg('end');
-    m.payload.result = result;
-    assert.throws(() => encodeSigned(m), TEXT, JSON.stringify(result));
-  }
-  const long = msg('end');
-  long.payload.result = 'a'.repeat(20_001);
-  assert.throws(() => encodeSigned(long), (e) => e.code === 'HEYFLEET_TEXT' && /too long/.test(e.message));
-  for (const result of ['', '字'.repeat(2300)]) {
-    const m = msg('end');
-    m.payload.result = result;
-    sameBytes(encodeSigned(m), assemble(m), `${result.length} characters`);
-  }
-});
-
-// As with a notice, the receiver refuses such a text itself, after the signatures.
-test('decodeSigned takes a result that is not clean, and refuses one that is not UTF-8', () => {
-  const m = msg('end');
-  m.payload.result = 'bell\u0007 zero\u200Bwidth';
-  assert.equal(decodeSigned(assemble(m)).payload.result, m.payload.result);
-  for (const raw of [[0xff], [0xc3], [0xed, 0xa0, 0x80], [0xc0, 0x80]]) {
-    assert.throws(() => decodeSigned(withPayloadField(msg('end'), 4, str(Buffer.from(raw)))), UTF8, raw.join());
-  }
-});
-
-test('the end fixtures use the words of the table, and the first one ends the job of the fixture notice', () => {
-  assert.equal(fx.end.input.payload.notice, fx.notice.input.id);
-  assert.deepEqual([OUTCOME, START], [{ done: 1, refused: 2, failed: 3 }, { waits: 0, advance: 1, yes: 2 }]);
-});
-
-test('helpers/messages.js rawSigned agrees with encodeSigned for an end', async () => {
-  const { rawSigned, helperAgreement } = await import('./helpers/messages.js');
-  const { end } = helperAgreement();
-  sameBytes(rawSigned(end), encodeSigned(end), 'end');
 });

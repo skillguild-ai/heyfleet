@@ -26,8 +26,7 @@ import { createTools } from '../../core/tools.js';
 import { getFriend, isFriend, removeFriend, idText } from '../../core/friends.js';
 import { setChat } from '../../core/chats.js';
 import * as receive from '../../core/receive.js';
-import { listUnread } from '../../core/notices.js';
-import { readAll } from './helpers/read-all.js';
+import { listUnread, readInbox } from '../../core/notices.js';
 import { repoRoot } from './helpers/procs.js';
 import {
   A, B, C, T0, MINUTE, HOUR,
@@ -188,8 +187,7 @@ test('friends add with an expired card returns waiting-for-card immediately with
     const elapsed = performance.now() - start;
 
     assert.equal(out.status, 'waiting-for-card', `${label}: status must be waiting-for-card`);
-    assert.equal(out.text.split('\n')[0], EXPIRED_CARD_TEXT, `${label}: exact expired-card wording`);
-    assert.ok(out.text.includes('heyfleet allow'), `${label}: names heyfleet allow`);
+    assert.equal(out.text, EXPIRED_CARD_TEXT, `${label}: exact expired-card wording`);
     assert.ok(elapsed < 5000, `${label}: must return immediately without waiting submitTimeoutMs (elapsed ${Math.round(elapsed)} ms)`);
     const [row] = rowsOfKind(ctx.store, 'add');
     assert.equal(row.status, 'pending');
@@ -215,8 +213,7 @@ test('friends add with an expired card returns waiting-for-card immediately with
     const elapsed = performance.now() - start;
 
     assert.equal(out.status, 'waiting-for-card');
-    assert.equal(out.text.split('\n')[0], NO_CARD_TEXT, 'no card keeps original wording');
-    assert.ok(out.text.includes('heyfleet allow'), 'names heyfleet allow');
+    assert.equal(out.text, NO_CARD_TEXT, 'no card keeps original wording');
     assert.ok(elapsed < 5000, `no card returns immediately (elapsed ${Math.round(elapsed)} ms)`);
   }
 
@@ -441,7 +438,7 @@ test('after add with expired card and drain, notice arriving before B\'s new car
 
   const unread = listUnread(ctx.store, { chat: CHAT, now: T0 + 6000 });
   assert.deepEqual(unread.map((n) => n.messageId), [fromB.idHex], 'promoted notice appears in listUnread');
-  const inbox = readAll(ctx.store, { chat: CHAT, now: T0 + 6000 });
+  const inbox = readInbox(ctx.store, { chat: CHAT, now: T0 + 6000 });
   assert.deepEqual(inbox.map((n) => n.messageId), [fromB.idHex], 'promoted notice returned by readInbox');
   assert.equal(inbox[0].body, 'hello before my new card arrived');
 });

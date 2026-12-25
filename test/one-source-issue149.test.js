@@ -602,7 +602,6 @@ describe('core/tool-server.js shared setup helpers and main-parity behaviour', (
             tokens: TOKENS,
             certs,
             send: async () => ({ ok: true }),
-            ready: async () => true,
             wakeEveryMs: 60_000,
             submitTimeoutMs: 250,
             mailroom,

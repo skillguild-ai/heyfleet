@@ -135,8 +135,7 @@ export function noteTicket(ticket) {
 // ------------------------------------------------------------ servers
 
 // Runs body(open, openWith). open(options) starts a Copilot tool server that
-// is on (the app's ancestry), with a `send` that records and answers true and
-// a `ready` that says yes (`ready: undefined` leaves the server its own);
+// is on (the app's ancestry), with a `send` that records and answers true;
 // openWith(start, label) starts any other tool server. Both give
 // { server, client, close, send? }. Every server is closed at the end; a
 // failed close fails the test, unless the body already did.
@@ -171,7 +170,7 @@ export async function withServers(body) {
       ({ input, output }) =>
         startCopilotToolServer({
           home, env: {}, gate, appExecutable: NO_APP, input, output, pubsub, tokens: TOKENS, certs,
-          send: recorder.send, ready: async () => true, wakeEveryMs: 20, log: () => {}, mailroom: STEADY, ...options,
+          send: recorder.send, wakeEveryMs: 20, log: () => {}, mailroom: STEADY, ...options,
         }),
       label,
     );

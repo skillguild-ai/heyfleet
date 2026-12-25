@@ -31,8 +31,7 @@ CREATE TABLE IF NOT EXISTS cards (
   id TEXT PRIMARY KEY,
   created INTEGER,
   expires INTEGER,
-  data BLOB,
-  takes TEXT
+  data BLOB
 );
 CREATE TABLE IF NOT EXISTS pending (
   message_id TEXT PRIMARY KEY,
@@ -131,12 +130,6 @@ CREATE TABLE IF NOT EXISTS audit (
   outcome TEXT,
   result TEXT
 );
-CREATE TABLE IF NOT EXISTS allowed (
-  from_id TEXT NOT NULL,
-  to_name TEXT NOT NULL,
-  since INTEGER NOT NULL,
-  PRIMARY KEY (from_id, to_name)
-);
 `;
 
 // The log holds these fields and nothing else: never a body, never a token.
@@ -179,32 +172,10 @@ export function inTransaction(store, fn) {
 // Columns added after the first stores were made. CREATE TABLE IF NOT EXISTS
 // leaves an older table as it was, so each missing column is added here, in
 // the same transaction as the schema. Running it again changes nothing.
-//
-// RECORD is what each side keeps of a notice beside its text (2026-12-24):
-// - read_at: when it was read. In `sent`, as the other side signed it. NULL
-//   with the state read: an older version read it, or its friend was removed.
-// - start, start_at: how the start of a job was allowed: `waits` (no yes is
-//   recorded, start_at NULL), `advance` (since when its sender was allowed) or
-//   `yes` (when the yes was recorded).
-// - ended, ended_at, result: `done`, `refused` or `failed`, when, and the text.
-// - removed: when its friend was removed; from then on nothing changes it.
-const RECORD = [
-  ['read_at', 'INTEGER'],
-  ['start', 'TEXT'],
-  ['start_at', 'INTEGER'],
-  ['ended', 'TEXT'],
-  ['ended_at', 'INTEGER'],
-  ['result', 'TEXT'],
-  ['removed', 'INTEGER'],
-];
 const ADDED_COLUMNS = {
-  sent: RECORD,
   friends: [
     ['address', 'TEXT'],
     ['reports_reading', 'INTEGER NOT NULL DEFAULT 0'],
-  ],
-  cards: [
-    ['takes', 'TEXT'],
   ],
   refused: [
     ['reason', 'TEXT'],
@@ -215,7 +186,6 @@ const ADDED_COLUMNS = {
     ['wake', 'INTEGER NOT NULL DEFAULT 0'],
     ['to_chat', 'TEXT'],
     ['reply_to', 'TEXT'],
-    ...RECORD,
   ],
 };
 
@@ -332,9 +302,9 @@ class Store {
       );
   }
 
-  // A small key-value record of what setup, the directory, the login, a key
-  // rotation and the wakers keep; docs/design.md, "On each machine", lists the
-  // keys. getState gives null when nothing is recorded.
+  // A small key-value record of what setup and the directory have done:
+  // that a directory subscription's first seek finished, and what
+  // card was last published. getState gives null when nothing is recorded.
   getState(key) {
     const row = this.db.prepare('SELECT value FROM state WHERE key = ?').get(key);
     return row ? row.value : null;

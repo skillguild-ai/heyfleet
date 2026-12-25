@@ -17,9 +17,8 @@
 //   the request id (messageIdFor), so a retry after a failure or a take-over
 //   is the same message. Without the peer's current card, or when the publish
 //   did not succeed, the row is deferred and a later drain tries again.
-// - read (queued when a notice was read, core/notices.js) and end (queued when a
-//   job was ended, core/tools.js): deferred and tried again like them, for at
-//   most 7 days from the reading or the end.
+// - read (queued when a notice was read, core/notices.js): deferred and tried
+//   again like them, for at most 7 days from the reading.
 // - add (queued by the friends tool): adds the peer once its card is stored,
 //   under the lease; until then deferred. The hello it queues is a later row.
 //
@@ -164,10 +163,6 @@ const sameKeys = (a, b) =>
 const ATTEMPTED = 'publish';
 const REFUSED = 'publish-refused';
 
-// The attempts so far that may have reached Google.
-export const mayBeOut = (store, messageId) =>
-  attemptCount(store, { messageId, channel: ATTEMPTED }) - attemptCount(store, { messageId, channel: REFUSED });
-
 export function createPublisher({
   lease,
   identity,
@@ -275,7 +270,7 @@ export function createPublisher({
             commit(stillMine, (s) => {
               stillGood();
               // The first attempt that may be out starts the time to be read.
-              if (mayBeOut(s, track.messageId) === 0) wentOut(s, track, clock());
+              if (mayBeOut(track.messageId) === 0) wentOut(s, track, clock());
               recordAttempt(s, { messageId: track.messageId, channel: ATTEMPTED });
             });
           } catch (error) {
@@ -300,7 +295,7 @@ export function createPublisher({
         if (result.status === 'not-sent' && reached && track) {
           commit(stillMine, (s) => {
             recordAttempt(s, { messageId: track.messageId, channel: REFUSED });
-            if (mayBeOut(s, track.messageId) === 0) neverOut(s, track);
+            if (mayBeOut(track.messageId) === 0) neverOut(s, track);
           });
         }
         return { result, token };
@@ -342,26 +337,20 @@ export function createPublisher({
     return pin ?? { refusal: { status: 'not-sent', reason: never ?? 'not friends yet' } };
   }
 
+  // The attempts so far that may have reached Google.
+  const mayBeOut = (messageId) =>
+    attemptCount(store, { messageId, channel: ATTEMPTED }) - attemptCount(store, { messageId, channel: REFUSED });
+
   // "Not sent" only when every attempt so far was definitely refused.
   function settled(messageId, result) {
     if (result.status !== 'not-sent') return result;
-    return mayBeOut(store, messageId) > 0 ? { status: 'unknown', reason: 'an earlier attempt may have reached Google' } : result;
-  }
-
-  // Whether the job named by Heyfleet's waiting notice still waits for a yes
-  // (2026-12-25): once a yes is recorded or the job has ended, the notice is
-  // no longer true and must not go out.
-  function waitJobStillWaiting(jobId) {
-    const job = store.db.prepare('SELECT start, ended FROM messages WHERE message_id = ?').get(jobId);
-    return Boolean(job && job.ended === null && job.start !== 'yes' && job.start !== 'advance');
+    return mayBeOut(messageId) > 0 ? { status: 'unknown', reason: 'an earlier attempt may have reached Google' } : result;
   }
 
   async function notice(stillMine, requestId, payload) {
     const messageId = payload.messageId;
     const peerId = fromHex(payload.to);
     const to = idText(peerId);
-    const isWaitNotice = typeof payload.waitsFor === 'string' && payload.waitsFor !== '';
-    if (isWaitNotice && !waitJobStillWaiting(payload.waitsFor)) return { status: 'cancelled' };
     // v1: a row an older build wrote has no reply-to; none is inferred for it.
     const early = typeof payload.replyTo !== 'string'
       ? { status: 'not-sent', reason: 'no reply-to (written by an older build)' }
@@ -397,22 +386,12 @@ export function createPublisher({
         wake: payload.fyi !== true,
         body: payload.body,
       },
-      resolvePin: () => {
-        if (isWaitNotice && !waitJobStillWaiting(payload.waitsFor)) return { refusal: { status: 'cancelled' } };
-        return noticePin(to, payload);
-      },
+      resolvePin: () => noticePin(to, payload),
       track: payload,
     });
     if (raw.status === 'deferred') return DEFER;
-    if (isWaitNotice && raw.status === 'cancelled') return { status: 'cancelled' };
     const result = settled(messageId, raw);
     audit(stillMine, { messageId, kind: 'notice', to, token, result });
-    // Heyfleet's waiting notice has no caller to retry it, so it defers on
-    // transient failures until it publishes, expires, the friend is removed,
-    // or the job gets a yes or ends (2026-12-25).
-    if (isWaitNotice && (result.status === 'not-sent' || result.status === 'unknown') && !noticePin(to, payload).refusal) {
-      return DEFER;
-    }
     return { ...result, messageId };
   }
 
@@ -463,25 +442,25 @@ export function createPublisher({
     return { code: friend.code, keys };
   };
 
-  // A `read` or an `end`; `created` is when the notice was read or the job ended.
-  async function reportRow(stillMine, kind, requestId, { to: toHex, notice, ...rest }, created) {
-    const peerId = fromHex(toHex);
+  // `created` is when the notice was read.
+  async function readRow(stillMine, requestId, payload, created) {
+    const peerId = fromHex(payload.to);
     const to = idText(peerId);
     const expires = created + WEEK;
     if (clock() >= expires) return { status: 'expired' };
     const messageId = messageIdFor(requestId);
     const { result, token } = await attempt(stillMine, {
-      kind,
+      kind: 'read',
       to: { id: peerId },
       messageId,
       created,
       expires,
-      payload: { notice: fromHex(notice), ...rest },
+      payload: { notice: fromHex(payload.notice) },
       resolvePin: friendRowPin(requestId, to),
     });
     if (result.status === 'cancelled') return result;
     if (result.status === 'deferred') return DEFER;
-    audit(stillMine, { messageId: hex(messageId), kind, to, token, result });
+    audit(stillMine, { messageId: hex(messageId), kind: 'read', to, token, result });
     return result.status === 'published' ? { status: 'published', messageId: hex(messageId) } : DEFER;
   }
 
@@ -561,8 +540,7 @@ export function createPublisher({
       case 'rotate':
         return rotateRow(stillMine, requestId, payload);
       case 'read':
-      case 'end':
-        return reportRow(stillMine, kind, requestId, payload, created);
+        return readRow(stillMine, requestId, payload, created);
       case 'add':
         return add(stillMine, requestId, payload, created);
       default:

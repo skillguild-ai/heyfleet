@@ -57,7 +57,7 @@ async function queued(w, body, over = {}) {
 const BAD = [
   // What the text guard of 0.3.0 and 0.4.0 let through, and this one takes out.
   ...['\u061C', '\u180B', '\u180C', '\u180D', '\u180F'].map((c) => [`a text with U+${c.codePointAt(0).toString(16).toUpperCase().padStart(4, '0')}`, { body: `${BODY}${c}` }]),
-  ['a text that is too long', { body: `${BODY} ${'x'.repeat(7500)}` }],
+  ['a text that is too long', { body: `${BODY} ${'x'.repeat(500)}` }],
   ['a text with half a character', { body: `${BODY}\uD800` }],
   ['a reply-to that is no address', { replyTo: BODY }],
   ['a receiver that is no name', { toBot: BODY }],
@@ -130,10 +130,6 @@ const OTHER = [
     store.db
       .prepare(`INSERT INTO outbox (request_id, kind, payload, status, created) VALUES ('read-1', 'read', ?, 'pending', ?)`)
       .run(JSON.stringify({ to: B.id.toString('hex'), notice: '0c'.repeat(16) }), NOW)],
-  ['end', { notice: short }, (store) =>
-    store.db
-      .prepare(`INSERT INTO outbox (request_id, kind, payload, status, created) VALUES ('end-1', 'end', ?, 'pending', ?)`)
-      .run(JSON.stringify({ to: B.id.toString('hex'), notice: '0c'.repeat(16), outcome: 'done', start: 'waits', startAt: 0, result: 'all done' }), NOW)],
 ];
 
 for (const [kind, over, queue] of OTHER) {

@@ -105,11 +105,8 @@ describe('heyfleet connect', () => {
     const r = await cli(h, ['connect']);
     assert.equal(r.code, 0, r.err);
     assert.equal(r.err, '');
-    const allowLines = r.lines.filter((l) => l.includes('heyfleet allow'));
-    assert.equal(allowLines.length, 1, `one line names heyfleet allow without a terminal:\n${r.out}`);
-    const bodyLines = r.lines.filter((l) => !l.includes('heyfleet allow'));
-    assert.equal(bodyLines.length, 7, `counts, 3 connected, 1 updated, 1 pair skipped, 1 left out:\n${r.out}`);
-    const [counts, ...rest] = bodyLines;
+    assert.equal(r.lines.length, 7, `counts, 3 connected, 1 updated, 1 pair skipped, 1 left out:\n${r.out}`);
+    const [counts, ...rest] = r.lines;
     assert.match(counts, /\b3\b/, 'the first line counts the three connected pairs');
     assert.ok(!NAMES.some((n) => new RegExp(`\\b${n}\\b`).test(counts)), `the counts line is about no single app: ${counts}`);
     for (const pair of [[CC, AG], [CX, AG], [OR, AG], [CC, OR], [CX, OR]]) {
@@ -123,8 +120,7 @@ describe('heyfleet connect', () => {
 
     const again = await cli(h, ['connect']);
     assert.equal(again.code, 0);
-    assert.equal(again.lines.filter((l) => l.includes('heyfleet allow')).length, 1, again.out);
-    assert.equal(again.lines.filter((l) => !l.includes('heyfleet allow')).length, 3, `counts, the removed pair, the one left out:\n${again.out}`);
+    assert.equal(again.lines.length, 3, `counts, the removed pair, the one left out:\n${again.out}`);
   });
 
   test('a pair that fails: exit 1, a problem line on stderr names it, the others are connected', T, async (t) => {
@@ -402,18 +398,11 @@ describe('setup offers heyfleet connect, in a terminal and without one', () => {
     stdin.on('error', () => {}); // a real terminal's error must not end this test process
     let text = '';
     let seen = false;
-    let seenAllow = false;
-    const ALLOW_PROMPT = 'Type yes to allow it. Anything else means no:';
     stdout.on('data', (chunk) => {
       text += chunk;
-      if (!seen && text.includes(QUESTION)) {
-        seen = true;
-        atQuestion(stdin);
-      }
-      if (!seenAllow && text.includes(ALLOW_PROMPT)) {
-        seenAllow = true;
-        stdin.write('\n');
-      }
+      if (seen || !text.includes(QUESTION)) return;
+      seen = true;
+      atQuestion(stdin);
     });
     return { stdin, stdout, get text() { return text; }, get seen() { return seen; } };
   }

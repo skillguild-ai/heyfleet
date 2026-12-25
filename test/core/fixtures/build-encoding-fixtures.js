@@ -206,41 +206,13 @@ const inputs = {
     account: 'peer@example.com',
     payload: { notice: hex(seq(0x80, 16)) },
   },
-  // The peer says how the job of the fixture `notice` ended.
-  end: {
-    kind: 'end',
-    from: peer.id,
-    to: me.id,
-    id: hex(seq(0xb0, 16)),
-    created: T + 14_400_000 + 123,
-    expires: T + 14_400_000 + 123 + 7 * DAY,
-    account: 'peer@example.com',
-    payload: {
-      notice: hex(seq(0x80, 16)),
-      outcome: 'done',
-      start: 'yes',
-      startAt: T + 12_600_000 + 5,
-      result: '做完了 ✅ see the pull request.\nTwo files changed 😀',
-    },
-  },
-  // Refused with no yes recorded, and with no result.
-  endQuiet: {
-    kind: 'end',
-    from: me.id,
-    to: peer.id,
-    id: hex(seq(0xc0, 16)),
-    created: T + 18_000_000,
-    expires: T + 18_000_000 + 1000,
-    account: 'mac-mini-msg@my-gcp-project.iam.gserviceaccount.com',
-    payload: { notice: hex(seq(0x90, 16)), outcome: 'refused', start: 'waits', startAt: 0, result: '' },
-  },
 };
 
 const fromHex = (input) => {
   const m = structuredClone(input);
   for (const k of ['from', 'to', 'id']) m[k] = Buffer.from(m[k], 'hex');
   for (const [k, v] of Object.entries(m.payload)) {
-    if (typeof v === 'string' && !['address', 'fromBot', 'toBot', 'toChat', 'replyTo', 'body', 'outcome', 'start', 'result'].includes(k)) {
+    if (typeof v === 'string' && !['address', 'fromBot', 'toBot', 'toChat', 'replyTo', 'body'].includes(k)) {
       m.payload[k] = Buffer.from(v, 'hex');
     }
   }
@@ -252,7 +224,7 @@ for (const name of ['card', 'cardNewKeys', 'hello', 'accept']) {
   messages[name] = { input: inputs[name], hex: hex(assemble(fromHex(inputs[name]))) };
 }
 inputs.rotate.payload.card = messages.cardNewKeys.hex;
-for (const name of ['rotate', 'notice', 'noticeQuiet', 'read', 'end', 'endQuiet']) {
+for (const name of ['rotate', 'notice', 'noticeQuiet', 'read']) {
   messages[name] = { input: inputs[name], hex: hex(assemble(fromHex(inputs[name]))) };
 }
 

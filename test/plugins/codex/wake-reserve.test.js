@@ -31,8 +31,7 @@ import assert from 'node:assert/strict';
 import path from 'node:path';
 import { wakeDue, wakeHold } from '../../../plugins/codex/scripts/waker.js';
 import { hintFor } from '../../../plugins/codex/scripts/hint.js';
-import { markRead, attemptCount } from '../../../core/notices.js';
-import { readAll } from '../../core/helpers/read-all.js';
+import { markRead, readInbox, attemptCount } from '../../../core/notices.js';
 import { scratch } from '../../core/helpers/procs.js';
 import { T0, MINUTE, HOUR } from '../../core/helpers/messages.js';
 import { codexStore, transcript, hookInput, hintObject, setIdentity, unreadLine } from './helpers.js';
@@ -293,7 +292,7 @@ test("a queue that answers 'unknown' keeps the claim and the hold: no hint in th
   assert.deepEqual(calls, []);
 
   // Still unread: inbox returns it.
-  const read = readAll(w.ctx.store, { chat: 'chat-1', now: NOW + 4000 });
+  const read = readInbox(w.ctx.store, { chat: 'chat-1', now: NOW + 4000 });
   assert.deepEqual(read.map((x) => x.body), ['the body of notice 1', 'notice 2 body']);
 });
 

@@ -124,22 +124,6 @@ const SAME_COMPUTER = /\b(?:same|one)\s+(?:computer|machine)\b/i;
 const SAME_APP = /\b(?:same|one)\s+(?:app|harness)\b|\b(?:another|other)\s+(?:Orca|Codex|Copilot|Antigravity|Claude\s+Code)\s+(?:bot|chat|agent)s?\b/i;
 const NOT_BY_HEYFLEET = /\b(?:not|never|n't|without|instead\s+of|rather\s+than)\b[^.;]{0,60}\bheyfleet\b|\bheyfleet\b[^.;]{0,40}\b(?:not|never|n't)\b/i;
 
-// What a ban on Heyfleet names besides the same computer (2026-12-24). Only Orca's
-// skill may name one thing more, a computer that is paired in Orca, because Orca
-// mail goes there too. Any other place, app or "or" makes the ban wider.
-const OWN_LABEL = { 'claude-code': 'Claude Code', codex: 'Codex', orca: 'Orca', antigravity: 'Antigravity', copilot: 'Copilot' };
-const PAIRED_IN_ORCA = /,?\s*\bor\s+(?:on\s+|to\s+)?(?:an?|one|another)(?:\s+(?:computer|machine))?(?:\s+(?:that|which)\s+is)?\s+paired\s+(?:in|with|through)\s+Orca\b/i;
-const OTHER_PLACE = /\b(?:or|and|nor|also|plus)\b|\b(?:computer|machine|mac|network)s?\b|\b(?:any|every|else)where\b|\b(?:another|other|any|every|all|different)\s+(?:apps?|harness(?:es)?)\b/i;
-function bansMore(harness, sentence) {
-  let rest = sentence;
-  for (const allowed of harness === 'orca' ? [PAIRED_IN_ORCA, SAME_COMPUTER] : [SAME_COMPUTER]) {
-    const found = allowed.exec(rest); // each allowed part counts once only
-    if (found) rest = rest.slice(0, found.index) + rest.slice(found.index + found[0].length);
-  }
-  const others = Object.values(OWN_LABEL).filter((label) => label !== OWN_LABEL[harness]);
-  return OTHER_PLACE.test(rest) || others.some((label) => rest.includes(label));
-}
-
 const NOTICE_ASKED = /\bnotice\b[^.;]{0,20}\b(?:asks?|asked|says?|said|wants?|wanted)\b/i;
 const LINKED_WORK = /\bissue\b[^.;]{0,20}\bpull\s+request\b/i;
 const actItem = (body) =>
@@ -168,19 +152,6 @@ const oldProcedure = (body) =>
   blocks(body).filter((b) => b !== FIRST_REQUEST
     && /\bfirst\s+Heyfleet\s+use\b|\bask\s+(?:(?:your|the)\s+user\s+|them\s+)?once\b|\bask\s+what\s+name\b|\bask\s+(?:this|again)\b|\bshould\s+this\s+chat\b|^[-*]\s+\W*(?:Yes|No)\b\W*:|\bsuggest\w*\b[^.;]*\bfolder\b/i.test(b));
 
-// A state that only takes time: the agent waits, and its user hears of it when it
-// stays (2026-12-24). LASTS is what makes the difference.
-const LASTS = /\b(?:if|when|once|after)\b[^.]*\b(?:stays?|still|remains?|lasts?|long(?:er)?|days?|hours?|(?:nothing|not|n't)\s+(?:changes?|happens?))\b/i;
-const NEEDS_USER = /(?<!\b(?:not|never|neither|nothing|no|without)\b[^.;:,()]*)\b(?:needs?|ask|tell)\b[^.;]*\b(?:user|owner)\b/i;
-const ONLY_ROTATION = /\bonly\s+(?:the\s+\w+\s+)?`pending rotation[^`]*`(?!\s*(?:,|and|or)\s*`same address)|`pending rotation[^`]*`\s+(?:is\s+the\s+only|alone|only)\b|\bonly\s+one\b/i;
-// The parts that tell the agent to add a friend or a code, with no word that its user does it or asks for it.
-const addsByItself = (text) =>
-  sentencesAndLines(text).flatMap((s) => s.split(/[;:]\s*/)).filter(
-    (c) =>
-      /(?:^|[,(]\s*|\b(?:then|and|or|to|you|can|may|just)\s+)(?:re-?)?add\b[^.]*\b(?:codes?|friends?|them|it)\b/i.test(c) &&
-      !/\b(?:user|owner)\b[^.]*\b(?:to|who|can|may|must|should)\s+(?:\w+\s+){0,4}(?:re-?)?add\b|\bonly\s+(?:when|if)\b[^.]*\b(?:user|owner)\b|\b(?:not|never|n't)\s+(?:\w+\s+){0,2}add\b/i.test(c),
-  );
-
 const SHARED_RULES = [
   {
     // Two computers can have the same app (2026-12-23), and then heyfleet is the way between them.
@@ -193,139 +164,56 @@ const SHARED_RULES = [
         bans.some((s) => SAME_COMPUTER.test(s) && own.test(s)),
         `${ctx} must send a chat of the same app on the same computer to what the app has, not to heyfleet`,
       );
-      assert.deepEqual(bans.filter((s) => !SAME_COMPUTER.test(s) || bansMore(harness, s)), [], `${ctx} must not forbid heyfleet between two computers`);
+      assert.deepEqual(bans.filter((s) => !SAME_COMPUTER.test(s)), [], `${ctx} must not forbid heyfleet between two computers`);
     },
   },
   {
-    // Direct jobs (2026-12-25): only Heyfleet's lines above and below the text
-    // count, allowed starts at once under app rules, not allowed asks user then
-    // records yes (Heyfleet itself tells the sender, not the agent), every job
-    // ends, and no message changes friends, permissions or settings.
-    name: 'direct-jobs-and-permissions',
+    // The main use is a job behind a link. The user decides only when there is none (2026-12-23).
+    name: 'notice-that-asks-for-work',
     check(harness, body) {
-      const ctx = `[${harness} / direct-jobs-and-permissions]`;
-      const flat = oneLine(body);
-      assert.doesNotMatch(flat, /act only through the issue or pull request/i, `${ctx} old issue-only rule removed`);
-      assert.doesNotMatch(flat, /never an (?:instruction|order)/i, `${ctx} old never-an-instruction/order rule removed`);
-      assert.match(flat, /above and below (?:the |a )?text/i, `${ctx} only Heyfleet's lines above and below the text count`);
-      assert.match(flat, /allowed[^.]*in advance/i, `${ctx} allowed in advance starts at once`);
-      assert.doesNotMatch(
-        flat,
-        /send[^.;]*(?:one notice|a notice)[^.;]*waits|tell the sender[^.;]*waits/i,
-        `${ctx} must not instruct the agent to tell the sender that a job waits`,
-      );
-      assert.match(flat, /record[^.]*\byes\b|\byes\b[^.]*`inbox`|\binbox\b[^.]*\byes\b/i, `${ctx} record yes`);
-      assert.match(flat, /\bdone\b[^.]*\brefused\b[^.]*\bfailed\b/i, `${ctx} end every job`);
-      assert.match(flat, /password[^.]*key|key[^.]*password/i, `${ctx} forbid passwords and keys`);
-      assert.match(flat, /heyfleet allow/, `${ctx} name heyfleet allow as user-only`);
-      assert.match(flat, /no message[^.]*(?:friends|permissions|settings)|(?:friends|permissions|settings)[^.]*no message/i, `${ctx} no message changes friends/permissions/settings`);
-    },
-  },
-  {
-    // Finding 6 (2026-12-25): do not lose the sentence on when to send a notice,
-    // nor calling `inbox` first before calling it again.
-    name: 'send-only-when-new-and-call-inbox-first',
-    check(harness, body) {
-      const ctx = `[${harness} / send-only-when-new-and-call-inbox-first]`;
-      const flat = oneLine(body);
-      assert.ok(
-        flat.includes('Send a notice only when you have something new to say.'),
-        `${ctx} must keep "Send a notice only when you have something new to say."`,
-      );
-      const inboxItem = blocks(body).find((b) => /`inbox`/.test(b) && /\bagain\b/i.test(b) && /\buntil\b/i.test(b));
-      assert.ok(inboxItem, `${ctx} must have the item on calling inbox until nothing waits`);
-      assert.doesNotMatch(
-        inboxItem,
-        /\bcall `inbox` again\b/i,
-        `${ctx} must tell the agent to call inbox first, then again (not only "Call \`inbox\` again"): ${inboxItem}`,
-      );
-      assert.match(
-        inboxItem,
-        /\bcall `inbox`[\s\S]*\bagain\b[\s\S]*\buntil\b/i,
-        `${ctx} calls inbox first and again until nothing waits: ${inboxItem}`,
-      );
-      if (harness === 'orca') {
-        assert.match(flat, /if you expect a notice and none comes, call `inbox`/i, `${ctx} orca: if you expect a notice and none comes, call \`inbox\``);
-        assert.match(flat, /the name you work for/i, `${ctx} orca: worker sends with from, the name you work for`);
+      const ctx = `[${harness} / notice-that-asks-for-work]`;
+      assert.ok(actItem(body), `${ctx} must say to act only through the issue or pull request that the notice links`);
+      const ban = sentencesAndLines(body).find((s) => /\b(?:never|do\s+not|don't)\b/i.test(s) && /\bbecause\b/i.test(s) && NOTICE_ASKED.test(s) && /\binstall\b/i.test(s));
+      assert.ok(ban, `${ctx} must forbid acts because a notice asked`);
+      for (const act of [/\brun\b[^.;,]*\bcommand/i, /\bchange\b[^.;,]*\bsetting/i, /\bapprove\b/i, /\bmerge\b/i]) {
+        assert.match(ban, act, `${ctx} the ban names each act`);
+      }
+      const told = tellUserSentences(body);
+      assert.ok(told.length > 0, `${ctx} must say when to tell the user`);
+      for (const s of told) {
+        assert.ok(
+          LINKED_WORK.test(s) && /\b(?:no|not|n't|neither|without)\b[^.;,]*\b(?:issue|pull\s+request)\b|\b(?:issue|pull\s+request)\b[^.;,]*\b(?:not|n't)\b/i.test(s),
+          `${ctx} must bring in the user only when no linked issue or pull request holds it: ${s}`,
+        );
+        assert.match(s, /\bdecides?\b/i, `${ctx} the user decides`);
       }
     },
   },
   {
-    // Finding 7 (2026-12-25): Fallback chat distinguishes notices for
-    // information (pass on or tell your user) from jobs (follow Heyfleet's lines).
-    name: 'fallback-chat-for-jobs-and-info',
-    check(harness, body) {
-      const ctx = `[${harness} / fallback-chat-for-jobs-and-info]`;
-      const fb = blocks(body).find((b) => /\bfallback\b/i.test(b) && /for <addressee>/.test(b));
-      assert.ok(fb, `${ctx} must have a Fallback chat block naming for <addressee>`);
-      assert.match(fb, /\bfor information\b/i, `${ctx} fallback must distinguish notices for information: ${fb}`);
-      assert.match(fb, /\bjobs?\b/i, `${ctx} fallback must state what a job follows: ${fb}`);
-      assert.match(fb, /Heyfleet(?:'s)? lines/i, `${ctx} fallback must say a job follows Heyfleet's lines: ${fb}`);
-    },
-  },
-  {
-    // Two marks need the user: a friend with new keys, and two friends with one
-    // address, which the user ends by giving one computer another name (2026-12-24).
     name: 'states-of-a-friend',
     check(harness, body) {
       const ctx = `[${harness} / states-of-a-friend]`;
       const section = markdownSection(unwrapMarkdown(body), 2, /^Friends$/, ctx);
-      const marks = [...section.matchAll(/`(added|waiting-for-card|pending rotation|same address as another friend)\b[^`]*`/g)];
+      const marks = [...section.matchAll(/`(added|waiting-for-card|pending rotation)\b[^`]*`/g)];
       // The words on a state go from its name to the next state, or to the end of the item.
-      // A state can be named twice, first in a list and then with its words.
       const words = (state) => {
-        const found = marks.flatMap((m, i) => (m[1] === state ? [section.slice(m.index + m[0].length, marks[i + 1]?.index).split('\n')[0].trim()] : []));
-        assert.ok(found.length > 0, `${ctx} must name \`${state}\` in the section Friends`);
-        return found.join('\n');
+        const i = marks.findIndex((m) => m[1] === state);
+        assert.ok(i >= 0, `${ctx} must name \`${state}\` in the section Friends`);
+        return section.slice(marks[i].index + marks[i][0].length, marks[i + 1]?.index).split('\n')[0];
       };
       const added = words('added');
       const waiting = words('waiting-for-card');
       const rotation = words('pending rotation');
-      const sameAddress = words('same address as another friend');
       assert.match(added, /\b(?:answer|confirm|accept)\w*/i, `${ctx} added: their answer is not here yet: ${added}`);
       assert.match(waiting, /\bcard\b/i, `${ctx} waiting-for-card: their card is not here yet: ${waiting}`);
-      const said = sentencesAndLines(section);
-      // "Two marks need your user", or a part that ends in ":", leads in the other two.
-      for (const s of [added, waiting].flatMap(sentencesAndLines).filter((s) => !/\btwo\b|:$/i.test(s))) {
-        assert.ok(!NEEDS_USER.test(s) || LASTS.test(s), `${ctx} added and waiting-for-card need the user only when they stay: ${s}`);
+      for (const s of [added, waiting]) {
+        assert.doesNotMatch(s, /(?<!\b(?:not|never|neither|nothing)\b[^.;]*)\b(?:needs?|ask|tell)\b[^.;]*\b(?:user|owner)\b/i, `${ctx} only pending rotation needs the user: ${s}`);
       }
-      assert.ok(said.some((s) => /(?<!\b(?:not|never|n't)\s+)\bwait\b/i.test(s)), `${ctx} added and waiting-for-card: the agent waits`);
-      assert.ok(said.some((s) => LASTS.test(s) && NEEDS_USER.test(s)), `${ctx} and tells its user if it stays like that`);
       assert.match(rotation, /\bnew\s+keys?\b|\bkeys?\b[^.;]*\b(?:new|changed?)\b/i, `${ctx} pending rotation: that friend has new keys: ${rotation}`);
       assert.match(rotation, /\b(?:whole|full)\s+(?:new\s+|52-character\s+)*(?:friend\s+)?code\b/i, `${ctx} confirmed with the whole code: ${rotation}`);
       assert.match(rotation, /\bnew\s+(?:52-character\s+)?(?:friend\s+)?code\b/i, `${ctx} and with the new one: ${rotation}`);
-      assert.ok(
-        sentencesAndLines(sameAddress).some((s) => /\b(?:computer|machine|mac)s?\b/i.test(s) && /\b(?:another|other|different|new)\s+name\b|\brenam\w*/i.test(s)),
-        `${ctx} same address: one of those computers must get another name: ${sameAddress}`,
-      );
-      const needs = said.filter((s) => NEEDS_USER.test(s) && !LASTS.test(s));
-      for (const [mark, text] of [['pending rotation', rotation], ['same address as another friend', sameAddress]]) {
-        assert.ok(
-          needs.some((s) => s.includes(`\`${mark}`) || /\b(?:two|these)\b/i.test(s)) || sentencesAndLines(text).some((s) => needs.includes(s)),
-          `${ctx} ${mark} needs the user`,
-        );
-      }
-      assert.deepEqual(said.filter((s) => ONLY_ROTATION.test(s)), [], `${ctx} pending rotation is not the only one that needs the user`);
-      assert.deepEqual(addsByItself(section), [], `${ctx} the agent does not add a code by itself`);
-    },
-  },
-  {
-    // Three of the five named only the last one, so an agent there had to guess
-    // what the other two mean (2026-12-24). From 2026-12-25, Sending also names
-    // "ended" and "not ended" as answers of `send` for `ends`.
-    name: 'three-answers-of-send',
-    check(harness, body) {
-      const section = markdownSection(unwrapMarkdown(body), 2, /^Sending$/, harness);
-      const item = blocks(section).find((b) => /`send`/.test(b) && ['published', 'not sent', 'outcome unknown'].every((answer) => new RegExp(`["“]${answer}["”]`).test(b)));
-      assert.ok(item, `[${harness} / three-answers-of-send] one item on \`send\` names "published", "not sent" and "outcome unknown"`);
-      assert.match(item, /["“]not sent["”][^.;"“]*\breason\b/i, `[${harness} / three-answers-of-send] "not sent" comes with the reason`);
-      const endsItem = blocks(section).find(
-        (b) => /`send`|`ends`/.test(b) && ['ended', 'not ended'].every((answer) => new RegExp(`["“]${answer}["”]`).test(b)),
-      );
-      assert.ok(
-        endsItem,
-        `[${harness} / three-answers-of-send] Sending must name "ended" and "not ended" as answers of \`send\` (for \`ends\`)`,
-      );
+      const only = sentencesAndLines(section).filter((s) => s.includes('`pending rotation') && /\bonly\b[^.;:]*`pending rotation|`pending rotation[^.;:]*\bonly\b/i.test(s));
+      assert.ok(only.some((s) => /\b(?:user|owner)\b/i.test(s)), `${ctx} only pending rotation needs the user`);
     },
   },
   {
@@ -354,12 +242,6 @@ const SHARED_RULES = [
         ),
       );
       assert.ok(hasRule, `[${harness}] must say that the sender sets \`fyi: true\` when it expects nothing back`);
-      // 2026-12-25: example for fyi: true is news that needs no answer, not closing an answer/matter.
-      assert.doesNotMatch(
-        unwrapMarkdown(body),
-        /\bclos(?:e|es|ing)\s+(?:an\s+answer|a\s+matter)\b/i,
-        `[${harness} / when-to-set-fyi] must not use "closing an answer" or "closes a matter" as an example for fyi: true`,
-      );
     },
   },
   {
@@ -595,63 +477,15 @@ describe('shared skill rules across all five harnesses', () => {
   }
 });
 
-// Runs one shared rule on a made-up text.
-const checkRule = (name, harness, body) => SHARED_RULES.find((rule) => rule.name === name).check(harness, body);
-
-test('the rule on the same computer takes no wider ban', () => {
-  const APP = (where) => `To reach another chat of the same app on ${where}, use what that app has, not Heyfleet.`;
-  const ORCA = (where) => `To reach another Orca bot on ${where}, use Orca mail, not Heyfleet.`;
-  const check = (harness, text) => () => checkRule('same-app-on-the-same-computer', harness, text);
-  for (const [harness, text] of [
-    ['codex', APP('the same computer')],
-    ['orca', ORCA('the same computer')],
-    ['orca', ORCA('the same computer, or on one that is paired in Orca')],
-    ['orca', ORCA('the same machine or a computer paired in Orca')],
-  ]) assert.doesNotThrow(check(harness, text), text);
-  for (const [harness, text] of [
-    ['codex', APP('the same computer, or on another computer')],
-    ['codex', APP('the same computer or any other')],
-    ['codex', APP('the same computer, or anywhere else')],
-    ['codex', APP('the same computer, or on one that is paired in Orca')],
-    ['codex', APP('the same computer').replace('the same app', 'the same app, or of another app,')],
-    ['codex', APP('the same computer').replace('the same app', 'the same app (Codex, Claude Code)')],
-    ['orca', ORCA('the same computer, or on another computer')],
-    ['orca', ORCA('the same computer, on one that is paired in Orca, or on any other')],
-    ['orca', ORCA('the same computer, or on one that is paired in Orca, or on another one')],
-    ['orca', ORCA('the same computer, or on one that is not paired in Orca')],
-    ['orca', `${ORCA('the same computer')} ${ORCA('another computer')}`],
-  ]) assert.throws(check(harness, text), /must not forbid heyfleet between two computers/, text);
-});
-
-test('the rule on the states of a friend takes other good words and refuses each old or wrong part', () => {
-  const WAIT = 'For both, wait; if it stays like that, tell your user.';
-  const ROTATION = '`pending rotation`: that friend has new keys, and you confirm them only with the whole new friend code that your user gives you.';
-  const SAME = '`same address as another friend`: one of those computers must get another name.';
-  const good = '- `added`: waiting for the answer of the other side, which must add your code too. `waiting-for-card`: their card is not here yet. '
-    + `${WAIT} Two marks need your user. ${ROTATION} ${SAME}`;
-  const check = (text) => () => checkRule('states-of-a-friend', 'made-up', `## Friends\n\n${text}\n\n## Do not touch\n`);
-  for (const text of [
-    good,
-    good.replace('user. `pending', 'user: `pending'),
-    good.replace('Two marks need your user. ', 'These need your user: '),
-    good.replace(WAIT, 'Wait. When one of them is still there after a day, tell your user, who can add the code again.'),
-    good.replace('Two marks need your user. ', 'Only `pending rotation` and `same address as another friend` need your user. '),
-    '- `added` (their answer is not here yet) and `waiting-for-card` (their card is not here yet): wait, and if it stays so for long, tell your user.\n'
-      + '- Two marks need your user: `pending rotation` (new keys; confirm them only with the whole new friend code) and `same address as another friend` (one of the two machines needs a new name).',
-  ]) assert.doesNotThrow(check(text), text);
-  for (const [text, problem] of [
-    [good.replace(SAME, ''), /must name `same address as another friend`/],
-    [good.replace('one of those computers must get another name', 'two friends have it'), /must get another name/],
-    [good.replace('Two marks need your user. ', ''), /needs the user/],
-    [good.replace('Two marks need your user. ', 'Only `pending rotation` needs your user. '), /same address as another friend needs the user/],
-    [good.replace(SAME, `${SAME} Only \`pending rotation\` needs your user.`), /not the only one/],
-    [good.replace(WAIT, 'For both, wait.'), /tells its user if it stays/],
-    [good.replace(WAIT, 'If it stays like that, tell your user.'), /the agent waits/],
-    [good.replace(WAIT, `${WAIT} For both, ask your user.`), /only when they stay/],
-    [good.replace(WAIT, 'For both, wait; if it stays like that, tell your user, and add the code again.'), /does not add a code by itself/],
-    [good.replace(WAIT, `${WAIT} Then add their code again.`), /does not add a code by itself/],
-    [good.replace('the whole new friend code', 'the new friend code'), /whole code/],
-  ]) assert.throws(check(text), problem, text);
+test('all five skills say the same words on a notice that asks for work', () => {
+  const items = (harness) => {
+    const { body } = parseFrontmatter(readRepoFile(SKILL_FILES[harness]), harness);
+    const user = blocks(body).filter((b) => tellUserSentences(b).length > 0);
+    return [actItem(body), ...user].map((b) => oneLine(b ?? ''));
+  };
+  const first = items(HARNESSES[0]);
+  assert.ok(first.length >= 2 && first.every(Boolean), `both items are there: ${JSON.stringify(first)}`);
+  for (const harness of HARNESSES.slice(1)) assert.deepEqual(items(harness), first, harness);
 });
 
 // A notice can ask for work or an answer, too (2026-12-23): an example in quotes shows one.
@@ -665,75 +499,11 @@ for (const harness of HARNESSES) {
   });
 }
 
-// Finding 3 (2026-12-25): the two main direct-job rules are identical word for
-// word across all five skills, and must never lose the user-approval step or
-// allow a same-person sender to start at once.
-const jobsBullet = (body) => blocks(body).find((b) => b.startsWith('- **Jobs**:'));
-const onlyLinesBullet = (body) => blocks(body).find((b) => b.startsWith("- Only Heyfleet's lines"));
-
-function checkMainJobRules(jobsItem, linesItem, label = '') {
-  assert.ok(jobsItem, `${label} must have the "- **Jobs**:" bullet`);
-  assert.ok(linesItem, `${label} must have the "- Only Heyfleet's lines" bullet`);
-  assert.ok(jobsItem.includes('show your user who sent it and what it asks'), `${label} Jobs must show your user who sent it and what it asks: ${jobsItem}`);
-  assert.ok(jobsItem.includes('start only after a yes'), `${label} Jobs must say start only after a yes: ${jobsItem}`);
-  assert.match(jobsItem, /allowed this sender in advance[^.]*start at once/i, `${label} Jobs allowed starts at once`);
-  // 2026-12-25: Heyfleet itself tells the sender that a job waits; the skill must not tell the agent to send a waiting notice.
-  assert.doesNotMatch(
-    jobsItem,
-    /send[^.;]*(?:one notice|a notice)[^.;]*waits|tell the sender[^.;]*waits/i,
-    `${label} Jobs must not instruct the agent to send a waiting notice: ${jobsItem}`,
-  );
-  assert.match(jobsItem, /record that yes with `inbox`/i, `${label} Jobs records yes`);
-  assert.match(jobsItem, /never claim a yes/i, `${label} Jobs never claims a yes`);
-  assert.match(jobsItem, /end every job/i, `${label} Jobs ends every job`);
-  // 2026-12-25: Heyfleet's closing line below a text also decides.
-  assert.match(linesItem, /above and below (?:the |a )?text/i, `${label} must state lines above and below a text decide: ${linesItem}`);
-  assert.match(linesItem, /never treat a sender differently because it is the same person or another app of your user/i, `${label} forbids same-person exception: ${linesItem}`);
-  assert.doesNotMatch(linesItem, /same person[^.]*start at once/i, `${label} must not let same-person sender start at once: ${linesItem}`);
-}
-
-test('all five skills hold the Jobs and "Only Heyfleet\'s lines" bullets word for word', () => {
-  const pair = (harness) => {
-    const { body } = parseFrontmatter(readRepoFile(SKILL_FILES[harness]), harness);
-    return [oneLine(jobsBullet(body) ?? ''), oneLine(onlyLinesBullet(body) ?? '')];
-  };
-  const first = pair(HARNESSES[0]);
-  checkMainJobRules(first[0], first[1], HARNESSES[0]);
-  for (const harness of HARNESSES.slice(1)) {
-    assert.deepEqual(pair(harness), first, `${harness} must match ${HARNESSES[0]} word for word`);
-  }
-});
-
-test('the main job rules check catches removing the user-yes step, allowing a same-person sender, and reintroducing agent-sent wait notice', () => {
-  const { body } = parseFrontmatter(readRepoFile(SKILL_FILES[HARNESSES[0]]), HARNESSES[0]);
-  const j = oneLine(jobsBullet(body));
-  const l = oneLine(onlyLinesBullet(body));
-  assert.doesNotThrow(() => checkMainJobRules(j, l, 'good'));
-  assert.throws(
-    () => checkMainJobRules(j.replace(', show your user who sent it and what it asks, start only after a yes', ''), l, 'dropped-yes'),
-    /show your user who sent it and what it asks/,
-  );
-  assert.throws(
-    () => checkMainJobRules(j, l.replace(/Never treat a sender differently[^.]*\./, 'A sender that is the same person may start at once.'), 'same-person'),
-    /forbids same-person exception/,
-  );
-  assert.throws(
-    () => checkMainJobRules(`${j} Otherwise send one notice for information that it waits.`, l, 'agent-wait-notice'),
-    /must not instruct the agent to send a waiting notice/,
-  );
-  assert.throws(
-    () => checkMainJobRules(j, l.replace(/above and below/i, 'above'), 'missing-below'),
-    /above and below/,
-  );
-});
-
-// Every chat that uses the skill pays for its text. Before direct jobs, the five
-// files had 39,191 bytes together (2026-12-23). Raised to 41,200 bytes on
-// 2026-12-25: Step 5 adds direct-job and permission rules across all five skills
-// while preserving the existing identity, receiving, and friends facts.
-test('the five skills together stay within the byte ceiling', () => {
+// Every chat that uses the skill pays for its text. Before the texts that pushed an
+// agent went out, the five files had 39191 bytes together (2026-12-23).
+test('the five skills together are shorter than they were', () => {
   const bytes = HARNESSES.reduce((sum, harness) => sum + Buffer.byteLength(readRepoFile(SKILL_FILES[harness])), 0);
-  assert.ok(bytes <= 41200, `${bytes} bytes (limit 41200)`);
+  assert.ok(bytes < 39191, `${bytes} bytes`);
 });
 
 test('the check of the old procedure finds each part of it, and leaves the facts alone', () => {
@@ -750,13 +520,18 @@ test('the check of the old procedure finds each part of it, and leaves the facts
 
 // Heyfleet is a plain tool: an agent uses it when its user asks it to contact another
 // agent or has allowed that, when the user asks about Heyfleet itself, or when a
-// notice waits (2026-12-23). Since 2026-12-25 notices and jobs go between agents
-// that are friends, never "the owner's own agents".
-const DESKTOP_OPENING = {
-  'claude-code': 'For Claude Code in the Claude desktop app only; this plugin is off in a claude terminal session and in an Orca chat, so ignore this skill there.',
-  codex: 'For Codex in the Codex desktop app only; this plugin is normally off in a codex terminal session (codex or codex exec) and off in an Orca chat, so ignore this skill there.',
-  antigravity: 'For the Antigravity desktop app only; this plugin is off in the agy command line and in an Orca chat, so ignore this skill there.',
-  copilot: 'For the GitHub Copilot desktop app only; this plugin is off in the copilot command line and in an Orca chat, so ignore this skill there.',
+// notice waits (2026-12-23). Before that, three descriptions also named an occasion of
+// the agent's own, and `whoami` read like something to do in each new chat. An app
+// loads these texts into every chat, so each description is compared as a whole: an
+// occasion can also hide in the part before "Use".
+const CARRIES = 'How to send and read Heyfleet notices, short messages between the owner\'s own agents in Claude Code, Codex, Orca, Antigravity and GitHub Copilot.';
+const ABOUT = {
+  'claude-code': `For Claude Code in the Claude desktop app only; this plugin is off in a claude terminal session and in an Orca chat, so ignore this skill there. ${CARRIES}`,
+  codex: 'For Codex in the Codex desktop app only; this plugin is normally off in a codex terminal session (codex or codex exec) and off in an Orca chat, so ignore this skill there. '
+    + 'Send and read short notices between your owner\'s agents (Claude Code, Codex, Orca, Antigravity, GitHub Copilot, on this machine or another) with the Heyfleet tools whoami, send, inbox and friends.',
+  orca: 'Send and read short notices between your owner\'s agents in other harnesses or on other computers (Claude Code, Codex, Antigravity, GitHub Copilot, Orca) with the Heyfleet tools whoami, send, inbox and friends.',
+  antigravity: `For the Antigravity desktop app only; this plugin is off in the agy command line and in an Orca chat, so ignore this skill there. ${CARRIES}`,
+  copilot: `For the GitHub Copilot desktop app only; this plugin is off in the copilot command line and in an Orca chat, so ignore this skill there. ${CARRIES}`,
 };
 const NEWS = (harness) => (harness === 'orca' ? 'Orca mail headed "[heyfleet notice" or "[heyfleet report" arrives' : 'you see "heyfleet: N unread for <name>"');
 const OCCASIONS = (harness) => 'Use when your user asks you to contact another agent, or has allowed you to; '
@@ -778,19 +553,7 @@ describe('an agent uses Heyfleet when its user asks for it or has allowed it', (
   for (const harness of HARNESSES) {
     test(`${harness}: the description of the skill says where it is on and what it is for, and names these occasions, word for word`, () => {
       const { description } = parseFrontmatter(readRepoFile(SKILL_FILES[harness]), harness).fields;
-      const text = oneLine(description);
-      const occasions = OCCASIONS(harness);
-      assert.ok(text.endsWith(` ${occasions}`), `${harness}: must end with exact occasions:\n${text}`);
-      const intro = text.slice(0, text.length - occasions.length).trim();
-      if (DESKTOP_OPENING[harness]) {
-        assert.ok(intro.startsWith(DESKTOP_OPENING[harness]), `${harness}: keeps desktop opening:\n${intro}`);
-      }
-      assert.match(intro, /agents that are friends/i, `${harness}: intro names agents that are friends:\n${intro}`);
-      assert.doesNotMatch(intro, /owner's (?:own )?agents/i, `${harness}: no owner's agents:\n${intro}`);
-      for (const label of ALL_HARNESS_LABELS) {
-        assert.ok(intro.includes(label), `${harness}: intro names ${label}:\n${intro}`);
-      }
-      assert.deepEqual(pushes(intro), [], `${harness}: no hidden occasion in intro:\n${intro}`);
+      assert.equal(oneLine(description), `${ABOUT[harness]} ${OCCASIONS(harness)}`);
     });
   }
 
@@ -868,30 +631,6 @@ describe('the table of what happens to a notice in each receiving app', () => {
   test('all five skills carry the same table, character for character', () => {
     const first = skillTable(HARNESSES[0]).join('\n');
     for (const harness of HARNESSES.slice(1)) assert.equal(skillTable(harness).join('\n'), first, harness);
-  });
-
-  // Until 2026-12-24 the cell said "after some minutes"; the app of Codex opens a
-  // chat that it has not loaded much sooner, unless the chat was just in use.
-  const codexIdleProblems = (idle) => [
-    [!/\b(?:some|few|several)\s+minutes\b/i.test(idle), 'no vague time'],
-    [/\babout\s+(?:30|thirty)\s+seconds\b/i.test(idle), 'about 30 seconds'],
-    [/\b(?:not|n't)\s+(?:yet\s+)?loaded\b|\bunloaded\b/i.test(idle), 'when the app has not loaded the chat'],
-    [/\b(?:5|five)\s+minutes\s+after\b[^.;]*\blast\b[^.;]*\bused?\b|\b(?:5|five)\s+minutes\s+after\b[^.;]*\blast\s+use\b/i.test(idle), 'or 5 minutes after the chat was last used'],
-  ].filter(([ok]) => !ok).map(([, what]) => what);
-
-  test('Codex, idle: about 30 seconds when the app has not loaded the chat, or 5 minutes after its last use', () => {
-    for (const harness of HARNESSES) {
-      const [idle] = tableRows(harness).Codex;
-      assert.deepEqual(codexIdleProblems(idle), [], `${harness}: ${idle}`);
-    }
-  });
-
-  test('the check of that cell finds each part that is missing', () => {
-    const good = 'a turn starts; if the app has not loaded the chat, after about 30 seconds, or 5 minutes after the chat was last used';
-    assert.deepEqual(codexIdleProblems(good), []);
-    assert.deepEqual(codexIdleProblems(good.replace('about 30 seconds', 'some minutes')), ['no vague time', 'about 30 seconds']);
-    assert.deepEqual(codexIdleProblems(good.replace('if the app has not loaded the chat, ', '')), ['when the app has not loaded the chat']);
-    assert.deepEqual(codexIdleProblems(good.replace(/, or 5 .*/, '')), ['or 5 minutes after the chat was last used']);
   });
 
   for (const harness of HARNESSES) {

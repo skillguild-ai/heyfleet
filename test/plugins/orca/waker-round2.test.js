@@ -27,13 +27,11 @@ import assert from 'node:assert/strict';
 import path from 'node:path';
 import { wakeDue } from '../../../plugins/orca/lib/waker.js';
 import { setChat } from '../../../core/chats.js';
-import { attemptCount } from '../../../core/notices.js';
-import { readAll } from '../../core/helpers/read-all.js';
+import { readInbox, attemptCount } from '../../../core/notices.js';
 import { removeFriend } from '../../../core/friends.js';
 import { openStore } from '../../../core/store.js';
 import { Lease } from '../../../core/lease.js';
 import { scratch, waitFor } from '../../core/helpers/procs.js';
-import { LAST_MAIL, split } from '../../core/helpers/answers.js';
 import { C, T0, MINUTE } from '../../core/helpers/messages.js';
 import { KB_ID, HELPER_ID, OWN_S, OWN2_S, orcaStore, holdHome, announcedRows, messageState } from './helpers.js';
 
@@ -79,8 +77,7 @@ test('(a) kb/review moves to another chat while the first of two notices is sent
 
   await run(NOW);
   assert.equal(calls[0].chatId, REVIEW, 'set-up: the first notice went to the old chat');
-  // 2026-12-25: closing line of Heyfleet stands below the sender's text.
-  assert.equal(split(calls[0].text, LAST_MAIL).text, 'first for review');
+  assert.ok(calls[0].text.endsWith('first for review'));
   const toOld = calls.filter((c) => c.chatId === REVIEW);
   assert.equal(toOld.length, 1, `the second notice is not sent to the old chat: ${JSON.stringify(toOld.map((c) => c.text.slice(-20)))}`);
   assert.equal(announced(w.store, n2.id, REVIEW), false, 'no claim for the old chat');
@@ -89,7 +86,7 @@ test('(a) kb/review moves to another chat while the first of two notices is sent
   if (!calls.some((c) => c.chatId === NEW)) await run(NOW + 1000); // in that round or the next
   const toNew = calls.filter((c) => c.chatId === NEW);
   assert.equal(toNew.length, 1, 'delivered to the new chat once');
-  assert.equal(split(toNew[0].text, LAST_MAIL).text, 'second for review');
+  assert.ok(toNew[0].text.endsWith('second for review'));
   assert.equal(toNew[0].botId, KB_ID);
   assert.deepEqual(stateAtNewSend, ['unread'], 'still unread when its send started');
   assert.equal(messageState(w.store, n2.id), 'read', 'read after its delivery');
@@ -112,7 +109,7 @@ const NOT_DUE = [
   {
     what: '(d) the chat reads its inbox during the first send',
     second: { n: 2, toBot: 'kb', toChat: 'review', wake: true, body: 'second' },
-    during: (w) => readAll(w.other, { chat: REVIEW, now: NOW }),
+    during: (w) => readInbox(w.other, { chat: REVIEW, now: NOW }),
   },
 ];
 
@@ -131,7 +128,7 @@ for (const c of NOT_DUE) {
     // The waker reads the time from clock in each transaction (no fixed now).
     const run = () => wakeDue(w.store, { lease: w.ctx.lease, bots: w.bots, deliver, clock: () => clock.now, log: () => {} });
     await run();
-    assert.equal(split(calls[0].text, LAST_MAIL).text, 'first', 'set-up: the first notice was sent');
+    assert.ok(calls[0].text.endsWith('first'), 'set-up: the first notice was sent');
     assert.equal(calls.length, 1, `no deliver call for the second: ${JSON.stringify(calls.map((x) => x.text.slice(-10)))}`);
     assert.equal(announced(w.store, n2.id, REVIEW), false, 'no claim');
     assert.equal(attempts(w.store, n2.id, REVIEW), 0, 'no attempt');
@@ -172,7 +169,7 @@ for (const [outcome, answer] of [
       // stopping with the lease lost is allowed
     }
     assert.equal(calls.length, 1, 'no further deliver call by the old holder');
-    const first = [n1, n2, n3].find((n) => split(calls[0].text, LAST_MAIL).text === n.body);
+    const first = [n1, n2, n3].find((n) => calls[0].text.endsWith(` ${n.body}`) || calls[0].text.endsWith(`\n${n.body}`));
     assert.equal(first?.id, n1.id, 'set-up: the oldest notice was sent first');
     assert.equal(announced(w.store, n1.id, 'orca-home:kb'), true, `${outcome}: the claim of the one in flight stays`);
     assert.equal(attempts(w.store, n1.id, 'orca-home:kb'), 1, 'its attempt stays');
@@ -194,8 +191,7 @@ for (const [outcome, answer] of [
       now: NOW + 1000,
       log: () => {},
     });
-    // 2026-12-25: closing line of Heyfleet stands below the sender's text.
-    assert.deepEqual(later.map((c) => split(c.text, LAST_MAIL).text).sort(), ['three', 'two'], 'the new holder sends the two never sent, not the one in flight');
+    assert.deepEqual(later.map((c) => c.text.split('\n').at(-1)).sort(), ['three', 'two'], 'the new holder sends the two never sent, not the one in flight');
     assert.equal(attempts(storeB, n1.id, 'orca-home:kb'), 1, 'the one in flight is not tried again');
     assert.equal(messageState(storeB, n2.id), 'read');
     assert.equal(messageState(storeB, n3.id), 'read');

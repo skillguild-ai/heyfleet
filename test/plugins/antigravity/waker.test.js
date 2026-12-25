@@ -12,8 +12,7 @@ import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import path from 'node:path';
-import { markRead, attemptCount } from '../../../core/notices.js';
-import { readAll } from '../../core/helpers/read-all.js';
+import { markRead, readInbox, attemptCount } from '../../../core/notices.js';
 import { removeFriend } from '../../../core/friends.js';
 import { Lease } from '../../../core/lease.js';
 import { openStore } from '../../../core/store.js';
@@ -299,7 +298,7 @@ test('a closed chat (404 or archived/closed) gets NO wake, notice stays unread, 
     JSON.parse(preInvocationFor({ input: preInvocationInput({ conversationId: 'conv-closed' }), env: {}, home: w.home, now: NOW + 2000 })),
     hintEnvelope(unreadLine(1, 'kb')),
   );
-  assert.deepEqual(readAll(w.ctx.store, { chat: 'conv-closed', now: NOW + 3000 }).map((x) => x.messageId), [made.id]);
+  assert.deepEqual(readInbox(w.ctx.store, { chat: 'conv-closed', now: NOW + 3000 }).map((x) => x.messageId), [made.id]);
 });
 
 test('checkChat error does not call sendMessage, records attempt, does not hold claim, logs one line', async (t) => {
@@ -365,7 +364,7 @@ test('open idle chat with a notice and one for information: checks chat, claims 
   );
   // Both notices remain unread for inbox.
   assert.deepEqual(
-    readAll(w.ctx.store, { chat: 'conv-1', now: NOW + 200 }).map((x) => x.messageId),
+    readInbox(w.ctx.store, { chat: 'conv-1', now: NOW + 200 }).map((x) => x.messageId),
     [m1.id, m2.id],
   );
 });
@@ -393,7 +392,7 @@ test('a notice for information wakes an open idle chat like any other, once, and
     preInvocationFor({ input: preInvocationInput({ conversationId: 'conv-1', invocationNum: 0 }), env: {}, home: w.home, now: NOW + 2000 }),
     '{}',
   );
-  assert.deepEqual(readAll(w.ctx.store, { chat: 'conv-1', now: NOW + 3000 }).map((x) => x.messageId), [made.id], 'unread until the chat reads it');
+  assert.deepEqual(readInbox(w.ctx.store, { chat: 'conv-1', now: NOW + 3000 }).map((x) => x.messageId), [made.id], 'unread until the chat reads it');
 });
 
 // No wake goes out when every untried notice was hinted in that chat already,
@@ -459,7 +458,7 @@ for (const [what, wake] of [['a notice', true], ['a notice for information', fal
     for (const later of [1000, 2000]) assert.deepEqual(await round(NOW + later), []);
     assert.equal(send.calls.length, 0, 'no wake in a later round');
     assert.deepEqual(hint(NOW + 3000), {}, 'hinted once');
-    assert.deepEqual(readAll(w.ctx.store, { chat: 'conv-1', now: NOW + 4000 }).map((x) => x.messageId), [made.id], 'unread until the chat reads it');
+    assert.deepEqual(readInbox(w.ctx.store, { chat: 'conv-1', now: NOW + 4000 }).map((x) => x.messageId), [made.id], 'unread until the chat reads it');
   });
 }
 
@@ -526,7 +525,7 @@ test('sendMessage timeout ("unknown") keeps claim so PreInvocation returns {}, l
     '{}',
   );
   // Notice stays unread for inbox.
-  assert.deepEqual(readAll(w.ctx.store, { chat: 'conv-1', now: NOW + 200 }).map((x) => x.messageId), [made.id]);
+  assert.deepEqual(readInbox(w.ctx.store, { chat: 'conv-1', now: NOW + 200 }).map((x) => x.messageId), [made.id]);
 });
 
 test('wakeDue routing: named chat, home, dynamic fallback (including live change), and set-up-later chat', async (t) => {

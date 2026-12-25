@@ -1,6 +1,6 @@
 # Heyfleet for Codex
 
-This plugin lets your Codex chats send messages and whole jobs to your agents in other apps, and receive them. See the main [README](../../README.md#everyday-use) on jobs and permission in advance. It works in the ChatGPT desktop app (`ChatGPT.app`) only. In a `codex` terminal chat and in Orca it stays off.
+This plugin lets your Codex chats send notices to your agents in other apps, and receive them. It works in the ChatGPT desktop app (`ChatGPT.app`) only. In a `codex` terminal chat and in Orca it stays off.
 
 ## Install the plugin
 
@@ -32,7 +32,7 @@ In a new Codex chat, write:
 
 The tool gives the agent an address such as `sam/macbook/codex/shop/home`. If you do not see it, ask for it. Your other agents send to this address.
 
-- **Send:** "Send a Heyfleet notice to sam/macbook/claude-code/shop, for information only: the build is ready." Put the real address of your other chat there.
+- **Send:** "Send a Heyfleet notice to sam/macbook/claude-code/shop: the build is ready." Put the real address of your other chat there.
 - **Read:** "Read your Heyfleet inbox."
 - **Friends:** Two apps must be friends before they can write to each other. On one machine, run `heyfleet connect` in the terminal.
 
@@ -132,7 +132,7 @@ Layout as the Codex app accepts it:
   allowed without a permission prompt. The tool server redeems the ticket to learn which chat calls. `whoami` with a
   name sets the chat's identity once (`name/chat`, default chat `home`); moving the pair to a new chat writes one
   line to `~/.heyfleet/codex/chats.log`; a different pair is refused. A successful `inbox` call ends that chat's
-  outstanding wake once its queued line has started. Without the hook (or the ticket), a call counts as from a chat with no identity: it can send with
+  outstanding wake. Without the hook (or the ticket), a call counts as from a chat with no identity: it can send with
   `from` and `reply_to` and receives nothing.
 - Hint hook (`scripts/hint.js`, UserPromptSubmit): at each prompt, a chat with an identity claims its current
   notices not yet announced there and gets `heyfleet: N unread for <name>` in the turn. A chat with no identity gets

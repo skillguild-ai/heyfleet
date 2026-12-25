@@ -122,7 +122,7 @@ function unlessBusy(fn, busy) {
 
 const clockOf = (now) => (typeof now === 'function' ? now : typeof now === 'number' ? () => now : Date.now);
 
-export async function runToolServer({ env, home, input, output, ...rest } = {}) {
+export async function runToolServer({ env, home, input, output, parentPid, serverPid, ...rest } = {}) {
   if (!pluginOn(env)) {
     const served = serveMcp({ input, output, server: { name: 'heyfleet', version: packageVersion() }, tools: [] });
     return { on: false, closed: served.closed };

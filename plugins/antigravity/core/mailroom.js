@@ -5,12 +5,9 @@
 // Claude Code, Codex and Copilot). It takes the lease when it is free; while it holds
 // it, it is the identity's one mailroom and runs, under the lease:
 // - the receive loop on the inbox subscription (core/receive.js runInbox);
-// - the directory, read again and again (core/directory.js readDirectory); first
-//   sought back, once, when an older program stored a card without its words;
+// - the directory, read again and again (core/directory.js readDirectory);
 // - the card refresh (startCardRefresh), recording each card it publishes as
 //   setup does (recordPublishedCard), so setup and doctor see it;
-// - the claims of what an answer of `inbox` left unread, given back 5 minutes
-//   later (core/notices.js announceAgain), so that the chat is told again;
 // - the outbox drain (core/outbox.js runOutbox, with core/publisher.js), at
 //   once on kick(), when polling sees a new pending row, and over every
 //   pending row each retryMs, so deferred rows are tried again.
@@ -32,14 +29,13 @@
 import { setTimeout as delay } from 'node:timers/promises';
 import { performance } from 'node:perf_hooks';
 import { Lease, LEASE_LOST, DEFAULT_TAKEOVER_MS, DEFAULT_RENEW_MS } from './lease.js';
-import { bindPubSub, pin } from './pinned.js';
+import { bindPubSub } from './pinned.js';
 import { runInbox } from './receive.js';
 import { isTokenError, watchLogin } from './login.js';
-import { readDirectory, startCardRefresh, cardKeys, missesWords, DIRECTORY_SEEK_BACK_MS } from './directory.js';
+import { readDirectory, startCardRefresh, cardKeys } from './directory.js';
 import { friendCode } from './friend-code.js';
 import { resolveIdentity } from './identity.js';
 import { runOutbox } from './outbox.js';
-import { againDue, announceAgain } from './notices.js';
 import { createPublisher } from './publisher.js';
 import { backoffMs, MESSAGES_TOPIC, DIRECTORY_TOPIC, requireTopics } from './pubsub.js';
 
@@ -185,13 +181,8 @@ export function startMailroom({
 
   async function directoryLoop(signal, client) {
     let errors = 0;
-    let looked = false;
     while (!signal.aborted) {
       try {
-        if (!looked && missesWords(store, clock())) {
-          await bindPubSub(client, pin(lease)).seek(directorySubscription, clock() - DIRECTORY_SEEK_BACK_MS);
-        }
-        looked = true;
         await readDirectory({ lease, pubsub: client, subscription: directorySubscription, clock, minEmptyGapMs, signal, sleep: (ms) => pause(ms, signal) });
         errors = 0;
         await pause(minEmptyGapMs, signal);
@@ -250,8 +241,6 @@ export function startMailroom({
       }
       let pending = 0;
       try {
-        const now = clock();
-        if (againDue(store, now)) lease.commit((s) => announceAgain(s, { now }));
         pending = newest.get().seq ?? 0;
         // Intervals run on real elapsed time; `clock` is for message times.
         const due = performance.now() - lastFull >= retryMs;

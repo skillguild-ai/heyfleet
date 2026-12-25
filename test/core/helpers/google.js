@@ -8,10 +8,6 @@
 // - pull returns what is queued (at most 50), after a short wait when empty;
 //   a pulled message not acknowledged within redeliverMs is delivered again.
 // - acknowledge removes.
-// - seek puts every message that was ever published to the directory topic back
-//   into the queue of a `dir-*` subscription, also one from before the subscription
-//   was added (2026-12-24). The time is recorded and not used as a filter: the
-//   tests run on clocks of their own, and a message here has no time of publishing.
 // Subscriptions exist only once added (addSubscription). Every call is
 // recorded per client, so a test can see which process pulled or published.
 
@@ -44,7 +40,7 @@ export function fakeGoogle({ emptyWaitMs = 20, redeliverMs = 2000, messagesTopic
   }
 
   // One client per process under test; `hooks` may make calls fail:
-  // hooks.pull(sub) / hooks.publish(topic, messages) / hooks.seek(sub, time) return an Error to throw, or nothing.
+  // hooks.pull(sub) / hooks.publish(topic, messages) return an Error to throw, or nothing.
   function client(label = 'client', hooks = {}) {
     const calls = [];
     const c = {
@@ -108,20 +104,6 @@ export function fakeGoogle({ emptyWaitMs = 20, redeliverMs = 2000, messagesTopic
         const sub = subs.get(subscription);
         if (!sub) throw new PubSubError('NOT_FOUND', `acknowledge ${subscription}: HTTP 404 NOT_FOUND`, 404);
         for (const id of ackIds) sub.outstanding.delete(id);
-      },
-      // `time` as the real client takes it, a Date or Unix milliseconds; recorded as the latter.
-      async seek(subscription, time, { guard } = {}) {
-        const ms = time instanceof Date ? time.getTime() : time;
-        if (typeof ms !== 'number' || !Number.isFinite(ms)) throw new TypeError('seek needs a Date or Unix milliseconds');
-        guard?.();
-        calls.push({ op: 'seek', sub: subscription, time: ms });
-        const failure = hooks.seek?.(subscription, ms);
-        if (failure) throw failure;
-        const sub = subs.get(subscription);
-        if (!sub) throw new PubSubError('NOT_FOUND', `seek ${subscription}: HTTP 404 NOT_FOUND`, 404);
-        if (!subscription.startsWith('dir-')) return;
-        sub.outstanding.clear();
-        sub.queue = published.filter((p) => p.topic === directoryTopic).map((p) => p.message);
       },
     };
     return c;

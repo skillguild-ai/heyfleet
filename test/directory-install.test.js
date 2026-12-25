@@ -166,11 +166,12 @@ for (const [harness, { uninstall, list, update, next, remove }] of Object.entrie
       `${rel}: one sentence names 0.3.0 and says that nobody is told whether a notice was read`);
   });
 
-  test(`${harness} page: above the first ## heading it says that a job can travel in the message and links to the README`, () => {
+  test(`${harness} page: above the first ## heading it says that a notice points to the job, for example in an issue`, () => {
     const rel = pageOf(harness);
-    const intro = read(rel).split(/^(?=## )/m)[0];
-    assert.match(intro, /\bjobs?\b/i, `${rel}: intro mentions jobs`);
-    assert.ok(linksOf(intro).some((href) => href.includes('README.md')), `${rel}: intro links to the main README`);
+    const sentences = sentencesOf(read(rel).split(/^(?=## )/m)[0]).filter((s) => /\bpoints?\b/.test(s) && /\bissue\b/.test(s));
+    assert.ok(sentences.length > 0, `${rel}: one sentence with the pointing and the issue`);
+    // The Orca page shows it with an example, and calls nothing short.
+    if (harness !== 'orca') assert.ok(sentences.some((s) => /\bshort\b/.test(s) && /\bnotices?\b/.test(s)), `${rel}: what travels is a short notice: ${sentences.join(' ')}`);
   });
 
   test(`${harness} page: that part leads to a second app and, beside it, to a second computer`, () => {

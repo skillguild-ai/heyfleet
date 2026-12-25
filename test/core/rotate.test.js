@@ -2,7 +2,7 @@
 // (identity, store, friends, receive, publisher, directory, mailroom, tools).
 // Spec:
 //   - openspec/specs/identity-and-friends/spec.md
-//     ("New keys keep the same inbox", "Private keys stay inside Heyfleet's code")
+//     ("New keys keep the same inbox", "Private keys stay inside the mailroom's code")
 //   - openspec/specs/harness-plugins/spec.md
 //     ("The same tools everywhere")
 //   - docs/design.md
