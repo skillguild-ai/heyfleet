@@ -133,7 +133,8 @@ export function notSetUpText(harness) {
   return `not set up: this app still needs heyfleet setup --harness ${harness} (and, if there is no heyfleet command yet, npm install -g @skillguild/heyfleet)`;
 }
 
-export const ERROR_STATUSES = new Set(['not-sent', 'refused']);
+// failed: a friends connect in which a pair failed, as `heyfleet connect` exits 1 (2026-12-25).
+export const ERROR_STATUSES = new Set(['not-sent', 'refused', 'failed']);
 
 const SETUP_VALUES = ['project', 'account', 'person', 'machine'];
 
