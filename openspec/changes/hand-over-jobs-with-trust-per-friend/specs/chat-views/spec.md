@@ -63,7 +63,9 @@ Each time the choice is drawn, also after the app or the computer was started ag
 
 ### Requirement: The panel of an app
 
-Each app SHALL have a panel for its own Heyfleet identity only, which shows and changes: who it is (the app, and whether Heyfleet is connected there), its address, a button that copies its friend code, a field to add a friend by its whole code, the list of friends, each with its app, its address and a switch for its jobs, "ask me each time" or "start at once", with the line beside the switch that "start at once" makes every job from any chat of that app start at once without a question, and that this can be changed back in the panel at any time, a way to remove a friend, and the entries of "added you, not added by you yet" (identity-and-friends, "Those who added you are listed"), each with a button that adds it. Every change in the panel SHALL do exactly what the same change by the agent does (`friends` `add`, `remove` and `jobs`), and SHALL be recorded the same way. The panel SHALL show the state that holds each time it is opened or drawn, and after each change. It SHALL show nothing of another app's identity. No step of the panel SHALL need a command that the user types.
+Each app SHALL have a panel for its own Heyfleet identity only, which shows and changes: who it is (the app, and whether Heyfleet is connected there), its address, a button that copies its friend code, a field to add a friend by its whole code, the list of friends, each with its app, its address and a switch for its jobs, "ask me each time" or "start at once", with the line beside the switch that "start at once" makes every job from any chat of that app start at once without a question, and that this can be changed back in the panel at any time, a way to remove a friend, and the entries of "added you, not added by you yet" (identity-and-friends, "Those who added you are listed"), each with a button that adds it, and the mailboxes of this app on this computer. Every change in the panel SHALL do exactly what the same change by the agent does (`friends` `add`, `remove` and `jobs`), and SHALL be recorded the same way.
+
+The mailboxes SHALL be every name and chat name of this app on this computer that a chat holds, the fallback name, and every name and chat name for which an unread message waits. For each, the panel SHALL show the chat that holds it, described by its title where the app gives one, else by its id in the app (identity-and-friends, "A chat's title is read only to show it"), and when that chat took the name; a mailbox that no chat holds now SHALL say so. In Orca they SHALL be the `home` of each Orca bot, held by its Home Chat, and each named chat of an Orca bot. A press on the row of a chat SHALL open that chat in the app, by the app's own means, where the live checks found such a means for that app; where they found none, the row SHALL show enough to find the chat, its title or its id and when it took the name, and a press SHALL do nothing else. The panel SHALL NOT take, give or move a name: the user tells the agent in the chat that is to hold it, and the agent uses `whoami` as today. The panel SHALL show the state that holds each time it is opened or drawn, and after each change. It SHALL show nothing of another app's identity. No step of the panel SHALL need a command that the user types.
 
 #### Scenario: What the panel shows
 
@@ -85,6 +87,26 @@ Each app SHALL have a panel for its own Heyfleet identity only, which shows and 
 - **WHEN** the user removes a friend in the panel
 - **THEN** it SHALL be removed as by `friends` `remove`, and its record SHALL stay
 
+#### Scenario: The mailboxes
+
+- **WHEN** the user opens the panel of Codex, where the chat "Release notes" has held `kq/home` since 09:00, no chat holds the fallback `main`, and an unread message waits for `qa/review`
+- **THEN** the panel SHALL list `kq/home` with "Release notes" and 09:00, and `main/home` and `qa/review` each as held by no chat
+
+#### Scenario: A press on a mailbox
+
+- **WHEN** the user presses the row of `kq/home` in an app where the live checks found a means to open a chat
+- **THEN** the app SHALL open the chat "Release notes"
+
+#### Scenario: An app that cannot open a chat
+
+- **WHEN** the user presses the row of `kq/home` in an app where the live checks found no means to open a chat
+- **THEN** nothing else SHALL happen, and the row SHALL still show "Release notes" and 09:00
+
+#### Scenario: A name is moved by the agent, not in the panel
+
+- **WHEN** the user wants `kq/home` to go to another chat
+- **THEN** the panel SHALL offer no control for it, and the user SHALL tell the agent in that chat, which calls `whoami` with `kq`
+
 #### Scenario: Changed by the agent while the panel is open
 
 - **WHEN** the agent sets a friend to `ask` while the panel is open, and the user then looks at the panel or opens it again
@@ -99,7 +121,7 @@ The choice and the panel SHALL be drawn by each app's own means for a plugin, an
 - Orca: the panel in Orca's right sidebar, opened with its icon there; the choice as a page in the chat of the Orca bot, below the agent's call of `show_choice`.
 - Antigravity: the choice as a page in the chat's record, and the panel as a page in the app's side pane, by the means that its documentation describes.
 
-Where an app does not draw the choice, which the live checks of this change find out for Orca and Antigravity, Heyfleet SHALL build nothing else for it: the answers of `inbox` in that app SHALL tell the agent to ask the user in words whether to start, with at most one line that jobs from this friend can be set to start at once in the panel. Where an app draws no panel, the agent SHALL show and change the same things by its tools when the user asks.
+Where an app does not draw the choice, which the live checks of this change find out for Orca and Antigravity, Heyfleet SHALL build nothing else for it: the answers of `inbox` in that app SHALL tell the agent to ask the user in words whether to start, with at most one line that jobs from this friend can be set to start at once in the panel. Where an app draws no panel, the agent SHALL show and change the same things by its tools when the user asks, except the mailboxes, which no tool lists in this version; for such an app the maintainer is asked about them together with the panel. Whether a press on a mailbox row can open its chat, and by which means, SHALL be found out for each app by the live checks; where an app cannot, the row SHALL show enough to find the chat, and the maintainer SHALL be asked at the end of the live checks, as for an app that draws no panel.
 
 #### Scenario: Claude Code
 

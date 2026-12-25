@@ -243,6 +243,56 @@ The `friends` tool runs the same code as `heyfleet connect` (`connect` in `core/
 - Drawback: the audit row says `in` for a change made on this side, because the log knows only `in` and `out`.
 - What else was possible: a new direction in the log (a change of its table for one row kind).
 
+### 39. A name that moves is said on both sides (maintainer, 2026-12-25)
+
+When a chat takes with `whoami` a name that another chat of the same app holds, its answer says which chat held it (its title where the app gives one, else its id), since when, that the name now belongs to this chat, and that the other chat receives nothing under it any more. The chat that lost the name is told on its next `whoami` and `inbox`: where the name went (described in the same way), when, and that it can take it back by `whoami` with the name if its user says so. Nothing else changes: the name still moves to the chat that takes it last, with no guard, no question and no new message. This is a step of its own, 14, which can be built before step 5.
+
+- Why: a name moved silently once. The first chat learned days later that it had no name, and meanwhile a notice woke and was read by the second chat, which the user was not watching.
+- Drawback: the chat that lost the name hears it only when it next calls `whoami` or `inbox`; nothing wakes it. The answer of the chat that lost its name now names a step to take a name, which "An answer fits the chat that asked" otherwise forbids; it is allowed only for the name that this chat held, and only on its user's word.
+- What else was possible: a question before a name moves, or a guard that refuses it (a guard, which the maintainer does not want); a message that wakes the chat that lost the name (a new message, and a wake for something that is no notice).
+
+### 40. The panel lists this app's mailboxes (maintainer, 2026-12-25)
+
+The panel of an app also shows every name of this app on this computer, with the chat that holds it (its title where the app gives one, else what identifies it) and when it took the name; a name that no chat holds says so. A press on a row opens that chat by the app's own means, where the live checks find one; where an app has none, the row shows enough to find the chat, and the maintainer is asked at step 11.8, as for an app with no panel. The panel does not take, give or move names: the user tells the agent, which uses `whoami` as today.
+
+- Why: the user sees at one glance which chat gets the notices of which name, and finds the chat.
+- Drawback: the panel shows a title that the app may change at any time; it is read again each time the panel is drawn. In an app that cannot open a chat from outside, the user still has to find it by hand.
+- What else was possible: moving names in the panel (the maintainer wants it done by the agent on the user's word); a list by a tool only (no place to click).
+
+### 41. Where "since when" and the other chat come from, and that the lost chat is told on each call (AI, 2026-12-25)
+
+The chat that takes the name: the row of the chat that held the pair is read in the same transaction that deletes it (`setChat` in `core/chats.js`), and its `set_at` is "since when"; its chat id is the one that the title is looked up by. The chat that lost the name: `chats.log` already has one line for each move, `<time> <name>/<chat name> moved from chat <old id> to chat <new id>`. For a chat that holds no name, `whoami` without a name and `inbox` read that file and take the last line that moves a pair away from this chat: its time is "when", its new id is the chat it went to. This is said on every such call while the chat holds no name, not only once. In Orca, `<bot>/home` stays with the Home Chat (decided before this change), so a move happens only for a named chat of an Orca bot, between the bot's own chats, through the same `setChat` and the same log line; Orca describes the chat by its title from Orca's list of the bot's chats (decision 42). A worker holds no name and is told nothing. The home of an Orca bot that Orca's plugin sets back to its Home Chat, and a named chat that gives up its name because its Orca chat was deleted, are no moves of `whoami` and stay as they are.
+
+- Why: both facts are kept already; nothing new is kept, and the move stays one transaction.
+- Drawback: `chats.log` is a record only, and its line can be missing (a failed write is not an error); then the chat that lost its name hears only that it has no name, as today. The file is read whole on such a call; it grows by one line for each move and is never cut. The lost chat hears it again on each call, because remembering that it was told would be something new to keep.
+- What else was possible: a table of moves in the store (something new kept, which needs the maintainer's yes); saying it only once (the same); reading the log for the chat that takes the name too (its row is at hand in the transaction).
+
+### 42. Where a chat's title comes from in each app (AI, 2026-12-25)
+
+A plugin knows a chat by the id that the app's hooks give it (`session_id`, `conversationId`, `sessionId`; in Orca, the Orca chat id). The title is looked up by that id, at the moment an answer of decision 41 or the panel names the chat, and is kept nowhere. Only the title field is read.
+
+| App | Where the title is | Known |
+|---|---|---|
+| Orca | `title` of each chat in Orca's list of the bot's chats (`orca bot chats --bot <id>`), which the plugin already asks to find the calling chat; the other fields of that list are not used | [seen] |
+| Codex | the column `title` of the table `threads` in Codex's state database (`~/.codex/state_<n>.sqlite`), by its `id`; the column `name` seems to hold a name that the user gave the thread [inferred], and is taken first when it is set | [seen] key names only |
+| GitHub Copilot | `name` in `workspace.yaml` in the folder of the session (`~/.copilot/session-state/<session id>/`) | [seen] key names only |
+| Antigravity | the column `title` of the table `conversation_summaries` (`~/.gemini/antigravity/conversation_summaries.db`), by `conversation_id` | [seen] key names only |
+| Claude Code, in the desktop app | `title` in the record of each desktop session (a `local_<id>.json` under `~/Library/Application Support/Claude/claude-code-sessions/`), found by its `cliSessionId` | [seen] key names only |
+
+None of these places is a documented interface of its app. Step 14 builds each reader against a stand-in file of the layout seen, and step 11.3 checks in each app that the title is found by the id that the hooks give; until then, and wherever a place is missing, cannot be read or is not as expected, the chat is shown by its id in the app, with when it took the name. A database is opened read-only. Antigravity's file is only read by the plugin, inside the app; nothing drives the app. If a live check finds that reading a place makes the system or the app ask the user anything, that app shows the id, and the maintainer is asked.
+
+- Why: the title is what the user knows a chat by; the id is all that the plugin has otherwise.
+- Drawback: an update of an app can move or rename the place, and the title then silently falls back to the id. The plugin reads a file of another program, which is new for Heyfleet; `PRIVACY.md` says so (step 14, and step 12.2).
+- What else was possible: the id only (the user cannot tell the chats apart); asking each app through an interface of its own (none is known; not looked for further); keeping the titles in the store (something new kept).
+
+### 43. Which names the panel lists, and no tool for them (AI, 2026-12-25)
+
+The panel lists the pairs in `chats` (held, with `set_at` as "since when"), the fallback name from `config.json` with `home`, and the pairs that unread rows of `messages` are addressed to (`to_bot`, `to_chat`); each pair once. A pair in the last two groups that no chat holds says so. No tool lists the mailboxes in this version: in an app that draws no panel, the maintainer is asked about them with the panel at step 11.8. A press on a row opens the chat only where step 11.3 found the app's means; until then the row has no press.
+
+- Why: these are all the names that can matter to the user now, read from what is kept already.
+- Drawback: a name that a chat held once and that no message waits for is not listed.
+- What else was possible: names from `chats.log` too (a log of moves, not of names); a new answer of `whoami` or `friends` that lists them (a change of a tool that nobody asked for).
+
 ## Wire format v1 additions
 
 Decided by AI, 2026-12-25, for the test author of step 2 and the developer alike; `docs/design.md` takes it over in step 12. Everything not named here stays as the table "Wire format v1" in `docs/design.md` says, byte for byte.

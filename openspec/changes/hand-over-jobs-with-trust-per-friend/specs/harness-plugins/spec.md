@@ -111,3 +111,27 @@ What a user or an agent reads from heyfleet (the skill, tool descriptions and pa
 
 - **WHEN** a notice that is no job is encoded
 - **THEN** its signed bytes SHALL equal those of the notice fixture for the same input
+
+### Requirement: An answer fits the chat that asked
+
+`whoami`, `send` and `inbox` SHALL NOT send a chat to a step that cannot work for it. In every app, their answers to a chat with no name SHALL say what is missing, and SHALL NOT offer a step to take a name, because an agent would take a name that its user has not asked for. The one exception SHALL be a chat whose name moved to another chat: it SHALL be told that it can take the name back by `whoami` with that name if its user says so (identity-and-friends, "A name that moves is said on both sides"). In every case, `send` without `reply_to` says that a send then needs `reply_to`, `inbox` that the chat has no inbox, and `whoami` that it receives nothing. A worker of an Orca bot is temporary: its answers SHALL say so and name `from` and `reply_to`, and SHALL NOT tell it to set a name or say that the calling chat is not known. In Orca, the description of `whoami` SHALL say that the name is the chat's own Orca bot, that a chat other than the Home Chat needs a chat name other than `home`, and that a worker sets none; it SHALL NOT offer `home` as the default. In Codex, the advice for a call without a hook ticket SHALL name both causes: a chat that was started in a terminal, where only a new chat in the Codex app helps, and hooks that are switched off or not trusted, which the user switches on and trusts.
+
+#### Scenario: Worker of an Orca bot asks
+
+- **WHEN** a worker of an Orca bot calls `whoami` with or without a name, `send` without `reply_to`, or `inbox`
+- **THEN** each answer SHALL say that a worker is temporary, and none SHALL name `whoami` as a step or say that the harness did not say which chat calls
+
+#### Scenario: Codex chat started in a terminal and resumed in the app
+
+- **WHEN** such a chat calls `whoami` with a name, or `inbox`
+- **THEN** the answer SHALL say that a chat started in a terminal can take no name, and to start a new chat in the Codex app
+
+#### Scenario: A chat that nobody named asks
+
+- **WHEN** a chat with no name, in any app, calls `whoami` without a name, `send` without `reply_to`, or `inbox`
+- **THEN** each answer SHALL say that the chat has no name and what follows from that, and none SHALL say to set a name or name `whoami` as a step
+
+#### Scenario: A chat whose name moved asks
+
+- **WHEN** a chat whose `kq/home` moved to another chat calls `whoami` without a name, or `inbox`
+- **THEN** the answer SHALL say that the chat has no name, where its name went and when, and that it can take the name back by `whoami` with `kq` if its user says so, and SHALL NOT tell it to take any other name
