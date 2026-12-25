@@ -223,6 +223,56 @@ for (const [what, fail, status] of [['had an unknown outcome', NO_CLEAR_ANSWER, 
   });
 }
 
+// 2026-12-25: an end sent as a notice to an older version that Google refuses
+// (not-sent) must name `retry` with the notice's messageId because the job is
+// already recorded as ended locally and a second `ends` call is refused.
+test('an end sent as a notice to an older version that Google refuses (not-sent) names retry with its messageId; published does not advise retry', T, async (t) => {
+  const { w, id } = await done(t, { takes: LONG });
+  await w.drain();
+  w.google.fail = REFUSED_BY_GOOGLE;
+  const first = await end(w, { ends: id, outcome: 'done', body: 'all done' });
+  assert.equal(first.status, 'not-sent', first.text);
+  assert.match(first.messageId, HEX32);
+  assert.match(first.text, /\bretry\b/i, `must advise retry: ${first.text}`);
+  assert.ok(first.text.includes(first.messageId), `must name messageId ${first.messageId}: ${first.text}`);
+
+  // A second `ends` call is refused because the job is already recorded as ended;
+  // `retry` with that messageId is the only way to resend.
+  const secondEnd = await end(w, { ends: id, outcome: 'done', body: 'all done' });
+  assert.equal(secondEnd.status, 'refused', secondEnd.text);
+  w.google.fail = null;
+  const retried = await end(w, { retry: first.messageId });
+  assert.deepEqual([retried.status, retried.messageId], ['published', first.messageId], retried.text);
+
+  // Contrast: when the notice is published, the answer must not advise retry.
+  const ok = await done(t, { takes: LONG });
+  await ok.w.drain();
+  const published = await end(ok.w, { ends: ok.id, outcome: 'done', body: 'all done' });
+  assert.equal(published.status, 'published', published.text);
+  assert.doesNotMatch(published.text, /\bretry\b/i, `published must not advise retry: ${published.text}`);
+});
+
+test('an end sent as a notice to an older version that can never go out again (receiver removed or expired) does not advise retry', T, async (t) => {
+  for (const [what, beforeDrain] of [
+    ['receiver removed after writing', (w) => removeFriend(w.store, { peerId: B.id, now: LATER + 1 })],
+    ['notice expired before publish', (w) => { w.time.now = LATER + 8 * DAY; }],
+  ]) {
+    const { w, id } = await done(t, { takes: LONG });
+    await settled(w);
+    const tools = w.toolsWith({
+      kick: () => {
+        beforeDrain(w);
+        w.drain().catch((error) => w.errors.push(error));
+      },
+    });
+    const out = await end(w, { ends: id, outcome: 'done', body: 'all done' }, undefined, tools);
+    assert.deepEqual(w.errors, [], what);
+    assert.equal(out.status, 'not-sent', `${what}: ${out.text}`);
+    assert.doesNotMatch(out.text, /\bretry\b/i, `${what}: must not advise retry: ${out.text}`);
+    assert.equal(jobRecord(w, id).ended, 'done', what);
+  }
+});
+
 test('an older version, and the reply_to is at no friend here: only the record gets the end, and the answer says that nothing was sent', T, async (t) => {
   const { w, id } = await done(t, { takes: LONG, over: { replyTo: ELSEWHERE } });
   const out = await end(w, { ends: id, outcome: 'done', body: 'all done' });

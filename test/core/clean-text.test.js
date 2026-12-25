@@ -21,8 +21,8 @@ const UTF8 = { code: 'HEYFLEET_UTF8' };
 
 // Each class: code points that must go, and neighbours that must stay.
 const CLASSES = {
-  'C0 controls except newline': {
-    removed: [0x0000, 0x0001, 0x0009, 0x000b, 0x000c, 0x000d, 0x001b, 0x001f],
+  'C0 controls except newline and tab': {
+    removed: [0x0000, 0x0001, 0x0008, 0x000b, 0x000c, 0x000d, 0x001b, 0x001f],
     kept: [0x000a, 0x0020],
   },
   'DEL U+007F': { removed: [0x007f], kept: [0x007e] },
@@ -51,9 +51,28 @@ for (const [cls, { removed, kept }] of Object.entries(CLASSES)) {
   });
 }
 
-test('cleanText keeps newline and removes the CR of CRLF and tabs', () => {
-  assert.equal(cleanText('one\r\ntwo\n\tthree'), 'one\ntwo\nthree');
+test('cleanText keeps newline, removes the CR of CRLF, and turns each tab into one space', () => {
+  assert.equal(cleanText('one\r\ntwo\n\tthree'), 'one\ntwo\n three');
   assert.equal(cleanText('\n\n'), '\n\n');
+});
+
+// 2026-12-25: tabs become one space in cleanText so pasted tables and makefiles
+// keep column separation and UTF-8 byte length stays the same.
+test('cleanText turns each tab into one space (not removed and not four spaces)', () => {
+  assert.equal(cleanText('12\t34'), '12 34');
+  assert.equal(cleanText('all:\n\tgcc a.c\n12\t34'), 'all:\n gcc a.c\n12 34');
+  assert.equal(cleanText('\tx\t\t'), ' x  ');
+  assert.equal(cleanText('\t'), ' ');
+  assert.equal(cleanText('\t\t\t'), '   ');
+  assert.equal(cleanText('\r\t\u0007x'), ' x');
+});
+
+test('cleanText keeps UTF-8 byte length for tabs: 7,500 bytes with tabs passes and 7,501 throws HEYFLEET_TEXT', () => {
+  assert.equal(cleanText('\t'.repeat(100) + 'a'.repeat(7400)), ' '.repeat(100) + 'a'.repeat(7400));
+  assert.equal(cleanText('\t'.repeat(7500)), ' '.repeat(7500));
+  assert.equal(cleanText('\r' + '\t'.repeat(50) + 'a'.repeat(7450)), ' '.repeat(50) + 'a'.repeat(7450));
+  assert.throws(() => cleanText('\t'.repeat(100) + 'a'.repeat(7401)), tooLongError('7,501'));
+  assert.throws(() => cleanText('a'.repeat(7500) + '\t'), tooLongError('7,501'));
 });
 
 test('cleanText keeps ordinary text, emoji and CJK unchanged', () => {
@@ -140,6 +159,28 @@ test('isCleanText is false over 7,500 UTF-8 bytes and for a lone surrogate', () 
   assert.equal(isCleanText('字'.repeat(2501)), false);
   assert.equal(isCleanText('😀'.repeat(1876)), false);
   assert.equal(isCleanText('a\uD800b'), false);
+});
+
+test('isCleanText is false for a literal tab, and true once cleanText turns it into a space', () => {
+  assert.equal(isCleanText('a\tb'), false);
+  assert.equal(isCleanText('\t'), false);
+  assert.equal(isCleanText('12\t34'), false);
+  assert.equal(isCleanText(cleanText('12\t34')), true);
+});
+
+test('a signed notice of a friend with a literal tab on the wire is refused text, acknowledged and not stored', async (t) => {
+  const ctx = setup(t, { prefix: 'clean-tab-' });
+  befriend(ctx.store);
+  const m = notice({ n: 1, raw: true, body: '12\t34' });
+  const ps = fakePubSub();
+  const out = await receiveBatch({
+    lease: ctx.lease, pubsub: ps, subscription: SUBSCRIPTION, identity: A, batch: [m.pulled], now: NOW, certs,
+  });
+  assert.deepEqual([out.results[0].result, out.results[0].reason], ['refused', 'text']);
+  assert.deepEqual(acks(ps).map((c) => c.ackIds), [['ack-1']]);
+  assert.deepEqual(messageRows(ctx.store), []);
+  assert.deepEqual(pendingRows(ctx.store), []);
+  assert.deepEqual(ctx.store.auditLog().map((l) => l.result), ['refused: text']);
 });
 
 // The five characters that an older version let through (added 2026-12-22): its

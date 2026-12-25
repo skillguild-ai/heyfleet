@@ -91,8 +91,16 @@ describe('a damaged identity.json', { skip: SKIP }, () => {
     // A backup first; deleting is what is left without one.
     assertInOrder(text, [/backup/i, /delet/i, new RegExp(escapeRe(SETUP))]);
     assert.match(text, folderOf(h), `names the folder to delete: ${text}`);
-    // The folder holds the store too.
-    for (const lost of [/\bfriends\b/i, /\bchat names\b/i, /\bunread notices\b/i, /\blost\b|\blose\b/i, /\bnew friend code\b/i]) {
+    // The folder holds the store too (2026-12-25: also warns of permissions and the record of notices and jobs).
+    for (const lost of [
+      /\bfriends\b/i,
+      /\bpermissions\b/i,
+      /\bchat names\b/i,
+      /\bunread notices\b/i,
+      /\brecord\b[^.\n]*\bnotices\b[^.\n]*\bjobs\b/i,
+      /\blost\b|\blose\b/i,
+      /\bnew friend code\b/i,
+    ]) {
       assert.match(text, lost, `warns of what is lost: ${text}`);
     }
     // This app its friends, and each friend this app.
@@ -211,7 +219,14 @@ describe('a store.db that is damaged', { skip: SKIP }, () => {
     assert.ok(text.includes('store.db'), `names the store: ${text}`);
     // The harmless step first, and the deletion only if it did not help.
     assertInOrder(text, [/\bquit\b/i, /\bagain\b/i, /\bdelet/i, new RegExp(escapeRe(SETUP))]);
-    for (const lost of [/\bfriends\b/i, /\bchat names\b/i, /\bunread notices\b/i, /\blost\b|\blose\b/i]) {
+    for (const lost of [
+      /\bfriends\b/i,
+      /\bpermissions\b/i,
+      /\bchat names\b/i,
+      /\bunread notices\b/i,
+      /\brecord\b[^.\n]*\bnotices\b[^.\n]*\bjobs\b/i,
+      /\blost\b|\blose\b/i,
+    ]) {
       assert.match(text, lost, `warns of what is lost: ${text}`);
     }
     assert.doesNotMatch(text, /new friend code/i, `the friend code stays: ${text}`);
