@@ -46,8 +46,10 @@ const LEFT_END = 'left-unread;'; // the first key after all of them
 // routing and reply-to"): the routing is worked out again in each query, so a
 // chat that sets its identity later gets the notices still unread for it, and
 // the chat they were routed to before no longer does. A row from before chat
-// names (to_chat NULL) routes as if no chat was named.
-const FOR_CHAT = `(m.kind = 'report' OR (m.kind IN ('notice', 'end')
+// names (to_chat NULL) routes as if no chat was named. One that was unread when
+// its friend was removed is for no chat: the times alone do not say so, because
+// the sender's clock can run ahead (2026-12-24).
+const FOR_CHAT = `(m.kind = 'report' OR (m.kind IN ('notice', 'end') AND m.removed IS NULL
     AND EXISTS (SELECT 1 FROM friends f WHERE f.id = m.from_id AND f.state = 'friend'
                 AND (f.removed_at IS NULL OR m.created > f.removed_at))))
   AND ${ROUTE_SQL.replaceAll("m.to_chat <> ''", "COALESCE(m.to_chat, '') <> ''")} = :chat`;

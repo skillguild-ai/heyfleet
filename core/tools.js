@@ -483,7 +483,9 @@ export function createTools({
         const payload = { to: idFromText(friend.id).toString('hex'), notice: job.message_id, outcome, start, startAt: job.start_at ?? 0, result: result.text };
         queued.requestId = enqueue(store, { kind: 'end', payload, now });
         answer = `Heyfleet tells ${job.from_address ?? 'its sender'} by itself and tries for up to 7 days, so there is nothing to send again.`;
-        if (appOf(job.reply_to) !== appOf(job.from_address)) {
+        // A row from before chat names has no reply_to.
+        const replyApp = appOf(job.reply_to);
+        if (replyApp && replyApp !== appOf(job.from_address)) {
           answer += ` Answers to this job go to ${job.reply_to}, which is another app: send the result there too, for information (fyi true).`;
         }
       } else {
