@@ -26,11 +26,11 @@ Reuses: how a job ended travels back and what both sides keep; the record's colu
 
 Reuses: the `friends` actions `jobs` and `connect` of the unfinished branch of 2026-12-25, with the setting made per friend; its check against a removal by an older version.
 
-- [ ] 3.1 Tests: "Each friend's jobs ask first or start at once", "The agent connects the apps on one computer", "Connect every identity on one machine" (setup's line), "New keys keep the same inbox" (the recovery), "Friend states shown to the owner"
-- [ ] 3.2 The columns `jobs` and `jobs_since` in `friends`, their end at a removal, and the row in `audit` for each change
-- [ ] 3.3 `friends` with `jobs`, its line for `at-once`, and `ask` or `at-once` in `friends` `list`
-- [ ] 3.4 `friends` with `connect`, doing what `heyfleet connect` does; setup's line without a terminal or without an answer, and the recovery after a key change, name the agent and no command
-- [ ] 3.5 Run the published 0.5.2 against a store of this version, with a friend removed there and added again
+- [x] 3.1 Tests: "Each friend's jobs ask first or start at once", "The agent connects the apps on one computer", "Connect every identity on one machine" (setup's line), "New keys keep the same inbox" (the recovery), "Friend states shown to the owner"
+- [x] 3.2 The columns `jobs` and `jobs_since` in `friends`, their end at a removal, and the row in `audit` for each change
+- [x] 3.3 `friends` with `jobs`, its line for `at-once`, and `ask` or `at-once` in `friends` `list`
+- [x] 3.4 `friends` with `connect`, doing what `heyfleet connect` does; setup's line without a terminal or without an answer, and the recovery after a key change, name the agent and no command
+- [x] 3.5 Run the published 0.5.2 against a store of this version, with a friend removed there and added again
 
 ## 4. Those who added this side
 

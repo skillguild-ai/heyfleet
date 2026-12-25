@@ -353,7 +353,8 @@ describe('core/tool-server.js shared setup helpers and main-parity behaviour', (
   test('core/tool-server.js exports STORE_FILE, ERROR_STATUSES, and packageVersion(baseUrl)', (t) => {
     assert.equal(toolServer.STORE_FILE, 'store.db');
     assert.ok(toolServer.ERROR_STATUSES instanceof Set, 'ERROR_STATUSES must be a Set');
-    assert.deepEqual([...toolServer.ERROR_STATUSES].sort(), ['not-sent', 'refused']);
+    // 'failed' since 2026-12-25: a friends connect in which a pair failed is an error, as heyfleet connect exits 1.
+    assert.deepEqual([...toolServer.ERROR_STATUSES].sort(), ['failed', 'not-sent', 'refused']);
 
     assert.equal(typeof toolServer.packageVersion, 'function', 'packageVersion must be exported');
     assert.equal(toolServer.packageVersion(), PKG_VERSION, 'default baseUrl reads repo package.json');

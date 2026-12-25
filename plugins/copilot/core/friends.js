@@ -160,6 +160,12 @@ function keptRows(store, peerId) {
     .all(KEPT, idText(peerId));
 }
 
+// A friendship recorded anew starts as ask (spec identity-and-friends "Each
+// friend's jobs ask first or start at once"); a friend keeps its setting. In an
+// UPDATE every right side reads the row as it was.
+const NEW_FRIEND_ASKS = `jobs = CASE WHEN state = 'friend' THEN jobs END,
+         jobs_since = CASE WHEN state = 'friend' THEN jobs_since END`;
+
 function setFriend(store, peerId, { code, keys, address, now = Date.now() } = {}) {
   const id = idText(peerId);
   const card = (!keys || address == null) ? matchingCard(store, id, code, now) : null;
@@ -169,7 +175,8 @@ function setFriend(store, peerId, { code, keys, address, now = Date.now() } = {}
     .prepare(
       `UPDATE friends SET state = 'friend',
          pinned_keys = COALESCE(?, pinned_keys),
-         address = COALESCE(?, address)
+         address = COALESCE(?, address),
+         ${NEW_FRIEND_ASKS}
        WHERE id = ?`,
     )
     .run(pin ? encodeKeys(pin) : null, addr, id);
@@ -337,7 +344,7 @@ export function removeFriend(store, { peerId, now = Date.now() } = {}) {
         `INSERT INTO friends (id, state, removed_at) VALUES (?, 'removed', ?)
          ON CONFLICT (id) DO UPDATE SET state = 'removed', owner_added_at = NULL,
            outstanding_request = NULL, pinned_keys = NULL, previous_keys = NULL,
-           address = NULL, removed_at = excluded.removed_at`,
+           address = NULL, jobs = NULL, jobs_since = NULL, removed_at = excluded.removed_at`,
       )
       .run(id, now);
     // The record of its messages and of ours to it stays, marked: its unread
@@ -453,6 +460,54 @@ export function isFriend(store, peerId) {
 
 export function requireFriend(store, peerId) {
   if (!isFriend(store, peerId)) throw refusal(NOT_FRIENDS, 'not friends yet');
+}
+
+// ------------------------------------------------------------ jobs
+//
+// Whether the jobs of a friend ask the user first or start at once (spec
+// identity-and-friends "Each friend's jobs ask first or start at once";
+// design decision 15 of the change hand-over-jobs-with-trust-per-friend). Kept
+// only here, never sent. Version 0.5.2 removes a friend without knowing the
+// columns, so a setting from before the last removal counts as ask.
+
+// The friend's id as 32 hex characters, as the log and the outbox name it, to
+// its key in the table friends.
+const rowId = (id) => {
+  if (typeof id !== 'string' || !/^[0-9a-f]{32}$/.test(id)) throw new TypeError('id must be 32 lowercase hex characters');
+  return idText(Buffer.from(id, 'hex'));
+};
+
+// { jobs: 'ask' | 'at-once', since } for this friend (id as 32 hex
+// characters); since is the time from which it starts at once, null for ask.
+export function friendJobs(store, id) {
+  return jobsOfRow(store, rowId(id));
+}
+
+function jobsOfRow(store, id) {
+  const row = store.db
+    .prepare(
+      `SELECT jobs_since AS since FROM friends
+       WHERE id = ? AND state = 'friend' AND jobs = 'at-once' AND jobs_since > COALESCE(removed_at, -1)`,
+    )
+    .get(id);
+  return row ? { jobs: 'at-once', since: row.since } : { jobs: 'ask', since: null };
+}
+
+// Sets a friend (id as 32 hex characters) to 'ask' or 'at-once', with a row in
+// the audit log. { outcome: 'changed' | 'unchanged' | 'not-a-friend' }.
+export function setJobs(store, { id, start, now = Date.now() } = {}) {
+  if (start !== 'ask' && start !== 'at-once') throw new TypeError("start must be 'ask' or 'at-once'");
+  const key = rowId(id);
+  return inTransaction(store, () => {
+    const friend = store.db.prepare(`SELECT removed_at FROM friends WHERE id = ? AND state = 'friend'`).get(key);
+    if (!friend) return { outcome: 'not-a-friend' };
+    if (jobsOfRow(store, key).jobs === start) return { outcome: 'unchanged' };
+    // After the last removal, also when the clock was set back since then.
+    const since = Math.max(now, (friend.removed_at ?? -1) + 1);
+    store.db.prepare('UPDATE friends SET jobs = ?, jobs_since = ? WHERE id = ?').run(start, since, key);
+    store.audit({ direction: 'in', kind: 'jobs', from: id, outcome: start });
+    return { outcome: 'changed' };
+  });
 }
 
 export function getFriend(store, peerId) {
@@ -708,8 +763,10 @@ export function confirmRotation(store, { code, now, clock = Date.now } = {}) {
 
 // ------------------------------------------------------------ connect
 //
-// Two identities in one home folder belong to one owner, so `heyfleet connect`
-// writes the friendship on both sides, with no hello and no accept.
+// Two identities in one home folder belong to one owner, so connecting them
+// (`heyfleet connect`, or the action connect of the tool friends) writes the
+// friendship on both sides, with no hello and no accept. A new friend asks; a
+// friend keeps its setting.
 
 // Set while a rotate is not finished (core/rotate.js).
 const PENDING_ROTATION = 'pending-rotation';
@@ -770,6 +827,7 @@ export function connectFriend(store, { peer, now = Date.now() } = {}) {
            previous_keys = CASE WHEN pinned_keys <> excluded.pinned_keys THEN pinned_keys ELSE previous_keys END,
            pinned_keys = excluded.pinned_keys,
            address = excluded.address,
+           ${NEW_FRIEND_ASKS},
            state = 'friend',
            owner_added_at = COALESCE(owner_added_at, excluded.owner_added_at)`,
       )

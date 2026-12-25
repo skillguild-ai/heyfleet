@@ -82,6 +82,7 @@ export async function startOrcaToolServer({ home = os.homedir(), env = process.e
       log,
       submitTimeoutMs,
       checkConfig: readTopics,
+      home,
     });
   }
   const run = orca ?? orcaRunner({ bin: findOrca({ env, home }), env });

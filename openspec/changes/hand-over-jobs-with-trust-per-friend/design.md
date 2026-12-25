@@ -221,19 +221,41 @@ An unknown id, a malformed one, the id of another chat's message, of one that ex
 
 Step 1 changes only the lines of the README that would be wrong after it (the limit of a text, the two refusals, that the agent reads one notice at a time) and of `PRIVACY.md` (a card says whether it takes long texts). The tool descriptions name the limit and say that each call of `inbox` gives one message; the answer itself says how many more wait and to call `inbox` again. The skills keep their text until step 5 rewrites them, also the line that a text has at most 500 characters and the line that tells the chat to read on. Why: main must stay releasable after each step, and the tests of the shared skill rules hold the skills' text and size until step 5 changes them together. Drawback: until step 5 a skill names a limit that is too low, so an agent may put a long text into a file where it could have sent it. What else was possible: changing the skills now (step 5 rewrites the same lines, and the rule tests change twice); leaving the README to step 12 (a release in between would show a wrong error text).
 
-### 36. Step 2 takes the byte `wake` = 2 and keeps a job before `send` can send one (AI, 2026-12-25)
+### 36. A friendship recorded anew starts as `ask`, besides the check against `removed_at` (AI, 2026-12-25)
+
+When a peer that was not a friend becomes one, by a hello or an acceptance or by connecting the apps, its `jobs` and `jobs_since` are cleared in the same write; a removal by this version clears them too. The check of decision 15 against `removed_at` stays for a removal by an older program.
+
+- Why: it closes the gap that decision 15 names (a clock set back between a setting and a removal by an older version) whenever this version records the new friendship, and the columns then say what holds.
+- Drawback: the gap stays when an older program both removes and adds the friend again.
+- What else was possible: only the check against `removed_at` (leaves the gap each time).
+
+### 37. The action `connect` and its lines (AI, 2026-12-25)
+
+The `friends` tool runs the same code as `heyfleet connect` (`connect` in `core/connect.js`), in the home folder that its tool server was started with, and answers with the same counts and the same lines of each pair; its first line starts with "apps on this computer:" instead of "heyfleet connect:". When a pair failed or an identity could not be read, where the command exits 1, the tool answers as an error. The lines that connect prints itself say "connect the apps again" where they said "run heyfleet connect", because the agent reads them too. Setup's lines say "your agent can connect them when you ask it to". `heyfleet rotate` adds one line that the agent can connect the apps on this computer again, so that no confirm is needed for them: this is the recovery after a key change on one computer. The connect item of the five skills says the same already in this step, because the tool now offers the action; the other skill rules come with step 5.
+
+- Drawback: the command's own lines no longer name the command; whoever types it knows it already.
+- What else was possible: a line for the tool and another for the command (two texts that drift apart).
+
+### 38. The answer and the list of `jobs` (AI, 2026-12-25)
+
+`friends` `jobs` answers "Jobs from <address> now start at once." with the line of decision 26 on a second line ("Start at once means that every job from any chat of that app starts at once, without a question. This can be changed back in the panel at any time."; `AT_ONCE_LINE` in `core/tools.js`, for the choice and the panel to reuse), or "Jobs from <address> now wait for your user each time." `friends` `list` adds "jobs: ask" or "jobs: at-once" to each friend. Each change writes a row in `audit` with the kind `jobs`, the friend as `from` and the new value as `outcome`; setting the value that holds already writes none and is no error.
+
+- Drawback: the audit row says `in` for a change made on this side, because the log knows only `in` and `out`.
+- What else was possible: a new direction in the log (a change of its table for one row kind).
+
+### 39. Step 2 takes the byte `wake` = 2 and keeps a job before `send` can send one (AI, 2026-12-25)
 
 The wire code encodes a notice with `job: true` as `wake` = 2 and reads it back, and the receive loop stores such a notice with 2 in the column `wake`; the publisher sends a queued notice with `job: true` that way. `send` takes no `job` yet and no card of this side says `jobs`, so nothing sends a job before step 5. Why: an `end` needs a job to end, and step 2 must be tested end to end with real bytes. Drawback: until step 5 a job that arrived would be shown with the lines of a message that is no job; none can arrive, because a newer side sends jobs only to a card that says `jobs`. What else was possible: the byte in step 5 (step 2 could then be tested only by writing rows into the store).
 
-### 37. The end is a row of its own, shown under the id of its job (AI, 2026-12-25; from the first version)
+### 40. The end is a row of its own, shown under the id of its job (AI, 2026-12-25; from the first version)
 
 The end that arrives is stored in `messages` with the kind `end` and the id `end-<job id>`, unread, for the chat that the report that nobody read the job would go to. Its first line names `end of job <job id>: <outcome>`, and `inbox` with the job's id gives it. A repeat of the same `end` finds the job ended and leaves one audit line. Why: the id that `inbox` takes stands in the first line (decision 31), and the end needs no id that an agent never saw. Drawback: the repeat is logged as "no such open job", not as a duplicate. What else was possible: storing the end under the message id of the wire (an id that no chat knows).
 
-### 38. A removal clears the due time of the notices to that friend (AI, 2026-12-25)
+### 41. A removal clears the due time of the notices to that friend (AI, 2026-12-25)
 
 `friends remove` marks the friend's rows in `sent` with `removed` and also clears their due time. Why: 0.5.2, run on the same store, reports every waiting row with a due time whose receiver is a friend again; without a due time it reports none. Drawback: the due time is lost from the record; it was only the time of the report. What else was possible: a state of its own for such rows (0.5.2's check of the states would refuse it).
 
-### 39. The end for an older version is one notice, held to that friend's limit (AI, 2026-12-25)
+### 42. The end for an older version is one notice, held to that friend's limit (AI, 2026-12-25)
 
 When the job's sender does not say `jobs`, the end goes as a notice for information whose text is the outcome, or the outcome, a colon and the result. When that text is over the friend's limit (500 characters for a version that does not say `long`, or 7,500 bytes with the outcome in front), `send` refuses it with the words of that limit and records nothing, so that a shorter result can follow. Why: the text that goes out has to fit what the other side takes. Drawback: a result near 7,500 bytes cannot go to such a friend as it is. What else was possible: cutting the result (Heyfleet cuts nothing, decision 1).
 

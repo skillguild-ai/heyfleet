@@ -29,7 +29,10 @@ import {
   pinnedAddress,
   pendingRotations,
   confirmRotation,
+  friendJobs,
+  setJobs,
 } from './friends.js';
+import { connect, connectReport } from './connect.js';
 import { enqueue, waitForResult } from './outbox.js';
 import { markRead, readInbox } from './notices.js';
 import { listSent, localTime, neverAgain, toldWhenUnread, wasRead } from './sent.js';
@@ -75,6 +78,13 @@ const TOLD = {
   copilot: "Copilot tries to wake the receiving chat now, also inside a running turn. If it cannot be woken, the notice stays unread for that chat's next session start or inbox",
 };
 const TOLD_OTHER = 'the receiving app tries to wake that chat. If it cannot be woken, the notice stays unread for its inbox';
+
+// The line under the buttons of a job's choice and beside the switch of the
+// panel; the answer of friends jobs with at-once carries it too (design
+// decision 26 of the change hand-over-jobs-with-trust-per-friend).
+export const AT_ONCE_LINE =
+  'Start at once means that every job from any chat of that app starts at once, without a question. ' +
+  'This can be changed back in the panel at any time.';
 
 const isName = (value) => typeof value === 'string' && NAME.test(value);
 
@@ -151,6 +161,9 @@ export function wrapNotice(notice, ownBot, answer = null) {
   ].join('\n');
 }
 
+// A key of the table friends (26 base32 characters) as 32 hex characters.
+const hexId = (id) => idFromText(id).toString('hex');
+
 function normalCode(code) {
   if (typeof code !== 'string') return null;
   const upper = code.trim().toUpperCase();
@@ -171,6 +184,7 @@ export function createTools({
   log = () => {},
   onInboxRead,
   checkConfig,
+  home,
 } = {}) {
   const harness = address?.split('/')[2];
   const isCodex = harness === 'codex';
@@ -619,6 +633,7 @@ export function createTools({
           account: match?.account ?? row.account_last_seen ?? null,
         };
         if (row.state === 'friend') {
+          entry.jobs = friendJobs(store, hexId(row.id)).jobs;
           const [pending] = pendingRotations(store, { peerId: row.id, now });
           if (pending) {
             entry.pendingRotation = {
@@ -693,6 +708,7 @@ export function createTools({
     const line = (f) => {
       const state = f.state === 'added' ? 'added (waiting for their confirmed answer)' : f.state;
       let text = `${f.address ?? '(no card yet)'} — ${state} — ${f.code}${f.account ? ` — account ${f.account}` : ''}`;
+      if (f.jobs) text += ` — jobs: ${f.jobs}`;
       if (f.pendingRotation) {
         text += ` — pending rotation ${f.pendingRotation.code}${f.pendingRotation.account ? ` (account ${f.pendingRotation.account})` : ''}`;
       }
@@ -788,10 +804,48 @@ export function createTools({
     };
   }
 
-  async function friends({ action = 'list', code } = {}) {
+  // Whether a friend's jobs ask first or start at once (spec identity-and-friends
+  // "Each friend's jobs ask first or start at once"). Only confirmed friends
+  // count, by their pinned address.
+  function jobs(friendAddress, start) {
+    const refused = (text) => ({ status: 'refused', text });
+    if (!isPrefix(friendAddress)) return refused('give the address as person/machine/app');
+    if (start !== 'ask' && start !== 'at-once') return refused('start must be ask or at-once');
+    return inTransaction(store, () => {
+      const now = clock();
+      const found = friendsAt(friendAddress, now).filter(({ state }) => state === 'friend');
+      if (found.length === 0) return refused(`no friend at ${friendAddress}; nothing was changed`);
+      if (found.length > 1) return refused(`more than one friend at ${friendAddress}; nothing was changed`);
+      setJobs(store, { id: hexId(found[0].id), start, now });
+      const text =
+        start === 'at-once'
+          ? `Jobs from ${friendAddress} now start at once.\n${AT_ONCE_LINE}`
+          : `Jobs from ${friendAddress} now wait for your user each time.`;
+      return { status: 'ok', address: friendAddress, jobs: start, text };
+    });
+  }
+
+  // The apps set up in this home folder become friends, as `heyfleet connect`
+  // makes them (spec identity-and-friends "The agent connects the apps on one
+  // computer").
+  function connectApps() {
+    if (typeof home !== 'string' || home === '') return { status: 'refused', text: 'connect is not available here' };
+    const { ok, pairs, left } = connect({ home, now: clock });
+    const { counts, lines } = connectReport({ pairs, left });
+    return {
+      status: ok ? 'ok' : 'failed',
+      pairs,
+      left,
+      text: [`apps on this computer: ${counts}`, ...lines.map(({ text }) => text)].join('\n'),
+    };
+  }
+
+  async function friends({ action = 'list', code, address: friendAddress, start } = {}) {
     if (action === 'list') return list();
+    if (action === 'jobs') return jobs(friendAddress, start);
+    if (action === 'connect') return connectApps();
     if (action !== 'add' && action !== 'remove' && action !== 'confirm') {
-      return { status: 'refused', text: 'action must be list, add, remove or confirm' };
+      return { status: 'refused', text: 'action must be list, add, remove, confirm, jobs or connect' };
     }
     const whole = normalCode(code);
     if (!whole) return { status: 'refused', text: 'give the whole friend code' };

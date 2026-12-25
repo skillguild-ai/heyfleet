@@ -624,6 +624,11 @@ test('openStore on a store of 0.3.0 adds the table sent and friends.reports_read
   assert.equal(after.friends.length, 1);
   assert.equal(after.friends[0].reports_reading, 0, 'a friend from before has reported nothing yet');
   delete after.friends[0].reports_reading;
+  // 2026-12-25: friends.jobs and jobs_since are added, not set: a friend from before is ask.
+  assert.equal(after.friends[0].jobs, null);
+  assert.equal(after.friends[0].jobs_since, null);
+  delete after.friends[0].jobs;
+  delete after.friends[0].jobs_since;
   // 2026-12-22: outbox may get columns of its own; what 0.3.0 wrote stays.
   after.outbox = after.outbox.map((row, i) => Object.fromEntries(Object.keys(before.outbox[i] ?? row).map((key) => [key, row[key]])));
   // 2026-12-25: messages gets the columns of the record, empty for a row from before.

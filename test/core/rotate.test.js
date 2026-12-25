@@ -1396,10 +1396,10 @@ describe('core/tools.js: friends confirm/list/remove, send via pinned address, d
     befriendOn(ctx.store, A, B, { now: T0 - DAY });
     befriendOn(ctx.store, A, C, { now: T0 - DAY });
 
-    // Before rotate: neither friend has pendingRotation (exact 4-field shape).
+    // Before rotate: neither friend has pendingRotation (exact 5-field shape; jobs since 2026-12-25).
     const before = await ctx.tools.friends({ action: 'list' });
     const bBefore = before.friends.find((f) => f.code === codeOf(B));
-    assert.deepEqual(Object.keys(bBefore).sort(), ['account', 'address', 'code', 'state']);
+    assert.deepEqual(Object.keys(bBefore).sort(), ['account', 'address', 'code', 'jobs', 'state']);
     assert.ok(!before.text.includes('pending rotation'));
 
     // Receive pending rotate for B (with new account)
@@ -1416,8 +1416,8 @@ describe('core/tools.js: friends confirm/list/remove, send via pinned address, d
       created: T0,
       expires: NOW + DAY,
     });
-    assert.equal('pendingRotation' in cEntry, false, 'friend without rotation keeps 4-field entry');
-    assert.ok(after.text.includes(` — pending rotation ${codeOf(B2)} (account ${NEW_ACCT})`), after.text);
+    assert.equal('pendingRotation' in cEntry, false, 'friend without rotation keeps 5-field entry');
+    assert.ok(after.text.includes(` — jobs: ask — pending rotation ${codeOf(B2)} (account ${NEW_ACCT})`), after.text);
   });
 
   // Requirement: friends confirm happy & unhappy paths, no secrets leaked.
