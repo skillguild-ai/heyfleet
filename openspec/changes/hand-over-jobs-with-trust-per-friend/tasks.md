@@ -16,11 +16,11 @@ Reuses: long texts and one message for each answer; the limit of 7,500 bytes wit
 
 Reuses: how a job ended travels back and what both sides keep; the record's columns. Not reused: the refusal of `done` for a job with no start recorded.
 
-- [ ] 2.1 Tests: "The end of a job travels back", the wire format of `end` with a byte fixture written from the table in design.md ("Wire format v1 additions"), "A result over its limit"
-- [ ] 2.2 The kind `end` on the wire, its publishing for up to 7 days, its checks on arrival, and the end as an unread message for the chat that waits
-- [ ] 2.3 The new columns in `messages` and `sent`; removing a friend marks its rows and deletes none
-- [ ] 2.4 `send` with `ends` and `outcome`, its refusals, and the notice for a sender that stepped back to an older version; the card does not say `jobs` yet
-- [ ] 2.5 Run the published 0.5.2 against an `end` and against a store of this version
+- [x] 2.1 Tests: "The end of a job travels back", the wire format of `end` with a byte fixture written from the table in design.md ("Wire format v1 additions"), "A result over its limit"
+- [x] 2.2 The kind `end` on the wire, its publishing for up to 7 days, its checks on arrival, and the end as an unread message for the chat that waits
+- [x] 2.3 The new columns in `messages` and `sent`; removing a friend marks its rows and deletes none
+- [x] 2.4 `send` with `ends` and `outcome`, its refusals, and the notice for a sender that stepped back to an older version; the card does not say `jobs` yet
+- [x] 2.5 Run the published 0.5.2 against an `end` and against a store of this version
 
 ## 3. The setting of each friend
 
