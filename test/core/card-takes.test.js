@@ -1,6 +1,6 @@
 // A card says what its side takes, 2026-12-24: the attribute `takes` of the
 // Pub/Sub message of a card, with the word `long` for a version that takes texts
-// of up to 20,000 characters. It is not signed: it opens nothing, and what a
+// of up to 7,500 UTF-8 bytes. It is not signed: it opens nothing, and what a
 // wrong word costs is one refused text.
 // Spec: identity-and-friends "A card says what its side takes".
 

@@ -118,6 +118,6 @@ test('"outcome unknown" and "not sent" keep their texts, with no line about bein
 test('a send that is refused before it is queued lists nothing', T, async (t) => {
   const w = await world(t);
   await w.send({ to: `${ADDRESS.get(C)}/ops` }, { status: 'not-sent' });
-  await w.send({ body: 'x'.repeat(20_001) }, { status: 'not-sent' });
+  await w.send({ body: 'x'.repeat(7501) }, { status: 'not-sent' });
   assert.deepEqual(sentRows(w.store), []);
 });

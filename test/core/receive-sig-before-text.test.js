@@ -1,5 +1,5 @@
 // Tests that a notice with BOTH a bad
-// signature AND a bad body (> 20,000 code points or hidden/control character) is
+// signature AND a bad body (> 7,500 UTF-8 bytes or hidden/control character) is
 // refused for `signature` (audit `refused: signature`), NOT `text`, on all
 // three receive paths: direct friend notice, waiting notice from an added peer
 // with a stored card, and promoted waiting-notice in pending.
@@ -22,7 +22,8 @@ import {
 } from './helpers/messages.js';
 
 const BAD_BODIES = [
-  ['over 20,000 code points', 'a'.repeat(20_001)],
+  ['over 7,500 UTF-8 bytes', 'a'.repeat(7501)],
+  ['over 7,500 UTF-8 bytes (Chinese)', '字'.repeat(2501)],
   ['hidden zero-width space', 'hello\u200bworld'],
   ['control character', 'hello\x07world'],
 ];

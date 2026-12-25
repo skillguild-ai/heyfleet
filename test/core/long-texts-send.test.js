@@ -1,6 +1,7 @@
-// Long texts, 2026-12-24: a text has at most 20,000 characters (Unicode code
-// points), 500 before. A side whose card does not say that it takes long texts
-// still gets 500 at most, and `send` says so before anything is queued.
+// Long texts, 2026-12-24: one text has at most 7,500 bytes in UTF-8 after
+// cleaning (500 characters before). A side whose card does not say that it
+// takes long texts still gets 500 code points at most, and `send` says so
+// before anything is queued.
 // Spec: secure-messages "Plain, short text only"; identity-and-friends "A card
 // says what its side takes".
 //
@@ -9,20 +10,26 @@
 
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { cleanText, isCleanText, TOO_LONG } from '../../core/clean-text.js';
+import * as cleanTextMod from '../../core/clean-text.js';
 import { receiveBatch } from '../../core/receive.js';
 import { makeCard, storeCard } from '../../core/directory.js';
 import { A, B, C, NOW, DAY, MINUTE, ACCOUNT_B, ADDRESS, SUBSCRIPTION, certs, notice, fakePubSub, outboxRows, messageRows } from './helpers/messages.js';
 import { world, sentRows } from './helpers/read-report.js';
 
+const { cleanText, isCleanText, tooLong } = cleanTextMod;
 const T = { timeout: 30_000 };
-const TOO_LONG_TEXT = 'too long: a text has at most 20,000 characters. Put it where both sides can open it and send the link.';
+const tooLongText = (n) =>
+  `too long: ${n} bytes, and a text has at most 7,500 (about 7,500 English letters or 2,500 Chinese characters). Put it where both sides can open it and send the link.`;
 const tooLongFor = (address) =>
   `not sent: too long for ${address}: as far as Heyfleet knows, its version takes 500 characters. Update Heyfleet there and open the app, or put the text where both sides can open it and send the link.`;
 
-// One character of each length in UTF-8: a limit in bytes or in UTF-16 units
-// would show in one of them.
-const KINDS = [['ASCII', 'a'], ['Chinese', '字'], ['4-byte', '😀']];
+// One character of each UTF-8 byte length: [label, char, exact count for 7,500 bytes, formatted byte count for +1 char].
+const KINDS = [
+  ['ASCII', 'a', 7500, '7,501'],
+  ['2-byte', 'é', 3750, '7,502'],
+  ['Chinese', '字', 2500, '7,503'],
+  ['4-byte', '😀', 1875, '7,504'],
+];
 
 // B's newest card on A's store, from a version that says `takes` (null: a card of
 // an older version, which says nothing).
@@ -34,56 +41,66 @@ const queued = (store) => outboxRows(store).filter((r) => r.kind === 'notice');
 
 // ------------------------------------------------------------ the numbers
 
-test('core/limits.js holds the limits', async () => {
+test('core/limits.js holds one text limit of 7,500 bytes and the older 500-code-point limit, with no parts constant', async () => {
   const limits = await import('../../core/limits.js');
-  assert.equal(limits.MAX_CODE_POINTS, 20_000);
+  assert.equal(limits.MAX_TEXT_BYTES, 7500);
   assert.equal(limits.OLD_MAX_CODE_POINTS, 500);
-  assert.equal(limits.MAX_PART_BYTES, 7500);
+  assert.equal('MAX_CODE_POINTS' in limits, false, 'MAX_CODE_POINTS was removed');
+  assert.equal('MAX_PART_BYTES' in limits, false, 'MAX_PART_BYTES was removed');
   assert.equal(limits.countBytes(''), 0);
   assert.equal(limits.countBytes('a é 字 😀'), 1 + 1 + 2 + 1 + 3 + 1 + 4);
 });
 
-for (const [name, c] of KINDS) {
-  test(`a text of 20,000 ${name} characters is clean, one more is not`, () => {
-    const full = c.repeat(20_000);
+for (const [name, c, count, overBytes] of KINDS) {
+  test(`a text of 7,500 UTF-8 bytes (${count} ${name} characters) is clean, one character more (${overBytes} bytes) is not`, () => {
+    const full = c.repeat(count);
     assert.equal(cleanText(full), full);
     assert.equal(isCleanText(full), true);
-    assert.throws(() => cleanText(full + c), (e) => e.message.includes(TOO_LONG_TEXT));
+    assert.throws(() => cleanText(full + c), { code: 'HEYFLEET_TEXT', message: tooLongText(overBytes) });
     assert.equal(isCleanText(full + c), false);
   });
 }
 
-test('the words for a text that is too long name the new limit', () => {
-  assert.equal(TOO_LONG, TOO_LONG_TEXT);
+test('tooLong formats the UTF-8 byte count with thousands commas, and TOO_LONG is removed', () => {
+  assert.equal(typeof tooLong, 'function', 'tooLong is exported');
+  assert.equal('TOO_LONG' in cleanTextMod, false, 'TOO_LONG was removed');
+  assert.equal(tooLong(7501), tooLongText('7,501'));
+  assert.equal(tooLong(9120), tooLongText('9,120'));
+  assert.equal(tooLong(12345), tooLongText('12,345'));
 });
 
 // ------------------------------------------------------------ send
 
-for (const [name, c] of KINDS) {
-  test(`send takes 20,000 ${name} characters for a side that takes long texts, whole; 20,001 are refused with nothing queued`, T, async (t) => {
+for (const [name, c, count, overBytes] of KINDS) {
+  test(`send takes 7,500 UTF-8 bytes (${count} ${name}) for a side that takes long texts, whole; one more (${overBytes} bytes) is refused with nothing queued`, T, async (t) => {
     const w = await world(t);
-    const body = c.repeat(20_000);
+    const body = c.repeat(count);
     await w.send({ body });
     assert.deepEqual(queued(w.store).map((r) => r.payload.body), [body], 'the whole text is queued');
     assert.equal(sentRows(w.store).length, 1);
 
     const out = await w.send({ body: body + c }, { status: 'not-sent' });
-    assert.equal(out.text, `not sent: ${TOO_LONG_TEXT}`);
+    assert.equal(out.text, `not sent: ${tooLongText(overBytes)}`);
     assert.equal(queued(w.store).length, 1, 'nothing more in the outbox');
     assert.equal(sentRows(w.store).length, 1, 'nothing more in the sent list');
     assert.equal(w.google.messages.length, 1, 'nothing more at Google');
   });
 }
 
-test('send counts after cleaning: hidden characters do not make a text too long', T, async (t) => {
+test('send counts UTF-8 bytes after cleaning: hidden characters do not make a text too long, and refusal reports the cleaned count', T, async (t) => {
   const w = await world(t);
-  const body = 'a'.repeat(20_000);
-  await w.send({ body: `\u0007${body}\u200B\u0000` });
+  const body = 'a'.repeat(7500);
+  await w.send({ body: `\u0007${body}\u200B\u0000\u{E0041}` });
   assert.deepEqual(queued(w.store).map((r) => r.payload.body), [body]);
+
+  const over = await w.send({ body: `${'\u200B'.repeat(20)}${'a'.repeat(7501)}${'\u{E0041}'.repeat(10)}` }, { status: 'not-sent' });
+  assert.equal(over.text, `not sent: ${tooLongText('7,501')}`);
+  assert.equal(queued(w.store).length, 1, 'nothing more queued');
+  assert.equal(sentRows(w.store).length, 1, 'nothing more listed');
 });
 
-for (const [name, c] of KINDS) {
-  test(`501 ${name} characters to a side of an older version: refused, nothing queued or listed; 500 go as before`, T, async (t) => {
+for (const [name, c] of [['ASCII', 'a'], ['Chinese', '字'], ['4-byte', '😀']]) {
+  test(`501 ${name} code points to a side of an older version: refused, nothing queued or listed; 500 go as before`, T, async (t) => {
     const w = await world(t);
     cardSaying(w.store, B, null);
     const out = await w.send({ body: c.repeat(501) }, { status: 'not-sent' });
@@ -104,10 +121,13 @@ test('the refusal names the person, machine and app, not the name and chat it wa
   assert.equal(out.text, tooLongFor(ADDRESS.get(B)));
 });
 
-test('over 20,000 to a side of an older version: the answer names the limit that no update lifts', T, async (t) => {
+test('over 7,500 UTF-8 bytes to a side of an older version: the answer names the limit that no update lifts', T, async (t) => {
   const w = await world(t);
   cardSaying(w.store, B, null);
-  assert.equal((await w.send({ body: 'x'.repeat(20_001) }, { status: 'not-sent' })).text, `not sent: ${TOO_LONG_TEXT}`);
+  assert.equal((await w.send({ body: 'x'.repeat(7501) }, { status: 'not-sent' })).text, `not sent: ${tooLongText('7,501')}`);
+  assert.equal((await w.send({ body: '字'.repeat(2501) }, { status: 'not-sent' })).text, `not sent: ${tooLongText('7,503')}`);
+  assert.deepEqual(queued(w.store), [], 'nothing queued');
+  assert.deepEqual(sentRows(w.store), [], 'nothing listed');
 });
 
 test('each side by its own card: one takes 501, the other does not', T, async (t) => {
@@ -141,13 +161,16 @@ test('a short text to a side of an older version gets the answer it always got',
 
 // ------------------------------------------------------------ receiving
 
-test('the receiving side stores 20,000 characters of each kind whole, and refuses 20,001 as unclean', T, async (t) => {
+test('the receiving side stores 7,500 UTF-8 bytes of each kind whole, and refuses over 7,500 bytes as unclean (reason text)', T, async (t) => {
   const w = await world(t);
-  const bodies = KINDS.map(([, c]) => c.repeat(20_000));
-  const over = KINDS.map(([, c]) => c.repeat(20_001));
+  const bodies = [...KINDS.map(([, c, count]) => c.repeat(count)), '😀'.repeat(1874) + '字' + 'a'];
+  const over = [...KINDS.map(([, c, count]) => c.repeat(count + 1)), '😀'.repeat(1874) + '字' + 'aa'];
   const batch = [...bodies, ...over].map((body, i) =>
     notice({ n: 0x21 + i, body, raw: true, created: NOW, expires: NOW + DAY }).pulled);
   const { results } = await receiveBatch({ lease: w.lease, pubsub: fakePubSub(), subscription: SUBSCRIPTION, identity: A, batch, now: NOW + MINUTE, certs });
-  assert.deepEqual(results.map((r) => r.result), [...bodies.map(() => 'stored'), ...over.map(() => 'refused')]);
+  assert.deepEqual(
+    results.map((r) => [r.result, r.reason ?? null]),
+    [...bodies.map(() => ['stored', null]), ...over.map(() => ['refused', 'text'])],
+  );
   assert.deepEqual(messageRows(w.store).filter((r) => r.kind === 'notice').map((r) => r.body), bodies);
 });

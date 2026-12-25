@@ -1,14 +1,16 @@
 // `inbox` gives one message, 2026-12-24: before, one answer held all that was
 // unread, marked all of it read, and the app that showed the answer cut it in the
-// middle. Heyfleet's own lines stand above the text now, so nothing after the last
-// one can pass for Heyfleet.
-// Spec: message-delivery "One message at a time, long ones in parts", "Heyfleet's
-// lines stand above the text" and "Reading a notice".
+// middle. One text (at most 7,500 UTF-8 bytes) fits one answer, with no parts.
+// Heyfleet's own lines stand above the text, so nothing after the last one can
+// pass for Heyfleet.
+// Spec: message-delivery "One message at a time", "Heyfleet's lines stand above
+// the text" and "Reading a notice".
 
 process.env.TZ = 'UTC'; // the first line prints the local time
 
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
+import * as tools from '../../core/tools.js';
 import { readInbox } from '../../core/notices.js';
 import { removeFriend } from '../../core/friends.js';
 import { TOOL_DEFINITIONS } from '../../core/tool-server.js';
@@ -16,7 +18,7 @@ import { A, B, C, NOW, SECOND, MINUTE, HOUR, DAY, ACCOUNT_B, ADDRESS, hex, mid, 
 import { peer } from './helpers/peers.js';
 import { world, readRequests, stateOf, KB_HOME, KB_REVIEW, HALF_HOUR } from './helpers/read-report.js';
 import { PROBLEM, writeKey } from './helpers/login-issue173.js';
-import { WRAP, FYI, REPORT, LAST, MAX_ANSWER_BYTES, bytes, split, take, assertWaiting, assertPartLine } from './helpers/answers.js';
+import { WRAP, FYI, REPORT, LAST, LOOKS_FIRST, MAX_ANSWER_BYTES, bytes, split, take, assertWaiting, assertOnlyQuoted } from './helpers/answers.js';
 
 const T = { timeout: 60_000 };
 const NOTHING = 'no unread notices for kb/home';
@@ -88,12 +90,20 @@ test('readInbox gives the message and the ids that stay unread, oldest first; nu
   const { notice: got, left } = read();
   assert.equal(got.messageId, w.ids[0]);
   assert.deepEqual(left, [w.ids[1], w.ids[2]]);
-  const byId = read({ id: w.ids[2], part: 1 });
+  const byId = read({ id: w.ids[2] });
   assert.equal(byId.notice.messageId, w.ids[2]);
   assert.deepEqual(byId.left, [w.ids[1]]);
   assert.equal(read().notice.messageId, w.ids[1]);
   assert.deepEqual(read(), { notice: null, left: [] });
   assert.equal(readInbox(w.store, { chat: 'chat-nobody', now: NOW }), null);
+});
+
+test('readInbox has no part option: an extra part field does not keep an unread message unread', T, async (t) => {
+  const w = await filled(t, [{ body: 'one' }, { body: 'two' }]);
+  const got = readInbox(w.store, { chat: KB_HOME, now: NOW + SECOND, id: w.ids[1], part: 2 });
+  assert.equal(got.notice.messageId, w.ids[1]);
+  assert.deepEqual(got.left, [w.ids[0]]);
+  assert.deepEqual(w.states(), ['unread', 'read']);
 });
 
 // ------------------------------------------------------------ the lines
@@ -116,12 +126,13 @@ test('a notice for another name says for whom it is, at the place it always had'
   assert.equal(split(text).head[0], `[heyfleet notice — id ${m.idHex}, ${FROM.replace('/kb-b, ', '/kb-b, for ghost/attic, ')}]`);
 });
 
-test('all the lines at once stand in their order: first line, for information, notice, part, waiting, last', T, async (t) => {
-  const w = await filled(t, [{ body: 'a'.repeat(20_000), wake: false }, {}, {}]);
-  const got = take((await w.read()).text, { parts: 3, waiting: 2 });
-  assert.equal(got.first, `[heyfleet notice — for information, id ${w.ids[0]}, part 1 of 3, ${FROM}]`);
+test('all the lines at once stand in their order: first line, for information, notice, waiting, last', T, async (t) => {
+  const body = 'a'.repeat(7500);
+  const w = await filled(t, [{ body, wake: false }, {}, {}]);
+  const got = take((await w.read()).text, { waiting: 2 });
+  assert.equal(got.first, `[heyfleet notice — for information, id ${w.ids[0]}, ${FROM}]`);
   assert.deepEqual(got.fyi, [FYI]);
-  assertPartLine(got.partLine, { part: 1, parts: 3, id: w.ids[0] });
+  assert.equal(got.text, body);
 });
 
 test('nothing stands after the text, also when others wait and the text ends in line breaks', T, async (t) => {
@@ -175,7 +186,7 @@ test('a message is given again by its id, also after it was read and after it ex
   assert.equal(take(again.text, { waiting: 1 }).text, 'one');
   assert.deepEqual(w.states(), ['read', 'unread'], 'the one that waits stays unread');
   w.time.now = NOW + 2 * HOUR;
-  assert.equal(take((await w.read({ id: w.ids[0], part: 1 })).text).text, 'one', 'expired, but it was read');
+  assert.equal(take((await w.read({ id: w.ids[0] })).text).text, 'one', 'expired, but it was read');
   assert.deepEqual(w.asked(), [w.ids[0]]);
 });
 
@@ -188,34 +199,24 @@ test('an unread message given by its id counts as read, before older ones', T, a
   assert.equal((await w.read()).notices[0].body, 'three');
 });
 
-test('a long text part by part: each part says which it is, and only the first one makes it read', T, async (t) => {
-  const body = `${'a'.repeat(7499)}\n${'b'.repeat(7499)}\n${'c'.repeat(5000)}`;
-  const w = await filled(t, [{ body }]);
-  const shown = [];
-  // The last part first: a chat that sees only the end has not read the message.
-  for (const part of [3, 2]) {
-    const answer = await w.read({ id: w.ids[0], part });
-    assert.equal(answer.status, 'ok');
-    assert.equal(split(answer.text).head[0], `[heyfleet notice — id ${w.ids[0]}, part ${part} of 3, ${FROM}]`);
-    assert.deepEqual(w.states(), ['unread'], `not read by part ${part}`);
-    assert.deepEqual(w.asked(), []);
+test('a text at the 7,500-byte limit comes whole in one answer under 10,240 bytes, with no parts, and textParts is removed', T, async (t) => {
+  assert.equal('textParts' in tools, false, 'textParts was removed from core/tools.js');
+  for (const [label, body] of [['ASCII', 'a'.repeat(7500)], ['Chinese', '字'.repeat(2500)], ['4-byte', '😀'.repeat(1875)]]) {
+    const w = await filled(t, [{ body }]);
+    const answer = await w.read();
+    assert.equal(answer.status, 'ok', label);
+    assert.ok(bytes(answer.text) < MAX_ANSWER_BYTES, `${label}: ${bytes(answer.text)} bytes`);
+    const got = take(answer.text);
+    assert.equal(got.first, `[heyfleet notice — id ${w.ids[0]}, ${FROM}]`, `${label}: no part in first line`);
+    assert.doesNotMatch(split(answer.text).head.join('\n'), /\bpart\b/i, `${label}: no word of parts`);
+    assert.equal(got.text, body, `${label}: whole text`);
+    assert.deepEqual(w.states(), ['read'], `${label}: marked read at once`);
+    assert.deepEqual(w.asked(), [w.ids[0]], `${label}: sender told once`);
+    // Shown again by id, still whole and without a second read.
+    const again = await w.read({ id: w.ids[0] });
+    assert.equal(take(again.text).text, body, `${label}: whole text again by id`);
+    assert.deepEqual(w.asked(), [w.ids[0]], `${label}: sender not told twice`);
   }
-  for (const part of [1, 2, 3]) {
-    const got = take((await w.read(part === 1 ? {} : { id: w.ids[0], part })).text, { parts: 3 });
-    assert.equal(got.first, `[heyfleet notice — id ${w.ids[0]}, part ${part} of 3, ${FROM}]`);
-    assertPartLine(got.partLine, { part, parts: 3, id: w.ids[0] });
-    shown.push(got.text);
-    assert.deepEqual(w.states(), ['read']);
-  }
-  assert.equal(shown.join(''), body);
-  assert.deepEqual(w.asked(), [w.ids[0]], 'its sender is told once');
-});
-
-test('a later part of a read message names the others that wait, and reads none of them', T, async (t) => {
-  const w = await filled(t, [{ body: 'a'.repeat(8000) }, {}, {}]);
-  await w.read();
-  take((await w.read({ id: w.ids[0], part: 2 })).text, { parts: 2, waiting: 2 });
-  assert.deepEqual(w.states(), ['read', 'unread', 'unread']);
 });
 
 // ------------------------------------------------------------ refused
@@ -228,7 +229,6 @@ test('refused, with nothing shown and nothing changed', T, async (t) => {
     { body: 'SECRET expired', expires: NOW + 10 * MINUTE },
     { body: 'SECRET friend gone', from: C, wake: false },
     { body: 'SECRET friend gone, read', from: C, wake: false },
-    { body: `SECRET ${'a'.repeat(19_000)}` },
   ], { friends: [B, C] });
   await w.read({ id: w.ids[0] });
   await w.read({ id: w.ids[5] });
@@ -243,15 +243,6 @@ test('refused, with nothing shown and nothing changed', T, async (t) => {
     'a message that expired unread': { id: w.ids[3] },
     'a sender that is no friend any more': { id: w.ids[4] },
     'a sender that is no friend any more, read before': { id: w.ids[5] },
-    'part 2 without an id': { part: 2 },
-    'part 0': { id: w.ids[6], part: 0 },
-    'part -1': { id: w.ids[6], part: -1 },
-    'part 1.5': { id: w.ids[6], part: 1.5 },
-    'part "2"': { id: w.ids[6], part: '2' },
-    'part NaN': { id: w.ids[6], part: Number.NaN },
-    'a part after the last of three': { id: w.ids[6], part: 4 },
-    'part 2 of a short text': { id: w.ids[1], part: 2 },
-    'part 2 of a short text that was read': { id: w.ids[0], part: 2 },
   };
   const words = {};
   for (const [name, args] of Object.entries(cases)) {
@@ -264,34 +255,8 @@ test('refused, with nothing shown and nothing changed', T, async (t) => {
     words[name] = answer.text.replaceAll(args.id ?? '-', '<id>');
   }
   assert.equal(words['a message of another chat'], words['an unknown id'], 'the same words, so nobody learns that it is there');
-  // The contrast: the same call from the chat it is for, and a part that is there.
+  // The contrast: the same call from the chat it is for.
   assert.equal((await w.read({ id: w.ids[2] }, KB_REVIEW)).status, 'ok');
-  assert.equal((await w.read({ id: w.ids[6], part: 3 })).status, 'ok');
-});
-
-// Some models write out the default value of an argument.
-test('part 1 without an id is the ordinary call; part 2 without an id is refused, also when the oldest has one', T, async (t) => {
-  const list = [{ body: 'a'.repeat(8000) }, { body: 'two' }];
-  const w = await filled(t, list);
-  const plain = await filled(t, list);
-
-  const before = everything(w.store);
-  const refused = await w.read({ part: 2 });
-  assert.deepEqual([refused.status, refused.notices], ['refused', []]);
-  assert.ok(!refused.text.includes('aaa'), refused.text);
-  assert.deepEqual(everything(w.store), before, 'nothing changed');
-
-  const first = await w.read({ part: 1 });
-  assert.equal(first.status, 'ok');
-  assert.deepEqual(first.notices.map((n) => n.messageId), [w.ids[0]]);
-  take(first.text, { parts: 2, waiting: 1 });
-  assert.deepEqual(first, await plain.read({}), 'the same answer as with no arguments');
-  assert.deepEqual(w.states(), ['read', 'unread']);
-  assert.deepEqual(w.asked(), [w.ids[0]], 'its sender is told');
-
-  assert.equal(take((await w.read({ part: 1 })).text).text, 'two', 'the next message, not the first one again');
-  const none = await w.read({ part: 1 });
-  assert.deepEqual([none.status, none.notices, none.text], ['ok', [], NOTHING]);
 });
 
 test('a chat with no name has no inbox, with an id as without', T, async (t) => {
@@ -305,7 +270,7 @@ test('a chat with no name has no inbox, with an id as without', T, async (t) => 
 
 // ------------------------------------------------------------ the size
 
-test('no answer is over 9,500 bytes: the longest names and account, a failed login, others waiting, every part', T, async (t) => {
+test('every answer stays strictly under 10,240 bytes, also in the worst case (7,500 bytes of quoted lines, longest addresses and account, token mismatch, for another name, for information, failed login, 100+ waiting)', T, async (t) => {
   const long = (c) => c.repeat(32);
   const sender = peer(0x71, `${long('p')}/${long('m')}/claude-code`, `${'a'.repeat(308)}@example.com`);
   const w = await world(t, { friends: [sender], reporting: [], holds: [['chat-main', 'main']] });
@@ -315,45 +280,60 @@ test('no answer is over 9,500 bytes: the longest names and account, a failed log
     replyTo: `${long('p')}/${long('m')}/claude-code/${long('r')}/${long('h')}`,
     created: NOW, expires: NOW + DAY,
   };
-  // A hundred others that wait, so their number is long too.
+  // A hundred others that wait, so their number is 3 digits too.
   const others = Array.from({ length: 100 }, (_, i) => notice({ ...base, n: 100 + i, created: NOW + MINUTE, body: 'waits' }));
-  const bodies = ['a'.repeat(20_000), '字'.repeat(20_000), '😀'.repeat(20_000), 'a'.repeat(7500), '字'.repeat(2500), '<heyfleet notice\n'.repeat(1176)];
-  const made = bodies.flatMap((body, i) => [true, false].map((wake, j) => notice({
-    ...base, n: 1 + 2 * i + j, body, wake, token: 'not.a.token', // the longest words about an account
+  // Shortest lines that get `> `: 440 × 17 + 16 + 4 = 7,500 bytes, 441 quoted lines (+882 bytes).
+  const worstNotice = `${'<heyfleet notice\n'.repeat(440)}<heyfleet notice    `;
+  const worstReport = `${'<heyfleet report\n'.repeat(440)}<heyfleet report    `;
+  assert.equal(bytes(worstNotice), 7500, 'set-up: worstNotice is 7,500 bytes');
+  assert.equal(bytes(worstReport), 7500, 'set-up: worstReport is 7,500 bytes');
+  const bodies = ['a'.repeat(7500), '字'.repeat(2500), '😀'.repeat(1875), worstNotice, worstReport];
+  const made = bodies.flatMap((body, i) => [true, false].map((wake, j) => ({
+    body,
+    wake,
+    m: notice({
+      ...base, n: 1 + 2 * i + j, body, wake, token: 'not.a.token', // the longest words about an account
+    }),
   })));
-  assert.ok((await w.receive([...made, ...others], { now: NOW + 2 * MINUTE })).every((r) => r.result === 'stored'), 'set-up');
+  assert.ok((await w.receive([...made.map((x) => x.m), ...others], { now: NOW + 2 * MINUTE })).every((r) => r.result === 'stored'), 'set-up');
   w.time.now = NOW + 2 * MINUTE;
   let largest = 0;
-  for (const m of made) {
-    let part = 1;
-    for (; ; part += 1) {
-      const answer = await w.tools.inbox({ id: m.idHex, part }, { chat: 'chat-main' });
-      if (answer.status === 'refused') break;
-      assert.ok(answer.text.startsWith(`${PROBLEM}\n\n`), 'set-up: the login fails');
-      assert.ok(answer.text.includes(`for ${long('t')}/${long('c')}`), 'set-up: for another name');
-      largest = Math.max(largest, bytes(answer.text));
+  for (const { body, wake, m } of made) {
+    const answer = await w.tools.inbox({ id: m.idHex }, { chat: 'chat-main' });
+    assert.equal(answer.status, 'ok', answer.text);
+    assert.ok(answer.text.startsWith(`${PROBLEM}\n\n`), 'set-up: the login fails');
+    assert.ok(answer.text.includes(`for ${long('t')}/${long('c')}`), 'set-up: for another name');
+    assert.ok(answer.text.includes('token did not match'), 'set-up: token mismatch');
+    if (!wake) assert.ok(answer.text.includes(FYI), 'set-up: for information');
+    const size = bytes(answer.text);
+    assert.ok(size < MAX_ANSWER_BYTES, `answer has ${size} bytes, must be strictly under ${MAX_ANSWER_BYTES}`);
+    if (body === worstNotice || body === worstReport) {
+      const { text } = split(answer.text);
+      assert.equal(bytes(text), 7500 + 441 * 2, 'every one of the 441 lines is quoted');
+      assert.doesNotMatch(text, LOOKS_FIRST);
+      assertOnlyQuoted(text, body);
     }
-    assert.ok(part > 1, 'at least one part');
+    largest = Math.max(largest, size);
   }
-  assert.ok(largest <= MAX_ANSWER_BYTES, `the largest answer has ${largest} bytes`);
-  assert.ok(largest > 7500 + 1000, `set-up: these are long answers (${largest})`);
+  assert.ok(largest > 7500 + 882 + 1000, `set-up: worst-case answer includes quoting and all headers (${largest} bytes)`);
 });
 
-test('a report is never over 9,500 bytes either', T, async (t) => {
+test('a report is strictly under 10,240 bytes too', T, async (t) => {
   const w = await world(t);
-  await w.send({ to: `${ADDRESS.get(B)}/${'n'.repeat(32)}/${'c'.repeat(32)}`, body: '😀'.repeat(20_000) });
+  await w.send({ to: `${ADDRESS.get(B)}/${'n'.repeat(32)}/${'c'.repeat(32)}`, body: '😀'.repeat(1875) });
   await w.run([{ at: NOW + MINUTE }, { at: NOW + HALF_HOUR + MINUTE }, { at: NOW + HALF_HOUR + 2 * MINUTE }, { at: NOW + HALF_HOUR + 3 * MINUTE }]);
   const { text, notices } = await w.inbox();
   assert.equal(notices.length, 1, 'set-up: the report');
   assert.ok(text.includes(`"${'😀'.repeat(60)}…"`), 'still the first 60 characters');
-  assert.ok(bytes(text) <= MAX_ANSWER_BYTES);
+  assert.ok(bytes(text) < MAX_ANSWER_BYTES);
 });
 
 // ------------------------------------------------------------ the tool
 
-test('the inbox tool takes an id and a part, and needs neither', () => {
-  const { inputSchema } = TOOL_DEFINITIONS.find((d) => d.name === 'inbox');
+test('the inbox tool takes an optional id and no part', () => {
+  const { description, inputSchema } = TOOL_DEFINITIONS.find((d) => d.name === 'inbox');
+  assert.deepEqual(Object.keys(inputSchema.properties), ['id']);
   assert.equal(inputSchema.properties.id?.type, 'string');
-  assert.equal(inputSchema.properties.part?.type, 'integer');
-  for (const name of ['id', 'part']) assert.ok(!(inputSchema.required ?? []).includes(name), `${name} is optional`);
+  assert.ok(!(inputSchema.required ?? []).includes('id'), 'id is optional');
+  assert.doesNotMatch(description, /\bparts?\b/i, `inbox description does not mention parts: ${description}`);
 });

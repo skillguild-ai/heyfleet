@@ -16,8 +16,8 @@
 //   "Reading a notice" (wrapped with sender, reply-to and, when it is not the
 //   calling chat's bot, the addressee; the line of a notice for information;
 //   marked read; expiry and friendship checked again);
-//   openspec/specs/secure-messages/spec.md "Plain, short text only" (20,000 characters since
-//   2026-12-24, 500 before), "Hidden characters";
+//   openspec/specs/secure-messages/spec.md "Plain, short text only" (7,500 UTF-8 bytes since
+//   2026-12-24, 500 characters before), "Hidden characters";
 //   docs/design.md "Guard against poisoning" (the inbox wrapper) and "Mailroom:
 //   one per identity" (tools write to the outbox; send waits for the result).
 //
@@ -340,8 +340,8 @@ test('Send does not set it: send and inbox from a chat with no identity leave it
 
 const REFUSALS = [
   ...['KB', '', 'a'.repeat(33), 'kb/a', 'kb a', 'kb_a', 7, undefined].map((from) => [`from ${JSON.stringify(from)}`, { from }, 'not sent: from must be a name']),
-  ['20,001 code points (é)', { body: 'é'.repeat(20_001) }, 'not sent: too long: a text has at most 20,000 characters. Put it where both sides can open it and send the link.'],
-  ['20,001 code points (emoji, 40,002 UTF-16 units)', { body: '😀'.repeat(20_001) }, 'not sent: too long: a text has at most 20,000 characters. Put it where both sides can open it and send the link.'],
+  ['7,502 UTF-8 bytes (é)', { body: 'é'.repeat(3751) }, 'not sent: too long: 7,502 bytes, and a text has at most 7,500 (about 7,500 English letters or 2,500 Chinese characters). Put it where both sides can open it and send the link.'],
+  ['7,504 UTF-8 bytes (emoji)', { body: '😀'.repeat(1876) }, 'not sent: too long: 7,504 bytes, and a text has at most 7,500 (about 7,500 English letters or 2,500 Chinese characters). Put it where both sides can open it and send the link.'],
   ...[42, undefined, null, '', '​​', '\u0000\u0007', { text: 'x' }].map((body) => [`body ${JSON.stringify(body)}`, { body }, 'not sent: body must be text']),
   ...[0, -1, 604801, 1.5, '60', Number.NaN].map((lifetime) => [`lifetime ${JSON.stringify(lifetime)}`, { lifetime }, 'not sent: lifetime must be 1 to 604800 seconds']),
 ];
@@ -599,19 +599,19 @@ test('send with lifetime 1 and 604800 sets expires to created plus that many sec
   assert.deepEqual(rows.map((r) => r.payload.expires - r.payload.created), [1000, 604800 * 1000]);
 });
 
-test('send: exactly 20,000 code points is queued; cleaning comes before counting', T, async (t) => {
+test('send: exactly 7,500 UTF-8 bytes is queued; cleaning comes before counting', T, async (t) => {
   const ctx = home(t);
   befriendOn(ctx.store, A, B);
   holder(ctx);
-  const full = '😀'.repeat(20_000);
+  const full = '😀'.repeat(1875);
   const a = await ctx.tools.send(sendArgs({ body: full }), { chat: null });
   assert.equal(a.status, 'published');
-  const hidden = 'x'.repeat(20_000) + '​‌‍⁠﻿\u{E0041}';
+  const hidden = 'x'.repeat(7500) + '​‌‍⁠﻿\u{E0041}';
   const b = await ctx.tools.send(sendArgs({ body: hidden }), { chat: null });
-  assert.equal(b.status, 'published', '20,000 after cleaning is not too long');
+  assert.equal(b.status, 'published', '7,500 bytes after cleaning is not too long');
   const rows = noticeRows(ctx.store);
   assert.equal(rows[0].payload.body, full);
-  assert.equal(rows[1].payload.body, 'x'.repeat(20_000));
+  assert.equal(rows[1].payload.body, 'x'.repeat(7500));
 });
 
 test('send removes zero-width, direction, variation-selector and tag characters from the queued body', T, async (t) => {
@@ -1356,7 +1356,7 @@ test('no tool output in this file contains a private seed of the identity, in he
   await ctx.tools.send(sendArgs(), { chat: null });
   await ctx.tools.send(sendArgs({ reply_to: undefined }), { chat: null });
   await ctx.tools.send(sendArgs({ reply_to: 'a/b' }), { chat: C1 });
-  await ctx.tools.send(sendArgs({ body: 'x'.repeat(20_001) }), { chat: C1 });
+  await ctx.tools.send(sendArgs({ body: 'x'.repeat(7501) }), { chat: C1 });
   await ctx.tools.send({ retry: 'nope' }, { chat: C1 });
   await ctx.tools.inbox({}, { chat: C1 });
   await ctx.tools.inbox({ bot: 'BAD' }, { chat: null });

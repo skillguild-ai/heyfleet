@@ -186,16 +186,16 @@ export function markRead(store, messageIds, { now = Date.now() } = {}) {
 // The oldest unread notice, or the one with this id, and the ids of those still
 // unread after it. Read and marked in one transaction (BEGIN IMMEDIATE), so two
 // chats reading at once never both get the same notice, and the routing is the
-// one at the time of the read. A long text counts as read with its first part.
-// null, with nothing read, for a chat with no identity.
-export function readInbox(store, { chat, fallback, now, clock = Date.now, id, part = 1 } = {}) {
+// one at the time of the read. null, with nothing read, for a chat with no
+// identity.
+export function readInbox(store, { chat, fallback, now, clock = Date.now, id } = {}) {
   needText(chat, 'chat');
   return inTransaction(store, () => {
     if (!chatIdentity(store, chat)) return null;
     now ??= clock();
     const at = { chat, fallback: currentFallback(fallback), now };
     const notice = id === undefined ? (current(store, at)[0] ?? null) : byId(store, { ...at, id });
-    if (notice && part === 1) markRead(store, [notice.messageId], { now });
+    if (notice) markRead(store, [notice.messageId], { now });
     return { notice, left: current(store, at).map((other) => other.messageId) };
   });
 }
