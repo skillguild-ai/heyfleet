@@ -221,6 +221,28 @@ An unknown id, a malformed one, the id of another chat's message, of one that ex
 
 Step 1 changes only the lines of the README that would be wrong after it (the limit of a text, the two refusals, that the agent reads one notice at a time) and of `PRIVACY.md` (a card says whether it takes long texts). The tool descriptions name the limit and say that each call of `inbox` gives one message; the answer itself says how many more wait and to call `inbox` again. The skills keep their text until step 5 rewrites them, also the line that a text has at most 500 characters and the line that tells the chat to read on. Why: main must stay releasable after each step, and the tests of the shared skill rules hold the skills' text and size until step 5 changes them together. Drawback: until step 5 a skill names a limit that is too low, so an agent may put a long text into a file where it could have sent it. What else was possible: changing the skills now (step 5 rewrites the same lines, and the rule tests change twice); leaving the README to step 12 (a release in between would show a wrong error text).
 
+### 36. A friendship recorded anew starts as `ask`, besides the check against `removed_at` (AI, 2026-12-25)
+
+When a peer that was not a friend becomes one, by a hello or an acceptance or by connecting the apps, its `jobs` and `jobs_since` are cleared in the same write; a removal by this version clears them too. The check of decision 15 against `removed_at` stays for a removal by an older program.
+
+- Why: it closes the gap that decision 15 names (a clock set back between a setting and a removal by an older version) whenever this version records the new friendship, and the columns then say what holds.
+- Drawback: the gap stays when an older program both removes and adds the friend again.
+- What else was possible: only the check against `removed_at` (leaves the gap each time).
+
+### 37. The action `connect` and its lines (AI, 2026-12-25)
+
+The `friends` tool runs the same code as `heyfleet connect` (`connect` in `core/connect.js`), in the home folder that its tool server was started with, and answers with the same counts and the same lines of each pair; its first line starts with "apps on this computer:" instead of "heyfleet connect:". When a pair failed or an identity could not be read, where the command exits 1, the tool answers as an error. The lines that connect prints itself say "connect the apps again" where they said "run heyfleet connect", because the agent reads them too. Setup's lines say "your agent can connect them when you ask it to". `heyfleet rotate` adds one line that the agent can connect the apps on this computer again, so that no confirm is needed for them: this is the recovery after a key change on one computer. The connect item of the five skills says the same already in this step, because the tool now offers the action; the other skill rules come with step 5.
+
+- Drawback: the command's own lines no longer name the command; whoever types it knows it already.
+- What else was possible: a line for the tool and another for the command (two texts that drift apart).
+
+### 38. The answer and the list of `jobs` (AI, 2026-12-25)
+
+`friends` `jobs` answers "Jobs from <address> now start at once." with the line of decision 26 on a second line ("Start at once means that every job from any chat of that app starts at once, without a question. This can be changed back in the panel at any time."; `AT_ONCE_LINE` in `core/tools.js`, for the choice and the panel to reuse), or "Jobs from <address> now wait for your user each time." `friends` `list` adds "jobs: ask" or "jobs: at-once" to each friend. Each change writes a row in `audit` with the kind `jobs`, the friend as `from` and the new value as `outcome`; setting the value that holds already writes none and is no error.
+
+- Drawback: the audit row says `in` for a change made on this side, because the log knows only `in` and `out`.
+- What else was possible: a new direction in the log (a change of its table for one row kind).
+
 ## Wire format v1 additions
 
 Decided by AI, 2026-12-25, for the test author of step 2 and the developer alike; `docs/design.md` takes it over in step 12. Everything not named here stays as the table "Wire format v1" in `docs/design.md` says, byte for byte.

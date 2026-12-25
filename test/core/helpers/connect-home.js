@@ -261,8 +261,10 @@ export function connectHome(t) {
     });
 
   // The four real tools of h; a kick drains the outbox (as a mailroom would),
-  // unless mailroom is false.
-  function tools(h, { lease, mailroom = true, hooks } = {}) {
+  // unless mailroom is false. They get the home folder, as the tool servers
+  // give it, so that friends connect finds the apps of this computer
+  // (2026-12-25); home: null leaves it out.
+  function tools(h, { lease, mailroom = true, hooks, home = w.home } = {}) {
     const own = me(h);
     const store = openOf(h);
     const failures = [];
@@ -276,6 +278,7 @@ export function connectHome(t) {
       pollMs: 5,
       clock: now,
       fallback: 'main',
+      ...(home === null ? {} : { home }),
       kick: () => {
         if (mailroom) drain(h, { lease, hooks }).catch((error) => failures.push(error));
       },

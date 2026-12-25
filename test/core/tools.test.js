@@ -1122,7 +1122,8 @@ test('friends list: friends and added peers with their cards, adds waiting for a
     { address: null, code: codeOf(E), state: 'waiting-for-card', account: null },
   ].sort((x, y) => (x.code < y.code ? -1 : 1));
   const expected = [
-    { address: 'owner/mac-b/codex', code: codeOf(B), state: 'friend', account: ACCOUNT_B },
+    // A friend also says whether its jobs ask first or start at once (2026-12-25); new friends ask.
+    { address: 'owner/mac-b/codex', code: codeOf(B), state: 'friend', account: ACCOUNT_B, jobs: 'ask' },
     { address: 'owner/mac-c/orca', code: codeOf(C), state: 'added', account: ACCOUNT_C },
     ...nulls,
   ];
@@ -1134,7 +1135,7 @@ test('friends list: friends and added peers with their cards, adds waiting for a
     expected
       .map(
         (f) =>
-          `${f.address ?? '(no card yet)'} — ${f.state === 'added' ? 'added (waiting for their confirmed answer)' : f.state} — ${f.code}${f.account ? ` — account ${f.account}` : ''}`,
+          `${f.address ?? '(no card yet)'} — ${f.state === 'added' ? 'added (waiting for their confirmed answer)' : f.state} — ${f.code}${f.account ? ` — account ${f.account}` : ''}${f.jobs ? ` — jobs: ${f.jobs}` : ''}`,
       )
       .join('\n'),
   );
@@ -1280,7 +1281,7 @@ test('friends with another action is refused', T, async (t) => {
   for (const action of ['rotate', 'LIST', '', 3]) {
     const out = await ctx.tools.friends({ action, code: codeOf(C) });
     assert.equal(out.status, 'refused');
-    assert.equal(out.text, 'action must be list, add, remove or confirm');
+    assert.equal(out.text, 'action must be list, add, remove, confirm, jobs or connect');
   }
 });
 

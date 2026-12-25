@@ -74,7 +74,9 @@ const listLine = (entry) => {
   const stateLabel = entry.state === 'added' ? 'added (waiting for their confirmed answer)' : entry.state;
   const acct = entry.account ? ` — account ${entry.account}` : '';
   const dup = entry.duplicateAddress ? ' — same address as another friend' : '';
-  return `${entry.address ?? '(no card yet)'} — ${stateLabel} — ${entry.code}${acct}${dup}`;
+  // A friend shows its jobs setting right after the account (2026-12-25); none is set in this file, so each is ask.
+  const jobs = entry.state === 'friend' ? ' — jobs: ask' : '';
+  return `${entry.address ?? '(no card yet)'} — ${stateLabel} — ${entry.code}${acct}${jobs}${dup}`;
 };
 
 function home(t, { acquire = false, clock = () => NOW, ...over } = {}) {

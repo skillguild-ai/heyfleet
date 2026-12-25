@@ -10,7 +10,7 @@ import { parseArgs } from 'node:util';
 import { HARNESSES, setup, doctor } from './setup.js';
 import { MESSAGES_TOPIC, DIRECTORY_TOPIC } from './pubsub.js';
 import { rotate } from './rotate.js';
-import { connect, pairsToConnect } from './connect.js';
+import { connect, connectReport, pairsToConnect } from './connect.js';
 
 const USAGE = `usage:
   heyfleet setup --harness <${HARNESSES.join('|')}>
@@ -183,12 +183,16 @@ async function runSetup(values, options, { stdin, stdout, stderr, say }) {
   return 0;
 }
 
+// The lines after setup name the agent, never a command for the user to type
+// (spec identity-and-friends "Connect every identity on one machine", 2026-12-25).
+const AGENT_CONNECTS = 'your agent can connect them when you ask it to';
+
 // Setup is done here: whatever happens to connect does not change its result.
 async function offerConnect(options, { ask, say, stderr }) {
   try {
     if (pairsToConnect(options) === 0) return;
     if (!ask) {
-      say('your agent apps on this computer are not all connected: run heyfleet connect');
+      say(`your agent apps on this computer are not all connected: ${AGENT_CONNECTS}`);
       return;
     }
     let answer = null;
@@ -198,23 +202,20 @@ async function offerConnect(options, { ask, say, stderr }) {
       // Not an answer, so not a yes.
     }
     if (typeof answer === 'string' && ['', 'y', 'yes'].includes(answer.trim().toLowerCase())) runConnect(options, say, stderr);
-    else say('not connected: run heyfleet connect to do it later');
+    else say(`not connected: ${AGENT_CONNECTS}`);
   } catch {
     // Fixed words: an error of a store can quote what is in it.
-    stderr.write('heyfleet connect failed: run heyfleet connect again\n');
+    stderr.write('connecting the apps failed: your agent can try again when you ask it to\n');
   }
 }
 
 function runConnect(options, say, stderr) {
   const { ok, pairs, left } = connect(options);
-  const count = (outcome) => pairs.filter((p) => p.outcome === outcome).length;
-  say(
-    `heyfleet connect: ${count('connected')} connected, ${count('updated')} updated, ` +
-      `${count('already-friends')} already friends, ${count('skipped')} skipped, ${count('failed')} failed, ${left.length} left out`,
-  );
-  for (const { outcome, reason, text } of [...pairs, ...left]) {
-    if (outcome === 'failed' || reason === 'unreadable') stderr.write(`problem: ${text}\n`);
-    else if (text) say(text);
+  const { counts, lines } = connectReport({ pairs, left });
+  say(`heyfleet connect: ${counts}`);
+  for (const { text, problem } of lines) {
+    if (problem) stderr.write(`problem: ${text}\n`);
+    else say(text);
   }
   return ok ? 0 : 1;
 }
@@ -259,6 +260,7 @@ async function runRotate(values, options, say, stderr) {
   say(`previous friend code: ${r.previousCode}`);
   say(`new friend code: ${r.code}`);
   say("confirm the new friend code on each friend's side");
+  say('for the apps on this computer, your agent can connect them again when you ask it to; then no confirm is needed for them');
   return 0;
 }
 

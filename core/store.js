@@ -25,7 +25,9 @@ CREATE TABLE IF NOT EXISTS friends (
   owner_added_at INTEGER,
   removed_at INTEGER,
   outstanding_request TEXT,
-  reports_reading INTEGER NOT NULL DEFAULT 0
+  reports_reading INTEGER NOT NULL DEFAULT 0,
+  jobs TEXT,
+  jobs_since INTEGER
 );
 CREATE TABLE IF NOT EXISTS cards (
   id TEXT PRIMARY KEY,
@@ -177,6 +179,10 @@ const ADDED_COLUMNS = {
   friends: [
     ['address', 'TEXT'],
     ['reports_reading', 'INTEGER NOT NULL DEFAULT 0'],
+    // Whether this friend's jobs ask the user first or start at once, and since
+    // when (core/friends.js, friendJobs). NULL: ask.
+    ['jobs', 'TEXT'],
+    ['jobs_since', 'INTEGER'],
   ],
   // What the card says its side takes, after the message id of that card
   // (core/directory.js storeCard, 2026-12-25).

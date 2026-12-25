@@ -260,7 +260,7 @@ test('Claude Code to the Codex app: a notice to a bound bot, one for information
     await A.client.text('friends', { action: 'add', code: b.code });
     await waitFor(() => keptHellos(checkB, a.identity.id).length === 1, { timeoutMs: 30_000, what: "A's hello kept on B" });
     await B.client.text('friends', { action: 'add', code: a.code });
-    const friendLine = `${b.address} — friend — ${b.code} — account ${b.account}`;
+    const friendLine = `${b.address} — friend — ${b.code} — account ${b.account} — jobs: ask`;
     await waitFor(async () => (await A.client.text('friends', { action: 'list' })) === friendLine, {
       timeoutMs: 30_000, intervalMs: 100, what: 'A to list B as a friend',
     });

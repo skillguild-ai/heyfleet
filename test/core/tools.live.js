@@ -332,8 +332,8 @@ test('a Claude Code identity and a Codex identity on this Mac exchange a notice 
       `B's add: ${addA}`,
     );
 
-    const lineB = `${b.address} — friend — ${b.code} — account ${ROBOT}`;
-    const lineA = `${a.address} — friend — ${a.code} — account ${ROBOT}`;
+    const lineB = `${b.address} — friend — ${b.code} — account ${ROBOT} — jobs: ask`;
+    const lineA = `${a.address} — friend — ${a.code} — account ${ROBOT} — jobs: ask`;
     let listA;
     let listB;
     await waitFor(

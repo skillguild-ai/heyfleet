@@ -1,5 +1,6 @@
-// `heyfleet connect` (spec identity-and-friends "Connect every
-// identity on one machine"; docs/design.md "Friend states"): every two identities
+// `heyfleet connect`, and the action connect of the tool friends (spec
+// identity-and-friends "Connect every identity on one machine" and "The agent
+// connects the apps on one computer"; docs/design.md "Friend states"): every two identities
 // set up in one home folder become friends, each side holding the other's
 // current code, keys and address, read from the other's own files.
 //
@@ -24,7 +25,9 @@ import { connectFriend, connectOutcome, rotationPending } from './friends.js';
 import { openStore } from './store.js';
 
 const TRIES = 3;
-const AGAIN = 'heyfleet connect';
+// Both the command and the agent's tool print these lines, so they name no
+// command for the user to type (2026-12-25).
+const AGAIN = 'connect the apps again';
 
 const writes = ({ outcome }) => outcome === 'connected' || outcome === 'updated';
 
@@ -121,7 +124,7 @@ const WHY = {
   removed: (mine, peer) =>
     `${mine.harness} removed ${peer.harness}; adding ${peer.harness}'s friend code in ${mine.harness} connects them again`,
   'address-taken': (mine, peer, { code }) =>
-    `${mine.harness} has another friend at the address of ${peer.harness}; remove friend code ${code} in ${mine.harness}, then run ${AGAIN}`,
+    `${mine.harness} has another friend at the address of ${peer.harness}; remove friend code ${code} in ${mine.harness}, then ${AGAIN}`,
 };
 
 // What a side says that stops the pair, or null.
@@ -184,7 +187,7 @@ function connectPair(names, home, now) {
     const found = look(names, home, now());
     if (found.outcome === 'already-friends') return done ?? found;
     if (found.outcome !== 'moved' && !writes(found)) return found;
-    if (tries === TRIES) return { outcome: 'failed', why: `they kept changing; run ${AGAIN} again` };
+    if (tries === TRIES) return { outcome: 'failed', why: `they kept changing; ${AGAIN}` };
     if (found.outcome === 'moved') continue;
     const stop = writePair(found.sides, home, now);
     if (stop) return stop;
@@ -207,11 +210,24 @@ export function connect({ home, now = Date.now } = {}) {
     try {
       return report(names, connectPair(names, home, now));
     } catch {
-      return report(names, { outcome: 'failed', why: `a store could not be read or written; run ${AGAIN} again` });
+      return report(names, { outcome: 'failed', why: `a store could not be read or written; ${AGAIN}` });
     }
   });
   const ok = done.every((p) => p.outcome !== 'failed') && left.every((l) => l.reason !== 'unreadable');
   return { ok, pairs: done, left };
+}
+
+// The counts of a run, as one line, and the line of each pair or identity that
+// has something to say, failures marked: the same for the command and the tool.
+export function connectReport({ pairs, left }) {
+  const count = (outcome) => pairs.filter((p) => p.outcome === outcome).length;
+  const counts =
+    `${count('connected')} connected, ${count('updated')} updated, ${count('already-friends')} already friends, ` +
+    `${count('skipped')} skipped, ${count('failed')} failed, ${left.length} left out`;
+  const lines = [...pairs, ...left]
+    .filter(({ text }) => text)
+    .map(({ outcome, reason, text }) => ({ text, problem: outcome === 'failed' || reason === 'unreadable' }));
+  return { counts, lines };
 }
 
 // How many pairs connect would connect or update now. Only reads; a pair that
