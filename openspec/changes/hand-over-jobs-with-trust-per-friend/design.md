@@ -193,7 +193,15 @@ What counts is what a message really asks. A plain question or a notice for info
 - Drawback: the agent judges whether a message hands work over, which Heyfleet cannot check. Work sent without `job` costs one more round when its sender is `ask`. The closing line names the sender's setting at the time of the answer, because nothing is recorded for such a message. The worst-case answer gets a longer closing line (step 5.6 measures it).
 - Dropped: the user's yes in words for such a message (one way for jobs is enough), and recording a start for it.
 
-### 30. A friendship recorded anew starts as `ask`, besides the check against `removed_at` (AI, 2026-12-25)
+### 30. Who added this side is read from the kept hellos, with the time each came (AI, 2026-12-25)
+
+`friends` `list` reads the entries of "added you, not added by you yet" straight from the kept hellos in `pending`; it writes nothing and makes no new table. Each kept hello now holds the time this side kept it (`received` in its data), because the hello's own creation time is the sender's clock; a hello kept by an older version has no such time and shows its creation time. An entry is left out when it ran out (also before the mailroom deleted it), when its code is listed above it (added, also while the add waits for the mailroom), and when it names a code of ours from before a key change, because adding it could not make the two friends. The answer of the tool has the entries also as `addedYou`, each with `address`, `account`, `received` and `code`; address and account come only from a card with exactly that code. The entries are sorted as the peers are: by address, those with no card last, then by code.
+
+- Why: the hellos are kept already, with their lifetime of seven days at most; reading them adds no state, and nothing has to be deleted on its own.
+- Drawback: a hello that waited for its card is kept, and so timed, when the card came, not when it first arrived. A hello for our old code stays stored, unseen, until it runs out.
+- What else was possible: a table of its own for these entries (more to keep in step and delete); showing the creation time (the other side's clock); listing hellos for an old code of ours too (one press would then do nothing).
+
+### 31. A friendship recorded anew starts as `ask`, besides the check against `removed_at` (AI, 2026-12-25)
 
 When a peer that was not a friend becomes one, by a hello or an acceptance or by connecting the apps, its `jobs` and `jobs_since` are cleared in the same write; a removal by this version clears them too. The check of decision 15 against `removed_at` stays for a removal by an older program.
 
@@ -201,14 +209,14 @@ When a peer that was not a friend becomes one, by a hello or an acceptance or by
 - Drawback: the gap stays when an older program both removes and adds the friend again.
 - What else was possible: only the check against `removed_at` (leaves the gap each time).
 
-### 31. The action `connect` and its lines (AI, 2026-12-25)
+### 32. The action `connect` and its lines (AI, 2026-12-25)
 
 The `friends` tool runs the same code as `heyfleet connect` (`connect` in `core/connect.js`), in the home folder that its tool server was started with, and answers with the same counts and the same lines of each pair; its first line starts with "apps on this computer:" instead of "heyfleet connect:". The lines that connect prints itself say "connect the apps again" where they said "run heyfleet connect", because the agent reads them too. Setup's lines say "your agent can connect them when you ask it to". `heyfleet rotate` adds one line that the agent can connect the apps on this computer again, so that no confirm is needed for them: this is the recovery after a key change on one computer. The connect item of the five skills says the same already in this step, because the tool now offers the action; the other skill rules come with step 5.
 
 - Drawback: the command's own lines no longer name the command; whoever types it knows it already.
 - What else was possible: a line for the tool and another for the command (two texts that drift apart).
 
-### 32. The answer and the list of `jobs` (AI, 2026-12-25)
+### 33. The answer and the list of `jobs` (AI, 2026-12-25)
 
 `friends` `jobs` answers "Jobs from <address> now start at once." with the line of decision 26 on a second line ("Start at once means that every job from any chat of that app starts at once, without a question. This can be changed back in the panel at any time."; `AT_ONCE_LINE` in `core/tools.js`, for the choice and the panel to reuse), or "Jobs from <address> now wait for your user each time." `friends` `list` adds "jobs: ask" or "jobs: at-once" to each friend. Each change writes a row in `audit` with the kind `jobs`, the friend as `from` and the new value as `outcome`; setting the value that holds already writes none and is no error.
 
