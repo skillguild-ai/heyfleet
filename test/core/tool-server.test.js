@@ -67,7 +67,7 @@ const TOKENS = {
     throw new Error('the tool server gets no access token from the test');
   },
 };
-const NAMES = ['friends', 'inbox', 'send', 'whoami'];
+const NAMES = ['friends', 'inbox', 'log', 'send', 'whoami'];
 
 function within(promise, ms, what) {
   let timer;

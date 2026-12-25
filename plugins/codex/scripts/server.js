@@ -3,7 +3,7 @@
 // `./scripts/run-node.sh ./scripts/server.js` from the plugin folder.
 //
 // On only in the Codex app (gate.js toolServerOn). On: core's tool server for
-// the `codex` identity, which gives the four tools and runs the mailroom under
+// the `codex` identity, which gives the tools and runs the mailroom under
 // the lease (the app keeps this process up between turns).
 // While this process's mailroom holds the lease, the waker wakes the chat the
 // routing picks (a chat that holds an identity) when a notice for it

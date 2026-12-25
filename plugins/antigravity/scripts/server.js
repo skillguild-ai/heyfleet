@@ -22,7 +22,7 @@ import path from 'node:path';
 import { setTimeout as delay } from 'node:timers/promises';
 import { toolServerOn, parentExecutable as executableOf } from './gate.js';
 import { HARNESS, antigravityDir, fallbackOf } from './config.js';
-import { TOOL_DEFINITIONS, ERROR_STATUSES, STORE_FILE, notSetUpText, packageVersion, readSetupConfig, chatsLog, chatsLogReader } from '../core/tool-server.js';
+import { TOOL_DEFINITIONS, ERROR_STATUSES, NO_CALLER, STORE_FILE, notSetUpText, packageVersion, readSetupConfig, chatsLog, chatsLogReader } from '../core/tool-server.js';
 import { identityReader } from '../core/identity.js';
 import { openStore } from '../core/store.js';
 import { Lease, DEFAULT_TAKEOVER_MS, DEFAULT_RENEW_MS } from '../core/lease.js';
@@ -195,7 +195,7 @@ export async function startAntigravityToolServer({
     call: async (rawInput) => {
       if (!tools) return { text: notSetUp, isError: true };
       const { chat_ticket: ticket, ...args } = rawInput && typeof rawInput === 'object' ? rawInput : {};
-      const chat = redeemTicket(store, ticket);
+      const chat = NO_CALLER.has(definition.name) ? undefined : redeemTicket(store, ticket);
       kickedRequestId = null;
       const callPromise = tools[definition.name](args, { chat });
       // core/tools.js calls kick(requestId) synchronously before its first await.

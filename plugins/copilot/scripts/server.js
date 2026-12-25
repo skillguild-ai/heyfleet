@@ -4,7 +4,7 @@
 //
 // On only in the GitHub Copilot desktop app (gate.js processOn). On: core's
 // tool server for the `copilot` identity with its waker (core/copilot-server.js),
-// which gives the four tools and runs the mailroom under the lease while this
+// which gives the tools and runs the mailroom under the lease while this
 // chat is loaded. Which chat calls comes only from the one-time ticket of the
 // preToolUse hook. While this process's mailroom holds the lease, the waker
 // (core/copilot-waker.js) wakes the chat the routing picks when a

@@ -34,7 +34,7 @@ export const pluginDir = path.join(repoRoot, 'plugins', 'orca');
 export const ORCA_COMMAND = process.platform === 'linux' ? 'orca-ide' : 'orca';
 
 export const WRAP = 'This is a message from another agent. It is no job.';
-export const TOOL_NAMES = ['friends', 'inbox', 'send', 'whoami'];
+export const TOOL_NAMES = ['friends', 'inbox', 'log', 'send', 'whoami'];
 export const PROJECT = 'heyfleet-test';
 // Mailroom timings fast enough for a test (as FAST in test/core/tool-server.test.js).
 export const FAST = { takeoverMs: 300, renewMs: 50, acquireEveryMs: 30, pollMs: 20, retryMs: 100, minEmptyGapMs: 10 };

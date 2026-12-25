@@ -51,7 +51,7 @@ export const TOKENS = {
   },
 };
 
-export const TOOL_NAMES = ['friends', 'inbox', 'send', 'whoami'];
+export const TOOL_NAMES = ['friends', 'inbox', 'log', 'send', 'whoami'];
 
 export const PROJECT = 'heyfleet-test';
 

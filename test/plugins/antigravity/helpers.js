@@ -51,7 +51,7 @@ export const CLI_TRANSCRIPT = '/Users/someone/.gemini/antigravity-cli/brain/conv
 export const IDE_TRANSCRIPT = '/Users/someone/.gemini/antigravity-ide/brain/conv-1/.system_generated/logs/transcript.jsonl';
 
 export const FULL_SERVER = 'heyfleet_heyfleet';
-export const TOOL_NAMES = ['friends', 'inbox', 'send', 'whoami'];
+export const TOOL_NAMES = ['friends', 'inbox', 'log', 'send', 'whoami'];
 export const PROJECT = 'heyfleet-test';
 
 // Mailroom timings fast enough for deterministic tests.

@@ -31,7 +31,7 @@ async function boundHere(t, session, bot = 'kq') {
   return { ctx, db, env: childEnv(ctx.home, ON_ENV) };
 }
 
-test('scripts/server.js on, not set up: four tools, each call says to run setup, exits 0 when stdin ends, nothing created', T, async (t) => {
+test('scripts/server.js on, not set up: five tools, each call says to run setup, exits 0 when stdin ends, nothing created', T, async (t) => {
   const bare = emptyHome(t, 'issue15-bin-');
   const child = runBin(t, 'server', { env: childEnv(bare.home, ON_ENV) });
   const client = mcpClient(child.proc.stdin, child.proc.stdout, { timeoutMs: 5000 });
@@ -39,7 +39,7 @@ test('scripts/server.js on, not set up: four tools, each call says to run setup,
     const init = await client.initialize();
     assert.equal(init.result.serverInfo.name, 'heyfleet');
     const tools = (await client.request('tools/list')).result.tools;
-    assert.deepEqual(tools.map((x) => x.name).sort(), ['friends', 'inbox', 'send', 'whoami']);
+    assert.deepEqual(tools.map((x) => x.name).sort(), ['friends', 'inbox', 'log', 'send', 'whoami']);
     const result = await client.call('whoami', { bot: 'kq' });
     assert.deepEqual(result, { content: [{ type: 'text', text: notSetUp('claude-code') }], isError: true });
   } catch (error) {
