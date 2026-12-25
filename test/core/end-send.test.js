@@ -17,7 +17,7 @@ import { removeFriend } from '../../core/friends.js';
 import { messageIdFor } from '../../core/publisher.js';
 import { TOOL_DEFINITIONS } from '../../core/tool-server.js';
 import { A, B, C, NOW, SECOND, MINUTE, HOUR, DAY, WEEK, ADDRESS, REPLY_TO, HEX32, hex, notice, mid } from './helpers/messages.js';
-import { idText } from './helpers/peers.js';
+import { befriendOn, idText } from './helpers/peers.js';
 import { KQ_HOME, KQ_REVIEW, world, NO_CLEAR_ANSWER } from './helpers/read-report.js';
 import {
   jobFrom, queueJob, jobsCard, opened, messageRow, outboxOf, outboxCount, snapshot,
@@ -411,4 +411,54 @@ test('the job\'s sender is no longer a friend: only the own record has the end, 
   assert.match(out.text, /record here/i);
   assert.equal(outboxCount(w.store), count, 'nothing queued');
   assert.deepEqual(pick(messageRow(w.store, id), ['ended', 'ended_at', 'result']), { ended: 'done', ended_at: NOW + 2 * MINUTE, result: 'did it anyway' });
+});
+
+// ------------------------------------------------------------ only a job that was given to the chat
+
+// An end is for a job after it was given to the chat (2026-12-25, review of the
+// first build). A job that expired unread, or that was unread when its sender
+// was removed, was never given to any chat: it is refused as an unknown id.
+
+test('a job that expired unread is refused as an unknown id, with nothing recorded and nothing queued', T, async (t) => {
+  const w = await receiver(t);
+  const id = await arrived(w); // created NOW - 1 s, expires a day later
+  w.time.now = NOW + DAY;
+  await refusedWith(w, { ends: id, outcome: 'done', body: 'too late' }, NO_JOB_HERE);
+  for (const outcome of ['refused', 'failed']) {
+    await refusedWith(w, { ends: id, outcome }, NO_JOB_HERE);
+  }
+  assert.deepEqual(pick(messageRow(w.store, id), ['state', 'read_at', 'ended', 'ended_at', 'result', 'start']), {
+    state: 'unread', read_at: null, ended: null, ended_at: null, result: null, start: null,
+  });
+  assert.deepEqual([outboxOf(w.store, 'read'), outboxOf(w.store, 'end'), outboxOf(w.store, 'notice')], [[], [], []]);
+});
+
+test('a job that was unread when its sender was removed is refused as an unknown id, also after the friend is added again', T, async (t) => {
+  const w = await receiver(t);
+  const id = await arrived(w);
+  removeFriend(w.store, { peerId: B.id, now: NOW + MINUTE });
+  w.time.now = NOW + 2 * MINUTE;
+  const record = pick(messageRow(w.store, id), ['state', 'read_at', 'ended', 'ended_at', 'result', 'start']);
+  assert.equal(record.read_at, null, 'set-up: never read');
+  await refusedWith(w, { ends: id, outcome: 'done', body: 'did it anyway' }, NO_JOB_HERE);
+  befriendOn(w.store, A, B, { now: NOW + 3 * MINUTE, card: false });
+  jobsCard(w.store, B, { now: NOW + 3 * MINUTE });
+  w.time.now = NOW + 4 * MINUTE;
+  await refusedWith(w, { ends: id, outcome: 'failed' }, NO_JOB_HERE);
+  assert.deepEqual(pick(messageRow(w.store, id), Object.keys(record)), record, 'the record as the removal left it');
+  assert.deepEqual([outboxOf(w.store, 'end'), outboxOf(w.store, 'notice')], [[], []]);
+});
+
+test('a job that was read and then passed its lifetime is still ended, and its end goes to the sender', T, async (t) => {
+  const w = await receiver(t);
+  const id = await arrived(w);
+  assert.equal((await w.inbox()).notices[0]?.messageId, id, 'set-up: read in kq/home');
+  w.time.now = NOW + 3 * DAY;
+  const out = await w.end({ ends: id, outcome: 'failed', body: 'could not finish in time' });
+  assert.equal(out.status, 'ended', out.text);
+  assert.ok(out.text.startsWith(ENDED(id, 'failed')), out.text);
+  assert.deepEqual(pick(messageRow(w.store, id), ['read_at', 'ended', 'ended_at', 'result']), {
+    read_at: NOW, ended: 'failed', ended_at: NOW + 3 * DAY, result: 'could not finish in time',
+  });
+  assert.equal(outboxOf(w.store, 'end').length, 1);
 });
