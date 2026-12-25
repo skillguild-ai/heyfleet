@@ -36,8 +36,8 @@ Reuses: the `friends` actions `jobs` and `connect` of the unfinished branch of 2
 
 Reuses: the hellos kept since 0.4 and their deletion when they run out.
 
-- [ ] 4.1 Tests: "Those who added you are listed", "Friend code", the scenario "A kept hello is listed and reaches no chat"
-- [ ] 4.2 The entries under "added you, not added by you yet" in `friends` `list`, and an add with the code of such an entry
+- [x] 4.1 Tests: "Those who added you are listed", "Friend code", the scenario "A kept hello is listed and reaches no chat"
+- [x] 4.2 The entries under "added you, not added by you yet" in `friends` `list`, and an add with the code of such an entry
 
 ## 5. Jobs, told to the agents
 

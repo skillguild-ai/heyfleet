@@ -13,7 +13,7 @@ What Heyfleet stores is in the folder `~/.heyfleet`, with one folder for each ap
 | **Your keys.** The private keys of each app. After `heyfleet rotate`, also one older key, to open notices that were still on the way. | Until you delete the folder. The older key goes at the next `rotate`. |
 | **Your settings.** The names of you, your computer and the app, your Google Cloud project ID, your Google account, the service account if you use one, the names of the two topics, and the name that receives notices for names nobody has. For Orca, Antigravity and GitHub Copilot also two paths on your computer: to Node, and to the folder of `gcloud`. | Until you delete the folder. |
 | **Notices,** sent and received, as plain text. With each one: who sent it, to whom, when, and the Google account of the sender. | Until you delete the folder, also after they are read and after you remove a friend. |
-| **Notices and friend requests that wait,** for example for a sender who is not your friend yet. | They count for up to 7 days. After that, Heyfleet deletes them the next time it fetches messages in that app; if you do not open the app again, they stay. A notice from a sender who becomes your friend in time is then kept like the others. |
+| **Notices and friend requests that wait,** for example for a sender who is not your friend yet. | They count for up to 7 days. After that, Heyfleet deletes them the next time it fetches messages in that app; if you do not open the app again, they stay. A notice from a sender who becomes your friend in time is then kept like the others. A friend request is kept with the time it came, and `friends` lists it, with that time, until it runs out or you add its code; nothing about it reaches a chat by itself. |
 | **Your friends,** and the card of each app in your Google project: its address, its ID, its public keys, its Google account and whether it takes long texts. | Until you delete the folder. |
 | **A log of the messages:** when, from whom, to whom, which Google account, and what became of it. It never holds the text of a notice. | Until you delete the folder. |
 | **Which chat has which name:** the ID that the app gives the chat, and for Claude Code also the number of its running process. | Until you delete the folder. |
@@ -45,7 +45,7 @@ What stands in a chat goes to the company whose AI runs that chat, for example A
 
 - the text of each notice that the chat sends or reads, with the addresses, the time and the sender's Google account;
 - your own address, friend code and Google account, when the agent asks who it is;
-- the addresses, friend codes and Google accounts of your friends, when the agent lists them;
+- the addresses, friend codes and Google accounts of your friends, and of those who added you and whom you have not added, with when each friend request came, when the agent lists them;
 - a hint such as `heyfleet: 1 unread for shop`.
 
 So a notice from Claude Code to Codex can be read by both companies. The app also keeps the chat in its own history. What the company and the app do with it is in their own privacy rules, not in ours.
