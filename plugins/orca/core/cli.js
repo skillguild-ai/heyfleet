@@ -20,7 +20,7 @@ import { APP_NAMES, allow, friendsAt, inAgentSession, listAllowed, takeBack } fr
 import { MESSAGES_TOPIC, DIRECTORY_TOPIC } from './pubsub.js';
 import { rotate } from './rotate.js';
 import { connect, pairsToConnect } from './connect.js';
-import { formatEntryDetail, formatLogList, parseDate, readLog, sanitizeOneLine } from './log.js';
+import { formatEntryDetail, formatLogList, parseDate, readLog } from './log.js';
 
 const USAGE = `usage:
   heyfleet setup --harness <${HARNESSES.join('|')}>
@@ -407,7 +407,6 @@ function runLog({ id, from, to, since, until }, options, { stderr, say }) {
   }
   const result = readLog({
     home: options.home,
-    busyTimeoutMs: options.busyTimeoutMs,
     id,
     from,
     to,
@@ -415,10 +414,9 @@ function runLog({ id, from, to, since, until }, options, { stderr, say }) {
     until: untilMs,
   });
   for (const text of result.problems) stderr.write(`problem: ${text}\n`);
-  for (const app of result.locked) stderr.write(`note: the store of ${app} is locked now and was skipped\n`);
   if (id !== undefined) {
     if (result.entries.length === 0) {
-      if (result.problems.length === 0) problem(`no message found with id ${sanitizeOneLine(id)}`);
+      if (result.problems.length === 0) problem(`no message found with id ${id.replace(/\s+/g, ' ')}`);
       return 1;
     }
     say(result.entries.map(formatEntryDetail).join('\n\n---\n\n'));
