@@ -1,9 +1,10 @@
 #!/usr/bin/env node
 // The heyfleet command: `heyfleet setup --harness <h>`,
 // `heyfleet doctor [--harness <h>]`, `heyfleet rotate --harness <h>`,
-// `heyfleet connect`, which setup offers at its end, and `heyfleet allow`.
-// The work is in core/setup.js, core/rotate.js, core/connect.js and
-// core/allow.js; this file reads the arguments and prints. Exit codes: 0 ok,
+// `heyfleet connect`, which setup offers at its end, `heyfleet allow`, and
+// `heyfleet log`.
+// The work is in core/setup.js, core/rotate.js, core/connect.js, core/allow.js
+// and core/log.js; this file reads the arguments and prints. Exit codes: 0 ok,
 // 1 problems, 2 usage.
 
 import fs from 'node:fs';
@@ -19,6 +20,7 @@ import { APP_NAMES, allow, decidedKey, friendsAt, inAgentSession, listAllowed, t
 import { MESSAGES_TOPIC, DIRECTORY_TOPIC } from './pubsub.js';
 import { rotate } from './rotate.js';
 import { connect, pairsToConnect } from './connect.js';
+import { formatEntryDetail, formatLogList, parseDate, readLog } from './log.js';
 
 const USAGE = `usage:
   heyfleet setup --harness <${HARNESSES.join('|')}>
@@ -29,6 +31,8 @@ const USAGE = `usage:
   heyfleet rotate --harness <${HARNESSES.join('|')}>
   heyfleet connect
   heyfleet allow [<person/machine/app> --to <app>[/<name>] [--remove]]
+  heyfleet log [--from <address>] [--to <address>] [--since <date>] [--until <date>]
+  heyfleet log <id>
 `;
 
 const CONNECT_QUESTION = 'Connect your agent apps on this computer, so they can message each other? [Y/n] ';
@@ -48,12 +52,13 @@ const DOCTOR_OPTIONS = ['harness'];
 const ROTATE_OPTIONS = ['harness'];
 const CONNECT_OPTIONS = [];
 const ALLOW_OPTIONS = ['to', 'remove'];
+const LOG_OPTIONS = ['from', 'to', 'since', 'until'];
 
 function parse(argv) {
   const { values, positionals, tokens } = parseArgs({
     args: argv,
     options: {
-      ...Object.fromEntries([...SETUP_OPTIONS, 'to'].map((name) => [name, { type: 'string' }])),
+      ...Object.fromEntries([...SETUP_OPTIONS, 'from', 'to', 'since', 'until'].map((name) => [name, { type: 'string' }])),
       remove: { type: 'boolean' },
     },
     allowPositionals: true,
@@ -67,8 +72,8 @@ function parse(argv) {
     if (seen.has(token.name)) return null;
     seen.add(token.name);
   }
-  const [command, sender, ...more] = positionals;
-  if (more.length > 0 || (sender !== undefined && command !== 'allow')) return null;
+  const [command, arg, ...more] = positionals;
+  if (more.length > 0 || (arg !== undefined && command !== 'allow' && command !== 'log')) return null;
   const allowed =
     command === 'setup'
       ? SETUP_OPTIONS
@@ -80,14 +85,20 @@ function parse(argv) {
             ? CONNECT_OPTIONS
             : command === 'allow'
               ? ALLOW_OPTIONS
-              : null;
+              : command === 'log'
+                ? LOG_OPTIONS
+                : null;
   if (!allowed) return null;
   if (Object.keys(values).some((name) => !allowed.includes(name))) return null;
   if ((command === 'setup' || command === 'rotate') && values.harness === undefined) return null;
   if (values.harness !== undefined && !HARNESSES.includes(values.harness)) return null;
   if (command === 'allow') {
-    if ((sender === undefined) !== (values.to === undefined) || (values.remove && values.to === undefined)) return null;
-    return { command, values: { ...values, sender } };
+    if ((arg === undefined) !== (values.to === undefined) || (values.remove && values.to === undefined)) return null;
+    return { command, values: { ...values, sender: arg } };
+  }
+  if (command === 'log') {
+    if (arg !== undefined && Object.keys(values).length > 0) return null;
+    return { command, values: { ...values, id: arg } };
   }
   // Kebab-case flags reach setup in camelCase.
   const {
@@ -124,6 +135,7 @@ export async function main(argv, deps = {}) {
     if (command === 'doctor') return await runDoctor(values, options, say);
     if (command === 'connect') return await runConnect(options, { stdin, stdout, stderr, say });
     if (command === 'allow') return await runAllow(values, options, { stdin, stdout, stderr, say });
+    if (command === 'log') return runLog(values, options, { stderr, say });
     return await runRotate(values, options, say, stderr);
   } catch (error) {
     stderr.write(`heyfleet ${command} failed: ${error?.message ?? error}\n`);
@@ -522,6 +534,47 @@ async function givePermission(sender, app, name, options, { stdin, stdout, say, 
   if (!done) return problem(`the friends of ${app} changed meanwhile, so nothing was allowed; run the command again`);
   say(`allowed: ${sender} for ${receiverText(app, name)}`);
   return 0;
+}
+
+// ------------------------------------------------------------ log
+
+function runLog({ id, from, to, since, until }, options, { stderr, say }) {
+  const problem = (text) => {
+    stderr.write(`problem: ${text}\n`);
+    return 1;
+  };
+  if (from !== undefined && from.replace(/\/+$/, '') === '') return problem('--from needs an address');
+  if (to !== undefined && to.replace(/\/+$/, '') === '') return problem('--to needs an address');
+  let sinceMs;
+  if (since !== undefined) {
+    sinceMs = parseDate(since, 'start');
+    if (sinceMs === null) return problem('--since needs a date such as 2026-12-01 or 2026-12-01 14:30');
+  }
+  let untilMs;
+  if (until !== undefined) {
+    untilMs = parseDate(until, 'end');
+    if (untilMs === null) return problem('--until needs a date such as 2026-12-01 or 2026-12-01 14:30');
+  }
+  const result = readLog({
+    home: options.home,
+    id,
+    from,
+    to,
+    since: sinceMs,
+    until: untilMs,
+  });
+  for (const text of result.problems) stderr.write(`problem: ${text}\n`);
+  if (id !== undefined) {
+    if (result.entries.length === 0) {
+      if (result.problems.length === 0) problem(`no message found with id ${id.replace(/\s+/g, ' ')}`);
+      return 1;
+    }
+    say(result.entries.map(formatEntryDetail).join('\n\n---\n\n'));
+    return result.problems.length > 0 ? 1 : 0;
+  }
+  if (result.entries.length > 0) say(formatLogList(result));
+  else if (result.problems.length === 0) say('no messages');
+  return result.problems.length > 0 ? 1 : 0;
 }
 
 async function runDoctor(values, options, say) {

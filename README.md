@@ -257,6 +257,7 @@ The commands for the terminal:
 | `heyfleet connect` | Makes the apps on this machine friends, and offers once in a terminal to let undecided connected pairs start work without a question. Leaves out apps you removed as friends and apps with another project or other topics. |
 | `heyfleet allow [<sender> --to <app>[/<name>] [--remove]]` | Lists permissions in advance, gives one after a warning and a typed `yes` in your own terminal, or takes one back with `--remove`. |
 | `heyfleet doctor` | Checks everything and changes nothing of Heyfleet's. Two side files of its database can appear in `~/.heyfleet`. |
+| `heyfleet log [--from <address>] [--to <address>] [--since <date>] [--until <date>]` · `heyfleet log <id>` | Shows what was sent and received in all apps on this computer, newest first (up to 50 at a time), or one entry whole with its text and result. Only reads (two side files of its database can appear in `~/.heyfleet`), works while the apps run and without a connection, and lets you shorten an address from the right (for example `--from sam/macbook/codex`). |
 | `heyfleet rotate --harness <name>` | Makes new keys for one app. Then run `heyfleet connect`. On another machine, tell each friend within 7 days, and before you send again: "Confirm this Heyfleet friend: " and the new code. |
 
 ### Update

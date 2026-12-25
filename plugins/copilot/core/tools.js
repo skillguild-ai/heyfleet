@@ -159,7 +159,7 @@ function openJobsText(held, jobs, total) {
     }),
   ];
   if (total > jobs.length) {
-    lines.push(`Showing the newest ${jobs.length} of ${total} open jobs.`);
+    lines.push(`Showing the newest ${jobs.length} of ${total} open jobs; heyfleet log has the rest.`);
   }
   return lines.join('\n');
 }
