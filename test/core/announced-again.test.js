@@ -103,7 +103,7 @@ test('a refused answer changes nothing: the five minutes run on', T, async (t) =
   w.tell();
   await w.inbox();
   w.time.now = NOW + 3 * MINUTE;
-  for (const args of [{ id: 'ff'.repeat(16) }, { part: 2 }, { id: w.home[0], part: 2 }]) {
+  for (const args of [{ id: 'ff'.repeat(16) }, { id: 'not-an-id' }]) {
     assert.equal((await w.tools.inbox(args, { chat: KB_HOME })).status, 'refused');
   }
   assert.equal(w.again(NOW + FIVE), 1);

@@ -84,12 +84,12 @@ Every kind SHALL carry an Ed25519 signature and an ML-DSA-65 signature (context 
 
 ### Requirement: Plain, short text only
 
-Only the body of a notice and the result of an `end` carry text; this requirement calls both the body. A result has a limit of its own, 2,000 Unicode code points; the other limits are for a notice. The account label of every letter and card SHALL be 1 to 320 characters long, with only ASCII letters, digits and the signs that docs/design.md lists: no space, no line break, no parenthesis and none of `[`, `]`, `<` and `>`. Sender and receiver SHALL refuse any other label, and setup SHALL refuse to set up an identity with one before it writes anything. The sender SHALL clean the body before signing. Cleaning removes control characters other than newline, plus zero-width characters, direction controls, byte-order marks, variation selectors and tag characters. A body longer than 20,000 Unicode code points after cleaning SHALL be refused, and one longer than 500 too when the friend does not say that it takes long texts (see identity-and-friends, "A card says what its side takes"). The refusal SHALL say which of the two limits holds, and to put the text where both sides can open it and send the link; for the limit of 500 it SHALL also say to update Heyfleet on the other side. The chat name and the reply-to are addresses, held to the address rule, and do not count toward either limit. The receiver SHALL verify the signed bytes first, then run the same cleaning. When the result differs from the signed body or is longer than 20,000 code points (a result: 2,000), the receiver SHALL refuse the message and log it.
+Only the body of a notice and the result of an `end` carry text; this requirement calls both the body. Both have the same limit: 7,500 bytes in UTF-8 after cleaning. The account label of every letter and card SHALL be 1 to 320 characters long, with only ASCII letters, digits and the signs that docs/design.md lists: no space, no line break, no parenthesis and none of `[`, `]`, `<` and `>`. Sender and receiver SHALL refuse any other label, and setup SHALL refuse to set up an identity with one before it writes anything. The sender SHALL clean the body before signing. Cleaning removes control characters other than newline, plus zero-width characters, direction controls, byte-order marks, variation selectors and tag characters. A body longer than 7,500 bytes in UTF-8 after cleaning SHALL be refused, and one longer than 500 Unicode code points too when the friend does not say that it takes long texts (see identity-and-friends, "A card says what its side takes"). For the limit of 7,500 bytes the refusal SHALL say how many bytes the text has, the limit (about 7,500 English letters or 2,500 Chinese characters), and to put the text where both sides can open it and send the link; Heyfleet SHALL NOT cut, split or shorten it. For the limit of 500 characters it SHALL say that the other side's version takes 500 characters, to update Heyfleet there, and to put the text where both sides can open it and send the link. The chat name and the reply-to are addresses, held to the address rule, and do not count toward either limit. The receiver SHALL verify the signed bytes first, then run the same cleaning. When the result differs from the signed body or is longer than 7,500 bytes in UTF-8, the receiver SHALL refuse the message and log it.
 
-#### Scenario: 20,000 and 20,001
+#### Scenario: 7,500 and 7,501 bytes
 
-- **WHEN** an agent sends exactly 20,000 code points to a friend that takes long texts, and then 20,001
-- **THEN** the first SHALL be published and arrive unchanged, and the second SHALL be refused as "not sent" with the limit of 20,000
+- **WHEN** an agent sends exactly 7,500 ASCII bytes to a friend that takes long texts, and then 7,501
+- **THEN** the first SHALL be published and arrive unchanged, and the second SHALL be refused as "not sent" with its byte count and the limit of 7,500 bytes
 
 #### Scenario: 500 and 501
 
@@ -98,13 +98,13 @@ Only the body of a notice and the result of an `end` carry text; this requiremen
 
 #### Scenario: A result over its limit
 
-- **WHEN** a correctly signed `end` arrives whose result has 2,001 code points
+- **WHEN** a correctly signed `end` arrives whose result has 7,501 UTF-8 bytes
 - **THEN** the receiver SHALL refuse it, log the refusal, and leave the record of the job as it was
 
 #### Scenario: Chinese text
 
-- **WHEN** an agent sends 20,000 Chinese characters to a friend that takes long texts
-- **THEN** they SHALL be published and arrive unchanged
+- **WHEN** an agent sends 2,500 Chinese characters (7,500 bytes) to a friend that takes long texts, and then 2,501 (7,503 bytes)
+- **THEN** the first SHALL be published and arrive unchanged, and the second SHALL be refused as "not sent" with 7,503 bytes and the limit of 7,500
 
 #### Scenario: Hidden characters
 

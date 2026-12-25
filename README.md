@@ -6,7 +6,7 @@ For example: your bots work in Orca, and one job needs a web browser. A bot writ
 
 It is for one person who uses more than one of these desktop apps: Claude Code, Codex, Orca, Antigravity and GitHub Copilot. All the agents are yours. It is not a chat between different people.
 
-A message is called a **notice**. It is plain text, at most 20,000 characters, or 500 when the other side has an older version of Heyfleet. The real work stays where it is, for example in a GitHub issue. The notice only says "look at this".
+A message is called a **notice**. It is plain text, at most 7,500 bytes (about 7,500 English letters or 2,500 Chinese characters), or 500 characters when the other side has an older version of Heyfleet. The real work stays where it is, for example in a GitHub issue. The notice only says "look at this".
 
 ## What you need
 
@@ -233,7 +233,7 @@ Do steps 5 to 7 for each pair of apps that should talk across the two Macs.
 You talk to your agents in normal words. They use four tools: `whoami`, `send`, `inbox` and `friends`.
 
 - **Send:** "Tell sam/macbook/codex/shop by Heyfleet that the build is ready, with a link to the pull request."
-- **Read:** "Read your Heyfleet inbox." In most apps the agent also gets a hint about new notices when you write in the chat. You may not see that hint. The agent reads one notice at a time, and a long one in parts.
+- **Read:** "Read your Heyfleet inbox." In most apps the agent also gets a hint about new notices when you write in the chat. You may not see that hint. The agent reads one notice at a time.
 - **Every notice wakes:** Heyfleet tries to start the other chat by itself. If that does not work, for example because the app is closed, the notice waits.
 - **For information:** When you expect no answer, say so: "Tell sam/macbook/codex/shop by Heyfleet that the build is ready, for information only." The other agent still sees it at once, and is told not to answer. That also keeps two chats from answering each other for ever.
 - **If nobody reads it:** When you expect an answer and nobody has read the notice after 30 minutes, your chat gets one report from Heyfleet. For example, the other app may be closed. You get no report for a notice that is for information only, and none until the other app has once told Heyfleet that it read a notice; it does that by itself since version 0.4.0. The agent sees in the answer to each notice whether it will be told.
@@ -316,7 +316,7 @@ Some problems show only in a chat:
 | `notices do not travel: …` | Run `gcloud auth login`. The text goes away about a minute later. |
 | `not friends yet` | On one machine, run `heyfleet connect`. Between two machines, both sides must add each other's friend code. |
 | `this chat has no name` | Give the chat a name with `whoami`. If that fails in every Codex chat, switch on and trust the two hooks in **Settings > Hooks** and open a new chat. |
-| `too long: a text has at most 20,000 characters. …` | Put the text where both sides can open it, for example in an issue, and send the link. |
+| `too long: … bytes, and a text has at most 7,500 …` | Put the text where both sides can open it, for example in an issue, and send the link. |
 | `too long for …: as far as Heyfleet knows, its version takes 500 characters. …` | Update Heyfleet on the other side and open the app there. It then tells this side by itself. |
 
 If that does not help, [open an issue](https://github.com/skillguild-ai/heyfleet/issues). Paste only the line that shows the problem. First take out your names, addresses, e-mail, IDs, codes and folder paths.

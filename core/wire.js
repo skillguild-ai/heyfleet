@@ -17,7 +17,7 @@
 //           bytes Ed25519 signature (64); bytes ML-DSA-65 signature (3309)
 //   notice: str from bot; str to bot; str to chat (empty when none);
 //           str reply-to (a full address, 4 or 5 parts); u8 wake (0 or 1);
-//           str body (clean, at most 20,000 code points; 500 in a
+//           str body (clean, at most 7,500 UTF-8 bytes; 500 code points in a
 //           version before 2026-12-24, which refuses a longer one).
 //           wake: 1 the sender expects something, 0 the notice is for
 //           information (`fyi` in send and inbox). Every notice wakes its

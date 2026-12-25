@@ -31,7 +31,10 @@ const FORMAT = { code: 'HEYFLEET_FORMAT' };
 const UTF8 = { code: 'HEYFLEET_UTF8' };
 const LIFETIME = { code: 'HEYFLEET_LIFETIME' };
 const TEXT = { code: 'HEYFLEET_TEXT' };
-const TOO_LONG = { code: 'HEYFLEET_TEXT', message: 'too long: a text has at most 20,000 characters. Put it where both sides can open it and send the link.' };
+const tooLong = (n) => ({
+  code: 'HEYFLEET_TEXT',
+  message: `too long: ${n} bytes, and a text has at most 7,500 (about 7,500 English letters or 2,500 Chinese characters). Put it where both sides can open it and send the link.`,
+});
 
 const DAY = 86_400_000;
 const CARD_MAX = 2_592_000_000; // 30 days
@@ -562,19 +565,25 @@ test('encodeSigned refuses a notice body that is not already clean', () => {
   }
 });
 
-test('encodeSigned takes a 20,000-code-point body and refuses 20,001 with the exact message', () => {
+test('encodeSigned takes a 7,500-byte body and refuses over 7,500 bytes with the exact message', () => {
   const ok = msg('notice');
-  ok.payload.body = '😀'.repeat(10_000) + 'a'.repeat(10_000); // 20,000 code points, 30,000 UTF-16 units
+  ok.payload.body = '😀'.repeat(1000) + 'a'.repeat(3500); // 7,500 UTF-8 bytes
   assert.equal(hex(encodeSigned(ok)), hex(assemble(ok)));
   const allEmoji = msg('notice');
-  allEmoji.payload.body = '😀'.repeat(20_000);
+  allEmoji.payload.body = '😀'.repeat(1875); // 7,500 UTF-8 bytes
   assert.equal(hex(encodeSigned(allEmoji)), hex(assemble(allEmoji)));
+  const allCjk = msg('notice');
+  allCjk.payload.body = '字'.repeat(2500); // 7,500 UTF-8 bytes
+  assert.equal(hex(encodeSigned(allCjk)), hex(assemble(allCjk)));
   const long = msg('notice');
-  long.payload.body = '😀'.repeat(20_001);
-  assert.throws(() => encodeSigned(long), TOO_LONG);
+  long.payload.body = '😀'.repeat(1876);
+  assert.throws(() => encodeSigned(long), tooLong('7,504'));
+  const longCjk = msg('notice');
+  longCjk.payload.body = '字'.repeat(2501);
+  assert.throws(() => encodeSigned(longCjk), tooLong('7,503'));
   const longAscii = msg('notice');
-  longAscii.payload.body = 'a'.repeat(20_001);
-  assert.throws(() => encodeSigned(longAscii), TOO_LONG);
+  longAscii.payload.body = 'a'.repeat(7501);
+  assert.throws(() => encodeSigned(longAscii), tooLong('7,501'));
 });
 
 // ------- zero receivers, nested rotates, far too large fields, 2^53 times
@@ -780,15 +789,15 @@ test('a reply-to of 4 or 5 parts, each at the edges of [a-z0-9-]{1,32}, encodes 
   }
 });
 
-test('a notice body of 20,000 code points still fits beside the longest to chat and reply-to', () => {
+test('a notice body of 7,500 bytes still fits beside the longest to chat and reply-to', () => {
   const long = 'z9-'.repeat(10) + 'ab';
   const m = msg('notice');
   m.payload.toChat = long;
   m.payload.replyTo = `${long}/${long}/${long}/${long}/${long}`;
-  m.payload.body = '😀'.repeat(20_000);
+  m.payload.body = '😀'.repeat(1875);
   sameBytes(encodeSigned(m), assemble(m), 'm');
-  m.payload.body = '😀'.repeat(20_001);
-  assert.throws(() => encodeSigned(m), TOO_LONG);
+  m.payload.body = '😀'.repeat(1876);
+  assert.throws(() => encodeSigned(m), tooLong('7,504'));
 });
 
 // helpers/messages.js builds notices by hand (rawSigned) for inputs the

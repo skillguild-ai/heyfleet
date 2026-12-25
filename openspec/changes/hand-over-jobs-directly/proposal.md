@@ -6,7 +6,7 @@ So a message may hold the whole job. Whether the receiving agent starts at once 
 
 ## What Changes
 
-- **Long texts.** A text may have up to 20,000 characters, up from 500, when the friend's version takes it. `inbox` gives one message for each call, and a text that is too long for one answer in parts, so that no app cuts it. All of Heyfleet's own lines stand above the text, so that no text can pass for them. A line in a text that looks like a first line of Heyfleet is quoted, by the one pattern that does it since 0.5.2.
+- **Long texts.** A text may have up to 7,500 bytes in UTF-8 (about 7,500 English letters or 2,500 Chinese characters), up from 500 characters, when the friend's version takes it. One text fits one answer of `inbox`, with no parts. `inbox` gives one message for each call, with all of Heyfleet's own lines above the text, so that no text can pass for them. A line in a text that looks like a first line of Heyfleet is quoted, by the one pattern that does it since 0.5.2.
 - **The sender knows before sending.** The card says what its side takes. To a friend whose card does not say it, a text over 500 characters is not sent, and `send` says what to do instead. An older version is never sent something that it would drop. For a short job it says that the other side starts work only through a link.
 - **A link is welcome, never needed.** Any repository, document or file will do that both sides can open.
 - **Permission in advance.** `heyfleet allow` gives, lists and takes back the permission, for one app as the sender, and one app or one name in it as the receiver. `heyfleet connect` offers it for the apps of one computer. Each time a warning comes first, and the default is no. No tool gives it, and no message can.
@@ -24,7 +24,7 @@ None.
 
 ### Modified Capabilities
 
-- `message-delivery`: jobs, reading in parts, the end of a job, the record.
+- `message-delivery`: jobs, one message at a time, the end of a job, the record.
 - `secure-messages`: the kind `end`, the limit of a text.
 - `harness-plugins`: parameters of `send` and `inbox`, the shared rules of the five skills.
 - `identity-and-friends`: what a card says about its side, the permission, the question after `heyfleet connect`.

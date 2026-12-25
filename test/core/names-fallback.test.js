@@ -667,7 +667,7 @@ test('tools/list descriptions, parameter descriptions, and fixed answer words of
   check('send unset bad to', await ctx.tools.send({ from: 'alpha', to: 'owner/mac-b/codex', body: 'hi', reply_to: reply }, { chat: C1 }));
   check('send unset bad reply_to', await ctx.tools.send({ from: 'alpha', to: 'owner/mac-b/codex/gamma', body: 'hi', reply_to: 'bad' }, { chat: C1 }));
   check('send unset empty body', await ctx.tools.send({ from: 'alpha', to: 'owner/mac-b/codex/gamma', body: '', reply_to: reply }, { chat: C1 }));
-  check('send unset too long', await ctx.tools.send({ from: 'alpha', to: 'owner/mac-b/codex/gamma', body: 'x'.repeat(20_001), reply_to: reply }, { chat: C1 }));
+  check('send unset too long', await ctx.tools.send({ from: 'alpha', to: 'owner/mac-b/codex/gamma', body: 'x'.repeat(7501), reply_to: reply }, { chat: C1 }));
   check('send unset bad lifetime', await ctx.tools.send({ from: 'alpha', to: 'owner/mac-b/codex/gamma', body: 'hi', lifetime: 0, reply_to: reply }, { chat: C1 }));
   check('send unset not friends', await ctx.tools.send({ from: 'alpha', to: 'owner/mac-z/codex/gamma', body: 'hi', reply_to: reply }, { chat: C1 }));
   check('send unset published codex', await ctx.tools.send({ from: 'alpha', to: 'owner/mac-b/codex/gamma', body: 'ok', reply_to: reply }, { chat: C1 }));
