@@ -10,6 +10,7 @@ import { test, describe } from 'node:test';
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import path from 'node:path';
+import YAML from 'yaml';
 import { TOOL_DEFINITIONS } from '../../core/tool-server.js';
 import { startOrcaToolServer } from '../../plugins/orca/bin/server.js';
 import { startAntigravityToolServer } from '../../plugins/antigravity/scripts/server.js';
@@ -24,16 +25,9 @@ function parseSkill(harness) {
   const raw = read(`plugins/${harness}/skills/heyfleet/SKILL.md`);
   const match = /^---\r?\n([\s\S]*?)\r?\n---\r?\n/.exec(raw);
   assert.ok(match, `${harness}: frontmatter`);
-  const fm = match[1];
-  let description = '';
-  const folded = /^description:\s*[>|]-?\r?\n([\s\S]*?)(?=^\S|\z)/m.exec(fm);
-  const quoted = /^description:\s*"((?:[^"\\]|\\.)*)"\s*$/m.exec(fm);
-  const plain = /^description:\s*(.+)$/m.exec(fm);
-  if (folded) description = folded[1].replace(/\r?\n\s+/g, ' ').trim();
-  else if (quoted) description = JSON.parse(`"${quoted[1]}"`);
-  else if (plain) description = plain[1].trim();
-  assert.ok(description.length > 0, `${harness}: parsed description from frontmatter`);
-  return { fields: { description }, body: raw.slice(match[0].length), raw };
+  const fields = YAML.parse(match[1], { strict: true, uniqueKeys: true });
+  assert.ok(fields && typeof fields.description === 'string' && fields.description.trim().length > 0, `${harness}: parsed description from frontmatter`);
+  return { fields, body: raw.slice(match[0].length), raw };
 }
 
 // ------------------------------------------------------------ tool definitions

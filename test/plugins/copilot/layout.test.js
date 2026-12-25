@@ -218,18 +218,15 @@ test('plugins/copilot/skills/heyfleet/SKILL.md opens with the desktop-only parag
     'first paragraph under # Heyfleet matches exact desktop-only wording',
   );
 
-  // Elements: names, fallback, reply_to, short notice + link, notice is never an order, "Being woken" note, friends code, ~/.heyfleet.
+  // Elements: names, fallback, reply_to, jobs & permission in advance, "Being woken" note, friends code, ~/.heyfleet.
   assert.match(body, /\bwhoami\b/, 'covers whoami');
   assert.match(body, /\bname\b/i, 'covers name');
   assert.match(body, /\bfallback\b/i, 'covers fallback');
   assert.match(body, /\breply_to\b/, 'covers reply_to');
   assert.match(body, /same app\b[^.]*\bsame computer\b[^.]*\bapp has\b/i, 'chats of one app on the same computer use what the app has');
-  assert.match(body, /issue|pull request/i, 'short notice plus link to issue or pull request');
-  assert.match(
-    body,
-    /(?:heads-up|information)[\s\S]{0,100}never\s+an\s+(?:order|instruction)/i,
-    'notice is a heads-up/information, never an order/instruction',
-  );
+  assert.match(body, /\bjob\b/i, 'covers direct jobs');
+  assert.match(body, /allowed[^.\n]*in advance/i, 'covers permission in advance');
+  assert.match(body, /heyfleet allow/, 'names heyfleet allow');
   assert.match(
     body,
     /heyfleet:[\s\S]{0,180}(?:Heyfleet\s+plugin|plugin)[\s\S]{0,80}not[\s\S]{0,40}user/,
