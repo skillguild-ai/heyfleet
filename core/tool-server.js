@@ -1,7 +1,7 @@
 // The tool server of the Claude Code, Codex and Copilot plugins
 // (docs/design.md "Mailroom: one per identity" and "Each plugin"; spec
 // harness-plugins "The same tools everywhere"): a stdio MCP server with the tools whoami, send,
-// inbox, friends and log, and, in the same process, the mailroom runner, which
+// inbox, friends and log (and the choice, where its switch is on: core/views.js), and, in the same process, the mailroom runner, which
 // takes the lease when it is free. Orca and Antigravity have tool servers of
 // their own (plugins/orca/bin/server.js, plugins/antigravity/scripts/server.js).
 //
@@ -31,6 +31,7 @@ import { redeemTicket, readFallback } from './chats.js';
 import { startMailroom } from './mailroom.js';
 import { topicsReader, readConfigFile, CONFIG_CHANGED, CONFIG_CHANGE_KEY, CONFIG_UNREADABLE } from './pubsub.js';
 import { serveMcp } from './mcp.js';
+import { CHOICE_TOOLS, CHOICE_TOOL_NAMES, choiceOn, choiceResources } from './views.js';
 
 export { STORE_FILE };
 const CHATS_LOG = 'chats.log';
@@ -180,7 +181,29 @@ export function notSetUpText(harness) {
 // redeemed and no caller looked up for them, because both write to the store
 // (and Orca's lookup starts commands), and `log` changes nothing (spec
 // message-delivery "Both sides keep a record"; 2026-12-25).
-export const NO_CALLER = new Set(['log']);
+// The tools of the choice take none either: the page that calls two of them
+// has no chat ticket, and each finds its job by id in the store of its app
+// (2026-12-25).
+export const NO_CALLER = new Set(['log', ...CHOICE_TOOL_NAMES]);
+
+// The tools and pages that the plugin of `harness` serves: the choice only
+// where its switch is on (core/views.js); `choice` overrides the switch.
+export function servedTools(harness, choice) {
+  return choiceOn(harness, choice) ? [...TOOL_DEFINITIONS, ...CHOICE_TOOLS] : TOOL_DEFINITIONS;
+}
+
+export function servedResources(harness, choice) {
+  return choiceOn(harness, choice) ? choiceResources() : [];
+}
+
+// What a tool's result gives over MCP. The tools of the choice also give their
+// data as structuredContent, which the page reads.
+export function mcpAnswer(name, result) {
+  const answer = { text: result.text, isError: ERROR_STATUSES.has(result.status) };
+  if ((name === 'choice_state' || name === 'choice_press') && result.choice) answer.structuredContent = result.choice;
+  if (name === 'show_choice' && typeof result.id === 'string') answer.structuredContent = { id: result.id };
+  return answer;
+}
 
 // failed: a friends connect in which a pair failed, as `heyfleet connect` exits 1 (2026-12-25).
 export const ERROR_STATUSES = new Set(['not-sent', 'refused', 'failed']);
@@ -254,8 +277,10 @@ export async function startToolServer({
   onInboxRead,
   onInputEnd,
   submitTimeoutMs,
+  choice,
 } = {}) {
   const dir = heyfleetDir(harness, { home });
+  const offersChoice = choiceOn(harness, choice);
   const ready = readSetup(dir);
   let store = null;
   let mailroom = null;
@@ -333,11 +358,12 @@ export async function startToolServer({
       kick: () => mailroom.kick(),
       checkConfig: readTopics,
       home,
+      choice: offersChoice,
     });
   }
 
   const notSetUp = notSetUpText(harness);
-  const definitions = TOOL_DEFINITIONS.map((definition) => ({
+  const definitions = servedTools(harness, offersChoice).map((definition) => ({
     ...definition,
     call: async (input) => {
       if (!tools) return { text: notSetUp, isError: true };
@@ -351,7 +377,7 @@ export async function startToolServer({
       } catch {
         // a failing callback changes nothing for the call
       }
-      return { text: result.text, isError: ERROR_STATUSES.has(result.status) };
+      return mcpAnswer(definition.name, result);
     },
   }));
   let mailroomStopping = null;
@@ -361,6 +387,7 @@ export async function startToolServer({
     output,
     server: { name: 'heyfleet', version: packageVersion() },
     tools: definitions,
+    resources: servedResources(harness, offersChoice),
     onInputEnd: () => {
       try {
         extraStopping = onInputEnd?.();

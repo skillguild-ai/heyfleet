@@ -149,9 +149,15 @@ const openLine = (n) => `${n} other open ${n === 1 ? 'job; inbox lists it' : 'jo
 // choice; a job that ended never says to start or to go on.
 const JOB_END = 'When it is over, call send with ends set to this id, outcome done, refused or failed, and a short result as body.';
 const TELLS_SENDER = 'Heyfleet tells the sender that it waits. ';
-const waitsLine = (told) =>
-  `This job waits for your user: do not start it. ${told ? TELLS_SENDER : ''}Ask your user in words whether to start it; ` +
-  'you may add one line that jobs from this friend can be set to start at once, in the panel or by telling you. ' +
+// Where the app draws the choice (core/views.js, its switch), the line names
+// show_choice instead of asking in words (2026-12-25); the words stay the way
+// out in both.
+const ASK_IN_WORDS =
+  'Ask your user in words whether to start it; ' +
+  'you may add one line that jobs from this friend can be set to start at once, in the panel or by telling you. ';
+const SHOW_CHOICE = 'Call show_choice with this id to show your user the choice, then wait; your user may also answer in words. ';
+const waitsLine = (told, choice = false) =>
+  `This job waits for your user: do not start it. ${told ? TELLS_SENDER : ''}${choice ? SHOW_CHOICE : ASK_IN_WORDS}` +
   'If your user says to start, call inbox with start set to this id, then do the job; if no, end it as refused.';
 const jobWaits = (job) => job.ended === null && job.start === null;
 
@@ -165,7 +171,7 @@ function jobLines(job) {
   }
   if (job.start === 'word') return [`Your user said to start this job on ${localTime(job.startAt)}, as a chat here reported. Go on with it.`, JOB_END];
   if (job.start === 'press') return [`Your user pressed Start for this job on ${localTime(job.startAt)}. Go on with it.`, JOB_END];
-  return [waitsLine(job.firstRead && job.senderTold === true), JOB_END];
+  return [waitsLine(job.firstRead && job.senderTold === true, job.choice === true), JOB_END];
 }
 
 function closingLine(notice) {
@@ -187,6 +193,18 @@ const STARTED_HOW = {
   press: 'by a press of your user',
 };
 
+// How a start was allowed, in the words of the page of the choice, which the
+// user reads (2026-12-25).
+const PAGE_STARTED = {
+  'at-once': 'Started at once, because jobs from this friend start at once',
+  word: 'Started, because you said so in the chat',
+  press: 'Started by a press of Start',
+};
+const PRESSES = new Set(['start', 'do-not', 'always']);
+// The result of a job ended by the press "Do not" (spec chat-views: the fixed
+// result that the user said no).
+export const PRESS_NO = 'The user said no.';
+
 function openJobsText(held, { jobs, total }) {
   const lines = [
     '[heyfleet report — open jobs]',
@@ -206,7 +224,8 @@ function openJobsText(held, { jobs, total }) {
 // closing line stands below it, and an answer holds one message (2026-12-25).
 // `answer` is what inbox gives: how many stay unread and how many other open
 // jobs there are. Without it this is an Orca mail. A job carries its record
-// (job, firstRead, start, startAt, readAt, ended, endedAt, senderTold); a
+// (job, firstRead, start, startAt, readAt, ended, endedAt, senderTold) and
+// whether the app offers show_choice (choice); a
 // message that is no job carries the sender's setting now (senderJobs).
 export function wrapNotice(notice, ownBot, answer = null) {
   const addressee = notice.toChat ? `${notice.toBot}/${notice.toChat}` : notice.toBot;
@@ -387,6 +406,7 @@ export function createTools({
   onInboxRead,
   checkConfig,
   home,
+  choice = false,
 } = {}) {
   const harness = address?.split('/')[2];
   const isCodex = harness === 'codex';
@@ -623,6 +643,48 @@ export function createTools({
   // is refused writes nothing, so that the next one can be right. A friend
   // whose card does not say `jobs` gets the same words as a notice for
   // information.
+  // Ends `job` in the caller's transaction: the record, and what goes to its
+  // sender. `bot` and `replyTo` name this side in a notice to an older version.
+  // Shared by `send` with `ends` and the press "Do not" (2026-12-25).
+  function endIn(job, { outcome, result: resultText, bot, replyTo, now, refused, words }) {
+    const start = job.start ?? 'none';
+    const friend = store.db
+      .prepare(`SELECT id FROM friends WHERE id = ? AND state = 'friend' AND (removed_at IS NULL OR removed_at < ?)`)
+      .get(job.from_id, job.created);
+    const recorded = `ended: job ${job.message_id} as ${outcome}. `;
+    let answer;
+    let queued = {};
+    if (!friend) {
+      answer = 'Only the record here has it: its sender is no longer a friend, so nothing was sent.';
+    } else if (takesJobs(store, friend.id)) {
+      const payload = { to: idFromText(friend.id).toString('hex'), notice: job.message_id, outcome, start, startAt: job.start_at ?? 0, result: resultText };
+      queued.requestId = enqueue(store, { kind: 'end', payload, now });
+      answer = `Heyfleet tells ${job.from_address ?? 'its sender'} by itself and tries for up to 7 days, so there is nothing to send again.`;
+      // A row from before chat names has no reply_to.
+      const replyApp = parseAddress(job.reply_to)?.prefix;
+      if (replyApp && replyApp !== parseAddress(job.from_address)?.prefix) {
+        answer += ` Answers to this job go to ${job.reply_to}, which is another app: send the result there too, for information (fyi true).`;
+      }
+    } else {
+      // An older version there refuses the kind `end` (2026-12-25).
+      const target = parseAddress(job.reply_to);
+      const receiver = target ? receiverAt(target, now) : { refused: notSent('it names no address for an answer') };
+      if (receiver.refused) {
+        answer = `Only the record here has it. Nothing was sent to ${job.reply_to ?? 'its sender'}: ${receiver.refused.reason}`;
+      } else {
+        const notice = words(resultText === '' ? outcome : `${outcome}: ${resultText}`);
+        if (notice.refused) return { answer: notice.refused };
+        queued = writeNotice({ friend: receiver.friend, target, fromBot: bot, replyTo, fyi: true, body: notice.text, created: now });
+        if (queued.refused) return { answer: refused(queued.refused.reason) };
+      }
+    }
+    markRead(store, [job.message_id], { now });
+    store.db
+      .prepare('UPDATE messages SET ended = ?, ended_at = ?, result = ?, start = ? WHERE message_id = ?')
+      .run(outcome, now, resultText, start, job.message_id);
+    return { ...queued, recorded, answer: { status: 'ended', text: recorded + answer } };
+  }
+
   async function endJob({ ends, outcome, body, ...rest }, chat) {
     const refused = (reason) => ({ status: 'refused', text: `not ended: ${reason}` });
     const extra = ['from', 'to', 'fyi', 'lifetime', 'reply_to', 'retry', 'job'].filter((name) => rest[name] !== undefined && rest[name] !== null);
@@ -652,42 +714,7 @@ export function createTools({
       if (!held || !given || routed !== chat) return { answer: refused('this chat has no job with that id') };
       if (!countsAsJob(job)) return { answer: refused('that message is no job') };
       if (job.ended !== null) return { answer: refused(`this job already ended as ${job.ended} on ${localTime(job.ended_at)}`) };
-      const start = job.start ?? 'none';
-      const friend = store.db
-        .prepare(`SELECT id FROM friends WHERE id = ? AND state = 'friend' AND (removed_at IS NULL OR removed_at < ?)`)
-        .get(job.from_id, job.created);
-      const recorded = `ended: job ${job.message_id} as ${outcome}. `;
-      let answer;
-      let queued = {};
-      if (!friend) {
-        answer = 'Only the record here has it: its sender is no longer a friend, so nothing was sent.';
-      } else if (takesJobs(store, friend.id)) {
-        const payload = { to: idFromText(friend.id).toString('hex'), notice: job.message_id, outcome, start, startAt: job.start_at ?? 0, result: result.text };
-        queued.requestId = enqueue(store, { kind: 'end', payload, now });
-        answer = `Heyfleet tells ${job.from_address ?? 'its sender'} by itself and tries for up to 7 days, so there is nothing to send again.`;
-        // A row from before chat names has no reply_to.
-        const replyApp = parseAddress(job.reply_to)?.prefix;
-        if (replyApp && replyApp !== parseAddress(job.from_address)?.prefix) {
-          answer += ` Answers to this job go to ${job.reply_to}, which is another app: send the result there too, for information (fyi true).`;
-        }
-      } else {
-        // An older version there refuses the kind `end` (2026-12-25).
-        const target = parseAddress(job.reply_to);
-        const receiver = target ? receiverAt(target, now) : { refused: notSent('it names no address for an answer') };
-        if (receiver.refused) {
-          answer = `Only the record here has it. Nothing was sent to ${job.reply_to ?? 'its sender'}: ${receiver.refused.reason}`;
-        } else {
-          const notice = words(result.text === '' ? outcome : `${outcome}: ${result.text}`);
-          if (notice.refused) return { answer: notice.refused };
-          queued = writeNotice({ friend: receiver.friend, target, fromBot: held.bot, replyTo: fullAddress(held), fyi: true, body: notice.text, created: now });
-          if (queued.refused) return { answer: refused(queued.refused.reason) };
-        }
-      }
-      markRead(store, [job.message_id], { now });
-      store.db
-        .prepare('UPDATE messages SET ended = ?, ended_at = ?, result = ?, start = ? WHERE message_id = ?')
-        .run(outcome, now, result.text, start, job.message_id);
-      return { ...queued, recorded, answer: { status: 'ended', text: recorded + answer } };
+      return endIn(job, { outcome, result: result.text, bot: held.bot, replyTo: fullAddress(held), now, refused, words });
     });
     if (ended.requestId) kick(ended.requestId);
     if (!ended.payload) return ended.answer;
@@ -741,6 +768,7 @@ export function createTools({
         notice = { ...notice, senderTold: waitRequest !== null };
       }
       notice = withSenderJobs(store, notice);
+      if (notice?.job) notice = { ...notice, choice: choice === true };
       onInboxRead?.(store, chat);
       // The open jobs besides the message given, or the list when none is given.
       const openJobs = byId && !notice ? null : listOpenJobs(store, { chat, fallback: currentFallback(fallback), now, exclude: notice?.messageId ?? null });
@@ -791,6 +819,138 @@ export function createTools({
         `recorded: your user said to start job ${job.message_id} on ${localTime(now)}, as reported by this chat. ` +
         'Do the job now, under the rules of this app, and end it with send and ends when it is over.',
     };
+  }
+
+  // ------------------------------------------------------------ the choice
+
+  // The choice of a job that waits, for the page that the app draws below
+  // show_choice (spec chat-views "The choice in the chat that got a job" and "A
+  // press is checked against the record"; core/views.js). No caller is asked
+  // for: the page has no chat ticket, and the job is found by its id in the
+  // store of this app only, so a press counts only for a job of this app.
+  // Everything comes from the record at the time of the call.
+  const jobById = (id) =>
+    typeof id === 'string' && HEX32.test(id) ? store.db.prepare(`SELECT * FROM messages WHERE message_id = ? AND kind = 'notice'`).get(id) : undefined;
+  const fromFriend = (row) =>
+    row.removed === null &&
+    store.db
+      .prepare(`SELECT 1 FROM friends WHERE id = ? AND state = 'friend' AND (removed_at IS NULL OR removed_at < ?)`)
+      .get(row.from_id, row.created) !== undefined;
+
+  // The state of a job for the page, and why there is no choice when it does
+  // not wait.
+  function choiceOf(id) {
+    const row = jobById(id);
+    const none = (said, reason) => ({
+      choice: { id: String(id ?? ''), state: 'none', from: null, app: null, machine: null, text: null, start: null, startAt: null, ended: null, endedAt: null, said, line: AT_ONCE_LINE },
+      reason,
+      row: null,
+    });
+    if (!row) return none('There is no job with this id in the record of this app.', 'there is no job with this id in the record of this app');
+    if (!countsAsJob(row)) return none('This message is no job, so there is nothing to decide.', 'that message is no job, so answer it as usual');
+    if (row.state !== 'read') return none('This job has not been read in a chat here yet.', 'read this job first: call inbox with its id');
+    const parts = (row.from_address ?? '').split('/');
+    const base = {
+      id: row.message_id,
+      from: row.from_address ?? null,
+      app: APP_LABELS[parts[2]] ?? parts[2] ?? null,
+      machine: parts[1] ?? null,
+      text: row.body,
+      start: row.start ?? null,
+      startAt: row.start_at ?? null,
+      ended: row.ended ?? null,
+      endedAt: row.ended_at ?? null,
+      line: AT_ONCE_LINE,
+    };
+    if (row.ended !== null) {
+      const how = row.start === null || row.start === 'none' ? 'No start is recorded.' : `It had ${STARTED[row.start] ?? 'started'}.`;
+      return {
+        choice: { ...base, state: 'ended', said: `This job ended as ${row.ended} on ${localTime(row.ended_at)}. ${how}` },
+        reason: `this job already ended as ${row.ended} on ${localTime(row.ended_at)}`,
+        row,
+      };
+    }
+    if (row.start !== null) {
+      return {
+        choice: { ...base, state: 'started', said: `${PAGE_STARTED[row.start] ?? 'Started'}, on ${localTime(row.start_at)}.` },
+        reason: `this job already started ${STARTED_HOW[row.start] ?? row.start} on ${localTime(row.start_at)}`,
+        row,
+      };
+    }
+    if (!fromFriend(row)) {
+      return {
+        choice: { ...base, state: 'none', start: null, said: 'Its sender is no longer a friend, so there is nothing to decide here.' },
+        reason: 'its sender is no longer a friend',
+        row: null,
+      };
+    }
+    return { choice: { ...base, state: 'waits', said: 'This job waits for your answer.' }, reason: null, row };
+  }
+
+  const stateAnswer = (choice, extra = {}) => ({ status: 'ok', ...extra, choice, text: JSON.stringify(choice) });
+
+  async function showChoice({ id } = {}) {
+    const { choice: state, reason } = inTransaction(store, () => choiceOf(id));
+    if (state.state !== 'waits') return { status: 'refused', id: state.id, text: `no choice: ${reason}` };
+    return {
+      status: 'ok',
+      id: state.id,
+      text:
+        `The choice of job ${state.id} is shown to your user below this call. Do not start the job now: wait for your user. ` +
+        'A press records itself, and after Start Heyfleet tells you with a report. Your user may also answer in words.',
+    };
+  }
+
+  async function choiceState({ id } = {}) {
+    return stateAnswer(inTransaction(store, () => choiceOf(id)).choice);
+  }
+
+  // One unread report of Heyfleet for the chat that the routing picks for the
+  // job, as for a notice to its name, in the caller's transaction (design
+  // decision 17).
+  function reportStart(row, body, now) {
+    store.db
+      .prepare(
+        `INSERT OR IGNORE INTO messages (message_id, kind, to_bot, to_chat, body, created, expires, wake, state)
+         VALUES (?, 'report', ?, ?, ?, ?, ?, 1, 'unread')`,
+      )
+      .run(`start-${row.message_id}`, row.to_bot, row.to_chat ?? '', body, now, now + MAX_LIFETIME_S * 1000);
+  }
+
+  async function choicePress({ id, choice: pressed } = {}) {
+    if (!PRESSES.has(pressed)) return { status: 'refused', pressed: false, text: 'refused: choice must be start, do-not or always' };
+    const done = inTransaction(store, () => {
+      const now = clock();
+      const before = choiceOf(id);
+      // The first decision counts, by a press or by a word (2026-12-25).
+      if (before.choice.state !== 'waits') return { pressed: false, choice: before.choice };
+      const row = before.row;
+      if (pressed === 'do-not') {
+        const own = `${address}/${row.to_bot}/${row.to_chat || HOME}`;
+        const ended = endIn(row, {
+          outcome: 'refused',
+          result: PRESS_NO,
+          bot: row.to_bot,
+          replyTo: own,
+          now,
+          refused: (reason) => ({ status: 'refused', text: reason }),
+          words: (text) => ({ text: cleanText(text) }),
+        });
+        if (ended.answer?.status !== 'ended') return { pressed: false, choice: { ...before.choice, said: `Not recorded: ${ended.answer?.text ?? 'it could not be ended'}.` } };
+        return { pressed: true, requestId: ended.requestId ?? null, choice: choiceOf(id).choice };
+      }
+      let body = `Your user pressed Start for job ${row.message_id} on ${localTime(now)}.`;
+      if (pressed === 'always') {
+        setJobs(store, { id: hexId(row.from_id), start: 'at-once', now });
+        const prefix = (row.from_address ?? '').split('/').slice(0, 3).join('/');
+        body = `Your user pressed "From now on always start" for job ${row.message_id} on ${localTime(now)}, so jobs from ${prefix} now start at once.`;
+      }
+      store.db.prepare(`UPDATE messages SET start = 'press', start_at = ? WHERE message_id = ?`).run(now, row.message_id);
+      reportStart(row, `${body} Read it again with inbox and its id, then do the job, and end it with send and ends when it is over.`, now);
+      return { pressed: true, requestId: null, choice: choiceOf(id).choice };
+    });
+    if (done.requestId) kick(done.requestId);
+    return stateAnswer(done.choice, { pressed: done.pressed });
   }
 
   // ------------------------------------------------------------ friends
@@ -1103,5 +1263,8 @@ export function createTools({
     inbox: withLogin(inbox, (text, problem) => `${problem}\n\n${text}`),
     friends,
     log: showRecord,
+    show_choice: showChoice,
+    choice_state: choiceState,
+    choice_press: choicePress,
   };
 }

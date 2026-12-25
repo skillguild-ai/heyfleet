@@ -1,0 +1,158 @@
+// The views of a plugin that an app draws by its own means (spec chat-views;
+// design.md of the change hand-over-jobs-with-trust-per-friend, decision 18):
+// the choice of a job that waits, as an MCP App page below the agent's call of
+// `show_choice`.
+//
+// The page text is fixed: the same string on every read and for every job,
+// because an app that reads it again and finds a change draws nothing ("This
+// app didn't start", seen in GitHub Copilot, 2026-12-25). Its data comes only
+// from the tools that the page alone calls (`choice_state`, `choice_press`),
+// which the app does not offer to the agent (`_meta.ui.visibility`). The page
+// asks for the state each time it is drawn, because an old page can be pressed
+// again after a restart; a press is checked against the record when it
+// arrives (core/tools.js).
+//
+// Each plugin offers `show_choice` only once the live check of its app has
+// seen the choice drawn and pressed there (step 11 of that change). Until
+// then its switch is off, and `inbox` tells the agent to ask in words.
+
+export const CHOICE_URI = 'ui://heyfleet/choice.html';
+export const PAGE_MIME = 'text/html;profile=mcp-app';
+
+// The switch of each plugin. Claude Code draws its choice with a mod (decision
+// 18), built in a later step.
+export const CHOICE_SWITCH = Object.freeze({
+  'claude-code': false,
+  codex: false,
+  copilot: false,
+  orca: false,
+  antigravity: false,
+});
+
+// Whether the plugin of `harness` offers the choice; `override` (a boolean)
+// is for tests and for the live checks, which run a test build.
+export function choiceOn(harness, override) {
+  if (typeof override === 'boolean') return override;
+  return CHOICE_SWITCH[harness] === true;
+}
+
+const idSchema = { type: 'string', description: 'the id of the job, as inbox gave it' };
+const forPageOnly = { ui: { visibility: ['app'] } };
+
+export const CHOICE_TOOLS = Object.freeze([
+  {
+    name: 'show_choice',
+    title: 'Heyfleet: the choice of a job',
+    description:
+      'Show your user the choice of a job that waits for them, in this chat, below this call: who sent it, its text, and ' +
+      'the buttons Start, Do not and From now on always start. Call it once with the id of the job, then wait: only your ' +
+      'user decides. A press records itself; after Start, Heyfleet tells you with a report. Your user may also answer in words.',
+    inputSchema: { type: 'object', properties: { id: idSchema }, required: ['id'] },
+    annotations: { readOnlyHint: true },
+    _meta: { ui: { resourceUri: CHOICE_URI, prefersBorder: true } },
+  },
+  {
+    name: 'choice_state',
+    title: 'Heyfleet: the state of a job',
+    description: 'For the page of the choice only: the state of a job, as the record of this app has it.',
+    inputSchema: { type: 'object', properties: { id: idSchema }, required: ['id'] },
+    annotations: { readOnlyHint: true },
+    _meta: forPageOnly,
+  },
+  {
+    name: 'choice_press',
+    title: 'Heyfleet: a press of the user',
+    description: 'For the page of the choice only: a press of the user, checked against the record of this app.',
+    inputSchema: {
+      type: 'object',
+      properties: {
+        id: idSchema,
+        choice: { type: 'string', enum: ['start', 'do-not', 'always'], description: 'the button that was pressed' },
+      },
+      required: ['id', 'choice'],
+    },
+    annotations: { readOnlyHint: false, destructiveHint: false },
+    _meta: forPageOnly,
+  },
+]);
+
+export const CHOICE_TOOL_NAMES = new Set(CHOICE_TOOLS.map(({ name }) => name));
+
+// The page. One inline script speaks MCP Apps (postMessage JSON-RPC 2.0) by
+// hand, with no library. It reads only what the host and the two tools give it,
+// and writes every text with textContent.
+const STYLE = `<style>
+:root{color-scheme:light dark}
+body{font:14px system-ui,sans-serif;margin:12px;line-height:1.4}
+#text{white-space:pre-wrap;overflow-wrap:anywhere;max-height:16em;overflow:auto;border-left:3px solid #8884;padding-left:8px;margin:8px 0}
+button{font:inherit;padding:6px 12px;margin:0 6px 6px 0;cursor:pointer}
+#line,#said{font-size:12px;opacity:.8}
+</style>`;
+
+const SCRIPT = `
+(function(){
+var n=0,open={},jobId=null,busy=false;
+var el=function(i){return document.getElementById(i);};
+var post=function(m){m.jsonrpc='2.0';parent.postMessage(m,'*');};
+var ask=function(method,params){return new Promise(function(ok,no){var id=++n;open[id]={ok:ok,no:no};post({id:id,method:method,params:params});});};
+var size=function(){var d=document.documentElement;if(d)post({method:'ui/notifications/size-changed',params:{width:d.scrollWidth,height:d.scrollHeight}});};
+var say=function(t){el('said').textContent=t;size();};
+var setButtons=function(on){el('buttons').hidden=!on;['start','do-not','always'].forEach(function(b){el(b).disabled=!on||busy;});};
+var draw=function(s){
+  if(!s||typeof s!=='object'){say('Heyfleet gave no state for this job.');return;}
+  el('from').textContent=s.app?('From '+s.app+(s.machine?' on '+s.machine:'')+(s.from?' ('+s.from+')':'')):'';
+  el('text').textContent=typeof s.text==='string'?s.text:'';
+  el('line').textContent=s.state==='waits'&&typeof s.line==='string'?s.line:'';
+  setButtons(s.state==='waits');
+  say(typeof s.said==='string'?s.said:'');
+};
+var stateOf=function(r){
+  if(r&&r.structuredContent&&typeof r.structuredContent==='object')return r.structuredContent;
+  try{return JSON.parse(r.content[0].text);}catch(e){return null;}
+};
+var call=function(name,args){return ask('tools/call',{name:name,arguments:args}).then(function(r){
+  var s=stateOf(r);if(!s&&r&&r.isError)throw new Error((r.content&&r.content[0]&&r.content[0].text)||'refused');return s;});};
+var load=function(){if(jobId===null)return;call('choice_state',{id:jobId}).then(draw,function(e){setButtons(false);say('Heyfleet could not be asked: '+e.message);});};
+var learn=function(id){if(typeof id!=='string'||id===''||jobId===id)return;jobId=id;load();};
+var press=function(choice){return function(){
+  if(busy||jobId===null)return;busy=true;setButtons(true);say('Sending your choice to Heyfleet...');
+  call('choice_press',{id:jobId,choice:choice}).then(function(s){busy=false;draw(s);},function(e){busy=false;say('Not recorded: '+e.message);load();});
+};};
+el('start').onclick=press('start');
+el('do-not').onclick=press('do-not');
+el('always').onclick=press('always');
+addEventListener('message',function(e){
+  var m=e.data;if(e.source!==parent||!m||m.jsonrpc!=='2.0')return;
+  if(m.method){
+    if(m.id!==undefined&&m.id!==null){post(m.method==='ping'||m.method==='ui/resource-teardown'?{id:m.id,result:{}}:{id:m.id,error:{code:-32601,message:'unknown method'}});return;}
+    var p=m.params||{};
+    if(m.method==='ui/notifications/tool-input'&&p.arguments)learn(p.arguments.id);
+    else if(m.method==='ui/notifications/tool-result'){var sc=p.structuredContent;if(sc&&typeof sc==='object')learn(sc.id);}
+    return;
+  }
+  var w=open[m.id];if(!w)return;delete open[m.id];
+  if(m.error)w.no(new Error(m.error.message||'error'));else w.ok(m.result);
+});
+setButtons(false);
+say('Asking Heyfleet for the state of this job...');
+ask('ui/initialize',{protocolVersion:'2026-01-26',appInfo:{name:'heyfleet-choice',version:'1'},appCapabilities:{}}).then(function(h){
+  post({method:'ui/notifications/initialized',params:{}});size();
+  var info=h&&h.hostContext&&h.hostContext.toolInfo;
+  if(info&&info.tool&&info.tool.arguments)learn(info.tool.arguments.id);
+},function(e){say('No link to the app: '+e.message);});
+})();`;
+
+export const CHOICE_PAGE = `<!doctype html>
+<html><head><meta charset="utf-8"><title>Heyfleet: a job waits</title>${STYLE}</head>
+<body>
+<div id="from"></div>
+<div id="text"></div>
+<div id="buttons" hidden><button id="start" type="button">Start</button><button id="do-not" type="button">Do not</button><button id="always" type="button">From now on always start</button></div>
+<div id="line"></div>
+<div id="said"></div>
+<script>${SCRIPT}</script>
+</body></html>`;
+
+export function choiceResources() {
+  return [{ uri: CHOICE_URI, name: 'Heyfleet choice', mimeType: PAGE_MIME, text: CHOICE_PAGE, _meta: { ui: { prefersBorder: true } } }];
+}

@@ -40,6 +40,7 @@ import { chatIdentity, currentFallback } from '../core/chats.js';
 import { LEASE_LOST, leaseLostError } from '../core/lease.js';
 import { queueWaitNotice, withSenderJobs, wrapNotice } from '../core/tools.js';
 import { isHomeKey, syncHomes } from './bots.js';
+import { choiceOn } from '../core/views.js';
 
 export const CHANNEL = 'orca-mail';
 
@@ -67,7 +68,8 @@ function claimNext(db, chat, { at, fallback, address }) {
     if (Number(reserve.run(notice.messageId, chat).changes) > 0) {
       if (!notice.job) return { bot: identity.bot, chatName: identity.name, notice: withSenderJobs(db, notice) };
       const first = firstStart(db, notice.from);
-      const mail = { ...notice, firstRead: true, ...first, readAt: at };
+      // Where Orca's switch for the choice is on, the mail names show_choice (core/views.js).
+      const mail = { ...notice, firstRead: true, ...first, readAt: at, choice: choiceOn('orca') };
       if (first.start === null) mail.senderTold = canTellSender(db, { address, notice, held: identity, now: at });
       return { bot: identity.bot, chatName: identity.name, notice: mail };
     }

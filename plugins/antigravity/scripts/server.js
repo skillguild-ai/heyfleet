@@ -22,7 +22,8 @@ import path from 'node:path';
 import { setTimeout as delay } from 'node:timers/promises';
 import { toolServerOn, parentExecutable as executableOf } from './gate.js';
 import { HARNESS, antigravityDir, fallbackOf } from './config.js';
-import { TOOL_DEFINITIONS, ERROR_STATUSES, NO_CALLER, STORE_FILE, notSetUpText, packageVersion, readSetupConfig, chatsLog, chatsLogReader } from '../core/tool-server.js';
+import { NO_CALLER, STORE_FILE, notSetUpText, packageVersion, readSetupConfig, chatsLog, chatsLogReader, servedTools, servedResources, mcpAnswer } from '../core/tool-server.js';
+import { choiceOn } from '../core/views.js';
 import { identityReader } from '../core/identity.js';
 import { openStore } from '../core/store.js';
 import { Lease, DEFAULT_TAKEOVER_MS, DEFAULT_RENEW_MS } from '../core/lease.js';
@@ -52,8 +53,10 @@ export async function startAntigravityToolServer({
   renewMs = DEFAULT_RENEW_MS,
   leaseRetryMs = 100,
   onCall,
+  choice,
 } = {}) {
   const version = packageVersion();
+  const offersChoice = choiceOn(HARNESS, choice);
   if (!toolServerOn({ env, parentExecutable })) {
     const served = serveMcp({ input, output, server: { name: 'heyfleet', version }, tools: [] });
     return { on: false, closed: served.closed, tools: null };
@@ -186,11 +189,12 @@ export async function startAntigravityToolServer({
       },
       checkConfig: readTopics,
       home,
+      choice: offersChoice,
     });
   }
 
   const notSetUp = notSetUpText(HARNESS);
-  const definitions = TOOL_DEFINITIONS.map((definition) => ({
+  const definitions = servedTools(HARNESS, offersChoice).map((definition) => ({
     ...definition,
     call: async (rawInput) => {
       if (!tools) return { text: notSetUp, isError: true };
@@ -213,7 +217,7 @@ export async function startAntigravityToolServer({
       } catch {
         // a failing callback changes nothing for the call
       }
-      return { text: result.text, isError: ERROR_STATUSES.has(result.status) };
+      return mcpAnswer(definition.name, result);
     },
   }));
 
@@ -226,6 +230,7 @@ export async function startAntigravityToolServer({
     output,
     server: { name: 'heyfleet', version },
     tools: definitions,
+    resources: servedResources(HARNESS, offersChoice),
     onInputEnd: releaseAll,
   });
   const closed = served.closed.then(async () => {

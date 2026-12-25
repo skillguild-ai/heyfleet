@@ -377,6 +377,45 @@ In Orca a job can be unread when its mail was not taken; the bot may still hear 
 
 The notice that a job waits is dropped when the job started or ended before it went out; the outbox records it as `cancelled`, and `log` shows it so, never as an outcome unknown. A job sent to a friend without `jobs` keeps a flag `plainJob` in the stored payload, never on the wire, so that a send that is retried from the outbox gives the same line that the friend's app does not know jobs. Why: the record must say what happened, and the warning belongs to the message, not to the first try. Drawback: one more field in the stored payload. What else was possible: looking up the friend's card again at the retry (the card may have changed since the send).
 
+### 61. The page learns its job from the app, and asks the program for everything else (AI, 2026-12-25)
+
+The page of the choice holds no data: it takes the job's id from the arguments of the agent's `show_choice` call, which the app gives it (`ui/notifications/tool-input`; as ways out the `show_choice` result's `structuredContent`, `{ id }`, and `hostContext.toolInfo`), and then calls `choice_state` with it. `choice_state` and `choice_press` answer the same object, as `structuredContent` and as its JSON in the text: the state (`waits`, `started`, `ended` or `none`), who sent it (address, app and computer), the text, how and when it started or ended, one sentence for the user, and the line of decision 26. The three tools of the choice take no chat (`NO_CALLER`): the page has no chat ticket, and a job is found by its id in the store of the app only, so a press counts only for a job of that app. A press that arrives when the job no longer waits changes nothing and answers what holds.
+
+- Why: the page text must be the same for every job and every read (decision 18), and the state must come from the record each time it is drawn.
+- Drawback: an app that gives the page none of the three ways to learn the id draws a page that says only that it asks for the state; the agent's way out by words stays. The live check of step 11 shows which way each app uses.
+- What else was possible: the id in the page's address (`ui://heyfleet/choice.html?id=`; a page that differs for each job, which an app may cache or refuse); a chat ticket for the page (the hooks give tickets only to tool calls of the agent).
+
+### 62. Only a job read here, from a friend, with no start and no end, can be decided on the page (AI, 2026-12-25)
+
+The buttons show, and a press counts, only for a job that a chat here has read, whose sender is still a friend, with no start recorded and not ended. A job not read yet, and a job whose sender was removed, show no buttons and say why; `show_choice` answers `no choice:` with the same reason, and also for a message that is no job and for a job that started at once.
+
+- Why: these are the jobs that wait for the user, the same as the open jobs of decision 58; a job that no chat has read was never put before the user.
+- Drawback: in Orca, a job whose mail failed stays unread and gets no buttons; the user starts it in words (decision 59).
+- What else was possible: buttons for an unread job too (it would be started before any chat read it).
+
+### 63. Start writes Heyfleet's report for the chat that got the job; Do not ends it as `send` with `ends` does (AI, 2026-12-25)
+
+"Start" records `press` and its time, and in the same transaction writes one unread report (kind `report`, id `start-<job id>`) with the job's own `to_bot` and `to_chat`, so the routing gives it to the chat that the job's name points to now, as decision 17 says; the usual wake path of each app delivers it. "From now on always start" first sets the sender to `at-once`, as `friends` `jobs` does (with its row in `audit`), then does the same. "Do not" ends the job as refused with the result "The user said no." by the same code as `send` with `ends` (`endIn` in `core/tools.js`), so the `end`, or for an older version the notice for information, goes to the sender; that notice names the job's own name here as the reply-to. It writes no report.
+
+- Why: one path for every app, and the end of a job written in one place.
+- Drawback: the report goes to the chat that holds the job's name when it is pressed; if the name moved since the reading, the new chat gets it, as it would get the job's end.
+- What else was possible: a report to the chat that read the job (the store keeps no such link; the routing decides everywhere else).
+
+### 64. The switch of each plugin is a constant in `core/views.js`, and off serves nothing new (AI, 2026-12-25)
+
+`CHOICE_SWITCH` holds one value for each plugin, all `false` until step 11 has seen the choice drawn and pressed in that app. Off, a tool server lists the five tools of today, has no resources, declares the same capabilities and the same protocol versions as before, and `inbox` and Orca's mail ask in words. On, it also lists `show_choice` (with `_meta.ui.resourceUri`), `choice_state` and `choice_press` (with `_meta.ui.visibility: ["app"]`), serves the page as a resource, declares `resources` and the extension `io.modelcontextprotocol/ui`, also speaks the protocol version `2025-11-25`, which the apps drew pages with in the tries, and the line of a waiting job says to call `show_choice` (it stays shorter than the line that asks in words, so the worst case of decision 53 holds). The tool servers take an option `choice` that overrides the switch, for the tests and for the test build of the live checks.
+
+- Why: main stays releasable, and an app that does not draw the page never gets a tool whose page it cannot show.
+- Drawback: switching an app on is a change of code and a release.
+- What else was possible: a setting in `config.json` or an environment variable (a user or an agent could switch on a view that was never seen to work).
+
+### 65. The skills keep asking in words until a switch is on (AI, 2026-12-25)
+
+The skills do not name `show_choice` yet: no app offers it while every switch is off, and decision 55 keeps tools that are not there out of the texts. The line of a waiting job in `inbox` names `show_choice` in an app whose switch is on, so the agent is told where it can be used; the skills name it when step 11 switches the first app on.
+
+- Drawback: one more change of the skills at step 11.
+- What else was possible: naming it now "where inbox says so" (a sentence about a tool that no app has).
+
 ## Wire format v1 additions
 
 Decided by AI, 2026-12-25, for the test author of step 2 and the developer alike; `docs/design.md` takes it over in step 12. Everything not named here stays as the table "Wire format v1" in `docs/design.md` says, byte for byte.
