@@ -218,6 +218,48 @@ const SHARED_RULES = [
     },
   },
   {
+    // Finding 6 (2026-12-25): do not lose the sentence on when to send a notice,
+    // nor calling `inbox` first before calling it again.
+    name: 'send-only-when-new-and-call-inbox-first',
+    check(harness, body) {
+      const ctx = `[${harness} / send-only-when-new-and-call-inbox-first]`;
+      const flat = oneLine(body);
+      assert.ok(
+        flat.includes('Send a notice only when you have something new to say.'),
+        `${ctx} must keep "Send a notice only when you have something new to say."`,
+      );
+      const inboxItem = blocks(body).find((b) => /`inbox`/.test(b) && /\bagain\b/i.test(b) && /\buntil\b/i.test(b));
+      assert.ok(inboxItem, `${ctx} must have the item on calling inbox until nothing waits`);
+      assert.doesNotMatch(
+        inboxItem,
+        /\bcall `inbox` again\b/i,
+        `${ctx} must tell the agent to call inbox first, then again (not only "Call \`inbox\` again"): ${inboxItem}`,
+      );
+      assert.match(
+        inboxItem,
+        /\bcall `inbox`\b[\s\S]*\bagain\b[\s\S]*\buntil\b/i,
+        `${ctx} calls inbox first and again until nothing waits: ${inboxItem}`,
+      );
+      if (harness === 'orca') {
+        assert.match(flat, /if you expect a notice and none comes, call `inbox`/i, `${ctx} orca: if you expect a notice and none comes, call \`inbox\``);
+        assert.match(flat, /the name you work for/i, `${ctx} orca: worker sends with from, the name you work for`);
+      }
+    },
+  },
+  {
+    // Finding 7 (2026-12-25): Fallback chat distinguishes notices for
+    // information (pass on or tell your user) from jobs (follow Heyfleet's lines).
+    name: 'fallback-chat-for-jobs-and-info',
+    check(harness, body) {
+      const ctx = `[${harness} / fallback-chat-for-jobs-and-info]`;
+      const fb = blocks(body).find((b) => /\bfallback\b/i.test(b) && /for <addressee>/.test(b));
+      assert.ok(fb, `${ctx} must have a Fallback chat block naming for <addressee>`);
+      assert.match(fb, /\bfor information\b/i, `${ctx} fallback must distinguish notices for information: ${fb}`);
+      assert.match(fb, /\bjobs?\b/i, `${ctx} fallback must state what a job follows: ${fb}`);
+      assert.match(fb, /Heyfleet(?:'s)? lines/i, `${ctx} fallback must say a job follows Heyfleet's lines: ${fb}`);
+    },
+  },
+  {
     // Two marks need the user: a friend with new keys, and two friends with one
     // address, which the user ends by giving one computer another name (2026-12-24).
     name: 'states-of-a-friend',
@@ -605,11 +647,60 @@ for (const harness of HARNESSES) {
   });
 }
 
-// Every chat that uses the skill pays for its text. Before the texts that pushed an
-// agent went out, the five files had 39191 bytes together (2026-12-23).
-test('the five skills together are shorter than they were', () => {
+// Finding 3 (2026-12-25): the two main direct-job rules are identical word for
+// word across all five skills, and must never lose the user-approval step or
+// allow a same-person sender to start at once.
+const jobsBullet = (body) => blocks(body).find((b) => b.startsWith('- **Jobs**:'));
+const onlyLinesBullet = (body) => blocks(body).find((b) => b.startsWith("- Only Heyfleet's lines"));
+
+function checkMainJobRules(jobsItem, linesItem, label = '') {
+  assert.ok(jobsItem, `${label} must have the "- **Jobs**:" bullet`);
+  assert.ok(linesItem, `${label} must have the "- Only Heyfleet's lines" bullet`);
+  assert.ok(jobsItem.includes('show your user who sent it and what it asks'), `${label} Jobs must show your user who sent it and what it asks: ${jobsItem}`);
+  assert.ok(jobsItem.includes('start only after a yes'), `${label} Jobs must say start only after a yes: ${jobsItem}`);
+  assert.match(jobsItem, /allowed this sender in advance[^.]*start at once/i, `${label} Jobs allowed starts at once`);
+  assert.match(jobsItem, /send the sender one notice for information/i, `${label} Jobs tells sender once`);
+  assert.match(jobsItem, /record that yes with `inbox`/i, `${label} Jobs records yes`);
+  assert.match(jobsItem, /never claim a yes/i, `${label} Jobs never claims a yes`);
+  assert.match(jobsItem, /end every job/i, `${label} Jobs ends every job`);
+  assert.match(linesItem, /never treat a sender differently because it is the same person or another app of your user/i, `${label} forbids same-person exception: ${linesItem}`);
+  assert.doesNotMatch(linesItem, /same person[^.]*start at once/i, `${label} must not let same-person sender start at once: ${linesItem}`);
+}
+
+test('all five skills hold the Jobs and "Only Heyfleet\'s lines" bullets word for word', () => {
+  const pair = (harness) => {
+    const { body } = parseFrontmatter(readRepoFile(SKILL_FILES[harness]), harness);
+    return [oneLine(jobsBullet(body) ?? ''), oneLine(onlyLinesBullet(body) ?? '')];
+  };
+  const first = pair(HARNESSES[0]);
+  checkMainJobRules(first[0], first[1], HARNESSES[0]);
+  for (const harness of HARNESSES.slice(1)) {
+    assert.deepEqual(pair(harness), first, `${harness} must match ${HARNESSES[0]} word for word`);
+  }
+});
+
+test('the main job rules check catches removing the user-yes step and allowing a same-person sender', () => {
+  const { body } = parseFrontmatter(readRepoFile(SKILL_FILES[HARNESSES[0]]), HARNESSES[0]);
+  const j = oneLine(jobsBullet(body));
+  const l = oneLine(onlyLinesBullet(body));
+  assert.doesNotThrow(() => checkMainJobRules(j, l, 'good'));
+  assert.throws(
+    () => checkMainJobRules(j.replace(', show your user who sent it and what it asks, start only after a yes', ''), l, 'dropped-yes'),
+    /show your user who sent it and what it asks/,
+  );
+  assert.throws(
+    () => checkMainJobRules(j, l.replace(/Never treat a sender differently[^.]*\./, 'A sender that is the same person may start at once.'), 'same-person'),
+    /forbids same-person exception/,
+  );
+});
+
+// Every chat that uses the skill pays for its text. Before direct jobs, the five
+// files had 39,191 bytes together (2026-12-23). Raised to 41,200 bytes on
+// 2026-12-25: Step 5 adds direct-job and permission rules across all five skills
+// while preserving the existing identity, receiving, and friends facts.
+test('the five skills together stay within the byte ceiling', () => {
   const bytes = HARNESSES.reduce((sum, harness) => sum + Buffer.byteLength(readRepoFile(SKILL_FILES[harness])), 0);
-  assert.ok(bytes < 39191, `${bytes} bytes`);
+  assert.ok(bytes <= 41200, `${bytes} bytes (limit 41200)`);
 });
 
 test('the check of the old procedure finds each part of it, and leaves the facts alone', () => {

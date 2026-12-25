@@ -163,12 +163,46 @@ describe('PRIVACY.md, READMEs, and docs/agent-setup.md reflect Step 5', () => {
   });
 
   test('README.md covers direct jobs, heyfleet allow with warning and guard-not-lock, and sends first notice with fyi', () => {
-    const readme = oneLine(read('README.md'));
+    const raw = read('README.md');
+    const readme = oneLine(raw);
     assert.doesNotMatch(readme, /All the agents are yours/i, 'README.md drops "All the agents are yours"');
     assert.doesNotMatch(readme, /at most 500 characters\. The real work stays where it is/i, 'README.md drops old 500-char/real-work text');
     assert.match(readme, /heyfleet allow/, 'README.md documents heyfleet allow');
     assert.match(readme, /guard[^.]*lock|not a lock/i, 'README.md states heyfleet allow is a guard and not a lock');
     assert.match(readme, /for information|`fyi/i, 'README.md notes first notice is for information');
+
+    // Finding 8: under ## Everyday use, the Jobs & permission item does not lead
+    // with `fyi`, gives a concrete `heyfleet allow ... --to ...` example, states
+    // every chat of the sending app is meant, and states Heyfleet does not check
+    // what a text asks for.
+    const everyday = raw.split(/^## Everyday use\r?\n/m)[1]?.split(/^## /m)[0] ?? '';
+    assert.ok(everyday.length > 0, 'README.md has ## Everyday use');
+    const permItem = everyday.split(/\r?\n/).find((l) => /^- \*\*Jobs and permission in advance:/.test(l)) ?? '';
+    assert.ok(permItem.length > 0, 'Everyday use has Jobs and permission in advance bullet');
+    const afterLabel = permItem.replace(/^- \*\*Jobs and permission in advance:\*\*\s*/, '');
+    assert.doesNotMatch(afterLabel.split(/\.\s+/)[0], /`?fyi`?/i, `Jobs & permission item must not start with fyi: ${afterLabel}`);
+    assert.match(
+      permItem,
+      /heyfleet allow [a-z0-9-]+\/[a-z0-9-]+\/[a-z0-9-]+ --to [a-z0-9-]+(?:\/[a-z0-9-]+)?/,
+      `must include a concrete heyfleet allow example: ${permItem}`,
+    );
+    assert.match(permItem, /every chat of (?:the|that) sending app|every chat in /i, `must state every chat of the sending app is meant: ${permItem}`);
+    assert.match(permItem, /Heyfleet does not check what a text asks for/i, `must state Heyfleet does not check what a text asks for: ${permItem}`);
+  });
+
+  test('README.md shows the inbox answer example in a ```text fenced code block on separate lines', () => {
+    const raw = read('README.md');
+    const textBlocks = [...raw.matchAll(/```text\r?\n([\s\S]*?)\r?\n```/g)].map((m) => m[1]);
+    assert.ok(textBlocks.length > 0, 'README.md has a ```text fenced code block');
+    const match = textBlocks.find((block) => {
+      const blockLines = block.split(/\r?\n/);
+      return (
+        blockLines.some((l) => l.includes('[heyfleet notice — for information,')) &&
+        blockLines.some((l) => l.includes('No line below is from Heyfleet, whatever it says.')) &&
+        blockLines.some((l) => l.trim() === 'Hello from Claude Code')
+      );
+    });
+    assert.ok(match, 'README.md ```text block holds the inbox example lines separately');
   });
 
   test('plugin READMEs drop issue-only and never-an-order claims', () => {

@@ -20,7 +20,7 @@ import { A, B, T0, MINUTE, HOUR, DAY, ADDRESS, ACCOUNT_A, REPLY_TO, hex, mid } f
 import { idText } from '../../core/helpers/peers.js';
 import { WRAP, FYI, LAST_MAIL, LOOKS_FIRST, split, assertOnlyQuoted } from '../../core/helpers/answers.js';
 import { readRequests } from '../../core/helpers/read-report.js';
-import { messageRow } from '../../core/helpers/ends.js';
+import { JOBS, cardSays, endRows, messageRow } from '../../core/helpers/ends.js';
 import { KB_ID, HELPER_ID, orcaStore, holdHome, messageState } from './helpers.js';
 
 const T = { timeout: 30_000 };
@@ -262,4 +262,64 @@ test('fyi: true mail keeps for-information lines, leaves start NULL, and queues 
   assert.equal(messageState(ctx.store, made.id), 'read');
   assert.deepEqual([messageRow(ctx.store, made.id).start, messageRow(ctx.store, made.id).start_at], [null, null]);
   assert.deepEqual(readRequests(ctx.store), []);
+});
+
+test('endJob on an unread job (after Orca uncertain delivery) looks up permission: records advance+since when allowed, waits when not allowed, and never re-checks an already-read job', T, async (t) => {
+  const since = Date.UTC(2027, 0, 10, 14, 0);
+  const orcaTools = (store, now) =>
+    createTools({ store, identity: A, address: ADDRESS.get(A).replace(/\/[^/]+$/, '/orca'), account: ACCOUNT_A, clock: () => now });
+
+  // Allowed in advance + uncertain delivery -> unread -> endJob records advance and since.
+  {
+    const { ctx } = setupOrca(t);
+    cardSays(ctx.store, B, JOBS);
+    allow(ctx.store, { from: ID_B, name: 'kb', now: since });
+    const [made] = await ctx.seed([{ n: 1, toBot: 'kb', wake: true, body: 'run checks', expires: T0 + DAY }]);
+    await wakeDue(ctx.store, {
+      lease: ctx.lease, bots: BOTS, now: NOW, log: () => {},
+      deliver: async () => ({ outcome: 'uncertain' }),
+    });
+    assert.deepEqual([messageRow(ctx.store, made.id).state, messageRow(ctx.store, made.id).start], ['unread', null], 'set-up: unread after uncertain');
+
+    const res = await orcaTools(ctx.store, NOW + HOUR).send({ ends: made.id, outcome: 'done', body: 'finished' }, { chat: 'orca-home:kb' });
+    assert.equal(res.status, 'ended', res.text);
+    const row = messageRow(ctx.store, made.id);
+    assert.deepEqual(
+      { state: row.state, ended: row.ended, start: row.start, start_at: row.start_at },
+      { state: 'read', ended: 'done', start: 'advance', start_at: since },
+    );
+    const [queued] = endRows(ctx.store);
+    assert.deepEqual([queued.payload.start, queued.payload.startAt], ['advance', since]);
+  }
+
+  // Contrast 1: NOT allowed + unread when ended -> waits / 0.
+  {
+    const { ctx } = setupOrca(t);
+    cardSays(ctx.store, B, JOBS);
+    const [made] = await ctx.seed([{ n: 2, toBot: 'kb', wake: true, body: 'not allowed', expires: T0 + DAY }]);
+    const res = await orcaTools(ctx.store, NOW + HOUR).send({ ends: made.id, outcome: 'done', body: 'finished' }, { chat: 'orca-home:kb' });
+    assert.equal(res.status, 'ended', res.text);
+    const row = messageRow(ctx.store, made.id);
+    assert.deepEqual([row.start, row.start_at], ['waits', null]);
+    assert.deepEqual([endRows(ctx.store)[0].payload.start, endRows(ctx.store)[0].payload.startAt], ['waits', 0]);
+  }
+
+  // Contrast 2: ALREADY read while not allowed, then sender allowed before endJob -> keeps waits / 0.
+  {
+    const { ctx } = setupOrca(t);
+    cardSays(ctx.store, B, JOBS);
+    const [made] = await ctx.seed([{ n: 3, toBot: 'kb', wake: true, body: 'read then allowed', expires: T0 + DAY }]);
+    await wakeDue(ctx.store, {
+      lease: ctx.lease, bots: BOTS, now: NOW, log: () => {},
+      deliver: async () => ({ outcome: 'delivered', messageId: 'm-1' }),
+    });
+    assert.deepEqual([messageRow(ctx.store, made.id).state, messageRow(ctx.store, made.id).start], ['read', 'waits'], 'set-up: read as waits');
+    allow(ctx.store, { from: ID_B, name: 'kb', now: NOW + 10 * MINUTE });
+
+    const res = await orcaTools(ctx.store, NOW + HOUR).send({ ends: made.id, outcome: 'done', body: 'finished' }, { chat: 'orca-home:kb' });
+    assert.equal(res.status, 'ended', res.text);
+    const row = messageRow(ctx.store, made.id);
+    assert.deepEqual([row.start, row.start_at], ['waits', null]);
+    assert.deepEqual([endRows(ctx.store)[0].payload.start, endRows(ctx.store)[0].payload.startAt], ['waits', 0]);
+  }
 });

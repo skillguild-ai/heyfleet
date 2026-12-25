@@ -6,9 +6,11 @@ process.env.TZ = 'UTC';
 
 import { test, describe } from 'node:test';
 import assert from 'node:assert/strict';
+import fs from 'node:fs';
 import { PassThrough } from 'node:stream';
 import { main } from '../../core/cli.js';
 import { allow, allowedSince, decidedKey, listAllowed, takeBack } from '../../core/allow.js';
+import { removeFriend } from '../../core/friends.js';
 import { createTools } from '../../core/tools.js';
 import { SKIP, sink } from './helpers/setup-fakes.js';
 import { connectHome } from './helpers/connect-home.js';
@@ -280,6 +282,99 @@ describe('heyfleet connect offers permission in advance', () => {
       assert.ok(r.out.includes('heyfleet allow'), r.out);
       assert.deepEqual([perms(h, CC), perms(h, CX)], [[], []]);
     }
+  });
+
+  test('partial failure on yes (one broken store out of 3 apps): healthy stores still save all peers, exit 1 with problem on stderr, stdout claims only stored directions and gives heyfleet allow commands for unstored directions', T, async (t) => {
+    const h = connectHome(t);
+    await h.installAll(CC, CX, OR);
+    const corrupt = (app) => {
+      for (const end of ['', '-wal', '-shm']) fs.rmSync(`${h.file(app)}${end}`, { force: true });
+      fs.writeFileSync(h.file(app), 'not a database '.repeat(100));
+    };
+    const r = await inTerminal(h, ['connect'], {
+      onPrompt: (stdin) => {
+        corrupt(CX);
+        stdin.write('yes\n');
+      },
+    });
+    assert.equal(r.askedAllow, true);
+    assert.equal(r.code, 1, `exit 1 when one store fails:\nstdout:\n${r.out}\nstderr:\n${r.err}`);
+    assert.match(r.err, /^problem: /m, `stderr reports problem: ${r.err}`);
+
+    // Healthy stores (CC and OR) still saved permissions for all their peers (both each other and CX).
+    for (const [recv, from] of [[CC, OR], [CC, CX], [OR, CC], [OR, CX]]) {
+      assert.notEqual(
+        h.withStore(recv, (s) => allowedSince(s, { from: h.me(from).id, name: 'kb' })),
+        null,
+        `${from} -> ${recv} must be stored`,
+      );
+    }
+
+    const afterPrompt = r.out.slice(r.out.indexOf(PROMPT) + PROMPT.length);
+    // Must NOT falsely claim all three apps may start work for each other.
+    assert.doesNotMatch(afterPrompt, /Claude Code,\s*Codex,\s*Orca[^.\n]*for each other/i, afterPrompt);
+    // Must name each unstored direction with its exact heyfleet allow command.
+    assert.ok(afterPrompt.includes(`heyfleet allow ${h.me(CC).address} --to codex`), `missing CC -> codex command:\n${afterPrompt}`);
+    assert.ok(afterPrompt.includes(`heyfleet allow ${h.me(OR).address} --to codex`), `missing OR -> codex command:\n${afterPrompt}`);
+  });
+
+  test('friend removed while the question stands: stdout claims only stored directions (or nothing allowed) and names unstored directions with heyfleet allow', T, async (t) => {
+    // Case A: removed on BOTH sides -> nothing stored, must NOT print "allowed:"
+    {
+      const h = connectHome(t);
+      await h.installAll(CC, CX);
+      const r = await inTerminal(h, ['connect'], {
+        onPrompt: (stdin) => {
+          h.withStore(CC, (s) => removeFriend(s, { peerId: h.me(CX).idBytes, now: h.tick() }));
+          h.withStore(CX, (s) => removeFriend(s, { peerId: h.me(CC).idBytes, now: h.tick() }));
+          stdin.write('yes\n');
+        },
+      });
+      assert.equal(r.askedAllow, true);
+      assert.deepEqual([perms(h, CC), perms(h, CX)], [[], []]);
+      const afterPrompt = r.out.slice(r.out.indexOf(PROMPT) + PROMPT.length);
+      assert.doesNotMatch(afterPrompt, /\ballowed:/i, `nothing stored must not print allowed:\n${afterPrompt}`);
+      assert.match(afterPrompt, /nothing[^.\n]*allowed/i, afterPrompt);
+      assert.ok(afterPrompt.includes(`heyfleet allow ${h.me(CC).address} --to codex`), afterPrompt);
+      assert.ok(afterPrompt.includes(`heyfleet allow ${h.me(CX).address} --to claude-code`), afterPrompt);
+    }
+
+    // Case B: removed on ONE side only (codex removes claude-code) -> only CC stored CX, must NOT say "for each other"
+    {
+      const h = connectHome(t);
+      await h.installAll(CC, CX);
+      const r = await inTerminal(h, ['connect'], {
+        onPrompt: (stdin) => {
+          h.withStore(CX, (s) => removeFriend(s, { peerId: h.me(CC).idBytes, now: h.tick() }));
+          stdin.write('yes\n');
+        },
+      });
+      assert.equal(r.askedAllow, true);
+      assert.equal(perms(h, CC).length, 1);
+      assert.deepEqual(perms(h, CX), []);
+      const afterPrompt = r.out.slice(r.out.indexOf(PROMPT) + PROMPT.length);
+      assert.doesNotMatch(afterPrompt, /for each other/i, `half-stored must not say for each other:\n${afterPrompt}`);
+      assert.ok(afterPrompt.includes(`heyfleet allow ${h.me(CC).address} --to codex`), afterPrompt);
+      assert.ok(!afterPrompt.includes(`heyfleet allow ${h.me(CX).address} --to claude-code`), `stored direction not listed as unstored:\n${afterPrompt}`);
+    }
+  });
+
+  test('partial failure on no (one broken store out of 3 apps): healthy stores still mark peers decided, stderr reports problem, exit 1', T, async (t) => {
+    const h = connectHome(t);
+    await h.installAll(CC, CX, OR);
+    const r = await inTerminal(h, ['connect'], {
+      onPrompt: (stdin) => {
+        for (const end of ['', '-wal', '-shm']) fs.rmSync(`${h.file(CX)}${end}`, { force: true });
+        fs.writeFileSync(h.file(CX), 'not a database '.repeat(100));
+        stdin.write('n\n');
+      },
+    });
+    assert.equal(r.askedAllow, true);
+    assert.equal(r.code, 1, `exit 1 on broken store:\nstdout:\n${r.out}\nstderr:\n${r.err}`);
+    assert.match(r.err, /^problem: /m, r.err);
+    assert.ok(decided(h, CC, OR) !== null && decided(h, CC, CX) !== null, 'CC marked peers decided');
+    assert.ok(decided(h, OR, CC) !== null && decided(h, OR, CX) !== null, 'OR marked peers decided');
+    assert.deepEqual([perms(h, CC), perms(h, OR)], [[], []]);
   });
 });
 

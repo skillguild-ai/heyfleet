@@ -14,9 +14,9 @@ import * as notices from '../../core/notices.js';
 import { allow, takeBack } from '../../core/allow.js';
 import { setChat } from '../../core/chats.js';
 import { removeFriend } from '../../core/friends.js';
-import { wrapNotice } from '../../core/tools.js';
+import { createTools, wrapNotice } from '../../core/tools.js';
 import {
-  A, B, C, NOW, SECOND, MINUTE, HOUR, DAY, WEEK, ACCOUNT_B, ADDRESS, REPLY_TO, hex, mid, notice,
+  A, B, C, NOW, SECOND, MINUTE, HOUR, DAY, WEEK, ACCOUNT_A, ACCOUNT_B, ADDRESS, REPLY_TO, hex, mid, notice,
 } from './helpers/messages.js';
 import { befriendOn, idText, peer } from './helpers/peers.js';
 import { KB_HOME, KB_REVIEW, MAIN_HOME, world, readRequests, freshId } from './helpers/read-report.js';
@@ -412,6 +412,57 @@ describe('inbox({ yes }) records a yes once and refuses every invalid case witho
     // Contrast: valid yes on freshM succeeds
     assert.equal((await w.read({ yes: freshM.idHex })).status, 'ok');
   });
+
+  test('unread job: inbox({ yes }) is refused outside Orca (telling chat to read it first) with nothing changed, and succeeds after reading; in Orca it succeeds for unallowed unread jobs and still refuses allowed-in-advance', T, async (t) => {
+    // Outside Orca (all four non-Orca harnesses)
+    for (const harness of ['claude-code', 'codex', 'antigravity', 'copilot']) {
+      const w = await filled(t, [{ body: 'unread task' }]);
+      const tools = createTools({
+        store: w.store, identity: A, address: `owner/mac-a/${harness}`, account: ACCOUNT_A, clock: () => w.time.now,
+      });
+      const before = tables(w.store);
+      const res = await tools.inbox({ yes: w.ids[0] }, { chat: KB_HOME });
+      assert.equal(res.status, 'refused', `${harness}: ${res.text}`);
+      assert.match(res.text, /read this job first.*inbox.*id/i, `${harness}: ${res.text}`);
+      assert.deepEqual(res.notices, [], harness);
+      assert.deepEqual(tables(w.store), before, `${harness}: nothing changed`);
+      assert.equal(messageRow(w.store, w.ids[0]).state, 'unread', harness);
+      assert.deepEqual(w.asked(), [], `${harness}: no read queued`);
+
+      // After reading the job, inbox({ yes }) succeeds.
+      const read = await tools.inbox({ id: w.ids[0] }, { chat: KB_HOME });
+      assert.equal(read.status, 'ok', harness);
+      w.time.now = NOW + 5 * MINUTE;
+      const yes = await tools.inbox({ yes: w.ids[0] }, { chat: KB_HOME });
+      assert.equal(yes.status, 'ok', `${harness}: ${yes.text}`);
+      assert.deepEqual([messageRow(w.store, w.ids[0]).start, messageRow(w.store, w.ids[0]).start_at], ['yes', NOW + 5 * MINUTE], harness);
+    }
+
+    // Contrast in Orca: unread unallowed job succeeds, marks read, queues read, records start=yes.
+    {
+      const w = await filled(t, [{ body: 'orca unread waits' }, { body: 'orca unread allowed' }]);
+      const tools = createTools({
+        store: w.store, identity: A, address: 'owner/mac-a/orca', account: ACCOUNT_A, clock: () => w.time.now,
+      });
+      w.time.now = NOW + 10 * MINUTE;
+      const yes = await tools.inbox({ yes: w.ids[0] }, { chat: KB_HOME });
+      assert.equal(yes.status, 'ok', yes.text);
+      const row = messageRow(w.store, w.ids[0]);
+      assert.deepEqual(
+        { state: row.state, read_at: row.read_at, start: row.start, start_at: row.start_at },
+        { state: 'read', read_at: NOW + 10 * MINUTE, start: 'yes', start_at: NOW + 10 * MINUTE },
+      );
+      assert.deepEqual(w.asked(), [w.ids[0]], 'orca: read queued');
+
+      // In Orca, unread allowed-in-advance job is STILL refused with nothing changed.
+      allow(w.store, { from: ID_B, name: 'kb', now: NOW - DAY });
+      const before = tables(w.store);
+      const refused = await tools.inbox({ yes: w.ids[1] }, { chat: KB_HOME });
+      assert.equal(refused.status, 'refused', refused.text);
+      assert.match(refused.text, /allowed in advance/i, refused.text);
+      assert.deepEqual(tables(w.store), before, 'orca allowed unread: nothing changed');
+    }
+  });
 });
 
 // ------------------------------------------------------------ two chats & spoofing
@@ -589,6 +640,41 @@ describe('List of open jobs (listOpenJobs and inbox)', () => {
     // Re-read first job now: 1 other open job besides it (w.ids[2]).
     const oneNow = await w.read({ id: w.ids[0] });
     assert.match(split(oneNow.text).head.slice(1).join('\n'), /\b1\b[^\n]*\bopen job\b/i, oneNow.text);
+  });
+
+  test('rows marked read by an older version (read_at IS NULL, even when created within 7 days) are excluded from open-jobs list and count, while inbox({ id }) still reads them', T, async (t) => {
+    const w = await filled(t, [{ body: 'legacy read job' }]);
+    w.store.db.prepare(`UPDATE messages SET state = 'read', read_at = NULL, start = NULL, start_at = NULL, ended = NULL WHERE message_id = ?`).run(w.ids[0]);
+    const checkAt = NOW + HOUR;
+    w.time.now = checkAt;
+
+    assert.deepEqual(notices.listOpenJobs(w.store, { chat: KB_HOME, now: checkAt }), { jobs: [], total: 0 });
+    const empty = await w.read();
+    assert.equal(empty.status, 'ok');
+    assert.equal(empty.text, 'no unread notices for kb/home');
+
+    // A later fyi notice must NOT carry an open-jobs count line for the read_at IS NULL row.
+    const fyiM = notice({ id: freshId(), wake: false, created: checkAt - MINUTE, expires: checkAt + DAY, body: 'just info' });
+    assert.deepEqual((await w.receive([fyiM], { now: checkAt })).map((r) => r.result), ['stored']);
+    const gotFyi = await w.read();
+    assert.doesNotMatch(split(gotFyi.text).head.join('\n'), /\bopen jobs?\b/i, gotFyi.text);
+
+    // Contrast 1: reading the legacy read_at IS NULL row by id still works and says it waits for a yes.
+    const byId = await w.read({ id: w.ids[0] });
+    assert.equal(byId.status, 'ok');
+    assert.match(jobLines(byId.text).joined, /still waits for your user/i, byId.text);
+    assert.equal(jobLines(byId.text).body, 'legacy read job');
+
+    // Contrast 2: a job with a real read_at within 7 days IS listed.
+    const freshM = notice({ id: freshId(), wake: true, created: checkAt, expires: checkAt + DAY, body: 'new job' });
+    assert.deepEqual((await w.receive([freshM], { now: checkAt })).map((r) => r.result), ['stored']);
+    await w.read({ id: freshM.idHex });
+    const listed = notices.listOpenJobs(w.store, { chat: KB_HOME, now: checkAt + MINUTE });
+    assert.equal(listed.total, 1);
+    assert.deepEqual(listed.jobs.map((j) => j.messageId), [freshM.idHex]);
+    const emptyNow = await w.read();
+    assert.ok(emptyNow.text.startsWith('[heyfleet report — open jobs]') && emptyNow.text.includes(freshM.idHex), emptyNow.text);
+    assert.ok(!emptyNow.text.includes(w.ids[0]), emptyNow.text);
   });
 });
 
