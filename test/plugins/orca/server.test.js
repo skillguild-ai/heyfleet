@@ -10,7 +10,7 @@
 //     a worker, a chat id the listing does not show, or no
 //     ORCA_AGENT_SESSION_ID: no identity (whoami reports none and sets none,
 //     inbox refused and consumes nothing, send only with from and reply_to);
-//   - the four tools; identity from ORCA_AGENT_SESSION_ID and the orca seam
+//   - the five tools; identity from ORCA_AGENT_SESSION_ID and the orca seam
 //     only, any chat_ticket, chat id or identity field in the arguments
 //     ignored; two own chats at once each read only their own notices;
 //   - the tool server never takes the mailroom lease and never talks to
@@ -97,7 +97,7 @@ const textOf = (result) => result.content.map((c) => c.text).join('');
 
 // ------------------------------------------------------------ not set up, the tools
 
-test('the four tools are listed; not set up, each call answers the setup line as an error and nothing is created', { timeout: 30_000 }, async (t) => {
+test('the five tools are listed; not set up, each call answers the setup line as an error and nothing is created', { timeout: 30_000 }, async (t) => {
   const s = scratch(t, 'orca-srv-');
   const home = path.join(s.dir, 'bare');
   fs.mkdirSync(home);
@@ -123,7 +123,7 @@ test('the four tools are listed; not set up, each call answers the setup line as
   assert.deepEqual(client.checkOnlyJsonLines(), [], 'only MCP on the output');
 });
 
-test('set up: the same four tools as Claude Code and Codex', { timeout: 30_000 }, async (t) => {
+test('set up: the same five tools as Claude Code and Codex', { timeout: 30_000 }, async (t) => {
   const w = await world(t);
   const client = await w.serve(chatEnv(HOME_S));
   assert.deepEqual((await client.request('tools/list')).result.tools.map((x) => x.name).sort(), TOOL_NAMES);

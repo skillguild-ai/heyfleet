@@ -380,13 +380,13 @@ test('waiter: resolves { code: 0, stderr: "" } at once with no session_id, or wh
 
 // ============================================================ tool server
 
-test('runToolServer when on gives the four core tools and resolves closed when input ends', T, async (t) => {
+test('runToolServer when on gives the five core tools and resolves closed when input ends', T, async (t) => {
   const ctx = makeHome(t);
   holdStore(ctx);
   const srv = await startServer(ctx);
   assert.equal(srv.result.on, true);
   const tools = (await srv.client.request('tools/list')).result.tools;
-  assert.deepEqual(tools.map((x) => x.name).sort(), ['friends', 'inbox', 'send', 'whoami']);
+  assert.deepEqual(tools.map((x) => x.name).sort(), ['friends', 'inbox', 'log', 'send', 'whoami']);
   await srv.end();
   assert.deepEqual(srv.client.checkOnlyJsonLines(), []);
 });
@@ -412,13 +412,13 @@ test('runToolServer: a whoami that names a bot without the hook\'s ticket sets n
   assert.deepEqual(db.announced(), []);
 });
 
-test('runToolServer when on but not set up: four tools, each call says to run setup, nothing is created', T, async (t) => {
+test('runToolServer when on but not set up: five tools, each call says to run setup, nothing is created', T, async (t) => {
   const { chatIdentity } = await plugin();
   const bare = emptyHome(t);
   const srv = await startServer(bare);
   assert.equal(srv.result.on, true);
   const tools = (await srv.client.request('tools/list')).result.tools;
-  assert.deepEqual(tools.map((x) => x.name).sort(), ['friends', 'inbox', 'send', 'whoami']);
+  assert.deepEqual(tools.map((x) => x.name).sort(), ['friends', 'inbox', 'log', 'send', 'whoami']);
   const result = await srv.client.call('whoami', { bot: 'kq' });
   assert.deepEqual(result, { content: [{ type: 'text', text: notSetUp('claude-code') }], isError: true });
   assert.equal(await chatIdentity({ env: envOf(bare.home, ON_ENV), home: bare.home, input: promptInput('chat-1') }), null);

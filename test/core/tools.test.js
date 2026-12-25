@@ -484,6 +484,8 @@ test('Temporary chat with reply-to: one notice row with from, the reply-to, no c
     fromBot: 'kq',
     toBot: 'kq',
     toChat: '',
+    toAddress: 'owner/mac-b/codex', // for the record that log shows (2026-12-25)
+    fromAddress: 'owner/mac-a/claude-code',
     replyTo: 'owner/mac-mini/claude-code/kq/home',
     fyi: false,
     wake: true, // the opposite of fyi, for a mailroom of 0.2.x

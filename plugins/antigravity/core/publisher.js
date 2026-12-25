@@ -164,6 +164,10 @@ const sameKeys = (a, b) =>
 const ATTEMPTED = 'publish';
 const REFUSED = 'publish-refused';
 
+// The attempts so far that may have reached Google (also read by core/log.js).
+export const mayBeOut = (store, messageId) =>
+  attemptCount(store, { messageId, channel: ATTEMPTED }) - attemptCount(store, { messageId, channel: REFUSED });
+
 export function createPublisher({
   lease,
   identity,
@@ -271,7 +275,7 @@ export function createPublisher({
             commit(stillMine, (s) => {
               stillGood();
               // The first attempt that may be out starts the time to be read.
-              if (mayBeOut(track.messageId) === 0) wentOut(s, track, clock());
+              if (mayBeOutHere(track.messageId) === 0) wentOut(s, track, clock());
               recordAttempt(s, { messageId: track.messageId, channel: ATTEMPTED });
             });
           } catch (error) {
@@ -296,7 +300,7 @@ export function createPublisher({
         if (result.status === 'not-sent' && reached && track) {
           commit(stillMine, (s) => {
             recordAttempt(s, { messageId: track.messageId, channel: REFUSED });
-            if (mayBeOut(track.messageId) === 0) neverOut(s, track);
+            if (mayBeOutHere(track.messageId) === 0) neverOut(s, track);
           });
         }
         return { result, token };
@@ -338,14 +342,12 @@ export function createPublisher({
     return pin ?? { refusal: { status: 'not-sent', reason: never ?? 'not friends yet' } };
   }
 
-  // The attempts so far that may have reached Google.
-  const mayBeOut = (messageId) =>
-    attemptCount(store, { messageId, channel: ATTEMPTED }) - attemptCount(store, { messageId, channel: REFUSED });
+  const mayBeOutHere = (messageId) => mayBeOut(store, messageId);
 
   // "Not sent" only when every attempt so far was definitely refused.
   function settled(messageId, result) {
     if (result.status !== 'not-sent') return result;
-    return mayBeOut(messageId) > 0 ? { status: 'unknown', reason: 'an earlier attempt may have reached Google' } : result;
+    return mayBeOutHere(messageId) > 0 ? { status: 'unknown', reason: 'an earlier attempt may have reached Google' } : result;
   }
 
   async function notice(stillMine, requestId, payload) {
