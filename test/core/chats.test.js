@@ -47,7 +47,7 @@ test('setChat with a bot and no name: set, the chat holds (bot, home), nothing m
   const { store: st } = store(t);
   const { lines, log } = logger();
   assert.equal(chatIdentity(st, CHAT1), null, 'set-up: no identity yet');
-  assert.deepEqual(setChat(st, { chat: CHAT1, bot: 'kq', now: T0, log }), { status: 'set', moved: null });
+  assert.deepEqual(setChat(st, { chat: CHAT1, bot: 'kq', now: T0, log }), { status: 'set', moved: null, since: null });
   assert.deepEqual(chatIdentity(st, CHAT1), { bot: 'kq', name: 'home' });
   assert.deepEqual(lines, []);
 });
@@ -55,7 +55,7 @@ test('setChat with a bot and no name: set, the chat holds (bot, home), nothing m
 test('setChat with a chat name holds that name', async (t) => {
   const { setChat, chatIdentity } = await chats();
   const { store: st } = store(t);
-  assert.deepEqual(setChat(st, { chat: CHAT1, bot: 'kq', name: 'review', now: T0 }), { status: 'set', moved: null });
+  assert.deepEqual(setChat(st, { chat: CHAT1, bot: 'kq', name: 'review', now: T0 }), { status: 'set', moved: null, since: null });
   assert.deepEqual(chatIdentity(st, CHAT1), { bot: 'kq', name: 'review' });
 });
 
@@ -64,8 +64,8 @@ test('setChat of the same pair again: same, nothing changes, nothing logged', as
   const { store: st } = store(t);
   const { lines, log } = logger();
   setChat(st, { chat: CHAT1, bot: 'kq', now: T0, log });
-  assert.deepEqual(setChat(st, { chat: CHAT1, bot: 'kq', name: 'home', now: T0 + MINUTE, log }), { status: 'same', moved: null });
-  assert.deepEqual(setChat(st, { chat: CHAT1, bot: 'kq', now: T0 + 2 * MINUTE, log }), { status: 'same', moved: null });
+  assert.deepEqual(setChat(st, { chat: CHAT1, bot: 'kq', name: 'home', now: T0 + MINUTE, log }), { status: 'same', moved: null, since: null });
+  assert.deepEqual(setChat(st, { chat: CHAT1, bot: 'kq', now: T0 + 2 * MINUTE, log }), { status: 'same', moved: null, since: null });
   assert.deepEqual(chatIdentity(st, CHAT1), { bot: 'kq', name: 'home' });
   assert.deepEqual(lines, []);
 });
@@ -77,7 +77,7 @@ test('Set once: setChat with another pair from a chat that holds one is refused,
   const { lines, log } = logger();
   setChat(st, { chat: CHAT1, bot: 'kq', now: T0, log });
   for (const [bot, name] of [['qa', 'home'], ['kq', 'review'], ['qa', 'review']]) {
-    assert.deepEqual(setChat(st, { chat: CHAT1, bot, name, now: T0 + MINUTE, log }), { status: 'refused', moved: null }, `${bot}/${name}`);
+    assert.deepEqual(setChat(st, { chat: CHAT1, bot, name, now: T0 + MINUTE, log }), { status: 'refused', moved: null, since: null }, `${bot}/${name}`);
   }
   assert.deepEqual(chatIdentity(st, CHAT1), { bot: 'kq', name: 'home' });
   // The refused pairs were not taken: nobody holds qa/home or kq/review.
@@ -92,7 +92,7 @@ test('Set again in another chat: the pair moves, the old chat holds nothing, mov
   const { store: st } = store(t);
   const { lines, log } = logger();
   setChat(st, { chat: CHAT1, bot: 'kq', now: T0, log });
-  assert.deepEqual(setChat(st, { chat: CHAT2, bot: 'kq', now: T0 + MINUTE, log }), { status: 'set', moved: CHAT1 });
+  assert.deepEqual(setChat(st, { chat: CHAT2, bot: 'kq', now: T0 + MINUTE, log }), { status: 'set', moved: CHAT1, since: T0 });
   assert.equal(chatIdentity(st, CHAT1), null);
   assert.deepEqual(chatIdentity(st, CHAT2), { bot: 'kq', name: 'home' });
   assert.equal(lines.length, 1, `one line: ${JSON.stringify(lines)}`);
@@ -106,10 +106,10 @@ test('a moved named pair: only that pair moves; the old chat may then take anoth
   const { store: st } = store(t);
   setChat(st, { chat: CHAT1, bot: 'kq', name: 'review', now: T0 });
   setChat(st, { chat: CHAT3, bot: 'kq', now: T0 });
-  assert.deepEqual(setChat(st, { chat: CHAT2, bot: 'kq', name: 'review', now: T0 + 1 }), { status: 'set', moved: CHAT1 });
+  assert.deepEqual(setChat(st, { chat: CHAT2, bot: 'kq', name: 'review', now: T0 + 1 }), { status: 'set', moved: CHAT1, since: T0 });
   assert.deepEqual(chatIdentity(st, CHAT3), { bot: 'kq', name: 'home' }, 'kq/home stays where it was');
   assert.equal(chatIdentity(st, CHAT1), null);
-  assert.deepEqual(setChat(st, { chat: CHAT1, bot: 'qa', now: T0 + 2 }), { status: 'set', moved: null }, 'a chat with no identity again sets one');
+  assert.deepEqual(setChat(st, { chat: CHAT1, bot: 'qa', now: T0 + 2 }), { status: 'set', moved: null, since: null }, 'a chat with no identity again sets one');
   assert.deepEqual(chatIdentity(st, CHAT1), { bot: 'qa', name: 'home' });
 });
 
