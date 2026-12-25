@@ -63,8 +63,8 @@ Reuses: what the agents are told about a job; the notice that the sender gets on
 
 Reuses: the record and how it is shown, with one store instead of all.
 
-- [ ] 6.1 Tests: "Both sides keep a record", with a store from 0.5.2
-- [ ] 6.2 The tool `log` with its filters and with an id, in every plugin and in Orca
+- [x] 6.1 Tests: "Both sides keep a record", with a store from 0.5.2
+- [x] 6.2 The tool `log` with its filters and with an id, in every plugin and in Orca
 
 ## 7. The choice as a page
 

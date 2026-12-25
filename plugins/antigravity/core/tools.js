@@ -1,6 +1,6 @@
-// The four tools every harness gives its agents (spec harness-plugins "The
+// The tools every harness gives its agents (spec harness-plugins "The
 // same tools everywhere"; docs/design.md "Mailroom: one per identity" and "Guard
-// against poisoning"): whoami, send, inbox and friends.
+// against poisoning"): whoami, send, inbox, friends and log.
 //
 // The tools work on the identity's store only, from any process of the
 // identity. They never talk to Google: what must go out (a notice, a friend
@@ -36,6 +36,7 @@ import { connect, connectReport } from './connect.js';
 import { enqueue, waitForResult } from './outbox.js';
 import { markRead, readInbox } from './notices.js';
 import { listSent, localTime, neverAgain, toldWhenUnread, wasRead } from './sent.js';
+import { formatEntryDetail, formatRecord, parseDate, readRecord } from './log.js';
 import { inTransaction } from './store.js';
 import { loginProblem } from './login.js';
 import { startProblem } from './problems.js';
@@ -404,6 +405,9 @@ export function createTools({
       fromBot,
       toBot: target.bot,
       toChat: target.chat,
+      // For the record that `log` shows only; they never go out (2026-12-25).
+      toAddress: target.prefix,
+      fromAddress: address,
       replyTo,
       fyi,
       // For a mailroom of 0.2.x still running after an update, which reads only this; it can go when none can be left (2026-12-22).
@@ -857,6 +861,32 @@ export function createTools({
     return confirm(whole);
   }
 
+  // ------------------------------------------------------------ log
+
+  // The record of this app, read only (spec message-delivery "Both sides keep
+  // a record"). Any chat of the app may read it, also one with no name.
+  async function showRecord({ from, to, since, until, id } = {}) {
+    const refused = (text) => ({ status: 'refused', entries: [], more: 0, text: `refused: ${text}` });
+    const DATES = 'a date, YYYY-MM-DD or YYYY-MM-DD HH:MM';
+    for (const [name, value] of [['from', from], ['to', to], ['id', id]]) {
+      if (value !== undefined && value !== null && typeof value !== 'string') return refused(`${name} must be text`);
+    }
+    const given = (value) => value !== undefined && value !== null && value !== '';
+    const sinceMs = given(since) ? parseDate(since, 'start') : undefined;
+    if (sinceMs === null) return refused(`since must be ${DATES}`);
+    const untilMs = given(until) ? parseDate(until, 'end') : undefined;
+    if (untilMs === null) return refused(`until must be ${DATES}`);
+    const query = { address, now: clock() };
+    if (given(id)) query.id = id;
+    else Object.assign(query, given(from) ? { from } : {}, given(to) ? { to } : {}, { since: sinceMs, until: untilMs });
+    const record = readRecord(store, query);
+    if (query.id !== undefined) {
+      if (record.entries.length === 0) return refused('no message with that id in the record of this app');
+      return { status: 'ok', ...record, text: record.entries.map(formatEntryDetail).join('\n\n') };
+    }
+    return { status: 'ok', ...record, text: formatRecord(record) };
+  }
+
   // While the Google login counts as failed, send and inbox say so
   // (core/login.js). In inbox it stands before the notices, so that it never
   // looks like the end of one.
@@ -871,5 +901,6 @@ export function createTools({
     send: withLogin(send, (text, problem) => `${text}\n${problem}`),
     inbox: withLogin(inbox, (text, problem) => `${problem}\n\n${text}`),
     friends,
+    log: showRecord,
   };
 }

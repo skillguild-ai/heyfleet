@@ -1,14 +1,14 @@
 // The tool server of the Claude Code, Codex and Copilot plugins
 // (docs/design.md "Mailroom: one per identity" and "Each plugin"; spec
 // harness-plugins "The same tools everywhere"): a stdio MCP server with the tools whoami, send,
-// inbox and friends, and, in the same process, the mailroom runner, which
+// inbox, friends and log, and, in the same process, the mailroom runner, which
 // takes the lease when it is free. Orca and Antigravity have tool servers of
 // their own (plugins/orca/bin/server.js, plugins/antigravity/scripts/server.js).
 //
 //   node core/tool-server.js --harness <claude-code|codex|copilot> [--home <dir>]
 //
 // It reads ~/.heyfleet/<harness>/identity.json and config.json, as
-// `heyfleet setup` left them. Not set up: the four tools are listed, and
+// `heyfleet setup` left them. Not set up: the tools are listed, and
 // each call says to run setup; nothing is created. When stdin ends, the
 // mailroom stops and releases the lease at once, then running calls finish
 // with the store still open, and the process exits 0.
@@ -138,6 +138,23 @@ export const TOOL_DEFINITIONS = [
         code: { type: 'string', description: 'the whole 52-character friend code, for add, remove and confirm' },
         address: { type: 'string', description: 'for jobs: the friend, person/machine/app, as the list shows it' },
         start: { type: 'string', enum: ['ask', 'at-once'], description: 'for jobs: ask (ask your user each time) or at-once' },
+      },
+    },
+  },
+  {
+    name: 'log',
+    description:
+      'Show the record of the messages that this app sent and received, newest first, the newest 50: who sent what to whom ' +
+      'and when, whether it was read, and for a job how its start was allowed and how it ended. Filter by sender, ' +
+      'receiver and time, or give an id for the whole record of one message. It changes nothing.',
+    inputSchema: {
+      type: 'object',
+      properties: {
+        from: { type: 'string', description: 'the sender: an address or its start, such as person/machine/app' },
+        to: { type: 'string', description: 'the receiver: an address or its start, such as person/machine/app' },
+        since: { type: 'string', description: 'from this local date on, YYYY-MM-DD or YYYY-MM-DD HH:MM (a date alone is its whole day)' },
+        until: { type: 'string', description: 'up to this local date, YYYY-MM-DD or YYYY-MM-DD HH:MM (a date alone is its whole day)' },
+        id: { type: 'string', description: 'the id of one message, for its whole record; the filters are then left out' },
       },
     },
   },

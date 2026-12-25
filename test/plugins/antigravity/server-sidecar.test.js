@@ -85,7 +85,7 @@ test('tool server off (Orca or agy parent): initialize ok, empty tools/list, not
     assert.deepEqual(client.checkOnlyJsonLines(), [], `${label}: only MCP JSON lines`);
   }
 
-  // Contrast: same set-up home with APP_LS parent and clean env turns on and lists 4 tools.
+  // Contrast: same set-up home with APP_LS parent and clean env turns on and lists its 5 tools.
   const pubsubOn = google.client('on');
   const { input, output } = mcpStreams();
   const client = mcpClient(input, output);
@@ -103,7 +103,7 @@ test('tool server off (Orca or agy parent): initialize ok, empty tools/list, not
   }
 });
 
-test('tool server on, not set up: lists 4 tools, every call returns setup error, nothing created', T, async (t) => {
+test('tool server on, not set up: lists 5 tools, every call returns setup error, nothing created', T, async (t) => {
   const { startAntigravityToolServer } = await loadServer();
   const s = scratch(t, 'issue31-srv-nosetup-');
   const home = path.join(s.dir, 'home');

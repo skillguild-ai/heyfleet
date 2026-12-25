@@ -5,7 +5,7 @@
 // and Orca starts it for each chat of that bot (and its workers, which run in
 // the bot's folder).
 //
-// The four tools of every harness, on the `orca` identity's store. It runs no
+// The tools of every harness, on the `orca` identity's store. It runs no
 // mailroom and never takes the lease: send and friends write the outbox, and
 // the Orca mailroom under the plugin's worker carries them out.
 //
