@@ -361,3 +361,22 @@ test('connectFriend on a peer removed by 0.5.2 and added again makes it a friend
   assert.equal(connectFriend(store, { peer: peerOf(B), now: NOW + 4 * MINUTE }).outcome, 'connected');
   assert.deepEqual(friendJobs(store, idOf(B)), ASK);
 });
+
+test('connectFriend records a friendship anew as ask and clears jobs and jobs_since, also when a set-back clock made the old setting later than the removal by 0.5.2', (t) => {
+  const { store } = setup(t, { prefix: 'jobs-', acquire: false });
+  assert.equal(connectFriend(store, { peer: peerOf(B), now: NOW }).outcome, 'connected');
+  setJobs(store, { id: idOf(B), start: 'at-once', now: NOW + HOUR });
+  removeAs052(store.db, B, NOW + MINUTE); // the clock of 0.5.2 was behind: removed_at is earlier than jobs_since
+  addFriend(store, { self: selfOf(A), peer: { id: B.id, code: codeRaw(B) }, now: NOW + 2 * HOUR });
+  const before = rowOf(store, B);
+  assert.equal(before.state, 'added', 'set-up: added again, not a friend');
+  assert.equal(before.jobs, 'at-once', 'set-up: 0.5.2 left the setting in the row');
+  assert.ok(before.jobs_since > before.removed_at, 'set-up: the setting is later than removed_at');
+
+  assert.equal(connectFriend(store, { peer: peerOf(B), now: NOW + 3 * HOUR }).outcome, 'connected');
+  const row = rowOf(store, B);
+  assert.equal(row.state, 'friend');
+  assert.deepEqual(friendJobs(store, idOf(B)), ASK);
+  assert.equal(row.jobs, null, 'the new friendship clears the old setting');
+  assert.equal(row.jobs_since, null);
+});

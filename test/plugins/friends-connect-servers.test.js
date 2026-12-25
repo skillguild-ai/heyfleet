@@ -124,6 +124,37 @@ for (const [harness, other] of CASES) {
   });
 }
 
+// A failed connect is an error in the MCP answer, as heyfleet connect exits 1
+// (review of the pull request, 2026-12-25); its text stays as it is.
+const THIRD = { 'claude-code': 'orca', codex: 'orca', copilot: 'orca', orca: 'codex', antigravity: 'orca' };
+for (const [harness, other] of CASES) {
+  test(`${harness}: a friends connect in which a pair fails answers as an error, with the counts and the failure lines`, T, async (t) => {
+    const h = connectHome(t);
+    const third = THIRD[harness];
+    await h.installAll(harness, other, third);
+    const client = await serve(t, h, harness);
+    const mend = h.breakFriendWrites(other); // every write to the friends of `other` fails
+    let failed;
+    try {
+      failed = await client.call('friends', { action: 'connect' });
+    } finally {
+      mend();
+    }
+    const text = textOf(failed);
+    assert.equal(failed.isError, true, `a failed connect is an error: ${text}`);
+    const lines = text.split('\n');
+    assert.equal(lines[0], 'apps on this computer: 1 connected, 0 updated, 0 already friends, 0 skipped, 2 failed, 0 left out', text);
+    for (const peer of [harness, third]) {
+      assert.equal(
+        lines.filter((l) => l.includes(peer) && l.includes(other) && l.endsWith('failed: a store could not be read or written; connect the apps again')).length,
+        1,
+        `the failure of ${peer} and ${other} is named: ${text}`,
+      );
+    }
+    h.assertFriends(harness, third);
+  });
+}
+
 test('the friends tool, in core and as the Orca tool server lists it: the six actions, address, start, and a description that names jobs and connect', T, async (t) => {
   const h = connectHome(t);
   await h.install('orca');
