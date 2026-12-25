@@ -2,7 +2,7 @@
 
 ### Requirement: The same tools everywhere
 
-In Claude Code, Codex, Antigravity and GitHub Copilot the plugin SHALL give the tools below. `whoami` SHALL return the own address, friend code and Google account, and when given a name (`name` or its older alias `bot`, with an optional `chat` name) SHALL set the chat's identity. `send` SHALL take `to`, `body`, `fyi`, `job` (true for a job), `lifetime` (1 to 604800 seconds), `reply_to`, `retry`, `from` for a chat with no identity, and `ends` with `outcome` to end a job. `fyi` (true or false, default false) SHALL say that the notice is for information and that the sender expects nothing back. A call that still gives `wake`, as older skills do, SHALL get no error, and its value SHALL count for nothing. `inbox` SHALL read the calling chat's unread messages, one for each call; with `id` it SHALL give that message again, and with `start` it SHALL record that the user said to start a waiting job. `friends` SHALL support `list`, `add` with a whole friend code the owner gives, `remove`, `confirm` for a friend's new keys, `jobs` with `address` (`person/machine/app`) and `start` to set a friend to `ask` or `at-once`, and `connect`, with no other parameter, to make the apps set up on this computer friends, as `heyfleet connect` does (identity-and-friends, "The agent connects the apps on one computer"). `log` SHALL show the record of this app (message-delivery, "Both sides keep a record"). Where the app draws the choice or the panel of a plugin (chat-views, "Where each app shows the choice and the panel"), `show_choice` SHALL show the choice of a waiting job in the chat, and `open_panel` SHALL show the panel; the tools that only such a page calls SHALL be marked for the page alone, so that the app does not offer them to the agent. No tool SHALL need a command that the user types. Orca bots SHALL get the same actions in the way docs/design.md says. The description of a tool SHALL say what the tool does, and SHALL NOT tell an agent to call it on its own. The results SHALL be the same in every harness, except where a text names the app or its setup command, for a worker of an Orca bot (see "An answer fits the chat that asked"), and that in Codex `whoami` with a name and `inbox` SHALL append Codex's hook-trust sentence when the plugin's hooks did not run in that chat.
+In Claude Code, Codex, Antigravity and GitHub Copilot the plugin SHALL give the tools below. `whoami` SHALL return the own address, friend code and Google account, and when given a name (`name` or its older alias `bot`, with an optional `chat` name) SHALL set the chat's identity. `send` SHALL take `to`, `body`, `fyi`, `job` (true for a job), `lifetime` (1 to 604800 seconds), `reply_to`, `retry`, `from` for a chat with no identity, and `ends` with `outcome` to end a job. `fyi` (true or false, default false) SHALL say that the notice is for information and that the sender expects nothing back. A call that still gives `wake`, as older skills do, SHALL get no error, and its value SHALL count for nothing. `inbox` SHALL read the calling chat's unread messages, one for each call; with `id` it SHALL give that message again, and with `start` it SHALL record that the user said to start a waiting job. `friends` SHALL support `list`, `add` with a whole friend code the owner gives, `remove`, `confirm` for a friend's new keys, `jobs` with `address` (`person/machine/app`) and `start` to set a friend to `ask` or `at-once`, and `connect`, with no other parameter, to make the apps set up on this computer friends, as `heyfleet connect` does (identity-and-friends, "The agent connects the apps on one computer"), and `mailboxes`, with no other parameter, to list the mailboxes of this app on this computer as the panel shows them, each chat by its id and with no title (chat-views, "The panel of an app"). `log` SHALL show the record of this app (message-delivery, "Both sides keep a record"). Where the app draws the choice or the panel of a plugin (chat-views, "Where each app shows the choice and the panel"), `show_choice` SHALL show the choice of a waiting job in the chat, and `open_panel` SHALL show the panel; the tools that only such a page calls SHALL be marked for the page alone, so that the app does not offer them to the agent. No tool SHALL need a command that the user types. Orca bots SHALL get the same actions in the way docs/design.md says. The description of a tool SHALL say what the tool does, and SHALL NOT tell an agent to call it on its own. The results SHALL be the same in every harness, except where a text names the app or its setup command, for a worker of an Orca bot (see "An answer fits the chat that asked"), and that in Codex `whoami` with a name and `inbox` SHALL append Codex's hook-trust sentence when the plugin's hooks did not run in that chat.
 
 #### Scenario: Claude Code to Codex
 
@@ -22,7 +22,7 @@ In Claude Code, Codex, Antigravity and GitHub Copilot the plugin SHALL give the 
 #### Scenario: The tools of a job
 
 - **WHEN** an agent lists the tools in any of the four apps
-- **THEN** `send` SHALL offer `job`, `ends` and `outcome`, `inbox` SHALL offer `id` and `start`, `friends` SHALL offer `jobs` and `connect`, and `log` SHALL be there
+- **THEN** `send` SHALL offer `job`, `ends` and `outcome`, `inbox` SHALL offer `id` and `start`, `friends` SHALL offer `jobs`, `connect` and `mailboxes`, and `log` SHALL be there
 
 #### Scenario: A call from an older skill
 
@@ -111,27 +111,3 @@ What a user or an agent reads from heyfleet (the skill, tool descriptions and pa
 
 - **WHEN** a notice that is no job is encoded
 - **THEN** its signed bytes SHALL equal those of the notice fixture for the same input
-
-### Requirement: An answer fits the chat that asked
-
-`whoami`, `send` and `inbox` SHALL NOT send a chat to a step that cannot work for it. In every app, their answers to a chat with no name SHALL say what is missing, and SHALL NOT offer a step to take a name, because an agent would take a name that its user has not asked for. The one exception SHALL be a chat whose name moved to another chat: it SHALL be told that it can take the name back by `whoami` with that name if its user says so (identity-and-friends, "A name that moves is said on both sides"). In every case, `send` without `reply_to` says that a send then needs `reply_to`, `inbox` that the chat has no inbox, and `whoami` that it receives nothing. A worker of an Orca bot is temporary: its answers SHALL say so and name `from` and `reply_to`, and SHALL NOT tell it to set a name or say that the calling chat is not known. In Orca, the description of `whoami` SHALL say that the name is the chat's own Orca bot, that a chat other than the Home Chat needs a chat name other than `home`, and that a worker sets none; it SHALL NOT offer `home` as the default. In Codex, the advice for a call without a hook ticket SHALL name both causes: a chat that was started in a terminal, where only a new chat in the Codex app helps, and hooks that are switched off or not trusted, which the user switches on and trusts.
-
-#### Scenario: Worker of an Orca bot asks
-
-- **WHEN** a worker of an Orca bot calls `whoami` with or without a name, `send` without `reply_to`, or `inbox`
-- **THEN** each answer SHALL say that a worker is temporary, and none SHALL name `whoami` as a step or say that the harness did not say which chat calls
-
-#### Scenario: Codex chat started in a terminal and resumed in the app
-
-- **WHEN** such a chat calls `whoami` with a name, or `inbox`
-- **THEN** the answer SHALL say that a chat started in a terminal can take no name, and to start a new chat in the Codex app
-
-#### Scenario: A chat that nobody named asks
-
-- **WHEN** a chat with no name, in any app, calls `whoami` without a name, `send` without `reply_to`, or `inbox`
-- **THEN** each answer SHALL say that the chat has no name and what follows from that, and none SHALL say to set a name or name `whoami` as a step
-
-#### Scenario: A chat whose name moved asks
-
-- **WHEN** a chat whose `kq/home` moved to another chat calls `whoami` without a name, or `inbox`
-- **THEN** the answer SHALL say that the chat has no name, where its name went and when, and that it can take the name back by `whoami` with `kq` if its user says so, and SHALL NOT tell it to take any other name

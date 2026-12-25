@@ -120,21 +120,21 @@ The hellos that this side keeps from identities whose code its user has not adde
 
 ### Requirement: A name that moves is said on both sides
 
-When a chat takes with `whoami` a name and chat name that another chat of the same app on this computer holds (see "A chat's identity, set once with whoami"), the answer of that `whoami` SHALL say, besides what it says today: that the name was held by another chat, described as "A chat's title is read only to show it" says, since when that chat held it, that the name now belongs to this chat, and that the other chat receives nothing under it any more. The chat that lost the name SHALL be told when it next asks: as long as it holds no name, each of its calls of `whoami` without a name and of `inbox` SHALL say, besides what it says today, that its name moved to another chat, described in the same way, and when, and that it can take the name back by `whoami` with that name if its user says so. Nothing else SHALL change: the name SHALL still move to the chat that takes it last, with no guard and no question; no message SHALL be sent and no chat SHALL be woken for it. "Since when" SHALL be the time at which the other chat took the name, read from its row in the same transaction that moves the name. What the chat that lost the name is told SHALL come from the line of that move in `chats.log`, the last line there that moves a pair away from that chat; where the log has no such line or cannot be read, its answers SHALL say only what they say today. Nothing new SHALL be kept for it. In Orca, an Orca bot's `<bot>/home` belongs to its Home Chat and does not move, so this SHALL hold for a named chat of an Orca bot that moves from one of the bot's own chats to another; a worker holds no name and SHALL be told nothing of it.
+When a chat takes with `whoami` a name and chat name that another chat of the same app on this computer holds (see "A chat's identity, set once with whoami"), the answer of that `whoami` SHALL say, besides what it says today: that the name was held by another chat, named by its id in the app, since when that chat held it, that the name now belongs to this chat, and that the other chat receives nothing under it any more. The chat that lost the name SHALL be told when it next asks: as long as it holds no name, each of its calls of `whoami` without a name and of `inbox` SHALL say, besides what it says today, that its name moved to another chat, named by its id in the app, and when. It SHALL NOT be told to take a name; "An answer fits the chat that asked" holds as it is. Nothing else SHALL change: the name SHALL still move to the chat that takes it last, with no guard and no question; no message SHALL be sent and no chat SHALL be woken for it. A chat SHALL be named in these answers only by what Heyfleet already holds: its id in the app and the times of the move. No title of a chat and nothing else of another chat SHALL go into a tool answer, and no plugin SHALL read another app's files for it. "Since when" SHALL be the time at which the other chat took the name, read from its row in the same transaction that moves the name. What the chat that lost the name is told SHALL come from the line of that move in `chats.log`, the last line there that moves a pair away from that chat; where the log has no such line or cannot be read, its answers SHALL say only what they say today. Nothing new SHALL be kept for it. In Orca, an Orca bot's `<bot>/home` belongs to its Home Chat and does not move, so this SHALL hold for a named chat of an Orca bot that moves from one of the bot's own chats to another, each named by its Orca chat id; a worker holds no name and SHALL be told nothing of it.
 
 #### Scenario: The name moves
 
 - **WHEN** chat 1 of an app has held `kq/home` since 09:00, and chat 2 of the same app calls `whoami` with name `kq`
-- **THEN** chat 2 SHALL hold `kq/home`, and its answer SHALL say that chat 1, by its title or its id, held `kq/home` since 09:00, that the name now belongs to chat 2, and that chat 1 receives nothing under it any more
+- **THEN** chat 2 SHALL hold `kq/home`, and its answer SHALL say that chat 1, by its id in the app, held `kq/home` since 09:00, that the name now belongs to chat 2, and that chat 1 receives nothing under it any more
 
 #### Scenario: The chat that lost it asks
 
 - **WHEN** chat 1 then calls `inbox`, or `whoami` without a name
-- **THEN** the answer SHALL say that chat 1 has no name, that `kq/home` moved to chat 2, by its title or its id, and when, and that it can take the name back by `whoami` with `kq` if its user says so; `inbox` SHALL mark nothing read
+- **THEN** the answer SHALL say that chat 1 has no name, and that `kq/home` moved to chat 2, by its id in the app, and when; it SHALL NOT tell chat 1 to take a name, and `inbox` SHALL mark nothing read
 
 #### Scenario: Taken back on the user's word
 
-- **WHEN** the user of chat 1 says to take the name back, and chat 1 calls `whoami` with `kq`
+- **WHEN** the user of chat 1 asks for the name back, and chat 1 calls `whoami` with `kq`
 - **THEN** chat 1 SHALL hold `kq/home` again, its answer SHALL say that chat 2 held it and since when, and chat 2 SHALL be told as chat 1 was
 
 #### Scenario: No question and no message
@@ -145,31 +145,17 @@ When a chat takes with `whoami` a name and chat name that another chat of the sa
 #### Scenario: A named chat of an Orca bot
 
 - **WHEN** one chat of the Orca bot `kq` holds `kq/review`, and another chat of `kq` calls `whoami` with `kq` and chat name `review`
-- **THEN** both chats SHALL be told as above, each describing the other by its title in Orca
+- **THEN** both chats SHALL be told as above, each naming the other by its Orca chat id
+
+#### Scenario: No title in an answer
+
+- **WHEN** chat 2 takes `kq/home` from chat 1, whose app shows chat 1 with the title "Release notes"
+- **THEN** no answer SHALL contain "Release notes", and no plugin SHALL have read a file of the app for it
 
 #### Scenario: No line in the log
 
 - **WHEN** a chat that holds no name calls `inbox`, and `chats.log` cannot be read or has no line that moves a pair away from that chat
 - **THEN** the answer SHALL say only what it says today
-
-### Requirement: A chat's title is read only to show it
-
-To describe a chat, in the answers of "A name that moves is said on both sides" and in the panel of an app (chat-views, "The panel of an app"), a plugin SHALL use that chat's title where its app gives one, as the change's design.md says for each app. It SHALL read the title only, of only the chats it names, and only at the moment it writes that answer or draws the panel. It SHALL keep nothing of it: not in the store, not in a log, not in a card or a message. It SHALL read nothing else of the app's files, such as the text of a chat. In Orca, the title SHALL come from Orca's own list of the bot's chats, and only the title of each entry SHALL be used. Where the plugin cannot get a title, because the app gives none, the place cannot be read or is not as expected, or the app no longer lists the chat, it SHALL describe the chat by its id in the app instead, and that SHALL be no error. A chat's id and title SHALL go only into the answers and the panel of the app on this computer, never into a card, a message or anything published.
-
-#### Scenario: A title shown and not kept
-
-- **WHEN** chat 2 takes `kq/home` from chat 1, whose app gives chat 1 the title "Release notes"
-- **THEN** chat 2's answer SHALL name chat 1 as "Release notes", and afterwards neither the store nor a log of Heyfleet SHALL hold that title
-
-#### Scenario: No title
-
-- **WHEN** the plugin cannot get the title of chat 1
-- **THEN** the answer and the panel SHALL name chat 1 by its id in the app, and no error SHALL be shown
-
-#### Scenario: Only the title
-
-- **WHEN** the plugin reads a chat's title from the app's own files
-- **THEN** it SHALL read no other part of them, such as the text of the chat
 
 ## MODIFIED Requirements
 
