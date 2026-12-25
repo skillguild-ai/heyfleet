@@ -20,6 +20,9 @@
 //
 // A report of heyfleet itself (core/sent.js) is current while it is unread and
 // unexpired; it has no friend behind it.
+//
+// An answer of `inbox` gives one message (2026-12-25). The others stay unread
+// and are not announced again: the answer says how many wait.
 
 import { inTransaction } from './store.js';
 import { chatIdentity, ROUTE_SQL, currentFallback } from './chats.js';
@@ -31,11 +34,11 @@ import { enqueue } from './outbox.js';
 // chat that sets its identity later gets the notices still unread for it, and
 // the chat they were routed to before no longer does. A row from before chat
 // names (to_chat NULL) routes as if no chat was named.
-const CURRENT = `m.state = 'unread' AND m.expires > :now
-  AND (m.kind = 'report' OR (m.kind = 'notice'
+const FOR_CHAT = `(m.kind = 'report' OR (m.kind = 'notice'
     AND EXISTS (SELECT 1 FROM friends f WHERE f.id = m.from_id AND f.state = 'friend'
                 AND (f.removed_at IS NULL OR m.created > f.removed_at))))
   AND ${ROUTE_SQL.replaceAll("m.to_chat <> ''", "COALESCE(m.to_chat, '') <> ''")} = :chat`;
+const CURRENT = `m.state = 'unread' AND m.expires > :now AND ${FOR_CHAT}`;
 
 function needText(value, name) {
   if (typeof value !== 'string' || value === '') throw new TypeError(`${name} must be a non-empty string`);
@@ -46,26 +49,38 @@ export function hintText(bot, n) {
   return `heyfleet: ${n} unread for ${bot}`;
 }
 
+const noticeOf = (row) => ({
+  messageId: row.message_id,
+  ...(row.kind === 'report' ? { report: true } : {}),
+  from: row.from_id,
+  fromBot: row.from_bot,
+  fromAddress: row.from_address ?? null,
+  toBot: row.to_bot,
+  toChat: row.to_chat ?? '',
+  replyTo: row.reply_to ?? null,
+  fyi: row.wake === 0, // the column has the wire's byte (wire.js, "notice")
+  body: row.body,
+  created: row.created,
+  expires: row.expires,
+  account: row.account,
+  accountOutcome: row.outcome,
+});
+
 function current(store, { chat, fallback, now }) {
-  const rows = store.db
+  return store.db
     .prepare(`SELECT * FROM messages m WHERE ${CURRENT} ORDER BY m.created, m.message_id`)
-    .all({ chat, fallback, now });
-  return rows.map((row) => ({
-    messageId: row.message_id,
-    ...(row.kind === 'report' ? { report: true } : {}),
-    from: row.from_id,
-    fromBot: row.from_bot,
-    fromAddress: row.from_address ?? null,
-    toBot: row.to_bot,
-    toChat: row.to_chat ?? '',
-    replyTo: row.reply_to ?? null,
-    fyi: row.wake === 0, // the column has the wire's byte (wire.js, "notice")
-    body: row.body,
-    created: row.created,
-    expires: row.expires,
-    account: row.account,
-    accountOutcome: row.outcome,
-  }));
+    .all({ chat, fallback, now })
+    .map(noticeOf);
+}
+
+// One message by its id, for the chat that the routing picks now: unread, or
+// read before, then also after its lifetime. Not one that expired unread.
+function byId(store, { chat, fallback, now, id }) {
+  if (typeof id !== 'string') return null;
+  const row = store.db
+    .prepare(`SELECT * FROM messages m WHERE m.message_id = :id AND (m.state = 'read' OR m.expires > :now) AND ${FOR_CHAT}`)
+    .get({ chat, fallback, now, id });
+  return row ? noticeOf(row) : null;
 }
 
 // The current notices routed to chat, oldest first; [] for a chat with no identity.
@@ -146,16 +161,19 @@ export function markRead(store, messageIds, { now = Date.now() } = {}) {
   });
 }
 
-// Read and marked in one transaction (BEGIN IMMEDIATE), so two chats reading
-// at once never both get the same notice, and the routing is the one at the
-// time of the read. null, with nothing read, for a chat with no identity.
-export function readInbox(store, { chat, fallback, now, clock = Date.now } = {}) {
+// The oldest unread message, or the one with this id, and the ids of those
+// still unread after it. Read and marked in one transaction (BEGIN IMMEDIATE),
+// so two chats reading at once never both get the same message, and the
+// routing is the one at the time of the read. null, with nothing read, for a
+// chat with no identity. A message read again changes nothing.
+export function readInbox(store, { chat, fallback, now, clock = Date.now, id } = {}) {
   needText(chat, 'chat');
   return inTransaction(store, () => {
     if (!chatIdentity(store, chat)) return null;
     now ??= clock();
-    const notices = current(store, { chat, fallback: currentFallback(fallback), now });
-    markRead(store, notices.map((notice) => notice.messageId), { now });
-    return notices;
+    const at = { chat, fallback: currentFallback(fallback), now };
+    const notice = id === undefined || id === null ? (current(store, at)[0] ?? null) : byId(store, { ...at, id });
+    if (notice) markRead(store, [notice.messageId], { now });
+    return { notice, left: current(store, at).map((other) => other.messageId) };
   });
 }

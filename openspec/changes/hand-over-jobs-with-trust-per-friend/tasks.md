@@ -6,11 +6,11 @@ Order: 1, 3 and 4 can run side by side; 2 needs 1 (the limit of 7,500 bytes and 
 
 Reuses: long texts and one message for each answer; the limit of 7,500 bytes with no parts; tabs as spaces.
 
-- [ ] 1.1 Tests: "Plain, short text only", "One message at a time" (without the list of open jobs), "Heyfleet's lines stand above the text" for a message that is no job and for Orca mail, with the boundary line and the closing line but without the sender's setting in it (that part comes with step 5), "A card says what its side takes" for `long`, with Chinese text and characters of 4 bytes
-- [ ] 1.2 `takes` on the card with the word `long`, its column in `cards`, the record of the last published card, and reading the directory back once
-- [ ] 1.3 The limit by friend in `send`, its two refusals, 7,500 UTF-8 bytes on both sides, tabs as spaces
-- [ ] 1.4 `inbox` with one message and `id`, the lines above the text and the closing line below (without the sender's setting), also in Orca's mail; the quoting with `FIRST_LINE`; the worst-case answer under 10,240 bytes
-- [ ] 1.5 Run the published 0.5.2 against the new card and against a store of this version
+- [x] 1.1 Tests: "Plain, short text only", "One message at a time" (without the list of open jobs), "Heyfleet's lines stand above the text" for a message that is no job and for Orca mail, with the boundary line and the closing line but without the sender's setting in it (that part comes with step 5), "A card says what its side takes" for `long`, with Chinese text and characters of 4 bytes
+- [x] 1.2 `takes` on the card with the word `long`, its column in `cards`, the record of the last published card, and reading the directory back once
+- [x] 1.3 The limit by friend in `send`, its two refusals, 7,500 UTF-8 bytes on both sides, tabs as spaces
+- [x] 1.4 `inbox` with one message and `id`, the lines above the text and the closing line below (without the sender's setting), also in Orca's mail; the quoting with `FIRST_LINE`; the worst-case answer under 10,240 bytes
+- [x] 1.5 Run the published 0.5.2 against the new card and against a store of this version
 
 ## 2. The end of a job and what is recorded
 

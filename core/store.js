@@ -33,7 +33,8 @@ CREATE TABLE IF NOT EXISTS cards (
   id TEXT PRIMARY KEY,
   created INTEGER,
   expires INTEGER,
-  data BLOB
+  data BLOB,
+  takes TEXT
 );
 CREATE TABLE IF NOT EXISTS pending (
   message_id TEXT PRIMARY KEY,
@@ -182,6 +183,11 @@ const ADDED_COLUMNS = {
     // when (core/friends.js, friendJobs). NULL: ask.
     ['jobs', 'TEXT'],
     ['jobs_since', 'INTEGER'],
+  ],
+  // What the card says its side takes, after the message id of that card
+  // (core/directory.js storeCard, 2026-12-25).
+  cards: [
+    ['takes', 'TEXT'],
   ],
   refused: [
     ['reason', 'TEXT'],

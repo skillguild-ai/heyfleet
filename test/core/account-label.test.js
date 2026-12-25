@@ -25,6 +25,7 @@ import {
   makeMessage, notice, setup, befriend, addOnly, storeCardOf,
   messageRows, pendingRows, fakePubSub, fakeTime, acks,
 } from './helpers/messages.js';
+import { inboxAll } from './helpers/read-all.js';
 import { cardKeys, codeOf, idText, putCard } from './helpers/peers.js';
 
 const FORMAT = { code: 'HEYFLEET_FORMAT' };
@@ -164,11 +165,13 @@ const receiveBatch = (ctx, ps, batch, extra = {}) =>
 const accountSeen = (store) =>
   store.db.prepare('SELECT account_last_seen AS seen FROM friends WHERE id = ?').get(B_ID)?.seen ?? null;
 
-// What the inbox action answers to the chat that holds kq/home on A.
+// What the inbox action answers to the chat that holds kq/home on A, one answer
+// for each message (2026-12-24), below each other.
 async function inboxText(store) {
   assert.equal(setChat(store, { chat: CHAT, bot: 'kq', name: 'home', now: NOW }).status, 'set', 'set-up: the chat holds kq/home');
   const tools = createTools({ store, identity: A, address: ADDRESS.get(A), account: ACCOUNT_A, clock: () => NOW });
-  return (await tools.inbox({}, { chat: CHAT })).text;
+  const { texts, last } = await inboxAll(tools, { chat: CHAT });
+  return [...texts, last.text].join('\n');
 }
 
 // One letter refused `format`: acknowledged, not kept, and none of its label

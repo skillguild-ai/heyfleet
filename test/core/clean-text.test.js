@@ -1,24 +1,29 @@
-// Tests of core/clean-text.js: cleanText() and isCleanText().
+// Tests of core/clean-text.js: cleanText(), isCleanText() and tooLong().
 // Requirement: docs/design.md "Guard against poisoning" and the secure-messages
-// spec "Plain, short text only" (scenarios "500 and 501", "Hidden
-// characters"). Each removed class is tested at both edges of its range, with
-// the characters just outside it, which stay.
+// spec "Plain, short text only" of the change hand-over-jobs-with-trust-per-friend
+// (the limit of 7,500 UTF-8 bytes, which replaced 500 code points; a tab becomes
+// one space; "Hidden characters"). Each removed class is tested at both edges of
+// its range, with the characters just outside it, which stay.
 
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { cleanText, isCleanText } from '../../core/clean-text.js';
+import * as cleanTextModule from '../../core/clean-text.js';
 import { receiveBatch } from '../../core/receive.js';
 import { A, NOW, SUBSCRIPTION, certs, notice, setup, befriend, messageRows, pendingRows, fakePubSub, acks } from './helpers/messages.js';
 
+const { cleanText, isCleanText, tooLong } = cleanTextModule;
 const cp = (n) => String.fromCodePoint(n);
 const name = (n) => `U+${n.toString(16).toUpperCase().padStart(4, '0')}`;
-const TOO_LONG = { code: 'HEYFLEET_TEXT', message: 'too long: put it in an issue and send the link' };
+const tooLongError = (n) => ({
+  code: 'HEYFLEET_TEXT',
+  message: `too long: ${n} bytes, and a text has at most 7,500 (about 7,500 English letters or 2,500 Chinese characters). Put it where both sides can open it and send the link.`,
+});
 const UTF8 = { code: 'HEYFLEET_UTF8' };
 
 // Each class: code points that must go, and neighbours that must stay.
 const CLASSES = {
-  'C0 controls except newline': {
-    removed: [0x0000, 0x0001, 0x0009, 0x000b, 0x000c, 0x000d, 0x001b, 0x001f],
+  'C0 controls except newline and tab': {
+    removed: [0x0000, 0x0001, 0x0008, 0x000b, 0x000c, 0x000d, 0x001b, 0x001f],
     kept: [0x000a, 0x0020],
   },
   'DEL U+007F': { removed: [0x007f], kept: [0x007e] },
@@ -47,9 +52,28 @@ for (const [cls, { removed, kept }] of Object.entries(CLASSES)) {
   });
 }
 
-test('cleanText keeps newline and removes the CR of CRLF and tabs', () => {
-  assert.equal(cleanText('one\r\ntwo\n\tthree'), 'one\ntwo\nthree');
+test('cleanText keeps newline, removes the CR of CRLF, and turns each tab into one space', () => {
+  assert.equal(cleanText('one\r\ntwo\n\tthree'), 'one\ntwo\n three');
   assert.equal(cleanText('\n\n'), '\n\n');
+});
+
+// A tab becomes one space, so that pasted tables and makefiles keep their columns
+// apart and the UTF-8 byte length stays the same.
+test('cleanText turns each tab into one space (not removed and not four spaces)', () => {
+  assert.equal(cleanText('12\t34'), '12 34');
+  assert.equal(cleanText('all:\n\tgcc a.c\n12\t34'), 'all:\n gcc a.c\n12 34');
+  assert.equal(cleanText('\tx\t\t'), ' x  ');
+  assert.equal(cleanText('\t'), ' ');
+  assert.equal(cleanText('\t\t\t'), '   ');
+  assert.equal(cleanText('\r\t\u0007x'), ' x');
+});
+
+test('cleanText keeps UTF-8 byte length for tabs: 7,500 bytes with tabs passes and 7,501 throws HEYFLEET_TEXT', () => {
+  assert.equal(cleanText('\t'.repeat(100) + 'a'.repeat(7400)), ' '.repeat(100) + 'a'.repeat(7400));
+  assert.equal(cleanText('\t'.repeat(7500)), ' '.repeat(7500));
+  assert.equal(cleanText('\r' + '\t'.repeat(50) + 'a'.repeat(7450)), ' '.repeat(50) + 'a'.repeat(7450));
+  assert.throws(() => cleanText('\t'.repeat(100) + 'a'.repeat(7401)), tooLongError('7,501'));
+  assert.throws(() => cleanText('a'.repeat(7500) + '\t'), tooLongError('7,501'));
 });
 
 test('cleanText keeps ordinary text, emoji and CJK unchanged', () => {
@@ -76,32 +100,37 @@ test('cleanText removes hidden characters from inside an otherwise normal body (
   assert.equal(cleanText('❤\uFE0F'), '❤');
 });
 
-test('cleanText passes exactly 500 code points, ASCII and astral', () => {
-  const ascii = 'a'.repeat(500);
+test('cleanText passes exactly 7,500 UTF-8 bytes, ASCII, Chinese and astral', () => {
+  const ascii = 'a'.repeat(7500);
   assert.equal(cleanText(ascii), ascii);
-  const emoji = '😀'.repeat(500); // 1000 UTF-16 units
-  assert.equal(emoji.length, 1000);
+  const chinese = '字'.repeat(2500); // 7,500 UTF-8 bytes
+  assert.equal(cleanText(chinese), chinese);
+  const emoji = '😀'.repeat(1875); // 7,500 UTF-8 bytes, 3,750 UTF-16 units
+  assert.equal(emoji.length, 3750);
   assert.equal(cleanText(emoji), emoji);
-  const mixed = '😀'.repeat(250) + '中'.repeat(249) + '\n';
+  const mixed = '😀'.repeat(1000) + '中'.repeat(1166) + 'a' + '\n'; // 4000 + 3498 + 1 + 1 = 7,500 bytes
   assert.equal(cleanText(mixed), mixed);
 });
 
-test('cleanText throws at 501 code points with the exact message', () => {
-  assert.throws(() => cleanText('a'.repeat(501)), TOO_LONG);
-  assert.throws(() => cleanText('😀'.repeat(501)), TOO_LONG);
-  assert.throws(() => cleanText('😀'.repeat(250) + 'a'.repeat(251)), TOO_LONG);
-  // newline counts as a code point
-  assert.throws(() => cleanText('a'.repeat(250) + '\n' + 'a'.repeat(250)), TOO_LONG);
+test('cleanText throws over 7,500 UTF-8 bytes with the exact message and byte count', () => {
+  assert.throws(() => cleanText('a'.repeat(7501)), tooLongError('7,501'));
+  assert.throws(() => cleanText('é'.repeat(3751)), tooLongError('7,502'));
+  assert.throws(() => cleanText('字'.repeat(2501)), tooLongError('7,503'));
+  assert.throws(() => cleanText('😀'.repeat(1876)), tooLongError('7,504'));
+  assert.throws(() => cleanText('😀'.repeat(1874) + '字' + 'aa'), tooLongError('7,501'));
+  // newline counts as 1 byte
+  assert.throws(() => cleanText('a'.repeat(3750) + '\n' + 'a'.repeat(3750)), tooLongError('7,501'));
+  assert.throws(() => cleanText('a'.repeat(9120)), tooLongError('9,120'));
 });
 
-test('cleanText counts after removing: 500 visible plus hidden characters pass', () => {
-  const visible = 'b'.repeat(500);
-  const withHidden = '\u200B' + 'b'.repeat(250) + '\uFEFF\u{E0041}\r' + 'b'.repeat(250) + '\uFE0F';
+test('cleanText counts UTF-8 bytes after removing: 7,500 visible bytes plus hidden characters pass', () => {
+  const visible = 'b'.repeat(7500);
+  const withHidden = '\u200B' + 'b'.repeat(3750) + '\uFEFF\u{E0041}\r' + 'b'.repeat(3750) + '\uFE0F';
   assert.equal(cleanText(withHidden), visible);
-  const emoji = '😀'.repeat(500);
+  const emoji = '😀'.repeat(1875);
   assert.equal(cleanText(emoji.replace(/😀/gu, '😀\u200B')), emoji);
-  // and 501 visible stays too long whatever is hidden among them
-  assert.throws(() => cleanText('\u200B' + 'b'.repeat(501)), TOO_LONG);
+  // and 7,501 visible bytes stays too long and reports the cleaned byte count, not the hidden bytes
+  assert.throws(() => cleanText('\u200B'.repeat(10) + 'b'.repeat(7501) + '\u{E0041}'.repeat(5)), tooLongError('7,501'));
 });
 
 test('cleanText refuses an ill-formed string with a lone surrogate', () => {
@@ -113,7 +142,7 @@ test('cleanText refuses an ill-formed string with a lone surrogate', () => {
 });
 
 test('isCleanText is true for text that cleanText leaves unchanged', () => {
-  for (const s of ['hello', '检查完了 ✅\nsee issue 6', 'a'.repeat(500), '😀'.repeat(500), '\n']) {
+  for (const s of ['hello', '检查完了 ✅\nsee issue 6', 'a'.repeat(7500), '字'.repeat(2500), '😀'.repeat(1875), '\n']) {
     assert.equal(isCleanText(s), true, JSON.stringify(s.slice(0, 20)));
   }
 });
@@ -126,10 +155,33 @@ test('isCleanText is false for a body with any removed character', () => {
   }
 });
 
-test('isCleanText is false for 501 code points and for a lone surrogate', () => {
-  assert.equal(isCleanText('a'.repeat(501)), false);
-  assert.equal(isCleanText('😀'.repeat(501)), false);
+test('isCleanText is false over 7,500 UTF-8 bytes and for a lone surrogate', () => {
+  assert.equal(isCleanText('a'.repeat(7501)), false);
+  assert.equal(isCleanText('字'.repeat(2501)), false);
+  assert.equal(isCleanText('😀'.repeat(1876)), false);
   assert.equal(isCleanText('a\uD800b'), false);
+});
+
+test('isCleanText is false for a literal tab, and true once cleanText turns it into a space', () => {
+  assert.equal(isCleanText('a\tb'), false);
+  assert.equal(isCleanText('\t'), false);
+  assert.equal(isCleanText('12\t34'), false);
+  assert.equal(isCleanText(cleanText('12\t34')), true);
+});
+
+test('a signed notice of a friend with a literal tab on the wire is refused text, acknowledged and not stored', async (t) => {
+  const ctx = setup(t, { prefix: 'clean-tab-' });
+  befriend(ctx.store);
+  const m = notice({ n: 1, raw: true, body: '12\t34' });
+  const ps = fakePubSub();
+  const out = await receiveBatch({
+    lease: ctx.lease, pubsub: ps, subscription: SUBSCRIPTION, identity: A, batch: [m.pulled], now: NOW, certs,
+  });
+  assert.deepEqual([out.results[0].result, out.results[0].reason], ['refused', 'text']);
+  assert.deepEqual(acks(ps).map((c) => c.ackIds), [['ack-1']]);
+  assert.deepEqual(messageRows(ctx.store), []);
+  assert.deepEqual(pendingRows(ctx.store), []);
+  assert.deepEqual(ctx.store.auditLog().map((l) => l.result), ['refused: text']);
 });
 
 // The five characters that an older version let through (added 2026-12-22): its
@@ -150,3 +202,28 @@ for (const n of [0x061c, 0x180b, 0x180c, 0x180d, 0x180f]) {
     assert.deepEqual(ctx.store.auditLog().map((l) => l.result), ['refused: text']);
   });
 }
+
+// The limit of 500 code points and its old text are gone; the refusal says how many
+// bytes the text has.
+test('clean-text.js has no MAX_CODE_POINTS and no TOO_LONG, and tooLong gives the refusal with the byte count', () => {
+  assert.equal('MAX_CODE_POINTS' in cleanTextModule, false, 'MAX_CODE_POINTS was removed');
+  assert.equal('TOO_LONG' in cleanTextModule, false, 'TOO_LONG was removed');
+  assert.equal(typeof tooLong, 'function');
+  assert.equal(tooLong(7501), tooLongError('7,501').message);
+  assert.equal(tooLong(7503), tooLongError('7,503').message);
+  assert.equal(tooLong(12345), tooLongError('12,345').message);
+  assert.equal(tooLong(1234567), tooLongError('1,234,567').message);
+});
+
+test('501 code points, and many more, are clean as long as they fit 7,500 bytes', () => {
+  for (const s of ['a'.repeat(501), '😀'.repeat(501), '字'.repeat(501), 'a'.repeat(7000)]) {
+    assert.equal(cleanText(s), s);
+    assert.equal(isCleanText(s), true);
+  }
+});
+
+test('isCleanText never throws, also for what is not text', () => {
+  for (const v of ['a'.repeat(9000), 'a\uD800b', '\t', 42, null, undefined, {}]) {
+    assert.doesNotThrow(() => isCleanText(v), String(v).slice(0, 20));
+  }
+});

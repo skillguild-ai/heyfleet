@@ -5,7 +5,8 @@
 // Claude Code, Codex and Copilot). It takes the lease when it is free; while it holds
 // it, it is the identity's one mailroom and runs, under the lease:
 // - the receive loop on the inbox subscription (core/receive.js runInbox);
-// - the directory, read again and again (core/directory.js readDirectory);
+// - the directory, read again and again (core/directory.js readDirectory); first
+//   sought back, once, when an older program stored a card without its words;
 // - the card refresh (startCardRefresh), recording each card it publishes as
 //   setup does (recordPublishedCard), so setup and doctor see it;
 // - the outbox drain (core/outbox.js runOutbox, with core/publisher.js), at
@@ -29,10 +30,10 @@
 import { setTimeout as delay } from 'node:timers/promises';
 import { performance } from 'node:perf_hooks';
 import { Lease, LEASE_LOST, DEFAULT_TAKEOVER_MS, DEFAULT_RENEW_MS } from './lease.js';
-import { bindPubSub } from './pinned.js';
+import { bindPubSub, pin } from './pinned.js';
 import { runInbox } from './receive.js';
 import { isTokenError, watchLogin } from './login.js';
-import { readDirectory, startCardRefresh, cardKeys } from './directory.js';
+import { readDirectory, startCardRefresh, cardKeys, missesWords, DIRECTORY_SEEK_BACK_MS } from './directory.js';
 import { friendCode } from './friend-code.js';
 import { resolveIdentity } from './identity.js';
 import { runOutbox } from './outbox.js';
@@ -181,8 +182,13 @@ export function startMailroom({
 
   async function directoryLoop(signal, client) {
     let errors = 0;
+    let looked = false;
     while (!signal.aborted) {
       try {
+        if (!looked && missesWords(store, clock())) {
+          await bindPubSub(client, pin(lease)).seek(directorySubscription, clock() - DIRECTORY_SEEK_BACK_MS);
+        }
+        looked = true;
         await readDirectory({ lease, pubsub: client, subscription: directorySubscription, clock, minEmptyGapMs, signal, sleep: (ms) => pause(ms, signal) });
         errors = 0;
         await pause(minEmptyGapMs, signal);

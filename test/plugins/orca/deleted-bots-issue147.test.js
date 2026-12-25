@@ -35,6 +35,7 @@ import { startOrcaMailroom } from '../../../plugins/orca/bin/mailroom.js';
 import { setChat, chatIdentity } from '../../../core/chats.js';
 import { openStore } from '../../../core/store.js';
 import { idText } from '../../../core/friends.js';
+import { LAST_MAIL, split } from '../../core/helpers/answers.js';
 import { scratch, waitFor, sleep } from '../../core/helpers/procs.js';
 import { certs, MINUTE } from '../../core/helpers/messages.js';
 import { fakeGoogle } from '../../core/helpers/google.js';
@@ -357,7 +358,7 @@ test('a bot leaves Orca\'s list for good: the row of gone/review goes, a notice 
   const id = await w.publish({ n: 1, toBot: 'gone', toChat: 'review', body: 'the build is done' });
   await waitFor(() => messageState(w.check, id) === 'read', { timeoutMs: 15_000, what: 'the notice for gone/review to be delivered' });
   assert.deepEqual(w.term.opened.map(mailTo), [{ bot: HELPER_ID, chat: null }], 'one mail, to the Home Chat of the fallback');
-  assert.ok(w.orcaBin.body().endsWith('the build is done'), 'with the text of the notice');
+  assert.equal(split(w.orcaBin.body(), LAST_MAIL).text, 'the build is done', 'with the text of the notice');
   assert.ok(w.holds(OWN_S), 'the open chat kq/review keeps its name');
   assert.ok(w.holds(OWN2_S), 'the closed chat kq/old keeps its name');
   assert.deepEqual(w.errors, []);
@@ -371,7 +372,7 @@ test('a notice that already waits for gone/review reaches the fallback once the 
   const [made] = w.made;
   await waitFor(() => messageState(w.check, made.id) === 'read', { timeoutMs: 10_000, what: 'the waiting notice to be delivered' });
   assert.deepEqual(w.term.opened.map(mailTo), [{ bot: HELPER_ID, chat: null }], 'one mail, to the Home Chat of the fallback');
-  assert.ok(w.orcaBin.body().endsWith('it waited'));
+  assert.equal(split(w.orcaBin.body(), LAST_MAIL).text, 'it waited');
   assert.equal(w.holds(GONE_S), false);
 });
 

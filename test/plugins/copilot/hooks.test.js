@@ -24,7 +24,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { spawnSync } from 'node:child_process';
 import { redeemTicket } from '../../../core/chats.js';
-import { readInbox } from '../../../core/notices.js';
+import { readAll } from '../../core/helpers/read-all.js';
 import { scratch } from '../../core/helpers/procs.js';
 import { T0, MINUTE } from '../../core/helpers/messages.js';
 import {
@@ -464,7 +464,7 @@ test('off-switch: sessionStart in a github/cli chat claims nothing; the app chat
   workspace(w.home, CHAT_1, 'github/autopilot');
   assert.equal(sessionStartFor({ input: sessionStartInput({ sessionId: CHAT_1 }), home: w.home, now: NOW, ...on() }), context(1, 'kq'), 'github/autopilot');
   // The notice is still unread for the chat's inbox.
-  assert.equal(readInbox(w.ctx.store, { chat: CHAT_1, now: NOW }).length, 1);
+  assert.equal(readAll(w.ctx.store, { chat: CHAT_1, now: NOW }).length, 1);
 });
 
 // ============================================================ the real scripts

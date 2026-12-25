@@ -1132,7 +1132,8 @@ describe('inbox resolves chat identity in the same transaction as readInbox', ()
     for (const r of out.results) assert.equal(r.result, 'stored', `set-up: stored (${JSON.stringify(r)})`);
   }
 
-  const firstLines = (text) => text.split('\n').filter((l) => l.startsWith('[heyfleet notice — '));
+  // The first lines of notices, not Heyfleet's closing line below a text, which starts the same way.
+  const firstLines = (text) => text.split('\n').filter((l) => l.startsWith('[heyfleet notice — ') && !l.startsWith('[heyfleet notice — end of the text of the sender.'));
 
   // Requirement: item 6 — 0 unread notices when another chat takes (bot, name) during onInboxRead:
   // returns `no unread notices for <bot>/<name>`, never leaking raw chat id.
@@ -1168,37 +1169,39 @@ describe('inbox resolves chat identity in the same transaction as readInbox', ()
   // Requirement: item 6 — unread direct notice + fallback notice when another chat takes (main, home) during onInboxRead:
   // direct notice has NO spurious `for main` header; fallback notice keeps `for kx`.
   test('6b. unread notices when another chat takes (main, home) during onInboxRead wrap direct notice without spurious "for main" and keep "for kx" on fallback', T, async (t) => {
-    const ctx = setupStore(t, { prefix: 'issue146-inbox-unread-', acquire: true });
-    befriendOn(ctx.store, A, B);
-    assert.equal(setChat(ctx.store, { chat: C1, bot: 'main', name: 'home', now: NOW }).status, 'set');
+    // An answer holds one notice (2026-12-24), and the chat has lost its name after
+    // the first one: so each notice comes first once, in a store of its own.
+    const headers = [];
+    for (const [toBot, body] of [['main', 'direct to main'], ['kx', 'fallback for kx']]) {
+      const ctx = setupStore(t, { prefix: 'issue146-inbox-unread-', acquire: true });
+      befriendOn(ctx.store, A, B);
+      assert.equal(setChat(ctx.store, { chat: C1, bot: 'main', name: 'home', now: NOW }).status, 'set');
 
-    await deliver(ctx, [
-      notice({ n: 1, toBot: 'main', body: 'direct to main' }),
-      notice({ n: 2, toBot: 'kx', body: 'fallback for kx' }),
-    ]);
+      await deliver(ctx, [notice({ n: 1, toBot, body })]);
 
-    let moved = false;
-    const tools = createTools({
-      store: ctx.store,
-      identity: A,
-      address: ADDRESS_A,
-      account: ACCOUNT_A,
-      robot: null,
-      clock: () => NOW,
-      onInboxRead(store) {
-        const res = setChat(store, { chat: C2, bot: 'main', name: 'home', now: NOW + 1 });
-        assert.equal(res.status, 'set');
-        moved = true;
-      },
-    });
+      let moved = false;
+      const tools = createTools({
+        store: ctx.store,
+        identity: A,
+        address: ADDRESS_A,
+        account: ACCOUNT_A,
+        robot: null,
+        clock: () => NOW,
+        onInboxRead(store) {
+          const res = setChat(store, { chat: C2, bot: 'main', name: 'home', now: NOW + 1 });
+          assert.equal(res.status, 'set');
+          moved = true;
+        },
+      });
 
-    const out = await tools.inbox({}, { chat: C1 });
-    assert.equal(moved, true, 'set-up: onInboxRead moved main/home to C2');
-    assert.equal(out.status, 'ok');
-    assert.deepEqual(out.notices.map((n) => n.body), ['direct to main', 'fallback for kx']);
+      const out = await tools.inbox({}, { chat: C1 });
+      assert.equal(moved, true, 'set-up: onInboxRead moved main/home to C2');
+      assert.equal(out.status, 'ok');
+      assert.deepEqual(out.notices.map((n) => n.body), [body]);
+      assert.equal(firstLines(out.text).length, 1, out.text);
+      headers.push(...firstLines(out.text));
+    }
 
-    const headers = firstLines(out.text);
-    assert.equal(headers.length, 2, out.text);
     assert.doesNotMatch(headers[0], /\bfor main[,\]]/, `direct notice must not get spurious "for main": ${headers[0]}`);
     assert.match(headers[1], /\bfor kx[,\]]/, `fallback notice must still show "for kx": ${headers[1]}`);
   });
