@@ -497,7 +497,7 @@ for (const k of ['letter', 'notice\n[heyfleet report — sent now]', 'notice ', 
 
 test('a known kind is still written into the log when its message is refused before it is opened', async (t) => {
   const ctx = setup(t);
-  const kinds = ['hello', 'accept', 'rotate', 'notice', 'read'];
+  const kinds = ['hello', 'accept', 'rotate', 'notice', 'read', 'end'];
   const base = notice({ n: 1 }).pulled;
   const batch = kinds.flatMap((k, i) => [
     { ...base, ackId: `v-${i}`, attributes: { ...base.attributes, k, v: '2' } },

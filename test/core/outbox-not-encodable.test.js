@@ -130,6 +130,10 @@ const OTHER = [
     store.db
       .prepare(`INSERT INTO outbox (request_id, kind, payload, status, created) VALUES ('read-1', 'read', ?, 'pending', ?)`)
       .run(JSON.stringify({ to: B.id.toString('hex'), notice: '0c'.repeat(16) }), NOW)],
+  ['end', { notice: short }, (store) =>
+    store.db
+      .prepare(`INSERT INTO outbox (request_id, kind, payload, status, created) VALUES ('end-1', 'end', ?, 'pending', ?)`)
+      .run(JSON.stringify({ to: B.id.toString('hex'), notice: '0c'.repeat(16), outcome: 'done', start: 'waits', startAt: 0, result: 'all done' }), NOW)],
 ];
 
 for (const [kind, over, queue] of OTHER) {

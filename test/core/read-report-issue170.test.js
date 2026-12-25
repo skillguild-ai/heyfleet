@@ -29,6 +29,7 @@ import {
 } from './helpers/read-report.js';
 import { inboxAll } from './helpers/read-all.js';
 import { LAST } from './helpers/answers.js';
+import { NOTHING } from './helpers/ends.js';
 
 const T = { timeout: 30_000 };
 const DUE = NOW + HALF_HOUR; // of a notice that goes out at NOW
@@ -454,6 +455,7 @@ test('Google took it: the time to be read ends 30 minutes after that, and the no
     tell_chat: 'home',
     due: DUE,
     state: 'waiting',
+    ...NOTHING, // the columns for how it was read and ended (2026-12-24)
   });
 });
 
@@ -688,14 +690,16 @@ test('no message from Google becomes a report: the kind `report` is refused, and
 
 // ------------------------------------------------------------ the friend is removed
 
-test('after the friend is removed nothing about it is listed or reported, and a read still queued to it is cancelled', T, async (t) => {
+test('after the friend is removed its notice stays in the list, marked, and is not reported, and a read still queued to it is cancelled', T, async (t) => {
   const w = await world(t, { friends: [B, C] });
-  await w.send();
+  const gone = await w.send();
   const other = await w.send({ to: `${ADDRESS.get(C)}/ops` });
   const toB = enqueue(w.store, { kind: 'read', payload: { to: hex(B.id), notice: hex(freshId()) }, now: NOW });
   const toC = enqueue(w.store, { kind: 'read', payload: { to: hex(C.id), notice: hex(freshId()) }, now: NOW });
   removeFriend(w.store, { peerId: B.id, now: NOW + MINUTE });
-  assert.deepEqual(sentRows(w.store).map((r) => r.message_id), [other.messageId]);
+  // 2026-12-24: the row stays, because the store keeps a record. Until then it was deleted.
+  assert.equal(sentRows(w.store).length, 2);
+  assert.deepEqual([gone, other].map(({ messageId }) => sentRow(w.store, messageId).removed), [NOW + MINUTE, null]);
   const byId = Object.fromEntries(readRequests(w.store).map((r) => [r.request_id, [r.status, r.result]]));
   assert.deepEqual(byId, { [toB]: ['done', { status: 'cancelled' }], [toC]: ['pending', null] });
   const { seen } = await w.run([...countedAt(DUE + MINUTE), { at: DUE + HOUR }]);
