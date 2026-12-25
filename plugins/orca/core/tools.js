@@ -22,6 +22,7 @@ import { resolveIdentity } from './identity.js';
 import {
   idText,
   idFromText,
+  addedYou,
   removeFriend,
   pinnedKeys,
   pinnedAddress,
@@ -445,7 +446,7 @@ export function createTools({
   }
 
   function list() {
-    const entries = inTransaction(store, () => {
+    const listing = inTransaction(store, () => {
       const now = clock();
       const rowsOut = [];
       const listed = new Set();
@@ -512,16 +513,37 @@ export function createTools({
         const ids = entry.address !== null ? idsByAddress.get(entry.address) : null;
         if (ids && ids.size > 1 && ids.has(peerIds.get(entry))) entry.duplicateAddress = true;
       }
-      return rowsOut;
+      // Those who added this side: a code that is listed above (added, also
+      // while the add waits) is no longer one of them.
+      const added = [];
+      // friends list keeps working when identity.json is damaged; then no
+      // entry is left out for an old code of ours (2026-12-25).
+      let own = null;
+      try {
+        own = ownCode();
+      } catch {}
+      for (const kept of addedYou(store, { ownCode: own, now })) {
+        if (listed.has(kept.code)) continue;
+        const card = getCard(store, { code: kept.code }, { now });
+        added.push({
+          address: card?.address ?? null,
+          account: card?.account ?? null,
+          received: kept.received,
+          code: kept.code,
+        });
+      }
+      return { rowsOut, added };
     });
-    entries.sort((x, y) => {
+    const byAddress = (x, y) => {
       if (x.address !== y.address) {
         if (x.address === null) return 1;
         if (y.address === null) return -1;
         return x.address < y.address ? -1 : 1;
       }
       return x.code < y.code ? -1 : x.code > y.code ? 1 : 0;
-    });
+    };
+    const entries = listing.rowsOut.sort(byAddress);
+    const others = listing.added.sort(byAddress);
     const line = (f) => {
       const state = f.state === 'added' ? 'added (waiting for their confirmed answer)' : f.state;
       let text = `${f.address ?? '(no card yet)'} — ${state} — ${f.code}${f.account ? ` — account ${f.account}` : ''}`;
@@ -531,7 +553,11 @@ export function createTools({
       if (f.duplicateAddress) text += ' — same address as another friend';
       return text;
     };
-    return { friends: entries, text: entries.length === 0 ? 'no friends yet' : entries.map(line).join('\n') };
+    const otherLine = (o) =>
+      `${o.address ?? '(no card yet)'}${o.account ? ` — account ${o.account}` : ''} — came ${localTime(o.received)} — ${o.code}`;
+    let text = entries.length === 0 ? 'no friends yet' : entries.map(line).join('\n');
+    if (others.length > 0) text += `\n\nadded you, not added by you yet:\n${others.map(otherLine).join('\n')}`;
+    return { friends: entries, addedYou: others, text };
   }
 
   async function add(code) {

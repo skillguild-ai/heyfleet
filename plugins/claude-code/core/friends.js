@@ -414,6 +414,7 @@ export function receiveHello(store, { self, message, now = Date.now(), keys, add
             request: hex(m.request),
             senderCode: hex(m.senderCode),
             receiverCode: hex(m.receiverCode),
+            received: now,
           }),
         );
       return { outcome: 'kept' };
@@ -470,6 +471,36 @@ export function keptHellos(store, peerId) {
     created: kept.created,
     expires: kept.expires,
   }));
+}
+
+// The kept hellos that the owner can still answer by adding the code they
+// name: unexpired, and meant for our current code (one meant for an older key
+// of ours could not make the two friends). `received` is when this side kept
+// it; a row written before 2026-12-25 has no such time and gives the hello's
+// signed creation time.
+// ownCode is this identity's current friend code, as text, or null when it
+// cannot be read (a damaged identity): then nothing is left out for it.
+export function addedYou(store, { ownCode = null, now = Date.now() } = {}) {
+  const out = [];
+  for (const kept of store.db
+    .prepare('SELECT from_id, created, expires, data FROM pending WHERE kind = ? AND expires > ?')
+    .all(KEPT, now)) {
+    let data;
+    try {
+      data = JSON.parse(kept.data);
+    } catch {
+      continue;
+    }
+    if (typeof data?.receiverCode !== 'string' || typeof data.senderCode !== 'string') continue;
+    if (ownCode !== null && codeText(Buffer.from(data.receiverCode, 'hex')) !== ownCode) continue;
+    out.push({
+      id: kept.from_id,
+      code: codeText(Buffer.from(data.senderCode, 'hex')),
+      received: typeof data.received === 'number' ? data.received : kept.created,
+      expires: kept.expires,
+    });
+  }
+  return out;
 }
 
 export function friendKeys(store, peerId) {

@@ -193,6 +193,14 @@ What counts is what a message really asks. A plain question or a notice for info
 - Drawback: the agent judges whether a message hands work over, which Heyfleet cannot check. Work sent without `job` costs one more round when its sender is `ask`. The closing line names the sender's setting at the time of the answer, because nothing is recorded for such a message. The worst-case answer gets a longer closing line (step 5.6 measures it).
 - Dropped: the user's yes in words for such a message (one way for jobs is enough), and recording a start for it.
 
+### 30. Who added this side is read from the kept hellos, with the time each came (AI, 2026-12-25)
+
+`friends` `list` reads the entries of "added you, not added by you yet" straight from the kept hellos in `pending`; it writes nothing and makes no new table. Each kept hello now holds the time this side kept it (`received` in its data), because the hello's own creation time is the sender's clock; a hello kept by an older version has no such time and shows its creation time. An entry is left out when it ran out (also before the mailroom deleted it), when its code is listed above it (added, also while the add waits for the mailroom), and when it names a code of ours from before a key change, because adding it could not make the two friends. The answer of the tool has the entries also as `addedYou`, each with `address`, `account`, `received` and `code`; address and account come only from a card with exactly that code. The entries are sorted as the peers are: by address, those with no card last, then by code.
+
+- Why: the hellos are kept already, with their lifetime of seven days at most; reading them adds no state, and nothing has to be deleted on its own.
+- Drawback: a hello that waited for its card is kept, and so timed, when the card came, not when it first arrived. A hello for our old code stays stored, unseen, until it runs out.
+- What else was possible: a table of its own for these entries (more to keep in step and delete); showing the creation time (the other side's clock); listing hellos for an old code of ours too (one press would then do nothing).
+
 ## Wire format v1 additions
 
 Decided by AI, 2026-12-25, for the test author of step 2 and the developer alike; `docs/design.md` takes it over in step 12. Everything not named here stays as the table "Wire format v1" in `docs/design.md` says, byte for byte.
