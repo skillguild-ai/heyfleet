@@ -494,7 +494,7 @@ export function createTools({
       try {
         return { text: cleanText(text) };
       } catch (error) {
-        return { refused: refused(error?.code === 'HEYFLEET_TEXT' ? TOO_LONG : 'body must be text') };
+        return { refused: refused(error?.code === 'HEYFLEET_TEXT' ? error.message : 'body must be text') };
       }
     };
     const result = words(body ?? '');
@@ -521,7 +521,7 @@ export function createTools({
         queued.requestId = enqueue(store, { kind: 'end', payload, now });
         answer = `Heyfleet tells ${job.from_address ?? 'its sender'} by itself and tries for up to 7 days, so there is nothing to send again.`;
         if (appOf(job.reply_to) !== appOf(job.from_address)) {
-          answer += ` Answers to this job go to ${job.reply_to}, which is another app: send the result there too, with fyi true.`;
+          answer += ` Answers to this job go to ${job.reply_to}, which is another app: send the result there too, for information (fyi true).`;
         }
       } else {
         const target = parseAddress(job.reply_to);
@@ -544,7 +544,7 @@ export function createTools({
     if (ended.requestId) kick(ended.requestId);
     if (!ended.payload) return ended.answer;
     const sent = sendResult(ended.payload, await wait(ended.requestId));
-    return { ...sent, text: `${ended.recorded}The version there takes no end of a job, so the same words go as a notice.\n${sent.text}` };
+    return { ...sent, text: `${sent.text}\n${ended.recorded}The version there takes no end of a job, so the same words go as this notice.` };
   }
 
   // ------------------------------------------------------------ inbox
