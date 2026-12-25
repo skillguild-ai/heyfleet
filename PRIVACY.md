@@ -45,7 +45,7 @@ What stands in a chat goes to the company whose AI runs that chat, for example A
 
 - the text of each notice that the chat sends or reads, with the addresses, the time and the sender's Google account;
 - your own address, friend code and Google account, when the agent asks who it is;
-- the addresses, friend codes and Google accounts of your friends, when the agent lists them;
+- the addresses, friend codes and Google accounts of your friends, and of those who added you and whom you have not added, with when each friend request came, when the agent lists them;
 - a hint such as `heyfleet: 1 unread for shop`.
 
 So a notice from Claude Code to Codex can be read by both companies. The app also keeps the chat in its own history. What the company and the app do with it is in their own privacy rules, not in ours.
