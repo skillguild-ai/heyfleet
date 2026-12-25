@@ -1,0 +1,511 @@
+// Tests of the command `heyfleet log` (core/cli.js main): list, filters,
+// detail by id, 50-entry limit, read-only / 0.5.2 / locked / corrupt stores,
+// untrusted text safety, no secrets, and exit codes (0 ok, 1 problem, 2 usage).
+// Written from the requirement (issue 42; spec message-delivery "Both sides
+// keep a record"; design.md sections 5, 6 and 8), not from the code.
+
+// Fixed +09:00 timezone (no DST) so local day/time differs from UTC.
+process.env.TZ = 'Asia/Tokyo';
+
+import { test, describe } from 'node:test';
+import assert from 'node:assert/strict';
+import fs from 'node:fs';
+import path from 'node:path';
+import { PassThrough } from 'node:stream';
+import { DatabaseSync } from 'node:sqlite';
+import { main } from '../../core/cli.js';
+import { openStore } from '../../core/store.js';
+import { makeCard, storeCard } from '../../core/directory.js';
+import { idText } from '../../core/friends.js';
+import { IDENTITY_FILE } from '../../core/identity.js';
+import { SKIP, SECRETS, sink } from './helpers/setup-fakes.js';
+import { connectHome } from './helpers/connect-home.js';
+import { scratch } from './helpers/procs.js';
+import { SCHEMA_0_5_2 } from './helpers/schema-0.5.2.js';
+import { removeAsOlderVersion } from './helpers/older-remove.js';
+import { identity, hex, MINUTE, HOUR, DAY } from './helpers/messages.js';
+import { befriendOn } from './helpers/peers.js';
+
+const T = { timeout: 30_000 };
+const T_E2E = { timeout: 60_000, skip: SKIP };
+const STORE_ERROR = /not a database|sqlite|malformed|disk image/i;
+const ANY_CONTROL = /[\x00-\x1f\x7f-\x9f\u2028\u2029\u202a-\u202e\u2066-\u2069]/;
+const BAD_DETAIL_CONTROL = /[\x00-\x09\x0b-\x1f\x7f-\x9f\u2028\u2029\u202a-\u202e\u2066-\u2069]/;
+
+// 2026-12-01 12:00 Asia/Tokyo == 2026-12-01T03:00:00.000Z
+const BASE = Date.UTC(2026, 11, 1, 3, 0, 0, 0);
+
+const OWN = identity(0x41);
+const PEER_SAM = identity(0x42);
+const PEER_SAM2 = identity(0x43);
+const PEER_SAMUEL = identity(0x44);
+const PEER_OLD = identity(0x45);
+
+const SAM_ADDR = 'sam/macbook/codex';
+const SAM2_ADDR = 'sam/macbook/codex2';
+const SAMUEL_ADDR = 'samuel/macbook/codex';
+const OLD_ADDR = 'alex/laptop/codex';
+
+let seqId = 1;
+const nextId = (prefix = 'bb') => `${prefix}${String(seqId++).padStart(30, '0')}`;
+
+const lines = (text) => text.split('\n').filter((l) => l.trim() !== '');
+
+async function runCli(argv, deps = {}) {
+  const stdin = new PassThrough();
+  stdin.end();
+  const stdout = sink();
+  const stderr = sink();
+  const code = await main(argv, { stdin, stdout, stderr, ...deps });
+  return { code, out: stdout.text, err: stderr.text };
+}
+
+function makeHome(t, { person = 'owner', machine = 'mac' } = {}) {
+  const s = scratch(t, 'log-cli-');
+  const home = s.dir;
+  const appDir = (app) => path.join(home, '.heyfleet', app);
+  const storePath = (app) => path.join(appDir(app), 'store.db');
+  const ownAddr = (app) => `${person}/${machine}/${app}`;
+
+  function writeConfig(app) {
+    const dir = appDir(app);
+    fs.mkdirSync(dir, { recursive: true });
+    fs.writeFileSync(
+      path.join(dir, 'config.json'),
+      `${JSON.stringify({
+        v: 1,
+        harness: app,
+        person,
+        machine,
+        project: 'example-project',
+        account: 'owner@example.com',
+        robot: null,
+        fallback: 'main',
+      }, null, 2)}\n`,
+    );
+  }
+
+  function initApp(app) {
+    writeConfig(app);
+    const store = openStore(storePath(app), { now: () => BASE });
+    s.onCleanup(() => store.close());
+    return store;
+  }
+
+  function addPeer(store, peer, { address, account = 'sam@example.com', takes = 'long,jobs' } = {}) {
+    befriendOn(store, OWN, peer, { now: BASE - DAY, address, account, card: false });
+    if (takes !== undefined) {
+      const { card } = makeCard({ identity: peer, address, account, now: BASE - DAY, takes });
+      assert.equal(storeCard(store, card).outcome, 'stored', 'set-up: card stored');
+    }
+  }
+
+  function addReceived(store, {
+    id = nextId('71'),
+    peer = PEER_SAM,
+    fromBot = 'shop',
+    fromAddress = `${SAM_ADDR}/${fromBot}`,
+    toBot = 'web',
+    toChat = '',
+    replyTo = `${fromAddress}/home`,
+    body = 'please review this change',
+    created = BASE,
+    expires = created + DAY,
+    account = 'sam@example.com',
+    outcome = 'verified',
+    fyi = false,
+    state = 'unread',
+    readAt = null,
+    start = null,
+    startAt = null,
+    ended = null,
+    endedAt = null,
+    result = null,
+    removed = null,
+  } = {}) {
+    store.db
+      .prepare(
+        `INSERT INTO messages
+          (message_id, kind, from_id, from_bot, from_address, to_bot, to_chat, reply_to,
+           body, created, expires, account, outcome, wake, state,
+           read_at, start, start_at, ended, ended_at, result, removed)
+         VALUES (?, 'notice', ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+      )
+      .run(
+        id,
+        idText(peer.id),
+        fromBot,
+        fromAddress,
+        toBot,
+        toChat,
+        replyTo,
+        body,
+        created,
+        expires,
+        account,
+        outcome,
+        fyi ? 0 : 1,
+        state,
+        readAt,
+        start,
+        startAt,
+        ended,
+        endedAt,
+        result,
+        removed,
+      );
+    return id;
+  }
+
+  return { s, home, appDir, storePath, ownAddr, writeConfig, initApp, addPeer, addReceived };
+}
+
+// ============================================================ empty / missing
+
+describe('heyfleet log empty and missing stores', () => {
+  test('missing home exits 0, prints "no messages", and creates no folders or files', T, async (t) => {
+    const s = scratch(t, 'log-cli-missing-');
+    const missingHome = path.join(s.dir, 'no-such-home');
+    const r = await runCli(['log'], { home: missingHome });
+    assert.equal(r.code, 0, r.err);
+    assert.equal(r.out.trim(), 'no messages');
+    assert.equal(r.err, '');
+    assert.equal(fs.existsSync(missingHome), false, 'must not create home or store');
+  });
+});
+
+// ============================================================ end-to-end two apps on one computer + no secrets
+
+describe('heyfleet log end-to-end with two apps on one computer', () => {
+  test('lists both sent and received records, shows full detail for <id>, stays after friend removal, and leaks no secrets', T_E2E, async (t) => {
+    const h = connectHome(t);
+    await h.installAll('claude-code', 'codex');
+    h.befriend('claude-code', 'codex');
+
+    const cc = h.me('claude-code');
+    const cx = h.me('codex');
+    // Both sides hold cards announcing `long,jobs` so `end` travels back.
+    h.withStore('claude-code', (store) => {
+      const { card } = makeCard({ identity: cx.identity, address: cx.address, account: cx.account, now: h.now(), takes: 'long,jobs' });
+      storeCard(store, card);
+    });
+    h.withStore('codex', (store) => {
+      const { card } = makeCard({ identity: cc.identity, address: cc.address, account: cc.account, now: h.now(), takes: 'long,jobs' });
+      storeCard(store, card);
+    });
+
+    const ccTools = h.tools('claude-code');
+    const cxTools = h.tools('codex', { mailroom: false });
+    assert.equal((await ccTools.whoami({ name: 'lead' }, { chat: 'c-lead' })).status, 'set');
+    assert.equal((await cxTools.whoami({ name: 'worker' }, { chat: 'c-worker' })).status, 'set');
+
+    const jobBody = 'please check the release notes\nsecond line of the job';
+    const jobResult = 'release notes checked\nno issues found';
+
+    const sent = await ccTools.send({ to: `${cx.address}/worker`, body: jobBody }, { chat: 'c-lead' });
+    assert.equal(sent.status, 'published', sent.text);
+    const id = sent.messageId;
+
+    await h.deliver('codex');
+    h.tick(MINUTE);
+    const got = await cxTools.inbox({ id }, { chat: 'c-worker' });
+    assert.equal(got.notices.length, 1, got.text);
+    await h.drain('codex');
+    await h.deliver('claude-code');
+
+    h.tick(MINUTE);
+    const ended = await cxTools.send({ ends: id, outcome: 'done', body: jobResult }, { chat: 'c-worker' });
+    assert.equal(ended.status, 'ended', ended.text);
+    await h.drain('codex');
+    await h.deliver('claude-code');
+
+    // List mode: shows both sent and received entries.
+    const list = await runCli(['log'], h.deps());
+    assert.equal(list.code, 0, list.err);
+    assert.equal(list.err, '');
+    const listLines = lines(list.out);
+    assert.equal(listLines.length, 2, `expected 2 lines (sent + received): ${list.out}`);
+    assert.ok(listLines.some((l) => l.includes('sent') && l.includes(id)), `sent line missing: ${list.out}`);
+    assert.ok(listLines.some((l) => l.includes('received') && l.includes(id)), `received line missing: ${list.out}`);
+    assert.ok(list.out.includes('done'), `outcome missing: ${list.out}`);
+
+    // Detail mode: shows both records, full Text: and full Result:.
+    const detail = await runCli(['log', id], h.deps());
+    assert.equal(detail.code, 0, detail.err);
+    assert.equal(detail.err, '');
+    assert.ok(detail.out.includes('sent') && detail.out.includes('received'), detail.out);
+    assert.match(detail.out, /^Text:\s*$/m, detail.out);
+    assert.match(detail.out, /^Result:\s*$/m, detail.out);
+    assert.ok(detail.out.includes(jobBody), detail.out);
+    assert.ok(detail.out.includes(jobResult), detail.out);
+
+    // No secrets: private seeds, keys, and tokens never appear in list or detail output.
+    const rawIdentities = ['claude-code', 'codex'].map((app) =>
+      JSON.parse(fs.readFileSync(path.join(h.dir(app), IDENTITY_FILE), 'utf8')),
+    );
+    const forbidden = [
+      ...SECRETS,
+      ...rawIdentities.flatMap((idObj) => [idObj.xwingSeed, idObj.ed25519Seed, idObj.mldsaSeed]),
+    ];
+    const allText = `${list.out}\n${list.err}\n${detail.out}\n${detail.err}`;
+    for (const secret of forbidden) {
+      assert.ok(!allText.includes(secret), `secret leaked in heyfleet log output: ${secret.slice(0, 12)}...`);
+    }
+
+    // Removing the friend keeps the job in `heyfleet log` with addresses preserved.
+    await h.removeFriendAt('claude-code', cx.code);
+    const afterRemove = await runCli(['log', id], h.deps());
+    assert.equal(afterRemove.code, 0, afterRemove.err);
+    assert.ok(afterRemove.out.includes(`${cx.address}/worker`), afterRemove.out);
+    assert.ok(afterRemove.out.includes(jobBody), afterRemove.out);
+  });
+});
+
+// ============================================================ filtering & limit
+
+describe('heyfleet log filtering and 50-entry limit', () => {
+  test('filters by --from, --to (on / boundaries) and --since / --until (local days and ISO 8601)', T, async (t) => {
+    const h = makeHome(t);
+    const store = h.initApp('claude-code');
+    h.addPeer(store, PEER_SAM, { address: SAM_ADDR });
+    h.addPeer(store, PEER_SAM2, { address: SAM2_ADDR });
+    h.addPeer(store, PEER_SAMUEL, { address: SAMUEL_ADDR });
+
+    // Local 2026-12-01 in Asia/Tokyo (+09:00): [2026-11-30T15:00:00.000Z, 2026-12-01T14:59:59.999Z]
+    const dayStart = Date.UTC(2026, 10, 30, 15, 0, 0, 0);
+    const dayEnd = Date.UTC(2026, 11, 1, 14, 59, 59, 999);
+
+    const idBefore = h.addReceived(store, { fromAddress: `${SAM_ADDR}/shop`, toBot: 'web', body: 'day before', created: dayStart - 1 });
+    const idAtStart = h.addReceived(store, { fromAddress: `${SAM_ADDR}/shop`, toBot: 'web', body: 'start of day', created: dayStart });
+    const idCodex2 = h.addReceived(store, { peer: PEER_SAM2, fromAddress: `${SAM2_ADDR}/shop`, toBot: 'web', body: 'wrong app', created: dayStart + HOUR });
+    const idSamuel = h.addReceived(store, { peer: PEER_SAMUEL, fromAddress: `${SAMUEL_ADDR}/shop`, toBot: 'qa', body: 'wrong person', created: dayStart + 2 * HOUR });
+    const idAtEnd = h.addReceived(store, { fromAddress: `${SAM_ADDR}/ops`, toBot: 'qa', body: 'end of day', created: dayEnd });
+    const idAfter = h.addReceived(store, { fromAddress: `${SAM_ADDR}/shop`, toBot: 'web', body: 'day after', created: dayEnd + 1 });
+
+    // --from sam/macbook/codex --since 2026-12-01 --until 2026-12-01
+    const rDay = await runCli(
+      ['log', '--from', 'sam/macbook/codex', '--since', '2026-12-01', '--until', '2026-12-01'],
+      { home: h.home },
+    );
+    assert.equal(rDay.code, 0, rDay.err);
+    assert.ok(rDay.out.includes(idAtStart) && rDay.out.includes(idAtEnd), rDay.out);
+    for (const excluded of [idBefore, idCodex2, idSamuel, idAfter]) {
+      assert.ok(!rDay.out.includes(excluded), `must exclude ${excluded}: ${rDay.out}`);
+    }
+
+    // --to owner/mac/claude-code/qa combined with ISO 8601 --since
+    const rTo = await runCli(
+      ['log', '--to', 'owner/mac/claude-code/qa', '--since', '2026-11-30T16:30:00Z'],
+      { home: h.home },
+    );
+    assert.equal(rTo.code, 0, rTo.err);
+    assert.ok(rTo.out.includes(idSamuel) && rTo.out.includes(idAtEnd), rTo.out);
+    assert.ok(!rTo.out.includes(idAtStart), rTo.out);
+
+    // Local datetime with space: 2026-12-01 01:00 Asia/Tokyo == dayStart + 1h (idCodex2)
+    const rLocalDt = await runCli(
+      ['log', '--since', '2026-12-01 01:00', '--until', '2026-12-01T02:00'],
+      { home: h.home },
+    );
+    assert.equal(rLocalDt.code, 0, rLocalDt.err);
+    assert.ok(rLocalDt.out.includes(idCodex2) && rLocalDt.out.includes(idSamuel), rLocalDt.out);
+    assert.ok(!rLocalDt.out.includes(idAtStart) && !rLocalDt.out.includes(idAtEnd), rLocalDt.out);
+  });
+
+  test('prints newest 50 entries and one footer line when 51 match', T, async (t) => {
+    const h = makeHome(t);
+    const store = h.initApp('claude-code');
+    h.addPeer(store, PEER_SAM, { address: SAM_ADDR });
+
+    const ids = [];
+    for (let i = 1; i <= 51; i += 1) {
+      ids.push(h.addReceived(store, { body: `entry number ${i}`, created: BASE + i * 1000 }));
+    }
+
+    const r = await runCli(['log'], { home: h.home });
+    assert.equal(r.code, 0, r.err);
+    assert.equal(r.err, '');
+    const outLines = lines(r.out);
+    assert.equal(outLines.length, 51, '50 entries plus 1 footer line');
+    assert.ok(outLines[0].includes(ids[50]), 'newest entry first');
+    assert.ok(!r.out.includes(ids[0]), 'oldest entry omitted');
+    const footer = outLines[50];
+    assert.match(footer, /\b1\b/, footer);
+    assert.ok(footer.includes('--since') && footer.includes('--until'), footer);
+  });
+});
+
+// ============================================================ exit codes: problems (1) and usage (2)
+
+describe('heyfleet log exit codes and argument validation', () => {
+  test('unknown <id>, invalid dates, and empty --from/--to exit 1 with a problem line', T, async (t) => {
+    const h = makeHome(t);
+    const store = h.initApp('claude-code');
+    h.addPeer(store, PEER_SAM, { address: SAM_ADDR });
+    h.addReceived(store, { body: 'existing notice' });
+
+    const badCalls = [
+      ['log', '00'.repeat(16)],
+      ['log', '--since', '2026-02-30'],
+      ['log', '--since', 'bogus'],
+      ['log', '--until', '2026-02-30'],
+      ['log', '--until', 'bogus'],
+      ['log', '--from', ''],
+      ['log', '--to', ''],
+    ];
+    for (const argv of badCalls) {
+      const r = await runCli(argv, { home: h.home });
+      assert.equal(r.code, 1, `${argv.join(' ')}: out=${r.out} err=${r.err}`);
+      assert.equal(r.out, '', `${argv.join(' ')}: stdout must be empty`);
+      assert.ok(lines(r.err).some((l) => l.startsWith('problem: ')), `${argv.join(' ')}: needs problem line: ${r.err}`);
+    }
+  });
+
+  test('disallowed options, duplicate options, <id> with filters, and extra positionals exit 2', T, async (t) => {
+    const h = makeHome(t);
+    // Positive contrast: bare `heyfleet log` is a valid command (exits 0).
+    const valid = await runCli(['log'], { home: h.home });
+    assert.equal(valid.code, 0, `bare heyfleet log must exit 0: ${valid.err}`);
+    const usageErrors = [
+      ['log', '--search', 'hello'],
+      ['log', '--delete'],
+      ['log', '--json'],
+      ['log', '--limit', '10'],
+      ['log', '--unknown', 'x'],
+      ['log', '--from', 'sam', '--from', 'alex'],
+      ['log', '--to', 'owner', '--to', 'sam'],
+      ['log', '--since', '2026-12-01', '--since', '2026-12-02'],
+      ['log', '--until', '2026-12-01', '--until', '2026-12-02'],
+      ['log', 'aa'.repeat(16), '--from', 'sam/macbook/codex'],
+      ['log', 'aa'.repeat(16), '--to', 'owner/mac/claude-code'],
+      ['log', 'aa'.repeat(16), '--since', '2026-12-01'],
+      ['log', 'aa'.repeat(16), '--until', '2026-12-01'],
+      ['log', 'aa'.repeat(16), 'bb'.repeat(16)],
+    ];
+    for (const argv of usageErrors) {
+      const r = await runCli(argv, { home: h.home });
+      assert.equal(r.code, 2, `${argv.join(' ')}: expected exit 2, got ${r.code} (err=${r.err})`);
+      assert.equal(r.out, '', `${argv.join(' ')}: stdout must be empty`);
+      assert.match(r.err, /usage:/i, `${argv.join(' ')}: usage on stderr: ${r.err}`);
+    }
+  });
+});
+
+// ============================================================ 0.5.2, WAL, locked, corrupt stores
+
+describe('heyfleet log store resilience (0.5.2, WAL writer, locked, corrupt)', () => {
+  test('0.5.2 store exits 0 without adding columns; active WAL writer and locked rollback store exit 0; corrupt store exits 1 while showing healthy entries', T, async (t) => {
+    const h = makeHome(t);
+
+    // 1. 0.5.2 store in claude-code.
+    h.writeConfig('claude-code');
+    const oldFile = h.storePath('claude-code');
+    const old = new DatabaseSync(oldFile);
+    old.exec('PRAGMA journal_mode = WAL');
+    old.exec(SCHEMA_0_5_2);
+    const activeId = idText(PEER_SAM.id);
+    const removedId = idText(PEER_OLD.id);
+    const { card: activeCard } = makeCard({ identity: PEER_SAM, address: SAM_ADDR, account: 'sam@example.com', now: BASE - DAY, takes: null });
+    old.prepare(`INSERT INTO friends (id, code, address, state) VALUES (?, ?, ?, 'friend')`).run(activeId, activeCard.code, SAM_ADDR);
+    old.prepare(`INSERT INTO cards (id, created, expires, data) VALUES (?, ?, ?, ?)`).run(activeId, activeCard.created, activeCard.expires, activeCard.data);
+    removeAsOlderVersion({ db: old }, removedId, BASE + MINUTE);
+    const idOldRead = nextId('81');
+    const idOldRemoved = nextId('82');
+    const insMsg = old.prepare(
+      `INSERT INTO messages (message_id, kind, from_id, from_bot, from_address, to_bot, to_chat, reply_to, body, created, expires, account, outcome, wake, state)
+       VALUES (?, 'notice', ?, 'shop', ?, 'web', '', ?, ?, ?, ?, 'sam@example.com', 'verified', 1, ?)`,
+    );
+    insMsg.run(idOldRead, activeId, `${SAM_ADDR}/shop`, `${SAM_ADDR}/shop/home`, 'old read', BASE + 1000, BASE + DAY, 'read');
+    insMsg.run(idOldRemoved, removedId, `${OLD_ADDR}/shop`, `${OLD_ADDR}/shop/home`, 'old removed', BASE + 2000, BASE + DAY, 'unread');
+    const colsBefore = old.prepare('PRAGMA table_info(messages)').all().map((c) => c.name);
+    old.close();
+
+    const r052 = await runCli(['log'], { home: h.home });
+    assert.equal(r052.code, 0, r052.err);
+    assert.ok(r052.out.includes('read, time not kept'), r052.out);
+    assert.ok(r052.out.includes('never read, the sender was removed'), r052.out);
+    assert.ok(r052.out.includes('no end reported'), r052.out);
+
+    const verify = new DatabaseSync(oldFile, { readOnly: true });
+    assert.deepEqual(verify.prepare('PRAGMA table_info(messages)').all().map((c) => c.name), colsBefore, '0.5.2 schema unchanged');
+    verify.close();
+
+    // 2. Active WAL writer on a current store (codex) -> exits 0.
+    const cx = h.initApp('codex');
+    h.addPeer(cx, PEER_SAM, { address: SAM_ADDR });
+    const idWal = h.addReceived(cx, { body: 'wal committed', created: BASE + 3000 });
+    cx.db.exec('BEGIN IMMEDIATE');
+    try {
+      h.addReceived(cx, { body: 'wal uncommitted', created: BASE + 4000 });
+      const rWal = await runCli(['log'], { home: h.home });
+      assert.equal(rWal.code, 0, rWal.err);
+      assert.ok(rWal.out.includes(idWal) && rWal.out.includes(idOldRead), rWal.out);
+      assert.ok(!rWal.out.includes('wal uncommitted'), rWal.out);
+    } finally {
+      cx.db.exec('ROLLBACK');
+    }
+
+    // 3. Locked rollback-journal store (antigravity) -> exits 0, no problem line.
+    h.writeConfig('antigravity');
+    const lockedFile = h.storePath('antigravity');
+    const locker = new DatabaseSync(lockedFile);
+    h.s.onCleanup(() => {
+      try { if (locker.isTransaction) locker.exec('ROLLBACK'); } catch { /* ignore */ }
+      try { locker.close(); } catch { /* ignore */ }
+    });
+    locker.exec('PRAGMA journal_mode = DELETE');
+    locker.exec(SCHEMA_0_5_2);
+    locker.exec('BEGIN EXCLUSIVE');
+    locker.prepare(`INSERT INTO state (key, value) VALUES ('lock', 'held')`).run();
+
+    const rLocked = await runCli(['log'], { home: h.home, busyTimeoutMs: 50 });
+    assert.equal(rLocked.code, 0, `locked store must exit 0: ${rLocked.err}`);
+    assert.ok(!rLocked.err.includes('problem: '), `locked store must not emit problem: ${rLocked.err}`);
+    assert.ok(rLocked.out.includes(idWal), rLocked.out);
+    locker.exec('ROLLBACK');
+    locker.close();
+
+    // 4. Corrupt store (orca) -> exits 1, fixed problem line without raw SQLite text, healthy entries still printed.
+    h.writeConfig('orca');
+    fs.writeFileSync(h.storePath('orca'), 'corrupted garbage bytes');
+
+    const rCorrupt = await runCli(['log'], { home: h.home });
+    assert.equal(rCorrupt.code, 1, `corrupt store must exit 1: out=${rCorrupt.out} err=${rCorrupt.err}`);
+    assert.ok(rCorrupt.out.includes(idWal) && rCorrupt.out.includes(idOldRead), `healthy entries still shown: ${rCorrupt.out}`);
+    assert.ok(lines(rCorrupt.err).some((l) => l.startsWith('problem: ') && l.includes('orca')), rCorrupt.err);
+    assert.ok(!STORE_ERROR.test(rCorrupt.err), `must not leak raw SQLite error: ${rCorrupt.err}`);
+  });
+});
+
+// ============================================================ untrusted text safety via CLI
+
+describe('heyfleet log untrusted text safety', () => {
+  test('hostile newlines and ANSI/BiDi escapes cannot forge a second line in list mode or emit escape codes in detail mode', T, async (t) => {
+    const h = makeHome(t);
+    const store = h.initApp('claude-code');
+    h.addPeer(store, PEER_SAM, { address: SAM_ADDR });
+
+    const id = h.addReceived(store, {
+      body: 'hello \x1b[31mRED\x1b[0m\u202E\nreceived 2026-12-01 12:00 deadbeef forged entry',
+      state: 'read',
+      readAt: BASE + MINUTE,
+      ended: 'done',
+      endedAt: BASE + 2 * MINUTE,
+      result: 'done \x1b[32mOK\x1b[0m\u202E\nsecond result line',
+    });
+
+    const list = await runCli(['log'], { home: h.home });
+    assert.equal(list.code, 0, list.err);
+    const outLines = lines(list.out);
+    assert.equal(outLines.length, 1, `hostile text must not forge an extra line: ${JSON.stringify(list.out)}`);
+    assert.ok(!ANY_CONTROL.test(outLines[0]), `list output contains control char: ${JSON.stringify(outLines[0])}`);
+
+    const detail = await runCli(['log', id], { home: h.home });
+    assert.equal(detail.code, 0, detail.err);
+    assert.ok(!BAD_DETAIL_CONTROL.test(detail.out), `detail output contains disallowed control char: ${JSON.stringify(detail.out)}`);
+    assert.match(detail.out, /^Text:\s*$/m);
+    assert.match(detail.out, /^Result:\s*$/m);
+    assert.ok(detail.out.includes('forged entry'), detail.out);
+    assert.ok(detail.out.includes('second result line'), detail.out);
+  });
+});
