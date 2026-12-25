@@ -444,6 +444,9 @@ export function createTools({
       fromBot,
       toBot: target.bot,
       toChat: target.chat,
+      // For the record of `heyfleet log` only; they never go out (2026-12-25).
+      toAddress: target.prefix,
+      fromAddress: address,
       replyTo,
       fyi,
       // For a mailroom of 0.2.x still running after an update, which reads only this; it can go when none can be left (2026-12-22).
