@@ -313,7 +313,23 @@ In an app that draws no panel, the rule for such apps says that the agent shows 
 - Drawback: one more action on `friends`; in apps where `friends` needs the user's approval, listing needs it too.
 - What else was possible: the list in the answer of `whoami` without a name (a longer answer on every such call); in `friends` `list` (a longer list each time).
 
-### 46. The words and the reader of a move (AI, 2026-12-25)
+### 46. Step 2 takes the byte `wake` = 2 and keeps a job before `send` can send one (AI, 2026-12-25)
+
+The wire code encodes a notice with `job: true` as `wake` = 2 and reads it back, and the receive loop stores such a notice with 2 in the column `wake`; the publisher sends a queued notice with `job: true` that way. `send` takes no `job` yet and no card of this side says `jobs`, so nothing sends a job before step 5. Why: an `end` needs a job to end, and step 2 must be tested end to end with real bytes. Drawback: until step 5 a job that arrived would be shown with the lines of a message that is no job; none can arrive, because a newer side sends jobs only to a card that says `jobs`. What else was possible: the byte in step 5 (step 2 could then be tested only by writing rows into the store).
+
+### 47. The end is a row of its own, shown under the id of its job (AI, 2026-12-25; from the first version)
+
+The end that arrives is stored in `messages` with the kind `end` and the id `end-<job id>`, unread, for the chat that the report that nobody read the job would go to. Its first line names `end of job <job id>: <outcome>`, and `inbox` with the job's id gives it. A repeat of the same `end` finds the job ended and leaves one audit line. Why: the id that `inbox` takes stands in the first line (decision 31), and the end needs no id that an agent never saw. Drawback: the repeat is logged as "no such open job", not as a duplicate. What else was possible: storing the end under the message id of the wire (an id that no chat knows).
+
+### 48. A removal clears the due time of the notices to that friend (AI, 2026-12-25)
+
+`friends remove` marks the friend's rows in `sent` with `removed` and also clears their due time. Why: 0.5.2, run on the same store, reports every waiting row with a due time whose receiver is a friend again; without a due time it reports none. Drawback: the due time is lost from the record; it was only the time of the report. What else was possible: a state of its own for such rows (0.5.2's check of the states would refuse it).
+
+### 49. The end for an older version is one notice, held to that friend's limit (AI, 2026-12-25)
+
+When the job's sender does not say `jobs`, the end goes as a notice for information whose text is the outcome, or the outcome, a colon and the result. When that text is over the friend's limit (500 characters for a version that does not say `long`, or 7,500 bytes with the outcome in front), `send` refuses it with the words of that limit and records nothing, so that a shorter result can follow. Why: the text that goes out has to fit what the other side takes. Drawback: a result near 7,500 bytes cannot go to such a friend as it is. What else was possible: cutting the result (Heyfleet cuts nothing, decision 1).
+
+### 50. The words and the reader of a move (AI, 2026-12-25)
 
 The chat that takes a pair gets one more line in its `whoami` answer: `<bot>/<name> was held by chat <id> since <time>. It now belongs to this chat, and chat <id> receives nothing under it any more.` The chat that lost it gets, while it holds no name, one more line in `whoami` without a name, `<bot>/<name> moved from this chat to chat <id> at <time>.`, and the same sentence after `this chat has no name, so it has no inbox.` in `inbox`. Both times are written as the notices write theirs (`localTime`, local time to the minute). `setChat` gives back `since`, the `set_at` of the row it deletes, beside `moved`. The tools get the log as a function `readChatsLog` that gives the whole text of `chats.log`; each tool server passes `chatsLogReader(dir)`. `lastMoveAway` in `core/chats.js` takes the last well-formed line whose old chat id is exactly the calling chat's; a line it cannot read is skipped. Nothing is read for an Orca worker or a call with no chat id.
 
