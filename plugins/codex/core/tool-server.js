@@ -168,6 +168,12 @@ export function notSetUpText(harness) {
   return `not set up: this app still needs heyfleet setup --harness ${harness} (and, if there is no heyfleet command yet, npm install -g @skillguild/heyfleet)`;
 }
 
+// The tools that show what the app holds and never who calls: no ticket is
+// redeemed and no caller looked up for them, because both write to the store
+// (and Orca's lookup starts commands), and `log` changes nothing (spec
+// message-delivery "Both sides keep a record"; 2026-12-25).
+export const NO_CALLER = new Set(['log']);
+
 // failed: a friends connect in which a pair failed, as `heyfleet connect` exits 1 (2026-12-25).
 export const ERROR_STATUSES = new Set(['not-sent', 'refused', 'failed']);
 
@@ -330,7 +336,7 @@ export async function startToolServer({
       // Which chat calls comes only from the ticket that the harness's hook
       // put into the call; it is never passed on to the tool.
       const { chat_ticket: ticket, ...args } = input && typeof input === 'object' ? input : {};
-      const chat = redeemTicket(store, ticket);
+      const chat = NO_CALLER.has(definition.name) ? undefined : redeemTicket(store, ticket);
       const result = await tools[definition.name](args, { chat });
       try {
         onCall?.({ tool: definition.name, chat, result });

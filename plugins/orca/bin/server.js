@@ -28,7 +28,7 @@ import { heyfleetDir, identityReader } from '../core/identity.js';
 import { openStore } from '../core/store.js';
 import { createTools } from '../core/tools.js';
 import { topicsReader } from '../core/pubsub.js';
-import { TOOL_DEFINITIONS, ERROR_STATUSES, STORE_FILE, notSetUpText, packageVersion, readSetup, chatsLog, chatsLogReader } from '../core/tool-server.js';
+import { TOOL_DEFINITIONS, ERROR_STATUSES, NO_CALLER, STORE_FILE, notSetUpText, packageVersion, readSetup, chatsLog, chatsLogReader } from '../core/tool-server.js';
 import { serveMcp } from '../core/mcp.js';
 import { startProblem } from '../core/problems.js';
 import { HOME, readFallback } from '../core/chats.js';
@@ -135,6 +135,11 @@ export async function startOrcaToolServer({ home = os.homedir(), env = process.e
       if (!tools) return { text: notSetUpText(HARNESS), isError: true };
       // A chat_ticket or any other field never names the chat here.
       const { chat_ticket: _ignored, ...args } = input && typeof input === 'object' ? input : {};
+      // No lookup of the caller for a tool that takes none: it asks Orca and can write the Home Chat.
+      if (NO_CALLER.has(definition.name)) {
+        const result = await tools[definition.name](args);
+        return { text: result.text, isError: ERROR_STATUSES.has(result.status) };
+      }
       const caller = await callerOf();
       const result =
         definition.name === 'whoami' ? await whoami(args, caller) : await tools[definition.name](args, { chat: caller.key, worker: caller.kind === 'worker' });
