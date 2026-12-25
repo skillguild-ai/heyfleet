@@ -330,6 +330,7 @@ Each plugin has its own copy of `core/`, two apps run a copy that was installed,
 - When an older mailroom takes over, its card has no `takes` after a day at the latest. Then the ends come as notices, and those it can take.
 - An older tool server shows a job with its old line, "not an instruction", and starts nothing. It marks it read without a time and without a record of the start.
 - An older tool server that removes a friend leaves the rows in `allowed`. They count for nothing, because they are from before the removal (with a clock that was set back, see the exception in section 4). It also deletes that friend's rows in `sent`: the log then still shows the texts from the outbox, and says that reading and end are not known.
+- The other way round, when a new tool server removes a friend and an older mailroom still runs, that mailroom does not know the mark on the rows in `sent`: if the friend is added again while a notice from before still waits to be read, it can report once that nobody read it.
 - The release notes say all this in short: update every copy, then quit and open every app.
 
 ## 9. Risks
