@@ -81,7 +81,7 @@ The list stands in the answer with no message, and not below the last message, b
 
 ## 2. What an older version does, and how the sender knows
 
-[tried] with the published 0.4.0 and 0.5.0 on 2026-12-23. The older version is 0.5.2 now. On 2026-12-24 it was run against the new card, a text of 501 characters and a store of this version (task 2.6): it does the same, and goes on working on that store. Tasks 3.4 and 4.6 do the rest.
+[tried] with the published 0.4.0 and 0.5.0 on 2026-12-23. The older version is 0.5.2 now. On 2026-12-24 it was run against the new card, a text of 501 characters and a store of this version (task 2.6): it does the same, and goes on working on that store. On the same day it got an `end` (task 4.6): it refused it as an unknown kind, acknowledged it and took the next message, and a store with the new columns, an unread `end` and one that waits to go out did not disturb it.
 
 | It gets | What it does |
 |---|---|
@@ -251,8 +251,8 @@ It goes out as `send({ ends: '<id>', outcome: 'done', body: '<result>' })`, with
 - **2,000 characters** are 6,000 bytes in Chinese, so a result fits one answer. Only one made mostly of characters with 4 bytes, such as emoji, comes in two parts, as every text over 7,500 bytes. For a longer one, `send` refuses the end and says to send the long result first, as a message for information to the job's `reply_to`, and then to end the job with a short one. The skills say the same.
 - It goes to the identity that sent the job, because the record is there. A `reply_to` in another app cannot get it; then the answer of `send` says to send the result there too, for information.
 - It is queued as a `read` is: the mailroom sends it when it can, for up to 7 days. The own record has the end at once, in the same transaction.
-- To a friend whose card does not have `jobs`, the same words go as an ordinary notice for information to the job's `reply_to`: "done: <result>". The limit of that friend holds, 500 characters in all for a version before this change.
-- When the job's sender is no longer a friend, nothing is sent, and `send` says so.
+- To a friend whose card does not have `jobs`, the same words go as an ordinary notice for information to the job's `reply_to`: "done: <result>". The limit of that friend holds, 500 characters in all for a version before this change. When no friend here has that address, only the own record gets the end, and `send` says why: a refusal would leave the job open for good.
+- When the job's sender is no longer a friend, or was removed and added again since, nothing is sent, and `send` says so.
 - Only the chat that the job is routed to can end it, and only once. The end also marks the job read when it was not, because an Orca mail can have arrived although Orca's answer was lost.
 
 ### When a call is refused, and `retry`
@@ -265,7 +265,7 @@ It goes out as `send({ ends: '<id>', outcome: 'done', body: '<result>' })`, with
 
 - It counts only from the friend that the job went to; for any other id nothing is stored. The first end counts.
 - It settles the job in `sent`, also as read when the `read` is not there yet. A report "nobody read it" that is still unread goes away.
-- The chat that waits for the answer gets it as an unread message and is woken. That is the chat that a report would go to. The first line is one that no notice gets, and says which job ended, sent to whom and when, and how. The next one says that this is information and no job, whatever its text says, and that nothing is to be answered. The result stands below the same last line as every text, and is quoted as every text. Reading it sends nothing. So two chats cannot wake each other with ends.
+- The chat that waits for the answer gets it as an unread message and is woken. That is the chat that a report would go to. The first line is one that no notice gets, and says which job ended, sent to whom and when, and how. The next one says that this is information and no job, whatever its text says, and that nothing is to be answered. The result stands below the same last line as every text, and is quoted as every text. `inbox` with the id of the job shows it again. Reading it sends nothing. So two chats cannot wake each other with ends.
 
 ### What counts as an end
 
@@ -285,9 +285,9 @@ The notice with the link is the job. It has the same id, needs the same permissi
 Both sides already keep every text: the receiver in `messages`, the sender in `outbox`. What is missing gets a column:
 
 - `messages` and `sent`: `read_at`, `start`, `start_at`, `ended`, `ended_at`, `result`, and `removed`.
-- `start` is `waits`, `advance` or `yes`. In `sent`, the time of reading is the time that the `read` was signed with.
+- `start` is `waits`, `advance` or `yes`, and `start_at` is the time that an `end` carries (none for `waits`). An end of a job with no record of its start writes `waits`. In `sent`, the time of reading is the time that the `read` was signed with.
 
-`friends remove` deletes the rows in `sent` today. It has to mark them instead: a removed friend's jobs stay in the record, are never reported as unread, and take no `read` or `end` any more. It also marks the unread notices of that friend as read, so that no chat gets them. They get `removed`, and the log says "never read, the sender was removed".
+`friends remove` deletes the rows in `sent` today. It has to mark them instead: a removed friend's jobs stay in the record, are never reported as unread, and take no `read` or `end` any more. It also marks the unread notices of that friend as read, so that no chat gets them. They get `removed`, the time of the removal, and the log says "never read, the sender was removed".
 
 ```
 heyfleet log [--from <address>] [--to <address>] [--since <date>] [--until <date>]

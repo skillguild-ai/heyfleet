@@ -26,12 +26,12 @@ Order: steps 1, 2 and 3 can run side by side. Step 2 takes the numbers of design
 
 ## 4. The end of a job and what is recorded
 
-- [ ] 4.1 Tests: the scenarios of "The end of a job travels back" and of the wire format, with a byte fixture for `end` written from the table in design.md
-- [ ] 4.2 The kind `end` on the wire, its publishing for up to 7 days, and its checks on arrival. The card does not say `jobs` yet
-- [ ] 4.3 The new columns in `messages` and `sent`; removing a friend marks its rows and deletes none
-- [ ] 4.4 `send` with `ends` and `outcome`, its refusals, and the notice to an older version
-- [ ] 4.5 The end as an unread message for the chat that waits, with Heyfleet's lines above the result, and the result quoted as every text
-- [ ] 4.6 Run the published 0.5.2 against an `end` and against a store of this version
+- [x] 4.1 Tests: the scenarios of "The end of a job travels back" and of the wire format, with a byte fixture for `end` written from the table in design.md
+- [x] 4.2 The kind `end` on the wire, its publishing for up to 7 days, and its checks on arrival. The card does not say `jobs` yet
+- [x] 4.3 The new columns in `messages` and `sent`; removing a friend marks its rows and deletes none
+- [x] 4.4 `send` with `ends` and `outcome`, its refusals, and the notice to an older version
+- [x] 4.5 The end as an unread message for the chat that waits, with Heyfleet's lines above the result, and the result quoted as every text
+- [x] 4.6 Run the published 0.5.2 against an `end` and against a store of this version
 
 ## 5. What the agents are told
 

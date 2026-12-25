@@ -18,6 +18,8 @@
 // The sender's address is the one stored at receipt, from the card that
 // verified the notice; a later card cannot change it.
 //
+// The end of a job (core/receive.js, commitEnd) is current as a notice is.
+//
 // A report of heyfleet itself (core/sent.js) is current while it is unread and
 // unexpired; it has no friend behind it.
 //
@@ -34,6 +36,7 @@ import { inTransaction } from './store.js';
 import { chatIdentity, ROUTE_SQL, currentFallback } from './chats.js';
 import { idFromText } from './friends.js';
 import { enqueue } from './outbox.js';
+import { endId } from './sent.js';
 
 export const ANNOUNCE_AGAIN_MS = 5 * 60 * 1000;
 const LEFT = 'left-unread:'; // + the chat's id, in `state`
@@ -44,7 +47,7 @@ const LEFT_END = 'left-unread;'; // the first key after all of them
 // chat that sets its identity later gets the notices still unread for it, and
 // the chat they were routed to before no longer does. A row from before chat
 // names (to_chat NULL) routes as if no chat was named.
-const FOR_CHAT = `(m.kind = 'report' OR (m.kind = 'notice'
+const FOR_CHAT = `(m.kind = 'report' OR (m.kind IN ('notice', 'end')
     AND EXISTS (SELECT 1 FROM friends f WHERE f.id = m.from_id AND f.state = 'friend'
                 AND (f.removed_at IS NULL OR m.created > f.removed_at))))
   AND ${ROUTE_SQL.replaceAll("m.to_chat <> ''", "COALESCE(m.to_chat, '') <> ''")} = :chat`;
@@ -59,9 +62,15 @@ export function hintText(bot, n) {
   return `heyfleet: ${n} unread for ${bot}`;
 }
 
+// With each end, when its job was sent.
+const ROWS = `SELECT m.*, (SELECT json_extract(o.payload, '$.created') FROM sent s JOIN outbox o ON o.request_id = s.request_id
+    WHERE m.kind = 'end' AND s.message_id = substr(m.message_id, ${endId('').length + 1})) AS job_sent
+  FROM messages m`;
+
 const noticeOf = (row) => ({
   messageId: row.message_id,
   ...(row.kind === 'report' ? { report: true } : {}),
+  ...(row.kind === 'end' ? { end: { job: row.message_id.slice(endId('').length), outcome: row.ended, sent: row.job_sent } } : {}),
   from: row.from_id,
   fromBot: row.from_bot,
   fromAddress: row.from_address ?? null,
@@ -78,17 +87,21 @@ const noticeOf = (row) => ({
 
 function current(store, { chat, fallback, now }) {
   return store.db
-    .prepare(`SELECT * FROM messages m WHERE ${CURRENT} ORDER BY m.created, m.message_id`)
+    .prepare(`${ROWS} WHERE ${CURRENT} ORDER BY m.created, m.message_id`)
     .all({ chat, fallback, now })
     .map(noticeOf);
 }
 
 // One notice by its id, for the chat that the routing picks now: unread, or read
-// before, then also after its lifetime. Not one that expired unread.
+// before, then also after its lifetime. Not one that expired unread. The id of a
+// job that this side sent gives its end.
 function byId(store, { chat, fallback, now, id }) {
   const row = store.db
-    .prepare(`SELECT * FROM messages m WHERE m.message_id = :id AND (m.state = 'read' OR m.expires > :now) AND ${FOR_CHAT}`)
-    .get({ chat, fallback, now, id });
+    .prepare(
+      `${ROWS} WHERE m.message_id IN (:id, :end) AND (m.state = 'read' OR m.expires > :now) AND ${FOR_CHAT}
+       ORDER BY m.message_id = :id DESC LIMIT 1`,
+    )
+    .get({ chat, fallback, now, id, end: endId(id) });
   return row ? noticeOf(row) : null;
 }
 
@@ -154,12 +167,12 @@ export function markRead(store, messageIds, { now = Date.now() } = {}) {
   if (!Array.isArray(messageIds)) throw new TypeError('markRead needs an array of message ids');
   return inTransaction(store, () => {
     const update = store.db.prepare(
-      `UPDATE messages SET state = 'read' WHERE message_id = ? AND kind IN ('notice', 'report') AND state = 'unread'
+      `UPDATE messages SET state = 'read', read_at = ? WHERE message_id = ? AND kind IN ('notice', 'report', 'end') AND state = 'unread'
        RETURNING kind, from_id, wake`,
     );
     let changed = 0;
     for (const id of messageIds) {
-      const row = update.get(id);
+      const row = update.get(now, id);
       if (!row) continue;
       changed += 1;
       if (row.kind === 'notice' && row.wake !== 0) {

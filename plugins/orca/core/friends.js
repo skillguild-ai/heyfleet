@@ -340,12 +340,14 @@ export function removeFriend(store, { peerId, now = Date.now() } = {}) {
            address = NULL, removed_at = excluded.removed_at`,
       )
       .run(id, now);
+    // The record of its notices and of ours to it stays, marked: no chat gets
+    // them, and nothing that comes later counts for them (2026-12-24).
     store.db
-      .prepare(`UPDATE messages SET state = 'read' WHERE kind = 'notice' AND from_id = ? AND state = 'unread'`)
-      .run(id);
-    // Kept hellos, waiting notices, pending rotations, the list of what we sent
-    // and the permissions in advance go too.
-    store.db.prepare('DELETE FROM sent WHERE to_id = ?').run(id);
+      .prepare(`UPDATE messages SET state = 'read', removed = ? WHERE kind IN ('notice', 'end') AND from_id = ? AND state = 'unread'`)
+      .run(now, id);
+    store.db.prepare('UPDATE sent SET removed = ? WHERE to_id = ? AND removed IS NULL').run(now, id);
+    // Kept hellos, waiting notices, pending rotations and the permissions in
+    // advance go.
     store.db.prepare('DELETE FROM allowed WHERE from_id = ?').run(id);
     store.db
       .prepare(`DELETE FROM pending WHERE kind IN (?, 'waiting-notice', ?) AND from_id = ?`)
@@ -353,7 +355,7 @@ export function removeFriend(store, { peerId, now = Date.now() } = {}) {
     store.db
       .prepare(
         `UPDATE outbox SET status = 'done', result = ?
-         WHERE status = 'pending' AND kind IN ('hello', 'accept', 'rotate', 'read')
+         WHERE status = 'pending' AND kind IN ('hello', 'accept', 'rotate', 'read', 'end')
            AND json_extract(payload, '$.to') = ?`,
       )
       .run(JSON.stringify({ status: 'cancelled' }), hex(peerId));
