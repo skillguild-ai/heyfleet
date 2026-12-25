@@ -38,9 +38,12 @@
 // A chat in a turn: the app queues the line behind that turn, so
 // copilotSend then moves it into the turn. Nothing of the round depends on it.
 //
-// ready: a process that the app did not start gives this question,
-// "does the app run?" (copilot-app.js copilotReady). It is asked only when a
-// wake would be tried now, and before anything is written, so that a closed
+// ready: the question "does the app run, and for long enough?" (copilot-app.js
+// copilotReady). The Orca plugin's child gives it because the app did not start
+// it, and a chat's tool server because the app starts it while it is still
+// starting itself: on 2026-12-25 the app cancelled a line sent about 4 s after
+// its start, and its command still exited 0. It is asked only when a wake would
+// be tried now, and before anything is written, so that a closed or starting
 // app costs no attempt: on a no the round stops, and the next one asks again.
 
 import { execFile } from 'node:child_process';
