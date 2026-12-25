@@ -147,10 +147,11 @@ test('not set up: four tools listed, every call answers "not set up", nothing cr
     const send = byName.send.inputSchema;
     assert.deepEqual(
       Object.fromEntries(Object.entries(send.properties).map(([k, v]) => [k, v.type])),
-      { from: 'string', to: 'string', body: 'string', fyi: 'boolean', lifetime: 'integer', reply_to: 'string', retry: 'string' },
+      { from: 'string', to: 'string', body: 'string', fyi: 'boolean', lifetime: 'integer', reply_to: 'string', retry: 'string', ends: 'string', outcome: 'string' },
     );
     assert.equal(send.required, undefined, 'send has no required list: the tool checks');
-    assert.ok(send.properties.fyi.description?.length > 0, 'fyi has a description');
+    assert.deepEqual(send.properties.outcome.enum, ['done', 'refused', 'failed']);
+    for (const name of ['fyi', 'ends', 'outcome']) assert.ok(send.properties[name].description?.length > 0, `${name} has a description`);
     // inbox takes no bot: the calling chat is the harness's.
     assert.deepEqual(byName.inbox.inputSchema.required ?? [], [], 'inbox has no required field');
     assert.equal(byName.inbox.inputSchema.properties?.bot, undefined, 'inbox has no bot argument');

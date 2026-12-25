@@ -96,6 +96,8 @@ export const TOOL_DEFINITIONS = [
             'default this chat',
         },
         retry: { type: 'string', description: 'the id of an earlier send to send again with the same id' },
+        ends: { type: 'string', description: 'the id of a job that this chat got and that is over; goes only with outcome and body, the result' },
+        outcome: { type: 'string', enum: ['done', 'refused', 'failed'], description: 'how that job ended' },
       },
     },
   },

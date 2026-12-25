@@ -1,4 +1,4 @@
-// Wire format v1: the signed bytes of the six kinds (docs/design.md).
+// Wire format v1: the signed bytes of the seven kinds (docs/design.md).
 //
 // Primitives: u8; u64 = 8-byte big-endian unsigned; bytes = 4-byte big-endian
 // length, then the bytes; str = bytes holding strict UTF-8.
@@ -25,6 +25,11 @@
 //           whether to wake, and an older receiver still stays quiet at 0.
 //   read:   bytes id of the notice that was read (16). Added on 2026-12-22; a
 //           version from before refuses the kind and acknowledges it.
+//   end:    bytes id of the job's notice (16); u8 outcome (1 done, 2 refused,
+//           3 failed); u8 start (0 no yes recorded, 1 allowed in advance, 2 by
+//           a yes); u64 time of that permission (1: since when it was given, 2:
+//           when the yes was recorded, 0: 0); str result (clean, can be empty).
+//           Added on 2026-12-24, as `read` was.
 //
 // Lifetime, expires - created in ms: at least 1 s; at most 30 days for a
 // card and 7 days for every other kind.
@@ -34,8 +39,14 @@ import { refusal } from './errors.js';
 
 export const MAGIC = 'heyfleet/1';
 const MAGIC_BYTES = Buffer.from(MAGIC);
-export const KINDS = { card: 1, hello: 2, accept: 3, rotate: 4, notice: 5, read: 6 };
-const KIND_NAMES = Object.fromEntries(Object.entries(KINDS).map(([k, v]) => [v, k]));
+export const KINDS = { card: 1, hello: 2, accept: 3, rotate: 4, notice: 5, read: 6, end: 7 };
+const namesOf = (values) => Object.fromEntries(Object.entries(values).map(([k, v]) => [v, k]));
+const KIND_NAMES = namesOf(KINDS);
+// How a job ended, and how its start was allowed. The names stand in the store.
+export const OUTCOMES = { done: 1, refused: 2, failed: 3 };
+const OUTCOME_NAMES = namesOf(OUTCOMES);
+const STARTS = { waits: 0, advance: 1, yes: 2 };
+const START_NAMES = namesOf(STARTS);
 
 export const MIN_LIFETIME_MS = 1000;
 export const MAX_LIFETIME_MS = 7 * 24 * 60 * 60 * 1000;
@@ -106,6 +117,10 @@ function checkLifetime(kind, created, expires) {
   }
 }
 
+function checkStart(start, startAt) {
+  if ((start === 'waits') !== (startAt === 0)) throw format('startAt must be 0 exactly when no yes is recorded');
+}
+
 // Field 4 is 16 zero bytes exactly when the kind is card.
 function checkRecipient(kind, to) {
   const zero = to.every((byte) => byte === 0);
@@ -149,10 +164,21 @@ function fixed(value, length, name) {
   return bytes(checkLength(value, length, name));
 }
 
+function oneOf(values, value, name) {
+  if (!Object.hasOwn(values, value)) throw format(`unknown ${name}`);
+  return u8(values[value]);
+}
+
 function str(value, name) {
   if (typeof value !== 'string') throw format(`${name} must be a string`);
   if (!value.isWellFormed()) throw refusal('HEYFLEET_UTF8', `${name} has a lone surrogate`);
   return bytes(Buffer.from(value, 'utf8'));
+}
+
+function cleanStr(value, name) {
+  const out = str(value, name);
+  if (cleanText(value) !== value) throw refusal('HEYFLEET_TEXT', `${name} is not clean text`);
+  return out;
 }
 
 function encodePayload(message) {
@@ -185,12 +211,20 @@ function encodePayload(message) {
       checkChat(p.toChat, 'toChat');
       checkReplyTo(p.replyTo, 'replyTo');
       if (typeof p.wake !== 'boolean') throw format('wake must be true or false');
-      const body = str(p.body, 'body');
-      if (cleanText(p.body) !== p.body) throw refusal('HEYFLEET_TEXT', 'body is not clean text');
-      return [fromBot, toBot, toChat, replyTo, u8(p.wake ? 1 : 0), body];
+      return [fromBot, toBot, toChat, replyTo, u8(p.wake ? 1 : 0), cleanStr(p.body, 'body')];
     }
     case 'read':
       return [fixed(p.notice, ID, 'notice')];
+    case 'end': {
+      const fields = [
+        fixed(p.notice, ID, 'notice'),
+        oneOf(OUTCOMES, p.outcome, 'outcome'),
+        oneOf(STARTS, p.start, 'start'),
+        u64(p.startAt, 'startAt'),
+      ];
+      checkStart(p.start, p.startAt);
+      return [...fields, cleanStr(p.result, 'result')];
+    }
   }
 }
 
@@ -228,6 +262,12 @@ class Reader {
 
   u8() {
     return this.take(1)[0];
+  }
+
+  oneOf(names, name) {
+    const value = names[this.u8()];
+    if (value === undefined) throw format(`unknown ${name}`);
+    return value;
   }
 
   u64(name) {
@@ -310,13 +350,23 @@ function decodePayload(kind, from, raw) {
     case 'read':
       payload = { notice: r.fixed(ID, 'notice') };
       break;
+    case 'end':
+      payload = {
+        notice: r.fixed(ID, 'notice'),
+        outcome: r.oneOf(OUTCOME_NAMES, 'outcome'),
+        start: r.oneOf(START_NAMES, 'start'),
+        startAt: r.u64('startAt'),
+        result: r.str('result'),
+      };
+      checkStart(payload.start, payload.startAt);
+      break;
   }
   r.end();
   return payload;
 }
 
-// Decodes the structure only. The notice text rule (isCleanText) is checked
-// by the receiver after the signatures, as the spec orders it.
+// Decodes the structure only. The text rule of a notice and of an end
+// (isCleanText) is checked by the receiver after the signatures, as the spec orders it.
 export function decodeSigned(data) {
   return decode(data);
 }

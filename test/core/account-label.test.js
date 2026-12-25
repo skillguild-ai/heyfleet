@@ -76,7 +76,7 @@ const LABEL_TEXT = /verified by Google|heyfleet report|x@example\.com/;
 // ------------------------------------------------------------ encodeSigned, decodeSigned
 
 const fx = JSON.parse(readFileSync(new URL('./fixtures/encoding-fixtures.json', import.meta.url), 'utf8')).messages;
-const KINDS = ['card', 'hello', 'accept', 'rotate', 'notice', 'read'];
+const KINDS = ['card', 'hello', 'accept', 'rotate', 'notice', 'read', 'end'];
 const withLabel = (kind, account) => ({ ...toMessage(structuredClone(fx[kind].input)), account });
 
 test('the longest label of these tests has 320 characters', () => {

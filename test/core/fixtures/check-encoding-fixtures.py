@@ -18,7 +18,9 @@ from pathlib import Path
 
 doc = json.loads((Path(__file__).parent / "encoding-fixtures.json").read_text("utf-8"))
 
-KIND = {"card": 1, "hello": 2, "accept": 3, "rotate": 4, "notice": 5, "read": 6}
+KIND = {"card": 1, "hello": 2, "accept": 3, "rotate": 4, "notice": 5, "read": 6, "end": 7}
+OUTCOME = {"done": 1, "refused": 2, "failed": 3}
+START = {"waits": 0, "advance": 1, "yes": 2}
 
 
 def b(x: bytes) -> bytes:
@@ -49,6 +51,12 @@ def payload(kind, p) -> bytes:
     if kind == "read":
         # The id of the notice that was read, and nothing else.
         return b(h(p["notice"]))
+    if kind == "end":
+        # The id of the job, how it ended, how it started and since when, the result.
+        return (
+            b(h(p["notice"])) + bytes([OUTCOME[p["outcome"]], START[p["start"]]])
+            + struct.pack(">Q", p["startAt"]) + s(p["result"])
+        )
     raise ValueError(kind)
 
 

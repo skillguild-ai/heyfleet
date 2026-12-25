@@ -224,16 +224,20 @@ export function getCard(store, { id, code } = {}, { now = Date.now() } = {}) {
   return null;
 }
 
-// Whether this friend takes a text over 500 characters, as its newest card says.
+// Whether the newest card of this friend has the word: `long` for a text over 500
+// characters, `jobs` for the kind `end` (no card says `jobs` yet, 2026-12-24).
 // The column names the card that the words came with: an older program that
 // stores a newer card leaves the column as it was.
-export function takesLong(store, id) {
+function takesWord(store, id, word) {
   const row = store.db.prepare('SELECT c.data, c.takes, f.code FROM cards c JOIN friends f ON f.id = c.id WHERE c.id = ? AND f.state = ?').get(id, 'friend');
   if (!row?.takes) return false;
   const card = fromRow(row);
   const [messageId, words] = row.takes.split(' ');
-  return card?.code === row.code && card.messageId === messageId && words.split(',').includes('long');
+  return card?.code === row.code && card.messageId === messageId && words.split(',').includes(word);
 }
+
+export const takesLong = (store, id) => takesWord(store, id, 'long');
+export const takesJobs = (store, id) => takesWord(store, id, 'jobs');
 
 // Whether an older program stored a card that is still current here: the column
 // does not name it. Then the mailroom reads the directory again (2026-12-24).
