@@ -4,9 +4,10 @@
 // Not a test file (no .test.js suffix).
 
 import assert from 'node:assert/strict';
+import { allow } from '../../../core/allow.js';
 import { makeCard, storeCard } from '../../../core/directory.js';
 import { A, B, NOW, MINUTE, DAY, WEEK, ADDRESS, hex, makeMessage, notice } from './messages.js';
-import { ACCOUNT, rowsOfKind } from './peers.js';
+import { ACCOUNT, idText, rowsOfKind } from './peers.js';
 import { sleep } from './procs.js';
 import { KB_HOME, freshId, world } from './read-report.js';
 
@@ -84,9 +85,13 @@ export function endOf(jobId, {
 
 // A's store with one job from B in it, for kb unless `over` says another: { w, id }.
 // `takes` is what B's card says, `read` whether the chat has read the job.
-export async function received(t, { takes = JOBS, read = true, over = {}, ...options } = {}) {
+// 2026-12-25: B is allowed in advance by default so `send({ ends, outcome: 'done' })`
+// succeeds and reading does not queue a waiting notice in tests of ending jobs.
+export const ALLOWED_AT = NOW - DAY;
+export async function received(t, { takes = JOBS, read = true, allowed = true, over = {}, ...options } = {}) {
   const w = await world(t, { reporting: [], ...options });
   cardSays(w.store, B, takes);
+  if (allowed) allow(w.store, { from: idText(B.id), name: '', now: ALLOWED_AT });
   const id = await arrives(w, over);
   if (read) await readIt(w, id);
   return { w, id };

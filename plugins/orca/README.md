@@ -62,7 +62,7 @@ orca plugin uninstall local.heyfleet
 
 ### Give the tools to your bots
 
-Do this for each bot that should send notices or get jobs. A bot without the tools cannot tell the sender that a job waits, or how it ended. Put the bot's folder name in place of `YOUR_BOT`:
+Do this for each bot that should send notices or get jobs. A bot without the tools cannot record a yes or say how a job ended. Put the bot's folder name in place of `YOUR_BOT`:
 
 ```sh
 orca bot tools add "$(cat ~/.heyfleet/orca/node-path) $(npm root -g)/@skillguild/heyfleet/plugins/orca/bin/server.js" --bot YOUR_BOT --name heyfleet-orca

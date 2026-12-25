@@ -12,7 +12,7 @@ import { wakeDue } from '../../../plugins/orca/lib/waker.js';
 import { wrapNotice } from '../../../core/tools.js';
 import { scratch } from '../../core/helpers/procs.js';
 import { B, NOW, HOUR, T0, MINUTE, DAY, ADDRESS, ACCOUNT_B, hex, mid } from '../../core/helpers/messages.js';
-import { WRAP, FYI, REPORT, LAST_MAIL, LOOKS_FIRST, assertOnlyQuoted, split } from '../../core/helpers/answers.js';
+import { WRAP, FYI, REPORT, LAST_MAIL, CLOSE_INFO, closeWaits, LOOKS_FIRST, assertOnlyQuoted, split } from '../../core/helpers/answers.js';
 import { KB_ID, orcaStore, holdHome, messageState } from './helpers.js';
 
 const ID = hex(mid(1));
@@ -26,13 +26,18 @@ const FIRST_JOB = `job ${ID}, from ${from}/kb-b, reply to ${from}/kb-b/home, acc
 
 test('the mail for a job and for a notice for information, whole', () => {
   const jobMail = wrapNotice(view(), 'kb');
-  const { head, text } = split(jobMail, LAST_MAIL);
+  const { head, text, close } = split(jobMail, LAST_MAIL);
   assert.equal(head[0], `[heyfleet notice — ${FIRST_JOB}`);
   assert.ok(!head.includes(WRAP) && !head.includes(FYI), head.join('\n'));
   assert.ok(head.slice(1).some((l) => /waits for your user/i.test(l)), head.join('\n'));
   assert.equal(text, 'tests pass');
+  assert.equal(close, closeWaits(ID));
 
-  assert.equal(wrapNotice(view({ fyi: true }), 'kb'), [`[heyfleet notice — for information, ${FIRST_INFO}`, FYI, WRAP, LAST_MAIL, 'tests pass'].join('\n'));
+  // 2026-12-25: closing line of Heyfleet stands below every text of a sender.
+  assert.equal(
+    wrapNotice(view({ fyi: true }), 'kb'),
+    [`[heyfleet notice — for information, ${FIRST_INFO}`, FYI, WRAP, LAST_MAIL, 'tests pass', CLOSE_INFO].join('\n'),
+  );
 });
 
 test('the mail for a report says of no sender', () => {

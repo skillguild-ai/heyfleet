@@ -33,6 +33,7 @@ import { readAll } from '../../core/helpers/read-all.js';
 import { openStore } from '../../../core/store.js';
 import { Lease } from '../../../core/lease.js';
 import { scratch, waitFor } from '../../core/helpers/procs.js';
+import { LAST_MAIL, split } from '../../core/helpers/answers.js';
 import { T0, MINUTE } from '../../core/helpers/messages.js';
 import { KB_ID, OPS_ID, OWN_S, orcaStore, holdHome, announcedRows, messageState } from './helpers.js';
 import { intruderOn, watchLease, pausedSend, snapshot, logRecorder, assertOneLine } from '../copilot/waker-helpers.js';
@@ -103,7 +104,8 @@ const beforeCommit = (real, hook) =>
     },
   });
 
-const bodyOf = (args) => BODIES.find((b) => args.text.endsWith(b));
+// 2026-12-25: closing line of Heyfleet stands below the sender's text.
+const bodyOf = (args) => BODIES.find((b) => split(args.text, LAST_MAIL).text === b);
 const madeFor = (w, args) => w.made.find((m) => m.body === bodyOf(args));
 const claimedAnywhere = (store) => announcedRows(store).map((r) => r.message_id);
 const attemptsOf = (store, id) =>

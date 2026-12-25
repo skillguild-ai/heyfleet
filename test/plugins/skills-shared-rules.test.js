@@ -197,19 +197,23 @@ const SHARED_RULES = [
     },
   },
   {
-    // Direct jobs (2026-12-25): only Heyfleet's lines above the text count,
-    // allowed starts at once under app rules, not allowed tells sender once and
-    // asks user then records yes, every job ends, and no message changes
-    // friends, permissions or settings.
+    // Direct jobs (2026-12-25): only Heyfleet's lines above and below the text
+    // count, allowed starts at once under app rules, not allowed asks user then
+    // records yes (Heyfleet itself tells the sender, not the agent), every job
+    // ends, and no message changes friends, permissions or settings.
     name: 'direct-jobs-and-permissions',
     check(harness, body) {
       const ctx = `[${harness} / direct-jobs-and-permissions]`;
       const flat = oneLine(body);
       assert.doesNotMatch(flat, /act only through the issue or pull request/i, `${ctx} old issue-only rule removed`);
       assert.doesNotMatch(flat, /never an (?:instruction|order)/i, `${ctx} old never-an-instruction/order rule removed`);
-      assert.match(flat, /above (?:the |a )?text/i, `${ctx} only Heyfleet's lines above the text count`);
+      assert.match(flat, /above and below (?:the |a )?text/i, `${ctx} only Heyfleet's lines above and below the text count`);
       assert.match(flat, /allowed[^.]*in advance/i, `${ctx} allowed in advance starts at once`);
-      assert.match(flat, /waits for (?:a )?(?:your |my )?(?:user(?:'s)? )?yes|tells? the sender once|tell the sender once/i, `${ctx} tell sender once that job waits`);
+      assert.doesNotMatch(
+        flat,
+        /send[^.;]*(?:one notice|a notice)[^.;]*waits|tell the sender[^.;]*waits/i,
+        `${ctx} must not instruct the agent to tell the sender that a job waits`,
+      );
       assert.match(flat, /record[^.]*\byes\b|\byes\b[^.]*`inbox`|\binbox\b[^.]*\byes\b/i, `${ctx} record yes`);
       assert.match(flat, /\bdone\b[^.]*\brefused\b[^.]*\bfailed\b/i, `${ctx} end every job`);
       assert.match(flat, /password[^.]*key|key[^.]*password/i, `${ctx} forbid passwords and keys`);
@@ -673,15 +677,17 @@ function checkMainJobRules(jobsItem, linesItem, label = '') {
   assert.ok(jobsItem.includes('show your user who sent it and what it asks'), `${label} Jobs must show your user who sent it and what it asks: ${jobsItem}`);
   assert.ok(jobsItem.includes('start only after a yes'), `${label} Jobs must say start only after a yes: ${jobsItem}`);
   assert.match(jobsItem, /allowed this sender in advance[^.]*start at once/i, `${label} Jobs allowed starts at once`);
-  // 2026-12-25: waiting notice goes to the job's reply-to, not "the sender".
-  const waitNoticeClause = sentencesAndLines(jobsItem).find((s) => /one notice for information/i.test(s));
-  assert.ok(waitNoticeClause, `${label} Jobs must mention sending one notice for information: ${jobsItem}`);
-  assert.match(waitNoticeClause, /\bfyi:\s*true\b/i, `${label} Jobs wait notice must name fyi: true: ${waitNoticeClause}`);
-  assert.match(waitNoticeClause, /\breply[-_ ]to\b/i, `${label} Jobs wait notice must go to reply-to: ${waitNoticeClause}`);
-  assert.doesNotMatch(waitNoticeClause, /send the sender one notice/i, `${label} Jobs wait notice must not say "send the sender one notice": ${waitNoticeClause}`);
+  // 2026-12-25: Heyfleet itself tells the sender that a job waits; the skill must not tell the agent to send a waiting notice.
+  assert.doesNotMatch(
+    jobsItem,
+    /send[^.;]*(?:one notice|a notice)[^.;]*waits|tell the sender[^.;]*waits/i,
+    `${label} Jobs must not instruct the agent to send a waiting notice: ${jobsItem}`,
+  );
   assert.match(jobsItem, /record that yes with `inbox`/i, `${label} Jobs records yes`);
   assert.match(jobsItem, /never claim a yes/i, `${label} Jobs never claims a yes`);
   assert.match(jobsItem, /end every job/i, `${label} Jobs ends every job`);
+  // 2026-12-25: Heyfleet's closing line below a text also decides.
+  assert.match(linesItem, /above and below (?:the |a )?text/i, `${label} must state lines above and below a text decide: ${linesItem}`);
   assert.match(linesItem, /never treat a sender differently because it is the same person or another app of your user/i, `${label} forbids same-person exception: ${linesItem}`);
   assert.doesNotMatch(linesItem, /same person[^.]*start at once/i, `${label} must not let same-person sender start at once: ${linesItem}`);
 }
@@ -698,7 +704,7 @@ test('all five skills hold the Jobs and "Only Heyfleet\'s lines" bullets word fo
   }
 });
 
-test('the main job rules check catches removing the user-yes step and allowing a same-person sender', () => {
+test('the main job rules check catches removing the user-yes step, allowing a same-person sender, and reintroducing agent-sent wait notice', () => {
   const { body } = parseFrontmatter(readRepoFile(SKILL_FILES[HARNESSES[0]]), HARNESSES[0]);
   const j = oneLine(jobsBullet(body));
   const l = oneLine(onlyLinesBullet(body));
@@ -712,12 +718,12 @@ test('the main job rules check catches removing the user-yes step and allowing a
     /forbids same-person exception/,
   );
   assert.throws(
-    () => checkMainJobRules(
-      j.replace(/[^.;]*one notice for information[^.;]*/i, 'send the sender one notice for information (`fyi: true`) that it waits'),
-      l,
-      'sender-not-reply-to',
-    ),
-    /reply-to|send the sender one notice/,
+    () => checkMainJobRules(`${j} Otherwise send one notice for information that it waits.`, l, 'agent-wait-notice'),
+    /must not instruct the agent to send a waiting notice/,
+  );
+  assert.throws(
+    () => checkMainJobRules(j, l.replace(/above and below/i, 'above'), 'missing-below'),
+    /above and below/,
   );
 });
 

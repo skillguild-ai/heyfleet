@@ -9,15 +9,16 @@ process.env.TZ = 'UTC'; // the answer can have a local time
 
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
+import { allow } from '../../core/allow.js';
 import { cleanText } from '../../core/clean-text.js';
 import { removeFriend } from '../../core/friends.js';
 import { A, B, C, NOW, MINUTE, HOUR, DAY, HEX32, ADDRESS, REPLY_TO, hex } from './helpers/messages.js';
-import { befriendOn } from './helpers/peers.js';
+import { befriendOn, idText } from './helpers/peers.js';
 import {
   HALF_HOUR, KB_HOME, KB_REVIEW, QA_HOME, MAIN_HOME, world, readRequests, sentRows, NO_CLEAR_ANSWER, REFUSED_BY_GOOGLE,
 } from './helpers/read-report.js';
 import {
-  JOBS, LONG, OLD, NOTHING, arrives, cardSays, endRows, forbid, handOver, messageRow, noticeRows, readIt, received, recordOf, settled, tables,
+  ALLOWED_AT, JOBS, LONG, OLD, NOTHING, arrives, cardSays, endRows, forbid, handOver, messageRow, noticeRows, readIt, received, recordOf, settled, tables,
 } from './helpers/ends.js';
 
 const T = { timeout: 30_000 };
@@ -27,7 +28,8 @@ const ELSEWHERE = `${ADDRESS.get(C)}/ops/home`; // a reply_to in another app
 
 const end = (w, args, caller = { chat: KB_HOME }, tools = w.tools) => tools.send(args, caller);
 const jobRecord = (w, id) => recordOf(messageRow(w.store, id));
-const ended = (over = {}) => ({ ...NOTHING, state: 'read', read_at: NOW, start: 'waits', ended: 'done', ended_at: LATER, result: '', ...over });
+// 2026-12-25: received() allows B in advance at ALLOWED_AT so outcome 'done' succeeds without yes.
+const ended = (over = {}) => ({ ...NOTHING, state: 'read', read_at: NOW, start: 'advance', start_at: ALLOWED_AT, ended: 'done', ended_at: LATER, result: '', ...over });
 const nothingWasSent = (text) => assert.match(text, /\bnothing\b.*\bsent\b|\bnot sent\b/i, text);
 
 // The chat read the job at NOW; LATER it ends it.
@@ -48,7 +50,7 @@ test('Done: the record has the end at once, and one end for the sender of the jo
   assert.equal(typeof out.text, 'string');
   assert.deepEqual(jobRecord(w, id), ended({ result: 'see the pull request' }));
   assert.deepEqual(endRows(w.store).map(({ payload, status, created }) => ({ payload, status, created })), [{
-    payload: { to: hex(B.id), notice: id, outcome: 'done', start: 'waits', startAt: 0, result: 'see the pull request' },
+    payload: { to: hex(B.id), notice: id, outcome: 'done', start: 'advance', startAt: ALLOWED_AT, result: 'see the pull request' },
     status: 'pending',
     created: LATER,
   }]);
@@ -68,12 +70,12 @@ for (const outcome of ['done', 'refused', 'failed']) {
 }
 
 // `inbox` records a start when it gives a job: `advance` or `waits`, and `yes` once the user said yes
-// (2026-12-25). Here each one is written into the store.
-for (const [start, startAt] of [['advance', NOW - 3 * DAY], ['yes', NOW + 5 * MINUTE], ['waits', null]]) {
+// (2026-12-25: `done` requires `advance` or `yes`, while `refused`/`failed` carry `waits` / 0).
+for (const [start, startAt, outcome] of [['advance', NOW - 3 * DAY, 'done'], ['yes', NOW + 5 * MINUTE, 'done'], ['waits', null, 'refused']]) {
   test(`a start that is recorded as "${start}" stays, and goes with the end`, T, async (t) => {
     const { w, id } = await done(t);
     w.store.db.prepare('UPDATE messages SET start = ?, start_at = ? WHERE message_id = ?').run(start, startAt, id);
-    assert.equal((await end(w, { ends: id, outcome: 'done' })).status, 'ended');
+    assert.equal((await end(w, { ends: id, outcome })).status, 'ended');
     const [{ payload }] = endRows(w.store);
     assert.deepEqual([payload.start, payload.startAt], [start, startAt ?? 0]);
     const record = jobRecord(w, id);
@@ -314,6 +316,8 @@ for (const takes of [JOBS, LONG]) {
       assert.deepEqual(jobRecord(w, id), ended({ result: 'all done' }));
 
       if (!again) return;
+      // 2026-12-25: allow B again after re-add so outcome 'done' succeeds on the fresh job.
+      allow(w.store, { from: idText(B.id), name: '', now: NOW + 3 * MINUTE });
       w.time.now = LATER + MINUTE;
       const fresh = await arrives(w, { created: LATER });
       const next = await end(w, { ends: fresh, outcome: 'done' });

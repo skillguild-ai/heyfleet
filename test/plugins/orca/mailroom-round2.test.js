@@ -32,6 +32,7 @@ import { startOrcaMailroom } from '../../../plugins/orca/bin/mailroom.js';
 import { openStore } from '../../../core/store.js';
 import { idText } from '../../../core/friends.js';
 import { scratch, waitFor } from '../../core/helpers/procs.js';
+import { LAST_MAIL, split } from '../../core/helpers/answers.js';
 import { certs, MINUTE } from '../../core/helpers/messages.js';
 import { fakeGoogle } from '../../core/helpers/google.js';
 import {
@@ -68,7 +69,8 @@ test('in process: openTerminal gives no terminal id, the send says delivered: th
   await google.client('sender').publish('messages', [{ data: m.pulled.data, attributes: m.pulled.attributes }]);
   await waitFor(() => term.opened.length >= 1, { timeoutMs: 15_000, what: 'a terminal to be opened' });
   await waitFor(() => messageState(check, m.idHex) === 'read', { timeoutMs: 10_000, what: 'the notice to read as read' });
-  assert.ok(orcaBin.body().endsWith('tests pass'));
+  // 2026-12-25: closing line of Heyfleet stands below the sender's text.
+  assert.equal(split(orcaBin.body(), LAST_MAIL).text, 'tests pass');
   assert.equal(term.opened.length, 1);
   assert.deepEqual(term.closed, [], 'closeTerminal never called without an id');
 });
@@ -160,6 +162,7 @@ test('the mailroom child: the worker answers open with ok true and no terminalId
   s.onCleanup(() => check.close());
   await waitFor(() => messageState(check, made.id) === 'read', { timeoutMs: 10_000, what: `the notice to read as read (stderr: ${stderr.slice(0, 500)})` });
   const text = fake.body();
-  assert.ok(text?.startsWith(`[heyfleet notice — job ${made.id}, `) && text.endsWith('from the child test'), `the mail text: ${text}`);
+  // 2026-12-25: closing line of Heyfleet stands below the sender's text.
+  assert.ok(text?.startsWith(`[heyfleet notice — job ${made.id}, `) && split(text, LAST_MAIL).text === 'from the child test', `the mail text: ${text}`);
   assert.deepEqual(requests.filter((r) => r.op === 'close'), [], 'no close request: there is no terminal id');
 });
