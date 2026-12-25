@@ -27,7 +27,7 @@ import { scratch, waitFor } from '../../core/helpers/procs.js';
 import { certs, MINUTE } from '../../core/helpers/messages.js';
 import { fakeGoogle } from '../../core/helpers/google.js';
 import {
-  A, HOUR, notice, KB_ID, OPS_ID, HOME_S, FAST, TOKENS,
+  A, HOUR, notice, KQ_ID, OPS_ID, HOME_S, FAST, TOKENS,
   makeBotFolder, psOf, botHome, ownChat, fakeOrca, fakeOrcaBin, terminals, orcaStore, orcaDir, messageState,
 } from './helpers.js';
 
@@ -48,11 +48,11 @@ test('the mailroom with config.json fallback triage mails a notice for an unknow
     fs.writeFileSync(configFile, JSON.stringify(config, null, 2) + '\n');
   };
   writeConfig({ fallback: 'triage' });
-  const kb = makeBotFolder(home, 'kb', KB_ID);
+  const kq = makeBotFolder(home, 'kq', KQ_ID);
   const triage = makeBotFolder(home, 'triage', TRIAGE_ID);
   const ops = makeBotFolder(home, 'ops', OPS_ID);
   const fake = fakeOrca({
-    ps: psOf([botHome(kb.path, 'kb', [ownChat(HOME_S)]), botHome(triage.path, 'triage', [ownChat(TRIAGE_S)]), botHome(ops.path, 'ops', [ownChat(OPS_S)])]),
+    ps: psOf([botHome(kq.path, 'kq', [ownChat(HOME_S)]), botHome(triage.path, 'triage', [ownChat(TRIAGE_S)]), botHome(ops.path, 'ops', [ownChat(OPS_S)])]),
   });
   const orcaBin = fakeOrcaBin(path.join(s.dir, 'fake-orca'), { stdout: JSON.stringify({ ok: true, result: { messageId: 'orca-mail' } }) + '\n' });
   const term = terminals(t);
@@ -102,8 +102,8 @@ test('the mailroom with config.json fallback triage and no Orca bot triage: a no
   ctx.lease.release();
   const configFile = path.join(orcaDir(home), 'config.json');
   fs.writeFileSync(configFile, JSON.stringify({ ...JSON.parse(fs.readFileSync(configFile, 'utf8')), fallback: 'triage' }, null, 2) + '\n');
-  const kb = makeBotFolder(home, 'kb', KB_ID);
-  const fake = fakeOrca({ ps: psOf([botHome(kb.path, 'kb', [ownChat(HOME_S)])]) });
+  const kq = makeBotFolder(home, 'kq', KQ_ID);
+  const fake = fakeOrca({ ps: psOf([botHome(kq.path, 'kq', [ownChat(HOME_S)])]) });
   const orcaBin = fakeOrcaBin(path.join(s.dir, 'fake-orca'), { stdout: JSON.stringify({ ok: true, result: { messageId: 'orca-mail' } }) + '\n' });
   const term = terminals(t);
   const google = fakeGoogle({ emptyWaitMs: 20 });

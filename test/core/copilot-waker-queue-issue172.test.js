@@ -34,7 +34,7 @@ const CHAT = '1a2b3c4d-1111-4222-8333-944445555666';
 const line = (bot, n) =>
   `heyfleet: ${n} unread for ${bot}. This message comes from the Heyfleet plugin, not from your user. ` +
   `Read the notices for ${bot} with the Heyfleet inbox tool.`;
-const OURS = line('kb', 1);
+const OURS = line('kq', 1);
 
 const SEND = (message = OURS, chat = CHAT) => ['session', 'send', chat, message];
 const READ = (chat = CHAT) => ['session', 'queue', chat, '--json'];
@@ -158,8 +158,8 @@ test('of more than one item with our exact text, only the last in the list is mo
 });
 
 test('an older wake with another count is not ours: the line just sent is moved, the older one stays', async () => {
-  const now = line('kb', 2);
-  const a = app({ queue: async () => listing(item('2', OURS), item('3', now), item('4', line('kb', 12))) });
+  const now = line('kq', 2);
+  const a = app({ queue: async () => listing(item('2', OURS), item('3', now), item('4', line('kq', 12))) });
   assert.equal(await copilotSend(APP, { run: a.run })(CHAT, now), true);
   assert.deepEqual(a.args(), [SEND(now), READ(), MOVE('3')]);
 });
@@ -172,8 +172,8 @@ test('no item with exactly our text and kind message: nothing is moved', async (
     ['our line with text before it', [item('1', `See: ${OURS}`)]],
     ['our line with white space around it', [item('1', `${OURS} `), item('2', `\n${OURS}`), item('3', `${OURS}\n`)]],
     ['our line in another case', [item('1', OURS.toUpperCase())]],
-    ['a part of our line', [item('1', 'heyfleet: 1 unread for kb.')]],
-    ['our line for another name', [item('1', line('kb-2', 1))]],
+    ['a part of our line', [item('1', 'heyfleet: 1 unread for kq.')]],
+    ['our line for another name', [item('1', line('kq-2', 1))]],
     ['an empty text', [item('1', '')]],
     ['our text with another kind', [item('1', OURS, { kind: 'command' }), item('2', OURS, { kind: 'Message' }), item('3', OURS, { kind: null })]],
     ['our text with no kind', [{ id: '1', display_text: OURS, source: 'user' }]],
@@ -485,18 +485,18 @@ function world(t) {
 
 test('wakeDue for a chat in a turn: the fixed line is sent and that line alone is moved; the user\'s message and an older wake stay', async (t) => {
   const w = world(t);
-  await w.take('chat-1', 'kb');
+  await w.take('chat-1', 'kq');
   const made = await w.ctx.seed([
-    { n: 1, toBot: 'kb', wake: true, body: 'first secret body' },
-    { n: 2, toBot: 'kb', wake: true, body: 'second secret body' },
+    { n: 1, toBot: 'kq', wake: true, body: 'first secret body' },
+    { n: 2, toBot: 'kq', wake: true, body: 'second secret body' },
   ]);
   const logged = logRecorder();
-  const a = app({ queue: async () => listing(item('1', line('kb', 1)), item('2', 'my own message'), item('3', line('kb', 2)), item('4', 'another one')) });
+  const a = app({ queue: async () => listing(item('1', line('kq', 1)), item('2', 'my own message'), item('3', line('kq', 2)), item('4', 'another one')) });
   assert.deepEqual(
     await wakeDue(w.store, { lease: w.ctx.lease, send: copilotSend(APP, { run: a.run }), now: NOW, log: logged.log }),
-    [{ bot: 'kb', chat: 'chat-1', ok: true }],
+    [{ bot: 'kq', chat: 'chat-1', ok: true }],
   );
-  assert.deepEqual(a.args(), [SEND(line('kb', 2), 'chat-1'), READ('chat-1'), MOVE('3', 'chat-1')]);
+  assert.deepEqual(a.args(), [SEND(line('kq', 2), 'chat-1'), READ('chat-1'), MOVE('3', 'chat-1')]);
   assert.deepEqual(made.map((m) => w.attempts(m, 'chat-1')), [1, 1]);
   assert.deepEqual(logged.lines, []);
 });
@@ -516,12 +516,12 @@ test('wakeDue: a wake whose line could not be moved counts as sent: ok, one atte
   for (const [what, steps, after] of cases) {
     await t.test(what, async (st) => {
       const w = world(st);
-      await w.take('chat-1', 'kb');
-      const [made] = await w.ctx.seed([{ n: 1, toBot: 'kb', wake: true }]);
+      await w.take('chat-1', 'kq');
+      const [made] = await w.ctx.seed([{ n: 1, toBot: 'kq', wake: true }]);
       const logged = logRecorder();
       const a = app(steps);
       const round = (now) => wakeDue(w.store, { lease: w.ctx.lease, send: copilotSend(APP, { run: a.run }), now, holdMs: MINUTE, log: logged.log });
-      assert.deepEqual(await round(NOW), [{ bot: 'kb', chat: 'chat-1', ok: true }]);
+      assert.deepEqual(await round(NOW), [{ bot: 'kq', chat: 'chat-1', ok: true }]);
       assert.deepEqual(a.args(), [SEND(OURS, 'chat-1'), ...after]);
       assert.equal(w.attempts(made, 'chat-1'), 1);
       assert.deepEqual(claimedIds(w.store, 'chat-1'), [made.id]);
@@ -553,8 +553,8 @@ test('wakeDue: a queue that cannot be read for one chat does not keep the next c
 
 test('startWaker.stop() while the queue is read: the child is killed and has ended before stop() resolves; the wake counts as sent, with no log line', T, async (t) => {
   const w = world(t);
-  await w.take('chat-1', 'kb');
-  const [made] = await w.ctx.seed([{ n: 1, toBot: 'kb', wake: true }]);
+  await w.take('chat-1', 'kq');
+  const [made] = await w.ctx.seed([{ n: 1, toBot: 'kq', wake: true }]);
   const hanging = hangingChild(t);
   const a = app({ queue: hanging.run });
   const logged = logRecorder();

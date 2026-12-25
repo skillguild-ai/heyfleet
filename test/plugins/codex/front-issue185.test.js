@@ -786,14 +786,14 @@ const NOW = T0 + 5 * MINUTE; // when the line is queued
 const GIVEN = 30 * SECOND;
 const FRONT = { app: FINDER, askedAt: NOW }; // a yes of a stand-in opener
 
-// CHAT holds kb/home and OTHER kb/review since a day; one line waits in CHAT
+// CHAT holds kq/home and OTHER kq/review since a day; one line waits in CHAT
 // since NOW. The queue records its calls.
 async function waitingWorld(t, { both = false } = {}) {
   const s = scratch(t, 'front-');
   const ctx = codexStore(s, path.join(s.dir, 'home'));
   const { store, lease } = ctx;
   for (const [chat, name] of [[CHAT, 'home'], [OTHER, 'review']]) {
-    assert.equal(setChat(store, { chat, bot: 'kb', name, now: T0 - DAY }).status, 'set', `set-up: ${chat}`);
+    assert.equal(setChat(store, { chat, bot: 'kq', name, now: T0 - DAY }).status, 'set', `set-up: ${chat}`);
   }
   const q = queueRecorder(true);
   let n = 0;
@@ -801,7 +801,7 @@ async function waitingWorld(t, { both = false } = {}) {
     ctx, store, lease, q,
     notice: (toChat, now = NOW) => {
       n += 1;
-      return ctx.seed([{ n, toBot: 'kb', toChat, wake: true, expires: T0 + DAY }], { now });
+      return ctx.seed([{ n, toBot: 'kq', toChat, wake: true, expires: T0 + DAY }], { now });
     },
     queued: () => q.calls.map(([chat]) => chat),
   };

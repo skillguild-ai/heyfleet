@@ -17,7 +17,7 @@ Every kind (card, hello, accept, rotate, notice, read) SHALL be encoded exactly 
 
 #### Scenario: Reply-to and chat name in the notice
 
-- **WHEN** a notice is sent to `kb/review` with reply-to `owner/mac-mini/codex/qa/home`
+- **WHEN** a notice is sent to `kq/review` with reply-to `owner/mac-mini/codex/qa/home`
 - **THEN** its signed bytes SHALL carry the chat name `review` and that reply-to, and the receiver SHALL read both back
 
 #### Scenario: Malformed reply-to

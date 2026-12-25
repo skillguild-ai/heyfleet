@@ -1173,7 +1173,7 @@ describe('3. core/mailroom.js (startMailroom)', () => {
     const check = openStore(file);
     s.onCleanup(() => check.close());
     befriendOn(check, A, B);
-    setChat(check, { chat: 'chat-kb', bot: 'kb', now: NOW });
+    setChat(check, { chat: 'chat-kq', bot: 'kq', now: NOW });
 
     const m = notice({ n: 1, body: 'delivered before stop' });
     let inboxPulls = 0;
@@ -1198,7 +1198,7 @@ describe('3. core/mailroom.js (startMailroom)', () => {
 
     try {
       await waitFor(
-        () => listUnread(check, { chat: 'chat-kb', now: NOW }).length === 1 && g.acksFor(INBOX_A).length === 1,
+        () => listUnread(check, { chat: 'chat-kq', now: NOW }).length === 1 && g.acksFor(INBOX_A).length === 1,
         { timeoutMs: 3000, what: 'first message to be stored and acknowledged' },
       );
       await waitFor(
@@ -1219,7 +1219,7 @@ describe('3. core/mailroom.js (startMailroom)', () => {
         timeoutMs: 1000,
         what: 'subsequent held pulls aborted on server',
       });
-      const unread = listUnread(check, { chat: 'chat-kb', now: NOW });
+      const unread = listUnread(check, { chat: 'chat-kq', now: NOW });
       assert.equal(unread.length, 1, 'message remains stored');
       assert.equal(unread[0].body, 'delivered before stop');
       assert.equal(g.acksFor(INBOX_A).length, 1, 'message acknowledged');
@@ -1236,7 +1236,7 @@ describe('3. core/mailroom.js (startMailroom)', () => {
     const check = openStore(file);
     s.onCleanup(() => check.close());
     befriendOn(check, A, B);
-    setChat(check, { chat: 'chat-kb', bot: 'kb', now: NOW });
+    setChat(check, { chat: 'chat-kq', bot: 'kq', now: NOW });
 
     const m = notice({
       n: 1,
@@ -1290,7 +1290,7 @@ describe('3. core/mailroom.js (startMailroom)', () => {
       await waitFor(() => dirReq.abortedByClient, { timeoutMs: 1000, what: 'held directory pull aborted' });
 
       // Because the lease was released before commit, nothing is committed or acked (Google redelivers).
-      assert.equal(listUnread(check, { chat: 'chat-kb', now: NOW }).length, 0, 'not committed after lease release');
+      assert.equal(listUnread(check, { chat: 'chat-kq', now: NOW }).length, 0, 'not committed after lease release');
       assert.equal(g.acksFor(INBOX_A).length, 0, 'left unacknowledged for Google redelivery');
       assert.equal(g.pullsFor(INBOX_A).length, 1, 'no second inbox pull started');
     } finally {

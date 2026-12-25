@@ -267,7 +267,7 @@ function build(base, defaults, opts) {
 export const sessionStartInput = (opts = {}) => build({ source: 'new' }, { sessionId: CHAT_1 }, opts);
 
 export const preToolUseInput = (opts = {}) =>
-  build({}, { sessionId: CHAT_1, toolName: 'heyfleet-whoami', toolArgs: { name: 'kb' } }, opts);
+  build({}, { sessionId: CHAT_1, toolName: 'heyfleet-whoami', toolArgs: { name: 'kq' } }, opts);
 
 export const permissionInput = (opts = {}) => build({}, { sessionId: CHAT_1, toolName: 'heyfleet/whoami' }, opts);
 
@@ -336,7 +336,7 @@ export function copilotStore(s, home, { base = T0 } = {}) {
 
   // A notice from `from` to name `toBot` (chat name `toChat`, '' = none):
   // id mid(n), created base + n ms, expires base + HOUR unless given.
-  const make = ({ n, from = B, toBot = 'kb', toChat = '', wake = false, body = `notice ${n} body`, created = base + n, expires = base + HOUR }) => ({
+  const make = ({ n, from = B, toBot = 'kq', toChat = '', wake = false, body = `notice ${n} body`, created = base + n, expires = base + HOUR }) => ({
     id: hex(mid(n)),
     body,
     m: notice({ n, from, toBot, toChat, wake, body, created, expires }),

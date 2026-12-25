@@ -37,7 +37,7 @@ function setupCtx(t) {
     fs.rmSync(dir, { recursive: true, force: true });
   });
   assert.equal(lease.tryAcquire(), true, 'test lease acquired');
-  setChat(store, { chat: 'chat-kb', bot: 'kb', now: T0 });
+  setChat(store, { chat: 'chat-kq', bot: 'kq', now: T0 });
   return { dir, file, store, lease };
 }
 
@@ -284,10 +284,10 @@ test('contrast: notice keeps to === toBot (both direct and promoted) and card ke
   {
     const ctx = setupCtx(t);
     befriend(ctx.store, B);
-    const ok = notice({ n: 0x41, toBot: 'kb' });
+    const ok = notice({ n: 0x41, toBot: 'kq' });
     const bad = notice({ n: 0x42, toBot: 'reviewer', edSigner: C });
     await receiveBatch(ctx, [ok.pulled, bad.pulled]);
-    assert.equal(auditFor(ctx.store, ok.idHex).at(-1)?.to, 'kb');
+    assert.equal(auditFor(ctx.store, ok.idHex).at(-1)?.to, 'kq');
     assert.equal(auditFor(ctx.store, bad.idHex).at(-1)?.to, 'reviewer');
   }
 
@@ -295,13 +295,13 @@ test('contrast: notice keeps to === toBot (both direct and promoted) and card ke
   {
     const ctx = setupCtx(t);
     addOnly(ctx.store, B);
-    const n = notice({ n: 0x43, toBot: 'kb' });
+    const n = notice({ n: 0x43, toBot: 'kq' });
     const hello = makeMessage({ kind: 'hello', from: B, id: mid(0x44), ackId: 'ack-h' });
     await receiveBatch(ctx, [n.pulled, hello.pulled]);
-    assert.equal(auditFor(ctx.store, n.idHex).at(-1)?.to, 'kb', 'waiting notice to = toBot');
+    assert.equal(auditFor(ctx.store, n.idHex).at(-1)?.to, 'kq', 'waiting notice to = toBot');
     storeCardOf(ctx.store, B);
     await settleWaiting(ctx);
-    assert.equal(auditFor(ctx.store, n.idHex).at(-1)?.to, 'kb', 'promoted notice to = toBot');
+    assert.equal(auditFor(ctx.store, n.idHex).at(-1)?.to, 'kq', 'promoted notice to = toBot');
   }
 
   // Card via readDirectory keeps to === null

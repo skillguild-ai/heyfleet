@@ -141,20 +141,20 @@ for (const [name, variant] of OFF_ENVS) {
   test(`off (${name}): chatHook prints nothing (no ticket) and creates nothing under home`, T, async (t) => {
     const { chatHook } = await plugin();
     const ctx = await offHome(t);
-    const out = await untouched(ctx, () => chatHook({ env: envOf(ctx.home, variant), home: ctx.home, input: preToolInput('chat-1', 'whoami', { bot: 'kb' }) }));
+    const out = await untouched(ctx, () => chatHook({ env: envOf(ctx.home, variant), home: ctx.home, input: preToolInput('chat-1', 'whoami', { bot: 'kq' }) }));
     assert.equal(out, '');
   });
 }
 
 // ============================================================ off, with a chat that holds an identity
 
-// The chat holds kb/home, set with whoami through the hook while on.
-test('off: with a chat holding kb/home and a notice stored, no entry point hints, wakes, issues a ticket or claims', T, async (t) => {
+// The chat holds kq/home, set with whoami through the hook while on.
+test('off: with a chat holding kq/home and a notice stored, no entry point hints, wakes, issues a ticket or claims', T, async (t) => {
   const { promptHook, waiter, guardHook, chatIdentity, chatHook } = await plugin();
   const ctx = makeHome(t, { prefix: 'issue15-off-' });
   const db = holdStore(ctx);
   const srv = await startServer(ctx, { parentPid: PARENT, serverPid: SERVER });
-  await whoamiAs(ctx, srv, 'chat-1', 'kb');
+  await whoamiAs(ctx, srv, 'chat-1', 'kq');
   await db.put({ wake: true });
 
   for (const [name, variant] of OFF_ENVS) {
@@ -167,10 +167,10 @@ test('off: with a chat holding kb/home and a notice stored, no entry point hints
     assert.deepEqual(value, { code: 0, stderr: '' }, `${name}: waiter`);
     assert.ok(ms < 5000, `${name}: waiter at once (${ms} ms)`);
     assert.equal(await guardHook({ env, home: ctx.home, input: denyWorthy(ctx.home) }), '', `${name}: guardHook`);
-    assert.equal(await chatHook({ env, home: ctx.home, input: preToolInput('chat-2', 'whoami', { bot: 'kb' }) }), '', `${name}: chatHook`);
+    assert.equal(await chatHook({ env, home: ctx.home, input: preToolInput('chat-2', 'whoami', { bot: 'kq' }) }), '', `${name}: chatHook`);
   }
   assert.deepEqual(db.announced(), [], 'nothing claimed');
-  assert.deepEqual(await chatIdentity({ env: envOf(ctx.home, ON_ENV), home: ctx.home, input: promptInput('chat-1') }), { bot: 'kb', name: 'home' }, 'chat-1 still holds kb/home');
+  assert.deepEqual(await chatIdentity({ env: envOf(ctx.home, ON_ENV), home: ctx.home, input: promptInput('chat-1') }), { bot: 'kq', name: 'home' }, 'chat-1 still holds kq/home');
 });
 
 // ============================================================ the scripts/ entry points, in child processes
@@ -224,7 +224,7 @@ for (const [name, variant] of OFF_ENVS) {
   test(`off (${name}): scripts/chat.js prints nothing, exits 0, and creates nothing under home`, T, async (t) => {
     const ctx = await offHome(t);
     const r = await untouched(ctx, () =>
-      within(runBin(t, 'chat', { env: childEnv(ctx.home, variant), input: preToolInput('chat-1', 'whoami', { bot: 'kb' }, ctx.home) }).done, 5000, 'scripts/chat.js'),
+      within(runBin(t, 'chat', { env: childEnv(ctx.home, variant), input: preToolInput('chat-1', 'whoami', { bot: 'kq' }, ctx.home) }).done, 5000, 'scripts/chat.js'),
     );
     assert.deepEqual({ code: r.code, signal: r.signal, stdout: r.stdout }, { code: 0, signal: null, stdout: '' }, `stderr: ${r.stderr}`);
   });
@@ -247,7 +247,7 @@ test('off: no entry point creates .heyfleet in a home that has none', T, async (
   await within(waiter({ env, home: ctx.home, input: stopInput('chat-1'), parentPid: PARENT, selfPid: 82001, isAlive: () => true }), 3000, 'waiter');
   await guardHook({ env, home: ctx.home, input: denyWorthy(ctx.home) });
   await chatIdentity({ env, home: ctx.home, input: promptInput('chat-1') });
-  await chatHook({ env, home: ctx.home, input: preToolInput('chat-1', 'whoami', { bot: 'kb' }) });
+  await chatHook({ env, home: ctx.home, input: preToolInput('chat-1', 'whoami', { bot: 'kq' }) });
   assert.deepEqual(fs.readdirSync(ctx.home), [], 'home is still empty');
   assert.equal(fs.existsSync(storeFile(ctx.home)), false);
 });

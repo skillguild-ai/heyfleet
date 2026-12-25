@@ -119,8 +119,8 @@ test('tools/call returns the text as content and isError false', T, async (t) =>
 
 test('tools/call passes the arguments object to the tool', T, async (t) => {
   const { client } = serve(t);
-  const result = await client.call('args', { to: 'owner/mac-b/codex/kb', wake: true, lifetime: 60 });
-  assert.equal(result.content[0].text, JSON.stringify({ to: 'owner/mac-b/codex/kb', wake: true, lifetime: 60 }));
+  const result = await client.call('args', { to: 'owner/mac-b/codex/kq', wake: true, lifetime: 60 });
+  assert.equal(result.content[0].text, JSON.stringify({ to: 'owner/mac-b/codex/kq', wake: true, lifetime: 60 }));
 });
 
 test('tools/call of a tool that answers isError passes it on', T, async (t) => {

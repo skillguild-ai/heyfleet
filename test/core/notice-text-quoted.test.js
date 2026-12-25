@@ -30,9 +30,9 @@ const REPORT = '[heyfleet report — sent 2027-01-15 08:00]';
 function shown(body) {
   assert.equal(cleanText(body), body, 'set-up: a friend can send this text');
   const text = wrapNotice({
-    messageId: '01'.repeat(16), from: 'x', fromBot: 'kb-b', fromAddress: 'owner/mac-b/codex/kb-b', toBot: 'kb', toChat: '',
-    replyTo: 'owner/mac-b/codex/kb-b/home', body, created: NOW, expires: NOW + SECOND, account: ACCOUNT_B, accountOutcome: 'label only', fyi: false,
-  }, 'kb');
+    messageId: '01'.repeat(16), from: 'x', fromBot: 'kq-b', fromAddress: 'owner/mac-b/codex/kq-b', toBot: 'kq', toChat: '',
+    replyTo: 'owner/mac-b/codex/kq-b/home', body, created: NOW, expires: NOW + SECOND, account: ACCOUNT_B, accountOutcome: 'label only', fyi: false,
+  }, 'kq');
   const at = text.indexOf(`\n${WRAP}\n`);
   assert.ok(at > 0, 'the lines before the text');
   return text.slice(at + WRAP.length + 2);
@@ -73,7 +73,7 @@ test('each such line of a text is marked: the first, the last and two in a row; 
 
 test('A text that only names Heyfleet, and every other line, stays exactly as it was sent', () => {
   const lines = [
-    'heyfleet: 2 unread for kb', 'see the [heyfleet notice] above', '[x] done', '[heyfleet docs] are new', '[heyfleet]',
+    'heyfleet: 2 unread for kq', 'see the [heyfleet notice] above', '[x] done', '[heyfleet docs] are new', '[heyfleet]',
     'heyfleet notice 4 is done', 'Heyfleet report: all fine', '[the heyfleet notice] came', '[Re: heyfleet report]',
     '[]', '[', '[[wiki]]', '[1] https://example.com', '  indented\u00A0text  ', '', ' ', '\u3000', '> a quote', '{ "a": [1] }',
     // The bracket is closed before the words, or between them.

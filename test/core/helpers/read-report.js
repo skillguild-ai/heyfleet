@@ -37,8 +37,8 @@ import { ACCOUNT, befriendOn, rowsOfKind } from './peers.js';
 export const HALF_HOUR = 30 * MINUTE;
 
 // Chat ids as a harness gives them.
-export const KB_HOME = 'chat-kb-home';
-export const KB_REVIEW = 'chat-kb-review';
+export const KQ_HOME = 'chat-kq-home';
+export const KQ_REVIEW = 'chat-kq-review';
 export const QA_HOME = 'chat-qa-home';
 export const QA_REVIEW = 'chat-qa-review';
 export const MAIN_HOME = 'chat-main-home';
@@ -89,7 +89,7 @@ export function failOnQueuedRead(store) {
     BEGIN SELECT RAISE(ABORT, 'the test lets no read be queued'); END`);
 }
 
-export async function world(t, { friends = [B], reporting = friends, holds = [[KB_HOME, 'kb']], start = NOW } = {}) {
+export async function world(t, { friends = [B], reporting = friends, holds = [[KQ_HOME, 'kq']], start = NOW } = {}) {
   const ctx = setup(t, { prefix: 'read-report-' });
   const { store, lease } = ctx;
   const time = { now: start };
@@ -141,14 +141,14 @@ export async function world(t, { friends = [B], reporting = friends, holds = [[K
   w.toolsWith = make;
   w.tools = make();
 
-  // A notice to B's chat kb-b, from the chat that holds kb/home unless given.
-  w.send = async (over = {}, { chat = KB_HOME, status = 'published', tools = w.tools } = {}) => {
-    const out = await tools.send({ to: `${ADDRESS.get(B)}/kb-b`, body: 'please look at PR #4', ...over }, { chat });
+  // A notice to B's chat kq-b, from the chat that holds kq/home unless given.
+  w.send = async (over = {}, { chat = KQ_HOME, status = 'published', tools = w.tools } = {}) => {
+    const out = await tools.send({ to: `${ADDRESS.get(B)}/kq-b`, body: 'please look at PR #4', ...over }, { chat });
     assert.deepEqual(w.errors, [], 'the outbox drain had no error');
     assert.equal(out.status, status, out.text);
     return out;
   };
-  w.inbox = (chat = KB_HOME) => w.tools.inbox({}, { chat });
+  w.inbox = (chat = KQ_HOME) => w.tools.inbox({}, { chat });
   w.reports = () => reportRows(store);
 
   w.receive = async (messages, { now = time.now } = {}) => {

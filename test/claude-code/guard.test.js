@@ -112,7 +112,7 @@ test('guard: calls that do not touch ~/.heyfleet are allowed (nothing printed)',
     ['Bash', { command: 'ls ~/.heyfleet-spike/claude' }],
     ['Bash', { command: 'echo hello && git status' }],
     ['WebFetch', { url: 'https://example.com', prompt: 'x' }],
-    ['mcp__plugin_heyfleet_heyfleet__inbox', { bot: 'kb' }],
+    ['mcp__plugin_heyfleet_heyfleet__inbox', { bot: 'kq' }],
   ];
   for (const [tool, input] of allowed) {
     assert.equal(await guard(tool, input), '', `${tool} ${JSON.stringify(input)}`);

@@ -137,7 +137,7 @@ describe('a Google login that ran out, the mailrooms of the Orca plugin', { conc
     out = false;
     // The next pull is up to 16 s away; a notice goes out at once, and it has a token.
     const tools = createTools({ store: w.store, identity: A, address: 'owner/mac-a/orca', account: ACCOUNT_A });
-    const sent = await tools.send({ from: 'kb', reply_to: 'owner/mac-a/orca/kb', to: 'owner/mac-b/codex/kb', body: 'hello' });
+    const sent = await tools.send({ from: 'kq', reply_to: 'owner/mac-a/orca/kq', to: 'owner/mac-b/codex/kq', body: 'hello' });
     assert.equal(sent.status, 'published', sent.text);
     await waitFor(() => requests.length > 2, { timeoutMs: LONG, what: 'the request about the login that works' });
     await sleep(200);

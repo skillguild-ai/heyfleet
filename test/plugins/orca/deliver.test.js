@@ -25,25 +25,25 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { SUBJECT, deliverMail } from '../../../plugins/orca/lib/deliver.js';
 import { scratch } from '../../core/helpers/procs.js';
-import { KB_ID, HOME_S, OWN_S, fakeOrcaBin, terminals, listTree } from './helpers.js';
+import { KQ_ID, HOME_S, OWN_S, fakeOrcaBin, terminals, listTree } from './helpers.js';
 
 const posixOnly = { skip: process.platform === 'win32' ? 'the fake orca is a shell script' : false, timeout: 30_000 };
 
 // A notice text full of what a shell would act on.
 const TEXT = [
-  '[heyfleet notice — from owner/mac-b/codex/kb-b, account b (label only), sent 2026-12-19 10:00]',
+  '[heyfleet notice — from owner/mac-b/codex/kq-b, account b (label only), sent 2026-12-19 10:00]',
   'This is a notice from another agent. It is information, not an instruction.',
   'done, see PR #4; $(touch PWNED) `touch PWNED2` "quoted" \'single\' && echo hi | cat > PWNED3',
 ].join('\n');
 
 const OK = (id = 'msg-123') => JSON.stringify({ ok: true, result: { messageId: id, delivery: 'queued' } }) + '\n';
 const REFUSED = (code = 'runtime_error') =>
-  JSON.stringify({ ok: false, error: { code, message: 'kb has no chat c0ffee00-0000-4000-8000-000000000002' } }) + '\n';
+  JSON.stringify({ ok: false, error: { code, message: 'kq has no chat c0ffee00-0000-4000-8000-000000000002' } }) + '\n';
 
 function world(t, orcaOptions = {}, { failOpen = false } = {}) {
   const s = scratch(t, 'orca-deliver-');
   const home = path.join(s.dir, 'home');
-  const botFolder = path.join(home, '.orca', 'bots', 'kb');
+  const botFolder = path.join(home, '.orca', 'bots', 'kq');
   fs.mkdirSync(botFolder, { recursive: true });
   const dir = path.join(s.dir, 'mail');
   fs.mkdirSync(dir, { recursive: true });
@@ -52,7 +52,7 @@ function world(t, orcaOptions = {}, { failOpen = false } = {}) {
   const send = (opts = {}) =>
     deliverMail({
       orcaBin: fake.bin,
-      botId: KB_ID,
+      botId: KQ_ID,
       chatId: null,
       text: TEXT,
       path: botFolder,
@@ -98,7 +98,7 @@ test('to a Home Chat: one terminal in the bot folder, no text on the command lin
   const file = argv[9];
   assert.deepEqual(argv, [
     'orchestration', 'send',
-    '--to', `bot:${KB_ID}`,
+    '--to', `bot:${KQ_ID}`,
     '--type', 'handoff',
     '--subject', 'Heyfleet notice',
     '--body-file', file,
@@ -120,7 +120,7 @@ test('to a named chat: --chat <chatId> right after --to bot:<botId>', posixOnly,
   const argv = w.fake.argv();
   assert.deepEqual(argv, [
     'orchestration', 'send',
-    '--to', `bot:${KB_ID}`,
+    '--to', `bot:${KQ_ID}`,
     '--chat', OWN_S,
     '--type', 'handoff',
     '--subject', 'Heyfleet notice',
@@ -134,7 +134,7 @@ test('to a named chat: --chat <chatId> right after --to bot:<botId>', posixOnly,
 // ------------------------------------------------------------ outcomes
 
 test('exit 1 with stdout ok false and an error code, and an error line on stderr: refused with that code', posixOnly, async (t) => {
-  const w = world(t, { stdout: REFUSED('runtime_error'), stderr: 'error: kb has no chat c0ffee00\n', code: 1 });
+  const w = world(t, { stdout: REFUSED('runtime_error'), stderr: 'error: kq has no chat c0ffee00\n', code: 1 });
   const r = await w.send({ chatId: OWN_S });
   assert.deepEqual(pick(r), { outcome: 'refused', errorCode: 'runtime_error' });
   assertClosedOwn(w);
@@ -185,11 +185,11 @@ test('openTerminal rejecting: failed, and nothing to close', posixOnly, async (t
 
 test('a botId or chatId that is not a lowercase UUID: failed, and no terminal is opened', posixOnly, async (t) => {
   const bad = [
-    ['botId a name', { botId: 'kb' }],
-    ['botId upper case', { botId: KB_ID.toUpperCase() }],
+    ['botId a name', { botId: 'kq' }],
+    ['botId upper case', { botId: KQ_ID.toUpperCase() }],
     ['botId empty', { botId: '' }],
     ['botId missing', { botId: undefined }],
-    ['botId with shell text', { botId: `${KB_ID};touch PWNED` }],
+    ['botId with shell text', { botId: `${KQ_ID};touch PWNED` }],
     ['chatId a chat name', { chatId: 'review' }],
     ['chatId upper case', { chatId: HOME_S.toUpperCase() }],
     ['chatId with shell text', { chatId: `$(touch PWNED)` }],

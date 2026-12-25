@@ -69,7 +69,7 @@ import { befriendOn, notices as noticeRows } from './helpers/peers.js';
 import { sink } from './helpers/setup-fakes.js';
 import { APP_LS } from '../plugins/antigravity/helpers.js';
 import {
-  KB_ID,
+  KQ_ID,
   HELPER_ID,
   HOME_S,
   OWN_S,
@@ -91,7 +91,7 @@ const PROJECT = 'heyfleet-test';
 const OTHER_ACCOUNT = 'other@example.com';
 const ROBOT_B = 'mac-b-msg@my-gcp-project.iam.gserviceaccount.com';
 const RAW_SECRET_MARKER = 'RAW-HARNESS-SECRET-7777';
-const B_KB = 'owner/mac-b/codex/kb';
+const B_KQ = 'owner/mac-b/codex/kq';
 const FAST = { takeoverMs: 300, renewMs: 50, acquireEveryMs: 30, pollMs: 20, retryMs: 80, minEmptyGapMs: 10 };
 // How long after its start a case's pre-seeded card becomes due. A slow runner
 // must start the mailroom and change config.json within this time (on
@@ -297,12 +297,12 @@ describe('changed config.json: startToolServer (Claude Code, Codex, Copilot)', (
         befriendOn(checkStore, me.identity, B);
 
         // Baseline: C1 sets identity and performs a send before change (so retry has a real messageId).
-        const whoInit = await client.call('whoami', { name: 'kb', chat_ticket: issueTicket(checkStore, { chat: 'chat-1' }) });
+        const whoInit = await client.call('whoami', { name: 'kq', chat_ticket: issueTicket(checkStore, { chat: 'chat-1' }) });
         assert.notEqual(whoInit.isError, true, textOf(whoInit));
-        assert.ok(textOf(whoInit).includes(`${me.address}/kb/home`));
+        assert.ok(textOf(whoInit).includes(`${me.address}/kq/home`));
 
         const sendInit = await client.call('send', {
-          to: B_KB,
+          to: B_KQ,
           body: 'before address change',
           chat_ticket: issueTicket(checkStore, { chat: 'chat-1' }),
         });
@@ -371,7 +371,7 @@ describe('changed config.json: startToolServer (Claude Code, Codex, Copilot)', (
 
         // send (identified chat, temp chat with from+reply_to, retry)
         const s1 = await client.call('send', {
-          to: B_KB,
+          to: B_KQ,
           body: 'blocked identified',
           chat_ticket: issueTicket(checkStore, { chat: 'chat-1' }),
         });
@@ -379,9 +379,9 @@ describe('changed config.json: startToolServer (Claude Code, Codex, Copilot)', (
         assertRestartText(textOf(s1), { what: `${label} send(identified)`, app: 'Codex', causePattern, oldAddress: me.address });
 
         const s2 = await client.call('send', {
-          from: 'kb',
-          reply_to: `${me.address}/kb/home`,
-          to: B_KB,
+          from: 'kq',
+          reply_to: `${me.address}/kq/home`,
+          to: B_KQ,
           body: 'blocked temp',
         });
         assert.equal(s2.isError, true, textOf(s2));
@@ -447,7 +447,7 @@ describe('changed config.json: startToolServer (Claude Code, Codex, Copilot)', (
         const checkStore = openStore(path.join(me.dir, 'store.db'));
         s.onCleanup(() => checkStore.close());
         befriendOn(checkStore, me.identity, B);
-        await client.call('whoami', { name: 'kb', chat_ticket: issueTicket(checkStore, { chat: 'c1' }) });
+        await client.call('whoami', { name: 'kq', chat_ticket: issueTicket(checkStore, { chat: 'c1' }) });
 
         mutate(me.dir);
 
@@ -462,7 +462,7 @@ describe('changed config.json: startToolServer (Claude Code, Codex, Copilot)', (
         assert.equal(chatIdentity(checkStore, 'c2'), null);
 
         const sent = await client.call('send', {
-          to: B_KB,
+          to: B_KQ,
           body: 'blocked',
           chat_ticket: issueTicket(checkStore, { chat: 'c1' }),
         });
@@ -515,12 +515,12 @@ describe('changed config.json: startToolServer (Claude Code, Codex, Copilot)', (
     assert.equal(server.mailroom.state, 'active');
     assert.deepEqual(errors, []);
 
-    const w = await client.call('whoami', { name: 'kb', chat_ticket: issueTicket(checkStore, { chat: 'c1' }) });
+    const w = await client.call('whoami', { name: 'kq', chat_ticket: issueTicket(checkStore, { chat: 'c1' }) });
     assert.notEqual(w.isError, true, textOf(w));
-    assert.ok(textOf(w).includes(`${me.address}/kb/home`));
+    assert.ok(textOf(w).includes(`${me.address}/kq/home`));
 
     const sent = await client.call('send', {
-      to: B_KB,
+      to: B_KQ,
       body: 'still works after case/space rewrite',
       chat_ticket: issueTicket(checkStore, { chat: 'c1' }),
     });
@@ -891,10 +891,10 @@ describe('changed config.json: Antigravity mailroom sidecar and tool server', ()
         });
 
         await client.initialize();
-        const initWho = await client.call('whoami', { name: 'kb', chat_ticket: issueTicket(store, { chat: 'conv-1' }) });
+        const initWho = await client.call('whoami', { name: 'kq', chat_ticket: issueTicket(store, { chat: 'conv-1' }) });
         assert.notEqual(initWho.isError, true, textOf(initWho));
         const initSend = await client.call('send', {
-          to: B_KB,
+          to: B_KQ,
           body: 'before change',
           chat_ticket: issueTicket(store, { chat: 'conv-1' }),
         });
@@ -919,7 +919,7 @@ describe('changed config.json: Antigravity mailroom sidecar and tool server', ()
 
         // send: identified, temp, retry — must NOT enqueue and must NOT transient-drain to Pub/Sub
         const s1 = await client.call('send', {
-          to: B_KB,
+          to: B_KQ,
           body: 'blocked identified',
           chat_ticket: issueTicket(store, { chat: 'conv-1' }),
         });
@@ -929,9 +929,9 @@ describe('changed config.json: Antigravity mailroom sidecar and tool server', ()
         if (causePattern) assertRestartText(textOf(s1), { what: `agy ${label} send(identified)`, app: 'Antigravity', causePattern, oldAddress: me.address });
 
         const s2 = await client.call('send', {
-          from: 'kb',
-          reply_to: `${me.address}/kb/home`,
-          to: B_KB,
+          from: 'kq',
+          reply_to: `${me.address}/kq/home`,
+          to: B_KQ,
           body: 'blocked temp',
         });
         assert.equal(s2.isError, true, textOf(s2));
@@ -1003,10 +1003,10 @@ describe('changed config.json: Antigravity mailroom sidecar and tool server', ()
     assert.equal(sc.mailroom.state, 'active');
     assert.deepEqual(errors, []);
 
-    const w = await client.call('whoami', { name: 'kb', chat_ticket: issueTicket(store, { chat: 'conv-ok' }) });
+    const w = await client.call('whoami', { name: 'kq', chat_ticket: issueTicket(store, { chat: 'conv-ok' }) });
     assert.notEqual(w.isError, true, textOf(w));
     const sent = await client.call('send', {
-      to: B_KB,
+      to: B_KQ,
       body: 'agy harmless config works',
       chat_ticket: issueTicket(store, { chat: 'conv-ok' }),
     });
@@ -1168,19 +1168,19 @@ describe('changed config.json: Orca mailroom and tool server', () => {
     const home = path.join(s.dir, 'home');
     const base = Date.now() - MINUTE;
     const ctx = orcaStore(s, home, { base, identity: true });
-    const kb = makeBotFolder(home, 'kb', KB_ID);
+    const kq = makeBotFolder(home, 'kq', KQ_ID);
     const helper = makeBotFolder(home, 'helper', HELPER_ID);
-    holdHome(ctx.store, 'kb');
+    holdHome(ctx.store, 'kq');
     holdHome(ctx.store, 'helper');
     ctx.lease.release();
-    const kbChats = chatsOf('kb', [{ id: HOME_S, home: true }, { id: OWN_S, home: false }]);
+    const kqChats = chatsOf('kq', [{ id: HOME_S, home: true }, { id: OWN_S, home: false }]);
     const helperChats = chatsOf('helper', [{ id: HELPER_S, home: true }]);
     const fake = fakeOrca({
       ps: psOf([
-        botHome(kb.path, 'kb', [ownChat(HOME_S), ownChat(OWN_S), workerChat(WORKER_S)]),
+        botHome(kq.path, 'kq', [ownChat(HOME_S), ownChat(OWN_S), workerChat(WORKER_S)]),
         botHome(helper.path, 'helper', [ownChat(HELPER_S)]),
       ]),
-      chats: { [KB_ID]: kbChats, kb: kbChats, [HELPER_ID]: helperChats, helper: helperChats },
+      chats: { [KQ_ID]: kqChats, kq: kqChats, [HELPER_ID]: helperChats, helper: helperChats },
     });
     const dir = path.join(home, '.heyfleet', 'orca');
     const serve = async (sessionId, { submitTimeoutMs = 200 } = {}) => {
@@ -1223,9 +1223,9 @@ describe('changed config.json: Orca mailroom and tool server', () => {
         // Baseline: Home Chat whoami works and enqueues one send before config changes so retry has a real messageId.
         const initWho = await homeChat.call('whoami', {});
         assert.notEqual(initWho.isError, true, textOf(initWho));
-        assert.ok(textOf(initWho).includes(`${w.address}/kb/home`));
+        assert.ok(textOf(initWho).includes(`${w.address}/kq/home`));
 
-        const initSend = await homeChat.call('send', { to: B_KB, body: 'before change' });
+        const initSend = await homeChat.call('send', { to: B_KQ, body: 'before change' });
         assert.notEqual(initSend.isError, true, textOf(initSend));
         const initMsgId = noticeRows(w.store).at(-1).payload.messageId;
         const rowsBefore = noticeRows(w.store).length;
@@ -1240,7 +1240,7 @@ describe('changed config.json: Orca mailroom and tool server', () => {
         if (causePattern) assertRestartText(textOf(w1), { what: `orca ${label} whoami(home)`, app: 'Orca', causePattern, oldAddress: w.address });
 
         // 2) Own chat whoami with bot+chat -> refused and sets no identity
-        const w2 = await own.call('whoami', { bot: 'kb', chat: 'review' });
+        const w2 = await own.call('whoami', { bot: 'kq', chat: 'review' });
         assert.equal(w2.isError, true, textOf(w2));
         assert.equal(chatIdentity(w.store, OWN_S), null, 'must not set own chat identity');
         assert.ok(!textOf(w2).includes(w.address), textOf(w2));
@@ -1248,7 +1248,7 @@ describe('changed config.json: Orca mailroom and tool server', () => {
         if (causePattern) assertRestartText(textOf(w2), { what: `orca ${label} whoami(own)`, app: 'Orca', causePattern, oldAddress: w.address });
 
         // 3) Home Chat send (no reply_to)
-        const s1 = await homeChat.call('send', { to: B_KB, body: 'blocked home' });
+        const s1 = await homeChat.call('send', { to: B_KQ, body: 'blocked home' });
         assert.equal(s1.isError, true, textOf(s1));
         assert.ok(!textOf(s1).includes(w.address), textOf(s1));
         assert.ok(!textOf(s1).includes(RAW_SECRET_MARKER), textOf(s1));
@@ -1256,9 +1256,9 @@ describe('changed config.json: Orca mailroom and tool server', () => {
 
         // 4) Worker chat send (temporary chat with from + reply_to)
         const s2 = await worker.call('send', {
-          from: 'kb',
-          reply_to: `${w.address}/kb/home`,
-          to: B_KB,
+          from: 'kq',
+          reply_to: `${w.address}/kq/home`,
+          to: B_KQ,
           body: 'blocked worker',
         });
         assert.equal(s2.isError, true, textOf(s2));
@@ -1308,9 +1308,9 @@ describe('changed config.json: Orca mailroom and tool server', () => {
 
     const who = await homeChat.call('whoami', {});
     assert.notEqual(who.isError, true, textOf(who));
-    assert.ok(textOf(who).includes(`${w.address}/kb/home`));
+    assert.ok(textOf(who).includes(`${w.address}/kq/home`));
 
-    const sent = await homeChat.call('send', { to: B_KB, body: 'orca harmless config works' });
+    const sent = await homeChat.call('send', { to: B_KQ, body: 'orca harmless config works' });
     assert.notEqual(sent.isError, true, textOf(sent));
     assert.ok(textOf(sent).startsWith('published'), textOf(sent));
   });

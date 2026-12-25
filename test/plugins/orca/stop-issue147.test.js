@@ -48,7 +48,7 @@ import { scratch, sleep, waitFor } from '../../core/helpers/procs.js';
 import { certs, T0, MINUTE } from '../../core/helpers/messages.js';
 import { fakeGoogle } from '../../core/helpers/google.js';
 import {
-  A, KB_ID, OPS_ID, OWN_S, HOME_S, FAST, TOKENS, pluginDir,
+  A, KQ_ID, OPS_ID, OWN_S, HOME_S, FAST, TOKENS, pluginDir,
   makeBotFolder, psOf, botHome, ownChat, fakeOrcaBin, terminals, orcaStore, orcaDir, holdHome,
   announcedRows, messageState, leaseHolder, listTree, within, ORCA_COMMAND,
 } from './helpers.js';
@@ -111,13 +111,13 @@ function follow(promise) {
 function deliverWorld(t, orcaOptions = { stdout: OK }) {
   const term = terminals(t); // before scratch: the shells end before their folder goes
   const s = scratch(t, 'issue147-deliver-');
-  const botFolder = path.join(s.dir, 'home', '.orca', 'bots', 'kb');
+  const botFolder = path.join(s.dir, 'home', '.orca', 'bots', 'kq');
   fs.mkdirSync(botFolder, { recursive: true });
   const dir = path.join(s.dir, 'mail');
   const fake = fakeOrcaBin(path.join(s.dir, 'fake-orca'), orcaOptions);
   const mail = (options) =>
     deliverMail({
-      orcaBin: fake.bin, botId: KB_ID, chatId: null, text: TEXT, path: botFolder, dir,
+      orcaBin: fake.bin, botId: KQ_ID, chatId: null, text: TEXT, path: botFolder, dir,
       openTerminal: term.openTerminal, closeTerminal: term.closeTerminal, timeoutMs: LIMIT, pollMs: 10, ...options,
     });
   return { s, dir, fake, term, mail };
@@ -400,33 +400,33 @@ test('a lookup with a signal that is not aborted, or with none, resolves with th
 // ------------------------------------------------------------ wakeDue
 
 const NOTICES = [
-  { n: 1, toBot: 'kb', wake: true, body: 'kb first secret' },
-  { n: 2, toBot: 'kb', wake: true, body: 'kb second secret' },
+  { n: 1, toBot: 'kq', wake: true, body: 'kq first secret' },
+  { n: 2, toBot: 'kq', wake: true, body: 'kq second secret' },
   { n: 3, toBot: 'ops', wake: true, body: 'ops first secret' },
 ];
 const BODIES = NOTICES.map((x) => x.body);
 const bot = (name, id) => ({ name, id, path: `/Users/someone/.orca/bots/${name}` });
-const BOTS = new Map([['kb', bot('kb', KB_ID)], ['ops', bot('ops', OPS_ID)]]);
+const BOTS = new Map([['kq', bot('kq', KQ_ID)], ['ops', bot('ops', OPS_ID)]]);
 
-// Two notices for kb's Home Chat, which comes first, and one for ops's.
+// Two notices for kq's Home Chat, which comes first, and one for ops's.
 async function wakeWorld(t, { base = T0 } = {}) {
   const s = scratch(t, 'issue147-wake-');
   const ctx = orcaStore(s, path.join(s.dir, 'home'), { base });
-  holdHome(ctx.store, 'kb');
+  holdHome(ctx.store, 'kq');
   holdHome(ctx.store, 'ops');
   const made = await ctx.seed(NOTICES, { now: base + 1000 });
   return { ...ctx, made };
 }
-const attempts = (store, id, chat = 'orca-home:kb') => attemptCount(store, { messageId: id, chat, channel: 'orca-mail' });
+const attempts = (store, id, chat = 'orca-home:kq') => attemptCount(store, { messageId: id, chat, channel: 'orca-mail' });
 
 // The first notice's send was ended: its claim and attempt stay, and nothing
 // else in the store was touched.
 function assertOnlyFirstClaimed(store, made) {
   const [first, ...rest] = made;
-  assert.deepEqual(announcedRows(store), [{ message_id: first.id, chat_id: 'orca-home:kb' }], 'its claim stays, and no other was made');
+  assert.deepEqual(announcedRows(store), [{ message_id: first.id, chat_id: 'orca-home:kq' }], 'its claim stays, and no other was made');
   assert.equal(attempts(store, first.id), 1, 'its one attempt stays');
   for (const m of made) assert.equal(messageState(store, m.id), 'unread', `${m.body} stays unread`);
-  for (const m of rest) for (const chat of ['orca-home:kb', 'orca-home:ops']) assert.equal(attempts(store, m.id, chat), 0, `${m.body} was not tried`);
+  for (const m of rest) for (const chat of ['orca-home:kq', 'orca-home:ops']) assert.equal(attempts(store, m.id, chat), 0, `${m.body} was not tried`);
 }
 
 // The real lease, with a count of its commits (write transactions).
@@ -481,7 +481,7 @@ for (const [name, answer, check] of [
     };
     const result = await wakeDue(w.store, { lease: w.lease, bots: BOTS, deliver, now: T0 + 5 * MINUTE, log: logged.log, signal: controller.signal });
     assert.equal(calls.length, 1, 'one send');
-    assert.deepEqual(result, [{ bot: 'kb', chat: 'orca-home:kb', messageId: w.made[0].id, outcome: name }]);
+    assert.deepEqual(result, [{ bot: 'kq', chat: 'orca-home:kq', messageId: w.made[0].id, outcome: name }]);
     check(w, logged);
     for (const m of w.made.slice(1)) {
       assert.equal(messageState(w.store, m.id), 'unread', `${m.body} stays unread`);
@@ -618,10 +618,10 @@ for (const stop of [true, false]) {
     await waitFor(() => asked.length === 1, { what: 'getBots to be called' });
     const before = snapshot(w.store);
     // A home to add (new), a home to take (ops) and a named chat to take (old).
-    const list = new Map([['kb', bot('kb', KB_ID)], ['new', bot('new', OPS_ID)]]);
+    const list = new Map([['kq', bot('kq', KQ_ID)], ['new', bot('new', OPS_ID)]]);
     if (!stop) {
       gate.resolve(list);
-      await waitFor(() => chatIds(w.store).join() === 'orca-home:kb,orca-home:new', { what: 'the rows to follow the list' });
+      await waitFor(() => chatIds(w.store).join() === 'orca-home:kq,orca-home:new', { what: 'the rows to follow the list' });
       return;
     }
     const { promise } = stopping(waker);
@@ -676,20 +676,20 @@ test('startWaker.stop() never rejects: also when the round fails and onError thr
 
 // ------------------------------------------------------------ the mailroom, in this process
 
-// startOrcaMailroom over a store in which two notices for kb wait.
+// startOrcaMailroom over a store in which two notices for kq wait.
 async function mailroom(t, { sleepSeconds = 0, orca, openTerminal, closeTerminal } = {}) {
   const term = terminals(t);
   const s = scratch(t, 'issue147-stop-');
   const home = path.join(s.dir, 'home');
   const base = Date.now() - MINUTE;
   const ctx = orcaStore(s, home, { base, identity: true });
-  const kb = makeBotFolder(home, 'kb', KB_ID);
+  const kq = makeBotFolder(home, 'kq', KQ_ID);
   const made = await ctx.seed(NOTICES.slice(0, 2), { now: base + 1000 });
   ctx.lease.release();
   const check = openStore(ctx.file);
   s.onCleanup(() => check.close());
   const fake = fakeOrcaBin(path.join(s.dir, 'fake-orca'), { stdout: OK, sleepSeconds });
-  const ps = psOf([botHome(kb.path, 'kb', [ownChat(HOME_S), ownChat(OWN_S)])]);
+  const ps = psOf([botHome(kq.path, 'kq', [ownChat(HOME_S), ownChat(OWN_S)])]);
   const google = fakeGoogle({ emptyWaitMs: 20 });
   google.addSubscription(`inbox-${idText(A.id)}`);
   google.addSubscription(`dir-${idText(A.id)}`);
@@ -800,7 +800,7 @@ test('stop() of the mailroom while Orca\'s list is being read ends that lookup b
 
 // ------------------------------------------------------------ the mailroom as a child process
 
-// A home with kb, two waiting notices, and on PATH a fake orca (its send says
+// A home with kq, two waiting notices, and on PATH a fake orca (its send says
 // that it runs and then waits, at least a minute or until finishSend(), after
 // which it says delivered) and a gcloud that fails.
 async function childWorld(t) {
@@ -809,14 +809,14 @@ async function childWorld(t) {
   const home = path.join(s.dir, 'home');
   const base = Date.now() - MINUTE;
   const ctx = orcaStore(s, home, { base, identity: true });
-  const kb = makeBotFolder(home, 'kb', KB_ID);
+  const kq = makeBotFolder(home, 'kq', KQ_ID);
   const made = await ctx.seed(NOTICES.slice(0, 2), { now: Date.now() });
   ctx.lease.release();
   const check = openStore(ctx.file);
   s.onCleanup(() => check.close());
   const bin = path.join(s.dir, 'bin');
   fs.mkdirSync(bin);
-  fs.writeFileSync(path.join(bin, 'ps.json'), JSON.stringify(psOf([botHome(kb.path, 'kb', [ownChat(HOME_S)])])));
+  fs.writeFileSync(path.join(bin, 'ps.json'), JSON.stringify(psOf([botHome(kq.path, 'kq', [ownChat(HOME_S)])])));
   fs.writeFileSync(path.join(bin, 'ok.json'), OK);
   const script = (name, lines) => {
     fs.writeFileSync(path.join(bin, name), ['#!/bin/sh', ...lines, ''].join('\n'));
@@ -839,7 +839,7 @@ async function childWorld(t) {
   script('gcloud', ['echo "gcloud: not in this test" >&2', 'exit 1']);
   const sends = () => (fs.existsSync(path.join(bin, 'sends')) ? fs.readFileSync(path.join(bin, 'sends'), 'utf8').split('\n').filter(Boolean).length : 0);
   return {
-    s, home, kb, made, check, term, sends,
+    s, home, kq, made, check, term, sends,
     finishSend: () => fs.writeFileSync(path.join(bin, 'finish'), ''),
     env: { HOME: home, PATH: `${bin}:/usr/bin:/bin`, TZ: 'UTC' },
     mailDir: path.join(orcaDir(home), 'mail'),
@@ -1028,7 +1028,7 @@ async function mainWorld(t, { sleepSeconds }) {
   const home = path.join(s.dir, 'home');
   const base = Date.now() - MINUTE;
   const ctx = orcaStore(s, home, { base, identity: true });
-  const kb = makeBotFolder(home, 'kb', KB_ID);
+  const kq = makeBotFolder(home, 'kq', KQ_ID);
   const made = await ctx.seed(NOTICES.slice(0, 2), { now: Date.now() });
   ctx.lease.release();
   const check = openStore(ctx.file);
@@ -1048,7 +1048,7 @@ async function mainWorld(t, { sleepSeconds }) {
   const requests = () => writes.join('').split('\n').filter(Boolean).map((line) => JSON.parse(line));
   const ended = follow(mailroomMain({
     home, input, output, orcaBin: fake.bin, tokens: TOKENS, certs,
-    orca: async () => psOf([botHome(kb.path, 'kb', [ownChat(HOME_S)])]),
+    orca: async () => psOf([botHome(kq.path, 'kq', [ownChat(HOME_S)])]),
     makePubSub: () => google.client('orca'),
   }));
   t.after(async () => {
@@ -1144,13 +1144,13 @@ function workerWorld(t, host) {
 }
 
 test('the worker\'s stop() leaves the child\'s standard input open until the child has closed, so its open and close are still answered', { timeout: 30_000 }, async (t) => {
-  const BOT = '/Users/someone/.orca/bots/kb';
+  const BOT = '/Users/someone/.orca/bots/kq';
   const calls = [];
   const opening = deferred();
   const w = workerWorld(t, {
     async call(method, params) {
       calls.push([method, params.terminalId]);
-      if (method === 'workspace.list') return { workspaces: [{ id: 'ws-kb', kind: 'folder', path: BOT }] };
+      if (method === 'workspace.list') return { workspaces: [{ id: 'ws-kq', kind: 'folder', path: BOT }] };
       if (method === 'terminal.create') return opening.promise;
       return {};
     },
@@ -1201,8 +1201,8 @@ test('the worker and the real mailroom child: stop() during a send has Orca clos
     home: w.home,
     host: {
       async call(method, params) {
-        if (method === 'workspace.list') return { workspaces: [{ id: 'ws-kb', kind: 'folder', path: w.kb.path }] };
-        if (method === 'terminal.create') return w.term.openTerminal({ path: w.kb.path, title: params.title, command: params.command });
+        if (method === 'workspace.list') return { workspaces: [{ id: 'ws-kq', kind: 'folder', path: w.kq.path }] };
+        if (method === 'terminal.create') return w.term.openTerminal({ path: w.kq.path, title: params.title, command: params.command });
         if (method === 'terminal.close') return w.term.closeTerminal(params.terminalId);
         throw new Error(`no stand-in for ${method}`);
       },

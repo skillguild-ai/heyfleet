@@ -48,7 +48,7 @@ import { scratch } from './helpers/procs.js';
 const PROJECT = 'example-project';
 const ENDPOINT = 'http://pubsub.test.invalid';
 const ADDRESS_A = 'owner/mac-a/codex';
-const REPLY_A = 'owner/mac-a/codex/kb-a/home';
+const REPLY_A = 'owner/mac-a/codex/kq-a/home';
 const T = { timeout: 30_000 };
 const FAST = { takeoverMs: 300, renewMs: 50, acquireEveryMs: 30, pollMs: 20, retryMs: 100, minEmptyGapMs: 10 };
 const NO_ROBOT_TOKENS = {
@@ -156,8 +156,8 @@ const pendingOthersDone = (store, requestId) =>
 const noticePayload = (n = 7) => ({
   messageId: hex(mid(n)),
   to: hex(B.id),
-  fromBot: 'kb-a',
-  toBot: 'kb',
+  fromBot: 'kq-a',
+  toBot: 'kq',
   toChat: '',
   replyTo: REPLY_A,
   wake: false,

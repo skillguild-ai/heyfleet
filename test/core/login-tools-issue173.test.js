@@ -26,7 +26,7 @@ import { PROBLEM, writeKey, removeKey } from './helpers/login-issue173.js';
 const T = { timeout: 30_000 };
 const ADDRESS = 'owner/mac-a/claude-code';
 const CHAT = '0b7f9a52-6c1e-4d0b-8f3e-000000000173';
-const SEND = { from: 'kb-a', reply_to: `${ADDRESS}/kb-a`, to: 'owner/mac-b/codex/kb', body: 'tests pass, see PR #4' };
+const SEND = { from: 'kq-a', reply_to: `${ADDRESS}/kq-a`, to: 'owner/mac-b/codex/kq', body: 'tests pass, see PR #4' };
 const PUBLISHED = (row) => ({ status: 'published', messageId: row.payload.messageId });
 
 function home(t, { answer = PUBLISHED, address = ADDRESS, ...over } = {}) {
@@ -48,7 +48,7 @@ const RESULTS = {
   'not-sent': [{ answer: () => ({ status: 'not-sent', reason: 'could not get a Google token' }) }, SEND],
   unknown: [{ answer: () => ({ status: 'unknown', reason: 'no answer from Google in time' }) }, SEND],
   'unknown, no mailroom runs at all': [{ answer: null, submitTimeoutMs: 100 }, SEND],
-  'not-sent, refused before it is queued: no friend there': [{}, { ...SEND, to: 'owner/mac-z/codex/kb' }],
+  'not-sent, refused before it is queued: no friend there': [{}, { ...SEND, to: 'owner/mac-z/codex/kq' }],
   'not-sent, refused before it is queued: a chat with no name and no reply_to': [{}, { ...SEND, reply_to: undefined }],
   'not-sent, a retry of an unknown id': [{}, { retry: 'ab'.repeat(16) }],
   'not-sent, config.json is damaged': [{ checkConfig: () => { throw new Error('config.json could not be read'); } }, SEND],
@@ -85,7 +85,7 @@ test('send with retry, and a send during which the login fails, say it too', T, 
 
 test('inbox with notices: the sentence first, an empty line, then the notices as ever; they are read', T, async (t) => {
   const w = home(t);
-  setChat(w.store, { chat: CHAT, bot: 'kb', now: NOW });
+  setChat(w.store, { chat: CHAT, bot: 'kq', now: NOW });
   w.holder.stop();
   assert.equal(w.lease.tryAcquire(), true);
   const batch = [1, 2].map((n) => notice({ n, body: `build ${n} is green` }).pulled);
@@ -94,7 +94,7 @@ test('inbox with notices: the sentence first, an empty line, then the notices as
   const out = await w.tools.inbox({}, { chat: CHAT });
   assert.equal(out.status, 'ok');
   assert.deepEqual(out.notices.map((n) => n.body), ['build 1 is green', 'build 2 is green']);
-  assert.equal(out.text, `${PROBLEM}\n\n${out.notices.map((n) => wrapNotice(n, 'kb')).join('\n\n')}`);
+  assert.equal(out.text, `${PROBLEM}\n\n${out.notices.map((n) => wrapNotice(n, 'kq')).join('\n\n')}`);
   assert.ok(!JSON.stringify(out.notices).includes('gcloud'), 'the notices themselves are untouched');
   assert.deepEqual(listUnread(w.store, { chat: CHAT, now: NOW }), []);
 });
@@ -107,7 +107,7 @@ test('inbox without notices, from a chat with no identity, and from no known cha
     ['owner/mac-a/codex', null, false], // Codex adds its note on hooks
   ]) {
     const w = home(t, { address });
-    if (named) setChat(w.store, { chat, bot: 'kb', now: NOW });
+    if (named) setChat(w.store, { chat, bot: 'kq', now: NOW });
     const usual = await w.tools.inbox({}, { chat });
     assert.equal(usual.status, named ? 'ok' : 'no-identity');
     w.fail();
@@ -119,10 +119,10 @@ test('inbox without notices, from a chat with no identity, and from no known cha
 
 test('whoami and friends stay as they are while the login counts as failed', T, async (t) => {
   const w = home(t);
-  setChat(w.store, { chat: CHAT, bot: 'kb', now: NOW });
+  setChat(w.store, { chat: CHAT, bot: 'kq', now: NOW });
   const ask = async () => [
     await w.tools.whoami({}, { chat: CHAT }),
-    await w.tools.whoami({ name: 'kb' }, { chat: CHAT }),
+    await w.tools.whoami({ name: 'kq' }, { chat: CHAT }),
     await w.tools.whoami({ name: 'qa' }, { chat: CHAT }),
     await w.tools.whoami({}, { chat: null }),
     await w.tools.friends({}),

@@ -36,7 +36,7 @@
 // message-delivery "Temporary chat with reply-to", "No chat name, or a chat
 // nobody holds". A is a temporary chat (no
 // ticket, so no identity): it sends with from and reply_to. B is the Codex
-// chat holding kb/home: its calls carry a chat_ticket, issued here with
+// chat holding kq/home: its calls carry a chat_ticket, issued here with
 // core/chats.js issueTicket as the plugin's hook issues it, and it reads the
 // notice with inbox and no arguments.
 
@@ -297,9 +297,9 @@ test('a Claude Code identity and a Codex identity on this Mac exchange a notice 
     // A temporary chat: no ticket, so no identity; whoami still gives the prefix and the friend code.
     const whoA = await A.text('whoami', {});
     assert.ok(whoA.includes(a.address) && whoA.includes(a.code) && whoA.includes('no identity'), `A's whoami: ${whoA}`);
-    // Persistent chat sets its identity: B's chat takes kb/home.
-    const whoB = await B.text('whoami', { bot: 'kb', chat_ticket: issueTicket(storeB, { chat: SESSION_B }) });
-    assert.ok(whoB.includes(`${b.address}/kb/home`) && whoB.includes(b.code), `B's whoami: ${whoB}`);
+    // Persistent chat sets its identity: B's chat takes kq/home.
+    const whoB = await B.text('whoami', { bot: 'kq', chat_ticket: issueTicket(storeB, { chat: SESSION_B }) });
+    assert.ok(whoB.includes(`${b.address}/kq/home`) && whoB.includes(b.code), `B's whoami: ${whoB}`);
 
     // Each mailroom publishes its card to the live directory and reads the other's.
     await waitFor(() => getCard(storeA, { code: b.code }) !== null && getCard(storeB, { code: a.code }) !== null, {
@@ -343,8 +343,8 @@ test('a Claude Code identity and a Codex identity on this Mac exchange a notice 
     );
 
     // Temporary chat with reply-to: A has no identity, so it names from and reply_to.
-    const replyTo = `${a.address}/kb-a/home`;
-    const sent = await A.call('send', { from: 'kb-a', to: `${b.address}/kb`, body: BODY, reply_to: replyTo });
+    const replyTo = `${a.address}/kq-a/home`;
+    const sent = await A.call('send', { from: 'kq-a', to: `${b.address}/kq`, body: BODY, reply_to: replyTo });
     const sentText = sent.content.map((c) => c.text).join('');
     const match = /^published; Codex tries to wake the receiving chat now, or after its running turn\. If it cannot be woken, the notice stays unread for that chat's next turn or inbox\nThis receiver has not reported reading a notice so far, so you are not told if nobody reads this one; silence says nothing\.\nid: ([0-9a-f]{32})$/.exec(sentText);
     assert.ok(match, `send result: ${sentText}`);
@@ -363,7 +363,7 @@ test('a Claude Code identity and a Codex identity on this Mac exchange a notice 
     );
     assert.equal(
       inbox,
-      `[heyfleet notice — from ${a.address}/kb-a, reply to ${replyTo}, account ${ROBOT} (verified by Google), sent ${sentAt(created)}]\n${WRAP}\n${BODY}`,
+      `[heyfleet notice — from ${a.address}/kq-a, reply to ${replyTo}, account ${ROBOT} (verified by Google), sent ${sentAt(created)}]\n${WRAP}\n${BODY}`,
     );
     const stored = storeB.db.prepare(`SELECT message_id, state FROM messages WHERE kind = 'notice'`).all();
     assert.deepEqual(stored.map((r) => ({ ...r })), [{ message_id: messageId, state: 'read' }], 'stored once, now read');

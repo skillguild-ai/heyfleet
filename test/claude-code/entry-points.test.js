@@ -23,7 +23,7 @@ const ARM_MS = 1000; // time for a waiter child to start and record itself
 
 // A set-up home, the test's store, and `session` holding `bot`/home (whoami
 // through the hook and a tool server in this process).
-async function boundHere(t, session, bot = 'kb') {
+async function boundHere(t, session, bot = 'kq') {
   const ctx = makeHome(t, { prefix: 'issue15-bin-' });
   const db = holdStore(ctx);
   const srv = await startServer(ctx, { parentPid: 70001, serverPid: 71001 });
@@ -40,7 +40,7 @@ test('scripts/server.js on, not set up: four tools, each call says to run setup,
     assert.equal(init.result.serverInfo.name, 'heyfleet');
     const tools = (await client.request('tools/list')).result.tools;
     assert.deepEqual(tools.map((x) => x.name).sort(), ['friends', 'inbox', 'send', 'whoami']);
-    const result = await client.call('whoami', { bot: 'kb' });
+    const result = await client.call('whoami', { bot: 'kq' });
     assert.deepEqual(result, { content: [{ type: 'text', text: notSetUp('claude-code') }], isError: true });
   } catch (error) {
     error.message += `\nstderr: ${child.stderr}`;
@@ -59,7 +59,7 @@ test('scripts/prompt.js on: prints the hint JSON once for a bound chat with a ne
   await db.put({ wake: false });
   const first = await within(runBin(t, 'prompt', { env, input: promptInput('chat-p', ctx.home) }).done, 10_000, 'scripts/prompt.js');
   assert.equal(first.code, 0, `stderr: ${first.stderr}`);
-  assert.equal(first.stdout.trimEnd(), promptHint('kb', 1));
+  assert.equal(first.stdout.trimEnd(), promptHint('kq', 1));
   const second = await within(runBin(t, 'prompt', { env, input: promptInput('chat-p', ctx.home) }).done, 10_000, 'scripts/prompt.js');
   assert.equal(second.code, 0, `stderr: ${second.stderr}`);
   assert.equal(second.stdout, '');
@@ -70,7 +70,7 @@ test('scripts/prompt.js on: prints the hint JSON once for a bound chat with a ne
 test('scripts/prompt.js on: a chat with no identity prints nothing and exits 0, while notices are unread', T, async (t) => {
   const ctx = makeHome(t, { prefix: 'issue15-bin-' });
   const db = holdStore(ctx);
-  await db.put({ bot: 'kb' });
+  await db.put({ bot: 'kq' });
   await db.put({ bot: 'reviewer' });
   const r = await within(runBin(t, 'prompt', { env: childEnv(ctx.home, ON_ENV), input: promptInput('chat-p', ctx.home) }).done, 10_000, 'scripts/prompt.js');
   assert.deepEqual({ code: r.code, stdout: r.stdout }, { code: 0, stdout: '' }, `stderr: ${r.stderr}`);
@@ -83,7 +83,7 @@ test('scripts/chat.js on: prints the PreToolUse JSON with updatedInput = tool_in
   holdStore(ctx);
   const srv = await startServer(ctx, { parentPid: 70001, serverPid: 71001 });
   const env = childEnv(ctx.home, ON_ENV);
-  const args = { bot: 'kb', chat: 'review' };
+  const args = { bot: 'kq', chat: 'review' };
   const r = await within(runBin(t, 'chat', { env, input: preToolInput('chat-b', 'whoami', args, ctx.home) }).done, 10_000, 'scripts/chat.js');
   assert.equal(r.code, 0, `stderr: ${r.stderr}`);
   const out = JSON.parse(r.stdout);
@@ -92,7 +92,7 @@ test('scripts/chat.js on: prints the PreToolUse JSON with updatedInput = tool_in
   assert.match(chat_ticket, HEX32);
   assert.deepEqual(rest, args);
   await srv.client.call('whoami', out.hookSpecificOutput.updatedInput);
-  assert.deepEqual(await identityOf(ctx, 'chat-b'), { bot: 'kb', name: 'review' }, 'the child\'s ticket names its session');
+  assert.deepEqual(await identityOf(ctx, 'chat-b'), { bot: 'kq', name: 'review' }, 'the child\'s ticket names its session');
 });
 
 test('scripts/chat.js on: prints nothing and exits 0 for another tool, with no session_id, and on bad stdin', T, async (t) => {
@@ -101,7 +101,7 @@ test('scripts/chat.js on: prints nothing and exits 0 for another tool, with no s
   const env = childEnv(ctx.home, ON_ENV);
   for (const [what, input] of [
     ['friends', preToolInput('chat-b', 'friends', { action: 'list' }, ctx.home)],
-    ['no session_id', preToolInput(undefined, 'whoami', { bot: 'kb' }, ctx.home)],
+    ['no session_id', preToolInput(undefined, 'whoami', { bot: 'kq' }, ctx.home)],
   ]) {
     const r = await within(runBin(t, 'chat', { env, input }).done, 10_000, `scripts/chat.js (${what})`);
     assert.deepEqual({ code: r.code, stdout: r.stdout }, { code: 0, stdout: '' }, `${what}; stderr: ${r.stderr}`);
@@ -138,7 +138,7 @@ test('scripts/waiter.js on: a notice makes it write the hint to stderr and exit 
   const id = await db.put({ wake: true });
   const r = await within(runBin(t, 'waiter', { env, input: stopInput('chat-w', ctx.home) }).done, 10_000, 'scripts/waiter.js to exit');
   assert.equal(r.code, 2, `stderr: ${r.stderr}`);
-  assert.equal(r.stderr, `${hintText('kb', 1)}\n`);
+  assert.equal(r.stderr, `${hintText('kq', 1)}\n`);
   assert.deepEqual(db.announced(), [{ message_id: id, chat_id: 'chat-w' }]);
   assertNoBody(r.stdout + r.stderr, db.bodies());
 });
@@ -170,7 +170,7 @@ test('scripts/waiter.js on: no pile-up: a second waiter for the same chat exits 
   await db.put({ wake: true });
   const r = await within(first.done, 10_000, 'the first waiter to wake');
   assert.equal(r.code, 2, `stderr: ${r.stderr}`);
-  assert.equal(r.stderr, `${hintText('kb', 1)}\n`);
+  assert.equal(r.stderr, `${hintText('kq', 1)}\n`);
 });
 
 test('scripts/waiter.js on: a waiter that was killed (SIGKILL) does not block the next one', T, async (t) => {

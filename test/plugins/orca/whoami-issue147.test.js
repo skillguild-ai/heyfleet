@@ -25,26 +25,26 @@ import { certs, MINUTE } from '../../core/helpers/messages.js';
 import { mcpStreams, mcpClient } from '../../core/helpers/mcp-client.js';
 import { fakeGoogle } from '../../core/helpers/google.js';
 import {
-  A, KB_ID, HOME_S, OWN_S, WORKER_S, PROJECT_S, UNKNOWN_S, FAST, TOKENS,
+  A, KQ_ID, HOME_S, OWN_S, WORKER_S, PROJECT_S, UNKNOWN_S, FAST, TOKENS,
   makeBotFolder, psOf, chatsOf, botHome, ownChat, workerChat, fakeOrca, orcaStore, holdHome, noticeRows, within,
 } from './helpers.js';
 
 const T = { timeout: 60_000 };
-const B_KB = 'owner/mac-b/codex/kb-b';
+const B_KQ = 'owner/mac-b/codex/kq-b';
 const textOf = (result) => result.content.map((c) => c.text).join('');
 const chatEnv = (id) => ({ PATH: '/usr/bin:/bin', ORCA_AGENT_SESSION_ID: id });
 const chatRows = (store) => store.db.prepare('SELECT chat_id, bot, name FROM chats ORDER BY chat_id').all().map((r) => ({ ...r }));
-const HOME_ROW = [{ chat_id: 'orca-home:kb', bot: 'kb', name: 'home' }];
+const HOME_ROW = [{ chat_id: 'orca-home:kq', bot: 'kq', name: 'home' }];
 
-// A home set up for orca, with the bot kb and one unread notice for kb/home.
+// A home set up for orca, with the bot kq and one unread notice for kq/home.
 async function world(t) {
   const s = scratch(t, 'issue147-whoami-');
   const home = path.join(s.dir, 'home');
   const base = Date.now() - MINUTE;
   const ctx = orcaStore(s, home, { base, identity: true });
-  const kb = makeBotFolder(home, 'kb', KB_ID);
-  holdHome(ctx.store, 'kb');
-  await ctx.seed([{ n: 1, toBot: 'kb', body: 'for kb home' }], { now: base + 1000 });
+  const kq = makeBotFolder(home, 'kq', KQ_ID);
+  holdHome(ctx.store, 'kq');
+  await ctx.seed([{ n: 1, toBot: 'kq', body: 'for kq home' }], { now: base + 1000 });
   ctx.lease.release();
   const serve = async (start) => {
     const { input, output } = mcpStreams();
@@ -57,13 +57,13 @@ async function world(t) {
     await client.initialize();
     return client;
   };
-  const chats = chatsOf('kb', [{ id: HOME_S, home: true }, { id: OWN_S, home: false }]);
+  const chats = chatsOf('kq', [{ id: HOME_S, home: true }, { id: OWN_S, home: false }]);
   const { orca } = fakeOrca({
     ps: psOf([
-      botHome(kb.path, 'kb', [ownChat(HOME_S), ownChat(OWN_S), workerChat(WORKER_S)]),
+      botHome(kq.path, 'kq', [ownChat(HOME_S), ownChat(OWN_S), workerChat(WORKER_S)]),
       { path: path.join(s.dir, 'app'), botHome: false, bot: null, agents: [ownChat(PROJECT_S)] },
     ]),
-    chats: { [KB_ID]: chats, kb: chats },
+    chats: { [KQ_ID]: chats, kq: chats },
   });
   return {
     store: ctx.store,
@@ -78,7 +78,7 @@ async function world(t) {
   };
 }
 
-const NAMED = [{ name: 'kb' }, { name: 'kb', chat: 'review' }, { bot: 'kb' }, { name: 'nobody', chat: 'home' }];
+const NAMED = [{ name: 'kq' }, { name: 'kq', chat: 'review' }, { bot: 'kq' }, { name: 'nobody', chat: 'home' }];
 
 const CANNOT_BE_TOLD = [
   ['no ORCA_AGENT_SESSION_ID', { PATH: '/usr/bin:/bin' }],
@@ -111,14 +111,14 @@ test('the other calls of a caller that cannot be told stay as they are: whoami w
   for (const [tool, args, isError] of [
     ['whoami', {}, false],
     ['inbox', {}, false],
-    ['send', { to: B_KB, body: 'done' }, true],
-    ['send', { from: 'kb', to: B_KB, body: 'done' }, true],
+    ['send', { to: B_KQ, body: 'done' }, true],
+    ['send', { from: 'kq', to: B_KQ, body: 'done' }, true],
   ]) {
     const answer = await chat.call(tool, args);
     assert.equal(answer.isError === true, isError, `${tool} ${JSON.stringify(args)}: ${textOf(answer)}`);
     assert.deepEqual(answer, await other.call(tool, args), `${tool} ${JSON.stringify(args)}: as in the other four`);
   }
-  assert.equal(listUnread(w.store, { chat: 'orca-home:kb' }).length, 1, 'the notice of the Home Chat is still unread');
+  assert.equal(listUnread(w.store, { chat: 'orca-home:kq' }).length, 1, 'the notice of the Home Chat is still unread');
   assert.deepEqual(noticeRows(w.store), [], 'nothing to send');
 });
 
@@ -132,5 +132,5 @@ test('whoami with a name from a worker of the bot stays a refusal: an error that
   }
   assert.deepEqual(chatRows(w.store), HOME_ROW, 'no row set or moved');
   assert.match(await worker.text('inbox', {}), /no identity/i);
-  assert.equal(listUnread(w.store, { chat: 'orca-home:kb' }).length, 1, 'the notice of the Home Chat is still unread');
+  assert.equal(listUnread(w.store, { chat: 'orca-home:kq' }).length, 1, 'the notice of the Home Chat is still unread');
 });

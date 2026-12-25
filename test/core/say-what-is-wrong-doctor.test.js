@@ -246,10 +246,10 @@ describe('an own card in store.db that is no longer in the form of a card', { sk
     withStore(h, (store) => {
       storeCardOf(store, B, { now: h.w.T - DAY });
       befriend(store, B, { now: h.w.T - DAY, card: false });
-      setChat(store, { chat: CHAT, bot: 'kb', now: h.w.T - DAY });
+      setChat(store, { chat: CHAT, bot: 'kq', now: h.w.T - DAY });
       store.db.prepare(
         `INSERT INTO messages (message_id, kind, from_id, from_bot, from_address, to_bot, to_chat, reply_to, body, created, expires, account, outcome)
-         VALUES (?, 'notice', ?, 'kb-b', 'owner/mac-b/codex/kb-b', 'kb', '', ?, 'still here', ?, ?, ?, 'label only')`,
+         VALUES (?, 'notice', ?, 'kq-b', 'owner/mac-b/codex/kq-b', 'kq', '', ?, 'still here', ?, ?, ?, 'label only')`,
       ).run(hex(mid(1)), idText(B.id), REPLY_TO, h.w.T - 1000, h.w.T + DAY, ACCOUNT_B);
     });
   }
@@ -281,7 +281,7 @@ describe('an own card in store.db that is no longer in the form of a card', { sk
       const before = content(h);
       assert.equal(before.friends.length, 1, 'fixture: a friend');
       assert.equal(before.friends[0].state, 'friend');
-      assert.deepEqual(before.chats.map((c) => `${c.bot}/${c.name}`), ['kb/home'], 'fixture: a chat name');
+      assert.deepEqual(before.chats.map((c) => `${c.bot}/${c.name}`), ['kq/home'], 'fixture: a chat name');
       assert.deepEqual(before.unread.map((n) => n.body), ['still here'], 'fixture: an unread notice');
       damageCard(h, 'HEYFLEET_FORMAT', change);
       const published = h.w.google.published.length;

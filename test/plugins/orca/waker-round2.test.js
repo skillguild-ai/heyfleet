@@ -33,19 +33,19 @@ import { openStore } from '../../../core/store.js';
 import { Lease } from '../../../core/lease.js';
 import { scratch, waitFor } from '../../core/helpers/procs.js';
 import { C, T0, MINUTE } from '../../core/helpers/messages.js';
-import { KB_ID, HELPER_ID, OWN_S, OWN2_S, orcaStore, holdHome, announcedRows, messageState } from './helpers.js';
+import { KQ_ID, HELPER_ID, OWN_S, OWN2_S, orcaStore, holdHome, announcedRows, messageState } from './helpers.js';
 
 const NOW = T0 + 5 * MINUTE;
-const REVIEW = OWN_S; // the Orca chat that holds kb/review first
+const REVIEW = OWN_S; // the Orca chat that holds kq/review first
 const NEW = OWN2_S; // the Orca chat the pair moves to
-const KB = { name: 'kb', id: KB_ID, path: '/Users/someone/.orca/bots/kb' };
+const KQ = { name: 'kq', id: KQ_ID, path: '/Users/someone/.orca/bots/kq' };
 const HELPER = { name: 'shop-helper', id: HELPER_ID, path: '/Users/someone/.orca/bots/shop-helper' };
 
 function world(t) {
   const s = scratch(t, 'orca-wake2-');
   const ctx = orcaStore(s, path.join(s.dir, 'home'));
-  const bots = new Map([['kb', KB], ['shop-helper', HELPER]]);
-  holdHome(ctx.store, 'kb');
+  const bots = new Map([['kq', KQ], ['shop-helper', HELPER]]);
+  holdHome(ctx.store, 'kq');
   holdHome(ctx.store, 'shop-helper');
   // Another process's connection to the same store.
   const other = openStore(ctx.file);
@@ -58,18 +58,18 @@ const attempts = (store, id, chat) => attemptCount(store, { messageId: id, chat,
 
 // ------------------------------------------------------------ (a) the pair moves during the first send
 
-test('(a) kb/review moves to another chat while the first of two notices is sent: the second is not sent to the old chat, is delivered to the new one, and is read only after that', async (t) => {
+test('(a) kq/review moves to another chat while the first of two notices is sent: the second is not sent to the old chat, is delivered to the new one, and is read only after that', async (t) => {
   const w = world(t);
-  setChat(w.store, { chat: REVIEW, bot: 'kb', name: 'review' });
+  setChat(w.store, { chat: REVIEW, bot: 'kq', name: 'review' });
   const [n1, n2] = await w.ctx.seed([
-    { n: 1, toBot: 'kb', toChat: 'review', wake: true, body: 'first for review' },
-    { n: 2, toBot: 'kb', toChat: 'review', wake: true, body: 'second for review' },
+    { n: 1, toBot: 'kq', toChat: 'review', wake: true, body: 'first for review' },
+    { n: 2, toBot: 'kq', toChat: 'review', wake: true, body: 'second for review' },
   ]);
   const calls = [];
   const stateAtNewSend = [];
   const deliver = async (args) => {
     calls.push(args);
-    if (calls.length === 1) setChat(w.other, { chat: NEW, bot: 'kb', name: 'review' });
+    if (calls.length === 1) setChat(w.other, { chat: NEW, bot: 'kq', name: 'review' });
     if (args.chatId === NEW) stateAtNewSend.push(messageState(w.other, n2.id));
     return { outcome: 'delivered', messageId: `orca-${calls.length}` };
   };
@@ -87,7 +87,7 @@ test('(a) kb/review moves to another chat while the first of two notices is sent
   const toNew = calls.filter((c) => c.chatId === NEW);
   assert.equal(toNew.length, 1, 'delivered to the new chat once');
   assert.ok(toNew[0].text.endsWith('second for review'));
-  assert.equal(toNew[0].botId, KB_ID);
+  assert.equal(toNew[0].botId, KQ_ID);
   assert.deepEqual(stateAtNewSend, ['unread'], 'still unread when its send started');
   assert.equal(messageState(w.store, n2.id), 'read', 'read after its delivery');
   assert.equal(messageState(w.store, n1.id), 'read');
@@ -98,17 +98,17 @@ test('(a) kb/review moves to another chat while the first of two notices is sent
 const NOT_DUE = [
   {
     what: '(b) it expires during the first send',
-    second: { n: 2, toBot: 'kb', toChat: 'review', wake: true, body: 'second', expires: T0 + 10 * MINUTE },
+    second: { n: 2, toBot: 'kq', toChat: 'review', wake: true, body: 'second', expires: T0 + 10 * MINUTE },
     during: (w, clock) => { clock.now = T0 + 10 * MINUTE; },
   },
   {
     what: '(c) its sender is removed as a friend during the first send',
-    second: { n: 2, from: C, toBot: 'kb', toChat: 'review', wake: true, body: 'second' },
+    second: { n: 2, from: C, toBot: 'kq', toChat: 'review', wake: true, body: 'second' },
     during: (w) => removeFriend(w.other, { peerId: C.id, now: T0 + 3 * MINUTE }),
   },
   {
     what: '(d) the chat reads its inbox during the first send',
-    second: { n: 2, toBot: 'kb', toChat: 'review', wake: true, body: 'second' },
+    second: { n: 2, toBot: 'kq', toChat: 'review', wake: true, body: 'second' },
     during: (w) => readInbox(w.other, { chat: REVIEW, now: NOW }),
   },
 ];
@@ -116,8 +116,8 @@ const NOT_DUE = [
 for (const c of NOT_DUE) {
   test(`${c.what}: the second notice is not sent at all, with no claim and no attempt`, async (t) => {
     const w = world(t);
-    setChat(w.store, { chat: REVIEW, bot: 'kb', name: 'review' });
-    const [, n2] = await w.ctx.seed([{ n: 1, toBot: 'kb', toChat: 'review', wake: true, body: 'first' }, c.second]);
+    setChat(w.store, { chat: REVIEW, bot: 'kq', name: 'review' });
+    const [, n2] = await w.ctx.seed([{ n: 1, toBot: 'kq', toChat: 'review', wake: true, body: 'first' }, c.second]);
     const clock = { now: NOW };
     const calls = [];
     const deliver = async (args) => {
@@ -148,9 +148,9 @@ for (const [outcome, answer] of [
   test(`the lease is taken over during the first send, which comes back ${outcome}: the old holder writes nothing more and sends nothing more; the new holder sends the rest, not that one again`, { timeout: 20_000 }, async (t) => {
     const w = world(t);
     const [n1, n2, n3] = await w.ctx.seed([
-      { n: 1, toBot: 'kb', wake: true, body: 'one' },
-      { n: 2, toBot: 'kb', wake: true, body: 'two' },
-      { n: 3, toBot: 'kb', wake: true, body: 'three' },
+      { n: 1, toBot: 'kq', wake: true, body: 'one' },
+      { n: 2, toBot: 'kq', wake: true, body: 'two' },
+      { n: 3, toBot: 'kq', wake: true, body: 'three' },
     ]);
     const storeB = openStore(w.ctx.file);
     w.s.onCleanup(() => storeB.close());
@@ -171,12 +171,12 @@ for (const [outcome, answer] of [
     assert.equal(calls.length, 1, 'no further deliver call by the old holder');
     const first = [n1, n2, n3].find((n) => calls[0].text.endsWith(` ${n.body}`) || calls[0].text.endsWith(`\n${n.body}`));
     assert.equal(first?.id, n1.id, 'set-up: the oldest notice was sent first');
-    assert.equal(announced(w.store, n1.id, 'orca-home:kb'), true, `${outcome}: the claim of the one in flight stays`);
-    assert.equal(attempts(w.store, n1.id, 'orca-home:kb'), 1, 'its attempt stays');
+    assert.equal(announced(w.store, n1.id, 'orca-home:kq'), true, `${outcome}: the claim of the one in flight stays`);
+    assert.equal(attempts(w.store, n1.id, 'orca-home:kq'), 1, 'its attempt stays');
     assert.equal(messageState(w.store, n1.id), 'unread', `${outcome}: nothing marked read`);
     for (const n of [n2, n3]) {
-      assert.equal(announced(w.store, n.id, 'orca-home:kb'), false, 'no claim for the ones never sent');
-      assert.equal(attempts(w.store, n.id, 'orca-home:kb'), 0, 'no attempt for the ones never sent');
+      assert.equal(announced(w.store, n.id, 'orca-home:kq'), false, 'no claim for the ones never sent');
+      assert.equal(attempts(w.store, n.id, 'orca-home:kq'), 0, 'no attempt for the ones never sent');
     }
 
     // A later round by the new holder.
@@ -192,7 +192,7 @@ for (const [outcome, answer] of [
       log: () => {},
     });
     assert.deepEqual(later.map((c) => c.text.split('\n').at(-1)).sort(), ['three', 'two'], 'the new holder sends the two never sent, not the one in flight');
-    assert.equal(attempts(storeB, n1.id, 'orca-home:kb'), 1, 'the one in flight is not tried again');
+    assert.equal(attempts(storeB, n1.id, 'orca-home:kq'), 1, 'the one in flight is not tried again');
     assert.equal(messageState(storeB, n2.id), 'read');
     assert.equal(messageState(storeB, n3.id), 'read');
   });

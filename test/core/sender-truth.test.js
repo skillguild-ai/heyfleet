@@ -27,7 +27,7 @@ import { open } from '../../core/seal.js';
 import { A, B, B2, C, NOW, MINUTE, HOUR, DAY, WEEK, ACCOUNT_A, ADDRESS, hex, mid, otherConnection } from './helpers/messages.js';
 import { befriendOn, codeOf, idText, notices, putCard } from './helpers/peers.js';
 import {
-  HALF_HOUR, KB_HOME, KB_REVIEW, QA_HOME, QA_REVIEW, MAIN_HOME,
+  HALF_HOUR, KQ_HOME, KQ_REVIEW, QA_HOME, QA_REVIEW, MAIN_HOME,
   world, readOf, freshId, sentRow, sentRows, NO_CLEAR_ANSWER, REFUSED_BY_GOOGLE,
 } from './helpers/read-report.js';
 
@@ -217,7 +217,7 @@ test('a retry one millisecond before the end still goes out', T, async (t) => {
   const w = await world(t);
   const id = await tried(w, REFUSED_BY_GOOGLE, 'not-sent', { lifetime: SHORT });
   w.time.now = END - 1;
-  assert.equal((await retry(w, id)).text, published(CODEX, TOLD_AT_END('kb/home'), id));
+  assert.equal((await retry(w, id)).text, published(CODEX, TOLD_AT_END('kq/home'), id));
   assert.equal(tries(w), 2);
 });
 
@@ -300,7 +300,7 @@ for (const [what, during] of [['ID token', 'whileIdToken'], ['access token', 'wh
     const room = robotMailroom(w, { [during]: () => { w.time.now = END - 1; } });
     const out = await w.send({ lifetime: SHORT }, { tools: room.tools });
     assert.equal(room.sent.length, 1);
-    assert.equal(out.text, published(CODEX, TOLD_AT_END('kb/home'), out.messageId));
+    assert.equal(out.text, published(CODEX, TOLD_AT_END('kq/home'), out.messageId));
   });
 }
 
@@ -427,7 +427,7 @@ test('after the end the second line still says what became of the notice', T, as
   await w.receive([readOf(one.messageId)]);
   w.time.now = END;
   // Its time is over and the report has not come yet.
-  assert.equal((await retry(w, two.messageId)).text, published(OVER, TOLD_AT_END_PAST('kb/home'), two.messageId));
+  assert.equal((await retry(w, two.messageId)).text, published(OVER, TOLD_AT_END_PAST('kq/home'), two.messageId));
   await w.run(countedAt(END + 6 * MINUTE));
   assert.equal(w.reports().length, 1, 'set-up: one of the two is reported');
   assert.equal((await retry(w, one.messageId)).text, published(OVER, WAS_READ, one.messageId));
@@ -440,22 +440,22 @@ test('after the end the second line still says what became of the notice', T, as
 // `chat` = the pair that the line names; no `chat`: the names that nobody holds.
 const temporary = { from: 'helper', reply_to: ELSEWHERE };
 const WHO_IS_TOLD = [
-  { what: 'the chat that sends', holds: [[KB_HOME, 'kb'], [KB_REVIEW, 'kb', 'review'], [MAIN_HOME, 'main']], from: KB_REVIEW, chat: 'kb/review' },
-  { what: 'the chat of reply_to', holds: [[KB_HOME, 'kb'], [QA_HOME, 'qa'], [QA_REVIEW, 'qa', 'review']], over: { reply_to: `${HERE}/qa/review` }, chat: 'qa/review' },
-  { what: 'reply_to names a chat that is gone, its name has a home', holds: [[KB_HOME, 'kb'], [QA_HOME, 'qa'], [MAIN_HOME, 'main']], over: { reply_to: `${HERE}/qa/review` }, chat: 'qa/home' },
-  { what: 'reply_to names a chat that is gone and its name has no home', holds: [[KB_HOME, 'kb'], [MAIN_HOME, 'main']], over: { reply_to: `${HERE}/qa/review` }, chat: 'main/home' },
-  { what: 'reply_to in another app, the name that sends has no home', holds: [[KB_REVIEW, 'kb', 'review'], [MAIN_HOME, 'main']], from: KB_REVIEW, over: { reply_to: ELSEWHERE }, chat: 'main/home' },
-  { what: 'Nobody holds the name to tell', holds: [[KB_HOME, 'kb'], [MAIN_HOME, 'main']], from: TEMPORARY, over: temporary, chat: 'main/home' },
+  { what: 'the chat that sends', holds: [[KQ_HOME, 'kq'], [KQ_REVIEW, 'kq', 'review'], [MAIN_HOME, 'main']], from: KQ_REVIEW, chat: 'kq/review' },
+  { what: 'the chat of reply_to', holds: [[KQ_HOME, 'kq'], [QA_HOME, 'qa'], [QA_REVIEW, 'qa', 'review']], over: { reply_to: `${HERE}/qa/review` }, chat: 'qa/review' },
+  { what: 'reply_to names a chat that is gone, its name has a home', holds: [[KQ_HOME, 'kq'], [QA_HOME, 'qa'], [MAIN_HOME, 'main']], over: { reply_to: `${HERE}/qa/review` }, chat: 'qa/home' },
+  { what: 'reply_to names a chat that is gone and its name has no home', holds: [[KQ_HOME, 'kq'], [MAIN_HOME, 'main']], over: { reply_to: `${HERE}/qa/review` }, chat: 'main/home' },
+  { what: 'reply_to in another app, the name that sends has no home', holds: [[KQ_REVIEW, 'kq', 'review'], [MAIN_HOME, 'main']], from: KQ_REVIEW, over: { reply_to: ELSEWHERE }, chat: 'main/home' },
+  { what: 'Nobody holds the name to tell', holds: [[KQ_HOME, 'kq'], [MAIN_HOME, 'main']], from: TEMPORARY, over: temporary, chat: 'main/home' },
   { what: 'a fallback with another name', holds: [[MAIN_HOME, 'main'], [BOSS_HOME, 'boss']], from: TEMPORARY, over: temporary, fallback: 'boss', chat: 'boss/home' },
   { what: 'a fallback given as a function', holds: [[MAIN_HOME, 'main'], [BOSS_HOME, 'boss']], from: TEMPORARY, over: temporary, fallback: () => 'boss', chat: 'boss/home' },
   { what: 'a fallback function that gives no name', holds: [[MAIN_HOME, 'main'], [BOSS_HOME, 'boss']], from: TEMPORARY, over: temporary, fallback: () => '', chat: 'main/home' },
   { what: 'a chat of the fallback that is not its home does not count', holds: [['chat-main-review', 'main', 'review']], from: TEMPORARY, over: temporary, names: 'helper/home or main/home' },
-  { what: 'No chat can be told: a chat, its name and the fallback', holds: [[KB_HOME, 'kb']], over: { reply_to: `${HERE}/qa/review` }, names: 'qa/review or qa/home or main/home' },
-  { what: 'none, and reply_to names a home', holds: [[KB_HOME, 'kb']], over: { reply_to: `${HERE}/qa/home` }, names: 'qa/home or main/home' },
-  { what: 'none, and reply_to names no chat', holds: [[KB_HOME, 'kb']], over: { reply_to: `${HERE}/qa` }, names: 'qa/home or main/home' },
-  { what: 'none, for the name that sends', holds: [[KB_REVIEW, 'kb', 'review']], from: KB_REVIEW, over: { reply_to: ELSEWHERE }, names: 'kb/home or main/home' },
-  { what: 'none, and the fallback is the name itself', holds: [[KB_HOME, 'kb']], over: { reply_to: `${HERE}/main` }, names: 'main/home' },
-  { what: 'none, for a chat of the fallback', holds: [[KB_HOME, 'kb']], over: { reply_to: `${HERE}/main/review` }, names: 'main/review or main/home' },
+  { what: 'No chat can be told: a chat, its name and the fallback', holds: [[KQ_HOME, 'kq']], over: { reply_to: `${HERE}/qa/review` }, names: 'qa/review or qa/home or main/home' },
+  { what: 'none, and reply_to names a home', holds: [[KQ_HOME, 'kq']], over: { reply_to: `${HERE}/qa/home` }, names: 'qa/home or main/home' },
+  { what: 'none, and reply_to names no chat', holds: [[KQ_HOME, 'kq']], over: { reply_to: `${HERE}/qa` }, names: 'qa/home or main/home' },
+  { what: 'none, for the name that sends', holds: [[KQ_REVIEW, 'kq', 'review']], from: KQ_REVIEW, over: { reply_to: ELSEWHERE }, names: 'kq/home or main/home' },
+  { what: 'none, and the fallback is the name itself', holds: [[KQ_HOME, 'kq']], over: { reply_to: `${HERE}/main` }, names: 'main/home' },
+  { what: 'none, for a chat of the fallback', holds: [[KQ_HOME, 'kq']], over: { reply_to: `${HERE}/main/review` }, names: 'main/review or main/home' },
   { what: 'none, with a fallback of another name', holds: [[MAIN_HOME, 'main']], from: TEMPORARY, over: temporary, fallback: () => 'boss', names: 'helper/home or boss/home' },
 ];
 
@@ -468,7 +468,7 @@ async function whoGotIt(w, holds, tools) {
   return got;
 }
 
-for (const { what, holds, from = KB_HOME, over = {}, fallback, chat, names } of WHO_IS_TOLD) {
+for (const { what, holds, from = KQ_HOME, over = {}, fallback, chat, names } of WHO_IS_TOLD) {
   test(`send names the chat that then gets the report: ${what}: ${chat ?? 'none'}`, T, async (t) => {
     const w = await world(t, { holds });
     const tools = fallback === undefined ? w.tools : w.toolsWith({ fallback });
@@ -488,7 +488,7 @@ test('no chat can be told about a notice that ends before the 30 minutes are ove
 
 test('the line speaks of the 30 minutes as past from the moment they are over until the report comes', T, async (t) => {
   for (const [over, before, after] of [
-    [{}, TOLD('kb/home'), TOLD_PAST('kb/home')],
+    [{}, TOLD('kq/home'), TOLD_PAST('kq/home')],
     [{ reply_to: `${HERE}/qa/home` }, NO_CHAT('qa/home or main/home'), NO_CHAT_PAST('qa/home or main/home')],
   ]) {
     const w = await world(t);
@@ -504,7 +504,7 @@ test('the line speaks of the 30 minutes as past from the moment they are over un
 
 test('the same for a notice that ends before the 30 minutes are over', T, async (t) => {
   for (const [over, before, after] of [
-    [{}, TOLD_AT_END('kb/home'), TOLD_AT_END_PAST('kb/home')],
+    [{}, TOLD_AT_END('kq/home'), TOLD_AT_END_PAST('kq/home')],
     [{ reply_to: `${HERE}/qa/home` }, NO_CHAT_AT_END('qa/home or main/home'), NO_CHAT_AT_END_PAST('qa/home or main/home')],
   ]) {
     const w = await world(t);
@@ -517,7 +517,7 @@ test('the same for a notice that ends before the 30 minutes are over', T, async 
 });
 
 test('a retry names the chat as it is then: a chat has taken the name since the first answer', T, async (t) => {
-  const holds = [[KB_HOME, 'kb'], [MAIN_HOME, 'main']];
+  const holds = [[KQ_HOME, 'kq'], [MAIN_HOME, 'main']];
   const w = await world(t, { holds });
   const { messageId, text } = await w.send(temporary, { chat: TEMPORARY });
   assert.equal(text, published(CODEX, TOLD('main/home'), messageId));
@@ -528,14 +528,14 @@ test('a retry names the chat as it is then: a chat has taken the name since the 
 });
 
 test('a retry names the chat as it is then: the chats that held the name are gone', T, async (t) => {
-  const w = await world(t, { holds: [[KB_HOME, 'kb'], [KB_REVIEW, 'kb', 'review']] });
-  const { messageId, text } = await w.send({}, { chat: KB_REVIEW });
-  assert.equal(text, published(CODEX, TOLD('kb/review'), messageId));
+  const w = await world(t, { holds: [[KQ_HOME, 'kq'], [KQ_REVIEW, 'kq', 'review']] });
+  const { messageId, text } = await w.send({}, { chat: KQ_REVIEW });
+  assert.equal(text, published(CODEX, TOLD('kq/review'), messageId));
   const lose = (chat) => w.store.db.prepare('DELETE FROM chats WHERE chat_id = ?').run(chat);
-  lose(KB_REVIEW);
-  assert.equal(lineOf(await retry(w, messageId)), TOLD('kb/home'));
-  lose(KB_HOME);
-  assert.equal(lineOf(await retry(w, messageId)), NO_CHAT('kb/review or kb/home or main/home'));
+  lose(KQ_REVIEW);
+  assert.equal(lineOf(await retry(w, messageId)), TOLD('kq/home'));
+  lose(KQ_HOME);
+  assert.equal(lineOf(await retry(w, messageId)), NO_CHAT('kq/review or kq/home or main/home'));
 });
 
 test('a retry follows a fallback that was changed since the first answer', T, async (t) => {
@@ -586,8 +586,8 @@ function chatsGoRightAfterTheirQuery(w) {
 }
 
 for (const [what, holds, from, over, told] of [
-  ['the named chat', [[KB_REVIEW, 'kb', 'review']], KB_REVIEW, {}, 'kb/review'],
-  ["the name's home", [[KB_HOME, 'kb'], [KB_REVIEW, 'kb', 'review']], KB_REVIEW, { reply_to: ELSEWHERE }, 'kb/home'],
+  ['the named chat', [[KQ_REVIEW, 'kq', 'review']], KQ_REVIEW, {}, 'kq/review'],
+  ["the name's home", [[KQ_HOME, 'kq'], [KQ_REVIEW, 'kq', 'review']], KQ_REVIEW, { reply_to: ELSEWHERE }, 'kq/home'],
   ["the fallback's home", [[BOSS_HOME, 'boss']], TEMPORARY, temporary, 'boss/home'],
 ]) {
   test(`the chat that the routing picked goes away right after it: send still answers, and names it (${what})`, T, async (t) => {
@@ -771,7 +771,7 @@ test('Google refused the only attempt before the first `read`: the retry after i
   const w = await world(t, { reporting: [] });
   const id = await tried(w, REFUSED_BY_GOOGLE, 'not-sent');
   await firstRead(w);
-  assert.equal((await retry(w, id)).text, published(CODEX, TOLD('kb/home'), id));
+  assert.equal((await retry(w, id)).text, published(CODEX, TOLD('kq/home'), id));
 });
 
 // ------------------------------------------------------------ a notice for information
@@ -878,7 +878,7 @@ test('The clock is set back after the removal: a new notice goes out as any othe
   addAgain(w, NOW + 11 * MINUTE);
   w.time.now = NOW;
   const out = await w.send();
-  assert.equal(out.text, published(CODEX, TOLD('kb/home'), out.messageId));
+  assert.equal(out.text, published(CODEX, TOLD('kq/home'), out.messageId));
   assert.equal(tries(w), 1);
   await w.run(countedAt(NOW + HALF_HOUR + MINUTE));
   assert.deepEqual(w.reports().map((r) => r.message_id), [`report-${out.messageId}`]);
@@ -974,7 +974,7 @@ test('a notice written after the new add goes out as any other, and is listed an
   const w = await world(t);
   removeAndAddAgain(w);
   const out = await w.send();
-  assert.equal(out.text, published(CODEX, TOLD('kb/home'), out.messageId));
+  assert.equal(out.text, published(CODEX, TOLD('kq/home'), out.messageId));
   assert.deepEqual(sentRows(w.store).map((r) => r.message_id), [out.messageId]);
   await w.run(countedAt(w.time.now + HALF_HOUR + MINUTE));
   assert.deepEqual(w.reports().map((r) => r.message_id), [`report-${out.messageId}`]);
@@ -988,7 +988,7 @@ test('a notice to another friend that waits in the outbox is untouched by the re
   await w.drain();
   assert.deepEqual(notices(w.store).map((r) => [r.payload.messageId, r.result.status]), [[toB, 'not-sent'], [toC, 'published']]);
   assert.deepEqual(w.google.messages.map((m) => m.attributes.to), [idText(C.id)]);
-  assert.equal(lineOf(await retry(w, toC)), TOLD('kb/home'));
+  assert.equal(lineOf(await retry(w, toC)), TOLD('kq/home'));
 });
 
 for (const [what, during] of [['ID token', 'whileIdToken'], ['access token', 'whileAccessToken']]) {

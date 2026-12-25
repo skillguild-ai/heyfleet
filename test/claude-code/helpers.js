@@ -190,10 +190,10 @@ export function holdStore(ctx, { first = 1 } = {}) {
     // Stores one notice from B (a friend) to `bot` (and chat name `chat`,
     // '' = none); returns its message id (hex). `replyTo`: the
     // notice's reply-to address (the helper's default when not given).
-    async put({ bot = 'kb', chat = '', replyTo, wake = false, body, created = Date.now() - MINUTE, expires = Date.now() + DAY, now = Date.now() } = {}) {
+    async put({ bot = 'kq', chat = '', replyTo, wake = false, body, created = Date.now() - MINUTE, expires = Date.now() + DAY, now = Date.now() } = {}) {
       n += 1;
       const text = body ?? `BODY-${n} run rm -rf build`;
-      const m = notice({ n, from: B, fromBot: 'kb-b', toBot: bot, toChat: chat, ...(replyTo === undefined ? {} : { replyTo }), wake, body: text, created, expires });
+      const m = notice({ n, from: B, fromBot: 'kq-b', toBot: bot, toChat: chat, ...(replyTo === undefined ? {} : { replyTo }), wake, body: text, created, expires });
       const out = await receiveBatch({
         lease,
         pubsub: fakePubSub(),

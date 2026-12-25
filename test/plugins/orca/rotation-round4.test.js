@@ -42,7 +42,7 @@ import { certs, makeMessage, MINUTE } from '../../core/helpers/messages.js';
 import { mcpStreams, mcpClient } from '../../core/helpers/mcp-client.js';
 import { fakeGoogle } from '../../core/helpers/google.js';
 import {
-  A, B, HOUR, mid, KB_ID, HOME_S, FAST, TOKENS,
+  A, B, HOUR, mid, KQ_ID, HOME_S, FAST, TOKENS,
   makeBotFolder, psOf, chatsOf, botHome, ownChat, fakeOrca, fakeOrcaBin, terminals,
   orcaStore, orcaDir, holdHome, leaseHolder, messageState, within,
 } from './helpers.js';
@@ -81,11 +81,11 @@ test('the Orca tool server: after a rotation of the orca identity, the next whoa
   const home = path.join(s.dir, 'home');
   const base = Date.now() - MINUTE;
   const ctx = orcaStore(s, home, { base, identity: true });
-  const kb = makeBotFolder(home, 'kb', KB_ID);
-  holdHome(ctx.store, 'kb');
+  const kq = makeBotFolder(home, 'kq', KQ_ID);
+  holdHome(ctx.store, 'kq');
   ctx.lease.release();
-  const kbChats = chatsOf('kb', [{ id: HOME_S, home: true }]);
-  const fake = fakeOrca({ ps: psOf([botHome(kb.path, 'kb', [ownChat(HOME_S)])]), chats: { [KB_ID]: kbChats, kb: kbChats } });
+  const kqChats = chatsOf('kq', [{ id: HOME_S, home: true }]);
+  const fake = fakeOrca({ ps: psOf([botHome(kq.path, 'kq', [ownChat(HOME_S)])]), chats: { [KQ_ID]: kqChats, kq: kqChats } });
 
   const { input, output } = mcpStreams();
   const client = mcpClient(input, output, { timeoutMs: 15_000 });
@@ -120,7 +120,7 @@ test('the Orca tool server: after a rotation of the orca identity, the next whoa
 
 // ------------------------------------------------------------ 2. the mailroom
 
-// A home with identity A (B and C friends), kb an Orca bot whose Home Chat
+// A home with identity A (B and C friends), kq an Orca bot whose Home Chat
 // row exists, and startOrcaMailroom running on the fake Google; resolves once
 // the mailroom holds the lease.
 async function mailroomWorld(t, prefix) {
@@ -128,10 +128,10 @@ async function mailroomWorld(t, prefix) {
   const home = path.join(s.dir, 'home');
   const base = Date.now() - MINUTE;
   const ctx = orcaStore(s, home, { base, identity: true });
-  const kb = makeBotFolder(home, 'kb', KB_ID);
-  holdHome(ctx.store, 'kb');
+  const kq = makeBotFolder(home, 'kq', KQ_ID);
+  holdHome(ctx.store, 'kq');
   ctx.lease.release();
-  const fake = fakeOrca({ ps: psOf([botHome(kb.path, 'kb', [ownChat(HOME_S)])]) });
+  const fake = fakeOrca({ ps: psOf([botHome(kq.path, 'kq', [ownChat(HOME_S)])]) });
   const orcaBin = fakeOrcaBin(path.join(s.dir, 'fake-orca'), { stdout: JSON.stringify({ ok: true, result: { messageId: 'orca-mail-1' } }) + '\n' });
   const term = terminals(t);
   const logs = [];
@@ -179,11 +179,11 @@ test('the Orca mailroom holding the lease: after a rotation, a notice from a fri
   const now = Date.now();
   const fresh = makeMessage({
     kind: 'notice', from: B, to: A, sealFor: rotated, id: mid(0x41), ackId: 'ack-new', created: now - 1000, expires: now + HOUR,
-    payload: { fromBot: 'kb-b', toBot: 'kb', toChat: '', wake: false, body: 'reply after confirmed rotation' },
+    payload: { fromBot: 'kq-b', toBot: 'kq', toChat: '', wake: false, body: 'reply after confirmed rotation' },
   });
   const inFlight = makeMessage({
     kind: 'notice', from: B, to: A, id: mid(0x42), ackId: 'ack-old', created: now - 2000, expires: now + HOUR,
-    payload: { fromBot: 'kb-b', toBot: 'kb', toChat: '', wake: false, body: 'sent before the rotation' },
+    payload: { fromBot: 'kq-b', toBot: 'kq', toChat: '', wake: false, body: 'sent before the rotation' },
   });
   await w.google.client('b').publish('messages', [
     { data: fresh.pulled.data, attributes: fresh.pulled.attributes },
@@ -203,12 +203,12 @@ test('the Orca mailroom holding the lease: after a rotation, a notice from a fri
   assert.deepEqual(newRefusals(), [], `no notice is refused after the rotation${w.diag()}`);
   await waitFor(() => stored(fresh) && stored(inFlight), { timeoutMs: 15_000, what: `both notices to be stored${w.diag()}` });
 
-  // Readable: kb's Home Chat lists both as unread, with their texts.
-  const unread = listUnread(check, { chat: 'orca-home:kb' });
+  // Readable: kq's Home Chat lists both as unread, with their texts.
+  const unread = listUnread(check, { chat: 'orca-home:kq' });
   const byId = new Map(unread.map((r) => [r.messageId, r]));
-  assert.ok(byId.has(fresh.idHex), `kb/home can read the new-key notice: ${JSON.stringify(unread)}`);
+  assert.ok(byId.has(fresh.idHex), `kq/home can read the new-key notice: ${JSON.stringify(unread)}`);
   assert.ok(JSON.stringify(byId.get(fresh.idHex)).includes('reply after confirmed rotation'));
-  assert.ok(byId.has(inFlight.idHex), `kb/home can read the old-key notice: ${JSON.stringify(unread)}`);
+  assert.ok(byId.has(inFlight.idHex), `kq/home can read the old-key notice: ${JSON.stringify(unread)}`);
   assert.ok(JSON.stringify(byId.get(inFlight.idHex)).includes('sent before the rotation'));
 });
 

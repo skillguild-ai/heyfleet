@@ -313,8 +313,8 @@ test('friends list shows waiting-for-card before outbox drain, and added (waitin
 
 test('after add with expired card and drain, notice arriving before B\'s new card waits (not refused) and becomes unread mail once new card, hello, and accept arrive', async (t) => {
   const ctx = setupCtx(t);
-  const CHAT = 'chat-kb-home';
-  assert.equal(setChat(ctx.store, { chat: CHAT, bot: 'kb', name: 'home', now: T0 - 4 * HOUR }).status, 'set');
+  const CHAT = 'chat-kq-home';
+  assert.equal(setChat(ctx.store, { chat: CHAT, bot: 'kq', name: 'home', now: T0 - 4 * HOUR }).status, 'set');
 
   // A and B were friends earlier with a card that has since expired; A removed B.
   befriendOn(ctx.store, A, B, {
@@ -360,7 +360,7 @@ test('after add with expired card and drain, notice arriving before B\'s new car
   const fromB = notice({
     n: 1,
     from: B,
-    toBot: 'kb',
+    toBot: 'kq',
     created: T0 + 1000,
     expires: T0 + HOUR,
     body: 'hello before my new card arrived',

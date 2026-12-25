@@ -481,7 +481,7 @@ test('codexQueue passes killSignal: \'SIGKILL\', shell: false, and timeout (expl
     runs.push(args);
     return { stdout: '', stderr: '' };
   };
-  assert.equal(await codexQueue(BUNDLED, { run, timeoutMs: 1234 })('chat-1', 'heyfleet: 1 unread for kb'), true);
+  assert.equal(await codexQueue(BUNDLED, { run, timeoutMs: 1234 })('chat-1', 'heyfleet: 1 unread for kq'), true);
   assert.equal(runs.length, 1);
   assert.equal(runs[0][2].timeout, 1234);
   assert.equal(runs[0][2].shell, false);
@@ -521,11 +521,11 @@ test('codexQueue resolves \'unknown\' near timeoutMs when a real child traps SIG
         return pending;
       };
       const started = Date.now();
-      const answer = await codexQueue(BUNDLED, { run, timeoutMs })('chat-1', 'heyfleet: 1 unread for kb');
+      const answer = await codexQueue(BUNDLED, { run, timeoutMs })('chat-1', 'heyfleet: 1 unread for kq');
       const elapsed = Date.now() - started;
       assert.equal(seen.length, 1, 'run once');
       assert.equal(seen[0][0], BUNDLED);
-      assert.deepEqual(seen[0][1], ['queue', '--thread', 'chat-1', '--message', 'heyfleet: 1 unread for kb']);
+      assert.deepEqual(seen[0][1], ['queue', '--thread', 'chat-1', '--message', 'heyfleet: 1 unread for kq']);
       assert.equal(answer, 'unknown', `${what}: a timed-out child must never count as queued (true)`);
       assert.ok(elapsed < timeoutMs + 2000, `resolved near timeoutMs (${elapsed} ms), not after the child exited on its own`);
     });
@@ -566,7 +566,7 @@ test('codexQueue default execFile resolves \'unknown\' near timeoutMs when a fak
         }
       });
       const started = Date.now();
-      const answer = await codexQueue(codex.file, { timeoutMs })('chat-1', 'heyfleet: 1 unread for kb');
+      const answer = await codexQueue(codex.file, { timeoutMs })('chat-1', 'heyfleet: 1 unread for kq');
       const elapsed = Date.now() - started;
       assert.equal(answer, 'unknown', `${what}: default execFile must resolve 'unknown', never true`);
       assert.ok(elapsed < timeoutMs + 2000, `resolved near timeoutMs (${elapsed} ms), not after the child exited on its own`);

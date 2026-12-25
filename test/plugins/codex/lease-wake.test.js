@@ -44,15 +44,15 @@ function intruderOn(s, file) {
 
 const holderOf = (store) => store.db.prepare('SELECT holder FROM lease WHERE one = 1').get().holder;
 
-// A seeded store with chat-1 holding kb/home (core setChat, as
+// A seeded store with chat-1 holding kq/home (core setChat, as
 // whoami leaves it).
 async function boundWorld(t) {
   const s = scratch(t, 'issue16-lease-');
   const home = path.join(s.dir, 'home');
   const ctx = codexStore(s, home);
-  await setIdentity(ctx.store, 'chat-1', 'kb');
-  const [kb] = await ctx.seed([{ n: 1, toBot: 'kb', wake: true }]);
-  return { s, home, ctx, kb };
+  await setIdentity(ctx.store, 'chat-1', 'kq');
+  const [kq] = await ctx.seed([{ n: 1, toBot: 'kq', wake: true }]);
+  return { s, home, ctx, kq };
 }
 
 // ------------------------------------------------------------ wakeDue with a lease
@@ -60,9 +60,9 @@ async function boundWorld(t) {
 test('wakeDue with a held lease queues the wake and counts the attempt', async (t) => {
   const w = await boundWorld(t);
   const q = queueRecorder(true);
-  assert.deepEqual(await wakeDue(w.ctx.store, { lease: w.ctx.lease, queue: q.queue, now: NOW }), [{ bot: 'kb', chat: 'chat-1', ok: true }]);
+  assert.deepEqual(await wakeDue(w.ctx.store, { lease: w.ctx.lease, queue: q.queue, now: NOW }), [{ bot: 'kq', chat: 'chat-1', ok: true }]);
   assert.equal(q.calls.length, 1);
-  assert.equal(attemptCount(w.ctx.store, { messageId: w.kb.id, chat: 'chat-1', channel: 'queue' }), 1);
+  assert.equal(attemptCount(w.ctx.store, { messageId: w.kq.id, chat: 'chat-1', channel: 'queue' }), 1);
 });
 
 test('wakeDue with a lease another process took over records nothing and queues nothing; the new holder can', async (t) => {
@@ -74,10 +74,10 @@ test('wakeDue with a lease another process took over records nothing and queues 
   const old = queueRecorder(true);
   assert.deepEqual(await wakeDue(w.ctx.store, { lease: w.ctx.lease, queue: old.queue, now: NOW }), []);
   assert.deepEqual(old.calls, [], 'the old holder queues nothing');
-  assert.equal(attemptCount(w.ctx.store, { messageId: w.kb.id, chat: 'chat-1', channel: 'queue' }), 0, 'and counts no attempt');
+  assert.equal(attemptCount(w.ctx.store, { messageId: w.kq.id, chat: 'chat-1', channel: 'queue' }), 0, 'and counts no attempt');
 
   const next = queueRecorder(true);
-  assert.deepEqual(await wakeDue(other, { lease: intruder, queue: next.queue, now: NOW }), [{ bot: 'kb', chat: 'chat-1', ok: true }]);
+  assert.deepEqual(await wakeDue(other, { lease: intruder, queue: next.queue, now: NOW }), [{ bot: 'kq', chat: 'chat-1', ok: true }]);
   assert.equal(next.calls.length, 1);
 });
 
@@ -88,9 +88,9 @@ test('wakeDue with a lease that was never taken records nothing and queues nothi
   const q = queueRecorder(true);
   assert.deepEqual(await wakeDue(w.ctx.store, { lease: idle, queue: q.queue, now: NOW }), []);
   assert.deepEqual(q.calls, []);
-  assert.equal(attemptCount(w.ctx.store, { messageId: w.kb.id, chat: 'chat-1', channel: 'queue' }), 0);
+  assert.equal(attemptCount(w.ctx.store, { messageId: w.kq.id, chat: 'chat-1', channel: 'queue' }), 0);
   // The contrast: the holder's lease wakes it.
-  assert.deepEqual(await wakeDue(w.ctx.store, { lease: w.ctx.lease, queue: q.queue, now: NOW }), [{ bot: 'kb', chat: 'chat-1', ok: true }]);
+  assert.deepEqual(await wakeDue(w.ctx.store, { lease: w.ctx.lease, queue: q.queue, now: NOW }), [{ bot: 'kq', chat: 'chat-1', ok: true }]);
 });
 
 test('wakeDue does not queue when the lease is lost between the commit and the queue call', async (t) => {
@@ -146,8 +146,8 @@ test('a server whose lease was taken over while its pull is outstanding queues n
   // The waker uses the real clock: notices made just now.
   const base = Date.now() - MINUTE;
   const ctx = codexStore(s, b.home, { base });
-  for (const [chat, bot] of [['chat-kb', 'kb'], ['chat-ops', 'ops']]) await setIdentity(ctx.store, chat, bot);
-  await ctx.seed([{ n: 1, toBot: 'kb', wake: true }], { now: base + 1000 });
+  for (const [chat, bot] of [['chat-kq', 'kq'], ['chat-ops', 'ops']]) await setIdentity(ctx.store, chat, bot);
+  await ctx.seed([{ n: 1, toBot: 'kq', wake: true }], { now: base + 1000 });
   ctx.lease.release(); // the server's mailroom can take the lease at once
 
   const slow = slowPulls(google.client('codex'), 900);
@@ -164,10 +164,10 @@ test('a server whose lease was taken over while its pull is outstanding queues n
     assert.equal(server.on, true);
     await client.initialize();
 
-    // The contrast: while it holds the lease, the server wakes kb's chat.
+    // The contrast: while it holds the lease, the server wakes kq's chat.
     await waitFor(() => server.mailroom.state === 'active', { timeoutMs: 10_000, what: 'the mailroom to be active' });
-    await waitFor(() => q.calls.length >= 1, { timeoutMs: 10_000, what: 'the wake of kb' });
-    assert.equal(q.calls[0][0], 'chat-kb');
+    await waitFor(() => q.calls.length >= 1, { timeoutMs: 10_000, what: 'the wake of kq' });
+    assert.equal(q.calls[0][0], 'chat-kq');
 
     // Right after a new pull starts (it is served 900 ms later), another
     // process takes the lease over.
@@ -183,7 +183,7 @@ test('a server whose lease was taken over while its pull is outstanding queues n
 
     // The window ends when the old pull returns and the mailroom goes to standby.
     await waitFor(() => server.mailroom.state === 'standby', { timeoutMs: 10_000, what: 'the old mailroom to go to standby' });
-    assert.deepEqual(q.calls.map(([chat]) => chat), ['chat-kb'], 'the old server never queued for ops');
+    assert.deepEqual(q.calls.map(([chat]) => chat), ['chat-kq'], 'the old server never queued for ops');
     assert.equal(attemptCount(other, { messageId: ops.id, chat: 'chat-ops', channel: 'queue' }), 0, 'and counted no queue attempt');
 
     // The new holder can still wake ops' chat.
@@ -210,8 +210,8 @@ test('a Codex tool server wakes only while its mailroom holds the lease', { time
   google.addSubscription(`dir-${b.id}`);
   const base = Date.now() - MINUTE;
   const ctx = codexStore(s, b.home, { base });
-  for (const [chat, bot] of [['chat-kb', 'kb'], ['chat-ops', 'ops']]) await setIdentity(ctx.store, chat, bot);
-  await ctx.seed([{ n: 1, toBot: 'kb', wake: true }], { now: base + 1000 });
+  for (const [chat, bot] of [['chat-kq', 'kq'], ['chat-ops', 'ops']]) await setIdentity(ctx.store, chat, bot);
+  await ctx.seed([{ n: 1, toBot: 'kq', wake: true }], { now: base + 1000 });
   ctx.lease.release();
 
   const q = queueRecorder(true);
@@ -231,8 +231,8 @@ test('a Codex tool server wakes only while its mailroom holds the lease', { time
   try {
     await client.initialize();
     await waitFor(() => server.mailroom.state === 'active', { timeoutMs: 10_000, what: 'the mailroom to be active' });
-    await inRounds(() => q.calls.length >= 1, { timeoutMs: 10_000, what: 'the wake of kb' });
-    assert.deepEqual(q.calls.map(([chat]) => chat), ['chat-kb']);
+    await inRounds(() => q.calls.length >= 1, { timeoutMs: 10_000, what: 'the wake of kq' });
+    assert.deepEqual(q.calls.map(([chat]) => chat), ['chat-kq']);
 
     await waitFor(() => {
       t.mock.timers.tick(1); // takeoverMs 0 takes a heartbeat from before now, not one from now
@@ -245,13 +245,13 @@ test('a Codex tool server wakes only while its mailroom holds the lease', { time
     // waker still running would queue within one round.
     await keepsLease(t, ctx.store, intruder, FAST.takeoverMs);
     assert.equal(server.mailroom.state, 'standby', 'still on standby during the wait');
-    assert.deepEqual(q.calls.map(([chat]) => chat), ['chat-kb'], 'no wake while another process holds the lease');
+    assert.deepEqual(q.calls.map(([chat]) => chat), ['chat-kq'], 'no wake while another process holds the lease');
 
     // The lease comes back: ops is woken now, so it was due.
     intruder.release();
     await waitFor(() => server.mailroom.state === 'active', { timeoutMs: 10_000, what: 'the mailroom to take the lease back' });
     await inRounds(() => q.calls.length >= 2, { timeoutMs: 10_000, what: 'the wake of ops after the lease came back' });
-    assert.deepEqual(q.calls.map(([chat]) => chat), ['chat-kb', 'chat-ops']);
+    assert.deepEqual(q.calls.map(([chat]) => chat), ['chat-kq', 'chat-ops']);
     assert.ok(q.calls[1][1].startsWith(unreadLine(1, 'ops')), q.calls[1][1]);
   } finally {
     intruder.release();

@@ -78,7 +78,7 @@ const isWindows = process.platform === 'win32';
 const PAUSES = { ...T, skip: isWindows && 'SIGSTOP and SIGCONT do not exist on Windows (Node child_process), and these tests pause waiter 1 with them' };
 const CHAT = 'chat-1';
 const WAITER_KEY = `claude-code/waiter/${CHAT}`;
-const HINT = `${hintText('kb', 1)}\n`;
+const HINT = `${hintText('kq', 1)}\n`;
 
 // Waiter 1 of probe(): a short lifetime, and no poll between its first look
 // and its last.
@@ -277,14 +277,14 @@ async function said(w, who, word, ms = 5000) {
   return Date.now();
 }
 
-// A home set up with identity A and friend B; chat-1 holds kb/home (whoami
+// A home set up with identity A and friend B; chat-1 holds kq/home (whoami
 // through the hook and an in-process tool server, then ended). The test holds
 // the mailroom lease and stores notices through it.
 async function homeChat(t) {
   const ctx = makeHome(t, { prefix: 'issue63-cc-' });
   const db = holdStore(ctx);
   const srv = await startServer(ctx, { parentPid: process.pid });
-  await whoamiAs(ctx, srv, CHAT, 'kb');
+  await whoamiAs(ctx, srv, CHAT, 'kq');
   await srv.end();
   const env = childEnv(ctx.home, ON_ENV);
   const P = await plugin();
@@ -507,7 +507,7 @@ async function probe(t, { secondAt, secondOnGiveUp = false, secondBeforeDeadline
   );
   assert.equal(recordPid(db), w2.pid, `the waiter record names the new waiter's pid ${w2.pid} (waiter 1 was ${w1.pid})`);
 
-  const id = await db.put({ bot: 'kb', wake: true });
+  const id = await db.put({ bot: 'kq', wake: true });
   const woke = await within(w2.done, 6000, 'the new waiter to wake the chat for a notice');
   assert.equal(woke.code, 2, `a notice stored after the overlap makes the new waiter exit 2 (stderr ${JSON.stringify(woke.stderr)})`);
   assert.equal(woke.stderr, HINT, 'with the hint');
@@ -689,7 +689,7 @@ test('one waiter per chat with real processes: a Stop while waiter 1 is far from
   assert.ok(w1.running(), 'waiter 1 still runs');
   assert.equal(recordPid(db), w1.pid, 'the record still names waiter 1');
 
-  const id = await db.put({ bot: 'kb', wake: true });
+  const id = await db.put({ bot: 'kq', wake: true });
   await within(w1.exited, 5000, 'waiter 1 to wake the chat');
   assert.equal(w1.exit.code, 2, `waiter 1 exits 2 for the notice (stderr ${JSON.stringify(w1.stderr)})`);
   assert.equal(w1.stderr, HINT, 'with the hint');
@@ -724,12 +724,12 @@ test('no writer: waiter 1 renews at its lifetime end, and with an overlapping St
   const [liveName, listener] = live[0];
   assert.equal(recordPid(db), listener.pid, `the record names the live waiter, ${liveName}`);
 
-  const id = await db.put({ bot: 'kb', wake: true });
+  const id = await db.put({ bot: 'kq', wake: true });
   const woke = await within(listener.done, 6000, `${liveName} to wake the chat`);
   assert.equal(woke.code, 2, `the live waiter exits 2 for the notice (stderr ${JSON.stringify(woke.stderr)})`);
   assert.equal(woke.stderr, HINT, 'with the hint');
   await sleep(1500); // room for a second waiter to claim it too, if one were left
-  const hints = waiters.filter(([, w]) => w.stderr.includes(hintText('kb', 1))).map(([name]) => name);
+  const hints = waiters.filter(([, w]) => w.stderr.includes(hintText('kq', 1))).map(([name]) => name);
   assert.deepEqual(hints, [liveName], 'only one waiter announced the notice');
   assert.deepEqual(db.announced(), [{ message_id: id, chat_id: CHAT }], 'the notice is announced once, in chat-1');
   assert.equal(waiters.filter(([, w]) => w.running()).length, 0, 'no waiter for the chat is left running');
@@ -750,13 +750,13 @@ function liveness() {
   return { isAlive: (pid) => !dead.has(pid), kill: (pid) => dead.add(pid) };
 }
 
-// A set-up home where chat-1 holds kb/home (core setChat, what whoami
+// A set-up home where chat-1 holds kq/home (core setChat, what whoami
 // stores), the test's store, and waiters in this process that end when the
 // test ends.
 async function inProcess(t) {
   const ctx = makeHome(t, { prefix: 'issue63-r2-' });
   const db = holdStore(ctx);
-  setChat(db.store, { chat: CHAT, bot: 'kb', name: 'home' });
+  setChat(db.store, { chat: CHAT, bot: 'kq', name: 'home' });
   const P = await plugin();
   const env = envOf(ctx.home, ON_ENV);
   const live = liveness();
@@ -815,7 +815,7 @@ test('a Stop waiting for an old waiter, whose own chat process P1 is gone and wh
   assert.equal(json(WAITER_KEY)?.pid, W3, 'it armed nothing: the record names the resume waiter');
   assert.equal((await settlesWithin(resumed.promise, 100)).settled, false, 'the resume waiter still listens');
 
-  const id = await db.put({ bot: 'kb', wake: true });
+  const id = await db.put({ bot: 'kq', wake: true });
   assert.deepEqual(await within(resumed.promise, 5000, 'the resume waiter to wake the chat'), { code: 2, stderr: HINT });
   assert.deepEqual(db.announced(), [{ message_id: id, chat_id: CHAT }], 'announced once, in chat-1');
   // What the Orca reopener reads now: no waiter recorded, and the recorded
@@ -838,8 +838,8 @@ test('The process number of a dead waiter is in use again: a Stop more than a mi
     assert.equal(json(WAITER_KEY)?.pid, W2, `${past} ms past: it armed with its first try`);
     const { until } = json(WAITER_KEY);
     assert.ok(until >= began + 600_000 && until <= Date.now() + 600_000, 'with its own end');
-    await db.put({ bot: 'kb', wake: true });
-    assert.deepEqual(await within(next.promise, 5000, 'the new waiter to wake the chat'), { code: 2, stderr: `${hintText('kb', n + 1)}\n` });
+    await db.put({ bot: 'kq', wake: true });
+    assert.deepEqual(await within(next.promise, 5000, 'the new waiter to wake the chat'), { code: 2, stderr: `${hintText('kq', n + 1)}\n` });
     assert.equal(state(WAITER_KEY), null);
   }
 });

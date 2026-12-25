@@ -6,8 +6,8 @@ The Codex plugin SHALL give Codex chats in the Codex desktop app the agent-msg t
 
 #### Scenario: Notice for an open Codex chat
 
-- **WHEN** a wake-on notice arrives for name `kb` on Codex while the app is open and a chat holds `kb/home`
-- **THEN** within one minute the mailroom SHALL queue to that chat one message that starts with `agent-msg:` and names `kb` and its unread count; the app is expected to start a turn with it (seen with a `codex queue` run by hand; the plugin's own queue wake is checked in task 19.1)
+- **WHEN** a wake-on notice arrives for name `kq` on Codex while the app is open and a chat holds `kq/home`
+- **THEN** within one minute the mailroom SHALL queue to that chat one message that starts with `agent-msg:` and names `kq` and its unread count; the app is expected to start a turn with it (seen with a `codex queue` run by hand; the plugin's own queue wake is checked in task 19.1)
 
 #### Scenario: PreToolUse ticket hook allows three tools only
 
@@ -16,12 +16,12 @@ The Codex plugin SHALL give Codex chats in the Codex desktop app the agent-msg t
 
 #### Scenario: Queue fails
 
-- **WHEN** a wake-on notice arrives for name `kb` on Codex and queueing the wake definitely fails (no bundled `codex`, a spawn error or a non-zero exit) while this mailroom is still active
+- **WHEN** a wake-on notice arrives for name `kq` on Codex and queueing the wake definitely fails (no bundled `codex`, a spawn error or a non-zero exit) while this mailroom is still active
 - **THEN** one line SHALL be logged, the notice SHALL stay unread, and the chat SHALL show the hint at its next turn
 
 #### Scenario: Queue times out
 
-- **WHEN** a wake-on notice arrives for name `kb` on Codex and queueing the wake times out
+- **WHEN** a wake-on notice arrives for name `kq` on Codex and queueing the wake times out
 - **THEN** one line SHALL be logged, the chat SHALL be told at most once and get no hint of its own for that notice, and the notice SHALL stay unread for the next `inbox` call and be counted by later hints
 
 #### Scenario: Queue outcome unknown on signal, output overflow or server close
@@ -31,7 +31,7 @@ The Codex plugin SHALL give Codex chats in the Codex desktop app the agent-msg t
 
 #### Scenario: No chat holds the name
 
-- **WHEN** a wake-on notice arrives for name `kb` on Codex, no chat holds `kb/home`, the fallback is `main`, and a chat holds `main/home`
+- **WHEN** a wake-on notice arrives for name `kq` on Codex, no chat holds `kq/home`, the fallback is `main`, and a chat holds `main/home`
 - **THEN** the chat holding `main/home` SHALL be woken as for its own notice, and no other chat SHALL be told
 
 #### Scenario: Inside Orca
@@ -55,8 +55,8 @@ In Claude Code, Codex, Antigravity and GitHub Copilot the plugin SHALL give four
 
 #### Scenario: Claude Code to Codex
 
-- **WHEN** a Claude Code agent sends "tests pass, see PR #4" to `owner/mac-mini/codex/kb`
-- **THEN** the Codex chat holding `kb/home` SHALL read that exact text with `inbox`
+- **WHEN** a Claude Code agent sends "tests pass, see PR #4" to `owner/mac-mini/codex/kq`
+- **THEN** the Codex chat holding `kq/home` SHALL read that exact text with `inbox`
 
 #### Scenario: Codex adds hook-trust advice when hooks did not run
 
@@ -84,8 +84,8 @@ Setup SHALL ask once per machine and harness which name receives notices that ma
 
 #### Scenario: Set up before task 29
 
-- **WHEN** a harness's `config.json` holds `botFather` `bot-father` and no `fallback`, a chat holds `bot-father/home`, and setup runs again
-- **THEN** setup SHALL NOT ask, and a notice for a name nobody set up SHALL go to the chat holding `bot-father/home`
+- **WHEN** a harness's `config.json` holds `botFather` `front-desk` and no `fallback`, a chat holds `front-desk/home`, and setup runs again
+- **THEN** setup SHALL NOT ask, and a notice for a name nobody set up SHALL go to the chat holding `front-desk/home`
 
 #### Scenario: Conflicting fallback options refused
 

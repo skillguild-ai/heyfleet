@@ -116,7 +116,7 @@ function handClock(t, now) {
 async function lastSleepWakesEarly(t, { pollMs, lifetimeMs = LIFE, isAlive: wrapped, onHome = () => {}, onArmed = () => {} }) {
   const { ctx, srv, P, waiter, record } = await world(t);
   onHome(ctx);
-  await whoamiAs(ctx, srv, 'chat-1', 'kb');
+  await whoamiAs(ctx, srv, 'chat-1', 'kq');
   await srv.end();
   const looks = [];
   const isAlive = (pid) => {
@@ -260,7 +260,7 @@ function busyLookTakes(t, ms) {
 // look takes 5 s of the test's clock: the lifetime end stays where it was.
 test('a write lock held by another connection across a look during the wait does not make the waiter reject; it renews at its lifetime end', T, async (t) => {
   const { ctx, db, srv, P, waiter } = await world(t);
-  await whoamiAs(ctx, srv, 'chat-1', 'kb');
+  await whoamiAs(ctx, srv, 'chat-1', 'kq');
   const other = otherConnection(ctx);
   const looks = [];
   const isAlive = (pid) => {
@@ -297,7 +297,7 @@ test('a write lock held by another connection across a look during the wait does
 
 test('a write lock held by another connection across a look during the wait does not make the waiter reject; a notice after it still wakes the chat', T, async (t) => {
   const { ctx, db, srv, waiter } = await world(t);
-  await whoamiAs(ctx, srv, 'chat-1', 'kb');
+  await whoamiAs(ctx, srv, 'chat-1', 'kq');
   const other = otherConnection(ctx);
   const running = waiter('chat-1', W1, { pollMs: 50 }); // the default lifetime
   running.catch(() => {});
@@ -309,8 +309,8 @@ test('a write lock held by another connection across a look during the wait does
   assert.ok(met, `set-up: a look during the wait met the lock (held ${releasedAt - lockedAt} ms)`);
   assert.equal(after.settled, false, 'the waiter is still waiting after the lock is let go');
 
-  const id = await db.put({ bot: 'kb', wake: true });
-  assert.deepEqual(await within(running, 10_000, 'the waiter to wake for the notice'), { code: 2, stderr: `${hintText('kb', 1)}\n` }, 'the hint for the notice');
+  const id = await db.put({ bot: 'kq', wake: true });
+  assert.deepEqual(await within(running, 10_000, 'the waiter to wake for the notice'), { code: 2, stderr: `${hintText('kq', 1)}\n` }, 'the hint for the notice');
   assert.deepEqual(db.announced(), [{ message_id: id, chat_id: 'chat-1' }], 'claimed for chat 1');
   assert.equal(db.stateOf(id), 'unread');
 });
@@ -321,7 +321,7 @@ test('a write lock held by another connection across a look during the wait does
 // the only look that meets the lock.
 test('a write lock held across the last look: a home chat\'s waiter resolves { code: 0, stderr: "" }, not the renewal, and does not reject', T, async (t) => {
   const { ctx, db, srv, waiter } = await world(t);
-  await whoamiAs(ctx, srv, 'chat-1', 'kb');
+  await whoamiAs(ctx, srv, 'chat-1', 'kq');
   await srv.end();
   const other = otherConnection(ctx);
   holdClock(t);
@@ -354,7 +354,7 @@ function throwingAt(n) {
 
 test('an error other than a locked store in a look during the wait still makes the waiter reject with that error', T, async (t) => {
   const { ctx, srv, waiter } = await world(t);
-  await whoamiAs(ctx, srv, 'chat-1', 'kb');
+  await whoamiAs(ctx, srv, 'chat-1', 'kq');
   const { boom, isAlive, calls } = throwingAt(2); // the first poll after the look at once
   const running = waiter('chat-1', W1, { pollMs: 50, isAlive }); // the default lifetime
   await assert.rejects(within(running, 10_000, 'the waiter to settle'), (error) => error === boom, 'rejects with isAlive\'s own error');
@@ -363,7 +363,7 @@ test('an error other than a locked store in a look during the wait still makes t
 
 test('an error other than a locked store at the last look still makes the waiter reject with that error', T, async (t) => {
   const { ctx, db, srv, waiter } = await world(t);
-  await whoamiAs(ctx, srv, 'chat-1', 'kb');
+  await whoamiAs(ctx, srv, 'chat-1', 'kq');
   const { boom, isAlive, calls } = throwingAt(2); // with no poll before the end, look 2 is the last look
   await srv.end();
   holdClock(t);
@@ -378,14 +378,14 @@ test('an error other than a locked store at the last look still makes the waiter
 
 test('a write lock held across the last look: a notice stored before it gets no hint, is not claimed and stays unread; the waiter resolves { code: 0, stderr: "" }', T, async (t) => {
   const { ctx, db, srv, waiter } = await world(t);
-  await whoamiAs(ctx, srv, 'chat-1', 'kb');
+  await whoamiAs(ctx, srv, 'chat-1', 'kq');
   await srv.end();
   const other = otherConnection(ctx);
   holdClock(t);
   const running = follow(waiter('chat-1', W1, { ...SLOW, lifetimeMs: 600 }));
   await advance(t, 150);
   assert.equal(running.settled, false, 'armed');
-  const id = await db.put({ bot: 'kb', wake: true }); // due at the last look, with no poll before it
+  const id = await db.put({ bot: 'kq', wake: true }); // due at the last look, with no poll before it
   other.lock(); // held until the waiter ends
 
   const value = await endsIn(t, running, 450);

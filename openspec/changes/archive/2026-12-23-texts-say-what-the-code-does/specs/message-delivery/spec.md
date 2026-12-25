@@ -49,13 +49,13 @@ The receiving mailroom SHALL pick the chat that a notice is for from the identit
 
 #### Scenario: Named chat
 
-- **WHEN** a notice comes for `kb/review` and a chat holds `kb/review`
-- **THEN** that chat SHALL be told, and the chat holding `kb/home` SHALL NOT
+- **WHEN** a notice comes for `kq/review` and a chat holds `kq/review`
+- **THEN** that chat SHALL be told, and the chat holding `kq/home` SHALL NOT
 
 #### Scenario: No chat name, or a chat nobody holds
 
-- **WHEN** a notice comes for `kb`, or for `kb/nobody`, and a chat holds `kb/home`
-- **THEN** the chat holding `kb/home` SHALL be told
+- **WHEN** a notice comes for `kq`, or for `kq/nobody`, and a chat holds `kq/home`
+- **THEN** the chat holding `kq/home` SHALL be told
 
 #### Scenario: Name nobody set up
 
@@ -69,8 +69,8 @@ The receiving mailroom SHALL pick the chat that a notice is for from the identit
 
 #### Scenario: Only a named chat set up
 
-- **WHEN** chats hold `kb/review` and `main/home`, no chat holds `kb/home`, the fallback is `main`, and notices come for `kb/review` and for `kb`
-- **THEN** the chat holding `kb/review` SHALL be told of the first, and the second SHALL go to the chat holding `main/home`
+- **WHEN** chats hold `kq/review` and `main/home`, no chat holds `kq/home`, the fallback is `main`, and notices come for `kq/review` and for `kq`
+- **THEN** the chat holding `kq/review` SHALL be told of the first, and the second SHALL go to the chat holding `main/home`
 
 #### Scenario: Set up later
 
@@ -79,8 +79,8 @@ The receiving mailroom SHALL pick the chat that a notice is for from the identit
 
 #### Scenario: Wakes per chat
 
-- **WHEN** a queued Codex wake for `kb/review` is still outstanding, and a notice then comes for `kb`, whose `kb/home` chat is idle
-- **THEN** the chat holding `kb/home` SHALL get its own wake, not held back by the one for `kb/review`
+- **WHEN** a queued Codex wake for `kq/review` is still outstanding, and a notice then comes for `kq`, whose `kq/home` chat is idle
+- **THEN** the chat holding `kq/home` SHALL get its own wake, not held back by the one for `kq/review`
 
 #### Scenario: No fallback chat either
 
@@ -250,7 +250,7 @@ A notice SHALL reach a chat as unread mail. The harness SHALL tell only the chat
 
 #### Scenario: Chat with no identity
 
-- **WHEN** a notice arrives for `kb`, and a chat with no identity is open and idle next to the chat holding `kb/home`
+- **WHEN** a notice arrives for `kq`, and a chat with no identity is open and idle next to the chat holding `kq/home`
 - **THEN** the chat with no identity SHALL get no hint and no wake, at once or at its next turn
 
 #### Scenario: The wake did not work
@@ -260,5 +260,5 @@ A notice SHALL reach a chat as unread mail. The harness SHALL tell only the chat
 
 #### Scenario: Two chats of one name
 
-- **WHEN** chats holding `kb/home` and `kb/review` are open, and a notice comes for `kb`
-- **THEN** only the chat holding `kb/home` SHALL be told
+- **WHEN** chats holding `kq/home` and `kq/review` are open, and a notice comes for `kq`
+- **THEN** only the chat holding `kq/home` SHALL be told

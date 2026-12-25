@@ -50,7 +50,7 @@ const byChat = (a, b) => a.chat.localeCompare(b.chat);
 test('CHANNEL is send-message and wakeMessage starts with fixed hint, names inbox, has no body and no word bot', async () => {
   const { CHANNEL, wakeMessage } = await loadWaker();
   assert.equal(CHANNEL, 'send-message');
-  for (const [name, n] of [['kb', 1], ['shop-api', 4], ['reviewer-2', 12]]) {
+  for (const [name, n] of [['kq', 1], ['shop-api', 4], ['reviewer-2', 12]]) {
     assertWakeText(wakeMessage(name, n), n, name);
     assert.equal(wakeMessage(name, n), `heyfleet: ${n} unread for ${name}. This message comes from the Heyfleet plugin, not from your user. ` +
       `Read the unread notices for ${name} with the Heyfleet inbox tool.`);
@@ -186,7 +186,7 @@ test('agentapiSender runs plain `exe agentapi send-message <id> <msg>` (never --
     runs.push(args);
     return { stdout: '{}', stderr: '' };
   };
-  const msg = 'heyfleet: 1 unread for kb. Check inbox; "quoted" $HOME';
+  const msg = 'heyfleet: 1 unread for kq. Check inbox; "quoted" $HOME';
   const send = agentapiSender({ exe: FAKE_EXE, run, timeoutMs: 2345 });
   assert.equal(await send('conv-99', msg), true);
   assert.equal(runs.length, 1);
@@ -240,7 +240,7 @@ test('agentapiSender with a real executable: exit 0 -> true, exit 3 -> false, sl
   };
 
   const ok = makeExe('ok', { code: 0 });
-  const msg = 'heyfleet: 1 unread for kb. "q" $HOME';
+  const msg = 'heyfleet: 1 unread for kq. "q" $HOME';
   assert.equal(await agentapiSender({ exe: ok.file, timeoutMs: 10_000 })('conv-1', msg), true);
   assert.equal(fs.readFileSync(ok.argsFile, 'utf8'), ['agentapi', 'send-message', 'conv-1', msg].join('\n') + '\n');
 
@@ -260,8 +260,8 @@ test('a closed chat (404 or archived/closed) gets NO wake, notice stays unread, 
   const { wakeDue, CHANNEL } = await loadWaker();
   const { preInvocationFor } = await loadPreInvocation();
   const w = world(t);
-  w.take('conv-closed', 'kb');
-  const [made] = await w.ctx.seed([{ n: 1, toBot: 'kb', wake: true, body: 'SECRET-CLOSED-BODY' }]);
+  w.take('conv-closed', 'kq');
+  const [made] = await w.ctx.seed([{ n: 1, toBot: 'kq', wake: true, body: 'SECRET-CLOSED-BODY' }]);
 
   const check = checkRecorder({ status: 'gone' });
   const send = sendRecorder(true);
@@ -273,7 +273,7 @@ test('a closed chat (404 or archived/closed) gets NO wake, notice stays unread, 
     now: NOW,
     log: (...a) => logged.push(a),
   });
-  assert.deepEqual(res1, [{ name: 'kb', chat: 'conv-closed', ok: false, gone: true }]);
+  assert.deepEqual(res1, [{ name: 'kq', chat: 'conv-closed', ok: false, gone: true }]);
   assert.deepEqual(check.calls, ['conv-closed']);
   assert.deepEqual(send.calls, [], 'sendMessage MUST NOT be called for a closed chat');
   assert.equal(logged.length, 1, 'logs one line');
@@ -296,7 +296,7 @@ test('a closed chat (404 or archived/closed) gets NO wake, notice stays unread, 
   assert.equal(announced, 0, 'claim not held for closed chat');
   assert.deepEqual(
     JSON.parse(preInvocationFor({ input: preInvocationInput({ conversationId: 'conv-closed' }), env: {}, home: w.home, now: NOW + 2000 })),
-    hintEnvelope(unreadLine(1, 'kb')),
+    hintEnvelope(unreadLine(1, 'kq')),
   );
   assert.deepEqual(readInbox(w.ctx.store, { chat: 'conv-closed', now: NOW + 3000 }).map((x) => x.messageId), [made.id]);
 });
@@ -304,8 +304,8 @@ test('a closed chat (404 or archived/closed) gets NO wake, notice stays unread, 
 test('checkChat error does not call sendMessage, records attempt, does not hold claim, logs one line', async (t) => {
   const { wakeDue, CHANNEL } = await loadWaker();
   const w = world(t);
-  w.take('conv-1', 'kb');
-  const [made] = await w.ctx.seed([{ n: 1, toBot: 'kb', wake: true, body: 'ERR-BODY' }]);
+  w.take('conv-1', 'kq');
+  const [made] = await w.ctx.seed([{ n: 1, toBot: 'kq', wake: true, body: 'ERR-BODY' }]);
 
   const check = checkRecorder({ status: 'error', reason: 'HTTP 500' });
   const send = sendRecorder(true);
@@ -317,7 +317,7 @@ test('checkChat error does not call sendMessage, records attempt, does not hold 
     now: NOW,
     log: (...a) => logged.push(a),
   });
-  assert.deepEqual(res, [{ name: 'kb', chat: 'conv-1', ok: false }]);
+  assert.deepEqual(res, [{ name: 'kq', chat: 'conv-1', ok: false }]);
   assert.deepEqual(send.calls, []);
   assert.equal(logged.length, 1);
   assert.ok(!logged[0].join(' ').includes('ERR-BODY'));
@@ -335,10 +335,10 @@ test('open idle chat with a notice and one for information: checks chat, claims 
   const { wakeDue, CHANNEL } = await loadWaker();
   const { preInvocationFor } = await loadPreInvocation();
   const w = world(t);
-  w.take('conv-1', 'kb');
+  w.take('conv-1', 'kq');
   const [m1, m2] = await w.ctx.seed([
-    { n: 1, toBot: 'kb', wake: true, body: 'WAKE-BODY-1' },
-    { n: 2, toBot: 'kb', wake: false, body: 'INFO-BODY-2' },
+    { n: 1, toBot: 'kq', wake: true, body: 'WAKE-BODY-1' },
+    { n: 2, toBot: 'kq', wake: false, body: 'INFO-BODY-2' },
   ]);
 
   const check = checkRecorder({ status: 'open', runState: 'IDLE' });
@@ -350,11 +350,11 @@ test('open idle chat with a notice and one for information: checks chat, claims 
     now: NOW,
     log: () => {},
   });
-  assert.deepEqual(res, [{ name: 'kb', chat: 'conv-1', ok: true }]);
+  assert.deepEqual(res, [{ name: 'kq', chat: 'conv-1', ok: true }]);
   assert.deepEqual(check.calls, ['conv-1']);
   assert.equal(send.calls.length, 1);
   assert.equal(send.calls[0][0], 'conv-1');
-  assertWakeText(send.calls[0][1], 2, 'kb', ['WAKE-BODY-1', 'INFO-BODY-2']);
+  assertWakeText(send.calls[0][1], 2, 'kq', ['WAKE-BODY-1', 'INFO-BODY-2']);
   assert.deepEqual([m1, m2].map((m) => attemptCount(w.ctx.store, { messageId: m.id, chat: 'conv-1', channel: CHANNEL })), [1, 1], 'one attempt for each');
 
   // PreInvocation at invocationNum 0 right after the wake must NOT double-hint.
@@ -375,15 +375,15 @@ test('a notice for information wakes an open idle chat like any other, once, and
   const { wakeDue } = await loadWaker();
   const { preInvocationFor } = await loadPreInvocation();
   const w = world(t);
-  w.take('conv-1', 'kb');
-  const [made] = await w.ctx.seed([{ n: 1, toBot: 'kb', wake: false, body: 'INFO-ONLY-BODY' }]);
+  w.take('conv-1', 'kq');
+  const [made] = await w.ctx.seed([{ n: 1, toBot: 'kq', wake: false, body: 'INFO-ONLY-BODY' }]);
 
   const check = checkRecorder({ status: 'open', runState: 'IDLE' });
   const send = sendRecorder(true);
   const round = (now) => wakeDue(w.ctx.store, { lease: w.ctx.lease, checkChat: check.checkChat, sendMessage: send.sendMessage, now, log: () => {} });
-  assert.deepEqual(await round(NOW), [{ name: 'kb', chat: 'conv-1', ok: true }]);
+  assert.deepEqual(await round(NOW), [{ name: 'kq', chat: 'conv-1', ok: true }]);
   assert.deepEqual(send.calls.map(([chat]) => chat), ['conv-1']);
-  assertWakeText(send.calls[0][1], 1, 'kb', ['INFO-ONLY-BODY']);
+  assertWakeText(send.calls[0][1], 1, 'kq', ['INFO-ONLY-BODY']);
   assert.deepEqual(await round(NOW + 1000), [], 'one attempt');
   assert.deepEqual(check.calls, ['conv-1']);
   assert.equal(send.calls.length, 1);
@@ -403,25 +403,25 @@ for (const [what, wake] of [['a notice', true], ['a notice for information', fal
     const { wakeDue } = await loadWaker();
     const { preInvocationFor } = await loadPreInvocation();
     const w = world(t);
-    w.take('conv-1', 'kb');
+    w.take('conv-1', 'kq');
     const hint = (now) => JSON.parse(preInvocationFor({ input: preInvocationInput({ conversationId: 'conv-1', invocationNum: 0 }), env: {}, home: w.home, now }));
     const claimed = () => w.ctx.store.db.prepare('SELECT message_id FROM announced').all().map((r) => r.message_id);
     const check = checkRecorder({ status: 'open', runState: 'IDLE' });
-    await w.ctx.seed([{ n: 1, toBot: 'kb', wake: true }]);
+    await w.ctx.seed([{ n: 1, toBot: 'kq', wake: true }]);
     let newer;
     const send = sendRecorder(async () => {
-      [newer] = await w.ctx.seed([{ n: 2, toBot: 'kb', wake }], { now: NOW + 100 });
-      assert.deepEqual(hint(NOW + 200), hintEnvelope(unreadLine(2, 'kb')), 'set-up: a turn hints the newer one');
+      [newer] = await w.ctx.seed([{ n: 2, toBot: 'kq', wake }], { now: NOW + 100 });
+      assert.deepEqual(hint(NOW + 200), hintEnvelope(unreadLine(2, 'kq')), 'set-up: a turn hints the newer one');
       return false;
     });
     const round = (now) => wakeDue(w.ctx.store, { lease: w.ctx.lease, checkChat: check.checkChat, sendMessage: send.sendMessage, now, log: () => {} });
-    assert.deepEqual(await round(NOW), [{ name: 'kb', chat: 'conv-1', ok: false }], 'set-up: the wake of the older one failed');
+    assert.deepEqual(await round(NOW), [{ name: 'kq', chat: 'conv-1', ok: false }], 'set-up: the wake of the older one failed');
     assert.deepEqual(claimed(), [newer.id], 'set-up: only the newer one is claimed');
 
     for (const later of [1000, 2000]) assert.deepEqual(await round(NOW + later), []);
     assert.equal(send.calls.length, 1, 'no further wake');
     assert.deepEqual(claimed(), [newer.id], 'the older one is not claimed');
-    assert.deepEqual(hint(NOW + 3000), hintEnvelope(unreadLine(2, 'kb')), 'the older one is hinted at the next turn');
+    assert.deepEqual(hint(NOW + 3000), hintEnvelope(unreadLine(2, 'kq')), 'the older one is hinted at the next turn');
     assert.deepEqual(hint(NOW + 4000), {}, 'once');
   });
 }
@@ -433,8 +433,8 @@ for (const [what, wake] of [['a notice', true], ['a notice for information', fal
     const { wakeDue } = await loadWaker();
     const { preInvocationFor } = await loadPreInvocation();
     const w = world(t);
-    w.take('conv-1', 'kb');
-    const [made] = await w.ctx.seed([{ n: 1, toBot: 'kb', wake }]);
+    w.take('conv-1', 'kq');
+    const [made] = await w.ctx.seed([{ n: 1, toBot: 'kq', wake }]);
     const hint = (now) => JSON.parse(preInvocationFor({ input: preInvocationInput({ conversationId: 'conv-1', invocationNum: 0 }), env: {}, home: w.home, now }));
     const claimed = () => w.ctx.store.db.prepare('SELECT message_id, chat_id FROM announced').all().map((r) => [r.message_id, r.chat_id]);
     const looking = Promise.withResolvers();
@@ -449,7 +449,7 @@ for (const [what, wake] of [['a notice', true], ['a notice for information', fal
     const first = round(NOW);
     await Promise.race([looking.promise, first.then(() => assert.fail('set-up: the round ended without a look at the chat'))]);
     assert.deepEqual(claimed(), [], 'set-up: not claimed before the hint');
-    assert.deepEqual(hint(NOW + 100), hintEnvelope(unreadLine(1, 'kb')), 'set-up: the turn gives the hint');
+    assert.deepEqual(hint(NOW + 100), hintEnvelope(unreadLine(1, 'kq')), 'set-up: the turn gives the hint');
     answer.resolve({ status: 'open', runState: 'IDLE' });
 
     assert.deepEqual(await first, []);
@@ -466,8 +466,8 @@ for (const [what, wake] of [['a notice', true], ['a notice for information', fal
   const { wakeDue } = await loadWaker();
   const { preInvocationFor } = await loadPreInvocation();
   const w = world(t);
-  w.take('conv-1', 'kb');
-  await w.ctx.seed([{ n: 1, toBot: 'kb', wake, body: 'FAIL-BODY' }]);
+  w.take('conv-1', 'kq');
+  await w.ctx.seed([{ n: 1, toBot: 'kq', wake, body: 'FAIL-BODY' }]);
 
   const check = checkRecorder({ status: 'open', runState: 'IDLE' });
   const send = sendRecorder(false);
@@ -479,7 +479,7 @@ for (const [what, wake] of [['a notice', true], ['a notice for information', fal
     now: NOW,
     log: (...a) => logged.push(a),
   });
-  assert.deepEqual(res, [{ name: 'kb', chat: 'conv-1', ok: false }]);
+  assert.deepEqual(res, [{ name: 'kq', chat: 'conv-1', ok: false }]);
   assert.equal(logged.length, 1);
   assert.ok(!logged[0].join(' ').includes('FAIL-BODY'));
 
@@ -494,7 +494,7 @@ for (const [what, wake] of [['a notice', true], ['a notice for information', fal
   // Claim was released, so PreInvocation still hints at next turn.
   assert.deepEqual(
     JSON.parse(preInvocationFor({ input: preInvocationInput({ conversationId: 'conv-1', invocationNum: 0 }), env: {}, home: w.home, now: NOW + 200 })),
-    hintEnvelope(unreadLine(1, 'kb')),
+    hintEnvelope(unreadLine(1, 'kq')),
   );
 });
 
@@ -502,8 +502,8 @@ test('sendMessage timeout ("unknown") keeps claim so PreInvocation returns {}, l
   const { wakeDue } = await loadWaker();
   const { preInvocationFor } = await loadPreInvocation();
   const w = world(t);
-  w.take('conv-1', 'kb');
-  const [made] = await w.ctx.seed([{ n: 1, toBot: 'kb', wake: true, body: 'TIMEOUT-BODY' }]);
+  w.take('conv-1', 'kq');
+  const [made] = await w.ctx.seed([{ n: 1, toBot: 'kq', wake: true, body: 'TIMEOUT-BODY' }]);
 
   const check = checkRecorder({ status: 'open', runState: 'IDLE' });
   const send = sendRecorder('unknown');
@@ -515,7 +515,7 @@ test('sendMessage timeout ("unknown") keeps claim so PreInvocation returns {}, l
     now: NOW,
     log: (...a) => logged.push(a),
   });
-  assert.deepEqual(res, [{ name: 'kb', chat: 'conv-1', ok: false, unknown: true }]);
+  assert.deepEqual(res, [{ name: 'kq', chat: 'conv-1', ok: false, unknown: true }]);
   assert.equal(logged.length, 1);
   assert.ok(!logged[0].join(' ').includes('TIMEOUT-BODY'));
 
@@ -531,13 +531,13 @@ test('sendMessage timeout ("unknown") keeps claim so PreInvocation returns {}, l
 test('wakeDue routing: named chat, home, dynamic fallback (including live change), and set-up-later chat', async (t) => {
   const { wakeDue } = await loadWaker();
   const w = world(t);
-  w.take('conv-home', 'kb');
-  w.take('conv-rev', 'kb', 'review');
+  w.take('conv-home', 'kq');
+  w.take('conv-rev', 'kq', 'review');
   w.take('conv-main', 'main');
   w.take('conv-triage', 'triage');
   await w.ctx.seed([
-    { n: 1, toBot: 'kb', wake: true },
-    { n: 2, toBot: 'kb', toChat: 'review', wake: true },
+    { n: 1, toBot: 'kq', wake: true },
+    { n: 2, toBot: 'kq', toChat: 'review', wake: true },
     { n: 3, toBot: 'kx', wake: true },
   ]);
 
@@ -551,9 +551,9 @@ test('wakeDue routing: named chat, home, dynamic fallback (including live change
     log: () => {},
   });
   assert.deepEqual([...res1].sort(byChat), [
-    { name: 'kb', chat: 'conv-home', ok: true },
+    { name: 'kq', chat: 'conv-home', ok: true },
     { name: 'main', chat: 'conv-main', ok: true },
-    { name: 'kb', chat: 'conv-rev', ok: true },
+    { name: 'kq', chat: 'conv-rev', ok: true },
   ]);
 
   // Set-up-later chat for kx/home gets its own wake for the notice main was already woken for.
@@ -594,17 +594,17 @@ test('wakeDue skips expired, read, and removed-friend notices', async (t) => {
   for (const c of cases) {
     await t.test(c.name, async (st) => {
       const w = world(st);
-      w.take('conv-kb', 'kb');
+      w.take('conv-kq', 'kq');
       w.take('conv-zz', 'zz');
-      const made = await w.ctx.seed([{ n: 1, toBot: 'kb', wake: true, expires: T0 + 2 * HOUR }, c.seed]);
+      const made = await w.ctx.seed([{ n: 1, toBot: 'kq', wake: true, expires: T0 + 2 * HOUR }, c.seed]);
       c.after?.(w.ctx.store, made);
       const check = checkRecorder({ status: 'open', runState: 'IDLE' });
       const send = sendRecorder(true);
       assert.deepEqual(
         await wakeDue(w.ctx.store, { lease: w.ctx.lease, checkChat: check.checkChat, sendMessage: send.sendMessage, now: c.now, log: () => {} }),
-        [{ name: 'kb', chat: 'conv-kb', ok: true }],
+        [{ name: 'kq', chat: 'conv-kq', ok: true }],
       );
-      assert.deepEqual(send.calls.map(([chat]) => chat), ['conv-kb']);
+      assert.deepEqual(send.calls.map(([chat]) => chat), ['conv-kq']);
     });
   }
 });
@@ -612,8 +612,8 @@ test('wakeDue skips expired, read, and removed-friend notices', async (t) => {
 test('wakeDue stops without waking or committing when lease is lost', async (t) => {
   const { wakeDue } = await loadWaker();
   const w = world(t);
-  w.take('conv-1', 'kb');
-  await w.ctx.seed([{ n: 1, toBot: 'kb', wake: true }]);
+  w.take('conv-1', 'kq');
+  await w.ctx.seed([{ n: 1, toBot: 'kq', wake: true }]);
 
   // Another holder takes the lease while checkChat is in flight.
   const otherStore = openStore(w.ctx.file);
@@ -641,9 +641,9 @@ test('wakeDue stops without waking or committing when lease is lost', async (t) 
 test('startAntigravityWaker runs rounds every everyMs, never two at once, and stops on stop()', { timeout: 20_000 }, async (t) => {
   const { startAntigravityWaker } = await loadWaker();
   const w = world(t);
-  w.take('conv-kb', 'kb');
+  w.take('conv-kq', 'kq');
   w.take('conv-ops', 'ops');
-  await w.ctx.seed([{ n: 1, toBot: 'kb', wake: true }]);
+  await w.ctx.seed([{ n: 1, toBot: 'kq', wake: true }]);
 
   let inFlight = 0;
   let maxInFlight = 0;
@@ -668,10 +668,10 @@ test('startAntigravityWaker runs rounds every everyMs, never two at once, and st
   let stopped = false;
   t.after(() => { if (!stopped) running.stop(); });
 
-  await waitFor(() => calls.length >= 1, { timeoutMs: 5000, what: 'kb wake' });
+  await waitFor(() => calls.length >= 1, { timeoutMs: 5000, what: 'kq wake' });
   await w.ctx.seed([{ n: 2, toBot: 'ops', wake: true }], { now: NOW });
   await waitFor(() => calls.length >= 2, { timeoutMs: 5000, what: 'ops wake' });
-  assert.deepEqual(calls.map(([c]) => c), ['conv-kb', 'conv-ops']);
+  assert.deepEqual(calls.map(([c]) => c), ['conv-kq', 'conv-ops']);
   assert.equal(maxInFlight, 1, 'never two rounds overlapping');
 
   running.stop();
@@ -679,5 +679,5 @@ test('startAntigravityWaker runs rounds every everyMs, never two at once, and st
   w.take('conv-late', 'late');
   await w.ctx.seed([{ n: 3, toBot: 'late', wake: true }], { now: NOW });
   await sleep(600);
-  assert.deepEqual(calls.map(([c]) => c), ['conv-kb', 'conv-ops'], 'no wakes after stop()');
+  assert.deepEqual(calls.map(([c]) => c), ['conv-kq', 'conv-ops'], 'no wakes after stop()');
 });

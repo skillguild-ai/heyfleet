@@ -484,13 +484,13 @@ describe('core/tool-server.js shared setup helpers and main-parity behaviour', (
     const dir = makeTempDir(t, 'issue149-chatslog-');
     const log = toolServer.chatsLog(dir);
     assert.equal(typeof log, 'function');
-    log('2026-12-22T00:00:00.000Z kb/home moved from chat a to chat b');
+    log('2026-12-22T00:00:00.000Z kq/home moved from chat a to chat b');
     log('second line');
 
     const logFile = path.join(dir, 'chats.log');
     assert.equal(
       fs.readFileSync(logFile, 'utf8'),
-      '2026-12-22T00:00:00.000Z kb/home moved from chat a to chat b\nsecond line\n',
+      '2026-12-22T00:00:00.000Z kq/home moved from chat a to chat b\nsecond line\n',
     );
     if (process.platform !== 'win32') {
       assert.equal(fs.statSync(logFile).mode & 0o777, 0o600, 'chats.log mode must be 0600 on POSIX');
@@ -504,7 +504,7 @@ describe('core/tool-server.js shared setup helpers and main-parity behaviour', (
 
   test('open server/mailroom stops (standby) when config.robot changes from null to "", blanks, or {} across all five harnesses', { timeout: 120_000, concurrency: true }, async (t) => {
     const PROJECT = 'heyfleet-test';
-    const B_KB = 'owner/mac-b/codex/kb';
+    const B_KQ = 'owner/mac-b/codex/kq';
     const FAST = { takeoverMs: 300, renewMs: 50, acquireEveryMs: 30, pollMs: 20, retryMs: 80, minEmptyGapMs: 10 };
     const leaseHolder = (store) => store.db.prepare('SELECT holder FROM lease WHERE one = 1').get()?.holder ?? null;
 
@@ -681,7 +681,7 @@ describe('core/tool-server.js shared setup helpers and main-parity behaviour', (
           await waitFor(() => state === 'active', { timeoutMs: 5000, what: `${h.name} active` });
 
           if (client) {
-            const whoBefore = await client.call('whoami', { name: 'kb', chat_ticket: issueTicket(checkStore, { chat: 'c1' }) });
+            const whoBefore = await client.call('whoami', { name: 'kq', chat_ticket: issueTicket(checkStore, { chat: 'c1' }) });
             assert.notEqual(whoBefore.isError, true, `${h.name} baseline whoami`);
           }
           assert.equal(pubsub.publishes.length, 0, `${h.name}: zero publishes before change`);
@@ -699,7 +699,7 @@ describe('core/tool-server.js shared setup helpers and main-parity behaviour', (
             const whoAfter = await client.call('whoami', { chat_ticket: issueTicket(checkStore, { chat: 'c1' }) });
             assert.equal(whoAfter.isError, true, `${h.name} whoami must refuse after robot -> ${label}`);
             const sendAfter = await client.call('send', {
-              to: B_KB,
+              to: B_KQ,
               body: 'must be refused after robot change',
               chat_ticket: issueTicket(checkStore, { chat: 'c1' }),
             });
@@ -734,7 +734,7 @@ describe('core/tool-server.js shared setup helpers and main-parity behaviour', (
 
         const store = openStore(path.join(dir, 'store.db'));
         st.after(() => store.close());
-        setChat(store, { chat: 'conv-1', bot: 'kb' });
+        setChat(store, { chat: 'conv-1', bot: 'kq' });
 
         const google = fakeGoogle({ emptyWaitMs: 10 });
         const { input, output } = mcpStreams();

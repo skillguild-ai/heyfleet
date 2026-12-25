@@ -71,7 +71,7 @@ const accepts = (store) => outboxRows(store).filter((r) => r.kind === 'accept');
 
 // A chat takes (bot, name) through core/chats.js (imported per call,
 // so a missing module fails only the tests that use it). Tests whose audit
-// line must read 'stored' hold kb/home first: a notice no chat is routed to
+// line must read 'stored' hold kq/home first: a notice no chat is routed to
 // gets "no chat" in its audit line.
 async function holdChat(store, chat, bot, name = 'home') {
   const { setChat } = await import('../../core/chats.js');
@@ -102,8 +102,8 @@ test('a notice from a friend is stored unread with every field of its row', asyn
     message_id: m.idHex,
     kind: 'notice',
     from_id: B_ID,
-    from_bot: 'kb-b',
-    to_bot: 'kb',
+    from_bot: 'kq-b',
+    to_bot: 'kq',
     body: 'build 41 is green',
     created: T0,
     expires: T0 + HOUR,
@@ -637,7 +637,7 @@ test('a token whose hour has passed is "late, not checked" and the notice is sti
 test('a friend that used account X and sends with Y: stored, audited "account changed from X to Y"', async (t) => {
   const ctx = setup(t);
   befriend(ctx.store, B);
-  await holdChat(ctx.store, 'chat-1', 'kb'); // routed to a chat, so no "no chat" in the line
+  await holdChat(ctx.store, 'chat-1', 'kq'); // routed to a chat, so no "no chat" in the line
   const Y = 'laptop-msg@my-gcp-project.iam.gserviceaccount.com';
   await receiveBatch(ctx, fakePubSub(), [notice({ n: 1 }).pulled]);
   assert.equal(lastAudit(ctx.store)?.result, 'stored', 'the first label is only recorded');
@@ -653,9 +653,9 @@ test('a friend that used account X and sends with Y: stored, audited "account ch
 test('the audit line of a stored notice names id, kind, from, to bot, account, outcome and result', async (t) => {
   const ctx = setup(t);
   befriend(ctx.store, B);
-  await holdChat(ctx.store, 'chat-1', 'kb'); // routed to a chat, so no "no chat" in the line
+  await holdChat(ctx.store, 'chat-1', 'kq'); // routed to a chat, so no "no chat" in the line
   const before = ctx.store.auditLog().length;
-  const m = notice({ n: 1, toBot: 'kb' });
+  const m = notice({ n: 1, toBot: 'kq' });
   await receiveBatch(ctx, fakePubSub(), [m.pulled]);
   const lines = ctx.store.auditLog().slice(before);
   assert.equal(lines.length, 1, 'one audit line');
@@ -664,7 +664,7 @@ test('the audit line of a stored notice names id, kind, from, to bot, account, o
     id: m.idHex,
     kind: 'notice',
     from: B_ID,
-    to: 'kb',
+    to: 'kq',
     account: ACCOUNT_B,
     outcome: 'label only',
     result: 'stored',
@@ -1117,7 +1117,7 @@ test('crash after commit, before the ack: the redelivery is a duplicate, acknowl
   child.kill('SIGKILL');
   await child.exited;
 
-  await holdChat(ctx.store, 'chat-1', 'kb'); // claims are per receiving chat
+  await holdChat(ctx.store, 'chat-1', 'kq'); // claims are per receiving chat
   const first = notices.claimAnnouncements(ctx.store, { chat: 'chat-1', now: NOW });
   assert.equal(first.claimed, 1, 'announced once after the crash');
 
@@ -1678,7 +1678,7 @@ test('B added, awaiting its hello: notice and hello in one batch with the ack fa
 
 test('a notice before the hello that completes the friendship waits, then becomes unread mail in the hello\'s transaction', async (t) => {
   const ctx = setup(t);
-  await holdChat(ctx.store, 'chat-1', 'kb'); // routed to a chat, so no "no chat" in the line
+  await holdChat(ctx.store, 'chat-1', 'kq'); // routed to a chat, so no "no chat" in the line
   storeCardOf(ctx.store, B);
   addOnly(ctx.store, B);
   const n = notice({ n: 1 });
@@ -1688,7 +1688,7 @@ test('a notice before the hello that completes the friendship waits, then become
   assertFields(out.results[0], { result: 'waiting', reason: 'not-friends-yet', messageId: n.idHex, kind: 'notice', from: B_ID }, 'notice');
   assertFields(out.results[1], { result: 'applied', reason: 'friend' }, 'hello');
   assert.deepEqual(acks(ps).map((c) => c.ackIds), [['ack-1', 'ack-2']]);
-  assertFields(noticeRows(ctx.store)[0], { message_id: n.idHex, state: 'unread', from_address: 'owner/mac-b/codex/kb-b' }, 'notice row');
+  assertFields(noticeRows(ctx.store)[0], { message_id: n.idHex, state: 'unread', from_address: 'owner/mac-b/codex/kq-b' }, 'notice row');
   assert.deepEqual(resultsFor(ctx.store, n.idHex), ['waiting for friendship', 'stored']);
   assert.deepEqual(pendingRows(ctx.store).filter((r) => r.kind === 'waiting-notice'), []);
 });
@@ -1861,7 +1861,7 @@ test('settleWaiting deletes a waiting notice at its expiry, audited refused: exp
 
 test('promotion through settleWaiting: notice and hello wait for the card; once it is stored, friends and the notice is unread mail', async (t) => {
   const ctx = setup(t);
-  await holdChat(ctx.store, 'chat-1', 'kb'); // routed to a chat, so no "no chat" in the line
+  await holdChat(ctx.store, 'chat-1', 'kq'); // routed to a chat, so no "no chat" in the line
   addOnly(ctx.store, B);
   const n = notice({ n: 1 });
   const hello = makeMessage({ kind: 'hello', id: mid(2), ackId: 'ack-2' });
@@ -1871,7 +1871,7 @@ test('promotion through settleWaiting: notice and hello wait for the card; once 
   await settleWaiting(ctx, { now: NOW + MINUTE });
   assert.equal(isFriend(ctx.store, B.id), true);
   assertFields(noticeRows(ctx.store)[0], {
-    message_id: n.idHex, state: 'unread', from_bot: 'kb-b', body: 'notice 1', from_address: 'owner/mac-b/codex/kb-b',
+    message_id: n.idHex, state: 'unread', from_bot: 'kq-b', body: 'notice 1', from_address: 'owner/mac-b/codex/kq-b',
   }, 'promoted row');
   assert.equal(resultsFor(ctx.store, n.idHex).at(-1), 'stored');
   assert.deepEqual(pendingRows(ctx.store), []);
@@ -2103,12 +2103,12 @@ test('a store made by main opens, stores a notice and serves a claim; it opens a
   s.onCleanup(() => lease.release());
   assert.equal(lease.tryAcquire(), true);
   befriend(store, B);
-  await holdChat(store, 'chat-1', 'kb'); // claims are per receiving chat
+  await holdChat(store, 'chat-1', 'kq'); // claims are per receiving chat
   const out = await receiveBatch({ s, file, store, lease }, fakePubSub(), [notice({ n: 1, wake: true }).pulled]);
   assertFields(out.results[0], { result: 'stored' }, 'the notice');
   assert.deepEqual(
     notices.claimAnnouncements(store, { chat: 'chat-1', now: NOW }),
-    { claimed: 1, unread: 1, hint: 'heyfleet: 1 unread for kb' },
+    { claimed: 1, unread: 1, hint: 'heyfleet: 1 unread for kq' },
   );
   const again = openStore(file);
   again.close();
@@ -2205,19 +2205,19 @@ test('a stored notice keeps its to chat and reply-to from the signed payload', a
   const ctx = setup(t);
   befriend(ctx.store, B);
   const named = notice({ n: 1, toChat: 'review', replyTo: 'owner/mac-b/codex/qa/home' });
-  const bare = notice({ n: 2, replyTo: 'owner/mac-b/codex/kb-b' });
+  const bare = notice({ n: 2, replyTo: 'owner/mac-b/codex/kq-b' });
   const out = await receiveBatch(ctx, fakePubSub(), [named.pulled, bare.pulled]);
   assert.deepEqual(out.results.map((r) => r.result), ['stored', 'stored']);
   const [one, two] = messageRows(ctx.store);
-  assertFields(one, { message_id: named.idHex, to_bot: 'kb', to_chat: 'review', reply_to: 'owner/mac-b/codex/qa/home' }, 'named row');
-  assertFields(two, { message_id: bare.idHex, to_bot: 'kb', reply_to: 'owner/mac-b/codex/kb-b' }, 'bare row');
+  assertFields(one, { message_id: named.idHex, to_bot: 'kq', to_chat: 'review', reply_to: 'owner/mac-b/codex/qa/home' }, 'named row');
+  assertFields(two, { message_id: bare.idHex, to_bot: 'kq', reply_to: 'owner/mac-b/codex/kq-b' }, 'bare row');
   assert.ok(two.to_chat === null || two.to_chat === '', `no chat name is stored as NULL or '' (got ${JSON.stringify(two.to_chat)})`);
 });
 
 test('No fallback chat either: the notice is stored unread and its one audit line says "no chat"', async (t) => {
   const ctx = setup(t);
   befriend(ctx.store, B);
-  await holdChat(ctx.store, 'chat-kb', 'kb');
+  await holdChat(ctx.store, 'chat-kq', 'kq');
   const m = notice({ n: 1, toBot: 'kx' });
   const ps = fakePubSub();
   const out = await receiveBatch(ctx, ps, [m.pulled]);
@@ -2232,14 +2232,14 @@ test('No fallback chat either: the notice is stored unread and its one audit lin
 test('a notice routed to a chat gets no "no chat" line: its home, a named chat, or the fallback\'s home', async (t) => {
   const ctx = setup(t);
   befriend(ctx.store, B);
-  await holdChat(ctx.store, 'chat-kb', 'kb');
+  await holdChat(ctx.store, 'chat-kq', 'kq');
   await holdChat(ctx.store, 'chat-qa-review', 'qa', 'review');
   await holdChat(ctx.store, 'chat-main', 'main');
   const batch = [
-    notice({ n: 1, toBot: 'kb' }),
+    notice({ n: 1, toBot: 'kq' }),
     notice({ n: 2, toBot: 'qa', toChat: 'review' }),
     notice({ n: 3, toBot: 'kx' }),
-    notice({ n: 4, toBot: 'kb', toChat: 'nobody' }),
+    notice({ n: 4, toBot: 'kq', toChat: 'nobody' }),
   ];
   const out = await receiveBatch(ctx, fakePubSub(), batch.map((m) => m.pulled));
   assert.deepEqual(out.results.map((r) => r.result), ['stored', 'stored', 'stored', 'stored']);
@@ -2253,7 +2253,7 @@ test('a notice routed to a chat gets no "no chat" line: its home, a named chat, 
 test('only a named chat set up and no fallback chat: a bare notice for that bot is "no chat", a named one is not', async (t) => {
   const ctx = setup(t);
   befriend(ctx.store, B);
-  await holdChat(ctx.store, 'chat-review', 'kb', 'review');
+  await holdChat(ctx.store, 'chat-review', 'kq', 'review');
   const named = notice({ n: 1, toChat: 'review' });
   const bare = notice({ n: 2 });
   await receiveBatch(ctx, fakePubSub(), [named.pulled, bare.pulled]);
@@ -2289,7 +2289,7 @@ test('a redelivered "no chat" notice is a duplicate and logs no second "no chat"
 test('a notice whose payload has a malformed reply-to is refused, not stored', async (t) => {
   const ctx = setup(t);
   befriend(ctx.store, B);
-  const m = notice({ n: 1, raw: true, replyTo: 'owner/mac-b/codex/kb-b/home/extra' });
+  const m = notice({ n: 1, raw: true, replyTo: 'owner/mac-b/codex/kq-b/home/extra' });
   const ps = fakePubSub();
   const out = await receiveBatch(ctx, ps, [m.pulled]);
   assert.equal(out.results[0].result, 'refused', JSON.stringify(out.results[0]));

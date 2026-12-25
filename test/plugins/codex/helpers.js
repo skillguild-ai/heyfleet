@@ -156,7 +156,7 @@ export function codexStore(s, home, { base = T0 } = {}) {
   // A notice from `from` to bot `toBot` (and chat name `toChat`;
   // '' = none): id mid(n), created base + n ms, expires base + HOUR unless
   // given. `replyTo`: the helper's default unless given.
-  const make = ({ n, from = B, toBot = 'kb', toChat = '', replyTo, wake = false, body = `notice ${n} body`, created = base + n, expires = base + HOUR }) => ({
+  const make = ({ n, from = B, toBot = 'kq', toChat = '', replyTo, wake = false, body = `notice ${n} body`, created = base + n, expires = base + HOUR }) => ({
     id: hex(mid(n)),
     body,
     m: notice({ n, from, toBot, toChat, ...(replyTo === undefined ? {} : { replyTo }), wake, body, created, expires }),
@@ -227,7 +227,7 @@ export async function setIdentity(store, chat, bot, name = 'home') {
 }
 
 // The PreToolUse stdin Codex gives before a heyfleet tool call.
-export function preToolCall({ session = 'chat-1', transcriptPath, tool = 'whoami', args = { bot: 'kb' } } = {}) {
+export function preToolCall({ session = 'chat-1', transcriptPath, tool = 'whoami', args = { bot: 'kq' } } = {}) {
   const input = {
     session_id: session,
     cwd: '/Users/someone/project',

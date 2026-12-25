@@ -151,8 +151,8 @@ function holder(ctx, { notice: onNotice = (row) => ({ status: 'published', messa
 }
 
 // A temporary chat's send: from and reply_to named (spec "Temporary chat with reply-to").
-const TEMP_REPLY_TO = 'owner/mac-a/claude-code/kb-a/home';
-const sendArgs = (over = {}) => ({ from: 'kb-a', reply_to: TEMP_REPLY_TO, to: 'owner/mac-b/codex/kb', body: 'tests pass, see PR #4', ...over });
+const TEMP_REPLY_TO = 'owner/mac-a/claude-code/kq-a/home';
+const sendArgs = (over = {}) => ({ from: 'kq-a', reply_to: TEMP_REPLY_TO, to: 'owner/mac-b/codex/kq', body: 'tests pass, see PR #4', ...over });
 // The friends in this file have never reported reading a notice, and a send without fyi says so (2026-12-22).
 const NOT_TOLD = 'This receiver has not reported reading a notice so far, so you are not told if nobody reads this one; silence says nothing.';
 const publishedText = (how, id, { fyi = false } = {}) => `published; ${how}\n${fyi ? '' : `${NOT_TOLD}\n`}id: ${id}`;
@@ -178,77 +178,77 @@ test('whoami with no bot from a chat with no identity: ok, the identity prefix, 
   }
 });
 
-test('whoami with no bot from a chat that holds kb/review: its full address and its identity', T, async (t) => {
+test('whoami with no bot from a chat that holds kq/review: its full address and its identity', T, async (t) => {
   const { store, tools } = home(t);
-  await hold(store, C1, 'kb', 'review');
+  await hold(store, C1, 'kq', 'review');
   const out = await tools.whoami({}, { chat: C1 });
   assert.equal(out.status, 'ok');
-  assert.deepEqual(out.identity, { bot: 'kb', name: 'review' });
-  assert.equal(out.address, `${ADDRESS_A}/kb/review`);
+  assert.deepEqual(out.identity, { bot: 'kq', name: 'review' });
+  assert.equal(out.address, `${ADDRESS_A}/kq/review`);
   assert.equal(out.code, codeOf(A));
-  assert.ok(out.text.includes(`${ADDRESS_A}/kb/review`), out.text);
+  assert.ok(out.text.includes(`${ADDRESS_A}/kq/review`), out.text);
   assert.ok(out.text.includes(codeOf(A)), out.text);
   assert.doesNotMatch(out.text, /no identity/);
 });
 
-// spec "Persistent chat sets its identity": whoami with bot kb and no chat name.
-test('Persistent chat sets its identity: whoami with bot kb holds kb/home and answers person/machine/harness/kb/home and the friend code', T, async (t) => {
+// spec "Persistent chat sets its identity": whoami with bot kq and no chat name.
+test('Persistent chat sets its identity: whoami with bot kq holds kq/home and answers person/machine/harness/kq/home and the friend code', T, async (t) => {
   const { store, tools, logs } = home(t);
-  const out = await tools.whoami({ bot: 'kb' }, { chat: C1 });
+  const out = await tools.whoami({ bot: 'kq' }, { chat: C1 });
   assert.equal(out.status, 'set');
-  assert.equal(out.address, `${ADDRESS_A}/kb/home`);
+  assert.equal(out.address, `${ADDRESS_A}/kq/home`);
   assert.equal(out.code, codeOf(A));
-  assert.deepEqual(out.identity, { bot: 'kb', name: 'home' });
-  assert.ok(out.text.includes(`${ADDRESS_A}/kb/home`), out.text);
+  assert.deepEqual(out.identity, { bot: 'kq', name: 'home' });
+  assert.ok(out.text.includes(`${ADDRESS_A}/kq/home`), out.text);
   assert.ok(out.text.includes(codeOf(A)), out.text);
-  assert.deepEqual(await identityOf(store, C1), { bot: 'kb', name: 'home' });
+  assert.deepEqual(await identityOf(store, C1), { bot: 'kq', name: 'home' });
   assert.deepEqual(logs, [], 'no move, nothing logged');
 });
 
 test('whoami with a bot and a chat name holds that pair', T, async (t) => {
   const { store, tools } = home(t);
-  const out = await tools.whoami({ bot: 'kb', chat: 'review' }, { chat: C1 });
+  const out = await tools.whoami({ bot: 'kq', chat: 'review' }, { chat: C1 });
   assert.equal(out.status, 'set');
-  assert.equal(out.address, `${ADDRESS_A}/kb/review`);
-  assert.deepEqual(out.identity, { bot: 'kb', name: 'review' });
-  assert.deepEqual(await identityOf(store, C1), { bot: 'kb', name: 'review' });
+  assert.equal(out.address, `${ADDRESS_A}/kq/review`);
+  assert.deepEqual(out.identity, { bot: 'kq', name: 'review' });
+  assert.deepEqual(await identityOf(store, C1), { bot: 'kq', name: 'review' });
 });
 
 test('whoami with the pair the chat already holds: same, with the address', T, async (t) => {
   const { store, tools } = home(t);
-  await tools.whoami({ bot: 'kb' }, { chat: C1 });
-  const out = await tools.whoami({ bot: 'kb', chat: 'home' }, { chat: C1 });
+  await tools.whoami({ bot: 'kq' }, { chat: C1 });
+  const out = await tools.whoami({ bot: 'kq', chat: 'home' }, { chat: C1 });
   assert.equal(out.status, 'same');
-  assert.equal(out.address, `${ADDRESS_A}/kb/home`);
-  assert.deepEqual(out.identity, { bot: 'kb', name: 'home' });
-  assert.deepEqual(await identityOf(store, C1), { bot: 'kb', name: 'home' });
+  assert.equal(out.address, `${ADDRESS_A}/kq/home`);
+  assert.deepEqual(out.identity, { bot: 'kq', name: 'home' });
+  assert.deepEqual(await identityOf(store, C1), { bot: 'kq', name: 'home' });
 });
 
-// spec "Set once": a chat holding kb/home calls whoami with bot qa.
-test('Set once: whoami with another pair from a chat that holds kb/home is refused, names kb/home, and the chat keeps it', T, async (t) => {
+// spec "Set once": a chat holding kq/home calls whoami with bot qa.
+test('Set once: whoami with another pair from a chat that holds kq/home is refused, names kq/home, and the chat keeps it', T, async (t) => {
   const { store, tools } = home(t);
-  await tools.whoami({ bot: 'kb' }, { chat: C1 });
-  for (const args of [{ bot: 'qa' }, { bot: 'kb', chat: 'review' }]) {
+  await tools.whoami({ bot: 'kq' }, { chat: C1 });
+  for (const args of [{ bot: 'qa' }, { bot: 'kq', chat: 'review' }]) {
     const out = await tools.whoami(args, { chat: C1 });
     assert.equal(out.status, 'refused', JSON.stringify(args));
-    assert.deepEqual(out.identity, { bot: 'kb', name: 'home' });
-    assert.ok(out.text.includes('kb') && out.text.includes('home'), `names the pair it holds: ${out.text}`);
+    assert.deepEqual(out.identity, { bot: 'kq', name: 'home' });
+    assert.ok(out.text.includes('kq') && out.text.includes('home'), `names the pair it holds: ${out.text}`);
     assert.match(out.text, /once/, out.text);
   }
-  assert.deepEqual(await identityOf(store, C1), { bot: 'kb', name: 'home' });
+  assert.deepEqual(await identityOf(store, C1), { bot: 'kq', name: 'home' });
   const { routeChat } = await chats();
   assert.deepEqual(routeChat(store, { bot: 'qa' }), { chat: null, via: null }, 'qa/home was not taken');
 });
 
-// spec "Set again in another chat": chat 2 holds kb/home, chat 1 none, one line logged.
-test('Set again in another chat: chat 2 takes kb/home, chat 1 has no identity, and log is called once', T, async (t) => {
+// spec "Set again in another chat": chat 2 holds kq/home, chat 1 none, one line logged.
+test('Set again in another chat: chat 2 takes kq/home, chat 1 has no identity, and log is called once', T, async (t) => {
   const { store, tools, logs } = home(t);
-  await tools.whoami({ bot: 'kb' }, { chat: C1 });
-  const out = await tools.whoami({ bot: 'kb' }, { chat: C2 });
+  await tools.whoami({ bot: 'kq' }, { chat: C1 });
+  const out = await tools.whoami({ bot: 'kq' }, { chat: C2 });
   assert.equal(out.status, 'set');
-  assert.equal(out.address, `${ADDRESS_A}/kb/home`);
+  assert.equal(out.address, `${ADDRESS_A}/kq/home`);
   assert.equal(await identityOf(store, C1), null);
-  assert.deepEqual(await identityOf(store, C2), { bot: 'kb', name: 'home' });
+  assert.deepEqual(await identityOf(store, C2), { bot: 'kq', name: 'home' });
   assert.equal(logs.length, 1, `one line: ${JSON.stringify(logs)}`);
   const before = await tools.whoami({}, { chat: C1 });
   assert.equal(before.identity, null);
@@ -256,22 +256,22 @@ test('Set again in another chat: chat 2 takes kb/home, chat 1 has no identity, a
 });
 
 // spec "No source that tells the calling chat".
-test('No source that tells the calling chat: whoami with bot kb and no calling chat reports no identity and sets nothing', T, async (t) => {
+test('No source that tells the calling chat: whoami with bot kq and no calling chat reports no identity and sets nothing', T, async (t) => {
   const { store, tools } = home(t);
   for (const c of [undefined, {}, { chat: null }]) {
-    const out = await tools.whoami({ bot: 'kb' }, c);
+    const out = await tools.whoami({ bot: 'kq' }, c);
     assert.equal(out.status, 'no-identity', `calling ${JSON.stringify(c)}`);
     assert.equal(out.identity, null);
     assert.match(out.text, /no identity/, out.text);
   }
   const { routeChat } = await chats();
-  assert.deepEqual(routeChat(store, { bot: 'kb' }), { chat: null, via: null }, 'no chat holds kb/home because of the calls');
+  assert.deepEqual(routeChat(store, { bot: 'kq' }), { chat: null, via: null }, 'no chat holds kq/home because of the calls');
 });
 
 // Fields in args never stand for the calling chat.
 test('whoami arguments that look like a chat id do not stand for the calling chat', T, async (t) => {
   const { store, tools } = home(t);
-  const out = await tools.whoami({ bot: 'kb', chat: 'home', chat_id: C1, session_id: C1, chat_ticket: 'f'.repeat(32) }, { chat: null });
+  const out = await tools.whoami({ bot: 'kq', chat: 'home', chat_id: C1, session_id: C1, chat_ticket: 'f'.repeat(32) }, { chat: null });
   assert.equal(out.status, 'no-identity');
   assert.equal(await identityOf(store, C1), null);
 });
@@ -279,55 +279,55 @@ test('whoami arguments that look like a chat id do not stand for the calling cha
 test('whoami with a bad bot or chat name is refused and sets nothing', T, async (t) => {
   const { store, tools } = home(t);
   for (const args of [
-    { bot: 'KB' }, { bot: 'kb/home' }, { bot: 'a'.repeat(33) }, { bot: 'k b' }, { bot: '' }, { bot: 7 },
-    { bot: 'kb', chat: 'Home' }, { bot: 'kb', chat: 'a'.repeat(33) }, { bot: 'kb', chat: 'x/y' }, { bot: 'kb', chat: '' },
+    { bot: 'KQ' }, { bot: 'kq/home' }, { bot: 'a'.repeat(33) }, { bot: 'k q' }, { bot: '' }, { bot: 7 },
+    { bot: 'kq', chat: 'Home' }, { bot: 'kq', chat: 'a'.repeat(33) }, { bot: 'kq', chat: 'x/y' }, { bot: 'kq', chat: '' },
   ]) {
     const out = await tools.whoami(args, { chat: C1 });
     assert.equal(out.status, 'refused', JSON.stringify(args));
   }
   assert.equal(await identityOf(store, C1), null);
-  assert.equal((await tools.whoami({ bot: 'kb' }, { chat: C1 })).status, 'set', 'contrast: a good name is taken');
+  assert.equal((await tools.whoami({ bot: 'kq' }, { chat: C1 })).status, 'set', 'contrast: a good name is taken');
 });
 
 // Two chats at once, each call gets its own identity.
 test('two chats at once: each whoami sets its own chat, and each later call gets its own identity', T, async (t) => {
   const { store, tools } = home(t);
   const [one, two] = await Promise.all([
-    tools.whoami({ bot: 'kb' }, { chat: C1 }),
+    tools.whoami({ bot: 'kq' }, { chat: C1 }),
     tools.whoami({ bot: 'qa', chat: 'review' }, { chat: C2 }),
   ]);
   assert.equal(one.status, 'set');
   assert.equal(two.status, 'set');
-  assert.deepEqual(await identityOf(store, C1), { bot: 'kb', name: 'home' });
+  assert.deepEqual(await identityOf(store, C1), { bot: 'kq', name: 'home' });
   assert.deepEqual(await identityOf(store, C2), { bot: 'qa', name: 'review' });
   const [a1, a2, a3] = await Promise.all([
     tools.whoami({}, { chat: C1 }),
     tools.whoami({}, { chat: C2 }),
     tools.whoami({}, { chat: C3 }),
   ]);
-  assert.equal(a1.address, `${ADDRESS_A}/kb/home`);
+  assert.equal(a1.address, `${ADDRESS_A}/kq/home`);
   assert.equal(a2.address, `${ADDRESS_A}/qa/review`);
   assert.equal(a3.identity, null);
 });
 
 test('whoami with a robot names the robot as the account', T, async (t) => {
   const { tools } = home(t, { robot: ROBOT });
-  const out = await tools.whoami({ bot: 'kb' }, { chat: C1 });
-  assert.equal(out.address, `${ADDRESS_A}/kb/home`);
+  const out = await tools.whoami({ bot: 'kq' }, { chat: C1 });
+  assert.equal(out.address, `${ADDRESS_A}/kq/home`);
   assert.equal(out.code, codeOf(A));
   const plain = await tools.whoami({}, { chat: C1 });
   assert.equal(plain.account, ROBOT);
   assert.ok(plain.text.includes(ROBOT), plain.text);
 });
 
-// spec "Send does not set it": a chat with no identity sends with from kb and a reply-to, then calls inbox.
+// spec "Send does not set it": a chat with no identity sends with from kq and a reply-to, then calls inbox.
 test('Send does not set it: send and inbox from a chat with no identity leave it with none', T, async (t) => {
   const ctx = home(t);
   befriendOn(ctx.store, A, B);
   holder(ctx);
-  const sent = await ctx.tools.send(sendArgs({ from: 'kb', reply_to: 'owner/mac-a/claude-code/kb/home' }), { chat: C1 });
+  const sent = await ctx.tools.send(sendArgs({ from: 'kq', reply_to: 'owner/mac-a/claude-code/kq/home' }), { chat: C1 });
   assert.equal(sent.status, 'published');
-  await ctx.tools.inbox({ bot: 'kb', chat: 'home' }, { chat: C1 });
+  await ctx.tools.inbox({ bot: 'kq', chat: 'home' }, { chat: C1 });
   assert.equal(await identityOf(ctx.store, C1), null);
   assert.equal((await ctx.tools.whoami({}, { chat: C1 })).identity, null);
 });
@@ -336,7 +336,7 @@ test('Send does not set it: send and inbox from a chat with no identity leave it
 // From a temporary chat (no calling chat): from and reply_to are named.
 
 const REFUSALS = [
-  ...['KB', '', 'a'.repeat(33), 'kb/a', 'kb a', 'kb_a', 7, undefined].map((from) => [`from ${JSON.stringify(from)}`, { from }, 'not sent: from must be a name']),
+  ...['KQ', '', 'a'.repeat(33), 'kq/a', 'kq a', 'kq_a', 7, undefined].map((from) => [`from ${JSON.stringify(from)}`, { from }, 'not sent: from must be a name']),
   ['501 code points (é)', { body: 'é'.repeat(501) }, 'not sent: too long: put it in an issue and send the link'],
   ['501 code points (emoji, 1002 UTF-16 units)', { body: '😀'.repeat(501) }, 'not sent: too long: put it in an issue and send the link'],
   ...[42, undefined, null, '', '​​', '\u0000\u0007', { text: 'x' }].map((body) => [`body ${JSON.stringify(body)}`, { body }, 'not sent: body must be text']),
@@ -362,21 +362,21 @@ const BAD_TO_HINT_REASON = 'to must be person/machine/harness/name, optionally /
 const BAD_TO_PLAIN_REASON = 'to must be person/machine/harness/name, optionally /chat';
 for (const [to, expectedReason] of [
   ['owner/mac-b/codex', BAD_TO_HINT_REASON],
-  ['owner/mac-b/codex/kb/review/x', BAD_TO_PLAIN_REASON],
-  ['owner/mac-b/codex/kb/', BAD_TO_PLAIN_REASON],
-  ['owner/mac-b/codex/kb/Review', BAD_TO_PLAIN_REASON],
-  [`owner/mac-b/codex/kb/${'a'.repeat(33)}`, BAD_TO_PLAIN_REASON],
-  ['Owner/mac-b/codex/kb', BAD_TO_PLAIN_REASON],
-  ['owner//codex/kb', BAD_TO_PLAIN_REASON],
+  ['owner/mac-b/codex/kq/review/x', BAD_TO_PLAIN_REASON],
+  ['owner/mac-b/codex/kq/', BAD_TO_PLAIN_REASON],
+  ['owner/mac-b/codex/kq/Review', BAD_TO_PLAIN_REASON],
+  [`owner/mac-b/codex/kq/${'a'.repeat(33)}`, BAD_TO_PLAIN_REASON],
+  ['Owner/mac-b/codex/kq', BAD_TO_PLAIN_REASON],
+  ['owner//codex/kq', BAD_TO_PLAIN_REASON],
   [`owner/mac-b/codex/${'a'.repeat(33)}`, BAD_TO_PLAIN_REASON],
-  ['owner/mac-b/codex/kb ', BAD_TO_PLAIN_REASON],
+  ['owner/mac-b/codex/kq ', BAD_TO_PLAIN_REASON],
   [42, BAD_TO_PLAIN_REASON],
   [undefined, BAD_TO_PLAIN_REASON],
 ]) {
   test(`send refuses to ${JSON.stringify(to)} and writes nothing`, T, async (t) => {
     const ctx = home(t);
     befriendOn(ctx.store, A, B);
-    await hold(ctx.store, C1, 'kb-a');
+    await hold(ctx.store, C1, 'kq-a');
     const out = await ctx.tools.send(sendArgs({ to }), { chat: C1 });
     assert.equal(out.status, 'not-sent');
     assert.equal(out.messageId, null);
@@ -393,7 +393,7 @@ test('Temporary chat without reply-to: not sent, says that the chat has no name 
   holder(ctx);
   for (const c of [{ chat: null }, undefined, { chat: C1 } /* a chat id that holds nothing */]) {
     for (const reply_to of [undefined, null]) {
-      const out = await ctx.tools.send(sendArgs({ from: 'kb', reply_to }), c);
+      const out = await ctx.tools.send(sendArgs({ from: 'kq', reply_to }), c);
       assert.equal(out.status, 'not-sent', `calling ${JSON.stringify(c)}`);
       assert.equal(out.reason, 'this chat has no name, so a send needs reply_to, an address that a chat holds');
       assert.equal(out.text, 'not sent: this chat has no name, so a send needs reply_to, an address that a chat holds');
@@ -408,15 +408,15 @@ for (const [who, c] of [['a temporary chat', { chat: null }], ['a chat with an i
   test(`send from ${who} with a malformed reply_to is not sent and writes nothing`, T, async (t) => {
     const ctx = home(t);
     befriendOn(ctx.store, A, B);
-    await hold(ctx.store, C1, 'kb-a');
+    await hold(ctx.store, C1, 'kq-a');
     for (const reply_to of [
       '',
       'owner/mac-a/claude-code',
-      'owner/mac-a/claude-code/kb/home/x',
-      'owner/mac-a/claude-code/KB',
-      'owner/mac-a/claude-code/kb/Home',
-      'owner//claude-code/kb',
-      `owner/mac-a/claude-code/kb/${'a'.repeat(33)}`,
+      'owner/mac-a/claude-code/kq/home/x',
+      'owner/mac-a/claude-code/KQ',
+      'owner/mac-a/claude-code/kq/Home',
+      'owner//claude-code/kq',
+      `owner/mac-a/claude-code/kq/${'a'.repeat(33)}`,
       42,
     ]) {
       const out = await ctx.tools.send(sendArgs({ reply_to }), c);
@@ -429,12 +429,12 @@ for (const [who, c] of [['a temporary chat', { chat: null }], ['a chat with an i
 }
 
 for (const [what, arrange, to] of [
-  ['no friend and no card at that address', () => {}, 'owner/mac-c/orca/kb'],
-  ['a card but no friend', (ctx) => putCard(ctx.store, C), 'owner/mac-c/orca/kb'],
-  ['a removed friend', (ctx) => { befriendOn(ctx.store, A, B); removeFriend(ctx.store, { peerId: B.id, now: NOW }); }, 'owner/mac-b/codex/kb'],
-  ['a friend whose code is not the code of the card at that address', (ctx) => { putCard(ctx.store, B2); befriendOn(ctx.store, A, B, { card: false }); }, 'owner/mac-b2/codex/kb'],
-  ['a friend at another address', (ctx) => befriendOn(ctx.store, A, B), 'owner/mac-x/codex/kb'],
-  ['a 5-part address of a friend at another address', (ctx) => befriendOn(ctx.store, A, B), 'owner/mac-x/codex/kb/review'],
+  ['no friend and no card at that address', () => {}, 'owner/mac-c/orca/kq'],
+  ['a card but no friend', (ctx) => putCard(ctx.store, C), 'owner/mac-c/orca/kq'],
+  ['a removed friend', (ctx) => { befriendOn(ctx.store, A, B); removeFriend(ctx.store, { peerId: B.id, now: NOW }); }, 'owner/mac-b/codex/kq'],
+  ['a friend whose code is not the code of the card at that address', (ctx) => { putCard(ctx.store, B2); befriendOn(ctx.store, A, B, { card: false }); }, 'owner/mac-b2/codex/kq'],
+  ['a friend at another address', (ctx) => befriendOn(ctx.store, A, B), 'owner/mac-x/codex/kq'],
+  ['a 5-part address of a friend at another address', (ctx) => befriendOn(ctx.store, A, B), 'owner/mac-x/codex/kq/review'],
 ]) {
   test(`send to ${what}: not sent: not friends yet, and nothing written`, T, async (t) => {
     const ctx = home(t);
@@ -452,7 +452,7 @@ test('send to a peer added but not a friend yet: not sent with exact waiting-for
   const ctx = home(t);
   putCard(ctx.store, C);
   addOn(ctx.store, A, C);
-  const out = await ctx.tools.send(sendArgs({ to: 'owner/mac-c/orca/kb' }), { chat: null });
+  const out = await ctx.tools.send(sendArgs({ to: 'owner/mac-c/orca/kq' }), { chat: null });
   const expectedReason =
     "not friends yet: you added them and are waiting for their confirmed answer. It comes while a chat is running in their agent's app. If it stays like this, add their code again.";
   assert.equal(out.status, 'not-sent');
@@ -469,7 +469,7 @@ test('Temporary chat with reply-to: one notice row with from, the reply-to, no c
   const ctx = home(t);
   befriendOn(ctx.store, A, B);
   holder(ctx);
-  const out = await ctx.tools.send(sendArgs({ from: 'kb', reply_to: 'owner/mac-mini/claude-code/kb/home', body: 'checked, see PR #4' }), { chat: null });
+  const out = await ctx.tools.send(sendArgs({ from: 'kq', reply_to: 'owner/mac-mini/claude-code/kq/home', body: 'checked, see PR #4' }), { chat: null });
   assert.equal(out.status, 'published');
   assert.match(out.messageId, HEX32);
   assert.equal(out.text, publishedText(CODEX_TOLD, out.messageId));
@@ -478,10 +478,10 @@ test('Temporary chat with reply-to: one notice row with from, the reply-to, no c
   assert.deepEqual(rows[0].payload, {
     messageId: out.messageId,
     to: hex(B.id),
-    fromBot: 'kb',
-    toBot: 'kb',
+    fromBot: 'kq',
+    toBot: 'kq',
     toChat: '',
-    replyTo: 'owner/mac-mini/claude-code/kb/home',
+    replyTo: 'owner/mac-mini/claude-code/kq/home',
     fyi: false,
     wake: true, // the opposite of fyi, for a mailroom of 0.2.x
     body: 'checked, see PR #4',
@@ -491,18 +491,18 @@ test('Temporary chat with reply-to: one notice row with from, the reply-to, no c
   assert.ok(ctx.kicks.length >= 1, 'kick() was called');
 });
 
-// spec "Default reply-to": the chat holding kb/home names no reply-to.
-test('Default reply-to: a chat holding kb/review sends for kb with reply-to person/machine/harness/kb/review; args.from is ignored', T, async (t) => {
+// spec "Default reply-to": the chat holding kq/home names no reply-to.
+test('Default reply-to: a chat holding kq/review sends for kq with reply-to person/machine/harness/kq/review; args.from is ignored', T, async (t) => {
   const ctx = home(t);
   befriendOn(ctx.store, A, B);
   holder(ctx);
-  await hold(ctx.store, C1, 'kb', 'review');
-  const out = await ctx.tools.send({ to: 'owner/mac-b/codex/kb-b', body: 'over to you', from: 'NOT A BOT' }, { chat: C1 });
+  await hold(ctx.store, C1, 'kq', 'review');
+  const out = await ctx.tools.send({ to: 'owner/mac-b/codex/kq-b', body: 'over to you', from: 'NOT A BOT' }, { chat: C1 });
   assert.equal(out.status, 'published', out.text);
   const [row] = noticeRows(ctx.store);
-  assert.equal(row.payload.fromBot, 'kb');
-  assert.equal(row.payload.replyTo, `${ADDRESS_A}/kb/review`);
-  assert.equal(row.payload.toBot, 'kb-b');
+  assert.equal(row.payload.fromBot, 'kq');
+  assert.equal(row.payload.replyTo, `${ADDRESS_A}/kq/review`);
+  assert.equal(row.payload.toBot, 'kq-b');
   assert.equal(row.payload.toChat, '');
 });
 
@@ -510,24 +510,24 @@ test('a chat with an identity sends for its own bot even when from names another
   const ctx = home(t);
   befriendOn(ctx.store, A, B);
   holder(ctx);
-  await hold(ctx.store, C1, 'kb');
+  await hold(ctx.store, C1, 'kq');
   const out = await ctx.tools.send(sendArgs({ from: 'qa', reply_to: undefined }), { chat: C1 });
   assert.equal(out.status, 'published', out.text);
   const [row] = noticeRows(ctx.store);
-  assert.equal(row.payload.fromBot, 'kb');
-  assert.equal(row.payload.replyTo, `${ADDRESS_A}/kb/home`);
+  assert.equal(row.payload.fromBot, 'kq');
+  assert.equal(row.payload.replyTo, `${ADDRESS_A}/kq/home`);
 });
 
-// spec "Reply-to to another chat": the chat holding kb/review names another reply-to.
-test('Reply-to to another chat: a chat holding kb/review that names reply-to owner/mac-mini/codex/qa/home sends that reply-to, from kb', T, async (t) => {
+// spec "Reply-to to another chat": the chat holding kq/review names another reply-to.
+test('Reply-to to another chat: a chat holding kq/review that names reply-to owner/mac-mini/codex/qa/home sends that reply-to, from kq', T, async (t) => {
   const ctx = home(t);
   befriendOn(ctx.store, A, B);
   holder(ctx);
-  await hold(ctx.store, C1, 'kb', 'review');
-  const out = await ctx.tools.send({ to: 'owner/mac-b/codex/kb', body: 'see PR #5', reply_to: 'owner/mac-mini/codex/qa/home' }, { chat: C1 });
+  await hold(ctx.store, C1, 'kq', 'review');
+  const out = await ctx.tools.send({ to: 'owner/mac-b/codex/kq', body: 'see PR #5', reply_to: 'owner/mac-mini/codex/qa/home' }, { chat: C1 });
   assert.equal(out.status, 'published', out.text);
   const [row] = noticeRows(ctx.store);
-  assert.equal(row.payload.fromBot, 'kb');
+  assert.equal(row.payload.fromBot, 'kq');
   assert.equal(row.payload.replyTo, 'owner/mac-mini/codex/qa/home');
 });
 
@@ -535,9 +535,9 @@ test('a 4-part reply-to is accepted as given', T, async (t) => {
   const ctx = home(t);
   befriendOn(ctx.store, A, B);
   holder(ctx);
-  const out = await ctx.tools.send(sendArgs({ reply_to: 'owner/mac-a/claude-code/kb-a' }), { chat: null });
+  const out = await ctx.tools.send(sendArgs({ reply_to: 'owner/mac-a/claude-code/kq-a' }), { chat: null });
   assert.equal(out.status, 'published', out.text);
-  assert.equal(noticeRows(ctx.store)[0].payload.replyTo, 'owner/mac-a/claude-code/kb-a');
+  assert.equal(noticeRows(ctx.store)[0].payload.replyTo, 'owner/mac-a/claude-code/kq-a');
 });
 
 // to with a 5th part, the chat name.
@@ -545,11 +545,11 @@ test('send to a 5-part address puts the bot in toBot and the chat name in toChat
   const ctx = home(t);
   befriendOn(ctx.store, A, B);
   holder(ctx);
-  const out = await ctx.tools.send(sendArgs({ to: 'owner/mac-b/codex/kb/review' }), { chat: null });
+  const out = await ctx.tools.send(sendArgs({ to: 'owner/mac-b/codex/kq/review' }), { chat: null });
   assert.equal(out.status, 'published', out.text);
   const [row] = noticeRows(ctx.store);
   assert.equal(row.payload.to, hex(B.id));
-  assert.equal(row.payload.toBot, 'kb');
+  assert.equal(row.payload.toBot, 'kq');
   assert.equal(row.payload.toChat, 'review');
 });
 
@@ -557,17 +557,17 @@ test('two chats send at once: each notice carries its own chat\'s bot and reply-
   const ctx = home(t);
   befriendOn(ctx.store, A, B);
   holder(ctx);
-  await hold(ctx.store, C1, 'kb');
+  await hold(ctx.store, C1, 'kq');
   await hold(ctx.store, C2, 'qa', 'review');
   const [one, two] = await Promise.all([
-    ctx.tools.send({ to: 'owner/mac-b/codex/kb', body: 'from kb' }, { chat: C1 }),
-    ctx.tools.send({ to: 'owner/mac-b/codex/kb', body: 'from qa' }, { chat: C2 }),
+    ctx.tools.send({ to: 'owner/mac-b/codex/kq', body: 'from kq' }, { chat: C1 }),
+    ctx.tools.send({ to: 'owner/mac-b/codex/kq', body: 'from qa' }, { chat: C2 }),
   ]);
   assert.equal(one.status, 'published');
   assert.equal(two.status, 'published');
   const byBody = Object.fromEntries(noticeRows(ctx.store).map((r) => [r.payload.body, r.payload]));
-  assert.equal(byBody['from kb'].fromBot, 'kb');
-  assert.equal(byBody['from kb'].replyTo, `${ADDRESS_A}/kb/home`);
+  assert.equal(byBody['from kq'].fromBot, 'kq');
+  assert.equal(byBody['from kq'].replyTo, `${ADDRESS_A}/kq/home`);
   assert.equal(byBody['from qa'].fromBot, 'qa');
   assert.equal(byBody['from qa'].replyTo, `${ADDRESS_A}/qa/review`);
 });
@@ -730,7 +730,7 @@ test("send: published says what the receiver's harness does now and what happens
   holder(ctx);
   const { ADDRESS } = await import('./helpers/messages.js');
   for (const [who, how] of HOW) {
-    const to = `${ADDRESS.get(who)}/kb`;
+    const to = `${ADDRESS.get(who)}/kq`;
     for (const over of [{}, { fyi: true }, { fyi: false }, { wake: false }, { wake: false, fyi: true }]) {
       const out = await ctx.tools.send(sendArgs({ to, ...over }), { chat: null });
       assert.equal(out.status, 'published', `${to} ${JSON.stringify(over)}`);
@@ -784,7 +784,7 @@ test('send with no mailroom: still waiting for the mailroom after submitTimeoutM
 test('send retry of an id never sent: not sent: no earlier send with that id', T, async (t) => {
   const ctx = home(t);
   befriendOn(ctx.store, A, B);
-  await hold(ctx.store, C1, 'kb-a');
+  await hold(ctx.store, C1, 'kq-a');
   const out = await ctx.tools.send({ retry: '0123456789abcdef0123456789abcdef' }, { chat: C1 });
   assert.equal(out.status, 'not-sent');
   assert.equal(out.messageId, null);
@@ -795,7 +795,7 @@ test('send retry of an id never sent: not sent: no earlier send with that id', T
 test('send retry of a row still pending waits on that row and queues nothing new', T, async (t) => {
   const ctx = home(t, { submitTimeoutMs: 500 });
   befriendOn(ctx.store, A, B);
-  await hold(ctx.store, C1, 'kb-a');
+  await hold(ctx.store, C1, 'kq-a');
   const first = await ctx.tools.send(sendArgs(), { chat: C1 });
   assert.equal(first.reason, 'still waiting for the mailroom');
   holder(ctx);
@@ -810,7 +810,7 @@ test('send retry of a row still pending waits on that row and queues nothing new
 test('send retry of a published row returns that result again and queues nothing new', T, async (t) => {
   const ctx = home(t);
   befriendOn(ctx.store, A, B);
-  await hold(ctx.store, C1, 'kb-a');
+  await hold(ctx.store, C1, 'kq-a');
   const h = holder(ctx);
   const first = await ctx.tools.send(sendArgs({ fyi: true }), { chat: C1 });
   assert.equal(first.status, 'published');
@@ -830,9 +830,9 @@ for (const [what, fyi, firstResult] of [
   test(`send retry after ${what} queues a new row with the same payload and the same message id (fyi ${fyi} stays, whatever the retry gives)`, T, async (t) => {
     const ctx = home(t);
     befriendOn(ctx.store, A, B);
-    await hold(ctx.store, C1, 'kb', 'review');
+    await hold(ctx.store, C1, 'kq', 'review');
     holder(ctx, { notice: (row, n) => (n === 1 ? firstResult(row) : { status: 'published', messageId: row.payload.messageId }) });
-    const first = await ctx.tools.send({ to: 'owner/mac-b/codex/kb/home', body: 'again', fyi, lifetime: 3600 }, { chat: C1 });
+    const first = await ctx.tools.send({ to: 'owner/mac-b/codex/kq/home', body: 'again', fyi, lifetime: 3600 }, { chat: C1 });
     assert.notEqual(first.status, 'published');
     const kicksBefore = ctx.kicks.length;
     const again = await ctx.tools.send({ retry: first.messageId, fyi: !fyi }, { chat: C1 });
@@ -843,7 +843,7 @@ for (const [what, fyi, firstResult] of [
     assert.notEqual(rows[1].request_id, rows[0].request_id);
     assert.deepEqual(rows[1].payload, rows[0].payload, 'same id, bots, chat name, reply-to, body, fyi, created and expires');
     assert.equal(rows[1].payload.fyi, fyi);
-    assert.equal(rows[1].payload.replyTo, `${ADDRESS_A}/kb/review`);
+    assert.equal(rows[1].payload.replyTo, `${ADDRESS_A}/kq/review`);
     assert.equal(rows[1].payload.toChat, 'home');
     assert.ok(ctx.kicks.length > kicksBefore, 'kicked again');
   });
@@ -869,7 +869,7 @@ async function deliver(ctx, messages, now = NOW) {
 }
 
 // docs/design.md "Guard against poisoning", the worked example's first line: from, reply to, account, sent.
-const wrapped = ({ from = 'owner/mac-b/codex/kb-b', replyTo = 'owner/mac-b/codex/kb-b/home', account = ACCOUNT_B, outcome = 'label only', sent = '2027-01-15 08:00', body }) =>
+const wrapped = ({ from = 'owner/mac-b/codex/kq-b', replyTo = 'owner/mac-b/codex/kq-b/home', account = ACCOUNT_B, outcome = 'label only', sent = '2027-01-15 08:00', body }) =>
   `[heyfleet notice — from ${from}, reply to ${replyTo}, account ${account} (${outcome}), sent ${sent}]\n${WRAP}\n${body}`;
 
 // The same for a notice for information: its line stands right after the first one.
@@ -882,7 +882,7 @@ const firstLines = (text) => text.split('\n').filter((l) => l.startsWith('[heyfl
 test('Temporary chat reads its inbox: no notice, told it has no name, and nothing marked read', T, async (t) => {
   const ctx = home(t, { acquire: true });
   befriendOn(ctx.store, A, B);
-  await hold(ctx.store, C1, 'kb');
+  await hold(ctx.store, C1, 'kq');
   await deliver(ctx, [notice({ n: 1 })]);
   for (const c of [{ chat: null }, undefined, { chat: C2 }]) {
     const out = await ctx.tools.inbox({}, c);
@@ -890,27 +890,27 @@ test('Temporary chat reads its inbox: no notice, told it has no name, and nothin
     assert.deepEqual(out.notices, []);
     assert.match(out.text, /no name/, out.text);
   }
-  assert.equal(listUnread(ctx.store, { chat: C1, now: NOW }).length, 1, 'still unread for the chat holding kb/home');
+  assert.equal(listUnread(ctx.store, { chat: C1, now: NOW }).length, 1, 'still unread for the chat holding kq/home');
 });
 
 // spec "A temporary chat names another chat's identity".
-test("A temporary chat that names bot kb and chat home is refused, and kb/home's notices stay unread for it", T, async (t) => {
+test("A temporary chat that names bot kq and chat home is refused, and kq/home's notices stay unread for it", T, async (t) => {
   const ctx = home(t, { acquire: true });
   befriendOn(ctx.store, A, B);
-  await hold(ctx.store, C1, 'kb');
+  await hold(ctx.store, C1, 'kq');
   await deliver(ctx, [notice({ n: 1 }), notice({ n: 2 })]);
-  const out = await ctx.tools.inbox({ bot: 'kb', chat: 'home' }, { chat: null });
+  const out = await ctx.tools.inbox({ bot: 'kq', chat: 'home' }, { chat: null });
   assert.equal(out.status, 'no-identity');
   assert.deepEqual(out.notices, []);
   const mine = await ctx.tools.inbox({}, { chat: C1 });
   assert.equal(mine.status, 'ok');
-  assert.equal(mine.notices.length, 2, "the chat holding kb/home still gets both");
+  assert.equal(mine.notices.length, 2, "the chat holding kq/home still gets both");
 });
 
 test("inbox: the calling chat's routed notices, each wrapped with sender, reply-to, account and time, oldest first, then marked read", T, async (t) => {
   const ctx = home(t, { acquire: true });
   befriendOn(ctx.store, A, B);
-  await hold(ctx.store, C1, 'kb');
+  await hold(ctx.store, C1, 'kq');
   await hold(ctx.store, C2, 'other');
   await deliver(ctx, [
     notice({ n: 1, body: 'first: tests pass, see PR #4' }),
@@ -936,7 +936,7 @@ test("inbox: the calling chat's routed notices, each wrapped with sender, reply-
 test('inbox: a notice for information says right after its first line that the sender expects nothing back; the notice beside it says nothing of the kind', T, async (t) => {
   const ctx = home(t, { acquire: true });
   befriendOn(ctx.store, A, B);
-  await hold(ctx.store, C1, 'kb');
+  await hold(ctx.store, C1, 'kq');
   await deliver(ctx, [
     notice({ n: 1, wake: false, body: 'merged, all done' }),
     notice({ n: 2, wake: true, body: 'please look at PR #4' }),
@@ -951,10 +951,10 @@ test('inbox: a notice for information says right after its first line that the s
 
 test("wrapNotice adds the line only when fyi is true, also after a first line that names another addressee", () => {
   const base = {
-    messageId: hex(mid(1)), from: idText(B.id), fromBot: 'kb-b', fromAddress: 'owner/mac-b/codex/kb-b', toBot: 'kx', toChat: 'review',
-    replyTo: 'owner/mac-b/codex/kb-b/home', body: 'line one\nline two', created: T0, expires: T0 + HOUR, account: ACCOUNT_B, accountOutcome: 'label only',
+    messageId: hex(mid(1)), from: idText(B.id), fromBot: 'kq-b', fromAddress: 'owner/mac-b/codex/kq-b', toBot: 'kx', toChat: 'review',
+    replyTo: 'owner/mac-b/codex/kq-b/home', body: 'line one\nline two', created: T0, expires: T0 + HOUR, account: ACCOUNT_B, accountOutcome: 'label only',
   };
-  const first = `[heyfleet notice — from owner/mac-b/codex/kb-b, for kx/review, reply to owner/mac-b/codex/kb-b/home, account ${ACCOUNT_B} (label only), sent 2027-01-15 08:00]`;
+  const first = `[heyfleet notice — from owner/mac-b/codex/kq-b, for kx/review, reply to owner/mac-b/codex/kq-b/home, account ${ACCOUNT_B} (label only), sent 2027-01-15 08:00]`;
   assert.equal(wrapNotice({ ...base, fyi: true }, 'main'), `${first}\n${FYI}\n${WRAP}\nline one\nline two`);
   for (const over of [{ fyi: false }, {}, { fyi: undefined }]) {
     assert.equal(wrapNotice({ ...base, ...over }, 'main'), `${first}\n${WRAP}\nline one\nline two`, JSON.stringify(over));
@@ -966,10 +966,10 @@ test("wrapNotice adds the line only when fyi is true, also after a first line th
 test('a notice that an older version stored as quiet is told once, and inbox shows it with the line that nothing is expected', T, async (t) => {
   const ctx = home(t, { acquire: true });
   befriendOn(ctx.store, A, B);
-  await hold(ctx.store, C1, 'kb');
+  await hold(ctx.store, C1, 'kq');
   await deliver(ctx, [notice({ n: 1, body: 'from before the update' })]);
   ctx.store.db.prepare('UPDATE messages SET wake = 0').run(); // the row as the older version left it
-  assert.equal(claimAnnouncements(ctx.store, { chat: C1, now: NOW }).hint, 'heyfleet: 1 unread for kb');
+  assert.equal(claimAnnouncements(ctx.store, { chat: C1, now: NOW }).hint, 'heyfleet: 1 unread for kq');
   assert.equal(claimAnnouncements(ctx.store, { chat: C1, now: NOW }).hint, null, 'told once');
   const out = await ctx.tools.inbox({}, { chat: C1 });
   assert.equal(out.text, wrappedFyi({ body: 'from before the update' }));
@@ -979,19 +979,19 @@ test('a notice that an older version stored as quiet is told once, and inbox sho
 test('the reply-to a temporary chat named is shown to the receiver', T, async (t) => {
   const ctx = home(t, { acquire: true });
   befriendOn(ctx.store, A, B);
-  await hold(ctx.store, C1, 'kb');
-  await deliver(ctx, [notice({ n: 1, fromBot: 'kb-b', replyTo: 'owner/mac-mini/claude-code/kb/home', body: 'checked, see PR #4' })]);
+  await hold(ctx.store, C1, 'kq');
+  await deliver(ctx, [notice({ n: 1, fromBot: 'kq-b', replyTo: 'owner/mac-mini/claude-code/kq/home', body: 'checked, see PR #4' })]);
   const out = await ctx.tools.inbox({}, { chat: C1 });
-  assert.equal(out.text, wrapped({ replyTo: 'owner/mac-mini/claude-code/kb/home', body: 'checked, see PR #4' }));
+  assert.equal(out.text, wrapped({ replyTo: 'owner/mac-mini/claude-code/kq/home', body: 'checked, see PR #4' }));
 });
 
 // Arguments are ignored for identity.
 test('inbox arguments naming another bot or chat change nothing: the calling chat reads its own', T, async (t) => {
   const ctx = home(t, { acquire: true });
   befriendOn(ctx.store, A, B);
-  await hold(ctx.store, C1, 'kb');
+  await hold(ctx.store, C1, 'kq');
   await hold(ctx.store, C2, 'qa', 'review');
-  await deliver(ctx, [notice({ n: 1, toBot: 'kb' }), notice({ n: 2, toBot: 'qa', toChat: 'review' })]);
+  await deliver(ctx, [notice({ n: 1, toBot: 'kq' }), notice({ n: 2, toBot: 'qa', toChat: 'review' })]);
   const out = await ctx.tools.inbox({ bot: 'qa', chat: 'review' }, { chat: C1 });
   assert.deepEqual(out.notices.map((n) => n.messageId), [hex(mid(1))]);
   assert.equal(listUnread(ctx.store, { chat: C2, now: NOW }).length, 1, "qa/review's notice stays unread");
@@ -1013,8 +1013,8 @@ test("Name nobody set up: the fallback's home chat (default main) reads the noti
   const lines = firstLines(out.text);
   assert.equal(lines.length, 3, out.text);
   for (const line of lines) {
-    assert.ok(line.startsWith('[heyfleet notice — from owner/mac-b/codex/kb-b, '), line);
-    assert.ok(line.includes('reply to owner/mac-b/codex/kb-b/home'), line);
+    assert.ok(line.startsWith('[heyfleet notice — from owner/mac-b/codex/kq-b, '), line);
+    assert.ok(line.includes('reply to owner/mac-b/codex/kq-b/home'), line);
     assert.ok(line.endsWith(']'), line);
   }
   assert.match(lines[0], /\bfor kx[,\]]/);
@@ -1026,7 +1026,7 @@ test("Name nobody set up: the fallback's home chat (default main) reads the noti
 test('the home chat reading a notice for its own bot with a chat name nobody holds shows no addressee', T, async (t) => {
   const ctx = home(t, { acquire: true });
   befriendOn(ctx.store, A, B);
-  await hold(ctx.store, C1, 'kb');
+  await hold(ctx.store, C1, 'kq');
   await deliver(ctx, [notice({ n: 1, toChat: 'nobody', body: 'to a chat nobody holds' })]);
   const out = await ctx.tools.inbox({}, { chat: C1 });
   assert.equal(out.text, wrapped({ body: 'to a chat nobody holds' }));
@@ -1035,8 +1035,8 @@ test('the home chat reading a notice for its own bot with a chat name nobody hol
 test('two chats of one bot read at once: each gets the notices routed to it', T, async (t) => {
   const ctx = home(t, { acquire: true });
   befriendOn(ctx.store, A, B);
-  await hold(ctx.store, C1, 'kb');
-  await hold(ctx.store, C2, 'kb', 'review');
+  await hold(ctx.store, C1, 'kq');
+  await hold(ctx.store, C2, 'kq', 'review');
   await deliver(ctx, [notice({ n: 1 }), notice({ n: 2, toChat: 'review' })]);
   const [home1, review] = await Promise.all([ctx.tools.inbox({}, { chat: C1 }), ctx.tools.inbox({}, { chat: C2 })]);
   assert.deepEqual(home1.notices.map((n) => n.messageId), [hex(mid(1))]);
@@ -1046,7 +1046,7 @@ test('two chats of one bot read at once: each gets the notices routed to it', T,
 test('inbox: the time is zero-padded 24-hour local time, and the account outcome is shown', T, async (t) => {
   const ctx = home(t, { acquire: true });
   befriendOn(ctx.store, A, B);
-  await hold(ctx.store, C1, 'kb');
+  await hold(ctx.store, C1, 'kq');
   const created = Date.UTC(2027, 1, 3, 4, 5, 59);
   const m = notice({
     n: 4,
@@ -1063,7 +1063,7 @@ test('inbox: the time is zero-padded 24-hour local time, and the account outcome
 test('inbox: a notice that expired before it was read is not shown', T, async (t) => {
   const ctx = home(t, { acquire: true });
   befriendOn(ctx.store, A, B);
-  await hold(ctx.store, C1, 'kb');
+  await hold(ctx.store, C1, 'kq');
   // Expired under the tools' clock and under the real clock alike.
   const created = 1_700_000_000_000;
   await deliver(ctx, [notice({ n: 5, created, expires: created + HOUR })], created + MINUTE);
@@ -1075,7 +1075,7 @@ test('inbox: a notice that expired before it was read is not shown', T, async (t
 test('inbox: a notice whose sender was removed after it was stored is not shown', T, async (t) => {
   const ctx = home(t, { acquire: true });
   befriendOn(ctx.store, A, B);
-  await hold(ctx.store, C1, 'kb');
+  await hold(ctx.store, C1, 'kq');
   await deliver(ctx, [notice({ n: 6, body: 'before removal' })]);
   removeFriend(ctx.store, { peerId: B.id, now: NOW });
   const out = await ctx.tools.inbox({}, { chat: C1 });
@@ -1284,7 +1284,7 @@ test('friends with another action is refused', T, async (t) => {
 test('inbox does not return or mark read a notice that expired while it waited for the write lock', T, async (t) => {
   const ctx = home(t, { acquire: true, clock: Date.now });
   befriendOn(ctx.store, A, B);
-  await hold(ctx.store, C1, 'kb');
+  await hold(ctx.store, C1, 'kq');
   const locker = await ctx.s.worker({ file: ctx.file });
   assert.equal(locker.startError, null, 'the lock holder started');
   const expires = Date.now() + 400;
@@ -1342,9 +1342,9 @@ test('no tool output in this file contains a private seed of the identity, in he
   const ctx = home(t, { submitTimeoutMs: 100 });
   befriendOn(ctx.store, A, B);
   await ctx.tools.whoami();
-  await ctx.tools.whoami({ bot: 'kb' }, { chat: C1 });
+  await ctx.tools.whoami({ bot: 'kq' }, { chat: C1 });
   await ctx.tools.whoami({ bot: 'qa' }, { chat: C1 });
-  await ctx.tools.whoami({ bot: 'kb' }, { chat: null });
+  await ctx.tools.whoami({ bot: 'kq' }, { chat: null });
   await ctx.tools.send(sendArgs(), { chat: null });
   await ctx.tools.send(sendArgs({ reply_to: undefined }), { chat: null });
   await ctx.tools.send(sendArgs({ reply_to: 'a/b' }), { chat: C1 });

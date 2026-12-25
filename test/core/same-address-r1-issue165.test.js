@@ -173,7 +173,7 @@ test('fresh send runs recipient lookup inside an immediate transaction, preventi
   const ctx = home(t);
   befriendOn(ctx.store, A, P1);
   befriendOn(ctx.store, A, P2);
-  holdChat(ctx.store, C1, 'kb-a');
+  holdChat(ctx.store, C1, 'kq-a');
   holder(ctx);
 
   // Second SQLite connection with busy_timeout = 0 so a write lock held by send's
@@ -216,7 +216,7 @@ test('fresh send runs recipient lookup inside an immediate transaction, preventi
 
   let out;
   try {
-    out = await ctx.tools.send({ to: `${SAME_ADDR}/kb`, body: 'must not slip through race' }, { chat: C1 });
+    out = await ctx.tools.send({ to: `${SAME_ADDR}/kq`, body: 'must not slip through race' }, { chat: C1 });
   } finally {
     unspy();
   }
@@ -236,7 +236,7 @@ test('fresh send runs recipient lookup inside an immediate transaction, preventi
 test('fresh send runs recipient lookup and outbox INSERT in the same single transaction, and calls kick only after commit', T, async (t) => {
   const ctx = home(t);
   befriendOn(ctx.store, A, P1);
-  holdChat(ctx.store, C1, 'kb-a');
+  holdChat(ctx.store, C1, 'kq-a');
   holder(ctx);
 
   const other = otherConnection(ctx.s, ctx.file);
@@ -276,7 +276,7 @@ test('fresh send runs recipient lookup and outbox INSERT in the same single tran
 
   let out;
   try {
-    out = await ctx.tools.send({ to: `${SAME_ADDR}/kb`, body: 'atomic send' }, { chat: C1 });
+    out = await ctx.tools.send({ to: `${SAME_ADDR}/kq`, body: 'atomic send' }, { chat: C1 });
   } finally {
     unspy();
     ctx.store.db.exec = origExec;
@@ -309,7 +309,7 @@ test('confirmed friend with missing usable keys still collides with another conf
   const ctx = home(t);
   befriendOn(ctx.store, A, P1);
   makeUnusableKeyFriend(ctx.store, P2);
-  holdChat(ctx.store, C1, 'kb-a');
+  holdChat(ctx.store, C1, 'kq-a');
   holder(ctx);
 
   const listed = await ctx.tools.friends({ action: 'list' });
@@ -317,7 +317,7 @@ test('confirmed friend with missing usable keys still collides with another conf
   assertMarkedDuplicate(listed, codeOf(P1), { address: SAME_ADDR, state: 'friend', account: ACCOUNT.get(P1) });
   assertMarkedDuplicate(listed, codeOf(P2), { address: SAME_ADDR, state: 'friend', account: null });
 
-  const out = await ctx.tools.send({ to: `${SAME_ADDR}/kb`, body: 'must refuse, not publish to P1' }, { chat: C1 });
+  const out = await ctx.tools.send({ to: `${SAME_ADDR}/kq`, body: 'must refuse, not publish to P1' }, { chat: C1 });
   assert.equal(out.status, 'not-sent', out.text);
   assert.equal(out.messageId, null);
   assert.equal(out.reason, dupReason(SAME_ADDR, 'codex'));
@@ -331,10 +331,10 @@ test('sole confirmed friend with missing usable keys plus an added peer at same 
   makeUnusableKeyFriend(ctx.store, P2);
   putCard(ctx.store, P3);
   addOn(ctx.store, A, P3);
-  holdChat(ctx.store, C1, 'kb-a');
+  holdChat(ctx.store, C1, 'kq-a');
   holder(ctx);
 
-  const out = await ctx.tools.send({ to: `${SAME_ADDR}/kb`, body: 'must not fall through to P3' }, { chat: C1 });
+  const out = await ctx.tools.send({ to: `${SAME_ADDR}/kq`, body: 'must not fall through to P3' }, { chat: C1 });
   assert.equal(out.status, 'not-sent');
   assert.equal(out.messageId, null);
   assert.equal(out.reason, 'not friends yet');
@@ -425,7 +425,7 @@ test('when acceptance arrives before renamed card, collision persists and refusa
   const ctx = home(t, { acquire: true, clock: () => now });
   befriendOn(ctx.store, A, P1);
   befriendOn(ctx.store, A, P2);
-  holdChat(ctx.store, C1, 'kb-a', 'home', now);
+  holdChat(ctx.store, C1, 'kq-a', 'home', now);
 
   // --- Attempt 1: owner removes and re-adds P2, and P2's accept arrives BEFORE P2's renamed card reaches A ---
   assert.equal((await ctx.tools.friends({ action: 'remove', code: codeOf(P2) })).status, 'removed');
@@ -467,14 +467,14 @@ test('when acceptance arrives before renamed card, collision persists and refusa
   assertMarkedDuplicate(stuckList, codeOf(P1), { address: SAME_ADDR, state: 'friend', account: ACCOUNT.get(P1) });
   assertMarkedDuplicate(stuckList, codeOf(P2), { address: SAME_ADDR, state: 'friend', account: ACCOUNT.get(P2) });
 
-  const stuckSend = await ctx.tools.send({ to: `${SAME_ADDR}/kb`, body: 'still stuck' }, { chat: C1 });
+  const stuckSend = await ctx.tools.send({ to: `${SAME_ADDR}/kq`, body: 'still stuck' }, { chat: C1 });
   assert.equal(stuckSend.status, 'not-sent');
   assert.equal(stuckSend.messageId, null);
   assert.equal(stuckSend.reason, dupReason(SAME_ADDR, 'codex'));
   assert.equal(stuckSend.text, dupText(SAME_ADDR, 'codex'));
   assert.equal(noticeRows(ctx.store).length, 0);
 
-  const renamedNotYet = await ctx.tools.send({ to: `${RENAMED_ADDR}/kb`, body: 'not pinned yet' }, { chat: C1 });
+  const renamedNotYet = await ctx.tools.send({ to: `${RENAMED_ADDR}/kq`, body: 'not pinned yet' }, { chat: C1 });
   assert.equal(renamedNotYet.status, 'not-sent');
   assert.equal(renamedNotYet.reason, 'not friends yet');
 
@@ -513,9 +513,9 @@ test('when acceptance arrives before renamed card, collision persists and refusa
 
   ctx.lease.release();
   holder(ctx, { now: () => now });
-  const toP1 = await ctx.tools.send({ to: `${SAME_ADDR}/kb`, body: 'reaches P1' }, { chat: C1 });
+  const toP1 = await ctx.tools.send({ to: `${SAME_ADDR}/kq`, body: 'reaches P1' }, { chat: C1 });
   assert.equal(toP1.status, 'published', toP1.text);
-  const toP2 = await ctx.tools.send({ to: `${RENAMED_ADDR}/kb`, body: 'reaches P2' }, { chat: C1 });
+  const toP2 = await ctx.tools.send({ to: `${RENAMED_ADDR}/kq`, body: 'reaches P2' }, { chat: C1 });
   assert.equal(toP2.status, 'published', toP2.text);
 
   const rows = noticeRows(ctx.store);
@@ -539,7 +539,7 @@ test('legacy unpinned friend with expired matching card at same address as pinne
   const ctx = home(t);
   befriendOn(ctx.store, A, P1);
   makeLegacyUnpinnedFriend(ctx.store, P_LEGACY);
-  holdChat(ctx.store, C1, 'kb-a');
+  holdChat(ctx.store, C1, 'kq-a');
   holder(ctx);
 
   const listed = await ctx.tools.friends({ action: 'list' });
@@ -547,7 +547,7 @@ test('legacy unpinned friend with expired matching card at same address as pinne
   assertMarkedDuplicate(listed, codeOf(P1), { address: SAME_ADDR, state: 'friend', account: ACCOUNT.get(P1) });
   assertMarkedDuplicate(listed, codeOf(P_LEGACY), { address: SAME_ADDR, state: 'friend' });
 
-  const out = await ctx.tools.send({ to: `${SAME_ADDR}/kb`, body: 'legacy collision' }, { chat: C1 });
+  const out = await ctx.tools.send({ to: `${SAME_ADDR}/kq`, body: 'legacy collision' }, { chat: C1 });
   assert.equal(out.status, 'not-sent', out.text);
   assert.equal(out.messageId, null);
   assert.equal(out.reason, dupReason(SAME_ADDR, 'codex'));
@@ -559,14 +559,14 @@ test('legacy unpinned friend with expired matching card at same address as pinne
 test('legacy unpinned friend alone with expired matching card shows unmarked in friends list and send still publishes', T, async (t) => {
   const ctx = home(t);
   makeLegacyUnpinnedFriend(ctx.store, P_LEGACY);
-  holdChat(ctx.store, C1, 'kb-a');
+  holdChat(ctx.store, C1, 'kq-a');
   holder(ctx);
 
   const listed = await ctx.tools.friends({ action: 'list' });
   assert.equal(listed.friends.length, 1);
   assertNotDuplicate(listed, codeOf(P_LEGACY), { address: SAME_ADDR, state: 'friend' });
 
-  const out = await ctx.tools.send({ to: `${SAME_ADDR}/kb`, body: 'reaches legacy friend' }, { chat: C1 });
+  const out = await ctx.tools.send({ to: `${SAME_ADDR}/kq`, body: 'reaches legacy friend' }, { chat: C1 });
   assert.equal(out.status, 'published', out.text);
   assert.equal(noticeRows(ctx.store).length, 1);
   assert.equal(noticeRows(ctx.store)[0].payload.to, hex(P_LEGACY.id));

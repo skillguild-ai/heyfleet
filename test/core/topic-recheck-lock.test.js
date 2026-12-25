@@ -42,7 +42,7 @@ import { scratch } from './helpers/procs.js';
 const PROJECT = 'example-project';
 const ENDPOINT = 'http://pubsub.test.invalid';
 const ADDRESS_A = 'owner/mac-a/codex';
-const REPLY_A = 'owner/mac-a/codex/kb-a/home';
+const REPLY_A = 'owner/mac-a/codex/kq-a/home';
 const T = { timeout: 30_000 };
 const LONG = { timeout: 60_000 };
 // renewMs is longer than any of these tests, so that no lease renewal (a
@@ -288,8 +288,8 @@ const attempts = (store, messageId) => ({
 const noticePayload = (n = 7, { created = T0, expires = T0 + HOUR } = {}) => ({
   messageId: hex(mid(n)),
   to: hex(B.id),
-  fromBot: 'kb-a',
-  toBot: 'kb',
+  fromBot: 'kq-a',
+  toBot: 'kq',
   toChat: '',
   replyTo: REPLY_A,
   wake: false,

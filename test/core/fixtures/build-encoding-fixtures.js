@@ -177,10 +177,10 @@ const inputs = {
     expires: T + 3_600_000 + 42 + 7 * DAY,
     account: 'mac-mini-msg@my-gcp-project.iam.gserviceaccount.com',
     payload: {
-      fromBot: 'kb',
+      fromBot: 'kq',
       toBot: 'shop-helper',
       toChat: 'review',
-      replyTo: 'owner/mac-mini/claude-code/kb/home',
+      replyTo: 'owner/mac-mini/claude-code/kq/home',
       wake: true,
       body: '检查完了 ✅ checks are green.\nSee issue 6 😀',
     },
@@ -193,7 +193,7 @@ const inputs = {
     created: T + 7_200_000,
     expires: T + 7_200_000 + 1000,
     account: 'peer@example.com',
-    payload: { fromBot: 'bot-2', toBot: 'kb', toChat: '', replyTo: 'owner/mac-x/codex/bot-2', wake: false, body: 'ok' },
+    payload: { fromBot: 'bot-2', toBot: 'kq', toChat: '', replyTo: 'owner/mac-x/codex/bot-2', wake: false, body: 'ok' },
   },
   // The peer says that it read the notice of the fixture `notice`.
   read: {

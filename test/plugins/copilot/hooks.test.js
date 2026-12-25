@@ -154,7 +154,7 @@ test('preToolUse on heyfleet-whoami, -send and -inbox answers allow with the arg
   const { preToolUseFor } = await loadPreToolUse();
   const w = world(t);
   const calls = [
-    ['heyfleet-whoami', { name: 'kb' }],
+    ['heyfleet-whoami', { name: 'kq' }],
     ['heyfleet-send', { to: 'owner/mac-b/codex/ops', body: 'tests pass, see PR #4', wake: true }],
     ['heyfleet-inbox', {}],
   ];
@@ -177,12 +177,12 @@ test('preToolUse replaces a chat_ticket the caller passed', T, async (t) => {
   const other = issueTicket(w.ctx.store, { chat: CHAT_2, now: NOW });
   for (const forged of ['forged', other, '0'.repeat(32), '']) {
     const out = preToolUseFor({
-      input: preToolUseInput({ toolName: 'heyfleet-send', toolArgs: { to: 'kb', body: 'hi', chat_ticket: forged } }),
+      input: preToolUseInput({ toolName: 'heyfleet-send', toolArgs: { to: 'kq', body: 'hi', chat_ticket: forged } }),
       home: w.home, now: NOW, ...on(),
     });
     const parsed = allowed(out);
     assert.notEqual(parsed.modifiedArgs.chat_ticket, forged, `replaced ${JSON.stringify(forged)}`);
-    assert.deepEqual(parsed.modifiedArgs, { to: 'kb', body: 'hi', chat_ticket: parsed.modifiedArgs.chat_ticket });
+    assert.deepEqual(parsed.modifiedArgs, { to: 'kq', body: 'hi', chat_ticket: parsed.modifiedArgs.chat_ticket });
     assert.equal(redeemTicket(w.ctx.store, parsed.modifiedArgs.chat_ticket, { now: NOW + 1000 }), CHAT_1);
   }
   assert.equal(redeemTicket(w.ctx.store, other, { now: NOW + 1000 }), CHAT_2, 'the other chat\'s ticket was left alone');
@@ -194,12 +194,12 @@ test('preToolUse takes toolArgs as an object or a JSON string, and missing, null
   const call = (toolArgs, toolName = 'heyfleet-send') =>
     allowed(preToolUseFor({ input: preToolUseInput({ toolName, toolArgs }), home: w.home, now: NOW, ...on() }));
 
-  const asString = call('{"to":"kb","body":"hi","chat_ticket":"forged"}');
-  assert.deepEqual(asString.modifiedArgs, { to: 'kb', body: 'hi', chat_ticket: asString.modifiedArgs.chat_ticket }, 'a JSON string becomes an object');
+  const asString = call('{"to":"kq","body":"hi","chat_ticket":"forged"}');
+  assert.deepEqual(asString.modifiedArgs, { to: 'kq', body: 'hi', chat_ticket: asString.modifiedArgs.chat_ticket }, 'a JSON string becomes an object');
   assert.notEqual(asString.modifiedArgs.chat_ticket, 'forged');
 
-  const asObject = call({ to: 'kb', body: 'hi' });
-  assert.deepEqual(asObject.modifiedArgs, { to: 'kb', body: 'hi', chat_ticket: asObject.modifiedArgs.chat_ticket });
+  const asObject = call({ to: 'kq', body: 'hi' });
+  assert.deepEqual(asObject.modifiedArgs, { to: 'kq', body: 'hi', chat_ticket: asObject.modifiedArgs.chat_ticket });
 
   for (const empty of [undefined, null, '']) {
     const parsed = call(empty, 'heyfleet-inbox');
@@ -225,7 +225,7 @@ test('preToolUse: tickets from two chats each redeem once, to their own sessionI
   const { preToolUseFor } = await loadPreToolUse();
   const w = world(t);
   const ticketOf = (sessionId) =>
-    allowed(preToolUseFor({ input: preToolUseInput({ sessionId, toolName: 'heyfleet-whoami', toolArgs: { name: 'kb' } }), home: w.home, now: NOW, ...on() }))
+    allowed(preToolUseFor({ input: preToolUseInput({ sessionId, toolName: 'heyfleet-whoami', toolArgs: { name: 'kq' } }), home: w.home, now: NOW, ...on() }))
       .modifiedArgs.chat_ticket;
   const t1 = ticketOf(CHAT_1);
   const t2 = ticketOf(CHAT_2);
@@ -303,27 +303,27 @@ const context = (n, name) => JSON.stringify({ additionalContext: unreadLine(n, n
 test('sessionStart hints a chat with an identity once: the first start claims, the second answers {}', T, async (t) => {
   const { sessionStartFor } = await loadSessionStart();
   const w = world(t);
-  await w.take(CHAT_1, 'kb');
-  await w.ctx.seed([{ n: 1, toBot: 'kb', body: 'SECRET-NOTICE-TEXT see PR #99' }, { n: 2, toBot: 'kb', wake: true }]);
+  await w.take(CHAT_1, 'kq');
+  await w.ctx.seed([{ n: 1, toBot: 'kq', body: 'SECRET-NOTICE-TEXT see PR #99' }, { n: 2, toBot: 'kq', wake: true }]);
   const start = (now) => sessionStartFor({ input: sessionStartInput({ sessionId: CHAT_1 }), home: w.home, now, ...on() });
 
   const first = start(NOW);
-  assert.equal(first, context(2, 'kb'));
-  assert.deepEqual(JSON.parse(first), { additionalContext: 'heyfleet: 2 unread for kb' });
+  assert.equal(first, context(2, 'kq'));
+  assert.deepEqual(JSON.parse(first), { additionalContext: 'heyfleet: 2 unread for kq' });
   assert.ok(!first.includes('SECRET-NOTICE-TEXT'), 'no notice text');
   assert.equal(start(NOW + 1000), EMPTY, 'the second start: nothing new');
 
   // A new notice: the hint counts every current unread notice for the chat.
-  await w.ctx.seed([{ n: 3, toBot: 'kb' }], { now: NOW + 1500 });
-  assert.equal(start(NOW + 2000), context(3, 'kb'));
+  await w.ctx.seed([{ n: 3, toBot: 'kq' }], { now: NOW + 1500 });
+  assert.equal(start(NOW + 2000), context(3, 'kq'));
   assert.equal(start(NOW + 3000), EMPTY);
 });
 
 test('sessionStart: a chat with no identity gets {} and claims nothing; a chat that whoamis later still gets its hint', T, async (t) => {
   const { sessionStartFor } = await loadSessionStart();
   const w = world(t);
-  await w.take(CHAT_1, 'kb');
-  await w.ctx.seed([{ n: 1, toBot: 'kb' }, { n: 2, toBot: 'ops', wake: true }, { n: 3, toBot: 'main' }]);
+  await w.take(CHAT_1, 'kq');
+  await w.ctx.seed([{ n: 1, toBot: 'kq' }, { n: 2, toBot: 'ops', wake: true }, { n: 3, toBot: 'main' }]);
   const start = (sessionId, now = NOW) => sessionStartFor({ input: sessionStartInput({ sessionId }), home: w.home, now, ...on() });
 
   assert.equal(start(CHAT_2), EMPTY, 'no identity');
@@ -332,18 +332,18 @@ test('sessionStart: a chat with no identity gets {} and claims nothing; a chat t
 
   await w.take(CHAT_2, 'ops');
   assert.equal(start(CHAT_2, NOW + 1000), context(1, 'ops'), 'after whoami');
-  assert.equal(start(CHAT_1, NOW + 1000), context(1, 'kb'), 'the other chat');
+  assert.equal(start(CHAT_1, NOW + 1000), context(1, 'kq'), 'the other chat');
 });
 
 test('sessionStart: notices routed to another chat are not hinted', T, async (t) => {
   const { sessionStartFor } = await loadSessionStart();
   const w = world(t);
-  await w.take(CHAT_1, 'kb');
-  await w.take(CHAT_2, 'kb', 'review');
-  await w.ctx.seed([{ n: 1, toBot: 'kb' }, { n: 2, toBot: 'kb', toChat: 'review' }, { n: 3, toBot: 'kb', toChat: 'review' }]);
+  await w.take(CHAT_1, 'kq');
+  await w.take(CHAT_2, 'kq', 'review');
+  await w.ctx.seed([{ n: 1, toBot: 'kq' }, { n: 2, toBot: 'kq', toChat: 'review' }, { n: 3, toBot: 'kq', toChat: 'review' }]);
   const start = (sessionId) => sessionStartFor({ input: sessionStartInput({ sessionId }), home: w.home, now: NOW, ...on() });
-  assert.equal(start(CHAT_1), context(1, 'kb'));
-  assert.equal(start(CHAT_2), context(2, 'kb'));
+  assert.equal(start(CHAT_1), context(1, 'kq'));
+  assert.equal(start(CHAT_2), context(2, 'kq'));
 });
 
 test('sessionStart routes a notice for an unheld name to the fallback in config.json, read at each start', T, async (t) => {
@@ -390,8 +390,8 @@ test('sessionStart: the fallback is main with no config.json and with an empty f
 test('sessionStart answers {} with no sessionId, and with no store creates nothing', T, async (t) => {
   const { sessionStartFor } = await loadSessionStart();
   const w = world(t);
-  await w.take(CHAT_1, 'kb');
-  await w.ctx.seed([{ n: 1, toBot: 'kb' }]);
+  await w.take(CHAT_1, 'kq');
+  await w.ctx.seed([{ n: 1, toBot: 'kq' }]);
   for (const sessionId of [undefined, '', null, 42]) {
     assert.equal(sessionStartFor({ input: sessionStartInput({ sessionId }), home: w.home, now: NOW, ...on() }), EMPTY, JSON.stringify(sessionId));
   }
@@ -414,7 +414,7 @@ test('sessionStart answers {} with no sessionId, and with no store creates nothi
 // One on call per hook, each of which would answer and write when on.
 const HOOKS = [
   { name: 'sessionStart', load: async () => (await loadSessionStart()).sessionStartFor, input: (sessionId) => sessionStartInput({ sessionId }) },
-  { name: 'preToolUse', load: async () => (await loadPreToolUse()).preToolUseFor, input: (sessionId) => preToolUseInput({ sessionId, toolName: 'heyfleet-send', toolArgs: { to: 'kb', body: 'hi' } }) },
+  { name: 'preToolUse', load: async () => (await loadPreToolUse()).preToolUseFor, input: (sessionId) => preToolUseInput({ sessionId, toolName: 'heyfleet-send', toolArgs: { to: 'kq', body: 'hi' } }) },
   { name: 'permissionRequest', load: async () => (await loadPermissionRequest()).permissionRequestFor, input: (sessionId) => permissionInput({ sessionId, toolName: 'heyfleet/send' }) },
 ];
 
@@ -422,9 +422,9 @@ for (const hook of HOOKS) {
   test(`off-switch: ${hook.name} answers {} and leaves <home>/.heyfleet untouched when off`, T, async (t) => {
     const fn = await hook.load();
     const w = world(t);
-    await w.take(CHAT_1, 'kb');
-    await w.take(CHAT_2, 'kb', 'cli');
-    await w.ctx.seed([{ n: 1, toBot: 'kb' }, { n: 2, toBot: 'kb', toChat: 'cli' }]);
+    await w.take(CHAT_1, 'kq');
+    await w.take(CHAT_2, 'kq', 'cli');
+    await w.ctx.seed([{ n: 1, toBot: 'kq' }, { n: 2, toBot: 'kq', toChat: 'cli' }]);
     workspace(w.home, CHAT_2, 'github/cli');
     const heyfleet = path.join(w.home, '.heyfleet');
     const before = snapshot(heyfleet);
@@ -457,12 +457,12 @@ for (const hook of HOOKS) {
 test('off-switch: sessionStart in a github/cli chat claims nothing; the app chat still gets its hint after', T, async (t) => {
   const { sessionStartFor } = await loadSessionStart();
   const w = world(t);
-  await w.take(CHAT_1, 'kb');
-  await w.ctx.seed([{ n: 1, toBot: 'kb' }]);
+  await w.take(CHAT_1, 'kq');
+  await w.ctx.seed([{ n: 1, toBot: 'kq' }]);
   workspace(w.home, CHAT_1, 'github/cli');
   assert.equal(sessionStartFor({ input: sessionStartInput({ sessionId: CHAT_1 }), home: w.home, now: NOW, ...on() }), EMPTY, 'github/cli');
   workspace(w.home, CHAT_1, 'github/autopilot');
-  assert.equal(sessionStartFor({ input: sessionStartInput({ sessionId: CHAT_1 }), home: w.home, now: NOW, ...on() }), context(1, 'kb'), 'github/autopilot');
+  assert.equal(sessionStartFor({ input: sessionStartInput({ sessionId: CHAT_1 }), home: w.home, now: NOW, ...on() }), context(1, 'kq'), 'github/autopilot');
   // The notice is still unread for the chat's inbox.
   assert.equal(readInbox(w.ctx.store, { chat: CHAT_1, now: NOW }).length, 1);
 });
@@ -471,7 +471,7 @@ test('off-switch: sessionStart in a github/cli chat claims nothing; the app chat
 
 const SCRIPTS = [
   ['session-start.js', sessionStartInput()],
-  ['pre-tool-use.js', preToolUseInput({ toolName: 'heyfleet-send', toolArgs: { to: 'kb', body: 'hi' } })],
+  ['pre-tool-use.js', preToolUseInput({ toolName: 'heyfleet-send', toolArgs: { to: 'kq', body: 'hi' } })],
   ['permission-request.js', permissionInput({ toolName: 'heyfleet/send' })],
 ];
 
@@ -491,8 +491,8 @@ function runScript(file, { home, stdin, env }) {
 for (const [file, input] of SCRIPTS) {
   test(`the real ${file}, run with no Copilot app above it, prints {} and exits 0, with or without ORCA_`, T, async (t) => {
     const w = world(t);
-    await w.take(CHAT_1, 'kb');
-    await w.ctx.seed([{ n: 1, toBot: 'kb' }]);
+    await w.take(CHAT_1, 'kq');
+    await w.ctx.seed([{ n: 1, toBot: 'kq' }]);
     workspace(w.home, CHAT_1, 'github/autopilot');
     const heyfleet = path.join(w.home, '.heyfleet');
     const before = snapshot(heyfleet);

@@ -35,7 +35,7 @@ import { scratch, waitFor } from '../../core/helpers/procs.js';
 import { certs, MINUTE } from '../../core/helpers/messages.js';
 import { fakeGoogle } from '../../core/helpers/google.js';
 import {
-  A, HOUR, notice, KB_ID, HOME_S, FAST, TOKENS, WRAP, pluginDir,
+  A, HOUR, notice, KQ_ID, HOME_S, FAST, TOKENS, WRAP, pluginDir,
   makeBotFolder, psOf, botHome, ownChat, fakeOrca, fakeOrcaBin, terminals, orcaStore,
   messageState, within, ORCA_COMMAND,
 } from './helpers.js';
@@ -48,8 +48,8 @@ test('in process: openTerminal gives no terminal id, the send says delivered: th
   const base = Date.now() - MINUTE;
   const ctx = orcaStore(s, home, { base, identity: true });
   ctx.lease.release();
-  const kb = makeBotFolder(home, 'kb', KB_ID);
-  const fake = fakeOrca({ ps: psOf([botHome(kb.path, 'kb', [ownChat(HOME_S)])]) });
+  const kq = makeBotFolder(home, 'kq', KQ_ID);
+  const fake = fakeOrca({ ps: psOf([botHome(kq.path, 'kq', [ownChat(HOME_S)])]) });
   const orcaBin = fakeOrcaBin(path.join(s.dir, 'fake-orca'), { stdout: JSON.stringify({ ok: true, result: { messageId: 'orca-mail-1' } }) + '\n' });
   const term = terminals(t, { noId: true });
   const google = fakeGoogle({ emptyWaitMs: 20 });
@@ -64,7 +64,7 @@ test('in process: openTerminal gives no terminal id, the send says delivered: th
   s.onCleanup(() => check.close());
 
   const now = Date.now();
-  const m = notice({ n: 1, toBot: 'kb', wake: true, body: 'tests pass', created: now - 1000, expires: now + HOUR });
+  const m = notice({ n: 1, toBot: 'kq', wake: true, body: 'tests pass', created: now - 1000, expires: now + HOUR });
   await google.client('sender').publish('messages', [{ data: m.pulled.data, attributes: m.pulled.attributes }]);
   await waitFor(() => term.opened.length >= 1, { timeoutMs: 15_000, what: 'a terminal to be opened' });
   await waitFor(() => messageState(check, m.idHex) === 'read', { timeoutMs: 10_000, what: 'the notice to read as read' });
@@ -110,10 +110,10 @@ test('the mailroom child: the worker answers open with ok true and no terminalId
   const home = path.join(s.dir, 'home');
   const base = Date.now() - MINUTE;
   const ctx = orcaStore(s, home, { base, identity: true });
-  const kb = makeBotFolder(home, 'kb', KB_ID);
-  const [made] = await ctx.seed([{ n: 1, toBot: 'kb', wake: true, body: 'from the child test' }], { now: Date.now() });
+  const kq = makeBotFolder(home, 'kq', KQ_ID);
+  const [made] = await ctx.seed([{ n: 1, toBot: 'kq', wake: true, body: 'from the child test' }], { now: Date.now() });
   ctx.lease.release();
-  const fake = fakeOrcaForChild(path.join(s.dir, 'bin'), psOf([botHome(kb.path, 'kb', [ownChat(HOME_S)])]));
+  const fake = fakeOrcaForChild(path.join(s.dir, 'bin'), psOf([botHome(kq.path, 'kq', [ownChat(HOME_S)])]));
 
   const child = spawn(process.execPath, [path.join(pluginDir, 'bin', 'mailroom.js')], {
     cwd: s.dir,
@@ -148,7 +148,7 @@ test('the mailroom child: the worker answers open with ok true and no terminalId
     e.message += `\nstderr: ${stderr.slice(0, 2000)}`;
     throw e;
   });
-  assert.equal(open.path, kb.path, 'the terminal is for kb\'s folder');
+  assert.equal(open.path, kq.path, 'the terminal is for kq\'s folder');
   // The worker: the command was handed to a terminal, but no id came back.
   child.stdin.write(JSON.stringify({ id: open.id, ok: true }) + '\n');
   // The terminal runs the command.

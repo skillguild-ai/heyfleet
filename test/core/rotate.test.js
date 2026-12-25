@@ -776,7 +776,7 @@ describe('core/receive.js: rotate handling, key pinning on notices, opening with
     const confirmRotation = reqExport(friendsMod, 'confirmRotation');
     const ctx = setup(t, { prefix: 'issue18-rcv-' });
     befriend(ctx.store, B);
-    await setChat(ctx.store, { chat: 'c1', bot: 'kb', name: 'home', now: T0 });
+    await setChat(ctx.store, { chat: 'c1', bot: 'kq', name: 'home', now: T0 });
 
     const m = buildRotatePulled({ id: mid(50), ackId: 'ack-r1' });
     const ps = fakePubSub();
@@ -906,7 +906,7 @@ describe('core/receive.js: rotate handling, key pinning on notices, opening with
   test('rotate checks Google ID token and logs account change in audit', async (t) => {
     const ctx = setup(t, { prefix: 'issue18-rotacct-' });
     befriend(ctx.store, B);
-    await setChat(ctx.store, { chat: 'c1', bot: 'kb', name: 'home', now: T0 });
+    await setChat(ctx.store, { chat: 'c1', bot: 'kq', name: 'home', now: T0 });
     // First establish ACCOUNT_B as last seen account on B.
     await recv(ctx, fakePubSub(), [notice({ n: 1, account: ACCOUNT_B }).pulled]);
 
@@ -931,7 +931,7 @@ describe('core/receive.js: rotate handling, key pinning on notices, opening with
     const confirmRotation = reqExport(friendsMod, 'confirmRotation');
     const ctx = setup(t, { prefix: 'issue18-notrot-' });
     befriend(ctx.store, B);
-    await setChat(ctx.store, { chat: 'c1', bot: 'kb', name: 'home', now: T0 });
+    await setChat(ctx.store, { chat: 'c1', bot: 'kq', name: 'home', now: T0 });
 
     // B's new card overwrites cards, and B's rotate arrives (still unconfirmed).
     putCard(ctx.store, B2, { now: T0 + SECOND, address: 'owner/mac-b2-unconfirmed/codex' });
@@ -953,7 +953,7 @@ describe('core/receive.js: rotate handling, key pinning on notices, opening with
     const out2 = await recv(ctx, fakePubSub(), [nOldBefore.pulled]);
     assert.equal(out2.results[0].result, 'stored');
     const storedOld = messageRows(ctx.store).find((r) => r.message_id === hex(mid(81)));
-    assert.equal(storedOld.from_address, `${ADDRESS_B}/kb-b`, 'uses pinned address, not unconfirmed card address');
+    assert.equal(storedOld.from_address, `${ADDRESS_B}/kq-b`, 'uses pinned address, not unconfirmed card address');
 
     // Now owner confirms B2.
     assert.equal(confirmRotation(ctx.store, { code: codeOf(B2), now: NOW + MINUTE }).outcome, 'confirmed');
@@ -1224,10 +1224,10 @@ describe('core/publisher.js: rotate outbox rows, pinnedKeys on notice, dynamic i
       payload: {
         messageId: hex(mid(n)),
         to: hex(B.id),
-        fromBot: 'kb-a',
-        toBot: 'kb',
+        fromBot: 'kq-a',
+        toBot: 'kq',
         toChat: '',
-        replyTo: 'owner/mac-a/claude-code/kb-a/home',
+        replyTo: 'owner/mac-a/claude-code/kq-a/home',
         wake: false,
         body: `msg ${n}`,
         created: T0,
@@ -1485,7 +1485,7 @@ describe('core/tools.js: friends confirm/list/remove, send via pinned address, d
     let current = A;
     const ctx = toolsHome(t, { identity: () => current });
     befriendOn(ctx.store, A, B, { now: T0 - DAY });
-    await setChat(ctx.store, { chat: 'c1', bot: 'kb-a', name: 'home', now: T0 });
+    await setChat(ctx.store, { chat: 'c1', bot: 'kq-a', name: 'home', now: T0 });
 
     // Overwrite cards with a different address and new keys (unconfirmed)
     putCard(ctx.store, B2, { now: T0 + MINUTE, address: 'owner/mac-other/codex' });
@@ -1494,7 +1494,7 @@ describe('core/tools.js: friends confirm/list/remove, send via pinned address, d
     fakeHolder(ctx.s, ctx.store, async (row) => ({ status: 'published', messageId: row.payload.messageId }));
 
     // send to B's pinned address succeeds even though cards has B2 with a different address!
-    const sent = await ctx.tools.send({ to: `${ADDRESS_B}/kb`, body: 'hello on pinned address' }, { chat: 'c1' });
+    const sent = await ctx.tools.send({ to: `${ADDRESS_B}/kq`, body: 'hello on pinned address' }, { chat: 'c1' });
     assert.equal(sent.status, 'published', JSON.stringify(sent));
 
     // whoami returns A's code before rotation, then A2's code immediately after rotation!

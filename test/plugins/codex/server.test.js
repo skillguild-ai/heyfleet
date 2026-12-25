@@ -246,7 +246,7 @@ test('Claude Code to the Codex app: a notice to a bound bot, one for information
     assert.deepEqual((await B.client.request('tools/list')).result.tools.map((x) => x.name).sort(), TOOL_NAMES);
 
     // Three chats of the Codex app, each taking its bot's home with whoami.
-    for (const [chat, bot] of [['chat-kb', 'kb'], ['chat-ops', 'ops'], ['chat-rev', 'rev']]) {
+    for (const [chat, bot] of [['chat-kq', 'kq'], ['chat-ops', 'ops'], ['chat-rev', 'rev']]) {
       const said = await B.client.text('whoami', fromChat(chat, 'whoami', { bot }));
       assert.ok(said.includes(`${b.address}/${bot}/home`), `set-up: ${chat} holds ${bot}/home: ${said}`);
     }
@@ -263,58 +263,58 @@ test('Claude Code to the Codex app: a notice to a bound bot, one for information
     });
     assert.deepEqual(q.calls, [], 'no wake before any notice');
 
-    // A notice to kb: one wake, to kb's chat.
+    // A notice to kq: one wake, to kq's chat.
     const body = 'tests pass, see PR #4';
-    const replyTo = `${a.address}/kb-a/home`;
-    const sent = await A.client.call('send', { from: 'kb-a', to: `${b.address}/kb`, body, reply_to: replyTo });
+    const replyTo = `${a.address}/kq-a/home`;
+    const sent = await A.client.call('send', { from: 'kq-a', to: `${b.address}/kq`, body, reply_to: replyTo });
     assert.equal(sent.isError, false, sent.content[0].text);
-    await waitFor(() => q.calls.length >= 1, { timeoutMs: 10_000, what: 'the wake of kb' });
-    assert.equal(q.calls[0][0], 'chat-kb');
-    assert.ok(q.calls[0][1].startsWith(unreadLine(1, 'kb')), q.calls[0][1]);
+    await waitFor(() => q.calls.length >= 1, { timeoutMs: 10_000, what: 'the wake of kq' });
+    assert.equal(q.calls[0][0], 'chat-kq');
+    assert.ok(q.calls[0][1].startsWith(unreadLine(1, 'kq')), q.calls[0][1]);
 
     // A notice for information to ops: one wake as well.
-    const infoSent = await A.client.call('send', { from: 'kb-a', to: `${b.address}/ops`, body: 'the build is done, no rush', fyi: true, reply_to: replyTo });
+    const infoSent = await A.client.call('send', { from: 'kq-a', to: `${b.address}/ops`, body: 'the build is done, no rush', fyi: true, reply_to: replyTo });
     assert.equal(infoSent.isError, false, infoSent.content[0].text);
     await waitFor(() => q.calls.length >= 2, { timeoutMs: 30_000, what: 'the wake of ops' });
     assert.ok(q.calls[1][1].startsWith(unreadLine(1, 'ops')), q.calls[1][1]);
     assert.equal(listUnread(checkB, { chat: 'chat-ops' }).length, 1, 'a wake reads nothing');
 
     // A later notice to rev: its wake shows that rounds ran after that.
-    await A.client.call('send', { from: 'kb-a', to: `${b.address}/rev`, body: 'please look at PR #5', reply_to: replyTo });
+    await A.client.call('send', { from: 'kq-a', to: `${b.address}/rev`, body: 'please look at PR #5', reply_to: replyTo });
     await waitFor(() => q.calls.length >= 3, { timeoutMs: 30_000, what: 'the wake of rev' });
-    assert.deepEqual(q.calls.map(([chat]) => chat), ['chat-kb', 'chat-ops', 'chat-rev'], 'each once');
+    assert.deepEqual(q.calls.map(([chat]) => chat), ['chat-kq', 'chat-ops', 'chat-rev'], 'each once');
     assert.ok(!JSON.stringify(q.calls).includes('PR #'), 'no notice text in a wake');
 
     // The exact text with inbox.
     const created = JSON.parse(checkA.db.prepare(`SELECT payload FROM outbox WHERE kind = 'notice' ORDER BY seq LIMIT 1`).get().payload).created;
-    const read = await B.client.text('inbox', fromChat('chat-kb', 'inbox', {}));
+    const read = await B.client.text('inbox', fromChat('chat-kq', 'inbox', {}));
     const [head, wrap, ...rest] = read.split('\n');
-    assert.ok(head.startsWith(`[heyfleet notice — from ${a.address}/kb-a`), head);
+    assert.ok(head.startsWith(`[heyfleet notice — from ${a.address}/kq-a`), head);
     for (const part of [`reply to ${replyTo}`, `account ${a.account}`, `sent ${sentAt(created)}`]) assert.ok(head.includes(part), `${part}: ${head}`);
-    assert.ok(!head.includes('for kb'), `no addressee: kb is the calling chat's own bot: ${head}`);
+    assert.ok(!head.includes('for kq'), `no addressee: kq is the calling chat's own bot: ${head}`);
     assert.equal(wrap, WRAP);
     assert.equal(rest.join('\n'), body, 'the exact text');
-    assert.ok(!(await B.client.text('inbox', fromChat('chat-kb', 'inbox', {}))).includes(body), 'read once');
+    assert.ok(!(await B.client.text('inbox', fromChat('chat-kq', 'inbox', {}))).includes(body), 'read once');
 
     // Spec "Send does not set it": a chat of B with no identity sends a
     // published notice (from and reply_to) and reads its inbox; it still has
     // no identity, so it gets no hint for ops' unread notice.
-    const tmpSent = await B.client.text('send', fromChat('chat-tmp', 'send', { from: 'ops', to: `${a.address}/kb-a`, body: 'ack', reply_to: `${b.address}/ops/home` }));
+    const tmpSent = await B.client.text('send', fromChat('chat-tmp', 'send', { from: 'ops', to: `${a.address}/kq-a`, body: 'ack', reply_to: `${b.address}/ops/home` }));
     assert.ok(tmpSent.startsWith('published'), tmpSent);
     await B.client.text('inbox', fromChat('chat-tmp', 'inbox', { bot: 'ops' }));
     assert.equal(hintFor({ input: hookInput({ session: 'chat-tmp', transcriptPath: desktop }), env: {}, home: b.home }), '');
     assert.match(await B.client.text('whoami', fromChat('chat-tmp', 'whoami', {})), /no name/i);
 
-    // Spec "Default reply-to": the chat holding kb/home sends for its own bot
+    // Spec "Default reply-to": the chat holding kq/home sends for its own bot
     // (a `from` it passes is ignored) with reply-to itself, to a named chat.
-    const homeSent = await B.client.text('send', fromChat('chat-kb', 'send', { from: 'zz', to: `${a.address}/kb-a/review`, body: 'done' }));
+    const homeSent = await B.client.text('send', fromChat('chat-kq', 'send', { from: 'zz', to: `${a.address}/kq-a/review`, body: 'done' }));
     assert.ok(homeSent.startsWith('published'), homeSent);
     const last = JSON.parse(checkB.db.prepare(`SELECT payload FROM outbox WHERE kind = 'notice' ORDER BY seq DESC LIMIT 1`).get().payload);
     assert.deepEqual(
       { fromBot: last.fromBot, toBot: last.toBot, toChat: last.toChat, replyTo: last.replyTo, body: last.body },
-      { fromBot: 'kb', toBot: 'kb-a', toChat: 'review', replyTo: `${b.address}/kb/home`, body: 'done' },
+      { fromBot: 'kq', toBot: 'kq-a', toChat: 'review', replyTo: `${b.address}/kq/home`, body: 'done' },
     );
-    assert.deepEqual(q.calls.map(([chat]) => chat), ['chat-kb', 'chat-ops', 'chat-rev'], 'reading wakes nothing');
+    assert.deepEqual(q.calls.map(([chat]) => chat), ['chat-kq', 'chat-ops', 'chat-rev'], 'reading wakes nothing');
     assert.deepEqual(logged, [], 'nothing logged: every queue succeeded');
     assert.deepEqual(errors.map((e) => e.message), [], 'no mailroom errors');
   } finally {
@@ -345,8 +345,8 @@ test('with no queue option the server runs the parent codex as `codex queue --th
 
   const base = Date.now() - MINUTE;
   const ctx = codexStore(s, b.home, { base });
-  await setIdentity(ctx.store, 'chat-kb', 'kb');
-  await ctx.seed([{ n: 1, toBot: 'kb', wake: true, body: 'the secret body' }], { now: base + 1000 });
+  await setIdentity(ctx.store, 'chat-kq', 'kq');
+  await ctx.seed([{ n: 1, toBot: 'kq', wake: true, body: 'the secret body' }], { now: base + 1000 });
   ctx.lease.release();
 
   const { input, output } = mcpStreams();
@@ -360,9 +360,9 @@ test('with no queue option the server runs the parent codex as `codex queue --th
     await client.initialize();
     await waitFor(() => fs.existsSync(argsFile), { timeoutMs: 10_000, what: 'the fake codex to run' });
     const args = fs.readFileSync(argsFile, 'utf8').split('\n').slice(0, -1);
-    assert.deepEqual(args.slice(0, 4), ['queue', '--thread', 'chat-kb', '--message']);
+    assert.deepEqual(args.slice(0, 4), ['queue', '--thread', 'chat-kq', '--message']);
     const message = args.slice(4).join('\n');
-    assert.ok(message.startsWith(unreadLine(1, 'kb')), message);
+    assert.ok(message.startsWith(unreadLine(1, 'kq')), message);
     assert.ok(!message.includes('the secret body'), 'no notice text');
   } finally {
     client.end();
@@ -391,8 +391,8 @@ test('with the app executable as parent the default queue launches nothing, and 
   const base = Date.now() - MINUTE;
   const ctx = codexStore(s, b.home, { base });
   const desktop = transcript(s.dir, 'Codex Desktop');
-  await setIdentity(ctx.store, 'chat-kb', 'kb');
-  const [made] = await ctx.seed([{ n: 1, toBot: 'kb', wake: true }], { now: base + 1000 });
+  await setIdentity(ctx.store, 'chat-kq', 'kq');
+  const [made] = await ctx.seed([{ n: 1, toBot: 'kq', wake: true }], { now: base + 1000 });
   ctx.lease.release();
 
   const logged = [];
@@ -406,16 +406,16 @@ test('with the app executable as parent the default queue launches nothing, and 
     assert.equal(server.on, true, 'set-up: the gate accepts the app executable as parent');
     await client.initialize();
     // The waker has tried the notice once it counts a queue attempt; that
-    // happens in the same transaction that reserves the pair for chat-kb, so
+    // happens in the same transaction that reserves the pair for chat-kq, so
     // the hint below cannot have taken it first.
-    await waitFor(() => attemptCount(ctx.store, { messageId: made.id, chat: 'chat-kb', channel: 'queue' }) > 0, { timeoutMs: 10_000, what: 'the waker to try the notice' });
-    // A definite failure releases the reserved pair: the next prompt in chat-kb hints it.
+    await waitFor(() => attemptCount(ctx.store, { messageId: made.id, chat: 'chat-kq', channel: 'queue' }) > 0, { timeoutMs: 10_000, what: 'the waker to try the notice' });
+    // A definite failure releases the reserved pair: the next prompt in chat-kq hints it.
     let hint = '';
     await waitFor(() => {
-      hint = hintFor({ input: hookInput({ session: 'chat-kb', transcriptPath: desktop }), env: {}, home: b.home });
+      hint = hintFor({ input: hookInput({ session: 'chat-kq', transcriptPath: desktop }), env: {}, home: b.home });
       return hint !== '';
-    }, { timeoutMs: 10_000, what: 'the hint in chat-kb' });
-    assert.deepEqual(JSON.parse(hint), hintObject(unreadLine(1, 'kb')));
+    }, { timeoutMs: 10_000, what: 'the hint in chat-kq' });
+    assert.deepEqual(JSON.parse(hint), hintObject(unreadLine(1, 'kq')));
     // The definite failure writes its log line; by then any launch has happened.
     await waitFor(() => logged.length >= 1 || fs.existsSync(ran), { timeoutMs: 10_000, what: 'the failed wake to be logged' });
     assert.equal(fs.existsSync(ran), false, 'the app executable was never launched');

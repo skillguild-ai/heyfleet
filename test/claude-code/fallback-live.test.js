@@ -50,11 +50,11 @@ function writeConfig(ctx, patch) {
 
 // ============================================================ whoami with a name
 
-test('Claude Code: whoami with name "kb" through chatHook sets kb/home; disagreeing name and bot is refused', T, async (t) => {
+test('Claude Code: whoami with name "kq" through chatHook sets kq/home; disagreeing name and bot is refused', T, async (t) => {
   const { ctx, srv } = await world(t);
-  const set = await textAs(ctx, srv, 'chat-1', 'whoami', { name: 'kb' });
-  assert.ok(set.includes(`${PREFIX}/kb/home`), set);
-  assert.deepEqual(await identityOf(ctx, 'chat-1'), { bot: 'kb', name: 'home' });
+  const set = await textAs(ctx, srv, 'chat-1', 'whoami', { name: 'kq' });
+  assert.ok(set.includes(`${PREFIX}/kq/home`), set);
+  assert.deepEqual(await identityOf(ctx, 'chat-1'), { bot: 'kq', name: 'home' });
 
   const refused = await textAs(ctx, srv, 'chat-2', 'whoami', { name: 'ops', bot: 'qa' });
   assert.equal(await identityOf(ctx, 'chat-2'), null);

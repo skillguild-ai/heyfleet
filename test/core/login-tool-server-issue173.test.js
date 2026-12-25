@@ -32,7 +32,7 @@ import {
 // that is due after a few seconds.
 const LONG = 60_000;
 const T = { timeout: 180_000 };
-const SEND = { from: 'kb-a', reply_to: 'owner/mac-a/claude-code/kb-a', to: 'owner/mac-b/codex/kb', body: 'hello' };
+const SEND = { from: 'kq-a', reply_to: 'owner/mac-a/claude-code/kq-a', to: 'owner/mac-b/codex/kq', body: 'hello' };
 const NOT_FRIENDS = 'not sent: not friends yet';
 const NO_INBOX = 'this chat has no name, so it has no inbox';
 

@@ -160,8 +160,8 @@ The report SHALL be one unread message of heyfleet itself for the chat that wait
 
 #### Scenario: Two chats of one name
 
-- **WHEN** chats holding `kb/home` and `kb/review` are open, `kb/review` sent the notice and nobody read it
-- **THEN** only `kb/review` SHALL get the report
+- **WHEN** chats holding `kq/home` and `kq/review` are open, `kq/review` sent the notice and nobody read it
+- **THEN** only `kq/review` SHALL get the report
 
 #### Scenario: The receiver refuses the notice
 

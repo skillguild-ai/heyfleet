@@ -715,12 +715,12 @@ describe('core/tools.js createTools refuses whoami and send when checkConfig fai
     for (const [label, startOver, patch, causePattern] of cases) {
       await t.test(label, async (st) => {
         const ctx = toolsCtx(st, { startCfg: baseConfig(startOver) });
-        // Set up C1 as kb/home and enqueue one pending send BEFORE config changes so retry targets a real messageId.
-        const initWho = await ctx.tools.whoami({ name: 'kb' }, { chat: C1 });
+        // Set up C1 as kq/home and enqueue one pending send BEFORE config changes so retry targets a real messageId.
+        const initWho = await ctx.tools.whoami({ name: 'kq' }, { chat: C1 });
         assert.equal(initWho.status, 'set');
-        assert.equal(initWho.address, `${ADDRESS_A}/kb/home`);
+        assert.equal(initWho.address, `${ADDRESS_A}/kq/home`);
 
-        const priorSend = await ctx.tools.send({ to: 'owner/mac-b/codex/kb', body: 'before change' }, { chat: C1 });
+        const priorSend = await ctx.tools.send({ to: 'owner/mac-b/codex/kq', body: 'before change' }, { chat: C1 });
         assert.equal(priorSend.status, 'unknown', 'baseline send queued before change');
         const existingMessageId = priorSend.messageId;
         const rowsBefore = noticeRows(ctx.store).length;
@@ -732,7 +732,7 @@ describe('core/tools.js createTools refuses whoami and send when checkConfig fai
         // 1) whoami without args on identified chat C1
         const w1 = await ctx.tools.whoami({}, { chat: C1 });
         assert.equal(w1.status, 'refused');
-        assert.deepEqual(w1.identity, { bot: 'kb', name: 'home' });
+        assert.deepEqual(w1.identity, { bot: 'kq', name: 'home' });
         assert.equal('address' in w1, false, 'must not return address property');
         assert.ok(w1.text.startsWith('refused: '), `expected refused: prefix, got: ${w1.text}`);
         assertRestartMessage(w1.text, { what: `${label} whoami(C1, {})`, app: 'Codex', causePattern, forbidden: [ADDRESS_A] });
@@ -745,7 +745,7 @@ describe('core/tools.js createTools refuses whoami and send when checkConfig fai
         assert.ok(w2.text.startsWith('refused: '), w2.text);
         assertRestartMessage(w2.text, { what: `${label} whoami(C2, {name})`, app: 'Codex', causePattern, forbidden: [ADDRESS_A] });
         assert.equal(chatIdentity(ctx.store, C2), null, 'must not write chat identity on refusal');
-        assert.deepEqual(chatIdentity(ctx.store, C1), { bot: 'kb', name: 'home' }, 'existing chat identity untouched');
+        assert.deepEqual(chatIdentity(ctx.store, C1), { bot: 'kq', name: 'home' }, 'existing chat identity untouched');
 
         // 3) whoami without args on unidentified chat C2
         const w3 = await ctx.tools.whoami({}, { chat: C2 });
@@ -756,7 +756,7 @@ describe('core/tools.js createTools refuses whoami and send when checkConfig fai
         assertRestartMessage(w3.text, { what: `${label} whoami(C2, {})`, app: 'Codex', causePattern, forbidden: [ADDRESS_A] });
 
         // 4) send from identified chat C1 (no reply_to)
-        const s1 = await ctx.tools.send({ to: 'owner/mac-b/codex/kb', body: 'blocked 1' }, { chat: C1 });
+        const s1 = await ctx.tools.send({ to: 'owner/mac-b/codex/kq', body: 'blocked 1' }, { chat: C1 });
         assert.equal(s1.status, 'not-sent');
         assert.equal(s1.messageId, null);
         assert.ok(typeof s1.reason === 'string' && s1.reason.length > 0);
@@ -765,7 +765,7 @@ describe('core/tools.js createTools refuses whoami and send when checkConfig fai
 
         // 5) send from temporary chat with from and reply_to
         const s2 = await ctx.tools.send(
-          { from: 'kb', reply_to: `${ADDRESS_A}/kb/home`, to: 'owner/mac-b/codex/kb', body: 'blocked 2' },
+          { from: 'kq', reply_to: `${ADDRESS_A}/kq/home`, to: 'owner/mac-b/codex/kq', body: 'blocked 2' },
           { chat: null },
         );
         assert.equal(s2.status, 'not-sent');
@@ -794,7 +794,7 @@ describe('core/tools.js createTools refuses whoami and send when checkConfig fai
     ]) {
       await t.test(label, async (st) => {
         const ctx = toolsCtx(st);
-        assert.equal(setChat(ctx.store, { chat: C1, bot: 'kb', name: 'home', now: NOW }).status, 'set');
+        assert.equal(setChat(ctx.store, { chat: C1, bot: 'kq', name: 'home', now: NOW }).status, 'set');
         corrupt(ctx.dir);
 
         const w1 = await ctx.tools.whoami({}, { chat: C1 });
@@ -809,7 +809,7 @@ describe('core/tools.js createTools refuses whoami and send when checkConfig fai
         assert.equal(chatIdentity(ctx.store, C2), null);
         assert.ok(!w2.text.includes(RAW_SECRET_MARKER), w2.text);
 
-        const s1 = await ctx.tools.send({ to: 'owner/mac-b/codex/kb', body: 'blocked' }, { chat: C1 });
+        const s1 = await ctx.tools.send({ to: 'owner/mac-b/codex/kq', body: 'blocked' }, { chat: C1 });
         assert.equal(s1.status, 'not-sent');
         assert.equal(s1.messageId, null);
         assert.ok(s1.text.startsWith('not sent: '), s1.text);
@@ -832,10 +832,10 @@ describe('core/tools.js createTools refuses whoami and send when checkConfig fai
       { person: 'owner', machine: 'mac-a', fallback: 'ops' },
     ]) {
       writeConfig(ctx.dir, { ...ctx.initial, ...patch });
-      const w = await ctx.tools.whoami({ name: 'kb' }, { chat: C1 });
+      const w = await ctx.tools.whoami({ name: 'kq' }, { chat: C1 });
       assert.ok(w.status === 'set' || w.status === 'same', w.text);
-      assert.equal(w.address, `${ADDRESS_A}/kb/home`);
-      const s = await ctx.tools.send({ to: 'owner/mac-b/codex/kb', body: 'still works' }, { chat: C1 });
+      assert.equal(w.address, `${ADDRESS_A}/kq/home`);
+      const s = await ctx.tools.send({ to: 'owner/mac-b/codex/kq', body: 'still works' }, { chat: C1 });
       assert.equal(s.status, 'published', s.text);
     }
 
@@ -844,8 +844,8 @@ describe('core/tools.js createTools refuses whoami and send when checkConfig fai
     const hNo = fakeHolder(noCheck.s, noCheck.store, async (row) => ({ status: 'published', messageId: row.payload.messageId }));
     t.after(() => hNo.stop());
     writeConfig(noCheck.dir, { ...noCheck.initial, machine: 'mac-z' });
-    assert.equal((await noCheck.tools.whoami({ name: 'kb' }, { chat: C1 })).status, 'set');
-    assert.equal((await noCheck.tools.send({ to: 'owner/mac-b/codex/kb', body: 'no checkConfig' }, { chat: C1 })).status, 'published');
+    assert.equal((await noCheck.tools.whoami({ name: 'kq' }, { chat: C1 })).status, 'set');
+    assert.equal((await noCheck.tools.send({ to: 'owner/mac-b/codex/kq', body: 'no checkConfig' }, { chat: C1 })).status, 'published');
   });
 });
 

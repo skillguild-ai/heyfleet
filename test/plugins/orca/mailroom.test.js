@@ -29,22 +29,22 @@ import { scratch, waitFor } from '../../core/helpers/procs.js';
 import { certs, MINUTE } from '../../core/helpers/messages.js';
 import { fakeGoogle } from '../../core/helpers/google.js';
 import {
-  A, HOUR, notice, KB_ID, HELPER_ID, HOME_S, HELPER_S, FAST, TOKENS, WRAP,
+  A, HOUR, notice, KQ_ID, HELPER_ID, HOME_S, HELPER_S, FAST, TOKENS, WRAP,
   makeBotFolder, psOf, botHome, ownChat, fakeOrca, fakeOrcaBin, terminals, orcaStore, orcaDir,
   messageState, leaseHolder, listTree, within,
 } from './helpers.js';
 
 const posixOnly = { skip: process.platform === 'win32' ? 'the fake orca is a shell script' : false, timeout: 60_000 };
 
-test('a notice from Google for kb is mailed to kb\'s Home Chat through a terminal, then reads as read; stop() releases the lease', posixOnly, async (t) => {
+test('a notice from Google for kq is mailed to kq\'s Home Chat through a terminal, then reads as read; stop() releases the lease', posixOnly, async (t) => {
   const s = scratch(t, 'orca-mailroom-');
   const home = path.join(s.dir, 'home');
   const base = Date.now() - MINUTE;
   const ctx = orcaStore(s, home, { base, identity: true }); // identity A, B a friend
   ctx.lease.release();
-  const kb = makeBotFolder(home, 'kb', KB_ID);
+  const kq = makeBotFolder(home, 'kq', KQ_ID);
   const helper = makeBotFolder(home, 'shop-helper', HELPER_ID);
-  const fake = fakeOrca({ ps: psOf([botHome(kb.path, 'kb', [ownChat(HOME_S)]), botHome(helper.path, 'Shop Helper', [ownChat(HELPER_S)])]) });
+  const fake = fakeOrca({ ps: psOf([botHome(kq.path, 'kq', [ownChat(HOME_S)]), botHome(helper.path, 'Shop Helper', [ownChat(HELPER_S)])]) });
   const orcaBin = fakeOrcaBin(path.join(s.dir, 'fake-orca'), { stdout: JSON.stringify({ ok: true, result: { messageId: 'orca-mail-1' } }) + '\n', code: 0 });
   const term = terminals(t);
   const google = fakeGoogle({ emptyWaitMs: 20 });
@@ -79,14 +79,14 @@ test('a notice from Google for kb is mailed to kb\'s Home Chat through a termina
 
   const now = Date.now();
   const body = 'tests pass, see PR #4';
-  const m = notice({ n: 1, toBot: 'kb', wake: true, body, created: now - 1000, expires: now + HOUR });
+  const m = notice({ n: 1, toBot: 'kq', wake: true, body, created: now - 1000, expires: now + HOUR });
   await google.client('sender').publish('messages', [{ data: m.pulled.data, attributes: m.pulled.attributes }]);
 
   await waitFor(() => messageState(check, m.idHex) === 'read', { timeoutMs: 15_000, what: 'the notice to read as read after its mail' });
 
   assert.ok(orcaBin.ran(), 'the send ran');
   const argv = orcaBin.argv();
-  assert.deepEqual(argv.slice(0, 4), ['orchestration', 'send', '--to', `bot:${KB_ID}`]);
+  assert.deepEqual(argv.slice(0, 4), ['orchestration', 'send', '--to', `bot:${KQ_ID}`]);
   assert.ok(!argv.includes('--chat'), 'to the Home Chat: no --chat');
   const text = orcaBin.body();
   assert.ok(text.startsWith('[heyfleet notice — from '), text);
@@ -94,7 +94,7 @@ test('a notice from Google for kb is mailed to kb\'s Home Chat through a termina
   assert.ok(text.endsWith(body), 'the exact body');
 
   assert.equal(term.opened.length, 1, 'one terminal');
-  assert.equal(term.opened[0].path, kb.path, 'opened in kb\'s folder');
+  assert.equal(term.opened[0].path, kq.path, 'opened in kq\'s folder');
   assert.ok(!term.opened[0].command.includes(body), 'no notice text on the command line');
   assert.deepEqual(term.closed, [term.opened[0].terminalId], 'closed it');
   assert.ok(argv[argv.indexOf('--body-file') + 1].startsWith(path.join(orcaDir(home), 'mail') + path.sep), 'the body file is in the mail folder');
@@ -112,8 +112,8 @@ test('a notice for information from Google is mailed to its bot\'s Home Chat too
   const base = Date.now() - MINUTE;
   const ctx = orcaStore(s, home, { base, identity: true });
   ctx.lease.release();
-  const kb = makeBotFolder(home, 'kb', KB_ID);
-  const fake = fakeOrca({ ps: psOf([botHome(kb.path, 'kb', [ownChat(HOME_S)])]) });
+  const kq = makeBotFolder(home, 'kq', KQ_ID);
+  const fake = fakeOrca({ ps: psOf([botHome(kq.path, 'kq', [ownChat(HOME_S)])]) });
   const orcaBin = fakeOrcaBin(path.join(s.dir, 'fake-orca'), { stdout: JSON.stringify({ ok: true, result: { messageId: 'x' } }) + '\n' });
   const term = terminals(t);
   const google = fakeGoogle({ emptyWaitMs: 20 });
@@ -128,11 +128,11 @@ test('a notice for information from Google is mailed to its bot\'s Home Chat too
   s.onCleanup(() => check.close());
 
   const now = Date.now();
-  const info = notice({ n: 1, toBot: 'kb', wake: false, body: 'the build is done', created: now - 1000, expires: now + HOUR });
+  const info = notice({ n: 1, toBot: 'kq', wake: false, body: 'the build is done', created: now - 1000, expires: now + HOUR });
   await google.client('sender').publish('messages', [{ data: info.pulled.data, attributes: info.pulled.attributes }]);
   await waitFor(() => messageState(check, info.idHex) === 'read', { timeoutMs: 15_000, what: 'the notice to read as read after its mail' });
   assert.equal(term.opened.length, 1, 'one mail');
-  assert.deepEqual(orcaBin.argv().slice(0, 4), ['orchestration', 'send', '--to', `bot:${KB_ID}`]);
+  assert.deepEqual(orcaBin.argv().slice(0, 4), ['orchestration', 'send', '--to', `bot:${KQ_ID}`]);
   const [head, ...rest] = orcaBin.body().split('\n');
   assert.ok(head.startsWith('[heyfleet notice — from '), head);
   assert.deepEqual(rest, [

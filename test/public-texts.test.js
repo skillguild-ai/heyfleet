@@ -29,7 +29,7 @@ function textOf(file) {
 }
 
 // Slashes also escaped or URL-encoded, and a path spelled with dashes as one folder name.
-// "home" counts only in a path that starts with a slash: in kb/home/x and <id>/home/x it is no home folder.
+// "home" counts only in a path that starts with a slash: in kq/home/x and <id>/home/x it is no home folder.
 const SLASH = String.raw`(?:[\\/]|%2F)+`;
 const HOME = new RegExp(String.raw`(?:${SLASH}Users${SLASH}|(?<!\w)-Users-(?=([^-\s]+))|`
   + String.raw`(?<=^|\\[nrt]|[^\w>\\/])(?:${SLASH}[\w.-]+)*?${SLASH}home${SLASH})([\p{L}\p{N}._-]+)`, 'gimu');
@@ -93,6 +93,6 @@ test('a real user name or mail host is caught', () => {
 test('an example, a placeholder and what only looks alike pass', () => {
   check(['someone', 'x', '<name>', '$USER', '...'].flatMap(home), 0);
   check(['example.com', 'my-gcp-project.iam.gserviceaccount.com'].flatMap(mail), 0);
-  check([joined('/', 'owner', 'kb', 'home', 'extra'), joined('/', '<id>', 'home', 'settings.json'),
+  check([joined('/', 'owner', 'kq', 'home', 'extra'), joined('/', '<id>', 'home', 'settings.json'),
     joined('@', 'actions/checkout', 'v7.0.1'), joined('@', '', 'scope/name', '1.2.3'), joined('@', 'heyfleet', 'heyfleet')], 0);
 });

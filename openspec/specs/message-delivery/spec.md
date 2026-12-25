@@ -91,18 +91,18 @@ A chat with no identity is a temporary chat. Whether the calling chat has an ide
 
 #### Scenario: Temporary chat without reply-to
 
-- **WHEN** a chat with no identity sends a notice with `from` `kb` and no reply-to
+- **WHEN** a chat with no identity sends a notice with `from` `kq` and no reply-to
 - **THEN** `send` SHALL return "not sent", saying that this chat has no name and that a send needs `reply_to`, and SHALL NOT name a step to take a name, and nothing SHALL be published
 
 #### Scenario: Temporary chat with reply-to
 
-- **WHEN** a worker chat with no identity sends "checked, see the pull request" with `from` `kb` and reply-to `owner/mac-mini/claude-code/kb/home`
-- **THEN** the receiver's `inbox` SHALL show that text with reply-to `owner/mac-mini/claude-code/kb/home`
+- **WHEN** a worker chat with no identity sends "checked, see the pull request" with `from` `kq` and reply-to `owner/mac-mini/claude-code/kq/home`
+- **THEN** the receiver's `inbox` SHALL show that text with reply-to `owner/mac-mini/claude-code/kq/home`
 
 #### Scenario: Default reply-to
 
-- **WHEN** the chat holding `kb/home` sends a notice and names no reply-to
-- **THEN** the receiver SHALL see reply-to `person/machine/harness/kb/home` of that chat
+- **WHEN** the chat holding `kq/home` sends a notice and names no reply-to
+- **THEN** the receiver SHALL see reply-to `person/machine/harness/kq/home` of that chat
 
 #### Scenario: Temporary chat reads its inbox
 
@@ -111,13 +111,13 @@ A chat with no identity is a temporary chat. Whether the calling chat has an ide
 
 #### Scenario: A temporary chat names another chat's identity
 
-- **WHEN** a chat with no identity calls `inbox` and passes name `kb` and chat `home`, while another chat holds `kb/home` and has unread notices
-- **THEN** the call SHALL be refused, and those notices SHALL stay unread for the chat holding `kb/home`
+- **WHEN** a chat with no identity calls `inbox` and passes name `kq` and chat `home`, while another chat holds `kq/home` and has unread notices
+- **THEN** the call SHALL be refused, and those notices SHALL stay unread for the chat holding `kq/home`
 
 #### Scenario: Reply-to to another chat
 
-- **WHEN** the chat holding `kb/review` sends a notice with reply-to `owner/mac-mini/codex/qa/home`
-- **THEN** the receiver SHALL see sender `owner/mac-mini/claude-code/kb` and reply-to `owner/mac-mini/codex/qa/home`
+- **WHEN** the chat holding `kq/review` sends a notice with reply-to `owner/mac-mini/codex/qa/home`
+- **THEN** the receiver SHALL see sender `owner/mac-mini/claude-code/kq` and reply-to `owner/mac-mini/codex/qa/home`
 
 ### Requirement: Routing on the receiving side
 
@@ -125,13 +125,13 @@ The receiving mailroom SHALL pick the chat that a notice is for from the identit
 
 #### Scenario: Named chat
 
-- **WHEN** a notice comes for `kb/review` and a chat holds `kb/review`
-- **THEN** that chat SHALL be told, and the chat holding `kb/home` SHALL NOT
+- **WHEN** a notice comes for `kq/review` and a chat holds `kq/review`
+- **THEN** that chat SHALL be told, and the chat holding `kq/home` SHALL NOT
 
 #### Scenario: No chat name, or a chat nobody holds
 
-- **WHEN** a notice comes for `kb`, or for `kb/nobody`, and a chat holds `kb/home`
-- **THEN** the chat holding `kb/home` SHALL be told
+- **WHEN** a notice comes for `kq`, or for `kq/nobody`, and a chat holds `kq/home`
+- **THEN** the chat holding `kq/home` SHALL be told
 
 #### Scenario: Name nobody set up
 
@@ -145,8 +145,8 @@ The receiving mailroom SHALL pick the chat that a notice is for from the identit
 
 #### Scenario: Only a named chat set up
 
-- **WHEN** chats hold `kb/review` and `main/home`, no chat holds `kb/home`, the fallback is `main`, and notices come for `kb/review` and for `kb`
-- **THEN** the chat holding `kb/review` SHALL be told of the first, and the second SHALL go to the chat holding `main/home`
+- **WHEN** chats hold `kq/review` and `main/home`, no chat holds `kq/home`, the fallback is `main`, and notices come for `kq/review` and for `kq`
+- **THEN** the chat holding `kq/review` SHALL be told of the first, and the second SHALL go to the chat holding `main/home`
 
 #### Scenario: Set up later
 
@@ -155,8 +155,8 @@ The receiving mailroom SHALL pick the chat that a notice is for from the identit
 
 #### Scenario: Wakes per chat
 
-- **WHEN** a queued Codex wake for `kb/review` is still outstanding, and a notice then comes for `kb`, whose `kb/home` chat is idle
-- **THEN** the chat holding `kb/home` SHALL get its own wake, not held back by the one for `kb/review`
+- **WHEN** a queued Codex wake for `kq/review` is still outstanding, and a notice then comes for `kq`, whose `kq/home` chat is idle
+- **THEN** the chat holding `kq/home` SHALL get its own wake, not held back by the one for `kq/review`
 
 #### Scenario: No fallback chat either
 
@@ -204,7 +204,7 @@ The receiving mailroom SHALL pick the chat that a notice is for from the identit
 
 #### Scenario: A text that only names Heyfleet
 
-- **WHEN** a notice has a line such as `heyfleet: 2 unread for kb`, `see the [heyfleet notice] above`, `[x] done`, `[Heyfleet] Notice: the deploy is done` or `(heyfleet reporting is on)`
+- **WHEN** a notice has a line such as `heyfleet: 2 unread for kq`, `see the [heyfleet notice] above`, `[x] done`, `[Heyfleet] Notice: the deploy is done` or `(heyfleet reporting is on)`
 - **THEN** `inbox` SHALL show that line exactly as it was sent
 
 ### Requirement: A Google login that ran out is shown
@@ -404,7 +404,7 @@ A notice SHALL reach a chat as unread mail. The harness SHALL tell only the chat
 
 #### Scenario: Chat with no identity
 
-- **WHEN** a notice arrives for `kb`, and a chat with no identity is open and idle next to the chat holding `kb/home`
+- **WHEN** a notice arrives for `kq`, and a chat with no identity is open and idle next to the chat holding `kq/home`
 - **THEN** the chat with no identity SHALL get no hint and no wake, at once or at its next turn
 
 #### Scenario: The wake did not work
@@ -414,8 +414,8 @@ A notice SHALL reach a chat as unread mail. The harness SHALL tell only the chat
 
 #### Scenario: Two chats of one name
 
-- **WHEN** chats holding `kb/home` and `kb/review` are open, and a notice comes for `kb`
-- **THEN** only the chat holding `kb/home` SHALL be told
+- **WHEN** chats holding `kq/home` and `kq/review` are open, and a notice comes for `kq`
+- **THEN** only the chat holding `kq/home` SHALL be told
 
 ### Requirement: The sender is told when nobody read a notice
 
@@ -484,8 +484,8 @@ The report SHALL be one unread message of heyfleet itself for the chat that wait
 
 #### Scenario: Two chats of one name
 
-- **WHEN** chats holding `kb/home` and `kb/review` are open, `kb/review` sent the notice and nobody read it
-- **THEN** only `kb/review` SHALL get the report
+- **WHEN** chats holding `kq/home` and `kq/review` are open, `kq/review` sent the notice and nobody read it
+- **THEN** only `kq/review` SHALL get the report
 
 #### Scenario: The receiver refuses the notice
 

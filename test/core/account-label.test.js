@@ -164,9 +164,9 @@ const receiveBatch = (ctx, ps, batch, extra = {}) =>
 const accountSeen = (store) =>
   store.db.prepare('SELECT account_last_seen AS seen FROM friends WHERE id = ?').get(B_ID)?.seen ?? null;
 
-// What the inbox action answers to the chat that holds kb/home on A.
+// What the inbox action answers to the chat that holds kq/home on A.
 async function inboxText(store) {
-  assert.equal(setChat(store, { chat: CHAT, bot: 'kb', name: 'home', now: NOW }).status, 'set', 'set-up: the chat holds kb/home');
+  assert.equal(setChat(store, { chat: CHAT, bot: 'kq', name: 'home', now: NOW }).status, 'set', 'set-up: the chat holds kq/home');
   const tools = createTools({ store, identity: A, address: ADDRESS.get(A), account: ACCOUNT_A, clock: () => NOW });
   return (await tools.inbox({}, { chat: CHAT })).text;
 }
@@ -188,7 +188,7 @@ async function assertRefused(ctx, m) {
   assert.deepEqual(lines.map((l) => l.result), ['refused: format']);
   assert.doesNotMatch(JSON.stringify(lines), LABEL_TEXT);
   assert.equal(accountSeen(ctx.store), null, 'the label is not noted for the friend');
-  assert.equal(await inboxText(ctx.store), 'no unread notices for kb/home');
+  assert.equal(await inboxText(ctx.store), 'no unread notices for kq/home');
 }
 
 for (const what of ['the first line of a report', 'a check result', 'a line break at the end', '321 characters', 'no character']) {

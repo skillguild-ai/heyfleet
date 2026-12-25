@@ -132,7 +132,7 @@ export function antigravityStore(s, home, { base = T0 } = {}) {
   const make = ({
     n,
     from = B,
-    toBot = 'kb',
+    toBot = 'kq',
     toChat = '',
     replyTo,
     wake = false,
@@ -207,7 +207,7 @@ export function antigravityStoreFor(s, homeMeta, { base = T0 } = {}) {
   const make = ({
     n,
     from = B,
-    toBot = 'kb',
+    toBot = 'kq',
     toChat = '',
     replyTo,
     wake = false,
@@ -327,7 +327,7 @@ export function lazyToolInput(opts = {}) {
   const transcriptPath = opt(opts, 'transcriptPath', APP_TRANSCRIPT);
   const serverName = opt(opts, 'serverName', FULL_SERVER);
   const toolName = opt(opts, 'toolName', 'whoami');
-  const args = opt(opts, 'args', { name: 'kb' });
+  const args = opt(opts, 'args', { name: 'kq' });
   const id = opt(opts, 'id', 'tc-1');
   const toolArgs = { ServerName: serverName, ToolName: toolName };
   if (args !== undefined) toolArgs.Arguments = args;
@@ -346,7 +346,7 @@ export function eagerToolInput(opts = {}) {
   const conversationId = opt(opts, 'conversationId', 'conv-1');
   const transcriptPath = opt(opts, 'transcriptPath', APP_TRANSCRIPT);
   const name = opt(opts, 'name', 'mcp_heyfleet_heyfleet_whoami');
-  const args = opt(opts, 'args', { name: 'kb' });
+  const args = opt(opts, 'args', { name: 'kq' });
   const id = opt(opts, 'id', 'tc-1');
   const toolCall = { id, name };
   if (args !== undefined) toolCall.args = args;

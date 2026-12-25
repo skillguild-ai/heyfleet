@@ -74,7 +74,7 @@ const renewal = (P) => ({ code: 2, stderr: renewLine(P) + '\n' });
 // of the full lifetime, never earlier.
 test('a home chat idle to the end of its waiter\'s lifetime gets { code: 2, stderr: RENEW_LINE + "\\n" }, not before the lifetime ends, claiming nothing', T, async (t) => {
   const { ctx, db, srv, P, waiter } = await world(t);
-  await whoamiAs(ctx, srv, 'chat-1', 'kb');
+  await whoamiAs(ctx, srv, 'chat-1', 'kq');
   await srv.end();
   holdClock(t);
   const { value, ms } = await timed(() => endsIn(t, follow(waiter('chat-1', W1, { lifetimeMs: LIFE })), LIFE, FAST.pollMs));
@@ -91,56 +91,56 @@ test('RENEW_LINE is one line starting with "heyfleet:", the same for two bots\' 
 
   // Two bots with names that no ordinary word contains; the first has two
   // unread notices that a prompt has hinted already, the second none.
-  await whoamiAs(ctx, srv, 'chat-1', 'kb7q');
+  await whoamiAs(ctx, srv, 'chat-1', 'kq7q');
   await whoamiAs(ctx, srv, 'chat-2', 'wx9z');
-  await db.put({ bot: 'kb7q', wake: false, body: 'BODY-one for kb7q' });
-  await db.put({ bot: 'kb7q', wake: false, body: 'BODY-two for kb7q' });
-  assert.equal(await prompt('chat-1'), promptHint('kb7q', 2), 'set-up: both hinted');
+  await db.put({ bot: 'kq7q', wake: false, body: 'BODY-one for kq7q' });
+  await db.put({ bot: 'kq7q', wake: false, body: 'BODY-two for kq7q' });
+  assert.equal(await prompt('chat-1'), promptHint('kq7q', 2), 'set-up: both hinted');
   const [one, two] = await within(
     Promise.all([waiter('chat-1', W1, { lifetimeMs: LIFE }), waiter('chat-2', W2, { lifetimeMs: LIFE })]),
     5000,
     'both waiters to end at their lifetime',
   );
-  assert.deepEqual(one, renewal(P), 'kb7q/home: the renewal, not the hint for its two unread');
+  assert.deepEqual(one, renewal(P), 'kq7q/home: the renewal, not the hint for its two unread');
   assert.deepEqual(two, renewal(P), 'wx9z/home: the same line');
-  for (const bot of ['kb7q', 'wx9z']) assert.ok(!line.includes(bot), `no bot name (${bot})`);
-  assert.notEqual(line, hintText('kb7q', 2), 'not the hint');
-  assert.ok(!line.includes(hintText('kb7q', 2)), 'no hint inside it');
+  for (const bot of ['kq7q', 'wx9z']) assert.ok(!line.includes(bot), `no bot name (${bot})`);
+  assert.notEqual(line, hintText('kq7q', 2), 'not the hint');
+  assert.ok(!line.includes(hintText('kq7q', 2)), 'no hint inside it');
   assertNoBody(line, db.bodies(), 'RENEW_LINE');
 });
 
-test('a named chat (kb/review) gets { code: 0, stderr: "" } at its lifetime end, while kb/home gets the renewal', T, async (t) => {
+test('a named chat (kq/review) gets { code: 0, stderr: "" } at its lifetime end, while kq/home gets the renewal', T, async (t) => {
   const { ctx, db, srv, P, waiter } = await world(t);
-  await whoamiAs(ctx, srv, 'chat-home', 'kb');
-  await whoamiAs(ctx, srv, 'chat-rev', 'kb', 'review');
+  await whoamiAs(ctx, srv, 'chat-home', 'kq');
+  await whoamiAs(ctx, srv, 'chat-rev', 'kq', 'review');
   const rev = waiter('chat-rev', W1, { lifetimeMs: LIFE });
   const home = waiter('chat-home', W2, { lifetimeMs: LIFE });
-  assert.deepEqual(await within(rev, 5000, 'kb/review\'s waiter'), { code: 0, stderr: '' }, 'no renewal for a named chat');
-  assert.deepEqual(await within(home, 5000, 'kb/home\'s waiter'), renewal(P), 'the contrast: kb/home is renewed');
+  assert.deepEqual(await within(rev, 5000, 'kq/review\'s waiter'), { code: 0, stderr: '' }, 'no renewal for a named chat');
+  assert.deepEqual(await within(home, 5000, 'kq/home\'s waiter'), renewal(P), 'the contrast: kq/home is renewed');
   assert.deepEqual(db.announced(), []);
 });
 
 // Spec "Home moved before the renewal". pollMs is far longer than the
 // lifetime, so only the waiter's check at its lifetime end can see the move.
-test('a chat whose kb/home moved to another chat while its waiter ran gets no renewal: { code: 0, stderr: "" }; the new holder gets it', T, async (t) => {
+test('a chat whose kq/home moved to another chat while its waiter ran gets no renewal: { code: 0, stderr: "" }; the new holder gets it', T, async (t) => {
   const { ctx, db, srv, P, waiter } = await world(t);
-  await whoamiAs(ctx, srv, 'chat-1', 'kb');
+  await whoamiAs(ctx, srv, 'chat-1', 'kq');
   holdClock(t); // the tool server stays: whoami below needs none of its timers
   const running = follow(waiter('chat-1', W1, { ...SLOW, lifetimeMs: 800 }));
   await advance(t, 150);
   assert.equal(running.settled, false, 'chat 1\'s waiter is armed');
-  await whoamiAs(ctx, srv, 'chat-2', 'kb'); // chat 2 takes kb/home during the wait
+  await whoamiAs(ctx, srv, 'chat-2', 'kq'); // chat 2 takes kq/home during the wait
   assert.equal(await identityOf(ctx, 'chat-1'), null, 'set-up: chat 1 holds nothing now');
   assert.deepEqual(await endsIn(t, running, 650), { code: 0, stderr: '' }, 'no renewal for chat 1');
   assert.deepEqual(db.announced(), []);
 
   const second = follow(waiter('chat-2', W2, { lifetimeMs: LIFE }));
-  assert.deepEqual(await endsIn(t, second, LIFE, FAST.pollMs), renewal(P), 'the contrast: chat 2, which holds kb/home now, is renewed');
+  assert.deepEqual(await endsIn(t, second, LIFE, FAST.pollMs), renewal(P), 'the contrast: chat 2, which holds kq/home now, is renewed');
 });
 
 test('a home chat whose process is gone at the lifetime end gets no renewal: { code: 0, stderr: "" }', T, async (t) => {
   const { ctx, db, srv, waiter, live } = await world(t);
-  await whoamiAs(ctx, srv, 'chat-1', 'kb');
+  await whoamiAs(ctx, srv, 'chat-1', 'kq');
   await srv.end();
   holdClock(t);
   const running = follow(waiter('chat-1', W1, { ...SLOW, lifetimeMs: 800 }));
@@ -153,7 +153,7 @@ test('a home chat whose process is gone at the lifetime end gets no renewal: { c
 
 test('an aborted waiter of a home chat gives no renewal: { code: 0, stderr: "" }', T, async (t) => {
   const { ctx, db, srv, waiter } = await world(t);
-  await whoamiAs(ctx, srv, 'chat-1', 'kb');
+  await whoamiAs(ctx, srv, 'chat-1', 'kq');
   await srv.end();
   holdClock(t);
   const controller = new AbortController();
@@ -171,15 +171,15 @@ test('an aborted waiter of a home chat gives no renewal: { code: 0, stderr: "" }
 // notice is stored after the waiter armed, with no poll before the end.
 for (const [what, wake] of [['a notice', true], ['a notice for information', false]]) test(`${what} stored just before the lifetime end wins over the renewal: the waiter gives the hint and claims it`, T, async (t) => {
   const { ctx, db, srv, P, waiter } = await world(t);
-  await whoamiAs(ctx, srv, 'chat-1', 'kb');
+  await whoamiAs(ctx, srv, 'chat-1', 'kq');
   await srv.end();
   holdClock(t);
   const running = follow(waiter('chat-1', W1, { ...SLOW, lifetimeMs: 800 }));
   await advance(t, 150);
   assert.equal(running.settled, false, 'armed');
-  const id = await db.put({ bot: 'kb', wake });
+  const id = await db.put({ bot: 'kq', wake });
   const value = await endsIn(t, running, 650);
-  assert.deepEqual(value, { code: 2, stderr: `${hintText('kb', 1)}\n` }, 'the hint, not the renewal line');
+  assert.deepEqual(value, { code: 2, stderr: `${hintText('kq', 1)}\n` }, 'the hint, not the renewal line');
   assert.notEqual(value.stderr, renewLine(P) + '\n');
   assert.deepEqual(db.announced(), [{ message_id: id, chat_id: 'chat-1' }], 'claimed for chat 1');
   assert.equal(db.stateOf(id), 'unread');
@@ -187,9 +187,9 @@ for (const [what, wake] of [['a notice', true], ['a notice for information', fal
 
 test('the renewal claims and reads nothing: the announced table is unchanged and every notice stays unread', T, async (t) => {
   const { ctx, db, srv, P, waiter, prompt } = await world(t);
-  await whoamiAs(ctx, srv, 'chat-1', 'kb');
-  const claimedBefore = [await db.put({ bot: 'kb', wake: false }), await db.put({ bot: 'kb', wake: true })];
-  assert.equal(await prompt('chat-1'), promptHint('kb', 2), 'set-up: both notices already claimed for chat 1');
+  await whoamiAs(ctx, srv, 'chat-1', 'kq');
+  const claimedBefore = [await db.put({ bot: 'kq', wake: false }), await db.put({ bot: 'kq', wake: true })];
+  assert.equal(await prompt('chat-1'), promptHint('kq', 2), 'set-up: both notices already claimed for chat 1');
   const other = await db.put({ bot: 'kx', wake: true }); // a bot nobody set up, no fallback chat
   const before = db.announced();
   assert.deepEqual(await within(waiter('chat-1', W1, { lifetimeMs: LIFE }), 5000, 'the waiter'), renewal(P));
@@ -202,7 +202,7 @@ test('the renewal claims and reads nothing: the announced table is unchanged and
 // every pid, so only the cleared record lets the next waiters arm.
 test('after a renewal the next Stop arms a new waiter, which renews again, and a later notice still wakes it', T, async (t) => {
   const { ctx, db, srv, P, waiter, prompt } = await world(t);
-  await whoamiAs(ctx, srv, 'chat-1', 'kb');
+  await whoamiAs(ctx, srv, 'chat-1', 'kq');
   await srv.end();
   holdClock(t);
   const first = follow(waiter('chat-1', W1, { lifetimeMs: LIFE }));
@@ -217,8 +217,8 @@ test('after a renewal the next Stop arms a new waiter, which renews again, and a
   const third = follow(waiter('chat-1', W3));
   await advance(t, 200, FAST.pollMs);
   assert.equal(third.settled, false, 'a third waiter arms');
-  const id = await db.put({ bot: 'kb', wake: true });
-  assert.deepEqual(await endsIn(t, third, FAST.pollMs), { code: 2, stderr: `${hintText('kb', 1)}\n` }, 'a notice still wakes it, at its next poll');
+  const id = await db.put({ bot: 'kq', wake: true });
+  assert.deepEqual(await endsIn(t, third, FAST.pollMs), { code: 2, stderr: `${hintText('kq', 1)}\n` }, 'a notice still wakes it, at its next poll');
   assert.deepEqual(db.announced(), [{ message_id: id, chat_id: 'chat-1' }]);
 });
 
@@ -227,7 +227,7 @@ test('after a renewal the next Stop arms a new waiter, which renews again, and a
 // with a zero busy timeout gets SQLITE_BUSY.
 test('the check at the lifetime end reads the chat\'s identity and liveness inside one write transaction', T, async (t) => {
   const { ctx, srv, P, waiter } = await world(t);
-  await whoamiAs(ctx, srv, 'chat-1', 'kb');
+  await whoamiAs(ctx, srv, 'chat-1', 'kq');
   const probe = new DatabaseSync(storeFile(ctx.home), { timeout: 0 });
   ctx.s.onCleanup(() => probe.close());
   const seen = [];
@@ -271,7 +271,7 @@ const realNow = Date.now; // the real clock, kept before holdClock
 
 async function lockedAfterLastLook(t, { path: route }) {
   const { ctx, db, srv, P, waiter } = await world(t);
-  await whoamiAs(ctx, srv, 'chat-1', 'kb');
+  await whoamiAs(ctx, srv, 'chat-1', 'kq');
   await srv.end();
   holdClock(t);
   const other = new DatabaseSync(storeFile(ctx.home), { timeout: 0 });
@@ -317,7 +317,7 @@ async function lockedAfterLastLook(t, { path: route }) {
   assert.equal(running.settled, false, 'armed');
   assert.notEqual(record(), undefined, 'set-up: the armed waiter has its record');
   let id;
-  if (route === 'hint') id = await db.put({ bot: 'kb', wake: true });
+  if (route === 'hint') id = await db.put({ bot: 'kq', wake: true });
   armed = true;
 
   const value = await endsIn(t, running, route === 'renewal' ? 600 - 160 : FAST.pollMs); // the lifetime end, or the next poll
@@ -325,7 +325,7 @@ async function lockedAfterLastLook(t, { path: route }) {
   assert.equal(lockError, null, `the other connection took the write lock right after the last look (${lockError?.message})`);
   assert.notEqual(lockedAt, null, 'the lock was taken before the waiter resolved');
   if (route === 'renewal') assert.deepEqual(value, renewal(P));
-  else assert.deepEqual(value, { code: 2, stderr: `${hintText('kb', 1)}\n` });
+  else assert.deepEqual(value, { code: 2, stderr: `${hintText('kq', 1)}\n` });
   assert.ok(resolvedAt - lockedAt < 1000, `the held lock did not delay the result (${resolvedAt - lockedAt} ms after the lock was taken)`);
   assert.equal(recordAtResolve, undefined, 'the waiter\'s record is gone when it resolves');
   if (route === 'hint') assert.deepEqual(db.announced(), [{ message_id: id, chat_id: 'chat-1' }]);
@@ -358,7 +358,7 @@ test('hooks.json keeps the Stop hook\'s timeout at 86400, async with asyncRewake
 // setImmediate stays real: the test yields with it.
 test('a home chat\'s waiter with the default lifetime stays pending at 86_339_999 ms and renews at 86_340_000 ms (mock clock)', T, async (t) => {
   const { ctx, db, srv, P, waiter } = await world(t);
-  await whoamiAs(ctx, srv, 'chat-1', 'kb');
+  await whoamiAs(ctx, srv, 'chat-1', 'kq');
   await srv.end();
   const line = renewLine(P);
   const record = () => db.store.db.prepare('SELECT value FROM state WHERE key = ?').get(waiterKey('chat-1'))?.value;

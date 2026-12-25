@@ -1163,10 +1163,10 @@ test('addFriend cancels pending manual hello (including changed peer code) atomi
     payload: {
       messageId: hex(mid(0x99)),
       to: hex(B.id),
-      fromBot: 'kb-a',
-      toBot: 'kb',
+      fromBot: 'kq-a',
+      toBot: 'kq',
       toChat: '',
-      replyTo: 'owner/mac-a/claude-code/kb-a/home',
+      replyTo: 'owner/mac-a/claude-code/kq-a/home',
       wake: false,
       body: 'pending notice',
       created: T0,

@@ -39,7 +39,7 @@ import { scratch, waitFor, sleep } from '../../core/helpers/procs.js';
 import { certs, MINUTE } from '../../core/helpers/messages.js';
 import { fakeGoogle } from '../../core/helpers/google.js';
 import {
-  A, HOUR, notice, KB_ID, HELPER_ID, OPS_ID, HOME_S, OWN_S, OWN2_S, WORKER_S, HELPER_S, UNKNOWN_S, FAST, TOKENS,
+  A, HOUR, notice, KQ_ID, HELPER_ID, OPS_ID, HOME_S, OWN_S, OWN2_S, WORKER_S, HELPER_S, UNKNOWN_S, FAST, TOKENS,
   makeBotFolder, botPath, psOf, botHome, ownChat, fakeOrcaBin, terminals, orcaStore, writeOrcaIdentity,
   messageState, leaseHolder, within,
 } from './helpers.js';
@@ -60,10 +60,10 @@ const chatRows = (store) =>
 // ------------------------------------------------------------ botWatch
 
 // A home with bot folders on disk; list(names) is a good answer that lists them.
-function listsIn(t, names = ['kb', 'gone']) {
+function listsIn(t, names = ['kq', 'gone']) {
   const s = scratch(t, 'issue147-watch-');
   const home = path.join(s.dir, 'home');
-  for (const name of names) makeBotFolder(home, name, name === 'kb' ? KB_ID : GONE_ID);
+  for (const name of names) makeBotFolder(home, name, name === 'kq' ? KQ_ID : GONE_ID);
   const list = (listed) => psOf(listed.map((name) => botHome(botPath(home, name), name)));
   return { home, list };
 }
@@ -76,16 +76,16 @@ test('botWatch: a bot that leaves the list is gone after goneAfterLists good lis
   const { home, list } = listsIn(t);
   const watch = botWatch({ goneAfterLists: 3 });
   assert.equal(watch.gone('gone', 0), false, 'no list seen yet');
-  watch.saw({ ps: list(['kb', 'gone']), home, at: 1000 });
+  watch.saw({ ps: list(['kq', 'gone']), home, at: 1000 });
   assert.equal(watch.gone('gone', 0), false, 'listed');
-  watch.saw({ ps: list(['kb']), home, at: 2000 });
+  watch.saw({ ps: list(['kq']), home, at: 2000 });
   assert.equal(watch.gone('gone', 0), false, 'one list without it');
-  watch.saw({ ps: list(['kb']), home, at: 3000 });
+  watch.saw({ ps: list(['kq']), home, at: 3000 });
   assert.equal(watch.gone('gone', 0), false, 'two lists without it');
-  watch.saw({ ps: list(['kb']), home, at: 4000 });
+  watch.saw({ ps: list(['kq']), home, at: 4000 });
   assert.equal(watch.gone('gone', 0), true, 'three lists without it');
-  assert.equal(watch.gone('kb', 0), false, 'kb was listed each time');
-  watch.saw({ ps: list(['kb']), home, at: 5000 });
+  assert.equal(watch.gone('kq', 0), false, 'kq was listed each time');
+  watch.saw({ ps: list(['kq']), home, at: 5000 });
   assert.equal(watch.gone('gone', 0), true, 'and it stays gone');
 });
 
@@ -93,7 +93,7 @@ test('botWatch: a bot that was never listed is gone only once goneAfterLists goo
   const { home, list } = listsIn(t);
   const watch = botWatch({ goneAfterLists: 3 });
   for (const [at, expected] of [[1000, false], [2000, false], [3000, true]]) {
-    watch.saw({ ps: list(['kb']), home, at });
+    watch.saw({ ps: list(['kq']), home, at });
     assert.equal(watch.gone('gone', 0), expected, `after the list at ${at}`);
   }
 });
@@ -104,28 +104,28 @@ test('botWatch: a bot that comes back starts again from zero', (t) => {
   let at = 0;
   const see = (names) => watch.saw({ ps: list(names), home, at: (at += 1000) });
   for (let round = 0; round < 3; round += 1) {
-    see(['kb', 'gone']);
-    see(['kb']);
-    see(['kb']);
+    see(['kq', 'gone']);
+    see(['kq']);
+    see(['kq']);
     assert.equal(watch.gone('gone', 0), false, `round ${round + 1}: two lists without it since it was back`);
   }
-  see(['kb']);
+  see(['kq']);
   assert.equal(watch.gone('gone', 0), true, 'three in a row');
-  see(['kb', 'gone']);
+  see(['kq', 'gone']);
   assert.equal(watch.gone('gone', 0), false, 'also after it was gone, it is back at once');
 });
 
 test('botWatch: only lists asked for after the name was taken count: a name taken at or after the time of the oldest of the last goneAfterLists lists is kept', (t) => {
   const { home, list } = listsIn(t);
   const watch = botWatch({ goneAfterLists: 3 });
-  for (const at of [1000, 2000, 3000, 4000, 5000]) watch.saw({ ps: list(['kb']), home, at });
+  for (const at of [1000, 2000, 3000, 4000, 5000]) watch.saw({ ps: list(['kq']), home, at });
   // The last three lists: 3000, 4000 and 5000.
   assert.equal(watch.gone('gone', 2999), true, 'taken before the oldest of them was asked for');
   assert.equal(watch.gone('gone', 3000), false, 'taken at that time');
   assert.equal(watch.gone('gone', 4500), false, 'taken between two of them');
   assert.equal(watch.gone('gone', 5000), false, 'taken at the time of the newest');
   assert.equal(watch.gone('gone', 5500), false, 'taken after all of them');
-  watch.saw({ ps: list(['kb']), home, at: 6000 });
+  watch.saw({ ps: list(['kq']), home, at: 6000 });
   assert.equal(watch.gone('gone', 3000), true, 'one list later, three were asked for after 3000');
   assert.equal(watch.gone('gone', 4000), false, 'and only two after 4000');
 });
@@ -135,14 +135,14 @@ test('botWatch: after many lists, the chat of a new bot keeps its name over shor
   const watch = botWatch();
   let at = 0;
   const see = (names) => watch.saw({ ps: list(names), home, at: (at += 30_000) });
-  for (let n = 0; n < 40; n += 1) see(['kb']);
+  for (let n = 0; n < 40; n += 1) see(['kq']);
   const setAt = at + 10_000;
   assert.equal(watch.gone('gone', setAt), false, 'just taken');
   for (let n = 1; n <= 20; n += 1) {
-    see(['kb']);
+    see(['kq']);
     assert.equal(watch.gone('gone', setAt), false, `after ${n} short lists`);
   }
-  see(['kb']);
+  see(['kq']);
   assert.equal(watch.gone('gone', setAt), true, 'after 21');
 });
 
@@ -151,25 +151,25 @@ test('botWatch: a bot that came back after a long time, whose chat then took its
   const watch = botWatch({ goneAfterLists: 3 });
   let at = 0;
   const see = (names) => watch.saw({ ps: list(names), home, at: (at += 1000) });
-  see(['kb', 'gone']);
-  for (let n = 0; n < 10; n += 1) see(['kb']);
+  see(['kq', 'gone']);
+  for (let n = 0; n < 10; n += 1) see(['kq']);
   const setAt = at + 500;
-  see(['kb']);
+  see(['kq']);
   assert.equal(watch.gone('gone', setAt), false, 'one short list');
-  see(['kb', 'gone']);
-  see(['kb']);
-  see(['kb']);
+  see(['kq', 'gone']);
+  see(['kq']);
+  see(['kq']);
   assert.equal(watch.gone('gone', setAt), false, 'two lists without it since it was listed');
-  see(['kb']);
+  see(['kq']);
   assert.equal(watch.gone('gone', setAt), true, 'three');
 });
 
 test('botWatch: a bot home that Orca lists counts as listed though its bot.json is broken, has no id or is missing', (t) => {
   for (const [what, botJson] of [['broken', '{ "id": "0b5e'], ['no id', { name: 'gone' }], ['missing', null]]) {
-    const { home, list } = listsIn(t, ['kb']);
+    const { home, list } = listsIn(t, ['kq']);
     makeBotFolder(home, 'gone', GONE_ID, { botJson });
     const watch = botWatch({ goneAfterLists: 2 });
-    for (let at = 1000; at <= 6000; at += 1000) watch.saw({ ps: list(['kb', 'gone']), home, at });
+    for (let at = 1000; at <= 6000; at += 1000) watch.saw({ ps: list(['kq', 'gone']), home, at });
     assert.equal(watch.gone('gone', 0), false, `bot.json ${what}`);
   }
 });
@@ -178,13 +178,13 @@ test('botWatch: only a bot home at ~/.orca/bots/<name> counts as listed', (t) =>
   const { home } = listsIn(t);
   const watch = botWatch({ goneAfterLists: 2 });
   const ps = psOf([
-    botHome(botPath(home, 'kb'), 'kb'),
+    botHome(botPath(home, 'kq'), 'kq'),
     { path: botPath(home, 'gone'), botHome: false, bot: 'gone', agents: [] },
     botHome(path.join(home, 'elsewhere', 'gone'), 'gone'),
   ]);
   for (const at of [1000, 2000]) watch.saw({ ps, home, at });
   assert.equal(watch.gone('gone', 0), true);
-  assert.equal(watch.gone('kb', 0), false);
+  assert.equal(watch.gone('kq', 0), false);
 });
 
 test('botWatch: with no option it takes 21 lists', (t) => {
@@ -192,7 +192,7 @@ test('botWatch: with no option it takes 21 lists', (t) => {
   const watch = botWatch();
   for (let n = 1; n <= 21; n += 1) {
     assert.equal(watch.gone('gone', 0), false, `after ${n - 1} lists`);
-    watch.saw({ ps: list(['kb']), home, at: n * 30_000 });
+    watch.saw({ ps: list(['kq']), home, at: n * 30_000 });
   }
   assert.equal(watch.gone('gone', 0), true, 'after 21 lists');
 });
@@ -203,8 +203,8 @@ function storeIn(t) {
   const s = scratch(t, 'issue147-sync-');
   const store = openStore(path.join(s.dir, 'store.db'));
   s.onCleanup(() => store.close());
-  syncHomes(store, [{ name: 'kb' }, { name: 'gone' }]);
-  setChat(store, { chat: OWN_S, bot: 'kb', name: 'review', now: 1111 });
+  syncHomes(store, [{ name: 'kq' }, { name: 'gone' }]);
+  setChat(store, { chat: OWN_S, bot: 'kq', name: 'review', now: 1111 });
   setChat(store, { chat: GONE_S, bot: 'gone', name: 'review', now: 2222 });
   setChat(store, { chat: LATE_S, bot: 'gone', name: 'late', now: 3333 });
   return store;
@@ -212,26 +212,26 @@ function storeIn(t) {
 
 test('syncHomes removes exactly the named chats for which gone(bot, set_at) is true, and the homes as before', (t) => {
   const store = storeIn(t);
-  syncHomes(store, [{ name: 'kb' }], { gone: (bot, setAt) => bot === 'gone' && setAt < 3000 });
+  syncHomes(store, [{ name: 'kq' }], { gone: (bot, setAt) => bot === 'gone' && setAt < 3000 });
   assert.deepEqual(chatRows(store), [
-    { chat_id: OWN_S, bot: 'kb', name: 'review' },
+    { chat_id: OWN_S, bot: 'kq', name: 'review' },
     { chat_id: LATE_S, bot: 'gone', name: 'late' },
-    { chat_id: 'orca-home:kb', bot: 'kb', name: 'home' },
+    { chat_id: 'orca-home:kq', bot: 'kq', name: 'home' },
   ].sort((a, b) => (a.chat_id < b.chat_id ? -1 : 1)));
 });
 
 test('syncHomes with a gone that says yes to all keeps the home of each bot given', (t) => {
   const store = storeIn(t);
-  syncHomes(store, [{ name: 'kb' }], { gone: () => true });
-  assert.deepEqual(chatRows(store), [{ chat_id: 'orca-home:kb', bot: 'kb', name: 'home' }]);
+  syncHomes(store, [{ name: 'kq' }], { gone: () => true });
+  assert.deepEqual(chatRows(store), [{ chat_id: 'orca-home:kq', bot: 'kq', name: 'home' }]);
 });
 
 test('syncHomes with no gone, or one that says no, keeps every named chat', (t) => {
   for (const options of [undefined, {}, { gone: () => false }]) {
     const store = storeIn(t);
-    if (options === undefined) syncHomes(store, [{ name: 'kb' }]);
-    else syncHomes(store, [{ name: 'kb' }], options);
-    assert.deepEqual(chatRows(store).map((r) => r.chat_id).sort(), [OWN_S, GONE_S, LATE_S, 'orca-home:kb'].sort());
+    if (options === undefined) syncHomes(store, [{ name: 'kq' }]);
+    else syncHomes(store, [{ name: 'kq' }], options);
+    assert.deepEqual(chatRows(store).map((r) => r.chat_id).sort(), [OWN_S, GONE_S, LATE_S, 'orca-home:kq'].sort());
   }
 });
 
@@ -243,11 +243,11 @@ test('startWaker gives gone to its home sync: the chat of a deleted bot loses it
   const base = Date.now() - MINUTE;
   const ctx = orcaStore(s, home, { base });
   const bots = new Map([
-    ['kb', makeBotFolder(home, 'kb', KB_ID)],
+    ['kq', makeBotFolder(home, 'kq', KQ_ID)],
     ['shop-helper', makeBotFolder(home, 'shop-helper', HELPER_ID)],
   ]);
   setChat(ctx.store, { chat: GONE_S, bot: 'gone', name: 'review', now: base });
-  setChat(ctx.store, { chat: OWN_S, bot: 'kb', name: 'review', now: base });
+  setChat(ctx.store, { chat: OWN_S, bot: 'kq', name: 'review', now: base });
   const [made] = await ctx.seed([{ n: 1, toBot: 'gone', toChat: 'review', wake: true, body: 'for gone' }], { now: base + 1000 });
   const calls = [];
   const waker = startWaker({
@@ -266,7 +266,7 @@ test('startWaker gives gone to its home sync: the chat of a deleted bot loses it
   t.after(() => waker.stop());
   await waitFor(() => messageState(ctx.store, made.id) === 'read', { timeoutMs: 8000, what: 'the notice for gone/review to be delivered' });
   assert.equal(chatIdentity(ctx.store, GONE_S), null, 'the row of gone/review went');
-  assert.deepEqual(chatIdentity(ctx.store, OWN_S), { bot: 'kb', name: 'review' }, 'kb/review stays');
+  assert.deepEqual(chatIdentity(ctx.store, OWN_S), { bot: 'kq', name: 'review' }, 'kq/review stays');
   assert.deepEqual(calls.map((c) => [c.botId, c.chatId]), [[HELPER_ID, null]], 'once, to the Home Chat of the fallback');
 });
 
@@ -274,8 +274,8 @@ test('startWaker gives gone to its home sync: the chat of a deleted bot loses it
 
 const THROWS = new Error('orca: not running');
 
-// A mailroom over a home whose folders are kb, shop-helper (the fallback) and
-// gone; the named chats kb/review, kb/old and gone/review hold their names since
+// A mailroom over a home whose folders are kq, shop-helper (the fallback) and
+// gone; the named chats kq/review, kq/old and gone/review hold their names since
 // before it starts. answer(i) is Orca's answer to the i-th `worktree ps`
 // (0, 1, …); an Error is thrown. seen[i] is the set of chat ids in `chats` when
 // Orca was asked for the i-th time, so after the i answers before it.
@@ -286,16 +286,16 @@ async function mailroom(t, { answer, goneAfterLists = 3, seed = [], goneBotJson 
   const base = Date.now() - MINUTE;
   const ctx = orcaStore(s, home, { base, identity: true });
   writeOrcaIdentity(home, { config: { fallback: 'shop-helper' } });
-  const kb = makeBotFolder(home, 'kb', KB_ID);
+  const kq = makeBotFolder(home, 'kq', KQ_ID);
   const helper = makeBotFolder(home, 'shop-helper', HELPER_ID);
   const gone = makeBotFolder(home, 'gone', GONE_ID, { botJson: goneBotJson });
-  setChat(ctx.store, { chat: OWN_S, bot: 'kb', name: 'review', now: base }); // open: Orca shows it
-  setChat(ctx.store, { chat: OWN2_S, bot: 'kb', name: 'old', now: base }); // closed: Orca shows it nowhere
+  setChat(ctx.store, { chat: OWN_S, bot: 'kq', name: 'review', now: base }); // open: Orca shows it
+  setChat(ctx.store, { chat: OWN2_S, bot: 'kq', name: 'old', now: base }); // closed: Orca shows it nowhere
   setChat(ctx.store, { chat: GONE_S, bot: 'gone', name: 'review', now: base });
   const made = seed.length ? await ctx.seed(seed, { now: base + 1000 }) : [];
   ctx.lease.release();
 
-  const rows = [botHome(kb.path, 'kb', [ownChat(HOME_S), ownChat(OWN_S)]), botHome(helper.path, 'Shop Helper', [ownChat(HELPER_S)])];
+  const rows = [botHome(kq.path, 'kq', [ownChat(HOME_S), ownChat(OWN_S)]), botHome(helper.path, 'Shop Helper', [ownChat(HELPER_S)])];
   const lists = {
     without: psOf(rows),
     with: psOf([...rows, botHome(gone.path, 'gone', [ownChat(GONE_S)])]),
@@ -349,7 +349,7 @@ const posix = { skip: process.platform === 'win32' ? 'the fake orca is a shell s
 // The mail of the i-th terminal: which bot, and whether it names a chat.
 const mailTo = (opened) => ({ bot: opened.command.match(/--to bot:(\S+)/)?.[1], chat: opened.command.match(/--chat (\S+)/)?.[1] ?? null });
 
-test('a bot leaves Orca\'s list for good: the row of gone/review goes, a notice to gone/review reaches the fallback\'s Home Chat, and the chats of kb stay, open or closed', posix, async (t) => {
+test('a bot leaves Orca\'s list for good: the row of gone/review goes, a notice to gone/review reaches the fallback\'s Home Chat, and the chats of kq stay, open or closed', posix, async (t) => {
   const w = await mailroom(t, { answer: (i, { lists }) => (i === 0 ? lists.with : lists.without) });
   await w.untilGone();
   // Lists 1, 2 and 3 were without it: before the third, the row was there.
@@ -358,8 +358,8 @@ test('a bot leaves Orca\'s list for good: the row of gone/review goes, a notice 
   await waitFor(() => messageState(w.check, id) === 'read', { timeoutMs: 15_000, what: 'the notice for gone/review to be delivered' });
   assert.deepEqual(w.term.opened.map(mailTo), [{ bot: HELPER_ID, chat: null }], 'one mail, to the Home Chat of the fallback');
   assert.ok(w.orcaBin.body().endsWith('the build is done'), 'with the text of the notice');
-  assert.ok(w.holds(OWN_S), 'the open chat kb/review keeps its name');
-  assert.ok(w.holds(OWN2_S), 'the closed chat kb/old keeps its name');
+  assert.ok(w.holds(OWN_S), 'the open chat kq/review keeps its name');
+  assert.ok(w.holds(OWN2_S), 'the closed chat kq/old keeps its name');
   assert.deepEqual(w.errors, []);
 });
 
@@ -399,10 +399,10 @@ test('failed lists count for nothing and change no row: only good lists without 
   const w = await mailroom(t, { answer: (i, { lists }) => (typeof script[i] === 'string' ? lists[script[i]] : i < script.length ? script[i] : lists.without) });
   await w.asked(script.length);
   for (let i = 0; i < script.length; i += 1) assert.ok(w.seen[i].has(GONE_S), `after ${i} answers (the last: ${JSON.stringify(script[i - 1]) ?? 'an error'}) gone/review keeps its row`);
-  // The last good list stays in use: kb's home row, once there, never goes.
-  const first = w.seen.findIndex((ids) => ids.has('orca-home:kb'));
-  assert.ok(first >= 0 && first < script.length - 8, `set-up: the home of kb is held during the failures (from ask ${first})`);
-  for (let i = first; i < script.length; i += 1) assert.ok(w.seen[i].has('orca-home:kb'), `after ${i} answers kb/home is still held`);
+  // The last good list stays in use: kq's home row, once there, never goes.
+  const first = w.seen.findIndex((ids) => ids.has('orca-home:kq'));
+  assert.ok(first >= 0 && first < script.length - 8, `set-up: the home of kq is held during the failures (from ask ${first})`);
+  for (let i = first; i < script.length; i += 1) assert.ok(w.seen[i].has('orca-home:kq'), `after ${i} answers kq/home is still held`);
   assert.deepEqual(w.errors, []);
   await w.untilGone();
 });

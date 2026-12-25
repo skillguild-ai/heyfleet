@@ -48,16 +48,16 @@ import { certs, T0, MINUTE } from '../../core/helpers/messages.js';
 import { fakeGoogle } from '../../core/helpers/google.js';
 import { intruderOn, watchLease, snapshot, logRecorder, assertOneLine } from '../copilot/waker-helpers.js';
 import {
-  A, HOUR, notice, KB_ID, OPS_ID, HOME_S, OWN_S, OWN2_S, FAST, TOKENS, WRAP,
+  A, HOUR, notice, KQ_ID, OPS_ID, HOME_S, OWN_S, OWN2_S, FAST, TOKENS, WRAP,
   makeBotFolder, psOf, chatsOf, botHome, ownChat, fakeOrca, terminals, orcaStore, holdHome,
   announcedRows, messageState, within,
 } from './helpers.js';
 
 const NOW = T0 + 5 * MINUTE; // after the seeded notices arrived, before they expire
-const REVIEW = OWN_S; // the Orca chat id that holds kb/review
-const OTHER = OWN2_S; // another Orca chat of kb
-const KB_HOME = 'orca-home:kb';
-const KB = { name: 'kb', id: KB_ID, path: '/Users/someone/.orca/bots/kb' };
+const REVIEW = OWN_S; // the Orca chat id that holds kq/review
+const OTHER = OWN2_S; // another Orca chat of kq
+const KQ_HOME = 'orca-home:kq';
+const KQ = { name: 'kq', id: KQ_ID, path: '/Users/someone/.orca/bots/kq' };
 const OPS = { name: 'ops', id: OPS_ID, path: '/Users/someone/.orca/bots/ops' };
 const REFUSED = { outcome: 'refused', errorCode: 'runtime_error' };
 const DELIVERED = { outcome: 'delivered', messageId: 'orca-msg' };
@@ -68,32 +68,32 @@ const limited = { timeout: 20_000 };
 const HOME_ROW = { id: HOME_S, home: true };
 const OTHER_ROW = { id: OTHER, home: false };
 const REVIEW_ROW = { id: REVIEW, home: false };
-const listOf = (...chats) => ({ ok: true, result: { bot: 'kb', chats } });
+const listOf = (...chats) => ({ ok: true, result: { bot: 'kq', chats } });
 
-const ask = (orca, opts = {}) => bots.chatGone({ orca, botId: KB_ID, chatId: REVIEW, ...opts });
+const ask = (orca, opts = {}) => bots.chatGone({ orca, botId: KQ_ID, chatId: REVIEW, ...opts });
 
 test('chatGone: a good list without the chat says that it is gone', limited, async () => {
-  assert.equal(await ask(async () => chatsOf('kb', [HOME_ROW, OTHER_ROW])), true);
+  assert.equal(await ask(async () => chatsOf('kq', [HOME_ROW, OTHER_ROW])), true);
 });
 
 for (const [name, answer] of [
-  ['the chat is on the list and open', () => chatsOf('kb', [HOME_ROW, REVIEW_ROW])],
-  ['the chat is on the list and closed', () => chatsOf('kb', [HOME_ROW, { ...REVIEW_ROW, closed: true }])],
+  ['the chat is on the list and open', () => chatsOf('kq', [HOME_ROW, REVIEW_ROW])],
+  ['the chat is on the list and closed', () => chatsOf('kq', [HOME_ROW, { ...REVIEW_ROW, closed: true }])],
   ['Orca answers ok: false', () => ({ ok: false, error: { code: 'runtime_error', message: 'not now' } })],
   // The rest of such an answer is not to be believed either.
-  ['Orca answers ok: false with a list', () => ({ ...chatsOf('kb', [HOME_ROW]), ok: false })],
-  ['the answer has a list and no ok', () => ({ result: chatsOf('kb', [HOME_ROW]).result })],
+  ['Orca answers ok: false with a list', () => ({ ...chatsOf('kq', [HOME_ROW]), ok: false })],
+  ['the answer has a list and no ok', () => ({ result: chatsOf('kq', [HOME_ROW]).result })],
   ['the runner rejects', () => Promise.reject(new Error('orca gave no JSON'))],
   // A bot has one Home Chat, so a list without it is not the whole list.
   ['the list is empty', () => listOf()],
-  ['the list has other chats and no Home Chat', () => chatsOf('kb', [{ id: HOME_S, home: false }, OTHER_ROW])],
+  ['the list has other chats and no Home Chat', () => chatsOf('kq', [{ id: HOME_S, home: false }, OTHER_ROW])],
   ['no entry says whether it is the Home Chat', () => listOf({ id: HOME_S, title: 'Home' }, { id: OTHER, title: 'chat' })],
   ['home is the text true', () => listOf({ id: HOME_S, home: 'true' }, OTHER_ROW)],
   ['the answer is null', () => null],
   ['the answer has no result', () => ({ ok: true })],
-  ['the result has no list', () => ({ ok: true, result: { bot: 'kb' } })],
-  ['the list is an object', () => ({ ok: true, result: { bot: 'kb', chats: { [HOME_S]: HOME_ROW } } })],
-  ['the list is a text', () => ({ ok: true, result: { bot: 'kb', chats: HOME_S } })],
+  ['the result has no list', () => ({ ok: true, result: { bot: 'kq' } })],
+  ['the list is an object', () => ({ ok: true, result: { bot: 'kq', chats: { [HOME_S]: HOME_ROW } } })],
+  ['the list is a text', () => ({ ok: true, result: { bot: 'kq', chats: HOME_S } })],
   // One entry that cannot be read may be the chat that is asked about.
   ['an entry is null', () => listOf(HOME_ROW, null)],
   ['an entry has no id', () => listOf(HOME_ROW, { title: 'chat', closed: false })],
@@ -110,22 +110,22 @@ test('chatGone asks once, for all chats of the bot, the closed ones included, an
   const { signal } = new AbortController();
   await ask(async (args, options) => {
     calls.push({ args, signal: options?.signal });
-    return chatsOf('kb', [HOME_ROW]);
+    return chatsOf('kq', [HOME_ROW]);
   }, { signal });
   assert.equal(calls.length, 1);
-  assert.deepEqual(calls[0].args, ['bot', 'chats', '--bot', KB_ID, '--all']);
+  assert.deepEqual(calls[0].args, ['bot', 'chats', '--bot', KQ_ID, '--all']);
   assert.equal(calls[0].signal, signal, 'the same signal');
 });
 
 // ------------------------------------------------------------ wakeDue
 
-// kb and ops with their Home Chats; REVIEW holds kb/review.
+// kq and ops with their Home Chats; REVIEW holds kq/review.
 function world(t) {
   const s = scratch(t, 'orca-deleted-chat-');
   const ctx = orcaStore(s, path.join(s.dir, 'home'));
   const { store, lease } = ctx;
-  for (const b of [KB, OPS]) holdHome(store, b.name);
-  assert.equal(setChat(store, { chat: REVIEW, bot: 'kb', name: 'review' }).status, 'set', 'set-up: kb/review is held');
+  for (const b of [KQ, OPS]) holdHome(store, b.name);
+  assert.equal(setChat(store, { chat: REVIEW, bot: 'kq', name: 'review' }).status, 'set', 'set-up: kq/review is held');
   const mails = []; // every call of deliver
   const asked = []; // every call of chatGone
   // Orca refuses the mail to the chat REVIEW and takes any other.
@@ -141,7 +141,7 @@ function world(t) {
   const wake = (opts = {}) =>
     wakeDue(store, {
       lease,
-      bots: new Map([['kb', KB], ['ops', OPS]]),
+      bots: new Map([['kq', KQ], ['ops', OPS]]),
       deliver: refuseReview,
       now: NOW + 1000 * rounds++,
       log: () => {},
@@ -151,15 +151,15 @@ function world(t) {
   const wakeAgain = async (opts) => [...(await wake(opts)), ...(await wake(opts)), ...(await wake(opts))];
   return {
     s, ctx, store, lease, mails, asked, answers, refuseReview, wake, wakeAgain,
-    seed: (list) => ctx.seed(list.map((x) => ({ toBot: 'kb', toChat: 'review', wake: true, ...x }))),
-    inboxText: (chat, id) => wrapNotice(listUnread(store, { chat, now: NOW }).find((n) => n.messageId === id), 'kb'),
+    seed: (list) => ctx.seed(list.map((x) => ({ toBot: 'kq', toChat: 'review', wake: true, ...x }))),
+    inboxText: (chat, id) => wrapNotice(listUnread(store, { chat, now: NOW }).find((n) => n.messageId === id), 'kq'),
     unreadFor: (chat) => listUnread(store, { chat, now: NOW }).map((n) => n.messageId),
     claimed: (id, chat = REVIEW) => announcedRows(store).some((r) => r.message_id === id && r.chat_id === chat),
   };
 }
 
-const REVIEW_HELD = { bot: 'kb', name: 'review' };
-const entry = (chat, id, outcome) => ({ bot: 'kb', chat, messageId: id, outcome });
+const REVIEW_HELD = { bot: 'kq', name: 'review' };
+const entry = (chat, id, outcome) => ({ bot: 'kq', chat, messageId: id, outcome });
 
 // Spec scenario "Notice for a deleted chat".
 test('a refused notice for a deleted chat: its row goes, and the Home Chat gets the mail with the exact inbox text, once, and it is then read', limited, async (t) => {
@@ -173,10 +173,10 @@ test('a refused notice for a deleted chat: its row goes, and the Home Chat gets 
 
   assert.equal(chatIdentity(w.store, REVIEW), null, 'the deleted chat holds no name');
   assert.deepEqual(w.mails, [
-    { botId: KB_ID, chatId: REVIEW, text, path: KB.path },
-    { botId: KB_ID, chatId: null, text, path: KB.path },
+    { botId: KQ_ID, chatId: REVIEW, text, path: KQ.path },
+    { botId: KQ_ID, chatId: null, text, path: KQ.path },
   ]);
-  assert.deepEqual(result, [entry(REVIEW, made.id, 'refused'), entry(KB_HOME, made.id, 'delivered')]);
+  assert.deepEqual(result, [entry(REVIEW, made.id, 'refused'), entry(KQ_HOME, made.id, 'delivered')]);
   assert.equal(messageState(w.store, made.id), 'read');
   assert.equal(w.claimed(made.id), false, 'the claim for the deleted chat is released');
   assertOneLine(logged.lines, ['please review the change']);
@@ -195,8 +195,8 @@ test('a refused notice for a deleted chat, refused at the Home Chat too, is in t
 
   assert.deepEqual(w.mails.map((m) => m.chatId), [REVIEW, null], 'one mail for each chat');
   assert.equal(w.asked.length, 1, 'the refusal at the Home Chat asks for no list');
-  assert.deepEqual(chatIdentity(w.store, KB_HOME), { bot: 'kb', name: 'home' }, 'the Home Chat keeps its name');
-  const inbox = readInbox(w.store, { chat: KB_HOME, now: NOW + MINUTE });
+  assert.deepEqual(chatIdentity(w.store, KQ_HOME), { bot: 'kq', name: 'home' }, 'the Home Chat keeps its name');
+  const inbox = readInbox(w.store, { chat: KQ_HOME, now: NOW + MINUTE });
   assert.deepEqual(inbox.map((n) => [n.messageId, n.body]), [[made.id, 'please review the change']]);
 });
 
@@ -206,7 +206,7 @@ test('chatGone is asked once, with the Orca id of the bot, the id of the chat an
   const { signal } = new AbortController();
   await w.wakeAgain({ chatGone: w.answers(true), signal });
   assert.equal(w.asked.length, 1);
-  assert.equal(w.asked[0].botId, KB_ID);
+  assert.equal(w.asked[0].botId, KQ_ID);
   assert.equal(w.asked[0].chatId, REVIEW);
   assert.equal(w.asked[0].signal, signal, 'the same signal');
 });
@@ -228,14 +228,14 @@ test('the row of a deleted chat goes in the same commit that releases the claim'
 
 test('two notices waiting for a deleted chat both go to the Home Chat, and only that chat loses its name', limited, async (t) => {
   const w = world(t);
-  setChat(w.store, { chat: OTHER, bot: 'kb', name: 'notes' });
+  setChat(w.store, { chat: OTHER, bot: 'kq', name: 'notes' });
   const made = await w.seed([{ n: 1, body: 'first body' }, { n: 2, body: 'second body' }]);
   await w.wakeAgain({ chatGone: w.answers(true) });
   const home = w.mails.filter((m) => m.chatId === null);
   assert.deepEqual(home.map((m) => m.text.split('\n').at(-1)).sort(), ['first body', 'second body'], 'one mail each');
   for (const m of made) assert.equal(messageState(w.store, m.id), 'read');
   assert.equal(chatIdentity(w.store, REVIEW), null);
-  assert.deepEqual(chatIdentity(w.store, OTHER), { bot: 'kb', name: 'notes' }, 'another chat of kb keeps its name');
+  assert.deepEqual(chatIdentity(w.store, OTHER), { bot: 'kq', name: 'notes' }, 'another chat of kq keeps its name');
   assert.deepEqual(chatIdentity(w.store, 'orca-home:ops'), { bot: 'ops', name: 'home' });
 });
 
@@ -243,7 +243,7 @@ test('a notice refused earlier, when the list was no good, goes to the Home Chat
   const w = world(t);
   const [early] = await w.seed([{ n: 1, body: 'early body' }]);
   await w.wake({ chatGone: w.answers(false) });
-  assert.deepEqual(w.unreadFor(REVIEW), [early.id], 'set-up: it waits for kb/review');
+  assert.deepEqual(w.unreadFor(REVIEW), [early.id], 'set-up: it waits for kq/review');
 
   const [late] = await w.seed([{ n: 2, body: 'late body' }]);
   await w.wakeAgain({ chatGone: w.answers(true) });
@@ -270,8 +270,8 @@ for (const [name, option, asks] of [
     assert.deepEqual(chatIdentity(w.store, REVIEW), REVIEW_HELD);
     assert.equal(w.claimed(made.id), false, 'the claim is released');
     assert.equal(logged.lines.length, 1, `one log line: ${JSON.stringify(logged.lines)}`);
-    assert.deepEqual(readInbox(w.store, { chat: KB_HOME, now: NOW + MINUTE }), [], 'not in the inbox of the Home Chat');
-    assert.deepEqual(readInbox(w.store, { chat: REVIEW, now: NOW + MINUTE }).map((n) => n.messageId), [made.id], 'in the inbox of kb/review');
+    assert.deepEqual(readInbox(w.store, { chat: KQ_HOME, now: NOW + MINUTE }), [], 'not in the inbox of the Home Chat');
+    assert.deepEqual(readInbox(w.store, { chat: REVIEW, now: NOW + MINUTE }).map((n) => n.messageId), [made.id], 'in the inbox of kq/review');
   });
 }
 
@@ -348,7 +348,7 @@ test('a round stopped during a mail that is then refused asks for no list: the c
   assert.equal(w.mails.length, 1, 'no further mail');
   assert.deepEqual(chatIdentity(w.store, REVIEW), REVIEW_HELD);
   assert.equal(w.claimed(made.id), false, 'the claim is released');
-  assert.deepEqual(readInbox(w.store, { chat: REVIEW, now: NOW + MINUTE }).map((n) => n.messageId), [made.id], 'in the inbox of kb/review');
+  assert.deepEqual(readInbox(w.store, { chat: REVIEW, now: NOW + MINUTE }).map((n) => n.messageId), [made.id], 'in the inbox of kq/review');
 });
 
 for (const [how, regain] of LOSSES) {
@@ -374,11 +374,11 @@ for (const [how, regain] of LOSSES) {
   });
 }
 
-test('another chat that takes kb/review while the list is asked for keeps it, and gets the notice', limited, async (t) => {
+test('another chat that takes kq/review while the list is asked for keeps it, and gets the notice', limited, async (t) => {
   const w = world(t);
   const [made] = await w.seed([{ n: 1, body: 'please review the change' }]);
   const chatGone = w.answers(() => {
-    assert.equal(setChat(w.store, { chat: OTHER, bot: 'kb', name: 'review' }).moved, REVIEW, 'set-up: the name moves');
+    assert.equal(setChat(w.store, { chat: OTHER, bot: 'kq', name: 'review' }).moved, REVIEW, 'set-up: the name moves');
     return true;
   });
   await w.wakeAgain({ chatGone });
@@ -395,8 +395,8 @@ async function started(t, chatGone) {
   const s = scratch(t, 'orca-deleted-chat-');
   const base = Date.now() - MINUTE;
   const ctx = orcaStore(s, path.join(s.dir, 'home'), { base });
-  setChat(ctx.store, { chat: REVIEW, bot: 'kb', name: 'review' });
-  const [made] = await ctx.seed([{ n: 1, toBot: 'kb', toChat: 'review', wake: true }], { now: base + 1000 });
+  setChat(ctx.store, { chat: REVIEW, bot: 'kq', name: 'review' });
+  const [made] = await ctx.seed([{ n: 1, toBot: 'kq', toChat: 'review', wake: true }], { now: base + 1000 });
   const mails = [];
   const errors = [];
   const waker = startWaker({
@@ -406,7 +406,7 @@ async function started(t, chatGone) {
       mails.push(args.chatId);
       return args.chatId === REVIEW ? REFUSED : DELIVERED;
     },
-    getBots: async () => new Map([['kb', KB]]),
+    getBots: async () => new Map([['kq', KQ]]),
     chatGone,
     everyMs: 10,
     log: () => {},
@@ -459,7 +459,7 @@ function pickyOrca(dir) {
   const rec = path.join(dir, 'rec');
   fs.mkdirSync(rec, { recursive: true });
   const bin = path.join(dir, 'orca');
-  const refusal = { ok: false, error: { code: 'runtime_error', message: `kb has no chat ${REVIEW}, so pick one that it has` } };
+  const refusal = { ok: false, error: { code: 'runtime_error', message: `kq has no chat ${REVIEW}, so pick one that it has` } };
   fs.writeFileSync(path.join(dir, 'refused'), JSON.stringify(refusal) + '\n');
   fs.writeFileSync(path.join(dir, 'accepted'), JSON.stringify({ ok: true, result: { messageId: 'orca-mail-1' } }) + '\n');
   fs.writeFileSync(
@@ -492,26 +492,26 @@ function pickyOrca(dir) {
     sends: () =>
       fs.readdirSync(rec).sort((a, b) => a - b).map((n) => {
         const argv = fs.readFileSync(path.join(rec, n, 'argv'), 'utf8').split('\n');
-        assert.deepEqual(argv.slice(0, 4), ['orchestration', 'send', '--to', `bot:${KB_ID}`]);
+        assert.deepEqual(argv.slice(0, 4), ['orchestration', 'send', '--to', `bot:${KQ_ID}`]);
         const at = argv.indexOf('--chat');
         return { chat: at < 0 ? null : argv[at + 1], text: fs.readFileSync(path.join(rec, n, 'body'), 'utf8') };
       }),
   };
 }
 
-// Runs the mailroom for kb, whose chat REVIEW holds kb/review; `chats` are all
-// chats of kb that Orca still has. use() gets what the test looks at.
+// Runs the mailroom for kq, whose chat REVIEW holds kq/review; `chats` are all
+// chats of kq that Orca still has. use() gets what the test looks at.
 async function withMailroom(t, chats, use) {
   const s = scratch(t, 'orca-deleted-chat-');
   const home = path.join(s.dir, 'home');
   const ctx = orcaStore(s, home, { base: Date.now() - MINUTE, identity: true });
-  setChat(ctx.store, { chat: REVIEW, bot: 'kb', name: 'review' });
+  setChat(ctx.store, { chat: REVIEW, bot: 'kq', name: 'review' });
   ctx.lease.release();
-  const kb = makeBotFolder(home, 'kb', KB_ID);
+  const kq = makeBotFolder(home, 'kq', KQ_ID);
   const fake = fakeOrca({
-    ps: psOf([botHome(kb.path, 'kb', [ownChat(HOME_S)])]),
+    ps: psOf([botHome(kq.path, 'kq', [ownChat(HOME_S)])]),
     // Without --all the command hides the closed chats.
-    chats: { [KB_ID]: (args) => chatsOf('kb', chats.filter((c) => args.includes('--all') || !c.closed)) },
+    chats: { [KQ_ID]: (args) => chatsOf('kq', chats.filter((c) => args.includes('--all') || !c.closed)) },
   });
   const picky = pickyOrca(path.join(s.dir, 'picky-orca'));
   const term = terminals(t);
@@ -542,7 +542,7 @@ async function withMailroom(t, chats, use) {
       listsAsked: () => fake.calls.filter((args) => args[0] === 'bot'),
       async publish({ n, toChat, body }) {
         const now = Date.now();
-        const m = notice({ n, toBot: 'kb', toChat, wake: true, body, created: now - 1000, expires: now + HOUR });
+        const m = notice({ n, toBot: 'kq', toChat, wake: true, body, created: now - 1000, expires: now + HOUR });
         await google.client('sender').publish('messages', [{ data: m.pulled.data, attributes: m.pulled.attributes }]);
         return m.idHex;
       },
@@ -553,10 +553,10 @@ async function withMailroom(t, chats, use) {
 }
 
 const posixOnly = { skip: process.platform === 'win32' ? 'the fake orca is a shell script' : false, timeout: 60_000 };
-const ALL_CHATS_OF_KB = ['bot', 'chats', '--bot', KB_ID, '--all'];
+const ALL_CHATS_OF_KQ = ['bot', 'chats', '--bot', KQ_ID, '--all'];
 
 // Spec scenario "Notice for a deleted chat".
-test('the mailroom: a notice for kb/review, whose chat was deleted, reaches the Home Chat of kb as Orca mail', posixOnly, async (t) => {
+test('the mailroom: a notice for kq/review, whose chat was deleted, reaches the Home Chat of kq as Orca mail', posixOnly, async (t) => {
   await withMailroom(t, [HOME_ROW, OTHER_ROW], async (m) => {
     const id = await m.publish({ n: 1, toChat: 'review', body: 'please review the change' });
     await waitFor(() => messageState(m.check, id) === 'read', { timeoutMs: 15_000, what: 'the notice to be mailed to the Home Chat' });
@@ -564,12 +564,12 @@ test('the mailroom: a notice for kb/review, whose chat was deleted, reaches the 
     assert.deepEqual(sends.map((x) => x.chat), [REVIEW, null], 'first to the chat, then to the Home Chat');
     assert.ok(sends[1].text.includes(WRAP) && sends[1].text.endsWith('please review the change'), sends[1].text);
     assert.equal(chatIdentity(m.check, REVIEW), null, 'the deleted chat holds no name');
-    assert.deepEqual(m.listsAsked(), [ALL_CHATS_OF_KB]);
+    assert.deepEqual(m.listsAsked(), [ALL_CHATS_OF_KQ]);
   });
 });
 
 // Spec scenario "Notice for a closed chat".
-test('the mailroom: a notice for kb/review, whose chat is closed, waits for that chat, which keeps its name', posixOnly, async (t) => {
+test('the mailroom: a notice for kq/review, whose chat is closed, waits for that chat, which keeps its name', posixOnly, async (t) => {
   await withMailroom(t, [HOME_ROW, { ...REVIEW_ROW, closed: true }], async (m) => {
     const id = await m.publish({ n: 1, toChat: 'review', body: 'for the closed chat' });
     const settled = () =>
@@ -583,7 +583,7 @@ test('the mailroom: a notice for kb/review, whose chat is closed, waits for that
 
     assert.deepEqual(m.sends().map((x) => [x.chat, x.text.split('\n').at(-1)]), [[REVIEW, 'for the closed chat'], [null, 'for home']]);
     assert.deepEqual(chatIdentity(m.check, REVIEW), REVIEW_HELD);
-    assert.deepEqual(readInbox(m.check, { chat: REVIEW }).map((n) => n.messageId), [id], 'in the inbox of kb/review');
-    assert.deepEqual(m.listsAsked(), [ALL_CHATS_OF_KB], 'the list was asked for, with the closed chats');
+    assert.deepEqual(readInbox(m.check, { chat: REVIEW }).map((n) => n.messageId), [id], 'in the inbox of kq/review');
+    assert.deepEqual(m.listsAsked(), [ALL_CHATS_OF_KQ], 'the list was asked for, with the closed chats');
   });
 });

@@ -198,7 +198,7 @@ test('a sealed notice from B reaches A through Pub/Sub: stored once by runInbox,
     created: Date.now(),
     expires: Date.now() + HOUR,
     account: ROBOT,
-    payload: { fromBot: 'live-b', toBot: 'kb', wake: false, body: 'live check: all good' },
+    payload: { fromBot: 'live-b', toBot: 'kq', wake: false, body: 'live check: all good' },
   });
   await robotGuarded.publish(TOPIC, [{ data: sent.pulled.data, attributes: sent.pulled.attributes }]);
 
@@ -232,7 +232,7 @@ test('a sealed notice from B reaches A through Pub/Sub: stored once by runInbox,
   t.diagnostic(`runInbox counts: ${JSON.stringify(counts)}; errors: ${JSON.stringify(errors)}`);
   assert.equal(countRows(), 1, 'stored once');
   const row = store.db.prepare('SELECT kind, state, to_bot FROM messages WHERE message_id = ?').get(sent.idHex);
-  assert.deepEqual({ ...row }, { kind: 'notice', state: 'unread', to_bot: 'kb' });
+  assert.deepEqual({ ...row }, { kind: 'notice', state: 'unread', to_bot: 'kq' });
   assert.ok(counts.stored >= 1, 'runInbox counted it stored');
   assert.equal(counts.temporary, 0, 'no temporary failure');
 

@@ -20,17 +20,17 @@ A Claude Code chat that holds an identity SHALL be woken by the Stop hook's `asy
 
 #### Scenario: Idle for a day
 
-- **WHEN** the chat holding `kb/home` stays idle for 24 hours with its session alive, no notice comes, and the store is not locked for the whole last look
+- **WHEN** the chat holding `kq/home` stays idle for 24 hours with its session alive, no notice comes, and the store is not locked for the whole last look
 - **THEN** it SHALL run one tiny turn before its waiter runs out, and a notice after that SHALL still wake it
 
 #### Scenario: Session stopped by the app
 
-- **WHEN** the app has stopped the session of the chat holding `kb/home` (for example by updating itself while idle), a notice arrives for `kb`, and the owner keeps using the Mac
+- **WHEN** the app has stopped the session of the chat holding `kq/home` (for example by updating itself while idle), a notice arrives for `kq`, and the owner keeps using the Mac
 - **THEN** nothing SHALL open, show or bring forward the Claude app or that chat, the notice SHALL stay unread, and the chat SHALL get the hint at the first prompt at which the notice is stored locally, still eligible, not yet announced in that chat and still routed to it
 
 #### Scenario: Home moved before the renewal
 
-- **WHEN** chat 1's waiter nears its 24 hours, and chat 2 has taken `kb/home` in the meantime
+- **WHEN** chat 1's waiter nears its 24 hours, and chat 2 has taken `kq/home` in the meantime
 - **THEN** chat 1 SHALL get no renewal turn
 
 ### Requirement: A stopped Claude Code home chat is reopened when the Mac is idle
@@ -39,12 +39,12 @@ The Orca plugin's worker SHALL, every 5 minutes while Orca runs and heyfleet is 
 
 #### Scenario: Stopped home chat, nobody at the Mac
 
-- **WHEN** the app has stopped the session of the chat holding `kb/home`, its stopped process is recorded, Claude is running and hidden, Chrome is in front, and the Mac has had no keyboard or mouse input for 12 minutes
+- **WHEN** the app has stopped the session of the chat holding `kq/home`, its stopped process is recorded, Claude is running and hidden, Chrome is in front, and the Mac has had no keyboard or mouse input for 12 minutes
 - **THEN** the worker SHALL open that chat's continue link once; the same chat SHALL start its process with no turn and listen again; and about 15 s later Claude SHALL be hidden and Chrome in front again
 
 #### Scenario: A wake-on notice after the reopen
 
-- **WHEN** a notice for `kb` waits unread, still eligible, routed to the chat holding `kb/home` and not yet announced in it, and that chat has been reopened as above
+- **WHEN** a notice for `kq` waits unread, still eligible, routed to the chat holding `kq/home` and not yet announced in it, and that chat has been reopened as above
 - **THEN** its SessionStart waiter SHALL claim it and wake the chat with the hint, as a waiter armed by Stop would
 
 #### Scenario: Notice claimed before the stop
@@ -54,12 +54,12 @@ The Orca plugin's worker SHALL, every 5 minutes while Orca runs and heyfleet is 
 
 #### Scenario: Owner at the Mac
 
-- **WHEN** the chat holding `kb/home` has stopped, and the Mac had keyboard or mouse input 4 minutes ago
+- **WHEN** the chat holding `kq/home` has stopped, and the Mac had keyboard or mouse input 4 minutes ago
 - **THEN** nothing SHALL be opened, shown or brought forward
 
 #### Scenario: Owner comes back just before the reopen
 
-- **WHEN** a pass has chosen the stopped chat holding `kb/home` after 12 idle minutes, and the owner moves the mouse while the pass records its attempt
+- **WHEN** a pass has chosen the stopped chat holding `kq/home` after 12 idle minutes, and the owner moves the mouse while the pass records its attempt
 - **THEN** the pass SHALL NOT open the link, SHALL remove that attempt, and SHALL end the pass
 
 #### Scenario: Owner comes back during the reopen
@@ -69,37 +69,37 @@ The Orca plugin's worker SHALL, every 5 minutes while Orca runs and heyfleet is 
 
 #### Scenario: Claude in front
 
-- **WHEN** the chat holding `kb/home` has stopped, the Mac is idle, and Claude is the front app, showing another chat
+- **WHEN** the chat holding `kq/home` has stopped, the Mac is idle, and Claude is the front app, showing another chat
 - **THEN** nothing SHALL be opened, and Claude SHALL keep showing that chat
 
 #### Scenario: At most once an hour
 
-- **WHEN** the chat holding `kb/home` was reopened 30 minutes ago and has stopped again
+- **WHEN** the chat holding `kq/home` was reopened 30 minutes ago and has stopped again
 - **THEN** it SHALL NOT be reopened before an hour has passed since that reopen
 
 #### Scenario: Turn running
 
-- **WHEN** the chat holding `kb/home` has no live waiter because a turn is running, and its Claude Code process is alive
+- **WHEN** the chat holding `kq/home` has no live waiter because a turn is running, and its Claude Code process is alive
 - **THEN** it SHALL NOT be reopened
 
 #### Scenario: Process not recorded
 
-- **WHEN** the chat holding `kb/home` has no live waiter and no process recorded for it
+- **WHEN** the chat holding `kq/home` has no live waiter and no process recorded for it
 - **THEN** it SHALL NOT be reopened
 
 #### Scenario: Archived or deleted chat
 
-- **WHEN** the owner archived the chat holding `kb/home` in the app, or deleted it, and its session has stopped
+- **WHEN** the owner archived the chat holding `kq/home` in the app, or deleted it, and its session has stopped
 - **THEN** it SHALL never be reopened, also after the Mac has been idle for hours
 
 #### Scenario: A skipped chat does not hold up another
 
-- **WHEN** the stopped chat holding `kb/home` is archived, and the stopped chat holding `qa/home` passes every check
-- **THEN** the pass SHALL skip `kb/home` and reopen `qa/home`, once
+- **WHEN** the stopped chat holding `kq/home` is archived, and the stopped chat holding `qa/home` passes every check
+- **THEN** the pass SHALL skip `kq/home` and reopen `qa/home`, once
 
 #### Scenario: Turn cut short by a quit
 
-- **WHEN** the app's record of the stopped chat holding `kb/home` shows a turn its quit cut short
+- **WHEN** the app's record of the stopped chat holding `kq/home` shows a turn its quit cut short
 - **THEN** it SHALL NOT be reopened
 
 #### Scenario: Ids changed
@@ -109,12 +109,12 @@ The Orca plugin's worker SHALL, every 5 minutes while Orca runs and heyfleet is 
 
 #### Scenario: Claude not running
 
-- **WHEN** the chat holding `kb/home` has stopped, the Mac is idle, and the Claude app is not running
+- **WHEN** the chat holding `kq/home` has stopped, the Mac is idle, and the Claude app is not running
 - **THEN** nothing SHALL be opened, and Claude SHALL NOT be started
 
 #### Scenario: Named chat
 
-- **WHEN** the chat holding `kb/review` has stopped, and the Mac is idle
+- **WHEN** the chat holding `kq/review` has stopped, and the Mac is idle
 - **THEN** it SHALL NOT be reopened
 
 #### Scenario: Zero or multiple account folders
@@ -138,8 +138,8 @@ The Codex plugin SHALL give Codex chats in the Codex desktop app the heyfleet to
 
 #### Scenario: Notice for an open Codex chat
 
-- **WHEN** a notice arrives for name `kb` on Codex while the app is open and a chat holds `kb/home`
-- **THEN** within one minute the mailroom SHALL queue to that chat one message that starts with `heyfleet:` and names `kb` and its unread count; the app is expected to start a turn with it (seen with a `codex queue` run by hand on 2026-12-19, and with the plugin's own queue wake on 2026-12-20)
+- **WHEN** a notice arrives for name `kq` on Codex while the app is open and a chat holds `kq/home`
+- **THEN** within one minute the mailroom SHALL queue to that chat one message that starts with `heyfleet:` and names `kq` and its unread count; the app is expected to start a turn with it (seen with a `codex queue` run by hand on 2026-12-19, and with the plugin's own queue wake on 2026-12-20)
 
 #### Scenario: PreToolUse ticket hook allows three tools only
 
@@ -148,12 +148,12 @@ The Codex plugin SHALL give Codex chats in the Codex desktop app the heyfleet to
 
 #### Scenario: Queue fails
 
-- **WHEN** a notice arrives for name `kb` on Codex and queueing the wake definitely fails (no bundled `codex`, a spawn error or a non-zero exit) while this mailroom is still active
+- **WHEN** a notice arrives for name `kq` on Codex and queueing the wake definitely fails (no bundled `codex`, a spawn error or a non-zero exit) while this mailroom is still active
 - **THEN** one line SHALL be logged, the notice SHALL stay unread, and the chat SHALL show the hint at its next turn
 
 #### Scenario: Queue times out
 
-- **WHEN** a notice arrives for name `kb` on Codex and queueing the wake times out
+- **WHEN** a notice arrives for name `kq` on Codex and queueing the wake times out
 - **THEN** one line SHALL be logged, the chat SHALL be told at most once and get no hint of its own for that notice, and the notice SHALL stay unread for the next `inbox` call and be counted by later hints
 
 #### Scenario: Queue outcome unknown on signal, output overflow or server close
@@ -163,7 +163,7 @@ The Codex plugin SHALL give Codex chats in the Codex desktop app the heyfleet to
 
 #### Scenario: No chat holds the name
 
-- **WHEN** a notice arrives for name `kb` on Codex, no chat holds `kb/home`, the fallback is `main`, and a chat holds `main/home`
+- **WHEN** a notice arrives for name `kq` on Codex, no chat holds `kq/home`, the fallback is `main`, and a chat holds `main/home`
 - **THEN** the chat holding `main/home` SHALL be woken as for its own notice, and no other chat SHALL be told
 
 #### Scenario: Inside Orca
@@ -202,12 +202,12 @@ The Orca plugin SHALL run the mailroom for the `orca` identity inside the Orca a
 
 #### Scenario: Notice to an Orca bot
 
-- **WHEN** a Claude Code agent sends a notice to `owner/mac-mini/orca/kb`
-- **THEN** the Orca bot `kb` SHALL receive it as Orca mail in its Home Chat, wrapped as outside information
+- **WHEN** a Claude Code agent sends a notice to `owner/mac-mini/orca/kq`
+- **THEN** the Orca bot `kq` SHALL receive it as Orca mail in its Home Chat, wrapped as outside information
 
 #### Scenario: Notice to a named Orca chat
 
-- **WHEN** an Orca chat of bot `kb` has taken `kb/review`, and a Claude Code agent sends a notice to `owner/mac-mini/orca/kb/review`
+- **WHEN** an Orca chat of bot `kq` has taken `kq/review`, and a Claude Code agent sends a notice to `owner/mac-mini/orca/kq/review`
 - **THEN** it SHALL be sent as Orca mail to that chat's Orca chat id, not to the Home Chat
 
 #### Scenario: Orca mail refused
@@ -222,17 +222,17 @@ The Orca plugin SHALL run the mailroom for the `orca` identity inside the Orca a
 
 #### Scenario: Orca chat names another bot
 
-- **WHEN** a chat of the Orca bot `kb` calls `whoami` with bot `kc`
+- **WHEN** a chat of the Orca bot `kq` calls `whoami` with bot `kc`
 - **THEN** the call SHALL be refused, and the chat's identity SHALL stay as it was
 
 #### Scenario: Worker of an Orca bot
 
-- **WHEN** a worker of the Orca bot `kb`, running in `kb`'s home folder, calls `whoami` with `kb`
+- **WHEN** a worker of the Orca bot `kq`, running in `kq`'s home folder, calls `whoami` with `kq`
 - **THEN** the call SHALL be refused, and the worker SHALL be able to send only with a reply-to
 
 #### Scenario: Orca bot sends
 
-- **WHEN** the Orca bot `kb` sends "done, see the pull request" to the name `qa` on Claude Code
+- **WHEN** the Orca bot `kq` sends "done, see the pull request" to the name `qa` on Claude Code
 - **THEN** the Claude Code chat holding `qa/home` SHALL read that exact text with `inbox`
 
 ### Requirement: The same tools everywhere
@@ -241,8 +241,8 @@ In Claude Code, Codex, Antigravity and GitHub Copilot the plugin SHALL give four
 
 #### Scenario: Claude Code to Codex
 
-- **WHEN** a Claude Code agent sends "tests pass, see the pull request" to `owner/mac-mini/codex/kb`
-- **THEN** the Codex chat holding `kb/home` SHALL read that exact text with `inbox`
+- **WHEN** a Claude Code agent sends "tests pass, see the pull request" to `owner/mac-mini/codex/kq`
+- **THEN** the Codex chat holding `kq/home` SHALL read that exact text with `inbox`
 
 #### Scenario: Codex adds hook-trust advice when hooks did not run
 

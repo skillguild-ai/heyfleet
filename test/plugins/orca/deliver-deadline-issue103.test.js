@@ -36,7 +36,7 @@ import { deliverMail } from '../../../plugins/orca/lib/deliver.js';
 import { wakeDue } from '../../../plugins/orca/lib/waker.js';
 import { scratch, sleep, waitFor } from '../../core/helpers/procs.js';
 import {
-  KB_ID, OPS_ID, OWN_S, T0,
+  KQ_ID, OPS_ID, OWN_S, T0,
   fakeOrcaBin, terminals, listTree, within,
   makeBotFolder, orcaStore, holdHome, announcedRows, messageState,
 } from './helpers.js';
@@ -46,7 +46,7 @@ const TEXT = 'done, see PR #103';
 const NOW = T0 + 5 * 60_000;
 const OK = (id = 'msg-103') => JSON.stringify({ ok: true, result: { messageId: id } }) + '\n';
 const REFUSED = (code = 'runtime_error') =>
-  JSON.stringify({ ok: false, error: { code, message: 'kb has no chat' } }) + '\n';
+  JSON.stringify({ ok: false, error: { code, message: 'kq has no chat' } }) + '\n';
 
 const pick = (r) =>
   Object.fromEntries(['outcome', 'messageId', 'errorCode'].filter((k) => r?.[k] !== undefined).map((k) => [k, r[k]]));
@@ -84,7 +84,7 @@ function world(t, orcaOptions = {}) {
   // starts writes in the folder that scratch removes.
   const term = terminals(t);
   const s = scratch(t, 'orca-deliver-103-');
-  const botFolder = path.join(s.dir, 'home', '.orca', 'bots', 'kb');
+  const botFolder = path.join(s.dir, 'home', '.orca', 'bots', 'kq');
   fs.mkdirSync(botFolder, { recursive: true });
   const dir = path.join(s.dir, 'mail');
   fs.mkdirSync(dir, { recursive: true });
@@ -104,7 +104,7 @@ test('openTerminal never answers: resolves uncertain by timeoutMs, skips closeTe
   const result = await within(
     deliverMail({
       orcaBin: w.fake.bin,
-      botId: KB_ID,
+      botId: KQ_ID,
       chatId: null,
       text: TEXT,
       path: w.botFolder,
@@ -141,7 +141,7 @@ test('openTerminal rejecting promptly before timeoutMs still resolves failed and
   const result = await within(
     deliverMail({
       orcaBin: w.fake.bin,
-      botId: KB_ID,
+      botId: KQ_ID,
       chatId: null,
       text: TEXT,
       path: w.botFolder,
@@ -177,7 +177,7 @@ test('closeTerminal never answers after delivered: drops wait by deadline, prese
   const result = await within(
     deliverMail({
       orcaBin: w.fake.bin,
-      botId: KB_ID,
+      botId: KQ_ID,
       chatId: null,
       text: TEXT,
       path: w.botFolder,
@@ -218,7 +218,7 @@ test('closeTerminal never answers after refused: drops wait by deadline, preserv
   const result = await within(
     deliverMail({
       orcaBin: w.fake.bin,
-      botId: KB_ID,
+      botId: KQ_ID,
       chatId: OWN_S,
       text: TEXT,
       path: w.botFolder,
@@ -257,7 +257,7 @@ test('closeTerminal never answers after polling timeout: calls closeTerminal, dr
   const result = await within(
     deliverMail({
       orcaBin: w.fake.bin,
-      botId: KB_ID,
+      botId: KQ_ID,
       chatId: null,
       text: TEXT,
       path: w.botFolder,
@@ -286,18 +286,18 @@ test('closeTerminal never answers after polling timeout: calls closeTerminal, dr
 
 // ------------------------------------------------------------ 6. wakeDue integration
 
-test('wakeDue with real deliverMail: stalled openTerminal for kb stays uncertain and unread while ops still delivers and is read', posixOnly, async (t) => {
+test('wakeDue with real deliverMail: stalled openTerminal for kq stays uncertain and unread while ops still delivers and is read', posixOnly, async (t) => {
   const s = scratch(t, 'orca-deliver-103-wake-');
   const unhandled = trackUnhandled(t);
   const home = path.join(s.dir, 'home');
-  const kb = makeBotFolder(home, 'kb', KB_ID);
+  const kq = makeBotFolder(home, 'kq', KQ_ID);
   const ops = makeBotFolder(home, 'ops', OPS_ID);
   const ctx = orcaStore(s, home);
-  holdHome(ctx.store, 'kb');
+  holdHome(ctx.store, 'kq');
   holdHome(ctx.store, 'ops');
 
-  const [kbNotice, opsNotice] = await ctx.seed([
-    { n: 1, toBot: 'kb', wake: true, body: 'notice for kb with stalled open' },
+  const [kqNotice, opsNotice] = await ctx.seed([
+    { n: 1, toBot: 'kq', wake: true, body: 'notice for kq with stalled open' },
     { n: 2, toBot: 'ops', wake: true, body: 'notice for ops that should deliver' },
   ]);
 
@@ -305,9 +305,9 @@ test('wakeDue with real deliverMail: stalled openTerminal for kb stays uncertain
   fs.mkdirSync(mailDir, { recursive: true });
   const fake = fakeOrcaBin(path.join(s.dir, 'fake-orca'), { stdout: OK('orca-ops-1'), code: 0 });
   const term = terminals(t);
-  const kbOpen = deferred();
+  const kqOpen = deferred();
   const logged = [];
-  holdDeadline(t); // for ops's real child; kb's stalled open ends by its real timer
+  holdDeadline(t); // for ops's real child; kq's stalled open ends by its real timer
 
   const deliver = ({ botId, chatId, text, path: botDir }) =>
     deliverMail({
@@ -317,7 +317,7 @@ test('wakeDue with real deliverMail: stalled openTerminal for kb stays uncertain
       text,
       path: botDir,
       dir: mailDir,
-      openTerminal: (opts) => (opts.path === kb.path ? kbOpen.promise : term.openTerminal(opts)),
+      openTerminal: (opts) => (opts.path === kq.path ? kqOpen.promise : term.openTerminal(opts)),
       closeTerminal: term.closeTerminal,
       timeoutMs: 600,
       pollMs: 10,
@@ -326,28 +326,28 @@ test('wakeDue with real deliverMail: stalled openTerminal for kb stays uncertain
   const results = await within(
     wakeDue(ctx.store, {
       lease: ctx.lease,
-      bots: new Map([['kb', kb], ['ops', ops]]),
+      bots: new Map([['kq', kq], ['ops', ops]]),
       deliver,
       now: NOW,
       log: (...args) => logged.push(args),
     }),
     3000,
-    'wakeDue with stalled openTerminal on kb',
+    'wakeDue with stalled openTerminal on kq',
   );
 
   const byBot = [...results].sort((a, b) => a.bot.localeCompare(b.bot));
   assert.deepEqual(byBot, [
-    { bot: 'kb', chat: 'orca-home:kb', messageId: kbNotice.id, outcome: 'uncertain' },
+    { bot: 'kq', chat: 'orca-home:kq', messageId: kqNotice.id, outcome: 'uncertain' },
     { bot: 'ops', chat: 'orca-home:ops', messageId: opsNotice.id, outcome: 'delivered' },
   ]);
 
-  assert.equal(messageState(ctx.store, kbNotice.id), 'unread', 'kb notice remains unread');
+  assert.equal(messageState(ctx.store, kqNotice.id), 'unread', 'kq notice remains unread');
   assert.equal(
-    announcedRows(ctx.store).some((r) => r.message_id === kbNotice.id && r.chat_id === 'orca-home:kb'),
+    announcedRows(ctx.store).some((r) => r.message_id === kqNotice.id && r.chat_id === 'orca-home:kq'),
     true,
-    'kb claim is kept in announced',
+    'kq claim is kept in announced',
   );
-  assert.equal(logged.length, 1, 'one log line for kb uncertain delivery');
+  assert.equal(logged.length, 1, 'one log line for kq uncertain delivery');
 
   assert.equal(messageState(ctx.store, opsNotice.id), 'read', 'ops notice is marked read');
   assert.equal(fake.ran(), true, 'ops notice actually invoked orca');
@@ -357,7 +357,7 @@ test('wakeDue with real deliverMail: stalled openTerminal for kb stays uncertain
   assert.deepEqual(term.closed, [term.opened[0].terminalId], 'ops terminal was closed');
   assert.deepEqual(listTree(mailDir), [], 'no temp files left in mailDir');
 
-  kbOpen.reject(new Error('late kb openTerminal failure'));
+  kqOpen.reject(new Error('late kq openTerminal failure'));
   await sleep(20);
   assert.deepEqual(unhandled, [], 'a late openTerminal rejection causes no unhandled rejection');
 });
@@ -374,7 +374,7 @@ test('late openTerminal resolving with a terminalId after timeoutMs closes that 
   const result = await within(
     deliverMail({
       orcaBin: w.fake.bin,
-      botId: KB_ID,
+      botId: KQ_ID,
       chatId: null,
       text: TEXT,
       path: w.botFolder,
@@ -420,7 +420,7 @@ test('late openTerminal closeTerminal async rejection and sync throw cause no un
       const result = await within(
         deliverMail({
           orcaBin: w.fake.bin,
-          botId: KB_ID,
+          botId: KQ_ID,
           chatId: null,
           text: TEXT,
           path: w.botFolder,
@@ -468,7 +468,7 @@ test('late openTerminal resolving without a non-empty terminalId never calls clo
       const result = await within(
         deliverMail({
           orcaBin: w.fake.bin,
-          botId: KB_ID,
+          botId: KQ_ID,
           chatId: null,
           text: TEXT,
           path: w.botFolder,
@@ -501,7 +501,7 @@ test('openTerminal resolving before timeoutMs still calls closeTerminal once, no
   const result = await within(
     deliverMail({
       orcaBin: w.fake.bin,
-      botId: KB_ID,
+      botId: KQ_ID,
       chatId: null,
       text: TEXT,
       path: w.botFolder,
@@ -559,7 +559,7 @@ test('command still running at timeoutMs and ending later leaves nothing in dir'
   const result = await within(
     deliverMail({
       orcaBin: gatedBin,
-      botId: KB_ID,
+      botId: KQ_ID,
       chatId: null,
       text: TEXT,
       path: w.botFolder,
@@ -606,7 +606,7 @@ test('shell starting after timeoutMs never runs the send and leaves nothing in d
   const result = await within(
     deliverMail({
       orcaBin: w.fake.bin,
-      botId: KB_ID,
+      botId: KQ_ID,
       chatId: null,
       text: TEXT,
       path: w.botFolder,
@@ -651,7 +651,7 @@ test('openTerminal is bounded by timeoutMs itself, not longer (deterministic moc
 
   const p = deliverMail({
     orcaBin: w.fake.bin,
-    botId: KB_ID,
+    botId: KQ_ID,
     chatId: null,
     text: TEXT,
     path: w.botFolder,

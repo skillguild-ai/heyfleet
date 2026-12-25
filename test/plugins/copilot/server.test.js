@@ -50,12 +50,12 @@ const fixedLine = (name, n) =>
 // ============================================================ off
 
 // A set-up home where a server that is on would wake a chat at once: CHAT_1
-// holds kb and has a notice. Its store is closed, so that opening it
+// holds kq and has a notice. Its store is closed, so that opening it
 // again would leave a trace.
 async function dueHome(t) {
   const w = copilotWorld(t, 'issue89-off-');
-  await setIdentity(w.store, CHAT_1, 'kb');
-  await w.seed([{ n: 1, toBot: 'kb', wake: true }]);
+  await setIdentity(w.store, CHAT_1, 'kq');
+  await w.seed([{ n: 1, toBot: 'kq', wake: true }]);
   w.ctx.lease.release();
   w.store.close();
   return w;
@@ -110,7 +110,7 @@ test('off under any ORCA_ variable, in the copilot command line and under a look
     await client.initialize();
     assert.deepEqual((await client.request('tools/list')).result.tools.map((x) => x.name).sort(), TOOL_NAMES);
     await waitFor(() => sent.length > 0, { timeoutMs: 20_000, what: 'the wake that the off cases did not make' });
-    assert.deepEqual(sent, [[CHAT_1, fixedLine('kb', 1)]]);
+    assert.deepEqual(sent, [[CHAT_1, fixedLine('kq', 1)]]);
   });
 });
 
@@ -219,7 +219,7 @@ test('on but not set up (nothing there, or only one of the two files): four tool
 test('two chats: each ticket of the preToolUse hook counts for its own chat, also used in the other order and at the same time; a second pair is refused; each reads only its own notices', T, async (t) => {
   const w = copilotWorld(t);
   await w.seed([
-    { n: 1, toBot: 'kb', body: 'for kb only' },
+    { n: 1, toBot: 'kq', body: 'for kq only' },
     { n: 2, toBot: 'ops', body: 'for ops only' },
   ]);
   w.ctx.lease.release();
@@ -232,30 +232,30 @@ test('two chats: each ticket of the preToolUse hook counts for its own chat, als
     const args = (chat, tool, a) => callArgs(w.b.home, chat, tool, a);
 
     // Both tickets are given out first, then used in the other order.
-    const kb = await args(CHAT_1, 'whoami', { name: 'kb' });
+    const kq = await args(CHAT_1, 'whoami', { name: 'kq' });
     const ops = await args(CHAT_2, 'whoami', { name: 'ops' });
     const opsSaid = await client.text('whoami', ops);
     assert.deepEqual(chatRows(w.store), [[CHAT_2, 'ops/home']], 'the second ticket first: only CHAT_2 is set');
-    const kbSaid = await client.text('whoami', kb);
+    const kqSaid = await client.text('whoami', kq);
     assert.ok(opsSaid.includes(`${w.b.address}/ops/home`), opsSaid);
-    assert.ok(kbSaid.includes(`${w.b.address}/kb/home`), kbSaid);
-    const both = [[CHAT_1, 'kb/home'], [CHAT_2, 'ops/home']].sort();
+    assert.ok(kqSaid.includes(`${w.b.address}/kq/home`), kqSaid);
+    const both = [[CHAT_1, 'kq/home'], [CHAT_2, 'ops/home']].sort();
     assert.deepEqual(chatRows(w.store), both);
 
     // A chat's identity is set once.
     const again = await client.call('whoami', await args(CHAT_1, 'whoami', { name: 'other' }));
     assert.equal(again.isError, true, 'a second pair is refused');
-    assert.ok(again.content[0].text.includes('kb/home'), again.content[0].text);
+    assert.ok(again.content[0].text.includes('kq/home'), again.content[0].text);
     assert.deepEqual(chatRows(w.store), both, 'and changes nothing');
 
     // Two inbox calls sent together, the later ticket first.
-    const kbInbox = await args(CHAT_1, 'inbox');
+    const kqInbox = await args(CHAT_1, 'inbox');
     const opsInbox = await args(CHAT_2, 'inbox');
-    const [opsRead, kbRead] = await Promise.all([client.text('inbox', opsInbox), client.text('inbox', kbInbox)]);
-    assert.ok(kbRead.includes('for kb only') && !kbRead.includes('for ops only'), kbRead);
-    assert.ok(opsRead.includes('for ops only') && !opsRead.includes('for kb only'), opsRead);
+    const [opsRead, kqRead] = await Promise.all([client.text('inbox', opsInbox), client.text('inbox', kqInbox)]);
+    assert.ok(kqRead.includes('for kq only') && !kqRead.includes('for ops only'), kqRead);
+    assert.ok(opsRead.includes('for ops only') && !opsRead.includes('for kq only'), opsRead);
 
-    assert.ok((await from(CHAT_1, 'whoami')).includes('kb/home'));
+    assert.ok((await from(CHAT_1, 'whoami')).includes('kq/home'));
     assert.ok((await from(CHAT_2, 'whoami')).includes('ops/home'));
   });
   assert.deepEqual(calls.slice(0, 3), [['whoami', CHAT_2, 'set'], ['whoami', CHAT_1, 'set'], ['whoami', CHAT_1, 'refused']], 'onCall names the chat of each call');
@@ -263,8 +263,8 @@ test('two chats: each ticket of the preToolUse hook counts for its own chat, als
 
 test('a missing, already used, unknown or expired ticket is a temporary chat: whoami sets nothing, inbox reads and consumes nothing, send needs from and reply_to; the chat still reads its notice afterwards', T, async (t) => {
   const w = copilotWorld(t);
-  await setIdentity(w.store, CHAT_1, 'kb');
-  const [notice] = await w.seed([{ n: 1, toBot: 'kb', body: 'still here' }]);
+  await setIdentity(w.store, CHAT_1, 'kq');
+  const [notice] = await w.seed([{ n: 1, toBot: 'kq', body: 'still here' }]);
   w.ctx.lease.release();
   const chats = [];
   await withServers(async (open) => {
@@ -272,7 +272,7 @@ test('a missing, already used, unknown or expired ticket is a temporary chat: wh
     await client.initialize();
 
     const used = (await callArgs(w.b.home, CHAT_1, 'whoami')).chat_ticket;
-    assert.ok((await client.text('whoami', { chat_ticket: used })).includes('kb/home'), 'set-up: the ticket works once');
+    assert.ok((await client.text('whoami', { chat_ticket: used })).includes('kq/home'), 'set-up: the ticket works once');
     // A ticket counts for one hour.
     const oldTicket = async () => (await callArgs(w.b.home, CHAT_1, 'whoami', {}, { now: Date.now() - 61 * 60 * 1000 })).chat_ticket;
     const cases = [
@@ -285,14 +285,14 @@ test('a missing, already used, unknown or expired ticket is a temporary chat: wh
       chats.length = 0;
       const who = await client.text('whoami', { name: `new-${name}`, ...(await ticket()) });
       assert.match(who, /no identity/i, `${name}: whoami`);
-      assert.deepEqual(chatRows(w.store), [[CHAT_1, 'kb/home']], `${name}: whoami sets nothing`);
+      assert.deepEqual(chatRows(w.store), [[CHAT_1, 'kq/home']], `${name}: whoami sets nothing`);
 
       const read = await client.text('inbox', await ticket());
       assert.match(read, /no name/i, `${name}: inbox`);
       assert.ok(!read.includes(notice.body), `${name}: inbox gives no notice`);
       assert.equal(noticeState(w.store, notice.id), 'unread', `${name}: inbox consumes nothing`);
 
-      const to = `${B_ADDRESS}/kb-b`;
+      const to = `${B_ADDRESS}/kq-b`;
       const outBefore = lastNoticeOut(w.store)?.messageId;
       const refused = await client.call('send', { from: 'temp', to, body: 'no way back', ...(await ticket()) });
       assert.equal(refused.isError, true, `${name}: send without reply_to`);
@@ -373,17 +373,17 @@ test('Claude Code to Copilot over the fake Google: every notice, one for informa
     const { lines, log } = logRecorder();
     const p = await pair(t, open, openWith, { log });
     assert.equal(p.B.server.on, true);
-    assert.ok((await p.B.from(CHAT_1, 'whoami', { name: 'kb' })).includes(`${p.b.address}/kb/home`));
+    assert.ok((await p.B.from(CHAT_1, 'whoami', { name: 'kq' })).includes(`${p.b.address}/kq/home`));
     assert.ok((await p.B.from(CHAT_2, 'whoami', { name: 'ops' })).includes(`${p.b.address}/ops/home`));
     assert.deepEqual(p.sends(), [], 'no wake before a notice');
 
     const body = 'tests pass, see PR #4\nsecond line: é漢😀';
-    const id = await p.notify('kb', body);
-    await waitFor(() => p.sends().length > 0, { timeoutMs: 20_000, what: 'the wake of kb' });
+    const id = await p.notify('kq', body);
+    await waitFor(() => p.sends().length > 0, { timeoutMs: 20_000, what: 'the wake of kq' });
     const info = await p.notify('ops', 'no rush', { fyi: true });
     await waitFor(() => p.sends().length > 1, { timeoutMs: 20_000, what: 'the wake of ops' });
     await p.rounds();
-    assert.deepEqual(p.sends(), [[CHAT_1, fixedLine('kb', 1)], [CHAT_2, fixedLine('ops', 1)]], 'one send each, to the holder of the name, with the fixed line');
+    assert.deepEqual(p.sends(), [[CHAT_1, fixedLine('kq', 1)], [CHAT_2, fixedLine('ops', 1)]], 'one send each, to the holder of the name, with the fixed line');
     assert.equal(noticeState(p.storeB, id), 'unread', 'a wake reads nothing');
     assert.equal(noticeState(p.storeB, info), 'unread');
 
@@ -406,17 +406,17 @@ test('after an inbox call a further notice wakes the chat again at once; without
   await withServers(async (open, openWith) => {
     let skew = 0;
     const p = await pair(t, open, openWith, { clock: () => Date.now() + skew });
-    await p.B.from(CHAT_1, 'whoami', { name: 'kb' });
+    await p.B.from(CHAT_1, 'whoami', { name: 'kq' });
     const wakes = (n, what) => waitFor(() => p.sends().length >= n, { timeoutMs: 20_000, what });
 
-    await p.notify('kb', 'one');
+    await p.notify('kq', 'one');
     await wakes(1, 'the first wake');
     await p.B.from(CHAT_1, 'inbox');
-    await p.notify('kb', 'two');
+    await p.notify('kq', 'two');
     await wakes(2, 'the wake after an inbox call');
 
     // Held now: no inbox call since the second wake.
-    await p.notify('kb', 'three');
+    await p.notify('kq', 'three');
     await p.rounds();
     assert.equal(p.sends().length, 2, 'held: no third wake');
     skew = 10 * 60 * 1000;
@@ -425,30 +425,30 @@ test('after an inbox call a further notice wakes the chat again at once; without
     skew = 15 * 60 * 1000 + 1000;
     await wakes(3, 'the wake once the hold has run out');
     assert.deepEqual(p.sends(), [
-      [CHAT_1, fixedLine('kb', 1)],
-      [CHAT_1, fixedLine('kb', 1)],
-      [CHAT_1, fixedLine('kb', 2)],
+      [CHAT_1, fixedLine('kq', 1)],
+      [CHAT_1, fixedLine('kq', 1)],
+      [CHAT_1, fixedLine('kq', 2)],
     ]);
   });
 });
 
 // ============================================================ inbox and the wake hold
 
-// CHAT_1 (kb) and CHAT_2 (ops), each with one unread notice and an outstanding
+// CHAT_1 (kq) and CHAT_2 (ops), each with one unread notice and an outstanding
 // wake, made by the real wakeDue under the test's own lease, so the server's
 // waker stays out of it. wake() runs one more round.
 async function heldWorld(t) {
   const w = copilotWorld(t, 'issue89-hold-');
   const { wakeDue } = await loadWaker();
-  await setIdentity(w.store, CHAT_1, 'kb');
+  await setIdentity(w.store, CHAT_1, 'kq');
   await setIdentity(w.store, CHAT_2, 'ops');
   const recorder = sendRecorder(true);
   const wake = async () => (await wakeDue(w.store, { lease: w.ctx.lease, send: recorder.send, log: () => {} })).map((x) => x.chat);
-  const [kbNotice] = await w.seed([{ n: 1, toBot: 'kb', wake: true, body: 'BODY-1' }, { n: 2, toBot: 'ops', wake: true }]);
+  const [kqNotice] = await w.seed([{ n: 1, toBot: 'kq', wake: true, body: 'BODY-1' }, { n: 2, toBot: 'ops', wake: true }]);
   assert.deepEqual(await wake(), [CHAT_1, CHAT_2], 'set-up: both woken');
-  const holds = { kb: holdOf(w.store, CHAT_1), ops: holdOf(w.store, CHAT_2) };
-  assert.ok(holds.kb && holds.ops, 'set-up: both held');
-  return { ...w, wake, kbNotice, holds };
+  const holds = { kq: holdOf(w.store, CHAT_1), ops: holdOf(w.store, CHAT_2) };
+  assert.ok(holds.kq && holds.ops, 'set-up: both held');
+  return { ...w, wake, kqNotice, holds };
 }
 
 test('inbox ends the hold that was there at its read, and only its own chat\'s; a hold recorded after the read committed stays and holds the next notice back', T, async (t) => {
@@ -463,7 +463,7 @@ test('inbox ends the hold that was there at its read, and only its own chat\'s; 
       onCall: ({ tool }) => {
         if (tool !== 'inbox' || late) return;
         atOnCall = holdOf(w.store, CHAT_1);
-        late = w.seed([{ n: 3, toBot: 'kb', wake: true }]).then(w.wake);
+        late = w.seed([{ n: 3, toBot: 'kq', wake: true }]).then(w.wake);
       },
     });
     await client.initialize();
@@ -476,7 +476,7 @@ test('inbox ends the hold that was there at its read, and only its own chat\'s; 
     await sleep(100);
     assert.equal(holdOf(w.store, CHAT_1), lateHold, 'the late hold survives that inbox call');
     assert.equal(holdOf(w.store, CHAT_2), w.holds.ops, "the other chat's hold is untouched");
-    await w.seed([{ n: 4, toBot: 'kb', wake: true }]);
+    await w.seed([{ n: 4, toBot: 'kq', wake: true }]);
     assert.deepEqual(await w.wake(), [], 'so a further notice makes no second wake');
     assert.deepEqual(sent, [], 'set-up: the server has no lease, so it sent nothing itself');
   });
@@ -487,7 +487,7 @@ test('inbox ends the hold that was there at its read, and only its own chat\'s; 
 test('the read and the end of the hold are one transaction: when either fails, neither happened', T, async (t) => {
   const w = await heldWorld(t);
   const { db } = w.store;
-  const id = w.kbNotice.id;
+  const id = w.kqNotice.id;
   await withServers(async (open) => {
     const { client, from } = await open({ home: w.b.home, google: w.google });
     await client.initialize();
@@ -498,7 +498,7 @@ test('the read and the end of the hold are one transaction: when either fails, n
     const noClear = await inbox();
     db.exec('DROP TRIGGER no_clear');
     assert.equal(noticeState(w.store, id), 'unread', 'the hold could not be cleared: the notice is not read');
-    assert.equal(holdOf(w.store, CHAT_1), w.holds.kb);
+    assert.equal(holdOf(w.store, CHAT_1), w.holds.kq);
     assert.equal(noClear.isError, true, 'and the call says it failed');
     assert.ok(!noClear.content[0].text.includes('BODY-1'), 'and gives no notice');
 
@@ -508,7 +508,7 @@ test('the read and the end of the hold are one transaction: when either fails, n
     db.exec('DROP TRIGGER no_read');
     assert.equal(noRead.isError, true, 'set-up: the read failed');
     assert.equal(noticeState(w.store, id), 'unread');
-    assert.equal(holdOf(w.store, CHAT_1), w.holds.kb, 'the notice could not be read: the hold stays');
+    assert.equal(holdOf(w.store, CHAT_1), w.holds.kq, 'the notice could not be read: the hold stays');
 
     assert.ok((await from(CHAT_1, 'inbox')).endsWith('BODY-1'), 'with no trigger the read works');
     assert.equal(noticeState(w.store, id), 'read');
@@ -520,9 +520,9 @@ test('the read and the end of the hold are one transaction: when either fails, n
 
 test('a failed send is one line in log, without notice text; the notice stays unread and its chat reads it', T, async (t) => {
   const w = copilotWorld(t);
-  await setIdentity(w.store, CHAT_1, 'kb');
+  await setIdentity(w.store, CHAT_1, 'kq');
   await setIdentity(w.store, CHAT_2, 'ops');
-  const [failed] = await w.seed([{ n: 1, toBot: 'kb', wake: true, body: 'BODY-1' }, { n: 2, toBot: 'ops', wake: true, body: 'BODY-2' }]);
+  const [failed] = await w.seed([{ n: 1, toBot: 'kq', wake: true, body: 'BODY-1' }, { n: 2, toBot: 'ops', wake: true, body: 'BODY-2' }]);
   w.ctx.lease.release();
   const { calls, send } = sendRecorder((chat) => chat !== CHAT_1);
   const { lines, log } = logRecorder();
@@ -531,7 +531,7 @@ test('a failed send is one line in log, without notice text; the notice stays un
     await client.initialize();
     await waitFor(() => calls.length >= 2, { timeoutMs: 20_000, what: 'both sends' });
     await sleep(200); // more rounds: no retry, no second line
-    assert.deepEqual(calls, [[CHAT_1, fixedLine('kb', 1)], [CHAT_2, fixedLine('ops', 1)]]);
+    assert.deepEqual(calls, [[CHAT_1, fixedLine('kq', 1)], [CHAT_2, fixedLine('ops', 1)]]);
     assertOneLine(lines, ['BODY-1', 'BODY-2']);
     assert.equal(noticeState(w.store, failed.id), 'unread');
     assert.equal(holdOf(w.store, CHAT_1), null, 'a failed wake holds nothing');
@@ -541,8 +541,8 @@ test('a failed send is one line in log, without notice text; the notice stays un
 
 test('with no send given, the server uses the app executable it was given: one that is not the app\'s own is a definite failure, logged to stderr by default, and no program is started', T, async (t) => {
   const w = copilotWorld(t);
-  await setIdentity(w.store, CHAT_1, 'kb');
-  const [first] = await w.seed([{ n: 1, toBot: 'kb', wake: true, body: 'BODY-1' }]);
+  await setIdentity(w.store, CHAT_1, 'kq');
+  const [first] = await w.seed([{ n: 1, toBot: 'kq', wake: true, body: 'BODY-1' }]);
   w.ctx.lease.release();
   const written = [];
   const realWrite = process.stderr.write;
@@ -566,16 +566,16 @@ test('with no send given, the server uses the app executable it was given: one t
 
 test('the waker reads the fallback name from config.json at each round: a change while the server is open moves the next wake', T, async (t) => {
   const w = copilotWorld(t);
-  // `a-lead` sorts before `kb`: once kb is woken, a-lead was looked at in the
+  // `a-lead` sorts before `kq`: once kq is woken, a-lead was looked at in the
   // same round, with the old fallback.
   await setIdentity(w.store, CHAT_1, 'a-lead');
-  await setIdentity(w.store, CHAT_2, 'kb');
-  await w.seed([{ n: 1, toBot: 'nobody', wake: true }, { n: 2, toBot: 'kb', wake: true }]);
+  await setIdentity(w.store, CHAT_2, 'kq');
+  await w.seed([{ n: 1, toBot: 'nobody', wake: true }, { n: 2, toBot: 'kq', wake: true }]);
   w.ctx.lease.release();
   await withServers(async (open) => {
     const { sent } = await open({ home: w.b.home, google: w.google });
-    await waitFor(() => sent.length > 0, { timeoutMs: 20_000, what: 'the wake of kb' });
-    assert.deepEqual(sent, [[CHAT_2, fixedLine('kb', 1)]], 'the fallback is main, which no chat holds');
+    await waitFor(() => sent.length > 0, { timeoutMs: 20_000, what: 'the wake of kq' });
+    assert.deepEqual(sent, [[CHAT_2, fixedLine('kq', 1)]], 'the fallback is main, which no chat holds');
     writeConfig(w.b.home, { fallback: 'a-lead' });
     await waitFor(() => sent.length > 1, { timeoutMs: 20_000, what: 'the wake of the new fallback' });
     assert.deepEqual(sent[1], [CHAT_1, fixedLine('a-lead', 1)]);
@@ -585,29 +585,29 @@ test('the waker reads the fallback name from config.json at each round: a change
 test('holdMs sets how long an unanswered wake holds its chat; without it a wake of 10 minutes ago still holds', T, async (t) => {
   const w = copilotWorld(t);
   const { wakeDue } = await loadWaker();
-  await setIdentity(w.store, CHAT_1, 'kb');
+  await setIdentity(w.store, CHAT_1, 'kq');
   await setIdentity(w.store, CHAT_2, 'ops');
-  await w.seed([{ n: 1, toBot: 'kb', wake: true }]);
+  await w.seed([{ n: 1, toBot: 'kq', wake: true }]);
   const earlier = await wakeDue(w.store, { lease: w.ctx.lease, send: async () => true, now: Date.now() - 10 * 60 * 1000, log: () => {} });
-  assert.deepEqual(earlier.map((x) => x.chat), [CHAT_1], 'set-up: kb was woken 10 minutes ago');
-  await w.seed([{ n: 2, toBot: 'kb', wake: true }, { n: 3, toBot: 'ops', wake: true }]);
+  assert.deepEqual(earlier.map((x) => x.chat), [CHAT_1], 'set-up: kq was woken 10 minutes ago');
+  await w.seed([{ n: 2, toBot: 'kq', wake: true }, { n: 3, toBot: 'ops', wake: true }]);
   w.ctx.lease.release();
   await withServers(async (open) => {
     const usual = await open({ home: w.b.home, google: w.google, label: 'the default hold' });
     await waitFor(() => usual.sent.length > 0, { timeoutMs: 20_000, what: 'the wake of ops' });
     await usual.close();
-    assert.deepEqual(usual.sent, [[CHAT_2, fixedLine('ops', 1)]], 'kb, looked at first, is held');
+    assert.deepEqual(usual.sent, [[CHAT_2, fixedLine('ops', 1)]], 'kq, looked at first, is held');
     const short = await open({ home: w.b.home, google: w.google, label: 'a hold of 5 minutes', holdMs: 5 * 60 * 1000 });
-    await waitFor(() => short.sent.length > 0, { timeoutMs: 20_000, what: 'the wake of kb' });
-    assert.deepEqual(short.sent, [[CHAT_1, fixedLine('kb', 2)]]);
+    await waitFor(() => short.sent.length > 0, { timeoutMs: 20_000, what: 'the wake of kq' });
+    assert.deepEqual(short.sent, [[CHAT_1, fixedLine('kq', 2)]]);
   });
 });
 
 test('when the input ends during a round, the lease is released, closed resolves, and no further send is made', T, async (t) => {
   const w = copilotWorld(t);
-  await setIdentity(w.store, CHAT_1, 'kb');
+  await setIdentity(w.store, CHAT_1, 'kq');
   await setIdentity(w.store, CHAT_2, 'ops');
-  await w.seed([{ n: 1, toBot: 'kb', wake: true }, { n: 2, toBot: 'ops', wake: true }]);
+  await w.seed([{ n: 1, toBot: 'kq', wake: true }, { n: 2, toBot: 'ops', wake: true }]);
   w.ctx.lease.release();
   const paused = pausedSend();
   try {
@@ -631,10 +631,10 @@ test('when the input ends during a round, the lease is released, closed resolves
 
 test('a second server on the same home sends nothing while the first holds the lease, and takes over when the first closes', T, async (t) => {
   const w = copilotWorld(t);
-  await setIdentity(w.store, CHAT_1, 'kb');
+  await setIdentity(w.store, CHAT_1, 'kq');
   await setIdentity(w.store, CHAT_2, 'ops');
   await setIdentity(w.store, CHAT_3, 'rev');
-  await w.seed([{ n: 1, toBot: 'kb', wake: true }, { n: 2, toBot: 'ops', wake: true }, { n: 3, toBot: 'rev', wake: true }]);
+  await w.seed([{ n: 1, toBot: 'kq', wake: true }, { n: 2, toBot: 'ops', wake: true }, { n: 3, toBot: 'rev', wake: true }]);
   w.ctx.lease.release();
   const states = { first: [], second: [] };
   const watched = (name) => ({ ...STEADY, onState: (state) => states[name].push(state) });

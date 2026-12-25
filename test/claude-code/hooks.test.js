@@ -45,7 +45,7 @@ function liveness() {
 
 // A set-up home, the test's store, a tool server (for inbox calls), and chat
 // 'chat-1' holding `bot`/home, set with whoami through the hook.
-async function chatWithIdentity(t, { bot = 'kb' } = {}) {
+async function chatWithIdentity(t, { bot = 'kq' } = {}) {
   const ctx = makeHome(t);
   const db = holdStore(ctx);
   const srv = await startServer(ctx, { parentPid: P1, serverPid: S1 });
@@ -69,7 +69,7 @@ test('a wake followed by its own prompt and another prompt without reading gives
     'the waiter to resolve',
   );
   outputs.push(woke.stderr);
-  assert.deepEqual(woke, { code: 2, stderr: `${hintText('kb', 1)}\n` });
+  assert.deepEqual(woke, { code: 2, stderr: `${hintText('kq', 1)}\n` });
   assert.deepEqual(db.announced('chat-1'), [{ message_id: id, chat_id: 'chat-1' }], 'the waiter claimed it for chat-1');
 
   // The wake turn fires UserPromptSubmit too.
@@ -99,7 +99,7 @@ for (const [what, count] of [['one notice', 1], ['two notices', 2]]) {
       5000,
       'the waiter to resolve',
     );
-    assert.deepEqual(woke, { code: 2, stderr: `${hintText('kb', count)}\n` });
+    assert.deepEqual(woke, { code: 2, stderr: `${hintText('kq', count)}\n` });
     assert.deepEqual(db.announced('chat-1').map((r) => r.message_id).sort(), [...ids].sort(), 'claimed for chat-1');
 
     const prompt = () => promptHook({ env, home: ctx.home, input: promptInput('chat-1'), parentPid: P1, isAlive: () => true });
@@ -115,7 +115,7 @@ test('a notice for information that a prompt has hinted already does not wake th
   const { ctx, db, env } = await chatWithIdentity(t);
   const id = await db.put({ wake: false });
   const first = await promptHook({ env, home: ctx.home, input: promptInput('chat-1'), parentPid: P1, isAlive: () => true });
-  assert.equal(first, promptHint('kb', 1), 'the prompt came before any waiter: it hints');
+  assert.equal(first, promptHint('kq', 1), 'the prompt came before any waiter: it hints');
 
   const { value, ms } = await timed(() =>
     within(
@@ -143,7 +143,7 @@ test('a notice the waiter claimed just before the session stops gets no hint, st
     5000,
     'the waiter to resolve',
   );
-  assert.deepEqual(woke, { code: 2, stderr: `${hintText('kb', 1)}\n` });
+  assert.deepEqual(woke, { code: 2, stderr: `${hintText('kq', 1)}\n` });
 
   // The session stops before the wake turn: the chat's process and its tool
   // server end.
@@ -175,7 +175,7 @@ test('a notice still in Google at a prompt is hinted at a later prompt once the 
 
   await db.put({ wake: true }); // the mailroom stores it now
   const after = await promptHook({ env, home: ctx.home, input: promptInput('chat-1'), parentPid: P1, isAlive: live.isAlive });
-  assert.equal(after, promptHint('kb', 1));
+  assert.equal(after, promptHint('kq', 1));
   assertNoBody(after, db.bodies());
 });
 
@@ -188,10 +188,10 @@ test('promptHook: N counts every current unread notice of the bot; a later promp
   await db.put({ wake: false });
   await db.put({ wake: true });
   await db.put({ bot: 'reviewer', wake: true }); // another bot's notice
-  assert.equal(await call(), promptHint('kb', 2));
+  assert.equal(await call(), promptHint('kq', 2));
   assert.equal(await call(), '');
   await db.put({ wake: false });
-  assert.equal(await call(), promptHint('kb', 3), 'one new claim; N is all three unread');
+  assert.equal(await call(), promptHint('kq', 3), 'one new claim; N is all three unread');
   assert.equal(await call(), '');
 });
 
@@ -235,11 +235,11 @@ test('waiter: a notice for information and another one end it once with code 2; 
     5000,
     'the waiter to resolve',
   );
-  assert.deepEqual(woke, { code: 2, stderr: `${hintText('kb', 2)}\n` });
+  assert.deepEqual(woke, { code: 2, stderr: `${hintText('kq', 2)}\n` });
   assert.deepEqual(
     db.announced(),
     [{ message_id: info, chat_id: 'chat-1' }, { message_id: other, chat_id: 'chat-1' }].sort((x, y) => (x.message_id < y.message_id ? -1 : 1)),
-    'both of kb\'s notices are claimed for chat-1, and only those',
+    'both of kq\'s notices are claimed for chat-1, and only those',
   );
   assert.equal(db.stateOf(info), 'unread');
   assert.equal(db.stateOf(other), 'unread');
@@ -257,7 +257,7 @@ test('a wake for a notice for information and another one, then its own prompt a
     5000,
     'the waiter to resolve',
   );
-  assert.deepEqual(woke, { code: 2, stderr: `${hintText('kb', 2)}\n` });
+  assert.deepEqual(woke, { code: 2, stderr: `${hintText('kq', 2)}\n` });
 
   const own = await promptHook({ env, home: ctx.home, input: promptInput('chat-1'), parentPid: P1, isAlive: () => true });
   assert.equal(own, '', 'the wake turn\'s own prompt gives no second hint');
@@ -276,7 +276,7 @@ for (const [what, wake] of [['a notice', true], ['a notice for information', fal
     const running = waiter({ env, home: ctx.home, input: stopInput('chat-1'), parentPid: P1, selfPid: W1, isAlive: () => true, ...FAST, lifetimeMs: 3000 });
     assert.equal((await settlesWithin(running, 200)).settled, false, 'it waits while nothing is stored');
     await db.put({ wake });
-    assert.deepEqual(await within(running, 5000, 'the waiter to resolve'), { code: 2, stderr: `${hintText('kb', 1)}\n` });
+    assert.deepEqual(await within(running, 5000, 'the waiter to resolve'), { code: 2, stderr: `${hintText('kq', 1)}\n` });
   });
 }
 
@@ -294,7 +294,7 @@ test('waiter: one waiter per chat, no pile-up: a second Stop while the first wai
   assert.ok(second.ms < 5000, `at once (${second.ms} ms; its own pollMs is 60000)`);
 
   const id = await db.put({ wake: true });
-  assert.deepEqual(await within(first, 5000, 'the first waiter'), { code: 2, stderr: `${hintText('kb', 1)}\n` }, 'the first one still wakes');
+  assert.deepEqual(await within(first, 5000, 'the first waiter'), { code: 2, stderr: `${hintText('kq', 1)}\n` }, 'the first one still wakes');
   assert.deepEqual(db.announced(), [{ message_id: id, chat_id: 'chat-1' }]);
 });
 
@@ -312,10 +312,10 @@ test('waiter: a recorded waiter that is no longer alive does not block a new one
   c1.abort();
   await within(first, 3000, 'the first waiter to end');
   await db.put({ wake: true });
-  assert.deepEqual(await within(second, 5000, 'the second waiter'), { code: 2, stderr: `${hintText('kb', 1)}\n` });
+  assert.deepEqual(await within(second, 5000, 'the second waiter'), { code: 2, stderr: `${hintText('kq', 1)}\n` });
 });
 
-// chat-1 holds kb/home, so a lifetime end gives the
+// chat-1 holds kq/home, so a lifetime end gives the
 // renewal line.
 test('waiter: whenever it resolves it clears its own record, so the next Stop arms a new one', T, async (t) => {
   const { waiter, RENEW_LINE } = await plugin();
@@ -401,7 +401,7 @@ test('runToolServer: a whoami that names a bot without the hook\'s ticket sets n
   const db = holdStore(ctx);
   const env = envOf(ctx.home, ON_ENV);
   const srv = await startServer(ctx, { parentPid: P1, serverPid: S1 });
-  const text = textOf(await srv.client.call('whoami', { bot: 'kb' }));
+  const text = textOf(await srv.client.call('whoami', { bot: 'kq' }));
   assert.match(text, /no identity/i, text);
   await db.put({ wake: true });
   assert.equal(await identityOf(ctx, 'chat-1'), null);
@@ -421,7 +421,7 @@ test('runToolServer when on but not set up: four tools, each call says to run se
   assert.equal(srv.result.on, true);
   const tools = (await srv.client.request('tools/list')).result.tools;
   assert.deepEqual(tools.map((x) => x.name).sort(), ['friends', 'inbox', 'send', 'whoami']);
-  const result = await srv.client.call('whoami', { bot: 'kb' });
+  const result = await srv.client.call('whoami', { bot: 'kq' });
   assert.deepEqual(result, { content: [{ type: 'text', text: notSetUp('claude-code') }], isError: true });
   assert.equal(await chatIdentity({ env: envOf(bare.home, ON_ENV), home: bare.home, input: promptInput('chat-1') }), null);
   await srv.end();
@@ -430,5 +430,5 @@ test('runToolServer when on but not set up: four tools, each call says to run se
 
 // ============================================================ two chats
 
-// One chat at most holds kb/home. Spec "Two chats of one bot" (kb/home and
-// kb/review, a notice for kb tells only kb/home) is in chat-identity.test.js.
+// One chat at most holds kq/home. Spec "Two chats of one bot" (kq/home and
+// kq/review, a notice for kq tells only kq/home) is in chat-identity.test.js.

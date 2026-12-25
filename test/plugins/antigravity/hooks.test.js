@@ -185,8 +185,8 @@ test('real SessionStart hook command prints {}, exits 0, writes no antigravity-c
 test('preInvocationFor at invocationNum 0 returns exact injectSteps shape with no extra keys and no notice body', async (t) => {
   const { preInvocationFor } = await loadPreInvocation();
   const w = hookWorld(t);
-  w.take('conv-1', 'kb');
-  await w.ctx.seed([{ n: 1, toBot: 'kb', body: 'SECRET-NOTICE-TEXT see PR #99' }]);
+  w.take('conv-1', 'kq');
+  await w.ctx.seed([{ n: 1, toBot: 'kq', body: 'SECRET-NOTICE-TEXT see PR #99' }]);
 
   const out = preInvocationFor({
     input: preInvocationInput({ conversationId: 'conv-1', invocationNum: 0 }),
@@ -195,7 +195,7 @@ test('preInvocationFor at invocationNum 0 returns exact injectSteps shape with n
     now: NOW,
   });
   const parsed = JSON.parse(out);
-  assert.deepEqual(parsed, hintEnvelope('heyfleet: 1 unread for kb'));
+  assert.deepEqual(parsed, hintEnvelope('heyfleet: 1 unread for kq'));
   assert.deepEqual(Object.keys(parsed), ['injectSteps'], 'no extra top-level keys');
   assert.deepEqual(Object.keys(parsed.injectSteps[0]), ['systemMessage'], 'no extra step keys');
   assert.deepEqual(Object.keys(parsed.injectSteps[0].systemMessage), ['systemMessage'], 'no extra systemMessage keys');
@@ -207,8 +207,8 @@ test('preInvocationFor at invocationNum 0 returns exact injectSteps shape with n
 test('two turns without calling inbox give one hint; a new notice later hints with total unread count', async (t) => {
   const { preInvocationFor } = await loadPreInvocation();
   const w = hookWorld(t);
-  w.take('conv-1', 'kb');
-  await w.ctx.seed([{ n: 1, toBot: 'kb', body: 'first notice' }]);
+  w.take('conv-1', 'kq');
+  await w.ctx.seed([{ n: 1, toBot: 'kq', body: 'first notice' }]);
 
   const turn1 = preInvocationFor({
     input: preInvocationInput({ conversationId: 'conv-1', invocationNum: 0 }),
@@ -216,7 +216,7 @@ test('two turns without calling inbox give one hint; a new notice later hints wi
     home: w.home,
     now: NOW,
   });
-  assert.deepEqual(JSON.parse(turn1), hintEnvelope(unreadLine(1, 'kb')));
+  assert.deepEqual(JSON.parse(turn1), hintEnvelope(unreadLine(1, 'kq')));
 
   const turn2 = preInvocationFor({
     input: preInvocationInput({ conversationId: 'conv-1', invocationNum: 0 }),
@@ -227,21 +227,21 @@ test('two turns without calling inbox give one hint; a new notice later hints wi
   assert.equal(turn2, '{}', 'second turn without calling inbox gives no second hint');
 
   // A second notice arrives while the first is still unread: count is all current unread (2).
-  await w.ctx.seed([{ n: 2, toBot: 'kb', body: 'second notice' }], { now: NOW + 1500 });
+  await w.ctx.seed([{ n: 2, toBot: 'kq', body: 'second notice' }], { now: NOW + 1500 });
   const turn3 = preInvocationFor({
     input: preInvocationInput({ conversationId: 'conv-1', invocationNum: 0 }),
     env: {},
     home: w.home,
     now: NOW + 2000,
   });
-  assert.deepEqual(JSON.parse(turn3), hintEnvelope(unreadLine(2, 'kb')));
+  assert.deepEqual(JSON.parse(turn3), hintEnvelope(unreadLine(2, 'kq')));
 });
 
 test('preInvocationFor only claims and hints at invocationNum === 0 (1, 2, 3, missing, null, "0" return {} and claim nothing)', async (t) => {
   const { preInvocationFor } = await loadPreInvocation();
   const w = hookWorld(t);
-  w.take('conv-1', 'kb');
-  await w.ctx.seed([{ n: 1, toBot: 'kb' }]);
+  w.take('conv-1', 'kq');
+  await w.ctx.seed([{ n: 1, toBot: 'kq' }]);
 
   for (const inv of [1, 2, 3, undefined, null, '0', -1]) {
     const out = preInvocationFor({
@@ -261,15 +261,15 @@ test('preInvocationFor only claims and hints at invocationNum === 0 (1, 2, 3, mi
     home: w.home,
     now: NOW,
   });
-  assert.deepEqual(JSON.parse(zero), hintEnvelope(unreadLine(1, 'kb')));
+  assert.deepEqual(JSON.parse(zero), hintEnvelope(unreadLine(1, 'kq')));
   assert.deepEqual(antigravityChatRows(w.ctx.store), [], 'invocationNum === 0 writes no antigravity-chat:* row in state');
 });
 
 test('preInvocationFor: chat with no identity returns {} and claims nothing', async (t) => {
   const { preInvocationFor } = await loadPreInvocation();
   const w = hookWorld(t);
-  w.take('conv-kb', 'kb');
-  await w.ctx.seed([{ n: 1, toBot: 'kb' }, { n: 2, toBot: 'ops' }]);
+  w.take('conv-kq', 'kq');
+  await w.ctx.seed([{ n: 1, toBot: 'kq' }, { n: 2, toBot: 'ops' }]);
 
   assert.equal(
     preInvocationFor({ input: preInvocationInput({ conversationId: 'conv-anon', invocationNum: 0 }), env: {}, home: w.home, now: NOW }),
@@ -285,8 +285,8 @@ test('preInvocationFor: chat with no identity returns {} and claims nothing', as
   });
   assert.deepEqual(JSON.parse(after), hintEnvelope(unreadLine(1, 'ops')));
   assert.deepEqual(
-    JSON.parse(preInvocationFor({ input: preInvocationInput({ conversationId: 'conv-kb', invocationNum: 0 }), env: {}, home: w.home, now: NOW })),
-    hintEnvelope(unreadLine(1, 'kb')),
+    JSON.parse(preInvocationFor({ input: preInvocationInput({ conversationId: 'conv-kq', invocationNum: 0 }), env: {}, home: w.home, now: NOW })),
+    hintEnvelope(unreadLine(1, 'kq')),
   );
 });
 
@@ -296,17 +296,17 @@ test('preInvocationFor routes named chat, home, default fallback main, and live 
   // Named chat vs home
   {
     const w = hookWorld(t);
-    w.take('conv-home', 'kb');
-    w.take('conv-rev', 'kb', 'review');
-    await w.ctx.seed([{ n: 1, toBot: 'kb' }, { n: 2, toBot: 'kb', toChat: 'nobody' }, { n: 3, toBot: 'kb', toChat: 'review' }]);
+    w.take('conv-home', 'kq');
+    w.take('conv-rev', 'kq', 'review');
+    await w.ctx.seed([{ n: 1, toBot: 'kq' }, { n: 2, toBot: 'kq', toChat: 'nobody' }, { n: 3, toBot: 'kq', toChat: 'review' }]);
 
     assert.deepEqual(
       JSON.parse(preInvocationFor({ input: preInvocationInput({ conversationId: 'conv-home' }), env: {}, home: w.home, now: NOW })),
-      hintEnvelope(unreadLine(2, 'kb')),
+      hintEnvelope(unreadLine(2, 'kq')),
     );
     assert.deepEqual(
       JSON.parse(preInvocationFor({ input: preInvocationInput({ conversationId: 'conv-rev' }), env: {}, home: w.home, now: NOW })),
-      hintEnvelope(unreadLine(1, 'kb')),
+      hintEnvelope(unreadLine(1, 'kq')),
     );
   }
 
@@ -420,12 +420,12 @@ test('preInvocationFor hints only current unread, unexpired, from-friend notices
   for (const c of cases) {
     await t.test(c.name, async (st) => {
       const w = hookWorld(st);
-      w.take('conv-kb', 'kb');
+      w.take('conv-kq', 'kq');
       w.take('conv-zz', 'zz');
       const made = await w.ctx.seed([
-        { n: 1, toBot: 'kb', wake: true, expires: T0 + 2 * HOUR },
+        { n: 1, toBot: 'kq', wake: true, expires: T0 + 2 * HOUR },
         { n: 2, toBot: 'zz', from: c.from, wake: false, expires: T0 + HOUR },
-        { n: 3, toBot: 'kb', wake: false, expires: T0 + 2 * HOUR },
+        { n: 3, toBot: 'kq', wake: false, expires: T0 + 2 * HOUR },
       ]);
       c.after?.(w.ctx.store, made);
       assert.equal(
@@ -433,9 +433,9 @@ test('preInvocationFor hints only current unread, unexpired, from-friend notices
         '{}',
       );
       assert.deepEqual(
-        JSON.parse(preInvocationFor({ input: preInvocationInput({ conversationId: 'conv-kb' }), env: {}, home: w.home, now: c.now })),
-        hintEnvelope(unreadLine(2, 'kb')),
-        'contrast: both current notices for kb are hinted',
+        JSON.parse(preInvocationFor({ input: preInvocationInput({ conversationId: 'conv-kq' }), env: {}, home: w.home, now: c.now })),
+        hintEnvelope(unreadLine(2, 'kq')),
+        'contrast: both current notices for kq are hinted',
       );
     });
   }
@@ -444,8 +444,8 @@ test('preInvocationFor hints only current unread, unexpired, from-friend notices
 test('preInvocationFor when off, missing conversationId, or no store returns {}, creates nothing, claims nothing', async (t) => {
   const { preInvocationFor } = await loadPreInvocation();
   const w = hookWorld(t);
-  w.take('conv-1', 'kb');
-  await w.ctx.seed([{ n: 1, toBot: 'kb' }]);
+  w.take('conv-1', 'kq');
+  await w.ctx.seed([{ n: 1, toBot: 'kq' }]);
 
   const offCases = [
     ['ORCA_PANE_KEY', preInvocationInput({ conversationId: 'conv-1' }), { ORCA_PANE_KEY: 'p1' }],
@@ -463,7 +463,7 @@ test('preInvocationFor when off, missing conversationId, or no store returns {},
   // Nothing was claimed by any off call:
   assert.deepEqual(
     JSON.parse(preInvocationFor({ input: preInvocationInput({ conversationId: 'conv-1' }), env: {}, home: w.home, now: NOW })),
-    hintEnvelope(unreadLine(1, 'kb')),
+    hintEnvelope(unreadLine(1, 'kq')),
   );
 
   // Missing store: creates nothing under home.
@@ -479,8 +479,8 @@ test('real PreInvocation hook command hints once on turn 1 (invocationNum 0), {}
   const home = path.join(s.dir, 'home');
   const base = Date.now() - MINUTE;
   const ctx = antigravityStore(s, home, { base });
-  setIdentity(ctx.store, 'conv-1', 'kb');
-  await ctx.seed([{ n: 1, toBot: 'kb', body: 'PRIVATE-BODY' }], { now: base + 1000 });
+  setIdentity(ctx.store, 'conv-1', 'kq');
+  await ctx.seed([{ n: 1, toBot: 'kq', body: 'PRIVATE-BODY' }], { now: base + 1000 });
 
   // Off under Orca and antigravity-cli claims nothing.
   for (const [label, stdin, env] of [
@@ -502,7 +502,7 @@ test('real PreInvocation hook command hints once on turn 1 (invocationNum 0), {}
     stdin: JSON.stringify(preInvocationInput({ conversationId: 'conv-1', invocationNum: 0 })),
   });
   assert.equal(t1.status, 0, t1.stderr);
-  assert.deepEqual(JSON.parse(t1.stdout), hintEnvelope(unreadLine(1, 'kb')));
+  assert.deepEqual(JSON.parse(t1.stdout), hintEnvelope(unreadLine(1, 'kq')));
   assert.ok(!t1.stdout.includes('PRIVATE-BODY'));
   assert.deepEqual(antigravityChatRows(ctx.store), [], 'CLI invocationNum 0 turn 1 writes no antigravity-chat:* row');
 

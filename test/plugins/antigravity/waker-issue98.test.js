@@ -149,7 +149,7 @@ test('agentapiSender passes killSignal: SIGKILL (with shell: false and timeout) 
     runs.push(args);
     return { stdout: '{}', stderr: '' };
   };
-  const msg = 'heyfleet: 1 unread for kb. Check inbox; "quoted" $HOME';
+  const msg = 'heyfleet: 1 unread for kq. Check inbox; "quoted" $HOME';
   const send = agentapiSender({ exe: FAKE_EXE, run, timeoutMs: 2345 });
   assert.equal(await send('conv-99', msg), true);
   assert.equal(runs.length, 1);
@@ -234,11 +234,11 @@ test('agentapiSender resolves unknown near timeoutMs when a real surrogate child
         return pending;
       };
       const started = Date.now();
-      const answer = await agentapiSender({ exe: FAKE_EXE, run, timeoutMs })('conv-1', 'heyfleet: 1 unread for kb');
+      const answer = await agentapiSender({ exe: FAKE_EXE, run, timeoutMs })('conv-1', 'heyfleet: 1 unread for kq');
       const elapsed = Date.now() - started;
       assert.equal(seen.length, 1, 'run once');
       assert.equal(seen[0][0], FAKE_EXE);
-      assert.deepEqual(seen[0][1], ['agentapi', 'send-message', 'conv-1', 'heyfleet: 1 unread for kb']);
+      assert.deepEqual(seen[0][1], ['agentapi', 'send-message', 'conv-1', 'heyfleet: 1 unread for kq']);
       assert.equal(answer, expected, `${what}: expected ${String(expected)}, got ${String(answer)}`);
       assert.ok(elapsed < timeoutMs + 2000, `resolved near timeout (${elapsed} ms), not when the child chose to exit`);
     });
@@ -277,7 +277,7 @@ test('agentapiSender with default run (real executable script in scratch) kills 
     }
   });
 
-  const msg = 'heyfleet: 1 unread for kb';
+  const msg = 'heyfleet: 1 unread for kq';
   const timeoutMs = 500;
   const started = Date.now();
   const answer = await agentapiSender({
@@ -307,8 +307,8 @@ test('wakeDue with agentapiSender and a SIGTERM-trapping child yields unknown, l
   const { wakeDue, agentapiSender, CHANNEL } = await loadWaker();
   const { preInvocationFor } = await loadPreInvocation();
   const w = world(t, 'issue98-sigkill-wakedue-');
-  w.take('conv-1', 'kb');
-  const [made] = await w.ctx.seed([{ n: 1, toBot: 'kb', wake: true, body: 'SECRET-SIGTERM-BODY' }]);
+  w.take('conv-1', 'kq');
+  const [made] = await w.ctx.seed([{ n: 1, toBot: 'kq', wake: true, body: 'SECRET-SIGTERM-BODY' }]);
 
   const children = [];
   t.after(() => {
@@ -334,7 +334,7 @@ test('wakeDue with agentapiSender and a SIGTERM-trapping child yields unknown, l
     log: logged.log,
   });
 
-  assert.deepEqual(res, [{ name: 'kb', chat: 'conv-1', ok: false, unknown: true }]);
+  assert.deepEqual(res, [{ name: 'kq', chat: 'conv-1', ok: false, unknown: true }]);
   assertOneLine(logged.lines, ['SECRET-SIGTERM-BODY']);
   assert.ok(!LEASE_LOST_RE.test(logged.lines[0]), `timeout line must not be a lease-lost message: ${logged.lines[0]}`);
   assert.deepEqual(claimedIds(w.store, 'conv-1'), [made.id], 'announced claim is kept');

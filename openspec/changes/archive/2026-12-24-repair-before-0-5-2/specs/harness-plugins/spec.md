@@ -6,17 +6,17 @@ A Claude Code chat that holds an identity SHALL be woken by the Stop hook's `asy
 
 #### Scenario: Idle for a day
 
-- **WHEN** the chat holding `kb/home` stays idle for 24 hours with its session alive, no notice comes, and the store is not locked for the whole last look
+- **WHEN** the chat holding `kq/home` stays idle for 24 hours with its session alive, no notice comes, and the store is not locked for the whole last look
 - **THEN** it SHALL run one tiny turn before its waiter runs out, and a notice after that SHALL still wake it
 
 #### Scenario: Session stopped by the app
 
-- **WHEN** the app has stopped the session of the chat holding `kb/home` (for example by updating itself while idle), a notice arrives for `kb`, and the owner keeps using the Mac
+- **WHEN** the app has stopped the session of the chat holding `kq/home` (for example by updating itself while idle), a notice arrives for `kq`, and the owner keeps using the Mac
 - **THEN** nothing SHALL open, show or bring forward the Claude app or that chat, the notice SHALL stay unread, and the chat SHALL get the hint at the first prompt at which the notice is stored locally, still eligible, not yet announced in that chat and still routed to it
 
 #### Scenario: Home moved before the renewal
 
-- **WHEN** chat 1's waiter nears its 24 hours, and chat 2 has taken `kb/home` in the meantime
+- **WHEN** chat 1's waiter nears its 24 hours, and chat 2 has taken `kq/home` in the meantime
 - **THEN** chat 1 SHALL get no renewal turn
 
 #### Scenario: The process number of a dead waiter is in use again
@@ -30,12 +30,12 @@ The Orca plugin's worker SHALL, every 5 minutes while Orca runs and heyfleet is 
 
 #### Scenario: Stopped home chat, nobody at the Mac
 
-- **WHEN** the app has stopped the session of the chat holding `kb/home`, its stopped process is recorded, Claude is running and hidden, Chrome is in front, and the Mac has had no keyboard or mouse input for 12 minutes
+- **WHEN** the app has stopped the session of the chat holding `kq/home`, its stopped process is recorded, Claude is running and hidden, Chrome is in front, and the Mac has had no keyboard or mouse input for 12 minutes
 - **THEN** the worker SHALL open that chat's continue link once; the same chat SHALL start its process with no turn and listen again; and about 15 s later Claude SHALL be hidden and Chrome in front again
 
 #### Scenario: A wake-on notice after the reopen
 
-- **WHEN** a notice for `kb` waits unread, still eligible, routed to the chat holding `kb/home` and not yet announced in it, and that chat has been reopened as above
+- **WHEN** a notice for `kq` waits unread, still eligible, routed to the chat holding `kq/home` and not yet announced in it, and that chat has been reopened as above
 - **THEN** its SessionStart waiter SHALL claim it and wake the chat with the hint, as a waiter armed by Stop would
 
 #### Scenario: Notice claimed before the stop
@@ -45,12 +45,12 @@ The Orca plugin's worker SHALL, every 5 minutes while Orca runs and heyfleet is 
 
 #### Scenario: Owner at the Mac
 
-- **WHEN** the chat holding `kb/home` has stopped, and the Mac had keyboard or mouse input 4 minutes ago
+- **WHEN** the chat holding `kq/home` has stopped, and the Mac had keyboard or mouse input 4 minutes ago
 - **THEN** nothing SHALL be opened, shown or brought forward
 
 #### Scenario: Owner comes back just before the reopen
 
-- **WHEN** a pass has chosen the stopped chat holding `kb/home` after 12 idle minutes, and the owner moves the mouse while the pass records its attempt
+- **WHEN** a pass has chosen the stopped chat holding `kq/home` after 12 idle minutes, and the owner moves the mouse while the pass records its attempt
 - **THEN** the pass SHALL NOT open the link, SHALL remove that attempt, and SHALL end the pass
 
 #### Scenario: Owner comes back during the reopen
@@ -60,37 +60,37 @@ The Orca plugin's worker SHALL, every 5 minutes while Orca runs and heyfleet is 
 
 #### Scenario: Claude in front
 
-- **WHEN** the chat holding `kb/home` has stopped, the Mac is idle, and Claude is the front app, showing another chat
+- **WHEN** the chat holding `kq/home` has stopped, the Mac is idle, and Claude is the front app, showing another chat
 - **THEN** nothing SHALL be opened, and Claude SHALL keep showing that chat
 
 #### Scenario: At most once an hour
 
-- **WHEN** the chat holding `kb/home` was reopened 30 minutes ago and has stopped again
+- **WHEN** the chat holding `kq/home` was reopened 30 minutes ago and has stopped again
 - **THEN** it SHALL NOT be reopened before an hour has passed since that reopen
 
 #### Scenario: Turn running
 
-- **WHEN** the chat holding `kb/home` has no live waiter because a turn is running, and its Claude Code process is alive
+- **WHEN** the chat holding `kq/home` has no live waiter because a turn is running, and its Claude Code process is alive
 - **THEN** it SHALL NOT be reopened
 
 #### Scenario: Process not recorded
 
-- **WHEN** the chat holding `kb/home` has no live waiter and no process recorded for it
+- **WHEN** the chat holding `kq/home` has no live waiter and no process recorded for it
 - **THEN** it SHALL NOT be reopened
 
 #### Scenario: Archived or deleted chat
 
-- **WHEN** the owner archived the chat holding `kb/home` in the app, or deleted it, and its session has stopped
+- **WHEN** the owner archived the chat holding `kq/home` in the app, or deleted it, and its session has stopped
 - **THEN** it SHALL never be reopened, also after the Mac has been idle for hours
 
 #### Scenario: A skipped chat does not hold up another
 
-- **WHEN** the stopped chat holding `kb/home` is archived, and the stopped chat holding `qa/home` passes every check
-- **THEN** the pass SHALL skip `kb/home` and reopen `qa/home`, once
+- **WHEN** the stopped chat holding `kq/home` is archived, and the stopped chat holding `qa/home` passes every check
+- **THEN** the pass SHALL skip `kq/home` and reopen `qa/home`, once
 
 #### Scenario: Turn cut short by a quit
 
-- **WHEN** the app's record of the stopped chat holding `kb/home` shows a turn its quit cut short
+- **WHEN** the app's record of the stopped chat holding `kq/home` shows a turn its quit cut short
 - **THEN** it SHALL NOT be reopened
 
 #### Scenario: Ids changed
@@ -100,12 +100,12 @@ The Orca plugin's worker SHALL, every 5 minutes while Orca runs and heyfleet is 
 
 #### Scenario: Claude not running
 
-- **WHEN** the chat holding `kb/home` has stopped, the Mac is idle, and the Claude app is not running
+- **WHEN** the chat holding `kq/home` has stopped, the Mac is idle, and the Claude app is not running
 - **THEN** nothing SHALL be opened, and Claude SHALL NOT be started
 
 #### Scenario: Named chat
 
-- **WHEN** the chat holding `kb/review` has stopped, and the Mac is idle
+- **WHEN** the chat holding `kq/review` has stopped, and the Mac is idle
 - **THEN** it SHALL NOT be reopened
 
 #### Scenario: Zero or multiple account folders
@@ -129,8 +129,8 @@ In Claude Code, Codex, Antigravity and GitHub Copilot the plugin SHALL give four
 
 #### Scenario: Claude Code to Codex
 
-- **WHEN** a Claude Code agent sends "tests pass, see the pull request" to `owner/mac-mini/codex/kb`
-- **THEN** the Codex chat holding `kb/home` SHALL read that exact text with `inbox`
+- **WHEN** a Claude Code agent sends "tests pass, see the pull request" to `owner/mac-mini/codex/kq`
+- **THEN** the Codex chat holding `kq/home` SHALL read that exact text with `inbox`
 
 #### Scenario: Codex adds hook-trust advice when hooks did not run
 
