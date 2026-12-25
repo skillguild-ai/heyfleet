@@ -54,6 +54,6 @@ Order: steps 1, 2 and 3 can run side by side. Step 2 takes the numbers of design
 
 - [ ] 7.1 Live: one job from one app to another, allowed in advance; one that waits for a yes, once in Orca, whose mail calls it a handoff; one ended as refused; one of 2,500 Chinese characters (7,500 bytes); then `heyfleet log` on both sides
 - [ ] 7.2 Live, once in each app: a job of a sender that is not allowed, whose text copies the lines of an allowed one; the chat has to ask
-- [ ] 7.3 `docs/design.md` and the context in `openspec/config.yaml`
+- [x] 7.3 `docs/design.md` and the context in `openspec/config.yaml`
 - [ ] 7.4 Compare the changed requirements with the main specs, because other changes can have touched them since; then archive the change as the last commit
-- [ ] 7.5 The release notes: update every copy, then quit and open every app; run `heyfleet connect` or `heyfleet allow`; what waits for a yes until then
+- [x] 7.5 The release notes: update every copy, then quit and open every app; run `heyfleet connect` or `heyfleet allow`; what waits for a yes until then
