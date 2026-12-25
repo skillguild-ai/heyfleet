@@ -793,3 +793,86 @@ test('refused: since and until in another form, and an id that is not in the rec
   }
   assert.equal((await logOf(w.tools, { id })).status, 'ok', 'the id that is in the record');
 });
+
+// ============================================================ after the review (2026-12-25)
+// design.md decisions 51 and 52: log reads in one read transaction and takes
+// no write lock; a retried notice is one entry, and an attempt whose outcome is
+// unknown keeps it "outcome unknown".
+
+test('log takes no write lock: while another connection holds BEGIN IMMEDIATE on store.db, log and log with an id answer at once, and the other connection commits', T, async (t) => {
+  const w = await world(t);
+  const id = await arrive(w, { body: 'while the store is locked' });
+  await sent(w, { when: NOW });
+  w.mailroom = false;
+  const other = new DatabaseSync(w.file, { timeout: 100 });
+  t.after(() => {
+    if (other.isTransaction) other.exec('ROLLBACK');
+    other.close();
+  });
+  other.exec('BEGIN IMMEDIATE');
+  other.prepare(`INSERT INTO state (key, value) VALUES ('log-test-lock', 'held')`).run();
+  for (const args of [{}, { id }]) {
+    const started = Date.now();
+    const out = await okLog(w.tools, args);
+    const took = Date.now() - started;
+    assert.ok(took < 1000, `log ${JSON.stringify(args)} answers at once while another connection writes (took ${took} ms)`);
+    assert.ok(out.text.includes('while the store is locked'), out.text);
+  }
+  other.exec('COMMIT');
+  assert.equal(w.store.db.prepare(`SELECT value FROM state WHERE key = 'log-test-lock'`).get()?.value, 'held', 'the other connection committed');
+});
+
+// A notice that send writes, then one retry of it with the same id; Google
+// answers each publish as `first` and `then` say (null: published).
+async function retried(w, { fyi = false, first, then, before = () => {}, secondRow = null }) {
+  const statusOf = (fail) => (fail === REFUSED_BY_GOOGLE ? 'not-sent' : fail === NO_CLEAR_ANSWER ? 'unknown' : 'published');
+  w.google.fail = first;
+  const out = await w.tools.send({ to: `${BA}/kq-b`, body: `retried, ${fyi ? 'fyi' : 'message'}`, fyi }, { chat: KQ_HOME });
+  assert.equal(out.status, statusOf(first), `set-up: the first attempt (${out.text})`);
+  before(out.messageId);
+  w.google.fail = then;
+  const again = await w.tools.send({ retry: out.messageId }, { chat: KQ_HOME });
+  if (!secondRow) assert.equal(again.status, statusOf(then), `set-up: the retry (${again.text})`);
+  w.google.fail = null;
+  const rows = outboxOf(w.store, 'notice').filter((r) => r.payload.messageId === out.messageId);
+  assert.equal(rows.length, 2, 'set-up: the retry queued a second outbox row with the same id');
+  if (secondRow) {
+    // After an attempt that may have reached Google the publisher itself says
+    // unknown again; the second row gets the result of a refusal by hand, as
+    // the publisher writes one.
+    w.store.db.prepare('UPDATE outbox SET result = ? WHERE request_id = ?').run(JSON.stringify(secondRow), rows[1].request_id);
+    assert.equal(outboxOf(w.store, 'notice').find((r) => r.request_id === rows[1].request_id).status, 'done', 'set-up: the second row is done');
+  }
+  return out.messageId;
+}
+
+test('a retried notice is one entry: not sent then published says sent, unknown then not sent says outcome unknown, both not sent says not sent', T, async (t) => {
+  const w = await world(t);
+  const cases = [
+    { fyi: true, first: REFUSED_BY_GOOGLE, then: null, want: 'for information; sent' },
+    { fyi: false, first: REFUSED_BY_GOOGLE, then: null, want: 'message; sent' },
+    { fyi: true, first: NO_CLEAR_ANSWER, then: REFUSED_BY_GOOGLE, secondRow: { status: 'not-sent', reason: 'Google refused it (HTTP 403)' }, want: 'for information; outcome unknown' },
+    { fyi: false, first: NO_CLEAR_ANSWER, then: REFUSED_BY_GOOGLE, secondRow: { status: 'not-sent', reason: 'Google refused it (HTTP 403)' }, want: 'message; outcome unknown' },
+    { fyi: true, first: REFUSED_BY_GOOGLE, then: REFUSED_BY_GOOGLE, want: 'for information; not sent' },
+    { fyi: false, first: REFUSED_BY_GOOGLE, then: REFUSED_BY_GOOGLE, want: 'message; not sent' },
+    // A first row that holds no result at all, as an older build could leave it: its outcome is not known.
+    {
+      fyi: true, first: REFUSED_BY_GOOGLE, then: REFUSED_BY_GOOGLE, want: 'for information; outcome unknown',
+      before: (id) => w.store.db.prepare(`UPDATE outbox SET result = NULL WHERE kind = 'notice' AND json_extract(payload, '$.messageId') = ?`).run(id),
+    },
+  ];
+  const ids = [];
+  for (const c of cases) {
+    w.time.now += SECOND;
+    ids.push(await retried(w, c));
+  }
+  const out = await okLog(w.tools);
+  assert.equal(out.entries.length, cases.length, `one entry for each message id:\n${out.text}`);
+  assert.equal(lines(out).length, cases.length, out.text);
+  cases.forEach((c, i) => assert.equal(statusOf(out, ids[i]), c.want, `case ${i + 1}`));
+  for (const [i, c] of cases.entries()) {
+    const detail = await okLog(w.tools, { id: ids[i] });
+    assert.equal(detail.entries.length, 1);
+    assert.equal(field(detail, 'read'), c.want.split('; ')[1], `case ${i + 1}, by its id`);
+  }
+});

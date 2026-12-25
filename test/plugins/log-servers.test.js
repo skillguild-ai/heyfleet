@@ -30,6 +30,11 @@ import { fakeGoogle } from '../core/helpers/google.js';
 import { notSetUp } from '../core/helpers/not-set-up.js';
 import { scratch } from '../core/helpers/procs.js';
 import { APP_LS, TOKENS } from './antigravity/helpers.js';
+import { DatabaseSync } from 'node:sqlite';
+import { issueTicket } from '../../core/chats.js';
+import {
+  KQ_ID, HOME_S, makeBotFolder, psOf, chatsOf, botHome, ownChat, fakeOrca, orcaStore,
+} from './orca/helpers.js';
 
 const T = { timeout: 90_000, skip: SKIP };
 const FAST = { takeoverMs: 600_000, renewMs: 60_000, acquireEveryMs: 30, pollMs: 20, retryMs: 100, minEmptyGapMs: 10 };
@@ -161,5 +166,107 @@ for (const harness of HARNESSES) {
     const badUntil = await client.call('log', { until: '2027-01-15T10:00' });
     assert.equal(badUntil.isError, true);
     assert.ok(textOf(badUntil).startsWith('refused: until must be'), textOf(badUntil));
+  });
+}
+
+// ============================================================ after the review (2026-12-25)
+// design.md decision 52: log shows the record of the app and takes no caller,
+// so no tool server asks who calls it: no chat_ticket is redeemed, and Orca's
+// server runs no orca command and writes no row in chats for it. Decision 51:
+// it reads in one read transaction and takes no write lock.
+
+// Every row of every table, through a read-only connection.
+function dumpFile(file) {
+  const db = new DatabaseSync(file, { readOnly: true });
+  try {
+    const tables = db.prepare(`SELECT name FROM sqlite_master WHERE type = 'table' ORDER BY name`).all();
+    return Object.fromEntries(
+      tables.map(({ name }) => [
+        name,
+        db.prepare(`SELECT * FROM "${name}"`).all().map((row) =>
+          Object.fromEntries(Object.entries(row).map(([k, v]) => [k, v instanceof Uint8Array ? Buffer.from(v).toString('base64') : v])),
+        ),
+      ]),
+    );
+  } finally {
+    db.close();
+  }
+}
+
+test('orca: log from the Home Chat of an Orca bot asks Orca nothing, writes no chats row, changes nothing, and answers at once while another connection holds a write lock', T, async (t) => {
+  const s = scratch(t, 'log-orca-');
+  const home = path.join(s.dir, 'home');
+  const base = Date.now() - 60_000;
+  const ctx = orcaStore(s, home, { base, identity: true });
+  await ctx.seed([{ n: 1, toBot: 'kq', body: 'a notice in the record' }], { now: base + 1000 });
+  ctx.lease.release();
+  const kq = makeBotFolder(home, 'kq', KQ_ID);
+  const kqChats = chatsOf('kq', [{ id: HOME_S, home: true }]);
+  const fake = fakeOrca({ ps: psOf([botHome(kq.path, 'kq', [ownChat(HOME_S)])]), chats: { [KQ_ID]: kqChats, kq: kqChats } });
+  assert.equal(ctx.store.db.prepare('SELECT count(*) AS n FROM chats').get().n, 0, 'set-up: no row in chats');
+
+  const { input, output } = mcpStreams();
+  const client = mcpClient(input, output, { timeoutMs: 15_000 });
+  const server = await startOrcaToolServer({ home, env: { PATH: '/usr/bin:/bin', ORCA_AGENT_SESSION_ID: HOME_S }, orca: fake.orca, input, output, submitTimeoutMs: 300 });
+  t.after(async () => {
+    client.end();
+    await within(server.closed, 10_000, 'the orca tool server to close');
+  });
+  await client.initialize();
+
+  const before = dumpFile(ctx.file);
+  const callsBefore = fake.calls.length;
+  const out = await client.call('log', {});
+  assert.notEqual(out.isError, true, textOf(out));
+  assert.ok(textOf(out).includes('a notice in the record'), textOf(out));
+  assert.deepEqual(fake.calls.slice(callsBefore), [], 'log runs no orca command');
+  assert.deepEqual(dumpFile(ctx.file).chats, [], 'log writes no row in chats');
+  assert.deepEqual(dumpFile(ctx.file), before, 'log changes no table');
+
+  const other = new DatabaseSync(ctx.file, { timeout: 100 });
+  t.after(() => {
+    if (other.isTransaction) other.exec('ROLLBACK');
+    other.close();
+  });
+  other.exec('BEGIN IMMEDIATE');
+  try {
+    const started = Date.now();
+    const locked = await client.call('log', {});
+    const took = Date.now() - started;
+    assert.notEqual(locked.isError, true, textOf(locked));
+    assert.ok(textOf(locked).includes('a notice in the record'), textOf(locked));
+    assert.ok(took < 1000, `log answers at once while another connection holds a write lock (took ${took} ms)`);
+  } finally {
+    other.exec('COMMIT');
+  }
+
+  // The contrast: whoami from the same chat does ask Orca, so the fake works.
+  const who = await client.call('whoami', {});
+  assert.notEqual(who.isError, true, textOf(who));
+  assert.ok(fake.calls.length > callsBefore, 'whoami asks Orca');
+});
+
+for (const harness of ['claude-code', 'antigravity']) {
+  test(`${harness}: log with a valid chat_ticket answers ok and leaves the ticket, which another tool call then redeems`, T, async (t) => {
+    const h = connectHome(t);
+    await h.install(harness);
+    const here = h.me(harness).address;
+    const client = await serve(t, harness, h.home, { pubsub: h.mail.client(`${harness}-server`), tokens: h.tokens });
+    const chat = 'chat-asking-for-the-record';
+    const ticket = h.withStore(harness, (store) => issueTicket(store, { chat }));
+    assert.equal(typeof ticket, 'string', 'set-up: a ticket');
+    const tickets = () => h.dump(harness).tickets.map((r) => r.ticket);
+    assert.deepEqual(tickets(), [ticket], 'set-up: the ticket row is there');
+
+    const out = await client.call('log', { chat_ticket: ticket });
+    assert.notEqual(out.isError, true, textOf(out));
+    assert.equal(textOf(out), 'no messages');
+    assert.deepEqual(tickets(), [ticket], 'log leaves the ticket row in tickets');
+
+    const named = await client.call('whoami', { name: 'kq', chat_ticket: ticket });
+    assert.notEqual(named.isError, true, textOf(named));
+    assert.ok(textOf(named).includes(`${here}/kq`), `the ticket still names the chat: ${textOf(named)}`);
+    assert.deepEqual(tickets(), [], 'whoami redeemed it');
+    assert.ok(h.dump(harness).chats.some((r) => r.chat_id === chat && r.bot === 'kq'), 'the chat of the ticket took the name');
   });
 }
