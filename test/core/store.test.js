@@ -21,6 +21,7 @@ import { DatabaseSync } from 'node:sqlite';
 import { scratch } from './helpers/procs.js';
 import { MAIN_SCHEMA } from './helpers/main-schema.js';
 import { PRE_CHAT_SCHEMA } from './helpers/pre-chat-schema.js';
+import { NEW_COLUMNS } from './helpers/ends.js';
 import { SCHEMA_0_3_0 } from './helpers/schema-0.3.0.js';
 
 const TABLES = ['friends', 'cards', 'pending', 'messages', 'announced', 'attempts', 'outbox', 'lease', 'audit', 'chats', 'tickets', 'sent'];
@@ -614,7 +615,8 @@ test('openStore on a store of 0.3.0 adds the table sent and friends.reports_read
   raw.close();
   const store = openStore(file);
   s.onCleanup(() => store.close());
-  assert.deepEqual(columns(store.db, 'sent').sort(), ['due', 'message_id', 'request_id', 'state', 'tell_bot', 'tell_chat', 'to_id']);
+  // 2026-12-24: both sides keep when it was read, how it started and how it ended.
+  assert.deepEqual(columns(store.db, 'sent').sort(), ['due', 'message_id', 'request_id', 'state', 'tell_bot', 'tell_chat', 'to_id', ...NEW_COLUMNS].sort());
   assert.ok(columns(store.db, 'friends').includes('reports_reading'));
   assert.equal(store.db.prepare('SELECT count(*) AS n FROM sent').get().n, 0, 'notices sent before are not listed');
   const after = allRows(store.db);
@@ -623,6 +625,14 @@ test('openStore on a store of 0.3.0 adds the table sent and friends.reports_read
   delete after.friends[0].reports_reading;
   // 2026-12-22: outbox may get columns of its own; what 0.3.0 wrote stays.
   after.outbox = after.outbox.map((row, i) => Object.fromEntries(Object.keys(before.outbox[i] ?? row).map((key) => [key, row[key]])));
+  after.messages = after.messages.map((row) => {
+    const old = { ...row };
+    for (const name of NEW_COLUMNS) {
+      assert.equal(row[name], null, `${name}: nothing is known of a message from before`);
+      delete old[name];
+    }
+    return old;
+  });
   assert.deepEqual(after, before);
 });
 
