@@ -1,12 +1,12 @@
 #!/bin/sh
 # heyfleet (Antigravity sidecar): run the mailroom on the system Node 26
 # recorded by `heyfleet setup --harness antigravity` (docs/design.md "Each plugin").
-# Off inside an Orca chat, pane or terminal (checked before reading ~/.heyfleet).
-# Keep this list aligned with core/orca-env.js (ORCA_CHAT_VARS): computer-use
-# helper and app-level ORCA_* variables handed to a launched desktop app do not
-# turn the sidecar off.
+# Off under any ORCA_ variable (including unknown, empty and non-shell names)
+# except the computer-use launch variables: ORCA_COMPUTER_*, ORCA_APP_VERSION,
+# ORCA_USER_DATA_PATH and ORCA_WSL_HOSTS_GATE_STATE (checked before reading
+# ~/.heyfleet). Keep this rule aligned with core/orca-env.js.
 
-if [ -n "${ORCA_AGENT_SESSION_ID+x}${ORCA_AGENT_SESSION_SPAWN_TOKEN+x}${ORCA_PANE_KEY+x}${ORCA_AGENT_PANE+x}${ORCA_TERMINAL_HANDLE+x}${ORCA_STRUCTURED_SESSION+x}" ]; then
+if /usr/bin/env | /usr/bin/grep -E '^ORCA_[^=]*=' | /usr/bin/grep -qvE '^(ORCA_COMPUTER_[^=]*|ORCA_APP_VERSION|ORCA_USER_DATA_PATH|ORCA_WSL_HOSTS_GATE_STATE)='; then
   exit 0
 fi
 

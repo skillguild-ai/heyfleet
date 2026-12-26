@@ -136,7 +136,7 @@ What Heyfleet stores and sends, and who can read it, is in [Privacy](https://git
 
 Every entry point (tool server and every hook) checks the off-switch first before opening `~/.heyfleet/copilot/store.db` or writing anything:
 
-- **Off under Orca:** off when an Orca chat, pane or terminal variable is set (`ORCA_AGENT_SESSION_ID`, `ORCA_AGENT_SESSION_SPAWN_TOKEN`, `ORCA_PANE_KEY`, `ORCA_AGENT_PANE`, `ORCA_TERMINAL_HANDLE`, `ORCA_STRUCTURED_SESSION`, including an empty value). An app started through Orca's computer use carries only computer-use and app-level `ORCA_` variables and stays on.
+- **Off under Orca:** off whenever any `ORCA_` environment variable is set (including unknown or empty ones), except Orca's computer-use launch variables (`ORCA_COMPUTER_*`, `ORCA_APP_VERSION`, `ORCA_USER_DATA_PATH`, `ORCA_WSL_HOSTS_GATE_STATE`). An app started from the Dock or by Orca's computer use stays on; one started from a shell inside an Orca chat stays off.
 - **Desktop app only:** walks up at most 6 parent processes to the nearest `copilot-runtime` or `copilot` and runs only when it is `copilot-runtime` whose parent executable is exactly `/Applications/GitHub Copilot.app/Contents/MacOS/github` (off in the `copilot` command line).
 - **Hooks second check:** if `~/.copilot/session-state/<sessionId>/workspace.yaml` is readable and names a `client_name` other than `github/autopilot`, hooks stay off.
 - When off, the tool server serves MCP with `tools: []` and every hook prints `{}`.

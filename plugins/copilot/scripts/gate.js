@@ -2,10 +2,12 @@
 // Off-switch). It is on only in the GitHub
 // Copilot desktop app:
 //
-// 1. Off when an Orca chat, pane or terminal variable is set, even an empty
-//    one (core/orca-env.js: an Orca chat that runs Copilot underneath; Orca's
-//    own plugin serves it). Computer-use helper and app-level ORCA_* names
-//    inherited by an app started through Orca computer use do not turn it off.
+// 1. Off when any ORCA_ variable is set (including unknown or empty ones)
+//    other than the computer-use launch variables (core/orca-env.js:
+//    ORCA_COMPUTER_*, ORCA_APP_VERSION, ORCA_USER_DATA_PATH,
+//    ORCA_WSL_HOSTS_GATE_STATE). Keeps the plugin off in Orca's Copilot chats
+//    and in an app started from an Orca shell, while an app started through
+//    Orca's computer use stays on.
 // 2. Process ancestry: walk up at most 6 processes to the nearest one named
 //    `copilot-runtime` or `copilot`. On only when it is `copilot-runtime` and
 //    its parent's executable is exactly the app's own `github`. The `copilot`

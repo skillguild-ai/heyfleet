@@ -2,17 +2,15 @@
 // Antigravity). On only in Google's Antigravity desktop
 // app:
 //
-// - Everywhere: off when an Orca chat, pane or terminal variable is set
-//   (core/orca-env.js: ORCA_AGENT_SESSION_ID, ORCA_AGENT_SESSION_SPAWN_TOKEN,
-//   ORCA_PANE_KEY, ORCA_AGENT_PANE, ORCA_TERMINAL_HANDLE,
-//   ORCA_STRUCTURED_SESSION). Computer-use helper and app-level ORCA_* names
-//   inherited by an app started through Orca computer use do not turn it off.
+// - Everywhere: off when any ORCA_ variable is set (including unknown or empty
+//   ones) other than the computer-use launch variables (core/orca-env.js:
+//   ORCA_COMPUTER_*, ORCA_APP_VERSION, ORCA_USER_DATA_PATH,
+//   ORCA_WSL_HOSTS_GATE_STATE).
 // - Hooks: on only when transcriptPath lies under an `antigravity` directory
 //   segment and not `antigravity-cli` or `antigravity-ide`.
 // - Tool server: its environment carries no app marker, so it is on only when
 //   its parent executable is Antigravity.app's language_server.
-// - Sidecar: runs only in the app, and off under an Orca chat/pane/terminal
-//   variable.
+// - Sidecar: runs only in the app, and off under any non-launch ORCA_ variable.
 //
 // Every entry point checks this first, before opening the store or writing.
 
