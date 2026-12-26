@@ -26,7 +26,7 @@ import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import path from 'node:path';
 import { startToolServer, TOOL_DEFINITIONS } from '../../core/tool-server.js';
-import { setChat, writeClaudeChat } from '../../core/chats.js';
+import { setChat, writeClaudeChat, issueTicket } from '../../core/chats.js';
 import { openStore } from '../../core/store.js';
 import { mcpStreams, mcpClient } from '../core/helpers/mcp-client.js';
 import { connectHome } from '../core/helpers/connect-home.js';
@@ -35,7 +35,7 @@ import { certs, MINUTE, HOUR, DAY } from '../core/helpers/messages.js';
 import { fakeGoogle } from '../core/helpers/google.js';
 import { notSetUp } from '../core/helpers/not-set-up.js';
 import { scratch } from '../core/helpers/procs.js';
-import { CHOICE_TOOL_NAMES } from '../core/helpers/choice-page.js';
+import { CHOICE_TOOL_NAMES, JOB_CHOICE_TOLD, JOB_CHOICE } from '../core/helpers/choice-page.js';
 import { TOKENS } from './antigravity/helpers.js';
 import { jobHome, waitingJobs, jobRow, reportsOf, within } from './choice-home.js';
 
@@ -132,19 +132,22 @@ const byPair = (a, b) => `${a.bot}/${a.name}`.localeCompare(`${b.bot}/${b.name}`
 
 // ============================================================ core/panel.js
 
-// After the first round of live checks (2026-12-26), the press is on in Codex
-// and stays off in Claude Code.
+// After the first round of live checks (2026-12-26), the press is on in Codex.
+// In Claude Code it stays off: its live check (2026-12-26) found the mailbox
+// rows of the mod's pane drawn as plain text, and a press did nothing.
 test('core/panel.js: PANEL_MOD_HARNESSES is Claude Code; PANEL_HARNESSES stays Codex, Copilot and Antigravity; the press is off in Claude Code and on in Codex', async () => {
   const panel = await loadPanel();
   assert.deepEqual([...panel.PANEL_MOD_HARNESSES], ['claude-code']);
   assert.deepEqual([...panel.PANEL_HARNESSES].sort(), ['antigravity', 'codex', 'copilot']);
-  assert.equal(panel.PANEL_PRESS_ON['claude-code'], false, 'off until the live checks');
+  assert.equal(panel.PANEL_PRESS_ON['claude-code'], false, 'stays off after the live check found the rows drawn as plain text (2026-12-26)');
   assert.equal(panel.PANEL_PRESS_ON.codex, true, 'on after the first round of live checks (2026-12-26)');
 });
 
 // ============================================================ what is listed and served
 
-test('claude-code: lists panel_state and panel_change after the five tools, as core/panel.js defines them, and no open_panel; serves no page, also before setup', T, async (t) => {
+// With the choice on by default since its live check (2026-12-26), the three
+// tools of the choice come between the five tools and the panel's two.
+test('claude-code: lists the three tools of the choice and then panel_state and panel_change after the five tools, as core/panel.js defines them, and no open_panel; serves no page, also before setup', T, async (t) => {
   const { PANEL_TOOL_DEFINITIONS } = await loadPanel();
   const s = scratch(t, 'cc-panel-bare-');
   const bare = path.join(s.dir, 'home');
@@ -159,7 +162,8 @@ test('claude-code: lists panel_state and panel_change after the five tools, as c
     const tools = (await client.request('tools/list')).result.tools;
     const names = tools.map((x) => x.name);
     assert.deepEqual(names.slice(0, FIVE.length), FIVE, `${where}: the five tools first`);
-    assert.deepEqual(names.slice(FIVE.length), MOD_PANEL_TOOLS, `${where}: then panel_state and panel_change, and nothing else`);
+    assert.deepEqual([...names.slice(FIVE.length, FIVE.length + CHOICE_TOOL_NAMES.length)].sort(), [...CHOICE_TOOL_NAMES].sort(), `${where}: then the three tools of the choice (on by default since 2026-12-26)`);
+    assert.deepEqual(names.slice(FIVE.length + CHOICE_TOOL_NAMES.length), MOD_PANEL_TOOLS, `${where}: then panel_state and panel_change, and nothing else`);
     assert.ok(!names.includes('open_panel'), `${where}: no open_panel`);
     for (const name of MOD_PANEL_TOOLS) {
       const def = PANEL_TOOL_DEFINITIONS.find((d) => d.name === name);
@@ -328,4 +332,44 @@ test('claude-code: with choice true, show_choice (for the agent, with no page), 
   assert.deepEqual([again.structuredContent.state, again.structuredContent.start], ['started', 'press'], 'a later press changes nothing');
   assert.equal(jobRow(h, HARNESS, id).ended, null);
   assert.equal(reportsOf(h, HARNESS).length, 1);
+});
+
+// The live check in Claude Code's desktop app (2026-12-26) saw the mod draw the
+// choice and its Start start the job, so the plugin offers the choice there by
+// default: no override is given here.
+test('claude-code: with no choice given (on by default since its live check), show_choice (for the agent, with no page), choice_state and choice_press (for the app) are listed; no page is served; inbox tells the agent to call show_choice for a waiting job', T, async (t) => {
+  const h = await jobHome(t, HARNESS, 'codex');
+  const here = h.me(HARNESS).address;
+  const there = h.me('codex').address;
+  h.tick();
+  const sent = await h.tools('codex').send({ from: 'alpha', reply_to: `${there}/alpha`, to: `${here}/main`, body: 'please run the tests', job: true });
+  assert.equal(sent.status, 'published', sent.text);
+  const delivered = await h.deliver(HARNESS);
+  assert.ok(delivered.some((r) => r.kind === 'notice' && r.result === 'stored'), JSON.stringify(delivered));
+  const id = sent.messageId;
+
+  const { client, init } = await serve(t, h.home, { pubsub: h.mail.client('cc-choice-default'), tokens: h.tokens });
+  const tools = (await client.request('tools/list')).result.tools;
+  const byName = Object.fromEntries(tools.map((x) => [x.name, x]));
+  for (const name of CHOICE_TOOL_NAMES) assert.ok(byName[name], `${name} is listed by default (claude-code choice is on)`);
+  for (const name of [...FIVE, ...MOD_PANEL_TOOLS]) assert.ok(byName[name], `${name} stays`);
+  assert.ok(!byName.open_panel, 'no open_panel');
+  assert.equal(byName.show_choice._meta?.ui, undefined, 'show_choice: no ui in its _meta, so no page and no resourceUri');
+  assert.equal(byName.show_choice._meta?.ui?.resourceUri, undefined, 'show_choice: no resourceUri');
+  assert.deepEqual(byName.choice_state._meta?.ui?.visibility, ['app'], 'choice_state is for the app alone');
+  assert.deepEqual(byName.choice_press._meta?.ui?.visibility, ['app'], 'choice_press is for the app alone');
+  assert.equal(init.result.capabilities.resources, undefined, 'initialize names no resources');
+  for (const method of ['resources/list', 'resources/read']) {
+    const reply = await client.request(method, method === 'resources/read' ? { uri: 'ui://heyfleet/choice.html' } : {});
+    assert.equal(reply.error?.code, -32601, `${method} is an unknown method: ${JSON.stringify(reply)}`);
+  }
+
+  const chat = 'chat-cc-default';
+  const ticket = () => h.withStore(HARNESS, (store) => issueTicket(store, { chat }));
+  const named = await client.call('whoami', { name: 'main', chat_ticket: ticket() });
+  assert.notEqual(named.isError, true, textOf(named));
+  const first = textOf(await client.call('inbox', { id, chat_ticket: ticket() }));
+  assert.equal(first.split('\n')[1], JOB_CHOICE_TOLD, `first read names show_choice (claude-code choice is on): ${first}`);
+  const again = textOf(await client.call('inbox', { id, chat_ticket: ticket() }));
+  assert.equal(again.split('\n')[1], JOB_CHOICE, `read again names show_choice: ${again}`);
 });

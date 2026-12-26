@@ -57,14 +57,15 @@ const MOD = ['claude-code'];
 const MOD_PANEL_TOOLS = ['panel_change', 'panel_state'];
 
 // The apps whose choice switch is on by default after the first round of live
-// checks (Codex, Copilot, Orca) and the second (Antigravity, where the choice
-// was drawn and its Start started the job), both 2026-12-26; Claude Code stays
-// off by default, as nothing was drawn there.
-const CHOICE_ON_DEFAULT = ['codex', 'copilot', 'orca', 'antigravity'];
+// checks (Codex, Copilot, Orca), the second (Antigravity, where the choice was
+// drawn and its Start started the job) and a later round in Claude Code's
+// desktop app (its mod drew the choice and its Start started the job), all
+// 2026-12-26: every app.
+const CHOICE_ON_DEFAULT = ['codex', 'copilot', 'orca', 'antigravity', 'claude-code'];
 
 // ============================================================ the switch is off
 
-test('CHOICE_SWITCH is on for orca, codex, copilot and antigravity and off for claude-code', () => {
+test('CHOICE_SWITCH is on for orca, codex, copilot, antigravity and claude-code', () => {
   for (const harness of HARNESSES) {
     assert.equal(CHOICE_SWITCH[harness], CHOICE_ON_DEFAULT.includes(harness), harness);
   }
@@ -265,9 +266,9 @@ test('codex: with choice true, Do not and Always through the server do what a pr
 // ============================================================ inbox wording by default and override
 
 // After the first round of live checks (2026-12-26), codex and copilot tell the
-// agent to call show_choice by default (choice omitted), and antigravity after
-// the second round (2026-12-26), while claude-code keeps asking in words; an
-// explicit boolean still overrides both.
+// agent to call show_choice by default (choice omitted), antigravity after the
+// second round, and claude-code after its own live check saw the mod draw the
+// choice (all 2026-12-26); an explicit boolean still overrides the default.
 for (const harness of ['codex', 'copilot', 'claude-code', 'antigravity']) {
   const other = OTHER[harness];
   const defaultOn = CHOICE_ON_DEFAULT.includes(harness);
