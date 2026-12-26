@@ -216,7 +216,8 @@ test('Claude Code entry points stay ON under computer-use env: tool server lists
   try {
     assert.equal(srv.result.on, true, 'runToolServer on is true');
     const tools = (await srv.client.request('tools/list')).result.tools.map((x) => x.name).sort();
-    assert.deepEqual(tools, CLAUDE_TOOL_NAMES, 'all 5 Claude Code tools listed');
+    // The five tools and the panel's two page-only tools for the plugin's mod (step 9, 2026-12-25).
+    assert.deepEqual(tools, [...CLAUDE_TOOL_NAMES, 'panel_change', 'panel_state'].sort(), 'all 5 Claude Code tools and the 2 page-only panel tools listed');
 
     // chatHook issues a ticket under computer-use env, and whoami works with it.
     const hookOut = await chatHook({ env, home: ctx.home, input: claudeHelpers.preToolInput('chat-1', 'whoami', { bot: 'kq' }) });
