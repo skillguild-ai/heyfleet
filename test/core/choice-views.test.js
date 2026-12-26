@@ -33,20 +33,22 @@ test('CHOICE_URI and PAGE_MIME are the resource of design.md decision 18', () =>
 
 // After the first round of live checks (2026-12-26), the choice is on for
 // Orca, Codex and GitHub Copilot, and stays off for Claude Code and Antigravity.
-test('CHOICE_SWITCH: one switch for each of the five plugins, on for orca, codex and copilot, off for claude-code and antigravity, and frozen', () => {
-  assert.deepEqual({ ...views.CHOICE_SWITCH }, { 'claude-code': false, codex: true, copilot: true, orca: true, antigravity: false });
+// On for Codex, GitHub Copilot and Orca after the first round of live checks,
+// and for Antigravity after the second (2026-12-26); Claude Code stays off.
+test('CHOICE_SWITCH: one switch for each of the five plugins, on for orca, codex, copilot and antigravity, off for claude-code, and frozen', () => {
+  assert.deepEqual({ ...views.CHOICE_SWITCH }, { 'claude-code': false, codex: true, copilot: true, orca: true, antigravity: true });
   assert.deepEqual(Object.keys(views.CHOICE_SWITCH).sort(), [...HARNESSES].sort());
   assert.ok(Object.isFrozen(views.CHOICE_SWITCH), 'frozen');
 });
 
 test('choiceOn: defaults to CHOICE_SWITCH when override is omitted, and respects explicit boolean overrides', () => {
-  for (const harness of ['orca', 'codex', 'copilot']) {
+  for (const harness of ['orca', 'codex', 'copilot', 'antigravity']) {
     assert.equal(views.choiceOn(harness), true, `${harness}: on by default`);
     assert.equal(views.choiceOn(harness, undefined), true, `${harness}: undefined uses default`);
     assert.equal(views.choiceOn(harness, false), false, `${harness}: false overrides default`);
     assert.equal(views.choiceOn(harness, true), true, `${harness}: true stays on`);
   }
-  for (const harness of ['claude-code', 'antigravity']) {
+  for (const harness of ['claude-code']) {
     assert.equal(views.choiceOn(harness), false, `${harness}: off by default`);
     assert.equal(views.choiceOn(harness, undefined), false, `${harness}: undefined uses default`);
     assert.equal(views.choiceOn(harness, true), true, `${harness}: true overrides default`);

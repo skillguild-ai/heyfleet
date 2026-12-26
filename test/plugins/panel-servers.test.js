@@ -22,7 +22,10 @@
 // the entry points of Codex and Antigravity; data only from panel_state and
 // panel_change, marked visibility app), 26 (the line beside the switch), 40,
 // 43 and 44 (the press in Codex by its opener, off until the live checks;
-// none in Copilot and Antigravity).
+// none in Copilot and Antigravity). After the second round of live checks
+// (2026-12-26) the press is on by default in Orca and Copilot too, and the
+// choice in Antigravity; a Copilot tool server with no means to open a chat
+// still gives no row a press.
 // The homes are real setups with fake gcloud and Pub/Sub
 // (test/core/helpers/connect-home.js). core/panel.js is loaded in each test
 // that needs it, so that a missing module fails each test by name.
@@ -65,8 +68,8 @@ const PANEL_TOOLS = ['open_panel', 'panel_state', 'panel_change'];
 const MOD_APPS = ['claude-code'];
 const MOD_PANEL_TOOLS = ['panel_state', 'panel_change'];
 // The apps whose choice switch is on by default after the first round of live
-// checks (2026-12-26).
-const CHOICE_ON_DEFAULT = ['codex', 'copilot', 'orca'];
+// checks (Codex, Copilot, Orca) and the second (Antigravity), both 2026-12-26.
+const CHOICE_ON_DEFAULT = ['codex', 'copilot', 'orca', 'antigravity'];
 const CHOICE_TOOLS = ['show_choice', 'choice_state', 'choice_press'];
 const CHOICE_URI = 'ui://heyfleet/choice.html';
 const FIVE = TOOL_DEFINITIONS.map((d) => d.name);
@@ -157,14 +160,16 @@ const hold = (h, harness, chat, bot, name, now) =>
 
 // ============================================================ core/panel.js
 
-test('core/panel.js: the uri, the type, the harnesses, the switch on in Codex and off elsewhere, a fixed page and three definitions', async () => {
+test('core/panel.js: the uri, the type, the harnesses, the switch on in Codex, Copilot and Orca and off elsewhere, a fixed page and three definitions', async () => {
   const panel = await loadPanel();
   assert.equal(panel.PANEL_URI, URI);
   assert.equal(panel.PANEL_MIME, MIME);
   assert.deepEqual([...panel.PANEL_HARNESSES].sort(), [...PANEL_APPS].sort());
-  // Switched on for Codex after the first round of live checks (2026-12-26).
+  // Switched on for Codex after the first round of live checks, and for
+  // Copilot and Orca after the second (2026-12-26).
   assert.equal(panel.PANEL_PRESS_ON.codex, true, 'the press of Codex is on after the live checks');
-  for (const app of ['copilot', 'antigravity', 'claude-code', 'orca']) assert.notEqual(panel.PANEL_PRESS_ON[app], true, `${app}: no press`);
+  for (const app of ['copilot', 'orca']) assert.equal(panel.PANEL_PRESS_ON[app], true, `${app}: the press is on after the second round of live checks`);
+  for (const app of ['antigravity', 'claude-code']) assert.notEqual(panel.PANEL_PRESS_ON[app], true, `${app}: no press`);
   assert.equal(typeof panel.PANEL_HTML, 'string');
   assert.ok(panel.PANEL_HTML.length > 0);
   assert.deepEqual(panel.PANEL_TOOL_DEFINITIONS.map((d) => d.name), PANEL_TOOLS);
@@ -278,7 +283,8 @@ for (const harness of PANEL_APPS) {
 
     const listed = await client.request('resources/list');
     if (CHOICE_ON_DEFAULT.includes(harness)) {
-      // Choice is on by default for Codex and GitHub Copilot (2026-12-26), so
+      // Choice is on by default for Codex and GitHub Copilot, and for
+      // Antigravity after the second round of live checks (2026-12-26), so
       // resources/list carries the choice page first, then the panel page.
       const resources = listed.result?.resources ?? [];
       assert.deepEqual(

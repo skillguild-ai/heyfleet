@@ -12,8 +12,10 @@
 // hand-over-jobs-with-trust-per-friend, decisions 40, 43 and 44 and "Live
 // checks, first round (2026-12-26)" (Copilot's candidate link
 // `ghapp://sessions/<id>`, opened with /usr/bin/open, behind the switch
-// PANEL_PRESS_ON.copilot, which stays off; the chat is looked up when the
-// press arrives).
+// PANEL_PRESS_ON.copilot; the chat is looked up when the press arrives). The
+// switch is on by default after the second round of live checks (2026-12-26),
+// which saw the link open the chat that holds the name; panelPress false still
+// turns it off.
 //
 // No real program is started and no real ghapp:// link is opened: `run` and
 // `openChat` are stand-ins, and server-helpers.js, loaded first, replaces every
@@ -193,11 +195,11 @@ async function press(client, mailbox) {
 }
 const kqRow = (st) => st.mailboxes.find((r) => r.bot === 'kq' && r.name === 'home');
 
-test('copilot server: with the switch omitted (off) and a stand-in openChat, no row has a press and a press on a held row opens nothing', T, async (t) => {
+test('copilot server: with panelPress false overriding the switch and a stand-in openChat, no row has a press and a press on a held row opens nothing', T, async (t) => {
   const w = await pressHome(t, 'copilot-press-off-');
   const stand = openRecorder();
   await withServers(async (open) => {
-    const { client } = await open({ home: w.b.home, google: w.google, openChat: stand.openChat });
+    const { client } = await open({ home: w.b.home, google: w.google, openChat: stand.openChat, panelPress: false });
     await client.initialize();
     const st = await state(client);
     assert.equal(kqRow(st)?.chat, CHAT_1, 'set-up: the row shows chat 1');
@@ -209,17 +211,51 @@ test('copilot server: with the switch omitted (off) and a stand-in openChat, no 
   });
 });
 
-test('copilot server: with the switch omitted and no openChat given (the default opener), a press opens nothing and starts no program', T, async (t) => {
+// After the second round of live checks (2026-12-26), the press is on by
+// default in GitHub Copilot.
+test('copilot server: with the switch omitted (on by default) and a stand-in openChat, the held row has a press and a press on it opens the chat that holds it', T, async (t) => {
+  const w = await pressHome(t, 'copilot-press-default-stand-');
+  const stand = openRecorder();
+  await withServers(async (open) => {
+    const { client } = await open({ home: w.b.home, google: w.google, openChat: stand.openChat });
+    await client.initialize();
+    const st = await state(client);
+    assert.equal(kqRow(st)?.chat, CHAT_1, 'set-up: the row shows chat 1');
+    assert.equal(kqRow(st)?.press, true, 'kq/home, held by chat 1, has a press');
+    for (const r of st.mailboxes.filter((x) => x.chat === null)) assert.equal(r.press, false, `${r.bot}/${r.name}: held by no chat, no press`);
+    const pressed = await press(client, 'kq/home');
+    assert.equal(pressed.result.status, 'opened', pressed.result.text);
+    assert.equal(pressed.result.text, `Opened chat ${CHAT_1}.`);
+    assert.deepEqual(stand.calls, [CHAT_1], 'chat 1, once');
+    for (const mailbox of ['qa/review', 'main/home']) {
+      const none = await press(client, mailbox);
+      assert.equal(none.result.status, 'not-opened', `${mailbox}: ${none.result.text}`);
+      assert.match(none.result.text, NOT_OPENED, mailbox);
+    }
+    assert.deepEqual(stand.calls, [CHAT_1], 'a row that no chat holds calls nothing');
+  });
+});
+
+test('copilot server: with the switch omitted (on by default) and no openChat given, the default opener is copilotOpenChat: the held row has a press, and a press tries /usr/bin/open (refused here)', T, async (t) => {
   const w = await pressHome(t, 'copilot-press-default-');
   await withServers(async (open) => {
     const { client } = await open({ home: w.b.home, google: w.google });
     await client.initialize();
     const st = await state(client);
-    for (const r of st.mailboxes) assert.equal(r.press, false, `${r.bot}/${r.name}: no press`);
+    assert.equal(kqRow(st)?.press, true, 'the switch is on and an opener is there, so the held row has a press');
     const pressed = await press(client, 'kq/home');
+    // The spawn guard refuses the program, so the opener gives false.
     assert.equal(pressed.result.status, 'not-opened', pressed.result.text);
     assert.match(pressed.result.text, NOT_OPENED);
-    // withServers checks at the close that no program was started.
+    // Every launch attempt since the server started, as the spawn guard of
+    // server-helpers.js records it: on a Mac exactly one, the opener's
+    // execFile of /usr/bin/open for this press, and nothing else.
+    const tried = spawnAttempts.splice(0);
+    if (process.platform === 'darwin') {
+      assert.deepEqual(tried, [['execFile', '/usr/bin/open']], `the default opener tried /usr/bin/open once and nothing else: ${JSON.stringify(tried)}`);
+    } else {
+      assert.deepEqual(tried, [], 'off a Mac the default opener runs nothing');
+    }
   });
 });
 
@@ -316,7 +352,30 @@ test('core startCopilotServer: passes panelPress and openChat to the tool server
   });
 });
 
-test('core startCopilotServer: panelPress omitted is the switch, off: a stand-in openChat is not called', T, async (t) => {
+test('core startCopilotServer: panelPress omitted is the switch, on since the second round of live checks (2026-12-26): a stand-in openChat is called for the held row', T, async (t) => {
+  const w = await pressHome(t, 'copilot-press-core-default-');
+  const stand = openRecorder();
+  const { startCopilotServer } = await loadCoreServer();
+  await withServers(async (_open, openWith) => {
+    const recorder = sendRecorder(true);
+    const { client } = await openWith(
+      ({ input, output }) =>
+        startCopilotServer({
+          home: w.b.home, input, output, pubsub: w.google.client('core-default'), tokens: TOKENS, certs,
+          send: recorder.send, ready: async () => true, wakeEveryMs: 20, log: () => {}, mailroom: STEADY,
+          openChat: stand.openChat,
+        }),
+      'core copilot server, switch by default',
+    );
+    await client.initialize();
+    assert.equal(kqRow(await state(client))?.press, true);
+    const pressed = await press(client, 'kq/home');
+    assert.equal(pressed.result.status, 'opened', pressed.result.text);
+    assert.deepEqual(stand.calls, [CHAT_1]);
+  });
+});
+
+test('core startCopilotServer: panelPress false overrides the switch: a stand-in openChat is not called', T, async (t) => {
   const w = await pressHome(t, 'copilot-press-core-off-');
   const stand = openRecorder();
   const { startCopilotServer } = await loadCoreServer();
@@ -327,7 +386,7 @@ test('core startCopilotServer: panelPress omitted is the switch, off: a stand-in
         startCopilotServer({
           home: w.b.home, input, output, pubsub: w.google.client('core-off'), tokens: TOKENS, certs,
           send: recorder.send, ready: async () => true, wakeEveryMs: 20, log: () => {}, mailroom: STEADY,
-          openChat: stand.openChat,
+          panelPress: false, openChat: stand.openChat,
         }),
       'core copilot server, switch off',
     );

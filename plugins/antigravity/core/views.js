@@ -22,13 +22,15 @@ export const PAGE_MIME = 'text/html;profile=mcp-app';
 // The switch of each plugin. Claude Code draws its choice with the plugin's mod
 // (decisions 18 and 70). Switched on for Codex, GitHub Copilot and Orca after
 // the first round of live checks saw the choice drawn and pressed there
-// (2026-12-26); Claude Code and Antigravity stay off until checked.
+// (2026-12-26), and for Antigravity after the second round saw it drawn,
+// inside a folded tool step, and its Start press start the job (2026-12-26).
+// Claude Code stays off: its mod drew nothing in either round.
 export const CHOICE_SWITCH = Object.freeze({
   'claude-code': false,
   codex: true,
   copilot: true,
   orca: true,
-  antigravity: false,
+  antigravity: true,
 });
 
 // Whether the plugin of `harness` offers the choice; `override` (a boolean)

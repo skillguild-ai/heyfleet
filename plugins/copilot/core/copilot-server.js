@@ -42,8 +42,8 @@ export async function startCopilotServer({
   // Overrides the switch of the choice (core/views.js), for tests and test builds.
   choice,
   // The press on a held mailbox row of the panel: the switch (core/panel.js),
-  // off until a live round has seen it open the right chat, and the app's
-  // link ghapp://sessions/<chat id> (copilot-app.js; 2026-12-26).
+  // on since the second round of live checks saw it open the right chat, and
+  // the app's link ghapp://sessions/<chat id> (copilot-app.js; 2026-12-26).
   panelPress = PANEL_PRESS_ON[HARNESS] ?? false,
   openChat = copilotOpenChat(),
 } = {}) {
