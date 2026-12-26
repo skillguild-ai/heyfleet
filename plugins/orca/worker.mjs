@@ -38,6 +38,10 @@
 // child was started on, the child is stopped and started again. It asks nothing
 // of the worker, and shares no timer or state with the other two. Its standard
 // error goes to the log by the same rule.
+//
+// The panel: Heyfleet's panel in Orca's right sidebar (src/panel.tsx) asks
+// this worker with `state` and `change`; each request runs bin/panel.js on the
+// Node of node-path (panelHandlers below).
 
 import fs from 'node:fs';
 import os from 'node:os';
@@ -410,10 +414,72 @@ export function startWorker({
   };
 }
 
+// The panel in Orca's right sidebar (src/panel.tsx) asks this worker for what
+// it shows (`state`) and for each change (`change`). This worker imports no core
+// file, so each request runs bin/panel.js on the Node 26 of node-path, one child
+// per request: the request goes on its standard input, the answer comes back as
+// one JSON line on its standard output. Without node-path, Heyfleet is not set
+// up for Orca. A child that takes longer than timeoutMs is killed.
+export function panelHandlers({
+  home = os.homedir(),
+  panelScript = path.join(HERE, 'bin', 'panel.js'),
+  spawn = spawnChild,
+  timeoutMs = 60_000,
+} = {}) {
+  const ask = (request) =>
+    new Promise((resolve) => {
+      const node = readNodePath(home);
+      if (!node) {
+        resolve({ setup: false });
+        return;
+      }
+      let proc;
+      try {
+        proc = spawn(node, [panelScript], { stdio: ['pipe', 'pipe', 'ignore'], cwd: path.dirname(panelScript), env: { ...process.env, HOME: home } });
+      } catch (error) {
+        resolve({ error: `Heyfleet's panel did not start: ${error?.message ?? error}` });
+        return;
+      }
+      let out = '';
+      let done = false;
+      const finish = (answer) => {
+        if (done) return;
+        done = true;
+        clearTimeout(timer);
+        resolve(answer);
+      };
+      const timer = setTimeout(() => {
+        proc.kill('SIGKILL');
+        finish({ error: "Heyfleet's panel took too long to answer" });
+      }, timeoutMs);
+      proc.on('error', (error) => finish({ error: `Heyfleet's panel did not start: ${error?.message ?? error}` }));
+      proc.stdout.setEncoding('utf8');
+      proc.stdout.on('data', (chunk) => {
+        out += chunk;
+      });
+      proc.once('close', () => {
+        try {
+          finish(JSON.parse(out.trim().split('\n').at(-1)));
+        } catch {
+          finish({ error: "Heyfleet's panel gave no answer" });
+        }
+      });
+      proc.stdin.on('error', () => {});
+      proc.stdin.end(JSON.stringify(request));
+    });
+  return {
+    state: () => ask({ op: 'state' }),
+    change: (input) => ask({ op: 'change', input: input ?? null }),
+  };
+}
+
 let running = null;
 
 export default function activate(orca) {
   running = startWorker({ host: orca.host, log: (line) => orca.log?.(line) });
+  const panel = panelHandlers();
+  orca.panels?.handle('state', () => panel.state());
+  orca.panels?.handle('change', (input) => panel.change(input));
 }
 
 export function deactivate() {
