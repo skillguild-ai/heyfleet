@@ -1,11 +1,12 @@
 schema: spec-driven
 
 context: |
-  Product: heyfleet. Short notices and short messages between one person's AI agents,
-  on one machine and across machines. Real work still goes through GitHub issues; this
-  layer only says "done, see the issue" and the like.
+  Product: heyfleet. Short notices, short messages and whole jobs between one person's
+  AI agents, on one machine and across machines. A notice says "done, see the issue" and
+  the like; a job is a notice sent with `job` set to true, which hands work over in one
+  message and is ended with `ends`.
   Three rules: safe (nobody else can read the messages), simple (as few parts as
-  possible), notices only.
+  possible), notices and jobs only.
   Harnesses: Claude Code, Codex, Orca, Antigravity and GitHub Copilot. Desktop apps only;
   off in the command line and in Orca's chats of the other harnesses.
   Road: Google Cloud Pub/Sub only, also between two chats on the same machine.
@@ -20,6 +21,6 @@ rules:
     - Give the source and date of every outside fact; mark what was tested here and what was only read.
     - Name what was dropped and why.
   tasks:
-    - One change folder for one GitHub issue, small enough for one developer and one review.
+    - One change folder for one change. A small change has one GitHub issue; a large one has one issue for each step of its task list, each small enough for one developer and one review. Only the last pull request of the change archives its folder.
     - Tests come first and come from another author than the code.
     - A test that needs Google uses the project in HEYFLEET_LIVE_PROJECT (with HEYFLEET_LIVE_ROBOT) with throwaway topics and deletes them.
