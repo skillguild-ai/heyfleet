@@ -31,6 +31,7 @@ import { redeemTicket, readFallback } from './chats.js';
 import { startMailroom } from './mailroom.js';
 import { topicsReader, readConfigFile, CONFIG_CHANGED, CONFIG_CHANGE_KEY, CONFIG_UNREADABLE } from './pubsub.js';
 import { serveMcp } from './mcp.js';
+import { PANEL_HARNESSES, PANEL_TOOL_DEFINITIONS, PANEL_RESOURCE, PANEL_HTML, PANEL_PRESS_ON } from './panel.js';
 
 export { STORE_FILE };
 const CHATS_LOG = 'chats.log';
@@ -138,11 +139,12 @@ export const TOOL_DEFINITIONS = [
     description:
       'List friends, add one with the whole friend code your user gives you, remove one, or confirm a friend\'s ' +
       'new keys with their new friend code. jobs sets whether the jobs of a friend ask your user first each time or ' +
-      'start at once. connect makes the apps set up on this computer friends. Change something only when your user asks.',
+      'start at once. connect makes the apps set up on this computer friends. mailboxes lists the mailboxes of this app ' +
+      'on this computer, each with the chat that holds it, by its id, and since when. Change something only when your user asks.',
     inputSchema: {
       type: 'object',
       properties: {
-        action: { type: 'string', enum: ['list', 'add', 'remove', 'confirm', 'jobs', 'connect'], description: 'default list' },
+        action: { type: 'string', enum: ['list', 'add', 'remove', 'confirm', 'jobs', 'connect', 'mailboxes'], description: 'default list' },
         code: { type: 'string', description: 'the whole 52-character friend code, for add, remove and confirm' },
         address: { type: 'string', description: 'for jobs: the friend, person/machine/app, as the list shows it' },
         start: { type: 'string', enum: ['ask', 'at-once'], description: 'for jobs: ask (ask your user each time) or at-once' },
@@ -180,7 +182,20 @@ export function notSetUpText(harness) {
 // redeemed and no caller looked up for them, because both write to the store
 // (and Orca's lookup starts commands), and `log` changes nothing (spec
 // message-delivery "Both sides keep a record"; 2026-12-25).
-export const NO_CALLER = new Set(['log']);
+// The panel's tools show and change what belongs to the app, never to a chat
+// (2026-12-25).
+export const NO_CALLER = new Set(['log', 'open_panel', 'panel_state', 'panel_change']);
+
+// The tools and the pages of a harness: the panel only where the app draws
+// it as a page of the plugin (spec chat-views "Where each app shows the choice
+// and the panel").
+export function toolDefinitionsFor(harness) {
+  return PANEL_HARNESSES.includes(harness) ? [...TOOL_DEFINITIONS, ...PANEL_TOOL_DEFINITIONS] : TOOL_DEFINITIONS;
+}
+
+export function resourcesFor(harness) {
+  return PANEL_HARNESSES.includes(harness) ? [{ ...PANEL_RESOURCE, text: PANEL_HTML }] : [];
+}
 
 // failed: a friends connect in which a pair failed, as `heyfleet connect` exits 1 (2026-12-25).
 export const ERROR_STATUSES = new Set(['not-sent', 'refused', 'failed']);
@@ -254,6 +269,10 @@ export async function startToolServer({
   onInboxRead,
   onInputEnd,
   submitTimeoutMs,
+  // The press on a held mailbox row of the panel: the switch, off until the
+  // live checks, and the app's means to open a chat (core/panel.js).
+  panelPress = PANEL_PRESS_ON[harness] ?? false,
+  openChat = null,
 } = {}) {
   const dir = heyfleetDir(harness, { home });
   const ready = readSetup(dir);
@@ -333,11 +352,13 @@ export async function startToolServer({
       kick: () => mailroom.kick(),
       checkConfig: readTopics,
       home,
+      panelPress,
+      openChat,
     });
   }
 
   const notSetUp = notSetUpText(harness);
-  const definitions = TOOL_DEFINITIONS.map((definition) => ({
+  const definitions = toolDefinitionsFor(harness).map((definition) => ({
     ...definition,
     call: async (input) => {
       if (!tools) return { text: notSetUp, isError: true };
@@ -351,7 +372,7 @@ export async function startToolServer({
       } catch {
         // a failing callback changes nothing for the call
       }
-      return { text: result.text, isError: ERROR_STATUSES.has(result.status) };
+      return { text: result.text, isError: ERROR_STATUSES.has(result.status), structuredContent: result.structuredContent };
     },
   }));
   let mailroomStopping = null;
@@ -361,6 +382,7 @@ export async function startToolServer({
     output,
     server: { name: 'heyfleet', version: packageVersion() },
     tools: definitions,
+    resources: resourcesFor(harness),
     onInputEnd: () => {
       try {
         extraStopping = onInputEnd?.();

@@ -1,4 +1,4 @@
-// Tests of the four tools, core/tools.js.
+// Tests of the five tools, core/tools.js.
 // Each tool is
 //   called as tool(args, { chat }), chat = the calling chat id the harness
 //   gave, or null; fields in args never stand for the calling chat.
@@ -1283,7 +1283,7 @@ test('friends with another action is refused', T, async (t) => {
   for (const action of ['rotate', 'LIST', '', 3]) {
     const out = await ctx.tools.friends({ action, code: codeOf(C) });
     assert.equal(out.status, 'refused');
-    assert.equal(out.text, 'action must be list, add, remove, confirm, jobs or connect');
+    assert.equal(out.text, 'action must be list, add, remove, confirm, jobs, connect or mailboxes');
   }
 });
 

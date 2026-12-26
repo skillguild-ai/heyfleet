@@ -28,12 +28,12 @@ import { heyfleetDir, identityReader } from '../core/identity.js';
 import { openStore } from '../core/store.js';
 import { createTools } from '../core/tools.js';
 import { topicsReader } from '../core/pubsub.js';
-import { TOOL_DEFINITIONS, ERROR_STATUSES, NO_CALLER, STORE_FILE, notSetUpText, packageVersion, readSetup, chatsLog, chatsLogReader } from '../core/tool-server.js';
+import { TOOL_DEFINITIONS, resourcesFor, ERROR_STATUSES, NO_CALLER, STORE_FILE, notSetUpText, packageVersion, readSetup, chatsLog, chatsLogReader } from '../core/tool-server.js';
 import { serveMcp } from '../core/mcp.js';
 import { startProblem } from '../core/problems.js';
 import { HOME, readFallback } from '../core/chats.js';
 import { resolveCaller } from '../lib/caller.js';
-import { ensureHome, homeKey } from '../lib/bots.js';
+import { ensureHome, homeKey, isHomeKey, orcaBots } from '../lib/bots.js';
 import { findOrca, orcaRunner } from '../lib/orca-cli.js';
 
 const HARNESS = 'orca';
@@ -58,8 +58,51 @@ const WHOAMI_IN_ORCA = {
 
 const refused = (text) => ({ status: 'refused', text: `refused: ${text}` });
 
+// The mailboxes of Orca (design.md of the change, decision 43): the home of
+// each Orca bot is held under its key orca-home:<bot>, which is never shown;
+// the row shows the bot's real Home Chat, by the id that
+// `orca bot chats --bot <id> --all` marks home, with no time. When Orca cannot
+// say, the row names the Home Chat of the bot without an id. No title.
+export function orcaMailboxes({ run, home }) {
+  return async (rows) => {
+    if (!rows.some((row) => isHomeKey(row.chat))) return rows;
+    let bots = new Map();
+    try {
+      const ps = await run(['worktree', 'ps']);
+      if (ps?.ok === true) bots = orcaBots({ ps, home });
+    } catch {
+      // the rows say the Home Chat without an id
+    }
+    const homes = new Map();
+    const homeChatOf = async (bot) => {
+      if (homes.has(bot)) return homes.get(bot);
+      let id = null;
+      const known = bots.get(bot);
+      if (known) {
+        try {
+          const answer = await run(['bot', 'chats', '--bot', known.id, '--all']);
+          const chats = answer?.ok === true && Array.isArray(answer.result?.chats) ? answer.result.chats : [];
+          const found = chats.filter((chat) => chat?.home === true && typeof chat.id === 'string' && chat.id !== '');
+          id = found.length === 1 ? found[0].id : null;
+        } catch {
+          id = null;
+        }
+      }
+      homes.set(bot, id);
+      return id;
+    };
+    const out = [];
+    for (const row of rows) {
+      if (!isHomeKey(row.chat)) out.push(row);
+      else out.push({ ...row, chat: await homeChatOf(row.bot), since: null, homeChat: true });
+    }
+    return out;
+  };
+}
+
 export async function startOrcaToolServer({ home = os.homedir(), env = process.env, orca, input, output, submitTimeoutMs = 10000 } = {}) {
   const dir = heyfleetDir(HARNESS, { home });
+  const run = orca ?? orcaRunner({ bin: findOrca({ env, home }), env });
   const ready = readSetup(dir);
   let store = null;
   let tools = null;
@@ -84,9 +127,9 @@ export async function startOrcaToolServer({ home = os.homedir(), env = process.e
       submitTimeoutMs,
       checkConfig: readTopics,
       home,
+      describeMailboxes: orcaMailboxes({ run, home }),
     });
   }
-  const run = orca ?? orcaRunner({ bin: findOrca({ env, home }), env });
 
   async function whoami(args, caller) {
     if (caller.kind === 'worker') return tools.whoami(args, { worker: true });
@@ -148,7 +191,7 @@ export async function startOrcaToolServer({ home = os.homedir(), env = process.e
       return { text: result.text, isError: error };
     },
   }));
-  const served = serveMcp({ input, output, server: { name: 'heyfleet', version: packageVersion() }, tools: definitions });
+  const served = serveMcp({ input, output, server: { name: 'heyfleet', version: packageVersion() }, tools: definitions, resources: resourcesFor(HARNESS) });
   const closed = served.closed.then(() => store?.close());
   return { closed };
 }

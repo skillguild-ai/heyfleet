@@ -22,7 +22,7 @@ import path from 'node:path';
 import { setTimeout as delay } from 'node:timers/promises';
 import { toolServerOn, parentExecutable as executableOf } from './gate.js';
 import { HARNESS, antigravityDir, fallbackOf } from './config.js';
-import { TOOL_DEFINITIONS, ERROR_STATUSES, NO_CALLER, STORE_FILE, notSetUpText, packageVersion, readSetupConfig, chatsLog, chatsLogReader } from '../core/tool-server.js';
+import { toolDefinitionsFor, resourcesFor, ERROR_STATUSES, NO_CALLER, STORE_FILE, notSetUpText, packageVersion, readSetupConfig, chatsLog, chatsLogReader } from '../core/tool-server.js';
 import { identityReader } from '../core/identity.js';
 import { openStore } from '../core/store.js';
 import { Lease, DEFAULT_TAKEOVER_MS, DEFAULT_RENEW_MS } from '../core/lease.js';
@@ -190,7 +190,7 @@ export async function startAntigravityToolServer({
   }
 
   const notSetUp = notSetUpText(HARNESS);
-  const definitions = TOOL_DEFINITIONS.map((definition) => ({
+  const definitions = toolDefinitionsFor(HARNESS).map((definition) => ({
     ...definition,
     call: async (rawInput) => {
       if (!tools) return { text: notSetUp, isError: true };
@@ -213,7 +213,7 @@ export async function startAntigravityToolServer({
       } catch {
         // a failing callback changes nothing for the call
       }
-      return { text: result.text, isError: ERROR_STATUSES.has(result.status) };
+      return { text: result.text, isError: ERROR_STATUSES.has(result.status), structuredContent: result.structuredContent };
     },
   }));
 
@@ -226,6 +226,7 @@ export async function startAntigravityToolServer({
     output,
     server: { name: 'heyfleet', version },
     tools: definitions,
+    resources: resourcesFor(HARNESS),
     onInputEnd: releaseAll,
   });
   const closed = served.closed.then(async () => {

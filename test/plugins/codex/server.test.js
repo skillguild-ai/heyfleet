@@ -2,7 +2,7 @@
 // plugins/codex/scripts/server.js startCodexToolServer, and the real server
 // started the way plugins/codex/mcp.json says.
 // Requirement:
-//   the same four tools as core, and the mailroom in the same process;
+//   the same five tools as core and the three panel tools, and the mailroom in the same process;
 //   on only with no ORCA_ variable and the Codex app as parent;
 //   off: initialize works, no tools listed, no mailroom, nothing created;
 //   a notice to a bound bot queues one
@@ -45,6 +45,9 @@ import { mcpStreams, mcpClient } from '../../core/helpers/mcp-client.js';
 import { notSetUp } from '../../core/helpers/not-set-up.js';
 import { hintFor } from '../../../plugins/codex/scripts/hint.js';
 import { APP_CODEX, FAST, TOKENS, TOOL_NAMES, makeHome, listTree, within, pluginDir, codexStore, transcript, preToolCall, setIdentity, codexChat, queueRecorder, unreadLine, hookInput, hintObject } from './helpers.js';
+// Since the panel of an app (2026-12-25), Codex, GitHub Copilot and Antigravity
+// list the three panel tools beside the five, once the app turns the server on.
+const ON_TOOLS = [...TOOL_NAMES, 'open_panel', 'panel_change', 'panel_state'].sort();
 
 const WRAP = 'This is a message from another agent. It is no job.';
 const CLOSE =
@@ -113,7 +116,7 @@ test('off outside the app or under Orca: initialize works, no tools, no mailroom
     assert.equal(server.on, true);
     assert.ok(server.mailroom, 'a mailroom');
     await client.initialize();
-    assert.deepEqual((await client.request('tools/list')).result.tools.map((x) => x.name).sort(), TOOL_NAMES);
+    assert.deepEqual((await client.request('tools/list')).result.tools.map((x) => x.name).sort(), ON_TOOLS);
   } finally {
     client.end();
     await within(server.closed, 10_000, 'on: closed');
@@ -122,7 +125,7 @@ test('off outside the app or under Orca: initialize works, no tools, no mailroom
 
 // ------------------------------------------------------------ on, not set up
 
-test('on but not set up: four tools, each call answers the setup line as an error, no mailroom, nothing created', { timeout: 30_000 }, async (t) => {
+test('on but not set up: the five tools and the three panel tools, each call answers the setup line as an error, no mailroom, nothing created', { timeout: 30_000 }, async (t) => {
   const s = scratch(t, 'codex-bare-');
   const home = path.join(s.dir, 'bare');
   fs.mkdirSync(home);
@@ -136,7 +139,7 @@ test('on but not set up: four tools, each call answers the setup line as an erro
     assert.equal(server.on, true);
     assert.equal(server.mailroom, null, 'no mailroom');
     await client.initialize();
-    assert.deepEqual((await client.request('tools/list')).result.tools.map((x) => x.name).sort(), TOOL_NAMES);
+    assert.deepEqual((await client.request('tools/list')).result.tools.map((x) => x.name).sort(), ON_TOOLS);
     for (const tool of TOOL_NAMES) {
       assert.deepEqual(await client.call(tool, {}), { content: [{ type: 'text', text: notSetUp('codex') }], isError: true }, tool);
     }
@@ -245,8 +248,8 @@ test('Claude Code to the Codex app: a notice to a bound bot, one for information
     assert.equal(B.server.on, true);
     assert.ok(B.server.mailroom, 'B runs a mailroom in the same process');
 
-    // The same four tools as core.
-    assert.deepEqual((await B.client.request('tools/list')).result.tools.map((x) => x.name).sort(), TOOL_NAMES);
+    // The same five tools as core, and the three panel tools.
+    assert.deepEqual((await B.client.request('tools/list')).result.tools.map((x) => x.name).sort(), ON_TOOLS);
 
     // Three chats of the Codex app, each taking its bot's home with whoami.
     for (const [chat, bot] of [['chat-kq', 'kq'], ['chat-ops', 'ops'], ['chat-rev', 'rev']]) {

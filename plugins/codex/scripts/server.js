@@ -46,6 +46,9 @@ export async function startCodexToolServer({
   log,
   mailroom: mailroomOptions = {},
   submitTimeoutMs,
+  // The switch of the press on a held mailbox row of the panel; left out,
+  // core's switch for Codex holds (core/panel.js).
+  panelPress,
   // Test seam: called after each tool call, as core's onCall. No product
   // caller passes it; it lets a test act between a read and its return.
   onCall,
@@ -82,6 +85,10 @@ export async function startCodexToolServer({
     onInboxRead: (store, chat) => inboxRead(store, chat),
     onCall,
     onInputEnd: stopWaker,
+    // The panel's press opens a chat with the same link as the opener. The
+    // user pressed in ChatGPT, so no app is given back the front (2026-12-25).
+    ...(opener ? { openChat: (chat) => opener.open(chat) } : {}),
+    ...(panelPress !== undefined ? { panelPress } : {}),
   });
   // The waker runs with the mailroom's own lease on the mailroom's store: a
   // round records and queues only while this process holds the lease, checked
