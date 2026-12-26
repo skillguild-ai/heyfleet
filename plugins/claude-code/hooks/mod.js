@@ -73,8 +73,25 @@ const NOT_SET_UP = /^not set up:/;
 
 const textOf = (result) =>
   Array.isArray(result?.content) ? result.content.map((c) => (typeof c?.text === 'string' ? c.text : '')).join('') : '';
-const structured = (result) =>
-  result?.structuredContent && typeof result.structuredContent === 'object' ? result.structuredContent : null;
+// The state in an answer: its structuredContent, or else the JSON object in its
+// last text block. Claude Code gives the mod the model's copy of an answer, with
+// no optional field, whenever a hook may redact it, and a user's own PostToolUse
+// hook with the matcher '*' is such a hook for every call; that copy holds the
+// structured result's JSON as its last block, in place of the server's text. An
+// answer of about 50,000 characters or more is saved to a file in that copy and
+// gives no state (Claude Code 2.1.358, 2026-12-26). An error gives no state.
+const structured = (result) => {
+  if (result?.structuredContent && typeof result.structuredContent === 'object') return result.structuredContent;
+  if (!result || result.isError || !Array.isArray(result.content)) return null;
+  const last = result.content.filter((c) => typeof c?.text === 'string').at(-1);
+  if (!last) return null;
+  try {
+    const value = JSON.parse(last.text);
+    return value && typeof value === 'object' && !Array.isArray(value) ? value : null;
+  } catch {
+    return null;
+  }
+};
 const messageOf = (error) => (error instanceof Error ? error.message : String(error));
 
 const pad = (n) => String(n).padStart(2, '0');

@@ -19,8 +19,14 @@
 // Pub/Sub, no network). It asks the engine to draw, as the app does, with
 // `ui_render` control requests, and reads the drawings in the answers.
 // CI has no `claude`, so it is skipped there; an installed claude that does not
-// run is a failure, not a skip. The stand-in of the same rule runs everywhere
-// in mod-redaction-issue99.test.js.
+// run is a failure, not a skip.
+//
+// The same must hold with a user's settings with hooks for every tool (seen
+// 2026-12-26 in the desktop app, where the mod with the first fix still drew
+// nothing): the scratch settings.json then holds hooks of type command with
+// matcher '*' that run `true`, on PostToolUse alone and on all six events
+// such settings were seen with. A stand-in of the tool.call rule (without
+// hooks of the settings) runs everywhere in mod-redaction-issue99.test.js.
 
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
@@ -203,10 +209,12 @@ function startClaude(dir, plugin, env) {
 // The lines of the engine's debug log about the mod's own calls of the server.
 const modCalls = (log, tool) => log.split('\n').filter((l) => l.includes(`$.mcp.call (heyfleet): ${PREFIX}${tool}`) && !l.includes(' answered '));
 const answers = (log) => log.split('\n').filter((l) => l.includes('$.mcp.call (heyfleet):') && l.includes(' answered ')).map((l) => l.replace(/^\S+ \[DEBUG\] /, ''));
+const hookLines = (log) => log.split('\n').filter((l) => /PostToolUse|PreToolUse|redact|model's copy/i.test(l) && /heyfleet/.test(l)).map((l) => l.replace(/^\S+ \[DEBUG\] /, '').slice(0, 300));
 const why = (cc) => {
   const log = cc.debugText();
   return `\nthe mod called panel_state ${modCalls(log, 'panel_state').length} time(s) and choice_state ${modCalls(log, 'choice_state').length} time(s)` +
     `\nanswers:\n  ${answers(log).slice(-6).join('\n  ') || '(none)'}` +
+    `\nthe engine on hooks of the settings around the mod's calls:\n  ${hookLines(log).slice(0, 8).join('\n  ') || '(none)'}` +
     (cc.exited() ? `\nclaude exited: ${JSON.stringify(cc.exited())}, stderr: ${cc.stderr()}` : '');
 };
 
@@ -224,10 +232,11 @@ test('the environment of the claude child: no nonessential traffic, whether the 
   }
 });
 
-test('the real engine: the mod draws the choice under a show_choice call, asking choice_state, and unfolds the group that holds it', { timeout: 120_000, skip: SKIP }, async (t) => {
+async function drawsTheChoice(t, { hookEvents = [] } = {}) {
   const h = await jobHome(t, HARNESS, 'codex');
   const dir = h.s.dir;
   const env = childEnv(dir);
+  if (hookEvents.length > 0) writeHooks(env.CLAUDE_CONFIG_DIR, hookEvents);
   const version = claudeVersion(env);
   if (version.state === 'missing') {
     t.skip('the claude program is not on PATH (CI has none), so the real engine cannot run here');
@@ -248,6 +257,9 @@ test('the real engine: the mod draws the choice under a show_choice call, asking
     assert.ok(connected, `set-up: the engine connects to the tool server of the plugin's copy${why(cc)}`);
     const log0 = cc.debugText();
     assert.ok(MOD_LOADED.test(log0), `set-up: the engine loads the mod${why(cc)}\n${log0.split('\n').filter((l) => /heyfleet|hooks module|plugin-dir/i.test(l)).slice(0, 30).join('\n')}`);
+    if (hookEvents.length > 0) {
+      assert.ok(fs.existsSync(path.join(env.CLAUDE_CONFIG_DIR, 'settings.json')), 'set-up: the settings with the hooks are in the scratch config folder');
+    }
 
     // The row of the agent's show_choice call, drawn again after each redraw
     // the mod asks for, until the choice stands below it.
@@ -280,4 +292,30 @@ test('the real engine: the mod draws the choice under a show_choice call, asking
   } finally {
     await cc.stop();
   }
-});
+}
+
+// A user's settings with hooks for every tool: one hook of type command with
+// matcher '*' on each of `events`, which runs `true` (it writes nothing and
+// reaches nothing), in settings.json of the scratch config folder.
+function writeHooks(configDir, events) {
+  const hooks = {};
+  for (const event of events) hooks[event] = [{ matcher: '*', hooks: [{ type: 'command', command: 'true' }] }];
+  fs.writeFileSync(path.join(configDir, 'settings.json'), `${JSON.stringify({ hooks }, null, 2)}\n`);
+}
+
+// The events on which a user's settings were seen with a hook for every tool
+// (2026-12-26). Tried one at a time with the mod that names the agent's tools
+// in its tool.call hook, only PostToolUse kept the mod off: Claude Code then
+// runs that hook on the mod's own calls as well (its debug log says
+// "PostToolUse:mcp__plugin_heyfleet_heyfleet__panel_state [true] finished"),
+// and its type file counts a PostToolUse hook among those that may redact a
+// result, so the mod gets the model's copy. PreToolUse, PostToolUseFailure,
+// PermissionRequest, Elicitation and ElicitationResult alone did not.
+const EVERY_TOOL_EVENTS = ['PreToolUse', 'PostToolUse', 'PostToolUseFailure', 'PermissionRequest', 'Elicitation', 'ElicitationResult'];
+const REAL = { timeout: 120_000, skip: SKIP };
+
+test('the real engine: the mod draws the choice under a show_choice call, asking choice_state, and unfolds the group that holds it', REAL, (t) => drawsTheChoice(t));
+
+test('the real engine, with a user\'s settings that hold a hook for every tool on PostToolUse: the mod still draws the choice and unfolds the group', REAL, (t) => drawsTheChoice(t, { hookEvents: ['PostToolUse'] }));
+
+test('the real engine, with a user\'s settings that hold hooks for every tool on all six events: the mod still draws the choice and unfolds the group', REAL, (t) => drawsTheChoice(t, { hookEvents: EVERY_TOOL_EVENTS }));
