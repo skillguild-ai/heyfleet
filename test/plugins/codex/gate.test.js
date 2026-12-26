@@ -21,29 +21,17 @@ import { APP_CODEX, transcript } from './helpers.js';
 
 // ------------------------------------------------------------ underOrca
 
-test('underOrca: true for Orca chat/pane/terminal markers (empty included), false for computer-use or non-chat vars', () => {
+test('underOrca: true exactly when some variable name starts with ORCA_', () => {
   const cases = [
     [{}, false],
     [{ PATH: '/usr/bin', HOME: '/home/x' }, false],
     [{ ORCA_AGENT_SESSION_ID: 'abc' }, true],
-    [{ ORCA_AGENT_SESSION_ID: '' }, true], // set, even if empty
-    [{ ORCA_AGENT_SESSION_SPAWN_TOKEN: 'tok-1' }, true],
-    [{ ORCA_AGENT_SESSION_SPAWN_TOKEN: '' }, true],
-    [{ PATH: '/usr/bin', ORCA_PANE_KEY: 'pane-1' }, true],
-    [{ ORCA_PANE_KEY: '' }, true],
-    [{ ORCA_AGENT_PANE: '1' }, true],
-    [{ ORCA_AGENT_PANE: '' }, true],
-    [{ ORCA_TERMINAL_HANDLE: 'term-1' }, true],
-    [{ ORCA_TERMINAL_HANDLE: '' }, true],
-    [{ ORCA_STRUCTURED_SESSION: '1' }, true],
-    [{ ORCA_STRUCTURED_SESSION: '' }, true],
-    [{ ORCA_APP_VERSION: '1.4.308' }, false], // computer-use var, not a chat marker
-    [{ ORCA_COMPUTER_SIDECAR: '/Applications/Orca.app/Contents/Resources/orca-computer' }, false],
-    [{ ORCA_X: '1' }, false], // non-chat ORCA_ name
-    [{ ORCA_: '1' }, false],
+    [{ PATH: '/usr/bin', ORCA_X: '1' }, true],
+    [{ ORCA_EMPTY: '' }, true], // set, even if empty
+    [{ ORCA_: '1' }, true],
     [{ ORCA: '1' }, false], // no underscore
     [{ MY_ORCA_X: '1' }, false], // does not start with it
-    [{ orca_pane_key: '1' }, false], // wrong case
+    [{ orca_x: '1' }, false], // another name
     [{ CLAUDE_CODE_ENTRYPOINT: 'orca' }, false], // a value is not a name
   ];
   for (const [env, expected] of cases) assert.equal(underOrca(env), expected, JSON.stringify(env));

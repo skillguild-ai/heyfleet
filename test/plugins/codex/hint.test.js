@@ -272,7 +272,7 @@ test('off with no store: nothing is created', (t) => {
   const home = path.join(s.dir, 'home');
   fs.mkdirSync(home);
   const desktop = transcript(s.dir, 'Codex Desktop');
-  assert.equal(hintFor({ input: hookInput({ transcriptPath: desktop }), env: { ORCA_AGENT_SESSION_ID: '1' }, home, now: NOW }), '');
+  assert.equal(hintFor({ input: hookInput({ transcriptPath: desktop }), env: { ORCA_X: '1' }, home, now: NOW }), '');
   assert.equal(hintFor({ input: hookInput({ transcriptPath: transcript(s.dir, 'codex-tui') }), env: {}, home, now: NOW }), '');
   assert.deepEqual(listTree(home), []);
 });

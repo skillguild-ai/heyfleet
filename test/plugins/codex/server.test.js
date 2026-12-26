@@ -76,7 +76,7 @@ test('off outside the app or under Orca: initialize works, no tools, no mailroom
     ['set up, under Orca, app parent', set.home, { ORCA_AGENT_SESSION_ID: 'x' }, APP_CODEX],
     ['set up, terminal codex parent', set.home, {}, '/opt/homebrew/bin/codex'],
     ['set up, parent unknown', set.home, {}, null],
-    ['not set up, under Orca', bare, { ORCA_PANE_KEY: '1' }, APP_CODEX],
+    ['not set up, under Orca', bare, { ORCA_X: '1' }, APP_CODEX],
     ['not set up, node parent', bare, {}, '/usr/local/bin/node'],
   ];
   for (const [name, home, env, parentExecutable] of off) {

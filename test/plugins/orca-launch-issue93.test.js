@@ -30,7 +30,8 @@ import * as copilotHelpers from './copilot/helpers.js';
 
 const T = { timeout: 30_000 };
 const NOW = T0 + 5 * MINUTE;
-const TOOL_NAMES = ['friends', 'inbox', 'log', 'send', 'whoami'];
+const CLAUDE_TOOL_NAMES = ['friends', 'inbox', 'log', 'send', 'whoami'];
+const PANEL_TOOL_NAMES = ['friends', 'inbox', 'log', 'open_panel', 'panel_change', 'panel_state', 'send', 'whoami'];
 const QUIET = { takeoverMs: 600_000, renewMs: 60_000, acquireEveryMs: 60_000, pollMs: 50, retryMs: 1000, minEmptyGapMs: 10 };
 const posixOnly = { skip: process.platform === 'win32', timeout: 30_000 };
 
@@ -55,11 +56,17 @@ const COMPUTER_USE_VARS = [
 
 const COMPUTER_USE_ENV = Object.freeze(Object.fromEntries(COMPUTER_USE_VARS));
 
-// Each computer-use variable individually, both non-empty and empty string "".
-const SINGLE_COMPUTER_USE_ENVS = COMPUTER_USE_VARS.flatMap(([k, v]) => [
-  [`${k}=${v}`, { [k]: v }],
-  [`${k}="" (empty)`, { [k]: '' }],
-]);
+// Each computer-use variable individually (non-empty and empty "") plus
+// future/unknown ORCA_COMPUTER_* prefix names that MUST also be ignored.
+const SINGLE_COMPUTER_USE_ENVS = [
+  ...COMPUTER_USE_VARS.flatMap(([k, v]) => [
+    [`${k}=${v}`, { [k]: v }],
+    [`${k}="" (empty)`, { [k]: '' }],
+  ]),
+  ['ORCA_COMPUTER_FUTURE_FLAG=1', { ORCA_COMPUTER_FUTURE_FLAG: '1' }],
+  ['ORCA_COMPUTER_EXTRA="" (empty)', { ORCA_COMPUTER_EXTRA: '' }],
+  ['computer-use + future ORCA_COMPUTER_*', { ...COMPUTER_USE_ENV, ORCA_COMPUTER_FUTURE_FLAG: '1', ORCA_COMPUTER_EXTRA: '' }],
+];
 
 // Six environment variables that mark an Orca chat, pane, or terminal.
 const ORCA_CHAT_MARKERS = [
@@ -79,6 +86,23 @@ const SINGLE_ORCA_MARKER_ENVS = ORCA_CHAT_MARKERS.flatMap(([k, v]) => [
   [`computer-use + ${k} non-empty`, { ...COMPUTER_USE_ENV, [k]: v }],
   [`computer-use + ${k}="" (empty)`, { ...COMPUTER_USE_ENV, [k]: '' }],
 ]);
+
+// Unknown/made-up ORCA_ names, other Orca chat vars, and near-miss names that
+// must NOT be ignored under the exclusion rule.
+const UNKNOWN_AND_NEARMISS_ORCA_ENVS = [
+  ['ORCA_X=1', { ORCA_X: '1' }],
+  ['ORCA_X="" (empty)', { ORCA_X: '' }],
+  ['ORCA_UNKNOWN_FLAG=1', { ORCA_UNKNOWN_FLAG: '1' }],
+  ['ORCA_="" (empty)', { ORCA_: '' }],
+  ['ORCA_CHAT_SCRATCH_DIR=/scratch', { ORCA_CHAT_SCRATCH_DIR: '/scratch' }],
+  ['near-miss ORCA_COMPUTER=1', { ORCA_COMPUTER: '1' }],
+  ['near-miss ORCA_APP_VERSION_EXTRA=1', { ORCA_APP_VERSION_EXTRA: '1' }],
+  ['near-miss ORCA_USER_DATA_PATH_2=/x', { ORCA_USER_DATA_PATH_2: '/x' }],
+  ['near-miss ORCA_WSL_HOSTS_GATE_STATE_X=1', { ORCA_WSL_HOSTS_GATE_STATE_X: '1' }],
+  ['computer-use + ORCA_X=""', { ...COMPUTER_USE_ENV, ORCA_X: '' }],
+  ['computer-use + ORCA_CHAT_SCRATCH_DIR=/scratch', { ...COMPUTER_USE_ENV, ORCA_CHAT_SCRATCH_DIR: '/scratch' }],
+  ['computer-use + near-miss ORCA_COMPUTER=1', { ...COMPUTER_USE_ENV, ORCA_COMPUTER: '1' }],
+];
 
 // Realistic 16-variable Orca Claude chat environment (from interface.md).
 const ORCA_CLAUDE_CHAT_ORCA_VARS = Object.freeze({
@@ -129,6 +153,7 @@ const ALL_OFF_ORCA_ENVS = [
   ['full 16-var Orca Claude chat ORCA_* vars', ORCA_CLAUDE_CHAT_ORCA_VARS],
   ['full 16-var Orca Antigravity agy acp env', ORCA_AGY_ACP_ENV],
   ...SINGLE_ORCA_MARKER_ENVS,
+  ...UNKNOWN_AND_NEARMISS_ORCA_ENVS,
 ];
 
 function googleFor(...ids) {
@@ -191,7 +216,7 @@ test('Claude Code entry points stay ON under computer-use env: tool server lists
   try {
     assert.equal(srv.result.on, true, 'runToolServer on is true');
     const tools = (await srv.client.request('tools/list')).result.tools.map((x) => x.name).sort();
-    assert.deepEqual(tools, TOOL_NAMES, 'all 5 tools listed');
+    assert.deepEqual(tools, CLAUDE_TOOL_NAMES, 'all 5 Claude Code tools listed');
 
     // chatHook issues a ticket under computer-use env, and whoami works with it.
     const hookOut = await chatHook({ env, home: ctx.home, input: claudeHelpers.preToolInput('chat-1', 'whoami', { bot: 'kq' }) });
@@ -243,7 +268,11 @@ test('Claude Code entry points stay OFF under Orca chat envs (full 16-var, empty
     ['full 16-var Orca Claude chat env', ORCA_CLAUDE_CHAT_ENV],
     ['claude-desktop + empty ORCA_PANE_KEY', { CLAUDE_CODE_ENTRYPOINT: 'claude-desktop', ORCA_PANE_KEY: '' }],
     ['claude-desktop + empty ORCA_TERMINAL_HANDLE', { CLAUDE_CODE_ENTRYPOINT: 'claude-desktop', ORCA_TERMINAL_HANDLE: '' }],
+    ['claude-desktop + empty unknown ORCA_X', { CLAUDE_CODE_ENTRYPOINT: 'claude-desktop', ORCA_X: '' }],
+    ['claude-desktop + ORCA_CHAT_SCRATCH_DIR', { CLAUDE_CODE_ENTRYPOINT: 'claude-desktop', ORCA_CHAT_SCRATCH_DIR: '/scratch' }],
+    ['claude-desktop + near-miss ORCA_COMPUTER', { CLAUDE_CODE_ENTRYPOINT: 'claude-desktop', ORCA_COMPUTER: '1' }],
     ['claude-desktop + computer-use + ORCA_AGENT_SESSION_ID', { CLAUDE_CODE_ENTRYPOINT: 'claude-desktop', ...COMPUTER_USE_ENV, ORCA_AGENT_SESSION_ID: 'orca-sess-1' }],
+    ['claude-desktop + computer-use + empty ORCA_X', { CLAUDE_CODE_ENTRYPOINT: 'claude-desktop', ...COMPUTER_USE_ENV, ORCA_X: '' }],
     ['sdk-cli + computer-use', { CLAUDE_CODE_ENTRYPOINT: 'sdk-cli', ...COMPUTER_USE_ENV }],
   ];
 
@@ -368,7 +397,7 @@ test('Codex entry points stay ON under computer-use env: tool server lists tools
     assert.equal(server.on, true, 'startCodexToolServer on is true');
     await client.initialize();
     const tools = (await client.request('tools/list')).result.tools.map((x) => x.name).sort();
-    assert.deepEqual(tools, TOOL_NAMES, 'all 5 tools listed');
+    assert.deepEqual(tools, PANEL_TOOL_NAMES, 'all 8 Codex tools listed');
 
     // chatFor issues a ticket under computer-use env -> whoami claims kq/home.
     const whoHookOut = chatFor({
@@ -439,7 +468,11 @@ test('Codex entry points stay OFF under Orca chat envs and non-desktop contrasts
     ['full 16-var Orca Antigravity env', ORCA_AGY_ACP_ENV, desktop, codexHelpers.APP_CODEX],
     ['empty ORCA_PANE_KEY', { ORCA_PANE_KEY: '' }, desktop, codexHelpers.APP_CODEX],
     ['empty ORCA_AGENT_SESSION_ID', { ORCA_AGENT_SESSION_ID: '' }, desktop, codexHelpers.APP_CODEX],
+    ['only ORCA_CHAT_SCRATCH_DIR', { ORCA_CHAT_SCRATCH_DIR: '/scratch' }, desktop, codexHelpers.APP_CODEX],
+    ['empty unknown ORCA_X', { ORCA_X: '' }, desktop, codexHelpers.APP_CODEX],
+    ['near-miss ORCA_APP_VERSION_EXTRA', { ORCA_APP_VERSION_EXTRA: '1' }, desktop, codexHelpers.APP_CODEX],
     ['computer-use + ORCA_STRUCTURED_SESSION', { ...COMPUTER_USE_ENV, ORCA_STRUCTURED_SESSION: '1' }, desktop, codexHelpers.APP_CODEX],
+    ['computer-use + empty ORCA_X', { ...COMPUTER_USE_ENV, ORCA_X: '' }, desktop, codexHelpers.APP_CODEX],
     ['computer-use + orca_desktop / non-app parent', COMPUTER_USE_ENV, orcaTr, '/opt/homebrew/bin/codex'],
     ['computer-use + codex-tui / node parent', COMPUTER_USE_ENV, tuiTr, '/usr/local/bin/node'],
   ];
@@ -585,7 +618,7 @@ test('Antigravity entry points stay ON under computer-use env: ticketFor, preInv
     assert.equal(srv.on, true, 'startAntigravityToolServer on is true');
     await client.initialize();
     const tools = (await client.request('tools/list')).result.tools.map((x) => x.name).sort();
-    assert.deepEqual(tools, TOOL_NAMES, 'all 5 tools listed');
+    assert.deepEqual(tools, PANEL_TOOL_NAMES, 'all 8 Antigravity tools listed');
   } finally {
     client.end();
     await agyHelpers.within(srv.closed, 5000, 'agy tool server closed');
@@ -634,7 +667,11 @@ test('Antigravity entry points stay OFF under Orca chat envs and non-desktop con
     ['full 16-var Orca Claude chat ORCA_* vars', ORCA_CLAUDE_CHAT_ORCA_VARS, agyHelpers.APP_TRANSCRIPT, agyHelpers.APP_LS, true],
     ['empty ORCA_TERMINAL_HANDLE', { ORCA_TERMINAL_HANDLE: '' }, agyHelpers.APP_TRANSCRIPT, agyHelpers.APP_LS, true],
     ['empty ORCA_AGENT_SESSION_ID', { ORCA_AGENT_SESSION_ID: '' }, agyHelpers.APP_TRANSCRIPT, agyHelpers.APP_LS, true],
+    ['empty unknown ORCA_X', { ORCA_X: '' }, agyHelpers.APP_TRANSCRIPT, agyHelpers.APP_LS, true],
+    ['ORCA_CHAT_SCRATCH_DIR', { ORCA_CHAT_SCRATCH_DIR: '/scratch' }, agyHelpers.APP_TRANSCRIPT, agyHelpers.APP_LS, true],
+    ['near-miss ORCA_USER_DATA_PATH_2', { ORCA_USER_DATA_PATH_2: '/x' }, agyHelpers.APP_TRANSCRIPT, agyHelpers.APP_LS, true],
     ['computer-use + ORCA_PANE_KEY=""', { ...COMPUTER_USE_ENV, ORCA_PANE_KEY: '' }, agyHelpers.APP_TRANSCRIPT, agyHelpers.APP_LS, true],
+    ['computer-use + ORCA_X=""', { ...COMPUTER_USE_ENV, ORCA_X: '' }, agyHelpers.APP_TRANSCRIPT, agyHelpers.APP_LS, true],
     ['computer-use + antigravity-cli / agy parent', COMPUTER_USE_ENV, agyHelpers.CLI_TRANSCRIPT, '/Users/someone/.local/bin/agy', false],
   ];
 
@@ -756,10 +793,10 @@ test('Antigravity sidecars/mailroom/start.sh under PATH="": exits 0 immediately 
       });
       assert.equal(res.error, undefined, `${homeLabel} / ${label}: spawn error: ${res.error?.message}`);
       assert.equal(res.status, 0, `${homeLabel} / ${label}: exited 0 immediately; stderr: ${res.stderr}`);
+      assert.equal(fs.existsSync(marker), false, `${homeLabel} / ${label}: recorded node-path must not run`);
     }
   }
 
-  assert.equal(fs.existsSync(marker), false, 'recorded node-path was never executed under any Orca chat/pane/terminal marker');
   assert.deepEqual(agyHelpers.listTree(bareHome), [], '~/.heyfleet was never created under bare home');
 });
 
@@ -892,7 +929,7 @@ test('Copilot entry points stay ON under computer-use env: permissionRequestFor 
     assert.equal(srv.on, true, 'startCopilotToolServer on is true');
     await client.initialize();
     const tools = (await client.request('tools/list')).result.tools.map((x) => x.name).sort();
-    assert.deepEqual(tools, TOOL_NAMES, 'all 5 tools listed');
+    assert.deepEqual(tools, PANEL_TOOL_NAMES, 'all 8 Copilot tools listed');
   } finally {
     client.end();
     await codexHelpers.within(srv.closed, 10_000, 'copilot server closed');
@@ -927,7 +964,11 @@ test('Copilot entry points stay OFF under Orca chat envs and CLI/non-app contras
     ['full 16-var Orca Antigravity env', ORCA_AGY_ACP_ENV, copilotHelpers.CHAT_1, copilotHelpers.appAncestry, true],
     ['empty ORCA_PANE_KEY', { ORCA_PANE_KEY: '' }, copilotHelpers.CHAT_1, copilotHelpers.appAncestry, true],
     ['empty ORCA_AGENT_SESSION_ID', { ORCA_AGENT_SESSION_ID: '' }, copilotHelpers.CHAT_1, copilotHelpers.appAncestry, true],
+    ['empty unknown ORCA_X', { ORCA_X: '' }, copilotHelpers.CHAT_1, copilotHelpers.appAncestry, true],
+    ['ORCA_CHAT_SCRATCH_DIR', { ORCA_CHAT_SCRATCH_DIR: '/scratch' }, copilotHelpers.CHAT_1, copilotHelpers.appAncestry, true],
+    ['near-miss ORCA_WSL_HOSTS_GATE_STATE_X', { ORCA_WSL_HOSTS_GATE_STATE_X: '1' }, copilotHelpers.CHAT_1, copilotHelpers.appAncestry, true],
     ['computer-use + ORCA_AGENT_PANE', { ...COMPUTER_USE_ENV, ORCA_AGENT_PANE: '1' }, copilotHelpers.CHAT_1, copilotHelpers.appAncestry, true],
+    ['computer-use + ORCA_X=""', { ...COMPUTER_USE_ENV, ORCA_X: '' }, copilotHelpers.CHAT_1, copilotHelpers.appAncestry, true],
     ['computer-use + CLI ancestry', COMPUTER_USE_ENV, copilotHelpers.CHAT_1, copilotHelpers.cliAncestry, true],
     ['computer-use + github/cli client_name', COMPUTER_USE_ENV, copilotHelpers.CHAT_2, copilotHelpers.appAncestry, false],
   ];

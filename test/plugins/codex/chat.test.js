@@ -123,7 +123,7 @@ test('chatFor with no store, on or off, gives "" and creates nothing', T, async 
   fs.mkdirSync(home);
   const desktop = transcript(s.dir, 'Codex Desktop');
   assert.equal(chatFor({ input: preToolCall({ transcriptPath: desktop }), env: {}, home }), '');
-  assert.equal(chatFor({ input: preToolCall({ transcriptPath: desktop }), env: { ORCA_AGENT_SESSION_ID: '1' }, home }), '', 'off under Orca');
+  assert.equal(chatFor({ input: preToolCall({ transcriptPath: desktop }), env: { ORCA_X: '1' }, home }), '', 'off under Orca');
   assert.equal(chatFor({ input: preToolCall({ transcriptPath: transcript(s.dir, 'codex-tui') }), env: {}, home }), '', 'off outside the app');
   assert.deepEqual(listTree(home), []);
   const dir = path.dirname(codexStoreFile(home));

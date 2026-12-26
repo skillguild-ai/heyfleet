@@ -1266,7 +1266,7 @@ test('with the gate off, no store or no session the hook says nothing to our lin
   const w = await waitingWorld(t);
   markRead(w.store, [w.first.id]);
   const before = rows(w.store);
-  assert.equal(w.prompt(NOW + SECOND, w.line(), CHAT, { ORCA_AGENT_SESSION_ID: '1' }), '', 'under Orca');
+  assert.equal(w.prompt(NOW + SECOND, w.line(), CHAT, { ORCA_X: '1' }), '', 'under Orca');
   const terminal = hookInput({ session: CHAT, prompt: w.line(), transcriptPath: transcript(w.s.dir, 'codex-tui') });
   assert.equal(hintFor({ input: terminal, env: {}, home: w.home, now: NOW + SECOND }), '', 'in the terminal');
   assert.equal(w.prompt(NOW + SECOND, w.line(), ''), '', 'no session');

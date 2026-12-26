@@ -52,11 +52,11 @@ const denyWorthy = (home) => toolInput('Read', { file_path: path.join(home, '.he
 
 // ============================================================ pluginOn
 
-test('pluginOn is true only for CLAUDE_CODE_ENTRYPOINT=claude-desktop with no Orca chat/pane/terminal marker', T, async () => {
+test('pluginOn is true only for CLAUDE_CODE_ENTRYPOINT=claude-desktop with no ORCA_* variable', T, async () => {
   const { pluginOn } = await plugin();
   assert.equal(pluginOn({ CLAUDE_CODE_ENTRYPOINT: 'claude-desktop' }), true);
   assert.equal(pluginOn({ CLAUDE_CODE_ENTRYPOINT: 'claude-desktop', HOME: '/x', CLAUDE_AGENT_SDK_VERSION: '0.3.345', CLAUDECODE: '1' }), true);
-  assert.equal(pluginOn({ CLAUDE_CODE_ENTRYPOINT: 'claude-desktop', NOT_ORCA_X: '1', MY_ORCA_AGENT: 'y' }), true, 'non-marker names stay on');
+  assert.equal(pluginOn({ CLAUDE_CODE_ENTRYPOINT: 'claude-desktop', NOT_ORCA_X: '1', MY_ORCA_AGENT: 'y' }), true, 'only names that start with ORCA_');
   for (const [name, variant] of OFF_ENVS) {
     assert.equal(pluginOn({ PATH: '/usr/bin', ...variant }), false, name);
   }
@@ -65,7 +65,7 @@ test('pluginOn is true only for CLAUDE_CODE_ENTRYPOINT=claude-desktop with no Or
   assert.equal(pluginOn({ CLAUDE_CODE_ENTRYPOINT: 'claude-desktop ' }), false, 'exact value only');
   assert.equal(pluginOn({ CLAUDE_CODE_ENTRYPOINT: 'claude-vscode' }), false, 'any other value');
   assert.equal(pluginOn({ CLAUDE_CODE_ENTRYPOINT: 'claude-desktop', ORCA_AGENT_SESSION_ID: 'abc' }), false);
-  assert.equal(pluginOn({ CLAUDE_CODE_ENTRYPOINT: 'claude-desktop', ORCA_PANE_KEY: '' }), false);
+  assert.equal(pluginOn({ CLAUDE_CODE_ENTRYPOINT: 'claude-desktop', ORCA_: '' }), false);
 });
 
 // ============================================================ each entry point, in this process

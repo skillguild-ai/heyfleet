@@ -45,7 +45,7 @@ test('gate.js exports APP_EXECUTABLE and APP_CLIENT', T, async () => {
 
 // ------------------------------------------------------------ underOrca
 
-test('underOrca: true for Orca chat/pane/terminal markers (empty included), false for computer-use or non-chat vars', T, async () => {
+test('underOrca: true when any variable name starts with ORCA_, whatever its value (empty included)', T, async () => {
   const { underOrca } = await loadGate();
   const cases = [
     [{}, false],
@@ -53,14 +53,7 @@ test('underOrca: true for Orca chat/pane/terminal markers (empty included), fals
     [{ ORCA_PANE_KEY: '' }, true], // set and empty (seen 2026-12-20)
     [{ ORCA_PANE_KEY: 'pane-1' }, true],
     [{ PATH: '/usr/bin', ORCA_AGENT_SESSION_ID: 'abc' }, true],
-    [{ ORCA_AGENT_SESSION_ID: '' }, true],
-    [{ ORCA_AGENT_SESSION_SPAWN_TOKEN: 'tok-1' }, true],
-    [{ ORCA_AGENT_PANE: '1' }, true],
-    [{ ORCA_TERMINAL_HANDLE: 'term-1' }, true],
-    [{ ORCA_STRUCTURED_SESSION: '1' }, true],
-    [{ ORCA_APP_VERSION: '1.4.308' }, false], // computer-use var, not a chat marker
-    [{ ORCA_COMPUTER_SIDECAR: '/Applications/Orca.app/Contents/Resources/orca-computer' }, false],
-    [{ ORCA_: '' }, false], // non-chat ORCA_ name
+    [{ ORCA_: '' }, true],
     [{ ORCA: '1' }, false], // no underscore
     [{ MY_ORCA_X: '1' }, false], // does not start with it
     [{ orca_pane_key: '1' }, false], // another name

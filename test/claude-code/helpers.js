@@ -71,7 +71,7 @@ export const OFF_ENVS = [
   ['CLAUDE_CODE_ENTRYPOINT=cli', { CLAUDE_CODE_ENTRYPOINT: 'cli' }],
   ['CLAUDE_CODE_ENTRYPOINT unset', {}],
   ['claude-desktop with ORCA_AGENT_SESSION_ID', { CLAUDE_CODE_ENTRYPOINT: 'claude-desktop', ORCA_AGENT_SESSION_ID: 'orca-session-1' }],
-  ['claude-desktop with an empty Orca chat marker', { CLAUDE_CODE_ENTRYPOINT: 'claude-desktop', ORCA_PANE_KEY: '' }],
+  ['claude-desktop with an empty ORCA_ variable', { CLAUDE_CODE_ENTRYPOINT: 'claude-desktop', ORCA_X: '' }],
 ];
 
 // An env object for in-process calls: a few ordinary variables plus the variant.
