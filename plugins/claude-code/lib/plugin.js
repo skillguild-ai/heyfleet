@@ -3,7 +3,10 @@
 // rules under it).
 //
 // On only in the Claude desktop app: CLAUDE_CODE_ENTRYPOINT is claude-desktop
-// and no ORCA_ variable is set. Orca copies the owner's enabled plugins into
+// and no non-launch ORCA_ variable is set (core/orca-env.js ignores only
+// ORCA_COMPUTER_*, ORCA_APP_VERSION, ORCA_USER_DATA_PATH and
+// ORCA_WSL_HOSTS_GATE_STATE; any other ORCA_ name, including unknown or empty
+// ones, switches the plugin off). Orca copies the owner's enabled plugins into
 // its own Claude profiles, so this check is what keeps the plugin out of Orca
 // chats (seen in a test). Every entry point checks it first, before it opens
 // the store or writes anything.
@@ -40,6 +43,7 @@ import {
 } from '../core/chats.js';
 import { startToolServer, packageVersion } from '../core/tool-server.js';
 import { serveMcp } from '../core/mcp.js';
+import { underOrca } from '../core/orca-env.js';
 
 export const HARNESS = 'claude-code';
 const SQLITE_BUSY = 5;
@@ -61,7 +65,7 @@ const DENY_REASON =
 
 export function pluginOn(env = {}) {
   if (env.CLAUDE_CODE_ENTRYPOINT !== 'claude-desktop') return false;
-  return !Object.keys(env).some((name) => name.startsWith('ORCA_'));
+  return !underOrca(env);
 }
 
 export function pidAlive(pid) {

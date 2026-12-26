@@ -1,9 +1,12 @@
 #!/bin/sh
 # heyfleet (Antigravity sidecar): run the mailroom on the system Node 26
 # recorded by `heyfleet setup --harness antigravity` (docs/design.md "Each plugin").
-# Off under any ORCA_ variable (checked before reading ~/.heyfleet).
+# Off under any ORCA_ variable (including unknown, empty and non-shell names)
+# except the computer-use launch variables: ORCA_COMPUTER_*, ORCA_APP_VERSION,
+# ORCA_USER_DATA_PATH and ORCA_WSL_HOSTS_GATE_STATE (checked before reading
+# ~/.heyfleet). Keep this rule aligned with core/orca-env.js.
 
-if /usr/bin/env | /usr/bin/grep -q '^ORCA_[^=]*='; then
+if /usr/bin/env | /usr/bin/grep -E '^ORCA_[^=]*=' | /usr/bin/grep -qvE '^(ORCA_COMPUTER_[^=]*|ORCA_APP_VERSION|ORCA_USER_DATA_PATH|ORCA_WSL_HOSTS_GATE_STATE)='; then
   exit 0
 fi
 

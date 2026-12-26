@@ -19,7 +19,7 @@ const ORCA_ENVS = [
   ['ORCA_PANE_KEY', { ORCA_PANE_KEY: 'pane-1' }],
   ['ORCA_AGENT_PANE', { ORCA_AGENT_PANE: '1' }],
   ['ORCA_AGENT_SESSION_ID', { ORCA_AGENT_SESSION_ID: 'sess-1' }],
-  ['ORCA_APP_VERSION', { ORCA_APP_VERSION: '1.4.308' }],
+  ['ORCA_STRUCTURED_SESSION', { ORCA_STRUCTURED_SESSION: '1' }],
   ['empty ORCA_ variable', { ORCA_X: '' }],
 ];
 
