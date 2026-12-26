@@ -8,9 +8,9 @@
 // gives or moves a name: the user tells the agent in the chat that is to hold it.
 
 import {
-  atom, Badge, Button, Callout, Code, Heading, host, Input, Row, Separator, Stack, Switch, Text, read, set,
+  atom, Badge, Box, Button, Callout, Code, Heading, host, Input, Row, Separator, Stack, Switch, Text, read, set,
 } from 'orca'
-import type { PanelContext } from 'orca'
+import type { OrcaNode, PanelContext } from 'orca'
 
 type Friend = { address: string | null; code: string; state: string; jobs?: string; account?: string | null }
 type AddedYou = { address: string | null; account: string | null; received: number; code: string }
@@ -103,31 +103,37 @@ function watchVisible() {
 
 const appOf = (address: string | null) => (address ? address.split('/')[2] ?? '' : '')
 
-function mailboxLine(box: Mailbox): string {
-  return where(box) + (box.fallback ? ' · the fallback name' : '')
-}
+// The look (2026-12-26): one card for who this app is, one card for each friend
+// and each entry of "added you", and the mailboxes as one list. What a row
+// says comes first and stronger; ids, codes, times and explanations are
+// quieter; the main action of a card stands out and Remove stays quiet.
 
-function where(box: Mailbox): string {
-  if (box.homeChat) {
-    const parts = ['the Home Chat']
-    if (box.title) parts.push(`"${box.title}"`)
-    if (box.chat) parts.push(`chat ${box.chat}`)
-    return parts.join(' · ')
-  }
-  if (!box.chat) return 'no chat holds it now'
-  const parts: string[] = []
-  if (box.title) parts.push(`"${box.title}"`)
-  parts.push(`chat ${box.chat}`)
-  if (box.sinceText) parts.push(`since ${box.sinceText}`)
-  return parts.join(' · ')
+function Section({ title, children }: { title: string; children?: OrcaNode }) {
+  return (
+    <Stack gap="sm">
+      <Heading level={3}>{title}</Heading>
+      {children}
+    </Stack>
+  )
 }
 
 function FriendRow({ friend, line }: { friend: Friend; line: string }) {
   const app = appOf(friend.address)
+  const waiting = friend.state === 'friend' ? '' : friend.state === 'added' ? 'added, waiting for their answer' : 'waiting for their card'
   return (
-    <Stack gap="xs">
-      <Text weight="medium">{friend.address ?? '(no card yet)'}</Text>
-      <Text muted size="sm">{app ? `app: ${app}` : 'app: not known yet'}{friend.state === 'friend' ? '' : ` · ${friend.state === 'added' ? 'added, waiting for their answer' : 'waiting for their card'}`}</Text>
+    <Box border radius="md" padding="sm" gap="xs">
+      <Box direction="row" justify="between" align="center" gap="sm">
+        <Box grow gap="none">
+          <Text weight="medium">{friend.address ?? '(no card yet)'}</Text>
+        </Box>
+        <Box shrink={false}>
+          <Button variant="ghost" size="sm" disabled={read(busy)} onPress={() => change({ action: 'remove', code: friend.code })}>Remove</Button>
+        </Box>
+      </Box>
+      <Box direction="row" align="center" gap="sm" wrap>
+        <Badge>{app ? `app: ${app}` : 'app: not known yet'}</Badge>
+        {waiting ? <Text muted size="sm">{waiting}</Text> : null}
+      </Box>
       {friend.state === 'friend' && friend.address ? (
         <Stack gap="xs">
           <Switch
@@ -140,10 +146,44 @@ function FriendRow({ friend, line }: { friend: Friend; line: string }) {
           <Text muted size="xs">{line}</Text>
         </Stack>
       ) : null}
-      <Row>
-        <Button variant="ghost" tone="danger" size="sm" disabled={read(busy)} onPress={() => change({ action: 'remove', code: friend.code })}>Remove</Button>
-      </Row>
-    </Stack>
+    </Box>
+  )
+}
+
+function AddedRow({ entry }: { entry: AddedYou }) {
+  return (
+    <Box border radius="md" padding="sm" direction="row" align="center" gap="sm">
+      <Box grow gap="xs">
+        <Text weight="medium">{entry.address ?? '(no card yet)'}</Text>
+        <Text muted size="xs">{entry.account ? `account ${entry.account} · ` : ''}came {new Date(entry.received).toLocaleString()}</Text>
+        <Code>{entry.code}</Code>
+      </Box>
+      <Box shrink={false}>
+        <Button size="sm" variant="solid" disabled={read(busy)} onPress={() => change({ action: 'add', code: entry.code })}>Add</Button>
+      </Box>
+    </Box>
+  )
+}
+
+// A mailbox row: its name, the chat that holds it (title first, then the id
+// and since when), and no control (no known means to open a chat yet).
+function MailboxRow({ box }: { box: Mailbox }) {
+  const tag = box.homeChat ? 'the Home Chat' : box.fallback ? 'the fallback name' : null
+  const held = box.homeChat || box.chat
+  const meta = [box.chat ? `chat ${box.chat}` : null, !box.homeChat && box.chat && box.sinceText ? `since ${box.sinceText}` : null]
+    .filter(Boolean)
+    .join(' · ')
+  return (
+    <Box paddingX="sm" paddingY="xs" gap="none">
+      <Box direction="row" justify="between" align="center" gap="sm">
+        <Text weight="medium">{box.bot}/{box.name}</Text>
+        {tag ? <Badge>{tag}</Badge> : null}
+      </Box>
+      {box.title ? <Text size="sm">{box.title}</Text> : null}
+      {held ? null : <Text muted size="sm">no chat holds it now</Text>}
+      {meta ? <Text muted size="xs">{meta}</Text> : null}
+      {box.homeChat && box.fallback ? <Text muted size="xs">the fallback name</Text> : null}
+    </Box>
   )
 }
 
@@ -176,56 +216,66 @@ export default function Panel() {
   const added = s.addedYou ?? []
   const boxes = s.mailboxes ?? []
   return (
-    <Stack gap="md">
-      <Row gap="sm" align="center">
-        <Heading level={2}>{s.app ?? 'Orca'}</Heading>
-        <Badge tone={s.connected ? 'success' : 'warning'}>{s.connected ? 'connected' : 'not connected'}</Badge>
-      </Row>
-      {s.problem ? <Text tone="warning" size="sm">{s.problem}</Text> : null}
-      <Text>Address: {s.address ?? ''}</Text>
-      <Stack gap="xs">
-        <Row><Button size="sm" icon="copy" disabled={read(busy)} onPress={() => change({ action: 'copy' })}>Copy friend code</Button></Row>
-        <Code>{s.code ?? ''}</Code>
-      </Stack>
-      <Input
-        label="Add a friend"
-        placeholder="their whole friend code"
-        disabled={read(busy)}
-        onSubmit={(code) => {
-          const whole = code.trim()
-          if (whole) void change({ action: 'add', code: whole })
-        }}
-      />
-      <Separator />
-      <Heading level={3}>Friends</Heading>
-      {friends.length === 0 ? <Text muted size="sm">No friends yet.</Text> : null}
-      {friends.map((friend) => <FriendRow key={friend.code} friend={friend} line={line} />)}
-      <Separator />
-      <Heading level={3}>Added you, not added by you yet</Heading>
-      {added.length === 0 ? <Text muted size="sm">Nobody.</Text> : null}
-      {added.map((entry) => (
-        <Row key={entry.code} justify="between" gap="sm">
-          <Stack gap="none">
-            <Text>{entry.address ?? '(no card yet)'}</Text>
-            <Text muted size="xs">{entry.account ? `account ${entry.account} · ` : ''}came {new Date(entry.received).toLocaleString()}</Text>
-            <Code>{entry.code}</Code>
-          </Stack>
-          <Button size="sm" disabled={read(busy)} onPress={() => change({ action: 'add', code: entry.code })}>Add</Button>
+    <Stack gap="lg">
+      <Stack gap="sm">
+        <Row gap="sm" align="center" justify="between">
+          <Heading level={2}>{s.app ?? 'Orca'}</Heading>
+          <Badge tone={s.connected ? 'success' : 'warning'}>{s.connected ? 'connected' : 'not connected'}</Badge>
         </Row>
-      ))}
-      <Separator />
-      <Heading level={3}>Mailboxes</Heading>
-      {boxes.length === 0 ? <Text muted size="sm">None.</Text> : null}
-      {boxes.map((box) => (
-        <Stack key={`${box.bot}/${box.name}`} gap="none">
-          <Text weight="medium">{box.bot}/{box.name}</Text>
-          <Text muted size="xs">{mailboxLine(box)}</Text>
-        </Stack>
-      ))}
-      <Text muted size="xs">To give a name to another chat, tell the agent in that chat.</Text>
-      <Separator />
-      {said ? <Text muted size="xs">{said}</Text> : null}
-      <Row><Button size="sm" variant="ghost" icon="refresh" disabled={read(busy)} onPress={() => refresh()}>Refresh</Button></Row>
+        {s.problem ? <Text tone="warning" size="sm">{s.problem}</Text> : null}
+        <Box border radius="md" padding="sm" gap="sm">
+          <Box gap="none">
+            <Text muted size="xs">Address</Text>
+            <Text>{s.address ?? ''}</Text>
+          </Box>
+          <Box gap="xs">
+            <Text muted size="xs">Friend code</Text>
+            <Code>{s.code ?? ''}</Code>
+            <Row><Button size="sm" variant="solid" icon="copy" disabled={read(busy)} onPress={() => change({ action: 'copy' })}>Copy friend code</Button></Row>
+          </Box>
+        </Box>
+        <Input
+          label="Add a friend"
+          placeholder="their whole friend code"
+          disabled={read(busy)}
+          onSubmit={(code) => {
+            const whole = code.trim()
+            if (whole) void change({ action: 'add', code: whole })
+          }}
+        />
+      </Stack>
+      <Section title="Friends">
+        {friends.length === 0 ? <Text muted size="sm">No friends yet.</Text> : null}
+        {friends.map((friend) => <FriendRow key={friend.code} friend={friend} line={line} />)}
+      </Section>
+      <Section title="Added you, not added by you yet">
+        {added.length === 0 ? <Text muted size="sm">Nobody.</Text> : null}
+        {added.map((entry) => <AddedRow key={entry.code} entry={entry} />)}
+      </Section>
+      <Section title="Mailboxes">
+        {boxes.length === 0 ? <Text muted size="sm">None.</Text> : (
+          <Box border radius="md" paddingY="xs" gap="xs">
+            {boxes.map((box, i) => (
+              <Stack key={`${box.bot}/${box.name}`} gap="xs">
+                {i > 0 ? <Separator /> : null}
+                <MailboxRow box={box} />
+              </Stack>
+            ))}
+          </Box>
+        )}
+        <Text muted size="xs">To give a name to another chat, tell the agent in that chat.</Text>
+      </Section>
+      <Stack gap="xs">
+        <Separator />
+        <Box direction="row" justify="between" align="center" gap="sm">
+          <Box grow>
+            <Text muted size="xs">{said}</Text>
+          </Box>
+          <Box shrink={false}>
+            <Button size="sm" variant="ghost" icon="refresh" disabled={read(busy)} onPress={() => refresh()}>Refresh</Button>
+          </Box>
+        </Box>
+      </Stack>
     </Stack>
   )
 }
