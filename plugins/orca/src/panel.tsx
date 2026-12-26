@@ -267,10 +267,14 @@ export default function Panel() {
       </Section>
       <Stack gap="xs">
         <Separator />
-        <Row justify="between" align="center" gap="sm">
-          <Text muted size="xs">{said}</Text>
-          <Button size="sm" variant="ghost" icon="refresh" disabled={read(busy)} onPress={() => refresh()}>Refresh</Button>
-        </Row>
+        <Box direction="row" justify="between" align="center" gap="sm">
+          <Box grow>
+            <Text muted size="xs">{said}</Text>
+          </Box>
+          <Box shrink={false}>
+            <Button size="sm" variant="ghost" icon="refresh" disabled={read(busy)} onPress={() => refresh()}>Refresh</Button>
+          </Box>
+        </Box>
       </Stack>
     </Stack>
   )

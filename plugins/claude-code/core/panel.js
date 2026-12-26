@@ -169,20 +169,20 @@ ul{list-style:none;padding:0;margin:0}
 .list{display:grid;gap:8px}
 .list>li{border:1px solid var(--line);border-radius:var(--r);padding:10px 12px;display:grid;gap:6px;min-width:0}
 .list>li.empty,.rows>li.empty{border:0;padding:2px 0;color:var(--muted)}
-.head{display:flex;align-items:center;justify-content:space-between;gap:8px;min-width:0}
-.who{font-weight:500;overflow-wrap:anywhere;min-width:0}
+.head{display:flex;flex-wrap:wrap;align-items:center;justify-content:space-between;gap:2px 8px;min-width:0}
+.who{font-weight:500;overflow-wrap:anywhere;min-width:0;flex:1 1 9em}
 .who .path{color:var(--muted);font-weight:400}
 .tag{flex:none;font-size:11px;color:var(--muted);border:1px solid var(--line);border-radius:4px;padding:0 5px;line-height:17px}
 .sub{font-size:12px;color:var(--muted);overflow-wrap:anywhere}
 .fold{color:var(--muted);font-size:12px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;cursor:pointer;border-radius:3px}
-.fold.open{white-space:normal;overflow-wrap:anywhere;cursor:default}
+.fold.open{white-space:normal;overflow-wrap:anywhere}
 .fold.mono{font-size:11px}
 .fold.note{white-space:normal;display:-webkit-box;-webkit-box-orient:vertical;-webkit-line-clamp:2}.fold.note.open{display:block}
 .jobs{display:flex;align-items:center;gap:6px;flex-wrap:wrap}
 .jobs .k{font-size:12px;color:var(--muted);margin-right:2px}
 .choice{padding:3px 9px;font-size:12px;background:transparent}
 .choice.on{border-color:color-mix(in srgb,var(--fg) 55%,transparent);background:var(--soft2);font-weight:500}
-.side{flex:none;display:flex;align-items:center;gap:4px;margin:-4px -8px -4px 0}
+.side{flex:none;display:flex;align-items:center;gap:4px;margin:-4px -8px -4px auto}
 .added-row{display:flex;align-items:center;gap:10px;min-width:0}
 .added-row>div{flex:1 1 auto;min-width:0;display:grid;gap:3px}
 .rows{border:1px solid var(--line);border-radius:var(--r);overflow:hidden}
@@ -231,10 +231,15 @@ addEventListener('message',e=>{const m=e.data;if(e.source!==parent||!m||m.jsonrp
  const w=open.get(m.id);if(!w)return;open.delete(m.id);m.error?w.no(new Error(m.error.message)):w.ok(m.result);});
 const $=id=>document.getElementById(id);
 const el=(tag,text,cls)=>{const e=document.createElement(tag);if(text!==undefined)e.textContent=text;if(cls)e.className=cls;return e;};
-// A long text folded to one line; a click or Enter shows it whole.
+// A long text folded to one line; a click, Enter or Space shows it whole and
+// folds it again. A click that ends a text selection changes nothing, so a
+// shown code can be selected and copied (2026-12-26).
+const attr=(e,k,v)=>{if(e.setAttribute)e.setAttribute(k,v);};
+const selected=()=>{try{return typeof getSelection==='function'&&String(getSelection())!=='';}catch{return false;}};
 const fold=(text,cls)=>{const e=el('div',text,'fold'+(cls?' '+cls:''));e.title=text;e.tabIndex=0;
- const flip=()=>{e.className=e.className.indexOf(' open')>=0?e.className.replace(' open',''):e.className+' open';size();};
- e.onclick=flip;e.onkeydown=k=>{if(k&&(k.key==='Enter'||k.key===' ')){if(k.preventDefault)k.preventDefault();flip();}};return e;};
+ attr(e,'role','button');attr(e,'aria-expanded','false');
+ const flip=()=>{const open=e.className.indexOf(' open')<0;e.className=open?e.className+' open':e.className.replace(' open','');attr(e,'aria-expanded',open?'true':'false');size();};
+ e.onclick=()=>{if(!selected())flip();};e.onkeydown=k=>{if(k&&(k.key==='Enter'||k.key===' ')){if(k.preventDefault)k.preventDefault();flip();}};return e;};
 // An address with its app last and strongest: person/machine/ quiet.
 const who=address=>{const e=el('span','','who');if(!address){e.textContent='(no card yet)';return e;}
  const cut=address.lastIndexOf('/');if(cut<0){e.textContent=address;return e;}
