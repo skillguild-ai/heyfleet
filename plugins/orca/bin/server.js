@@ -34,7 +34,7 @@ import { serveMcp } from '../core/mcp.js';
 import { startProblem } from '../core/problems.js';
 import { HOME, readFallback } from '../core/chats.js';
 import { resolveCaller } from '../lib/caller.js';
-import { ensureHome, homeKey } from '../lib/bots.js';
+import { ensureHome, homeKey, isHomeKey, orcaBots } from '../lib/bots.js';
 import { findOrca, orcaRunner } from '../lib/orca-cli.js';
 
 const HARNESS = 'orca';
@@ -59,9 +59,52 @@ const WHOAMI_IN_ORCA = {
 
 const refused = (text) => ({ status: 'refused', text: `refused: ${text}` });
 
+// The mailboxes of Orca (design.md of the change, decision 43): the home of
+// each Orca bot is held under its key orca-home:<bot>, which is never shown;
+// the row shows the bot's real Home Chat, by the id that
+// `orca bot chats --bot <id> --all` marks home, with no time. When Orca cannot
+// say, the row names the Home Chat of the bot without an id. No title.
+export function orcaMailboxes({ run, home }) {
+  return async (rows) => {
+    if (!rows.some((row) => isHomeKey(row.chat))) return rows;
+    let bots = new Map();
+    try {
+      const ps = await run(['worktree', 'ps']);
+      if (ps?.ok === true) bots = orcaBots({ ps, home });
+    } catch {
+      // the rows say the Home Chat without an id
+    }
+    const homes = new Map();
+    const homeChatOf = async (bot) => {
+      if (homes.has(bot)) return homes.get(bot);
+      let id = null;
+      const known = bots.get(bot);
+      if (known) {
+        try {
+          const answer = await run(['bot', 'chats', '--bot', known.id, '--all']);
+          const chats = answer?.ok === true && Array.isArray(answer.result?.chats) ? answer.result.chats : [];
+          const found = chats.filter((chat) => chat?.home === true && typeof chat.id === 'string' && chat.id !== '');
+          id = found.length === 1 ? found[0].id : null;
+        } catch {
+          id = null;
+        }
+      }
+      homes.set(bot, id);
+      return id;
+    };
+    const out = [];
+    for (const row of rows) {
+      if (!isHomeKey(row.chat)) out.push(row);
+      else out.push({ ...row, chat: await homeChatOf(row.bot), since: null, homeChat: true });
+    }
+    return out;
+  };
+}
+
 export async function startOrcaToolServer({ home = os.homedir(), env = process.env, orca, input, output, submitTimeoutMs = 10000, choice } = {}) {
   const offersChoice = choiceOn(HARNESS, choice);
   const dir = heyfleetDir(HARNESS, { home });
+  const run = orca ?? orcaRunner({ bin: findOrca({ env, home }), env });
   const ready = readSetup(dir);
   let store = null;
   let tools = null;
@@ -87,9 +130,9 @@ export async function startOrcaToolServer({ home = os.homedir(), env = process.e
       checkConfig: readTopics,
       home,
       choice: offersChoice,
+      describeMailboxes: orcaMailboxes({ run, home }),
     });
   }
-  const run = orca ?? orcaRunner({ bin: findOrca({ env, home }), env });
 
   async function whoami(args, caller) {
     if (caller.kind === 'worker') return tools.whoami(args, { worker: true });
@@ -139,7 +182,9 @@ export async function startOrcaToolServer({ home = os.homedir(), env = process.e
       // A chat_ticket or any other field never names the chat here.
       const { chat_ticket: _ignored, ...args } = input && typeof input === 'object' ? input : {};
       // No lookup of the caller for a tool that takes none: it asks Orca and can write the Home Chat.
-      if (NO_CALLER.has(definition.name)) {
+      // friends mailboxes lists what the app holds, as Orca's sidebar does:
+      // no caller is looked up, so nothing is written (2026-12-25).
+      if (NO_CALLER.has(definition.name) || (definition.name === 'friends' && args.action === 'mailboxes')) {
         const result = await tools[definition.name](args);
         return mcpAnswer(definition.name, result);
       }

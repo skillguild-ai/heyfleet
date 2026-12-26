@@ -16,6 +16,9 @@ import { scratch, waitFor, repoRoot } from './helpers/procs.js';
 import { certs } from './helpers/messages.js';
 import { notSetUp } from './helpers/not-set-up.js';
 import { TOKENS, TOOL_NAMES } from '../plugins/codex/helpers.js';
+// Since the panel of an app (2026-12-25), Codex, GitHub Copilot and Antigravity
+// list the three panel tools beside the five, once the app turns the server on.
+const ON_TOOLS = [...TOOL_NAMES, 'open_panel', 'panel_change', 'panel_state'].sort();
 import { CHAT_1, setIdentity } from '../plugins/copilot/helpers.js';
 import { sendRecorder } from '../plugins/copilot/waker-helpers.js';
 import { STEADY, copilotWorld, googleFor, homeState, leaseHolder, noticeState, spawnAttempts, withServers } from '../plugins/copilot/server-helpers.js';
@@ -36,7 +39,7 @@ async function start(openWith, { home, google, ...options }) {
   return { ...one, pubsub, sent: recorder.calls };
 }
 
-test('startCopilotServer gives the four tools, runs the mailroom and wakes; with ready it waits for a yes, without it it asks nobody; its close gives the lease back', T, async (t) => {
+test('startCopilotServer gives the five tools and the three panel tools, runs the mailroom and wakes; with ready it waits for a yes, without it it asks nobody; its close gives the lease back', T, async (t) => {
   for (const withReady of [true, false]) {
     await t.test(withReady ? 'with ready' : 'without ready', async (st) => {
       const w = copilotWorld(st, 'issue177-core-server-');
@@ -49,7 +52,7 @@ test('startCopilotServer gives the four tools, runs the mailroom and wakes; with
         const one = await start(openWith, { home: w.b.home, google: w.google, ...(withReady ? { ready: async () => { asked += 1; return open; } } : {}) });
         assert.ok(one.server.mailroom, 'a mailroom');
         await one.client.initialize();
-        assert.deepEqual((await one.client.request('tools/list')).result.tools.map((x) => x.name).sort(), TOOL_NAMES);
+        assert.deepEqual((await one.client.request('tools/list')).result.tools.map((x) => x.name).sort(), ON_TOOLS);
         if (withReady) {
           await waitFor(() => asked >= 5, { timeoutMs: LONG, what: 'five rounds' });
           assert.deepEqual(one.sent, []);

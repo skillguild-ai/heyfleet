@@ -44,6 +44,12 @@ const listening = () => process.getActiveResourcesInfo().filter((name) => /Serve
 
 const requestsToClient = (client) => client.messages.filter((m) => typeof m.method === 'string');
 
+// The apps that serve the panel of step 8 (2026-12-25), its tools and its page.
+const PANEL = ['codex', 'copilot', 'antigravity'];
+const FIVE = ['friends', 'inbox', 'log', 'send', 'whoami'];
+const PANEL_TOOLS = ['open_panel', 'panel_change', 'panel_state'];
+const PANEL_URI_TEXT = 'ui://heyfleet/panel.html';
+
 // ============================================================ the switch is off
 
 test('CHOICE_SWITCH is off for all five plugins', () => {
@@ -51,13 +57,25 @@ test('CHOICE_SWITCH is off for all five plugins', () => {
 });
 
 for (const harness of HARNESSES) {
-  test(`${harness}: with the switch off, tools/list has none of the three tools, initialize names no resources, and resources/list is an unknown method`, T, async (t) => {
+  test(`${harness}: with the switch off, tools/list has none of the three tools and no choice page is served${PANEL.includes(harness) ? ' (the panel and its page are)' : ', initialize names no resources, and resources/list is an unknown method'}`, T, async (t) => {
     const h = await jobHome(t, harness, OTHER[harness]);
     for (const choice of [undefined, false]) {
       const client = await serve(t, harness, h.home, { pubsub: h.mail.client(`${harness}-off-${choice}`), tokens: h.tokens, choice });
       const names = (await client.request('tools/list')).result.tools.map((tool) => tool.name);
       for (const name of CHOICE_TOOL_NAMES) assert.ok(!names.includes(name), `${harness} (choice ${choice}): ${name} is not listed`);
-      assert.deepEqual([...names].sort(), ['friends', 'inbox', 'log', 'send', 'whoami'], `${harness} (choice ${choice}): the five tools of today`);
+      if (PANEL.includes(harness)) {
+        // The panel of the app is served there (2026-12-25): its three tools and
+        // its page, and no tool and no page of the choice.
+        assert.deepEqual([...names].sort(), [...FIVE, ...PANEL_TOOLS].sort(), `${harness} (choice ${choice}): the five tools and the panel's three`);
+        assert.equal(typeof client.init.result.capabilities.resources, 'object', `${harness} (choice ${choice}): initialize names resources, for the panel page`);
+        const list = await client.request('resources/list', {});
+        assert.equal(list.error, undefined, JSON.stringify(list.error));
+        assert.deepEqual(list.result.resources.map(({ uri }) => uri), [PANEL_URI_TEXT], `${harness} (choice ${choice}): only the panel page`);
+        const read = await client.request('resources/read', { uri: CHOICE_URI_TEXT });
+        assert.equal(read.error?.code, -32002, `${harness} (choice ${choice}): the choice page is an unknown resource`);
+        continue;
+      }
+      assert.deepEqual([...names].sort(), FIVE, `${harness} (choice ${choice}): the five tools of today`);
       assert.equal(client.init.result.capabilities.resources, undefined, `${harness} (choice ${choice}): no resources`);
       for (const method of ['resources/list', 'resources/read']) {
         const reply = await client.request(method, method === 'resources/read' ? { uri: CHOICE_URI_TEXT } : {});
@@ -117,7 +135,10 @@ for (const harness of HARNESSES) {
     assert.equal(list.error, undefined, JSON.stringify(list.error));
     assert.deepEqual(
       list.result.resources.map(({ uri, mimeType }) => ({ uri, mimeType })),
-      [{ uri: CHOICE_URI_TEXT, mimeType: PAGE_MIME_TEXT }],
+      [
+        { uri: CHOICE_URI_TEXT, mimeType: PAGE_MIME_TEXT },
+        ...(PANEL.includes(harness) ? [{ uri: PANEL_URI_TEXT, mimeType: PAGE_MIME_TEXT }] : []),
+      ],
     );
     const before = await readPage(client, harness);
     assert.equal(before, CHOICE_PAGE, `${harness}: the page is CHOICE_PAGE`);

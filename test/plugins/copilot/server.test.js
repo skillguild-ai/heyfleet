@@ -28,6 +28,9 @@ import { notSetUp } from '../../core/helpers/not-set-up.js';
 import { certs } from '../../core/helpers/messages.js';
 import { mcpClient } from '../../core/helpers/mcp-client.js';
 import { TOKENS, TOOL_NAMES, makeHome, within } from '../codex/helpers.js';
+// Since the panel of an app (2026-12-25), Codex, GitHub Copilot and Antigravity
+// list the three panel tools beside the five, once the app turns the server on.
+const ON_TOOLS = [...TOOL_NAMES, 'open_panel', 'panel_change', 'panel_state'].sort();
 import {
   CHAT_1, CHAT_2, CHAT_3, pluginDir, appAncestry, cliAncestry, announcedCount, setIdentity, writeConfig,
 } from './helpers.js';
@@ -111,7 +114,7 @@ test('off under any ORCA_ variable, in the copilot command line and under a look
     assert.equal(server.on, true);
     assert.ok(server.mailroom, 'a mailroom');
     await client.initialize();
-    assert.deepEqual((await client.request('tools/list')).result.tools.map((x) => x.name).sort(), TOOL_NAMES);
+    assert.deepEqual((await client.request('tools/list')).result.tools.map((x) => x.name).sort(), ON_TOOLS);
     await waitFor(() => sent.length > 0, { timeoutMs: 20_000, what: 'the wake that the off cases did not make' });
     assert.deepEqual(sent, [[CHAT_1, fixedLine('kq', 1)]]);
   });
@@ -188,7 +191,7 @@ test('the real command of mcp.json, run under the test runner: no tools, nothing
 
 // ============================================================ on, not set up
 
-test('on but not set up (nothing there, or only one of the two files): four tools, each call says to run setup --harness copilot, nothing created, no Google call', T, async (t) => {
+test('on but not set up (nothing there, or only one of the two files): the five tools and the three panel tools, each call says to run setup --harness copilot, nothing created, no Google call', T, async (t) => {
   const s = scratch(t, 'issue89-bare-');
   const bare = path.join(s.dir, 'bare');
   fs.mkdirSync(bare);
@@ -203,7 +206,7 @@ test('on but not set up (nothing there, or only one of the two files): four tool
       assert.equal(server.on, true, `${name}: on`);
       assert.equal(server.mailroom, null, `${name}: no mailroom`);
       await client.initialize();
-      assert.deepEqual((await client.request('tools/list')).result.tools.map((x) => x.name).sort(), TOOL_NAMES, name);
+      assert.deepEqual((await client.request('tools/list')).result.tools.map((x) => x.name).sort(), ON_TOOLS, name);
       for (const tool of TOOL_NAMES) {
         const result = await client.call(tool, {});
         assert.equal(result.isError, true, `${name}: ${tool}`);
@@ -657,7 +660,7 @@ test('a second server on the same home sends nothing while the first holds the l
       assert.deepEqual(second.sent, [], 'no send without the lease');
       assert.deepEqual(second.pubsub.calls, [], 'and no Google call');
       assert.deepEqual([states.first.at(-1), states.second.at(-1)], ['active', 'standby']);
-      assert.deepEqual((await second.client.request('tools/list')).result.tools.map((x) => x.name).sort(), TOOL_NAMES, 'its tools work all the same');
+      assert.deepEqual((await second.client.request('tools/list')).result.tools.map((x) => x.name).sort(), ON_TOOLS, 'its tools work all the same');
 
       first.client.end();
       await waitFor(() => second.sent.length >= 2, { timeoutMs: 20_000, what: 'the second server to take over' });
