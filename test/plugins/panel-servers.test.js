@@ -215,7 +215,9 @@ for (const harness of ALL) {
   const mod = MOD_APPS.includes(harness);
   const panel = PANEL_APPS.includes(harness) || mod;
   const listed = mod ? MOD_PANEL_TOOLS : PANEL_TOOLS;
-  test(`${harness}: ${panel ? `lists ${listed.join(', ')} after the five tools, with their _meta and annotations` : 'lists no panel tool'}`, T, async (t) => {
+  const choice = CHOICE_ON_DEFAULT.includes(harness);
+  const expectedAfter = [...(choice ? CHOICE_TOOLS : []), ...listed];
+  test(`${harness}: ${panel ? `lists ${expectedAfter.join(', ')} in order after the five tools, with their _meta and annotations` : 'lists no panel tool'}`, T, async (t) => {
     const { PANEL_TOOL_DEFINITIONS } = panel ? await loadPanel() : { PANEL_TOOL_DEFINITIONS: [] };
     const s = scratch(t, `panel-bare-${harness}-`);
     const home = path.join(s.dir, 'home');
@@ -229,8 +231,13 @@ for (const harness of ALL) {
       return;
     }
     assert.deepEqual(names.slice(0, FIVE.length), FIVE, 'the five tools first');
-    const expectedExtra = [...listed, ...(CHOICE_ON_DEFAULT.includes(harness) ? CHOICE_TOOLS : [])].sort();
-    assert.deepEqual([...names.slice(FIVE.length)].sort(), expectedExtra, 'then the panel tools (and choice tools where choice is on by default)');
+    // Exact order (2026-12-26): the five base tools, then choice tools where
+    // choice is on by default, then panel tools.
+    assert.deepEqual(
+      names.slice(FIVE.length),
+      expectedAfter,
+      choice ? 'then the choice tools, then the panel tools, in order' : 'then the panel tools, in order',
+    );
     for (const def of PANEL_TOOL_DEFINITIONS.filter((d) => listed.includes(d.name))) {
       const listed = tools.find((x) => x.name === def.name);
       assert.deepEqual(listed._meta, def._meta, `${def.name}: _meta passed on`);
@@ -272,13 +279,14 @@ for (const harness of PANEL_APPS) {
     const listed = await client.request('resources/list');
     if (CHOICE_ON_DEFAULT.includes(harness)) {
       // Choice is on by default for Codex and GitHub Copilot (2026-12-26), so
-      // resources/list carries both the choice page and the panel page.
+      // resources/list carries the choice page first, then the panel page.
       const resources = listed.result?.resources ?? [];
-      assert.equal(resources.length, 2, `${harness}: choice page and panel page`);
-      assert.deepEqual(resources.find((r) => r.uri === URI), { uri: URI, name: 'panel', mimeType: MIME });
-      const choiceRes = resources.find((r) => r.uri === CHOICE_URI);
-      assert.ok(choiceRes, `${harness}: choice page listed`);
-      assert.equal(choiceRes.mimeType, MIME);
+      assert.deepEqual(
+        resources.map(({ uri, mimeType }) => ({ uri, mimeType })),
+        [{ uri: CHOICE_URI, mimeType: MIME }, { uri: URI, mimeType: MIME }],
+        `${harness}: choice page first, then panel page`,
+      );
+      assert.deepEqual(resources[1], { uri: URI, name: 'panel', mimeType: MIME });
     } else {
       assert.deepEqual(listed.result, { resources: [{ uri: URI, name: 'panel', mimeType: MIME }] });
     }

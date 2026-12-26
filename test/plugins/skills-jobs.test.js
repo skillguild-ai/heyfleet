@@ -106,7 +106,10 @@ function choiceSentenceOk(sentence) {
 
 // Rules required of the waiting-job item in `## Jobs` by spec harness-plugins
 // "A skill that teaches the habit" (2026-12-26). Checked by rule rather than
-// one fixed wording so any faithful prose passes and any dropped rule fails.
+// one fixed wording so any faithful prose passes while every operational detail
+// checked before (`its id`, doing the job after recording the start, `the
+// sender's address`, user-word guard, refusal, conditional `show_choice`) is
+// still enforced; cross-skill word-for-word equality is asserted separately.
 function waitingJobProblems(item) {
   const problems = [];
   const sentences = sentencesOf(item);
@@ -156,19 +159,35 @@ function waitingJobProblems(item) {
   }
 
   const inboxSent = sentences.find((s) => /`inbox`/.test(s) && /`start`/.test(s));
+  const inboxClause = inboxSent
+    ? (inboxSent.split(';').find((c) => /`inbox`/.test(c) && /`start`/.test(c)) ?? inboxSent)
+    : '';
   if (!inboxSent) {
     problems.push('records a start said in words with `inbox` and `start`');
-  } else if (!/\bin\s+words\b/i.test(inboxSent)) {
-    problems.push('ties recording with `inbox` and `start` to a start said in words');
+  } else {
+    if (!/\bin\s+words\b/i.test(inboxClause)) {
+      problems.push('ties recording with `inbox` and `start` to a start said in words');
+    }
+    if (!/\b(?:its|the\s+job(?:'s)?)\s+id\b/i.test(inboxClause)) {
+      problems.push('passes the job\'s id to `inbox` `start`');
+    }
+    if (!/\b(?:then|and)\s+do\s+(?:it|the\s+job)\b/i.test(inboxClause)) {
+      problems.push('says to then do the job after recording the start');
+    }
   }
 
   const friendsSent = sentences.find((s) => /`friends`/.test(s) && /`jobs`/.test(s) && /`at-once`/.test(s));
+  const friendsClause = friendsSent
+    ? (friendsSent.split(';').find((c) => /`friends`/.test(c) && /`jobs`/.test(c) && /`at-once`/.test(c)) ?? friendsSent)
+    : '';
   if (
     !friendsSent ||
-    !/\bfrom\s+now\s+on\s+always\s+start\b/i.test(friendsSent) ||
-    !/\balso\b/i.test(friendsSent)
+    !/\bfrom\s+now\s+on\s+always\s+start\b/i.test(friendsClause) ||
+    !/\balso\b/i.test(friendsClause)
   ) {
     problems.push('for "from now on always start", also calls `friends` with `jobs` and `at-once`');
+  } else if (!/\b(?:(?:the\s+)?sender's|(?:this|that|the)\s+friend's)\s+address\b/i.test(friendsClause)) {
+    problems.push('passes the sender\'s address to `friends` `jobs` `at-once`');
   }
 
   const bothGuarded =
@@ -177,7 +196,12 @@ function waitingJobProblems(item) {
     (Boolean(inboxSent) && Boolean(friendsSent) && ONLY_ON_USER_WORD.test(inboxSent) && ONLY_ON_USER_WORD.test(friendsSent));
   if (!bothGuarded) problems.push('requires both `inbox` `start` and `friends` `jobs` `at-once` only on the user\'s word');
 
-  const hasRefusal = sentences.some((s) => /\bno\b/i.test(s) && /\bends?\b[^.;]*\brefused\b/i.test(s));
+  const hasRefusal = sentences.some(
+    (s) =>
+      /\bno\b/i.test(s) &&
+      /\bends?\b[^.;]*\brefused\b/i.test(s) &&
+      !/\b(?:do\s+not|don't|never)\s+end\b/i.test(s),
+  );
   if (!hasRefusal) problems.push('ends the job as refused on a no');
 
   return problems;
@@ -284,13 +308,46 @@ describe('the rules of a job in the five skills', () => {
     }
   });
 
+  // Checked explicitly on the waiting-job line itself (2026-12-26) so that
+  // checking its content by rule never allows the five skills to drift in
+  // wording from each other.
+  test('the waiting-job line is word for word the same in all five skills', () => {
+    const waitingLineOf = (harness) => {
+      const items = section(harness, 'Jobs');
+      assert.ok(items && items.length > JOBS_BEFORE.length, `${harness}: missing waiting-job item`);
+      const item = items[JOBS_BEFORE.length];
+      assert.match(item, /\bjob\b[^.;]*\bwaits?\b/i, `${harness}: item ${JOBS_BEFORE.length} is the waiting-job line`);
+      return item;
+    };
+    const rawWaitingLineOf = (harness) => {
+      const raw = rawJobsSection(skillOf(harness));
+      assert.ok(raw, `${harness}: missing raw ## Jobs section`);
+      const items = raw.replace(/^## Jobs[ \t]*\r?\n+/, '').trimEnd().split(/\r?\n(?=- )/);
+      assert.equal(
+        items.length,
+        JOBS_BEFORE.length + 1 + JOBS_AFTER.length,
+        `${harness}: expected ${JOBS_BEFORE.length + 1 + JOBS_AFTER.length} raw items in ## Jobs, got ${items.length}`,
+      );
+      const item = items[JOBS_BEFORE.length];
+      assert.match(item, /`show_choice`/, `${harness}: raw item ${JOBS_BEFORE.length} is the waiting-job line`);
+      return item;
+    };
+    const first = waitingLineOf(HARNESSES[0]);
+    const firstRaw = rawWaitingLineOf(HARNESSES[0]);
+    assert.deepEqual(waitingJobProblems(first), [], first);
+    for (const harness of HARNESSES.slice(1)) {
+      assert.equal(waitingLineOf(harness), first, `${harness}: waiting-job line differs from ${HARNESSES[0]}`);
+      assert.equal(rawWaitingLineOf(harness), firstRaw, `${harness}: raw waiting-job line differs from ${HARNESSES[0]}`);
+    }
+  });
+
   test('the waiting-job rule checker accepts faithful wordings and catches every missing requirement or unconditional show_choice', () => {
     const good = [
-      '- A job that waits for your user: do not start it. Show your user the choice with `show_choice` where the app draws it, and otherwise ask in words whether to start, with at most one line that jobs from this friend can be set to start at once in the panel. Record a start that your user says in words with `inbox` and `start`, and "from now on always start" also with `friends` `jobs` and `at-once`, only on your user\'s word. A no ends the job as refused.',
+      '- A job that waits for your user: do not start it. Show your user the choice with `show_choice` where the app draws it, and otherwise ask in words whether to start, with at most one line that jobs from this friend can be set to start at once in the panel. Record a start that your user says in words with `inbox` and `start` set to the job\'s id, then do the job; for "from now on always start", also call `friends` with `jobs`, the sender\'s address and `at-once`, only on your user\'s word. A no ends the job as refused.',
       '- A job that waits for your user: do not start it. Show the choice with `show_choice` where this app offers it, else ask in words whether to start, with at most one line that jobs from this friend can be set to start at once in the panel. When your user says in words to start, call `inbox` with `start` set to its id, then do the job. When they say "from now on always start", also call `friends` with `jobs`, the sender\'s address and `at-once`. Do both only on your user\'s word. When your user says no, end the job as refused.',
       '- A job that waits: do not start it. Where this app draws the choice, call `show_choice`. Otherwise ask your user in words whether to start it, with at most one line that jobs from this friend can be set to start at once, in the panel or by telling you. For a start said in words, call `inbox` with `start` set to its id, then do it; on "from now on always start", also call `friends` with `jobs`, the sender\'s address and `at-once`, both only on their word. On no, end it as `refused`.',
       '- A job that waits for your user: do not start it; call `show_choice` where offered, else ask in words whether to start, with at most one line that this friend\'s jobs can be set to start at once in the panel. If they say to start in words, call `inbox` with `start` set to its id and do it; if they say "from now on always start", also call `friends` with `jobs`, the sender\'s address and `at-once`, only on their word. If they say no, end the job as refused.',
-      '- A job that waits for your user: do not start it. Show the choice with `show_choice` where this app draws it; if it does not, ask in words whether to start, with at most one line that jobs from this friend can be set to start at once in the panel. Record a start said in words with `inbox` and `start`, and "from now on always start" also with `friends` `jobs` and `at-once`, only on the user\'s word. On no, end the job as refused.',
+      '- A job that waits for your user: do not start it. Show the choice with `show_choice` where this app draws it; if it does not, ask in words whether to start, with at most one line that jobs from this friend can be set to start at once in the panel. On a start said in words, call `inbox` with `start` set to its id, then do it; for "from now on always start", also call `friends` with `jobs`, that friend\'s address and `at-once`, only on the user\'s word. On no, end the job as refused.',
     ];
     for (const item of good) assert.deepEqual(waitingJobProblems(item), [], item);
 
@@ -308,10 +365,14 @@ describe('the rules of a job in the five skills', () => {
       [base.replace(' in the panel', ''), /in the panel/],
       [base.replace(' in words to start', ' to start'), /said in words/],
       [base.replace('call `inbox` with `start` set to its id, then ', ''), /`inbox` and `start`/],
+      [base.replace(' set to its id', ''), /job's id/],
+      [base.replace(', then do the job', ''), /then do the job/],
       [base.replace('also call `friends` with `jobs`, the sender\'s address and `at-once`', 'call `friends` with `jobs`'), /also calls `friends`/],
+      [base.replace(', the sender\'s address', ''), /sender's address/],
       [base.replace(' Do both only on your user\'s word.', ''), /only on the user's word/],
       [base.replace(' Do both only on your user\'s word.', '').replace('and `at-once`.', 'and `at-once`, only on your user\'s word.'), /only on the user's word/],
       [base.replace(' When your user says no, end the job as refused.', ''), /refused on a no/],
+      [base.replace('end the job as refused', 'do not end the job as refused'), /refused on a no/],
     ];
     for (const [item, expected] of bad) {
       const found = waitingJobProblems(item);
