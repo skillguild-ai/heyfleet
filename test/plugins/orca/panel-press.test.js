@@ -91,7 +91,7 @@ const noHomeKey = (calls) => {
 // shop-helper holds its home (Home Chat HELPER_S) and shop-helper/desk by
 // DESK_S. A notice waits for qa/review, which no chat holds; the fallback
 // main/home is held by no chat.
-async function world(t, { ps, kqChats, helperChats, open, kqBotJson, prefix = 'orca-press-' } = {}) {
+async function world(t, { ps, kqChats, helperChats, open, kqBotJson, extraChats = {}, prefix = 'orca-press-' } = {}) {
   const s = scratch(t, prefix);
   const home = path.join(s.dir, 'home');
   const ctx = orcaStore(s, home, { base: T0, identity: true });
@@ -122,6 +122,7 @@ async function world(t, { ps, kqChats, helperChats, open, kqBotJson, prefix = 'o
         { id: HELPER_S, home: true, title: 'Shop' },
         { id: DESK_S, home: false, title: 'Desk' },
       ]),
+      ...extraChats,
     },
     open,
   });
@@ -464,3 +465,90 @@ test('bin/panel.js answerRequest: state gives every row press false with the def
   for (const row of out.mailboxes) assert.equal(row.press, false, `${row.bot}/${row.name}: press false`);
   assert.deepEqual(seam.opens, []);
 });
+
+// ------------------------------------------------------------ Orca's id shape (review of 2026-12-26)
+
+// The Orca chat id and the Orca bot id of a press must both have Orca's id
+// shape, a lowercase UUID, as plugins/orca/lib/caller.js and deliver.js
+// require, before any `orca` call of the press: a flag-shaped or malformed
+// value never reaches Orca's command line. A row whose chat id has another
+// shape has no press.
+const BAD_IDS = [
+  ['--help', '--help'],
+  ['--environment=x', '--environment=x'],
+  ['-x', '-x'],
+  ['an uppercase UUID', 'C0FFEE00-0000-4000-8000-00000000000C'],
+  ['a UUID with a trailing newline', 'c0ffee00-0000-4000-8000-00000000000c\n'],
+  ['a UUID with a space', 'c0ffee00-0000-4000-8000-00000000000c '],
+  ['chat:<uuid>', 'chat:c0ffee00-0000-4000-8000-00000000000c'],
+  ['a short hex string', 'c0ffee00'],
+];
+const listCalls = (calls, botId) =>
+  calls.map(strip).filter((c) => c[0] === 'bot' && c[1] === 'chats' && c[2] !== 'open' && c[c.indexOf('--bot') + 1] === botId && c.includes('--all'));
+
+for (const [what, bad] of BAD_IDS) {
+  test(`id shape: a named chat whose chat id is ${what} is not opened, and Orca gets no bot chats open`, T, async (t) => {
+    const { seam, on, store } = await world(t);
+    assert.equal(setChat(store, { chat: bad, bot: 'kq', name: 'review', now: T0 }).status, 'set', 'set-up: the odd id holds kq/review');
+    const { panelChange } = await loadPanel();
+    const out = await panelChange({ action: 'open', mailbox: 'kq/review' }, on);
+    assert.equal(out.status, 'not-opened', out.text);
+    assert.match(out.text, NOT_OPENED);
+    assert.deepEqual(seam.opens, [], 'no bot chats open call');
+  });
+
+  test(`id shape: with pressOn true, the row of a named chat whose chat id is ${what} has press false`, T, async (t) => {
+    const { on, store } = await world(t);
+    assert.equal(setChat(store, { chat: bad, bot: 'kq', name: 'review', now: T0 }).status, 'set', 'set-up: the odd id holds kq/review');
+    const { panelState } = await loadPanel();
+    const { mailboxes } = await panelState(on);
+    assert.equal(byPair(mailboxes, 'kq', 'review').chat, bad, 'set-up: the row shows that chat');
+    assert.equal(byPair(mailboxes, 'kq', 'review').press, false);
+    assert.equal(byPair(mailboxes, 'shop-helper', 'desk').press, true, 'a good id beside it keeps its press');
+  });
+
+  test(`id shape: when Orca's list gives a Home Chat id that is ${what}, kq/home is not opened, and Orca gets no bot chats open`, T, async (t) => {
+    const { seam, on } = await world(t, {
+      kqChats: chatsOf('kq', [{ id: bad, home: true, title: 'Daily work' }, { id: OWN_S, home: false, title: 'Code review' }]),
+    });
+    const { panelChange } = await loadPanel();
+    const out = await panelChange({ action: 'open', mailbox: 'kq/home' }, on);
+    assert.equal(out.status, 'not-opened', out.text);
+    assert.match(out.text, NOT_OPENED);
+    assert.deepEqual(seam.opens, [], 'no bot chats open call');
+  });
+
+  test(`id shape: with pressOn true, when Orca's list gives a Home Chat id that is ${what}, kq/home has press false`, T, async (t) => {
+    const { on } = await world(t, {
+      kqChats: chatsOf('kq', [{ id: bad, home: true, title: 'Daily work' }, { id: OWN_S, home: false, title: 'Code review' }]),
+    });
+    const { panelState } = await loadPanel();
+    const { mailboxes } = await panelState(on);
+    assert.equal(byPair(mailboxes, 'kq', 'home').press, false);
+    assert.equal(byPair(mailboxes, 'kq', 'review').press, true, 'kq\'s named chat with a good id keeps its press');
+  });
+
+  for (const mailbox of ['kq/review', 'kq/home']) {
+    test(`id shape: when kq's bot.json id is ${what}, ${mailbox} is not opened, and the press asks Orca for no chat list`, T, async (t) => {
+      // Orca answers for the odd id as for a real bot, so only the shape check stops the press.
+      const { seam, on } = await world(t, {
+        kqBotJson: { id: bad, name: 'kq' },
+        extraChats: {
+          [bad]: chatsOf('kq', [{ id: HOME_S, home: true, title: 'Daily work' }, { id: OWN_S, home: false, title: 'Code review' }]),
+        },
+      });
+      const { panelChange, panelState } = await loadPanel();
+      const before = seam.calls.length;
+      const out = await panelChange({ action: 'open', mailbox }, on);
+      const byChange = listCalls(seam.calls.slice(before), bad).length;
+      // The state after the press lists chats as panelState does; the press itself lists none.
+      const mid = seam.calls.length;
+      await panelState(on);
+      const byState = listCalls(seam.calls.slice(mid), bad).length;
+      assert.deepEqual(seam.opens, [], 'no bot chats open call');
+      assert.equal(out.status, 'not-opened', out.text);
+      assert.match(out.text, NOT_OPENED);
+      assert.equal(byChange - byState, 0, 'the press made no bot chats --all call with the odd id');
+    });
+  }
+}

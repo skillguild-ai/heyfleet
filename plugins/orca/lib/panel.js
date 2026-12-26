@@ -161,9 +161,15 @@ function open({ home, clock }) {
   return { dir, store, tools, address, ownCode };
 }
 
+// Orca's ids, of bots and of chats, as caller.js and deliver.js take them. A
+// value of another shape, such as one that starts with '-' and would be read
+// as an option, never reaches `orca` from a press (review of 2026-12-26).
+const ORCA_ID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/;
+const isOrcaId = (value) => typeof value === 'string' && ORCA_ID.test(value);
+
 // A row has a press only while the switch is on, and only when the chat that
-// holds it is known by its id.
-const withPress = (row, pressOn) => ({ ...row, press: pressOn === true && typeof row.chat === 'string' && row.chat !== '' });
+// holds it is known by an id of Orca's shape.
+const withPress = (row, pressOn) => ({ ...row, press: pressOn === true && isOrcaId(row.chat) });
 
 // The press on a mailbox row, `<bot>/<name>`: the chat that holds the pair is
 // looked up when the press arrives, so a panel that grew old opens no chat that
@@ -180,6 +186,7 @@ async function press(mailbox, { store, home, orca, pressOn }) {
   if (typeof held !== 'string' || held === '') return none(`no chat holds ${bot}/${name}`);
   const known = (await knownBots(orca, home)).get(bot);
   if (!known) return none(`${bot} is not one of Orca's bots`);
+  if (!isOrcaId(known.id)) return none(`the Orca id of ${bot} is not of Orca's form`);
   let chat = held;
   if (isHomeKey(held)) {
     if (held !== homeKey(bot)) return none(`no chat holds ${bot}/${name}`);
@@ -187,6 +194,7 @@ async function press(mailbox, { store, home, orca, pressOn }) {
     if (!homeChat) return none(`Orca gave no Home Chat for ${bot}`);
     chat = homeChat.id;
   }
+  if (!isOrcaId(chat)) return none(`the chat that holds ${bot}/${name} has no id of Orca's form`);
   let opened = false;
   try {
     const answer = await orca(['bot', 'chats', 'open', chat, '--bot', known.id, '--focus']);
