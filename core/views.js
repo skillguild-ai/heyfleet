@@ -91,7 +91,7 @@ button{font:inherit;padding:6px 12px;margin:0 6px 6px 0;cursor:pointer}
 
 const SCRIPT = `
 (function(){
-var n=0,open={},jobId=null,busy=false;
+var n=0,open=Object.create(null),jobId=null,busy=false,note='';
 var el=function(i){return document.getElementById(i);};
 var post=function(m){m.jsonrpc='2.0';parent.postMessage(m,'*');};
 var ask=function(method,params){return new Promise(function(ok,no){var id=++n;open[id]={ok:ok,no:no};post({id:id,method:method,params:params});});};
@@ -99,12 +99,13 @@ var size=function(){var d=document.documentElement;if(d)post({method:'ui/notific
 var say=function(t){el('said').textContent=t;size();};
 var setButtons=function(on){el('buttons').hidden=!on;['start','do-not','always'].forEach(function(b){el(b).disabled=!on||busy;});};
 var draw=function(s){
-  if(!s||typeof s!=='object'){say('Heyfleet gave no state for this job.');return;}
+  var extra=note;note='';
+  if(!s||typeof s!=='object'){setButtons(false);say((extra?extra+' ':'')+'Heyfleet gave no state for this job.');return;}
   el('from').textContent=s.app?('From '+s.app+(s.machine?' on '+s.machine:'')+(s.from?' ('+s.from+')':'')):'';
   el('text').textContent=typeof s.text==='string'?s.text:'';
   el('line').textContent=s.state==='waits'&&typeof s.line==='string'?s.line:'';
   setButtons(s.state==='waits');
-  say(typeof s.said==='string'?s.said:'');
+  say((extra?extra+' ':'')+(typeof s.said==='string'?s.said:''));
 };
 var stateOf=function(r){
   if(r&&r.structuredContent&&typeof r.structuredContent==='object')return r.structuredContent;
@@ -112,11 +113,11 @@ var stateOf=function(r){
 };
 var call=function(name,args){return ask('tools/call',{name:name,arguments:args}).then(function(r){
   var s=stateOf(r);if(!s&&r&&r.isError)throw new Error((r.content&&r.content[0]&&r.content[0].text)||'refused');return s;});};
-var load=function(){if(jobId===null)return;call('choice_state',{id:jobId}).then(draw,function(e){setButtons(false);say('Heyfleet could not be asked: '+e.message);});};
+var load=function(){if(jobId===null)return;call('choice_state',{id:jobId}).then(draw,function(e){var extra=note;note='';setButtons(false);say((extra?extra+' ':'')+'Heyfleet could not be asked: '+e.message);});};
 var learn=function(id){if(typeof id!=='string'||id===''||jobId===id)return;jobId=id;load();};
 var press=function(choice){return function(){
   if(busy||jobId===null)return;busy=true;setButtons(true);say('Sending your choice to Heyfleet...');
-  call('choice_press',{id:jobId,choice:choice}).then(function(s){busy=false;draw(s);},function(e){busy=false;say('Not recorded: '+e.message);load();});
+  call('choice_press',{id:jobId,choice:choice}).then(function(s){busy=false;if(s&&typeof s==='object'){draw(s);return;}note='Heyfleet gave no clear answer to your press.';load();},function(e){busy=false;note='Not recorded: '+e.message+'.';load();});
 };};
 el('start').onclick=press('start');
 el('do-not').onclick=press('do-not');

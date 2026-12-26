@@ -54,7 +54,9 @@ async function standIn(t, harness, bodies) {
   // The agent calls show_choice once for a job; an app that draws the page
   // again gives it the stored input and result of that first call.
   const firstResults = new Map();
-  const page = async (id) => {
+  // answers: replies the host gives in place of the tool server (openPage);
+  // draw false: do not wait for a drawn state.
+  const page = async (id, { answers = [], draw = true } = {}) => {
     let toolResult = firstResults.get(id);
     if (toolResult === undefined) {
       toolResult = await client.call('show_choice', { id });
@@ -62,9 +64,9 @@ async function standIn(t, harness, bodies) {
       firstResults.set(id, toolResult);
     }
     const html = await readHtml();
-    const p = openPage({ html, call: (params) => client.request('tools/call', params), toolInput: { id }, toolResult });
+    const p = openPage({ html, call: (params) => client.request('tools/call', params), toolInput: { id }, toolResult, answers });
     pages.push(p);
-    await drawn(p);
+    if (draw) await drawn(p);
     return p;
   };
   const state = async (id) => (await client.call('choice_state', { id })).structuredContent;
@@ -204,3 +206,84 @@ for (const harness of ['orca', 'antigravity', 'copilot']) {
     assert.equal(reportsOf(h, harness).length, 1);
   });
 }
+
+// ============================================================ replies the page cannot use (after the review of 2026-12-25)
+// The host may refuse a press (the user cancelled the app's own question, or
+// the call timed out), or answer something the page cannot read. The page then
+// asks for the state again and shows what holds, keeps the reason of a refused
+// press in view, and never leaves buttons shown that cannot be pressed.
+
+const settle = () => new Promise((resolve) => setTimeout(resolve, 150));
+const MALFORMED = { result: { content: [{ type: 'text', text: 'this is not JSON' }], isError: false } };
+
+function assertButtonsUsable(p, where) {
+  assert.equal(p.els.buttons.hidden, false, `${where}: the buttons are shown`);
+  for (const id of Object.keys(BUTTON_LABELS)) {
+    assert.equal(p.els[id].hidden, false, `${where}: ${id} is shown`);
+    assert.notEqual(p.els[id].disabled, true, `${where}: ${id} can be pressed again`);
+  }
+}
+
+test('codex: a press that the host refuses with a JSON-RPC error records nothing; the page asks for the state again, keeps "Not recorded: " with the reason in view beside what holds, and the buttons can be pressed again', T, async (t) => {
+  const s = await standIn(t, 'codex', ['one']);
+  const { h, ids: [id] } = s;
+  const p = await s.page(id);
+  const states = p.answered('choice_state').length;
+  p.answerNext('choice_press', { error: { code: -32000, message: 'the user cancelled the question of the app' } });
+  p.press('start');
+  await waitFor(() => p.answered('choice_press').length === 1, { what: 'the refused press to be answered' });
+  await waitFor(() => p.answered('choice_state').length > states, { what: 'the page to ask for the state again' });
+  await settle();
+  const state = await s.state(id);
+  assert.equal(state.state, 'waits', 'set-up: the job still waits');
+  const said = p.els.said.textContent;
+  assert.ok(said.startsWith('Not recorded: '), `the reason stays in view: ${said}`);
+  assert.ok(said.includes('the user cancelled the question of the app'), `with the error message: ${said}`);
+  assert.ok(said.includes(state.said), `and what holds: ${said}`);
+  assertButtonsUsable(p, 'after a refused press');
+  assert.equal(jobRow(h, 'codex', id).start, null, 'nothing is recorded');
+  assert.equal(reportsOf(h, 'codex').length, 0);
+
+  // The buttons work again: Start now counts.
+  await pressAndWait(p, 'start');
+  await waitFor(() => p.els.buttons.hidden === true, { what: 'the buttons to go once started' });
+  assert.equal(jobRow(h, 'codex', id).start, 'press');
+});
+
+test('codex: a press answered with a result that is no error but cannot be read leaves no stuck buttons: the page asks for the state again and shows it, with buttons that can be pressed while the job waits', T, async (t) => {
+  const s = await standIn(t, 'codex', ['one']);
+  const { h, ids: [id] } = s;
+  const p = await s.page(id);
+  const states = p.answered('choice_state').length;
+  p.answerNext('choice_press', MALFORMED);
+  p.press('do-not');
+  await waitFor(() => p.answered('choice_press').length === 1, { what: 'the press to be answered' });
+  await waitFor(() => p.answered('choice_state').length > states, { what: 'the page to ask for the state again' });
+  await settle();
+  const state = await s.state(id);
+  assert.equal(state.state, 'waits', 'set-up: the host forwarded nothing, the job still waits');
+  assertButtonsUsable(p, 'after an unreadable press answer');
+  assert.ok(p.els.said.textContent.includes(state.said), `what holds is shown: ${p.els.said.textContent}`);
+  assert.equal(jobRow(h, 'codex', id).ended, null);
+});
+
+test('codex: a state answer that the page cannot read hides the buttons: at the first drawing, and after they were shown', T, async (t) => {
+  const s = await standIn(t, 'codex', ['one']);
+  const { ids: [id] } = s;
+  // At the first drawing.
+  const first = await s.page(id, { answers: [['choice_state', MALFORMED]], draw: false });
+  await waitFor(() => first.answered('choice_state').length >= 1, { what: 'the page to ask for the state' });
+  await settle();
+  assert.equal(first.els.buttons.hidden, true, 'no buttons for a state the page cannot read');
+
+  // After the buttons were shown: a refused press, then an unreadable state.
+  const later = await s.page(id);
+  assertButtonsUsable(later, 'set-up: drawn while the job waits');
+  const states = later.answered('choice_state').length;
+  later.answerNext('choice_press', { error: { code: -32000, message: 'no answer in time' } });
+  later.answerNext('choice_state', MALFORMED);
+  later.press('start');
+  await waitFor(() => later.answered('choice_state').length > states, { what: 'the page to ask for the state again' });
+  await settle();
+  assert.equal(later.els.buttons.hidden, true, 'no buttons once the state cannot be read');
+});

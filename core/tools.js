@@ -318,7 +318,7 @@ function receiverAtIn(store, target, now) {
 }
 
 // Queues a notice in the caller's transaction, or says why its text is refused.
-function writeNoticeIn(store, address, { friend, target, fromBot, replyTo, fyi, job = false, plainJob = false, body, created, lifetime = MAX_LIFETIME_S, waitsFor = null }) {
+function writeNoticeIn(store, address, { friend, target, fromBot, replyTo, fyi, job = false, plainJob = false, body, created, lifetime = MAX_LIFETIME_S, waitsFor = null, untilExpires = false }) {
   // A version from before 2026-12-25 refuses a longer text without a word.
   if ([...body].length > OLD_MAX_CODE_POINTS && !takesLong(store, friend.id)) {
     return {
@@ -349,6 +349,10 @@ function writeNoticeIn(store, address, { friend, target, fromBot, replyTo, fyi, 
     created,
     expires: created + lifetime * 1000,
     ...(waitsFor ? { waitsFor } : {}),
+    // No chat waits for this send to try it again (the end of a job by a press,
+    // 2026-12-25): the publisher tries it again while it can still go out. It
+    // never goes out.
+    ...(untilExpires ? { untilExpires: true } : {}),
   };
   const requestId = enqueue(store, { kind: 'notice', payload });
   if (!fyi) listSent(store, { requestId, payload, own: address });
@@ -646,7 +650,7 @@ export function createTools({
   // Ends `job` in the caller's transaction: the record, and what goes to its
   // sender. `bot` and `replyTo` name this side in a notice to an older version.
   // Shared by `send` with `ends` and the press "Do not" (2026-12-25).
-  function endIn(job, { outcome, result: resultText, bot, replyTo, now, refused, words }) {
+  function endIn(job, { outcome, result: resultText, bot, replyTo, now, refused, words, untilExpires = false }) {
     const start = job.start ?? 'none';
     const friend = store.db
       .prepare(`SELECT id FROM friends WHERE id = ? AND state = 'friend' AND (removed_at IS NULL OR removed_at < ?)`)
@@ -674,7 +678,7 @@ export function createTools({
       } else {
         const notice = words(resultText === '' ? outcome : `${outcome}: ${resultText}`);
         if (notice.refused) return { answer: notice.refused };
-        queued = writeNotice({ friend: receiver.friend, target, fromBot: bot, replyTo, fyi: true, body: notice.text, created: now });
+        queued = writeNotice({ friend: receiver.friend, target, fromBot: bot, replyTo, fyi: true, body: notice.text, created: now, untilExpires });
         if (queued.refused) return { answer: refused(queued.refused.reason) };
       }
     }
@@ -929,6 +933,8 @@ export function createTools({
           now,
           refused: (reason) => ({ status: 'refused', text: reason }),
           words: (text) => ({ text: cleanText(text) }),
+          // No chat waits to send its notice again (design decision 63).
+          untilExpires: true,
         });
         if (ended.answer?.status !== 'ended') return { pressed: false, choice: { ...before.choice, said: `Not recorded: ${ended.answer?.text ?? 'it could not be ended'}.` } };
         return { pressed: true, requestId: ended.requestId ?? null, choice: choiceOf(id).choice };

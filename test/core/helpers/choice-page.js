@@ -84,8 +84,10 @@ function elementsOf(html) {
 //   whole JSON-RPC reply of the tool server ({ result } or { error }).
 // - toolInput: the arguments of the agent's show_choice call ({ id }).
 // - toolResult: the result of that call, as the tool server gave it.
-// Answers { els, fromPage, replies, toolCalls(name), press(id), close() }.
-export function openPage({ html, call, toolInput, toolResult }) {
+// - answers: [[name, reply], ...] the host gives in place of the next
+//   tools/call of each `name` (see answerNext below), from the first call on.
+// Answers { els, fromPage, replies, toolCalls(name), press(id), answerNext(name, reply), close() }.
+export function openPage({ html, call, toolInput, toolResult, answers = [] }) {
   const scripts = scriptsOf(html);
   assert.equal(scripts.length, 1, 'the page has one script');
   assert.doesNotMatch(scripts[0].attrs, /\bsrc\s*=/i, 'the script is inline');
@@ -97,6 +99,11 @@ export function openPage({ html, call, toolInput, toolResult }) {
   const replies = []; // { params, reply } of every tools/call the host forwarded
   const timers = new Set();
   const logged = [];
+  // name -> [reply, ...]: what the host answers in place of the tool server,
+  // once each, for the next tools/call of that name.
+  const instead = new Map();
+  const answerNext = (name, reply) => instead.set(name, [...(instead.get(name) ?? []), reply]);
+  for (const [name, reply] of answers) answerNext(name, reply);
   let closed = false;
 
   const deliver = (data) =>
@@ -114,7 +121,9 @@ export function openPage({ html, call, toolInput, toolResult }) {
       if (typeof m.method === 'string' && m.id !== undefined) {
         if (m.method === 'ui/initialize') return deliver({ jsonrpc: '2.0', id: m.id, result: INITIALIZE_RESULT });
         if (m.method === 'tools/call') {
-          Promise.resolve(call(m.params)).then(
+          const queued = instead.get(m.params?.name);
+          const given = queued?.length ? queued.shift() : undefined;
+          Promise.resolve(given === undefined ? call(m.params) : { jsonrpc: '2.0', id: m.id, ...clone(given) }).then(
             (reply) => {
               replies.push({ params: m.params, reply });
               deliver(reply.error ? { jsonrpc: '2.0', id: m.id, error: reply.error } : { jsonrpc: '2.0', id: m.id, result: reply.result });
@@ -196,6 +205,9 @@ export function openPage({ html, call, toolInput, toolResult }) {
       fromPage.map((p) => p.message).filter((m) => m?.method === 'tools/call' && m.params?.name === name),
     // The answered tools/call requests for `name`.
     answered: (name) => replies.filter((r) => r.params?.name === name),
+    // The host answers the next tools/call of `name` itself with `reply`,
+    // { error: { code, message } } or { result }, and does not forward it.
+    answerNext,
     // A press of the user on the button with the id `id`.
     press(id) {
       const el = els[id];
