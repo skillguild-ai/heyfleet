@@ -1,0 +1,208 @@
+// The choice through each tool server, over MCP (step 7 of the change
+// hand-over-jobs-with-trust-per-friend): core/tool-server.js (Claude Code,
+// Codex, GitHub Copilot), plugins/orca/bin/server.js and
+// plugins/antigravity/scripts/server.js.
+// Written from the requirement and the public interface, not from the code:
+// spec chat-views "The choice in the chat that got a job", "A press is checked
+//   against the record" (the page text is the same on every read, before and
+//   after a press; a press counts only for a job of the app that the chat
+//   runs in), "No card, no window and no web page", "Where each app shows the
+//   choice and the panel" (until the live check of an app, nothing is drawn
+//   there and inbox asks in words); message-delivery "A chat is told by a
+//   fixed hint, as the wake table says" (the report after a press);
+// design.md of the change, decisions 3 (no elicitation), 17, 18 (show_choice
+//   is offered only in a plugin whose app draws the choice; the page tools
+//   are for the page alone).
+// The homes are real setups with fake gcloud and Pub/Sub
+// (test/core/helpers/connect-home.js); the jobs go with the real tools,
+// publisher and receiver before the tool server starts (choice-home.js).
+
+process.env.TZ = 'UTC';
+
+import { test } from 'node:test';
+import assert from 'node:assert/strict';
+import fs from 'node:fs';
+import path from 'node:path';
+import { CHOICE_SWITCH, CHOICE_PAGE, CHOICE_URI, PAGE_MIME } from '../../core/views.js';
+import { claimAnnouncements } from '../../core/notices.js';
+import { SKIP } from '../core/helpers/setup-fakes.js';
+import { fakeGoogle } from '../core/helpers/google.js';
+import { scratch } from '../core/helpers/procs.js';
+import {
+  AT_ONCE_LINE, CHOICE_URI_TEXT, PAGE_MIME_TEXT, CHOICE_TOOL_NAMES,
+} from '../core/helpers/choice-page.js';
+import {
+  HARNESSES, serve, textOf, jobHome, waitingJobs, jobRow, reportsOf,
+} from './choice-home.js';
+
+const T = { timeout: 90_000, skip: SKIP };
+const OTHER = { 'claude-code': 'codex', codex: 'claude-code', copilot: 'codex', orca: 'claude-code', antigravity: 'codex' };
+const APP = { 'claude-code': 'Claude Code', codex: 'Codex', copilot: 'GitHub Copilot', orca: 'Orca', antigravity: 'Antigravity' };
+
+// The servers of every TCP or pipe server this process holds.
+const listening = () => process.getActiveResourcesInfo().filter((name) => /ServerWrap|UDPWrap/i.test(name)).length;
+
+const requestsToClient = (client) => client.messages.filter((m) => typeof m.method === 'string');
+
+// ============================================================ the switch is off
+
+test('CHOICE_SWITCH is off for all five plugins', () => {
+  for (const harness of HARNESSES) assert.equal(CHOICE_SWITCH[harness], false, harness);
+});
+
+for (const harness of HARNESSES) {
+  test(`${harness}: with the switch off, tools/list has none of the three tools, initialize names no resources, and resources/list is an unknown method`, T, async (t) => {
+    const h = await jobHome(t, harness, OTHER[harness]);
+    for (const choice of [undefined, false]) {
+      const client = await serve(t, harness, h.home, { pubsub: h.mail.client(`${harness}-off-${choice}`), tokens: h.tokens, choice });
+      const names = (await client.request('tools/list')).result.tools.map((tool) => tool.name);
+      for (const name of CHOICE_TOOL_NAMES) assert.ok(!names.includes(name), `${harness} (choice ${choice}): ${name} is not listed`);
+      assert.deepEqual([...names].sort(), ['friends', 'inbox', 'log', 'send', 'whoami'], `${harness} (choice ${choice}): the five tools of today`);
+      assert.equal(client.init.result.capabilities.resources, undefined, `${harness} (choice ${choice}): no resources`);
+      for (const method of ['resources/list', 'resources/read']) {
+        const reply = await client.request(method, method === 'resources/read' ? { uri: CHOICE_URI_TEXT } : {});
+        assert.equal(reply.error?.code, -32601, `${harness} (choice ${choice}): ${method} is an unknown method`);
+      }
+    }
+  });
+}
+
+test('codex: not set up, with the switch off, nothing of the choice is listed either', T, async (t) => {
+  const s = scratch(t, 'choice-bare-');
+  const home = path.join(s.dir, 'home');
+  fs.mkdirSync(home);
+  const google = fakeGoogle({ emptyWaitMs: 20 });
+  const client = await serve(t, 'codex', home, { pubsub: google.client('codex-bare') });
+  const names = (await client.request('tools/list')).result.tools.map((tool) => tool.name);
+  for (const name of CHOICE_TOOL_NAMES) assert.ok(!names.includes(name), name);
+});
+
+// ============================================================ the switch is on
+
+function assertChoiceTools(tools, where) {
+  const byName = Object.fromEntries(tools.map((tool) => [tool.name, tool]));
+  for (const name of CHOICE_TOOL_NAMES) assert.ok(byName[name], `${where}: ${name} is listed`);
+  assert.equal(byName.show_choice._meta?.ui?.resourceUri, CHOICE_URI_TEXT, `${where}: show_choice is drawn with the page`);
+  const shown = byName.show_choice._meta.ui.visibility;
+  assert.ok(shown === undefined || shown.includes('model'), `${where}: the agent sees show_choice`);
+  assert.deepEqual(byName.choice_state._meta?.ui?.visibility, ['app'], `${where}: choice_state is for the page alone`);
+  assert.deepEqual(byName.choice_press._meta?.ui?.visibility, ['app'], `${where}: choice_press is for the page alone`);
+  assert.equal(byName.choice_press.annotations?.readOnlyHint, false, `${where}: choice_press is not read only`);
+  assert.deepEqual(byName.choice_press.inputSchema.properties.choice.enum, ['start', 'do-not', 'always'], where);
+  for (const name of CHOICE_TOOL_NAMES) assert.equal(typeof byName[name].title, 'string', `${where}: ${name} has a title`);
+  for (const name of ['friends', 'inbox', 'log', 'send', 'whoami']) assert.ok(byName[name], `${where}: ${name} stays`);
+}
+
+async function readPage(client, where) {
+  const reply = await client.request('resources/read', { uri: CHOICE_URI_TEXT });
+  assert.equal(reply.error, undefined, `${where}: ${JSON.stringify(reply.error)}`);
+  assert.equal(reply.result.contents.length, 1, where);
+  const [content] = reply.result.contents;
+  assert.equal(content.uri, CHOICE_URI_TEXT, where);
+  assert.equal(content.mimeType, PAGE_MIME_TEXT, where);
+  return content.text;
+}
+
+for (const harness of HARNESSES) {
+  const other = OTHER[harness];
+  test(`${harness}: with choice true, the three tools are listed with their _meta, the page is served, the same before and after a press, and Start records the press and wakes the chat that got the job`, T, async (t) => {
+    const h = await jobHome(t, harness, other);
+    const { ids: [id], there, chat } = await waitingJobs(h, harness, other, ['please run the tests']);
+    const ports = listening();
+    const client = await serve(t, harness, h.home, { pubsub: h.mail.client(`${harness}-on`), tokens: h.tokens, choice: true });
+
+    assert.equal(typeof client.init.result.capabilities.resources, 'object', `${harness}: initialize names resources`);
+    assertChoiceTools((await client.request('tools/list')).result.tools, harness);
+    const list = await client.request('resources/list', {});
+    assert.equal(list.error, undefined, JSON.stringify(list.error));
+    assert.deepEqual(
+      list.result.resources.map(({ uri, mimeType }) => ({ uri, mimeType })),
+      [{ uri: CHOICE_URI_TEXT, mimeType: PAGE_MIME_TEXT }],
+    );
+    const before = await readPage(client, harness);
+    assert.equal(before, CHOICE_PAGE, `${harness}: the page is CHOICE_PAGE`);
+    assert.equal(await readPage(client, harness), before, `${harness}: the same on a second read`);
+    assert.equal(CHOICE_URI, CHOICE_URI_TEXT);
+    assert.equal(PAGE_MIME, PAGE_MIME_TEXT);
+
+    // The agent's call: no chat_ticket is given.
+    const shown = await client.call('show_choice', { id });
+    assert.notEqual(shown.isError, true, textOf(shown));
+    assert.deepEqual(shown.structuredContent, { id });
+
+    const state = await client.call('choice_state', { id });
+    assert.notEqual(state.isError, true, textOf(state));
+    assert.deepEqual(state.structuredContent, JSON.parse(state.content[0].text), `${harness}: the structured content is the state, the text its JSON`);
+    assert.equal(state.content[0].text, JSON.stringify(state.structuredContent));
+    const { said, ...rest } = state.structuredContent;
+    assert.equal(typeof said, 'string');
+    assert.deepEqual(rest, {
+      id, state: 'waits', from: `${there}/alpha`, app: APP[other], machine: h.me(other).config.machine, text: 'please run the tests',
+      start: null, startAt: null, ended: null, endedAt: null, line: AT_ONCE_LINE,
+    });
+
+    const press = await client.call('choice_press', { id, choice: 'start' });
+    assert.notEqual(press.isError, true, textOf(press));
+    assert.equal(press.content[0].text, JSON.stringify(press.structuredContent));
+    assert.deepEqual([press.structuredContent.state, press.structuredContent.start], ['started', 'press']);
+    const row = jobRow(h, harness, id);
+    assert.equal(row.start, 'press');
+    assert.equal(typeof row.start_at, 'number');
+    const reports = reportsOf(h, harness);
+    assert.equal(reports.length, 1, `${harness}: one report`);
+    assert.deepEqual([reports[0].state, reports[0].to_bot, reports[0].to_chat], ['unread', row.to_bot, row.to_chat]);
+    const claimed = h.withStore(harness, (store) => claimAnnouncements(store, { chat, now: Date.now() }));
+    assert.deepEqual(claimed, { claimed: 1, unread: 1, hint: 'heyfleet: 1 unread for main' }, `${harness}: the chat that got the job is woken`);
+
+    const again = await client.call('choice_press', { id, choice: 'do-not' });
+    assert.deepEqual([again.structuredContent.state, again.structuredContent.start], ['started', 'press'], `${harness}: a later press changes nothing`);
+    assert.equal(jobRow(h, harness, id).ended, null);
+
+    assert.equal(await readPage(client, harness), before, `${harness}: the same page text after the press`);
+    assert.deepEqual(requestsToClient(client), [], `${harness}: no request to the client (no elicitation, no card)`);
+    assert.equal(listening(), ports, `${harness}: no port is opened`);
+  });
+}
+
+for (const harness of HARNESSES) {
+  const other = OTHER[harness];
+  test(`${harness}: with choice true, a job of another app's store is no job here: none, and a press changes nothing there`, T, async (t) => {
+    const h = await jobHome(t, other, harness);
+    const { ids: [id] } = await waitingJobs(h, other, harness, ['a job for the other app']);
+    const client = await serve(t, harness, h.home, { pubsub: h.mail.client(`${harness}-foreign`), tokens: h.tokens, choice: true });
+    const state = await client.call('choice_state', { id });
+    assert.equal(state.structuredContent.state, 'none', textOf(state));
+    const press = await client.call('choice_press', { id, choice: 'start' });
+    assert.equal(press.structuredContent.state, 'none', textOf(press));
+    const shown = await client.call('show_choice', { id });
+    assert.ok(textOf(shown).startsWith('no choice: '), textOf(shown));
+    const row = jobRow(h, other, id);
+    assert.deepEqual([row.start, row.ended], [null, null], 'the job of the other app still waits');
+    assert.deepEqual(reportsOf(h, other), [], 'no report there');
+    assert.deepEqual(reportsOf(h, harness), [], 'no report here');
+  });
+}
+
+test('codex: with choice true, Do not and Always through the server do what a press does', T, async (t) => {
+  const h = await jobHome(t, 'codex', 'claude-code');
+  const { ids: [no, always, next] } = await waitingJobs(h, 'codex', 'claude-code', ['do not', 'always', 'next']);
+  const client = await serve(t, 'codex', h.home, { pubsub: h.mail.client('codex-two'), tokens: h.tokens, choice: true });
+
+  const refused = await client.call('choice_press', { id: no, choice: 'do-not' });
+  assert.deepEqual([refused.structuredContent.state, refused.structuredContent.ended], ['ended', 'refused'], textOf(refused));
+  const row = jobRow(h, 'codex', no);
+  assert.deepEqual([row.ended, row.start, row.result], ['refused', 'none', 'The user said no.']);
+  const ends = h.outbox('codex').filter((r) => r.kind === 'end').map((r) => JSON.parse(r.payload));
+  assert.equal(ends.length, 1, 'one end for the sender');
+  assert.deepEqual([ends[0].notice, ends[0].outcome, ends[0].start], [no, 'refused', 'none']);
+  assert.deepEqual(reportsOf(h, 'codex'), [], 'no report for Do not');
+
+  const started = await client.call('choice_press', { id: always, choice: 'always' });
+  assert.deepEqual([started.structuredContent.state, started.structuredContent.start], ['started', 'press'], textOf(started));
+  const friends = await client.call('friends', { action: 'list' });
+  const line = textOf(friends).split('\n').find((l) => l.startsWith(`${h.me('claude-code').address} — friend — `));
+  assert.ok(line?.includes(' — jobs: at-once'), `friends list: ${textOf(friends)}`);
+  assert.equal(reportsOf(h, 'codex').length, 1, 'one report for Always');
+  // A job that was read before the setting keeps waiting.
+  assert.equal((await client.call('choice_state', { id: next })).structuredContent.state, 'waits');
+});

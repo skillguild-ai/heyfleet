@@ -1,7 +1,7 @@
 // The tool server of the Claude Code, Codex and Copilot plugins
 // (docs/design.md "Mailroom: one per identity" and "Each plugin"; spec
 // harness-plugins "The same tools everywhere"): a stdio MCP server with the tools whoami, send,
-// inbox, friends and log, and, in the same process, the mailroom runner, which
+// inbox, friends and log (and the choice, where its switch is on: core/views.js), and, in the same process, the mailroom runner, which
 // takes the lease when it is free. Orca and Antigravity have tool servers of
 // their own (plugins/orca/bin/server.js, plugins/antigravity/scripts/server.js).
 //
@@ -32,6 +32,7 @@ import { startMailroom } from './mailroom.js';
 import { topicsReader, readConfigFile, CONFIG_CHANGED, CONFIG_CHANGE_KEY, CONFIG_UNREADABLE } from './pubsub.js';
 import { serveMcp } from './mcp.js';
 import { PANEL_HARNESSES, PANEL_TOOL_DEFINITIONS, PANEL_RESOURCE, PANEL_HTML, PANEL_PRESS_ON } from './panel.js';
+import { CHOICE_TOOLS, CHOICE_TOOL_NAMES, choiceOn, choiceResources } from './views.js';
 
 export { STORE_FILE };
 const CHATS_LOG = 'chats.log';
@@ -182,19 +183,41 @@ export function notSetUpText(harness) {
 // redeemed and no caller looked up for them, because both write to the store
 // (and Orca's lookup starts commands), and `log` changes nothing (spec
 // message-delivery "Both sides keep a record"; 2026-12-25).
-// The panel's tools show and change what belongs to the app, never to a chat
-// (2026-12-25).
-export const NO_CALLER = new Set(['log', 'open_panel', 'panel_state', 'panel_change']);
+// The tools of the choice take none either: the page that calls two of them
+// has no chat ticket, and each finds its job by id in the store of its app
+// (2026-12-25). The panel's tools show and change what belongs to the app,
+// never to a chat (2026-12-25).
+export const NO_CALLER = new Set(['log', ...CHOICE_TOOL_NAMES, 'open_panel', 'panel_state', 'panel_change']);
 
-// The tools and the pages of a harness: the panel only where the app draws
-// it as a page of the plugin (spec chat-views "Where each app shows the choice
-// and the panel").
-export function toolDefinitionsFor(harness) {
-  return PANEL_HARNESSES.includes(harness) ? [...TOOL_DEFINITIONS, ...PANEL_TOOL_DEFINITIONS] : TOOL_DEFINITIONS;
+// The panel is offered where the app draws it as a page of the plugin (spec
+// chat-views "Where each app shows the choice and the panel").
+const offersPanel = (harness) => PANEL_HARNESSES.includes(harness);
+
+// The tools and pages that the plugin of `harness` serves: the choice only
+// where its switch is on (core/views.js); `choice` overrides the switch.
+export function servedTools(harness, choice) {
+  return [
+    ...TOOL_DEFINITIONS,
+    ...(choiceOn(harness, choice) ? CHOICE_TOOLS : []),
+    ...(offersPanel(harness) ? PANEL_TOOL_DEFINITIONS : []),
+  ];
 }
 
-export function resourcesFor(harness) {
-  return PANEL_HARNESSES.includes(harness) ? [{ ...PANEL_RESOURCE, text: PANEL_HTML }] : [];
+export function servedResources(harness, choice) {
+  return [
+    ...(choiceOn(harness, choice) ? choiceResources() : []),
+    ...(offersPanel(harness) ? [{ ...PANEL_RESOURCE, text: PANEL_HTML }] : []),
+  ];
+}
+
+// What a tool's result gives over MCP. The tools of the choice also give their
+// data as structuredContent, which the page reads; so do those of the panel.
+export function mcpAnswer(name, result) {
+  const answer = { text: result.text, isError: ERROR_STATUSES.has(result.status) };
+  if ((name === 'choice_state' || name === 'choice_press') && result.choice) answer.structuredContent = result.choice;
+  if (name === 'show_choice' && typeof result.id === 'string') answer.structuredContent = { id: result.id };
+  if ((name === 'panel_state' || name === 'panel_change') && result.structuredContent) answer.structuredContent = result.structuredContent;
+  return answer;
 }
 
 // failed: a friends connect in which a pair failed, as `heyfleet connect` exits 1 (2026-12-25).
@@ -269,12 +292,14 @@ export async function startToolServer({
   onInboxRead,
   onInputEnd,
   submitTimeoutMs,
+  choice,
   // The press on a held mailbox row of the panel: the switch, off until the
   // live checks, and the app's means to open a chat (core/panel.js).
   panelPress = PANEL_PRESS_ON[harness] ?? false,
   openChat = null,
 } = {}) {
   const dir = heyfleetDir(harness, { home });
+  const offersChoice = choiceOn(harness, choice);
   const ready = readSetup(dir);
   let store = null;
   let mailroom = null;
@@ -352,13 +377,14 @@ export async function startToolServer({
       kick: () => mailroom.kick(),
       checkConfig: readTopics,
       home,
+      choice: offersChoice,
       panelPress,
       openChat,
     });
   }
 
   const notSetUp = notSetUpText(harness);
-  const definitions = toolDefinitionsFor(harness).map((definition) => ({
+  const definitions = servedTools(harness, offersChoice).map((definition) => ({
     ...definition,
     call: async (input) => {
       if (!tools) return { text: notSetUp, isError: true };
@@ -372,7 +398,7 @@ export async function startToolServer({
       } catch {
         // a failing callback changes nothing for the call
       }
-      return { text: result.text, isError: ERROR_STATUSES.has(result.status), structuredContent: result.structuredContent };
+      return mcpAnswer(definition.name, result);
     },
   }));
   let mailroomStopping = null;
@@ -382,7 +408,7 @@ export async function startToolServer({
     output,
     server: { name: 'heyfleet', version: packageVersion() },
     tools: definitions,
-    resources: resourcesFor(harness),
+    resources: servedResources(harness, offersChoice),
     onInputEnd: () => {
       try {
         extraStopping = onInputEnd?.();

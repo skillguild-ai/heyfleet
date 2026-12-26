@@ -52,6 +52,8 @@ export async function startCodexToolServer({
   // Test seam: called after each tool call, as core's onCall. No product
   // caller passes it; it lets a test act between a read and its return.
   onCall,
+  // Overrides the switch of the choice (core/views.js), for tests and test builds.
+  choice,
 } = {}) {
   if (!toolServerOn({ env, parentExecutable })) {
     const served = serveMcp({ input, output, server: { name: 'heyfleet', version: packageVersion() }, tools: [] });
@@ -85,6 +87,7 @@ export async function startCodexToolServer({
     onInboxRead: (store, chat) => inboxRead(store, chat),
     onCall,
     onInputEnd: stopWaker,
+    choice,
     // The panel's press opens a chat with the same link as the opener. The
     // user pressed in ChatGPT, so no app is given back the front (2026-12-25).
     ...(opener ? { openChat: (chat) => opener.open(chat) } : {}),

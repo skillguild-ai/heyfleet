@@ -389,13 +389,51 @@ The home of an Orca bot is shown as its Home Chat, with the id and the `title` o
 
 Orca's panels have no clipboard call. The button "Copy friend code" sends `change` with `copy`; the child on Node 26 hands this identity's code to the system clipboard (`pbcopy` on a Mac, `xclip` on Linux, `clip` on Windows). It counts as done when the command exits with 0 within 5 seconds, else it is killed; its output is not read, because `xclip` leaves a helper behind that keeps it open. The code also stands in the panel as text, so that it can be selected and copied by hand when the clipboard command is missing; the panel then says so. Why: the spec asks for a button that copies the code, and no Orca call does it. Drawback: on Linux it needs `xclip`. What else was possible: only the code as text (no button, against the spec).
 
-### 64. Step 8: the panel's tools, what "connected" means, and the press behind a switch in the code (AI, 2026-12-25)
+### 64. The page learns its job from the app, and asks the program for everything else (AI, 2026-12-25)
+
+The page of the choice holds no data: it takes the job's id from the arguments of the agent's `show_choice` call, which the app gives it (`ui/notifications/tool-input`; as ways out the `show_choice` result's `structuredContent`, `{ id }`, and `hostContext.toolInfo`), and then calls `choice_state` with it. `choice_state` and `choice_press` answer the same object, as `structuredContent` and as its JSON in the text: the state (`waits`, `started`, `ended` or `none`), who sent it (address, app and computer), the text, how and when it started or ended, one sentence for the user, and the line of decision 26. The three tools of the choice take no chat (`NO_CALLER`): the page has no chat ticket, and a job is found by its id in the store of the app only, so a press counts only for a job of that app. A press that arrives when the job no longer waits changes nothing and answers what holds.
+
+- Why: the page text must be the same for every job and every read (decision 18), and the state must come from the record each time it is drawn.
+- Drawback: an app that gives the page none of the three ways to learn the id draws a page that says only that it asks for the state; the agent's way out by words stays. The live check of step 11 shows which way each app uses.
+- What else was possible: the id in the page's address (`ui://heyfleet/choice.html?id=`; a page that differs for each job, which an app may cache or refuse); a chat ticket for the page (the hooks give tickets only to tool calls of the agent).
+
+### 65. Only a job read here, from a friend, with no start and no end, can be decided on the page (AI, 2026-12-25)
+
+The buttons show, and a press counts, only for a job that a chat here has read, whose sender is still a friend, with no start recorded and not ended. A job not read yet, and a job whose sender was removed, show no buttons and say why; `show_choice` answers `no choice:` with the same reason, and also for a message that is no job and for a job that started at once.
+
+- Why: these are the jobs that wait for the user, the same as the open jobs of decision 58; a job that no chat has read was never put before the user.
+- Drawback: in Orca, a job whose mail failed stays unread and gets no buttons; the user starts it in words (decision 59).
+- What else was possible: buttons for an unread job too (it would be started before any chat read it).
+
+### 66. Start writes Heyfleet's report for the chat that got the job; Do not ends it as `send` with `ends` does (AI, 2026-12-25)
+
+"Start" records `press` and its time, and in the same transaction writes one unread report (kind `report`, id `start-<job id>`) with the job's own `to_bot` and `to_chat`, so the routing gives it to the chat that the job's name points to now, as decision 17 says; the usual wake path of each app delivers it. "From now on always start" first sets the sender to `at-once`, as `friends` `jobs` does (with its row in `audit`), then does the same. "Do not" ends the job as refused with the result "The user said no." by the same code as `send` with `ends` (`endIn` in `core/tools.js`), so the `end`, or for an older version the notice for information, goes to the sender; that notice names the job's own name here as the reply-to, and, since no chat waits to send it again, the publisher tries it again while it can still go out, as the notice that a job waits (`untilExpires` in the stored payload, never on the wire). It writes no report.
+
+- Why: one path for every app, and the end of a job written in one place.
+- Drawback: the report goes to the chat that holds the job's name when it is pressed; if the name moved since the reading, the new chat gets it, as it would get the job's end.
+- What else was possible: a report to the chat that read the job (the store keeps no such link; the routing decides everywhere else).
+
+### 67. The switch of each plugin is a constant in `core/views.js`, and off serves nothing new (AI, 2026-12-25)
+
+`CHOICE_SWITCH` holds one value for each plugin, all `false` until step 11 has seen the choice drawn and pressed in that app. Off, a tool server lists the five tools of today, has no resources, declares the same capabilities and the same protocol versions as before, and `inbox` and Orca's mail ask in words. On, it also lists `show_choice` (with `_meta.ui.resourceUri`), `choice_state` and `choice_press` (with `_meta.ui.visibility: ["app"]`), serves the page as a resource, declares `resources` and the extension `io.modelcontextprotocol/ui`, also speaks the protocol version `2025-11-25`, which the apps drew pages with in the tries, and the line of a waiting job says to call `show_choice` (it stays shorter than the line that asks in words, so the worst case of decision 53 holds). The tool servers, the wrappers of Codex and Copilot and Orca's waker take an option `choice` that overrides the switch, for the tests and for the test build of the live checks.
+
+- Why: main stays releasable, and an app that does not draw the page never gets a tool whose page it cannot show.
+- Drawback: switching an app on is a change of code and a release.
+- What else was possible: a setting in `config.json` or an environment variable (a user or an agent could switch on a view that was never seen to work).
+
+### 68. The skills keep asking in words until a switch is on (AI, 2026-12-25)
+
+The skills do not name `show_choice` yet: no app offers it while every switch is off, and decision 55 keeps tools that are not there out of the texts. The line of a waiting job in `inbox` names `show_choice` in an app whose switch is on, so the agent is told where it can be used; the skills name it when step 11 switches the first app on.
+
+- Drawback: one more change of the skills at step 11.
+- What else was possible: naming it now "where inbox says so" (a sentence about a tool that no app has).
+
+### 69. Step 8: the panel's tools, what "connected" means, and the press behind a switch in the code (AI, 2026-12-25)
 
 - `open_panel`, `panel_state` and `panel_change` are offered by the plugins of Codex, GitHub Copilot and Antigravity only. Claude Code draws its panel with the mod (step 9) and Orca in its sidebar (step 10); until then they offer neither the tool nor the page, so no agent there calls a tool whose page is not drawn.
 - `panel_change` has the actions `add`, `remove` and `jobs`, which call the same code as `friends` with the same arguments, and `open` for the press on a mailbox row. No action takes, gives or moves a name. Its answer carries the state after the change, so the page draws what holds without a second call. The three tools take no caller, like `log`: what they show and change belongs to the app, not to a chat.
 - "Connected" in the panel means that the app is set up and its Google login does not count as failed (core/login.js); when it fails, the panel shows the same sentence that `send` and `inbox` show. Why: these are the two things that stop notices that Heyfleet knows of without a call to Google. Drawback: a fault that the mailroom has not met yet is not shown. What else was possible: a call to Google on each draw (slow, and a cost on every refresh).
 - The page refreshes when it is drawn, when it is shown again (the page's own visibility and focus), with a button, and after each change; it does not ask on a timer. Why: a timer would call the app's tool every few seconds while the panel stands at the side. Drawback: a change by the agent shows only at the next refresh, as the spec allows.
-- A friend is removed with two presses on the same button ("Remove", then "Remove …? Press again"), because a dialog of the page is a window that pops up. Drawback: one press more.
 - The switch of the press is a constant in core/panel.js, `PANEL_PRESS_ON`, `{ codex: false }`; step 11 sets it after the live check. The tool server takes `panelPress` and `openChat` so that tests can turn it on against a stand-in; the Codex plugin gives `openChat` from its chat opener (`open -g codex://threads/<chat id>`), with no app given back to the front, because the user pressed in ChatGPT. Copilot and Antigravity give no `openChat`, so their press opens nothing whatever the switch says. A press looks up the chat that holds the pair when it arrives, so an old page cannot open a chat that lost the name.
 - `friends` `mailboxes` in Orca shows the home of an Orca bot as its Home Chat with the id from `orca bot chats --bot <id> --all` and no time, never the key `orca-home:<bot>`; when Orca cannot be asked, the row says "the Home Chat of the Orca bot <bot>" without an id. Why: the key is internal, and a list that fails should still say who holds the name. Drawback: one call of `orca worktree ps` and one of `orca bot chats` for each bot with a home, on each call of `mailboxes` in Orca.
 - What else was possible: the panel's state in the answer of `open_panel` (the page would then show a state that grows old, and the agent would see all of it); a page that differs on each read (refused by Copilot).

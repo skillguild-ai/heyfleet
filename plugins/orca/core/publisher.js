@@ -409,8 +409,9 @@ export function createPublisher({
     const result = settled(messageId, raw);
     audit(stillMine, { messageId, kind: 'notice', to, token, result });
     // No chat waits to send it again, so it is tried again later with the same
-    // id while it can still go out.
-    if (waitNotice && (result.status === 'not-sent' || result.status === 'unknown') && !noticePin(to, payload).refusal) return DEFER;
+    // id while it can still go out: the notice that a job waits, and the end of
+    // a job by a press that goes as a notice to an older version (2026-12-25).
+    if ((waitNotice || payload.untilExpires === true) && (result.status === 'not-sent' || result.status === 'unknown') && !noticePin(to, payload).refusal) return DEFER;
     return { ...result, messageId };
   }
 

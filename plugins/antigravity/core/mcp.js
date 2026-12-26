@@ -1,20 +1,23 @@
-// A stdio MCP server with tools, and the fixed pages of MCP Apps as resources
-// when it is given some (the panel, 2026-12-25): newline-delimited JSON-RPC
-// 2.0, one JSON object per line, over an input and an output stream. Node
+// A stdio MCP server with tools, and pages as resources when it is given
+// some (MCP Apps, core/views.js): newline-delimited JSON-RPC 2.0, one JSON
+// object per line, over an input and an output stream. Node
 // built-ins only. Nothing but JSON-RPC replies is written to the output, so
 // stdout stays clean for the harness.
 
 import readline from 'node:readline';
 
 const SUPPORTED_PROTOCOLS = ['2025-06-18', '2025-03-26', '2024-11-05'];
-const DEFAULT_PROTOCOL = SUPPORTED_PROTOCOLS[0];
+// A server with pages (MCP Apps, core/views.js) also speaks the version that
+// the apps drew pages with in the tries of 2026-12-25; one with tools only
+// stays as it was.
+const PAGE_PROTOCOLS = ['2025-11-25', ...SUPPORTED_PROTOCOLS];
+const UI_EXTENSION = 'io.modelcontextprotocol/ui';
+const RESOURCE_NOT_FOUND = -32002;
 const PARSE_ERROR = -32700;
 const INVALID_REQUEST = -32600;
 const METHOD_NOT_FOUND = -32601;
 const INVALID_PARAMS = -32602;
 const INTERNAL_ERROR = -32603;
-const RESOURCE_NOT_FOUND = -32002;
-const UI_EXTENSION = 'io.modelcontextprotocol/ui';
 
 const isObject = (value) => value !== null && typeof value === 'object' && !Array.isArray(value);
 const validId = (id) => typeof id === 'string' || Number.isInteger(id);
@@ -46,23 +49,10 @@ function argumentProblem(schema, args) {
   return null;
 }
 
-// A resource is { uri, name, mimeType, text, _meta }: its text is given on
-// every read as it is, so that an app that reads it again finds no change.
-// The resource methods are answered only by a server given a list, also an
-// empty one; for any other they stay unknown methods.
-export function serveMcp({ input, output, server, tools = [], resources, onInputEnd } = {}) {
+export function serveMcp({ input, output, server, tools = [], resources = [], onInputEnd } = {}) {
   const byName = new Map(tools.map((tool) => [tool.name, tool]));
-  const hasResources = Array.isArray(resources);
-  const pages = hasResources ? resources : [];
-  const byUri = new Map(pages.map((resource) => [resource.uri, resource]));
-  const listed = ({ name, title, description, inputSchema, annotations, _meta }) => ({
-    name,
-    ...(title !== undefined ? { title } : {}),
-    description,
-    inputSchema,
-    ...(annotations !== undefined ? { annotations } : {}),
-    ...(_meta !== undefined ? { _meta } : {}),
-  });
+  const pages = new Map((Array.isArray(resources) ? resources : []).map((page) => [page.uri, page]));
+  const protocols = pages.size > 0 ? PAGE_PROTOCOLS : SUPPORTED_PROTOCOLS;
   const send = (message) => output.write(`${JSON.stringify({ jsonrpc: '2.0', ...message })}\n`);
   const fail = (id, code, message) => send({ id, error: { code, message } });
 
@@ -85,28 +75,23 @@ export function serveMcp({ input, output, server, tools = [], resources, onInput
       isError = true;
       structuredContent = undefined;
     }
-    return send({
-      id,
-      result: {
-        content: [{ type: 'text', text: String(text) }],
-        ...(isObject(structuredContent) ? { structuredContent } : {}),
-        isError: Boolean(isError),
-      },
-    });
+    const result = { content: [{ type: 'text', text: String(text) }], isError: Boolean(isError) };
+    if (isObject(structuredContent)) result.structuredContent = structuredContent;
+    return send({ id, result });
   }
 
   async function answer(id, method, params) {
     switch (method) {
       case 'initialize': {
         const asked = params.protocolVersion;
+        const capabilities = pages.size > 0
+          ? { tools: {}, resources: {}, extensions: { [UI_EXTENSION]: { mimeTypes: [...new Set([...pages.values()].map((page) => page.mimeType))] } } }
+          : { tools: {} };
         return send({
           id,
           result: {
-            protocolVersion: SUPPORTED_PROTOCOLS.includes(asked) ? asked : DEFAULT_PROTOCOL,
-            capabilities:
-              pages.length > 0
-                ? { tools: {}, resources: {}, extensions: { [UI_EXTENSION]: { mimeTypes: [...new Set(pages.map((r) => r.mimeType))] } } }
-                : { tools: {} },
+            protocolVersion: protocols.includes(asked) ? asked : protocols[0],
+            capabilities,
             serverInfo: server,
           },
         });
@@ -116,23 +101,33 @@ export function serveMcp({ input, output, server, tools = [], resources, onInput
       case 'tools/list':
         return send({
           id,
-          result: { tools: tools.map(listed) },
+          result: {
+            tools: tools.map(({ name, title, description, inputSchema, annotations, _meta }) => ({
+              name,
+              ...(title !== undefined ? { title } : {}),
+              description,
+              inputSchema,
+              ...(annotations !== undefined ? { annotations } : {}),
+              ...(_meta !== undefined ? { _meta } : {}),
+            })),
+          },
         });
-      case 'resources/list':
-        if (!hasResources) return fail(id, METHOD_NOT_FOUND, 'unknown method');
-        return send({ id, result: { resources: pages.map(({ uri, name, mimeType }) => ({ uri, name, mimeType })) } });
-      case 'resources/templates/list':
-        if (!hasResources) return fail(id, METHOD_NOT_FOUND, 'unknown method');
-        return send({ id, result: { resourceTemplates: [] } });
-      case 'resources/read': {
-        if (!hasResources) return fail(id, METHOD_NOT_FOUND, 'unknown method');
-        const resource = typeof params.uri === 'string' ? byUri.get(params.uri) : undefined;
-        if (!resource) return fail(id, RESOURCE_NOT_FOUND, 'unknown resource');
-        const { uri, mimeType, text, _meta } = resource;
-        return send({ id, result: { contents: [{ uri, mimeType, text, ...(_meta !== undefined ? { _meta } : {}) }] } });
-      }
       case 'tools/call':
         return callTool(id, params);
+      case 'resources/list':
+        if (pages.size === 0) return fail(id, METHOD_NOT_FOUND, 'unknown method');
+        return send({ id, result: { resources: [...pages.values()].map(({ uri, name, mimeType }) => ({ uri, name, mimeType })) } });
+      case 'resources/templates/list':
+        if (pages.size === 0) return fail(id, METHOD_NOT_FOUND, 'unknown method');
+        return send({ id, result: { resourceTemplates: [] } });
+      case 'resources/read': {
+        const page = pages.size > 0 && typeof params.uri === 'string' ? pages.get(params.uri) : undefined;
+        if (pages.size === 0) return fail(id, METHOD_NOT_FOUND, 'unknown method');
+        if (!page) return fail(id, RESOURCE_NOT_FOUND, 'unknown resource');
+        const content = { uri: page.uri, mimeType: page.mimeType, text: page.text };
+        if (page._meta !== undefined) content._meta = page._meta;
+        return send({ id, result: { contents: [content] } });
+      }
       default:
         return fail(id, METHOD_NOT_FOUND, 'unknown method');
     }
