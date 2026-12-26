@@ -83,6 +83,7 @@ test('the mod and the server: Start on a waiting job records a press and writes 
   const { client } = await serve(t, h);
   const en = await engine({ answer: wired(client) });
   const s = en.session({ id: readerChat(HARNESS) });
+  await en.settled(s, 'AbovePrompt', { hasSurvey: false, isWorking: false }); // the band first, as in the app
   const old = await en.settled(s, 'ToolUse', choiceUse(id));
   assert.ok(!isPassed(old), 'the mod draws the choice');
   assert.deepEqual(choiceButtons(old), CHOICE_KEYS, allText(old));
@@ -98,6 +99,7 @@ test('the mod and the server: Start on a waiting job records a press and writes 
   // The app is started again: a new register asks the server again.
   const again = await engine({ answer: wired(client) });
   const s2 = again.session({ id: readerChat(HARNESS) });
+  await again.settled(s2, 'AbovePrompt', { hasSurvey: false, isWorking: false }); // the band first, as in the app
   const drawn = await again.settled(s2, 'ToolUse', choiceUse(id));
   assert.deepEqual(choiceButtons(drawn), [], 'no buttons');
   assert.match(allText(drawn), /started/i, allText(drawn));
@@ -118,6 +120,7 @@ test('the mod and the server: Do not ends a job as refused; From now on always s
   const { client } = await serve(t, h);
   const en = await engine({ answer: wired(client) });
   const s = en.session({ id: readerChat(HARNESS) });
+  await en.settled(s, 'AbovePrompt', { hasSurvey: false, isWorking: false }); // the band first, as in the app
 
   await press(en, s, buttonsOf(await en.settled(s, 'ToolUse', choiceUse(no)))['do-not']);
   assert.equal(jobRow(h, HARNESS, no).ended, 'refused');
@@ -163,6 +166,7 @@ test('the mod and the server: the pane shows the friends and the mailboxes as th
   const { client } = await serve(t, h);
   const en = await engine({ answer: wired(client) });
   const s = en.session({ id: C1 });
+  await en.settled(s, 'AbovePrompt', { hasSurvey: false, isWorking: false }); // the band first, as in the app
   let drawn = await en.settled(s, 'Pane', {}, { requestId: PANE });
   const text = allText(drawn);
   const lines = linesOf(drawn);

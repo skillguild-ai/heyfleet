@@ -104,7 +104,12 @@ function assertCallsShape(s) {
 }
 
 const above = (en, s, props = {}) => en.settled(s, 'AbovePrompt', { hasSurvey: false, isWorking: false, ...props });
-const pane = (en, s) => en.settled(s, 'Pane', {}, { requestId: PANE });
+// The band is drawn before the pane, as in the app (the pane opens from its
+// button); the mod is on in a chat once its panel_state answered.
+const pane = async (en, s) => {
+  await above(en, s);
+  return en.settled(s, 'Pane', {}, { requestId: PANE });
+};
 const hasButton = (tree) => Object.hasOwn(buttonsOf(tree), 'heyfleet');
 
 // ============================================================ the module
@@ -250,7 +255,11 @@ test('the button: a chat whose record holds a call of a Heyfleet tool of the age
     [AGENT_TOOL('log'), true],
     [AGENT_TOOL('show_choice'), true],
     [AGENT_TOOL('open_panel'), true],
-    [AGENT_TOOL('inbox', 'heyfleet'), true],
+    // Only this plugin's own server counts (review of 2026-12-25).
+    [AGENT_TOOL('inbox', 'heyfleet'), false],
+    ['mcp__other_heyfleet_tools__log', false],
+    ['mcp__plugin_heyfleet_heyfleet_x__log', false],
+    ['mcp__plugin_other_heyfleet__whoami', false],
     ['mcp__other__whoami', false],
     [AGENT_TOOL('panel_state'), false],
     [AGENT_TOOL('panel_change'), false],
@@ -513,6 +522,10 @@ test('the pane: after the mod sees a tool.call of a Heyfleet tool of the agent, 
 
 // ============================================================ the choice
 
+// In each test the band above the prompt is drawn first, as Claude Code always
+// draws it: the mod is on in a chat only once its panel_state answered
+// (review of 2026-12-25).
+
 const JOB = '0123456789abcdef0123456789abcdef';
 const waits = (over = {}) => ({
   id: JOB, state: 'waits', from: 'owner/mac-b/codex/alpha', app: 'Codex', machine: 'mac-b', text: 'please run the tests',
@@ -551,6 +564,7 @@ test('the choice: the show_choice row is drawn by the mod: who sent it, the text
   const srv = choiceServer();
   const en = await engine({ answer: srv.answer });
   const s = en.session({ id: C1 });
+  await above(en, s); // the band is drawn first, as in the app: the mod learns that its server is there
   const drawn = await en.settled(s, 'ToolUse', choiceUse());
   assert.ok(!isPassed(drawn), 'the mod draws the choice in its place');
   const text = allText(drawn);
@@ -566,12 +580,18 @@ test('the choice: the show_choice row is drawn by the mod: who sent it, the text
   assertCallsShape(s);
 });
 
-test('the choice: also for a heyfleet server under another name', async () => {
+// Inverted by the review of 2026-12-25: only this plugin's own server counts.
+test('the choice: a show_choice of another server whose name holds heyfleet passes unchanged', async () => {
   const srv = choiceServer();
   const en = await engine({ answer: srv.answer });
   const s = en.session({ id: C1 });
-  const drawn = await en.settled(s, 'ToolUse', choiceUse({ tool: 'mcp__heyfleet__show_choice' }));
-  assert.ok(buttonsOf(drawn).start, allText(drawn));
+  await above(en, s); // the band is drawn first, as in the app: the mod learns that its server is there
+  for (const tool of ['mcp__heyfleet__show_choice', 'mcp__other_heyfleet_tools__show_choice']) {
+    const props = choiceUse({ tool });
+    const drawn = await en.settled(s, 'ToolUse', props);
+    assert.ok(isPassed(drawn), `${tool}: passes`);
+    assert.deepEqual(drawn.e.props, props, `${tool}: unchanged`);
+  }
 });
 
 for (const [choice, key] of [['start', 'start'], ['do-not', 'do-not'], ['always', 'always']]) {
@@ -579,6 +599,7 @@ for (const [choice, key] of [['start', 'start'], ['do-not', 'do-not'], ['always'
     const srv = choiceServer();
     const en = await engine({ answer: srv.answer });
     const s = en.session({ id: C1 });
+    await above(en, s); // the band is drawn first, as in the app: the mod learns that its server is there
     const drawn = await en.settled(s, 'ToolUse', choiceUse());
     await press(en, s, buttonsOf(drawn)[key]);
     assert.deepEqual(srv.presses, [{ id: JOB, choice }]);
@@ -593,6 +614,7 @@ test('the choice: a job that no longer waits shows what holds and no buttons', a
   const srv = choiceServer(waits(STARTED));
   const en = await engine({ answer: srv.answer });
   const s = en.session({ id: C1 });
+  await above(en, s); // the band is drawn first, as in the app: the mod learns that its server is there
   const drawn = await en.settled(s, 'ToolUse', choiceUse());
   assert.ok(!isPassed(drawn));
   assert.deepEqual(Object.keys(buttonsOf(drawn)).filter((k) => ['start', 'do-not', 'always'].includes(k)), []);
@@ -603,6 +625,7 @@ test('the choice: after the mod sees a tool.call of a Heyfleet tool (inbox with 
   const srv = choiceServer();
   const en = await engine({ answer: srv.answer });
   const s = en.session({ id: C1 });
+  await above(en, s); // the band is drawn first, as in the app: the mod learns that its server is there
   assert.ok(buttonsOf(await en.settled(s, 'ToolUse', choiceUse())).start, 'set-up: waits');
   const before = s.callsOf('choice_state').length;
   srv.current = waits({ state: 'started', start: 'word', startAt: SINCE, said: 'Started, because you said so in the chat' });
@@ -617,10 +640,12 @@ test('the choice: a new register (the app started again) asks again: a job start
   const srv = choiceServer();
   const first = await engine({ answer: srv.answer });
   const s1 = first.session({ id: C1 });
+  await above(first, s1); // the band is drawn first, as in the app: the mod learns that its server is there
   await first.settled(s1, 'ToolUse', choiceUse());
   srv.current = waits(STARTED);
   const again = await engine({ answer: srv.answer });
   const s2 = again.session({ id: C1 });
+  await above(again, s2); // the band is drawn first, as in the app: the mod learns that its server is there
   const drawn = await again.settled(s2, 'ToolUse', choiceUse());
   assert.ok(s2.callsOf('choice_state').length >= 1, 'asked again');
   assert.ok(!buttonsOf(drawn).start);
@@ -631,6 +656,7 @@ test('the choice: an errored, a running, or another tool\'s row passes unchanged
   const srv = choiceServer();
   const en = await engine({ answer: srv.answer });
   const s = en.session({ id: C1 });
+  await above(en, s); // the band is drawn first, as in the app: the mod learns that its server is there
   for (const props of [
     choiceUse({ isErrored: true }),
     choiceUse({ isRunning: true }),
@@ -651,6 +677,7 @@ test('the choice: a ToolGroup that holds a show_choice call is passed unfolded; 
   const srv = choiceServer();
   const en = await engine({ answer: srv.answer });
   const s = en.session({ id: C1 });
+  await above(en, s); // the band is drawn first, as in the app: the mod learns that its server is there
   const group = (calls) => ({ calls, isExpanded: false, isActive: false });
   const withChoice = group([
     { tool_use_id: 'toolu_a', tool: AGENT_TOOL('inbox'), input: {}, isRunning: false },

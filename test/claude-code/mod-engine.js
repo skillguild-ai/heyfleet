@@ -270,3 +270,32 @@ export async function press(en, s, button) {
   await button.onPress({ surface: 'desktop' });
   await en.idle(s);
 }
+
+// Lets the event loop run for about `ms` without waiting for calls in flight
+// (a test may hold one on purpose).
+export async function pause(ms = 30) {
+  for (let i = 0; i < 10; i += 1) await turn();
+  await sleep(ms);
+  for (let i = 0; i < 10; i += 1) await turn();
+}
+
+// Presses a Button without waiting for what it starts (its call may be held).
+export function fire(button) {
+  if (!button) throw new Error('no such button');
+  const out = button.onPress({ surface: 'desktop' });
+  if (out && typeof out.then === 'function') out.catch(() => {});
+  return out;
+}
+
+// The text of each Text element only (no Button or Link labels).
+export function textLinesOf(tree) {
+  return elementsOf(tree).filter((el) => el.type === 'Text').map((el) => flatStrings(el.props.children).join(''));
+}
+
+// Runs one drawing of `component` with an e that the test keeps, so a test can
+// check that the mod passed exactly that e on.
+export async function drawWith(en, s, component, props, { requestId } = {}) {
+  const e = { component, props, surface: 'desktop', ...(requestId === undefined ? {} : { requestId }) };
+  const out = await en.dispatch(s.$, 'ui.render', e);
+  return { e, out };
+}

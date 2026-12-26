@@ -7,32 +7,48 @@
 //
 // Claude Code drew an MCP App page but refused a press on it, so this module,
 // which Claude Code loads into its own process (hooks.json `modules`), draws
-// the choice in the row of the agent's call of show_choice, a button above the
-// prompt and the panel in a pane at the right. It holds no data of its own: it
-// asks the plugin's tool server each time, through the tools that only a page
-// or a mod may call (choice_state, choice_press, panel_state, panel_change),
-// and every press is checked against the record there. It imports nothing,
+// the choice below the row of the agent's call of show_choice, a button above
+// the prompt and the panel in a pane at the right. It holds no data of its
+// own: it asks the plugin's tool server, through the tools that only a page or
+// a mod may call (choice_state, choice_press, panel_state, panel_change), and
+// every press is checked against the record there. It imports nothing,
 // because Claude Code loads it alone; it reads no file and starts no program:
 // the press on a held mailbox row is a link that the app opens itself.
+//
+// It changes no component of the app unless it runs in the Claude desktop app
+// and the plugin's tool server answers there; everywhere else (the command
+// line, an Orca chat, where the plugin's server lists no tools) every
+// component passes as it came.
 
 // The plugin's server, as Claude Code lists it: plugin:<the name in
-// plugin.json>:<the key of the server in .mcp.json>.
+// plugin.json>:<the key of the server in .mcp.json>; and the exact start of
+// the names under which Claude Code gives the agent its tools.
 const PLUGIN = 'heyfleet';
 const SERVER = 'heyfleet';
 export const SERVER_NAME = `plugin:${PLUGIN}:${SERVER}`;
+export const TOOL_PREFIX = `mcp__plugin_${PLUGIN}_${SERVER}__`;
 export const PANE_ID = 'heyfleet-panel';
 
-// The tools that the agent calls; the page-only tools do not count, and
-// neither does a tool of another server.
+// A read of the choice's state or of the panel that is younger than this is
+// fresh: a drawing asks again only when no read is fresh, so that the redraw
+// that a read asks for does not start another read.
+export const FRESH_MS = 2000;
+// A first lookup of the panel that failed is tried again by a later drawing, at
+// most this many times, each this long after the last try.
+export const LOOK_RETRIES = 3;
+export const LOOK_RETRY_MS = 1000;
+// A drawing waits this long at most for a lookup; a redraw is asked for when
+// it ends.
+const LOOK_WAIT_MS = 1500;
+
+// The tools that the agent calls, by their exact names; the page-only tools do
+// not count, and neither does a tool of another server.
 const AGENT_TOOLS = new Set(['whoami', 'send', 'inbox', 'friends', 'log', 'show_choice', 'open_panel']);
-const TOOL_NAME = /^mcp__(.*heyfleet.*)__([a-z][a-z_]*)$/;
-const toolOf = (name) => (typeof name === 'string' ? TOOL_NAME.exec(name)?.[2] ?? null : null);
+const toolOf = (name) => (typeof name === 'string' && name.startsWith(TOOL_PREFIX) ? name.slice(TOOL_PREFIX.length) : null);
 const agentTool = (name) => AGENT_TOOLS.has(toolOf(name));
 const showChoice = (name) => toolOf(name) === 'show_choice';
 
-// A first look waits this long at most before the band is drawn; the drawing
-// is asked for again when the look ends.
-const LOOK_WAIT_MS = 1500;
+const NOT_SET_UP = /^not set up:/;
 
 const textOf = (result) =>
   Array.isArray(result?.content) ? result.content.map((c) => (typeof c?.text === 'string' ? c.text : '')).join('') : '';
@@ -50,7 +66,7 @@ function localTime(ms) {
 function within(promise, ms) {
   let timer;
   return Promise.race([
-    promise.finally(() => clearTimeout(timer)),
+    Promise.resolve(promise).finally(() => clearTimeout(timer)),
     new Promise((resolve) => {
       timer = setTimeout(resolve, ms);
     }),
@@ -58,18 +74,37 @@ function within(promise, ms) {
 }
 
 export function register(on) {
-  // What this module knows of each chat, by its session id. Nothing of it is
-  // kept: a new start of the app asks again.
+  // Whether the mod is on in this process: the desktop app (read once), and
+  // the plugin's tool server, known from an answer of panel_state that only
+  // that server gives ('ours'), else 'unknown'.
+  const gate = { desktop: null, server: 'unknown', tries: 0, lastTry: 0 };
+  // The panel's state, shared by every chat of the process. Requests go in
+  // order, as on the panel page (core/panel.js): one change at a time, a
+  // refresh asked during a change waits for it, and a reply that a newer
+  // request replaced is not drawn.
+  const panel = { state: null, text: null, readAt: 0, latest: 0, inflight: null, inflightSeq: 0, busy: false, refreshWanted: false, note: '' };
+  // The state of each job, by its id, shared by every row of that job.
+  const jobs = new Map();
+  // What the mod knows of each chat, by its session id; nothing is kept.
   const sessions = new Map();
+
   const sessionOf = (id) => {
     let s = sessions.get(id);
     if (!s) {
-      s = { id, look: null, off: false, used: false, answered: false, panel: null, panelText: null, note: '', busy: false, choices: new Map() };
+      s = { id, used: false, scanned: null };
       sessions.set(id, s);
     }
     return s;
   };
   const current = async ($) => sessionOf(await $.session.id());
+  const jobOf = (id) => {
+    let job = jobs.get(id);
+    if (!job) {
+      job = { id, state: null, note: '', readAt: 0, old: true, latest: 0, inflight: null, inflightSeq: 0, busy: false };
+      jobs.set(id, job);
+    }
+    return job;
+  };
 
   const redraw = ($) => {
     try {
@@ -83,29 +118,76 @@ export function register(on) {
     return result && typeof result === 'object' ? result : {};
   };
 
-  // The panel's state, from the tool server. A call that fails means that the
-  // plugin is off here (its server lists no tools), or not reached.
-  async function askPanel($, s) {
-    try {
-      const result = await call($, 'panel_state');
-      s.answered = true;
-      const state = structured(result);
-      if (result.isError || !state) {
-        s.panel = null;
-        s.panelText = textOf(result) || 'Heyfleet gave no answer.';
-      } else {
-        s.panel = state;
-        s.panelText = null;
-      }
-    } catch (error) {
-      s.answered = false;
-      s.panel = null;
-      s.panelText = `No link to Heyfleet: ${messageOf(error)}`;
+  const desktop = async ($) => {
+    if (gate.desktop === null) gate.desktop = (await $.env.get('CLAUDE_CODE_ENTRYPOINT')) === 'claude-desktop';
+    return gate.desktop;
+  };
+  const isOn = () => gate.desktop === true && gate.server === 'ours';
+
+  // ------------------------------------------------------------ the panel's state
+
+  function takePanelAnswer(result) {
+    const state = structured(result);
+    const text = textOf(result);
+    if (state && !result.isError) {
+      panel.state = state;
+      panel.text = null;
+      gate.server = 'ours';
+    } else if (result.isError && NOT_SET_UP.test(text)) {
+      panel.state = null;
+      panel.text = text;
+      gate.server = 'ours';
+    } else {
+      panel.state = null;
+      panel.text = text || 'Heyfleet gave no answer.';
     }
   }
 
-  // Whether this chat called a Heyfleet tool before, as its own record says
-  // (a chat that was started again). Read in memory only.
+  // Asks panel_state, unless a change runs (then it waits for the change) or
+  // the newest request is in flight already (then that one is shared).
+  function refreshPanel($) {
+    if (panel.busy) {
+      panel.refreshWanted = true;
+      return Promise.resolve();
+    }
+    if (panel.inflight && panel.inflightSeq === panel.latest) return panel.inflight;
+    const mine = ++panel.latest;
+    const asked = (async () => {
+      try {
+        const result = await call($, 'panel_state');
+        if (mine !== panel.latest) return;
+        takePanelAnswer(result);
+      } catch (error) {
+        if (mine !== panel.latest) return;
+        panel.state = null;
+        panel.text = `No link to Heyfleet: ${messageOf(error)}`;
+      } finally {
+        if (mine === panel.latest) panel.readAt = Date.now();
+      }
+    })().finally(() => {
+      if (panel.inflight === asked) panel.inflight = null;
+      if (gate.server !== 'ours') gate.lastTry = Date.now();
+      redraw($);
+    });
+    panel.inflight = asked;
+    panel.inflightSeq = mine;
+    return asked;
+  }
+
+  // The first lookup of the process, and a bounded number of tries again on
+  // later drawings while the server has not answered.
+  function lookUp($) {
+    if (gate.server === 'ours') return Promise.resolve();
+    if (panel.inflight) return panel.inflight;
+    if (gate.tries > LOOK_RETRIES) return Promise.resolve();
+    if (gate.tries > 0 && Date.now() - gate.lastTry < LOOK_RETRY_MS) return Promise.resolve();
+    gate.tries += 1;
+    return refreshPanel($);
+  }
+
+  // Whether this chat called one of this plugin's tools before, as its own
+  // record in the app says (a chat that was started again). Read in memory
+  // only; what compaction took out of the record is not seen.
   async function calledBefore($) {
     try {
       const rows = await $.session.messages({ as: 'api' });
@@ -118,31 +200,42 @@ export function register(on) {
     }
   }
 
-  // The first look of a chat, once: off outside the desktop app (no call at
-  // all), else whether the chat called a Heyfleet tool, and the panel's state,
-  // which also says whether the chat holds a name.
-  function lookOnce($, s) {
-    if (!s.look) {
-      s.look = (async () => {
-        if ((await $.env.get('CLAUDE_CODE_ENTRYPOINT')) !== 'claude-desktop') {
-          s.off = true;
-          return;
-        }
-        if (await calledBefore($)) s.used = true;
-        await askPanel($, s);
-      })()
-        .catch(() => {})
-        .finally(() => redraw($));
+  // Everything a drawing needs to know whether the mod is on: the desktop app
+  // (no call at all outside it), the chat's record, and the server.
+  async function look($, s) {
+    if (!(await desktop($))) return;
+    if (!s.scanned) {
+      s.scanned = calledBefore($).then((called) => {
+        if (called) s.used = true;
+      });
     }
-    return s.look;
+    await s.scanned;
+    await lookUp($);
   }
+  const lookWithin = async ($, s) => {
+    try {
+      await within(look($, s), LOOK_WAIT_MS);
+    } catch {
+      // not on
+    }
+  };
 
-  const holdsName = (s) => Array.isArray(s.panel?.mailboxes) && s.panel.mailboxes.some((m) => m?.chat === s.id);
-  const usesHeyfleet = (s) => !s.off && s.answered && (s.used || holdsName(s));
+  const holdsName = (s) => Array.isArray(panel.state?.mailboxes) && panel.state.mailboxes.some((m) => m?.chat === s.id);
+  const usesHeyfleet = (s) => isOn() && (s.used || holdsName(s));
 
-  // A Heyfleet tool of the agent: the chat uses Heyfleet now, and what the
-  // pane and the choices show is asked again, since the call may have changed
-  // it (a friend's setting, a start in words). The call itself goes on as it is.
+  // After a change of any kind, every job's state and the panel are asked
+  // again at their next drawing; the panel at once.
+  const markJobsOld = () => {
+    for (const job of jobs.values()) job.old = true;
+  };
+  const afterChange = ($) => {
+    markJobsOld();
+    void refreshPanel($);
+  };
+
+  // A call of one of this plugin's tools by the agent: the chat uses Heyfleet
+  // now, and what the pane and the choices show is asked again, since the call
+  // may have changed it. The call itself goes on as it is.
   on('tool.call', async ($, e, next) => {
     let s = null;
     if (agentTool(e?.tool)) {
@@ -157,9 +250,11 @@ export function register(on) {
       return await next(e);
     } finally {
       if (s) {
-        for (const choice of s.choices.values()) choice.stale = true;
-        void lookOnce($, s)
-          .then(() => (s.off ? undefined : askPanel($, s)))
+        void desktop($)
+          .then((onDesktop) => {
+            if (onDesktop) afterChange($);
+          })
+          .catch(() => {})
           .finally(() => redraw($));
       }
     }
@@ -170,7 +265,7 @@ export function register(on) {
   on('ui.render', { component: 'AbovePrompt' }, async ($, e, next) => {
     if (e?.props?.hasSurvey) return next(e);
     const s = await current($);
-    await within(lookOnce($, s), LOOK_WAIT_MS);
+    await lookWithin($, s);
     if (!usesHeyfleet(s)) return next(e);
     const { Box, Button } = $.ui.resolve(e);
     return Box({
@@ -180,7 +275,7 @@ export function register(on) {
           key: 'heyfleet',
           label: 'Heyfleet',
           onPress: async () => {
-            await askPanel($, s);
+            await refreshPanel($);
             await $.ui.open({ id: PANE_ID, title: 'Heyfleet', focus: true, closeOnEscape: true });
             redraw($);
           },
@@ -194,33 +289,48 @@ export function register(on) {
   on('ui.render', { component: 'Pane' }, async ($, e, next) => {
     if (e?.requestId !== PANE_ID) return next(e);
     const s = await current($);
-    await within(lookOnce($, s), LOOK_WAIT_MS);
-    if (s.off) return next(e);
-    if (s.panel === null && s.panelText === null) await askPanel($, s);
-    return drawPanel($, e, s);
+    await lookWithin($, s);
+    if (!isOn()) return next(e);
+    if (!panel.busy && Date.now() - panel.readAt >= FRESH_MS) await within(refreshPanel($), LOOK_WAIT_MS);
+    return drawPanel($, e);
   });
 
-  function drawPanel($, e, s) {
+  function drawPanel($, e) {
     const { Box, Text, Button, Input, Link } = $.ui.resolve(e);
     const text = (value, extra = {}) => Text({ ...extra, children: [String(value)] });
+    // One change at a time; its answer carries the state after it.
     const change = (args) => async () => {
-      if (s.busy) return;
-      s.busy = true;
-      s.note = 'Working';
+      if (panel.busy) return;
+      panel.busy = true;
+      const mine = ++panel.latest;
+      panel.note = 'Working';
       redraw($);
       try {
         const result = await call($, 'panel_change', args);
         const sc = structured(result);
         const said = (typeof sc?.result?.text === 'string' ? sc.result.text : '') || textOf(result);
-        if (sc?.state && typeof sc.state === 'object') {
-          s.panel = sc.state;
-          s.panelText = null;
+        if (mine === panel.latest) {
+          if (sc?.state && typeof sc.state === 'object') {
+            panel.state = sc.state;
+            panel.text = null;
+            panel.readAt = Date.now();
+          } else if (sc && 'state' in sc) {
+            // Made, but not read again: the old lists are cleared.
+            panel.state = null;
+            panel.text = `The panel could not be refreshed${sc.stateError ? `: ${sc.stateError}` : '.'}`;
+            panel.readAt = Date.now();
+          }
         }
-        s.note = said + (sc?.stateError ? ` The panel could not be refreshed: ${sc.stateError}` : '');
+        panel.note = said;
       } catch (error) {
-        s.note = `Not done: ${messageOf(error)}`;
+        panel.note = `Not done: ${messageOf(error)}`;
       } finally {
-        s.busy = false;
+        panel.busy = false;
+        markJobsOld();
+        if (panel.refreshWanted) {
+          panel.refreshWanted = false;
+          void refreshPanel($);
+        }
         redraw($);
       }
     };
@@ -228,17 +338,16 @@ export function register(on) {
       key: 'refresh',
       label: 'Refresh',
       onPress: async () => {
-        if (s.busy) return;
-        await askPanel($, s);
-        s.note = '';
+        panel.note = '';
+        await refreshPanel($);
         redraw($);
       },
     });
     const children = [text('Heyfleet in Claude Code', { bold: true })];
-    const p = s.panel;
+    const p = panel.state;
     if (!p) {
-      children.push(text(s.panelText ?? 'Asking Heyfleet...'), refresh);
-      if (s.note) children.push(text(s.note, { dimColor: true }));
+      children.push(text(panel.text ?? 'Asking Heyfleet...'), refresh);
+      if (panel.note) children.push(text(panel.note, { dimColor: true }));
       return Box({ flexDirection: 'column', children });
     }
     const friends = Array.isArray(p.friends) ? p.friends : [];
@@ -263,7 +372,7 @@ export function register(on) {
             } catch {
               copied = false;
             }
-            s.note = copied ? 'Copied' : 'Not copied: select the code above and copy it with the keys of your computer';
+            panel.note = copied ? 'Copied' : 'Not copied: select the code above and copy it with the keys of your computer';
             redraw($);
           },
         }),
@@ -326,7 +435,8 @@ export function register(on) {
       const where = m.chat !== null && m.chat !== undefined ? `chat ${m.chat} since ${localTime(m.since)}` : 'held by no chat';
       const line = `${name} — ${where}${m.fallback ? ' — the fallback name' : ''}`;
       // A held row with a press is a link to its chat, which the app opens
-      // itself when the user clicks it; the plugin starts no program.
+      // itself when the user clicks it; the plugin starts no program. The
+      // press is off until the live checks (decision 70).
       children.push(
         m.press === true && typeof m.link === 'string' && m.link !== ''
           ? Text({ children: [Link({ href: m.link, label: line })] })
@@ -334,74 +444,98 @@ export function register(on) {
       );
     }
     children.push(text('A name moves to another chat when you tell the agent in that chat.', { dimColor: true }), refresh);
-    if (s.note) children.push(text(s.note, { dimColor: true }));
+    if (panel.note) children.push(text(panel.note, { dimColor: true }));
     return Box({ flexDirection: 'column', children });
   }
 
   // ------------------------------------------------------------ the choice
 
-  // Claude Code folds tool calls into one line: the group that holds a call of
-  // show_choice is unfolded, so that its row, and the choice, are seen.
+  // Claude Code folds tool calls into one line: while the mod is on, the group
+  // that holds a call of show_choice is unfolded, so that its row and the
+  // choice are seen.
   on('ui.render', { component: 'ToolGroup' }, async ($, e, next) => {
     const calls = Array.isArray(e?.props?.calls) ? e.props.calls : [];
-    return calls.some((c) => showChoice(c?.tool)) ? next({ ...e, props: { ...e.props, isExpanded: true } }) : next(e);
+    if (!calls.some((c) => showChoice(c?.tool))) return next(e);
+    await lookWithin($, await current($));
+    return isOn() ? next({ ...e, props: { ...e.props, isExpanded: true } }) : next(e);
   });
 
-  async function askChoice($, choice) {
-    choice.stale = false;
-    try {
-      const result = await call($, 'choice_state', { id: choice.id });
-      const state = structured(result);
-      choice.state = state;
-      choice.note = state ? '' : textOf(result) || 'Heyfleet gave no state for this job.';
-    } catch (error) {
-      choice.state = null;
-      choice.note = `Heyfleet could not be asked: ${messageOf(error)}`;
-    }
+  // The state of a job, asked again unless the newest read is in flight; a
+  // reply that a press replaced is not drawn.
+  function readJob($, job) {
+    if (job.inflight && job.inflightSeq === job.latest) return job.inflight;
+    const mine = ++job.latest;
+    job.old = false;
+    const asked = (async () => {
+      try {
+        const result = await call($, 'choice_state', { id: job.id });
+        if (mine !== job.latest) return;
+        const state = structured(result);
+        job.state = state;
+        job.note = state ? '' : textOf(result) || 'Heyfleet gave no state for this job.';
+      } catch (error) {
+        if (mine !== job.latest) return;
+        job.note = `Heyfleet could not be asked: ${messageOf(error)}`;
+      } finally {
+        if (mine === job.latest) job.readAt = Date.now();
+      }
+    })().finally(() => {
+      if (job.inflight === asked) job.inflight = null;
+      redraw($);
+    });
+    job.inflight = asked;
+    job.inflightSeq = mine;
+    return asked;
   }
+  const needsRead = (job) => !job.busy && (job.old || Date.now() - job.readAt >= FRESH_MS);
 
   on('ui.render', { component: 'ToolUse' }, async ($, e, next) => {
     const p = e?.props ?? {};
     const id = p.input && typeof p.input === 'object' ? p.input.id : undefined;
     if (!showChoice(p.tool) || p.isRunning || p.isErrored || typeof id !== 'string' || id === '') return next(e);
-    const s = await current($);
-    await within(lookOnce($, s), LOOK_WAIT_MS);
-    if (s.off) return next(e);
-    const key = typeof p.tool_use_id === 'string' && p.tool_use_id !== '' ? p.tool_use_id : `job:${id}`;
-    let choice = s.choices.get(key);
-    if (!choice) {
-      choice = { id, state: null, note: '', busy: false, stale: true, asked: null };
-      s.choices.set(key, choice);
-    }
-    if (choice.stale && !choice.busy) choice.asked = askChoice($, choice).finally(() => redraw($));
-    if (choice.asked) await within(choice.asked, LOOK_WAIT_MS);
-    return drawChoice($, e, choice);
+    await lookWithin($, await current($));
+    if (!isOn()) return next(e);
+    const job = jobOf(id);
+    if (needsRead(job)) void readJob($, job);
+    if (job.inflight) await within(job.inflight, LOOK_WAIT_MS);
+    // The agent's call stays in view; the choice stands below it.
+    const row = await next(e);
+    const { Box } = $.ui.resolve(e);
+    return Box({ flexDirection: 'column', children: [row, ...choiceRows($, e, job)] });
   });
 
-  function drawChoice($, e, choice) {
+  function choiceRows($, e, job) {
     const { Box, Text, Button } = $.ui.resolve(e);
     const text = (value, extra = {}) => Text({ ...extra, children: [String(value)] });
     const press = (pressed) => async () => {
-      if (choice.busy) return;
-      choice.busy = true;
-      choice.note = 'Sending your choice to Heyfleet...';
+      if (job.busy) return;
+      job.busy = true;
+      const mine = ++job.latest;
+      job.note = 'Sending your choice to Heyfleet...';
       redraw($);
       let note = '';
       try {
-        const result = await call($, 'choice_press', { id: choice.id, choice: pressed });
+        const result = await call($, 'choice_press', { id: job.id, choice: pressed });
         const state = structured(result);
-        if (state) choice.state = state;
-        else note = `Not recorded: ${textOf(result) || 'Heyfleet gave no clear answer'}.`;
+        if (state && mine === job.latest) {
+          job.state = state;
+          job.readAt = Date.now();
+        } else if (!state) note = `Not recorded: ${textOf(result) || 'Heyfleet gave no clear answer'}.`;
       } catch (error) {
         note = `Not recorded: ${messageOf(error)}.`;
       }
-      if (note) await askChoice($, choice);
-      choice.note = note;
-      choice.busy = false;
+      job.busy = false;
+      // Another job of the same sender, and the panel, may have changed too.
+      markJobsOld();
+      job.old = note !== '';
+      job.note = note;
+      void refreshPanel($);
+      if (note) await readJob($, job);
+      job.note = note;
       redraw($);
     };
-    const s = choice.state;
-    const children = [text(`Heyfleet: the choice of job ${choice.id}`, { bold: true })];
+    const s = job.state;
+    const children = [text(`Heyfleet: the choice of job ${job.id}`, { bold: true })];
     if (s) {
       if (s.app) children.push(text(`From ${s.app}${s.machine ? ` on ${s.machine}` : ''}${s.from ? ` (${s.from})` : ''}`));
       if (typeof s.text === 'string' && s.text !== '') children.push(text(s.text));
@@ -420,10 +554,10 @@ export function register(on) {
         if (typeof s.line === 'string') children.push(text(s.line, { dimColor: true }));
       }
       if (typeof s.said === 'string' && s.said !== '') children.push(text(s.said));
-    } else if (!choice.note) {
+    } else if (!job.note) {
       children.push(text('Asking Heyfleet for the state of this job...'));
     }
-    if (choice.note) children.push(text(choice.note, { dimColor: true }));
-    return Box({ flexDirection: 'column', children });
+    if (job.note) children.push(text(job.note, { dimColor: true }));
+    return children;
   }
 }
