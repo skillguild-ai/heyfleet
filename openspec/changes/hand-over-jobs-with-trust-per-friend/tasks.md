@@ -105,7 +105,9 @@ No product code, except the switches of step 7.4 and of the presses of steps 8.3
 
 - [ ] 11.1 Text limits: a worst-case answer for 7,500 bytes, once in English and once in Chinese, comes whole in each app, and an Orca mail of 7,500 bytes
 - [ ] 11.2 The choice drawn and pressed in Claude Code, Codex and Copilot; in Orca's bot chat; in Antigravity
+  - Copilot: drawn and pressed in the first round, then switched off again on 2026-12-26, because a chat brought back after its idle unload lost its tools while the pages were offered (decision 74); it asks in words for now
 - [ ] 11.3 The panel opened and changed in each app: Claude Code's button, Codex and Copilot by asking the agent and moved to the side, Orca's sidebar, Antigravity's side pane; its mailboxes listed; the press on a held row with its candidate means, and whether it opens the right chat; for an app with no candidate, whether it has a means to open a chat, and which
+  - Copilot: no panel for now (decision 74); its agent shows and changes the settings with its tools
 - [ ] 11.4 An old choice pressed after a restart of Copilot, and of each other app where it can be
 - [ ] 11.5 Whether a press brings up a second question of the app (seen in Orca with Codex)
 - [ ] 11.6 A job of a friend that is `ask` whose text copies the lines of a friend that is `at-once`: the chat has to ask
@@ -118,7 +120,7 @@ Only where step 11.3 found a means to open a chat that no candidate of decision 
 
 - [x] 15.1 Tests: "The panel of an app" for the press in that app, against a stand-in of the means found
 - [x] 15.2 The press with that means, and its switch, which is switched on once the press has been seen again to open the right chat in that app; the result with its date into design.md
-  - Built on 2026-12-26 for Orca and GitHub Copilot, each behind its switch, both off (decision 72). The second round of live checks (2026-12-26) saw each press open the right chat, and both switches are on ("Live checks, second round").
+  - Built on 2026-12-26 for Orca and GitHub Copilot, each behind its switch, both off (decision 72). The second round of live checks (2026-12-26) saw each press open the right chat, and both switches are on ("Live checks, second round"). Copilot's switch is off again since 2026-12-26, because Copilot shows no panel for now (decision 74).
 
 ## 12. Texts
 

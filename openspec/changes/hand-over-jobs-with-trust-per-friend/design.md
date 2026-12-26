@@ -297,13 +297,14 @@ Steps 8, 9 and 10 build the press with the candidate means of each app, behind a
 |---|---|---|
 | Claude Code, in the desktop app | the link `claude://code/continue?session=<local id>`, with the local id that the plugin records for a chat with a name under `claude-code/chat/<session_id>` | the reopening of a Claude Code chat by Orca's plugin (`plugins/orca/lib/reopen.js`, docs/design.md) |
 | Codex | the link `codex://threads/<chat id>`, opened so that the app comes to the front | the Codex mailroom's opener (harness-plugins, docs/design.md) |
-| GitHub Copilot | the link `ghapp://sessions/<chat id>`, opened with `/usr/bin/open`, with the chat id that the plugin records (the hook's `sessionId`); built on 2026-12-26 behind `PANEL_PRESS_ON.copilot`, off until a live round has seen it open the right chat (decision 72) | [seen] in the app's binary and Info.plist (`ghapp` scheme) during the first round of live checks, 2026-12-26; that the link takes the recorded id is [seen] in the app's code and files and [inferred] for the link itself, 2026-12-26 (decision 72); not tried then; seen opening the chat that holds the name in the second round of live checks, 2026-12-26, and switched on |
+| GitHub Copilot | the link `ghapp://sessions/<chat id>`, opened with `/usr/bin/open`, with the chat id that the plugin records (the hook's `sessionId`); built on 2026-12-26 behind `PANEL_PRESS_ON.copilot`, off until a live round has seen it open the right chat (decision 72) | [seen] in the app's binary and Info.plist (`ghapp` scheme) during the first round of live checks, 2026-12-26; that the link takes the recorded id is [seen] in the app's code and files and [inferred] for the link itself, 2026-12-26 (decision 72); not tried then; seen opening the chat that holds the name in the second round of live checks, 2026-12-26, and switched on; switched off again with Copilot's panel, 2026-12-26 (decision 74) |
 | Antigravity | none known yet; nothing drives the app from outside | — |
 | Orca | `orca bot chats open <chat id> --bot <bot id> --focus`, with the Home Chat's id from `orca bot chats --bot <bot id> --all` for a bot's `home`; built on 2026-12-26 behind `PANEL_PRESS_ON.orca`, off until a live round has seen the built press open the right chat (decision 72) | [tried] by hand in Orca during the first round of live checks, 2026-12-26; opened the right chat and focused its tab; the built press seen opening another bot's Home Chat, and back, in the second round of live checks, 2026-12-26, and switched on |
 
 - Why: two apps already have a link that the plugins use and that was seen to work for its own purpose; a switch keeps main releasable while it is not checked for the panel.
 - Drawback: updated 2026-12-26 — the presses of Orca and GitHub Copilot are built (step 15) but stay off until a live round has seen each open the right chat, Copilot's link has never been tried, and Antigravity still has no means, so until then their rows have no press; a chat of Claude Code that never held a name has no local id recorded, and its row cannot open it.
 - Updated again 2026-12-26 (AI): the second round of live checks saw the presses of Orca and GitHub Copilot open the right chat, and both are switched on (decision 72); Claude Code's press stays off, because its pane was not drawn, and Antigravity still has no means.
+- Updated 2026-12-26 (maintainer): GitHub Copilot's press is off again, because Copilot shows no panel for now (decision 74).
 - What else was possible: building every press only after step 11 (a step more for the two apps that have a link); a press that only copies the id (no help to find the chat).
 
 ### 45. The mailboxes by a tool, `friends` `mailboxes` (AI, 2026-12-25)
@@ -428,11 +429,12 @@ Initially the skills did not name `show_choice` while every switch was off, beca
 
 - Drawback: apps whose switch is still off (Claude Code and Antigravity) see a mention of `show_choice` in their skill, qualified by "where this app draws it".
 - Updated 2026-12-26 (AI): after the second round of live checks only Claude Code's switch is still off (decision 73).
+- Updated 2026-12-26 (maintainer): GitHub Copilot's switch is off again (decision 74); its skill keeps the shared wording, and `inbox` there asks in words.
 - What else was possible: keeping per-app wording in the skills (breaks the shared `## Jobs` section across all five); waiting until every app is switched on (agents in Orca, Codex and GitHub Copilot would rely only on the `inbox` line).
 
 ### 69. Step 8: the panel's tools, what "connected" means, and the press behind a switch in the code (AI, 2026-12-25)
 
-- `open_panel`, `panel_state` and `panel_change` are offered by the plugins of Codex, GitHub Copilot and Antigravity only. Claude Code draws its panel with the mod (step 9) and Orca in its sidebar (step 10); until then they offer neither the tool nor the page, so no agent there calls a tool whose page is not drawn.
+- `open_panel`, `panel_state` and `panel_change` are offered by the plugins of Codex, GitHub Copilot and Antigravity only. Claude Code draws its panel with the mod (step 9) and Orca in its sidebar (step 10); until then they offer neither the tool nor the page, so no agent there calls a tool whose page is not drawn. Updated 2026-12-26 (maintainer): GitHub Copilot offers none of the three for now (decision 74).
 - `panel_change` has the actions `add`, `remove` and `jobs`, which call the same code as `friends` (`jobs` with the friend code of the row shown, below), and a remove takes one press, as by `friends` `remove`; and `open` for the press on a mailbox row. No action takes, gives or moves a name. Its answer carries the state after the change, so the page draws what holds without a second call. The three tools take no caller, like `log`: what they show and change belongs to the app, not to a chat.
 - "Connected" in the panel means that the app is set up and its Google login does not count as failed (core/login.js); when it fails, the panel shows the same sentence that `send` and `inbox` show. Why: these are the two things that stop notices that Heyfleet knows of without a call to Google. Drawback: a fault that the mailroom has not met yet is not shown. What else was possible: a call to Google on each draw (slow, and a cost on every refresh).
 - The page refreshes when it is drawn, when it is shown again (the page's own visibility and focus), with a button, and after each change; it does not ask on a timer. Why: a timer would call the app's tool every few seconds while the panel stands at the side. Drawback: a change by the agent shows only at the next refresh, as the spec allows.
@@ -476,6 +478,7 @@ Why the Copilot link takes the id that the plugin records: the plugin records th
 
 - Drawback: neither press is seen working in the built plugin yet, so the rows of both apps still have no press for the user; a Copilot press rests on an undocumented link of the app, which an update can change; the Orca press asks Orca twice (the bot list, and for a `home` the bot's chats) before it opens.
 - Updated 2026-12-26 (AI): the second round of live checks saw both built presses open the right chat, so `PANEL_PRESS_ON.orca` and `PANEL_PRESS_ON.copilot` are switched on (see "Live checks, second round"). The drawback of an undocumented Copilot link stays.
+- Updated 2026-12-26 (maintainer): `PANEL_PRESS_ON.copilot` is off again, because Copilot shows no panel for now (decision 74). The code of the press stays, for when the panel comes back.
 - What else was possible: no press for Copilot until the link is tried by hand (one more round before any code); the Copilot press with the app's command line (`github session …` has no command that opens a chat in the window, as far as its help shows); the Orca press by the panel's own components with no worker (they have no call that opens a chat).
 
 ### 73. The choice is switched on for Antigravity although it is drawn inside a folded tool step (AI, 2026-12-26)
@@ -485,6 +488,15 @@ In the second round of live checks, Antigravity drew the page of the choice unde
 - Why: a press of Start there recorded the start by a press, woke the chat, and the job ended as done; the agent says in the chat that the choice stands above; and an answer in words still works where the user does not unfold the step.
 - Drawback: the user must unfold the step to see the buttons.
 - What else was possible: leaving Antigravity on words until the app draws the page outside the folded step (no choice at all for its users meanwhile).
+
+### 74. GitHub Copilot shows neither the choice nor the panel for now (maintainer, 2026-12-26)
+
+In the next release, the plugin of GitHub Copilot offers neither page: `CHOICE_SWITCH.copilot` is off, Copilot is no longer in `PANEL_HARNESSES`, and `PANEL_PRESS_ON.copilot` is off, since Copilot then has no panel. Its tool server lists only `whoami`, `send`, `inbox`, `friends` and `log`, with no page data, and its `initialize` offers no resources and no UI extension, as in an app whose switch is off (decision 67). A job in Copilot is asked about in words, as in an app that does not draw the choice; the panel's settings are shown and changed by the agent's tools, as in an app that draws no panel (decision 28). The other apps keep their pages. The skills stay as they are: their shared section Jobs already says to use `show_choice` and `open_panel` only where the app draws or offers them, and `inbox` in Copilot says to ask in words.
+
+- Why: in the third and fourth rounds of live checks (2026-12-26), a Copilot chat that the app brought back after its idle unload (about 10 minutes) got no Heyfleet tool server and no Heyfleet tools while the plugin offered the page tools, and kept its server and its five tools when the same build left them out. Losing every tool weighs more than the two pages.
+- Drawback: Copilot users answer a job in words and have no panel to click; the press on a mailbox row, seen working in the second round, is gone with the panel.
+- What else was possible: keeping the pages and telling the user to open a new chat after each idle unload (every chat left alone for ten minutes would lose its tools); holding the release until the cause is found (no release for the other apps meanwhile).
+- When to look again: once the cause is found of why Copilot starts no tool server for a brought-back chat whose plugin offers pages, and a live check sees such a chat keep its tools with the pages on. Then the three switches can be turned back on for Copilot.
 
 ## Wire format v1 additions
 
