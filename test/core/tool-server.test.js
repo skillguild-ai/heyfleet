@@ -115,7 +115,7 @@ test('notSetUpText names the setup of the harness, and the install for a compute
   for (const harness of ['codex', 'copilot', 'antigravity', 'orca']) assert.equal(notSetUpText(harness), notSetUp(harness));
 });
 
-test('not set up: four tools listed, every call answers "not set up", nothing created, no mailroom', { timeout: 20_000 }, async (t) => {
+test('not set up: five tools listed, every call answers "not set up", nothing created, no mailroom', { timeout: 20_000 }, async (t) => {
   const s = scratch(t, 'issue14-srv-');
   const home = path.join(s.dir, 'home');
   fs.mkdirSync(home);
@@ -158,7 +158,7 @@ test('not set up: four tools listed, every call answers "not set up", nothing cr
     // inbox takes no bot: the calling chat is the harness's.
     assert.deepEqual(byName.inbox.inputSchema.required ?? [], [], 'inbox has no required field');
     assert.equal(byName.inbox.inputSchema.properties?.bot, undefined, 'inbox has no bot argument');
-    assert.deepEqual(byName.friends.inputSchema.properties.action.enum, ['list', 'add', 'remove', 'confirm', 'jobs', 'connect']);
+    assert.deepEqual(byName.friends.inputSchema.properties.action.enum, ['list', 'add', 'remove', 'confirm', 'jobs', 'connect', 'mailboxes']);
     assert.equal(byName.friends.inputSchema.properties.code.type, 'string');
 
     for (const [name, args] of [

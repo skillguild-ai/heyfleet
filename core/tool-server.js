@@ -31,6 +31,7 @@ import { redeemTicket, readFallback } from './chats.js';
 import { startMailroom } from './mailroom.js';
 import { topicsReader, readConfigFile, CONFIG_CHANGED, CONFIG_CHANGE_KEY, CONFIG_UNREADABLE } from './pubsub.js';
 import { serveMcp } from './mcp.js';
+import { PANEL_HARNESSES, PANEL_TOOL_DEFINITIONS, PANEL_RESOURCE, PANEL_HTML, PANEL_PRESS_ON } from './panel.js';
 import { CHOICE_TOOLS, CHOICE_TOOL_NAMES, choiceOn, choiceResources } from './views.js';
 
 export { STORE_FILE };
@@ -139,11 +140,12 @@ export const TOOL_DEFINITIONS = [
     description:
       'List friends, add one with the whole friend code your user gives you, remove one, or confirm a friend\'s ' +
       'new keys with their new friend code. jobs sets whether the jobs of a friend ask your user first each time or ' +
-      'start at once. connect makes the apps set up on this computer friends. Change something only when your user asks.',
+      'start at once. connect makes the apps set up on this computer friends. mailboxes lists the mailboxes of this app ' +
+      'on this computer, each with the chat that holds it, by its id, and since when. Change something only when your user asks.',
     inputSchema: {
       type: 'object',
       properties: {
-        action: { type: 'string', enum: ['list', 'add', 'remove', 'confirm', 'jobs', 'connect'], description: 'default list' },
+        action: { type: 'string', enum: ['list', 'add', 'remove', 'confirm', 'jobs', 'connect', 'mailboxes'], description: 'default list' },
         code: { type: 'string', description: 'the whole 52-character friend code, for add, remove and confirm' },
         address: { type: 'string', description: 'for jobs: the friend, person/machine/app, as the list shows it' },
         start: { type: 'string', enum: ['ask', 'at-once'], description: 'for jobs: ask (ask your user each time) or at-once' },
@@ -183,25 +185,38 @@ export function notSetUpText(harness) {
 // message-delivery "Both sides keep a record"; 2026-12-25).
 // The tools of the choice take none either: the page that calls two of them
 // has no chat ticket, and each finds its job by id in the store of its app
-// (2026-12-25).
-export const NO_CALLER = new Set(['log', ...CHOICE_TOOL_NAMES]);
+// (2026-12-25). The panel's tools show and change what belongs to the app,
+// never to a chat (2026-12-25).
+export const NO_CALLER = new Set(['log', ...CHOICE_TOOL_NAMES, 'open_panel', 'panel_state', 'panel_change']);
+
+// The panel is offered where the app draws it as a page of the plugin (spec
+// chat-views "Where each app shows the choice and the panel").
+const offersPanel = (harness) => PANEL_HARNESSES.includes(harness);
 
 // The tools and pages that the plugin of `harness` serves: the choice only
 // where its switch is on (core/views.js); `choice` overrides the switch.
 export function servedTools(harness, choice) {
-  return choiceOn(harness, choice) ? [...TOOL_DEFINITIONS, ...CHOICE_TOOLS] : TOOL_DEFINITIONS;
+  return [
+    ...TOOL_DEFINITIONS,
+    ...(choiceOn(harness, choice) ? CHOICE_TOOLS : []),
+    ...(offersPanel(harness) ? PANEL_TOOL_DEFINITIONS : []),
+  ];
 }
 
 export function servedResources(harness, choice) {
-  return choiceOn(harness, choice) ? choiceResources() : [];
+  return [
+    ...(choiceOn(harness, choice) ? choiceResources() : []),
+    ...(offersPanel(harness) ? [{ ...PANEL_RESOURCE, text: PANEL_HTML }] : []),
+  ];
 }
 
 // What a tool's result gives over MCP. The tools of the choice also give their
-// data as structuredContent, which the page reads.
+// data as structuredContent, which the page reads; so do those of the panel.
 export function mcpAnswer(name, result) {
   const answer = { text: result.text, isError: ERROR_STATUSES.has(result.status) };
   if ((name === 'choice_state' || name === 'choice_press') && result.choice) answer.structuredContent = result.choice;
   if (name === 'show_choice' && typeof result.id === 'string') answer.structuredContent = { id: result.id };
+  if ((name === 'panel_state' || name === 'panel_change') && result.structuredContent) answer.structuredContent = result.structuredContent;
   return answer;
 }
 
@@ -278,6 +293,10 @@ export async function startToolServer({
   onInputEnd,
   submitTimeoutMs,
   choice,
+  // The press on a held mailbox row of the panel: the switch, off until the
+  // live checks, and the app's means to open a chat (core/panel.js).
+  panelPress = PANEL_PRESS_ON[harness] ?? false,
+  openChat = null,
 } = {}) {
   const dir = heyfleetDir(harness, { home });
   const offersChoice = choiceOn(harness, choice);
@@ -359,6 +378,8 @@ export async function startToolServer({
       checkConfig: readTopics,
       home,
       choice: offersChoice,
+      panelPress,
+      openChat,
     });
   }
 

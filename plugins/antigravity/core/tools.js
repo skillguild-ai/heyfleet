@@ -42,6 +42,7 @@ import { loginProblem } from './login.js';
 import { startProblem } from './problems.js';
 import { chatIdentity, routeChat, setChat, currentFallback, lastMoveAway, HOME } from './chats.js';
 import { OUTCOMES } from './wire.js';
+import { listMailboxes, mailboxesText } from './mailboxes.js';
 import { CONFIG_CHANGED, restartAdvice } from './pubsub.js';
 
 const NAME = /^[a-z0-9-]{1,32}$/;
@@ -411,6 +412,13 @@ export function createTools({
   checkConfig,
   home,
   choice = false,
+  // A plugin that names some held rows otherwise gives this (Orca: the home
+  // of each bot as its Home Chat); it takes and gives the rows.
+  describeMailboxes = async (rows) => rows,
+  // The press on a held mailbox row of the panel: on only when the switch
+  // says so and the plugin gives the app's means to open a chat (2026-12-25).
+  panelPress = false,
+  openChat = null,
 } = {}) {
   const harness = address?.split('/')[2];
   const isCodex = harness === 'codex';
@@ -1175,15 +1183,22 @@ export function createTools({
   // Whether a friend's jobs ask first or start at once (spec identity-and-friends
   // "Each friend's jobs ask first or start at once"). Only confirmed friends
   // count, by their pinned address.
-  function jobs(friendAddress, start) {
+  // shown: the friend code of the row that the panel showed. The setting
+  // belongs to the friend's identity, so the switch changes it only when that
+  // friend is still the one at the address (2026-12-25).
+  function jobs(friendAddress, start, shown) {
     const refused = (text) => ({ status: 'refused', text });
     if (!isPrefix(friendAddress)) return refused('give the address as person/machine/app');
     if (start !== 'ask' && start !== 'at-once') return refused('start must be ask or at-once');
+    const fromPanel = shown !== undefined;
+    const notShown = `nothing was changed: the friend shown is no longer the one at ${friendAddress}; the panel now shows who is there`;
     return inTransaction(store, () => {
       const now = clock();
       const found = friendsAt(friendAddress, now).filter(({ state }) => state === 'friend');
+      if (found.length !== 1 && fromPanel) return refused(notShown);
       if (found.length === 0) return refused(`no friend at ${friendAddress}; nothing was changed`);
       if (found.length > 1) return refused(`more than one friend at ${friendAddress}; nothing was changed`);
+      if (fromPanel && found[0].code !== normalCode(shown)) return refused(notShown);
       setJobs(store, { id: hexId(found[0].id), start, now });
       const text =
         start === 'at-once'
@@ -1208,18 +1223,120 @@ export function createTools({
     };
   }
 
+  // The mailboxes of this app on this computer (spec chat-views "The panel of
+  // an app", design.md decisions 43 and 45): each chat by its id, no title.
+  async function mailboxes() {
+    const rows = await describeMailboxes(listMailboxes(store, { fallback, now: clock() }));
+    return { status: 'ok', mailboxes: rows, text: mailboxesText(rows) };
+  }
+
   async function friends({ action = 'list', code, address: friendAddress, start } = {}) {
     if (action === 'list') return list();
     if (action === 'jobs') return jobs(friendAddress, start);
     if (action === 'connect') return connectApps();
+    if (action === 'mailboxes') return mailboxes();
     if (action !== 'add' && action !== 'remove' && action !== 'confirm') {
-      return { status: 'refused', text: 'action must be list, add, remove, confirm, jobs or connect' };
+      return { status: 'refused', text: 'action must be list, add, remove, confirm, jobs, connect or mailboxes' };
     }
     const whole = normalCode(code);
     if (!whole) return { status: 'refused', text: 'give the whole friend code' };
     if (action === 'add') return add(whole);
     if (action === 'remove') return remove(whole);
     return confirm(whole);
+  }
+
+  // ------------------------------------------------------------ the panel
+
+  // The panel of this app as a page (spec chat-views "The panel of an app",
+  // design.md decisions 18, 40, 43 and 44). The page asks panel_state each
+  // time it is drawn; panel_change does what `friends` does, or presses a
+  // mailbox row. Nothing here takes, gives or moves a name.
+  const pressOn = () => panelPress === true && typeof openChat === 'function';
+
+  function openPanel() {
+    return { status: 'ok', text: 'The Heyfleet panel of this app is shown to your user in this chat. It changes nothing by itself.' };
+  }
+
+  // A config.json that changed under this server makes the address that it
+  // serves obsolete: the panel then shows the restart advice, as whoami does.
+  // Our own code that cannot be read is shown as missing, so that the panel
+  // still shows each friend's setting (2026-12-25).
+  async function panelStateOf() {
+    const { friends: entries, addedYou: others } = list();
+    const cfgError = configProblem();
+    const problem = cfgError ?? loginProblem(store);
+    const press = pressOn();
+    const rows = await describeMailboxes(listMailboxes(store, { fallback, now: clock() }));
+    let code = null;
+    let codeProblem = null;
+    try {
+      code = ownCode();
+    } catch (error) {
+      codeProblem = error?.message ?? String(error);
+    }
+    return {
+      app: harness,
+      address: cfgError ? null : address,
+      connected: problem === null,
+      problem,
+      code,
+      codeProblem,
+      friends: entries.map(({ address: a, account: acc, code: c, state, jobs: j }) => ({
+        address: a,
+        account: acc,
+        code: c,
+        state,
+        ...(state === 'friend' ? { jobs: j } : {}),
+      })),
+      addedYou: others.map(({ address: a, account: acc, received, code: c }) => ({ address: a, account: acc, received, code: c })),
+      mailboxes: rows.map((row) => ({ ...row, press: press && row.chat !== null })),
+      atOnceLine: AT_ONCE_LINE,
+      pressOn: press,
+    };
+  }
+
+  async function panelState() {
+    const state = await panelStateOf();
+    return { status: 'ok', text: JSON.stringify(state), structuredContent: state };
+  }
+
+  // The press on a mailbox row: the chat that holds the pair is looked up
+  // when the press arrives, so a page that grew old opens no chat that lost
+  // the name. Otherwise nothing happens.
+  async function press(mailbox) {
+    const none = (why) => ({ status: 'not-opened', text: `Nothing was opened: ${why}.` });
+    const [bot, name, ...rest] = typeof mailbox === 'string' ? mailbox.split('/') : [];
+    if (rest.length > 0 || !isName(bot) || !isName(name)) return none('give the mailbox as name/chat name');
+    if (typeof openChat !== 'function') return none('this app has no means to open a chat from the panel yet');
+    if (panelPress !== true) return none('opening a chat from the panel is not switched on in this app yet');
+    const chat = store.db.prepare('SELECT chat_id FROM chats WHERE bot = ? AND name = ?').get(bot, name)?.chat_id ?? null;
+    if (chat === null) return none(`no chat holds ${bot}/${name}`);
+    let opened = false;
+    try {
+      opened = (await openChat(chat)) === true;
+    } catch {
+      opened = false;
+    }
+    return opened ? { status: 'opened', text: `Opened chat ${chat}.` } : none(`chat ${chat} could not be opened`);
+  }
+
+  // Each change calls `friends` synchronously first, so that a plugin that
+  // drains the outbox row of the call (Antigravity) sees its kick.
+  // A change that was made is reported as made, also when the state cannot be
+  // read again afterwards (2026-12-25).
+  async function panelChange({ action, code, address: friendAddress, start, mailbox } = {}) {
+    let result;
+    if (action === 'add' || action === 'remove') result = await friends({ action, code });
+    else if (action === 'jobs') result = jobs(friendAddress, start, typeof code === 'string' ? code : '');
+    else if (action === 'open') result = await press(mailbox);
+    else result = { status: 'refused', text: 'action must be add, remove, jobs or open' };
+    const outcome = { status: result.status, text: result.text };
+    try {
+      const state = await panelStateOf();
+      return { ...outcome, structuredContent: { result: outcome, state } };
+    } catch (error) {
+      return { ...outcome, structuredContent: { result: outcome, state: null, stateError: error?.message ?? String(error) } };
+    }
   }
 
   // ------------------------------------------------------------ log
@@ -1266,5 +1383,8 @@ export function createTools({
     show_choice: showChoice,
     choice_state: choiceState,
     choice_press: choicePress,
+    open_panel: openPanel,
+    panel_state: panelState,
+    panel_change: panelChange,
   };
 }

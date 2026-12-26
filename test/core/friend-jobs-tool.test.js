@@ -264,12 +264,12 @@ test('connect without a home folder given to createTools is not available here',
   assert.deepEqual(friendsTable(store), before);
 });
 
-test('another action is refused, naming the six', T, async (t) => {
+test('another action is refused, naming the seven', T, async (t) => {
   const { tools } = home(t);
   for (const action of ['allow', 'JOBS', 'Connect', 'job', '', 3]) {
     assert.deepEqual(await tools.friends({ action, address: ADDRESS_B, start: 'at-once' }), {
       status: 'refused',
-      text: 'action must be list, add, remove, confirm, jobs or connect',
+      text: 'action must be list, add, remove, confirm, jobs, connect or mailboxes',
     });
   }
 });

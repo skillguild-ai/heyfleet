@@ -40,6 +40,9 @@ import {
   makeHome, listTree, within, lazyToolInput, preInvocationInput,
   unreadLine, sendRecorder, checkRecorder,
 } from './helpers.js';
+// Since the panel of an app (2026-12-25), Codex, GitHub Copilot and Antigravity
+// list the three panel tools beside the five, once the app turns the server on.
+const ON_TOOLS = [...TOOL_NAMES, 'open_panel', 'panel_change', 'panel_state'].sort();
 
 const T = { timeout: 60_000 };
 
@@ -85,7 +88,7 @@ test('tool server off (Orca or agy parent): initialize ok, empty tools/list, not
     assert.deepEqual(client.checkOnlyJsonLines(), [], `${label}: only MCP JSON lines`);
   }
 
-  // Contrast: same set-up home with APP_LS parent and clean env turns on and lists its 5 tools.
+  // Contrast: same set-up home with APP_LS parent and clean env turns on and lists its 5 tools and the 3 panel tools.
   const pubsubOn = google.client('on');
   const { input, output } = mcpStreams();
   const client = mcpClient(input, output);
@@ -95,7 +98,7 @@ test('tool server off (Orca or agy parent): initialize ok, empty tools/list, not
   try {
     assert.equal(server.on, true);
     await client.initialize();
-    assert.deepEqual((await client.request('tools/list')).result.tools.map((x) => x.name).sort(), TOOL_NAMES);
+    assert.deepEqual((await client.request('tools/list')).result.tools.map((x) => x.name).sort(), ON_TOOLS);
     assert.equal(pubsubOn.pulls, 0, 'tool server never pulls in the background');
   } finally {
     client.end();
@@ -103,7 +106,7 @@ test('tool server off (Orca or agy parent): initialize ok, empty tools/list, not
   }
 });
 
-test('tool server on, not set up: lists 5 tools, every call returns setup error, nothing created', T, async (t) => {
+test('tool server on, not set up: lists 5 tools and the 3 panel tools, every call returns setup error, nothing created', T, async (t) => {
   const { startAntigravityToolServer } = await loadServer();
   const s = scratch(t, 'issue31-srv-nosetup-');
   const home = path.join(s.dir, 'home');
@@ -118,7 +121,7 @@ test('tool server on, not set up: lists 5 tools, every call returns setup error,
   try {
     assert.equal(server.on, true);
     await client.initialize();
-    assert.deepEqual((await client.request('tools/list')).result.tools.map((x) => x.name).sort(), TOOL_NAMES);
+    assert.deepEqual((await client.request('tools/list')).result.tools.map((x) => x.name).sort(), ON_TOOLS);
     for (const tool of TOOL_NAMES) {
       const res = await client.call(tool, {});
       assert.equal(res.isError, true, `${tool}: isError true`);

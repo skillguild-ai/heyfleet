@@ -79,10 +79,10 @@ Reuses: the pages and tools of the views test of 2026-12-25 (choice page, page-o
 
 Reuses: the panel page of the views test.
 
-- [ ] 8.1 Tests: "The panel of an app" against a stand-in app, with its mailboxes (held, held by no chat, the fallback, a message for a bare name counted as its `home`, an expired message and one from a removed friend left out) and the press on a held row, which opens the chat by the candidate means once its switch is on and does nothing while it is off; "The same tools everywhere" for `friends` `mailboxes`
-- [ ] 8.2 `open_panel`, the fixed page `ui://heyfleet/panel.html`, the page-only tools `panel_state` and `panel_change`, and the entry points for Codex and Antigravity
-- [ ] 8.3 The mailboxes in `panel_state` (decision 43), each chat by its id and when it took the name, with no title; the press on a held row with the candidate means of decision 44 for Codex (`codex://threads/<chat id>`), behind a switch that stays off until step 11.3 has seen it open the right chat; none for Copilot and Antigravity, which have no candidate; no control that takes, gives or moves a name
-- [ ] 8.4 `friends` `mailboxes` (decision 45), in every plugin and in Orca, with the same list and no title
+- [x] 8.1 Tests: "The panel of an app" against a stand-in app, with its mailboxes (held, held by no chat, the fallback, a message for a bare name counted as its `home`, an expired message and one from a removed friend left out) and the press on a held row, which opens the chat by the candidate means once its switch is on and does nothing while it is off; "The same tools everywhere" for `friends` `mailboxes`
+- [x] 8.2 `open_panel`, the fixed page `ui://heyfleet/panel.html`, the page-only tools `panel_state` and `panel_change`, and the entry points for Codex and Antigravity
+- [x] 8.3 The mailboxes in `panel_state` (decision 43), each chat by its id and when it took the name, with no title; the press on a held row with the candidate means of decision 44 for Codex (`codex://threads/<chat id>`), behind a switch that stays off until step 11.3 has seen it open the right chat; none for Copilot and Antigravity, which have no candidate; no control that takes, gives or moves a name
+- [x] 8.4 `friends` `mailboxes` (decision 45), in every plugin and in Orca, with the same list and no title
 
 ## 9. Claude Code: the mod
 
