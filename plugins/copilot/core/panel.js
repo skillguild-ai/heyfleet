@@ -1,6 +1,6 @@
 // The panel of an app, as a page (spec chat-views "The panel of an app" and
 // "Where each app shows the choice and the panel"; design.md of the change
-// hand-over-jobs-with-trust-per-friend, decisions 18, 26, 40, 43 and 44;
+// hand-over-jobs-with-trust-per-friend, decisions 18, 26, 40, 43, 44 and 71;
 // 2026-12-25).
 //
 // One MCP App resource, ui://heyfleet/panel.html, drawn below the tool
@@ -126,40 +126,119 @@ export const PANEL_RESOURCE = {
 export const PANEL_HTML = `<!doctype html>
 <html><head><meta charset="utf-8"><title>Heyfleet</title>
 <style>
-:root{color-scheme:light dark}
-body{font:14px system-ui,sans-serif;margin:12px;max-width:760px}
-h1{font-size:16px;margin:0 0 8px}h2{font-size:14px;margin:16px 0 6px}
-button{font:inherit;padding:4px 10px;margin:2px 6px 2px 0;cursor:pointer}
-input{font:inherit;padding:4px}
-ul{list-style:none;padding:0;margin:0}li{margin:6px 0;padding:6px 0;border-top:1px solid rgba(127,127,127,.25)}
-.dim{opacity:.7;font-size:12px}.mono{font-family:ui-monospace,monospace}
-.on{font-weight:600}#code{width:100%;max-width:520px}#add-code{width:100%;max-width:520px}
-#status{opacity:.75;font-size:12px;margin-top:12px;min-height:1em}
+:root{color-scheme:light dark;
+--bg:var(--color-background-primary,Canvas);--fg:var(--color-text-primary,CanvasText);
+--muted:var(--color-text-secondary,color-mix(in srgb,var(--fg) 62%,transparent));
+--line:var(--color-border-primary,color-mix(in srgb,var(--fg) 13%,transparent));
+--soft:color-mix(in srgb,var(--fg) 4%,transparent);--soft2:color-mix(in srgb,var(--fg) 8%,transparent);
+--ok:#2f9e66;--warn:#b7791f;--danger:#d14343;
+--sans:var(--font-sans,system-ui,-apple-system,"Segoe UI",sans-serif);
+--mono:var(--font-mono,ui-monospace,"SF Mono",Menlo,Consolas,monospace);
+--r:8px;--r-in:6px}
+*{box-sizing:border-box}
+html{background:var(--bg)}
+body{font:13px/1.45 var(--sans);color:var(--fg);background:var(--bg);margin:0;padding:14px;max-width:640px;-webkit-font-smoothing:antialiased}
+.mono{font-family:var(--mono);font-size:12px;letter-spacing:.01em}
+header{display:flex;align-items:baseline;justify-content:space-between;gap:8px 12px;flex-wrap:wrap;margin:0 0 12px}
+h1{font-size:15px;font-weight:600;letter-spacing:-.01em;margin:0}
+#connected{font-size:12px;color:var(--muted);display:flex;align-items:baseline;gap:6px;min-width:0;overflow-wrap:anywhere}
+#connected::before{content:"";flex:none;width:7px;height:7px;border-radius:50%;background:var(--muted);transform:translateY(-1px)}
+#connected.ok::before{background:var(--ok)}#connected.warn{color:var(--warn)}#connected.warn::before{background:var(--warn)}
+section{margin:0 0 18px}
+h2{font-size:12px;font-weight:600;color:var(--muted);margin:0 0 6px;letter-spacing:.01em}
+.card{border:1px solid var(--line);border-radius:var(--r);padding:12px;display:grid;gap:10px}
+.label{font-size:12px;color:var(--muted);margin:0 0 3px}
+#address{overflow-wrap:anywhere}
+.joined{display:flex;gap:6px;min-width:0}
+.joined input{flex:1 1 auto;min-width:0}
+input{font:inherit;color:inherit;background:var(--soft);border:1px solid var(--line);border-radius:var(--r-in);padding:6px 9px;outline:none;transition:border-color .15s,background .15s}
+input:focus{border-color:color-mix(in srgb,var(--fg) 45%,transparent);background:transparent}
+input::placeholder{color:var(--muted);font-family:var(--sans)}
+#code{text-overflow:ellipsis}
+button{font:inherit;color:inherit;cursor:pointer;border-radius:var(--r-in);border:1px solid var(--line);background:var(--soft);padding:5px 11px;transition:background .15s,border-color .15s,color .15s,transform .1s;white-space:nowrap}
+button:hover:not(:disabled){background:var(--soft2)}
+button:active:not(:disabled){transform:translateY(1px)}
+button:disabled{opacity:.5;cursor:default}
+button:focus-visible,.fold:focus-visible,input:focus-visible{outline:2px solid color-mix(in srgb,var(--fg) 55%,transparent);outline-offset:1px}
+.solid{background:var(--fg);color:var(--bg);border-color:var(--fg);font-weight:500}
+.solid:hover:not(:disabled){background:color-mix(in srgb,var(--fg) 85%,var(--bg))}
+.quiet{background:transparent;border-color:transparent;color:var(--muted);padding:4px 8px}
+.quiet:hover:not(:disabled){color:var(--fg);background:var(--soft)}
+.quiet.danger:hover:not(:disabled){color:var(--danger);background:color-mix(in srgb,var(--danger) 10%,transparent)}
+ul{list-style:none;padding:0;margin:0}
+.list{display:grid;gap:8px}
+.list>li{border:1px solid var(--line);border-radius:var(--r);padding:10px 12px;display:grid;gap:6px;min-width:0}
+.list>li.empty,.rows>li.empty{border:0;padding:2px 0;color:var(--muted)}
+.head{display:flex;align-items:center;justify-content:space-between;gap:8px;min-width:0}
+.who{font-weight:500;overflow-wrap:anywhere;min-width:0}
+.who .path{color:var(--muted);font-weight:400}
+.tag{flex:none;font-size:11px;color:var(--muted);border:1px solid var(--line);border-radius:4px;padding:0 5px;line-height:17px}
+.sub{font-size:12px;color:var(--muted);overflow-wrap:anywhere}
+.fold{color:var(--muted);font-size:12px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;cursor:pointer;border-radius:3px}
+.fold.open{white-space:normal;overflow-wrap:anywhere;cursor:default}
+.fold.mono{font-size:11px}
+.fold.note{white-space:normal;display:-webkit-box;-webkit-box-orient:vertical;-webkit-line-clamp:2}.fold.note.open{display:block}
+.jobs{display:flex;align-items:center;gap:6px;flex-wrap:wrap}
+.jobs .k{font-size:12px;color:var(--muted);margin-right:2px}
+.choice{padding:3px 9px;font-size:12px;background:transparent}
+.choice.on{border-color:color-mix(in srgb,var(--fg) 55%,transparent);background:var(--soft2);font-weight:500}
+.side{flex:none;display:flex;align-items:center;gap:4px;margin:-4px -8px -4px 0}
+.added-row{display:flex;align-items:center;gap:10px;min-width:0}
+.added-row>div{flex:1 1 auto;min-width:0;display:grid;gap:3px}
+.rows{border:1px solid var(--line);border-radius:var(--r);overflow:hidden}
+.rows>li{border-top:1px solid var(--line);min-width:0}
+.rows>li:first-child{border-top:0}
+.rows>li.empty{padding:8px 12px}
+.mb{display:grid;gap:2px;padding:8px 12px;width:100%;text-align:left;border:0;border-radius:0;background:transparent;white-space:normal}
+button.mb:hover:not(:disabled){background:var(--soft)}
+.mb .line{display:flex;align-items:baseline;justify-content:space-between;gap:8px}
+.mb .name{font-weight:500;overflow-wrap:anywhere}
+.mb .where{font-size:12px;color:var(--muted);overflow-wrap:anywhere}.mb .where .mono{font-size:11.5px}
+.hint{font-size:12px;color:var(--muted);margin:8px 0 0}
+footer{display:flex;align-items:center;justify-content:space-between;gap:10px;border-top:1px solid var(--line);padding-top:10px}
+#status{font-size:12px;color:var(--muted);min-height:1em;min-width:0;overflow-wrap:anywhere}
+@media (prefers-reduced-motion:reduce){*{transition:none!important}}
 </style></head><body>
-<h1 id="who">Heyfleet</h1>
-<div id="connected" class="dim"></div>
-<h2>Address</h2><div id="address" class="mono"></div>
-<h2>Friend code</h2>
-<input id="code" class="mono" readonly> <button id="copy" type="button">Copy</button>
-<h2>Add a friend</h2>
-<form id="add"><input id="add-code" class="mono" placeholder="the whole friend code of the other app" autocomplete="off"> <button type="submit">Add</button></form>
-<h2>Friends</h2><ul id="friends"></ul>
-<h2>Added you, not added by you yet</h2><ul id="added"></ul>
-<h2>Mailboxes of this app on this computer</h2><ul id="mailboxes"></ul>
-<div class="dim">A name moves to another chat when you tell the agent in that chat.</div>
-<p><button id="refresh" type="button">Refresh</button></p>
-<div id="status">Loading</div>
+<header><h1 id="who">Heyfleet</h1><div id="connected"></div></header>
+<section class="card">
+<div><div class="label">Address</div><div id="address" class="mono"></div></div>
+<div><div class="label">Friend code</div>
+<div class="joined"><input id="code" class="mono" readonly aria-label="Friend code"><button id="copy" class="solid" type="button">Copy</button></div></div>
+</section>
+<section><h2>Add a friend</h2>
+<form id="add" class="joined"><input id="add-code" class="mono" placeholder="the whole friend code of the other app" autocomplete="off" aria-label="Add a friend"><button type="submit">Add</button></form>
+</section>
+<section><h2>Friends</h2><ul id="friends" class="list"></ul></section>
+<section><h2>Added you, not added by you yet</h2><ul id="added" class="list"></ul></section>
+<section><h2>Mailboxes of this app on this computer</h2><ul id="mailboxes" class="rows"></ul>
+<p class="hint">A name moves to another chat when you tell the agent in that chat.</p></section>
+<footer><div id="status" aria-live="polite">Loading</div><button id="refresh" class="quiet" type="button">Refresh</button></footer>
 <script>
 (function(){
 const LABELS={codex:'Codex',copilot:'GitHub Copilot',antigravity:'Antigravity','claude-code':'Claude Code',orca:'Orca'};
 let n=0;const open=new Map();
 const post=m=>parent.postMessage(Object.assign({jsonrpc:'2.0'},m),'*');
 const ask=(method,params)=>new Promise((ok,no)=>{const id=++n;open.set(id,{ok,no});post({id,method,params});});
+// The app's theme, where it gives one: light or dark, and its style
+// variables (MCP Apps host context), at the start and when it changes.
+function applyHost(c){const root=document.documentElement;if(!c||!root||!root.style)return;
+ if(c.theme==='light'||c.theme==='dark')root.style.colorScheme=c.theme;
+ const v=c.styles&&c.styles.variables;
+ if(v&&typeof v==='object'&&root.style.setProperty)for(const k of Object.keys(v))if(k.indexOf('--')===0&&typeof v[k]==='string')root.style.setProperty(k,v[k]);}
 addEventListener('message',e=>{const m=e.data;if(e.source!==parent||!m||m.jsonrpc!=='2.0')return;
+ if(m.method==='ui/notifications/host-context-changed'&&m.id===undefined){applyHost(m.params);return;}
  if(m.method&&m.id!==undefined){post(m.method==='ping'||m.method==='ui/resource-teardown'?{id:m.id,result:{}}:{id:m.id,error:{code:-32601,message:'unknown method'}});return;}
  const w=open.get(m.id);if(!w)return;open.delete(m.id);m.error?w.no(new Error(m.error.message)):w.ok(m.result);});
 const $=id=>document.getElementById(id);
 const el=(tag,text,cls)=>{const e=document.createElement(tag);if(text!==undefined)e.textContent=text;if(cls)e.className=cls;return e;};
+// A long text folded to one line; a click or Enter shows it whole.
+const fold=(text,cls)=>{const e=el('div',text,'fold'+(cls?' '+cls:''));e.title=text;e.tabIndex=0;
+ const flip=()=>{e.className=e.className.indexOf(' open')>=0?e.className.replace(' open',''):e.className+' open';size();};
+ e.onclick=flip;e.onkeydown=k=>{if(k&&(k.key==='Enter'||k.key===' ')){if(k.preventDefault)k.preventDefault();flip();}};return e;};
+// An address with its app last and strongest: person/machine/ quiet.
+const who=address=>{const e=el('span','','who');if(!address){e.textContent='(no card yet)';return e;}
+ const cut=address.lastIndexOf('/');if(cut<0){e.textContent=address;return e;}
+ e.append(el('span',address.slice(0,cut+1),'path'),address.slice(cut+1));return e;};
 const size=()=>post({method:'ui/notifications/size-changed',params:{width:document.documentElement.scrollWidth,height:document.documentElement.scrollHeight}});
 const say=t=>{$('status').textContent=t;size();};
 const time=ms=>{const d=new Date(ms),p=x=>String(x).padStart(2,'0');return d.getFullYear()+'-'+p(d.getMonth()+1)+'-'+p(d.getDate())+' '+p(d.getHours())+':'+p(d.getMinutes());};
@@ -169,38 +248,47 @@ async function call(name,args){const r=await ask('tools/call',{name,arguments:ar
 // waits for it, and an answer that a newer request replaced is not drawn
 // (2026-12-25).
 let busy=false,latest=0,refreshWanted=false,made=[];
-function button(label,onclick){const b=el('button',label);b.type='button';b.disabled=busy;b.onclick=()=>{if(!busy)onclick();};made.push(b);return b;}
+function button(label,onclick,cls){const b=el('button',label,cls);b.type='button';b.disabled=busy;b.onclick=()=>{if(!busy)onclick();};made.push(b);return b;}
 function setBusy(v){busy=v;for(const b of made)b.disabled=v;$('copy').disabled=v;$('refresh').disabled=v;}
 function clearLists(){made=[];$('friends').replaceChildren();$('added').replaceChildren();$('mailboxes').replaceChildren();size();}
 function draw(s){
  made=[];
  $('who').textContent='Heyfleet in '+(LABELS[s.app]||s.app);
+ $('connected').className=s.connected?'ok':'warn';
  $('connected').textContent=(s.connected?'Connected':'Not connected'+(s.problem?': '+s.problem:''))+(s.codeProblem?' Friend code not available: '+s.codeProblem:'');
  $('address').textContent=s.address||'';
  $('code').value=s.code||'';
  $('friends').replaceChildren(...(s.friends.length?s.friends.map(f=>{
-  const li=el('li');
-  li.append(el('div',(f.address||'(no card yet)')+(f.account?' — account '+f.account:'')+(f.state!=='friend'?' — '+f.state:'')),el('div',f.code,'mono dim'));
+  const li=el('li');const head=el('div','','head');head.append(who(f.address));
+  const side=el('div','','side');
+  if(f.state!=='friend')side.append(el('span',f.state,'tag'));
+  side.append(button('Remove',()=>change({action:'remove',code:f.code}),'quiet danger'));
+  head.append(side);li.append(head);
+  if(f.account)li.append(el('div','account '+f.account,'sub'));
+  li.append(fold(f.code,'mono'));
   if(f.state==='friend'){
-   const row=el('div');
-   row.append(el('span','Jobs: '),
-    button((f.jobs==='ask'?'● ':'○ ')+'ask me each time',()=>change({action:'jobs',address:f.address,start:'ask',code:f.code})),
-    button((f.jobs==='at-once'?'● ':'○ ')+'start at once',()=>change({action:'jobs',address:f.address,start:'at-once',code:f.code})));
-   li.append(row,el('div',s.atOnceLine,'dim'));
+   const row=el('div','','jobs');
+   row.append(el('span','Jobs:','k'),
+    button((f.jobs==='ask'?'● ':'○ ')+'ask me each time',()=>change({action:'jobs',address:f.address,start:'ask',code:f.code}),'choice'+(f.jobs==='ask'?' on':'')),
+    button((f.jobs==='at-once'?'● ':'○ ')+'start at once',()=>change({action:'jobs',address:f.address,start:'at-once',code:f.code}),'choice'+(f.jobs==='at-once'?' on':'')));
+   li.append(row,fold(s.atOnceLine,'note'));
   }
-  li.append(button('Remove',()=>change({action:'remove',code:f.code})));
-  return li;}):[el('li','No friends yet','dim')]));
+  return li;}):[el('li','No friends yet','empty')]));
  $('added').replaceChildren(...(s.addedYou.length?s.addedYou.map(a=>{
-  const li=el('li');
-  li.append(el('div',(a.address||'(no card yet)')+(a.account?' — account '+a.account:'')+' — came '+time(a.received)),
-   el('div',a.code,'mono dim'),button('Add',()=>change({action:'add',code:a.code})));
-  return li;}):[el('li','Nobody','dim')]));
+  const li=el('li');const row=el('div','','added-row');const text=el('div');
+  text.append(who(a.address),el('div',(a.account?'account '+a.account+' · ':'')+'came '+time(a.received),'sub'),fold(a.code,'mono'));
+  row.append(text,button('Add',()=>change({action:'add',code:a.code}),'solid'));
+  li.append(row);
+  return li;}):[el('li','Nobody','empty')]));
  $('mailboxes').replaceChildren(...s.mailboxes.map(m=>{
   const li=el('li');const name=m.bot+'/'+m.name;
-  const where=m.chat!==null?'chat '+m.chat+' since '+time(m.since):'held by no chat';
-  const text=name+' — '+where+(m.fallback?' — the fallback name':'');
-  if(m.press){li.append(button(text,()=>change({action:'open',mailbox:name})));}
-  else li.append(el('span',text));
+  const box=m.press?button('',()=>change({action:'open',mailbox:name}),'mb'):el('div','','mb');
+  const line=el('div','','line');line.append(el('span',name,'name'));
+  if(m.fallback)line.append(el('span','the fallback name','tag'));
+  const where=el('div',m.chat!==null?'':'held by no chat','where');
+  if(m.chat!==null)where.append(el('span','chat '+m.chat,'mono'),' since '+time(m.since));
+  box.append(line,where);
+  li.append(box);
   return li;}));
  setBusy(busy);
  size();
@@ -232,7 +320,7 @@ $('refresh').onclick=()=>{if(!busy)refresh();};
 document.addEventListener('visibilitychange',()=>{if(document.visibilityState==='visible')refresh();});
 addEventListener('focus',refresh);
 ask('ui/initialize',{protocolVersion:'2026-01-26',appInfo:{name:'heyfleet-panel',version:'1'},appCapabilities:{}})
- .then(()=>{post({method:'ui/notifications/initialized',params:{}});return refresh();})
+ .then(h=>{applyHost(h&&h.hostContext);post({method:'ui/notifications/initialized',params:{}});return refresh();})
  .catch(x=>say('No link to the app: '+x.message));
 })();
 </script></body></html>

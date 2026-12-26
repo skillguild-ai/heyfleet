@@ -416,68 +416,85 @@ function drawPanel($, e) {
       redraw($);
     },
   });
-  const children = [text('Heyfleet in Claude Code', { bold: true })];
+  // The look (2026-12-26): one framed group for who this app is, one for
+  // each friend and each entry of "added you", and the mailboxes as one
+  // framed list; labels, codes and explanations dim, more space between
+  // groups than inside one. A row of the desktop does not wrap, so a row
+  // that holds a text and a button may wrap.
+  const group = (rows, extra = {}) => Box({ flexDirection: 'column', borderStyle: 'round', paddingX: 1, gap: 'xs', ...extra, children: rows });
+  const section = (title, rows) => Box({ flexDirection: 'column', gap: 'xs', children: [text(title, { bold: true }), ...rows] });
+  const spread = (rows) => Box({ flexDirection: 'row', flexWrap: 'wrap', justifyContent: 'space-between', columnGap: 'md', rowGap: 'xs', children: rows });
+  const children = [text('Heyfleet in Claude Code', { bold: true, size: 'heading' })];
   const p = panel.state;
   if (!p) {
     children.push(text(panel.text ?? 'Asking Heyfleet...'), refresh);
     if (panel.note) children.push(text(panel.note, { dimColor: true }));
-    return Box({ flexDirection: 'column', children });
+    return Box({ flexDirection: 'column', gap: 'md', children });
   }
   const friends = Array.isArray(p.friends) ? p.friends : [];
   const addedYou = Array.isArray(p.addedYou) ? p.addedYou : [];
   const mailboxes = Array.isArray(p.mailboxes) ? p.mailboxes : [];
   children.push(
-    text((p.connected ? 'Connected' : `Not connected${p.problem ? `: ${p.problem}` : ''}`) + (p.codeProblem ? ` Friend code not available: ${p.codeProblem}` : '')),
-    text('Address', { bold: true }),
-    text(p.address ?? ''),
-    text('Friend code', { bold: true }),
-    text(p.code ?? ''),
+    text((p.connected ? 'Connected' : `Not connected${p.problem ? `: ${p.problem}` : ''}`) + (p.codeProblem ? ` Friend code not available: ${p.codeProblem}` : ''), { dimColor: p.connected === true }),
   );
+  const own = [text('Address', { dimColor: true }), text(p.address ?? ''), text('Friend code', { dimColor: true }), text(p.code ?? '')];
   if (typeof p.code === 'string' && p.code !== '') {
-    children.push(
-      Button({
-        key: 'copy',
-        label: 'Copy friend code',
-        onPress: async (press) => {
-          let copied = false;
-          try {
-            copied = (await $.ui.copy({ text: p.code, surface: press?.surface }))?.isCopied === true;
-          } catch {
-            copied = false;
-          }
-          panel.note = copied ? 'Copied' : 'Not copied: select the code above and copy it with the keys of your computer';
-          redraw($);
-        },
+    own.push(
+      Box({
+        flexDirection: 'row',
+        children: [
+          Button({
+            key: 'copy',
+            label: 'Copy friend code',
+            onPress: async (press) => {
+              let copied = false;
+              try {
+                copied = (await $.ui.copy({ text: p.code, surface: press?.surface }))?.isCopied === true;
+              } catch {
+                copied = false;
+              }
+              panel.note = copied ? 'Copied' : 'Not copied: select the code above and copy it with the keys of your computer';
+              redraw($);
+            },
+          }),
+        ],
       }),
     );
   }
   children.push(
-    text('Add a friend', { bold: true }),
-    Input({
-      key: 'add-code',
-      placeholder: 'the whole friend code of the other app',
-      submitLabel: 'Add',
-      onSubmit: (value) => {
-        const code = typeof value === 'string' ? value.trim() : '';
-        if (code !== '') return change({ action: 'add', code })();
-        return undefined;
-      },
-    }),
-    text('Friends', { bold: true }),
+    group(own),
+    section('Add a friend', [
+      Input({
+        key: 'add-code',
+        placeholder: 'the whole friend code of the other app',
+        submitLabel: 'Add',
+        onSubmit: (value) => {
+          const code = typeof value === 'string' ? value.trim() : '';
+          if (code !== '') return change({ action: 'add', code })();
+          return undefined;
+        },
+      }),
+    ]),
   );
-  if (friends.length === 0) children.push(text('No friends yet', { dimColor: true }));
+  const friendRows = friends.length === 0 ? [text('No friends yet', { dimColor: true })] : [];
   for (const f of friends) {
     const rows = [
-      text(`${f.address ?? '(no card yet)'}${f.account ? ` — account ${f.account}` : ''}${f.state !== 'friend' ? ` — ${f.state}` : ''}`),
+      spread([
+        text(`${f.address ?? '(no card yet)'}${f.state !== 'friend' ? ` — ${f.state}` : ''}`, { bold: true }),
+        Button({ key: `remove:${f.code}`, label: 'Remove', onPress: change({ action: 'remove', code: f.code }) }),
+      ]),
+      ...(f.account ? [text(`account ${f.account}`, { dimColor: true })] : []),
       text(f.code ?? '', { dimColor: true }),
     ];
     if (f.state === 'friend') {
       rows.push(
         Box({
           flexDirection: 'row',
-          columnGap: 2,
+          flexWrap: 'wrap',
+          columnGap: 'xs',
+          rowGap: 'xs',
           children: [
-            text('Jobs:'),
+            text('Jobs:', { dimColor: true }),
             Button({ key: `ask:${f.code}`, label: `${f.jobs === 'ask' ? '● ' : '○ '}ask me each time`, onPress: change({ action: 'jobs', address: f.address, start: 'ask', code: f.code }) }),
             Button({ key: `at-once:${f.code}`, label: `${f.jobs === 'at-once' ? '● ' : '○ '}start at once`, onPress: change({ action: 'jobs', address: f.address, start: 'at-once', code: f.code }) }),
           ],
@@ -485,24 +502,27 @@ function drawPanel($, e) {
         text(p.atOnceLine ?? '', { dimColor: true }),
       );
     }
-    rows.push(Button({ key: `remove:${f.code}`, label: 'Remove', onPress: change({ action: 'remove', code: f.code }) }));
-    children.push(Box({ flexDirection: 'column', children: rows }));
+    friendRows.push(group(rows, { key: `friend:${f.code}` }));
   }
-  children.push(text('Added you, not added by you yet', { bold: true }));
-  if (addedYou.length === 0) children.push(text('Nobody', { dimColor: true }));
+  const addedRows = addedYou.length === 0 ? [text('Nobody', { dimColor: true })] : [];
   for (const a of addedYou) {
-    children.push(
-      Box({
-        flexDirection: 'column',
-        children: [
-          text(`${a.address ?? '(no card yet)'}${a.account ? ` — account ${a.account}` : ''}${Number.isFinite(a.received) ? ` — came ${localTime(a.received)}` : ''}`),
+    addedRows.push(
+      group(
+        [
+          spread([
+            text(a.address ?? '(no card yet)', { bold: true }),
+            Button({ key: `add:${a.code}`, label: 'Add', onPress: change({ action: 'add', code: a.code }) }),
+          ]),
+          ...(a.account || Number.isFinite(a.received)
+            ? [text([a.account ? `account ${a.account}` : '', Number.isFinite(a.received) ? `came ${localTime(a.received)}` : ''].filter(Boolean).join(' — '), { dimColor: true })]
+            : []),
           text(a.code ?? '', { dimColor: true }),
-          Button({ key: `add:${a.code}`, label: 'Add', onPress: change({ action: 'add', code: a.code }) }),
         ],
-      }),
+        { key: `added:${a.code}` },
+      ),
     );
   }
-  children.push(text('Mailboxes of this app on this computer', { bold: true }));
+  const boxRows = [];
   for (const m of mailboxes) {
     const name = `${m.bot}/${m.name}`;
     const where = m.chat !== null && m.chat !== undefined ? `chat ${m.chat} since ${localTime(m.since)}` : 'held by no chat';
@@ -510,17 +530,24 @@ function drawPanel($, e) {
     // A held row with a press is a link to its chat, which the app opens
     // itself when the user clicks it; the plugin starts no program. The row
     // and its link come from the same read of the panel, so the press opens
-    // the chat that the row shows. The press is off until the live checks of
-    // step 11 (decision 70).
-    children.push(
+    // the chat that the row shows. The press is off until the live checks
+    // of step 11 (decision 70).
+    boxRows.push(
       m.press === true && typeof m.link === 'string' && m.link !== ''
         ? Text({ children: [Link({ href: m.link, label: line })] })
         : text(line),
     );
   }
-  children.push(text('A name moves to another chat when you tell the agent in that chat.', { dimColor: true }), refresh);
-  if (panel.note) children.push(text(panel.note, { dimColor: true }));
-  return Box({ flexDirection: 'column', children });
+  children.push(
+    section('Friends', friendRows),
+    section('Added you, not added by you yet', addedRows),
+    section('Mailboxes of this app on this computer', [
+      ...(boxRows.length > 0 ? [group(boxRows)] : []),
+      text('A name moves to another chat when you tell the agent in that chat.', { dimColor: true }),
+    ]),
+    spread(panel.note ? [text(panel.note, { dimColor: true }), refresh] : [refresh]),
+  );
+  return Box({ flexDirection: 'column', gap: 'md', children });
 }
 
 // ------------------------------------------------------------ the choice
