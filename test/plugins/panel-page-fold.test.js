@@ -32,7 +32,7 @@ function baseState() {
     problem: null,
     code: CODE_A,
     codeProblem: null,
-    friends: [{ address: 'someone/mac-y/codex', account: 'y-msg@made-up-project.iam.gserviceaccount.com', code: CODE_F, state: 'friend', jobs: 'ask' }],
+    friends: [{ address: 'someone/mac-y/codex', account: 'y-msg@example-project.iam.gserviceaccount.com', code: CODE_F, state: 'friend', jobs: 'ask' }],
     addedYou: [{ address: null, account: null, received: RECEIVED, code: CODE_G }],
     mailboxes: [{ bot: 'main', name: 'home', chat: null, since: null, fallback: true, press: false }],
     atOnceLine: AT_ONCE_LINE,
