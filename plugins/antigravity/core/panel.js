@@ -36,7 +36,9 @@ export const PANEL_MOD_HARNESSES = ['claude-code'];
 // (`orca bot chats open <chat id> --bot <bot id> --focus`) and GitHub Copilot
 // (the link ghapp://sessions/<chat id>) switched on after the second round
 // saw each press open the chat that holds the name (2026-12-26). Claude Code
-// stays off: its pane was not drawn. Antigravity has no means (decision 44).
+// stays off: in the fourth round its pane was drawn, but the mailbox rows were
+// drawn as plain text and a press on a held row did nothing, although the
+// server gave the link (2026-12-26). Antigravity has no means (decision 44).
 export const PANEL_PRESS_ON = { codex: true, 'claude-code': false, copilot: true, orca: true };
 
 // Claude Code's press is a link that the app opens itself when the user clicks
