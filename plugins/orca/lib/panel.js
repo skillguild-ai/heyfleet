@@ -19,7 +19,7 @@
 
 import os from 'node:os';
 import path from 'node:path';
-import { execFile } from 'node:child_process';
+import { spawn } from 'node:child_process';
 import { heyfleetDir, identityReader, resolveIdentity } from '../core/identity.js';
 import { openStore } from '../core/store.js';
 import { createTools, AT_ONCE_LINE } from '../core/tools.js';
@@ -90,13 +90,38 @@ export async function orcaMailboxes(rows, { orca, home = os.homedir() } = {}) {
   );
 }
 
-// The system clipboard, for the button that copies the friend code.
-function systemCopy(value) {
+// The system clipboard, for the button that copies the friend code: pbcopy on
+// a Mac, xclip on Linux, clip on Windows. It settles when the command exits, not
+// when its output closes: xclip leaves a helper behind that holds the clipboard
+// and its standard output and error, so those are not piped at all. An input
+// that the command does not read is no error of its own; its exit code says.
+export function systemCopy(value, { platform = process.platform, env = process.env, timeoutMs = 5000 } = {}) {
+  const command = platform === 'darwin' ? 'pbcopy' : platform === 'win32' ? 'clip' : 'xclip';
+  const args = command === 'xclip' ? ['-selection', 'clipboard'] : [];
   return new Promise((resolve, reject) => {
-    const command = process.platform === 'darwin' ? 'pbcopy' : process.platform === 'win32' ? 'clip' : 'xclip';
-    const args = command === 'xclip' ? ['-selection', 'clipboard'] : [];
-    const child = execFile(command, args, { timeout: 5000 }, (error) => (error ? reject(error) : resolve()));
-    child.stdin.end(value);
+    let child;
+    try {
+      child = spawn(command, args, { stdio: ['pipe', 'ignore', 'ignore'], env, shell: false });
+    } catch (error) {
+      reject(error);
+      return;
+    }
+    let done = false;
+    const finish = (error) => {
+      if (done) return;
+      done = true;
+      clearTimeout(timer);
+      if (error) reject(error);
+      else resolve();
+    };
+    const timer = setTimeout(() => {
+      child.kill('SIGKILL');
+      finish(new Error(`${command} did not finish in time`));
+    }, timeoutMs);
+    child.once('error', finish);
+    child.once('exit', (code, signal) => finish(code === 0 ? null : new Error(`${command} ended with ${signal ?? code}`)));
+    child.stdin.on('error', () => {});
+    child.stdin.end(String(value));
   });
 }
 

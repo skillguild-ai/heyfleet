@@ -308,3 +308,114 @@ test('a change by the agent shows after the next refresh', async () => {
   await p.press({ type: 'Button', text: 'Refresh' })
   assert.equal(p.valueOf(nearest(p, 'owner/mac-b/claude-code', { type: 'Switch', label: 'Start at once' })), false)
 })
+
+// ------------------------------------------------------------ review of 2026-12-25
+
+// Spec identity-and-friends "Those who added you are listed": each entry shows
+// the address and the account of the card with that code, when the hello
+// came, and the friend code that the hello names; with no card yet, the code.
+const E_CODE = 'ECODEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEE'
+const RECEIVED = Date.UTC(2031, 5, 15, 12, 0) // a year that nothing else in the state holds
+const ADDED = {
+  ...copy(SET_UP),
+  addedYou: [
+    { address: 'owner/mac-c/copilot', account: 'c-msg@example.com', received: RECEIVED, code: D_CODE },
+    { address: null, account: null, received: RECEIVED, code: E_CODE },
+  ],
+}
+
+// The widest part of the drawn tree around `anchor` that shows none of `others` and no heading.
+function groupOf(p: any, anchor: string, others: string[]) {
+  const all = p.findAll({}) as any[]
+  const at = p.find({ text: loose(anchor) })
+  assert.ok(at, `${anchor} is shown`)
+  const under = (prefix: string) => all.filter((e) => e.path === prefix || e.path.startsWith(prefix + '/'))
+  let best = under(at.path)
+  const parts = segments(at.path)
+  for (let i = parts.length - 1; i >= 1; i -= 1) {
+    const group = under(parts.slice(0, i).join('/'))
+    if (group.some((e) => e.type === 'Heading' || others.some((o) => e.text.includes(o)))) break
+    best = group
+  }
+  return rowText(best)
+}
+
+test('Added you: each entry shows its address, its account, when the hello came and its whole code', async () => {
+  const p = await mount(panel, { host: world(ADDED) })
+  const text = groupOf(p, D_CODE, [E_CODE])
+  for (const part of ['owner/mac-c/copilot', 'c-msg@example.com', D_CODE, '2031']) {
+    assert.ok(text.includes(part), `the entry shows ${part}: ${text}`)
+  }
+})
+
+test('Added you: an entry with no card yet still shows its whole code and when the hello came, and no empty value', async () => {
+  const p = await mount(panel, { host: world(ADDED) })
+  const text = groupOf(p, E_CODE, [D_CODE, 'owner/mac-c/copilot'])
+  assert.ok(text.includes(E_CODE), `the code: ${text}`)
+  assert.ok(text.includes('2031'), `when the hello came: ${text}`)
+  assert.ok(!/null|undefined|NaN/.test(text), `no empty value: ${text}`)
+  await p.press(nearest(p, E_CODE, { type: 'Button', text: 'Add' }))
+  assert.deepEqual(changes(p), [{ action: 'add', code: E_CODE }])
+})
+
+test('a change whose answer is an error shows that error, not the text of an earlier change', async () => {
+  const answers: any[] = [
+    { status: 'ok', text: 'Done.', state: copy(SET_UP) },
+    { error: 'the panel program stopped before it answered' },
+  ]
+  const host = mockHost({ requests: { state: () => copy(SET_UP), change: () => answers.shift() } })
+  const p = await mount(panel, { host })
+  await p.press({ type: 'Button', text: 'Copy friend code' })
+  await p.settled()
+  assert.ok(drawn(p).includes('Done.'), 'set-up: the first answer is shown')
+  await p.press(nearest(p, 'sam/desk/codex', { type: 'Button', text: 'Remove' }))
+  await p.settled()
+  const text = drawn(p)
+  assert.ok(text.includes('the panel program stopped before it answered'), `the error is shown: ${text}`)
+  assert.ok(!text.includes('Done.'), 'the earlier answer is no longer shown')
+})
+
+// A state asked for before a change, whose answer comes after the change's
+// answer and its next state, must not draw the older state over the newer.
+test('an overlapping refresh does not overwrite the state after a change', async () => {
+  const OLD = copy(SET_UP)
+  const NEW = {
+    ...copy(SET_UP),
+    friends: (SET_UP.friends as Friend[]).map((f) => (f.address === 'sam/desk/codex' ? { ...f, jobs: 'at-once' } : f)),
+  }
+  let hold = false
+  let current: State = OLD
+  let release: (() => void) | null = null
+  const host = mockHost({
+    requests: {
+      state: () => {
+        if (!hold) return copy(current)
+        hold = false
+        const answer = copy(OLD)
+        return new Promise((resolve) => { release = () => resolve(answer) })
+      },
+      change: () => {
+        current = NEW
+        return { status: 'ok', text: 'Jobs from sam/desk/codex now start at once.', state: copy(NEW) }
+      },
+    },
+  })
+  const p = await mount(panel, { host })
+  const sam = () => nearest(p, 'sam/desk/codex', { type: 'Switch', label: 'Start at once' })
+  assert.equal(p.valueOf(sam()), false, 'set-up: ask at first')
+  // A refresh whose answer is held back; the press is not awaited, as it may wait for the panel to settle.
+  hold = true
+  const refreshing = p.press({ type: 'Button', text: 'Refresh' })
+  await new Promise((resolve) => setTimeout(resolve, 50))
+  assert.ok(release, 'set-up: the refresh asked for the state')
+  // The change answers the new state, and so does the state asked for after it.
+  // The toggle may wait for the held refresh to settle; it gets half a second.
+  const toggling = p.toggle(sam())
+  await Promise.race([toggling, new Promise((resolve) => setTimeout(resolve, 500))])
+  assert.ok(changes(p).length === 1, 'set-up: the change was sent before the old answer came')
+  ;(release as unknown as () => void)()
+  await refreshing
+  await toggling
+  await p.settled()
+  assert.equal(p.valueOf(sam()), true, 'the newer state stays shown')
+})

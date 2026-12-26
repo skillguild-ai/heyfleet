@@ -46,19 +46,27 @@ async function request(name: 'state' | 'change', input?: Change): Promise<Record
   }
 }
 
+// Each request takes the next number; an answer of the state is shown only
+// when no request was started after it, so a slow answer never overwrites a
+// newer state.
+let latest = 0
+
 async function refresh() {
+  const mine = ++latest
   const answer = await request('state')
-  if (answer) set(state, answer as unknown as State)
+  if (answer && mine === latest) set(state, answer as unknown as State)
 }
 
 async function change(input: Change) {
   if (read(busy)) return
   set(busy, true)
   try {
+    const mine = ++latest
     const answer = await request('change', input)
     if (answer) {
       if (typeof answer.text === 'string') set(note, answer.text)
-      if (answer.state && typeof answer.state === 'object') set(state, answer.state as State)
+      else if (typeof answer.error === 'string') set(note, answer.error)
+      if (answer.state && typeof answer.state === 'object' && mine === latest) set(state, answer.state as State)
     }
     await refresh()
   } finally {
@@ -77,7 +85,7 @@ export function setup(ctx: PanelContext) {
   wasVisible = read(ctx.visible)
   void refresh()
   const timer = setInterval(() => {
-    if (read(ctx.visible)) void refresh()
+    if (read(ctx.visible) && !read(busy)) void refresh()
   }, REFRESH_MS)
   // In Orca's test kit the panel runs in Node: the timer must not keep it alive.
   ;(timer as unknown as { unref?: () => void }).unref?.()
@@ -200,6 +208,7 @@ export default function Panel() {
           <Stack gap="none">
             <Text>{entry.address ?? '(no card yet)'}</Text>
             <Text muted size="xs">{entry.account ? `account ${entry.account} · ` : ''}came {new Date(entry.received).toLocaleString()}</Text>
+            <Code>{entry.code}</Code>
           </Stack>
           <Button size="sm" disabled={read(busy)} onPress={() => change({ action: 'add', code: entry.code })}>Add</Button>
         </Row>
