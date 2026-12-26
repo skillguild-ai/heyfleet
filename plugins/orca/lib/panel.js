@@ -14,8 +14,14 @@
 // home of an Orca bot is held under the fixed key orca-home:<bot>; it is shown
 // as the bot's Home Chat, the chat that list marks home: true, with no time,
 // because the key's set_at says when the plugin first set it. The key itself is
-// never shown. Orca has no known means to open a chat yet (decision 44), so a
-// row has no press.
+// never shown.
+//
+// The press on a held row opens its chat with Orca's own command,
+// `orca bot chats open <chat id> --bot <bot id> --focus`, tried by hand in the
+// first round of live checks (2026-12-26). It is built behind its switch
+// (PANEL_PRESS_ON.orca in core/panel.js), off until a live round has seen the
+// press open the right chat; while it is off, a row has no press and a press
+// opens nothing (decision 44).
 
 import os from 'node:os';
 import path from 'node:path';
@@ -25,14 +31,15 @@ import { openStore } from '../core/store.js';
 import { createTools, AT_ONCE_LINE } from '../core/tools.js';
 import { topicsReader } from '../core/pubsub.js';
 import { STORE_FILE, readSetup, chatsLog, chatsLogReader } from '../core/tool-server.js';
-import { readFallback } from '../core/chats.js';
+import { PANEL_PRESS_ON } from '../core/panel.js';
+import { readFallback, isName } from '../core/chats.js';
 import { listMailboxes } from '../core/mailboxes.js';
 import { loginProblem } from '../core/login.js';
 import { localTime } from '../core/sent.js';
 import { cardKeys } from '../core/directory.js';
 import { friendCode } from '../core/friend-code.js';
 import { startProblem } from '../core/problems.js';
-import { isHomeKey, orcaBots } from './bots.js';
+import { isHomeKey, homeKey, orcaBots } from './bots.js';
 
 const HARNESS = 'orca';
 const ACTIONS = new Set(['add', 'remove', 'jobs']);
@@ -154,13 +161,57 @@ function open({ home, clock }) {
   return { dir, store, tools, address, ownCode };
 }
 
-async function stateOf(opened, { home, orca, clock }) {
+// Orca's ids, of bots and of chats, as caller.js and deliver.js take them. A
+// value of another shape, such as one that starts with '-' and would be read
+// as an option, never reaches `orca` from a press (review of 2026-12-26).
+const ORCA_ID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/;
+const isOrcaId = (value) => typeof value === 'string' && ORCA_ID.test(value);
+
+// A row has a press only while the switch is on, and only when the chat that
+// holds it is known by an id of Orca's shape.
+const withPress = (row, pressOn) => ({ ...row, press: pressOn === true && isOrcaId(row.chat) });
+
+// The press on a mailbox row, `<bot>/<name>`: the chat that holds the pair is
+// looked up when the press arrives, so a panel that grew old opens no chat that
+// lost the name. The home of a bot is its Home Chat in Orca's list; a named
+// chat is opened by its own id. Otherwise nothing is opened, and nothing is
+// changed either way.
+async function press(mailbox, { store, home, orca, pressOn }) {
+  const none = (why) => ({ status: 'not-opened', text: `Nothing was opened: ${why}.` });
+  const [bot, name, ...rest] = typeof mailbox === 'string' ? mailbox.split('/') : [];
+  if (rest.length > 0 || !isName(bot) || !isName(name)) return none('give the mailbox as name/chat name');
+  if (pressOn !== true) return none('opening a chat from the panel is not switched on in Orca yet');
+  if (typeof orca !== 'function') return none('Orca was not found');
+  const held = store.db.prepare('SELECT chat_id FROM chats WHERE bot = ? AND name = ?').get(bot, name)?.chat_id ?? null;
+  if (typeof held !== 'string' || held === '') return none(`no chat holds ${bot}/${name}`);
+  const known = (await knownBots(orca, home)).get(bot);
+  if (!known) return none(`${bot} is not one of Orca's bots`);
+  if (!isOrcaId(known.id)) return none(`the Orca id of ${bot} is not of Orca's form`);
+  let chat = held;
+  if (isHomeKey(held)) {
+    if (held !== homeKey(bot)) return none(`no chat holds ${bot}/${name}`);
+    const homeChat = (await chatsOf(orca, known.id))?.find((row) => row.home === true && text(row.id)) ?? null;
+    if (!homeChat) return none(`Orca gave no Home Chat for ${bot}`);
+    chat = homeChat.id;
+  }
+  if (!isOrcaId(chat)) return none(`the chat that holds ${bot}/${name} has no id of Orca's form`);
+  let opened = false;
+  try {
+    const answer = await orca(['bot', 'chats', 'open', chat, '--bot', known.id, '--focus']);
+    opened = answer?.ok === true;
+  } catch {
+    opened = false;
+  }
+  return opened ? { status: 'opened', text: `Opened chat ${chat}.` } : none(`chat ${chat} could not be opened`);
+}
+
+async function stateOf(opened, { home, orca, clock, pressOn }) {
   const { dir, store, tools, address, ownCode } = opened;
   const listed = await tools.friends({ action: 'list' });
   const problem = loginProblem(store);
   const rows = listMailboxes(store, { fallback: () => readFallback(dir), now: clock() });
   const mailboxes = (await orcaMailboxes(rows, { orca, home })).map((row) => ({
-    ...row,
+    ...withPress(row, pressOn),
     sinceText: row.since === null ? null : localTime(row.since),
   }));
   return {
@@ -181,7 +232,7 @@ function notSetUp(error) {
   return error ? { setup: false, problem: startProblem(error, HARNESS) } : { setup: false };
 }
 
-export async function panelState({ home = os.homedir(), orca, clock = Date.now } = {}) {
+export async function panelState({ home = os.homedir(), orca, clock = Date.now, pressOn = PANEL_PRESS_ON[HARNESS] ?? false } = {}) {
   let opened;
   try {
     opened = open({ home, clock });
@@ -190,14 +241,17 @@ export async function panelState({ home = os.homedir(), orca, clock = Date.now }
   }
   if (!opened) return notSetUp();
   try {
-    return await stateOf(opened, { home, orca, clock });
+    return await stateOf(opened, { home, orca, clock, pressOn });
   } finally {
     opened.store.close();
   }
 }
 
-export async function panelChange(input, { home = os.homedir(), orca, clock = Date.now, copy = systemCopy } = {}) {
-  const { action, code, address, start } = input && typeof input === 'object' ? input : {};
+export async function panelChange(
+  input,
+  { home = os.homedir(), orca, clock = Date.now, copy = systemCopy, pressOn = PANEL_PRESS_ON[HARNESS] ?? false } = {},
+) {
+  const { action, code, address, start, mailbox } = input && typeof input === 'object' ? input : {};
   let opened;
   try {
     opened = open({ home, clock });
@@ -216,10 +270,12 @@ export async function panelChange(input, { home = os.homedir(), orca, clock = Da
       } catch {
         result = { status: 'failed', text: 'The friend code could not be copied; select it in the panel and copy it.' };
       }
+    } else if (action === 'open') {
+      result = await press(mailbox, { store: opened.store, home, orca, pressOn });
     } else {
-      result = { status: 'refused', text: 'action must be add, remove, jobs or copy' };
+      result = { status: 'refused', text: 'action must be add, remove, jobs, copy or open' };
     }
-    return { status: result.status, text: result.text, state: await stateOf(opened, { home, orca, clock }) };
+    return { status: result.status, text: result.text, state: await stateOf(opened, { home, orca, clock, pressOn }) };
   } finally {
     opened.store.close();
   }

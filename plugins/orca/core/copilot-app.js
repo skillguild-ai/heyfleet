@@ -47,3 +47,32 @@ export function copilotReady({ run = promisify(execFile), clock = Date.now, minA
     return false;
   };
 }
+
+// The press on a held mailbox row of Copilot's panel (spec chat-views "The
+// panel of an app", design decision 44, 2026-12-26): the app's own link
+// ghapp://sessions/<id>, where <id> is the id the plugin records for a chat,
+// the hook's sessionId. The app keeps each chat under that same id (its
+// sessions table and ~/.copilot/session-state/<id>/), and its code opens a
+// session "explicitly opened by ID (via the ghapp://sessions/<id> deep link)"
+// by it, seen in the app on 2026-12-26 and not yet tried. The user presses in
+// Copilot itself, so the app is in front already. Off behind its switch
+// (core/panel.js) until a live round has seen it open the right chat.
+const OPEN = '/usr/bin/open';
+const SESSION_ID = /^[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}$/i;
+
+export const COPILOT_CHAT_LINK = (chat) => `ghapp://sessions/${chat}`;
+
+// Returns async (chat) => boolean: true when `open` took the link. Only on a
+// Mac, only for an id of the session's form, no shell, a time limit with
+// SIGKILL. Never throws.
+export function copilotOpenChat({ run = promisify(execFile), platform = process.platform, timeoutMs = 10_000 } = {}) {
+  return async (chat) => {
+    if (platform !== 'darwin' || typeof chat !== 'string' || !SESSION_ID.test(chat)) return false;
+    try {
+      await run(OPEN, [COPILOT_CHAT_LINK(chat)], { timeout: timeoutMs, killSignal: 'SIGKILL', shell: false });
+      return true;
+    } catch {
+      return false;
+    }
+  };
+}

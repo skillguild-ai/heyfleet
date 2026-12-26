@@ -10,6 +10,8 @@ import { startWaker, clearWake } from './copilot-waker.js';
 import { heyfleetDir } from './identity.js';
 import { readFallback } from './chats.js';
 import { startToolServer } from './tool-server.js';
+import { copilotOpenChat } from './copilot-app.js';
+import { PANEL_PRESS_ON } from './panel.js';
 
 const HARNESS = 'copilot';
 
@@ -39,6 +41,11 @@ export async function startCopilotServer({
   onCall,
   // Overrides the switch of the choice (core/views.js), for tests and test builds.
   choice,
+  // The press on a held mailbox row of the panel: the switch (core/panel.js),
+  // off until a live round has seen it open the right chat, and the app's
+  // link ghapp://sessions/<chat id> (copilot-app.js; 2026-12-26).
+  panelPress = PANEL_PRESS_ON[HARNESS] ?? false,
+  openChat = copilotOpenChat(),
 } = {}) {
   let waker = null;
   let closing = false;
@@ -67,6 +74,8 @@ export async function startCopilotServer({
     onCall,
     onInputEnd: stopWaker,
     choice,
+    panelPress,
+    openChat,
   });
   // The waker runs with the mailroom's own lease on the mailroom's store, so
   // it writes and sends only while this process holds the lease. Not set up:

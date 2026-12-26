@@ -253,20 +253,20 @@ test('panelState: the mailboxes are Orca\'s, each with sinceText; kq/home as its
   assert.equal(state.setup, true);
   const { mailboxes } = state;
   assert.deepEqual(byPair(mailboxes, 'kq', 'home'), {
-    bot: 'kq', name: 'home', chat: HOME_S, title: 'Daily work', since: null, sinceText: null, homeChat: true, fallback: false,
+    bot: 'kq', name: 'home', chat: HOME_S, title: 'Daily work', since: null, sinceText: null, homeChat: true, fallback: false, press: false,
   });
   const review = byPair(mailboxes, 'kq', 'review');
   assert.deepEqual({ ...review, sinceText: undefined }, {
-    bot: 'kq', name: 'review', chat: OWN_S, title: 'Code review', since: SET_REVIEW, sinceText: undefined, homeChat: false, fallback: false,
+    bot: 'kq', name: 'review', chat: OWN_S, title: 'Code review', since: SET_REVIEW, sinceText: undefined, homeChat: false, fallback: false, press: false,
   });
   assert.equal(typeof review.sinceText, 'string');
   // SET_REVIEW is 05:00 UTC (T0 is 08:00 UTC); TZ is UTC in this file.
   assert.match(review.sinceText, /05:00/);
   assert.deepEqual(byPair(mailboxes, 'qa', 'review'), {
-    bot: 'qa', name: 'review', chat: null, title: null, since: null, sinceText: null, homeChat: false, fallback: false,
+    bot: 'qa', name: 'review', chat: null, title: null, since: null, sinceText: null, homeChat: false, fallback: false, press: false,
   });
   assert.deepEqual(byPair(mailboxes, 'main', 'home'), {
-    bot: 'main', name: 'home', chat: null, title: null, since: null, sinceText: null, homeChat: false, fallback: true,
+    bot: 'main', name: 'home', chat: null, title: null, since: null, sinceText: null, homeChat: false, fallback: true, press: false,
   });
   noHomeKey(state, 'the state');
 });
