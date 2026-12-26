@@ -195,7 +195,18 @@ test('register: uses tool.call, ui.render for AbovePrompt, Pane, ToolGroup and T
     for (const c of [want].flat()) components.add(c);
   }
   assert.deepEqual([...components].sort(), ['AbovePrompt', 'Pane', 'ToolGroup', 'ToolUse']);
-  for (const h of en.handlers.filter((x) => x.event === 'tool.call')) assert.equal(h.matcher, null, 'tool.call: no matcher');
+  // tool.call names exactly the agent's seven tools, by their full names as
+  // strings: Claude Code redacts a mod's own $.mcp.call (no structuredContent)
+  // when one of the mod's tool.call hooks hears it, and a hook with no matcher
+  // or a RegExp hears every tool (Claude Code 2.1.358, 2026-12-26).
+  const agentTools = ['whoami', 'send', 'inbox', 'friends', 'log', 'show_choice', 'open_panel'].map((t) => AGENT_TOOL(t)).sort();
+  for (const h of en.handlers.filter((x) => x.event === 'tool.call')) {
+    const m = h.matcher;
+    assert.ok(m !== null && typeof m === 'object', 'tool.call: a matcher that names the tools (with none it hears every tool)');
+    assert.deepEqual(Object.keys(m), ['tool'], `tool.call: a filter on the tool only: ${JSON.stringify(m)}`);
+    assert.ok([m.tool].flat().every((x) => typeof x === 'string'), `tool.call: the tools named by strings, not a RegExp: ${String(m.tool)}`);
+    assert.deepEqual([...[m.tool].flat()].sort(), agentTools, 'tool.call: exactly the agent\'s seven tools');
+  }
 });
 
 // ============================================================ tool.call

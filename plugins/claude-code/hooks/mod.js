@@ -45,9 +45,26 @@ const LOOK_WAIT_MS = 1500;
 // without a press of Refresh.
 export const PANE_REREAD_MS = 5000;
 
-// The tools that the agent calls, by their exact names; the page-only tools do
-// not count, and neither does a tool of another server.
-const AGENT_TOOLS = new Set(['whoami', 'send', 'inbox', 'friends', 'log', 'show_choice', 'open_panel']);
+// The tools that the agent calls, by their full names; the page-only tools do
+// not count, and neither does a tool of another server. These are the only
+// calls that the mod's tool.call hook hears: Claude Code gives a mod the
+// model's copy of the answer to its own $.mcp.call (no structuredContent) when
+// one of the mod's own tool.call hooks hears that call, and a hook with no
+// matcher, or with a RegExp, hears every call. The mod then never saw the
+// state of panel_state or choice_state and never switched on (Claude Code
+// 2.1.358, 2026-12-26). Exact names leave the page-only tools unheard.
+// `claude plugin validate` shows this matcher only as `tool.call{tool=?}`; the
+// list is seen working in the engine itself, not in the validator.
+const AGENT_TOOL_NAMES = [
+  'mcp__plugin_heyfleet_heyfleet__whoami',
+  'mcp__plugin_heyfleet_heyfleet__send',
+  'mcp__plugin_heyfleet_heyfleet__inbox',
+  'mcp__plugin_heyfleet_heyfleet__friends',
+  'mcp__plugin_heyfleet_heyfleet__log',
+  'mcp__plugin_heyfleet_heyfleet__show_choice',
+  'mcp__plugin_heyfleet_heyfleet__open_panel',
+];
+const AGENT_TOOLS = new Set(AGENT_TOOL_NAMES.map((name) => name.slice(TOOL_PREFIX.length)));
 const toolOf = (name) => (typeof name === 'string' && name.startsWith(TOOL_PREFIX) ? name.slice(TOOL_PREFIX.length) : null);
 const agentTool = (name) => AGENT_TOOLS.has(toolOf(name));
 const showChoice = (name) => toolOf(name) === 'show_choice';
@@ -56,8 +73,44 @@ const NOT_SET_UP = /^not set up:/;
 
 const textOf = (result) =>
   Array.isArray(result?.content) ? result.content.map((c) => (typeof c?.text === 'string' ? c.text : '')).join('') : '';
-const structured = (result) =>
-  result?.structuredContent && typeof result.structuredContent === 'object' ? result.structuredContent : null;
+// The state in an answer: its structuredContent, or else the JSON object in its
+// last text block, but only when that object has the shape of the answer of the
+// tool that was asked. Claude Code gives the mod the model's copy of an answer,
+// with no optional field, whenever a hook may redact it, and a user's own
+// PostToolUse hook with the matcher '*' is such a hook for every call; that copy
+// holds the structured result's JSON as its last block, in place of the
+// server's text. Such a hook may also replace the answer with a text of its
+// own, even a JSON object such as {"redacted":true}: that is no state, or the
+// mod would draw a panel the server never gave. An answer of about 50,000
+// characters or more is saved to a file in that copy and gives no state
+// (Claude Code 2.1.358, 2026-12-26). An error gives no state.
+const isObject = (value) => value !== null && typeof value === 'object' && !Array.isArray(value);
+const CHOICE_STATES = new Set(['waits', 'started', 'ended', 'none']);
+const panelShape = (v) =>
+  isObject(v) &&
+  typeof v.app === 'string' &&
+  typeof v.connected === 'boolean' &&
+  Array.isArray(v.friends) &&
+  Array.isArray(v.addedYou) &&
+  Array.isArray(v.mailboxes);
+const choiceShape = (v) => isObject(v) && typeof v.id === 'string' && CHOICE_STATES.has(v.state);
+const changeShape = (v) =>
+  isObject(v) && isObject(v.result) && typeof v.result.status === 'string' && (v.state === null || panelShape(v.state));
+const SHAPES = { panel_state: panelShape, panel_change: changeShape, choice_state: choiceShape, choice_press: choiceShape };
+
+const structured = (result, tool) => {
+  if (isObject(result?.structuredContent)) return result.structuredContent;
+  if (!result || result.isError || !Array.isArray(result.content)) return null;
+  const last = result.content.filter((c) => typeof c?.text === 'string').at(-1);
+  if (!last) return null;
+  let value;
+  try {
+    value = JSON.parse(last.text);
+  } catch {
+    return null;
+  }
+  return SHAPES[tool]?.(value) ? value : null;
+};
 const messageOf = (error) => (error instanceof Error ? error.message : String(error));
 
 const pad = (n) => String(n).padStart(2, '0');
@@ -152,7 +205,7 @@ const isOn = () => gate.desktop === true && gate.server === 'ours';
 // ------------------------------------------------------------ the panel's state
 
 function takePanelAnswer(result) {
-  const state = structured(result);
+  const state = structured(result, 'panel_state');
   const text = textOf(result);
   if (state && !result.isError) {
     panel.state = state;
@@ -375,7 +428,7 @@ async function changePanel($, args) {
   redraw($);
   try {
     const result = await call($, 'panel_change', args);
-    const sc = structured(result);
+    const sc = structured(result, 'panel_change');
     const said = (typeof sc?.result?.text === 'string' ? sc.result.text : '') || textOf(result);
     if (mine === panel.latest) {
       if (sc?.state && typeof sc.state === 'object') {
@@ -572,7 +625,7 @@ function readJob($, job) {
     try {
       const result = await call($, 'choice_state', { id: job.id });
       if (mine !== job.latest) return;
-      const state = structured(result);
+      const state = structured(result, 'choice_state');
       job.state = state;
       job.note = state ? '' : textOf(result) || 'Heyfleet gave no state for this job.';
     } catch (error) {
@@ -617,7 +670,7 @@ async function pressChoice($, job, pressed) {
   let note = '';
   try {
     const result = await call($, 'choice_press', { id: job.id, choice: pressed });
-    const state = structured(result);
+    const state = structured(result, 'choice_press');
     if (state && mine === job.latest) {
       job.state = state;
       job.readAt = Date.now();
@@ -670,7 +723,7 @@ function choiceRows($, e, job) {
 // ------------------------------------------------------------ the hooks
 
 export function register(on) {
-  on('tool.call', onToolCall);
+  on('tool.call', { tool: AGENT_TOOL_NAMES }, onToolCall);
   on('ui.render', { component: 'AbovePrompt' }, drawButton);
   on('ui.close', onClose);
   on('ui.render', { component: 'Pane' }, drawPane);
