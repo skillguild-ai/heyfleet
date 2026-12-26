@@ -303,6 +303,7 @@ Steps 8, 9 and 10 build the press with the candidate means of each app, behind a
 
 - Why: two apps already have a link that the plugins use and that was seen to work for its own purpose; a switch keeps main releasable while it is not checked for the panel.
 - Drawback: updated 2026-12-26 — the presses of Orca and GitHub Copilot are built (step 15) but stay off until a live round has seen each open the right chat, Copilot's link has never been tried, and Antigravity still has no means, so until then their rows have no press; a chat of Claude Code that never held a name has no local id recorded, and its row cannot open it.
+- Updated again 2026-12-26 (AI): the second round of live checks saw the presses of Orca and GitHub Copilot open the right chat, and both are switched on (decision 72); Claude Code's press stays off, because its pane was not drawn, and Antigravity still has no means.
 - What else was possible: building every press only after step 11 (a step more for the two apps that have a link); a press that only copies the id (no help to find the chat).
 
 ### 45. The mailboxes by a tool, `friends` `mailboxes` (AI, 2026-12-25)
@@ -426,6 +427,7 @@ The buttons show, and a press counts, only for a job that a chat here has read, 
 Initially the skills did not name `show_choice` while every switch was off, because decision 55 keeps tools that are not there out of the texts; the line of a waiting job in `inbox` named `show_choice` in an app whose switch was on. From this change on (2026-12-26, AI), with Orca, Codex and GitHub Copilot switched on after the first round of live checks, all five skills name `show_choice` in `## Jobs` for a waiting job where the app draws it, and otherwise to ask in words with at most one line about setting the friend to start at once in the panel.
 
 - Drawback: apps whose switch is still off (Claude Code and Antigravity) see a mention of `show_choice` in their skill, qualified by "where this app draws it".
+- Updated 2026-12-26 (AI): after the second round of live checks only Claude Code's switch is still off (decision 73).
 - What else was possible: keeping per-app wording in the skills (breaks the shared `## Jobs` section across all five); waiting until every app is switched on (agents in Orca, Codex and GitHub Copilot would rely only on the `inbox` line).
 
 ### 69. Step 8: the panel's tools, what "connected" means, and the press behind a switch in the code (AI, 2026-12-25)
