@@ -31,13 +31,20 @@ import { PLUGIN_DIR } from './helpers.js';
 const MOD_FILE = path.join(PLUGIN_DIR, 'hooks', 'mod.js');
 const VALIDATE_MS = 60_000;
 
-function claudeOnPath() {
-  try {
-    const r = spawnSync('claude', ['--version'], { encoding: 'utf8', timeout: 20_000 });
-    return !r.error && r.status === 0;
-  } catch {
-    return false;
-  }
+// What `claude --version` gives: 'missing' only when the program is not on
+// PATH (ENOENT); 'ok' when it runs and exits 0; otherwise 'broken', with what
+// it gave, so that an installed claude that fails is a failure, not a skip.
+function claudeVersion() {
+  const r = spawnSync('claude', ['--version'], { encoding: 'utf8', timeout: 20_000 });
+  if (r.error && r.error.code === 'ENOENT') return { state: 'missing' };
+  if (!r.error && r.status === 0) return { state: 'ok' };
+  const gave = [
+    r.error ? `error ${r.error.code || r.error.message}` : null,
+    `exit status ${r.status}`,
+    r.signal ? `signal ${r.signal}` : null,
+    `stderr: ${(r.stderr || '').trim().slice(0, 2000) || '(empty)'}`,
+  ].filter(Boolean).join(', ');
+  return { state: 'broken', gave };
 }
 
 function run(cmd, args, ms) {
@@ -77,10 +84,12 @@ function messagesOf(report) {
 }
 
 test('claude plugin validate accepts the hooks module mod.js', { timeout: VALIDATE_MS + 30_000 }, async (t) => {
-  if (!claudeOnPath()) {
+  const version = claudeVersion();
+  if (version.state === 'missing') {
     t.skip('the claude program is not on PATH (CI has none), so the engine scan cannot run here');
     return;
   }
+  assert.equal(version.state, 'ok', `claude is on PATH but claude --version failed: ${version.gave}`);
   const { code, out, err } = await run('claude', ['plugin', 'validate', '--json', PLUGIN_DIR], VALIDATE_MS);
   let report;
   try {
