@@ -49,6 +49,9 @@ import {
 const ADDRESS = 'owner/mac-a/orca';
 const B_KQ = 'owner/mac-b/codex/kq-b'; // B's card address (helpers/messages.js ADDRESS) and a bot
 const NOT_SET_UP = notSetUp('orca');
+// After the first round of live checks (2026-12-26), Orca lists the three
+// choice tools beside the five tools.
+const ON_TOOLS = [...TOOL_NAMES, 'choice_press', 'choice_state', 'show_choice'].sort();
 
 // A home set up for orca with kq and shop-helper as Orca bots, notices seeded
 // (real clock: the server reads Date.now), and the seed lease released, so no
@@ -97,7 +100,7 @@ const textOf = (result) => result.content.map((c) => c.text).join('');
 
 // ------------------------------------------------------------ not set up, the tools
 
-test('the five tools are listed; not set up, each call answers the setup line as an error and nothing is created', { timeout: 30_000 }, async (t) => {
+test('the five tools and the three choice tools are listed; not set up, each call answers the setup line as an error and nothing is created', { timeout: 30_000 }, async (t) => {
   const s = scratch(t, 'orca-srv-');
   const home = path.join(s.dir, 'bare');
   fs.mkdirSync(home);
@@ -109,7 +112,7 @@ test('the five tools are listed; not set up, each call answers the setup line as
   const server = await startOrcaToolServer({ home, env: chatEnv(HOME_S), orca: fake.orca, input, output, submitTimeoutMs: 300 });
   try {
     await client.initialize();
-    assert.deepEqual((await client.request('tools/list')).result.tools.map((x) => x.name).sort(), TOOL_NAMES);
+    assert.deepEqual((await client.request('tools/list')).result.tools.map((x) => x.name).sort(), ON_TOOLS);
     for (const [tool, args] of [['whoami', {}], ['whoami', { bot: 'kq' }], ['send', { to: B_KQ, body: 'x' }], ['inbox', {}], ['friends', {}]]) {
       const r = await client.call(tool, args);
       assert.equal(r.isError, true, `${tool}: isError`);
@@ -123,10 +126,10 @@ test('the five tools are listed; not set up, each call answers the setup line as
   assert.deepEqual(client.checkOnlyJsonLines(), [], 'only MCP on the output');
 });
 
-test('set up: the same five tools as Claude Code and Codex', { timeout: 30_000 }, async (t) => {
+test('set up: the five tools and the three choice tools are listed', { timeout: 30_000 }, async (t) => {
   const w = await world(t);
   const client = await w.serve(chatEnv(HOME_S));
-  assert.deepEqual((await client.request('tools/list')).result.tools.map((x) => x.name).sort(), TOOL_NAMES);
+  assert.deepEqual((await client.request('tools/list')).result.tools.map((x) => x.name).sort(), ON_TOOLS);
 });
 
 // ------------------------------------------------------------ the Home Chat

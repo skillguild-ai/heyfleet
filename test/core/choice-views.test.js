@@ -31,10 +31,28 @@ test('CHOICE_URI and PAGE_MIME are the resource of design.md decision 18', () =>
   assert.equal(views.PAGE_MIME, PAGE_MIME_TEXT);
 });
 
-test('CHOICE_SWITCH: one switch for each of the five plugins, all off until the live checks, and frozen', () => {
-  assert.deepEqual({ ...views.CHOICE_SWITCH }, { 'claude-code': false, codex: false, copilot: false, orca: false, antigravity: false });
+// After the first round of live checks (2026-12-26), the choice is on for
+// Orca, Codex and GitHub Copilot, and stays off for Claude Code and Antigravity.
+test('CHOICE_SWITCH: one switch for each of the five plugins, on for orca, codex and copilot, off for claude-code and antigravity, and frozen', () => {
+  assert.deepEqual({ ...views.CHOICE_SWITCH }, { 'claude-code': false, codex: true, copilot: true, orca: true, antigravity: false });
   assert.deepEqual(Object.keys(views.CHOICE_SWITCH).sort(), [...HARNESSES].sort());
   assert.ok(Object.isFrozen(views.CHOICE_SWITCH), 'frozen');
+});
+
+test('choiceOn: defaults to CHOICE_SWITCH when override is omitted, and respects explicit boolean overrides', () => {
+  for (const harness of ['orca', 'codex', 'copilot']) {
+    assert.equal(views.choiceOn(harness), true, `${harness}: on by default`);
+    assert.equal(views.choiceOn(harness, undefined), true, `${harness}: undefined uses default`);
+    assert.equal(views.choiceOn(harness, false), false, `${harness}: false overrides default`);
+    assert.equal(views.choiceOn(harness, true), true, `${harness}: true stays on`);
+  }
+  for (const harness of ['claude-code', 'antigravity']) {
+    assert.equal(views.choiceOn(harness), false, `${harness}: off by default`);
+    assert.equal(views.choiceOn(harness, undefined), false, `${harness}: undefined uses default`);
+    assert.equal(views.choiceOn(harness, true), true, `${harness}: true overrides default`);
+    assert.equal(views.choiceOn(harness, false), false, `${harness}: false stays off`);
+  }
+  assert.equal(views.choiceOn('unknown-harness'), false, 'unknown harness is off');
 });
 
 test('CHOICE_TOOLS has the three tools, each with a name, a title, a description, an input schema, annotations and _meta', () => {

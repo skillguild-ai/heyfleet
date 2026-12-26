@@ -28,9 +28,11 @@ import { notSetUp } from '../../core/helpers/not-set-up.js';
 import { certs } from '../../core/helpers/messages.js';
 import { mcpClient } from '../../core/helpers/mcp-client.js';
 import { TOKENS, TOOL_NAMES, makeHome, within } from '../codex/helpers.js';
-// Since the panel of an app (2026-12-25), Codex, GitHub Copilot and Antigravity
-// list the three panel tools beside the five, once the app turns the server on.
-const ON_TOOLS = [...TOOL_NAMES, 'open_panel', 'panel_change', 'panel_state'].sort();
+// Since the panel of an app (2026-12-25) and the choice on in GitHub Copilot
+// after the first round of live checks (2026-12-26), Copilot lists the three
+// panel tools and the three choice tools beside the five, once the app turns
+// the server on.
+const ON_TOOLS = [...TOOL_NAMES, 'choice_press', 'choice_state', 'open_panel', 'panel_change', 'panel_state', 'show_choice'].sort();
 import {
   CHAT_1, CHAT_2, CHAT_3, pluginDir, appAncestry, cliAncestry, announcedCount, setIdentity, writeConfig,
 } from './helpers.js';
@@ -191,7 +193,7 @@ test('the real command of mcp.json, run under the test runner: no tools, nothing
 
 // ============================================================ on, not set up
 
-test('on but not set up (nothing there, or only one of the two files): the five tools and the three panel tools, each call says to run setup --harness copilot, nothing created, no Google call', T, async (t) => {
+test('on but not set up (nothing there, or only one of the two files): the five tools, the three panel tools and the three choice tools, each call says to run setup --harness copilot, nothing created, no Google call', T, async (t) => {
   const s = scratch(t, 'issue89-bare-');
   const bare = path.join(s.dir, 'bare');
   fs.mkdirSync(bare);

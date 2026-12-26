@@ -64,6 +64,11 @@ const PANEL_TOOLS = ['open_panel', 'panel_state', 'panel_change'];
 // open_panel and no page (step 9, 2026-12-25).
 const MOD_APPS = ['claude-code'];
 const MOD_PANEL_TOOLS = ['panel_state', 'panel_change'];
+// The apps whose choice switch is on by default after the first round of live
+// checks (2026-12-26).
+const CHOICE_ON_DEFAULT = ['codex', 'copilot', 'orca'];
+const CHOICE_TOOLS = ['show_choice', 'choice_state', 'choice_press'];
+const CHOICE_URI = 'ui://heyfleet/choice.html';
 const FIVE = TOOL_DEFINITIONS.map((d) => d.name);
 const URI = 'ui://heyfleet/panel.html';
 const MIME = 'text/html;profile=mcp-app';
@@ -77,27 +82,28 @@ const C2 = '019b2e3a-7c41-7d22-9e10-0000000000c2';
 // One tool server of `harness` on `home`, closed when the test ends.
 // options: pubsub, tokens, panelPress, openChat (core's server), opener
 // (the Codex plugin's server: codexPlugin true), submitTimeoutMs.
-async function serve(t, harness, home, { pubsub, tokens = TOKENS, codexPlugin = false, opener, panelPress, openChat, submitTimeoutMs = 300 } = {}) {
+async function serve(t, harness, home, { pubsub, tokens = TOKENS, codexPlugin = false, opener, panelPress, openChat, choice, submitTimeoutMs = 300 } = {}) {
   const { input, output } = mcpStreams();
   const client = mcpClient(input, output, { timeoutMs: 30_000 });
   let server;
   const press = panelPress === undefined ? {} : { panelPress };
+  const choiceOpt = choice === undefined ? {} : { choice };
   if (harness === 'orca') {
-    server = await startOrcaToolServer({ home, env: { PATH: '/usr/bin:/bin' }, orca: async () => ({ ok: false }), input, output, submitTimeoutMs });
+    server = await startOrcaToolServer({ home, env: { PATH: '/usr/bin:/bin' }, orca: async () => ({ ok: false }), input, output, submitTimeoutMs, ...choiceOpt });
   } else if (harness === 'antigravity') {
     server = await startAntigravityToolServer({
       home, env: {}, parentExecutable: APP_LS, input, output, pubsub, tokens, certs,
-      submitTimeoutMs, pollMs: 20, takeoverMs: 600_000, renewMs: 50, leaseRetryMs: 25,
+      submitTimeoutMs, pollMs: 20, takeoverMs: 600_000, renewMs: 50, leaseRetryMs: 25, ...choiceOpt,
     });
   } else if (codexPlugin) {
     server = await startCodexToolServer({
       home, env: {}, parentExecutable: APP_CODEX, input, output, pubsub, tokens, certs,
-      queue: async () => true, opener, wakeEveryMs: 20, mailroom: { ...FAST, onError: () => {} }, submitTimeoutMs, ...press,
+      queue: async () => true, opener, wakeEveryMs: 20, mailroom: { ...FAST, onError: () => {} }, submitTimeoutMs, ...press, ...choiceOpt,
     });
   } else {
     server = await startToolServer({
       harness, home, input, output, pubsub, tokens, certs, mailroom: { ...FAST, onError: () => {} }, submitTimeoutMs,
-      ...press, ...(openChat ? { openChat } : {}),
+      ...press, ...choiceOpt, ...(openChat ? { openChat } : {}),
     });
   }
   t.after(async () => {
@@ -151,12 +157,13 @@ const hold = (h, harness, chat, bot, name, now) =>
 
 // ============================================================ core/panel.js
 
-test('core/panel.js: the uri, the type, the harnesses, the switch off in Codex, a fixed page and three definitions', async () => {
+test('core/panel.js: the uri, the type, the harnesses, the switch on in Codex and off elsewhere, a fixed page and three definitions', async () => {
   const panel = await loadPanel();
   assert.equal(panel.PANEL_URI, URI);
   assert.equal(panel.PANEL_MIME, MIME);
   assert.deepEqual([...panel.PANEL_HARNESSES].sort(), [...PANEL_APPS].sort());
-  assert.equal(panel.PANEL_PRESS_ON.codex, false, 'the press of Codex stays off until the live checks');
+  // Switched on for Codex after the first round of live checks (2026-12-26).
+  assert.equal(panel.PANEL_PRESS_ON.codex, true, 'the press of Codex is on after the live checks');
   for (const app of ['copilot', 'antigravity', 'claude-code', 'orca']) assert.notEqual(panel.PANEL_PRESS_ON[app], true, `${app}: no press`);
   assert.equal(typeof panel.PANEL_HTML, 'string');
   assert.ok(panel.PANEL_HTML.length > 0);
@@ -208,7 +215,9 @@ for (const harness of ALL) {
   const mod = MOD_APPS.includes(harness);
   const panel = PANEL_APPS.includes(harness) || mod;
   const listed = mod ? MOD_PANEL_TOOLS : PANEL_TOOLS;
-  test(`${harness}: ${panel ? `lists ${listed.join(', ')} after the five tools, with their _meta and annotations` : 'lists no panel tool'}`, T, async (t) => {
+  const choice = CHOICE_ON_DEFAULT.includes(harness);
+  const expectedAfter = [...(choice ? CHOICE_TOOLS : []), ...listed];
+  test(`${harness}: ${panel ? `lists ${expectedAfter.join(', ')} in order after the five tools, with their _meta and annotations` : 'lists no panel tool'}`, T, async (t) => {
     const { PANEL_TOOL_DEFINITIONS } = panel ? await loadPanel() : { PANEL_TOOL_DEFINITIONS: [] };
     const s = scratch(t, `panel-bare-${harness}-`);
     const home = path.join(s.dir, 'home');
@@ -222,7 +231,13 @@ for (const harness of ALL) {
       return;
     }
     assert.deepEqual(names.slice(0, FIVE.length), FIVE, 'the five tools first');
-    assert.deepEqual(names.slice(FIVE.length), listed, 'then the panel tools');
+    // Exact order (2026-12-26): the five base tools, then choice tools where
+    // choice is on by default, then panel tools.
+    assert.deepEqual(
+      names.slice(FIVE.length),
+      expectedAfter,
+      choice ? 'then the choice tools, then the panel tools, in order' : 'then the panel tools, in order',
+    );
     for (const def of PANEL_TOOL_DEFINITIONS.filter((d) => listed.includes(d.name))) {
       const listed = tools.find((x) => x.name === def.name);
       assert.deepEqual(listed._meta, def._meta, `${def.name}: _meta passed on`);
@@ -262,7 +277,19 @@ for (const harness of PANEL_APPS) {
     assert.deepEqual(caps.extensions?.['io.modelcontextprotocol/ui']?.mimeTypes, [MIME]);
 
     const listed = await client.request('resources/list');
-    assert.deepEqual(listed.result, { resources: [{ uri: URI, name: 'panel', mimeType: MIME }] });
+    if (CHOICE_ON_DEFAULT.includes(harness)) {
+      // Choice is on by default for Codex and GitHub Copilot (2026-12-26), so
+      // resources/list carries the choice page first, then the panel page.
+      const resources = listed.result?.resources ?? [];
+      assert.deepEqual(
+        resources.map(({ uri, mimeType }) => ({ uri, mimeType })),
+        [{ uri: CHOICE_URI, mimeType: MIME }, { uri: URI, mimeType: MIME }],
+        `${harness}: choice page first, then panel page`,
+      );
+      assert.deepEqual(resources[1], { uri: URI, name: 'panel', mimeType: MIME });
+    } else {
+      assert.deepEqual(listed.result, { resources: [{ uri: URI, name: 'panel', mimeType: MIME }] });
+    }
     const templates = await client.request('resources/templates/list');
     assert.deepEqual(templates.result, { resourceTemplates: [] });
 
@@ -292,12 +319,26 @@ for (const harness of PANEL_APPS) {
 
 for (const harness of NO_PANEL) {
   // A server that serves no page answers resources/list as an unknown method
-  // (core/mcp.js since the choice of a job as a page, 2026-12-25); Claude Code
-  // and Orca serve none while the switches of the choice are off.
-  test(`${harness}: serves no page; resources/list is an unknown method`, T, async (t) => {
+  // (core/mcp.js since the choice of a job as a page, 2026-12-25). After the
+  // first round of live checks (2026-12-26), Orca serves the choice page by
+  // default (no panel page), and serves no page when choice is false; Claude
+  // Code serves no page by default.
+  test(`${harness}: serves no panel page${CHOICE_ON_DEFAULT.includes(harness) ? ' (choice page by default; resources/list unknown with choice false)' : '; resources/list is an unknown method'}`, T, async (t) => {
     const h = connectHome(t);
     await h.install(harness);
     const { client } = await serve(t, harness, h.home, { pubsub: h.mail.client(`${harness}-server`), tokens: h.tokens });
+    if (CHOICE_ON_DEFAULT.includes(harness)) {
+      const listed = await client.request('resources/list');
+      assert.equal(listed.error, undefined, JSON.stringify(listed));
+      assert.deepEqual(listed.result.resources.map(({ uri, mimeType }) => ({ uri, mimeType })), [{ uri: CHOICE_URI, mimeType: MIME }]);
+      const panelRead = await client.request('resources/read', { uri: URI });
+      assert.equal(panelRead.error?.code, -32002, JSON.stringify(panelRead));
+      const { client: offClient } = await serve(t, harness, h.home, { pubsub: h.mail.client(`${harness}-server-off`), tokens: h.tokens, choice: false });
+      const offListed = await offClient.request('resources/list');
+      assert.equal(offListed.result, undefined, JSON.stringify(offListed));
+      assert.equal(offListed.error?.code, -32601, JSON.stringify(offListed));
+      return;
+    }
     const listed = await client.request('resources/list');
     assert.equal(listed.result, undefined, JSON.stringify(listed));
     assert.equal(listed.error?.code, -32601, JSON.stringify(listed));
@@ -517,9 +558,11 @@ async function pressWorld(t, harness, opts = {}) {
   return { h, client, since };
 }
 
-test('codex: while the switch is off (the default), a press on a held row opens nothing and writes nothing; the rows have no press', T, async (t) => {
+// After the first round of live checks (2026-12-26), the press switch is on by
+// default in Codex; explicit panelPress: false still turns it off.
+test('codex: with panelPress false overriding the switch, a press on a held row opens nothing and writes nothing; the rows have no press', T, async (t) => {
   const stand = standInOpener();
-  const w = await pressWorld(t, 'codex', { codexPlugin: true, opener: stand.opener });
+  const w = await pressWorld(t, 'codex', { codexPlugin: true, opener: stand.opener, panelPress: false });
   const st = await state(w.client);
   assert.equal(st.pressOn, false);
   assert.deepEqual(st.mailboxes.map((r) => [r.bot, r.name, r.chat, r.press]), [['kq', 'home', C1, false], ['main', 'home', null, false]]);
@@ -533,9 +576,9 @@ test('codex: while the switch is off (the default), a press on a held row opens 
   assert.deepEqual(pressed.after, await state(w.client));
 });
 
-test('codex: with the switch on, a press on a held row opens that chat by the opener; the chat that holds it at that moment', T, async (t) => {
+test('codex: with the switch on by default (panelPress omitted), a press on a held row opens that chat by the opener; the chat that holds it at that moment', T, async (t) => {
   const stand = standInOpener();
-  const w = await pressWorld(t, 'codex', { codexPlugin: true, opener: stand.opener, panelPress: true });
+  const w = await pressWorld(t, 'codex', { codexPlugin: true, opener: stand.opener });
   const st = await state(w.client);
   assert.equal(st.pressOn, true);
   assert.deepEqual(st.mailboxes.map((r) => [r.bot, r.name, r.chat, r.press]), [['kq', 'home', C1, true], ['main', 'home', null, false]]);
@@ -552,9 +595,9 @@ test('codex: with the switch on, a press on a held row opens that chat by the op
   assert.deepEqual(stand.calls, [C1, C2]);
 });
 
-test('codex: with the switch on, a press on a row that no chat holds does nothing', T, async (t) => {
+test('codex: with the switch on by default (panelPress omitted), a press on a row that no chat holds does nothing', T, async (t) => {
   const stand = standInOpener();
-  const w = await pressWorld(t, 'codex', { codexPlugin: true, opener: stand.opener, panelPress: true });
+  const w = await pressWorld(t, 'codex', { codexPlugin: true, opener: stand.opener });
   const before = tablesOf(w.h, 'codex');
   for (const mailbox of ['main/home', 'qa/review']) {
     const pressed = await change(w.client, { action: 'open', mailbox });
@@ -563,6 +606,38 @@ test('codex: with the switch on, a press on a row that no chat holds does nothin
   }
   assert.deepEqual(stand.calls, [], 'nothing was opened');
   assert.deepEqual(tablesOf(w.h, 'codex'), before, 'nothing was written');
+});
+
+test('codex (startToolServer with openChat): panelPress omitted defaults to on and opens the held chat; panelPress false overrides it to off', T, async (t) => {
+  const opened = [];
+  const openChat = async (chat) => {
+    opened.push(chat);
+    return true;
+  };
+  const w = await pressWorld(t, 'codex', { openChat });
+  const st = await state(w.client);
+  assert.equal(st.pressOn, true);
+  assert.deepEqual(st.mailboxes.map((r) => [r.bot, r.name, r.chat, r.press]), [['kq', 'home', C1, true], ['main', 'home', null, false]]);
+  const pressed = await change(w.client, { action: 'open', mailbox: 'kq/home' });
+  assert.equal(pressed.result.status, 'opened', pressed.result.text);
+  assert.deepEqual(opened, [C1]);
+
+  const offOpened = [];
+  const off = await serve(t, 'codex', w.h.home, {
+    pubsub: w.h.mail.client('codex-openchat-off'),
+    tokens: w.h.tokens,
+    openChat: async (chat) => {
+      offOpened.push(chat);
+      return true;
+    },
+    panelPress: false,
+  });
+  const offState = await state(off.client);
+  assert.equal(offState.pressOn, false);
+  for (const r of offState.mailboxes) assert.equal(r.press, false);
+  const offPressed = await change(off.client, { action: 'open', mailbox: 'kq/home' });
+  assert.equal(offPressed.result.status, 'not-opened');
+  assert.deepEqual(offOpened, []);
 });
 
 for (const harness of ['copilot', 'antigravity']) {

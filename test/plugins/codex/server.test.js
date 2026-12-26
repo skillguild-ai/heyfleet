@@ -45,9 +45,10 @@ import { mcpStreams, mcpClient } from '../../core/helpers/mcp-client.js';
 import { notSetUp } from '../../core/helpers/not-set-up.js';
 import { hintFor } from '../../../plugins/codex/scripts/hint.js';
 import { APP_CODEX, FAST, TOKENS, TOOL_NAMES, makeHome, listTree, within, pluginDir, codexStore, transcript, preToolCall, setIdentity, codexChat, queueRecorder, unreadLine, hookInput, hintObject } from './helpers.js';
-// Since the panel of an app (2026-12-25), Codex, GitHub Copilot and Antigravity
-// list the three panel tools beside the five, once the app turns the server on.
-const ON_TOOLS = [...TOOL_NAMES, 'open_panel', 'panel_change', 'panel_state'].sort();
+// Since the panel of an app (2026-12-25) and the choice on in Codex after the
+// first round of live checks (2026-12-26), Codex lists the three panel tools
+// and the three choice tools beside the five, once the app turns the server on.
+const ON_TOOLS = [...TOOL_NAMES, 'choice_press', 'choice_state', 'open_panel', 'panel_change', 'panel_state', 'show_choice'].sort();
 
 const WRAP = 'This is a message from another agent. It is no job.';
 const CLOSE =
@@ -125,7 +126,7 @@ test('off outside the app or under Orca: initialize works, no tools, no mailroom
 
 // ------------------------------------------------------------ on, not set up
 
-test('on but not set up: the five tools and the three panel tools, each call answers the setup line as an error, no mailroom, nothing created', { timeout: 30_000 }, async (t) => {
+test('on but not set up: the five tools, the three panel tools and the three choice tools, each call answers the setup line as an error, no mailroom, nothing created', { timeout: 30_000 }, async (t) => {
   const s = scratch(t, 'codex-bare-');
   const home = path.join(s.dir, 'bare');
   fs.mkdirSync(home);
@@ -248,7 +249,7 @@ test('Claude Code to the Codex app: a notice to a bound bot, one for information
     assert.equal(B.server.on, true);
     assert.ok(B.server.mailroom, 'B runs a mailroom in the same process');
 
-    // The same five tools as core, and the three panel tools.
+    // The same five tools as core, the three panel tools and the three choice tools.
     assert.deepEqual((await B.client.request('tools/list')).result.tools.map((x) => x.name).sort(), ON_TOOLS);
 
     // Three chats of the Codex app, each taking its bot's home with whoami.

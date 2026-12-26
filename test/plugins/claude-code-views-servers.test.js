@@ -132,12 +132,14 @@ const byPair = (a, b) => `${a.bot}/${a.name}`.localeCompare(`${b.bot}/${b.name}`
 
 // ============================================================ core/panel.js
 
-test('core/panel.js: PANEL_MOD_HARNESSES is Claude Code; PANEL_HARNESSES stays Codex, Copilot and Antigravity; the press is off in Claude Code and in Codex', async () => {
+// After the first round of live checks (2026-12-26), the press is on in Codex
+// and stays off in Claude Code.
+test('core/panel.js: PANEL_MOD_HARNESSES is Claude Code; PANEL_HARNESSES stays Codex, Copilot and Antigravity; the press is off in Claude Code and on in Codex', async () => {
   const panel = await loadPanel();
   assert.deepEqual([...panel.PANEL_MOD_HARNESSES], ['claude-code']);
   assert.deepEqual([...panel.PANEL_HARNESSES].sort(), ['antigravity', 'codex', 'copilot']);
   assert.equal(panel.PANEL_PRESS_ON['claude-code'], false, 'off until the live checks');
-  assert.equal(panel.PANEL_PRESS_ON.codex, false);
+  assert.equal(panel.PANEL_PRESS_ON.codex, true, 'on after the first round of live checks (2026-12-26)');
 });
 
 // ============================================================ what is listed and served
