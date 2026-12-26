@@ -74,23 +74,42 @@ const NOT_SET_UP = /^not set up:/;
 const textOf = (result) =>
   Array.isArray(result?.content) ? result.content.map((c) => (typeof c?.text === 'string' ? c.text : '')).join('') : '';
 // The state in an answer: its structuredContent, or else the JSON object in its
-// last text block. Claude Code gives the mod the model's copy of an answer, with
-// no optional field, whenever a hook may redact it, and a user's own PostToolUse
-// hook with the matcher '*' is such a hook for every call; that copy holds the
-// structured result's JSON as its last block, in place of the server's text. An
-// answer of about 50,000 characters or more is saved to a file in that copy and
-// gives no state (Claude Code 2.1.358, 2026-12-26). An error gives no state.
-const structured = (result) => {
-  if (result?.structuredContent && typeof result.structuredContent === 'object') return result.structuredContent;
+// last text block, but only when that object has the shape of the answer of the
+// tool that was asked. Claude Code gives the mod the model's copy of an answer,
+// with no optional field, whenever a hook may redact it, and a user's own
+// PostToolUse hook with the matcher '*' is such a hook for every call; that copy
+// holds the structured result's JSON as its last block, in place of the
+// server's text. Such a hook may also replace the answer with a text of its
+// own, even a JSON object such as {"redacted":true}: that is no state, or the
+// mod would draw a panel the server never gave. An answer of about 50,000
+// characters or more is saved to a file in that copy and gives no state
+// (Claude Code 2.1.358, 2026-12-26). An error gives no state.
+const isObject = (value) => value !== null && typeof value === 'object' && !Array.isArray(value);
+const CHOICE_STATES = new Set(['waits', 'started', 'ended', 'none']);
+const panelShape = (v) =>
+  isObject(v) &&
+  typeof v.app === 'string' &&
+  typeof v.connected === 'boolean' &&
+  Array.isArray(v.friends) &&
+  Array.isArray(v.addedYou) &&
+  Array.isArray(v.mailboxes);
+const choiceShape = (v) => isObject(v) && typeof v.id === 'string' && CHOICE_STATES.has(v.state);
+const changeShape = (v) =>
+  isObject(v) && isObject(v.result) && typeof v.result.status === 'string' && (v.state === null || panelShape(v.state));
+const SHAPES = { panel_state: panelShape, panel_change: changeShape, choice_state: choiceShape, choice_press: choiceShape };
+
+const structured = (result, tool) => {
+  if (isObject(result?.structuredContent)) return result.structuredContent;
   if (!result || result.isError || !Array.isArray(result.content)) return null;
   const last = result.content.filter((c) => typeof c?.text === 'string').at(-1);
   if (!last) return null;
+  let value;
   try {
-    const value = JSON.parse(last.text);
-    return value && typeof value === 'object' && !Array.isArray(value) ? value : null;
+    value = JSON.parse(last.text);
   } catch {
     return null;
   }
+  return SHAPES[tool]?.(value) ? value : null;
 };
 const messageOf = (error) => (error instanceof Error ? error.message : String(error));
 
@@ -186,7 +205,7 @@ const isOn = () => gate.desktop === true && gate.server === 'ours';
 // ------------------------------------------------------------ the panel's state
 
 function takePanelAnswer(result) {
-  const state = structured(result);
+  const state = structured(result, 'panel_state');
   const text = textOf(result);
   if (state && !result.isError) {
     panel.state = state;
@@ -409,7 +428,7 @@ async function changePanel($, args) {
   redraw($);
   try {
     const result = await call($, 'panel_change', args);
-    const sc = structured(result);
+    const sc = structured(result, 'panel_change');
     const said = (typeof sc?.result?.text === 'string' ? sc.result.text : '') || textOf(result);
     if (mine === panel.latest) {
       if (sc?.state && typeof sc.state === 'object') {
@@ -606,7 +625,7 @@ function readJob($, job) {
     try {
       const result = await call($, 'choice_state', { id: job.id });
       if (mine !== job.latest) return;
-      const state = structured(result);
+      const state = structured(result, 'choice_state');
       job.state = state;
       job.note = state ? '' : textOf(result) || 'Heyfleet gave no state for this job.';
     } catch (error) {
@@ -651,7 +670,7 @@ async function pressChoice($, job, pressed) {
   let note = '';
   try {
     const result = await call($, 'choice_press', { id: job.id, choice: pressed });
-    const state = structured(result);
+    const state = structured(result, 'choice_press');
     if (state && mine === job.latest) {
       job.state = state;
       job.readAt = Date.now();

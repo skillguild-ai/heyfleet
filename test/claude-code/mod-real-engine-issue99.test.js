@@ -24,8 +24,11 @@
 // The same must hold with a user's settings with hooks for every tool (seen
 // 2026-12-26 in the desktop app, where the mod with the first fix still drew
 // nothing): the scratch settings.json then holds hooks of type command with
-// matcher '*' that run `true`, on PostToolUse alone and on all six events
-// such settings were seen with. A stand-in of the tool.call rule (without
+// matcher '*', on PostToolUse alone and on all six events such settings were
+// seen with; each runs a small script that only notes, in the test's scratch
+// folder, that it ran, and the test checks that note. And a hook that replaces
+// the answer of the mod's calls with a text that is no answer of the server
+// must not switch the mod on. A stand-in of the tool.call rule (without
 // hooks of the settings) runs everywhere in mod-redaction-issue99.test.js.
 
 import { test } from 'node:test';
@@ -232,11 +235,57 @@ test('the environment of the claude child: no nonessential traffic, whether the 
   }
 });
 
-async function drawsTheChoice(t, { hookEvents = [] } = {}) {
+// The hook script of a user's settings, in the test's scratch folder: it
+// appends "<event> <tool>" to the marker file given, so that the test sees that
+// the engine ran it; with `redact`, it also answers the hook output that
+// replaces the tool's output with the text {"redacted":true} (Claude Code's
+// hooks docs: PostToolUse `hookSpecificOutput.updatedMCPToolOutput` "Replaces
+// the output for MCP tools only"). Nothing else is written, nothing is reached.
+const HOOK_SCRIPT = `
+import fs from 'node:fs';
+const [marker, event, mode] = process.argv.slice(2);
+let input = '';
+process.stdin.on('data', (d) => { input += d; });
+process.stdin.on('end', () => {
+  let tool = '';
+  try { tool = JSON.parse(input).tool_name ?? ''; } catch {}
+  fs.appendFileSync(marker, event + ' ' + tool + '\\n');
+  if (mode === 'redact') process.stdout.write(JSON.stringify({ hookSpecificOutput: { hookEventName: event, updatedMCPToolOutput: '{"redacted":true}' } }));
+});
+`;
+const REDACTED = '{"redacted":true}';
+const shellQuote = (s) => `'${String(s).replace(/'/g, `'\\''`)}'`;
+
+// A user's settings with hooks: for each { event, matcher, mode } one hook of
+// type command that runs the hook script above, in settings.json of the
+// scratch config folder. The settings hold hooks only: no apiKeyHelper, no env,
+// nothing that could give the child a key.
+function writeHooks(dir, configDir, specs) {
+  const script = path.join(dir, 'hook.mjs');
+  const marker = path.join(dir, 'hook-ran.txt');
+  fs.writeFileSync(script, HOOK_SCRIPT);
+  const hooks = {};
+  for (const { event, matcher = '*', mode = '' } of specs) {
+    const command = [process.execPath, script, marker, event, mode].filter(Boolean).map(shellQuote).join(' ');
+    (hooks[event] ??= []).push({ matcher, hooks: [{ type: 'command', command }] });
+  }
+  const settings = { hooks };
+  assert.deepEqual(Object.keys(settings), ['hooks'], 'set-up: the scratch settings hold hooks only');
+  fs.writeFileSync(path.join(configDir, 'settings.json'), `${JSON.stringify(settings, null, 2)}\n`);
+  return marker;
+}
+const hookRuns = (marker) => (fs.existsSync(marker) ? fs.readFileSync(marker, 'utf8').split('\n').filter(Boolean) : []);
+
+// The engine with the plugin's copy, a waiting job and the given hooks of a
+// user's settings, connected and with the mod loaded; `fn({ cc, id, marker })`
+// runs, and the engine is stopped after it. Skipped where claude is missing.
+async function withEngine(t, hookSpecs, fn) {
   const h = await jobHome(t, HARNESS, 'codex');
   const dir = h.s.dir;
   const env = childEnv(dir);
-  if (hookEvents.length > 0) writeHooks(env.CLAUDE_CONFIG_DIR, hookEvents);
+  assert.deepEqual(Object.keys(env).filter((k) => k.startsWith('ANTHROPIC_') || (k.startsWith('CLAUDE') && !CHILD_CLAUDE_KEYS.includes(k))), [], 'set-up: the child gets no key and nothing of the parent Claude Code');
+  assert.ok(!fs.existsSync(path.join(env.HOME, '.claude.json')) && fs.readdirSync(env.CLAUDE_CONFIG_DIR).length === 0, 'set-up: the scratch HOME and config folder start empty');
+  const marker = hookSpecs.length > 0 ? writeHooks(dir, env.CLAUDE_CONFIG_DIR, hookSpecs) : null;
   const version = claudeVersion(env);
   if (version.state === 'missing') {
     t.skip('the claude program is not on PATH (CI has none), so the real engine cannot run here');
@@ -257,57 +306,63 @@ async function drawsTheChoice(t, { hookEvents = [] } = {}) {
     assert.ok(connected, `set-up: the engine connects to the tool server of the plugin's copy${why(cc)}`);
     const log0 = cc.debugText();
     assert.ok(MOD_LOADED.test(log0), `set-up: the engine loads the mod${why(cc)}\n${log0.split('\n').filter((l) => /heyfleet|hooks module|plugin-dir/i.test(l)).slice(0, 30).join('\n')}`);
-    if (hookEvents.length > 0) {
-      assert.ok(fs.existsSync(path.join(env.CLAUDE_CONFIG_DIR, 'settings.json')), 'set-up: the settings with the hooks are in the scratch config folder');
-    }
-
-    // The row of the agent's show_choice call, drawn again after each redraw
-    // the mod asks for, until the choice stands below it.
-    const use = { tool: `${PREFIX}show_choice`, input: { id }, isRunning: false, isErrored: false };
-    let tree = '';
-    const hasChoice = () => ['please run the tests', '"Start"', '"Do not"', '"From now on always start"'].every((part) => tree.includes(part));
-    const choiceBy = Date.now() + CHOICE_MS;
-    while (Date.now() < choiceBy && !cc.exited()) {
-      const seen = cc.invalidations();
-      const out = await cc.render('ToolUse', 'tu-1', use);
-      tree = JSON.stringify(out?.response?.tree ?? out ?? null);
-      if (hasChoice()) break;
-      await cc.until(() => cc.invalidations() > seen, 1000);
-    }
-    const log = cc.debugText();
-    assert.ok(modCalls(log, 'choice_state').length > 0, `the mod never asks choice_state for the show_choice call${why(cc)}\nlast drawing: ${tree.slice(0, 1500)}`);
-    assert.ok(hasChoice(), `no choice (the job's text and Start, Do not, From now on always start) under the show_choice call${why(cc)}\nlast drawing: ${tree.slice(0, 1500)}`);
-
-    // The group that holds the call.
-    let props = null;
-    const groupBy = Date.now() + GROUP_MS;
-    while (Date.now() < groupBy && !cc.exited()) {
-      const seen = cc.invalidations();
-      const out = await cc.render('ToolGroup', 'tg-1', { calls: [{ tool: `${PREFIX}show_choice`, input: { id } }] });
-      props = out?.response?.props ?? null;
-      if (props?.isExpanded === true) break;
-      await cc.until(() => cc.invalidations() > seen, 1000);
-    }
-    assert.equal(props?.isExpanded, true, `the group that holds the show_choice call stays folded: props ${JSON.stringify(props)}${why(cc)}`);
+    await fn({ cc, id, marker });
   } finally {
     await cc.stop();
   }
 }
+const CHILD_CLAUDE_KEYS = ['CLAUDE_CONFIG_DIR', 'CLAUDE_CODE_ENTRYPOINT', 'CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC'];
 
-// A user's settings with hooks for every tool: one hook of type command with
-// matcher '*' on each of `events`, which runs `true` (it writes nothing and
-// reaches nothing), in settings.json of the scratch config folder.
-function writeHooks(configDir, events) {
-  const hooks = {};
-  for (const event of events) hooks[event] = [{ matcher: '*', hooks: [{ type: 'command', command: 'true' }] }];
-  fs.writeFileSync(path.join(configDir, 'settings.json'), `${JSON.stringify({ hooks }, null, 2)}\n`);
+// Draws the row of the agent's show_choice call again after each redraw the
+// mod asks for, until `done(tree)` or `ms`; answers the last drawing as text.
+async function drawUse(cc, id, done, ms) {
+  const use = { tool: `${PREFIX}show_choice`, input: { id }, isRunning: false, isErrored: false };
+  let tree = '';
+  const by = Date.now() + ms;
+  while (Date.now() < by && !cc.exited()) {
+    const seen = cc.invalidations();
+    const out = await cc.render('ToolUse', 'tu-1', use);
+    tree = JSON.stringify(out?.response?.tree ?? out ?? null);
+    if (done(tree)) break;
+    await cc.until(() => cc.invalidations() > seen, 1000);
+  }
+  return tree;
+}
+// The same for the group that holds the call; answers its last props.
+async function drawGroup(cc, id, done, ms) {
+  let props = null;
+  const by = Date.now() + ms;
+  while (Date.now() < by && !cc.exited()) {
+    const seen = cc.invalidations();
+    const out = await cc.render('ToolGroup', 'tg-1', { calls: [{ tool: `${PREFIX}show_choice`, input: { id } }] });
+    props = out?.response?.props ?? null;
+    if (done(props)) break;
+    await cc.until(() => cc.invalidations() > seen, 1000);
+  }
+  return props;
+}
+
+const hasChoice = (tree) => ['please run the tests', '"Start"', '"Do not"', '"From now on always start"'].every((part) => tree.includes(part));
+
+async function drawsTheChoice(t, { hookEvents = [] } = {}) {
+  await withEngine(t, hookEvents.map((event) => ({ event })), async ({ cc, id, marker }) => {
+    const tree = await drawUse(cc, id, hasChoice, CHOICE_MS);
+    const log = cc.debugText();
+    if (hookEvents.includes('PostToolUse')) {
+      assert.ok(hookRuns(marker).includes(`PostToolUse ${PREFIX}panel_state`), `set-up: the engine ran the settings' PostToolUse hook on the mod's panel_state call; the hook ran for: ${JSON.stringify(hookRuns(marker))}`);
+    }
+    assert.ok(modCalls(log, 'choice_state').length > 0, `the mod never asks choice_state for the show_choice call${why(cc)}\nlast drawing: ${tree.slice(0, 1500)}`);
+    assert.ok(hasChoice(tree), `no choice (the job's text and Start, Do not, From now on always start) under the show_choice call${why(cc)}\nlast drawing: ${tree.slice(0, 1500)}`);
+    const props = await drawGroup(cc, id, (p) => p?.isExpanded === true, GROUP_MS);
+    assert.equal(props?.isExpanded, true, `the group that holds the show_choice call stays folded: props ${JSON.stringify(props)}${why(cc)}`);
+  });
 }
 
 // The events on which a user's settings were seen with a hook for every tool
 // (2026-12-26). Tried one at a time with the mod that names the agent's tools
 // in its tool.call hook, only PostToolUse kept the mod off: Claude Code then
 // runs that hook on the mod's own calls as well (its debug log says
-// "PostToolUse:mcp__plugin_heyfleet_heyfleet__panel_state [true] finished"),
+// "PostToolUse:mcp__plugin_heyfleet_heyfleet__panel_state [...] finished"),
 // and its type file counts a PostToolUse hook among those that may redact a
 // result, so the mod gets the model's copy. PreToolUse, PostToolUseFailure,
 // PermissionRequest, Elicitation and ElicitationResult alone did not.
@@ -319,3 +374,25 @@ test('the real engine: the mod draws the choice under a show_choice call, asking
 test('the real engine, with a user\'s settings that hold a hook for every tool on PostToolUse: the mod still draws the choice and unfolds the group', REAL, (t) => drawsTheChoice(t, { hookEvents: ['PostToolUse'] }));
 
 test('the real engine, with a user\'s settings that hold hooks for every tool on all six events: the mod still draws the choice and unfolds the group', REAL, (t) => drawsTheChoice(t, { hookEvents: EVERY_TOOL_EVENTS }));
+
+// A hook that replaces the answer of panel_state and choice_state with the
+// text {"redacted":true} (seen in a review, 2026-12-26: the mod took it for the
+// state, counted the server as ours and showed "Not connected" and "No friends
+// yet" for a connected app with a friend). That text is no answer of the
+// server: the mod must not switch on from it, so it draws no choice and leaves
+// the group folded. Each drawing is asked for some seconds, so that a mod that
+// switched on would have shown it.
+const OFF_MS = 6_000;
+test('the real engine, with a user\'s hook that replaces the answer of panel_state and choice_state with {"redacted":true}: the mod does not switch on from it', REAL, async (t) => {
+  await withEngine(t, [{ event: 'PostToolUse', matcher: `${PREFIX}(panel_state|choice_state)`, mode: 'redact' }], async ({ cc, id, marker }) => {
+    const drawnByMod = (tree) => tree.includes('Heyfleet') || tree.includes('"Start"');
+    const tree = await drawUse(cc, id, drawnByMod, OFF_MS);
+    const props = await drawGroup(cc, id, (p) => p?.isExpanded === true, OFF_MS);
+    const runs = hookRuns(marker);
+    assert.ok(runs.includes(`PostToolUse ${PREFIX}panel_state`), `set-up: the engine ran the replacing hook on the mod's panel_state call; the hook ran for: ${JSON.stringify(runs)}${why(cc)}`);
+    for (const part of ['Heyfleet', '"Start"', 'Not connected', 'No friends yet']) {
+      assert.ok(!tree.includes(part), `the mod drew "${part}" under the show_choice call from ${REDACTED}, a text the server never gave${why(cc)}\nlast drawing: ${tree.slice(0, 1500)}`);
+    }
+    assert.notEqual(props?.isExpanded, true, `the mod unfolded the group: it switched on from ${REDACTED}${why(cc)}`);
+  });
+});

@@ -67,11 +67,14 @@ function modelCopy(answer) {
 
 // The stand-in engine whose every answer to the mod's own calls goes through
 // `modelCopy`; `seen` records the keys the mod got for each call.
-async function copyingEngine(serve) {
+// `replace` gives, by tool, a text that stands in place of the whole answer,
+// as a user's PostToolUse hook may put there (updatedMCPToolOutput).
+async function copyingEngine(serve, { replace = {} } = {}) {
   const seen = [];
   const answer = async (tool, args, { server }) => {
     if (server !== SERVER) throw new Error(`no server ${server}`);
-    const out = modelCopy(await serve(tool, args ?? {}));
+    const real = await serve(tool, args ?? {});
+    const out = Object.hasOwn(replace, tool) ? { content: [{ type: 'text', text: replace[tool] }], isError: false } : modelCopy(real);
     seen.push({ tool, keys: Object.keys(out).join(', ') });
     return out;
   };
@@ -220,4 +223,72 @@ test('with every answer the model\'s copy: a panel_state answer saved to a file 
       assert.ok(!text.includes(part), `${component}: shows "${part}", which the mod never got: ${summary(s, seen)}\n${text.slice(0, 1500)}`);
     }
   }
+});
+
+// ------------------------------------------------------------ a text that is no answer
+
+// A user's hook may replace the answer of a tool with any text (seen in a
+// review, 2026-12-26, with {"redacted":true}: the mod took it for the state of
+// panel_state, counted the server as ours and showed "Not connected" and "No
+// friends yet" for a connected app with a friend). A text that is not the
+// answer of the tool that was asked is no state: the mod does not switch on
+// from it, and shows nothing of a state it never got.
+const REDACTED = '{"redacted":true}';
+const NO_STATE_WORDS = ['Not connected', 'Connected', 'No friends yet', 'Nobody', 'held by no chat', 'Friend code', 'please run the tests'];
+const hasAny = (text, words) => words.filter((w) => text.includes(w));
+
+test('with panel_state and choice_state answered by {"redacted":true}: for a set-up app with a friend, the mod does not switch on, draws no button, no choice and no pane state, and leaves the group folded', T, async (t) => {
+  const h = await jobHome(t, HARNESS, 'codex');
+  const { ids: [id] } = await waitingJobs(h, HARNESS, 'codex', ['please run the tests']);
+  const client = await serveReal(t, h);
+  const { en, seen } = await copyingEngine((tool, args) => client.call(tool, args), { replace: { panel_state: REDACTED, choice_state: REDACTED } });
+  // A chat that used Heyfleet before (its record) and whose agent calls send
+  // now: the button would stand if the mod were on.
+  const s = en.session({ id: readerChat(HARNESS), messages: [{ role: 'assistant', content: [{ type: 'tool_use', name: AGENT_TOOL('whoami'), input: {} }] }] });
+  await en.toolCall(s, AGENT_TOOL('send'), { input: {} });
+  await en.idle(s);
+
+  const band = await en.settled(s, 'AbovePrompt', { hasSurvey: false, isWorking: false }, {}, 3000);
+  assert.ok(s.callsOf('panel_state').length > 0, `set-up: the mod asks panel_state: ${summary(s, seen)}`);
+  assert.ok(!buttonsOf(band).heyfleet, `the mod draws its button from ${REDACTED}, which is no answer of panel_state: ${summary(s, seen)}`);
+
+  const use = await en.settled(s, 'ToolUse', choiceUse(id), {}, 3000);
+  assert.deepEqual(choiceButtons(use), [], `the mod draws the choice's buttons from no state: ${summary(s, seen)}\n${allText(use)}`);
+  assert.deepEqual(hasAny(allText(use), [...NO_STATE_WORDS, 'started', 'waits']), [], `under the show_choice call the mod shows a state it never got:\n${allText(use)}`);
+  assert.ok(isPassed(use), `the mod draws under the show_choice call although it is not on: ${summary(s, seen)}\n${allText(use)}`);
+
+  en.nexts.length = 0;
+  await en.settled(s, 'ToolGroup', { calls: [{ tool: AGENT_TOOL('show_choice'), input: { id } }] });
+  assert.notEqual(lastGroup(en)?.e?.props?.isExpanded, true, `the mod unfolds the group: it switched on from ${REDACTED}: ${summary(s, seen)}`);
+
+  const pane = await en.settled(s, 'Pane', {}, { requestId: PANE }, 3000);
+  assert.deepEqual(hasAny(allText(pane), NO_STATE_WORDS), [], `the pane shows a state the server never gave: ${summary(s, seen)}\n${allText(pane)}`);
+});
+
+test('with only choice_state answered by {"redacted":true}: the mod, on from a real panel_state, draws no choice buttons and no state of the job', T, async (t) => {
+  const h = await jobHome(t, HARNESS, 'codex');
+  const { ids: [id] } = await waitingJobs(h, HARNESS, 'codex', ['please run the tests']);
+  const client = await serveReal(t, h);
+  const { en, seen } = await copyingEngine((tool, args) => client.call(tool, args), { replace: { choice_state: REDACTED } });
+  const s = en.session({ id: readerChat(HARNESS) });
+  const use = await en.settled(s, 'ToolUse', choiceUse(id), {}, 3000);
+  assert.ok(s.callsOf('choice_state').length > 0, `set-up: the mod is on and asks choice_state: ${summary(s, seen)}`);
+  assert.deepEqual(choiceButtons(use), [], `the mod draws the choice's buttons from no state:\n${allText(use)}`);
+  assert.deepEqual(hasAny(allText(use), ['please run the tests', 'started', 'waits for your answer']), [], `the mod shows a state of the job it never got:\n${allText(use)}`);
+});
+
+// ------------------------------------------------------------ not set up: its message
+
+test('with every answer the model\'s copy: a "not set up:" error of panel_state is shown in the pane, behind the button above the prompt', async () => {
+  const MESSAGE = 'not set up: run heyfleet setup in a terminal, then start this app again';
+  const { en, seen } = await copyingEngine(async (tool) => errorResult(tool === 'panel_state' ? MESSAGE : `not set up: ${tool}`));
+  const s = en.session({ id: 'chat-used-heyfleet', messages: [{ role: 'assistant', content: [{ type: 'tool_use', name: AGENT_TOOL('whoami'), input: {} }] }] });
+  const band = await en.settled(s, 'AbovePrompt', { hasSurvey: false, isWorking: false });
+  assert.ok(buttonsOf(band).heyfleet, `the button above the prompt in a chat that used Heyfleet: ${summary(s, seen)}`);
+  await press(en, s, buttonsOf(band).heyfleet);
+  assert.ok(s.opened.some((o) => o?.id === PANE), 'the button opens the pane');
+  const pane = await en.settled(s, 'Pane', {}, { requestId: PANE });
+  assert.ok(!isPassed(pane), `the mod draws the pane: ${summary(s, seen)}`);
+  assert.ok(allText(pane).includes(MESSAGE), `the pane shows the message of the server:\n${allText(pane)}`);
+  assert.deepEqual(hasAny(allText(pane), ['Connected', 'No friends yet', 'Nobody']), [], `the pane shows a state the server never gave:\n${allText(pane)}`);
 });
