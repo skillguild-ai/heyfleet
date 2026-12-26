@@ -24,12 +24,14 @@ import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import path from 'node:path';
 import { CHOICE_SWITCH, CHOICE_PAGE, CHOICE_URI, PAGE_MIME } from '../../core/views.js';
+import { issueTicket } from '../../core/chats.js';
 import { claimAnnouncements } from '../../core/notices.js';
 import { SKIP } from '../core/helpers/setup-fakes.js';
 import { fakeGoogle } from '../core/helpers/google.js';
 import { scratch } from '../core/helpers/procs.js';
+import { JOB_WAITS_TOLD, JOB_WAITS } from '../core/helpers/answers.js';
 import {
-  AT_ONCE_LINE, CHOICE_URI_TEXT, PAGE_MIME_TEXT, CHOICE_TOOL_NAMES,
+  AT_ONCE_LINE, CHOICE_URI_TEXT, PAGE_MIME_TEXT, CHOICE_TOOL_NAMES, JOB_CHOICE_TOLD, JOB_CHOICE,
 } from '../core/helpers/choice-page.js';
 import {
   HARNESSES, serve, textOf, jobHome, waitingJobs, jobRow, reportsOf,
@@ -54,16 +56,24 @@ const PANEL_URI_TEXT = 'ui://heyfleet/panel.html';
 const MOD = ['claude-code'];
 const MOD_PANEL_TOOLS = ['panel_change', 'panel_state'];
 
+// The apps whose choice switch is on by default after the first round of live
+// checks (2026-12-26); Claude Code and Antigravity stay off by default.
+const CHOICE_ON_DEFAULT = ['codex', 'copilot', 'orca'];
+
 // ============================================================ the switch is off
 
-test('CHOICE_SWITCH is off for all five plugins', () => {
-  for (const harness of HARNESSES) assert.equal(CHOICE_SWITCH[harness], false, harness);
+test('CHOICE_SWITCH is on for orca, codex and copilot and off for claude-code and antigravity', () => {
+  for (const harness of HARNESSES) {
+    assert.equal(CHOICE_SWITCH[harness], CHOICE_ON_DEFAULT.includes(harness), harness);
+  }
 });
 
 for (const harness of HARNESSES) {
-  test(`${harness}: with the switch off, tools/list has none of the three tools and no choice page is served${PANEL.includes(harness) ? ' (the panel and its page are)' : `${MOD.includes(harness) ? ' (the two page-only tools of the panel are)' : ''}, initialize names no resources, and resources/list is an unknown method`}`, T, async (t) => {
+  const defaultOn = CHOICE_ON_DEFAULT.includes(harness);
+  const offChoices = defaultOn ? [false] : [undefined, false];
+  test(`${harness}: with the switch off (${defaultOn ? 'choice false override' : 'default or choice false'}), tools/list has none of the three tools and no choice page is served${PANEL.includes(harness) ? ' (the panel and its page are)' : `${MOD.includes(harness) ? ' (the two page-only tools of the panel are)' : ''}, initialize names no resources, and resources/list is an unknown method`}`, T, async (t) => {
     const h = await jobHome(t, harness, OTHER[harness]);
-    for (const choice of [undefined, false]) {
+    for (const choice of offChoices) {
       const client = await serve(t, harness, h.home, { pubsub: h.mail.client(`${harness}-off-${choice}`), tokens: h.tokens, choice });
       const names = (await client.request('tools/list')).result.tools.map((tool) => tool.name);
       for (const name of CHOICE_TOOL_NAMES) assert.ok(!names.includes(name), `${harness} (choice ${choice}): ${name} is not listed`);
@@ -90,14 +100,18 @@ for (const harness of HARNESSES) {
   });
 }
 
-test('codex: not set up, with the switch off, nothing of the choice is listed either', T, async (t) => {
+test('codex: not set up, choice tools are listed by default and omitted when choice is false', T, async (t) => {
   const s = scratch(t, 'choice-bare-');
   const home = path.join(s.dir, 'home');
   fs.mkdirSync(home);
   const google = fakeGoogle({ emptyWaitMs: 20 });
-  const client = await serve(t, 'codex', home, { pubsub: google.client('codex-bare') });
-  const names = (await client.request('tools/list')).result.tools.map((tool) => tool.name);
-  for (const name of CHOICE_TOOL_NAMES) assert.ok(!names.includes(name), name);
+  const defaultClient = await serve(t, 'codex', home, { pubsub: google.client('codex-bare-default') });
+  const defaultNames = (await defaultClient.request('tools/list')).result.tools.map((tool) => tool.name);
+  for (const name of CHOICE_TOOL_NAMES) assert.ok(defaultNames.includes(name), `default: ${name} is listed`);
+
+  const offClient = await serve(t, 'codex', home, { pubsub: google.client('codex-bare-off'), choice: false });
+  const offNames = (await offClient.request('tools/list')).result.tools.map((tool) => tool.name);
+  for (const name of CHOICE_TOOL_NAMES) assert.ok(!offNames.includes(name), `choice false: ${name} is not listed`);
 });
 
 // ============================================================ the switch is on
@@ -130,11 +144,13 @@ async function readPage(client, where) {
 for (const harness of HARNESSES) {
   const other = OTHER[harness];
   const page = !MOD.includes(harness);
-  test(`${harness}: with choice true, the three tools are listed with their _meta, ${page ? 'the page is served, the same before and after a press' : 'no page is served (the mod draws the choice)'}, and Start records the press and wakes the chat that got the job`, T, async (t) => {
+  const defaultOn = CHOICE_ON_DEFAULT.includes(harness);
+  const choiceOpt = defaultOn ? undefined : true;
+  test(`${harness}: with choice on (${defaultOn ? 'by default, choice omitted' : 'choice true override'}), the three tools are listed with their _meta, ${page ? 'the page is served, the same before and after a press' : 'no page is served (the mod draws the choice)'}, and Start records the press and wakes the chat that got the job`, T, async (t) => {
     const h = await jobHome(t, harness, other);
     const { ids: [id], there, chat } = await waitingJobs(h, harness, other, ['please run the tests']);
     const ports = listening();
-    const client = await serve(t, harness, h.home, { pubsub: h.mail.client(`${harness}-on`), tokens: h.tokens, choice: true });
+    const client = await serve(t, harness, h.home, { pubsub: h.mail.client(`${harness}-on`), tokens: h.tokens, choice: choiceOpt });
 
     assertChoiceTools((await client.request('tools/list')).result.tools, harness, { page });
     let before;
@@ -243,3 +259,44 @@ test('codex: with choice true, Do not and Always through the server do what a pr
   // A job that was read before the setting keeps waiting.
   assert.equal((await client.call('choice_state', { id: next })).structuredContent.state, 'waits');
 });
+
+// ============================================================ inbox wording by default and override
+
+// After the first round of live checks (2026-12-26), codex and copilot tell the
+// agent to call show_choice by default (choice omitted), while claude-code and
+// antigravity keep asking in words; an explicit boolean still overrides both.
+for (const harness of ['codex', 'copilot', 'claude-code', 'antigravity']) {
+  const other = OTHER[harness];
+  const defaultOn = CHOICE_ON_DEFAULT.includes(harness);
+  test(`${harness}: inbox for a waiting job ${defaultOn ? 'tells the agent to call show_choice by default and asks in words with choice false' : 'asks in words by default and tells the agent to call show_choice with choice true'}`, T, async (t) => {
+    const h = await jobHome(t, harness, other);
+    const here = h.me(harness).address;
+    const there = h.me(other).address;
+    const sendJob = async (body) => {
+      h.tick();
+      const sent = await h.tools(other).send({ from: 'alpha', reply_to: `${there}/alpha`, to: `${here}/main`, body, job: true });
+      assert.equal(sent.status, 'published', sent.text);
+      const delivered = await h.deliver(harness);
+      assert.ok(delivered.some((r) => r.kind === 'notice' && r.result === 'stored'));
+      return sent.messageId;
+    };
+    const chat = `chat-inbox-${harness}`;
+    const ticket = () => h.withStore(harness, (store) => issueTicket(store, { chat }));
+
+    const idDefault = await sendJob('first job (default)');
+    const idOverride = await sendJob('second job (override)');
+    const defaultClient = await serve(t, harness, h.home, { pubsub: h.mail.client(`${harness}-inbox-default`), tokens: h.tokens });
+    const named = await defaultClient.call('whoami', { name: 'main', chat_ticket: ticket() });
+    assert.notEqual(named.isError, true, textOf(named));
+    const first = textOf(await defaultClient.call('inbox', { id: idDefault, chat_ticket: ticket() }));
+    assert.equal(first.split('\n')[1], defaultOn ? JOB_CHOICE_TOLD : JOB_WAITS_TOLD, `${harness} default first read: ${first}`);
+    const again = textOf(await defaultClient.call('inbox', { id: idDefault, chat_ticket: ticket() }));
+    assert.equal(again.split('\n')[1], defaultOn ? JOB_CHOICE : JOB_WAITS, `${harness} default read again: ${again}`);
+
+    const overrideClient = await serve(t, harness, h.home, { pubsub: h.mail.client(`${harness}-inbox-override`), tokens: h.tokens, choice: !defaultOn });
+    const overFirst = textOf(await overrideClient.call('inbox', { id: idOverride, chat_ticket: ticket() }));
+    assert.equal(overFirst.split('\n')[1], defaultOn ? JOB_WAITS_TOLD : JOB_CHOICE_TOLD, `${harness} override first read: ${overFirst}`);
+    const overAgain = textOf(await overrideClient.call('inbox', { id: idOverride, chat_ticket: ticket() }));
+    assert.equal(overAgain.split('\n')[1], defaultOn ? JOB_WAITS : JOB_CHOICE, `${harness} override read again: ${overAgain}`);
+  });
+}

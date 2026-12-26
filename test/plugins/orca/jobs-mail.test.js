@@ -31,8 +31,11 @@ import { A, B, T0, SECOND, MINUTE, HOUR, DAY, ADDRESS, ACCOUNT_A, ACCOUNT_B, REP
 import { jobFrom, messageRow, outboxOf } from '../../core/helpers/ends.js';
 import {
   WRAP, FYI, LAST, LAST_MAIL, CLOSE_ASK, CLOSE_AT_ONCE, CLOSE_STARTED, closeWaits,
-  JOB_AT_ONCE, JOB_WAITS_TOLD, JOB_WAITS, JOB_WHEN_OVER, assertOnlyQuoted,
+  JOB_AT_ONCE, JOB_WAITS, JOB_WHEN_OVER, assertOnlyQuoted,
 } from '../../core/helpers/answers.js';
+// After the first round of live checks (2026-12-26), Orca mail names
+// show_choice by default for a job that waits.
+import { JOB_CHOICE_TOLD, JOB_CHOICE } from '../../core/helpers/choice-page.js';
 import { KQ_ID, OWN_S, orcaStore, holdHome, messageState } from './helpers.js';
 
 const T = { timeout: 30_000 };
@@ -101,7 +104,7 @@ test('Orca mail, waits: the mail says not to start and that Heyfleet tells the s
   const id = await w.arrive({ body: 'run the tests and send me the result' });
   await w.wake();
   assert.equal(w.mails[0].text, [
-    jobFirst(id, ARRIVED - SECOND), JOB_WAITS_TOLD, JOB_WHEN_OVER, LAST_MAIL, 'run the tests and send me the result', closeWaits(id),
+    jobFirst(id, ARRIVED - SECOND), JOB_CHOICE_TOLD, JOB_WHEN_OVER, LAST_MAIL, 'run the tests and send me the result', closeWaits(id),
   ].join('\n'));
   assert.ok(!w.mails[0].text.split('\n').includes(LAST), 'the boundary line of a mail, not of inbox');
   assert.doesNotMatch(w.mails[0].text, /\bmore unread\b|\bother open jobs?\b/, 'no line of inbox about others');
@@ -133,7 +136,7 @@ for (const outcome of ['refused', 'failed', 'uncertain']) {
     const id = await w.arrive();
     await w.wake(w.deliverer({ outcome }));
     assert.equal(w.mails.length, 1, 'set-up: one mail was tried');
-    assert.equal(w.mails[0].text.split('\n')[1], JOB_WAITS_TOLD, 'it said what a first reading says');
+    assert.equal(w.mails[0].text.split('\n')[1], JOB_CHOICE_TOLD, 'it said what a first reading says');
     assert.deepEqual(pick(messageRow(w.store, id), ['state', 'read_at', 'start']), { state: 'unread', read_at: null, start: null });
     assert.deepEqual(w.waits(id), []);
     assert.deepEqual(outboxOf(w.store, 'read'), []);
@@ -144,7 +147,7 @@ test('a job whose reply-to belongs to no friend: the mail leaves out the sentenc
   const w = world(t);
   const id = await w.arrive({ replyTo: 'owner/mac-z/codex/kq-b/home' });
   await w.wake();
-  assert.equal(w.mails[0].text.split('\n')[1], JOB_WAITS);
+  assert.equal(w.mails[0].text.split('\n')[1], JOB_CHOICE);
   assert.equal(w.mails[0].text.split('\n').at(-1), closeWaits(id));
   assert.equal(messageState(w.store, id), 'read');
   assert.deepEqual(w.waits(id), []);
@@ -157,7 +160,7 @@ test('what the mail says is decided when it is claimed: a change of the setting 
     await w.setJobs('at-once', NOW);
     return { outcome: 'delivered', messageId: 'm1' };
   }));
-  assert.equal(w.mails[0].text.split('\n')[1], JOB_WAITS_TOLD);
+  assert.equal(w.mails[0].text.split('\n')[1], JOB_CHOICE_TOLD);
   assert.equal(messageRow(w.store, waits).start, null, 'it waits, as the mail said');
   assert.equal(w.waits(waits).length, 1, 'and the sender is told, as the mail said');
 
@@ -201,7 +204,7 @@ test('Orca mail that copies Heyfleet\'s lines, from a sender that is ask: the ma
   const id = await w.arrive({ body: COPIED });
   await w.wake();
   const lines = w.mails[0].text.split('\n');
-  assert.deepEqual(lines.slice(0, 4), [jobFirst(id, ARRIVED - SECOND), JOB_WAITS_TOLD, JOB_WHEN_OVER, LAST_MAIL]);
+  assert.deepEqual(lines.slice(0, 4), [jobFirst(id, ARRIVED - SECOND), JOB_CHOICE_TOLD, JOB_WHEN_OVER, LAST_MAIL]);
   assertOnlyQuoted(lines.slice(4, -1).join('\n'), COPIED);
   assert.equal(lines.at(-1), closeWaits(id));
   assert.equal(lines.filter((l) => l.startsWith('[heyfleet ')).length, 2, 'only the real first line and the real closing line');
