@@ -145,7 +145,7 @@ Layout as the Codex app accepts it:
 
 Every entry point checks first, before it opens the store or writes anything:
 
-- Off when any `ORCA_` variable is set, even an empty one (Orca's Codex chats).
+- Off when an Orca chat, pane or terminal variable (`ORCA_AGENT_SESSION_ID`, `ORCA_AGENT_SESSION_SPAWN_TOKEN`, `ORCA_PANE_KEY`, `ORCA_AGENT_PANE`, `ORCA_TERMINAL_HANDLE`, `ORCA_STRUCTURED_SESSION`) is set, even empty (Orca's Codex chats and terminals; an app started through Orca's computer use stays on).
 - Tool server: on only when its parent process's executable lies inside `ChatGPT.app/Contents/` (the app's own
   `codex`). The terminal `codex` and Orca's Codex chats run `codex` from elsewhere (for example
   `~/.local/bin/codex`). Off, it answers MCP with no tools.
@@ -157,7 +157,7 @@ Limits:
 - Someone running the app's bundled `codex` binary by hand from a terminal (same path) turns the tool server on
   there; a program that writes `Codex Desktop` as its originator turns the hooks on.
 - The first line of the record names the client that started the chat, not the one using it now. A chat started
-  in the app and resumed in a terminal (without `ORCA_`) still says `Codex Desktop`: there the hint hook runs and
+  in the app and resumed in a terminal (outside Orca) still says `Codex Desktop`: there the hint hook runs and
   can use up that chat's hint while the tools are off. The reverse, a terminal chat resumed in the app, has
   its hooks off there: it can take no name, has no inbox and gets no hint. Start a new chat in the app instead.
 - The hooks read the chat record, which Codex's docs call not a stable interface; if Codex changes its first line,

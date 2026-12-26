@@ -784,38 +784,23 @@ test('start.sh ignores relative node-path (even matching cwd) and waits cleanly 
   assert.notEqual(relNode.file, absNode.file);
 });
 
-test('start.sh exits 0 immediately without running node-path or touching ~/.heyfleet when any ORCA_* var (including empty ORCA_X="" and non-shell names ORCA_A-B=1, ORCA_A.B=1) is set under empty PATH=""', posixOnly, async (t) => {
+test('start.sh exits 0 immediately without running node-path or touching ~/.heyfleet when any Orca chat/pane/terminal marker (including empty values) is set under empty PATH=""', posixOnly, async (t) => {
   const s = scratch(t, 'issue148-startsh-orca-empty-');
   const home = path.join(s.dir, 'home');
   const ranMarker = path.join(s.dir, 'node-ran.json');
   const fake = captureNode(s, 'node-bin', ranMarker, { exitCode: 0 });
   fs.writeFileSync(path.join(agyConfigDir(home), 'node-path'), `${fake.file}\n`);
 
-  for (const [label, orcaEnv, nonShellName] of [
-    ['ORCA_PANE_KEY', { ORCA_PANE_KEY: 'pane-1' }, false],
-    ['empty ORCA_X=""', { ORCA_X: '' }, false],
-    ['non-shell-identifier ORCA_A-B=1', { 'ORCA_A-B': '1' }, true],
-    ['non-shell-identifier ORCA_A.B=1', { 'ORCA_A.B': '1' }, true],
+  for (const [label, orcaEnv] of [
+    ['ORCA_PANE_KEY', { ORCA_PANE_KEY: 'pane-1' }],
+    ['empty ORCA_PANE_KEY=""', { ORCA_PANE_KEY: '' }],
+    ['empty ORCA_AGENT_SESSION_ID=""', { ORCA_AGENT_SESSION_ID: '' }],
+    ['ORCA_TERMINAL_HANDLE', { ORCA_TERMINAL_HANDLE: 'term-1' }],
+    ['ORCA_STRUCTURED_SESSION', { ORCA_STRUCTURED_SESSION: '1' }],
+    ['ORCA_AGENT_SESSION_SPAWN_TOKEN', { ORCA_AGENT_SESSION_SPAWN_TOKEN: 'tok-1' }],
+    ['ORCA_AGENT_PANE', { ORCA_AGENT_PANE: '1' }],
   ]) {
-    await t.test(label, (st) => {
-      if (nonShellName) {
-        const [[name, value]] = Object.entries(orcaEnv);
-        const probe = spawnSync('/bin/sh', ['-c', '/usr/bin/env'], {
-          env: envWithoutOrca({ PATH: '', [name]: value }),
-          encoding: 'utf8',
-          timeout: 3000,
-        });
-        assert.equal(probe.error, undefined, probe.error?.message);
-        assert.equal(probe.status, 0, `/bin/sh -c /usr/bin/env probe for ${name}=${value} exited ${probe.status}: ${probe.stderr}`);
-        const passedThrough = probe.stdout.split('\n').includes(`${name}=${value}`);
-        if (!passedThrough) {
-          const reason = `/bin/sh dropped non-shell-identifier ${name}=${value} before starting /usr/bin/env`;
-          st.diagnostic(reason);
-          st.skip(reason);
-          return;
-        }
-      }
-
+    await t.test(label, () => {
       if (fs.existsSync(ranMarker)) fs.rmSync(ranMarker);
       const r = spawnSync('/bin/sh', ['./start.sh'], {
         cwd: sidecarDir,

@@ -60,7 +60,7 @@ test('tool server off (Orca or agy parent): initialize ok, empty tools/list, not
     ['set up, ORCA_AGENT_SESSION_ID, app LS parent', set.home, { ORCA_AGENT_SESSION_ID: 's1' }, APP_LS],
     ['set up, agy CLI parent', set.home, {}, '/Users/someone/.local/bin/agy'],
     ['set up, null parent', set.home, {}, null],
-    ['bare home, ORCA_APP_VERSION', bare, { ORCA_APP_VERSION: '1.4' }, APP_LS],
+    ['bare home, ORCA_STRUCTURED_SESSION', bare, { ORCA_STRUCTURED_SESSION: '1' }, APP_LS],
   ];
   for (const [label, home, env, parentExecutable] of offCases) {
     const before = listTree(home);

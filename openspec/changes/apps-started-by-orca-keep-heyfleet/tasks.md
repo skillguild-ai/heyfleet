@@ -5,14 +5,14 @@
 
 ## 2. Implementation
 
-- [ ] 2.1 Add shared Orca chat/terminal marker check in `core/orca-env.js` and run `npm run build`
-- [ ] 2.2 Update the off-switch in Claude Code, Codex, Antigravity (gate and sidecar `start.sh`) and Copilot
-- [ ] 2.3 Update `docs/design.md` and the four plugin READMEs
+- [x] 2.1 Add shared Orca chat/terminal marker check in `core/orca-env.js` and run `npm run build`
+- [x] 2.2 Update the off-switch in Claude Code, Codex, Antigravity (gate and sidecar `start.sh`) and Copilot
+- [x] 2.3 Update `docs/design.md` and the four plugin READMEs
 
 ## 3. Checks
 
-- [ ] 3.1 Run the new tests, the touched existing plugin test files and `npm run spec:validate`
-- [ ] 3.2 Run at least four deliberate breaks in a scratch copy and confirm each is caught by a test
+- [x] 3.1 Run the new tests, the touched existing plugin test files and `npm run spec:validate`
+- [x] 3.2 Run at least four deliberate breaks in a scratch copy and confirm each is caught by a test
 
 ## 4. Review and archive
 

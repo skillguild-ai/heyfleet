@@ -17,10 +17,12 @@ import {
 
 const ORCA_ENVS = [
   ['ORCA_PANE_KEY', { ORCA_PANE_KEY: 'pane-1' }],
+  ['empty ORCA_PANE_KEY', { ORCA_PANE_KEY: '' }],
   ['ORCA_AGENT_PANE', { ORCA_AGENT_PANE: '1' }],
   ['ORCA_AGENT_SESSION_ID', { ORCA_AGENT_SESSION_ID: 'sess-1' }],
-  ['ORCA_APP_VERSION', { ORCA_APP_VERSION: '1.4.308' }],
-  ['empty ORCA_ variable', { ORCA_X: '' }],
+  ['ORCA_AGENT_SESSION_SPAWN_TOKEN', { ORCA_AGENT_SESSION_SPAWN_TOKEN: 'tok-1' }],
+  ['ORCA_TERMINAL_HANDLE', { ORCA_TERMINAL_HANDLE: 'term-1' }],
+  ['ORCA_STRUCTURED_SESSION', { ORCA_STRUCTURED_SESSION: '1' }],
 ];
 
 // ------------------------------------------------------------ config.js
@@ -52,7 +54,7 @@ test('config.js exports harness/plugin/server constants, antigravityDir, and fal
 
 // ------------------------------------------------------------ gate.js
 
-test('underOrca is true for any ORCA_* env key and false otherwise', async () => {
+test('underOrca is true for Orca chat/pane/terminal markers and false otherwise', async () => {
   const { underOrca } = await loadGate();
   for (const [label, env] of ORCA_ENVS) {
     assert.equal(underOrca(env), true, label);
@@ -60,6 +62,8 @@ test('underOrca is true for any ORCA_* env key and false otherwise', async () =>
   for (const [label, env] of [
     ['empty object', {}],
     ['Antigravity env', { ANTIGRAVITY_CONVERSATION_ID: 'conv-1', PLUGIN_ROOT: '/p' }],
+    ['computer-use ORCA_APP_VERSION', { ORCA_APP_VERSION: '1.4.308' }],
+    ['computer-use ORCA_COMPUTER_SIDECAR', { ORCA_COMPUTER_SIDECAR: '/Applications/Orca.app/Contents/Resources/orca-computer' }],
     ['non-prefix ORCA', { MY_ORCA_VAR: '1', orca_lower: '1' }],
     ['undefined', undefined],
     ['null', null],
@@ -94,7 +98,7 @@ test('isAppTranscript accepts antigravity/ paths and rejects antigravity-cli/, a
   }
 });
 
-test('hookOn is true only in Antigravity desktop app with no ORCA_* env', async () => {
+test('hookOn is true only in Antigravity desktop app with no Orca chat/pane/terminal marker', async () => {
   const { hookOn } = await loadGate();
   assert.equal(hookOn({ env: {}, transcriptPath: APP_TRANSCRIPT }), true, 'desktop app transcript, clean env');
   assert.equal(hookOn({ env: { ANTIGRAVITY_CONVERSATION_ID: 'c1' }, transcriptPath: APP_TRANSCRIPT }), true);
@@ -115,7 +119,7 @@ test('hookOn is true only in Antigravity desktop app with no ORCA_* env', async 
   assert.equal(hookOn({}), false, 'off with empty options');
 });
 
-test('toolServerOn is true only for Antigravity.app/Contents/.../language_server with no ORCA_* env', async () => {
+test('toolServerOn is true only for Antigravity.app/Contents/.../language_server with no Orca chat/pane/terminal marker', async () => {
   const { toolServerOn } = await loadGate();
   for (const yes of [
     APP_LS,
@@ -143,7 +147,7 @@ test('toolServerOn is true only for Antigravity.app/Contents/.../language_server
   assert.equal(toolServerOn(), false, 'off with no arguments');
 });
 
-test('sidecarOn is true with no ORCA_* env and false under any ORCA_* variable', async () => {
+test('sidecarOn is true with no Orca chat/pane/terminal marker and false under any Orca chat/pane/terminal marker', async () => {
   const { sidecarOn } = await loadGate();
   assert.equal(sidecarOn({ env: {} }), true);
   assert.equal(sidecarOn({ env: { ANTIGRAVITY_LS_ADDRESS: '127.0.0.1:9999' } }), true);
