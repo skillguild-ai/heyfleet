@@ -3,7 +3,7 @@
 // "Each plugin": Antigravity, Tools).
 //
 // On only in the Antigravity desktop app (gate.js toolServerOn: parent is
-// Antigravity.app's language_server and no ORCA_* env var). Off: serves MCP
+// Antigravity.app's language_server and no Orca chat/terminal marker). Off: serves MCP
 // with no tools, opens nothing, writes nothing, takes no lease.
 //
 // Unlike Claude Code and Codex, the Antigravity sidecar runs the mailroom

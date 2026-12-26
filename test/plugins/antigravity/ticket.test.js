@@ -170,7 +170,7 @@ test('ticketFor prints nothing ("", NOT "{}") and touches nothing for other serv
     ['off: ORCA_PANE_KEY', lazyToolInput(), { ORCA_PANE_KEY: 'pane-1' }],
     ['off: ORCA_AGENT_PANE', lazyToolInput(), { ORCA_AGENT_PANE: '1' }],
     ['off: ORCA_AGENT_SESSION_ID', lazyToolInput(), { ORCA_AGENT_SESSION_ID: 'sess-1' }],
-    ['off: ORCA_APP_VERSION', lazyToolInput(), { ORCA_APP_VERSION: '1.4' }],
+    ['off: ORCA_STRUCTURED_SESSION', lazyToolInput(), { ORCA_STRUCTURED_SESSION: '1' }],
     ['off: antigravity-cli', lazyToolInput({ transcriptPath: CLI_TRANSCRIPT }), {}],
     ['off: antigravity-ide', lazyToolInput({ transcriptPath: IDE_TRANSCRIPT }), {}],
     ['off: eager under Orca', eagerToolInput(), { ORCA_PANE_KEY: 'pane-1' }],

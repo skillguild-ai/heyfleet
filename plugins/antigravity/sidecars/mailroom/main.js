@@ -8,7 +8,7 @@
 // directory, drains the outbox, refreshes the card, and wakes open chats for
 // each notice.
 //
-// Off under any ORCA_* variable (checked first, before opening anything).
+// Off inside an Orca chat, pane or terminal (checked first, before opening anything).
 // Until setup has run (identity.json + config.json), logs one line and waits
 // without creating files or exiting in a restart loop.
 
