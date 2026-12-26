@@ -19,9 +19,9 @@
 // The press on a held row opens its chat with Orca's own command,
 // `orca bot chats open <chat id> --bot <bot id> --focus`, tried by hand in the
 // first round of live checks (2026-12-26). It is built behind its switch
-// (PANEL_PRESS_ON.orca in core/panel.js), off until a live round has seen the
-// press open the right chat; while it is off, a row has no press and a press
-// opens nothing (decision 44).
+// (PANEL_PRESS_ON.orca in core/panel.js), on since the second round of live
+// checks saw the press open the right chat (2026-12-26); while it is off, a row
+// has no press and a press opens nothing (decision 44).
 
 import os from 'node:os';
 import path from 'node:path';
