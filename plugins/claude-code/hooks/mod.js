@@ -52,8 +52,9 @@ export const PANE_REREAD_MS = 5000;
 // one of the mod's own tool.call hooks hears that call, and a hook with no
 // matcher, or with a RegExp, hears every call. The mod then never saw the
 // state of panel_state or choice_state and never switched on (Claude Code
-// 2.1.358, 2026-12-26). Exact names leave the page-only tools unheard; they
-// are written out so that `claude plugin validate` reads the matcher too.
+// 2.1.358, 2026-12-26). Exact names leave the page-only tools unheard.
+// `claude plugin validate` shows this matcher only as `tool.call{tool=?}`; the
+// list is seen working in the engine itself, not in the validator.
 const AGENT_TOOL_NAMES = [
   'mcp__plugin_heyfleet_heyfleet__whoami',
   'mcp__plugin_heyfleet_heyfleet__send',

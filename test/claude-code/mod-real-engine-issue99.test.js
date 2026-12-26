@@ -28,7 +28,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { spawn, spawnSync } from 'node:child_process';
 import { pathToFileURL } from 'node:url';
-import { PLUGIN_DIR, repoRoot } from './helpers.js';
+import { PLUGIN_DIR, repoRoot, scratch } from './helpers.js';
 import { SKIP } from '../core/helpers/setup-fakes.js';
 import { jobHome, waitingJobs } from '../plugins/choice-home.js';
 
@@ -50,10 +50,13 @@ function claudeVersion(env) {
 }
 
 // The environment of the child: no ORCA_ variable, nothing of the Claude Code
-// session that runs the tests, no key; a scratch config folder and HOME.
-function childEnv(dir) {
+// session that runs the tests, no key; a scratch config folder and HOME; and
+// always no nonessential traffic (no telemetry, no update check), whatever
+// the parent has. Both starts of claude below, the version check and the
+// engine, get this environment.
+function childEnv(dir, parent = process.env) {
   const env = {};
-  for (const [k, v] of Object.entries(process.env)) {
+  for (const [k, v] of Object.entries(parent)) {
     if (k.startsWith('ORCA_') || k.startsWith('CLAUDE') || k.startsWith('ANTHROPIC_')) continue;
     env[k] = v;
   }
@@ -61,7 +64,7 @@ function childEnv(dir) {
   const home = path.join(dir, 'claude-home');
   fs.mkdirSync(config, { recursive: true });
   fs.mkdirSync(home, { recursive: true });
-  return { ...env, CLAUDE_CONFIG_DIR: config, HOME: home, CLAUDE_CODE_ENTRYPOINT: 'claude-desktop' };
+  return { ...env, CLAUDE_CONFIG_DIR: config, HOME: home, CLAUDE_CODE_ENTRYPOINT: 'claude-desktop', CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC: '1' };
 }
 
 // The tool server that the copy of the plugin starts: a real tool server of
@@ -206,6 +209,20 @@ const why = (cc) => {
     `\nanswers:\n  ${answers(log).slice(-6).join('\n  ') || '(none)'}` +
     (cc.exited() ? `\nclaude exited: ${JSON.stringify(cc.exited())}, stderr: ${cc.stderr()}` : '');
 };
+
+test('the environment of the claude child: no nonessential traffic, whether the parent has the setting unset, 0 or 1; no ORCA_ variable; a scratch config folder and HOME', (t) => {
+  const s = scratch(t, 'issue99-env-');
+  const base = { PATH: process.env.PATH ?? '', ORCA_SESSION: 'x', CLAUDECODE: '1', ANTHROPIC_API_KEY: 'not-a-key', HOME: '/not/the/scratch' };
+  for (const parent of [base, { ...base, CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC: '0' }, { ...base, CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC: '1' }]) {
+    const env = childEnv(s.dir, parent);
+    const what = `parent CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC=${parent.CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC ?? '(unset)'}`;
+    assert.equal(env.CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC, '1', what);
+    assert.deepEqual(Object.keys(env).filter((k) => k.startsWith('ORCA_') || k.startsWith('ANTHROPIC_') || k === 'CLAUDECODE'), [], what);
+    assert.equal(env.CLAUDE_CONFIG_DIR, path.join(s.dir, 'claude-config'), what);
+    assert.equal(env.HOME, path.join(s.dir, 'claude-home'), what);
+    assert.equal(env.CLAUDE_CODE_ENTRYPOINT, 'claude-desktop', what);
+  }
+});
 
 test('the real engine: the mod draws the choice under a show_choice call, asking choice_state, and unfolds the group that holds it', { timeout: 120_000, skip: SKIP }, async (t) => {
   const h = await jobHome(t, HARNESS, 'codex');
