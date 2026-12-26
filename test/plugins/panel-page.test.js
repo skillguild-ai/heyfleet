@@ -61,6 +61,20 @@ function baseState(over = {}) {
 }
 const withJobs = (s, code, jobs) => ({ ...s, friends: s.friends.map((f) => (f.code === code ? { ...f, jobs } : f)) });
 
+// The text of the page's one script, between the exact strings <script> and
+// </script> of our own fixed page; each occurs exactly once.
+function scriptOf(page) {
+  const OPEN = '<script>';
+  const CLOSE = '</script>';
+  const count = (text) => page.split(text).length - 1;
+  assert.equal(count(OPEN), 1, 'the page has one script: one <script>');
+  assert.equal(count(CLOSE), 1, 'the page has one script: one </script>');
+  const start = page.indexOf(OPEN) + OPEN.length;
+  const end = page.indexOf(CLOSE);
+  assert.ok(end > start, 'the script closes after it opens');
+  return page.slice(start, end);
+}
+
 // ------------------------------------------------------------ a small fake DOM
 
 class Node {
@@ -161,9 +175,7 @@ async function boot(t, { first = baseState(), clipboard, execCommand = () => tru
   t.after(() => {
     for (const h of timers) clearTimeout(h);
   });
-  const scripts = [...PANEL_HTML.matchAll(/<script>([\s\S]*?)<\/script>/g)];
-  assert.equal(scripts.length, 1, 'the page has one script');
-  vm.runInContext(scripts[0][1], context);
+  vm.runInContext(scriptOf(PANEL_HTML), context);
 
   const flush = async () => {
     for (let i = 0; i < 5; i += 1) await new Promise((r) => setImmediate(r));
