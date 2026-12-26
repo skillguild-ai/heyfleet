@@ -3,7 +3,7 @@
 // notices for this chat under one write transaction (reading the fallback
 // inside the lock). Prints the exact injectSteps shape only if it claimed at
 // least one notice; otherwise prints {}.
-// Off outside the Antigravity desktop app or under ORCA_*: opens nothing,
+// Off outside the Antigravity desktop app or inside an Orca chat/terminal: opens nothing,
 // creates nothing, claims nothing, prints {}.
 
 import fs from 'node:fs';

@@ -2,26 +2,29 @@
 // Antigravity). On only in Google's Antigravity desktop
 // app:
 //
-// - Everywhere: off when any ORCA_ variable is set (including ORCA_PANE_KEY,
-//   ORCA_AGENT_PANE, ORCA_AGENT_SESSION_ID, ORCA_APP_VERSION).
+// - Everywhere: off when an Orca chat, pane or terminal variable is set
+//   (core/orca-env.js: ORCA_AGENT_SESSION_ID, ORCA_AGENT_SESSION_SPAWN_TOKEN,
+//   ORCA_PANE_KEY, ORCA_AGENT_PANE, ORCA_TERMINAL_HANDLE,
+//   ORCA_STRUCTURED_SESSION). Computer-use helper and app-level ORCA_* names
+//   inherited by an app started through Orca computer use do not turn it off.
 // - Hooks: on only when transcriptPath lies under an `antigravity` directory
 //   segment and not `antigravity-cli` or `antigravity-ide`.
 // - Tool server: its environment carries no app marker, so it is on only when
 //   its parent executable is Antigravity.app's language_server.
-// - Sidecar: runs only in the app, and off under any ORCA_ variable.
+// - Sidecar: runs only in the app, and off under an Orca chat/pane/terminal
+//   variable.
 //
 // Every entry point checks this first, before opening the store or writing.
 
 import fs from 'node:fs';
 import { spawnSync } from 'node:child_process';
+import { underOrca } from '../core/orca-env.js';
+
+export { underOrca };
 
 const APP_LANGUAGE_SERVER = /\/Antigravity\.app\/Contents\/.*language_server$/;
 const APP_TRANSCRIPT = /(?:^|[\\/])antigravity[\\/]/;
 const NON_APP_TRANSCRIPT = /(?:^|[\\/])antigravity-(?:cli|ide)[\\/]/;
-
-export function underOrca(env) {
-  return Object.keys(env ?? {}).some((name) => name.startsWith('ORCA_'));
-}
 
 export function isAppTranscript(transcriptPath) {
   if (typeof transcriptPath !== 'string' || transcriptPath === '') return false;

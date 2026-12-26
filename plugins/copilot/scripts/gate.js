@@ -2,8 +2,10 @@
 // Off-switch). It is on only in the GitHub
 // Copilot desktop app:
 //
-// 1. Off when any ORCA_ variable is set, even an empty one (an Orca chat
-//    that runs Copilot underneath; Orca's own plugin serves it).
+// 1. Off when an Orca chat, pane or terminal variable is set, even an empty
+//    one (core/orca-env.js: an Orca chat that runs Copilot underneath; Orca's
+//    own plugin serves it). Computer-use helper and app-level ORCA_* names
+//    inherited by an app started through Orca computer use do not turn it off.
 // 2. Process ancestry: walk up at most 6 processes to the nearest one named
 //    `copilot-runtime` or `copilot`. On only when it is `copilot-runtime` and
 //    its parent's executable is exactly the app's own `github`. The `copilot`
@@ -23,17 +25,14 @@ import os from 'node:os';
 import path from 'node:path';
 import { spawnSync } from 'node:child_process';
 import { APP_EXECUTABLE } from '../core/copilot-app.js';
+import { underOrca } from '../core/orca-env.js';
 
-export { APP_EXECUTABLE };
+export { APP_EXECUTABLE, underOrca };
 export const APP_CLIENT = 'github/autopilot';
 
 const MAX_ANCESTORS = 6;
 const RUNTIMES = new Set(['copilot-runtime', 'copilot']);
 const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
-
-export function underOrca(env) {
-  return Object.keys(env ?? {}).some((name) => name.startsWith('ORCA_'));
-}
 
 // What ps prints for one field of process pid, or null. /bin/ps by its full
 // path: the launcher may run with an empty PATH.

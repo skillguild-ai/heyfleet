@@ -1,8 +1,10 @@
 // Whether the Codex plugin may run here (docs/design.md "Each plugin", Codex).
 // It is on only in the Codex app:
 //
-// - Everywhere: off when any ORCA_ variable is set (an Orca Codex chat, whose
-//   hooks see 14 ORCA_ names).
+// - Everywhere: off when an Orca chat, pane or terminal variable is set
+//   (core/orca-env.js; an app started through Orca's computer use carries only
+//   computer-use helper and app-level ORCA_* names and stays on, while an Orca
+//   Codex chat or a desktop chat resumed inside an Orca terminal stays off).
 // - Tool server: its environment carries no app or Orca marker, so it is on
 //   only when its parent is the Codex app's own `codex`, whose executable lies
 //   inside ChatGPT.app. The terminal `codex` and Orca's `codex` live elsewhere.
@@ -18,14 +20,13 @@
 
 import fs from 'node:fs';
 import { spawnSync } from 'node:child_process';
+import { underOrca } from '../core/orca-env.js';
+
+export { underOrca };
 
 const APP_ORIGINATOR = 'Codex Desktop';
 const APP_PATH = /\/ChatGPT\.app\/Contents\//;
 const FIRST_LINE_LIMIT = 1024 * 1024;
-
-export function underOrca(env) {
-  return Object.keys(env ?? {}).some((name) => name.startsWith('ORCA_'));
-}
 
 export function toolServerOn({ env, parentExecutable } = {}) {
   if (underOrca(env)) return false;
