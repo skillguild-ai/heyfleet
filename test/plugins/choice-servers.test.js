@@ -57,12 +57,14 @@ const MOD = ['claude-code'];
 const MOD_PANEL_TOOLS = ['panel_change', 'panel_state'];
 
 // The apps whose choice switch is on by default after the first round of live
-// checks (2026-12-26); Claude Code and Antigravity stay off by default.
-const CHOICE_ON_DEFAULT = ['codex', 'copilot', 'orca'];
+// checks (Codex, Copilot, Orca) and the second (Antigravity, where the choice
+// was drawn and its Start started the job), both 2026-12-26; Claude Code stays
+// off by default, as nothing was drawn there.
+const CHOICE_ON_DEFAULT = ['codex', 'copilot', 'orca', 'antigravity'];
 
 // ============================================================ the switch is off
 
-test('CHOICE_SWITCH is on for orca, codex and copilot and off for claude-code and antigravity', () => {
+test('CHOICE_SWITCH is on for orca, codex, copilot and antigravity and off for claude-code', () => {
   for (const harness of HARNESSES) {
     assert.equal(CHOICE_SWITCH[harness], CHOICE_ON_DEFAULT.includes(harness), harness);
   }
@@ -263,8 +265,9 @@ test('codex: with choice true, Do not and Always through the server do what a pr
 // ============================================================ inbox wording by default and override
 
 // After the first round of live checks (2026-12-26), codex and copilot tell the
-// agent to call show_choice by default (choice omitted), while claude-code and
-// antigravity keep asking in words; an explicit boolean still overrides both.
+// agent to call show_choice by default (choice omitted), and antigravity after
+// the second round (2026-12-26), while claude-code keeps asking in words; an
+// explicit boolean still overrides both.
 for (const harness of ['codex', 'copilot', 'claude-code', 'antigravity']) {
   const other = OTHER[harness];
   const defaultOn = CHOICE_ON_DEFAULT.includes(harness);

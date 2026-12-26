@@ -246,6 +246,9 @@ async function setUpWorld(t) {
   return { ...w, ctx, clock: () => base + 10 * MINUTE };
 }
 
+// The press is on by default in Orca after the second round of live checks
+// (2026-12-26): the rows held by a known chat have press true, the others
+// false.
 test('panelState: the mailboxes are Orca\'s, each with sinceText; kq/home as its Home Chat, never orca-home:', T, async (t) => {
   const { home, fake, clock } = await setUpWorld(t);
   const { panelState } = await loadPanel();
@@ -253,11 +256,11 @@ test('panelState: the mailboxes are Orca\'s, each with sinceText; kq/home as its
   assert.equal(state.setup, true);
   const { mailboxes } = state;
   assert.deepEqual(byPair(mailboxes, 'kq', 'home'), {
-    bot: 'kq', name: 'home', chat: HOME_S, title: 'Daily work', since: null, sinceText: null, homeChat: true, fallback: false, press: false,
+    bot: 'kq', name: 'home', chat: HOME_S, title: 'Daily work', since: null, sinceText: null, homeChat: true, fallback: false, press: true,
   });
   const review = byPair(mailboxes, 'kq', 'review');
   assert.deepEqual({ ...review, sinceText: undefined }, {
-    bot: 'kq', name: 'review', chat: OWN_S, title: 'Code review', since: SET_REVIEW, sinceText: undefined, homeChat: false, fallback: false, press: false,
+    bot: 'kq', name: 'review', chat: OWN_S, title: 'Code review', since: SET_REVIEW, sinceText: undefined, homeChat: false, fallback: false, press: true,
   });
   assert.equal(typeof review.sinceText, 'string');
   // SET_REVIEW is 05:00 UTC (T0 is 08:00 UTC); TZ is UTC in this file.

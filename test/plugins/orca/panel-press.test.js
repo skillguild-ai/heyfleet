@@ -13,7 +13,9 @@
 // decisions 40, 43 and 44 and "Live checks, first round (2026-12-26)" (Orca's
 // means: `orca bot chats open <chat id> --bot <bot id> --focus`; the home of an
 // Orca bot is held under orca-home:<bot>, which is never given to Orca; the
-// chat is looked up when the press arrives).
+// chat is looked up when the press arrives). The switch is on by default in
+// Orca after the second round of live checks (2026-12-26), which saw a press
+// open the chat of another bot, and back.
 //
 // The orca seam is a stand-in: helpers.js fakeOrca for `worktree ps` and
 // `bot chats --bot <id> --all`, wrapped so that `bot chats open` is recorded
@@ -127,36 +129,49 @@ async function world(t, { ps, kqChats, helperChats, open, kqBotJson, extraChats 
     open,
   });
   const opts = { home, orca: seam.orca, clock: CLOCK };
-  return { s, home, store: ctx.store, seam, opts, on: { ...opts, pressOn: true } };
+  return { s, home, store: ctx.store, seam, opts, on: { ...opts, pressOn: true }, off: { ...opts, pressOn: false } };
 }
 
 // ------------------------------------------------------------ the switch
 
-test('core/panel.js: the press is off in Orca and in GitHub Copilot, on in Codex, off in Claude Code', async () => {
+// After the second round of live checks (2026-12-26), the press is on in Orca
+// (it opened the chat of another bot, and back) and in GitHub Copilot (the
+// link opened the chat that holds the name), as in Codex; Claude Code stays
+// off, and Antigravity has no press.
+test('core/panel.js: the press is on in Orca, in GitHub Copilot and in Codex, off in Claude Code, and Antigravity has none', async () => {
   const { PANEL_PRESS_ON } = await loadCorePanel();
-  assert.equal(PANEL_PRESS_ON.orca, false, 'Orca: off until the next live round');
-  assert.equal(PANEL_PRESS_ON.copilot, false, 'GitHub Copilot: off until the next live round');
+  assert.equal(PANEL_PRESS_ON.orca, true, 'Orca: on after the second round of live checks (2026-12-26)');
+  assert.equal(PANEL_PRESS_ON.copilot, true, 'GitHub Copilot: on after the second round of live checks (2026-12-26)');
   assert.equal(PANEL_PRESS_ON.codex, true, 'Codex: stays on');
   assert.equal(PANEL_PRESS_ON['claude-code'], false, 'Claude Code: stays off');
+  assert.notEqual(PANEL_PRESS_ON.antigravity, true, 'Antigravity: no press');
 });
 
 // ------------------------------------------------------------ panelState: press on each row
 
-test('panelState: by default (pressOn omitted) every mailbox row has press false', T, async (t) => {
-  const { opts } = await world(t);
+test('panelState: by default (pressOn omitted, the switch on since 2026-12-26), the rows held by a known chat have press true; rows that no chat holds have press false', T, async (t) => {
+  const { opts, on } = await world(t);
   const { panelState } = await loadPanel();
   const state = await panelState(opts);
   assert.equal(state.setup, true);
   assert.ok(state.mailboxes.length >= 5, JSON.stringify(state.mailboxes));
-  for (const row of state.mailboxes) assert.equal(row.press, false, `${row.bot}/${row.name}: press false`);
+  const pressOf = (bot, name) => byPair(state.mailboxes, bot, name)?.press;
+  assert.equal(pressOf('kq', 'home'), true, 'kq/home, held by its Home Chat, found in Orca\'s list');
+  assert.equal(pressOf('kq', 'review'), true, 'kq/review, a named chat');
+  assert.equal(pressOf('shop-helper', 'home'), true, 'shop-helper/home');
+  assert.equal(pressOf('shop-helper', 'desk'), true, 'shop-helper/desk, a named chat');
+  assert.equal(pressOf('main', 'home'), false, 'the fallback, held by no chat');
+  assert.equal(pressOf('qa', 'review'), false, 'qa/review, a notice waits, held by no chat');
+  assert.deepEqual(state, await panelState(on), 'the default is the same as pressOn true');
 });
 
-test('panelState: with pressOn false every row has press false, and the state is the same as by default', T, async (t) => {
-  const { opts } = await world(t);
+test('panelState: with pressOn false every row has press false', T, async (t) => {
+  const { off } = await world(t);
   const { panelState } = await loadPanel();
-  const off = await panelState({ ...opts, pressOn: false });
-  for (const row of off.mailboxes) assert.equal(row.press, false, `${row.bot}/${row.name}: press false`);
-  assert.deepEqual(off, await panelState(opts));
+  const state = await panelState(off);
+  assert.equal(state.setup, true);
+  assert.ok(state.mailboxes.length >= 5, JSON.stringify(state.mailboxes));
+  for (const row of state.mailboxes) assert.equal(row.press, false, `${row.bot}/${row.name}: press false`);
 });
 
 test('panelState: with pressOn true, the rows held by a known chat have press true; rows that no chat holds have press false', T, async (t) => {
@@ -173,10 +188,12 @@ test('panelState: with pressOn true, the rows held by a known chat have press tr
 });
 
 test('panelState: press is the only difference that the switch makes to the state', T, async (t) => {
-  const { opts, on } = await world(t);
+  const { opts, on, off } = await world(t);
   const { panelState } = await loadPanel();
   const without = (state) => ({ ...state, mailboxes: state.mailboxes.map(({ press: _press, ...row }) => row) });
-  assert.deepEqual(without(await panelState(on)), without(await panelState(opts)));
+  const offState = without(await panelState(off));
+  assert.deepEqual(without(await panelState(on)), offState, 'on and off');
+  assert.deepEqual(without(await panelState(opts)), offState, 'the default and off');
 });
 
 for (const [what, kqChats] of [
@@ -195,37 +212,58 @@ for (const [what, kqChats] of [
   });
 }
 
-test('panelState: drawing the panel opens no chat, with the switch on or off', T, async (t) => {
-  const { seam, opts, on } = await world(t);
+test('panelState: drawing the panel opens no chat, with the switch on, off or left out', T, async (t) => {
+  const { seam, opts, on, off } = await world(t);
   const { panelState } = await loadPanel();
   await panelState(opts);
   await panelState(on);
+  await panelState(off);
   assert.deepEqual(seam.opens, [], 'no bot chats open call');
 });
 
 // ------------------------------------------------------------ panelChange open: switched off
 
-test('panelChange open: with the switch omitted (the default, off), a press on a held row opens nothing and says so', T, async (t) => {
-  const { seam, opts, store } = await world(t);
+test('panelChange open: with pressOn false, a press on a held row opens nothing and says so', T, async (t) => {
+  const { seam, off, store } = await world(t);
   const { panelChange, panelState } = await loadPanel();
   const before = snapshot(store);
   for (const mailbox of ['kq/home', 'kq/review']) {
-    const out = await panelChange({ action: 'open', mailbox }, opts);
+    const out = await panelChange({ action: 'open', mailbox }, off);
     assert.equal(out.status, 'not-opened', `${mailbox}: ${out.text}`);
     assert.match(out.text, NOT_OPENED, mailbox);
-    assert.deepEqual(out.state, await panelState(opts), `${mailbox}: the state after`);
+    assert.deepEqual(out.state, await panelState(off), `${mailbox}: the state after`);
   }
   assert.deepEqual(seam.opens, [], 'no bot chats open call');
   assert.deepEqual(snapshot(store), before, 'nothing in the store changes');
 });
 
-test('panelChange open: with pressOn false, a press on a held row opens nothing', T, async (t) => {
+// ------------------------------------------------------------ panelChange open: by default (on since 2026-12-26)
+
+test('panelChange open: with the switch omitted (the default, on), a press on kq/home opens kq\'s Home Chat by Orca\'s command, once, and a press on kq/review opens that chat', T, async (t) => {
+  const { seam, opts, store } = await world(t);
+  const { panelChange, panelState } = await loadPanel();
+  const before = snapshot(store);
+  const home = await panelChange({ action: 'open', mailbox: 'kq/home' }, opts);
+  assert.equal(home.status, 'opened', home.text);
+  assert.equal(home.text, `Opened chat ${HOME_S}.`);
+  assert.deepEqual(home.state, await panelState(opts), 'the state after');
+  const review = await panelChange({ action: 'open', mailbox: 'kq/review' }, opts);
+  assert.equal(review.status, 'opened', review.text);
+  assert.equal(review.text, `Opened chat ${OWN_S}.`);
+  assert.deepEqual(seam.opens, [openArgs(HOME_S, KQ_ID), openArgs(OWN_S, KQ_ID)], 'one bot chats open for each press, with --focus');
+  assert.deepEqual(snapshot(store), before, 'nothing in the store changes');
+  noHomeKey(seam.calls);
+});
+
+test('panelChange open: with the switch omitted (the default, on), a press on a mailbox that no chat holds does nothing', T, async (t) => {
   const { seam, opts } = await world(t);
   const { panelChange } = await loadPanel();
-  const out = await panelChange({ action: 'open', mailbox: 'kq/home' }, { ...opts, pressOn: false });
-  assert.equal(out.status, 'not-opened');
-  assert.match(out.text, NOT_OPENED);
-  assert.deepEqual(seam.opens, []);
+  for (const mailbox of ['main/home', 'qa/review']) {
+    const out = await panelChange({ action: 'open', mailbox }, opts);
+    assert.equal(out.status, 'not-opened', `${mailbox}: ${out.text}`);
+    assert.match(out.text, NOT_OPENED, mailbox);
+  }
+  assert.deepEqual(seam.opens, [], 'no bot chats open call');
 });
 
 // ------------------------------------------------------------ panelChange open: switched on
@@ -445,25 +483,33 @@ test('panelChange: with the switch on, copy still works and an unknown action is
 
 // ------------------------------------------------------------ bin/panel.js
 
-test('bin/panel.js answerRequest: change open passes to panelChange with the default switch (off): nothing opened', T, async (t) => {
+test('bin/panel.js answerRequest: change open passes to panelChange with the default switch (on since 2026-12-26): kq/home is opened once', T, async (t) => {
   const { seam, home } = await world(t);
   const { answerRequest } = await loadBin();
   const out = await answerRequest({ op: 'change', input: { action: 'open', mailbox: 'kq/home' } }, { home, orca: seam.orca });
-  assert.equal(out.status, 'not-opened', out.text);
-  assert.match(out.text, NOT_OPENED);
+  assert.equal(out.status, 'opened', out.text);
+  assert.equal(out.text, `Opened chat ${HOME_S}.`);
   assert.equal(out.state?.setup, true);
-  for (const row of out.state.mailboxes) assert.equal(row.press, false, `${row.bot}/${row.name}: press false`);
-  assert.deepEqual(seam.opens, []);
+  assert.equal(byPair(out.state.mailboxes, 'kq', 'home').press, true, 'kq/home: press true');
+  assert.equal(byPair(out.state.mailboxes, 'main', 'home').press, false, 'main/home, held by no chat: press false');
+  assert.deepEqual(seam.opens, [openArgs(HOME_S, KQ_ID)]);
+  noHomeKey(seam.calls);
 });
 
-test('bin/panel.js answerRequest: state gives every row press false with the default switch', T, async (t) => {
+test('bin/panel.js answerRequest: state with the default switch gives the held rows press true and the rows that no chat holds press false', T, async (t) => {
   const { seam, home } = await world(t);
   const { answerRequest } = await loadBin();
   const out = await answerRequest({ op: 'state' }, { home, orca: seam.orca });
   assert.equal(out.setup, true);
   assert.ok(out.mailboxes.length >= 5);
-  for (const row of out.mailboxes) assert.equal(row.press, false, `${row.bot}/${row.name}: press false`);
-  assert.deepEqual(seam.opens, []);
+  const pressOf = (bot, name) => byPair(out.mailboxes, bot, name)?.press;
+  assert.equal(pressOf('kq', 'home'), true, 'kq/home');
+  assert.equal(pressOf('kq', 'review'), true, 'kq/review');
+  assert.equal(pressOf('shop-helper', 'home'), true, 'shop-helper/home');
+  assert.equal(pressOf('shop-helper', 'desk'), true, 'shop-helper/desk');
+  assert.equal(pressOf('main', 'home'), false, 'main/home, held by no chat');
+  assert.equal(pressOf('qa', 'review'), false, 'qa/review, held by no chat');
+  assert.deepEqual(seam.opens, [], 'drawing the state opens no chat');
 });
 
 // ------------------------------------------------------------ Orca's id shape (review of 2026-12-26)

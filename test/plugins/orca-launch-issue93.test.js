@@ -33,7 +33,8 @@ const NOW = T0 + 5 * MINUTE;
 const CLAUDE_TOOL_NAMES = ['friends', 'inbox', 'log', 'send', 'whoami'];
 const PANEL_TOOL_NAMES = ['friends', 'inbox', 'log', 'open_panel', 'panel_change', 'panel_state', 'send', 'whoami'];
 // After the first round of live checks (2026-12-26), Codex and GitHub Copilot
-// also list the three choice tools by default; Antigravity stays off.
+// also list the three choice tools by default, and Antigravity after the
+// second round (2026-12-26).
 const PANEL_AND_CHOICE_TOOL_NAMES = [...PANEL_TOOL_NAMES, 'choice_press', 'choice_state', 'show_choice'].sort();
 const QUIET = { takeoverMs: 600_000, renewMs: 60_000, acquireEveryMs: 60_000, pollMs: 50, retryMs: 1000, minEmptyGapMs: 10 };
 const posixOnly = { skip: process.platform === 'win32', timeout: 30_000 };
@@ -604,7 +605,7 @@ test('Antigravity entry points stay ON under computer-use env: ticketFor, preInv
   assert.deepEqual(JSON.parse(hintOut), agyHelpers.hintEnvelope(agyHelpers.unreadLine(1, 'kq')));
   assert.ok(!hintOut.includes('secret agy notice'), 'no notice body in hint');
 
-  // Tool server starts with on: true and lists all 5 tools.
+  // Tool server starts with on: true and lists all 11 tools: the five, the choice's three and the panel's three.
   const google = googleFor(agy.id);
   const { input, output } = mcpStreams();
   const client = mcpClient(input, output, { timeoutMs: 10_000 });
@@ -622,7 +623,7 @@ test('Antigravity entry points stay ON under computer-use env: ticketFor, preInv
     assert.equal(srv.on, true, 'startAntigravityToolServer on is true');
     await client.initialize();
     const tools = (await client.request('tools/list')).result.tools.map((x) => x.name).sort();
-    assert.deepEqual(tools, PANEL_TOOL_NAMES, 'all 8 Antigravity tools listed');
+    assert.deepEqual(tools, PANEL_AND_CHOICE_TOOL_NAMES, 'all 11 Antigravity tools listed');
   } finally {
     client.end();
     await agyHelpers.within(srv.closed, 5000, 'agy tool server closed');

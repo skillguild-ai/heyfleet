@@ -42,7 +42,9 @@ import {
 } from './helpers.js';
 // Since the panel of an app (2026-12-25), Codex, GitHub Copilot and Antigravity
 // list the three panel tools beside the five, once the app turns the server on.
-const ON_TOOLS = [...TOOL_NAMES, 'open_panel', 'panel_change', 'panel_state'].sort();
+// Since the second round of live checks (2026-12-26), Antigravity lists the
+// three tools of the choice by default too.
+const ON_TOOLS = [...TOOL_NAMES, 'show_choice', 'choice_state', 'choice_press', 'open_panel', 'panel_change', 'panel_state'].sort();
 
 const T = { timeout: 60_000 };
 
@@ -88,7 +90,7 @@ test('tool server off (Orca or agy parent): initialize ok, empty tools/list, not
     assert.deepEqual(client.checkOnlyJsonLines(), [], `${label}: only MCP JSON lines`);
   }
 
-  // Contrast: same set-up home with APP_LS parent and clean env turns on and lists its 5 tools and the 3 panel tools.
+  // Contrast: same set-up home with APP_LS parent and clean env turns on and lists its 5 tools, the 3 tools of the choice and the 3 panel tools.
   const pubsubOn = google.client('on');
   const { input, output } = mcpStreams();
   const client = mcpClient(input, output);
@@ -106,7 +108,7 @@ test('tool server off (Orca or agy parent): initialize ok, empty tools/list, not
   }
 });
 
-test('tool server on, not set up: lists 5 tools and the 3 panel tools, every call returns setup error, nothing created', T, async (t) => {
+test('tool server on, not set up: lists 5 tools, the 3 tools of the choice and the 3 panel tools, every call returns setup error, nothing created', T, async (t) => {
   const { startAntigravityToolServer } = await loadServer();
   const s = scratch(t, 'issue31-srv-nosetup-');
   const home = path.join(s.dir, 'home');
