@@ -31,10 +31,11 @@ export const PANEL_MOD_HARNESSES = ['claude-code'];
 
 // The switch of the press on a held mailbox row, per app. Codex and Claude
 // Code have a candidate means (codex://threads/<chat id>, and
-// claude://code/continue?session=<local id>); each stays off until the live
-// checks have seen it open the right chat (decision 44). Copilot and
-// Antigravity have no means yet.
-export const PANEL_PRESS_ON = { codex: false, 'claude-code': false };
+// claude://code/continue?session=<local id>); switched on for Codex after the
+// first round of live checks saw it open the right chat (2026-12-26). Claude
+// Code stays off until checked; Copilot, Orca and Antigravity have no built
+// press yet (decision 44).
+export const PANEL_PRESS_ON = { codex: true, 'claude-code': false };
 
 // Claude Code's press is a link that the app opens itself when the user clicks
 // it in the mod's pane, so the plugin starts no program (decision 70). The

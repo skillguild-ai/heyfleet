@@ -20,12 +20,14 @@ export const CHOICE_URI = 'ui://heyfleet/choice.html';
 export const PAGE_MIME = 'text/html;profile=mcp-app';
 
 // The switch of each plugin. Claude Code draws its choice with the plugin's mod
-// (decisions 18 and 70).
+// (decisions 18 and 70). Switched on for Codex, GitHub Copilot and Orca after
+// the first round of live checks saw the choice drawn and pressed there
+// (2026-12-26); Claude Code and Antigravity stay off until checked.
 export const CHOICE_SWITCH = Object.freeze({
   'claude-code': false,
-  codex: false,
-  copilot: false,
-  orca: false,
+  codex: true,
+  copilot: true,
+  orca: true,
   antigravity: false,
 });
 
@@ -45,8 +47,8 @@ export const CHOICE_TOOLS = Object.freeze([
     title: 'Heyfleet: the choice of a job',
     description:
       'Show your user the choice of a job that waits for them, in this chat, below this call: who sent it, its text, and ' +
-      'the buttons Start, Do not and From now on always start. Call it once with the id of the job, then wait: only your ' +
-      'user decides. A press records itself; after Start, Heyfleet tells you with a report. Your user may also answer in words.',
+      'the buttons Start, Do not and From now on always start. Takes the id of the job; only your user decides. ' +
+      'A press records itself; after Start, Heyfleet tells you with a report. Your user may also answer in words.',
     inputSchema: { type: 'object', properties: { id: idSchema }, required: ['id'] },
     annotations: { readOnlyHint: true },
     _meta: { ui: { resourceUri: CHOICE_URI, prefersBorder: true } },

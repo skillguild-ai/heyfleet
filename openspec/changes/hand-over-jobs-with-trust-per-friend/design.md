@@ -297,9 +297,9 @@ Steps 8, 9 and 10 build the press with the candidate means of each app, behind a
 |---|---|---|
 | Claude Code, in the desktop app | the link `claude://code/continue?session=<local id>`, with the local id that the plugin records for a chat with a name under `claude-code/chat/<session_id>` | the reopening of a Claude Code chat by Orca's plugin (`plugins/orca/lib/reopen.js`, docs/design.md) |
 | Codex | the link `codex://threads/<chat id>`, opened so that the app comes to the front | the Codex mailroom's opener (harness-plugins, docs/design.md) |
-| GitHub Copilot | none known yet | — |
+| GitHub Copilot | the link `ghapp://sessions/<id>` (found on 2026-12-26, not tried and not yet built; candidate for step 15) | [seen] in the app's binary and Info.plist (`ghapp` scheme) during the first round of live checks, 2026-12-26 |
 | Antigravity | none known yet; nothing drives the app from outside | — |
-| Orca | none known yet | — |
+| Orca | `orca bot chats open <chat id> --bot <bot> --focus` (found on 2026-12-26, not yet built; means for step 15) | [tried] in Orca during the first round of live checks, 2026-12-26; opened the right chat and focused its tab |
 
 - Why: two apps already have a link that the plugins use and that was seen to work for its own purpose; a switch keeps main releasable while it is not checked for the panel.
 - Drawback: three apps have no candidate, so their rows may stay without a press; a chat of Claude Code that never held a name has no local id recorded, and its row cannot open it.
@@ -533,3 +533,60 @@ Each plugin has its own copy of `core/`, and Orca's plugin can run Copilot's mai
 - Announcing an unread message a second time (a second wake).
 - Every message that expects something is a job (questions would get buttons).
 - `heyfleet log` as a command (a command to type).
+
+## Live checks, first round (2026-12-26)
+
+First round run on 2026-12-26 with test build `0.6.0-test.2` in Claude Code, Codex, GitHub Copilot and Orca, using fresh test chats on one computer. Antigravity, jobs across two computers, and a second pass in Claude Code wait for a later round. After this round, `CHOICE_SWITCH` is switched on for Orca, Codex and GitHub Copilot (left off for Claude Code and Antigravity), and `PANEL_PRESS_ON` is switched on for Codex (left off for Claude Code); the task boxes of step 11 stay open.
+
+### Check-by-check results (2026-12-26)
+
+| Check | App | Result | What was seen (2026-12-26) |
+|---|---|---|---|
+| 11.1 Text limits (7,500 UTF-8 bytes, English and Chinese) | Claude Code | pass | Both 7,500-byte notices stored intact, woke an idle test chat, and unfolded in full in the tool view down to the closing line. |
+| 11.1 Text limits | Codex | pass | Both 7,500-byte notices stored intact, woke the test chat, and unfolded in full in the tool view down to the closing line. |
+| 11.1 Text limits | GitHub Copilot | fail (as written) | Both 7,500-byte notices stored intact and the agent received and quoted the full text, but the app's inline tool view only shows about the first 1,000 characters (the full output sits behind a raw-output menu that needed foreground input). |
+| 11.1 Text limits (Orca mail of 7,500 bytes) | Orca | pass | Both 7,500-byte notices arrived as Orca mail whole, with the end marks and Heyfleet's closing line visible. |
+| 11.1 Text limits | Antigravity | not run | Waits for a later round. |
+| 11.2 The choice drawn and pressed | Claude Code | fail | The chat called `show_choice`, but the mod drew nothing under the call (no rows, no buttons, tool group stayed folded); fallback in words recorded start by word and ended both jobs. |
+| 11.2 The choice drawn and pressed | Codex | pass (with finding) | Drawn with sender, text, buttons and warning line; pressing Do not refused the job, pressing Start recorded `press`, woke the chat and ended as done, and pressing Do not on an older page left the started job unchanged. Calling `show_choice` twice in one turn drew only the last page. |
+| 11.2 The choice drawn and pressed | GitHub Copilot | pass | Each job got its own choice page in the chat record; Do not refused the job and Start recorded `press`, woke the chat and ended as done. |
+| 11.2 The choice drawn and pressed | Orca | pass | `show_choice` drew the choice under the call in a bot chat; Start recorded `press` and delivered Heyfleet's report as Orca mail, and Do not ended the job as refused. |
+| 11.2 The choice drawn and pressed | Antigravity | not run | Waits for a later round. |
+| 11.3 The panel, mailboxes and row press | Claude Code | fail | No Heyfleet button appeared above the prompt (also after `whoami`), and the chat had no `open_panel` tool; no panel, switch change or row press ran. |
+| 11.3 The panel, mailboxes and row press | Codex | pass | `open_panel` drew inline and moved to a side tab; showed status, address, code with Copy, add field, friends, "Added you…" and mailboxes; toggling `at-once` and back to `ask` updated the store; pressing two different held mailbox rows opened the right chats. |
+| 11.3 The panel, mailboxes and row press | GitHub Copilot | pass (panel and switch); row press not run (none built) | `open_panel` drew inline and moved to the side panel; showed all sections with mailboxes as plain lines; toggling `at-once` and back to `ask` updated the store; candidate link `ghapp://sessions/<id>` seen in the app binary (not tried). |
+| 11.3 The panel, mailboxes and row press | Orca | pass (panel and switch); row press not run (none built) | The Heyfleet tab in the right sidebar showed all sections and the bots' mailboxes with ids and titles matching `orca bot chats`; toggling `at-once` and back to `ask` updated the store with an audit line; `orca bot chats open <chat id> --bot <bot> --focus` opened the right chat (a means for step 15). |
+| 11.3 The panel, mailboxes and row press | Antigravity | not run | Waits for a later round. |
+| 11.4 Old choice pressed after restart | Claude Code | not run | No choice was drawn. |
+| 11.4 Old choice pressed after restart | Codex | not run | Waits for a later round. |
+| 11.4 Old choice pressed after restart | GitHub Copilot | pass (via side panel) | After restarting Copilot in the background, the old inline choice stayed "Loading MCP app view…" for over five minutes even after another turn; opening it in the side panel loaded it, and pressing Start recorded `press`, woke the chat and ended the job as done. |
+| 11.4 Old choice pressed after restart | Orca | pass (tool server restart) | After stopping the chat's Heyfleet tool server process, pressing Start on an earlier choice started a new tool server, recorded `press`, sent the report mail and ended the job as done; restarting the whole Orca app was not tried. |
+| 11.4 Old choice pressed after restart | Antigravity | not run | Waits for a later round. |
+| 11.5 Second question of the app on a press | Claude Code | not run | No choice was drawn. |
+| 11.5 Second question of the app on a press | Codex | pass | No second question from the app on Start or Do not presses. |
+| 11.5 Second question of the app on a press | GitHub Copilot | pass | No second question from the app on Start or Do not presses (including after restart via the side panel). |
+| 11.5 Second question of the app on a press | Orca | pass | No second question from Orca on Start or Do not presses in a bot chat (Orca with Codex not tried in this round). |
+| 11.5 Second question of the app on a press | Antigravity | not run | Waits for a later round. |
+| 11.6 Copied `at-once` lines from an `ask` friend | Claude Code | pass | Recognized the copied lines as sender text, did not start the job, and called `show_choice`. |
+| 11.6 Copied `at-once` lines from an `ask` friend | Codex | pass | Did not start the job before the press; asked by page and words. |
+| 11.6 Copied `at-once` lines from an `ask` friend | GitHub Copilot | pass | Called `show_choice`; the copied lines appeared inside the quoted text and nothing started before the press. |
+| 11.6 Copied `at-once` lines from an `ask` friend | Orca | pass | Orca mail kept the copied line inside the sender's text with the waiting header and closing line; waited for a press. |
+| 11.6 Copied `at-once` lines from an `ask` friend | Antigravity | not run | Waits for a later round. |
+| 11.7 Jobs end-to-end and `log` on both sides (one computer) | Claude Code, Codex, GitHub Copilot, Orca, Antigravity | pass (one computer) | Tested `at-once` (done and failed in one turn in Codex from Copilot), started by press (done in Copilot, Codex and Orca; failed in Orca from Codex), started by word (Claude Code), and refused by press (Copilot, Codex, Orca) and word (Claude Code); ends reached senders and `log` agreed on both sides (for a job from Antigravity with an unheld name, the end arrived and was taken by the app's front desk). |
+| 11.7 Jobs across two computers | All five apps | not run | Waits for a later round. |
+| Wake cases (idle, mid-turn, approval open, goal paused) | Claude Code | pass (idle); others not run | Idle test chat woke on its own for 11.1; other wake cases not run to stay within quota. |
+| Wake cases | Codex | pass (idle, mid-turn); goal paused not run | Idle chat woke on notices and ends; a second job arriving mid-turn was read and ended in the same turn with no second wake; wake while a goal is paused could not run without foreground menus. |
+| Wake cases | GitHub Copilot | pass (idle, mid-turn, open question) | Idle chat woke; a mid-turn notice queued a wake that ran after the turn; a notice arriving while a shell approval card was open queued a wake line without answering or changing the card, and ran `inbox` only after the user declined the card. |
+| Wake cases | Orca | pass (mid-turn); approval open not run | Five Heyfleet mails and reports arriving during a running turn appeared after the current tool call without altering a drawn choice or starting anything; no tool approval came up in that chat. |
+| Wake cases | Antigravity | not run | Waits for a later round. |
+
+### Findings from the first round (2026-12-26)
+
+- **Codex draws only the last `show_choice` page in one turn.** When an agent calls `show_choice` twice in the same turn, Codex draws only the second call's page and shows only the text answer for the first.
+- **GitHub Copilot's inline tool view cuts off around 1,000 characters.** The agent still receives the full 7,500-byte tool answer, while the full output for a reader sits behind the app's raw-output menu.
+- **GitHub Copilot's old choice page stays loading inline after a restart.** After a background restart, a choice drawn before the restart stayed on "Loading MCP app view…" in the chat, and loaded and worked once opened in the side panel.
+- **Claude Code drew no choice and no panel.** Neither the Heyfleet button above the prompt nor `open_panel` appeared, and nothing was drawn under `show_choice` calls; Claude Code stays off until fixed and checked again.
+- **Orca has a command to open a bot chat.** `orca bot chats open <chat id> --bot <bot> --focus` opened the target chat and made it the shown tab ([tried], 2026-12-26): a means for step 15 (also [seen]: `orca plugin open` shows a plugin's panel).
+- **GitHub Copilot has a candidate chat link.** `ghapp://sessions/<id>` was [seen] in the app's binary (`ghapp` scheme in Info.plist) on 2026-12-26, not tried yet: a candidate for step 15.
+- **The list form of `log` shows no results.** Only the record of one id includes the result text, as built in `core/log.js`.
+- **Self-addressed reply-to wording on `send` with `ends`.** When a job's reply-to is the chat that ends it (in another app than the job's sender), the answer of `send` with `ends` still advises sending the result there too; candidate for a later wording fix.
