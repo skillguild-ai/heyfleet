@@ -421,12 +421,12 @@ The buttons show, and a press counts, only for a job that a chat here has read, 
 - Drawback: switching an app on is a change of code and a release.
 - What else was possible: a setting in `config.json` or an environment variable (a user or an agent could switch on a view that was never seen to work).
 
-### 68. The skills keep asking in words until a switch is on (AI, 2026-12-25)
+### 68. The skills keep asking in words until a switch is on; they name `show_choice` from the first round of step 11 on (AI, 2026-12-25; updated 2026-12-26, AI)
 
-The skills do not name `show_choice` yet: no app offers it while every switch is off, and decision 55 keeps tools that are not there out of the texts. The line of a waiting job in `inbox` names `show_choice` in an app whose switch is on, so the agent is told where it can be used; the skills name it when step 11 switches the first app on.
+Initially the skills did not name `show_choice` while every switch was off, because decision 55 keeps tools that are not there out of the texts; the line of a waiting job in `inbox` named `show_choice` in an app whose switch was on. From this change on (2026-12-26, AI), with Orca, Codex and GitHub Copilot switched on after the first round of live checks, all five skills name `show_choice` in `## Jobs` for a waiting job where the app draws it, and otherwise to ask in words with at most one line about setting the friend to start at once in the panel.
 
-- Drawback: one more change of the skills at step 11.
-- What else was possible: naming it now "where inbox says so" (a sentence about a tool that no app has).
+- Drawback: apps whose switch is still off (Claude Code and Antigravity) see a mention of `show_choice` in their skill, qualified by "where this app draws it".
+- What else was possible: keeping per-app wording in the skills (breaks the shared `## Jobs` section across all five); waiting until every app is switched on (agents in Orca, Codex and GitHub Copilot would rely only on the `inbox` line).
 
 ### 69. Step 8: the panel's tools, what "connected" means, and the press behind a switch in the code (AI, 2026-12-25)
 
@@ -552,7 +552,7 @@ First round run on 2026-12-26 with test build `0.6.0-test.2` in Claude Code, Cod
 | 11.2 The choice drawn and pressed | GitHub Copilot | pass | Each job got its own choice page in the chat record; Do not refused the job and Start recorded `press`, woke the chat and ended as done. |
 | 11.2 The choice drawn and pressed | Orca | pass | `show_choice` drew the choice under the call in a bot chat; Start recorded `press` and delivered Heyfleet's report as Orca mail, and Do not ended the job as refused. |
 | 11.2 The choice drawn and pressed | Antigravity | not run | Waits for a later round. |
-| 11.3 The panel, mailboxes and row press | Claude Code | fail | No Heyfleet button appeared above the prompt (also after `whoami`), and the chat had no `open_panel` tool; no panel, switch change or row press ran. |
+| 11.3 The panel, mailboxes and row press | Claude Code | fail | No Heyfleet button appeared above the prompt (also after `whoami`); no panel, switch change or row press ran (Claude Code has no `open_panel` by decision 70). |
 | 11.3 The panel, mailboxes and row press | Codex | pass | `open_panel` drew inline and moved to a side tab; showed status, address, code with Copy, add field, friends, "Added you…" and mailboxes; toggling `at-once` and back to `ask` updated the store; pressing two different held mailbox rows opened the right chats. |
 | 11.3 The panel, mailboxes and row press | GitHub Copilot | pass (panel and switch); row press not run (none built) | `open_panel` drew inline and moved to the side panel; showed all sections with mailboxes as plain lines; toggling `at-once` and back to `ask` updated the store; candidate link `ghapp://sessions/<id>` seen in the app binary (not tried). |
 | 11.3 The panel, mailboxes and row press | Orca | pass (panel and switch); row press not run (none built) | The Heyfleet tab in the right sidebar showed all sections and the bots' mailboxes with ids and titles matching `orca bot chats`; toggling `at-once` and back to `ask` updated the store with an audit line; `orca bot chats open <chat id> --bot <bot> --focus` opened the right chat (a means for step 15). |
@@ -572,7 +572,8 @@ First round run on 2026-12-26 with test build `0.6.0-test.2` in Claude Code, Cod
 | 11.6 Copied `at-once` lines from an `ask` friend | GitHub Copilot | pass | Called `show_choice`; the copied lines appeared inside the quoted text and nothing started before the press. |
 | 11.6 Copied `at-once` lines from an `ask` friend | Orca | pass | Orca mail kept the copied line inside the sender's text with the waiting header and closing line; waited for a press. |
 | 11.6 Copied `at-once` lines from an `ask` friend | Antigravity | not run | Waits for a later round. |
-| 11.7 Jobs end-to-end and `log` on both sides (one computer) | Claude Code, Codex, GitHub Copilot, Orca, Antigravity | pass (one computer) | Tested `at-once` (done and failed in one turn in Codex from Copilot), started by press (done in Copilot, Codex and Orca; failed in Orca from Codex), started by word (Claude Code), and refused by press (Copilot, Codex, Orca) and word (Claude Code); ends reached senders and `log` agreed on both sides (for a job from Antigravity with an unheld name, the end arrived and was taken by the app's front desk). |
+| 11.7 Jobs end-to-end and `log` on both sides (one computer) | Claude Code, Codex, GitHub Copilot, Orca | pass (one computer) | Tested `at-once` (done and failed in one turn in Codex from Copilot), started by press (done in Copilot, Codex and Orca; failed in Orca from Codex), started by word (Claude Code), and refused by press (Copilot, Codex, Orca) and word (Claude Code); ends reached senders and `log` agreed on both sides. |
+| 11.7 Jobs end-to-end and `log` on both sides (one computer) | Antigravity | not run (app not checked) | No Antigravity chat did anything; a script sent one job from Antigravity's identity to Orca, and Antigravity's own record showed the start by press, the end and the result (the end was taken by the app's front desk). |
 | 11.7 Jobs across two computers | All five apps | not run | Waits for a later round. |
 | Wake cases (idle, mid-turn, approval open, goal paused) | Claude Code | pass (idle); others not run | Idle test chat woke on its own for 11.1; other wake cases not run to stay within quota. |
 | Wake cases | Codex | pass (idle, mid-turn); goal paused not run | Idle chat woke on notices and ends; a second job arriving mid-turn was read and ended in the same turn with no second wake; wake while a goal is paused could not run without foreground menus. |
@@ -585,7 +586,7 @@ First round run on 2026-12-26 with test build `0.6.0-test.2` in Claude Code, Cod
 - **Codex draws only the last `show_choice` page in one turn.** When an agent calls `show_choice` twice in the same turn, Codex draws only the second call's page and shows only the text answer for the first.
 - **GitHub Copilot's inline tool view cuts off around 1,000 characters.** The agent still receives the full 7,500-byte tool answer, while the full output for a reader sits behind the app's raw-output menu.
 - **GitHub Copilot's old choice page stays loading inline after a restart.** After a background restart, a choice drawn before the restart stayed on "Loading MCP app view…" in the chat, and loaded and worked once opened in the side panel.
-- **Claude Code drew no choice and no panel.** Neither the Heyfleet button above the prompt nor `open_panel` appeared, and nothing was drawn under `show_choice` calls; Claude Code stays off until fixed and checked again.
+- **Claude Code drew no choice and no panel.** Neither the button above the prompt nor the choice was drawn (Claude Code has no `open_panel` by design, decision 70). The cause is known: Claude Code checks the mod's code before loading it and refused this one, so nothing of it was drawn; the fix is a separate change (2026-12-26).
 - **Orca has a command to open a bot chat.** `orca bot chats open <chat id> --bot <bot> --focus` opened the target chat and made it the shown tab ([tried], 2026-12-26): a means for step 15 (also [seen]: `orca plugin open` shows a plugin's panel).
 - **GitHub Copilot has a candidate chat link.** `ghapp://sessions/<id>` was [seen] in the app's binary (`ghapp` scheme in Info.plist) on 2026-12-26, not tried yet: a candidate for step 15.
 - **The list form of `log` shows no results.** Only the record of one id includes the result text, as built in `core/log.js`.
