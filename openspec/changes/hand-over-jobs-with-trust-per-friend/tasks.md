@@ -116,8 +116,9 @@ No product code, except the switches of step 7.4 and of the presses of steps 8.3
 
 Only where step 11.3 found a means to open a chat that no candidate of decision 44 covered (decision 44). Reuses nothing of the first version.
 
-- [ ] 15.1 Tests: "The panel of an app" for the press in that app, against a stand-in of the means found
+- [x] 15.1 Tests: "The panel of an app" for the press in that app, against a stand-in of the means found
 - [ ] 15.2 The press with that means, and its switch, which is switched on once the press has been seen again to open the right chat in that app; the result with its date into design.md
+  - Built on 2026-12-26 for Orca and GitHub Copilot, each behind its switch, both off (decision 72); this box stays open until a live round has seen each press open the right chat and its switch is on.
 
 ## 12. Texts
 

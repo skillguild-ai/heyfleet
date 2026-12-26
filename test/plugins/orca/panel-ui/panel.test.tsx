@@ -419,3 +419,89 @@ test('an overlapping refresh does not overwrite the state after a change', async
   await p.settled()
   assert.equal(p.valueOf(sam()), true, 'the newer state stays shown')
 })
+
+// ------------------------------------------------------------ the press on a mailbox row (2026-12-26)
+
+// Spec chat-views "The panel of an app": the main action of a held row is a
+// press that opens that chat (scenario "Orca shows the title": a press, once
+// switched on, opens that Home Chat); a row that no chat holds has none; the
+// press is switched on only after the live checks, so the worker marks each
+// row with `press`. Design decisions 40, 43 and 44 (2026-12-26).
+const PRESS = {
+  ...copy(SET_UP),
+  mailboxes: [
+    { bot: 'kq', name: 'home', chat: HOME_S, title: 'Daily work', since: null, sinceText: null, homeChat: true, press: true },
+    { bot: 'kq', name: 'review', chat: OWN_S, title: 'Code review', since: 1799989200000, sinceText: '09:00', homeChat: false, press: true },
+    { bot: 'main', name: 'home', chat: null, title: null, since: null, sinceText: null, homeChat: false, press: false },
+    { bot: 'qa', name: 'review', chat: null, title: null, since: null, sinceText: null, homeChat: false, press: false },
+  ],
+}
+const buttonsOf = (row: any[]) => row.filter((e) => e.type === 'Button')
+// The one Open chat button of the row that shows `label`.
+function openButton(p: any, label: string) {
+  const buttons = buttonsOf(rowOf(p, label)).filter((e) => e.text === 'Open chat')
+  assert.equal(buttons.length, 1, `${label}: one Open chat button in the row: ${rowText(rowOf(p, label))}`)
+  return buttons[0]
+}
+
+test('Mailboxes: a row with press true has one Open chat button; a row with press false has no control', async () => {
+  const p = await mount(panel, { host: world(PRESS) })
+  for (const label of ['kq/home', 'kq/review']) {
+    const buttons = buttonsOf(rowOf(p, label))
+    assert.equal(buttons.length, 1, `${label}: one button: ${rowText(rowOf(p, label))}`)
+    assert.equal(buttons[0].text, 'Open chat', `${label}: the button says Open chat`)
+  }
+  for (const label of ['main/home', 'qa/review']) noControl(rowOf(p, label), label)
+  assert.deepEqual(p.errors, [])
+})
+
+test('Orca shows the title: pressing Open chat on kq/home sends change open with kq/home', async () => {
+  const p = await mount(panel, { host: world(PRESS) })
+  await p.press(openButton(p, 'kq/home'))
+  assert.deepEqual(changes(p), [{ action: 'open', mailbox: 'kq/home' }])
+})
+
+test('pressing Open chat on a named chat sends change open with its bot and name', async () => {
+  const p = await mount(panel, { host: world(PRESS) })
+  await p.press(openButton(p, 'kq/review'))
+  assert.deepEqual(changes(p), [{ action: 'open', mailbox: 'kq/review' }])
+})
+
+test('after Open chat the panel shows the answer\'s text and the state it returns', async () => {
+  const answer = `Opened chat ${OWN_S}.`
+  let current: State = copy(PRESS)
+  const host = mockHost({
+    requests: {
+      state: () => copy(current),
+      change: () => {
+        current = {
+          ...current,
+          mailboxes: (current.mailboxes as any[]).map((m) => (m.name === 'review' && m.bot === 'kq' ? { ...m, title: 'Code review, renamed' } : m)),
+        }
+        return { status: 'opened', text: answer, state: copy(current) }
+      },
+    },
+  })
+  const p = await mount(panel, { host })
+  await p.press(openButton(p, 'kq/review'))
+  await p.settled()
+  const text = drawn(p)
+  assert.ok(text.includes(answer), `the answer is shown: ${text}`)
+  assert.ok(text.includes('Code review, renamed'), 'the state that the answer gives is shown')
+})
+
+test('after Open chat that opened nothing the panel shows why', async () => {
+  const answer = 'Nothing was opened: opening a chat from the panel is not switched on in Orca yet.'
+  const host = mockHost({ requests: { state: () => copy(PRESS), change: () => ({ status: 'not-opened', text: answer, state: copy(PRESS) }) } })
+  const p = await mount(panel, { host })
+  await p.press(openButton(p, 'kq/home'))
+  await p.settled()
+  assert.ok(drawn(p).includes(answer), 'the answer is shown')
+})
+
+test('Mailboxes: with press false on every row, no row has a press or any other control', async () => {
+  const off = { ...copy(PRESS), mailboxes: (PRESS.mailboxes as any[]).map((m) => ({ ...m, press: false })) }
+  const p = await mount(panel, { host: world(off) })
+  for (const label of LABELS) noControl(rowOf(p, label), label)
+  assert.equal(p.find({ type: 'Button', text: 'Open chat' }), null)
+})

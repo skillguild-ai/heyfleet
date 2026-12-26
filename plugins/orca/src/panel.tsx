@@ -4,7 +4,8 @@
 // what it shows comes from the plugin's worker (`state`), each time it is drawn,
 // when it becomes visible again, every half minute while it is seen, and after
 // each change (`change`), which does what the `friends` tool does. A mailbox row
-// has no press: Orca has no known means to open a chat yet. Nothing here takes,
+// held by a chat has an Open chat button only when the worker says `press`,
+// which it does once the press is switched on (2026-12-26). Nothing here takes,
 // gives or moves a name: the user tells the agent in the chat that is to hold it.
 
 import {
@@ -16,7 +17,7 @@ type Friend = { address: string | null; code: string; state: string; jobs?: stri
 type AddedYou = { address: string | null; account: string | null; received: number; code: string }
 type Mailbox = {
   bot: string; name: string; chat: string | null; title: string | null
-  since: number | null; sinceText: string | null; homeChat: boolean; fallback?: boolean
+  since: number | null; sinceText: string | null; homeChat: boolean; fallback?: boolean; press?: boolean
 }
 type State = {
   setup: boolean; problem?: string | null; error?: string
@@ -28,6 +29,7 @@ type Change =
   | { action: 'remove'; code: string }
   | { action: 'jobs'; address: string; start: 'ask' | 'at-once' }
   | { action: 'copy' }
+  | { action: 'open'; mailbox: string }
 
 const REFRESH_MS = 30_000
 const TIMEOUT_MS = 90_000
@@ -166,7 +168,8 @@ function AddedRow({ entry }: { entry: AddedYou }) {
 }
 
 // A mailbox row: its name, the chat that holds it (title first, then the id
-// and since when), and no control (no known means to open a chat yet).
+// and since when), and, when the worker says `press`, an Open chat button that
+// opens that chat in Orca; otherwise no control.
 function MailboxRow({ box }: { box: Mailbox }) {
   const tag = box.homeChat ? 'the Home Chat' : box.fallback ? 'the fallback name' : null
   const held = box.homeChat || box.chat
@@ -177,7 +180,12 @@ function MailboxRow({ box }: { box: Mailbox }) {
     <Box paddingX="sm" paddingY="xs" gap="none">
       <Box direction="row" justify="between" align="center" gap="sm">
         <Text weight="medium">{box.bot}/{box.name}</Text>
-        {tag ? <Badge>{tag}</Badge> : null}
+        {box.press === true ? (
+          <Box direction="row" align="center" gap="sm" shrink={false}>
+            {tag ? <Badge>{tag}</Badge> : null}
+            <Button size="sm" disabled={read(busy)} onPress={() => change({ action: 'open', mailbox: `${box.bot}/${box.name}` })}>Open chat</Button>
+          </Box>
+        ) : tag ? <Badge>{tag}</Badge> : null}
       </Box>
       {box.title ? <Text size="sm">{box.title}</Text> : null}
       {held ? null : <Text muted size="sm">no chat holds it now</Text>}
