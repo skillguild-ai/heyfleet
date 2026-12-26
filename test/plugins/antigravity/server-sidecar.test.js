@@ -124,8 +124,20 @@ test('tool server on, not set up: lists 5 tools, the 3 tools of the choice and t
     assert.equal(server.on, true);
     await client.initialize();
     assert.deepEqual((await client.request('tools/list')).result.tools.map((x) => x.name).sort(), ON_TOOLS);
-    for (const tool of TOOL_NAMES) {
-      const res = await client.call(tool, {});
+    // Every listed tool, the page-only ones of the choice and the panel too,
+    // answers the setup line. The MCP layer checks the required arguments
+    // first (core/mcp.js), so the tools that require some get valid ones; the
+    // five keep an empty input, as before.
+    const args = {
+      show_choice: { id: 'a'.repeat(32) },
+      choice_state: { id: 'a'.repeat(32) },
+      choice_press: { id: 'a'.repeat(32), choice: 'start' },
+      open_panel: {},
+      panel_state: {},
+      panel_change: { action: 'open', mailbox: 'kq/home' },
+    };
+    for (const tool of ON_TOOLS) {
+      const res = await client.call(tool, args[tool] ?? {});
       assert.equal(res.isError, true, `${tool}: isError true`);
       assert.equal(
         res.content.map((c) => c.text).join(''),

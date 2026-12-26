@@ -246,9 +246,13 @@ test('copilot server: with the switch omitted (on by default) and no openChat gi
     const pressed = await press(client, 'kq/home');
     // The spawn guard refuses the program, so the opener gives false.
     assert.equal(pressed.result.status, 'not-opened', pressed.result.text);
+    assert.match(pressed.result.text, NOT_OPENED);
+    // Every launch attempt since the server started, as the spawn guard of
+    // server-helpers.js records it: on a Mac exactly one, the opener's
+    // execFile of /usr/bin/open for this press, and nothing else.
     const tried = spawnAttempts.splice(0);
     if (process.platform === 'darwin') {
-      assert.ok(tried.some(([, program]) => program === '/usr/bin/open'), `the default opener tried /usr/bin/open: ${JSON.stringify(tried)}`);
+      assert.deepEqual(tried, [['execFile', '/usr/bin/open']], `the default opener tried /usr/bin/open once and nothing else: ${JSON.stringify(tried)}`);
     } else {
       assert.deepEqual(tried, [], 'off a Mac the default opener runs nothing');
     }
