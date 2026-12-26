@@ -5,7 +5,7 @@
 - `openspec/specs/` says what Heyfleet does now.
 - `docs/design.md` says how it works now.
 - `openspec/changes/archive/` holds what was done and tested.
-- A change of behaviour starts with one change folder in `openspec/changes/<name>/` for one issue. Its last pull request also updates `docs/design.md` and archives the change.
+- A change of behaviour starts with one change folder in `openspec/changes/<name>/`. A small change has one issue. A large one has one issue for each step of its task list, and each step is built and reviewed on its own. Its last pull request also updates `docs/design.md` and archives the change.
 - The maintainer says yes to a specification before its code is written: what a user can do, must do and must allow, what is kept, sent, spent or deleted, and what is promised. Work that follows it needs no further question.
 - The same holds when one of these points has to change, small or big, also in the middle of the work and after a review finding. Only that part waits. A review is not a yes.
 - Decide the rest yourself. Write a decision that somebody may ask about into the change's `design.md`, under Decisions, or into `docs/design.md` when there is no change folder: what, why, its drawbacks, what else was possible, the date, and who decided, `AI` or `maintainer`.
