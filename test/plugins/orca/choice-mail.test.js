@@ -1,0 +1,113 @@
+// The line of a waiting job in Orca mail when the choice is on (step 7 of the
+// change hand-over-jobs-with-trust-per-friend, after the review of 2026-12-25):
+// wakeDue and startWaker of plugins/orca/lib/waker.js take an optional `choice`
+// that overrides CHOICE_SWITCH.orca. With choice true the mail of a job that
+// waits names show_choice; left out or false, it asks in words, as today.
+// Written from the requirement and the interface, not from the code: spec
+// chat-views "Where each app shows the choice and the panel" (until the live
+// check of an app, its answers ask in words); message-delivery "Reading a
+// notice" (Orca mail carries the same text as inbox); design.md decisions 18
+// and 55.
+//
+// Jobs are stored through receiveBatch in a real Orca store (helpers
+// orcaStore), as in jobs-mail.test.js; deliver is a stand-in that records each
+// mail.
+
+process.env.TZ = 'UTC';
+
+import { test } from 'node:test';
+import assert from 'node:assert/strict';
+import path from 'node:path';
+import { wakeDue, startWaker } from '../../../plugins/orca/lib/waker.js';
+import { localTime } from '../../../core/sent.js';
+import { receiveBatch } from '../../../core/receive.js';
+import { scratch, waitFor } from '../../core/helpers/procs.js';
+import { A, B, T0, SECOND, MINUTE, ADDRESS, ACCOUNT_B, REPLY_TO, SUBSCRIPTION, certs, fakePubSub } from '../../core/helpers/messages.js';
+import { jobFrom } from '../../core/helpers/ends.js';
+import { LAST_MAIL, closeWaits, JOB_WAITS_TOLD, JOB_WAITS, JOB_WHEN_OVER } from '../../core/helpers/answers.js';
+import { JOB_CHOICE_TOLD, JOB_CHOICE } from '../../core/helpers/choice-page.js';
+import { KQ_ID, orcaStore, holdHome } from './helpers.js';
+
+const T = { timeout: 30_000 };
+const OWN = 'owner/mac-a/orca';
+const ARRIVED = T0 + MINUTE;
+const NOW = T0 + 5 * MINUTE;
+const FROM_B = `${ADDRESS.get(B)}/kq-b`;
+const BODY = 'run the tests and send me the result';
+const jobFirst = (id, created) =>
+  `[heyfleet notice — job ${id}, from ${FROM_B}, reply to ${REPLY_TO}, account ${ACCOUNT_B} (label only), sent ${localTime(created)}]`;
+
+function world(t) {
+  const s = scratch(t, 'orca-choice-');
+  const ctx = orcaStore(s, path.join(s.dir, 'home'));
+  holdHome(ctx.store, 'kq');
+  const bots = new Map([['kq', { name: 'kq', id: KQ_ID, path: path.join(s.dir, 'bots', 'kq') }]]);
+  const mails = [];
+  const w = { s, ctx, store: ctx.store, bots, mails };
+  w.deliver = async (call) => {
+    mails.push(call);
+    return { outcome: 'delivered', messageId: `orca-mail-${mails.length}` };
+  };
+  w.wake = (opts = {}) =>
+    wakeDue(ctx.store, { lease: ctx.lease, bots, deliver: w.deliver, now: NOW, log: () => {}, address: OWN, kick: () => {}, ...opts });
+  w.arrive = async (opts = {}) => {
+    const job = jobFrom({ created: ARRIVED - SECOND, body: BODY, ...opts });
+    const out = await receiveBatch({ lease: ctx.lease, pubsub: fakePubSub(), subscription: SUBSCRIPTION, identity: A, batch: [job.pulled], now: ARRIVED, certs });
+    assert.equal(out.results[0].result, 'stored', `set-up: stored (${out.results[0].reason})`);
+    return job.idHex;
+  };
+  return w;
+}
+
+test('wakeDue with choice true: the mail of a job that waits says to call show_choice and wait, and that Heyfleet tells the sender', T, async (t) => {
+  const w = world(t);
+  const id = await w.arrive();
+  await w.wake({ choice: true });
+  assert.equal(w.mails.length, 1);
+  assert.equal(w.mails[0].text, [jobFirst(id, ARRIVED - SECOND), JOB_CHOICE_TOLD, JOB_WHEN_OVER, LAST_MAIL, BODY, closeWaits(id)].join('\n'));
+});
+
+test('wakeDue with choice true, a reply-to that cannot be told: the show_choice line without the sentence that Heyfleet tells the sender', T, async (t) => {
+  const w = world(t);
+  const id = await w.arrive({ replyTo: 'owner/mac-z/codex/kq-b/home' });
+  await w.wake({ choice: true });
+  assert.equal(w.mails[0].text.split('\n')[1], JOB_CHOICE);
+  assert.equal(w.mails[0].text.split('\n').at(-1), closeWaits(id));
+});
+
+test('wakeDue with choice left out or false: the mail asks in words, as today', T, async (t) => {
+  for (const opts of [{}, { choice: false }]) {
+    const w = world(t);
+    const id = await w.arrive();
+    await w.wake(opts);
+    assert.equal(w.mails[0].text, [jobFirst(id, ARRIVED - SECOND), JOB_WAITS_TOLD, JOB_WHEN_OVER, LAST_MAIL, BODY, closeWaits(id)].join('\n'), JSON.stringify(opts));
+    assert.ok(!w.mails[0].text.includes('show_choice'), JSON.stringify(opts));
+  }
+});
+
+test('wakeDue with choice false, a reply-to that cannot be told: the line that asks in words without the sentence', T, async (t) => {
+  const w = world(t);
+  await w.arrive({ replyTo: 'owner/mac-z/codex/kq-b/home' });
+  await w.wake({ choice: false });
+  assert.equal(w.mails[0].text.split('\n')[1], JOB_WAITS);
+});
+
+for (const [what, extra, line] of [
+  ['choice true', { choice: true }, JOB_CHOICE_TOLD],
+  ['choice left out', {}, JOB_WAITS_TOLD],
+]) {
+  test(`startWaker hands ${what} on to each round`, T, async (t) => {
+    const w = world(t);
+    await w.arrive();
+    const errors = [];
+    const running = startWaker({
+      store: w.store, lease: w.ctx.lease, deliver: w.deliver, getBots: async () => w.bots, everyMs: 10, log: () => {},
+      onError: (e) => errors.push(e), address: OWN, kick: () => {}, ...extra,
+    });
+    t.after(() => running.stop());
+    await waitFor(() => w.mails.length === 1, { timeoutMs: 5000, what: 'the mail of the job' });
+    await running.stop();
+    assert.equal(w.mails[0].text.split('\n')[1], line);
+    assert.deepEqual(errors, []);
+  });
+}

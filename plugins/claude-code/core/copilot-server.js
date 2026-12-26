@@ -37,6 +37,8 @@ export async function startCopilotServer({
   // Test seam: called after each tool call, as core's onCall. No product
   // caller passes it; it lets a test act between a read and its return.
   onCall,
+  // Overrides the switch of the choice (core/views.js), for tests and test builds.
+  choice,
 } = {}) {
   let waker = null;
   let closing = false;
@@ -64,6 +66,7 @@ export async function startCopilotServer({
     onInboxRead: (store, chat) => clearWake(store, chat),
     onCall,
     onInputEnd: stopWaker,
+    choice,
   });
   // The waker runs with the mailroom's own lease on the mailroom's store, so
   // it writes and sends only while this process holds the lease. Not set up:

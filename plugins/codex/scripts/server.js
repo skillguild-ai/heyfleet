@@ -49,6 +49,8 @@ export async function startCodexToolServer({
   // Test seam: called after each tool call, as core's onCall. No product
   // caller passes it; it lets a test act between a read and its return.
   onCall,
+  // Overrides the switch of the choice (core/views.js), for tests and test builds.
+  choice,
 } = {}) {
   if (!toolServerOn({ env, parentExecutable })) {
     const served = serveMcp({ input, output, server: { name: 'heyfleet', version: packageVersion() }, tools: [] });
@@ -82,6 +84,7 @@ export async function startCodexToolServer({
     onInboxRead: (store, chat) => inboxRead(store, chat),
     onCall,
     onInputEnd: stopWaker,
+    choice,
   });
   // The waker runs with the mailroom's own lease on the mailroom's store: a
   // round records and queues only while this process holds the lease, checked

@@ -28,7 +28,8 @@ import { heyfleetDir, identityReader } from '../core/identity.js';
 import { openStore } from '../core/store.js';
 import { createTools } from '../core/tools.js';
 import { topicsReader } from '../core/pubsub.js';
-import { TOOL_DEFINITIONS, ERROR_STATUSES, NO_CALLER, STORE_FILE, notSetUpText, packageVersion, readSetup, chatsLog, chatsLogReader } from '../core/tool-server.js';
+import { ERROR_STATUSES, NO_CALLER, STORE_FILE, notSetUpText, packageVersion, readSetup, chatsLog, chatsLogReader, servedTools, servedResources, mcpAnswer } from '../core/tool-server.js';
+import { choiceOn } from '../core/views.js';
 import { serveMcp } from '../core/mcp.js';
 import { startProblem } from '../core/problems.js';
 import { HOME, readFallback } from '../core/chats.js';
@@ -58,7 +59,8 @@ const WHOAMI_IN_ORCA = {
 
 const refused = (text) => ({ status: 'refused', text: `refused: ${text}` });
 
-export async function startOrcaToolServer({ home = os.homedir(), env = process.env, orca, input, output, submitTimeoutMs = 10000 } = {}) {
+export async function startOrcaToolServer({ home = os.homedir(), env = process.env, orca, input, output, submitTimeoutMs = 10000, choice } = {}) {
+  const offersChoice = choiceOn(HARNESS, choice);
   const dir = heyfleetDir(HARNESS, { home });
   const ready = readSetup(dir);
   let store = null;
@@ -84,6 +86,7 @@ export async function startOrcaToolServer({ home = os.homedir(), env = process.e
       submitTimeoutMs,
       checkConfig: readTopics,
       home,
+      choice: offersChoice,
     });
   }
   const run = orca ?? orcaRunner({ bin: findOrca({ env, home }), env });
@@ -128,7 +131,7 @@ export async function startOrcaToolServer({ home = os.homedir(), env = process.e
     return { ...caller, key: undefined };
   }
 
-  const definitions = TOOL_DEFINITIONS.map((definition) => ({
+  const definitions = servedTools(HARNESS, offersChoice).map((definition) => ({
     ...definition,
     ...(definition.name === 'whoami' ? WHOAMI_IN_ORCA : {}),
     call: async (input) => {
@@ -138,7 +141,7 @@ export async function startOrcaToolServer({ home = os.homedir(), env = process.e
       // No lookup of the caller for a tool that takes none: it asks Orca and can write the Home Chat.
       if (NO_CALLER.has(definition.name)) {
         const result = await tools[definition.name](args);
-        return { text: result.text, isError: ERROR_STATUSES.has(result.status) };
+        return mcpAnswer(definition.name, result);
       }
       const caller = await callerOf();
       const result =
@@ -148,7 +151,13 @@ export async function startOrcaToolServer({ home = os.homedir(), env = process.e
       return { text: result.text, isError: error };
     },
   }));
-  const served = serveMcp({ input, output, server: { name: 'heyfleet', version: packageVersion() }, tools: definitions });
+  const served = serveMcp({
+    input,
+    output,
+    server: { name: 'heyfleet', version: packageVersion() },
+    tools: definitions,
+    resources: servedResources(HARNESS, offersChoice),
+  });
   const closed = served.closed.then(() => store?.close());
   return { closed };
 }

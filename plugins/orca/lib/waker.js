@@ -40,6 +40,7 @@ import { chatIdentity, currentFallback } from '../core/chats.js';
 import { LEASE_LOST, leaseLostError } from '../core/lease.js';
 import { queueWaitNotice, withSenderJobs, wrapNotice } from '../core/tools.js';
 import { isHomeKey, syncHomes } from './bots.js';
+import { choiceOn } from '../core/views.js';
 
 export const CHANNEL = 'orca-mail';
 
@@ -56,7 +57,7 @@ function heldChats(db) {
 // sender's setting now: that start goes into the record once Orca took the
 // mail (2026-12-25). Whether Heyfleet can tell the sender that a job waits is
 // tried here and rolled back, so that the mail says only what holds.
-function claimNext(db, chat, { at, fallback, address }) {
+function claimNext(db, chat, { at, fallback, address, choice }) {
   const identity = chatIdentity(db, chat);
   if (!identity) return null;
   const due = listUnread(db, { chat, fallback: currentFallback(fallback), now: at });
@@ -67,7 +68,9 @@ function claimNext(db, chat, { at, fallback, address }) {
     if (Number(reserve.run(notice.messageId, chat).changes) > 0) {
       if (!notice.job) return { bot: identity.bot, chatName: identity.name, notice: withSenderJobs(db, notice) };
       const first = firstStart(db, notice.from);
-      const mail = { ...notice, firstRead: true, ...first, readAt: at };
+      // Where Orca's switch for the choice is on, the mail names show_choice
+      // (core/views.js); `choice` overrides the switch, as in the tool servers.
+      const mail = { ...notice, firstRead: true, ...first, readAt: at, choice };
       if (first.start === null) mail.senderTold = canTellSender(db, { address, notice, held: identity, now: at });
       return { bot: identity.bot, chatName: identity.name, notice: mail };
     }
@@ -110,7 +113,8 @@ function roundLease(lease, generation) {
 // Every write runs in the round's commit, so after a takeover this round
 // writes nothing more and stops. generation is the round's own; startWaker
 // gives the one its round started under.
-export async function wakeDue(store, { lease, generation = lease.generation, bots, deliver, chatGone, fallback, address, kick, now, clock = Date.now, log = defaultLog, signal } = {}) {
+export async function wakeDue(store, { lease, generation = lease.generation, bots, deliver, chatGone, fallback, address, kick, now, clock = Date.now, log = defaultLog, signal, choice } = {}) {
+  const offersChoice = choiceOn('orca', choice);
   const round = roundLease(lease, generation);
   const done = [];
   if (signal?.aborted) return done;
@@ -126,7 +130,7 @@ export async function wakeDue(store, { lease, generation = lease.generation, bot
       if (signal?.aborted) return done;
       let picked;
       try {
-        picked = round.commit((db) => claimNext(db, chat, { at: now ?? clock(), fallback, address }));
+        picked = round.commit((db) => claimNext(db, chat, { at: now ?? clock(), fallback, address, choice: offersChoice }));
       } catch (error) {
         if (lost(error)) return done;
         throw error;
@@ -203,7 +207,7 @@ export async function wakeDue(store, { lease, generation = lease.generation, bot
   return done;
 }
 
-export function startWaker({ store, lease, deliver, chatGone, getBots, everyMs = 1000, fallback, gone, address, kick, log = defaultLog, onError } = {}) {
+export function startWaker({ store, lease, deliver, chatGone, getBots, everyMs = 1000, fallback, gone, address, kick, log = defaultLog, onError, choice } = {}) {
   let stopped = false;
   let running = false;
   let current = Promise.resolve();
@@ -216,7 +220,7 @@ export function startWaker({ store, lease, deliver, chatGone, getBots, everyMs =
       const own = roundLease(lease, generation);
       if (bots && !signal.aborted && own.held()) {
         own.commit((db) => syncHomes(db, bots, { gone }));
-        await wakeDue(store, { lease, generation, bots, deliver, chatGone, fallback, address, kick, log, signal });
+        await wakeDue(store, { lease, generation, bots, deliver, chatGone, fallback, address, kick, log, signal, choice });
       }
     } catch (error) {
       if (!lost(error)) {
