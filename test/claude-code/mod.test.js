@@ -174,10 +174,20 @@ test('hooks/hooks.json: names the mod as "modules": ["./mod.js"], beside the cla
   assert.deepEqual(json.hooks, MAIN_HOOKS);
 });
 
-test('register: uses tool.call and ui.render for AbovePrompt, Pane, ToolGroup and ToolUse, and nothing else', async () => {
+// ui.close: the pane's timer stops when the pane closes (2026-12-25, the pane
+// that re-reads while open); one handler, with no filter or a filter on the
+// pane's id only.
+test('register: uses tool.call, ui.render for AbovePrompt, Pane, ToolGroup and ToolUse, and one ui.close, and nothing else', async () => {
   const en = await engine();
   const events = new Set(en.handlers.map((h) => h.event));
-  assert.deepEqual([...events].sort(), ['tool.call', 'ui.render']);
+  assert.deepEqual([...events].sort(), ['tool.call', 'ui.close', 'ui.render']);
+  const closes = en.handlers.filter((x) => x.event === 'ui.close');
+  assert.equal(closes.length, 1, 'one ui.close handler');
+  const m = closes[0].matcher;
+  if (m !== null) {
+    assert.deepEqual(Object.keys(m), ['id'], `ui.close: a filter on the id only: ${JSON.stringify(m)}`);
+    assert.deepEqual([m.id].flat(), [PANE], `ui.close: the filter names the pane ${PANE}`);
+  }
   const components = new Set();
   for (const h of en.handlers.filter((x) => x.event === 'ui.render')) {
     const want = h.matcher?.component;

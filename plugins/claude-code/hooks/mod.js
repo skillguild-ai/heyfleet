@@ -40,6 +40,10 @@ export const LOOK_RETRY_MS = 1000;
 // A drawing waits this long at most for a lookup; a redraw is asked for when
 // it ends.
 const LOOK_WAIT_MS = 1500;
+// While the pane is open and shown, it reads the panel again this often, so
+// that a name that moved to another chat shows its new holder, and its link,
+// without a press of Refresh.
+export const PANE_REREAD_MS = 5000;
 
 // The tools that the agent calls, by their exact names; the page-only tools do
 // not count, and neither does a tool of another server.
@@ -62,13 +66,22 @@ function localTime(ms) {
   return `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())} ${pad(d.getHours())}:${pad(d.getMinutes())}`;
 }
 
-// At most `ms` of waiting for `promise`; it goes on afterwards.
-function within(promise, ms) {
-  let timer;
+// At most `ms` of waiting for `promise`; it goes on afterwards. The wait is a
+// timer of Claude Code's clock (`$.clock.after`), since a module's own
+// environment is not promised to have one; setTimeout only where there is no
+// such clock.
+function within($, promise, ms) {
+  let cancel = () => {};
   return Promise.race([
-    Promise.resolve(promise).finally(() => clearTimeout(timer)),
+    Promise.resolve(promise).finally(() => cancel()),
     new Promise((resolve) => {
-      timer = setTimeout(resolve, ms);
+      if (typeof $?.clock?.after === 'function') {
+        const timer = $.clock.after(ms, resolve);
+        cancel = () => timer?.cancel?.();
+      } else {
+        const timer = setTimeout(resolve, ms);
+        cancel = () => clearTimeout(timer);
+      }
     }),
   ]);
 }
@@ -214,7 +227,7 @@ export function register(on) {
   }
   const lookWithin = async ($, s) => {
     try {
-      await within(look($, s), LOOK_WAIT_MS);
+      await within($, look($, s), LOOK_WAIT_MS);
     } catch {
       // not on
     }
@@ -277,6 +290,7 @@ export function register(on) {
           onPress: async () => {
             await refreshPanel($);
             await $.ui.open({ id: PANE_ID, title: 'Heyfleet', focus: true, closeOnEscape: true });
+            startPaneTimer($);
             redraw($);
           },
         }),
@@ -286,12 +300,58 @@ export function register(on) {
 
   // ------------------------------------------------------------ the pane
 
+  // While the pane is open, one timer of Claude Code's clock reads the panel
+  // again every PANE_REREAD_MS, when the pane is the one shown; it stops when
+  // the pane closes. A read in flight is shared and a change runs first
+  // (refreshPanel), and a read is drawn only through the redraw it asks for,
+  // so the timer starts no loop.
+  const paneTimer = { timer: null };
+  function stopPaneTimer() {
+    const { timer } = paneTimer;
+    paneTimer.timer = null;
+    try {
+      timer?.cancel?.();
+    } catch {
+      // stopped already
+    }
+  }
+  async function paneTick($) {
+    let panes;
+    try {
+      panes = await $.ui.panes();
+    } catch {
+      return;
+    }
+    const pane = Array.isArray(panes) ? panes.find((p) => p?.id === PANE_ID) : undefined;
+    if (!pane) {
+      stopPaneTimer();
+      return;
+    }
+    if (pane.isShown !== true) return;
+    await refreshPanel($);
+  }
+  function startPaneTimer($) {
+    if (paneTimer.timer || !isOn() || typeof $?.clock?.every !== 'function') return;
+    try {
+      paneTimer.timer = $.clock.every(PANE_REREAD_MS, () => {
+        void paneTick($).catch(() => {});
+      });
+    } catch {
+      paneTimer.timer = null;
+    }
+  }
+  on('ui.close', async ($, e, next) => {
+    if (e?.id === PANE_ID) stopPaneTimer();
+    return next(e);
+  });
+
   on('ui.render', { component: 'Pane' }, async ($, e, next) => {
     if (e?.requestId !== PANE_ID) return next(e);
     const s = await current($);
     await lookWithin($, s);
     if (!isOn()) return next(e);
-    if (!panel.busy && Date.now() - panel.readAt >= FRESH_MS) await within(refreshPanel($), LOOK_WAIT_MS);
+    startPaneTimer($);
+    if (!panel.busy && Date.now() - panel.readAt >= FRESH_MS) await within($, refreshPanel($), LOOK_WAIT_MS);
     return drawPanel($, e);
   });
 
@@ -435,8 +495,10 @@ export function register(on) {
       const where = m.chat !== null && m.chat !== undefined ? `chat ${m.chat} since ${localTime(m.since)}` : 'held by no chat';
       const line = `${name} — ${where}${m.fallback ? ' — the fallback name' : ''}`;
       // A held row with a press is a link to its chat, which the app opens
-      // itself when the user clicks it; the plugin starts no program. The
-      // press is off until the live checks (decision 70).
+      // itself when the user clicks it; the plugin starts no program. The row
+      // and its link come from the same read of the panel, so the press opens
+      // the chat that the row shows. The press is off until the live checks
+      // of step 11 (decision 70).
       children.push(
         m.press === true && typeof m.link === 'string' && m.link !== ''
           ? Text({ children: [Link({ href: m.link, label: line })] })
@@ -497,7 +559,7 @@ export function register(on) {
     if (!isOn()) return next(e);
     const job = jobOf(id);
     if (needsRead(job)) void readJob($, job);
-    if (job.inflight) await within(job.inflight, LOOK_WAIT_MS);
+    if (job.inflight) await within($, job.inflight, LOOK_WAIT_MS);
     // The agent's call stays in view; the choice stands below it.
     const row = await next(e);
     const { Box } = $.ui.resolve(e);

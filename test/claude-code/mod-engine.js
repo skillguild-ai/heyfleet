@@ -17,6 +17,18 @@
 //
 // Each engine loads its own copy of the module (a fresh import), as an app
 // that was started again would.
+//
+// The clock and the panes (2026-12-25, the pane that re-reads while open):
+// `$.clock.every(ms, fn)` records a timer { ms, fn, cancelled } and answers
+// { cancel }; it never runs by itself: a test fires the live timers with
+// `s.tick()` (or `en.tick(s)`) and counts them with `s.liveTimers()`.
+// `$.clock.after` and `$.clock.sleep` take real time. `$.ui.panes()` lists the
+// panes the test holds open ({ id, title, isShown, isFocused, isPlaced });
+// `$.ui.open({ id })` adds one as shown, and so does a drawing of `Pane` with
+// that requestId when it is not listed yet (a pane that is drawn is open).
+// `s.showPane(id, bool)` and `s.dropPane(id)` change the list behind the
+// mod's back; `en.close(s, id)` dispatches `ui.close` with { id, origin },
+// and the pane goes from the list only when the mod passes the event on.
 
 import { pathToFileURL } from 'node:url';
 import path from 'node:path';
@@ -141,20 +153,27 @@ export async function engine({ mod, answer = async () => { throw new Error('no t
   };
   await m.register(on);
 
+  // A matcher object matches when each of its keys matches the event's (an
+  // array: one of them), e.g. { component } for ui.render or { id } for ui.close.
   const matches = (matcher, e) => {
-    if (!matcher || matcher.component === undefined) return true;
-    const want = matcher.component;
-    return Array.isArray(want) ? want.includes(e.component) : want === e.component;
+    if (!matcher || typeof matcher !== 'object') return true;
+    for (const [key, want] of Object.entries(matcher)) {
+      if (want === undefined) continue;
+      if (Array.isArray(want) ? !want.includes(e?.[key]) : want !== e?.[key]) return false;
+    }
+    return true;
   };
 
   const nexts = []; // what each final next got
 
-  // Runs the handlers of `event` that match `e` as a chain; the last next is ours.
-  async function dispatch($, event, e) {
+  // Runs the handlers of `event` that match `e` as a chain; the last next is
+  // ours (and calls `onPassed(e)` when given, as the app's own handling).
+  async function dispatch($, event, e, onPassed) {
     const chain = handlers.filter((h) => h.event === event && matches(h.matcher, e));
     const run = async (i, current) => {
       if (i >= chain.length) {
         nexts.push({ event, e: current });
+        if (onPassed) onPassed(current);
         return { $passed: true, e: current };
       }
       return chain[i].handler($, current, (e2) => run(i + 1, e2 === undefined ? current : e2));
@@ -173,7 +192,14 @@ export async function engine({ mod, answer = async () => { throw new Error('no t
       invalidated: 0,
       copies: [],
       messageAsks: [],
+      timers: [], // every $.clock.every: { ms, fn, cancelled }
+      panes: [], // the open panes: { id, title, isShown, isFocused, isPlaced }
     };
+    const addPane = (id, title = '') => {
+      if (id === undefined || s.panes.some((p) => p.id === id)) return;
+      s.panes.push({ id, title, isShown: true, isFocused: true, isPlaced: true });
+    };
+    s.addPane = addPane;
     s.$ = {
       env: { get: (name) => (Object.hasOwn(s.env, name) ? s.env[name] : undefined) },
       session: {
@@ -195,10 +221,24 @@ export async function engine({ mod, answer = async () => { throw new Error('no t
           }
         },
       },
+      clock: {
+        every: (ms, fn) => {
+          const timer = { ms, fn, cancelled: false };
+          s.timers.push(timer);
+          return { cancel: () => { timer.cancelled = true; } };
+        },
+        after: (ms, fn) => {
+          const handle = setTimeout(fn, ms);
+          return { cancel: () => clearTimeout(handle) };
+        },
+        sleep: (ms) => sleep(ms),
+      },
       ui: {
         open: (options) => {
           s.opened.push(options);
+          addPane(options?.id, options?.title ?? '');
         },
+        panes: () => s.panes.map((p) => ({ ...p })),
         invalidate: () => {
           s.invalidated += 1;
         },
@@ -210,12 +250,36 @@ export async function engine({ mod, answer = async () => { throw new Error('no t
       },
     };
     s.callsOf = (tool) => s.calls.filter((c) => c.tool === tool);
+    s.liveTimers = () => s.timers.filter((t) => !t.cancelled);
+    // Fires each live timer once, as the clock would at its time; answers when
+    // what the timers returned has settled (a held call is not waited for).
+    s.tick = () => {
+      const outs = [];
+      for (const t of s.liveTimers()) {
+        try {
+          const out = t.fn();
+          if (out && typeof out.then === 'function') outs.push(out.catch(() => {}));
+        } catch {
+          // a timer that throws is the mod's own fault; the test sees its effect
+        }
+      }
+      return outs;
+    };
+    s.showPane = (id, shown) => {
+      const p = s.panes.find((x) => x.id === id);
+      if (p) Object.assign(p, { isShown: shown, isFocused: shown && p.isFocused });
+    };
+    s.dropPane = (id) => {
+      s.panes = s.panes.filter((p) => p.id !== id);
+    };
     return s;
   }
 
   // One drawing of `component` in session s.
-  const render = (s, component, props = {}, { requestId } = {}) =>
-    dispatch(s.$, 'ui.render', { component, props, surface: 'desktop', ...(requestId === undefined ? {} : { requestId }) });
+  const render = (s, component, props = {}, { requestId } = {}) => {
+    if (component === 'Pane' && requestId !== undefined) s.addPane(requestId);
+    return dispatch(s.$, 'ui.render', { component, props, surface: 'desktop', ...(requestId === undefined ? {} : { requestId }) });
+  };
 
   // Draws, lets the mod's lookups end, and draws again until two drawings in a
   // row are the same and no call is in flight (at most `ms`).
@@ -253,7 +317,19 @@ export async function engine({ mod, answer = async () => { throw new Error('no t
   const toolCall = (s, tool, args = {}, toolUseId = 'toolu_call_1') =>
     dispatch(s.$, 'tool.call', { tool, tool_use_id: toolUseId, ...args });
 
-  return { mod: m, handlers, registered, nexts, session, render, settled, idle, toolCall, dispatch };
+  // The user closes pane `id`: ui.close goes to the mod, and the pane goes from
+  // the list only when the event is passed on. Answers what the chain gave and
+  // the e it was given.
+  async function close(s, id, origin = 'user') {
+    const e = { id, origin };
+    const out = await dispatch(s.$, 'ui.close', e, (passed) => s.dropPane(passed.id));
+    return { e, out };
+  }
+
+  // Fires the live timers of session s (see s.tick).
+  const tick = (s) => s.tick();
+
+  return { mod: m, handlers, registered, nexts, session, render, settled, idle, toolCall, dispatch, close, tick };
 }
 
 // An MCP tool result as the tool server gives it.

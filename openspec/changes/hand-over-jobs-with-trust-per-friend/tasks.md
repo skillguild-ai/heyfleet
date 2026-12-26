@@ -90,7 +90,7 @@ Reuses: the mod of the views test (rows and buttons in the record, the button ab
 
 - [x] 9.1 Tests: "Where each app shows the choice and the panel" for Claude Code, "The panel button of Claude Code only in chats that use Heyfleet", "The panel of an app" for the mailbox rows and the press in the pane
 - [x] 9.2 The choice and the panel drawn by the mod; the button only in a chat that holds a name or called a Heyfleet tool
-- [ ] 9.3 The mailbox rows in the pane, and the press on a held row with the candidate means of decision 44 (`claude://code/continue?session=<local id>`, the local id from `claude-code/chat/<session_id>`), behind a switch that stays off until step 11.3 has seen it open the right chat
+- [x] 9.3 The mailbox rows in the pane, and the press on a held row with the candidate means of decision 44 (`claude://code/continue?session=<local id>`, the local id from `claude-code/chat/<session_id>`), behind a switch that stays off until step 11.3 has seen it open the right chat
 
 ## 10. Orca: the panel in the right sidebar
 
