@@ -68,8 +68,11 @@ const PANEL_TOOLS = ['open_panel', 'panel_state', 'panel_change'];
 const MOD_APPS = ['claude-code'];
 const MOD_PANEL_TOOLS = ['panel_state', 'panel_change'];
 // The apps whose choice switch is on by default after the first round of live
-// checks (Codex, Copilot, Orca) and the second (Antigravity), both 2026-12-26.
-const CHOICE_ON_DEFAULT = ['codex', 'copilot', 'orca', 'antigravity'];
+// checks (Codex, Copilot, Orca), the second (Antigravity) and a later round in
+// Claude Code's desktop app (its mod drew the choice), all 2026-12-26. Claude
+// Code's mod draws the choice, so its server serves no choice page.
+const CHOICE_ON_DEFAULT = ['codex', 'copilot', 'orca', 'antigravity', 'claude-code'];
+const choicePageByDefault = (harness) => CHOICE_ON_DEFAULT.includes(harness) && !MOD_APPS.includes(harness);
 const CHOICE_TOOLS = ['show_choice', 'choice_state', 'choice_press'];
 const CHOICE_URI = 'ui://heyfleet/choice.html';
 const FIVE = TOOL_DEFINITIONS.map((d) => d.name);
@@ -328,12 +331,13 @@ for (const harness of NO_PANEL) {
   // (core/mcp.js since the choice of a job as a page, 2026-12-25). After the
   // first round of live checks (2026-12-26), Orca serves the choice page by
   // default (no panel page), and serves no page when choice is false; Claude
-  // Code serves no page by default.
-  test(`${harness}: serves no panel page${CHOICE_ON_DEFAULT.includes(harness) ? ' (choice page by default; resources/list unknown with choice false)' : '; resources/list is an unknown method'}`, T, async (t) => {
+  // Code serves no page by default, also with its choice on since its live
+  // check (2026-12-26), as its mod draws the choice.
+  test(`${harness}: serves no panel page${choicePageByDefault(harness) ? ' (choice page by default; resources/list unknown with choice false)' : '; resources/list is an unknown method'}`, T, async (t) => {
     const h = connectHome(t);
     await h.install(harness);
     const { client } = await serve(t, harness, h.home, { pubsub: h.mail.client(`${harness}-server`), tokens: h.tokens });
-    if (CHOICE_ON_DEFAULT.includes(harness)) {
+    if (choicePageByDefault(harness)) {
       const listed = await client.request('resources/list');
       assert.equal(listed.error, undefined, JSON.stringify(listed));
       assert.deepEqual(listed.result.resources.map(({ uri, mimeType }) => ({ uri, mimeType })), [{ uri: CHOICE_URI, mimeType: MIME }]);

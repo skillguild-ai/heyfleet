@@ -67,9 +67,10 @@ const TOKENS = {
     throw new Error('the tool server gets no access token from the test');
   },
 };
-// The tools of Claude Code: the five, and the panel's two page-only tools for
-// the plugin's mod (step 9, 2026-12-25).
-const NAMES = ['friends', 'inbox', 'log', 'panel_change', 'panel_state', 'send', 'whoami'];
+// The tools of Claude Code: the five, the three tools of the choice (on in
+// Claude Code since its live check saw the mod draw it, 2026-12-26), and the
+// panel's two page-only tools for the plugin's mod (step 9, 2026-12-25).
+const NAMES = ['choice_press', 'choice_state', 'friends', 'inbox', 'log', 'panel_change', 'panel_state', 'send', 'show_choice', 'whoami'];
 
 function within(promise, ms, what) {
   let timer;

@@ -23,10 +23,12 @@ export const PAGE_MIME = 'text/html;profile=mcp-app';
 // (decisions 18 and 70). Switched on for Codex, GitHub Copilot and Orca after
 // the first round of live checks saw the choice drawn and pressed there
 // (2026-12-26), and for Antigravity after the second round saw it drawn,
-// inside a folded tool step, and its Start press start the job (2026-12-26).
-// Claude Code stays off: its mod drew nothing in either round.
+// inside a folded tool step, and its Start press start the job (2026-12-26),
+// and for Claude Code after the fourth round saw its mod draw the choice under
+// each show_choice call and its Start and Do not presses start and refuse the
+// jobs (2026-12-26).
 export const CHOICE_SWITCH = Object.freeze({
-  'claude-code': false,
+  'claude-code': true,
   codex: true,
   copilot: true,
   orca: true,
