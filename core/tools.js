@@ -933,7 +933,7 @@ export function createTools({
           now,
           refused: (reason) => ({ status: 'refused', text: reason }),
           words: (text) => ({ text: cleanText(text) }),
-          // No chat waits to send its notice again (design decision 63).
+          // No chat waits to send its notice again (design decision 66).
           untilExpires: true,
         });
         if (ended.answer?.status !== 'ended') return { pressed: false, choice: { ...before.choice, said: `Not recorded: ${ended.answer?.text ?? 'it could not be ended'}.` } };

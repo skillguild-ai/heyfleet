@@ -96,8 +96,8 @@ Reuses: the mod of the views test (rows and buttons in the record, the button ab
 
 Reuses: the Orca component panel of the views test.
 
-- [ ] 10.1 Tests: "The panel of an app" for Orca, with Orca's offline check, and its mailboxes: the `home` of each Orca bot as its real Home Chat from `orca bot chats --bot <id> --all`, never `orca-home:<bot>`, and each named chat, with Orca's titles; the fallback and the names a message waits for
-- [ ] 10.2 The component panel in Orca's right sidebar, for Orca's identity, with its mailboxes and Orca's titles; no press yet, because Orca has no candidate means (decision 44)
+- [x] 10.1 Tests: "The panel of an app" for Orca, with Orca's offline check, and its mailboxes: the `home` of each Orca bot as its real Home Chat from `orca bot chats --bot <id> --all`, never `orca-home:<bot>`, and each named chat, with Orca's titles; the fallback and the names a message waits for
+- [x] 10.2 The component panel in Orca's right sidebar, for Orca's identity, with its mailboxes and Orca's titles; no press yet, because Orca has no candidate means (decision 44)
 
 ## 11. Live checks in the five apps
 
