@@ -31,8 +31,8 @@ import { redeemTicket, readFallback } from './chats.js';
 import { startMailroom } from './mailroom.js';
 import { topicsReader, readConfigFile, CONFIG_CHANGED, CONFIG_CHANGE_KEY, CONFIG_UNREADABLE } from './pubsub.js';
 import { serveMcp } from './mcp.js';
-import { PANEL_HARNESSES, PANEL_TOOL_DEFINITIONS, PANEL_RESOURCE, PANEL_HTML, PANEL_PRESS_ON } from './panel.js';
-import { CHOICE_TOOLS, CHOICE_TOOL_NAMES, choiceOn, choiceResources } from './views.js';
+import { PANEL_HARNESSES, PANEL_RESOURCE, PANEL_HTML, PANEL_PRESS_ON, PANEL_LINKS, panelToolsFor } from './panel.js';
+import { CHOICE_TOOL_NAMES, choiceOn, choiceToolsFor, choicePagesFor } from './views.js';
 
 export { STORE_FILE };
 const CHATS_LOG = 'chats.log';
@@ -189,24 +189,26 @@ export function notSetUpText(harness) {
 // never to a chat (2026-12-25).
 export const NO_CALLER = new Set(['log', ...CHOICE_TOOL_NAMES, 'open_panel', 'panel_state', 'panel_change']);
 
-// The panel is offered where the app draws it as a page of the plugin (spec
-// chat-views "Where each app shows the choice and the panel").
-const offersPanel = (harness) => PANEL_HARNESSES.includes(harness);
+// The panel's page is served where the app draws it as a page of the plugin
+// (spec chat-views "Where each app shows the choice and the panel"); in Claude
+// Code the plugin's mod draws the panel and the choice with the page-only
+// tools, and no page is served (core/panel.js, core/views.js).
+const offersPanelPage = (harness) => PANEL_HARNESSES.includes(harness);
 
 // The tools and pages that the plugin of `harness` serves: the choice only
 // where its switch is on (core/views.js); `choice` overrides the switch.
 export function servedTools(harness, choice) {
   return [
     ...TOOL_DEFINITIONS,
-    ...(choiceOn(harness, choice) ? CHOICE_TOOLS : []),
-    ...(offersPanel(harness) ? PANEL_TOOL_DEFINITIONS : []),
+    ...(choiceOn(harness, choice) ? choiceToolsFor(harness) : []),
+    ...panelToolsFor(harness),
   ];
 }
 
 export function servedResources(harness, choice) {
   return [
-    ...(choiceOn(harness, choice) ? choiceResources() : []),
-    ...(offersPanel(harness) ? [{ ...PANEL_RESOURCE, text: PANEL_HTML }] : []),
+    ...(choiceOn(harness, choice) ? choicePagesFor(harness) : []),
+    ...(offersPanelPage(harness) ? [{ ...PANEL_RESOURCE, text: PANEL_HTML }] : []),
   ];
 }
 
@@ -297,6 +299,9 @@ export async function startToolServer({
   // live checks, and the app's means to open a chat (core/panel.js).
   panelPress = PANEL_PRESS_ON[harness] ?? false,
   openChat = null,
+  // Where the press is a link that the app opens itself (Claude Code): the
+  // link of a held row, (store, chat id) => link or null (core/panel.js).
+  chatLink = PANEL_LINKS[harness] ?? null,
 } = {}) {
   const dir = heyfleetDir(harness, { home });
   const offersChoice = choiceOn(harness, choice);
@@ -380,6 +385,7 @@ export async function startToolServer({
       choice: offersChoice,
       panelPress,
       openChat,
+      chatLink,
     });
   }
 

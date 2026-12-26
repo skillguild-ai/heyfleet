@@ -2,8 +2,11 @@
 // this test plays the app that draws the page. The tool servers of Codex and
 // GitHub Copilot (core/tool-server.js), of Antigravity
 // (plugins/antigravity/scripts/server.js) and the press of Codex
-// (plugins/codex/scripts/server.js with a stand-in opener); Claude Code and
-// Orca list no panel tools. core/panel.js holds the page and the definitions.
+// (plugins/codex/scripts/server.js with a stand-in opener); Claude Code lists
+// panel_state and panel_change for the plugin's mod, with no open_panel and no
+// page (step 9, 2026-12-25; its own tests are in
+// claude-code-views-servers.test.js), and Orca lists no panel tools.
+// core/panel.js holds the page and the definitions.
 // Written from the requirement and the public interface, not from the code
 // (2026-12-25): spec chat-views "The panel of an app" (what the panel shows
 // and changes; every change does exactly what `friends` does and is recorded
@@ -57,6 +60,10 @@ const ALL = ['claude-code', 'codex', 'copilot', 'orca', 'antigravity'];
 const PANEL_APPS = ['codex', 'copilot', 'antigravity'];
 const NO_PANEL = ['claude-code', 'orca'];
 const PANEL_TOOLS = ['open_panel', 'panel_state', 'panel_change'];
+// The apps whose panel the plugin's mod draws: the page-only tools, no
+// open_panel and no page (step 9, 2026-12-25).
+const MOD_APPS = ['claude-code'];
+const MOD_PANEL_TOOLS = ['panel_state', 'panel_change'];
 const FIVE = TOOL_DEFINITIONS.map((d) => d.name);
 const URI = 'ui://heyfleet/panel.html';
 const MIME = 'text/html;profile=mcp-app';
@@ -198,8 +205,10 @@ test('panel_change: action add, remove, jobs or open, with code, address, start 
 // ============================================================ which servers list them, before setup
 
 for (const harness of ALL) {
-  const panel = PANEL_APPS.includes(harness);
-  test(`${harness}: ${panel ? 'lists open_panel, panel_state and panel_change after the five tools, with their _meta and annotations' : 'lists no panel tool'}`, T, async (t) => {
+  const mod = MOD_APPS.includes(harness);
+  const panel = PANEL_APPS.includes(harness) || mod;
+  const listed = mod ? MOD_PANEL_TOOLS : PANEL_TOOLS;
+  test(`${harness}: ${panel ? `lists ${listed.join(', ')} after the five tools, with their _meta and annotations` : 'lists no panel tool'}`, T, async (t) => {
     const { PANEL_TOOL_DEFINITIONS } = panel ? await loadPanel() : { PANEL_TOOL_DEFINITIONS: [] };
     const s = scratch(t, `panel-bare-${harness}-`);
     const home = path.join(s.dir, 'home');
@@ -213,8 +222,8 @@ for (const harness of ALL) {
       return;
     }
     assert.deepEqual(names.slice(0, FIVE.length), FIVE, 'the five tools first');
-    assert.deepEqual(names.slice(FIVE.length), PANEL_TOOLS, 'then the panel tools');
-    for (const def of PANEL_TOOL_DEFINITIONS) {
+    assert.deepEqual(names.slice(FIVE.length), listed, 'then the panel tools');
+    for (const def of PANEL_TOOL_DEFINITIONS.filter((d) => listed.includes(d.name))) {
       const listed = tools.find((x) => x.name === def.name);
       assert.deepEqual(listed._meta, def._meta, `${def.name}: _meta passed on`);
       assert.deepEqual(listed.annotations, def.annotations, `${def.name}: annotations passed on`);
