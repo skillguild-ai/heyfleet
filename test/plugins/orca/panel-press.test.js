@@ -135,13 +135,15 @@ async function world(t, { ps, kqChats, helperChats, open, kqBotJson, extraChats 
 // ------------------------------------------------------------ the switch
 
 // After the second round of live checks (2026-12-26), the press is on in Orca
-// (it opened the chat of another bot, and back) and in GitHub Copilot (the
-// link opened the chat that holds the name), as in Codex; Claude Code stays
-// off, and Antigravity has no press.
-test('core/panel.js: the press is on in Orca, in GitHub Copilot and in Codex, off in Claude Code, and Antigravity has none', async () => {
+// (it opened the chat of another bot, and back), as in Codex; Claude Code
+// stays off, and Antigravity has no press. GitHub Copilot is off again
+// (2026-12-26): it draws no panel, as a Copilot chat that the app brought back
+// after its idle unload got no Heyfleet tool server while page tools were
+// offered.
+test('core/panel.js: the press is on in Orca and in Codex, off in Claude Code and GitHub Copilot, and Antigravity has none', async () => {
   const { PANEL_PRESS_ON } = await loadCorePanel();
   assert.equal(PANEL_PRESS_ON.orca, true, 'Orca: on after the second round of live checks (2026-12-26)');
-  assert.equal(PANEL_PRESS_ON.copilot, true, 'GitHub Copilot: on after the second round of live checks (2026-12-26)');
+  assert.equal(PANEL_PRESS_ON.copilot, false, 'GitHub Copilot: off, as it draws no panel (2026-12-26)');
   assert.equal(PANEL_PRESS_ON.codex, true, 'Codex: stays on');
   assert.equal(PANEL_PRESS_ON['claude-code'], false, 'Claude Code: stays off');
   assert.notEqual(PANEL_PRESS_ON.antigravity, true, 'Antigravity: no press');

@@ -192,6 +192,8 @@ test('codex: the page loads, asks for the state, shows the choice; Start, Do not
   assert.equal(await s.readHtml(), html, 'the page text is the same after every press');
 });
 
+// GitHub Copilot offers no choice by default since 2026-12-26; it stays here
+// with the explicit choice true of standIn, as a test of the mechanism.
 for (const harness of ['orca', 'antigravity', 'copilot']) {
   test(`${harness}: the page loads, asks for the state, shows the choice, and Start records the press`, T, async (t) => {
     const s = await standIn(t, harness, ['run the checks']);

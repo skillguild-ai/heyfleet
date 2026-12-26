@@ -133,11 +133,13 @@ const byPair = (a, b) => `${a.bot}/${a.name}`.localeCompare(`${b.bot}/${b.name}`
 // ============================================================ core/panel.js
 
 // After the first round of live checks (2026-12-26), the press is on in Codex
-// and stays off in Claude Code.
-test('core/panel.js: PANEL_MOD_HARNESSES is Claude Code; PANEL_HARNESSES stays Codex, Copilot and Antigravity; the press is off in Claude Code and on in Codex', async () => {
+// and stays off in Claude Code. GitHub Copilot draws no panel since
+// 2026-12-26 (a Copilot chat that the app brought back after its idle unload
+// got no Heyfleet tool server while page tools were offered).
+test('core/panel.js: PANEL_MOD_HARNESSES is Claude Code; PANEL_HARNESSES is Codex and Antigravity; the press is off in Claude Code and on in Codex', async () => {
   const panel = await loadPanel();
   assert.deepEqual([...panel.PANEL_MOD_HARNESSES], ['claude-code']);
-  assert.deepEqual([...panel.PANEL_HARNESSES].sort(), ['antigravity', 'codex', 'copilot']);
+  assert.deepEqual([...panel.PANEL_HARNESSES].sort(), ['antigravity', 'codex']);
   assert.equal(panel.PANEL_PRESS_ON['claude-code'], false, 'off until the live checks');
   assert.equal(panel.PANEL_PRESS_ON.codex, true, 'on after the first round of live checks (2026-12-26)');
 });

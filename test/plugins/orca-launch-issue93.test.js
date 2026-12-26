@@ -32,9 +32,11 @@ const T = { timeout: 30_000 };
 const NOW = T0 + 5 * MINUTE;
 const CLAUDE_TOOL_NAMES = ['friends', 'inbox', 'log', 'send', 'whoami'];
 const PANEL_TOOL_NAMES = ['friends', 'inbox', 'log', 'open_panel', 'panel_change', 'panel_state', 'send', 'whoami'];
-// After the first round of live checks (2026-12-26), Codex and GitHub Copilot
-// also list the three choice tools by default, and Antigravity after the
-// second round (2026-12-26).
+// After the first round of live checks (2026-12-26), Codex also lists the
+// three choice tools by default, and Antigravity after the second round
+// (2026-12-26). GitHub Copilot lists only the five tools (2026-12-26): a
+// Copilot chat that the app brought back after its idle unload got no
+// Heyfleet tool server while page tools were offered.
 const PANEL_AND_CHOICE_TOOL_NAMES = [...PANEL_TOOL_NAMES, 'choice_press', 'choice_state', 'show_choice'].sort();
 const QUIET = { takeoverMs: 600_000, renewMs: 60_000, acquireEveryMs: 60_000, pollMs: 50, retryMs: 1000, minEmptyGapMs: 10 };
 const posixOnly = { skip: process.platform === 'win32', timeout: 30_000 };
@@ -934,7 +936,7 @@ test('Copilot entry points stay ON under computer-use env: permissionRequestFor 
     assert.equal(srv.on, true, 'startCopilotToolServer on is true');
     await client.initialize();
     const tools = (await client.request('tools/list')).result.tools.map((x) => x.name).sort();
-    assert.deepEqual(tools, PANEL_AND_CHOICE_TOOL_NAMES, 'all 11 Copilot tools listed');
+    assert.deepEqual(tools, CLAUDE_TOOL_NAMES, 'the five Copilot tools listed, no page tool');
   } finally {
     client.end();
     await codexHelpers.within(srv.closed, 10_000, 'copilot server closed');
