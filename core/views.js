@@ -19,8 +19,8 @@
 export const CHOICE_URI = 'ui://heyfleet/choice.html';
 export const PAGE_MIME = 'text/html;profile=mcp-app';
 
-// The switch of each plugin. Claude Code draws its choice with a mod (decision
-// 18), built in a later step.
+// The switch of each plugin. Claude Code draws its choice with the plugin's mod
+// (decisions 18 and 70).
 export const CHOICE_SWITCH = Object.freeze({
   'claude-code': false,
   codex: false,
@@ -77,6 +77,25 @@ export const CHOICE_TOOLS = Object.freeze([
 ]);
 
 export const CHOICE_TOOL_NAMES = new Set(CHOICE_TOOLS.map(({ name }) => name));
+
+// The apps whose choice the plugin's own mod draws, in the row of the agent's
+// call of show_choice: there show_choice names no page and none is served, so
+// that the app draws no page whose presses it refuses (Claude Code, decision 70).
+export const CHOICE_MOD_HARNESSES = ['claude-code'];
+const drawnByMod = (harness) => CHOICE_MOD_HARNESSES.includes(harness);
+
+// The tools of the choice that the plugin of `harness` lists once it is on.
+export function choiceToolsFor(harness) {
+  if (!drawnByMod(harness)) return CHOICE_TOOLS;
+  return CHOICE_TOOLS.map((tool) => {
+    if (tool.name !== 'show_choice') return tool;
+    const { ui, ...meta } = tool._meta;
+    return { ...tool, _meta: meta };
+  });
+}
+
+// The page of the choice, where the app draws it.
+export const choicePagesFor = (harness) => (drawnByMod(harness) ? [] : choiceResources());
 
 // The page. One inline script speaks MCP Apps (postMessage JSON-RPC 2.0) by
 // hand, with no library. It reads only what the host and the two tools give it,

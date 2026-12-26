@@ -49,6 +49,10 @@ const PANEL = ['codex', 'copilot', 'antigravity'];
 const FIVE = ['friends', 'inbox', 'log', 'send', 'whoami'];
 const PANEL_TOOLS = ['open_panel', 'panel_change', 'panel_state'];
 const PANEL_URI_TEXT = 'ui://heyfleet/panel.html';
+// The apps whose choice and panel the plugin's mod draws (step 9,
+// 2026-12-25): the panel's page-only tools, and no page, also for the choice.
+const MOD = ['claude-code'];
+const MOD_PANEL_TOOLS = ['panel_change', 'panel_state'];
 
 // ============================================================ the switch is off
 
@@ -57,7 +61,7 @@ test('CHOICE_SWITCH is off for all five plugins', () => {
 });
 
 for (const harness of HARNESSES) {
-  test(`${harness}: with the switch off, tools/list has none of the three tools and no choice page is served${PANEL.includes(harness) ? ' (the panel and its page are)' : ', initialize names no resources, and resources/list is an unknown method'}`, T, async (t) => {
+  test(`${harness}: with the switch off, tools/list has none of the three tools and no choice page is served${PANEL.includes(harness) ? ' (the panel and its page are)' : `${MOD.includes(harness) ? ' (the two page-only tools of the panel are)' : ''}, initialize names no resources, and resources/list is an unknown method`}`, T, async (t) => {
     const h = await jobHome(t, harness, OTHER[harness]);
     for (const choice of [undefined, false]) {
       const client = await serve(t, harness, h.home, { pubsub: h.mail.client(`${harness}-off-${choice}`), tokens: h.tokens, choice });
@@ -75,7 +79,8 @@ for (const harness of HARNESSES) {
         assert.equal(read.error?.code, -32002, `${harness} (choice ${choice}): the choice page is an unknown resource`);
         continue;
       }
-      assert.deepEqual([...names].sort(), FIVE, `${harness} (choice ${choice}): the five tools of today`);
+      const expected = MOD.includes(harness) ? [...FIVE, ...MOD_PANEL_TOOLS].sort() : FIVE;
+      assert.deepEqual([...names].sort(), expected, `${harness} (choice ${choice}): the five tools of today${MOD.includes(harness) ? ' and the panel\'s page-only two' : ''}`);
       assert.equal(client.init.result.capabilities.resources, undefined, `${harness} (choice ${choice}): no resources`);
       for (const method of ['resources/list', 'resources/read']) {
         const reply = await client.request(method, method === 'resources/read' ? { uri: CHOICE_URI_TEXT } : {});
@@ -97,11 +102,12 @@ test('codex: not set up, with the switch off, nothing of the choice is listed ei
 
 // ============================================================ the switch is on
 
-function assertChoiceTools(tools, where) {
+function assertChoiceTools(tools, where, { page = true } = {}) {
   const byName = Object.fromEntries(tools.map((tool) => [tool.name, tool]));
   for (const name of CHOICE_TOOL_NAMES) assert.ok(byName[name], `${where}: ${name} is listed`);
-  assert.equal(byName.show_choice._meta?.ui?.resourceUri, CHOICE_URI_TEXT, `${where}: show_choice is drawn with the page`);
-  const shown = byName.show_choice._meta.ui.visibility;
+  if (page) assert.equal(byName.show_choice._meta?.ui?.resourceUri, CHOICE_URI_TEXT, `${where}: show_choice is drawn with the page`);
+  else assert.equal(byName.show_choice._meta?.ui, undefined, `${where}: show_choice is drawn by the mod, with no page and no resourceUri`);
+  const shown = byName.show_choice._meta?.ui?.visibility;
   assert.ok(shown === undefined || shown.includes('model'), `${where}: the agent sees show_choice`);
   assert.deepEqual(byName.choice_state._meta?.ui?.visibility, ['app'], `${where}: choice_state is for the page alone`);
   assert.deepEqual(byName.choice_press._meta?.ui?.visibility, ['app'], `${where}: choice_press is for the page alone`);
@@ -123,26 +129,36 @@ async function readPage(client, where) {
 
 for (const harness of HARNESSES) {
   const other = OTHER[harness];
-  test(`${harness}: with choice true, the three tools are listed with their _meta, the page is served, the same before and after a press, and Start records the press and wakes the chat that got the job`, T, async (t) => {
+  const page = !MOD.includes(harness);
+  test(`${harness}: with choice true, the three tools are listed with their _meta, ${page ? 'the page is served, the same before and after a press' : 'no page is served (the mod draws the choice)'}, and Start records the press and wakes the chat that got the job`, T, async (t) => {
     const h = await jobHome(t, harness, other);
     const { ids: [id], there, chat } = await waitingJobs(h, harness, other, ['please run the tests']);
     const ports = listening();
     const client = await serve(t, harness, h.home, { pubsub: h.mail.client(`${harness}-on`), tokens: h.tokens, choice: true });
 
-    assert.equal(typeof client.init.result.capabilities.resources, 'object', `${harness}: initialize names resources`);
-    assertChoiceTools((await client.request('tools/list')).result.tools, harness);
-    const list = await client.request('resources/list', {});
-    assert.equal(list.error, undefined, JSON.stringify(list.error));
-    assert.deepEqual(
-      list.result.resources.map(({ uri, mimeType }) => ({ uri, mimeType })),
-      [
-        { uri: CHOICE_URI_TEXT, mimeType: PAGE_MIME_TEXT },
-        ...(PANEL.includes(harness) ? [{ uri: PANEL_URI_TEXT, mimeType: PAGE_MIME_TEXT }] : []),
-      ],
-    );
-    const before = await readPage(client, harness);
-    assert.equal(before, CHOICE_PAGE, `${harness}: the page is CHOICE_PAGE`);
-    assert.equal(await readPage(client, harness), before, `${harness}: the same on a second read`);
+    assertChoiceTools((await client.request('tools/list')).result.tools, harness, { page });
+    let before;
+    if (page) {
+      assert.equal(typeof client.init.result.capabilities.resources, 'object', `${harness}: initialize names resources`);
+      const list = await client.request('resources/list', {});
+      assert.equal(list.error, undefined, JSON.stringify(list.error));
+      assert.deepEqual(
+        list.result.resources.map(({ uri, mimeType }) => ({ uri, mimeType })),
+        [
+          { uri: CHOICE_URI_TEXT, mimeType: PAGE_MIME_TEXT },
+          ...(PANEL.includes(harness) ? [{ uri: PANEL_URI_TEXT, mimeType: PAGE_MIME_TEXT }] : []),
+        ],
+      );
+      before = await readPage(client, harness);
+      assert.equal(before, CHOICE_PAGE, `${harness}: the page is CHOICE_PAGE`);
+      assert.equal(await readPage(client, harness), before, `${harness}: the same on a second read`);
+    } else {
+      assert.equal(client.init.result.capabilities.resources, undefined, `${harness}: initialize names no resources`);
+      for (const method of ['resources/list', 'resources/read']) {
+        const reply = await client.request(method, method === 'resources/read' ? { uri: CHOICE_URI_TEXT } : {});
+        assert.equal(reply.error?.code, -32601, `${harness}: ${method} is an unknown method`);
+      }
+    }
     assert.equal(CHOICE_URI, CHOICE_URI_TEXT);
     assert.equal(PAGE_MIME, PAGE_MIME_TEXT);
 
@@ -179,7 +195,7 @@ for (const harness of HARNESSES) {
     assert.deepEqual([again.structuredContent.state, again.structuredContent.start], ['started', 'press'], `${harness}: a later press changes nothing`);
     assert.equal(jobRow(h, harness, id).ended, null);
 
-    assert.equal(await readPage(client, harness), before, `${harness}: the same page text after the press`);
+    if (page) assert.equal(await readPage(client, harness), before, `${harness}: the same page text after the press`);
     assert.deepEqual(requestsToClient(client), [], `${harness}: no request to the client (no elicitation, no card)`);
     assert.equal(listening(), ports, `${harness}: no port is opened`);
   });

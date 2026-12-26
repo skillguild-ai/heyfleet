@@ -419,6 +419,9 @@ export function createTools({
   // says so and the plugin gives the app's means to open a chat (2026-12-25).
   panelPress = false,
   openChat = null,
+  // Where the press is a link that the app opens itself (Claude Code,
+  // decision 70): (store, chat id) => the link of that chat, or null.
+  chatLink = null,
 } = {}) {
   const harness = address?.split('/')[2];
   const isCodex = harness === 'codex';
@@ -1252,6 +1255,21 @@ export function createTools({
   // time it is drawn; panel_change does what `friends` does, or presses a
   // mailbox row. Nothing here takes, gives or moves a name.
   const pressOn = () => panelPress === true && typeof openChat === 'function';
+  // A held row whose press is a link: the link of the chat that holds it now,
+  // only while the switch is on; a chat with no link has no press.
+  const linkOf = (row) => {
+    if (panelPress !== true || typeof chatLink !== 'function' || row.chat === null) return null;
+    try {
+      const link = chatLink(store, row.chat);
+      return typeof link === 'string' && link !== '' ? link : null;
+    } catch {
+      return null;
+    }
+  };
+  const rowOf = (row, press) => {
+    const link = linkOf(row);
+    return link !== null ? { ...row, press: true, link } : { ...row, press: press && row.chat !== null };
+  };
 
   function openPanel() {
     return { status: 'ok', text: 'The Heyfleet panel of this app is shown to your user in this chat. It changes nothing by itself.' };
@@ -1289,9 +1307,9 @@ export function createTools({
         ...(state === 'friend' ? { jobs: j } : {}),
       })),
       addedYou: others.map(({ address: a, account: acc, received, code: c }) => ({ address: a, account: acc, received, code: c })),
-      mailboxes: rows.map((row) => ({ ...row, press: press && row.chat !== null })),
+      mailboxes: rows.map((row) => rowOf(row, press)),
       atOnceLine: AT_ONCE_LINE,
-      pressOn: press,
+      pressOn: press || (panelPress === true && typeof chatLink === 'function'),
     };
   }
 
@@ -1307,6 +1325,7 @@ export function createTools({
     const none = (why) => ({ status: 'not-opened', text: `Nothing was opened: ${why}.` });
     const [bot, name, ...rest] = typeof mailbox === 'string' ? mailbox.split('/') : [];
     if (rest.length > 0 || !isName(bot) || !isName(name)) return none('give the mailbox as name/chat name');
+    if (typeof chatLink === 'function') return none('in this app the row of a held mailbox is a link that the app opens itself');
     if (typeof openChat !== 'function') return none('this app has no means to open a chat from the panel yet');
     if (panelPress !== true) return none('opening a chat from the panel is not switched on in this app yet');
     const chat = store.db.prepare('SELECT chat_id FROM chats WHERE bot = ? AND name = ?').get(bot, name)?.chat_id ?? null;

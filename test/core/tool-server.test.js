@@ -67,7 +67,9 @@ const TOKENS = {
     throw new Error('the tool server gets no access token from the test');
   },
 };
-const NAMES = ['friends', 'inbox', 'log', 'send', 'whoami'];
+// The tools of Claude Code: the five, and the panel's two page-only tools for
+// the plugin's mod (step 9, 2026-12-25).
+const NAMES = ['friends', 'inbox', 'log', 'panel_change', 'panel_state', 'send', 'whoami'];
 
 function within(promise, ms, what) {
   let timer;

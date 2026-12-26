@@ -10,19 +10,58 @@
 // asked each time it is drawn, shown again or refreshed, and after each change;
 // a change goes through panel_change, which does what `friends` does. The
 // panel takes, gives and moves no name.
+//
+// Claude Code draws the same panel with the plugin's mod, in a pane at the
+// right (decisions 18 and 70): its tool server lists panel_state and
+// panel_change for the mod, and neither open_panel nor the page.
+
+import { readClaudeChat } from './chats.js';
 
 export const PANEL_URI = 'ui://heyfleet/panel.html';
 export const PANEL_MIME = 'text/html;profile=mcp-app';
 
-// The apps whose plugin offers open_panel: Claude Code draws its panel with a
-// mod and Orca in its right sidebar, each in a step of its own.
+// The apps whose plugin offers open_panel and the page. Orca draws its panel
+// in its right sidebar.
 export const PANEL_HARNESSES = ['codex', 'copilot', 'antigravity'];
 
-// The switch of the press on a held mailbox row, per app. Codex has a
-// candidate means (codex://threads/<chat id>); it stays off until the live
+// The apps whose panel the plugin's own mod draws: their tool server lists
+// the two tools that only a page or a mod calls, panel_state and
+// panel_change, for the mod (2026-12-25).
+export const PANEL_MOD_HARNESSES = ['claude-code'];
+
+// The switch of the press on a held mailbox row, per app. Codex and Claude
+// Code have a candidate means (codex://threads/<chat id>, and
+// claude://code/continue?session=<local id>); each stays off until the live
 // checks have seen it open the right chat (decision 44). Copilot and
 // Antigravity have no means yet.
-export const PANEL_PRESS_ON = { codex: false };
+export const PANEL_PRESS_ON = { codex: false, 'claude-code': false };
+
+// Claude Code's press is a link that the app opens itself when the user clicks
+// it in the mod's pane, so the plugin starts no program (decision 70). The
+// local id is the one that the plugin records for a chat with a name; one
+// that is not local_ with letters, digits and dashes gives no link.
+const LOCAL_ID = /^local_[A-Za-z0-9-]+$/;
+export const CLAUDE_CHAT_LINK = (local) => `claude://code/continue?session=${local}`;
+
+export function claudeChatLink(store, chat) {
+  try {
+    const local = readClaudeChat(store, chat)?.local;
+    return typeof local === 'string' && LOCAL_ID.test(local) ? CLAUDE_CHAT_LINK(local) : null;
+  } catch {
+    return null;
+  }
+}
+
+// The link of a held row, per app whose press is a link: (store, chat id) =>
+// the link, or null.
+export const PANEL_LINKS = { 'claude-code': claudeChatLink };
+
+// The panel tools that the plugin of `harness` lists.
+export function panelToolsFor(harness) {
+  if (PANEL_HARNESSES.includes(harness)) return PANEL_TOOL_DEFINITIONS;
+  if (PANEL_MOD_HARNESSES.includes(harness)) return PANEL_TOOL_DEFINITIONS.filter(({ name }) => name !== 'open_panel');
+  return [];
+}
 
 const appOnly = { ui: { visibility: ['app'] } };
 
