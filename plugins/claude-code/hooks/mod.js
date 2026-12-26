@@ -45,9 +45,25 @@ const LOOK_WAIT_MS = 1500;
 // without a press of Refresh.
 export const PANE_REREAD_MS = 5000;
 
-// The tools that the agent calls, by their exact names; the page-only tools do
-// not count, and neither does a tool of another server.
-const AGENT_TOOLS = new Set(['whoami', 'send', 'inbox', 'friends', 'log', 'show_choice', 'open_panel']);
+// The tools that the agent calls, by their full names; the page-only tools do
+// not count, and neither does a tool of another server. These are the only
+// calls that the mod's tool.call hook hears: Claude Code gives a mod the
+// model's copy of the answer to its own $.mcp.call (no structuredContent) when
+// one of the mod's own tool.call hooks hears that call, and a hook with no
+// matcher, or with a RegExp, hears every call. The mod then never saw the
+// state of panel_state or choice_state and never switched on (Claude Code
+// 2.1.358, 2026-12-26). Exact names leave the page-only tools unheard; they
+// are written out so that `claude plugin validate` reads the matcher too.
+const AGENT_TOOL_NAMES = [
+  'mcp__plugin_heyfleet_heyfleet__whoami',
+  'mcp__plugin_heyfleet_heyfleet__send',
+  'mcp__plugin_heyfleet_heyfleet__inbox',
+  'mcp__plugin_heyfleet_heyfleet__friends',
+  'mcp__plugin_heyfleet_heyfleet__log',
+  'mcp__plugin_heyfleet_heyfleet__show_choice',
+  'mcp__plugin_heyfleet_heyfleet__open_panel',
+];
+const AGENT_TOOLS = new Set(AGENT_TOOL_NAMES.map((name) => name.slice(TOOL_PREFIX.length)));
 const toolOf = (name) => (typeof name === 'string' && name.startsWith(TOOL_PREFIX) ? name.slice(TOOL_PREFIX.length) : null);
 const agentTool = (name) => AGENT_TOOLS.has(toolOf(name));
 const showChoice = (name) => toolOf(name) === 'show_choice';
@@ -670,7 +686,7 @@ function choiceRows($, e, job) {
 // ------------------------------------------------------------ the hooks
 
 export function register(on) {
-  on('tool.call', onToolCall);
+  on('tool.call', { tool: AGENT_TOOL_NAMES }, onToolCall);
   on('ui.render', { component: 'AbovePrompt' }, drawButton);
   on('ui.close', onClose);
   on('ui.render', { component: 'Pane' }, drawPane);
