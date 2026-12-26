@@ -268,7 +268,7 @@ for (const harness of PANEL_APPS) {
     };
     const first = await read();
     assert.equal(first, PANEL_HTML);
-    const set = await change(client, { action: 'jobs', address: h.me(other).address, start: 'at-once' });
+    const set = await change(client, { action: 'jobs', address: h.me(other).address, start: 'at-once', code: h.me(other).code });
     assert.equal(set.result.status, 'ok', set.result.text);
     assert.equal(await read(), first, 'the same page after a change');
 
@@ -282,12 +282,16 @@ for (const harness of PANEL_APPS) {
 }
 
 for (const harness of NO_PANEL) {
-  test(`${harness}: resources/list gives no resource`, T, async (t) => {
+  // A server that serves no page answers resources/list as an unknown method
+  // (core/mcp.js since the choice of a job as a page, 2026-12-25); Claude Code
+  // and Orca serve none while the switches of the choice are off.
+  test(`${harness}: serves no page; resources/list is an unknown method`, T, async (t) => {
     const h = connectHome(t);
     await h.install(harness);
     const { client } = await serve(t, harness, h.home, { pubsub: h.mail.client(`${harness}-server`), tokens: h.tokens });
     const listed = await client.request('resources/list');
-    assert.deepEqual(listed.result, { resources: [] });
+    assert.equal(listed.result, undefined, JSON.stringify(listed));
+    assert.equal(listed.error?.code, -32601, JSON.stringify(listed));
   });
 }
 
@@ -394,7 +398,7 @@ for (const harness of PANEL_APPS) {
     const chatsSame = (what) => assert.deepEqual(h.dump(harness).chats, chatsBefore, `${what}: the chats table is unchanged`);
 
     // jobs at-once: in the panel for f1, by the agent for f2.
-    const panelJobs = await change(client, { action: 'jobs', address: h.me(f1).address, start: 'at-once' });
+    const panelJobs = await change(client, { action: 'jobs', address: h.me(f1).address, start: 'at-once', code: h.me(f1).code });
     assert.deepEqual(panelJobs.after, await state(client), 'the state after the change, as panel_state then gives it');
     assert.deepEqual(panelJobs.after.friends, (await w.listNow()).friends, 'the friends of that state, as friends list then gives them');
     const agentJobs = await call(client, 'friends', { action: 'jobs', address: h.me(f2).address, start: 'at-once' });
@@ -409,7 +413,7 @@ for (const harness of PANEL_APPS) {
     chatsSame('jobs at-once');
 
     // jobs ask: back again, in the panel for f1, by the agent for f2.
-    const panelAsk = await change(client, { action: 'jobs', address: h.me(f1).address, start: 'ask' });
+    const panelAsk = await change(client, { action: 'jobs', address: h.me(f1).address, start: 'ask', code: h.me(f1).code });
     const agentAsk = await call(client, 'friends', { action: 'jobs', address: h.me(f2).address, start: 'ask' });
     assert.equal(plain(h, f1, panelAsk.result.text), plain(h, f2, textOf(agentAsk)));
     assert.deepEqual(jobsAudit(h, harness, f1), jobsAudit(h, harness, f2));
@@ -459,8 +463,15 @@ for (const harness of PANEL_APPS) {
     const noCodeAgent = await call(client, 'friends', { action: 'remove' });
     assert.equal(noCodePanel.result.text, textOf(noCodeAgent));
     assert.equal(noCodePanel.r.isError === true, noCodeAgent.isError === true);
-    const nobody = await change(client, { action: 'jobs', address: 'owner/nowhere/codex', start: 'at-once' });
-    assert.equal(nobody.result.text, textOf(await call(client, 'friends', { action: 'jobs', address: 'owner/nowhere/codex', start: 'at-once' })));
+    // A switch whose row no longer stands for a friend there changes nothing,
+    // and says so in its own words (review of 2026-12-25): the panel sends the
+    // code of the row, which the agent does not.
+    const nobody = await change(client, { action: 'jobs', address: 'owner/nowhere/codex', start: 'at-once', code: h.me(f1).code });
+    assert.equal(nobody.result.status, 'refused');
+    assert.ok(nobody.result.text.startsWith('nothing was changed'), nobody.result.text);
+    assert.equal(nobody.r.isError, true);
+    const agentNobody = await call(client, 'friends', { action: 'jobs', address: 'owner/nowhere/codex', start: 'at-once' });
+    assert.equal(textOf(agentNobody), 'no friend at owner/nowhere/codex; nothing was changed');
     assert.deepEqual(tablesOf(h, harness), before, 'refusals change nothing');
 
     // No action takes, gives or moves a name.

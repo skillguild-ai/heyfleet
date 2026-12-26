@@ -182,7 +182,9 @@ export async function startOrcaToolServer({ home = os.homedir(), env = process.e
       // A chat_ticket or any other field never names the chat here.
       const { chat_ticket: _ignored, ...args } = input && typeof input === 'object' ? input : {};
       // No lookup of the caller for a tool that takes none: it asks Orca and can write the Home Chat.
-      if (NO_CALLER.has(definition.name)) {
+      // friends mailboxes lists what the app holds, as Orca's sidebar does:
+      // no caller is looked up, so nothing is written (2026-12-25).
+      if (NO_CALLER.has(definition.name) || (definition.name === 'friends' && args.action === 'mailboxes')) {
         const result = await tools[definition.name](args);
         return mcpAnswer(definition.name, result);
       }

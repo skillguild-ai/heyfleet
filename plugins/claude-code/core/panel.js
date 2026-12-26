@@ -61,14 +61,14 @@ export const PANEL_TOOL_DEFINITIONS = [
       type: 'object',
       properties: {
         action: { type: 'string', enum: ['add', 'remove', 'jobs', 'open'], description: 'what the user did' },
-        code: { type: 'string', description: 'for add and remove: the whole friend code' },
+        code: { type: 'string', description: 'for add and remove: the whole friend code; for jobs: the friend code of the row shown' },
         address: { type: 'string', description: 'for jobs: the friend, person/machine/app' },
         start: { type: 'string', enum: ['ask', 'at-once'], description: 'for jobs: ask or at-once' },
         mailbox: { type: 'string', description: 'for open: the mailbox, name/chat name' },
       },
       required: ['action'],
     },
-    annotations: { readOnlyHint: false, destructiveHint: false },
+    annotations: { readOnlyHint: false },
     _meta: appOnly,
   },
 ];
@@ -125,26 +125,30 @@ const say=t=>{$('status').textContent=t;size();};
 const time=ms=>{const d=new Date(ms),p=x=>String(x).padStart(2,'0');return d.getFullYear()+'-'+p(d.getMonth()+1)+'-'+p(d.getDate())+' '+p(d.getHours())+':'+p(d.getMinutes());};
 const textOf=r=>(r&&r.content||[]).map(c=>c.text||'').join('');
 async function call(name,args){const r=await ask('tools/call',{name,arguments:args||{}});return r||{};}
-let state=null;
-function button(label,onclick){const b=el('button',label);b.type='button';b.onclick=onclick;return b;}
+// One change at a time: while it runs, every button is off, a refresh
+// waits for it, and an answer that a newer request replaced is not drawn
+// (2026-12-25).
+let busy=false,latest=0,refreshWanted=false,made=[];
+function button(label,onclick){const b=el('button',label);b.type='button';b.disabled=busy;b.onclick=()=>{if(!busy)onclick();};made.push(b);return b;}
+function setBusy(v){busy=v;for(const b of made)b.disabled=v;$('copy').disabled=v;$('refresh').disabled=v;}
+function clearLists(){made=[];$('friends').replaceChildren();$('added').replaceChildren();$('mailboxes').replaceChildren();size();}
 function draw(s){
- state=s;
+ made=[];
  $('who').textContent='Heyfleet in '+(LABELS[s.app]||s.app);
- $('connected').textContent=s.connected?'Connected':'Not connected'+(s.problem?': '+s.problem:'');
- $('address').textContent=s.address;
- $('code').value=s.code;
+ $('connected').textContent=(s.connected?'Connected':'Not connected'+(s.problem?': '+s.problem:''))+(s.codeProblem?' Friend code not available: '+s.codeProblem:'');
+ $('address').textContent=s.address||'';
+ $('code').value=s.code||'';
  $('friends').replaceChildren(...(s.friends.length?s.friends.map(f=>{
   const li=el('li');
-  li.append(el('div',(f.address||'(no card yet)')+(f.account?' — account '+f.account:'')+(f.state!=='friend'?' — '+f.state:'')));
+  li.append(el('div',(f.address||'(no card yet)')+(f.account?' — account '+f.account:'')+(f.state!=='friend'?' — '+f.state:'')),el('div',f.code,'mono dim'));
   if(f.state==='friend'){
    const row=el('div');
    row.append(el('span','Jobs: '),
-    button((f.jobs==='ask'?'● ':'○ ')+'ask me each time',()=>change({action:'jobs',address:f.address,start:'ask'})),
-    button((f.jobs==='at-once'?'● ':'○ ')+'start at once',()=>change({action:'jobs',address:f.address,start:'at-once'})));
+    button((f.jobs==='ask'?'● ':'○ ')+'ask me each time',()=>change({action:'jobs',address:f.address,start:'ask',code:f.code})),
+    button((f.jobs==='at-once'?'● ':'○ ')+'start at once',()=>change({action:'jobs',address:f.address,start:'at-once',code:f.code})));
    li.append(row,el('div',s.atOnceLine,'dim'));
   }
-  const rm=button('Remove',()=>{if(rm.dataset.sure){change({action:'remove',code:f.code});}else{rm.dataset.sure='1';rm.textContent='Remove '+(f.address||'this friend')+'? Press again';}});
-  li.append(rm);
+  li.append(button('Remove',()=>change({action:'remove',code:f.code})));
   return li;}):[el('li','No friends yet','dim')]));
  $('added').replaceChildren(...(s.addedYou.length?s.addedYou.map(a=>{
   const li=el('li');
@@ -158,23 +162,33 @@ function draw(s){
   if(m.press){li.append(button(text,()=>change({action:'open',mailbox:name})));}
   else li.append(el('span',text));
   return li;}));
+ setBusy(busy);
  size();
 }
 async function refresh(){
- try{const r=await call('panel_state');
-  if(r.structuredContent){draw(r.structuredContent);say('');}else say(textOf(r)||'No answer');}
- catch(x){say('No link to the app: '+x.message);}
+ if(busy){refreshWanted=true;return;}
+ const mine=++latest;
+ try{const r=await call('panel_state');if(mine!==latest)return;
+  if(r.structuredContent){draw(r.structuredContent);say('');}else{clearLists();say(textOf(r)||'No answer');}}
+ catch(x){if(mine===latest)say('No link to the app: '+x.message);}
 }
 async function change(args){
- say('Working');
- try{const r=await call('panel_change',args);const s=r.structuredContent;
-  if(s&&s.state)draw(s.state);say((s&&s.result&&s.result.text)||textOf(r));}
+ if(busy)return;
+ const mine=++latest;
+ setBusy(true);say('Working');
+ try{const r=await call('panel_change',args);const s=r.structuredContent||{};
+  const text=(s.result&&s.result.text)||textOf(r);
+  if(mine===latest){if(s.state)draw(s.state);else clearLists();}
+  say(text+(s.stateError?' The panel could not be refreshed: '+s.stateError:''));}
  catch(x){say('Not done: '+x.message);}
+ finally{setBusy(false);if(refreshWanted){refreshWanted=false;refresh();}}
 }
-$('add').onsubmit=e=>{e.preventDefault();const code=$('add-code').value.trim();if(code){$('add-code').value='';change({action:'add',code});}};
-$('copy').onclick=async()=>{const c=$('code');c.select();
- try{await navigator.clipboard.writeText(c.value);say('Copied');}catch{try{document.execCommand('copy');say('Copied');}catch{say('Selected: copy it with the keys of your computer');}}};
-$('refresh').onclick=refresh;
+$('add').onsubmit=e=>{e.preventDefault();if(busy)return;const code=$('add-code').value.trim();if(code){$('add-code').value='';change({action:'add',code});}};
+$('copy').onclick=async()=>{if(busy)return;const c=$('code');c.select();let ok=false;
+ try{if(navigator.clipboard&&navigator.clipboard.writeText){await navigator.clipboard.writeText(c.value);ok=true;}}catch{ok=false;}
+ if(!ok){try{ok=document.execCommand('copy')===true;}catch{ok=false;}}
+ say(ok?'Copied':'Selected: copy it with the keys of your computer');};
+$('refresh').onclick=()=>{if(!busy)refresh();};
 document.addEventListener('visibilitychange',()=>{if(document.visibilityState==='visible')refresh();});
 addEventListener('focus',refresh);
 ask('ui/initialize',{protocolVersion:'2026-01-26',appInfo:{name:'heyfleet-panel',version:'1'},appCapabilities:{}})
