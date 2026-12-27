@@ -60,8 +60,14 @@ export const SERVER_LOST_LINE =
 export const SERVER_LOST_HARNESSES = ['copilot'];
 // Copilot's error names the server, here `heyfleet` (plugins/copilot/mcp.json);
 // a failure of another server, or of a longer name, keeps the page's texts.
+// A chat that Copilot brings back by a click in its list, without starting the
+// server, answers the page's call with a sentence that names no server (seen
+// in a live round, 2026-12-27); it counts too, since the page calls only its
+// own server.
 const SERVER_ID = 'heyfleet';
-export const SERVER_LOST_PATTERN = new RegExp(`MCP server not connected: ${SERVER_ID}(?![A-Za-z0-9_-])`);
+export const SERVER_LOST_PATTERN = new RegExp(
+  `MCP server not connected: ${SERVER_ID}(?![A-Za-z0-9_-])|This session no longer has this MCP server(?!\\s*[A-Za-z0-9_-])`,
+);
 const lostAdvice = (harness) => SERVER_LOST_HARNESSES.includes(harness);
 
 const idSchema = { type: 'string', description: 'the id of the job, as inbox gave it' };
