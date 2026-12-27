@@ -10,6 +10,15 @@
 //
 // The gate (gate.js hookOn) comes first. Off, no store yet, or no sessionId:
 // {}, nothing opened, nothing created. The script always exits 0.
+//
+// Copilot sometimes brings back a chat without starting the plugin's tool
+// server (docs/design.md "When Copilot did not start the tool server",
+// 2026-12-27). So sessionStartAnswer, which the script runs, also looks, at a
+// resume of a chat that holds an identity, for a start record of a tool
+// server of this chat that runs (core/copilot-starts.js). In a healthy resume
+// the server starts 0.4 to 0.7 s before this hook. With none, it looks once
+// more after 1.5 s, and with still none it adds NO_TOOLS_LINE after the hint.
+// When it cannot tell, or anything fails, it adds nothing.
 
 import fs from 'node:fs';
 import os from 'node:os';
@@ -18,28 +27,69 @@ import { hookOn } from './gate.js';
 import { runHook, isPlainObject } from './hook-io.js';
 import { heyfleetDir } from '../core/identity.js';
 import { openStore } from '../core/store.js';
-import { readFallback } from '../core/chats.js';
+import { setTimeout as delay } from 'node:timers/promises';
+import { chatIdentity, readFallback } from '../core/chats.js';
 import { claimAnnouncements } from '../core/notices.js';
+import { chatServerRuns } from '../core/copilot-starts.js';
 
-export function sessionStartFor({ input, env, home, now, clock = Date.now, pid, exeOf, parentOf } = {}) {
-  if (!isPlainObject(input)) return '{}';
+export const NO_TOOLS_LINE =
+  "heyfleet: Copilot did not start Heyfleet's tools in this chat. Ask your user to type /mcp reload in this chat and send it " +
+  '(it restarts the tools and uses no AI turn), then try again. If the tools are still missing, they should open a new chat.';
+
+const SECOND_LOOK_MS = 1500;
+
+// The hint, and whether the chat holds an identity; null when the hook stays
+// out (gate off, no store, no sessionId).
+function claimFor({ input, env, home, now, clock, pid, exeOf, parentOf }) {
+  if (!isPlainObject(input)) return null;
   const chat = input.sessionId;
-  if (typeof chat !== 'string' || chat === '') return '{}';
-  if (!hookOn({ env, sessionId: chat, home, pid, exeOf, parentOf })) return '{}';
+  if (typeof chat !== 'string' || chat === '') return null;
+  if (!hookOn({ env, sessionId: chat, home, pid, exeOf, parentOf })) return null;
   const dir = heyfleetDir('copilot', { home });
   const file = path.join(dir, 'store.db');
-  if (!fs.existsSync(file)) return '{}';
+  if (!fs.existsSync(file)) return null;
   const store = openStore(file);
   try {
     // One write transaction: the time, the chat's identity, the fallback and
     // the routing are read after the lock is taken.
     const { hint } = claimAnnouncements(store, { chat, fallback: () => readFallback(dir), now, clock });
-    return hint ? JSON.stringify({ additionalContext: hint }) : '{}';
+    return { chat, dir, hint, named: hint !== null || chatIdentity(store, chat) !== null };
   } finally {
     store.close();
   }
 }
 
+const answer = (lines) => (lines.length > 0 ? JSON.stringify({ additionalContext: lines.join('\n') }) : '{}');
+
+export function sessionStartFor({ input, env, home, now, clock = Date.now, pid, exeOf, parentOf } = {}) {
+  const claimed = claimFor({ input, env, home, now, clock, pid, exeOf, parentOf });
+  return answer(claimed?.hint ? [claimed.hint] : []);
+}
+
+// What the script answers: sessionStartFor's answer, and at a resume of a
+// chat with an identity whose tool server Copilot did not start, the line
+// for the agent too.
+export async function sessionStartAnswer({
+  input, env, home, now, clock = Date.now, pid, exeOf, parentOf,
+  isAlive, waitMs = SECOND_LOOK_MS, sleep = (ms) => delay(ms),
+} = {}) {
+  const claimed = claimFor({ input, env, home, now, clock, pid, exeOf, parentOf });
+  if (!claimed) return '{}';
+  const lines = claimed.hint ? [claimed.hint] : [];
+  if (input.source === 'resume' && claimed.named) {
+    try {
+      const runs = () => chatServerRuns(claimed.dir, claimed.chat, isAlive ? { isAlive } : {});
+      if (runs() === false) {
+        await sleep(waitMs);
+        if (runs() === false) lines.push(NO_TOOLS_LINE);
+      }
+    } catch {
+      // no answer is no line
+    }
+  }
+  return answer(lines);
+}
+
 if (import.meta.main) {
-  runHook('session-start', (input) => sessionStartFor({ input, env: process.env, home: os.homedir() }));
+  runHook('session-start', (input) => sessionStartAnswer({ input, env: process.env, home: os.homedir() }));
 }

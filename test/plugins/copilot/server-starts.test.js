@@ -9,7 +9,9 @@
 // <home>/.heyfleet/copilot/servers/<pid>.json = {"chat","pid","startedAt"}
 // (chat from COPILOT_AGENT_SESSION_ID, null when there is none) before its
 // other work, and removes the records whose process no longer runs. Off: no
-// record. It never creates <home>/.heyfleet/copilot for it, and a record that
+// record. It writes the record only once Heyfleet is set up for Copilot
+// (identity.json and config.json are there): a server that is not set up
+// creates no files, and never <home>/.heyfleet/copilot. A record that
 // cannot be written changes nothing else of the server. The waker of the
 // server asks, by default, whether a server of the woken chat runs, from
 // these records, after checkAfterMs.
@@ -26,7 +28,7 @@ import { notSetUp } from '../../core/helpers/not-set-up.js';
 import { TOOL_NAMES } from '../codex/helpers.js';
 import { CHAT_1, CHAT_2, cliAncestry, copilotDir, setIdentity, listTree } from './helpers.js';
 import { logRecorder } from './waker-helpers.js';
-import { realSpawn, gateWith, copilotWorld, googleFor, homeState, withServers } from './server-helpers.js';
+import { realSpawn, gateWith, copilotWorld, copilotHome, googleFor, homeState, withServers } from './server-helpers.js';
 
 const T = { timeout: 60_000 };
 const ON_TOOLS = [...TOOL_NAMES].sort();
@@ -152,21 +154,31 @@ test('on, with no Copilot folder: no record, and nothing created; the server sti
   assert.deepEqual(listTree(bare), [], 'nothing under home');
 });
 
-test('on, with only an empty Copilot folder (not set up): the record is written, and the server answers not set up', T, async (t) => {
+// The spec: a tool server that is not set up creates no files; the record is
+// written only once identity.json and config.json are both there.
+test('on, but not set up (only the Copilot folder, or only one of identity.json and config.json): no record, nothing created, the server answers not set up', T, async (t) => {
   const w = freeWorld(t);
-  const home = path.join(w.s.dir, 'only-folder');
-  fs.mkdirSync(copilotDir(home), { recursive: true });
-  await withServers(async (open) => {
-    const { server, client, close } = await open({ home, google: googleFor(), env: { COPILOT_AGENT_SESSION_ID: CHAT_1 }, pid: 4247 });
-    assert.equal(server.on, true);
-    assert.equal(server.mailroom, null, 'no mailroom');
-    await client.initialize();
-    const result = await client.call('whoami', {});
-    assert.equal(result.content.map((c) => c.text).join(''), notSetUp('copilot'));
-    await close();
-  });
-  assert.deepEqual(read(path.join(serversOf(home), '4247.json')).chat, CHAT_1);
-  assert.deepEqual(listTree(copilotDir(home)), ['servers', 'servers/4247.json']);
+  const onlyFolder = path.join(w.s.dir, 'only-folder');
+  fs.mkdirSync(copilotDir(onlyFolder), { recursive: true });
+  const noConfig = copilotHome(w.s, 'no-config');
+  fs.rmSync(path.join(noConfig.dir, 'config.json'));
+  const noIdentity = copilotHome(w.s, 'no-identity');
+  fs.rmSync(path.join(noIdentity.dir, 'identity.json'));
+  for (const [name, home] of [['only the Copilot folder', onlyFolder], ['no config.json', noConfig.home], ['no identity.json', noIdentity.home]]) {
+    const before = homeState(home);
+    await withServers(async (open) => {
+      const { server, client, close } = await open({ home, google: googleFor(), label: name, env: { COPILOT_AGENT_SESSION_ID: CHAT_1 }, pid: 4247 });
+      assert.equal(server.on, true, `${name}: on`);
+      assert.equal(server.mailroom, null, `${name}: no mailroom`);
+      await client.initialize();
+      const result = await client.call('whoami', {});
+      assert.equal(result.isError, true, name);
+      assert.equal(result.content.map((c) => c.text).join(''), notSetUp('copilot'), name);
+      await close();
+    });
+    assert.equal(fs.existsSync(serversOf(home)), false, `${name}: no servers folder`);
+    assert.deepEqual(homeState(home), before, `${name}: nothing created`);
+  }
 });
 
 test('a record that cannot be written (servers is a file) changes nothing else: the server is on with its tools and mailroom', T, async (t) => {

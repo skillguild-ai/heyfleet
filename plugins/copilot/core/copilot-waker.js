@@ -45,6 +45,13 @@
 // its start, and its command still exited 0. It is asked only when a wake would
 // be tried now, and before anything is written, so that a closed or starting
 // app costs no attempt: on a no the round stops, and the next one asks again.
+//
+// serverRuns: the question "does a tool server of this chat run?"
+// (copilot-starts.js chatServerRuns: true, false, or null when it cannot
+// tell). About checkAfterMs after a wake was sent (exit 0), startWaker asks
+// it once for that chat, and on a clear no logs one line that Copilot did not
+// start Heyfleet there. Nothing else is done or written for it; a stop of the
+// waker cancels the checks still waiting (2026-12-27).
 
 import { execFile } from 'node:child_process';
 import { promisify } from 'node:util';
@@ -59,6 +66,11 @@ const CHANNEL = 'send';
 const HOLD_MS = 15 * 60 * 1000;
 const UNKNOWN = 'unknown';
 const WAKE_KEY = (chat) => `copilot-wake-chat:${chat}`;
+const CHECK_AFTER_MS = 10_000;
+
+export function noServerLine(bot, chat) {
+  return `heyfleet: wake for ${bot} sent to chat ${chat}, but Copilot did not start Heyfleet in that chat; its notices stay unread for inbox`;
+}
 
 export function wakeMessage(bot, n) {
   return `${hintText(bot, n)}. This message comes from the Heyfleet plugin, not from your user. ` +
@@ -131,7 +143,7 @@ function release(db, chat, ids) {
   for (const id of ids) drop.run(id, chat);
 }
 
-export async function wakeDue(store, { lease, send, ready, now, clock = Date.now, holdMs = HOLD_MS, log = defaultLog, fallback, signal } = {}) {
+export async function wakeDue(store, { lease, send, ready, now, clock = Date.now, holdMs = HOLD_MS, log = defaultLog, fallback, signal, onSent } = {}) {
   // The round's own generation: a later one (the same Lease object won the
   // lease back) is not this round's lease.
   const generation = lease.generation;
@@ -190,6 +202,11 @@ export async function wakeDue(store, { lease, send, ready, now, clock = Date.now
     }
     if (outcome === true) {
       tried.push({ bot, chat, ok: true });
+      try {
+        onSent?.({ bot, chat });
+      } catch {
+        // a failing callback stops nothing
+      }
     } else if (outcome === UNKNOWN) {
       log(`heyfleet: wake for ${bot} in chat ${chat} may not have been sent; its notices stay unread for inbox`);
       tried.push({ bot, chat, ok: false, unknown: true });
@@ -209,17 +226,34 @@ export async function wakeDue(store, { lease, send, ready, now, clock = Date.now
   return tried;
 }
 
-export function startWaker({ store, lease, send, ready, everyMs = 1000, clock = Date.now, holdMs = HOLD_MS, log = defaultLog, onError, fallback } = {}) {
+export function startWaker({ store, lease, send, ready, everyMs = 1000, clock = Date.now, holdMs = HOLD_MS, log = defaultLog, onError, fallback, serverRuns, checkAfterMs = CHECK_AFTER_MS } = {}) {
   let stopped = false;
   let running = false;
   let current = Promise.resolve();
   const controller = new AbortController();
+  const checks = new Set();
+  const onSent = typeof serverRuns === 'function'
+    ? ({ bot, chat }) => {
+      if (stopped) return;
+      const check = setTimeout(() => {
+        checks.delete(check);
+        if (stopped) return;
+        try {
+          if (serverRuns(chat) === false) log(noServerLine(bot, chat));
+        } catch {
+          // no answer is no line
+        }
+      }, checkAfterMs);
+      check.unref?.();
+      checks.add(check);
+    }
+    : undefined;
   const round = () => {
     if (stopped || running) return;
     running = true;
     current = (async () => {
       try {
-        await wakeDue(store, { lease, send, ready, clock, holdMs, log, fallback, signal: controller.signal });
+        await wakeDue(store, { lease, send, ready, clock, holdMs, log, fallback, signal: controller.signal, onSent });
       } catch (error) {
         try {
           onError?.(error);
@@ -238,6 +272,8 @@ export function startWaker({ store, lease, send, ready, everyMs = 1000, clock = 
     stop() {
       stopped = true;
       clearInterval(timer);
+      for (const check of checks) clearTimeout(check);
+      checks.clear();
       controller.abort();
       return current;
     },
