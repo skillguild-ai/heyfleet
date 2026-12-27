@@ -44,8 +44,28 @@ const read = (rel) => {
   }
 };
 const TEXT = Object.fromEntries(PUBLIC.map((file) => [file, read(file)]));
-// The design of the open change, which records its decisions.
-const CHANGE_DESIGN = 'openspec/changes/hand-over-jobs-with-trust-per-friend/design.md';
+// The design of the change, which records its decisions: in its open folder
+// while the change is open, in its dated folder under the archive once it is
+// archived (2026-12-27). When neither holds it, or the archive holds it twice,
+// the path names what was looked for; `read` gives '' for it, so the tests on
+// the design fail and name it.
+const CHANGE = 'hand-over-jobs-with-trust-per-friend';
+const CHANGE_DESIGN = (() => {
+  const open = `openspec/changes/${CHANGE}/design.md`;
+  if (fs.existsSync(path.join(repoRoot, open))) return open;
+  const archive = 'openspec/changes/archive';
+  let dated = [];
+  try {
+    dated = fs.readdirSync(path.join(repoRoot, archive))
+      .filter((name) => new RegExp(`^\\d{4}-\\d{2}-\\d{2}-${CHANGE}$`).test(name))
+      .map((name) => `${archive}/${name}/design.md`)
+      .filter((file) => fs.existsSync(path.join(repoRoot, file)));
+  } catch (err) {
+    if (err.code !== 'ENOENT') throw err;
+  }
+  if (dated.length === 1) return dated[0];
+  return `${open} (not there, and ${dated.length} copies in ${archive}/<date>-${CHANGE}/)`;
+})();
 
 // ============================================================ reading a text
 
@@ -901,7 +921,7 @@ describe('docs/design.md: the texts of the review of 2026-12-27', () => {
   });
 });
 
-describe('the design of the open change: the cost', () => {
+describe('the design of the change hand-over-jobs-with-trust-per-friend: the cost', () => {
   const file = CHANGE_DESIGN;
   const text = read(file);
 
