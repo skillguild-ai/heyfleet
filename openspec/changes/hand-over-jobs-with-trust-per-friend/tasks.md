@@ -104,7 +104,7 @@ Reuses: the Orca component panel of the views test.
 No product code, except the switches of step 7.4 and of the presses of steps 8.3 and 9.3. Each check uses test identities and a test build in a home of its own, and is taken out again.
 
 - [ ] 11.1 Text limits: a worst-case answer for 7,500 bytes, once in English and once in Chinese, comes whole in each app, and an Orca mail of 7,500 bytes
-  - Only Antigravity is left: the fifth round (2026-12-26) saw both texts come whole in Claude Code, Codex and Copilot, and an Orca mail of 7,500 bytes come whole ("Live checks, fifth round")
+  - For the two 7,500-byte texts only Antigravity is left: the fifth round (2026-12-26) saw both come whole in Claude Code, Codex and Copilot, and an Orca mail of 7,500 bytes come whole ("Live checks, fifth round"). The live run sent ordinary notices; the worst case (a 7,500-byte text made only of quoted lines, with the longest addresses and account) is covered by the unit tests of the scenario "Worst-case quoted text" of the requirement "One message at a time"
 - [ ] 11.2 The choice drawn and pressed in Claude Code, Codex and Copilot; in Orca's bot chat; in Antigravity
   - Copilot: drawn and pressed in the first round, then switched off again on 2026-12-26, because a chat brought back after its idle unload lost its tools while the pages were offered (decision 75); it asks in words for now
 - [ ] 11.3 The panel opened and changed in each app: Claude Code's button, Codex and Copilot by asking the agent and moved to the side, Orca's sidebar, Antigravity's side pane; its mailboxes listed; the press on a held row with its candidate means, and whether it opens the right chat; for an app with no candidate, whether it has a means to open a chat, and which
