@@ -2,7 +2,8 @@
 // message-delivery "One mailroom per identity").
 //
 // It runs inside a process of the identity (the tool server of a chat, for
-// Claude Code, Codex and Copilot). It takes the lease when it is free; while it holds
+// Claude Code and Copilot; for Codex the plugin's mailroom process too, with
+// the tool servers as standbys, since 2026-12-27). It takes the lease when it is free; while it holds
 // it, it is the identity's one mailroom and runs, under the lease:
 // - the receive loop on the inbox subscription (core/receive.js runInbox);
 // - the directory, read again and again (core/directory.js readDirectory); first

@@ -36,7 +36,7 @@ The tool gives the agent an address such as `sam/macbook/codex/shop/home`. If yo
 - **Read:** "Read your Heyfleet inbox."
 - **Friends:** Two apps must be friends before they can write to each other. On one machine, run `heyfleet connect` in the terminal.
 
-Every notice tries to start a turn in the chat, after the turn that runs if there is one. You then see a message that begins with `heyfleet: 1 unread for shop`. This works only while the app is open, with at least one chat open that has Heyfleet. If the app has not loaded that chat, for example because it was not opened since the app started, Heyfleet opens it for you after about 30 seconds, or 5 minutes after the chat was last used. It does that only while another app is in front and you have not used the keyboard or the mouse for 5 seconds. ChatGPT can flash up for a moment; then the app you worked in is in front again. The ChatGPT window then shows that chat. If nothing happens, open the chat and ask for the inbox. Each wake counts as normal Codex use. If a wake did not work, only the agent gets a hint when you next write in the chat; you do not see it.
+Every notice tries to start a turn in the chat, after the turn that runs if there is one. You then see a message that begins with `heyfleet: 1 unread for shop`. This works while the app is open. Once a chat with Heyfleet has been open in it, a small Heyfleet program keeps fetching notices in the background until you quit the app. So a chat still gets its notices after the app has put it away: the app does that with chats that have been off screen for 3 hours. If the app has not loaded that chat, for example because it was not opened since the app started, Heyfleet opens it for you after about 30 seconds, or 5 minutes after the chat was last used. It does that only while another app is in front and you have not used the keyboard or the mouse for 5 seconds. ChatGPT can flash up for a moment; then the app you worked in is in front again. The ChatGPT window then shows that chat. If nothing happens, open the chat and ask for the inbox. Each wake counts as normal Codex use. If a wake did not work, only the agent gets a hint when you next write in the chat; you do not see it.
 
 ## Update
 
@@ -83,12 +83,22 @@ Layout as the Codex app accepts it:
 
 ### What it does
 
-- Tool server (`scripts/server.js`): the four tools of core (`whoami`, `send`, `inbox`, `friends`) and the mailroom
-  of the `codex` identity, under the lease. The Codex app keeps the tool server up between turns, so the mailroom
-  runs while the app has a chat loaded. No desktop notifications.
-- Wake (`scripts/waker.js`, in the tool server that holds the lease): when a notice is stored and routing
+- Tool server (`scripts/server.js`): the four tools of core (`whoami`, `send`, `inbox`, `friends`), and a
+  standby for the mailroom of the `codex` identity, under the lease. The app ends a chat's tool server when it
+  unloads the chat, which it does 3 hours after the chat went off screen (seen 2026-12-27). So each tool server
+  starts the mailroom process when none runs, at its start and once a minute. No desktop notifications.
+- Mailroom process (`scripts/mailroom.js`): one Heyfleet process in the background, started as
+  `node scripts/mailroom.js --app-server <pid>` by a tool server, with the tool server's Node and environment. It
+  runs the mailroom and the waker under the lease for as long as the app's `codex app-server` (the tool server's
+  parent) runs, also with no chat loaded. It checks the same gate as the tool server first. One process per identity:
+  it claims the row `codex-mailroom-process` in the store, renews it every 15 s, and a second process ends at once.
+  It ends when that `codex app-server` is gone (a look every 2 s, and every 30 s its executable and start time), or
+  on `SIGTERM`, `SIGINT` or `SIGHUP`, and releases the lease. When it stops by itself, a tool server that still runs takes
+  the mailroom over within a minute and starts a new process within two minutes. It listens on no network port, and its output goes nowhere.
+  After a plugin update, an older process runs on until the app is started again.
+- Wake (`scripts/waker.js`, in the process that holds the lease, the mailroom process or a tool server): when a notice is stored and routing
   gives it to an app chat (the chat the notice names, else the name's `home` chat, else the fallback's `home` chat), it runs the app's own `codex` (the
-  executable of the tool server's parent, and only if it is the Codex CLI bundled in
+  executable of the tool server's parent, the `codex app-server`, and only if it is the Codex CLI bundled in
   `ChatGPT.app/Contents/Resources/codex-cli/`) as `codex queue --thread <chat> --message <text>`, with no shell and a
   15 s limit. The open app
   then starts a turn in that chat (about 9 s later in a test), showing the text as a user message. The text starts
@@ -107,11 +117,11 @@ Layout as the Codex app accepts it:
   - Chat by chat, right before each queue, it checks again which notices that chat still has due,
     and reserves for that chat the notices the count covers. A prompt during the queue does not hint them again; a
     notice that arrives during the queue is hinted at the next prompt.
-  - A definite failure (no bundled `codex`, a spawn error, a non-zero exit) while this tool server still holds that
-    lease generation writes one line to the tool server's log and counts as not queued: it releases this wake's
+  - A definite failure (no bundled `codex`, a spawn error, a non-zero exit) while this process still holds that
+    lease generation writes one line to its log (a tool server's log; the mailroom process writes its lines nowhere) and counts as not queued: it releases this wake's
     reservations inside `lease.commit`, the notice stays unread, and the hint shows at the chat's next prompt.
   - An uncertain outcome — a 15 s timeout (killed with `SIGKILL`), termination by any signal, child output exceeding
-    the output limit, or a stop when the app closes the tool server — leaves open whether the queue happened: one log
+    the output limit, or a stop of the process that runs the mailroom (the app closing a tool server, or the end of the mailroom process) — leaves open whether the queue happened: one log
     line, the reservations and hold stay, so that chat gets no separate hint for those notices; they stay unread for
     the next `inbox` call and are counted by later hints.
   - A notice no chat routes to (neither its
@@ -122,7 +132,7 @@ Layout as the Codex app accepts it:
     claims, attempt and hold stay, and those notices stay unread for `inbox`
     and are counted by a later hint.
   - Cost: each wake is one Codex turn (in a test about 17,400 cached input tokens and about 60 output tokens per
-    step, two steps). It needs the Codex app open; with it closed, no tool server runs and notices wait.
+    step, two steps). It needs the Codex app open; with it closed, neither a tool server nor the mailroom process runs, and notices wait.
   - Side effect: running the app's bundled `codex` rewrites `~/.codex/skills/.system` (the same files, newer times),
     as seen in a test.
   - Not used: `codex exec resume` in the background, which Codex refuses while the app holds the chat.
@@ -162,8 +172,8 @@ Limits:
   its hooks off there: it can take no name, has no inbox and gets no hint. Start a new chat in the app instead.
 - The hooks read the chat record, which Codex's docs call not a stable interface; if Codex changes its first line,
   the hooks go quiet (off), they do not misfire.
-- The wake needs the app's bundled `codex` to be the tool server's parent, and the app open with at least one chat
-  loaded that has this plugin.
+- The wake needs the app's bundled `codex` to be the tool server's parent, and the app open, with a chat that has
+  this plugin loaded at least once since the app started.
 - A turn that runs longer than 5 minutes without another prompt can have its chat opened once, in the background.
 
 ### Install from a clone

@@ -3,8 +3,13 @@
 // `./scripts/run-node.sh ./scripts/server.js` from the plugin folder.
 //
 // On only in the Codex app (gate.js toolServerOn). On: core's tool server for
-// the `codex` identity, which gives the tools and runs the mailroom under
-// the lease (the app keeps this process up between turns).
+// the `codex` identity, which gives the tools and runs a mailroom runner under
+// the lease. The app ends this process when it unloads its chat, 3 hours after
+// the chat went off screen (seen 2026-12-27). So, once set up, it starts the
+// plugin's mailroom process (mailroom.js), which lives as long as the app's
+// `codex app-server`, when none runs: at its start and every 60 s. That process
+// then usually holds the lease, and this one stays a standby, which takes over
+// when the process stops by itself.
 // While this process's mailroom holds the lease, the waker wakes the chat the
 // routing picks (a chat that holds an identity) when a notice for it
 // arrives, by queueing one message to it with the app's own codex, the
@@ -20,6 +25,7 @@ import { toolServerOn, parentExecutable as executableOf } from './gate.js';
 import { startWaker, codexQueue, inboxRead } from './waker.js';
 import { chatOpener } from './opener.js';
 import { fallbackOf } from './config.js';
+import { mailroomProcessRunning, spawnMailroomProcess } from './mailroom.js';
 import { startToolServer, packageVersion } from '../core/tool-server.js';
 import { serveMcp } from '../core/mcp.js';
 import { startProblem } from '../core/problems.js';
@@ -54,6 +60,10 @@ export async function startCodexToolServer({
   onCall,
   // Overrides the switch of the choice (core/views.js), for tests and test builds.
   choice,
+  // Starts the mailroom process (mailroom.js spawnMailroomProcess). Only main()
+  // gives the real one, so no test can start a process by leaving it out.
+  startMailroomProcess = null,
+  mailroomProcessEveryMs = 60_000,
 } = {}) {
   if (!toolServerOn({ env, parentExecutable })) {
     const served = serveMcp({ input, output, server: { name: 'heyfleet', version: packageVersion() }, tools: [] });
@@ -63,8 +73,11 @@ export async function startCodexToolServer({
   let waker = null;
   let closing = false;
   let wakerStopping = null;
+  let processTimer = null;
   const stopWaker = () => {
     closing = true;
+    if (processTimer) clearInterval(processTimer);
+    processTimer = null;
     if (waker && !wakerStopping) wakerStopping = waker.stop();
     return wakerStopping;
   };
@@ -101,6 +114,20 @@ export async function startCodexToolServer({
   if (lease && !closing) {
     waker = startWaker({ store: lease.store, lease, queue, opener, everyMs: wakeEveryMs, holdMs, log, onError: server.onWakeError, fallback: () => fallbackOf(home) });
   }
+  if (lease && !closing && startMailroomProcess) {
+    // Started when its row is missing or old; a second one ends at once.
+    const ensure = () => {
+      if (closing) return;
+      try {
+        if (!mailroomProcessRunning(lease.store)) startMailroomProcess();
+      } catch {
+        // a failed start is tried again at the next look
+      }
+    };
+    ensure();
+    processTimer = setInterval(ensure, mailroomProcessEveryMs);
+    processTimer.unref?.();
+  }
   const closed = server.closed.then(() => stopWaker());
   return { on: true, closed, mailroom: server.mailroom };
 }
@@ -129,6 +156,8 @@ export async function main(deps = {}) {
     env,
     parentExecutable: parent,
     opener: chatOpener(),
+    // The app's codex app-server is this process's parent (the gate checked it).
+    startMailroomProcess: () => spawnMailroomProcess({ appServerPid: process.ppid, env }),
     input,
     output,
     makePubSub,

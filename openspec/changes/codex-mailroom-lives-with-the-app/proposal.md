@@ -12,7 +12,7 @@ In the Codex app, the mailroom and the waker ran inside the plugin's tool server
 
 ## Impact
 
-- `plugins/codex/scripts/mailroom.js` (new) and `server.js` in the same folder; `npm run build` copies nothing new, because `core/` does not change.
-- `docs/design.md` (the Codex row, "Each plugin", "A Codex chat that is not loaded", "On each machine", "Dropped, and why") and `plugins/codex/README.md`.
+- `plugins/codex/scripts/mailroom.js` (new) and `server.js` in the same folder; in `core/` only a comment of `mailroom.js` changes, which `npm run build` copies into each plugin.
+- `docs/design.md` (the Codex row, the new section "The Codex mailroom process", "A Codex chat that is not loaded", "On each machine", "Dropped, and why") and `plugins/codex/README.md`.
 - One new `state` key in the Codex store, `codex-mailroom-process`. No change to the hooks, permissions, the wire format, the database schema or what is sent to Google.
 - After the update the user trusts the two hooks again, as after every update of this plugin. A running older background process stays until the app's `codex app-server` ends.
