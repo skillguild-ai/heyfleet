@@ -9,6 +9,7 @@ import os from 'node:os';
 import { startWaker, clearWake } from './copilot-waker.js';
 import { heyfleetDir } from './identity.js';
 import { readFallback } from './chats.js';
+import { chatServerRuns } from './copilot-starts.js';
 import { startToolServer } from './tool-server.js';
 import { copilotOpenChat } from './copilot-app.js';
 import { PANEL_PRESS_ON } from './panel.js';
@@ -46,7 +47,12 @@ export async function startCopilotServer({
   // the app's link ghapp://sessions/<chat id> (copilot-app.js; 2026-12-26).
   panelPress = PANEL_PRESS_ON[HARNESS] ?? false,
   openChat = copilotOpenChat(),
+  // Whether a tool server of a chat runs, asked checkAfterMs after a wake
+  // (copilot-waker.js; the start records of copilot-starts.js, 2026-12-27).
+  serverRuns,
+  checkAfterMs,
 } = {}) {
+  const dir = heyfleetDir(HARNESS, { home });
   let waker = null;
   let closing = false;
   let wakerStopping = null;
@@ -81,9 +87,21 @@ export async function startCopilotServer({
   // it writes and sends only while this process holds the lease. Not set up:
   // no mailroom, no waker.
   const lease = server.mailroom?.lease ?? null;
-  const dir = heyfleetDir(HARNESS, { home });
   if (lease && !closing) {
-    waker = startWaker({ store: lease.store, lease, send, ready, everyMs: wakeEveryMs, clock, holdMs, log, onError: onWakeError ?? server.onWakeError, fallback: () => readFallback(dir) });
+    waker = startWaker({
+      store: lease.store,
+      lease,
+      send,
+      ready,
+      everyMs: wakeEveryMs,
+      clock,
+      holdMs,
+      log,
+      onError: onWakeError ?? server.onWakeError,
+      fallback: () => readFallback(dir),
+      serverRuns: serverRuns ?? ((chat) => chatServerRuns(dir, chat)),
+      ...(checkAfterMs !== undefined ? { checkAfterMs } : {}),
+    });
   }
   const closed = server.closed.then(() => stopWaker());
   return { closed, mailroom: server.mailroom };

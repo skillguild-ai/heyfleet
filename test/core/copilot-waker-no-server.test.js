@@ -1,0 +1,217 @@
+// Tests of the waker's log line when a woken Copilot chat got no Heyfleet tool
+// server: core/copilot-waker.js startWaker with serverRuns and checkAfterMs.
+//
+// Requirement: openspec/changes/copilot-says-when-its-tools-did-not-start,
+// specs/harness-plugins/spec.md "Copilot says when it did not start Heyfleet's
+// tools in a chat" (the waker part; scenarios "A woken chat gets no server"
+// and "A woken chat gets its server"), and design.md "The waker": after a send
+// that ended well (true), one timer of checkAfterMs (default 10 s) for that
+// chat; when it fires and serverRuns(chat) is false, one line to the log;
+// anything else (true, null, an error, no serverRuns) gives none. No line
+// after a failed or uncertain send, or when the waker stopped before the
+// timer fired. Nothing else changes: no further send, and announced,
+// attempts and the hold stay as they are without the check.
+//
+// A real store under <repo>/.tmp with notices stored through receiveBatch
+// (codexStore: the file name is cosmetic), the real Lease, `send` and
+// `serverRuns` stand-ins. No program runs. The line is written out here.
+
+import { test } from 'node:test';
+import assert from 'node:assert/strict';
+import path from 'node:path';
+import { pathToFileURL } from 'node:url';
+import { attemptCount } from '../../core/notices.js';
+import { scratch, waitFor, sleep, repoRoot } from './helpers/procs.js';
+import { T0, MINUTE } from './helpers/messages.js';
+import { codexStore, setIdentity } from '../plugins/codex/helpers.js';
+import { sendRecorder, snapshot, logRecorder } from '../plugins/copilot/waker-helpers.js';
+
+const load = () => import(pathToFileURL(path.join(repoRoot, 'core', 'copilot-waker.js')).href);
+const NOW = T0 + 5 * MINUTE; // after the seeded notices arrived, before they expire
+const T = { timeout: 30_000 };
+const CHECK = 50;
+// One round only: the first, which startWaker runs at once.
+const ONE_ROUND = 600_000;
+
+const noServerLine = (name, chat) =>
+  `heyfleet: wake for ${name} sent to chat ${chat}, but Copilot did not start Heyfleet in that chat; its notices stay unread for inbox`;
+const isNoServerLine = (line) => line.includes('did not start Heyfleet');
+
+const rows = (store) => {
+  const { totalChanges, ...rest } = snapshot(store);
+  return rest;
+};
+
+// serverRuns(chat): records each call and answers `answer` (a value, or a
+// function of chat, which may throw).
+function serverRunsRecorder(answer) {
+  const calls = [];
+  const serverRuns = (chat) => {
+    calls.push(chat);
+    return typeof answer === 'function' ? answer(chat) : answer;
+  };
+  return { calls, serverRuns };
+}
+
+async function world(t, chats = [['chat-1', 'kq']]) {
+  const { startWaker } = await load();
+  const s = scratch(t, 'issue119-waker-');
+  const ctx = codexStore(s, path.join(s.dir, 'home'));
+  const { store, lease } = ctx;
+  for (const [chat, bot] of chats) await setIdentity(store, chat, bot);
+  const made = await ctx.seed(chats.map(([, bot], i) => ({ n: i + 1, toBot: bot, wake: true })));
+  const log = logRecorder();
+  const start = (opts) => {
+    const waker = startWaker({ store, lease, everyMs: ONE_ROUND, clock: () => NOW, log: log.log, ...opts });
+    t.after(() => waker.stop());
+    return waker;
+  };
+  const attempts = (id, chat = 'chat-1') => attemptCount(store, { messageId: id, chat, channel: 'send' });
+  return { s, ctx, store, lease, made, log, start, attempts };
+}
+
+// ============================================================ the line
+
+test('a sent wake and no server of that chat: exactly one line, after checkAfterMs, with that exact text', T, async (t) => {
+  const w = await world(t);
+  const q = sendRecorder(true);
+  const r = serverRunsRecorder(false);
+  const waker = w.start({ send: q.send, serverRuns: r.serverRuns, checkAfterMs: CHECK });
+  await waitFor(() => q.calls.length === 1, { what: 'the wake' });
+  await waitFor(() => w.log.lines.length > 0, { timeoutMs: 5000, what: 'the line' });
+  assert.deepEqual(w.log.lines, [noServerLine('kq', 'chat-1')]);
+  assert.deepEqual(r.calls, ['chat-1'], 'asked once, about that chat');
+  await sleep(4 * CHECK);
+  assert.deepEqual(w.log.lines, [noServerLine('kq', 'chat-1')], 'still one line: one timer per wake');
+  assert.deepEqual(r.calls, ['chat-1']);
+  assert.equal(q.calls.length, 1, 'no further send');
+  await waker.stop();
+});
+
+test('the line comes no sooner than checkAfterMs after the send', T, async (t) => {
+  const w = await world(t);
+  const sentAt = [];
+  const send = async () => { sentAt.push(performance.now()); return true; };
+  const r = serverRunsRecorder(false);
+  const askedAt = [];
+  w.start({ send, serverRuns: (chat) => { askedAt.push(performance.now()); return r.serverRuns(chat); }, checkAfterMs: 300 });
+  await waitFor(() => w.log.lines.length > 0, { timeoutMs: 5000, what: 'the line' });
+  assert.equal(sentAt.length, 1);
+  assert.ok(askedAt[0] - sentAt[0] >= 250, `asked ${Math.round(askedAt[0] - sentAt[0])} ms after the send, not before checkAfterMs`);
+  assert.deepEqual(w.log.lines, [noServerLine('kq', 'chat-1')]);
+});
+
+test('the default checkAfterMs is not short: no check within the first 300 ms', T, async (t) => {
+  const w = await world(t);
+  const q = sendRecorder(true);
+  const r = serverRunsRecorder(false);
+  const waker = w.start({ send: q.send, serverRuns: r.serverRuns });
+  await waitFor(() => q.calls.length === 1, { what: 'the wake' });
+  await sleep(300);
+  assert.deepEqual(r.calls, [], 'not asked yet');
+  assert.deepEqual(w.log.lines, []);
+  await waker.stop();
+});
+
+test('two chats woken, only one without a server: one line, for that chat and its name', T, async (t) => {
+  const w = await world(t, [['chat-1', 'kq'], ['chat-2', 'ops']]);
+  const q = sendRecorder(true);
+  const r = serverRunsRecorder((chat) => chat !== 'chat-2');
+  w.start({ send: q.send, serverRuns: r.serverRuns, checkAfterMs: CHECK });
+  await waitFor(() => q.calls.length === 2, { what: 'both wakes' });
+  await waitFor(() => r.calls.length === 2, { timeoutMs: 5000, what: 'both checks' });
+  await sleep(2 * CHECK);
+  assert.deepEqual([...r.calls].sort(), ['chat-1', 'chat-2']);
+  assert.deepEqual(w.log.lines, [noServerLine('ops', 'chat-2')]);
+});
+
+// ============================================================ no line
+
+for (const [what, answer] of [
+  ['true (a server of that chat runs)', true],
+  ['null (it cannot tell)', null],
+  ['undefined', undefined],
+  ['an error', () => { throw new Error('cannot read servers/'); }],
+]) {
+  test(`serverRuns answers ${what}: no line`, T, async (t) => {
+    const w = await world(t);
+    const q = sendRecorder(true);
+    const r = serverRunsRecorder(answer);
+    const errors = [];
+    const waker = w.start({ send: q.send, serverRuns: r.serverRuns, checkAfterMs: CHECK, onError: (e) => errors.push(e) });
+    await waitFor(() => r.calls.length === 1, { timeoutMs: 5000, what: 'the check' });
+    await sleep(2 * CHECK);
+    assert.deepEqual(w.log.lines, []);
+    assert.deepEqual(r.calls, ['chat-1']);
+    assert.equal(q.calls.length, 1);
+    await waker.stop();
+  });
+}
+
+test('no serverRuns given: no line', T, async (t) => {
+  const w = await world(t);
+  const q = sendRecorder(true);
+  const waker = w.start({ send: q.send, checkAfterMs: CHECK });
+  await waitFor(() => q.calls.length === 1, { what: 'the wake' });
+  await sleep(4 * CHECK);
+  assert.deepEqual(w.log.lines, []);
+  await waker.stop();
+});
+
+for (const [what, outcome] of [['failed (false)', false], ["uncertain ('unknown')", 'unknown'], ['thrown', () => { throw new Error('spawn failed'); }]]) {
+  test(`a send that ${what}: no check and no such line`, T, async (t) => {
+    const w = await world(t);
+    const q = sendRecorder(outcome);
+    const r = serverRunsRecorder(false);
+    const waker = w.start({ send: q.send, serverRuns: r.serverRuns, checkAfterMs: CHECK });
+    await waitFor(() => q.calls.length === 1, { what: 'the wake' });
+    await sleep(4 * CHECK);
+    assert.deepEqual(r.calls, [], 'not asked');
+    assert.deepEqual(w.log.lines.filter(isNoServerLine), [], JSON.stringify(w.log.lines));
+    await waker.stop();
+  });
+}
+
+test('stop() before the timer fires: no check and no line', T, async (t) => {
+  const w = await world(t);
+  const q = sendRecorder(true);
+  const r = serverRunsRecorder(false);
+  const waker = w.start({ send: q.send, serverRuns: r.serverRuns, checkAfterMs: 300 });
+  await waitFor(() => q.calls.length === 1, { what: 'the wake' });
+  await waitFor(() => w.attempts(w.made[0].id) === 1, { what: 'the attempt' });
+  await sleep(20); // the send's outcome is handled
+  await waker.stop();
+  await sleep(600);
+  assert.deepEqual(r.calls, []);
+  assert.deepEqual(w.log.lines, []);
+});
+
+// ============================================================ nothing else changes
+
+test('the check changes no row: announced, attempts, the hold and the rest are as without it', T, async (t) => {
+  const run = async (opts) => {
+    const w = await world(t);
+    const q = sendRecorder(true);
+    const r = serverRunsRecorder(false);
+    const waker = w.start({ send: q.send, ...(opts.check ? { serverRuns: r.serverRuns, checkAfterMs: CHECK } : {}) });
+    await waitFor(() => q.calls.length === 1, { what: 'the wake' });
+    await waitFor(() => w.attempts(w.made[0].id) === 1, { what: 'the attempt' });
+    await sleep(20);
+    const afterSend = rows(w.store);
+    if (opts.check) await waitFor(() => w.log.lines.length > 0, { timeoutMs: 5000, what: 'the line' });
+    else await sleep(4 * CHECK);
+    await sleep(2 * CHECK);
+    const end = rows(w.store);
+    await waker.stop();
+    return { afterSend, end, sent: q.calls, lines: w.log.lines };
+  };
+  const plain = await run({ check: false });
+  const checked = await run({ check: true });
+  assert.deepEqual(checked.end, checked.afterSend, 'the check wrote nothing');
+  assert.deepEqual(checked.end, plain.end, 'the same rows as a waker with no check');
+  assert.ok(checked.end.announced.length === 1 && checked.end.attempts.length === 1, `set-up: one claim and one attempt: ${JSON.stringify(checked.end)}`);
+  assert.ok(checked.end.state.some((row) => row.key === 'copilot-wake-chat:chat-1'), 'the hold stays');
+  assert.deepEqual(checked.sent, plain.sent, 'the same one send');
+  assert.deepEqual(plain.lines, []);
+  assert.deepEqual(checked.lines, [noServerLine('kq', 'chat-1')]);
+});
