@@ -16,7 +16,7 @@
 // panel_change for the mod, and neither open_panel nor the page.
 
 import { readClaudeChat } from './chats.js';
-import { SERVER_LOST_LINE, SERVER_LOST_TEXT } from './views.js';
+import { SERVER_LOST_LINE, SERVER_LOST_HARNESSES, SERVER_LOST_PATTERN } from './views.js';
 
 export const PANEL_URI = 'ui://heyfleet/panel.html';
 export const PANEL_MIME = 'text/html;profile=mcp-app';
@@ -133,7 +133,7 @@ export const PANEL_RESOURCE = {
 // The page: Node built-ins on our side, none in the page; it speaks the MCP
 // Apps messages (JSON-RPC over postMessage) by hand. All text that comes from
 // the state is set as textContent, never as HTML.
-export const PANEL_HTML = `<!doctype html>
+const panelPage = (advice) => `<!doctype html>
 <html><head><meta charset="utf-8"><title>Heyfleet</title>
 <style>
 :root{color-scheme:light dark;
@@ -258,10 +258,11 @@ const size=()=>post({method:'ui/notifications/size-changed',params:{width:docume
 const say=t=>{$('status').textContent=t;size();};
 const time=ms=>{const d=new Date(ms),p=x=>String(x).padStart(2,'0');return d.getFullYear()+'-'+p(d.getMonth()+1)+'-'+p(d.getDate())+' '+p(d.getHours())+':'+p(d.getMinutes());};
 const textOf=r=>(r&&r.content||[]).map(c=>c.text||'').join('');
-// The app's answer that Heyfleet's server is not connected, as an error or
-// as a tool error, is shown as SERVER_LOST_LINE (core/views.js; 2026-12-27).
-const LOST=${JSON.stringify(SERVER_LOST_LINE)};
-const lostText=t=>typeof t==='string'&&t.indexOf(${JSON.stringify(SERVER_LOST_TEXT)})>=0;
+// In Copilot's page, the app's answer that Heyfleet's server is not
+// connected, as an error or as a tool error, is shown as SERVER_LOST_LINE
+// (core/views.js; 2026-12-27); Refresh and a refresh when shown try again.
+const LOST=${advice ? JSON.stringify(SERVER_LOST_LINE) : 'null'};
+const lostText=t=>LOST!==null&&typeof t==='string'&&${SERVER_LOST_PATTERN}.test(t);
 const lost=x=>!!x&&lostText(x.message);
 async function call(name,args){const r=await ask('tools/call',{name,arguments:args||{}});
  if(r&&r.isError&&!r.structuredContent&&lostText(textOf(r)))throw new Error(textOf(r));
@@ -347,3 +348,9 @@ ask('ui/initialize',{protocolVersion:'2026-01-26',appInfo:{name:'heyfleet-panel'
 })();
 </script></body></html>
 `;
+
+// The panel of every app but those of SERVER_LOST_HARNESSES, and Copilot's,
+// each one fixed string.
+export const PANEL_HTML = panelPage(false);
+const PANEL_HTML_LOST_ADVICE = panelPage(true);
+export const panelPageFor = (harness) => (SERVER_LOST_HARNESSES.includes(harness) ? PANEL_HTML_LOST_ADVICE : PANEL_HTML);

@@ -133,7 +133,7 @@ The choice and the panel SHALL be drawn by each app's own means for a plugin, an
 
 Where an app does not draw the choice, which the live checks of this change find out for Orca and Antigravity, Heyfleet SHALL build nothing else for it: the answers of `inbox` in that app SHALL tell the agent to ask the user in words whether to start, with at most one line that jobs from this friend can be set to start at once in the panel. Where an app draws no panel, the agent SHALL show and change the same things by its tools when the user asks,; the mailboxes it lists with `friends` `mailboxes`, each chat by its id and with no title. Whether a press on a mailbox row opens the right chat, and by which means, SHALL be found out for each app by the live checks; where no means is found for an app, the row SHALL show the chat's id and when it took the name, and the maintainer SHALL be asked at the end of the live checks, as for an app that draws no panel.
 
-In GitHub Copilot, when a page (the choice or the panel) calls Heyfleet and Copilot answers that Heyfleet's server is not connected, the page SHALL tell the user to send any message in the chat to start it again, and SHALL NOT tell them to open a new chat. This answer also comes in a chat that is fine: when Copilot brings back a chat that it unloaded for being idle because its open page calls, it starts Heyfleet's server only at the chat's next turn.
+In GitHub Copilot, when a page (the choice or the panel) calls Heyfleet and Copilot answers that Heyfleet's server is not connected, the page SHALL tell the user to send any message in the chat to start it again, SHALL let the user try the call again from the page, and SHALL NOT tell them to open a new chat. A press that fails so SHALL say that it was not recorded. The other apps' pages SHALL keep their texts. This answer also comes in a chat that is fine: when Copilot brings back a chat that it unloaded for being idle because its open page calls, it starts Heyfleet's server only at the chat's next turn.
 
 #### Scenario: Claude Code
 
@@ -148,7 +148,7 @@ In GitHub Copilot, when a page (the choice or the panel) calls Heyfleet and Copi
 #### Scenario: A page in Copilot whose server is not connected
 
 - **WHEN** the choice or the panel stands open in a GitHub Copilot chat that the app unloaded for being idle, and its call of Heyfleet gets Copilot's answer that the server is not connected
-- **THEN** the page SHALL tell the user to send any message in the chat to start it again, and SHALL NOT tell them to open a new chat
+- **THEN** the page SHALL tell the user to send any message in the chat to start it again, SHALL let the user try again from the page, and SHALL NOT tell them to open a new chat
 
 #### Scenario: Orca
 
