@@ -99,7 +99,10 @@ Layout as the Codex app accepts it:
   crash the token and the time stay until the next claim. It ends when that `codex app-server` is gone (a look every
   2 s, and every 30 s its executable, arguments and start time), or on `SIGTERM`, `SIGINT` or `SIGHUP`, and releases
   the lease. When it stops by itself, a tool server that still runs takes the mailroom over within a minute, starts a
-  new process within two minutes, and gives it the lease. It listens on no network port, and its output goes nowhere.
+  new process within two minutes, and gives it the lease. It listens on no network port, and its own output goes nowhere:
+  the lines it owes the app's log for a wake that failed or may have failed, or a chat it could not open, wait in the
+  store as `codex-untold:` rows (kind and time only), and the next tool server that runs writes them to its standard
+  error, once, and deletes them; a row no tool server wrote is deleted after 7 days.
   After a plugin update, an older process runs on until the app is started again.
 - Wake (`scripts/waker.js`, in the process that holds the lease, the mailroom process or a tool server): when a notice is stored and routing
   gives it to an app chat (the chat the notice names, else the name's `home` chat, else the fallback's `home` chat), it runs the app's own `codex` (the
