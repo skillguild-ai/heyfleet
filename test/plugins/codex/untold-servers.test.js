@@ -183,8 +183,9 @@ test('a tool server\'s own waker writes its line to its log directly and keeps n
 test('a row written before a tool server starts gives one line through writeLine at its start, and the row is gone', T, async (t) => {
   const w = await world(t);
   try {
-    putRow(w.store, 'a1'.repeat(16), 'chat-kq', { kind: 'not-queued', at: Date.now() - 1000 });
-    putRow(w.store, 'b2'.repeat(16), 'chat-kq', { kind: 'not-queued', at: Date.now() - 1000 });
+    const at = Date.now() - 1000; // one wake: both rows have one time
+    putRow(w.store, 'a1'.repeat(16), 'chat-kq', { kind: 'not-queued', at });
+    putRow(w.store, 'b2'.repeat(16), 'chat-kq', { kind: 'not-queued', at });
     const out = lines();
     await w.toolServer({ writeLine: out.writeLine }); // the default untoldEveryMs (5 s): only the call at the start
     await waitFor(() => out.texts.length >= 1, { timeoutMs: 1000, what: 'the line at the start' });
@@ -279,6 +280,56 @@ test('a tool server that is off or not set up writes nothing and leaves the rows
     assert.equal(untoldRows(w.store).length, 1, 'the later row stays');
   } finally {
     await w.stopAll();
+  }
+});
+
+// The window between the end of the input and the close of the store: a card
+// publish held open keeps the close waiting (core's tool server closes its
+// store only after its mailroom stopped, and a stop lets a publish under way
+// finish). onCall is not used for this: core calls it without waiting for
+// what it gives back.
+test('a tool server writes no untold line after its input ended, while its close still waits and its store is open', T, async (t) => {
+  const w = await world(t);
+  const inner = w.google.client('tool-server');
+  const started = [];
+  let open;
+  const gate = new Promise((resolve) => { open = resolve; });
+  const held = Object.create(inner);
+  held.publish = async (...args) => {
+    started.push(args[0]);
+    await gate;
+    return inner.publish(...args);
+  };
+  const out = lines();
+  const { input, output } = mcpStreams();
+  const client = mcpClient(input, output);
+  const server = await startCodexToolServer({
+    home: w.b.home, env: {}, parentExecutable: APP_CODEX, input, output, pubsub: held, tokens: TOKENS, certs,
+    queue: queueRecorder(true).queue, wakeEveryMs: 20, log: () => {}, mailroom: FAST,
+    writeLine: out.writeLine, untoldEveryMs: 30,
+  });
+  try {
+    await client.initialize();
+    await waitFor(() => server.mailroom.state === 'active', { timeoutMs: SOON, what: 'set-up: the tool server holds the lease' });
+    await waitFor(() => started.length >= 1, { timeoutMs: SOON, what: 'set-up: a publish to be held open' });
+    // The contrast: while the input is open, a row is written out.
+    putRow(w.store, 'a1'.repeat(16), 'chat-kq', { kind: 'not-queued', at: Date.now() });
+    await waitFor(() => out.texts.length === 1, { timeoutMs: 1000, what: 'set-up: the open server writes a row' });
+
+    client.end();
+    await sleep(50);
+    putRow(w.store, 'b2'.repeat(16), 'chat-kq', { kind: 'unknown', at: Date.now() });
+    await sleep(400); // more than ten times untoldEveryMs, with the publish still held
+    let closed = false;
+    server.closed.then(() => { closed = true; }, () => { closed = true; });
+    await sleep(0);
+    assert.equal(closed, false, 'set-up: the close still waits for the publish');
+    assert.equal(out.calls, 1, 'writeLine not called after the input ended');
+    assert.equal(untoldRows(w.store).length, 1, 'the later row stays for the next tool server');
+  } finally {
+    open();
+    client.end();
+    await within(server.closed, 10_000, 'the tool server to close');
   }
 });
 
