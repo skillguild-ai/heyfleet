@@ -569,3 +569,120 @@ for (const harness of ['codex', 'orca', 'antigravity']) {
     assert.equal(jobRow(h, harness, id).start, null, 'nothing is recorded');
   });
 }
+
+// ------------------------------------------------------------ the second text of a lost server (2026-12-27)
+// A live round in Copilot (app 1.0.129, runtime 1.0.126-4) found a second
+// text: after an idle unload, a click on the chat in Copilot's list resumed it
+// with no Heyfleet server, and the page's own call failed with "This session
+// no longer has this MCP server." It names no server. In Copilot's page it
+// counts exactly as the first text, as the sentence written so, followed by
+// `.`, whitespace or the end, also inside a longer message. A sentence that
+// only resembles it, and every other app's page, keep the old texts.
+
+const SESSION_LOST = [
+  ['the sentence alone', 'This session no longer has this MCP server.'],
+  ['after a prefix', 'MCP error -32603: This session no longer has this MCP server.'],
+  ['followed by a space', 'This session no longer has this MCP server (it was not given again)'],
+  ['at the end, with no dot', 'MCP error -32603: This session no longer has this MCP server'],
+];
+const SESSION_LOST_MESSAGE = SESSION_LOST[0][1];
+const SESSION_LOOK_ALIKE = [
+  ['a longer word after it', 'This session no longer has this MCP server tool.'],
+  ['other case', 'this session no longer has this mcp server.'],
+  ['other words', 'This session still has this MCP server.'],
+];
+const noRawSession = (said, where) =>
+  assert.doesNotMatch(said, /no longer has this MCP server/i, `${where}: no raw error: ${said}`);
+
+test('copilot, lost server, second text: choice_state answered with "This session no longer has this MCP server", alone, after a prefix, before a space or at the end, as an error or an isError result, shows the line, no buttons and Try again', T, async (t) => {
+  const s = await standIn(t, 'copilot', ['run the checks']);
+  for (const [what, message] of SESSION_LOST) {
+    for (const [form, answer] of [['error', lostError(message)], ['isError', lostResult(message)]]) {
+      const p = await loadedWith(s, s.ids[0], answer);
+      const where = `${what}, ${form}`;
+      assert.equal(p.els.said.textContent, LOST_LINE, where);
+      assertLostSaid(p.els.said.textContent, where);
+      noRawSession(p.els.said.textContent, where);
+      assertRetry(p, where);
+    }
+  }
+});
+
+test('copilot, lost server, second text: a lost press says "Not recorded. " and the line once, whatever the next state read gives', T, async (t) => {
+  const s = await standIn(t, 'copilot', ['run the checks']);
+  const { h, ids: [id] } = s;
+  for (const [what, pressAnswer, stateAnswer] of [
+    ['both the second text, as errors', lostError(SESSION_LOST_MESSAGE), lostError(SESSION_LOST_MESSAGE)],
+    ['the second text as an isError result, then the first text', lostResult(SESSION_LOST[1][1]), LOST_ERROR],
+    ['the first text, then the second text', LOST_RESULT, lostResult(SESSION_LOST_MESSAGE)],
+  ]) {
+    const p = await s.page(id);
+    await pressWith(p, 'start', pressAnswer, stateAnswer);
+    assert.equal(p.els.said.textContent, `Not recorded. ${LOST_LINE}`, what);
+    assertLostSaid(p.els.said.textContent, what);
+    noRawSession(p.els.said.textContent, what);
+    assertRetry(p, what);
+  }
+
+  const timeout = await s.page(id);
+  await pressWith(timeout, 'start', lostError(SESSION_LOST_MESSAGE), { error: { code: -32000, message: 'no answer in time' } });
+  assert.equal(timeout.els.said.textContent, `Not recorded. ${LOST_LINE} Heyfleet could not be asked: no answer in time`);
+  assertRetry(timeout, 'second text, then a time-out');
+
+  const good = await s.page(id);
+  await pressWith(good, 'do-not', lostResult(SESSION_LOST_MESSAGE), undefined);
+  assert.ok(good.els.said.textContent.startsWith(`Not recorded. ${LOST_LINE}`), good.els.said.textContent);
+  assertLostSaid(good.els.said.textContent, 'second text, then a good read');
+  assertButtonsUsable(good, 'second text, then a good read');
+  assert.equal(retryShown(good), false, 'no Try again beside the buttons');
+  assert.equal(jobRow(h, 'copilot', id).start, null, 'nothing is recorded');
+  assert.equal(jobRow(h, 'copilot', id).ended, null, 'nothing is recorded');
+  assert.equal(reportsOf(h, 'copilot').length, 0);
+});
+
+test('copilot, lost server, second text: Try again while it is still lost shows the line and Try again again; with the server back it draws the choice', T, async (t) => {
+  const s = await standIn(t, 'copilot', ['run the checks']);
+  const { h, other, ids: [id] } = s;
+  const p = await loadedWith(s, id, lostError(SESSION_LOST_MESSAGE));
+  assertRetry(p, 'set-up: lost');
+  await retryWith(p, id, lostResult(SESSION_LOST_MESSAGE));
+  assert.equal(p.els.said.textContent, LOST_LINE);
+  assertRetry(p, 'still lost');
+  await retryWith(p, id, undefined);
+  assertWaits(p, { state: await s.state(id), other, h, body: 'run the checks', where: 'after Try again' });
+  assert.equal(retryShown(p), false, 'Try again is hidden once the choice is drawn');
+});
+
+test('copilot: a sentence that only resembles the second text keeps the old texts, with no advice', T, async (t) => {
+  const s = await standIn(t, 'copilot', ['run the checks']);
+  const { ids: [id] } = s;
+  for (const [what, message] of SESSION_LOOK_ALIKE) {
+    for (const answer of [lostError(message), lostResult(message)]) {
+      const p = await loadedWith(s, id, answer);
+      assert.equal(p.els.said.textContent, `Heyfleet could not be asked: ${message}`, `${what}: ${JSON.stringify(answer)}`);
+      assert.doesNotMatch(p.els.said.textContent, /Send any message in this chat/, `${what}: no advice`);
+    }
+    const pressed = await s.page(id);
+    await pressWith(pressed, 'start', lostError(message), undefined);
+    assert.ok(pressed.els.said.textContent.startsWith(`Not recorded: ${message}.`), `${what}, press: ${pressed.els.said.textContent}`);
+    assert.doesNotMatch(pressed.els.said.textContent, /Send any message in this chat/, `${what}, press: no advice`);
+  }
+});
+
+for (const harness of ['codex', 'orca', 'antigravity']) {
+  test(`${harness}: the second text "This session no longer has this MCP server." keeps the old texts, with no advice and no Try again`, T, async (t) => {
+    const s = await standIn(t, harness, ['run the checks']);
+    const { h, ids: [id] } = s;
+    for (const [form, answer] of [['error', lostError(SESSION_LOST_MESSAGE)], ['isError', lostResult(SESSION_LOST_MESSAGE)]]) {
+      const p = await loadedWith(s, id, answer);
+      assert.equal(p.els.said.textContent, `Heyfleet could not be asked: ${SESSION_LOST_MESSAGE}`, `${harness}, load, ${form}`);
+      assert.equal(retryShown(p), false, `${harness}, load, ${form}: no Try again`);
+    }
+    const pressed = await s.page(id);
+    await pressWith(pressed, 'start', lostError(SESSION_LOST_MESSAGE), lostError(SESSION_LOST_MESSAGE));
+    assert.equal(pressed.els.said.textContent, `Not recorded: ${SESSION_LOST_MESSAGE}. Heyfleet could not be asked: ${SESSION_LOST_MESSAGE}`, `${harness}: press, then the state`);
+    assert.equal(retryShown(pressed), false, `${harness}: press: no Try again`);
+    assert.doesNotMatch(pressed.els.said.textContent, /Send any message in this chat/, `${harness}: no advice`);
+    assert.equal(jobRow(h, harness, id).start, null, 'nothing is recorded');
+  });
+}

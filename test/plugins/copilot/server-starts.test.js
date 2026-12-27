@@ -31,7 +31,10 @@ import { logRecorder } from './waker-helpers.js';
 import { realSpawn, gateWith, copilotWorld, copilotHome, googleFor, homeState, withServers } from './server-helpers.js';
 
 const T = { timeout: 60_000 };
-const ON_TOOLS = [...TOOL_NAMES].sort();
+// Since GitHub Copilot shows its pages again (2026-12-27), its server lists the
+// three choice tools and the three panel tools beside the five, once the app
+// turns the server on, as in server.test.js.
+const ON_TOOLS = [...TOOL_NAMES, 'choice_press', 'choice_state', 'open_panel', 'panel_change', 'panel_state', 'show_choice'].sort();
 
 const noServerLine = (name, chat) =>
   `heyfleet: wake for ${name} sent to chat ${chat}, but Copilot did not start Heyfleet in that chat; its notices stay unread for inbox`;

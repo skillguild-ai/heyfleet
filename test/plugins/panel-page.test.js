@@ -629,3 +629,94 @@ for (const [harness, htmlOf] of [
     }
   });
 }
+
+// ------------------------------------------------------------ the second text of a lost server (2026-12-27)
+// A live round in Copilot (app 1.0.129, runtime 1.0.126-4) found a second
+// text: after an idle unload, a click on the chat in Copilot's list resumed it
+// with no Heyfleet server, and the page's own call failed with "This session
+// no longer has this MCP server." It names no server. In Copilot's page it
+// counts exactly as the first text, as the sentence written so, followed by
+// `.`, whitespace or the end, also inside a longer message. A sentence that
+// only resembles it, and the pages of Codex and Antigravity, keep the old texts.
+
+const SESSION_LOST = [
+  ['the sentence alone', 'This session no longer has this MCP server.'],
+  ['after a prefix', 'MCP error -32603: This session no longer has this MCP server.'],
+  ['followed by a space', 'This session no longer has this MCP server (it was not given again)'],
+  ['at the end, with no dot', 'MCP error -32603: This session no longer has this MCP server'],
+];
+const SESSION_LOST_MESSAGE = SESSION_LOST[0][1];
+const SESSION_LOOK_ALIKE = [
+  ['a longer word after it', 'This session no longer has this MCP server tool.'],
+  ['other case', 'this session no longer has this mcp server.'],
+  ['other words', 'This session still has this MCP server.'],
+];
+const noRawSession = (status, where) =>
+  assert.doesNotMatch(status, /no longer has this MCP server/i, `${where}: no raw error: ${status}`);
+
+for (const [form, lost] of [['a JSON-RPC error', lostError(SESSION_LOST_MESSAGE)], ['an isError result', lostResult(SESSION_LOST_MESSAGE)]]) {
+  test(`copilot, lost server, second text: "This session no longer has this MCP server." as ${form} on the first load, a refresh and a change shows the line, "Not done. " for the change; Refresh with the server back draws the panel`, T, async (t) => {
+    const first = await boot(t, copilot({ firstAnswer: lost }));
+    assert.equal(first.byId.status.textContent, LOST_LINE, 'first load');
+    assertLostSaid(first.byId.status.textContent, 'first load');
+    noRawSession(first.byId.status.textContent, 'first load');
+    await assertRefreshDraws(first, 'first load');
+
+    const refreshed = await boot(t, copilot());
+    await refreshWith(refreshed, lost);
+    assert.equal(refreshed.byId.status.textContent, LOST_LINE, 'refresh');
+    await assertRefreshDraws(refreshed, 'refresh');
+
+    const changed = await boot(t, copilot());
+    await changeWith(changed, lost);
+    assert.equal(changed.byId.status.textContent, `Not done. ${LOST_LINE}`, 'change');
+    assertLostSaid(changed.byId.status.textContent, 'change');
+    noRawSession(changed.byId.status.textContent, 'change');
+    await assertRefreshDraws(changed, 'change');
+  });
+}
+
+test('copilot, lost server, second text: the same after a prefix, before a space or at the end with no dot', T, async (t) => {
+  for (const [what, message] of SESSION_LOST) {
+    for (const answer of [lostError(message), lostResult(message)]) {
+      const first = await boot(t, copilot({ firstAnswer: answer }));
+      assert.equal(first.byId.status.textContent, LOST_LINE, `${what}, first load: ${JSON.stringify(answer)}`);
+      const page = await boot(t, copilot());
+      await changeWith(page, answer);
+      assert.equal(page.byId.status.textContent, `Not done. ${LOST_LINE}`, `${what}, change: ${JSON.stringify(answer)}`);
+    }
+  }
+});
+
+test('copilot: a sentence that only resembles the second text keeps the old texts', T, async (t) => {
+  for (const [what, message] of SESSION_LOOK_ALIKE) {
+    const first = await boot(t, copilot({ firstAnswer: lostError(message) }));
+    assert.equal(first.byId.status.textContent, `No link to the app: ${message}`, `${what}, first load`);
+    const shown = await boot(t, copilot({ firstAnswer: lostResult(message) }));
+    assert.equal(shown.byId.status.textContent, message, `${what}, first load, isError result: the text of the answer`);
+    const page = await boot(t, copilot());
+    await changeWith(page, lostError(message));
+    assert.equal(page.byId.status.textContent, `Not done: ${message}`, `${what}, change`);
+    for (const p of [first, shown, page]) assert.doesNotMatch(p.byId.status.textContent, /Send any message in this chat/, `${what}: no advice`);
+  }
+});
+
+for (const [harness, htmlOf] of [
+  ['codex', () => pageOf('codex')],
+  ['antigravity', () => pageOf('antigravity')],
+  ['PANEL_HTML', () => PANEL_HTML],
+]) {
+  test(`${harness}: the second text "This session no longer has this MCP server." keeps the old texts, with no advice`, T, async (t) => {
+    const html = htmlOf();
+    const first = await boot(t, { html, firstAnswer: lostError(SESSION_LOST_MESSAGE) });
+    assert.equal(first.byId.status.textContent, `No link to the app: ${SESSION_LOST_MESSAGE}`, 'first load, error');
+    const shown = await boot(t, { html, firstAnswer: lostResult(SESSION_LOST_MESSAGE) });
+    assert.equal(shown.byId.status.textContent, SESSION_LOST_MESSAGE, 'first load, isError result: the text of the answer');
+    const page = await boot(t, { html });
+    await refreshWith(page, lostError(SESSION_LOST_MESSAGE));
+    assert.equal(page.byId.status.textContent, `No link to the app: ${SESSION_LOST_MESSAGE}`, 'refresh');
+    await changeWith(page, lostError(SESSION_LOST_MESSAGE));
+    assert.equal(page.byId.status.textContent, `Not done: ${SESSION_LOST_MESSAGE}`, 'change');
+    for (const p of [first, shown, page]) assert.doesNotMatch(p.byId.status.textContent, /Send any message in this chat/, `${harness}: no advice`);
+  });
+}
