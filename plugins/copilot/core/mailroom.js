@@ -2,7 +2,8 @@
 // message-delivery "One mailroom per identity").
 //
 // It runs inside a process of the identity (the tool server of a chat, for
-// Claude Code, Codex and Copilot). It takes the lease when it is free; while it holds
+// Claude Code and Copilot; for Codex the plugin's mailroom process too, with
+// the tool servers as standbys, since 2026-12-27). It takes the lease when it is free; while it holds
 // it, it is the identity's one mailroom and runs, under the lease:
 // - the receive loop on the inbox subscription (core/receive.js runInbox);
 // - the directory, read again and again (core/directory.js readDirectory); first
@@ -26,6 +27,11 @@
 // other loops are not counted: they often wait for the same gcloud run.
 // onWorks is told each time Google has answered an inbox pull, and each time
 // another process holds the lease, so that there is nothing to do here.
+// standby, when given, keeps the runner a standby while it returns true: it
+// takes no lease then (onWorks is told, as when another process holds it),
+// and a runner that holds the lease gives it up within about acquireEveryMs
+// (the Codex tool servers, while the plugin's mailroom process runs;
+// 2026-12-27).
 
 import { setTimeout as delay } from 'node:timers/promises';
 import { performance } from 'node:perf_hooks';
@@ -82,6 +88,7 @@ export function startMailroom({
   onWorks,
   onState,
   fallback,
+  standby,
 } = {}) {
   const resolveTopics =
     typeof topics === 'function'
@@ -100,6 +107,15 @@ export function startMailroom({
 
   const onError = (error) => {
     if (!isTokenError(error)) tellError?.(error);
+  };
+
+  // A standby that cannot say counts as no standby: the lease still keeps one mailroom.
+  const inStandby = () => {
+    try {
+      return standby?.() === true;
+    } catch {
+      return false;
+    }
   };
 
   const stopAll = new AbortController();
@@ -277,6 +293,16 @@ export function startMailroom({
     const onStop = () => session.abort();
     stopAll.signal.addEventListener('abort', onStop, { once: true });
     let configBroken = false;
+    let yielded = false;
+    const yieldTimer = standby
+      ? setInterval(() => {
+          if (inStandby()) {
+            yielded = true;
+            session?.abort();
+          }
+        }, acquireEveryMs)
+      : null;
+    yieldTimer?.unref?.();
     const checkConfig = () => {
       try {
         return resolveTopics();
@@ -322,7 +348,8 @@ export function startMailroom({
       refreshDone.finally(() => pendingRefreshes.delete(refreshDone));
       stopAll.signal.removeEventListener('abort', onStop);
       session = null;
-      if (configBroken) lease.release();
+      if (yieldTimer) clearInterval(yieldTimer);
+      if (configBroken || yielded) lease.release();
     }
   }
 
@@ -336,7 +363,9 @@ export function startMailroom({
         quietly(onError, error);
       }
       let got = false;
-      if (configOk) {
+      if (configOk && inStandby()) {
+        quietly(onWorks);
+      } else if (configOk) {
         try {
           got = lease.tryAcquire();
           if (!got) quietly(onWorks);

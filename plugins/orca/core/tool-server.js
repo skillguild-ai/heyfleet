@@ -366,6 +366,9 @@ export async function startToolServer({
       ...mailroomOptions,
       onError,
       topics: readTopics,
+      // A plugin's standby looks at this store (the Codex plugin: while its
+      // mailroom process runs; 2026-12-27).
+      ...(typeof mailroomOptions.standby === 'function' ? { standby: () => mailroomOptions.standby(store) } : {}),
     });
     const log = chatsLog(dir);
     tools = createTools({
