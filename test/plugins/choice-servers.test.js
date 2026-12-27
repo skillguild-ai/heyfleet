@@ -29,7 +29,7 @@ import { claimAnnouncements } from '../../core/notices.js';
 import { SKIP } from '../core/helpers/setup-fakes.js';
 import { fakeGoogle } from '../core/helpers/google.js';
 import { scratch } from '../core/helpers/procs.js';
-import { JOB_WAITS_TOLD, JOB_WAITS } from '../core/helpers/answers.js';
+import { jobWaitsToldIn, jobWaitsIn } from '../core/helpers/answers.js';
 import {
   AT_ONCE_LINE, CHOICE_URI_TEXT, PAGE_MIME_TEXT, CHOICE_TOOL_NAMES, JOB_CHOICE_TOLD, JOB_CHOICE,
 } from '../core/helpers/choice-page.js';
@@ -298,14 +298,16 @@ for (const harness of ['codex', 'copilot', 'claude-code', 'antigravity']) {
     const named = await defaultClient.call('whoami', { name: 'main', chat_ticket: ticket() });
     assert.notEqual(named.isError, true, textOf(named));
     const first = textOf(await defaultClient.call('inbox', { id: idDefault, chat_ticket: ticket() }));
-    assert.equal(first.split('\n')[1], defaultOn ? JOB_CHOICE_TOLD : JOB_WAITS_TOLD, `${harness} default first read: ${first}`);
+    // In words, the line names the panel in every app but GitHub Copilot,
+    // which draws none and points to the agent instead (2026-12-26).
+    assert.equal(first.split('\n')[1], defaultOn ? JOB_CHOICE_TOLD : jobWaitsToldIn(harness), `${harness} default first read: ${first}`);
     const again = textOf(await defaultClient.call('inbox', { id: idDefault, chat_ticket: ticket() }));
-    assert.equal(again.split('\n')[1], defaultOn ? JOB_CHOICE : JOB_WAITS, `${harness} default read again: ${again}`);
+    assert.equal(again.split('\n')[1], defaultOn ? JOB_CHOICE : jobWaitsIn(harness), `${harness} default read again: ${again}`);
 
     const overrideClient = await serve(t, harness, h.home, { pubsub: h.mail.client(`${harness}-inbox-override`), tokens: h.tokens, choice: !defaultOn });
     const overFirst = textOf(await overrideClient.call('inbox', { id: idOverride, chat_ticket: ticket() }));
-    assert.equal(overFirst.split('\n')[1], defaultOn ? JOB_WAITS_TOLD : JOB_CHOICE_TOLD, `${harness} override first read: ${overFirst}`);
+    assert.equal(overFirst.split('\n')[1], defaultOn ? jobWaitsToldIn(harness) : JOB_CHOICE_TOLD, `${harness} override first read: ${overFirst}`);
     const overAgain = textOf(await overrideClient.call('inbox', { id: idOverride, chat_ticket: ticket() }));
-    assert.equal(overAgain.split('\n')[1], defaultOn ? JOB_WAITS : JOB_CHOICE, `${harness} override read again: ${overAgain}`);
+    assert.equal(overAgain.split('\n')[1], defaultOn ? jobWaitsIn(harness) : JOB_CHOICE, `${harness} override read again: ${overAgain}`);
   });
 }

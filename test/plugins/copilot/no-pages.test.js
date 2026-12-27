@@ -11,7 +11,10 @@
 //   serves no page either); resources/list, resources/templates/list and
 //   resources/read are unknown methods;
 // - inbox for a job that waits asks the agent to ask the user in words, as in
-//   an app whose choice switch is off, and does not name show_choice;
+//   an app whose choice switch is off, and does not name show_choice; the
+//   texts on setting jobs to start at once point to the agent, not to the
+//   panel (inbox, and friends jobs at-once), while the other apps keep the
+//   panel in them;
 // - the press on a mailbox row is off by default (PANEL_PRESS_ON.copilot);
 // - the other apps keep their pages as before: Codex, Orca and Antigravity
 //   offer show_choice, Codex and Antigravity open_panel and the panel page,
@@ -31,12 +34,14 @@ import path from 'node:path';
 import { pathToFileURL } from 'node:url';
 import { STEADY, copilotWorld, googleFor, withServers } from './server-helpers.js';
 import { repoRoot, scratch } from '../../core/helpers/procs.js';
-import { A, B, SECOND, SUBSCRIPTION, certs, fakePubSub } from '../../core/helpers/messages.js';
+import { A, ADDRESS, B, SECOND, SUBSCRIPTION, certs, fakePubSub } from '../../core/helpers/messages.js';
 import { jobFrom } from '../../core/helpers/ends.js';
 import { mcpStreams, mcpClient } from '../../core/helpers/mcp-client.js';
-import { JOB_WAITS_TOLD, JOB_WAITS } from '../../core/helpers/answers.js';
+import {
+  JOB_WAITS_TOLD, JOB_WAITS, JOB_WAITS_TOLD_COPILOT, JOB_WAITS_COPILOT, AT_ONCE_ANSWER_LINE, AT_ONCE_ANSWER_LINE_COPILOT,
+} from '../../core/helpers/answers.js';
 import { receiveBatch } from '../../../core/receive.js';
-import { TOKENS, TOOL_NAMES, within } from '../codex/helpers.js';
+import { APP_CODEX, FAST, TOKENS, TOOL_NAMES, codexStore, makeHome, setIdentity as setCodexIdentity, within } from '../codex/helpers.js';
 import { CHAT_1, setIdentity } from './helpers.js';
 import { sendRecorder } from './waker-helpers.js';
 
@@ -208,16 +213,21 @@ test('the switches of core: the choice is off in copilot, copilot is no panel ap
 
 // ============================================================ inbox for a job that waits
 
-test('copilot plugin server, as the app starts it: inbox for a job that waits asks the agent to ask the user in words, and names no show_choice', T, async (t) => {
-  const w = copilotWorld(t, 'no-pages-job-');
-  await setIdentity(w.store, CHAT_1, 'kq');
-  // A job from friend B to kq, received through the real path while the seed
-  // lease is held; its friend's jobs ask first, so it waits for the user.
+// A job from friend B to kq in `store`, received through the real path while
+// `lease` is held; its friend's jobs ask first, so it waits for the user.
+async function waitingJob(lease) {
   const job = jobFrom({ from: B, to: A, toBot: 'kq', body: 'please run the checks', created: Date.now() - SECOND });
   const out = await receiveBatch({
-    lease: w.ctx.lease, pubsub: fakePubSub(), subscription: SUBSCRIPTION, identity: A, batch: [job.pulled], now: Date.now(), certs,
+    lease, pubsub: fakePubSub(), subscription: SUBSCRIPTION, identity: A, batch: [job.pulled], now: Date.now(), certs,
   });
   assert.deepEqual(out.results.map((r) => r.result), ['stored'], `set-up: the job is stored: ${JSON.stringify(out.results)}`);
+  return job;
+}
+
+test('copilot plugin server, as the app starts it: inbox for a job that waits asks the agent to ask the user in words, names no show_choice, and points to the agent, not to the panel, on the first and a later reading', T, async (t) => {
+  const w = copilotWorld(t, 'no-pages-job-');
+  await setIdentity(w.store, CHAT_1, 'kq');
+  const job = await waitingJob(w.ctx.lease);
   w.ctx.lease.release();
   await withServers(async (open) => {
     const { server, client, from } = await open({ home: w.b.home, google: w.google, label: 'jobs' });
@@ -225,11 +235,69 @@ test('copilot plugin server, as the app starts it: inbox for a job that waits as
     await client.initialize();
     const first = await from(CHAT_1, 'inbox', { id: job.idHex });
     assert.ok(first.startsWith(`[heyfleet notice — job ${job.idHex}, `), `a job: ${first.split('\n')[0]}`);
-    assert.equal(first.split('\n')[1], JOB_WAITS_TOLD, `first read: ${first}`);
+    assert.equal(first.split('\n')[1], JOB_WAITS_TOLD_COPILOT, `first read: ${first}`);
+    assert.ok(first.includes('Ask your user in words whether to start it; you may add one line that jobs from this friend can be set to start at once by telling you. '), first);
     assert.doesNotMatch(first, /show_choice/, 'the first read names no show_choice');
+    assert.doesNotMatch(first, /\bpanel\b/i, 'the first read names no panel');
     const again = await from(CHAT_1, 'inbox', { id: job.idHex });
-    assert.equal(again.split('\n')[1], JOB_WAITS, `read again: ${again}`);
+    assert.equal(again.split('\n')[1], JOB_WAITS_COPILOT, `read again: ${again}`);
     assert.doesNotMatch(again, /show_choice/, 'the second read names no show_choice');
+    assert.doesNotMatch(again, /\bpanel\b/i, 'the second read names no panel');
+  });
+});
+
+test('copilot plugin server, as the app starts it: friends jobs at-once says the setting holds for every chat and can be changed back by telling the agent, with no panel; ask is unchanged', T, async (t) => {
+  const w = copilotWorld(t, 'no-pages-friends-');
+  await setIdentity(w.store, CHAT_1, 'kq');
+  w.ctx.lease.release();
+  const address = ADDRESS.get(B);
+  await withServers(async (open) => {
+    const { server, client } = await open({ home: w.b.home, google: w.google, label: 'friends' });
+    assert.equal(server.on, true, 'set-up: the server is on');
+    await client.initialize();
+    // The app's hook gives a ticket only to whoami, send and inbox; friends
+    // goes without one, as the app calls it.
+    const set = await client.text('friends', { action: 'jobs', address, start: 'at-once' });
+    assert.equal(set, `Jobs from ${address} now start at once.\n${AT_ONCE_ANSWER_LINE_COPILOT}`);
+    assert.equal(AT_ONCE_ANSWER_LINE_COPILOT, 'Start at once means that every job from any chat of that app starts at once, without a question. This can be changed back at any time by telling the agent.');
+    assert.doesNotMatch(set, /\bpanel\b/i, 'no panel');
+    const back = await client.text('friends', { action: 'jobs', address, start: 'ask' });
+    assert.equal(back, `Jobs from ${address} now wait for your user each time.`);
+  });
+});
+
+test('codex plugin server with its choice off (an explicit override): the same two replies keep the panel', T, async (t) => {
+  const s = scratch(t, 'no-pages-codex-');
+  const set = makeHome(s, 'home', 'codex', { machine: 'mac-c', account: 'c-msg@example.com' });
+  const ctx = codexStore(s, set.home, { base: Date.now() - 60_000 });
+  const chat = 'codex-chat-1';
+  await setCodexIdentity(ctx.store, chat, 'kq');
+  const job = await waitingJob(ctx.lease);
+  ctx.lease.release();
+  const { issueTicket } = await load('core', 'chats.js');
+  const ticket = () => issueTicket(ctx.store, { chat });
+  const { startCodexToolServer } = await load('plugins', 'codex', 'scripts', 'server.js');
+  const google = googleFor(set);
+  const address = ADDRESS.get(B);
+  await withServers(async (_open, openWith) => {
+    const { server, client } = await openWith(
+      ({ input, output }) =>
+        startCodexToolServer({
+          home: set.home, env: {}, parentExecutable: APP_CODEX, input, output, pubsub: google.client('codex'), tokens: TOKENS, certs,
+          queue: async () => true, wakeEveryMs: 20, mailroom: FAST, choice: false,
+        }),
+      'codex server',
+    );
+    assert.equal(server.on, true, 'set-up: the server is on');
+    await client.initialize();
+    const first = await client.text('inbox', { id: job.idHex, chat_ticket: ticket() });
+    assert.equal(first.split('\n')[1], JOB_WAITS_TOLD, `codex, first read: ${first}`);
+    assert.ok(first.includes(', in the panel or by telling you. '), first);
+    const again = await client.text('inbox', { id: job.idHex, chat_ticket: ticket() });
+    assert.equal(again.split('\n')[1], JOB_WAITS, `codex, read again: ${again}`);
+    const jobs = await client.text('friends', { action: 'jobs', address, start: 'at-once', chat_ticket: ticket() });
+    assert.equal(jobs, `Jobs from ${address} now start at once.\n${AT_ONCE_ANSWER_LINE}`);
+    assert.match(jobs, /This can be changed back in the panel at any time\.$/);
   });
 });
 
