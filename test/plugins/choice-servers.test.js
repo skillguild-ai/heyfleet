@@ -60,15 +60,15 @@ const MOD = ['claude-code'];
 const MOD_PANEL_TOOLS = ['panel_change', 'panel_state'];
 
 // The apps whose choice switch is on by default after the first round of live
-// checks (Codex, Orca) and the second (Antigravity, where the choice was drawn
-// and its Start started the job), both 2026-12-26; Claude Code stays off by
-// default, as nothing was drawn there, and GitHub Copilot is off again
-// (2026-12-26, for the reason above).
-const CHOICE_ON_DEFAULT = ['codex', 'orca', 'antigravity'];
+// checks (Codex, Orca), the second (Antigravity, where the choice was drawn
+// and its Start started the job) and a later round in Claude Code's desktop app
+// (its mod drew the choice and its Start started the job), all 2026-12-26.
+// GitHub Copilot is off again (2026-12-26, for the reason above).
+const CHOICE_ON_DEFAULT = ['codex', 'orca', 'antigravity', 'claude-code'];
 
 // ============================================================ the switch is off
 
-test('CHOICE_SWITCH is on for orca, codex and antigravity and off for claude-code and copilot', () => {
+test('CHOICE_SWITCH is on for orca, codex, antigravity and claude-code and off for copilot', () => {
   for (const harness of HARNESSES) {
     assert.equal(CHOICE_SWITCH[harness], CHOICE_ON_DEFAULT.includes(harness), harness);
   }
@@ -270,9 +270,10 @@ test('codex: with choice true, Do not and Always through the server do what a pr
 // ============================================================ inbox wording by default and override
 
 // After the first round of live checks (2026-12-26), codex tells the agent to
-// call show_choice by default (choice omitted), and antigravity after the
-// second round (2026-12-26), while claude-code keeps asking in words, and so
-// does copilot again (2026-12-26); an explicit boolean still overrides both.
+// call show_choice by default (choice omitted), antigravity after the second
+// round, and claude-code after its own live check saw the mod draw the choice
+// (all 2026-12-26), while copilot asks in words again (2026-12-26); an
+// explicit boolean still overrides the default.
 for (const harness of ['codex', 'copilot', 'claude-code', 'antigravity']) {
   const other = OTHER[harness];
   const defaultOn = CHOICE_ON_DEFAULT.includes(harness);

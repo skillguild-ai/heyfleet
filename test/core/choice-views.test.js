@@ -31,31 +31,33 @@ test('CHOICE_URI and PAGE_MIME are the resource of design.md decision 18', () =>
   assert.equal(views.PAGE_MIME, PAGE_MIME_TEXT);
 });
 
-// On for Codex and Orca after the first round of live checks, and for
-// Antigravity after the second (2026-12-26); Claude Code stays off. GitHub
+// On for Codex and Orca after the first round of live checks, for
+// Antigravity after the second, and for Claude Code after a later round saw
+// its mod draw the choice and its Start start the job (all 2026-12-26). GitHub
 // Copilot is off again (2026-12-26): a Copilot chat that the app brought back
 // after its idle unload got no Heyfleet tool server while the plugin offered
 // page tools, and kept its tools when they were left out.
-test('CHOICE_SWITCH: one switch for each of the five plugins, on for orca, codex and antigravity, off for claude-code and copilot, and frozen', () => {
-  assert.deepEqual({ ...views.CHOICE_SWITCH }, { 'claude-code': false, codex: true, copilot: false, orca: true, antigravity: true });
+test('CHOICE_SWITCH: one switch for each of the five plugins, on for orca, codex, antigravity and claude-code, off for copilot, and frozen', () => {
+  assert.deepEqual({ ...views.CHOICE_SWITCH }, { 'claude-code': true, codex: true, copilot: false, orca: true, antigravity: true });
   assert.deepEqual(Object.keys(views.CHOICE_SWITCH).sort(), [...HARNESSES].sort());
   assert.ok(Object.isFrozen(views.CHOICE_SWITCH), 'frozen');
 });
 
 test('choiceOn: defaults to CHOICE_SWITCH when override is omitted, and respects explicit boolean overrides', () => {
-  for (const harness of ['orca', 'codex', 'antigravity']) {
+  for (const harness of ['orca', 'codex', 'antigravity', 'claude-code']) {
     assert.equal(views.choiceOn(harness), true, `${harness}: on by default`);
     assert.equal(views.choiceOn(harness, undefined), true, `${harness}: undefined uses default`);
     assert.equal(views.choiceOn(harness, false), false, `${harness}: false overrides default`);
     assert.equal(views.choiceOn(harness, true), true, `${harness}: true stays on`);
   }
-  for (const harness of ['claude-code', 'copilot']) {
+  for (const harness of ['copilot']) {
     assert.equal(views.choiceOn(harness), false, `${harness}: off by default`);
     assert.equal(views.choiceOn(harness, undefined), false, `${harness}: undefined uses default`);
     assert.equal(views.choiceOn(harness, true), true, `${harness}: true overrides default`);
     assert.equal(views.choiceOn(harness, false), false, `${harness}: false stays off`);
   }
   assert.equal(views.choiceOn('unknown-harness'), false, 'unknown harness is off');
+  assert.equal(views.choiceOn('unknown-harness', true), true, 'unknown harness: true overrides');
 });
 
 test('CHOICE_TOOLS has the three tools, each with a name, a title, a description, an input schema, annotations and _meta', () => {

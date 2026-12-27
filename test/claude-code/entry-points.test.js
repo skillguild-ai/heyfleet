@@ -39,8 +39,10 @@ test('scripts/server.js on, not set up: five tools, each call says to run setup,
     const init = await client.initialize();
     assert.equal(init.result.serverInfo.name, 'heyfleet');
     const tools = (await client.request('tools/list')).result.tools;
-    // The five tools and the panel's two page-only tools for the plugin's mod (step 9, 2026-12-25).
-    assert.deepEqual(tools.map((x) => x.name).sort(), ['friends', 'inbox', 'log', 'panel_change', 'panel_state', 'send', 'whoami']);
+    // The five tools, the three tools of the choice (on in Claude Code since its
+    // live check saw the mod draw it, 2026-12-26) and the panel's two page-only
+    // tools for the plugin's mod (step 9, 2026-12-25).
+    assert.deepEqual(tools.map((x) => x.name).sort(), ['choice_press', 'choice_state', 'friends', 'inbox', 'log', 'panel_change', 'panel_state', 'send', 'show_choice', 'whoami']);
     const result = await client.call('whoami', { bot: 'kq' });
     assert.deepEqual(result, { content: [{ type: 'text', text: notSetUp('claude-code') }], isError: true });
   } catch (error) {

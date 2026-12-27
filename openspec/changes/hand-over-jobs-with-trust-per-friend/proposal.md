@@ -35,7 +35,7 @@ The next version lets an agent hand a whole job to another agent in one message.
 
 ## Impact
 
-- `core/`: `clean-text.js`, `wire.js`, `directory.js`, `receive.js`, `publisher.js`, `notices.js`, `tools.js`, `tool-server.js`, `friends.js`, `store.js`, `mailroom.js`, `chats.js`; new: the end of a job, the record, the pages of the choice and the panel. In the plugins: the mod of Claude Code, the pages for Codex, Copilot and Antigravity (in Copilot switched off for now, design.md decision 74), Orca's panel and mail, and the five skills.
+- `core/`: `clean-text.js`, `wire.js`, `directory.js`, `receive.js`, `publisher.js`, `notices.js`, `tools.js`, `tool-server.js`, `friends.js`, `store.js`, `mailroom.js`, `chats.js`; new: the end of a job, the record, the pages of the choice and the panel. In the plugins: the mod of Claude Code, the pages for Codex, Copilot and Antigravity (in Copilot switched off for now, design.md decision 75), Orca's panel and mail, and the five skills.
 - Store: new columns in `cards`, `friends`, `messages` and `sent`. An older store gets them when it is opened, and an older version can go on working on it.
 - Texts: README, `PRIVACY.md`, `docs/agent-setup.md`, `docs/design.md`, the plugin READMEs and the context in `openspec/config.yaml`.
 - After the update, a job from any friend waits for the user until the user sets that friend to start at once. The release notes say so.

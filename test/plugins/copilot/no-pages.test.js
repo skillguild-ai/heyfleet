@@ -100,8 +100,9 @@ function assertNoPages(seen, where, noPagesProtocol) {
 }
 
 // The version that a tool server without pages answers to the page protocol:
-// that of Claude Code's server, which serves no page (its choice switch is
-// off and its mod draws its panel).
+// that of Claude Code's server with its choice switched off explicitly, which
+// serves no page (its mod draws its panel, and with the choice off there is
+// no choice either).
 let noPagesProtocolSeen = null;
 async function noPagesProtocol(t) {
   if (noPagesProtocolSeen) return noPagesProtocolSeen;
@@ -111,7 +112,7 @@ async function noPagesProtocol(t) {
   fs.mkdirSync(bare);
   const { input, output } = mcpStreams();
   const client = mcpClient(input, output, { timeoutMs: 20_000 });
-  const server = await startToolServer({ harness: 'claude-code', home: bare, input, output, tokens: TOKENS, certs });
+  const server = await startToolServer({ harness: 'claude-code', home: bare, input, output, tokens: TOKENS, certs, choice: false });
   try {
     const init = await initializeWith(client, PAGE_PROTOCOL);
     assert.equal(init.result.capabilities.resources, undefined, 'set-up: Claude Code serves no page');

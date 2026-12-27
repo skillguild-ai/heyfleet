@@ -386,8 +386,10 @@ test('runToolServer when on gives the five core tools and resolves closed when i
   const srv = await startServer(ctx);
   assert.equal(srv.result.on, true);
   const tools = (await srv.client.request('tools/list')).result.tools;
-  // The five tools and the panel's two page-only tools for the plugin's mod (step 9, 2026-12-25).
-  assert.deepEqual(tools.map((x) => x.name).sort(), ['friends', 'inbox', 'log', 'panel_change', 'panel_state', 'send', 'whoami']);
+  // The five tools, the three tools of the choice (on in Claude Code since its
+  // live check saw the mod draw it, 2026-12-26) and the panel's two page-only
+  // tools for the plugin's mod (step 9, 2026-12-25).
+  assert.deepEqual(tools.map((x) => x.name).sort(), ['choice_press', 'choice_state', 'friends', 'inbox', 'log', 'panel_change', 'panel_state', 'send', 'show_choice', 'whoami']);
   await srv.end();
   assert.deepEqual(srv.client.checkOnlyJsonLines(), []);
 });
@@ -419,8 +421,10 @@ test('runToolServer when on but not set up: five tools, each call says to run se
   const srv = await startServer(bare);
   assert.equal(srv.result.on, true);
   const tools = (await srv.client.request('tools/list')).result.tools;
-  // The five tools and the panel's two page-only tools for the plugin's mod (step 9, 2026-12-25).
-  assert.deepEqual(tools.map((x) => x.name).sort(), ['friends', 'inbox', 'log', 'panel_change', 'panel_state', 'send', 'whoami']);
+  // The five tools, the three tools of the choice (on in Claude Code since its
+  // live check saw the mod draw it, 2026-12-26) and the panel's two page-only
+  // tools for the plugin's mod (step 9, 2026-12-25).
+  assert.deepEqual(tools.map((x) => x.name).sort(), ['choice_press', 'choice_state', 'friends', 'inbox', 'log', 'panel_change', 'panel_state', 'send', 'show_choice', 'whoami']);
   const result = await srv.client.call('whoami', { bot: 'kq' });
   assert.deepEqual(result, { content: [{ type: 'text', text: notSetUp('claude-code') }], isError: true });
   assert.equal(await chatIdentity({ env: envOf(bare.home, ON_ENV), home: bare.home, input: promptInput('chat-1') }), null);
