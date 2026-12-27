@@ -35,7 +35,7 @@ Setup SHALL create, with the owner's Google login, two subscriptions per identit
 
 ### Requirement: One mailroom per identity
 
-Each identity SHALL have at most one active mailroom at a time. The mailroom is a program, not an AI, and in the apps only it talks to Google; besides it, `setup`, `rotate` and `doctor` do, when the owner runs them. It pulls the identity's inbox and directory, checks each message, stores it, acknowledges it, hands it to the right chat, and publishes what the chats send and what the owner changes. In each harness it runs where docs/design.md says. A process that has lost the mailroom role SHALL stop pulling, committing and acknowledging. When the mailroom stops or loses its lease while an inbox or directory pull is waiting on Google, for an access token, or between retry attempts, it SHALL end that pull at once without reporting an error; any other error SHALL still be reported. A stop SHALL let a publish under way (a notice or a card) finish within the time the harness gives the process to stop. Where the mailroom runs in open chats' processes, another program of that identity (another open chat's process, for Copilot also the one in the Orca plugin) SHALL take over within one minute when the active one stops, and about one minute after it crashed.
+Each identity SHALL have at most one active mailroom at a time. The mailroom is a program, not an AI, and in the apps only it talks to Google; besides it, `setup`, `rotate` and `doctor` do, when the owner runs them. It pulls the identity's inbox and directory, checks each message, stores it, acknowledges it, hands it to the right chat, and publishes what the chats send and what the owner changes. In each harness it runs where docs/design.md says. A process that has lost the mailroom role SHALL stop pulling, committing and acknowledging. When the mailroom stops or loses its lease while an inbox or directory pull is waiting on Google, for an access token, or between retry attempts, it SHALL end that pull at once without reporting an error; any other error SHALL still be reported. A stop SHALL let a publish under way (a notice or a card) finish within the time the harness gives the process to stop. Where the mailroom runs in open chats' processes, another program of that identity (another open chat's process, for Copilot also the one in the Orca plugin) SHALL take over within one minute when the active one stops, and about one minute after it crashed. In Codex the mailroom runs in the plugin's background process, and the tool servers of open chats SHALL take over the same way when that process stops or crashed.
 
 #### Scenario: Two chats open
 
@@ -46,6 +46,11 @@ Each identity SHALL have at most one active mailroom at a time. The mailroom is 
 
 - **WHEN** the chat whose process runs the mailroom is closed while another chat of that identity stays open
 - **THEN** the other chat's process, or for Copilot the one in the Orca plugin, SHALL become the mailroom within one minute
+
+#### Scenario: Codex mailroom process stops
+
+- **WHEN** the Codex plugin's background process holds the mailroom and stops, while a chat with the plugin stays loaded in the app
+- **THEN** that chat's tool server SHALL become the mailroom within one minute
 
 #### Scenario: Paused mailroom wakes up late
 

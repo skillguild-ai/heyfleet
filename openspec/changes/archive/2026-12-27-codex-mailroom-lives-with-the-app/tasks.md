@@ -12,4 +12,4 @@
 
 - [x] 3.1 Update `docs/design.md` and the README of the Codex plugin
 - [x] 3.2 Run `npm test`, `npm run spec:validate`, and at least four deliberate breaks in a scratch copy
-- [ ] 3.3 Answer the review, then archive `openspec/changes/codex-mailroom-lives-with-the-app/` as the last commit
+- [x] 3.3 Answer the review, then archive `openspec/changes/codex-mailroom-lives-with-the-app/` as the last commit
