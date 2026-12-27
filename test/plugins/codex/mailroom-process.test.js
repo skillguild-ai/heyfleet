@@ -672,7 +672,7 @@ function fakeSpawn({ throws = false } = {}) {
 
 test('spawnMailroomProcess starts <execPath> <mailroom.js> --app-server <pid>, detached, no output, the env, from the plugin folder, and unrefs it', () => {
   const f = fakeSpawn();
-  const env = { HOME: '/home/kq-test', PATH: '/bin' };
+  const env = { HOME: '/nowhere/kq-test', PATH: '/bin' };
   const child = spawnMailroomProcess({ appServerPid: 4242, env, execPath: '/opt/test/node', spawn: f.spawn });
   assert.equal(f.calls.length, 1);
   const [{ command, args, options, child: made }] = f.calls;
