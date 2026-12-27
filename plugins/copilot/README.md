@@ -1,8 +1,8 @@
 # Heyfleet for GitHub Copilot
 
-Each app is good at something of its own. With this plugin, your GitHub Copilot chats can send a job to your agent in the app that fits, and get a notice back.
+Each app is good at something of its own. With this plugin, your GitHub Copilot chats can hand a job over to your agent in the app that fits, and hear back how it ended.
 
-What travels is a short notice that points to the job, for example in an issue. The plugin works in the GitHub Copilot desktop app only, and the app must be in the Applications folder. In a `copilot` terminal chat and in Orca it stays off.
+The whole job can travel in the message; a link to an issue or a file is optional. The plugin works in the GitHub Copilot desktop app only, and the app must be in the Applications folder. In a `copilot` terminal chat and in Orca it stays off.
 
 ## If you added it from Copilot's directory
 
@@ -37,7 +37,7 @@ Then open the GitHub Copilot app and go on with the part "Use" below. Leave out 
 
 Set the app up first, once: [Add another app](https://github.com/skillguild-ai/heyfleet/blob/main/README.md#add-another-app). Then quit the GitHub Copilot app, and open the Terminal app, not a terminal inside Orca.
 
-Know this first. The plugin lets Copilot use three of its four tools without asking you. In exact words:
+Know this first. The plugin lets Copilot use three of its tools without asking you. In exact words:
 
 > the plugin permissionRequest hook auto-approves whoami, send and inbox; friends follows the app's own approval setting: a card in a chat that asks for approval, none in a chat set to approve everything
 
@@ -71,12 +71,17 @@ The tool gives the agent an address such as `sam/macbook/copilot/shop/home`. If 
 
 - **Send:** "Send a Heyfleet notice to sam/macbook/codex/shop: the build is ready." Put the real address of your other chat there.
 - **Read:** "Read your Heyfleet inbox."
-- **Friends:** Two apps must be friends before they can write to each other. On one machine, run `heyfleet connect` in the terminal.
+- **Friends:** Two apps must be friends before they can write to each other. On one machine, ask the agent: "Connect the Heyfleet apps on this computer." You type no command. Across computers, give the agent the friend code of the other side.
+- **Jobs:** A chat can hand over a whole job in one message: "Send sam/macbook/codex/shop a Heyfleet job: run the tests and send me what failed." A job from a friend that asks you first waits: the chat shows its choice below the agent's step, with the buttons Start, Do not and From now on always start, or you answer in words in the chat. Each friend's jobs ask you first until you set them to start at once, in the panel or by telling the agent. The buttons are a convenience, not a lock. More in [Jobs](https://github.com/skillguild-ai/heyfleet/blob/main/README.md#jobs).
+- **Panel:** Ask the agent: "Open the Heyfleet panel." It draws it in the chat, and you can move it to the side panel. It shows this app's address and friend code, your friends with their setting for jobs, and which chat holds each name; a press on such a row opens that chat.
 
 Every notice tries to start a turn in the chat. If the chat is already in a turn, the notice's hint comes into that turn, and messages that you queued stay in the queue. If you expect a notice and see nothing, ask for the inbox. Two limits come from the app:
 
 - The app unloads the last chat about 10 minutes after you hide or cover its window. From then on this plugin cannot receive or wake a chat by itself. If you also use Orca with the [Heyfleet plugin for Orca](https://github.com/skillguild-ai/heyfleet/blob/main/plugins/orca/README.md), that plugin does it instead while Orca is open: it receives also while the GitHub Copilot app is closed, and wakes a chat once the app is open. Without Orca, or with that plugin off, notices wait, for up to 7 days. Write something in any Copilot chat to fetch them.
 - In a chat that is already open, the agent gets no hint when you write. If a wake did not work, ask it to read its inbox.
+- Two cases look alike, and each has its own way out:
+  - Copilot sometimes brings a chat with a name back without starting Heyfleet in it. Then the agent is told when the chat opens, also when no notice waits, and asks you to type `/mcp reload` in that chat and send it; that starts Heyfleet's tools again and uses no AI turn. If the tools are still missing, open a new chat. That this mends it is not proven; see the limits under [For developers](#for-developers).
+  - Copilot unloads an idle chat, and when it brings it back for a choice or a panel that stands open in it, it starts Heyfleet only at the chat's next turn. Until then the page says that Heyfleet is not running there, and a press is not recorded. When the page's call failed because Copilot unloaded the idle chat, send any message in the chat to start Heyfleet again, then press Try again on the choice, or Refresh on the panel.
 
 ### Refresh (after an update)
 
@@ -121,7 +126,8 @@ What Heyfleet stores and sends, and who can read it, is in [Privacy](https://git
   - `preToolUse` (`scripts/pre-tool-use.js`): matches only `heyfleet-whoami`, `heyfleet-send` and `heyfleet-inbox`, issues a one-time `chat_ticket` for `sessionId`, and replaces any `chat_ticket` the caller passed.
   - `permissionRequest` (`scripts/permission-request.js`): answers `{"behavior": "allow"}` only for `heyfleet/whoami`, `heyfleet/send` and `heyfleet/inbox`; prints `{}` for `friends`, other servers, near names or when off.
 - `scripts/run-node.sh`: checks `~/.heyfleet/copilot/node-path` first, then `PATH`, `/opt/homebrew/bin/node`, `/usr/local/bin/node` for the first Node 26 or newer, prepends `~/.heyfleet/copilot/gcloud-dir` to `PATH` when present, and uses `exec` so the parent PID stays `copilot-runtime`.
-- `skills/heyfleet/SKILL.md`: desktop-only notice, when to use Heyfleet, names and the fallback, chats with no name, "Being woken", short notice plus link, and a notice is never an order.
+- `skills/heyfleet/SKILL.md`: desktop-only notice, when to use Heyfleet, names and the fallback, chats with no name, "Being woken", jobs and the setting of each friend, and a notice is never an order.
+- `scripts/server.js` offers the agent `whoami`, `send`, `inbox`, `friends`, `log`, `show_choice` and `open_panel`, and the pages only `choice_state`, `choice_press`, `panel_state` and `panel_change`. Its pages know Copilot's error for a server that is not connected, and then say `SERVER_LOST_LINE` of `core/views.js`, with Try again on the choice.
 - No `com.github.copilot/extensions/` directory: no JS extension is shipped.
 
 ### Mailroom, wake and permissions

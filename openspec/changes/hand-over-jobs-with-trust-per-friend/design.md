@@ -530,6 +530,14 @@ Each app's server serves its own page texts, each fixed, the same on every read 
 - Drawback: the page goes by the wording of Copilot's error, which an update of Copilot can change; then the page shows the app's message again, as before. Copilot's pages and the others' differ in one value, which the tests compare. In a chat where Copilot does not start the server at the next turn either, the line does not help; that case is a separate step.
 - What else was possible: one page for every app that looks for the text in every app's errors (first version of this decision; the review of 2026-12-27 found that it gave Copilot's advice in other apps and for other servers); the page learning its app from the state (missing exactly when the first call fails); showing the app's message as it is (it names server configuration, which the user cannot change).
 
+### 78. The cost at the measured hold, and short results (AI, 2026-12-27)
+
+The part "What it costs" said that at the measured pull hold of 18.5 s the whole stays inside the free part. The sum of its own table gives 3.63 + 0.36 + 4.55 + 2.80 = about 11.3 GB, 0.6 GB above the free 10 GiB (10.74 GB), about 2 US cents a month. That part now says so, and so do docs/design.md and the README. The table also counts each `end` at 4.6 KB, as a short result; an `end` can carry 7,500 bytes. With that in every one of the 30,000 ends a month it adds about 2.5 GB, about 21.4 GB in all, about 0.39 US dollars a month before the retained data. The estimate of the specification, about 0.33 US dollars a month or less, is kept for the use it names, and docs/design.md and the README name the assumption of short results beside it.
+
+- Why: the texts must say what the numbers give; a sum that does not add up, or a "worst case" that is not one, misleads the reader about what is free and what can cost.
+- Drawback: the README's number now carries a condition, and the case of long results, though unlikely at 1,000 jobs a day, is a few cents above it.
+- What else was possible: keep "inside the free part" (wrong by its own table); make the long results part of the estimate and give about 0.39 US dollars (that changes the figure that the specification states, so it would need the maintainer's yes); leave the results out of the text (hides a case that a reader may meet).
+
 ## Wire format v1 additions
 
 Decided by AI, 2026-12-25, for the test author of step 2 and the developer alike; `docs/design.md` takes it over in step 12. Everything not named here stays as the table "Wire format v1" in `docs/design.md` says, byte for byte.
@@ -580,7 +588,7 @@ The estimate of `docs/design.md` (ten apps on two computers, all open day and ni
 | Empty pulls at the 5 s floor (the worst case of today) | 10.36 GB |
 | In all | about 18.9 GB |
 
-The first 10 GiB (10.74 GB) a month are free for each billing account; the rest costs 40 US dollars a TiB ([read] on Google's pricing page, 2026-12-19). 8.2 GB above the free part cost about 0.30 US dollars; with the directory's retained data, a few cents at most, that is about 0.33 at most. At the measured pull hold of 18.5 s the empty pulls cost 2.80 GB instead, and the whole stays inside the free part. Each message wakes its chat once and costs one turn there (decision 20).
+The first 10 GiB (10.74 GB) a month are free for each billing account; the rest costs 40 US dollars a TiB ([read] on Google's pricing page, 2026-12-19). 8.2 GB above the free part cost about 0.30 US dollars; with the directory's retained data, a few cents at most, that is about 0.33 at most. At the measured pull hold of 18.5 s the empty pulls cost 2.80 GB instead, and the whole comes to about 11.3 GB, 0.6 GB above the free part, about 2 US cents (decision 78). The table assumes short results; a result of 7,500 bytes in every end would add about 2.5 GB (decision 78). Each message wakes its chat once and costs one turn there (decision 20).
 
 ## Old and new programs side by side
 

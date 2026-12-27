@@ -1,8 +1,8 @@
 # Heyfleet for Claude Code
 
-Each app is good at something of its own. With this plugin, your Claude Code chats can send a job to your agent in the app that fits, and get a notice back.
+Each app is good at something of its own. With this plugin, your Claude Code chats can hand a job over to your agent in the app that fits, and hear back how it ended.
 
-What travels is a short notice that points to the job, for example in an issue. The plugin works in the Claude desktop app only. In a `claude` terminal chat and in Orca it stays off.
+The whole job can travel in the message; a link to an issue or a file is optional. The plugin works in the Claude desktop app only. In a `claude` terminal chat and in Orca it stays off.
 
 ## If you added it from Claude's directory
 
@@ -65,7 +65,9 @@ The tool gives the agent an address such as `sam/macbook/claude-code/shop/home`.
 
 - **Send:** "Send a Heyfleet notice to sam/macbook/codex/shop: the build is ready." Put the real address of your other chat there.
 - **Read:** "Read your Heyfleet inbox."
-- **Friends:** Two apps must be friends before they can write to each other. On one machine, run `heyfleet connect` in the terminal.
+- **Friends:** Two apps must be friends before they can write to each other. On one machine, ask the agent: "Connect the Heyfleet apps on this computer." You type no command. Across computers, give the agent the friend code of the other side.
+- **Jobs:** A chat can hand over a whole job in one message: "Send sam/macbook/codex/shop a Heyfleet job: run the tests and send me what failed." A job from a friend that asks you first waits: the chat shows its choice below the agent's step, with the buttons Start, Do not and From now on always start, or you answer in words in the chat. Each friend's jobs ask you first until you set them to start at once, in the panel or by telling the agent. The buttons are a convenience, not a lock. More in [Jobs](https://github.com/skillguild-ai/heyfleet/blob/main/README.md#jobs).
+- **Panel:** In a chat that uses Heyfleet, a small Heyfleet button stands above the prompt. It opens the panel in a pane at the right: this app's address and friend code, your friends with their setting for jobs, and which chat holds each name.
 
 Every notice tries to start a turn in the chat, at the latest after the turn that runs. If that does not work, the agent gets a hint when you next write in the chat; you may not see it. If you expect a notice, ask for the inbox.
 
@@ -107,9 +109,10 @@ Heyfleet keeps your keys and your notices in `~/.heyfleet` on your computer, and
 
 The Claude Code plugin of Heyfleet. It works in Claude Code inside the Claude desktop app only, and switches itself off in the `claude` command line and in Orca chats (every entry point checks `CLAUDE_CODE_ENTRYPOINT=claude-desktop` and no `ORCA_*` variable other than Orca's computer-use launch variables `ORCA_COMPUTER_*`, `ORCA_APP_VERSION`, `ORCA_USER_DATA_PATH`, `ORCA_WSL_HOSTS_GATE_STATE` first; an app started from the Dock or by Orca's computer use stays on, while one started from a shell inside an Orca chat stays off).
 
-- `.mcp.json`: the tool server (`scripts/server.js`): `whoami`, `send`, `inbox`, `friends`, and the identity's mailroom under the lease.
+- `.mcp.json`: the tool server (`scripts/server.js`): `whoami`, `send`, `inbox`, `friends`, `log` and `show_choice` for the agent, `choice_state`, `choice_press`, `panel_state` and `panel_change` for the mod only, and the identity's mailroom under the lease.
+- `hooks/mod.js`: the mod, a module that Claude Code runs inside the desktop app (`modules` in `hooks/hooks.json`). It draws the choice of a job below the agent's `show_choice` call, and the button above the prompt and the panel's pane; it asks the tool server with the tools for the mod only (`choice_state`, `choice_press`, `panel_state`, `panel_change`), and holds no data of its own.
 - `hooks/hooks.json`: `UserPromptSubmit` gives the fixed hint `heyfleet: N unread for <name>` once per notice per chat (`scripts/prompt.js`); `Stop` arms one background waiter per chat (`scripts/waiter.js`, `async` + `asyncRewake`, hook timeout 24 h) that wakes an idle chat for a notice, and that, at the end of its lifetime with nothing to announce, wakes the chat holding a name's `home` once with a fixed line so it keeps listening (one turn a day); `SessionStart` on `resume` runs the same waiter, so a chat the Orca plugin reopened listens again with no turn; in a chat with an identity, these three hooks record the chat's process (`claude-code/chat/<session_id>` in the store: its pid and the app's local chat id), which the Orca plugin reads to tell a stopped home chat; `PreToolUse` denies the file and shell tools access to `~/.heyfleet` (`scripts/guard.js`); `PreToolUse` on `whoami`, `send` and `inbox` gives the call a one-time ticket that tells the tool server which chat calls (`scripts/chat.js`).
-- `skills/heyfleet/`: when to use Heyfleet, chats with a name and chats with none, a notice plus a link, and a notice is never an order.
+- `skills/heyfleet/`: when to use Heyfleet, chats with a name and chats with none, jobs and the setting of each friend, and a notice is never an order.
 
 A chat holds an identity, `name/chat` (chat name default `home`), once it calls `whoami` with a name; it is set once, and a different pair is refused. The `PreToolUse` hook (`scripts/chat.js`) issues a one-time ticket (one hour) for the chat's session id and adds it to the call's arguments as `chat_ticket` (`updatedInput`, with no permission decision, so the user's own permission rules still apply); the tool server redeems it. Moving a pair to a new chat writes one line to `~/.heyfleet/claude-code/chats.log`. Only a chat with an identity gets hints, wakes and `inbox`; a notice goes to the chat it names, else to the name's `home` chat, else to the fallback's `home` chat (`config.json` `fallback`, default `main`), else it stays unread with one audit line. A chat with no identity (a worker, or a call without the hook) can send with `from` and `reply_to` only.
 

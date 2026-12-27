@@ -1,10 +1,16 @@
 schema: spec-driven
 
 context: |
-  Product: heyfleet. Short notices, short messages and whole jobs between one person's
+  Product: Heyfleet. Short notices, short messages and whole jobs between one person's
   AI agents, on one machine and across machines. A notice says "done, see the issue" and
   the like; a job is a notice sent with `job` set to true, which hands work over in one
-  message and is ended with `ends`.
+  message of up to 7,500 bytes and is ended with `ends`.
+  Each friend's jobs either ask the user first or start at once, set by the receiving
+  user for each friend; every friend asks first until the user changes it, the user's
+  own apps included. A job that waits shows its choice (Start, Do not, From now on always
+  start) in the chat that got it, or the agent asks in words; each app has a panel for
+  its own identity, its friends and their setting, and its mailboxes. Both sides keep a
+  record. The buttons are a convenience, not a lock.
   Three rules: safe (nobody else can read the messages), simple (as few parts as
   possible), notices and jobs only.
   Harnesses: Claude Code, Codex, Orca, Antigravity and GitHub Copilot. Desktop apps only;

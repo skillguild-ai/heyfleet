@@ -1,6 +1,8 @@
 # Heyfleet for Orca
 
-Each app is good at something of its own; with this plugin, your Orca bots can send a job to your agent in the app that fits. For example, a bot points your Codex chat to an issue with a job for the browser or Computer Use of the ChatGPT desktop app, and gets a notice back when it is done.
+Each app is good at something of its own; with this plugin, your Orca bots can hand a job over to your agent in the app that fits. For example, a bot sends your Codex chat a job for the browser or Computer Use of the ChatGPT desktop app, and hears back how it ended.
+
+The whole job can travel in the message; a link to an issue or a file is optional.
 
 Between themselves, Orca bots write with Orca's own mail: `orca orchestration send --to bot:<name>`. Orca offers this for a bot on a paired computer too.
 
@@ -70,7 +72,7 @@ mkdir -p ~/.orca/bots/YOUR_BOT/skills
 mkdir ~/.orca/bots/YOUR_BOT/skills/heyfleet && cp "$(npm root -g)/@skillguild/heyfleet/plugins/orca/skills/heyfleet/SKILL.md" ~/.orca/bots/YOUR_BOT/skills/heyfleet/
 ```
 
-The first command adds the four tools. The others add the skill, a text that tells the bot how to use them. If you see `File exists`, that bot already has a skill with this name, and nothing was copied. Look at that skill before you replace it.
+The first command adds the tools. The others add the skill, a text that tells the bot how to use them. If you see `File exists`, that bot already has a skill with this name, and nothing was copied. Look at that skill before you replace it.
 
 The tools run from the folder where npm put them, so keep this folder in place while a bot uses them. They also call the `orca` command (on Linux `orca-ide`) each time, so keep that installed.
 
@@ -84,7 +86,9 @@ Give no name here: a bot's name is its folder name, and another name is refused.
 
 - **Send:** "Send a Heyfleet notice to sam/macbook/codex/shop: the build is ready." Put the real address of your other chat there.
 - **Read:** "Read your Heyfleet inbox."
-- **Friends:** Two apps must be friends before they can write to each other. On one machine, run `heyfleet connect` in the terminal.
+- **Friends:** Two apps must be friends before they can write to each other. On one machine, ask the agent: "Connect the Heyfleet apps on this computer." You type no command. Across computers, give the agent the friend code of the other side.
+- **Jobs:** A chat can hand over a whole job in one message: "Send sam/macbook/codex/shop a Heyfleet job: run the tests and send me what failed." A job from a friend that asks you first waits: the bot's chat shows its choice below the agent's step, with the buttons Start, Do not and From now on always start, or you answer in words in the chat. Each friend's jobs ask you first until you set them to start at once, in the panel or by telling the agent. The buttons are a convenience, not a lock. More in [Jobs](https://github.com/skillguild-ai/heyfleet/blob/main/README.md#jobs).
+- **Panel:** Heyfleet's icon in Orca's right sidebar opens the panel of Orca's identity: its address and friend code, your friends with their setting for jobs, and which bot chat holds each name, with Orca's title of that chat. A press on such a row opens that chat.
 
 Every notice goes to the bot's chat as Orca mail, and the bot starts a turn with it. Every bot in Orca can get such mail, also a bot without the tools. If Orca does not take the mail, the notice waits until the bot reads its inbox. If the notice was for a chat that you deleted in Orca, it goes to the bot's Home Chat. There is no hint for it.
 
@@ -212,8 +216,11 @@ The spec is [openspec/specs/harness-plugins/spec.md](https://github.com/skillgui
 - `lib/deliver.js`: the send, `orca orchestration send --to bot:<id> [--chat <id>] --type handoff
   --subject 'Heyfleet notice' --body-file <file> --json`, typed into a terminal opened in the
   receiving bot's folder workspace. The notice text is only in the file.
-- `bin/server.js`: the tool server for Orca bots (`whoami`, `send`, `inbox`, `friends`), added to
-  each bot (see Install). It runs no mailroom; its writes go through the outbox.
+- `bin/server.js`: the tool server for Orca bots (`whoami`, `send`, `inbox`, `friends`, `log`, `show_choice`,
+  and the page's own `choice_state` and `choice_press`), added to each bot (see Install). It runs no mailroom; its writes go through the outbox.
+- `src/panel.tsx`, `bin/panel.js` and `lib/panel.js`: the panel in Orca's right sidebar. For each request the worker starts
+  `bin/panel.js` on Node 26, which does what the `friends` tool does and exits; a chat's title comes from
+  `orca bot chats` and is kept nowhere.
 - `skills/heyfleet/SKILL.md`: the habit, for a bot's skills folder.
 
 ### Which chat calls, and names

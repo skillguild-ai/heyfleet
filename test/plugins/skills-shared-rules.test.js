@@ -118,6 +118,54 @@ function sentencesAndLines(text) {
     .filter(Boolean);
 }
 
+// A plugin README on connecting the apps on one computer (2026-12-27, step 12
+// of the change hand-over-jobs-with-trust-per-friend): identity-and-friends
+// "The agent connects the apps on one computer" and decision 25 of the change.
+// The agent connects them with `friends` `connect` when its user asks, and no
+// text tells the user to type `heyfleet connect`; the command stays, so a
+// sentence may still say what it does.
+function checkConnectByAgent(rel) {
+  const readme = readRepoFile(rel);
+  const told = paragraphs(readme).some(
+    (p) =>
+      /\b(?:one|same|this)\s+(?:machine|computer|Mac)\b/i.test(p) &&
+      /\bagent\b/i.test(p) &&
+      (/`connect`|\bfriends`?\s+`?connect\b/.test(p) ||
+        /\bconnect(?:s|ing)?\b[^.;\n]{0,40}\bapps\b|\bmake[s]?\b[^.;\n]{0,30}\bapps\b[^.;\n]{0,20}\bfriends\b|\bapps\b[^.;\n]{0,40}\b(?:become|be made)\s+friends\b/i.test(p)),
+  );
+  assert.ok(
+    told,
+    `${rel} must say in one paragraph that on one computer the agent connects the apps (the \`friends\` action \`connect\`, or in words such as "connect the apps"), when the user asks it`,
+  );
+  // On the user's word (2026-12-27, after the review of that day: a text that
+  // said the agent connects them "without asking you" passed). The paragraph
+  // says that the user asks or tells the agent, and no clause about connecting
+  // says that the agent does it unasked.
+  const asked = paragraphs(readme).some(
+    (p) =>
+      /\b(?:one|same|this)\s+(?:machine|computer|Mac)\b/i.test(p) &&
+      /\bconnect\w*\b/i.test(p) &&
+      /\b(?:ask|tell)\s+(?:the\s+|your\s+)?agent\b|\b(?:when|if|once)\s+(?:you|the user|its user)\s+(?:ask|asks|tell|tells|say|says)\b|\bon\s+(?:your|the user's|its user's)\s+(?:word|request)\b/i.test(p),
+  );
+  assert.ok(asked, `${rel} must say, in the paragraph on connecting the apps on one computer, that the agent does it when the user asks (for example "ask the agent")`);
+  const unasked = sentencesAndLines(readme).filter((sentence) =>
+    sentence.split(/[;:,—–]/).some(
+      (clause) =>
+        /\bconnect\w*\b|\bmakes?\b[^.]{0,30}\bfriends\b/i.test(clause) &&
+        /\bwithout\s+(?:asking|a question|your (?:yes|word|request)|being asked)\b|\bunasked\b|\bby itself\b|\bon its own\b|\bautomatically\b|\bof its own accord\b/i.test(clause) &&
+        !/\b(?:never|not|no)\b|n't\b/i.test(clause),
+    ),
+  );
+  assert.deepEqual(unasked, [], `${rel} must not say that the agent connects the apps without being asked`);
+  const toldToRun = sentencesAndLines(readme).filter(
+    (sentence) =>
+      /heyfleet\s+connect\b/.test(sentence) &&
+      /\b(?:run|runs|running|type|types|typing|enter|enters)\b/i.test(sentence) &&
+      !/\b(?:never|no need|need not|not need|instead of|rather than)\b|n't need/i.test(sentence),
+  );
+  assert.deepEqual(toldToRun, [], `${rel} must not tell the user to run \`heyfleet connect\``);
+}
+
 // ------------------------------------------------------------ Section 1: Shared rules
 
 const SAME_COMPUTER = /\b(?:same|one)\s+(?:computer|machine)\b/i;
@@ -1068,12 +1116,8 @@ describe('READMEs', () => {
     );
   });
 
-  test('plugins/claude-code/README.md mentions heyfleet connect', () => {
-    const readme = readRepoFile('plugins/claude-code/README.md');
-    assert.ok(
-      readme.includes('heyfleet connect'),
-      'plugins/claude-code/README.md must mention `heyfleet connect`',
-    );
+  test('plugins/claude-code/README.md says that the agent connects the apps on one computer, with no command for the user', () => {
+    checkConnectByAgent('plugins/claude-code/README.md');
   });
 
   test('plugins/orca/README.md states folder must stay in place for bin/server.js', () => {
@@ -1086,40 +1130,25 @@ describe('READMEs', () => {
     );
   });
 
-  test('plugins/orca/README.md mentions heyfleet connect', () => {
-    const readme = readRepoFile('plugins/orca/README.md');
-    assert.ok(
-      readme.includes('heyfleet connect'),
-      'plugins/orca/README.md must mention `heyfleet connect`',
-    );
+  test('plugins/orca/README.md says that the agent connects the apps on one computer, with no command for the user', () => {
+    checkConnectByAgent('plugins/orca/README.md');
   });
 
-  test('plugins/codex/README.md mentions heyfleet connect', () => {
-    const readme = readRepoFile('plugins/codex/README.md');
-    assert.ok(
-      readme.includes('heyfleet connect'),
-      'plugins/codex/README.md must mention `heyfleet connect`',
-    );
+  test('plugins/codex/README.md says that the agent connects the apps on one computer, with no command for the user', () => {
+    checkConnectByAgent('plugins/codex/README.md');
   });
 
-  test('plugins/copilot/README.md mentions heyfleet connect and keeps exact approval notice', () => {
+  test('plugins/copilot/README.md says that the agent connects the apps on one computer, and keeps the exact approval notice', () => {
+    checkConnectByAgent('plugins/copilot/README.md');
     const readme = readRepoFile('plugins/copilot/README.md');
-    assert.ok(
-      readme.includes('heyfleet connect'),
-      'plugins/copilot/README.md must mention `heyfleet connect`',
-    );
     assert.ok(
       oneLine(readme).includes(COPILOT_APPROVAL_NOTICE),
       'plugins/copilot/README.md must keep the exact approval notice sentence intact',
     );
   });
 
-  test('plugins/antigravity/README.md mentions heyfleet connect', () => {
-    const readme = readRepoFile('plugins/antigravity/README.md');
-    assert.ok(
-      readme.includes('heyfleet connect'),
-      'plugins/antigravity/README.md must mention `heyfleet connect`',
-    );
+  test('plugins/antigravity/README.md says that the agent connects the apps on one computer, with no command for the user', () => {
+    checkConnectByAgent('plugins/antigravity/README.md');
   });
 
   test('plugins/antigravity/README.md holds no leftover cleanup of old test plugins', () => {

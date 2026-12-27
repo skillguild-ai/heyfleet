@@ -127,10 +127,10 @@ Only where step 11.3 found a means to open a chat that no candidate of decision 
 
 ## 12. Texts
 
-- [ ] 12.1 README: a job in the message, the setting of each friend, the choice, the panel with its mailboxes, that a name that moves is said on both sides, the record, that the buttons are no lock, the cost of about 0.33 US dollars a month at most
-- [ ] 12.2 `PRIVACY.md` read whole against design.md: what is kept, where, for how long, and how to delete it; and that Orca's panel shows the title of an Orca chat from Orca's own list, kept nowhere and in no tool answer
-- [ ] 12.3 `docs/agent-setup.md`, the plugin READMEs, `docs/design.md`, and the context in `openspec/config.yaml`
-- [ ] 12.4 Read all public texts once for a place that trusts a sender because it is the same person, or that tells the user to type a command for jobs, friends, the choice or the panel
+- [x] 12.1 README: a job in the message, the setting of each friend, the choice, the panel with its mailboxes, that a name that moves is said on both sides, the record, that the buttons are no lock, the cost of about 0.33 US dollars a month at most
+- [x] 12.2 `PRIVACY.md` read whole against design.md: what is kept, where, for how long, and how to delete it; and that Orca's panel shows the title of an Orca chat from Orca's own list, kept nowhere and in no tool answer
+- [x] 12.3 `docs/agent-setup.md`, the plugin READMEs, `docs/design.md`, and the context in `openspec/config.yaml`
+- [x] 12.4 Read all public texts once for a place that trusts a sender because it is the same person, or that tells the user to type a command for jobs, friends, the choice or the panel
 
 ## 13. Release notes and closing the change
 
