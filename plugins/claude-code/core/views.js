@@ -27,10 +27,14 @@ export const PAGE_MIME = 'text/html;profile=mcp-app';
 // and for Claude Code after the fourth round saw its mod draw the choice under
 // each show_choice call and its Start and Do not presses start and refuse the
 // jobs (2026-12-26).
+// GitHub Copilot is off again (maintainer, 2026-12-26; decision 75): in the
+// live checks a Copilot chat that the app brought back after its idle unload
+// got no Heyfleet tools while the plugin offered the page tools, and kept them
+// when they were left out. It asks in words until that cause is found.
 export const CHOICE_SWITCH = Object.freeze({
   'claude-code': true,
   codex: true,
-  copilot: true,
+  copilot: false,
   orca: true,
   antigravity: true,
 });
