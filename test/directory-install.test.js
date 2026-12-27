@@ -181,10 +181,16 @@ for (const [harness, { uninstall, list, update, next, remove }] of Object.entrie
     assert.ok(sentencesOf(intro).some((s) => /\b(?:whole|entire|full|complete)\b[^.]{0,40}\b(?:job|work|task)\b/i.test(s)
       && /\b(?:message|notice)\b/i.test(s)),
     `${rel}: one sentence above the first ## heading says that the whole job can travel in the message`);
-    assert.ok(sentencesOf(intro).some((s) => /\blinks?\b/i.test(s)
-      && /\b(?:optional|not needed|no need|needs? no|need not|does not need|do not need|without a link|may|can)\b/i.test(s)
-      && /\b(?:issues?|files?|documents?|repositor(?:y|ies)|pull requests?|page)\b/i.test(s)),
-    `${rel}: one sentence above the first ## heading says that a link, for example to an issue or a file, is optional`);
+    // In the clause that names the link, so that a "can" earlier in the
+    // sentence does not excuse "a link ... is required" (review of 2026-12-27).
+    const clausesOf = (s) => s.split(/[;:—–]|,\s+(?=(?:and|but|so)\b)|\b(?=(?:but|while|whereas)\b)/).filter((c) => c.trim());
+    const linkClauses = sentencesOf(intro).flatMap(clausesOf).filter((c) => /\blinks?\b/i.test(c));
+    assert.ok(linkClauses.some((c) => /\b(?:optional|not needed|no need|needs? no|need not|does not need|do not need|without a link|may|can)\b/i.test(c)
+      && /\b(?:issues?|files?|documents?|repositor(?:y|ies)|pull requests?|page)\b/i.test(c)),
+    `${rel}: one clause above the first ## heading says that a link, for example to an issue or a file, is optional`);
+    assert.deepEqual(linkClauses.filter((c) => /\b(?:required|requires?|mandatory|obligatory|compulsory|must|needed|needs? (?:a|one|the))\b/i.test(c)
+      && !/\b(?:not|no|never|optional)\b|n't\b/i.test(c)), [],
+    `${rel}: above the first ## heading, no clause says that a link is required`);
     assert.deepEqual(sentencesOf(intro).filter((s) => /\bnotices?\b[^.]{0,40}\bpoints?\b[^.]{0,30}\b(?:job|work)\b/i.test(s)), [],
       `${rel}: above the first ## heading, no notice that only points to the job`);
   });

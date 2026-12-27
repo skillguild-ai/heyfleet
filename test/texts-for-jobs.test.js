@@ -27,6 +27,7 @@ import path from 'node:path';
 import { repoRoot } from './core/helpers/procs.js';
 import { CHOICE_SWITCH } from '../core/views.js';
 import { PANEL_HARNESSES } from '../core/panel.js';
+import { servedTools } from '../core/tool-server.js';
 
 const APPS = ['claude-code', 'codex', 'copilot', 'antigravity', 'orca'];
 const PLUGIN_PAGE = (app) => `plugins/${app}/README.md`;
@@ -43,6 +44,8 @@ const read = (rel) => {
   }
 };
 const TEXT = Object.fromEntries(PUBLIC.map((file) => [file, read(file)]));
+// The design of the open change, which records its decisions.
+const CHANGE_DESIGN = 'openspec/changes/hand-over-jobs-with-trust-per-friend/design.md';
 
 // ============================================================ reading a text
 
@@ -111,6 +114,44 @@ function noSentence(file, text, what, bad) {
 // Words that turn a sentence round: "never", "does not", "until", "unless"...
 const TURNED = /\b(?:not|never|no|nothing|none|nor|until|unless|without asking you|instead of|rather than)\b|n't\b/i;
 
+// The clauses of a sentence, cut at ; : — – and before "but", "while" and
+// "whereas", so that a point is checked where it stands and not because its
+// words occur somewhere else in the sentence (review of 2026-12-27).
+const unitsOf = (sentence) => sentence.split(/[;:—–]|\s-\s|\b(?=(?:but|while|whereas)\b)/).filter((u) => u.trim());
+
+// A match of `re` that no "not", "never", "nor", "no longer" or "-n't" turns
+// round, up to two words before it ("never starts without a question", "does
+// not do the work"). The words of the match itself do not count.
+const NEGATED_BEFORE = /(?:\b(?:not|never|nor|cannot)|n't|\bno longer)(?:\s+[\w'’-]+){0,2}\s*$/i;
+function affirmed(text, re) {
+  const global = new RegExp(re.source, re.flags.includes('g') ? re.flags : `${re.flags}g`);
+  return [...text.matchAll(global)].some((m) => !NEGATED_BEFORE.test(text.slice(Math.max(0, m.index - 40), m.index)));
+}
+
+// In one sentence, a match of `a` and a match of `b` with no match of `apart`
+// between them, in either order: "from a friend that starts at once, the work
+// is done" pairs the setting with what follows from it, also when the sentence
+// goes on with the other setting.
+function paired(sentence, a, b, apart) {
+  const hits = (re) => [...sentence.matchAll(new RegExp(re.source, re.flags.includes('g') ? re.flags : `${re.flags}g`))];
+  return hits(a).some((x) => hits(b).some((y) => {
+    const [from, to] = x.index < y.index ? [x.index + x[0].length, y.index] : [y.index + y[0].length, x.index];
+    return !apart || !apart.test(sentence.slice(from, to));
+  }));
+}
+
+// The file says `what` in one sentence: `pattern` there, affirmed in one of
+// its clauses, and `others` anywhere in the same sentence.
+function saysInClause(file, text, what, pattern, ...others) {
+  assert.ok(sentencesOf(text).some((s) => all(s, others) && unitsOf(s).some((u) => affirmed(u, pattern))),
+    `${file} does not say ${what}: no sentence has ${pattern} in a clause that does not turn it round, together with ${others.join(', ')}`);
+}
+
+// The sentences that a reader takes as the cost of about 0.33 US dollars.
+const COST_033 = /(?:US\s?\$|\$|USD\s?)\s?0\.33\b|\b0\.33\s*(?:US )?(?:dollars?|USD)\b/i;
+const AT_MOST = /\bat (?:the )?most\b|\bor less\b|\bno more than\b|\bup to\b|\bat worst\b/i;
+const AT_LEAST = /\bat (?:the )?least\b|\bor more\b|\bmore than\b|\bminimum\b|\bat best\b|\bupwards of\b/i;
+
 // ============================================================ the files
 
 test('every public text is there', () => {
@@ -148,9 +189,16 @@ describe('README.md', () => {
   });
 
   test('says plainly what a yes in advance means: every job from any chat of that app starts with no question, and it can be changed back', () => {
-    saysTogether(file, text, 'that "start at once" makes every job from any chat of that app start without a question',
-      /start at once/i, /\b(?:every|each|all|any) jobs?\b/i, /\bany chat\b|\bevery chat\b|\ball (?:the )?chats\b/i,
-      /\bwithout (?:a question|asking|any question|being asked)|\bno question\b/i);
+    // "without a question" counts only in a clause that does not turn it
+    // round: "every job ... never starts without a question" says that no
+    // friend starts at once (review of 2026-12-27).
+    saysInClause(file, text, 'that "start at once" makes every job from any chat of that app start without a question',
+      /\bwithout (?:a question|asking|any question|being asked)|\bno question\b/i,
+      /start at once/i, /\b(?:every|each|all|any) jobs?\b/i, /\bany chat\b|\bevery chat\b|\ball (?:the )?chats\b/i);
+    noSentence(file, text, 'says that a job never starts without a question, as if no friend could start at once',
+      (s) => /\bjobs?\b/i.test(s)
+        && unitsOf(s).some((u) => /\b(?:never|not|no job)\b[^.;]{0,30}\bstart\w*\b[^.;]{0,20}\bwithout (?:a question|asking|any question|being asked|your yes|a yes)\b/i.test(u)
+          && !/\bask(?:s)? (?:you |your user )?first\b|\bask me each time\b|\bunless\b|\buntil\b|\bif\b|\bwhen\b|\bwaits?\b/i.test(u)));
     saysTogether(file, text, 'that a yes in advance can be changed back at any time',
       /start at once/i, /\b(?:chang|switch|set|turn|put)\w*\b[^.]{0,20}\bback\b|\bundo\b|\bat any time\b|\bany time\b/i);
   });
@@ -218,7 +266,12 @@ describe('README.md', () => {
 
   test('the cost: about 0.33 US dollars a month at most, no older figure, and each message wakes its chat once for one turn', () => {
     saysTogether(file, text, 'the cost of about 0.33 US dollars a month at most',
-      /(?:US\s?\$|\$|USD\s?)\s?0\.33\b|\b0\.33\s*(?:US )?(?:dollars?|USD)\b/i, /\b(?:a month|per month|monthly|\/month)\b/i);
+      COST_033, /\b(?:a month|per month|monthly|\/month)\b/i);
+    // "at most" in the sentence of the figure, and no "at least" there
+    // (review of 2026-12-27).
+    saysInClause(file, text, 'that about 0.33 US dollars a month is the most it costs ("at most")', AT_MOST, COST_033);
+    noSentence(file, text, 'gives about 0.33 US dollars as the least it costs, not the most',
+      (s) => COST_033.test(s) && unitsOf(s).some((u) => affirmed(u, AT_LEAST)));
     noSentence(file, text, 'gives an older cost figure ("ten cents", "about 13 GB")',
       (s) => /\b(?:ten|10) cents\b|\b(?:about|up to|at most|at worst)\s+13(?:\.\d)?\s*GB\b/i.test(s));
     saysTogether(file, text, 'that each message wakes its chat once and costs one turn there',
@@ -538,8 +591,10 @@ describe('docs/design.md', () => {
   test('the cost comes to about 0.33 US dollars a month at most and shows how, with no "about ten cents" left as the result', () => {
     const cost = sectionOf(text, /^##\s+(?:What it )?costs?\b/i);
     assert.ok(cost, `${file} has no part on the cost`);
-    says(`${file} (its part on the cost)`, cost, 'the result of about 0.33 US dollars a month at most',
-      /(?:US\s?\$|\$|USD\s?)\s?0\.33\b|\b0\.33\s*(?:US )?(?:dollars?|USD)\b/i);
+    says(`${file} (its part on the cost)`, cost, 'the result of about 0.33 US dollars a month at most', COST_033);
+    saysInClause(`${file} (its part on the cost)`, cost, 'that about 0.33 US dollars a month is the most it costs ("at most")', AT_MOST, COST_033);
+    noSentence(`${file} (its part on the cost)`, cost, 'gives about 0.33 US dollars as the least it costs, not the most',
+      (s) => COST_033.test(s) && unitsOf(s).some((u) => affirmed(u, AT_LEAST)));
     says(`${file} (its part on the cost)`, cost, 'how the number is reached (about 18.9 GB a month, 10 GiB free, 40 US dollars a TiB)',
       /\b18\.9\s*GB\b/i, /\b10\s*GiB\b/i, /\b40\b[^.\n|]{0,20}\bTiB\b|\bTiB\b[^.\n|]{0,20}\b40\b/i);
     noSentence(file, text, 'still gives "about ten cents" as the cost', (s) => /\b(?:ten|10) cents\b/i.test(s));
@@ -574,5 +629,343 @@ describe('openspec/config.yaml', () => {
       /\bfriends?\b/i, /\bask(?:s)?\b[^.\n]{0,20}\bfirst\b|\bask me each time\b|`ask`/i, /\bstart(?:s)? at once\b|`at-once`/i);
     says(where, context, 'the choice', /\bchoice\b/i);
     says(where, context, 'the panel', /\bpanel\b/i);
+  });
+});
+
+// ============================================================ what each side learns (review of 2026-12-27)
+
+// Written from the review of 2026-12-27 of the texts of step 12 and from what
+// the specification and the code say: message-delivery "Notices and questions
+// are no jobs" (the scenarios of work sent without `job`), "A job starts at
+// once only when its sender is set to start at once" (the decision at the
+// first reading), "A job travels in the message" (a job to an older version),
+// "The sender is told once that a job waits", "The end of a job travels back"
+// and "What it costs is small and said"; decisions 22, 29 and 49 of the
+// change; core/tools.js (`queueWaitNotice`, `send`, `endIn`), core/notices.js
+// (`firstStart`), core/log.js (a notice for information shows its delivery
+// only), plugins/copilot/scripts/session-start.js, plugins/codex/scripts/
+// untold.js and waker.js, and plugins/orca/bin/server.js (no title in a tool
+// answer).
+
+// A message that is no job: "without `job`", "a plain message", "no job".
+const NO_JOB_MESSAGE = /\bwithout `?job`?|\bnot (?:sent |marked )?as a job\b|\b(?:plain|ordinary) message\b|\bmessage that is no job\b|\bis no job\b|\bno job\b/i;
+const AT_ONCE = /\bstart(?:s|ed)? at once\b|`at-once`/i;
+const ASK_FIRST = /\bask(?:s)? (?:you |your user |the user )?first\b|\bask me each time\b|`ask`/i;
+// The agent does the work ("does the work", "carries it out"), and that it is not done.
+const WORK_DONE = /\b(?:does|do|did|carries out|carry out|takes on|take on)\s+(?:the\s+|that\s+|this\s+|such\s+)?(?:work|task|it)\b|\b(?:the\s+)?work\s+is\s+done\b/i;
+const NOT_DONE = /\b(?:is|are|gets?) not done\b|\bisn't done\b|\b(?:does|do|will) not do\b|\b(?:doesn't|don't|won't) do\b|\bnot carried out\b|\bundone\b|\bno work is done\b/i;
+const USUAL_RULES = /\busual rules\b|\b(?:own|normal|ordinary) rules\b|\brules of (?:the|that|its|this) app\b/i;
+const NO_CHOICE = /\bno (?:choice|buttons)\b|\bwithout (?:a |the |any )?(?:choice|buttons)\b/i;
+const NO_START_RECORDED = /\bno start\b[^.;]{0,30}\brecord\w*|\brecord\w*\b[^.;]{0,30}\bno start\b|\bstart\b[^.;]{0,30}\bnot (?:recorded|kept)\b|\bnot recorded\b|\bnothing (?:is )?recorded\b|\brecords? nothing\b/i;
+const RESEND_AS_JOB = /\b(?:ask|asks|asked|tell|tells|told)\b[^.]{0,60}\b(?:send|resend|sends)\w*\b[^.]{0,40}\b(?:as a job|with `job`)/i;
+const REPLY_TO = /\breply[- ]to\b|`reply_to`|\baddress (?:for|of) (?:the )?answers?\b|\bwhere (?:the )?answers (?:go|should go)\b|\baddress that gets the answers?\b/i;
+const OTHER_APP = /\b(?:another|other|a different) app\b|\bin any app\b|\bany of your apps\b/i;
+const WAITS_FOR_ANSWER = /\bwaits? for (?:the |an |its )?answer\b|\bchat (?:that|which) (?:expects|awaits) (?:the |an |its )?answer\b/i;
+const FYI = /\bfor information\b|`fyi`/i;
+
+// In one sentence, a match of `a` and a match of `b` that is not turned round
+// ("does not do the work"), with no match of `apart` between them.
+function pairedAffirmed(sentence, a, b, apart) {
+  const hits = (re) => [...sentence.matchAll(new RegExp(re.source, re.flags.includes('g') ? re.flags : `${re.flags}g`))];
+  const bs = hits(b).filter((y) => !NEGATED_BEFORE.test(sentence.slice(Math.max(0, y.index - 40), y.index)));
+  return hits(a).some((x) => bs.some((y) => {
+    const [from, to] = x.index < y.index ? [x.index + x[0].length, y.index] : [y.index + y[0].length, x.index];
+    return !apart.test(sentence.slice(from, to));
+  }));
+}
+
+// A text without its fenced code: an example of what the agent sees in a chat
+// does not tell the reader what happens.
+const proseOf = (text) => text.replace(/^\s*(?:```|~~~)[\s\S]*?^\s*(?:```|~~~)[^\n]*$/gm, '');
+
+describe('README.md: what a yes in advance covers', () => {
+  const file = 'README.md';
+  const text = proseOf(TEXT[file]);
+
+  test('work sent without `job` by a friend that starts at once is done under the usual rules of the app, with no choice and no start recorded', () => {
+    const blocks = blocksOf(text).filter((b) => all(b, [NO_JOB_MESSAGE, USUAL_RULES, NO_CHOICE, NO_START_RECORDED]));
+    assert.ok(blocks.some((b) => sentencesOf(b).some((s) => pairedAffirmed(s, AT_ONCE, WORK_DONE, ASK_FIRST))),
+      `${file} does not say that a message sent without \`job\` that asks for work, from a friend that starts at once, is done by the agent under the usual rules of the app, with no choice and no start recorded: no paragraph has ${[NO_JOB_MESSAGE, USUAL_RULES, NO_CHOICE, NO_START_RECORDED].join(', ')} and a sentence that pairs ${AT_ONCE} with ${WORK_DONE}`);
+  });
+
+  test('work sent without `job` by a friend that asks first is not done, and the sender is asked to send it again as a job', () => {
+    const blocks = blocksOf(text).filter((b) => all(b, [NO_JOB_MESSAGE, RESEND_AS_JOB]));
+    assert.ok(blocks.some((b) => sentencesOf(b).some((s) => pairedAffirmed(s, ASK_FIRST, NOT_DONE, AT_ONCE))),
+      `${file} does not say that a message sent without \`job\` that asks for work, from a friend that asks first, is not done and that its sender is asked to send it as a job: no paragraph has ${NO_JOB_MESSAGE}, ${RESEND_AS_JOB} and a sentence that pairs ${ASK_FIRST} with ${NOT_DONE}`);
+  });
+
+  test('a job is decided at its first reading: changing the setting later does not start a job that already waits', () => {
+    saysTogether(file, text, 'that a job is decided when it is first read',
+      /\bjobs?\b/i, /\bfirst (?:read|reading|time)\b|\bread (?:for the first time|first)\b|\bwhen (?:a|the|its) chat (?:first )?reads? it\b/i, /\bwait\w*\b/i);
+    assert.ok(sentencesOf(text).some((s) => /\b(?:chang|switch|set|turn)\w*\b/i.test(s)
+      && /\blater\b|\bafterwards\b|\bafter that\b|\bsince then\b|\bthen\b/i.test(s)
+      && /\b(?:does not|doesn't|will not|won't|never|not)\b[^.;]{0,30}\bstart\w*\b/i.test(s)
+      && /\bwait\w*\b/i.test(s)),
+    `${file} does not say in one sentence that a change of the setting later does not start a job that already waits`);
+  });
+
+  test('a short job to a friend whose version takes no jobs goes as a plain message, with no choice and no end report', () => {
+    saysTogether(file, text, 'that a job to a friend with an older version goes as a plain message, with no choice and no end',
+      /\bjobs?\b/i,
+      /\bolder version\b|\bversions? (?:that|which) takes? no jobs\b|\btakes? no jobs\b|\bbefore 0\.6\.0\b|\bolder than 0\.6\.0\b/i,
+      /\bplain message\b|\bas a (?:plain |normal |ordinary )?message\b|\bmessage that expects\b/i,
+      NO_CHOICE,
+      /\bno end\b|\b(?:not|never) reports?\b[^.;]{0,20}\bend\b|\breports? no end\b|\bwithout (?:an |its |a )?end\b|\bno report of (?:its|the) end\b/i);
+  });
+});
+
+describe('README.md: who learns what', () => {
+  const file = 'README.md';
+  const text = proseOf(TEXT[file]);
+
+  test('the notice that a job waits goes to the job\'s reply-to address, which can be in another app', () => {
+    saysTogether(file, text, 'that the notice that a job waits goes to the job\'s reply-to address, which can be in another app',
+      /\bwait\w*\b/i, REPLY_TO, OTHER_APP);
+  });
+
+  test('the end goes back to the app that sent the job and reaches the chat that waits for the answer; with a sender that is no friend any more, only the record has it', () => {
+    saysTogether(file, text, 'that the end goes back to the app that sent the job and reaches the chat that waits for the answer',
+      /\bend\b/i, /\b(?:app|identity) that sent (?:the|it|this|a) job\b|\bsending app\b|\b(?:its|the|their) sender\b|\bback\b/i, WAITS_FOR_ANSWER);
+    saysTogether(file, text, 'that when the sender is no longer a friend only the own record has the end',
+      /\bend\b/i, /\bno longer (?:a )?friends?\b|\bremov\w*\b|\bnot (?:a )?friends? any more\b/i,
+      /\bonly\b[^.;]{0,40}\brecord\b|\brecord\b[^.;]{0,40}\bonly\b/i);
+    noSentence(file, text, 'says that the chat that sent the job reads the end, whichever chat waits for the answer',
+      (s) => /\bchat (?:that|which) sent (?:the|a|this) job\b/i.test(s) && /\bend\b/i.test(s)
+        && /\b(?:is woken|wakes|gets|reads|is told)\b/i.test(s) && !WAITS_FOR_ANSWER.test(s) && !REPLY_TO.test(s));
+  });
+
+  test('for a notice for information the sender learns only whether it was delivered, not whether it was read', () => {
+    saysTogether(file, text, 'that for a notice for information the sender learns whether it was delivered and not whether it was read',
+      FYI, /\bdeliver\w*\b|\bpublished\b|\bwent out\b|\bwas sent\b|\barrived\b/i,
+      /\bnot?\b[^.;]{0,40}\b(?:whether|if|that)\b[^.;]{0,30}\bread\b|\b(?:never|not|nobody|no one)\b[^.;]{0,20}\b(?:told|learns?|knows?|hears?)\b[^.;]{0,40}\bread\b/i);
+  });
+
+  test('Orca\'s chat titles stand only in Orca\'s panel: the agent is not said to show everything the panel shows', () => {
+    noSentence(file, text, 'says that the agent shows everything the panel shows, although Orca\'s titles stand only in its panel',
+      (s) => /\bagent\b/i.test(s) && /\bshow/i.test(s)
+        && /\b(?:the same things|everything|all (?:of )?(?:it|that|this|what the panel shows))\b/i.test(s)
+        && !/\bexcept\b|\bbut\b|\bapart from\b|\bnot\b|\btitles?\b|\bother than\b/i.test(s));
+    assert.ok(sentencesOf(text).some((s) => /\bOrca\b/.test(s) && /\btitles?\b/i.test(s)
+      && /\bonly\b[^.;]{0,40}\bpanel\b|\bpanel\b[^.;]{0,40}\bonly\b|\bagent\b[^.;]{0,40}\b(?:not|never|no)\b|\b(?:not|never|no)\b[^.;]{0,40}\bagent\b|\bno tool answer\b/i.test(s)),
+    `${file} does not say in one sentence that Orca's chat title stands only in its panel, and the agent is not told it`);
+  });
+});
+
+describe('README.md: the cost and its assumptions, and GitHub Copilot', () => {
+  const file = 'README.md';
+  const text = proseOf(TEXT[file]);
+
+  test('the cost of about 0.33 US dollars names its assumption that the results of jobs are short', () => {
+    saysTogether(file, text, 'beside the cost of about 0.33 US dollars, that it assumes short results of jobs',
+      COST_033, /\bshort\b[^.;]{0,30}\bresults?\b|\bresults?\b[^.;]{0,30}\bshort\b/i);
+    noSentence(file, text, 'calls the estimate the worst case without naming that results are short',
+      (s) => /\bworst case\b/i.test(s) && !blocksOf(text).some((b) => b.includes(s) && /\bshort\b[^.;]{0,30}\bresults?\b|\bresults?\b[^.;]{0,30}\bshort\b/i.test(b)));
+  });
+
+  test('the hook that adds nothing with no notice or no name is not absolute for GitHub Copilot: on resume it can add the line that Heyfleet\'s tools did not start', () => {
+    const blocks = blocksOf(text).filter((b) => /\bhook\b/i.test(b) && /\badds? nothing\b|\bnothing is added\b|\bsays nothing\b|\bstays? silent\b/i.test(b));
+    assert.ok(blocks.length > 0, `${file} no longer says when the hook adds nothing; this test then has nothing to check and needs its author`);
+    const bad = blocks.filter((b) => !(/\bCopilot\b/.test(b)
+      && /\b(?:did not|didn't|does not|doesn't|not) start\w*\b[^.;]{0,60}\btools?\b|\btools?\b[^.;]{0,60}\b(?:did not|didn't|not) start\w*\b/i.test(b)
+      && /\bresum\w*\b|\bopened again\b|\bbrought back\b|\bbrings? (?:a|the) chat back\b/i.test(b)));
+    assert.deepEqual(bad.map((b) => b.slice(0, 200)), [],
+      `${file}: where it says that the hook adds nothing, it must also say that in GitHub Copilot, in a chat that is opened again, the hook can add the line that Heyfleet's tools did not start`);
+  });
+
+  test('the part "When something is wrong" points to the Copilot guide for `/mcp reload`', () => {
+    const wrong = sectionOf(text, /^##\s+When something is wrong\b/i);
+    assert.ok(wrong, `${file} has no part "When something is wrong"`);
+    assert.ok(blocksOf(wrong).some((b) => /\bCopilot\b/.test(b) && /plugins\/copilot\/README\.md/.test(b)
+      && /\/mcp reload|\btools?\b/i.test(b)),
+    `${file}, part "When something is wrong", has no line for GitHub Copilot that links plugins/copilot/README.md for \`/mcp reload\``);
+  });
+});
+
+describe('PRIVACY.md: what is sent and what each side learns', () => {
+  const file = 'PRIVACY.md';
+  const text = TEXT[file];
+
+  test('the notice that a job waits goes to the job\'s reply-to, can be in another app, names the job and the chat, and is not sent for an address of no friend or once the job started or ended', () => {
+    saysTogether(file, text, 'what the notice that a job waits carries and where it goes',
+      /\bwait\w*\b/i, REPLY_TO, OTHER_APP, /\bjob'?s? ID\b|\bID of the job\b/i,
+      /\baddress of the chat\b|\bchat'?s address\b|\bthe chat (?:that|which) read\b/i);
+    saysTogether(file, text, 'when the notice that a job waits is not sent: the address is no friend\'s, or the job started or ended before it went out',
+      /\bwait\w*\b/i, /\bno friend\b|\bnot (?:a |your )?friend'?s?\b|\bbelongs to no friend\b|\bnot (?:one of )?your friends\b/i,
+      /\bstart\w*\b[^.;]{0,30}\bor\b[^.;]{0,10}\bend\w*\b[^.;]{0,60}\bbefore\b|\bbefore\b[^.;]{0,40}\b(?:went|goes|was sent|is sent)\b/i);
+  });
+
+  test('for a notice for information the sender learns only whether it was delivered, not whether it was read', () => {
+    saysTogether(file, text, 'that for a notice for information the sender learns whether it was delivered and not whether it was read',
+      FYI, /\bdeliver\w*\b|\bpublished\b|\bwent out\b|\bwas sent\b|\barrived\b/i,
+      /\bnot?\b[^.;]{0,40}\b(?:whether|if|that)\b[^.;]{0,30}\bread\b|\b(?:never|not|nobody|no one)\b[^.;]{0,20}\b(?:told|learns?|knows?|hears?)\b[^.;]{0,40}\bread\b/i);
+  });
+
+  test('the setting of each friend is kept on the receiving side, but the end of a job that started at once tells its sender so and since when', () => {
+    saysTogether(file, text, 'that the end of a job that started at once tells its sender that, and since when the setting held',
+      /\bend\b/i, AT_ONCE, /\bsince\b/i, /\bsender\b|\bthe other side\b|\bthe friend\b/i);
+    noSentence(file, text, 'says that the setting of a friend is never sent, although the end of a job that started at once carries it',
+      (s) => /\bsetting\b/i.test(s) && /\bnever (?:sent|leaves|goes)\b|\bis not sent\b|\bnot sent anywhere\b/i.test(s) && !/\bend\b/i.test(s));
+  });
+
+  test('Codex: a failed wake that the app was not told about is deleted by a later Codex run once 7 days old, and can stay while Codex is not run', () => {
+    const rows = blocksOf(text).filter((b) => /\bCodex\b/.test(b) && /\bwak(?:e|es|ing)\b/i.test(b) && /\b(?:fail\w*|could not|couldn't)\b/i.test(b) && /\b7 days\b|\bseven days\b/i.test(b));
+    assert.ok(rows.length > 0, `${file} does not say how long a failed wake of Codex is kept`);
+    assert.ok(rows.some((b) => /\b(?:later|next)\b[^.|]{0,60}\b(?:run|start|chat|time|tool server)\b/i.test(b)
+      && /\b(?:stay|stays|remain|remains|kept)\b/i.test(b)
+      && /\b(?:while|if|when|as long as)\b[^.|]{0,30}\b(?:not|never|n't|no)\b[^.|]{0,20}\b(?:run|runs|open|opened|start|started|used)\b|\bnot (?:run|opened|started|used)\b/i.test(b)),
+    `${file} does not say that a failed wake of Codex is deleted by a later Codex run once 7 days old, and stays while Codex is not run`);
+    noSentence(file, rows.join('\n\n'), 'gives a fixed end for a failed wake of Codex ("at most 7 days")',
+      (s) => /\bat most 7 days\b|\bno longer than 7 days\b|\b7 days at (?:the )?most\b|\bafter 7 days at the latest\b/i.test(s));
+  });
+
+  test('Codex: the time of each chat\'s last prompt or inbox call is named', () => {
+    saysTogether(file, text, 'that the Codex plugin keeps, for each chat, the time of its last prompt or inbox call',
+      /\bCodex\b/, /\blast\b/i, /\bprompt\b/i, /\binbox\b/i, /\bchats?\b/i, /\btimes?\b|\bwhen\b/i);
+  });
+});
+
+describe('docs/design.md: the texts of the review of 2026-12-27', () => {
+  const file = 'docs/design.md';
+  const text = TEXT[file];
+
+  test('the setting of each friend: both bullets say that the end of a job that started at once carries its time', () => {
+    const bullets = blocksOf(text).filter((b) => /`friends\.jobs`/.test(b) && /`jobs_since`/.test(b));
+    assert.ok(bullets.length >= 2, `${file} has fewer than two bullets on \`friends.jobs\` and \`jobs_since\` (the store and the friend states)`);
+    const bad = bullets.filter((b) => !(/`end`|\bend\b/i.test(b) && /\bsen(?:d|ds|t)\b|\btells?\b|\bcarr(?:y|ies|ied)\b|\bgo(?:es)?\b|\bholds?\b|`start_?at`|`startAt`|\bstart time\b/i.test(b)));
+    assert.deepEqual(bad.map((b) => b.slice(0, 120)), [], `${file}: a bullet on the setting of each friend does not say that the end of a job that started at once carries the time since which the setting held`);
+    noSentence(file, bullets.join('\n\n'), 'says that `jobs_since` is never sent',
+      (s) => /\bnever sent\b|\bis not sent\b|\bnever leaves\b/i.test(s) && !/`end`|\bend\b/i.test(s));
+  });
+
+  test('the cost names the assumption of short results and what a full-length result in every end would add', () => {
+    const cost = sectionOf(text, /^##\s+(?:What it )?costs?\b/i);
+    assert.ok(cost, `${file} has no part on the cost`);
+    const where = `${file} (its part on the cost)`;
+    saysTogether(where, cost, 'that the estimate assumes short results of jobs',
+      /\bshort\b[^.;]{0,30}\bresults?\b|\bresults?\b[^.;]{0,30}\bshort\b/i);
+    saysTogether(where, cost, 'what a full-length result in every end would add',
+      /\bresults?\b/i, /\b(?:full|longest|full-length|7,?500[- ]byte|7\.5 KB)\b/i, /\badd\w*\b|\bmore\b|\bextra\b/i,
+      /\d+(?:\.\d+)?\s*(?:GB|US dollars|US cents|cents)\b|\$\s?\d/i);
+  });
+
+  test('the stale-traffic paragraph does not justify itself by all agents being the owner\'s own', () => {
+    const blocks = blocksOf(text).filter((b) => /\bclock\b/i.test(b) && /\bstale\b/i.test(b) && /\bremov\w*\b/i.test(b) && /\bskew\b|\bclocks?\b[^.]{0,30}\b(?:behind|ahead)\b/i.test(b));
+    assert.ok(blocks.length > 0, `${file} no longer has the paragraph on clock skew and stale traffic`);
+    const bad = blocks.filter((b) => sentencesOf(b).some((s) => /\baccept\w*\b|\bbecause\b|\bsince\b/i.test(s) && SAME_PERSON.test(s.replace(/\bowner'?s own (?:clock|side|store)\b/gi, ''))
+      || /\bevery agent is the owner'?s\b|\ball agents are the owner'?s\b|\bone owner\b/i.test(s)));
+    assert.deepEqual(bad.map((b) => b.slice(0, 160)), [], `${file}: the paragraph on clock skew accepts it because the agents belong to the owner`);
+  });
+
+  test('removing a friend keeps the rows of the notices sent to it, and marks them', () => {
+    // A list after "drops" may go on with commas; it ends where another verb
+    // ("keeps", "marks") begins.
+    const SENT_ROWS = /\blist of (?:the )?notices (?:we|it|this side) sent\b|`sent`|\bnotices (?:we|this side) sent\b|\bsent (?:rows|notices)\b/i;
+    noSentence(file, text, 'says that removing a friend drops or deletes the list of the notices sent to it (`sent`)',
+      (s) => /\bremov\w*\b/i.test(s)
+        && [...s.matchAll(/\b(?:drops?|dropped|deletes?|deleted|clears?)\b/gi)].some((m) => {
+          const rest = s.slice(m.index);
+          const at = rest.search(SENT_ROWS);
+          return at >= 0 && !/[.;]|\b(?:keeps?|marks?|retains?|leaves?|cancels?)\b/i.test(rest.slice(m[0].length, at));
+        }));
+    assert.ok(blocksOf(text).some((b) => /\bRemov\w*\b/i.test(b) && /\bmark\w*\b/i.test(b)
+      && sentencesOf(b).some((s) => unitsOf(s).some((u) => SENT_ROWS.test(u) && /\b(?:keeps?|retains?|stays?|stay|are kept|is kept|remain|remains)\b/i.test(u)))),
+    `${file} does not say that removing a friend keeps the rows of the notices sent to it and marks them`);
+  });
+
+  test('the harness\'s chat ids are not said never to leave the machine', () => {
+    noSentence(file, text, 'says that the harness\'s chat ids never leave the machine',
+      (s) => unitsOf(s).some((u) => /\bchat ids?\b/i.test(u) && /\bnever leaves?\b[^;]*\bmachine\b|\bstays? on the machine\b|\bnever (?:go|goes) out\b/i.test(u)
+        && !/\bexcept\b|\bbut\b|\bother than\b|\bapart from\b|\bonly\b|\bPub\/?Sub\b|\bGoogle\b|\bwire\b|\bnotices?\b/i.test(u)));
+  });
+
+  test('the parameters of `send` include `job`, `ends` and `outcome`', () => {
+    const blocks = blocksOf(text).filter((b) => /`send` parameters\b|\bparameters of `send`/i.test(b));
+    assert.ok(blocks.length > 0, `${file} has no paragraph on the parameters of \`send\``);
+    for (const name of ['job', 'ends', 'outcome']) {
+      assert.ok(blocks.some((b) => b.includes(`\`${name}\``)), `${file}: the paragraph on the parameters of \`send\` does not name \`${name}\``);
+    }
+  });
+
+  test('the ids made from the outbox row include the end', () => {
+    const blocks = blocksOf(text).filter((b) => /\bmessage ids?\b/i.test(b) && /\boutbox\b/i.test(b) && /\bhello\b/i.test(b) && /\baccept\b/i.test(b) && /`read`/.test(b) && /\bmade from\b|`messageIdFor`/i.test(b));
+    assert.ok(blocks.length > 0, `${file} has no paragraph on the message ids made from the outbox row`);
+    assert.ok(blocks.every((b) => sentencesOf(b).some((s) => /\bmade from\b|`messageIdFor`/i.test(s) && /`end`|\ban? end\b/i.test(s))),
+      `${file}: the paragraph on the message ids made from the outbox row does not name the end in the sentence that lists them`);
+  });
+
+  test('the visible states of `friends` `list` include the setting for jobs and those who added you', () => {
+    const blocks = blocksOf(text).filter((b) => /\bVisible states\b/i.test(b));
+    assert.ok(blocks.length > 0, `${file} has no paragraph on the visible states of \`friends\` \`list\``);
+    assert.ok(blocks.some((b) => /`jobs: (?:ask|at-once)`|\bjobs\b/i.test(b) && /\badded you\b/i.test(b)),
+      `${file}: the paragraph on the visible states of \`friends\` \`list\` names neither the setting for jobs nor those who added you`);
+  });
+});
+
+describe('the design of the open change: the cost', () => {
+  const file = CHANGE_DESIGN;
+  const text = read(file);
+
+  test('the part on the cost no longer says that the measured hold stays inside the free part', () => {
+    const cost = sectionOf(text, /^##\s+What it costs\b/i);
+    assert.ok(cost, `${file} has no part "What it costs"`);
+    noSentence(`${file} (its part on the cost)`, cost, 'says that at the measured hold the whole stays inside the free part',
+      (s) => /\b(?:stays?|remains?|is|fits?|comes?)\s+(?:\w+\s+)?(?:inside|within|in) the free (?:part|amount|tier)\b/i.test(s)
+        && !/\bnot\b|n't\b|\bsaid\b|\bwas\b|\bwrong\w*\b/i.test(s));
+  });
+
+  test('the correction of the sum is recorded as a decision: what, why, drawbacks, what else was possible, the date and who decided', () => {
+    // Each decision up to the next heading of level 2 or 3.
+    const parts = text.split(/\n(?=#{2,3}\s)/).filter((p) => /^###\s+\d+\./.test(p));
+    const found = parts.filter((p) => /\bfree part\b|\bcost\w*\b/i.test(p) && /\bmeasured\b|\b18\.5\s*s\b/i.test(p)
+      && /\b11\.3\d?\s*GB\b|\b0\.6\s*GB\b|\b(?:2|two) (?:US )?cents\b|\bsum\b|\barithmetic\b/i.test(p));
+    assert.ok(found.length > 0, `${file} has no decision on the corrected sum of the cost at the measured hold`);
+    assert.ok(found.some((p) => /^###[^\n]*\((?:AI|maintainer), 2026-\d\d-\d\d/m.test(p) && /\bWhy\b/.test(p)
+      && /\bDrawbacks?\b/.test(p) && /\bWhat else was possible\b/i.test(p)),
+    `${file}: the decision on the corrected cost does not give who decided and the date in its heading, Why, Drawback and What else was possible`);
+  });
+});
+
+describe('plugins/copilot/README.md and plugins/codex/README.md: the recovery cases and the untold rows', () => {
+  test('plugins/copilot/README.md: a resumed chat without its tool server (the agent asks for `/mcp reload`) and a page whose call fails because Copilot unloaded the idle chat (send any message, then try again) are two cases', () => {
+    const file = PLUGIN_PAGE('copilot');
+    const text = TEXT[file];
+    saysTogether(file, text, 'that in a chat that Copilot brought back (resumed) without Heyfleet\'s tool server the agent asks for `/mcp reload`',
+      /\/mcp reload/, /\bagent\b/i, /\bresum\w*\b|\bbrings? (?:a |the )?chats? back\b|\bbrought back\b|\bopened again\b/i);
+    assert.ok(sentencesOf(text).some((s) => /\bsend (?:any|a) message\b/i.test(s) && /\bunload\w*\b|\bidle\b/i.test(s)),
+      `${file} does not say, in the sentence that says to send any message, that the page's call failed because Copilot unloaded the idle chat`);
+    saysTogether(file, text, 'that after that message the user tries again from the page',
+      /\bsend (?:any|a) message\b/i, /\bunload\w*\b|\bidle\b/i, /\btry again\b|\brefresh\b/i, /\b(?:page|choice|panel)\b/i);
+  });
+
+  test('plugins/codex/README.md: a row no tool server wrote is deleted by a later run once it is 7 days old, not on a fixed date', () => {
+    const file = PLUGIN_PAGE('codex');
+    const text = TEXT[file];
+    const blocks = blocksOf(text).filter((b) => /`codex-untold:`/.test(b));
+    assert.ok(blocks.length > 0, `${file} no longer names the \`codex-untold:\` rows`);
+    // By clause: "the next tool server writes them and deletes them; a row
+    // no tool server wrote is deleted after 7 days" still gives a fixed date.
+    const LATER_RUN = /\b(?:later|next)\b[^.;]{0,60}\b(?:run|start|write|drain|tool server|process|chat)\b/i;
+    noSentence(file, blocks.join('\n\n'), 'says that an untold row is deleted after 7 days, as on a fixed date',
+      (s) => unitsOf(s).some((u) => /\bdeleted after 7 days\b|\bat most 7 days\b|\bafter 7 days at the latest\b/i.test(u)
+        && !LATER_RUN.test(u) && !/\bonce\b[^.;]{0,20}\b7 days old\b|\bolder than 7 days\b/i.test(u)));
+    assert.ok(blocks.some((b) => sentencesOf(b).some((s) => unitsOf(s).some((u) => /\b7 days\b/i.test(u) && LATER_RUN.test(u)))),
+      `${file} does not say, in one clause, that an untold row is deleted by a later run once it is 7 days old`);
+  });
+});
+
+describe('plugins/antigravity/README.md: the longest tool name', () => {
+  test('the stated longest length of an eager tool name is that of the longest tool it lists, and of the tools the plugin serves', () => {
+    const file = PLUGIN_PAGE('antigravity');
+    const text = TEXT[file];
+    const line = blocksOf(text).find((b) => /`mcp_heyfleet_heyfleet_<tool>`/.test(b));
+    assert.ok(line, `${file} no longer names the eager names \`mcp_heyfleet_heyfleet_<tool>\``);
+    const stated = line.match(/\bat most (\d+) characters\b/i);
+    assert.ok(stated, `${file}: the line on the eager names gives no "at most N characters"`);
+    const listed = [...line.matchAll(/`([a-z_]+)`/g)].map((m) => m[1]).filter((name) => !/^mcp_|^heyfleet/.test(name));
+    const served = servedTools('antigravity').map(({ name }) => name);
+    const longest = (names) => Math.max(...names.map((name) => `mcp_heyfleet_heyfleet_${name}`.length));
+    for (const name of served) assert.ok(listed.includes(name), `${file}: the line on the eager names does not list the tool \`${name}\``);
+    assert.equal(Number(stated[1]), longest(listed), `${file}: "at most ${stated[1]} characters", but the longest name of the tools it lists has ${longest(listed)}`);
+    assert.equal(Number(stated[1]), longest(served), `${file}: "at most ${stated[1]} characters", but the longest name of the tools the plugin serves has ${longest(served)}`);
   });
 });

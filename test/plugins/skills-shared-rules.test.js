@@ -137,6 +137,26 @@ function checkConnectByAgent(rel) {
     told,
     `${rel} must say in one paragraph that on one computer the agent connects the apps (the \`friends\` action \`connect\`, or in words such as "connect the apps"), when the user asks it`,
   );
+  // On the user's word (2026-12-27, after the review of that day: a text that
+  // said the agent connects them "without asking you" passed). The paragraph
+  // says that the user asks or tells the agent, and no clause about connecting
+  // says that the agent does it unasked.
+  const asked = paragraphs(readme).some(
+    (p) =>
+      /\b(?:one|same|this)\s+(?:machine|computer|Mac)\b/i.test(p) &&
+      /\bconnect\w*\b/i.test(p) &&
+      /\b(?:ask|tell)\s+(?:the\s+|your\s+)?agent\b|\b(?:when|if|once)\s+(?:you|the user|its user)\s+(?:ask|asks|tell|tells|say|says)\b|\bon\s+(?:your|the user's|its user's)\s+(?:word|request)\b/i.test(p),
+  );
+  assert.ok(asked, `${rel} must say, in the paragraph on connecting the apps on one computer, that the agent does it when the user asks (for example "ask the agent")`);
+  const unasked = sentencesAndLines(readme).filter((sentence) =>
+    sentence.split(/[;:,—–]/).some(
+      (clause) =>
+        /\bconnect\w*\b|\bmakes?\b[^.]{0,30}\bfriends\b/i.test(clause) &&
+        /\bwithout\s+(?:asking|a question|your (?:yes|word|request)|being asked)\b|\bunasked\b|\bby itself\b|\bon its own\b|\bautomatically\b|\bof its own accord\b/i.test(clause) &&
+        !/\b(?:never|not|no)\b|n't\b/i.test(clause),
+    ),
+  );
+  assert.deepEqual(unasked, [], `${rel} must not say that the agent connects the apps without being asked`);
   const toldToRun = sentencesAndLines(readme).filter(
     (sentence) =>
       /heyfleet\s+connect\b/.test(sentence) &&
