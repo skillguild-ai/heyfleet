@@ -31,7 +31,7 @@ import { redeemTicket, readFallback } from './chats.js';
 import { startMailroom } from './mailroom.js';
 import { topicsReader, readConfigFile, CONFIG_CHANGED, CONFIG_CHANGE_KEY, CONFIG_UNREADABLE } from './pubsub.js';
 import { serveMcp } from './mcp.js';
-import { PANEL_HARNESSES, PANEL_RESOURCE, PANEL_HTML, PANEL_PRESS_ON, PANEL_LINKS, panelToolsFor } from './panel.js';
+import { PANEL_HARNESSES, PANEL_RESOURCE, PANEL_PRESS_ON, PANEL_LINKS, panelToolsFor, panelPageFor } from './panel.js';
 import { CHOICE_TOOL_NAMES, choiceOn, choiceToolsFor, choicePagesFor } from './views.js';
 
 export { STORE_FILE };
@@ -208,7 +208,7 @@ export function servedTools(harness, choice) {
 export function servedResources(harness, choice) {
   return [
     ...(choiceOn(harness, choice) ? choicePagesFor(harness) : []),
-    ...(offersPanelPage(harness) ? [{ ...PANEL_RESOURCE, text: PANEL_HTML }] : []),
+    ...(offersPanelPage(harness) ? [{ ...PANEL_RESOURCE, text: panelPageFor(harness) }] : []),
   ];
 }
 

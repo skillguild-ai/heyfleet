@@ -1,9 +1,6 @@
 // The panel's tools after the review of 2026-12-25, over MCP: core/tools.js
-// and core/panel.js through the tool servers of Codex (core/tool-server.js)
-// and Antigravity (plugins/antigravity/scripts/server.js); GitHub Copilot
-// serves no panel since 2026-12-26 (a Copilot chat that the app brought back
-// after its idle unload got no Heyfleet tool server while page tools were
-// offered),
+// and core/panel.js through the tool servers of Codex, GitHub Copilot
+// (core/tool-server.js) and Antigravity (plugins/antigravity/scripts/server.js),
 // and `friends` `mailboxes` in plugins/orca/bin/server.js.
 // Written from the requirement and the public interface, not from the code
 // (2026-12-25): spec chat-views "The panel of an app" (every change does what
@@ -53,8 +50,8 @@ import {
 
 const T = { timeout: 120_000, skip: SKIP };
 const FAST = { takeoverMs: 600_000, renewMs: 60_000, acquireEveryMs: 30, pollMs: 20, retryMs: 100, minEmptyGapMs: 10 };
-const PANEL_APPS = ['codex', 'antigravity'];
-const OTHER = { codex: 'claude-code', antigravity: 'codex' };
+const PANEL_APPS = ['codex', 'copilot', 'antigravity'];
+const OTHER = { codex: 'claude-code', copilot: 'codex', antigravity: 'codex' };
 const textOf = (result) => result.content.map((c) => c.text).join('');
 const AT_ONCE_LINE =
   'Start at once means that every job from any chat of that app starts at once, without a question. This can be changed back in the panel at any time.';

@@ -23,7 +23,6 @@ import { mcpStreams, mcpClient } from '../core/helpers/mcp-client.js';
 import { connectHome } from '../core/helpers/connect-home.js';
 import { SKIP } from '../core/helpers/setup-fakes.js';
 import { certs } from '../core/helpers/messages.js';
-import { atOnceAnswerLineIn } from '../core/helpers/answers.js';
 import { APP_LS } from './antigravity/helpers.js';
 
 const T = { timeout: 90_000, skip: SKIP };
@@ -112,11 +111,7 @@ for (const [harness, other] of CASES) {
     const address = h.me(other).address;
     const set = await client.call('friends', { action: 'jobs', address, start: 'at-once' });
     assert.notEqual(set.isError, true, textOf(set));
-    // The line names the panel in every app but GitHub Copilot, which draws
-    // none and points to the agent instead (2026-12-26).
-    assert.equal(textOf(set), `Jobs from ${address} now start at once.\n${atOnceAnswerLineIn(harness)}`);
-    if (harness !== 'copilot') assert.ok(textOf(set).endsWith(AT_ONCE_LINE), `${harness}: keeps the panel`);
-    else assert.doesNotMatch(textOf(set), /\bpanel\b/i, 'copilot: no panel');
+    assert.equal(textOf(set), `Jobs from ${address} now start at once.\n${AT_ONCE_LINE}`);
     const list = await client.call('friends', { action: 'list' });
     assert.ok(textOf(list).split('\n').some((l) => l.startsWith(`${address} — friend — `) && l.includes(' — jobs: at-once')), textOf(list));
 

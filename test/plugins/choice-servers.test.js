@@ -24,12 +24,13 @@ import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import path from 'node:path';
 import { CHOICE_SWITCH, CHOICE_PAGE, CHOICE_URI, PAGE_MIME } from '../../core/views.js';
+import * as views from '../../core/views.js';
 import { issueTicket } from '../../core/chats.js';
 import { claimAnnouncements } from '../../core/notices.js';
 import { SKIP } from '../core/helpers/setup-fakes.js';
 import { fakeGoogle } from '../core/helpers/google.js';
 import { scratch } from '../core/helpers/procs.js';
-import { jobWaitsToldIn, jobWaitsIn } from '../core/helpers/answers.js';
+import { JOB_WAITS_TOLD, JOB_WAITS } from '../core/helpers/answers.js';
 import {
   AT_ONCE_LINE, CHOICE_URI_TEXT, PAGE_MIME_TEXT, CHOICE_TOOL_NAMES, JOB_CHOICE_TOLD, JOB_CHOICE,
 } from '../core/helpers/choice-page.js';
@@ -47,10 +48,7 @@ const listening = () => process.getActiveResourcesInfo().filter((name) => /Serve
 const requestsToClient = (client) => client.messages.filter((m) => typeof m.method === 'string');
 
 // The apps that serve the panel of step 8 (2026-12-25), its tools and its page.
-// GitHub Copilot serves no page at all since 2026-12-26: a Copilot chat that
-// the app brought back after its idle unload got no Heyfleet tool server
-// while page tools were offered.
-const PANEL = ['codex', 'antigravity'];
+const PANEL = ['codex', 'copilot', 'antigravity'];
 const FIVE = ['friends', 'inbox', 'log', 'send', 'whoami'];
 const PANEL_TOOLS = ['open_panel', 'panel_change', 'panel_state'];
 const PANEL_URI_TEXT = 'ui://heyfleet/panel.html';
@@ -60,15 +58,15 @@ const MOD = ['claude-code'];
 const MOD_PANEL_TOOLS = ['panel_change', 'panel_state'];
 
 // The apps whose choice switch is on by default after the first round of live
-// checks (Codex, Orca), the second (Antigravity, where the choice was drawn
-// and its Start started the job) and a later round in Claude Code's desktop app
-// (its mod drew the choice and its Start started the job), all 2026-12-26.
-// GitHub Copilot is off again (2026-12-26, for the reason above).
-const CHOICE_ON_DEFAULT = ['codex', 'orca', 'antigravity', 'claude-code'];
+// checks (Codex, Copilot, Orca), the second (Antigravity, where the choice was
+// drawn and its Start started the job) and a later round in Claude Code's
+// desktop app (its mod drew the choice and its Start started the job), all
+// 2026-12-26: every app.
+const CHOICE_ON_DEFAULT = ['codex', 'copilot', 'orca', 'antigravity', 'claude-code'];
 
 // ============================================================ the switch is off
 
-test('CHOICE_SWITCH is on for orca, codex, antigravity and claude-code and off for copilot', () => {
+test('CHOICE_SWITCH is on for orca, codex, copilot, antigravity and claude-code', () => {
   for (const harness of HARNESSES) {
     assert.equal(CHOICE_SWITCH[harness], CHOICE_ON_DEFAULT.includes(harness), harness);
   }
@@ -173,7 +171,11 @@ for (const harness of HARNESSES) {
         ],
       );
       before = await readPage(client, harness);
-      assert.equal(before, CHOICE_PAGE, `${harness}: the page is CHOICE_PAGE`);
+      // Each app's own fixed page (2026-12-27): CHOICE_PAGE in every app but
+      // GitHub Copilot, whose page gives the advice of a lost server.
+      assert.equal(typeof views.choicePageFor, 'function', 'core/views.js exports choicePageFor');
+      assert.equal(before, views.choicePageFor(harness), `${harness}: the page is choicePageFor(${harness})`);
+      if (harness !== 'copilot') assert.equal(before, CHOICE_PAGE, `${harness}: the page is CHOICE_PAGE`);
       assert.equal(await readPage(client, harness), before, `${harness}: the same on a second read`);
     } else {
       assert.equal(client.init.result.capabilities.resources, undefined, `${harness}: initialize names no resources`);
@@ -269,11 +271,10 @@ test('codex: with choice true, Do not and Always through the server do what a pr
 
 // ============================================================ inbox wording by default and override
 
-// After the first round of live checks (2026-12-26), codex tells the agent to
-// call show_choice by default (choice omitted), antigravity after the second
-// round, and claude-code after its own live check saw the mod draw the choice
-// (all 2026-12-26), while copilot asks in words again (2026-12-26); an
-// explicit boolean still overrides the default.
+// After the first round of live checks (2026-12-26), codex and copilot tell the
+// agent to call show_choice by default (choice omitted), antigravity after the
+// second round, and claude-code after its own live check saw the mod draw the
+// choice (all 2026-12-26); an explicit boolean still overrides the default.
 for (const harness of ['codex', 'copilot', 'claude-code', 'antigravity']) {
   const other = OTHER[harness];
   const defaultOn = CHOICE_ON_DEFAULT.includes(harness);
@@ -298,16 +299,14 @@ for (const harness of ['codex', 'copilot', 'claude-code', 'antigravity']) {
     const named = await defaultClient.call('whoami', { name: 'main', chat_ticket: ticket() });
     assert.notEqual(named.isError, true, textOf(named));
     const first = textOf(await defaultClient.call('inbox', { id: idDefault, chat_ticket: ticket() }));
-    // In words, the line names the panel in every app but GitHub Copilot,
-    // which draws none and points to the agent instead (2026-12-26).
-    assert.equal(first.split('\n')[1], defaultOn ? JOB_CHOICE_TOLD : jobWaitsToldIn(harness), `${harness} default first read: ${first}`);
+    assert.equal(first.split('\n')[1], defaultOn ? JOB_CHOICE_TOLD : JOB_WAITS_TOLD, `${harness} default first read: ${first}`);
     const again = textOf(await defaultClient.call('inbox', { id: idDefault, chat_ticket: ticket() }));
-    assert.equal(again.split('\n')[1], defaultOn ? JOB_CHOICE : jobWaitsIn(harness), `${harness} default read again: ${again}`);
+    assert.equal(again.split('\n')[1], defaultOn ? JOB_CHOICE : JOB_WAITS, `${harness} default read again: ${again}`);
 
     const overrideClient = await serve(t, harness, h.home, { pubsub: h.mail.client(`${harness}-inbox-override`), tokens: h.tokens, choice: !defaultOn });
     const overFirst = textOf(await overrideClient.call('inbox', { id: idOverride, chat_ticket: ticket() }));
-    assert.equal(overFirst.split('\n')[1], defaultOn ? jobWaitsToldIn(harness) : JOB_CHOICE_TOLD, `${harness} override first read: ${overFirst}`);
+    assert.equal(overFirst.split('\n')[1], defaultOn ? JOB_WAITS_TOLD : JOB_CHOICE_TOLD, `${harness} override first read: ${overFirst}`);
     const overAgain = textOf(await overrideClient.call('inbox', { id: idOverride, chat_ticket: ticket() }));
-    assert.equal(overAgain.split('\n')[1], defaultOn ? jobWaitsIn(harness) : JOB_CHOICE, `${harness} override read again: ${overAgain}`);
+    assert.equal(overAgain.split('\n')[1], defaultOn ? JOB_WAITS : JOB_CHOICE, `${harness} override read again: ${overAgain}`);
   });
 }
