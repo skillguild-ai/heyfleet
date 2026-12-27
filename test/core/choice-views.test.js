@@ -136,16 +136,51 @@ test('SERVER_LOST_LINE: says to send any message in this chat to start Heyfleet 
   assert.doesNotMatch(String(views.SERVER_LOST_LINE), /new chat/i);
 });
 
-test('choiceResources() gives the one resource of the choice, whose text is CHOICE_PAGE, the same on every call', () => {
-  const first = views.choiceResources();
-  assert.equal(first.length, 1);
-  const [resource] = first;
-  assert.equal(resource.uri, CHOICE_URI_TEXT);
-  assert.equal(resource.mimeType, PAGE_MIME_TEXT);
-  assert.equal(typeof resource.name, 'string');
-  assert.ok(resource.name.length > 0);
-  assert.equal(resource.text, views.CHOICE_PAGE);
-  assert.equal(views.choiceResources()[0].text, resource.text);
+// Each app's server serves its own fixed page (review of 2026-12-27): only
+// GitHub Copilot's page gives the advice of SERVER_LOST_LINE, so the pages of
+// the other apps are CHOICE_PAGE, and Copilot's is another fixed text.
+test('SERVER_LOST_HARNESSES is GitHub Copilot alone', () => {
+  assert.deepEqual([...(views.SERVER_LOST_HARNESSES ?? [])], ['copilot']);
+});
+
+test('choicePageFor(harness): each app has one fixed page, HTML with one inline script, every element and no data; CHOICE_PAGE for every app but Copilot, another text for Copilot', async () => {
+  assert.equal(typeof views.choicePageFor, 'function', 'core/views.js exports choicePageFor');
+  const again = await import(`../../core/views.js?pages=${Date.now()}`);
+  for (const harness of HARNESSES) {
+    const page = views.choicePageFor(harness);
+    assert.equal(typeof page, 'string', harness);
+    assert.equal(views.choicePageFor(harness), page, `${harness}: the same on every call`);
+    assert.equal(again.choicePageFor(harness), page, `${harness}: the same on every read of the module`);
+    const scripts = scriptsOf(page);
+    assert.equal(scripts.length, 1, `${harness}: one script`);
+    assert.doesNotMatch(scripts[0].attrs, /\bsrc\s*=/i, `${harness}: inline`);
+    for (const id of PAGE_IDS) assert.match(page, new RegExp(`\\bid\\s*=\\s*["']${id}["']`), `${harness}: the element ${id}`);
+    assert.doesNotMatch(page, /[0-9a-f]{32}/, `${harness}: no job id`);
+    assert.doesNotMatch(page, /\b(src|href)\s*=\s*["']?https?:/i, `${harness}: nothing from the web`);
+    assert.doesNotMatch(page, /\bfetch\s*\(|XMLHttpRequest|WebSocket|EventSource/, `${harness}: no network call`);
+    assert.doesNotMatch(page, /new chat/i, `${harness}: never says to open a new chat`);
+  }
+  for (const harness of HARNESSES.filter((h) => h !== 'copilot')) {
+    assert.equal(views.choicePageFor(harness), views.CHOICE_PAGE, `${harness}: CHOICE_PAGE`);
+  }
+  assert.notEqual(views.choicePageFor('copilot'), views.CHOICE_PAGE, 'copilot: its own page, with the advice');
+  assert.match(views.choicePageFor('copilot'), /\bid\s*=\s*["']retry["']/, 'copilot: the page has the button retry');
+});
+
+test('choiceResources(harness) gives the one resource of the choice, whose text is the page of that app, the same on every call', () => {
+  for (const harness of HARNESSES) {
+    const first = views.choiceResources(harness);
+    assert.equal(first.length, 1, harness);
+    const [resource] = first;
+    assert.equal(resource.uri, CHOICE_URI_TEXT);
+    assert.equal(resource.mimeType, PAGE_MIME_TEXT);
+    assert.equal(typeof resource.name, 'string');
+    assert.ok(resource.name.length > 0);
+    assert.equal(typeof views.choicePageFor, 'function', 'core/views.js exports choicePageFor');
+    assert.equal(resource.text, views.choicePageFor(harness), `${harness}: the page of that app`);
+    assert.equal(views.choiceResources(harness)[0].text, resource.text, `${harness}: the same on every call`);
+  }
+  assert.equal(views.choiceResources('codex')[0].text, views.CHOICE_PAGE, 'codex: CHOICE_PAGE');
 });
 
 // ============================================================ core/mcp.js

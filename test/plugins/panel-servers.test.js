@@ -312,7 +312,12 @@ for (const harness of PANEL_APPS) {
       return c.text;
     };
     const first = await read();
-    assert.equal(first, PANEL_HTML);
+    // Each app's own fixed page (2026-12-27): PANEL_HTML in Codex and
+    // Antigravity, and GitHub Copilot's own page with the advice of a lost server.
+    const panel = await loadPanel();
+    assert.equal(typeof panel.panelPageFor, 'function', 'core/panel.js exports panelPageFor');
+    assert.equal(first, panel.panelPageFor(harness), `${harness}: the page is panelPageFor(${harness})`);
+    if (harness !== 'copilot') assert.equal(first, PANEL_HTML, `${harness}: the page is PANEL_HTML`);
     const set = await change(client, { action: 'jobs', address: h.me(other).address, start: 'at-once', code: h.me(other).code });
     assert.equal(set.result.status, 'ok', set.result.text);
     assert.equal(await read(), first, 'the same page after a change');
@@ -336,27 +341,37 @@ for (const harness of NO_PANEL) {
   test(`${harness}: serves no panel page${choicePageByDefault(harness) ? ' (choice page by default; resources/list unknown with choice false)' : '; resources/list is an unknown method'}`, T, async (t) => {
     const h = connectHome(t);
     await h.install(harness);
-    const { client } = await serve(t, harness, h.home, { pubsub: h.mail.client(`${harness}-server`), tokens: h.tokens });
+    const { client, init } = await serve(t, harness, h.home, { pubsub: h.mail.client(`${harness}-server`), tokens: h.tokens });
     if (choicePageByDefault(harness)) {
       const listed = await client.request('resources/list');
       assert.equal(listed.error, undefined, JSON.stringify(listed));
       assert.deepEqual(listed.result.resources.map(({ uri, mimeType }) => ({ uri, mimeType })), [{ uri: CHOICE_URI, mimeType: MIME }]);
       const panelRead = await client.request('resources/read', { uri: URI });
       assert.equal(panelRead.error?.code, -32002, JSON.stringify(panelRead));
-      const { client: offClient } = await serve(t, harness, h.home, { pubsub: h.mail.client(`${harness}-server-off`), tokens: h.tokens, choice: false });
+      const { client: offClient, init: offInit } = await serve(t, harness, h.home, { pubsub: h.mail.client(`${harness}-server-off`), tokens: h.tokens, choice: false });
       const offListed = await offClient.request('resources/list');
       assert.equal(offListed.result, undefined, JSON.stringify(offListed));
       assert.equal(offListed.error?.code, -32601, JSON.stringify(offListed));
+      const offPanelRead = await offClient.request('resources/read', { uri: URI });
+      assert.equal(offPanelRead.error?.code, -32601, JSON.stringify(offPanelRead));
+      assert.equal(offInit.result.capabilities.resources, undefined, `${harness} (choice false): initialize names no resources`);
+      assert.equal(offInit.result.capabilities.extensions, undefined, `${harness} (choice false): initialize names no UI extension`);
       return;
     }
     const listed = await client.request('resources/list');
     assert.equal(listed.result, undefined, JSON.stringify(listed));
     assert.equal(listed.error?.code, -32601, JSON.stringify(listed));
+    const panelRead = await client.request('resources/read', { uri: URI });
+    assert.equal(panelRead.error?.code, -32601, JSON.stringify(panelRead));
+    const caps = init.result.capabilities;
+    assert.equal(caps.resources, undefined, `${harness}: initialize names no resources`);
+    assert.equal(caps.extensions, undefined, `${harness}: initialize names no UI extension`);
   });
 }
 
-test('the page: the same text in the three apps; it calls panel_state when drawn, and has no control that takes or moves a name', T, async (t) => {
-  const { PANEL_HTML } = await loadPanel();
+test('the page: each app serves its own fixed page (PANEL_HTML in Codex and Antigravity, Copilot\'s own with the advice of a lost server); each calls panel_state when drawn, and has no control that takes or moves a name', T, async (t) => {
+  const panel = await loadPanel();
+  assert.equal(typeof panel.panelPageFor, 'function', 'core/panel.js exports panelPageFor');
   const pages = [];
   for (const harness of PANEL_APPS) {
     const h = connectHome(t);
@@ -365,11 +380,16 @@ test('the page: the same text in the three apps; it calls panel_state when drawn
     const r = await client.request('resources/read', { uri: URI });
     pages.push(r.result?.contents?.[0]?.text);
   }
-  assert.deepEqual(pages, PANEL_APPS.map(() => PANEL_HTML));
-  assert.ok(PANEL_HTML.includes('panel_state'), 'the page asks for the state');
-  assert.ok(PANEL_HTML.includes('panel_change'), 'the page makes its changes by panel_change');
-  assert.doesNotMatch(PANEL_HTML, /['"`]whoami['"`]/, 'the page calls no whoami');
-  assert.doesNotMatch(PANEL_HTML, /action\s*:\s*['"`](?:whoami|take|give|move)['"`]/, 'the page sends no action that moves a name');
+  assert.deepEqual(pages, PANEL_APPS.map((harness) => panel.panelPageFor(harness)));
+  for (const harness of PANEL_APPS.filter((x) => x !== 'copilot')) assert.equal(panel.panelPageFor(harness), panel.PANEL_HTML, `${harness}: PANEL_HTML`);
+  assert.notEqual(panel.panelPageFor('copilot'), panel.PANEL_HTML, 'copilot: its own page, with the advice');
+  for (const page of new Set(pages)) {
+    assert.ok(page.includes('panel_state'), 'the page asks for the state');
+    assert.ok(page.includes('panel_change'), 'the page makes its changes by panel_change');
+    assert.doesNotMatch(page, /['"`]whoami['"`]/, 'the page calls no whoami');
+    assert.doesNotMatch(page, /action\s*:\s*['"`](?:whoami|take|give|move)['"`]/, 'the page sends no action that moves a name');
+    assert.doesNotMatch(page, /new chat/i, 'the page never says to open a new chat');
+  }
 });
 
 // ============================================================ panel_state

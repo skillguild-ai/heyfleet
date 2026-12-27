@@ -22,6 +22,11 @@ import path from 'node:path';
 import { repoRoot } from '../core/helpers/procs.js';
 
 const HARNESSES = ['claude-code', 'codex', 'orca', 'antigravity', 'copilot'];
+// The exact part of the waiting-job line on starting at once, in all five
+// skills: the rule checker below goes by words, which a reversed sentence
+// (that jobs cannot be set to start at once) would pass, so this part is
+// checked word for word too (review of 2026-12-27).
+const PANEL_PART = 'with at most one line that jobs from this friend can be set to start at once in the panel.';
 const skillOf = (harness) => fs.readFileSync(path.join(repoRoot, 'plugins', harness, 'skills', 'heyfleet', 'SKILL.md'), 'utf8');
 
 // Each skill stays within the UTF-8 byte size it had before `show_choice` was
@@ -236,6 +241,7 @@ describe('the rules of a job in the five skills', () => {
       );
       assert.deepEqual(jobs.slice(0, JOBS_BEFORE.length), JOBS_BEFORE);
       assert.deepEqual(waitingJobProblems(jobs[JOBS_BEFORE.length]), [], jobs[JOBS_BEFORE.length]);
+      assert.ok(jobs[JOBS_BEFORE.length].includes(PANEL_PART), `${harness}: the line keeps the exact part on the panel: ${jobs[JOBS_BEFORE.length]}`);
       assert.deepEqual(jobs.slice(JOBS_BEFORE.length + 1), JOBS_AFTER);
     });
 
@@ -303,6 +309,7 @@ describe('the rules of a job in the five skills', () => {
     const firstRaw = rawJobsSection(skillOf(HARNESSES[0]));
     assert.ok(first && first.length > 0, 'the first skill has a section Jobs');
     assert.ok(firstRaw, 'the first skill has a raw ## Jobs section');
+    assert.equal(firstRaw.split(PANEL_PART).length, 2, 'the shared raw ## Jobs holds the exact part on the panel once');
     for (const harness of HARNESSES.slice(1)) {
       assert.deepEqual(section(harness, 'Jobs'), first, harness);
       assert.equal(rawJobsSection(skillOf(harness)), firstRaw, `${harness}: raw ## Jobs differs`);
@@ -336,6 +343,8 @@ describe('the rules of a job in the five skills', () => {
     const first = waitingLineOf(HARNESSES[0]);
     const firstRaw = rawWaitingLineOf(HARNESSES[0]);
     assert.deepEqual(waitingJobProblems(first), [], first);
+    assert.ok(first.includes(PANEL_PART), `the shared line holds the exact part on the panel: ${first}`);
+    assert.ok(firstRaw.includes(PANEL_PART), `the shared raw line holds the exact part on the panel: ${firstRaw}`);
     for (const harness of HARNESSES.slice(1)) {
       assert.equal(waitingLineOf(harness), first, `${harness}: waiting-job line differs from ${HARNESSES[0]}`);
       assert.equal(rawWaitingLineOf(harness), firstRaw, `${harness}: raw waiting-job line differs from ${HARNESSES[0]}`);

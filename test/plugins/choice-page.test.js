@@ -289,99 +289,283 @@ test('codex: a state answer that the page cannot read hides the buttons: at the 
 });
 
 // ============================================================ the server is lost (2026-12-27)
-// GitHub Copilot answers a page's tool call with "MCP server not connected"
-// when the chat's Heyfleet server is not running, also in a healthy chat that
-// its open page brought back after the app unloaded it (seen live as this
-// JSON-RPC error). The page then says to send any message in the chat to start
-// it again, never to open a new chat, and does not show the raw error. Any
-// other failure keeps its text. The host of the stand-in gives these answers
-// in place of the tool server, so the page text is the real one of Copilot.
+// GitHub Copilot answers a page's tool call with "MCP server not connected:
+// heyfleet ..." when the chat's Heyfleet server is not running, also in a
+// healthy chat that its open page brought back after the app unloaded it
+// (seen live as this JSON-RPC error). Copilot's page, and only Copilot's, then
+// says to send any message in the chat to start it again, never to open a new
+// chat, does not show the raw error, and offers a button `retry` (Try again)
+// while it shows no other button. Only an error that names Heyfleet's own
+// server counts: "MCP server not connected: heyfleet" followed by no letter,
+// digit, `_` or `-`, anywhere in the error message or in the text of an
+// isError result. Any other failure, and every failure in another app's page,
+// keeps its text (review of 2026-12-27). Each page is the one that app's
+// server serves (resources/read), and the stand-in host gives these answers
+// in place of the tool server.
 
 const LOST_MESSAGE =
   'MCP server not connected: heyfleet (no MCP server by that name is configured for this session. Session MCP configuration is not persisted, so a resumed session must be given mcpServers again.)';
-const LOST_ERROR = { error: { code: -32603, message: LOST_MESSAGE } };
-const LOST_RESULT = { result: { content: [{ type: 'text', text: LOST_MESSAGE }], isError: true } };
+const lostError = (message = LOST_MESSAGE) => ({ error: { code: -32603, message } });
+const lostResult = (text = LOST_MESSAGE) => ({ result: { content: [{ type: 'text', text }], isError: true } });
+const LOST_ERROR = lostError();
+const LOST_RESULT = lostResult();
 // SERVER_LOST_LINE of core/views.js, spelled out so that a wrong text is caught.
 const LOST_LINE = 'Heyfleet is not running in this chat at the moment. Send any message in this chat to start it again, then try once more.';
+// Other texts that name Heyfleet's server: it ends the text, or stands inside it.
+const HEYFLEET_LOST_TOO = [
+  ['at the end of the text', 'MCP server not connected: heyfleet'],
+  ['inside a longer text', 'Error calling the tool: MCP server not connected: heyfleet. Try later.'],
+];
+// Texts that do not name Heyfleet's server, or not in these words.
+const NOT_HEYFLEET = [
+  ['another server', 'MCP server not connected: other (no MCP server by that name is configured for this session.)'],
+  ['a longer name with -', 'MCP server not connected: heyfleet-x (no MCP server by that name is configured for this session.)'],
+  ['a longer name with _', 'MCP server not connected: heyfleet_x'],
+  ['a longer name with a digit', 'MCP server not connected: heyfleet2'],
+  ['other words', 'MCP server disconnected: heyfleet (the session ended)'],
+];
+
+const lines = (said) => said.split('Send any message in this chat').length - 1;
+const retryShown = (p) => Boolean(p.els.retry) && p.els.retry.hidden !== true;
 
 function assertLostSaid(said, where) {
   assert.match(said, /Send any message in this chat/, `${where}: says to send a message in this chat: ${said}`);
+  assert.equal(lines(said), 1, `${where}: the line once: ${said}`);
   assert.doesNotMatch(said, /new chat/i, `${where}: never says to open a new chat: ${said}`);
   assert.doesNotMatch(said, /MCP server not connected/, `${where}: no raw error: ${said}`);
   assert.doesNotMatch(said, /mcpServers|session MCP/i, `${where}: nothing of the raw error: ${said}`);
 }
 
+function assertRetry(p, where) {
+  assert.ok(p.els.retry, `${where}: the page has the button retry`);
+  assert.equal(p.els.retry.hidden, false, `${where}: Try again is shown`);
+  assert.notEqual(p.els.retry.disabled, true, `${where}: Try again can be pressed`);
+  assert.equal(p.els.retry.textContent.trim(), 'Try again', `${where}: its label`);
+  assert.equal(p.els.buttons.hidden, true, `${where}: no other button`);
+}
+
+// A page whose first choice_state gets `answer`, once it was answered.
+async function loadedWith(s, id, answer) {
+  const p = await s.page(id, { answers: [['choice_state', answer]], draw: false });
+  await waitFor(() => p.answered('choice_state').length >= 1, { what: 'the page to ask for the state' });
+  await settle();
+  return p;
+}
+
+// Presses `button` with the press answered by `pressAnswer` and the state asked
+// again answered by `stateAnswer` (undefined: the tool server answers it).
+async function pressWith(p, button, pressAnswer, stateAnswer) {
+  const states = p.answered('choice_state').length;
+  const presses = p.answered('choice_press').length;
+  p.answerNext('choice_press', pressAnswer);
+  if (stateAnswer !== undefined) p.answerNext('choice_state', stateAnswer);
+  p.press(button);
+  await waitFor(() => p.answered('choice_press').length > presses, { what: 'the press to be answered' });
+  await waitFor(() => p.answered('choice_state').length > states, { what: 'the page to ask for the state again' });
+  await settle();
+}
+
+// Presses Try again, with the state answered by `stateAnswer` (undefined: the
+// tool server answers it). The button hides itself at the press.
+async function retryWith(p, id, stateAnswer) {
+  const states = p.answered('choice_state').length;
+  assert.ok(p.els.retry, 'the page has the button retry');
+  if (stateAnswer !== undefined) p.answerNext('choice_state', stateAnswer);
+  p.press('retry');
+  assert.equal(p.els.retry.hidden, true, 'Try again hides itself at the press');
+  await waitFor(() => p.answered('choice_state').length > states, { what: 'Try again to ask for the state again' });
+  await settle();
+  assert.deepEqual(p.toolCalls('choice_state').at(-1).params.arguments, { id }, 'for the same job');
+}
+
+test('copilot: before any failure, the button retry is there and hidden', T, async (t) => {
+  const s = await standIn(t, 'copilot', ['run the checks']);
+  const p = await s.page(s.ids[0]);
+  assert.ok(p.els.retry, 'the page has the button retry');
+  assert.equal(p.els.retry.hidden, true, 'hidden at first');
+  assert.equal(p.els.retry.textContent.trim(), 'Try again');
+  assertButtonsUsable(p, 'drawn while the job waits');
+});
+
 for (const [what, lost] of [['a JSON-RPC error', LOST_ERROR], ['an isError result', LOST_RESULT]]) {
-  test(`copilot, lost server: choice_state answered with ${what} of "MCP server not connected" shows the line to send a message in this chat, and no buttons`, T, async (t) => {
+  test(`copilot, lost server: choice_state answered with ${what} of "MCP server not connected: heyfleet" shows the line, no buttons and Try again`, T, async (t) => {
     const s = await standIn(t, 'copilot', ['run the checks']);
-    const { ids: [id] } = s;
-    const p = await s.page(id, { answers: [['choice_state', lost]], draw: false });
-    await waitFor(() => p.answered('choice_state').length >= 1, { what: 'the page to ask for the state' });
-    await settle();
+    const p = await loadedWith(s, s.ids[0], lost);
     assert.equal(p.els.said.textContent, LOST_LINE);
     assertLostSaid(p.els.said.textContent, `load, ${what}`);
-    assert.equal(p.els.buttons.hidden, true, 'no buttons');
+    assertRetry(p, `load, ${what}`);
   });
 }
 
-test('copilot, lost server: a press answered with "MCP server not connected", and the state asked again answered the same, says "Not recorded. " and the line, records nothing and shows no buttons', T, async (t) => {
+test('copilot, lost server: the same when the text names Heyfleet\'s server at its end or inside a longer text, as an error or as an isError result', T, async (t) => {
   const s = await standIn(t, 'copilot', ['run the checks']);
-  const { h, ids: [id] } = s;
-  const p = await s.page(id);
-  assertButtonsUsable(p, 'set-up: drawn while the job waits');
-  const states = p.answered('choice_state').length;
-  p.answerNext('choice_press', LOST_ERROR);
-  p.answerNext('choice_state', LOST_ERROR);
-  p.press('start');
-  await waitFor(() => p.answered('choice_press').length === 1, { what: 'the press to be answered' });
-  await waitFor(() => p.answered('choice_state').length > states, { what: 'the page to ask for the state again' });
-  await settle();
-  const said = p.els.said.textContent;
-  assert.equal(said, `Not recorded. ${LOST_LINE}`);
-  assertLostSaid(said, 'press');
-  assert.equal(p.els.buttons.hidden, true, 'no buttons while Heyfleet cannot be asked');
-  assert.equal(jobRow(h, 'copilot', id).start, null, 'nothing is recorded');
-  assert.equal(reportsOf(h, 'copilot').length, 0);
+  for (const [what, message] of HEYFLEET_LOST_TOO) {
+    for (const answer of [lostError(message), lostResult(message)]) {
+      const p = await loadedWith(s, s.ids[0], answer);
+      assert.equal(p.els.said.textContent, LOST_LINE, `${what}: ${JSON.stringify(answer)}`);
+      assertRetry(p, what);
+    }
+  }
 });
 
-test('copilot, lost server: an isError press result that holds "MCP server not connected", then the same for the state, says the same', T, async (t) => {
+test('copilot: a text that does not name Heyfleet\'s server keeps the old text "Heyfleet could not be asked: <message>"', T, async (t) => {
+  const s = await standIn(t, 'copilot', ['run the checks']);
+  for (const [what, message] of NOT_HEYFLEET) {
+    for (const answer of [lostError(message), lostResult(message)]) {
+      const p = await loadedWith(s, s.ids[0], answer);
+      assert.equal(p.els.said.textContent, `Heyfleet could not be asked: ${message}`, `${what}: ${JSON.stringify(answer)}`);
+      assert.doesNotMatch(p.els.said.textContent, /Send any message in this chat/, `${what}: no advice`);
+    }
+  }
+});
+
+for (const [what, pressAnswer, stateAnswer] of [
+  ['both JSON-RPC errors', LOST_ERROR, LOST_ERROR],
+  ['an isError press result, then a JSON-RPC error', LOST_RESULT, LOST_ERROR],
+  ['a JSON-RPC press error, then an isError result', LOST_ERROR, LOST_RESULT],
+]) {
+  test(`copilot, lost server: a lost press and a lost state read (${what}) say exactly "Not recorded. " and the line once, record nothing, and offer Try again`, T, async (t) => {
+    const s = await standIn(t, 'copilot', ['run the checks']);
+    const { h, ids: [id] } = s;
+    const p = await s.page(id);
+    assertButtonsUsable(p, 'set-up: drawn while the job waits');
+    await pressWith(p, 'start', pressAnswer, stateAnswer);
+    assert.equal(p.els.said.textContent, `Not recorded. ${LOST_LINE}`);
+    assertLostSaid(p.els.said.textContent, `press, ${what}`);
+    assertRetry(p, `press, ${what}`);
+    assert.equal(jobRow(h, 'copilot', id).start, null, 'nothing is recorded');
+    assert.equal(jobRow(h, 'copilot', id).ended, null, 'nothing is recorded');
+    assert.equal(reportsOf(h, 'copilot').length, 0);
+  });
+}
+
+test('copilot, lost server: a lost press whose state read then fails another way keeps the line and adds the other error after it: "Not recorded. " + the line + " Heyfleet could not be asked: <message>"', T, async (t) => {
   const s = await standIn(t, 'copilot', ['run the checks']);
   const { h, ids: [id] } = s;
   const p = await s.page(id);
-  const states = p.answered('choice_state').length;
-  p.answerNext('choice_press', LOST_RESULT);
-  p.answerNext('choice_state', LOST_RESULT);
-  p.press('do-not');
-  await waitFor(() => p.answered('choice_press').length === 1, { what: 'the press to be answered' });
-  await waitFor(() => p.answered('choice_state').length > states, { what: 'the page to ask for the state again' });
-  await settle();
-  assert.equal(p.els.said.textContent, `Not recorded. ${LOST_LINE}`);
-  assertLostSaid(p.els.said.textContent, 'press, isError result');
+  await pressWith(p, 'start', LOST_ERROR, { error: { code: -32000, message: 'no answer in time' } });
+  assert.equal(p.els.said.textContent, `Not recorded. ${LOST_LINE} Heyfleet could not be asked: no answer in time`);
+  assertLostSaid(p.els.said.textContent, 'press, then a time-out');
+  assertRetry(p, 'press, then a time-out');
+  assert.equal(jobRow(h, 'copilot', id).start, null, 'nothing is recorded');
+
+  const q = await s.page(id);
+  await pressWith(q, 'do-not', LOST_RESULT, { error: { code: -32603, message: 'the app closed the page' } });
+  assert.equal(q.els.said.textContent, `Not recorded. ${LOST_LINE} Heyfleet could not be asked: the app closed the page`);
+  assertRetry(q, 'press, then another error');
   assert.equal(jobRow(h, 'copilot', id).ended, null, 'nothing is recorded');
 });
 
-test('another failure keeps its text: choice_state refused says "Heyfleet could not be asked: " with the message; a refused press, then a refused state, says "Not recorded: <message>." before it', T, async (t) => {
+test('copilot, lost server: a lost press whose state read then works, with the job still waiting, begins with "Not recorded. " and the line once, and shows the three buttons again, not Try again', T, async (t) => {
+  const s = await standIn(t, 'copilot', ['run the checks']);
+  const { h, ids: [id] } = s;
+  for (const [what, lost] of [['a JSON-RPC error', LOST_ERROR], ['an isError result', LOST_RESULT]]) {
+    const p = await s.page(id);
+    await pressWith(p, 'start', lost, undefined);
+    const said = p.els.said.textContent;
+    assert.ok(said.startsWith(`Not recorded. ${LOST_LINE}`), `${what}: ${said}`);
+    assertLostSaid(said, `press, ${what}, then a good read`);
+    assertButtonsUsable(p, `press, ${what}, then a good read`);
+    assert.equal(retryShown(p), false, `${what}: no Try again beside the buttons`);
+    assert.equal(jobRow(h, 'copilot', id).start, null, 'nothing is recorded');
+  }
+});
+
+test('copilot: a press refused with a text that does not name Heyfleet\'s server keeps "Not recorded: <message>." with no advice', T, async (t) => {
   const s = await standIn(t, 'copilot', ['run the checks']);
   const { ids: [id] } = s;
-  const first = await s.page(id, { answers: [['choice_state', { error: { code: -32000, message: 'no answer in time' } }]], draw: false });
-  await waitFor(() => first.answered('choice_state').length >= 1, { what: 'the page to ask for the state' });
-  await settle();
+  for (const [what, message] of NOT_HEYFLEET) {
+    const p = await s.page(id);
+    await pressWith(p, 'start', lostError(message), undefined);
+    const said = p.els.said.textContent;
+    assert.ok(said.startsWith(`Not recorded: ${message}.`), `${what}: ${said}`);
+    assert.doesNotMatch(said, /Send any message in this chat/, `${what}: no advice`);
+  }
+});
+
+test('copilot, lost server: Try again after a lost load asks for the state of the same job again; with the server back it draws the choice with its three buttons', T, async (t) => {
+  const s = await standIn(t, 'copilot', ['run the checks']);
+  const { h, other, ids: [id] } = s;
+  const p = await loadedWith(s, id, LOST_ERROR);
+  assertRetry(p, 'set-up: lost');
+  await retryWith(p, id, undefined);
+  const state = await s.state(id);
+  assertWaits(p, { state, other, h, body: 'run the checks', where: 'after Try again' });
+  assert.equal(retryShown(p), false, 'Try again is hidden once the choice is drawn');
+  assert.doesNotMatch(p.els.said.textContent, /Send any message in this chat/, `no advice once the server is back: ${p.els.said.textContent}`);
+  // And the buttons work: Start now counts.
+  await pressAndWait(p, 'start');
+  await waitFor(() => p.els.buttons.hidden === true, { what: 'the buttons to go once started' });
+  assert.equal(jobRow(h, 'copilot', id).start, 'press');
+});
+
+test('copilot, lost server: Try again while the server is still lost shows the line and Try again again; a later Try again with the server back draws the choice', T, async (t) => {
+  const s = await standIn(t, 'copilot', ['run the checks']);
+  const { ids: [id] } = s;
+  const p = await loadedWith(s, id, LOST_RESULT);
+  await retryWith(p, id, LOST_ERROR);
+  assert.equal(p.els.said.textContent, LOST_LINE);
+  assertLostSaid(p.els.said.textContent, 'still lost');
+  assertRetry(p, 'still lost');
+  await retryWith(p, id, undefined);
+  assertButtonsUsable(p, 'server back');
+  assert.equal(retryShown(p), false, 'Try again is hidden');
+});
+
+test('copilot, lost server: Try again after a lost press whose state read failed another way draws the choice again with the server back', T, async (t) => {
+  const s = await standIn(t, 'copilot', ['run the checks']);
+  const { h, ids: [id] } = s;
+  const p = await s.page(id);
+  await pressWith(p, 'start', LOST_ERROR, { error: { code: -32000, message: 'no answer in time' } });
+  assertRetry(p, 'set-up: lost press, then a time-out');
+  await retryWith(p, id, undefined);
+  assertButtonsUsable(p, 'after Try again');
+  assert.equal(retryShown(p), false, 'Try again is hidden');
+  assert.equal(jobRow(h, 'copilot', id).start, null, 'nothing was recorded by the lost press');
+});
+
+test('another failure keeps its text in Copilot: choice_state refused says "Heyfleet could not be asked: " with the message; a refused press, then a refused state, says "Not recorded: <message>." before it', T, async (t) => {
+  const s = await standIn(t, 'copilot', ['run the checks']);
+  const { ids: [id] } = s;
+  const first = await loadedWith(s, id, { error: { code: -32000, message: 'no answer in time' } });
   assert.equal(first.els.said.textContent, 'Heyfleet could not be asked: no answer in time');
 
   const later = await s.page(id);
-  const states = later.answered('choice_state').length;
-  later.answerNext('choice_press', { error: { code: -32000, message: 'the user cancelled the question of the app' } });
-  later.answerNext('choice_state', { error: { code: -32603, message: 'the app closed the page' } });
-  later.press('start');
-  await waitFor(() => later.answered('choice_state').length > states, { what: 'the page to ask for the state again' });
-  await settle();
+  await pressWith(later, 'start', { error: { code: -32000, message: 'the user cancelled the question of the app' } }, { error: { code: -32603, message: 'the app closed the page' } });
   assert.equal(later.els.said.textContent, 'Not recorded: the user cancelled the question of the app. Heyfleet could not be asked: the app closed the page');
   for (const p of [first, later]) {
     assert.doesNotMatch(p.els.said.textContent, /Send any message in this chat/, `no lost-server line for another failure: ${p.els.said.textContent}`);
   }
 
-  const other = await s.page(id, { answers: [['choice_state', { result: { content: [{ type: 'text', text: 'Heyfleet is not set up here.' }], isError: true } }]], draw: false });
-  await waitFor(() => other.answered('choice_state').length >= 1, { what: 'the page to ask for the state' });
-  await settle();
+  const other = await loadedWith(s, id, { result: { content: [{ type: 'text', text: 'Heyfleet is not set up here.' }], isError: true } });
   assert.equal(other.els.said.textContent, 'Heyfleet could not be asked: Heyfleet is not set up here.');
 });
+
+// The other apps that draw the choice page keep the old texts for the very
+// input that gives the advice in Copilot, and never show Try again.
+for (const harness of ['codex', 'orca', 'antigravity']) {
+  test(`${harness}: the answer "MCP server not connected: heyfleet" keeps the old texts, with no advice and no Try again`, T, async (t) => {
+    const s = await standIn(t, harness, ['run the checks']);
+    const { h, ids: [id] } = s;
+    const before = await s.page(id);
+    assert.equal(retryShown(before), false, `${harness}: no Try again at first`);
+
+    for (const [what, lost] of [['a JSON-RPC error', LOST_ERROR], ['an isError result', LOST_RESULT]]) {
+      const p = await loadedWith(s, id, lost);
+      assert.equal(p.els.said.textContent, `Heyfleet could not be asked: ${LOST_MESSAGE}`, `${harness}, load, ${what}`);
+      assert.equal(retryShown(p), false, `${harness}, load, ${what}: no Try again`);
+    }
+
+    const pressed = await s.page(id);
+    await pressWith(pressed, 'start', LOST_ERROR, LOST_ERROR);
+    assert.equal(pressed.els.said.textContent, `Not recorded: ${LOST_MESSAGE}. Heyfleet could not be asked: ${LOST_MESSAGE}`, `${harness}: press, then the state`);
+    assert.equal(retryShown(pressed), false, `${harness}: press: no Try again`);
+
+    const good = await s.page(id);
+    await pressWith(good, 'start', LOST_ERROR, undefined);
+    assert.ok(good.els.said.textContent.startsWith(`Not recorded: ${LOST_MESSAGE}.`), `${harness}: press, then a good read: ${good.els.said.textContent}`);
+    assert.doesNotMatch(good.els.said.textContent, /Send any message in this chat/, `${harness}: no advice`);
+    assertButtonsUsable(good, `${harness}: press, then a good read`);
+    assert.equal(jobRow(h, harness, id).start, null, 'nothing is recorded');
+  });
+}

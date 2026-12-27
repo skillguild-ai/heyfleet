@@ -8,9 +8,11 @@
 //   lists the five tools and the six page tools, with the same page data
 //   (`_meta.ui`) as Codex's server;
 // - its initialize names resources and the UI extension and answers the page
-//   protocol version, as Codex's does; resources/list gives the choice page and
-//   the panel page, and resources/read gives the same fixed page text as in
-//   Codex;
+//   protocol version, as Codex's does, set up or not; resources/list gives the
+//   choice page and the panel page, and resources/read gives Copilot's own
+//   fixed pages (choicePageFor and panelPageFor of copilot), which alone give
+//   the advice of a lost server (2026-12-27), while Codex's are CHOICE_PAGE
+//   and PANEL_HTML;
 // - inbox for a job that waits tells the agent to call show_choice, as in
 //   every app whose choice is on; the answer of `friends` `jobs` `at-once`
 //   names the panel, as in the other apps, and no text says "by telling the
@@ -28,14 +30,16 @@ process.env.TZ = 'UTC';
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import path from 'node:path';
+import fs from 'node:fs';
 import { pathToFileURL } from 'node:url';
 import { STEADY, copilotWorld, googleFor, withServers } from './server-helpers.js';
 import { repoRoot, scratch } from '../../core/helpers/procs.js';
 import { A, ADDRESS, B, SECOND, SUBSCRIPTION, certs, fakePubSub } from '../../core/helpers/messages.js';
 import { jobFrom } from '../../core/helpers/ends.js';
 import { JOB_CHOICE_TOLD, JOB_CHOICE } from '../../core/helpers/choice-page.js';
+import { JOB_WAITS_TOLD, JOB_WAITS } from '../../core/helpers/answers.js';
 import { receiveBatch } from '../../../core/receive.js';
-import { APP_CODEX, FAST, TOKENS, TOOL_NAMES, codexStore, makeHome } from '../codex/helpers.js';
+import { APP_CODEX, FAST, TOKENS, TOOL_NAMES, codexStore, makeHome, setIdentity as setCodexIdentity } from '../codex/helpers.js';
 import { CHAT_1, setIdentity } from './helpers.js';
 import { sendRecorder } from './waker-helpers.js';
 
@@ -107,10 +111,14 @@ async function codexPages(t) {
     codexSeen = await pagesOver(client);
   });
   assert.deepEqual(codexSeen.names, ALL_TOOLS, 'set-up: Codex lists the five tools and the six page tools');
+  const { CHOICE_PAGE } = await loadViews();
+  const { PANEL_HTML } = await loadPanel();
+  assert.equal(codexSeen.texts[CHOICE_URI], CHOICE_PAGE, 'set-up: Codex serves CHOICE_PAGE');
+  assert.equal(codexSeen.texts[PANEL_URI], PANEL_HTML, 'set-up: Codex serves PANEL_HTML');
   return codexSeen;
 }
 
-function assertPagesAsCodex(seen, codex, where) {
+async function assertPagesAsCodex(seen, codex, where) {
   assert.deepEqual(seen.names, ALL_TOOLS, `${where}: the five tools and the six page tools`);
   for (const name of PAGE_TOOLS) assert.ok(seen.names.includes(name), `${where}: ${name} is listed`);
   assert.deepEqual(seen.pageData, codex.pageData, `${where}: the page data of each tool, as in Codex`);
@@ -122,8 +130,14 @@ function assertPagesAsCodex(seen, codex, where) {
   assert.equal(seen.protocolVersion, PAGE_PROTOCOL, `${where}: the page protocol version is taken up`);
   assert.deepEqual(seen.resources, codex.resources, `${where}: the pages of Codex, in its order`);
   assert.deepEqual(seen.resources.map((r) => r.uri).sort(), [CHOICE_URI, PANEL_URI].sort(), `${where}: the choice page and the panel page`);
-  assert.equal(seen.texts[CHOICE_URI], codex.texts[CHOICE_URI], `${where}: the choice page is the one fixed text`);
-  assert.equal(seen.texts[PANEL_URI], codex.texts[PANEL_URI], `${where}: the panel page is the one fixed text`);
+  const views = await loadViews();
+  const panel = await loadPanel();
+  assert.equal(typeof views.choicePageFor, 'function', 'core/views.js exports choicePageFor');
+  assert.equal(typeof panel.panelPageFor, 'function', 'core/panel.js exports panelPageFor');
+  assert.equal(seen.texts[CHOICE_URI], views.choicePageFor('copilot'), `${where}: the choice page is Copilot's own fixed text`);
+  assert.equal(seen.texts[PANEL_URI], panel.panelPageFor('copilot'), `${where}: the panel page is Copilot's own fixed text`);
+  assert.notEqual(seen.texts[CHOICE_URI], codex.texts[CHOICE_URI], `${where}: not Codex's choice page, which gives no advice of a lost server`);
+  assert.notEqual(seen.texts[PANEL_URI], codex.texts[PANEL_URI], `${where}: not Codex's panel page, which gives no advice of a lost server`);
 }
 
 // ============================================================ the built plugin, as the app starts it
@@ -135,7 +149,23 @@ test('copilot plugin server, as the app starts it, set up: the five tools and th
   await withServers(async (open) => {
     const { server, client } = await open({ home: w.b.home, google: w.google, label: 'set up' });
     assert.equal(server.on, true, 'set-up: the server is on');
-    assertPagesAsCodex(await pagesOver(client), codex, 'copilot plugin, set up');
+    await assertPagesAsCodex(await pagesOver(client), codex, 'copilot plugin, set up');
+  });
+});
+
+// Not set up, the server offers its resources and pages all the same, with
+// the same handshake (the unconfigured plugin's resource handshake, kept
+// from the earlier test of 2026-12-26 and turned round).
+test('copilot plugin server, as the app starts it, not set up: the same tools, resources, UI extension, page protocol and pages as when set up', T, async (t) => {
+  const codex = await codexPages(t);
+  const s = scratch(t, 'pages-bare-');
+  const bare = path.join(s.dir, 'bare');
+  fs.mkdirSync(bare);
+  await withServers(async (open) => {
+    const { server, client } = await open({ home: bare, google: googleFor(), label: 'bare' });
+    assert.equal(server.on, true, 'set-up: the server is on');
+    assert.equal(server.mailroom, null, 'set-up: not set up');
+    await assertPagesAsCodex(await pagesOver(client), codex, 'copilot plugin, not set up');
   });
 });
 
@@ -156,7 +186,7 @@ test('core startCopilotServer: the page tools and both pages, as in Codex', T, a
         }),
       'core copilot server',
     );
-    assertPagesAsCodex(await pagesOver(client), codex, 'core startCopilotServer');
+    await assertPagesAsCodex(await pagesOver(client), codex, 'core startCopilotServer');
   });
 });
 
@@ -236,6 +266,44 @@ test('copilot plugin server, as the app starts it: friends jobs at-once gives th
     assert.doesNotMatch(set, /by telling the agent/);
     const back = await client.text('friends', { action: 'jobs', address, start: 'ask' });
     assert.equal(back, `Jobs from ${address} now wait for your user each time.`);
+  });
+});
+
+// The real Codex wrapper with its choice off (kept from the earlier test of
+// 2026-12-26): it asks in words and names the panel, in inbox and in
+// friends jobs at-once.
+test('codex plugin server with its choice off (an explicit override): inbox asks in words and names the panel; friends jobs at-once keeps the panel', T, async (t) => {
+  const s = scratch(t, 'pages-codex-off-');
+  const set = makeHome(s, 'home', 'codex', { machine: 'mac-c', account: 'c-msg@example.com' });
+  const ctx = codexStore(s, set.home, { base: Date.now() - 60_000 });
+  const chat = 'codex-chat-1';
+  await setCodexIdentity(ctx.store, chat, 'kq');
+  const job = await waitingJob(ctx.lease);
+  ctx.lease.release();
+  const { issueTicket } = await load('core', 'chats.js');
+  const ticket = () => issueTicket(ctx.store, { chat });
+  const { startCodexToolServer } = await load('plugins', 'codex', 'scripts', 'server.js');
+  const google = googleFor(set);
+  const address = ADDRESS.get(B);
+  await withServers(async (_open, openWith) => {
+    const { server, client } = await openWith(
+      ({ input, output }) =>
+        startCodexToolServer({
+          home: set.home, env: {}, parentExecutable: APP_CODEX, input, output, pubsub: google.client('codex'), tokens: TOKENS, certs,
+          queue: async () => true, wakeEveryMs: 20, mailroom: FAST, choice: false,
+        }),
+      'codex server',
+    );
+    assert.equal(server.on, true, 'set-up: the server is on');
+    await client.initialize();
+    const first = await client.text('inbox', { id: job.idHex, chat_ticket: ticket() });
+    assert.equal(first.split('\n')[1], JOB_WAITS_TOLD, `codex, first read: ${first}`);
+    assert.ok(first.includes(', in the panel or by telling you. '), first);
+    const again = await client.text('inbox', { id: job.idHex, chat_ticket: ticket() });
+    assert.equal(again.split('\n')[1], JOB_WAITS, `codex, read again: ${again}`);
+    const jobs = await client.text('friends', { action: 'jobs', address, start: 'at-once', chat_ticket: ticket() });
+    assert.equal(jobs, `Jobs from ${address} now start at once.\n${AT_ONCE_LINE}`);
+    assert.match(jobs, /This can be changed back in the panel at any time\.$/);
   });
 });
 

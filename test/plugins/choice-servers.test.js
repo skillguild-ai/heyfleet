@@ -24,6 +24,7 @@ import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import path from 'node:path';
 import { CHOICE_SWITCH, CHOICE_PAGE, CHOICE_URI, PAGE_MIME } from '../../core/views.js';
+import * as views from '../../core/views.js';
 import { issueTicket } from '../../core/chats.js';
 import { claimAnnouncements } from '../../core/notices.js';
 import { SKIP } from '../core/helpers/setup-fakes.js';
@@ -95,6 +96,7 @@ for (const harness of HARNESSES) {
       const expected = MOD.includes(harness) ? [...FIVE, ...MOD_PANEL_TOOLS].sort() : FIVE;
       assert.deepEqual([...names].sort(), expected, `${harness} (choice ${choice}): the five tools of today${MOD.includes(harness) ? ' and the panel\'s page-only two' : ''}`);
       assert.equal(client.init.result.capabilities.resources, undefined, `${harness} (choice ${choice}): no resources`);
+      assert.equal(client.init.result.capabilities.extensions, undefined, `${harness} (choice ${choice}): no UI extension`);
       for (const method of ['resources/list', 'resources/read']) {
         const reply = await client.request(method, method === 'resources/read' ? { uri: CHOICE_URI_TEXT } : {});
         assert.equal(reply.error?.code, -32601, `${harness} (choice ${choice}): ${method} is an unknown method`);
@@ -169,7 +171,11 @@ for (const harness of HARNESSES) {
         ],
       );
       before = await readPage(client, harness);
-      assert.equal(before, CHOICE_PAGE, `${harness}: the page is CHOICE_PAGE`);
+      // Each app's own fixed page (2026-12-27): CHOICE_PAGE in every app but
+      // GitHub Copilot, whose page gives the advice of a lost server.
+      assert.equal(typeof views.choicePageFor, 'function', 'core/views.js exports choicePageFor');
+      assert.equal(before, views.choicePageFor(harness), `${harness}: the page is choicePageFor(${harness})`);
+      if (harness !== 'copilot') assert.equal(before, CHOICE_PAGE, `${harness}: the page is CHOICE_PAGE`);
       assert.equal(await readPage(client, harness), before, `${harness}: the same on a second read`);
     } else {
       assert.equal(client.init.result.capabilities.resources, undefined, `${harness}: initialize names no resources`);
