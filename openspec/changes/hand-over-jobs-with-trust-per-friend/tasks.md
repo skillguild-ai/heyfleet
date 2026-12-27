@@ -134,5 +134,5 @@ Only where step 11.3 found a means to open a chat that no candidate of decision 
 
 ## 13. Release notes and closing the change
 
-- [ ] 13.1 The release notes: update every copy, then quit and open every app; every friend's jobs ask first until the user sets it; the buttons in each app, and where it asks in words
-- [ ] 13.2 Compare the changed requirements with the main specs, because other changes can have touched them since; then archive the change as the last commit
+- [x] 13.1 The release notes: update every copy, then quit and open every app; every friend's jobs ask first until the user sets it; the buttons in each app, and where it asks in words
+- [x] 13.2 Compare the changed requirements with the main specs, because other changes can have touched them since; then archive the change as the last commit
