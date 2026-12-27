@@ -100,7 +100,7 @@ What Heyfleet stores and sends, and who can read it, is in [Privacy](https://git
 ### Layout
 
 - `plugin.json`: manifest (`name: "heyfleet"`, no `variables` or `permissions` so the plugin starts enabled).
-- `mcp_config.json`: stdio tool server `"heyfleet"`, which offers the agent `whoami`, `send`, `inbox`, `friends`, `log`, `show_choice` and `open_panel`, and the pages only `choice_state`, `choice_press`, `panel_state` and `panel_change` (`ServerName` `heyfleet_heyfleet`, eager names `mcp_heyfleet_heyfleet_<tool>`, at most 29 characters, well under Antigravity's 64-character limit), started via `scripts/run-node.sh` and `scripts/server.js`.
+- `mcp_config.json`: stdio tool server `"heyfleet"`, which offers the agent `whoami`, `send`, `inbox`, `friends`, `log`, `show_choice` and `open_panel`, and the pages only `choice_state`, `choice_press`, `panel_state` and `panel_change` (`ServerName` `heyfleet_heyfleet`, eager names `mcp_heyfleet_heyfleet_<tool>`, at most 34 characters, well under Antigravity's 64-character limit), started via `scripts/run-node.sh` and `scripts/server.js`.
 - `hooks.json`:
   - `SessionStart` (`hooks/session-start.js`): prints `{}` (does not write to `store.db`).
   - `PreInvocation` (`hooks/pre-invocation.js`): at `invocationNum` 0 only, checks and claims current notices for the chat and injects the fixed hint in the exact `{"injectSteps":[{"systemMessage":{"systemMessage":"heyfleet: N unread for <name>"}}]}` shape only if it claimed at least one; otherwise prints `{}`.

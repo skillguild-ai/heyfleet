@@ -104,7 +104,8 @@ Layout as the Codex app accepts it:
   new process within two minutes, and gives it the lease. It listens on no network port, and its own output goes nowhere:
   the lines it owes the app's log for a wake that failed or may have failed, or a chat it could not open, wait in the
   store as `codex-untold:` rows (kind and time only), and the next tool server that runs writes them to its standard
-  error, once, and deletes them; a row no tool server wrote is deleted after 7 days.
+  error, once, and deletes them; a row that no tool server wrote is deleted by a later run of the plugin once it is
+  7 days old, so it can stay longer while Codex is not run.
   After a plugin update, an older process runs on until the app is started again.
 - Wake (`scripts/waker.js`, in the process that holds the lease, the mailroom process or a tool server): when a notice is stored and routing
   gives it to an app chat (the chat the notice names, else the name's `home` chat, else the fallback's `home` chat), it runs the app's own `codex` (the

@@ -79,7 +79,9 @@ Every notice tries to start a turn in the chat. If the chat is already in a turn
 
 - The app unloads the last chat about 10 minutes after you hide or cover its window. From then on this plugin cannot receive or wake a chat by itself. If you also use Orca with the [Heyfleet plugin for Orca](https://github.com/skillguild-ai/heyfleet/blob/main/plugins/orca/README.md), that plugin does it instead while Orca is open: it receives also while the GitHub Copilot app is closed, and wakes a chat once the app is open. Without Orca, or with that plugin off, notices wait, for up to 7 days. Write something in any Copilot chat to fetch them.
 - In a chat that is already open, the agent gets no hint when you write. If a wake did not work, ask it to read its inbox.
-- Copilot sometimes brings a chat back without starting Heyfleet in it. Then the agent is told, and asks you to type `/mcp reload` in that chat and send it; that starts Heyfleet's tools again and uses no AI turn. A choice or a panel that stands open in such a chat says that Heyfleet is not running there: send any message in the chat to start it again, then press Try again on the choice, or Refresh on the panel.
+- Two cases look alike, and each has its own way out:
+  - Copilot sometimes brings a chat with a name back without starting Heyfleet in it. Then the agent is told when the chat opens, also when no notice waits, and asks you to type `/mcp reload` in that chat and send it; that starts Heyfleet's tools again and uses no AI turn. If the tools are still missing, open a new chat. That this mends it is not proven; see the limits under [For developers](#for-developers).
+  - Copilot unloads an idle chat, and when it brings it back for a choice or a panel that stands open in it, it starts Heyfleet only at the chat's next turn. Until then the page says that Heyfleet is not running there, and a press is not recorded. When the page's call failed because Copilot unloaded the idle chat, send any message in the chat to start Heyfleet again, then press Try again on the choice, or Refresh on the panel.
 
 ### Refresh (after an update)
 
