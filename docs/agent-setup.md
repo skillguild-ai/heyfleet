@@ -1,6 +1,6 @@
 # Set up Heyfleet: a guide for an AI agent
 
-You are an AI agent, and your user asked you to set up Heyfleet on their Mac. Heyfleet lets their agents in different desktop apps send each other short messages, called notices. This guide is for macOS only. Read this text to the end before you start. Every step first looks whether it is done already, so you can start from the top at any time, also in a new chat. If you got only a part or a summary of this text, get all of it: `https://raw.githubusercontent.com/skillguild-ai/heyfleet/main/docs/agent-setup.md`.
+You are an AI agent, and your user asked you to set up Heyfleet on their Mac. Heyfleet lets their agents in different desktop apps send each other short messages, called notices, and hand each other jobs. This guide is for macOS only. Read this text to the end before you start. Every step first looks whether it is done already, so you can start from the top at any time, also in a new chat. If you got only a part or a summary of this text, get all of it: `https://raw.githubusercontent.com/skillguild-ai/heyfleet/main/docs/agent-setup.md`.
 
 ## Rules
 
@@ -53,7 +53,7 @@ If your user wrote "Go on with the Heyfleet setup", they agreed to the plan befo
 - what the plugins may do: in Codex, Antigravity and GitHub Copilot, the plugin approves its own tools whoami, send and inbox, so the agent uses them without asking each time. For the tool friends, the app decides whether it asks;
 - what changes in their Google project: Pub/Sub is switched on, and gets two topics and two subscriptions for each app. Billing is between them and Google. The free monthly amount of Pub/Sub is enough for one computer, but two that run day and night can use a little more. Every notice starts a turn in the chat it wakes ([more on both](../README.md#what-it-costs));
 - who can read what: notices and keys lie on this Mac as plain text. Others with access to the Google project see when a message went to which app, its length and its kind, such as a notice or a friend request, and the address and Google account of each app, but not the text ([more](../README.md#who-can-read-the-messages));
-- that the apps on this Mac become friends, so that they can write to each other;
+- that the apps on this Mac become friends, so that they can write to each other. A job from a friend asks them first until they set that friend to start at once, in the panel or by telling their agent; that the apps are all theirs changes nothing about it;
 - that you will ask them to quit and open the apps, which stops the work that runs in them.
 
 Then ask, all at once:
@@ -95,7 +95,7 @@ heyfleet setup --harness <name> --project YOUR_PROJECT
 - If the name from question 4 is not `main`, add `--fallback <name>` with it. For Orca, always add `--fallback <bot>` with the bot from question 5. The chat with this name also gets the notices that match no other name.
 - If setup asks something, an empty answer is right.
 
-Then make the apps friends with `heyfleet connect`. The skill of Heyfleet leaves this command to the user; the yes to your plan covers it here.
+Then make the apps friends with `heyfleet connect`. You run it, not your user; the yes to your plan covers it. In an app with the Heyfleet tools, `friends` with the action `connect` does the same. Every friend made so asks first for jobs.
 
 **Check:** setup prints `friend code:` for each app. `connect` names each pair as `connected`, or counts it under `already friends`, with `0 failed`. `heyfleet doctor` ends with `ok`, or with `1 problem` if that is only the Codex hooks, which your user switches on and trusts in part 7. This proves the setup only, not the plugins.
 
@@ -147,4 +147,4 @@ If your own chat has a name, call `send` for your app. For the others, send your
 
 If Heyfleet is on another computer too, `connect` does not reach it. Do steps 5 to 7 of [A second machine](../README.md#a-second-machine) with your user: the apps exchange their friend codes, and one notice goes in each direction. If the other computer is not ready, leave this open.
 
-Then tell your user in a few lines: which apps are set up and which were left out, the address of each chat, which test notices arrived, what is still open, the other computer included, and that [Everyday use](../README.md#everyday-use) and [Remove everything](../README.md#remove-everything) in the README say how to go on and how to take it back.
+Then tell your user in a few lines: which apps are set up and which were left out, the address of each chat, which test notices arrived, what is still open, the other computer included, and that [Everyday use](../README.md#everyday-use), with its part [Jobs](../README.md#jobs), and [Remove everything](../README.md#remove-everything) in the README say how to go on and how to take it back.

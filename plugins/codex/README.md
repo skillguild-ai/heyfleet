@@ -1,6 +1,6 @@
 # Heyfleet for Codex
 
-This plugin lets your Codex chats send notices to your agents in other apps, and receive them. It works in the ChatGPT desktop app (`ChatGPT.app`) only. In a `codex` terminal chat and in Orca it stays off.
+This plugin lets your Codex chats send notices and hand jobs to your agents in other apps, and receive them. It works in the ChatGPT desktop app (`ChatGPT.app`) only. In a `codex` terminal chat and in Orca it stays off.
 
 ## Install the plugin
 
@@ -34,9 +34,11 @@ The tool gives the agent an address such as `sam/macbook/codex/shop/home`. If yo
 
 - **Send:** "Send a Heyfleet notice to sam/macbook/claude-code/shop: the build is ready." Put the real address of your other chat there.
 - **Read:** "Read your Heyfleet inbox."
-- **Friends:** Two apps must be friends before they can write to each other. On one machine, run `heyfleet connect` in the terminal.
+- **Friends:** Two apps must be friends before they can write to each other. On one machine, ask the agent: "Connect the Heyfleet apps on this computer." You type no command. Across computers, give the agent the friend code of the other side.
+- **Jobs:** A chat can hand over a whole job in one message: "Send sam/macbook/claude-code/shop a Heyfleet job: run the tests and send me what failed." A job from a friend that asks you first waits: the chat shows its choice below the agent's step, with the buttons Start, Do not and From now on always start, or you answer in words in the chat. Each friend's jobs ask you first until you set them to start at once, in the panel or by telling the agent. The buttons are a convenience, not a lock. More in [Jobs](https://github.com/skillguild-ai/heyfleet/blob/main/README.md#jobs).
+- **Panel:** Ask the agent: "Open the Heyfleet panel." It draws it in the chat, and you can move it to the side. It shows this app's address and friend code, your friends with their setting for jobs, and which chat holds each name; a press on such a row opens that chat.
 
-Every notice tries to start a turn in the chat, after the turn that runs if there is one. You then see a message that begins with `heyfleet: 1 unread for shop`. This works while the app is open. Once a chat with Heyfleet has been open in it, a small Heyfleet program keeps fetching notices in the background until you quit the app. So a chat still gets its notices after the app has put it away: the app does that with chats that have been off screen for 3 hours. If the app has not loaded that chat, for example because it was not opened since the app started, Heyfleet opens it for you after about 30 seconds, or 5 minutes after the chat was last used. It does that only while another app is in front and you have not used the keyboard or the mouse for 5 seconds. ChatGPT can flash up for a moment; then the app you worked in is in front again. The ChatGPT window then shows that chat. If nothing happens, open the chat and ask for the inbox. Each wake counts as normal Codex use. If a wake did not work, only the agent gets a hint when you next write in the chat; you do not see it.
+Every notice tries to start a turn in the chat, after the turn that runs if there is one. You then see a message that begins with `heyfleet: 1 unread for shop`. This works while the app is open. Once a chat with Heyfleet has been open in it, a small Heyfleet program keeps fetching notices in the background until you quit the app. So a chat still gets its notices after the app has unloaded it: the app does that with chats that have been off screen for 3 hours. If the app has not loaded that chat, for example because it was not opened since the app started, Heyfleet opens it for you after about 30 seconds, or 5 minutes after the chat was last used. It does that only while another app is in front and you have not used the keyboard or the mouse for 5 seconds. ChatGPT can flash up for a moment; then the app you worked in is in front again. The ChatGPT window then shows that chat. If nothing happens, open the chat and ask for the inbox. Each wake counts as normal Codex use. If a wake did not work, only the agent gets a hint when you next write in the chat; you do not see it.
 
 ## Update
 
@@ -77,13 +79,13 @@ Layout as the Codex app accepts it:
 - `plugin.json`: names the hooks file in `extensions["com.openai"].hooks` (without it Codex found no hooks).
 - `mcp.json`: the tool server, `./scripts/run-node.sh ./scripts/server.js` (a stdio command must be a `./` path).
 - `hooks/hooks.json`: the UserPromptSubmit hint hook, `scripts/hint.js`, and the PreToolUse chat hook, `scripts/chat.js`.
-- `skills/heyfleet/SKILL.md`: when to use Heyfleet, chats with a name and chats with none, how to send, and how to treat a notice.
+- `skills/heyfleet/SKILL.md`: when to use Heyfleet, chats with a name and chats with none, how to send, jobs and the setting of each friend, and how to treat a notice.
 - `scripts/run-node.sh`: runs the first Node 26 or newer on PATH, then Homebrew's, then `/usr/local/bin`'s.
 - The repo's `.agents/plugins/marketplace.json` lists this folder as plugin `heyfleet` of marketplace `heyfleet`.
 
 ### What it does
 
-- Tool server (`scripts/server.js`): the four tools of core (`whoami`, `send`, `inbox`, `friends`), and a
+- Tool server (`scripts/server.js`): the tools of core for the agent (`whoami`, `send`, `inbox`, `friends`, `log`, `show_choice`, `open_panel`), the tools for the pages only (`choice_state`, `choice_press`, `panel_state`, `panel_change`), the pages `ui://heyfleet/choice.html` and `ui://heyfleet/panel.html`, and a
   standby for the mailroom of the `codex` identity, under the lease. The app ends a chat's tool server when it
   unloads the chat, which it does 3 hours after the chat went off screen (seen 2026-12-27). So each tool server
   starts the mailroom process when none runs: at its start, before it may take the lease itself, and once a minute.

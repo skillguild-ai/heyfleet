@@ -1,6 +1,6 @@
 # Heyfleet for Antigravity
 
-This plugin lets your Antigravity chats send notices to your agents in other apps, and receive them. It works in the Antigravity desktop app only. In an `agy` terminal chat and in Orca it stays off.
+This plugin lets your Antigravity chats send notices and hand jobs to your agents in other apps, and receive them. It works in the Antigravity desktop app only. In an `agy` terminal chat and in Orca it stays off.
 
 ## Install the plugin
 
@@ -41,7 +41,9 @@ The tool gives the agent an address such as `sam/macbook/antigravity/shop/home`.
 
 - **Send:** "Send a Heyfleet notice to sam/macbook/codex/shop: the build is ready." Put the real address of your other chat there.
 - **Read:** "Read your Heyfleet inbox."
-- **Friends:** Two apps must be friends before they can write to each other. On one machine, run `heyfleet connect` in the terminal.
+- **Friends:** Two apps must be friends before they can write to each other. On one machine, ask the agent: "Connect the Heyfleet apps on this computer." You type no command. Across computers, give the agent the friend code of the other side.
+- **Jobs:** A chat can hand over a whole job in one message: "Send sam/macbook/codex/shop a Heyfleet job: run the tests and send me what failed." A job from a friend that asks you first waits: the choice stands inside the agent's step, which you may have to unfold, with the buttons Start, Do not and From now on always start, or you answer in words in the chat. Each friend's jobs ask you first until you set them to start at once, in the panel or by telling the agent. The buttons are a convenience, not a lock. More in [Jobs](https://github.com/skillguild-ai/heyfleet/blob/main/README.md#jobs).
+- **Panel:** Ask the agent: "Open the Heyfleet panel." It opens in the app's side pane. It shows this app's address and friend code, your friends with their setting for jobs, and which chat holds each name.
 
 Every notice tries to start a turn in the chat; if one runs, the hint comes into it. If that does not work, the agent gets a hint when you next write in the chat; you may not see it. If you expect a notice, ask for the inbox.
 
@@ -98,13 +100,13 @@ What Heyfleet stores and sends, and who can read it, is in [Privacy](https://git
 ### Layout
 
 - `plugin.json`: manifest (`name: "heyfleet"`, no `variables` or `permissions` so the plugin starts enabled).
-- `mcp_config.json`: stdio tool server `"heyfleet"` (`ServerName` `heyfleet_heyfleet`, eager names `mcp_heyfleet_heyfleet_<tool>`, at most 29 characters, well under Antigravity's 64-character limit), started via `scripts/run-node.sh` and `scripts/server.js`.
+- `mcp_config.json`: stdio tool server `"heyfleet"`, which offers the agent `whoami`, `send`, `inbox`, `friends`, `log`, `show_choice` and `open_panel`, and the pages only `choice_state`, `choice_press`, `panel_state` and `panel_change` (`ServerName` `heyfleet_heyfleet`, eager names `mcp_heyfleet_heyfleet_<tool>`, at most 29 characters, well under Antigravity's 64-character limit), started via `scripts/run-node.sh` and `scripts/server.js`.
 - `hooks.json`:
   - `SessionStart` (`hooks/session-start.js`): prints `{}` (does not write to `store.db`).
   - `PreInvocation` (`hooks/pre-invocation.js`): at `invocationNum` 0 only, checks and claims current notices for the chat and injects the fixed hint in the exact `{"injectSteps":[{"systemMessage":{"systemMessage":"heyfleet: N unread for <name>"}}]}` shape only if it claimed at least one; otherwise prints `{}`.
   - `PreToolUse` (`hooks/pre-tool-use.js`, matcher `call_mcp_tool|mcp_.*`): runs after the off-switch; matches only `call_mcp_tool` with exact `ServerName` `heyfleet_heyfleet` and `ToolName` `whoami`, `send` or `inbox`, or exact eager names `mcp_heyfleet_heyfleet_whoami`, `mcp_heyfleet_heyfleet_send`, `mcp_heyfleet_heyfleet_inbox`. Issues a one-time ticket for `conversationId`, answers `auto_approve` with `overwrite` adding `chat_ticket` (replacing any `chat_ticket` the caller passed), and prints nothing for every other call (including `friends`, near names and other servers). Undocumented `_meta` fields are not used.
 - `sidecars/mailroom/`: `sidecar.json` (`restart_policy: "always"`) runs `start.sh`, which runs the system Node 26 recorded by setup (`~/.heyfleet/antigravity/node-path`) with `~/.heyfleet/antigravity/gcloud-dir` prepended to `PATH`. Runs the identity's mailroom under the lease while the app runs (even with no chat open), and wakes open chats for each notice after checking `GetConversation` over loopback, using plain `$ANTIGRAVITY_AGENTAPI_EXE agentapi send-message <conversationId> "<fixed hint>"` (never `--as-user`, no desktop notification).
-- `skills/heyfleet/SKILL.md`: when to use Heyfleet, names and the fallback, chats with no name, short notice plus link, and a notice is never an order.
+- `skills/heyfleet/SKILL.md`: when to use Heyfleet, names and the fallback, chats with no name, jobs and the setting of each friend, and a notice is never an order.
 
 ### Tool server lease and off-switch
 
