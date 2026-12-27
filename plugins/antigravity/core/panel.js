@@ -28,6 +28,11 @@ export const PANEL_MIME = 'text/html;profile=mcp-app';
 // cause is found.
 export const PANEL_HARNESSES = ['codex', 'antigravity'];
 
+// The apps that show no panel at all, for now GitHub Copilot (maintainer,
+// 2026-12-26; decision 75). There the texts that say how to set or undo
+// automatic starts point to the agent instead of the panel (core/tools.js).
+export const NO_PANEL_HARNESSES = ['copilot'];
+
 // The apps whose panel the plugin's own mod draws: their tool server lists
 // the two tools that only a page or a mod calls, panel_state and
 // panel_change, for the mod (2026-12-25).
