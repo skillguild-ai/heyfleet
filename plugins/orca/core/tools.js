@@ -44,6 +44,7 @@ import { chatIdentity, routeChat, setChat, currentFallback, lastMoveAway, HOME }
 import { OUTCOMES } from './wire.js';
 import { listMailboxes, mailboxesText } from './mailboxes.js';
 import { CONFIG_CHANGED, restartAdvice } from './pubsub.js';
+import { NO_PANEL_HARNESSES } from './panel.js';
 
 const NAME = /^[a-z0-9-]{1,32}$/;
 const CODE = /^[A-Z2-7]{52}$/;
@@ -96,6 +97,11 @@ const TOLD_OTHER = 'the receiving app tries to wake that chat. If it cannot be w
 export const AT_ONCE_LINE =
   'Start at once means that every job from any chat of that app starts at once, without a question. ' +
   'This can be changed back in the panel at any time.';
+// The same line in an app that shows no panel (core/panel.js
+// NO_PANEL_HARNESSES; 2026-12-26): it is changed back by telling the agent.
+const AT_ONCE_LINE_NO_PANEL =
+  'Start at once means that every job from any chat of that app starts at once, without a question. ' +
+  'This can be changed back at any time by telling the agent.';
 
 const isName = (value) => typeof value === 'string' && NAME.test(value);
 
@@ -156,9 +162,13 @@ const TELLS_SENDER = 'Heyfleet tells the sender that it waits. ';
 const ASK_IN_WORDS =
   'Ask your user in words whether to start it; ' +
   'you may add one line that jobs from this friend can be set to start at once, in the panel or by telling you. ';
+// In an app that shows no panel, the same without the panel (2026-12-26).
+const ASK_IN_WORDS_NO_PANEL =
+  'Ask your user in words whether to start it; ' +
+  'you may add one line that jobs from this friend can be set to start at once by telling you. ';
 const SHOW_CHOICE = 'Call show_choice with this id to show your user the choice, then wait; your user may also answer in words. ';
-const waitsLine = (told, choice = false) =>
-  `This job waits for your user: do not start it. ${told ? TELLS_SENDER : ''}${choice ? SHOW_CHOICE : ASK_IN_WORDS}` +
+const waitsLine = (told, choice = false, noPanel = false) =>
+  `This job waits for your user: do not start it. ${told ? TELLS_SENDER : ''}${choice ? SHOW_CHOICE : noPanel ? ASK_IN_WORDS_NO_PANEL : ASK_IN_WORDS}` +
   'If your user says to start, call inbox with start set to this id, then do the job; if no, end it as refused.';
 const jobWaits = (job) => job.ended === null && job.start === null;
 
@@ -172,7 +182,7 @@ function jobLines(job) {
   }
   if (job.start === 'word') return [`Your user said to start this job on ${localTime(job.startAt)}, as a chat here reported. Go on with it.`, JOB_END];
   if (job.start === 'press') return [`Your user pressed Start for this job on ${localTime(job.startAt)}. Go on with it.`, JOB_END];
-  return [waitsLine(job.firstRead && job.senderTold === true, job.choice === true), JOB_END];
+  return [waitsLine(job.firstRead && job.senderTold === true, job.choice === true, job.noPanel === true), JOB_END];
 }
 
 function closingLine(notice) {
@@ -226,7 +236,7 @@ function openJobsText(held, { jobs, total }) {
 // `answer` is what inbox gives: how many stay unread and how many other open
 // jobs there are. Without it this is an Orca mail. A job carries its record
 // (job, firstRead, start, startAt, readAt, ended, endedAt, senderTold) and
-// whether the app offers show_choice (choice); a
+// whether the app offers show_choice (choice) and whether it shows no panel (noPanel); a
 // message that is no job carries the sender's setting now (senderJobs).
 export function wrapNotice(notice, ownBot, answer = null) {
   const addressee = notice.toChat ? `${notice.toBot}/${notice.toChat}` : notice.toBot;
@@ -425,6 +435,7 @@ export function createTools({
 } = {}) {
   const harness = address?.split('/')[2];
   const isCodex = harness === 'codex';
+  const noPanel = NO_PANEL_HARNESSES.includes(harness);
   const label = robot ?? account;
   const ownCode = () => {
     let current;
@@ -783,7 +794,7 @@ export function createTools({
         notice = { ...notice, senderTold: waitRequest !== null };
       }
       notice = withSenderJobs(store, notice);
-      if (notice?.job) notice = { ...notice, choice: choice === true };
+      if (notice?.job) notice = { ...notice, choice: choice === true, noPanel };
       onInboxRead?.(store, chat);
       // The open jobs besides the message given, or the list when none is given.
       const openJobs = byId && !notice ? null : listOpenJobs(store, { chat, fallback: currentFallback(fallback), now, exclude: notice?.messageId ?? null });
@@ -1205,7 +1216,7 @@ export function createTools({
       setJobs(store, { id: hexId(found[0].id), start, now });
       const text =
         start === 'at-once'
-          ? `Jobs from ${friendAddress} now start at once.\n${AT_ONCE_LINE}`
+          ? `Jobs from ${friendAddress} now start at once.\n${noPanel ? AT_ONCE_LINE_NO_PANEL : AT_ONCE_LINE}`
           : `Jobs from ${friendAddress} now wait for your user each time.`;
       return { status: 'ok', address: friendAddress, jobs: start, text };
     });

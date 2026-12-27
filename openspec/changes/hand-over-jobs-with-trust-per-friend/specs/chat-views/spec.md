@@ -127,21 +127,27 @@ The mailboxes SHALL be every name and chat name of this app on this computer tha
 The choice and the panel SHALL be drawn by each app's own means for a plugin, and SHALL be opened with no command that the user types:
 
 - Claude Code, in the desktop app: the choice in the chat's record and the panel in a pane at the right, both drawn by the plugin's mod; the panel opens with a small button above the prompt.
-- Codex in the ChatGPT app, and GitHub Copilot: the choice as a page in the chat's record; the panel as a page that the agent draws in the chat when the user asks for it, which the user can move to the side with the app's own control.
+- Codex in the ChatGPT app: the choice as a page in the chat's record; the panel as a page that the agent draws in the chat when the user asks for it, which the user can move to the side with the app's own control.
+- GitHub Copilot, for now: neither the choice nor the panel as a page. A job there SHALL be asked about in words, as in an app that does not draw the choice, and the panel's settings SHALL be shown and changed by the agent's tools, as in an app that draws no panel. Why: in the live checks, a Copilot chat that the app brought back after unloading it for being idle got no Heyfleet tools while the plugin offered the pages, and kept them when it did not. The pages MAY come back in Copilot once that cause is found and a live check sees the chat keep its tools.
 - Orca: the panel in Orca's right sidebar, opened with its icon there; the choice as a page in the chat of the Orca bot, below the agent's call of `show_choice`.
 - Antigravity: the choice as a page in the chat's record, and the panel as a page in the app's side pane, by the means that its documentation describes.
 
-Where an app does not draw the choice, which the live checks of this change find out for Orca and Antigravity, Heyfleet SHALL build nothing else for it: the answers of `inbox` in that app SHALL tell the agent to ask the user in words whether to start, with at most one line that jobs from this friend can be set to start at once in the panel. Where an app draws no panel, the agent SHALL show and change the same things by its tools when the user asks,; the mailboxes it lists with `friends` `mailboxes`, each chat by its id and with no title. Whether a press on a mailbox row opens the right chat, and by which means, SHALL be found out for each app by the live checks; where no means is found for an app, the row SHALL show the chat's id and when it took the name, and the maintainer SHALL be asked at the end of the live checks, as for an app that draws no panel.
+Where an app does not draw the choice, which the live checks of this change find out for Orca and Antigravity, Heyfleet SHALL build nothing else for it: the answers of `inbox` in that app SHALL tell the agent to ask the user in words whether to start, with at most one line that jobs from this friend can be set to start at once in the panel (in GitHub Copilot, which has no panel for now, by telling the agent). Where an app draws no panel, the agent SHALL show and change the same things by its tools when the user asks,; the mailboxes it lists with `friends` `mailboxes`, each chat by its id and with no title. Whether a press on a mailbox row opens the right chat, and by which means, SHALL be found out for each app by the live checks; where no means is found for an app, the row SHALL show the chat's id and when it took the name, and the maintainer SHALL be asked at the end of the live checks, as for an app that draws no panel.
 
 #### Scenario: Claude Code
 
 - **WHEN** a job waits in a Claude Code chat of the desktop app, and the user presses the small button above the prompt
 - **THEN** the choice SHALL stand in the chat's record, and the panel SHALL open in a pane at the right
 
-#### Scenario: Codex or Copilot
+#### Scenario: Codex
 
-- **WHEN** the user of a Codex or Copilot chat says "open the Heyfleet panel"
+- **WHEN** the user of a Codex chat says "open the Heyfleet panel"
 - **THEN** the agent SHALL call `open_panel`, and the panel SHALL be drawn in the chat, from where the user can move it to the side
+
+#### Scenario: Copilot
+
+- **WHEN** a job waits in a GitHub Copilot chat, or its user says "open the Heyfleet panel"
+- **THEN** Copilot's tool server SHALL offer neither `show_choice` nor `open_panel` and serve no page; `inbox` SHALL tell the agent to ask in words whether to start, and the agent SHALL show and change the panel's settings with its tools, such as `friends` with `jobs` or `mailboxes`
 
 #### Scenario: Orca
 

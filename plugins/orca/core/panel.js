@@ -4,7 +4,7 @@
 // 2026-12-25).
 //
 // One MCP App resource, ui://heyfleet/panel.html, drawn below the tool
-// open_panel in Codex, GitHub Copilot and Antigravity. Its text is fixed: the
+// open_panel in Codex and Antigravity. Its text is fixed: the
 // same on every read, because an app that reads it again and finds a change
 // refuses it. What it shows comes only from the page-only tool panel_state,
 // asked each time it is drawn, shown again or refreshed, and after each change;
@@ -21,8 +21,17 @@ export const PANEL_URI = 'ui://heyfleet/panel.html';
 export const PANEL_MIME = 'text/html;profile=mcp-app';
 
 // The apps whose plugin offers open_panel and the page. Orca draws its panel
-// in its right sidebar.
-export const PANEL_HARNESSES = ['codex', 'copilot', 'antigravity'];
+// in its right sidebar. GitHub Copilot is left out for now (maintainer,
+// 2026-12-26; decision 75): a Copilot chat that the app brought back after its
+// idle unload got no Heyfleet tools while the plugin offered the page tools.
+// Its agent shows and changes the panel's settings with its tools until that
+// cause is found.
+export const PANEL_HARNESSES = ['codex', 'antigravity'];
+
+// The apps that show no panel at all, for now GitHub Copilot (maintainer,
+// 2026-12-26; decision 75). There the texts that say how to set or undo
+// automatic starts point to the agent instead of the panel (core/tools.js).
+export const NO_PANEL_HARNESSES = ['copilot'];
 
 // The apps whose panel the plugin's own mod draws: their tool server lists
 // the two tools that only a page or a mod calls, panel_state and
@@ -39,7 +48,10 @@ export const PANEL_MOD_HARNESSES = ['claude-code'];
 // stays off: in the fourth round its pane was drawn, but the mailbox rows were
 // drawn as plain text and a press on a held row did nothing, although the
 // server gave the link (2026-12-26). Antigravity has no means (decision 44).
-export const PANEL_PRESS_ON = { codex: true, 'claude-code': false, copilot: true, orca: true };
+// GitHub Copilot's press is off again since it has no panel for now
+// (maintainer, 2026-12-26; decision 75); its code stays for when the panel
+// comes back.
+export const PANEL_PRESS_ON = { codex: true, 'claude-code': false, copilot: false, orca: true };
 
 // Claude Code's press is a link that the app opens itself when the user clicks
 // it in the mod's pane, so the plugin starts no program (decision 70). The
