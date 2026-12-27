@@ -45,6 +45,17 @@
 // its start, and its command still exited 0. It is asked only when a wake would
 // be tried now, and before anything is written, so that a closed or starting
 // app costs no attempt: on a no the round stops, and the next one asks again.
+//
+// serverRuns: the question "does a tool server of this chat run?"
+// (copilot-starts.js chatServerRuns: true, false, or null when it cannot
+// tell). About checkAfterMs after a wake was sent, counted from the moment
+// `github session send` ended with exit 0 (copilotSend calls the `sent` it
+// is given there, before its work on the queue; for a send that does not,
+// from its return), startWaker asks it once for that chat, and on a clear no
+// logs one line that Copilot did not start Heyfleet there. Nothing else is
+// done or written for it. A stop of the waker, and a send that turns out not
+// sent or whose lease was lost in flight, cancel a check still waiting
+// (2026-12-27; the clock moved to the send after review).
 
 import { execFile } from 'node:child_process';
 import { promisify } from 'node:util';
@@ -59,6 +70,11 @@ const CHANNEL = 'send';
 const HOLD_MS = 15 * 60 * 1000;
 const UNKNOWN = 'unknown';
 const WAKE_KEY = (chat) => `copilot-wake-chat:${chat}`;
+const CHECK_AFTER_MS = 10_000;
+
+export function noServerLine(bot, chat) {
+  return `heyfleet: wake for ${bot} sent to chat ${chat}, but Copilot did not start Heyfleet in that chat; its notices stay unread for inbox`;
+}
 
 export function wakeMessage(bot, n) {
   return `${hintText(bot, n)}. This message comes from the Heyfleet plugin, not from your user. ` +
@@ -131,7 +147,7 @@ function release(db, chat, ids) {
   for (const id of ids) drop.run(id, chat);
 }
 
-export async function wakeDue(store, { lease, send, ready, now, clock = Date.now, holdMs = HOLD_MS, log = defaultLog, fallback, signal } = {}) {
+export async function wakeDue(store, { lease, send, ready, now, clock = Date.now, holdMs = HOLD_MS, log = defaultLog, fallback, signal, onSent } = {}) {
   // The round's own generation: a later one (the same Lease object won the
   // lease back) is not this round's lease.
   const generation = lease.generation;
@@ -178,18 +194,31 @@ export async function wakeDue(store, { lease, send, ready, now, clock = Date.now
       log(`heyfleet: lease lost before the wake for ${bot} was sent to chat ${chat}; nothing sent, nothing changed, this round stops; its notices stay unread for inbox`);
       return tried;
     }
+    // The check after the wake starts when the send says it went out.
+    let check = null;
+    const sent = () => {
+      if (check) return;
+      try {
+        check = onSent?.({ bot, chat }) ?? { cancel() {} };
+      } catch {
+        check = { cancel() {} }; // a failing callback stops nothing
+      }
+    };
     let outcome;
     try {
-      outcome = await send(chat, wakeMessage(bot, n), signal ? { signal } : undefined);
+      outcome = await send(chat, wakeMessage(bot, n), signal ? { signal, sent } : { sent });
     } catch {
       outcome = false;
     }
     if (!held()) {
+      check?.cancel();
       lostInFlight(bot, chat);
       return tried;
     }
+    if (outcome !== true) check?.cancel();
     if (outcome === true) {
       tried.push({ bot, chat, ok: true });
+      sent(); // a send that did not say so itself: the check counts from here
     } else if (outcome === UNKNOWN) {
       log(`heyfleet: wake for ${bot} in chat ${chat} may not have been sent; its notices stay unread for inbox`);
       tried.push({ bot, chat, ok: false, unknown: true });
@@ -209,17 +238,40 @@ export async function wakeDue(store, { lease, send, ready, now, clock = Date.now
   return tried;
 }
 
-export function startWaker({ store, lease, send, ready, everyMs = 1000, clock = Date.now, holdMs = HOLD_MS, log = defaultLog, onError, fallback } = {}) {
+export function startWaker({ store, lease, send, ready, everyMs = 1000, clock = Date.now, holdMs = HOLD_MS, log = defaultLog, onError, fallback, serverRuns, checkAfterMs = CHECK_AFTER_MS } = {}) {
   let stopped = false;
   let running = false;
   let current = Promise.resolve();
   const controller = new AbortController();
+  const checks = new Set();
+  const onSent = typeof serverRuns === 'function'
+    ? ({ bot, chat }) => {
+      if (stopped) return undefined;
+      const check = setTimeout(() => {
+        checks.delete(check);
+        if (stopped) return;
+        try {
+          if (serverRuns(chat) === false) log(noServerLine(bot, chat));
+        } catch {
+          // no answer is no line
+        }
+      }, checkAfterMs);
+      check.unref?.();
+      checks.add(check);
+      return {
+        cancel() {
+          clearTimeout(check);
+          checks.delete(check);
+        },
+      };
+    }
+    : undefined;
   const round = () => {
     if (stopped || running) return;
     running = true;
     current = (async () => {
       try {
-        await wakeDue(store, { lease, send, ready, clock, holdMs, log, fallback, signal: controller.signal });
+        await wakeDue(store, { lease, send, ready, clock, holdMs, log, fallback, signal: controller.signal, onSent });
       } catch (error) {
         try {
           onError?.(error);
@@ -238,6 +290,8 @@ export function startWaker({ store, lease, send, ready, everyMs = 1000, clock = 
     stop() {
       stopped = true;
       clearInterval(timer);
+      for (const check of checks) clearTimeout(check);
+      checks.clear();
       controller.abort();
       return current;
     },
@@ -271,7 +325,9 @@ export function copilotSend(appExecutable, { run = execFileAsync, timeoutMs = 15
       signal?.removeEventListener('abort', stop);
     }
   };
-  return async (chat, message, { signal } = {}) => {
+  // sent: called once, right after `session send` ended with exit 0, before
+  // the queue work (the waker's check counts from there).
+  return async (chat, message, { signal, sent } = {}) => {
     if (appExecutable !== APP_EXECUTABLE || !isSafeArgument(chat)) return false;
     if (signal?.aborted) return UNKNOWN;
     try {
@@ -286,6 +342,11 @@ export function copilotSend(appExecutable, { run = execFileAsync, timeoutMs = 15
         return UNKNOWN;
       }
       return false;
+    }
+    try {
+      sent?.();
+    } catch {
+      // a failing callback changes nothing for the send
     }
     await moveIntoTurn(github, chat, message, signal);
     return true;

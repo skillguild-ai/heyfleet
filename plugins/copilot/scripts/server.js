@@ -12,13 +12,23 @@
 // has run for 20 seconds (core/copilot-app.js). A successful inbox call from a
 // chat ends that chat's outstanding wake. No desktop notification. Off: an MCP
 // server with no tools, which opens nothing and writes nothing.
+//
+// On, it first writes its start record for the chat that Copilot gives it in
+// COPILOT_AGENT_SESSION_ID (core/copilot-starts.js), so that the
+// session-start hook and the waker can tell when Copilot did not start this
+// server for a chat (2026-12-27).
 
+import fs from 'node:fs';
 import os from 'node:os';
+import path from 'node:path';
 import { setTimeout as delay } from 'node:timers/promises';
 import { APP_EXECUTABLE, processOn } from './gate.js';
 import { copilotReady } from '../core/copilot-app.js';
 import { copilotSend } from '../core/copilot-waker.js';
 import { startCopilotServer } from '../core/copilot-server.js';
+import { recordServerStart } from '../core/copilot-starts.js';
+import { heyfleetDir, IDENTITY_FILE } from '../core/identity.js';
+import { CONFIG_FILE } from '../core/setup.js';
 import { packageVersion } from '../core/tool-server.js';
 import { serveMcp } from '../core/mcp.js';
 import { startProblem } from '../core/problems.js';
@@ -38,13 +48,21 @@ export async function startCopilotToolServer({
   send = copilotSend(appExecutable),
   // The app starts this server while it is still starting itself.
   ready = copilotReady(),
-  // wakeEveryMs, holdMs, clock, log, mailroom, submitTimeoutMs, onCall: as
+  // The process its start record names.
+  pid = process.pid,
+  // wakeEveryMs, holdMs, clock, log, mailroom, submitTimeoutMs, onCall,
+  // serverRuns, checkAfterMs: as
   // core/copilot-server.js takes them.
   ...options
 } = {}) {
   if (!gate({ env })) {
     const served = serveMcp({ input, output, server: { name: 'heyfleet', version: packageVersion() }, tools: [] });
     return { on: false, closed: served.closed, mailroom: null };
+  }
+  // Only once Copilot is set up: a server that is not set up creates no files.
+  const dir = heyfleetDir('copilot', { home });
+  if (fs.existsSync(path.join(dir, IDENTITY_FILE)) && fs.existsSync(path.join(dir, CONFIG_FILE))) {
+    recordServerStart(dir, { chat: env?.COPILOT_AGENT_SESSION_ID, pid });
   }
   const server = await startCopilotServer({ home, input, output, pubsub, makePubSub, tokens, certs, send, ready, ...options });
   return { on: true, ...server };
