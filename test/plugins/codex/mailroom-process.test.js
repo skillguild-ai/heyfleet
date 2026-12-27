@@ -1,22 +1,25 @@
 // Tests of the Codex mailroom's background process, in this process:
-// plugins/codex/scripts/mailroom.js (readMailroomProcess,
-// mailroomProcessRunning, startCodexMailroom, spawnMailroomProcess) and the
-// two new options of startCodexToolServer (startMailroomProcess,
-// mailroomProcessEveryMs).
+// plugins/codex/scripts/mailroom.js (the row, its claim and release, the look
+// at the app-server, startCodexMailroom, spawnMailroomProcess) and how
+// startCodexToolServer starts the process and stays a standby beside it.
 // Requirement: openspec/changes/codex-mailroom-lives-with-the-app
 //   (specs/harness-plugins/spec.md "Codex plugin in the Codex app", scenarios
-//   "The mailroom outlives the chats", "Two tool servers start at once",
-//   "The app quits or its app-server ends", "The background process stops by
-//   itself", "A plugin update while the background process runs", "Inside
-//   Orca", "Started through Orca computer use", "Queue outcome unknown on
-//   signal, output overflow or server close"); design.md "How it works" and
-//   decisions 3 to 6 (2026-12-27: the app unloads a chat after 3 hours off
-//   screen, and its tool server with it).
+//   "The mailroom outlives the chats", "The first tool server of a run", "The
+//   process run by hand", "Two tool servers start at once", "The app quits or
+//   its app-server ends", "The background process stops by itself", "A plugin
+//   update while the background process runs", "Inside Orca", "Started through
+//   Orca computer use", "Queue outcome unknown on signal, output overflow or
+//   server close"; specs/message-delivery/spec.md "Codex mailroom process
+//   stops"); design.md "How it works" and its decisions (2026-12-27: the app
+//   unloads a chat after 3 hours off screen, and its tool server with it;
+//   the first review round asked that only a tool server can start the
+//   process, that the row keeps only a token and a time, and that the tool
+//   servers stay standbys from the first one on).
 //
 // Written from the requirement and the public interface only, before the code.
 // No network, no live app: a fake Google (test/core/helpers/google.js), the
-// test tokens, a stand-in queue, no opener, a stand-in `alive`, and a fake
-// spawn. Every home is a scratch folder under <repo>/.tmp.
+// test tokens, a stand-in queue, no opener, stand-ins for `alive` and
+// `lookUp`, and a fake spawn. Every home is a scratch folder under <repo>/.tmp.
 
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
@@ -27,8 +30,13 @@ import {
   PROCESS_KEY,
   PROCESS_RENEW_MS,
   PROCESS_STALE_MS,
+  TOKEN_ENV,
   readMailroomProcess,
   mailroomProcessRunning,
+  claimMailroomProcess,
+  releaseMailroomProcess,
+  lookUpProcess,
+  isAppServer,
   startCodexMailroom,
   spawnMailroomProcess,
 } from '../../../plugins/codex/scripts/mailroom.js';
@@ -36,6 +44,7 @@ import { startCodexToolServer } from '../../../plugins/codex/scripts/server.js';
 import { wakeHold } from '../../../plugins/codex/scripts/waker.js';
 import { hintFor } from '../../../plugins/codex/scripts/hint.js';
 import { attemptCount, listUnread } from '../../../core/notices.js';
+import { openStore } from '../../../core/store.js';
 import { scratch, waitFor, sleep } from '../../core/helpers/procs.js';
 import { certs, MINUTE } from '../../core/helpers/messages.js';
 import { fakeGoogle } from '../../core/helpers/google.js';
@@ -45,20 +54,40 @@ import {
   listTree, pluginDir, scriptsDir, transcript, hookInput,
 } from './helpers.js';
 
-const APP_PID = 4242; // the stand-in app-server's pid (never looked at: `alive` is a stand-in)
-const OWN_PID = 4343; // the pid recorded in the row
+const APP_PID = 4242; // the stand-in app-server's pid (never looked at: `alive` and `lookUp` are stand-ins)
 const SOON = 5000;
 const TIMEOUT = { timeout: 30_000 };
-const PLUGIN_VERSION = JSON.parse(fs.readFileSync(path.join(pluginDir, 'plugin.json'), 'utf8')).version;
+const STARTED = 'Sun Dec 27 09:00:00 2026';
+// What lookUp gives for the app's own app-server.
+const APP_LOOK = Object.freeze({ executable: APP_CODEX, args: [APP_CODEX, 'app-server', '--analytics-default-enabled'], startedAt: STARTED });
+const HEX = /^[0-9a-f]{16,}$/;
 
 const holderOf = (store) => store.db.prepare('SELECT holder FROM lease WHERE one = 1').get()?.holder ?? null;
 const rawRow = (store) => store.getState(PROCESS_KEY);
+const rowKeys = (store) => Object.keys(JSON.parse(rawRow(store))).sort();
 const writeRow = (store, row) => store.setState(PROCESS_KEY, JSON.stringify(row));
+const deleteRow = (store) => store.db.prepare('DELETE FROM state WHERE key = ?').run(PROCESS_KEY);
 const pulls = (client, sub) => client.calls.filter((c) => c.op === 'pull' && (sub === undefined || c.sub === sub)).length;
 
+// A lookUp stand-in: gives answers[i] for its i-th call (a function is called
+// with the pid), then `rest`. Records each pid it was asked about.
+function looks(answers = [], rest = APP_LOOK) {
+  const calls = [];
+  const lookUp = (pid) => {
+    calls.push(pid);
+    const answer = calls.length <= answers.length ? answers[calls.length - 1] : rest;
+    return typeof answer === 'function' ? answer(pid) : answer;
+  };
+  return { calls, lookUp };
+}
+
+// Resolves true when the promise settles within ms, else false.
+const settlesWithin = (promise, ms) => Promise.race([promise.then(() => true, () => true), sleep(ms).then(() => false)]);
+
 // A set-up Codex home with its store (no lease held), chats holding names,
-// and notices seeded as if pulled. start() runs startCodexMailroom on it
-// with test defaults; stopAll() stops every handle it gave.
+// and notices seeded as if pulled. start() runs startCodexMailroom on it with
+// test defaults; its token, unless given, is claimed first, as a tool server
+// does. stopAll() stops every handle it gave.
 async function world(t, { chats = [], notices = [] } = {}) {
   const s = scratch(t, 'issue121-mr-');
   const b = makeHome(s, 'home', 'codex', { machine: 'mac-b', account: 'b-msg@example.com' });
@@ -72,15 +101,16 @@ async function world(t, { chats = [], notices = [] } = {}) {
   ctx.lease.release(); // the process's mailroom can take the lease at once
   const handles = [];
   const start = async (options = {}) => {
+    const token = 'token' in options ? options.token : claimMailroomProcess(ctx.store);
     const handle = await startCodexMailroom({
       home: b.home,
       env: {},
       appServerPid: APP_PID,
-      parentExecutable: APP_CODEX,
+      lookUp: () => APP_LOOK,
       alive: () => true,
       watchEveryMs: 20,
+      lookCloserMs: 30,
       renewMs: 50,
-      pid: OWN_PID,
       pubsub: google.client('background'),
       tokens: TOKENS,
       certs,
@@ -90,12 +120,13 @@ async function world(t, { chats = [], notices = [] } = {}) {
       log: () => {},
       mailroom: FAST,
       ...options,
+      token,
     });
     handles.push(handle);
     return handle;
   };
   const stopAll = () => Promise.all(handles.map((h) => within(h.stop(), 10_000, 'a handle to stop')));
-  return { s, b, google, ctx, seeded, start, stopAll };
+  return { s, b, google, ctx, seeded, start, stopAll, handles };
 }
 
 // A Codex tool server on the world's home, initialized; end() closes it (once).
@@ -103,7 +134,7 @@ async function toolServer(w, options = {}) {
   const { input, output } = mcpStreams();
   const client = mcpClient(input, output);
   const server = await startCodexToolServer({
-    home: w.b?.home ?? w.home,
+    home: w.b.home,
     env: {},
     parentExecutable: APP_CODEX,
     input,
@@ -129,34 +160,78 @@ async function toolServer(w, options = {}) {
   return { client, server, end };
 }
 
-// A startMailroomProcess stand-in: records the time of each call.
-function starter(fn = () => {}) {
+// A fake child process, as spawnMailroomProcess gives one.
+function fakeChild(pid = 6100) {
+  const child = new EventEmitter();
+  child.pid = pid;
+  child.unref = () => {};
+  return child;
+}
+
+// A startMailroomProcess stand-in: records each call (its arguments, the time,
+// and the row as it was during the call) and gives what fn gives, by default a
+// fake child that stays up.
+function starter(w, fn = () => fakeChild()) {
   const calls = [];
   return {
     calls,
     start: (...args) => {
-      calls.push({ at: Date.now(), args });
-      return fn();
+      calls.push({ args, at: Date.now(), row: rawRow(w.ctx.store) });
+      return fn(...args);
     },
   };
 }
 
+// A startMailroomProcess that starts the background run in this process with
+// the token it is given (startCodexMailroom, as the real script would), and
+// gives a fake child that exits when that run has ended.
+function backgroundStarter(w, options = {}) {
+  const calls = [];
+  const runs = [];
+  const start = (token) => {
+    calls.push({ token, at: Date.now(), row: rawRow(w.ctx.store) });
+    const child = fakeChild(6200 + calls.length);
+    const run = { token, child, handle: null, error: null };
+    run.ready = w.start({ pubsub: w.google.client(`background-${calls.length}`), ...options, token }).then(
+      (handle) => {
+        run.handle = handle;
+        handle.ended.then(() => child.emit('exit', 0, null));
+        return handle;
+      },
+      (error) => {
+        run.error = error;
+        child.emit('exit', 1, null);
+        throw error;
+      },
+    );
+    run.ready.catch(() => {});
+    runs.push(run);
+    return child;
+  };
+  return { calls, runs, start };
+}
+
 // ============================================================ the row
 
-test('PROCESS_KEY and the times are those of the design: the state key codex-mailroom-process, 15 s and 45 s', () => {
+test('PROCESS_KEY, TOKEN_ENV and the times are those of the design: codex-mailroom-process, HEYFLEET_CODEX_MAILROOM_TOKEN, 15 s and 45 s', () => {
   assert.equal(PROCESS_KEY, 'codex-mailroom-process');
+  assert.equal(TOKEN_ENV, 'HEYFLEET_CODEX_MAILROOM_TOKEN');
   assert.equal(PROCESS_RENEW_MS, 15_000);
   assert.equal(PROCESS_STALE_MS, 45_000);
 });
 
-test('readMailroomProcess: null with no row or an unreadable one, else the row parsed', TIMEOUT, async (t) => {
+test('readMailroomProcess: null with no row or an unreadable one, else { token, at }', TIMEOUT, async (t) => {
   const w = await world(t);
   assert.equal(readMailroomProcess(w.ctx.store), null, 'no row');
   w.ctx.store.setState(PROCESS_KEY, '{not json');
   assert.equal(readMailroomProcess(w.ctx.store), null, 'unreadable');
-  const row = { pid: 11, token: 'tok-a', version: '0.5.2', appServer: 22, at: 1_000_000 };
-  writeRow(w.ctx.store, row);
-  assert.deepEqual(readMailroomProcess(w.ctx.store), row);
+  writeRow(w.ctx.store, { token: 'ab12', at: 1_000_000 });
+  assert.deepEqual(readMailroomProcess(w.ctx.store), { token: 'ab12', at: 1_000_000 });
+  // A row of the first build of this change, with more in it: its token and time are read.
+  writeRow(w.ctx.store, { pid: 11, token: 'cd34', version: '0.5.2', appServer: 22, at: 2_000_000 });
+  const old = readMailroomProcess(w.ctx.store);
+  assert.equal(old.token, 'cd34');
+  assert.equal(old.at, 2_000_000);
 });
 
 test('mailroomProcessRunning: true only for a row whose at is less than staleMs away from now, before or after', TIMEOUT, async (t) => {
@@ -167,7 +242,7 @@ test('mailroomProcessRunning: true only for a row whose at is less than staleMs 
   assert.equal(mailroomProcessRunning(store, { now, staleMs }), false, 'no row');
   store.setState(PROCESS_KEY, 'garbage');
   assert.equal(mailroomProcessRunning(store, { now, staleMs }), false, 'unreadable row');
-  const at = (value) => writeRow(store, { pid: 1, token: 't', version: '0.5.2', appServer: 2, at: value });
+  const at = (value) => writeRow(store, { token: 'ef56', at: value });
   for (const [value, expected, what] of [
     [now, true, 'at now'],
     [now - staleMs + 1, true, 'just under staleMs before'],
@@ -179,7 +254,6 @@ test('mailroomProcessRunning: true only for a row whose at is less than staleMs 
     at(value);
     assert.equal(mailroomProcessRunning(store, { now, staleMs }), expected, what);
   }
-  // The defaults: Date.now() and PROCESS_STALE_MS.
   at(Date.now());
   assert.equal(mailroomProcessRunning(store), true, 'default: a row of now');
   at(Date.now() - PROCESS_STALE_MS - 1000);
@@ -188,32 +262,142 @@ test('mailroomProcessRunning: true only for a row whose at is less than staleMs 
   assert.equal(mailroomProcessRunning(store), true, 'default: a row 35 s old');
 });
 
-// ============================================================ the gate
+test('claimMailroomProcess writes { token, at: now } with a new random hex token when no current row exists, else gives null and writes nothing', TIMEOUT, async (t) => {
+  const w = await world(t);
+  const store = w.ctx.store;
+  const now = 7_000_000;
+  const staleMs = 1000;
+  const first = claimMailroomProcess(store, { now, staleMs });
+  assert.match(first, HEX, 'a hex token');
+  assert.deepEqual(JSON.parse(rawRow(store)), { token: first, at: now }, 'the row holds only the token and the time');
 
-test('the gate off (an Orca variable, a parent outside ChatGPT.app, no app-server pid) creates nothing and opens nothing; the launch variables of computer use keep it on', TIMEOUT, async (t) => {
+  const raw = rawRow(store);
+  assert.equal(claimMailroomProcess(store, { now: now + 1, staleMs }), null, 'a current row: null');
+  assert.equal(claimMailroomProcess(store, { now: now - staleMs + 1, staleMs }), null, 'current before as well');
+  assert.equal(rawRow(store), raw, 'and nothing written');
+
+  const second = claimMailroomProcess(store, { now: now + staleMs, staleMs });
+  assert.match(second, HEX, 'a stale row is claimed again');
+  assert.notEqual(second, first, 'with a new token');
+  assert.deepEqual(JSON.parse(rawRow(store)), { token: second, at: now + staleMs });
+
+  writeRow(store, { token: 'future', at: now + 100 * staleMs });
+  const third = claimMailroomProcess(store, { now, staleMs });
+  assert.match(third, HEX, 'a row far in the future is stale too');
+  assert.deepEqual(JSON.parse(rawRow(store)), { token: third, at: now });
+
+  store.setState(PROCESS_KEY, 'garbage');
+  assert.match(claimMailroomProcess(store, { now, staleMs }), HEX, 'an unreadable row is claimed');
+
+  // An older build's current row (with more in it) is a running process: not claimed.
+  writeRow(store, { pid: 777, token: 'older-process', version: '0.5.2', appServer: APP_PID, at: Date.now() });
+  const older = rawRow(store);
+  assert.equal(claimMailroomProcess(store), null, 'defaults: an older build\'s current row');
+  assert.equal(rawRow(store), older);
+
+  // Defaults: Date.now() and 45 s.
+  deleteRow(store);
+  const before = Date.now();
+  const fresh = claimMailroomProcess(store);
+  const row = JSON.parse(rawRow(store));
+  assert.equal(row.token, fresh);
+  assert.ok(row.at >= before && row.at <= Date.now(), 'at is now');
+});
+
+test('claimMailroomProcess: two connections to the same store, one after the other, give exactly one token', TIMEOUT, async (t) => {
+  const w = await world(t);
+  const other = openStore(w.ctx.file);
+  w.s.onCleanup(() => other.close());
+  const tokens = [claimMailroomProcess(w.ctx.store), claimMailroomProcess(other)];
+  assert.equal(tokens.filter((x) => x !== null).length, 1, `exactly one claim: ${JSON.stringify(tokens)}`);
+});
+
+test('releaseMailroomProcess deletes the row only when it holds this token', TIMEOUT, async (t) => {
+  const w = await world(t);
+  const store = w.ctx.store;
+  assert.equal(releaseMailroomProcess(store, 'abcd'), false, 'no row');
+  const token = claimMailroomProcess(store);
+  const raw = rawRow(store);
+  assert.equal(releaseMailroomProcess(store, 'not-the-token'), false, 'another token');
+  assert.equal(rawRow(store), raw, 'the row stays');
+  assert.equal(releaseMailroomProcess(store, token), true, 'its token');
+  assert.equal(rawRow(store), null, 'the row is gone');
+  assert.equal(releaseMailroomProcess(store, token), false, 'a second release');
+});
+
+// ============================================================ the look at the app-server
+
+test('isAppServer: only the app\'s bundled codex, with the word app-server, and a start time', () => {
+  assert.equal(isAppServer(APP_LOOK), true, 'the app-server');
+  assert.equal(isAppServer({ ...APP_LOOK, executable: '/Applications/ChatGPT.app/Contents/Resources/codex-cli/bin/codex' }), true, 'a codex deeper in codex-cli');
+  for (const [what, look] of [
+    ['null', null],
+    ['a helper in the bundle', { ...APP_LOOK, executable: '/Applications/ChatGPT.app/Contents/Helpers/x', args: ['/Applications/ChatGPT.app/Contents/Helpers/x', 'app-server'] }],
+    ['the app itself', { ...APP_LOOK, executable: '/Applications/ChatGPT.app/Contents/MacOS/ChatGPT' }],
+    ['a terminal codex', { ...APP_LOOK, executable: '/opt/homebrew/bin/codex' }],
+    ['a relative path', { ...APP_LOOK, executable: 'ChatGPT.app/Contents/Resources/codex-cli/codex' }],
+    ['a path with ..', { ...APP_LOOK, executable: '/Applications/ChatGPT.app/Contents/Resources/codex-cli/../codex-cli/codex' }],
+    ['the bundled codex as exec-server', { ...APP_LOOK, args: [APP_CODEX, 'exec-server'] }],
+    ['the bundled codex as queue', { ...APP_LOOK, args: [APP_CODEX, 'queue', '--thread', 'x'] }],
+    ['app-server only inside a word', { ...APP_LOOK, args: [APP_CODEX, '--app-server'] }],
+    ['app-server only as the executable name', { ...APP_LOOK, args: ['/x/app-server'] }],
+    ['no args', { ...APP_LOOK, args: [] }],
+    ['args not an array', { ...APP_LOOK, args: 'codex app-server' }],
+    ['an empty start time', { ...APP_LOOK, startedAt: '' }],
+    ['no start time', { executable: APP_CODEX, args: [APP_CODEX, 'app-server'] }],
+  ]) {
+    assert.equal(isAppServer(look), false, what);
+  }
+});
+
+test('lookUpProcess: this process gives its executable, its words and a start time; a pid that is not running gives null', { skip: process.platform === 'win32', timeout: 30_000 }, async () => {
+  const look = lookUpProcess(process.pid);
+  assert.ok(look, 'a look');
+  assert.equal(typeof look.executable, 'string');
+  assert.ok(look.executable.length > 0);
+  assert.ok(Array.isArray(look.args) && look.args.length > 0, 'args is a list of words');
+  assert.ok(look.args.every((word) => typeof word === 'string' && !/\s/.test(word)), `words with no white space: ${JSON.stringify(look.args)}`);
+  assert.ok(look.args.some((word) => word.endsWith('mailroom-process.test.js')), `the test file is one of its words: ${JSON.stringify(look.args)}`);
+  assert.equal(typeof look.startedAt, 'string');
+  assert.ok(look.startedAt.length > 0);
+  assert.deepEqual(lookUpProcess(process.pid).startedAt, look.startedAt, 'the same start time when looked at again');
+  for (const pid of [0, -1, 1.5, 2 ** 31 - 2]) assert.equal(lookUpProcess(pid), null, `pid ${pid}`);
+});
+
+// ============================================================ the gate and the claim
+
+test('the gate off: an Orca variable, no app-server pid, no token, a failed look, or a look that is not the app-server, opens nothing; the launch variables of computer use keep it on', TIMEOUT, async (t) => {
   const s = scratch(t, 'issue121-mr-');
   const google = fakeGoogle({ emptyWaitMs: 20 });
   const set = makeHome(s, 'home', 'codex', { machine: 'mac-b', account: 'b-msg@example.com' });
   google.addSubscription(`inbox-${set.id}`);
   google.addSubscription(`dir-${set.id}`);
+  const helper = '/Applications/ChatGPT.app/Contents/Helpers/x';
+  // [name, env, appServerPid, token, lookUp answer, lookUp must not be asked]
   const off = [
-    ['under Orca', { ORCA_AGENT_SESSION_ID: 'x' }, APP_CODEX, APP_PID],
-    ['an empty Orca variable', { ORCA_X: '' }, APP_CODEX, APP_PID],
-    ['computer-use variables beside another Orca one', { ORCA_COMPUTER_SESSION: '1', ORCA_TERMINAL_ID: 't' }, APP_CODEX, APP_PID],
-    ['terminal codex parent', {}, '/opt/homebrew/bin/codex', APP_PID],
-    ['parent unknown', {}, null, APP_PID],
-    ['no app-server pid', {}, APP_CODEX, undefined],
-    ['app-server pid 0', {}, APP_CODEX, 0],
-    ['app-server pid negative', {}, APP_CODEX, -5],
-    ['app-server pid not an integer', {}, APP_CODEX, 1.5],
-    ['app-server pid a string', {}, APP_CODEX, '4242'],
+    ['under Orca', { ORCA_AGENT_SESSION_ID: 'x' }, APP_PID, 'ab12', APP_LOOK, true],
+    ['an empty Orca variable', { ORCA_X: '' }, APP_PID, 'ab12', APP_LOOK, true],
+    ['computer-use variables beside another Orca one', { ORCA_COMPUTER_SESSION: '1', ORCA_TERMINAL_ID: 't' }, APP_PID, 'ab12', APP_LOOK, true],
+    ['no app-server pid', {}, undefined, 'ab12', APP_LOOK, true],
+    ['app-server pid 0', {}, 0, 'ab12', APP_LOOK, true],
+    ['app-server pid negative', {}, -5, 'ab12', APP_LOOK, true],
+    ['app-server pid not an integer', {}, 1.5, 'ab12', APP_LOOK, true],
+    ['app-server pid a string', {}, '4242', 'ab12', APP_LOOK, true],
+    ['no token', {}, APP_PID, undefined, APP_LOOK, false],
+    ['a token that is not a string', {}, APP_PID, 1234, APP_LOOK, false],
+    ['the look fails at the start', {}, APP_PID, 'ab12', null, false],
+    ['a helper in the bundle', {}, APP_PID, 'ab12', { executable: helper, args: [helper, 'app-server'], startedAt: STARTED }, false],
+    ['the bundled codex without app-server', {}, APP_PID, 'ab12', { ...APP_LOOK, args: [APP_CODEX, 'exec-server'] }, false],
+    ['a terminal codex', {}, APP_PID, 'ab12', { ...APP_LOOK, executable: '/opt/homebrew/bin/codex' }, false],
+    ['no start time', {}, APP_PID, 'ab12', { ...APP_LOOK, startedAt: '' }, false],
   ];
-  for (const [name, env, parentExecutable, appServerPid] of off) {
+  for (const [name, env, appServerPid, token, answer, notAsked] of off) {
     const before = listTree(set.home);
     const pubsub = google.client(name);
     const q = queueRecorder(true);
+    const l = looks([], answer);
     const handle = await startCodexMailroom({
-      home: set.home, env, appServerPid, parentExecutable, alive: () => true, watchEveryMs: 20, renewMs: 50, pid: OWN_PID,
+      home: set.home, env, appServerPid, token, lookUp: l.lookUp, alive: () => true, watchEveryMs: 20, lookCloserMs: 30, renewMs: 50,
       pubsub, tokens: TOKENS, certs, queue: q.queue, opener: null, wakeEveryMs: 20, log: () => {}, mailroom: FAST,
     });
     try {
@@ -226,16 +410,20 @@ test('the gate off (an Orca variable, a parent outside ChatGPT.app, no app-serve
     } finally {
       await within(handle.stop(), 2000, `${name}: stop`);
     }
+    if (notAsked) assert.deepEqual(l.calls, [], `${name}: lookUp not asked`);
     assert.deepEqual(listTree(set.home), before, `${name}: nothing created under home (no store)`);
     assert.equal(pubsub.calls.length, 0, `${name}: no Google call`);
     assert.deepEqual(q.calls, [], `${name}: no wake`);
   }
 
-  // The contrast: the launch variables of Orca's computer use only, the app as parent.
+  // The contrast: the launch variables of Orca's computer use only, the app-server, a claimed token.
+  const ctx = codexStore(s, set.home);
+  ctx.lease.release();
+  const token = claimMailroomProcess(ctx.store);
   const handle = await startCodexMailroom({
     home: set.home,
     env: { ORCA_COMPUTER_SESSION: '1', ORCA_APP_VERSION: '1.4.330', ORCA_USER_DATA_PATH: '/nowhere', ORCA_WSL_HOSTS_GATE_STATE: 'x' },
-    appServerPid: APP_PID, parentExecutable: APP_CODEX, alive: () => true, watchEveryMs: 20, renewMs: 50, pid: OWN_PID,
+    appServerPid: APP_PID, token, lookUp: () => APP_LOOK, alive: () => true, watchEveryMs: 20, lookCloserMs: 30, renewMs: 50,
     pubsub: google.client('on'), tokens: TOKENS, certs, queue: queueRecorder(true).queue, opener: null, wakeEveryMs: 20, log: () => {}, mailroom: FAST,
   });
   try {
@@ -253,7 +441,7 @@ test('not set up: on, not running, reason not-set-up, nothing created, ended at 
   const pubsub = fakeGoogle({ emptyWaitMs: 20 }).client('bare');
   const q = queueRecorder(true);
   const handle = await startCodexMailroom({
-    home, env: {}, appServerPid: APP_PID, parentExecutable: APP_CODEX, alive: () => true, watchEveryMs: 20, renewMs: 50, pid: OWN_PID,
+    home, env: {}, appServerPid: APP_PID, token: 'ab12', lookUp: () => APP_LOOK, alive: () => true, watchEveryMs: 20, lookCloserMs: 30, renewMs: 50,
     pubsub, tokens: TOKENS, certs, queue: q.queue, opener: null, wakeEveryMs: 20, log: () => {}, mailroom: FAST,
   });
   try {
@@ -270,44 +458,90 @@ test('not set up: on, not running, reason not-set-up, nothing created, ended at 
   assert.deepEqual(q.calls, []);
 });
 
-// ============================================================ one process per identity
-
-test('a running process claims the row (pid, a random token, the version, appServer, at = clock()), holds the lease and pulls; the default version is the plugin\'s', TIMEOUT, async (t) => {
+test('a token the tool server did not claim gives not-asked: no row, a stale row, or a stale row with this very token; it writes nothing and starts no mailroom', TIMEOUT, async (t) => {
   const w = await world(t);
   try {
-    const at = Date.now();
-    const pubsub = w.google.client('first');
-    const seen = [];
-    const handle = await w.start({ clock: () => at, version: '9.9.9-test.1', pubsub, alive: (pid) => { seen.push(pid); return true; } });
-    assert.equal(handle.on, true);
-    assert.equal(handle.running, true);
-    assert.ok(handle.mailroom, 'a mailroom');
-    const row = readMailroomProcess(w.ctx.store);
-    assert.deepEqual(Object.keys(row).sort(), ['appServer', 'at', 'pid', 'token', 'version']);
-    assert.equal(row.pid, OWN_PID);
-    assert.equal(row.appServer, APP_PID);
-    assert.equal(row.version, '9.9.9-test.1');
-    assert.equal(row.at, at);
-    assert.equal(typeof row.token, 'string');
-    assert.ok(row.token.length >= 8, `a token of some length: ${row.token}`);
-    await waitFor(() => handle.mailroom.state === 'active', { timeoutMs: SOON, what: 'the mailroom to be active' });
-    assert.notEqual(holderOf(w.ctx.store), null, 'the lease is held');
-    await waitFor(() => pulls(pubsub, `inbox-${w.b.id}`) > 0, { timeoutMs: SOON, what: 'an inbox pull by the process' });
-    await waitFor(() => seen.includes(APP_PID), { timeoutMs: SOON, what: 'alive to be asked about the app-server pid' });
-    await within(handle.stop(), 10_000, 'stop');
-
-    // A second run: another token; and the version defaults to the plugin's.
-    const again = await w.start({});
-    assert.equal(again.running, true);
-    const next = readMailroomProcess(w.ctx.store);
-    assert.notEqual(next.token, row.token, 'a new random token');
-    assert.equal(next.version, PLUGIN_VERSION, 'the plugin version from plugin.json');
+    for (const [what, row, token] of [
+      ['no row', null, 'ab12cd34ab12cd34'],
+      ['a stale row of another token', { token: 'old-token', at: Date.now() - PROCESS_STALE_MS - 5000 }, 'ab12cd34ab12cd34'],
+      ['a stale row of this token', { token: 'ab12cd34ab12cd34', at: Date.now() - PROCESS_STALE_MS - 5000 }, 'ab12cd34ab12cd34'],
+    ]) {
+      if (row) writeRow(w.ctx.store, row);
+      else deleteRow(w.ctx.store);
+      const raw = rawRow(w.ctx.store);
+      const pubsub = w.google.client(what);
+      const q = queueRecorder(true);
+      const handle = await w.start({ token, pubsub, queue: q.queue });
+      assert.equal(handle.on, true, `${what}: on`);
+      assert.equal(handle.running, false, `${what}: not running`);
+      assert.equal(handle.reason, 'not-asked', `${what}: reason`);
+      assert.ok(!handle.mailroom, `${what}: no mailroom`);
+      assert.equal(await within(handle.ended, 1000, `${what}: ended`), 'not-asked');
+      await sleep(100);
+      assert.equal(rawRow(w.ctx.store), raw, `${what}: the row unchanged (none written)`);
+      assert.equal(holderOf(w.ctx.store), null, `${what}: the lease not taken`);
+      assert.equal(pubsub.calls.length, 0, `${what}: no Google call`);
+      assert.deepEqual(q.calls, [], `${what}: no wake`);
+    }
   } finally {
     await w.stopAll();
   }
 });
 
-test('it renews at every renewMs while the row is still its own, with the same token', TIMEOUT, async (t) => {
+test('a current row of another token gives already-running (an older build\'s process, or another run): no mailroom, the row unchanged', TIMEOUT, async (t) => {
+  const w = await world(t);
+  try {
+    for (const [what, row] of [
+      ['an older build\'s row', { pid: 777, token: 'older-process', version: '0.5.2', appServer: APP_PID, at: Date.now() }],
+      ['a current row', { token: 'another-run', at: Date.now() }],
+    ]) {
+      writeRow(w.ctx.store, row);
+      const raw = rawRow(w.ctx.store);
+      const pubsub = w.google.client(what);
+      const handle = await w.start({ token: 'ab12cd34ab12cd34', pubsub });
+      assert.equal(handle.on, true, `${what}: on`);
+      assert.equal(handle.running, false, `${what}: not running`);
+      assert.equal(handle.reason, 'already-running', `${what}: reason`);
+      assert.ok(!handle.mailroom, `${what}: no mailroom`);
+      assert.equal(await within(handle.ended, 1000, `${what}: ended`), 'already-running');
+      await sleep(100);
+      assert.equal(rawRow(w.ctx.store), raw, `${what}: the row unchanged`);
+      assert.equal(holderOf(w.ctx.store), null, `${what}: the lease not taken`);
+      assert.equal(pubsub.calls.length, 0, `${what}: no Google call`);
+    }
+  } finally {
+    await w.stopAll();
+  }
+});
+
+// ============================================================ running
+
+test('with the claimed token it runs: the row holds only { token, at: clock() }, it holds the lease, pulls, and asks lookUp and alive about the app-server', TIMEOUT, async (t) => {
+  const w = await world(t);
+  try {
+    const at = Date.now();
+    const token = claimMailroomProcess(w.ctx.store);
+    const pubsub = w.google.client('first');
+    const alive = [];
+    const l = looks();
+    const handle = await w.start({ token, clock: () => at, pubsub, lookUp: l.lookUp, alive: (pid) => { alive.push(pid); return true; } });
+    assert.equal(handle.on, true);
+    assert.equal(handle.running, true);
+    assert.ok(handle.mailroom, 'a mailroom');
+    assert.deepEqual(JSON.parse(rawRow(w.ctx.store)), { token, at }, 'only the token and the time');
+    await waitFor(() => handle.mailroom.state === 'active', { timeoutMs: SOON, what: 'the mailroom to be active' });
+    assert.notEqual(holderOf(w.ctx.store), null, 'the lease is held');
+    await waitFor(() => pulls(pubsub, `inbox-${w.b.id}`) > 0, { timeoutMs: SOON, what: 'an inbox pull by the process' });
+    await waitFor(() => alive.includes(APP_PID), { timeoutMs: SOON, what: 'alive to be asked about the app-server pid' });
+    await waitFor(() => l.calls.length >= 2, { timeoutMs: SOON, what: 'a closer look after the first' });
+    assert.ok(l.calls.every((pid) => pid === APP_PID), `lookUp asked only about the app-server: ${l.calls}`);
+    assert.deepEqual(rowKeys(w.ctx.store), ['at', 'token'], 'still only the token and the time while it runs');
+  } finally {
+    await w.stopAll();
+  }
+});
+
+test('it renews at every renewMs while the row is still its own, with the same token and nothing else', TIMEOUT, async (t) => {
   const w = await world(t);
   try {
     let now = Date.now();
@@ -319,87 +553,8 @@ test('it renews at every renewMs while the row is still its own, with the same t
     await waitFor(() => readMailroomProcess(w.ctx.store)?.at === now, { timeoutMs: SOON, what: 'the row to be renewed' });
     now += 5000;
     await waitFor(() => readMailroomProcess(w.ctx.store)?.at === now, { timeoutMs: SOON, what: 'the row to be renewed again' });
-    assert.equal(readMailroomProcess(w.ctx.store).token, first.token, 'the same token');
+    assert.deepEqual(JSON.parse(rawRow(w.ctx.store)), { token: first.token, at: now }, 'the same token, nothing else');
     assert.equal(handle.running, true);
-  } finally {
-    await w.stopAll();
-  }
-});
-
-test('a second process finds a current row: already-running, no mailroom, writes nothing, the row unchanged', TIMEOUT, async (t) => {
-  const w = await world(t);
-  try {
-    // An older version's process holds the row (scenario "A plugin update while the background process runs").
-    const row = { pid: 777, token: 'older-process', version: '0.5.1', appServer: APP_PID, at: Date.now() };
-    writeRow(w.ctx.store, row);
-    const raw = rawRow(w.ctx.store);
-    const pubsub = w.google.client('second');
-    const q = queueRecorder(true);
-    const handle = await w.start({ pubsub, queue: q.queue });
-    assert.equal(handle.on, true);
-    assert.equal(handle.running, false);
-    assert.equal(handle.reason, 'already-running');
-    assert.ok(!handle.mailroom, 'no mailroom');
-    assert.equal(await within(handle.ended, 1000, 'ended'), 'already-running');
-    await sleep(200);
-    assert.equal(rawRow(w.ctx.store), raw, 'the row unchanged');
-    assert.equal(holderOf(w.ctx.store), null, 'the lease not taken');
-    assert.equal(pubsub.calls.length, 0, 'no Google call');
-    assert.deepEqual(q.calls, []);
-
-    // The same with a process of this test: one claims, the next gets already-running.
-    w.ctx.store.db.prepare('DELETE FROM state WHERE key = ?').run(PROCESS_KEY);
-    const one = await w.start({ pid: 1001 });
-    assert.equal(one.running, true);
-    const claimed = rawRow(w.ctx.store);
-    const two = await w.start({ pid: 1002, pubsub: w.google.client('two') });
-    assert.equal(two.running, false);
-    assert.equal(two.reason, 'already-running');
-    assert.equal(rawRow(w.ctx.store), claimed, 'the first one\'s row unchanged by the second');
-    assert.equal(readMailroomProcess(w.ctx.store).pid, 1001);
-  } finally {
-    await w.stopAll();
-  }
-});
-
-test('two started at once give exactly one running process and one mailroom', TIMEOUT, async (t) => {
-  const w = await world(t);
-  try {
-    const a = w.google.client('a');
-    const b = w.google.client('b');
-    const [x, y] = await Promise.all([w.start({ pid: 2001, pubsub: a }), w.start({ pid: 2002, pubsub: b })]);
-    const running = [x, y].filter((h) => h.running);
-    const other = [x, y].filter((h) => !h.running);
-    assert.equal(running.length, 1, 'exactly one running');
-    assert.equal(other.length, 1);
-    assert.equal(other[0].reason, 'already-running');
-    assert.ok(!other[0].mailroom, 'the other has no mailroom');
-    const winner = running[0] === x ? { pid: 2001, client: a, loser: b } : { pid: 2002, client: b, loser: a };
-    assert.equal(readMailroomProcess(w.ctx.store).pid, winner.pid, 'the row is the running one\'s');
-    await waitFor(() => pulls(winner.client) > 0, { timeoutMs: SOON, what: 'the running one to pull' });
-    await sleep(200);
-    assert.equal(winner.loser.calls.length, 0, 'the other never called Google');
-  } finally {
-    await w.stopAll();
-  }
-});
-
-test('a stale row is taken over, whether its at is long before or long after now', TIMEOUT, async (t) => {
-  const w = await world(t);
-  try {
-    for (const [what, at] of [
-      ['before', Date.now() - PROCESS_STALE_MS - 5000],
-      ['after', Date.now() + PROCESS_STALE_MS + 5000],
-    ]) {
-      writeRow(w.ctx.store, { pid: 99, token: 'crashed-process', version: '0.5.1', appServer: 77, at });
-      const handle = await w.start({ pid: 3001 });
-      assert.equal(handle.running, true, `${what}: running`);
-      const row = readMailroomProcess(w.ctx.store);
-      assert.notEqual(row.token, 'crashed-process', `${what}: its own token`);
-      assert.equal(row.pid, 3001, `${what}: its pid`);
-      assert.equal(row.appServer, APP_PID, `${what}: its app-server`);
-      await within(handle.stop(), 10_000, `${what}: stop`);
-    }
   } finally {
     await w.stopAll();
   }
@@ -411,17 +566,75 @@ test('alive false ends it with app-server-gone: mailroom stopped, lease released
   const w = await world(t);
   try {
     let up = true;
-    const handle = await w.start({ alive: () => up, watchEveryMs: 20 });
+    const handle = await w.start({ alive: () => up });
     assert.equal(handle.running, true);
     await waitFor(() => handle.mailroom.state === 'active', { timeoutMs: SOON, what: 'the mailroom to be active' });
     assert.notEqual(holderOf(w.ctx.store), null, 'set-up: the lease is held');
-    assert.notEqual(rawRow(w.ctx.store), null, 'set-up: the row is there');
     up = false;
     assert.equal(await within(handle.ended, SOON, 'ended'), 'app-server-gone');
     assert.equal(handle.mailroom.state, 'stopped', 'the mailroom stopped');
     assert.equal(holderOf(w.ctx.store), null, 'the lease released');
     assert.equal(rawRow(w.ctx.store), null, 'its row deleted');
     await within(handle.stop(), 2000, 'stop after the end is fine');
+  } finally {
+    await w.stopAll();
+  }
+});
+
+test('a closer look that finds another process (another start time, another executable, no longer app-server) ends it at once with app-server-gone', TIMEOUT, async (t) => {
+  const w = await world(t);
+  try {
+    for (const [what, later] of [
+      ['the same executable with another start time (a reused pid)', { ...APP_LOOK, startedAt: 'Sun Dec 27 11:30:00 2026' }],
+      ['another bundled codex', { ...APP_LOOK, executable: '/Applications/ChatGPT.app/Contents/Resources/codex-cli/bin/codex' }],
+      ['the same codex, not as app-server', { ...APP_LOOK, args: [APP_CODEX, 'exec-server'] }],
+    ]) {
+      let replaced = false;
+      const l = looks([], () => (replaced ? later : APP_LOOK));
+      const handle = await w.start({ lookUp: l.lookUp, lookCloserMs: 30 });
+      assert.equal(handle.running, true, `${what}: running`);
+      await waitFor(() => handle.mailroom.state === 'active', { timeoutMs: SOON, what: `${what}: active` });
+      await waitFor(() => l.calls.length >= 2, { timeoutMs: SOON, what: `${what}: a closer look` });
+      assert.equal(await settlesWithin(handle.ended, 100), false, `${what}: still running while the look is the same`);
+      replaced = true;
+      const looked = l.calls.length;
+      assert.equal(await within(handle.ended, SOON, `${what}: ended`), 'app-server-gone', what);
+      assert.ok(l.calls.length <= looked + 2, `${what}: at the first look that differed (${l.calls.length - looked} looks)`);
+      assert.equal(holderOf(w.ctx.store), null, `${what}: the lease released`);
+      assert.equal(rawRow(w.ctx.store), null, `${what}: its row deleted`);
+    }
+  } finally {
+    await w.stopAll();
+  }
+});
+
+test('failed closer looks: one or two in a row do not end it, three in a row end it with app-server-gone', TIMEOUT, async (t) => {
+  const w = await world(t);
+  try {
+    // Start, then two failed looks, then good ones: it keeps running.
+    const two = looks([APP_LOOK, null, null]);
+    const kept = await w.start({ lookUp: two.lookUp });
+    assert.equal(kept.running, true);
+    await waitFor(() => two.calls.length >= 7, { timeoutMs: SOON, what: 'more looks after the two failed ones' });
+    assert.equal(await settlesWithin(kept.ended, 100), false, 'two failed looks do not end it');
+    assert.equal(kept.running, true);
+    await within(kept.stop(), 10_000, 'stop');
+
+    // A failure, a good look, two failures, a good look...: never three in a row.
+    const broken = looks([APP_LOOK, null, APP_LOOK, null, null, APP_LOOK, null, APP_LOOK]);
+    const apart = await w.start({ lookUp: broken.lookUp });
+    await waitFor(() => broken.calls.length >= 10, { timeoutMs: SOON, what: 'looks past the failures' });
+    assert.equal(await settlesWithin(apart.ended, 100), false, 'failures that are not three in a row do not end it');
+    await within(apart.stop(), 10_000, 'stop');
+
+    // Start, then three failed looks: ended at the third.
+    const three = looks([APP_LOOK, null, null, null]);
+    const gone = await w.start({ lookUp: three.lookUp });
+    assert.equal(gone.running, true);
+    assert.equal(await within(gone.ended, SOON, 'ended'), 'app-server-gone');
+    assert.ok(three.calls.length >= 4, `ended after the third failed look: ${three.calls.length} looks`);
+    assert.equal(holderOf(w.ctx.store), null, 'the lease released');
+    assert.equal(rawRow(w.ctx.store), null, 'its row deleted');
   } finally {
     await w.stopAll();
   }
@@ -450,8 +663,7 @@ test('a row taken by another token ends it with replaced at a renewal; it leaves
     const handle = await w.start({ renewMs: 30 });
     assert.equal(handle.running, true);
     await waitFor(() => handle.mailroom.state === 'active', { timeoutMs: SOON, what: 'the mailroom to be active' });
-    const theirs = { pid: 888, token: 'another-process', version: '0.5.2', appServer: 999, at: Date.now() };
-    writeRow(w.ctx.store, theirs);
+    writeRow(w.ctx.store, { token: 'another-process', at: Date.now() });
     const raw = rawRow(w.ctx.store);
     assert.equal(await within(handle.ended, SOON, 'ended'), 'replaced');
     assert.equal(rawRow(w.ctx.store), raw, 'the other process\'s row is left as it was');
@@ -530,46 +742,219 @@ test('scenario "The app quits": a codex queue in flight is aborted; its claims, 
   }
 });
 
-// ============================================================ the tool server beside it
+// ============================================================ the tool server: the launch order
 
-test('scenario "The background process stops by itself": a tool server stays standby while the process holds the lease, takes over after it stops, and starts a new process', TIMEOUT, async (t) => {
+test('scenario "The first tool server of a run": it claims the row, starts the process with the token before it may take the lease, and stays a standby that never pulls', TIMEOUT, async (t) => {
   const w = await world(t);
   let ts = null;
   try {
-    const bg = w.google.client('background');
-    const handle = await w.start({ pubsub: bg });
-    assert.equal(handle.running, true);
-    await waitFor(() => handle.mailroom.state === 'active', { timeoutMs: SOON, what: 'the process\'s mailroom to be active' });
-
+    const bg = backgroundStarter(w);
     const tsClient = w.google.client('tool-server');
-    const s = starter();
-    ts = await toolServer(w, { pubsub: tsClient, startMailroomProcess: s.start, mailroomProcessEveryMs: 30 });
+    ts = await toolServer(w, { pubsub: tsClient, startMailroomProcess: bg.start });
     assert.equal(ts.server.on, true);
     assert.ok(ts.server.mailroom, 'the tool server has its own mailroom runner');
-    // More than FAST.takeoverMs: the process renews, so the tool server stays a standby.
-    await sleep(FAST.takeoverMs * 2);
-    assert.equal(ts.server.mailroom.state, 'standby', 'standby while the process holds the lease');
-    assert.equal(pulls(tsClient, `inbox-${w.b.id}`), 0, 'the tool server does not pull meanwhile');
-    assert.equal(s.calls.length, 0, 'no new process while the row is current');
-    assert.deepEqual((await ts.client.request('tools/list')).result.tools.length > 0, true, 'the tools are served');
-
-    await within(handle.stop(), 10_000, 'the process to stop');
-    await waitFor(() => ts.server.mailroom.state === 'active', { timeoutMs: SOON, what: 'the tool server to take over' });
-    await waitFor(() => pulls(tsClient, `inbox-${w.b.id}`) > 0, { timeoutMs: SOON, what: 'the tool server to pull' });
-    await waitFor(() => s.calls.length >= 1, { timeoutMs: SOON, what: 'the tool server to start a new process' });
+    await waitFor(() => bg.calls.length >= 1, { timeoutMs: SOON, what: 'the process to be started' });
+    const [call] = bg.calls;
+    assert.match(call.token, HEX, 'started with a claimed token');
+    assert.equal(JSON.parse(call.row).token, call.token, 'the row held that token when the process was started');
+    const handle = await within(bg.runs[0].ready, SOON, 'the background run to start');
+    assert.equal(handle.running, true, 'the background run runs with that token');
+    await waitFor(() => handle.mailroom.state === 'active', { timeoutMs: SOON, what: 'the background run to hold the mailroom' });
+    // Longer than FAST.takeoverMs: the tool server stays a standby all along.
+    await sleep(FAST.takeoverMs * 3);
+    assert.equal(ts.server.mailroom.state, 'standby', 'the tool server stays a standby');
+    assert.equal(tsClient.calls.length, 0, 'the tool server never called Google');
+    assert.equal(bg.calls.length, 1, 'one process only');
+    assert.ok((await ts.client.request('tools/list')).result.tools.length > 0, 'the tools are served');
   } finally {
     await ts?.end();
     await w.stopAll();
   }
 });
 
-test('the tool server calls startMailroomProcess at its start when there is no row, then not again before mailroomProcessEveryMs', TIMEOUT, async (t) => {
+test('scenario "Two tool servers start at once": exactly one process is started, and neither tool server pulls', TIMEOUT, async (t) => {
   const w = await world(t);
-  const s = starter();
+  const servers = [];
+  try {
+    const bg = backgroundStarter(w);
+    const a = w.google.client('tool-server-a');
+    const b = w.google.client('tool-server-b');
+    servers.push(...await Promise.all([
+      toolServer(w, { pubsub: a, startMailroomProcess: bg.start, mailroomProcessEveryMs: 30 }),
+      toolServer(w, { pubsub: b, startMailroomProcess: bg.start, mailroomProcessEveryMs: 30 }),
+    ]));
+    await waitFor(() => bg.calls.length >= 1, { timeoutMs: SOON, what: 'a process to be started' });
+    const handle = await within(bg.runs[0].ready, SOON, 'the background run to start');
+    await waitFor(() => handle.mailroom.state === 'active', { timeoutMs: SOON, what: 'the background run to hold the mailroom' });
+    await sleep(FAST.takeoverMs * 2);
+    assert.equal(bg.calls.length, 1, 'exactly one process started');
+    assert.equal(a.calls.length + b.calls.length, 0, 'neither tool server called Google');
+    for (const ts of servers) assert.equal(ts.server.mailroom.state, 'standby');
+  } finally {
+    for (const ts of servers) await ts.end();
+    await w.stopAll();
+  }
+});
+
+test('a tool server that starts while the process runs stays a standby, and takes over when the process stops (scenario "Codex mailroom process stops")', TIMEOUT, async (t) => {
+  const w = await world(t);
+  let ts = null;
+  try {
+    const handle = await w.start({});
+    assert.equal(handle.running, true);
+    await waitFor(() => handle.mailroom.state === 'active', { timeoutMs: SOON, what: 'the process\'s mailroom to be active' });
+    const tsClient = w.google.client('tool-server');
+    ts = await toolServer(w, { pubsub: tsClient });
+    await sleep(FAST.takeoverMs * 2);
+    assert.equal(ts.server.mailroom.state, 'standby');
+    assert.equal(pulls(tsClient, `inbox-${w.b.id}`), 0, 'the tool server does not pull meanwhile');
+    await within(handle.stop(), 10_000, 'the process to stop');
+    await waitFor(() => ts.server.mailroom.state === 'active', { timeoutMs: SOON, what: 'the tool server to take over' });
+    await waitFor(() => pulls(tsClient, `inbox-${w.b.id}`) > 0, { timeoutMs: SOON, what: 'the tool server to pull' });
+  } finally {
+    await ts?.end();
+    await w.stopAll();
+  }
+});
+
+test('scenario "The background process stops by itself": the tool server starts a new process, and gives the lease to it once it runs', TIMEOUT, async (t) => {
+  const w = await world(t);
+  let ts = null;
+  try {
+    const bg = backgroundStarter(w);
+    ts = await toolServer(w, { startMailroomProcess: bg.start, mailroomProcessEveryMs: 30 });
+    await waitFor(() => bg.calls.length >= 1, { timeoutMs: SOON, what: 'the first process' });
+    const first = await within(bg.runs[0].ready, SOON, 'the first run');
+    await waitFor(() => first.mailroom.state === 'active', { timeoutMs: SOON, what: 'the first run to hold the mailroom' });
+    await within(first.stop(), 10_000, 'the first run to stop');
+    await waitFor(() => bg.calls.length >= 2, { timeoutMs: SOON, what: 'a new process' });
+    assert.notEqual(bg.calls[1].token, bg.calls[0].token, 'with a new token');
+    const second = await within(bg.runs[1].ready, SOON, 'the second run');
+    assert.equal(second.running, true);
+    await waitFor(() => second.mailroom.state === 'active', { timeoutMs: SOON, what: 'the new process to hold the mailroom' });
+    await waitFor(() => ts.server.mailroom.state === 'standby', { timeoutMs: SOON, what: 'the tool server to be a standby again' });
+  } finally {
+    await ts?.end();
+    await w.stopAll();
+  }
+});
+
+test('a tool server that holds the lease gives it up once a current row appears, and takes it back when the row is gone', TIMEOUT, async (t) => {
+  const w = await world(t);
+  let ts = null;
+  try {
+    ts = await toolServer(w, {}); // no startMailroomProcess: nothing is claimed
+    await waitFor(() => ts.server.mailroom.state === 'active', { timeoutMs: SOON, what: 'the tool server to hold the lease with no row' });
+    await sleep(100);
+    assert.equal(rawRow(w.ctx.store), null, 'with no startMailroomProcess nothing is claimed');
+
+    const token = claimMailroomProcess(w.ctx.store);
+    await waitFor(() => ts.server.mailroom.state === 'standby', { timeoutMs: 2000, what: 'the tool server to give the lease up' });
+    await waitFor(() => holderOf(w.ctx.store) === null, { timeoutMs: 2000, what: 'the lease to be released' });
+
+    const handle = await w.start({ token });
+    assert.equal(handle.running, true);
+    await waitFor(() => handle.mailroom.state === 'active', { timeoutMs: SOON, what: 'the process to take the lease' });
+    await sleep(FAST.takeoverMs);
+    assert.equal(ts.server.mailroom.state, 'standby', 'the tool server stays a standby');
+
+    await within(handle.stop(), 10_000, 'the process to stop');
+    await waitFor(() => ts.server.mailroom.state === 'active', { timeoutMs: SOON, what: 'the tool server to take the lease back' });
+  } finally {
+    await ts?.end();
+    await w.stopAll();
+  }
+});
+
+test('a tool server takes the lease when the row goes stale (a crashed process), not before', TIMEOUT, async (t) => {
+  const w = await world(t);
+  let ts = null;
+  try {
+    const rowAt = Date.now() - PROCESS_STALE_MS + 800;
+    writeRow(w.ctx.store, { token: 'crashed-process', at: rowAt });
+    const tsClient = w.google.client('tool-server');
+    ts = await toolServer(w, { pubsub: tsClient });
+    await sleep(300);
+    assert.equal(ts.server.mailroom.state, 'standby', 'a standby while the row is current');
+    assert.equal(pulls(tsClient), 0, 'no pull while the row is current');
+    await waitFor(() => ts.server.mailroom.state === 'active', { timeoutMs: SOON, what: 'the tool server to take the lease once the row is stale' });
+    assert.ok(Date.now() >= rowAt + PROCESS_STALE_MS, 'only after the row went stale');
+  } finally {
+    await ts?.end();
+  }
+});
+
+test('a startMailroomProcess that gives null or throws has the row released at once, and the tool server takes the lease', TIMEOUT, async (t) => {
+  for (const [what, fn] of [
+    ['gives null', () => null],
+    ['throws', () => { throw new Error('spawn EAGAIN'); }],
+  ]) {
+    await t.test(what, async (st) => {
+      const w = await world(st);
+      const s = starter(w, fn);
+      const ts = await toolServer(w, { startMailroomProcess: s.start });
+      try {
+        await waitFor(() => s.calls.length >= 1, { timeoutMs: SOON, what: 'the start' });
+        assert.match(s.calls[0].args[0], HEX, 'called with the claimed token');
+        assert.equal(JSON.parse(s.calls[0].row).token, s.calls[0].args[0], 'claimed before the start');
+        assert.equal(rawRow(w.ctx.store), null, 'the row released at once');
+        await waitFor(() => ts.server.mailroom.state === 'active', { timeoutMs: SOON, what: 'the tool server to take the lease' });
+        assert.ok((await ts.client.request('tools/list')).result.tools.length > 0, 'the server still answers');
+      } finally {
+        await ts.end();
+      }
+    });
+  }
+});
+
+test('when the child it started exits, the tool server releases the row if it still holds that token', TIMEOUT, async (t) => {
+  await t.test('its own token: released, and the tool server takes the lease', async (st) => {
+    const w = await world(st);
+    let child = null;
+    const s = starter(w, () => (child = fakeChild()));
+    const ts = await toolServer(w, { startMailroomProcess: s.start });
+    try {
+      await waitFor(() => child !== null, { timeoutMs: SOON, what: 'the start' });
+      const token = s.calls[0].args[0];
+      await sleep(FAST.takeoverMs);
+      assert.equal(readMailroomProcess(w.ctx.store)?.token, token, 'the row stays while the child runs');
+      assert.equal(ts.server.mailroom.state, 'standby', 'a standby while the row is current');
+      child.emit('exit', 1, null);
+      await waitFor(() => rawRow(w.ctx.store) === null, { timeoutMs: SOON, what: 'the row to be released' });
+      await waitFor(() => ts.server.mailroom.state === 'active', { timeoutMs: SOON, what: 'the tool server to take the lease' });
+    } finally {
+      await ts.end();
+    }
+  });
+  await t.test('a row that another token holds by then stays', async (st) => {
+    const w = await world(st);
+    let child = null;
+    const s = starter(w, () => (child = fakeChild()));
+    const ts = await toolServer(w, { startMailroomProcess: s.start });
+    try {
+      await waitFor(() => child !== null, { timeoutMs: SOON, what: 'the start' });
+      writeRow(w.ctx.store, { token: 'another-process', at: Date.now() });
+      const raw = rawRow(w.ctx.store);
+      child.emit('exit', 0, null);
+      await sleep(200);
+      assert.equal(rawRow(w.ctx.store), raw, 'the other row is not released');
+    } finally {
+      await ts.end();
+    }
+  });
+});
+
+// ============================================================ the tool server: when it starts the process
+
+test('the tool server calls startMailroomProcess(token) at its start when there is no row, then not again before mailroomProcessEveryMs', TIMEOUT, async (t) => {
+  const w = await world(t);
+  const s = starter(w);
   const ts = await toolServer(w, { startMailroomProcess: s.start });
   try {
     await waitFor(() => s.calls.length >= 1, { timeoutMs: SOON, what: 'the call at start' });
-    assert.deepEqual(s.calls[0].args, [], 'called with no arguments');
+    assert.equal(s.calls[0].args.length, 1, 'one argument');
+    assert.match(s.calls[0].args[0], HEX, 'the token');
+    assert.equal(readMailroomProcess(w.ctx.store)?.token, s.calls[0].args[0], 'the row holds that token');
     await sleep(300);
     assert.equal(s.calls.length, 1, 'once only: the default is once a minute');
   } finally {
@@ -577,25 +962,26 @@ test('the tool server calls startMailroomProcess at its start when there is no r
   }
 });
 
-test('the tool server calls it again every mailroomProcessEveryMs while no process runs, and a throw is swallowed', TIMEOUT, async (t) => {
+test('the tool server tries again every mailroomProcessEveryMs while no process runs, and a throw is swallowed', TIMEOUT, async (t) => {
   const w = await world(t);
-  const s = starter(() => {
+  const s = starter(w, () => {
     throw new Error('spawn failed');
   });
   const ts = await toolServer(w, { startMailroomProcess: s.start, mailroomProcessEveryMs: 30 });
   try {
     await waitFor(() => s.calls.length >= 3, { timeoutMs: SOON, what: 'three calls' });
+    assert.equal(new Set(s.calls.map((c) => c.args[0])).size, s.calls.length, 'a new token each time');
     assert.ok((await ts.client.request('tools/list')).result.tools.length > 0, 'the server still answers');
   } finally {
     await ts.end();
   }
 });
 
-test('the tool server does not call it while a current row is there (an older version\'s), and calls it once the row goes stale', TIMEOUT, async (t) => {
+test('the tool server does not start a process while a current row is there (an older build\'s), and starts one once the row goes stale', TIMEOUT, async (t) => {
   const w = await world(t);
   const rowAt = Date.now() - PROCESS_STALE_MS + 700;
-  writeRow(w.ctx.store, { pid: 777, token: 'older-process', version: '0.5.1', appServer: APP_PID, at: rowAt });
-  const s = starter();
+  writeRow(w.ctx.store, { pid: 777, token: 'older-process', version: '0.5.2', appServer: APP_PID, at: rowAt });
+  const s = starter(w);
   const ts = await toolServer(w, { startMailroomProcess: s.start, mailroomProcessEveryMs: 30 });
   try {
     assert.equal(s.calls.length, 0, 'not at start: the row is current');
@@ -603,12 +989,14 @@ test('the tool server does not call it while a current row is there (an older ve
     assert.equal(s.calls.length, 0, 'not while the row is current');
     await waitFor(() => s.calls.length >= 1, { timeoutMs: SOON, what: 'a call once the row went stale' });
     assert.ok(s.calls[0].at >= rowAt + PROCESS_STALE_MS - 5, `called only once stale: ${s.calls[0].at - rowAt} ms after the row's at`);
+    assert.deepEqual(rowKeys(w.ctx.store), ['at', 'token'], 'the new row holds only a token and a time');
+    assert.equal(readMailroomProcess(w.ctx.store).token, s.calls[0].args[0]);
   } finally {
     await ts.end();
   }
 });
 
-test('the tool server never calls it when off or not set up', TIMEOUT, async (t) => {
+test('the tool server never claims or starts when off or not set up', TIMEOUT, async (t) => {
   const w = await world(t);
   const bare = path.join(w.s.dir, 'bare');
   fs.mkdirSync(bare);
@@ -617,7 +1005,7 @@ test('the tool server never calls it when off or not set up', TIMEOUT, async (t)
     ['terminal codex parent', { parentExecutable: '/opt/homebrew/bin/codex' }],
     ['not set up', { home: bare }],
   ]) {
-    const s = starter();
+    const s = starter(w);
     const ts = await toolServer(w, { startMailroomProcess: s.start, mailroomProcessEveryMs: 20, ...options });
     try {
       if (name === 'not set up') {
@@ -628,12 +1016,14 @@ test('the tool server never calls it when off or not set up', TIMEOUT, async (t)
       }
       await sleep(250);
       assert.equal(s.calls.length, 0, `${name}: never called`);
+      assert.equal(rawRow(w.ctx.store), null, `${name}: nothing claimed`);
     } finally {
       await ts.end();
     }
   }
+  assert.deepEqual(listTree(bare), [], 'nothing created in the bare home');
   // The contrast: the same options with the set-up home, on.
-  const s = starter();
+  const s = starter(w);
   const ts = await toolServer(w, { startMailroomProcess: s.start, mailroomProcessEveryMs: 20 });
   try {
     await waitFor(() => s.calls.length >= 1, { timeoutMs: SOON, what: 'the call of a server that is on and set up' });
@@ -642,15 +1032,58 @@ test('the tool server never calls it when off or not set up', TIMEOUT, async (t)
   }
 });
 
-test('the tool server calls it no more after it has closed', TIMEOUT, async (t) => {
+test('the tool server starts no process after it has closed', TIMEOUT, async (t) => {
   const w = await world(t);
-  const s = starter();
+  const s = starter(w, () => null);
   const ts = await toolServer(w, { startMailroomProcess: s.start, mailroomProcessEveryMs: 20 });
   await waitFor(() => s.calls.length >= 2, { timeoutMs: SOON, what: 'two calls while open' });
   await ts.end();
   const n = s.calls.length;
   await sleep(300);
   assert.equal(s.calls.length, n, 'no call after close');
+});
+
+// A Pub/Sub client whose publishes wait until release() (each one counted when it starts).
+function heldPublishes(inner) {
+  const started = [];
+  let open;
+  const gate = new Promise((resolve) => { open = resolve; });
+  const client = Object.create(inner);
+  client.publish = async (...args) => {
+    started.push(args[0]);
+    await gate;
+    return inner.publish(...args);
+  };
+  return { client, started, release: () => open() };
+}
+
+test('the tool server starts no process after its input ended, while a card publish still holds its close open', TIMEOUT, async (t) => {
+  const w = await world(t);
+  const held = heldPublishes(w.google.client('tool-server'));
+  const s = starter(w, () => null); // no process runs, so the row is released each time
+  const { input, output } = mcpStreams();
+  const client = mcpClient(input, output);
+  const server = await startCodexToolServer({
+    home: w.b.home, env: {}, parentExecutable: APP_CODEX, input, output, pubsub: held.client, tokens: TOKENS, certs,
+    queue: queueRecorder(true).queue, wakeEveryMs: 20, log: () => {}, mailroom: FAST,
+    startMailroomProcess: s.start, mailroomProcessEveryMs: 50,
+  });
+  try {
+    await client.initialize();
+    await waitFor(() => server.mailroom.state === 'active', { timeoutMs: SOON, what: 'the tool server to hold the lease' });
+    await waitFor(() => held.started.length >= 1, { timeoutMs: SOON, what: 'a publish to be held open' });
+    await waitFor(() => s.calls.length >= 1, { timeoutMs: SOON, what: 'a call while open' });
+    client.end();
+    await sleep(20);
+    const n = s.calls.length;
+    await sleep(400); // eight intervals, with the publish still held
+    assert.equal(await settlesWithin(server.closed, 0), false, 'set-up: the close still waits for the publish');
+    assert.equal(s.calls.length, n, 'no call after the input ended');
+  } finally {
+    held.release();
+    client.end();
+    await within(server.closed, 10_000, 'the tool server to close');
+  }
 });
 
 // ============================================================ spawnMailroomProcess
@@ -670,29 +1103,32 @@ function fakeSpawn({ throws = false } = {}) {
   return { calls, spawn };
 }
 
-test('spawnMailroomProcess starts <execPath> <mailroom.js> --app-server <pid>, detached, no output, the env, from the plugin folder, and unrefs it', () => {
+test('spawnMailroomProcess starts <execPath> <mailroom.js> --app-server <pid>, detached, no output, the env with the token in it, from the plugin folder, and unrefs it', () => {
   const f = fakeSpawn();
   const env = { HOME: '/nowhere/kq-test', PATH: '/bin' };
-  const child = spawnMailroomProcess({ appServerPid: 4242, env, execPath: '/opt/test/node', spawn: f.spawn });
+  const child = spawnMailroomProcess({ appServerPid: 4242, token: 'ab12cd34', env, execPath: '/opt/test/node', spawn: f.spawn });
   assert.equal(f.calls.length, 1);
   const [{ command, args, options, child: made }] = f.calls;
   assert.equal(child, made, 'returns the child');
   assert.equal(command, '/opt/test/node');
-  assert.deepEqual(args, [path.join(scriptsDir, 'mailroom.js'), '--app-server', '4242']);
+  assert.deepEqual(args, [path.join(scriptsDir, 'mailroom.js'), '--app-server', '4242'], 'no token in argv');
+  assert.ok(!args.some((a) => String(a).includes('ab12cd34')), 'the token is not in argv');
   assert.ok(path.isAbsolute(args[0]), 'an absolute script path');
   assert.equal(options.detached, true);
   assert.equal(options.stdio, 'ignore');
-  assert.deepEqual(options.env, env);
+  assert.deepEqual(options.env, { ...env, [TOKEN_ENV]: 'ab12cd34' });
+  assert.deepEqual(env, { HOME: '/nowhere/kq-test', PATH: '/bin' }, 'the given env itself is not changed');
   assert.equal(path.resolve(options.cwd), path.resolve(pluginDir), 'cwd is the plugin folder');
   assert.equal(made.unrefs, 1, 'unref() called');
   assert.doesNotThrow(() => made.emit('error', new Error('spawn ENOENT')), 'a child error event is caught');
 });
 
-test('spawnMailroomProcess defaults: process.execPath and process.env', () => {
+test('spawnMailroomProcess defaults: process.execPath and process.env with the token', () => {
   const f = fakeSpawn();
-  spawnMailroomProcess({ appServerPid: 77, spawn: f.spawn });
+  spawnMailroomProcess({ appServerPid: 77, token: 'ef56', spawn: f.spawn });
   assert.equal(f.calls[0].command, process.execPath);
-  assert.deepEqual(f.calls[0].options.env, process.env);
+  assert.deepEqual(f.calls[0].options.env, { ...process.env, [TOKEN_ENV]: 'ef56' });
+  assert.equal(process.env[TOKEN_ENV], undefined, 'process.env itself is not changed');
   assert.deepEqual(f.calls[0].args.slice(1), ['--app-server', '77']);
 });
 
@@ -700,7 +1136,7 @@ test('spawnMailroomProcess gives null and does not throw when spawn throws', () 
   const f = fakeSpawn({ throws: true });
   let child;
   assert.doesNotThrow(() => {
-    child = spawnMailroomProcess({ appServerPid: 4242, env: {}, execPath: '/opt/test/node', spawn: f.spawn });
+    child = spawnMailroomProcess({ appServerPid: 4242, token: 'ab12', env: {}, execPath: '/opt/test/node', spawn: f.spawn });
   });
   assert.equal(child, null);
   assert.equal(f.calls.length, 1);
