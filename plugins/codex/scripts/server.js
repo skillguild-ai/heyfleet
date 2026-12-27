@@ -18,10 +18,14 @@
 // arrives, by queueing one message to it with the app's own codex, the
 // executable the gate checked (waker.js), and by loading the chat in the
 // background when that message does not start (opener.js). A successful inbox
-// call from a chat ends that chat's outstanding wake. No desktop notification.
+// call from a chat ends that chat's outstanding wake. The lines that the
+// mailroom process kept in the store for the app's log are written to this
+// process's standard error, once each, and deleted (untold.js). No desktop
+// notification.
 // Off: an MCP server with no tools, which opens nothing
 // and writes nothing.
 
+import fs from 'node:fs';
 import os from 'node:os';
 import { setTimeout as delay } from 'node:timers/promises';
 import { toolServerOn, parentExecutable as executableOf } from './gate.js';
@@ -35,6 +39,7 @@ import {
   releaseMailroomProcess,
   spawnMailroomProcess,
 } from './mailroom.js';
+import { tellUntold } from './untold.js';
 import { startToolServer, packageVersion, readSetupConfig, STORE_FILE } from '../core/tool-server.js';
 import { heyfleetDir } from '../core/identity.js';
 import { openStore } from '../core/store.js';
@@ -77,6 +82,11 @@ export async function startCodexToolServer({
   // so no test can start a process by leaving it out.
   startMailroomProcess = null,
   mailroomProcessEveryMs = 60_000,
+  // Writes a line that the mailroom process kept in the store to the app's
+  // log (untold.js): synchronous, so a write that fails throws and the row
+  // stays.
+  writeLine = (text) => fs.writeSync(2, text),
+  untoldEveryMs = 5000,
 } = {}) {
   if (!toolServerOn({ env, parentExecutable })) {
     const served = serveMcp({ input, output, server: { name: 'heyfleet', version: packageVersion() }, tools: [] });
@@ -87,6 +97,7 @@ export async function startCodexToolServer({
   let closing = false;
   let wakerStopping = null;
   let processTimer = null;
+  let untoldTimer = null;
   let lease = null;
 
   // Claims the row when no current one stands and starts the process with
@@ -149,6 +160,8 @@ export async function startCodexToolServer({
     closing = true;
     if (processTimer) clearInterval(processTimer);
     processTimer = null;
+    if (untoldTimer) clearInterval(untoldTimer);
+    untoldTimer = null;
     if (waker && !wakerStopping) wakerStopping = waker.stop();
     return wakerStopping;
   };
@@ -191,6 +204,21 @@ export async function startCodexToolServer({
   if (lease && !closing && startMailroomProcess) {
     processTimer = setInterval(() => ensure(lease.store), mailroomProcessEveryMs);
     processTimer.unref?.();
+  }
+  // The lines that the mailroom process could not write: at the start and
+  // every untoldEveryMs until the input ends, each once, then deleted.
+  if (lease && !closing) {
+    const tell = () => {
+      if (closing) return;
+      try {
+        tellUntold(lease.store, { write: writeLine });
+      } catch {
+        // tried again at the next look
+      }
+    };
+    tell();
+    untoldTimer = setInterval(tell, untoldEveryMs);
+    untoldTimer.unref?.();
   }
   const closed = server.closed.then(() => stopWaker());
   return { on: true, closed, mailroom: server.mailroom };

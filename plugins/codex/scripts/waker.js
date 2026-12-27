@@ -57,6 +57,7 @@
 import { execFile } from 'node:child_process';
 import { promisify } from 'node:util';
 import { attemptCount, hintText, listUnread, recordAttempt } from '../core/notices.js';
+import { untoldLine } from './untold.js';
 import { LEASE_LOST, leaseLostError } from '../core/lease.js';
 import { chatIdentity, currentFallback } from '../core/chats.js';
 import { isChatId, runKillable } from './opener.js';
@@ -204,8 +205,10 @@ function roundOf(lease) {
 
 export async function wakeDue(store, { lease, queue, now, clock = Date.now, holdMs = HOLD_MS, log = defaultLog, fallback, signal, opens = false } = {}) {
   const { held, commit } = roundOf(lease);
-  const lostInFlight = (bot, chat) =>
-    log(`heyfleet: lease lost while the wake for ${bot} was being queued to chat ${chat}; it may have been queued; nothing changed, this round stops`);
+  // Each line of a wake that did not work comes with what it is about, so
+  // that the background process can keep it for a tool server (untold.js).
+  const told = (kind, bot, chat, messages) => log(untoldLine(kind, { bot, chat }), { kind, chat, messages });
+  const lostInFlight = (bot, chat, fresh) => told('lost-in-flight', bot, chat, fresh);
   const listed = commit((db) => heldChats(db));
   if (!listed) return [];
   const tried = [];
@@ -217,7 +220,7 @@ export async function wakeDue(store, { lease, queue, now, clock = Date.now, hold
     if (!picked) continue;
     const { bot, n, fresh, hold } = picked;
     if (!held()) {
-      log(`heyfleet: lease lost before the wake for ${bot} was queued to chat ${chat}; nothing queued, nothing changed, this round stops; its notices stay unread for inbox`);
+      told('lost-before', bot, chat, fresh);
       return tried;
     }
     let outcome;
@@ -227,13 +230,13 @@ export async function wakeDue(store, { lease, queue, now, clock = Date.now, hold
       outcome = false;
     }
     if (!held()) {
-      lostInFlight(bot, chat);
+      lostInFlight(bot, chat, fresh);
       return tried;
     }
     if (outcome === true) {
       tried.push({ bot, chat, ok: true });
     } else if (outcome === UNKNOWN) {
-      log(`heyfleet: wake for ${bot} in chat ${chat} may not have been queued; its notices stay unread for inbox`);
+      told('unknown', bot, chat, fresh);
       tried.push({ bot, chat, ok: false, unknown: true });
     } else {
       const released = commit((db) => {
@@ -241,10 +244,10 @@ export async function wakeDue(store, { lease, queue, now, clock = Date.now, hold
         clearWake(db, chat, hold);
       });
       if (!released) {
-        lostInFlight(bot, chat);
+        lostInFlight(bot, chat, fresh);
         return tried;
       }
-      log(`heyfleet: wake for ${bot} not queued to chat ${chat}; the hint shows at its next prompt`);
+      told('not-queued', bot, chat, fresh);
       tried.push({ bot, chat, ok: false });
     }
   }
@@ -291,7 +294,13 @@ export async function openWaiting(store, { lease, opener, now, clock = Date.now,
   })?.value;
   if (!chat) return null;
   if (await opener.open(chat, { front, signal })) return chat;
-  log(`heyfleet: chat ${chat} could not be opened; its queued wake starts once the chat is open`);
+  let unread = [];
+  try {
+    unread = listUnread(store, { chat, fallback: currentFallback(fallback), now: now ?? clock() }).map((notice) => notice.messageId);
+  } catch {
+    // the line still comes; with no notices the background process keeps nothing
+  }
+  log(untoldLine('not-opened', { chat }), { kind: 'not-opened', chat, messages: unread });
   return null;
 }
 

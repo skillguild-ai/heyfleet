@@ -31,6 +31,8 @@
 //   `codex queue` in flight is killed, an uncertain outcome), then the
 //   mailroom, which releases the lease; then the row is deleted, if it is
 //   still its own, and the store is closed.
+// - The lines it owes the app's log for a wake or an opening that did not
+//   work wait in the store (untold.js) until a tool server writes them.
 // It listens on no network port, and writes nothing to stdout.
 
 import os from 'node:os';
@@ -50,6 +52,7 @@ import { openStore, inTransaction } from '../core/store.js';
 import { startMailroom } from '../core/mailroom.js';
 import { topicsReader } from '../core/pubsub.js';
 import { startProblem } from '../core/problems.js';
+import { recordUntold } from './untold.js';
 
 const HARNESS = 'codex';
 export const PROCESS_KEY = 'codex-mailroom-process';
@@ -239,6 +242,19 @@ export async function startCodexMailroom({
     onError: mailroomOptions.onError ?? problemLines(lines),
     topics: topicsReader(dir, config),
   });
+  // A line about a wake or an opening waits in the store until a tool server
+  // writes it to the app's log (untold.js): this process's own output goes
+  // nowhere.
+  const wakeLog = (line, detail) => {
+    if (detail) {
+      try {
+        recordUntold(store, { ...detail, now: clock() });
+      } catch {
+        // busy or closed: the line is lost, as it was before
+      }
+    }
+    log(line);
+  };
   const waker = startWaker({
     store,
     lease: mailroom.lease,
@@ -246,7 +262,7 @@ export async function startCodexMailroom({
     opener,
     everyMs: wakeEveryMs,
     holdMs,
-    log,
+    log: wakeLog,
     onError: mailroomOptions.onError ?? problemLines({ ...lines, what: 'waking chats failed' }),
     fallback,
   });
