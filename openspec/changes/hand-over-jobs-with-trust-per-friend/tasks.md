@@ -109,10 +109,12 @@ No product code, except the switches of step 7.4 and of the presses of steps 8.3
 - [ ] 11.3 The panel opened and changed in each app: Claude Code's button, Codex and Copilot by asking the agent and moved to the side, Orca's sidebar, Antigravity's side pane; its mailboxes listed; the press on a held row with its candidate means, and whether it opens the right chat; for an app with no candidate, whether it has a means to open a chat, and which
   - Copilot: no panel for now (decision 75); its agent shows and changes the settings with its tools
 - [ ] 11.4 An old choice pressed after a restart of Copilot, and of each other app where it can be
+  - Copilot: history; it has no choice page for now (decision 75), so this is checked in the other apps only, until the pages come back
 - [ ] 11.5 Whether a press brings up a second question of the app (seen in Orca with Codex)
 - [ ] 11.6 A job of a friend that is `ask` whose text copies the lines of a friend that is `at-once`: the chat has to ask
 - [ ] 11.7 One job from one app to another on one computer, and one across two computers: at once, waiting with a press, refused by a press, ended as failed; then `log` on both sides
 - [ ] 11.8 Write each result with its date into design.md; switch the choice on where it was drawn and pressed; where an app drew no choice, leave it on words; switch on the press on a mailbox row where it opened the right chat; where an app drew no panel, or no means to open a chat was found there, ask the maintainer before anything else is built
+  - Copilot: its choice and its press were switched on after good presses, then off again with both pages on 2026-12-26 (decision 75); they stay off until the cause is found and a live check sees a brought-back chat keep its tools with the pages on
 
 ## 15. The press for an app whose means step 11 found
 
