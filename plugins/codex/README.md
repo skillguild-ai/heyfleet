@@ -86,15 +86,20 @@ Layout as the Codex app accepts it:
 - Tool server (`scripts/server.js`): the four tools of core (`whoami`, `send`, `inbox`, `friends`), and a
   standby for the mailroom of the `codex` identity, under the lease. The app ends a chat's tool server when it
   unloads the chat, which it does 3 hours after the chat went off screen (seen 2026-12-27). So each tool server
-  starts the mailroom process when none runs, at its start and once a minute. No desktop notifications.
+  starts the mailroom process when none runs: at its start, before it may take the lease itself, and once a minute.
+  It holds the lease only while no process runs. No desktop notifications.
 - Mailroom process (`scripts/mailroom.js`): one Heyfleet process in the background, started as
   `node scripts/mailroom.js --app-server <pid>` by a tool server, with the tool server's Node and environment. It
   runs the mailroom and the waker under the lease for as long as the app's `codex app-server` (the tool server's
-  parent) runs, also with no chat loaded. It checks the same gate as the tool server first. One process per identity:
-  it claims the row `codex-mailroom-process` in the store, renews it every 15 s, and a second process ends at once.
-  It ends when that `codex app-server` is gone (a look every 2 s, and every 30 s its executable and start time), or
-  on `SIGTERM`, `SIGINT` or `SIGHUP`, and releases the lease. When it stops by itself, a tool server that still runs takes
-  the mailroom over within a minute and starts a new process within two minutes. It listens on no network port, and its output goes nowhere.
+  parent) runs, also with no chat loaded. The tool server first claims the row `codex-mailroom-process` in the
+  store, which holds a random token and a time and nothing else, and hands the token over in the environment. The
+  process runs only with that token, and only when `<pid>` is the app's bundled `codex app-server` (its executable,
+  the word `app-server` in its arguments, its start time); it checks this, and that no Orca variable is set, before
+  it opens anything. Run by hand it does nothing. It renews the row every 15 s and deletes it when it ends; after a
+  crash the token and the time stay until the next claim. It ends when that `codex app-server` is gone (a look every
+  2 s, and every 30 s its executable, arguments and start time), or on `SIGTERM`, `SIGINT` or `SIGHUP`, and releases
+  the lease. When it stops by itself, a tool server that still runs takes the mailroom over within a minute, starts a
+  new process within two minutes, and gives it the lease. It listens on no network port, and its output goes nowhere.
   After a plugin update, an older process runs on until the app is started again.
 - Wake (`scripts/waker.js`, in the process that holds the lease, the mailroom process or a tool server): when a notice is stored and routing
   gives it to an app chat (the chat the notice names, else the name's `home` chat, else the fallback's `home` chat), it runs the app's own `codex` (the

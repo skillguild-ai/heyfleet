@@ -27,6 +27,11 @@
 // other loops are not counted: they often wait for the same gcloud run.
 // onWorks is told each time Google has answered an inbox pull, and each time
 // another process holds the lease, so that there is nothing to do here.
+// standby, when given, keeps the runner a standby while it returns true: it
+// takes no lease then (onWorks is told, as when another process holds it),
+// and a runner that holds the lease gives it up within about acquireEveryMs
+// (the Codex tool servers, while the plugin's mailroom process runs;
+// 2026-12-27).
 
 import { setTimeout as delay } from 'node:timers/promises';
 import { performance } from 'node:perf_hooks';
@@ -83,6 +88,7 @@ export function startMailroom({
   onWorks,
   onState,
   fallback,
+  standby,
 } = {}) {
   const resolveTopics =
     typeof topics === 'function'
@@ -101,6 +107,15 @@ export function startMailroom({
 
   const onError = (error) => {
     if (!isTokenError(error)) tellError?.(error);
+  };
+
+  // A standby that cannot say counts as no standby: the lease still keeps one mailroom.
+  const inStandby = () => {
+    try {
+      return standby?.() === true;
+    } catch {
+      return false;
+    }
   };
 
   const stopAll = new AbortController();
@@ -278,6 +293,16 @@ export function startMailroom({
     const onStop = () => session.abort();
     stopAll.signal.addEventListener('abort', onStop, { once: true });
     let configBroken = false;
+    let yielded = false;
+    const yieldTimer = standby
+      ? setInterval(() => {
+          if (inStandby()) {
+            yielded = true;
+            session?.abort();
+          }
+        }, acquireEveryMs)
+      : null;
+    yieldTimer?.unref?.();
     const checkConfig = () => {
       try {
         return resolveTopics();
@@ -323,7 +348,8 @@ export function startMailroom({
       refreshDone.finally(() => pendingRefreshes.delete(refreshDone));
       stopAll.signal.removeEventListener('abort', onStop);
       session = null;
-      if (configBroken) lease.release();
+      if (yieldTimer) clearInterval(yieldTimer);
+      if (configBroken || yielded) lease.release();
     }
   }
 
@@ -337,7 +363,9 @@ export function startMailroom({
         quietly(onError, error);
       }
       let got = false;
-      if (configOk) {
+      if (configOk && inStandby()) {
+        quietly(onWorks);
+      } else if (configOk) {
         try {
           got = lease.tryAcquire();
           if (!got) quietly(onWorks);

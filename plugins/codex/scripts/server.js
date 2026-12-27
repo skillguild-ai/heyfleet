@@ -7,9 +7,12 @@
 // the lease. The app ends this process when it unloads its chat, 3 hours after
 // the chat went off screen (seen 2026-12-27). So, once set up, it starts the
 // plugin's mailroom process (mailroom.js), which lives as long as the app's
-// `codex app-server`, when none runs: at its start and every 60 s. That process
-// then usually holds the lease, and this one stays a standby, which takes over
-// when the process stops by itself.
+// `codex app-server`, when none runs: it claims the process's row, at its
+// start before its own mailroom runner may take the lease, and every 60 s,
+// and hands the row's token to the process. While a current row stands, this
+// process's runner stays a standby and gives the lease up (core/mailroom.js
+// standby); it takes over when the row is gone or stale, as when the process
+// stopped by itself.
 // While this process's mailroom holds the lease, the waker wakes the chat the
 // routing picks (a chat that holds an identity) when a notice for it
 // arrives, by queueing one message to it with the app's own codex, the
@@ -25,8 +28,17 @@ import { toolServerOn, parentExecutable as executableOf } from './gate.js';
 import { startWaker, codexQueue, inboxRead } from './waker.js';
 import { chatOpener } from './opener.js';
 import { fallbackOf } from './config.js';
-import { mailroomProcessRunning, spawnMailroomProcess } from './mailroom.js';
-import { startToolServer, packageVersion } from '../core/tool-server.js';
+import path from 'node:path';
+import {
+  mailroomProcessRunning,
+  claimMailroomProcess,
+  releaseMailroomProcess,
+  spawnMailroomProcess,
+} from './mailroom.js';
+import { startToolServer, packageVersion, readSetupConfig, STORE_FILE } from '../core/tool-server.js';
+import { heyfleetDir } from '../core/identity.js';
+import { openStore } from '../core/store.js';
+import { requireTopics } from '../core/pubsub.js';
 import { serveMcp } from '../core/mcp.js';
 import { startProblem } from '../core/problems.js';
 
@@ -60,8 +72,9 @@ export async function startCodexToolServer({
   onCall,
   // Overrides the switch of the choice (core/views.js), for tests and test builds.
   choice,
-  // Starts the mailroom process (mailroom.js spawnMailroomProcess). Only main()
-  // gives the real one, so no test can start a process by leaving it out.
+  // Starts the mailroom process for a claimed token and gives the child, or
+  // null (mailroom.js spawnMailroomProcess). Only main() gives the real one,
+  // so no test can start a process by leaving it out.
   startMailroomProcess = null,
   mailroomProcessEveryMs = 60_000,
 } = {}) {
@@ -74,6 +87,64 @@ export async function startCodexToolServer({
   let closing = false;
   let wakerStopping = null;
   let processTimer = null;
+  let lease = null;
+
+  // Claims the row when no current one stands and starts the process with
+  // its token. A start that fails, and a child that ends while this server
+  // runs, give the row back at once, so that this server's runner does not
+  // wait for a process that is not there.
+  const ensure = (store) => {
+    if (closing || !startMailroomProcess) return;
+    let token = null;
+    try {
+      token = claimMailroomProcess(store);
+    } catch {
+      return; // busy: tried again at the next look
+    }
+    if (!token) return;
+    let child = null;
+    try {
+      child = startMailroomProcess(token);
+    } catch {
+      child = null;
+    }
+    if (!child) {
+      try {
+        releaseMailroomProcess(store, token);
+      } catch {
+        // the row then runs out after 45 s
+      }
+      return;
+    }
+    child.once?.('exit', () => {
+      if (closing || !lease) return;
+      try {
+        releaseMailroomProcess(lease.store, token);
+      } catch {
+        // the row then runs out after 45 s
+      }
+    });
+  };
+  // At the start, before core's runner can take the lease.
+  if (startMailroomProcess) {
+    try {
+      const dir = heyfleetDir(HARNESS, { home });
+      // Only a setup that core's tool server takes too: the topics are checked
+      // before anything is opened (a pair that collides opens no store).
+      const setup = readSetupConfig(dir);
+      if (setup) requireTopics(setup.config);
+      if (setup) {
+        const store = openStore(path.join(dir, STORE_FILE));
+        try {
+          ensure(store);
+        } finally {
+          store.close();
+        }
+      }
+    } catch {
+      // not set up or unreadable: core's tool server says so
+    }
+  }
   const stopWaker = () => {
     closing = true;
     if (processTimer) clearInterval(processTimer);
@@ -92,7 +163,10 @@ export async function startCodexToolServer({
     makePubSub,
     tokens,
     certs,
-    mailroom: mailroomOptions,
+    // A standby while the mailroom process's row stands (spec harness-plugins
+    // "Codex plugin in the Codex app": a tool server holds the lease only
+    // while no such process runs).
+    mailroom: { standby: (store) => mailroomProcessRunning(store), ...mailroomOptions },
     submitTimeoutMs,
     // A chat that read its inbox may be woken again at once. The hold ends
     // inside the read's own transaction: a wake recorded after the read stays.
@@ -110,22 +184,12 @@ export async function startCodexToolServer({
   // round records and queues only while this process holds the lease, checked
   // inside the write transaction and again right before queueing.
   // Not set up: no mailroom, no waker.
-  const lease = server.mailroom?.lease ?? null;
+  lease = server.mailroom?.lease ?? null;
   if (lease && !closing) {
     waker = startWaker({ store: lease.store, lease, queue, opener, everyMs: wakeEveryMs, holdMs, log, onError: server.onWakeError, fallback: () => fallbackOf(home) });
   }
   if (lease && !closing && startMailroomProcess) {
-    // Started when its row is missing or old; a second one ends at once.
-    const ensure = () => {
-      if (closing) return;
-      try {
-        if (!mailroomProcessRunning(lease.store)) startMailroomProcess();
-      } catch {
-        // a failed start is tried again at the next look
-      }
-    };
-    ensure();
-    processTimer = setInterval(ensure, mailroomProcessEveryMs);
+    processTimer = setInterval(() => ensure(lease.store), mailroomProcessEveryMs);
     processTimer.unref?.();
   }
   const closed = server.closed.then(() => stopWaker());
@@ -157,7 +221,7 @@ export async function main(deps = {}) {
     parentExecutable: parent,
     opener: chatOpener(),
     // The app's codex app-server is this process's parent (the gate checked it).
-    startMailroomProcess: () => spawnMailroomProcess({ appServerPid: process.ppid, env }),
+    startMailroomProcess: (token) => spawnMailroomProcess({ appServerPid: process.ppid, token, env }),
     input,
     output,
     makePubSub,

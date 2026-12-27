@@ -10,19 +10,24 @@
 //
 // A tool server that is on starts it (server.js) when none runs, with its own
 // Node and environment; <pid> is the tool server's parent.
-// - It checks the gate again before it opens anything (gate.js toolServerOn,
-//   with the executable of <pid>), and ends when the app is not set up.
-// - One process per identity: the state row PROCESS_KEY, claimed in one
-//   transaction when it is missing or its heartbeat is PROCESS_STALE_MS old,
-//   renewed every PROCESS_RENEW_MS while it is still this process's own. A
-//   process that cannot claim it ends at once; one that finds it taken by
-//   another at a renewal stops.
+// - One process per identity, asked for by a tool server: the tool server
+//   claims the state row PROCESS_KEY ({ token, at } and nothing else) in one
+//   transaction when it is missing or PROCESS_STALE_MS old, and hands the
+//   token over in the environment (TOKEN_ENV). Without that token in a current
+//   row, the process does nothing: run by hand it starts no mailroom.
+// - Before it opens anything of Heyfleet, it checks the gate (no Orca
+//   variable) and that <pid> is the app's own bundled `codex app-server`: the
+//   bundled codex (waker.js isBundledCodex), with the word app-server in its
+//   arguments, and a start time that ps can say. Not set up: it ends.
+// - It renews the row every PROCESS_RENEW_MS while it still holds its token;
+//   one that finds another token stops.
 // - The mailroom and the waker are those of the tool server: core's
 //   startMailroom under the lease, and startWaker of waker.js with the app's
 //   own codex. The tool servers stay standbys under the same lease.
 // - It ends when <pid> is gone (a look every 2 s with signal 0, and every 30 s
-//   the executable and start time from ps, so a reused pid does not keep it
-//   running), and on SIGTERM, SIGINT or SIGHUP: the waker stops first (a
+//   the executable, the arguments and the start time from ps, which must be
+//   those of the start, so a reused pid does not keep it running; three looks
+//   in a row that ps cannot answer end it too), and on SIGTERM, SIGINT or SIGHUP: the waker stops first (a
 //   `codex queue` in flight is killed, an uncertain outcome), then the
 //   mailroom, which releases the lease; then the row is deleted, if it is
 //   still its own, and the store is closed.
@@ -34,12 +39,13 @@ import { spawn as spawnChild, spawnSync } from 'node:child_process';
 import { randomBytes } from 'node:crypto';
 import { fileURLToPath } from 'node:url';
 import { setTimeout as delay } from 'node:timers/promises';
-import { toolServerOn, parentExecutable as executableOf } from './gate.js';
-import { startWaker, codexQueue } from './waker.js';
+import { performance } from 'node:perf_hooks';
+import { underOrca, parentExecutable as executableOf } from './gate.js';
+import { startWaker, codexQueue, isBundledCodex } from './waker.js';
 import { chatOpener } from './opener.js';
 import { fallbackOf } from './config.js';
 import { heyfleetDir, identityReader } from '../core/identity.js';
-import { STORE_FILE, problemLines, readSetup, packageVersion } from '../core/tool-server.js';
+import { STORE_FILE, problemLines, readSetup } from '../core/tool-server.js';
 import { openStore, inTransaction } from '../core/store.js';
 import { startMailroom } from '../core/mailroom.js';
 import { topicsReader } from '../core/pubsub.js';
@@ -49,7 +55,9 @@ const HARNESS = 'codex';
 export const PROCESS_KEY = 'codex-mailroom-process';
 export const PROCESS_RENEW_MS = 15_000;
 export const PROCESS_STALE_MS = 45_000;
+export const TOKEN_ENV = 'HEYFLEET_CODEX_MAILROOM_TOKEN';
 const WATCH_EVERY_MS = 2000;
+const LOOKS_MISSED = 3; // looks in a row that ps cannot answer, before it ends
 const LOOK_CLOSER_MS = 30_000;
 const STOP_WAIT_MS = 5000;
 const SCRIPT = fileURLToPath(import.meta.url);
@@ -62,7 +70,7 @@ export function readMailroomProcess(store) {
   if (!raw) return null;
   try {
     const row = JSON.parse(raw);
-    return row && typeof row.token === 'string' && Number.isFinite(row.at) ? row : null;
+    return row && typeof row.token === 'string' && Number.isFinite(row.at) ? { token: row.token, at: row.at } : null;
   } catch {
     return null;
   }
@@ -76,6 +84,29 @@ export function mailroomProcessRunning(store, { now = Date.now(), staleMs = PROC
   return current(readMailroomProcess(store), now, staleMs);
 }
 
+const writeRow = (store, token, at) => store.setState(PROCESS_KEY, JSON.stringify({ token, at }));
+const deleteRow = (store) => store.db.prepare('DELETE FROM state WHERE key = ?').run(PROCESS_KEY);
+
+// The tool server's claim: a new token when no current row exists, else null.
+export function claimMailroomProcess(store, { now = Date.now(), staleMs = PROCESS_STALE_MS } = {}) {
+  return inTransaction(store, () => {
+    if (current(readMailroomProcess(store), now, staleMs)) return null;
+    const token = randomBytes(16).toString('hex');
+    writeRow(store, token, now);
+    return token;
+  });
+}
+
+// Deletes the row when it still holds token.
+export function releaseMailroomProcess(store, token) {
+  if (typeof token !== 'string' || token === '') return false;
+  return inTransaction(store, () => {
+    if (readMailroomProcess(store)?.token !== token) return false;
+    deleteRow(store);
+    return true;
+  });
+}
+
 function quietly(fn) {
   try {
     return fn();
@@ -84,44 +115,62 @@ function quietly(fn) {
   }
 }
 
-// The start time of process pid as ps gives it, or null.
-function startedAt(pid) {
+// One field of process pid as ps gives it, or null.
+function psField(pid, field) {
   return quietly(() => {
-    const result = spawnSync('/bin/ps', ['-o', 'lstart=', '-p', String(pid)], { encoding: 'utf8', timeout: 5000 });
+    const result = spawnSync('/bin/ps', ['-o', `${field}=`, '-p', String(pid)], { encoding: 'utf8', timeout: 5000 });
     const text = result.status === 0 && !result.error ? result.stdout.trim() : '';
     return text === '' ? null : text;
   }) ?? null;
 }
 
-// Whether process pid still runs, and is still the one seen at the start.
-export function appServerWatch(pid, { executable, clock = Date.now, lookCloserMs = LOOK_CLOSER_MS } = {}) {
-  const started = startedAt(pid);
-  let lookedAt = clock();
-  return () => {
-    try {
-      process.kill(pid, 0);
-    } catch {
-      return false; // ESRCH: gone; EPERM: another user's process now has the pid
-    }
-    if (Math.abs(clock() - lookedAt) < lookCloserMs) return true;
-    lookedAt = clock();
-    if (executableOf(pid) !== executable) return false;
-    return started === null || startedAt(pid) === started;
-  };
+// What the process looks at of its app-server: its executable, its arguments
+// (split on white space) and its start time; null when one cannot be read.
+export function lookUpProcess(pid) {
+  if (!isPid(pid)) return null;
+  const executable = executableOf(pid);
+  const args = psField(pid, 'args');
+  const startedAt = psField(pid, 'lstart');
+  if (!executable || !args || !startedAt) return null;
+  return { executable, args: args.split(/\s+/), startedAt };
 }
+
+// The app's own bundled codex, run as its app-server.
+export function isAppServer(look) {
+  return (
+    look !== null &&
+    typeof look === 'object' &&
+    isBundledCodex(look.executable) &&
+    Array.isArray(look.args) &&
+    look.args.includes('app-server') &&
+    typeof look.startedAt === 'string' &&
+    look.startedAt !== ''
+  );
+}
+
+const sameProcess = (a, b) => isAppServer(b) && a.executable === b.executable && a.startedAt === b.startedAt;
+
+const signalZero = (pid) => {
+  try {
+    process.kill(pid, 0);
+    return true;
+  } catch {
+    return false; // ESRCH: gone; EPERM: another user's process now has the pid
+  }
+};
 
 export async function startCodexMailroom({
   home = os.homedir(),
   env = process.env,
   appServerPid,
-  parentExecutable,
-  alive,
+  token,
+  lookUp = lookUpProcess,
+  alive = signalZero,
   watchEveryMs = WATCH_EVERY_MS,
+  lookCloserMs = LOOK_CLOSER_MS,
   renewMs = PROCESS_RENEW_MS,
   staleMs = PROCESS_STALE_MS,
   clock = Date.now,
-  pid = process.pid,
-  version = packageVersion(),
   pubsub,
   makePubSub,
   tokens,
@@ -134,30 +183,36 @@ export async function startCodexMailroom({
   mailroom: mailroomOptions = {},
 } = {}) {
   const idle = (reason) => ({ on: reason !== 'off', running: false, reason, mailroom: null, ended: Promise.resolve(reason), stop: async () => {} });
-  if (!isPid(appServerPid) || !toolServerOn({ env, parentExecutable })) return idle('off');
+  if (underOrca(env) || !isPid(appServerPid) || typeof token !== 'string' || token === '') return idle('off');
+  const seen = quietly(() => lookUp(appServerPid)) ?? null;
+  if (!isAppServer(seen)) return idle('off');
+  const parentExecutable = seen.executable;
   const dir = heyfleetDir(HARNESS, { home });
   const ready = readSetup(dir);
   if (!ready) return idle('not-set-up');
 
   const store = openStore(path.join(dir, STORE_FILE));
-  const token = randomBytes(8).toString('hex');
   const own = (row) => row?.token === token;
-  const write = (at) => store.setState(PROCESS_KEY, JSON.stringify({ pid, token, version, appServer: appServerPid, at }));
+  const write = (at) => writeRow(store, token, at);
   let claimed;
   try {
+    // Only the row that a tool server claimed for this token: run by hand, or
+    // after another took the row, it starts nothing and writes nothing.
     claimed = inTransaction(store, () => {
       const now = clock();
-      if (current(readMailroomProcess(store), now, staleMs)) return false;
+      const row = readMailroomProcess(store);
+      if (!current(row, now, staleMs)) return 'not-asked';
+      if (!own(row)) return 'already-running';
       write(now);
-      return true;
+      return 'claimed';
     });
   } catch (error) {
     store.close();
     throw error;
   }
-  if (!claimed) {
+  if (claimed !== 'claimed') {
     store.close();
-    return idle('already-running');
+    return idle(claimed);
   }
 
   const { config, robot, inboxSubscription, directorySubscription } = ready;
@@ -196,7 +251,23 @@ export async function startCodexMailroom({
     fallback,
   });
 
-  const isAlive = alive ?? appServerWatch(appServerPid, { executable: parentExecutable });
+  // Real elapsed time, as core's intervals: `clock` is for the row's times.
+  let lookedAt = performance.now();
+  let missed = 0;
+  // Every watchEveryMs whether it runs; every lookCloserMs also that it is
+  // still the one seen at the start (a failed look is tried at the next watch).
+  const stillThere = () => {
+    if (!alive(appServerPid)) return false;
+    if (missed === 0 && performance.now() - lookedAt < lookCloserMs) return true;
+    const look = quietly(() => lookUp(appServerPid)) ?? null;
+    if (look === null) {
+      missed += 1;
+      return missed < LOOKS_MISSED;
+    }
+    missed = 0;
+    lookedAt = performance.now();
+    return sameProcess(seen, look);
+  };
   let reason = null;
   let finished;
   const ended = new Promise((resolve) => {
@@ -215,7 +286,7 @@ export async function startCodexMailroom({
       if (why !== 'replaced') {
         quietly(() =>
           inTransaction(store, () => {
-            if (own(readMailroomProcess(store))) store.db.prepare('DELETE FROM state WHERE key = ?').run(PROCESS_KEY);
+            if (own(readMailroomProcess(store))) deleteRow(store);
           }),
         );
       }
@@ -230,7 +301,7 @@ export async function startCodexMailroom({
     timers.push(timer);
   };
   every(watchEveryMs, () => {
-    if (reason === null && !quietly(() => isAlive(appServerPid))) stop('app-server-gone');
+    if (reason === null && !quietly(stillThere)) stop('app-server-gone');
   });
   every(renewMs, () => {
     if (reason !== null) return;
@@ -251,12 +322,13 @@ export async function startCodexMailroom({
 }
 
 // Starts the background process for the app-server appServerPid and lets it go.
-export function spawnMailroomProcess({ appServerPid, env = process.env, execPath = process.execPath, spawn = spawnChild } = {}) {
+// The token goes in the environment, which other users' ps does not show.
+export function spawnMailroomProcess({ appServerPid, token, env = process.env, execPath = process.execPath, spawn = spawnChild } = {}) {
   try {
     const child = spawn(execPath, [SCRIPT, '--app-server', String(appServerPid)], {
       detached: true,
       stdio: 'ignore',
-      env,
+      env: { ...env, [TOKEN_ENV]: token },
       cwd: PLUGIN_DIR,
     });
     child?.on?.('error', () => {});
@@ -295,10 +367,12 @@ export async function main(argv = process.argv.slice(2), deps = {}) {
 
 async function run(argv, deps, started) {
   const env = deps.env ?? process.env;
+  // Taken out at once, so that no child (codex queue) gets it.
+  const token = env[TOKEN_ENV];
+  delete env[TOKEN_ENV];
   const raw = argValue(argv, '--app-server');
   const appServerPid = /^[1-9]\d*$/.test(raw ?? '') ? Number(raw) : null;
-  const parent = isPid(appServerPid) ? (deps.parentExecutable ?? executableOf(appServerPid)) : null;
-  const on = isPid(appServerPid) && toolServerOn({ env, parentExecutable: parent });
+  const on = !underOrca(env) && typeof token === 'string' && token !== '' && isPid(appServerPid);
   let makePubSub = null;
   let tokens = null;
   let certs = null;
@@ -314,7 +388,7 @@ async function run(argv, deps, started) {
     home: deps.home ?? os.homedir(),
     env,
     appServerPid: appServerPid ?? undefined,
-    parentExecutable: parent,
+    token,
     opener: on ? chatOpener() : null,
     makePubSub,
     tokens,
