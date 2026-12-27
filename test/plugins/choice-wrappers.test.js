@@ -3,13 +3,9 @@
 // review of 2026-12-25; defaults switched on after the first round of live
 // checks on 2026-12-26): startCodexToolServer (plugins/codex/scripts/server.js)
 // and startCopilotServer (core/copilot-server.js) take an optional `choice`
-// that overrides CHOICE_SWITCH. In Codex, with choice left out or true
-// tools/list has show_choice and resources/list serves
-// ui://heyfleet/choice.html; with choice false, neither. In GitHub Copilot the
-// default is off since 2026-12-26 (a Copilot chat that the app brought back
-// after its idle unload got no Heyfleet tool server while page tools were
-// offered), and with no panel page there either, a server without the choice
-// serves no page at all: no resources capability, resources/list unknown.
+// that overrides CHOICE_SWITCH. With choice left out or true tools/list has
+// show_choice and resources/list serves ui://heyfleet/choice.html; with choice
+// false, neither.
 // Written from the interface, not from the code: spec chat-views "Where each
 // app shows the choice and the panel"; design.md decision 18 (show_choice is
 // offered only in a plugin whose app draws the choice).
@@ -78,7 +74,7 @@ for (const [what, extra, listed] of [
 for (const [what, extra, listed] of [
   ['choice true', { choice: true }, true],
   ['choice false', { choice: false }, false],
-  ['choice left out', {}, false],
+  ['choice left out', {}, true],
 ]) {
   test(`startCopilotServer with ${what}: show_choice is ${listed ? '' : 'not '}listed`, T, async (t) => {
     const s = scratch(t, 'choice-copilot-');
@@ -95,18 +91,11 @@ for (const [what, extra, listed] of [
         'startCopilotServer',
       );
       const init = await one.client.initialize();
+      assert.equal(typeof init.result.capabilities.resources, 'object', `${what}: resources capability`);
       const names = await namesOf(one.client);
       for (const name of ['friends', 'inbox', 'log', 'send', 'whoami']) assert.ok(names.includes(name), `${name} stays`);
       for (const name of CHOICE_TOOL_NAMES) assert.equal(names.includes(name), listed, `${what}: ${name}`);
-      if (listed) {
-        assert.equal(typeof init.result.capabilities.resources, 'object', `${what}: resources capability`);
-        await assertChoicePage(one.client, listed, what);
-      } else {
-        assert.equal(init.result.capabilities.resources, undefined, `${what}: no resources capability`);
-        assert.equal(init.result.capabilities.extensions, undefined, `${what}: no UI extension`);
-        const list = await one.client.request('resources/list', {});
-        assert.equal(list.error?.code, -32601, `${what}: resources/list is an unknown method`);
-      }
+      await assertChoicePage(one.client, listed, what);
       await one.close();
     });
   });

@@ -56,8 +56,8 @@ export function copilotReady({ run = promisify(execFile), clock = Date.now, minA
 // session "explicitly opened by ID (via the ghapp://sessions/<id> deep link)"
 // by it, seen in the app on 2026-12-26 and not yet tried. The user presses in
 // Copilot itself, so the app is in front already. Seen opening the right chat
-// in the second round of live checks; off again since Copilot shows no panel
-// for now (core/panel.js; maintainer, 2026-12-26).
+// in the second round of live checks; off with Copilot's panel from
+// 2026-12-26, and on again with it since 2026-12-27 (core/panel.js).
 const OPEN = '/usr/bin/open';
 const SESSION_ID = /^[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}$/i;
 

@@ -106,17 +106,16 @@ No product code, except the switches of step 7.4 and of the presses of steps 8.3
 - [ ] 11.1 Text limits: a worst-case answer for 7,500 bytes, once in English and once in Chinese, comes whole in each app, and an Orca mail of 7,500 bytes
   - For the two 7,500-byte texts only Antigravity is left: the fifth round (2026-12-26) saw both come whole in Claude Code, Codex and Copilot, and an Orca mail of 7,500 bytes come whole ("Live checks, fifth round"). The live run sent ordinary notices; the worst case (a 7,500-byte text made only of quoted lines, with the longest addresses and account) is covered by the unit tests of the scenario "Worst-case quoted text" of the requirement "One message at a time"
 - [ ] 11.2 The choice drawn and pressed in Claude Code, Codex and Copilot; in Orca's bot chat; in Antigravity
-  - Copilot: drawn and pressed in the first round, then switched off again on 2026-12-26, because a chat brought back after its idle unload lost its tools while the pages were offered (decision 75); it asks in words for now
+  - Copilot: drawn and pressed in the first round, switched off on 2026-12-26 (decision 75), and on again on 2026-12-27, since the loss of tools after an idle unload lies in Copilot itself (decision 76)
 - [ ] 11.3 The panel opened and changed in each app: Claude Code's button, Codex and Copilot by asking the agent and moved to the side, Orca's sidebar, Antigravity's side pane; its mailboxes listed; the press on a held row with its candidate means, and whether it opens the right chat; for an app with no candidate, whether it has a means to open a chat, and which
-  - Copilot: no panel for now (decision 75); its agent shows and changes the settings with its tools
+  - Copilot: without a panel from 2026-12-26 (decision 75), with it again from 2026-12-27 (decision 76); the page's line on a lost server (send any message in the chat) is seen in the next live round
 - [ ] 11.4 An old choice pressed after a restart of Copilot, and of each other app where it can be
-  - Copilot: history; it has no choice page for now (decision 75), so this is checked in the other apps only, until the pages come back
 - [ ] 11.5 Whether a press brings up a second question of the app (seen in Orca with Codex)
 - [x] 11.6 A job of a friend that is `ask` whose text copies the lines of a friend that is `at-once`: the chat has to ask
   - Passed in the first round (2026-12-26) in Claude Code, Codex, Copilot and Orca, and again in the fifth round (2026-12-26) in Codex, where Do not ended the job as refused and `log` agreed on both sides; Antigravity was not checked
 - [ ] 11.7 One job from one app to another on one computer, and one across two computers: at once, waiting with a press, refused by a press, ended as failed; then `log` on both sides
 - [ ] 11.8 Write each result with its date into design.md; switch the choice on where it was drawn and pressed; where an app drew no choice, leave it on words; switch on the press on a mailbox row where it opened the right chat; where an app drew no panel, or no means to open a chat was found there, ask the maintainer before anything else is built
-  - Copilot: its choice and its press were switched on after good presses, then off again with both pages on 2026-12-26 (decision 75); they stay off until the cause is found and a live check sees a brought-back chat keep its tools with the pages on
+  - Copilot: its choice and its press were switched on after good presses, off again with both pages on 2026-12-26 (decision 75), and on again on 2026-12-27 (decision 76)
 
 ## 15. The press for an app whose means step 11 found
 
@@ -124,7 +123,7 @@ Only where step 11.3 found a means to open a chat that no candidate of decision 
 
 - [x] 15.1 Tests: "The panel of an app" for the press in that app, against a stand-in of the means found
 - [x] 15.2 The press with that means, and its switch, which is switched on once the press has been seen again to open the right chat in that app; the result with its date into design.md
-  - Built on 2026-12-26 for Orca and GitHub Copilot, each behind its switch, both off (decision 72). The second round of live checks (2026-12-26) saw each press open the right chat, and both switches are on ("Live checks, second round"). Copilot's switch is off again since 2026-12-26, because Copilot shows no panel for now (decision 75).
+  - Built on 2026-12-26 for Orca and GitHub Copilot, each behind its switch, both off (decision 72). The second round of live checks (2026-12-26) saw each press open the right chat, and both switches are on ("Live checks, second round"). Copilot's switch was off from 2026-12-26, while Copilot showed no panel (decision 75), and is on again since 2026-12-27 (decision 76).
 
 ## 12. Texts
 

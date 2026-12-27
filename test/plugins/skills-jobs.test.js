@@ -22,14 +22,6 @@ import path from 'node:path';
 import { repoRoot } from '../core/helpers/procs.js';
 
 const HARNESSES = ['claude-code', 'codex', 'orca', 'antigravity', 'copilot'];
-// GitHub Copilot draws no panel for now (2026-12-26), so its skill points to
-// the agent where the others point to the panel: this one part of the
-// waiting-job line is its only difference in `## Jobs`.
-const PANEL_PART = 'with at most one line that jobs from this friend can be set to start at once in the panel.';
-const COPILOT_PART = 'with at most one line that your user can set jobs from this friend to start at once by telling you.';
-const SHARED = HARNESSES.filter((h) => h !== 'copilot');
-// What the shared `## Jobs` (blocks or raw text) becomes in Copilot's skill.
-const asCopilot = (text) => text.split(PANEL_PART).join(COPILOT_PART);
 const skillOf = (harness) => fs.readFileSync(path.join(repoRoot, 'plugins', harness, 'skills', 'heyfleet', 'SKILL.md'), 'utf8');
 
 // Each skill stays within the UTF-8 byte size it had before `show_choice` was
@@ -119,10 +111,7 @@ function choiceSentenceOk(sentence) {
 // checked before (`its id`, doing the job after recording the start, `the
 // sender's address`, user-word guard, refusal, conditional `show_choice`) is
 // still enforced; cross-skill word-for-word equality is asserted separately.
-// With `copilot`, the one line on starting at once points to the agent ("by
-// telling you") and never names the panel, which Copilot does not draw
-// (2026-12-26).
-function waitingJobProblems(item, { copilot = false } = {}) {
+function waitingJobProblems(item) {
   const problems = [];
   const sentences = sentencesOf(item);
   const opening = sentences.slice(0, 2).join(' ');
@@ -164,14 +153,11 @@ function waitingJobProblems(item, { copilot = false } = {}) {
       /\bat\s+most\s+one\s+line\b/i.test(s) &&
       /\b(?:jobs?\s+from\s+(?:this|that|the)\s+friend|(?:this|that|the)\s+friend's\s+jobs?)\b/i.test(s) &&
       /\bstart\s+at\s+once\b/i.test(s) &&
-      (copilot ? /\bby\s+telling\s+you\b/i.test(s) : /\bpanel\b/i.test(s)),
+      /\bpanel\b/i.test(s),
   );
   if (!hasPanelNote) {
-    problems.push(copilot
-      ? 'allows at most one line that jobs from this friend can be set to start at once by telling you'
-      : 'allows at most one line that jobs from this friend can be set to start at once in the panel');
+    problems.push('allows at most one line that jobs from this friend can be set to start at once in the panel');
   }
-  if (copilot && /\bpanel\b/i.test(item)) problems.push('names no panel in Copilot');
 
   const inboxSent = sentences.find((s) => /`inbox`/.test(s) && /`start`/.test(s));
   const inboxClause = inboxSent
@@ -249,13 +235,7 @@ describe('the rules of a job in the five skills', () => {
         `expected ${JOBS_BEFORE.length + 1 + JOBS_AFTER.length} items in ## Jobs, got ${jobs.length}`,
       );
       assert.deepEqual(jobs.slice(0, JOBS_BEFORE.length), JOBS_BEFORE);
-      assert.deepEqual(waitingJobProblems(jobs[JOBS_BEFORE.length], { copilot: harness === 'copilot' }), [], jobs[JOBS_BEFORE.length]);
-      if (harness === 'copilot') {
-        assert.ok(jobs[JOBS_BEFORE.length].includes(COPILOT_PART), `copilot: the line points to the agent: ${jobs[JOBS_BEFORE.length]}`);
-        assert.doesNotMatch(jobs[JOBS_BEFORE.length], /\bpanel\b/i, 'copilot: the waiting-job line names no panel');
-      } else {
-        assert.ok(jobs[JOBS_BEFORE.length].includes(PANEL_PART), `${harness}: the line keeps the panel: ${jobs[JOBS_BEFORE.length]}`);
-      }
+      assert.deepEqual(waitingJobProblems(jobs[JOBS_BEFORE.length]), [], jobs[JOBS_BEFORE.length]);
       assert.deepEqual(jobs.slice(JOBS_BEFORE.length + 1), JOBS_AFTER);
     });
 
@@ -294,7 +274,7 @@ describe('the rules of a job in the five skills', () => {
       const withChoice = blocksOf(harness).filter((b) => /\bshow_choice\b/.test(b));
       assert.equal(withChoice.length, 1, `show_choice appears in one item: ${JSON.stringify(withChoice)}`);
       for (const b of withChoice) {
-        assert.deepEqual(waitingJobProblems(b, { copilot: harness === 'copilot' }), [], b);
+        assert.deepEqual(waitingJobProblems(b), [], b);
         for (const s of sentencesOf(b).filter((s) => /\bshow_choice\b/.test(s))) {
           assert.ok(choiceSentenceOk(s), `every mention of show_choice is conditional on the app drawing or offering it: ${s}`);
         }
@@ -318,18 +298,15 @@ describe('the rules of a job in the five skills', () => {
     });
   }
 
-  test('all five skills carry the same section Jobs, character for character, but for the one part of Copilot\'s waiting-job line', () => {
-    const first = section(SHARED[0], 'Jobs');
-    const firstRaw = rawJobsSection(skillOf(SHARED[0]));
+  test('all five skills carry the same section Jobs, character for character', () => {
+    const first = section(HARNESSES[0], 'Jobs');
+    const firstRaw = rawJobsSection(skillOf(HARNESSES[0]));
     assert.ok(first && first.length > 0, 'the first skill has a section Jobs');
     assert.ok(firstRaw, 'the first skill has a raw ## Jobs section');
-    assert.equal(firstRaw.split(PANEL_PART).length, 2, 'the shared raw ## Jobs holds the panel part once');
-    for (const harness of SHARED.slice(1)) {
+    for (const harness of HARNESSES.slice(1)) {
       assert.deepEqual(section(harness, 'Jobs'), first, harness);
       assert.equal(rawJobsSection(skillOf(harness)), firstRaw, `${harness}: raw ## Jobs differs`);
     }
-    assert.deepEqual(section('copilot', 'Jobs'), first.map(asCopilot), 'copilot: the shared section with the one part changed');
-    assert.equal(rawJobsSection(skillOf('copilot')), asCopilot(firstRaw), 'copilot: raw ## Jobs is the shared one with the one part changed');
   });
 
   // Checked explicitly on the waiting-job line itself (2026-12-26) so that
@@ -356,18 +333,13 @@ describe('the rules of a job in the five skills', () => {
       assert.match(item, /`show_choice`/, `${harness}: raw item ${JOBS_BEFORE.length} is the waiting-job line`);
       return item;
     };
-    const first = waitingLineOf(SHARED[0]);
-    const firstRaw = rawWaitingLineOf(SHARED[0]);
+    const first = waitingLineOf(HARNESSES[0]);
+    const firstRaw = rawWaitingLineOf(HARNESSES[0]);
     assert.deepEqual(waitingJobProblems(first), [], first);
-    assert.ok(first.includes(PANEL_PART), `the shared line names the panel: ${first}`);
-    for (const harness of SHARED.slice(1)) {
-      assert.equal(waitingLineOf(harness), first, `${harness}: waiting-job line differs from ${SHARED[0]}`);
-      assert.equal(rawWaitingLineOf(harness), firstRaw, `${harness}: raw waiting-job line differs from ${SHARED[0]}`);
+    for (const harness of HARNESSES.slice(1)) {
+      assert.equal(waitingLineOf(harness), first, `${harness}: waiting-job line differs from ${HARNESSES[0]}`);
+      assert.equal(rawWaitingLineOf(harness), firstRaw, `${harness}: raw waiting-job line differs from ${HARNESSES[0]}`);
     }
-    // Copilot: the same line with the one part that points to the agent (2026-12-26).
-    assert.equal(waitingLineOf('copilot'), asCopilot(first), 'copilot: the shared line with the one part changed');
-    assert.equal(rawWaitingLineOf('copilot'), asCopilot(firstRaw), 'copilot: the raw shared line with the one part changed');
-    assert.deepEqual(waitingJobProblems(waitingLineOf('copilot'), { copilot: true }), [], waitingLineOf('copilot'));
   });
 
   test('the waiting-job rule checker accepts faithful wordings and catches every missing requirement or unconditional show_choice', () => {
@@ -407,19 +379,5 @@ describe('the rules of a job in the five skills', () => {
       const found = waitingJobProblems(item);
       assert.ok(found.some((p) => expected.test(p)), `expected ${expected} in ${JSON.stringify(found)} for: ${item}`);
     }
-
-    // Copilot's form (2026-12-26): the line points to the agent and names no panel.
-    const copilotGood = '- A job that waits for your user: do not start it. Show the choice with `show_choice` where this app draws it; otherwise ask in words whether to start, ' + COPILOT_PART + ' On a start in words, call `inbox` with `start` set to its id, then do it; for "from now on always start", also call `friends` with `jobs`, the sender\'s address and `at-once` (both only on your user\'s word). On a no, end it as refused.';
-    assert.deepEqual(waitingJobProblems(copilotGood, { copilot: true }), [], copilotGood);
-    const copilotBad = [
-      [copilotGood.replace(COPILOT_PART, PANEL_PART), /by telling you|no panel/],
-      [copilotGood.replace(' by telling you.', ' in the panel or by telling you.'), /no panel/],
-      [copilotGood.replace(' by telling you.', '.'), /by telling you/],
-    ];
-    for (const [item, expected] of copilotBad) {
-      const found = waitingJobProblems(item, { copilot: true });
-      assert.ok(found.some((p) => expected.test(p)), `copilot: expected ${expected} in ${JSON.stringify(found)} for: ${item}`);
-    }
-    assert.ok(waitingJobProblems(copilotGood).some((p) => /in the panel/.test(p)), 'the other apps still need the panel line');
   });
 });

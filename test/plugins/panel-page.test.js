@@ -128,9 +128,10 @@ const buttonsIn = (node) => all(node).filter((n) => n.tagName === 'BUTTON');
 const IDS = { who: 'h1', connected: 'div', address: 'div', code: 'input', copy: 'button', add: 'form', 'add-code': 'input', friends: 'ul', added: 'ul', mailboxes: 'ul', refresh: 'button', status: 'div' };
 
 // The page, booted: answers ui/initialize with {} and the first panel_state
-// with `first`. clipboard: undefined (absent) or { writeText }. execCommand: a
+// with `first`, or with `firstAnswer`, a whole answer of the app ({ error }
+// or { result }), when it is given. clipboard: undefined (absent) or { writeText }. execCommand: a
 // function for document.execCommand.
-async function boot(t, { first = baseState(), clipboard, execCommand = () => true } = {}) {
+async function boot(t, { first = baseState(), firstAnswer, clipboard, execCommand = () => true } = {}) {
   const sent = [];
   const listeners = { message: [], focus: [] };
   const docListeners = { visibilitychange: [] };
@@ -188,6 +189,13 @@ async function boot(t, { first = baseState(), clipboard, execCommand = () => tru
     for (const fn of listeners.message) fn({ source: parent, data: { jsonrpc: '2.0', id, result } });
     await flush();
   };
+  // The app's whole answer to the request `id`: { error: { code, message } }
+  // or { result }.
+  const answer = async (id, message) => {
+    answered.add(id);
+    for (const fn of listeners.message) fn({ source: parent, data: { jsonrpc: '2.0', id, ...message } });
+    await flush();
+  };
   const toolAnswer = (structuredContent, text = JSON.stringify(structuredContent)) => ({ content: [{ type: 'text', text }], structuredContent });
   const calls = (name) => requests().filter((m) => m.method === 'tools/call' && m.params?.name === name);
   const openCalls = (name) => open().filter((m) => m.method === 'tools/call' && m.params?.name === name);
@@ -198,7 +206,8 @@ async function boot(t, { first = baseState(), clipboard, execCommand = () => tru
   await reply(init.id, {});
   const st = openCalls('panel_state')[0];
   assert.ok(st, `then panel_state: ${JSON.stringify(sent)}`);
-  await reply(st.id, toolAnswer(first));
+  if (firstAnswer) await answer(st.id, firstAnswer);
+  else await reply(st.id, toolAnswer(first));
 
   const page = {
     sent,
@@ -206,6 +215,7 @@ async function boot(t, { first = baseState(), clipboard, execCommand = () => tru
     body,
     flush,
     reply,
+    answer,
     toolAnswer,
     requests,
     calls,
@@ -429,4 +439,91 @@ test('copy: when the clipboard write resolves, it is given this app\'s code and 
   await page.click(page.byId.copy);
   assert.deepEqual(written, [CODE_A]);
   assert.equal(page.byId.status.textContent, 'Copied');
+});
+
+// ============================================================ the server is lost (2026-12-27)
+// GitHub Copilot answers a page's tool call with "MCP server not connected"
+// when the chat's Heyfleet server is not running, also in a healthy chat that
+// its open page brought back after the app unloaded it (seen live as this
+// JSON-RPC error). The page then says to send any message in the chat to start
+// it again, never to open a new chat, and does not show the raw error. Any
+// other failure keeps its text.
+
+const LOST_MESSAGE =
+  'MCP server not connected: heyfleet (no MCP server by that name is configured for this session. Session MCP configuration is not persisted, so a resumed session must be given mcpServers again.)';
+const LOST_ERROR = { error: { code: -32603, message: LOST_MESSAGE } };
+const LOST_RESULT = { result: { content: [{ type: 'text', text: LOST_MESSAGE }], isError: true } };
+// SERVER_LOST_LINE of core/views.js, spelled out so that a wrong text is caught.
+const LOST_LINE = 'Heyfleet is not running in this chat at the moment. Send any message in this chat to start it again, then try once more.';
+
+function assertLostSaid(status, where) {
+  assert.match(status, /Send any message in this chat/, `${where}: says to send a message in this chat: ${status}`);
+  assert.doesNotMatch(status, /new chat/i, `${where}: never says to open a new chat: ${status}`);
+  assert.doesNotMatch(status, /MCP server not connected/, `${where}: no raw error: ${status}`);
+  assert.doesNotMatch(status, /mcpServers|session MCP/i, `${where}: nothing of the raw error: ${status}`);
+}
+
+test('lost server: the first panel_state answered with Copilot\'s "MCP server not connected" error shows the line to send a message in this chat', T, async (t) => {
+  const page = await boot(t, { firstAnswer: LOST_ERROR });
+  const status = page.byId.status.textContent;
+  assert.equal(status, LOST_LINE);
+  assertLostSaid(status, 'first load');
+});
+
+test('lost server: the first panel_state answered with an isError result that holds "MCP server not connected" shows the same line', T, async (t) => {
+  const page = await boot(t, { firstAnswer: LOST_RESULT });
+  const status = page.byId.status.textContent;
+  assert.equal(status, LOST_LINE);
+  assertLostSaid(status, 'first load, isError result');
+});
+
+for (const [what, lost] of [['a JSON-RPC error', LOST_ERROR], ['an isError result', LOST_RESULT]]) {
+  test(`lost server: a refresh after a good load, answered with ${what} of "MCP server not connected", shows the line to send a message in this chat`, T, async (t) => {
+    const page = await boot(t);
+    await page.click(page.byId.refresh);
+    const [pending] = page.openCalls('panel_state');
+    assert.ok(pending, 'the refresh asked for the state');
+    await page.answer(pending.id, lost);
+    const status = page.byId.status.textContent;
+    assert.equal(status, LOST_LINE);
+    assertLostSaid(status, `refresh, ${what}`);
+  });
+
+  test(`lost server: a change answered with ${what} of "MCP server not connected" says "Not done. " and the line to send a message in this chat, and the buttons work again`, T, async (t) => {
+    const page = await boot(t);
+    await page.click(page.button(page.friendAt(0), 'start at once'));
+    const [pending] = page.openCalls('panel_change');
+    assert.ok(pending, 'the change was sent');
+    await page.answer(pending.id, lost);
+    const status = page.byId.status.textContent;
+    assert.equal(status, `Not done. ${LOST_LINE}`);
+    assertLostSaid(status, `change, ${what}`);
+    assert.ok(page.byId.refresh.disabled !== true, 'the refresh button can be pressed again');
+  });
+}
+
+test('another failure keeps its text: panel_state refused says "No link to the app: " with the message, a change refused says "Not done: " with the message', T, async (t) => {
+  const first = await boot(t, { firstAnswer: { error: { code: -32000, message: 'no answer in time' } } });
+  assert.equal(first.byId.status.textContent, 'No link to the app: no answer in time');
+
+  const page = await boot(t);
+  await page.click(page.byId.refresh);
+  const [refresh] = page.openCalls('panel_state');
+  assert.ok(refresh, 'the refresh asked for the state');
+  await page.answer(refresh.id, { error: { code: -32603, message: 'the app closed the page' } });
+  assert.equal(page.byId.status.textContent, 'No link to the app: the app closed the page');
+
+  await page.click(page.button(page.friendAt(0), 'start at once'));
+  const [change] = page.openCalls('panel_change');
+  assert.ok(change, 'the change was sent');
+  await page.answer(change.id, { error: { code: -32000, message: 'the user cancelled the question of the app' } });
+  assert.equal(page.byId.status.textContent, 'Not done: the user cancelled the question of the app');
+  for (const text of [first.byId.status.textContent, page.byId.status.textContent]) {
+    assert.doesNotMatch(text, /Send any message in this chat/, `no lost-server line for another failure: ${text}`);
+  }
+});
+
+test('another isError result keeps its text: the page shows the text of the answer, with no lost-server line', T, async (t) => {
+  const first = await boot(t, { firstAnswer: { result: { content: [{ type: 'text', text: 'Heyfleet is not set up here.' }], isError: true } } });
+  assert.equal(first.byId.status.textContent, 'Heyfleet is not set up here.');
 });

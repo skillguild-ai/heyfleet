@@ -31,30 +31,22 @@ test('CHOICE_URI and PAGE_MIME are the resource of design.md decision 18', () =>
   assert.equal(views.PAGE_MIME, PAGE_MIME_TEXT);
 });
 
-// On for Codex and Orca after the first round of live checks, for
-// Antigravity after the second, and for Claude Code after a later round saw
-// its mod draw the choice and its Start start the job (all 2026-12-26). GitHub
-// Copilot is off again (2026-12-26): a Copilot chat that the app brought back
-// after its idle unload got no Heyfleet tool server while the plugin offered
-// page tools, and kept its tools when they were left out.
-test('CHOICE_SWITCH: one switch for each of the five plugins, on for orca, codex, antigravity and claude-code, off for copilot, and frozen', () => {
-  assert.deepEqual({ ...views.CHOICE_SWITCH }, { 'claude-code': true, codex: true, copilot: false, orca: true, antigravity: true });
+// On for Codex, GitHub Copilot and Orca after the first round of live checks,
+// for Antigravity after the second, and for Claude Code after a later round saw
+// its mod draw the choice and its Start start the job (all 2026-12-26): every
+// plugin has the choice on.
+test('CHOICE_SWITCH: one switch for each of the five plugins, on for all five (claude-code too, after its live check), and frozen', () => {
+  assert.deepEqual({ ...views.CHOICE_SWITCH }, { 'claude-code': true, codex: true, copilot: true, orca: true, antigravity: true });
   assert.deepEqual(Object.keys(views.CHOICE_SWITCH).sort(), [...HARNESSES].sort());
   assert.ok(Object.isFrozen(views.CHOICE_SWITCH), 'frozen');
 });
 
 test('choiceOn: defaults to CHOICE_SWITCH when override is omitted, and respects explicit boolean overrides', () => {
-  for (const harness of ['orca', 'codex', 'antigravity', 'claude-code']) {
+  for (const harness of ['orca', 'codex', 'copilot', 'antigravity', 'claude-code']) {
     assert.equal(views.choiceOn(harness), true, `${harness}: on by default`);
     assert.equal(views.choiceOn(harness, undefined), true, `${harness}: undefined uses default`);
     assert.equal(views.choiceOn(harness, false), false, `${harness}: false overrides default`);
     assert.equal(views.choiceOn(harness, true), true, `${harness}: true stays on`);
-  }
-  for (const harness of ['copilot']) {
-    assert.equal(views.choiceOn(harness), false, `${harness}: off by default`);
-    assert.equal(views.choiceOn(harness, undefined), false, `${harness}: undefined uses default`);
-    assert.equal(views.choiceOn(harness, true), true, `${harness}: true overrides default`);
-    assert.equal(views.choiceOn(harness, false), false, `${harness}: false stays off`);
   }
   assert.equal(views.choiceOn('unknown-harness'), false, 'unknown harness is off');
   assert.equal(views.choiceOn('unknown-harness', true), true, 'unknown harness: true overrides');
@@ -131,6 +123,17 @@ test('CHOICE_PAGE holds no job id, no address and no data, and loads nothing fro
 test('CHOICE_PAGE is one fixed string: the same on every read of the module', async () => {
   const again = await import(`../../core/views.js?again=${Date.now()}`);
   assert.equal(again.CHOICE_PAGE, views.CHOICE_PAGE);
+});
+
+// The line that a page shows when the app answers that Heyfleet's server is
+// not connected (GitHub Copilot, 2026-12-27): send any message in this chat,
+// never open a new chat. Exported for core/panel.js; spelled out here.
+test('SERVER_LOST_LINE: says to send any message in this chat to start Heyfleet again, and never to open a new chat', () => {
+  assert.equal(
+    views.SERVER_LOST_LINE,
+    'Heyfleet is not running in this chat at the moment. Send any message in this chat to start it again, then try once more.',
+  );
+  assert.doesNotMatch(String(views.SERVER_LOST_LINE), /new chat/i);
 });
 
 test('choiceResources() gives the one resource of the choice, whose text is CHOICE_PAGE, the same on every call', () => {

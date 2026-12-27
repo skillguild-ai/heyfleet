@@ -32,7 +32,7 @@ When a job is given to a chat for the first time, by `inbox` or as Orca mail, He
 
 When the sender is `at-once`, the lines above the text SHALL say that the user set jobs from this friend to start at once, since when, and to start now, under the rules of this app, without asking whether to start.
 
-When the sender is `ask`, the job waits for the user. The lines above the text SHALL say: not to start it; that Heyfleet tells the sender that it waits (left out when that notice cannot be queued, see "The sender is told once that a job waits"); to show the user the choice of this job in this chat where this app draws it (chat-views, "The choice in the chat that got a job"), and otherwise to ask the user in words whether to start it, adding at most one line that jobs from this friend can be set to start at once in the panel (in GitHub Copilot, which has no panel for now, by telling the agent); how to record a start that the user says in words; and that a no ends the job as refused.
+When the sender is `ask`, the job waits for the user. The lines above the text SHALL say: not to start it; that Heyfleet tells the sender that it waits (left out when that notice cannot be queued, see "The sender is told once that a job waits"); to show the user the choice of this job in this chat where this app draws it (chat-views, "The choice in the chat that got a job"), and otherwise to ask the user in words whether to start it, adding at most one line that jobs from this friend can be set to start at once in the panel; how to record a start that the user says in words; and that a no ends the job as refused.
 
 In both cases they SHALL say how to end the job. Several jobs SHALL be handled one after another, each one given alone (see "One message at a time").
 

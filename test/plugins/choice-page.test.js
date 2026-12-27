@@ -192,8 +192,6 @@ test('codex: the page loads, asks for the state, shows the choice; Start, Do not
   assert.equal(await s.readHtml(), html, 'the page text is the same after every press');
 });
 
-// GitHub Copilot offers no choice by default since 2026-12-26; it stays here
-// with the explicit choice true of standIn, as a test of the mechanism.
 for (const harness of ['orca', 'antigravity', 'copilot']) {
   test(`${harness}: the page loads, asks for the state, shows the choice, and Start records the press`, T, async (t) => {
     const s = await standIn(t, harness, ['run the checks']);
@@ -288,4 +286,102 @@ test('codex: a state answer that the page cannot read hides the buttons: at the 
   await waitFor(() => later.answered('choice_state').length > states, { what: 'the page to ask for the state again' });
   await settle();
   assert.equal(later.els.buttons.hidden, true, 'no buttons once the state cannot be read');
+});
+
+// ============================================================ the server is lost (2026-12-27)
+// GitHub Copilot answers a page's tool call with "MCP server not connected"
+// when the chat's Heyfleet server is not running, also in a healthy chat that
+// its open page brought back after the app unloaded it (seen live as this
+// JSON-RPC error). The page then says to send any message in the chat to start
+// it again, never to open a new chat, and does not show the raw error. Any
+// other failure keeps its text. The host of the stand-in gives these answers
+// in place of the tool server, so the page text is the real one of Copilot.
+
+const LOST_MESSAGE =
+  'MCP server not connected: heyfleet (no MCP server by that name is configured for this session. Session MCP configuration is not persisted, so a resumed session must be given mcpServers again.)';
+const LOST_ERROR = { error: { code: -32603, message: LOST_MESSAGE } };
+const LOST_RESULT = { result: { content: [{ type: 'text', text: LOST_MESSAGE }], isError: true } };
+// SERVER_LOST_LINE of core/views.js, spelled out so that a wrong text is caught.
+const LOST_LINE = 'Heyfleet is not running in this chat at the moment. Send any message in this chat to start it again, then try once more.';
+
+function assertLostSaid(said, where) {
+  assert.match(said, /Send any message in this chat/, `${where}: says to send a message in this chat: ${said}`);
+  assert.doesNotMatch(said, /new chat/i, `${where}: never says to open a new chat: ${said}`);
+  assert.doesNotMatch(said, /MCP server not connected/, `${where}: no raw error: ${said}`);
+  assert.doesNotMatch(said, /mcpServers|session MCP/i, `${where}: nothing of the raw error: ${said}`);
+}
+
+for (const [what, lost] of [['a JSON-RPC error', LOST_ERROR], ['an isError result', LOST_RESULT]]) {
+  test(`copilot, lost server: choice_state answered with ${what} of "MCP server not connected" shows the line to send a message in this chat, and no buttons`, T, async (t) => {
+    const s = await standIn(t, 'copilot', ['run the checks']);
+    const { ids: [id] } = s;
+    const p = await s.page(id, { answers: [['choice_state', lost]], draw: false });
+    await waitFor(() => p.answered('choice_state').length >= 1, { what: 'the page to ask for the state' });
+    await settle();
+    assert.equal(p.els.said.textContent, LOST_LINE);
+    assertLostSaid(p.els.said.textContent, `load, ${what}`);
+    assert.equal(p.els.buttons.hidden, true, 'no buttons');
+  });
+}
+
+test('copilot, lost server: a press answered with "MCP server not connected", and the state asked again answered the same, says "Not recorded. " and the line, records nothing and shows no buttons', T, async (t) => {
+  const s = await standIn(t, 'copilot', ['run the checks']);
+  const { h, ids: [id] } = s;
+  const p = await s.page(id);
+  assertButtonsUsable(p, 'set-up: drawn while the job waits');
+  const states = p.answered('choice_state').length;
+  p.answerNext('choice_press', LOST_ERROR);
+  p.answerNext('choice_state', LOST_ERROR);
+  p.press('start');
+  await waitFor(() => p.answered('choice_press').length === 1, { what: 'the press to be answered' });
+  await waitFor(() => p.answered('choice_state').length > states, { what: 'the page to ask for the state again' });
+  await settle();
+  const said = p.els.said.textContent;
+  assert.equal(said, `Not recorded. ${LOST_LINE}`);
+  assertLostSaid(said, 'press');
+  assert.equal(p.els.buttons.hidden, true, 'no buttons while Heyfleet cannot be asked');
+  assert.equal(jobRow(h, 'copilot', id).start, null, 'nothing is recorded');
+  assert.equal(reportsOf(h, 'copilot').length, 0);
+});
+
+test('copilot, lost server: an isError press result that holds "MCP server not connected", then the same for the state, says the same', T, async (t) => {
+  const s = await standIn(t, 'copilot', ['run the checks']);
+  const { h, ids: [id] } = s;
+  const p = await s.page(id);
+  const states = p.answered('choice_state').length;
+  p.answerNext('choice_press', LOST_RESULT);
+  p.answerNext('choice_state', LOST_RESULT);
+  p.press('do-not');
+  await waitFor(() => p.answered('choice_press').length === 1, { what: 'the press to be answered' });
+  await waitFor(() => p.answered('choice_state').length > states, { what: 'the page to ask for the state again' });
+  await settle();
+  assert.equal(p.els.said.textContent, `Not recorded. ${LOST_LINE}`);
+  assertLostSaid(p.els.said.textContent, 'press, isError result');
+  assert.equal(jobRow(h, 'copilot', id).ended, null, 'nothing is recorded');
+});
+
+test('another failure keeps its text: choice_state refused says "Heyfleet could not be asked: " with the message; a refused press, then a refused state, says "Not recorded: <message>." before it', T, async (t) => {
+  const s = await standIn(t, 'copilot', ['run the checks']);
+  const { ids: [id] } = s;
+  const first = await s.page(id, { answers: [['choice_state', { error: { code: -32000, message: 'no answer in time' } }]], draw: false });
+  await waitFor(() => first.answered('choice_state').length >= 1, { what: 'the page to ask for the state' });
+  await settle();
+  assert.equal(first.els.said.textContent, 'Heyfleet could not be asked: no answer in time');
+
+  const later = await s.page(id);
+  const states = later.answered('choice_state').length;
+  later.answerNext('choice_press', { error: { code: -32000, message: 'the user cancelled the question of the app' } });
+  later.answerNext('choice_state', { error: { code: -32603, message: 'the app closed the page' } });
+  later.press('start');
+  await waitFor(() => later.answered('choice_state').length > states, { what: 'the page to ask for the state again' });
+  await settle();
+  assert.equal(later.els.said.textContent, 'Not recorded: the user cancelled the question of the app. Heyfleet could not be asked: the app closed the page');
+  for (const p of [first, later]) {
+    assert.doesNotMatch(p.els.said.textContent, /Send any message in this chat/, `no lost-server line for another failure: ${p.els.said.textContent}`);
+  }
+
+  const other = await s.page(id, { answers: [['choice_state', { result: { content: [{ type: 'text', text: 'Heyfleet is not set up here.' }], isError: true } }]], draw: false });
+  await waitFor(() => other.answered('choice_state').length >= 1, { what: 'the page to ask for the state' });
+  await settle();
+  assert.equal(other.els.said.textContent, 'Heyfleet could not be asked: Heyfleet is not set up here.');
 });

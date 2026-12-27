@@ -27,14 +27,14 @@ export const PAGE_MIME = 'text/html;profile=mcp-app';
 // and for Claude Code after the fourth round saw its mod draw the choice under
 // each show_choice call and its Start and Do not presses start and refuse the
 // jobs (2026-12-26).
-// GitHub Copilot is off again (maintainer, 2026-12-26; decision 75): in the
-// live checks a Copilot chat that the app brought back after its idle unload
-// got no Heyfleet tools while the plugin offered the page tools, and kept them
-// when they were left out. It asks in words until that cause is found.
+// GitHub Copilot was off from 2026-12-26 and is on again since 2026-12-27
+// (maintainer; decision 76): a Copilot chat that the app brings back after its
+// idle unload can lose its tools, but the cause lies in Copilot itself, with or
+// without the pages.
 export const CHOICE_SWITCH = Object.freeze({
   'claude-code': true,
   codex: true,
-  copilot: false,
+  copilot: true,
   orca: true,
   antigravity: true,
 });
@@ -45,6 +45,17 @@ export function choiceOn(harness, override) {
   if (typeof override === 'boolean') return override;
   return CHOICE_SWITCH[harness] === true;
 }
+
+// What a page says when the app answers its call with "MCP server not
+// connected". GitHub Copilot does so when a chat that it unloaded for being
+// idle is brought back by its own open page: it starts the plugin's server
+// only at the chat's next turn, also in a chat that is fine (2026-12-27;
+// decisions 76 and 77). So the page asks for a message, never for a new chat.
+export const SERVER_LOST_LINE =
+  'Heyfleet is not running in this chat at the moment. Send any message in this chat to start it again, then try once more.';
+// The page knows that case by the app's error text; an error that has no such
+// text keeps the page's other texts.
+export const SERVER_LOST_TEXT = 'MCP server not connected';
 
 const idSchema = { type: 'string', description: 'the id of the job, as inbox gave it' };
 const forPageOnly = { ui: { visibility: ['app'] } };
@@ -140,13 +151,15 @@ var stateOf=function(r){
   if(r&&r.structuredContent&&typeof r.structuredContent==='object')return r.structuredContent;
   try{return JSON.parse(r.content[0].text);}catch(e){return null;}
 };
+var LOST=${JSON.stringify(SERVER_LOST_LINE)};
+var lost=function(e){return !!e&&typeof e.message==='string'&&e.message.indexOf(${JSON.stringify(SERVER_LOST_TEXT)})>=0;};
 var call=function(name,args){return ask('tools/call',{name:name,arguments:args}).then(function(r){
   var s=stateOf(r);if(!s&&r&&r.isError)throw new Error((r.content&&r.content[0]&&r.content[0].text)||'refused');return s;});};
-var load=function(){if(jobId===null)return;call('choice_state',{id:jobId}).then(draw,function(e){var extra=note;note='';setButtons(false);say((extra?extra+' ':'')+'Heyfleet could not be asked: '+e.message);});};
+var load=function(){if(jobId===null)return;call('choice_state',{id:jobId}).then(draw,function(e){var extra=note;note='';setButtons(false);say((extra?extra+' ':'')+(lost(e)?LOST:'Heyfleet could not be asked: '+e.message));});};
 var learn=function(id){if(typeof id!=='string'||id===''||jobId===id)return;jobId=id;load();};
 var press=function(choice){return function(){
   if(busy||jobId===null)return;busy=true;setButtons(true);say('Sending your choice to Heyfleet...');
-  call('choice_press',{id:jobId,choice:choice}).then(function(s){busy=false;if(s&&typeof s==='object'){draw(s);return;}note='Heyfleet gave no clear answer to your press.';load();},function(e){busy=false;note='Not recorded: '+e.message+'.';load();});
+  call('choice_press',{id:jobId,choice:choice}).then(function(s){busy=false;if(s&&typeof s==='object'){draw(s);return;}note='Heyfleet gave no clear answer to your press.';load();},function(e){busy=false;note=lost(e)?'Not recorded.':'Not recorded: '+e.message+'.';load();});
 };};
 el('start').onclick=press('start');
 el('do-not').onclick=press('do-not');
