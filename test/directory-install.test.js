@@ -166,12 +166,27 @@ for (const [harness, { uninstall, list, update, next, remove }] of Object.entrie
       `${rel}: one sentence names 0.3.0 and says that nobody is told whether a notice was read`);
   });
 
-  test(`${harness} page: above the first ## heading it says that a notice points to the job, for example in an issue`, () => {
+  // Since the version with jobs (2026-12-27, step 12 of the change
+  // hand-over-jobs-with-trust-per-friend; message-delivery "A job travels in
+  // the message"), a chat hands a whole job over in the message itself, and a
+  // link to an issue or a file is optional; a notice no longer only points to
+  // the job.
+  test(`${harness} page: above the first ## heading it says that a chat can hand a whole job over in the message, with a link optional`, () => {
     const rel = pageOf(harness);
-    const sentences = sentencesOf(read(rel).split(/^(?=## )/m)[0]).filter((s) => /\bpoints?\b/.test(s) && /\bissue\b/.test(s));
-    assert.ok(sentences.length > 0, `${rel}: one sentence with the pointing and the issue`);
-    // The Orca page shows it with an example, and calls nothing short.
-    if (harness !== 'orca') assert.ok(sentences.some((s) => /\bshort\b/.test(s) && /\bnotices?\b/.test(s)), `${rel}: what travels is a short notice: ${sentences.join(' ')}`);
+    const intro = read(rel).split(/^(?=## )/m)[0];
+    const blocks = blocksOf(intro);
+    assert.ok(blocks.some((b) => /\bjobs?\b/i.test(b)
+      && /\bhand(?:s|ing)?\b[^.]{0,30}\bover\b|\bsend(?:s|ing)?\b[^.]{0,20}\bjobs?\b|\bgive[sn]?\b[^.]{0,30}\bjobs?\b|\bpass(?:es)?\b[^.]{0,20}\bjobs?\b/i.test(b)),
+    `${rel}: above the first ## heading it says that a chat can hand a job over`);
+    assert.ok(sentencesOf(intro).some((s) => /\b(?:whole|entire|full|complete)\b[^.]{0,40}\b(?:job|work|task)\b/i.test(s)
+      && /\b(?:message|notice)\b/i.test(s)),
+    `${rel}: one sentence above the first ## heading says that the whole job can travel in the message`);
+    assert.ok(sentencesOf(intro).some((s) => /\blinks?\b/i.test(s)
+      && /\b(?:optional|not needed|no need|needs? no|need not|does not need|do not need|without a link|may|can)\b/i.test(s)
+      && /\b(?:issues?|files?|documents?|repositor(?:y|ies)|pull requests?|page)\b/i.test(s)),
+    `${rel}: one sentence above the first ## heading says that a link, for example to an issue or a file, is optional`);
+    assert.deepEqual(sentencesOf(intro).filter((s) => /\bnotices?\b[^.]{0,40}\bpoints?\b[^.]{0,30}\b(?:job|work)\b/i.test(s)), [],
+      `${rel}: above the first ## heading, no notice that only points to the job`);
   });
 
   test(`${harness} page: that part leads to a second app and, beside it, to a second computer`, () => {
