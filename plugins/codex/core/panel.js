@@ -4,7 +4,7 @@
 // 2026-12-25).
 //
 // One MCP App resource, ui://heyfleet/panel.html, drawn below the tool
-// open_panel in Codex and Antigravity. Its text is fixed: the
+// open_panel in Codex, GitHub Copilot and Antigravity. Its text is fixed: the
 // same on every read, because an app that reads it again and finds a change
 // refuses it. What it shows comes only from the page-only tool panel_state,
 // asked each time it is drawn, shown again or refreshed, and after each change;
@@ -16,22 +16,16 @@
 // panel_change for the mod, and neither open_panel nor the page.
 
 import { readClaudeChat } from './chats.js';
+import { SERVER_LOST_LINE, SERVER_LOST_HARNESSES, SERVER_LOST_PATTERN } from './views.js';
 
 export const PANEL_URI = 'ui://heyfleet/panel.html';
 export const PANEL_MIME = 'text/html;profile=mcp-app';
 
 // The apps whose plugin offers open_panel and the page. Orca draws its panel
-// in its right sidebar. GitHub Copilot is left out for now (maintainer,
-// 2026-12-26; decision 75): a Copilot chat that the app brought back after its
-// idle unload got no Heyfleet tools while the plugin offered the page tools.
-// Its agent shows and changes the panel's settings with its tools until that
-// cause is found.
-export const PANEL_HARNESSES = ['codex', 'antigravity'];
-
-// The apps that show no panel at all, for now GitHub Copilot (maintainer,
-// 2026-12-26; decision 75). There the texts that say how to set or undo
-// automatic starts point to the agent instead of the panel (core/tools.js).
-export const NO_PANEL_HARNESSES = ['copilot'];
+// in its right sidebar. GitHub Copilot was left out from 2026-12-26 and is in
+// again since 2026-12-27 (maintainer; decision 76): the loss of its tools after
+// an idle unload lies in Copilot itself, with or without the pages.
+export const PANEL_HARNESSES = ['codex', 'copilot', 'antigravity'];
 
 // The apps whose panel the plugin's own mod draws: their tool server lists
 // the two tools that only a page or a mod calls, panel_state and
@@ -48,10 +42,10 @@ export const PANEL_MOD_HARNESSES = ['claude-code'];
 // stays off: in the fourth round its pane was drawn, but the mailbox rows were
 // drawn as plain text and a press on a held row did nothing, although the
 // server gave the link (2026-12-26). Antigravity has no means (decision 44).
-// GitHub Copilot's press is off again since it has no panel for now
-// (maintainer, 2026-12-26; decision 75); its code stays for when the panel
-// comes back.
-export const PANEL_PRESS_ON = { codex: true, 'claude-code': false, copilot: false, orca: true };
+// GitHub Copilot's press, seen opening the right chat in the second round,
+// was off with its panel from 2026-12-26 and is on again with it since
+// 2026-12-27 (maintainer; decision 76).
+export const PANEL_PRESS_ON = { codex: true, 'claude-code': false, copilot: true, orca: true };
 
 // Claude Code's press is a link that the app opens itself when the user clicks
 // it in the mod's pane, so the plugin starts no program (decision 70). The
@@ -139,7 +133,7 @@ export const PANEL_RESOURCE = {
 // The page: Node built-ins on our side, none in the page; it speaks the MCP
 // Apps messages (JSON-RPC over postMessage) by hand. All text that comes from
 // the state is set as textContent, never as HTML.
-export const PANEL_HTML = `<!doctype html>
+const panelPage = (advice) => `<!doctype html>
 <html><head><meta charset="utf-8"><title>Heyfleet</title>
 <style>
 :root{color-scheme:light dark;
@@ -264,7 +258,15 @@ const size=()=>post({method:'ui/notifications/size-changed',params:{width:docume
 const say=t=>{$('status').textContent=t;size();};
 const time=ms=>{const d=new Date(ms),p=x=>String(x).padStart(2,'0');return d.getFullYear()+'-'+p(d.getMonth()+1)+'-'+p(d.getDate())+' '+p(d.getHours())+':'+p(d.getMinutes());};
 const textOf=r=>(r&&r.content||[]).map(c=>c.text||'').join('');
-async function call(name,args){const r=await ask('tools/call',{name,arguments:args||{}});return r||{};}
+// In Copilot's page, the app's answer that Heyfleet's server is not
+// connected, as an error or as a tool error, is shown as SERVER_LOST_LINE
+// (core/views.js; 2026-12-27); Refresh and a refresh when shown try again.
+const LOST=${advice ? JSON.stringify(SERVER_LOST_LINE) : 'null'};
+const lostText=t=>LOST!==null&&typeof t==='string'&&${SERVER_LOST_PATTERN}.test(t);
+const lost=x=>!!x&&lostText(x.message);
+async function call(name,args){const r=await ask('tools/call',{name,arguments:args||{}});
+ if(r&&r.isError&&!r.structuredContent&&lostText(textOf(r)))throw new Error(textOf(r));
+ return r||{};}
 // One change at a time: while it runs, every button is off, a refresh
 // waits for it, and an answer that a newer request replaced is not drawn
 // (2026-12-25).
@@ -319,7 +321,7 @@ async function refresh(){
  const mine=++latest;
  try{const r=await call('panel_state');if(mine!==latest)return;
   if(r.structuredContent){draw(r.structuredContent);say('');}else{clearLists();say(textOf(r)||'No answer');}}
- catch(x){if(mine===latest)say('No link to the app: '+x.message);}
+ catch(x){if(mine===latest)say(lost(x)?LOST:'No link to the app: '+x.message);}
 }
 async function change(args){
  if(busy)return;
@@ -329,7 +331,7 @@ async function change(args){
   const text=(s.result&&s.result.text)||textOf(r);
   if(mine===latest){if(s.state)draw(s.state);else clearLists();}
   say(text+(s.stateError?' The panel could not be refreshed: '+s.stateError:''));}
- catch(x){say('Not done: '+x.message);}
+ catch(x){say(lost(x)?'Not done. '+LOST:'Not done: '+x.message);}
  finally{setBusy(false);if(refreshWanted){refreshWanted=false;refresh();}}
 }
 $('add').onsubmit=e=>{e.preventDefault();if(busy)return;const code=$('add-code').value.trim();if(code){$('add-code').value='';change({action:'add',code});}};
@@ -346,3 +348,9 @@ ask('ui/initialize',{protocolVersion:'2026-01-26',appInfo:{name:'heyfleet-panel'
 })();
 </script></body></html>
 `;
+
+// The panel of every app but those of SERVER_LOST_HARNESSES, and Copilot's,
+// each one fixed string.
+export const PANEL_HTML = panelPage(false);
+const PANEL_HTML_LOST_ADVICE = panelPage(true);
+export const panelPageFor = (harness) => (SERVER_LOST_HARNESSES.includes(harness) ? PANEL_HTML_LOST_ADVICE : PANEL_HTML);

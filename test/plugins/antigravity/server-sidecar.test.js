@@ -40,7 +40,7 @@ import {
   makeHome, listTree, within, lazyToolInput, preInvocationInput,
   unreadLine, sendRecorder, checkRecorder,
 } from './helpers.js';
-// Since the panel of an app (2026-12-25), Codex and Antigravity
+// Since the panel of an app (2026-12-25), Codex, GitHub Copilot and Antigravity
 // list the three panel tools beside the five, once the app turns the server on.
 // Since the second round of live checks (2026-12-26), Antigravity lists the
 // three tools of the choice by default too.

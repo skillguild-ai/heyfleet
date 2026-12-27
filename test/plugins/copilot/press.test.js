@@ -13,9 +13,9 @@
 // checks, first round (2026-12-26)" (Copilot's candidate link
 // `ghapp://sessions/<id>`, opened with /usr/bin/open, behind the switch
 // PANEL_PRESS_ON.copilot; the chat is looked up when the press arrives). The
-// switch was on after the second round of live checks, and is off again since
-// Copilot draws no panel (both 2026-12-26); see the section of the tool server
-// below.
+// switch is on by default after the second round of live checks (2026-12-26),
+// which saw the link open the chat that holds the name; panelPress false still
+// turns it off.
 //
 // No real program is started and no real ghapp:// link is opened: `run` and
 // `openChat` are stand-ins, and server-helpers.js, loaded first, replaces every
@@ -39,7 +39,7 @@ const NOT_OPENED = /^Nothing was opened: /;
 const loadApp = () => import(pathToFileURL(path.join(repoRoot, 'core', 'copilot-app.js')).href);
 const loadCoreServer = () => import(pathToFileURL(path.join(repoRoot, 'core', 'copilot-server.js')).href);
 
-const loadCoreToolServer = () => import(pathToFileURL(path.join(repoRoot, 'core', 'tool-server.js')).href);
+const textOf = (result) => result.content.map((c) => c.text).join('');
 
 // A stand-in for promisify(execFile): records each call; `answer` decides.
 function runRecorder(answer = async () => ({ stdout: '', stderr: '' })) {
@@ -171,17 +171,6 @@ test('copilotOpenChat: with no options, a chat id that is no UUID gives false an
 
 // ============================================================ the Copilot tool server
 
-// GitHub Copilot draws no panel since 2026-12-26: a Copilot chat that the app
-// brought back after its idle unload got no Heyfleet tool server while page
-// tools were offered, and kept its tools when they were left out. So its
-// server lists neither panel_state nor panel_change, and its press is off by
-// default (PANEL_PRESS_ON.copilot false). Through MCP no press can arrive; the
-// press itself is still checked below on core's tool server for `copilot`,
-// whose tools are called in this process, with panelPress given explicitly.
-
-const PANEL_TOOLS = ['open_panel', 'panel_change', 'panel_state'];
-const UNKNOWN_TOOL = -32602;
-
 // A set-up Copilot home where CHAT_1 holds kq/home; no chat holds the
 // fallback, and qa/review is held by none.
 async function pressHome(t, prefix) {
@@ -191,68 +180,179 @@ async function pressHome(t, prefix) {
   return w;
 }
 
-// Over MCP, as the app calls: the panel's tools are unknown tools.
-async function assertNoPanelOverMcp(client, where) {
-  const names = (await client.request('tools/list')).result.tools.map((x) => x.name);
-  for (const name of PANEL_TOOLS) assert.ok(!names.includes(name), `${where}: ${name} is not listed`);
-  for (const [name, args] of [['panel_state', {}], ['panel_change', { action: 'open', mailbox: 'kq/home' }]]) {
-    const reply = await client.request('tools/call', { name, arguments: args });
-    assert.equal(reply.result, undefined, `${where}: ${name} gives no result: ${JSON.stringify(reply)}`);
-    assert.equal(reply.error?.code, UNKNOWN_TOOL, `${where}: ${name} is an unknown tool: ${JSON.stringify(reply)}`);
-  }
+async function state(client) {
+  const r = await client.call('panel_state');
+  assert.notEqual(r.isError, true, `panel_state: ${textOf(r)}`);
+  assert.ok(r.structuredContent && typeof r.structuredContent === 'object', `panel_state has structuredContent: ${JSON.stringify(r)}`);
+  return r.structuredContent;
 }
-
-// core's tool server for `copilot` on the world's home, its tools called in
-// this process (server.tools), as the panel would call them.
-async function coreTools(openWith, w, label, options = {}) {
-  const { startToolServer } = await loadCoreToolServer();
-  const one = await openWith(
-    ({ input, output }) =>
-      startToolServer({
-        harness: 'copilot', home: w.b.home, input, output, pubsub: w.google.client(label), tokens: TOKENS, certs,
-        mailroom: STEADY, ...options,
-      }),
-    label,
-  );
-  assert.ok(one.server.tools, `${label}: set up, so the tools are there`);
-  const state = async () => {
-    const r = await one.server.tools.panel_state({}, {});
-    assert.equal(r.status, 'ok', r.text);
-    return r.structuredContent;
-  };
-  const press = async (mailbox) => {
-    const r = await one.server.tools.panel_change({ action: 'open', mailbox }, {});
-    const sc = r.structuredContent;
-    assert.ok(sc && typeof sc === 'object', `panel_change has structuredContent: ${JSON.stringify(r)}`);
-    return { result: sc.result, after: sc.state };
-  };
-  return { ...one, state, press };
+async function press(client, mailbox) {
+  const r = await client.call('panel_change', { action: 'open', mailbox });
+  const sc = r.structuredContent;
+  assert.ok(sc && typeof sc === 'object', `panel_change has structuredContent: ${JSON.stringify(r)}`);
+  assert.notEqual(r.isError, true, `a press is no error: ${textOf(r)}`);
+  return { result: sc.result, after: sc.state };
 }
 const kqRow = (st) => st.mailboxes.find((r) => r.bot === 'kq' && r.name === 'home');
 
-test('copilot server, as the app starts it, with the switch omitted and a stand-in openChat: no panel tool is listed, panel_state and panel_change are unknown tools, and the stand-in is never called', T, async (t) => {
-  const w = await pressHome(t, 'copilot-press-default-stand-');
+test('copilot server: with panelPress false overriding the switch and a stand-in openChat, no row has a press and a press on a held row opens nothing', T, async (t) => {
+  const w = await pressHome(t, 'copilot-press-off-');
   const stand = openRecorder();
   await withServers(async (open) => {
-    const { server, client } = await open({ home: w.b.home, google: w.google, openChat: stand.openChat });
-    assert.equal(server.on, true, 'set-up: the server is on');
+    const { client } = await open({ home: w.b.home, google: w.google, openChat: stand.openChat, panelPress: false });
     await client.initialize();
-    await assertNoPanelOverMcp(client, 'copilot server');
+    const st = await state(client);
+    assert.equal(kqRow(st)?.chat, CHAT_1, 'set-up: the row shows chat 1');
+    for (const r of st.mailboxes) assert.equal(r.press, false, `${r.bot}/${r.name}: no press`);
+    const pressed = await press(client, 'kq/home');
+    assert.equal(pressed.result.status, 'not-opened', pressed.result.text);
+    assert.match(pressed.result.text, NOT_OPENED);
     assert.deepEqual(stand.calls, [], 'the stand-in openChat was not called');
   });
 });
 
-test('copilot server, as the app starts it, with the switch omitted and no openChat given: no press can arrive, and no program is started (no /usr/bin/open)', T, async (t) => {
+// After the second round of live checks (2026-12-26), the press is on by
+// default in GitHub Copilot.
+test('copilot server: with the switch omitted (on by default) and a stand-in openChat, the held row has a press and a press on it opens the chat that holds it', T, async (t) => {
+  const w = await pressHome(t, 'copilot-press-default-stand-');
+  const stand = openRecorder();
+  await withServers(async (open) => {
+    const { client } = await open({ home: w.b.home, google: w.google, openChat: stand.openChat });
+    await client.initialize();
+    const st = await state(client);
+    assert.equal(kqRow(st)?.chat, CHAT_1, 'set-up: the row shows chat 1');
+    assert.equal(kqRow(st)?.press, true, 'kq/home, held by chat 1, has a press');
+    for (const r of st.mailboxes.filter((x) => x.chat === null)) assert.equal(r.press, false, `${r.bot}/${r.name}: held by no chat, no press`);
+    const pressed = await press(client, 'kq/home');
+    assert.equal(pressed.result.status, 'opened', pressed.result.text);
+    assert.equal(pressed.result.text, `Opened chat ${CHAT_1}.`);
+    assert.deepEqual(stand.calls, [CHAT_1], 'chat 1, once');
+    for (const mailbox of ['qa/review', 'main/home']) {
+      const none = await press(client, mailbox);
+      assert.equal(none.result.status, 'not-opened', `${mailbox}: ${none.result.text}`);
+      assert.match(none.result.text, NOT_OPENED, mailbox);
+    }
+    assert.deepEqual(stand.calls, [CHAT_1], 'a row that no chat holds calls nothing');
+  });
+});
+
+test('copilot server: with the switch omitted (on by default) and no openChat given, the default opener is copilotOpenChat: the held row has a press, and a press tries /usr/bin/open (refused here)', T, async (t) => {
   const w = await pressHome(t, 'copilot-press-default-');
   await withServers(async (open) => {
     const { client } = await open({ home: w.b.home, google: w.google });
     await client.initialize();
-    await assertNoPanelOverMcp(client, 'copilot server');
-    assert.deepEqual(spawnAttempts.splice(0), [], 'no program was started');
+    const st = await state(client);
+    assert.equal(kqRow(st)?.press, true, 'the switch is on and an opener is there, so the held row has a press');
+    const pressed = await press(client, 'kq/home');
+    // The spawn guard refuses the program, so the opener gives false.
+    assert.equal(pressed.result.status, 'not-opened', pressed.result.text);
+    assert.match(pressed.result.text, NOT_OPENED);
+    // Every launch attempt since the server started, as the spawn guard of
+    // server-helpers.js records it: on a Mac exactly one, the opener's
+    // execFile of /usr/bin/open for this press, and nothing else.
+    const tried = spawnAttempts.splice(0);
+    if (process.platform === 'darwin') {
+      assert.deepEqual(tried, [['execFile', '/usr/bin/open']], `the default opener tried /usr/bin/open once and nothing else: ${JSON.stringify(tried)}`);
+    } else {
+      assert.deepEqual(tried, [], 'off a Mac the default opener runs nothing');
+    }
   });
 });
 
-test('core startCopilotServer with panelPress omitted and a stand-in openChat: no panel tool is listed, panel_change is an unknown tool, and the stand-in is never called', T, async (t) => {
+test('copilot server: with panelPress true and a stand-in openChat, a press on a held row opens the chat that holds it at that moment', T, async (t) => {
+  const w = await pressHome(t, 'copilot-press-on-');
+  const stand = openRecorder();
+  await withServers(async (open) => {
+    const { client } = await open({ home: w.b.home, google: w.google, openChat: stand.openChat, panelPress: true });
+    await client.initialize();
+    const st = await state(client);
+    assert.equal(kqRow(st)?.press, true, 'kq/home, held by chat 1, has a press');
+    for (const r of st.mailboxes.filter((x) => x.chat === null)) assert.equal(r.press, false, `${r.bot}/${r.name}: held by no chat, no press`);
+    const chatsBefore = w.store.db.prepare('SELECT * FROM chats ORDER BY chat_id').all();
+    const pressed = await press(client, 'kq/home');
+    assert.equal(pressed.result.status, 'opened', pressed.result.text);
+    assert.equal(pressed.result.text, `Opened chat ${CHAT_1}.`);
+    assert.deepEqual(stand.calls, [CHAT_1], 'chat 1, once');
+    assert.deepEqual(w.store.db.prepare('SELECT * FROM chats ORDER BY chat_id').all(), chatsBefore, 'a press moves no name');
+    // kq/home goes to chat 2 (by whoami there) after the panel was drawn.
+    await setIdentity(w.store, CHAT_2, 'kq');
+    const again = await press(client, 'kq/home');
+    assert.equal(again.result.status, 'opened', again.result.text);
+    assert.deepEqual(stand.calls, [CHAT_1, CHAT_2], 'the chat that holds it now');
+  });
+});
+
+test('copilot server: with panelPress true, a press on a row that no chat holds calls nothing', T, async (t) => {
+  const w = await pressHome(t, 'copilot-press-none-');
+  const stand = openRecorder();
+  await withServers(async (open) => {
+    const { client } = await open({ home: w.b.home, google: w.google, openChat: stand.openChat, panelPress: true });
+    await client.initialize();
+    for (const mailbox of ['qa/review', 'main/home', 'kq/review']) {
+      const pressed = await press(client, mailbox);
+      assert.equal(pressed.result.status, 'not-opened', `${mailbox}: ${pressed.result.text}`);
+      assert.match(pressed.result.text, NOT_OPENED, mailbox);
+    }
+    assert.deepEqual(stand.calls, []);
+  });
+});
+
+test('copilot server: with panelPress true, an openChat that answers false says nothing was opened', T, async (t) => {
+  const w = await pressHome(t, 'copilot-press-false-');
+  const stand = openRecorder(false);
+  await withServers(async (open) => {
+    const { client } = await open({ home: w.b.home, google: w.google, openChat: stand.openChat, panelPress: true });
+    await client.initialize();
+    const pressed = await press(client, 'kq/home');
+    assert.equal(pressed.result.status, 'not-opened', pressed.result.text);
+    assert.match(pressed.result.text, NOT_OPENED);
+    assert.deepEqual(stand.calls, [CHAT_1]);
+  });
+});
+
+test('copilot server: with panelPress true and no openChat given, the default opener is copilotOpenChat: it tries /usr/bin/open (refused here)', T, async (t) => {
+  const w = await pressHome(t, 'copilot-press-default-on-');
+  await withServers(async (open) => {
+    const { client } = await open({ home: w.b.home, google: w.google, panelPress: true });
+    await client.initialize();
+    const st = await state(client);
+    assert.equal(kqRow(st)?.press, true, 'an opener is there, so the held row has a press');
+    const pressed = await press(client, 'kq/home');
+    // The spawn guard refuses the program, so the opener gives false.
+    assert.equal(pressed.result.status, 'not-opened', pressed.result.text);
+    const tried = spawnAttempts.splice(0);
+    if (process.platform === 'darwin') {
+      assert.ok(tried.some(([, program]) => program === '/usr/bin/open'), `the default opener tried /usr/bin/open: ${JSON.stringify(tried)}`);
+    } else {
+      assert.deepEqual(tried, [], 'off a Mac the default opener runs nothing');
+    }
+  });
+});
+
+test('core startCopilotServer: passes panelPress and openChat to the tool server', T, async (t) => {
+  const w = await pressHome(t, 'copilot-press-core-');
+  const stand = openRecorder();
+  const { startCopilotServer } = await loadCoreServer();
+  await withServers(async (_open, openWith) => {
+    const recorder = sendRecorder(true);
+    const { client } = await openWith(
+      ({ input, output }) =>
+        startCopilotServer({
+          home: w.b.home, input, output, pubsub: w.google.client('core'), tokens: TOKENS, certs,
+          send: recorder.send, ready: async () => true, wakeEveryMs: 20, log: () => {}, mailroom: STEADY,
+          panelPress: true, openChat: stand.openChat,
+        }),
+      'core copilot server',
+    );
+    await client.initialize();
+    assert.equal(kqRow(await state(client))?.press, true);
+    const pressed = await press(client, 'kq/home');
+    assert.equal(pressed.result.status, 'opened', pressed.result.text);
+    assert.deepEqual(stand.calls, [CHAT_1]);
+  });
+});
+
+test('core startCopilotServer: panelPress omitted is the switch, on since the second round of live checks (2026-12-26): a stand-in openChat is called for the held row', T, async (t) => {
   const w = await pressHome(t, 'copilot-press-core-default-');
   const stand = openRecorder();
   const { startCopilotServer } = await loadCoreServer();
@@ -268,86 +368,32 @@ test('core startCopilotServer with panelPress omitted and a stand-in openChat: n
       'core copilot server, switch by default',
     );
     await client.initialize();
-    await assertNoPanelOverMcp(client, 'core copilot server');
-    assert.deepEqual(stand.calls, []);
-  });
-});
-
-test('core tool server for copilot with panelPress omitted and a stand-in openChat: the press is off by default: no row has a press, and a press on a held row opens nothing', T, async (t) => {
-  const w = await pressHome(t, 'copilot-press-core-tools-default-');
-  const stand = openRecorder();
-  await withServers(async (_open, openWith) => {
-    const one = await coreTools(openWith, w, 'core tools, switch by default', { openChat: stand.openChat });
-    const st = await one.state();
-    assert.equal(kqRow(st)?.chat, CHAT_1, 'set-up: the row shows chat 1');
-    assert.equal(st.pressOn, false, 'the press is off by default');
-    for (const r of st.mailboxes) assert.equal(r.press, false, `${r.bot}/${r.name}: no press`);
-    const pressed = await one.press('kq/home');
-    assert.equal(pressed.result.status, 'not-opened', pressed.result.text);
-    assert.match(pressed.result.text, NOT_OPENED);
-    assert.deepEqual(stand.calls, [], 'the stand-in openChat was not called');
-  });
-});
-
-test('core tool server for copilot with panelPress false and a stand-in openChat: no row has a press and a press on a held row opens nothing', T, async (t) => {
-  const w = await pressHome(t, 'copilot-press-off-');
-  const stand = openRecorder();
-  await withServers(async (_open, openWith) => {
-    const one = await coreTools(openWith, w, 'core tools, switch off', { openChat: stand.openChat, panelPress: false });
-    const st = await one.state();
-    assert.equal(kqRow(st)?.chat, CHAT_1, 'set-up: the row shows chat 1');
-    for (const r of st.mailboxes) assert.equal(r.press, false, `${r.bot}/${r.name}: no press`);
-    const pressed = await one.press('kq/home');
-    assert.equal(pressed.result.status, 'not-opened', pressed.result.text);
-    assert.match(pressed.result.text, NOT_OPENED);
-    assert.deepEqual(stand.calls, [], 'the stand-in openChat was not called');
-  });
-});
-
-test('core tool server for copilot with panelPress true and a stand-in openChat: a press on a held row opens the chat that holds it at that moment', T, async (t) => {
-  const w = await pressHome(t, 'copilot-press-on-');
-  const stand = openRecorder();
-  await withServers(async (_open, openWith) => {
-    const one = await coreTools(openWith, w, 'core tools, switch on', { openChat: stand.openChat, panelPress: true });
-    const st = await one.state();
-    assert.equal(kqRow(st)?.press, true, 'kq/home, held by chat 1, has a press');
-    for (const r of st.mailboxes.filter((x) => x.chat === null)) assert.equal(r.press, false, `${r.bot}/${r.name}: held by no chat, no press`);
-    const chatsBefore = w.store.db.prepare('SELECT * FROM chats ORDER BY chat_id').all();
-    const pressed = await one.press('kq/home');
+    assert.equal(kqRow(await state(client))?.press, true);
+    const pressed = await press(client, 'kq/home');
     assert.equal(pressed.result.status, 'opened', pressed.result.text);
-    assert.equal(pressed.result.text, `Opened chat ${CHAT_1}.`);
-    assert.deepEqual(stand.calls, [CHAT_1], 'chat 1, once');
-    assert.deepEqual(w.store.db.prepare('SELECT * FROM chats ORDER BY chat_id').all(), chatsBefore, 'a press moves no name');
-    // kq/home goes to chat 2 (by whoami there) after the state was read.
-    await setIdentity(w.store, CHAT_2, 'kq');
-    const again = await one.press('kq/home');
-    assert.equal(again.result.status, 'opened', again.result.text);
-    assert.deepEqual(stand.calls, [CHAT_1, CHAT_2], 'the chat that holds it now');
-  });
-});
-
-test('core tool server for copilot with panelPress true: a press on a row that no chat holds calls nothing', T, async (t) => {
-  const w = await pressHome(t, 'copilot-press-none-');
-  const stand = openRecorder();
-  await withServers(async (_open, openWith) => {
-    const one = await coreTools(openWith, w, 'core tools, none held', { openChat: stand.openChat, panelPress: true });
-    for (const mailbox of ['qa/review', 'main/home', 'kq/review']) {
-      const pressed = await one.press(mailbox);
-      assert.equal(pressed.result.status, 'not-opened', `${mailbox}: ${pressed.result.text}`);
-      assert.match(pressed.result.text, NOT_OPENED, mailbox);
-    }
-    assert.deepEqual(stand.calls, []);
-  });
-});
-
-test('core tool server for copilot with panelPress true: an openChat that answers false says nothing was opened', T, async (t) => {
-  const w = await pressHome(t, 'copilot-press-false-');
-  const stand = openRecorder(false);
-  await withServers(async (_open, openWith) => {
-    const one = await coreTools(openWith, w, 'core tools, opener false', { openChat: stand.openChat, panelPress: true });
-    const pressed = await one.press('kq/home');
-    assert.equal(pressed.result.status, 'not-opened', pressed.result.text);
-    assert.match(pressed.result.text, NOT_OPENED);
     assert.deepEqual(stand.calls, [CHAT_1]);
+  });
+});
+
+test('core startCopilotServer: panelPress false overrides the switch: a stand-in openChat is not called', T, async (t) => {
+  const w = await pressHome(t, 'copilot-press-core-off-');
+  const stand = openRecorder();
+  const { startCopilotServer } = await loadCoreServer();
+  await withServers(async (_open, openWith) => {
+    const recorder = sendRecorder(true);
+    const { client } = await openWith(
+      ({ input, output }) =>
+        startCopilotServer({
+          home: w.b.home, input, output, pubsub: w.google.client('core-off'), tokens: TOKENS, certs,
+          send: recorder.send, ready: async () => true, wakeEveryMs: 20, log: () => {}, mailroom: STEADY,
+          panelPress: false, openChat: stand.openChat,
+        }),
+      'core copilot server, switch off',
+    );
+    await client.initialize();
+    for (const r of (await state(client)).mailboxes) assert.equal(r.press, false, `${r.bot}/${r.name}`);
+    const pressed = await press(client, 'kq/home');
+    assert.equal(pressed.result.status, 'not-opened', pressed.result.text);
+    assert.deepEqual(stand.calls, []);
   });
 });

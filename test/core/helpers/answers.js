@@ -59,21 +59,6 @@ export const JOB_AT_ONCE = (at) =>
 export const JOB_WAITS_TOLD =
   'This job waits for your user: do not start it. Heyfleet tells the sender that it waits. Ask your user in words whether to start it; you may add one line that jobs from this friend can be set to start at once, in the panel or by telling you. If your user says to start, call inbox with start set to this id, then do the job; if no, end it as refused.';
 export const JOB_WAITS = JOB_WAITS_TOLD.replace('Heyfleet tells the sender that it waits. ', '');
-// In GitHub Copilot, which draws no panel for now (2026-12-26), the same line
-// points to the agent instead of the panel.
-export const JOB_WAITS_TOLD_COPILOT = JOB_WAITS_TOLD.replace(', in the panel or by telling you. ', ' by telling you. ');
-export const JOB_WAITS_COPILOT = JOB_WAITS_TOLD_COPILOT.replace('Heyfleet tells the sender that it waits. ', '');
-// The line of a job that waits, by the app whose tool server reads it.
-export const jobWaitsToldIn = (harness) => (harness === 'copilot' ? JOB_WAITS_TOLD_COPILOT : JOB_WAITS_TOLD);
-export const jobWaitsIn = (harness) => (harness === 'copilot' ? JOB_WAITS_COPILOT : JOB_WAITS);
-// The line below the answer of `friends` `jobs` `at-once`: in every app but
-// GitHub Copilot it names the panel (and is also the line of the choice page
-// and the panels); in Copilot it points to the agent (2026-12-26).
-export const AT_ONCE_ANSWER_LINE =
-  'Start at once means that every job from any chat of that app starts at once, without a question. This can be changed back in the panel at any time.';
-export const AT_ONCE_ANSWER_LINE_COPILOT =
-  'Start at once means that every job from any chat of that app starts at once, without a question. This can be changed back at any time by telling the agent.';
-export const atOnceAnswerLineIn = (harness) => (harness === 'copilot' ? AT_ONCE_ANSWER_LINE_COPILOT : AT_ONCE_ANSWER_LINE);
 export const JOB_STARTED_AT_ONCE = (readAt) =>
   `This job started at once, by your user's setting for this friend, when it was first read on ${readAt}. Go on with it.`;
 export const JOB_STARTED_WORD = (at) => `Your user said to start this job on ${at}, as a chat here reported. Go on with it.`;

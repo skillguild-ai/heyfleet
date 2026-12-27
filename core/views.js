@@ -27,14 +27,14 @@ export const PAGE_MIME = 'text/html;profile=mcp-app';
 // and for Claude Code after the fourth round saw its mod draw the choice under
 // each show_choice call and its Start and Do not presses start and refuse the
 // jobs (2026-12-26).
-// GitHub Copilot is off again (maintainer, 2026-12-26; decision 75): in the
-// live checks a Copilot chat that the app brought back after its idle unload
-// got no Heyfleet tools while the plugin offered the page tools, and kept them
-// when they were left out. It asks in words until that cause is found.
+// GitHub Copilot was off from 2026-12-26 and is on again since 2026-12-27
+// (maintainer; decision 76): a Copilot chat that the app brings back after its
+// idle unload can lose its tools, but the cause lies in Copilot itself, with or
+// without the pages.
 export const CHOICE_SWITCH = Object.freeze({
   'claude-code': true,
   codex: true,
-  copilot: false,
+  copilot: true,
   orca: true,
   antigravity: true,
 });
@@ -45,6 +45,30 @@ export function choiceOn(harness, override) {
   if (typeof override === 'boolean') return override;
   return CHOICE_SWITCH[harness] === true;
 }
+
+// What a page says when the app answers its call with "MCP server not
+// connected" for Heyfleet's own server. GitHub Copilot does so when a chat
+// that it unloaded for being idle is brought back by its own open page: it
+// starts the plugin's server only at the chat's next turn, also in a chat that
+// is fine (2026-12-27; decisions 76 and 77). So the page asks for a message,
+// never for a new chat, and offers to try again.
+export const SERVER_LOST_LINE =
+  'Heyfleet is not running in this chat at the moment. Send any message in this chat to start it again, then try once more.';
+// The apps whose pages carry that advice: only Copilot is known to answer so.
+// Each app's server serves its own fixed page (choicePageFor, panelPageFor),
+// so the page knows its app even when its first call fails (2026-12-27).
+export const SERVER_LOST_HARNESSES = ['copilot'];
+// Copilot's error names the server, here `heyfleet` (plugins/copilot/mcp.json);
+// a failure of another server, or of a longer name, keeps the page's texts.
+// A chat that Copilot brings back by a click in its list, without starting the
+// server, answers the page's call with a sentence that names no server (seen
+// in a live round, 2026-12-27); it counts too, since the page calls only its
+// own server.
+const SERVER_ID = 'heyfleet';
+export const SERVER_LOST_PATTERN = new RegExp(
+  `MCP server not connected: ${SERVER_ID}(?![A-Za-z0-9_-])|This session no longer has this MCP server(?!\\s*[A-Za-z0-9_-])`,
+);
+const lostAdvice = (harness) => SERVER_LOST_HARNESSES.includes(harness);
 
 const idSchema = { type: 'string', description: 'the id of the job, as inbox gave it' };
 const forPageOnly = { ui: { visibility: ['app'] } };
@@ -105,7 +129,7 @@ export function choiceToolsFor(harness) {
 }
 
 // The page of the choice, where the app draws it.
-export const choicePagesFor = (harness) => (drawnByMod(harness) ? [] : choiceResources());
+export const choicePagesFor = (harness) => (drawnByMod(harness) ? [] : choiceResources(harness));
 
 // The page. One inline script speaks MCP Apps (postMessage JSON-RPC 2.0) by
 // hand, with no library. It reads only what the host and the two tools give it,
@@ -118,7 +142,7 @@ button{font:inherit;padding:6px 12px;margin:0 6px 6px 0;cursor:pointer}
 #line,#said{font-size:12px;opacity:.8}
 </style>`;
 
-const SCRIPT = `
+const script = (advice) => `
 (function(){
 var n=0,open=Object.create(null),jobId=null,busy=false,note='';
 var el=function(i){return document.getElementById(i);};
@@ -140,17 +164,24 @@ var stateOf=function(r){
   if(r&&r.structuredContent&&typeof r.structuredContent==='object')return r.structuredContent;
   try{return JSON.parse(r.content[0].text);}catch(e){return null;}
 };
+var LOST=${advice ? JSON.stringify(SERVER_LOST_LINE) : 'null'};
+var lost=function(e){return LOST!==null&&!!e&&typeof e.message==='string'&&${SERVER_LOST_PATTERN}.test(e.message);};
+var told=function(t){return LOST!==null&&typeof t==='string'&&t.indexOf(LOST)>=0;};
+var showRetry=function(on){var r=el('retry');if(r)r.hidden=!on;};
 var call=function(name,args){return ask('tools/call',{name:name,arguments:args}).then(function(r){
   var s=stateOf(r);if(!s&&r&&r.isError)throw new Error((r.content&&r.content[0]&&r.content[0].text)||'refused');return s;});};
-var load=function(){if(jobId===null)return;call('choice_state',{id:jobId}).then(draw,function(e){var extra=note;note='';setButtons(false);say((extra?extra+' ':'')+'Heyfleet could not be asked: '+e.message);});};
+var load=function(){if(jobId===null)return;showRetry(false);call('choice_state',{id:jobId}).then(draw,function(e){var extra=note;note='';setButtons(false);
+  var t=lost(e)?(told(extra)?'':LOST):'Heyfleet could not be asked: '+e.message;
+  say([extra,t].filter(Boolean).join(' '));showRetry(lost(e)||told(extra));});};
 var learn=function(id){if(typeof id!=='string'||id===''||jobId===id)return;jobId=id;load();};
 var press=function(choice){return function(){
   if(busy||jobId===null)return;busy=true;setButtons(true);say('Sending your choice to Heyfleet...');
-  call('choice_press',{id:jobId,choice:choice}).then(function(s){busy=false;if(s&&typeof s==='object'){draw(s);return;}note='Heyfleet gave no clear answer to your press.';load();},function(e){busy=false;note='Not recorded: '+e.message+'.';load();});
+  call('choice_press',{id:jobId,choice:choice}).then(function(s){busy=false;if(s&&typeof s==='object'){draw(s);return;}note='Heyfleet gave no clear answer to your press.';load();},function(e){busy=false;note=lost(e)?'Not recorded. '+LOST:'Not recorded: '+e.message+'.';load();});
 };};
 el('start').onclick=press('start');
 el('do-not').onclick=press('do-not');
 el('always').onclick=press('always');
+if(el('retry'))el('retry').onclick=function(){if(!busy)load();};
 addEventListener('message',function(e){
   var m=e.data;if(e.source!==parent||!m||m.jsonrpc!=='2.0')return;
   if(m.method){
@@ -172,7 +203,7 @@ ask('ui/initialize',{protocolVersion:'2026-01-26',appInfo:{name:'heyfleet-choice
 },function(e){say('No link to the app: '+e.message);});
 })();`;
 
-export const CHOICE_PAGE = `<!doctype html>
+const choicePage = (advice) => `<!doctype html>
 <html><head><meta charset="utf-8"><title>Heyfleet: a job waits</title>${STYLE}</head>
 <body>
 <div id="from"></div>
@@ -180,9 +211,15 @@ export const CHOICE_PAGE = `<!doctype html>
 <div id="buttons" hidden><button id="start" type="button">Start</button><button id="do-not" type="button">Do not</button><button id="always" type="button">From now on always start</button></div>
 <div id="line"></div>
 <div id="said"></div>
-<script>${SCRIPT}</script>
+${advice ? '<button id="retry" type="button" hidden>Try again</button>\n' : ''}<script>${script(advice)}</script>
 </body></html>`;
 
-export function choiceResources() {
-  return [{ uri: CHOICE_URI, name: 'Heyfleet choice', mimeType: PAGE_MIME, text: CHOICE_PAGE, _meta: { ui: { prefersBorder: true } } }];
+// The page of every app but those of SERVER_LOST_HARNESSES, and Copilot's,
+// each one fixed string.
+export const CHOICE_PAGE = choicePage(false);
+const CHOICE_PAGE_LOST_ADVICE = choicePage(true);
+export const choicePageFor = (harness) => (lostAdvice(harness) ? CHOICE_PAGE_LOST_ADVICE : CHOICE_PAGE);
+
+export function choiceResources(harness) {
+  return [{ uri: CHOICE_URI, name: 'Heyfleet choice', mimeType: PAGE_MIME, text: choicePageFor(harness), _meta: { ui: { prefersBorder: true } } }];
 }

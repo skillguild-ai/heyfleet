@@ -1,14 +1,11 @@
 // The panel of an app as a page, against a stand-in app: an MCP client in
-// this test plays the app that draws the page. The tool servers of Codex
-// (core/tool-server.js), of Antigravity
+// this test plays the app that draws the page. The tool servers of Codex and
+// GitHub Copilot (core/tool-server.js), of Antigravity
 // (plugins/antigravity/scripts/server.js) and the press of Codex
 // (plugins/codex/scripts/server.js with a stand-in opener); Claude Code lists
 // panel_state and panel_change for the plugin's mod, with no open_panel and no
 // page (step 9, 2026-12-25; its own tests are in
-// claude-code-views-servers.test.js), and Orca and GitHub Copilot list no
-// panel tools (Copilot since 2026-12-26: a Copilot chat that the app brought
-// back after its idle unload got no Heyfleet tool server while page tools
-// were offered; its press is off by default since then).
+// claude-code-views-servers.test.js), and Orca lists no panel tools.
 // core/panel.js holds the page and the definitions.
 // Written from the requirement and the public interface, not from the code
 // (2026-12-25): spec chat-views "The panel of an app" (what the panel shows
@@ -63,19 +60,18 @@ const loadPanel = () => import('../../core/panel.js');
 const textOf = (result) => result.content.map((c) => c.text).join('');
 
 const ALL = ['claude-code', 'codex', 'copilot', 'orca', 'antigravity'];
-const PANEL_APPS = ['codex', 'antigravity'];
-const NO_PANEL = ['claude-code', 'orca', 'copilot'];
+const PANEL_APPS = ['codex', 'copilot', 'antigravity'];
+const NO_PANEL = ['claude-code', 'orca'];
 const PANEL_TOOLS = ['open_panel', 'panel_state', 'panel_change'];
 // The apps whose panel the plugin's mod draws: the page-only tools, no
 // open_panel and no page (step 9, 2026-12-25).
 const MOD_APPS = ['claude-code'];
 const MOD_PANEL_TOOLS = ['panel_state', 'panel_change'];
 // The apps whose choice switch is on by default after the first round of live
-// checks (Codex, Orca), the second (Antigravity) and a later round in Claude
-// Code's desktop app (its mod drew the choice), all 2026-12-26. Claude Code's
-// mod draws the choice, so its server serves no choice page. GitHub Copilot is
-// off again (2026-12-26, for the reason above).
-const CHOICE_ON_DEFAULT = ['codex', 'orca', 'antigravity', 'claude-code'];
+// checks (Codex, Copilot, Orca), the second (Antigravity) and a later round in
+// Claude Code's desktop app (its mod drew the choice), all 2026-12-26. Claude
+// Code's mod draws the choice, so its server serves no choice page.
+const CHOICE_ON_DEFAULT = ['codex', 'copilot', 'orca', 'antigravity', 'claude-code'];
 const choicePageByDefault = (harness) => CHOICE_ON_DEFAULT.includes(harness) && !MOD_APPS.includes(harness);
 const CHOICE_TOOLS = ['show_choice', 'choice_state', 'choice_press'];
 const CHOICE_URI = 'ui://heyfleet/choice.html';
@@ -167,17 +163,15 @@ const hold = (h, harness, chat, bot, name, now) =>
 
 // ============================================================ core/panel.js
 
-test('core/panel.js: the uri, the type, the harnesses, the switch on in Codex and Orca and off elsewhere, a fixed page and three definitions', async () => {
+test('core/panel.js: the uri, the type, the harnesses, the switch on in Codex, Copilot and Orca and off elsewhere, a fixed page and three definitions', async () => {
   const panel = await loadPanel();
   assert.equal(panel.PANEL_URI, URI);
   assert.equal(panel.PANEL_MIME, MIME);
   assert.deepEqual([...panel.PANEL_HARNESSES].sort(), [...PANEL_APPS].sort());
-  // Switched on for Codex after the first round of live checks, and for Orca
-  // after the second (2026-12-26). Off in GitHub Copilot, which draws no panel
-  // (2026-12-26).
+  // Switched on for Codex after the first round of live checks, and for
+  // Copilot and Orca after the second (2026-12-26).
   assert.equal(panel.PANEL_PRESS_ON.codex, true, 'the press of Codex is on after the live checks');
-  assert.equal(panel.PANEL_PRESS_ON.orca, true, 'orca: the press is on after the second round of live checks');
-  assert.equal(panel.PANEL_PRESS_ON.copilot, false, 'copilot: the press is off, as Copilot draws no panel');
+  for (const app of ['copilot', 'orca']) assert.equal(panel.PANEL_PRESS_ON[app], true, `${app}: the press is on after the second round of live checks`);
   for (const app of ['antigravity', 'claude-code']) assert.notEqual(panel.PANEL_PRESS_ON[app], true, `${app}: no press`);
   assert.equal(typeof panel.PANEL_HTML, 'string');
   assert.ok(panel.PANEL_HTML.length > 0);
@@ -292,8 +286,8 @@ for (const harness of PANEL_APPS) {
 
     const listed = await client.request('resources/list');
     if (CHOICE_ON_DEFAULT.includes(harness)) {
-      // Choice is on by default for Codex, and for Antigravity after the
-      // second round of live checks (2026-12-26), so
+      // Choice is on by default for Codex and GitHub Copilot, and for
+      // Antigravity after the second round of live checks (2026-12-26), so
       // resources/list carries the choice page first, then the panel page.
       const resources = listed.result?.resources ?? [];
       assert.deepEqual(
@@ -318,7 +312,12 @@ for (const harness of PANEL_APPS) {
       return c.text;
     };
     const first = await read();
-    assert.equal(first, PANEL_HTML);
+    // Each app's own fixed page (2026-12-27): PANEL_HTML in Codex and
+    // Antigravity, and GitHub Copilot's own page with the advice of a lost server.
+    const panel = await loadPanel();
+    assert.equal(typeof panel.panelPageFor, 'function', 'core/panel.js exports panelPageFor');
+    assert.equal(first, panel.panelPageFor(harness), `${harness}: the page is panelPageFor(${harness})`);
+    if (harness !== 'copilot') assert.equal(first, PANEL_HTML, `${harness}: the page is PANEL_HTML`);
     const set = await change(client, { action: 'jobs', address: h.me(other).address, start: 'at-once', code: h.me(other).code });
     assert.equal(set.result.status, 'ok', set.result.text);
     assert.equal(await read(), first, 'the same page after a change');
@@ -338,8 +337,7 @@ for (const harness of NO_PANEL) {
   // first round of live checks (2026-12-26), Orca serves the choice page by
   // default (no panel page), and serves no page when choice is false; Claude
   // Code serves no page by default, also with its choice on since its live
-  // check (2026-12-26), as its mod draws the choice; GitHub Copilot (since
-  // 2026-12-26) serves no page at all.
+  // check (2026-12-26), as its mod draws the choice.
   test(`${harness}: serves no panel page${choicePageByDefault(harness) ? ' (choice page by default; resources/list unknown with choice false)' : '; resources/list is an unknown method'}`, T, async (t) => {
     const h = connectHome(t);
     await h.install(harness);
@@ -350,10 +348,14 @@ for (const harness of NO_PANEL) {
       assert.deepEqual(listed.result.resources.map(({ uri, mimeType }) => ({ uri, mimeType })), [{ uri: CHOICE_URI, mimeType: MIME }]);
       const panelRead = await client.request('resources/read', { uri: URI });
       assert.equal(panelRead.error?.code, -32002, JSON.stringify(panelRead));
-      const { client: offClient } = await serve(t, harness, h.home, { pubsub: h.mail.client(`${harness}-server-off`), tokens: h.tokens, choice: false });
+      const { client: offClient, init: offInit } = await serve(t, harness, h.home, { pubsub: h.mail.client(`${harness}-server-off`), tokens: h.tokens, choice: false });
       const offListed = await offClient.request('resources/list');
       assert.equal(offListed.result, undefined, JSON.stringify(offListed));
       assert.equal(offListed.error?.code, -32601, JSON.stringify(offListed));
+      const offPanelRead = await offClient.request('resources/read', { uri: URI });
+      assert.equal(offPanelRead.error?.code, -32601, JSON.stringify(offPanelRead));
+      assert.equal(offInit.result.capabilities.resources, undefined, `${harness} (choice false): initialize names no resources`);
+      assert.equal(offInit.result.capabilities.extensions, undefined, `${harness} (choice false): initialize names no UI extension`);
       return;
     }
     const listed = await client.request('resources/list');
@@ -367,8 +369,9 @@ for (const harness of NO_PANEL) {
   });
 }
 
-test('the page: the same text in the apps that draw it; it calls panel_state when drawn, and has no control that takes or moves a name', T, async (t) => {
-  const { PANEL_HTML } = await loadPanel();
+test('the page: each app serves its own fixed page (PANEL_HTML in Codex and Antigravity, Copilot\'s own with the advice of a lost server); each calls panel_state when drawn, and has no control that takes or moves a name', T, async (t) => {
+  const panel = await loadPanel();
+  assert.equal(typeof panel.panelPageFor, 'function', 'core/panel.js exports panelPageFor');
   const pages = [];
   for (const harness of PANEL_APPS) {
     const h = connectHome(t);
@@ -377,11 +380,16 @@ test('the page: the same text in the apps that draw it; it calls panel_state whe
     const r = await client.request('resources/read', { uri: URI });
     pages.push(r.result?.contents?.[0]?.text);
   }
-  assert.deepEqual(pages, PANEL_APPS.map(() => PANEL_HTML));
-  assert.ok(PANEL_HTML.includes('panel_state'), 'the page asks for the state');
-  assert.ok(PANEL_HTML.includes('panel_change'), 'the page makes its changes by panel_change');
-  assert.doesNotMatch(PANEL_HTML, /['"`]whoami['"`]/, 'the page calls no whoami');
-  assert.doesNotMatch(PANEL_HTML, /action\s*:\s*['"`](?:whoami|take|give|move)['"`]/, 'the page sends no action that moves a name');
+  assert.deepEqual(pages, PANEL_APPS.map((harness) => panel.panelPageFor(harness)));
+  for (const harness of PANEL_APPS.filter((x) => x !== 'copilot')) assert.equal(panel.panelPageFor(harness), panel.PANEL_HTML, `${harness}: PANEL_HTML`);
+  assert.notEqual(panel.panelPageFor('copilot'), panel.PANEL_HTML, 'copilot: its own page, with the advice');
+  for (const page of new Set(pages)) {
+    assert.ok(page.includes('panel_state'), 'the page asks for the state');
+    assert.ok(page.includes('panel_change'), 'the page makes its changes by panel_change');
+    assert.doesNotMatch(page, /['"`]whoami['"`]/, 'the page calls no whoami');
+    assert.doesNotMatch(page, /action\s*:\s*['"`](?:whoami|take|give|move)['"`]/, 'the page sends no action that moves a name');
+    assert.doesNotMatch(page, /new chat/i, 'the page never says to open a new chat');
+  }
 });
 
 // ============================================================ panel_state
@@ -662,31 +670,9 @@ test('codex (startToolServer with openChat): panelPress omitted defaults to on a
   assert.deepEqual(offOpened, []);
 });
 
-// GitHub Copilot draws no panel since 2026-12-26: its server lists neither
-// panel_state nor panel_change, so no press can arrive there, even with a
-// means to open a chat given.
-test('copilot: no panel tool is listed and a press cannot arrive: panel_state and panel_change are unknown tools, the means to open a chat is never called, nothing is written', T, async (t) => {
-  const opened = [];
-  const openChat = async (chat) => {
-    opened.push(chat);
-    return true;
-  };
-  const w = await pressWorld(t, 'copilot', { openChat });
-  const names = (await w.client.request('tools/list')).result.tools.map((x) => x.name);
-  for (const name of PANEL_TOOLS) assert.ok(!names.includes(name), `copilot lists no ${name}`);
-  const before = tablesOf(w.h, 'copilot');
-  for (const [name, args] of [['panel_state', {}], ['panel_change', { action: 'open', mailbox: 'kq/home' }], ['open_panel', {}]]) {
-    const reply = await w.client.request('tools/call', { name, arguments: args });
-    assert.equal(reply.result, undefined, `${name}: no result: ${JSON.stringify(reply)}`);
-    assert.equal(reply.error?.code, -32602, `${name}: an unknown tool: ${JSON.stringify(reply)}`);
-  }
-  assert.deepEqual(opened, [], 'nothing was opened');
-  assert.deepEqual(tablesOf(w.h, 'copilot'), before, 'nothing was written');
-});
-
-for (const harness of ['antigravity']) {
+for (const harness of ['copilot', 'antigravity']) {
   test(`${harness}: no row has a press, and a press on a held row opens nothing`, T, async (t) => {
-    const w = await pressWorld(t, harness);
+    const w = await pressWorld(t, harness, harness === 'copilot' ? { panelPress: true } : {});
     const st = await state(w.client);
     assert.equal(st.pressOn, false);
     assert.ok(st.mailboxes.length >= 2, JSON.stringify(st.mailboxes));

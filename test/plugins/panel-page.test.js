@@ -18,7 +18,9 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import vm from 'node:vm';
-import { PANEL_HTML } from '../../core/panel.js';
+import * as panel from '../../core/panel.js';
+
+const { PANEL_HTML } = panel;
 
 const T = { timeout: 30_000 };
 const SELECTED = 'Selected: copy it with the keys of your computer';
@@ -128,9 +130,10 @@ const buttonsIn = (node) => all(node).filter((n) => n.tagName === 'BUTTON');
 const IDS = { who: 'h1', connected: 'div', address: 'div', code: 'input', copy: 'button', add: 'form', 'add-code': 'input', friends: 'ul', added: 'ul', mailboxes: 'ul', refresh: 'button', status: 'div' };
 
 // The page, booted: answers ui/initialize with {} and the first panel_state
-// with `first`. clipboard: undefined (absent) or { writeText }. execCommand: a
+// with `first`, or with `firstAnswer`, a whole answer of the app ({ error }
+// or { result }), when it is given. html: the page, PANEL_HTML by default. clipboard: undefined (absent) or { writeText }. execCommand: a
 // function for document.execCommand.
-async function boot(t, { first = baseState(), clipboard, execCommand = () => true } = {}) {
+async function boot(t, { html = PANEL_HTML, first = baseState(), firstAnswer, clipboard, execCommand = () => true } = {}) {
   const sent = [];
   const listeners = { message: [], focus: [] };
   const docListeners = { visibilitychange: [] };
@@ -175,7 +178,7 @@ async function boot(t, { first = baseState(), clipboard, execCommand = () => tru
   t.after(() => {
     for (const h of timers) clearTimeout(h);
   });
-  vm.runInContext(scriptOf(PANEL_HTML), context);
+  vm.runInContext(scriptOf(html), context);
 
   const flush = async () => {
     for (let i = 0; i < 5; i += 1) await new Promise((r) => setImmediate(r));
@@ -188,6 +191,13 @@ async function boot(t, { first = baseState(), clipboard, execCommand = () => tru
     for (const fn of listeners.message) fn({ source: parent, data: { jsonrpc: '2.0', id, result } });
     await flush();
   };
+  // The app's whole answer to the request `id`: { error: { code, message } }
+  // or { result }.
+  const answer = async (id, message) => {
+    answered.add(id);
+    for (const fn of listeners.message) fn({ source: parent, data: { jsonrpc: '2.0', id, ...message } });
+    await flush();
+  };
   const toolAnswer = (structuredContent, text = JSON.stringify(structuredContent)) => ({ content: [{ type: 'text', text }], structuredContent });
   const calls = (name) => requests().filter((m) => m.method === 'tools/call' && m.params?.name === name);
   const openCalls = (name) => open().filter((m) => m.method === 'tools/call' && m.params?.name === name);
@@ -198,7 +208,8 @@ async function boot(t, { first = baseState(), clipboard, execCommand = () => tru
   await reply(init.id, {});
   const st = openCalls('panel_state')[0];
   assert.ok(st, `then panel_state: ${JSON.stringify(sent)}`);
-  await reply(st.id, toolAnswer(first));
+  if (firstAnswer) await answer(st.id, firstAnswer);
+  else await reply(st.id, toolAnswer(first));
 
   const page = {
     sent,
@@ -206,6 +217,7 @@ async function boot(t, { first = baseState(), clipboard, execCommand = () => tru
     body,
     flush,
     reply,
+    answer,
     toolAnswer,
     requests,
     calls,
@@ -430,3 +442,281 @@ test('copy: when the clipboard write resolves, it is given this app\'s code and 
   assert.deepEqual(written, [CODE_A]);
   assert.equal(page.byId.status.textContent, 'Copied');
 });
+
+// ============================================================ the server is lost (2026-12-27)
+// GitHub Copilot answers a page's tool call with "MCP server not connected:
+// heyfleet ..." when the chat's Heyfleet server is not running, also in a
+// healthy chat that its open page brought back after the app unloaded it
+// (seen live as this JSON-RPC error). Copilot's panel page, and only Copilot's
+// (panelPageFor('copilot')), then says to send any message in the chat to
+// start it again, never to open a new chat, and does not show the raw error;
+// Refresh, with the server back, draws the panel again. Only an error that
+// names Heyfleet's own server counts: "MCP server not connected: heyfleet"
+// followed by no letter, digit, `_` or `-`, anywhere in the error message or
+// in the text of an isError result. Any other failure, and every failure in
+// the pages of Codex and Antigravity, keeps its text (review of 2026-12-27).
+
+const LOST_MESSAGE =
+  'MCP server not connected: heyfleet (no MCP server by that name is configured for this session. Session MCP configuration is not persisted, so a resumed session must be given mcpServers again.)';
+const lostError = (message = LOST_MESSAGE) => ({ error: { code: -32603, message } });
+const lostResult = (text = LOST_MESSAGE) => ({ result: { content: [{ type: 'text', text }], isError: true } });
+const LOST_ERROR = lostError();
+const LOST_RESULT = lostResult();
+// SERVER_LOST_LINE of core/views.js, spelled out so that a wrong text is caught.
+const LOST_LINE = 'Heyfleet is not running in this chat at the moment. Send any message in this chat to start it again, then try once more.';
+const HEYFLEET_LOST_TOO = [
+  ['at the end of the text', 'MCP server not connected: heyfleet'],
+  ['inside a longer text', 'Error calling the tool: MCP server not connected: heyfleet. Try later.'],
+];
+const NOT_HEYFLEET = [
+  ['another server', 'MCP server not connected: other (no MCP server by that name is configured for this session.)'],
+  ['a longer name with -', 'MCP server not connected: heyfleet-x (no MCP server by that name is configured for this session.)'],
+  ['a longer name with _', 'MCP server not connected: heyfleet_x'],
+  ['a longer name with a digit', 'MCP server not connected: heyfleet2'],
+  ['other words', 'MCP server disconnected: heyfleet (the session ended)'],
+];
+
+// The page of an app, as core/panel.js gives it.
+function pageOf(harness) {
+  assert.equal(typeof panel.panelPageFor, 'function', 'core/panel.js exports panelPageFor');
+  const html = panel.panelPageFor(harness);
+  assert.equal(typeof html, 'string', `${harness}: a page`);
+  return html;
+}
+const copilot = (options = {}) => ({ html: pageOf('copilot'), ...options });
+
+function assertLostSaid(status, where) {
+  assert.match(status, /Send any message in this chat/, `${where}: says to send a message in this chat: ${status}`);
+  assert.equal(status.split('Send any message in this chat').length - 1, 1, `${where}: the line once: ${status}`);
+  assert.doesNotMatch(status, /new chat/i, `${where}: never says to open a new chat: ${status}`);
+  assert.doesNotMatch(status, /MCP server not connected/, `${where}: no raw error: ${status}`);
+  assert.doesNotMatch(status, /mcpServers|session MCP/i, `${where}: nothing of the raw error: ${status}`);
+}
+
+// A refresh (the button Refresh) answered with `message` ({ error } or { result }).
+async function refreshWith(page, message) {
+  await page.click(page.byId.refresh);
+  const [pending] = page.openCalls('panel_state');
+  assert.ok(pending, 'the refresh asked for the state');
+  await page.answer(pending.id, message);
+}
+
+// A change (start at once on the first friend) answered with `message`.
+async function changeWith(page, message) {
+  await page.click(page.button(page.friendAt(0), 'start at once'));
+  const [pending] = page.openCalls('panel_change');
+  assert.ok(pending, 'the change was sent');
+  await page.answer(pending.id, message);
+}
+
+// With the server back, Refresh draws the panel and its buttons work.
+async function assertRefreshDraws(page, where) {
+  await refreshWith(page, { result: page.toolAnswer(baseState()) });
+  assert.ok(page.byId.friends.children.length >= 2, `${where}: the friends are drawn again`);
+  assert.doesNotMatch(page.byId.status.textContent, /Send any message in this chat/, `${where}: no advice once the server is back: ${page.byId.status.textContent}`);
+  const before = page.calls('panel_change').length;
+  await page.click(page.button(page.friendAt(1), 'start at once'));
+  assert.deepEqual(
+    newCalls(page, 'panel_change', before).map((m) => m.params.arguments),
+    [{ action: 'jobs', address: SHARED, start: 'at-once', code: CODE_B2 }],
+    `${where}: a button works again`,
+  );
+}
+
+test('the page of each panel app: PANEL_HTML in Codex and Antigravity, another fixed text in Copilot', () => {
+  for (const harness of ['codex', 'antigravity']) assert.equal(pageOf(harness), PANEL_HTML, harness);
+  assert.notEqual(pageOf('copilot'), PANEL_HTML, 'copilot: its own page, with the advice');
+  assert.equal(pageOf('copilot'), pageOf('copilot'), 'copilot: the same on every call');
+  assert.doesNotMatch(pageOf('copilot'), /new chat/i, 'copilot: never says to open a new chat');
+});
+
+for (const [what, lost] of [['a JSON-RPC error', LOST_ERROR], ['an isError result', LOST_RESULT]]) {
+  test(`copilot, lost server: the first panel_state answered with ${what} of "MCP server not connected: heyfleet" shows the line; Refresh with the server back draws the panel`, T, async (t) => {
+    const page = await boot(t, copilot({ firstAnswer: lost }));
+    const status = page.byId.status.textContent;
+    assert.equal(status, LOST_LINE);
+    assertLostSaid(status, `first load, ${what}`);
+    await assertRefreshDraws(page, `first load, ${what}`);
+  });
+
+  test(`copilot, lost server: a refresh after a good load, answered with ${what}, shows the line; a later Refresh with the server back draws the panel`, T, async (t) => {
+    const page = await boot(t, copilot());
+    await refreshWith(page, lost);
+    const status = page.byId.status.textContent;
+    assert.equal(status, LOST_LINE);
+    assertLostSaid(status, `refresh, ${what}`);
+    await assertRefreshDraws(page, `refresh, ${what}`);
+  });
+
+  test(`copilot, lost server: a change answered with ${what} says "Not done. " and the line; Refresh with the server back draws the panel and its buttons work`, T, async (t) => {
+    const page = await boot(t, copilot());
+    await changeWith(page, lost);
+    const status = page.byId.status.textContent;
+    assert.equal(status, `Not done. ${LOST_LINE}`);
+    assertLostSaid(status, `change, ${what}`);
+    assert.notEqual(page.byId.refresh.disabled, true, 'Refresh can be pressed');
+    await assertRefreshDraws(page, `change, ${what}`);
+  });
+}
+
+test('copilot, lost server: the same line when the text names Heyfleet\'s server at its end or inside a longer text', T, async (t) => {
+  for (const [what, message] of HEYFLEET_LOST_TOO) {
+    for (const answer of [lostError(message), lostResult(message)]) {
+      const first = await boot(t, copilot({ firstAnswer: answer }));
+      assert.equal(first.byId.status.textContent, LOST_LINE, `${what}, first load: ${JSON.stringify(answer)}`);
+      const page = await boot(t, copilot());
+      await changeWith(page, answer);
+      assert.equal(page.byId.status.textContent, `Not done. ${LOST_LINE}`, `${what}, change: ${JSON.stringify(answer)}`);
+    }
+  }
+});
+
+test('copilot: a text that does not name Heyfleet\'s server keeps the old texts', T, async (t) => {
+  for (const [what, message] of NOT_HEYFLEET) {
+    const first = await boot(t, copilot({ firstAnswer: lostError(message) }));
+    assert.equal(first.byId.status.textContent, `No link to the app: ${message}`, `${what}, first load`);
+    const shown = await boot(t, copilot({ firstAnswer: lostResult(message) }));
+    assert.equal(shown.byId.status.textContent, message, `${what}, first load, isError result: the text of the answer`);
+    const page = await boot(t, copilot());
+    await changeWith(page, lostError(message));
+    assert.equal(page.byId.status.textContent, `Not done: ${message}`, `${what}, change`);
+    for (const p of [first, shown, page]) assert.doesNotMatch(p.byId.status.textContent, /Send any message in this chat/, `${what}: no advice`);
+  }
+});
+
+test('another failure keeps its text in Copilot: panel_state refused says "No link to the app: " with the message, a change refused says "Not done: " with the message', T, async (t) => {
+  const first = await boot(t, copilot({ firstAnswer: { error: { code: -32000, message: 'no answer in time' } } }));
+  assert.equal(first.byId.status.textContent, 'No link to the app: no answer in time');
+
+  const page = await boot(t, copilot());
+  await refreshWith(page, { error: { code: -32603, message: 'the app closed the page' } });
+  assert.equal(page.byId.status.textContent, 'No link to the app: the app closed the page');
+  await changeWith(page, { error: { code: -32000, message: 'the user cancelled the question of the app' } });
+  assert.equal(page.byId.status.textContent, 'Not done: the user cancelled the question of the app');
+  for (const text of [first.byId.status.textContent, page.byId.status.textContent]) {
+    assert.doesNotMatch(text, /Send any message in this chat/, `no lost-server line for another failure: ${text}`);
+  }
+
+  const other = await boot(t, copilot({ firstAnswer: { result: { content: [{ type: 'text', text: 'Heyfleet is not set up here.' }], isError: true } } }));
+  assert.equal(other.byId.status.textContent, 'Heyfleet is not set up here.');
+});
+
+// The other apps that draw the panel page keep the old texts for the very
+// input that gives the advice in Copilot. Each runs its own page, and
+// PANEL_HTML, which is theirs, is run too.
+for (const [harness, htmlOf] of [
+  ['codex', () => pageOf('codex')],
+  ['antigravity', () => pageOf('antigravity')],
+  ['PANEL_HTML', () => PANEL_HTML],
+]) {
+  test(`${harness}: the answer "MCP server not connected: heyfleet" keeps the old texts, with no advice`, T, async (t) => {
+    const html = htmlOf();
+    const first = await boot(t, { html, firstAnswer: LOST_ERROR });
+    assert.equal(first.byId.status.textContent, `No link to the app: ${LOST_MESSAGE}`, 'first load, error');
+    const shown = await boot(t, { html, firstAnswer: LOST_RESULT });
+    assert.equal(shown.byId.status.textContent, LOST_MESSAGE, 'first load, isError result: the text of the answer');
+
+    const page = await boot(t, { html });
+    await refreshWith(page, LOST_ERROR);
+    assert.equal(page.byId.status.textContent, `No link to the app: ${LOST_MESSAGE}`, 'refresh');
+    await changeWith(page, LOST_ERROR);
+    assert.equal(page.byId.status.textContent, `Not done: ${LOST_MESSAGE}`, 'change, error');
+    const changed = await boot(t, { html });
+    await changeWith(changed, LOST_RESULT);
+    assert.equal(changed.byId.status.textContent, LOST_MESSAGE, 'change, isError result: the text of the answer');
+    for (const p of [first, shown, page, changed]) {
+      assert.doesNotMatch(p.byId.status.textContent, /Send any message in this chat/, `${harness}: no advice`);
+    }
+  });
+}
+
+// ------------------------------------------------------------ the second text of a lost server (2026-12-27)
+// A live round in Copilot (app 1.0.129, runtime 1.0.126-4) found a second
+// text: after an idle unload, a click on the chat in Copilot's list resumed it
+// with no Heyfleet server, and the page's own call failed with "This session
+// no longer has this MCP server." It names no server. In Copilot's page it
+// counts exactly as the first text, as the sentence written so, followed by
+// `.`, whitespace or the end, also inside a longer message. A sentence that
+// only resembles it, and the pages of Codex and Antigravity, keep the old texts.
+
+const SESSION_LOST = [
+  ['the sentence alone', 'This session no longer has this MCP server.'],
+  ['after a prefix', 'MCP error -32603: This session no longer has this MCP server.'],
+  ['followed by a space', 'This session no longer has this MCP server (it was not given again)'],
+  ['at the end, with no dot', 'MCP error -32603: This session no longer has this MCP server'],
+];
+const SESSION_LOST_MESSAGE = SESSION_LOST[0][1];
+const SESSION_LOOK_ALIKE = [
+  ['a longer word after it', 'This session no longer has this MCP server tool.'],
+  ['other case', 'this session no longer has this mcp server.'],
+  ['other words', 'This session still has this MCP server.'],
+];
+const noRawSession = (status, where) =>
+  assert.doesNotMatch(status, /no longer has this MCP server/i, `${where}: no raw error: ${status}`);
+
+for (const [form, lost] of [['a JSON-RPC error', lostError(SESSION_LOST_MESSAGE)], ['an isError result', lostResult(SESSION_LOST_MESSAGE)]]) {
+  test(`copilot, lost server, second text: "This session no longer has this MCP server." as ${form} on the first load, a refresh and a change shows the line, "Not done. " for the change; Refresh with the server back draws the panel`, T, async (t) => {
+    const first = await boot(t, copilot({ firstAnswer: lost }));
+    assert.equal(first.byId.status.textContent, LOST_LINE, 'first load');
+    assertLostSaid(first.byId.status.textContent, 'first load');
+    noRawSession(first.byId.status.textContent, 'first load');
+    await assertRefreshDraws(first, 'first load');
+
+    const refreshed = await boot(t, copilot());
+    await refreshWith(refreshed, lost);
+    assert.equal(refreshed.byId.status.textContent, LOST_LINE, 'refresh');
+    await assertRefreshDraws(refreshed, 'refresh');
+
+    const changed = await boot(t, copilot());
+    await changeWith(changed, lost);
+    assert.equal(changed.byId.status.textContent, `Not done. ${LOST_LINE}`, 'change');
+    assertLostSaid(changed.byId.status.textContent, 'change');
+    noRawSession(changed.byId.status.textContent, 'change');
+    await assertRefreshDraws(changed, 'change');
+  });
+}
+
+test('copilot, lost server, second text: the same after a prefix, before a space or at the end with no dot', T, async (t) => {
+  for (const [what, message] of SESSION_LOST) {
+    for (const answer of [lostError(message), lostResult(message)]) {
+      const first = await boot(t, copilot({ firstAnswer: answer }));
+      assert.equal(first.byId.status.textContent, LOST_LINE, `${what}, first load: ${JSON.stringify(answer)}`);
+      const page = await boot(t, copilot());
+      await changeWith(page, answer);
+      assert.equal(page.byId.status.textContent, `Not done. ${LOST_LINE}`, `${what}, change: ${JSON.stringify(answer)}`);
+    }
+  }
+});
+
+test('copilot: a sentence that only resembles the second text keeps the old texts', T, async (t) => {
+  for (const [what, message] of SESSION_LOOK_ALIKE) {
+    const first = await boot(t, copilot({ firstAnswer: lostError(message) }));
+    assert.equal(first.byId.status.textContent, `No link to the app: ${message}`, `${what}, first load`);
+    const shown = await boot(t, copilot({ firstAnswer: lostResult(message) }));
+    assert.equal(shown.byId.status.textContent, message, `${what}, first load, isError result: the text of the answer`);
+    const page = await boot(t, copilot());
+    await changeWith(page, lostError(message));
+    assert.equal(page.byId.status.textContent, `Not done: ${message}`, `${what}, change`);
+    for (const p of [first, shown, page]) assert.doesNotMatch(p.byId.status.textContent, /Send any message in this chat/, `${what}: no advice`);
+  }
+});
+
+for (const [harness, htmlOf] of [
+  ['codex', () => pageOf('codex')],
+  ['antigravity', () => pageOf('antigravity')],
+  ['PANEL_HTML', () => PANEL_HTML],
+]) {
+  test(`${harness}: the second text "This session no longer has this MCP server." keeps the old texts, with no advice`, T, async (t) => {
+    const html = htmlOf();
+    const first = await boot(t, { html, firstAnswer: lostError(SESSION_LOST_MESSAGE) });
+    assert.equal(first.byId.status.textContent, `No link to the app: ${SESSION_LOST_MESSAGE}`, 'first load, error');
+    const shown = await boot(t, { html, firstAnswer: lostResult(SESSION_LOST_MESSAGE) });
+    assert.equal(shown.byId.status.textContent, SESSION_LOST_MESSAGE, 'first load, isError result: the text of the answer');
+    const page = await boot(t, { html });
+    await refreshWith(page, lostError(SESSION_LOST_MESSAGE));
+    assert.equal(page.byId.status.textContent, `No link to the app: ${SESSION_LOST_MESSAGE}`, 'refresh');
+    await changeWith(page, lostError(SESSION_LOST_MESSAGE));
+    assert.equal(page.byId.status.textContent, `Not done: ${SESSION_LOST_MESSAGE}`, 'change');
+    for (const p of [first, shown, page]) assert.doesNotMatch(p.byId.status.textContent, /Send any message in this chat/, `${harness}: no advice`);
+  });
+}
