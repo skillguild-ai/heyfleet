@@ -251,10 +251,14 @@ test('plugins/copilot/skills/heyfleet/SKILL.md opens with the desktop-only parag
 
 // openspec/changes/copilot-starts-its-tools-again, MODIFIED "Copilot says when it
 // did not start Heyfleet's tools in a chat" (the skill part), tasks 1.1 (2026-12-28).
+// The /mcp reload advice covers both failures: the start call's own (for
+// example Copilot refuses or cannot activate the extension) and the retry of
+// the original tool (proposal.md, tasks.md; review of 2026-12-28).
 const MISSING_TOOLS_PARAGRAPH =
-  'If a Heyfleet tool that you call for your user or for unread notices is missing or fails because its server does not run, ' +
-  "call `heyfleet_start_tools` at most once for that need: it only asks Copilot to start Heyfleet's own server. Then try again. " +
-  'If it still fails, ask your user to type `/mcp reload` in this chat and send it.';
+  'If a Heyfleet tool you call for your user or unread notices is missing or fails because its server is down, ' +
+  'call `heyfleet_start_tools` at most once for that need. ' +
+  "It only asks Copilot to start Heyfleet's own server. " +
+  'If that call fails or retrying the original tool fails, ask your user to type `/mcp reload` here and send it.';
 
 test("plugins/copilot/skills/heyfleet/SKILL.md has one section \"When Heyfleet's tools are missing\" whose body is exactly the instruction for the start tool", () => {
   const skillFile = path.join(pluginDir, 'skills', 'heyfleet', 'SKILL.md');

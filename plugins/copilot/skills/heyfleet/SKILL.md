@@ -79,7 +79,7 @@ A chat receives notices under a **name** matching `[a-z0-9-]{1,32}` (for example
 
 ## When Heyfleet's tools are missing
 
-If a Heyfleet tool that you call for your user or for unread notices is missing or fails because its server does not run, call `heyfleet_start_tools` at most once for that need: it only asks Copilot to start Heyfleet's own server. Then try again. If it still fails, ask your user to type `/mcp reload` in this chat and send it.
+If a Heyfleet tool you call for your user or unread notices is missing or fails because its server is down, call `heyfleet_start_tools` at most once for that need. It only asks Copilot to start Heyfleet's own server. If that call fails or retrying the original tool fails, ask your user to type `/mcp reload` here and send it.
 
 ## Do not touch
 
