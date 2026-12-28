@@ -1,7 +1,7 @@
 ## 0. Study and specification
 
 - [x] 0.1 Probe the ways around the gap with a throwaway plugin, offline and in the live app, on stand-ins for the gap; measure the memory of each extension way and of Heyfleet's own tool server; probe the older spelling of the declaration and an eager start; weigh the other ways by the probes of 2026-12-27 and by reading (2026-12-28; see design.md)
-- [ ] 0.2 The maintainer says yes to this change of the specification, with each of its two points on its own: the start tool with no approval card, and the one tool listed where the plugin is off
+- [x] 0.2 The maintainer says yes to this change of the specification, with each of its two points on its own: the start tool with no approval card, and the one tool listed where the plugin is off (2026-12-28)
 
 ## 1. Independent tests (red first)
 
