@@ -4,7 +4,7 @@
 
 A reminder for a chat that is in a turn SHALL come in at that chat's next step: after the action that runs now, and before the chat goes on. The running turn SHALL NOT be stopped for it. When the turn has no next step, the reminder SHALL start a new turn right when the running one ends. An idle chat SHALL be reminded at once, as "Every notice wakes its chat" says. This SHALL be one rule in Claude Code, Codex, Orca, Antigravity and GitHub Copilot, each in its own way, as harness-plugins says: Codex and Claude Code add the reminder to the running turn with a hook after a tool call; Orca delivers the notice by its own way to steer a busy chat; GitHub Copilot moves its line into the running turn, as today; Antigravity's line came in as a step of the running turn while the chat waited on a tool, as today (maintainer, 2026-12-28).
 
-A new notice SHALL get its reminder at once, also while an earlier notice of that chat waits for its retry. In GitHub Copilot and Codex a notice that is still unread 5 minutes after its first reminder SHALL get one more, by the retry. The notices of a chat SHALL share one retry: it SHALL be due 5 minutes after the earliest first reminder among the chat's unread notices that still owe one; a new notice SHALL never move it later; when it comes, it SHALL count as the second reminder of every unread notice of the chat whose first reminder came before it; and the next first reminder after that SHALL set the next due time (maintainer, 2026-12-28; the due time: AI). Each notice SHALL get at most two reminders in a chat, and none after it is read. A chat SHALL never get a string of reminders: at most one line of ours SHALL wait in a chat's queue at a time, and it SHALL count every unread notice of that chat. A reminder that comes in a running turn SHALL count as that notice's reminder there, first or second, as harness-plugins says for each app.
+A new notice SHALL get its reminder at once, also while an earlier notice of that chat waits for its retry. In GitHub Copilot and Codex, where the 5-minute retry exists today, a notice that is still unread 5 minutes after its first reminder SHALL get one more, by the retry; Claude Code, Antigravity and Orca SHALL keep no retry (maintainer, 2026-12-28; the scope: AI, as it reads the maintainer's point). The notices of a chat SHALL share one retry: it SHALL be due 5 minutes after the earliest first reminder among the chat's unread notices that still owe one; a new notice SHALL never move it later; when it comes, it SHALL count as the second reminder of every unread notice of the chat whose first reminder came before it; and the next first reminder after that SHALL set the next due time (maintainer, 2026-12-28; the due time: AI). Each notice SHALL get at most two reminders in a chat, and none after it is read. A chat SHALL never get a string of reminders. In Codex at most one line of ours SHALL wait in a chat's queue at a time, as "Codex plugin in the Codex app" says. A line that waits cannot change its text: it SHALL count for every unread notice of that chat, because the turn that it starts reads the whole inbox. While a line of ours waits, a new notice SHALL be covered by that line, and in a running turn told at the next step by the hook; no second line SHALL be queued, also when the retry comes due. In GitHub Copilot, how a chat is kept to one line of ours that waits is open for the maintainer, because Heyfleet cannot tell today whether its line still waits after a move into the turn that the app did not confirm; nothing of it SHALL be built before that answer. A reminder that comes in a running turn SHALL count as that notice's reminder there, first or second, as harness-plugins says for each app. `announce-an-unread-wake-again` builds the reminder at once, the shared retry and the one waiting line; this change adds the reminder in a running turn.
 
 A reminder SHALL wait behind the whole running turn only where the app gives no other way:
 
@@ -60,10 +60,20 @@ In a rare case a reminder can come late, but the message is not lost: it stays i
 - **WHEN** notices A, B, C and D get their first reminders in a Copilot or Codex chat at minutes 0, 4, 8 and 12, and nobody reads
 - **THEN** the retry SHALL come at minute 5, for A and B, and at minute 13, for C and D; no notice SHALL get its second reminder later than 5 minutes after its first, and none SHALL get a third
 
+#### Scenario: A new notice while a line waits
+
+- **WHEN** a line of ours waits in a Codex chat's queue behind a running turn, and notice B comes for that chat
+- **THEN** no second line SHALL be queued; the hook SHALL tell B at the next tool call, and when no tool call is left, the waiting line SHALL cover B when it starts, because its turn reads the whole inbox
+
 #### Scenario: No string of reminders
 
-- **WHEN** a line of ours waits in a Codex or Copilot chat's queue, and ten more notices come for that chat
-- **THEN** no second line SHALL be queued, and the waiting line SHALL count every unread notice of that chat
+- **WHEN** a line of ours waits in a Codex chat's queue, and ten more notices come for that chat
+- **THEN** no second line SHALL be queued, and the waiting line SHALL count for every unread notice of that chat
+
+#### Scenario: No retry in the other apps
+
+- **WHEN** a notice for a Claude Code, Antigravity or Orca chat is still unread 5 minutes after its first reminder
+- **THEN** it SHALL get no retry, and it SHALL stay unread for `inbox` and be counted by the next reminder of that chat
 
 #### Scenario: Nothing after the read
 
