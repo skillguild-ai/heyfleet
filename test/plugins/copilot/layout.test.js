@@ -253,7 +253,7 @@ test('plugins/copilot/skills/heyfleet/SKILL.md opens with the desktop-only parag
 // did not start Heyfleet's tools in a chat" (the skill part), tasks 1.1 (2026-12-28).
 const MISSING_TOOLS_PARAGRAPH =
   'If a Heyfleet tool that you call for your user or for unread notices is missing or fails because its server does not run, ' +
-  'call `heyfleet_start_tools` at most once for that need, then try again. ' +
+  "call `heyfleet_start_tools` at most once for that need: it only asks Copilot to start Heyfleet's own server. Then try again. " +
   'If it still fails, ask your user to type `/mcp reload` in this chat and send it.';
 
 test("plugins/copilot/skills/heyfleet/SKILL.md has one section \"When Heyfleet's tools are missing\" whose body is exactly the instruction for the start tool", () => {
