@@ -95,14 +95,27 @@ Layout as the Codex app accepts it:
   `node scripts/mailroom.js --app-server <pid>` by a tool server, with the tool server's Node and environment. It
   runs the mailroom and the waker under the lease for as long as the app's `codex app-server` (the tool server's
   parent) runs, also with no chat loaded. The tool server first claims the row `codex-mailroom-process` in the
-  store, which holds a random token and a time and nothing else, and hands the token over in the environment. The
-  process runs only with that token, and only when `<pid>` is the app's bundled `codex app-server` (its executable,
-  the word `app-server` in its arguments, its start time); it checks this, and that no Orca variable is set, before
-  it opens anything. Run by hand it does nothing. It renews the row every 15 s and deletes it when it ends; after a
+  store, which holds a random token and a time and nothing else, and hands the token over on the Node IPC channel
+  of the start, when the process asks for it and only while that claim holds, read in one look. Before it asks, and
+  before it reads anything of Heyfleet, the process checks that no Orca variable is set, that its own parent is this
+  plugin's tool server (the same Node, running this folder's `scripts/server.js`, as `ps` and `lsof` show it) and a
+  child of `<pid>`, and that `<pid>` is the app's bundled `codex app-server` (its executable, the word `app-server` in
+  its arguments, its start time). It opens the store only after that tool server, which opened it first and so
+  brought it up to date, has answered, so the process changes no store's layout. Right before it reads setup it
+  checks again that the same `codex app-server` still runs. Run by hand, or started by anything else, it reads and
+  opens nothing; when one of these checks fails, it says why on its channel, and the tool server writes one line
+  about it to the app's log, but only while that channel and that tool server are still there. While the process
+  runs, an app-server that is gone or another process stops the work as soon as a look sees it (below); a look that
+  `ps` cannot answer is tried again, and three in a row end the process; neither is reported. It renews the row
+  every 15 s and deletes it when it ends; after a
   crash the token and the time stay until the next claim. It ends when that `codex app-server` is gone (a look every
   2 s, and every 30 s its executable, arguments and start time), or on `SIGTERM`, `SIGINT` or `SIGHUP`, and releases
-  the lease. When it stops by itself, a tool server that still runs takes the mailroom over within a minute, starts a
-  new process within two minutes, and gives it the lease. It listens on no network port, and its own output goes nowhere:
+  the lease. When it stops by itself, only a tool server that still runs takes over: within a minute it takes the
+  mailroom, within two minutes it starts a new process and gives it the lease. When no tool server runs any more,
+  because every chat with the plugin has unloaded, nothing tries again until one loads; notices wait in Google, up
+  to 7 days, and a later launch need not show that there was a gap. When the app does not let the tool server list processes,
+  the plugin lists no tools, starts no process and says nothing about it. Delivery comes back once a chat with the
+  plugin loads a tool server that can list processes. It listens on no network port, and its own output goes nowhere:
   the lines it owes the app's log for a wake that failed or may have failed, or a chat it could not open, wait in the
   store as `codex-untold:` rows (kind and time only), and the next tool server that runs writes them to its standard
   error, once, and deletes them; a row that no tool server wrote is deleted by a later run of the plugin once it is

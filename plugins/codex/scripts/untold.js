@@ -8,7 +8,8 @@
 // one state row per notice and chat, UNTOLD_PREFIX + `<message>:<chat>`, with
 // only { kind, at }. The next Codex tool server that runs writes the line,
 // with the waker's text, to its standard error, once, and deletes the rows
-// right after the write. A row UNTOLD_MAX_AGE_MS old is deleted with no line.
+// right after the write. A row UNTOLD_MAX_AGE_MS old is deleted with no line,
+// by a tool server or by the background process.
 
 import { inTransaction } from '../core/store.js';
 import { chatIdentity } from '../core/chats.js';
@@ -73,6 +74,18 @@ export function recordUntold(store, { kind, chat, messages, now = Date.now() } =
     dropOld(store, now, UNTOLD_MAX_AGE_MS);
     const value = JSON.stringify({ kind, at: now });
     for (const message of ids) store.setState(`${UNTOLD_PREFIX}${message}:${chat}`, value);
+  });
+}
+
+// Deletes, with no line, what is maxAgeMs old; gives the number of rows that
+// went. The background process calls it at its start and at each renewal, so
+// that nothing outlives 7 days while only it runs (2026-12-28).
+export function expireUntold(store, { now = Date.now(), maxAgeMs = UNTOLD_MAX_AGE_MS } = {}) {
+  if (!Number.isFinite(now)) return 0;
+  return inTransaction(store, () => {
+    const before = rows(store).length;
+    dropOld(store, now, maxAgeMs);
+    return before - rows(store).length;
   });
 }
 
