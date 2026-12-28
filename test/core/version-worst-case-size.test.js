@@ -67,7 +67,7 @@ function fyiWithTokenAndVersion({ from, n, fromBot, toBot, toChat, replyTo, body
 
 // Fast bulk SQL insert of 9,999 unread messages + 9,999 read open jobs routed to
 // the fallback chat, producing 4-digit counts without sealing 20,000 messages.
-function seedFourDigitCounts(store, senderId, { toBot, toChat, fromAddr, replyTo }) {
+function seedFourDigitCounts(store, senderId, { toBot, toChat, fromAddr, replyTo, count = 9999 }) {
   inTransaction(store, () => {
     const insertUnread = store.db.prepare(
       `INSERT INTO messages (message_id, kind, from_id, from_bot, from_address, to_bot, to_chat, reply_to, body, created, expires, account, outcome, wake, state, sender_version)
@@ -77,7 +77,7 @@ function seedFourDigitCounts(store, senderId, { toBot, toChat, fromAddr, replyTo
       `INSERT INTO messages (message_id, kind, from_id, from_bot, from_address, to_bot, to_chat, reply_to, body, created, expires, account, outcome, wake, state, read_at, sender_version)
        VALUES (?, 'notice', ?, ?, ?, ?, ?, ?, 'o', ?, ?, ?, 'token did not match', 2, 'read', ?, ?)`,
     );
-    for (let i = 0; i < 9999; i += 1) {
+    for (let i = 0; i < count; i += 1) {
       const hexUnread = `aa${i.toString(16).padStart(30, '0')}`;
       insertUnread.run(hexUnread, senderId, long('b'), fromAddr, toBot, toChat, replyTo, NOW + MINUTE, NOW + DAY, ACCOUNT, MAX_VERSION);
       const hexOpen = `bb${i.toString(16).padStart(30, '0')}`;
@@ -86,8 +86,8 @@ function seedFourDigitCounts(store, senderId, { toBot, toChat, fromAddr, replyTo
   });
 }
 
-function setupWorstCaseStore(t, { prefix, ownHarness = 'claude-code', fallbackBot = 'main', orcaBot = null } = {}) {
-  const senderPrefix = `${long('p')}/${long('m')}/${long('h')}`;
+function setupWorstCaseStore(t, { prefix, ownHarness = 'claude-code', fallbackBot = 'main', orcaBot = null, senderHarness = long('h') } = {}) {
+  const senderPrefix = `${long('p')}/${long('m')}/${senderHarness}`;
   const sender = peer(0x75, senderPrefix, ACCOUNT);
   const ctx = setup(t, { prefix });
   befriendOn(ctx.store, A, sender, { card: false, now: NOW - DAY });
@@ -256,4 +256,74 @@ test('worst-case Orca mail waiting job (both words fallback and show_choice) wit
     assert.equal(bytes(parsed.text), 7500 + 441 * 2, 'all 441 lines quoted');
     assertOnlyQuoted(parsed.text, WORST_NOTICE);
   }
+});
+
+// Orca's inbox carries a line of its own for a waiting job with the choice on
+// (2026-12-28), so the worst case is checked with Orca as the receiver too:
+// the Home Chat of the fallback bot holds the job (its home key), everything
+// else as above (review of 2026-12-28, which measured 10,321, 10,285 and 10,273
+// bytes for the three cases below).
+async function orcaInboxWorstCase(t, { prefix, senderHarness, count }) {
+  const h = setupWorstCaseStore(t, { prefix, ownHarness: 'orca', orcaBot: 'main', ...(senderHarness ? { senderHarness } : {}) });
+  writeKey(h.store); // activates failed Google login banner (PROBLEM)
+  const fromAddr = `${h.senderPrefix}/${long('b')}`;
+  const job = jobWithTokenAndVersion({ ...h.base, body: WORST_NOTICE, created: NOW + SECOND });
+  const received = await h.deliverWire([job.pulled], NOW + 2 * MINUTE);
+  assert.equal(received.results[0].result, 'stored', `${prefix}: the job is stored`);
+  seedFourDigitCounts(h.store, idText(h.sender.id), { toBot: h.base.toBot, toChat: h.base.toChat, fromAddr, replyTo: h.base.replyTo, count });
+  const tools = createTools({
+    store: h.store,
+    identity: A,
+    address: h.ownAddress,
+    account: ACCOUNT,
+    clock: () => NOW + 3 * MINUTE,
+    fallback: 'main',
+    choice: true,
+    kick: () => {},
+    wait: async () => ({ status: 'timeout' }),
+  });
+  const read = (args) => tools.inbox(args, { chat: 'orca-home:main' });
+  return { h, job, fromAddr, read };
+}
+
+// The checks of a waiting job's answer in Orca, its size last.
+function assertOrcaChoiceAnswer(answer, { what, job, fromAddr, count }) {
+  assert.equal(answer.status, 'ok', `${what}: ${answer.text.slice(0, 300)}`);
+  assert.ok(answer.text.startsWith(`${PROBLEM}\n\n`), `${what}: failed login banner included`);
+  const body = answer.text.slice(PROBLEM.length + 2);
+  const first = body.split('\n')[0];
+  assert.ok(first.includes(`job ${job.idHex}`), `${what}: the answer is the job: ${first}`);
+  assert.ok(first.includes(`from ${fromAddr}, Heyfleet ${MAX_VERSION} (unverified), `), `${what}: first line: ${first}`);
+  assert.ok(first.includes(`account ${ACCOUNT} (token did not match)`), `${what}: 320-char account + longest outcome`);
+  if (count !== undefined) {
+    assert.match(body, new RegExp(`\\n${count} more unread messages wait: `), `${what}: ${count} waiting`);
+    assert.match(body, new RegExp(`\\n${count} other open jobs; `), `${what}: ${count} open jobs`);
+  }
+  const waits = body.split('\n').find((l) => /^Job waits for your user\b/.test(l));
+  assert.ok(waits, `${what}: the line of a waiting job: ${body.slice(0, 2000)}`);
+  assert.match(waits, /\bshow_choice\b/, `${what}: ${waits}`);
+  assert.match(waits, /\bvisible line\b/, `${what}: Orca's line keeps the visible line: ${waits}`);
+  assert.match(waits, /NO_REPLY/, `${what}: Orca's line keeps NO_REPLY: ${waits}`);
+  assert.match(waits, /\byes in words\b.*inbox.*start/i, `${what}: ${waits}`);
+  assert.equal(body.split('\n').at(-1), closeWaits(job.idHex), `${what}: the closing line stays last`);
+  const parsed = split(body, LAST, closeWaits(job.idHex));
+  assert.equal(bytes(parsed.text), 7500 + 441 * 2, `${what}: all 441 lines quoted`);
+  assertOnlyQuoted(parsed.text, WORST_NOTICE);
+  const size = bytes(answer.text);
+  assert.ok(size < MAX_ANSWER_BYTES, `${what} must be < ${MAX_ANSWER_BYTES} bytes, got ${size}`);
+}
+
+test('worst-case Orca inbox, waiting job with show_choice, 24-char version and 9,999 counts: the first read and the read again by id stay strictly under 10,240 bytes', T, async (t) => {
+  const { job, fromAddr, read } = await orcaInboxWorstCase(t, { prefix: 'ver-worst-orca-inbox-', count: 9999 });
+  const first = await read({ id: job.idHex });
+  const again = await read({ id: job.idHex });
+  const sizes = { first: bytes(first.text), again: bytes(again.text) };
+  assertOrcaChoiceAnswer(first, { what: `Orca inbox first read (sizes ${JSON.stringify(sizes)})`, job, fromAddr, count: 9999 });
+  assertOrcaChoiceAnswer(again, { what: `Orca inbox read again by id (sizes ${JSON.stringify(sizes)})`, job, fromAddr });
+});
+
+test('Orca inbox, waiting job with show_choice from a Claude Code sender, two other unread messages and two open jobs, first read without an id: strictly under 10,240 bytes', T, async (t) => {
+  const { job, fromAddr, read } = await orcaInboxWorstCase(t, { prefix: 'ver-mild-orca-inbox-', senderHarness: 'claude-code', count: 2 });
+  const first = await read({});
+  assertOrcaChoiceAnswer(first, { what: 'Orca inbox, first read without an id', job, fromAddr, count: 2 });
 });

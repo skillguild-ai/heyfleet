@@ -148,7 +148,7 @@ export async function wakeDue(store, { lease, generation = lease.generation, bot
           result = (await deliver({
             botId: target.id,
             chatId: isHomeKey(chat) ? null : chat,
-            text: wrapNotice(notice, bot),
+            text: wrapNotice(notice, bot, null, { orca: true }),
             path: target.path,
             ...(signal ? { signal } : {}),
           })) ?? { outcome: 'uncertain' };
