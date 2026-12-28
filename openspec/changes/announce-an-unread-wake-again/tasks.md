@@ -1,6 +1,6 @@
 ## 1. Independent tests (red first)
 
-- [ ] 1.1 A separate test author writes tests from the report, this change and the public interface (`wakeDue`, `promptSeen`, `inboxRead`, `openWaiting`, the tool server's `inbox`, the prompt hook), with an injected clock and rounds driven one by one, never by real time:
+- [x] 1.1 A separate test author writes tests from the report, this change and the public interface (`wakeDue`, `promptSeen`, `inboxRead`, `openWaiting`, the tool server's `inbox`, the prompt hook), with an injected clock and rounds driven one by one, never by real time:
   - the retry 5 minutes after a first wake that went out, and not before, in Copilot and in Codex (line start seen; no start seen, counted from the queueing or the opening, whichever is later)
   - a notice that came in the 5 minutes is announced in the retry and causes no retry of its own; the count is of all unread notices
   - the sequence A at 0, B at 2, retry at 5, C at 21, C's retry at 26: A and B cause nothing after 5
@@ -14,18 +14,18 @@
   - the line of a Codex retry: the one-hour rule when it never starts; after its start, a read ends its hold at once, else 15 minutes; both orders of the two lines with the prompt hook
   - an uncertain retry: no further attempt and no hint of its own
   - the retry asks Copilot's `ready` and the lease again; a hold of an older version repeats nothing
-- [ ] 1.2 The test author brings the existing tests that pin the old promise (one announcement, a 15-minute hold after a first wake that went out) in line with this change, keeping every other check, and lists each one
-- [ ] 1.3 Run them before the code and read the expected failures
+- [x] 1.2 The test author brings the existing tests that pin the old promise (one announcement, a 15-minute hold after a first wake that went out) in line with this change, keeping every other check, and lists each one
+- [x] 1.3 Run them before the code and read the expected failures
 
 ## 2. Implementation
 
-- [ ] 2.1 `core/copilot-waker.js` and `plugins/codex/scripts/waker.js`: the retry row and the retry; `npm run build`
-- [ ] 2.2 Update `docs/design.md`, `README.md`, `PRIVACY.md`, the plugin READMEs and the five skills
+- [x] 2.1 `core/copilot-waker.js` and `plugins/codex/scripts/waker.js`: the retry row and the retry; `npm run build`
+- [x] 2.2 Update `docs/design.md`, `README.md`, `PRIVACY.md`, the plugin READMEs and the five skills
 
 ## 3. Checks
 
-- [ ] 3.1 Run `npm test` and `npm run spec:validate`
-- [ ] 3.2 Run deliberate breaks of the new code in a scratch copy and confirm each is caught by a test
+- [x] 3.1 Run `npm test` and `npm run spec:validate`
+- [x] 3.2 Run deliberate breaks of the new code in a scratch copy and confirm each is caught by a test
 
 ## 4. Review and archive
 
