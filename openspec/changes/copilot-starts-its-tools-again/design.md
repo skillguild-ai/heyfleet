@@ -23,6 +23,8 @@ Probes with a throwaway plugin (a one-tool server and an extension, no Heyfleet 
 - **The log line.** After a start or a reload it writes `heyfleet: Copilot did not start Heyfleet's tools in chat <chat id>; started them again` (or `reloaded the chat's tool servers`) to Heyfleet's log, where it can; a log that cannot be written changes nothing.
 - **The off-switch.** The same rules as the plugin's hooks and server (`scripts/gate.js`): off under a non-launch `ORCA_` variable, and off unless the chat's `copilot-runtime` was started by the app's own `github`. When the check cannot run (for example a sandbox that refuses `ps`), it counts as off: the extension then does nothing, and the line for the agent remains.
 - **The line for the agent** (`scripts/session-start.js`) keeps its trigger and second look; only its text changes (see the spec delta).
+- **When the extension itself fails.** Copilot does not start it, it ends, a call is refused, or the start does not take: the chat stays as in 0.6.0. Its hooks, its other tools, the agent's line and the waker's log line do not depend on the extension. The agent looks once more, then asks its user to type `/mcp reload`. A server that fails again after one start waits for the next bring-back.
+- **Where it runs.** In every chat of the desktop app that loads the plugin, also in the chats that the app opens by itself at its start (two seen live); one process per loaded chat, ended with the chat.
 
 ## Decisions
 
