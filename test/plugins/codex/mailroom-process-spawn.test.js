@@ -1,7 +1,9 @@
 // Tests of the Codex mailroom's background process as a real process, on
 // macOS only: `node plugins/codex/scripts/mailroom.js --app-server <pid>`
-// (main()), with the token in HEYFLEET_CODEX_MAILROOM_TOKEN as a tool server
-// gives it, and without it, as when it is run by hand.
+// (main()), with the token handed over in one message on its Node IPC channel
+// as a tool server gives it (spawn with stdio [..., 'ipc'], child.send({ token }),
+// then child.disconnect(); 2026-12-28, the token no longer travels in the
+// environment), and with no IPC channel, as when it is run by hand.
 // Requirement: openspec/changes/codex-mailroom-lives-with-the-app
 //   (specs/harness-plugins/spec.md "Codex plugin in the Codex app", scenarios
 //   "Inside Orca", "The process run by hand", "The app quits or its app-server
@@ -26,7 +28,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { spawn } from 'node:child_process';
 import {
-  PROCESS_KEY, TOKEN_ENV, readMailroomProcess, claimMailroomProcess, lookUpProcess, isAppServer,
+  PROCESS_KEY, readMailroomProcess, claimMailroomProcess, lookUpProcess, isAppServer,
 } from '../../../plugins/codex/scripts/mailroom.js';
 import { scratch, waitFor, sleep } from '../../core/helpers/procs.js';
 import { makeHome, codexStore, envWithoutOrca, within, listTree, pluginDir, scriptsDir } from './helpers.js';
@@ -35,6 +37,26 @@ const skip = process.platform !== 'darwin' ? 'macOS only: on Linux the gate read
 const SCRIPT = path.join(scriptsDir, 'mailroom.js');
 const OPTIONS = { skip, timeout: 60_000 };
 const SLEEP = 'setInterval(()=>{},1e6)';
+// The variable that carried the token before 2026-12-28: never set for the script.
+const OLD_TOKEN_VAR = 'HEYFLEET_CODEX_MAILROOM_TOKEN';
+
+// The launch handshake of a tool server: one message { token } on the IPC
+// channel, then the channel is closed. A send that finds the channel closed
+// (the script already ended) is fine.
+function handOver(proc, token) {
+  const close = () => {
+    try {
+      if (proc.connected) proc.disconnect();
+    } catch {
+      // already closed
+    }
+  };
+  try {
+    proc.send({ token }, close);
+  } catch {
+    close();
+  }
+}
 
 const holderOf = (store) => store.db.prepare('SELECT holder FROM lease WHERE one = 1').get()?.holder ?? null;
 const rawRow = (store) => store.getState(PROCESS_KEY);
@@ -76,7 +98,8 @@ function sleeperAt(s, start, emptyPath, rel, words) {
 }
 
 // A scratch world: an empty PATH folder, the stand-in app-server running as a
-// sleeper, and run() to start the script for a home, with or without a token.
+// sleeper, and run() to start the script for a home, with a token handed over
+// IPC as a tool server does, or with no IPC channel (no token: run by hand).
 async function world(t) {
   const s = scratch(t, 'issue121-proc-');
   const start = children(t, s);
@@ -89,11 +112,13 @@ async function world(t) {
   const run = (home, { token, extraEnv = {}, appServerPid = app.proc.pid } = {}) => {
     const env = envWithoutOrca({ HOME: home, PATH: emptyPath, ...extraEnv });
     delete env.NODE_TEST_CONTEXT; // the script is not a test file
-    delete env[TOKEN_ENV];
-    if (token !== undefined) env[TOKEN_ENV] = token;
-    return start(process.execPath, [SCRIPT, '--app-server', String(appServerPid)], {
-      cwd: pluginDir, env, stdio: ['ignore', 'pipe', 'pipe'],
+    delete env[OLD_TOKEN_VAR];
+    const ipc = token !== undefined;
+    const child = start(process.execPath, [SCRIPT, '--app-server', String(appServerPid)], {
+      cwd: pluginDir, env, stdio: ipc ? ['ignore', 'pipe', 'pipe', 'ipc'] : ['ignore', 'pipe', 'pipe'],
     });
+    if (ipc) handOver(child.proc, token);
+    return child;
   };
   const setUp = (name = 'home') => {
     const b = makeHome(s, name, 'codex', { machine: 'mac-b', account: 'b-msg@example.com' });

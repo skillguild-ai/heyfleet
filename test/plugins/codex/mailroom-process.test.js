@@ -26,11 +26,11 @@ import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import path from 'node:path';
 import { EventEmitter } from 'node:events';
+import { isDeepStrictEqual } from 'node:util';
 import {
   PROCESS_KEY,
   PROCESS_RENEW_MS,
   PROCESS_STALE_MS,
-  TOKEN_ENV,
   readMailroomProcess,
   mailroomProcessRunning,
   claimMailroomProcess,
@@ -213,9 +213,12 @@ function backgroundStarter(w, options = {}) {
 
 // ============================================================ the row
 
-test('PROCESS_KEY, TOKEN_ENV and the times are those of the design: codex-mailroom-process, HEYFLEET_CODEX_MAILROOM_TOKEN, 15 s and 45 s', () => {
+// The variable that carried the token before 2026-12-28; the token now goes
+// over the IPC channel of the launch, never in the environment.
+const OLD_TOKEN_VAR = 'HEYFLEET_CODEX_MAILROOM_TOKEN';
+
+test('PROCESS_KEY and the times are those of the design: codex-mailroom-process, 15 s and 45 s', () => {
   assert.equal(PROCESS_KEY, 'codex-mailroom-process');
-  assert.equal(TOKEN_ENV, 'HEYFLEET_CODEX_MAILROOM_TOKEN');
   assert.equal(PROCESS_RENEW_MS, 15_000);
   assert.equal(PROCESS_STALE_MS, 45_000);
 });
@@ -1097,15 +1100,36 @@ function fakeSpawn({ throws = false } = {}) {
     child.pid = 5151;
     child.unrefs = 0;
     child.unref = () => { child.unrefs += 1; };
+    // The IPC channel of stdio [..., 'ipc']: each send recorded with its
+    // callback, which the test runs itself; disconnect() counted.
+    child.connected = true;
+    child.sent = [];
+    child.disconnects = 0;
+    child.send = (message, ...rest) => {
+      child.sent.push({ message, callback: rest.find((x) => typeof x === 'function') ?? null });
+      return true;
+    };
+    child.disconnect = () => {
+      child.disconnects += 1;
+      child.connected = false;
+    };
     calls.at(-1).child = child;
     return child;
   };
   return { calls, spawn };
 }
 
-test('spawnMailroomProcess starts <execPath> <mailroom.js> --app-server <pid>, detached, no output, the env with the token in it, from the plugin folder, and unrefs it', () => {
+// The environment without the old token variable.
+const withoutOldToken = (env) => {
+  const copy = { ...env };
+  delete copy[OLD_TOKEN_VAR];
+  return copy;
+};
+
+test('spawnMailroomProcess starts <execPath> <mailroom.js> --app-server <pid>, detached, no output, an IPC channel, the env without any token, from the plugin folder, sends { token } once and closes the channel after the send, and unrefs it', () => {
   const f = fakeSpawn();
-  const env = { HOME: '/nowhere/kq-test', PATH: '/bin' };
+  // A token left over in the given env (an older tool server's) is not passed on.
+  const env = { HOME: '/nowhere/kq-test', PATH: '/bin', [OLD_TOKEN_VAR]: 'left-over-token' };
   const child = spawnMailroomProcess({ appServerPid: 4242, token: 'ab12cd34', env, execPath: '/opt/test/node', spawn: f.spawn });
   assert.equal(f.calls.length, 1);
   const [{ command, args, options, child: made }] = f.calls;
@@ -1115,21 +1139,33 @@ test('spawnMailroomProcess starts <execPath> <mailroom.js> --app-server <pid>, d
   assert.ok(!args.some((a) => String(a).includes('ab12cd34')), 'the token is not in argv');
   assert.ok(path.isAbsolute(args[0]), 'an absolute script path');
   assert.equal(options.detached, true);
-  assert.equal(options.stdio, 'ignore');
-  assert.deepEqual(options.env, { ...env, [TOKEN_ENV]: 'ab12cd34' });
-  assert.deepEqual(env, { HOME: '/nowhere/kq-test', PATH: '/bin' }, 'the given env itself is not changed');
+  assert.deepEqual(options.stdio, ['ignore', 'ignore', 'ignore', 'ipc'], 'no output, and an IPC channel for the token');
+  assert.deepEqual(options.env, { HOME: '/nowhere/kq-test', PATH: '/bin' }, `the env with no token variable: ${JSON.stringify(options.env)}`);
+  assert.ok(!Object.values(options.env).some((v) => String(v).includes('ab12cd34')), 'the token is nowhere in the env');
+  assert.deepEqual(env, { HOME: '/nowhere/kq-test', PATH: '/bin', [OLD_TOKEN_VAR]: 'left-over-token' }, 'the given env itself is not changed');
   assert.equal(path.resolve(options.cwd), path.resolve(pluginDir), 'cwd is the plugin folder');
+  assert.equal(made.sent.length, 1, 'exactly one message on the IPC channel');
+  assert.deepEqual(made.sent[0].message, { token: 'ab12cd34' }, 'the message is { token }');
+  assert.equal(typeof made.sent[0].callback, 'function', 'sent with a callback');
+  assert.equal(made.disconnects, 0, 'the channel stays open until the send\'s callback ran');
+  made.sent[0].callback(null);
+  assert.equal(made.disconnects, 1, 'disconnect() once the send\'s callback ran');
+  assert.equal(made.sent.length, 1, 'still one message');
   assert.equal(made.unrefs, 1, 'unref() called');
   assert.doesNotThrow(() => made.emit('error', new Error('spawn ENOENT')), 'a child error event is caught');
 });
 
-test('spawnMailroomProcess defaults: process.execPath and process.env with the token', () => {
+test('spawnMailroomProcess defaults: process.execPath and process.env without the token variable, the token sent over IPC', () => {
   const f = fakeSpawn();
   spawnMailroomProcess({ appServerPid: 77, token: 'ef56', spawn: f.spawn });
   assert.equal(f.calls[0].command, process.execPath);
-  assert.deepEqual(f.calls[0].options.env, { ...process.env, [TOKEN_ENV]: 'ef56' });
-  assert.equal(process.env[TOKEN_ENV], undefined, 'process.env itself is not changed');
+  // Compared without printing: a failure must not put this process's environment in the output.
+  const given = f.calls[0].options.env;
+  assert.equal(given !== null && typeof given === 'object' && Object.hasOwn(given, OLD_TOKEN_VAR), false, `the env given to the child has no ${OLD_TOKEN_VAR}`);
+  assert.ok(isDeepStrictEqual(given, withoutOldToken(process.env)), 'the env given to the child is process.env without the token variable');
+  assert.equal(process.env[OLD_TOKEN_VAR], undefined, 'process.env itself is not changed');
   assert.deepEqual(f.calls[0].args.slice(1), ['--app-server', '77']);
+  assert.deepEqual(f.calls[0].child.sent.map((s) => s.message), [{ token: 'ef56' }], 'the token goes over IPC');
 });
 
 test('spawnMailroomProcess gives null and does not throw when spawn throws', () => {
