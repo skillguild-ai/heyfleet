@@ -391,6 +391,48 @@ test('main(argv, deps) with a parentOf that names another parent (or none) retur
   }
 });
 
+// Only a tool server of the plugin starts the process (scenario "The process
+// run by hand"): its launcher is a child of the app-server, never the
+// app-server itself (2026-12-28: a check that also took ppid === app-server
+// was not caught by any test).
+test('main(argv, deps) whose own parent is the app-server itself (deps.ppid is the app-server, whose parent is another pid) returns off: it never calls receiveToken, and an older store stays byte for byte as it was', OPTIONS, async (t) => {
+  const w = await world(t);
+  const b = w.setUp();
+  const old = olderStore(w.s, b.home);
+  const before = listTree(b.home);
+  const appServerPid = w.app.proc.pid; // a real app-server look, so that only the launcher check stops it
+  let asked = 0;
+  const parents = [];
+  const env = envWithoutOrca({ HOME: b.home, PATH: w.emptyPath });
+  delete env[OLD_TOKEN_VAR];
+  const result = await within(main(['--app-server', String(appServerPid)], {
+    home: b.home,
+    env,
+    ppid: appServerPid,
+    parentOf: (pid) => {
+      parents.push(pid);
+      return pid === appServerPid ? 1 : null;
+    },
+    receiveToken: async () => {
+      asked += 1;
+      return old.token;
+    },
+    tokens: TOKENS,
+    certs,
+    makePubSub: () => {
+      throw new Error('no Pub/Sub may be made for a launch by the app-server itself');
+    },
+    every: () => () => {},
+    queue: queueRecorder(true).queue,
+    log: () => {},
+  }), EXIT_BOUND_MS, 'main to return');
+  assert.equal(asked, 0, 'receiveToken is never called when the launcher is the app-server itself, not a tool server of it');
+  assert.equal(result, 'off', `main returns off (got ${JSON.stringify(result)})`);
+  assert.ok(parents.every((pid) => pid === appServerPid), `the launcher is checked as parentOf(deps.ppid) (calls: ${JSON.stringify(parents)})`);
+  assertSameStore(old, 'a launch by the app-server itself');
+  assert.deepEqual(listTree(b.home), before, 'nothing created or removed under home');
+});
+
 // ============================================================ a launch by a tool server, in-process, with no real deadline
 
 // The times of the row, on the injected clock: the tool server claims at T1,
