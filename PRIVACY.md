@@ -46,18 +46,18 @@ Heyfleet also talks to Google in these ways:
 
 What stands in a chat goes to the company whose AI runs that chat, for example Anthropic for Claude or OpenAI for Codex. From Heyfleet, that is:
 
-- the text of each notice that the chat sends or reads, with the addresses, the time and the sender's Google account;
+- the text of each notice that the chat sends or reads, with the addresses, the time, the sender's Google account, and the other side's unverified Heyfleet version (on received notices and job ends, what arrived with the message; in `send` answers for a confirmed friend, what this side knows);
 - how a job ended (done, refused or failed) and its result, when the chat ends a job or reads the end of one that it sent;
 - for a job that the chat reads, whether jobs from its sender start at once, and since when, or wait for you; and for a message that is no job, whether jobs from its sender start at once or ask you first;
 - the IDs, senders and reading times of the jobs read in that chat that have not ended, when nothing else waits;
 - your own address, friend code and Google account, when the agent asks who it is;
 - the addresses, friend codes and Google accounts of your friends, and of those who added you and whom you have not added, with when each friend request came, when the agent lists them;
 - whether the jobs of each friend ask you first or start at once, when the agent lists your friends or changes that setting;
-- the record of the app that the chat runs in, when the agent shows it with `log`: for each notice that this app sent or got, its addresses, its time, whether and when it was read, for a job how its start was allowed and when, and how it ended, and the first words of its text; for one notice asked for by its ID, its whole text and result;
+- the record of the app that the chat runs in, when the agent shows it with `log`: for each notice that this app sent or got, its addresses, its time, the other side's unverified Heyfleet version (with its source on sent entries), whether and when it was read, for a job how its start was allowed and when, and how it ended, and the first words of its text; for one notice asked for by its ID, its whole text and result;
 - when a name moves from one chat to another chat of the same app, the ID that the app gives the other chat and the times of the move, in the answers of the chat that takes the name and of the chat that lost it, and nothing else of the other chat;
 - the mailboxes of the app, when the agent lists them with `friends` `mailboxes`: each name, the ID that the app gives the chat that holds it, and since when, and nothing else of that chat;
 - a hint such as `heyfleet: 1 unread for shop`, and in GitHub Copilot the line that Copilot did not start Heyfleet's tools in this chat;
-- where the app shows the choice of a job that waits: the job's ID in the agent's call that shows it, and, after you press Start, Heyfleet's report that you started that job and when. The sender, the text and the state that the choice shows go from Heyfleet on your computer to the page in the app, or in Claude Code to the plugin's mod, and do not stand in the chat; the app passes them on, and what it keeps of them is in its own rules.
+- where the app shows the choice of a job that waits: the job's ID in the agent's call that shows it, and, after you press Start, Heyfleet's report that you started that job and when. The sender (with their unverified Heyfleet version), the text and the state that the choice shows go from Heyfleet on your computer to the page in the app, or in Claude Code to the plugin's mod, and do not stand in the chat; the app passes them on, and what it keeps of them is in its own rules.
 
 So a notice from Claude Code to Codex can be read by both companies. The app also keeps the chat in its own history. What the company and the app do with it is in their own privacy rules, not in ours.
 

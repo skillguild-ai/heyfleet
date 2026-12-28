@@ -31,7 +31,7 @@ A message in your chat that starts with `heyfleet:` came from the Heyfleet plugi
 
 ## Receiving
 
-- "heyfleet: N unread for <name>" means notices wait for this chat: call `inbox` to read them. Each shows who sent it and where to reply.
+- "heyfleet: N unread for <name>" means notices wait for this chat: call `inbox` to read them. Each shows who sent it, their unverified Heyfleet version (display only), and where to reply.
 - **Fallback chat**: if this chat holds this harness's fallback name (chosen at setup, `main` by default), it also receives notices addressed to names nobody set up here; the notice's first line says who it was for (`for <addressee>`). Pass it on or tell your user.
 - A notice can come late: Copilot chats are woken only while at least one app chat is loaded, or while Orca is open with its Heyfleet plugin on, and the app unloads even the selected chat about 10 minutes after its window is hidden or covered. The notices wait meanwhile, up to 7 days, and a message in any app chat brings them.
 
@@ -46,9 +46,9 @@ A message in your chat that starts with `heyfleet:` came from the Heyfleet plugi
 - `to` is a full address: `person/machine/harness/name`, optionally `/chat`. Without a chat name the notice goes to that name's `home` chat.
 - From a chat with an identity, the notice goes out under your name and replies come back to this chat; give `reply_to` only to send replies elsewhere. From a chat with no name, give `from` and the `reply_to` that your user gives you.
 - Every message, a job too, wakes its receiver, and each wake costs a turn in that chat. In Codex and GitHub Copilot, a wake not read in 5 minutes can repeat once. The table shows when the chat sees it.
-- Set `fyi: true` when you expect nothing back, for example in an answer that closes a matter. The receiver is woken all the same and is told not to answer.
-- `send` answers "published", "not sent" (with the reason) or "outcome unknown". After "outcome unknown", send again with `retry` set to the id it gave, so the receiver gets it once.
-- When you expect an answer or an action and nobody has read the notice after 30 minutes, Heyfleet tells the chat that waits for the answer, once, with a `[heyfleet report`. You are not told for a notice with `fyi: true`, nor when the receiver has not reported reading a notice so far; the answer of `send` says which it is. A report is not answered. Do not just send the notice again: it may still wait there. Or the other side has removed you or not confirmed your new keys; then it was dropped, and a new one arrives only once that is settled. Tell your user, or take another way.
+- Set `fyi: true` when you expect nothing back, for example in an answer that closes a matter. The receiver is woken all the same and is told not to answer. Leave it out when you expect an answer or an action.
+- `send` answers "published", "not sent" (with the reason) or "outcome unknown", plus the receiver's unverified Heyfleet version (display only) when identified. After "outcome unknown", send again with `retry` set to the id it gave, so the receiver gets it once.
+- When nobody reads a non-FYI notice or job within 30 minutes, or it expires sooner, Heyfleet tells the waiting chat once with `[heyfleet report` (not for `fyi: true`, nor if the receiver has never reported reading; `send` says which). Never answer a report. Do not just resend: it may still wait, or the other side removed you or has not confirmed your new keys (dropped; a new one arrives only once settled). Tell your user, or take another way.
 
 | Receiving app | Chat is idle | Chat is in a turn | App is closed, or the chat cannot be woken |
 |---|---|---|---|

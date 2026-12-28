@@ -46,7 +46,7 @@ bot system — a bot system is one way to use Heyfleet).
 
 A line such as `heyfleet: 2 unread for shop-api` means notices wait for this
 chat: call `inbox` when you reach a good point in your work. Each notice shows
-who sent it and where to reply.
+who sent it, their unverified Heyfleet version (display only), and where to reply.
 
 ## Being woken
 
@@ -82,11 +82,12 @@ says who it was for (`for <addressee>`). Pass it on or tell your user.
 - Every message, a job too, wakes its receiver, and each wake costs a turn in that chat. In Codex and GitHub Copilot, a wake not read in 5 minutes can repeat once. The table shows when the chat sees it.
 - Set `fyi: true` when you expect nothing back, for example in an answer that
   closes a matter. The receiver is woken all the same and is told not to
-  answer.
-- `send` answers "published", "not sent" (with the reason) or "outcome unknown".
+  answer. Leave it out when you expect an answer or an action.
+- `send` answers "published", "not sent" (with the reason) or "outcome unknown",
+  plus the receiver's unverified Heyfleet version (display only) when identified.
   After "outcome unknown", send again with `retry` set to the id it gave, so the
   receiver gets it once.
-- When you expect an answer or an action and nobody has read the notice after 30 minutes, Heyfleet tells the chat that waits for the answer, once, with a `[heyfleet report`. You are not told for a notice with `fyi: true`, nor when the receiver has not reported reading a notice so far; the answer of `send` says which it is. A report is not answered. Do not just send the notice again: it may still wait there. Or the other side has removed you or not confirmed your new keys; then it was dropped, and a new one arrives only once that is settled. Tell your user, or take another way.
+- When nobody reads a non-FYI notice or job within 30 minutes, or it expires sooner, Heyfleet tells the waiting chat once with `[heyfleet report` (not for `fyi: true`, nor if the receiver has never reported reading; `send` says which). Never answer a report. Do not just resend: it may still wait, or the other side removed you or has not confirmed your new keys (dropped; a new one arrives only once settled). Tell your user, or take another way.
 
 | Receiving app | Chat is idle | Chat is in a turn | App is closed, or the chat cannot be woken |
 |---|---|---|---|

@@ -226,14 +226,21 @@ export function sentVersion(store, { messageId, payload } = {}) {
 // re-added and confirmed again) and falls back to the notice's historical
 // record; unmarked notices to a currently confirmed friend use live peerVersion.
 export function effectiveSentReceiverVersion(store, { messageId, payload } = {}) {
-  const p = payload ?? firstNoticePayload(store, messageId);
-  const id = messageId ?? p?.messageId;
-  const peerBytes = typeof p?.to === 'string' && /^[0-9a-f]{32}$/.test(p.to) ? Buffer.from(p.to, 'hex') : null;
-  if (noticeReceiverRemoved(store, id) || !peerBytes || !isFriend(store, peerBytes)) {
-    return { live: false, ...sentVersion(store, { messageId: id, payload: p }) };
+  const { db } = store;
+  const own = !db.isTransaction;
+  if (own) db.exec('BEGIN');
+  try {
+    const p = payload ?? firstNoticePayload(store, messageId);
+    const id = messageId ?? p?.messageId;
+    const peerBytes = typeof p?.to === 'string' && /^[0-9a-f]{32}$/.test(p.to) ? Buffer.from(p.to, 'hex') : null;
+    if (noticeReceiverRemoved(store, id) || !peerBytes || !isFriend(store, peerBytes)) {
+      return { live: false, ...sentVersion(store, { messageId: id, payload: p }) };
+    }
+    const current = peerVersion(store, peerBytes);
+    return { live: true, state: current.state, version: current.version, source: 'live' };
+  } finally {
+    if (own && db.isTransaction) db.exec('COMMIT');
   }
-  const current = peerVersion(store, peerBytes);
-  return { live: true, state: current.state, version: current.version, source: 'live' };
 }
 
 function reportText(store, { to_id: toId, due }, { toBot, toChat, body, created, expires }, now) {

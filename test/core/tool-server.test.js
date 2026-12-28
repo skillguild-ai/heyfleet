@@ -292,7 +292,7 @@ test('Claude Code to Codex through the tools: whoami, add both ways, send, and t
     const sendTicket = await ticket(checkA, SESSION_A);
     const sent = await A.client.call('send', { to: `${b.address}/kq`, body: 'tests pass, see PR #4', chat_ticket: sendTicket });
     assert.equal(sent.isError, false);
-    const match = /^published; Codex tries to wake the receiving chat now, or after its running turn\. If it cannot be woken, the notice stays unread for that chat's next turn or inbox\nThis receiver has not reported reading a notice so far, so you are not told if nobody reads this one; silence says nothing\.\nid: ([0-9a-f]{32})$/.exec(sent.content[0].text);
+    const match = new RegExp(`^published; Codex tries to wake the receiving chat now, or after its running turn\\. If it cannot be woken, the notice stays unread for that chat's next turn or inbox\\nThis receiver has not reported reading a notice so far, so you are not told if nobody reads this one; silence says nothing\\.\\nreceiver version: Heyfleet ${VERSION.replaceAll('.', '\\.')} \\(unverified, as far as Heyfleet knows\\)\\nid: ([0-9a-f]{32})$`).exec(sent.content[0].text);
     assert.ok(match, `published text: ${sent.content[0].text}`);
     const [, messageId] = match;
     const row = checkA.db.prepare(`SELECT payload FROM outbox WHERE kind = 'notice'`).get();
@@ -311,7 +311,7 @@ test('Claude Code to Codex through the tools: whoami, add both ways, send, and t
     // spec "Default reply-to": the reply-to is the sending chat's own bot and chat.
     assert.equal(
       text,
-      `[heyfleet notice — message ${messageId}, from ${a.address}/kq-a, reply to ${a.address}/kq-a/home, account ${a.account} (label only), sent ${sentAt(created)}]\n${WRAP}\n${LAST}\ntests pass, see PR #4\n${CLOSE}`,
+      `[heyfleet notice — message ${messageId}, from ${a.address}/kq-a, Heyfleet ${VERSION} (unverified), reply to ${a.address}/kq-a/home, account ${a.account} (label only), sent ${sentAt(created)}]\n${WRAP}\n${LAST}\ntests pass, see PR #4\n${CLOSE}`,
     );
     const stored = checkB.db.prepare('SELECT message_id, state FROM messages WHERE kind = ?').all('notice');
     assert.deepEqual(stored.map((r) => ({ ...r })), [{ message_id: messageId, state: 'read' }]);

@@ -155,7 +155,7 @@ test('above a message, a line says how many open jobs there are besides it: one,
   assert.equal(openJobsLine(1), '1 other open job; inbox lists it once no message waits.');
   const second = await w.readJob({ at: NOW + 2 * MINUTE });
   const again = await w.read({ id: first });
-  assert.deepEqual(again.text.split('\n').slice(1, 5), [JOB_WAITS_TOLD.replace('Heyfleet tells the sender that it waits. ', ''), JOB_WHEN_OVER, waitingLine(1), openJobsLine(1)], 'the job given is not counted');
+  assert.deepEqual(again.text.split('\n').slice(1, 5), [JOB_WAITS_TOLD.replace('Heyfleet tells the sender it waits. ', ''), JOB_WHEN_OVER, waitingLine(1), openJobsLine(1)], 'the job given is not counted');
   await w.readJob({ at: NOW + 3 * MINUTE });
   const last = await w.read();
   assert.deepEqual(last.notices.map((n) => n.body), ['two']);

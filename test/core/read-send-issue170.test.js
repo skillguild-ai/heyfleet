@@ -6,17 +6,21 @@
 
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
+import fs from 'node:fs';
 import { B, C, NOW, MINUTE, ADDRESS } from './helpers/messages.js';
 import {
   KQ_HOME, KQ_REVIEW, QA_HOME, QA_REVIEW, world, readOf, sentRow, sentRows, NO_CLEAR_ANSWER, REFUSED_BY_GOOGLE,
 } from './helpers/read-report.js';
 
 const T = { timeout: 30_000 };
+const PKG_VERSION = JSON.parse(fs.readFileSync(new URL('../../package.json', import.meta.url), 'utf8')).version;
+const VER_KNOWN = `receiver version: Heyfleet ${PKG_VERSION} (unverified, as far as Heyfleet knows)`;
+const VER_NONE = 'receiver version: no valid version received';
 const CODEX = "Codex tries to wake the receiving chat now, or after its running turn. If it cannot be woken, the notice stays unread for that chat's next turn or inbox";
 const NOT_TOLD = 'This receiver has not reported reading a notice so far, so you are not told if nobody reads this one; silence says nothing.';
 const TOLD = (chat) => `If nobody reads it within 30 minutes, Heyfleet tells ${chat} here.`;
 const TOLD_AT_END = (chat) => `If nobody reads it before it expires, Heyfleet tells ${chat} here.`;
-const answer = (line, id) => ['published; ' + CODEX, ...(line ? [line] : []), `id: ${id}`].join('\n');
+const answer = (line, id, ver = VER_NONE) => ['published; ' + CODEX, ...(line ? [line] : []), ver, `id: ${id}`].join('\n');
 const HERE = 'owner/mac-a/claude-code';
 
 test('The receiver reports what it reads: send says that heyfleet tells the chat that sends, by name and chat', T, async (t) => {
@@ -45,7 +49,7 @@ test('send names the chat of reply_to when that is in this app, else the home of
 test('The receiver has reported nothing so far: send says that the sender is not told and that silence says nothing', T, async (t) => {
   const w = await world(t, { reporting: [] });
   const out = await w.send();
-  assert.equal(out.text, answer(NOT_TOLD, out.messageId));
+  assert.equal(out.text, answer(NOT_TOLD, out.messageId, VER_KNOWN));
 });
 
 test('a notice for information has no such line, whether the receiver reports or not', T, async (t) => {
@@ -53,7 +57,7 @@ test('a notice for information has no such line, whether the receiver reports or
   const known = await w.send({ fyi: true });
   assert.equal(known.text, answer(null, known.messageId));
   const other = await w.send({ fyi: true, to: `${ADDRESS.get(C)}/ops` });
-  assert.match(other.text, /^published; [^\n]+\nid: [0-9a-f]{32}$/);
+  assert.match(other.text, /^published; [^\n]+\nreceiver version: [^\n]+\nid: [0-9a-f]{32}$/);
 });
 
 test('one friend that reports says nothing about another', T, async (t) => {
@@ -92,7 +96,7 @@ test('a retry of a published notice says the same again; once it was read, the l
   assert.equal(first.text, answer(TOLD('kq/home'), first.messageId), 'set-up');
   assert.equal((await w.send({ retry: first.messageId })).text, first.text);
   await w.receive([readOf(first.messageId)]);
-  assert.equal((await w.send({ retry: first.messageId })).text, answer('The receiver has reported reading this notice.', first.messageId));
+  assert.equal((await w.send({ retry: first.messageId })).text, answer('The receiver has reported reading this notice.', first.messageId, VER_NONE));
 });
 
 // 2026-12-22: it had no line; now it says that the report came, for the same reason.
@@ -109,10 +113,10 @@ test('"outcome unknown" and "not sent" keep their texts, with no line about bein
   const w = await world(t);
   w.google.fail = NO_CLEAR_ANSWER;
   const unknown = await w.send({}, { status: 'unknown' });
-  assert.equal(unknown.text, `outcome unknown: Google answered HTTP 503, which leaves it open; send again with retry "${unknown.messageId}" to resend it with the same id`);
+  assert.equal(unknown.text, `outcome unknown: Google answered HTTP 503, which leaves it open; send again with retry "${unknown.messageId}" to resend it with the same id\n${VER_NONE}`);
   w.google.fail = REFUSED_BY_GOOGLE;
   const refused = await w.send({}, { status: 'not-sent' });
-  assert.equal(refused.text, `not sent: Google refused it (HTTP 403)\nid: ${refused.messageId}`);
+  assert.equal(refused.text, `not sent: Google refused it (HTTP 403)\n${VER_NONE}\nid: ${refused.messageId}`);
 });
 
 test('a send that is refused before it is queued lists nothing', T, async (t) => {
