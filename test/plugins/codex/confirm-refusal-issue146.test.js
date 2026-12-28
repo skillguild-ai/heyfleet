@@ -24,7 +24,10 @@
 //   with { token } only when confirm() is true at the ask, else it closes the
 //   channel and sends nothing (confirm left out: true). When the child's first
 //   message is { refused: <string> }, it calls onRefused(reason), sends nothing
-//   and closes the channel.
+//   and closes the channel. After it sent the token it keeps listening on the
+//   channel, which stays unref'd: a later { refused: <reason> } calls
+//   onRefused(reason) and closes it; a second ask gets no token and closes it
+//   (the fourth review, 2026-12-28).
 // - The tool server writes, through writeLine, one line for each reason, at
 //   most once for each reason in its life: `heyfleet: codex mailroom process
 //   not started: <text>`, with the texts below.
@@ -61,6 +64,8 @@ const TEXTS = {
   'lookup-failed': 'the app\'s processes could not be looked up',
   launcher: 'it was not started by this plugin\'s tool server',
   'app-server': 'its app-server is not the app\'s own codex app-server',
+  // The fourth review (2026-12-28): the app-server ended during the handoff.
+  'app-server-gone': 'its app-server ended before it started',
 };
 
 const rawRow = (store) => store.getState(PROCESS_KEY);
@@ -486,6 +491,73 @@ test('through the real spawnMailroomProcess with an injected spawn: a child that
     assert.deepEqual(child.sent, [], 'no token is sent');
     assert.ok(child.disconnects >= 1, 'the channel is closed');
     assert.deepEqual(refusalLines(ts.lines), [`${PREFIX}${TEXTS['app-server']}`], `the tool server writes the line (lines: ${JSON.stringify(ts.lines)})`);
+  } finally {
+    await ts.end();
+  }
+});
+
+// ============================================================ after the token: a refusal at the handoff
+
+test('spawnMailroomProcess after it sent the token keeps listening on the unref\'d channel: a later { refused: <reason> } calls onRefused(reason) and closes the channel; a second ask gets no token and closes it', T, async () => {
+  for (const reason of ['app-server-gone', 'lookup-failed']) {
+    const f = fakeSpawn();
+    const refused = [];
+    let unrefs = 0;
+    const child = spawnMailroomProcess({
+      appServerPid: APP_PID, token: UNCLAIMED, env: {}, execPath: '/nowhere/node',
+      spawn: (...args) => {
+        const c = f.spawn(...args);
+        c.channel.unref = () => { unrefs += 1; };
+        return c;
+      },
+      confirm: () => true,
+      onRefused: (r) => refused.push(r),
+    });
+    child.ask();
+    await turn();
+    assert.deepEqual(child.sent, [{ token: UNCLAIMED }], `${reason}: set-up: one { token } at the ask`);
+    assert.equal(child.disconnects, 0, `${reason}: the channel stays open after the token, for a refusal at the handoff`);
+    assert.ok(unrefs >= 1, `${reason}: the channel is unref'd, so it keeps the tool server up no longer than its input`);
+    child.emit('message', { refused: reason });
+    await turn();
+    assert.deepEqual(refused, [reason], `${reason}: onRefused('${reason}') once, after the token`);
+    assert.ok(child.disconnects >= 1, `${reason}: the channel is closed after the refusal`);
+    assert.deepEqual(child.sent, [{ token: UNCLAIMED }], `${reason}: nothing more is sent`);
+  }
+  {
+    const f = fakeSpawn();
+    let confirms = 0;
+    const child = spawnMailroomProcess({
+      appServerPid: APP_PID, token: UNCLAIMED, env: {}, execPath: '/nowhere/node', spawn: f.spawn,
+      confirm: () => { confirms += 1; return true; },
+    });
+    child.ask();
+    await turn();
+    assert.deepEqual(child.sent, [{ token: UNCLAIMED }], 'set-up: one { token } at the first ask');
+    child.ask();
+    await turn();
+    assert.deepEqual(child.sent, [{ token: UNCLAIMED }], 'a second ask gets no second token');
+    assert.ok(child.disconnects >= 1, 'a second ask closes the channel');
+  }
+});
+
+test('through the real spawnMailroomProcess with an injected spawn: a child that took its token and then says { refused: app-server-gone } makes the tool server write its line, once', T, async (t) => {
+  const f = fakeSpawn();
+  const ts = await toolServerWith(t, (token, second) => spawnMailroomProcess({
+    appServerPid: APP_PID, token, env: {}, execPath: '/nowhere/node', spawn: f.spawn, confirm: second?.confirm, onRefused: second?.onRefused,
+  }));
+  try {
+    assert.equal(f.children.length, 1, 'set-up: one child');
+    const [child] = f.children;
+    child.ask();
+    await turn();
+    assert.equal(child.sent.length, 1, `set-up: the token is sent at the ask (sent: ${child.sent.length})`);
+    child.emit('message', { refused: 'app-server-gone' });
+    await turn();
+    child.emit('message', { refused: 'app-server-gone' });
+    await turn();
+    assert.ok(child.disconnects >= 1, 'the channel is closed');
+    assert.deepEqual(refusalLines(ts.lines), [`${PREFIX}${TEXTS['app-server-gone']}`], `the tool server writes the line once (lines: ${JSON.stringify(ts.lines)})`);
   } finally {
     await ts.end();
   }

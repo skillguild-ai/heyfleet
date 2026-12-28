@@ -16,8 +16,8 @@
 // The interface these tests are written against (the second review):
 // - The token travels only on the process's Node IPC channel (spawn with stdio
 //   [..., 'ipc']). Once its checks hold, the script listens and asks
-//   { ask: 'token' }; the tool server answers with one message { token }, then
-//   child.disconnect(). receiveToken({ proc, waitMs }) gives the answer's token
+//   { ask: 'token' }; the tool server answers with one message { token } and
+//   keeps listening for a later { refused } (the fourth review). receiveToken({ proc, waitMs }) gives the answer's token
 //   (a nonempty string), or null: no channel, the channel closed, another
 //   answer, or none within waitMs.
 // - Before it asks, and before anything of Heyfleet is read, main(argv, deps)
@@ -27,8 +27,7 @@
 //   process's executable and of its script, resolved against its working
 //   folder) or null. On macOS (the third review, 2026-12-28) the script is the
 //   whole rest of ps's argument string after the exec path and one space,
-//   spaces included, and null when the string does not start so; on Linux it
-//   is argv[1] of /proc/<pid>/cmdline. The launch goes on only when parentPid is the
+//   spaces included; on Linux it is argv[1] of /proc/<pid>/cmdline. The launch goes on only when parentPid is the
 //   pid of --app-server, executable is the real path of process.execPath, and
 //   script is the real path of this plugin's scripts/server.js; then
 //   deps.lookUp(appServerPid) must be the app's bundled codex app-server.
@@ -40,11 +39,26 @@
 // - main passes lookUp, alive, clock, every, renewMs, watchEveryMs,
 //   lookCloserMs, staleMs, pubsub, makePubSub, tokens, certs, queue and log on
 //   to startCodexMailroom. A token in the environment counts for nothing.
-// - main looks the app-server up once, before the ask, and hands that look to
-//   startCodexMailroom as the option seen; given seen, startCodexMailroom does
-//   not look up at its start, still checks isAppServer(seen), and the later
-//   looks every lookCloserMs must match its executable and start time (the
-//   third review, 2026-12-28).
+// - main looks the app-server up before the ask and hands that look to
+//   startCodexMailroom as the option seen, which stays the identity that the
+//   later looks every lookCloserMs must match (executable and start time).
+//   Given seen, startCodexMailroom still checks isAppServer(seen), and right
+//   before it reads the setup it checks again: alive(appServerPid) true and
+//   one fresh lookUp(appServerPid) the same process as seen. Else it gives
+//   { running: false, reason }: 'app-server-gone' (not alive, or another
+//   process at the pid), 'lookup-failed' (the fresh look null or a throw),
+//   with nothing read or opened. main reports { refused: <that reason> }
+//   then and gives 'off'; 'not-set-up', 'not-asked' and 'already-running'
+//   stay unreported. Without seen it looks up once itself (the fourth review,
+//   2026-12-28).
+// - receiveToken({ proc, waitMs, keepOpen }): with keepOpen true a token
+//   leaves the channel open; every null still closes it.
+// - launcherOf(pid, { ps, cwdOf }): with ps given, the ps branch on every
+//   system; ps(pid, field) for 'ppid=', 'comm=', 'args=' gives what /bin/ps
+//   -ww -o <field> -p <pid> prints, or null. null when the parent pid, the
+//   exec path or the working folder cannot be read or the exec path names no
+//   file; else script null when args does not start with exactly the exec
+//   path and one space, or its rest names no file.
 //
 // Written from the requirement and the interface only, before the code.
 // macOS only for the real processes, like mailroom-process-spawn.test.js: the
@@ -61,6 +75,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { EventEmitter } from 'node:events';
 import { spawn, spawnSync } from 'node:child_process';
+import { createRequire } from 'node:module';
 import * as mailroomModule from '../../../plugins/codex/scripts/mailroom.js';
 import {
   PROCESS_KEY, readMailroomProcess, claimMailroomProcess, lookUpProcess, isAppServer, main, startCodexMailroom, receiveToken,
@@ -77,6 +92,7 @@ import { olderStore, storeUntouched, assertSameStore } from './older-store.js';
 const skip = process.platform !== 'darwin' ? 'macOS only: on Linux the gate reads /proc/<pid>/exe' : false;
 const SCRIPT = path.join(scriptsDir, 'mailroom.js');
 const SERVER = path.join(scriptsDir, 'server.js');
+const requireHere = createRequire(import.meta.url);
 // Many node starts on a busy machine: the bound only stops a broken run.
 const OPTIONS = { skip, timeout: 240_000 };
 const EXIT_BOUND_MS = 45_000;
@@ -415,6 +431,58 @@ test('launcherOf(pid) of a process whose argv[0] differs from its executable giv
   }
 });
 
+// ============================================================ launcherOf through its ps seam, on every system
+
+// A ps stand-in that prints the given fields for the pid PS_PID, and nothing
+// (null) for any other pid or field; the calls are recorded.
+const PS_PID = 2 ** 22 + 23_456; // no such process: only the stand-in knows it
+function fakePs(fields) {
+  const calls = [];
+  const ps = (pid, field) => {
+    calls.push([pid, field]);
+    if (pid !== PS_PID) return null;
+    return Object.hasOwn(fields, field) ? fields[field] : null;
+  };
+  return { ps, calls };
+}
+
+// The same length as the text, and different in its last character.
+const sameLengthOther = (text) => `${text.slice(0, -1)}${text.endsWith('x') ? 'y' : 'x'}`;
+
+test('launcherOf(pid, { ps, cwdOf }) reads the launcher through the given ps on every system: the script is the rest of args only after exactly the exec path of comm and one space', { timeout: 60_000 }, async (t) => {
+  const node = process.execPath;
+  const server = fs.realpathSync(SERVER);
+  const good = { parentPid: process.pid, executable: fs.realpathSync(node), script: server };
+  const cwdOf = (pid) => (pid === PS_PID ? scriptsDir : null);
+  const cases = [
+    ['comm and args agree, with an absolute script', { 'ppid=': String(process.pid), 'comm=': node, 'args=': `${node} ${SERVER}` }, good],
+    ['comm and args agree, with a script relative to the working folder', { 'ppid=': String(process.pid), 'comm=': node, 'args=': `${node} ./server.js` }, good],
+    ['args starts with another string of the length of comm, then one space and the real server.js', { 'ppid=': String(process.pid), 'comm=': node, 'args=': `${sameLengthOther(node)} ${SERVER}` }, { ...good, script: null }],
+    ['args starts with comm and no space before the script', { 'ppid=': String(process.pid), 'comm=': node, 'args=': `${node}${SERVER}` }, { ...good, script: null }],
+    ['args is the exec path alone', { 'ppid=': String(process.pid), 'comm=': node, 'args=': node }, { ...good, script: null }],
+    ['args holds an extra argument after the script', { 'ppid=': String(process.pid), 'comm=': node, 'args=': `${node} ${SERVER} --x` }, { ...good, script: null }],
+    ['comm names no file', { 'ppid=': String(process.pid), 'comm=': 'other-name', 'args=': `other-name ${SERVER}` }, null],
+    ['no parent pid', { 'comm=': node, 'args=': `${node} ${SERVER}` }, null],
+    ['no exec path', { 'ppid=': String(process.pid), 'args=': `${node} ${SERVER}` }, null],
+  ];
+  for (const [what, fields, expected] of cases) {
+    const { ps, calls } = fakePs(fields);
+    let got;
+    try {
+      got = mailroomModule.launcherOf(PS_PID, { ps, cwdOf });
+    } catch (error) {
+      got = { threw: error.message };
+    }
+    assert.deepEqual(got, expected, `${what} (got ${JSON.stringify(got)})`);
+    assert.ok(calls.length > 0, `${what}: the given ps is used`);
+    assert.ok(calls.every(([pid, field]) => pid === PS_PID && ['ppid=', 'comm=', 'args='].includes(field)), `${what}: ps is asked only for ppid=, comm= or args= of the pid (calls: ${JSON.stringify(calls)})`);
+  }
+  {
+    const { ps } = fakePs({ 'ppid=': String(process.pid), 'comm=': node, 'args=': `${node} ${SERVER}` });
+    assert.equal(mailroomModule.launcherOf(PS_PID, { ps, cwdOf: () => null }), null, 'no working folder: null');
+  }
+});
+
 // ============================================================ the checks in-process
 
 // The app-server look of a stand-in, for the in-process tests that give lookUp.
@@ -699,13 +767,14 @@ test('main launched by this plugin\'s tool server under the app-server, whose ha
   assert.deepEqual(listTree(d.b.home), files, 'no file created or removed under home');
 });
 
-// ============================================================ one look at the app-server, before the ask
+// ============================================================ the app-server at the handoff
 
-// A lookUp stand-in that gives the app-server's look on its first call only;
-// every later call gives what `later` says: null, a throw, or a look.
-function oneLook(d, later) {
+// A lookUp stand-in that gives the app-server's look on its first call (main's
+// look before the ask); every later call gives what d.later says: a look,
+// 'null' or 'throw'. It starts as the same look.
+function handoffLook(d) {
   const calls = [];
-  d.later = later;
+  d.later = APP_LOOK;
   d.deps.lookUp = (pid) => {
     calls.push(pid);
     d.lookUps = calls.length;
@@ -716,43 +785,124 @@ function oneLook(d, later) {
   return calls;
 }
 
-for (const later of ['null', 'throw']) {
-  test(`main looks the app-server up once, before the ask, and starts on that look although every later look ${later === 'null' ? 'gives null' : 'throws'}; a later watch that finds another start time at that pid stops it`, { timeout: 60_000 }, async (t) => {
-    const d = inProcess(t, `issue146-one-look-${later}-`);
-    const calls = oneLook(d, later);
-    d.deps.lookCloserMs = 0; // each watch looks closer: no real time decides
+// Every SQLite connection of this process that runs a statement from now on
+// (openStore runs its pragmas and schema at the open), by its file, except
+// the given ones (the test's own). The class that the modules imported is
+// already bound, so its shared prototype's exec and prepare record the first
+// use of each connection; put back after the test.
+function sqliteOpens(t, own = []) {
+  const proto = requireHere('node:sqlite').DatabaseSync.prototype;
+  const ignored = new WeakSet(own);
+  const seen = new WeakSet();
+  const opened = [];
+  const originals = {};
+  for (const name of ['exec', 'prepare']) {
+    const real = proto[name];
+    originals[name] = real;
+    proto[name] = function watched(...args) {
+      if (!ignored.has(this) && !seen.has(this)) {
+        seen.add(this);
+        let where = 'unknown';
+        try {
+          where = String(this.location() ?? 'memory');
+        } catch {
+          // closed meanwhile
+        }
+        opened.push(where);
+      }
+      return real.apply(this, args);
+    };
+  }
+  t.after(() => {
+    for (const [name, real] of Object.entries(originals)) proto[name] = real;
+  });
+  return opened;
+}
+
+// What changes at the pid of the app-server after the ask and before the
+// token comes, and the reason that the launch must report for it.
+const ANOTHER_TIME = 'Mon Dec 28 10:00:00 2026';
+const HANDOFF_CASES = [
+  ['the app-server is gone (alive gives false)', (d) => { d.alive = false; }, 'app-server-gone'],
+  ['the fresh look gives null', (d) => { d.later = 'null'; }, 'lookup-failed'],
+  ['the fresh look throws (EPERM)', (d) => { d.later = 'throw'; }, 'lookup-failed'],
+  ['another start time at that pid', (d) => { d.later = { ...APP_LOOK, startedAt: ANOTHER_TIME }; }, 'app-server-gone'],
+  ['another executable at that pid', (d) => { d.later = { ...APP_LOOK, executable: '/usr/local/bin/codex', args: ['/usr/local/bin/codex', 'app-server'] }; }, 'app-server-gone'],
+  ['the bundled codex at that pid, not as app-server', (d) => { d.later = { ...APP_LOOK, args: [APP_CODEX, 'exec-server'] }; }, 'app-server-gone'],
+];
+
+// The clean-up of an in-process main that may have started: no reply (if
+// none came yet), then the app-server gone ends it.
+function endsAtCleanUp(t, d, done) {
+  t.after(async () => {
+    d.reply(null);
+    d.alive = false;
+    for (const e of d.schedules) if (e.ms === WATCH_MS && !e.cancelled) e.fn();
+    await within(done, 20_000, 'main to end at the clean-up');
+  });
+}
+
+test('main checks the app-server again at the handoff: when the second look gives the same app-server it starts, the identity of the look before the ask stays, and a later watch that finds another start time at that pid stops it', { timeout: 60_000 }, async (t) => {
+  const d = inProcess(t, 'issue146-handoff-same-');
+  const calls = handoffLook(d);
+  d.deps.lookCloserMs = 0; // each watch looks closer: no real time decides
+  const token = claimMailroomProcess(d.ctx.store, { now: T1 });
+  assert.ok(token, 'set-up: the tool server\'s claim at T1');
+  const done = settled(main(['--app-server', String(APP_PID)], d.deps));
+  endsAtCleanUp(t, d, done);
+
+  const first = await Promise.race([d.askedNow.then(() => ({ asked: true })), done]);
+  assert.deepEqual(first, { asked: true }, `main asks for the token (it settled first: ${JSON.stringify(first)}; reports: ${JSON.stringify(d.reports)})`);
+  assert.equal(d.lookUpsAtAsk, 1, 'the app-server is looked up once before the ask');
+
+  d.now = T2;
+  d.reply(token);
+  const started = await Promise.race([d.renewalScheduled.then(() => ({ started: true })), done]);
+  assert.deepEqual(started, { started: true }, `the mailroom process starts when the second look is the same app-server (it settled first: ${JSON.stringify(started)}; reports: ${JSON.stringify(d.reports)})`);
+  assert.equal(calls.length, 2, `the app-server is looked up once more at the handoff, before the start (look-ups: ${calls.length})`);
+  assert.deepEqual(d.reports, [], 'no refusal');
+  assert.deepEqual(readMailroomProcess(d.ctx.store), { token, at: T2 }, 'the row holds the token at the reply\'s time T2');
+  d.now = T3;
+  d.schedule(RENEW_MS).fn();
+  assert.deepEqual(readMailroomProcess(d.ctx.store), { token, at: T3 }, 'the renewal writes T3');
+
+  // The same executable at that pid with another start time: another process.
+  d.later = { ...APP_LOOK, startedAt: ANOTHER_TIME };
+  d.schedule(WATCH_MS).fn();
+  const end = await within(done, 20_000, 'main to end once the pid runs another process');
+  assert.equal(end.error, undefined, `main ends without an error: ${end.error?.stack}`);
+  assert.equal(end.result, 'app-server-gone', `a later look with another start time stops it (got ${JSON.stringify(end.result)})`);
+  assert.deepEqual(d.reports, [], 'a stop by the watch is no refusal');
+  assert.equal(rawRow(d.ctx.store), null, 'its row deleted');
+});
+
+for (const [what, change, reason] of HANDOFF_CASES) {
+  test(`main whose app-server changes while the reply is pending (${what}): it reports { refused: ${reason} }, gives off, and opens no store, takes no lease, pulls nothing, schedules nothing and leaves the claim row as the tool server wrote it`, { timeout: 60_000 }, async (t) => {
+    const d = inProcess(t, 'issue146-handoff-gone-');
+    handoffLook(d);
     const token = claimMailroomProcess(d.ctx.store, { now: T1 });
     assert.ok(token, 'set-up: the tool server\'s claim at T1');
+    const claimedRaw = rawRow(d.ctx.store);
+    const pullsBefore = d.deps.pubsub.pulls;
+    const opened = sqliteOpens(t, [d.ctx.store.db]);
     const done = settled(main(['--app-server', String(APP_PID)], d.deps));
-    t.after(async () => {
-      d.reply(null);
-      d.alive = false;
-      for (const e of d.schedules) if (e.ms === WATCH_MS && !e.cancelled) e.fn();
-      await within(done, 20_000, 'main to end at the clean-up');
-    });
+    endsAtCleanUp(t, d, done);
 
     const first = await Promise.race([d.askedNow.then(() => ({ asked: true })), done]);
     assert.deepEqual(first, { asked: true }, `main asks for the token (it settled first: ${JSON.stringify(first)}; reports: ${JSON.stringify(d.reports)})`);
-    assert.equal(d.lookUpsAtAsk, 1, 'the app-server is looked up once before the ask');
+    assert.equal(d.lookUpsAtAsk, 1, 'the app-server was the bundled one at its look before the ask');
 
+    change(d); // after the ask, before the token
     d.now = T2;
     d.reply(token);
-    const started = await Promise.race([d.renewalScheduled.then(() => ({ started: true })), done]);
-    assert.deepEqual(started, { started: true }, `the mailroom process starts on the look before the ask (it settled first: ${JSON.stringify(started)}; look-ups: ${calls.length})`);
-    assert.equal(calls.length, 1, `lookUp was called exactly once before the start (got ${calls.length})`);
-    assert.deepEqual(readMailroomProcess(d.ctx.store), { token, at: T2 }, 'the row holds the token at the reply\'s time T2');
-    d.now = T3;
-    d.schedule(RENEW_MS).fn();
-    assert.deepEqual(readMailroomProcess(d.ctx.store), { token, at: T3 }, 'the renewal writes T3');
-
-    // The same executable at that pid with another start time: another process.
-    d.later = { ...APP_LOOK, startedAt: 'Mon Dec 28 10:00:00 2026' };
-    d.schedule(WATCH_MS).fn();
-    const end = await within(done, 20_000, 'main to end once the pid runs another process');
-    assert.equal(end.error, undefined, `main ends without an error: ${end.error?.stack}`);
-    assert.equal(end.result, 'app-server-gone', `a later look with another start time stops it (got ${JSON.stringify(end.result)})`);
-    assert.equal(calls.length, 2, 'the watch looked once more');
-    assert.equal(rawRow(d.ctx.store), null, 'its row deleted');
+    const end = await Promise.race([d.renewalScheduled.then(() => ({ started: true })), done]);
+    assert.deepEqual(end, { settled: true, result: 'off' }, `${what}: main gives off and starts nothing (got ${JSON.stringify(end)}; reports: ${JSON.stringify(d.reports)})`);
+    assert.deepEqual(d.reports, [{ refused: reason }], `${what}: one report { refused: '${reason}' } (got ${JSON.stringify(d.reports)})`);
+    assert.deepEqual(opened, [], `${what}: no SQLite connection opened (opened: ${JSON.stringify(opened)})`);
+    assert.equal(holderOf(d.ctx.store), null, `${what}: no lease taken`);
+    assert.equal(d.deps.pubsub.pulls, pullsBefore, `${what}: no pull`);
+    assert.equal(rawRow(d.ctx.store), claimedRaw, `${what}: the claim row stays as the tool server wrote it`);
+    assert.deepEqual(d.schedules, [], `${what}: nothing scheduled`);
   });
 }
 
@@ -781,36 +931,79 @@ function startOptions(d, token, over = {}) {
   };
 }
 
-test('startCodexMailroom({ seen }) starts on the given look without looking the app-server up, and checks that it is the app-server', { timeout: 60_000 }, async (t) => {
-  {
-    const d = inProcess(t, 'issue146-seen-');
+// A lookUp stand-in for startCodexMailroom: gives what d.later says, counted.
+function freshLook(d) {
+  const calls = [];
+  d.later = APP_LOOK;
+  const lookUp = (pid) => {
+    calls.push(pid);
+    if (d.later === 'throw') return thrower();
+    if (d.later === 'null') return null;
+    return pid === APP_PID ? d.later : null;
+  };
+  return { calls, lookUp };
+}
+
+test('startCodexMailroom({ seen }) checks the app-server again before it reads anything: a gone app-server or another process at its pid gives app-server-gone, a failed fresh look gives lookup-failed, each with nothing opened, taken, pulled, scheduled or written; the same app-server runs', { timeout: 60_000 }, async (t) => {
+  for (const [what, change, reason] of HANDOFF_CASES) {
+    await t.test(what, async (st) => {
+      const d = inProcess(st, 'issue146-seen-gone-');
+      const { calls, lookUp } = freshLook(d);
+      const token = claimMailroomProcess(d.ctx.store, { now: T1 });
+      const claimedRaw = rawRow(d.ctx.store);
+      const pullsBefore = d.deps.pubsub.pulls;
+      const opened = sqliteOpens(st, [d.ctx.store.db]);
+      change(d);
+      d.now = T2;
+      const handle = await within(startCodexMailroom(startOptions(d, token, { seen: APP_LOOK, lookUp })), 20_000, 'startCodexMailroom to return');
+      st.after(() => handle.stop());
+      assert.equal(handle.running, false, `${what}: it does not run (got ${JSON.stringify({ running: handle.running, reason: handle.reason })})`);
+      assert.equal(handle.reason, reason, `${what}: reason ${reason} (got ${JSON.stringify(handle.reason)})`);
+      if (!what.startsWith('the app-server is gone')) assert.equal(calls.length, 1, `${what}: one fresh look (got ${calls.length})`);
+      assert.deepEqual(opened, [], `${what}: no SQLite connection opened (opened: ${JSON.stringify(opened)})`);
+      assert.equal(holderOf(d.ctx.store), null, `${what}: no lease taken`);
+      assert.equal(d.deps.pubsub.pulls, pullsBefore, `${what}: no pull`);
+      assert.equal(rawRow(d.ctx.store), claimedRaw, `${what}: the claim row stays as the tool server wrote it`);
+      assert.deepEqual(d.schedules, [], `${what}: nothing scheduled`);
+    });
+  }
+  await t.test('the same app-server at the fresh look: it runs, on one fresh look', async (st) => {
+    const d = inProcess(st, 'issue146-seen-same-');
+    const { calls, lookUp } = freshLook(d);
     const token = claimMailroomProcess(d.ctx.store, { now: T1 });
-    assert.ok(token, 'set-up: the tool server\'s claim at T1');
-    let looks = 0;
-    const lookUp = () => {
-      looks += 1;
-      return thrower();
-    };
     d.now = T2;
     const handle = await within(startCodexMailroom(startOptions(d, token, { seen: APP_LOOK, lookUp })), 20_000, 'startCodexMailroom to return');
-    t.after(() => handle.stop());
-    assert.equal(handle.running, true, `it runs on the given look (got ${JSON.stringify({ running: handle.running, reason: handle.reason })})`);
-    assert.equal(looks, 0, 'lookUp is not called at the start');
+    st.after(() => handle.stop());
+    assert.equal(handle.running, true, `it runs (got ${JSON.stringify({ running: handle.running, reason: handle.reason })})`);
+    assert.equal(calls.length, 1, `one fresh look at the start (got ${calls.length})`);
     assert.deepEqual(readMailroomProcess(d.ctx.store), { token, at: T2 }, 'the row holds the token at T2');
     await within(handle.stop(), 20_000, 'the stop');
-  }
-  {
-    const d = inProcess(t, 'issue146-seen-not-');
+  });
+  await t.test('no seen: it looks the app-server up once itself and runs', async (st) => {
+    const d = inProcess(st, 'issue146-seen-none-');
+    const { calls, lookUp } = freshLook(d);
+    const token = claimMailroomProcess(d.ctx.store, { now: T1 });
+    const opened = sqliteOpens(st, [d.ctx.store.db]);
+    d.now = T2;
+    const handle = await within(startCodexMailroom(startOptions(d, token, { lookUp })), 20_000, 'startCodexMailroom to return');
+    st.after(() => handle.stop());
+    assert.equal(handle.running, true, `it runs (got ${JSON.stringify({ running: handle.running, reason: handle.reason })})`);
+    assert.ok(opened.some((file) => file.startsWith(d.b.home) && file.endsWith('store.db')), `set-up of the count of SQLite opens: the open of the store by a run is seen (opened: ${JSON.stringify(opened)})`);
+    assert.equal(calls.length, 1, `one look at the start (got ${calls.length})`);
+    await within(handle.stop(), 20_000, 'the stop');
+  });
+  await t.test('a seen that is not the app-server: off, and nothing is scheduled or written', async (st) => {
+    const d = inProcess(st, 'issue146-seen-not-');
     const token = claimMailroomProcess(d.ctx.store, { now: T1 });
     const claimedRaw = rawRow(d.ctx.store);
     const notServer = { ...APP_LOOK, args: [APP_CODEX, 'exec-server'] };
     const handle = await within(startCodexMailroom(startOptions(d, token, { seen: notServer, lookUp: () => APP_LOOK })), 20_000, 'startCodexMailroom to return');
-    t.after(() => handle.stop());
+    st.after(() => handle.stop());
     assert.equal(handle.running, false, 'a given look that is not the app-server: it does not run');
     assert.equal(handle.reason, 'off', `off (got ${JSON.stringify(handle.reason)})`);
     assert.equal(rawRow(d.ctx.store), claimedRaw, 'the row stays as the tool server wrote it');
     assert.deepEqual(d.schedules, [], 'nothing is scheduled');
-  }
+  });
 });
 
 // ============================================================ the receiver of the token, with a fake channel
@@ -908,6 +1101,53 @@ test('receiveToken asks { ask: token } and gives the token of a reply { token: <
     assert.ok(proc.disconnects >= 1, 'the channel is closed at the timeout');
     proc.emit('message', { token: 'late' });
     assert.deepEqual(await stateOf(got), { value: null }, 'a reply after the timeout changes nothing');
+  });
+});
+
+test('receiveToken({ keepOpen: true }) gives the token of a reply and leaves the channel open; a close, a failed send, another answer or no reply still give null and close it', { timeout: 60_000 }, async (t) => {
+  await t.test('a reply { token: x } gives x and the channel stays open', async (st) => {
+    st.mock.timers.enable({ apis: ['setTimeout'] });
+    const proc = fakeChannel();
+    const got = receiveToken({ proc, waitMs: 1000, keepOpen: true });
+    assert.deepEqual(proc.sent, [{ ask: 'token' }], 'it asks once');
+    proc.emit('message', { token: 'x' });
+    assert.deepEqual(await stateOf(got), { value: 'x' }, 'the reply gives x before any time moves');
+    assert.equal(proc.disconnects, 0, 'the channel is left open after the token');
+    st.mock.timers.tick(1000);
+    await stateOf(got);
+    assert.equal(proc.disconnects, 0, 'and still open once waitMs has passed');
+  });
+  await t.test('another answer gives null and closes the channel', async (st) => {
+    st.mock.timers.enable({ apis: ['setTimeout'] });
+    const proc = fakeChannel();
+    const got = receiveToken({ proc, waitMs: 1000, keepOpen: true });
+    proc.emit('message', { token: '' });
+    assert.deepEqual(await stateOf(got), { value: null }, 'null before any time moves');
+    assert.ok(proc.disconnects >= 1, 'the channel is closed');
+  });
+  await t.test('a channel that closes gives null', async (st) => {
+    st.mock.timers.enable({ apis: ['setTimeout'] });
+    const proc = fakeChannel();
+    const got = receiveToken({ proc, waitMs: 1000, keepOpen: true });
+    proc.emit('disconnect');
+    assert.deepEqual(await stateOf(got), { value: null }, 'null before any time moves');
+  });
+  await t.test('a send that fails gives null and closes the channel', async (st) => {
+    st.mock.timers.enable({ apis: ['setTimeout'] });
+    const proc = fakeChannel({ sendError: new Error('channel closed') });
+    const got = receiveToken({ proc, waitMs: 1000, keepOpen: true });
+    assert.deepEqual(await stateOf(got), { value: null }, 'null before any time moves');
+    assert.ok(proc.disconnects >= 1, 'the channel is closed');
+  });
+  await t.test('no reply within waitMs gives null and closes the channel', async (st) => {
+    st.mock.timers.enable({ apis: ['setTimeout'] });
+    const proc = fakeChannel();
+    const got = receiveToken({ proc, waitMs: 777, keepOpen: true });
+    st.mock.timers.tick(776);
+    assert.deepEqual(await stateOf(got), { pending: true }, 'no answer yet before waitMs');
+    st.mock.timers.tick(1);
+    assert.deepEqual(await stateOf(got), { value: null }, 'null at waitMs');
+    assert.ok(proc.disconnects >= 1, 'the channel is closed at the timeout');
   });
 });
 

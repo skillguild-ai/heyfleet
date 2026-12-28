@@ -35,10 +35,14 @@
 // no token is ever got; a store with no chats, so nothing is queued or opened.
 //
 // The background process that the real tool server starts is detached, and
-// its output goes nowhere, so its exit code cannot be seen here: these tests
-// see it run (it holds the lease: the lease's holder names its pid, and ps
-// shows that pid running mailroom.js for this stand-in app-server) and end
-// (that pid no longer runs it; its row deleted, the lease released).
+// its output goes nowhere. These tests see it run (it holds the lease: the
+// lease's holder names its pid, and ps shows that pid running mailroom.js for
+// this stand-in app-server) and end (that pid no longer runs it; its row
+// deleted, the lease released). Its exit code, what it wrote to descriptor 1
+// (stdout) and the SQLite files it opened are seen from inside it by an
+// observer that the tool server's Node preloads (NODE_OPTIONS) and passes on
+// to the process; a process that a signal ends with no handler of its own
+// leaves no record of its exit.
 
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
@@ -139,8 +143,14 @@ function answerIfAsked(c, answer) {
 // the mailroom process only (its script ends with scripts/mailroom.js), it
 // records, at the process's 'exit', the exit code, what was written to its
 // stdout, and the file of each SQLite database it opened, into
-// <dir>/<pid>.json. A process that a signal ends with no handler of its own
-// leaves no record.
+// <dir>/<pid>.json. What reaches descriptor 1 counts as stdout: through
+// process.stdout, and through fs.writeSync or fs.write on descriptor 1. A
+// process that a signal ends with no handler of its own leaves no record.
+// With OBSERVE_HOLD_TOKEN=1, the first IPC message with a token, and every
+// 'message' and 'disconnect' after it, are held from the process's own code
+// (<dir>/<pid>.held says so) until the test sends SIGUSR2; then they are
+// given to it in order, and the record says how many 'message' listeners
+// waited at that moment.
 const OBSERVER = `
 const fs = require('node:fs');
 const path = require('node:path');
@@ -149,8 +159,41 @@ if (script.endsWith(path.join('scripts', 'mailroom.js'))) {
   const dir = process.env.OBSERVE_EXIT_DIR;
   let out = '';
   const opened = [];
+  const extra = {};
+  const text = (data) => (typeof data === 'string' ? data : ArrayBuffer.isView(data) ? Buffer.from(data.buffer, data.byteOffset, data.byteLength).toString() : String(data));
   const write = process.stdout.write.bind(process.stdout);
-  process.stdout.write = (chunk, ...rest) => { out += String(chunk); return write(chunk, ...rest); };
+  process.stdout.write = (chunk, ...rest) => { out += text(chunk); return write(chunk, ...rest); };
+  const writeSync = fs.writeSync;
+  fs.writeSync = function (fd, data, ...rest) { if (fd === 1) out += text(data); return writeSync.call(this, fd, data, ...rest); };
+  const writeAsync = fs.write;
+  fs.write = function (fd, data, ...rest) { if (fd === 1) out += text(data); return writeAsync.call(this, fd, data, ...rest); };
+  if (process.env.OBSERVE_HOLD_TOKEN === '1') {
+    const held = [];
+    let holding = false;
+    let released = false;
+    const emit = process.emit;
+    process.emit = function (name, ...args) {
+      if (!released && (name === 'message' || name === 'disconnect')) {
+        const token = name === 'message' && typeof args[0]?.token === 'string';
+        if (holding || token) {
+          held.push([name, args]);
+          if (!holding) {
+            holding = true;
+            fs.writeFileSync(path.join(dir, process.pid + '.held'), JSON.stringify({ pid: process.pid }));
+          }
+          return true;
+        }
+      }
+      return emit.call(this, name, ...args);
+    };
+    process.on('SIGUSR2', () => {
+      if (released || !holding) return;
+      released = true;
+      extra.listenersAtRelease = process.listenerCount('message');
+      extra.heldEvents = held.map(([name]) => name);
+      for (const [name, args] of held) emit.call(process, name, ...args);
+    });
+  }
   const sqlite = require('node:sqlite');
   const Base = sqlite.DatabaseSync;
   class Watched extends Base {
@@ -162,7 +205,7 @@ if (script.endsWith(path.join('scripts', 'mailroom.js'))) {
   sqlite.DatabaseSync = Watched;
   require('node:module').syncBuiltinESMExports();
   process.on('exit', (code) => {
-    fs.writeFileSync(path.join(dir, process.pid + '.json'), JSON.stringify({ pid: process.pid, script, code, stdout: out, opened }));
+    fs.writeFileSync(path.join(dir, process.pid + '.json'), JSON.stringify({ pid: process.pid, script, code, stdout: out, opened, ...extra }));
   });
 }
 `;
@@ -181,7 +224,7 @@ if (script.endsWith(path.join('scripts', 'mailroom.js'))) {
 //   signals it only while that pid runs that script for this stand-in
 //   app-server (the whole --app-server argument), and retires the pid once
 //   it has ended; endedNormally(pid): its record says exit code 0 and nothing
-//   on stdout.
+//   on stdout; held(): the pids whose token the observer holds.
 async function world(t) {
   const s = scratch(t, 'issue121-proc-');
   const start = children(t, s);
@@ -203,7 +246,7 @@ async function world(t) {
     return env;
   };
   // The tool server's environment, which it passes on to the process: with the observer.
-  const serverEnv = (home, extraEnv = {}) => envFor(home, { NODE_OPTIONS: `--require=${observer}`, OBSERVE_EXIT_DIR: observeDir, ...extraEnv });
+  const serverEnv = (home, extraEnv = {}) => envFor(home, { NODE_OPTIONS: `--require=${JSON.stringify(observer)}`, OBSERVE_EXIT_DIR: observeDir, ...extraEnv });
   const argsFor = (pid) => ['--app-server', String(pid)];
   const run = (home, { token, extraEnv, appServerPid = app.proc.pid } = {}) => {
     const env = envFor(home, extraEnv);
@@ -219,9 +262,9 @@ async function world(t) {
     answerIfAsked(child, answer);
     return child;
   };
-  const serve = (home, on = chain) => on.toolServer({ script: SERVER, env: serverEnv(home), cwd: pluginDir });
-  const wrapper = (home, { cwd = pluginDir, args = ['./scripts/server.js'], pathEnv = emptyPath } = {}) => chain.toolServer({
-    command: './scripts/run-node.sh', args, cwd, env: serverEnv(home, { PATH: pathEnv }),
+  const serve = (home, on = chain, extraEnv = {}) => on.toolServer({ script: SERVER, env: serverEnv(home, extraEnv), cwd: pluginDir });
+  const wrapper = (home, { cwd = pluginDir, args = ['./scripts/server.js'], pathEnv = emptyPath, extraEnv = {} } = {}) => chain.toolServer({
+    command: './scripts/run-node.sh', args, cwd, env: serverEnv(home, { PATH: pathEnv, ...extraEnv }),
   });
   // The script's pid runs script (mailroom.js) for this world's stand-in
   // app-server: the --app-server argument whole, not a longer pid that
@@ -274,7 +317,12 @@ async function world(t) {
     const file = path.join(observeDir, `${pid}.json`);
     return fs.existsSync(file) ? JSON.parse(fs.readFileSync(file, 'utf8')) : null;
   };
-  const records = () => fs.readdirSync(observeDir).map((name) => JSON.parse(fs.readFileSync(path.join(observeDir, name), 'utf8')));
+  const records = () => fs.readdirSync(observeDir).filter((name) => name.endsWith('.json')).map((name) => JSON.parse(fs.readFileSync(path.join(observeDir, name), 'utf8')));
+  const held = () => fs.readdirSync(observeDir).filter((name) => name.endsWith('.held')).map((name) => {
+    const pid = Number(name.slice(0, -'.held'.length));
+    if (!mailrooms.has(pid)) mailrooms.set(pid, SCRIPT);
+    return pid;
+  });
   const endedNormally = (pid, what) => {
     const record = observed(pid);
     assert.ok(record, `${what}: the process ran its exit handler (no terminating signal ended it)`);
@@ -294,7 +342,7 @@ async function world(t) {
     return ctx;
   };
   return {
-    s, start, chain, app, run, direct, serve, wrapper, running, gone, stopMailroom, endServer, ours, observed, records, endedNormally, emptyPath, setUp, storeOf,
+    s, start, chain, app, run, direct, serve, wrapper, running, gone, stopMailroom, endServer, ours, observed, records, held, endedNormally, emptyPath, setUp, storeOf,
   };
 }
 
@@ -460,6 +508,32 @@ test('through the real run-node.sh with one extra argument after ./scripts/serve
   assert.equal(records[0].code, 0, 'it exits with code 0');
   assert.equal(records[0].stdout, '', 'nothing on stdout');
   assert.deepEqual(records[0].opened, [], 'it opens no SQLite database');
+});
+
+test('through the real run-node.sh and tool server under the stand-in app-server, the app-server ends while the token is on its way: the background process opens no SQLite database and ends with exit code 0 and nothing on stdout', OPTIONS, async (t) => {
+  const w = await world(t);
+  const b = w.setUp();
+  const ctx = w.storeOf(b.home);
+  const server = w.wrapper(b.home, { pathEnv: `${path.dirname(process.execPath)}:${w.emptyPath}`, extraEnv: { OBSERVE_HOLD_TOKEN: '1' } });
+  let pid = null;
+  await waitFor(() => {
+    if (server.exitCode !== null) throw new Error(`the tool server exited before a token was held; its log: ${server.stderr}`);
+    [pid = null] = w.held();
+    return pid !== null;
+  }, { timeoutMs: BOUND_MS, intervalMs: 5, what: 'the token to the background process to be held by the observer' });
+  assert.equal(w.ours(pid), true, 'set-up: the pid that holds the token runs mailroom.js for this stand-in app-server');
+
+  // The app-server ends, and is gone, before the process gets its token.
+  w.app.proc.kill('SIGKILL');
+  await w.app.exited;
+  if (w.ours(pid)) process.kill(pid, 'SIGUSR2');
+  await waitFor(() => w.observed(pid) !== null && !w.ours(pid), { timeoutMs: BOUND_MS, intervalMs: 5, what: 'the background process to end once its token came' });
+  await w.gone(pid, 'set-up: the background process retired');
+
+  const record = w.endedNormally(pid, 'the app-server gone during the handoff');
+  assert.ok(record.listenersAtRelease >= 1, `set-up: the process still waited for its token when it came (record: ${JSON.stringify(record)})`);
+  assert.deepEqual(record.opened, [], `it opens no SQLite database once its app-server is gone (opened: ${JSON.stringify(record.opened)})`);
+  assert.notEqual(holderPid(holderOf(ctx.store)), pid, 'it holds no lease');
 });
 
 test('scenario "The process run by hand", with a closed older store: run by hand, started straight by another process, or by a relay under the app-server that is not this plugin\'s tool server, with an unclaimed token or with a different claim, it never asks, sends { refused: launcher } where it has a channel, exits 0 at once, and the store stays byte for byte as it was with no -wal or -shm; launched by the real tool server, it runs', OPTIONS, async (t) => {
