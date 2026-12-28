@@ -27,6 +27,7 @@ import { test, describe } from 'node:test';
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import path from 'node:path';
+import { DatabaseSync } from 'node:sqlite';
 import { Worker } from 'node:worker_threads';
 import { createPublisher } from '../../core/publisher.js';
 import { DEFER, enqueue, runOutbox } from '../../core/outbox.js';
@@ -136,14 +137,9 @@ const CHANGES = {
 // 10 ms (a heartbeat on its event loop), and the worker waits until that
 // counter has not moved for 150 ms, which, while the worker holds the write
 // lock, is this process waiting in BEGIN IMMEDIATE. Only then does it write
-// `config` (if given) to config.json. Then it lets go:
-// - release 'soon': 300 ms after the rewrite, while this process still waits;
-// - release 'after-timeout': 5.4 s after the heartbeat stopped, so this
-//   process's wait runs into the 5 s busy timeout first. (Its next step may
-//   wait for the lock again at once, with no turn of the event loop, so the
-//   heartbeat cannot show the timeout; the time can.)
-// Its report says whether the rewrite came in the blocked state (`blocked`)
-// and, for 'soon', whether this process stayed blocked until the release
+// `config` (if given) to config.json, waits 300 ms while this process still
+// waits, and lets go. Its report says whether the rewrite came in the blocked
+// state (`blocked`) and whether this process stayed blocked until the release
 // (`stillBlocked`), so a test can check that its set-up really happened.
 const LOCKER = `
 const { parentPort, workerData } = require('node:worker_threads');
@@ -181,11 +177,7 @@ async function hold(m) {
   const beatAtChange = Atomics.load(beat, 0);
   const changedAt = Date.now();
   if (blocked && m.config !== undefined) fs.writeFileSync(workerData.configFile, m.config, { mode: 0o600 });
-  if (m.release === 'after-timeout') {
-    await sleep(Math.max(0, (blockedSince ?? Date.now()) + 5400 - Date.now()));
-  } else {
-    await sleep(300);
-  }
+  await sleep(300);
   const stillBlocked = Atomics.load(beat, 0) === beatAtChange;
   db.exec('ROLLBACK');
   db.close();
@@ -226,7 +218,7 @@ function lockHolder(ctx) {
       return released;
     },
     whenReleased: () => Promise.race([releasedP, failed]),
-    hold({ config, release = 'soon' } = {}) {
+    hold({ config } = {}) {
       const held = new Promise((resolve) => {
         const onHeld = (m) => {
           if (m.type !== 'held') return;
@@ -234,7 +226,7 @@ function lockHolder(ctx) {
           resolve(m);
         };
         worker.on('message', onHeld);
-        worker.postMessage({ config, release });
+        worker.postMessage({ config });
       });
       return within(Promise.race([held, failed]), 10_000, 'set-up: the lock holder taking the write lock');
     },
@@ -242,14 +234,12 @@ function lockHolder(ctx) {
 }
 
 // Waits for the second writer to let go and checks that its set-up happened:
-// the rewrite (or, with no rewrite, the hold) came while this process was
-// blocked on the write lock, and it stayed so until the release (for
-// 'soon'), or the lock was held past the busy timeout (for 'after-timeout').
-async function lockReleased(locker, release = 'soon') {
+// the rewrite came while this process was blocked on the write lock, and it
+// stayed so until the release.
+async function lockReleased(locker) {
   const rel = await within(locker.whenReleased(), 15_000, 'set-up: the second writer holding the lock and letting go');
   assert.equal(rel.blocked, true, 'set-up: this process was blocked on the write lock when config.json was rewritten');
-  if (release === 'soon') assert.equal(rel.stillBlocked, true, 'set-up: this process stayed blocked on the write lock until the release');
-  else assert.ok(rel.at - rel.blockedSince >= 5300, `set-up: the lock was held past the 5 s busy timeout (${rel.at - rel.blockedSince} ms)`);
+  assert.equal(rel.stillBlocked, true, 'set-up: this process stayed blocked on the write lock until the release');
   return rel;
 }
 
@@ -359,6 +349,80 @@ function lockedPublisher(ctx, locker, holdOpts) {
   return { handler, lookups: () => lookups };
 }
 
+// A publisher whose store connection has busy_timeout = 0, paired with a
+// second SQLite connection in this process that takes BEGIN IMMEDIATE during
+// the token lookup and rolls back only after pubsub.publish settles.
+// That drives SQLite's own SQLITE_BUSY error deterministically on explicit
+// events without waiting on the real 5 s busy timeout or racing a timer
+// (2026-12-28). When `config` is given, config.json is rewritten right as
+// BEGIN IMMEDIATE fails with SQLITE_BUSY, so the post-lock catch path sees
+// the change while any check before BEGIN IMMEDIATE still sees the old topic.
+function lockTimeoutPublisher(ctx, { config } = {}) {
+  ctx.store.db.exec('PRAGMA busy_timeout = 0');
+  const other = new DatabaseSync(ctx.file, { timeout: 0 });
+  ctx.onCleanup(() => {
+    if (other.isTransaction) other.exec('ROLLBACK');
+    other.close();
+  });
+  let lockHit = false;
+  let released = false;
+  const origExec = ctx.store.db.exec.bind(ctx.store.db);
+  ctx.store.db.exec = (sql) => {
+    try {
+      return origExec(sql);
+    } catch (error) {
+      if (sql === 'BEGIN IMMEDIATE' && other.isTransaction && (error.errcode & 0xff) === 5) {
+        lockHit = true;
+        if (config !== undefined) fs.writeFileSync(path.join(ctx.dir, 'config.json'), config, { mode: 0o600 });
+      }
+      throw error;
+    }
+  };
+  ctx.onCleanup(() => {
+    ctx.store.db.exec = origExec;
+  });
+
+  const read = topicsReader(ctx.dir, ctx.config);
+  let lookups = 0;
+  const tokens = {
+    async accessToken() {
+      lookups += 1;
+      if (lookups === 1) other.exec('BEGIN IMMEDIATE');
+      return 'test-access-token';
+    },
+  };
+  const rawPubsub = createPubSub({ project: PROJECT, account: ACCOUNT_A, tokens, endpoint: ENDPOINT, attempts: 1, sleep: async () => {} });
+  const pubsub = {
+    ...rawPubsub,
+    async publish(...args) {
+      try {
+        return await rawPubsub.publish(...args);
+      } finally {
+        if (other.isTransaction) {
+          other.exec('ROLLBACK');
+          released = true;
+        }
+      }
+    },
+  };
+  const handler = createPublisher({
+    lease: ctx.lease,
+    identity: A,
+    pubsub,
+    account: ACCOUNT_A,
+    tokens: NO_ROBOT_TOKENS,
+    clock: () => NOW,
+    topic: () => read().messagesTopic,
+  });
+  return {
+    handler,
+    assertTimedOut() {
+      assert.equal(lockHit, true, 'set-up: the guard met the held write lock and hit SQLITE_BUSY');
+      assert.equal(released, true, 'set-up: the second writer released the write lock after publish settled');
+    },
+  };
+}
+
 // ------------------------------------------------------------ createPublisher
 
 describe('the topic is checked again after the notice gets the write lock (createPublisher)', () => {
@@ -388,18 +452,16 @@ describe('the topic is checked again after the notice gets the write lock (creat
     assert.deepEqual(outLines(ctx.store), [auditOut(payload.messageId)]);
   });
 
-  test('(b) the messages topic changes while the guard waits past the 5 s busy timeout: nothing is sent, the row stays pending, no attempt, no audit line', LONG, async (t) => {
+  test('(b) the messages topic changes while the guard waits past the 5 s busy timeout: nothing is sent, the row stays pending, no attempt, no audit line', T, async (t) => {
     const ctx = room(t);
     const requests = stubFetch(t);
     befriendOn(ctx.store, A, B);
     const payload = noticePayload();
     const requestId = enqueue(ctx.store, { kind: 'notice', payload });
-    const locker = lockHolder(ctx);
-    // Changed after 300 ms, released 1 s after the busy timeout.
-    const { handler } = lockedPublisher(ctx, locker, { config: CHANGES['a new messages topic'](), release: 'after-timeout' });
+    const { handler, assertTimedOut } = lockTimeoutPublisher(ctx, { config: CHANGES['a new messages topic']() });
 
     const first = await drain(ctx.lease, handler);
-    await lockReleased(locker, 'after-timeout');
+    assertTimedOut();
     assert.deepEqual(requests.map((r) => r.topic), [], 'no request went out');
     assert.equal(rowOf(ctx.store, requestId).status, 'pending', `the row stays pending (handler gave ${show(first.returned[0])})`);
     assert.deepEqual(attempts(ctx.store, payload.messageId), { publish: 0, refused: 0 }, 'no attempt recorded');
@@ -410,17 +472,16 @@ describe('the topic is checked again after the notice gets the write lock (creat
   // write lock: the lock times out inside the guard, before any
   // attempt is recorded; nothing goes out; the notice is finished as
   // outcome unknown with one audit line.
-  test('(c) a lock timeout with no topic change keeps today\'s result', LONG, async (t) => {
+  test('(c) a lock timeout with no topic change keeps today\'s result', T, async (t) => {
     const ctx = room(t);
     const requests = stubFetch(t);
     befriendOn(ctx.store, A, B);
     const payload = noticePayload();
     const requestId = enqueue(ctx.store, { kind: 'notice', payload });
-    const locker = lockHolder(ctx);
-    const { handler } = lockedPublisher(ctx, locker, { release: 'after-timeout' });
+    const { handler, assertTimedOut } = lockTimeoutPublisher(ctx);
 
     const first = await drain(ctx.lease, handler);
-    await lockReleased(locker, 'after-timeout');
+    assertTimedOut();
     const result = { status: 'unknown', reason: 'the publish failed', messageId: payload.messageId };
     assert.equal(first.error, null, `the drain finishes (got ${first.error?.message})`);
     assert.deepEqual(first.returned, [result]);
