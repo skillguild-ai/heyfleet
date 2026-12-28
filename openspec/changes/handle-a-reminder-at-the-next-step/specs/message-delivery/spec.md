@@ -12,7 +12,8 @@ A reminder SHALL wait behind the whole running turn only where the app gives no 
 - in Codex, a chat whose hooks did not run, for example because the user has not trusted them again after an update: its queued line starts after the turn;
 - in Codex, a turn that the user stopped: the app does not start the queued line by itself; Codex's own test starts it again only by an explicit start; when it starts in the app is not yet seen;
 - in Claude Code, a chat whose process the app stopped: it has no hook and no waiter, and waits for the reopener or the user, as harness-plugins says;
-- in GitHub Copilot, a line that could not be moved into the running turn: it waits for the end of the turn; a line sent while the turn makes its last model call: when the app does not take it before the turn ends, it goes to the queue and starts a turn after it (GitHub's documents; not yet seen); a queue that the user paused: the line waits until the user resumes it, also past the end of the turn.
+- in GitHub Copilot, a line that could not be moved into the running turn: it waits for the end of the turn; a line sent while the turn makes its last model call: when the app does not take it before the turn ends, it goes to the queue and starts a turn after it (GitHub's documents; not yet seen); a queue that the user paused: the line waits until the user resumes it, also past the end of the turn;
+- in Codex, a chat that the app has not loaded, a late case of its own that no running turn causes: its line cannot start until the chat is opened, and the opener opens it only while ChatGPT is not in front and nobody used the keyboard or the mouse for 5 seconds, with no time limit, as "A Codex chat that is not loaded is woken too" says; with ChatGPT in front, or constant typing, its reminder can come very late.
 
 What Copilot does after the user stops a turn, what Antigravity does during a model call with no tool and under the user's setting "Queued Messages: Queue", and what Orca does with a chat in a turn, are not yet seen. Each SHALL be named here once it was seen.
 
@@ -65,6 +66,35 @@ Nothing of this requirement SHALL change the order in which notices are read: `i
 
 ## MODIFIED Requirements
 
+### Requirement: Every notice wakes its chat
+
+Every notice SHALL wake the chat it is for, as soon as that chat's harness can. The exception is a notice whose wake may have arrived already, because its outcome was uncertain or the mailroom or the chat's session stopped after the notice was claimed: in GitHub Copilot and Codex it gets one more reminder and no more, as harness-plugins "A wake whose outcome is uncertain gets one more reminder" says; elsewhere it gets no second wake; it stays unread for `inbox`, as the wake table says. A first wake that definitely failed in Codex, Antigravity or GitHub Copilot is tried once more one minute later, as harness-plugins "A first wake that definitely failed is tried once more" says. There SHALL be no quiet notice, and `send` SHALL have no switch for one. Each plugin SHALL tell and wake the chat a notice is for in its harness's own way, as the wake table says. Several notices that wait for one chat SHALL come with one wake, except in Orca, where each comes as one mail. There SHALL be no relay agent and no resident relay chat in any harness. A chat that polls for other chats would be allowed only where a harness's chat cannot be woken from outside, and only after the owner says yes; there is none. No plugin SHALL show a desktop notification.
+
+#### Scenario: Any harness
+
+- **WHEN** a notice arrives for a chat of any harness
+- **THEN** no desktop notification SHALL be shown, and no other chat SHALL relay it
+
+#### Scenario: A notice for information wakes too
+
+- **WHEN** a notice sent with `fyi: true` arrives for an idle chat of any harness
+- **THEN** that chat SHALL be woken just as for any other notice
+
+#### Scenario: A notice from before the update
+
+- **WHEN** a notice that an older version stored as quiet is still unread, and its harness then runs this version
+- **THEN** its chat SHALL be told of it once, as of any unread notice not yet announced there
+
+#### Scenario: A mailroom from before the update still runs
+
+- **WHEN** a tool server of this version queues a notice, and the mailroom that publishes it is still of version 0.2.x
+- **THEN** the notice SHALL go out with the same meaning as from a mailroom of this version: something is expected, or for information
+
+#### Scenario: A wake whose outcome is uncertain
+
+- **WHEN** the wake of a notice for a Copilot or Codex chat timed out, and no read of that chat follows
+- **THEN** the chat SHALL get one more reminder for it, and no more on its own account; in Antigravity it SHALL get none
+
 ### Requirement: A chat is told by a fixed hint, as the wake table says
 
 A notice SHALL reach a chat as unread mail. The harness SHALL tell only the chat the routing picks, and only with a fixed hint that starts with "heyfleet: N unread for <name>", never the notice text; what follows differs by app. A chat with no identity SHALL get no hint and no wake. Orca is the exception: a notice for an Orca bot goes as Orca mail carrying the wrapped notice to the chat the routing picks, and counts as read once Orca accepts it. Each notice SHALL be announced at most once per chat. In Codex a notice is announced when it is shown to the chat's AI, as harness-plugins "A Codex chat in a turn gets its reminder after a tool call" says: a line of ours that waits in the queue has announced nothing until it starts, and a line of ours that is not a retry's line, and that starts and finds only notices that were shown already, is stopped before the model runs. It SHALL stay unread until the chat the routing picks reads it. The docs/design.md wake table is the contract. A busy chat SHALL finish its step first, and SHALL then get the reminder at its next step, as "A reminder for a chat in a turn comes at its next step" says. Cards, hellos, accepts, rotates and reads SHALL never reach a chat. An `end` SHALL reach only the chat that waits for it, as "The end of a job travels back" says. A report that the user started a job with a press (chat-views, "The choice in the chat that got a job") SHALL reach only the chat that got the job, and SHALL wake it as a notice does.
@@ -97,7 +127,7 @@ A notice SHALL reach a chat as unread mail. The harness SHALL tell only the chat
 #### Scenario: Antigravity, idle
 
 - **WHEN** a notice arrives for a name whose Antigravity desktop chat is open, idle and holds the routing's pick
-- **THEN** the chat SHALL get only the fixed hint, never the text: at once where the wake table gives a wake path that works for that chat; if no wake path works, lookup fails, or the send fails definitely, with no turn started, at its next turn; after an uncertain send or mailroom takeover, that notice gets no hint of its own, stays unread for `inbox`, and is counted by later hints
+- **THEN** the chat SHALL get only the fixed hint, never the text: at once where the wake table gives a wake path that works for that chat; if no wake path works, with no turn started, at its next turn; if lookup or the send fails definitely, by one more try one minute later, as harness-plugins "A first wake that definitely failed is tried once more" says, and when that fails too, at its next turn; after an uncertain send or mailroom takeover, that notice gets no hint of its own, stays unread for `inbox`, and is counted by later hints
 
 #### Scenario: Copilot, idle
 
@@ -112,7 +142,7 @@ A notice SHALL reach a chat as unread mail. The harness SHALL tell only the chat
 #### Scenario: The wake did not work
 
 - **WHEN** a wake for a notice definitely failed in Claude Code, Codex, Antigravity or GitHub Copilot, and the notice is still unread
-- **THEN** the chat SHALL get the hint at its next turn, or in GitHub Copilot at its next session start; in Orca, which has no such hint, the notice SHALL wait for the bot's inbox action, or go to the bot's Home Chat when it was for a named chat that was deleted
+- **THEN** in Codex, Antigravity and GitHub Copilot the wake SHALL first be tried once more one minute later, as harness-plugins "A first wake that definitely failed is tried once more" says; when that fails too, and in Claude Code, the chat SHALL get the hint at its next turn, or in GitHub Copilot at its next session start; in Orca, which has no such hint, the notice SHALL wait for the bot's inbox action, or go to the bot's Home Chat when it was for a named chat that was deleted
 
 #### Scenario: Two chats of one name
 
@@ -282,7 +312,7 @@ For a notice sent with `fyi: true` it SHALL NOT have such a line. It SHALL NOT p
 
 ### Requirement: What it costs is small and said
 
-Heyfleet SHALL use no cloud service other than Google Cloud Pub/Sub in the user's own project, and no server of its own. With the use that docs/design.md assumes for its estimate (ten apps on two computers, open day and night, 1,000 messages a day, all of them jobs of the longest text), the Pub/Sub bill SHALL stay at about 0.33 US dollars a month or less, and docs/design.md SHALL show how that number is reached. Each message SHALL wake its receiving chat once, which costs one turn of that chat's AI there, or none when the chat gets its reminder in a running turn, as "A reminder for a chat in a turn comes at its next step" says; the README and the skills SHALL say so.
+Heyfleet SHALL use no cloud service other than Google Cloud Pub/Sub in the user's own project, and no server of its own. With the use that docs/design.md assumes for its estimate (ten apps on two computers, open day and night, 1,000 messages a day, all of them jobs of the longest text), the Pub/Sub bill SHALL stay at about 0.33 US dollars a month or less, and docs/design.md SHALL show how that number is reached. Each message SHALL wake its receiving chat once, which costs one turn of that chat's AI there, or none when the chat gets its reminder in a running turn, as "A reminder for a chat in a turn comes at its next step" says; in GitHub Copilot and Codex the one more reminder after a wake whose outcome is uncertain can cost one more turn, as harness-plugins "A wake whose outcome is uncertain gets one more reminder" says; the README and the skills SHALL say so.
 
 #### Scenario: The estimate
 
