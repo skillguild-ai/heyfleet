@@ -1120,8 +1120,9 @@ describe('core/publisher.js: rotate outbox rows, pinnedKeys on notice, dynamic i
     assert.deepEqual(row.result, { status: 'published', messageId: payload.messageId });
     assert.equal(ps.calls.length, 1);
     assert.equal(ps.calls[0].topic, 'messages');
+    const pkgVersion = JSON.parse(fs.readFileSync(new URL('../../package.json', import.meta.url), 'utf8')).version;
     const [published] = ps.calls[0].messages;
-    assert.deepEqual(published.attributes, { v: '1', k: 'rotate', to: idText(B.id) });
+    assert.deepEqual(published.attributes, { v: '1', k: 'rotate', to: idText(B.id), heyfleet: pkgVersion });
     assert.equal(tokens.calls.length, 1);
     assert.equal(tokens.calls[0].audience, audienceOf(signed));
     assert.equal(tokens.calls[0].impersonate, ROBOT);

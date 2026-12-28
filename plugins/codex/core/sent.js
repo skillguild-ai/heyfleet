@@ -17,8 +17,9 @@
 // there (core/wire.js), so no message from outside can be a report.
 
 import { currentFallback, routeChat, HOME } from './chats.js';
-import { pinnedAddress, idText } from './friends.js';
+import { isFriend, peerVersion, pinnedAddress, idText } from './friends.js';
 import { MAX_LIFETIME_MS } from './wire.js';
+import { parseVersion } from './version.js';
 
 export const UNREAD_AFTER_MS = 30 * 60 * 1000;
 const EXCERPT = 60;
@@ -65,19 +66,29 @@ export function neverOut(store, { messageId }) {
   store.db.prepare('UPDATE sent SET due = NULL WHERE message_id = ?').run(messageId);
 }
 
+// Whether any outbox notice row with this message id carries the removal mark
+// set by removeFriend (core/friends.js).
+export function noticeReceiverRemoved(store, messageId) {
+  if (typeof messageId !== 'string' || messageId === '') return false;
+  return (
+    store.db
+      .prepare(
+        `SELECT 1 FROM outbox WHERE kind = 'notice' AND json_extract(payload, '$.messageId') = ?
+           AND json_extract(payload, '$.receiverRemoved') = 1 LIMIT 1`,
+      )
+      .get(messageId) !== undefined
+  );
+}
+
 // Why this notice can never go out again, or null. A removal ends the notices
 // written before it for good, also after a new add. It marked their rows
 // (removeFriend in core/friends.js). Any row with this message id counts, so a
 // row that a retry queues while the removal happens is covered by the older one.
 export function neverAgain(store, { messageId, expires }, now) {
   if (now >= expires) return 'it has expired, so it does not go out any more';
-  const removed = store.db
-    .prepare(
-      `SELECT 1 FROM outbox WHERE kind = 'notice' AND json_extract(payload, '$.messageId') = ?
-         AND json_extract(payload, '$.receiverRemoved') = 1 LIMIT 1`,
-    )
-    .get(messageId);
-  return removed ? 'its receiver was removed as a friend after it was written, so it does not go out any more' : null;
+  return noticeReceiverRemoved(store, messageId)
+    ? 'its receiver was removed as a friend after it was written, so it does not go out any more'
+    : null;
 }
 
 export const wasRead = (store, { messageId }) =>
@@ -120,17 +131,23 @@ export function toldWhenUnread(store, payload, { fallback, now }) {
 const dropReport = (store, messageId) =>
   store.db.prepare(`UPDATE messages SET state = 'read' WHERE message_id = ? AND kind = 'report'`).run(reportId(messageId));
 
+const normalizeReportVersion = (version) =>
+  version === null || version === undefined ? null : version === '' ? '' : (parseVersion(version) ?? '');
+
 // A verified `read` of the friend `from` for the notice `messageId`, signed at
 // `at`. True when it settled a notice that went to that friend; a report still
-// unread goes. The first time of reading stays.
-export function noteRead(store, { from, messageId, at = null }) {
+// unread goes. The first time of reading (and its version) stays.
+export function noteRead(store, { from, messageId, at = null, version = null }) {
   store.db.prepare('UPDATE friends SET reports_reading = 1 WHERE id = ?').run(from);
+  const rv = normalizeReportVersion(version);
   const { changes } = store.db
     .prepare(
-      `UPDATE sent SET state = 'read', read_at = COALESCE(read_at, ?)
+      `UPDATE sent SET state = 'read',
+         read_version = CASE WHEN read_at IS NULL AND read_version IS NULL THEN ? ELSE read_version END,
+         read_at = COALESCE(read_at, ?)
        WHERE message_id = ? AND to_id = ? AND removed IS NULL`,
     )
-    .run(at, messageId, from);
+    .run(rv, at, messageId, from);
   if (Number(changes) === 0) return false;
   dropReport(store, messageId);
   return true;
@@ -144,19 +161,79 @@ export const endId = (messageId) => `end-${messageId}`;
 // a job that went to that friend counts, also when its `read` is not here yet.
 // Gives the chat to tell and the job's outbox payload, or null when nothing
 // changed.
-export function noteEnd(store, { from, messageId, at, outcome, start, startAt, result }) {
+export function noteEnd(store, { from, messageId, at, outcome, start, startAt, result, version = null }) {
+  const ev = normalizeReportVersion(version);
   const job = store.db
     .prepare(
-      `UPDATE sent SET state = 'read', ended = ?, ended_at = ?, result = ?, start = ?, start_at = ?
+      `UPDATE sent SET state = 'read', ended = ?, ended_at = ?, result = ?, start = ?, start_at = ?, end_version = ?
        WHERE message_id = ? AND to_id = ? AND ended IS NULL AND removed IS NULL
          AND (SELECT json_extract(o.payload, '$.job') FROM outbox o WHERE o.request_id = sent.request_id) = 1
        RETURNING tell_bot, tell_chat, request_id`,
     )
-    .get(outcome, at, result, start, startAt === 0 ? null : startAt, messageId, from);
+    .get(outcome, at, result, start, startAt === 0 ? null : startAt, ev, messageId, from);
   if (!job) return null;
   dropReport(store, messageId);
   const { payload } = store.db.prepare('SELECT payload FROM outbox WHERE request_id = ?').get(job.request_id);
   return { tellBot: job.tell_bot, tellChat: job.tell_chat, payload: JSON.parse(payload) };
+}
+
+function firstNoticePayload(store, messageId) {
+  if (typeof messageId !== 'string' || messageId === '') return null;
+  const row = store.db
+    .prepare(
+      `SELECT payload FROM outbox WHERE kind = 'notice' AND json_extract(payload, '$.messageId') = ?
+       ORDER BY seq ASC LIMIT 1`,
+    )
+    .get(messageId);
+  if (!row?.payload) return null;
+  try {
+    return JSON.parse(row.payload);
+  } catch {
+    return null;
+  }
+}
+
+// Historical version for a sent notice, independent of arrival order:
+// end_version (from job end) > read_version (from read report) >
+// original outbox payload snapshot (at send) > unrecorded.
+export function sentVersion(store, { messageId, payload } = {}) {
+  const id = messageId ?? payload?.messageId;
+  const sentRow =
+    typeof id === 'string' && id !== ''
+      ? store.db.prepare('SELECT read_version, end_version FROM sent WHERE message_id = ?').get(id)
+      : undefined;
+  if (sentRow?.end_version !== null && sentRow?.end_version !== undefined) {
+    const v = sentRow.end_version === '' ? null : parseVersion(sentRow.end_version);
+    return v ? { state: 'known', version: v, source: 'end' } : { state: 'unknown', version: null, source: 'end' };
+  }
+  if (sentRow?.read_version !== null && sentRow?.read_version !== undefined) {
+    const v = sentRow.read_version === '' ? null : parseVersion(sentRow.read_version);
+    return v ? { state: 'known', version: v, source: 'read' } : { state: 'unknown', version: null, source: 'read' };
+  }
+  const p = payload ?? firstNoticePayload(store, id);
+  if (p && (p.toVersionState === 'known' || p.toVersionState === 'unknown' || p.toVersionState === 'unseen')) {
+    if (p.toVersionState === 'known') {
+      const v = parseVersion(p.toVersion);
+      return v ? { state: 'known', version: v, source: 'send' } : { state: 'unknown', version: null, source: 'send' };
+    }
+    return { state: p.toVersionState, version: null, source: 'send' };
+  }
+  return { state: 'unrecorded', version: null, source: 'unrecorded' };
+}
+
+// Receiver version for a queued notice's send/retry answer: a removal mark on
+// any outbox row for this messageId takes priority (even after the identity is
+// re-added and confirmed again) and falls back to the notice's historical
+// record; unmarked notices to a currently confirmed friend use live peerVersion.
+export function effectiveSentReceiverVersion(store, { messageId, payload } = {}) {
+  const p = payload ?? firstNoticePayload(store, messageId);
+  const id = messageId ?? p?.messageId;
+  const peerBytes = typeof p?.to === 'string' && /^[0-9a-f]{32}$/.test(p.to) ? Buffer.from(p.to, 'hex') : null;
+  if (noticeReceiverRemoved(store, id) || !peerBytes || !isFriend(store, peerBytes)) {
+    return { live: false, ...sentVersion(store, { messageId: id, payload: p }) };
+  }
+  const current = peerVersion(store, peerBytes);
+  return { live: true, state: current.state, version: current.version, source: 'live' };
 }
 
 function reportText(store, { to_id: toId, due }, { toBot, toChat, body, created, expires }, now) {

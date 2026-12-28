@@ -19,15 +19,15 @@ export function enqueue(store, { kind, payload, now = Date.now() } = {}) {
   return requestId;
 }
 
-export async function waitForResult(store, requestId, { timeoutMs = 10000, pollMs = 50 } = {}) {
-  const deadline = Date.now() + timeoutMs;
+export async function waitForResult(store, requestId, { timeoutMs = 10000, pollMs = 50, clock = Date.now, sleep: pause = sleep } = {}) {
+  const deadline = clock() + timeoutMs;
   const query = store.db.prepare('SELECT status, result FROM outbox WHERE request_id = ?');
   for (;;) {
     const row = query.get(requestId);
     if (row?.status === 'done') return { status: 'done', result: JSON.parse(row.result) };
-    const left = deadline - Date.now();
+    const left = deadline - clock();
     if (left <= 0) return { status: 'timeout' };
-    await sleep(Math.min(pollMs, left));
+    await pause(Math.min(pollMs, left));
   }
 }
 

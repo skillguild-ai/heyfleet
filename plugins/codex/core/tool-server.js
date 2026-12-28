@@ -36,19 +36,10 @@ import { CHOICE_TOOL_NAMES, choiceOn, choiceToolsFor, choicePagesFor } from './v
 
 export { STORE_FILE };
 const CHATS_LOG = 'chats.log';
-const MANIFESTS = ['../plugin.json', '../.claude-plugin/plugin.json', '../orca-plugin.json', '../package.json'];
+import { readPackageVersion } from './version.js';
 
 export function packageVersion(baseUrl = import.meta.url) {
-  for (const rel of MANIFESTS) {
-    try {
-      const file = fileURLToPath(new URL(rel, baseUrl));
-      const version = JSON.parse(fs.readFileSync(file, 'utf8')).version;
-      if (typeof version === 'string' && version.trim() !== '') return version;
-    } catch {
-      // try the next manifest location
-    }
-  }
-  return '0.0.0';
+  return readPackageVersion(baseUrl) ?? '0.0.0';
 }
 
 export const TOOL_DEFINITIONS = [

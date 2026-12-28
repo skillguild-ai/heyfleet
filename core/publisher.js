@@ -46,6 +46,7 @@ import { pin, bindPubSub } from './pinned.js';
 import { recordAttempt, attemptCount } from './notices.js';
 import { neverAgain, neverOut, wentOut } from './sent.js';
 import { MESSAGES_TOPIC } from './pubsub.js';
+import { parseVersion, resolveOwnVersion, VERSION_ATTR } from './version.js';
 
 export { MESSAGES_TOPIC };
 
@@ -81,23 +82,30 @@ function signedBytes({ identity, kind, to, messageId, created, expires, account,
   return encodeSigned({ kind, from: identity.id, to: to.id, id: messageId, created, expires, account, payload });
 }
 
-function sealFramed({ kind, to, signed, signatures, idToken }) {
+function sealFramed({ kind, to, signed, signatures, idToken, version = null }) {
   const token = idToken ? Buffer.from(idToken, 'utf8') : Buffer.alloc(0);
   const plaintext = frame([signed, signatures.ed25519, signatures.mldsa, token]);
-  const attributes = { v: '1', k: kind, to: idText(to.id) };
+  const validVersion = parseVersion(version);
+  const attributes = {
+    v: '1',
+    k: kind,
+    to: idText(to.id),
+    ...(validVersion !== null ? { [VERSION_ATTR]: validVersion } : {}),
+  };
   // The X-Wing public key is ML-KEM-768 ‖ X25519 (as cardKeys splits it).
   const publicKey = Buffer.concat([Buffer.from(to.keys.mlkem), Buffer.from(to.keys.x25519)]);
   return { data: seal(publicKey, attributes, plaintext), attributes, signed };
 }
 
-function sealSigned({ identity, kind, to, signed, idToken }) {
+function sealSigned({ identity, kind, to, signed, idToken, version = null }) {
   const signatures = signBoth(signed, { ed25519: identity.ed25519Seed, mldsa: identity.mldsaSeed });
-  return sealFramed({ kind, to, signed, signatures, idToken });
+  return sealFramed({ kind, to, signed, signatures, idToken, version });
 }
 
-export function sealMessage({ identity, kind, to, messageId, created, expires, account, payload, idToken = null } = {}) {
+export function sealMessage({ identity, kind, to, messageId, created, expires, account, payload, idToken = null, version, versionBaseUrl } = {}) {
   const signed = signedBytes({ identity, kind, to, messageId, created, expires, account, payload });
-  return sealSigned({ identity, kind, to, signed, idToken });
+  const ownVersion = resolveOwnVersion({ version, versionBaseUrl });
+  return sealSigned({ identity, kind, to, signed, idToken, version: ownVersion });
 }
 
 // What a publish failure means for the sender. Only a definite refusal is
@@ -177,7 +185,10 @@ export function createPublisher({
   tokens,
   clock = Date.now,
   topic = MESSAGES_TOPIC,
+  version,
+  versionBaseUrl,
 } = {}) {
+  const ownVersion = resolveOwnVersion({ version, versionBaseUrl });
   const label = robot ?? account;
   const currentIdentity = () => resolveIdentity(identity);
   const currentTopic = () => (typeof topic === 'function' ? topic() : topic);
@@ -237,7 +248,7 @@ export function createPublisher({
         sealedPin = pin;
         target = { id: to.id, keys: pin.keys };
       }
-      const message = sealFramed({ kind, to: target, signed, signatures, idToken: token });
+      const message = sealFramed({ kind, to: target, signed, signatures, idToken: token, version: ownVersion });
       let reached = false;
       // The messages topic now in config.json, compared with the target. A
       // topic that cannot be read now (config.json cut off or invalid) counts

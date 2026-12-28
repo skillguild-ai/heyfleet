@@ -37,6 +37,7 @@ process.env.TZ = 'UTC'; // the inbox wrapper prints the local time
 
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
+import fs from 'node:fs';
 import { createTools, wrapNotice } from '../../core/tools.js';
 import { createPublisher } from '../../core/publisher.js';
 import { addFriend, removeFriend, isFriend, getFriend } from '../../core/friends.js';
@@ -478,6 +479,7 @@ test('Temporary chat with reply-to: one notice row with from, the reply-to, no c
   assert.equal(out.text, publishedText(CODEX_TOLD, out.messageId));
   const rows = noticeRows(ctx.store);
   assert.equal(rows.length, 1);
+  const pkgVersion = JSON.parse(fs.readFileSync(new URL('../../package.json', import.meta.url), 'utf8')).version;
   assert.deepEqual(rows[0].payload, {
     messageId: out.messageId,
     to: hex(B.id),
@@ -485,6 +487,8 @@ test('Temporary chat with reply-to: one notice row with from, the reply-to, no c
     toBot: 'kq',
     toChat: '',
     toAddress: 'owner/mac-b/codex', // for the record that log shows (2026-12-25)
+    toVersion: pkgVersion,
+    toVersionState: 'known',
     fromAddress: 'owner/mac-a/claude-code',
     replyTo: 'owner/mac-mini/claude-code/kq/home',
     fyi: false,

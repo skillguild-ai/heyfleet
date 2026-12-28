@@ -30,6 +30,7 @@ import {
   pendingRotations,
   confirmRotation,
   friendJobs,
+  peerVersion,
   setJobs,
 } from './friends.js';
 import { connect, connectReport } from './connect.js';
@@ -329,14 +330,18 @@ function writeNoticeIn(store, address, { friend, target, fromBot, replyTo, fyi, 
       ),
     };
   }
+  const receiverVersion = peerVersion(store, friend.id);
   const payload = {
     messageId: randomBytes(16).toString('hex'),
     to: idFromText(friend.id).toString('hex'),
     fromBot,
     toBot: target.bot,
     toChat: target.chat,
-    // For the record that `log` shows only; they never go out (2026-12-25).
+    // For the record that `log` shows only; they never go out (2026-12-25,
+    // receiver version snapshot added 2026-12-28).
     toAddress: target.prefix,
+    toVersion: receiverVersion.version,
+    toVersionState: receiverVersion.state,
     fromAddress: address,
     replyTo,
     fyi,
@@ -403,6 +408,7 @@ export function createTools({
   robot = null,
   submitTimeoutMs = 10000,
   pollMs = 50,
+  wait: waitOutbox,
   kick = () => {},
   clock = Date.now,
   fallback,
@@ -439,7 +445,10 @@ export function createTools({
     }
     return friendCode({ id: current.id, ...cardKeys(current) });
   };
-  const wait = (requestId) => waitForResult(store, requestId, { timeoutMs: submitTimeoutMs, pollMs });
+  const wait =
+    typeof waitOutbox === 'function'
+      ? waitOutbox
+      : (requestId) => waitForResult(store, requestId, { timeoutMs: submitTimeoutMs, pollMs });
   function configProblem() {
     if (typeof checkConfig !== 'function') return null;
     try {

@@ -37,6 +37,7 @@ export class Lease {
   #holder;
   #takeoverMs;
   #renewMs;
+  #clock;
   #onLost;
   #generation = null;
   #state = 'idle'; // idle | held | lost | released
@@ -48,6 +49,7 @@ export class Lease {
       holder = `${os.hostname()}:${process.pid}:${randomBytes(4).toString('hex')}`,
       takeoverMs = DEFAULT_TAKEOVER_MS,
       renewMs = DEFAULT_RENEW_MS,
+      clock = Date.now,
       onLost,
     } = {},
   ) {
@@ -55,6 +57,7 @@ export class Lease {
     this.#holder = holder;
     this.#takeoverMs = takeoverMs;
     this.#renewMs = renewMs;
+    this.#clock = clock;
     this.#onLost = onLost;
   }
 
@@ -72,7 +75,7 @@ export class Lease {
 
   tryAcquire() {
     if (this.#state === 'held') return this.check();
-    const now = Date.now();
+    const now = this.#clock();
     let row;
     try {
       row = this.#connection()
@@ -157,7 +160,7 @@ export class Lease {
     try {
       ({ changes } = this.#connection()
         .prepare('UPDATE lease SET heartbeat = ? WHERE one = 1 AND generation = ?')
-        .run(Date.now(), this.#generation));
+        .run(this.#clock(), this.#generation));
     } catch {
       return; // busy: try again on the next tick
     }

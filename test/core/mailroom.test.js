@@ -118,6 +118,8 @@ const cardPublishes = (room) => room.pubsub.publishes.filter((p) => p.topic === 
 
 // ------------------------------------------------------------ one mailroom
 
+const PKG_VERSION = JSON.parse(fs.readFileSync(new URL('../../package.json', import.meta.url), 'utf8')).version;
+
 test('a mailroom takes the lease, becomes active, pulls inbox and directory, and publishes its card', T, async (t) => {
   await withRooms(t, async ({ make }) => {
     const room = make();
@@ -129,7 +131,7 @@ test('a mailroom takes the lease, becomes active, pulls inbox and directory, and
     await waitFor(() => cardPublishes(room).length > 0, { timeoutMs: 3000, what: 'the card to be published' });
     const [{ messages }] = cardPublishes(room);
     assert.equal(messages.length, 1);
-    assert.deepEqual(messages[0].attributes, { v: '1', k: 'card', takes: 'long,jobs' });
+    assert.deepEqual(messages[0].attributes, { v: '1', k: 'card', takes: 'long,jobs', heyfleet: PKG_VERSION });
     const card = readCard(messages[0]);
     assert.equal(card.id, idText(A.id));
     assert.equal(card.address, ADDRESS_A);
@@ -383,7 +385,7 @@ test('the card the mailroom publishes is recorded as { project, address, account
     await waitFor(() => store.getState('card-published') !== null, { timeoutMs: 3000, what: 'the card record' });
     assert.deepEqual(
       JSON.parse(store.getState('card-published')),
-      { project: PROJECT, address: ADDRESS_A, account: ROBOT, code: friendCode({ id: A.id, ...cardKeys(A) }), takes: 'long,jobs' },
+      { project: PROJECT, address: ADDRESS_A, account: ROBOT, code: friendCode({ id: A.id, ...cardKeys(A) }), takes: 'long,jobs', version: PKG_VERSION },
     );
   });
 });
@@ -435,6 +437,7 @@ test('after the mailroom published the card, setup reports it fresh and does not
       account: config.robot ?? config.account,
       code,
       takes: 'long,jobs',
+      version: PKG_VERSION,
     });
   } finally {
     store.close();
