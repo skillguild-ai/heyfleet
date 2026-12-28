@@ -1132,7 +1132,7 @@ const withoutOldToken = (env) => {
   return copy;
 };
 
-test('spawnMailroomProcess starts <execPath> <mailroom.js> --app-server <pid>, detached, no output, an IPC channel, the env without any token, from the plugin folder; it sends nothing until the child asks { ask: token }, then { token } once, and closes the channel after the send; it unrefs the child and the channel', () => {
+test('spawnMailroomProcess starts <execPath> <mailroom.js> --app-server <pid>, detached, no output, an IPC channel, the env without any token, from the plugin folder; it sends nothing until the child asks { ask: token }, then { token } once, and keeps the channel open after a send that went through (for a later { refused }), closes it after a send that failed or at a second ask, which gets no token; it unrefs the child and the channel', () => {
   const f = fakeSpawn();
   // A token left over in the given env (an older tool server's) is not passed on.
   const env = { HOME: '/nowhere/kq-test', PATH: '/bin', [OLD_TOKEN_VAR]: 'left-over-token' };
@@ -1161,10 +1161,22 @@ test('spawnMailroomProcess starts <execPath> <mailroom.js> --app-server <pid>, d
   assert.equal(typeof made.sent[0].callback, 'function', 'sent with a callback');
   assert.equal(made.disconnects, 0, 'the channel stays open until the send\'s callback ran');
   made.sent[0].callback(null);
-  assert.equal(made.disconnects, 1, 'disconnect() once the send\'s callback ran');
+  // The fourth review (2026-12-28): the child may still say { refused } after the token.
+  assert.equal(made.disconnects, 0, 'the channel stays open after a send that went through');
   made.emit('message', { ask: 'token' });
   assert.equal(made.sent.length, 1, 'a second ask gets nothing: still one message');
+  assert.equal(made.disconnects, 1, 'a second ask closes the channel');
   assert.doesNotThrow(() => made.emit('error', new Error('spawn ENOENT')), 'a child error event is caught');
+
+  // A send that fails closes the channel.
+  const g = fakeSpawn();
+  spawnMailroomProcess({ appServerPid: 4242, token: 'ab12cd34', env: {}, execPath: '/opt/test/node', spawn: g.spawn });
+  const [{ child: failed }] = g.calls;
+  failed.emit('message', { ask: 'token' });
+  assert.equal(failed.sent.length, 1, 'set-up: the token is sent at the ask');
+  assert.equal(failed.disconnects, 0, 'set-up: the channel is open until the send\'s callback ran');
+  failed.sent[0].callback(new Error('channel closed'));
+  assert.equal(failed.disconnects, 1, 'a send whose callback gets an error closes the channel');
 });
 
 test('spawnMailroomProcess: a first message of the child that is not { ask: token } closes the channel and sends no token, also not for a later ask', () => {
