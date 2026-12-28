@@ -538,6 +538,14 @@ The part "What it costs" said that at the measured pull hold of 18.5 s the whole
 - Drawback: the README's number now carries a condition, and the case of long results, though unlikely at 1,000 jobs a day, is a few cents above it.
 - What else was possible: keep "inside the free part" (wrong by its own table); make the long results part of the estimate and give about 0.39 US dollars (that changes the figure that the specification states, so it would need the maintainer's yes); leave the results out of the text (hides a case that a reader may meet).
 
+### 79. The mailbox rows in Claude Code and Antigravity after the live checks (maintainer, 2026-12-27)
+
+The maintainer decided this when asked at the end of the live checks, as step 11.8 and the requirement on the panel ask, for the two apps whose mailbox rows have no press. Claude Code stays as it is: a held mailbox row shows the chat that holds the name and since when, and has no press; `PANEL_PRESS_ON['claude-code']` stays off. Antigravity gets a press that opens the chat from a row in a later version, not in 0.6.0; until then its rows stay plain text, and no press is built for it. The means seen there is the link of each chat in the app's sidebar to `http://127.0.0.1:<port>/c/<chat id>`, whose port can change when the app starts again. A later change builds the press with that means, as step 15 did for Orca and GitHub Copilot, and a live check sees it open the right chat before its switch is turned on.
+
+- Why: Claude Code opens a chat only by its `claude://` link, and the engine of its plugin panels lets only an https link, or an http link to localhost, be pressed (eleventh round of live checks, 2026-12-27), so no press can work there today; the row still tells the user which chat holds the name and since when. In Antigravity a means was seen but not tried, and finding the port that holds at the moment of a press, and checking it live, is work of its own.
+- Drawback: in Claude Code and in Antigravity the user finds the chat of a row by hand. Antigravity's press, when it comes, depends on a local address of the app that its maker does not describe, and that can change with an update of the app.
+- What else was possible: in Claude Code, a press that makes Heyfleet's own program `open` the `claude://` link, as the press of Codex does with its link (the link brings the app to the front and switches the chat that it shows, tested 2026-12-20); in Antigravity, building the press with the local address before 0.6.0 (one more live round before the release).
+
 ## Wire format v1 additions
 
 Decided by AI, 2026-12-25, for the test author of step 2 and the developer alike; `docs/design.md` takes it over in step 12. Everything not named here stays as the table "Wire format v1" in `docs/design.md` says, byte for byte.
@@ -830,6 +838,17 @@ Twelfth round run on 2026-12-27 with test build `0.6.0-test.9` (main as merged t
 ### What step 11 leaves (2026-12-27)
 
 - The choice is drawn and pressed in all five apps, and its switch stays on in each. No switch changes after this round.
-- A press on a held mailbox row opens the right chat in Codex, GitHub Copilot and Orca, where its switch is on. In Claude Code it stays off: the engine allows a mod link only when it is https, or http to localhost, so it draws the `claude://` link of decision 44 as plain text, and no other means was found. In Antigravity it stays off: a means was seen (the local address of its sidebar, whose port can change when the app starts again), not tried and not built. The maintainer is asked about the rows of these two apps, as 11.8 says; the question waits for the answer, and 11.8 stays open until then.
-- The English text received in Antigravity (11.1) and the job across two computers (11.7) run after the release, with 0.6.0 installed, the published 0.6.0 on the second computer too.
+- A press on a held mailbox row opens the right chat in Codex, GitHub Copilot and Orca, where its switch is on. In Claude Code it stays off: the engine allows a mod link only when it is https, or http to localhost, so it draws the `claude://` link of decision 44 as plain text, and no other means was found. In Antigravity it stays off: a means was seen (the local address of its sidebar, whose port can change when the app starts again), not tried and not built. The maintainer was asked about the rows of these two apps, as 11.8 says, and decided on 2026-12-27 (decision 79): Claude Code stays as it is, and Antigravity gets a press in a later version.
+- The English text received in Antigravity (11.1) passed after the release, on the published 0.6.0 ("Live checks, thirteenth round"). The job across two computers (11.7) runs with the published 0.6.0 on the second computer too.
 - A restart of the whole Orca app with an old choice (11.4) was not tried, since it stops every bot of Orca; a restart of Orca's tool server passed in the first round.
+
+## Live checks, thirteenth round (2026-12-27)
+
+Thirteenth round run on 2026-12-27 on one computer with the published release 0.6.0, no test build, for the last part of 11.1. Nothing was built or installed for it. Antigravity was only watched: no click and no typing in it.
+
+| Check | App | Result | What was seen (2026-12-27) |
+|---|---|---|---|
+| 11.1 A 7,500-byte English text received | Antigravity | pass | A notice that wakes, sent from Codex's identity, with a text of exactly 7,500 bytes. Heyfleet woke the Antigravity chat that held the name, and the chat read it in one turn. The stored text was byte for byte the same as the file. The agent told its user the right first word, that all 128 numbered pieces were there, and the right last line. |
+| 11.1 `log` on both sides | Antigravity, Codex | pass | Both sides gave the same id, time, sender, receiver, reply-to, kind and text, and both said it was read at the same minute; the sender's record has the same second of reading as the receiver's. |
+
+With this round, 11.1 is done in all five apps.
