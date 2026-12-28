@@ -480,9 +480,11 @@ function watchReads(t) {
 // SQLite's own schema data: the schema table, and the pragmas as table-valued
 // functions.
 const SCHEMA_TABLE = /^(sqlite_master|sqlite_schema|sqlite_temp_master|sqlite_temp_schema|pragma_\w+)$/;
+// SQLite names a column as it was declared; names match without regard to
+// case, as in SQLite itself (2026-12-28).
 const ALLOWED_COLUMNS = new Set(['conversation_id', 'title']);
 function assertOnlyAllowedReads(reads, what) {
-  const other = reads.filter(([table, column]) => !(SCHEMA_TABLE.test(table ?? '') || (table === 'conversation_summaries' && ALLOWED_COLUMNS.has(column))));
+  const other = reads.filter(([table, column]) => !(SCHEMA_TABLE.test(table ?? '') || (String(table).toLowerCase() === 'conversation_summaries' && ALLOWED_COLUMNS.has(String(column).toLowerCase()))));
   assert.deepEqual(other, [], `${what}: only conversation_id and title of conversation_summaries, and schema data, are read: ${JSON.stringify(reads)}`);
 }
 
@@ -729,7 +731,10 @@ test('readAntigravityTitles checks the table and reads the titles in one read tr
   const original = { prepare: proto.prepare };
   let swapped = 0;
   proto.prepare = function prepare(sql, ...rest) {
-    if (swapped === 0 && /\bSELECT\s+title\s+FROM\b/i.test(String(sql))) {
+    // The title query, in any spelling: `title` before FROM, from
+    // conversation_summaries (for example SELECT title AS title FROM
+    // main.conversation_summaries ...).
+    if (swapped === 0 && /\bSELECT\b[^;]*\btitle\b[^;]*\bFROM\s+(main\.)?["`[]?conversation_summaries\b/i.test(String(sql))) {
       swapped += 1;
       swap();
     }
@@ -754,3 +759,40 @@ test('readAntigravityTitles checks the table and reads the titles in one read tr
   assert.ok(['Release notes', null].includes(map.get(C1)), `the title of the table it checked, or null; never the view's text: ${JSON.stringify(map.get(C1))}`);
   assert.ok(!JSON.stringify(entries(map)).includes('SUMMARY-MARKER'), 'the marker is nowhere in the answer');
 });
+
+// ------------------------------------------------------------ the spelling of the columns
+
+// Written from the review of 2026-12-28 (second look, "Column spelling"):
+// SQLite matches column names without regard to case, so a table whose
+// columns are declared Title, TITLE or Conversation_Id is the same ordinary
+// table, and its titles are found. node:sqlite gives a row's keys in the
+// declared spelling, which a reader has to allow for.
+const SPELLINGS = [
+  ['title declared as Title', 'conversation_id', 'Title'],
+  ['title declared as TITLE', 'conversation_id', 'TITLE'],
+  ['conversation_id declared as Conversation_Id and title as Title', 'Conversation_Id', 'Title'],
+];
+for (const [what, idColumn, titleColumn] of SPELLINGS) {
+  test(`readAntigravityTitles on an ordinary table with ${what}: its titles are found`, async (t) => {
+    const { readAntigravityTitles } = await load();
+    const { file } = sqlFixture(
+      t,
+      'agy-titles-spelling-',
+      `CREATE TABLE conversation_summaries (${idColumn} TEXT PRIMARY KEY, ${titleColumn} TEXT, summary TEXT);
+       INSERT INTO conversation_summaries VALUES ('${idOf(41)}', 'Release notes', '${SUMMARY_MARKER} 1');
+       INSERT INTO conversation_summaries VALUES ('${idOf(42)}', 'Plan the trip', '${SUMMARY_MARKER} 2');`,
+    );
+    // set-up: node:sqlite gives the declared spelling as the key.
+    const probe = new DatabaseSync(file, { readOnly: true });
+    const row = probe.prepare('SELECT title FROM conversation_summaries WHERE conversation_id = ?').get(idOf(41));
+    probe.close();
+    assert.deepEqual(Object.keys(row ?? {}), [titleColumn], 'set-up: the key is the declared spelling');
+
+    const seen = watchReads(t);
+    const map = readAntigravityTitles(file, [idOf(41), idOf(42), idOf(43)]);
+    seen.restore();
+    assertMap(map, [[idOf(41), 'Release notes'], [idOf(42), 'Plan the trip'], [idOf(43), null]]);
+    assert.ok(!JSON.stringify(entries(map)).includes('SUMMARY-MARKER'));
+    assertOnlyAllowedReads(seen.reads, what);
+  });
+}

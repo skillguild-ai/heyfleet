@@ -20,7 +20,9 @@ export const TITLE_MAX = 200;
 const ELLIPSIS = '\u2026';
 const TABLE = 'conversation_summaries';
 const COLUMNS = ['conversation_id', 'title'];
-const QUERY = `SELECT title FROM main.${TABLE} WHERE conversation_id = ?`;
+// "AS title": node:sqlite names a value as its column was declared (Title,
+// TITLE); the alias gives the one key that is read below (2026-12-28).
+const QUERY = `SELECT title AS title FROM main.${TABLE} WHERE conversation_id = ?`;
 
 export function antigravityTitlesFile(home) {
   return path.join(home, '.gemini', 'antigravity', 'conversation_summaries.db');
