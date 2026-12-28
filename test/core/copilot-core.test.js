@@ -69,7 +69,7 @@ const COPILOT_PEER = peer(0x25, 'owner/mac-c/copilot');
 
 const readJson = (file) => JSON.parse(fs.readFileSync(file, 'utf8'));
 // The one sentence that setup and the README (Permissions bullet, install quote) give the owner; test/plugins/copilot/layout.test.js holds the README to it.
-const APPROVAL_NOTICE = "the plugin permissionRequest hook auto-approves whoami, send and inbox; friends follows the app's own approval setting: a card in a chat that asks for approval, none in a chat set to approve everything";
+const APPROVAL_NOTICE = "the plugin permissionRequest hook auto-approves whoami, send and inbox; its start tool heyfleet_start_tools runs with no approval card, while Copilot still decides whether its extension may launch; friends follows the app's own approval setting: a card in a chat that asks for approval, none in a chat set to approve everything";
 // The old, wrong claim: friends keeps its approval prompt or card.
 const FRIENDS_KEEPS_PROMPT = /\bfriends\b[^.;\n]*\bkeeps?\b[^.;\n]*\b(?:prompt|card)/i;
 const oneLine = (text) => text.replace(/\s+/g, ' ').trim();
