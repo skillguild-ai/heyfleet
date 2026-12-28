@@ -41,19 +41,18 @@ const readJson = (file) => JSON.parse(fs.readFileSync(file, 'utf8'));
 
 // The line, best effort, to a stream (standard error by default). Nothing
 // waits for it: the write is never awaited, so a full pipe holds up no answer,
-// no shutdown and no exit. A stream that already holds unsent data, is closed
-// or has failed gets no line, and its errors are caught by a listener that is
-// added only when there is a first line to write; the stream itself is
-// taken only then too.
+// no shutdown and no exit. A stream that already holds unsent data gets no
+// line; one that is closed or has failed refuses it itself. Its errors are
+// caught by a listener that is added only when there is a line to write; the
+// stream itself is taken only then too. (A process writes at most one line.)
 function lineWriter(streamOf) {
   let stream = null;
-  let failed = false;
   return (line) => {
     if (stream === null) {
       stream = streamOf();
-      stream.on('error', () => { failed = true; });
+      stream.on('error', () => {});
     }
-    if (failed || stream.destroyed || stream.writableEnded || stream.writableLength > 0) return;
+    if (stream.writableLength > 0) return;
     stream.write(`${line}\n`, () => {});
   };
 }
