@@ -70,6 +70,10 @@ const REFUSED_LINE = 'heyfleet: codex mailroom process not started: ';
 const APP_SERVER_TEXT = 'its app-server is not the app\'s own codex app-server';
 const LAUNCHER_TEXT = 'it was not started by this plugin\'s tool server';
 const LOOKUP_TEXT = 'the app\'s processes could not be looked up';
+// The wait for the token in receiveToken, by default.
+const HANDSHAKE_MS = 10_000;
+const NO_SETUP_READS = Object.freeze({ 'config.json': 0, 'identity.json': 0 });
+const readsBoth = (record) => record.setupReads?.['config.json'] >= 1 && record.setupReads?.['identity.json'] >= 1;
 
 const holderOf = (store) => store.db.prepare('SELECT holder FROM lease WHERE one = 1').get()?.holder ?? null;
 const rawRow = (store) => store.getState(PROCESS_KEY);
@@ -152,7 +156,10 @@ function answerIfAsked(c, answer) {
 //   connected, into <dir>/<pid>.json. What reaches descriptor 1 counts as
 //   stdout: through process.stdout, and through fs.writeSync or fs.write on
 //   descriptor 1. A process that a signal ends with no handler of its own
-//   leaves no record.
+//   leaves no record. The record also counts, as setupReads, the calls of
+//   fs.existsSync and fs.readFileSync for the setup's config.json and
+//   identity.json under $HOME/.heyfleet/codex (each call goes through
+//   unchanged, and nothing of a file is kept; the sixth review, 2026-12-28).
 // - With OBSERVE_HOLD_TOKEN=1, the first IPC message with a token, and every
 //   'message' and 'disconnect' after it, are held from the process's own code
 //   (<dir>/<pid>.held says so) until the test sends SIGUSR2; then they are
@@ -161,7 +168,10 @@ function answerIfAsked(c, answer) {
 //   stands still until the release: a timer set before it (the wait for the
 //   token in receiveToken) does not fire during the hold, and one still set
 //   at the release starts then with its whole delay; timers set after the
-//   release, and every setInterval (the watch), are the real ones. From the
+//   release, and every setInterval (the watch), are the real ones. The record
+//   says the delay of each setTimeout set before the release
+//   (timersBeforeRelease), and of each one still pending right before the
+//   replay (pendingBeforeReplay) and right after it (pendingAfterReplay). From the
 //   token's receipt to the release a referenced MessageChannel keeps the
 //   process up, also once the tool server has gone; both ports are closed at
 //   the release.
@@ -192,6 +202,17 @@ if (dir && script.endsWith(path.join('scripts', 'mailroom.js'))) {
   fs.writeSync = function (fd, data, ...rest) { if (fd === 1) out += text(data); return writeSync.call(this, fd, data, ...rest); };
   const writeAsync = fs.write;
   fs.write = function (fd, data, ...rest) { if (fd === 1) out += text(data); return writeAsync.call(this, fd, data, ...rest); };
+  const setupDir = path.join(process.env.HOME || '', '.heyfleet', 'codex');
+  const setupFiles = new Map([[path.join(setupDir, 'config.json'), 'config.json'], [path.join(setupDir, 'identity.json'), 'identity.json']]);
+  const setupReads = { 'config.json': 0, 'identity.json': 0 };
+  for (const method of ['existsSync', 'readFileSync']) {
+    const real = fs[method];
+    fs[method] = function (target, ...rest) {
+      const name = typeof target === 'string' ? setupFiles.get(path.resolve(target)) : undefined;
+      if (name) setupReads[name] += 1;
+      return real.call(this, target, ...rest);
+    };
+  }
   let failPs = false;
   if (process.env.OBSERVE_FAIL_PS_AT_RELEASE === '1') {
     const childProcess = require('node:child_process');
@@ -223,6 +244,7 @@ if (dir && script.endsWith(path.join('scripts', 'mailroom.js'))) {
       const timer = new Frozen(fn, ms, args);
       frozen.add(timer);
       extra.frozenTimers = (extra.frozenTimers ?? 0) + 1;
+      (extra.timersBeforeRelease ??= []).push(ms);
       return timer;
     };
     globalThis.clearTimeout = function (timer) {
@@ -269,7 +291,9 @@ if (dir && script.endsWith(path.join('scripts', 'mailroom.js'))) {
       extra.listenersAtRelease = process.listenerCount('message');
       extra.heldEvents = held.map(([name]) => name);
       failPs = process.env.OBSERVE_FAIL_PS_AT_RELEASE === '1';
+      extra.pendingBeforeReplay = [...frozen].map((timer) => timer.ms);
       for (const [name, args] of held) emit.call(process, name, ...args);
+      extra.pendingAfterReplay = [...frozen].map((timer) => timer.ms);
       runClock();
       keep.port1.close();
       keep.port2.close();
@@ -286,7 +310,7 @@ if (dir && script.endsWith(path.join('scripts', 'mailroom.js'))) {
   sqlite.DatabaseSync = Watched;
   require('node:module').syncBuiltinESMExports();
   process.on('exit', (code) => {
-    record(process.pid + '.json', { pid: process.pid, script, code, stdout: out, opened, connected: process.connected === true, ...extra });
+    record(process.pid + '.json', { pid: process.pid, script, code, stdout: out, opened, connected: process.connected === true, setupReads, ...extra });
   });
 }
 `;
@@ -504,16 +528,23 @@ test('launched by the real tool server under a process that is not the app\'s ap
     await other.stop();
   }
 
+  const refused = w.records();
+  assert.equal(refused.length, 2, `set-up: one record of each refused process (records: ${JSON.stringify(refused)})`);
+  for (const record of refused) assert.deepEqual(record.setupReads, NO_SETUP_READS, `a process refused for its app-server reads nothing of the setup (record: ${JSON.stringify(record)})`);
+
   // The contrast: the stand-in app-server.
   const server = w.serve(b.home);
+  let pid = null;
   try {
-    const pid = await w.running(ctx.store, server);
+    pid = await w.running(ctx.store, server);
     await w.endServer(server);
     await w.stopMailroom(pid);
   } finally {
     if (server.exitCode === null) await w.endServer(server);
   }
   assert.deepEqual(refusalLines(server), [], 'no refusal line for the launch that runs');
+  const ran = w.endedNormally(pid, 'the contrast');
+  assert.ok(readsBoth(ran), `the process that runs reads config.json and identity.json (record: ${JSON.stringify(ran)})`);
 });
 
 // ------------------------------------------------------------ through the plugin's run-node.sh
@@ -543,6 +574,7 @@ async function runsThroughWrapper(w, b, server, { script = SCRIPT, what }) {
   const record = w.endedNormally(pid, what);
   assert.ok(record.opened.some((file) => file.endsWith('store.db')), `${what}: set-up of the observer: the running process's open of its store is seen (opened: ${JSON.stringify(record.opened)})`);
   assert.deepEqual(refusalLines(server), [], `${what}: no refusal line`);
+  assert.ok(readsBoth(record), `${what}: the process that runs reads config.json and identity.json (record: ${JSON.stringify(record)})`);
   return ctx;
 }
 
@@ -597,6 +629,7 @@ test('through the real run-node.sh with one extra argument after ./scripts/serve
   assert.equal(records[0].code, 0, 'it exits with code 0');
   assert.equal(records[0].stdout, '', 'nothing on stdout');
   assert.deepEqual(records[0].opened, [], 'it opens no SQLite database');
+  assert.deepEqual(records[0].setupReads, NO_SETUP_READS, `it reads nothing of the setup (record: ${JSON.stringify(records[0])})`);
 });
 
 test('through the real run-node.sh and tool server under the stand-in app-server, the app-server ends while the token is on its way: the background process opens no SQLite database and ends with exit code 0 and nothing on stdout', OPTIONS, async (t) => {
@@ -626,7 +659,10 @@ test('through the real run-node.sh and tool server under the stand-in app-server
   await w.gone(pid, 'set-up: the background process retired');
 
   const record = w.endedNormally(pid, 'the app-server gone during the handoff');
-  assert.ok(record.frozenTimers >= 1, `set-up: the wait for the token ran on the clock that stood still during the hold (record: ${JSON.stringify(record)})`);
+  assert.deepEqual(record.timersBeforeRelease, [HANDSHAKE_MS], `the one timer set before the release is the wait for the token, of ${HANDSHAKE_MS} ms (record: ${JSON.stringify(record)})`);
+  assert.deepEqual(record.pendingBeforeReplay, [HANDSHAKE_MS], `right before the replay exactly that wait is pending (record: ${JSON.stringify(record)})`);
+  assert.deepEqual(record.pendingAfterReplay, [], `the replayed token clears it (record: ${JSON.stringify(record)})`);
+  assert.deepEqual(record.setupReads, NO_SETUP_READS, `a refusal at the handoff reads nothing of the setup (record: ${JSON.stringify(record)})`);
   assert.ok(record.listenersAtRelease >= 1, `set-up: the process still waited for its token when it came (record: ${JSON.stringify(record)})`);
   assert.deepEqual(record.opened, [], `it opens no SQLite database once its app-server is gone (opened: ${JSON.stringify(record.opened)})`);
   assert.notEqual(holderPid(holderOf(ctx.store)), pid, 'it holds no lease');
@@ -659,7 +695,10 @@ test('through the real run-node.sh and tool server under the stand-in app-server
     await w.endServer(server);
   }
   const record = w.endedNormally(pid, 'its ps failing at the handoff');
-  assert.ok(record.frozenTimers >= 1, `set-up: the wait for the token ran on the clock that stood still during the hold (record: ${JSON.stringify(record)})`);
+  assert.deepEqual(record.timersBeforeRelease, [HANDSHAKE_MS], `the one timer set before the release is the wait for the token, of ${HANDSHAKE_MS} ms (record: ${JSON.stringify(record)})`);
+  assert.deepEqual(record.pendingBeforeReplay, [HANDSHAKE_MS], `right before the replay exactly that wait is pending (record: ${JSON.stringify(record)})`);
+  assert.deepEqual(record.pendingAfterReplay, [], `the replayed token clears it (record: ${JSON.stringify(record)})`);
+  assert.deepEqual(record.setupReads, NO_SETUP_READS, `a refusal at the handoff reads nothing of the setup (record: ${JSON.stringify(record)})`);
   assert.ok(record.listenersAtRelease >= 1, `set-up: the process still waited for its token when it came (record: ${JSON.stringify(record)})`);
   assert.ok(record.psFailed >= 1, `set-up: the process ran ps after the token, and it failed (record: ${JSON.stringify(record)})`);
   assert.deepEqual(record.opened, [], `it opens no SQLite database (opened: ${JSON.stringify(record.opened)})`);
@@ -682,6 +721,7 @@ test('the real script that runs closes its IPC channel: ended on SIGTERM while i
   const record = w.endedNormally(pid, 'on SIGTERM with the tool server running');
   assert.ok(record.opened.some((file) => file.endsWith('store.db')), `set-up: it ran (its store open is seen: ${JSON.stringify(record.opened)})`);
   assert.equal(record.connected, false, 'the process closed its channel once it ran, so it was not connected at its exit');
+  assert.ok(readsBoth(record), `the process that runs reads config.json and identity.json (record: ${JSON.stringify(record)})`);
 });
 
 test('scenario "The process run by hand", with a closed older store: run by hand, started straight by another process, or by a relay under the app-server that is not this plugin\'s tool server, with an unclaimed token or with a different claim, it never asks, sends { refused: launcher } where it has a channel, exits 0 at once, and the store stays byte for byte as it was with no -wal or -shm; launched by the real tool server, it runs', OPTIONS, async (t) => {

@@ -1135,6 +1135,20 @@ test('receiveToken asks { ask: token } and gives the token of a reply { token: <
   });
 });
 
+test('receiveToken with no waitMs waits 10,000 ms for the reply on the mock clock: still waiting at 9,999 ms, null and the channel closed at 10,000 ms', { timeout: 60_000 }, async (t) => {
+  t.mock.timers.enable({ apis: ['setTimeout'] });
+  const proc = fakeChannel();
+  const got = receiveToken({ proc });
+  assert.deepEqual(proc.sent, [{ ask: 'token' }], 'it asks once');
+  assert.deepEqual(await stateOf(got), { pending: true }, 'no answer before any time moves');
+  t.mock.timers.tick(9_999);
+  assert.deepEqual(await stateOf(got), { pending: true }, 'still waiting at 9,999 ms');
+  assert.equal(proc.disconnects, 0, 'the channel is still open at 9,999 ms');
+  t.mock.timers.tick(1);
+  assert.deepEqual(await stateOf(got), { value: null }, 'no reply within 10,000 ms gives null');
+  assert.ok(proc.disconnects >= 1, 'the channel is closed at 10,000 ms');
+});
+
 test('receiveToken({ keepOpen: true }) gives the token of a reply and leaves the channel open; a close, a failed send, another answer or no reply still give null and close it', { timeout: 60_000 }, async (t) => {
   await t.test('a reply { token: x } gives x and the channel stays open', async (st) => {
     st.mock.timers.enable({ apis: ['setTimeout'] });
