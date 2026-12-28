@@ -162,10 +162,13 @@ const SHOW_CHOICE = 'Call show_choice with this id, then wait; your user may als
 // Orca does not draw a turn that ends silently, so a choice shown in it stays
 // unseen; a turn that ended with a visible line drew it (live check,
 // 2026-12-28). So in Orca the line asks for a visible last line, also in a turn
-// that mail started; the other apps keep theirs.
-const VISIBLE_END = 'Your user waits on it, and Orca draws no silent turn: end this turn with one visible line that a job waits for them above, never with NO_REPLY. ';
+// that mail started; the other apps keep theirs. The line stays short, so the
+// worst-case inbox answer stays under 10,240 bytes, and the full reason comes
+// in the answer of show_choice, also when it is called from the open jobs.
+const SHOW_CHOICE_ORCA = 'Call show_choice with this id, end the turn with a visible line, not NO_REPLY, then wait for a press or words. ';
+const VISIBLE_END = ' Your user waits on it, and Orca draws no silent turn: end this turn with one visible line that a job waits for them above, never with NO_REPLY.';
 const waitsLine = (told, choice = false, orca = false) =>
-  `Job waits for your user; do not start it. ${told ? TELLS_SENDER : ''}${choice ? SHOW_CHOICE + (orca ? VISIBLE_END : '') : ASK_IN_WORDS}` +
+  `Job waits for your user; do not start it. ${told ? TELLS_SENDER : ''}${choice ? (orca ? SHOW_CHOICE_ORCA : SHOW_CHOICE) : ASK_IN_WORDS}` +
   'On a yes in words, call inbox with start set to this id, then do it; on no, end it as refused.';
 const jobWaits = (job) => job.ended === null && job.start === null;
 
@@ -977,7 +980,8 @@ export function createTools({
       id: state.id,
       text:
         `The choice of job ${state.id} is shown to your user below this call. Wait for your user's decision before you do anything for this job. ` +
-        'A press records itself, and after Start Heyfleet tells you with a report. Your user may also answer in words.',
+        'A press records itself, and after Start Heyfleet tells you with a report. Your user may also answer in words.' +
+        (harness === 'orca' ? VISIBLE_END : ''),
     };
   }
 
