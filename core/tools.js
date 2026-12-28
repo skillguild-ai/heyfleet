@@ -159,12 +159,17 @@ const TELLS_SENDER = 'Heyfleet tells the sender it waits. ';
 const ASK_IN_WORDS =
   'Ask in words whether to start. You may add one line on using the panel or this chat to set jobs from this friend to start at once. ';
 const SHOW_CHOICE = 'Call show_choice with this id, then wait; your user may also answer in words. ';
-const waitsLine = (told, choice = false) =>
-  `Job waits for your user; do not start it. ${told ? TELLS_SENDER : ''}${choice ? SHOW_CHOICE : ASK_IN_WORDS}` +
+// Orca does not draw a turn that ends silently, so a choice shown in it stays
+// unseen; a turn that ended with a visible line drew it (live check,
+// 2026-12-28). So in Orca the line asks for a visible last line, also in a turn
+// that mail started; the other apps keep theirs.
+const VISIBLE_END = 'Your user waits on it, and Orca draws no silent turn: end this turn with one visible line that a job waits for them above, never with NO_REPLY. ';
+const waitsLine = (told, choice = false, orca = false) =>
+  `Job waits for your user; do not start it. ${told ? TELLS_SENDER : ''}${choice ? SHOW_CHOICE + (orca ? VISIBLE_END : '') : ASK_IN_WORDS}` +
   'On a yes in words, call inbox with start set to this id, then do it; on no, end it as refused.';
 const jobWaits = (job) => job.ended === null && job.start === null;
 
-function jobLines(job) {
+function jobLines(job, orca = false) {
   if (job.ended !== null) return [`This job ended as ${job.ended} on ${localTime(job.endedAt)}. Do nothing more for it.`];
   if (job.start === 'at-once') {
     const line = job.firstRead
@@ -174,7 +179,7 @@ function jobLines(job) {
   }
   if (job.start === 'word') return [`Your user said to start this job on ${localTime(job.startAt)}, as a chat here reported. Go on with it.`, JOB_END];
   if (job.start === 'press') return [`Your user pressed Start for this job on ${localTime(job.startAt)}. Go on with it.`, JOB_END];
-  return [waitsLine(job.firstRead && job.senderTold === true, job.choice === true), JOB_END];
+  return [waitsLine(job.firstRead && job.senderTold === true, job.choice === true, orca), JOB_END];
 }
 
 function closingLine(notice) {
@@ -230,7 +235,8 @@ function openJobsText(held, { jobs, total }) {
 // (job, firstRead, start, startAt, readAt, ended, endedAt, senderTold) and
 // whether the app offers show_choice (choice); a
 // message that is no job carries the sender's setting now (senderJobs).
-export function wrapNotice(notice, ownBot, answer = null) {
+// `orca` is true for a text that an Orca bot reads: its mail and its inbox.
+export function wrapNotice(notice, ownBot, answer = null, { orca = false } = {}) {
   const addressee = notice.toChat ? `${notice.toBot}/${notice.toChat}` : notice.toBot;
   const forOther = notice.toBot !== ownBot ? [`for ${addressee}`] : [];
   const waiting = [...(answer?.left > 0 ? [leftLine(answer.left)] : []), ...(answer?.open > 0 ? [openLine(answer.open)] : [])];
@@ -251,7 +257,7 @@ export function wrapNotice(notice, ownBot, answer = null) {
   parts.push(`account ${notice.account} (${notice.accountOutcome})`, `sent ${localTime(notice.created)}`);
   return [
     `[heyfleet notice — ${parts.join(', ')}]`,
-    ...(end ? [endLine({ to: from, sent: end.sent })] : notice.job ? jobLines(notice) : [...(notice.fyi ? [FYI] : []), NOT_JOB]),
+    ...(end ? [endLine({ to: from, sent: end.sent })] : notice.job ? jobLines(notice, orca) : [...(notice.fyi ? [FYI] : []), NOT_JOB]),
     ...waiting,
     answer ? TEXT_BELOW : TEXT_BELOW_MAIL,
     quoteFirstLines(notice.body),
@@ -851,7 +857,7 @@ export function createTools({
       if (done.openJobs?.jobs.length > 0) return { status: 'ok', notices: [], text: openJobsText(held, done.openJobs) };
       return { status: 'ok', notices: [], text: `no unread notices for ${held.bot}/${held.name}` };
     }
-    return { status: 'ok', notices: [notice], text: wrapNotice(notice, held.bot, { left: left.length, open }) };
+    return { status: 'ok', notices: [notice], text: wrapNotice(notice, held.bot, { left: left.length, open }, { orca: harness === 'orca' }) };
   }
 
   const refusedRead = (reason) => ({ status: 'refused', notices: [], text: `refused: ${reason}` });
