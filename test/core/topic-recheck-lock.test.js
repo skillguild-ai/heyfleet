@@ -7,12 +7,16 @@
 // a config.json that cannot be read or is invalid, nothing is sent, no
 // attempt or audit line is written, and the row stays pending.
 //
-// That wait is synchronous (node:sqlite), so the event loop of this process
-// stands still. The second writer that holds the lock, and the change to
-// config.json, therefore come from a worker thread (lockHolder below), which
-// takes the lock during the token lookup, changes config.json only once this
-// process is seen blocked on the lock (a heartbeat that stops), and lets the
-// lock go later.
+// For the cases where the guard waits and then acquires the lock ((a), (d) and
+// the mailroom cases), that wait is synchronous (node:sqlite), so the event
+// loop of this process stands still. The second writer that holds the lock, and
+// the change to config.json, therefore come from a worker thread (lockHolder
+// below), which takes the lock during the token lookup, changes config.json
+// only once this process is seen blocked on the lock (a heartbeat that stops),
+// and lets the lock go later. For the lock-failure cases ((b) and (c)),
+// lockTimeoutPublisher sets PRAGMA busy_timeout = 0 on the store connection and
+// holds BEGIN IMMEDIATE on a second connection in this process, so the guard
+// gets SQLITE_BUSY immediately with no worker thread or timer.
 //
 // Part 2: a notice deferred for a topic change goes out promptly on its
 // next round, with the mailroom's default timings, before a five-second
@@ -452,7 +456,7 @@ describe('the topic is checked again after the notice gets the write lock (creat
     assert.deepEqual(outLines(ctx.store), [auditOut(payload.messageId)]);
   });
 
-  test('(b) the messages topic changes while the guard waits past the 5 s busy timeout: nothing is sent, the row stays pending, no attempt, no audit line', T, async (t) => {
+  test('(b) the messages topic changes when the guard gets SQLITE_BUSY: nothing is sent, the row stays pending, no attempt, no audit line', T, async (t) => {
     const ctx = room(t);
     const requests = stubFetch(t);
     befriendOn(ctx.store, A, B);
