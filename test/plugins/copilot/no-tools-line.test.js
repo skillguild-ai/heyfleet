@@ -34,9 +34,12 @@ import {
 const NOW = T0 + 5 * MINUTE;
 const T = { timeout: 20_000 };
 
+// The line of the MODIFIED requirement in openspec/changes/copilot-starts-its-tools-again
+// (2026-12-28): the start tool first, /mcp reload second, a new chat last.
 const LINE =
-  "heyfleet: Copilot did not start Heyfleet's tools in this chat. Ask your user to type /mcp reload in this chat and send it " +
-  '(it restarts the tools and uses no AI turn), then try again. If the tools are still missing, they should open a new chat.';
+  "heyfleet: Heyfleet's tools were not running in this chat when it came back. If you need them now, for unread notices or because your user asked, " +
+  'call the tool heyfleet_start_tools once to start them again, then use them. If they still do not run, ask your user to type /mcp reload in this chat and send it ' +
+  '(it restarts the tools and uses no AI turn), then try again. If the tools are still missing after that, they should open a new chat.';
 
 const withLine = (hint) => JSON.stringify({ additionalContext: hint ? `${hint}\n${LINE}` : LINE });
 const hintOnly = (n, name) => JSON.stringify({ additionalContext: unreadLine(n, name) });

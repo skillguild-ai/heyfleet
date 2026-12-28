@@ -176,7 +176,7 @@ async function runSetup(values, options, { stdin, stdout, stderr, say }) {
     say('antigravity friends: allow friends once when Antigravity prompts; to take that back, quit Antigravity and remove mcp(heyfleet_heyfleet/friends) from ~/.gemini/config/config.json');
   }
   if (r.harness === 'copilot') {
-    say("copilot tools: the plugin permissionRequest hook auto-approves whoami, send and inbox; friends follows the app's own approval setting: a card in a chat that asks for approval, none in a chat set to approve everything");
+    say("copilot tools: the plugin permissionRequest hook auto-approves whoami, send and inbox; its start tool heyfleet_start_tools runs with no approval card, while Copilot still decides whether its extension may launch; friends follows the app's own approval setting: a card in a chat that asks for approval, none in a chat set to approve everything");
   }
   const askConnect = options.ask ?? (ask && ((question) => terminalAnswer(stdin, stdout, question)));
   await offerConnect(options, { ask: askConnect, say, stderr });

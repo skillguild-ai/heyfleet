@@ -1,0 +1,12 @@
+{
+  "version": 1,
+  "initialization": "module",
+  "tools": [
+    {
+      "name": "heyfleet_start_tools",
+      "description": "Starts Heyfleet's own tool server again in this chat when Copilot lists it as failed or not started. Takes no input and does nothing else.",
+      "parameters": { "type": "object", "properties": {}, "additionalProperties": false },
+      "skipPermission": true
+    }
+  ]
+}
