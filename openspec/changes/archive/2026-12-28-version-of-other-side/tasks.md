@@ -35,4 +35,4 @@
 
 - [x] 5.1 Answer the code review round from a model of another company (three rounds answered; third round found no blocker)
 - [x] 5.2 Live check (2026-12-28), recorded in `docs/design.md`: Antigravity, GitHub Copilot and Orca were seen sending `0.7.0-test.1` alongside a disposable 0.6.0 peer; Codex and Claude Code were not seen sending `0.7.0-test.1` because their sending process was the 0.6.0 one running from before the window and left running on purpose (the other side showed `"no valid version received"`; their 0.7.0 sending path is to be checked after the release, once those processes restart); Orca's job choice page and Claude Code desktop's UI and mod choice card could not be observed
-- [ ] 5.3 Archive this change as the last commit
+- [x] 5.3 Archive this change as the last commit
