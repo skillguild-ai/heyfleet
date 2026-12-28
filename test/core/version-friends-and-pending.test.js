@@ -66,6 +66,20 @@ function removeFriendAs060(store, peerId, now) {
     .run(id);
 }
 
+// Simulated 0.6.0 addFriend + receiveHello: restores state = 'friend', pinned keys
+// and address without touching removed_at or peer_version* columns.
+function readdFriendAs060(store, peer, now) {
+  const id = friends.idText(peer.id);
+  const code = directory.readCard(makeCardOf(peer, { now })).code;
+  store.db
+    .prepare(
+      `UPDATE friends SET code = ?, pinned_keys = ?, previous_keys = NULL, address = ?,
+         state = 'friend', owner_added_at = ?, outstanding_request = ?, jobs = NULL, jobs_since = NULL
+       WHERE id = ?`,
+    )
+    .run(code, friends.encodeKeys(cardKeys(peer)), ADDRESS.get(peer), now, hex(req(55)), id);
+}
+
 // ------------------------------------------------------------ unseen vs unknown vs known
 
 test('peerVersion distinguishes unseen (no observation recorded) from unknown (no valid version received) and known', (t) => {
@@ -486,3 +500,63 @@ for (const [label, doRemove] of [
     assert.deepEqual(friends.peerVersion(ctx.store, ID_B), { state: 'known', version: '0.7.1' }, 'clock-corrected post-re-add message updated peerVersion');
   });
 }
+
+test('simulated 0.6.0 remove and 0.6.0 re-add under peer clock skew: mismatched peer_version_removed_at hides stale 0.7.0 and lets earlier post-re-add message update', T, async (t) => {
+  const ctx = setup(t, { prefix: 'version-clock-skew-060-readd-' });
+  const T_ADD = T0;
+  const T_SKEWED_MSG = T0 + 900_000;
+  const T_REMOVE = T0 + 660_000;
+  const T_READD = T0 + 720_000;
+  const T_CORRECTED = T0 + 780_000;
+
+  storeCardAs060(ctx.store, directory.readCard(makeCardOf(B, { now: T_ADD - DAY, version: null })));
+  befriendOn(ctx.store, A, B, { card: false, now: T_ADD });
+
+  const skewedNotice = notice({
+    n: 56,
+    from: B,
+    created: T_SKEWED_MSG,
+    expires: T_SKEWED_MSG + DAY,
+    attrs: { heyfleet: '0.7.0' },
+    sealAttrs: { v: '1', k: 'notice', to: friends.idText(A.id) },
+  });
+  assert.equal((await deliver(ctx, [skewedNotice.pulled], T_REMOVE - MINUTE)).results[0].result, 'stored');
+  assert.deepEqual(friends.peerVersion(ctx.store, ID_B), { state: 'known', version: '0.7.0' }, 'set-up: 0.7.0 recorded');
+
+  // An older 0.6.0 program runs BOTH removeFriend and addFriend + receiveHello,
+  // leaving peer_version = '0.7.0', peer_version_at = T_SKEWED_MSG (> T_REMOVE),
+  // and peer_version_removed_at = NULL while removed_at = T_REMOVE.
+  removeFriendAs060(ctx.store, B.id, T_REMOVE);
+  readdFriendAs060(ctx.store, B, T_READD);
+
+  const row = ctx.store.db
+    .prepare('SELECT state, removed_at, peer_version, peer_version_at, peer_version_removed_at FROM friends WHERE id = ?')
+    .get(ID_B);
+  assert.deepEqual({ ...row }, {
+    state: 'friend',
+    removed_at: T_REMOVE,
+    peer_version: '0.7.0',
+    peer_version_at: T_SKEWED_MSG,
+    peer_version_removed_at: null,
+  }, 'set-up: 0.6.0 left stale peer_version columns intact across remove + re-add');
+
+  // New code must reject the stale cached observation via peer_version_removed_at IS removed_at.
+  assert.deepEqual(friends.peerVersion(ctx.store, ID_B), { state: 'unseen', version: null }, 'mismatched peer_version_removed_at returns unseen');
+
+  // Duplicate redelivery of the pre-removal notice does not revive 0.7.0.
+  assert.equal((await deliver(ctx, [redeliver(skewedNotice.pulled, 'ack-skew-060-dup')], T_READD + SECOND)).results[0].result, 'duplicate');
+  assert.deepEqual(friends.peerVersion(ctx.store, ID_B), { state: 'unseen', version: null }, 'duplicate did not revive stale 0.7.0');
+
+  // Verified post-re-add notice at T_CORRECTED (< T_SKEWED_MSG) discards the mismatched
+  // cached timestamp before comparing and updates peerVersion cleanly.
+  const correctedNotice = notice({
+    n: 57,
+    from: B,
+    created: T_CORRECTED,
+    expires: T_CORRECTED + DAY,
+    attrs: { heyfleet: '0.7.1' },
+    sealAttrs: { v: '1', k: 'notice', to: friends.idText(A.id) },
+  });
+  assert.equal((await deliver(ctx, [correctedNotice.pulled], T_CORRECTED)).results[0].result, 'stored');
+  assert.deepEqual(friends.peerVersion(ctx.store, ID_B), { state: 'known', version: '0.7.1' }, 'post-re-add earlier timestamp updated peerVersion');
+});
