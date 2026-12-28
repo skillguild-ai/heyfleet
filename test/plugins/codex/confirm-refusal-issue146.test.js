@@ -406,9 +406,36 @@ test('spawnMailroomProcess with onRefused: a first message { refused: <string> }
 
 // ============================================================ B: the refusal in the tool server's log
 
+// The tool server's periodic start, held by the test: while it starts, a
+// setInterval of exactly every ms is recorded and gets a timer that never
+// calls it; any other setInterval is the real one. fire() runs the recorded
+// start once.
+function heldInterval(t, every) {
+  const real = globalThis.setInterval;
+  const held = [];
+  globalThis.setInterval = function setInterval(fn, ms, ...args) {
+    if (ms !== every) return real.call(this, fn, ms, ...args);
+    held.push(fn);
+    return real.call(this, () => {}, LONG);
+  };
+  const restore = () => {
+    globalThis.setInterval = real;
+  };
+  t.after(restore);
+  return {
+    restore,
+    fire: () => {
+      assert.equal(held.length, 1, `the tool server set one periodic start of ${every} ms (got ${held.length})`);
+      held[0]();
+    },
+  };
+}
+
 test('a refusal reaches the tool server\'s writeLine once for each reason, also when the start is tried again and refused again', T, async (t) => {
   const reasons = ['launcher', 'launcher', 'app-server', 'lookup-failed', 'app-server', 'launcher', 'lookup-failed'];
   const starts = [];
+  const EVERY = 987_654; // a length that no other timer of the tool server has
+  const periodic = heldInterval(t, EVERY);
   const ts = await toolServerWith(t, (token, second) => {
     const n = starts.length;
     starts.push({ token, onRefused: typeof second?.onRefused });
@@ -423,12 +450,19 @@ test('a refusal reaches the tool server\'s writeLine once for each reason, also 
       });
     }
     return child;
-  }, { options: { mailroomProcessEveryMs: 5 } });
+  }, { options: { mailroomProcessEveryMs: EVERY } });
+  periodic.restore();
   try {
-    // Each refused start gives the row back, and the tool server tries again
-    // at its next look; the count of tries, not a time, ends the wait.
-    await waitFor(() => starts.length > reasons.length, { timeoutMs: 20_000, what: 'the tool server to start the process again after each refusal' });
+    // The first start comes at the tool server's start; each later one only
+    // when the test runs the periodic start, once the row is given back.
+    assert.equal(starts.length, 1, `one start at the tool server's start (got ${starts.length})`);
     assert.equal(starts[0].onRefused, 'function', 'the tool server hands { onRefused } to startMailroomProcess');
+    for (let n = 1; n <= reasons.length; n += 1) {
+      await waitFor(() => readMailroomProcess(ts.ctx.store) === null, { timeoutMs: 20_000, what: `the row to be given back after refusal ${n}` });
+      periodic.fire();
+      assert.equal(starts.length, n + 1, `the periodic start ${n} starts the process again (starts: ${starts.length})`);
+    }
+    await new Promise((resolve) => setImmediate(resolve));
     assert.deepEqual(refusalLines(ts.lines), [
       `${PREFIX}${TEXTS.launcher}`,
       `${PREFIX}${TEXTS['app-server']}`,

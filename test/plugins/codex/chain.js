@@ -89,7 +89,11 @@ lines.on('line', (line) => {
     return;
   }
   if (cmd.kind === 'server') {
-    const child = spawn(process.execPath, [cmd.script, ...cmd.args], { cwd: cmd.cwd, env: cmd.env, stdio: ['pipe', 'pipe', 'pipe'] });
+    // With a command (the plugin's run-node.sh, as mcp.json gives it), that
+    // command and its arguments; else this Node with the script.
+    const child = cmd.command
+      ? spawn(cmd.command, cmd.args, { cwd: cmd.cwd, env: cmd.env, stdio: ['pipe', 'pipe', 'pipe'] })
+      : spawn(process.execPath, [cmd.script, ...cmd.args], { cwd: cmd.cwd, env: cmd.env, stdio: ['pipe', 'pipe', 'pipe'] });
     track(cmd.id, child, { relay: false });
     if (child.pid) say({ id: cmd.id, event: 'spawned', pid: child.pid, server: true });
   } else {
@@ -249,12 +253,14 @@ export function appServerChain(s, start, { emptyPath, rel = 'ChatGPT.app/Content
     send({ id, script, args, env, cwd, mode, answer });
     return rec;
   };
-  const toolServer = ({ script, env, cwd, args = [] }) => {
+  // command: run it with args (as the app runs mcp.json's command); else this
+  // Node runs script with args.
+  const toolServer = ({ script, env, cwd, args = [], command }) => {
     const id = `server-${next += 1}`;
     const rec = record(id);
     rec.ipc = false;
     rec.end = () => send({ to: id, end: true });
-    send({ id, kind: 'server', script, args, env, cwd });
+    send({ id, kind: 'server', script, args, env, cwd, command });
     return rec;
   };
   const stop = async () => {

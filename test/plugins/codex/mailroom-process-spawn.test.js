@@ -64,6 +64,7 @@ const OLD_TOKEN_VAR = 'HEYFLEET_CODEX_MAILROOM_TOKEN';
 const UNCLAIMED = 'ab12cd34ab12cd34ab12cd34ab12cd34';
 const REFUSED_LINE = 'heyfleet: codex mailroom process not started: ';
 const APP_SERVER_TEXT = 'its app-server is not the app\'s own codex app-server';
+const LAUNCHER_TEXT = 'it was not started by this plugin\'s tool server';
 
 const holderOf = (store) => store.db.prepare('SELECT holder FROM lease WHERE one = 1').get()?.holder ?? null;
 const rawRow = (store) => store.getState(PROCESS_KEY);
@@ -132,21 +133,64 @@ function answerIfAsked(c, answer) {
   });
 }
 
+// What the real background process does, seen from inside it with no change
+// to it: a file that the tool server's Node loads first (NODE_OPTIONS
+// --require), which the tool server passes on to the process it starts. For
+// the mailroom process only (its script ends with scripts/mailroom.js), it
+// records, at the process's 'exit', the exit code, what was written to its
+// stdout, and the file of each SQLite database it opened, into
+// <dir>/<pid>.json. A process that a signal ends with no handler of its own
+// leaves no record.
+const OBSERVER = `
+const fs = require('node:fs');
+const path = require('node:path');
+const script = process.argv[1] || '';
+if (script.endsWith(path.join('scripts', 'mailroom.js'))) {
+  const dir = process.env.OBSERVE_EXIT_DIR;
+  let out = '';
+  const opened = [];
+  const write = process.stdout.write.bind(process.stdout);
+  process.stdout.write = (chunk, ...rest) => { out += String(chunk); return write(chunk, ...rest); };
+  const sqlite = require('node:sqlite');
+  const Base = sqlite.DatabaseSync;
+  class Watched extends Base {
+    constructor(...args) {
+      super(...args);
+      opened.push(String(args[0]));
+    }
+  }
+  sqlite.DatabaseSync = Watched;
+  require('node:module').syncBuiltinESMExports();
+  process.on('exit', (code) => {
+    fs.writeFileSync(path.join(dir, process.pid + '.json'), JSON.stringify({ pid: process.pid, script, code, stdout: out, opened }));
+  });
+}
+`;
+
 // A scratch world: an empty PATH folder and the stand-in app-server (chain.js).
 // - run(home, { token }): the script through a relay that answers its ask
 //   with { token } (a launcher that is not this plugin's tool server); with no
 //   token, started by the test with no IPC channel (run by hand);
 //   direct(home, { answer }): started by the test with an IPC channel.
 // - serve(home, chain): the real tool server under chain's stand-in (the
-//   default one unless given), which launches the real script as in the app.
-// - running(store, server): waits until the script that server launched holds
-//   the lease, and gives its pid; stopMailroom(pid, signal) signals it only
-//   while that pid runs mailroom.js for this stand-in app-server.
+//   default one unless given), which launches the real script as in the app;
+//   wrapper(home, { cwd, args, path }): the same through the plugin's
+//   run-node.sh, as mcp.json gives it.
+// - running(store, server, { script }): waits until the script that server
+//   launched holds the lease, and gives its pid; stopMailroom(pid, signal)
+//   signals it only while that pid runs that script for this stand-in
+//   app-server (the whole --app-server argument), and retires the pid once
+//   it has ended; endedNormally(pid): its record says exit code 0 and nothing
+//   on stdout.
 async function world(t) {
   const s = scratch(t, 'issue121-proc-');
   const start = children(t, s);
   const emptyPath = path.join(s.dir, 'empty-path');
   fs.mkdirSync(emptyPath);
+  const observer = path.join(s.dir, 'observer.cjs');
+  fs.writeFileSync(observer, OBSERVER);
+  const observeDir = path.join(s.dir, 'observed');
+  fs.mkdirSync(observeDir);
   const chain = appServerChain(s, start, { emptyPath });
   const { app } = chain;
   await waitFor(() => isAppServer(lookUpProcess(app.proc.pid)), {
@@ -158,6 +202,8 @@ async function world(t) {
     delete env[OLD_TOKEN_VAR];
     return env;
   };
+  // The tool server's environment, which it passes on to the process: with the observer.
+  const serverEnv = (home, extraEnv = {}) => envFor(home, { NODE_OPTIONS: `--require=${observer}`, OBSERVE_EXIT_DIR: observeDir, ...extraEnv });
   const argsFor = (pid) => ['--app-server', String(pid)];
   const run = (home, { token, extraEnv, appServerPid = app.proc.pid } = {}) => {
     const env = envFor(home, extraEnv);
@@ -173,16 +219,22 @@ async function world(t) {
     answerIfAsked(child, answer);
     return child;
   };
-  const serve = (home, on = chain) => on.toolServer({ script: SERVER, env: envFor(home), cwd: pluginDir });
-  // The script's pid runs mailroom.js for this world's stand-in app-server.
-  const ours = (pid) => {
+  const serve = (home, on = chain) => on.toolServer({ script: SERVER, env: serverEnv(home), cwd: pluginDir });
+  const wrapper = (home, { cwd = pluginDir, args = ['./scripts/server.js'], pathEnv = emptyPath } = {}) => chain.toolServer({
+    command: './scripts/run-node.sh', args, cwd, env: serverEnv(home, { PATH: pathEnv }),
+  });
+  // The script's pid runs script (mailroom.js) for this world's stand-in
+  // app-server: the --app-server argument whole, not a longer pid that
+  // starts the same.
+  const appArg = new RegExp(`(^|\\s)--app-server ${app.proc.pid}(\\s|$)`);
+  const ours = (pid, script = SCRIPT) => {
     const args = argsOf(pid);
-    return args !== null && args.includes(SCRIPT) && args.includes(`--app-server ${app.proc.pid}`);
+    return args !== null && args.includes(script) && appArg.test(args);
   };
-  const mailrooms = new Set();
+  const mailrooms = new Map(); // pid -> its script, until it is seen ended
   s.onCleanup(() => {
-    for (const pid of mailrooms) {
-      if (ours(pid)) {
+    for (const [pid, script] of mailrooms) {
+      if (ours(pid, script)) {
         try {
           process.kill(pid, 'SIGKILL');
         } catch {
@@ -191,7 +243,7 @@ async function world(t) {
       }
     }
   });
-  const running = async (store, server) => {
+  const running = async (store, server, { script = SCRIPT } = {}) => {
     let seen = false;
     let pid = null;
     await waitFor(() => {
@@ -203,15 +255,32 @@ async function world(t) {
       if (holder === null) return false;
       if (holder === server.pid) throw new Error(`the tool server took the lease: the script it launched is not running; its log: ${server.stderr}`);
       pid = holder;
-      return ours(holder);
+      return ours(holder, script);
     }, { timeoutMs: BOUND_MS, intervalMs: 5, what: 'the script that the real tool server launched to take the lease' });
-    mailrooms.add(pid);
+    mailrooms.set(pid, script);
     assert.deepEqual(Object.keys(JSON.parse(rawRow(store))).sort(), ['at', 'token'], 'the row holds only the token and the time');
     return pid;
   };
+  const gone = async (pid, what) => {
+    const script = mailrooms.get(pid) ?? SCRIPT;
+    await waitFor(() => !ours(pid, script), { timeoutMs: BOUND_MS, intervalMs: 5, what });
+    mailrooms.delete(pid); // retired: no later signal can reach this pid
+  };
   const stopMailroom = async (pid, signal = 'SIGTERM') => {
-    if (ours(pid)) process.kill(pid, signal);
-    await waitFor(() => !ours(pid), { timeoutMs: BOUND_MS, intervalMs: 5, what: `the script to end on ${signal}` });
+    if (mailrooms.has(pid) && ours(pid, mailrooms.get(pid))) process.kill(pid, signal);
+    await gone(pid, `the script to end on ${signal}`);
+  };
+  const observed = (pid) => {
+    const file = path.join(observeDir, `${pid}.json`);
+    return fs.existsSync(file) ? JSON.parse(fs.readFileSync(file, 'utf8')) : null;
+  };
+  const records = () => fs.readdirSync(observeDir).map((name) => JSON.parse(fs.readFileSync(path.join(observeDir, name), 'utf8')));
+  const endedNormally = (pid, what) => {
+    const record = observed(pid);
+    assert.ok(record, `${what}: the process ran its exit handler (no terminating signal ended it)`);
+    assert.equal(record.code, 0, `${what}: exit code 0`);
+    assert.equal(record.stdout, '', `${what}: nothing on stdout`);
+    return record;
   };
   const endServer = async (server) => {
     server.end();
@@ -224,7 +293,9 @@ async function world(t) {
     ctx.lease.release();
     return ctx;
   };
-  return { s, start, chain, app, run, direct, serve, running, stopMailroom, endServer, ours, emptyPath, setUp, storeOf };
+  return {
+    s, start, chain, app, run, direct, serve, wrapper, running, gone, stopMailroom, endServer, ours, observed, records, endedNormally, emptyPath, setUp, storeOf,
+  };
 }
 
 // What the script said first on its channel, for a failure text.
@@ -308,6 +379,89 @@ test('launched by the real tool server under a process that is not the app\'s ap
   assert.deepEqual(refusalLines(server), [], 'no refusal line for the launch that runs');
 });
 
+// ------------------------------------------------------------ through the plugin's run-node.sh
+//
+// The app starts the tool server as mcp.json says: ./scripts/run-node.sh
+// ./scripts/server.js from the plugin's folder, and run-node.sh execs the
+// first Node 26 it finds. The third review (2026-12-28) found that a Node in a
+// folder whose path has a space, or an absolute script path with a space, made
+// the background process take its own tool server for a wrong launcher: the
+// argument string from ps was split on white space. The interface: the
+// launcher's argument string is matched whole against its exec path and one
+// space; the rest is the script, spaces included.
+
+// The process that the tool server under wrapper launched runs, holds the
+// lease, ends on SIGTERM with exit code 0 and nothing on stdout, and opened
+// the store (the observer's control).
+async function runsThroughWrapper(w, b, server, { script = SCRIPT, what }) {
+  const ctx = w.storeOf(b.home);
+  let pid = null;
+  try {
+    pid = await w.running(ctx.store, server, { script });
+    await w.endServer(server);
+    await w.stopMailroom(pid);
+  } finally {
+    if (server.exitCode === null) await w.endServer(server);
+  }
+  const record = w.endedNormally(pid, what);
+  assert.ok(record.opened.some((file) => file.endsWith('store.db')), `${what}: set-up of the observer: the running process's open of its store is seen (opened: ${JSON.stringify(record.opened)})`);
+  assert.deepEqual(refusalLines(server), [], `${what}: no refusal line`);
+  return ctx;
+}
+
+test('through the real run-node.sh under the stand-in app-server, with the Node it picks in a folder whose path has a space, the background process starts and holds the lease', OPTIONS, async (t) => {
+  const w = await world(t);
+  const b = w.setUp();
+  const nodeBin = path.join(w.s.dir, 'node bin');
+  fs.mkdirSync(nodeBin);
+  fs.symlinkSync(process.execPath, path.join(nodeBin, 'node'));
+  const server = w.wrapper(b.home, { pathEnv: `${nodeBin}:${w.emptyPath}` });
+  await server.spawned;
+  await waitFor(() => (argsOf(server.pid) ?? '').startsWith(`${path.join(nodeBin, 'node')} `), {
+    timeoutMs: 5000, intervalMs: 5, what: 'set-up: run-node.sh to exec the Node in the folder with a space',
+  });
+  await runsThroughWrapper(w, b, server, { what: 'a Node path with a space' });
+});
+
+test('through the real run-node.sh of a copy of the plugin in a folder whose path has a space, given the absolute script path, the background process starts and holds the lease', OPTIONS, async (t) => {
+  const w = await world(t);
+  const b = w.setUp();
+  const copy = path.join(w.s.dir, 'plugin dir');
+  fs.cpSync(pluginDir, copy, { recursive: true });
+  const copyServer = path.join(copy, 'scripts', 'server.js');
+  const copyScript = path.join(copy, 'scripts', 'mailroom.js');
+  const server = w.wrapper(b.home, { cwd: copy, args: [copyServer], pathEnv: `${path.dirname(process.execPath)}:${w.emptyPath}` });
+  await server.spawned;
+  await waitFor(() => (argsOf(server.pid) ?? '').endsWith(` ${copyServer}`), {
+    timeoutMs: 5000, intervalMs: 5, what: 'set-up: the tool server to run with the absolute script path that has a space',
+  });
+  await runsThroughWrapper(w, b, server, { script: copyScript, what: 'an absolute script path with a space' });
+});
+
+test('through the real run-node.sh with one extra argument after ./scripts/server.js, the background process is refused as a wrong launcher: the tool server writes its line, and the process opens no store and ends with exit code 0', OPTIONS, async (t) => {
+  const w = await world(t);
+  const b = w.setUp();
+  const ctx = w.storeOf(b.home);
+  const server = w.wrapper(b.home, { args: ['./scripts/server.js', '--x'], pathEnv: `${path.dirname(process.execPath)}:${w.emptyPath}` });
+  try {
+    // Settled once the tool server, its row given back, holds the lease itself.
+    await waitFor(() => {
+      if (server.exitCode !== null) throw new Error(`the tool server exited; its log: ${server.stderr}`);
+      const holder = holderPid(holderOf(ctx.store));
+      if (holder !== null && holder !== server.pid && w.ours(holder)) throw new Error('the background process took the lease: a launcher with an extra argument was taken for this plugin\'s tool server');
+      return server.pid !== null && holder === server.pid;
+    }, { timeoutMs: BOUND_MS, intervalMs: 5, what: 'the refused process to end and the tool server to take the lease' });
+  } finally {
+    await w.endServer(server);
+  }
+  assert.deepEqual(refusalLines(server), [`${REFUSED_LINE}${LAUNCHER_TEXT}`], `the tool server writes one line that the process was not started by this plugin's tool server; its log: ${JSON.stringify(server.stderr)}`);
+  const records = w.records();
+  assert.equal(records.length, 1, `set-up: one background process ran (records: ${JSON.stringify(records)})`);
+  assert.equal(records[0].code, 0, 'it exits with code 0');
+  assert.equal(records[0].stdout, '', 'nothing on stdout');
+  assert.deepEqual(records[0].opened, [], 'it opens no SQLite database');
+});
+
 test('scenario "The process run by hand", with a closed older store: run by hand, started straight by another process, or by a relay under the app-server that is not this plugin\'s tool server, with an unclaimed token or with a different claim, it never asks, sends { refused: launcher } where it has a channel, exits 0 at once, and the store stays byte for byte as it was with no -wal or -shm; launched by the real tool server, it runs', OPTIONS, async (t) => {
   const w = await world(t);
   const unclaimed = w.setUp('home-unclaimed');
@@ -385,7 +539,7 @@ test('a second real script with another token, while the first one runs, exits 0
   }
 });
 
-test('scenario "The app quits or its app-server ends": the running script ends within about 10 s after the app-server is killed, row deleted, lease released', OPTIONS, async (t) => {
+test('scenario "The app quits or its app-server ends": the running script ends within about 10 s after the app-server is killed, with exit code 0, no signal and nothing on stdout; row deleted, lease released', OPTIONS, async (t) => {
   const w = await world(t);
   const b = w.setUp();
   const ctx = w.storeOf(b.home);
@@ -398,12 +552,14 @@ test('scenario "The app quits or its app-server ends": the running script ends w
   w.app.proc.kill('SIGKILL');
   await w.app.exited;
   await waitFor(() => !w.ours(pid), { timeoutMs: 12_000, intervalMs: 5, what: 'the script to end after the app-server ended' });
+  await w.gone(pid, 'set-up: the script retired');
+  w.endedNormally(pid, 'on app quit');
   assert.equal(rawRow(ctx.store), null, 'its row deleted');
   assert.equal(holderOf(ctx.store), null, 'the lease released');
 });
 
 for (const sig of ['SIGTERM', 'SIGINT', 'SIGHUP']) {
-  test(`the running script ends on ${sig}, row deleted, lease released`, OPTIONS, async (t) => {
+  test(`the running script ends on ${sig} with exit code 0, no signal and nothing on stdout; row deleted, lease released`, OPTIONS, async (t) => {
     const w = await world(t);
     const b = w.setUp();
     const ctx = w.storeOf(b.home);
@@ -412,6 +568,7 @@ for (const sig of ['SIGTERM', 'SIGINT', 'SIGHUP']) {
     // The tool server first, so that only the script can delete its row.
     await w.endServer(server);
     await w.stopMailroom(pid, sig);
+    w.endedNormally(pid, `on ${sig}`);
     assert.equal(rawRow(ctx.store), null, 'its row deleted');
     assert.equal(holderOf(ctx.store), null, 'the lease released');
     assert.equal(w.app.proc.exitCode, null, 'set-up: the app-server still runs');
@@ -427,6 +584,7 @@ test('after a crash (SIGKILL of the real script) the row holds only the token an
   const claimed = readMailroomProcess(ctx.store).token;
   await w.endServer(server);
   await w.stopMailroom(pid, 'SIGKILL');
+  assert.equal(w.observed(pid), null, 'set-up of the observer: a process that SIGKILL ends leaves no exit record');
   const row = JSON.parse(rawRow(ctx.store));
   assert.deepEqual(Object.keys(row).sort(), ['at', 'token'], `only the token and the time are kept: ${JSON.stringify(row)}`);
   assert.equal(row.token, claimed);

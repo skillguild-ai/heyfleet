@@ -24,8 +24,11 @@
 //   checks its launcher with deps.launcherOf(deps.ppid) (left out: the export
 //   launcherOf(pid), from ps and lsof; deps.ppid left out: process.ppid). It
 //   gives { parentPid, executable, script } (the real paths of the launching
-//   process's executable and of its first argument after it, resolved against
-//   its working folder) or null. The launch goes on only when parentPid is the
+//   process's executable and of its script, resolved against its working
+//   folder) or null. On macOS (the third review, 2026-12-28) the script is the
+//   whole rest of ps's argument string after the exec path and one space,
+//   spaces included, and null when the string does not start so; on Linux it
+//   is argv[1] of /proc/<pid>/cmdline. The launch goes on only when parentPid is the
 //   pid of --app-server, executable is the real path of process.execPath, and
 //   script is the real path of this plugin's scripts/server.js; then
 //   deps.lookUp(appServerPid) must be the app's bundled codex app-server.
@@ -37,6 +40,11 @@
 // - main passes lookUp, alive, clock, every, renewMs, watchEveryMs,
 //   lookCloserMs, staleMs, pubsub, makePubSub, tokens, certs, queue and log on
 //   to startCodexMailroom. A token in the environment counts for nothing.
+// - main looks the app-server up once, before the ask, and hands that look to
+//   startCodexMailroom as the option seen; given seen, startCodexMailroom does
+//   not look up at its start, still checks isAppServer(seen), and the later
+//   looks every lookCloserMs must match its executable and start time (the
+//   third review, 2026-12-28).
 //
 // Written from the requirement and the interface only, before the code.
 // macOS only for the real processes, like mailroom-process-spawn.test.js: the
@@ -302,22 +310,109 @@ test('the real script started by a parent that is not a tool server of the app-s
 
 // ============================================================ launcherOf
 
-test('launcherOf(pid) gives the parent pid, the real path of the executable and the real path of the script (its first argument, resolved against its working folder), and null for a pid that does not exist', OPTIONS, async (t) => {
-  assert.equal(typeof mailroomModule.launcherOf, 'function', 'mailroom.js exports launcherOf');
-  const s = scratch(t, 'issue146-launcher-');
+// The argument string that ps shows for pid, once it shows the given text.
+async function argsShowing(pid, text, what) {
+  let args = '';
+  await waitFor(() => {
+    args = (spawnSync('/bin/ps', ['-ww', '-o', 'args=', '-p', String(pid)], { encoding: 'utf8' }).stdout ?? '').replace(/\n$/, '');
+    return args.includes(text);
+  }, { timeoutMs: 20_000, what: `set-up: ps to show ${what}` });
+  return args;
+}
+
+// A scratch folder with a sleeper script, and a start of real children that
+// are stopped at the end.
+function launcherWorld(t, prefix) {
+  const s = scratch(t, prefix);
   const start = children(t, s);
-  fs.writeFileSync(path.join(s.dir, 'sleeper.cjs'), 'setInterval(() => {}, 1e6);\n');
+  const sleeper = path.join(s.dir, 'sleeper.cjs');
+  fs.writeFileSync(sleeper, 'setInterval(() => {}, 1e6);\n');
+  return { s, start, sleeper };
+}
+
+test('launcherOf(pid) gives the parent pid, the real path of the executable and the real path of the script (the rest of the command line after the executable, resolved against its working folder), and null for a pid that does not exist', OPTIONS, async (t) => {
+  assert.equal(typeof mailroomModule.launcherOf, 'function', 'mailroom.js exports launcherOf');
+  const w = launcherWorld(t, 'issue146-launcher-');
   // Started with a relative script path, from its own working folder.
-  const child = start(process.execPath, ['sleeper.cjs', 'one', 'two'], { cwd: s.dir, stdio: 'ignore' });
-  await waitFor(() => (spawnSync('/bin/ps', ['-o', 'args=', '-p', String(child.proc.pid)], { encoding: 'utf8' }).stdout ?? '').includes('sleeper.cjs'), {
-    timeoutMs: 20_000, what: 'set-up: ps to show the sleeper',
-  });
+  const child = w.start(process.execPath, ['sleeper.cjs'], { cwd: w.s.dir, stdio: 'ignore' });
+  await argsShowing(child.proc.pid, 'sleeper.cjs', 'the sleeper');
   assert.deepEqual(mailroomModule.launcherOf(child.proc.pid), {
     parentPid: process.pid,
     executable: fs.realpathSync(process.execPath),
-    script: fs.realpathSync(path.join(s.dir, 'sleeper.cjs')),
+    script: fs.realpathSync(w.sleeper),
   }, 'the launcher of a node run of a script');
   assert.equal(mailroomModule.launcherOf(2 ** 22 + 12_345), null, 'null for a pid that does not exist');
+});
+
+test('launcherOf(pid) of a Node run from a folder whose path has a space gives the real path of that Node and the script', OPTIONS, async (t) => {
+  const w = launcherWorld(t, 'issue146-launcher-node-space-');
+  const nodeBin = path.join(w.s.dir, 'node bin');
+  fs.mkdirSync(nodeBin);
+  const node = path.join(nodeBin, 'node');
+  fs.symlinkSync(process.execPath, node);
+  const child = w.start(node, ['sleeper.cjs'], { cwd: w.s.dir, stdio: 'ignore' });
+  const args = await argsShowing(child.proc.pid, 'sleeper.cjs', 'the sleeper');
+  assert.ok(args.startsWith(`${node} `), `set-up: ps shows the Node path with its space first (got ${JSON.stringify(args)})`);
+  assert.deepEqual(mailroomModule.launcherOf(child.proc.pid), {
+    parentPid: process.pid,
+    executable: fs.realpathSync(process.execPath),
+    script: fs.realpathSync(w.sleeper),
+  }, 'the real Node and the sleeper, for a Node path with a space');
+});
+
+test('launcherOf(pid) of a Node run of an absolute script path with a space gives the real path of that script', OPTIONS, async (t) => {
+  const w = launcherWorld(t, 'issue146-launcher-script-space-');
+  const dir = path.join(w.s.dir, 'script dir');
+  fs.mkdirSync(dir);
+  const script = path.join(dir, 'sleeper.cjs');
+  fs.copyFileSync(w.sleeper, script);
+  const child = w.start(process.execPath, [script], { cwd: w.s.dir, stdio: 'ignore' });
+  const args = await argsShowing(child.proc.pid, 'sleeper.cjs', 'the sleeper');
+  assert.ok(args.endsWith(` ${script}`), `set-up: ps shows the script path with its space (got ${JSON.stringify(args)})`);
+  assert.deepEqual(mailroomModule.launcherOf(child.proc.pid), {
+    parentPid: process.pid,
+    executable: fs.realpathSync(process.execPath),
+    script: fs.realpathSync(script),
+  }, 'the script with a space in its path');
+});
+
+test('launcherOf(pid) of a command line that only looks like a run of the script gives null, or another script: extra arguments after it, and a script whose name only starts with the name', OPTIONS, async (t) => {
+  const w = launcherWorld(t, 'issue146-launcher-alike-');
+  fs.copyFileSync(w.sleeper, path.join(w.s.dir, 'sleeper.cjs.old'));
+  for (const [what, args] of [
+    ['one extra argument', ['sleeper.cjs', '--x']],
+    ['two extra arguments', ['sleeper.cjs', 'one', 'two']],
+    ['a script whose name only starts with the name', ['sleeper.cjs.old']],
+  ]) {
+    const child = w.start(process.execPath, args, { cwd: w.s.dir, stdio: 'ignore' });
+    await argsShowing(child.proc.pid, args[0], `the sleeper (${what})`);
+    const got = mailroomModule.launcherOf(child.proc.pid);
+    assert.ok(got === null || got.script !== fs.realpathSync(w.sleeper), `${what}: null, or a script that is not the sleeper (got ${JSON.stringify(got)})`);
+    child.proc.kill('SIGKILL');
+    await child.exited;
+  }
+});
+
+test('launcherOf(pid) of a process whose argv[0] differs from its executable gives null, or an executable that is not this Node', OPTIONS, async (t) => {
+  const w = launcherWorld(t, 'issue146-launcher-argv0-');
+  {
+    // A name that is no file: as the review asks, null.
+    const child = w.start(process.execPath, ['sleeper.cjs'], { cwd: w.s.dir, stdio: 'ignore', argv0: 'other-name' });
+    await argsShowing(child.proc.pid, 'sleeper.cjs', 'the sleeper (argv[0] other-name)');
+    assert.equal(mailroomModule.launcherOf(child.proc.pid), null, 'argv[0] other-name: null');
+    child.proc.kill('SIGKILL');
+    await child.exited;
+  }
+  {
+    // An argv[0] that names another existing program: macOS ps shows it as
+    // the exec path, so at least the executable must not be this Node.
+    const child = w.start(process.execPath, ['sleeper.cjs'], { cwd: w.s.dir, stdio: 'ignore', argv0: '/bin/sh' });
+    await argsShowing(child.proc.pid, 'sleeper.cjs', 'the sleeper (argv[0] /bin/sh)');
+    const got = mailroomModule.launcherOf(child.proc.pid);
+    assert.ok(got === null || got.executable !== fs.realpathSync(process.execPath), `argv[0] /bin/sh: null, or not this Node (got ${JSON.stringify(got)})`);
+    child.proc.kill('SIGKILL');
+    await child.exited;
+  }
 });
 
 // ============================================================ the checks in-process
@@ -604,6 +699,120 @@ test('main launched by this plugin\'s tool server under the app-server, whose ha
   assert.deepEqual(listTree(d.b.home), files, 'no file created or removed under home');
 });
 
+// ============================================================ one look at the app-server, before the ask
+
+// A lookUp stand-in that gives the app-server's look on its first call only;
+// every later call gives what `later` says: null, a throw, or a look.
+function oneLook(d, later) {
+  const calls = [];
+  d.later = later;
+  d.deps.lookUp = (pid) => {
+    calls.push(pid);
+    d.lookUps = calls.length;
+    if (calls.length === 1) return pid === APP_PID ? APP_LOOK : null;
+    if (d.later === 'throw') return thrower();
+    return d.later === 'null' ? null : d.later;
+  };
+  return calls;
+}
+
+for (const later of ['null', 'throw']) {
+  test(`main looks the app-server up once, before the ask, and starts on that look although every later look ${later === 'null' ? 'gives null' : 'throws'}; a later watch that finds another start time at that pid stops it`, { timeout: 60_000 }, async (t) => {
+    const d = inProcess(t, `issue146-one-look-${later}-`);
+    const calls = oneLook(d, later);
+    d.deps.lookCloserMs = 0; // each watch looks closer: no real time decides
+    const token = claimMailroomProcess(d.ctx.store, { now: T1 });
+    assert.ok(token, 'set-up: the tool server\'s claim at T1');
+    const done = settled(main(['--app-server', String(APP_PID)], d.deps));
+    t.after(async () => {
+      d.reply(null);
+      d.alive = false;
+      for (const e of d.schedules) if (e.ms === WATCH_MS && !e.cancelled) e.fn();
+      await within(done, 20_000, 'main to end at the clean-up');
+    });
+
+    const first = await Promise.race([d.askedNow.then(() => ({ asked: true })), done]);
+    assert.deepEqual(first, { asked: true }, `main asks for the token (it settled first: ${JSON.stringify(first)}; reports: ${JSON.stringify(d.reports)})`);
+    assert.equal(d.lookUpsAtAsk, 1, 'the app-server is looked up once before the ask');
+
+    d.now = T2;
+    d.reply(token);
+    const started = await Promise.race([d.renewalScheduled.then(() => ({ started: true })), done]);
+    assert.deepEqual(started, { started: true }, `the mailroom process starts on the look before the ask (it settled first: ${JSON.stringify(started)}; look-ups: ${calls.length})`);
+    assert.equal(calls.length, 1, `lookUp was called exactly once before the start (got ${calls.length})`);
+    assert.deepEqual(readMailroomProcess(d.ctx.store), { token, at: T2 }, 'the row holds the token at the reply\'s time T2');
+    d.now = T3;
+    d.schedule(RENEW_MS).fn();
+    assert.deepEqual(readMailroomProcess(d.ctx.store), { token, at: T3 }, 'the renewal writes T3');
+
+    // The same executable at that pid with another start time: another process.
+    d.later = { ...APP_LOOK, startedAt: 'Mon Dec 28 10:00:00 2026' };
+    d.schedule(WATCH_MS).fn();
+    const end = await within(done, 20_000, 'main to end once the pid runs another process');
+    assert.equal(end.error, undefined, `main ends without an error: ${end.error?.stack}`);
+    assert.equal(end.result, 'app-server-gone', `a later look with another start time stops it (got ${JSON.stringify(end.result)})`);
+    assert.equal(calls.length, 2, 'the watch looked once more');
+    assert.equal(rawRow(d.ctx.store), null, 'its row deleted');
+  });
+}
+
+// The options of startCodexMailroom from an in-process world.
+function startOptions(d, token, over = {}) {
+  const { deps } = d;
+  return {
+    home: deps.home,
+    env: deps.env,
+    appServerPid: APP_PID,
+    token,
+    alive: deps.alive,
+    clock: deps.clock,
+    every: deps.every,
+    watchEveryMs: WATCH_MS,
+    renewMs: RENEW_MS,
+    lookCloserMs: deps.lookCloserMs,
+    pubsub: deps.pubsub,
+    makePubSub: deps.makePubSub,
+    tokens: deps.tokens,
+    certs: deps.certs,
+    queue: deps.queue,
+    opener: null,
+    log: () => {},
+    ...over,
+  };
+}
+
+test('startCodexMailroom({ seen }) starts on the given look without looking the app-server up, and checks that it is the app-server', { timeout: 60_000 }, async (t) => {
+  {
+    const d = inProcess(t, 'issue146-seen-');
+    const token = claimMailroomProcess(d.ctx.store, { now: T1 });
+    assert.ok(token, 'set-up: the tool server\'s claim at T1');
+    let looks = 0;
+    const lookUp = () => {
+      looks += 1;
+      return thrower();
+    };
+    d.now = T2;
+    const handle = await within(startCodexMailroom(startOptions(d, token, { seen: APP_LOOK, lookUp })), 20_000, 'startCodexMailroom to return');
+    t.after(() => handle.stop());
+    assert.equal(handle.running, true, `it runs on the given look (got ${JSON.stringify({ running: handle.running, reason: handle.reason })})`);
+    assert.equal(looks, 0, 'lookUp is not called at the start');
+    assert.deepEqual(readMailroomProcess(d.ctx.store), { token, at: T2 }, 'the row holds the token at T2');
+    await within(handle.stop(), 20_000, 'the stop');
+  }
+  {
+    const d = inProcess(t, 'issue146-seen-not-');
+    const token = claimMailroomProcess(d.ctx.store, { now: T1 });
+    const claimedRaw = rawRow(d.ctx.store);
+    const notServer = { ...APP_LOOK, args: [APP_CODEX, 'exec-server'] };
+    const handle = await within(startCodexMailroom(startOptions(d, token, { seen: notServer, lookUp: () => APP_LOOK })), 20_000, 'startCodexMailroom to return');
+    t.after(() => handle.stop());
+    assert.equal(handle.running, false, 'a given look that is not the app-server: it does not run');
+    assert.equal(handle.reason, 'off', `off (got ${JSON.stringify(handle.reason)})`);
+    assert.equal(rawRow(d.ctx.store), claimedRaw, 'the row stays as the tool server wrote it');
+    assert.deepEqual(d.schedules, [], 'nothing is scheduled');
+  }
+});
+
 // ============================================================ the receiver of the token, with a fake channel
 
 // A fake process side of an IPC channel: send() records (and calls back with
@@ -634,51 +843,72 @@ async function stateOf(promise) {
 }
 
 test('receiveToken asks { ask: token } and gives the token of a reply { token: <nonempty string> }; any other reply, a closed channel, a failed send, no channel, or no reply within waitMs gives null; the channel is closed after it', { timeout: 60_000 }, async (t) => {
-  {
+  // Each case runs on mock timers from its start, and time moves only in the
+  // case of no reply: every other answer must come from its event alone.
+  await t.test('a reply { token: x } gives x at once, and a second reply changes nothing', async (st) => {
+    st.mock.timers.enable({ apis: ['setTimeout'] });
     const proc = fakeChannel();
     const got = receiveToken({ proc, waitMs: 1000 });
     assert.deepEqual(proc.sent, [{ ask: 'token' }], 'it asks once');
+    assert.deepEqual(await stateOf(got), { pending: true }, 'no answer before the reply');
     proc.emit('message', { token: 'x' });
-    assert.equal(await got, 'x', 'a reply { token: \'x\' } gives \'x\'');
+    assert.deepEqual(await stateOf(got), { value: 'x' }, 'the reply gives x before any time moves');
     assert.ok(proc.disconnects >= 1, 'the channel is closed after the reply');
-  }
+    proc.emit('message', { token: 'y' });
+    assert.deepEqual(await stateOf(got), { value: 'x' }, 'a second reply changes nothing');
+  });
   for (const [what, reply] of [['an empty token', { token: '' }], ['a bare string', 'x'], ['no token', { hello: 'kq' }], ['a token that is not a string', { token: 1234 }], ['null', null]]) {
-    const proc = fakeChannel();
-    const got = receiveToken({ proc, waitMs: 1000 });
-    proc.emit('message', reply);
-    assert.equal(await got, null, `${what}: null`);
-    assert.ok(proc.disconnects >= 1, `${what}: the channel is closed`);
+    await t.test(`a reply with ${what} gives null at once`, async (st) => {
+      st.mock.timers.enable({ apis: ['setTimeout'] });
+      const proc = fakeChannel();
+      const got = receiveToken({ proc, waitMs: 1000 });
+      proc.emit('message', reply);
+      assert.deepEqual(await stateOf(got), { value: null }, `${what}: null before any time moves`);
+      assert.ok(proc.disconnects >= 1, `${what}: the channel is closed`);
+      proc.emit('message', { token: 'late' });
+      assert.deepEqual(await stateOf(got), { value: null }, `${what}: a later reply changes nothing`);
+    });
   }
-  {
+  await t.test('a channel that closes before a reply gives null at once', async (st) => {
+    st.mock.timers.enable({ apis: ['setTimeout'] });
     const proc = fakeChannel();
     const got = receiveToken({ proc, waitMs: 1000 });
+    assert.deepEqual(await stateOf(got), { pending: true }, 'no answer before the channel closes');
     proc.emit('disconnect');
-    assert.equal(await got, null, 'a channel that closes before a reply gives null');
-  }
-  {
+    assert.deepEqual(await stateOf(got), { value: null }, 'the close gives null before any time moves');
+    proc.emit('message', { token: 'late' });
+    assert.deepEqual(await stateOf(got), { value: null }, 'a reply after the close changes nothing');
+  });
+  await t.test('a send that fails gives null at once', async (st) => {
+    st.mock.timers.enable({ apis: ['setTimeout'] });
     const proc = fakeChannel({ sendError: new Error('channel closed') });
-    assert.equal(await receiveToken({ proc, waitMs: 1000 }), null, 'a send that fails gives null');
-  }
-  {
+    const got = receiveToken({ proc, waitMs: 1000 });
+    assert.deepEqual(await stateOf(got), { value: null }, 'the failed send gives null before any time moves');
+    assert.ok(proc.disconnects >= 1, 'the channel is closed after the failed send');
+    proc.emit('message', { token: 'late' });
+    assert.deepEqual(await stateOf(got), { value: null }, 'a reply after the failed send changes nothing');
+  });
+  await t.test('no channel gives null at once, with nothing sent', async (st) => {
+    st.mock.timers.enable({ apis: ['setTimeout'] });
     const proc = new EventEmitter();
     proc.send = () => {
       throw new Error('no channel: nothing may be sent');
     };
-    assert.equal(await receiveToken({ proc, waitMs: 1000 }), null, 'no channel gives null');
-  }
-  {
-    t.mock.timers.enable({ apis: ['setTimeout'] });
+    assert.deepEqual(await stateOf(receiveToken({ proc, waitMs: 1000 })), { value: null }, 'no channel gives null before any time moves');
+  });
+  await t.test('no reply within waitMs gives null at waitMs, not before', async (st) => {
+    st.mock.timers.enable({ apis: ['setTimeout'] });
     const proc = fakeChannel();
     const got = receiveToken({ proc, waitMs: 777 });
-    t.mock.timers.tick(776);
+    assert.deepEqual(await stateOf(got), { pending: true }, 'no answer before any time moves');
+    st.mock.timers.tick(776);
     assert.deepEqual(await stateOf(got), { pending: true }, 'no answer yet before waitMs');
-    t.mock.timers.tick(1);
+    st.mock.timers.tick(1);
     assert.deepEqual(await stateOf(got), { value: null }, 'no reply within waitMs gives null');
     assert.ok(proc.disconnects >= 1, 'the channel is closed at the timeout');
     proc.emit('message', { token: 'late' });
     assert.deepEqual(await stateOf(got), { value: null }, 'a reply after the timeout changes nothing');
-    t.mock.timers.reset();
-  }
+  });
 });
 
 // ============================================================ main with a token but no store, and with none
