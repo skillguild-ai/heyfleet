@@ -137,6 +137,11 @@ function world(t, { opens = true, name = 'kq' } = {}) {
 }
 
 const q = (seconds, n, chat = CHAT, bot = 'kq') => [seconds, chat, line(n, bot)];
+// Since 2026-12-28 (the maintainer's decision) the retry's line in Codex is
+// the fixed line with " Again." at the end, so that the prompt hook can tell
+// it from a first line with the same count. A first line stays the fixed
+// line. qa is a retry's line in the timelines below.
+const qa = (seconds, n, chat = CHAT, bot = 'kq') => [seconds, chat, `${line(n, bot)} Again.`];
 const MIN = 60; // seconds in a minute, for the timelines
 
 // ============================================================ when the retry is due
@@ -152,7 +157,7 @@ test('a first line that started a turn and that no read followed is queued once 
   assert.deepEqual(await w.round(started + AGAIN - 1), [], 'not a moment before 5 minutes after the start');
   assert.deepEqual(w.timeline(), [q(0, 1)]);
   assert.deepEqual(brief(await w.round(started + AGAIN)), WOKEN, 'the retry');
-  assert.deepEqual(w.timeline(), [q(0, 1), q(309, 1)], 'the same fixed line, with the count');
+  assert.deepEqual(w.timeline(), [q(0, 1), qa(309, 1)], 'the same fixed line, with the count');
 });
 
 // Spec scenario "A Codex line that started without hooks".
@@ -163,7 +168,7 @@ test('a first line whose start was not seen and whose chat was not opened is que
   await w.rounds(1, 4);
   assert.deepEqual(await w.round(at(0) + AGAIN - 1), [], 'not a moment before');
   assert.deepEqual(brief(await w.round(at(0) + AGAIN)), WOKEN);
-  assert.deepEqual(w.timeline(), [q(0, 1), q(5 * MIN, 1)]);
+  assert.deepEqual(w.timeline(), [q(0, 1), qa(5 * MIN, 1)]);
 });
 
 test('a first line whose start was not seen and whose chat was opened for it later: the 5 minutes count from the opening', async (t) => {
@@ -175,7 +180,7 @@ test('a first line whose start was not seen and whose chat was opened for it lat
   assert.deepEqual(await w.round(at(0) + AGAIN), [], '5 minutes after the queueing are not enough');
   assert.deepEqual(await w.round(opened + AGAIN - 1), [], 'not a moment before 5 minutes after the opening');
   assert.deepEqual(brief(await w.round(opened + AGAIN)), WOKEN);
-  assert.deepEqual(w.timeline(), [q(0, 1), q(5 * MIN + 30, 1)]);
+  assert.deepEqual(w.timeline(), [q(0, 1), qa(5 * MIN + 30, 1)]);
 });
 
 test('without an opener the retry comes 5 minutes after the queueing too', async (t) => {
@@ -185,7 +190,7 @@ test('without an opener the retry comes 5 minutes after the queueing too', async
   await w.rounds(1, 4);
   assert.deepEqual(await w.round(at(0) + AGAIN - 1), []);
   assert.deepEqual(brief(await w.round(at(0) + AGAIN)), WOKEN);
-  assert.deepEqual(w.timeline(), [q(0, 1), q(5 * MIN, 1)]);
+  assert.deepEqual(w.timeline(), [q(0, 1), qa(5 * MIN, 1)]);
 });
 
 // The prompt hook sees the line start while `codex queue` still runs: the
@@ -210,7 +215,7 @@ test('the prompt hook seeing the line start before the queue ended does not canc
   assert.deepEqual(await w.round(at(0) + AGAIN, ticking), [], '5 minutes after the queueing are not enough');
   assert.deepEqual(await w.round(started + AGAIN - 1, ticking), []);
   assert.deepEqual(brief(await w.round(started + AGAIN, ticking)), WOKEN, '5 minutes after the start, not after the end of the queue');
-  assert.deepEqual(w.timeline(), [q(0, 1), q(303, 1)]);
+  assert.deepEqual(w.timeline(), [q(0, 1), qa(303, 1)]);
 });
 
 // ============================================================ what the retry counts
@@ -223,10 +228,10 @@ test('a notice that came in the 5 minutes waits for the retry, is counted and an
   await w.rounds(2, 4);
   assert.deepEqual(await w.round(at(5) - 1), [], 'B does not queue a line on its own before minute 5');
   assert.deepEqual(brief(await w.round(at(5))), WOKEN);
-  assert.deepEqual(w.timeline(), [q(0, 1), q(5 * MIN, 2)], 'the retry counts both');
+  assert.deepEqual(w.timeline(), [q(0, 1), qa(5 * MIN, 2)], 'the retry counts both');
   assert.equal(w.prompt(at(5) + SECOND, 'hello'), '', 'B was announced in the retry: no hint');
   await w.rounds(6, 119);
-  assert.deepEqual(w.timeline(), [q(0, 1), q(5 * MIN, 2)], 'no retry of B, no third line for A');
+  assert.deepEqual(w.timeline(), [q(0, 1), qa(5 * MIN, 2)], 'no retry of B, no third line for A');
 });
 
 test('A at 0, B at 2, the retry at 5, C at 21 and its retry at 26, each with the count 3 at the end; A and B cause nothing after 5', async (t) => {
@@ -237,7 +242,7 @@ test('A at 0, B at 2, the retry at 5, C at 21 and its retry at 26, each with the
   await w.rounds(2, 20);
   await w.notice(at(21));
   await w.rounds(21, 119);
-  assert.deepEqual(w.timeline(), [q(0, 1), q(5 * MIN, 2), q(21 * MIN, 3), q(26 * MIN, 3)]);
+  assert.deepEqual(w.timeline(), [q(0, 1), qa(5 * MIN, 2), q(21 * MIN, 3), qa(26 * MIN, 3)]);
 });
 
 // ============================================================ the notices of the first line are gone
@@ -248,7 +253,7 @@ test('A expired before minute 5 without a read: no retry, and B, which came at m
   await w.round(at(0));
   await w.notice(at(2));
   await w.rounds(1, 10);
-  assert.deepEqual(w.timeline(), [q(0, 1), q(5 * MIN, 1), q(10 * MIN, 1)], 'B\'s line is a first line, with its own retry');
+  assert.deepEqual(w.timeline(), [q(0, 1), q(5 * MIN, 1), qa(10 * MIN, 1)], 'B\'s line is a first line, with its own retry');
 });
 
 test('A now routes to a second chat before minute 5, without a read: no retry in the first chat, B wakes it at minute 5, and the second chat gets its own first line and retry', async (t) => {
@@ -263,8 +268,8 @@ test('A now routes to a second chat before minute 5, without a read: no retry in
     q(0, 1, CHAT, 'main'),
     q(3 * MIN, 1, OTHER, 'kx'),
     q(5 * MIN, 1, CHAT, 'main'),
-    q(8 * MIN, 1, OTHER, 'kx'),
-    q(10 * MIN, 1, CHAT, 'main'),
+    qa(8 * MIN, 1, OTHER, 'kx'),
+    qa(10 * MIN, 1, CHAT, 'main'),
   ]);
 });
 
@@ -278,7 +283,7 @@ test('a report of Heyfleet itself as the only message that woke the chat is retr
     )
     .run('report-0001', 'kq', '', 'Your notice to someone was not read within 30 minutes.', at(0), at(0) + DAY);
   await w.rounds(0, 30);
-  assert.deepEqual(w.timeline(), [q(0, 1), q(5 * MIN, 1)]);
+  assert.deepEqual(w.timeline(), [q(0, 1), qa(5 * MIN, 1)]);
 });
 
 // ============================================================ a read
@@ -316,7 +321,7 @@ test('an inbox call answered with "the hooks did not run" is no read: the retry 
   assert.equal(out.status, 'no-identity', 'set-up: answered without knowing the chat');
   assert.match(out.text, /hooks did not run/, 'set-up: the answer about the hooks');
   await w.rounds(3, 5);
-  assert.deepEqual(w.timeline(), [q(0, 1), q(5 * MIN, 1)]);
+  assert.deepEqual(w.timeline(), [q(0, 1), qa(5 * MIN, 1)]);
 });
 
 // Spec scenario "A read while a Codex line waits".
@@ -368,7 +373,7 @@ test('a read during the queue is not undone when the queue then ends well: witho
   await w.round(at(0));
   await w.notice(at(1));
   await w.rounds(1, 10);
-  assert.deepEqual(w.timeline(), [q(0, 1), q(1 * MIN, 1), q(6 * MIN, 1)], 'the later notice has a first line of its own and its own retry');
+  assert.deepEqual(w.timeline(), [q(0, 1), q(1 * MIN, 1), qa(6 * MIN, 1)], 'the later notice has a first line of its own and its own retry');
 });
 
 // ============================================================ outcomes of the first line
@@ -393,7 +398,7 @@ test('no retry after a first line whose outcome is uncertain (a time limit, or a
       await w.rounds(1, 14);
       assert.deepEqual(w.timeline(), [q(0, 1)], 'no retry, and B waits for the hold');
       await w.rounds(15, 20);
-      assert.deepEqual(w.timeline(), [q(0, 1), q(15 * MIN, 2), q(20 * MIN, 2)], 'B queues a first line after 15 minutes, with its own retry');
+      assert.deepEqual(w.timeline(), [q(0, 1), q(15 * MIN, 2), qa(20 * MIN, 2)], 'B queues a first line after 15 minutes, with its own retry');
     });
   }
 });
@@ -426,7 +431,7 @@ test('the retry needs the lease: a mailroom without it queues nothing, and the r
   assert.deepEqual(await w.round(at(5)), [], 'no lease');
   assert.equal(w.ctx.lease.tryAcquire(), true, 'set-up: the lease again');
   assert.deepEqual(brief(await w.round(at(6))), WOKEN);
-  assert.deepEqual(w.timeline(), [q(0, 1), q(6 * MIN, 1)]);
+  assert.deepEqual(w.timeline(), [q(0, 1), qa(6 * MIN, 1)]);
 });
 
 // A retry that does not go out is logged in one line, and the background
@@ -456,7 +461,7 @@ test('a retry that definitely failed: one line with every notice of the retry, B
   assert.equal(w.prompt(at(6) + SECOND, 'hello'), '', 'once');
   await w.notice(at(7));
   await w.round(at(7));
-  assert.deepEqual(w.timeline(), [q(0, 1), q(5 * MIN, 2), q(7 * MIN, 3)], 'the hold ended: a new notice is queued at once');
+  assert.deepEqual(w.timeline(), [q(0, 1), qa(5 * MIN, 2), q(7 * MIN, 3)], 'the hold ended: a new notice is queued at once');
 });
 
 test('a retry that definitely failed and claimed no new notice is logged with its notices too', async (t) => {
@@ -499,9 +504,9 @@ test('a retry whose outcome is uncertain (a time limit, or a stop): one line wit
       assert.equal(w.prompt(at(5) + SECOND, 'hello'), '', 'no hint of its own');
       await w.notice(at(6));
       await w.rounds(6, 19);
-      assert.deepEqual(w.timeline(), [q(0, 1), q(5 * MIN, 2)], 'held; nothing tried again');
+      assert.deepEqual(w.timeline(), [q(0, 1), qa(5 * MIN, 2)], 'held; nothing tried again');
       await w.round(at(5) + HOLD);
-      assert.deepEqual(w.timeline(), [q(0, 1), q(5 * MIN, 2), q(20 * MIN, 3)], 'the new notice after the hold');
+      assert.deepEqual(w.timeline(), [q(0, 1), qa(5 * MIN, 2), q(20 * MIN, 3)], 'the new notice after the hold');
     });
   }
 });
@@ -574,7 +579,7 @@ test('the line of a retry that started: none until the chat reads or 15 minutes 
   for (let m = 6; at(m) < started + HOLD; m += 1) await w.round(at(m));
   assert.deepEqual(await w.round(started + HOLD - 1), []);
   assert.deepEqual(brief(await w.round(started + HOLD)), WOKEN);
-  assert.deepEqual(w.timeline(), [q(0, 1), q(5 * MIN, 1), q((started + HOLD - START) / SECOND, 2)]);
+  assert.deepEqual(w.timeline(), [q(0, 1), qa(5 * MIN, 1), q((started + HOLD - START) / SECOND, 2)]);
 });
 
 test('the line of a retry that started, and then a read: a later notice is queued at once', async (t) => {
@@ -586,7 +591,7 @@ test('the line of a retry that started, and then a read: a later notice is queue
   assert.equal((await w.read(at(6))).notices.length, 1, 'set-up: read');
   await w.notice(at(7));
   await w.round(at(7));
-  assert.deepEqual(w.timeline(), [q(0, 1), q(5 * MIN, 1), q(7 * MIN, 1)]);
+  assert.deepEqual(w.timeline(), [q(0, 1), qa(5 * MIN, 1), q(7 * MIN, 1)]);
 });
 
 // The first line started late, after the retry was queued behind it (a turn of

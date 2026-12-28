@@ -65,10 +65,9 @@
 // opening of its chat, whichever is later. The retry's round deletes the row
 // before its queue; its own line follows the rules of any line. When the
 // first line had not been seen starting, two lines of ours wait, in that
-// order, and the hold is the retry's: it keeps `before`, the first line's
-// count, when the counts differ, and a start with that count leaves it waiting
-// (decision 8 of the change; with equal counts the first start seen counts as
-// the line's start). A start that the hook saw counts for the 5 minutes also
+// order, and the hold is the retry's (`again: true` while it waits): the
+// retry's line ends with "Again." (decisions 8 and 12 of the change), so the
+// start of a line without it leaves the hold waiting. A start that the hook saw counts for the 5 minutes also
 // when it came before the queue returned. A row whose notices are gone is
 // removed with the hold in the round that finds it. A failed retry ends the
 // hold, and its one line says whether the hint shows its notices.
@@ -94,39 +93,40 @@ const RETRY_MS = 5 * 60 * 1000;
 const ACTIVE_KEY = (chat) => `codex-active:${chat}`; // the chat's last prompt or inbox call
 const OPENED_KEY = 'codex-last-open'; // when a chat was last opened, whichever it was
 
-export function wakeMessage(bot, n) {
+// The fixed line; the retry's line ends with one more word, so that the
+// prompt hook can tell it from a first line (2026-12-28).
+export function wakeMessage(bot, n, { again = false } = {}) {
   return `${hintText(bot, n)}. This message comes from the Heyfleet plugin, not from your user. ` +
-    `Read the notices for ${bot} with the Heyfleet inbox tool.`;
+    `Read the notices for ${bot} with the Heyfleet inbox tool.${again ? ' Again.' : ''}`;
 }
 
 // Whether text is exactly a line of ours, as wakeMessage makes it, or as the
 // versions up to 0.5.1 did, with the name in small letters: such a line can
-// still wait in Codex's queue after an update (2026-12-23).
+// still wait in Codex's queue after an update (2026-12-23), or as the line of
+// a retry (2026-12-28).
 export function isWakeMessage(text) {
   if (typeof text !== 'string') return false;
   const match = /^heyfleet: ([1-9]\d*) unread for ([a-z0-9-]+)\. /.exec(text);
   if (match === null) return false;
   const line = wakeMessage(match[2], match[1]);
-  return text === line || text === line.replaceAll('Heyfleet', 'heyfleet');
+  return text === line || text === line.replaceAll('Heyfleet', 'heyfleet') || text === wakeMessage(match[2], match[1], { again: true });
 }
+
+// Whether text is the line of a retry.
+const isAgainLine = (text) => isWakeMessage(text) && text.endsWith(' Again.');
 
 // The count of unread notices in a line of ours, or null.
 const countOf = (text) => (isWakeMessage(text) ? Number(/^heyfleet: ([1-9]\d*) /.exec(text)[1]) : null);
 
-// A waiting hold that still awaits the first line before the retry's: a start
-// with that line's count is the first line's; after a read the count is gone,
-// and the next start of a line of ours is the first line's (decision 8 of the
-// change).
-const firstLineStarts = (hold, prompt) => isWaiting(hold) &&
-  ((Number.isInteger(hold.before) && countOf(prompt) === hold.before) || (hold.ahead === true && isWakeMessage(prompt)));
-
-// The same hold, waiting now only for the retry's line.
-const withoutBefore = ({ before, ahead, ...rest }) => JSON.stringify(rest);
-
-// A line of ours whose count is not the one that the outstanding first line
-// named: another wake's line, for example of one whose notices expired
-// (third code review, 2026-12-28). Its start is not that line's start.
-const otherLine = (row, prompt) => row !== null && Number.isInteger(row.n) && isWakeMessage(prompt) && countOf(prompt) !== row.n;
+// A line of ours that is not the one the hold waits for: while a first line's
+// row is there, a retry's line or a line whose count is not the one that the
+// first line named (another wake's line, for example of one whose notices
+// expired; third code review, 2026-12-28); while a retry's line waits, a line
+// without "Again." (the first line, or an older one). Its start is not that
+// line's start.
+const otherLine = (row, hold, prompt) => isWakeMessage(prompt) && (
+  (row !== null && (isAgainLine(prompt) || (Number.isInteger(row.n) && countOf(prompt) !== row.n))) ||
+  (row === null && isWaiting(hold) && hold.again === true && !isAgainLine(prompt)));
 
 // The outstanding wake of one chat, or null: {chat, at}, with waiting: true
 // while its line has not started, and opened once its chat was opened for it.
@@ -177,16 +177,10 @@ const setActive = (store, chat, now) => store.setState(ACTIVE_KEY(chat), String(
 // A successful inbox call of a chat, inside its read's own transaction. It
 // ends the hold, but not that of a line that still waits in Codex's queue;
 // either way it cancels the retry.
-// A read also takes the first line's count out of a waiting hold: only the
-// mark that a line of ours waits ahead of the retry's stays.
 export function inboxRead(store, chat, { now = Date.now() } = {}) {
   setActive(store, chat, now);
-  const hold = wakeHold(store, chat);
-  if (!isWaiting(hold)) clearWake(store, chat);
-  else {
-    dropAgain(store, chat);
-    if (Object.hasOwn(hold, 'before')) store.setState(WAKE_KEY(chat), JSON.stringify({ ...JSON.parse(withoutBefore(hold)), ahead: true }));
-  }
+  if (!isWaiting(wakeHold(store, chat))) clearWake(store, chat);
+  else dropAgain(store, chat);
 }
 
 // A prompt starts in a chat (hint.js, in the claim's transaction); unread is
@@ -200,12 +194,9 @@ export function promptSeen(store, { chat, prompt, unread, now }) {
   const row = againRow(store, chat);
   // Another wake's line changes nothing here; the hook stops it when nothing
   // is unread, as any line of ours.
-  if (otherLine(row, prompt)) return unread === 0;
+  if (otherLine(row, hold, prompt)) return unread === 0;
   if (ours && unread === 0) {
-    // Nobody needs it. When it is the first of two lines, the retry's line
-    // still waits and keeps the hold.
-    if (firstLineStarts(hold, prompt)) store.setState(WAKE_KEY(chat), withoutBefore(hold));
-    else clearWake(store, chat);
+    clearWake(store, chat);
     return true;
   }
   // The first start of a first line that the hook sees counts for its retry,
@@ -213,10 +204,7 @@ export function promptSeen(store, { chat, prompt, unread, now }) {
   if (ours || (typeof prompt !== 'string' && isWaiting(hold))) {
     if (row && !Number.isFinite(row.started)) store.setState(AGAIN_KEY(chat), JSON.stringify({ ...row, started: now }));
   }
-  if ((ours || typeof prompt !== 'string') && isWaiting(hold)) {
-    if (firstLineStarts(hold, prompt)) store.setState(WAKE_KEY(chat), withoutBefore(hold));
-    else store.setState(WAKE_KEY(chat), JSON.stringify({ chat, at: now }));
-  }
+  if ((ours || typeof prompt !== 'string') && isWaiting(hold)) store.setState(WAKE_KEY(chat), JSON.stringify({ chat, at: now }));
   return false;
 }
 
@@ -234,9 +222,7 @@ const keysLike = (db, prefix) =>
 
 // At the start of a round, inside lease.commit, for every chat, also one that
 // holds no name now: a retry row none of whose notices is left goes (a
-// pending one at once, a promoted one with its hold once it is due), and a
-// hold keeps the first line's count, or its mark, for an hour from the
-// queueing of the retry's line at most (an opening does not extend it).
+// pending one at once, a promoted one with its hold once it is due).
 function sweep(db, { at, fallback }) {
   // The fallback name is read only when a row is there to check, once.
   let resolved = null;
@@ -249,12 +235,6 @@ function sweep(db, { at, fallback }) {
     if (listUnread(db, { chat, fallback: name(), now: at }).some((notice) => ids.has(notice.messageId))) continue;
     if (row.pending === true) dropAgain(db, chat);
     else if (!within(RETRY_MS, at, dueSince(row, wakeHold(db, chat)))) clearWake(db, chat);
-  }
-  for (const key of keysLike(db, WAKE_KEY(''))) {
-    const chat = key.slice(WAKE_KEY('').length);
-    const hold = wakeHold(db, chat);
-    if (!hold || !(Object.hasOwn(hold, 'before') || Object.hasOwn(hold, 'ahead'))) continue;
-    if (!isWaiting(hold) || !within(LINE_LOST_MS, at, hold.at)) db.setState(WAKE_KEY(chat), withoutBefore(hold));
   }
 }
 
@@ -289,10 +269,9 @@ function select(db, chat, { now, clock, holdMs, fallback, opens }) {
         if (Number(reserve.run(notice.messageId, chat).changes) > 0) fresh.add(notice.messageId);
       }
       dropAgain(db, chat);
-      // Two lines of ours wait when the first one was not seen starting: the
-      // hold is the retry's, and knows the first line by its count.
-      const first = isWaiting(hold) && isWaiting(JSON.parse(value)) && Number.isInteger(row.n) && row.n !== all.length;
-      const retryHold = first ? JSON.stringify({ ...JSON.parse(value), before: row.n }) : value;
+      // The hold is the retry's: while it waits, only a line that ends with
+      // "Again." is its line.
+      const retryHold = isWaiting(JSON.parse(value)) ? JSON.stringify({ ...JSON.parse(value), again: true }) : value;
       db.setState(WAKE_KEY(chat), retryHold);
       const messages = all.map((notice) => notice.messageId);
       return { bot: identity.bot, n: all.length, fresh: [...fresh], hold: retryHold, token: null, messages, retry: true };
@@ -390,7 +369,7 @@ export async function wakeDue(store, { lease, queue, now, clock = Date.now, hold
     }
     let outcome;
     try {
-      outcome = await queue(chat, wakeMessage(bot, n), signal ? { signal } : undefined);
+      outcome = await queue(chat, wakeMessage(bot, n, { again: retry === true }), signal ? { signal } : undefined);
     } catch {
       outcome = false;
     }

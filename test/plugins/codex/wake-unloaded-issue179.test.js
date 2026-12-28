@@ -1069,7 +1069,9 @@ test('once the line started, its retry comes 5 min later; once the retry\'s line
       const retry = started + AGAIN;
       assert.deepEqual(await w.wake(retry), [{ bot: 'kq', chat: CHAT, ok: true }], 'the retry');
       assert.ok(w.line().startsWith(unreadLine(2, 'kq')), w.line());
-      assert.deepEqual(w.hold(), { chat: CHAT, at: retry, waiting: true });
+      // Since 2026-12-28 the hold of a retry's line that waits says so
+      // (again: true): the line it waits for is the one ending with "Again.".
+      assert.deepEqual(w.hold(), { chat: CHAT, at: retry, waiting: true, again: true });
       const again = retry + 9 * SECOND;
       assert.equal(w.prompt(again, w.line()), '');
       assert.deepEqual(w.hold(), { chat: CHAT, at: again }, 'an ordinary hold from the start of the retry\'s line');
