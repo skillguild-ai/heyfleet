@@ -17,7 +17,8 @@
 // resume of a chat that holds an identity, for a start record of a tool
 // server of this chat that runs (core/copilot-starts.js). In a healthy resume
 // the server starts 0.4 to 0.7 s before this hook. With none, it looks once
-// more after 1.5 s, and with still none it adds NO_TOOLS_LINE after the hint.
+// more after 1.5 s, and with still none it adds NO_TOOLS_LINE after the hint,
+// which points the agent to the start tool heyfleet_start_tools (2026-12-28).
 // When it cannot tell, or anything fails, it adds nothing.
 
 import fs from 'node:fs';
@@ -32,9 +33,13 @@ import { chatIdentity, readFallback } from '../core/chats.js';
 import { claimAnnouncements } from '../core/notices.js';
 import { chatServerRuns } from '../core/copilot-starts.js';
 
+// The start tool first, the user's /mcp reload second, a new chat last
+// (2026-12-28): the agent calls it only for a real need.
 export const NO_TOOLS_LINE =
-  "heyfleet: Copilot did not start Heyfleet's tools in this chat. Ask your user to type /mcp reload in this chat and send it " +
-  '(it restarts the tools and uses no AI turn), then try again. If the tools are still missing, they should open a new chat.';
+  "heyfleet: Heyfleet's tools were not running in this chat when it came back. If you need them now, for unread notices or " +
+  'because your user asked, call the tool heyfleet_start_tools once to start them again, then use them. If they still do not ' +
+  'run, ask your user to type /mcp reload in this chat and send it (it restarts the tools and uses no AI turn), then try again. ' +
+  'If the tools are still missing after that, they should open a new chat.';
 
 const SECOND_LOOK_MS = 1500;
 
