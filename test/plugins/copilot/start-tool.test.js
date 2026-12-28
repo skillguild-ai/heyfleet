@@ -32,7 +32,7 @@ import { scratch } from '../../core/helpers/procs.js';
 import {
   CHAT_1, CHAT_2, SHELL, RUNTIME, pluginDir, scriptsDir,
   procTable, appAncestry, cliAncestry, lookups, untouchable,
-  workspace, sessionStateDir, copilotDir, snapshot, UNREAD_FORMS,
+  workspace, sessionStateDir, copilotDir, snapshot, UNREAD_FORMS, envWithoutOrca,
 } from './helpers.js';
 
 const extensionDir = path.join(pluginDir, 'com.github.copilot', 'extensions', 'heyfleet');
@@ -187,6 +187,16 @@ function fakeChat({ state: initial = DOWN, afterStart, start = 'resolve', hold =
       else if (h.name === 'isServerRunning') h.resolve(answer(chat.state.running));
       else if (h.name === 'listConfigured') h.resolve(answer(chat.state.list));
       else h.resolve(undefined);
+    }
+    return held.length;
+  };
+  // Rejects every held call, as a refused control does (the state becomes
+  // afterStart for a held start, as when it was asked).
+  chat.refuse = () => {
+    const held = chat.held.splice(0);
+    for (const h of held) {
+      if (h.name === 'startServer') toStarted();
+      h.reject(new Error('SECRET-ERROR-TEXT: refused later'));
     }
     return held.length;
   };
@@ -1033,4 +1043,265 @@ test('the line: one per start, with the chat\'s id and its outcome; none without
     assert.equal(await run.call({}), CONNECTED);
     assert.equal(startsOf(chat).length, 1);
   }
+});
+
+// ============================================================ review of 2026-12-28, finding 1: incomplete server data stops the attempt
+//
+// Spec (delta) "Answers that disagree or cannot be read" and the list of
+// reasons (`no answer`); design.md "A call", step 6: an answer that is not a
+// list or misses a field is `no answer`. Every entry must be an object with a
+// string name, also beside a valid heyfleet entry; heyfleet's live, when
+// there, is an object with a status from the list; its toolsLoaded, when
+// there, a real boolean.
+
+const NO_NAME = { enabled: true, source: 'user', live: { status: 'connected', toolsLoaded: true } };
+// Malformed answers, each [label, state], that must never be read as a state.
+const MALFORMED = [
+  ['a valid failed heyfleet entry and an entry missing its name', { running: { running: false }, list: { servers: [hf('failed'), NO_NAME] } }],
+  ['an entry missing its name before a valid failed heyfleet entry', { running: { running: false }, list: { servers: [NO_NAME, hf('failed')] } }],
+  ['an entry whose name is a number', { running: { running: false }, list: { servers: [hf('failed'), { ...NO_NAME, name: 7 }] } }],
+  ['an entry that is null', { running: { running: false }, list: { servers: [hf('failed'), null] } }],
+  ['an entry that is a string', { running: { running: false }, list: { servers: [hf('failed'), 'github'] } }],
+  ['an entry that is an array', { running: { running: false }, list: { servers: [hf('failed'), ['github']] } }],
+  ['heyfleet with live { toolsLoaded: false } and no status', { running: { running: false }, list: { servers: [OTHER_SERVERS[0], hf(undefined, undefined, { live: { toolsLoaded: false } })] } }],
+  ['heyfleet with an empty live object', { running: { running: false }, list: { servers: [OTHER_SERVERS[0], hf(undefined, undefined, { live: {} })] } }],
+  ['heyfleet with a status that is not a string', { running: { running: false }, list: { servers: [OTHER_SERVERS[0], hf(undefined, undefined, { live: { status: 1 } })] } }],
+  ['heyfleet with live null', { running: { running: false }, list: { servers: [OTHER_SERVERS[0], hf(undefined, undefined, { live: null })] } }],
+  ['a running connected heyfleet with toolsLoaded "false"', { running: { running: true }, list: { servers: [OTHER_SERVERS[0], hf('connected', 'false')] } }],
+  ['a running connected heyfleet with toolsLoaded 0', { running: { running: true }, list: { servers: [OTHER_SERVERS[0], hf('connected', 0)] } }],
+  ['a running connected heyfleet with toolsLoaded null', { running: { running: true }, list: { servers: [OTHER_SERVERS[0], hf('connected', null)] } }],
+  ['a running connected heyfleet with toolsLoaded "true"', { running: { running: true }, list: { servers: [OTHER_SERVERS[0], hf('connected', 'true')] } }],
+  ['a failed heyfleet, not running, with toolsLoaded "false"', { running: { running: false }, list: { servers: [OTHER_SERVERS[0], hf('failed', 'false')] } }],
+];
+
+test('finding 1, before a start: an entry with no string name anywhere in the list, a live object with no status, or a toolsLoaded that is not a boolean is no answer, with no start and no line', async (t) => {
+  const w = world(t);
+  // Every case is run; the cases that went wrong are listed together.
+  const wrong = [];
+  for (const [label, st] of MALFORMED) {
+    const chat = fakeChat({ state: st, afterStart: S.connected });
+    const run = await started(w, chat);
+    const answer = await run.call({});
+    try {
+      assert.equal(answer, notConfirmed('no answer'), label);
+      assert.deepEqual(startsOf(chat), [], `${label}: no start`);
+      assertOnlyAllowed(chat, label);
+      assert.deepEqual(run.lines, [], `${label}: no line`);
+    } catch (e) {
+      wrong.push(`${label}: got ${JSON.stringify(answer)}, ${startsOf(chat).length} start(s)`);
+    }
+  }
+  assert.deepEqual(wrong, [], 'each malformed answer is no answer, with no start and no line');
+  // Contrast, the same fake: absent live state and absent readiness are still read.
+  {
+    const chat = fakeChat({ state: { running: { running: false }, list: { servers: [OTHER_SERVERS[0], hf(undefined)] } }, afterStart: S.connected });
+    const run = await started(w, chat);
+    assert.equal(await run.call({}), STARTED_CONNECTED, 'no live state: down, it starts');
+    assertOneStart(chat, 'no live state');
+  }
+  {
+    const chat = fakeChat({ state: { running: { running: true }, list: { servers: [OTHER_SERVERS[0], hf('connected')] } } });
+    const run = await started(w, chat);
+    assert.equal(await run.call({}), CONNECTED, 'no toolsLoaded: connected');
+    assertNoStart(chat, 'no toolsLoaded');
+  }
+  {
+    const chat = fakeChat({ state: { running: { running: true }, list: { servers: [OTHER_SERVERS[0], hf('connected', false)] } } });
+    const run = await started(w, chat);
+    assert.equal(await run.call({}), STARTING, 'toolsLoaded false, a real boolean: starting');
+  }
+});
+
+test('finding 1, after a start: the same malformed fresh answers give started, not confirmed, and the line not confirmed', async (t) => {
+  const w = world(t);
+  const wrong = [];
+  for (const [label, afterStart] of MALFORMED) {
+    const chat = fakeChat({ state: DOWN, afterStart });
+    const run = await started(w, chat);
+    const answer = await run.call({});
+    try {
+      assert.equal(answer, STARTED_UNCONFIRMED, label);
+      assertOneStart(chat, label);
+      assert.deepEqual(run.lines, [lineFor(CHAT_1, L_UNCONFIRMED)], `${label}: the line says not confirmed`);
+    } catch (e) {
+      wrong.push(`${label}: got ${JSON.stringify(answer)}, lines ${JSON.stringify(run.lines.map((l) => l.slice(l.lastIndexOf('; ') + 2)))}`);
+    }
+  }
+  assert.deepEqual(wrong, [], 'each malformed fresh answer gives started, not confirmed, and the line not confirmed');
+  // Contrast: readable fresh answers with absent live state or readiness.
+  for (const [label, afterStart, answer, outcome] of [
+    ['no live state, not running', { running: { running: false }, list: { servers: [hf(undefined)] } }, STARTED_DOWN, L_DOWN],
+    ['connected, no toolsLoaded, running', { running: { running: true }, list: { servers: [hf('connected')] } }, STARTED_CONNECTED, L_CONNECTED],
+  ]) {
+    const chat = fakeChat({ state: DOWN, afterStart });
+    const run = await started(w, chat);
+    assert.equal(await run.call({}), answer, label);
+    assert.deepEqual(run.lines, [lineFor(CHAT_1, outcome)], label);
+  }
+});
+
+// ============================================================ review of 2026-12-28, finding 2: a refused or throwing start still asks again
+//
+// Spec (delta), "In the down state ...": the start counts as asked also when
+// the call is refused, throws or gets no answer; "After the call it SHALL ask
+// the two questions again", and answer started-not-confirmed for a refused or
+// thrown call. After the shutdown report, no control of the chat is called.
+
+test('finding 2: a start that is refused or throws is followed by both questions again, then started, not confirmed and the line not confirmed, also when the fresh answers say connected', async (t) => {
+  const w = world(t);
+  for (const start of ['reject', 'throw']) {
+    for (const [label, afterStart] of [['connected after', S.connected], ['still down after', DOWN]]) {
+      const what = `${start}, ${label}`;
+      const chat = fakeChat({ state: DOWN, afterStart, start });
+      const run = await started(w, chat);
+      assert.equal(await run.call({}), STARTED_UNCONFIRMED, what);
+      assertOneStart(chat, what); // the two questions, the start, the two questions
+      assert.deepEqual(run.lines, [lineFor(CHAT_1, L_UNCONFIRMED)], `${what}: the line`);
+    }
+  }
+  // Contrast: an answered start reads the same fresh answers.
+  const chat = fakeChat({ state: DOWN, afterStart: S.connected });
+  const run = await started(w, chat);
+  assert.equal(await run.call({}), STARTED_CONNECTED);
+  assertOneStart(chat, 'an answered start');
+});
+
+test('finding 2, the shutdown exception: a start that is refused after the shutdown report asks no question again, and the call keeps its at-once answer', async (t) => {
+  const w = world(t);
+  const chat = fakeChat({ state: DOWN, afterStart: S.connected, hold: ['startServer'] });
+  const run = await started(w, chat);
+  const settled = [];
+  const one = run.call({});
+  one.then(() => settled.push('answered'), () => settled.push('threw'));
+  await chat.until((calls) => calls.some((c) => c[0] === 'startServer'));
+  await turns();
+  assert.equal(names(chat).length, 3, 'set-up: the start is out');
+  chat.shutdown();
+  const calledAtReport = chat.calls.length;
+  assert.equal(await within(one, 'the call'), STARTED_UNCONFIRMED);
+  assert.equal(chat.refuse(), 1, 'the start is refused now, after the report');
+  await turns();
+  assert.equal(chat.calls.length, calledAtReport, `no question after the report: ${JSON.stringify(names(chat))}`);
+  assert.deepEqual(run.lines, [lineFor(CHAT_1, L_UNCONFIRMED)], 'one line');
+  assert.deepEqual(settled, ['answered'], 'answered once');
+  // Contrast, no shutdown: a held start refused later is followed by both questions.
+  const other = fakeChat({ state: DOWN, afterStart: S.connected, hold: ['startServer'] });
+  const run2 = await started(w, other);
+  const two = run2.call({});
+  await other.until((calls) => calls.some((c) => c[0] === 'startServer'));
+  assert.equal(other.refuse(), 1);
+  assert.equal(await within(two, 'no shutdown'), STARTED_UNCONFIRMED);
+  assertOneStart(other, 'refused later, no shutdown');
+});
+
+// ============================================================ review of 2026-12-28, finding 3: a line that cannot be written, with the default writer
+//
+// Spec (delta): "A line that cannot be written SHALL change nothing." The
+// default writer is the extension's standard error. A child process runs
+// runExtension without writeLine, on a fake chat in the down state, and
+// answers calls when the parent asks by IPC; the parent may destroy its end
+// of the child's stderr pipe first. Driven only by messages, the pipe's
+// close event and the child's exit.
+
+const CHILD = `
+import { pathToFileURL } from 'node:url';
+const [startTool, home] = process.argv.slice(2);
+const { runExtension } = await import(pathToFileURL(startTool).href);
+const table = {
+  600: ['/bin/zsh', 500],
+  500: ['/Users/someone/Library/Caches/copilot-sdk/cli/1.0.126-4/copilot-runtime', 400],
+  400: ['/Applications/GitHub Copilot.app/Contents/MacOS/github', 1],
+  1: ['/sbin/launchd', 0],
+};
+const down = { running: false };
+const list = { servers: [{ name: 'heyfleet', enabled: true, source: 'plugin', sourcePlugin: 'heyfleet', live: { status: 'failed' } }] };
+let starts = 0;
+const session = {
+  sessionId: '${CHAT_1}',
+  rpc: { mcp: {
+    isServerRunning: async () => down,
+    listConfigured: async () => list,
+    startServer: async () => { starts++; },
+    restartServer: async () => { throw new Error('never'); },
+    stopServer: async () => { throw new Error('never'); },
+    reload: async () => { throw new Error('never'); },
+  } },
+  on() { return () => {}; },
+};
+let handler;
+await runExtension({
+  env: { COPILOT_EXTENSION_INITIALIZATION: 'module' },
+  join: async (config) => { handler = config.tools.definitions[0].handler; return session; },
+  home,
+  exists: () => true,
+  pid: 600,
+  exeOf: (pid) => table[pid]?.[0] ?? null,
+  parentOf: (pid) => table[pid]?.[1] ?? null,
+});
+process.on('message', async (m) => {
+  if (m.op === 'call') {
+    const answer = await handler({}, { sessionId: session.sessionId, toolCallId: 'c', toolName: 'heyfleet_start_tools', arguments: {} });
+    process.send({ op: 'answer', answer, starts });
+  } else if (m.op === 'exit') {
+    process.exit(0);
+  }
+});
+process.send({ op: 'ready' });
+`;
+
+// The child's next IPC message; a failure if the child ends first.
+function nextMessage(child, what) {
+  return new Promise((resolve, reject) => {
+    const onMessage = (m) => { child.off('exit', onExit); resolve(m); };
+    const onExit = (code, signal) => { child.off('message', onMessage); reject(new assert.AssertionError({ message: `${what}: the child ended first (code ${code}, signal ${signal})` })); };
+    child.once('message', onMessage);
+    child.once('exit', onExit);
+  });
+}
+
+async function childRun(t, { closeStderr }) {
+  const s = scratch(t, 'issue130-epipe-');
+  const home = path.join(s.dir, 'home');
+  fs.mkdirSync(home, { recursive: true });
+  const script = path.join(s.dir, 'child.mjs');
+  fs.writeFileSync(script, CHILD);
+  const child = spawn(process.execPath, [script, path.join(scriptsDir, 'start-tool.js'), home], {
+    cwd: s.dir,
+    env: envWithoutOrca(),
+    stdio: ['ignore', 'ignore', 'pipe', 'ipc'],
+  });
+  t.after(() => { if (child.exitCode === null && child.signalCode === null) child.kill(); });
+  let stderr = '';
+  child.stderr.on('data', (d) => { stderr += d; });
+  const exited = once(child, 'exit');
+  assert.deepEqual(await nextMessage(child, 'ready'), { op: 'ready' }, 'the child joined');
+  if (closeStderr) {
+    const closed = once(child.stderr, 'close');
+    child.stderr.destroy();
+    await closed;
+  }
+  child.send({ op: 'call' });
+  const first = await nextMessage(child, 'the call that starts');
+  child.send({ op: 'call' });
+  const second = await nextMessage(child, 'the later call');
+  child.send({ op: 'exit' });
+  const [code, signal] = await exited;
+  return { first, second, code, signal, stderr };
+}
+
+test('finding 3: with the default writer and its stderr pipe closed, the call that starts is answered, the child goes on, the one-start limit holds, and it exits 0', async (t) => {
+  const r = await childRun(t, { closeStderr: true });
+  assert.deepEqual(r.first, { op: 'answer', answer: STARTED_DOWN, starts: 1 }, 'the started answer, one start');
+  assert.deepEqual(r.second, { op: 'answer', answer: ASKED_BEFORE, starts: 1 }, 'a later call: asked before, no second start');
+  assert.equal(r.signal, null, 'not killed');
+  assert.equal(r.code, 0, 'exit 0 when told to: no uncaught error from the line');
+});
+
+test('finding 3, the contrast: with the stderr pipe open, the same answers, the line on stderr, and exit 0', async (t) => {
+  const r = await childRun(t, { closeStderr: false });
+  assert.deepEqual(r.first, { op: 'answer', answer: STARTED_DOWN, starts: 1 });
+  assert.deepEqual(r.second, { op: 'answer', answer: ASKED_BEFORE, starts: 1 });
+  assert.equal(r.code, 0);
+  assert.equal(r.signal, null);
+  assert.deepEqual(r.stderr.split('\n').filter((l) => l.startsWith('heyfleet:')), [lineFor(CHAT_1, L_DOWN)], 'the default writer puts the line on stderr');
 });
