@@ -146,7 +146,7 @@ test('log: a job that an older version marked read with no record counts as no j
   w.store.db.prepare(`UPDATE messages SET state = 'read', read_at = NULL, start = NULL, start_at = NULL, ended = NULL WHERE message_id = ?`).run(id);
 
   const out = await okLog(w.tools);
-  assert.equal(statusOf(await okLog(w.tools), id), 'message; read, time not kept; sender: no valid version received');
+  assert.equal(statusOf(out, id), 'message; read, time not kept; sender: no valid version received');
   assert.equal(out.entries.find((e) => e.id === id)?.kind, 'message');
   const detail = await okLog(w.tools, { id });
   assert.equal(field(detail, 'kind'), 'message');

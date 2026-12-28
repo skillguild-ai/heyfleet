@@ -57,7 +57,7 @@ export const CLOSE_STARTED = '[heyfleet notice — end of the text of the sender
 export const JOB_AT_ONCE = (at) =>
   `This is a job. Your user set jobs from this friend to start at once, on ${at}: start now, under the rules of this app, without asking whether to start.`;
 export const JOB_WAITS_TOLD =
-  'Job waits for your user; do not start it. Heyfleet tells the sender it waits. Ask your user whether to start (you may add that jobs from this friend can start at once in the panel or here). On a yes in words, call inbox with start set to this id, then do it; on no, end it as refused.';
+  'Job waits for your user; do not start it. Heyfleet tells the sender it waits. Ask in words whether to start. You may add one line on using the panel or this chat to set jobs from this friend to start at once. On a yes in words, call inbox with start set to this id, then do it; on no, end it as refused.';
 export const JOB_WAITS = JOB_WAITS_TOLD.replace('Heyfleet tells the sender it waits. ', '');
 export const JOB_STARTED_AT_ONCE = (readAt) =>
   `This job started at once, by your user's setting for this friend, when it was first read on ${readAt}. Go on with it.`;

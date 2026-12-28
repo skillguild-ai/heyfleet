@@ -136,8 +136,12 @@ function assertShortWaitsLine(line, { choice, told }) {
     assert.match(line, /\bin words\b/i, `allows answering in words: ${line}`);
   } else {
     assert.doesNotMatch(line, /\bshow_choice\b/, `words fallback does not name show_choice: ${line}`);
+    assert.match(line, /\bask(?:\s+your\s+user)?\s+in\s+words\s+whether\s+to\s+start\b/i, `words fallback says to ask in words whether to start: ${line}`);
+    assert.match(line, /\bone\s+line\b/i, `words fallback states the one-line limit on the optional hint: ${line}`);
     assert.ok(line.includes('jobs from this friend'), `words fallback keeps "jobs from this friend": ${line}`);
+    assert.match(line, /\bset\s+jobs\s+from\s+this\s+friend\s+to\s+start\s+at\s+once\b/i, `words fallback states setting jobs from this friend to start at once: ${line}`);
     assert.match(line, /\bpanel\b/i, `words fallback mentions panel option: ${line}`);
+    assert.match(line, /\bthis\s+chat\b/i, `words fallback mentions this chat option: ${line}`);
   }
   assert.match(line, /\byes in words\b.*inbox.*start/i, `ties manual inbox start to a yes in words: ${line}`);
   assert.match(line, /\brefused\b/i, `mentions ending as refused on no: ${line}`);

@@ -22,7 +22,7 @@ import {
   A, B, C, NOW, SECOND, MINUTE, HOUR, DAY,
   ACCOUNT_A, ACCOUNT_B, ACCOUNT_C, ADDRESS, SUBSCRIPTION,
   certs, hex, mid, req, codeRaw, selfOf,
-  notice, setup, fakePubSub,
+  notice, setup, fakePubSub, otherConnection,
 } from './helpers/messages.js';
 import { peer, befriendOn, addOn, clearOutbox, notices as outboxNotices } from './helpers/peers.js';
 import { endFrom, jobFrom, queueJob, messageRow, outboxOf } from './helpers/ends.js';
@@ -196,19 +196,26 @@ test('send with ends: native end shows live receiver version and creates no sent
   keepCard(h.store, B, { now: NOW - HOUR, takes: null, version: '0.6.1' });
   keepCard(h.store, C, { now: NOW - HOUR, takes: 'long,jobs', version: '0.7.5' });
 
-  // 1. Native end to C (takes jobs).
+  // 1. Native end to C (takes jobs): job arrived at 0.7.5, then C updates to 0.9.9 before ending.
   const jobC = jobFrom({ from: C, to: A, id: mid(0x41), created: NOW - MINUTE, replyTo: `${ADDRESS.get(C)}/kq-c/home` });
   jobC.pulled.attributes.heyfleet = '0.7.5';
   assert.equal((await h.deliver([jobC.pulled], NOW)).results[0].result, 'stored');
   readInbox(h.store, { chat: 'chat-kq', now: NOW });
   clearOutbox(h.store);
+  keepCard(h.store, C, { now: NOW + SECOND, takes: 'long,jobs', version: '0.9.9' });
+  h.time.now = NOW + 2 * SECOND;
 
   const endedC = await h.tools.send({ ends: jobC.idHex, outcome: 'done', body: 'finished cleanly' }, { chat: 'chat-kq' });
   assert.equal(endedC.status, 'ended');
-  assertReceiverVersionLine(endedC.text, 'receiver version: Heyfleet 0.7.5 (unverified, as far as Heyfleet knows)', { expectId: null });
+  assertReceiverVersionLine(endedC.text, 'receiver version: Heyfleet 0.9.9 (unverified, as far as Heyfleet knows)', { expectId: null });
+  assert.ok(!endedC.text.includes('0.7.5'), `native end must use live 0.9.9, not stored job 0.7.5:\n${endedC.text}`);
   assert.equal(outboxOf(h.store, 'end').length, 1);
   assert.equal(messageRow(h.store, jobC.idHex).sender_version, '0.7.5', 'received job sender_version preserved');
-  assert.equal((await h.tools.log({})).entries.filter((e) => e.direction === 'sent').length, 0, 'native end creates no sent-notice log entry');
+  const logSummaryAfterNative = await h.tools.log({});
+  assert.equal(logSummaryAfterNative.entries.filter((e) => e.direction === 'sent').length, 0, 'native end creates no sent-notice log entry');
+  assert.ok(logSummaryAfterNative.text.includes('sender Heyfleet 0.7.5 (unverified)'), `log summary keeps received job 0.7.5:\n${logSummaryAfterNative.text}`);
+  const logDetailJobC = await h.tools.log({ id: jobC.idHex });
+  assert.ok(logDetailJobC.text.split('\n').includes('sender version: Heyfleet 0.7.5 (unverified)'), `log detail keeps received job 0.7.5:\n${logDetailJobC.text}`);
 
   // 2. Fallback fyi notice for a job from B (takes no jobs) whose reply_to is a DIFFERENT confirmed friend C.
   const jobB = jobFrom({ from: B, to: A, id: mid(0x42), created: NOW - SECOND, replyTo: `${ADDRESS.get(C)}/kq-c/home` });
@@ -219,15 +226,15 @@ test('send with ends: native end shows live receiver version and creates no sent
 
   const endedB = await h.tools.send({ ends: jobB.idHex, outcome: 'done', body: 'fallback result' }, { chat: 'chat-kq' });
   assert.equal(endedB.status, 'published');
-  assertReceiverVersionLine(endedB.text, 'receiver version: Heyfleet 0.7.5 (unverified, as far as Heyfleet knows)', { expectId: endedB.messageId });
-  assert.ok(!endedB.text.includes('0.6.1'), `fallback fyi send must show reply_to friend C (0.7.5), not job sender B (0.6.1):\n${endedB.text}`);
+  assertReceiverVersionLine(endedB.text, 'receiver version: Heyfleet 0.9.9 (unverified, as far as Heyfleet knows)', { expectId: endedB.messageId });
+  assert.ok(!endedB.text.includes('0.6.1'), `fallback fyi send must show reply_to friend C (0.9.9), not job sender B (0.6.1):\n${endedB.text}`);
 
   const sentEntries = (await h.tools.log({})).entries.filter((e) => e.direction === 'sent');
   assert.equal(sentEntries.length, 1, 'fallback fyi creates one sent-notice log entry');
   assert.equal(sentEntries[0].id, endedB.messageId);
   assert.ok(sentEntries[0].to.startsWith(ADDRESS.get(C)), 'sent-notice log entry targets reply_to friend C');
   const detailC = await h.tools.log({ id: endedB.messageId });
-  assert.ok(detailC.text.includes('receiver version: Heyfleet 0.7.5 (unverified, at send)'), `log detail for fallback fyi:\n${detailC.text}`);
+  assert.ok(detailC.text.includes('receiver version: Heyfleet 0.9.9 (unverified, at send)'), `log detail for fallback fyi:\n${detailC.text}`);
 });
 
 // ------------------------------------------------------------ unidentified / unconfirmed answers omit receiver version:
@@ -446,4 +453,138 @@ test('pre-removal notices with prior read report, prior job end, or legacy outbo
   assert.equal(retryLegacy.status, 'not-sent');
   assertReceiverVersionLine(retryLegacy.text, 'receiver version: not recorded', { expectId: legacy.messageId });
   assert.ok(!retryLegacy.text.includes('0.8.0'));
+});
+
+// ------------------------------------------------------------ two-connection snapshot consistency
+
+test('two-connection snapshot consistency: send and retry read one consistent state and never report post-re-add 0.7.1 for a pre-removal notice', T, async (t) => {
+  const removeAndReconfirmOn = (store, at, newVersion, helloByte) => {
+    friends.removeFriend(store, { peerId: B.id, now: at });
+    keepCard(store, B, { now: at + SECOND, version: newVersion });
+    friends.addFriend(store, { self: selfOf(A), peer: { id: B.id, code: codeRaw(B) }, now: at + SECOND });
+    const added = friends.receiveHello(store, {
+      self: selfOf(A),
+      message: {
+        kind: 'hello', from: B.id, to: A.id, id: mid(helloByte),
+        created: at + SECOND, expires: at + DAY,
+        payload: { request: req(helloByte), senderCode: codeRaw(B), receiverCode: codeRaw(A) },
+      },
+      now: at + SECOND,
+      senderVersion: newVersion,
+    });
+    assert.equal(added.outcome, 'friend');
+    clearOutbox(store);
+  };
+
+  // Hooks store.db.prepare so right after the first query checking receiverRemoved
+  // on outbox returns "no mark" (undefined), onNoMark() runs on a second connection,
+  // then returns the original query result unchanged.
+  function hookAfterNoRemovalMark(store, onNoMark) {
+    const { db } = store;
+    const origPrepare = db.prepare;
+    let fired = 0;
+    db.prepare = (sql) => {
+      const stmt = origPrepare.call(db, sql);
+      if (!/^\s*SELECT\b[^;]*\bFROM\s+outbox\b[^;]*receiverRemoved/i.test(sql)) return stmt;
+      return {
+        get: (...args) => {
+          const row = stmt.get(...args);
+          if (row === undefined && fired === 0) {
+            fired += 1;
+            onNoMark();
+          }
+          return row;
+        },
+        all: (...args) => stmt.all(...args),
+      };
+    };
+    return {
+      get fired() { return fired; },
+      restore() { db.prepare = origPrepare; },
+    };
+  }
+
+  const LIVE_070 = 'receiver version: Heyfleet 0.7.0 (unverified, as far as Heyfleet knows)';
+  const HIST_070 = 'receiver version: Heyfleet 0.7.0 (unverified, at send)';
+
+  // 1. Interleaved during initial sendResult lookup (after publish completes).
+  {
+    const h = makeSendHarness(t, { prefix: 'ver-send-snap-initial-' });
+    keepCard(h.store, B, { now: NOW - HOUR, version: '0.7.0' });
+    const other = otherConnection(h.s, h.file);
+    let hook = null;
+    h.state.customWait = async (requestId, drains) => {
+      await drains;
+      // Arm right after publication finishes and right before sendResult runs its lookup.
+      hook = hookAfterNoRemovalMark(h.store, () => removeAndReconfirmOn(other, NOW + MINUTE, '0.7.1', 0x81));
+      const row = h.store.db.prepare('SELECT status, result FROM outbox WHERE request_id = ?').get(requestId);
+      return { status: 'done', result: JSON.parse(row.result ?? 'null') };
+    };
+    let out;
+    try {
+      out = await h.tools.send({ to: `${ADDRESS.get(B)}/kq-b`, body: 'interleaved initial' }, { chat: 'chat-kq' });
+    } finally {
+      hook?.restore();
+    }
+    assert.equal(out.status, 'published');
+    assert.equal(hook?.fired, 1, 'second-connection remove + re-confirm ran right after "no mark" read');
+    assert.ok(!out.text.includes('0.7.1'), `initial send must never print post-re-add 0.7.1 for a pre-removal notice:\n${out.text}`);
+    const lines = out.text.split('\n');
+    assert.ok(lines.includes(LIVE_070) || lines.includes(HIST_070), `expected consistent 0.7.0 line in:\n${out.text}`);
+    // A subsequent retry sees the committed post-removal state and reports historical 0.7.0.
+    const after = await h.tools.send({ retry: out.messageId }, { chat: 'chat-kq' });
+    assertReceiverVersionLine(after.text, HIST_070, { expectId: out.messageId });
+  }
+
+  // 2. Interleaved during retry lookup of an ordinary published notice.
+  {
+    const h = makeSendHarness(t, { prefix: 'ver-send-snap-retry-' });
+    keepCard(h.store, B, { now: NOW - HOUR, version: '0.7.0' });
+    const orig = await h.tools.send({ to: `${ADDRESS.get(B)}/kq-b`, body: 'interleaved retry' }, { chat: 'chat-kq' });
+    assert.equal(orig.status, 'published');
+    const other = otherConnection(h.s, h.file);
+    const hook = hookAfterNoRemovalMark(h.store, () => removeAndReconfirmOn(other, NOW + MINUTE, '0.7.1', 0x82));
+    let retried;
+    try {
+      retried = await h.tools.send({ retry: orig.messageId }, { chat: 'chat-kq' });
+    } finally {
+      hook.restore();
+    }
+    assert.equal(retried.status, 'published');
+    assert.equal(hook.fired, 1, 'second-connection remove + re-confirm ran right after "no mark" read');
+    assert.ok(!retried.text.includes('0.7.1'), `retry must never print post-re-add 0.7.1 for a pre-removal notice:\n${retried.text}`);
+    const lines = retried.text.split('\n');
+    assert.ok(lines.includes(LIVE_070) || lines.includes(HIST_070), `expected consistent 0.7.0 line in:\n${retried.text}`);
+    const after = await h.tools.send({ retry: orig.messageId }, { chat: 'chat-kq' });
+    assertReceiverVersionLine(after.text, HIST_070, { expectId: orig.messageId });
+  }
+
+  // 3. Control BEFORE lookup: removing and re-confirming with 0.7.1 on the second connection BEFORE retry yields historical 0.7.0 (at send).
+  {
+    const h = makeSendHarness(t, { prefix: 'ver-send-snap-before-' });
+    keepCard(h.store, B, { now: NOW - HOUR, version: '0.7.0' });
+    const orig = await h.tools.send({ to: `${ADDRESS.get(B)}/kq-b`, body: 'control before' }, { chat: 'chat-kq' });
+    assert.equal(orig.status, 'published');
+    const other = otherConnection(h.s, h.file);
+    removeAndReconfirmOn(other, NOW + MINUTE, '0.7.1', 0x83);
+    const retried = await h.tools.send({ retry: orig.messageId }, { chat: 'chat-kq' });
+    assert.equal(retried.status, 'published');
+    assertReceiverVersionLine(retried.text, HIST_070, { expectId: orig.messageId });
+    assert.ok(!retried.text.includes('0.7.1'));
+  }
+
+  // 4. Control AFTER lookup: retrying BEFORE removing and re-confirming with 0.7.1 on the second connection yields live 0.7.0.
+  {
+    const h = makeSendHarness(t, { prefix: 'ver-send-snap-after-' });
+    keepCard(h.store, B, { now: NOW - HOUR, version: '0.7.0' });
+    const orig = await h.tools.send({ to: `${ADDRESS.get(B)}/kq-b`, body: 'control after' }, { chat: 'chat-kq' });
+    assert.equal(orig.status, 'published');
+    const other = otherConnection(h.s, h.file);
+    const retried = await h.tools.send({ retry: orig.messageId }, { chat: 'chat-kq' });
+    assert.equal(retried.status, 'published');
+    assertReceiverVersionLine(retried.text, LIVE_070, { expectId: orig.messageId });
+    removeAndReconfirmOn(other, NOW + MINUTE, '0.7.1', 0x84);
+    const later = await h.tools.send({ retry: orig.messageId }, { chat: 'chat-kq' });
+    assertReceiverVersionLine(later.text, HIST_070, { expectId: orig.messageId });
+  }
 });

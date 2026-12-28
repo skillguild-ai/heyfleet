@@ -31,8 +31,9 @@ const blank = (text) => text.replace(/[^\n]/g, ' ');
 const SPAN = /(?<!`)(`+)(?!`)(?:(?!\n[ \t>]*\n)[\s\S])*?(?<!`)\1(?!`)/g; // a code span, also over a line end
 const CODE_BLOCK = /^[ \t>]*(`{3,}|~{3,})([^\n]*)\n[\s\S]*?^[ \t>]*\1[`~]*[ \t]*$/gm; // a code block
 // What a program reads or a person types, in the order in which it is taken out
-// of the prose. The name in it must be lower case; in a span or a plain-text
-// output block (` ```text `) only in a TYPED_SHAPE.
+// of the prose. The name in it must be lower case; in a span only in a
+// TYPED_SHAPE; in a ` ```text ` fence only the displayed version label inside
+// a `[heyfleet notice — ...]` header line may use capital H.
 const TYPED = [
   /(?<=^---\n(?:.*\n)*?)name: .*/, // the front matter of a skill
   CODE_BLOCK,
@@ -54,6 +55,11 @@ const TYPED_SHAPE = new RegExp([
   String.raw`heyfleet(?=[\s>]+(?:${COMMANDS.join('|')})(?![\p{L}\d]))`,
 ].join('|'), 'giu');
 
+// The displayed version label inside a `[heyfleet notice — ...]` header line
+// in a `text` fence: the only capital-H Heyfleet allowed inside a code block.
+const NOTICE_VERSION_LABEL =
+  /(?<=\[heyfleet notice — [^\n\]]*, )Heyfleet(?=(?: (?:(?:0|[1-9]\d{0,3})\.(?:0|[1-9]\d{0,3})\.(?:0|[1-9]\d{0,3})(?:-(?:test|alpha|beta|rc)\.[1-9]\d{0,3})? \(unverified\)|version not recorded)|: no valid version received)(?:,|\]))/g;
+
 // The names in the wrong form: { index, name, want }.
 function wrongNames(text) {
   let prose = text.replace(/<!--[\s\S]*?-->/g, blank);
@@ -63,8 +69,11 @@ function wrongNames(text) {
       const start = args.find((arg) => typeof arg === 'number');
       const shaped = new Set([...match.matchAll(TYPED_SHAPE)].map((m) => m.index));
       const textBlock = pattern === CODE_BLOCK && /^\s*text\s*$/i.test(args[1] ?? '');
+      const noticeVersion = textBlock ? new Set([...match.matchAll(NOTICE_VERSION_LABEL)].map((m) => m.index)) : new Set();
       for (const { 0: name, index } of match.matchAll(/heyfleet/gi)) {
-        const shown = (pattern === SPAN || textBlock) && name === 'Heyfleet' && !shaped.has(index);
+        const shown =
+          (pattern === SPAN && name === 'Heyfleet' && !shaped.has(index)) ||
+          (textBlock && name === 'Heyfleet' && noticeVersion.has(index));
         if (!shown && !['heyfleet', 'HEYFLEET'].includes(name)) wrong.push({ index: start + index, name, want: 'heyfleet' });
       }
       return blank(match);
@@ -243,6 +252,8 @@ test('product name: the search tells a name that people read from one that progr
     '`Heyfleet: 2 unread for shop`', '`Heyfleet: N unread for <name>`', '`mcp__Heyfleet__whoami`', 'mcp__Heyfleet__whoami', 'Heyfleet_heyfleet',
     '[a](plugins/Heyfleet/a.md)', 'https://github.com/skillguild-ai/Heyfleet', '~/.Heyfleet', 'Heyfleet@heyfleet', '@skillguild/Heyfleet',
     '"Heyfleet: N unread for <name>"', '"[Heyfleet notice"', '---\nname: Heyfleet\ndescription: x\n---\n',
+    '```text\nHeyfleet tool server: notices do not travel\n```',
+    '```text\nHeyfleet: daily check that keeps this chat listening\n```',
   ]) assert.deepEqual(names(text), ['Heyfleet'], `a capital where a program reads: ${text}`);
   for (const text of [
     '# Heyfleet for Codex', 'Send a Heyfleet notice, by Heyfleet.', "Heyfleet's files", '**Heyfleet:** first', 'Run `heyfleet doctor`.', '```sh\nheyfleet doctor\n```',
@@ -251,6 +262,7 @@ test('product name: the search tells a name that people read from one that progr
     'in ~/.heyfleet, @skillguild/heyfleet, heyfleet@heyfleet, local.heyfleet and heyfleet-orca', '`$HEYFLEET_ROOT`',
     'when you see "heyfleet: N unread for <name>"', 'headed \\"[heyfleet notice\\" or "[heyfleet report"', '`displayName: "Heyfleet"`',
     '---\nname: heyfleet\ndescription: Send Heyfleet notices\n---\n',
+    '```text\n[heyfleet notice — message 3f2a, from sam/macbook/codex/shop, Heyfleet 0.7.0 (unverified), sent 2026-12-28 08:00]\n[heyfleet notice — message 3f2b, from sam/macbook/codex/shop, Heyfleet: no valid version received, sent 2026-12-28 08:00]\n[heyfleet notice — message 3f2c, from sam/macbook/codex/shop, Heyfleet version not recorded, sent 2026-12-28 08:00]\n```',
   ]) assert.deepEqual(names(text), [], `nothing wrong: ${text}`);
   assert.deepEqual(report('a.md', 'One.\nThe file heyfleet.log'), ['a.md:2: heyfleet: write Heyfleet, or put it in a code span: … One. The file heyfleet.log …']);
   assert.equal(descriptionsOf('{\n"name": "heyfleet",\n"shortDescription": "a \\"b\\" heyfleet" }').trim(), 'a \\"b\\" heyfleet');
