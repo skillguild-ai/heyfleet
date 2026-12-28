@@ -41,7 +41,7 @@ import {
   spawnMailroomProcess,
 } from '../../../plugins/codex/scripts/mailroom.js';
 import { startCodexToolServer } from '../../../plugins/codex/scripts/server.js';
-import { wakeHold } from '../../../plugins/codex/scripts/waker.js';
+import { lines as wakeLines } from './wake-lines.js';
 import { hintFor } from '../../../plugins/codex/scripts/hint.js';
 import { attemptCount, listUnread } from '../../../core/notices.js';
 import { openStore } from '../../../core/store.js';
@@ -732,7 +732,11 @@ test('scenario "The app quits": a codex queue in flight is aborted; its claims, 
     assert.equal(attemptCount(store, { messageId: id, chat: 'chat-kq', channel: 'queue' }), 1, 'the attempt stays');
     const announced = store.db.prepare('SELECT message_id FROM announced WHERE chat_id = ?').all('chat-kq').map((r) => r.message_id);
     assert.deepEqual(announced, [id], 'its claim stays');
-    assert.ok(wakeHold(store, 'chat-kq'), 'the hold stays');
+    // Since 2026-12-28 the line's record stands for the hold: it stays, for
+    // the line's start and opening, and an aborted queue earns no retry.
+    const records = wakeLines(store, 'chat-kq');
+    assert.equal(records.length, 1, `its line's record stays: ${JSON.stringify(records)}`);
+    assert.deepEqual(records.filter((l) => l.ids > 0 && l.pending !== true), [], 'and gives no retry');
     assert.equal(listUnread(store, { chat: 'chat-kq' }).length, 1, 'the notice stays unread for inbox');
     assert.equal(hintFor({ input: hookInput({ session: 'chat-kq', transcriptPath: desktop }), env: {}, home: w.b.home }), '', 'no hint of its own');
     const about = lines.filter((line) => line.includes('chat-kq'));

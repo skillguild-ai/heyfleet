@@ -10,7 +10,7 @@
 // anything else (true, null, an error, no serverRuns) gives none. No line
 // after a failed or uncertain send, or when the waker stopped before the
 // timer fired. Nothing else changes: no further send, and announced,
-// attempts and the hold stay as they are without the check.
+// attempts and the wake's record stay as they are without the check.
 //
 // A real store under <repo>/.tmp with notices stored through receiveBatch
 // (codexStore: the file name is cosmetic), the real Lease, `send` and
@@ -37,10 +37,39 @@ const noServerLine = (name, chat) =>
   `heyfleet: wake for ${name} sent to chat ${chat}, but Copilot did not start Heyfleet in that chat; its notices stay unread for inbox`;
 const isNoServerLine = (line) => line.includes('did not start Heyfleet');
 
+// Lets the promise callbacks that are already due run, and nothing else
+// (setImmediate is not mocked where mock.timers is used here).
+const settled = () => new Promise((resolve) => setImmediate(resolve));
+
 const rows = (store) => {
   const { totalChanges, ...rest } = snapshot(store);
   return rest;
 };
+
+// The rows with the token of each wake record taken out. Since 2026-12-28 a
+// first wake writes its record with a token of 8 random bytes, so that a
+// round promotes only its own record: two runs never share it. Since the same
+// day the records stand in the chat's row copilot-wake-chat:<chat>, as
+// { chat, wakes }, and no copilot-wake-again row is written. Each token must
+// still be there, 16 hex digits; all else in the row is compared as before.
+const TOKEN = /^[0-9a-f]{16}$/;
+const untokened = (snap) => ({
+  ...snap,
+  state: snap.state.map((row) => {
+    assert.ok(!row.key.startsWith('copilot-wake-again:'), `no retry row is written: ${row.key}`);
+    if (!row.key.startsWith('copilot-wake-chat:')) return row;
+    const { wakes, ...rest } = JSON.parse(row.value);
+    assert.ok(Array.isArray(wakes), `the chat's row holds its wake records: ${row.value}`);
+    const value = {
+      ...rest,
+      wakes: wakes.map(({ token, ...record }) => {
+        assert.match(String(token), TOKEN, `the wake record has its token: ${row.value}`);
+        return record;
+      }),
+    };
+    return { ...row, value };
+  }),
+});
 
 // serverRuns(chat): records each call and answers `answer` (a value, or a
 // function of chat, which may throw).
@@ -188,19 +217,29 @@ test('stop() before the timer fires: no check and no line', T, async (t) => {
 
 // ============================================================ nothing else changes
 
-test('the check changes no row: announced, attempts, the hold and the rest are as without it', T, async (t) => {
+// Since a review on 2026-12-28 this case is driven by mocked timers
+// (node:test mock.timers): the first round runs at once and the check's timer
+// fires only on tick, and each look at the rows follows an explicit event (the
+// send's call, the attempt written, the line logged). No real time passes
+// between them; the test's timeout is only containment.
+test('the check changes no row: announced, attempts, the wake\'s record and the rest are as without it', T, async (t) => {
+  const worlds = { plain: await world(t), checked: await world(t) };
+  t.mock.timers.enable({ apis: ['setInterval', 'setTimeout'] });
   const run = async (opts) => {
-    const w = await world(t);
+    const w = opts.check ? worlds.checked : worlds.plain;
     const q = sendRecorder(true);
     const r = serverRunsRecorder(false);
     const waker = w.start({ send: q.send, ...(opts.check ? { serverRuns: r.serverRuns, checkAfterMs: CHECK } : {}) });
-    await waitFor(() => q.calls.length === 1, { what: 'the wake' });
-    await waitFor(() => w.attempts(w.made[0].id) === 1, { what: 'the attempt' });
-    await sleep(20);
+    assert.equal(q.calls.length, 1, 'set-up: the first round, run at once, sent the wake');
+    await settled();
+    assert.equal(w.attempts(w.made[0].id), 1, 'set-up: the attempt');
     const afterSend = rows(w.store);
-    if (opts.check) await waitFor(() => w.log.lines.length > 0, { timeoutMs: 5000, what: 'the line' });
-    else await sleep(4 * CHECK);
-    await sleep(2 * CHECK);
+    t.mock.timers.tick(CHECK - 1);
+    assert.deepEqual(w.log.lines, [], 'no check before checkAfterMs');
+    t.mock.timers.tick(1);
+    if (opts.check) assert.deepEqual(r.calls, ['chat-1'], 'the check ran at checkAfterMs');
+    t.mock.timers.tick(4 * CHECK);
+    await settled();
     const end = rows(w.store);
     await waker.stop();
     return { afterSend, end, sent: q.calls, lines: w.log.lines };
@@ -208,9 +247,9 @@ test('the check changes no row: announced, attempts, the hold and the rest are a
   const plain = await run({ check: false });
   const checked = await run({ check: true });
   assert.deepEqual(checked.end, checked.afterSend, 'the check wrote nothing');
-  assert.deepEqual(checked.end, plain.end, 'the same rows as a waker with no check');
+  assert.deepEqual(untokened(checked.end), untokened(plain.end), 'the same rows as a waker with no check, but for the random token of the wake record');
   assert.ok(checked.end.announced.length === 1 && checked.end.attempts.length === 1, `set-up: one claim and one attempt: ${JSON.stringify(checked.end)}`);
-  assert.ok(checked.end.state.some((row) => row.key === 'copilot-wake-chat:chat-1'), 'the hold stays');
+  assert.ok(checked.end.state.some((row) => row.key === 'copilot-wake-chat:chat-1'), 'the row of the wake\'s record stays');
   assert.deepEqual(checked.sent, plain.sent, 'the same one send');
   assert.deepEqual(plain.lines, []);
   assert.deepEqual(checked.lines, [noServerLine('kq', 'chat-1')]);

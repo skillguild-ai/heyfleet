@@ -19,12 +19,24 @@ import path from 'node:path';
 import { execFile } from 'node:child_process';
 import { getEventListeners } from 'node:events';
 import { promisify } from 'node:util';
-import { copilotSend, wakeDue, wakeHold, startWaker } from '../../core/copilot-waker.js';
+import * as waker from '../../core/copilot-waker.js';
 import { attemptCount } from '../../core/notices.js';
 import { scratch, sleep, waitFor } from './helpers/procs.js';
 import { T0, MINUTE } from './helpers/messages.js';
 import { codexStore, setIdentity, within } from '../plugins/codex/helpers.js';
 import { APP, runRecorder, exitError, spawnError, timeoutError, claimedIds, logRecorder } from '../plugins/copilot/waker-helpers.js';
+
+const { copilotSend, wakeDue, startWaker } = waker;
+
+// wakeRecords is new (2026-12-28), looked up when it is called, so that a
+// missing export fails the test that needs it, by name. Only the record's
+// notices, the time its send ended and whether it is pending are compared.
+const kept = (store, chat) => {
+  assert.equal(typeof waker.wakeRecords, 'function', 'copilot-waker.js exports wakeRecords');
+  return waker.wakeRecords(store, chat).map((r) => ({
+    ids: [...r.ids].sort(), ...(r.at === undefined ? {} : { at: r.at }), ...(r.pending ? { pending: true } : {}),
+  }));
+};
 
 const realExecFile = promisify(execFile);
 const T = { timeout: 30_000 };
@@ -501,7 +513,9 @@ test('wakeDue for a chat in a turn: the fixed line is sent and that line alone i
   assert.deepEqual(logged.lines, []);
 });
 
-test('wakeDue: a wake whose line could not be moved counts as sent: ok, one attempt, claim and hold kept, no log line, never sent again', async (t) => {
+// Since 2026-12-28 Copilot keeps no hold: what a wake that counts as sent
+// keeps is its record (wakeRecords), with its notice and the time it was sent.
+test('wakeDue: a wake whose line could not be moved counts as sent: ok, one attempt, claim and record kept, no log line, never sent again', async (t) => {
   const good = async () => listing(item('2', OURS));
   const cases = [
     ['the read fails', { queue: failures[0][1] }, [READ('chat-1')]],
@@ -525,9 +539,9 @@ test('wakeDue: a wake whose line could not be moved counts as sent: ok, one atte
       assert.deepEqual(a.args(), [SEND(OURS, 'chat-1'), ...after]);
       assert.equal(w.attempts(made, 'chat-1'), 1);
       assert.deepEqual(claimedIds(w.store, 'chat-1'), [made.id]);
-      assert.deepEqual(wakeHold(w.store, 'chat-1'), { chat: 'chat-1', at: NOW });
-      assert.deepEqual(await round(NOW + 1000), [], 'held');
-      assert.deepEqual(await round(NOW + MINUTE + 1), [], 'nor after the hold');
+      assert.deepEqual(kept(w.store, 'chat-1'), [{ ids: [made.id], at: NOW }], 'its record');
+      assert.deepEqual(await round(NOW + 1000), [], 'not sent again');
+      assert.deepEqual(await round(NOW + MINUTE + 1), [], 'nor a minute later');
       assert.equal(a.runs.length, 1 + after.length, 'no second send, read or move');
       assert.equal(w.attempts(made, 'chat-1'), 1);
       assert.deepEqual(logged.lines, []);
@@ -575,7 +589,7 @@ test('startWaker.stop() while the queue is read: the child is killed and has end
   assert.deepEqual(a.args(), [SEND(OURS, 'chat-1'), READ('chat-1')], 'nothing moved, nothing sent again');
   assert.equal(w.attempts(made, 'chat-1'), 1);
   assert.deepEqual(claimedIds(w.store, 'chat-1'), [made.id]);
-  assert.equal(wakeHold(w.store, 'chat-1')?.chat, 'chat-1');
+  assert.deepEqual(kept(w.store, 'chat-1'), [{ ids: [made.id], at: NOW }], 'its record, as a wake that was sent (2026-12-28)');
   assert.deepEqual(logged.lines, []);
   assert.deepEqual(errors, []);
 });

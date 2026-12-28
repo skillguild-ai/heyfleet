@@ -1,8 +1,9 @@
 // Tests for the Codex plugin's wake: every notice, one for information too
 // (sent with fyi, stored with wake: false), wakes the receiving Codex app chat
 // by queueing one message to it (`codex queue`).
-// plugins/codex/scripts/waker.js: wakeMessage, wakeDue, wakeHold, clearWake,
-// startWaker, codexQueue, isBundledCodex.
+// plugins/codex/scripts/waker.js: wakeMessage, wakeDue, wakeRecords, clearWake,
+// startWaker, codexQueue, isBundledCodex. Since 2026-12-28 each line keeps its
+// own record (wakeRecords, read through ./wake-lines.js); wakeHold is gone.
 // Requirement: per receiving chat (a chat that holds an identity and
 //   to which the routing gives a current notice not yet tried on
 //   channel queue for that chat); one hold per chat (a hold for one chat
@@ -38,12 +39,13 @@ import { readAll } from '../../core/helpers/read-all.js';
 import { removeFriend } from '../../../core/friends.js';
 import { C, T0, MINUTE, HOUR } from '../../core/helpers/messages.js';
 import { codexStore, transcript, hookInput, hintObject, setIdentity, queueRecorder, unreadLine, scriptsDir } from './helpers.js';
+import { lines, retrying } from './wake-lines.js';
 import { pathToFileURL } from 'node:url';
 
 const NOW = T0 + 5 * MINUTE; // after the seeded notices arrived, before they expire
 const BIG_HOLD = 600_000;
 
-// waker.js, loaded per test for the exports wakeHold and clearWake.
+// waker.js, loaded per test for the export clearWake.
 const waker = () => import(pathToFileURL(path.join(scriptsDir, 'waker.js')).href);
 
 function world(t) {
@@ -153,41 +155,67 @@ test('a wake for kq/review still outstanding does not hold back a wake for kq/ho
   assertWakeText(q.calls[1][1], 1, 'kq');
 });
 
-test('one queued wake per chat is outstanding until holdMs has passed: the next one for that chat comes at holdMs', async (t) => {
+// Since 2026-12-28 a first line that nobody read is retried once, 5 min after
+// it was queued here (no opener). Until the maintainer's rule of 2026-12-28
+// ("no reminder waits") a hold of holdMs followed that retry. Since the same
+// day at most one line of ours waits in a chat's queue: a notice that comes
+// while the retry's line waits (queued, not seen starting, less than 5 min
+// old) is announced by that line, with no line of its own, and owes its retry
+// from it; holdMs changes nothing.
+test('after the retry of a queued wake, the next notice for that chat is announced by the retry\'s line while it waits, and gets its retry 5 min after that line, also with holdMs given', async (t) => {
   const w = world(t);
   const holdMs = 60_000;
+  const retry = NOW + 5 * MINUTE;
   await w.take('chat-1', 'kq');
   await w.ctx.seed([{ n: 1, toBot: 'kq', wake: true }]);
   const q = queueRecorder(true);
   assert.deepEqual(await w.wake(q.queue, { now: NOW, holdMs }), [{ bot: 'kq', chat: 'chat-1', ok: true }]);
-
   await w.ctx.seed([{ n: 2, toBot: 'kq', wake: true }], { now: NOW + 1000 });
-  assert.deepEqual(await w.wake(q.queue, { now: NOW + 2000, holdMs }), [], 'held');
-  assert.deepEqual(await w.wake(q.queue, { now: NOW + holdMs - 1, holdMs }), [], 'held until holdMs has passed');
-  assert.equal(q.calls.length, 1);
-
-  assert.deepEqual(await w.wake(q.queue, { now: NOW + holdMs, holdMs }), [{ bot: 'kq', chat: 'chat-1', ok: true }], 'the hold is over');
-  assert.equal(q.calls.length, 2);
+  assert.deepEqual(await w.wake(q.queue, { now: NOW + 2000, holdMs }), [], 'set-up: notice 2 came while the first line waited, so no line of its own');
+  assert.equal(w.hint('chat-1', NOW + 2000), '', 'set-up: notice 2 was announced by the waiting line: no hint of its own');
+  assert.deepEqual(await w.wake(q.queue, { now: retry, holdMs }), [{ bot: 'kq', chat: 'chat-1', ok: true }], 'set-up: the retry, for notices 1 and 2');
   assertWakeText(q.calls[1][1], 2, 'kq');
+
+  await w.ctx.seed([{ n: 3, toBot: 'kq', wake: true }], { now: retry + 1000 });
+  assert.deepEqual(await w.wake(q.queue, { now: retry + 2000, holdMs }), [], 'no line while the retry\'s line waits');
+  assert.equal(w.hint('chat-1', retry + 2000), '', 'notice 3 was announced by the retry\'s line: no hint of its own');
+  assert.deepEqual(await w.wake(q.queue, { now: retry + holdMs, holdMs }), [], 'nothing at holdMs');
+  assert.deepEqual(await w.wake(q.queue, { now: retry + 5 * MINUTE - 1, holdMs }), [], 'nothing before 5 min after the retry\'s line');
+  assert.deepEqual(await w.wake(q.queue, { now: retry + 5 * MINUTE, holdMs }), [{ bot: 'kq', chat: 'chat-1', ok: true }], 'notice 3\'s retry, 5 min after the line that announced it');
+  assert.equal(q.calls.length, 3);
+  assertWakeText(q.calls[2][1], 3, 'kq');
+  assert.deepEqual(await w.wake(q.queue, { now: retry + 10 * MINUTE + 1000, holdMs }), [], 'no third line for any of them');
+  assert.equal(q.calls.length, 3);
 });
 
-test('wakeHold gives the hold of one chat; clearWake ends it, so a fresh notice for that chat wakes at once', async (t) => {
-  const { wakeHold, clearWake } = await waker();
+// Since the maintainer's rule of 2026-12-28 ("no reminder waits") the hold
+// keeps no notice back: notice 2 gets its own line at once. Until then notice
+// 2 was held. Since the same day each line keeps its own record instead of
+// one hold per chat, and clearWake takes the chat alone. Since the same day,
+// too, at most one line of ours waits in a chat's queue: notice 2, which comes
+// while the first line waits, is announced by it, with no line of its own.
+test('wakeRecords gives one record per line of one chat; a notice that comes while the line waits gets no line of its own; clearWake ends the records; a fresh notice for that chat then wakes at once', async (t) => {
+  const { clearWake } = await waker();
   const w = world(t);
   await w.take('chat-1', 'kq');
   await w.take('chat-2', 'ops');
-  assert.equal(wakeHold(w.ctx.store, 'chat-1'), null, 'no hold before a wake');
+  assert.deepEqual(lines(w.ctx.store, 'chat-1'), [], 'no record before a wake');
   await w.ctx.seed([{ n: 1, toBot: 'kq', wake: true }]);
   const q = queueRecorder(true);
   assert.deepEqual(await w.wake(q.queue, { holdMs: BIG_HOLD }), [{ bot: 'kq', chat: 'chat-1', ok: true }]);
-  assert.deepEqual(wakeHold(w.ctx.store, 'chat-1'), { chat: 'chat-1', at: NOW });
-  assert.equal(wakeHold(w.ctx.store, 'chat-2'), null, 'the other chat has none');
+  assert.deepEqual(lines(w.ctx.store, 'chat-1'), [{ at: NOW, ids: 1 }]);
+  assert.deepEqual(lines(w.ctx.store, 'chat-2'), [], 'the other chat has none');
 
   await w.ctx.seed([{ n: 2, toBot: 'kq', wake: true }], { now: NOW + 500 });
-  assert.deepEqual(await w.wake(q.queue, { now: NOW + 1000, holdMs: BIG_HOLD }), [], 'held');
+  assert.deepEqual(await w.wake(q.queue, { now: NOW + 1000, holdMs: BIG_HOLD }), [], 'notice 2: no line while the first one waits');
+  assert.equal(q.calls.length, 1);
+  assert.equal(lines(w.ctx.store, 'chat-1').length, 1, 'still one record, of the one line');
+  assert.equal(lines(w.ctx.store, 'chat-1')[0].at, NOW);
   clearWake(w.ctx.store, 'chat-1');
-  assert.equal(wakeHold(w.ctx.store, 'chat-1'), null);
-  assert.deepEqual(await w.wake(q.queue, { now: NOW + 2000, holdMs: BIG_HOLD }), [{ bot: 'kq', chat: 'chat-1', ok: true }], 'cleared: it wakes at once');
+  assert.deepEqual(lines(w.ctx.store, 'chat-1'), []);
+  await w.ctx.seed([{ n: 3, toBot: 'kq', wake: true }], { now: NOW + 1500 });
+  assert.deepEqual(await w.wake(q.queue, { now: NOW + 2000, holdMs: BIG_HOLD }), [{ bot: 'kq', chat: 'chat-1', ok: true }], 'cleared: notice 3 wakes at once');
+  assert.equal(q.calls.length, 2);
 });
 
 test('the hold is per chat: a wake for kq does not hold back ops', async (t) => {
@@ -277,8 +305,10 @@ test('a chat with no identity is never woken; nor is a chat whose pair moved awa
 
 // Spec "A notice for information wakes too" and "A notice from before the
 // update": what an older version stored as quiet has the same column.
-test('a notice for information wakes its chat like any other, once, and leaves the same claim, attempt and hold', async (t) => {
-  const { wakeHold } = await waker();
+// Since 2026-12-28 a first line that nobody read is retried once, 5 min after
+// it was queued, and never a third time.
+// Since 2026-12-28 the line's record stands for the hold.
+test('a notice for information wakes its chat like any other, with one retry, and leaves the same claim, attempt and record', async (t) => {
   const w = world(t);
   await w.take('chat-1', 'kq');
   const [made] = await w.ctx.seed([{ n: 1, toBot: 'kq', wake: false, body: 'for information only' }]);
@@ -287,10 +317,14 @@ test('a notice for information wakes its chat like any other, once, and leaves t
   assert.deepEqual(q.calls.map(([chat]) => chat), ['chat-1']);
   assertWakeText(q.calls[0][1], 1, 'kq', ['for information only']);
   assert.equal(attemptCount(w.ctx.store, { messageId: made.id, chat: 'chat-1', channel: 'queue' }), 1);
-  assert.deepEqual(wakeHold(w.ctx.store, 'chat-1'), { chat: 'chat-1', at: NOW });
+  assert.deepEqual(lines(w.ctx.store, 'chat-1'), [{ at: NOW, ids: 1 }]);
   assert.equal(w.hint('chat-1', NOW + 1000), '', 'told by the wake: no hint');
-  for (const later of [2000, BIG_HOLD, HOUR / 2]) assert.deepEqual(await w.wake(q.queue, { now: NOW + later }), [], `not again ${later} ms later`);
+  for (const later of [2000, 5 * MINUTE - 1]) assert.deepEqual(await w.wake(q.queue, { now: NOW + later }), [], `not again ${later} ms later`);
   assert.equal(q.calls.length, 1);
+  assert.deepEqual(await w.wake(q.queue, { now: NOW + 5 * MINUTE }), [{ bot: 'kq', chat: 'chat-1', ok: true }], 'the retry after 5 min');
+  assertWakeText(q.calls[1][1], 1, 'kq', ['for information only']);
+  for (const later of [BIG_HOLD, HOUR / 2]) assert.deepEqual(await w.wake(q.queue, { now: NOW + later }), [], `no third line ${later} ms later`);
+  assert.equal(q.calls.length, 2);
   assert.deepEqual(readAll(w.ctx.store, { chat: 'chat-1', now: NOW + HOUR / 2 }).map((n) => n.messageId), [made.id], 'unread until the chat reads it');
 });
 
@@ -307,7 +341,12 @@ test('notices for information and another one that wait for a chat come with one
   assert.equal(q.calls.length, 1);
   assertWakeText(q.calls[0][1], 3, 'kq');
   assert.deepEqual(made.map((m) => attemptCount(w.ctx.store, { messageId: m.id, chat: 'chat-1', channel: 'queue' })), [1, 1, 1], 'one attempt for each');
-  for (const later of [1000, BIG_HOLD, HOUR / 2]) assert.deepEqual(await w.wake(q.queue, { now: NOW + later }), [], 'none of them wakes again');
+  assert.deepEqual(await w.wake(q.queue, { now: NOW + 1000 }), [], 'none of them wakes again before the retry');
+  // The retry 5 min later counts them all again (2026-12-28); then no third line.
+  assert.deepEqual(await w.wake(q.queue, { now: NOW + 5 * MINUTE }), [{ bot: 'kq', chat: 'chat-1', ok: true }], 'the retry');
+  assertWakeText(q.calls[1][1], 3, 'kq');
+  for (const later of [BIG_HOLD, HOUR / 2]) assert.deepEqual(await w.wake(q.queue, { now: NOW + later }), [], 'none of them wakes a third time');
+  assert.equal(q.calls.length, 2);
 });
 
 test('a wake for a notice for information that definitely failed gives its hint back, and is not tried again', async (t) => {
@@ -369,7 +408,12 @@ test('after a successful wake the hint does not repeat those notices in that cha
 
 // ------------------------------------------------------------ outcomes, per chat
 
-// Spec scenario "Queue fails".
+// Spec scenario "Queue fails". Since the maintainer's rule of 2026-12-28 ("no
+// reminder waits") chat-rev's hold keeps notice 4 back no more; until then it
+// was held. Since the same day the lines' records stand for the holds, and at
+// most one line of ours waits in a chat's queue: chat-rev's line still waits
+// when notice 4 comes, so notice 4 is announced by it, and only chat-home,
+// whose line failed and left no record, gets a new line.
 test('a definite failure for one chat logs one line and releases that chat\'s claims and hold only', async (t) => {
   const w = world(t);
   await w.take('chat-home', 'kq');
@@ -398,17 +442,27 @@ test('a definite failure for one chat logs one line and releases that chat\'s cl
   const working = queueRecorder(true);
   assert.deepEqual(await w.wake(working.queue, { now: NOW + 600, holdMs: BIG_HOLD }), []);
 
-  // chat-home's hold was cleared, chat-rev's kept.
+  // chat-home's line left no record, chat-rev's kept its own, with its retry.
+  assert.deepEqual(lines(w.ctx.store, 'chat-home'), [], 'chat-home: no record');
+  assert.deepEqual(retrying(w.ctx.store, 'chat-rev'), [{ at: NOW, ids: 1 }], 'chat-rev\'s record kept');
   await w.ctx.seed([
     { n: 3, toBot: 'kq', wake: true },
     { n: 4, toBot: 'kq', toChat: 'review', wake: true },
   ], { now: NOW + 700 });
-  assert.deepEqual(await w.wake(working.queue, { now: NOW + 1000, holdMs: BIG_HOLD }), [{ bot: 'kq', chat: 'chat-home', ok: true }]);
+  assert.deepEqual(await w.wake(working.queue, { now: NOW + 1000, holdMs: BIG_HOLD }), [
+    { bot: 'kq', chat: 'chat-home', ok: true },
+  ], 'chat-home: a new line; chat-rev: its line still waits and announces notice 4');
   assert.deepEqual(working.calls.map(([chat]) => chat), ['chat-home']);
+  assert.equal(w.hint('chat-rev', NOW + 1000), '', 'notice 4 has no hint of its own in chat-rev');
 });
 
-// Spec scenario "Queue times out".
-test("an 'unknown' outcome keeps the chat's claims and hold, logs one line; the notice stays unread for that chat's inbox", async (t) => {
+// Spec scenario "Queue times out". Until the maintainer's rule of 2026-12-28
+// ("no reminder waits") the hold was kept after an uncertain wake. Since the
+// same day at most one line of ours waits in a chat's queue, and a line whose
+// queue outcome was uncertain waits too, as one that may be there: notice 2,
+// which comes meanwhile, is announced by it and owes its retry from it, so its
+// line comes 5 min after the uncertain one, when that one no longer waits.
+test("an 'unknown' outcome keeps the chat's claims and logs one line; its line counts as waiting, so a later notice is announced by it and gets a line 5 min after it; the notices stay unread for that chat's inbox", async (t) => {
   const w = world(t);
   await w.take('chat-1', 'kq');
   await w.ctx.seed([{ n: 1, toBot: 'kq', wake: true, body: 'the body of notice 1' }]);
@@ -421,7 +475,13 @@ test("an 'unknown' outcome keeps the chat's claims and hold, logs one line; the 
 
   await w.ctx.seed([{ n: 2, toBot: 'kq', wake: true }], { now: NOW + 1500 });
   const q = queueRecorder(true);
-  assert.deepEqual(await w.wake(q.queue, { now: NOW + 2000, holdMs: BIG_HOLD }), [], 'the hold is kept');
+  assert.deepEqual(await w.wake(q.queue, { now: NOW + 2000, holdMs: BIG_HOLD }), [], 'no line while the uncertain line waits');
+  assert.equal(w.hint('chat-1', NOW + 2000), '', 'notice 2 was announced by the waiting line: no hint of its own');
+  assert.deepEqual(await w.wake(q.queue, { now: NOW + 5 * MINUTE - 1, holdMs: BIG_HOLD }), [], 'nothing before 5 min after the uncertain line');
+  assert.deepEqual(await w.wake(q.queue, { now: NOW + 5 * MINUTE, holdMs: BIG_HOLD }), [{ bot: 'kq', chat: 'chat-1', ok: true }], 'notice 2\'s retry, 5 min after the line that announced it');
+  assert.equal(q.calls.length, 1, 'one line, for notice 2 alone as cause');
+  assertWakeText(q.calls[0][1], 2, 'kq');
+  assert.deepEqual(await w.wake(q.queue, { now: NOW + 11 * MINUTE, holdMs: BIG_HOLD }), [], 'and no more');
   assert.deepEqual(readAll(w.ctx.store, { chat: 'chat-1', now: NOW + 3000 }).map((x) => x.body), ['the body of notice 1', 'notice 2 body']);
 });
 

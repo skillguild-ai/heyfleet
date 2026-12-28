@@ -67,15 +67,27 @@ function writer({ failAt = [] } = {}) {
 
 // ============================================================ constants and lines
 
-test('the constants: the state key prefix, 7 days, and the five kinds', () => {
+// Since 2026-12-28 a failed queue has three kinds, so that its line says what
+// is true of its notices: all released for the hint (not-queued), none
+// (not-queued-held: a failed retry whose notices keep their claim), or some
+// (not-queued-some). The order of the kinds is not part of the interface.
+const KINDS = ['not-queued', 'not-queued-held', 'not-queued-some', 'unknown', 'lost-before', 'lost-in-flight', 'not-opened'];
+const lineOf = (kind, at) => (UNTOLD_KINDS.includes(kind) ? untoldLine(kind, at) : `(no kind ${kind})`);
+
+test('the constants: the state key prefix, 7 days, and the seven kinds', () => {
   assert.equal(UNTOLD_PREFIX, 'codex-untold:');
   assert.equal(UNTOLD_MAX_AGE_MS, 7 * 24 * 60 * 60 * 1000);
-  assert.deepEqual(UNTOLD_KINDS, ['not-queued', 'unknown', 'lost-before', 'lost-in-flight', 'not-opened']);
+  assert.deepEqual([...UNTOLD_KINDS].sort(), [...KINDS].sort());
 });
 
-test('untoldLine gives the five lines of the waker word for word, with no newline at the end', () => {
+test('untoldLine gives the seven lines of the waker word for word, with no newline at the end', () => {
   const at = { bot: 'kq', chat: 'chat-1' };
   assert.equal(untoldLine('not-queued', at), 'heyfleet: wake for kq not queued to chat chat-1; the hint shows at its next prompt');
+  assert.equal(lineOf('not-queued-held', at), 'heyfleet: wake for kq not queued to chat chat-1; its notices stay unread for inbox');
+  assert.equal(
+    lineOf('not-queued-some', at),
+    'heyfleet: wake for kq not queued to chat chat-1; the hint shows its new notices at its next prompt, the others stay unread for inbox',
+  );
   assert.equal(untoldLine('unknown', at), 'heyfleet: wake for kq in chat chat-1 may not have been queued; its notices stay unread for inbox');
   assert.equal(untoldLine('lost-before', at), 'heyfleet: lease lost before the wake for kq was queued to chat chat-1; nothing queued, nothing changed, this round stops; its notices stay unread for inbox');
   assert.equal(untoldLine('lost-in-flight', at), 'heyfleet: lease lost while the wake for kq was being queued to chat chat-1; it may have been queued; nothing changed, this round stops');
@@ -112,15 +124,21 @@ test('recordUntold writes nothing for an unknown kind, a chat that is not a non-
   }
 });
 
-test('recordUntold: a second record for the same message and chat replaces the first; another chat has its own row', TIMEOUT, async (t) => {
+// Since 2026-12-28 a retry can owe a line for a notice and chat that already
+// owe one (an uncertain retry after a failed opening, say), so a second
+// outcome no longer replaces the first: both are kept until a tool server
+// writes them. How they are stored is left to the code: they are read back
+// through readUntold.
+test('recordUntold: a second record for the same message and chat is kept beside the first; another chat has its own', TIMEOUT, async (t) => {
   const w = world(t);
   recordUntold(w.store, { kind: 'unknown', chat: 'chat-a', messages: [M1], now: NOW });
   recordUntold(w.store, { kind: 'not-opened', chat: 'chat-a', messages: [M1], now: NOW + 5 });
   recordUntold(w.store, { kind: 'lost-before', chat: 'chat-b', messages: [M1], now: NOW + 6 });
-  assert.deepEqual(untoldRows(w.store), [
-    { key: keyOf(M1, 'chat-a'), value: JSON.stringify({ kind: 'not-opened', at: NOW + 5 }) },
-    { key: keyOf(M1, 'chat-b'), value: JSON.stringify({ kind: 'lost-before', at: NOW + 6 }) },
-  ].sort((x, y) => x.key.localeCompare(y.key)));
+  assert.deepEqual(readUntold(w.store), [
+    { message: M1, chat: 'chat-a', kind: 'unknown', at: NOW },
+    { message: M1, chat: 'chat-a', kind: 'not-opened', at: NOW + 5 },
+    { message: M1, chat: 'chat-b', kind: 'lost-before', at: NOW + 6 },
+  ]);
 });
 
 test('recordUntold deletes the untold rows 7 days or more away from now (either way) and leaves younger ones and other state', TIMEOUT, async (t) => {

@@ -205,7 +205,6 @@ export async function startCodexMailroom({
   queue,
   opener = null,
   wakeEveryMs = 1000,
-  holdMs,
   log = (line) => process.stderr.write(`${line}\n`),
   mailroom: mailroomOptions = {},
   // Runs fn every ms and gives a function that cancels it; a test seam.
@@ -320,7 +319,6 @@ export async function startCodexMailroom({
     queue: queue ?? codexQueue(parentExecutable),
     opener,
     everyMs: wakeEveryMs,
-    holdMs,
     log: wakeLog,
     onError: mailroomOptions.onError ?? problemLines({ ...lines, what: 'waking chats failed' }),
     fallback,

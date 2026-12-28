@@ -30,7 +30,7 @@ const holding = (pattern) => sources().filter((rel) => pattern.test(read(rel)));
 
 test('the waker of Copilot is one file, core/copilot-waker.js: plugins/copilot/scripts/waker.js is gone, and no other source keeps Copilot\'s wake holds or sends to its chats', () => {
   assert.equal(fs.existsSync(path.join(ROOT, 'plugins', 'copilot', 'scripts', 'waker.js')), false);
-  assert.deepEqual(holding(/copilot-wake-chat:/), ['core/copilot-waker.js'], 'the key of the hold');
+  assert.deepEqual(holding(/copilot-wake-chat:/), ['core/copilot-waker.js'], 'the key of the wake records (the hold until 2026-12-28)');
   assert.deepEqual(holding(/['"]session['"]\s*,\s*['"]send['"]/), ['core/copilot-waker.js'], 'the app\'s session send');
   assert.deepEqual(holding(/function copilotSend\b/), ['core/copilot-waker.js']);
 });

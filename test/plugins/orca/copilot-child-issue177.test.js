@@ -18,6 +18,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { pathToFileURL } from 'node:url';
 import { attemptCount } from '../../../core/notices.js';
+import * as waker from '../../../core/copilot-waker.js';
 import { idText } from '../../../core/friends.js';
 import { Lease } from '../../../core/lease.js';
 import { openStore } from '../../../core/store.js';
@@ -33,6 +34,8 @@ const load = () => import(pathToFileURL(path.join(pluginDir, 'bin', 'copilot.js'
 const T = { timeout: 60_000 };
 const LONG = 20_000;
 
+// The raw row of the chat's wake state, or null (since 2026-12-28 it holds the
+// chat's wake records, not a hold).
 const holdOf = (store, chat) => store.getState(`copilot-wake-chat:${chat}`);
 const attempts = (store, id, chat = CHAT_1) => attemptCount(store, { messageId: id, chat, channel: 'send' });
 
@@ -117,7 +120,7 @@ test('the child asks Google for the inbox of Copilot\'s own identity, through ma
 
 // ============================================================ the app closed
 
-test('the app closed: notices are stored, nothing is sent, no attempt, no claim, no hold; opened again: one wake that counts them all', T, async (t) => {
+test('the app closed: notices are stored, nothing is sent, no attempt, no claim, no wake record; opened again: one wake that counts them all', T, async (t) => {
   const w = await copilotSetUp(t, 'issue177-child-', { chats: { [CHAT_1]: 'kq' } });
   let open = false;
   let asked = 0;
@@ -225,7 +228,12 @@ test('stop() releases the lease, resolves and resolves closed; a second stop() i
   assert.deepEqual(child.sent, []);
 });
 
-test('stop() ends a send under way: it does not wait for the send\'s own end; the claim, the attempt and the hold stay', T, async (t) => {
+// Since 2026-12-28 Copilot keeps no hold: what keeps the notice from a second
+// wake is its attempt, and the send under way, whose outcome is uncertain,
+// leaves nothing that could give a retry: a record of it has no notices, or is
+// still pending, which the next mailroom's sweep drops with no retry (the
+// change's decisions 4 and 15). Until then the hold stayed.
+test('stop() ends a send under way: it does not wait for the send\'s own end; the claim and the attempt stay, and nothing that could retry', T, async (t) => {
   const w = await copilotSetUp(t, 'issue177-child-', { chats: { [CHAT_1]: 'kq' } });
   let begun = 0;
   let aborted = 0;
@@ -244,7 +252,9 @@ test('stop() ends a send under way: it does not wait for the send\'s own end; th
   assert.equal(leaseHolder(w.store), null);
   assert.equal(attempts(w.store, id), 1);
   assert.deepEqual(claimedIds(w.store, CHAT_1), [id]);
-  assert.notEqual(holdOf(w.store, CHAT_1), null);
+  assert.equal(typeof waker.wakeRecords, 'function', 'copilot-waker.js exports wakeRecords');
+  const left = waker.wakeRecords(w.store, CHAT_1);
+  assert.ok(left.every((r) => r.ids.length === 0 || r.pending === true), `nothing that could retry: ${JSON.stringify(left)}`);
 });
 
 test('stop() while it asks whether the app runs: nothing sent, no attempt', T, async (t) => {

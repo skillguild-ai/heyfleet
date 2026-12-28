@@ -33,16 +33,30 @@ import { startCodexToolServer } from '../../plugins/codex/scripts/server.js';
 import {
   codexQueue,
   startWaker as startCodexWaker,
-  wakeHold as codexWakeHold,
 } from '../../plugins/codex/scripts/waker.js';
+import * as codexWakerNs from '../../plugins/codex/scripts/waker.js';
 import { startCopilotToolServer } from '../../plugins/copilot/scripts/server.js';
 import {
   APP_EXECUTABLE,
   copilotSend,
   startWaker as startCopilotWaker,
-  wakeHold as copilotWakeHold,
 } from '../../core/copilot-waker.js';
+import * as copilotWakerNs from '../../core/copilot-waker.js';
 import { scratch, waitFor, sleep } from '../core/helpers/procs.js';
+
+// Since 2026-12-28 each wake keeps its own record (wakeRecords) instead of
+// one hold per chat; both wakers' wakeRecords are looked up when called, so
+// that a waker without it fails the test that needs it, by name. A stop while
+// the line or send is in flight leaves no record that can retry; in Codex the
+// line's record stays, for its start and its opening.
+const recordsOf = (ns, store, chat) => {
+  assert.equal(typeof ns.wakeRecords, 'function', 'the waker exports wakeRecords');
+  return ns.wakeRecords(store, chat);
+};
+const codexRecords = (store, chat) => recordsOf(codexWakerNs, store, chat);
+const copilotRecords = (store, chat) => recordsOf(copilotWakerNs, store, chat);
+// A record that can still give a retry: promoted, and keeping a notice.
+const canRetry = (records) => records.filter((r) => r.pending !== true && (r.ids ?? []).length > 0);
 import { mcpStreams, mcpClient } from '../core/helpers/mcp-client.js';
 import { fakeGoogle } from '../core/helpers/google.js';
 import { certs, MINUTE } from '../core/helpers/messages.js';
@@ -312,8 +326,9 @@ test('Codex startCodexToolServer (default queue): stdin EOF stops and reaps in-f
       1,
       'attempt count must stay 1',
     );
-    const hold = codexWakeHold(ctx.store, 'chat-kq');
-    assert.ok(hold && hold.chat === 'chat-kq', `wake hold for chat-kq must stay: ${JSON.stringify(hold)}`);
+    const kept = codexRecords(ctx.store, 'chat-kq');
+    assert.equal(kept.length, 1, `the line's record for chat-kq must stay: ${JSON.stringify(kept)}`);
+    assert.deepEqual(canRetry(kept), [], 'and it gives no retry');
     assert.equal(noticeState(ctx.store, nWake.id), 'unread', 'the notice must stay unread');
     assert.equal(noticeState(ctx.store, nPassive.id), 'unread', 'the notice for information must stay unread');
     assert.equal(
@@ -331,7 +346,7 @@ test('Codex startCodexToolServer (default queue): stdin EOF stops and reaps in-f
       0,
       'second chat has 0 attempts',
     );
-    assert.equal(codexWakeHold(ctx.store, 'chat-ops'), null, 'second chat has no wake hold');
+    assert.deepEqual(codexRecords(ctx.store, 'chat-ops'), [], 'second chat has no record');
     assert.equal(noticeState(ctx.store, nOps.id), 'unread', 'second chat notice stays unread');
 
     assertOneInFlightLogLine(logs.lines, {
@@ -440,8 +455,7 @@ test('Copilot startCopilotToolServer (copilotSend surrogate): stdin EOF stops an
       1,
       'attempt count must stay 1',
     );
-    const hold = copilotWakeHold(ctx.store, CHAT_1);
-    assert.ok(hold && hold.chat === CHAT_1, `wake hold for CHAT_1 must stay: ${JSON.stringify(hold)}`);
+    assert.deepEqual(canRetry(copilotRecords(ctx.store, CHAT_1)), [], 'no record for CHAT_1 that can retry');
     assert.equal(noticeState(ctx.store, nWake.id), 'unread', 'the notice must stay unread');
     assert.equal(noticeState(ctx.store, nPassive.id), 'unread', 'the notice for information must stay unread');
     assert.equal(
@@ -460,7 +474,7 @@ test('Copilot startCopilotToolServer (copilotSend surrogate): stdin EOF stops an
       0,
       'second chat has 0 attempts',
     );
-    assert.equal(copilotWakeHold(ctx.store, CHAT_2), null, 'second chat has no wake hold');
+    assert.deepEqual(copilotRecords(ctx.store, CHAT_2), [], 'second chat has no record');
     assert.equal(noticeState(ctx.store, nOps.id), 'unread', 'second chat notice stays unread');
 
     assertOneInFlightLogLine(logs.lines, {
@@ -546,8 +560,9 @@ test('Codex startWaker.stop() with codexQueue: kills and reaps in-flight SIGTERM
       1,
       'attempt count stays 1',
     );
-    const hold = codexWakeHold(ctx.store, 'chat-kq');
-    assert.ok(hold && hold.chat === 'chat-kq', `wake hold stays: ${JSON.stringify(hold)}`);
+    const kept = codexRecords(ctx.store, 'chat-kq');
+    assert.equal(kept.length, 1, `the line's record stays: ${JSON.stringify(kept)}`);
+    assert.deepEqual(canRetry(kept), [], 'and it gives no retry');
     assert.equal(noticeState(ctx.store, nWake.id), 'unread', 'the notice stays unread');
     assert.equal(noticeState(ctx.store, nPassive.id), 'unread', 'the notice for information stays unread');
 
@@ -558,7 +573,7 @@ test('Codex startWaker.stop() with codexQueue: kills and reaps in-flight SIGTERM
       0,
       'second chat has 0 attempts',
     );
-    assert.equal(codexWakeHold(ctx.store, 'chat-ops'), null, 'second chat has no wake hold');
+    assert.deepEqual(codexRecords(ctx.store, 'chat-ops'), [], 'second chat has no record');
     for (const line of logs.lines) {
       for (const secret of [secretWake, secretPassive, secretOps]) {
         assert.ok(!line.includes(secret), `no notice text in log: ${line}`);
@@ -643,8 +658,7 @@ test('Copilot startWaker.stop() with copilotSend: kills and reaps in-flight SIGT
       1,
       'attempt count stays 1',
     );
-    const hold = copilotWakeHold(ctx.store, CHAT_1);
-    assert.ok(hold && hold.chat === CHAT_1, `wake hold stays: ${JSON.stringify(hold)}`);
+    assert.deepEqual(canRetry(copilotRecords(ctx.store, CHAT_1)), [], 'no record for CHAT_1 that can retry');
     assert.equal(noticeState(ctx.store, nWake.id), 'unread', 'the notice stays unread');
     assert.equal(noticeState(ctx.store, nPassive.id), 'unread', 'the notice for information stays unread');
 
@@ -656,7 +670,7 @@ test('Copilot startWaker.stop() with copilotSend: kills and reaps in-flight SIGT
       0,
       'second chat has 0 attempts',
     );
-    assert.equal(copilotWakeHold(ctx.store, CHAT_2), null, 'second chat has no wake hold');
+    assert.deepEqual(copilotRecords(ctx.store, CHAT_2), [], 'second chat has no record');
     for (const line of logs.lines) {
       for (const secret of [secretWake, secretPassive, secretOps]) {
         assert.ok(!line.includes(secret), `no notice text in log: ${line}`);
@@ -730,7 +744,7 @@ test('Contrast (Codex): with stdin kept open, a default-queue surrogate exiting 
       1,
       'attempt count is 1',
     );
-    assert.ok(codexWakeHold(ctx.store, 'chat-kq'), 'wake hold kept after clean exit 0');
+    assert.equal(canRetry(codexRecords(ctx.store, 'chat-kq')).length, 1, 'the line\'s record, with its retry, kept after clean exit 0');
     assert.deepEqual(
       listUnread(ctx.store, { chat: 'chat-kq' }).map((n) => n.messageId),
       [nWake.id],
@@ -812,7 +826,7 @@ test('Contrast (Copilot): with stdin kept open, a copilotSend surrogate exiting 
       1,
       'attempt count is 1',
     );
-    assert.ok(copilotWakeHold(ctx.store, CHAT_1), 'wake hold kept after clean exit 0');
+    assert.equal(canRetry(copilotRecords(ctx.store, CHAT_1)).length, 1, 'the wake\'s record, with its retry, kept after clean exit 0');
     assert.deepEqual(
       listUnread(ctx.store, { chat: CHAT_1 }).map((n) => n.messageId),
       [nWake.id],

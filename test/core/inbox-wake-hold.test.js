@@ -1,6 +1,10 @@
-// The wake hold ends with any `inbox` call of the chat. Spec harness-plugins:
-// "After a wake, the Codex and the GitHub Copilot mailroom hold further wakes
-// for that chat until it calls `inbox` or 15 minutes have passed". The tools
+// The wake hold ends with any `inbox` call of the chat. Spec harness-plugins
+// said until 2026-12-28: "After a wake, the Codex and the GitHub Copilot
+// mailroom hold further wakes for that chat until it calls `inbox` or 15
+// minutes have passed". Since the maintainer's rule of that day ("no reminder
+// waits") the hold keeps no new wake back; what the inbox call still ends is
+// the chat's row of wake state, and with it the retries: since the same day
+// that row holds one record per wake, each with its own retry. The tools
 // call `onInboxRead(store, chat)` once for each `inbox` call of a chat that
 // holds a name, in that call's transaction: with no id, with an id that is
 // read, and also when the call is refused for its id. A chat with no name

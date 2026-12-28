@@ -74,7 +74,6 @@ export async function startCodexToolServer({
   // the real one, so no test can open an app by leaving it out.
   opener = null,
   wakeEveryMs = 1000,
-  holdMs,
   log,
   mailroom: mailroomOptions = {},
   submitTimeoutMs,
@@ -278,7 +277,7 @@ export async function startCodexToolServer({
   // A row given back while core's runner started: it may already wait.
   if (gaveBack) server.mailroom?.kick?.();
   if (lease && !closing) {
-    waker = startWaker({ store: lease.store, lease, queue, opener, everyMs: wakeEveryMs, holdMs, log, onError: server.onWakeError, fallback: () => fallbackOf(home) });
+    waker = startWaker({ store: lease.store, lease, queue, opener, everyMs: wakeEveryMs, log, onError: server.onWakeError, fallback: () => fallbackOf(home) });
   }
   if (lease && !closing && startMailroomProcess) {
     processTimer = setInterval(() => ensure(lease.store), mailroomProcessEveryMs);
