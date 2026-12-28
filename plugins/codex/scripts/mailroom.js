@@ -210,10 +210,14 @@ export async function startCodexMailroom({
   mailroom: mailroomOptions = {},
   // Runs fn every ms and gives a function that cancels it; a test seam.
   every: schedule = repeat,
+  // The look of the app-server that the launch checks made before the ask
+  // (main): then it is not looked up again here, where a failure would reach
+  // nobody, and it stays the identity that later looks must match.
+  seen: given = null,
 } = {}) {
   const idle = (reason) => ({ on: reason !== 'off', running: false, reason, mailroom: null, ended: Promise.resolve(reason), stop: async () => {} });
   if (underOrca(env) || !isPid(appServerPid) || typeof token !== 'string' || token === '') return idle('off');
-  const seen = quietly(() => lookUp(appServerPid)) ?? null;
+  const seen = given ?? quietly(() => lookUp(appServerPid)) ?? null;
   if (!isAppServer(seen)) return idle('off');
   const parentExecutable = seen.executable;
   const dir = heyfleetDir(HARNESS, { home });
@@ -432,13 +436,21 @@ export function launcherOf(pid) {
       const result = spawnSync('/bin/ps', ['-ww', '-o', 'args=', '-p', String(pid)], { encoding: 'utf8', timeout: 5000 });
       return result.status === 0 && !result.error ? result.stdout.replace(/\r?\n$/, '') : null;
     }) ?? null;
-    // ps gives the arguments as one string: the first word after the
-    // executable is the script, so a path with a space in it is refused.
-    script = args ? (args.split(/\s+/)[1] ?? null) : null;
+    // ps gives the arguments as one string, so no word boundary is assumed:
+    // the string must start with exactly the exec path and one space, and the
+    // whole rest, spaces included, is the script. Anything else (another
+    // argv[0], no rest) gives no script (2026-12-28).
+    const lead = executable ? `${executable} ` : null;
+    script = args && lead && args.startsWith(lead) && args.length > lead.length ? args.slice(lead.length) : null;
     cwd = cwdOf(pid);
   }
   if (!isPid(parentPid) || !executable || !script || !cwd) return null;
-  return { parentPid, executable: realPath(executable), script: realPath(path.resolve(cwd, script)) };
+  // An exec path that names no file (an argv[0] that is not a path) leaves the
+  // launcher unread: null. A script that names no file (extra arguments, or no
+  // script at all) is a launcher that is not this plugin's: script null.
+  const realExecutable = realPath(executable);
+  if (!realExecutable) return null;
+  return { parentPid, executable: realExecutable, script: realPath(path.resolve(cwd, script)) };
 }
 
 // The launcher is this plugin's own tool server under appServerPid: the same
@@ -650,6 +662,7 @@ async function run(argv, deps, started) {
     appServerPid,
     token,
     opener: deps.opener !== undefined ? deps.opener : on ? chatOpener() : null,
+    seen: look,
     makePubSub,
     tokens,
     certs,

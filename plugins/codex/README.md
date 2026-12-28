@@ -101,8 +101,9 @@ Layout as the Codex app accepts it:
   child of `<pid>`, and that `<pid>` is the app's bundled `codex app-server` (its executable, the word `app-server` in
   its arguments, its start time). It opens the store only after that tool server, which opened it first and so
   brought it up to date, has answered, so the process changes no store's layout. Run by hand, or started by
-  anything else, it reads and opens nothing; when a check fails, it says why on its channel, and the tool server
-  writes one line about it to the app's log. It renews the row every 15 s and deletes it when it ends; after a
+  anything else, it reads and opens nothing; when one of these checks fails before the ask, it says why on its
+  channel, and the tool server writes one line about it to the app's log. A look at the app-server that fails
+  later, while the process runs, is not reported: the process ends, and a tool server takes over. It renews the row every 15 s and deletes it when it ends; after a
   crash the token and the time stay until the next claim. It ends when that `codex app-server` is gone (a look every
   2 s, and every 30 s its executable, arguments and start time), or on `SIGTERM`, `SIGINT` or `SIGHUP`, and releases
   the lease. When it stops by itself, a tool server that still runs takes the mailroom over within a minute, starts a
