@@ -22,7 +22,7 @@ Every hello, accept, rotate, notice, read and end SHALL be sealed for its one re
 #### Scenario: Cards are signed but not sealed
 
 - **WHEN** an identity publishes its card to the directory topic
-- **THEN** the card SHALL carry both signatures over unsealed bytes, so Google and directory readers can read its address prefix, public keys, account label, what its side takes and its Heyfleet version
+- **THEN** the card SHALL carry both signatures over unsealed bytes, so Google and directory readers can read its address prefix, public keys, account label, what its side takes and, when valid, its Heyfleet version
 
 #### Scenario: Older receiver ignores the Heyfleet version attribute
 
