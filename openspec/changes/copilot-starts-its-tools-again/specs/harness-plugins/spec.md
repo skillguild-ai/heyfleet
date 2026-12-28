@@ -2,25 +2,23 @@
 
 ### Requirement: Copilot starts Heyfleet's tools again in a chat that lost them
 
-GitHub Copilot can bring back a chat without starting the plugin's tool server for it. In the GitHub Copilot desktop app, the plugin SHALL then make one bounded attempt to get Heyfleet's tool server running again for that chat, with no step by the user, no AI turn and no message in the chat, and SHALL leave every chat alone whose Heyfleet tool server runs, is starting, or was turned off by the user. The attempt is not a promise that the tools come back: when it does not help, the chat stays as it is without this requirement.
+GitHub Copilot can bring back a chat without starting the plugin's tool server for it. In the GitHub Copilot desktop app, the plugin SHALL then make a bounded attempt to get Heyfleet's tool server running again for that chat, with no step by the user, no AI turn and no message in the chat, and SHALL leave every chat alone whose Heyfleet tool server runs, is starting, or was turned off by the user. The attempt is not a promise that the tools come back: when it does not help, the plugin SHALL do nothing more for it in that extension process, and the agent's line of "Copilot says when it did not start Heyfleet's tools in a chat" and the user's `/mcp reload` stay the way. A start that failed may have left Heyfleet's own server in a failed state; no other server SHALL have been touched.
 
-The plugin SHALL carry an extension that Copilot may start with each chat it loads. Whether it may run is Copilot's decision: Heyfleet SHALL add no automatic approval, setting or hook for it, and a refusal SHALL leave the plugin's hooks and tools as they are. The extension SHALL do nothing for the whole load when the plugin is switched off for that chat (as "Copilot plugin in the desktop app only" says, by the same check as the plugin's hooks), when it cannot tell whether it is, or when Heyfleet is not set up for Copilot (its identity and settings are not there, judged by their presence only).
+The plugin SHALL carry an extension that Copilot may start with each chat it loads. Whether it may run is Copilot's decision: Heyfleet SHALL add no automatic approval, setting or hook for it, and a refusal SHALL leave the plugin's hooks and tools as they are. Before it joins any chat, the extension SHALL check the plugin's off-switch for its process (as "Copilot plugin in the desktop app only" says: off under a non-launch `ORCA_` variable, in the `copilot` command line, and where it cannot tell) and whether Heyfleet is set up for Copilot, by the presence of its identity and settings files only, reading neither, creating nothing, and counting a refused lookup as not set up; when either says no, it SHALL join no chat and end. After it joins, it SHALL check the joined chat the way the plugin's hooks do, and when that says off or cannot tell, it SHALL take no events and end.
 
 It SHALL act only after Copilot reported to it that the tool servers of the chat it joined have loaded; before that it SHALL only take note of events, and a chat that reports no load, such as one that only shows a page, SHALL get no action. After that report it SHALL look at Heyfleet's tool server when Copilot reports the load, a new state of Heyfleet's tool server, or a message of the user, and never on a timer. It SHALL run one look at a time; a state of Heyfleet's tool server reported during a look SHALL make that look act on nothing, and after a look during which such events came it SHALL look once more with fresh answers. After Copilot reports that the chat shuts down it SHALL look no more and start no call.
 
-It SHALL make at most one attempt per chat load, from the load until Copilot unloads the chat: one start or one reload, never both. The attempt SHALL count as used before the call is made, also when the call is refused, throws or gets no answer. Repeated load reports, messages, a reload or new tool servers in the same load SHALL NOT give another. When it looks:
+It SHALL ask Copilot to start Heyfleet's tool server by name, through the chat's own controls, only when every answer agrees that the server is allowed and down: Copilot answers that it does not run; Copilot's list of the chat's tool servers has exactly one entry of that name, that entry comes from this plugin, is turned on, and is reported as failed, not configured or with no state; and the last load report gives it no other state. Any answer that reports it as running, connected, starting, turned off, waiting for a sign-in or stopped, any entry of another source or plugin, two entries of that name, answers that disagree, an answer that cannot be read, and a list that leaves Heyfleet's tool server out SHALL mean no action. The extension SHALL NOT reload the chat's tool servers, restart a server, start a server with a configuration of its own, or start any other server.
 
-- it SHALL ask Copilot to start Heyfleet's tool server by name, through the chat's own controls, only when Copilot answers that it does not run, and Copilot's list of the chat's tool servers has exactly one entry of that name, that entry comes from this plugin, is turned on, and is reported as failed, not configured or with no state;
-- it SHALL ask Copilot to reload the chat's tool servers, as `/mcp reload` does, only when Copilot's list and its load report both leave Heyfleet's tool server out, and the list shows no server still starting;
-- in every other case, among them a server that runs or is reported as connected, starting, turned off, waiting for a sign-in or stopped, an entry of another source or plugin, two entries of that name, and an answer that cannot be read, it SHALL do nothing.
+Each extension process SHALL make at most one attempt. The attempt SHALL count as used before the call is made, also when the call is refused, throws or gets no answer, and repeated load reports, messages or new tool servers SHALL NOT give another to the same process. The limit holds per process and not across processes: Copilot was seen to start one extension process per chat load, but if it starts a new one inside the same load, that process may make one more attempt, so Heyfleet's server can then be started more than once in one load, once per such process.
 
-A reload restarts every tool server of the chat: a call of another server that runs at that moment can be cut, also when Heyfleet's server still does not come back. The extension SHALL start or reload nothing else. It SHALL keep nothing of the events it receives, SHALL use of them only their kind and the name, source, plugin, on/off and state of each server, SHALL open nothing of Heyfleet's store, SHALL write nothing to disk, and SHALL contact no service itself; a server that it starts or reloads does its normal work. Any error SHALL end that look and change nothing else in the chat. It SHALL end when Copilot unloads the chat or the app quits, also while a call of it is out.
+The extension SHALL keep nothing of the events it receives, SHALL use of them only their kind and the name, source, plugin, on/off and state of each server, SHALL open nothing of Heyfleet's store, SHALL write nothing to disk, and SHALL contact no service itself; the server that it starts does its normal work. Any error SHALL end that look and change nothing else in the chat. It SHALL end when Copilot unloads the chat or the app quits, also while a call of it is out.
 
-After the attempt it SHALL write one line where the plugin's other lines go, with the chat's id and no message text: `heyfleet: Heyfleet's tool server was not running in chat <chat id> after it loaded; asked Copilot to start it` (or `to reload the chat's tool servers`), followed by `; it runs now`, `; it still does not run` or `; no answer`, as Copilot answers once more after the call. A line that cannot be written SHALL change nothing.
+After the attempt it SHALL write one line where the plugin's other lines go, with the chat's id and no message text: `heyfleet: Heyfleet's tool server was not running in chat <chat id> after it loaded; asked Copilot to start it`, followed by `; it runs now` or `; it still does not run`, as Copilot answers once more after the call, or `; no answer` when the call or that question failed. When the chat shuts down while the call is out, it SHALL write the line with `; the chat closed before an answer` at once, with no further call and without holding up its end. A line that cannot be written SHALL change nothing.
 
 #### Scenario: A chat comes back without Heyfleet's server
 
-- **WHEN** Copilot brings back a chat in the desktop app, reports that its tool servers have loaded, and answers that Heyfleet's tool server does not run while its list holds exactly one entry of that name, from this plugin, turned on, reported as failed or with no state
+- **WHEN** Copilot brings back a chat in the desktop app, reports that its tool servers have loaded, and answers that Heyfleet's tool server does not run while its list holds exactly one entry of that name, from this plugin, turned on, reported as failed or with no state, and no answer disagrees
 - **THEN** the extension SHALL ask Copilot once to start Heyfleet's tool server for that chat, with no step by the user and no message in the chat, and SHALL write the line with what Copilot answered after
 
 #### Scenario: Before the load ends
@@ -35,17 +33,17 @@ After the attempt it SHALL write one line where the plugin's other lines go, wit
 
 #### Scenario: Heyfleet's server fails in a loaded chat
 
-- **WHEN** Copilot reports, after the load, that Heyfleet's tool server of a chat failed, and no attempt was used in this load
+- **WHEN** Copilot reports, after the load, that Heyfleet's tool server of a chat failed, and this extension process has not used its attempt
 - **THEN** the extension SHALL look, and ask Copilot once to start it when the conditions above hold
 
 #### Scenario: Heyfleet's server is not listed
 
-- **WHEN** Copilot reports that a chat's tool servers have loaded, and both its load report and its list leave Heyfleet's tool server out, with no server still starting
-- **THEN** the extension SHALL ask Copilot once to reload the chat's tool servers, and SHALL NOT start a server with a configuration of its own
+- **WHEN** Copilot reports that a chat's tool servers have loaded, and its list leaves Heyfleet's tool server out
+- **THEN** the extension SHALL start, stop and reload nothing, and the user's `/mcp reload` stays the way
 
-#### Scenario: An unclear answer
+#### Scenario: Answers that disagree or cannot be read
 
-- **WHEN** Copilot's list holds two entries named like Heyfleet's tool server, or one from another source or plugin, or one turned off, or an answer cannot be read, or a server is still starting when Heyfleet's is not listed
+- **WHEN** one answer reports Heyfleet's tool server as failed and another reports it as running, connected, starting, turned off, waiting for a sign-in or stopped, or the list holds two entries of that name, or one from another source or plugin, or one turned off, or an answer cannot be read
 - **THEN** the extension SHALL start, stop and reload nothing
 
 #### Scenario: A healthy chat
@@ -55,18 +53,33 @@ After the attempt it SHALL write one line where the plugin's other lines go, wit
 
 #### Scenario: The user turned Heyfleet off in the chat
 
-- **WHEN** Heyfleet's tool server of the chat is reported as turned off, waiting for a sign-in, or stopped, also when the user turns it off during a look
+- **WHEN** Heyfleet's tool server of the chat is reported as turned off, waiting for a sign-in, or stopped, also when the user turns it off during a look, and also when a later list leaves it out
 - **THEN** the extension SHALL start, stop and reload nothing
 
-#### Scenario: One attempt per load
+#### Scenario: One attempt per extension process
 
-- **WHEN** the extension used its attempt in this load, whether the call worked, was refused, threw or got no answer, and Heyfleet's tool server is later reported failed or missing again in the same load
-- **THEN** the extension SHALL NOT start or reload again until Copilot loads the chat the next time
+- **WHEN** the extension process used its attempt, whether the call worked, was refused, threw or got no answer, and Heyfleet's tool server is later reported failed again while the same process runs
+- **THEN** that process SHALL NOT ask for another start
+
+#### Scenario: A second extension process in the same load
+
+- **WHEN** Copilot starts a new extension process for a chat without unloading it, after an earlier process used its attempt, and the conditions above hold again
+- **THEN** the new process MAY ask once for a start of its own, and no more
 
 #### Scenario: Off where the plugin is off or not set up
 
-- **WHEN** a chat runs in the `copilot` command line, or in an Orca chat with a non-launch `ORCA_` variable, or the extension cannot tell whether it runs in the desktop app, or Heyfleet is not set up for Copilot
-- **THEN** the extension SHALL do nothing
+- **WHEN** the extension's process runs in the `copilot` command line, or under a non-launch `ORCA_` variable, or it cannot tell whether it runs in the desktop app, or Heyfleet's identity or settings file is not there or cannot be looked up
+- **THEN** the extension SHALL join no chat, create nothing, and end
+
+#### Scenario: The joined chat is not the app's
+
+- **WHEN** the extension joined a chat and the hooks' check for that chat says off or cannot tell
+- **THEN** the extension SHALL take no events and SHALL do nothing for that chat
+
+#### Scenario: The chat closes during the call
+
+- **WHEN** Copilot reports that the chat shuts down while the extension's start call is out
+- **THEN** the extension SHALL write its line with `; the chat closed before an answer`, make no further call, and end without waiting for the answer
 
 #### Scenario: No timer
 
