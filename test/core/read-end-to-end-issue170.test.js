@@ -11,6 +11,7 @@
 
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
+import fs from 'node:fs';
 import path from 'node:path';
 import { setChat } from '../../core/chats.js';
 import { startMailroom } from '../../core/mailroom.js';
@@ -107,8 +108,9 @@ test('two machines: a notice that is read comes back as a `read` and nothing is 
     time.now += 10 * MINUTE;
     await readOnB('second');
     await settled(second.messageId);
+    const pkgVersion = JSON.parse(fs.readFileSync(new URL('../../package.json', import.meta.url), 'utf8')).version;
     const reads = google.published.filter((p) => p.message.attributes.k === 'read');
-    assert.deepEqual(reads.map((p) => p.message.attributes), Array(2).fill({ v: '1', k: 'read', to: idText(A.id) }));
+    assert.deepEqual(reads.map((p) => p.message.attributes), Array(2).fill({ v: '1', k: 'read', to: idText(A.id), heyfleet: pkgVersion }));
     time.now += 2 * HOUR;
     await a.pulls(3);
     assert.deepEqual(a.unread(), [], 'nothing to report');

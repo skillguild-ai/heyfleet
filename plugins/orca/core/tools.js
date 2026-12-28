@@ -30,6 +30,7 @@ import {
   pendingRotations,
   confirmRotation,
   friendJobs,
+  peerVersion,
   setJobs,
 } from './friends.js';
 import { connect, connectReport } from './connect.js';
@@ -329,14 +330,18 @@ function writeNoticeIn(store, address, { friend, target, fromBot, replyTo, fyi, 
       ),
     };
   }
+  const receiverVersion = peerVersion(store, friend.id);
   const payload = {
     messageId: randomBytes(16).toString('hex'),
     to: idFromText(friend.id).toString('hex'),
     fromBot,
     toBot: target.bot,
     toChat: target.chat,
-    // For the record that `log` shows only; they never go out (2026-12-25).
+    // For the record that `log` shows only; they never go out (2026-12-25,
+    // receiver version snapshot added 2026-12-28).
     toAddress: target.prefix,
+    toVersion: receiverVersion.version,
+    toVersionState: receiverVersion.state,
     fromAddress: address,
     replyTo,
     fyi,

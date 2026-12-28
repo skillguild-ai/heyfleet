@@ -44,6 +44,7 @@ import { friendCode } from './friend-code.js';
 import { resolveIdentity } from './identity.js';
 import { runOutbox } from './outbox.js';
 import { createPublisher } from './publisher.js';
+import { resolveOwnVersion } from './version.js';
 import { backoffMs, MESSAGES_TOPIC, DIRECTORY_TOPIC, requireTopics } from './pubsub.js';
 
 const isLost = (error) => error?.code === LEASE_LOST;
@@ -89,7 +90,10 @@ export function startMailroom({
   onState,
   fallback,
   standby,
+  version,
+  versionBaseUrl,
 } = {}) {
+  const ownVersion = resolveOwnVersion({ version, versionBaseUrl });
   const resolveTopics =
     typeof topics === 'function'
       ? () => requireTopics(topics())
@@ -234,6 +238,7 @@ export function startMailroom({
       tokens,
       clock,
       topic: () => checkConfig().messagesTopic,
+      version: ownVersion,
     });
     const newest = store.db.prepare(`SELECT max(seq) AS seq FROM outbox WHERE status = 'pending'`);
     let seen = 0;
@@ -330,6 +335,7 @@ export function startMailroom({
       project,
       clock,
       onError,
+      version: ownVersion,
     });
     const guard = (loop) =>
       loop(signal).catch((error) => {

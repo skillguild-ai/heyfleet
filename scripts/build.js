@@ -6,6 +6,7 @@
 import { cpSync, existsSync, readdirSync, readFileSync, rmSync, statSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
+import { parseVersion } from '../core/version.js';
 
 const PLUGIN_MANIFESTS = ['plugin.json', '.claude-plugin/plugin.json', 'orca-plugin.json'];
 
@@ -18,8 +19,8 @@ function readPackageVersion(root) {
   } catch (error) {
     throw new Error(`Invalid package.json at ${pkgFile}: ${error.message}`);
   }
-  const version = pkg?.version;
-  if (typeof version !== 'string' || version.trim() === '') {
+  const version = parseVersion(pkg?.version);
+  if (version === null) {
     throw new Error(`Missing or invalid version in ${pkgFile}`);
   }
   return version;

@@ -239,9 +239,11 @@ describe('core/rotate.js: validation, Phase 1 checks, Phase 2/3 rotation with an
     assert.equal(publishedCard.id, before.id);
     assert.equal(publishedCard.code, res.code);
 
+const PKG_VERSION = JSON.parse(fs.readFileSync(new URL('../../package.json', import.meta.url), 'utf8')).version;
+
     assert.equal(msgPubs.length, 1, 'one rotate message published (for B only)');
     const rotMsg = msgPubs[0].messages[0];
-    assert.deepEqual(rotMsg.attributes, { v: '1', k: 'rotate', to: idText(B.id) });
+    assert.deepEqual(rotMsg.attributes, { v: '1', k: 'rotate', to: idText(B.id), heyfleet: PKG_VERSION });
 
     // Verify B's receiveBatch actually accepts the published rotate message!
     const bStore = openStore(path.join(w.s.dir, 'b-store.db'), { now: () => w.T });

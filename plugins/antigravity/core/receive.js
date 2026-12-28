@@ -77,9 +77,11 @@ import {
   receiveHello,
   receiveAccept,
   receiveRotate,
+  notePeerVersion,
   MAX_KEPT_HELLOS,
 } from './friends.js';
 import { cardKeys, getCard, readCard } from './directory.js';
+import { parseVersion, VERSION_ATTR } from './version.js';
 import { ACK_DEADLINE_SECONDS, MAX_PULL_TIMEOUT_MS, backoffMs } from './pubsub.js';
 import { endId, noteEnd, noteRead, reportUnread } from './sent.js';
 import { DEFAULT_TAKEOVER_MS } from './lease.js';
@@ -351,6 +353,8 @@ async function verifyMessage(store, self, message, now, certs, info) {
   const a = message?.attributes ?? {};
   // Nobody signed the attribute: only a kind that we know goes into the log.
   if (typeof a.k === 'string' && Object.hasOwn(WIRE_KINDS, a.k)) info.kind = a.k;
+  // Unsigned display-only version claim; missing or invalid becomes '' (no valid version received).
+  info.senderVersion = parseVersion(a[VERSION_ATTR]) ?? '';
   if (a.v !== '1') return new Refused('version');
   if (!KINDS.has(a.k)) return new Refused('kind');
   if (a.to !== self.idText) return new Refused('not-for-us');
@@ -414,11 +418,12 @@ function refuse(store, info, reason, record = null) {
 }
 
 function insertMessage(store, m, info, extra) {
+  const senderVersion = extra.senderVersion !== undefined ? extra.senderVersion : (info.senderVersion ?? null);
   store.db
     .prepare(
       `INSERT INTO messages (message_id, kind, from_id, from_bot, from_address, to_bot, to_chat, reply_to, body,
-                             created, expires, account, outcome, wake, state, ended, result, start, start_at)
-       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+                             created, expires, account, outcome, wake, state, ended, result, start, start_at, sender_version)
+       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
     )
     .run(
       extra.messageId ?? info.messageId,
@@ -441,6 +446,7 @@ function insertMessage(store, m, info, extra) {
       extra.result ?? null,
       extra.start ?? null,
       extra.startAt ?? null,
+      senderVersion,
     );
 }
 
@@ -450,6 +456,9 @@ function storeNotice(store, m, info, address, setting) {
   const fallback = currentFallback(setting);
   const { fromBot, toBot, toChat, replyTo, wake, job, body } = m.payload;
   insertMessage(store, m, info, { fromBot, toBot, toChat, replyTo, wake, job, body, address, state: 'unread' });
+  if (info.senderVersion !== null && info.senderVersion !== undefined) {
+    notePeerVersion(store, { peerId: m.from, version: info.senderVersion, at: m.created });
+  }
   const routed = routeChat(store, { bot: toBot, chat: toChat, fallback }).chat !== null;
   audit(store, info, 'stored' + noteAccount(store, info.from, m.account) + (routed ? '' : `; no chat holds ${toBot}/home or ${fallback}/home`));
   return { result: RESULTS.STORED, reason: null };
@@ -482,8 +491,8 @@ function waitForFriendship(store, checked, info, now) {
     toBot: m.payload.toBot,
   });
   store.db
-    .prepare(`INSERT INTO pending (message_id, kind, from_id, created, expires, data) VALUES (?, ?, ?, ?, ?, ?)`)
-    .run(info.messageId, WAITING_NOTICE, info.from, m.created, Math.min(m.expires, now + WAIT_MAX_MS), data);
+    .prepare(`INSERT INTO pending (message_id, kind, from_id, created, expires, data, sender_version) VALUES (?, ?, ?, ?, ?, ?, ?)`)
+    .run(info.messageId, WAITING_NOTICE, info.from, m.created, Math.min(m.expires, now + WAIT_MAX_MS), data, info.senderVersion ?? null);
   audit(store, info, 'waiting for friendship');
   return { result: RESULTS.WAITING, reason: 'not-friends-yet' };
 }
@@ -533,13 +542,21 @@ function promoteNotices(store, from, now, fallback) {
   const keys = pinnedKeys(store, from, { now });
   const addr = pinnedAddress(store, from, { now });
   const rows = store.db
-    .prepare('SELECT message_id, expires, data FROM pending WHERE kind = ? AND from_id = ? ORDER BY created, message_id')
+    .prepare('SELECT message_id, expires, data, sender_version FROM pending WHERE kind = ? AND from_id = ? ORDER BY created, message_id')
     .all(WAITING_NOTICE, from);
   let stored = 0;
   for (const row of rows) {
     store.db.prepare('DELETE FROM pending WHERE message_id = ? AND kind = ?').run(row.message_id, WAITING_NOTICE);
     const data = JSON.parse(row.data);
-    const info = { messageId: row.message_id, kind: 'notice', from, toBot: data.toBot, account: data.account, accountOutcome: data.outcome };
+    const info = {
+      messageId: row.message_id,
+      kind: 'notice',
+      from,
+      toBot: data.toBot,
+      account: data.account,
+      accountOutcome: data.outcome,
+      senderVersion: row.sender_version ?? null,
+    };
     if (now >= row.expires) {
       refuse(store, info, 'expired');
       continue;
@@ -576,6 +593,7 @@ function apply(store, self, m, info, now, expires = m.expires, card = null) {
     now,
     keys: card?.keys,
     address: card?.address,
+    senderVersion: info.senderVersion ?? null,
   });
   if (FRIEND_REFUSALS.has(outcome)) return refuse(store, info, outcome);
   insertMessage(store, m, info, { state: 'read' });
@@ -602,8 +620,11 @@ function commitRead(store, checked, info, now) {
   const { m } = checked;
   const refused = friendRefusal(store, checked, now);
   if (refused) return refuse(store, info, refused);
-  const settled = noteRead(store, { from: info.from, messageId: hex(m.payload.notice), at: m.created });
+  const settled = noteRead(store, { from: info.from, messageId: hex(m.payload.notice), at: m.created, version: info.senderVersion ?? null });
   insertMessage(store, m, info, { state: 'read' });
+  if (info.senderVersion !== null && info.senderVersion !== undefined) {
+    notePeerVersion(store, { peerId: m.from, version: info.senderVersion, at: m.created });
+  }
   audit(store, info, (settled ? 'noted' : 'no such notice') + noteAccount(store, info.from, m.account));
   return { result: RESULTS.APPLIED, reason: null };
 }
@@ -611,14 +632,14 @@ function commitRead(store, checked, info, now) {
 // The end of a job becomes one unread message for the chat that waits for it,
 // the one a report that nobody read the job would go to. An end that ends
 // nothing leaves only its audit line; a second delivery is such a one, because
-// the job has ended.
+// the job has ended, so peer and sent versions update only when noteEnd succeeds.
 function commitEnd(store, checked, info, now) {
   const { m } = checked;
   const refused = friendRefusal(store, checked, now);
   if (refused) return refuse(store, info, refused);
   const { notice, ...end } = m.payload;
   const jobId = hex(notice);
-  const job = noteEnd(store, { from: info.from, messageId: jobId, at: m.created, ...end });
+  const job = noteEnd(store, { from: info.from, messageId: jobId, at: m.created, version: info.senderVersion ?? null, ...end });
   if (job) {
     const { toBot, toChat } = job.payload;
     const address = [pinnedAddress(store, m.from, { now }) ?? info.from, toBot, ...(toChat ? [toChat] : [])].join('/');
@@ -635,6 +656,9 @@ function commitEnd(store, checked, info, now) {
       startAt: end.startAt === 0 ? null : end.startAt,
       state: 'unread',
     });
+    if (info.senderVersion !== null && info.senderVersion !== undefined) {
+      notePeerVersion(store, { peerId: m.from, version: info.senderVersion, at: m.created });
+    }
   }
   audit(store, info, (job ? 'noted' : 'no such open job') + noteAccount(store, info.from, m.account));
   return { result: RESULTS.APPLIED, reason: null };
@@ -648,6 +672,9 @@ function commitRotate(store, self, checked, info, now) {
   const { outcome } = receiveRotate(store, { self: { id: self.id }, message: m, card, now });
   if (ROTATE_REFUSALS.has(outcome)) return refuse(store, info, outcome);
   insertMessage(store, m, info, { state: 'read' });
+  if (info.senderVersion !== null && info.senderVersion !== undefined) {
+    notePeerVersion(store, { peerId: m.from, version: info.senderVersion, at: m.created });
+  }
   audit(store, info, outcome + noteAccount(store, info.from, m.account));
   return { result: RESULTS.APPLIED, reason: outcome };
 }
@@ -675,9 +702,9 @@ function commitOne(store, self, checked, info, clock) {
     if (n >= MAX_WAITING_LETTERS) return refuse(store, info, 'full');
     store.db
       .prepare(
-        `INSERT INTO pending (message_id, kind, from_id, created, expires, data) VALUES (?, ?, ?, ?, ?, ?)`,
+        `INSERT INTO pending (message_id, kind, from_id, created, expires, data, sender_version) VALUES (?, ?, ?, ?, ?, ?, ?)`,
       )
-      .run(info.messageId, WAITING_KIND[m.kind], info.from, m.created, Math.min(m.expires, now + WAIT_MAX_MS), checked.plaintext);
+      .run(info.messageId, WAITING_KIND[m.kind], info.from, m.created, Math.min(m.expires, now + WAIT_MAX_MS), checked.plaintext, info.senderVersion ?? null);
     audit(store, info, 'waiting for card');
     return { result: RESULTS.WAITING, reason: null };
   }
@@ -791,7 +818,7 @@ async function settle(lease, stillMine, getSelf, clock, certs, onError) {
   });
   const rows = store.db
     .prepare(
-      `SELECT message_id, kind, from_id, expires, data FROM pending
+      `SELECT message_id, kind, from_id, expires, data, sender_version FROM pending
        WHERE kind IN ('waiting-hello', 'waiting-accept') ORDER BY created, message_id`,
     )
     .all();
@@ -800,7 +827,7 @@ async function settle(lease, stillMine, getSelf, clock, certs, onError) {
     const now = clock();
     const self = getSelf();
     const kind = row.kind === 'waiting-hello' ? 'hello' : 'accept';
-    const info = { messageId: row.message_id, kind, from: row.from_id, toBot: self.idText, account: null, accountOutcome: null };
+    const info = { messageId: row.message_id, kind, from: row.from_id, toBot: self.idText, account: null, accountOutcome: null, senderVersion: row.sender_version ?? null };
     const take = (s) =>
       Number(s.db.prepare('DELETE FROM pending WHERE message_id = ? AND kind = ?').run(row.message_id, row.kind).changes) > 0;
     const expire = () =>

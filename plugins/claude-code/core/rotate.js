@@ -49,6 +49,7 @@ import { friendCode } from './friend-code.js';
 import { idText, idFromText } from './friends.js';
 import { runOutbox } from './outbox.js';
 import { createPublisher } from './publisher.js';
+import { resolveOwnVersion } from './version.js';
 import { HARNESSES, CONFIG_FILE, identityProblem, validProject } from './setup.js';
 
 const STORE_FILE = 'store.db';
@@ -447,6 +448,7 @@ export async function rotate(options = {}) {
         break;
       }
       if (lease.tryAcquire()) {
+        const ownVersion = resolveOwnVersion();
         const publisher = makePubSub({ project, account, impersonate: robot ?? undefined });
         await publishCard({
           lease,
@@ -457,6 +459,7 @@ export async function rotate(options = {}) {
           topic: () => readTopics().directoryTopic,
           now: now(),
           project,
+          version: ownVersion,
         });
         card = 'published';
         const handler = createPublisher({
@@ -468,6 +471,7 @@ export async function rotate(options = {}) {
           tokens,
           clock: now,
           topic: () => readTopics().messagesTopic,
+          version: ownVersion,
         });
         try {
           await runOutbox(lease, handler);

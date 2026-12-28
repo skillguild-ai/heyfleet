@@ -30,8 +30,9 @@ import { createHash, randomBytes } from 'node:crypto';
 import { encodeBase32, friendCode } from './friend-code.js';
 import { refusal } from './errors.js';
 import { inTransaction } from './store.js';
-import { getCard, readCard, storeCard } from './directory.js';
+import { cardVersion, getCard, readCard, storeCard } from './directory.js';
 import { isAccountLabel } from './wire.js';
+import { parseVersion } from './version.js';
 
 export const NOT_FRIENDS = 'HEYFLEET_NOT_FRIENDS';
 export const MAX_KEPT_HELLOS = 1000;
@@ -161,10 +162,14 @@ function keptRows(store, peerId) {
 }
 
 // A friendship recorded anew starts as ask (spec identity-and-friends "Each
-// friend's jobs ask first or start at once"); a friend keeps its setting. In an
+// friend's jobs ask first or start at once") and drops any cached peer version
+// from before; an existing friend keeps its setting and cached version. In an
 // UPDATE every right side reads the row as it was.
 const NEW_FRIEND_ASKS = `jobs = CASE WHEN state = 'friend' THEN jobs END,
-         jobs_since = CASE WHEN state = 'friend' THEN jobs_since END`;
+         jobs_since = CASE WHEN state = 'friend' THEN jobs_since END,
+         peer_version = CASE WHEN state = 'friend' THEN peer_version END,
+         peer_version_at = CASE WHEN state = 'friend' THEN peer_version_at END,
+         peer_version_removed_at = CASE WHEN state = 'friend' THEN peer_version_removed_at END`;
 
 function setFriend(store, peerId, { code, keys, address, now = Date.now() } = {}) {
   const id = idText(peerId);
@@ -291,13 +296,14 @@ export function addFriend(store, { self, peer, now = Date.now(), queued } = {}) 
     const request = randomBytes(ID);
     store.db
       .prepare(
-        `INSERT INTO friends (id, code, pinned_keys, previous_keys, address, state, owner_added_at, outstanding_request)
-         VALUES (?, ?, NULL, NULL, NULL, 'added', ?, ?)
+        `INSERT INTO friends (id, code, pinned_keys, previous_keys, address, state, owner_added_at, outstanding_request, peer_version, peer_version_at, peer_version_removed_at)
+         VALUES (?, ?, NULL, NULL, NULL, 'added', ?, ?, NULL, NULL, NULL)
          ON CONFLICT (id) DO UPDATE SET code = excluded.code,
            pinned_keys = NULL, previous_keys = NULL, address = NULL,
            state = 'added',
            owner_added_at = excluded.owner_added_at,
-           outstanding_request = excluded.outstanding_request`,
+           outstanding_request = excluded.outstanding_request,
+           peer_version = NULL, peer_version_at = NULL, peer_version_removed_at = NULL`,
       )
       .run(idText(peerId), codeText(peerCode), now, hex(request));
     cancelHellos(store, peerId);
@@ -316,6 +322,7 @@ export function addFriend(store, { self, peer, now = Date.now(), queued } = {}) 
     // in after it and counts here. The receiver
     // code is checked again in case our own code changed (a key rotation).
     let outcome = 'added';
+    const keptVersions = [];
     for (const kept of keptRows(store, peerId)) {
       const data = JSON.parse(kept.data);
       const ok =
@@ -324,10 +331,16 @@ export function addFriend(store, { self, peer, now = Date.now(), queued } = {}) 
         data.receiverCode === hex(self.code);
       if (!ok) continue;
       outcome = 'friend';
+      if (kept.sender_version !== null && kept.sender_version !== undefined) {
+        keptVersions.push({ version: kept.sender_version, at: kept.created });
+      }
       queueAccept(store, { self, peerId, peerCode, request: Buffer.from(data.request, 'hex'), now });
     }
     if (outcome === 'friend') {
       setFriend(store, peerId, { code: codeText(peerCode), keys: peer?.keys, address: peer?.address, now });
+      for (const obs of keptVersions) {
+        notePeerVersion(store, { peerId, version: obs.version, at: obs.at });
+      }
     }
     store.db.prepare('DELETE FROM pending WHERE kind = ? AND from_id = ?').run(KEPT, idText(peerId));
     return { outcome, request: hex(request) };
@@ -344,7 +357,9 @@ export function removeFriend(store, { peerId, now = Date.now() } = {}) {
         `INSERT INTO friends (id, state, removed_at) VALUES (?, 'removed', ?)
          ON CONFLICT (id) DO UPDATE SET state = 'removed', owner_added_at = NULL,
            outstanding_request = NULL, pinned_keys = NULL, previous_keys = NULL,
-           address = NULL, jobs = NULL, jobs_since = NULL, removed_at = excluded.removed_at`,
+           address = NULL, jobs = NULL, jobs_since = NULL,
+           peer_version = NULL, peer_version_at = NULL, peer_version_removed_at = NULL,
+           removed_at = excluded.removed_at`,
       )
       .run(id, now);
     // The record of its messages and of ours to it stays, marked: its unread
@@ -391,9 +406,13 @@ export function dropExpiredHellos(store, now) {
   store.db.prepare('DELETE FROM pending WHERE kind = ? AND expires <= ?').run(KEPT, now);
 }
 
-export function receiveHello(store, { self, message, now = Date.now(), keys, address } = {}) {
+const normalizeStoredVersion = (version) =>
+  version === null || version === undefined ? null : version === '' ? '' : (parseVersion(version) ?? '');
+
+export function receiveHello(store, { self, message, now = Date.now(), keys, address, senderVersion = null } = {}) {
   self = checkSelf(self);
   const m = checkMessage(message, 'hello');
+  const sv = normalizeStoredVersion(senderVersion);
   return inTransaction(store, () => {
     const friend = row(store, m.from);
     const refused = precheck(self, m, friend, now);
@@ -412,8 +431,8 @@ export function receiveHello(store, { self, message, now = Date.now(), keys, add
       // A peer clock running ahead cannot stretch the kept hello.
       store.db
         .prepare(
-          `INSERT INTO pending (message_id, kind, from_id, created, expires, data)
-           VALUES (?, ?, ?, ?, ?, ?)`,
+          `INSERT INTO pending (message_id, kind, from_id, created, expires, data, sender_version)
+           VALUES (?, ?, ?, ?, ?, ?, ?)`,
         )
         .run(
           hex(m.id),
@@ -427,20 +446,23 @@ export function receiveHello(store, { self, message, now = Date.now(), keys, add
             receiverCode: hex(m.receiverCode),
             received: now,
           }),
+          sv,
         );
       return { outcome: 'kept' };
     }
     if (friend.code !== codeText(m.senderCode)) return { outcome: 'code-mismatch' };
     const already = friend.state === 'friend';
     if (!already) setFriend(store, m.from, { code: friend.code, keys, address, now });
+    if (sv !== null) notePeerVersion(store, { peerId: m.from, version: sv, at: m.created });
     queueAccept(store, { self, peerId: m.from, peerCode: m.senderCode, request: m.request, now });
     return { outcome: already ? 'already-friends' : 'friend' };
   });
 }
 
-export function receiveAccept(store, { self, message, now = Date.now(), keys, address } = {}) {
+export function receiveAccept(store, { self, message, now = Date.now(), keys, address, senderVersion = null } = {}) {
   self = checkSelf(self);
   const m = checkMessage(message, 'accept');
+  const sv = normalizeStoredVersion(senderVersion);
   return inTransaction(store, () => {
     const friend = row(store, m.from);
     const refused = precheck(self, m, friend, now);
@@ -448,10 +470,68 @@ export function receiveAccept(store, { self, message, now = Date.now(), keys, ad
     if (friend?.owner_added_at == null) return { outcome: 'not-added' };
     if (friend.code !== codeText(m.senderCode)) return { outcome: 'code-mismatch' };
     if (friend.outstanding_request !== hex(m.request)) return { outcome: 'unknown-request' };
-    if (friend.state === 'friend') return { outcome: 'already-friends' };
+    if (friend.state === 'friend') {
+      if (sv !== null) notePeerVersion(store, { peerId: m.from, version: sv, at: m.created });
+      return { outcome: 'already-friends' };
+    }
     setFriend(store, m.from, { code: friend.code, keys, address, now });
+    if (sv !== null) notePeerVersion(store, { peerId: m.from, version: sv, at: m.created });
     return { outcome: 'friend' };
   });
+}
+
+// Records a verified non-duplicate message's version claim ('' for explicit
+// absence) on a confirmed friend, tied to the friend row's local removed_at
+// generation so an older 0.6.0 remover cannot leave stale data behind even
+// when the peer's clock runs ahead. Legacy null metadata is a no-op.
+export function notePeerVersion(store, { peerId, version, at } = {}) {
+  const value = normalizeStoredVersion(version);
+  if (value === null) return false;
+  if (!Number.isSafeInteger(at)) throw new TypeError('at must be a safe integer');
+  const id = peerIdText(peerId);
+  return inTransaction(store, () => {
+    const friend = store.db
+      .prepare('SELECT state, removed_at, peer_version, peer_version_at, peer_version_removed_at FROM friends WHERE id = ?')
+      .get(id);
+    if (friend?.state !== 'friend') return false;
+    const sameGen = (friend.peer_version_removed_at ?? null) === (friend.removed_at ?? null);
+    if (sameGen && friend.peer_version_at !== null) {
+      if (at < friend.peer_version_at) return false;
+      if (at === friend.peer_version_at && !(friend.peer_version === '' && value !== '')) return false;
+    }
+    store.db
+      .prepare('UPDATE friends SET peer_version = ?, peer_version_at = ?, peer_version_removed_at = ? WHERE id = ?')
+      .run(value, at, friend.removed_at ?? null, id);
+    return true;
+  });
+}
+
+// Resolves a confirmed friend's current unverified Heyfleet version from the
+// newest verified observation (matching card vs latest verified message on
+// friends, compared by peer creation time). Returns { state, version } where
+// state is 'known' | 'unknown' (no valid version received) | 'unseen' (no
+// observation recorded).
+export function peerVersion(store, peerId) {
+  const id = peerIdText(peerId);
+  const friend = store.db
+    .prepare('SELECT state, code, removed_at, peer_version, peer_version_at, peer_version_removed_at FROM friends WHERE id = ?')
+    .get(id);
+  if (friend?.state !== 'friend') return { state: 'unseen', version: null };
+  const cardObs = friend.code ? cardVersion(store, id, friend.code) : null;
+  const msgObs =
+    friend.peer_version !== null &&
+    friend.peer_version_at !== null &&
+    (friend.peer_version_removed_at ?? null) === (friend.removed_at ?? null)
+      ? { version: friend.peer_version === '' ? '' : (parseVersion(friend.peer_version) ?? ''), created: friend.peer_version_at }
+      : null;
+  if (!cardObs && !msgObs) return { state: 'unseen', version: null };
+  let chosen;
+  if (cardObs && !msgObs) chosen = cardObs.version;
+  else if (!cardObs && msgObs) chosen = msgObs.version;
+  else if (cardObs.created > msgObs.created) chosen = cardObs.version;
+  else if (msgObs.created > cardObs.created) chosen = msgObs.version;
+  else chosen = cardObs.version !== '' ? cardObs.version : msgObs.version;
+  return chosen !== '' ? { state: 'known', version: chosen } : { state: 'unknown', version: null };
 }
 
 export function isFriend(store, peerId) {
