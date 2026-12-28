@@ -457,6 +457,34 @@ test('pre-removal notices with prior read report, prior job end, or legacy outbo
 
 // ------------------------------------------------------------ two-connection snapshot consistency
 
+// Hooks store.db.prepare so right after the first query checking receiverRemoved
+// on outbox returns "no mark" (undefined), onNoMark() runs on a second connection,
+// then returns the original query result unchanged.
+function hookAfterNoRemovalMark(store, onNoMark) {
+  const { db } = store;
+  const origPrepare = db.prepare;
+  let fired = 0;
+  db.prepare = (sql) => {
+    const stmt = origPrepare.call(db, sql);
+    if (!/^\s*SELECT\b[^;]*\bFROM\s+outbox\b[^;]*receiverRemoved/i.test(sql)) return stmt;
+    return {
+      get: (...args) => {
+        const row = stmt.get(...args);
+        if (row === undefined && fired === 0) {
+          fired += 1;
+          onNoMark();
+        }
+        return row;
+      },
+      all: (...args) => stmt.all(...args),
+    };
+  };
+  return {
+    get fired() { return fired; },
+    restore() { db.prepare = origPrepare; },
+  };
+}
+
 test('two-connection snapshot consistency: send and retry read one consistent state and never report post-re-add 0.7.1 for a pre-removal notice', T, async (t) => {
   const removeAndReconfirmOn = (store, at, newVersion, helloByte) => {
     friends.removeFriend(store, { peerId: B.id, now: at });
@@ -475,34 +503,6 @@ test('two-connection snapshot consistency: send and retry read one consistent st
     assert.equal(added.outcome, 'friend');
     clearOutbox(store);
   };
-
-  // Hooks store.db.prepare so right after the first query checking receiverRemoved
-  // on outbox returns "no mark" (undefined), onNoMark() runs on a second connection,
-  // then returns the original query result unchanged.
-  function hookAfterNoRemovalMark(store, onNoMark) {
-    const { db } = store;
-    const origPrepare = db.prepare;
-    let fired = 0;
-    db.prepare = (sql) => {
-      const stmt = origPrepare.call(db, sql);
-      if (!/^\s*SELECT\b[^;]*\bFROM\s+outbox\b[^;]*receiverRemoved/i.test(sql)) return stmt;
-      return {
-        get: (...args) => {
-          const row = stmt.get(...args);
-          if (row === undefined && fired === 0) {
-            fired += 1;
-            onNoMark();
-          }
-          return row;
-        },
-        all: (...args) => stmt.all(...args),
-      };
-    };
-    return {
-      get fired() { return fired; },
-      restore() { db.prepare = origPrepare; },
-    };
-  }
 
   const LIVE_070 = 'receiver version: Heyfleet 0.7.0 (unverified, as far as Heyfleet knows)';
   const HIST_070 = 'receiver version: Heyfleet 0.7.0 (unverified, at send)';
@@ -586,5 +586,100 @@ test('two-connection snapshot consistency: send and retry read one consistent st
     removeAndReconfirmOn(other, NOW + MINUTE, '0.7.1', 0x84);
     const later = await h.tools.send({ retry: orig.messageId }, { chat: 'chat-kq' });
     assertReceiverVersionLine(later.text, HIST_070, { expectId: orig.messageId });
+  }
+});
+
+test('two-connection snapshot consistency on HTTP 503 outcome unknown (initial send and retry): answer citing removal always carries historical 0.7.0 at send, never live 0.7.4', T, async (t) => {
+  const LIVE_074 = 'receiver version: Heyfleet 0.7.4 (unverified, as far as Heyfleet knows)';
+  const HIST_070 = 'receiver version: Heyfleet 0.7.0 (unverified, at send)';
+  const HTTP_503 = Object.assign(new Error('HTTP 503'), { status: 503 });
+
+  const assertConsistentRemoved = (out, messageId, label) => {
+    assert.equal(out.status, 'unknown', `${label}: status unknown`);
+    assert.ok(out.text.includes('removed as a friend'), `${label}: cites removal:\n${out.text}`);
+    assert.ok(!out.text.includes('send again with retry'), `${label}: omits retry advice:\n${out.text}`);
+    assert.ok(!out.text.includes('0.7.4'), `${label}: must not mix live 0.7.4 with removal:\n${out.text}`);
+    assert.ok(!out.text.includes('as far as Heyfleet knows'), `${label}: must not use live suffix with removal:\n${out.text}`);
+    assertReceiverVersionLine(out.text, HIST_070, { expectId: messageId });
+  };
+
+  const assertConsistentRetryable = (out, label) => {
+    assert.equal(out.status, 'unknown', `${label}: status unknown`);
+    assert.ok(out.text.includes('send again with retry'), `${label}: offers retry:\n${out.text}`);
+    assert.ok(!out.text.includes('removed as a friend'), `${label}: does not cite removal:\n${out.text}`);
+    assertReceiverVersionLine(out.text, LIVE_074, { expectId: null });
+  };
+
+  for (const mode of ['initial', 'retry']) {
+    const runWithTiming = async (timing) => {
+      const h = makeSendHarness(t, { prefix: `ver-send-503-${mode}-${timing}-` });
+      keepCard(h.store, B, { now: NOW - HOUR, version: '0.7.0' });
+      h.state.failPublish = HTTP_503;
+
+      let messageId = null;
+      if (mode === 'retry') {
+        // First attempt settles as retryable outcome unknown while B is still 0.7.0.
+        const first = await h.tools.send({ to: `${ADDRESS.get(B)}/kq-b`, body: `503 ${mode} ${timing}` }, { chat: 'chat-kq' });
+        assert.equal(first.status, 'unknown');
+        messageId = first.messageId;
+      }
+
+      const other = otherConnection(h.s, h.file);
+      let hook = null;
+      h.state.customWait = async (requestId, drains) => {
+        await drains;
+        // B updates to 0.7.4 after the outbox drain settles, right before sendResult runs.
+        keepCard(h.store, B, { now: NOW + MINUTE, version: '0.7.4' });
+        if (timing === 'before') {
+          friends.removeFriend(other, { peerId: B.id, now: NOW + 2 * MINUTE });
+        } else if (timing === 'interleaved') {
+          hook = hookAfterNoRemovalMark(h.store, () => friends.removeFriend(other, { peerId: B.id, now: NOW + 2 * MINUTE }));
+        }
+        const row = h.store.db.prepare('SELECT status, result FROM outbox WHERE request_id = ?').get(requestId);
+        return { status: 'done', result: JSON.parse(row.result ?? 'null') };
+      };
+
+      let out;
+      try {
+        out = mode === 'initial'
+          ? await h.tools.send({ to: `${ADDRESS.get(B)}/kq-b`, body: `503 ${mode} ${timing}` }, { chat: 'chat-kq' })
+          : await h.tools.send({ retry: messageId }, { chat: 'chat-kq' });
+      } finally {
+        hook?.restore();
+        h.state.customWait = null;
+      }
+      const id = messageId ?? out.messageId;
+      return { h, other, hook, out, id };
+    };
+
+    // 1. Control BEFORE lookup: removal committed before sendResult -> cites removal + 0.7.0 at send.
+    {
+      const { out, id } = await runWithTiming('before');
+      assertConsistentRemoved(out, id, `${mode} before-lookup control`);
+    }
+
+    // 2. Interleaved right after first no-mark query: must read ONE consistent snapshot
+    // (either removed + 0.7.0 at send, OR retryable + 0.7.4 live — never removed + 0.7.4 live).
+    {
+      const { h, hook, out, id } = await runWithTiming('interleaved');
+      assert.equal(hook?.fired, 1, `${mode} interleaved: second-connection removal ran right after "no mark" read`);
+      if (out.text.includes('removed as a friend')) {
+        assertConsistentRemoved(out, id, `${mode} interleaved (removed branch)`);
+      } else {
+        assertConsistentRetryable(out, `${mode} interleaved (pre-removal branch)`);
+      }
+      // Subsequent retry sees the committed removal and reports historical 0.7.0 at send.
+      const after = await h.tools.send({ retry: id }, { chat: 'chat-kq' });
+      assertConsistentRemoved(after, id, `${mode} subsequent retry after interleaved`);
+    }
+
+    // 3. Control AFTER lookup: no removal during lookup -> offers retry + live 0.7.4; removing afterwards makes next retry report removal + 0.7.0 at send.
+    {
+      const { h, other, out, id } = await runWithTiming('after');
+      assertConsistentRetryable(out, `${mode} after-lookup control`);
+      friends.removeFriend(other, { peerId: B.id, now: NOW + 2 * MINUTE });
+      const later = await h.tools.send({ retry: id }, { chat: 'chat-kq' });
+      assertConsistentRemoved(later, id, `${mode} retry after post-answer removal`);
+    }
   }
 });
