@@ -560,3 +560,114 @@ test('simulated 0.6.0 remove and 0.6.0 re-add under peer clock skew: mismatched 
   assert.equal((await deliver(ctx, [correctedNotice.pulled], T_CORRECTED)).results[0].result, 'stored');
   assert.deepEqual(friends.peerVersion(ctx.store, ID_B), { state: 'known', version: '0.7.1' }, 'post-re-add earlier timestamp updated peerVersion');
 });
+
+// ------------------------------------------------------------ messages.sender_version retention scope
+
+test('expired kept-hello leaves no permanent version history in messages after 8 days and settleWaiting', T, async (t) => {
+  const ctx = setup(t, { prefix: 'version-expired-hello-' });
+  storeCardAs060(ctx.store, directory.readCard(makeCardOf(B, { now: NOW - 2 * HOUR, version: null })));
+
+  const hello = makeMessage({
+    kind: 'hello',
+    from: B,
+    to: A,
+    id: mid(61),
+    created: NOW,
+    expires: NOW + WEEK,
+    attrs: { heyfleet: '0.7.6' },
+    sealAttrs: { v: '1', k: 'hello', to: friends.idText(A.id) },
+  });
+  const res = await deliver(ctx, [hello.pulled], NOW);
+  assert.equal(res.results[0].result, 'applied');
+  assert.equal(res.results[0].reason, 'kept');
+
+  // Pending kept-hello holds 0.7.6 while unexpired, but messages duplicate row keeps sender_version NULL.
+  const [kept] = pendingRows(ctx.store).filter((r) => r.message_id === hello.idHex);
+  assert.equal(kept.kind, 'kept-hello');
+  assert.equal(kept.sender_version, '0.7.6');
+  assert.equal(messageRow(ctx.store, hello.idHex).sender_version, null, 'hello duplicate row holds no sender_version');
+
+  // Never accept it; advance fake clock 8 days and settleWaiting.
+  await settleWaiting({ lease: ctx.lease, identity: A, now: NOW + 8 * DAY, certs });
+  assert.deepEqual(pendingRows(ctx.store).filter((r) => r.message_id === hello.idHex), [], 'expired kept-hello deleted');
+  assert.equal(messageRow(ctx.store, hello.idHex).sender_version, null, 'messages row for expired hello leaves no version history');
+});
+
+test('messages.sender_version is null for accept, read, and rotate rows while kept on notice, end, friends, and sent', T, async (t) => {
+  const ctx = setup(t, { prefix: 'version-msg-col-scope-' });
+  storeCardAs060(ctx.store, directory.readCard(makeCardOf(B, { now: NOW - 2 * HOUR, version: null })));
+  const { request } = friends.addFriend(ctx.store, { self: selfOf(A), peer: { id: B.id, code: codeRaw(B) }, now: NOW - HOUR });
+  clearOutbox(ctx.store);
+
+  // 1. accept -> becomes friend, updates friends.peer_version, messages.sender_version is NULL.
+  const accept = makeMessage({
+    kind: 'accept',
+    from: B,
+    to: A,
+    id: mid(62),
+    created: NOW,
+    expires: NOW + DAY,
+    payload: { request: Buffer.from(request, 'hex'), senderCode: codeRaw(B), receiverCode: codeRaw(A) },
+    attrs: { heyfleet: '0.7.1' },
+    sealAttrs: { v: '1', k: 'accept', to: friends.idText(A.id) },
+  });
+  assert.equal((await deliver(ctx, [accept.pulled], NOW)).results[0].reason, 'friend');
+  assert.equal(messageRow(ctx.store, accept.idHex).sender_version, null, 'accept row has null sender_version');
+  assert.deepEqual(friends.peerVersion(ctx.store, ID_B), { state: 'known', version: '0.7.1' });
+
+  // 2. notice -> messages.sender_version IS stored and updates friends.peer_version.
+  const msg = notice({
+    n: 63,
+    from: B,
+    created: NOW + SECOND,
+    expires: NOW + DAY,
+    attrs: { heyfleet: '0.7.2' },
+    sealAttrs: { v: '1', k: 'notice', to: friends.idText(A.id) },
+  });
+  assert.equal((await deliver(ctx, [msg.pulled], NOW + SECOND)).results[0].result, 'stored');
+  assert.equal(messageRow(ctx.store, msg.idHex).sender_version, '0.7.2', 'notice keeps sender_version');
+  assert.deepEqual(friends.peerVersion(ctx.store, ID_B), { state: 'known', version: '0.7.2' });
+
+  // 3. read -> updates sent.read_version and friends.peer_version, messages.sender_version is NULL.
+  const job = queueJob(ctx.store, { self: A, to: B, created: NOW });
+  clearOutbox(ctx.store);
+  const rd = readOf(job.messageId, {
+    from: B,
+    created: NOW + 2 * SECOND,
+    attrs: { heyfleet: '0.7.3' },
+    sealAttrs: { v: '1', k: 'read', to: friends.idText(A.id) },
+  });
+  assert.equal((await deliver(ctx, [rd.pulled], NOW + 2 * SECOND)).results[0].result, 'applied');
+  assert.equal(messageRow(ctx.store, rd.idHex).sender_version, null, 'read row has null sender_version');
+  assert.equal(sentRowOf(ctx.store, job.messageId).read_version, '0.7.3', 'sent.read_version preserved');
+  assert.deepEqual(friends.peerVersion(ctx.store, ID_B), { state: 'known', version: '0.7.3' });
+
+  // 4. rotate -> updates friends.peer_version, messages.sender_version is NULL.
+  const rot = makeMessage({
+    kind: 'rotate',
+    from: B,
+    to: A,
+    id: mid(64),
+    created: NOW + 3 * SECOND,
+    expires: NOW + DAY,
+    attrs: { heyfleet: '0.7.4' },
+    sealAttrs: { v: '1', k: 'rotate', to: friends.idText(A.id) },
+  });
+  assert.equal((await deliver(ctx, [rot.pulled], NOW + 3 * SECOND)).results[0].result, 'applied');
+  assert.equal(messageRow(ctx.store, rot.idHex).sender_version, null, 'rotate row has null sender_version');
+  assert.deepEqual(friends.peerVersion(ctx.store, ID_B), { state: 'known', version: '0.7.4' });
+
+  // 5. end -> updates sent.end_version, friends.peer_version, AND messages.sender_version on end-<jobId>.
+  const endMsg = endFrom(job.messageId, {
+    from: B,
+    to: A,
+    created: NOW + 4 * SECOND,
+    outcome: 'done',
+    result: 'ok',
+    attrs: { heyfleet: '0.7.5' },
+  });
+  assert.equal((await deliver(ctx, [endMsg.pulled], NOW + 4 * SECOND)).results[0].result, 'applied');
+  assert.equal(messageRow(ctx.store, `end-${job.messageId}`).sender_version, '0.7.5', 'end row keeps sender_version');
+  assert.equal(sentRowOf(ctx.store, job.messageId).end_version, '0.7.5', 'sent.end_version preserved');
+  assert.deepEqual(friends.peerVersion(ctx.store, ID_B), { state: 'known', version: '0.7.5' });
+});

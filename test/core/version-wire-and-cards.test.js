@@ -19,6 +19,10 @@ import { openStore } from '../../core/store.js';
 import { startMailroom } from '../../core/mailroom.js';
 import { packageVersion } from '../../core/tool-server.js';
 import { build } from '../../scripts/build.js';
+import { setup as runSetup } from '../../core/setup.js';
+import { rotate as runRotate } from '../../core/rotate.js';
+import { loadOrCreateIdentity } from '../../core/identity.js';
+import { Lease } from '../../core/lease.js';
 import { receiveBatch } from '../../core/receive.js';
 import { createTools } from '../../core/tools.js';
 import { setChat } from '../../core/chats.js';
@@ -31,14 +35,16 @@ import { encodeSigned } from '../../core/wire.js';
 import { signBoth } from '../../core/signature.js';
 import { scratch, repoRoot } from './helpers/procs.js';
 import { SCHEMA_052 } from './helpers/schema-0.5.2.js';
+import { v052, v060, SCHEMA_060 } from './helpers/legacy-wire.js';
+import { world as setupWorld, SKIP as SETUP_SKIP } from './helpers/setup-fakes.js';
 import {
-  A, B, C, NOW, SECOND, MINUTE, HOUR, DAY, WEEK,
-  ACCOUNT_A, ACCOUNT_B, ADDRESS, REPLY_TO, SUBSCRIPTION,
-  certs, hex, mid, req, codeRaw, seedsOf,
+  A, B, B2, C, NOW, SECOND, MINUTE, HOUR, DAY, WEEK,
+  ACCOUNT_A, ACCOUNT_B, ACCOUNT_C, ADDRESS, REPLY_TO, SUBSCRIPTION,
+  certs, hex, mid, req, codeRaw, selfOf, seedsOf,
   makeMessage, notice, setup, fakePubSub, acks, otherConnection,
 } from './helpers/messages.js';
 import { befriendOn, cardKeys, clearOutbox } from './helpers/peers.js';
-import { jobFrom, endFrom, opened, queueJob } from './helpers/ends.js';
+import { jobFrom, endFrom, opened, queueJob, messageRow } from './helpers/ends.js';
 import { freshId, readOf } from './helpers/read-report.js';
 
 const T = { timeout: 30_000 };
@@ -66,143 +72,22 @@ function writeJson(file, value) {
   fs.writeFileSync(file, typeof value === 'string' ? value : `${JSON.stringify(value, null, 2)}\n`);
 }
 
-// Exact 0.6.0 schema (with takes, jobs, jobs_since, and RECORD columns on messages/sent,
-// before any version-of-other-side columns were added).
-const SCHEMA_060 = `
-CREATE TABLE friends (
-  id TEXT PRIMARY KEY,
-  code TEXT,
-  pinned_keys BLOB,
-  previous_keys BLOB,
-  address TEXT,
-  state TEXT,
-  account_last_seen TEXT,
-  owner_added_at INTEGER,
-  removed_at INTEGER,
-  outstanding_request TEXT,
-  reports_reading INTEGER NOT NULL DEFAULT 0,
-  jobs TEXT,
-  jobs_since INTEGER
-);
-CREATE TABLE cards (
-  id TEXT PRIMARY KEY,
-  created INTEGER,
-  expires INTEGER,
-  data BLOB,
-  takes TEXT
-);
-CREATE TABLE pending (
-  message_id TEXT PRIMARY KEY,
-  kind TEXT,
-  from_id TEXT,
-  created INTEGER,
-  expires INTEGER,
-  data BLOB
-);
-CREATE TABLE messages (
-  message_id TEXT PRIMARY KEY,
-  kind TEXT,
-  from_id TEXT,
-  from_bot TEXT,
-  from_address TEXT,
-  to_bot TEXT,
-  to_chat TEXT,
-  reply_to TEXT,
-  body TEXT,
-  created INTEGER,
-  expires INTEGER,
-  account TEXT,
-  outcome TEXT,
-  wake INTEGER NOT NULL DEFAULT 0,
-  state TEXT NOT NULL DEFAULT 'unread' CHECK (state IN ('unread', 'read')),
-  read_at INTEGER,
-  start TEXT,
-  start_at INTEGER,
-  ended TEXT,
-  ended_at INTEGER,
-  result TEXT,
-  removed INTEGER
-);
-CREATE TABLE sent (
-  message_id TEXT PRIMARY KEY,
-  request_id TEXT NOT NULL,
-  to_id TEXT NOT NULL,
-  tell_bot TEXT NOT NULL,
-  tell_chat TEXT NOT NULL DEFAULT '',
-  due INTEGER,
-  state TEXT NOT NULL DEFAULT 'waiting' CHECK (state IN ('waiting', 'read', 'reported')),
-  read_at INTEGER,
-  start TEXT,
-  start_at INTEGER,
-  ended TEXT,
-  ended_at INTEGER,
-  result TEXT,
-  removed INTEGER
-);
-CREATE TABLE refused (
-  message_id TEXT NOT NULL,
-  from_id TEXT NOT NULL,
-  expires INTEGER NOT NULL,
-  reason TEXT,
-  PRIMARY KEY (message_id, from_id)
-);
-CREATE TABLE announced (
-  message_id TEXT NOT NULL,
-  chat_id TEXT NOT NULL,
-  PRIMARY KEY (message_id, chat_id)
-);
-CREATE TABLE attempts (
-  message_id TEXT NOT NULL,
-  chat_id TEXT NOT NULL DEFAULT '',
-  channel TEXT NOT NULL,
-  count INTEGER NOT NULL DEFAULT 0,
-  PRIMARY KEY (message_id, chat_id, channel)
-);
-CREATE TABLE chats (
-  chat_id TEXT PRIMARY KEY,
-  bot TEXT NOT NULL,
-  name TEXT NOT NULL,
-  set_at INTEGER,
-  UNIQUE (bot, name)
-);
-CREATE TABLE tickets (
-  ticket TEXT PRIMARY KEY,
-  chat_id TEXT NOT NULL,
-  created INTEGER NOT NULL
-);
-CREATE TABLE outbox (
-  seq INTEGER PRIMARY KEY AUTOINCREMENT,
-  request_id TEXT NOT NULL UNIQUE,
-  kind TEXT NOT NULL,
-  payload TEXT,
-  status TEXT NOT NULL CHECK (status IN ('pending', 'done')),
-  result TEXT,
-  created INTEGER
-);
-CREATE TABLE lease (
-  one INTEGER PRIMARY KEY CHECK (one = 1),
-  holder TEXT,
-  generation INTEGER NOT NULL,
-  heartbeat INTEGER NOT NULL
-);
-INSERT OR IGNORE INTO lease (one, holder, generation, heartbeat) VALUES (1, NULL, 0, 0);
-CREATE TABLE state (
-  key TEXT PRIMARY KEY,
-  value TEXT NOT NULL
-);
-CREATE TABLE audit (
-  seq INTEGER PRIMARY KEY AUTOINCREMENT,
-  time INTEGER NOT NULL,
-  direction TEXT NOT NULL CHECK (direction IN ('in', 'out')),
-  id TEXT,
-  kind TEXT,
-  from_id TEXT,
-  to_id TEXT,
-  account TEXT,
-  outcome TEXT,
-  result TEXT
-);
-`;
+function deterministicOutboxTools({ store, lease, handler, identity, address, account, clock, choice = false }) {
+  let drains = Promise.resolve();
+  let waitCalls = 0;
+  const kick = () => {
+    drains = drains.then(() => runOutbox(lease, handler));
+  };
+  const wait = async (requestId) => {
+    waitCalls += 1;
+    await drains;
+    const row = store.db.prepare('SELECT status, result FROM outbox WHERE request_id = ?').get(requestId);
+    if (row?.status === 'done') return { status: 'done', result: JSON.parse(row.result ?? 'null') };
+    return { status: 'timeout' };
+  };
+  const tools = createTools({ store, identity, address, account, clock, kick, wait, choice });
+  return { tools, get waitCalls() { return waitCalls; } };
+}
 
 // Exact 0.6.0 card write statement (sets takes, leaves cards.version untouched/NULL).
 function storeCardAs060(store, card) {
@@ -636,6 +521,7 @@ test('startMailroom captures version once at startup and passes it through lease
   writeJson(manifestFile, { name: 'heyfleet', version: '0.7.0-beta.1' });
 
   let now = NOW;
+  let leaseNow = NOW;
   const cardPublishes = [];
   const msgPublishes = [];
   const firstCard = deferred();
@@ -728,6 +614,7 @@ test('startMailroom captures version once at startup and passes it through lease
     directorySubscription: DIR_SUB,
     certs,
     clock: () => now,
+    leaseClock: () => leaseNow,
     holder: 'mailroom-test',
     takeoverMs: 600_000,
     renewMs: 600_000,
@@ -752,16 +639,19 @@ test('startMailroom captures version once at startup and passes it through lease
   await Promise.all([firstCard.promise, firstNotice.promise]);
   assert.equal(cardPublishes[0].attributes.heyfleet, '0.7.0-beta.1', 'gen 1 card');
   assert.equal(msgPublishes[0].attributes.heyfleet, '0.7.0-beta.1', 'gen 1 notice');
+  assert.equal(ctx.store.db.prepare('SELECT heartbeat FROM lease WHERE one = 1').get().heartbeat, leaseNow, 'lease uses injected leaseClock');
 
-  // Force lease takeover in SQLite directly (no real timer wait), then unblock pull so guard detects lease loss.
+  // Force lease takeover in SQLite directly using the controlled lease clock (no Date.now),
+  // then unblock pull so guard detects lease loss.
   const gen1 = room.lease.generation;
-  ctx.store.db.prepare(`UPDATE lease SET holder = 'other', generation = generation + 1, heartbeat = ? WHERE one = 1`).run(Date.now() + 600_000);
+  ctx.store.db.prepare(`UPDATE lease SET holder = 'other', generation = generation + 1, heartbeat = ? WHERE one = 1`).run(leaseNow + 600_000);
   pullGate.resolve();
   await enteredStandbyAfterLoss.promise;
 
-  // Modify manifest on disk while in standby, advance fake clock past card refresh interval, queue notice 2, release other holder, and kick to re-acquire immediately.
+  // Modify manifest on disk while in standby, advance fake clocks, queue notice 2, release other holder, and kick to re-acquire immediately.
   writeJson(manifestFile, { name: 'heyfleet', version: '0.9.9' });
   now += directory.CARD_REFRESH_MS + SECOND;
+  leaseNow += 1_000_000;
   enqueue(ctx.store, {
     kind: 'notice',
     payload: {
@@ -1008,16 +898,16 @@ test('display-only invariant: heyfleet 999.999.999 never grants long texts, jobs
     },
   };
   const handler = createPublisher({ lease: ctx.lease, identity: A, pubsub, account: ACCOUNT_A, clock: () => NOW, version: '0.7.0' });
-  const tools = createTools({
+  const driver = deterministicOutboxTools({
     store: ctx.store,
+    lease: ctx.lease,
+    handler,
     identity: A,
     address: ADDRESS_A,
     account: ACCOUNT_A,
-    submitTimeoutMs: 5000,
-    pollMs: 5,
     clock: () => NOW,
-    kick: () => { runOutbox(ctx.lease, handler); },
   });
+  const { tools } = driver;
 
   // 1. 501-char limit follows takes, not heyfleet.
   const longToB = await tools.send({ to: `${ADDRESS.get(B)}/kq-b`, body: 'x'.repeat(501) }, { chat: 'chat-kq' });
@@ -1068,4 +958,324 @@ test('display-only invariant: heyfleet 999.999.999 never grants long texts, jobs
   assert.equal(endC.status, 'ended');
   await runOutbox(ctx.lease, handler);
   assert.equal(sentToGoogle.at(-1).attributes.k, 'end', 'C gets native end despite missing heyfleet');
+  assert.ok(driver.waitCalls >= 4, 'all sends completed through injected deterministic wait');
+});
+
+// ------------------------------------------------------------ CLI startup capture (setup & rotate)
+
+test('setup() captures version synchronously at entry (valid or null) and ignores in-flight manifest edits', { ...T, skip: SETUP_SKIP }, async (t) => {
+  // Case A: valid 0.7.1 at entry, overwritten to 0.8.2 before first await finishes.
+  {
+    const w = setupWorld(t);
+    const manifestDir = path.join(w.home, 'manifest-a');
+    const manifestFile = path.join(manifestDir, 'package.json');
+    const versionBaseUrl = pathToFileURL(path.join(manifestDir, 'core', 'setup.js')).href;
+    writeJson(manifestFile, { name: 'heyfleet', version: '0.7.1' });
+
+    const pending = runSetup({ harness: 'codex', ...w.deps(), now: () => NOW, versionBaseUrl });
+    writeJson(manifestFile, { name: 'heyfleet', version: '0.8.2' });
+    const res = await pending;
+    assert.equal(res.ok, true, JSON.stringify(res.problems));
+    const cardPub = w.google.published.find((p) => p.topic === directory.DIRECTORY_TOPIC);
+    assert.ok(cardPub, 'card was published');
+    assert.equal(cardPub.messages[0].attributes.heyfleet, '0.7.1', 'kept startup-captured 0.7.1');
+  }
+
+  // Case B: invalid/unreadable manifest at entry (captures null), overwritten to 0.8.2 in flight.
+  {
+    const w = setupWorld(t);
+    const manifestDir = path.join(w.home, 'manifest-b');
+    const manifestFile = path.join(manifestDir, 'package.json');
+    const versionBaseUrl = pathToFileURL(path.join(manifestDir, 'core', 'setup.js')).href;
+    writeJson(manifestFile, { name: 'heyfleet', version: '1.2.3-verified' });
+
+    const pending = runSetup({ harness: 'codex', ...w.deps(), now: () => NOW, versionBaseUrl });
+    writeJson(manifestFile, { name: 'heyfleet', version: '0.8.2' });
+    const res = await pending;
+    assert.equal(res.ok, true, JSON.stringify(res.problems));
+    const cardPub = w.google.published.find((p) => p.topic === directory.DIRECTORY_TOPIC);
+    assert.ok(cardPub, 'card was published');
+    assert.equal(Object.hasOwn(cardPub.messages[0].attributes, 'heyfleet'), false, 'null capture omits heyfleet despite later valid manifest');
+  }
+});
+
+test('rotate() captures version synchronously at entry (valid or null) across card and rotate notices despite in-flight manifest edits', { ...T, skip: SETUP_SKIP }, async (t) => {
+  async function runCase(initialVersion, expectedAttr) {
+    const w = setupWorld(t);
+    const init = await runSetup({ harness: 'codex', ...w.deps(), now: () => NOW, version: '0.6.0' });
+    assert.equal(init.ok, true, JSON.stringify(init.problems));
+    const dir = w.dir('codex');
+    const self = loadOrCreateIdentity(dir);
+    const st = openStore(path.join(dir, 'store.db'));
+    befriendOn(st, self, B, { now: NOW - MINUTE });
+    clearOutbox(st);
+    st.close();
+
+    const manifestDir = path.join(w.home, 'rot-manifest');
+    const manifestFile = path.join(manifestDir, 'package.json');
+    const versionBaseUrl = pathToFileURL(path.join(manifestDir, 'core', 'rotate.js')).href;
+    writeJson(manifestFile, { name: 'heyfleet', version: initialVersion });
+
+    const mark = w.google.published.length;
+    const tokens = { async accessToken() { return 'tok'; } };
+    const pending = runRotate({
+      harness: 'codex',
+      ...w.deps(),
+      tokens,
+      now: () => NOW + MINUTE,
+      versionBaseUrl,
+    });
+    writeJson(manifestFile, { name: 'heyfleet', version: '0.8.2' });
+    const res = await pending;
+    assert.equal(res.ok, true, JSON.stringify(res.problems));
+    assert.equal(res.rotated, true);
+
+    const after = w.google.published.slice(mark);
+    const cardMsg = after.find((p) => p.topic === directory.DIRECTORY_TOPIC)?.messages[0];
+    const rotateMsg = after.find((p) => p.topic === 'messages')?.messages[0];
+    assert.ok(cardMsg, 'new card published');
+    assert.ok(rotateMsg, 'rotate notice published');
+    assert.equal(rotateMsg.attributes.k, 'rotate');
+    if (expectedAttr === null) {
+      assert.equal(Object.hasOwn(cardMsg.attributes, 'heyfleet'), false, 'card omits heyfleet when null captured');
+      assert.equal(Object.hasOwn(rotateMsg.attributes, 'heyfleet'), false, 'rotate notice omits heyfleet when null captured');
+    } else {
+      assert.equal(cardMsg.attributes.heyfleet, expectedAttr, 'card carries startup-captured version');
+      assert.equal(rotateMsg.attributes.heyfleet, expectedAttr, 'rotate notice carries startup-captured version');
+    }
+  }
+
+  await runCase('0.7.1', '0.7.1');
+  await runCase('1.2.3-verified', null);
+});
+
+// ------------------------------------------------------------ pinned offline v0.5.2 & v0.6.0 wire compatibility
+
+for (const legacy of [v052, v060]) {
+  test(`pinned ${legacy.name} readCard and receiveBatch accept actual new envelopes with heyfleet intact across all supported kinds`, T, async (t) => {
+    const s = scratch(t, `version-compat-${legacy.name}-`);
+    const file = path.join(s.dir, 'legacy.db');
+    const store = legacy.openStore(file);
+    s.onCleanup(() => store.close());
+    const lease = new Lease(store, { holder: 'legacy', renewMs: 60_000, clock: () => NOW });
+    s.onCleanup(() => lease.release());
+    assert.equal(lease.tryAcquire(), true);
+
+    // 1. Actual new card WITH heyfleet intact accepted by pinned legacy readCard.
+    const newCard = make(B, { now: NOW - HOUR, version: '0.7.0-test.1', takes: 'long,jobs' });
+    assert.equal(newCard.attributes.heyfleet, '0.7.0-test.1');
+    const parsedCard = legacy.readCard({ data: newCard.data, attributes: newCard.attributes });
+    assert.equal(parsedCard.id, ID_B);
+    legacy.storeCard(store, parsedCard);
+
+    // Prepare sender B -> receiver A envelopes WITH heyfleet intact (never stripped).
+    const toA = { id: A.id, keys: cardKeys(A) };
+    const sealNew = (kind, payload, id = freshId(), created = NOW) => {
+      const m = sealMessage({
+        identity: B, kind, to: toA, messageId: id, created, expires: created + HOUR,
+        account: ACCOUNT_B, payload, version: '0.7.0-test.1',
+      });
+      assert.equal(m.attributes.heyfleet, '0.7.0-test.1', `${kind}: new envelope carries heyfleet`);
+      return { ackId: `ack-${hex(id)}`, messageId: `ps-${hex(id)}`, data: m.data, attributes: m.attributes };
+    };
+
+    // 2. hello (before friend -> kept)
+    const helloEnv = sealNew('hello', { request: req(1), senderCode: codeRaw(B), receiverCode: codeRaw(A) });
+    // 3. accept (seed added state with matching request)
+    const acceptReq = req(2);
+    legacy.seedFriend(store, B, { address: ADDRESS.get(B), now: NOW - MINUTE, state: 'added', request: hex(acceptReq) });
+    const acceptEnv = sealNew('accept', { request: acceptReq, senderCode: codeRaw(B), receiverCode: codeRaw(A) });
+    // 4. notice (short plain notice, supported by both 0.5.2 and 0.6.0)
+    const noticeEnv = sealNew('notice', { fromBot: 'kq-b', toBot: 'kq', toChat: '', replyTo: REPLY_TO, wake: true, body: 'hello from new' });
+    // 5. read
+    const readEnv = sealNew('read', { notice: mid(0x91) });
+    // 6. rotate (carrying a fresh B2 card signed by B2, outer signed by B)
+    const rotCardSigned = encodeSigned({
+      kind: 'card', from: B.id, to: Buffer.alloc(16), id: freshId(), created: NOW, expires: NOW + DAY, account: ACCOUNT_B,
+      payload: { address: ADDRESS.get(B), ...cardKeys(B2) },
+    });
+    const rotCardSig = signBoth(rotCardSigned, seedsOf(B2));
+    const rotateEnv = sealNew('rotate', { card: rotCardSigned, ed25519: rotCardSig.ed25519, mldsa: rotCardSig.mldsa });
+
+    // Deliver accept first to confirm friendship, then notice, read, rotate, and hello (already-friends).
+    const ps = fakePubSub();
+    const batch = [acceptEnv, noticeEnv, readEnv, rotateEnv, helloEnv];
+
+    if (legacy === v060) {
+      // For v0.6.0, also include a job (wake=2) and a native end for an open job in sent!
+      const openJobId = hex(freshId());
+      store.db
+        .prepare(`INSERT INTO sent (message_id, request_id, to_id, tell_bot, tell_chat, state) VALUES (?, 'req-job', ?, 'kq', '', 'waiting')`)
+        .run(openJobId, ID_B);
+      batch.push(
+        sealNew('notice', { fromBot: 'kq-b', toBot: 'kq', toChat: '', replyTo: REPLY_TO, wake: true, job: true, body: 'run job' }),
+        sealNew('end', { notice: Buffer.from(openJobId, 'hex'), outcome: 'done', start: 'press', startAt: NOW - SECOND, result: 'ok' }),
+      );
+    }
+
+    const out = await legacy.receiveBatch({ lease, pubsub: ps, subscription: SUBSCRIPTION, identity: A, batch, now: NOW, certs });
+    for (const r of out.results) {
+      assert.ok(r.result === 'stored' || r.result === 'applied', `${legacy.name} accepted ${r.kind}: ${JSON.stringify(r)}`);
+    }
+    assert.equal(acks(ps)[0].ackIds.length, batch.length, `${legacy.name} acknowledged all supported kinds`);
+  });
+
+  test(`new readCard and receiveBatch accept actual envelopes produced by pinned ${legacy.name} makeCard and sealMessage`, T, async (t) => {
+    const ctx = setup(t, { prefix: `version-from-${legacy.name}-` });
+
+    // 1. Actual legacy card -> new readCard & storeCard record explicit absence.
+    const legCard = legacy.makeCard({ identity: B, address: ADDRESS.get(B), account: ACCOUNT_B, now: NOW - HOUR });
+    assert.equal(Object.hasOwn(legCard.attributes, 'heyfleet'), false, `${legacy.name} card has no heyfleet`);
+    const parsed = directory.readCard({ data: legCard.data, attributes: legCard.attributes });
+    assert.equal(parsed.version, null);
+    assert.equal(directory.storeCard(ctx.store, parsed).outcome, 'stored');
+    assert.equal(ctx.store.db.prepare('SELECT version FROM cards WHERE id = ?').get(ID_B).version, `${parsed.messageId} `);
+
+    const { request } = friends.addFriend(ctx.store, { self: selfOf(A), peer: { id: B.id, code: codeRaw(B) }, now: NOW - MINUTE });
+    clearOutbox(ctx.store);
+
+    const toA = { id: A.id, keys: cardKeys(A) };
+    const sealLeg = (kind, payload, id = freshId(), created = NOW) => {
+      const m = legacy.sealMessage({
+        identity: B, kind, to: toA, messageId: id, created, expires: created + HOUR, account: ACCOUNT_B, payload,
+      });
+      assert.equal(Object.hasOwn(m.attributes, 'heyfleet'), false, `${legacy.name} ${kind} has no heyfleet`);
+      return { idHex: hex(id), pulled: { ackId: `ack-${hex(id)}`, messageId: `ps-${hex(id)}`, data: m.data, attributes: m.attributes } };
+    };
+
+    const acceptLeg = sealLeg('accept', { request: Buffer.from(request, 'hex'), senderCode: codeRaw(B), receiverCode: codeRaw(A) });
+    const noticeLeg = sealLeg('notice', { fromBot: 'kq-b', toBot: 'kq', toChat: '', replyTo: REPLY_TO, wake: true, body: `from ${legacy.name}` });
+    const readLeg = sealLeg('read', { notice: mid(0x92) });
+    const rotCardSigned = encodeSigned({
+      kind: 'card', from: B.id, to: Buffer.alloc(16), id: freshId(), created: NOW, expires: NOW + DAY, account: ACCOUNT_B,
+      payload: { address: ADDRESS.get(B), ...cardKeys(B2) },
+    });
+    const rotCardSig = signBoth(rotCardSigned, seedsOf(B2));
+    const rotateLeg = sealLeg('rotate', { card: rotCardSigned, ed25519: rotCardSig.ed25519, mldsa: rotCardSig.mldsa });
+
+    const batch = [acceptLeg.pulled, noticeLeg.pulled, readLeg.pulled, rotateLeg.pulled];
+    let jobLeg = null;
+    let endLeg = null;
+    let openJob = null;
+    if (legacy === v060) {
+      openJob = queueJob(ctx.store, { self: A, to: B, created: NOW - SECOND });
+      clearOutbox(ctx.store);
+      jobLeg = sealLeg('notice', { fromBot: 'kq-b', toBot: 'kq', toChat: '', replyTo: REPLY_TO, wake: true, job: true, body: 'job from 0.6.0' });
+      endLeg = sealLeg('end', { notice: Buffer.from(openJob.messageId, 'hex'), outcome: 'done', start: 'press', startAt: NOW - SECOND, result: 'done' });
+      batch.push(jobLeg.pulled, endLeg.pulled);
+    }
+
+    const ps = fakePubSub();
+    const out = await receiveBatch({ lease: ctx.lease, pubsub: ps, subscription: SUBSCRIPTION, identity: A, batch, now: NOW, certs });
+    for (const r of out.results) {
+      assert.ok(r.result === 'stored' || r.result === 'applied', `new receiver accepted ${legacy.name} ${r.kind}: ${JSON.stringify(r)}`);
+    }
+    assert.equal(messageRow(ctx.store, noticeLeg.idHex).sender_version, '', `${legacy.name} notice recorded as explicit absence`);
+    if (legacy === v060) {
+      assert.equal(messageRow(ctx.store, jobLeg.idHex).sender_version, '', '0.6.0 job recorded as explicit absence');
+      assert.equal(messageRow(ctx.store, `end-${openJob.messageId}`).sender_version, '', '0.6.0 end recorded as explicit absence');
+    }
+    assert.deepEqual(friends.peerVersion(ctx.store, ID_B), { state: 'unknown', version: null });
+  });
+}
+
+// ------------------------------------------------------------ explicit job start decisions (display-only)
+
+test('display-only invariant: explicit Start, Do not, Always, and word-based start decisions ignore missing, replaced, malformed, and 999.999.999 heyfleet claims', T, async (t) => {
+  const ctx = setup(t, { prefix: 'version-explicit-decisions-' });
+  befriendOn(ctx.store, A, B, { card: false, now: NOW - DAY });
+  befriendOn(ctx.store, A, C, { card: false, now: NOW - DAY });
+  directory.storeCard(ctx.store, pulled(make(B, { now: NOW - HOUR, takes: 'long,jobs', version: '999.999.999' })));
+  directory.storeCard(ctx.store, pulled(make(C, { now: NOW - HOUR, takes: 'long,jobs', version: null, account: ACCOUNT_C })));
+  assert.equal(setChat(ctx.store, { chat: 'chat-kq', bot: 'kq', now: NOW - DAY }).status, 'set');
+  clearOutbox(ctx.store);
+
+  const wire = [];
+  const pubsub = {
+    async publish(_topic, messages, opts) {
+      opts?.guard?.();
+      wire.push(...messages);
+      return [`m-${wire.length}`];
+    },
+  };
+  let now = NOW;
+  const handler = createPublisher({ lease: ctx.lease, identity: A, pubsub, account: ACCOUNT_A, clock: () => now, version: '0.7.0' });
+  const { tools } = deterministicOutboxTools({
+    store: ctx.store,
+    lease: ctx.lease,
+    handler,
+    identity: A,
+    address: ADDRESS_A,
+    account: ACCOUNT_A,
+    clock: () => now,
+    choice: true,
+  });
+
+  async function receiveWaitingJob(from, heyfleetAttr, body) {
+    now += SECOND;
+    const job = jobFrom({
+      from,
+      to: A,
+      created: now - 500,
+      replyTo: `${ADDRESS.get(from)}/kq-peer/home`,
+      body,
+    });
+    if (heyfleetAttr !== undefined) job.pulled.attributes.heyfleet = heyfleetAttr;
+    const [res] = (await receiveBatch({
+      lease: ctx.lease, pubsub: fakePubSub(), subscription: SUBSCRIPTION, identity: A,
+      batch: [job.pulled], now, certs,
+    })).results;
+    assert.equal(res.result, 'stored', `job stored (${res.reason})`);
+    const read = await tools.inbox({ id: job.idHex }, { chat: 'chat-kq' });
+    assert.equal(read.status, 'ok', read.text);
+    return job.idHex;
+  }
+
+  // 1. Explicit Start button (`choice_press` 'start') works identically across 999.999.999, malformed, replaced, and missing claims; friend stays 'ask'.
+  for (const [label, claim] of [
+    ['high', '999.999.999'],
+    ['malformed', '1.2.3-verified'],
+    ['replaced', '0.5.0'],
+    ['missing', undefined],
+  ]) {
+    const id = await receiveWaitingJob(B, claim, `start-${label}`);
+    assert.equal(messageRow(ctx.store, id).start, null, `${label}: waits before press`);
+    const pressed = await tools.choice_press({ id, choice: 'start' });
+    assert.equal(pressed.status, 'ok', label);
+    assert.equal(pressed.pressed, true, label);
+    assert.equal(messageRow(ctx.store, id).start, 'press', `${label}: started by press`);
+    assert.equal(friends.friendJobs(ctx.store, hex(B.id)).jobs, 'ask', `${label}: friend remains ask`);
+  }
+
+  // 2. Explicit Do not button (`choice_press` 'do-not') refuses a job even with heyfleet 999.999.999; friend stays 'ask'.
+  const deniedId = await receiveWaitingJob(B, '999.999.999', 'do-not-high');
+  const denied = await tools.choice_press({ id: deniedId, choice: 'do-not' });
+  assert.equal(denied.status, 'ok');
+  assert.equal(denied.pressed, true);
+  assert.equal(messageRow(ctx.store, deniedId).ended, 'refused');
+  assert.equal(messageRow(ctx.store, deniedId).result, 'The user said no.');
+  assert.equal(friends.friendJobs(ctx.store, hex(B.id)).jobs, 'ask');
+
+  // 3. Word-based start (`inbox({ start: id })`) records 'word' identically for 999.999.999 and missing heyfleet; friend stays 'ask'.
+  for (const [label, claim] of [['high', '999.999.999'], ['missing', undefined]]) {
+    const id = await receiveWaitingJob(B, claim, `word-${label}`);
+    const started = await tools.inbox({ start: id }, { chat: 'chat-kq' });
+    assert.equal(started.status, 'ok', started.text);
+    assert.equal(messageRow(ctx.store, id).start, 'word', `${label}: started by word`);
+    assert.equal(friends.friendJobs(ctx.store, hex(B.id)).jobs, 'ask', `${label}: word start does not flip to at-once`);
+  }
+
+  // 4. Explicit "From now on always start" (`choice_press` 'always') works even with missing or malformed heyfleet,
+  //    and subsequent jobs start at-once regardless of missing/replaced/malformed claims.
+  const alwaysC = await receiveWaitingJob(C, undefined, 'always-missing');
+  const pressedAlways = await tools.choice_press({ id: alwaysC, choice: 'always' });
+  assert.equal(pressedAlways.status, 'ok');
+  assert.equal(pressedAlways.pressed, true);
+  assert.equal(messageRow(ctx.store, alwaysC).start, 'press');
+  assert.equal(friends.friendJobs(ctx.store, hex(C.id)).jobs, 'at-once', 'C switched to at-once despite missing heyfleet');
+
+  for (const [label, claim] of [['missing', undefined], ['replaced', '0.5.0'], ['malformed', '1.2.3-verified']]) {
+    const nextId = await receiveWaitingJob(C, claim, `auto-${label}`);
+    assert.equal(messageRow(ctx.store, nextId).start, 'at-once', `subsequent job (${label}) starts at-once by friend setting`);
+  }
 });

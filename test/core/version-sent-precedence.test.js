@@ -44,26 +44,37 @@ function makeHarness(t, { prefix = 'version-sent-', friendsList = [B] } = {}) {
 
   const time = { now: NOW };
   const wire = [];
-  const state = { failPublish: null };
+  const state = { failPublish: null, onPublish: null, waitCalls: 0 };
   const pubsub = {
     async publish(_topic, messages, opts) {
       opts?.guard?.();
       wire.push(...messages);
+      await state.onPublish?.(messages);
       if (state.failPublish) throw state.failPublish;
       return messages.map((_, i) => `p-${wire.length}-${i}`);
     },
   };
   const handler = createPublisher({ lease: ctx.lease, identity: A, pubsub, account: ACCOUNT_A, clock: () => time.now, version: '0.7.0' });
   const drain = () => runOutbox(ctx.lease, handler);
+  let drains = Promise.resolve();
+  const kick = () => {
+    drains = drains.then(() => drain());
+  };
+  const wait = async (requestId) => {
+    state.waitCalls += 1;
+    await drains;
+    const row = ctx.store.db.prepare('SELECT status, result FROM outbox WHERE request_id = ?').get(requestId);
+    if (row?.status === 'done') return { status: 'done', result: JSON.parse(row.result ?? 'null') };
+    return { status: 'timeout' };
+  };
   const tools = createTools({
     store: ctx.store,
     identity: A,
     address: ADDRESS_A,
     account: ACCOUNT_A,
-    submitTimeoutMs: 5000,
-    pollMs: 5,
     clock: () => time.now,
-    kick: () => { drain(); },
+    kick,
+    wait,
   });
   const deliver = (batch, now = time.now) =>
     receiveBatch({ lease: ctx.lease, pubsub: fakePubSub(), subscription: SUBSCRIPTION, identity: A, batch, now, certs });
@@ -72,6 +83,25 @@ function makeHarness(t, { prefix = 'version-sent-', friendsList = [B] } = {}) {
 }
 
 // ------------------------------------------------------------ send snapshot, 501-char refusal, native end, fallback fyi
+
+test('tools.send completes via injected wait driven by runOutbox drain completion without wall-clock deadlines', T, async (t) => {
+  const h = makeHarness(t, { prefix: 'version-wait-no-clock-' });
+  keepCard(h.store, B, { now: NOW - HOUR, version: '0.7.0' });
+
+  // Jump wall-clock Date.now() forward past any default submitTimeoutMs during publish:
+  // deterministic wait driven by drain completion must still succeed with published.
+  const realDateNow = Date.now;
+  let offset = 0;
+  Date.now = () => realDateNow() + offset;
+  t.after(() => { Date.now = realDateNow; });
+  h.state.onPublish = async () => {
+    offset += 60_000;
+  };
+
+  const out = await h.tools.send({ to: `${ADDRESS.get(B)}/kq-b`, body: 'deterministic wait' }, { chat: 'chat-kq' });
+  assert.equal(h.state.waitCalls, 1, 'createTools used the injected deterministic wait');
+  assert.equal(out.status, 'published', 'wall-clock jump did not cause a timeout');
+});
 
 test('tools.send records toVersion and toVersionState in outbox.payload for known, unknown, and unseen friends without putting them on the wire', T, async (t) => {
   const h = makeHarness(t, { prefix: 'version-send-snap-', friendsList: [B, C] });
