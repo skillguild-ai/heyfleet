@@ -29,7 +29,7 @@ import { mcpStreams, mcpClient } from '../../core/helpers/mcp-client.js';
 import { A, B, T0, SECOND, MINUTE, DAY, ADDRESS, ACCOUNT_B, REPLY_TO, SUBSCRIPTION, certs, fakePubSub } from '../../core/helpers/messages.js';
 import { jobFrom } from '../../core/helpers/ends.js';
 import { LAST_MAIL, closeWaits, JOB_WAITS_TOLD, JOB_WAITS, JOB_WHEN_OVER } from '../../core/helpers/answers.js';
-import { JOB_CHOICE_TOLD, JOB_CHOICE } from '../../core/helpers/choice-page.js';
+import { JOB_CHOICE_TOLD_ORCA, JOB_CHOICE_ORCA } from '../../core/helpers/choice-page.js';
 import { KQ_ID, HOME_S, makeBotFolder, psOf, chatsOf, botHome, ownChat, fakeOrca, orcaStore, holdHome, within } from './helpers.js';
 
 const T = { timeout: 30_000 };
@@ -69,7 +69,7 @@ test('wakeDue with choice left out (the default) or true: the mail of a job that
     const id = await w.arrive();
     await w.wake(opts);
     assert.equal(w.mails.length, 1, JSON.stringify(opts));
-    assert.equal(w.mails[0].text, [jobFirst(id, ARRIVED - SECOND), JOB_CHOICE_TOLD, JOB_WHEN_OVER, LAST_MAIL, BODY, closeWaits(id)].join('\n'), JSON.stringify(opts));
+    assert.equal(w.mails[0].text, [jobFirst(id, ARRIVED - SECOND), JOB_CHOICE_TOLD_ORCA, JOB_WHEN_OVER, LAST_MAIL, BODY, closeWaits(id)].join('\n'), JSON.stringify(opts));
   }
 });
 
@@ -78,7 +78,7 @@ test('wakeDue with choice left out or true, a reply-to that cannot be told: the 
     const w = world(t);
     const id = await w.arrive({ replyTo: 'owner/mac-z/codex/kq-b/home' });
     await w.wake(opts);
-    assert.equal(w.mails[0].text.split('\n')[1], JOB_CHOICE, JSON.stringify(opts));
+    assert.equal(w.mails[0].text.split('\n')[1], JOB_CHOICE_ORCA, JSON.stringify(opts));
     assert.equal(w.mails[0].text.split('\n').at(-1), closeWaits(id), JSON.stringify(opts));
   }
 });
@@ -99,8 +99,8 @@ test('wakeDue with choice false, a reply-to that cannot be told: the line that a
 });
 
 for (const [what, extra, line] of [
-  ['choice true', { choice: true }, JOB_CHOICE_TOLD],
-  ['choice left out', {}, JOB_CHOICE_TOLD],
+  ['choice true', { choice: true }, JOB_CHOICE_TOLD_ORCA],
+  ['choice left out', {}, JOB_CHOICE_TOLD_ORCA],
   ['choice false', { choice: false }, JOB_WAITS_TOLD],
 ]) {
   test(`startWaker hands ${what} on to each round`, T, async (t) => {
@@ -121,7 +121,7 @@ for (const [what, extra, line] of [
 
 test('startOrcaToolServer inbox for a waiting job: calls show_choice by default (choice omitted), and asks in words with choice false', T, async (t) => {
   for (const [what, extra, firstLine, againLine] of [
-    ['choice left out', {}, JOB_CHOICE_TOLD, JOB_CHOICE],
+    ['choice left out', {}, JOB_CHOICE_TOLD_ORCA, JOB_CHOICE_ORCA],
     ['choice false', { choice: false }, JOB_WAITS_TOLD, JOB_WAITS],
   ]) {
     const s = scratch(t, 'orca-inbox-choice-');
