@@ -30,8 +30,10 @@
 // time. Times are seconds from the first wake. Since 2026-12-28 the retry
 // row and the hold are gone: each wake keeps a record of its own, which
 // wakeRecords gives, and only the record's notices, the time its send ended
-// and whether it is pending or launched are read. A wake whose send was
-// uncertain keeps no record that could retry.
+// and whether it is pending are read; a `launched` mark is shown too, so that
+// one would fail the checks, since there is no launch step (decision 15 of
+// the change). A wake whose send was uncertain keeps no record that could
+// retry.
 
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
@@ -266,7 +268,9 @@ function promotionLease(real, ended, atPromotion) {
   });
 }
 
-test('a lease lost at the promotion: one line logged, the wake\'s record stays launched and pending, and no retry comes from either mailroom', async (t) => {
+// Since 2026-12-28 there is no launch step (the change's decision 15): the
+// record stays pending, and the next round's sweep drops it with no retry.
+test('a lease lost at the promotion: one line logged, the wake\'s record stays pending, and no retry comes from either mailroom', async (t) => {
   const w = await world(t);
   const made = await w.notice(sec(0));
   let ended = false;
@@ -288,7 +292,7 @@ test('a lease lost at the promotion: one line logged, the wake\'s record stays l
   assert.equal(w.logs.length, 1, `one line logged: ${JSON.stringify(w.logs)}`);
   assert.ok(!w.logs[0].includes('\n'), 'on one line');
   assert.match(w.logs[0], /\blease\b/);
-  assert.deepEqual(w.records(), [{ ids: [made.id], pending: true, launched: true }], 'the record stays launched and pending (2026-12-28)');
+  assert.deepEqual(w.records(), [{ ids: [made.id], pending: true }], 'the record stays pending (2026-12-28)');
   for (let m = 1; m <= 30; m += 1) {
     w.now = at(m);
     await wakeDue(other, { lease: intruder, send: w.send, clock: w.clock, log: () => {} });
@@ -299,7 +303,7 @@ test('a lease lost at the promotion: one line logged, the wake\'s record stays l
   assert.deepEqual(w.timeline(), [sent(0, 1)], 'no retry');
 });
 
-test('an interruption at the promotion (its write is rolled back): the wake\'s record stays launched and pending, and no retry comes', async (t) => {
+test('an interruption at the promotion (its write is rolled back): the wake\'s record stays pending, and no retry comes', async (t) => {
   const w = await world(t);
   const made = await w.notice(sec(0));
   let ended = false;
@@ -316,7 +320,7 @@ test('an interruption at the promotion (its write is rolled back): the wake\'s r
     }));
   await assert.rejects(w.round(sec(0), { lease }), (error) => error?.code !== LEASE_LOST && /interrupted at the promotion/.test(error.message));
   w.answer = () => true;
-  assert.deepEqual(w.records(), [{ ids: [made.id], pending: true, launched: true }], 'the record stays launched and pending (2026-12-28)');
+  assert.deepEqual(w.records(), [{ ids: [made.id], pending: true }], 'the record stays pending (2026-12-28)');
   for (let m = 1; m <= 30; m += 1) await w.round(at(m));
   assert.deepEqual(w.timeline(), [sent(0, 1)], 'no retry');
 });

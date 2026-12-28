@@ -7,9 +7,11 @@
 //   onInboxRead: (store, chat) => clearWake(store, chat) and no longer clears
 //   in onCall. Observable: a hold recorded after the read committed (but
 //   before the call returns) survives that call; a hold present when the read
-//   runs is cleared by it. A further notice gets its own line at once, also
-//   while the hold is there: no hold keeps it back any more (the maintainer's
-//   rule of 2026-12-28, "no reminder waits"; until then it queued nothing).
+//   runs is cleared by it. No hold keeps a new notice back (the maintainer's
+//   rule of 2026-12-28, "no reminder waits"; until then it queued nothing),
+//   but since the same day at most one line of ours waits in a chat's queue:
+//   a notice that comes while a line still waits is announced by that line,
+//   with no line of its own, and owes its retry from it.
 // Spec: openspec/specs/harness-plugins/spec.md "Codex plugin in the Codex app" (at most
 //   one queued wake per receiving chat until that chat calls inbox).
 //
@@ -91,24 +93,32 @@ function lateWake(w) {
   return seen;
 }
 
-async function assertLateWakeHolds(w, seen) {
+// lineKept: the read kept notice 1's line, which still waits (the Codex
+// server's read), so notice 2 is announced by it; else (clearWake alone) the
+// read deleted that line's record, and notice 2 gets a line of its own.
+async function assertLateWakeHolds(w, seen, { lineKept }) {
   const second = await seen.afterRead;
   await sleep(100); // anything the server still does after onCall
   assert.equal(seen.calls, 1, 'onCall saw chat-1\'s inbox once');
   assert.deepEqual(seen.atOnCall, [], 'the hold present at the read is gone by onCall');
-  assert.deepEqual(second, [{ bot: 'kq', chat: 'chat-1', ok: true }], 'the wake for notice 2 was queued');
-  assert.equal(held(w.ctx.store).length, 1, 'its hold survives the inbox call');
-  assert.ok(w.q.calls[1][1].startsWith(unreadLine(1, 'kq')), w.q.calls[1][1]);
+  if (lineKept) {
+    assert.deepEqual(second, [], 'notice 2: no line while notice 1\'s line still waits');
+    assert.equal(w.q.calls.length, 1);
+  } else {
+    assert.deepEqual(second, [{ bot: 'kq', chat: 'chat-1', ok: true }], 'the wake for notice 2 was queued');
+    assert.ok(w.q.calls[1][1].startsWith(unreadLine(1, 'kq')), w.q.calls[1][1]);
+  }
+  assert.equal(held(w.ctx.store).length, 1, 'notice 2 owes a retry, after the inbox call too');
 
-  // While that wake is outstanding, a further notice gets its own line at
-  // once, behind it, with the count of what is unread (2026-12-28).
+  // While a line still waits, a further notice gets no line of its own: the
+  // waiting line announces it (2026-12-28).
+  const calls = w.q.calls.length;
   await w.ctx.seed([{ n: 3, toBot: 'kq', wake: true }], { now: Date.now() });
-  assert.deepEqual(await w.wake(), [{ bot: 'kq', chat: 'chat-1', ok: true }], 'a further notice: its own line at once, while held');
-  assert.equal(w.q.calls.length, 3);
-  assert.ok(w.q.calls[2][1].startsWith(unreadLine(2, 'kq')), w.q.calls[2][1]);
+  assert.deepEqual(await w.wake(), [], 'a further notice: no line while a line waits');
+  assert.equal(w.q.calls.length, calls);
 }
 
-test('core with the Codex wiring: onInboxRead runs inside the read\'s write transaction with the notices already read and clears the hold there; a wake recorded after the read keeps its hold, and a further notice gets its own line at once', { timeout: 30_000 }, async (t) => {
+test('core with the Codex wiring: onInboxRead runs inside the read\'s write transaction with the notices already read and clears the hold there; a wake recorded after the read keeps its hold, and a further notice gets no line while that line waits', { timeout: 30_000 }, async (t) => {
   const w = await heldWorld(t, 'issue43-hold-');
   const reads = [];
   const seen = lateWake(w);
@@ -133,10 +143,10 @@ test('core with the Codex wiring: onInboxRead runs inside the read\'s write tran
   const read = (await w.client.call('inbox', w.inboxArgs())).content.map((c) => c.text).join('');
   assert.ok(read.includes('BODY-1'), 'set-up: the read returned notice 1');
   assert.deepEqual(reads, [{ chat: 'chat-1', inTransaction: true, state: 'read' }], 'onInboxRead: once, for the reading chat, inside a write transaction, after notice 1 was marked read');
-  await assertLateWakeHolds(w, seen);
+  await assertLateWakeHolds(w, seen, { lineKept: false });
 });
 
-test('startCodexToolServer: an inbox call ends the hold present at its read; a wake recorded after the read (in onCall, before the call returns) keeps its hold, and a further notice gets its own line at once', { timeout: 30_000 }, async (t) => {
+test('startCodexToolServer: an inbox call ends the hold present at its read; a notice after the read (in onCall, before the call returns) is announced by the line that still waits and keeps a hold; a further notice gets no line either', { timeout: 30_000 }, async (t) => {
   const w = await heldWorld(t, 'issue43-hold-codex-');
   const seen = lateWake(w);
   const serverQueue = queueRecorder(true);
@@ -154,6 +164,6 @@ test('startCodexToolServer: an inbox call ends the hold present at its read; a w
 
   const read = (await w.client.call('inbox', w.inboxArgs())).content.map((c) => c.text).join('');
   assert.ok(read.includes('BODY-1'), 'set-up: the read returned notice 1');
-  await assertLateWakeHolds(w, seen);
+  await assertLateWakeHolds(w, seen, { lineKept: true });
   assert.deepEqual(serverQueue.calls, [], 'set-up: the server\'s own waker (no lease) queued nothing');
 });

@@ -231,8 +231,8 @@ test('stop() releases the lease, resolves and resolves closed; a second stop() i
 // Since 2026-12-28 Copilot keeps no hold: what keeps the notice from a second
 // wake is its attempt, and the send under way, whose outcome is uncertain,
 // leaves nothing that could give a retry: a record of it has no notices, or is
-// still launched and pending, which the next mailroom's recovery turns into
-// one with none. Until then the hold stayed.
+// still pending, which the next mailroom's sweep drops with no retry (the
+// change's decisions 4 and 15). Until then the hold stayed.
 test('stop() ends a send under way: it does not wait for the send\'s own end; the claim and the attempt stay, and nothing that could retry', T, async (t) => {
   const w = await copilotSetUp(t, 'issue177-child-', { chats: { [CHAT_1]: 'kq' } });
   let begun = 0;
@@ -254,7 +254,7 @@ test('stop() ends a send under way: it does not wait for the send\'s own end; th
   assert.deepEqual(claimedIds(w.store, CHAT_1), [id]);
   assert.equal(typeof waker.wakeRecords, 'function', 'copilot-waker.js exports wakeRecords');
   const left = waker.wakeRecords(w.store, CHAT_1);
-  assert.ok(left.every((r) => r.ids.length === 0 || (r.pending === true && r.launched === true)), `nothing that could retry: ${JSON.stringify(left)}`);
+  assert.ok(left.every((r) => r.ids.length === 0 || r.pending === true), `nothing that could retry: ${JSON.stringify(left)}`);
 });
 
 test('stop() while it asks whether the app runs: nothing sent, no attempt', T, async (t) => {

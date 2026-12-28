@@ -325,11 +325,13 @@ test('set once, then moved: chat 1 keeps kq/home against another whoami; chat 2 
 
 // A successful inbox call from a chat ends that chat's hold. No hold keeps a
 // new notice back any more, and no notice waits for the retry of an earlier
-// line (the maintainer's rule of 2026-12-28, "no reminder waits"): notice 2
-// gets its own line at once, while the hold is there. Since 2026-12-28 the
-// hold is a line record that keeps a notice, for its retry: the chat's own
-// inbox call cancels it, another chat's does not.
-test('an inbox call from the woken chat ends its hold; an inbox from another chat does not; a new notice gets its line at once either way', T, async (t) => {
+// line (the maintainer's rule of 2026-12-28, "no reminder waits"). Since
+// 2026-12-28 the hold is a line record that keeps a notice, for its retry: the
+// chat's own inbox call cancels it, another chat's does not. Since the same
+// day at most one line of ours waits in a chat's queue: notice 2 and notice 3
+// come while the first line still waits, not started, so that line announces
+// them, with no line of their own; notice 3 owes its retry from it again.
+test('an inbox call from the woken chat ends its hold; an inbox from another chat does not; a new notice gets no line while the first line waits, either way', T, async (t) => {
   const { wakeDue } = await import('../../../plugins/codex/scripts/waker.js');
   const held = (chat) => retrying(w.ctx.store, chat).length > 0;
   const w = await serverWorld(t);
@@ -344,13 +346,14 @@ test('an inbox call from the woken chat ends its hold; an inbox from another cha
   await w.callText('chat-2', 'inbox');
   assert.equal(held('chat-1'), true, 'another chat\'s inbox leaves the hold');
   await w.ctx.seed([{ n: 2, toBot: 'kq', wake: true }], { now: Date.now() });
-  assert.deepEqual(await wake(), [{ bot: 'kq', chat: 'chat-1', ok: true }], 'notice 2: its own line at once, while the hold is there');
-  assert.ok(q.calls[1][1].startsWith(unreadLine(2, 'kq')), q.calls[1][1]);
+  assert.deepEqual(await wake(), [], 'notice 2: no line while the first line waits');
+  assert.equal(q.calls.length, 1);
 
   await w.callText('chat-1', 'inbox');
   assert.equal(held('chat-1'), false, 'its own inbox ends it');
   await w.callText('chat-1', 'inbox'); // the second of the two: one in each answer (2026-12-24)
   await w.ctx.seed([{ n: 3, toBot: 'kq', wake: true }], { now: Date.now() });
-  assert.deepEqual(await wake(), [{ bot: 'kq', chat: 'chat-1', ok: true }], 'a fresh notice wakes at once');
-  assert.ok(q.calls[2][1].startsWith(unreadLine(1, 'kq')), q.calls[2][1]);
+  assert.deepEqual(await wake(), [], 'notice 3: no line either, the first line still waits');
+  assert.equal(q.calls.length, 1);
+  assert.equal(held('chat-1'), true, 'notice 3 owes its retry from the waiting line');
 });

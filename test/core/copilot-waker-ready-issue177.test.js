@@ -116,10 +116,12 @@ test('ready is not asked when no wake would be tried: no notice, one for no chat
   // a wake that nobody read is retried once 5 minutes later, and that retry
   // asks; after it, nothing that was tried is a reason to ask. Since the
   // maintainer's rule of 2026-12-28 ("no reminder waits") a new notice while a
-  // wake is outstanding is a reason to ask: it gets its own send at once, and
-  // since the same day each of the two wakes has its own retry, 5 minutes
-  // after its own send. Until then the two shared one retry, after the later
-  // send, and before that the new notice was no reason to ask.
+  // wake is outstanding is a reason to ask: it gets its own send at once. Since
+  // the same day the two wakes share one retry, due 5 minutes after the
+  // earlier send, which counts for both: after it, the later wake gives no
+  // reason to ask. Until then the shared retry came after the later send, for
+  // a while each wake had its own, and before that the new notice was no
+  // reason to ask.
   await w.ctx.seed([{ n: 4, toBot: 'kq', wake: true }]);
   assert.deepEqual(await w.wake(q.send, r.ready), [{ bot: 'kq', chat: 'chat-1', ok: true }]);
   assert.ok(r.asked >= 1, 'asked before the wake');
@@ -131,12 +133,8 @@ test('ready is not asked when no wake would be tried: no notice, one for no chat
   assert.equal(q.calls.length, 2);
   r.asked = 0;
   await w.wake(q.send, r.ready, { now: NOW + FIVE_MINUTES });
-  assert.ok(r.asked >= 1, 'the first wake\'s own retry asks');
-  assert.equal(q.calls.length, 3, 'set-up: the first wake\'s own retry');
-  r.asked = 0;
-  await w.wake(q.send, r.ready, { now: NOW + 1000 + FIVE_MINUTES });
-  assert.ok(r.asked >= 1, 'the later wake\'s own retry asks');
-  assert.equal(q.calls.length, 4, 'set-up: the later wake\'s own retry');
+  assert.ok(r.asked >= 1, 'the shared retry asks');
+  assert.equal(q.calls.length, 3, 'set-up: the shared retry, 5 minutes after the earlier send');
   r.asked = 0;
   // The retry's own send announced nothing new, so its record holds no
   // notice; the design lets the next round's sweep drop such a record
@@ -145,7 +143,7 @@ test('ready is not asked when no wake would be tried: no notice, one for no chat
   assert.deepEqual(await w.wake(q.send, r.ready, { now: NOW + 1000 + FIVE_MINUTES + FIFTEEN_MINUTES }), [], 'set-up: nothing to try');
   assert.equal(r.asked, 0, 'set-up: not asked');
   await none('already tried and retried', { now: NOW + 1000 + FIVE_MINUTES + FIFTEEN_MINUTES + 1 });
-  assert.equal(q.calls.length, 4);
+  assert.equal(q.calls.length, 3, 'nothing after the shared retry: it counted for the later wake too');
 });
 
 test('ready is asked before anything is written; its yes gives exactly the wake that there is without ready', T, async (t) => {

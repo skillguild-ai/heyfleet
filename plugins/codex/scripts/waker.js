@@ -30,8 +30,12 @@
 // as lost in flight with no further writes.
 //
 // A notice not yet announced in a chat gets a line in the next round, also
-// while an earlier line of ours waits there or has started a turn: no wake
-// waits for a read or for an earlier line (maintainer, 2026-12-28).
+// after a line of ours started a turn there: no wake waits for a read. While
+// a line of ours still waits in the chat's queue (not seen starting, not
+// lost, and less than 5 minutes past its queueing or opening), no other line
+// of ours is queued there (maintainer, 2026-12-28): that line counts for every
+// unread notice, because the turn it starts reads the whole inbox, so a new
+// notice is announced by it and owes its retry from it.
 // `codex queue` adds a line at the end of the chat's queue, and Codex starts
 // queued messages one by one, in order, once the chat is idle, so a line
 // never stops a running turn or goes ahead of an earlier one. Each line of
@@ -201,9 +205,11 @@ export function inboxRead(store, chat, { now = Date.now() } = {}) {
 // the oldest line with exactly that text that has not started: Codex starts
 // queued messages one by one, in order (also a start that comes before the
 // queue returned). A Codex that gives no prompt text cannot say whose prompt
-// it is: the oldest queued line that has not started counts as started. True:
-// the prompt is a line of ours that nobody needs any more, and the hook stops
-// it.
+// it is: the oldest queued line that has not started counts as started. The
+// lines queued before the one that starts have started too, unseen: each
+// counts as started at its queueing or opening, which leaves its retry's time
+// as it was. True: the prompt is a line of ours that nobody needs any more,
+// and the hook stops it.
 export function promptSeen(store, { chat, prompt, unread, now }) {
   setActive(store, chat, now);
   const ours = isWakeMessage(prompt);
@@ -212,6 +218,9 @@ export function promptSeen(store, { chat, prompt, unread, now }) {
     ? (ours ? lines.findIndex((line) => !started(line) && line.text === prompt) : -1)
     : lines.findIndex((line) => !started(line) && line.pending !== true);
   if (index >= 0) {
+    for (let i = 0; i < index; i += 1) {
+      if (!started(lines[i]) && lines[i].pending !== true) lines[i] = { ...lines[i], started: dueSince(lines[i]) };
+    }
     lines[index] = { ...lines[index], started: now };
     writeLines(store, chat, lines, now);
   }
@@ -226,6 +235,14 @@ const dueSince = (line) => (started(line) ? line.started : Math.max(line.at, lin
 // Whether a line's retry is due now: it went out, still has notices of its
 // own, no line carries it yet, and its 5 minutes are over.
 const isDue = (line, at) => line.pending !== true && line.ids.length > 0 && !within(RETRY_MS, at, dueSince(line));
+
+// Whether a line of ours still waits in its chat's queue: queued, not seen
+// starting, not lost, and less than 5 minutes past its queueing or opening
+// (after that it may have started without the hooks, and its retry is due).
+// While one waits, no other line of ours is queued there (maintainer, 2026-12-28):
+// it counts for every unread notice, because the turn it starts reads the
+// whole inbox, and a notice that comes meanwhile is announced by it.
+const waits = (line, at) => line.pending !== true && !started(line) && !lineLost(line, at) && within(RETRY_MS, at, dueSince(line));
 
 const keysLike = (db, prefix) =>
   db.db.prepare('SELECT key FROM state WHERE key LIKE ? ORDER BY key').all(`${prefix}%`).map((row) => row.key).filter((key) => key.startsWith(prefix) && key.length > prefix.length);
@@ -268,7 +285,7 @@ function heldChats(db) {
 // the queue needs and what a definite failure releases. A chat has one shared
 // retry: it is due once the earliest line that still owes one is 5 minutes
 // past its start (or its queue), and then it carries every line that went
-// out, so a later notice never moves it later (owner, 2026-12-28). One line
+// out, so a later notice never moves it later (maintainer, 2026-12-28). One line
 // carries that retry and every notice not yet announced: a notice is first
 // announced in the round whose selection finds it, also in a retry's line,
 // and the next shared retry follows 5 minutes after that line at the latest.
@@ -279,8 +296,9 @@ function select(db, chat, { now, clock, fallback, opens }) {
   const all = listUnread(db, { chat, fallback: currentFallback(fallback), now: at });
   const unread = new Set(all.map((notice) => notice.messageId));
   const lines = readLines(db, chat);
+  const waiting = lines.filter((line) => waits(line, at));
   const owing = lines.filter((line) => line.pending !== true && line.ids.some((id) => unread.has(id)));
-  const retries = owing.some((line) => isDue(line, at)) ? owing : [];
+  const retries = waiting.length === 0 && owing.some((line) => isDue(line, at)) ? owing : [];
   const due = all.filter((notice) => attemptCount(db, { messageId: notice.messageId, chat, channel: CHANNEL }) === 0);
   if (retries.length === 0 && due.length === 0) return null;
   const reserve = db.db.prepare('INSERT OR IGNORE INTO announced (message_id, chat_id) VALUES (?, ?)');
@@ -295,6 +313,13 @@ function select(db, chat, { now, clock, fallback, opens }) {
     // reservations of the others (an earlier wake for them failed), so their
     // hint is not lost.
     release(db, chat, fresh);
+    return null;
+  }
+  if (waiting.length > 0) {
+    // A line of ours still waits there: the newest such line announces the
+    // new notices too, and they owe their retry from it. No line is queued.
+    const host = waiting.at(-1).token;
+    writeLines(db, chat, lines.map((line) => (line.token === host ? { ...line, ids: [...line.ids, ...causes] } : line)), at);
     return null;
   }
   const retry = retries.length > 0;

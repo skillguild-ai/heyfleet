@@ -1,18 +1,20 @@
-// Tests of round 5 of the retry in Copilot: each wake keeps its own retry
-// (core/copilot-waker.js wakeDue and wakeRecords, with the read of the tool
-// server's inbox through core/tools.js).
+// Tests of round 5 of the retry in Copilot: the chat's one retry is due from
+// the earliest wake that still owes one (core/copilot-waker.js wakeDue and
+// wakeRecords, with the read of the tool server's inbox through
+// core/tools.js).
 //
-// Requirement: the maintainer's promise, passed on by the Home Chat on
-// 2026-12-28: "A notice that is not read gets its retry 5 minutes after its
-// own first wake, never later because other notices came; each notice causes
-// at most two wakes; a new notice gets its first reminder at once. Sharing one
-// retry line among notices that are due together is fine, but no later
-// arrival may push an earlier notice's due time back." And the round-5 design
-// of the change (one row per chat with a list of wake records; the sweep with
-// its recovery of a round that lost the lease; each record due 5 minutes after
-// its own send). It answers the fifth code review's findings 1 and 3 and its
-// notes on the boundary, the takeover before dispatch and the mutations that
-// survived.
+// Requirement: the change's spec, "A wake that nobody read is retried once"
+// (scenarios "A stream of notices", "A notice just before a retry", "A notice
+// just after a retry", "The later wake is not sent"), and its decisions 4, 14
+// and 15 (2026-12-28): one row per chat with a record for each wake; the
+// notices of a chat share one retry (the maintainer's answer of that day), due
+// 5 minutes after the earliest send whose notices still owe one, and it counts
+// for every wake that went out by then; no later arrival moves it later. A
+// lease lost before the send leaves nothing to recover: nothing is sent, and
+// those notices get no retry. For a while on 2026-12-28 each wake had a retry
+// of its own, and a recovery announced a stopped round's notice anew; both
+// were taken back that day. It answers the fifth code review's findings 1 and
+// 3 and its notes on the boundary and the mutations that survived.
 //
 // Written from the requirement and the public interface only (2026-12-28). No
 // test waits on real time: every round is one wakeDue call at a `now` the test
@@ -111,9 +113,12 @@ async function world(t) {
   return w;
 }
 
-// ============================================================ finding 1: each wake keeps its own retry
+// ============================================================ finding 1: the retry is due from the earliest wake
 
-test('first wakes at minutes 0, 4, 8 and 12, no read: each retry at its own time, 5, 9, 13 and 17, never later; eight sends in all', async (t) => {
+// Spec scenario "A stream of notices": the retries come at 5, for the first
+// two, and at 13, for the last two, never at 17 as when the shared retry was
+// due from the latest wake (2026-12-28).
+test('first wakes at minutes 0, 4, 8 and 12, no read: retries at 5, for the first two, and at 13, for the last two, never later; six sends in all', async (t) => {
   const w = await world(t);
   let from = 0;
   for (const x of [0, 240, 480, 720]) {
@@ -124,9 +129,7 @@ test('first wakes at minutes 0, 4, 8 and 12, no read: each retry at its own time
   await w.rounds(from, 1800);
   assert.deepEqual(w.timeline(), [
     sent(0, 1), sent(240, 2), sent(300, 2),
-    sent(480, 3), sent(540, 3),
-    sent(720, 4), sent(780, 4),
-    sent(1020, 4),
+    sent(480, 3), sent(720, 4), sent(780, 4),
   ]);
 });
 
@@ -148,7 +151,7 @@ test('bounded state: notices every 240 s that expire after 120 s, one of them re
 
 // ============================================================ finding 3: a later send does not move an earlier clock
 
-test('a later send whose lease is lost in flight, then a successor: A\'s retry at A\'s own time, 300; no record of B with a retry; three sends in all', async (t) => {
+test('a later send whose lease is lost in flight, then a successor: A\'s retry at its time, 300; no record of B with a retry; three sends in all', async (t) => {
   const w = await world(t);
   await w.notice(s(0));
   await w.rounds(0, 120);
@@ -168,32 +171,39 @@ test('a later send whose lease is lost in flight, then a successor: A\'s retry a
   assert.deepEqual(w.timeline(), [sent(0, 1), sent(120, 2), sent(300, 2)]);
 });
 
-// The read empties the chat's records, the pending one too, so the recovery
-// has nothing to give back, and no send comes at all (round-5 design).
-test('a recovery does not undo a read: the lease lost before the launch, one inbox call, then a successor: nothing is sent', async (t) => {
+// A round that lost the lease before its send leaves its notices claimed,
+// with no retry; a read and a successor bring no send either (spec scenario
+// "Mailroom takeover before or during send", 2026-12-28).
+test('the lease lost before the send, one inbox call, then a successor: nothing is sent', async (t) => {
   const w = await world(t);
   await w.notice(s(0));
   await w.notice(s(0));
-  assert.deepEqual(await w.round(s(0), w.lostAfterSelect()), [], 'set-up: the round stops before its launch');
+  assert.deepEqual(await w.round(s(0), w.lostAfterSelect()), [], 'set-up: the round stops before its send');
   assert.equal((await w.read(s(10))).notices.length, 1, 'set-up: the chat reads one notice');
   w.takeOver();
   await w.rounds(20, 3600);
   assert.deepEqual(w.timeline(), []);
 });
 
-// ============================================================ a takeover after the reservation, before the launch
+// ============================================================ a takeover after the reservation
 
-test('a takeover after the select commit and before the launch: the successor\'s first round announces the notice with a new first wake, which has its own retry', async (t) => {
+// Spec scenario "Mailroom takeover before or during send" (2026-12-28):
+// before the send nothing is sent, and the notice keeps its claim and gets no
+// retry; the successor's sweep drops the record left pending. For a while
+// that day a recovery announced it anew; the change's decision 15 took that
+// back, on the maintainer's word to add nothing for rare cases.
+test('a takeover after the select commit and before the send: nothing is sent, by either mailroom, and no retry', async (t) => {
   const w = await world(t);
   await w.notice(s(0));
-  assert.deepEqual(await w.round(s(0), w.lostAfterSelect()), [], 'set-up: the round stops before its launch');
+  assert.deepEqual(await w.round(s(0), w.lostAfterSelect()), [], 'set-up: the round stops before its send');
   assert.deepEqual(w.timeline(), [], 'set-up: nothing was sent');
   w.takeOver();
   await w.rounds(10, 3600);
-  assert.deepEqual(w.timeline(), [sent(10, 1), sent(310, 1)]);
+  assert.deepEqual(w.timeline(), []);
+  assert.deepEqual(wakeRecords(w.store, CHAT), [], 'the pending record was dropped, with no retry');
 });
 
-test('a takeover while the send is in flight, after the launch: no second send and no retry', async (t) => {
+test('a takeover while the send is in flight: no second send and no retry', async (t) => {
   const w = await world(t);
   await w.notice(s(0));
   w.answer = (x) => {
@@ -209,7 +219,8 @@ test('a takeover while the send is in flight, after the launch: no second send a
 
 // ============================================================ the boundary: the round's selection decides
 
-test('the boundary: B comes at 299 and is unread when the round at 300 selects: B is first announced in A\'s retry, and B\'s own retry comes at 600', async (t) => {
+// Spec scenario "A notice just before a retry".
+test('the boundary: B comes at 299 and is unread when the round at 300 selects: B is first announced in A\'s retry, and B\'s retry comes at 600', async (t) => {
   const w = await world(t);
   await w.notice(s(0));
   await w.rounds(0, 300);
@@ -221,7 +232,8 @@ test('the boundary: B comes at 299 and is unread when the round at 300 selects: 
   assert.deepEqual(w.timeline(), [sent(0, 1), sent(300, 2), sent(600, 2)]);
 });
 
-test('the boundary: B comes at 301, after the retry at 300: B\'s own first wake in the next round, at 310, and its own retry at 610', async (t) => {
+// Spec scenario "A notice just after a retry".
+test('the boundary: B comes at 301, after the retry at 300: B\'s own first wake in the next round, at 310, and its retry at 610', async (t) => {
   const w = await world(t);
   await w.notice(s(0));
   await w.rounds(0, 310);

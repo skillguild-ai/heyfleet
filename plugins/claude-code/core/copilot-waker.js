@@ -68,7 +68,7 @@
 // the round's lease, is the record promoted to {token, ids, at}, with the
 // time the send ended (copilotSend calls `sent` at the exit of `session
 // send`). A new notice gets its own wake in the next round. The chat has one
-// shared retry (owner, 2026-12-28): it is due 5 minutes after the earliest
+// shared retry (maintainer, 2026-12-28): it is due 5 minutes after the earliest
 // wake whose notices are still unread, and it carries every record that went
 // out by then, so a later notice never moves it later and no notice is woken
 // more than twice. A notice is first announced in the round whose selection
@@ -199,15 +199,21 @@ function heldChats(db) {
 // (due), and the records that the retry carries (retries). A chat has one
 // shared retry: it is due once the earliest record that still owes one is 5
 // minutes old, and then it carries every record that went out, so a later
-// notice never moves it later (owner, 2026-12-28).
+// notice never moves it later (maintainer, 2026-12-28).
 function plan(db, chat, { at, fallback }) {
   const unread = listUnread(db, { chat, fallback, now: at });
   const ids = new Set(unread.map((notice) => notice.messageId));
-  const owing = readWakes(db, chat).filter((wake) => wake.pending !== true && wake.ids.some((id) => ids.has(id)));
-  const retries = owing.some((wake) => isDue(wake, at)) ? owing : [];
+  const wakes = readWakes(db, chat);
+  const owing = wakes.filter((wake) => wake.pending !== true && wake.ids.some((id) => ids.has(id)));
+  const dueNow = owing.some((wake) => isDue(wake, at));
+  const retries = dueNow ? owing : [];
+  // A line of ours that may still wait in the chat's queue (its move into
+  // the running turn was not confirmed) counts for every unread notice until
+  // the chat reads or the shared retry is due (maintainer, 2026-12-28).
+  const waiting = dueNow ? [] : wakes.filter((wake) => wake.pending !== true && wake.waits === true);
   const due = unread.filter((notice) => attemptCount(db, { messageId: notice.messageId, chat, channel: CHANNEL }) === 0);
   if (retries.length === 0 && due.length === 0) return null;
-  return { unread, due, retries };
+  return { unread, due, retries, waiting };
 }
 
 // The notices to wake one chat for now, or [].
@@ -224,7 +230,7 @@ function select(db, chat, { now, clock, fallback }) {
   const at = now ?? clock();
   const planned = plan(db, chat, { at, fallback: currentFallback(fallback) });
   if (!planned) return null;
-  const { unread: all, due, retries } = planned;
+  const { unread: all, due, retries, waiting } = planned;
   const reserve = db.db.prepare('INSERT OR IGNORE INTO announced (message_id, chat_id) VALUES (?, ?)');
   for (const notice of due) recordAttempt(db, { messageId: notice.messageId, chat, channel: CHANNEL });
   const fresh = new Set();
@@ -238,6 +244,13 @@ function select(db, chat, { now, clock, fallback }) {
     release(db, chat, fresh);
     return null;
   }
+  if (waiting.length > 0) {
+    // The waiting line announces the new notices too, and they owe their
+    // retry from it. Nothing is sent.
+    const host = waiting.at(-1).token;
+    writeWakes(db, chat, readWakes(db, chat).map((wake) => (wake.token === host ? { ...wake, ids: [...wake.ids, ...causes] } : wake)));
+    return null;
+  }
   const token = randomBytes(8).toString('hex');
   const carried = new Set(retries.map((wake) => wake.token));
   const wakes = readWakes(db, chat).map((wake) => (carried.has(wake.token) ? { ...wake, ids: [] } : wake));
@@ -248,8 +261,8 @@ function select(db, chat, { now, clock, fallback }) {
 
 // After the send ended well: the record may retry, if it is still there (a
 // read in the meantime deleted it) and still has notices of its own.
-function promote(db, chat, token, at) {
-  writeWakes(db, chat, readWakes(db, chat).map((wake) => (wake.token === token && wake.pending === true ? { token, ids: wake.ids, at } : wake)));
+function promote(db, chat, token, at, waits) {
+  writeWakes(db, chat, readWakes(db, chat).map((wake) => (wake.token === token && wake.pending === true ? { token, ids: wake.ids, at, ...(waits ? { waits: true } : {}) } : wake)));
 }
 
 // The record of a send that did not go out, or may not have: it goes, and
@@ -318,6 +331,11 @@ export async function wakeDue(store, { lease, send, ready, now, clock = Date.now
     // moment is also when the wake went out, for its retry.
     let check = null;
     let sentAt = null;
+    // Whether the app's answers left the line possibly waiting in the queue.
+    let leftWaiting = false;
+    const waits = () => {
+      leftWaiting = true;
+    };
     const sent = () => {
       if (sentAt === null) sentAt = now ?? clock();
       if (check) return;
@@ -329,7 +347,7 @@ export async function wakeDue(store, { lease, send, ready, now, clock = Date.now
     };
     let outcome;
     try {
-      outcome = await send(chat, wakeMessage(bot, n), signal ? { signal, sent } : { sent });
+      outcome = await send(chat, wakeMessage(bot, n), signal ? { signal, sent, waits } : { sent, waits });
     } catch {
       outcome = false;
     }
@@ -341,7 +359,7 @@ export async function wakeDue(store, { lease, send, ready, now, clock = Date.now
     if (outcome !== true) check?.cancel();
     if (outcome === true) {
       const at = sentAt ?? now ?? clock();
-      if (!commit((db) => promote(db, chat, token, at))) {
+      if (!commit((db) => promote(db, chat, token, at, leftWaiting))) {
         check?.cancel();
         lostInFlight(bot, chat);
         return tried;
@@ -459,8 +477,9 @@ export function copilotSend(appExecutable, { run = execFileAsync, timeoutMs = 15
     }
   };
   // sent: called once, right after `session send` ended with exit 0, before
-  // the queue work (the waker's check counts from there).
-  return async (chat, message, { signal, sent } = {}) => {
+  // the queue work (the waker's check counts from there). waits: called when
+  // the app's answers do not confirm that the line left the queue.
+  return async (chat, message, { signal, sent, waits } = {}) => {
     if (appExecutable !== APP_EXECUTABLE || !isSafeArgument(chat)) return false;
     if (signal?.aborted) return UNKNOWN;
     try {
@@ -481,7 +500,13 @@ export function copilotSend(appExecutable, { run = execFileAsync, timeoutMs = 15
     } catch {
       // a failing callback changes nothing for the send
     }
-    await moveIntoTurn(github, chat, message, signal);
+    if (!(await moveIntoTurn(github, chat, message, signal))) {
+      try {
+        waits?.();
+      } catch {
+        // a failing callback changes nothing for the send
+      }
+    }
     return true;
   };
 }
@@ -490,16 +515,27 @@ export function copilotSend(appExecutable, { run = execFileAsync, timeoutMs = 15
 // moves our own line, the newest with exactly this text, into the running turn
 // by its id; what the user queued stays. An idle chat's queue is empty, and a
 // chat that is not loaded has none. The line is sent already, so a failure
-// here changes nothing and is not logged. Never throws.
+// here is not logged. True when the app's answers show that the line does not
+// wait in the queue: nothing of ours there, no live session (the send loads
+// the chat and starts a turn), or send-now ended with exit 0. False otherwise:
+// the line may still wait (maintainer, 2026-12-28). Never throws.
 async function moveIntoTurn(github, chat, message, signal) {
-  if (signal?.aborted) return;
+  if (signal?.aborted) return false;
+  let items;
   try {
-    const { items } = JSON.parse((await github(['session', 'queue', chat, '--json'], signal)).stdout);
-    const ours = items.findLast((item) => item?.kind === 'message' && item.display_text === message);
-    if (!isSafeArgument(ours?.id) || signal?.aborted) return;
+    ({ items } = JSON.parse((await github(['session', 'queue', chat, '--json'], signal)).stdout));
+  } catch (error) {
+    return /not found: live session/.test(String(error?.stderr ?? ''));
+  }
+  if (!Array.isArray(items)) return false;
+  const ours = items.findLast((item) => item?.kind === 'message' && item.display_text === message);
+  if (!ours) return true;
+  if (!isSafeArgument(ours.id) || signal?.aborted) return false;
+  try {
     await github(['session', 'queue', 'send-now', chat, ours.id, '--json'], signal);
+    return true;
   } catch {
-    // it starts a turn of its own after the running one
+    return false; // it starts a turn of its own after the running one
   }
 }
 

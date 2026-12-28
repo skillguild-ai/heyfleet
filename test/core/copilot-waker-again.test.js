@@ -11,10 +11,11 @@
 // the retry counts all unread notices; nothing causes a third wake. Since the
 // maintainer's rule of 2026-12-28 ("the join goes") a notice that comes in
 // those 5 minutes is sent at once; until then it waited for the retry and was
-// announced in it. Since the same day each first wake keeps its own retry, 5
-// minutes after its own send, caused only by its own notices: no later
-// arrival moves it. Until then the two first wakes shared one retry, 5
-// minutes after the later send.
+// announced in it. Since the same day the notices of a chat share one retry,
+// due 5 minutes after the earliest first wake whose notices still owe one, and
+// it counts as the retry of every wake that went out by then: no later
+// arrival moves it later. Until then the shared retry was due 5 minutes after
+// the later send, and for a while each first wake had a retry of its own.
 //
 // Written from the requirement and the public interface only, before the code
 // (2026-12-28). No test waits on real time: every round is one wakeDue call at
@@ -143,9 +144,11 @@ test('never a third wake for a notice: after the retry, rounds up to its expiry 
   assert.deepEqual(w.timeline(), [sent(0, 1), sent(5, 1)]);
 });
 
-// Since 2026-12-28 each first wake keeps its own retry: A's at 5, B's at 7;
-// until then the two shared one at 7.
-test('a notice that came in the 5 minutes is sent at once, counting both, and each first wake has its own retry, A\'s at 5 and B\'s at 7; no third wake', async (t) => {
+// Since 2026-12-28 the chat's one retry is due 5 minutes after the earliest
+// wake that still owes one, A's, and it counts as B's retry too: one retry at
+// 5. Until then the shared retry was due after the latest wake, at 7, and for
+// a while in between each wake had a retry of its own, at 5 and at 7.
+test('a notice that came in the 5 minutes is sent at once, counting both, and the two share one retry at 5, from A\'s wake; no third wake', async (t) => {
   const w = await world(t);
   const a = await w.notice(at(0));
   assert.deepEqual(brief(await w.round(at(0))), WOKEN);
@@ -158,38 +161,36 @@ test('a notice that came in the 5 minutes is sent at once, counting both, and ea
   assert.equal(start.claimed, 0, 'so a session start has nothing to claim');
   await w.rounds(3, 4);
   assert.deepEqual(await w.round(at(5) - 1), [], 'none before 5');
-  assert.deepEqual(brief(await w.round(at(5))), WOKEN, 'A\'s own retry at 5');
-  await w.rounds(6, 6);
-  assert.deepEqual(await w.round(at(7) - 1), [], 'none before 7');
-  assert.deepEqual(brief(await w.round(at(7))), WOKEN, 'B\'s own retry at 7');
-  assert.deepEqual(w.timeline(), [sent(0, 1), sent(2, 2), sent(5, 2), sent(7, 2)], 'each retry counts both');
-  await w.rounds(8, 119);
-  assert.deepEqual(w.timeline(), [sent(0, 1), sent(2, 2), sent(5, 2), sent(7, 2)], 'no third wake of A or B');
+  assert.deepEqual(brief(await w.round(at(5))), WOKEN, 'the shared retry at 5, from A\'s wake');
+  assert.deepEqual(w.timeline(), [sent(0, 1), sent(2, 2), sent(5, 2)], 'it counts both');
+  await w.rounds(6, 119);
+  assert.deepEqual(w.timeline(), [sent(0, 1), sent(2, 2), sent(5, 2)], 'nothing at 7: the retry at 5 was B\'s too; no third wake of A or B');
 });
 
 // Spec scenario "Never a third wake for a notice". Since 2026-12-28 A and B
-// each have their own retry, at 5 and 7; until then they shared one at 7.
-test('A at 0, B at 2 at once, A\'s retry at 5 and B\'s at 7, C at 21 and its retry at 26, each with the count 3 at the end; A and B cause nothing after 7', async (t) => {
+// share one retry at 5, due from A's wake, the earliest; until then the shared
+// retry came at 7, and for a while each had its own, at 5 and 7.
+test('A at 0, B at 2 at once, their shared retry at 5, C at 21 and its retry at 26, each with the count 3 at the end; A and B cause nothing after 5', async (t) => {
   const w = await world(t);
   await w.notice(at(0));
   await w.rounds(0, 1);
   await w.notice(at(2));
   await w.rounds(2, 20);
-  assert.deepEqual(w.timeline(), [sent(0, 1), sent(2, 2), sent(5, 2), sent(7, 2)], 'nothing more after the retries');
+  assert.deepEqual(w.timeline(), [sent(0, 1), sent(2, 2), sent(5, 2)], 'nothing more after the retry');
   await w.notice(at(21));
   await w.rounds(21, 119);
-  assert.deepEqual(w.timeline(), [sent(0, 1), sent(2, 2), sent(5, 2), sent(7, 2), sent(21, 3), sent(26, 3)]);
+  assert.deepEqual(w.timeline(), [sent(0, 1), sent(2, 2), sent(5, 2), sent(21, 3), sent(26, 3)]);
 });
 
 // ============================================================ the notices of the first wake are gone
 
 // Spec scenario "The notice of the first wake is gone": no read here. Since
-// the maintainer's rule of 2026-12-28 ("the join goes") B is sent at 2; since
-// the same day B's wake has its own retry at 7, which counts B alone, and A's
-// wake, with no cause left, has none. Until then B was a cause of a shared
-// retry at 7, and before that B waited for minute 5 and had its own first
-// wake there.
-test('A expired before minute 5 without a read: no retry at 5, B, which came at minute 2, is sent at 2, and B\'s own retry at 7 counts B alone', async (t) => {
+// the maintainer's rule of 2026-12-28 ("the join goes") B is sent at 2. A's
+// wake, with no notice left that owes a retry, sets no time, so the chat's
+// retry is due from B's wake, at 7, and counts B alone (the shared retry of
+// 2026-12-28, due from the earliest wake that still owes one). Before that B
+// waited for minute 5 and had its own first wake there.
+test('A expired before minute 5 without a read: no retry at 5, B, which came at minute 2, is sent at 2, and the chat\'s retry at 7, due from B\'s wake, counts B alone', async (t) => {
   const w = await world(t);
   await w.notice(at(0), { expires: at(4) });
   await w.round(at(0));
@@ -198,15 +199,15 @@ test('A expired before minute 5 without a read: no retry at 5, B, which came at 
   await w.rounds(2, 6);
   assert.deepEqual(w.timeline(), [sent(0, 1), sent(2, 2)], 'B at 2, counting both; nothing at 5');
   await w.rounds(7, 30);
-  assert.deepEqual(w.timeline(), [sent(0, 1), sent(2, 2), sent(7, 1)], 'B\'s own retry, and nothing more');
+  assert.deepEqual(w.timeline(), [sent(0, 1), sent(2, 2), sent(7, 1)], 'the retry for B, and nothing more');
 });
 
 // Since the maintainer's rule of 2026-12-28 ("the join goes") B is sent at 2
-// and the first chat's retry at 7 is B's own, for B alone, while A's wake
-// there, whose notice moved away, gives none (each wake its own retry since
-// the same day; until then the two shared one at 7). Before that B waited for
-// minute 5 and had its own first wake there, with a retry at 10.
-test('A now routes to a second chat before minute 5, without a read: B was sent at 2, B\'s own retry in the first chat at 7 counts B alone, and the second chat gets its own first wake and retry', async (t) => {
+// and the first chat's retry is due from B's wake, at 7, for B alone, since
+// A's wake there, whose notice moved away, owes none (the shared retry of
+// 2026-12-28, due from the earliest wake that still owes one). Before that B
+// waited for minute 5 and had its own first wake there, with a retry at 10.
+test('A now routes to a second chat before minute 5, without a read: B was sent at 2, the first chat\'s retry at 7 counts B alone, and the second chat gets its own first wake and retry', async (t) => {
   // The first chat holds main/home, the default fallback: a notice for kx goes
   // there until a chat takes kx/home.
   const w = await world(t, { name: 'main' });
@@ -406,15 +407,18 @@ test('no retry after a first wake whose lease was lost while it was sent, also b
   assert.deepEqual(w.timeline(), [sent(0, 1)]);
 });
 
-// A takeover after the selection commit and before the launch: nothing was
-// sent. Since 2026-12-28 the next round under the lease (the successor's)
-// undoes that round, and announces the notice with a new first wake, which
-// has its own retry 5 minutes later. Until then the claim and the attempt
-// stayed and nothing was ever sent for the notice, until an inbox call or a
-// later count. The round stops either at the selection's own commit check
-// (another mailroom took the lease, or the same Lease object won it back
-// under a new generation) or because lease.check() says no before the send.
-test('a first wake that a takeover stopped after its selection and before its send: nothing was sent, and the successor announces it with a new first wake and its own retry', async (t) => {
+// A takeover after the selection commit and before the send: nothing was
+// sent. As the spec says (scenario "Mailroom takeover before or during
+// send"), the old round writes nothing more, and its notice keeps its claim
+// and attempt, stays unread for inbox, gets no hint of its own and no retry;
+// the next round's sweep drops the record that the stopped round left
+// pending. For a while on 2026-12-28 a launch step and a recovery made the
+// successor announce the notice anew; the maintainer's word of that day to
+// add nothing for rare cases took them back (the change's decision 15). The
+// round stops either at the selection's own commit check (another mailroom
+// took the lease, or the same Lease object won it back under a new
+// generation) or because lease.check() says no before the send.
+test('no retry after a first wake that a takeover stopped after its selection and before its send: nothing was sent, by either mailroom, and the notice keeps its claim', async (t) => {
   const variants = [
     ['another mailroom took the lease', 'other'],
     ['the same Lease object won it back under a new generation', 'same'],
@@ -449,11 +453,12 @@ test('a first wake that a takeover stopped after its selection and before its se
           w.now = at(m);
           await wakeDue(other, { lease: intruder, send, now: at(m), log: () => {} });
         }
-        assert.deepEqual(w.sends.map((x) => [(x.at - START) / MINUTE, x.by]), [[1, 'second'], [6, 'second']], 'sent by the mailroom that took over');
       } else {
         await w.rounds(1, 30);
       }
-      assert.deepEqual(w.timeline(), [sent(1, 1), sent(6, 1)], 'a new first wake in the successor\'s first round, and its own retry');
+      assert.deepEqual(w.timeline(), [], 'no send and no retry, from either mailroom');
+      assert.deepEqual(w.claimed(), [a.id], 'the notice keeps its claim');
+      assert.equal(w.sessionStart(at(31)).claimed, 0, 'and gets no hint of its own');
     });
   }
 });

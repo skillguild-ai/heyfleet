@@ -1,7 +1,8 @@
 // Tests for Copilot's waker, core/copilot-waker.js: APP_EXECUTABLE, wakeMessage, wakeRecords,
 // clearWake, wakeDue, startWaker, copilotSend. Since 2026-12-28 Copilot keeps
-// no hold, only a record of each wake (wakeRecords), whose own notices cause
-// its own retry; wakeHold went.
+// no hold, only a record of each wake (wakeRecords), whose own notices make it
+// owe a retry; the chat's wakes share one retry, due from the earliest that
+// still owes one; wakeHold went.
 //
 // Requirement: docs/design.md "Copilot plugin (2026-12-20)", bullet "Wake road and fallback" (outcomes and
 // fallback), and openspec/specs/message-delivery/spec.md "Every notice wakes its chat": the byte that
@@ -15,12 +16,13 @@
 //   refuses a chat id that is empty or starts with '-';
 // - lease lost / lease.check() false right before dispatch (after selection
 //   commit): stop at once, send nothing, write nothing (claims and the pending
-//   record of the committed selection stay, for the successor's recovery),
+//   record of the committed selection stay, for the next round's sweep to
+//   drop with no retry; since 2026-12-28 there is no recovery, decision 15),
 //   process no further chats, log one line about the lost lease (no notice
 //   body text), resolve;
 // - a definite failure releases only this wake's new claims and its record
 //   inside lease.commit; if the lease was lost while the send was in flight,
-//   whatever the send gave, nothing is written (claims and the launched
+//   whatever the send gave, nothing is written (claims and the pending
 //   record stay), no further chat is sent and one line is logged;
 // - a lease lost and then taken again by the same Lease object (a new
 //   generation, as startMailroom does) counts as lost for the round that
@@ -70,7 +72,9 @@ const realExecFile = promisify(execFile);
 
 // The chat's wake records as kept, through wakeRecords (2026-12-28): each
 // record's own notices, the time its send ended, and whether its round is
-// still pending or launched. Only these fields are compared, so that a field
+// still pending; a `launched` mark is shown too, so that one would fail the
+// checks, as there is no launch step (decision 15 of the change). Only these
+// fields are compared, so that a field
 // left out or set to undefined decides nothing.
 function kept(store, chat) {
   assert.equal(typeof W().wakeRecords, 'function', 'copilot-waker.js exports wakeRecords');
@@ -367,11 +371,11 @@ test('a notice for information and one that expects something come with one wake
 
 // Since the maintainer's rule of 2026-12-28 ("the join goes") a notice for information that
 // comes while a wake is outstanding is sent at once, with the count of both.
-// Since the same day each wake keeps its own retry: the first one's 5 minutes
-// after the first send, the second one's 5 minutes after its own. Until then
-// the two shared one retry, 5 minutes after the later send, and before that
-// the notice waited for the first wake's retry.
-test('a notice for information that comes while a wake is outstanding is sent at once, counted with the first, and each wake keeps its own retry', async (t) => {
+// Since the same day the two wakes share one retry, due 5 minutes after the
+// first send, the earliest, and it counts for the second wake too. Until then
+// the shared retry came 5 minutes after the later send, for a while each wake
+// had its own, and before that the notice waited for the first wake's retry.
+test('a notice for information that comes while a wake is outstanding is sent at once, counted with the first, and the two share one retry, due from the first send', async (t) => {
   const w = world(t);
   await w.take('chat-1', 'kq');
   await w.ctx.seed([{ n: 1, toBot: 'kq', wake: true }]);
@@ -382,13 +386,11 @@ test('a notice for information that comes while a wake is outstanding is sent at
   assert.deepEqual(q.calls[1], ['chat-1', fixedLine('kq', 2)]);
   assert.equal(w.attempts(info.id, 'chat-1'), 1, 'its first try');
   assert.deepEqual(await w.wake(q.send, { now: NOW + FIVE_MINUTES - 1 }), [], 'not before 5 minutes after the first send');
-  assert.deepEqual(await w.wake(q.send, { now: NOW + FIVE_MINUTES }), [{ bot: 'kq', chat: 'chat-1', ok: true }], 'the first wake\'s own retry');
+  assert.deepEqual(await w.wake(q.send, { now: NOW + FIVE_MINUTES }), [{ bot: 'kq', chat: 'chat-1', ok: true }], 'the shared retry, 5 minutes after the first send');
   assert.deepEqual(q.calls[2], ['chat-1', fixedLine('kq', 2)]);
-  assert.deepEqual(await w.wake(q.send, { now: NOW + 2000 + FIVE_MINUTES - 1 }), [], 'not before 5 minutes after the later send');
-  assert.deepEqual(await w.wake(q.send, { now: NOW + 2000 + FIVE_MINUTES }), [{ bot: 'kq', chat: 'chat-1', ok: true }], 'the later wake\'s own retry');
-  assert.deepEqual(q.calls[3], ['chat-1', fixedLine('kq', 2)]);
+  assert.deepEqual(await w.wake(q.send, { now: NOW + 2000 + FIVE_MINUTES }), [], 'none 5 minutes after the later send: the retry counted for it');
   assert.deepEqual(await w.wake(q.send, { now: NOW + HOUR - MINUTE }), [], 'nothing more');
-  assert.equal(q.calls.length, 4);
+  assert.equal(q.calls.length, 3);
 });
 
 test('notices routed to no chat are never sent; a chat that takes the name later is woken for them', async (t) => {
@@ -566,9 +568,10 @@ test('two chats of one name (kq/home and kq/review) keep their records independe
 // 2026-12-28 ("no reminder waits") a hold of 15 minutes, or of holdMs,
 // followed that retry; now a notice not yet announced in the chat is sent in
 // the next round. Since the same day ("the join goes") notice 2 is sent at
-// once too, and since the same day it keeps its own retry, 5 minutes after
-// its own send, while the first wake keeps its retry at its own time; until
-// then the two shared one retry, and before that notice 2 waited for it.
+// once too, and since the same day the two wakes share one retry, due 5
+// minutes after the first send, which counts for notice 2's wake too; until
+// then the shared retry came after the later send, for a while each wake had
+// its own, and before that notice 2 waited for it.
 test('after the retry, a new notice is sent in the next round: no 15 minutes', async (t) => {
   const w = world(t);
   await w.take('chat-1', 'kq');
@@ -578,16 +581,15 @@ test('after the retry, a new notice is sent in the next round: no 15 minutes', a
   await w.ctx.seed([{ n: 2, toBot: 'kq', wake: true }], { now: NOW + 1000 });
   assert.deepEqual(await w.wake(q.send, { now: NOW + 2000 }), [{ bot: 'kq', chat: 'chat-1', ok: true }], 'notice 2: sent at once');
   assert.deepEqual(q.calls[1], ['chat-1', fixedLine('kq', 2)]);
-  await w.wake(q.send, { now: NOW + FIVE_MINUTES });
-  assert.deepEqual(q.calls[2], ['chat-1', fixedLine('kq', 2)], 'set-up: notice 1\'s own retry');
-  const retry = NOW + 2000 + FIVE_MINUTES;
+  const retry = NOW + FIVE_MINUTES;
   await w.wake(q.send, { now: retry });
-  assert.deepEqual(q.calls[3], ['chat-1', fixedLine('kq', 2)], 'set-up: notice 2\'s own retry');
+  assert.deepEqual(q.calls[2], ['chat-1', fixedLine('kq', 2)], 'set-up: the shared retry');
+  assert.equal(q.calls.length, 3, 'set-up: one retry for both');
   await w.ctx.seed([{ n: 3, toBot: 'kq', wake: true }], { now: retry + 1000 });
   assert.deepEqual(await w.wake(q.send, { now: retry + 1000 }), [{ bot: 'kq', chat: 'chat-1', ok: true }], 'sent in the next round');
-  assert.deepEqual(q.calls[4], ['chat-1', fixedLine('kq', 3)]);
-  assert.deepEqual(await w.wake(q.send, { now: retry + 1000 + FIVE_MINUTES - 1 }), [], 'nothing more before notice 3\'s own retry');
-  assert.equal(q.calls.length, 5);
+  assert.deepEqual(q.calls[3], ['chat-1', fixedLine('kq', 3)]);
+  assert.deepEqual(await w.wake(q.send, { now: retry + 1000 + FIVE_MINUTES - 1 }), [], 'nothing more before notice 3\'s retry');
+  assert.equal(q.calls.length, 4);
 });
 
 test('with holdMs given, a new notice after the retry is sent in the next round too', async (t) => {
@@ -615,7 +617,8 @@ test('with holdMs given, a new notice after the retry is sent in the next round 
 // left, and what stays to check is that a new notice is sent at once at any
 // time, that the stored record has its new time, and that the 5 minutes of a
 // new first wake's retry count by the distance too. Since the same day
-// Copilot keeps no hold, only wake records, and each wake has its own retry.
+// Copilot keeps no hold, only wake records, and the chat's wakes share one
+// retry, due from the earliest that still owes one.
 const HELD_AT = NOW + 20 * MINUTE;
 const KQ_WOKEN = [{ bot: 'kq', chat: 'chat-1', ok: true }];
 
@@ -667,17 +670,17 @@ test('after a clock was set back by less than 15 minutes, by 15 minutes or by a 
       assert.deepEqual(await w.round(back), KQ_WOKEN);
       assert.deepEqual(w.records(), [{ ids: [made.id], at: back }]);
       // The next notice is sent at once (since the join went, 2026-12-28),
-      // and since the same day each wake keeps its own retry, 5 minutes after
-      // its own send; until then the two shared one, after the later send.
+      // and since the same day the two wakes share one retry, due 5 minutes
+      // after the first send, at the new time; until then the shared retry
+      // came after the later send, and for a while each wake had its own.
       await w.noticeAt(back + SECOND);
       assert.deepEqual(await w.round(back + SECOND), KQ_WOKEN, 'the next notice: sent at once');
       assert.deepEqual(await w.round(back + FIVE_MINUTES - 1), [], 'no retry before 5 minutes after the first send');
-      assert.deepEqual(await w.round(back + FIVE_MINUTES), KQ_WOKEN, 'the first wake\'s own retry');
-      assert.deepEqual(await w.round(back + SECOND + FIVE_MINUTES - 1), [], 'no retry before 5 minutes after the later send');
-      assert.deepEqual(await w.round(back + SECOND + FIVE_MINUTES), KQ_WOKEN, 'the later wake\'s own retry');
+      assert.deepEqual(await w.round(back + FIVE_MINUTES), KQ_WOKEN, 'the shared retry');
+      assert.deepEqual(await w.round(back + SECOND + FIVE_MINUTES), [], 'none 5 minutes after the later send: the retry counted for it');
       await w.noticeAt(back + SECOND + FIVE_MINUTES + SECOND);
       assert.deepEqual(await w.round(back + SECOND + FIVE_MINUTES + SECOND), KQ_WOKEN, 'after the retry, sent at once');
-      assert.equal(w.q.calls.length, 5);
+      assert.equal(w.q.calls.length, 4);
     });
   }
 });
@@ -735,7 +738,7 @@ test('the clock set back past the hold of one chat only: another chat, whose fir
     await t.test(what, async (st) => {
       const w = await heldWorld(st, withReady);
       // The record of chat-2, made after the clock went back a first time; less
-      // than 5 minutes from `back`, so its own retry is not due there either.
+      // than 5 minutes from `back`, so its retry is not due there either.
       const nearer = HELD_AT - 12 * MINUTE;
       await w.take('chat-2', 'ops');
       await w.noticeAt(nearer, 'ops');
@@ -1108,9 +1111,9 @@ test('lease taken over right after the selection commit, before dispatch: no sen
   const [[id, chat]] = tried();
   assert.equal(tried().length, 1, 'the other chat was not processed');
   assert.ok(w.claimed(chat).length > 0, 'the committed selection\'s claims stay');
-  // Since 2026-12-28 the selection leaves a pending record, not launched; the
-  // successor's recovery undoes it (copilot-waker-again.test.js).
-  assert.deepEqual(kept(w.store, chat), [{ ids: [id], pending: true }], 'and its pending record stays, not launched');
+  // Since 2026-12-28 the selection leaves a pending record, which the next
+  // round's sweep drops with no retry (decision 15 of the change).
+  assert.deepEqual(kept(w.store, chat), [{ ids: [id], pending: true }], 'and its pending record stays');
   assertOneLeaseLine(logged.lines, ['the alpha secret body', 'the zeta secret body']);
 });
 
@@ -1159,7 +1162,7 @@ test('lease.check() false right before dispatch (commits still possible): stop a
 // Lease object takes it back under a new generation, as startMailroom's one
 // Lease does after a loss (core/mailroom.js). Then the send settles with
 // `answer`. Whatever the answer: exactly one log line about the lost lease
-// (no notice text), nothing written, the first chat's claim and its launched
+// (no notice text), nothing written, the first chat's claim and its pending
 // record stay (since 2026-12-28; until then its hold), no send to the other
 // chat, and the round resolves.
 async function lossInFlight(t, answer, { reacquire = false } = {}) {
@@ -1190,8 +1193,11 @@ async function lossInFlight(t, answer, { reacquire = false } = {}) {
   }
   const before = snapshot(w.store);
   assert.ok(w.claimed(first).includes(idOf[first]), 'set-up: claimed before the send');
-  const launched = [{ ids: [idOf[first]], pending: true, launched: true }];
-  assert.deepEqual(kept(w.store, first), launched, 'set-up: its record launched before the send');
+  // Since 2026-12-28 there is no launch step (the change's decision 15): the
+  // record is pending while the send runs, and stays so after the takeover,
+  // for the next round's sweep to drop with no retry.
+  const pending = [{ ids: [idOf[first]], pending: true }];
+  assert.deepEqual(kept(w.store, first), pending, 'set-up: its record pending while the send runs');
   assert.deepEqual(logged.lines, [], 'set-up: nothing logged before the send settles');
   q.release(answer);
   const result = await round;
@@ -1200,7 +1206,7 @@ async function lossInFlight(t, answer, { reacquire = false } = {}) {
   assert.deepEqual(q.calls.map(([chat]) => chat), [first], 'one send only: no further chat');
   assert.deepEqual(snapshot(w.store), before, 'nothing written after the takeover');
   assert.ok(w.claimed(first).includes(idOf[first]), 'the claim stays');
-  assert.deepEqual(kept(w.store, first), launched, 'the launched record stays');
+  assert.deepEqual(kept(w.store, first), pending, 'the pending record stays');
   assert.equal(w.attempts(idOf[second], second), 0, 'the other chat was not processed');
   assertOneLeaseLine(logged.lines, ['the alpha secret body', 'the zeta secret body']);
   return { w, other, intruder, first, second };
@@ -1264,7 +1270,7 @@ test('lease taken over between the check after a failed send and the release com
   assert.deepEqual(snapshot(w.store), before, 'nothing written after the takeover');
   const [[chat]] = q.calls;
   assert.equal(w.claimed(chat).length, 1, 'the claim stays');
-  assert.deepEqual(kept(w.store, chat), [{ ids: w.claimed(chat), pending: true, launched: true }], 'the launched record stays (2026-12-28)');
+  assert.deepEqual(kept(w.store, chat), [{ ids: w.claimed(chat), pending: true }], 'the pending record stays (2026-12-28; no launch step, decision 15)');
   assertOneLeaseLine(logged.lines, ['the alpha secret body', 'the zeta secret body']);
 });
 

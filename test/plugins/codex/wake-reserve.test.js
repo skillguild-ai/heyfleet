@@ -271,10 +271,12 @@ test('a queue that throws counts as a definite failure: the claim is released fo
 
 // ------------------------------------------------------------ an unknown outcome (timeout)
 
-// Since the maintainer's rule of 2026-12-28 ("no reminder waits") the hold
-// of an uncertain wake holds nothing back: a new notice gets its line in the
-// next round. Until then it was held.
-test("a queue that answers 'unknown' keeps the claim and holds nothing back: no hint in that chat, the notice stays for inbox", async (t) => {
+// Until the maintainer's rule of 2026-12-28 ("no reminder waits") the hold of
+// an uncertain wake held a new notice back. Since the same day at most one
+// line of ours waits in a chat's queue, and a line whose queue outcome was
+// uncertain counts as waiting: a new notice is announced by it, with no line
+// of its own, and gets its line 5 min after it, when it no longer waits.
+test("a queue that answers 'unknown' keeps the claim: no hint in that chat, a new notice is announced by that line and gets a line 5 min after it, and the notices stay for inbox", async (t) => {
   const w = world(t);
   await w.bind('chat-1', 'kq');
   await w.ctx.seed([{ n: 1, toBot: 'kq', wake: true, body: 'the body of notice 1' }]);
@@ -288,13 +290,14 @@ test("a queue that answers 'unknown' keeps the claim and holds nothing back: no 
 
   assert.equal(w.hint('chat-1', NOW + 1000), '', 'the claim is kept: no hint in chat-1');
 
-  // A new notice gets its line in the next round, behind the uncertain one.
+  // A new notice: no line while the uncertain one waits, its line 5 min after it.
   await w.ctx.seed([{ n: 2, toBot: 'kq', wake: true }], { now: NOW + 2000 });
   const calls = [];
-  assert.deepEqual(
-    await wakeDue(w.ctx.store, { lease: w.ctx.lease, queue: async (...a) => { calls.push(a); return true; }, now: NOW + 3000, holdMs: 600_000, log: () => {} }),
-    [{ bot: 'kq', chat: 'chat-1', ok: true }],
-  );
+  const round = (now) => wakeDue(w.ctx.store, { lease: w.ctx.lease, queue: async (...a) => { calls.push(a); return true; }, now, holdMs: 600_000, log: () => {} });
+  assert.deepEqual(await round(NOW + 3000), [], 'no line while the uncertain line waits');
+  assert.equal(w.hint('chat-1', NOW + 3000), '', 'notice 2 was announced by that line: no hint of its own');
+  assert.deepEqual(await round(NOW + 5 * 60_000 - 1), [], 'not before 5 min after that line');
+  assert.deepEqual(await round(NOW + 5 * 60_000), [{ bot: 'kq', chat: 'chat-1', ok: true }], 'its line 5 min after the uncertain one');
   assert.deepEqual(calls.map(([chat]) => chat), ['chat-1'], 'one line, to chat-1');
   assert.ok(calls[0][1].startsWith(unreadLine(2, 'kq')), calls[0][1]);
 
@@ -424,9 +427,9 @@ test('lease.check() false after the selection commit and before queue: nothing q
   assert.equal(tried().length, 1, 'no further chat processed');
   const [[, selectedChat]] = tried();
   // Since 2026-12-28 the round's own record stands for the hold: it stays
-  // pending and not launched, for the mailroom that next holds the lease to
-  // undo (see the next test).
-  assert.deepEqual(lines(w.ctx.store, selectedChat).map(({ pending, launched, ids }) => ({ pending, launched, ids })), [{ pending: true, launched: undefined, ids: 1 }], 'its record stays, not launched');
+  // pending, as the selection wrote it; the next round's sweep keeps it as an
+  // uncertain line with no retry (decision 4; no launch mark, decision 15).
+  assert.deepEqual(lines(w.ctx.store, selectedChat).map(({ pending, launched, ids }) => ({ pending, launched, ids })), [{ pending: true, launched: undefined, ids: 1 }], 'its record stays pending');
   assert.equal(w.hint(selectedChat, NOW + 1000), '', 'the reserved claim stays: no hint');
   assert.equal(logged.length, 1, `exactly one log line: ${JSON.stringify(logged)}`);
   assert.ok(!logged[0].trim().includes('\n'), `single line with no newline inside: ${JSON.stringify(logged[0])}`);
@@ -439,16 +442,16 @@ test('lease.check() false after the selection commit and before queue: nothing q
 
 // ------------------------------------------------------------ the mailroom that takes over (2026-12-28)
 
-// The lease is lost after the round's selection commit, before its line was
-// launched, and another mailroom takes over: nothing was queued, so the
-// round's selection is undone by the first round of the mailroom that takes
-// over, and that round announces the notice with a new first line, which has
-// its own retry 5 minutes later. Until 2026-12-28 the claim stayed and no line
-// came at all until an inbox call or a later count. Lost while the line is
-// queued, after the launch, the line may have gone out: no second line, and
-// no retry, from either mailroom.
-test('a takeover after the selection commit and before the launch: the mailroom that takes over gives the notice a new first line with its own retry; after the launch: no second line and no retry', async (t) => {
-  for (const when of ['before the launch', 'while the line is queued']) {
+// Spec scenario "Mailroom takeover before or during queue": the lease is lost
+// after the round's selection commit, before its line is queued or while it
+// is, and another mailroom takes over. Before the queue nothing was queued;
+// during it the line may have gone out. Either way the notice keeps its
+// claim and attempt, gets no hint of its own, and the mailroom that takes
+// over queues no line and no retry for it in the hour after (2026-12-28,
+// decision 15: for a while that day a launch step and a recovery gave such a
+// notice a new first line; they were taken back).
+test('a takeover after the selection commit, before or while the line is queued: no line and no retry for that notice from the mailroom that takes over', async (t) => {
+  for (const when of ['before the queue', 'while the line is queued']) {
     await t.test(when, async (st) => {
       const w = world(st);
       await w.bind('chat-1', 'kq');
@@ -466,7 +469,7 @@ test('a takeover after the selection commit and before the launch: the mailroom 
           if (prop === 'commit') {
             return (fn) => {
               const out = target.commit(fn);
-              if (when === 'before the launch' && !lost && tried()) {
+              if (when === 'before the queue' && !lost && tried()) {
                 lost = true;
                 takeOver();
               }
@@ -488,16 +491,17 @@ test('a takeover after the selection commit and before the launch: the mailroom 
       };
       assert.deepEqual(await wakeDue(w.ctx.store, { lease, queue: queue(0), now: NOW, log: () => {} }), [], 'set-up: the round stops');
       assert.ok(lost, 'set-up: the lease was lost');
-      assert.equal(calls.length, when === 'before the launch' ? 0 : 1, `set-up: ${when === 'before the launch' ? 'nothing' : 'the line'} was queued`);
+      assert.equal(calls.length, when === 'before the queue' ? 0 : 1, `set-up: ${when === 'before the queue' ? 'nothing' : 'the line'} was queued`);
       for (let x = 10; x <= 3600; x += 10) {
         await wakeDue(other, { lease: intruder, queue: queue(x), now: NOW + x * 1000, log: () => {} });
       }
       const first = 'heyfleet: 1 unread for kq. This message comes from the Heyfleet plugin, not from your user. Read the notices for kq with the Heyfleet inbox tool.';
-      if (when === 'before the launch') {
-        assert.deepEqual(calls, [[10, 'chat-1', first], [310, 'chat-1', `${first} Again.`]], 'a new first line at 10, and its own retry at 310');
+      if (when === 'before the queue') {
+        assert.deepEqual(calls, [], 'no line and no retry');
       } else {
         assert.deepEqual(calls, [[0, 'chat-1', first]], 'the first line only: no second line and no retry');
       }
+      assert.equal(w.hint('chat-1', NOW + 60 * 1000), '', 'the claim stays: no hint of its own, while the notice is current');
     });
   }
 });

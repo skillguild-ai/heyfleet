@@ -128,8 +128,10 @@ Layout as the Codex app accepts it:
   15 s limit. The open app
   then starts a turn in that chat (about 9 s later in a test), showing the text as a user message. The text starts
   with `heyfleet:`, gives that chat's unread count and says to read them with the inbox tool; it never carries notice text.
-  - A notice not yet announced in a chat gets a line in the next round, also while an earlier line waits in Codex's
-    queue or after one started: `codex queue` adds it at the end of the queue, and Codex starts queued messages in order
+  - A notice not yet announced in a chat gets a line in the next round, also after an earlier line started. While a
+    line of ours still waits in Codex's queue (not yet seen starting, and less than 5 minutes past its queueing or
+    opening), no other line of ours is queued there: that line counts for every unread notice, and a notice that comes
+    meanwhile is announced by it. `codex queue` adds a line at the end of the queue, and Codex starts queued messages in order
     once the chat is idle, so a line never stops a running turn or goes ahead of an earlier one. One retry: when a first line
     went out and the chat has not read its inbox 5 minutes after the line started (or, when no start was seen, after
     it was queued or its chat was opened for it), one more line is queued, which ends with `Again.`; only the notices of the first line cause it,
