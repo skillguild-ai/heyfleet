@@ -17,7 +17,7 @@ A reminder SHALL wait behind the whole running turn only where the app gives no 
 
 What Copilot does after the user stops a turn, what Antigravity does during a model call with no tool and under the user's setting "Queued Messages: Queue", and what Orca does with a chat in a turn, are not yet seen. Each SHALL be named here once it was seen.
 
-Nothing of this requirement SHALL change the order in which notices are read: `inbox` SHALL give them as "One message at a time" says, which is today by the time at which the sender made each notice, then by its id, one notice for each call. A reminder carries no notice text, so when it comes changes nothing of that order. In Orca the mails for a chat SHALL be sent one at a time, in that same order. A reminder MAY be handled before a message that the user queued in that chat.
+Nothing of this requirement SHALL change the order in which notices are read: `inbox` SHALL give them as "One message at a time" says, which is today by the time at which the sender made each notice, then by its id, one notice for each call. A reminder carries no notice text, so when it comes changes nothing of that order. In Orca the mails for a chat SHALL be sent one at a time, in that same order; a second try or one more mail of an earlier notice comes when it is due, after the mails sent meanwhile, because a new notice is never held for it. A reminder MAY be handled before a message that the user queued in that chat.
 
 #### Scenario: Copilot, a chat in a turn
 
@@ -68,7 +68,7 @@ Nothing of this requirement SHALL change the order in which notices are read: `i
 
 ### Requirement: Every notice wakes its chat
 
-Every notice SHALL wake the chat it is for, as soon as that chat's harness can. The exception is a notice whose wake may have arrived already, because its outcome was uncertain or the mailroom or the chat's session stopped after the notice was claimed: in GitHub Copilot and Codex it gets one more reminder and no more, as harness-plugins "A wake whose outcome is uncertain gets one more reminder" says; elsewhere it gets no second wake; it stays unread for `inbox`, as the wake table says. A first wake that definitely failed in Codex, Antigravity or GitHub Copilot is tried once more one minute later, as harness-plugins "A first wake that definitely failed is tried once more" says. There SHALL be no quiet notice, and `send` SHALL have no switch for one. Each plugin SHALL tell and wake the chat a notice is for in its harness's own way, as the wake table says. Several notices that wait for one chat SHALL come with one wake, except in Orca, where each comes as one mail. There SHALL be no relay agent and no resident relay chat in any harness. A chat that polls for other chats would be allowed only where a harness's chat cannot be woken from outside, and only after the owner says yes; there is none. No plugin SHALL show a desktop notification.
+Every notice SHALL wake the chat it is for, as soon as that chat's harness can. The exception is a notice whose wake may have arrived already, because its outcome was uncertain or the mailroom or the chat's session stopped after the notice was claimed: in GitHub Copilot, Codex, Antigravity and Orca it gets one more reminder and no more, as harness-plugins "A wake whose outcome is uncertain gets one more reminder" says, and stays unread for `inbox`, as the wake table says. A first wake that definitely failed in Codex, Antigravity, GitHub Copilot or Orca is tried once more one minute later, as harness-plugins "A first wake that definitely failed is tried once more" says. Claude Code runs no command of the app for a wake, so neither applies there, and a notice that its waiter claimed just before the app stopped the session gets no second wake, as today. There SHALL be no quiet notice, and `send` SHALL have no switch for one. Each plugin SHALL tell and wake the chat a notice is for in its harness's own way, as the wake table says. Several notices that wait for one chat SHALL come with one wake, except in Orca, where each comes as one mail. There SHALL be no relay agent and no resident relay chat in any harness. A chat that polls for other chats would be allowed only where a harness's chat cannot be woken from outside, and only after the owner says yes; there is none. No plugin SHALL show a desktop notification.
 
 #### Scenario: Any harness
 
@@ -93,7 +93,7 @@ Every notice SHALL wake the chat it is for, as soon as that chat's harness can. 
 #### Scenario: A wake whose outcome is uncertain
 
 - **WHEN** the wake of a notice for a Copilot or Codex chat timed out, and no read of that chat follows
-- **THEN** the chat SHALL get one more reminder for it, and no more on its own account; in Antigravity it SHALL get none
+- **THEN** the chat SHALL get one more reminder for it, and no more on its own account; so SHALL an Antigravity or Orca chat while the notice is still unread
 
 ### Requirement: A chat is told by a fixed hint, as the wake table says
 
@@ -127,7 +127,7 @@ A notice SHALL reach a chat as unread mail. The harness SHALL tell only the chat
 #### Scenario: Antigravity, idle
 
 - **WHEN** a notice arrives for a name whose Antigravity desktop chat is open, idle and holds the routing's pick
-- **THEN** the chat SHALL get only the fixed hint, never the text: at once where the wake table gives a wake path that works for that chat; if no wake path works, with no turn started, at its next turn; if lookup or the send fails definitely, by one more try one minute later, as harness-plugins "A first wake that definitely failed is tried once more" says, and when that fails too, at its next turn; after an uncertain send or mailroom takeover, that notice gets no hint of its own, stays unread for `inbox`, and is counted by later hints
+- **THEN** the chat SHALL get only the fixed hint, never the text: at once where the wake table gives a wake path that works for that chat; if no wake path works, with no turn started, at its next turn; if lookup or the send fails definitely, by one more try one minute later, as harness-plugins "A first wake that definitely failed is tried once more" says, and when that fails too, at its next turn; after an uncertain send or mailroom takeover, that notice gets one more plain send 5 minutes later while it is still unread, as harness-plugins "A wake whose outcome is uncertain gets one more reminder" says, and no hint of its own, stays unread for `inbox`, and is counted by later hints
 
 #### Scenario: Copilot, idle
 
@@ -142,7 +142,7 @@ A notice SHALL reach a chat as unread mail. The harness SHALL tell only the chat
 #### Scenario: The wake did not work
 
 - **WHEN** a wake for a notice definitely failed in Claude Code, Codex, Antigravity or GitHub Copilot, and the notice is still unread
-- **THEN** in Codex, Antigravity and GitHub Copilot the wake SHALL first be tried once more one minute later, as harness-plugins "A first wake that definitely failed is tried once more" says; when that fails too, and in Claude Code, the chat SHALL get the hint at its next turn, or in GitHub Copilot at its next session start; in Orca, which has no such hint, the notice SHALL wait for the bot's inbox action, or go to the bot's Home Chat when it was for a named chat that was deleted
+- **THEN** in Codex, Antigravity, GitHub Copilot and Orca the wake SHALL first be tried once more one minute later, as harness-plugins "A first wake that definitely failed is tried once more" says, except in Orca for a named chat that was deleted; when that fails too, and in Claude Code, the chat SHALL get the hint at its next turn, or in GitHub Copilot at its next session start; in Orca, which has no such hint, the notice SHALL then wait for the bot's inbox action, or go to the bot's Home Chat when it was for a named chat that was deleted
 
 #### Scenario: Two chats of one name
 
@@ -312,7 +312,7 @@ For a notice sent with `fyi: true` it SHALL NOT have such a line. It SHALL NOT p
 
 ### Requirement: What it costs is small and said
 
-Heyfleet SHALL use no cloud service other than Google Cloud Pub/Sub in the user's own project, and no server of its own. With the use that docs/design.md assumes for its estimate (ten apps on two computers, open day and night, 1,000 messages a day, all of them jobs of the longest text), the Pub/Sub bill SHALL stay at about 0.33 US dollars a month or less, and docs/design.md SHALL show how that number is reached. Each message SHALL wake its receiving chat once, which costs one turn of that chat's AI there, or none when the chat gets its reminder in a running turn, as "A reminder for a chat in a turn comes at its next step" says; in GitHub Copilot and Codex the one more reminder after a wake whose outcome is uncertain can cost one more turn, as harness-plugins "A wake whose outcome is uncertain gets one more reminder" says; the README and the skills SHALL say so.
+Heyfleet SHALL use no cloud service other than Google Cloud Pub/Sub in the user's own project, and no server of its own. With the use that docs/design.md assumes for its estimate (ten apps on two computers, open day and night, 1,000 messages a day, all of them jobs of the longest text), the Pub/Sub bill SHALL stay at about 0.33 US dollars a month or less, and docs/design.md SHALL show how that number is reached. Each message SHALL wake its receiving chat once, which costs one turn of that chat's AI there, or none when the chat gets its reminder in a running turn, as "A reminder for a chat in a turn comes at its next step" says; in GitHub Copilot, Codex, Antigravity and Orca the one more reminder after a wake whose outcome is uncertain can cost one more turn, as harness-plugins "A wake whose outcome is uncertain gets one more reminder" says; the README and the skills SHALL say so.
 
 #### Scenario: The estimate
 

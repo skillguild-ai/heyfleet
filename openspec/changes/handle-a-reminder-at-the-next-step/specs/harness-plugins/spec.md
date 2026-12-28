@@ -113,7 +113,7 @@ The waiter armed at Stop SHALL stay, for an idle chat and for the end of a turn.
 
 ### Requirement: An Orca bot chat in a turn gets its notice at its next step
 
-When a notice for an Orca bot chat comes while that chat is in a turn, the Orca mailroom SHALL deliver it by a way of Orca's own that puts it into the running turn at the chat's next step, without stopping the turn: Orca mail that steers a busy chat, or `orca agent send` with `--now`. Which of the two does so, and how its text shows in the chat, is not yet seen; the way that was seen to do so SHALL be named here before it is built. It SHALL NOT use `--interrupt`, which stops the turn. A way SHALL NOT be used when Orca shows its text as the user's own message, when its target cannot be tied without doubt to the chat that the routing picks (the bot's Home Chat, or the Orca chat that a named chat maps to), when its receipt cannot be checked as surely as a mail's is today (exit 0, `ok: true` and a message id), or when the notice text would be on its command line. The text SHALL be the wrapped notice, as in any Orca mail: under Heyfleet's own first line it says who sent it, another agent or Heyfleet itself. It SHALL stay under 10,240 bytes in UTF-8, as an answer of `inbox` does, and SHALL reach Orca's command only as a file, as "Orca plugin is Orca's mailroom" says. All notices for one chat SHALL be sent by one way, one at a time, in the order that "One message at a time" gives, each only after Orca took the one before, also across the end of a turn. An idle chat SHALL get the notice as Orca mail, as today. The notice SHALL count as read once Orca took it, and a refusal, a result that cannot be read and a stop SHALL count as that requirement and "A stopping Orca mailroom ends its delivery" say.
+When a notice for an Orca bot chat comes while that chat is in a turn, the Orca mailroom SHALL deliver it by a way of Orca's own that puts it into the running turn at the chat's next step, without stopping the turn: Orca mail that steers a busy chat, or `orca agent send` with `--now`. Which of the two does so, and how its text shows in the chat, is not yet seen; the way that was seen to do so SHALL be named here before it is built. It SHALL NOT use `--interrupt`, which stops the turn. A way SHALL NOT be used when Orca shows its text as the user's own message, when its target cannot be tied without doubt to the chat that the routing picks (the bot's Home Chat, or the Orca chat that a named chat maps to), when its receipt cannot be checked as surely as a mail's is today (exit 0, `ok: true` and a message id), or when the notice text would be on its command line. The text SHALL be the wrapped notice, as in any Orca mail: under Heyfleet's own first line it says who sent it, another agent or Heyfleet itself. It SHALL stay under 10,240 bytes in UTF-8, as an answer of `inbox` does, and SHALL reach Orca's command only as a file, as "Orca plugin is Orca's mailroom" says. All notices for one chat SHALL be sent by one way, one at a time, in the order that "One message at a time" gives, each only after the send of the one before has ended, also across the end of a turn; a second try or one more mail of an earlier notice SHALL come when it is due, after the mails sent meanwhile, as "A first wake that definitely failed is tried once more" and "A wake whose outcome is uncertain gets one more reminder" say. An idle chat SHALL get the notice as Orca mail, as today. The notice SHALL count as read once Orca took it, and a refusal, a result that cannot be read and a stop SHALL count as that requirement and "A stopping Orca mailroom ends its delivery" say, with the second try and the one more mail that they name.
 
 #### Scenario: A bot chat in a turn
 
@@ -133,7 +133,7 @@ When a notice for an Orca bot chat comes while that chat is in a turn, the Orca 
 #### Scenario: Two notices across the end of a turn
 
 - **WHEN** notice A is sent to a bot chat near the end of its turn, and notice B comes for it right after
-- **THEN** B SHALL be sent by the same way as A, and only after Orca took A; how Orca then shows the two is not yet seen
+- **THEN** B SHALL be sent by the same way as A, and only after the send of A has ended; how Orca then shows the two is not yet seen
 
 #### Scenario: The longest notice
 
@@ -142,7 +142,7 @@ When a notice for an Orca bot chat comes while that chat is in a turn, the Orca 
 
 ### Requirement: A first wake that definitely failed is tried once more
 
-In Codex, GitHub Copilot and Antigravity, a first wake that definitely failed SHALL be tried once more one minute later: a `codex queue` or a `github session send` that definitely failed while its mailroom was still active, or in Antigravity a lookup failure or a definite failure of the send. A try that definitely failed reached no chat, and SHALL NOT count as a reminder. The second try SHALL be sent as a first wake is, with the fixed line and the count of all the chat's unread notices, and only while one of the notices of the failed try is still eligible as for any announcement, routed to that same chat, and not yet announced there in another way, such as by a hint, by the hook after a tool call, or by the wake of a later notice. It SHALL check, as a first wake does, that the app runs, that the mailroom holds the lease, and which chat the routing picks. Its use SHALL be recorded before it is sent, so that a crash, a stop or a takeover never leads to a third try; whichever mailroom holds the lease when it is due SHALL send it, once, and while none runs, the notice stays eligible for the hint. A new notice SHALL NOT wait for the second try. When the second try goes out, it SHALL count as the first wake of those notices. When it definitely fails too, it SHALL be logged in one line, and the notices SHALL wait for the hint, as before: at the chat's next turn, or in GitHub Copilot at its next session start. When its outcome is uncertain, it SHALL count as a first wake whose outcome is uncertain. Claude Code, whose wake runs no command of the app, and Orca, whose mail has no hint, SHALL stay as they are.
+In Codex, GitHub Copilot, Antigravity and Orca, a first wake that definitely failed SHALL be tried once more one minute later: a `codex queue` or a `github session send` that definitely failed while its mailroom was still active; in Antigravity a lookup failure or a definite failure of the send; in Orca a confirmed refusal of the mail, or a failure before anything was sent. A try that definitely failed reached no chat, and SHALL NOT count as a reminder. In Codex, GitHub Copilot and Antigravity the second try SHALL be sent as a first wake is, with the fixed line and the count of all the chat's unread notices, and only while one of the notices of the failed try is still eligible as for any announcement, routed to that same chat, and not yet announced there in another way, such as by a hint, by the hook after a tool call, or by the wake of a later notice. In Orca it SHALL be one more mail of the same notice, made as the first would be now, while that notice is still unread, eligible and routed to that same chat. When Orca refused a mail for a named chat that a good list of the bot's chats no longer has, there SHALL be no second try to it: its name goes, and the routing picks the bot's Home Chat, as "A deleted Orca chat gives up its name" says. Each second try SHALL check, as a first wake does, that the app runs, that the mailroom holds the lease, and which chat the routing picks. Its use SHALL be recorded before it is sent, so that a crash, a stop or a takeover never leads to a third try; whichever mailroom holds the lease when it is due SHALL send it, once, and while none runs, the notice waits as before. A new notice SHALL NOT wait for the second try, in Orca too: there the second try of an earlier notice comes when it is due, after the mails sent meanwhile. When the second try goes out, it SHALL count as the first wake of those notices. When it definitely fails too, it SHALL be logged in one line, and the notices SHALL wait as before: for the hint at the chat's next turn, in GitHub Copilot at its next session start, and in Orca for the bot's inbox action. When its outcome is uncertain, it SHALL count as a first wake whose outcome is uncertain. Claude Code runs no command of the app for a wake, so this requirement does not apply there: its chat keeps the hint at its next turn, as today.
 
 #### Scenario: A send that definitely failed
 
@@ -169,9 +169,24 @@ In Codex, GitHub Copilot and Antigravity, a first wake that definitely failed SH
 - **WHEN** the mailroom recorded the second try and stops before or while it sends it
 - **THEN** no further try SHALL follow for those notices
 
+#### Scenario: Orca refuses a mail
+
+- **WHEN** Orca refuses the mail of a notice for the bot `kq` with a readable `ok: false` and an error code, and one minute later the notice is still unread and routed to that chat
+- **THEN** the mailroom SHALL send one more mail of that notice; when Orca refuses that too, one line SHALL be logged, and the notice SHALL wait for the bot's inbox action
+
+#### Scenario: An Orca chat that was deleted
+
+- **WHEN** Orca refuses a mail for `kq/review`, and a good list of the bot's chats no longer has that chat
+- **THEN** there SHALL be no second try to that chat, its name SHALL go, and the notice SHALL go to the bot's Home Chat by the usual routing
+
+#### Scenario: Orca, a later notice in that minute
+
+- **WHEN** Orca refused the mail of notice A for a bot chat, and notice B comes for that chat 20 seconds later
+- **THEN** B's mail SHALL be sent at once, and A's second try SHALL come when it is due, after B
+
 ### Requirement: A wake whose outcome is uncertain gets one more reminder
 
-In GitHub Copilot and Codex, a first wake whose outcome is uncertain SHALL count as the first reminder of its notices, because it may have reached the chat, and SHALL get one more reminder, its second. Uncertain SHALL mean a time limit, a termination by any signal, child output over the limit, a stop of the process that runs the mailroom, or a lease lost before or while it was sent. In Codex the second reminder SHALL be the hook's tell after a tool call of a running turn in that chat, as "A Codex chat in a turn gets its reminder after a tool call" says; when no such tool call came before, it SHALL be the retry 5 minutes after the uncertain wake when no read of that chat followed. In GitHub Copilot it SHALL be that retry. The 5 minutes SHALL count from the end of the send when the mailroom saw it end, and otherwise from the moment the wake was recorded, before its send. The retry SHALL be sent as the retry of a first wake that went out, with the fixed line and the count of all the chat's unread notices, and SHALL be recorded before it is sent; whichever mailroom holds the lease when it is due SHALL send it, once, also after a stop or a takeover. A read of that chat SHALL cancel it. Once the hook showed the notice, no retry SHALL follow for it; once the retry went out or had an uncertain outcome itself, the hook SHALL NOT show it again. Nothing more SHALL show it on its own account, so each notice SHALL still be shown at most twice in a chat on its own account. Apart from this reminder the notice SHALL get no hint of its own; it SHALL stay unread for `inbox` and be counted by later hints. In Antigravity a wake whose outcome is uncertain SHALL get no further reminder of its own, as today.
+In GitHub Copilot, Codex, Antigravity and Orca, a first wake whose outcome is uncertain SHALL count as the first reminder of its notices, because it may have reached the chat, and SHALL get one more reminder, its second. Uncertain SHALL mean a time limit, a termination by any signal, child output over the limit, a stop of the process that runs the mailroom, or a lease lost before or while it was sent; in Orca also a result that cannot be read, or none in 60 s. In Codex the second reminder SHALL be the hook's tell after a tool call of a running turn in that chat, as "A Codex chat in a turn gets its reminder after a tool call" says; when no such tool call came before, it SHALL be the retry 5 minutes after the uncertain wake when no read of that chat followed. In GitHub Copilot it SHALL be that retry. In Antigravity it SHALL be one more plain send of the fixed line, with the count of all the chat's unread notices, 5 minutes after the uncertain wake, while one of its notices is still unread and routed to that same chat. In Orca it SHALL be one more mail of the same notice, made as the first would be now, 5 minutes after the uncertain mail, while that notice is still unread and routed to that same chat; it SHALL be sent although the claim of the first mail stays. The 5 minutes SHALL count from the end of the send when the mailroom saw it end, and otherwise from the moment the wake was recorded, before its send. The reminder SHALL be recorded before it is sent; whichever mailroom holds the lease when it is due SHALL send it, once, also after a stop or a takeover. In GitHub Copilot and Codex a read of that chat SHALL cancel it. Once the hook showed the notice, no retry SHALL follow for it; once the retry went out or had an uncertain outcome itself, the hook SHALL NOT show it again. Nothing more SHALL show it on its own account, so each notice SHALL still be shown at most twice in a chat on its own account; when the first did arrive, the chat sees it twice. Apart from this reminder the notice SHALL get no hint of its own; it SHALL stay unread for `inbox`, or in Orca for the bot's inbox action, and be counted by later hints. A new notice SHALL NOT wait for it. Claude Code runs no command of the app for a wake, so it stays as today, also for a notice that its waiter claimed just before the app stopped the session, as "A stopped Claude Code home chat is reopened when the Mac is idle" says.
 
 #### Scenario: Copilot, a send that timed out
 
@@ -188,10 +203,25 @@ In GitHub Copilot and Codex, a first wake whose outcome is uncertain SHALL count
 - **WHEN** `codex queue` for notice A timed out at minute 0, no tool call of a running turn in that chat ends, and no read follows
 - **THEN** at minute 5 the retry SHALL be queued for A, and the hook SHALL NOT show A afterwards
 
+#### Scenario: Antigravity, a send that timed out
+
+- **WHEN** `agentapi send-message` for notice A times out at minute 0, and A is still unread and routed to that chat at minute 5
+- **THEN** the mailroom SHALL send the fixed line once more, with the count of all the chat's unread notices, and A SHALL cause no send after that
+
+#### Scenario: Orca, a mail with no result
+
+- **WHEN** the mail of notice A for the bot `kq` gives no result in 60 s at minute 0, and A is still unread and routed to that chat at minute 5
+- **THEN** one more mail of A SHALL be sent to that chat, and no more after it
+
 #### Scenario: A takeover during the send
 
-- **WHEN** another mailroom takes over while `github session send` or `codex queue` for notice A is in flight, and no read of that chat follows
+- **WHEN** another mailroom takes over while the wake or the mail for notice A is in flight, and A is still unread at minute 5, with no read of a Copilot or Codex chat
 - **THEN** the old round SHALL write nothing more, and the mailroom that holds the lease 5 minutes after the wake was recorded SHALL send the one more reminder, once
+
+#### Scenario: A takeover before the send
+
+- **WHEN** another mailroom takes over after notices were picked for a chat and before the send started
+- **THEN** those notices SHALL count as having had a wake whose outcome is uncertain, and get their one more reminder 5 minutes later, once
 
 #### Scenario: A read in the meantime
 
@@ -375,7 +405,7 @@ Codex starts a queued message only in a chat that the ChatGPT app has loaded. On
 
 ### Requirement: Antigravity plugin in the desktop app only
 
-The Antigravity plugin SHALL work in chats of Google's Antigravity desktop app only. Its mailroom SHALL run while the app runs, whether or not a chat is open. The plugin SHALL switch itself off (no tools, no hooks, no mailroom, nothing opened in the store) whenever any `ORCA_` environment variable is set (including an unknown or empty one), except the launch variables Orca's computer use hands to an app it starts (`ORCA_COMPUTER_*`, `ORCA_APP_VERSION`, `ORCA_USER_DATA_PATH`, `ORCA_WSL_HOSTS_GATE_STATE`), and in the `agy` command line. Starting the Antigravity desktop app through Orca's computer use SHALL NOT count as running inside Orca: the plugin's tools, hooks and mailroom SHALL keep working as when the app is started from the Dock, whereas starting the app from a shell inside an Orca chat keeps it off. A notice SHALL reach an idle chat it is for by the path docs/design.md names, with no desktop notification. A lookup failure or a definite send failure SHALL be tried once more one minute later, as "A first wake that definitely failed is tried once more" says, and SHALL leave the notice unread and eligible for the next-turn hint meanwhile and after a second failure. A wake whose outcome is uncertain SHALL get no further reminder of its own, as below. When a wake send's outcome is uncertain — a timeout, termination by any signal, child output exceeding the output limit, or a stop when the sidecar stops — or a mailroom takeover happens during the send, one line SHALL be logged; the chat SHALL be told at most once, that notice SHALL get no hint of its own, and it SHALL stay unread for the next `inbox` call and be counted by later hints. On a takeover before the send, nothing SHALL be sent, and the notice SHALL stay unread for `inbox` and be counted by later hints. To identify the calling chat and keep a woken chat from waiting for the owner, the plugin's PreToolUse ticket hook SHALL act only on `whoami`, `send` and `inbox` of this plugin's own server (exact lazy `ServerName` and `ToolName`, or exact eager tool names), answering `auto_approve` with a one-time ticket in `overwrite` (honouring explicit user-configured rules, per Google's docs), and SHALL print nothing for `friends`, other servers or near names. Setup SHALL tell the owner once about allowing `friends` only and how to take that back, and the install ask to the owner SHALL state that the plugin approves its own three tools.
+The Antigravity plugin SHALL work in chats of Google's Antigravity desktop app only. Its mailroom SHALL run while the app runs, whether or not a chat is open. The plugin SHALL switch itself off (no tools, no hooks, no mailroom, nothing opened in the store) whenever any `ORCA_` environment variable is set (including an unknown or empty one), except the launch variables Orca's computer use hands to an app it starts (`ORCA_COMPUTER_*`, `ORCA_APP_VERSION`, `ORCA_USER_DATA_PATH`, `ORCA_WSL_HOSTS_GATE_STATE`), and in the `agy` command line. Starting the Antigravity desktop app through Orca's computer use SHALL NOT count as running inside Orca: the plugin's tools, hooks and mailroom SHALL keep working as when the app is started from the Dock, whereas starting the app from a shell inside an Orca chat keeps it off. A notice SHALL reach an idle chat it is for by the path docs/design.md names, with no desktop notification. A lookup failure or a definite send failure SHALL be tried once more one minute later, as "A first wake that definitely failed is tried once more" says, and SHALL leave the notice unread and eligible for the next-turn hint meanwhile and after a second failure. When a wake send's outcome is uncertain — a timeout, termination by any signal, child output exceeding the output limit, or a stop when the sidecar stops — or a mailroom takeover happens before or during the send, one line SHALL be logged; that notice SHALL get one more reminder, one more plain send 5 minutes later while it is still unread, as "A wake whose outcome is uncertain gets one more reminder" says, and no other hint of its own, and it SHALL stay unread for the next `inbox` call and be counted by later hints. On a takeover before the send, nothing SHALL be sent, and the notice SHALL stay unread for `inbox` and be counted by later hints. To identify the calling chat and keep a woken chat from waiting for the owner, the plugin's PreToolUse ticket hook SHALL act only on `whoami`, `send` and `inbox` of this plugin's own server (exact lazy `ServerName` and `ToolName`, or exact eager tool names), answering `auto_approve` with a one-time ticket in `overwrite` (honouring explicit user-configured rules, per Google's docs), and SHALL print nothing for `friends`, other servers or near names. Setup SHALL tell the owner once about allowing `friends` only and how to take that back, and the install ask to the owner SHALL state that the plugin approves its own three tools.
 
 #### Scenario: Desktop
 
@@ -419,8 +449,8 @@ The Antigravity plugin SHALL work in chats of Google's Antigravity desktop app o
 
 #### Scenario: Send outcome unknown
 
-- **WHEN** `agentapi send-message` times out, is terminated by any signal, exceeds the child output limit, or is stopped because the sidecar stops, or a takeover happens during the send
-- **THEN** one line SHALL be logged, the chat SHALL be told at most once and get no hint of its own for that notice, and the notice SHALL stay unread for the next `inbox` call and be counted by later hints
+- **WHEN** `agentapi send-message` times out, is terminated by any signal, exceeds the child output limit, or is stopped because the sidecar stops, or a takeover happens before or during the send
+- **THEN** one line SHALL be logged, the notice SHALL get one more plain send 5 minutes later while it is still unread, and no other hint of its own, and the notice SHALL stay unread for the next `inbox` call and be counted by later hints
 
 #### Scenario: Inside Orca
 
@@ -431,6 +461,59 @@ The Antigravity plugin SHALL work in chats of Google's Antigravity desktop app o
 
 - **WHEN** the owner runs `agy` in a terminal with the plugin installed
 - **THEN** the plugin SHALL stay off
+
+### Requirement: Orca plugin is Orca's mailroom
+
+The Orca plugin SHALL run the mailroom for the `orca` identity inside the Orca app. Orca bots on one computer talk to each other by Orca mail, not through this plugin. It SHALL deliver each notice for an Orca bot, from another harness or from Orca on another computer, through Orca's own mail, wrapped as in the inbox, to the chat the routing picks: for `home`, the bot's Home Chat; for a named chat, the Orca chat that name maps to in the plugin's local map, with `orca orchestration send --to bot:<id> --chat <chat id>`. That mail wakes an idle chat (tested 2026-12-19 for the Home Chat and a named chat). Orca's plugin host API has no way to deliver mail into a bot chat, and the plugin's worker has no sender of its own, so the worker SHALL send that mail from a background terminal it opens itself. The notice text SHALL reach that send only as a file, never on the command line. The notice SHALL count as read only when the send exits 0 and its result reads `ok: true` with a message id. Only a confirmed refusal (a non-zero exit with a readable `ok: false` and an error code), or a failure before anything was sent, SHALL release the claim and leave the notice unread, and SHALL be tried once more one minute later, as "A first wake that definitely failed is tried once more" says, except for a named chat that was deleted; any other result, one that cannot be read, or no result in 60 s SHALL keep the claim, as docs/design.md says, and SHALL get one more mail 5 minutes later while the notice is still unread, as "A wake whose outcome is uncertain gets one more reminder" says. The Orca plugin SHALL learn the calling Orca chat only as the identity requirement allows; where it cannot, the chat SHALL count as temporary. A worker of a bot SHALL count as a chat with no identity. An Orca bot's name SHALL be its folder name under `~/.orca/bots/`, and only a bot that Orca lists as a bot home, and whose folder name fits the rule for a name, SHALL count as an Orca bot. Every Orca bot SHALL hold `<bot>/home`, its Home Chat, without `whoami`; in another own chat of the bot, `whoami` SHALL name that chat's own bot and a chat name other than `home`, or be refused. Orca bots SHALL be able to send notices and to see their own address and friends. Orca's setup SHALL ask for the fallback as every setup does; a name that is no Orca bot goes to the fallback's Home Chat. Installing it SHALL need the owner's approval in Orca.
+
+#### Scenario: Notice to an Orca bot
+
+- **WHEN** a Claude Code agent sends a notice to `owner/mac-mini/orca/kq`
+- **THEN** the Orca bot `kq` SHALL receive it as Orca mail in its Home Chat, wrapped as outside information
+
+#### Scenario: Notice to a named Orca chat
+
+- **WHEN** an Orca chat of bot `kq` has taken `kq/review`, and a Claude Code agent sends a notice to `owner/mac-mini/orca/kq/review`
+- **THEN** it SHALL be sent as Orca mail to that chat's Orca chat id, not to the Home Chat
+
+#### Scenario: Orca mail refused
+
+- **WHEN** Orca refuses the plugin's send for a notice to an Orca bot, and the send exits non-zero with a readable `ok: false` and an error code
+- **THEN** the claim for that chat SHALL be released, the notice SHALL stay unread, and one minute later its mail SHALL be tried once more; when that is refused too, the notice SHALL wait for the inbox action of that chat; when the notice was for a named chat that was deleted, there SHALL be no second try to it, and the notice SHALL go to the bot's Home Chat (see "A deleted Orca chat gives up its name")
+
+#### Scenario: Orca send result unreadable
+
+- **WHEN** the plugin's send for a notice to an Orca bot gives a result that cannot be read, or none in 60 s
+- **THEN** the notice SHALL stay unread, its claim for that chat SHALL stay, and 5 minutes later, while the notice is still unread, one more mail of it SHALL be sent, and no more
+
+#### Scenario: Orca chat names another bot
+
+- **WHEN** a chat of the Orca bot `kq` calls `whoami` with bot `kc`
+- **THEN** the call SHALL be refused, and the chat's identity SHALL stay as it was
+
+#### Scenario: Worker of an Orca bot
+
+- **WHEN** a worker of the Orca bot `kq`, running in `kq`'s home folder, calls `whoami` with `kq`
+- **THEN** the call SHALL be refused, and the worker SHALL be able to send only with a reply-to
+
+#### Scenario: Orca bot sends
+
+- **WHEN** the Orca bot `kq` sends "done, see the pull request" to the name `qa` on Claude Code
+- **THEN** the Claude Code chat holding `qa/home` SHALL read that exact text with `inbox`
+
+### Requirement: A stopping Orca mailroom ends its delivery
+
+When the Orca mailroom stops, it SHALL start no new delivery, SHALL end the one that is under way by closing its terminal, and SHALL wait for that round to end before it gives up the lease and closes its store. A result that is there already SHALL count as usual. Without one, the outcome SHALL be uncertain: the claim and the attempt stay, one line is logged, the notice stays unread for the bot's inbox action, and the mailroom that holds the lease 5 minutes later sends one more mail of it while it is still unread, as "A wake whose outcome is uncertain gets one more reminder" says. The mailroom SHALL wait at most 2 s for Orca to answer about that terminal, and nothing of the round SHALL be written after the lease is given up.
+
+#### Scenario: Orca mailroom stops during a send
+
+- **WHEN** the Orca mailroom stops while a notice for `kq` is being sent as Orca mail and no result is there
+- **THEN** the send's terminal SHALL be closed, one line SHALL be logged, the claim SHALL stay, the notice SHALL stay unread, no other notice SHALL be sent, and only then SHALL the lease be free; 5 minutes later the mailroom that holds the lease SHALL send one more mail of it, once, while it is still unread
+
+#### Scenario: Orca dies during a send
+
+- **WHEN** Orca or the plugin's worker dies while a notice is being sent, so that nothing reads from or writes to the mailroom any more
+- **THEN** the mailroom SHALL end by itself with the lease free, the file with the notice's text removed, the claim kept and the notice unread
 
 ### Requirement: Copilot plugin in the desktop app only
 
