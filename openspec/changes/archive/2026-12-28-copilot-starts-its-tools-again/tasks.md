@@ -47,4 +47,4 @@
 
 - [x] 4.1 Answer the review round
 - [x] 4.2 Write the result with its date into `docs/design.md`
-- [ ] 4.3 Archive this change as the last commit
+- [x] 4.3 Archive this change as the last commit
