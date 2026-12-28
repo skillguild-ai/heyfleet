@@ -45,5 +45,5 @@
 ## 4. Review and archive
 
 - [ ] 4.1 Answer the review round
-- [ ] 4.2 Write the result with its date into `docs/design.md`
+- [x] 4.2 Write the result with its date into `docs/design.md`
 - [ ] 4.3 Archive this change as the last commit
