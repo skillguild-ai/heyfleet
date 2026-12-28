@@ -117,7 +117,7 @@ A notice SHALL reach a chat as unread mail. The harness SHALL tell only the chat
 #### Scenario: Claude Code, session stops after the claim
 
 - **WHEN** the waiter has claimed a notice for a chat and the session stops before the hint reaches that chat
-- **THEN** that chat SHALL get no hint for the notice, and the notice SHALL stay unread and show at the chat's next inbox call
+- **THEN** the stopped session SHALL show no hint for the notice; when no prompt and no tool call followed the claim in that session, the chat SHALL be woken once more with the fixed hint for it at its next session start, as harness-plugins "A wake whose outcome is uncertain gets one more reminder" says, while it is still unread, unexpired, from a friend and routed to that chat; and the notice SHALL stay unread and show at the chat's next inbox call
 
 #### Scenario: Codex, idle
 
