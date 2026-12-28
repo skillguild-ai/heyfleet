@@ -837,8 +837,12 @@ const answering = (w, outcome) => async (chat, message) => {
   return outcome;
 };
 
-// Spec scenario "Lines in a row", with one waiting line per chat (the
-// maintainer's yes, 2026-12-28). The line at 0 has an uncertain outcome, so
+// The rule of the opening in "A Codex chat that is not loaded is woken too":
+// the oldest line that waits for an opening decides its time, one opening
+// counts for every line that waits for one then, and a line queued after it
+// gets its own. This case is a rare one with no scenario of its own (design
+// decision 16, 2026-12-28); with one waiting line per chat (the maintainer's
+// yes, 2026-12-28). The line at 0 has an uncertain outcome, so
 // that it has no retry and the later line at 6 min is a new notice's first
 // line; it stopped waiting at 5 min, but its chat was never opened for it, so
 // it still waits for an opening.
@@ -870,7 +874,10 @@ test('lines in a row: ChatGPT kept a line at 0 from its opening, and a later lin
   assert.deepEqual(w.o.opened, [CHAT, CHAT]);
 });
 
-// Spec scenario "A later queue fails". The first line went out at 0 and was
+// The rule of the opening in "A Codex chat that is not loaded is woken too":
+// a later queue that fails or is uncertain does not move the opening of an
+// earlier line. A rare case with no scenario of its own (design decision 16,
+// 2026-12-28). The first line went out at 0 and was
 // never opened for (ChatGPT stayed in front); it stops waiting at 5 min, so
 // its retry's line is queued then, and that queue definitely fails or has an
 // uncertain outcome (2026-12-28).

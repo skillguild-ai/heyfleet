@@ -118,16 +118,6 @@ Codex starts a queued message only in a chat that the ChatGPT app has loaded. On
 - **WHEN** a notice comes for a name whose Codex chat was not opened since the ChatGPT app started, a Codex mailroom runs, another app is in front, and nobody has used the keyboard or the mouse for 5 seconds
 - **THEN** the mailroom SHALL queue the line, open that chat in the background once after 30 seconds, and the app is expected to start the turn (seen on 2026-12-22 with the link opened by hand)
 
-#### Scenario: Lines in a row
-
-- **WHEN** a line was queued to a chat that is not loaded at minute 0, the chat could not be opened for it yet (ChatGPT stayed in front), the line did not start, and a later line is queued to that chat at minute 6
-- **THEN** that chat SHALL be opened once, as soon as it may be, for both lines; the later line SHALL NOT move that opening later, and a line queued after that opening SHALL get an opening of its own 30 seconds after it was queued, at the earliest 30 seconds after the last opening
-
-#### Scenario: A later queue fails
-
-- **WHEN** a line waits for the opening of a chat that is not loaded, and a later queue to that chat definitely fails or has an uncertain outcome
-- **THEN** the chat SHALL still be opened for the earlier line as soon as it may be
-
 #### Scenario: The line starts by itself
 
 - **WHEN** the queued line starts a turn in its chat within 30 seconds
@@ -340,7 +330,7 @@ After a retry, whatever its outcome, a notice not yet announced in that chat SHA
 #### Scenario: A notice just after a retry
 
 - **WHEN** notice A woke a chat at minute 0, its retry was selected at minute 5, and notice B comes just after that round
-- **THEN** B SHALL get its own first wake in the next round, and its retry 5 minutes after that wake
+- **THEN** when no line of ours waits in that chat (in Copilot the retry's line did not wait; in Codex the retry's line started), B SHALL get its own first wake in the next round, and its retry 5 minutes after that wake; while the retry's line still waits, B SHALL be announced by it, with no wake of its own, and its retry SHALL come 5 minutes after that line, as for any line
 
 #### Scenario: Never a third wake for a notice
 
@@ -359,12 +349,12 @@ After a retry, whatever its outcome, a notice not yet announced in that chat SHA
 
 #### Scenario: A new notice after a retry
 
-- **WHEN** in Copilot notice A woke a chat at minute 0, its retry went out at minute 5, nobody reads, and notice C comes at minute 7
+- **WHEN** in Copilot notice A woke a chat at minute 0, its retry went out at minute 5 and does not wait in the chat's queue, nobody reads, and notice C comes at minute 7
 - **THEN** C SHALL wake the chat at minute 7
 
 #### Scenario: A Codex line never goes ahead
 
-- **WHEN** a Codex chat is in a turn, a line of the plugin or a message of the user waits in its queue, and a new notice comes for that chat
+- **WHEN** a Codex chat is in a turn, a message of the user, or a line of the plugin that no longer counts as waiting, waits in its queue, and a new notice comes for that chat
 - **THEN** its line SHALL be added at the end of that queue with `codex queue`, and the running turn SHALL NOT be stopped; Codex starts queued messages one by one, in order, once the chat is idle (read in its source on 2026-12-28)
 
 #### Scenario: A report of Heyfleet itself
@@ -431,11 +421,6 @@ After a retry, whatever its outcome, a notice not yet announced in that chat SHA
 
 - **WHEN** a Codex line of ours was not seen starting, and a line of ours queued after it is seen starting
 - **THEN** the earlier line SHALL count as started at its queueing or the opening of its chat for it, so that its retry's time stays as it was, and a later start with its text SHALL go to the next line in queue order
-
-#### Scenario: A lost Codex line keeps its retry
-
-- **WHEN** a first Codex line went out, never starts, its chat was never opened, and the mailroom runs again only after the hour after which that line counts as lost, also after the clock was set back by a day
-- **THEN** its retry SHALL be queued once in that round, while its notices are still eligible
 
 #### Scenario: The line of a retry
 
