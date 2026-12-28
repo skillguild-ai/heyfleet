@@ -8,7 +8,7 @@ Defines the v1 wire format, X-Wing and AES-256-GCM sealing, dual Ed25519 and ML-
 
 ### Requirement: One exact wire format
 
-Every kind (card, hello, accept, rotate, notice, read) SHALL be encoded exactly as the v1 table in docs/design.md says. Two encoders that follow it SHALL produce the same signed bytes. A notice SHALL carry, inside its signed bytes, the addressee's chat name (empty when none) and the reply-to address; the receiver SHALL refuse a notice whose chat name or reply-to breaks the address rule. A `read` SHALL carry the 16-byte id of the notice that was read and nothing else. A version that does not know a kind SHALL refuse that message, acknowledge it, write one line in its log and go on. The repo SHALL hold one byte fixture per kind, written by the test author from the table and not by the encoder.
+Every kind (card, hello, accept, rotate, notice, read, end) SHALL be encoded exactly as the v1 table in docs/design.md says. Two encoders that follow it SHALL produce the same signed bytes. A notice SHALL carry, inside its signed bytes, the addressee's chat name (empty when none) and the reply-to address; the receiver SHALL refuse a notice whose chat name or reply-to breaks the address rule. A notice SHALL carry in its byte `wake` one of three values: 0 for information, 1 when the sender expects something, and 2 for a job; the receiver SHALL refuse any other value. A `read` SHALL carry the 16-byte id of the notice that was read and nothing else. An `end` SHALL carry the 16-byte id of the job's notice, the outcome (done, refused or failed), how the start was allowed (none recorded, at once by the friend's setting, by a press of the user, or by the user's word as the chat reported it) with its time in Unix milliseconds (0 when none is recorded), and the result as text, and nothing else; the receiver SHALL refuse one with any other value. The bytes of the other kinds, and of a notice with the values 0 and 1, SHALL NOT change. A version that does not know a kind SHALL refuse that message, acknowledge it, write one line in its log and go on. The repo SHALL hold one byte fixture per kind, written by the test author from the table and not by the encoder.
 
 #### Scenario: Fixtures
 
@@ -35,9 +35,24 @@ Every kind (card, hello, accept, rotate, notice, read) SHALL be encoded exactly 
 - **WHEN** version 0.3.0 pulls a `read`
 - **THEN** it SHALL refuse it with one line in its log, acknowledge it, show nothing, and go on with the next message
 
+#### Scenario: A version from before the seventh kind
+
+- **WHEN** version 0.5.2 pulls an `end`, or a notice whose byte `wake` is 2
+- **THEN** it SHALL refuse it with one line in its log, acknowledge it, show nothing, and go on with the next message
+
+#### Scenario: An `end` with an unknown outcome
+
+- **WHEN** a correctly signed `end` arrives whose outcome or start is none of the values above
+- **THEN** the receiver SHALL refuse it, log the refusal, and leave the record of the job as it was
+
+#### Scenario: A job on the wire
+
+- **WHEN** a job is encoded
+- **THEN** its signed bytes SHALL equal those of the notice fixture for the same input except for the byte `wake`, which SHALL be 2
+
 ### Requirement: Only the receiver can read a message
 
-Every hello, accept, rotate, notice and read SHALL be sealed for its one receiver with X-Wing (X25519 + ML-KEM-768). Each message SHALL get a fresh encapsulation, and its 32-byte shared secret SHALL serve as a single-use AES-256-GCM key, with the associated data of docs/design.md. The X-Wing code differs from the draft in one point: when the X25519 part of a ciphertext is a low-order point, opening fails, where the draft would compute a secret. Google and every other identity SHALL see only sealed bytes plus three attributes: version, kind and receiver identity id. Google also knows which account sent the message, and when. A card SHALL NOT be sealed: it is signed on the directory topic, and Google can read its address prefix, public keys and account label.
+Every hello, accept, rotate, notice, read and end SHALL be sealed for its one receiver with X-Wing (X25519 + ML-KEM-768). Each message SHALL get a fresh encapsulation, and its 32-byte shared secret SHALL serve as a single-use AES-256-GCM key, with the associated data of docs/design.md. The X-Wing code differs from the draft in one point: when the X25519 part of a ciphertext is a low-order point, opening fails, where the draft would compute a secret. Google and every other identity SHALL see only sealed bytes plus three attributes: version, kind and receiver identity id. Google also knows which account sent the message, and when. A card SHALL NOT be sealed: it is signed on the directory topic, and Google can read its address prefix, public keys, account label and what its side takes (see identity-and-friends, "A card says what its side takes").
 
 #### Scenario: Another identity's keys
 
@@ -61,7 +76,7 @@ Every hello, accept, rotate, notice and read SHALL be sealed for its one receive
 
 ### Requirement: Every message is signed twice
 
-Every kind SHALL carry an Ed25519 signature and an ML-DSA-65 signature (context `heyfleet/1`) over the same signed bytes. A receiver SHALL accept a message only when both verify against the sender identity named inside the signed bytes. A card is checked against the keys it carries, and SHALL carry 16 zero bytes as receiver with no outer receiver attribute. A hello or accept is checked against the newest card of that sender, which must be current (not expired) and whose recomputed code must equal the signed sender code; with no current card it waits. A notice, rotate or read of a friend is checked against the keys pinned for that friend, or, for a friendship from before keys were pinned, against the keys of the card with that friend's code. A notice of a peer that the owner added and that is not a friend yet is checked against its stored card, also an expired one, whose code must be the added code; with no card it waits with its signatures unchecked. In both cases it becomes mail only when it verifies against the keys pinned with the friendship. The new card inside a rotate is checked against the keys that it carries. A rotate that was already confirmed and is delivered again is checked against the friend's previous keys, only to tell it as a duplicate. For every kind except a card (hello, accept, rotate, notice and read), the receiver identity id inside the signed bytes SHALL equal both the outer receiver attribute and the receiving identity.
+Every kind SHALL carry an Ed25519 signature and an ML-DSA-65 signature (context `heyfleet/1`) over the same signed bytes. A receiver SHALL accept a message only when both verify against the sender identity named inside the signed bytes. A card is checked against the keys it carries, and SHALL carry 16 zero bytes as receiver with no outer receiver attribute. A hello or accept is checked against the newest card of that sender, which must be current (not expired) and whose recomputed code must equal the signed sender code; with no current card it waits. A notice, rotate, read or end of a friend is checked against the keys pinned for that friend, or, for a friendship from before keys were pinned, against the keys of the card with that friend's code. A notice of a peer that the owner added and that is not a friend yet is checked against its stored card, also an expired one, whose code must be the added code; with no card it waits with its signatures unchecked. In both cases it becomes mail only when it verifies against the keys pinned with the friendship. The new card inside a rotate is checked against the keys that it carries. A rotate that was already confirmed and is delivered again is checked against the friend's previous keys, only to tell it as a duplicate. For every kind except a card (hello, accept, rotate, notice, read and end), the receiver identity id inside the signed bytes SHALL equal both the outer receiver attribute and the receiving identity.
 
 #### Scenario: One signature fails
 
@@ -94,12 +109,37 @@ The mailroom SHALL store each message id at most once until its expiry, also acr
 
 ### Requirement: Plain, short text only
 
-Only notice bodies carry text. The account label of every letter and card SHALL be 1 to 320 characters long, with only ASCII letters, digits and the signs that docs/design.md lists: no space, no line break, no parenthesis and none of `[`, `]`, `<` and `>`. Sender and receiver SHALL refuse any other label, and setup SHALL refuse to set up an identity with one before it writes anything. The sender SHALL clean the body before signing. Cleaning removes control characters other than newline, plus zero-width characters, direction controls, byte-order marks, variation selectors and tag characters. A body longer than 500 Unicode code points after cleaning SHALL be refused. The chat name and the reply-to are addresses, held to the address rule, and do not count toward the 500. The receiver SHALL verify the signed bytes first, then run the same cleaning. When the result differs from the signed body or is longer than 500 code points, the receiver SHALL refuse the notice and log it.
+Only the body of a notice and the result of an `end` carry text; this requirement calls both the body. Both have the same limit. The account label of every letter and card SHALL be 1 to 320 characters long, with only ASCII letters, digits and the signs that docs/design.md lists: no space, no line break, no parenthesis and none of `[`, `]`, `<` and `>`. Sender and receiver SHALL refuse any other label, and setup SHALL refuse to set up an identity with one before it writes anything. The sender SHALL clean the body before signing. Cleaning turns each tab into one space and removes other control characters except newline, plus zero-width characters, direction controls, byte-order marks, variation selectors and tag characters. A body longer than 7,500 bytes in UTF-8 after cleaning SHALL be refused, and one longer than 500 Unicode code points too when the friend does not say that it takes long texts (see identity-and-friends, "A card says what its side takes"). Heyfleet SHALL NOT cut, split or shorten a body, and SHALL NOT offer to. For the limit of 7,500 bytes the refusal SHALL say how many bytes the text has, the limit (about 7,500 English letters or 2,500 Chinese characters), and to put the text where both sides can open it and send the link. For the limit of 500 characters it SHALL say that, as far as Heyfleet knows, the other side's version takes 500 characters, to update Heyfleet there, or to put the text where both sides can open it and send the link. A refused body SHALL queue nothing. The chat name and the reply-to are addresses, held to the address rule, and do not count toward either limit. The receiver SHALL verify the signed bytes first, then run the same cleaning. When the result differs from the signed body or is longer than 7,500 bytes in UTF-8, the receiver SHALL refuse the message and log it.
+
+#### Scenario: 7,500 and 7,501 bytes
+
+- **WHEN** an agent sends exactly 7,500 ASCII bytes to a friend that takes long texts, and then 7,501
+- **THEN** the first SHALL be published and arrive unchanged, and the second SHALL be refused as "not sent" with its byte count and the limit of 7,500 bytes, and nothing SHALL be queued
+
+#### Scenario: Chinese text
+
+- **WHEN** an agent sends 2,500 Chinese characters (7,500 bytes) to a friend that takes long texts, and then 2,501 (7,503 bytes)
+- **THEN** the first SHALL be published and arrive unchanged, and the second SHALL be refused as "not sent" with 7,503 bytes and the limit of 7,500
 
 #### Scenario: 500 and 501
 
-- **WHEN** an agent sends exactly 500 code points, and then 501
-- **THEN** the first SHALL be published and the second refused with "too long: put it in an issue and send the link"
+- **WHEN** an agent sends exactly 500 code points to a friend that does not say that it takes long texts, and then 501
+- **THEN** the first SHALL be published, and the second SHALL be refused as "not sent" with nothing queued, saying that the other side's version takes 500 characters, as far as Heyfleet knows, and what to do instead
+
+#### Scenario: No parts
+
+- **WHEN** an agent sends a text of 9,000 bytes
+- **THEN** nothing SHALL be sent, not even a first part, and the answer SHALL NOT offer to split it
+
+#### Scenario: A tab
+
+- **WHEN** an agent sends a text with a tab between two words
+- **THEN** the published body SHALL have one space there
+
+#### Scenario: A result over its limit
+
+- **WHEN** a correctly signed `end` arrives whose result has 7,501 UTF-8 bytes
+- **THEN** the receiver SHALL refuse it, log the refusal, and leave the record of the job as it was
 
 #### Scenario: Hidden characters
 
