@@ -614,9 +614,10 @@ test('openStore on a store of 0.3.0 adds the table sent and friends.reports_read
   raw.close();
   const store = openStore(file);
   s.onCleanup(() => store.close());
-  // The seven columns of the record came on 2026-12-25 (record-stays.test.js).
+  // The seven columns of the record came on 2026-12-25 (record-stays.test.js);
+  // read_version and end_version came on 2026-12-28.
   assert.deepEqual(columns(store.db, 'sent').sort(), [
-    'due', 'ended', 'ended_at', 'message_id', 'read_at', 'removed', 'request_id', 'result', 'start', 'start_at', 'state', 'tell_bot', 'tell_chat', 'to_id',
+    'due', 'end_version', 'ended', 'ended_at', 'message_id', 'read_at', 'read_version', 'removed', 'request_id', 'result', 'start', 'start_at', 'state', 'tell_bot', 'tell_chat', 'to_id',
   ]);
   assert.ok(columns(store.db, 'friends').includes('reports_reading'));
   assert.equal(store.db.prepare('SELECT count(*) AS n FROM sent').get().n, 0, 'notices sent before are not listed');
@@ -629,11 +630,23 @@ test('openStore on a store of 0.3.0 adds the table sent and friends.reports_read
   assert.equal(after.friends[0].jobs_since, null);
   delete after.friends[0].jobs;
   delete after.friends[0].jobs_since;
+  for (const key of ['peer_version', 'peer_version_at', 'peer_version_removed_at']) {
+    assert.equal(after.friends[0][key], null, `friends.${key}`);
+    delete after.friends[0][key];
+  }
+  for (const row of after.cards) {
+    assert.equal(row.version, null, `${row.id}: cards.version`);
+    delete row.version;
+  }
+  for (const row of after.pending) {
+    assert.equal(row.sender_version, null, `${row.message_id}: pending.sender_version`);
+    delete row.sender_version;
+  }
   // 2026-12-22: outbox may get columns of its own; what 0.3.0 wrote stays.
   after.outbox = after.outbox.map((row, i) => Object.fromEntries(Object.keys(before.outbox[i] ?? row).map((key) => [key, row[key]])));
   // 2026-12-25: messages gets the columns of the record, empty for a row from before.
   for (const row of after.messages) {
-    for (const key of ['read_at', 'start', 'start_at', 'ended', 'ended_at', 'result', 'removed']) {
+    for (const key of ['read_at', 'start', 'start_at', 'ended', 'ended_at', 'result', 'removed', 'sender_version']) {
       assert.equal(row[key], null, `${row.message_id}: ${key}`);
       delete row[key];
     }

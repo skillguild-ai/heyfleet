@@ -30,6 +30,7 @@ import {
   pendingRotations,
   confirmRotation,
   friendJobs,
+  peerVersion,
   setJobs,
 } from './friends.js';
 import { connect, connectReport } from './connect.js';
@@ -329,14 +330,18 @@ function writeNoticeIn(store, address, { friend, target, fromBot, replyTo, fyi, 
       ),
     };
   }
+  const receiverVersion = peerVersion(store, friend.id);
   const payload = {
     messageId: randomBytes(16).toString('hex'),
     to: idFromText(friend.id).toString('hex'),
     fromBot,
     toBot: target.bot,
     toChat: target.chat,
-    // For the record that `log` shows only; they never go out (2026-12-25).
+    // For the record that `log` shows only; they never go out (2026-12-25,
+    // receiver version snapshot added 2026-12-28).
     toAddress: target.prefix,
+    toVersion: receiverVersion.version,
+    toVersionState: receiverVersion.state,
     fromAddress: address,
     replyTo,
     fyi,
@@ -403,6 +408,7 @@ export function createTools({
   robot = null,
   submitTimeoutMs = 10000,
   pollMs = 50,
+  wait: waitOutbox,
   kick = () => {},
   clock = Date.now,
   fallback,
@@ -422,6 +428,10 @@ export function createTools({
   // Where the press is a link that the app opens itself (Claude Code,
   // decision 70): (store, chat id) => the link of that chat, or null.
   chatLink = null,
+  // Antigravity: (chat ids) => a Map (or a Promise of one) of each chat's
+  // title as the app lists it, or null. Only the panel shows it, never the
+  // agent's list (2026-12-28).
+  chatTitles = null,
 } = {}) {
   const harness = address?.split('/')[2];
   const isCodex = harness === 'codex';
@@ -435,7 +445,10 @@ export function createTools({
     }
     return friendCode({ id: current.id, ...cardKeys(current) });
   };
-  const wait = (requestId) => waitForResult(store, requestId, { timeoutMs: submitTimeoutMs, pollMs });
+  const wait =
+    typeof waitOutbox === 'function'
+      ? waitOutbox
+      : (requestId) => waitForResult(store, requestId, { timeoutMs: submitTimeoutMs, pollMs });
   function configProblem() {
     if (typeof checkConfig !== 'function') return null;
     try {
@@ -1271,6 +1284,24 @@ export function createTools({
     return link !== null ? { ...row, press: true, link } : { ...row, press: press && row.chat !== null };
   };
 
+  // One call for the held rows of a read; a call that fails gives each of
+  // them null, the "no title found" of the page (2026-12-28).
+  async function titled(rows) {
+    if (typeof chatTitles !== 'function') return rows;
+    const ids = rows.filter((row) => row.chat !== null).map((row) => row.chat);
+    let titles = null;
+    try {
+      titles = await chatTitles(ids);
+    } catch {
+      titles = null;
+    }
+    const titleOf = (id) => {
+      const title = titles instanceof Map ? titles.get(id) : undefined;
+      return typeof title === 'string' ? title : null;
+    };
+    return rows.map((row) => (row.chat === null ? row : { ...row, title: titleOf(row.chat) }));
+  }
+
   function openPanel() {
     return { status: 'ok', text: 'The Heyfleet panel of this app is shown to your user in this chat. It changes nothing by itself.' };
   }
@@ -1284,7 +1315,7 @@ export function createTools({
     const cfgError = configProblem();
     const problem = cfgError ?? loginProblem(store);
     const press = pressOn();
-    const rows = await describeMailboxes(listMailboxes(store, { fallback, now: clock() }));
+    const rows = await titled(await describeMailboxes(listMailboxes(store, { fallback, now: clock() })));
     let code = null;
     let codeProblem = null;
     try {

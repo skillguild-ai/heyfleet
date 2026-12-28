@@ -27,14 +27,18 @@ CREATE TABLE IF NOT EXISTS friends (
   outstanding_request TEXT,
   reports_reading INTEGER NOT NULL DEFAULT 0,
   jobs TEXT,
-  jobs_since INTEGER
+  jobs_since INTEGER,
+  peer_version TEXT,
+  peer_version_at INTEGER,
+  peer_version_removed_at INTEGER
 );
 CREATE TABLE IF NOT EXISTS cards (
   id TEXT PRIMARY KEY,
   created INTEGER,
   expires INTEGER,
   data BLOB,
-  takes TEXT
+  takes TEXT,
+  version TEXT
 );
 CREATE TABLE IF NOT EXISTS pending (
   message_id TEXT PRIMARY KEY,
@@ -42,7 +46,8 @@ CREATE TABLE IF NOT EXISTS pending (
   from_id TEXT,
   created INTEGER,
   expires INTEGER,
-  data BLOB
+  data BLOB,
+  sender_version TEXT
 );
 CREATE TABLE IF NOT EXISTS messages (
   message_id TEXT PRIMARY KEY,
@@ -59,7 +64,8 @@ CREATE TABLE IF NOT EXISTS messages (
   account TEXT,
   outcome TEXT,
   wake INTEGER NOT NULL DEFAULT 0,
-  state TEXT NOT NULL DEFAULT 'unread' CHECK (state IN ('unread', 'read'))
+  state TEXT NOT NULL DEFAULT 'unread' CHECK (state IN ('unread', 'read')),
+  sender_version TEXT
 );
 CREATE TABLE IF NOT EXISTS sent (
   message_id TEXT PRIMARY KEY,
@@ -68,7 +74,9 @@ CREATE TABLE IF NOT EXISTS sent (
   tell_bot TEXT NOT NULL,
   tell_chat TEXT NOT NULL DEFAULT '',
   due INTEGER,
-  state TEXT NOT NULL DEFAULT 'waiting' CHECK (state IN ('waiting', 'read', 'reported'))
+  state TEXT NOT NULL DEFAULT 'waiting' CHECK (state IN ('waiting', 'read', 'reported')),
+  read_version TEXT,
+  end_version TEXT
 );
 CREATE TABLE IF NOT EXISTS refused (
   message_id TEXT NOT NULL,
@@ -195,7 +203,11 @@ const RECORD = [
   ['removed', 'INTEGER'],
 ];
 const ADDED_COLUMNS = {
-  sent: RECORD,
+  sent: [
+    ...RECORD,
+    ['read_version', 'TEXT'],
+    ['end_version', 'TEXT'],
+  ],
   friends: [
     ['address', 'TEXT'],
     ['reports_reading', 'INTEGER NOT NULL DEFAULT 0'],
@@ -203,11 +215,20 @@ const ADDED_COLUMNS = {
     // when (core/friends.js, friendJobs). NULL: ask.
     ['jobs', 'TEXT'],
     ['jobs_since', 'INTEGER'],
+    // Latest verified message version claim ('' for explicit absence), peer
+    // creation timestamp, and the local removed_at generation it belongs to.
+    ['peer_version', 'TEXT'],
+    ['peer_version_at', 'INTEGER'],
+    ['peer_version_removed_at', 'INTEGER'],
   ],
-  // What the card says its side takes, after the message id of that card
-  // (core/directory.js storeCard, 2026-12-25).
+  // What the card says its side takes and its Heyfleet version, each prefixed
+  // with the message id of that card (core/directory.js storeCard).
   cards: [
     ['takes', 'TEXT'],
+    ['version', 'TEXT'],
+  ],
+  pending: [
+    ['sender_version', 'TEXT'],
   ],
   refused: [
     ['reason', 'TEXT'],
@@ -219,6 +240,7 @@ const ADDED_COLUMNS = {
     ['to_chat', 'TEXT'],
     ['reply_to', 'TEXT'],
     ...RECORD,
+    ['sender_version', 'TEXT'],
   ],
 };
 

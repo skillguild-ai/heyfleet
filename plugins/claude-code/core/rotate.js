@@ -49,6 +49,7 @@ import { friendCode } from './friend-code.js';
 import { idText, idFromText } from './friends.js';
 import { runOutbox } from './outbox.js';
 import { createPublisher } from './publisher.js';
+import { resolveOwnVersion } from './version.js';
 import { HARNESSES, CONFIG_FILE, identityProblem, validProject } from './setup.js';
 
 const STORE_FILE = 'store.db';
@@ -181,6 +182,7 @@ const gcloudBroken = (error) => `gcloud could not be run (${error?.message ?? er
 export async function rotate(options = {}) {
   const { harness } = options;
   needHarness(harness);
+  const ownVersion = resolveOwnVersion({ version: options.version, versionBaseUrl: options.versionBaseUrl });
   const home = options.home ?? os.homedir();
   const env = options.env ?? process.env;
   const gcloud = options.gcloud ?? 'gcloud';
@@ -457,6 +459,7 @@ export async function rotate(options = {}) {
           topic: () => readTopics().directoryTopic,
           now: now(),
           project,
+          version: ownVersion,
         });
         card = 'published';
         const handler = createPublisher({
@@ -468,6 +471,7 @@ export async function rotate(options = {}) {
           tokens,
           clock: now,
           topic: () => readTopics().messagesTopic,
+          version: ownVersion,
         });
         try {
           await runOutbox(lease, handler);

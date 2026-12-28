@@ -548,8 +548,9 @@ describe('rotate({ harness: "copilot" })', { skip: SKIP }, () => {
     assert.equal(card.code, after.code);
     assert.equal(card.address, 'owner/mac-mini/copilot');
 
+    const pkgVersion = JSON.parse(fs.readFileSync(new URL('../../package.json', import.meta.url), 'utf8')).version;
     assert.equal(msgPubs.length, 1, 'publishes rotate notice for current friend B only');
-    assert.deepEqual(msgPubs[0].messages[0].attributes, { v: '1', k: 'rotate', to: idText(B.id) });
+    assert.deepEqual(msgPubs[0].messages[0].attributes, { v: '1', k: 'rotate', to: idText(B.id), heyfleet: pkgVersion });
 
     const doc = await doctor({ harness: 'copilot', ...deps() });
     assert.equal(doc.ok, true, JSON.stringify(doc.problems));

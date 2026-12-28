@@ -9,6 +9,7 @@
 
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
+import fs from 'node:fs';
 import { claimAnnouncements, listUnread, markRead, readInbox } from '../../core/notices.js';
 import { readAll } from './helpers/read-all.js';
 import { removeFriend } from '../../core/friends.js';
@@ -184,6 +185,8 @@ function unframe(buffer) {
   return parts;
 }
 
+const PKG_VERSION = JSON.parse(fs.readFileSync(new URL('../../package.json', import.meta.url), 'utf8')).version;
+
 test('the publisher signs and seals a read for the friend, with the id of the notice and nothing else, valid 7 days from the read', T, async (t) => {
   const w = await receiver(t);
   const requestId = queueRead(w);
@@ -193,7 +196,7 @@ test('the publisher signs and seals a read for the friend, with the id of the no
 
   assert.equal(w.google.messages.length, 1);
   const [{ data, attributes }] = w.google.messages;
-  assert.deepEqual(attributes, { v: '1', k: 'read', to: idText(B.id) });
+  assert.deepEqual(attributes, { v: '1', k: 'read', to: idText(B.id), heyfleet: PKG_VERSION });
   assert.throws(() => open(C.xwingSeed, attributes, data), 'only the friend can open it');
   const [signed, ed25519, mldsa, token] = unframe(Buffer.from(open(B.xwingSeed, attributes, data)));
   assert.equal(verifyBoth(signed, { ed25519, mldsa }, cardKeys(A)), true, 'both signatures of this identity');

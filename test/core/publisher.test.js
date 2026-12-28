@@ -200,9 +200,12 @@ const sealNotice = (over = {}) =>
     ...over,
   });
 
+import { readFileSync } from 'node:fs';
+const PKG_VERSION = JSON.parse(readFileSync(new URL('../../package.json', import.meta.url), 'utf8')).version;
+
 test('sealMessage: attributes, signed bytes and plaintext layout of a notice', () => {
   const out = sealNotice();
-  assert.deepEqual(out.attributes, { v: '1', k: 'notice', to: idText(B.id) });
+  assert.deepEqual(out.attributes, { v: '1', k: 'notice', to: idText(B.id), heyfleet: PKG_VERSION });
   assert.ok(Buffer.isBuffer(out.data) || out.data instanceof Uint8Array, 'data is bytes');
   const expected = encodeSigned({
     kind: 'notice',
@@ -266,7 +269,7 @@ test('sealMessage: a hello is kept by a receiver that has not added the sender',
     account: ACCOUNT_A,
     payload: { request: req(4), senderCode: codeRaw(A), receiverCode: codeRaw(B) },
   });
-  assert.deepEqual(out.attributes, { v: '1', k: 'hello', to: idText(B.id) });
+  assert.deepEqual(out.attributes, { v: '1', k: 'hello', to: idText(B.id), heyfleet: PKG_VERSION });
   await deliverTo(rctx, B, out);
   const kept = keptHellos(rctx.store, A.id);
   assert.equal(kept.length, 1);
@@ -304,7 +307,7 @@ test('createPublisher: a notice row is sealed with the row\'s values, published 
   const [{ topic, messages }] = pubsub.calls;
   assert.equal(topic, 'messages');
   assert.equal(messages.length, 1, 'one Pub/Sub message');
-  assert.deepEqual(messages[0].attributes, { v: '1', k: 'notice', to: idText(B.id) });
+  assert.deepEqual(messages[0].attributes, { v: '1', k: 'notice', to: idText(B.id), heyfleet: PKG_VERSION });
   const { message, parts } = opened(B, messages[0]);
   assert.ok(message.id.equals(mid(7)), 'the row\'s message id');
   assert.ok(message.from.equals(A.id));
@@ -621,7 +624,7 @@ test('createPublisher: a hello row is published with messageIdFor(request id), c
   assert.deepEqual(result, { status: 'published', messageId: id });
   assert.equal(pubsub.calls.length, 1);
   const sent = pubsub.calls[0].messages[0];
-  assert.deepEqual(sent.attributes, { v: '1', k: 'hello', to: idText(B.id) });
+  assert.deepEqual(sent.attributes, { v: '1', k: 'hello', to: idText(B.id), heyfleet: PKG_VERSION });
   const { message } = opened(B, sent);
   assert.equal(hex(message.id), id);
   assert.equal(message.created, NOW);
@@ -696,7 +699,7 @@ test('createPublisher: an accept row is published and the peer becomes a friend 
   const result = await publisher(ctx, { pubsub })(row);
   assert.deepEqual(result, { status: 'published', messageId: hex(messageIdFor(hex(req(9)))) });
   assert.equal(pubsub.calls.length, 1);
-  assert.deepEqual(pubsub.calls[0].messages[0].attributes, { v: '1', k: 'accept', to: idText(B.id) });
+  assert.deepEqual(pubsub.calls[0].messages[0].attributes, { v: '1', k: 'accept', to: idText(B.id), heyfleet: PKG_VERSION });
   await deliverTo(rctx, B, pubsub.calls[0].messages[0]);
   assert.equal(isFriend(rctx.store, A.id), true);
   assert.equal(lineFor(ctx.store, hex(messageIdFor(hex(req(9))))).kind, 'accept');

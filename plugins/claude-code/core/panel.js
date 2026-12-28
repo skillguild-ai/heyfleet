@@ -203,6 +203,7 @@ ul{list-style:none;padding:0;margin:0}
 button.mb:hover:not(:disabled){background:var(--soft)}
 .mb .line{display:flex;align-items:baseline;justify-content:space-between;gap:8px}
 .mb .name{font-weight:500;overflow-wrap:anywhere}
+.mb .title{font-size:13px;overflow-wrap:anywhere}.mb .title.none{color:var(--muted);font-style:italic}
 .mb .where{font-size:12px;color:var(--muted);overflow-wrap:anywhere}.mb .where .mono{font-size:11.5px}
 .hint{font-size:12px;color:var(--muted);margin:8px 0 0}
 footer{display:flex;align-items:center;justify-content:space-between;gap:10px;border-top:1px solid var(--line);padding-top:10px}
@@ -310,7 +311,9 @@ function draw(s){
   if(m.fallback)line.append(el('span','the fallback name','tag'));
   const where=el('div',m.chat!==null?'':'held by no chat','where');
   if(m.chat!==null)where.append(el('span','chat '+m.chat,'mono'),' since '+time(m.since));
-  box.append(line,where);
+  box.append(line);
+  if(m.chat!==null&&Object.hasOwn(m,'title'))box.append(typeof m.title==='string'?el('div',m.title,'title'):el('div','no title found','title none'));
+  box.append(where);
   li.append(box);
   return li;}));
  setBusy(busy);

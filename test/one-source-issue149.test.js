@@ -264,7 +264,7 @@ describe('all five tool servers report manifest/package version on initialize', 
   test('isolated standalone copies of all five plugins (no package.json beside or above) report their own manifest version', async (t) => {
     const emptyHome = makeTempDir(t, 'issue149-isolated-home-');
     const fakeOrca = async () => ({ ok: true, result: { worktrees: [] } });
-    const SENTINEL = '9.8.7-standalone';
+    const SENTINEL = '9.8.7-test.1';
 
     const specs = [
       {

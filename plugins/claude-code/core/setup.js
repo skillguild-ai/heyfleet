@@ -70,6 +70,7 @@ import { subscriptionProblems } from './subscriptions.js';
 import { friendCode } from './friend-code.js';
 import { idText } from './friends.js';
 import { isAccountLabel } from './wire.js';
+import { resolveOwnVersion } from './version.js';
 import { DEFAULT_FALLBACK, fallbackFromConfig, readFallback, isName } from './chats.js';
 
 export const HARNESSES = Object.freeze(['claude-code', 'codex', 'orca', 'antigravity', 'copilot']);
@@ -542,6 +543,7 @@ function sameAddressIn(dir, { address, topic, now }) {
 export async function setup(options = {}) {
   const { harness } = options;
   needHarness(harness, 'setup');
+  const ownVersion = resolveOwnVersion({ version: options.version, versionBaseUrl: options.versionBaseUrl });
   const { home, env, gcloud, platform, nodeVersion, now, sleep, existsPollMs } = defaults(options);
   const existsWaitMs = options.existsWaitMs ?? 30_000;
   const leaseWaitMs = options.leaseWaitMs ?? 60_000;
@@ -934,7 +936,7 @@ export async function setup(options = {}) {
       if (lease.tryAcquire()) {
         const publisher = makePubSub({ project, account, impersonate: robot ?? undefined });
         // The record goes in the commit that stores the card (core/directory.js).
-        await publishCard({ lease, pubsub: publisher, identity, address, account: label, topic: directoryTopic, now: now(), project });
+        await publishCard({ lease, pubsub: publisher, identity, address, account: label, topic: directoryTopic, now: now(), project, version: ownVersion });
         card = 'published';
         changes.push('card');
         break;

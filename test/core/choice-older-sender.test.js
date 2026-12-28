@@ -139,7 +139,7 @@ test('the mark untilExpires stays in the outbox: the published notice carries no
   const raw = w.google.messages.filter((m) => m.attributes.k === 'notice');
   const [seen] = w.publishedSaidNo();
   assert.ok(seen, 'published');
-  assert.deepEqual(Object.keys(seen.attributes).sort(), ['k', 'to', 'v'], 'no attribute of its own');
+  assert.deepEqual(Object.keys(seen.attributes).sort(), ['heyfleet', 'k', 'to', 'v'], 'no attribute of its own');
   assert.deepEqual(Object.keys(seen.message.payload).sort(), ['body', 'fromBot', 'replyTo', 'toBot', 'toChat', 'wake'], 'the fields of a notice only');
   assert.equal(seen.message.payload.wake, false, 'for information');
   assert.ok(!seen.signed.includes(Buffer.from('untilExpires')), 'not in the signed bytes');

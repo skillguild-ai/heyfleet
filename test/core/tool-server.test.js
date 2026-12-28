@@ -267,7 +267,7 @@ test('Claude Code to Codex through the tools: whoami, add both ways, send, and t
 
     // The tool server gave the mailroom config.json's project: the card record names it.
     await waitFor(() => checkA.getState('card-published') !== null, { timeoutMs: 10_000, what: "A's card record" });
-    assert.deepEqual(JSON.parse(checkA.getState('card-published')), { project: PROJECT, address: a.address, account: a.account, code: a.code, takes: 'long,jobs' });
+    assert.deepEqual(JSON.parse(checkA.getState('card-published')), { project: PROJECT, address: a.address, account: a.account, code: a.code, takes: 'long,jobs', version: VERSION });
 
     // Exact whole text for `friends add` with status `added`.
     assert.equal(
@@ -299,7 +299,7 @@ test('Claude Code to Codex through the tools: whoami, add both ways, send, and t
     const { created } = JSON.parse(row.payload);
     const notices = google.published.filter((p) => p.topic === 'messages' && p.message.attributes.k === 'notice');
     assert.equal(notices.length, 1, 'one notice published');
-    assert.deepEqual(notices[0].message.attributes, { v: '1', k: 'notice', to: b.id });
+    assert.deepEqual(notices[0].message.attributes, { v: '1', k: 'notice', to: b.id, heyfleet: VERSION });
 
     // The notice is stored on B; the chat holding kq/home reads it with its ticket.
     await waitFor(() => checkB.db.prepare(`SELECT count(*) AS n FROM messages WHERE kind = 'notice'`).get().n === 1, {
