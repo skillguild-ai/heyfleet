@@ -69,6 +69,7 @@ const UNCLAIMED = 'ab12cd34ab12cd34ab12cd34ab12cd34';
 const REFUSED_LINE = 'heyfleet: codex mailroom process not started: ';
 const APP_SERVER_TEXT = 'its app-server is not the app\'s own codex app-server';
 const LAUNCHER_TEXT = 'it was not started by this plugin\'s tool server';
+const LOOKUP_TEXT = 'the app\'s processes could not be looked up';
 
 const holderOf = (store) => store.db.prepare('SELECT holder FROM lease WHERE one = 1').get()?.holder ?? null;
 const rawRow = (store) => store.getState(PROCESS_KEY);
@@ -150,7 +151,10 @@ function answerIfAsked(c, answer) {
 // 'message' and 'disconnect' after it, are held from the process's own code
 // (<dir>/<pid>.held says so) until the test sends SIGUSR2; then they are
 // given to it in order, and the record says how many 'message' listeners
-// waited at that moment.
+// waited at that moment. With OBSERVE_FAIL_PS_AT_RELEASE=1 too, every
+// child_process.spawnSync of /bin/ps fails (status 1, no output) from that
+// release on: the checks before the ask still see the real ps. The record
+// also says whether the process's IPC channel was still connected at its exit.
 const OBSERVER = `
 const fs = require('node:fs');
 const path = require('node:path');
@@ -167,6 +171,18 @@ if (script.endsWith(path.join('scripts', 'mailroom.js'))) {
   fs.writeSync = function (fd, data, ...rest) { if (fd === 1) out += text(data); return writeSync.call(this, fd, data, ...rest); };
   const writeAsync = fs.write;
   fs.write = function (fd, data, ...rest) { if (fd === 1) out += text(data); return writeAsync.call(this, fd, data, ...rest); };
+  let failPs = false;
+  if (process.env.OBSERVE_FAIL_PS_AT_RELEASE === '1') {
+    const childProcess = require('node:child_process');
+    const spawnSync = childProcess.spawnSync;
+    childProcess.spawnSync = function (command, ...rest) {
+      if (failPs && command === '/bin/ps') {
+        extra.psFailed = (extra.psFailed ?? 0) + 1;
+        return { pid: 0, output: [null, '', ''], stdout: '', stderr: '', status: 1, signal: null };
+      }
+      return spawnSync.call(this, command, ...rest);
+    };
+  }
   if (process.env.OBSERVE_HOLD_TOKEN === '1') {
     const held = [];
     let holding = false;
@@ -191,6 +207,7 @@ if (script.endsWith(path.join('scripts', 'mailroom.js'))) {
       released = true;
       extra.listenersAtRelease = process.listenerCount('message');
       extra.heldEvents = held.map(([name]) => name);
+      failPs = process.env.OBSERVE_FAIL_PS_AT_RELEASE === '1';
       for (const [name, args] of held) emit.call(process, name, ...args);
     });
   }
@@ -205,7 +222,7 @@ if (script.endsWith(path.join('scripts', 'mailroom.js'))) {
   sqlite.DatabaseSync = Watched;
   require('node:module').syncBuiltinESMExports();
   process.on('exit', (code) => {
-    fs.writeFileSync(path.join(dir, process.pid + '.json'), JSON.stringify({ pid: process.pid, script, code, stdout: out, opened, ...extra }));
+    fs.writeFileSync(path.join(dir, process.pid + '.json'), JSON.stringify({ pid: process.pid, script, code, stdout: out, opened, connected: process.connected === true, ...extra }));
   });
 }
 `;
@@ -534,6 +551,57 @@ test('through the real run-node.sh and tool server under the stand-in app-server
   assert.ok(record.listenersAtRelease >= 1, `set-up: the process still waited for its token when it came (record: ${JSON.stringify(record)})`);
   assert.deepEqual(record.opened, [], `it opens no SQLite database once its app-server is gone (opened: ${JSON.stringify(record.opened)})`);
   assert.notEqual(holderPid(holderOf(ctx.store)), pid, 'it holds no lease');
+});
+
+test('through the real run-node.sh and tool server under the stand-in app-server, both still running, the process\'s own ps fails after the ask and before the token arrives: it says lookup-failed on its channel, the tool server writes its line once, and the process opens no SQLite database and ends with exit code 0 and nothing on stdout', OPTIONS, async (t) => {
+  const w = await world(t);
+  const b = w.setUp();
+  w.storeOf(b.home);
+  const server = w.wrapper(b.home, {
+    pathEnv: `${path.dirname(process.execPath)}:${w.emptyPath}`,
+    extraEnv: { OBSERVE_HOLD_TOKEN: '1', OBSERVE_FAIL_PS_AT_RELEASE: '1' },
+  });
+  let pid = null;
+  try {
+    await waitFor(() => {
+      if (server.exitCode !== null) throw new Error(`the tool server exited before a token was held; its log: ${server.stderr}`);
+      [pid = null] = w.held();
+      return pid !== null;
+    }, { timeoutMs: BOUND_MS, intervalMs: 5, what: 'the token to the background process to be held by the observer' });
+    assert.equal(w.ours(pid), true, 'set-up: the pid that holds the token runs mailroom.js for this stand-in app-server');
+    // The app-server and the tool server keep running; from the release on,
+    // the process's own ps fails, so its fresh look at the app-server fails
+    // while signal 0 still finds it.
+    process.kill(pid, 'SIGUSR2');
+    await waitFor(() => w.observed(pid) !== null && !w.ours(pid), { timeoutMs: BOUND_MS, intervalMs: 5, what: 'the background process to end once its token came' });
+    await w.gone(pid, 'set-up: the background process retired');
+    assert.equal(server.exitCode, null, 'set-up: the tool server still ran when the process ended');
+  } finally {
+    await w.endServer(server);
+  }
+  const record = w.endedNormally(pid, 'its ps failing at the handoff');
+  assert.ok(record.listenersAtRelease >= 1, `set-up: the process still waited for its token when it came (record: ${JSON.stringify(record)})`);
+  assert.ok(record.psFailed >= 1, `set-up: the process ran ps after the token, and it failed (record: ${JSON.stringify(record)})`);
+  assert.deepEqual(record.opened, [], `it opens no SQLite database (opened: ${JSON.stringify(record.opened)})`);
+  assert.deepEqual(refusalLines(server), [`${REFUSED_LINE}${LOOKUP_TEXT}`], `the tool server writes one line that the processes could not be looked up; its log: ${JSON.stringify(server.stderr)}`);
+});
+
+test('the real script that runs closes its IPC channel: ended on SIGTERM while its tool server still runs, it is no longer connected at its exit, which is code 0 with nothing on stdout', OPTIONS, async (t) => {
+  const w = await world(t);
+  const b = w.setUp();
+  const ctx = w.storeOf(b.home);
+  const server = w.serve(b.home);
+  let pid = null;
+  try {
+    pid = await w.running(ctx.store, server);
+    await w.stopMailroom(pid, 'SIGTERM');
+    assert.equal(server.exitCode, null, 'set-up: the tool server still ran when the process ended');
+  } finally {
+    await w.endServer(server);
+  }
+  const record = w.endedNormally(pid, 'on SIGTERM with the tool server running');
+  assert.ok(record.opened.some((file) => file.endsWith('store.db')), `set-up: it ran (its store open is seen: ${JSON.stringify(record.opened)})`);
+  assert.equal(record.connected, false, 'the process closed its channel once it ran, so it was not connected at its exit');
 });
 
 test('scenario "The process run by hand", with a closed older store: run by hand, started straight by another process, or by a relay under the app-server that is not this plugin\'s tool server, with an unclaimed token or with a different claim, it never asks, sends { refused: launcher } where it has a channel, exits 0 at once, and the store stays byte for byte as it was with no -wal or -shm; launched by the real tool server, it runs', OPTIONS, async (t) => {
