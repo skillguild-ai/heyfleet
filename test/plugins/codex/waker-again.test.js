@@ -38,7 +38,7 @@ import { recordAttempt } from '../../../core/notices.js';
 import { scratch } from '../../core/helpers/procs.js';
 import { A, T0, SECOND, MINUTE, HOUR, DAY } from '../../core/helpers/messages.js';
 import { codexStore, transcript, hookInput, hintObject, unreadLine } from './helpers.js';
-import { intruderOn, watchLease } from '../copilot/waker-helpers.js';
+import { intruderOn, watchLease, claimedIds } from '../copilot/waker-helpers.js';
 
 const CHAT = '019b3a51-0c0d-7e21-9a01-0a1b2c3d4e60'; // chat ids as the app gives them
 const OTHER = '019b3a52-2e00-7abc-8def-223344556677';
@@ -189,20 +189,27 @@ test('without an opener the retry comes 5 minutes after the queueing too', async
 });
 
 // The prompt hook sees the line start while `codex queue` still runs: the
-// stand-in queue runs the hook before it answers true. That start is no read.
+// stand-in queue runs the hook at 3 s and returns at 11 s. That start is no
+// read, and the 5 minutes count from it. Since 2026-12-28 each event has its
+// own time, read by the round from the injected clock: before, the round's
+// time stood at 0 while the hook ran at 3, so the end of the queue was never
+// later than the start.
 test('the prompt hook seeing the line start before the queue ended does not cancel the retry: it comes 5 minutes after that start', async (t) => {
   const w = world(t);
   await w.notice(at(0));
   const started = at(0) + 3 * SECOND;
+  const ticking = { now: undefined, clock: () => w.now };
   w.answer = (chat, text) => {
+    w.now = started;
     assert.equal(w.prompt(started, text), '', 'set-up: the line starts during the queue');
+    w.now = at(0) + 11 * SECOND; // the queue command returns
     return true;
   };
-  assert.deepEqual(brief(await w.round(at(0))), WOKEN);
+  assert.deepEqual(brief(await w.round(at(0), ticking)), WOKEN);
   w.answer = () => true;
-  assert.deepEqual(await w.round(at(0) + AGAIN), [], '5 minutes after the queueing are not enough');
-  assert.deepEqual(await w.round(started + AGAIN - 1), []);
-  assert.deepEqual(brief(await w.round(started + AGAIN)), WOKEN);
+  assert.deepEqual(await w.round(at(0) + AGAIN, ticking), [], '5 minutes after the queueing are not enough');
+  assert.deepEqual(await w.round(started + AGAIN - 1, ticking), []);
+  assert.deepEqual(brief(await w.round(started + AGAIN, ticking)), WOKEN, '5 minutes after the start, not after the end of the queue');
   assert.deepEqual(w.timeline(), [q(0, 1), q(303, 1)]);
 });
 
@@ -435,7 +442,12 @@ test('a retry that definitely failed: one line with every notice of the retry, B
   assert.deepEqual(brief(await w.round(at(5))), [{ bot: 'kq', chat: CHAT, ok: false }]);
   assert.equal(w.logs.length, 1, 'one line');
   assert.ok(!w.logs[0].text.includes('\n'), 'on one line');
-  const [detail] = w.detailsOf('not-queued');
+  // Which claims were released, before any hook runs: the hint below counts
+  // all unread notices, so it cannot tell (2026-12-28).
+  assert.deepEqual(claimedIds(w.store, CHAT), [a.id], 'B released, A kept');
+  // Since 2026-12-28 the line says what is true: B was released for the hint
+  // and A kept its claim (not-queued-some).
+  const [detail] = w.detailsOf('not-queued-some');
   assert.equal(detail?.chat, CHAT, 'kept for the next tool server');
   assert.deepEqual([...detail.messages].sort(), [a.id, b.id].sort(), 'with every notice of the retry');
   w.answer = () => true;
@@ -455,7 +467,10 @@ test('a retry that definitely failed and claimed no new notice is logged with it
   w.logs.length = 0;
   await w.round(at(5));
   assert.equal(w.logs.length, 1, 'one line');
-  const [detail] = w.detailsOf('not-queued');
+  assert.deepEqual(claimedIds(w.store, CHAT), [a.id], 'A keeps its claim');
+  // Since 2026-12-28 the line says what is true: nothing was released
+  // (not-queued-held).
+  const [detail] = w.detailsOf('not-queued-held');
   assert.deepEqual(detail?.messages, [a.id]);
   assert.equal(w.prompt(at(6), 'hello'), '', 'A keeps its claim: no hint of its own');
 });

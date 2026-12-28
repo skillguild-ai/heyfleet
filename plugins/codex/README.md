@@ -133,7 +133,7 @@ Layout as the Codex app accepts it:
     notice that arrives during the queue is hinted at the next prompt.
   - A definite failure (no bundled `codex`, a spawn error, a non-zero exit) while this process still holds that
     lease generation writes one line to its log (a tool server's log; the mailroom process writes its lines nowhere) and counts as not queued: it releases this wake's
-    reservations inside `lease.commit`, the notice stays unread, and the hint shows at the chat's next prompt.
+    reservations inside `lease.commit`, the notice stays unread, and the hint shows it at the chat's next prompt; the notices of a retry that the first line claimed stay unread for `inbox`, and the line says so.
   - An uncertain outcome — a 15 s timeout (killed with `SIGKILL`), termination by any signal, child output exceeding
     the output limit, or a stop of the process that runs the mailroom (the app closing a tool server, or the end of the mailroom process) — leaves open whether the queue happened: one log
     line, the reservations and hold stay, so that chat gets no separate hint for those notices; they stay unread for
@@ -188,7 +188,7 @@ Limits:
   the hooks go quiet (off), they do not misfire.
 - The wake needs the app's bundled `codex` to be the tool server's parent, and the app open, with a chat that has
   this plugin loaded at least once since the app started.
-- A turn that runs longer than 5 minutes without another prompt can have its chat opened once, in the background.
+- A turn that runs longer than 5 minutes without another prompt can have its chat opened once, in the background, and once more for the line of a retry.
 
 ### Install from a clone
 

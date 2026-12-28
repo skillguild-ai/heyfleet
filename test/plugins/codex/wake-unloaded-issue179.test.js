@@ -36,7 +36,7 @@ import { setChat } from '../../../core/chats.js';
 import { markRead } from '../../../core/notices.js';
 import { readAll } from '../../core/helpers/read-all.js';
 import { removeFriend } from '../../../core/friends.js';
-import { scratch, sleep, waitFor } from '../../core/helpers/procs.js';
+import { scratch, waitFor } from '../../core/helpers/procs.js';
 import { B, C, DAY, HOUR, MINUTE, SECOND, T0, certs } from '../../core/helpers/messages.js';
 import { fakeGoogle } from '../../core/helpers/google.js';
 import { mcpStreams, mcpClient } from '../../core/helpers/mcp-client.js';
@@ -1425,25 +1425,47 @@ function startedWaker(t, w, { now, ...options }) {
   return { time, errors, running };
 }
 
+// Since 2026-12-28 the rounds of this test run on node:test's fake
+// setInterval, not on real time: each tick of 10 ms runs one round, and
+// settled() lets it end. Every stand-in answers at once, so a round ends
+// within a few turns of the event loop; no wait on the clock decides a result.
+const settled = async () => {
+  for (let i = 0; i < 10; i += 1) await new Promise((resolve) => setImmediate(resolve));
+};
+
 test('startWaker with an opener queues the line as waiting, opens the chat once after 30 s, and a new waker does not open it again', { timeout: 30_000 }, async (t) => {
   const w = world(t);
   await w.take(CHAT, 'kq');
   await w.notice();
+  const realSetInterval = globalThis.setInterval;
+  t.mock.timers.enable({ apis: ['setInterval'] });
+  assert.notEqual(globalThis.setInterval, realSetInterval, 'set-up: the fake setInterval is in place');
+  const rounds = async (n) => {
+    for (let i = 0; i < n; i += 1) {
+      t.mock.timers.tick(10);
+      await settled();
+    }
+  };
   const one = startedWaker(t, w, { now: NOW, opener: w.o.opener });
-  await waitFor(() => w.q.calls.length === 1, { timeoutMs: SOON, what: 'the line to be queued' });
-  await waitFor(() => w.hold()?.waiting === true, { timeoutMs: SOON, what: 'the line to be kept as waiting' });
+  await settled(); // the first round runs at the start
+  assert.equal(w.q.calls.length, 1, 'the line is queued');
+  assert.equal(w.hold()?.waiting, true, 'and kept as waiting');
   one.time.now = NOW + GIVEN - 1;
-  await sleep(150); // an absence: many rounds of 10 ms
+  await rounds(15);
   assert.deepEqual(w.o.opened, [], 'not before 30 s');
   one.time.now = NOW + GIVEN;
-  await waitFor(() => w.o.opened.length > 0, { timeoutMs: SOON, what: 'the chat to be opened' });
+  await settled();
+  assert.deepEqual(w.o.opened, [], 'no round runs before the next tick: the fake timers took over');
+  await rounds(1);
+  assert.deepEqual(w.o.opened, [CHAT], 'opened in the first round at 30 s');
   one.time.now = NOW + 5 * MINUTE;
-  await sleep(150);
+  await rounds(15);
   await one.running.stop();
 
   // Before the retry of that line is due, 5 min after its chat was opened (2026-12-28).
   const two = startedWaker(t, w, { now: NOW + 5 * MINUTE, opener: w.o.opener });
-  await sleep(150);
+  await settled();
+  await rounds(15);
   await two.running.stop();
   assert.deepEqual(w.o.opened, [CHAT], 'once');
   assert.equal(w.q.calls.length, 1, 'and one line');

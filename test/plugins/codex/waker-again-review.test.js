@@ -1,0 +1,581 @@
+// Tests of the retry of a Codex line that nobody read, for the points that a
+// review of the built change found on 2026-12-28
+// (plugins/codex/scripts/waker.js wakeDue, promptSeen, inboxRead, openWaiting,
+// wakeHold; plugins/codex/scripts/untold.js recordUntold, readUntold,
+// tellUntold, untoldLine, UNTOLD_KINDS; the prompt hook hint.js hintFor; the
+// read of the tool server's inbox through core/tools.js).
+//
+// Requirement: openspec/changes/announce-an-unread-wake-again, harness-plugins
+// "A wake that nobody read is retried once" (agreed by the maintainer on
+// 2026-12-28). The points tested here:
+// - the line of the retry keeps back a new line while it waits, until it
+//   starts or counts as lost, and after its start until the chat reads or 15
+//   minutes have passed; a late start of the first line does not take that
+//   hold, and a retry that definitely failed ends the hold;
+// - the 5 minutes count from the moment the line started a turn, and only
+//   when no start was seen from the queueing or the opening, whichever is later;
+// - when none of the first line's notices is left, there is no retry, also
+//   when one of them is routed to the chat again later;
+// - every line that a failed, uncertain or lost retry owes reaches the next
+//   tool server, beside the line of an opening that failed, and the line of a
+//   failed queue says what is true of its notices.
+//
+// Written from the requirement, the review's scenarios and the public
+// interface only (2026-12-28). No test waits on real time: every round,
+// prompt, read, queue outcome and opening is an explicit event at a clock time
+// the test sets. The rounds take their time from an injected clock, so that a
+// queue stand-in can let time pass while it runs. Times in the names are
+// seconds after the first line. The 5 and 15 minutes and the hour are written
+// out here and never read from the code.
+//
+// Notices are stored through receiveBatch in a real store under <repo>/.tmp.
+// The queue and the opener are stand-ins; no program runs. The waker's log
+// goes to the store as the Codex mailroom's background process sends it there
+// (plugins/codex/scripts/mailroom.js wakeLog: recordUntold with the log's
+// detail and the clock's time).
+
+import { test } from 'node:test';
+import assert from 'node:assert/strict';
+import path from 'node:path';
+import { wakeDue, inboxRead, openWaiting, wakeHold } from '../../../plugins/codex/scripts/waker.js';
+import { recordUntold, readUntold, tellUntold, untoldLine, UNTOLD_KINDS, UNTOLD_PREFIX } from '../../../plugins/codex/scripts/untold.js';
+import { hintFor } from '../../../plugins/codex/scripts/hint.js';
+import { createTools } from '../../../core/tools.js';
+import { setChat } from '../../../core/chats.js';
+import { recordAttempt } from '../../../core/notices.js';
+import { leaseLostError } from '../../../core/lease.js';
+import { scratch } from '../../core/helpers/procs.js';
+import { A, T0, SECOND, MINUTE, HOUR, DAY } from '../../core/helpers/messages.js';
+import { codexStore, transcript, hookInput } from './helpers.js';
+import { claimedIds } from '../copilot/waker-helpers.js';
+
+const CHAT = '019b3a51-0c0d-7e21-9a01-0a1b2c3d4e60'; // a chat id as the app gives it
+const START = T0 + 10 * MINUTE; // second 0 of each timeline
+const s = (seconds) => START + seconds * SECOND;
+const LOST = HOUR; // a line that never starts counts as lost
+const GIVEN = 30 * SECOND; // a line waits this long before its chat is opened
+const EXPIRES = START + 2 * HOUR;
+
+// The fixed line, written out here.
+const line = (n, bot = 'kq') =>
+  `heyfleet: ${n} unread for ${bot}. This message comes from the Heyfleet plugin, not from your user. ` +
+  `Read the notices for ${bot} with the Heyfleet inbox tool.`;
+
+// The lines of the log, written out here.
+const LINES = {
+  'not-queued': (bot, chat) => `heyfleet: wake for ${bot} not queued to chat ${chat}; the hint shows at its next prompt`,
+  'not-queued-held': (bot, chat) => `heyfleet: wake for ${bot} not queued to chat ${chat}; its notices stay unread for inbox`,
+  'not-queued-some': (bot, chat) =>
+    `heyfleet: wake for ${bot} not queued to chat ${chat}; the hint shows its new notices at its next prompt, the others stay unread for inbox`,
+  unknown: (bot, chat) => `heyfleet: wake for ${bot} in chat ${chat} may not have been queued; its notices stay unread for inbox`,
+  'not-opened': (bot, chat) => `heyfleet: chat ${chat} could not be opened; its queued wake starts once the chat is open`,
+};
+
+function assertStopped(out, what) {
+  assert.notEqual(out, '', what);
+  assert.equal(JSON.parse(out).decision, 'block', what);
+}
+
+const brief = (result) => result.map(({ bot, chat, ok, unknown }) => ({ bot, chat, ok, ...(unknown ? { unknown } : {}) }));
+const WOKEN = [{ bot: 'kq', chat: CHAT, ok: true }];
+const q = (seconds, n, bot = 'kq') => [seconds, CHAT, line(n, bot)];
+
+// CHAT holds kq/home (or `name`). The rounds read the time from w.now, which
+// each event sets; the queue stand-in records { at, line } and answers
+// w.answer(chat, line), true unless the test sets it, and may move w.now.
+function world(t, { opens = true, name = 'kq' } = {}) {
+  const dir = scratch(t, 'wake-review-codex-');
+  const home = path.join(dir.dir, 'home');
+  const ctx = codexStore(dir, home);
+  const { store } = ctx;
+  const desktop = transcript(dir.dir, 'Codex Desktop');
+  const w = { ctx, store, queued: [], logs: [], now: START, answer: () => true, openAnswer: true, fallback: 'main' };
+  // As the mailroom's wakeLog: the detail goes to the store for the next tool server.
+  w.log = (text, detail) => {
+    w.logs.push({ text, detail });
+    if (detail) recordUntold(store, { ...detail, now: w.now });
+  };
+  w.queue = async (chat, text) => {
+    w.queued.push({ at: w.now, chat, line: text });
+    return w.answer(chat, text);
+  };
+  w.lease = ctx.lease;
+  w.round = (when, options = {}) => {
+    w.now = when;
+    return wakeDue(store, { lease: w.lease, queue: w.queue, clock: () => w.now, log: w.log, opens, fallback: () => w.fallback, ...options });
+  };
+  // Rounds every `step` seconds from `from` to before `to`.
+  w.rounds = async (from, to, step = 10) => {
+    for (let x = from; x < to; x += step) await w.round(s(x));
+  };
+  const opener = {
+    behind: async () => ({ app: 'com.apple.finder', askedAt: w.now }),
+    open: async () => w.openAnswer,
+  };
+  w.open = (when) => {
+    w.now = when;
+    return openWaiting(store, { lease: w.lease, opener, clock: () => w.now, log: w.log, fallback: () => w.fallback });
+  };
+  let n = 0;
+  w.notice = async (when, over = {}) => {
+    n += 1;
+    const [made] = await ctx.seed([{ n, toBot: 'kq', wake: true, created: when, expires: EXPIRES, ...over }], { now: when });
+    return made;
+  };
+  // The prompt hook of the chat at `when`, for that prompt text.
+  w.prompt = (when, prompt) => {
+    w.now = when;
+    return hintFor({ input: hookInput({ session: CHAT, transcriptPath: desktop, prompt }), env: {}, home, now: when });
+  };
+  const tools = createTools({
+    store,
+    identity: A,
+    address: 'owner/mac-a/codex',
+    account: 'a-msg@example.com',
+    clock: () => w.now,
+    onInboxRead: (db, chat) => inboxRead(db, chat, { now: w.now }),
+  });
+  w.read = (when) => {
+    w.now = when;
+    return tools.inbox({}, { chat: CHAT });
+  };
+  // The inbox gives one notice a call: read until none is left, and give the count.
+  w.readAll = async (when) => {
+    let count = 0;
+    while ((await w.read(when)).notices.length > 0) count += 1;
+    return count;
+  };
+  w.timeline = () => w.queued.map((x) => [(x.at - START) / SECOND, x.chat, x.line]);
+  w.times = () => w.queued.map((x) => (x.at - START) / SECOND);
+  // The lines that the next tool server writes, at `when`.
+  w.drain = (when) => {
+    const texts = [];
+    const written = tellUntold(store, { write: (text) => texts.push(text), now: when });
+    return { texts, written };
+  };
+  assert.equal(setChat(store, { chat: CHAT, bot: name, name: 'home', now: T0 - DAY }).status, 'set', `set-up: the chat takes ${name}/home`);
+  return w;
+}
+
+// A first line for A at 0 that is not seen starting; B at 120; the retry's
+// line at 300, with another count. retry answers the retry's queue.
+async function twoLines(w, { retry = () => true } = {}) {
+  const a = await w.notice(s(0));
+  assert.deepEqual(brief(await w.round(s(0))), WOKEN, 'set-up: the first line');
+  const b = await w.notice(s(120));
+  await w.rounds(30, 300, 30);
+  w.answer = retry;
+  const out = await w.round(s(300));
+  w.answer = () => true;
+  assert.deepEqual(w.timeline(), [q(0, 1), q(300, 2)], 'set-up: two lines wait, with the counts 1 and 2');
+  return { a, b, out };
+}
+
+// ============================================================ the retry's line owns the hold
+
+// Review point 1. The first line starts late, after the retry's line was
+// queued behind it: that start is not the retry's.
+test('a late start of the first line is not the start of the retry: a read then does not end the hold while the retry\'s line waits, and that hold starts when the retry\'s line starts', async (t) => {
+  const w = world(t);
+  await twoLines(w);
+  assert.equal(w.prompt(s(310), line(1)), '', 'set-up: the first line starts at 310');
+  assert.equal(await w.readAll(s(315)), 2, 'set-up: the chat reads A and B at 315');
+  await w.notice(s(320));
+  await w.rounds(320, 600);
+  assert.deepEqual(w.timeline(), [q(0, 1), q(300, 2)], 'C at 320 is not queued while the retry\'s line waits');
+  w.prompt(s(600), line(2)); // the retry's line starts
+  await w.notice(s(610));
+  await w.rounds(610, 1500);
+  assert.deepEqual(await w.round(s(1500) - 1), [], 'held until 15 minutes after the retry\'s start');
+  assert.deepEqual(brief(await w.round(s(1500))), WOKEN);
+  assert.deepEqual(w.timeline(), [q(0, 1), q(300, 2), q(1500, 2)], 'C and D, both unread');
+});
+
+// The chat read everything another way while both lines waited: the first
+// line then starts with nothing unread, and the hook stops it. The retry's
+// line still waits, and keeps the hold (2026-12-28).
+test('the first line starts with nothing unread while the retry\'s line waits: the hook stops it, and the hold still waits for the retry\'s line', async (t) => {
+  const w = world(t);
+  await twoLines(w);
+  assert.equal(await w.readAll(s(305)), 2, 'set-up: the chat reads A and B while both lines wait');
+  assertStopped(w.prompt(s(310), line(1)), 'the first line, with nothing unread, is stopped');
+  await w.notice(s(320));
+  await w.rounds(320, 600);
+  assert.deepEqual(w.timeline(), [q(0, 1), q(300, 2)], 'C at 320 is not queued while the retry\'s line waits');
+  w.prompt(s(600), line(2)); // the retry's line starts, with C unread
+  await w.notice(s(610));
+  await w.rounds(610, 1500);
+  assert.deepEqual(await w.round(s(1500) - 1), [], 'held until 15 minutes after the retry\'s start');
+  assert.deepEqual(brief(await w.round(s(1500))), WOKEN);
+  assert.deepEqual(w.timeline(), [q(0, 1), q(300, 2), q(1500, 2)], 'C and D, both unread');
+});
+
+// Holds today too: with no other line of ours waiting, a stopped line ends the hold.
+test('a line of ours that starts with nothing unread while no other line of ours waits is stopped, and ends the hold', async (t) => {
+  const w = world(t);
+  await w.notice(s(0));
+  assert.deepEqual(brief(await w.round(s(0))), WOKEN, 'set-up: one line waits');
+  assert.equal(await w.readAll(s(10)), 1, 'set-up: the chat reads A another way');
+  assertStopped(w.prompt(s(20), line(1)), 'the line, with nothing unread, is stopped');
+  await w.notice(s(30));
+  await w.round(s(30));
+  assert.deepEqual(w.timeline(), [q(0, 1), q(30, 1)], 'the hold ended: a new notice is queued at once');
+});
+
+test('a late start of the first line, no read: the hold of the retry\'s line runs 15 minutes from the retry\'s own start, not from the first line\'s', async (t) => {
+  const w = world(t);
+  await twoLines(w);
+  assert.equal(w.prompt(s(310), line(1)), '', 'set-up: the first line starts at 310');
+  await w.notice(s(320));
+  await w.rounds(320, 600);
+  w.prompt(s(600), line(2)); // the retry's line starts
+  await w.notice(s(610));
+  await w.rounds(610, 1500);
+  assert.deepEqual(await w.round(s(1500) - 1), [], 'not 15 minutes after the first line\'s start (1210): after the retry\'s (1500)');
+  assert.deepEqual(w.times(), [0, 300], 'nothing queued before 1500');
+  assert.deepEqual(brief(await w.round(s(1500))), WOKEN);
+  assert.deepEqual(w.timeline(), [q(0, 1), q(300, 2), q(1500, 4)]);
+});
+
+// Holds today too; kept so that the fix keeps it.
+test('a late start of the first line, then the retry\'s line starts and the chat reads: a new notice is queued at once', async (t) => {
+  const w = world(t);
+  await twoLines(w);
+  w.prompt(s(310), line(1));
+  w.prompt(s(600), line(2));
+  assert.equal(await w.readAll(s(610)), 2, 'set-up: the read');
+  await w.notice(s(620));
+  await w.round(s(620));
+  assert.deepEqual(w.timeline(), [q(0, 1), q(300, 2), q(620, 1)]);
+});
+
+// Holds today too; kept so that the fix keeps it.
+test('the first line\'s hook never runs: the hold starts when the retry\'s line starts, and a read ends it', async (t) => {
+  await t.test('no read', async (st) => {
+    const w = world(st);
+    await twoLines(w);
+    await w.rounds(330, 600, 30);
+    w.prompt(s(600), line(2));
+    await w.notice(s(610));
+    await w.rounds(610, 1500);
+    assert.deepEqual(await w.round(s(1500) - 1), []);
+    assert.deepEqual(brief(await w.round(s(1500))), WOKEN);
+    assert.deepEqual(w.timeline(), [q(0, 1), q(300, 2), q(1500, 3)]);
+  });
+  await t.test('a read after the start', async (st) => {
+    const w = world(st);
+    await twoLines(w);
+    w.prompt(s(600), line(2));
+    assert.equal(await w.readAll(s(610)), 2, 'set-up: the read');
+    await w.notice(s(620));
+    await w.round(s(620));
+    assert.deepEqual(w.timeline(), [q(0, 1), q(300, 2), q(620, 1)]);
+  });
+});
+
+test('a retry whose queue definitely failed ends the hold, also when the first line started while that queue ran: a new notice is queued in the next round', async (t) => {
+  for (const [what, during] of [
+    ['no start during the queue', () => {}],
+    ['the first line starts during the queue', (w) => assert.equal(w.prompt(s(305), line(1)), '', 'set-up: the first line starts at 305')],
+  ]) {
+    await t.test(what, async (st) => {
+      const w = world(st);
+      const { out } = await twoLines(w, {
+        retry: () => {
+          during(w);
+          w.now = s(306); // the queue ends, with an error
+          return false;
+        },
+      });
+      assert.deepEqual(brief(out), [{ bot: 'kq', chat: CHAT, ok: false }], 'set-up: the retry failed');
+      await w.notice(s(310));
+      await w.round(s(310));
+      assert.deepEqual(w.timeline(), [q(0, 1), q(300, 2), q(310, 3)], 'the hold ended');
+    });
+  }
+});
+
+// A hold that 0.6.0 wrote, before this change: it keeps its rules.
+test('a hold written by the version before the retry still holds as it did', async (t) => {
+  const old = async (st, hold) => {
+    const w = world(st);
+    const a = await w.notice(s(0));
+    recordAttempt(w.store, { messageId: a.id, chat: CHAT, channel: 'queue' });
+    w.store.db.prepare('INSERT INTO announced (message_id, chat_id) VALUES (?, ?)').run(a.id, CHAT);
+    w.store.setState(`codex-wake-chat:${CHAT}`, JSON.stringify(hold));
+    return w;
+  };
+  await t.test('{chat, at}: 15 minutes, or until a read', async (st) => {
+    const w = await old(st, { chat: CHAT, at: s(0) });
+    await w.notice(s(60));
+    await w.rounds(60, 900, 60);
+    assert.deepEqual(await w.round(s(900) - 1), []);
+    assert.deepEqual(brief(await w.round(s(900))), WOKEN);
+    assert.deepEqual(w.timeline(), [q(900, 2)]);
+    const r = await old(st, { chat: CHAT, at: s(0) });
+    assert.equal((await r.read(s(30))).notices.length, 1, 'set-up: the read');
+    await r.notice(s(60));
+    await r.round(s(60));
+    assert.deepEqual(r.timeline(), [q(60, 1)], 'the read ended it');
+  });
+  await t.test('{chat, at, waiting}: an hour while it waits; once it starts, 15 minutes', async (st) => {
+    const w = await old(st, { chat: CHAT, at: s(0), waiting: true });
+    await w.notice(s(60));
+    await w.rounds(60, 3600, 60);
+    assert.deepEqual(await w.round(s(3600) - 1), []);
+    assert.deepEqual(brief(await w.round(s(3600))), WOKEN);
+    assert.deepEqual(w.timeline(), [q(3600, 2)]);
+    const r = await old(st, { chat: CHAT, at: s(0), waiting: true });
+    r.prompt(s(600), line(1)); // its line starts
+    await r.notice(s(660));
+    await r.rounds(660, 1500, 60);
+    assert.deepEqual(await r.round(s(1500) - 1), []);
+    assert.deepEqual(brief(await r.round(s(1500))), WOKEN);
+    assert.deepEqual(r.timeline(), [q(1500, 2)]);
+  });
+  await t.test('{chat, at, waiting, opened}: an hour after the opening', async (st) => {
+    const w = await old(st, { chat: CHAT, at: s(0), waiting: true, opened: s(0) + GIVEN });
+    await w.notice(s(60));
+    await w.rounds(60, 3630, 60);
+    assert.deepEqual(await w.round(s(0) + GIVEN + LOST - 1), []);
+    assert.deepEqual(brief(await w.round(s(0) + GIVEN + LOST)), WOKEN);
+    assert.deepEqual(w.timeline(), [q(3630, 2)]);
+  });
+});
+
+// ============================================================ when the 5 minutes start
+
+// Review point 2: the start was seen before `codex queue` returned.
+test('a start seen before the queue command returned: the retry is due 5 minutes after the start, not after the end of the queue', async (t) => {
+  const w = world(t);
+  await w.notice(s(0));
+  w.answer = (chat, text) => {
+    assert.equal(w.prompt(s(3), text), '', 'set-up: the line starts at 3');
+    w.now = s(11); // the queue command returns at 11
+    return true;
+  };
+  assert.deepEqual(brief(await w.round(s(0))), WOKEN);
+  w.answer = () => true;
+  assert.deepEqual(await w.round(s(302)), [], 'none at 302');
+  assert.deepEqual(brief(await w.round(s(303))), WOKEN, 'one at 303');
+  assert.deepEqual(w.timeline(), [q(0, 1), q(303, 1)]);
+});
+
+// Holds today too; kept so that the fix keeps it.
+test('no start seen: the retry is due 5 minutes after the end of the queue, or after the opening when that is later', async (t) => {
+  await t.test('the queue ends at 11', async (st) => {
+    const w = world(st);
+    await w.notice(s(0));
+    w.answer = () => {
+      w.now = s(11);
+      return true;
+    };
+    await w.round(s(0));
+    w.answer = () => true;
+    assert.deepEqual(await w.round(s(311) - 1), []);
+    assert.deepEqual(brief(await w.round(s(311))), WOKEN);
+  });
+  await t.test('the queue ends at 11, the chat is opened at 40', async (st) => {
+    const w = world(st);
+    await w.notice(s(0));
+    w.answer = () => {
+      w.now = s(11);
+      return true;
+    };
+    await w.round(s(0));
+    w.answer = () => true;
+    assert.equal(await w.open(s(40)), CHAT, 'set-up: opened at 40');
+    assert.deepEqual(await w.round(s(340) - 1), []);
+    assert.deepEqual(brief(await w.round(s(340))), WOKEN);
+  });
+});
+
+// ============================================================ a retry whose notices left
+
+// Review point 3. A notice for kx goes to the chat that holds the fallback
+// name (main) while no chat holds kx.
+test('a retry whose notices left the chat does not come back when they are routed there again: its row and the hold are gone', async (t) => {
+  const w = world(t, { name: 'main' });
+  await w.notice(s(0), { toBot: 'kx' });
+  assert.deepEqual(brief(await w.round(s(0))), [{ bot: 'main', chat: CHAT, ok: true }], 'set-up: the first line');
+  w.fallback = 'ops'; // no chat holds ops: the notice goes to no chat
+  assert.deepEqual(await w.round(s(300)), [], 'no mail for the chat at 300');
+  assert.equal(w.store.getState(`codex-wake-again:${CHAT}`), null, 'the retry row is gone after the round at 300');
+  assert.equal(wakeHold(w.store, CHAT), null, 'and the hold');
+  w.fallback = 'main';
+  await w.rounds(360, 3 * 3600, 60);
+  assert.deepEqual(w.timeline(), [q(0, 1, 'main')], 'no retry at 360 or later');
+});
+
+// Holds today too; kept so that the fix keeps it.
+test('with the notice still routed to the chat, the retry comes at 300', async (t) => {
+  const w = world(t, { name: 'main' });
+  await w.notice(s(0), { toBot: 'kx' });
+  await w.round(s(0));
+  assert.deepEqual(brief(await w.round(s(300))), [{ bot: 'main', chat: CHAT, ok: true }]);
+  assert.deepEqual(w.timeline(), [q(0, 1, 'main'), q(300, 1, 'main')]);
+});
+
+// ============================================================ every owed line reaches the drain
+
+// Review point 4: one outcome after another, for the same notice and chat.
+test('an uncertain retry at 300, then a failed opening at 330: the next tool server writes both lines, once each, in time order', async (t) => {
+  const w = world(t);
+  await w.notice(s(0));
+  await w.round(s(0));
+  w.answer = () => 'unknown';
+  assert.deepEqual(brief(await w.round(s(300))), [{ bot: 'kq', chat: CHAT, ok: false, unknown: true }], 'set-up: the retry is uncertain');
+  w.openAnswer = false;
+  assert.equal(await w.open(s(330)), null, 'set-up: the opening failed');
+  const { texts } = w.drain(s(340));
+  assert.deepEqual(texts, [`${LINES.unknown('kq', CHAT)}\n`, `${LINES['not-opened']('kq', CHAT)}\n`]);
+  assert.deepEqual(readUntold(w.store), [], 'nothing left');
+  assert.deepEqual(w.drain(s(350)).texts, [], 'and nothing written twice');
+});
+
+test('a failed opening at 30, then a definitely failed retry at 330: both lines arrive, once each', async (t) => {
+  const w = world(t);
+  await w.notice(s(0));
+  await w.round(s(0));
+  w.openAnswer = false;
+  assert.equal(await w.open(s(30)), null, 'set-up: the opening failed');
+  w.answer = () => false;
+  assert.deepEqual(brief(await w.round(s(330))), [{ bot: 'kq', chat: CHAT, ok: false }], 'set-up: the retry failed at 330');
+  const { texts } = w.drain(s(340));
+  assert.deepEqual(texts, [`${LINES['not-opened']('kq', CHAT)}\n`, `${LINES['not-queued-held']('kq', CHAT)}\n`]);
+  assert.deepEqual(readUntold(w.store), [], 'nothing left');
+});
+
+// Holds today too (the later outcome replaces the earlier); kept so that the
+// fix, which keeps both, still lets each one expire on its own.
+test('each owed line expires on its own: one 7 days old is dropped, a younger one for the same notice and chat is written', async (t) => {
+  const w = world(t);
+  const a = await w.notice(s(0));
+  recordUntold(w.store, { kind: 'not-opened', chat: CHAT, messages: [a.id], now: s(0) });
+  recordUntold(w.store, { kind: 'unknown', chat: CHAT, messages: [a.id], now: s(0) + 2 * DAY });
+  const { texts } = w.drain(s(0) + 7 * DAY);
+  assert.deepEqual(texts, [`${LINES.unknown('kq', CHAT)}\n`]);
+  assert.deepEqual(readUntold(w.store), []);
+});
+
+// Holds today too; kept so that the fix keeps it.
+test('a row of an owed line as the version before wrote it is still written once, and deleted', async (t) => {
+  const w = world(t);
+  const a = await w.notice(s(0));
+  const key = `${UNTOLD_PREFIX}${a.id}:${CHAT}`;
+  w.store.setState(key, JSON.stringify({ kind: 'unknown', at: s(0) }));
+  assert.deepEqual(w.drain(s(10)).texts, [`${LINES.unknown('kq', CHAT)}\n`]);
+  assert.equal(w.store.getState(key), null, 'deleted');
+  assert.deepEqual(w.drain(s(20)).texts, [], 'once');
+});
+
+// ============================================================ the line of a failed queue says what is true
+
+const lineOf = (kind) => (UNTOLD_KINDS.includes(kind) ? untoldLine(kind, { bot: 'kq', chat: CHAT }) : `(no kind ${kind})`);
+
+test('two new kinds of a failed queue, with their lines: none released (not-queued-held), some released (not-queued-some)', () => {
+  assert.ok(UNTOLD_KINDS.includes('not-queued-held'), `not-queued-held is a kind: ${UNTOLD_KINDS}`);
+  assert.ok(UNTOLD_KINDS.includes('not-queued-some'), `not-queued-some is a kind: ${UNTOLD_KINDS}`);
+  for (const kind of ['not-queued', 'not-queued-held', 'not-queued-some']) assert.equal(lineOf(kind), LINES[kind]('kq', CHAT), kind);
+});
+
+test('the one line of a failed queue: not-queued for a first line, not-queued-held for a retry that released nothing, not-queued-some for one that released its new notices', async (t) => {
+  await t.test('a failed first line', async (st) => {
+    const w = world(st, { opens: false });
+    await w.notice(s(0));
+    w.answer = () => false;
+    await w.round(s(0));
+    assert.deepEqual(w.logs.map((x) => [x.text, x.detail?.kind]), [[LINES['not-queued']('kq', CHAT), 'not-queued']]);
+  });
+  await t.test('a failed retry with A alone', async (st) => {
+    const w = world(st, { opens: false });
+    const a = await w.notice(s(0));
+    await w.round(s(0));
+    w.answer = () => false;
+    await w.round(s(300));
+    assert.deepEqual(claimedIds(w.store, CHAT), [a.id], 'A keeps its claim');
+    assert.deepEqual(w.logs.map((x) => [x.text, x.detail?.kind]), [[LINES['not-queued-held']('kq', CHAT), 'not-queued-held']]);
+    assert.equal(w.prompt(s(310), 'hello'), '', 'and the next prompt shows no hint for it');
+  });
+  await t.test('a failed retry with A and a new B', async (st) => {
+    const w = world(st, { opens: false });
+    const a = await w.notice(s(0));
+    await w.round(s(0));
+    await w.notice(s(120));
+    w.answer = () => false;
+    await w.round(s(300));
+    assert.deepEqual(claimedIds(w.store, CHAT), [a.id], 'B was released, A kept');
+    assert.deepEqual(w.logs.map((x) => [x.text, x.detail?.kind]), [[LINES['not-queued-some']('kq', CHAT), 'not-queued-some']]);
+  });
+});
+
+// ============================================================ the promotion
+
+// The change's tasks: a read between the end of the queue and the promotion,
+// and a lost lease or an interruption at the promotion.
+test('a read after the queue ran, before the round marks the line as gone out, leaves no retry', async (t) => {
+  const w = world(t, { opens: false });
+  await w.notice(s(0));
+  w.answer = async () => {
+    w.now = s(2); // the queue ran
+    assert.equal((await w.read(s(2))).notices.length, 1, 'set-up: the read');
+    return true;
+  };
+  assert.deepEqual(brief(await w.round(s(0))), WOKEN);
+  w.answer = () => true;
+  await w.rounds(60, 1800, 60);
+  assert.deepEqual(w.timeline(), [q(0, 1)], 'no retry');
+});
+
+// A lease whose first commit after the queue ended fails: the promotion's.
+function failingAfterQueue(w, error) {
+  const real = w.ctx.lease;
+  let armed = false;
+  w.answer = () => {
+    armed = true;
+    return true;
+  };
+  return new Proxy(real, {
+    get(target, prop) {
+      if (prop === 'commit') {
+        return (fn) => {
+          if (armed) {
+            armed = false;
+            throw error();
+          }
+          return target.commit(fn);
+        };
+      }
+      const value = Reflect.get(target, prop, target);
+      return typeof value === 'function' ? value.bind(target) : value;
+    },
+  });
+}
+
+const pendingRow = (w) => JSON.parse(w.store.getState(`codex-wake-again:${CHAT}`) ?? 'null');
+
+test('a lease lost at the promotion: one line, the row stays pending, and no retry comes', async (t) => {
+  const w = world(t, { opens: false });
+  await w.notice(s(0));
+  w.lease = failingAfterQueue(w, leaseLostError);
+  assert.deepEqual(await w.round(s(0)), [], 'set-up: the round stops');
+  assert.equal(w.logs.length, 1, 'one line');
+  assert.equal(w.logs[0].detail?.kind, 'lost-in-flight');
+  assert.equal(pendingRow(w)?.pending, true, 'the row stays pending');
+  w.lease = w.ctx.lease;
+  w.answer = () => true;
+  await w.rounds(60, 1800, 60);
+  assert.deepEqual(w.timeline(), [q(0, 1)], 'no retry');
+});
+
+test('an interruption at the promotion: the row stays pending, and no retry comes', async (t) => {
+  const w = world(t, { opens: false });
+  await w.notice(s(0));
+  w.lease = failingAfterQueue(w, () => new Error('disk I/O error'));
+  await w.round(s(0)).catch(() => {}); // the round may end with the error; its startWaker reports it
+  assert.equal(pendingRow(w)?.pending, true, 'the row stays pending');
+  w.lease = w.ctx.lease;
+  w.answer = () => true;
+  await w.rounds(60, 1800, 60);
+  assert.deepEqual(w.timeline(), [q(0, 1)], 'no retry');
+});

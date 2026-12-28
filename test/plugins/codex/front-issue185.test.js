@@ -954,25 +954,51 @@ test("while an opening is pending the rounds go on: another chat's notice is que
   }
 });
 
+// Since 2026-12-28 the rounds of this test run on node:test's fake
+// setInterval, not on real time: each tick of 10 ms runs one round, and
+// settled() lets it end. The opener's calls end only when the test answers
+// them, and everything else answers at once, so a round ends within a few
+// turns of the event loop; no wait on the clock decides a result.
+const settled = async () => {
+  for (let i = 0; i < 10; i += 1) await new Promise((resolve) => setImmediate(resolve));
+};
+
 test('never two openings at the same time: a second waiting chat has its turn after the first', { timeout: 30_000 }, async (t) => {
   for (const [step, answer] of [['behind', FRONT], ['open', true]]) {
     await t.test(`${step} is pending`, async (st) => {
       const w = await waitingWorld(st, { both: true });
       const held = heldOpener(step);
+      const realSetInterval = globalThis.setInterval;
+      st.mock.timers.enable({ apis: ['setInterval'] });
+      assert.notEqual(globalThis.setInterval, realSetInterval, 'set-up: the fake setInterval is in place');
+      const rounds = async (n) => {
+        for (let i = 0; i < n; i += 1) {
+          st.mock.timers.tick(10);
+          await settled();
+        }
+      };
       const { time, errors } = started(st, w, { held, opener: held.opener });
-      await until(() => held.pending.length === 1, `${step} to be asked`);
+      await settled(); // the first round runs at the start
+      assert.equal(held.pending.length, 1, `${step} is asked`);
       // The second chat may be opened by now; it is still before any retry is
       // due, 5 min after a line was queued or its chat opened (2026-12-28).
       time.now = NOW + 2 * MINUTE;
-      await realSleep(200); // an absence: many rounds of 10 ms
+      await rounds(20);
       assert.equal(held.asked, 1);
       assert.equal(held.opened.length, step === 'open' ? 1 : 0);
       held.answer(answer);
-      await until(() => held.opened.length === 1 && held.pending.length === 0, 'the first to end');
+      await settled();
+      assert.equal(held.opened.length, 1, 'the first is opened');
+      assert.equal(held.pending.length, 0, 'and has ended');
       time.now = NOW + 3 * MINUTE;
-      await until(() => held.pending.length === 1, 'the second to have its turn');
+      await settled();
+      assert.equal(held.pending.length, 0, 'no round runs before the next tick: the fake timers took over');
+      await rounds(1);
+      assert.equal(held.pending.length, 1, 'the second has its turn');
       held.answer(answer);
-      await until(() => held.opened.length === 2 && held.live === 0, 'the second to be opened');
+      await settled();
+      assert.equal(held.opened.length, 2, 'the second is opened');
+      assert.equal(held.live, 0, 'and has ended');
       assert.deepEqual(held.opened, [CHAT, OTHER]);
       assert.equal(held.most, 1, 'one call at a time');
       assert.deepEqual(errors, []);

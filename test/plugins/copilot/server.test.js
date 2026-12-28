@@ -415,11 +415,19 @@ test('Claude Code to Copilot over the fake Google: every notice, one for informa
 });
 
 // Since 2026-12-28 a wake that nobody read is retried once 5 minutes after it
-// went out, and the 15 minutes follow that retry.
+// went out, and the 15 minutes follow that retry. Since a review on 2026-12-28
+// the waker's clock is the test's own and moves only when the test moves it,
+// from a time fixed at the start, so no real time decides a result; each check follows an explicit event (the wake looked for, or
+// rounds(): a full waker round that began after the call). The rounds
+// themselves come from the server's own timer, which runs inside the tool
+// server beside its mailroom, the MCP streams and the fake Google; mocked
+// timers would stop those too, and the server gives no call that runs one
+// round.
 test('after an inbox call a further notice wakes the chat again at once; without one the chat is held until the retry 5 minutes later, then for 15 minutes', { timeout: 120_000 }, async (t) => {
   await withServers(async (open, openWith) => {
-    let skew = 0;
-    const p = await pair(t, open, openWith, { clock: () => Date.now() + skew });
+    const base = Date.now();
+    let offset = 0;
+    const p = await pair(t, open, openWith, { clock: () => base + offset });
     await p.B.from(CHAT_1, 'whoami', { name: 'kq' });
     const wakes = (n, what) => waitFor(() => p.sends().length >= n, { timeoutMs: 20_000, what });
 
@@ -429,20 +437,20 @@ test('after an inbox call a further notice wakes the chat again at once; without
     await p.notify('kq', 'two');
     await wakes(2, 'the wake after an inbox call');
 
-    // Held now: no inbox call since the second wake.
+    // Held now: no inbox call since the second wake, made at base.
     await p.notify('kq', 'three');
     await p.rounds();
     assert.equal(p.sends().length, 2, 'held: no third wake');
-    skew = 4 * 60 * 1000;
+    offset = 5 * 60 * 1000 - 1;
     await p.rounds();
-    assert.equal(p.sends().length, 2, 'still held after 4 minutes');
-    skew = 5 * 60 * 1000 + 1000;
-    await wakes(3, 'the retry of the second wake, which counts the third notice too');
+    assert.equal(p.sends().length, 2, 'still held 1 ms before 5 minutes');
+    offset = 5 * 60 * 1000;
+    await wakes(3, 'the retry of the second wake at 5 minutes, which counts the third notice too');
     await p.notify('kq', 'four');
-    skew = (5 + 10) * 60 * 1000 + 1000;
+    offset = (5 + 15) * 60 * 1000 - 1;
     await p.rounds();
-    assert.equal(p.sends().length, 3, 'held for 15 minutes after the retry');
-    skew = (5 + 15) * 60 * 1000 + 2000;
+    assert.equal(p.sends().length, 3, 'held until 15 minutes after the retry');
+    offset = (5 + 15) * 60 * 1000;
     await wakes(4, 'the wake once the hold after the retry has run out');
     assert.deepEqual(p.sends(), [
       [CHAT_1, fixedLine('kq', 1)],
@@ -604,23 +612,26 @@ test('the waker reads the fallback name from config.json at each round: a change
 });
 
 // The wake of 10 minutes ago has an uncertain outcome, so it has no retry
-// (since 2026-12-28) and only the hold keeps the chat back.
+// (since 2026-12-28) and only the hold keeps the chat back. Since a review on
+// 2026-12-28 the earlier wake and both servers' wakers use one fixed time,
+// `now`, so no real time decides how far apart they are.
 test('holdMs sets how long an unanswered wake holds its chat; without it a wake of 10 minutes ago still holds', T, async (t) => {
   const w = copilotWorld(t);
   const { wakeDue } = await loadWaker();
+  const now = Date.now();
   await setIdentity(w.store, CHAT_1, 'kq');
   await setIdentity(w.store, CHAT_2, 'ops');
   await w.seed([{ n: 1, toBot: 'kq', wake: true }]);
-  const earlier = await wakeDue(w.store, { lease: w.ctx.lease, send: async () => 'unknown', now: Date.now() - 10 * 60 * 1000, log: () => {} });
+  const earlier = await wakeDue(w.store, { lease: w.ctx.lease, send: async () => 'unknown', now: now - 10 * 60 * 1000, log: () => {} });
   assert.deepEqual(earlier.map((x) => x.chat), [CHAT_1], 'set-up: kq was woken 10 minutes ago');
   await w.seed([{ n: 2, toBot: 'kq', wake: true }, { n: 3, toBot: 'ops', wake: true }]);
   w.ctx.lease.release();
   await withServers(async (open) => {
-    const usual = await open({ home: w.b.home, google: w.google, label: 'the default hold' });
+    const usual = await open({ home: w.b.home, google: w.google, label: 'the default hold', clock: () => now });
     await waitFor(() => usual.sent.length > 0, { timeoutMs: 20_000, what: 'the wake of ops' });
     await usual.close();
     assert.deepEqual(usual.sent, [[CHAT_2, fixedLine('ops', 1)]], 'kq, looked at first, is held');
-    const short = await open({ home: w.b.home, google: w.google, label: 'a hold of 5 minutes', holdMs: 5 * 60 * 1000 });
+    const short = await open({ home: w.b.home, google: w.google, label: 'a hold of 10 minutes', holdMs: 10 * 60 * 1000, clock: () => now });
     await waitFor(() => short.sent.length > 0, { timeoutMs: 20_000, what: 'the wake of kq' });
     assert.deepEqual(short.sent, [[CHAT_1, fixedLine('kq', 2)]]);
   });

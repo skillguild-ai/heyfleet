@@ -67,7 +67,7 @@ your Orca bot's name is its folder name under `~/.orca/bots`.
 - From a chat with an identity, the notice goes out under your name and replies
   come back to this chat; give `reply_to` only to send replies elsewhere. From
   a chat with no name, give `from` and the `reply_to` that your user gives you.
-- Every message, a job too, wakes its receiver, and each wake costs a turn in that chat. In Codex and GitHub Copilot, a wake not read in 5 minutes comes again. The table shows when the chat sees it.
+- Every message, a job too, wakes its receiver, and each wake costs a turn in that chat. In Codex and GitHub Copilot, a wake not read in 5 minutes can repeat once. The table shows when the chat sees it.
 - Set `fyi: true` when you expect nothing back, for example in an answer that
   closes a matter. The receiver is woken all the same and is told not to
   answer.

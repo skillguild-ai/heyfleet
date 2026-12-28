@@ -63,10 +63,12 @@
 // notices that caused it. Clearing the hold (the chat's inbox call, a release)
 // deletes the row. Only after the send ended well, under the round's lease,
 // is the row promoted, and only while it is still there with this round's
-// token: then it also holds the time the send ended. A promoted row whose 5
+// token: then it also holds the time the send ended, which copilotSend gives
+// by calling `sent` at the exit of `session send`. A promoted row whose 5
 // minutes are over sends one more wake, for all unread notices, if one of its
-// own notices is still unread and routed there; else the hold ends and a
-// waiting notice gets its first wake. The retry's round deletes the row and
+// own notices is still unread and routed there; else the row and the hold
+// go in that round, also one that sends nothing, and a waiting notice gets
+// its first wake. The retry's round deletes the row and
 // writes its own hold before the send, so it is never sent twice. A pending
 // row (an uncertain send, a lost lease, a crash) and a hold of an older
 // version have no retry.
@@ -157,7 +159,10 @@ function plan(db, chat, { at, holdMs, fallback }) {
     if (within(RETRY_MS, at, row.at)) return null;
     const ids = new Set(row.ids);
     if (unread.some((notice) => ids.has(notice.messageId))) return { retry: true, unread };
-    held = false; // its notices are gone: the hold ends
+    // Its notices are gone: no retry, ever. The row and the hold go now, also
+    // in a round that sends nothing (plan runs inside lease.commit).
+    clearWake(db, chat);
+    held = false;
   }
   const due = unread.filter((notice) => attemptCount(db, { messageId: notice.messageId, chat, channel: CHANNEL }) === 0);
   if (due.length === 0) return null;
@@ -277,9 +282,12 @@ export async function wakeDue(store, { lease, send, ready, now, clock = Date.now
       log(`heyfleet: lease lost before the wake for ${bot} was sent to chat ${chat}; nothing sent, nothing changed, this round stops; its notices stay unread for inbox`);
       return tried;
     }
-    // The check after the wake starts when the send says it went out.
+    // The check after the wake starts when the send says it went out; that
+    // moment is also when the wake went out, for its retry.
     let check = null;
+    let sentAt = null;
     const sent = () => {
+      if (sentAt === null) sentAt = now ?? clock();
       if (check) return;
       try {
         check = onSent?.({ bot, chat }) ?? { cancel() {} };
@@ -301,8 +309,8 @@ export async function wakeDue(store, { lease, send, ready, now, clock = Date.now
     if (outcome !== true) check?.cancel();
     if (outcome === true) {
       if (token) {
-        const sentAt = now ?? clock();
-        if (!commit((db) => promote(db, chat, token, sentAt))) {
+        const at = sentAt ?? now ?? clock();
+        if (!commit((db) => promote(db, chat, token, at))) {
           check?.cancel();
           lostInFlight(bot, chat);
           return tried;

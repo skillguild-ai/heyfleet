@@ -30,4 +30,5 @@
 ## 4. Review and archive
 
 - [ ] 4.1 Answer the review round
-- [ ] 4.2 Archive this change as the last commit
+- [ ] 4.2 Live check with a test build in Codex and Copilot. In Codex, also: queue two of our lines with the same text to one chat, let the first one start and the chat read, then let a new notice come before the second line starts, with the opener loading the chat once more behind another app. See whether the line that the prompt hook blocks stays visible in the chat. Not visible: the second start of an equal line moves the hold's start to it (an AI decision, written into design.md). Visible: the maintainer decides that corner.
+- [ ] 4.3 Archive this change as the last commit
