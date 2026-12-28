@@ -33,4 +33,3 @@ Each identity SHALL have at most one active mailroom at a time. The mailroom is 
 
 - **WHEN** the active mailroom stops or loses its lease while inbox and directory pulls are waiting on Google or for an access token
 - **THEN** both pulls SHALL end at once without reporting an error, any other error SHALL still be reported, a message stored before SHALL stay stored, one not stored yet SHALL be left unacknowledged so that Google can deliver it again, and a stop SHALL let a notice or card publish under way finish within the time the harness gives the process to stop
-

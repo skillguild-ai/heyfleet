@@ -99,11 +99,36 @@ export async function startCodexToolServer({
   let processTimer = null;
   let untoldTimer = null;
   let lease = null;
+  let server = null;
+  let gaveBack = false;
+  const dir = heyfleetDir(HARNESS, { home });
 
+  // Gives the row back when it still holds token, on the mailroom's store or,
+  // before this server has one, on a store opened for it; then wakes this
+  // server's standby runner, so that it takes the lease at once.
+  const giveBack = (token) => {
+    if (closing) return;
+    try {
+      if (lease) releaseMailroomProcess(lease.store, token);
+      else {
+        const store = openStore(path.join(dir, STORE_FILE), { create: false });
+        try {
+          releaseMailroomProcess(store, token);
+        } finally {
+          store.close();
+        }
+      }
+    } catch {
+      return; // the row then runs out after 45 s
+    }
+    gaveBack = true;
+    server?.mailroom?.kick?.();
+  };
   // Claims the row when no current one stands and starts the process with
-  // its token. A start that fails, and a child that ends while this server
-  // runs, give the row back at once, so that this server's runner does not
-  // wait for a process that is not there.
+  // its token. A start that fails, at once or later (a missing executable
+  // gives 'error' and 'close' with no 'exit'), and a child that ends while
+  // this server runs, give the row back at once, so that this server's
+  // runner does not wait for a process that is not there.
   const ensure = (store) => {
     if (closing || !startMailroomProcess) return;
     let token = null;
@@ -127,19 +152,17 @@ export async function startCodexToolServer({
       }
       return;
     }
-    child.once?.('exit', () => {
-      if (closing || !lease) return;
-      try {
-        releaseMailroomProcess(lease.store, token);
-      } catch {
-        // the row then runs out after 45 s
-      }
-    });
+    let gone = false;
+    const onGone = () => {
+      if (gone) return;
+      gone = true;
+      giveBack(token);
+    };
+    for (const event of ['error', 'exit', 'close']) child.once?.(event, onGone);
   };
   // At the start, before core's runner can take the lease.
   if (startMailroomProcess) {
     try {
-      const dir = heyfleetDir(HARNESS, { home });
       // Only a setup that core's tool server takes too: the topics are checked
       // before anything is opened (a pair that collides opens no store).
       const setup = readSetupConfig(dir);
@@ -166,7 +189,7 @@ export async function startCodexToolServer({
     return wakerStopping;
   };
 
-  const server = await startToolServer({
+  server = await startToolServer({
     harness: HARNESS,
     home,
     input,
@@ -198,6 +221,8 @@ export async function startCodexToolServer({
   // inside the write transaction and again right before queueing.
   // Not set up: no mailroom, no waker.
   lease = server.mailroom?.lease ?? null;
+  // A row given back while core's runner started: it may already wait.
+  if (gaveBack) server.mailroom?.kick?.();
   if (lease && !closing) {
     waker = startWaker({ store: lease.store, lease, queue, opener, everyMs: wakeEveryMs, holdMs, log, onError: server.onWakeError, fallback: () => fallbackOf(home) });
   }

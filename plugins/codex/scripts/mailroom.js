@@ -13,14 +13,21 @@
 // - One process per identity, asked for by a tool server: the tool server
 //   claims the state row PROCESS_KEY ({ token, at } and nothing else) in one
 //   transaction when it is missing or PROCESS_STALE_MS old, and hands the
-//   token over in the environment (TOKEN_ENV). Without that token in a current
-//   row, the process does nothing: run by hand it starts no mailroom.
-// - Before it opens anything of Heyfleet, it checks the gate (no Orca
-//   variable) and that <pid> is the app's own bundled `codex app-server`: the
-//   bundled codex (waker.js isBundledCodex), with the word app-server in its
-//   arguments, and a start time that ps can say. Not set up: it ends.
+//   token over on the Node IPC channel of the start, as its answer to the
+//   process's { ask: 'token' }, and then closes the channel (since
+//   2026-12-28; it was in the environment). With no such
+//   message, as when it is run by hand, the process reads and opens nothing;
+//   without that token in a current row, it starts no mailroom.
+// - Before it opens anything of Heyfleet, it checks that message, the gate (no
+//   Orca variable) and that <pid> is the app's own bundled `codex app-server`:
+//   the bundled codex (waker.js isBundledCodex), with the word app-server in
+//   its arguments, and a start time that ps can say. Not set up, or no store
+//   yet (a tool server's claim makes one): it ends.
 // - It renews the row every PROCESS_RENEW_MS while it still holds its token;
-//   one that finds another token stops.
+//   one that finds another token stops. At its start and at each renewal it
+//   also deletes the lines owed to the app's log that are 7 days old
+//   (untold.js expireUntold), and writes those that a busy store kept it from
+//   writing, with their own time.
 // - The mailroom and the waker are those of the tool server: core's
 //   startMailroom under the lease, and startWaker of waker.js with the app's
 //   own codex. The tool servers stay standbys under the same lease.
@@ -32,9 +39,11 @@
 //   mailroom, which releases the lease; then the row is deleted, if it is
 //   still its own, and the store is closed.
 // - The lines it owes the app's log for a wake or an opening that did not
-//   work wait in the store (untold.js) until a tool server writes them.
+//   work wait in the store (untold.js) until a tool server writes them, or
+//   until they are 7 days old.
 // It listens on no network port, and writes nothing to stdout.
 
+import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { spawn as spawnChild, spawnSync } from 'node:child_process';
@@ -52,13 +61,16 @@ import { openStore, inTransaction } from '../core/store.js';
 import { startMailroom } from '../core/mailroom.js';
 import { topicsReader } from '../core/pubsub.js';
 import { startProblem } from '../core/problems.js';
-import { recordUntold } from './untold.js';
+import { recordUntold, expireUntold, UNTOLD_MAX_AGE_MS } from './untold.js';
 
 const HARNESS = 'codex';
 export const PROCESS_KEY = 'codex-mailroom-process';
 export const PROCESS_RENEW_MS = 15_000;
 export const PROCESS_STALE_MS = 45_000;
-export const TOKEN_ENV = 'HEYFLEET_CODEX_MAILROOM_TOKEN';
+// Where 0.6.0 handed the token over; taken out of any environment, so that a
+// stale one reaches no process.
+const OLD_TOKEN_ENV = 'HEYFLEET_CODEX_MAILROOM_TOKEN';
+const HANDSHAKE_WAIT_MS = 10_000;
 const WATCH_EVERY_MS = 2000;
 const LOOKS_MISSED = 3; // looks in a row that ps cannot answer, before it ends
 const LOOK_CLOSER_MS = 30_000;
@@ -184,6 +196,8 @@ export async function startCodexMailroom({
   holdMs,
   log = (line) => process.stderr.write(`${line}\n`),
   mailroom: mailroomOptions = {},
+  // Runs fn every ms and gives a function that cancels it; a test seam.
+  every: schedule = repeat,
 } = {}) {
   const idle = (reason) => ({ on: reason !== 'off', running: false, reason, mailroom: null, ended: Promise.resolve(reason), stop: async () => {} });
   if (underOrca(env) || !isPid(appServerPid) || typeof token !== 'string' || token === '') return idle('off');
@@ -193,8 +207,12 @@ export async function startCodexMailroom({
   const dir = heyfleetDir(HARNESS, { home });
   const ready = readSetup(dir);
   if (!ready) return idle('not-set-up');
+  // The tool server's claim is in the store, so a missing store means no
+  // claim: none is made here.
+  const file = path.join(dir, STORE_FILE);
+  if (!fs.existsSync(file)) return idle('not-asked');
 
-  const store = openStore(path.join(dir, STORE_FILE));
+  const store = openStore(file, { create: false });
   const own = (row) => row?.token === token;
   const write = (at) => writeRow(store, token, at);
   let claimed;
@@ -217,6 +235,10 @@ export async function startCodexMailroom({
     store.close();
     return idle(claimed);
   }
+  // The lines owed to the app's log that no tool server wrote go after 7 days
+  // also while only this process runs: now, and at each renewal.
+  const expire = () => quietly(() => expireUntold(store, { now: clock() }));
+  expire();
 
   const { config, robot, inboxSubscription, directorySubscription } = ready;
   const usePubsub =
@@ -244,14 +266,27 @@ export async function startCodexMailroom({
   });
   // A line about a wake or an opening waits in the store until a tool server
   // writes it to the app's log (untold.js): this process's own output goes
-  // nowhere.
+  // nowhere. One that a busy store did not take waits here, with its own
+  // time, and is written at the next renewal or the next line, in order.
+  const owed = [];
+  const writeOwed = () => {
+    while (owed.length > 0) {
+      if (Math.abs(clock() - owed[0].now) >= UNTOLD_MAX_AGE_MS) {
+        owed.shift(); // as expireUntold would delete it
+        continue;
+      }
+      try {
+        recordUntold(store, owed[0]);
+      } catch {
+        return; // busy or closed: tried again later
+      }
+      owed.shift();
+    }
+  };
   const wakeLog = (line, detail) => {
     if (detail) {
-      try {
-        recordUntold(store, { ...detail, now: clock() });
-      } catch {
-        // busy or closed: the line is lost, as it was before
-      }
+      owed.push({ ...detail, now: clock() });
+      writeOwed();
     }
     log(line);
   };
@@ -289,16 +324,17 @@ export async function startCodexMailroom({
   const ended = new Promise((resolve) => {
     finished = resolve;
   });
-  const timers = [];
+  const cancels = [];
   const stop = (why = 'stopped') => {
     if (reason !== null) return ended.then(() => {});
     reason = why;
-    for (const timer of timers) clearInterval(timer);
+    for (const cancel of cancels) quietly(cancel);
     (async () => {
       await waker.stop().catch(() => {}); // its round writes under the lease
       // The lease is released at once; a pull still in flight at Google is
       // not waited for beyond a few seconds, as in the tool server.
       await Promise.race([mailroom.stop().catch(() => {}), delay(STOP_WAIT_MS, undefined, { ref: false })]);
+      writeOwed(); // a last try before the store closes
       if (why !== 'replaced') {
         quietly(() =>
           inTransaction(store, () => {
@@ -312,9 +348,7 @@ export async function startCodexMailroom({
     return ended.then(() => {});
   };
   const every = (ms, fn) => {
-    const timer = setInterval(fn, ms);
-    timer.unref?.();
-    timers.push(timer);
+    cancels.push(schedule(ms, fn));
   };
   every(watchEveryMs, () => {
     if (reason === null && !quietly(stillThere)) stop('app-server-gone');
@@ -331,28 +365,99 @@ export async function startCodexMailroom({
     } catch {
       return; // busy: try again at the next renewal
     }
-    if (!still) stop('replaced');
+    if (!still) {
+      stop('replaced');
+      return;
+    }
+    expire(); // also after a resume, when the clock jumped
+    writeOwed();
   });
 
   return { on: true, running: true, reason: undefined, mailroom, ended, stop: () => stop('stopped') };
 }
 
+function repeat(ms, fn) {
+  const timer = setInterval(fn, ms);
+  timer.unref?.();
+  return () => clearInterval(timer);
+}
+
 // Starts the background process for the app-server appServerPid and lets it go.
-// The token goes in the environment, which other users' ps does not show.
+// The token goes on the IPC channel of the start, as the answer to the
+// child's first message { ask: 'token' }, and the channel is then closed: no
+// other process sees it, and a process that was not started so gets none
+// (2026-12-28). It is sent only when asked, because a message that comes
+// while the child still loads, before it listens, is lost. A start that fails
+// later shows as the child's 'error' or 'close' (server.js gives the row back
+// then).
 export function spawnMailroomProcess({ appServerPid, token, env = process.env, execPath = process.execPath, spawn = spawnChild } = {}) {
   try {
+    const childEnv = { ...env };
+    delete childEnv[OLD_TOKEN_ENV];
     const child = spawn(execPath, [SCRIPT, '--app-server', String(appServerPid)], {
       detached: true,
-      stdio: 'ignore',
-      env: { ...env, [TOKEN_ENV]: token },
+      stdio: ['ignore', 'ignore', 'ignore', 'ipc'],
+      env: childEnv,
       cwd: PLUGIN_DIR,
     });
-    child?.on?.('error', () => {});
-    child?.unref?.();
-    return child ?? null;
+    if (!child) return null;
+    child.on?.('error', () => {});
+    const close = () => quietly(() => child.disconnect?.());
+    child.once?.('message', (message) => {
+      if (message?.ask !== 'token') {
+        close();
+        return;
+      }
+      try {
+        child.send({ token }, close);
+      } catch {
+        close();
+      }
+    });
+    // The channel keeps this tool server up no longer than its own input.
+    quietly(() => child.channel?.unref?.());
+    child.unref?.();
+    return child;
   } catch {
     return null;
   }
+}
+
+// The token of the start: asked for with { ask: 'token' } on the IPC channel
+// from the tool server that started this process, once this process listens;
+// the tool server's first answer, or null (no channel, as when run by hand;
+// the channel closed; another answer; none within HANDSHAKE_WAIT_MS). The
+// channel is closed after it in any case.
+export function receiveToken({ proc = process, waitMs = HANDSHAKE_WAIT_MS } = {}) {
+  if (!proc.channel || typeof proc.send !== 'function') return Promise.resolve(null);
+  return new Promise((resolve) => {
+    let timer = null;
+    let settled = false;
+    const done = (token) => {
+      if (settled) return;
+      settled = true;
+      clearTimeout(timer);
+      proc.off('message', onMessage);
+      proc.off('disconnect', onDisconnect);
+      quietly(() => proc.disconnect?.());
+      resolve(token);
+    };
+    const onMessage = (message) => {
+      const token = message?.token;
+      done(typeof token === 'string' && token !== '' ? token : null);
+    };
+    const onDisconnect = () => done(null);
+    proc.on('message', onMessage);
+    proc.on('disconnect', onDisconnect);
+    timer = setTimeout(() => done(null), waitMs);
+    try {
+      proc.send({ ask: 'token' }, (error) => {
+        if (error) done(null);
+      });
+    } catch {
+      done(null);
+    }
+  });
 }
 
 function argValue(argv, name) {
@@ -383,9 +488,12 @@ export async function main(argv = process.argv.slice(2), deps = {}) {
 
 async function run(argv, deps, started) {
   const env = deps.env ?? process.env;
-  // Taken out at once, so that no child (codex queue) gets it.
-  const token = env[TOKEN_ENV];
-  delete env[TOKEN_ENV];
+  // A token in the environment counts for nothing, and is taken out at once,
+  // so that no child (codex queue) gets it.
+  delete env[OLD_TOKEN_ENV];
+  // Nothing is read or opened before the tool server's message is here.
+  const token = await (deps.receiveToken ?? receiveToken)();
+  if (typeof token !== 'string' || token === '') return 'off';
   const raw = argValue(argv, '--app-server');
   const appServerPid = /^[1-9]\d*$/.test(raw ?? '') ? Number(raw) : null;
   const on = !underOrca(env) && typeof token === 'string' && token !== '' && isPid(appServerPid);
