@@ -1380,6 +1380,18 @@ test('display-only invariant: explicit Start, Do not, Always (on fresh friendshi
     const nextId = await receiveAndReadJob(who, claim, `always-next-${label}`);
     assert.equal(messageRow(ctx.store, nextId).start, 'at-once', `${label}: subsequent job starts at once`);
   }
+
+  // 5. Subsequent version changes on an already-authorized at-once friend (P_ABSENT: '' -> '0.5.0' -> malformed '')
+  //    never reset jobs from at-once back to ask.
+  const changedToReplaced = await receiveAndReadJob(P_ABSENT, '0.5.0', 'always-changed-replaced');
+  assert.deepEqual(friends.peerVersion(ctx.store, idText(P_ABSENT.id)), { state: 'known', version: '0.5.0' }, 'peer version updated to 0.5.0');
+  assert.equal(messageRow(ctx.store, changedToReplaced).start, 'at-once', 'replaced claim on authorized friend still starts at once');
+  assert.equal(friends.friendJobs(ctx.store, hex(P_ABSENT.id)).jobs, 'at-once', 'replaced claim keeps friend setting at-once');
+
+  const changedToMalformed = await receiveAndReadJob(P_ABSENT, 'not-a-version', 'always-changed-malformed');
+  assert.deepEqual(friends.peerVersion(ctx.store, idText(P_ABSENT.id)), { state: 'unknown', version: null }, 'peer version cleared to unknown by malformed claim');
+  assert.equal(messageRow(ctx.store, changedToMalformed).start, 'at-once', 'malformed claim on authorized friend still starts at once');
+  assert.equal(friends.friendJobs(ctx.store, hex(P_ABSENT.id)).jobs, 'at-once', 'malformed claim keeps friend setting at-once');
   } finally {
     await driver.flush();
   }
