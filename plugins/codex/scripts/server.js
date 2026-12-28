@@ -55,6 +55,7 @@ const REFUSED = {
   'lookup-failed': "the app's processes could not be looked up",
   launcher: "it was not started by this plugin's tool server",
   'app-server': "its app-server is not the app's own codex app-server",
+  'app-server-gone': 'its app-server ended before it started',
 };
 
 export async function startCodexToolServer({

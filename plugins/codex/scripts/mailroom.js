@@ -211,14 +211,22 @@ export async function startCodexMailroom({
   // Runs fn every ms and gives a function that cancels it; a test seam.
   every: schedule = repeat,
   // The look of the app-server that the launch checks made before the ask
-  // (main): then it is not looked up again here, where a failure would reach
-  // nobody, and it stays the identity that later looks must match.
+  // (main). It stays the identity that every later look must match.
   seen: given = null,
 } = {}) {
   const idle = (reason) => ({ on: reason !== 'off', running: false, reason, mailroom: null, ended: Promise.resolve(reason), stop: async () => {} });
   if (underOrca(env) || !isPid(appServerPid) || typeof token !== 'string' || token === '') return idle('off');
   const seen = given ?? quietly(() => lookUp(appServerPid)) ?? null;
   if (!isAppServer(seen)) return idle('off');
+  if (given) {
+    // The look before the ask can be as old as the wait for the token: the
+    // same app-server must still run right before anything of Heyfleet is
+    // read. main reports these two reasons to the tool server (2026-12-28).
+    if (quietly(() => alive(appServerPid)) !== true) return idle('app-server-gone');
+    const again = quietly(() => lookUp(appServerPid)) ?? null;
+    if (again === null) return idle('lookup-failed');
+    if (!sameProcess(seen, again)) return idle('app-server-gone');
+  }
   const parentExecutable = seen.executable;
   const dir = heyfleetDir(HARNESS, { home });
   const ready = readSetup(dir);
@@ -414,14 +422,16 @@ function cwdOf(pid) {
 // What the process looks at of its launcher pid: its parent pid, the real
 // path of its executable, and the real path of its script (its first argument
 // after the executable, against its working folder); null when one cannot be
-// read. /proc where there is one, else ps and lsof (macOS).
-export function launcherOf(pid) {
+// read. /proc where there is one, else ps and lsof (macOS). A test may give
+// `ps(pid, field)`, which answers as `ps -ww -o <field> -p <pid>` without the
+// last newline, and `cwdOf`; then the ps branch is used on every system.
+export function launcherOf(pid, { ps = null, cwdOf: cwdLook = cwdOf } = {}) {
   if (!isPid(pid)) return null;
   let parentPid = null;
   let executable = null;
   let script = null;
   let cwd = null;
-  if (quietly(() => fs.existsSync(`/proc/${pid}/stat`))) {
+  if (!ps && quietly(() => fs.existsSync(`/proc/${pid}/stat`))) {
     const stat = quietly(() => fs.readFileSync(`/proc/${pid}/stat`, 'utf8')) ?? '';
     const after = stat.slice(stat.lastIndexOf(')') + 2).split(' ');
     parentPid = /^\d+$/.test(after[1] ?? '') ? Number(after[1]) : null;
@@ -430,27 +440,42 @@ export function launcherOf(pid) {
     script = argv[1] || null;
     cwd = quietly(() => fs.readlinkSync(`/proc/${pid}/cwd`)) ?? null;
   } else {
-    parentPid = parentPidOf(pid);
-    executable = executableOf(pid);
-    const args = quietly(() => {
-      const result = spawnSync('/bin/ps', ['-ww', '-o', 'args=', '-p', String(pid)], { encoding: 'utf8', timeout: 5000 });
-      return result.status === 0 && !result.error ? result.stdout.replace(/\r?\n$/, '') : null;
-    }) ?? null;
+    const given = (field) => {
+      const text = quietly(() => ps(pid, field));
+      return typeof text === 'string' && text !== '' ? text : null;
+    };
+    if (ps) {
+      const text = given('ppid=')?.trim() ?? '';
+      parentPid = /^\d+$/.test(text) ? Number(text) : null;
+      executable = given('comm=');
+    } else {
+      parentPid = parentPidOf(pid);
+      executable = executableOf(pid);
+    }
+    const args = ps
+      ? given('args=')
+      : (quietly(() => {
+          const result = spawnSync('/bin/ps', ['-ww', '-o', 'args=', '-p', String(pid)], { encoding: 'utf8', timeout: 5000 });
+          return result.status === 0 && !result.error ? result.stdout.replace(/\r?\n$/, '') : null;
+        }) ?? null);
     // ps gives the arguments as one string, so no word boundary is assumed:
     // the string must start with exactly the exec path and one space, and the
     // whole rest, spaces included, is the script. Anything else (another
     // argv[0], no rest) gives no script (2026-12-28).
     const lead = executable ? `${executable} ` : null;
-    script = args && lead && args.startsWith(lead) && args.length > lead.length ? args.slice(lead.length) : null;
-    cwd = cwdOf(pid);
+    if (args === null) return null; // ps could not answer
+    script = lead && args.startsWith(lead) && args.length > lead.length ? args.slice(lead.length) : null;
+    cwd = quietly(() => cwdLook(pid)) ?? null;
   }
-  if (!isPid(parentPid) || !executable || !script || !cwd) return null;
+  // A launcher that was read but names no script (none, or one that is not
+  // exactly the rest) is not this plugin's: script null, refused as such.
+  if (!isPid(parentPid) || !executable || !cwd) return null;
   // An exec path that names no file (an argv[0] that is not a path) leaves the
   // launcher unread: null. A script that names no file (extra arguments, or no
   // script at all) is a launcher that is not this plugin's: script null.
   const realExecutable = realPath(executable);
   if (!realExecutable) return null;
-  return { parentPid, executable: realExecutable, script: realPath(path.resolve(cwd, script)) };
+  return { parentPid, executable: realExecutable, script: script ? realPath(path.resolve(cwd, script)) : null };
 }
 
 // The launcher is this plugin's own tool server under appServerPid: the same
@@ -475,10 +500,12 @@ function repeat(ms, fn) {
 
 // Starts the background process for the app-server appServerPid and lets it go.
 // The token goes on the IPC channel of the start, as the answer to the
-// child's first message { ask: 'token' }, and the channel is then closed: no
-// other process sees it, and a process that was not started so gets none
-// (2026-12-28). It is sent only when asked, because a message that comes
-// while the child still loads, before it listens, is lost. A start that fails
+// child's first message { ask: 'token' }: no other process sees it, and a
+// process that was not started so gets none (2026-12-28). It is sent only when
+// asked, because a message that comes while the child still loads, before it
+// listens, is lost. The channel stays open after it, so that the child can
+// still say { refused } when its check right before setup fails; the child
+// closes it then, or once it runs. Only one token is sent. A start that fails
 // later shows as the child's 'error' or 'close' (server.js gives the row back
 // then).
 export function spawnMailroomProcess({
@@ -505,18 +532,25 @@ export function spawnMailroomProcess({
     if (!child) return null;
     child.on?.('error', () => {});
     const close = () => quietly(() => child.disconnect?.());
-    child.once?.('message', (message) => {
+    // Only the child's first message may be the ask; anything else after it,
+    // but a refusal, closes the channel and gets nothing.
+    let first = true;
+    child.on?.('message', (message) => {
       if (typeof message?.refused === 'string') {
         quietly(() => onRefused?.(message.refused));
         close();
         return;
       }
-      if (message?.ask !== 'token' || quietly(confirm) !== true) {
+      const wasFirst = first;
+      first = false;
+      if (!wasFirst || message?.ask !== 'token' || quietly(confirm) !== true) {
         close();
         return;
       }
       try {
-        child.send({ token }, close);
+        child.send({ token }, (error) => {
+          if (error) close();
+        });
       } catch {
         close();
       }
@@ -534,8 +568,9 @@ export function spawnMailroomProcess({
 // from the tool server that started this process, once this process listens;
 // the tool server's first answer, or null (no channel, as when run by hand;
 // the channel closed; another answer; none within HANDSHAKE_WAIT_MS). The
-// channel is closed after it in any case.
-export function receiveToken({ proc = process, waitMs = HANDSHAKE_WAIT_MS } = {}) {
+// channel is closed after it, except after a token with keepOpen, when the
+// caller closes it once it has nothing more to say.
+export function receiveToken({ proc = process, waitMs = HANDSHAKE_WAIT_MS, keepOpen = false } = {}) {
   if (!proc.channel || typeof proc.send !== 'function') return Promise.resolve(null);
   return new Promise((resolve) => {
     let timer = null;
@@ -546,7 +581,7 @@ export function receiveToken({ proc = process, waitMs = HANDSHAKE_WAIT_MS } = {}
       clearTimeout(timer);
       proc.off('message', onMessage);
       proc.off('disconnect', onDisconnect);
-      quietly(() => proc.disconnect?.());
+      if (token === null || !keepOpen) quietly(() => proc.disconnect?.());
       resolve(token);
     };
     const onMessage = (message) => {
@@ -637,9 +672,13 @@ async function run(argv, deps, started) {
   const look = quietly(() => (deps.lookUp ?? lookUpProcess)(appServerPid)) ?? null;
   if (look === null) return refuse('lookup-failed');
   if (!isAppServer(look)) return refuse('app-server');
-  // Nothing is read or opened before the tool server's answer is here.
-  const token = await (deps.receiveToken ?? receiveToken)();
-  if (typeof token !== 'string' || token === '') return 'off';
+  // Nothing is read or opened before the tool server's answer is here. The
+  // channel stays open until the check right before setup is done.
+  const token = await (deps.receiveToken ?? receiveToken)({ keepOpen: true });
+  if (typeof token !== 'string' || token === '') {
+    closeChannel();
+    return 'off';
+  }
   const on = true;
   let makePubSub = null;
   let tokens = null;
@@ -668,7 +707,12 @@ async function run(argv, deps, started) {
     certs,
     ...passed,
   });
-  if (!handle.running) return handle.reason;
+  if (!handle.running) {
+    if (handle.reason === 'app-server-gone' || handle.reason === 'lookup-failed') return refuse(handle.reason);
+    closeChannel();
+    return handle.reason;
+  }
+  closeChannel();
   started(handle);
   // Keeps the process up: the mailroom's own timers do not.
   const keepAlive = setInterval(() => {}, 60 * 60 * 1000);

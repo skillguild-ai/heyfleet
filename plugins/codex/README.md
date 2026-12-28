@@ -100,14 +100,19 @@ Layout as the Codex app accepts it:
   plugin's tool server (the same Node, running this folder's `scripts/server.js`, as `ps` and `lsof` show it) and a
   child of `<pid>`, and that `<pid>` is the app's bundled `codex app-server` (its executable, the word `app-server` in
   its arguments, its start time). It opens the store only after that tool server, which opened it first and so
-  brought it up to date, has answered, so the process changes no store's layout. Run by hand, or started by
-  anything else, it reads and opens nothing; when one of these checks fails before the ask, it says why on its
-  channel, and the tool server writes one line about it to the app's log. A look at the app-server that fails
-  later, while the process runs, is not reported: the process ends, and a tool server takes over. It renews the row every 15 s and deletes it when it ends; after a
+  brought it up to date, has answered, so the process changes no store's layout. Right before it reads setup it
+  checks again that the same `codex app-server` still runs. Run by hand, or started by anything else, it reads and
+  opens nothing; when one of these checks fails, it says why on its channel, and the tool server writes one line
+  about it to the app's log. A look at the app-server that fails later, while the process runs, is not reported:
+  the process ends. It renews the row every 15 s and deletes it when it ends; after a
   crash the token and the time stay until the next claim. It ends when that `codex app-server` is gone (a look every
   2 s, and every 30 s its executable, arguments and start time), or on `SIGTERM`, `SIGINT` or `SIGHUP`, and releases
-  the lease. When it stops by itself, a tool server that still runs takes the mailroom over within a minute, starts a
-  new process within two minutes, and gives it the lease. It listens on no network port, and its own output goes nowhere:
+  the lease. When it stops by itself, only a tool server that still runs takes over: within a minute it takes the
+  mailroom, within two minutes it starts a new process and gives it the lease. When no tool server runs any more,
+  because every chat with the plugin has unloaded, nothing tries again until one loads; notices wait in Google, up
+  to 7 days, and nothing later shows that there was a gap. When the app does not let the tool server list processes,
+  the plugin lists no tools, starts no process and says nothing about it. Delivery comes back once a chat with the
+  plugin loads a tool server that can list processes. It listens on no network port, and its own output goes nowhere:
   the lines it owes the app's log for a wake that failed or may have failed, or a chat it could not open, wait in the
   store as `codex-untold:` rows (kind and time only), and the next tool server that runs writes them to its standard
   error, once, and deletes them; a row that no tool server wrote is deleted by a later run of the plugin once it is
