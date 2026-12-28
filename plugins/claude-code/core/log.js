@@ -14,8 +14,9 @@
 import { getCard, takesJobs } from './directory.js';
 import { idText } from './friends.js';
 import { mayBeOut } from './publisher.js';
-import { localTime, neverAgain } from './sent.js';
+import { localTime, neverAgain, sentVersion } from './sent.js';
 import { countsAsJob } from './notices.js';
+import { formatLogSenderVersion, formatLogReceiverVersion } from './version.js';
 
 export const DEFAULT_LIMIT = 50;
 
@@ -97,10 +98,12 @@ function received(store, row, { friend, cardAddress, ownAddress }) {
     result: ended != null ? row.result ?? '' : null,
     removed: neverRead || unknown,
     peerTakesJobs: null,
+    senderVersion: row.sender_version ?? null,
+    receiverVersion: null,
   };
 }
 
-function sent(store, { messageId, row, payload, anyPublished, anyUnknown, receiverRemoved }, ctx) {
+function sent(store, { messageId, row, payload, firstPayload, anyPublished, anyUnknown, receiverRemoved }, ctx) {
   const { sentById, friendsById, cardAddress, peerTakesJobs, ownAddress, now } = ctx;
   const sentRow = sentById.get(messageId) ?? null;
   const toId = idFromHex(payload.to) ?? sentRow?.to_id ?? null;
@@ -149,6 +152,8 @@ function sent(store, { messageId, row, payload, anyPublished, anyUnknown, receiv
     result: ended != null ? sentRow.result ?? '' : null,
     removed: Boolean(sentRow?.removed != null || receiverRemoved || (friend?.removed_at != null && created <= friend.removed_at)),
     peerTakesJobs: kind === 'job' ? peerTakesJobs(toId) : null,
+    senderVersion: null,
+    receiverVersion: sentVersion(store, { messageId, payload: firstPayload ?? payload }),
   };
 }
 
@@ -175,6 +180,7 @@ function allEntries(store, ownAddress, now) {
       messageId: payload.messageId,
       row,
       payload,
+      firstPayload: prev?.firstPayload ?? payload,
       anyPublished: Boolean(prev?.anyPublished || status === 'published'),
       // A notice that a job waits, dropped before it went out, was not sent (2026-12-25).
       anyUnknown: Boolean(prev?.anyUnknown || (row.status === 'done' && status !== 'published' && status !== 'not-sent' && status !== 'cancelled')),
@@ -268,8 +274,20 @@ function endText(entry) {
   return 'no end reported';
 }
 
+function versionSummary(entry) {
+  return entry.direction === 'received'
+    ? formatLogSenderVersion(entry.senderVersion).summary
+    : formatLogReceiverVersion(entry.receiverVersion).summary;
+}
+
+function versionDetail(entry) {
+  return entry.direction === 'received'
+    ? formatLogSenderVersion(entry.senderVersion).detail
+    : formatLogReceiverVersion(entry.receiverVersion).detail;
+}
+
 export function formatEntryLine(entry) {
-  const status = [KIND_TEXT[entry.kind], readText(entry), startText(entry), endText(entry)].filter(Boolean);
+  const status = [KIND_TEXT[entry.kind], readText(entry), startText(entry), endText(entry), versionSummary(entry)].filter(Boolean);
   return [
     localTime(entry.time),
     entry.direction,
@@ -292,6 +310,7 @@ export function formatEntryDetail(entry) {
   ];
   if (entry.replyTo) lines.push(`reply-to: ${entry.replyTo}`);
   if (entry.account) lines.push(`account: ${entry.account}${entry.accountOutcome ? ` (${entry.accountOutcome})` : ''}`);
+  lines.push(versionDetail(entry));
   lines.push(`kind: ${KIND_TEXT[entry.kind]}`, `read: ${readText(entry)}`);
   if (entry.kind === 'job') {
     const start = startText(entry);

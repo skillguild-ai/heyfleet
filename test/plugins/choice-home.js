@@ -105,7 +105,7 @@ export async function waitingJobs(h, harness, other, bodies) {
     const out = await reader.inbox({ id }, { chat });
     assert.equal(out.status, 'ok', `set-up: ${out.text}`);
     assert.ok(out.text.startsWith(`[heyfleet notice — job ${id}, `), `set-up: a job: ${out.text.split('\n')[0]}`);
-    assert.ok(out.text.split('\n')[1].startsWith('This job waits for your user: do not start it.'), `set-up: it waits: ${out.text}`);
+    assert.ok(out.text.split('\n')[1].startsWith('Job waits for your user; do not start it.'), `set-up: it waits: ${out.text}`);
   }
   return { ids, here, there, chat };
 }

@@ -22,6 +22,7 @@ import { Lease } from '../../core/lease.js';
 import { createTools } from '../../core/tools.js';
 import { createPubSub } from '../../core/pubsub.js';
 import { createTokenHelper } from '../../core/gcloud-tokens.js';
+import { captureProcessVersion } from '../../core/version.js';
 import { scratch, sleep, waitFor } from './helpers/procs.js';
 import { A, B, NOW, ACCOUNT_A, certs } from './helpers/messages.js';
 import { idText, befriendOn } from './helpers/peers.js';
@@ -218,7 +219,10 @@ describe('a Google login that ran out: the mailroom', { concurrency: 6 }, () => 
     for (let n = 0; n < 3; n += 1) {
       const out = await send(`n ${n}`);
       assert.equal(out.reason, 'could not get a Google token');
-      assert.equal(out.text, `not sent: could not get a Google token\nid: ${out.messageId}`);
+      assert.equal(
+        out.text,
+        `not sent: could not get a Google token\nreceiver version: Heyfleet ${captureProcessVersion()} (unverified, as far as Heyfleet knows)\nid: ${out.messageId}`,
+      );
     }
     await waitFor(() => room.pubsub.count('pull', DIR) >= 3, { timeoutMs: LONG, what: 'three directory pulls' });
     await sleep(200);

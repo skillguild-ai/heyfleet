@@ -689,6 +689,14 @@ async function pressChoice($, job, pressed) {
   redraw($);
 }
 
+function senderVersionSuffix(s) {
+  if (s.senderVersionState === 'known' && typeof s.senderVersion === 'string' && s.senderVersion !== '') {
+    return ` · Heyfleet ${s.senderVersion} (unverified)`;
+  }
+  if (s.senderVersionState === 'none') return ' · Heyfleet: no valid version received';
+  return ' · Heyfleet version not recorded';
+}
+
 function choiceRows($, e, job) {
   const { Box, Text, Button } = $.ui.resolve(e);
   const text = (value, extra = {}) => Text({ ...extra, children: [String(value)] });
@@ -696,7 +704,11 @@ function choiceRows($, e, job) {
   const s = job.state;
   const children = [text(`Heyfleet: the choice of job ${job.id}`, { bold: true })];
   if (s) {
-    if (s.app) children.push(text(`From ${s.app}${s.machine ? ` on ${s.machine}` : ''}${s.from ? ` (${s.from})` : ''}`));
+    if (s.app) {
+      children.push(
+        text(`From ${s.app}${s.machine ? ` on ${s.machine}` : ''}${s.from ? ` (${s.from})` : ''}${senderVersionSuffix(s)}`),
+      );
+    }
     if (typeof s.text === 'string' && s.text !== '') children.push(text(s.text));
     if (s.state === 'waits') {
       children.push(

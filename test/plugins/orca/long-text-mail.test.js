@@ -25,7 +25,7 @@ const view = (over = {}) => ({
   messageId: ID, from: 'x', fromBot: 'kq-b', fromAddress: `${from}/kq-b`, toBot: 'kq', toChat: '', replyTo: `${from}/kq-b/home`,
   fyi: false, body: 'tests pass', created: NOW, expires: NOW + HOUR, account: ACCOUNT_B, accountOutcome: 'label only', ...over,
 });
-const REST = `${ID}, from ${from}/kq-b, reply to ${from}/kq-b/home, account ${ACCOUNT_B} (label only), sent 2027-01-15 08:01]`;
+const REST = `${ID}, from ${from}/kq-b, Heyfleet version not recorded, reply to ${from}/kq-b/home, account ${ACCOUNT_B} (label only), sent 2027-01-15 08:01]`;
 
 test('the mail for a notice and for one for information, whole', () => {
   assert.equal(asAsk(wrapNotice(view(), 'kq')), [`[heyfleet notice — message ${REST}`, WRAP, LAST_MAIL, 'tests pass', CLOSE].join('\n'));

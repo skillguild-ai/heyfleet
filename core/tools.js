@@ -36,7 +36,8 @@ import {
 import { connect, connectReport } from './connect.js';
 import { enqueue, waitForResult } from './outbox.js';
 import { countsAsJob, jobRow, listOpenJobs, markRead, readInbox } from './notices.js';
-import { listSent, localTime, neverAgain, toldWhenUnread, wasRead } from './sent.js';
+import { listSent, localTime, neverAgain, toldWhenUnread, wasRead, effectiveSentReceiverVersion } from './sent.js';
+import { classifySenderVersion, formatSenderVersionLabel, formatReceiverVersion } from './version.js';
 import { formatEntryDetail, formatRecord, parseDate, readRecord } from './log.js';
 import { inTransaction } from './store.js';
 import { loginProblem } from './login.js';
@@ -150,17 +151,17 @@ const openLine = (n) => `${n} other open ${n === 1 ? 'job; inbox lists it' : 'jo
 // that waits says to ask in words in every app until a later step draws the
 // choice; a job that ended never says to start or to go on.
 const JOB_END = 'When it is over, call send with ends set to this id, outcome done, refused or failed, and a short result as body.';
-const TELLS_SENDER = 'Heyfleet tells the sender that it waits. ';
+const TELLS_SENDER = 'Heyfleet tells the sender it waits. ';
 // Where the app draws the choice (core/views.js, its switch), the line names
 // show_choice instead of asking in words (2026-12-25); the words stay the way
-// out in both.
+// out in both. Shortened on 2026-12-28 so worst-case inbox answers with a full
+// 24-character sender version and 4-digit counts stay under 10,240 UTF-8 bytes.
 const ASK_IN_WORDS =
-  'Ask your user in words whether to start it; ' +
-  'you may add one line that jobs from this friend can be set to start at once, in the panel or by telling you. ';
-const SHOW_CHOICE = 'Call show_choice with this id to show your user the choice, then wait; your user may also answer in words. ';
+  'Ask your user whether to start (you may add that jobs from this friend can start at once in the panel or here). ';
+const SHOW_CHOICE = 'Call show_choice with this id, then wait; your user may also answer in words. ';
 const waitsLine = (told, choice = false) =>
-  `This job waits for your user: do not start it. ${told ? TELLS_SENDER : ''}${choice ? SHOW_CHOICE : ASK_IN_WORDS}` +
-  'If your user says to start, call inbox with start set to this id, then do the job; if no, end it as refused.';
+  `Job waits for your user; do not start it. ${told ? TELLS_SENDER : ''}${choice ? SHOW_CHOICE : ASK_IN_WORDS}` +
+  'On a yes in words, call inbox with start set to this id, then do it; on no, end it as refused.';
 const jobWaits = (job) => job.ended === null && job.start === null;
 
 function jobLines(job) {
@@ -245,7 +246,7 @@ export function wrapNotice(notice, ownBot, answer = null) {
         ? ['for information', `id ${notice.messageId}`]
         : [`message ${notice.messageId}`];
   const from = notice.fromAddress ?? `${notice.from}/${notice.fromBot}`;
-  const parts = [...what, `from ${from}`, ...forOther];
+  const parts = [...what, `from ${from}`, formatSenderVersionLabel(notice.senderVersion), ...forOther];
   if (notice.replyTo) parts.push(`reply to ${notice.replyTo}`);
   parts.push(`account ${notice.account} (${notice.accountOutcome})`, `sent ${localTime(notice.created)}`);
   return [
@@ -265,11 +266,11 @@ export function withSenderJobs(store, notice) {
   return { ...notice, senderJobs: friendJobs(store, idFromText(notice.from).toString('hex')).jobs };
 }
 
-const notSent = (reason, messageId = null) => ({
+const notSent = (reason, messageId = null, versionLine = null) => ({
   status: 'not-sent',
   messageId,
   reason,
-  text: messageId ? `not sent: ${reason}\nid: ${messageId}` : `not sent: ${reason}`,
+  text: [`not sent: ${reason}`, versionLine, messageId ? `id: ${messageId}` : null].filter(Boolean).join('\n'),
 });
 
 // All confirmed friends at an address prefix (by pinned address, falling
@@ -323,10 +324,13 @@ function receiverAtIn(store, target, now) {
 function writeNoticeIn(store, address, { friend, target, fromBot, replyTo, fyi, job = false, plainJob = false, body, created, lifetime = MAX_LIFETIME_S, waitsFor = null, untilExpires = false }) {
   // A version from before 2026-12-25 refuses a longer text without a word.
   if ([...body].length > OLD_MAX_CODE_POINTS && !takesLong(store, friend.id)) {
+    const versionLine = formatReceiverVersion({ live: true, ...peerVersion(store, friend.id) });
     return {
       refused: notSent(
         `too long for ${target.prefix}: as far as Heyfleet knows, its version takes ${OLD_MAX_CODE_POINTS} characters. ` +
           'Update Heyfleet there and open the app, or put the text where both sides can open it and send the link.',
+        null,
+        versionLine,
       ),
     };
   }
@@ -557,20 +561,29 @@ export function createTools({
     const addr = pinnedAddress(store, toId, { now }) ?? getCard(store, { id: toId }, { now })?.address;
     const harness = addr?.split('/')[2];
     const messageId = payload.messageId;
+    const versionLine = formatReceiverVersion(effectiveSentReceiverVersion(store, { messageId, payload }));
     let result = outcome.status === 'timeout' ? { reason: 'still waiting for the mailroom' } : outcome.result ?? {};
     // The receiver's `read` proves that Google had it, whatever an attempt said.
     if (wasRead(store, payload)) result = { status: 'published' };
     if (result.status === 'published') {
       const what = now >= payload.expires ? 'it has expired since then and is no longer delivered' : TOLD[harness] ?? TOLD_OTHER;
-      const lines = [`published; ${what}`, toldWhenUnread(store, payload, { fallback, now }), payload.plainJob === true ? NO_JOBS : null, `id: ${messageId}`];
+      const lines = [
+        `published; ${what}`,
+        toldWhenUnread(store, payload, { fallback, now }),
+        payload.plainJob === true ? NO_JOBS : null,
+        versionLine,
+        `id: ${messageId}`,
+      ];
       return { status: 'published', messageId, text: lines.filter(Boolean).join('\n') };
     }
-    if (result.status === 'not-sent') return notSent(result.reason, messageId);
+    if (result.status === 'not-sent') return notSent(result.reason, messageId, versionLine);
     // No retry is advised for a notice that can never go out again.
     const reason = result.reason ?? 'the mailroom gave no result';
     const never = neverAgain(store, payload, now);
-    const next = never ? `${never}\nid: ${messageId}` : `send again with retry "${messageId}" to resend it with the same id`;
-    return { status: 'unknown', messageId, reason, text: `outcome unknown: ${reason}; ${next}` };
+    const text = never
+      ? [`outcome unknown: ${reason}; ${never}`, versionLine, `id: ${messageId}`].join('\n')
+      : [`outcome unknown: ${reason}; send again with retry "${messageId}" to resend it with the same id`, versionLine].join('\n');
+    return { status: 'unknown', messageId, reason, text };
   }
 
   async function queueNotice(payload) {
@@ -601,7 +614,13 @@ export function createTools({
     if (earlier.result?.status === 'published') return sendResult(payload, earlier);
     // Nothing is queued for a notice that can never go out.
     const never = neverAgain(store, payload, clock());
-    if (never) return earlier.result?.status === 'not-sent' ? notSent(never, id) : sendResult(payload, earlier);
+    if (never) {
+      if (earlier.result?.status === 'not-sent') {
+        const versionLine = formatReceiverVersion(effectiveSentReceiverVersion(store, { messageId: id, payload }));
+        return notSent(never, id, versionLine);
+      }
+      return sendResult(payload, earlier);
+    }
     return queueNotice(payload);
   }
 
@@ -693,6 +712,7 @@ export function createTools({
       if (replyApp && replyApp !== parseAddress(job.from_address)?.prefix) {
         answer += ` Answers to this job go to ${job.reply_to}, which is another app: send the result there too, for information (fyi true).`;
       }
+      answer += `\n${formatReceiverVersion({ live: true, ...peerVersion(store, friend.id) })}`;
     } else {
       // An older version there refuses the kind `end` (2026-12-25).
       const target = parseAddress(job.reply_to);
@@ -870,7 +890,22 @@ export function createTools({
   function choiceOf(id) {
     const row = jobById(id);
     const none = (said, reason) => ({
-      choice: { id: typeof id === 'string' ? id : '', state: 'none', from: null, app: null, machine: null, text: null, start: null, startAt: null, ended: null, endedAt: null, said, line: AT_ONCE_LINE },
+      choice: {
+        id: typeof id === 'string' ? id : '',
+        state: 'none',
+        from: null,
+        app: null,
+        machine: null,
+        senderVersion: null,
+        senderVersionState: null,
+        text: null,
+        start: null,
+        startAt: null,
+        ended: null,
+        endedAt: null,
+        said,
+        line: AT_ONCE_LINE,
+      },
       reason,
       row: null,
     });
@@ -883,6 +918,7 @@ export function createTools({
       from: row.from_address ?? null,
       app: APP_LABELS[parts[2]] ?? parts[2] ?? null,
       machine: parts[1] ?? null,
+      ...classifySenderVersion(row.sender_version),
       text: row.body,
       start: row.start ?? null,
       startAt: row.start_at ?? null,

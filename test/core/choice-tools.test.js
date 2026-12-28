@@ -41,10 +41,10 @@ const BODY = 'run the tests and send me the result';
 const SAID_NO = 'The user said no.';
 const END_KEYS = ['to', 'notice', 'outcome', 'start', 'startAt', 'result'];
 const pick = (o, keys) => Object.fromEntries(keys.map((k) => [k, o[k]]));
-const STATE_KEYS = ['id', 'state', 'from', 'app', 'machine', 'text', 'start', 'startAt', 'ended', 'endedAt', 'said', 'line'];
+const STATE_KEYS = ['id', 'state', 'from', 'app', 'machine', 'senderVersion', 'senderVersionState', 'text', 'start', 'startAt', 'ended', 'endedAt', 'said', 'line'];
 
 const jobFirst = (id, created = NOW - SECOND) =>
-  `[heyfleet notice — job ${id}, from ${FROM_B}, reply to ${REPLY_TO}, account ${ACCOUNT_B} (label only), sent ${localTime(created)}]`;
+  `[heyfleet notice — job ${id}, from ${FROM_B}, Heyfleet: no valid version received, reply to ${REPLY_TO}, account ${ACCOUNT_B} (label only), sent ${localTime(created)}]`;
 
 // A's world. `choice`: whether these tools offer show_choice (true unless
 // given; given as undefined or false, the default of createTools). `kicked` holds
@@ -144,7 +144,7 @@ test('A job from a friend that is not trusted yet: choice_state says it waits, w
   const before = w.tables();
   const choice = await w.state(id);
   assert.deepEqual(withoutSaid(choice), {
-    id, state: 'waits', from: FROM_B, app: 'Codex', machine: 'mac-b', text: BODY,
+    id, state: 'waits', from: FROM_B, app: 'Codex', machine: 'mac-b', senderVersion: null, senderVersionState: 'none', text: BODY,
     start: null, startAt: null, ended: null, endedAt: null, line: AT_ONCE_LINE,
   });
   assert.deepEqual(w.tables(), before, 'choice_state changes nothing in the store');

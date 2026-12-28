@@ -89,7 +89,7 @@ test('log: a notice that a job waits, dropped because the user started the job b
   assert.deepEqual([w.waits(id)[0].status, w.waits(id)[0].result], ['done', { status: 'cancelled' }], 'set-up: dropped');
   assert.deepEqual(w.google.messages.filter((m) => m.attributes.k === 'notice'), [], 'set-up: no notice went to Google');
 
-  assert.equal(statusOf(await okLog(w.tools), waitsId), 'for information; not sent');
+  assert.equal(statusOf(await okLog(w.tools), waitsId), 'for information; not sent; receiver: no valid version received (at send)');
   const detail = await okLog(w.tools, { id: waitsId });
   assert.equal(field(detail, 'kind'), 'for information');
   assert.equal(field(detail, 'read'), 'not sent');
@@ -103,7 +103,7 @@ test('log: a notice that a job waits, dropped because the job ended before it we
   assert.equal((await w.tools.send({ ends: id, outcome: 'refused' }, { chat: KQ_HOME })).status, 'ended', 'set-up: ended');
   await w.drain();
   assert.deepEqual(w.waits(id)[0].result, { status: 'cancelled' }, 'set-up: dropped');
-  assert.equal(statusOf(await okLog(w.tools), waitsId), 'for information; not sent');
+  assert.equal(statusOf(await okLog(w.tools), waitsId), 'for information; not sent; receiver: no valid version received (at send)');
 });
 
 test('log: a notice that a job waits, refused by Google at its first try and dropped before the next, shows as not sent', T, async (t) => {
@@ -118,7 +118,7 @@ test('log: a notice that a job waits, refused by Google at its first try and dro
   w.time.now = NOW + 10 * MINUTE;
   await w.drain();
   assert.deepEqual(w.waits(id)[0].result, { status: 'cancelled' }, 'set-up: dropped');
-  assert.equal(statusOf(await okLog(w.tools), waitsId), 'for information; not sent');
+  assert.equal(statusOf(await okLog(w.tools), waitsId), 'for information; not sent; receiver: no valid version received (at send)');
 });
 
 test('log: a notice that a job waits whose first try may have reached Google, dropped before the next, still shows outcome unknown', T, async (t) => {
@@ -133,7 +133,7 @@ test('log: a notice that a job waits whose first try may have reached Google, dr
   w.time.now = NOW + 10 * MINUTE;
   await w.drain();
   assert.deepEqual(w.waits(id)[0].result, { status: 'cancelled' }, 'set-up: dropped');
-  assert.equal(statusOf(await okLog(w.tools), waitsId), 'for information; outcome unknown');
+  assert.equal(statusOf(await okLog(w.tools), waitsId), 'for information; outcome unknown; receiver: no valid version received (at send)');
   assert.equal(field(await okLog(w.tools, { id: waitsId }), 'read'), 'outcome unknown');
 });
 
@@ -146,7 +146,7 @@ test('log: a job that an older version marked read with no record counts as no j
   w.store.db.prepare(`UPDATE messages SET state = 'read', read_at = NULL, start = NULL, start_at = NULL, ended = NULL WHERE message_id = ?`).run(id);
 
   const out = await okLog(w.tools);
-  assert.equal(statusOf(out, id), 'message; read, time not kept');
+  assert.equal(statusOf(await okLog(w.tools), id), 'message; read, time not kept; sender: no valid version received');
   assert.equal(out.entries.find((e) => e.id === id)?.kind, 'message');
   const detail = await okLog(w.tools, { id });
   assert.equal(field(detail, 'kind'), 'message');
@@ -160,7 +160,7 @@ test('log: a job that an older version marked read with no record counts as no j
 test('log: a job of this version that was read keeps showing as a job that waits (the guard of the case above)', T, async (t) => {
   const w = await receiver(t);
   const { id } = await waitingJob(w);
-  assert.equal(statusOf(await okLog(w.tools), id), `job; read ${localTime(NOW + MINUTE)}, waits for the user; no end reported`);
+  assert.equal(statusOf(await okLog(w.tools), id), `job; read ${localTime(NOW + MINUTE)}, waits for the user; no end reported; sender: no valid version received`);
 });
 
 // ------------------------------------------------------------ 3. a retry of a job that went as a plain message
@@ -174,7 +174,8 @@ async function sender(t) {
 const endsWithLine = (out) => {
   const all = out.text.split('\n');
   assert.equal(all.at(-1), `id: ${out.messageId}`, out.text);
-  assert.equal(all.at(-2), NO_LONGER_JOBS, out.text);
+  assert.equal(all.at(-2), 'receiver version: no valid version received', out.text);
+  assert.equal(all.at(-3), NO_LONGER_JOBS, out.text);
 };
 
 test('send: a job to a friend whose card does not say jobs, first "outcome unknown", then a retry that publishes: the retry says the line right before the id', T, async (t) => {

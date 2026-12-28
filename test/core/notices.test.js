@@ -87,6 +87,7 @@ function noticeOf({
       expires,
       account,
       accountOutcome,
+      senderVersion: '',
     },
   };
 }

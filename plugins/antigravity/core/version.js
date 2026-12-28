@@ -62,3 +62,96 @@ export function resolveOwnVersion({ version, versionBaseUrl } = {}) {
   if (versionBaseUrl !== undefined) return readPackageVersion(versionBaseUrl);
   return captureProcessVersion();
 }
+
+// Classifies a stored sender_version column value (string | '' | null | undefined)
+// into the three display states. Any malformed non-empty string is treated as
+// 'none' so rejected attributes never leak into UI or logs.
+export function classifySenderVersion(raw) {
+  if (raw === null || raw === undefined) {
+    return { senderVersion: null, senderVersionState: 'unrecorded' };
+  }
+  const parsed = parseVersion(raw);
+  if (parsed !== null) {
+    return { senderVersion: parsed, senderVersionState: 'known' };
+  }
+  return { senderVersion: null, senderVersionState: 'none' };
+}
+
+// Sender version label for inbox, Orca mail and job choice surfaces.
+export function formatSenderVersionLabel(raw) {
+  const { senderVersion, senderVersionState } = classifySenderVersion(raw);
+  if (senderVersionState === 'known') return `Heyfleet ${senderVersion} (unverified)`;
+  if (senderVersionState === 'none') return 'Heyfleet: no valid version received';
+  return 'Heyfleet version not recorded';
+}
+
+// Received-entry version strings for log summary and detail views.
+export function formatLogSenderVersion(raw) {
+  const { senderVersion, senderVersionState } = classifySenderVersion(raw);
+  if (senderVersionState === 'known') {
+    return {
+      summary: `sender Heyfleet ${senderVersion} (unverified)`,
+      detail: `sender version: Heyfleet ${senderVersion} (unverified)`,
+    };
+  }
+  if (senderVersionState === 'none') {
+    return {
+      summary: 'sender: no valid version received',
+      detail: 'sender version: no valid version received',
+    };
+  }
+  return {
+    summary: 'sender version not recorded',
+    detail: 'sender version: not recorded',
+  };
+}
+
+const SOURCE_LABELS = Object.freeze({
+  end: 'from job end',
+  read: 'from read report',
+  send: 'at send',
+});
+
+// Receiver version line for send answers (live observation or historical fallback).
+export function formatReceiverVersion(info) {
+  if (!info || typeof info !== 'object') return 'receiver version: not recorded';
+  const parsed = info.state === 'known' ? parseVersion(info.version) : null;
+  if (info.live) {
+    if (parsed !== null) return `receiver version: Heyfleet ${parsed} (unverified, as far as Heyfleet knows)`;
+    if (info.state === 'unknown' || info.state === 'known') return 'receiver version: no valid version received';
+    return 'receiver version: no observation recorded';
+  }
+  const label = SOURCE_LABELS[info.source];
+  if (!label) return 'receiver version: not recorded';
+  if (parsed !== null) return `receiver version: Heyfleet ${parsed} (unverified, ${label})`;
+  if (info.state === 'unseen') return `receiver version: no observation recorded (${label})`;
+  return `receiver version: no valid version received (${label})`;
+}
+
+// Sent-entry version strings for log summary and detail views.
+export function formatLogReceiverVersion(info) {
+  const label = info && typeof info === 'object' ? SOURCE_LABELS[info.source] : undefined;
+  if (!label) {
+    return {
+      summary: 'receiver version not recorded',
+      detail: 'receiver version: not recorded',
+    };
+  }
+  const parsed = info.state === 'known' ? parseVersion(info.version) : null;
+  if (parsed !== null) {
+    return {
+      summary: `receiver Heyfleet ${parsed} (unverified, ${label})`,
+      detail: `receiver version: Heyfleet ${parsed} (unverified, ${label})`,
+    };
+  }
+  if (info.state === 'unseen') {
+    return {
+      summary: `receiver: no observation recorded (${label})`,
+      detail: `receiver version: no observation recorded (${label})`,
+    };
+  }
+  return {
+    summary: `receiver: no valid version received (${label})`,
+    detail: `receiver version: no valid version received (${label})`,
+  };
+}

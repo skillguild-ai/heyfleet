@@ -24,6 +24,7 @@ import { attemptCount } from '../../core/notices.js';
 import { enqueue, runOutbox } from '../../core/outbox.js';
 import { createPublisher } from '../../core/publisher.js';
 import { open } from '../../core/seal.js';
+import { captureProcessVersion } from '../../core/version.js';
 import { A, B, B2, C, NOW, MINUTE, HOUR, DAY, WEEK, ACCOUNT_A, ADDRESS, hex, mid, otherConnection } from './helpers/messages.js';
 import { befriendOn, codeOf, idText, notices, putCard } from './helpers/peers.js';
 import {
@@ -59,14 +60,19 @@ const REPORTED = 'Heyfleet has already reported that nobody read it within 30 mi
 const REPORTED_AT_END = 'Heyfleet has already reported that nobody read it before it expired; no second report comes.';
 const NOT_LISTED = 'You are not told if nobody reads it; silence says nothing.';
 
-const published = (first, line, id) => [first, ...(line ? [line] : []), `id: ${id}`].join('\n');
+const RX_NONE = 'receiver version: no valid version received';
+const RX_NONE_AT_SEND = 'receiver version: no valid version received (at send)';
+const RX_KNOWN = `receiver version: Heyfleet ${captureProcessVersion()} (unverified, as far as Heyfleet knows)`;
+const RX_KNOWN_AT_SEND = `receiver version: Heyfleet ${captureProcessVersion()} (unverified, at send)`;
+
+const published = (first, line, id, ver = RX_NONE) => [first, ...(line ? [line] : []), ver, `id: ${id}`].join('\n');
 
 const EXPIRED = 'it has expired, so it does not go out any more';
 const REMOVED = 'its receiver was removed as a friend after it was written, so it does not go out any more';
 const EARLIER = 'an earlier attempt may have reached Google';
 const UNCLEAR = 'Google answered HTTP 503, which leaves it open'; // what NO_CLEAR_ANSWER gives
-const notSent = (reason, id) => `not sent: ${reason}\nid: ${id}`;
-const leftOpen = (reason, id, why = EARLIER) => `outcome unknown: ${why}; ${reason}\nid: ${id}`;
+const notSent = (reason, id, ver = RX_NONE) => `not sent: ${reason}\n${ver}\nid: ${id}`;
+const leftOpen = (reason, id, why = EARLIER, ver = RX_NONE) => `outcome unknown: ${why}; ${reason}\n${ver}\nid: ${id}`;
 
 // ------------------------------------------------------------ helpers
 
@@ -323,9 +329,9 @@ test('a retry after the end when an earlier attempt may have reached Google: the
   assert.deepEqual(w.reports().map((r) => r.message_id), [`report-${id}`]);
 });
 
-for (const [what, change, why] of [
-  ['its end passes', (w) => { w.time.now = END; }, EXPIRED],
-  ['its receiver is removed and added again', (w) => removeAndAddAgain(w), REMOVED],
+for (const [what, change, why, ver] of [
+  ['its end passes', (w) => { w.time.now = END; }, EXPIRED, RX_NONE],
+  ['its receiver is removed and added again', (w) => removeAndAddAgain(w), REMOVED, RX_NONE_AT_SEND],
 ]) {
   test(`a copy that a retry queued after an unknown attempt waits, and ${what}: the publisher gives its own reason, and send adds why nothing more goes out`, T, async (t) => {
     const w = await world(t);
@@ -333,7 +339,7 @@ for (const [what, change, why] of [
     await copyWaits(w, id);
     change(w);
     const again = await retry(w, id, 'unknown'); // it waits on the row that is there
-    assert.equal(again.text, leftOpen(why, id));
+    assert.equal(again.text, leftOpen(why, id, EARLIER, ver));
     assert.equal(notices(w.store).length, 2);
     assert.equal(notices(w.store).at(-1).result.reason, EARLIER);
     assert.equal(outLines(w, id).at(-1).result, `outcome unknown: ${EARLIER}`);
@@ -348,7 +354,7 @@ test('before the end an unknown outcome still advises the retry, with the text a
   const id = await tried(w, NO_CLEAR_ANSWER, 'unknown', { lifetime: SHORT });
   w.google.fail = REFUSED_BY_GOOGLE;
   w.time.now = END - 1;
-  assert.equal((await retry(w, id, 'unknown')).text, `outcome unknown: ${EARLIER}; send again with retry "${id}" to resend it with the same id`);
+  assert.equal((await retry(w, id, 'unknown')).text, `outcome unknown: ${EARLIER}; send again with retry "${id}" to resend it with the same id\n${RX_NONE}`);
 });
 
 test('no mailroom runs: "still waiting" advises the retry until the end; from the end on it says that the notice has expired', T, async (t) => {
@@ -357,7 +363,7 @@ test('no mailroom runs: "still waiting" advises the retry until the end; from th
   w.mailroom = false;
   const tools = w.toolsWith({ submitTimeoutMs: 20 });
   w.time.now = END - 1;
-  assert.equal((await retry(w, id, 'unknown', tools)).text, `outcome unknown: still waiting for the mailroom; send again with retry "${id}" to resend it with the same id`);
+  assert.equal((await retry(w, id, 'unknown', tools)).text, `outcome unknown: still waiting for the mailroom; send again with retry "${id}" to resend it with the same id\n${RX_NONE}`);
   for (const at of [END, END + DAY]) {
     w.time.now = at;
     const out = await retry(w, id, 'unknown', tools);
@@ -369,7 +375,7 @@ test('no mailroom runs: "still waiting" advises the retry until the end; from th
 
 test('the end passes during an attempt that gets no clear answer: the reason stays, and no retry is advised; a millisecond before the end it is', T, async (t) => {
   for (const [at, text] of [
-    [END - 1, (id) => `outcome unknown: ${UNCLEAR}; send again with retry "${id}" to resend it with the same id`],
+    [END - 1, (id) => `outcome unknown: ${UNCLEAR}; send again with retry "${id}" to resend it with the same id\n${RX_NONE}`],
     [END, (id) => leftOpen(EXPIRED, id, UNCLEAR)],
   ]) {
     const w = await world(t);
@@ -387,14 +393,14 @@ test('expired comes before the other reasons: the receiver is still removed, or 
     const id = await queued(w, { lifetime: SHORT });
     change(w);
     w.time.now = END;
-    assert.equal((await retry(w, id, 'not-sent')).text, notSent(EXPIRED, id));
+    assert.equal((await retry(w, id, 'not-sent')).text, notSent(EXPIRED, id, RX_NONE_AT_SEND));
     assert.equal(tries(w), 0);
 
     const other = await world(t);
     const open = await tried(other, NO_CLEAR_ANSWER, 'unknown', { lifetime: SHORT });
     change(other);
     other.time.now = END;
-    assert.equal((await retry(other, open, 'unknown')).text, leftOpen(EXPIRED, open, UNCLEAR));
+    assert.equal((await retry(other, open, 'unknown')).text, leftOpen(EXPIRED, open, UNCLEAR, RX_NONE_AT_SEND));
     assert.equal(tries(other), 1);
   }
 });
@@ -702,15 +708,15 @@ test('the `read` comes during an attempt that then gets no clear answer: publish
 
 // ------------------------------------------------------------ a retry that can never work
 
-for (const [what, change, why] of [
-  ['its end has passed', (w) => { w.time.now = END; }, EXPIRED],
-  ['its receiver was removed', (w) => { remove(w, NOW + MINUTE); w.time.now = NOW + 2 * MINUTE; }, REMOVED],
-  ['its receiver was removed and added again', (w) => removeAndAddAgain(w), REMOVED],
+for (const [what, change, why, ver] of [
+  ['its end has passed', (w) => { w.time.now = END; }, EXPIRED, RX_NONE],
+  ['its receiver was removed', (w) => { remove(w, NOW + MINUTE); w.time.now = NOW + 2 * MINUTE; }, REMOVED, RX_NONE_AT_SEND],
+  ['its receiver was removed and added again', (w) => removeAndAddAgain(w), REMOVED, RX_NONE_AT_SEND],
 ]) {
   test(`A retry that cannot work while no mailroom runs: ${what}: the answer comes at once from the earlier outcome, and nothing is queued`, T, async (t) => {
     for (const [fail, status, text] of [
-      [REFUSED_BY_GOOGLE, 'not-sent', (id) => notSent(why, id)],
-      [NO_CLEAR_ANSWER, 'unknown', (id) => leftOpen(why, id, UNCLEAR)],
+      [REFUSED_BY_GOOGLE, 'not-sent', (id) => notSent(why, id, ver)],
+      [NO_CLEAR_ANSWER, 'unknown', (id) => leftOpen(why, id, UNCLEAR, ver)],
     ]) {
       const w = await world(t);
       const id = await tried(w, fail, status, { lifetime: SHORT });
@@ -755,7 +761,7 @@ test('The first `read` came after the first attempt: a retry that publishes says
 test('the first `read` came after a notice was published: its retry says so, too', T, async (t) => {
   const w = await world(t, { reporting: [] });
   const first = await w.send();
-  assert.equal(first.text, published(CODEX, NO_READ_YET, first.messageId));
+  assert.equal(first.text, published(CODEX, NO_READ_YET, first.messageId, RX_KNOWN));
   await firstRead(w);
   assert.equal((await retry(w, first.messageId)).text, published(CODEX, READ_LATER, first.messageId));
 });
@@ -764,7 +770,7 @@ test('a first `read` of another friend changes nothing for this one', T, async (
   const w = await world(t, { friends: [B, C], reporting: [] });
   const { messageId } = await w.send();
   await firstRead(w, C);
-  assert.equal((await retry(w, messageId)).text, published(CODEX, NO_READ_YET, messageId));
+  assert.equal((await retry(w, messageId)).text, published(CODEX, NO_READ_YET, messageId, RX_KNOWN));
 });
 
 test('Google refused the only attempt before the first `read`: the retry after it is the first that is out, and the sender is told', T, async (t) => {
@@ -777,12 +783,12 @@ test('Google refused the only attempt before the first `read`: the retry after i
 // ------------------------------------------------------------ a notice for information
 
 test('a notice for information has no second line in any of these cases', T, async (t) => {
-  const plain = async (w, id, first = CODEX) => assert.equal((await retry(w, id)).text, published(first, null, id));
+  const plain = async (w, id, first = CODEX, ver = RX_NONE) => assert.equal((await retry(w, id)).text, published(first, null, id, ver));
 
   const gone = await world(t); // its receiver was removed since
   const one = await gone.send({ fyi: true });
   removeAndAddAgain(gone);
-  await plain(gone, one.messageId);
+  await plain(gone, one.messageId, CODEX, RX_NONE_AT_SEND);
 
   const later = await world(t, { reporting: [] }); // the first read came after it
   const two = await later.send({ fyi: true });
@@ -813,7 +819,7 @@ for (const fyi of [false, true]) {
     removeAndAddAgain(w);
     await w.drain();
     assert.equal(tries(w), 0, 'it would go out with nobody told about it');
-    assert.equal((await retry(w, id, 'not-sent')).text, notSent(REMOVED, id));
+    assert.equal((await retry(w, id, 'not-sent')).text, notSent(REMOVED, id, RX_NONE_AT_SEND));
     assert.equal(tries(w), 0);
     assert.equal(attemptsOf(w, id), 0);
   });
@@ -823,7 +829,7 @@ test('the retry that meets the notice still in the outbox gives the same answer'
   const w = await world(t);
   const id = await queued(w);
   removeAndAddAgain(w);
-  assert.equal((await retry(w, id, 'not-sent')).text, notSent(REMOVED, id));
+  assert.equal((await retry(w, id, 'not-sent')).text, notSent(REMOVED, id, RX_NONE_AT_SEND));
   assert.equal(tries(w), 0);
   const [line, ...more] = outLines(w, id);
   assert.equal(more.length, 0, 'one line in the log');
@@ -834,7 +840,7 @@ test('a notice that Google refused before the removal does not go out on a retry
   const w = await world(t);
   const id = await tried(w, REFUSED_BY_GOOGLE, 'not-sent');
   removeAndAddAgain(w);
-  assert.equal((await retry(w, id, 'not-sent')).text, notSent(REMOVED, id));
+  assert.equal((await retry(w, id, 'not-sent')).text, notSent(REMOVED, id, RX_NONE_AT_SEND));
   assert.equal(tries(w), 1);
 });
 
@@ -844,7 +850,7 @@ test('the same after an unknown attempt: the outcome stays unknown, with the rea
   const id = await tried(w, NO_CLEAR_ANSWER, 'unknown');
   removeAndAddAgain(w);
   const again = await retry(w, id, 'unknown');
-  assert.equal(again.text, leftOpen(REMOVED, id, UNCLEAR));
+  assert.equal(again.text, leftOpen(REMOVED, id, UNCLEAR, RX_NONE_AT_SEND));
   assert.doesNotMatch(again.text, /send again|\bretry\b/);
   assert.equal(tries(w), 1);
 });
@@ -880,7 +886,7 @@ test('The clock is set back after the removal: a new notice goes out as any othe
   addAgain(w, NOW + 11 * MINUTE);
   w.time.now = NOW;
   const out = await w.send();
-  assert.equal(out.text, published(CODEX, TOLD('kq/home'), out.messageId));
+  assert.equal(out.text, published(CODEX, TOLD('kq/home'), out.messageId, RX_KNOWN));
   assert.equal(tries(w), 1);
   await w.run(countedAt(NOW + HALF_HOUR + MINUTE));
   assert.deepEqual(w.reports().map((r) => r.message_id), [`report-${out.messageId}`]);
@@ -893,14 +899,14 @@ for (const fyi of [false, true]) {
     removeAndAddAgainWithTheClockSetBack(w);
     await w.drain();
     assert.equal(tries(w), 0);
-    assert.equal((await retry(w, id, 'not-sent')).text, notSent(REMOVED, id));
+    assert.equal((await retry(w, id, 'not-sent')).text, notSent(REMOVED, id, RX_NONE_AT_SEND));
     assert.equal(tries(w), 0);
   });
 }
 
 for (const [what, fail, status, text] of [
-  ['refused', REFUSED_BY_GOOGLE, 'not-sent', (id) => notSent(REMOVED, id)],
-  ['left open', NO_CLEAR_ANSWER, 'unknown', (id) => leftOpen(REMOVED, id, UNCLEAR)],
+  ['refused', REFUSED_BY_GOOGLE, 'not-sent', (id) => notSent(REMOVED, id, RX_NONE_AT_SEND)],
+  ['left open', NO_CLEAR_ANSWER, 'unknown', (id) => leftOpen(REMOVED, id, UNCLEAR, RX_NONE_AT_SEND)],
 ]) {
   test(`the clock is set back before the removal: a notice that Google had ${what} does not go out on a retry`, T, async (t) => {
     const w = await world(t);
@@ -916,7 +922,7 @@ test('the clock is set back and the receiver is still removed: the reason is the
   const id = await queued(w);
   remove(w, NOW - 5 * MINUTE);
   w.time.now = NOW - 4 * MINUTE;
-  assert.equal((await retry(w, id, 'not-sent')).text, notSent(REMOVED, id));
+  assert.equal((await retry(w, id, 'not-sent')).text, notSent(REMOVED, id, RX_NONE_AT_SEND));
 });
 
 test('a copy that a retry queued before the removal does not go out, whatever the clock says', T, async (t) => {
@@ -943,7 +949,7 @@ test('a copy that is queued after the removal and the new add does not go out ei
     await w.drain();
     assert.equal(tries(w), 1);
     assert.equal(notices(w.store).at(-1).result.reason, REMOVED);
-    assert.equal((await retry(w, id, 'not-sent')).text, notSent(REMOVED, id));
+    assert.equal((await retry(w, id, 'not-sent')).text, notSent(REMOVED, id, RX_NONE_AT_SEND));
   }
 });
 
@@ -977,7 +983,7 @@ test('a notice written after the new add goes out as any other, and is listed an
   const w = await world(t);
   removeAndAddAgain(w);
   const out = await w.send();
-  assert.equal(out.text, published(CODEX, TOLD('kq/home'), out.messageId));
+  assert.equal(out.text, published(CODEX, TOLD('kq/home'), out.messageId, RX_KNOWN));
   assert.deepEqual(sentRows(w.store).map((r) => r.message_id), [out.messageId]);
   await w.run(countedAt(w.time.now + HALF_HOUR + MINUTE));
   assert.deepEqual(w.reports().map((r) => r.message_id), [`report-${out.messageId}`]);
@@ -1006,7 +1012,7 @@ for (const [what, during] of [['ID token', 'whileIdToken'], ['access token', 'wh
       });
       const out = await w.send({}, { status: 'not-sent', tools: room.tools });
       assert.notEqual(w.time.now, NOW, 'set-up: it was removed and added again');
-      assert.equal(out.text, notSent(REMOVED, out.messageId), change.name);
+      assert.equal(out.text, notSent(REMOVED, out.messageId, RX_NONE_AT_SEND), change.name);
       assert.deepEqual(room.sent, []);
       assert.equal(attemptsOf(w, out.messageId), 0);
     }
@@ -1020,13 +1026,13 @@ test('while the receiver is still removed, the answers are the same: the notice 
   const waiting = await queued(w);
   remove(w, NOW + MINUTE);
   w.time.now = NOW + 2 * MINUTE;
-  assert.equal((await retry(w, waiting, 'not-sent')).text, notSent(REMOVED, waiting));
+  assert.equal((await retry(w, waiting, 'not-sent')).text, notSent(REMOVED, waiting, RX_NONE_AT_SEND));
 
   const other = await world(t);
   const open = await tried(other, NO_CLEAR_ANSWER, 'unknown');
   remove(other, NOW + MINUTE);
   other.time.now = NOW + 2 * MINUTE;
-  assert.equal((await retry(other, open, 'unknown')).text, leftOpen(REMOVED, open, UNCLEAR));
+  assert.equal((await retry(other, open, 'unknown')).text, leftOpen(REMOVED, open, UNCLEAR, RX_NONE_AT_SEND));
   assert.equal(tries(w) + tries(other), 1);
 });
 
@@ -1040,7 +1046,7 @@ for (const [what, change] of [
     w.mailroom = false;
     change(w);
     const out = await retry(w, id, 'unknown', w.toolsWith({ submitTimeoutMs: 20 }));
-    assert.equal(out.text, leftOpen(REMOVED, id, 'still waiting for the mailroom'));
+    assert.equal(out.text, leftOpen(REMOVED, id, 'still waiting for the mailroom', RX_NONE_AT_SEND));
     assert.equal(tries(w), 0);
   });
 
@@ -1053,14 +1059,14 @@ for (const [what, change] of [
     };
     const out = await w.send({}, { status: 'unknown' });
     assert.equal(tries(w), 1, 'set-up: it was tried once');
-    assert.equal(out.text, leftOpen(REMOVED, out.messageId, UNCLEAR));
+    assert.equal(out.text, leftOpen(REMOVED, out.messageId, UNCLEAR, RX_NONE_AT_SEND));
   });
 }
 
 test('a notice written after the new add keeps the advice to retry, with no mailroom and after an unclear answer', T, async (t) => {
   const w = await world(t);
   removeAndAddAgain(w);
-  const advice = (why, id) => `outcome unknown: ${why}; send again with retry "${id}" to resend it with the same id`;
+  const advice = (why, id) => `outcome unknown: ${why}; send again with retry "${id}" to resend it with the same id\n${RX_KNOWN}`;
   w.mailroom = false;
   const waiting = await w.send({}, { status: 'unknown', tools: w.toolsWith({ submitTimeoutMs: 20 }) });
   assert.equal(waiting.text, advice('still waiting for the mailroom', waiting.messageId));
@@ -1074,7 +1080,7 @@ test('a retry of a notice that was published before the removal and the new add:
   const w = await world(t);
   const { messageId } = await w.send();
   removeAndAddAgain(w);
-  assert.equal((await retry(w, messageId)).text, published(CODEX, NOT_LISTED, messageId));
+  assert.equal((await retry(w, messageId)).text, published(CODEX, NOT_LISTED, messageId, RX_NONE_AT_SEND));
   assert.equal(tries(w), 1, 'nothing more goes out');
   await w.run([...countedAt(NOW + 2 * HOUR), { at: NOW + 5 * HOUR }]);
   assert.deepEqual(w.reports(), [], 'and it is true: no report comes');
@@ -1084,7 +1090,7 @@ test('a notice that is in no list any more, to a receiver that never reported re
   const w = await world(t, { reporting: [] });
   const { messageId } = await w.send();
   removeAndAddAgain(w);
-  assert.equal((await retry(w, messageId)).text, published(CODEX, NOT_LISTED, messageId));
+  assert.equal((await retry(w, messageId)).text, published(CODEX, NOT_LISTED, messageId, RX_KNOWN_AT_SEND));
 });
 
 // An older version kept no list, and its rows have no fyi.
@@ -1119,17 +1125,17 @@ test('the receiver was removed by an older program that leaves the list alone: s
   removeByOlderProgram(w);
   w.time.now = NOW + 2 * MINUTE;
   assert.equal(sentRow(w.store, messageId).state, 'waiting', 'set-up: still in the list');
-  assert.equal((await retry(w, messageId)).text, published(CODEX, NOT_LISTED, messageId));
+  assert.equal((await retry(w, messageId)).text, published(CODEX, NOT_LISTED, messageId, RX_NONE_AT_SEND));
 });
 
 // ------------------------------------------------------------ while the publisher waits for the store
 
 // Another process, on its own connection, writes while the publisher waits for
 // the write lock with the sealed notice in its hands.
-for (const [what, change, why] of [
-  ['the end passes', (w) => { w.time.now = END; }, EXPIRED],
-  ['another process removes the friend', (w) => remove(w, NOW + MINUTE), REMOVED],
-  ['another process removes the friend and adds it again', (w) => { remove(w, NOW + MINUTE); addAgain(w, NOW + 2 * MINUTE); }, REMOVED],
+for (const [what, change, why, ver] of [
+  ['the end passes', (w) => { w.time.now = END; }, EXPIRED, RX_NONE],
+  ['another process removes the friend', (w) => remove(w, NOW + MINUTE), REMOVED, RX_NONE_AT_SEND],
+  ['another process removes the friend and adds it again', (w) => { remove(w, NOW + MINUTE); addAgain(w, NOW + 2 * MINUTE); }, REMOVED, RX_NONE_AT_SEND],
 ]) {
   test(`A removal or the end while the publisher waits for the store: ${what}: nothing is published and no attempt is counted`, T, async (t) => {
     const w = await world(t);
@@ -1137,7 +1143,7 @@ for (const [what, change, why] of [
     const room = mailroomAtTheLock(w, () => change(elsewhere));
     const out = await w.send({ lifetime: SHORT }, { status: 'not-sent', tools: room.tools });
     assert.equal(room.happened, true, 'set-up: it came at the lock');
-    assert.equal(out.text, notSent(why, out.messageId));
+    assert.equal(out.text, notSent(why, out.messageId, ver));
     assert.deepEqual(room.sent, []);
     assert.equal(attemptsOf(w, out.messageId), 0);
     assert.equal(sentRow(w.store, out.messageId)?.due ?? null, null);

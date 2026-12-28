@@ -27,9 +27,12 @@ const T = { timeout: 60_000 };
 const NOTHING = 'no unread notices for kq/home';
 const REFUSED = 'refused: this chat has no message with that id';
 const SENT = 'sent 2027-01-15 08:01';
-const FROM = `from ${ADDRESS.get(B)}/kq-b, reply to ${ADDRESS.get(B)}/kq-b/home, account ${ACCOUNT_B} (label only), ${SENT}`;
+const FROM = `from ${ADDRESS.get(B)}/kq-b, Heyfleet: no valid version received, reply to ${ADDRESS.get(B)}/kq-b/home, account ${ACCOUNT_B} (label only), ${SENT}`;
+const FROM_UNRECORDED = `from ${ADDRESS.get(B)}/kq-b, Heyfleet version not recorded, reply to ${ADDRESS.get(B)}/kq-b/home, account ${ACCOUNT_B} (label only), ${SENT}`;
 const first = (id) => `[heyfleet notice — message ${id}, ${FROM}]`;
 const firstFyi = (id) => `[heyfleet notice — for information, id ${id}, ${FROM}]`;
+const firstUnrecorded = (id) => `[heyfleet notice — message ${id}, ${FROM_UNRECORDED}]`;
+const firstFyiUnrecorded = (id) => `[heyfleet notice — for information, id ${id}, ${FROM_UNRECORDED}]`;
 
 // Notices from B to kq, numbered from 1, the first one the oldest.
 async function filled(t, list, opts = {}) {
@@ -169,7 +172,7 @@ test('a notice for another name says for whom it is, at the place it always had'
   const m = notice({ n: 1, toBot: 'ghost', toChat: 'attic', wake: true, created: NOW, expires: NOW + HOUR, body: 'boo' });
   await w.receive([m]);
   const { text } = await w.inbox('chat-main');
-  assert.equal(split(text).head[0], first(m.idHex).replace('/kq-b, ', '/kq-b, for ghost/attic, '));
+  assert.equal(split(text).head[0], first(m.idHex).replace('Heyfleet: no valid version received, ', 'Heyfleet: no valid version received, for ghost/attic, '));
 });
 
 test('all the lines at once stand in their order: first line, for information, no job, waiting, above the text, text, closing line', T, async (t) => {
@@ -229,12 +232,12 @@ test('Orca mail that copies Heyfleet\'s lines: the same lines above, naming the 
     accountOutcome: 'label only', fyi: false,
   };
   const mail = asAsk(wrapNotice(view, 'kq'));
-  assert.equal(mail, [first(hex(mid(1))), WRAP, LAST_MAIL, ...COPIED_SHOWN, CLOSE].join('\n'));
+  assert.equal(mail, [firstUnrecorded(hex(mid(1))), WRAP, LAST_MAIL, ...COPIED_SHOWN, CLOSE].join('\n'));
   const above = mail.split('\n').slice(0, mail.split('\n').indexOf(LAST_MAIL));
   assert.ok(!above.includes(LAST), 'the line of inbox is not among Heyfleet\'s lines above the text of a mail (the copy in the text is the sender\'s)');
   assert.equal(asAsk(wrapNotice(view, 'kq', null)), mail, 'null as the third argument is Orca mail too');
   const fyi = asAsk(wrapNotice({ ...view, fyi: true }, 'kq'));
-  assert.equal(fyi, [firstFyi(hex(mid(1))), FYI, WRAP, LAST_MAIL, ...COPIED_SHOWN, CLOSE].join('\n'));
+  assert.equal(fyi, [firstFyiUnrecorded(hex(mid(1))), FYI, WRAP, LAST_MAIL, ...COPIED_SHOWN, CLOSE].join('\n'));
 });
 
 test('wrapNotice with an answer: the line of inbox above the text, and the line about the others only when others wait', () => {
@@ -243,12 +246,12 @@ test('wrapNotice with an answer: the line of inbox above the text, and the line 
     replyTo: `${ADDRESS.get(B)}/kq-b/home`, body: 'ok', created: NOW, expires: NOW + HOUR, account: ACCOUNT_B,
     accountOutcome: 'label only', fyi: false,
   };
-  assert.equal(asAsk(wrapNotice(view, 'kq', { left: 0 })), [first(hex(mid(1))), WRAP, LAST, 'ok', CLOSE].join('\n'));
-  assert.equal(asAsk(wrapNotice(view, 'kq', { left: 1 })), [first(hex(mid(1))), WRAP, waitingLine(1), LAST, 'ok', CLOSE].join('\n'));
-  assert.equal(asAsk(wrapNotice(view, 'kq', { left: 120 })), [first(hex(mid(1))), WRAP, waitingLine(120), LAST, 'ok', CLOSE].join('\n'));
+  assert.equal(asAsk(wrapNotice(view, 'kq', { left: 0 })), [firstUnrecorded(hex(mid(1))), WRAP, LAST, 'ok', CLOSE].join('\n'));
+  assert.equal(asAsk(wrapNotice(view, 'kq', { left: 1 })), [firstUnrecorded(hex(mid(1))), WRAP, waitingLine(1), LAST, 'ok', CLOSE].join('\n'));
+  assert.equal(asAsk(wrapNotice(view, 'kq', { left: 120 })), [firstUnrecorded(hex(mid(1))), WRAP, waitingLine(120), LAST, 'ok', CLOSE].join('\n'));
   assert.equal(
     asAsk(wrapNotice({ ...view, fyi: true }, 'kq', { left: 2 })),
-    [firstFyi(hex(mid(1))), FYI, WRAP, waitingLine(2), LAST, 'ok', CLOSE].join('\n'),
+    [firstFyiUnrecorded(hex(mid(1))), FYI, WRAP, waitingLine(2), LAST, 'ok', CLOSE].join('\n'),
   );
 });
 

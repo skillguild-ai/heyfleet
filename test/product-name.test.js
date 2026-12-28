@@ -29,11 +29,13 @@ const skillOf = (harness) => `plugins/${harness}/skills/heyfleet/SKILL.md`;
 const blank = (text) => text.replace(/[^\n]/g, ' ');
 
 const SPAN = /(?<!`)(`+)(?!`)(?:(?!\n[ \t>]*\n)[\s\S])*?(?<!`)\1(?!`)/g; // a code span, also over a line end
+const CODE_BLOCK = /^[ \t>]*(`{3,}|~{3,})([^\n]*)\n[\s\S]*?^[ \t>]*\1[`~]*[ \t]*$/gm; // a code block
 // What a program reads or a person types, in the order in which it is taken out
-// of the prose. The name in it must be lower case; in a span only in a TYPED_SHAPE.
+// of the prose. The name in it must be lower case; in a span or a plain-text
+// output block (` ```text `) only in a TYPED_SHAPE.
 const TYPED = [
   /(?<=^---\n(?:.*\n)*?)name: .*/, // the front matter of a skill
-  /^[ \t>]*(`{3,}|~{3,})[^\n]*\n[\s\S]*?^[ \t>]*\1[`~]*[ \t]*$/gm, // a code block
+  CODE_BLOCK,
   SPAN,
   /\[heyfleet (?:notice|report)(?![^\]\n]*\]\()/gi, // the start of a notice or a report, but no link
   /(?<=\])\([^()\s]*\)/g, // the target of a link
@@ -60,8 +62,9 @@ function wrongNames(text) {
     prose = prose.replace(pattern, (match, ...args) => {
       const start = args.find((arg) => typeof arg === 'number');
       const shaped = new Set([...match.matchAll(TYPED_SHAPE)].map((m) => m.index));
+      const textBlock = pattern === CODE_BLOCK && /^\s*text\s*$/i.test(args[1] ?? '');
       for (const { 0: name, index } of match.matchAll(/heyfleet/gi)) {
-        const shown = pattern === SPAN && name === 'Heyfleet' && !shaped.has(index);
+        const shown = (pattern === SPAN || textBlock) && name === 'Heyfleet' && !shaped.has(index);
         if (!shown && !['heyfleet', 'HEYFLEET'].includes(name)) wrong.push({ index: start + index, name, want: 'heyfleet' });
       }
       return blank(match);

@@ -78,7 +78,7 @@ export const CHOICE_TOOLS = Object.freeze([
     name: 'show_choice',
     title: 'Heyfleet: the choice of a job',
     description:
-      'Show your user the choice of a job that waits for them, in this chat, below this call: who sent it, its text, and ' +
+      'Show your user the choice of a job that waits for them, in this chat, below this call: who sent it (with their unverified Heyfleet version), its text, and ' +
       'the buttons Start, Do not and From now on always start. Takes the id of the job; only your user decides. ' +
       'A press records itself; after Start, Heyfleet tells you with a report. Your user may also answer in words.',
     inputSchema: { type: 'object', properties: { id: idSchema }, required: ['id'] },
@@ -151,10 +151,15 @@ var ask=function(method,params){return new Promise(function(ok,no){var id=++n;op
 var size=function(){var d=document.documentElement;if(d)post({method:'ui/notifications/size-changed',params:{width:d.scrollWidth,height:d.scrollHeight}});};
 var say=function(t){el('said').textContent=t;size();};
 var setButtons=function(on){el('buttons').hidden=!on;['start','do-not','always'].forEach(function(b){el(b).disabled=!on||busy;});};
+var ver=function(s){
+  if(s.senderVersionState==='known'&&typeof s.senderVersion==='string'&&s.senderVersion!=='')return ' · Heyfleet '+s.senderVersion+' (unverified)';
+  if(s.senderVersionState==='none')return ' · Heyfleet: no valid version received';
+  return ' · Heyfleet version not recorded';
+};
 var draw=function(s){
   var extra=note;note='';
   if(!s||typeof s!=='object'){setButtons(false);say((extra?extra+' ':'')+'Heyfleet gave no state for this job.');return;}
-  el('from').textContent=s.app?('From '+s.app+(s.machine?' on '+s.machine:'')+(s.from?' ('+s.from+')':'')):'';
+  el('from').textContent=s.app?('From '+s.app+(s.machine?' on '+s.machine:'')+(s.from?' ('+s.from+')':'')+ver(s)):'';
   el('text').textContent=typeof s.text==='string'?s.text:'';
   el('line').textContent=s.state==='waits'&&typeof s.line==='string'?s.line:'';
   setButtons(s.state==='waits');
