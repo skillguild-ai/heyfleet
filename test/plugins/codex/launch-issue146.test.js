@@ -4,75 +4,71 @@
 // Codex app": "The process SHALL run only when the tool server that started
 // it asked for it ... which it SHALL check before it opens anything of
 // Heyfleet; run in any other way, it SHALL do nothing", and the scenario "The
-// process run by hand" (it SHALL end at once, open nothing of Heyfleet and
-// start no mailroom). The second review round on the merged head found that a
-// valid app-server lookup and an unclaimed token in the environment still made
-// the process read the setup and create (or upgrade) the store before it
-// checked the claim. The review of the change after it (2026-12-28) found that
-// a process started by any parent could still ask for a token, and so read the
-// setup and upgrade an older store, before anything showed that a tool server
-// of that app-server had started it.
+// process run by hand" (started in any other way than by a tool server of the
+// plugin that asked for it, or for another process than the app's own bundled
+// codex app-server, it SHALL end at once, open nothing of Heyfleet and start
+// no mailroom). The reviews of the change (2026-12-28) found that a valid
+// app-server and an unclaimed token still made the process read the setup and
+// upgrade an older store: first with the token in the environment, then from
+// any parent, then from any process under the app-server that is not this
+// plugin's tool server.
 //
-// The interface these tests are written against:
+// The interface these tests are written against (the second review):
 // - The token travels only on the process's Node IPC channel (spawn with stdio
-//   [..., 'ipc']). Once ready, the script listens and asks { ask: 'token' };
-//   the tool server answers with one message { token }, then
-//   child.disconnect(). A token sent before the script listens is lost (seen
-//   2026-12-28), so nothing is sent before the ask. With no IPC channel, or
-//   when the channel closes first, or when the answer is not
-//   { token: <nonempty string> }, the script exits 0 at once and reads and
-//   opens nothing under home, also when HEYFLEET_CODEX_MAILROOM_TOKEN is set in
-//   its environment, claimed or not.
-// - Before it asks, the script checks its launcher: the parent of its own
-//   parent must be the app-server of --app-server. mailroom.js exports
-//   parentPidOf(pid), the parent pid from `ps -o ppid=`, or null. When the
-//   check fails, it never asks, closes the channel and reads and opens nothing.
-// - main(argv, deps) takes deps.ppid (left out: process.ppid), deps.parentOf
-//   (left out: parentPidOf), deps.receiveToken (an async function that gives
-//   the handshake's token or null), deps.home, deps.env, and passes lookUp,
-//   alive, clock, every, renewMs, watchEveryMs, lookCloserMs, staleMs, pubsub,
-//   makePubSub, tokens, certs, queue and log on to startCodexMailroom.
-// - spawnMailroomProcess({ ..., confirm }) answers the child's ask with
-//   { token } only when confirm() is true at the ask; otherwise it closes the
-//   channel and sends nothing. Left out, confirm counts as true. The tool
-//   server's confirm is true only while its row is current and holds that
-//   token. The tool server hands it over as startMailroomProcess(token,
-//   { confirm }) (settled 2026-12-28).
+//   [..., 'ipc']). Once its checks hold, the script listens and asks
+//   { ask: 'token' }; the tool server answers with one message { token }, then
+//   child.disconnect(). receiveToken({ proc, waitMs }) gives the answer's token
+//   (a nonempty string), or null: no channel, the channel closed, another
+//   answer, or none within waitMs.
+// - Before it asks, and before anything of Heyfleet is read, main(argv, deps)
+//   checks its launcher with deps.launcherOf(deps.ppid) (left out: the export
+//   launcherOf(pid), from ps and lsof; deps.ppid left out: process.ppid). It
+//   gives { parentPid, executable, script } (the real paths of the launching
+//   process's executable and of its first argument after it, resolved against
+//   its working folder) or null. The launch goes on only when parentPid is the
+//   pid of --app-server, executable is the real path of process.execPath, and
+//   script is the real path of this plugin's scripts/server.js; then
+//   deps.lookUp(appServerPid) must be the app's bundled codex app-server.
+// - When a check fails, it sends one message { refused: <reason> } instead of
+//   the ask (in-process to deps.report(message)), closes the channel and gives
+//   'off': 'lookup-failed' (launcherOf or lookUp gave null or threw),
+//   'launcher', 'app-server'. Under Orca, or with no valid --app-server, it
+//   sends nothing and gives 'off'.
+// - main passes lookUp, alive, clock, every, renewMs, watchEveryMs,
+//   lookCloserMs, staleMs, pubsub, makePubSub, tokens, certs, queue and log on
+//   to startCodexMailroom. A token in the environment counts for nothing.
 //
 // Written from the requirement and the interface only, before the code.
 // macOS only for the real processes, like mailroom-process-spawn.test.js: the
 // stand-in app-server is this Node run through a symlink at
 // <scratch>/ChatGPT.app/Contents/Resources/codex-cli/codex, with the word
 // app-server among its arguments, so that lookUpProcess sees the app's bundled
-// app-server. A launch by a tool server goes through it (chain.js): the test →
-// stand-in app-server → relay (a stand-in tool server) → mailroom.js. HOME is a
-// scratch home and PATH an empty scratch folder, so no gcloud is found. Every
-// child is killed at the end.
+// app-server (chain.js). A relay under it is a process that is not this
+// plugin's tool server. HOME is a scratch home and PATH an empty scratch
+// folder, so no gcloud is found. Every child is stopped at the end.
 
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import path from 'node:path';
 import { EventEmitter } from 'node:events';
-import { spawn } from 'node:child_process';
-import { DatabaseSync } from 'node:sqlite';
+import { spawn, spawnSync } from 'node:child_process';
 import * as mailroomModule from '../../../plugins/codex/scripts/mailroom.js';
 import {
-  PROCESS_KEY, readMailroomProcess, claimMailroomProcess, lookUpProcess, isAppServer, main, startCodexMailroom, spawnMailroomProcess,
+  PROCESS_KEY, readMailroomProcess, claimMailroomProcess, lookUpProcess, isAppServer, main, startCodexMailroom, receiveToken,
 } from '../../../plugins/codex/scripts/mailroom.js';
-import { startCodexToolServer } from '../../../plugins/codex/scripts/server.js';
-import { openStore } from '../../../core/store.js';
 import { scratch, waitFor } from '../../core/helpers/procs.js';
 import { certs, MINUTE } from '../../core/helpers/messages.js';
 import { fakeGoogle } from '../../core/helpers/google.js';
-import { mcpStreams, mcpClient } from '../../core/helpers/mcp-client.js';
 import {
   APP_CODEX, FAST, makeHome, codexStore, codexStoreFile, envWithoutOrca, within, listTree, pluginDir, scriptsDir, TOKENS, queueRecorder,
 } from './helpers.js';
 import { appServerChain } from './chain.js';
+import { olderStore, storeUntouched, assertSameStore } from './older-store.js';
 
 const skip = process.platform !== 'darwin' ? 'macOS only: on Linux the gate reads /proc/<pid>/exe' : false;
 const SCRIPT = path.join(scriptsDir, 'mailroom.js');
+const SERVER = path.join(scriptsDir, 'server.js');
 // Many node starts on a busy machine: the bound only stops a broken run.
 const OPTIONS = { skip, timeout: 240_000 };
 const EXIT_BOUND_MS = 45_000;
@@ -82,32 +78,37 @@ const UNCLAIMED = 'ab12cd34ab12cd34ab12cd34ab12cd34';
 
 const holderOf = (store) => store.db.prepare('SELECT holder FROM lease WHERE one = 1').get()?.holder ?? null;
 const rawRow = (store) => store.getState(PROCESS_KEY);
-const writeRow = (store, row) => store.setState(PROCESS_KEY, JSON.stringify(row));
 
-// Each way of starting the script that is not the handshake of a tool server:
-// [what, handshake]. undefined = no IPC channel at all (run by hand);
+// The launcher of a launch by this plugin's own tool server, under the app-server appServerPid.
+const toolServerLauncher = (appServerPid) => ({
+  parentPid: appServerPid,
+  executable: fs.realpathSync(process.execPath),
+  script: fs.realpathSync(SERVER),
+});
+
+// Each way of starting the script through a relay under the stand-in
+// app-server, a process that is not this plugin's tool server: [what,
+// handshake]. undefined = no IPC channel at all (run by hand, by the test);
 // { close: 'before-ask' } = the channel closed at once; { close: 'after-ask' }
-// = closed after the script's ask, with no answer; { answer } = that answer to
-// the ask, then the channel closed. The ones with a channel go through the
-// chain of a real launch (the launcher's check passes), so that the script
-// reaches its ask.
+// = closed at the script's first message; { answer } = that answer to an ask,
+// then the channel closed.
 const NOT_A_HANDSHAKE = [
   ['run by hand: no IPC channel', undefined],
-  ['the IPC channel closes before the script asks', { close: 'before-ask' }],
-  ['the IPC channel closes after the ask, with no answer', { close: 'after-ask' }],
-  ['an answer with an empty token', { answer: { token: '' } }],
-  ['an answer that is a bare string', { answer: UNCLAIMED }],
-  ['an answer with no token', { answer: { hello: 'kq' } }],
-  ['an answer whose token is not a string', { answer: { token: 1234 } }],
+  ['a relay that closes the channel at once', { close: 'before-ask' }],
+  ['a relay that closes the channel at the first message', { close: 'after-ask' }],
+  ['a relay that would answer an empty token', { answer: { token: '' } }],
+  ['a relay that would answer a bare string', { answer: UNCLAIMED }],
+  ['a relay that would answer with no token', { answer: { hello: 'kq' } }],
+  ['a relay that would answer a token that is not a string', { answer: { token: 1234 } }],
+  ['a relay that would answer an unclaimed token', { answer: { token: UNCLAIMED } }],
 ];
-// The handshakes in which the script must have asked before it ended.
-const asks = (handshake) => handshake !== undefined && handshake.close !== 'before-ask';
+// The relays whose channel is open when the script starts: the script says
+// { refused: 'launcher' } on it.
+const hears = (handshake) => handshake !== undefined && handshake.close !== 'before-ask';
 const modeOf = (handshake) => (handshake.close ? `close-${handshake.close}` : 'answer');
 
-// The confirm that the tool server hands to startMailroomProcess(token, { confirm }).
-const confirmOf = (second) => second?.confirm;
-
-// Every child started here, killed (SIGKILL) when the test ends, pass or fail.
+// Every child started here, killed (SIGKILL) when the test ends, pass or fail;
+// only the test's own children, and only while they run.
 function children(t, s) {
   const all = [];
   s.onCleanup(() => {
@@ -133,10 +134,9 @@ function children(t, s) {
   };
 }
 
-// The test's own side of a channel to a script that the test started itself
-// (a launcher that is not a tool server of the app-server): answers the
-// script's ask with answer, if the script asks. c.asked is the script's first
-// message on the channel, or null while none came.
+// The test's own side of a channel to a script that the test started itself:
+// answers the script's ask with answer, if it asks. c.asked is the script's
+// first message, or null while none came.
 function answerIfAsked(c, answer) {
   const { proc } = c;
   c.asked = null;
@@ -161,15 +161,15 @@ function answerIfAsked(c, answer) {
   });
 }
 
-function assertAsked(child, handshake, what) {
-  if (!asks(handshake)) return;
-  assert.deepEqual(child.asked, { ask: 'token' }, `${what}: the script asks { ask: 'token' } on its channel once it listens (nothing may be sent to it before)`);
+function assertRefused(child, handshake, what) {
+  if (!hears(handshake)) return;
+  assert.deepEqual(child.messages ?? [child.asked], [{ refused: 'launcher' }], `${what}: the script's one message is { refused: 'launcher' }, never { ask: 'token' }`);
 }
 
 // A scratch world: an empty PATH folder, the stand-in app-server of a chain,
 // and run() to start the script for a home with a token in its environment
 // (envToken) and a handshake (see NOT_A_HANDSHAKE): with no handshake straight
-// from the test, with one through the chain. direct() starts it straight from
+// from the test, with one through a relay. direct() starts it straight from
 // the test (the wrong launcher), with an IPC channel when answer is given.
 async function world(t) {
   const s = scratch(t, 'issue146-launch-');
@@ -203,9 +203,8 @@ async function world(t) {
       script: SCRIPT, args, env: envFor(home, envToken), cwd: pluginDir, mode: modeOf(handshake), answer: handshake.answer,
     });
   };
-  const launch = (home, { mode, answer, envToken } = {}) => chain.launch({ script: SCRIPT, args, env: envFor(home, envToken), cwd: pluginDir, mode, answer });
   const setUp = (name = 'home') => makeHome(s, name, 'codex', { machine: 'mac-test', account: 'kq-msg@example.com' });
-  return { s, start, app, run, direct, launch, emptyPath, setUp };
+  return { s, start, app, run, direct, emptyPath, setUp };
 }
 
 async function exitsAtOnce(child, what) {
@@ -220,7 +219,7 @@ async function exitsAtOnce(child, what) {
 // that reason, and not at the bound).
 async function exitsTouchingNothing(child, store, raw, what) {
   await waitFor(() => {
-    if (rawRow(store) !== raw) throw new Error(`${what}: the row was written (the token from the environment was used) instead of an exit at once: ${rawRow(store)}`);
+    if (rawRow(store) !== raw) throw new Error(`${what}: the row was written instead of an exit at once: ${rawRow(store)}`);
     if (holderOf(store) !== null) throw new Error(`${what}: the lease was taken instead of an exit at once`);
     return child.proc.exitCode !== null || child.proc.signalCode !== null;
   }, { timeoutMs: EXIT_BOUND_MS, intervalMs: 5, what: `${what}: the process to exit by itself` });
@@ -234,57 +233,21 @@ function assertNoStore(home, what) {
   }
 }
 
-// ------------------------------------------------------------ an older store
-
-// A store as an older version left it, with a claimed row: made by the
-// current code, closed, then one column of the current schema dropped
-// (friends.jobs_since), so that any open by the current code adds it back and
-// changes the file. No -wal or -shm is left. Gives the file, its bytes and the
-// claimed token.
-function olderStore(s, home) {
-  const file = codexStoreFile(home);
-  fs.mkdirSync(path.dirname(file), { recursive: true });
-  const store = openStore(file);
-  const token = claimMailroomProcess(store);
-  store.close();
-  assert.ok(token, 'set-up: a claimed token');
-  const db = new DatabaseSync(file);
-  db.exec('ALTER TABLE friends DROP COLUMN jobs_since');
-  db.close();
-  for (const f of [`${file}-wal`, `${file}-shm`]) assert.equal(fs.existsSync(f), false, `set-up: no ${path.basename(f)} is left`);
-  const bytes = fs.readFileSync(file);
-  // That it is older: the current code's open of a copy changes the copy.
-  const probe = path.join(s.dir, 'probe', 'store.db');
-  fs.mkdirSync(path.dirname(probe), { recursive: true });
-  fs.copyFileSync(file, probe);
-  openStore(probe, { create: false }).close();
-  assert.equal(fs.readFileSync(probe).equals(bytes), false, 'set-up: the store is older (an open by the current code upgrades it)');
-  return { file, bytes, token };
-}
-
-function assertSameStore(old, what) {
-  for (const f of [`${old.file}-wal`, `${old.file}-shm`]) {
-    assert.equal(fs.existsSync(f), false, `${what}: ${path.basename(f)} must not be created (the store is not opened)`);
-  }
-  assert.equal(fs.readFileSync(old.file).equals(old.bytes), true, `${what}: the older store stays byte for byte as it was (not opened, not upgraded)`);
-}
-
 // Waits for the script to exit by itself, and fails as soon as the older store
-// changes or gets a -wal or -shm instead.
+// gets a -wal or -shm or changes instead (looked for every millisecond while
+// the script runs).
 async function exitsLeavingStore(child, old, what) {
-  await waitFor(() => {
-    for (const f of [`${old.file}-wal`, `${old.file}-shm`]) {
-      if (fs.existsSync(f)) throw new Error(`${what}: ${path.basename(f)} was created (the store was opened) instead of an exit at once; the script's first message: ${JSON.stringify(child.asked)}`);
-    }
-    if (!fs.readFileSync(old.file).equals(old.bytes)) throw new Error(`${what}: the older store was changed instead of an exit at once; the script's first message: ${JSON.stringify(child.asked)}`);
-    return child.proc.exitCode !== null || child.proc.signalCode !== null;
-  }, { timeoutMs: EXIT_BOUND_MS, intervalMs: 5, what: `${what}: the process to exit by itself` });
+  await waitFor(() => storeUntouched(old, what, () => `; the script's first message: ${JSON.stringify(child.messages?.[0] ?? child.asked)}`)
+    && (child.proc.exitCode !== null || child.proc.signalCode !== null), {
+    timeoutMs: EXIT_BOUND_MS, intervalMs: 1, what: `${what}: the process to exit by itself`,
+  });
   await exitsAtOnce(child, what);
+  assertSameStore(old, what);
 }
 
-// ============================================================ not a handshake
+// ============================================================ not this plugin's tool server
 
-test('the reviewer\'s case: a full setup, no store, the stand-in app-server and an unclaimed token in the environment, with no handshake of a tool server, exits 0 at once and creates no store, -wal or -shm', OPTIONS, async (t) => {
+test('the reviewer\'s case: a full setup, no store, the stand-in app-server and an unclaimed token in the environment, launched by a process that is not this plugin\'s tool server, exits 0 at once, says { refused: launcher } where it has a channel, and creates no store, -wal or -shm', OPTIONS, async (t) => {
   const w = await world(t);
   const b = w.setUp();
   const before = listTree(b.home);
@@ -292,12 +255,12 @@ test('the reviewer\'s case: a full setup, no store, the stand-in app-server and 
     const child = w.run(b.home, { envToken: UNCLAIMED, handshake });
     await exitsAtOnce(child, what);
     assertNoStore(b.home, what);
-    assertAsked(child, handshake, what);
+    assertRefused(child, handshake, what);
     assert.deepEqual(listTree(b.home), before, `${what}: nothing created or removed under home`);
   }
 });
 
-test('with a store and a claimed token in the environment, but no handshake of a tool server, it exits 0 at once: the row, the lease and the files stay as they were', OPTIONS, async (t) => {
+test('with a store and a claimed token in the environment, launched by a process that is not this plugin\'s tool server, it exits 0 at once: the row, the lease and the files stay as they were', OPTIONS, async (t) => {
   const w = await world(t);
   const b = w.setUp();
   const ctx = codexStore(w.s, b.home);
@@ -309,24 +272,16 @@ test('with a store and a claimed token in the environment, but no handshake of a
     assert.ok(claimed, `set-up: ${what}: a claimed token`);
     const raw = rawRow(ctx.store);
     const files = listTree(b.home);
-    const child = w.run(b.home, { envToken: claimed, handshake });
+    const child = w.run(b.home, { envToken: claimed, handshake: handshake?.answer?.token === UNCLAIMED ? { answer: { token: claimed } } : handshake });
     await exitsTouchingNothing(child, ctx.store, raw, `${what} (claimed token in the environment)`);
-    assertAsked(child, handshake, what);
-    assert.equal(rawRow(ctx.store), raw, `${what}: the row is not renewed: the environment's token counts for nothing`);
+    assertRefused(child, handshake, what);
+    assert.equal(rawRow(ctx.store), raw, `${what}: the row is not renewed`);
     assert.equal(holderOf(ctx.store), null, `${what}: the lease not taken`);
     assert.deepEqual(listTree(b.home), files, `${what}: no file created or removed under home`);
   }
 });
 
-// ============================================================ the launcher is checked first
-
-test('parentPidOf(pid) gives the parent pid from ps, and null for a pid that does not exist', { timeout: 60_000 }, () => {
-  assert.equal(typeof mailroomModule.parentPidOf, 'function', 'mailroom.js exports parentPidOf');
-  assert.equal(mailroomModule.parentPidOf(process.pid), process.ppid, 'the parent of this test process');
-  assert.equal(mailroomModule.parentPidOf(2 ** 22 + 12_345), null, 'null for a pid that does not exist');
-});
-
-test('the real script started by a parent that is not a tool server of the app-server (the test itself), with a full setup, the stand-in app-server and an older store: it exits 0 at once, never asks, and leaves the store byte for byte as it was', OPTIONS, async (t) => {
+test('the real script started by a parent that is not a tool server of the app-server (the test itself), with a full setup, the stand-in app-server and a closed older store: it exits 0 at once, says { refused: launcher } and never asks, and leaves the store byte for byte as it was', OPTIONS, async (t) => {
   const w = await world(t);
   const b = w.setUp();
   const old = olderStore(w.s, b.home);
@@ -340,97 +295,170 @@ test('the real script started by a parent that is not a tool server of the app-s
   for (const [what, how] of cases) {
     const child = w.direct(b.home, how);
     await exitsLeavingStore(child, old, what);
-    assertSameStore(old, what);
-    assert.equal(child.asked, null, `${what}: the script never asks for a token when its launcher is not a tool server of the app-server (it asked ${JSON.stringify(child.asked)})`);
+    if (how.ipc) assert.deepEqual(child.asked, { refused: 'launcher' }, `${what}: the script says { refused: 'launcher' } and never asks for a token (its first message: ${JSON.stringify(child.asked)})`);
     assert.deepEqual(listTree(b.home), before, `${what}: nothing created or removed under home`);
   }
 });
+
+// ============================================================ launcherOf
+
+test('launcherOf(pid) gives the parent pid, the real path of the executable and the real path of the script (its first argument, resolved against its working folder), and null for a pid that does not exist', OPTIONS, async (t) => {
+  assert.equal(typeof mailroomModule.launcherOf, 'function', 'mailroom.js exports launcherOf');
+  const s = scratch(t, 'issue146-launcher-');
+  const start = children(t, s);
+  fs.writeFileSync(path.join(s.dir, 'sleeper.cjs'), 'setInterval(() => {}, 1e6);\n');
+  // Started with a relative script path, from its own working folder.
+  const child = start(process.execPath, ['sleeper.cjs', 'one', 'two'], { cwd: s.dir, stdio: 'ignore' });
+  await waitFor(() => (spawnSync('/bin/ps', ['-o', 'args=', '-p', String(child.proc.pid)], { encoding: 'utf8' }).stdout ?? '').includes('sleeper.cjs'), {
+    timeoutMs: 20_000, what: 'set-up: ps to show the sleeper',
+  });
+  assert.deepEqual(mailroomModule.launcherOf(child.proc.pid), {
+    parentPid: process.pid,
+    executable: fs.realpathSync(process.execPath),
+    script: fs.realpathSync(path.join(s.dir, 'sleeper.cjs')),
+  }, 'the launcher of a node run of a script');
+  assert.equal(mailroomModule.launcherOf(2 ** 22 + 12_345), null, 'null for a pid that does not exist');
+});
+
+// ============================================================ the checks in-process
 
 // The app-server look of a stand-in, for the in-process tests that give lookUp.
 const APP_PID = 4242;
 const APP_LOOK = Object.freeze({ executable: APP_CODEX, args: [APP_CODEX, 'app-server'], startedAt: 'Sun Dec 27 09:00:00 2026' });
 const PPID = 5151; // the tool server, as main's deps.ppid
 
-test('main(argv, deps) with a parentOf that names another parent (or none) returns off: it never calls receiveToken, and an older store stays byte for byte as it was', OPTIONS, async (t) => {
-  const w = await world(t);
-  const b = w.setUp();
-  const old = olderStore(w.s, b.home);
+// A set-up home with a closed older store, and main's deps for a launch by
+// this plugin's tool server (PPID) under the app-server APP_PID, each part
+// overridable; reports, the launcherOf and lookUp calls and the asks recorded.
+function refusalWorld(t) {
+  const s = scratch(t, 'issue146-refused-');
+  const b = makeHome(s, 'home', 'codex', { machine: 'mac-test', account: 'kq-msg@example.com' });
+  const old = olderStore(s, b.home);
+  const emptyPath = path.join(s.dir, 'empty-path');
+  fs.mkdirSync(emptyPath);
   const before = listTree(b.home);
-  const appServerPid = w.app.proc.pid; // a real app-server look, so that only the launcher check stops it
-  for (const [what, parent] of [['another parent', appServerPid + 1], ['no parent known (ps failed)', null]]) {
-    let asked = 0;
-    const parents = [];
-    const env = envWithoutOrca({ HOME: b.home, PATH: w.emptyPath });
+  const depsFor = (over = {}, rec = { reports: [], launchers: [], looks: [], asked: 0 }) => {
+    const env = envWithoutOrca({ HOME: b.home, PATH: emptyPath });
     delete env[OLD_TOKEN_VAR];
-    const result = await within(main(['--app-server', String(appServerPid)], {
+    const deps = {
       home: b.home,
       env,
       ppid: PPID,
-      parentOf: (pid) => {
-        parents.push(pid);
-        return parent;
-      },
+      launcherOf: (pid) => (pid === PPID ? toolServerLauncher(APP_PID) : null),
+      lookUp: (pid) => (pid === APP_PID ? APP_LOOK : null),
       receiveToken: async () => {
-        asked += 1;
-        return old.token;
+        rec.asked += 1;
+        return null; // the handshake itself is not under test here
       },
+      report: (message) => rec.reports.push(message),
       tokens: TOKENS,
       certs,
       makePubSub: () => {
-        throw new Error('no Pub/Sub may be made for a launch by another parent');
+        throw new Error('no Pub/Sub may be made for a refused launch');
       },
       every: () => () => {},
       queue: queueRecorder(true).queue,
       log: () => {},
-    }), EXIT_BOUND_MS, `${what}: main to return`);
-    assert.equal(asked, 0, `${what}: receiveToken is never called when the launcher is not a tool server of the app-server`);
-    assert.equal(result, 'off', `${what}: main returns off (got ${JSON.stringify(result)})`);
-    assert.ok(parents.length > 0 && parents.every((pid) => pid === PPID), `${what}: the launcher is checked as parentOf(deps.ppid) (calls: ${JSON.stringify(parents)})`);
-    assertSameStore(old, what);
-    assert.deepEqual(listTree(b.home), before, `${what}: nothing created or removed under home`);
+      ...over,
+    };
+    for (const key of ['launcherOf', 'lookUp']) {
+      const fn = deps[key];
+      if (typeof fn === 'function') {
+        deps[key] = (pid) => {
+          rec[key === 'launcherOf' ? 'launchers' : 'looks'].push(pid);
+          return fn(pid);
+        };
+      }
+    }
+    return { deps, rec };
+  };
+  return { s, b, old, before, depsFor };
+}
+
+const argvOf = (pid) => ['--app-server', String(pid)];
+const thrower = () => {
+  throw Object.assign(new Error('ps: operation not permitted'), { code: 'EPERM' });
+};
+
+test('main refuses a launch that is not this plugin\'s tool server under the app-server: one report { refused: <reason> }, off, never an ask, and an older store stays byte for byte as it was', { timeout: 60_000 }, async (t) => {
+  const r = refusalWorld(t);
+  const otherServer = path.join(r.s.dir, 'other-plugin', 'scripts', 'server.js');
+  fs.mkdirSync(path.dirname(otherServer), { recursive: true });
+  fs.writeFileSync(otherServer, '// another plugin\'s tool server\n');
+  const good = toolServerLauncher(APP_PID);
+  const cases = [
+    ['the launcher\'s parent is another process', { launcherOf: () => ({ ...good, parentPid: APP_PID + 1 }) }, 'launcher'],
+    ['the launcher is the app-server itself (its parent is another pid)', { ppid: APP_PID, launcherOf: () => ({ parentPid: 1, executable: APP_CODEX, script: null }) }, 'launcher'],
+    ['the launcher runs another executable', { launcherOf: () => ({ ...good, executable: '/bin/sh' }) }, 'launcher'],
+    ['the launcher runs mailroom.js, not server.js', { launcherOf: () => ({ ...good, script: fs.realpathSync(SCRIPT) }) }, 'launcher'],
+    ['the launcher runs another plugin\'s server.js', { launcherOf: () => ({ ...good, script: fs.realpathSync(otherServer) }) }, 'launcher'],
+    ['the launcher runs no script', { launcherOf: () => ({ ...good, script: null }) }, 'launcher'],
+    ['launcherOf gives null', { launcherOf: () => null }, 'lookup-failed'],
+    ['launcherOf throws (EPERM)', { launcherOf: thrower }, 'lookup-failed'],
+    ['lookUp of the app-server gives null', { lookUp: () => null }, 'lookup-failed'],
+    ['lookUp of the app-server throws (EPERM)', { lookUp: thrower }, 'lookup-failed'],
+    ['the app-server is not the bundled codex', { lookUp: () => ({ executable: '/usr/local/bin/codex', args: ['codex', 'app-server'], startedAt: APP_LOOK.startedAt }) }, 'app-server'],
+    ['the bundled codex, not as app-server', { lookUp: () => ({ ...APP_LOOK, args: [APP_CODEX, 'exec-server'] }) }, 'app-server'],
+  ];
+  for (const [what, over, reason] of cases) {
+    const { deps, rec } = r.depsFor(over);
+    const result = await within(main(argvOf(APP_PID), deps), 20_000, `${what}: main to return`);
+    assert.deepEqual(rec.reports, [{ refused: reason }], `${what}: one report { refused: '${reason}' } (got ${JSON.stringify(rec.reports)})`);
+    assert.equal(rec.asked, 0, `${what}: never asks for the token`);
+    assert.equal(result, 'off', `${what}: off (got ${JSON.stringify(result)})`);
+    assert.ok(rec.launchers.every((pid) => pid === deps.ppid), `${what}: the launcher is looked up as launcherOf(deps.ppid) (calls: ${JSON.stringify(rec.launchers)})`);
+    assertSameStore(r.old, what);
+    assert.deepEqual(listTree(r.b.home), r.before, `${what}: nothing created or removed under home`);
+  }
+
+  // The contrast: this plugin's tool server under the bundled app-server asks.
+  const { deps, rec } = r.depsFor();
+  const result = await within(main(argvOf(APP_PID), deps), 20_000, 'the contrast: main to return');
+  assert.deepEqual(rec.reports, [], `the contrast: no refusal (got ${JSON.stringify(rec.reports)})`);
+  assert.equal(rec.asked, 1, 'the contrast: it asks for the token once its checks hold');
+  assert.ok(rec.launchers.length > 0 && rec.looks.includes(APP_PID), 'the contrast: the launcher and the app-server were looked up before the ask');
+  assert.equal(result, 'off', 'the contrast: off, as the handshake gives null');
+  assertSameStore(r.old, 'the contrast with no token');
+});
+
+test('main under Orca, or with no valid --app-server, reports nothing, never asks and gives off', { timeout: 60_000 }, async (t) => {
+  const r = refusalWorld(t);
+  for (const [what, argv, over] of [
+    ['under Orca', argvOf(APP_PID), { env: envWithoutOrca({ HOME: r.b.home, ORCA_AGENT_SESSION_ID: 'x' }) }],
+    ['no --app-server', [], {}],
+    ['--app-server 0', ['--app-server', '0'], {}],
+    ['--app-server not a number', ['--app-server', 'x'], {}],
+  ]) {
+    const { deps, rec } = r.depsFor(over);
+    delete deps.env[OLD_TOKEN_VAR];
+    const result = await within(main(argv, deps), 20_000, `${what}: main to return`);
+    assert.deepEqual(rec.reports, [], `${what}: nothing is reported`);
+    assert.equal(rec.asked, 0, `${what}: never asks`);
+    assert.equal(result, 'off', `${what}: off`);
+    assertSameStore(r.old, what);
   }
 });
 
-// Only a tool server of the plugin starts the process (scenario "The process
-// run by hand"): its launcher is a child of the app-server, never the
-// app-server itself (2026-12-28: a check that also took ppid === app-server
-// was not caught by any test).
-test('main(argv, deps) whose own parent is the app-server itself (deps.ppid is the app-server, whose parent is another pid) returns off: it never calls receiveToken, and an older store stays byte for byte as it was', OPTIONS, async (t) => {
-  const w = await world(t);
-  const b = w.setUp();
-  const old = olderStore(w.s, b.home);
-  const before = listTree(b.home);
-  const appServerPid = w.app.proc.pid; // a real app-server look, so that only the launcher check stops it
-  let asked = 0;
-  const parents = [];
-  const env = envWithoutOrca({ HOME: b.home, PATH: w.emptyPath });
-  delete env[OLD_TOKEN_VAR];
-  const result = await within(main(['--app-server', String(appServerPid)], {
-    home: b.home,
-    env,
-    ppid: appServerPid,
-    parentOf: (pid) => {
-      parents.push(pid);
-      return pid === appServerPid ? 1 : null;
-    },
-    receiveToken: async () => {
-      asked += 1;
-      return old.token;
-    },
-    tokens: TOKENS,
-    certs,
-    makePubSub: () => {
-      throw new Error('no Pub/Sub may be made for a launch by the app-server itself');
-    },
-    every: () => () => {},
-    queue: queueRecorder(true).queue,
-    log: () => {},
-  }), EXIT_BOUND_MS, 'main to return');
-  assert.equal(asked, 0, 'receiveToken is never called when the launcher is the app-server itself, not a tool server of it');
-  assert.equal(result, 'off', `main returns off (got ${JSON.stringify(result)})`);
-  assert.ok(parents.every((pid) => pid === appServerPid), `the launcher is checked as parentOf(deps.ppid) (calls: ${JSON.stringify(parents)})`);
-  assertSameStore(old, 'a launch by the app-server itself');
-  assert.deepEqual(listTree(b.home), before, 'nothing created or removed under home');
+test('main with the real lookUp: this test\'s node as the app-server is refused for its app-server, and a pid that runs nothing for a failed look-up', OPTIONS, async (t) => {
+  const r = refusalWorld(t);
+  const s = scratch(t, 'issue146-gone-');
+  const start = children(t, s);
+  const gone = start(process.execPath, ['-e', 'setInterval(()=>{},1e6)'], { stdio: 'ignore' });
+  const gonePid = gone.proc.pid;
+  gone.proc.kill('SIGKILL');
+  await gone.exited;
+  for (const [what, appServerPid, reason] of [
+    ['this test\'s node as the app-server', process.pid, 'app-server'],
+    ['an app-server pid that runs nothing', gonePid, 'lookup-failed'],
+  ]) {
+    const { deps, rec } = r.depsFor({ launcherOf: (pid) => (pid === PPID ? toolServerLauncher(appServerPid) : null) });
+    delete deps.lookUp; // the real look-up
+    const result = await within(main(argvOf(appServerPid), deps), 20_000, `${what}: main to return`);
+    assert.deepEqual(rec.reports, [{ refused: reason }], `${what}: one report { refused: '${reason}' } (got ${JSON.stringify(rec.reports)})`);
+    assert.equal(rec.asked, 0, `${what}: never asks`);
+    assert.equal(result, 'off', `${what}: off`);
+    assertSameStore(r.old, what);
+  }
 });
 
 // ============================================================ a launch by a tool server, in-process, with no real deadline
@@ -444,9 +472,10 @@ const WATCH_MS = 2222;
 const RENEW_MS = 3333;
 
 // A home with its store (no lease held) and the stand-ins of main's deps:
-// parentOf names the app-server for deps.ppid, receiveToken gives a promise
-// that the test resolves with reply(), the clock is the test's, every() is
-// recorded and runs nothing by itself, lookUp and alive are stand-ins.
+// launcherOf names this plugin's tool server under the app-server for
+// deps.ppid, receiveToken gives a promise that the test resolves with reply(),
+// the clock is the test's, every() is recorded and runs nothing by itself,
+// lookUp and alive are stand-ins, report is recorded.
 function inProcess(t, prefix) {
   const s = scratch(t, prefix);
   const b = makeHome(s, 'home', 'codex', { machine: 'mac-test', account: 'kq-msg@example.com' });
@@ -460,7 +489,7 @@ function inProcess(t, prefix) {
   const env = envWithoutOrca({ HOME: b.home, PATH: emptyPath });
   delete env[OLD_TOKEN_VAR];
   const d = {
-    s, b, ctx, now: T1, lookUps: 0, alive: true, asked: 0, schedules: [],
+    s, b, ctx, now: T1, lookUps: 0, lookUpsAtAsk: null, alive: true, asked: 0, schedules: [], reports: [],
   };
   let reply;
   const replied = new Promise((resolve) => { reply = resolve; });
@@ -473,9 +502,11 @@ function inProcess(t, prefix) {
     home: b.home,
     env,
     ppid: PPID,
-    parentOf: (pid) => (pid === PPID ? APP_PID : null),
+    launcherOf: (pid) => (pid === PPID ? toolServerLauncher(APP_PID) : null),
+    report: (message) => d.reports.push(message),
     receiveToken: () => {
       d.asked += 1;
+      d.lookUpsAtAsk = d.lookUps;
       gotAsked();
       return replied;
     },
@@ -510,7 +541,7 @@ function inProcess(t, prefix) {
 // Settles with { result } or { error } when the promise does, for a race.
 const settled = (promise) => promise.then((result) => ({ settled: true, result }), (error) => ({ settled: true, error }));
 
-test('main with a launcher that is a tool server of the app-server and a claimed token handed over IPC runs: nothing is read before the reply, the row holds the token at the reply\'s time, the renewal writes its own time, and the app-server gone ends it', { timeout: 60_000 }, async (t) => {
+test('main launched by this plugin\'s tool server under the app-server, with a claimed token handed over IPC, runs: both are looked up before the ask, nothing is read before the reply, the row holds the token at the reply\'s time, the renewal writes its own time, and the app-server gone ends it', { timeout: 60_000 }, async (t) => {
   const d = inProcess(t, 'issue146-launch-main-');
   const token = claimMailroomProcess(d.ctx.store, { now: T1 });
   assert.ok(token, 'set-up: the tool server\'s claim at T1');
@@ -527,8 +558,9 @@ test('main with a launcher that is a tool server of the app-server and a claimed
   });
 
   const first = await Promise.race([d.askedNow.then(() => ({ asked: true })), done]);
-  assert.deepEqual(first, { asked: true }, `main asks for the token (it settled first: ${JSON.stringify(first)})`);
-  assert.equal(d.lookUps, 0, 'before the reply, the app-server is not looked up');
+  assert.deepEqual(first, { asked: true }, `main asks for the token (it settled first: ${JSON.stringify(first)}; reports: ${JSON.stringify(d.reports)})`);
+  assert.deepEqual(d.reports, [], 'no refusal');
+  assert.ok(d.lookUpsAtAsk >= 1, 'the app-server is looked up before the ask');
   assert.equal(rawRow(d.ctx.store), claimedRaw, 'before the reply, the row stays as the tool server wrote it');
   assert.equal(holderOf(d.ctx.store), null, 'before the reply, the lease is not taken');
   assert.deepEqual(d.schedules, [], 'before the reply, nothing is scheduled');
@@ -554,7 +586,7 @@ test('main with a launcher that is a tool server of the app-server and a claimed
   assert.equal(rawRow(d.ctx.store), null, 'its row deleted');
 });
 
-test('main with a launcher that is a tool server of the app-server, whose handshake gives null: off, and nothing is read or written', { timeout: 60_000 }, async (t) => {
+test('main launched by this plugin\'s tool server under the app-server, whose handshake gives null: off, and nothing is read or written', { timeout: 60_000 }, async (t) => {
   const d = inProcess(t, 'issue146-launch-main-null-');
   const token = claimMailroomProcess(d.ctx.store, { now: T1 });
   assert.ok(token, 'set-up: the tool server\'s claim at T1');
@@ -565,38 +597,105 @@ test('main with a launcher that is a tool server of the app-server, whose handsh
   const result = await within(main(['--app-server', String(APP_PID)], d.deps), 20_000, 'main to return');
   assert.equal(result, 'off', `main returns off (got ${JSON.stringify(result)})`);
   assert.equal(d.asked, 1, 'the handshake is asked once');
-  assert.equal(d.lookUps, 0, 'the app-server is not looked up');
+  assert.deepEqual(d.reports, [], 'no refusal');
   assert.equal(rawRow(d.ctx.store), claimedRaw, 'the row stays as the tool server wrote it');
   assert.equal(holderOf(d.ctx.store), null, 'the lease is not taken');
   assert.deepEqual(d.schedules, [], 'nothing is scheduled');
   assert.deepEqual(listTree(d.b.home), files, 'no file created or removed under home');
 });
 
-test('the transport through a real launch: the script, started by a tool server of the stand-in app-server, asks { ask: token } once and, once answered, closes its own channel', OPTIONS, async (t) => {
-  const w = await world(t);
-  const b = w.setUp();
-  const before = listTree(b.home);
-  // No store: the script then ends at once after the reply (not-asked), so no
-  // claim has to stay current in real time.
-  const child = w.launch(b.home, { mode: 'answer-open', answer: { token: UNCLAIMED } });
-  await exitsAtOnce(child, 'a launch through the chain');
-  assert.deepEqual(child.messages, [{ ask: 'token' }], 'the script sends one message, its ask');
-  assert.equal(child.disconnected, true, 'the script closes the channel itself once answered (the stand-in tool server never does)');
-  assertNoStore(b.home, 'a token with no store');
-  assert.deepEqual(listTree(b.home), before, 'nothing created or removed under home');
+// ============================================================ the receiver of the token, with a fake channel
+
+// A fake process side of an IPC channel: send() records (and calls back with
+// error, null unless given), disconnect() records; the test plays the tool
+// server with emit('message', ...) and emit('disconnect').
+function fakeChannel({ sendError = null } = {}) {
+  const proc = new EventEmitter();
+  proc.channel = {};
+  proc.sent = [];
+  proc.disconnects = 0;
+  proc.send = (message, cb) => {
+    proc.sent.push(message);
+    if (cb) queueMicrotask(() => cb(sendError));
+    return true;
+  };
+  proc.disconnect = () => {
+    proc.disconnects += 1;
+  };
+  return proc;
+}
+
+// The state of a promise after the queued microtasks and one turn.
+async function stateOf(promise) {
+  let state = { pending: true };
+  promise.then((value) => { state = { value }; });
+  await new Promise((resolve) => setImmediate(resolve));
+  return state;
+}
+
+test('receiveToken asks { ask: token } and gives the token of a reply { token: <nonempty string> }; any other reply, a closed channel, a failed send, no channel, or no reply within waitMs gives null; the channel is closed after it', { timeout: 60_000 }, async (t) => {
+  {
+    const proc = fakeChannel();
+    const got = receiveToken({ proc, waitMs: 1000 });
+    assert.deepEqual(proc.sent, [{ ask: 'token' }], 'it asks once');
+    proc.emit('message', { token: 'x' });
+    assert.equal(await got, 'x', 'a reply { token: \'x\' } gives \'x\'');
+    assert.ok(proc.disconnects >= 1, 'the channel is closed after the reply');
+  }
+  for (const [what, reply] of [['an empty token', { token: '' }], ['a bare string', 'x'], ['no token', { hello: 'kq' }], ['a token that is not a string', { token: 1234 }], ['null', null]]) {
+    const proc = fakeChannel();
+    const got = receiveToken({ proc, waitMs: 1000 });
+    proc.emit('message', reply);
+    assert.equal(await got, null, `${what}: null`);
+    assert.ok(proc.disconnects >= 1, `${what}: the channel is closed`);
+  }
+  {
+    const proc = fakeChannel();
+    const got = receiveToken({ proc, waitMs: 1000 });
+    proc.emit('disconnect');
+    assert.equal(await got, null, 'a channel that closes before a reply gives null');
+  }
+  {
+    const proc = fakeChannel({ sendError: new Error('channel closed') });
+    assert.equal(await receiveToken({ proc, waitMs: 1000 }), null, 'a send that fails gives null');
+  }
+  {
+    const proc = new EventEmitter();
+    proc.send = () => {
+      throw new Error('no channel: nothing may be sent');
+    };
+    assert.equal(await receiveToken({ proc, waitMs: 1000 }), null, 'no channel gives null');
+  }
+  {
+    t.mock.timers.enable({ apis: ['setTimeout'] });
+    const proc = fakeChannel();
+    const got = receiveToken({ proc, waitMs: 777 });
+    t.mock.timers.tick(776);
+    assert.deepEqual(await stateOf(got), { pending: true }, 'no answer yet before waitMs');
+    t.mock.timers.tick(1);
+    assert.deepEqual(await stateOf(got), { value: null }, 'no reply within waitMs gives null');
+    assert.ok(proc.disconnects >= 1, 'the channel is closed at the timeout');
+    proc.emit('message', { token: 'late' });
+    assert.deepEqual(await stateOf(got), { value: null }, 'a reply after the timeout changes nothing');
+    t.mock.timers.reset();
+  }
 });
+
+// ============================================================ main with a token but no store, and with none
 
 test('main(argv, { receiveToken }) with a handshake that gives null returns off and creates nothing under home, also with a token in deps.env and the stand-in app-server', OPTIONS, async (t) => {
   const w = await world(t);
   const b = w.setUp();
   const before = listTree(b.home);
   let asked = 0;
+  const reports = [];
   const env = envWithoutOrca({ HOME: b.home, PATH: w.emptyPath, [OLD_TOKEN_VAR]: UNCLAIMED });
   const result = await within(main(['--app-server', String(w.app.proc.pid)], {
     home: b.home,
     env,
     ppid: PPID,
-    parentOf: (pid) => (pid === PPID ? w.app.proc.pid : null),
+    launcherOf: (pid) => (pid === PPID ? toolServerLauncher(w.app.proc.pid) : null),
+    report: (message) => reports.push(message),
     receiveToken: async () => {
       asked += 1;
       return null;
@@ -607,17 +706,14 @@ test('main(argv, { receiveToken }) with a handshake that gives null returns off 
       throw new Error('no Pub/Sub may be made for a launch with no handshake');
     },
   }), EXIT_BOUND_MS, 'main to return');
-  assert.equal(result, 'off', `main returns off when the handshake gives no token (got ${JSON.stringify(result)})`);
+  assert.equal(result, 'off', `main returns off when the handshake gives no token (got ${JSON.stringify(result)}; reports: ${JSON.stringify(reports)})`);
   assertNoStore(b.home, 'main with no handshake token');
   assert.deepEqual(listTree(b.home), before, 'nothing created under home');
   assert.ok(asked <= 1, 'the handshake is asked at most once');
 });
 
-// ============================================================ a token but no store: nothing is created
-
 // With no store there can be no claim of a tool server, so a nonempty token
 // is one that nobody asked for: the process creates no store to check it.
-// The app-server look is a stand-in here (no process is started).
 
 test('startCodexMailroom with a full setup, the app-server, a nonempty token and no store gives not-asked and creates no store, -wal or -shm', { timeout: 60_000 }, async (t) => {
   const s = scratch(t, 'issue146-nostore-');
@@ -650,13 +746,15 @@ test('main(argv, { receiveToken }) with a handshake token, a full setup, the sta
   const w = await world(t);
   const b = w.setUp();
   const before = listTree(b.home);
+  const reports = [];
   const env = envWithoutOrca({ HOME: b.home, PATH: w.emptyPath });
   delete env[OLD_TOKEN_VAR];
   const result = await within(main(['--app-server', String(w.app.proc.pid)], {
     home: b.home,
     env,
     ppid: PPID,
-    parentOf: (pid) => (pid === PPID ? w.app.proc.pid : null),
+    launcherOf: (pid) => (pid === PPID ? toolServerLauncher(w.app.proc.pid) : null),
+    report: (message) => reports.push(message),
     receiveToken: async () => UNCLAIMED,
     tokens: TOKENS,
     certs,
@@ -664,158 +762,7 @@ test('main(argv, { receiveToken }) with a handshake token, a full setup, the sta
       throw new Error('no Pub/Sub may be made for a token that nobody claimed');
     },
   }), EXIT_BOUND_MS, 'main to return');
-  assert.equal(result, 'not-asked', `main returns not-asked (got ${JSON.stringify(result)})`);
+  assert.equal(result, 'not-asked', `main returns not-asked (got ${JSON.stringify(result)}; reports: ${JSON.stringify(reports)})`);
   assertNoStore(b.home, 'main with a token and no store');
   assert.deepEqual(listTree(b.home), before, 'nothing created or removed under home');
-});
-
-// ============================================================ the tool server confirms its claim at the ask
-
-// A fake child as spawn() gives one, with an IPC channel: records what is sent
-// and each disconnect. The test plays the script's ask with ask().
-function ipcChild(pid = 6200) {
-  const child = new EventEmitter();
-  child.pid = pid;
-  child.sent = [];
-  child.disconnects = 0;
-  child.connected = true;
-  child.channel = { unref: () => {} };
-  child.unref = () => {};
-  child.send = (message, cb) => {
-    child.sent.push(message);
-    if (cb) queueMicrotask(() => cb(null));
-    return true;
-  };
-  child.disconnect = () => {
-    child.disconnects += 1;
-    child.connected = false;
-  };
-  child.ask = () => child.emit('message', { ask: 'token' });
-  return child;
-}
-
-function fakeSpawn() {
-  const children = [];
-  const spawnStub = () => {
-    const child = ipcChild(6200 + children.length);
-    children.push(child);
-    return child;
-  };
-  return { children, spawn: spawnStub };
-}
-
-test('spawnMailroomProcess with confirm: it asks confirm at the child\'s ask, not before; false sends no token and closes the channel; true sends one { token }', { timeout: 60_000 }, async () => {
-  for (const [what, answer] of [['confirm false', false], ['confirm true', true]]) {
-    const f = fakeSpawn();
-    let confirms = 0;
-    const child = spawnMailroomProcess({
-      appServerPid: APP_PID, token: UNCLAIMED, env: {}, execPath: '/nowhere/node', spawn: f.spawn,
-      confirm: () => {
-        confirms += 1;
-        return answer;
-      },
-    });
-    assert.ok(child, `${what}: set-up: a child`);
-    assert.equal(confirms, 0, `${what}: confirm is not called before the ask`);
-    assert.deepEqual(child.sent, [], `${what}: nothing is sent before the ask`);
-    child.ask();
-    await new Promise((resolve) => setImmediate(resolve));
-    assert.equal(confirms, 1, `${what}: confirm is called once, at the ask`);
-    if (answer) {
-      assert.deepEqual(child.sent, [{ token: UNCLAIMED }], `${what}: one { token } is sent`);
-    } else {
-      assert.deepEqual(child.sent, [], `${what}: no token is sent when the claim is not confirmed at the ask`);
-      assert.ok(child.disconnects >= 1, `${what}: the channel is closed`);
-    }
-  }
-});
-
-// A set-up Codex home with its store and no lease held, and a tool server on
-// it whose startMailroomProcess is start(token, second).
-async function toolServerWith(t, start) {
-  const s = scratch(t, 'issue146-confirm-');
-  const b = makeHome(s, 'home', 'codex', { machine: 'mac-test', account: 'kq-msg@example.com' });
-  const google = fakeGoogle({ emptyWaitMs: 20 });
-  google.addSubscription(`inbox-${b.id}`);
-  google.addSubscription(`dir-${b.id}`);
-  const ctx = codexStore(s, b.home, { base: Date.now() - MINUTE });
-  ctx.lease.release();
-  const LONG = 10 * 60 * 60 * 1000;
-  const { input, output } = mcpStreams();
-  const client = mcpClient(input, output);
-  const server = await startCodexToolServer({
-    home: b.home, env: {}, parentExecutable: APP_CODEX, input, output,
-    pubsub: google.client('tool-server'), tokens: TOKENS, certs, queue: queueRecorder(true).queue,
-    wakeEveryMs: 20, log: () => {}, mailroom: { ...FAST, takeoverMs: LONG, acquireEveryMs: LONG },
-    mailroomProcessEveryMs: LONG, untoldEveryMs: LONG, startMailroomProcess: start,
-  });
-  await client.initialize();
-  let ended = null;
-  const end = () => {
-    if (!ended) {
-      client.end();
-      ended = within(server.closed, 20_000, 'the tool server to close');
-    }
-    return ended;
-  };
-  return { ctx, server, end };
-}
-
-test('the tool server\'s confirm, handed to startMailroomProcess: true while its row is current and holds that token; false once the row is replaced, deleted or stale', { timeout: 60_000 }, async (t) => {
-  const calls = [];
-  const ts = await toolServerWith(t, (token, second) => {
-    calls.push({ token, confirm: confirmOf(second) });
-    const child = ipcChild();
-    child.on('error', () => {});
-    return child;
-  });
-  try {
-    assert.equal(calls.length, 1, 'set-up: the process was started once');
-    const [{ token, confirm }] = calls;
-    assert.equal(typeof confirm, 'function', 'the tool server hands a confirm to startMailroomProcess as its second argument { confirm }');
-    assert.equal(confirm(), true, 'true while the row is current and holds the token');
-    writeRow(ts.ctx.store, { token: 'another-process', at: Date.now() });
-    assert.equal(confirm(), false, 'false once another token holds the row');
-    ts.ctx.store.db.prepare('DELETE FROM state WHERE key = ?').run(PROCESS_KEY);
-    assert.equal(confirm(), false, 'false once the row is deleted');
-    writeRow(ts.ctx.store, { token, at: Date.now() - 10 * MINUTE });
-    assert.equal(confirm(), false, 'false once the row is stale');
-    writeRow(ts.ctx.store, { token, at: Date.now() });
-    assert.equal(confirm(), true, 'true again for a current row with the token');
-  } finally {
-    await ts.end();
-  }
-});
-
-test('through the real spawnMailroomProcess with an injected spawn: a row replaced or deleted before the child asks gets no token; a row that stands gets one', { timeout: 60_000 }, async (t) => {
-  const cases = [
-    ['the row stands', () => {}, true],
-    ['the row is replaced before the ask', (store) => writeRow(store, { token: 'another-process', at: Date.now() }), false],
-    ['the row is deleted before the ask', (store) => store.db.prepare('DELETE FROM state WHERE key = ?').run(PROCESS_KEY), false],
-  ];
-  for (const [what, change, sends] of cases) {
-    await t.test(what, async (st) => {
-      const f = fakeSpawn();
-      const tokens = [];
-      const ts = await toolServerWith(st, (token, second) => {
-        tokens.push(token);
-        return spawnMailroomProcess({ appServerPid: APP_PID, token, env: {}, execPath: '/nowhere/node', spawn: f.spawn, confirm: confirmOf(second) });
-      });
-      try {
-        assert.equal(f.children.length, 1, `${what}: set-up: one child`);
-        const [child] = f.children;
-        change(ts.ctx.store);
-        child.ask();
-        await new Promise((resolve) => setImmediate(resolve));
-        if (sends) {
-          assert.deepEqual(child.sent, [{ token: tokens[0] }], `${what}: the token is sent`);
-        } else {
-          assert.deepEqual(child.sent, [], `${what}: no token is sent`);
-          assert.ok(child.disconnects >= 1, `${what}: the channel is closed`);
-        }
-      } finally {
-        await ts.end();
-      }
-    });
-  }
 });
