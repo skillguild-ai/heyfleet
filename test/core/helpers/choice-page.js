@@ -25,6 +25,19 @@ export const AT_ONCE_LINE =
 export const JOB_CHOICE_TOLD =
   'Job waits for your user; do not start it. Heyfleet tells the sender it waits. Call show_choice with this id, then wait; your user may also answer in words. On a yes in words, call inbox with start set to this id, then do it; on no, end it as refused.';
 export const JOB_CHOICE = JOB_CHOICE_TOLD.replace('Heyfleet tells the sender it waits. ', '');
+// The same line in Orca, mail and inbox (2026-12-28): Orca draws no silent
+// turn, so its show_choice sentence also says to end the turn with a visible
+// line, not NO_REPLY. Kept short, so that a worst-case answer stays under the
+// size limit (review of 2026-12-28). The other apps keep the line above.
+const SHOW_CHOICE_SENTENCE = 'Call show_choice with this id, then wait; your user may also answer in words. ';
+export const ORCA_SHOW_CHOICE_SENTENCE =
+  'Call show_choice with this id, end the turn with a visible line, not NO_REPLY, then wait for a press or words. ';
+const inOrca = (line) => {
+  assert.ok(line.includes(SHOW_CHOICE_SENTENCE), `the line holds the show_choice sentence: ${line}`);
+  return line.replace(SHOW_CHOICE_SENTENCE, ORCA_SHOW_CHOICE_SENTENCE);
+};
+export const JOB_CHOICE_TOLD_ORCA = inOrca(JOB_CHOICE_TOLD);
+export const JOB_CHOICE_ORCA = inOrca(JOB_CHOICE);
 
 export const CHOICE_URI_TEXT = 'ui://heyfleet/choice.html';
 export const PAGE_MIME_TEXT = 'text/html;profile=mcp-app';

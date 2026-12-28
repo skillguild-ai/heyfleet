@@ -12,7 +12,8 @@
 // earlier one. The next Codex tool server that runs writes each line, with
 // the waker's text, to its standard error, once, and deletes each outcome
 // right after its write; the row goes with its last outcome. An outcome
-// UNTOLD_MAX_AGE_MS old is deleted with no line.
+// UNTOLD_MAX_AGE_MS old is deleted with no line, by a tool server or by the
+// background process.
 
 import { inTransaction } from '../core/store.js';
 import { chatIdentity } from '../core/chats.js';
@@ -105,6 +106,20 @@ export function recordUntold(store, { kind, chat, messages, now = Date.now() } =
       if (!owed.some((earlier) => same(earlier, outcome))) owed.push(outcome);
       store.setState(key, encode(owed));
     }
+  });
+}
+
+// Deletes, with no line, each outcome that is maxAgeMs old; gives the
+// number of outcomes that went (a row can hold several, 2026-12-28). The
+// background process calls it at its start and at each renewal, so that
+// nothing outlives 7 days while only it runs (2026-12-28).
+export function expireUntold(store, { now = Date.now(), maxAgeMs = UNTOLD_MAX_AGE_MS } = {}) {
+  if (!Number.isFinite(now)) return 0;
+  const count = () => rows(store).reduce((n, row) => n + (row.bad ? 0 : row.owed.length), 0);
+  return inTransaction(store, () => {
+    const before = count();
+    dropOld(store, now, maxAgeMs);
+    return before - count();
   });
 }
 
