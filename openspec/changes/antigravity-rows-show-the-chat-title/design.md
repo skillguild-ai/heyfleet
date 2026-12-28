@@ -28,6 +28,17 @@ A throwaway mod plugin, installed only for a test folder, showed links to a test
 - **Where.** Only in the page-only tools, and so only in the panel page: `panel_state` carries the titles in its JSON text and in its structured content; `panel_change` carries them only in its structured content, in `state`, the new state after the action, while its text is the action's result; the app does not offer these tools to the agent. The tools that the agent calls carry no title: `friends` `mailboxes` keeps each chat by its id and with no title, as the requirement says.
 - **No press.** `PANEL_PRESS_ON` stays without Antigravity; a row has no press, as before.
 
+## Live check of 2026-12-28
+
+In the Antigravity desktop app 2.43.1, with a test build of this change in the app's plugin folder only, from 08:10 to 08:20, then the published release put back (the same files as the release, version 0.6.0). Three new test chats were made for it; no other chat was used.
+
+- Each held row of the panel showed the title that the app's sidebar shows for that chat, for every chat that held a name [tested 2026-12-28].
+- A test chat renamed in the app to a title of 217 characters showed its first 199 and "…", wrapped over several lines; the sidebar cuts it shorter on its own [tested 2026-12-28].
+- After a rename, the next draw showed the new title. The draw is the one that the panel's Refresh button makes: a panel opened again from the app's sidebar keeps the state it last drew [tested 2026-12-28].
+- A held chat with no title could not be made in the app: each chat takes its title from its first message, a blank rename is refused and the old title stays, and an archived chat keeps its title. "No title found" is checked by the tests only [tested 2026-12-28].
+- Asked for its Heyfleet tools, the agent named `friends`, `inbox`, `log`, `open_panel`, `send`, `show_choice` and `whoami`, and said that none of `panel_state`, `panel_change`, `choice_state` and `choice_press` was among them. This is the model's own account, not a look at the list that the app gives it [tested 2026-12-28].
+- After the release was put back, the panel showed its rows without titles again.
+
 ## Decisions
 
 Each decision says what, why, its drawback, what else was possible, the date, and who decided.
