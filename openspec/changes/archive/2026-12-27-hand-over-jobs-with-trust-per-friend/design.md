@@ -546,6 +546,14 @@ The maintainer decided this when asked at the end of the live checks, as step 11
 - Drawback: in Claude Code and in Antigravity the user finds the chat of a row by hand. Antigravity's press, when it comes, depends on a local address of the app that its maker does not describe, and that can change with an update of the app.
 - What else was possible: in Claude Code, a press that makes Heyfleet's own program `open` the `claude://` link, as the press of Codex does with its link (the link brings the app to the front and switches the chat that it shows, tested 2026-12-20); in Antigravity, building the press with the local address before 0.6.0 (one more live round before the release).
 
+### 80. The change is archived with the job across two computers not run (maintainer, 2026-12-27)
+
+The maintainer decided this when asked whether to run the job check across two computers now. The change is archived, and 0.6.0 stays released, with the part of step 11.7 across two computers not run. Box 11.7 stays open; the check across two computers is later work of its own.
+
+- Why: on one computer every app took part, and the runs together passed every outcome, at once, waiting with a press, refused by a press and failed, with `log` agreeing on both sides ("Live checks"). The release text of 0.6.0 already says that a job between two computers is still to be tried. The second computer needs the maintainer there.
+- Drawback: a fault that shows only between two computers, such as an older version on the other side or the end of a job crossing from one computer to the other, is found only in use or in the later check.
+- What else was possible: waiting to merge until the maintainer has updated the second computer and pressed the test jobs there.
+
 ## Wire format v1 additions
 
 Decided by AI, 2026-12-25, for the test author of step 2 and the developer alike; `docs/design.md` takes it over in step 12. Everything not named here stays as the table "Wire format v1" in `docs/design.md` says, byte for byte.
@@ -839,7 +847,7 @@ Twelfth round run on 2026-12-27 with test build `0.6.0-test.9` (main as merged t
 
 - The choice is drawn and pressed in all five apps, and its switch stays on in each. No switch changes after this round.
 - A press on a held mailbox row opens the right chat in Codex, GitHub Copilot and Orca, where its switch is on. In Claude Code it stays off: the engine allows a mod link only when it is https, or http to localhost, so it draws the `claude://` link of decision 44 as plain text, and no other means was found. In Antigravity it stays off: a means was seen (the local address of its sidebar, whose port can change when the app starts again), not tried and not built. The maintainer was asked about the rows of these two apps, as 11.8 says, and decided on 2026-12-27 (decision 79): Claude Code stays as it is, and Antigravity gets a press in a later version.
-- The English text received in Antigravity (11.1) passed after the release, on the published 0.6.0 ("Live checks, thirteenth round"). The job across two computers (11.7) runs with the published 0.6.0 on the second computer too.
+- The English text received in Antigravity (11.1) passed after the release, on the published 0.6.0 ("Live checks, thirteenth round"). The job across two computers (11.7) was not run; the maintainer decided to archive the change without it, and it stays open as later work (decision 80).
 - A restart of the whole Orca app with an old choice (11.4) was not tried, since it stops every bot of Orca; a restart of Orca's tool server passed in the first round.
 
 ## Live checks, thirteenth round (2026-12-27)
