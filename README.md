@@ -282,7 +282,7 @@ Where each app shows the choice and the panel:
 
 Each app has a panel for its own Heyfleet identity. It shows whether Heyfleet is connected there, the app's address, a button that copies its friend code, a field to add a friend by its code, your friends with their switch "ask me each time" or "start at once", a way to remove a friend, and those who added you and whom you have not added yet, each with a button to add it. Such an entry goes away after seven days at the latest.
 
-The panel also lists the **mailboxes** of this app on this computer: each name, the chat that holds it, by the ID that the app gives the chat, and since when; Orca also shows the chat's title. In Codex, GitHub Copilot and Orca a press on such a row opens that chat. A name that no chat holds says so. The panel does not move a name: to give a name to another chat, tell the agent in that chat. Where you prefer words, the agent shows and changes the same things when you ask, except the titles of Orca's chats, which only Orca's panel shows.
+The panel also lists the **mailboxes** of this app on this computer: each name, the chat that holds it, by the ID that the app gives the chat, and since when; Orca and Antigravity also show the chat's title, as the app lists it, and Antigravity says so where it finds none. In Codex, GitHub Copilot and Orca a press on such a row opens that chat. A name that no chat holds says so. The panel does not move a name: to give a name to another chat, tell the agent in that chat. Where you prefer words, the agent shows and changes the same things when you ask, except the titles of the chats, which only the panel of Orca and that of Antigravity show.
 
 ### Commands
 
