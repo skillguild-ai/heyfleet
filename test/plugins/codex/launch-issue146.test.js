@@ -819,6 +819,32 @@ function sqliteOpens(t, own = []) {
   return opened;
 }
 
+// The reads of the fixture's setup from now on: the calls of fs.existsSync
+// and fs.readFileSync for its config.json and identity.json, counted by file
+// name. Every call goes through unchanged; nothing of a file is kept. The
+// modules use fs's default object, so its methods are wrapped, and put back
+// after the test (the fifth review, 2026-12-28).
+function setupReads(t, home) {
+  const dir = path.dirname(codexStoreFile(home));
+  const watched = new Map([
+    [path.join(dir, 'config.json'), 'config.json'],
+    [path.join(dir, 'identity.json'), 'identity.json'],
+  ]);
+  const counts = { 'config.json': 0, 'identity.json': 0 };
+  for (const method of ['existsSync', 'readFileSync']) {
+    const real = fs[method];
+    fs[method] = function counted(target, ...rest) {
+      const name = typeof target === 'string' ? watched.get(path.resolve(target)) : undefined;
+      if (name) counts[name] += 1;
+      return real.call(this, target, ...rest);
+    };
+    t.after(() => {
+      fs[method] = real;
+    });
+  }
+  return counts;
+}
+
 // What changes at the pid of the app-server after the ask and before the
 // token comes, and the reason that the launch must report for it.
 const ANOTHER_TIME = 'Mon Dec 28 10:00:00 2026';
@@ -848,12 +874,14 @@ test('main checks the app-server again at the handoff: when the second look give
   d.deps.lookCloserMs = 0; // each watch looks closer: no real time decides
   const token = claimMailroomProcess(d.ctx.store, { now: T1 });
   assert.ok(token, 'set-up: the tool server\'s claim at T1');
+  const reads = setupReads(t, d.b.home);
   const done = settled(main(['--app-server', String(APP_PID)], d.deps));
   endsAtCleanUp(t, d, done);
 
   const first = await Promise.race([d.askedNow.then(() => ({ asked: true })), done]);
   assert.deepEqual(first, { asked: true }, `main asks for the token (it settled first: ${JSON.stringify(first)}; reports: ${JSON.stringify(d.reports)})`);
   assert.equal(d.lookUpsAtAsk, 1, 'the app-server is looked up once before the ask');
+  assert.deepEqual(reads, { 'config.json': 0, 'identity.json': 0 }, `nothing of the setup is read before the reply (reads: ${JSON.stringify(reads)})`);
 
   d.now = T2;
   d.reply(token);
@@ -861,6 +889,7 @@ test('main checks the app-server again at the handoff: when the second look give
   assert.deepEqual(started, { started: true }, `the mailroom process starts when the second look is the same app-server (it settled first: ${JSON.stringify(started)}; reports: ${JSON.stringify(d.reports)})`);
   assert.equal(calls.length, 2, `the app-server is looked up once more at the handoff, before the start (look-ups: ${calls.length})`);
   assert.deepEqual(d.reports, [], 'no refusal');
+  assert.ok(reads['config.json'] >= 1 && reads['identity.json'] >= 1, `set-up of the count of setup reads: a handoff that starts reads config.json and identity.json (reads: ${JSON.stringify(reads)})`);
   assert.deepEqual(readMailroomProcess(d.ctx.store), { token, at: T2 }, 'the row holds the token at the reply\'s time T2');
   d.now = T3;
   d.schedule(RENEW_MS).fn();
@@ -885,6 +914,7 @@ for (const [what, change, reason] of HANDOFF_CASES) {
     const claimedRaw = rawRow(d.ctx.store);
     const pullsBefore = d.deps.pubsub.pulls;
     const opened = sqliteOpens(t, [d.ctx.store.db]);
+    const reads = setupReads(t, d.b.home);
     const done = settled(main(['--app-server', String(APP_PID)], d.deps));
     endsAtCleanUp(t, d, done);
 
@@ -898,6 +928,7 @@ for (const [what, change, reason] of HANDOFF_CASES) {
     const end = await Promise.race([d.renewalScheduled.then(() => ({ started: true })), done]);
     assert.deepEqual(end, { settled: true, result: 'off' }, `${what}: main gives off and starts nothing (got ${JSON.stringify(end)}; reports: ${JSON.stringify(d.reports)})`);
     assert.deepEqual(d.reports, [{ refused: reason }], `${what}: one report { refused: '${reason}' } (got ${JSON.stringify(d.reports)})`);
+    assert.deepEqual(reads, { 'config.json': 0, 'identity.json': 0 }, `${what}: the setup is not read: no existsSync or readFileSync of config.json or identity.json (reads: ${JSON.stringify(reads)})`);
     assert.deepEqual(opened, [], `${what}: no SQLite connection opened (opened: ${JSON.stringify(opened)})`);
     assert.equal(holderOf(d.ctx.store), null, `${what}: no lease taken`);
     assert.equal(d.deps.pubsub.pulls, pullsBefore, `${what}: no pull`);

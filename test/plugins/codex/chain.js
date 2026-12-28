@@ -254,7 +254,11 @@ export function appServerChain(s, start, { emptyPath, rel = 'ChatGPT.app/Content
     return rec;
   };
   // command: run it with args (as the app runs mcp.json's command); else this
-  // Node runs script with args.
+  // Node runs script with args. Its exited comes from the exit report of the
+  // stand-in app-server, so it stays pending once that stand-in is gone: a
+  // test that ends the stand-in sees the tool server's exit by a record that
+  // the tool server writes itself (mailroom-process-spawn.test.js, serverExit;
+  // the fifth review, 2026-12-28).
   const toolServer = ({ script, env, cwd, args = [], command }) => {
     const id = `server-${next += 1}`;
     const rec = record(id);

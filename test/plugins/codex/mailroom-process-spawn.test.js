@@ -42,7 +42,7 @@
 // (stdout) and the SQLite files it opened are seen from inside it by an
 // observer that the tool server's Node preloads (NODE_OPTIONS) and passes on
 // to the process; a process that a signal ends with no handler of its own
-// leaves no record of its exit.
+// leaves no record of its exit. The tool server's exit is seen the same way.
 
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
@@ -138,29 +138,50 @@ function answerIfAsked(c, answer) {
   });
 }
 
-// What the real background process does, seen from inside it with no change
-// to it: a file that the tool server's Node loads first (NODE_OPTIONS
-// --require), which the tool server passes on to the process it starts. For
-// the mailroom process only (its script ends with scripts/mailroom.js), it
-// records, at the process's 'exit', the exit code, what was written to its
-// stdout, and the file of each SQLite database it opened, into
-// <dir>/<pid>.json. What reaches descriptor 1 counts as stdout: through
-// process.stdout, and through fs.writeSync or fs.write on descriptor 1. A
-// process that a signal ends with no handler of its own leaves no record.
-// With OBSERVE_HOLD_TOKEN=1, the first IPC message with a token, and every
-// 'message' and 'disconnect' after it, are held from the process's own code
-// (<dir>/<pid>.held says so) until the test sends SIGUSR2; then they are
-// given to it in order, and the record says how many 'message' listeners
-// waited at that moment. With OBSERVE_FAIL_PS_AT_RELEASE=1 too, every
-// child_process.spawnSync of /bin/ps fails (status 1, no output) from that
-// release on: the checks before the ask still see the real ps. The record
-// also says whether the process's IPC channel was still connected at its exit.
+// What the real processes do, seen from inside them with no change to them:
+// a file that the tool server's Node loads first (NODE_OPTIONS --require),
+// which the tool server passes on to the process it starts. Each record is
+// written to a sibling file and renamed into place, so a reader never sees
+// one half-written (the fifth review, 2026-12-28).
+// - The tool server (its script ends with scripts/server.js) records its exit
+//   code at its 'exit' into <dir>/server-<pid>.json: its own record, which
+//   needs no stand-in app-server to pass it on.
+// - The mailroom process (its script ends with scripts/mailroom.js) records,
+//   at its 'exit', the exit code, what was written to its stdout, the file of
+//   each SQLite database it opened, and whether its IPC channel was still
+//   connected, into <dir>/<pid>.json. What reaches descriptor 1 counts as
+//   stdout: through process.stdout, and through fs.writeSync or fs.write on
+//   descriptor 1. A process that a signal ends with no handler of its own
+//   leaves no record.
+// - With OBSERVE_HOLD_TOKEN=1, the first IPC message with a token, and every
+//   'message' and 'disconnect' after it, are held from the process's own code
+//   (<dir>/<pid>.held says so) until the test sends SIGUSR2; then they are
+//   given to it in order, and the record says how many 'message' listeners
+//   waited at that moment. The process's own setTimeout runs on a clock that
+//   stands still until the release: a timer set before it (the wait for the
+//   token in receiveToken) does not fire during the hold, and one still set
+//   at the release starts then with its whole delay; timers set after the
+//   release, and every setInterval (the watch), are the real ones. From the
+//   token's receipt to the release a referenced MessageChannel keeps the
+//   process up, also once the tool server has gone; both ports are closed at
+//   the release.
+// - With OBSERVE_FAIL_PS_AT_RELEASE=1 too, every child_process.spawnSync of
+//   /bin/ps fails (status 1, no output) from that release on: the checks
+//   before the ask still see the real ps.
 const OBSERVER = `
 const fs = require('node:fs');
 const path = require('node:path');
 const script = process.argv[1] || '';
-if (script.endsWith(path.join('scripts', 'mailroom.js'))) {
-  const dir = process.env.OBSERVE_EXIT_DIR;
+const dir = process.env.OBSERVE_EXIT_DIR;
+const record = (name, data) => {
+  const file = path.join(dir, name);
+  fs.writeFileSync(file + '.tmp', JSON.stringify(data));
+  fs.renameSync(file + '.tmp', file);
+};
+if (dir && script.endsWith(path.join('scripts', 'server.js'))) {
+  process.on('exit', (code) => record('server-' + process.pid + '.json', { pid: process.pid, code }));
+}
+if (dir && script.endsWith(path.join('scripts', 'mailroom.js'))) {
   let out = '';
   const opened = [];
   const extra = {};
@@ -184,9 +205,46 @@ if (script.endsWith(path.join('scripts', 'mailroom.js'))) {
     };
   }
   if (process.env.OBSERVE_HOLD_TOKEN === '1') {
+    // The clock of setTimeout, standing still until the release.
+    const realSetTimeout = globalThis.setTimeout;
+    const realClearTimeout = globalThis.clearTimeout;
+    const frozen = new Set();
+    let clockRuns = false;
+    class Frozen {
+      constructor(fn, ms, args) { this.fn = fn; this.ms = ms; this.args = args; this.real = null; this.refd = true; }
+      ref() { this.refd = true; if (this.real) this.real.ref(); return this; }
+      unref() { this.refd = false; if (this.real) this.real.unref(); return this; }
+      hasRef() { return this.real ? this.real.hasRef() : this.refd; }
+      refresh() { if (this.real) this.real.refresh(); return this; }
+      [Symbol.toPrimitive]() { return this.real ? this.real[Symbol.toPrimitive]() : -1; }
+    }
+    globalThis.setTimeout = function (fn, ms, ...args) {
+      if (clockRuns) return realSetTimeout(fn, ms, ...args);
+      const timer = new Frozen(fn, ms, args);
+      frozen.add(timer);
+      extra.frozenTimers = (extra.frozenTimers ?? 0) + 1;
+      return timer;
+    };
+    globalThis.clearTimeout = function (timer) {
+      if (timer instanceof Frozen) {
+        frozen.delete(timer);
+        if (timer.real) realClearTimeout(timer.real);
+        return;
+      }
+      return realClearTimeout(timer);
+    };
+    const runClock = () => {
+      clockRuns = true;
+      extra.frozenAtRelease = frozen.size;
+      for (const timer of frozen) {
+        timer.real = realSetTimeout(() => { frozen.delete(timer); timer.fn(...timer.args); }, timer.ms);
+        if (!timer.refd) timer.real.unref();
+      }
+    };
     const held = [];
     let holding = false;
     let released = false;
+    let keep = null;
     const emit = process.emit;
     process.emit = function (name, ...args) {
       if (!released && (name === 'message' || name === 'disconnect')) {
@@ -195,6 +253,9 @@ if (script.endsWith(path.join('scripts', 'mailroom.js'))) {
           held.push([name, args]);
           if (!holding) {
             holding = true;
+            const { MessageChannel } = require('node:worker_threads');
+            keep = new MessageChannel();
+            keep.port1.on('message', () => {});
             fs.writeFileSync(path.join(dir, process.pid + '.held'), JSON.stringify({ pid: process.pid }));
           }
           return true;
@@ -209,6 +270,9 @@ if (script.endsWith(path.join('scripts', 'mailroom.js'))) {
       extra.heldEvents = held.map(([name]) => name);
       failPs = process.env.OBSERVE_FAIL_PS_AT_RELEASE === '1';
       for (const [name, args] of held) emit.call(process, name, ...args);
+      runClock();
+      keep.port1.close();
+      keep.port2.close();
     });
   }
   const sqlite = require('node:sqlite');
@@ -222,7 +286,7 @@ if (script.endsWith(path.join('scripts', 'mailroom.js'))) {
   sqlite.DatabaseSync = Watched;
   require('node:module').syncBuiltinESMExports();
   process.on('exit', (code) => {
-    fs.writeFileSync(path.join(dir, process.pid + '.json'), JSON.stringify({ pid: process.pid, script, code, stdout: out, opened, connected: process.connected === true, ...extra }));
+    record(process.pid + '.json', { pid: process.pid, script, code, stdout: out, opened, connected: process.connected === true, ...extra });
   });
 }
 `;
@@ -241,7 +305,8 @@ if (script.endsWith(path.join('scripts', 'mailroom.js'))) {
 //   signals it only while that pid runs that script for this stand-in
 //   app-server (the whole --app-server argument), and retires the pid once
 //   it has ended; endedNormally(pid): its record says exit code 0 and nothing
-//   on stdout; held(): the pids whose token the observer holds.
+//   on stdout; held(): the pids whose token the observer holds;
+//   serverExit(server): the tool server's own exit record, or null.
 async function world(t) {
   const s = scratch(t, 'issue121-proc-');
   const start = children(t, s);
@@ -334,7 +399,14 @@ async function world(t) {
     const file = path.join(observeDir, `${pid}.json`);
     return fs.existsSync(file) ? JSON.parse(fs.readFileSync(file, 'utf8')) : null;
   };
-  const records = () => fs.readdirSync(observeDir).filter((name) => name.endsWith('.json')).map((name) => JSON.parse(fs.readFileSync(path.join(observeDir, name), 'utf8')));
+  const records = () => fs.readdirSync(observeDir).filter((name) => name.endsWith('.json') && !name.startsWith('server-')).map((name) => JSON.parse(fs.readFileSync(path.join(observeDir, name), 'utf8')));
+  // The tool server's own exit record, written by itself: { pid, code }, or
+  // null while it runs (or when a signal ended it). server.exited comes
+  // through the stand-in app-server, so it never comes once that is gone.
+  const serverExit = (server) => {
+    const file = path.join(observeDir, `server-${server.pid}.json`);
+    return server.pid !== null && fs.existsSync(file) ? JSON.parse(fs.readFileSync(file, 'utf8')) : null;
+  };
   const held = () => fs.readdirSync(observeDir).filter((name) => name.endsWith('.held')).map((name) => {
     const pid = Number(name.slice(0, -'.held'.length));
     if (!mailrooms.has(pid)) mailrooms.set(pid, SCRIPT);
@@ -359,7 +431,7 @@ async function world(t) {
     return ctx;
   };
   return {
-    s, start, chain, app, run, direct, serve, wrapper, running, gone, stopMailroom, endServer, ours, observed, records, held, endedNormally, emptyPath, setUp, storeOf,
+    s, start, chain, app, run, direct, serve, wrapper, running, gone, stopMailroom, endServer, ours, observed, records, held, serverExit, endedNormally, emptyPath, setUp, storeOf,
   };
 }
 
@@ -540,14 +612,21 @@ test('through the real run-node.sh and tool server under the stand-in app-server
   }, { timeoutMs: BOUND_MS, intervalMs: 5, what: 'the token to the background process to be held by the observer' });
   assert.equal(w.ours(pid), true, 'set-up: the pid that holds the token runs mailroom.js for this stand-in app-server');
 
-  // The app-server ends, and is gone, before the process gets its token.
+  // The app-server ends, and is gone, before the process gets its token;
+  // its tool server ends with its input, while the process still holds the
+  // reply (seen by the tool server's own exit record).
   w.app.proc.kill('SIGKILL');
   await w.app.exited;
+  await waitFor(() => w.serverExit(server) !== null, { timeoutMs: BOUND_MS, intervalMs: 5, what: 'the tool server to exit once the app-server is gone' });
+  assert.equal(w.serverExit(server).code, 0, 'the tool server exits with code 0 once its app-server is gone');
+  assert.equal(w.observed(pid), null, 'the process had not ended when its tool server exited');
+  assert.equal(w.ours(pid), true, 'the process still held the reply when its tool server exited');
   if (w.ours(pid)) process.kill(pid, 'SIGUSR2');
   await waitFor(() => w.observed(pid) !== null && !w.ours(pid), { timeoutMs: BOUND_MS, intervalMs: 5, what: 'the background process to end once its token came' });
   await w.gone(pid, 'set-up: the background process retired');
 
   const record = w.endedNormally(pid, 'the app-server gone during the handoff');
+  assert.ok(record.frozenTimers >= 1, `set-up: the wait for the token ran on the clock that stood still during the hold (record: ${JSON.stringify(record)})`);
   assert.ok(record.listenersAtRelease >= 1, `set-up: the process still waited for its token when it came (record: ${JSON.stringify(record)})`);
   assert.deepEqual(record.opened, [], `it opens no SQLite database once its app-server is gone (opened: ${JSON.stringify(record.opened)})`);
   assert.notEqual(holderPid(holderOf(ctx.store)), pid, 'it holds no lease');
@@ -580,6 +659,7 @@ test('through the real run-node.sh and tool server under the stand-in app-server
     await w.endServer(server);
   }
   const record = w.endedNormally(pid, 'its ps failing at the handoff');
+  assert.ok(record.frozenTimers >= 1, `set-up: the wait for the token ran on the clock that stood still during the hold (record: ${JSON.stringify(record)})`);
   assert.ok(record.listenersAtRelease >= 1, `set-up: the process still waited for its token when it came (record: ${JSON.stringify(record)})`);
   assert.ok(record.psFailed >= 1, `set-up: the process ran ps after the token, and it failed (record: ${JSON.stringify(record)})`);
   assert.deepEqual(record.opened, [], `it opens no SQLite database (opened: ${JSON.stringify(record.opened)})`);
