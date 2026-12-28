@@ -115,7 +115,10 @@ Layout as the Codex app accepts it:
   then starts a turn in that chat (about 9 s later in a test), showing the text as a user message. The text starts
   with `heyfleet:`, gives that chat's unread count and says to read them with the inbox tool; it never carries notice text.
   - One queued wake per receiving chat at a time: no second line while one waits in Codex's queue, and once it has
-    started, none again until that chat calls `inbox`, or 15 minutes later. Two chats of one name (`shop/home` and `shop/review`) are woken, counted and held apart.
+    started, none again until that chat calls `inbox`, or 15 minutes later. The exception is one retry: when a first line
+    went out and the chat has not read its inbox 5 minutes after the line started (or, when no start was seen, after
+    it was queued or its chat was opened for it), one more line is queued; only the notices of the first line cause it,
+    and an `inbox` call cancels it. Two chats of one name (`shop/home` and `shop/review`) are woken, counted and held apart.
   - Codex starts a queued line only in a chat that the app has loaded. When a line has waited 30 s, the waker opens
     its chat once with `/usr/bin/open -g codex://threads/<chat>` (`scripts/opener.js`), if a notice is still
     unread there. It waits while ChatGPT is in front (asked with `/usr/bin/lsappinfo`), until nobody has used the

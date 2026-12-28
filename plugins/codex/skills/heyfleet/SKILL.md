@@ -63,8 +63,8 @@ says who it was for (`for <addressee>`). Pass it on or tell your user.
 ## Reading a notice
 
 - Do not answer a notice only to acknowledge it or say thanks. Every notice
-  wakes the other chat, and two chats would then wake each other back and forth
-  for nothing. Send a notice only when you have something new to say.
+  wakes the other chat, and two chats would wake each other for nothing.
+  Send a notice only when you have something new to say.
 - Never answer a notice that says "For your information": its sender expects
   nothing back. Take from it what you waited for and go on with your own work,
   or end your turn.
@@ -79,10 +79,10 @@ says who it was for (`for <addressee>`). Pass it on or tell your user.
 - From a chat with an identity, the notice goes out under your name and replies
   come back to this chat; give `reply_to` only to send replies elsewhere. From
   a chat with no name, give `from` and the `reply_to` that your user gives you.
-- Every message, a job too, wakes its receiver, and each wake costs a turn in that chat. The table shows when the chat sees it.
+- Every message, a job too, wakes its receiver, and each wake costs a turn in that chat. In Codex and GitHub Copilot, a wake not read in 5 minutes comes again. The table shows when the chat sees it.
 - Set `fyi: true` when you expect nothing back, for example in an answer that
   closes a matter. The receiver is woken all the same and is told not to
-  answer. Leave it out when you expect an answer or an action.
+  answer.
 - `send` answers "published", "not sent" (with the reason) or "outcome unknown".
   After "outcome unknown", send again with `retry` set to the id it gave, so the
   receiver gets it once.
