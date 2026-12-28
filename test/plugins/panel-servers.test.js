@@ -432,11 +432,17 @@ for (const harness of PANEL_APPS) {
     for (const f of st.friends) assert.equal(f.jobs, 'ask', `${f.address}: a new friend asks`);
     assert.deepEqual(st.addedYou, list.addedYou, '"added you, not added by you yet" as friends list gives it');
     assert.deepEqual(st.addedYou.map((a) => a.code).sort(), [h.me(w.a1).code, h.me(w.a2).code].sort());
+    // Since 2026-12-28 (change antigravity-rows-show-the-chat-title), a held
+    // row in Antigravity carries the chat's title from the app's own file:
+    // null here, since this home has no such file. A row that no chat holds
+    // has no title key, and Codex and Copilot give no title at all.
+    const heldTitle = harness === 'antigravity' ? { title: null } : {};
     assert.deepEqual(st.mailboxes, [
-      { bot: 'kq', name: 'home', chat: C1, since: w.since, fallback: false, press: false },
+      { bot: 'kq', name: 'home', chat: C1, since: w.since, fallback: false, press: false, ...heldTitle },
       { bot: 'main', name: 'home', chat: null, since: null, fallback: true, press: false },
     ]);
-    for (const r of st.mailboxes) assert.ok(!Object.hasOwn(r, 'title'), 'no title');
+    if (harness === 'antigravity') assert.ok(!Object.hasOwn(st.mailboxes[1], 'title'), 'no title key on a row that no chat holds');
+    else for (const r of st.mailboxes) assert.ok(!Object.hasOwn(r, 'title'), 'no title');
     assert.equal(st.atOnceLine, AT_ONCE_LINE);
     assert.equal(st.pressOn, false);
     assert.doesNotMatch(JSON.stringify(st), /identity\.json|xwingSeed|ed25519Seed|mldsaSeed/, 'no secret of the identity');

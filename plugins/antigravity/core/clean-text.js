@@ -24,10 +24,16 @@ export function tooLong(bytes) {
 const REMOVED =
   /[\u0000-\u0009\u000B-\u001F\u007F-\u009F\u061C\u180B-\u180D\u180F\u200B-\u200F\u2060\u202A-\u202E\u2066-\u2069\uFE00-\uFE0F\uFEFF\u{E0000}-\u{E007F}\u{E0100}-\u{E01EF}]/gu;
 
+// Each tab becomes one space and the other hidden characters above go; a
+// well-formed text is assumed. Shared with Antigravity's titles (2026-12-28).
+export function removeHidden(text) {
+  return text.replaceAll('\t', ' ').replace(REMOVED, '');
+}
+
 export function cleanText(text) {
   if (typeof text !== 'string') throw new TypeError('text must be a string');
   if (!text.isWellFormed()) throw refusal('HEYFLEET_UTF8', 'text has a lone surrogate');
-  const cleaned = text.replaceAll('\t', ' ').replace(REMOVED, '');
+  const cleaned = removeHidden(text);
   const bytes = countBytes(cleaned);
   if (bytes > MAX_TEXT_BYTES) throw refusal('HEYFLEET_TEXT', tooLong(bytes));
   return cleaned;

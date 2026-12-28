@@ -8,7 +8,7 @@ Defines the views that each app draws by its own means: the choice of a job that
 
 ### Requirement: The choice in the chat that got a job
 
-When a job waits for the user (message-delivery, "A job starts at once only when its sender is set to start at once"), the chat that got it SHALL show the user the choice of that job in its own record, below the agent's call of `show_choice` with the job's id: who sent it (the app and the computer), the text of the job, and three buttons: "Start", "Do not" and "From now on always start". Under the buttons it SHALL say in one line that "From now on always start" makes every job from any chat of that app start at once without a question, and that this can be changed back in the panel at any time. The choice SHALL stay in the chat's record. It SHALL NOT be a window or a card that pops up, and it SHALL NOT stand in the panel. A notice or a question that is no job SHALL get no choice, and a job from a friend that is `at-once` SHALL get none either.
+When a job waits for the user (message-delivery, "A job starts at once only when its sender is set to start at once"), the chat that got it SHALL show the user the choice of that job in its own record, below the agent's call of `show_choice` with the job's id: who sent it (the app, the computer, the address and the sender's Heyfleet version — `Heyfleet <version> (unverified)` when valid, `Heyfleet: no valid version received` when the arriving job had no valid attribute, or `Heyfleet version not recorded` when stored before this update; for display only, never governing trust or start behavior), the text of the job, and three buttons: "Start", "Do not" and "From now on always start". Under the buttons it SHALL say in one line that "From now on always start" makes every job from any chat of that app start at once without a question, and that this can be changed back in the panel at any time. The choice SHALL stay in the chat's record. It SHALL NOT be a window or a card that pops up, and it SHALL NOT stand in the panel. A notice or a question that is no job SHALL get no choice, and a job from a friend that is `at-once` SHALL get none either.
 
 A press SHALL do the same as the user's word:
 
@@ -20,8 +20,8 @@ The user MAY answer in words in the chat instead, and that SHALL count the same:
 
 #### Scenario: A job from a friend that is not trusted yet
 
-- **WHEN** `sam/desk/codex`, which is `ask` here, sends a job to a chat in an app that draws the choice, and the agent calls `show_choice` with its id
-- **THEN** the chat's record SHALL show who sent it, the text, the three buttons and the line under them, and no window SHALL pop up
+- **WHEN** `sam/desk/codex` running Heyfleet `0.7.0`, which is `ask` here, sends a job to a chat in an app that draws the choice, and the agent calls `show_choice` with its id
+- **THEN** the chat's record SHALL show who sent it including `Heyfleet 0.7.0 (unverified)` (or `Heyfleet: no valid version received` when the arriving job carried no valid version), the text, the three buttons and the line under them, and no window SHALL pop up
 
 #### Scenario: Start
 
@@ -36,7 +36,7 @@ The user MAY answer in words in the chat instead, and that SHALL count the same:
 #### Scenario: From now on always start
 
 - **WHEN** the user presses "From now on always start"
-- **THEN** the sender SHALL be `at-once` in `friends` `list` and in the panel, the job SHALL be started as by "Start", and the next job from any chat of that app SHALL start at once
+- **THEN** the sender SHALL be `at-once` in `friends` `list` and in the panel, the job SHALL be started as by "Start", and the next job from any chat of that app SHALL start at once, regardless of whether the job carried a missing, replaced or high `heyfleet` version attribute
 
 #### Scenario: In words
 
@@ -71,7 +71,7 @@ Each time the choice is drawn, also after the app or the computer was started ag
 
 Each app SHALL have a panel for its own Heyfleet identity only, which shows and changes: who it is (the app, and whether Heyfleet is connected there), its address, a button that copies its friend code, a field to add a friend by its whole code, the list of friends, each with its app, its address and a switch for its jobs, "ask me each time" or "start at once", with the line beside the switch that "start at once" makes every job from any chat of that app start at once without a question, and that this can be changed back in the panel at any time, a way to remove a friend, and the entries of "added you, not added by you yet" (identity-and-friends, "Those who added you are listed"), each with a button that adds it, and the mailboxes of this app on this computer. Every change in the panel SHALL do exactly what the same change by the agent does (`friends` `add`, `remove` and `jobs`), and SHALL be recorded the same way.
 
-The mailboxes SHALL be every name and chat name of this app on this computer that a chat holds, the fallback name with `home`, and every name and chat name for which a current unread message waits, a message for a name with no chat name counting as one for its `home`; each SHALL be listed once. For a mailbox that a chat holds, the row SHALL show that chat by its id in the app and when it took the name, and its main action SHALL be a press that opens that chat in the app; the press SHALL count more than anything the row shows. A mailbox that no chat holds now SHALL say so, and a press on it SHALL do nothing. The press SHALL open the chat by the app's own means, and SHALL be switched on for an app only after the live checks have seen it open the right chat there; until then, and in an app where no means is found, the row SHALL show the chat's id and when it took the name, and a press SHALL do nothing. No plugin SHALL read another app's files to describe a chat. Only Orca's panel SHALL show a chat's title, the `title` that Orca's own list of the bot's chats gives, which the plugin asks Orca for already. In Orca the rows SHALL be the same groups: the `home` of each Orca bot, held by its Home Chat and shown as that chat, whose id the panel takes from Orca's list, with no time, because a Home Chat holds its `home` by being the Home Chat; each named chat of an Orca bot; the fallback name, when no chat holds it; and each name that a current unread message waits for and no chat holds. The panel SHALL NOT take, give or move a name: the user tells the agent in the chat that is to hold it, and the agent uses `whoami` as today. The panel SHALL show the state that holds each time it is opened or drawn, and after each change. It SHALL show nothing of another app's identity. No step of the panel SHALL need a command that the user types.
+The mailboxes SHALL be every name and chat name of this app on this computer that a chat holds, the fallback name with `home`, and every name and chat name for which a current unread message waits, a message for a name with no chat name counting as one for its `home`; each SHALL be listed once. For a mailbox that a chat holds, the row SHALL show that chat by its id in the app and when it took the name, and its main action SHALL be a press that opens that chat in the app; the press SHALL count more than anything the row shows. A mailbox that no chat holds now SHALL say so, and a press on it SHALL do nothing. The press SHALL open the chat by the app's own means, and SHALL be switched on for an app only after the live checks have seen it open the right chat there; until then, and in an app where no means is found, the row SHALL show the chat's id and when it took the name, and a press SHALL do nothing. No plugin SHALL read another app's files to describe a chat. Only the panels of Orca and Antigravity SHALL show a chat's title. Orca's panel SHALL show the `title` that Orca's own list of the bot's chats gives, which the plugin asks Orca for already. Antigravity's panel SHALL show, for each mailbox that a chat holds, the title under which the app lists that chat, read from the app's own file on this computer each time the panel is drawn: the plugin SHALL read only the titles of the chats that hold a name and nothing else of that file, SHALL open it so that it cannot change it, and SHALL keep, log and send nothing of it. Where Antigravity's title of a held chat cannot be found, the row SHALL say that no title was found, and SHALL still show the chat's id and when it took the name; the rest of the panel SHALL work as before. A row in Antigravity SHALL have no press. In Orca the rows SHALL be the same groups: the `home` of each Orca bot, held by its Home Chat and shown as that chat, whose id the panel takes from Orca's list, with no time, because a Home Chat holds its `home` by being the Home Chat; each named chat of an Orca bot; the fallback name, when no chat holds it; and each name that a current unread message waits for and no chat holds. The panel SHALL NOT take, give or move a name: the user tells the agent in the chat that is to hold it, and the agent uses `whoami` as today. The panel SHALL show the state that holds each time it is opened or drawn, and after each change. It SHALL show nothing of another app's identity. No step of the panel SHALL need a command that the user types.
 
 #### Scenario: What the panel shows
 
@@ -117,6 +117,21 @@ The mailboxes SHALL be every name and chat name of this app on this computer tha
 
 - **WHEN** the user opens Orca's panel, and the Home Chat of the Orca bot `kq` has the title "Daily work" in Orca's list of the bot's chats
 - **THEN** the row of `kq/home` SHALL show "Daily work", and a press, once switched on, SHALL open that Home Chat
+
+#### Scenario: Antigravity shows the title
+
+- **WHEN** the user opens Antigravity's panel, where chat 1 has held `kq/home` since 09:00, and the app lists chat 1 in its sidebar as "Release notes"
+- **THEN** the row of `kq/home` SHALL show "Release notes", chat 1's id and 09:00, and a press on it SHALL do nothing
+
+#### Scenario: Antigravity has no title for the chat
+
+- **WHEN** the user opens Antigravity's panel, and the app's file with the titles is missing, cannot be read now, or has no title for chat 1
+- **THEN** the row of `kq/home` SHALL say that no title was found, SHALL show chat 1's id and 09:00, and the rest of the panel SHALL be shown as before
+
+#### Scenario: The agent's list has no title
+
+- **WHEN** the agent in an Antigravity chat lists the mailboxes with `friends` `mailboxes`
+- **THEN** each chat SHALL be named by its id, with no title
 
 #### Scenario: A name is moved by the agent, not in the panel
 

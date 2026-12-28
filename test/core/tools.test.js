@@ -37,6 +37,7 @@ process.env.TZ = 'UTC'; // the inbox wrapper prints the local time
 
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
+import fs from 'node:fs';
 import { createTools, wrapNotice } from '../../core/tools.js';
 import { createPublisher } from '../../core/publisher.js';
 import { addFriend, removeFriend, isFriend, getFriend } from '../../core/friends.js';
@@ -158,8 +159,10 @@ const TEMP_REPLY_TO = 'owner/mac-a/claude-code/kq-a/home';
 const sendArgs = (over = {}) => ({ from: 'kq-a', reply_to: TEMP_REPLY_TO, to: 'owner/mac-b/codex/kq', body: 'tests pass, see PR #4', ...over });
 // The friends in this file have never reported reading a notice, and a send without fyi says so (2026-12-22).
 const NOT_TOLD = 'This receiver has not reported reading a notice so far, so you are not told if nobody reads this one; silence says nothing.';
-const publishedText = (how, id, { fyi = false } = {}) => `published; ${how}\n${fyi ? '' : `${NOT_TOLD}\n`}id: ${id}`;
-const unknownText = (reason, id) => `outcome unknown: ${reason}; send again with retry "${id}" to resend it with the same id`;
+const PKG_VERSION = JSON.parse(fs.readFileSync(new URL('../../package.json', import.meta.url), 'utf8')).version;
+const VER_KNOWN = `receiver version: Heyfleet ${PKG_VERSION} (unverified, as far as Heyfleet knows)`;
+const publishedText = (how, id, { fyi = false } = {}) => `published; ${how}\n${fyi ? '' : `${NOT_TOLD}\n`}${VER_KNOWN}\nid: ${id}`;
+const unknownText = (reason, id) => `outcome unknown: ${reason}; send again with retry "${id}" to resend it with the same id\n${VER_KNOWN}`;
 // docs/design.md "send result texts", Codex row.
 const CODEX_TOLD = "Codex tries to wake the receiving chat now, or after its running turn. If it cannot be woken, the notice stays unread for that chat's next turn or inbox";
 
@@ -478,6 +481,7 @@ test('Temporary chat with reply-to: one notice row with from, the reply-to, no c
   assert.equal(out.text, publishedText(CODEX_TOLD, out.messageId));
   const rows = noticeRows(ctx.store);
   assert.equal(rows.length, 1);
+  const pkgVersion = JSON.parse(fs.readFileSync(new URL('../../package.json', import.meta.url), 'utf8')).version;
   assert.deepEqual(rows[0].payload, {
     messageId: out.messageId,
     to: hex(B.id),
@@ -485,6 +489,8 @@ test('Temporary chat with reply-to: one notice row with from, the reply-to, no c
     toBot: 'kq',
     toChat: '',
     toAddress: 'owner/mac-b/codex', // for the record that log shows (2026-12-25)
+    toVersion: pkgVersion,
+    toVersionState: 'known',
     fromAddress: 'owner/mac-a/claude-code',
     replyTo: 'owner/mac-mini/claude-code/kq/home',
     fyi: false,
@@ -752,7 +758,7 @@ test('send: not sent by the mailroom gives the reason and the id', T, async (t) 
   assert.equal(out.status, 'not-sent');
   assert.equal(out.reason, 'offline');
   assert.match(out.messageId, HEX32);
-  assert.equal(out.text, `not sent: offline\nid: ${out.messageId}`);
+  assert.equal(out.text, `not sent: offline\n${VER_KNOWN}\nid: ${out.messageId}`);
 });
 
 test('send: an unknown outcome tells how to retry with the same id', T, async (t) => {
@@ -876,8 +882,8 @@ async function deliver(ctx, messages, now = NOW) {
 // docs/design.md "Guard against poisoning", the worked example's first line: message id,
 // from, reply to, account, sent; Heyfleet's lines above the text and its closing line
 // below it. `n` is the number of the notice.
-const wrapped = ({ n = 1, from = 'owner/mac-b/codex/kq-b', replyTo = 'owner/mac-b/codex/kq-b/home', account = ACCOUNT_B, outcome = 'label only', sent = '2027-01-15 08:00', body }) =>
-  `[heyfleet notice — message ${hex(mid(n))}, from ${from}, reply to ${replyTo}, account ${account} (${outcome}), sent ${sent}]\n${WRAP}\n${LAST}\n${body}\n${CLOSE}`;
+const wrapped = ({ n = 1, from = 'owner/mac-b/codex/kq-b', version = 'Heyfleet: no valid version received', replyTo = 'owner/mac-b/codex/kq-b/home', account = ACCOUNT_B, outcome = 'label only', sent = '2027-01-15 08:00', body }) =>
+  `[heyfleet notice — message ${hex(mid(n))}, from ${from}, ${version}, reply to ${replyTo}, account ${account} (${outcome}), sent ${sent}]\n${WRAP}\n${LAST}\n${body}\n${CLOSE}`;
 
 // The same for a notice for information: the first line says so,
 // and its line stands right after that one.
@@ -967,7 +973,7 @@ test("wrapNotice adds the line only when fyi is true, also after a first line th
     replyTo: 'owner/mac-b/codex/kq-b/home', body: 'line one\nline two', created: T0, expires: T0 + HOUR, account: ACCOUNT_B, accountOutcome: 'label only',
   };
   // Without a third argument this is the text of Orca mail.
-  const first = (info = 'message ') => `[heyfleet notice — ${info}${hex(mid(1))}, from owner/mac-b/codex/kq-b, for kx/review, reply to owner/mac-b/codex/kq-b/home, account ${ACCOUNT_B} (label only), sent 2027-01-15 08:00]`;
+  const first = (info = 'message ') => `[heyfleet notice — ${info}${hex(mid(1))}, from owner/mac-b/codex/kq-b, Heyfleet version not recorded, for kx/review, reply to owner/mac-b/codex/kq-b/home, account ${ACCOUNT_B} (label only), sent 2027-01-15 08:00]`;
   assert.equal(asAsk(wrapNotice({ ...base, fyi: true }, 'main')), `${first('for information, id ')}\n${FYI}\n${WRAP}\n${LAST_MAIL}\nline one\nline two\n${CLOSE}`);
   for (const over of [{ fyi: false }, {}, { fyi: undefined }]) {
     assert.equal(asAsk(wrapNotice({ ...base, ...over }, 'main')), `${first()}\n${WRAP}\n${LAST_MAIL}\nline one\nline two\n${CLOSE}`, JSON.stringify(over));

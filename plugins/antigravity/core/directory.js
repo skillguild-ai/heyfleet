@@ -38,6 +38,7 @@ import { pin, bindPubSub } from './pinned.js';
 import { OUTCOMES } from './account-proof.js';
 import { subscriptionProblems, projectOf } from './subscriptions.js';
 import { DIRECTORY_TOPIC, normAddressPart } from './pubsub.js';
+import { parseVersion, resolveOwnVersion, VERSION_ATTR } from './version.js';
 
 const DAY = 86_400_000;
 export { DIRECTORY_TOPIC };
@@ -116,7 +117,7 @@ function unframe(data) {
   return parts;
 }
 
-export function makeCard({ identity, address, account, now = Date.now(), lifetimeMs = CARD_LIFETIME_MS, messageId, takes = TAKES } = {}) {
+export function makeCard({ identity, address, account, now = Date.now(), lifetimeMs = CARD_LIFETIME_MS, messageId, takes = TAKES, version, versionBaseUrl } = {}) {
   identity = resolveIdentity(identity);
   const keys = cardKeys(identity);
   const signed = encodeSigned({
@@ -131,7 +132,12 @@ export function makeCard({ identity, address, account, now = Date.now(), lifetim
   });
   const signatures = signBoth(signed, { ed25519: identity.ed25519Seed, mldsa: identity.mldsaSeed });
   const data = frame([signed, signatures.ed25519, signatures.mldsa]);
-  const attributes = { ...ATTRIBUTES, ...(takes === null ? {} : { takes }) };
+  const ownVersion = resolveOwnVersion({ version, versionBaseUrl });
+  const attributes = {
+    ...ATTRIBUTES,
+    ...(takes === null ? {} : { takes }),
+    ...(ownVersion !== null ? { [VERSION_ATTR]: ownVersion } : {}),
+  };
   return { data, attributes, card: readCard({ data, attributes }) };
 }
 
@@ -161,6 +167,7 @@ export function readCard({ data, attributes } = {}) {
     expires: message.expires,
     keys,
     takes: typeof attributes.takes === 'string' ? attributes.takes : null,
+    version: parseVersion(attributes[VERSION_ATTR]),
     data: Buffer.from(buffer),
   };
 }
@@ -181,15 +188,21 @@ function fromRow(row) {
 
 export function storeCard(store, card) {
   return inTransaction(store, () => {
-    const row = store.db.prepare('SELECT data, takes FROM cards WHERE id = ?').get(card.id);
+    const row = store.db.prepare('SELECT data, takes, version FROM cards WHERE id = ?').get(card.id);
     const kept = row ? fromRow(row) : null;
-    // The words, after the message id of the card that they came with.
-    const takes = `${card.messageId} ${card.takes ?? ''}`;
+    // The words and version, each after the message id of the card they came with.
+    const prefix = `${card.messageId} `;
+    const takes = `${prefix}${card.takes ?? ''}`;
+    const version = `${prefix}${parseVersion(card.version) ?? ''}`;
     if (kept) {
       if (kept.messageId === card.messageId) {
-        // An older program stored it without its words: they are learned now.
-        if (row.takes !== takes && !row.takes?.startsWith(`${card.messageId} `)) {
-          store.db.prepare('UPDATE cards SET takes = ? WHERE id = ?').run(takes, card.id);
+        // An older program stored it without its words or version: backfill only what is missing.
+        const needTakes = !(typeof row.takes === 'string' && row.takes.startsWith(prefix));
+        const needVersion = !(typeof row.version === 'string' && row.version.startsWith(prefix));
+        if (needTakes || needVersion) {
+          store.db
+            .prepare('UPDATE cards SET takes = ?, version = ? WHERE id = ?')
+            .run(needTakes ? takes : row.takes, needVersion ? version : row.version, card.id);
         }
         return { outcome: 'duplicate' };
       }
@@ -199,11 +212,11 @@ export function storeCard(store, card) {
     }
     store.db
       .prepare(
-        `INSERT INTO cards (id, created, expires, data, takes) VALUES (?, ?, ?, ?, ?)
+        `INSERT INTO cards (id, created, expires, data, takes, version) VALUES (?, ?, ?, ?, ?, ?)
          ON CONFLICT (id) DO UPDATE SET created = excluded.created,
-           expires = excluded.expires, data = excluded.data, takes = excluded.takes`,
+           expires = excluded.expires, data = excluded.data, takes = excluded.takes, version = excluded.version`,
       )
-      .run(card.id, card.created, card.expires, card.data, takes);
+      .run(card.id, card.created, card.expires, card.data, takes, version);
     return { outcome: 'stored' };
   });
 }
@@ -248,13 +261,31 @@ function takesWord(store, id, word) {
 export const takesLong = (store, id) => takesWord(store, id, 'long');
 export const takesJobs = (store, id) => takesWord(store, id, 'jobs');
 
-// Whether a current card here is not the one its words were recorded for: an
-// older program stored it. Then the mailroom reads the directory again, once
-// (2026-12-25).
+// The version observation recorded on the stored card for `id` matching `code`,
+// or null when no matching card was recorded by a version-aware program.
+export function cardVersion(store, id, code) {
+  const row = store.db
+    .prepare('SELECT data, version FROM cards WHERE id = ?')
+    .get(typeof id === 'string' ? id : idText(id));
+  if (typeof row?.version !== 'string') return null;
+  const card = fromRow(row);
+  if (!card || card.code !== code) return null;
+  const prefix = `${card.messageId} `;
+  if (!row.version.startsWith(prefix)) return null;
+  const raw = row.version.slice(prefix.length);
+  return { version: parseVersion(raw) ?? '', created: card.created };
+}
+
+// Whether a current card here is not the one its words or version were recorded
+// for: an older program stored it. Then the mailroom reads the directory again,
+// once (2026-12-25, extended for cards.version on 2026-12-28).
 export function missesWords(store, now) {
-  for (const row of store.db.prepare('SELECT data, takes FROM cards WHERE expires > ?').all(now)) {
+  for (const row of store.db.prepare('SELECT data, takes, version FROM cards WHERE expires > ?').all(now)) {
     const card = fromRow(row);
-    if (card && !(typeof row.takes === 'string' && row.takes.startsWith(`${card.messageId} `))) return true;
+    if (!card) continue;
+    const prefix = `${card.messageId} `;
+    if (!(typeof row.takes === 'string' && row.takes.startsWith(prefix))) return true;
+    if (!(typeof row.version === 'string' && row.version.startsWith(prefix))) return true;
   }
   return false;
 }
@@ -523,11 +554,17 @@ async function takeBatch(lease, stillMine, google, subscription, batch, counts, 
 // published.
 const PUBLISHED_KEY = 'card-published';
 
-export function recordPublishedCard(store, { project, address, account, code, topic } = {}) {
-  const record =
-    topic !== undefined && topic !== DIRECTORY_TOPIC
-      ? { project, address, account, code, takes: TAKES, topic }
-      : { project, address, account, code, takes: TAKES };
+export function recordPublishedCard(store, { project, address, account, code, topic, version, versionBaseUrl } = {}) {
+  const ownVersion = resolveOwnVersion({ version, versionBaseUrl });
+  const record = {
+    project,
+    address,
+    account,
+    code,
+    takes: TAKES,
+    ...(ownVersion !== null ? { version: ownVersion } : {}),
+    ...(topic !== undefined && topic !== DIRECTORY_TOPIC ? { topic } : {}),
+  };
   store.setState(PUBLISHED_KEY, JSON.stringify(record));
 }
 
@@ -552,6 +589,7 @@ const sameRecord = (a, b) =>
   a.account === b.account &&
   a.code === b.code &&
   a.takes === b.takes &&
+  (a.version ?? null) === (b.version ?? null) &&
   topicOf(a) === topicOf(b);
 
 // Thrown right before the request when the directory topic in config.json
@@ -566,9 +604,9 @@ function topicChangedError() {
   return error;
 }
 
-async function publishPinned(lease, stillMine, { pubsub, identity, address, account, topic, topicNow, now, lifetimeMs, project }) {
+async function publishPinned(lease, stillMine, { pubsub, identity, address, account, topic, topicNow, now, lifetimeMs, project, version }) {
   const current = resolveIdentity(identity);
-  const { data, attributes, card } = makeCard({ identity: current, address, account, now, lifetimeMs });
+  const { data, attributes, card } = makeCard({ identity: current, address, account, now, lifetimeMs, version });
   const guard = topicNow
     ? () => {
         if (topicNow() !== topic) throw topicChangedError();
@@ -577,7 +615,7 @@ async function publishPinned(lease, stillMine, { pubsub, identity, address, acco
   await bindPubSub(pubsub, stillMine).publish(topic, [{ data, attributes }], { guard });
   commitPinned(lease, stillMine, (store) => {
     storeCard(store, card);
-    if (project !== undefined) recordPublishedCard(store, { project, address, account, code: card.code, topic });
+    if (project !== undefined) recordPublishedCard(store, { project, address, account, code: card.code, topic, version });
     store.audit({
       direction: 'out',
       kind: 'card',
@@ -601,11 +639,14 @@ export async function publishCard({
   now = Date.now(),
   lifetimeMs = CARD_LIFETIME_MS,
   project,
+  version,
+  versionBaseUrl,
 } = {}) {
   const stillMine = pin(lease);
   const topicNow = typeof topic === 'function' ? topic : undefined;
   const currentTopic = topicNow ? topicNow() : topic;
-  return publishPinned(lease, stillMine, { pubsub, identity, address, account, topic: currentTopic, topicNow, now, lifetimeMs, project });
+  const ownVersion = resolveOwnVersion({ version, versionBaseUrl });
+  return publishPinned(lease, stillMine, { pubsub, identity, address, account, topic: currentTopic, topicNow, now, lifetimeMs, project, version: ownVersion });
 }
 
 const sameKeys = (a, b) => Object.keys(a).every((k) => Buffer.from(a[k]).equals(Buffer.from(b[k])));
@@ -625,10 +666,13 @@ export async function refreshCard({
   intervalMs = CARD_REFRESH_MS,
   lifetimeMs = CARD_LIFETIME_MS,
   project,
+  version,
+  versionBaseUrl,
 } = {}) {
   const stillMine = pin(lease);
   const topicNow = typeof topic === 'function' ? topic : undefined;
   const currentTopic = topicNow ? topicNow() : topic;
+  const ownVersion = resolveOwnVersion({ version, versionBaseUrl });
   const current = resolveIdentity(identity);
   const own = getCard(lease.store, { id: current.id }, { now });
   // With a project, the card is fresh only when the store's record of the
@@ -642,6 +686,7 @@ export async function refreshCard({
         account,
         code: own.code,
         takes: TAKES, // a record from before an update has none: a new card goes out at once
+        ...(ownVersion !== null ? { version: ownVersion } : {}),
         ...(currentTopic !== DIRECTORY_TOPIC ? { topic: currentTopic } : {}),
       }));
   const fresh =
@@ -653,7 +698,7 @@ export async function refreshCard({
     sameKeys(own.keys, cardKeys(current)) &&
     recorded;
   if (fresh) return { outcome: 'fresh', due: dueOf(own, intervalMs) };
-  const published = await publishPinned(lease, stillMine, { pubsub, identity: current, address, account, topic: currentTopic, topicNow, now, lifetimeMs, project });
+  const published = await publishPinned(lease, stillMine, { pubsub, identity: current, address, account, topic: currentTopic, topicNow, now, lifetimeMs, project, version: ownVersion });
   return { outcome: 'published', due: dueOf(published, intervalMs), ...published };
 }
 
@@ -670,7 +715,10 @@ export function startCardRefresh({
   clock = Date.now,
   onError,
   project,
+  version,
+  versionBaseUrl,
 } = {}) {
+  const ownVersion = resolveOwnVersion({ version, versionBaseUrl });
   let running = true;
   let timer = null;
   let inFlight = false;
@@ -691,7 +739,7 @@ export function startCardRefresh({
     inFlight = true;
     pendingKick = false;
     try {
-      const { due } = await refreshCard({ lease, pubsub, identity, address, account, topic, now: clock(), intervalMs, lifetimeMs, project });
+      const { due } = await refreshCard({ lease, pubsub, identity, address, account, topic, now: clock(), intervalMs, lifetimeMs, project, version: ownVersion });
       if (!running) return;
       if (pendingKick) later(0);
       else later(due - clock());

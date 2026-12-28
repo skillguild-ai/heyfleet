@@ -45,6 +45,12 @@ import { KQ_HOME, world, readOf, freshId, REFUSED_BY_GOOGLE, NO_CLEAR_ANSWER } f
 import { jobFrom, endFrom, queueJob, jobsCard, outboxOf, sentRowOf, messageRow } from './helpers/ends.js';
 
 const T = { timeout: 60_000 };
+const RX_NONE = 'sender: no valid version received';
+const RX_UNREC = 'sender version not recorded';
+const TX_NONE_SEND = 'receiver: no valid version received (at send)';
+const TX_NONE_READ = 'receiver: no valid version received (from read report)';
+const TX_NONE_END = 'receiver: no valid version received (from job end)';
+const TX_UNREC = 'receiver version not recorded';
 const OWN = ADDRESS.get(A); // owner/mac-a/claude-code
 const BA = ADDRESS.get(B); // owner/mac-b/codex
 const CA = ADDRESS.get(C); // owner/mac-c/orca
@@ -261,7 +267,7 @@ test('No end reported: a sent job that was read says when it was read and "no en
   const job = await sentJob(w, { when: NOW });
   await readThere(w, job, NOW + 2 * MINUTE);
   const out = await okLog(w.tools);
-  assert.equal(statusOf(out, job), `job; read ${hm(NOW + 2 * MINUTE)}; no end reported`);
+  assert.equal(statusOf(out, job), `job; read ${hm(NOW + 2 * MINUTE)}; no end reported; ${TX_NONE_READ}`);
   neverDoneOrFailed(out.text, 'the list');
   const detail = await okLog(w.tools, { id: job });
   assert.equal(field(detail, 'read'), `read ${hm(NOW + 2 * MINUTE)}`);
@@ -276,7 +282,7 @@ test('a received job that was read, with no start recorded and no end, waits for
   await w.inbox();
   assert.equal(messageRow(w.store, job).read_at, NOW + 5 * MINUTE, 'set-up: read by inbox');
   const out = await okLog(w.tools);
-  assert.equal(statusOf(out, job), `job; read ${hm(NOW + 5 * MINUTE)}, waits for the user; no end reported`);
+  assert.equal(statusOf(out, job), `job; read ${hm(NOW + 5 * MINUTE)}, waits for the user; no end reported; ${RX_NONE}`);
   neverDoneOrFailed(out.text, 'the list');
   const detail = await okLog(w.tools, { id: job });
   assert.equal(field(detail, 'read'), `read ${hm(NOW + 5 * MINUTE)}, waits for the user`);
@@ -305,12 +311,13 @@ test('The friend was removed: jobs in both directions are still shown, the unrea
   const out = await okLog(w.tools);
   assert.deepEqual(new Set(idsOf(out)), new Set([out1, readBefore, unread, unreadMessage, waitsId]), 'all four are still shown, and the notice that the job waits');
   assert.equal(partsOf(out, waitsId)[0], 'for information', 'the notice that the job waits is a notice for information sent from here');
-  assert.equal(statusOf(out, out1), 'job; sent; no end reported (the receiver was removed)');
+  assert.equal(statusOf(out, out1), `job; sent; no end reported (the receiver was removed); ${TX_UNREC}`);
   const neverRead = partsOf(out, unread);
   assert.equal(neverRead[0], 'job');
   assert.equal(neverRead[1], 'never read, the sender was removed');
-  assert.equal(neverRead.at(-1), 'no end reported');
-  assert.equal(statusOf(out, unreadMessage), 'message; never read, the sender was removed');
+  assert.equal(neverRead[2], 'no end reported');
+  assert.equal(neverRead.at(-1), RX_NONE);
+  assert.equal(statusOf(out, unreadMessage), `message; never read, the sender was removed; ${RX_NONE}`);
   assert.equal(partsOf(out, readBefore)[1], `read ${hm(NOW + MINUTE)}, waits for the user`, 'one read before the removal keeps its time');
   for (const body of ['our job to them', 'their job, read before', 'their job, never read', 'their question, never read']) {
     assert.ok(out.text.includes(body), `its text is shown: ${body}`);
@@ -335,10 +342,10 @@ test('Who allowed the start, on the sending side: at once by the setting, a pres
 
   const out = await okLog(w.tools);
   const read = `read ${hm(NOW + MINUTE)}`;
-  assert.equal(statusOf(out, atOnce), `job; ${read}; started at once by the setting, since ${hm(since)}; done ${hm(NOW + 10 * MINUTE)}`);
-  assert.equal(statusOf(out, press), `job; ${read}; started by a press of the user, ${hm(NOW + 2 * MINUTE)}; failed ${hm(NOW + 11 * MINUTE)}`);
-  assert.equal(statusOf(out, word), `job; ${read}; started by the user's word, as reported by the receiving chat, ${hm(NOW + 3 * MINUTE)}; done ${hm(NOW + 12 * MINUTE)}`);
-  assert.equal(statusOf(out, none), `job; ${read}; no start recorded; refused ${hm(NOW + 13 * MINUTE)}`);
+  assert.equal(statusOf(out, atOnce), `job; ${read}; started at once by the setting, since ${hm(since)}; done ${hm(NOW + 10 * MINUTE)}; ${TX_NONE_END}`);
+  assert.equal(statusOf(out, press), `job; ${read}; started by a press of the user, ${hm(NOW + 2 * MINUTE)}; failed ${hm(NOW + 11 * MINUTE)}; ${TX_NONE_END}`);
+  assert.equal(statusOf(out, word), `job; ${read}; started by the user's word, as reported by the receiving chat, ${hm(NOW + 3 * MINUTE)}; done ${hm(NOW + 12 * MINUTE)}; ${TX_NONE_END}`);
+  assert.equal(statusOf(out, none), `job; ${read}; no start recorded; refused ${hm(NOW + 13 * MINUTE)}; ${TX_NONE_END}`);
   assert.equal(out.entries.length, 4, 'the ends are no entries of their own');
 
   const detail = await okLog(w.tools, { id: word });
@@ -370,11 +377,11 @@ test('Who allowed the start, on the receiving side: as the record holds it, with
   assert.equal((await w.tools.send({ ends: press, outcome: 'done', body: 'all green' }, { chat: KQ_HOME })).status, 'ended', 'set-up: the job ends');
 
   const out = await okLog(w.tools);
-  assert.equal(statusOf(out, atOnce), `job; read ${hm(NOW + MINUTE)}; started at once by the setting, since ${hm(since)}; no end reported`);
-  assert.equal(statusOf(out, press), `job; read ${hm(NOW + MINUTE)}; started by a press of the user, ${hm(NOW + 2 * MINUTE)}; done ${hm(NOW + 21 * MINUTE)}`);
-  assert.equal(statusOf(out, word), `job; read ${hm(NOW + MINUTE)}; started by the user's word, as reported by the receiving chat, ${hm(NOW + 3 * MINUTE)}; no end reported`);
-  assert.equal(statusOf(out, none), `job; read ${hm(NOW + MINUTE)}; no start recorded; refused ${hm(NOW + 20 * MINUTE)}`);
-  assert.equal(statusOf(out, noTime), `job; read ${hm(NOW + MINUTE)}; started by a press of the user, time not kept; no end reported`, 'a missing time is said to be unknown');
+  assert.equal(statusOf(out, atOnce), `job; read ${hm(NOW + MINUTE)}; started at once by the setting, since ${hm(since)}; no end reported; ${RX_NONE}`);
+  assert.equal(statusOf(out, press), `job; read ${hm(NOW + MINUTE)}; started by a press of the user, ${hm(NOW + 2 * MINUTE)}; done ${hm(NOW + 21 * MINUTE)}; ${RX_NONE}`);
+  assert.equal(statusOf(out, word), `job; read ${hm(NOW + MINUTE)}; started by the user's word, as reported by the receiving chat, ${hm(NOW + 3 * MINUTE)}; no end reported; ${RX_NONE}`);
+  assert.equal(statusOf(out, none), `job; read ${hm(NOW + MINUTE)}; no start recorded; refused ${hm(NOW + 20 * MINUTE)}; ${RX_NONE}`);
+  assert.equal(statusOf(out, noTime), `job; read ${hm(NOW + MINUTE)}; started by a press of the user, time not kept; no end reported; ${RX_NONE}`, 'a missing time is said to be unknown');
 });
 
 test('A store from before the update: 0.5.2\'s rows are shown with their texts, a read one says that the time was not kept', T, async (t) => {
@@ -415,13 +422,13 @@ test('A store from before the update: 0.5.2\'s rows are shown with their texts, 
   for (const body of ['a question read under 0.5.2', 'information not read yet', 'from a friend that 0.5.2 removed', 'our question, read there', 'our question, not read yet', 'our question to the removed friend', 'our information']) {
     assert.ok(log.text.includes(body), `its text is shown: ${body}`);
   }
-  assert.equal(statusOf(log, id('a')), 'message; read, time not kept');
-  assert.equal(statusOf(log, id('b')), 'for information; unread');
-  assert.equal(statusOf(log, id('c')), 'message; not known whether it was read; the sender was removed');
-  assert.equal(statusOf(log, id('d')), 'message; read, time not kept');
-  assert.equal(statusOf(log, id('e')), 'message; sent');
-  assert.equal(statusOf(log, id('f')), 'message; sent; reading and end not known');
-  assert.equal(statusOf(log, id('9')), 'for information; sent');
+  assert.equal(statusOf(log, id('a')), `message; read, time not kept; ${RX_UNREC}`);
+  assert.equal(statusOf(log, id('b')), `for information; unread; ${RX_UNREC}`);
+  assert.equal(statusOf(log, id('c')), `message; not known whether it was read; the sender was removed; ${RX_UNREC}`);
+  assert.equal(statusOf(log, id('d')), `message; read, time not kept; ${TX_UNREC}`);
+  assert.equal(statusOf(log, id('e')), `message; sent; ${TX_UNREC}`);
+  assert.equal(statusOf(log, id('f')), `message; sent; reading and end not known; ${TX_UNREC}`);
+  assert.equal(statusOf(log, id('9')), `for information; sent; ${TX_UNREC}`);
   const a = log.entries.find((e) => e.id === id('a'));
   assert.deepEqual([a.direction, a.from, a.to, a.kind, a.time, a.body], ['received', `${BA}/kq-b`, `${OWN}/kq`, 'message', NOW - 5 * HOUR, 'a question read under 0.5.2']);
   const detail = await okLog(tools, { id: id('a') });
@@ -491,9 +498,9 @@ test('the line of an entry: local time, direction, id, both addresses, the statu
   const out1 = await sent(w, { to: `${BA}/kq-b/review`, body: 'tests pass, see the pull request' });
   w.time.now = NOW;
   const out = await okLog(w.tools);
-  assert.equal(lineOf(out, cut), listLine({ time: at('2027-01-15 07:30'), direction: 'received', id: cut, from: `${BA}/kq-b`, to: `${OWN}/kq`, status: 'message; unread', excerpt: `${folded.slice(0, 60)}…` }));
-  assert.equal(lineOf(out, fits), listLine({ time: at('2027-01-15 07:40'), direction: 'received', id: fits, from: `${BA}/qa`, to: `${OWN}/kq/review`, status: 'for information; unread', excerpt: exactly60 }));
-  assert.equal(lineOf(out, out1), listLine({ time: at('2027-01-15 07:50'), direction: 'sent', id: out1, from: `${OWN}/kq`, to: `${BA}/kq-b/review`, status: 'message; sent', excerpt: 'tests pass, see the pull request' }));
+  assert.equal(lineOf(out, cut), listLine({ time: at('2027-01-15 07:30'), direction: 'received', id: cut, from: `${BA}/kq-b`, to: `${OWN}/kq`, status: `message; unread; ${RX_NONE}`, excerpt: `${folded.slice(0, 60)}…` }));
+  assert.equal(lineOf(out, fits), listLine({ time: at('2027-01-15 07:40'), direction: 'received', id: fits, from: `${BA}/qa`, to: `${OWN}/kq/review`, status: `for information; unread; ${RX_NONE}`, excerpt: exactly60 }));
+  assert.equal(lineOf(out, out1), listLine({ time: at('2027-01-15 07:50'), direction: 'sent', id: out1, from: `${OWN}/kq`, to: `${BA}/kq-b/review`, status: `message; sent; ${TX_NONE_SEND}`, excerpt: 'tests pass, see the pull request' }));
   assert.equal(lines(out).length, 3);
 });
 
@@ -523,18 +530,18 @@ test('received messages: for information and expecting something, unread and rea
   const fyi = await arrive(w, { kind: 'fyi', created: NOW - 4 * MINUTE });
   const question = await arrive(w, { kind: 'message', created: NOW - 3 * MINUTE });
   let out = await okLog(w.tools);
-  assert.equal(statusOf(out, fyi), 'for information; unread');
-  assert.equal(statusOf(out, question), 'message; unread');
+  assert.equal(statusOf(out, fyi), `for information; unread; ${RX_NONE}`);
+  assert.equal(statusOf(out, question), `message; unread; ${RX_NONE}`);
   w.time.now = NOW + MINUTE;
   await w.inbox();
   w.time.now = NOW + 2 * MINUTE;
   await w.inbox();
   out = await okLog(w.tools);
-  assert.equal(statusOf(out, fyi), `for information; read ${hm(NOW + MINUTE)}`);
-  assert.equal(statusOf(out, question), `message; read ${hm(NOW + 2 * MINUTE)}`);
+  assert.equal(statusOf(out, fyi), `for information; read ${hm(NOW + MINUTE)}; ${RX_NONE}`);
+  assert.equal(statusOf(out, question), `message; read ${hm(NOW + 2 * MINUTE)}; ${RX_NONE}`);
   const unreadJob = await arrive(w, { kind: 'job', created: NOW + MINUTE });
   out = await okLog(w.tools);
-  assert.equal(statusOf(out, unreadJob), 'job; unread; no end reported');
+  assert.equal(statusOf(out, unreadJob), `job; unread; no end reported; ${RX_NONE}`);
 });
 
 test('the states of a sent job: not sent yet, not sent, outcome unknown, sent, read and when, reported as not read', T, async (t) => {
@@ -548,7 +555,7 @@ test('the states of a sent job: not sent yet, not sent, outcome unknown, sent, r
   const waiting = await sentJob(w, { body: 'not out yet', when: NOW + 1 * SECOND, publish: false });
   assert.equal(outboxOf(w.store, 'notice').find((r) => r.payload.messageId === waiting).status, 'pending', 'set-up: still in the outbox');
   let out = await okLog(w.tools);
-  assert.equal(statusOf(out, waiting), 'job; not sent yet; no end reported');
+  assert.equal(statusOf(out, waiting), `job; not sent yet; no end reported; ${TX_UNREC}`);
   await w.drain();
 
   w.google.fail = () => REFUSED_BY_GOOGLE();
@@ -566,12 +573,12 @@ test('the states of a sent job: not sent yet, not sent, outcome unknown, sent, r
   assert.equal(sentRowOf(w.store, reported).state, 'reported', 'set-up');
 
   out = await okLog(w.tools);
-  assert.equal(statusOf(out, waiting), 'job; sent; no end reported');
-  assert.equal(statusOf(out, refused), 'job; not sent; no end reported');
-  assert.equal(statusOf(out, unknown), 'job; outcome unknown; no end reported');
-  assert.equal(statusOf(out, out2), 'job; sent; no end reported');
-  assert.equal(statusOf(out, read), `job; read ${hm(NOW + 2 * MINUTE)}; no end reported`);
-  assert.equal(statusOf(out, reported), 'job; reported as not read; no end reported');
+  assert.equal(statusOf(out, waiting), `job; sent; no end reported; ${TX_UNREC}`);
+  assert.equal(statusOf(out, refused), `job; not sent; no end reported; ${TX_UNREC}`);
+  assert.equal(statusOf(out, unknown), `job; outcome unknown; no end reported; ${TX_UNREC}`);
+  assert.equal(statusOf(out, out2), `job; sent; no end reported; ${TX_UNREC}`);
+  assert.equal(statusOf(out, read), `job; read ${hm(NOW + 2 * MINUTE)}; no end reported; ${TX_NONE_READ}`);
+  assert.equal(statusOf(out, reported), `job; reported as not read; no end reported; ${TX_UNREC}`);
   neverDoneOrFailed(out.text, 'the list');
   assert.equal(out.entries.length, 6, 'the report is no entry of its own');
 });
@@ -591,13 +598,13 @@ test('a sent message and a sent notice for information: their status parts', T, 
   w.mailroom = false;
   const waitingFyi = await queueFyi(w, NOW + 6 * SECOND);
   const out = await okLog(w.tools);
-  assert.equal(statusOf(out, fyi), 'for information; sent');
-  assert.equal(statusOf(out, question), 'message; sent');
-  assert.equal(statusOf(out, read), `message; read ${hm(NOW + 3 * MINUTE)}`);
-  assert.equal(statusOf(out, notOut), 'message; not sent');
-  assert.equal(statusOf(out, notOutFyi), 'for information; not sent');
-  assert.equal(statusOf(out, unknownFyi), 'for information; outcome unknown');
-  assert.equal(statusOf(out, waitingFyi), 'for information; not sent yet');
+  assert.equal(statusOf(out, fyi), `for information; sent; ${TX_NONE_SEND}`);
+  assert.equal(statusOf(out, question), `message; sent; ${TX_NONE_SEND}`);
+  assert.equal(statusOf(out, read), `message; read ${hm(NOW + 3 * MINUTE)}; ${TX_NONE_READ}`);
+  assert.equal(statusOf(out, notOut), `message; not sent; ${TX_NONE_SEND}`);
+  assert.equal(statusOf(out, notOutFyi), `for information; not sent; ${TX_NONE_SEND}`);
+  assert.equal(statusOf(out, unknownFyi), `for information; outcome unknown; ${TX_NONE_SEND}`);
+  assert.equal(statusOf(out, waitingFyi), `for information; not sent yet; ${TX_NONE_SEND}`);
 });
 
 // A notice for information that `send` wrote and no mailroom took yet.
@@ -615,9 +622,9 @@ test('a job to a friend whose current card does not say jobs: as far as Heyfleet
   const job = await sentJob(w, { when: NOW });
   await readThere(w, job, NOW + MINUTE);
   const out = await okLog(w.tools);
-  assert.equal(statusOf(out, job), `job; read ${hm(NOW + MINUTE)}; no end reported (as far as Heyfleet knows, its version cannot report one)`);
+  assert.equal(statusOf(out, job), `job; read ${hm(NOW + MINUTE)}; no end reported (as far as Heyfleet knows, its version cannot report one); ${TX_NONE_READ}`);
   jobsCard(w.store, B, { now: NOW });
-  assert.equal(statusOf(await okLog(w.tools), job), `job; read ${hm(NOW + MINUTE)}; no end reported`, 'once its card says jobs');
+  assert.equal(statusOf(await okLog(w.tools), job), `job; read ${hm(NOW + MINUTE)}; no end reported; ${TX_NONE_READ}`, 'once its card says jobs');
 });
 
 test('the end that arrives and the reports are no entries of their own, and nor is a read', T, async (t) => {
@@ -633,8 +640,8 @@ test('the end that arrives and the reports are no entries of their own, and nor 
   assert.ok(messageRow(w.store, `report-${question}`), 'set-up: the report is a row in messages');
   const out = await okLog(w.tools);
   assert.deepEqual(idsOf(out), [question, job]);
-  assert.equal(statusOf(out, job), `job; read ${hm(NOW + MINUTE)}; no start recorded; done ${hm(NOW + 2 * MINUTE)}`);
-  assert.equal(statusOf(out, question), 'message; reported as not read');
+  assert.equal(statusOf(out, job), `job; read ${hm(NOW + MINUTE)}; no start recorded; done ${hm(NOW + 2 * MINUTE)}; ${TX_NONE_END}`);
+  assert.equal(statusOf(out, question), `message; reported as not read; ${TX_NONE_SEND}`);
 });
 
 test('with an id: the whole record of that message, its text and result in full; the filters count for nothing', T, async (t) => {
@@ -879,7 +886,7 @@ test('a retried notice is one entry: not sent then published says sent, unknown 
   const out = await okLog(w.tools);
   assert.equal(out.entries.length, cases.length, `one entry for each message id:\n${out.text}`);
   assert.equal(lines(out).length, cases.length, out.text);
-  cases.forEach((c, i) => assert.equal(statusOf(out, ids[i]), c.want, `case ${i + 1}`));
+  cases.forEach((c, i) => assert.equal(statusOf(out, ids[i]), `${c.want}; ${TX_NONE_SEND}`, `case ${i + 1}`));
   for (const [i, c] of cases.entries()) {
     const detail = await okLog(w.tools, { id: ids[i] });
     assert.equal(detail.entries.length, 1);

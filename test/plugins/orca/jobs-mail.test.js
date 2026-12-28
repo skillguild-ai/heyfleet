@@ -45,7 +45,7 @@ const NOW = T0 + 5 * MINUTE; // when the mail goes
 const FROM_B = `${ADDRESS.get(B)}/kq-b`;
 const pick = (o, keys) => Object.fromEntries(keys.map((k) => [k, o[k]]));
 const jobFirst = (id, created) =>
-  `[heyfleet notice — job ${id}, from ${FROM_B}, reply to ${REPLY_TO}, account ${ACCOUNT_B} (label only), sent ${localTime(created)}]`;
+  `[heyfleet notice — job ${id}, from ${FROM_B}, Heyfleet: no valid version received, reply to ${REPLY_TO}, account ${ACCOUNT_B} (label only), sent ${localTime(created)}]`;
 const waitsBody = (id, chat) => `Your job ${id} waits for the user's answer there, in Orca, in the chat ${chat}.`;
 
 function world(t) {

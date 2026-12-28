@@ -91,6 +91,7 @@ const noticeOf = (row) => ({
   from: row.from_id,
   fromBot: row.from_bot,
   fromAddress: row.from_address ?? null,
+  senderVersion: row.sender_version ?? null,
   toBot: row.to_bot,
   toChat: row.to_chat ?? '',
   replyTo: row.reply_to ?? null,

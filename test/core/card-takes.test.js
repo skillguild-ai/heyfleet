@@ -9,6 +9,7 @@
 
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
+import fs from 'node:fs';
 import path from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
 import * as directory from '../../core/directory.js';
@@ -31,6 +32,7 @@ const ADDRESS_A = ADDRESS.get(A);
 const CODE_A = friendCode({ id: A.id, ...cardKeys(A) });
 const PROJECT = 'heyfleet-test';
 const KEY = 'card-published';
+const PKG_VERSION = JSON.parse(fs.readFileSync(new URL('../../package.json', import.meta.url), 'utf8')).version;
 
 const make = (who, opts = {}) => directory.makeCard({ identity: who, address: ADDRESS.get(who), account: ACCOUNT_B, now: NOW, ...opts });
 // The card as another machine sees it: from the Pub/Sub message, not from makeCard.
@@ -43,9 +45,9 @@ const keep = (store, who, opts) => {
 // ------------------------------------------------------------ on the wire
 
 test('makeCard says `long,jobs` for this version, nothing for an older one, and another text as it is', () => {
-  assert.deepEqual(make(B).attributes, { v: '1', k: 'card', takes: 'long,jobs' });
-  assert.deepEqual(make(B, { takes: null }).attributes, { v: '1', k: 'card' });
-  assert.deepEqual(make(B, { takes: 'long' }).attributes, { v: '1', k: 'card', takes: 'long' });
+  assert.deepEqual(make(B).attributes, { v: '1', k: 'card', takes: 'long,jobs', heyfleet: PKG_VERSION });
+  assert.deepEqual(make(B, { takes: null }).attributes, { v: '1', k: 'card', heyfleet: PKG_VERSION });
+  assert.deepEqual(make(B, { takes: 'long' }).attributes, { v: '1', k: 'card', takes: 'long', heyfleet: PKG_VERSION });
 });
 
 test('readCard gives what the attribute says, or null', () => {
@@ -56,11 +58,11 @@ test('readCard gives what the attribute says, or null', () => {
 
 test('the attribute is not signed: a changed, strange or missing one never refuses the card, and changes nothing else in it', () => {
   const made = make(B);
-  const { takes: _, ...rest } = pulled(made);
+  const { takes: _, version: _v, ...rest } = pulled(made);
   for (const takes of [undefined, '', ',,,', 'LONG', 'x'.repeat(2000), 'long\nlong', '😀']) {
     const attributes = { v: '1', k: 'card', ...(takes === undefined ? {} : { takes }) };
     const card = directory.readCard({ data: made.data, attributes });
-    const { takes: read, ...same } = card;
+    const { takes: read, version: _rv, ...same } = card;
     const what = `takes: ${JSON.stringify(takes)?.slice(0, 40)}`;
     assert.equal(read, takes ?? null, what);
     assert.deepEqual(same, rest, what);
@@ -565,5 +567,5 @@ test('the record of the published card carries the word', (t) => {
   const { store } = setup(t, { prefix: 'card-takes-' });
   const record = { project: PROJECT, address: ADDRESS_A, account: ACCOUNT_A, code: CODE_A };
   directory.recordPublishedCard(store, record);
-  assert.deepEqual(directory.publishedCard(store), { ...record, takes: 'long,jobs' });
+  assert.deepEqual(directory.publishedCard(store), { ...record, takes: 'long,jobs', version: PKG_VERSION });
 });

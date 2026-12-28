@@ -41,15 +41,18 @@ The tool gives the agent an address such as `sam/macbook/antigravity/shop/home`.
 
 - **Send:** "Send a Heyfleet notice to sam/macbook/codex/shop: the build is ready." Put the real address of your other chat there.
 - **Read:** "Read your Heyfleet inbox."
+- **Version:** Each received notice, job, end of a job, job choice, `send` answer for a confirmed friend, and `log` entry shows the other side's unverified Heyfleet version or says that none is known or recorded (display only).
 - **Friends:** Two apps must be friends before they can write to each other. On one machine, ask the agent: "Connect the Heyfleet apps on this computer." You type no command. Across computers, give the agent the friend code of the other side.
 - **Jobs:** A chat can hand over a whole job in one message: "Send sam/macbook/codex/shop a Heyfleet job: run the tests and send me what failed." A job from a friend that asks you first waits: the choice stands inside the agent's step, which you may have to unfold, with the buttons Start, Do not and From now on always start, or you answer in words in the chat. Each friend's jobs ask you first until you set them to start at once, in the panel or by telling the agent. The buttons are a convenience, not a lock. More in [Jobs](https://github.com/skillguild-ai/heyfleet/blob/main/README.md#jobs).
-- **Panel:** Ask the agent: "Open the Heyfleet panel." It opens in the app's side pane. It shows this app's address and friend code, your friends with their setting for jobs, and which chat holds each name.
+- **Panel:** Ask the agent: "Open the Heyfleet panel." It opens in the app's side pane. It shows this app's address and friend code, your friends with their setting for jobs, and which chat holds each name, with Antigravity's title of that chat, or "no title found" where the app has none. A row does not open its chat: Antigravity gives a plugin no way to do that.
 
 Every notice tries to start a turn in the chat; if one runs, the hint comes into it. If that does not work, the agent gets a hint when you next write in the chat; you may not see it. If you expect a notice, ask for the inbox.
 
 ## What it uses of Antigravity
 
 The plugin works from inside the app, with the parts that Google made for plugins: tools, hooks, a skill, and a sidecar, a helper program that the app itself starts and stops. To wake a chat, the sidecar uses the app's own command `agentapi send-message`. Before that it asks the app, on your Mac only, whether the chat is still there and not archived. Google's pages do not describe this one question.
+
+For the titles in the panel, the plugin reads Antigravity's own file `~/.gemini/antigravity/conversation_summaries.db`: it opens it read-only, with no wait when the app holds it, and reads only the title of each chat that holds a name. It keeps nothing of it.
 
 It never uses Antigravity's Google sign-in, never changes the app, and never controls it from outside. Your notices travel with the login of `gcloud`.
 

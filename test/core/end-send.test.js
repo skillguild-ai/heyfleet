@@ -13,6 +13,7 @@
 
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
+import fs from 'node:fs';
 import { removeFriend } from '../../core/friends.js';
 import { messageIdFor } from '../../core/publisher.js';
 import { TOOL_DEFINITIONS } from '../../core/tool-server.js';
@@ -92,8 +93,9 @@ test('the mailroom publishes the end as the seventh kind, to the sender, with a 
   await w.drain();
   const sent = w.google.messages.filter((m) => m.attributes.k === 'end');
   assert.equal(sent.length, 1);
+  const pkgVersion = JSON.parse(fs.readFileSync(new URL('../../package.json', import.meta.url), 'utf8')).version;
   const { attributes, message } = opened(sent[0], B);
-  assert.deepEqual(attributes, { v: '1', k: 'end', to: idText(B.id) });
+  assert.deepEqual(attributes, { v: '1', k: 'end', to: idText(B.id), heyfleet: pkgVersion });
   assert.equal(message.kind, 'end');
   assert.equal(hex(message.from), hex(A.id));
   assert.equal(hex(message.to), hex(B.id));

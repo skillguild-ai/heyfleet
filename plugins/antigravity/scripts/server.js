@@ -32,6 +32,7 @@ import { createPublisher } from '../core/publisher.js';
 import { bindPubSub } from '../core/pinned.js';
 import { topicsReader } from '../core/pubsub.js';
 import { createTools } from '../core/tools.js';
+import { antigravityChatTitles } from '../core/antigravity-titles.js';
 import { redeemTicket } from '../core/chats.js';
 import { serveMcp } from '../core/mcp.js';
 import { startProblem } from '../core/problems.js';
@@ -54,6 +55,9 @@ export async function startAntigravityToolServer({
   leaseRetryMs = 100,
   onCall,
   choice,
+  // The rows of the panel show the title under which the app lists each
+  // chat, read from the app's own file (2026-12-28).
+  chatTitles = antigravityChatTitles({ home }),
 } = {}) {
   const version = packageVersion();
   const offersChoice = choiceOn(HARNESS, choice);
@@ -190,6 +194,7 @@ export async function startAntigravityToolServer({
       checkConfig: readTopics,
       home,
       choice: offersChoice,
+      chatTitles,
     });
   }
 

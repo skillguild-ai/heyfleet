@@ -456,6 +456,8 @@ test('Google took it: the time to be read ends 30 minutes after that, and the no
     state: 'waiting',
     // The record of 2026-12-25 (change hand-over-jobs-with-trust-per-friend): nothing known yet.
     read_at: null,
+    read_version: null,
+    end_version: null,
     start: null,
     start_at: null,
     ended: null,

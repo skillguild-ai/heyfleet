@@ -39,7 +39,7 @@ const NOW = T0 + 5 * MINUTE;
 const FROM_B = `${ADDRESS.get(B)}/kq-b`;
 const BODY = 'run the tests and send me the result';
 const jobFirst = (id, created) =>
-  `[heyfleet notice — job ${id}, from ${FROM_B}, reply to ${REPLY_TO}, account ${ACCOUNT_B} (label only), sent ${localTime(created)}]`;
+  `[heyfleet notice — job ${id}, from ${FROM_B}, Heyfleet: no valid version received, reply to ${REPLY_TO}, account ${ACCOUNT_B} (label only), sent ${localTime(created)}]`;
 
 function world(t) {
   const s = scratch(t, 'orca-choice-');
