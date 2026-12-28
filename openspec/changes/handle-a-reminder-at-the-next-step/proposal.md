@@ -19,7 +19,7 @@ The four points (maintainer, 2026-12-28):
 3. **No string of reminders.** At most one line of ours waits in a chat's queue at a time, and it counts for every unread message, because the turn that it starts reads the whole inbox. The 5-minute retry is shared per chat: it is due 5 minutes after the earliest first reminder among the chat's unread messages that still owe one, a new message never moves it later, and when it comes it counts as the second reminder of every unread message whose first came before it.
 4. **No new order.** Heyfleet does not reorder messages: `inbox` gives them as today. In Copilot, the move of our line into the running turn stays as it is today.
 
-In a rare case a reminder can come late, but the message is not lost: it stays in the inbox, and the next reminder counts it.
+In a rare case a reminder can come late, but the message is not lost: it stays in the inbox, and the next reminder counts it. In GitHub Copilot, when the answer of the move cannot be read, a new notice's reminder can wait for that line or for the retry.
 
 How each point is built (AI, inside the four points):
 
@@ -28,13 +28,10 @@ How each point is built (AI, inside the four points):
 - Orca delivers a notice for a busy bot chat by Orca's own way to steer it, chosen by a live check: mail that steers, or `orca agent send --now`, never `--interrupt`, and never in a form that Orca shows as the user's own message.
 - While a line of ours waits, a new message is covered by that line, and in a running Codex turn told at the next step by the hook; no second line is queued. That is how "at once" meets a line that already waits.
 - The Codex prompt hook also stops a line of ours when the hook already showed every unread message of that chat and no retry is due, and `doctor` counts three Codex hooks.
-- Antigravity and Copilot stay as they are; Antigravity gets a live check of the cases not yet seen.
+- In Copilot, Heyfleet reads the app's answer to the move of our line into the running turn. A line of ours counts as waiting from its send until the move is confirmed, the chat reads its inbox, or the shared retry is due; while it waits, no new line is sent. The move itself stays as today, and nothing is kept beyond the rows of a wake. `announce-an-unread-wake-again` builds this.
+- Antigravity stays as it is, and gets a live check of the cases not yet seen.
 - The retry is due at the earliest first reminder that still owes one plus 5 minutes, so it never comes later than 5 minutes after a message's first reminder. For example, first reminders at minutes 0, 4, 8 and 12 with no read give retries at minutes 5 and 13.
 - Each app's step starts with a live check of what was not seen yet, in throwaway test chats; the spec says "not yet seen" until then.
-
-## Open for the maintainer
-
-- **One waiting line in GitHub Copilot.** Copilot moves our line into the running turn. When the app does not take the move, the line waits in the chat's queue, and Heyfleet cannot tell today whether it still waits: it does not read the app's answer to the move, and a list of the queue cannot tell our line from the user's copy of it. Nothing of this part is built before the answer.
 
 ## Dropped (maintainer, 2026-12-28)
 
