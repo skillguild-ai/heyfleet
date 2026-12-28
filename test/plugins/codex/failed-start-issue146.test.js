@@ -474,22 +474,24 @@ test('a child that fails before the lease is assigned, while the store is busy, 
   const lock = lockStore(w);
   const open = wrappedOpen();
   let emitted = false;
-  let openedAtError = null;
+  let atError = null;
+  let laterAtError = null;
   const s = starter(() => {
     const child = fakeChild();
     // In a microtask of the tool server's start, before the lease exists
     // (see the test above that emits before startCodexToolServer resolved).
-    // The try on a store opened for it meets the lock; that connection waits
-    // for the lock by itself (the store's own busy timeout), and then throws.
+    // The try on a store opened for it through openStoreFile meets the lock at
+    // its open, which waits for no lock here (busyTimeoutMs 0) and throws.
     queueMicrotask(() => {
       lock.take();
-      const before = open.opened.length;
+      const before = open.calls.length;
       try {
         child.emit('error', enoent());
       } finally {
         lock.commit();
       }
-      openedAtError = open.opened.length - before;
+      atError = open.calls.slice(before);
+      laterAtError = l.calls.length;
       emitted = true;
     });
     return child;
@@ -497,12 +499,13 @@ test('a child that fails before the lease is assigned, while the store is busy, 
   const ts = await toolServer(w, { ...RETRY_OPTIONS(l, s), openStoreFile: open.openStoreFile });
   try {
     assert.equal(emitted, true, 'set-up: the child failed during the start');
-    assert.ok(open.opened.length >= 1, 'the tool server opens its own stores through openStoreFile');
-    assert.ok(openedAtError >= 1, `the try at the error, before the lease, is on a store opened through openStoreFile (opened at the error: ${openedAtError})`);
+    assert.ok(atError.length >= 1, `the try at the error, before the lease, calls openStoreFile (calls at the error: ${atError.length})`);
+    assert.ok(atError.some((call) => call.error !== null), `that open meets the held lock and throws (errors: ${JSON.stringify(atError.map((call) => call.error?.message ?? null))})`);
+    assert.equal(laterAtError, 1, `the try threw at once and scheduled one retry while the lock was still held (got ${laterAtError})`);
     await turns();
     const [{ token }] = s.calls;
     assert.equal(readMailroomProcess(w.ctx.store)?.token, token, 'set-up: the busy store kept the row at the error');
-    assert.equal(l.calls.length, 1, `a retry is scheduled after the busy try before the lease was assigned (got ${l.calls.length})`);
+    assert.equal(l.calls.length, 1, `one retry is scheduled after the busy try before the lease was assigned (got ${l.calls.length})`);
     assert.equal(l.calls[0].ms, RETRY_MS, 'asked for releaseRetryMs');
     l.run(l.calls[0]);
     await turns();
@@ -527,13 +530,24 @@ test('a child that fails before the lease is assigned, while the store is busy, 
 // and one for a clean-up or a confirm before the lease) are opened through
 // openStoreFile(file, options).
 
-// An openStoreFile that opens with core's openStore, waits for no lock (busy
-// timeout 0), records each store, and calls onClose(store) once each closes.
+// An openStoreFile that opens with core's openStore and waits for no lock,
+// also at the open itself, which takes the write lock for its schema
+// (busyTimeoutMs 0). It records each call (with its options and the error of
+// an open that threw), each store opened, and calls onClose(store) once each
+// closes.
 function wrappedOpen(onClose = () => {}) {
   const opened = [];
+  const calls = [];
   const openStoreFile = (file, options) => {
-    const store = openStore(file, options);
-    store.db.exec('PRAGMA busy_timeout = 0');
+    const call = { file, options, error: null };
+    calls.push(call);
+    let store;
+    try {
+      store = openStore(file, { ...options, busyTimeoutMs: 0 });
+    } catch (error) {
+      call.error = error;
+      throw error;
+    }
     opened.push(store);
     const close = store.close.bind(store);
     store.close = () => {
@@ -545,7 +559,7 @@ function wrappedOpen(onClose = () => {}) {
     };
     return store;
   };
-  return { opened, openStoreFile };
+  return { opened, calls, openStoreFile };
 }
 
 for (const [how, fail] of [
