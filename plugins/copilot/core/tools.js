@@ -157,7 +157,7 @@ const TELLS_SENDER = 'Heyfleet tells the sender it waits. ';
 // out in both. Shortened on 2026-12-28 so worst-case inbox answers with a full
 // 24-character sender version and 4-digit counts stay under 10,240 UTF-8 bytes.
 const ASK_IN_WORDS =
-  'Ask your user whether to start (you may add that jobs from this friend can start at once in the panel or here). ';
+  'Ask in words whether to start. You may add one line on using the panel or this chat to set jobs from this friend to start at once. ';
 const SHOW_CHOICE = 'Call show_choice with this id, then wait; your user may also answer in words. ';
 const waitsLine = (told, choice = false) =>
   `Job waits for your user; do not start it. ${told ? TELLS_SENDER : ''}${choice ? SHOW_CHOICE : ASK_IN_WORDS}` +

@@ -75,7 +75,7 @@ your Orca bot's name is its folder name under `~/.orca/bots`.
   plus the receiver's unverified Heyfleet version (display only) when identified.
   After "outcome unknown", send again with `retry` set to the id it gave, so the
   receiver gets it once.
-- When nobody reads a notice expecting an answer within 30 minutes, Heyfleet tells the waiting chat once with `[heyfleet report` (not for `fyi: true`, nor if the receiver has never reported reading; `send` says which). Never answer a report. Do not just resend: it may still wait, or the other side removed you or has not confirmed your new keys (dropped; a new one arrives only once settled). Tell your user, or take another way.
+- When nobody reads a non-FYI notice or job within 30 minutes, or it expires sooner, Heyfleet tells the waiting chat once with `[heyfleet report` (not for `fyi: true`, nor if the receiver has never reported reading; `send` says which). Never answer a report. Do not just resend: it may still wait, or the other side removed you or has not confirmed your new keys (dropped; a new one arrives only once settled). Tell your user, or take another way.
 
 | Receiving app | Chat is idle | Chat is in a turn | App is closed, or the chat cannot be woken |
 |---|---|---|---|
