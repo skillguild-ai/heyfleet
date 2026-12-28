@@ -429,3 +429,28 @@ test('the pending row of an uncertain first wake stays while one of its notices 
   assert.equal(w.row()?.pending, true, 'the row stays: one of its notices is still unread');
   assert.deepEqual(w.timeline(), [sent(0, 2)], 'and it never retries');
 });
+
+// ============================================================ fourth review (2026-12-28)
+
+// The review's case: the sole cause of a first wake expires at 301, while a
+// readiness check runs from 300 (when the retry is due) to 302 (its yes),
+// with a new notice waiting. Only the first wake's own notices are its causes,
+// so the send at 302 is the new notice's first wake, with its own retry at
+// 602.
+test('the sole cause expires during the readiness check of its retry: the send at 302 is the new notice\'s first wake, and its retry comes at 602', async (t) => {
+  const w = await world(t);
+  await w.notice(sec(0), { expires: sec(301) });
+  const yes = async () => true;
+  assert.deepEqual(await w.round(sec(0), { ready: yes }), [{ bot: 'kq', chat: CHAT, ok: true }], 'set-up: the first wake');
+  await w.notice(sec(120));
+  for (let s = 180; s < 300; s += 60) await w.round(sec(s), { ready: yes });
+  const slow = async () => {
+    w.now = sec(302); // the readiness check answers yes at 302
+    return true;
+  };
+  assert.deepEqual(await w.round(sec(300), { ready: slow }), [{ bot: 'kq', chat: CHAT, ok: true }], 'a send at 302');
+  for (let s = 360; s < 602; s += 60) await w.round(sec(s), { ready: yes });
+  assert.deepEqual(await w.round(sec(601), { ready: yes }), [], 'none at 601');
+  assert.deepEqual(await w.round(sec(602), { ready: yes }), [{ bot: 'kq', chat: CHAT, ok: true }], 'the new notice\'s retry at 602');
+  assert.deepEqual(w.timeline(), [sent(0, 1), sent(302, 1), sent(602, 1)]);
+});

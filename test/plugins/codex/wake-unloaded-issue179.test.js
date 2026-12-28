@@ -544,18 +544,44 @@ test('a chat that took its name in the last 5 min is not opened before they are 
 // Spec scenario "ChatGPT is in front" (the opener says null too when ChatGPT
 // does not run or gives no clear answer).
 // The line's outcome is uncertain, so that no retry comes in these hours (2026-12-28).
-test('while ChatGPT is in front or does not run nothing is opened or marked as opened; later it is, however long that took', async (t) => {
-  const w = await waitingWorld(t, { opener: { behind: null }, ...UNSURE });
-  for (const later of [GIVEN, GIVEN + SECOND, HOLD, 4 * HOUR]) {
-    assert.equal(await w.round(NOW + later), null);
-    assert.deepEqual(w.hold(), WAITING, 'nothing marked as opened');
-    assert.deepEqual(await w.wake(NOW + later), []);
-  }
-  assert.equal(w.o.asked.length, 4, 'asked again each time');
-  assert.deepEqual(w.o.opened, []);
-  w.o.say.behind = FRONT_APP;
-  assert.equal(await w.round(NOW + 4 * HOUR + SECOND), CHAT);
-  assert.deepEqual(w.hold(), { ...WAITING, opened: NOW + 4 * HOUR + SECOND });
+//
+// Since 2026-12-28 a late opening does not bring a lost line back: a line that
+// has not started one hour after its chat was opened, or one hour after it was
+// queued when its chat was never opened, counts as lost (the change's spec).
+// The next waker round ends its waiting hold, with no new mail needed, and the
+// opener never opens a chat for it; the notices keep their attempts. At 0.6.0
+// a line whose chat was never opened could still have it opened hours later,
+// and then got a new hour. The tests below that used such late openings now
+// open inside the hour, and the cases after the hour check the new rule.
+test('while ChatGPT is in front or does not run nothing is opened or marked as opened; later in the hour it is, and after the hour the line is lost', async (t) => {
+  await t.test('later in the hour', async (st) => {
+    const w = await waitingWorld(st, { opener: { behind: null }, ...UNSURE });
+    for (const later of [GIVEN, GIVEN + SECOND, HOLD, LOST - MINUTE]) {
+      assert.equal(await w.round(NOW + later), null);
+      assert.deepEqual(w.hold(), WAITING, 'nothing marked as opened');
+      assert.deepEqual(await w.wake(NOW + later), []);
+    }
+    assert.equal(w.o.asked.length, 4, 'asked again each time');
+    assert.deepEqual(w.o.opened, []);
+    w.o.say.behind = FRONT_APP;
+    const opened = NOW + LOST - MINUTE + SECOND;
+    assert.equal(await w.round(opened), CHAT);
+    assert.deepEqual(w.hold(), { ...WAITING, opened });
+  });
+  await t.test('after the hour', async (st) => {
+    const w = await waitingWorld(st, { opener: { behind: null }, ...UNSURE });
+    for (const later of [GIVEN, HOLD, LOST - 1]) {
+      assert.equal(await w.round(NOW + later), null);
+      assert.deepEqual(await w.wake(NOW + later), []);
+    }
+    assert.deepEqual(w.hold(), WAITING, 'set-up: the line still waits just before the hour');
+    w.o.say.behind = FRONT_APP;
+    assert.equal(await w.round(NOW + LOST), null, 'not opened at the hour');
+    assert.deepEqual(await w.wake(NOW + LOST), [], 'no new mail, nothing queued');
+    assert.equal(w.hold(), null, 'the hold of the lost line is gone');
+    assert.equal(await w.round(NOW + 4 * HOUR), null, 'nor hours later');
+    assert.deepEqual(w.o.opened, []);
+  });
 });
 
 test('what changes while the front app is asked counts: the line started, a prompt or an inbox call came, or the notice was read', async (t) => {
@@ -853,15 +879,21 @@ test('a line whose chat was never opened is lost 1 h after it was queued: the ne
   });
 });
 
-test('an old line that nothing replaced has its chat opened after the hour too, and is then lost 1 h after that', async (t) => {
+// The rule of 2026-12-28 for a lost line (see the ChatGPT tests above).
+test('an old line that nothing replaced and whose chat was never opened is lost 1 h after it was queued: after the hour nothing opens its chat, and the next notice gets a new line', async (t) => {
   const w = await waitingWorld(t, { opener: { behind: null }, ...UNSURE });
   assert.equal(await w.round(NOW + GIVEN), null);
   w.o.say.behind = FRONT_APP;
-  const opened = NOW + 2 * HOUR;
-  assert.equal(await w.round(opened), CHAT);
-  await w.notice({}, opened + MINUTE);
-  assert.deepEqual(await w.wake(opened + LOST - 1), [], 'the hour counts from the opening');
-  assert.deepEqual(await w.wake(opened + LOST), [{ bot: 'kq', chat: CHAT, ok: true }]);
+  assert.equal(await w.round(NOW + LOST), null, 'not opened at the hour');
+  assert.equal(await w.round(NOW + 2 * HOUR), null, 'nor later');
+  assert.deepEqual(w.o.opened, []);
+  const next = NOW + 2 * HOUR + MINUTE;
+  await w.notice({}, next);
+  assert.deepEqual(await w.wake(next), [{ bot: 'kq', chat: CHAT, ok: true }], 'the next notice gets a new line');
+  assert.equal(w.q.calls.length, 2);
+  assert.deepEqual(w.hold(), { chat: CHAT, at: next, waiting: true }, 'the new line waits, not opened yet');
+  assert.equal(await w.round(next + GIVEN), CHAT, 'and that line opens the chat');
+  assert.deepEqual(w.o.opened, [CHAT]);
 });
 
 // ============================================================ a clock that was set back
@@ -874,9 +906,11 @@ test('a clock set back by less than a limit still waits; by the limit or more it
     assert.deepEqual(w.o.opened, []);
     assert.equal(await w.round(NOW - GIVEN), CHAT);
   });
-  await t.test('the 30 s of a line, two hours back', async (st) => {
+  // Far back, but inside the hour of the line, which counts as lost after it
+  // (2026-12-28; see the ChatGPT tests above).
+  await t.test('the 30 s of a line, half an hour back', async (st) => {
     const w = await waitingWorld(st);
-    assert.equal(await w.round(NOW - 2 * HOUR), CHAT);
+    assert.equal(await w.round(NOW - 30 * MINUTE), CHAT);
   });
 
   await t.test('the 30 s between two chats', async (st) => {
@@ -918,9 +952,11 @@ test('a clock set back by less than a limit still waits; by the limit or more it
     assert.deepEqual(await w.wake(NOW - LOST), [{ bot: 'kq', chat: CHAT, ok: true }]);
     assert.deepEqual(w.hold(), { chat: CHAT, at: NOW - LOST, waiting: true });
   });
+  // Its chat is opened inside the hour of the queueing, since a line is lost
+  // after it (2026-12-28); the hour then counts from the opening.
   await t.test('the hour of a line whose chat was opened', async (st) => {
     const w = await waitingWorld(st, UNSURE);
-    const opened = NOW + 2 * HOUR;
+    const opened = NOW + 30 * MINUTE;
     assert.equal(await w.round(opened), CHAT);
     await w.notice({}, opened);
     assert.deepEqual(await w.wake(opened - 1), []);

@@ -78,7 +78,7 @@ import { promisify } from 'node:util';
 import { attemptCount, hintText, listUnread, recordAttempt } from '../core/notices.js';
 import { untoldLine } from './untold.js';
 import { LEASE_LOST, leaseLostError } from '../core/lease.js';
-import { chatIdentity, currentFallback } from '../core/chats.js';
+import { chatIdentity, currentFallback, isName } from '../core/chats.js';
 import { isChatId, runKillable } from './opener.js';
 
 const CHANNEL = 'queue';
@@ -103,11 +103,11 @@ export function wakeMessage(bot, n, { again = false } = {}) {
 // Whether text is exactly a line of ours, as wakeMessage makes it, or as the
 // versions up to 0.5.1 did, with the name in small letters: such a line can
 // still wait in Codex's queue after an update (2026-12-23), or as the line of
-// a retry (2026-12-28).
+// a retry (2026-12-28). The name keeps the rule of every name (isName).
 export function isWakeMessage(text) {
   if (typeof text !== 'string') return false;
   const match = /^heyfleet: ([1-9]\d*) unread for ([a-z0-9-]+)\. /.exec(text);
-  if (match === null) return false;
+  if (match === null || !isName(match[2])) return false;
   const line = wakeMessage(match[2], match[1]);
   return text === line || text === line.replaceAll('Heyfleet', 'heyfleet') || text === wakeMessage(match[2], match[1], { again: true });
 }
@@ -118,15 +118,21 @@ const isAgainLine = (text) => isWakeMessage(text) && text.endsWith(' Again.');
 // The count of unread notices in a line of ours, or null.
 const countOf = (text) => (isWakeMessage(text) ? Number(/^heyfleet: ([1-9]\d*) /.exec(text)[1]) : null);
 
-// A line of ours that is not the one the hold waits for: while a first line's
-// row is there, a retry's line or a line whose count is not the one that the
-// first line named (another wake's line, for example of one whose notices
-// expired; third code review, 2026-12-28); while a retry's line waits, a line
-// without "Again." (the first line, or an older one). Its start is not that
-// line's start.
+// The name that a line of ours is for, or null.
+const nameOf = (text) => (isWakeMessage(text) ? /^heyfleet: [1-9]\d* unread for ([a-z0-9-]+)\. /.exec(text)[1] : null);
+
+// A line of ours that is not the one the hold waits for. While a hold waits,
+// a line of the other kind: a retry's line ("Again.") for the hold of a first
+// line, a line without it for the hold of a retry, also with no row (fourth
+// code review, 2026-12-28). While a first line's row is there, a retry's
+// line, or a line whose count or name is not the one that the first line
+// named (another wake's line, for example of one whose notices expired; third
+// and fourth code reviews). Its start is not that line's start.
 const otherLine = (row, hold, prompt) => isWakeMessage(prompt) && (
-  (row !== null && (isAgainLine(prompt) || (Number.isInteger(row.n) && countOf(prompt) !== row.n))) ||
-  (row === null && isWaiting(hold) && hold.again === true && !isAgainLine(prompt)));
+  (isWaiting(hold) && (hold.again === true) !== isAgainLine(prompt)) ||
+  (row !== null && (isAgainLine(prompt) ||
+    (Number.isInteger(row.n) && countOf(prompt) !== row.n) ||
+    (isName(row.bot) && nameOf(prompt) !== row.bot))));
 
 // The outstanding wake of one chat, or null: {chat, at}, with waiting: true
 // while its line has not started, and opened once its chat was opened for it.
@@ -208,6 +214,10 @@ export function promptSeen(store, { chat, prompt, unread, now }) {
   return false;
 }
 
+// Whether a waiting hold's line counts as lost: an hour after its chat was
+// opened for it, or after the queueing if it never was.
+const lineLost = (hold, at) => !within(LINE_LOST_MS, at, hold.opened ?? hold.at);
+
 // When a first line's retry is due: 5 minutes after the first start of that
 // line that the prompt hook saw, in any chat; with none seen, after the end
 // of the queue or the opening of its chat, whichever is later.
@@ -222,7 +232,9 @@ const keysLike = (db, prefix) =>
 
 // At the start of a round, inside lease.commit, for every chat, also one that
 // holds no name now: a retry row none of whose notices is left goes (a
-// pending one at once, a promoted one with its hold once it is due).
+// pending one at once, a promoted one with its hold once it is due), and a
+// waiting hold whose line counts as lost goes with its row; the notices keep
+// their attempts (fourth code review, 2026-12-28).
 function sweep(db, { at, fallback }) {
   // The fallback name is read only when a row is there to check, once.
   let resolved = null;
@@ -235,6 +247,11 @@ function sweep(db, { at, fallback }) {
     if (listUnread(db, { chat, fallback: name(), now: at }).some((notice) => ids.has(notice.messageId))) continue;
     if (row.pending === true) dropAgain(db, chat);
     else if (!within(RETRY_MS, at, dueSince(row, wakeHold(db, chat)))) clearWake(db, chat);
+  }
+  for (const key of keysLike(db, WAKE_KEY(''))) {
+    const chat = key.slice(WAKE_KEY('').length);
+    const hold = wakeHold(db, chat);
+    if (isWaiting(hold) && lineLost(hold, at)) clearWake(db, chat);
   }
 }
 
@@ -302,7 +319,7 @@ function select(db, chat, { now, clock, holdMs, fallback, opens }) {
   }
   db.setState(WAKE_KEY(chat), value);
   const token = randomBytes(8).toString('hex');
-  db.setState(AGAIN_KEY(chat), JSON.stringify({ token, pending: true, ids: causes, n: all.length }));
+  db.setState(AGAIN_KEY(chat), JSON.stringify({ token, pending: true, ids: causes, n: all.length, bot: identity.bot }));
   return { bot: identity.bot, n: all.length, fresh: [...fresh], hold: value, token, messages: [...fresh] };
 }
 
@@ -422,7 +439,7 @@ function chatToOpen(db, { at, fallback }) {
     Math.max(Number(db.getState(ACTIVE_KEY(chat)) ?? -Infinity), chatSetAt(db, chat));
   return heldChats(db).find((chat) => {
     const hold = wakeHold(db, chat);
-    if (!isWaiting(hold) || hold.opened !== undefined || !isChatId(chat)) return false;
+    if (!isWaiting(hold) || hold.opened !== undefined || !isChatId(chat) || lineLost(hold, at)) return false;
     if (within(LINE_WAIT_MS, at, hold.at) || within(BUSY_MS, at, activeAt(chat))) return false;
     return listUnread(db, { chat, fallback: resolved, now: at }).length > 0;
   }) ?? null;
