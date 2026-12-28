@@ -142,6 +142,27 @@ function againRow(store, chat) {
 // three times as long).
 const within = (ms, at, since) => Math.abs(at - since) < ms;
 
+// Every retry row whose notices are all gone, for every chat, also one that
+// holds no name now or that a stop for ready skips (inside lease.commit, at
+// the start of a round): a pending row goes at once, a promoted one with its
+// hold once its 5 minutes are over.
+function sweep(db, { at, fallback }) {
+  // The fallback name is read only when a row is there to check, once.
+  let resolved = null;
+  const name = () => (resolved ??= { value: currentFallback(fallback) }).value;
+  const keys = db.db.prepare('SELECT key FROM state WHERE key LIKE ? ORDER BY key').all(`${AGAIN_KEY('')}%`).map((row) => row.key);
+  for (const key of keys) {
+    if (!key.startsWith(AGAIN_KEY(''))) continue;
+    const chat = key.slice(AGAIN_KEY('').length);
+    const row = chat === '' ? null : againRow(db, chat);
+    if (!row) continue;
+    const ids = new Set(row.ids);
+    if (listUnread(db, { chat, fallback: name(), now: at }).some((notice) => ids.has(notice.messageId))) continue;
+    if (row.pending === true) db.db.prepare('DELETE FROM state WHERE key = ?').run(key);
+    else if (!within(RETRY_MS, at, row.at)) clearWake(db, chat);
+  }
+}
+
 // The chats that hold an identity, in a fixed order.
 function heldChats(db) {
   return db.db.prepare('SELECT chat_id FROM chats ORDER BY bot, name, chat_id').all().map((row) => row.chat_id);
@@ -256,7 +277,10 @@ export async function wakeDue(store, { lease, send, ready, now, clock = Date.now
   };
   const lostInFlight = (bot, chat) =>
     log(`heyfleet: lease lost while the wake for ${bot} was being sent to chat ${chat}; it may have been sent; nothing changed, this round stops`);
-  const listed = commit((db) => heldChats(db));
+  const listed = commit((db) => {
+    sweep(db, { at: now ?? clock(), fallback });
+    return heldChats(db);
+  });
   if (!listed) return [];
   const tried = [];
   for (const chat of listed.value) {

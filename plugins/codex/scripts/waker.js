@@ -190,11 +190,54 @@ export function promptSeen(store, { chat, prompt, unread, now }) {
     else clearWake(store, chat);
     return true;
   }
+  // The first start of a first line that the hook sees counts for its retry,
+  // in any chat (the row exists only until the retry is queued).
+  if (ours || (typeof prompt !== 'string' && isWaiting(hold))) {
+    const row = againRow(store, chat);
+    if (row && !Number.isFinite(row.started)) store.setState(AGAIN_KEY(chat), JSON.stringify({ ...row, started: now }));
+  }
   if ((ours || typeof prompt !== 'string') && isWaiting(hold)) {
     if (firstLineStarts(hold, prompt)) store.setState(WAKE_KEY(chat), withoutBefore(hold));
     else store.setState(WAKE_KEY(chat), JSON.stringify({ chat, at: now }));
   }
   return false;
+}
+
+// When a first line's retry is due: 5 minutes after the first start of that
+// line that the prompt hook saw, in any chat; with none seen, after the end
+// of the queue or the opening of its chat, whichever is later.
+function dueSince(row, hold) {
+  if (Number.isFinite(row.started)) return row.started;
+  if (isWaiting(hold)) return Math.max(row.at, hold.opened ?? -Infinity);
+  return Math.max(row.at, hold?.at ?? -Infinity);
+}
+
+const keysLike = (db, prefix) =>
+  db.db.prepare('SELECT key FROM state WHERE key LIKE ? ORDER BY key').all(`${prefix}%`).map((row) => row.key).filter((key) => key.startsWith(prefix) && key.length > prefix.length);
+
+// At the start of a round, inside lease.commit, for every chat, also one that
+// holds no name now: a retry row none of whose notices is left goes (a
+// pending one at once, a promoted one with its hold once it is due), and a
+// hold keeps the first line's count no longer than its line can still wait.
+function sweep(db, { at, fallback }) {
+  // The fallback name is read only when a row is there to check, once.
+  let resolved = null;
+  const name = () => (resolved ??= { value: currentFallback(fallback) }).value;
+  for (const key of keysLike(db, AGAIN_KEY(''))) {
+    const chat = key.slice(AGAIN_KEY('').length);
+    const row = againRow(db, chat);
+    if (!row) continue;
+    const ids = new Set(row.ids);
+    if (listUnread(db, { chat, fallback: name(), now: at }).some((notice) => ids.has(notice.messageId))) continue;
+    if (row.pending === true) dropAgain(db, chat);
+    else if (!within(RETRY_MS, at, dueSince(row, wakeHold(db, chat)))) clearWake(db, chat);
+  }
+  for (const key of keysLike(db, WAKE_KEY(''))) {
+    const chat = key.slice(WAKE_KEY('').length);
+    const hold = wakeHold(db, chat);
+    if (!hold || !Object.hasOwn(hold, 'before')) continue;
+    if (!isWaiting(hold) || !within(LINE_LOST_MS, at, hold.opened ?? hold.at)) db.setState(WAKE_KEY(chat), withoutBefore(hold));
+  }
 }
 
 // The chats that hold an identity, in a fixed order.
@@ -217,12 +260,7 @@ function select(db, chat, { now, clock, holdMs, fallback, opens }) {
   if (row && row.pending !== true) {
     // A first line that went out: its retry is due 5 minutes after the line
     // started, or, while no start was seen, after the queueing or the opening.
-    // A start that the prompt hook saw counts, also one before the queue
-    // returned; with none seen, the end of the queue or the opening.
-    let since = Math.max(row.at, hold.at);
-    if (isWaiting(hold)) since = Math.max(row.at, hold.opened ?? -Infinity);
-    else if (row.waiting === true) since = hold.at;
-    if (within(RETRY_MS, at, since)) return null;
+    if (within(RETRY_MS, at, dueSince(row, hold))) return null;
     const ids = new Set(row.ids);
     if (all.some((notice) => ids.has(notice.messageId))) {
       const fresh = new Set();
@@ -267,7 +305,7 @@ function select(db, chat, { now, clock, holdMs, fallback, opens }) {
   }
   db.setState(WAKE_KEY(chat), value);
   const token = randomBytes(8).toString('hex');
-  db.setState(AGAIN_KEY(chat), JSON.stringify({ token, pending: true, ids: causes, n: all.length, ...(isWaiting(JSON.parse(value)) ? { waiting: true } : {}) }));
+  db.setState(AGAIN_KEY(chat), JSON.stringify({ token, pending: true, ids: causes, n: all.length }));
   return { bot: identity.bot, n: all.length, fresh: [...fresh], hold: value, token, messages: [...fresh] };
 }
 
@@ -315,7 +353,10 @@ export async function wakeDue(store, { lease, queue, now, clock = Date.now, hold
   // that the background process can keep it for a tool server (untold.js).
   const told = (kind, bot, chat, messages) => log(untoldLine(kind, { bot, chat }), { kind, chat, messages });
   const lostInFlight = (bot, chat, fresh) => told('lost-in-flight', bot, chat, fresh);
-  const listed = commit((db) => heldChats(db));
+  const listed = commit((db) => {
+    sweep(db, { at: now ?? clock(), fallback });
+    return heldChats(db);
+  });
   if (!listed) return [];
   const tried = [];
   for (const chat of listed.value) {

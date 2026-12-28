@@ -17,6 +17,11 @@
 // - The change's tasks.md: a read between the end of the send and the
 //   promotion, a lost lease at the promotion and an interruption at the
 //   promotion leave no retry.
+// - From a second review (2026-12-28): a retry whose notices left is ended by
+//   the round in which it is due also when its chat no longer holds a name
+//   (the name moved to another chat) or when the round stopped earlier on a
+//   readiness no; and the row of an uncertain first wake, which never
+//   retries, is kept no longer than one of its notices is left for that chat.
 //
 // Written from the requirement, the review report and the public interface
 // (2026-12-28). No test waits on real time: every round is one wakeDue call
@@ -33,6 +38,7 @@ import path from 'node:path';
 import { wakeDue, clearWake, copilotSend } from '../../core/copilot-waker.js';
 import { LEASE_LOST } from '../../core/lease.js';
 import { createTools } from '../../core/tools.js';
+import { setChat } from '../../core/chats.js';
 import { scratch } from './helpers/procs.js';
 import { A, T0, SECOND, MINUTE } from './helpers/messages.js';
 import { codexStore, setIdentity } from '../plugins/codex/helpers.js';
@@ -88,11 +94,11 @@ async function world(t, { name = 'kq' } = {}) {
     w.now = when;
     return tools.inbox({}, { chat });
   };
-  w.row = () => {
-    const raw = store.getState(AGAIN_KEY);
+  w.row = (chat = CHAT) => {
+    const raw = store.getState(chat === CHAT ? AGAIN_KEY : `copilot-wake-again:${chat}`);
     return raw == null ? null : JSON.parse(raw);
   };
-  w.hold = () => store.getState(HOLD_KEY);
+  w.hold = (chat = CHAT) => store.getState(chat === CHAT ? HOLD_KEY : `copilot-wake-chat:${chat}`);
   // The sends as [second, chat, line].
   w.timeline = () => w.sends.map((x) => [(x.at - START) / SECOND, x.chat, x.line]);
   await setIdentity(store, CHAT, name);
@@ -303,4 +309,123 @@ test('an interruption at the promotion (its write is rolled back): the retry row
   assert.equal(w.row()?.pending, true, 'the retry row stays pending');
   for (let m = 1; m <= 30; m += 1) await w.round(at(m));
   assert.deepEqual(w.timeline(), [sent(0, 1)], 'no retry');
+});
+
+// ============================================================ 4. a name moved away and back (second review)
+
+const OTHER = 'chat-2';
+const sentTo = (chat, second, n, bot = 'kq') => [second, chat, line(n, bot)];
+const sendsTo = (w, chat) => w.timeline().filter(([, to]) => to === chat);
+const take = (w, chat, when) => {
+  const r = setChat(w.store, { chat, bot: 'kq', name: 'home', now: when });
+  assert.equal(r.status, 'set', `set-up: ${chat} takes kq/home at ${(when - START) / SECOND}`);
+};
+
+test('a name moved to another chat at 120: the round at 300 ends the old chat\'s retry and hold, and when the name comes back at 360 the old chat gets no old retry', async (t) => {
+  const w = await world(t);
+  await w.notice(sec(0));
+  assert.deepEqual(await w.round(sec(0)), [{ bot: 'kq', chat: CHAT, ok: true }], 'set-up: the first wake of the first chat');
+  assert.equal(w.row()?.pending, undefined, 'set-up: its retry row is promoted');
+  take(w, OTHER, sec(120)); // the first chat now holds no name
+  assert.deepEqual(await w.round(sec(300)), [{ bot: 'kq', chat: OTHER, ok: true }], 'set-up: the new holder gets its own first wake at 300');
+  const rowAt300 = w.row();
+  const holdAt300 = w.hold();
+  take(w, CHAT, sec(360));
+  for (let s = 360; s <= 30 * 60; s += 60) await w.round(sec(s));
+  assert.deepEqual(sendsTo(w, CHAT), [sentTo(CHAT, 0, 1)], 'the first chat never gets the old retry');
+  assert.equal(rowAt300, null, 'the first chat\'s retry row was gone after the round at 300');
+  assert.equal(holdAt300, null, 'and its hold had ended');
+});
+
+// The contrast: a row that is not yet due is not ended because its chat holds
+// no name for a while.
+test('a name moved away at 120 and back at 240, before the 5 minutes are over, with A still unread there: the retry comes at 300 as today', async (t) => {
+  const w = await world(t);
+  await w.notice(sec(0));
+  await w.round(sec(0));
+  take(w, OTHER, sec(120));
+  assert.deepEqual(await w.round(sec(180)), [{ bot: 'kq', chat: OTHER, ok: true }], 'set-up: the other chat gets a first wake while it holds the name');
+  take(w, CHAT, sec(240));
+  assert.deepEqual(await w.round(sec(299)), [], 'not before the 5 minutes');
+  assert.deepEqual(await w.round(sec(300)), [{ bot: 'kq', chat: CHAT, ok: true }], 'the retry at 300');
+  assert.deepEqual(sendsTo(w, CHAT), [sentTo(CHAT, 0, 1), sentTo(CHAT, 300, 1)]);
+});
+
+// ============================================================ 5. a readiness stop does not keep a spent row (second review)
+
+// FIRST holds aa/home, which sorts before main: the round looks at it first.
+// CHAT holds main/home, the fallback, and was woken at 0 for a notice to kx.
+// At 300 the fallback is changed away, a notice for aa needs a wake, and
+// ready says no, so the round stops at FIRST.
+const FIRST = 'chat-0';
+async function twoChats(t) {
+  const w = await world(t, { name: 'main' });
+  await setIdentity(w.store, FIRST, 'aa');
+  await w.notice(sec(0), { toBot: 'kx' });
+  assert.deepEqual(await w.round(sec(0), { ready: async () => true }), [{ bot: 'main', chat: CHAT, ok: true }], 'set-up: the first wake, through the fallback');
+  assert.equal(w.row()?.pending, undefined, 'set-up: its retry row is promoted');
+  await w.notice(sec(250), { toBot: 'aa' });
+  return w;
+}
+
+test('a round that stops at 300 on a readiness no for an earlier chat still ends the retry and hold of a later chat whose notices were routed away, and no old retry comes at 360', async (t) => {
+  const w = await twoChats(t);
+  let asked = 0;
+  w.fallback = 'nobody';
+  assert.deepEqual(await w.round(sec(300), { ready: async () => { asked += 1; return false; } }), [], 'nothing sent at 300');
+  assert.ok(asked >= 1, 'set-up: ready was asked, for the earlier chat');
+  const rowAt300 = w.row();
+  const holdAt300 = w.hold();
+  w.fallback = 'main';
+  for (let s = 360; s <= 30 * 60; s += 60) await w.round(sec(s), { ready: async () => true });
+  assert.deepEqual(sendsTo(w, FIRST)[0], sentTo(FIRST, 360, 1, 'aa'), 'set-up: the earlier chat is woken once ready says yes');
+  assert.deepEqual(sendsTo(w, CHAT), [sentTo(CHAT, 0, 1, 'main')], 'no old retry for the later chat');
+  assert.equal(rowAt300, null, 'the later chat\'s retry row was gone after the round at 300');
+  assert.equal(holdAt300, null, 'and its hold had ended');
+});
+
+test('the contrast: with the later chat\'s notice still routed there, its retry row stays through the readiness no at 300, and the retry comes at 360', async (t) => {
+  const w = await twoChats(t);
+  assert.deepEqual(await w.round(sec(300), { ready: async () => false }), [], 'nothing sent at 300');
+  assert.notEqual(w.row(), null, 'the retry row stays');
+  assert.notEqual(w.hold(), null, 'the hold stays');
+  await w.round(sec(360), { ready: async () => true });
+  assert.deepEqual(sendsTo(w, CHAT), [sentTo(CHAT, 0, 1, 'main'), sentTo(CHAT, 360, 1, 'main')]);
+});
+
+// ============================================================ 6. a pending row is kept no longer than its notices (second review)
+
+test('the pending row of an uncertain first wake goes in the first round after none of its notices is left for that chat', async (t) => {
+  const cases = [
+    ['its notice expired', { expires: sec(600) }, () => {}],
+    ['its notice is routed to no chat', { toBot: 'kx' }, (w) => { w.fallback = 'nobody'; }],
+  ];
+  for (const [what, over, away] of cases) {
+    await t.test(what, async (st) => {
+      const w = await world(st, { name: 'main' });
+      await w.notice(sec(0), over);
+      w.answer = () => 'unknown';
+      assert.deepEqual(await w.round(sec(0)), [{ bot: 'main', chat: CHAT, ok: false, unknown: true }], 'set-up: the outcome of the first wake is uncertain');
+      w.answer = () => true;
+      assert.equal(w.row()?.pending, true, 'set-up: its retry row is pending');
+      await w.round(sec(540));
+      assert.equal(w.row()?.pending, true, 'set-up: kept while the notice is left');
+      away(w);
+      await w.round(sec(660));
+      assert.equal(w.row(), null, 'the pending row is gone after the first round with none of its notices left');
+      assert.deepEqual(w.timeline(), [sent(0, 1, 'main')], 'and nothing was sent again');
+    });
+  }
+});
+
+test('the pending row of an uncertain first wake stays while one of its notices is unread there, and never retries', async (t) => {
+  const w = await world(t);
+  await w.notice(sec(0), { expires: sec(600) });
+  await w.notice(sec(0));
+  w.answer = () => 'unknown';
+  assert.deepEqual(await w.round(sec(0)), [{ bot: 'kq', chat: CHAT, ok: false, unknown: true }], 'set-up: uncertain');
+  w.answer = () => true;
+  for (let m = 1; m <= 60; m += 1) await w.round(at(m));
+  assert.equal(w.row()?.pending, true, 'the row stays: one of its notices is still unread');
+  assert.deepEqual(w.timeline(), [sent(0, 2)], 'and it never retries');
 });
