@@ -1378,8 +1378,17 @@ test('second look, point 2, a full pipe: with the default stderr full and unread
 
 const CHILD_FULL = `
 import fs from 'node:fs';
+import { syncBuiltinESMExports } from 'node:module';
 import { pathToFileURL } from 'node:url';
 const [startTool, home] = process.argv.slice(2);
+// Counts the extension's direct writes to descriptor 2 (its line is written
+// by fs.writeSync(stream.fd, ...)): fs.writeSync is wrapped before the module
+// is imported, for the default export and the named one alike. The fill
+// below writes through the real function and is not counted.
+const realWriteSync = fs.writeSync;
+let attempts = 0;
+fs.writeSync = function (fd, ...rest) { if (fd === 2) attempts++; return realWriteSync.call(this, fd, ...rest); };
+syncBuiltinESMExports();
 const { runExtension } = await import(pathToFileURL(startTool).href);
 const table = {
   600: ['/bin/zsh', 500],
@@ -1434,20 +1443,25 @@ const call = () => handler({}, { sessionId: session.sessionId, toolCallId: 'c', 
 // Fills descriptor 2 directly: 64 KiB writes; at EAGAIN a one-byte write; if
 // that one goes in, 64 KiB again. Full when the one-byte write gives EAGAIN.
 // Bounded by a count of writes (while the parent still reads, it may not get
-// full; once the parent reads no more, it always does).
+// full; once the parent reads no more, it always does). The filler is only
+// the byte x; filled counts every byte of it that went in.
+let filled = 0;
 function fill() {
   const big = Buffer.alloc(65536, 120);
   const one = Buffer.from('x');
   let bytes = 0;
+  const done = (full) => { filled += bytes; return { bytes, full }; };
   for (let i = 0; i < 65536; i++) {
-    try { bytes += fs.writeSync(2, big); continue; } catch (e) { if (e.code !== 'EAGAIN') throw e; }
-    try { bytes += fs.writeSync(2, one); } catch (e) { if (e.code === 'EAGAIN') return { bytes, full: true }; throw e; }
+    try { bytes += realWriteSync(2, big); continue; } catch (e) { if (e.code !== 'EAGAIN') throw e; }
+    try { bytes += realWriteSync(2, one); } catch (e) { if (e.code === 'EAGAIN') return done(true); throw e; }
   }
-  return { bytes, full: false };
+  return done(false);
 }
 const writes = () => ({
   queued: process.stderr.writableLength,
   writeRequests: process.getActiveResourcesInfo().filter((r) => /WriteWrap/.test(r)),
+  attempts,
+  filled,
 });
 async function shutdown() {
   const out = [];
@@ -1510,12 +1524,24 @@ async function fullPipeRun(t, steps) {
     stdio: ['ignore', 'ignore', 'pipe', 'ipc'],
   });
   t.after(() => { if (child.exitCode === null && child.signalCode === null) child.kill(); });
+  // The reader is paused by a `readable` listener that takes nothing until
+  // read(). (With no listener at all, Node resumes the stream itself right
+  // after the child's exit, and what it had buffered is emitted to no one.)
   let stderr = '';
   let reading = false;
-  const read = () => { if (!reading) { reading = true; child.stderr.on('data', (d) => { stderr += d; }); } };
+  const drain = () => { let chunk; while ((chunk = child.stderr.read()) !== null) stderr += chunk; };
+  child.stderr.on('readable', () => { if (reading) drain(); });
+  const read = () => { if (!reading) { reading = true; drain(); } };
   const exited = once(child, 'exit');
   const closed = once(child, 'close');
-  const ask = async (op, what) => { child.send({ op }); return nextMessage(child, what); };
+  // filled: the child's count of filler bytes, from its last report.
+  let filled = null;
+  const ask = async (op, what) => {
+    child.send({ op });
+    const m = await nextMessage(child, what);
+    if (typeof m.filled === 'number') filled = m.filled;
+    return m;
+  };
   let ok = false;
   try {
     assert.deepEqual(await nextMessage(child, 'ready'), { op: 'ready' }, 'the child joined');
@@ -1537,10 +1563,19 @@ async function fullPipeRun(t, steps) {
   }
   read();
   await closed;
-  return { stderr };
+  return { stderr, filled };
 }
 
 const NO_WRITES = { queued: 0, writeRequests: [] };
+
+// All that reached the pipe is the filler: only x, exactly as many bytes as
+// the child filled. A line written after the filler, or any other output,
+// fails this (review of 2026-12-28, fourth look, point 1).
+function assertOnlyFiller(r, what) {
+  assert.equal(typeof r.filled, 'number', `${what}: set-up: the child reported its filler`);
+  assert.match(r.stderr, /^x*$/, `${what}: nothing but the filler reached stderr: ${JSON.stringify(r.stderr.replace(/x+/g, (s) => `<${s.length} x>`))}`);
+  assert.equal(r.stderr.length, r.filled, `${what}: and exactly the filler's bytes`);
+}
 
 test('third look, a full pipe with an empty queue: the call that starts and a later call are answered, then the shutdown report; no queued bytes and no write request after each, and the child ends by itself with code 0', { skip: process.platform !== 'darwin' && 'filling a stderr pipe without blocking is known only on macOS' }, async (t) => {
   const r = await fullPipeRun(t, async (ask) => {
@@ -1550,17 +1585,27 @@ test('third look, a full pipe with an empty queue: the call that starts and a la
       { full: true, queuedBefore: 0 },
       'set-up: the pipe is full to the last byte and the stream\'s own queue is empty',
     );
+    // attempts: the extension's direct writes to descriptor 2 so far. Exactly
+    // one, for the one line: no retry on EAGAIN (fourth look, point 2).
     assert.deepEqual(
-      { answer: first.answer, starts: first.starts, queued: first.queued, writeRequests: first.writeRequests },
-      { answer: STARTED_DOWN, starts: 1, ...NO_WRITES },
-      'the started answer, one start, and nothing of the line left queued or pending',
+      { answer: first.answer, starts: first.starts, queued: first.queued, writeRequests: first.writeRequests, attempts: first.attempts },
+      { answer: STARTED_DOWN, starts: 1, ...NO_WRITES, attempts: 1 },
+      'the started answer, one start, one write attempt for the line, and nothing of it left queued or pending',
     );
     const second = await ask('call', 'the later call');
-    assert.deepEqual(second, { op: 'answer', answer: ASKED_BEFORE, starts: 1, ...NO_WRITES }, 'a later call: asked before, no second start, nothing pending');
+    assert.deepEqual(
+      { op: second.op, answer: second.answer, starts: second.starts, queued: second.queued, writeRequests: second.writeRequests, attempts: second.attempts },
+      { op: 'answer', answer: ASKED_BEFORE, starts: 1, ...NO_WRITES, attempts: 1 },
+      'a later call: asked before, no second start, no further write attempt, nothing pending',
+    );
     const shut = await ask('shutdown', 'the shutdown report');
-    assert.deepEqual(shut, { op: 'shut', pendingHandlers: 0, ...NO_WRITES }, 'after the shutdown report: no handler pending, nothing queued, no write request');
+    assert.deepEqual(
+      { op: shut.op, pendingHandlers: shut.pendingHandlers, queued: shut.queued, writeRequests: shut.writeRequests, attempts: shut.attempts },
+      { op: 'shut', pendingHandlers: 0, ...NO_WRITES, attempts: 1 },
+      'after the shutdown report: no handler pending, no further write attempt, nothing queued, no write request',
+    );
   });
-  assert.deepEqual(r.stderr.split('\n').filter((l) => l.startsWith('heyfleet:')), [], 'the line that could not be written was dropped, not written later');
+  assertOnlyFiller(r, 'the line that could not be written was dropped, not written later');
 });
 
 test('third look, a full pipe with an empty queue: the shutdown report while the start is still out answers the call at once, not confirmed, with no queued bytes and no write request, and the child ends by itself with code 0', { skip: process.platform !== 'darwin' && 'filling a stderr pipe without blocking is known only on macOS' }, async (t) => {
@@ -1572,12 +1617,12 @@ test('third look, a full pipe with an empty queue: the shutdown report while the
       'set-up: the pipe is full, the queue empty, and the start is out at the report',
     );
     assert.deepEqual(
-      { answer: m.answer, starts: m.starts, pendingHandlers: m.pendingHandlers, queued: m.queued, writeRequests: m.writeRequests },
-      { answer: STARTED_UNCONFIRMED, starts: 1, pendingHandlers: 0, ...NO_WRITES },
-      'answered at once, not confirmed, and nothing of the line left queued or pending',
+      { answer: m.answer, starts: m.starts, pendingHandlers: m.pendingHandlers, queued: m.queued, writeRequests: m.writeRequests, attempts: m.attempts },
+      { answer: STARTED_UNCONFIRMED, starts: 1, pendingHandlers: 0, ...NO_WRITES, attempts: 1 },
+      'answered at once, not confirmed, one write attempt for the line, and nothing of it left queued or pending',
     );
   });
-  assert.deepEqual(r.stderr.split('\n').filter((l) => l.startsWith('heyfleet:')), [], 'the line was dropped');
+  assertOnlyFiller(r, 'the line was dropped');
 });
 
 // ============================================================ review of 2026-12-28, third look: the default writer
