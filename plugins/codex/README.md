@@ -104,14 +104,16 @@ Layout as the Codex app accepts it:
   brought it up to date, has answered, so the process changes no store's layout. Right before it reads setup it
   checks again that the same `codex app-server` still runs. Run by hand, or started by anything else, it reads and
   opens nothing; when one of these checks fails, it says why on its channel, and the tool server writes one line
-  about it to the app's log. A look at the app-server that fails later, while the process runs, is not reported:
-  the process ends. It renews the row every 15 s and deletes it when it ends; after a
+  about it to the app's log, but only while that channel and that tool server are still there. While the process
+  runs, an app-server that is gone or another process stops the work as soon as a look sees it (below); a look that
+  `ps` cannot answer is tried again, and three in a row end the process; neither is reported. It renews the row
+  every 15 s and deletes it when it ends; after a
   crash the token and the time stay until the next claim. It ends when that `codex app-server` is gone (a look every
   2 s, and every 30 s its executable, arguments and start time), or on `SIGTERM`, `SIGINT` or `SIGHUP`, and releases
   the lease. When it stops by itself, only a tool server that still runs takes over: within a minute it takes the
   mailroom, within two minutes it starts a new process and gives it the lease. When no tool server runs any more,
   because every chat with the plugin has unloaded, nothing tries again until one loads; notices wait in Google, up
-  to 7 days, and nothing later shows that there was a gap. When the app does not let the tool server list processes,
+  to 7 days, and a later launch need not show that there was a gap. When the app does not let the tool server list processes,
   the plugin lists no tools, starts no process and says nothing about it. Delivery comes back once a chat with the
   plugin loads a tool server that can list processes. It listens on no network port, and its own output goes nowhere:
   the lines it owes the app's log for a wake that failed or may have failed, or a chat it could not open, wait in the
