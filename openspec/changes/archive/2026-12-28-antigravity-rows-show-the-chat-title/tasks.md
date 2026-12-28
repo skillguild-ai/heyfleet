@@ -23,4 +23,4 @@
 - [x] 5.2 After the chat is renamed in the app, the next draw shows the new title (the draw that the panel's Refresh button makes; a page opened again from the sidebar keeps its last state)
 - [x] 5.3 A row whose title is not found says so and shows the id: such a chat could not be made in the app (each chat takes its title from its first message, a blank rename is refused, an archived chat keeps its title), so this is checked by the tests only, not live
 - [x] 5.4 Put the published release back and check the installed version (2026-12-28: the published 0.6.0, the same files as the release)
-- [ ] 5.5 Answer the review, then archive the change as the last commit
+- [x] 5.5 Answer the review, then archive the change as the last commit
