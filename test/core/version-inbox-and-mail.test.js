@@ -19,7 +19,7 @@ import {
   A, B, C, NOW, SECOND, MINUTE, HOUR, DAY,
   ACCOUNT_A, ACCOUNT_B, ACCOUNT_C, ADDRESS, REPLY_TO, SUBSCRIPTION,
   certs, mid, req, codeRaw, selfOf,
-  notice, setup, fakePubSub,
+  makeMessage, notice, setup, fakePubSub,
 } from './helpers/messages.js';
 import { befriendOn, clearOutbox } from './helpers/peers.js';
 import { endFrom, jobFrom, queueJob } from './helpers/ends.js';
@@ -278,20 +278,18 @@ test('inbox shows Heyfleet version not recorded for pre-update legacy rows (send
   // Put C into 'added' state so the notice lands in pending as waiting-notice, then simulate 0.6.0 NULL metadata.
   friends.addFriend(h.store, { self: selfOf(A), peer: { id: C.id, code: codeRaw(C) }, now: NOW });
   const rWait = await h.deliver([waiting.pulled], NOW + 2 * SECOND);
-  assert.equal(rWait.results[0].result, 'pending', 'notice queued as waiting-notice');
+  assert.equal(rWait.results[0].result, 'waiting', 'notice queued as waiting-notice');
   h.store.db.prepare(`UPDATE pending SET sender_version = NULL WHERE message_id = ?`).run(waiting.idHex);
 
-  // Now C completes friendship and promotes the legacy waiting-notice.
-  const promoted = friends.receiveHello(h.store, {
-    self: selfOf(A),
-    message: {
-      kind: 'hello', from: C.id, to: A.id, id: mid(0x4a),
-      created: NOW + 3 * SECOND, expires: NOW + DAY,
-      payload: { request: req(0x4a), senderCode: codeRaw(C), receiverCode: codeRaw(A) },
-    },
-    now: NOW + 3 * SECOND,
+  // Now C completes friendship via receiveBatch, which promotes the legacy waiting-notice.
+  const helloC = makeMessage({
+    kind: 'hello', from: C, to: A, id: mid(0x4a),
+    created: NOW + 3 * SECOND, expires: NOW + DAY, account: ACCOUNT_C,
+    payload: { request: req(0x4a), senderCode: codeRaw(C), receiverCode: codeRaw(A) },
+    sealAttrs: { v: '1', k: 'hello', to: friends.idText(A.id) },
   });
-  assert.equal(promoted.outcome, 'friend');
+  const rHello = await h.deliver([helloC.pulled], NOW + 3 * SECOND);
+  assert.equal(rHello.results[0].result, 'applied');
   const promotedOut = await h.tools.inbox({ id: waiting.idHex }, { chat: 'chat-kq' });
   assert.equal(promotedOut.status, 'ok', promotedOut.text);
   const promotedFirst = promotedOut.text.split('\n')[0];
@@ -322,7 +320,7 @@ test('reports of Heyfleet itself carry no version, contrasted with a notice from
   const friendOut = await h.tools.inbox({ id: m.idHex }, { chat: 'chat-kq' });
   assert.ok(friendOut.text.split('\n')[0].includes('Heyfleet 0.7.0 (unverified)'), `contrast: friend notice shows version: ${friendOut.text.split('\n')[0]}`);
 
-  const reportOut = await h.tools.inbox({ id: 'report-test-1' }, { chat: 'chat-kq' });
+  const reportOut = await h.tools.inbox({}, { chat: 'chat-kq' });
   assert.equal(reportOut.status, 'ok', reportOut.text);
   const [reportFirst, reportSecond] = reportOut.text.split('\n');
   assert.ok(reportFirst.startsWith('[heyfleet report — '), reportFirst);

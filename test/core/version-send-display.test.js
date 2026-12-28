@@ -269,7 +269,7 @@ test('unidentified and unconfirmed send answers omit receiver version:, contrast
     ['empty body', h.tools.send({ to: `${ADDRESS.get(B)}/kq-b`, body: '' }, { chat: 'chat-kq' })],
     ['job + fyi conflict', h.tools.send({ to: `${ADDRESS.get(B)}/kq-b`, body: 'hi', job: true, fyi: true }, { chat: 'chat-kq' })],
     ['temporary chat without reply_to', h.tools.send({ from: 'tmp', to: `${ADDRESS.get(B)}/kq-b`, body: 'hi' }, { chat: 'unnamed-chat' })],
-    ['worker chat without reply_to', h.tools.send({ from: 'wrk', to: `${ADDRESS.get(B)}/kq-b`, body: 'hi' }, { chat: 'chat-kq', worker: true })],
+    ['worker chat without reply_to', h.tools.send({ from: 'wrk', to: `${ADDRESS.get(B)}/kq-b`, body: 'hi' }, { chat: undefined, worker: true })],
     ['unknown peer not friends yet', h.tools.send({ to: 'owner/unknown/codex/bot', body: 'hi' }, { chat: 'chat-kq' })],
     ['added-only peer not friends yet', h.tools.send({ to: `${ADDRESS.get(C)}/kq-c`, body: 'hi' }, { chat: 'chat-kq' })],
     ['duplicate address', h.tools.send({ to: 'owner/dup/codex/bot', body: 'hi' }, { chat: 'chat-kq' })],
