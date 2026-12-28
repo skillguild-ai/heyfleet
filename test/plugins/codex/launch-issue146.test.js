@@ -10,14 +10,16 @@
 // the process read the setup and create (or upgrade) the store before it
 // checked the claim.
 //
-// The interface these tests are written against: the token travels only in
-// one message { token } on the process's Node IPC channel (spawn with stdio
-// [..., 'ipc'], child.send({ token }), then child.disconnect()). With no IPC
-// channel, or when the channel closes first, or when its first message is not
-// { token: <nonempty string> }, the script exits 0 at once and reads and opens
-// nothing under home, also when HEYFLEET_CODEX_MAILROOM_TOKEN is set in its
-// environment, claimed or not. main(argv, deps) takes deps.receiveToken, an
-// async function that gives the handshake's token or null.
+// The interface these tests are written against: the token travels only on
+// the process's Node IPC channel (spawn with stdio [..., 'ipc']). Once ready,
+// the script listens and asks { ask: 'token' }; the tool server answers with
+// one message { token }, then child.disconnect(). A token sent before the
+// script listens is lost (seen 2026-12-28), so nothing is sent before the ask.
+// With no IPC channel, or when the channel closes first, or when the answer is
+// not { token: <nonempty string> }, the script exits 0 at once and reads and
+// opens nothing under home, also when HEYFLEET_CODEX_MAILROOM_TOKEN is set in
+// its environment, claimed or not. main(argv, deps) takes deps.receiveToken,
+// an async function that gives the handshake's token or null.
 //
 // Written from the requirement and the interface only, before the code.
 // macOS only, like mailroom-process-spawn.test.js: the stand-in app-server is
@@ -53,15 +55,21 @@ const holderOf = (store) => store.db.prepare('SELECT holder FROM lease WHERE one
 const rawRow = (store) => store.getState(PROCESS_KEY);
 
 // Each way of starting the script that is not the handshake of a tool server:
-// [what, handshake]; undefined = no IPC channel at all (run by hand).
+// [what, handshake]. undefined = no IPC channel at all (run by hand);
+// { close: 'before-ask' } = the channel closed at once; { close: 'after-ask' }
+// = closed after the script's ask, with no answer; { answer } = that answer to
+// the ask, then the channel closed.
 const NOT_A_HANDSHAKE = [
   ['run by hand: no IPC channel', undefined],
-  ['the IPC channel closes before any message', { close: true }],
-  ['a first message with an empty token', { message: { token: '' } }],
-  ['a first message that is a bare string', { message: UNCLAIMED }],
-  ['a first message with no token', { message: { hello: 'kq' } }],
-  ['a first message whose token is not a string', { message: { token: 1234 } }],
+  ['the IPC channel closes before the script asks', { close: 'before-ask' }],
+  ['the IPC channel closes after the ask, with no answer', { close: 'after-ask' }],
+  ['an answer with an empty token', { answer: { token: '' } }],
+  ['an answer that is a bare string', { answer: UNCLAIMED }],
+  ['an answer with no token', { answer: { hello: 'kq' } }],
+  ['an answer whose token is not a string', { answer: { token: 1234 } }],
 ];
+// The handshakes in which the script must have asked before it ended.
+const asks = (handshake) => handshake !== undefined && handshake.close !== 'before-ask';
 
 // Every child started here, killed (SIGKILL) when the test ends, pass or fail.
 function children(t, s) {
@@ -89,9 +97,11 @@ function children(t, s) {
   };
 }
 
-// Plays one side of the launch: { close: true } closes the channel with no
-// message; { message } sends it, then closes the channel once it is sent.
-function handOver(proc, handshake) {
+// Plays the tool server's side of the launch for child c (see NOT_A_HANDSHAKE).
+// c.asked is the script's first message on the channel, once it came.
+function handOver(c, handshake) {
+  const { proc } = c;
+  c.asked = null;
   const close = () => {
     try {
       if (proc.connected) proc.disconnect();
@@ -99,15 +109,27 @@ function handOver(proc, handshake) {
       // already closed
     }
   };
-  if (!('message' in handshake)) {
+  if (handshake.close === 'before-ask') {
     close();
     return;
   }
-  try {
-    proc.send(handshake.message, close);
-  } catch {
-    close();
-  }
+  proc.once('message', (message) => {
+    c.asked = message;
+    if (message?.ask !== 'token' || !('answer' in handshake)) {
+      close();
+      return;
+    }
+    try {
+      proc.send(handshake.answer, close);
+    } catch {
+      close();
+    }
+  });
+}
+
+function assertAsked(child, handshake, what) {
+  if (!asks(handshake)) return;
+  assert.deepEqual(child.asked, { ask: 'token' }, `${what}: the script asks { ask: 'token' } on its channel once it listens (nothing may be sent to it before)`);
 }
 
 function sleeperAt(s, start, emptyPath, rel, words) {
@@ -138,7 +160,7 @@ async function world(t) {
     const child = start(process.execPath, [SCRIPT, '--app-server', String(app.proc.pid)], {
       cwd: pluginDir, env, stdio: ipc ? ['ignore', 'pipe', 'pipe', 'ipc'] : ['ignore', 'pipe', 'pipe'],
     });
-    if (ipc) handOver(child.proc, handshake);
+    if (ipc) handOver(child, handshake);
     return child;
   };
   const setUp = (name = 'home') => makeHome(s, name, 'codex', { machine: 'mac-test', account: 'kq-msg@example.com' });
@@ -176,8 +198,10 @@ test('the reviewer\'s case: a full setup, no store, the stand-in app-server and 
   const b = w.setUp();
   const before = listTree(b.home);
   for (const [what, handshake] of NOT_A_HANDSHAKE) {
-    await exitsAtOnce(w.run(b.home, { envToken: UNCLAIMED, handshake }), what);
+    const child = w.run(b.home, { envToken: UNCLAIMED, handshake });
+    await exitsAtOnce(child, what);
     assertNoStore(b.home, what);
+    assertAsked(child, handshake, what);
     assert.deepEqual(listTree(b.home), before, `${what}: nothing created or removed under home`);
   }
 });
@@ -194,28 +218,32 @@ test('with a store and a claimed token in the environment, but no handshake of a
     assert.ok(claimed, `set-up: ${what}: a claimed token`);
     const raw = rawRow(ctx.store);
     const files = listTree(b.home);
-    await exitsTouchingNothing(w.run(b.home, { envToken: claimed, handshake }), ctx.store, raw, `${what} (claimed token in the environment)`);
+    const child = w.run(b.home, { envToken: claimed, handshake });
+    await exitsTouchingNothing(child, ctx.store, raw, `${what} (claimed token in the environment)`);
+    assertAsked(child, handshake, what);
     assert.equal(rawRow(ctx.store), raw, `${what}: the row is not renewed: the environment's token counts for nothing`);
     assert.equal(holderOf(ctx.store), null, `${what}: the lease not taken`);
     assert.deepEqual(listTree(b.home), files, `${what}: no file created or removed under home`);
   }
 });
 
-test('with a claimed token handed over IPC ({ token } sent, then the channel closed) and the stand-in app-server, it runs: the row renewed with its token, the lease taken; SIGTERM ends it with exit 0', OPTIONS, async (t) => {
+test('with a claimed token handed over IPC (the script asks { ask: token }, { token } is sent, then the channel closed) and the stand-in app-server, it runs: the row renewed with its token, the lease taken; SIGTERM ends it with exit 0', OPTIONS, async (t) => {
   const w = await world(t);
   const b = w.setUp();
   const ctx = codexStore(w.s, b.home);
   ctx.lease.release();
   const claimedAt = Date.now();
   const token = claimMailroomProcess(ctx.store, { now: claimedAt });
-  const child = w.run(b.home, { handshake: { message: { token } } });
+  const handshake = { answer: { token } };
+  const child = w.run(b.home, { handshake });
   try {
     await waitFor(() => {
       if (child.proc.exitCode !== null) {
-        throw new Error(`the script exited (code ${child.proc.exitCode}) instead of running with the token handed over IPC; stderr: ${child.stderr}`);
+        throw new Error(`the script exited (code ${child.proc.exitCode}) instead of running with the token handed over IPC (its first message: ${JSON.stringify(child.asked)}); stderr: ${child.stderr}`);
       }
       return holderOf(ctx.store) !== null;
     }, { timeoutMs: EXIT_BOUND_MS, what: 'the script to take the lease with the token handed over IPC' });
+    assertAsked(child, handshake, 'a claimed token');
     const row = readMailroomProcess(ctx.store);
     assert.equal(row?.token, token, 'the row holds the token handed over IPC');
     assert.ok(row.at >= claimedAt, 'the row renewed at its start');

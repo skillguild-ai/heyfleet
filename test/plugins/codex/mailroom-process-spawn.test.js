@@ -1,9 +1,11 @@
 // Tests of the Codex mailroom's background process as a real process, on
 // macOS only: `node plugins/codex/scripts/mailroom.js --app-server <pid>`
-// (main()), with the token handed over in one message on its Node IPC channel
-// as a tool server gives it (spawn with stdio [..., 'ipc'], child.send({ token }),
-// then child.disconnect(); 2026-12-28, the token no longer travels in the
-// environment), and with no IPC channel, as when it is run by hand.
+// (main()), with the token handed over on its Node IPC channel as a tool
+// server gives it (spawn with stdio [..., 'ipc']; the script asks
+// { ask: 'token' }, the test answers child.send({ token }) and then
+// child.disconnect(); 2026-12-28, the token no longer travels in the
+// environment, and a token sent before the script listens is lost), and with
+// no IPC channel, as when it is run by hand.
 // Requirement: openspec/changes/codex-mailroom-lives-with-the-app
 //   (specs/harness-plugins/spec.md "Codex plugin in the Codex app", scenarios
 //   "Inside Orca", "The process run by hand", "The app quits or its app-server
@@ -40,9 +42,11 @@ const SLEEP = 'setInterval(()=>{},1e6)';
 // The variable that carried the token before 2026-12-28: never set for the script.
 const OLD_TOKEN_VAR = 'HEYFLEET_CODEX_MAILROOM_TOKEN';
 
-// The launch handshake of a tool server: one message { token } on the IPC
-// channel, then the channel is closed. A send that finds the channel closed
-// (the script already ended) is fine.
+// The launch handshake of a tool server: the script asks { ask: 'token' } on
+// its IPC channel once it is ready, the tool server answers with one message
+// { token } and closes the channel once it is sent; any other first message
+// gets no token, and the channel is closed. A send that finds the channel
+// closed (the script already ended) is fine.
 function handOver(proc, token) {
   const close = () => {
     try {
@@ -51,11 +55,15 @@ function handOver(proc, token) {
       // already closed
     }
   };
-  try {
-    proc.send({ token }, close);
-  } catch {
-    close();
-  }
+  proc.once('message', (message) => {
+    proc.firstMessage = message; // for the failure texts
+    if (message?.ask !== 'token') return close();
+    try {
+      proc.send({ token }, close);
+    } catch {
+      close();
+    }
+  });
 }
 
 const holderOf = (store) => store.db.prepare('SELECT holder FROM lease WHERE one = 1').get()?.holder ?? null;
@@ -117,6 +125,7 @@ async function world(t) {
     const child = start(process.execPath, [SCRIPT, '--app-server', String(appServerPid)], {
       cwd: pluginDir, env, stdio: ipc ? ['ignore', 'pipe', 'pipe', 'ipc'] : ['ignore', 'pipe', 'pipe'],
     });
+    child.ipc = ipc;
     if (ipc) handOver(child.proc, token);
     return child;
   };
@@ -133,8 +142,13 @@ async function world(t) {
   return { s, start, app, run, emptyPath, setUp, storeOf };
 }
 
+// What the script said first on its channel, for a failure text.
+const firstOf = (child) => (!child.ipc
+  ? 'no IPC channel'
+  : `its first message: ${child.proc.firstMessage === undefined ? 'none (it never asked { ask: token })' : JSON.stringify(child.proc.firstMessage)}`);
+
 async function exitsAtOnce(child, what) {
-  const { code, signal } = await within(child.exited, 10_000, `${what}: the process to exit`);
+  const { code, signal } = await within(child.exited, 10_000, `${what} (${firstOf(child)}): the process to exit`);
   assert.equal(signal, null, `${what}: no signal; stderr: ${child.stderr}`);
   assert.equal(code, 0, `${what}: exit code 0; stderr: ${child.stderr}`);
   assert.equal(child.stdout, '', `${what}: nothing on stdout`);
@@ -143,9 +157,9 @@ async function exitsAtOnce(child, what) {
 // Waits until the running script holds the lease and has renewed the row of its token.
 async function runningIn(store, child, token) {
   await waitFor(() => {
-    if (child.proc.exitCode !== null) throw new Error(`the script exited early (code ${child.proc.exitCode}); stderr: ${child.stderr}`);
+    if (child.proc.exitCode !== null) throw new Error(`the script exited early (code ${child.proc.exitCode}; ${firstOf(child)}); stderr: ${child.stderr}`);
     return holderOf(store) !== null;
-  }, { timeoutMs: 10_000, what: 'the script to take the lease' });
+  }, { timeoutMs: 10_000, what: `the script to take the lease (so far ${firstOf(child)})` });
   assert.equal(readMailroomProcess(store)?.token, token, 'the row holds the token it was given');
   assert.deepEqual(Object.keys(JSON.parse(rawRow(store))).sort(), ['at', 'token'], 'the row holds only the token and the time');
 }

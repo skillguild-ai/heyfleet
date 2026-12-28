@@ -1101,7 +1101,9 @@ function fakeSpawn({ throws = false } = {}) {
     child.unrefs = 0;
     child.unref = () => { child.unrefs += 1; };
     // The IPC channel of stdio [..., 'ipc']: each send recorded with its
-    // callback, which the test runs itself; disconnect() counted.
+    // callback, which the test runs itself; disconnect() counted; the child's
+    // own messages are emitted by the test as 'message' events.
+    child.channel = { unrefs: 0, unref() { this.unrefs += 1; } };
     child.connected = true;
     child.sent = [];
     child.disconnects = 0;
@@ -1126,7 +1128,7 @@ const withoutOldToken = (env) => {
   return copy;
 };
 
-test('spawnMailroomProcess starts <execPath> <mailroom.js> --app-server <pid>, detached, no output, an IPC channel, the env without any token, from the plugin folder, sends { token } once and closes the channel after the send, and unrefs it', () => {
+test('spawnMailroomProcess starts <execPath> <mailroom.js> --app-server <pid>, detached, no output, an IPC channel, the env without any token, from the plugin folder; it sends nothing until the child asks { ask: token }, then { token } once, and closes the channel after the send; it unrefs the child and the channel', () => {
   const f = fakeSpawn();
   // A token left over in the given env (an older tool server's) is not passed on.
   const env = { HOME: '/nowhere/kq-test', PATH: '/bin', [OLD_TOKEN_VAR]: 'left-over-token' };
@@ -1144,18 +1146,43 @@ test('spawnMailroomProcess starts <execPath> <mailroom.js> --app-server <pid>, d
   assert.ok(!Object.values(options.env).some((v) => String(v).includes('ab12cd34')), 'the token is nowhere in the env');
   assert.deepEqual(env, { HOME: '/nowhere/kq-test', PATH: '/bin', [OLD_TOKEN_VAR]: 'left-over-token' }, 'the given env itself is not changed');
   assert.equal(path.resolve(options.cwd), path.resolve(pluginDir), 'cwd is the plugin folder');
-  assert.equal(made.sent.length, 1, 'exactly one message on the IPC channel');
+  // Nothing at once: a message sent while the child still loads is lost (seen 2026-12-28).
+  assert.deepEqual(made.sent, [], 'nothing is sent before the child asks');
+  assert.equal(made.disconnects, 0, 'the channel stays open for the child\'s ask');
+  assert.equal(made.unrefs, 1, 'unref() called on the child');
+  assert.ok(made.channel.unrefs >= 1, 'the channel is unref\'d, so it does not keep the tool server up');
+  made.emit('message', { ask: 'token' });
+  assert.equal(made.sent.length, 1, 'exactly one message on the IPC channel, after the ask');
   assert.deepEqual(made.sent[0].message, { token: 'ab12cd34' }, 'the message is { token }');
   assert.equal(typeof made.sent[0].callback, 'function', 'sent with a callback');
   assert.equal(made.disconnects, 0, 'the channel stays open until the send\'s callback ran');
   made.sent[0].callback(null);
   assert.equal(made.disconnects, 1, 'disconnect() once the send\'s callback ran');
-  assert.equal(made.sent.length, 1, 'still one message');
-  assert.equal(made.unrefs, 1, 'unref() called');
+  made.emit('message', { ask: 'token' });
+  assert.equal(made.sent.length, 1, 'a second ask gets nothing: still one message');
   assert.doesNotThrow(() => made.emit('error', new Error('spawn ENOENT')), 'a child error event is caught');
 });
 
-test('spawnMailroomProcess defaults: process.execPath and process.env without the token variable, the token sent over IPC', () => {
+test('spawnMailroomProcess: a first message of the child that is not { ask: token } closes the channel and sends no token, also not for a later ask', () => {
+  for (const [what, first] of [
+    ['another ask', { ask: 'name' }],
+    ['a message with no ask', { hello: 'kq' }],
+    ['a bare string', 'token'],
+    ['null', null],
+  ]) {
+    const f = fakeSpawn();
+    spawnMailroomProcess({ appServerPid: 4242, token: 'ab12cd34', env: {}, execPath: '/opt/test/node', spawn: f.spawn });
+    const [{ child }] = f.calls;
+    assert.deepEqual(child.sent, [], `${what}: nothing sent before the child's first message`);
+    child.emit('message', first);
+    assert.deepEqual(child.sent, [], `${what}: no token sent`);
+    assert.equal(child.disconnects, 1, `${what}: the channel is closed`);
+    child.emit('message', { ask: 'token' });
+    assert.deepEqual(child.sent, [], `${what}: a later ask gets no token either`);
+  }
+});
+
+test('spawnMailroomProcess defaults: process.execPath and process.env without the token variable, the token sent over IPC when the child asks', () => {
   const f = fakeSpawn();
   spawnMailroomProcess({ appServerPid: 77, token: 'ef56', spawn: f.spawn });
   assert.equal(f.calls[0].command, process.execPath);
@@ -1165,7 +1192,9 @@ test('spawnMailroomProcess defaults: process.execPath and process.env without th
   assert.ok(isDeepStrictEqual(given, withoutOldToken(process.env)), 'the env given to the child is process.env without the token variable');
   assert.equal(process.env[OLD_TOKEN_VAR], undefined, 'process.env itself is not changed');
   assert.deepEqual(f.calls[0].args.slice(1), ['--app-server', '77']);
-  assert.deepEqual(f.calls[0].child.sent.map((s) => s.message), [{ token: 'ef56' }], 'the token goes over IPC');
+  assert.deepEqual(f.calls[0].child.sent, [], 'nothing before the ask');
+  f.calls[0].child.emit('message', { ask: 'token' });
+  assert.deepEqual(f.calls[0].child.sent.map((s) => s.message), [{ token: 'ef56' }], 'the token goes over IPC, after the ask');
 });
 
 test('spawnMailroomProcess gives null and does not throw when spawn throws', () => {
