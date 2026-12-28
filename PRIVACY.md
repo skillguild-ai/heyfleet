@@ -35,7 +35,7 @@ Everything goes through Pub/Sub, a message service, in the Google Cloud project 
 
 A message waits at Google until the app has fetched it, for at most 7 days. While Heyfleet runs in an app, it sends the app's card again once a day. A card is valid for 30 days, and Google keeps it for 31 days if you made the topic `directory` with the command in our README.
 
-Everyone who has access to your Google Cloud project can see what is not encrypted.
+Anyone permitted to read the corresponding messages or cards in your Google Cloud project can see what is not encrypted.
 
 Heyfleet also talks to Google in these ways:
 

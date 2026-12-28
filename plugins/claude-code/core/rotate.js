@@ -182,6 +182,7 @@ const gcloudBroken = (error) => `gcloud could not be run (${error?.message ?? er
 export async function rotate(options = {}) {
   const { harness } = options;
   needHarness(harness);
+  const ownVersion = resolveOwnVersion({ version: options.version, versionBaseUrl: options.versionBaseUrl });
   const home = options.home ?? os.homedir();
   const env = options.env ?? process.env;
   const gcloud = options.gcloud ?? 'gcloud';
@@ -448,7 +449,6 @@ export async function rotate(options = {}) {
         break;
       }
       if (lease.tryAcquire()) {
-        const ownVersion = resolveOwnVersion();
         const publisher = makePubSub({ project, account, impersonate: robot ?? undefined });
         await publishCard({
           lease,

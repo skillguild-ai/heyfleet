@@ -418,7 +418,7 @@ function refuse(store, info, reason, record = null) {
 }
 
 function insertMessage(store, m, info, extra) {
-  const senderVersion = extra.senderVersion !== undefined ? extra.senderVersion : (info.senderVersion ?? null);
+  const senderVersion = extra.senderVersion ?? null;
   store.db
     .prepare(
       `INSERT INTO messages (message_id, kind, from_id, from_bot, from_address, to_bot, to_chat, reply_to, body,
@@ -455,7 +455,18 @@ function insertMessage(store, m, info, extra) {
 function storeNotice(store, m, info, address, setting) {
   const fallback = currentFallback(setting);
   const { fromBot, toBot, toChat, replyTo, wake, job, body } = m.payload;
-  insertMessage(store, m, info, { fromBot, toBot, toChat, replyTo, wake, job, body, address, state: 'unread' });
+  insertMessage(store, m, info, {
+    fromBot,
+    toBot,
+    toChat,
+    replyTo,
+    wake,
+    job,
+    body,
+    address,
+    state: 'unread',
+    senderVersion: info.senderVersion ?? null,
+  });
   if (info.senderVersion !== null && info.senderVersion !== undefined) {
     notePeerVersion(store, { peerId: m.from, version: info.senderVersion, at: m.created });
   }
@@ -655,6 +666,7 @@ function commitEnd(store, checked, info, now) {
       start: end.start,
       startAt: end.startAt === 0 ? null : end.startAt,
       state: 'unread',
+      senderVersion: info.senderVersion ?? null,
     });
     if (info.senderVersion !== null && info.senderVersion !== undefined) {
       notePeerVersion(store, { peerId: m.from, version: info.senderVersion, at: m.created });

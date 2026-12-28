@@ -76,6 +76,7 @@ export function startMailroom({
   topics,
   certs,
   clock = Date.now,
+  leaseClock = Date.now,
   holder,
   takeoverMs = DEFAULT_TAKEOVER_MS,
   renewMs = DEFAULT_RENEW_MS,
@@ -123,7 +124,7 @@ export function startMailroom({
   };
 
   const stopAll = new AbortController();
-  const lease = new Lease(store, { ...(holder ? { holder } : {}), takeoverMs, renewMs, onLost: () => session?.abort() });
+  const lease = new Lease(store, { ...(holder ? { holder } : {}), takeoverMs, renewMs, clock: leaseClock, onLost: () => session?.abort() });
   const login = watchLogin({ lease, clock, tries: loginTries, onLogin });
 
   function setState(next) {

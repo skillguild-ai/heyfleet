@@ -408,6 +408,7 @@ export function createTools({
   robot = null,
   submitTimeoutMs = 10000,
   pollMs = 50,
+  wait: waitOutbox,
   kick = () => {},
   clock = Date.now,
   fallback,
@@ -440,7 +441,10 @@ export function createTools({
     }
     return friendCode({ id: current.id, ...cardKeys(current) });
   };
-  const wait = (requestId) => waitForResult(store, requestId, { timeoutMs: submitTimeoutMs, pollMs });
+  const wait =
+    typeof waitOutbox === 'function'
+      ? waitOutbox
+      : (requestId) => waitForResult(store, requestId, { timeoutMs: submitTimeoutMs, pollMs });
   function configProblem() {
     if (typeof checkConfig !== 'function') return null;
     try {
