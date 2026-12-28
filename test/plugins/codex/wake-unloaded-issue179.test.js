@@ -1159,7 +1159,10 @@ test('promptSeen: true only for our line with nothing unread', async (t) => {
   const cases = [
     ['our line, one unread', LINE, 1, false, { chat: CHAT, at: NOW + SECOND }],
     ['our line, nothing unread', LINE, 0, true, null],
-    ['our line with another count, nothing unread', wakeMessage('kq', 9), 0, true, null],
+    // Since 2026-12-28 a line of ours whose count is not that of the waiting
+    // first line (its retry row keeps the count 1) is another wake's line: it
+    // is stopped, and the waiting hold of the count-1 line stays as it was.
+    ['our line with another count, nothing unread', wakeMessage('kq', 9), 0, true, WAITING],
     ['the line of the version before, one unread', OLD, 1, false, { chat: CHAT, at: NOW + SECOND }],
     ['the line of the version before, nothing unread', OLD, 0, true, null],
     ['a user\'s prompt, nothing unread', 'hello', 0, false, WAITING],

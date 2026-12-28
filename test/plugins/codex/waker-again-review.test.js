@@ -745,3 +745,165 @@ test('the opener on, two notices, a read of only one during the queue: the retry
   await w.rounds(300, 3600, 60);
   assert.deepEqual(w.times(), [0], 'no retry at 300 or later');
 });
+
+// ============================================================ third review (2026-12-28)
+
+// A line of an earlier wake still waits in Codex's queue when a later wake's
+// first line is queued. A line names the count of the chat's unread notices,
+// so a line whose count is not that of the outstanding first line is another
+// wake's line: its start is neither that first line's start (for the 5
+// minutes) nor the end of that line's waiting hold.
+const notBlocked = (out, what) => assert.ok(out === '' || JSON.parse(out).decision !== 'block', `${what}: ${out}`);
+const MODES = [
+  ['the opener on, a UUID chat', { chat: CHAT, opens: true }],
+  ['the opener off', { chat: CHAT, opens: false }],
+  ['a chat id that is no UUID', { chat: 'chat-1', opens: true }],
+];
+
+// A at 0 (expires at 200) gets its line, count 1. B and C come at 120 and
+// 121. The round at 300 retires A's row and queues a first line for B and C,
+// count 2.
+async function earlierLine(w) {
+  await w.notice(s(0), { expires: s(200) });
+  assert.equal((await w.round(s(0))).length, 1, 'set-up: A\'s line, count 1');
+  await w.notice(s(120));
+  await w.notice(s(121));
+  assert.equal((await w.round(s(300))).length, 1, 'set-up: at 300 a first line for B and C');
+  assert.deepEqual(w.queued.map((x) => [(x.at - START) / SECOND, x.line]), [[0, line(1)], [300, line(2)]], 'set-up: count 1, then count 2');
+}
+
+test('an earlier wake\'s line that starts late does not start the 5 minutes of the waiting first line: its retry comes 5 minutes after its own start', async (t) => {
+  for (const [what, options] of MODES) {
+    await t.test(what, async (st) => {
+      const w = world(st, options);
+      await earlierLine(w);
+      notBlocked(w.prompt(s(310), line(1)), 'the count-1 line starts at 310, with 2 unread');
+      w.prompt(s(540), line(2)); // the count-2 line starts
+      assert.deepEqual(await w.round(s(610)), [], 'none at 610: the start at 310 was another line\'s');
+      assert.deepEqual(await w.round(s(839)), [], 'none at 839');
+      assert.equal((await w.round(s(840))).length, 1, 'the retry at 840');
+      assert.deepEqual(w.times(), [0, 300, 840]);
+    });
+  }
+});
+
+test('an earlier wake\'s line that starts late, then the real start and a read: no retry at all', async (t) => {
+  for (const [what, options] of MODES) {
+    await t.test(what, async (st) => {
+      const w = world(st, options);
+      await earlierLine(w);
+      notBlocked(w.prompt(s(310), line(1)), 'the count-1 line starts at 310');
+      await w.rounds(320, 540, 60);
+      w.prompt(s(540), line(2)); // the count-2 line starts
+      await w.rounds(560, 670, 60);
+      assert.equal(await w.readAll(s(670)), 2, 'set-up: the chat reads at 670');
+      await w.rounds(680, 7200, 60);
+      assert.deepEqual(w.times(), [0, 300], 'no retry');
+    });
+  }
+});
+
+test('an earlier wake\'s line that starts late does not end the waiting hold of the first line: after a read and a new notice, no line is queued while that line waits', async (t) => {
+  const w = world(t);
+  await earlierLine(w);
+  notBlocked(w.prompt(s(310), line(1)), 'the count-1 line starts at 310');
+  assert.equal((await w.read(s(315))).notices.length, 1, 'set-up: the chat reads one notice at 315');
+  await w.notice(s(320));
+  await w.rounds(320, 540);
+  assert.deepEqual(w.times(), [0, 300], 'no line while the count-2 line has not started');
+});
+
+// A known limit, as at 0.6.0 (decided on 2026-12-28): after a full read the
+// retry row goes, and with it the count of the waiting line, as the stored
+// data that the maintainer agreed to requires. Nothing then tells the earlier
+// line from the waiting one, so a line of ours that starts with nothing
+// unread is blocked and ends the hold. A new notice then gets a line at once:
+// at most one extra line, never a lost or a late one.
+test('after a full read, a line of ours that starts with nothing unread is blocked and ends the hold, as at 0.6.0: a new notice gets its line at once, and no retry comes for the notices read', async (t) => {
+  const w = world(t);
+  await earlierLine(w);
+  assert.equal(await w.readAll(s(305)), 2, 'set-up: the chat reads all at 305');
+  assert.equal(wakeHold(w.store, CHAT)?.waiting, true, 'the full read does not end the hold of the waiting line');
+  assert.equal(againOf(w), null, 'and the retry row is gone');
+  assertStopped(w.prompt(s(306), line(1)), 'the count-1 line, with nothing unread, is blocked');
+  assert.equal(wakeHold(w.store, CHAT), null, 'and the hold ends');
+  await w.notice(s(320));
+  assert.equal((await w.round(s(320))).length, 1, 'D gets a line in the next round');
+  await w.rounds(330, 620, 10);
+  assert.deepEqual(w.times(), [0, 300, 320], 'nothing more while D\'s line waits, up to its retry\'s time');
+  await w.round(s(620));
+  await w.rounds(680, 7200, 60);
+  // After 320 only D's own lines: its first line and, unread and unseen
+  // starting, its one retry 5 minutes later. Each counts D alone.
+  assert.deepEqual(w.timeline(), [q(0, 1), q(300, 2), q(320, 1), q(620, 1)], 'no line for A, B or C after 300');
+});
+
+// The hold of a retry queued while its first line was not seen starting
+// remembers that line's count. The maintainer was told of a small row of a
+// time and notice ids, gone when the retry is used or the chat has read; so
+// that count goes with the chat's first inbox call, and lives at most an hour
+// from the queueing of the retry's line.
+async function countKept(w) {
+  await w.notice(s(0));
+  assert.notEqual(w.prompt(s(1), 'hello'), '', 'set-up: the first notice is hinted, so claimed');
+  await w.notice(s(2));
+  assert.deepEqual(brief(await w.round(s(10))), WOKEN, 'set-up: the first line, count 2, one cause');
+  await w.notice(s(100));
+  assert.deepEqual(brief(await w.round(s(310))), WOKEN, 'set-up: the retry, count 3');
+  assert.deepEqual(w.timeline(), [q(10, 2), q(310, 3)], 'set-up: two lines with different counts');
+}
+
+const noCount = (w, what) => {
+  const hold = wakeHold(w.store, CHAT);
+  assert.ok(hold === null || !Object.hasOwn(hold, 'before'), `${what}: ${JSON.stringify(hold)}`);
+};
+
+test('after an inbox call of the chat no count of the first line is left, and the hold still waits for the retry\'s line', async (t) => {
+  const w = world(t);
+  await countKept(w);
+  assert.equal((await w.read(s(320))).notices.length, 1, 'set-up: an inbox call at 320');
+  noCount(w, 'no count of the first line after the inbox call');
+  await w.notice(s(330));
+  notBlocked(w.prompt(s(340), line(2)), 'the first line starts at 340, with something unread');
+  await w.readAll(s(350));
+  assert.equal(wakeHold(w.store, CHAT)?.waiting, true, 'the hold still waits for the retry\'s line');
+  await w.notice(s(360));
+  await w.rounds(360, 1800);
+  assert.deepEqual(w.times(), [10, 310], 'no line until the retry\'s line starts');
+});
+
+test('the first line\'s count lives at most an hour from the queueing of the retry\'s line, also when the chat is opened for it later', async (t) => {
+  for (const [what, opened] of [['no opening', null], ['an opening at 340', 340], ['an opening at 310 + 3590', 310 + 3590]]) {
+    await t.test(what, async (st) => {
+      const w = world(st);
+      await countKept(w);
+      if (opened !== null) assert.equal(await w.open(s(opened)), CHAT, `set-up: the chat is opened at ${opened}`);
+      await w.round(s(310 + 3600));
+      noCount(w, 'no count left after the round at 310 + 3600');
+    });
+  }
+  await t.test('before the hour, a late first-line start still keeps the hold waiting', async (st) => {
+    const w = world(st);
+    await countKept(w);
+    assert.equal(await w.open(s(340)), CHAT, 'set-up: the chat is opened at 340');
+    await w.round(s(310 + 1800));
+    notBlocked(w.prompt(s(310 + 1800), line(2)), 'the first line starts at 310 + 1800');
+    assert.equal(wakeHold(w.store, CHAT)?.waiting, true, 'the hold still waits for the retry\'s line');
+  });
+});
+
+// After an inbox call the hold no longer keeps the first line's count, only
+// a mark with no count that a line of ours waits ahead of the retry's line.
+// That mark lives no longer than the count did: an hour from the queueing of
+// the retry's line, also when the chat is opened for it later (2026-12-28).
+test('after an inbox call and a later opening, no count and no mark of the first line are left after the round at 310 + 3600', async (t) => {
+  const w = world(t);
+  await countKept(w);
+  assert.equal((await w.read(s(320))).notices.length, 1, 'set-up: an inbox call at 320');
+  // A chat is not opened within 5 minutes of its last inbox call, so the
+  // first opening this allows is at 620 or later.
+  assert.equal(await w.open(s(640)), CHAT, 'set-up: the chat is opened at 640');
+  await w.round(s(310 + 3600));
+  const hold = wakeHold(w.store, CHAT);
+  assert.ok(hold === null || (!Object.hasOwn(hold, 'before') && !Object.hasOwn(hold, 'ahead')), `nothing of the first line left: ${JSON.stringify(hold)}`);
+});

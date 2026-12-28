@@ -114,11 +114,19 @@ export function isWakeMessage(text) {
 const countOf = (text) => (isWakeMessage(text) ? Number(/^heyfleet: ([1-9]\d*) /.exec(text)[1]) : null);
 
 // A waiting hold that still awaits the first line before the retry's: a start
-// with that line's count is the first line's (decision 8 of the change).
-const firstLineStarts = (hold, prompt) => isWaiting(hold) && Number.isInteger(hold.before) && countOf(prompt) === hold.before;
+// with that line's count is the first line's; after a read the count is gone,
+// and the next start of a line of ours is the first line's (decision 8 of the
+// change).
+const firstLineStarts = (hold, prompt) => isWaiting(hold) &&
+  ((Number.isInteger(hold.before) && countOf(prompt) === hold.before) || (hold.ahead === true && isWakeMessage(prompt)));
 
 // The same hold, waiting now only for the retry's line.
-const withoutBefore = ({ before, ...rest }) => JSON.stringify(rest);
+const withoutBefore = ({ before, ahead, ...rest }) => JSON.stringify(rest);
+
+// A line of ours whose count is not the one that the outstanding first line
+// named: another wake's line, for example of one whose notices expired
+// (third code review, 2026-12-28). Its start is not that line's start.
+const otherLine = (row, prompt) => row !== null && Number.isInteger(row.n) && isWakeMessage(prompt) && countOf(prompt) !== row.n;
 
 // The outstanding wake of one chat, or null: {chat, at}, with waiting: true
 // while its line has not started, and opened once its chat was opened for it.
@@ -169,10 +177,16 @@ const setActive = (store, chat, now) => store.setState(ACTIVE_KEY(chat), String(
 // A successful inbox call of a chat, inside its read's own transaction. It
 // ends the hold, but not that of a line that still waits in Codex's queue;
 // either way it cancels the retry.
+// A read also takes the first line's count out of a waiting hold: only the
+// mark that a line of ours waits ahead of the retry's stays.
 export function inboxRead(store, chat, { now = Date.now() } = {}) {
   setActive(store, chat, now);
-  if (!isWaiting(wakeHold(store, chat))) clearWake(store, chat);
-  else dropAgain(store, chat);
+  const hold = wakeHold(store, chat);
+  if (!isWaiting(hold)) clearWake(store, chat);
+  else {
+    dropAgain(store, chat);
+    if (Object.hasOwn(hold, 'before')) store.setState(WAKE_KEY(chat), JSON.stringify({ ...JSON.parse(withoutBefore(hold)), ahead: true }));
+  }
 }
 
 // A prompt starts in a chat (hint.js, in the claim's transaction); unread is
@@ -183,6 +197,10 @@ export function promptSeen(store, { chat, prompt, unread, now }) {
   setActive(store, chat, now);
   const ours = isWakeMessage(prompt);
   const hold = wakeHold(store, chat);
+  const row = againRow(store, chat);
+  // Another wake's line changes nothing here; the hook stops it when nothing
+  // is unread, as any line of ours.
+  if (otherLine(row, prompt)) return unread === 0;
   if (ours && unread === 0) {
     // Nobody needs it. When it is the first of two lines, the retry's line
     // still waits and keeps the hold.
@@ -193,7 +211,6 @@ export function promptSeen(store, { chat, prompt, unread, now }) {
   // The first start of a first line that the hook sees counts for its retry,
   // in any chat (the row exists only until the retry is queued).
   if (ours || (typeof prompt !== 'string' && isWaiting(hold))) {
-    const row = againRow(store, chat);
     if (row && !Number.isFinite(row.started)) store.setState(AGAIN_KEY(chat), JSON.stringify({ ...row, started: now }));
   }
   if ((ours || typeof prompt !== 'string') && isWaiting(hold)) {
@@ -218,7 +235,8 @@ const keysLike = (db, prefix) =>
 // At the start of a round, inside lease.commit, for every chat, also one that
 // holds no name now: a retry row none of whose notices is left goes (a
 // pending one at once, a promoted one with its hold once it is due), and a
-// hold keeps the first line's count no longer than its line can still wait.
+// hold keeps the first line's count, or its mark, for an hour from the
+// queueing of the retry's line at most (an opening does not extend it).
 function sweep(db, { at, fallback }) {
   // The fallback name is read only when a row is there to check, once.
   let resolved = null;
@@ -235,8 +253,8 @@ function sweep(db, { at, fallback }) {
   for (const key of keysLike(db, WAKE_KEY(''))) {
     const chat = key.slice(WAKE_KEY('').length);
     const hold = wakeHold(db, chat);
-    if (!hold || !Object.hasOwn(hold, 'before')) continue;
-    if (!isWaiting(hold) || !within(LINE_LOST_MS, at, hold.opened ?? hold.at)) db.setState(WAKE_KEY(chat), withoutBefore(hold));
+    if (!hold || !(Object.hasOwn(hold, 'before') || Object.hasOwn(hold, 'ahead'))) continue;
+    if (!isWaiting(hold) || !within(LINE_LOST_MS, at, hold.at)) db.setState(WAKE_KEY(chat), withoutBefore(hold));
   }
 }
 
