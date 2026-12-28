@@ -269,7 +269,10 @@ test('a queue that throws counts as a definite failure: the claim is released fo
 
 // ------------------------------------------------------------ an unknown outcome (timeout)
 
-test("a queue that answers 'unknown' keeps the claim and the hold: no hint in that chat, the notice stays for inbox", async (t) => {
+// Since the maintainer's rule of 2026-12-28 ("no reminder waits") the hold
+// of an uncertain wake holds nothing back: a new notice gets its line in the
+// next round. Until then it was held.
+test("a queue that answers 'unknown' keeps the claim and holds nothing back: no hint in that chat, the notice stays for inbox", async (t) => {
   const w = world(t);
   await w.bind('chat-1', 'kq');
   await w.ctx.seed([{ n: 1, toBot: 'kq', wake: true, body: 'the body of notice 1' }]);
@@ -283,21 +286,23 @@ test("a queue that answers 'unknown' keeps the claim and the hold: no hint in th
 
   assert.equal(w.hint('chat-1', NOW + 1000), '', 'the claim is kept: no hint in chat-1');
 
-  // The hold is kept too: a new notice is not woken yet.
+  // A new notice gets its line in the next round, behind the uncertain one.
   await w.ctx.seed([{ n: 2, toBot: 'kq', wake: true }], { now: NOW + 2000 });
   const calls = [];
   assert.deepEqual(
     await wakeDue(w.ctx.store, { lease: w.ctx.lease, queue: async (...a) => { calls.push(a); return true; }, now: NOW + 3000, holdMs: 600_000, log: () => {} }),
-    [],
+    [{ bot: 'kq', chat: 'chat-1', ok: true }],
   );
-  assert.deepEqual(calls, []);
+  assert.deepEqual(calls.map(([chat]) => chat), ['chat-1'], 'one line, to chat-1');
+  assert.ok(calls[0][1].startsWith(unreadLine(2, 'kq')), calls[0][1]);
 
   // Still unread: inbox returns it.
   const read = readAll(w.ctx.store, { chat: 'chat-1', now: NOW + 4000 });
   assert.deepEqual(read.map((x) => x.body), ['the body of notice 1', 'notice 2 body']);
 });
 
-test("an 'unknown' notice is not queued again after the hold", async (t) => {
+// It is no further attempt for that notice (2026-12-28: no hold any more).
+test("an 'unknown' notice is not queued again in a later round", async (t) => {
   const w = world(t);
   await w.bind('chat-1', 'kq');
   await w.ctx.seed([{ n: 1, toBot: 'kq', wake: true }]);

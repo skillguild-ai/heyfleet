@@ -60,7 +60,7 @@ A notice SHALL reach a chat as unread mail. The harness SHALL tell only the chat
 
 #### Scenario: Copilot, idle
 
-- **WHEN** a notice arrives for a name whose GitHub Copilot desktop chat holds the routing's pick, while the app is open, a mailroom runs (in a loaded chat's tool server or in the Orca plugin), no earlier wake is still outstanding for that chat, the notice has not yet been announced in it, and no backlog of earlier wakes blocks the waker
+- **WHEN** a notice arrives for a name whose GitHub Copilot desktop chat holds the routing's pick, while the app is open, a mailroom runs (in a loaded chat's tool server or in the Orca plugin), the notice has not yet been announced in it, and no backlog of earlier wakes blocks the waker
 - **THEN** the mailroom SHALL attempt to send that chat one fixed `heyfleet:` line through the app's `github session send` to start a turn, never carrying the notice text; if no turn comes, the notice SHALL stay unread for that chat's next session start or inbox
 
 #### Scenario: Chat with no identity
@@ -108,7 +108,7 @@ An answer with no message to give SHALL list the jobs that were read under the c
 
 #### Scenario: One wake for several messages
 
-- **WHEN** four messages arrive for an idle chat, and the chat reads only the first, within 5 minutes of the wake
+- **WHEN** four messages arrive together for an idle chat, and the chat reads only the first, within 5 minutes of the wake
 - **THEN** the chat SHALL have been woken once, and the other three SHALL stay unread for its next call of `inbox`
 
 #### Scenario: Reading a job again

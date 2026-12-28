@@ -50,7 +50,7 @@ export async function startCopilotToolServer({
   ready = copilotReady(),
   // The process its start record names.
   pid = process.pid,
-  // wakeEveryMs, holdMs, clock, log, mailroom, submitTimeoutMs, onCall,
+  // wakeEveryMs, clock, log, mailroom, submitTimeoutMs, onCall,
   // serverRuns, checkAfterMs: as
   // core/copilot-server.js takes them.
   ...options

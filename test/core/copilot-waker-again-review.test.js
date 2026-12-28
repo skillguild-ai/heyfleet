@@ -436,15 +436,18 @@ test('the pending row of an uncertain first wake stays while one of its notices 
 // readiness check runs from 300 (when the retry is due) to 302 (its yes),
 // with a new notice waiting. Only the first wake's own notices are its causes,
 // so the send at 302 is the new notice's first wake, with its own retry at
-// 602.
+// 602. Since the maintainer's rule of 2026-12-28 ("the join goes") a notice
+// that came at 120 has its own send at once, so the new notice here comes at
+// 301, during the readiness check; until then it came at 120 and waited.
 test('the sole cause expires during the readiness check of its retry: the send at 302 is the new notice\'s first wake, and its retry comes at 602', async (t) => {
   const w = await world(t);
   await w.notice(sec(0), { expires: sec(301) });
   const yes = async () => true;
   assert.deepEqual(await w.round(sec(0), { ready: yes }), [{ bot: 'kq', chat: CHAT, ok: true }], 'set-up: the first wake');
-  await w.notice(sec(120));
-  for (let s = 180; s < 300; s += 60) await w.round(sec(s), { ready: yes });
+  for (let s = 60; s < 300; s += 60) await w.round(sec(s), { ready: yes });
   const slow = async () => {
+    w.now = sec(301);
+    await w.notice(sec(301)); // the new notice comes during the check
     w.now = sec(302); // the readiness check answers yes at 302
     return true;
   };

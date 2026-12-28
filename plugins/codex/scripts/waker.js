@@ -29,20 +29,22 @@
 // steps, so a takeover between the check and the launch can still queue once
 // and is then logged as lost in flight with no further writes.
 //
-// At most one queued wake per receiving chat is outstanding. Codex starts a
-// queued line only in a chat that the app has loaded, once that chat is idle,
-// so with an opener (opener.js) a line first waits: until the
-// prompt hook sees it (promptSeen) no other line is queued to that chat, and
-// the line counts for later notices too, because its turn reads the whole
-// inbox. When it has waited LINE_WAIT_MS, openWaiting loads the chat once.
+// A notice not yet announced in a chat gets a line in the next round, also
+// while an earlier line of ours waits there or has started a turn: no wake
+// waits for a read or for an earlier line (maintainer, 2026-12-28).
+// `codex queue` adds a line at the end of the chat's queue, and Codex starts
+// queued messages one by one, in order, once the chat is idle, so a line
+// never stops a running turn or goes ahead of an earlier one. Codex starts a
+// queued line only in a chat that the app has loaded, so with an opener
+// (opener.js) the hold marks the newest line as waiting until the prompt
+// hook sees it start (promptSeen). When it has waited LINE_WAIT_MS,
+// openWaiting loads the chat once.
 // It waits longer after a prompt or an inbox call in that chat (BUSY_MS): a
 // turn can still be running, and then the line starts by itself. A line that
 // has not started LINE_LOST_MS after its chat was opened, or after the
 // queueing if it never was, counts as lost: it may never have been queued, or
-// the user deleted it. Once
-// the line has started, and with no opener right from the queueing: none
-// again for that chat until it calls inbox (inboxRead) or holdMs have passed.
-// A wake for another chat, also of the same bot, does not wait for it.
+// the user deleted it: its chat is not opened for it any more, and the next
+// round forgets its hold and its retry row.
 // Outcomes: queued keeps everything; a definite failure (no
 // bundled codex, spawn error, non-zero exit) releases only this attempt's new
 // pairs and its hold inside lease.commit, logs one line, and the hint shows
@@ -63,7 +65,11 @@
 // It is due 5 minutes after the line started (the hold's time, which the
 // prompt hook writes), or, while no start was seen, after the queueing or the
 // opening of its chat, whichever is later. The retry's round deletes the row
-// before its queue; its own line follows the rules of any line. When the
+// before its queue; its own line follows the rules of any line. A first line
+// queued while an earlier one waits for its retry shares that retry: its
+// marker waits in the row as `next`, and once its queue ended well the row
+// holds the notices of both, due from the later line; if it does not go out,
+// the earlier line keeps its retry and its hold (maintainer, 2026-12-28). When the
 // first line had not been seen starting, two lines of ours wait, in that
 // order, and the hold is the retry's (`again: true` while it waits): the
 // retry's line ends with "Again." (decisions 8 and 12 of the change), so the
@@ -82,7 +88,6 @@ import { chatIdentity, currentFallback, isName } from '../core/chats.js';
 import { isChatId, runKillable } from './opener.js';
 
 const CHANNEL = 'queue';
-const HOLD_MS = 15 * 60 * 1000;
 const LINE_WAIT_MS = 30 * 1000;
 const BUSY_MS = 5 * 60 * 1000;
 const LINE_LOST_MS = 60 * 60 * 1000;
@@ -147,6 +152,13 @@ export function wakeHold(store, chat) {
   }
 }
 
+// The marker of a later first wake whose send has not ended well yet, kept
+// in the row of an earlier first wake that waits for its retry, or null.
+function nextOf(row) {
+  const next = row?.next;
+  return typeof next?.token === 'string' && Array.isArray(next?.ids) ? next : null;
+}
+
 const dropAgain = (store, chat) => store.db.prepare('DELETE FROM state WHERE key = ?').run(AGAIN_KEY(chat));
 
 // Ends one chat's outstanding wake, and its retry; with value, only if it is
@@ -198,16 +210,21 @@ export function promptSeen(store, { chat, prompt, unread, now }) {
   const ours = isWakeMessage(prompt);
   const hold = wakeHold(store, chat);
   const row = againRow(store, chat);
+  // The line of a later first wake whose queue has not ended yet is its own.
+  const pending = nextOf(row);
+  const next = pending && ours && !isAgainLine(prompt) && countOf(prompt) === pending.n && nameOf(prompt) === pending.bot ? pending : null;
   // Another wake's line changes nothing here; the hook stops it when nothing
   // is unread, as any line of ours.
-  if (otherLine(row, hold, prompt)) return unread === 0;
+  if (next === null && otherLine(row, hold, prompt)) return unread === 0;
   if (ours && unread === 0) {
     clearWake(store, chat);
     return true;
   }
   // The first start of a first line that the hook sees counts for its retry,
   // in any chat (the row exists only until the retry is queued).
-  if (ours || (typeof prompt !== 'string' && isWaiting(hold))) {
+  if (next !== null) {
+    if (!Number.isFinite(next.started)) store.setState(AGAIN_KEY(chat), JSON.stringify({ ...row, next: { ...next, started: now } }));
+  } else if (ours || (typeof prompt !== 'string' && isWaiting(hold))) {
     if (row && !Number.isFinite(row.started)) store.setState(AGAIN_KEY(chat), JSON.stringify({ ...row, started: now }));
   }
   if ((ours || typeof prompt !== 'string') && isWaiting(hold)) store.setState(WAKE_KEY(chat), JSON.stringify({ chat, at: now }));
@@ -262,7 +279,7 @@ function heldChats(db) {
 
 // One chat's selection, inside lease.commit. Returns null (no wake) or what
 // the queue needs and what a definite failure releases.
-function select(db, chat, { now, clock, holdMs, fallback, opens }) {
+function select(db, chat, { now, clock, fallback, opens }) {
   const identity = chatIdentity(db, chat);
   if (!identity) return null;
   const at = now ?? clock();
@@ -271,11 +288,13 @@ function select(db, chat, { now, clock, holdMs, fallback, opens }) {
   const row = hold ? againRow(db, chat) : null;
   const reserve = db.db.prepare('INSERT OR IGNORE INTO announced (message_id, chat_id) VALUES (?, ?)');
   const value = JSON.stringify({ chat, at, ...(opens && isChatId(chat) ? { waiting: true } : {}) });
-  let held = hold !== null;
-  if (row && row.pending !== true) {
+  // A first line that went out and waits for its retry: a new notice gets a
+  // line of its own all the same, and the two share the retry.
+  let earlier = null;
+  if (row && row.pending !== true && within(RETRY_MS, at, dueSince(row, hold))) earlier = row;
+  else if (row && row.pending !== true) {
     // A first line that went out: its retry is due 5 minutes after the line
     // started, or, while no start was seen, after the queueing or the opening.
-    if (within(RETRY_MS, at, dueSince(row, hold))) return null;
     const ids = new Set(row.ids);
     if (all.some((notice) => ids.has(notice.messageId))) {
       const fresh = new Set();
@@ -296,14 +315,9 @@ function select(db, chat, { now, clock, holdMs, fallback, opens }) {
     // Its notices are gone: no retry, ever. The row and the hold go now, also
     // in a round that sends nothing.
     clearWake(db, chat);
-    held = false;
   }
   const due = all.filter((notice) => attemptCount(db, { messageId: notice.messageId, chat, channel: CHANNEL }) === 0);
   if (due.length === 0) return null;
-  // One wake outstanding; tried again once it ends.
-  if (held && isWaiting(hold) && opens) {
-    if (within(LINE_LOST_MS, at, hold.opened ?? hold.at)) return null;
-  } else if (held && within(holdMs, at, hold.at)) return null;
   for (const notice of due) recordAttempt(db, { messageId: notice.messageId, chat, channel: CHANNEL });
   const fresh = new Set();
   for (const notice of all) {
@@ -317,19 +331,45 @@ function select(db, chat, { now, clock, holdMs, fallback, opens }) {
     release(db, chat, fresh);
     return null;
   }
+  // The earlier line's hold, which it keeps if this line does not go out.
+  const before = earlier ? db.getState(WAKE_KEY(chat)) : null;
   db.setState(WAKE_KEY(chat), value);
   const token = randomBytes(8).toString('hex');
-  db.setState(AGAIN_KEY(chat), JSON.stringify({ token, pending: true, ids: causes, n: all.length, bot: identity.bot }));
-  return { bot: identity.bot, n: all.length, fresh: [...fresh], hold: value, token, messages: [...fresh] };
+  db.setState(AGAIN_KEY(chat), JSON.stringify(earlier
+    ? { ...earlier, next: { token, ids: causes, n: all.length, bot: identity.bot } }
+    : { token, pending: true, ids: causes, n: all.length, bot: identity.bot }));
+  return { bot: identity.bot, n: all.length, fresh: [...fresh], hold: value, token, messages: [...fresh], before };
 }
 
 // After a first line went out: its row may retry, if it is still this
 // round's (an inbox call in the meantime deleted it).
 function promote(db, chat, token, at) {
   const row = againRow(db, chat);
-  if (!row || row.pending !== true || row.token !== token) return;
-  const { pending, ...kept } = row;
-  db.setState(AGAIN_KEY(chat), JSON.stringify({ ...kept, at }));
+  if (!row) return;
+  if (row.pending === true && row.token === token) {
+    const { pending, ...kept } = row;
+    db.setState(AGAIN_KEY(chat), JSON.stringify({ ...kept, at }));
+    return;
+  }
+  const next = nextOf(row);
+  if (row.pending === true || next?.token !== token) return;
+  // A later line went out: it takes over the earlier line's retry, with the
+  // notices of both, due from this line.
+  const ids = [...new Set([...row.ids, ...next.ids])];
+  db.setState(AGAIN_KEY(chat), JSON.stringify({ token, ids, n: next.n, bot: next.bot, ...(Number.isFinite(next.started) ? { started: next.started } : {}), at }));
+}
+
+// A later first line whose queue was not done (it definitely failed, or its
+// outcome is uncertain): the earlier line keeps its retry as it was, and its
+// hold comes back. False when the row is not
+// that one any more (a read deleted it).
+function keepEarlier(db, chat, token, hold, before) {
+  const row = againRow(db, chat);
+  if (!row || row.pending === true || nextOf(row)?.token !== token) return false;
+  const { next, ...earlier } = row;
+  db.setState(AGAIN_KEY(chat), JSON.stringify(earlier));
+  if (db.getState(WAKE_KEY(chat)) === hold) db.setState(WAKE_KEY(chat), before);
+  return true;
 }
 
 function release(db, chat, ids) {
@@ -361,7 +401,7 @@ function roundOf(lease) {
   };
 }
 
-export async function wakeDue(store, { lease, queue, now, clock = Date.now, holdMs = HOLD_MS, log = defaultLog, fallback, signal, opens = false } = {}) {
+export async function wakeDue(store, { lease, queue, now, clock = Date.now, log = defaultLog, fallback, signal, opens = false } = {}) {
   const { held, commit } = roundOf(lease);
   // Each line of a wake that did not work comes with what it is about, so
   // that the background process can keep it for a tool server (untold.js).
@@ -375,11 +415,11 @@ export async function wakeDue(store, { lease, queue, now, clock = Date.now, hold
   const tried = [];
   for (const chat of listed.value) {
     if (signal?.aborted) return tried;
-    const selected = commit((db) => select(db, chat, { now, clock, holdMs, fallback, opens }));
+    const selected = commit((db) => select(db, chat, { now, clock, fallback, opens }));
     if (!selected) return tried; // lease lost: stop, write nothing more
     const picked = selected.value;
     if (!picked) continue;
-    const { bot, n, fresh, hold, token, messages, retry } = picked;
+    const { bot, n, fresh, hold, token, messages, retry, before = null } = picked;
     if (!held()) {
       told('lost-before', bot, chat, messages);
       return tried;
@@ -404,6 +444,10 @@ export async function wakeDue(store, { lease, queue, now, clock = Date.now, hold
       }
       tried.push({ bot, chat, ok: true });
     } else if (outcome === UNKNOWN) {
+      if (before !== null && !commit((db) => keepEarlier(db, chat, token, hold, before))) {
+        lostInFlight(bot, chat, messages);
+        return tried;
+      }
       told('unknown', bot, chat, messages);
       tried.push({ bot, chat, ok: false, unknown: true });
     } else {
@@ -412,7 +456,7 @@ export async function wakeDue(store, { lease, queue, now, clock = Date.now, hold
         // A failed retry ends the hold, also one that a start of the first
         // line rewrote meanwhile.
         if (retry) clearWake(db, chat);
-        else clearWake(db, chat, hold);
+        else if (before === null || !keepEarlier(db, chat, token, hold, before)) clearWake(db, chat, hold);
       });
       if (!released) {
         lostInFlight(bot, chat, messages);
@@ -477,7 +521,7 @@ export async function openWaiting(store, { lease, opener, now, clock = Date.now,
   return null;
 }
 
-export function startWaker({ store, lease, queue, opener = null, everyMs = 1000, clock = Date.now, holdMs = HOLD_MS, log = defaultLog, onError, fallback } = {}) {
+export function startWaker({ store, lease, queue, opener = null, everyMs = 1000, clock = Date.now, log = defaultLog, onError, fallback } = {}) {
   let stopped = false;
   const controller = new AbortController();
   const options = { lease, clock, log, fallback, signal: controller.signal };
@@ -504,7 +548,7 @@ export function startWaker({ store, lease, queue, opener = null, everyMs = 1000,
       return current;
     };
   };
-  const wake = single(() => wakeDue(store, { ...options, queue, holdMs, opens: opener !== null }));
+  const wake = single(() => wakeDue(store, { ...options, queue, opens: opener !== null }));
   // Beside the wakes: an opening looks after the front app for some seconds,
   // and other chats do not wait for that.
   const load = single(() => (opener ? openWaiting(store, { ...options, opener }) : null));

@@ -31,7 +31,7 @@ A chat receives notices under a **name** matching `[a-z0-9-]{1,32}` (for example
 - `to` is a full address: `person/machine/harness/name`, optionally `/chat`. Without a chat name the notice goes to that name's `home` chat.
 - From a chat with an identity, the notice goes out under your name and replies come back to this chat; give `reply_to` only to send replies elsewhere. From a chat with no name, give `from` and the `reply_to` that your user gives you.
 - Every message, a job too, wakes its receiver, and each wake costs a turn in that chat. In Codex and GitHub Copilot, a wake not read in 5 minutes can repeat once. The table shows when the chat sees it.
-- Set `fyi: true` when you expect nothing back, for example in an answer that closes a matter. The receiver is woken all the same and is told not to answer. Leave it out when you expect an answer or an action.
+- Set `fyi: true` when you expect nothing back, for example in an answer that closes a matter. The receiver is woken all the same and is told not to answer.
 - `send` answers "published", "not sent" (with the reason) or "outcome unknown", plus the receiver's unverified Heyfleet version (display only) when identified. After "outcome unknown", send again with `retry` set to the id it gave, so the receiver gets it once.
 - When nobody reads a non-FYI notice or job within 30 minutes, or it expires sooner, Heyfleet tells the waiting chat once with `[heyfleet report` (not for `fyi: true`, nor if the receiver has never reported reading; `send` says which). Never answer a report. Do not just resend: it may still wait, or the other side removed you or has not confirmed your new keys (dropped; a new one arrives only once settled). Tell your user, or take another way.
 

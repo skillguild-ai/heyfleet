@@ -415,7 +415,10 @@ test('Claude Code to Copilot over the fake Google: every notice, one for informa
 });
 
 // Since 2026-12-28 a wake that nobody read is retried once 5 minutes after it
-// went out, and the 15 minutes follow that retry. Since a review on 2026-12-28
+// went out. Until the maintainer's rule of 2026-12-28 ("no reminder waits",
+// and "the join goes") the third notice waited for that retry and the fourth
+// for 15 minutes after it; now each is sent at once, and the second and third
+// wakes share one retry, 5 minutes after the later. Since a review on 2026-12-28
 // the waker's clock is the test's own and moves only when the test moves it,
 // from a time fixed at the start, so no real time decides a result; each check follows an explicit event (the wake looked for, or
 // rounds(): a full waker round that began after the call). The rounds
@@ -423,7 +426,7 @@ test('Claude Code to Copilot over the fake Google: every notice, one for informa
 // server beside its mailroom, the MCP streams and the fake Google; mocked
 // timers would stop those too, and the server gives no call that runs one
 // round.
-test('after an inbox call a further notice wakes the chat again at once; without one the chat is held until the retry 5 minutes later, then for 15 minutes', { timeout: 120_000 }, async (t) => {
+test('after an inbox call a further notice wakes the chat again at once; without one too, the two wakes share one retry 5 minutes later, and no 15 minutes follow it', { timeout: 120_000 }, async (t) => {
   await withServers(async (open, openWith) => {
     const base = Date.now();
     let offset = 0;
@@ -437,27 +440,26 @@ test('after an inbox call a further notice wakes the chat again at once; without
     await p.notify('kq', 'two');
     await wakes(2, 'the wake after an inbox call');
 
-    // Held now: no inbox call since the second wake, made at base.
+    // No inbox call since the second wake, made at base: the third notice is
+    // sent at once all the same.
     await p.notify('kq', 'three');
-    await p.rounds();
-    assert.equal(p.sends().length, 2, 'held: no third wake');
+    await wakes(3, 'the third wake, at once');
     offset = 5 * 60 * 1000 - 1;
     await p.rounds();
-    assert.equal(p.sends().length, 2, 'still held 1 ms before 5 minutes');
+    assert.equal(p.sends().length, 3, 'no retry 1 ms before 5 minutes');
     offset = 5 * 60 * 1000;
-    await wakes(3, 'the retry of the second wake at 5 minutes, which counts the third notice too');
+    await wakes(4, 'the shared retry of the second and third wakes at 5 minutes');
     await p.notify('kq', 'four');
-    offset = (5 + 15) * 60 * 1000 - 1;
+    await wakes(5, 'the fourth notice at once after the retry: no 15 minutes');
+    offset = 10 * 60 * 1000 - 1;
     await p.rounds();
-    assert.equal(p.sends().length, 3, 'held until 15 minutes after the retry');
-    offset = (5 + 15) * 60 * 1000;
-    await wakes(4, 'the wake once the hold after the retry has run out');
     assert.deepEqual(p.sends(), [
       [CHAT_1, fixedLine('kq', 1)],
       [CHAT_1, fixedLine('kq', 1)],
       [CHAT_1, fixedLine('kq', 2)],
+      [CHAT_1, fixedLine('kq', 2)],
       [CHAT_1, fixedLine('kq', 3)],
-    ]);
+    ], 'nothing more before the fourth wake\'s own retry');
   });
 });
 
@@ -480,7 +482,9 @@ async function heldWorld(t) {
   return { ...w, wake, kqNotice, holds };
 }
 
-test('inbox ends the hold that was there at its read, and only its own chat\'s; a hold recorded after the read committed stays and holds the next notice back', T, async (t) => {
+// Until the maintainer's rule of 2026-12-28 ("no reminder waits") the late
+// hold kept notice 4 back; now notice 4 is sent at once.
+test('inbox ends the hold that was there at its read, and only its own chat\'s; a hold recorded after the read committed stays, and the next notice is sent at once', T, async (t) => {
   const w = await heldWorld(t);
   let atOnCall;
   let late;
@@ -506,7 +510,7 @@ test('inbox ends the hold that was there at its read, and only its own chat\'s; 
     assert.equal(holdOf(w.store, CHAT_1), lateHold, 'the late hold survives that inbox call');
     assert.equal(holdOf(w.store, CHAT_2), w.holds.ops, "the other chat's hold is untouched");
     await w.seed([{ n: 4, toBot: 'kq', wake: true }]);
-    assert.deepEqual(await w.wake(), [], 'so a further notice makes no second wake');
+    assert.deepEqual(await w.wake(), [CHAT_1], 'a further notice is sent at once: no hold keeps it back');
     assert.deepEqual(sent, [], 'set-up: the server has no lease, so it sent nothing itself');
   });
 });
@@ -612,29 +616,32 @@ test('the waker reads the fallback name from config.json at each round: a change
 });
 
 // The wake of 10 minutes ago has an uncertain outcome, so it has no retry
-// (since 2026-12-28) and only the hold keeps the chat back. Since a review on
-// 2026-12-28 the earlier wake and both servers' wakers use one fixed time,
+// (since 2026-12-28). Until the maintainer's rule of 2026-12-28 ("no reminder
+// waits") its hold kept the chat back: 15 minutes by default, or holdMs. Now
+// no hold keeps a notice back, whatever holdMs says. Since a review on
+// 2026-12-28 the earlier wake and the server's waker use one fixed time,
 // `now`, so no real time decides how far apart they are.
-test('holdMs sets how long an unanswered wake holds its chat; without it a wake of 10 minutes ago still holds', T, async (t) => {
-  const w = copilotWorld(t);
-  const { wakeDue } = await loadWaker();
-  const now = Date.now();
-  await setIdentity(w.store, CHAT_1, 'kq');
-  await setIdentity(w.store, CHAT_2, 'ops');
-  await w.seed([{ n: 1, toBot: 'kq', wake: true }]);
-  const earlier = await wakeDue(w.store, { lease: w.ctx.lease, send: async () => 'unknown', now: now - 10 * 60 * 1000, log: () => {} });
-  assert.deepEqual(earlier.map((x) => x.chat), [CHAT_1], 'set-up: kq was woken 10 minutes ago');
-  await w.seed([{ n: 2, toBot: 'kq', wake: true }, { n: 3, toBot: 'ops', wake: true }]);
-  w.ctx.lease.release();
-  await withServers(async (open) => {
-    const usual = await open({ home: w.b.home, google: w.google, label: 'the default hold', clock: () => now });
-    await waitFor(() => usual.sent.length > 0, { timeoutMs: 20_000, what: 'the wake of ops' });
-    await usual.close();
-    assert.deepEqual(usual.sent, [[CHAT_2, fixedLine('ops', 1)]], 'kq, looked at first, is held');
-    const short = await open({ home: w.b.home, google: w.google, label: 'a hold of 10 minutes', holdMs: 10 * 60 * 1000, clock: () => now });
-    await waitFor(() => short.sent.length > 0, { timeoutMs: 20_000, what: 'the wake of kq' });
-    assert.deepEqual(short.sent, [[CHAT_1, fixedLine('kq', 2)]]);
-  });
+test('an uncertain wake of 10 minutes ago holds its chat back no more, with the default and with holdMs given', T, async (t) => {
+  for (const [what, extra] of [['the default', {}], ['holdMs of 10 minutes', { holdMs: 10 * 60 * 1000 }]]) {
+    await t.test(what, async (st) => {
+      const w = copilotWorld(st);
+      const { wakeDue } = await loadWaker();
+      const now = Date.now();
+      await setIdentity(w.store, CHAT_1, 'kq');
+      await setIdentity(w.store, CHAT_2, 'ops');
+      await w.seed([{ n: 1, toBot: 'kq', wake: true }]);
+      const earlier = await wakeDue(w.store, { lease: w.ctx.lease, send: async () => 'unknown', now: now - 10 * 60 * 1000, log: () => {} });
+      assert.deepEqual(earlier.map((x) => x.chat), [CHAT_1], 'set-up: kq was woken 10 minutes ago');
+      await w.seed([{ n: 2, toBot: 'kq', wake: true }, { n: 3, toBot: 'ops', wake: true }]);
+      w.ctx.lease.release();
+      await withServers(async (open) => {
+        const server = await open({ home: w.b.home, google: w.google, label: what, clock: () => now, ...extra });
+        await waitFor(() => server.sent.length > 1, { timeoutMs: 20_000, what: 'the wakes of kq and ops' });
+        await server.close();
+        assert.deepEqual(server.sent, [[CHAT_1, fixedLine('kq', 2)], [CHAT_2, fixedLine('ops', 1)]], 'kq, looked at first, is not held');
+      });
+    });
+  }
 });
 
 test('when the input ends during a round, the lease is released, closed resolves, and no further send is made', T, async (t) => {

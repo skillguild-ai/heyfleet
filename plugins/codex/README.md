@@ -115,18 +115,19 @@ Layout as the Codex app accepts it:
   15 s limit. The open app
   then starts a turn in that chat (about 9 s later in a test), showing the text as a user message. The text starts
   with `heyfleet:`, gives that chat's unread count and says to read them with the inbox tool; it never carries notice text.
-  - One queued wake per receiving chat at a time: no second line while one waits in Codex's queue, and once it has
-    started, none again until that chat calls `inbox`, or 15 minutes later. The exception is one retry: when a first line
+  - A notice not yet announced in a chat gets a line in the next round, also while an earlier line waits in Codex's
+    queue or after one started: `codex queue` adds it at the end of the queue, and Codex starts queued messages in order
+    once the chat is idle, so a line never stops a running turn or goes ahead of an earlier one. One retry: when a first line
     went out and the chat has not read its inbox 5 minutes after the line started (or, when no start was seen, after
     it was queued or its chat was opened for it), one more line is queued, which ends with `Again.`; only the notices of the first line cause it,
-    and an `inbox` call cancels it. Two chats of one name (`shop/home` and `shop/review`) are woken, counted and held apart.
+    and an `inbox` call cancels it. Two first lines in a row share one retry, 5 minutes after the later one. Two chats of one name (`shop/home` and `shop/review`) are woken, counted and held apart.
   - Codex starts a queued line only in a chat that the app has loaded. When a line has waited 30 s, the waker opens
     its chat once with `/usr/bin/open -g codex://threads/<chat>` (`scripts/opener.js`), if a notice is still
     unread there. It waits while ChatGPT is in front (asked with `/usr/bin/lsappinfo`), until nobody has used the
     keyboard or the mouse for 5 s (`/usr/sbin/ioreg`), and for 5 minutes after the
     chat's last prompt or `inbox` call or after it took its name, because a turn can still be running. One chat in
     30 s at most. A line that has not started an hour after that, or an hour after the queueing if its chat
-    was never opened, counts as lost.
+    was never opened, counts as lost: its chat is not opened for it any more.
   - ChatGPT can take the front when it gets the link. For 3 s the waker looks, and then brings the app from before back
     once (`/usr/bin/open -b <bundle id>`), unless there was input meanwhile. Other wakes go on meanwhile.
   - Chat by chat, right before each queue, it checks again which notices that chat still has due,
@@ -189,7 +190,7 @@ Limits:
   the hooks go quiet (off), they do not misfire.
 - The wake needs the app's bundled `codex` to be the tool server's parent, and the app open, with a chat that has
   this plugin loaded at least once since the app started.
-- A turn that runs longer than 5 minutes without another prompt can have its chat opened once, in the background, and once more for the line of a retry.
+- A turn that runs longer than 5 minutes without another prompt can have its chat opened once, in the background, and once more for each later line, such as the line of a retry.
 
 ### Install from a clone
 

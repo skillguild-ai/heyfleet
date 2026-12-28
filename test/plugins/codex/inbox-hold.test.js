@@ -6,9 +6,10 @@
 //   inbox read, after its notices are marked read; startCodexToolServer passes
 //   onInboxRead: (store, chat) => clearWake(store, chat) and no longer clears
 //   in onCall. Observable: a hold recorded after the read committed (but
-//   before the call returns) survives that call, and a further notice
-//   queues no second wake while it is held; a hold present when the read runs
-//   is cleared by it.
+//   before the call returns) survives that call; a hold present when the read
+//   runs is cleared by it. A further notice gets its own line at once, also
+//   while the hold is there: no hold keeps it back any more (the maintainer's
+//   rule of 2026-12-28, "no reminder waits"; until then it queued nothing).
 // Spec: openspec/specs/harness-plugins/spec.md "Codex plugin in the Codex app" (at most
 //   one queued wake per receiving chat until that chat calls inbox).
 //
@@ -91,13 +92,15 @@ async function assertLateWakeHolds(w, seen) {
   assert.notEqual(wakeHold(w.ctx.store, 'chat-1'), null, 'its hold survives the inbox call');
   assert.ok(w.q.calls[1][1].startsWith(unreadLine(1, 'kq')), w.q.calls[1][1]);
 
-  // While that wake is outstanding, a further notice queues nothing.
+  // While that wake is outstanding, a further notice gets its own line at
+  // once, behind it, with the count of what is unread (2026-12-28).
   await w.ctx.seed([{ n: 3, toBot: 'kq', wake: true }], { now: Date.now() });
-  assert.deepEqual(await w.wake(), [], 'no second wake while held');
-  assert.equal(w.q.calls.length, 2);
+  assert.deepEqual(await w.wake(), [{ bot: 'kq', chat: 'chat-1', ok: true }], 'a further notice: its own line at once, while held');
+  assert.equal(w.q.calls.length, 3);
+  assert.ok(w.q.calls[2][1].startsWith(unreadLine(2, 'kq')), w.q.calls[2][1]);
 }
 
-test('core with the Codex wiring: onInboxRead runs inside the read\'s write transaction with the notices already read and clears the hold there; a wake recorded after the read keeps its hold, and a further notice queues no second wake', { timeout: 30_000 }, async (t) => {
+test('core with the Codex wiring: onInboxRead runs inside the read\'s write transaction with the notices already read and clears the hold there; a wake recorded after the read keeps its hold, and a further notice gets its own line at once', { timeout: 30_000 }, async (t) => {
   const w = await heldWorld(t, 'issue43-hold-');
   const reads = [];
   const seen = lateWake(w);
@@ -125,7 +128,7 @@ test('core with the Codex wiring: onInboxRead runs inside the read\'s write tran
   await assertLateWakeHolds(w, seen);
 });
 
-test('startCodexToolServer: an inbox call ends the hold present at its read; a wake recorded after the read (in onCall, before the call returns) keeps its hold, and a further notice queues no second wake', { timeout: 30_000 }, async (t) => {
+test('startCodexToolServer: an inbox call ends the hold present at its read; a wake recorded after the read (in onCall, before the call returns) keeps its hold, and a further notice gets its own line at once', { timeout: 30_000 }, async (t) => {
   const w = await heldWorld(t, 'issue43-hold-codex-');
   const seen = lateWake(w);
   const serverQueue = queueRecorder(true);

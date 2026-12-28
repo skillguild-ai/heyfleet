@@ -8,13 +8,16 @@
 // plugin" (agreed by the maintainer on 2026-12-28). In short: a first wake that
 // went out is sent once more 5 minutes after its send ended, when no read of
 // the chat followed and one of its notices is still unread and routed there;
-// the retry counts all unread notices; a notice that came in those 5 minutes
-// is announced in it and gets no retry of its own; nothing causes a third wake.
+// the retry counts all unread notices; nothing causes a third wake. Since the
+// maintainer's rule of 2026-12-28 ("the join goes") a notice that comes in
+// those 5 minutes is sent at once, and the two first wakes share one retry, 5
+// minutes after the later send; until then it waited for the retry and was
+// announced in it.
 //
 // Written from the requirement and the public interface only, before the code
 // (2026-12-28). No test waits on real time: every round is one wakeDue call at
 // a `now` the test gives, and every event (a read, a takeover, a stop) is made
-// by the test at a known point. The 5 and 15 minutes are written out here and
+// by the test at a known point. The 5 minutes are written out here and
 // never read from the code. The rows of the retry are not looked at: only what
 // is sent, claimed and logged.
 //
@@ -40,7 +43,6 @@ const OTHER = 'chat-2';
 const START = T0 + 10 * MINUTE; // minute 0 of each timeline
 const at = (minutes) => START + minutes * MINUTE;
 const AGAIN = 5 * MINUTE; // the retry is due this long after the send ended
-const HOLD = 15 * MINUTE; // the hold after a retry or an uncertain wake
 const EXPIRES = at(120); // the notices' expiry, unless a test gives another
 
 // The fixed line, written out here.
@@ -126,66 +128,76 @@ test('never a third wake for a notice: after the retry, rounds up to its expiry 
   assert.deepEqual(w.timeline(), [sent(0, 1), sent(5, 1)]);
 });
 
-test('a notice that came in the 5 minutes waits for the retry, is counted and announced in it, and gets no retry of its own', async (t) => {
+test('a notice that came in the 5 minutes is sent at once, counting both, and the two share one retry 5 minutes after the later send; no third wake', async (t) => {
   const w = await world(t);
   const a = await w.notice(at(0));
   assert.deepEqual(brief(await w.round(at(0))), WOKEN);
+  await w.rounds(1, 1);
   const b = await w.notice(at(2));
-  await w.rounds(2, 4);
-  assert.deepEqual(await w.round(at(5) - 1), [], 'B does not wake the chat on its own before minute 5');
-  assert.deepEqual(w.timeline(), [sent(0, 1)]);
-  assert.deepEqual(brief(await w.round(at(5))), WOKEN);
-  assert.deepEqual(w.timeline(), [sent(0, 1), sent(5, 2)], 'the retry counts both');
-  assert.deepEqual(w.claimed(), [a.id, b.id].sort(), 'B was announced in the retry');
-  const start = w.sessionStart(at(5) + SECOND);
+  assert.deepEqual(brief(await w.round(at(2))), WOKEN, 'B is sent at once');
+  assert.deepEqual(w.timeline(), [sent(0, 1), sent(2, 2)], 'counting both');
+  assert.deepEqual(w.claimed(), [a.id, b.id].sort(), 'B was announced in its own send');
+  const start = w.sessionStart(at(2) + SECOND);
   assert.equal(start.claimed, 0, 'so a session start has nothing to claim');
-  await w.rounds(6, 119);
-  assert.deepEqual(w.timeline(), [sent(0, 1), sent(5, 2)], 'no retry of B, no third wake of A');
+  await w.rounds(3, 6);
+  assert.deepEqual(await w.round(at(7) - 1), [], 'no retry at 5, none before 7');
+  assert.deepEqual(brief(await w.round(at(7))), WOKEN);
+  assert.deepEqual(w.timeline(), [sent(0, 1), sent(2, 2), sent(7, 2)], 'the shared retry counts both');
+  await w.rounds(8, 119);
+  assert.deepEqual(w.timeline(), [sent(0, 1), sent(2, 2), sent(7, 2)], 'no third wake of A or B');
 });
 
 // Spec scenario "Never a third wake for a notice".
-test('A at 0, B at 2, the retry at 5, C at 21 and its retry at 26, each with the count 3 at the end; A and B cause nothing after 5', async (t) => {
+test('A at 0, B at 2 at once, their shared retry at 7, C at 21 and its retry at 26, each with the count 3 at the end; A and B cause nothing after 7', async (t) => {
   const w = await world(t);
   await w.notice(at(0));
   await w.rounds(0, 1);
   await w.notice(at(2));
   await w.rounds(2, 20);
-  assert.deepEqual(w.timeline(), [sent(0, 1), sent(5, 2)], 'held for 15 minutes after the retry');
+  assert.deepEqual(w.timeline(), [sent(0, 1), sent(2, 2), sent(7, 2)], 'nothing more after the retry');
   await w.notice(at(21));
   await w.rounds(21, 119);
-  assert.deepEqual(w.timeline(), [sent(0, 1), sent(5, 2), sent(21, 3), sent(26, 3)]);
+  assert.deepEqual(w.timeline(), [sent(0, 1), sent(2, 2), sent(7, 2), sent(21, 3), sent(26, 3)]);
 });
 
 // ============================================================ the notices of the first wake are gone
 
-// Spec scenario "The notice of the first wake is gone": no read here.
-test('A expired before minute 5 without a read: no retry, and B, which came at minute 2, wakes the chat at minute 5 as a first wake', async (t) => {
+// Spec scenario "The notice of the first wake is gone": no read here. Since
+// the maintainer's rule of 2026-12-28 ("the join goes") B is sent at 2 and is
+// a cause of the shared retry at 7, which then counts B alone; until then B
+// waited for minute 5 and had its own first wake there.
+test('A expired before minute 5 without a read: no retry at 5, B, which came at minute 2, is sent at 2, and the shared retry at 7 counts B alone', async (t) => {
   const w = await world(t);
   await w.notice(at(0), { expires: at(4) });
   await w.round(at(0));
+  await w.rounds(1, 1);
   await w.notice(at(2));
-  await w.rounds(1, 5);
-  assert.deepEqual(w.timeline(), [sent(0, 1), sent(5, 1)], 'minute 5 counts only B');
-  await w.rounds(6, 10);
-  assert.deepEqual(w.timeline(), [sent(0, 1), sent(5, 1), sent(10, 1)], 'B\'s own wake was a first wake, and has its own retry');
+  await w.rounds(2, 6);
+  assert.deepEqual(w.timeline(), [sent(0, 1), sent(2, 2)], 'B at 2, counting both; nothing at 5');
+  await w.rounds(7, 30);
+  assert.deepEqual(w.timeline(), [sent(0, 1), sent(2, 2), sent(7, 1)], 'the shared retry for B, and nothing more');
 });
 
-test('A now routes to a second chat before minute 5, without a read: no retry in the first chat, B wakes it at minute 5, and the second chat gets its own first wake and retry', async (t) => {
+// Since the maintainer's rule of 2026-12-28 ("the join goes") B is sent at 2
+// and the first chat's shared retry at 7 is for B alone; until then B waited
+// for minute 5 and had its own first wake there, with a retry at 10.
+test('A now routes to a second chat before minute 5, without a read: B was sent at 2, the first chat\'s shared retry at 7 counts B alone, and the second chat gets its own first wake and retry', async (t) => {
   // The first chat holds main/home, the default fallback: a notice for kx goes
   // there until a chat takes kx/home.
   const w = await world(t, { name: 'main' });
   await w.notice(at(0), { toBot: 'kx' });
   await w.round(at(0));
+  await w.rounds(1, 1);
   await w.notice(at(2), { toBot: 'main' });
-  await w.rounds(1, 2);
+  await w.rounds(2, 2);
   assert.equal(setChat(w.store, { chat: OTHER, bot: 'kx', name: 'home', now: at(3) - SECOND }).status, 'set', 'set-up: the second chat takes kx/home');
-  await w.rounds(3, 10);
+  await w.rounds(3, 30);
   assert.deepEqual(w.timeline(), [
     sent(0, 1, CHAT, 'main'),
+    sent(2, 2, CHAT, 'main'),
     sent(3, 1, OTHER, 'kx'),
-    sent(5, 1, CHAT, 'main'),
+    sent(7, 1, CHAT, 'main'),
     sent(8, 1, OTHER, 'kx'),
-    sent(10, 1, CHAT, 'main'),
   ]);
 });
 
@@ -323,7 +335,9 @@ test('a read while the first wake is still being sent deletes the retry row that
 
 // ============================================================ outcomes of the first wake
 
-test('no retry after a first wake whose outcome is uncertain (a time limit, or a stop during the send); the 15 minutes hold as today', async (t) => {
+// Until the maintainer's rule of 2026-12-28 ("no reminder waits") B waited
+// for a hold of 15 minutes here; now B is sent in the next round.
+test('no retry after a first wake whose outcome is uncertain (a time limit, or a stop during the send); a new notice is sent in the next round', async (t) => {
   const cases = [
     ['a time limit', () => async () => 'unknown'],
     ['a stop during the send', (controller) => async () => {
@@ -339,11 +353,11 @@ test('no retry after a first wake whose outcome is uncertain (a time limit, or a
       w.answer = make(controller);
       assert.deepEqual(brief(await w.round(at(0), { signal: controller.signal })), [{ bot: 'kq', chat: CHAT, ok: false, unknown: true }]);
       w.answer = () => true;
+      await w.rounds(1, 1);
+      assert.deepEqual(w.timeline(), [sent(0, 1)], 'no retry');
       await w.notice(at(2));
-      await w.rounds(1, 14);
-      assert.deepEqual(w.timeline(), [sent(0, 1)], 'no retry, and B waits for the hold');
-      await w.rounds(15, 20);
-      assert.deepEqual(w.timeline(), [sent(0, 1), sent(15, 2), sent(20, 2)], 'B wakes as a first wake after 15 minutes, and has its own retry');
+      await w.rounds(2, 20);
+      assert.deepEqual(w.timeline(), [sent(0, 1), sent(2, 2), sent(7, 2)], 'B wakes as a first wake at 2, after the uncertain one, and has its own retry');
     });
   }
 });
@@ -477,7 +491,10 @@ test('a takeover during the send of the retry: one line logged, and no third wak
   assert.deepEqual(w.timeline(), [sent(0, 1), sent(5, 1)]);
 });
 
-test('a retry whose outcome is uncertain: one line logged, no further attempt, no hint of its own, and the 15-minute hold from it', async (t) => {
+// Until the maintainer's rule of 2026-12-28 ("no reminder waits") a hold of
+// 15 minutes followed the uncertain retry; now a new notice is sent in the
+// next round.
+test('a retry whose outcome is uncertain: one line logged, no further attempt, no hint of its own, and no hold from it', async (t) => {
   const cases = [
     ['a time limit', () => async () => 'unknown'],
     ['a stop during the send', (controller) => async () => {
@@ -500,11 +517,11 @@ test('a retry whose outcome is uncertain: one line logged, no further attempt, n
       const start = w.sessionStart(at(5) + SECOND);
       assert.equal(start.claimed, 0, 'no hint of its own');
       assert.equal(start.hint, null);
+      await w.rounds(5, 5);
+      assert.deepEqual(w.timeline(), [sent(0, 1), sent(5, 2)], 'nothing tried again');
       await w.notice(at(6));
-      await w.rounds(6, 19);
-      assert.deepEqual(w.timeline(), [sent(0, 1), sent(5, 2)], 'held; nothing tried again');
-      await w.round(at(5) + HOLD);
-      assert.deepEqual(w.timeline(), [sent(0, 1), sent(5, 2), sent(20, 3)], 'the new notice after the hold');
+      await w.rounds(6, 30);
+      assert.deepEqual(w.timeline(), [sent(0, 1), sent(5, 2), sent(6, 3), sent(11, 3)], 'the new notice at once, after the retry, and its own retry');
     });
   }
 });
@@ -534,18 +551,21 @@ test('a retry that definitely failed: one line logged, B released for the sessio
 
 // ============================================================ an older version's hold
 
-test('a hold that an older version wrote repeats nothing: no retry for its notices, and the 15 minutes hold as before', async (t) => {
+// Until the maintainer's rule of 2026-12-28 ("no reminder waits") that hold
+// kept the new notice back for 15 minutes; now the new notice is sent in the
+// next round.
+test('a hold that an older version wrote repeats nothing: no retry for its notices, and a new notice is sent in the next round', async (t) => {
   const w = await world(t);
   const a = await w.notice(at(0));
   // What a version before this change left after a wake that went out.
   recordAttempt(w.store, { messageId: a.id, chat: CHAT, channel: 'send' });
   w.store.db.prepare('INSERT INTO announced (message_id, chat_id) VALUES (?, ?)').run(a.id, CHAT);
   w.store.setState(`copilot-wake-chat:${CHAT}`, JSON.stringify({ chat: CHAT, at: at(0) }));
+  await w.rounds(1, 1);
+  assert.deepEqual(w.timeline(), [], 'no retry');
   await w.notice(at(2));
-  await w.rounds(1, 14);
-  assert.deepEqual(w.timeline(), [], 'no retry, and the new notice waits for the hold');
-  await w.round(at(15));
-  assert.deepEqual(w.timeline(), [sent(15, 2)]);
+  await w.rounds(2, 14);
+  assert.deepEqual(w.timeline(), [sent(2, 2), sent(7, 2)], 'the new notice at once, counting both, and its own retry');
 });
 
 test('notices that are left unread after their retry stay unread for the chat\'s inbox', async (t) => {

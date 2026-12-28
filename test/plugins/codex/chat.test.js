@@ -322,8 +322,11 @@ test('set once, then moved: chat 1 keeps kq/home against another whoami; chat 2 
   assert.match(await w.callText('chat-1', 'whoami', {}), /no name/i);
 });
 
-// A successful inbox call from a chat ends that chat's hold.
-test('an inbox call from the woken chat ends its hold; an inbox from another chat does not', T, async (t) => {
+// A successful inbox call from a chat ends that chat's hold. No hold keeps a
+// new notice back any more, and no notice waits for the retry of an earlier
+// line (the maintainer's rule of 2026-12-28, "no reminder waits"): notice 2
+// gets its own line at once, while the hold is there.
+test('an inbox call from the woken chat ends its hold; an inbox from another chat does not; a new notice gets its line at once either way', T, async (t) => {
   const { wakeDue } = await import('../../../plugins/codex/scripts/waker.js');
   const { wakeHold } = await waker();
   const w = await serverWorld(t);
@@ -338,12 +341,13 @@ test('an inbox call from the woken chat ends its hold; an inbox from another cha
   await w.callText('chat-2', 'inbox');
   assert.notEqual(wakeHold(w.ctx.store, 'chat-1'), null, 'another chat\'s inbox leaves the hold');
   await w.ctx.seed([{ n: 2, toBot: 'kq', wake: true }], { now: Date.now() });
-  assert.deepEqual(await wake(), [], 'still held');
+  assert.deepEqual(await wake(), [{ bot: 'kq', chat: 'chat-1', ok: true }], 'notice 2: its own line at once, while the hold is there');
+  assert.ok(q.calls[1][1].startsWith(unreadLine(2, 'kq')), q.calls[1][1]);
 
   await w.callText('chat-1', 'inbox');
   assert.equal(wakeHold(w.ctx.store, 'chat-1'), null, 'its own inbox ends it');
   await w.callText('chat-1', 'inbox'); // the second of the two: one in each answer (2026-12-24)
   await w.ctx.seed([{ n: 3, toBot: 'kq', wake: true }], { now: Date.now() });
   assert.deepEqual(await wake(), [{ bot: 'kq', chat: 'chat-1', ok: true }], 'a fresh notice wakes at once');
-  assert.ok(q.calls[1][1].startsWith(unreadLine(1, 'kq')), q.calls[1][1]);
+  assert.ok(q.calls[2][1].startsWith(unreadLine(1, 'kq')), q.calls[2][1]);
 });

@@ -8,10 +8,11 @@
 // Requirement: openspec/changes/announce-an-unread-wake-again, harness-plugins
 // "A wake that nobody read is retried once" (agreed by the maintainer on
 // 2026-12-28). The points tested here:
-// - the line of the retry keeps back a new line while it waits, until it
-//   starts or counts as lost, and after its start until the chat reads or 15
-//   minutes have passed; a late start of the first line does not take that
-//   hold, and a retry that definitely failed ends the hold;
+// - the hold of the retry's line waits until that line starts or counts as
+//   lost; a late start of the first line does not take that hold, and a retry
+//   that definitely failed ends the hold. Since the maintainer's rule of
+//   2026-12-28 ("no reminder waits") no hold keeps a new notice back: it gets
+//   its line in the next round, behind the lines that still wait;
 // - the 5 minutes count from the moment the line started a turn, and only
 //   when no start was seen from the queueing or the opening, whichever is later;
 // - when none of the first line's notices is left, there is no retry, also
@@ -165,12 +166,16 @@ function world(t, { opens = true, name = 'kq', chat = CHAT } = {}) {
 }
 
 // A first line for A at 0 that is not seen starting; B at 120; the retry's
-// line at 300, with another count. retry answers the retry's queue.
+// line at 300, with another count. retry answers the retry's queue. No round
+// runs from B's coming to 300 (the Mac slept, say), so that B is counted in
+// the retry: since the maintainer's rule of 2026-12-28 ("the join goes") a
+// round in between would give B a line of its own at once. Until then the
+// rounds ran every 30 seconds up to 300 and B waited for the retry.
 async function twoLines(w, { retry = () => true } = {}) {
   const a = await w.notice(s(0));
   assert.deepEqual(brief(await w.round(s(0))), WOKEN, 'set-up: the first line');
+  await w.rounds(30, 120, 30);
   const b = await w.notice(s(120));
-  await w.rounds(30, 300, 30);
   w.answer = retry;
   const out = await w.round(s(300));
   w.answer = () => true;
@@ -182,39 +187,49 @@ async function twoLines(w, { retry = () => true } = {}) {
 
 // Review point 1. The first line starts late, after the retry's line was
 // queued behind it: that start is not the retry's.
-test('a late start of the first line is not the start of the retry: a read then does not end the hold while the retry\'s line waits, and that hold starts when the retry\'s line starts', async (t) => {
+// Until the maintainer's rule of 2026-12-28 ("no reminder waits") a new
+// notice waited here; now it gets its line in the next round, behind the
+// lines that still wait. The checks of the hold itself stay.
+test('a late start of the first line is not the start of the retry: a read then does not end the hold while the retry\'s line waits, and a new notice gets its line at once', async (t) => {
   const w = world(t);
   await twoLines(w);
   assert.equal(w.prompt(s(310), line(1)), '', 'set-up: the first line starts at 310');
   assert.equal(await w.readAll(s(315)), 2, 'set-up: the chat reads A and B at 315');
+  assert.equal(wakeHold(w.store, CHAT)?.waiting, true, 'the hold still waits for the retry\'s line');
   await w.notice(s(320));
   await w.rounds(320, 600);
-  assert.deepEqual(w.timeline(), [q(0, 1), qa(300, 2)], 'C at 320 is not queued while the retry\'s line waits');
+  assert.deepEqual(w.timeline(), [q(0, 1), qa(300, 2), q(320, 1)], 'C at 320 gets its line at once, behind the retry\'s line');
   w.prompt(s(600), again(2)); // the retry's line starts
   await w.notice(s(610));
   await w.rounds(610, 1500);
-  assert.deepEqual(await w.round(s(1500) - 1), [], 'held until 15 minutes after the retry\'s start');
-  assert.deepEqual(brief(await w.round(s(1500))), WOKEN);
-  assert.deepEqual(w.timeline(), [q(0, 1), qa(300, 2), q(1500, 2)], 'C and D, both unread');
+  // Since the maintainer's rule of 2026-12-28 ("the join goes") D gets its
+  // own line at once and shares the retry of C's line, 5 minutes after D's
+  // line; until then D joined that retry at 620.
+  assert.deepEqual(w.timeline(), [q(0, 1), qa(300, 2), q(320, 1), q(610, 2), qa(910, 2)], 'D at 610 gets its line at once and shares the retry of C\'s line, at 910; nothing more');
 });
 
 // The chat read everything another way while both lines waited: the first
 // line then starts with nothing unread, and the hook stops it. The retry's
 // line still waits, and keeps the hold (2026-12-28).
-test('the first line starts with nothing unread while the retry\'s line waits: the hook stops it, and the hold still waits for the retry\'s line', async (t) => {
+// Until the maintainer's rule of 2026-12-28 ("no reminder waits") a new
+// notice waited here; now it gets its line in the next round, behind the
+// lines that still wait. The checks of the hold itself stay.
+test('the first line starts with nothing unread while the retry\'s line waits: the hook stops it, the hold still waits for the retry\'s line, and a new notice gets its line at once', async (t) => {
   const w = world(t);
   await twoLines(w);
   assert.equal(await w.readAll(s(305)), 2, 'set-up: the chat reads A and B while both lines wait');
   assertStopped(w.prompt(s(310), line(1)), 'the first line, with nothing unread, is stopped');
+  assert.equal(wakeHold(w.store, CHAT)?.waiting, true, 'the hold still waits for the retry\'s line');
   await w.notice(s(320));
   await w.rounds(320, 600);
-  assert.deepEqual(w.timeline(), [q(0, 1), qa(300, 2)], 'C at 320 is not queued while the retry\'s line waits');
+  assert.deepEqual(w.timeline(), [q(0, 1), qa(300, 2), q(320, 1)], 'C at 320 gets its line at once, behind the retry\'s line');
   w.prompt(s(600), again(2)); // the retry's line starts, with C unread
   await w.notice(s(610));
   await w.rounds(610, 1500);
-  assert.deepEqual(await w.round(s(1500) - 1), [], 'held until 15 minutes after the retry\'s start');
-  assert.deepEqual(brief(await w.round(s(1500))), WOKEN);
-  assert.deepEqual(w.timeline(), [q(0, 1), qa(300, 2), q(1500, 2)], 'C and D, both unread');
+  // Since the maintainer's rule of 2026-12-28 ("the join goes") D gets its
+  // own line at once and shares the retry of C's line, 5 minutes after D's
+  // line; until then D joined that retry at 620.
+  assert.deepEqual(w.timeline(), [q(0, 1), qa(300, 2), q(320, 1), q(610, 2), qa(910, 2)], 'D at 610 gets its line at once and shares the retry of C\'s line, at 910; nothing more');
 });
 
 // Holds today too: with no other line of ours waiting, a stopped line ends the hold.
@@ -239,24 +254,29 @@ test('a round between the retry\'s queue and the late first start changes nothin
   assert.equal(w.prompt(s(310), line(1)), '', 'set-up: the first line starts at 310');
   assert.equal(await w.readAll(s(315)), 2, 'set-up: the chat reads A and B at 315');
   assert.equal(wakeHold(w.store, CHAT)?.waiting, true, 'the hold still waits for the retry\'s line');
+  // Since 2026-12-28 ("no reminder waits") C no longer waits for that line.
   await w.notice(s(320));
   await w.rounds(320, 600);
-  assert.deepEqual(w.timeline(), [q(0, 1), qa(300, 2)], 'C at 320 is not queued while the retry\'s line waits');
+  assert.deepEqual(w.timeline(), [q(0, 1), qa(300, 2), q(320, 1)], 'C at 320 gets its line at once, behind the retry\'s line');
 });
 
-test('a late start of the first line, no read: the hold of the retry\'s line runs 15 minutes from the retry\'s own start, not from the first line\'s', async (t) => {
+// Until the maintainer's rule of 2026-12-28 ("no reminder waits") the hold of
+// the retry's line ran 15 minutes from its own start here, and C and D waited
+// until 1500; now C and D each get their line at once.
+test('a late start of the first line, no read: a new notice gets its line at once, with no 15 minutes from either start', async (t) => {
   const w = world(t);
   await twoLines(w);
   assert.equal(w.prompt(s(310), line(1)), '', 'set-up: the first line starts at 310');
   await w.notice(s(320));
   await w.rounds(320, 600);
+  assert.deepEqual(w.timeline(), [q(0, 1), qa(300, 2), q(320, 3)], 'C at 320, behind the retry\'s line, counting A, B and C');
   w.prompt(s(600), again(2)); // the retry's line starts
   await w.notice(s(610));
   await w.rounds(610, 1500);
-  assert.deepEqual(await w.round(s(1500) - 1), [], 'not 15 minutes after the first line\'s start (1210): after the retry\'s (1500)');
-  assert.deepEqual(w.times(), [0, 300], 'nothing queued before 1500');
-  assert.deepEqual(brief(await w.round(s(1500))), WOKEN);
-  assert.deepEqual(w.timeline(), [q(0, 1), qa(300, 2), q(1500, 4)]);
+  // Since the maintainer's rule of 2026-12-28 ("the join goes") D gets its
+  // own line at once and shares the retry of C's line, 5 minutes after D's
+  // line; until then D joined that retry at 620.
+  assert.deepEqual(w.timeline(), [q(0, 1), qa(300, 2), q(320, 3), q(610, 4), qa(910, 4)], 'D at 610 gets its line at once and shares the retry of C\'s line, at 910; nothing more');
 });
 
 // Holds today too; kept so that the fix keeps it.
@@ -273,16 +293,17 @@ test('a late start of the first line, then the retry\'s line starts and the chat
 
 // Holds today too; kept so that the fix keeps it.
 test('the first line\'s hook never runs: the hold starts when the retry\'s line starts, and a read ends it', async (t) => {
+  // Until the maintainer's rule of 2026-12-28 ("no reminder waits") D waited
+  // 15 minutes from the retry's start; now D gets its line at once.
   await t.test('no read', async (st) => {
     const w = world(st);
     await twoLines(w);
     await w.rounds(330, 600, 30);
     w.prompt(s(600), again(2));
+    assert.deepEqual(wakeHold(w.store, CHAT), { chat: CHAT, at: s(600) }, 'the hold starts when the retry\'s line starts');
     await w.notice(s(610));
     await w.rounds(610, 1500);
-    assert.deepEqual(await w.round(s(1500) - 1), []);
-    assert.deepEqual(brief(await w.round(s(1500))), WOKEN);
-    assert.deepEqual(w.timeline(), [q(0, 1), qa(300, 2), q(1500, 3)]);
+    assert.deepEqual(w.timeline(), [q(0, 1), qa(300, 2), q(610, 3), qa(910, 3)], 'D at 610, and its own retry at 910');
   });
   await t.test('a read after the start', async (st) => {
     const w = world(st);
@@ -317,8 +338,11 @@ test('a retry whose queue definitely failed ends the hold, also when the first l
   }
 });
 
-// A hold that 0.6.0 wrote, before this change: it keeps its rules.
-test('a hold written by the version before the retry still holds as it did', async (t) => {
+// A hold that 0.6.0 wrote, before this change. Until the maintainer's rule of
+// 2026-12-28 ("no reminder waits") it kept its rules: 15 minutes, or an hour
+// while it waited. Now it holds nothing back, as no hold does, and its notice
+// gets no retry.
+test('a hold written by the version before the retry holds nothing back: a new notice gets its line at once, and the old notice no retry', async (t) => {
   const old = async (st, hold) => {
     const w = world(st);
     const a = await w.notice(s(0));
@@ -327,41 +351,33 @@ test('a hold written by the version before the retry still holds as it did', asy
     w.store.setState(`codex-wake-chat:${CHAT}`, JSON.stringify(hold));
     return w;
   };
-  await t.test('{chat, at}: 15 minutes, or until a read', async (st) => {
+  await t.test('{chat, at}: a new notice at once, also with no read', async (st) => {
     const w = await old(st, { chat: CHAT, at: s(0) });
     await w.notice(s(60));
     await w.rounds(60, 900, 60);
-    assert.deepEqual(await w.round(s(900) - 1), []);
-    assert.deepEqual(brief(await w.round(s(900))), WOKEN);
-    assert.deepEqual(w.timeline(), [q(900, 2)]);
+    assert.deepEqual(w.timeline(), [q(60, 2), qa(360, 2)], 'the new notice at 60, and its own retry');
     const r = await old(st, { chat: CHAT, at: s(0) });
     assert.equal((await r.read(s(30))).notices.length, 1, 'set-up: the read');
     await r.notice(s(60));
     await r.round(s(60));
     assert.deepEqual(r.timeline(), [q(60, 1)], 'the read ended it');
   });
-  await t.test('{chat, at, waiting}: an hour while it waits; once it starts, 15 minutes', async (st) => {
+  await t.test('{chat, at, waiting}: a new notice at once while it waits, and after it starts', async (st) => {
     const w = await old(st, { chat: CHAT, at: s(0), waiting: true });
     await w.notice(s(60));
     await w.rounds(60, 3600, 60);
-    assert.deepEqual(await w.round(s(3600) - 1), []);
-    assert.deepEqual(brief(await w.round(s(3600))), WOKEN);
-    assert.deepEqual(w.timeline(), [q(3600, 2)]);
+    assert.deepEqual(w.timeline(), [q(60, 2), qa(360, 2)], 'the new notice at 60, and its own retry');
     const r = await old(st, { chat: CHAT, at: s(0), waiting: true });
     r.prompt(s(600), line(1)); // its line starts
     await r.notice(s(660));
     await r.rounds(660, 1500, 60);
-    assert.deepEqual(await r.round(s(1500) - 1), []);
-    assert.deepEqual(brief(await r.round(s(1500))), WOKEN);
-    assert.deepEqual(r.timeline(), [q(1500, 2)]);
+    assert.deepEqual(r.timeline(), [q(660, 2), qa(960, 2)], 'the new notice at 660, and its own retry');
   });
-  await t.test('{chat, at, waiting, opened}: an hour after the opening', async (st) => {
+  await t.test('{chat, at, waiting, opened}: a new notice at once', async (st) => {
     const w = await old(st, { chat: CHAT, at: s(0), waiting: true, opened: s(0) + GIVEN });
     await w.notice(s(60));
     await w.rounds(60, 3630, 60);
-    assert.deepEqual(await w.round(s(0) + GIVEN + LOST - 1), []);
-    assert.deepEqual(brief(await w.round(s(0) + GIVEN + LOST)), WOKEN);
-    assert.deepEqual(w.timeline(), [q(3630, 2)]);
+    assert.deepEqual(w.timeline(), [q(60, 2), qa(360, 2)], 'the new notice at 60, and its own retry');
   });
 });
 
@@ -810,25 +826,27 @@ test('an earlier wake\'s line that starts late, then the real start and a read: 
   }
 });
 
-test('an earlier wake\'s line that starts late does not end the waiting hold of the first line: after a read and a new notice, no line is queued while that line waits', async (t) => {
+test('an earlier wake\'s line that starts late does not end the waiting hold of the first line: after a read, the hold still waits, and a new notice gets its line at once', async (t) => {
   const w = world(t);
   await earlierLine(w);
   notBlocked(w.prompt(s(310), line(1)), 'the count-1 line starts at 310');
   assert.equal((await w.read(s(315))).notices.length, 1, 'set-up: the chat reads one notice at 315');
+  assert.equal(wakeHold(w.store, CHAT)?.waiting, true, 'the hold still waits for the count-2 line');
+  // Since 2026-12-28 ("no reminder waits") D no longer waits for that line.
   await w.notice(s(320));
   await w.rounds(320, 540);
-  assert.deepEqual(w.times(), [0, 300], 'no line while the count-2 line has not started');
+  assert.deepEqual(w.timeline(), [q(0, 1), q(300, 2), q(320, 2)], 'D at 320, behind the count-2 line, counting the notice left and D');
 });
 
 // What is built today, as at 0.6.0 (2026-12-28): after a full read the retry
 // row goes, and with it the count of the waiting line, as the stored data that
 // the maintainer agreed to requires. Nothing then tells the earlier line from
 // the waiting one, so a line of ours that starts with nothing unread is
-// blocked and ends the hold, and a new notice gets a line at once. Its real
-// cost: up to two extra lines through the hook, also after a partial read,
-// while the line that still waits is no longer protected. The earlier choice
-// to accept this was withdrawn on 2026-12-28. The case is open and waits for
-// the maintainer's decision; these assertions describe today's code until then.
+// blocked and ends the hold, and a new notice gets a line at once. Since the
+// maintainer's rule of 2026-12-28 ("no reminder waits") a new notice gets its
+// line in the next round whatever the hold says, so the stopped line changes
+// no timing; an extra line, and with it an extra turn, is accepted by that
+// rule.
 test('after a full read, a line of ours that starts with nothing unread is blocked and ends the hold, as at 0.6.0: a new notice gets its line at once, and no retry comes for the notices read', async (t) => {
   const w = world(t);
   await earlierLine(w);
@@ -870,7 +888,8 @@ const noCount = (w, what) => {
   assert.ok(hold === null || !Object.hasOwn(hold, 'before'), `${what}: ${JSON.stringify(hold)}`);
 };
 
-test('after an inbox call of the chat no count of the first line is left, and the hold still waits for the retry\'s line', async (t) => {
+// Since 2026-12-28 ("no reminder waits") D no longer waits for the retry's line.
+test('after an inbox call of the chat no count of the first line is left, the hold still waits for the retry\'s line, and a new notice gets its line at once', async (t) => {
   const w = world(t);
   await countKept(w);
   assert.equal((await w.read(s(320))).notices.length, 1, 'set-up: an inbox call at 320');
@@ -881,7 +900,7 @@ test('after an inbox call of the chat no count of the first line is left, and th
   assert.equal(wakeHold(w.store, CHAT)?.waiting, true, 'the hold still waits for the retry\'s line');
   await w.notice(s(360));
   await w.rounds(360, 1800);
-  assert.deepEqual(w.times(), [10, 310], 'no line until the retry\'s line starts');
+  assert.deepEqual(w.timeline(), [q(10, 2), qa(310, 3), q(360, 1), qa(660, 1)], 'D at 360, and its own retry at 660');
 });
 
 test('the first line\'s count lives at most an hour from the queueing of the retry\'s line, also when the chat is opened for it later', async (t) => {
@@ -958,19 +977,21 @@ test('the retry\'s line in Codex is the first line\'s text for its count with " 
   });
 });
 
-test('equal counts, the first line starts late: a read does not end the hold while the retry\'s line waits; the retry\'s start then holds as any started line', async (t) => {
+test('equal counts, the first line starts late: a read does not end the hold while the retry\'s line waits, and new notices get their lines at once', async (t) => {
   const w = world(t);
   await equalLines(w);
   notBlocked(w.prompt(s(310), firstText(w)), 'the first line starts at 310, with 1 unread');
   assert.equal(await w.readAll(s(315)), 1, 'set-up: the chat reads at 315');
+  assert.equal(wakeHold(w.store, CHAT)?.waiting, true, 'the hold still waits for the retry\'s line');
+  // Since 2026-12-28 ("no reminder waits") C no longer waits for that line.
   await w.notice(s(320));
   await w.rounds(320, 400);
-  assert.deepEqual(w.times(), [0, 300], 'no line while the retry\'s line waits');
+  assert.deepEqual(w.timeline(), [q(0, 1), qa(300, 1), q(320, 1)], 'C at 320, behind the retry\'s line');
   notBlocked(w.prompt(s(400), retryText(w)), 'the retry\'s line starts at 400, with something unread');
   assert.equal(await w.readAll(s(410)), 1, 'set-up: the chat reads at 410');
   await w.notice(s(420));
   await w.round(s(420));
-  assert.deepEqual(w.times(), [0, 300, 420], 'the read ended the started hold: a new notice gets its line at once');
+  assert.deepEqual(w.times(), [0, 300, 320, 420], 'a new notice gets its line at once');
 });
 
 // Holds today too, where the retry's line has the first line's text; kept so
@@ -988,15 +1009,16 @@ test('equal counts, the first line\'s hook did not run: the retry\'s start and a
   assert.deepEqual(w.times(), [0, 300, 320], 'a new notice gets its line in the next round');
 });
 
-test('equal counts, nothing unread: a plain first line that starts while the retry\'s line waits is stopped and the hold still waits', async (t) => {
+test('equal counts, nothing unread: a plain first line that starts while the retry\'s line waits is stopped, the hold still waits, and a new notice gets its line at once', async (t) => {
   const w = world(t);
   await equalLines(w);
   assert.equal(await w.readAll(s(305)), 1, 'set-up: the chat reads at 305');
   assertStopped(w.prompt(s(306), firstText(w)), 'the first line, with nothing unread, is stopped');
   assert.equal(wakeHold(w.store, CHAT)?.waiting, true, 'the hold still waits for the retry\'s line');
+  // Since 2026-12-28 ("no reminder waits") C no longer waits for that line.
   await w.notice(s(320));
   await w.rounds(320, 400);
-  assert.deepEqual(w.times(), [0, 300], 'no line while the retry\'s line waits');
+  assert.deepEqual(w.timeline(), [q(0, 1), qa(300, 1), q(320, 1)], 'C at 320, behind the retry\'s line');
 });
 
 // Holds today too, where the retry's line has the first line's text; kept so
@@ -1020,9 +1042,10 @@ test('a first line in the small-letter form of the versions before starts while 
   notBlocked(w.prompt(s(310), small(line(1))), 'the small-letter line starts at 310');
   assert.equal(await w.readAll(s(315)), 1, 'set-up: the chat reads at 315');
   assert.equal(wakeHold(w.store, CHAT)?.waiting, true, 'the hold still waits for the retry\'s line');
+  // Since 2026-12-28 ("no reminder waits") C no longer waits for that line.
   await w.notice(s(320));
   await w.rounds(320, 400);
-  assert.deepEqual(w.times(), [0, 300], 'no line while the retry\'s line waits');
+  assert.deepEqual(w.timeline(), [q(0, 1), qa(300, 1), q(320, 1)], 'C at 320, behind the retry\'s line');
 });
 
 test('lines of ours: today\'s line, the small-letter line and the retry\'s line, each stopped by the hook with nothing unread; another word at the end is not ours', async (t) => {
@@ -1109,7 +1132,9 @@ test('a line for another destination with the same count starts late: it starts 
 // A waiting hold of a first line waits for a line without "Again."; one of a
 // retry waits for a line with it. A line of the other kind is not the hold's
 // line, also when no retry row is there (after a read).
-test('an old retry\'s line after a read does not take the newer first line\'s waiting hold: no line is queued while that first line waits', async (t) => {
+// Since 2026-12-28 ("no reminder waits") D no longer waits for the newer
+// first line; the check of that line's hold stays.
+test('an old retry\'s line after a read does not take the newer first line\'s waiting hold, and a new notice gets its line at once', async (t) => {
   const reads = [
     ['a full read, the old line stopped', async (w) => {
       assert.equal(await w.readAll(s(3965)), 2, 'set-up: the chat reads everything at 3965');
@@ -1134,7 +1159,7 @@ test('an old retry\'s line after a read does not take the newer first line\'s wa
       assert.equal(wakeHold(w.store, CHAT)?.waiting, true, 'the newer first line\'s hold still waits');
       await w.notice(s(3975));
       await w.rounds(3975, 4500, 15);
-      assert.deepEqual(w.times(), [0, 300, 3960], 'no line while the newer first line waits');
+      assert.deepEqual(w.timeline(), [q(0, 1), qa(300, 1), q(3960, 2), q(3975, 1), qa(4275, 1)], 'D at 3975, behind the newer first line, and its own retry');
     });
   }
 });
@@ -1165,8 +1190,9 @@ test('no chat is opened for a retry\'s line that counts as lost, also when no ro
   assert.equal(await w.open(s(3910)), null, 'nothing opened at 3910, with no round since 301');
 });
 
-// Holds today too; kept so that the fix keeps it.
-test('an opening before the hour is over still holds a new notice an hour from that opening', async (t) => {
+// Until the maintainer's rule of 2026-12-28 ("no reminder waits") the opening
+// held a new notice an hour from it; now the notice gets its line at once.
+test('an opening before the hour is over: a new notice still gets its line at once', async (t) => {
   const w = world(t);
   await w.notice(s(0));
   await w.round(s(0));
@@ -1175,9 +1201,7 @@ test('an opening before the hour is over still holds a new notice an hour from t
   assert.equal(await w.open(s(3900)), CHAT, 'set-up: the chat is opened at 3900');
   await w.notice(s(3920), { expires: s(4 * 3600) }); // current beyond 7500
   await w.rounds(3920, 7500, 60);
-  assert.deepEqual(await w.round(s(7500) - 1), [], 'held until an hour after the opening');
-  assert.equal((await w.round(s(7500))).length, 1, 'queued at 7500');
-  assert.deepEqual(w.times(), [0, 301, 7500], 'A gets no further line');
+  assert.deepEqual(w.timeline(), [q(0, 1), qa(301, 1), q(3920, 2), qa(4220, 2)], 'the new notice at 3920, and its own retry; A gets no further line of its own');
 });
 
 // Names are 1 to 32 characters of [a-z0-9-] (core/chats.js isName); a line

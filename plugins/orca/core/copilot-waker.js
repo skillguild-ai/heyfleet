@@ -68,7 +68,11 @@
 // minutes are over sends one more wake, for all unread notices, if one of its
 // own notices is still unread and routed there; else the row and the hold
 // go in that round, also one that sends nothing, and a waiting notice gets
-// its first wake. The retry's round deletes the row and
+// its first wake. No wake waits for a read or for an earlier wake
+// (maintainer, 2026-12-28): a first wake sent while an earlier one waits for
+// its retry shares that retry; its marker waits in the row as `next`, and once
+// its send ended well the row holds the notices of both, due from the later
+// send; if it is not sent, the earlier wake keeps its retry. The retry's round deletes the row and
 // writes its own hold before the send, so it is never sent twice. A pending
 // row (an uncertain send, a lost lease, a crash) and a hold of an older
 // version have no retry.
@@ -84,7 +88,6 @@ import { APP_EXECUTABLE } from './copilot-app.js';
 export { APP_EXECUTABLE };
 
 const CHANNEL = 'send';
-const HOLD_MS = 15 * 60 * 1000;
 const UNKNOWN = 'unknown';
 const WAKE_KEY = (chat) => `copilot-wake-chat:${chat}`;
 const AGAIN_KEY = (chat) => `copilot-wake-again:${chat}`;
@@ -138,6 +141,13 @@ function againRow(store, chat) {
   }
 }
 
+// The marker of a later first wake whose send has not ended well yet, kept
+// in the row of an earlier first wake that waits for its retry, or null.
+function nextOf(row) {
+  const next = row?.next;
+  return typeof next?.token === 'string' && Array.isArray(next?.ids) ? next : null;
+}
+
 // Less than ms apart, either way (a clock set back once makes a wait at most
 // three times as long).
 const within = (ms, at, since) => Math.abs(at - since) < ms;
@@ -170,27 +180,24 @@ function heldChats(db) {
 
 // What to send one chat now: null, a first wake { due, unread }, or the
 // retry { retry: true, unread }.
-function plan(db, chat, { at, holdMs, fallback }) {
+function plan(db, chat, { at, fallback }) {
   const unread = listUnread(db, { chat, fallback, now: at });
   const hold = wakeHold(db, chat);
   const row = hold ? againRow(db, chat) : null;
-  let held = hold !== null;
-  if (row && row.pending !== true) {
-    // A first wake that went out: nothing before its 5 minutes are over.
-    if (within(RETRY_MS, at, row.at)) return null;
+  // A first wake that went out and waits for its retry: a new notice gets a
+  // wake of its own all the same, and the two share the retry.
+  let earlier = null;
+  if (row && row.pending !== true && within(RETRY_MS, at, row.at)) earlier = row;
+  else if (row && row.pending !== true) {
     const ids = new Set(row.ids);
     if (unread.some((notice) => ids.has(notice.messageId))) return { retry: true, unread };
     // Its notices are gone: no retry, ever. The row and the hold go now, also
     // in a round that sends nothing (plan runs inside lease.commit).
     clearWake(db, chat);
-    held = false;
   }
   const due = unread.filter((notice) => attemptCount(db, { messageId: notice.messageId, chat, channel: CHANNEL }) === 0);
   if (due.length === 0) return null;
-  // One wake outstanding; tried again once it ends. Either way, so that a clock
-  // that was set back by a day does not hold the chat for a day.
-  if (held && within(holdMs, at, hold.at)) return null;
-  return { due, unread };
+  return { due, unread, earlier };
 }
 
 // The notices to wake one chat for now, or [].
@@ -201,12 +208,12 @@ function dueNotices(db, chat, options) {
 
 // One chat's selection, inside lease.commit. Returns null (no wake) or what
 // the send needs and what a definite failure releases.
-function select(db, chat, { now, clock, holdMs, fallback }) {
+function select(db, chat, { now, clock, fallback }) {
   const identity = chatIdentity(db, chat);
   if (!identity) return null;
   const at = now ?? clock();
   const resolved = currentFallback(fallback);
-  const planned = plan(db, chat, { at, holdMs, fallback: resolved });
+  const planned = plan(db, chat, { at, fallback: resolved });
   if (!planned) return null;
   const all = planned.unread;
   const reserve = db.db.prepare('INSERT OR IGNORE INTO announced (message_id, chat_id) VALUES (?, ?)');
@@ -237,18 +244,43 @@ function select(db, chat, { now, clock, holdMs, fallback }) {
     release(db, chat, fresh);
     return null;
   }
+  // The earlier wake's hold, which it keeps if this wake is not sent.
+  const before = planned.earlier ? db.getState(WAKE_KEY(chat)) : null;
   db.setState(WAKE_KEY(chat), value);
   const token = randomBytes(8).toString('hex');
-  db.setState(AGAIN_KEY(chat), JSON.stringify({ token, pending: true, ids: causes }));
-  return { bot: identity.bot, n: all.length, fresh: [...fresh], hold: value, token };
+  db.setState(AGAIN_KEY(chat), JSON.stringify(planned.earlier
+    ? { ...planned.earlier, next: { token, ids: causes } }
+    : { token, pending: true, ids: causes }));
+  return { bot: identity.bot, n: all.length, fresh: [...fresh], hold: value, token, before };
 }
 
 // After a first wake went out: its row may retry, if it is still this
 // round's (a read in the meantime deleted it).
 function promote(db, chat, token, at) {
   const row = againRow(db, chat);
-  if (!row || row.pending !== true || row.token !== token) return;
-  db.setState(AGAIN_KEY(chat), JSON.stringify({ token, ids: row.ids, at }));
+  if (!row) return;
+  if (row.pending === true && row.token === token) {
+    db.setState(AGAIN_KEY(chat), JSON.stringify({ token, ids: row.ids, at }));
+    return;
+  }
+  const next = nextOf(row);
+  if (row.pending === true || next?.token !== token) return;
+  // A later wake went out: it takes over the earlier wake's retry, with the
+  // notices of both, due from this send.
+  db.setState(AGAIN_KEY(chat), JSON.stringify({ token, ids: [...new Set([...row.ids, ...next.ids])], at }));
+}
+
+// A later first wake that was not done (it definitely failed, or its outcome
+// is uncertain): the earlier wake keeps its retry as it was, and its hold
+// comes back. False when the row is not that
+// one any more (a read deleted it).
+function keepEarlier(db, chat, token, hold, before) {
+  const row = againRow(db, chat);
+  if (!row || row.pending === true || nextOf(row)?.token !== token) return false;
+  const { next, ...earlier } = row;
+  db.setState(AGAIN_KEY(chat), JSON.stringify(earlier));
+  if (db.getState(WAKE_KEY(chat)) === hold) db.setState(WAKE_KEY(chat), before);
+  return true;
 }
 
 function release(db, chat, ids) {
@@ -256,7 +288,7 @@ function release(db, chat, ids) {
   for (const id of ids) drop.run(id, chat);
 }
 
-export async function wakeDue(store, { lease, send, ready, now, clock = Date.now, holdMs = HOLD_MS, log = defaultLog, fallback, signal, onSent } = {}) {
+export async function wakeDue(store, { lease, send, ready, now, clock = Date.now, log = defaultLog, fallback, signal, onSent } = {}) {
   // The round's own generation: a later one (the same Lease object won the
   // lease back) is not this round's lease.
   const generation = lease.generation;
@@ -286,7 +318,7 @@ export async function wakeDue(store, { lease, send, ready, now, clock = Date.now
   for (const chat of listed.value) {
     if (signal?.aborted) return tried;
     if (ready) {
-      const waiting = commit((db) => dueNotices(db, chat, { at: now ?? clock(), holdMs, fallback: currentFallback(fallback) }).length > 0);
+      const waiting = commit((db) => dueNotices(db, chat, { at: now ?? clock(), fallback: currentFallback(fallback) }).length > 0);
       if (!waiting) return tried;
       if (!waiting.value) continue;
       let runs = false;
@@ -297,11 +329,11 @@ export async function wakeDue(store, { lease, send, ready, now, clock = Date.now
       }
       if (!runs || signal?.aborted) return tried;
     }
-    const selected = commit((db) => select(db, chat, { now, clock, holdMs, fallback }));
+    const selected = commit((db) => select(db, chat, { now, clock, fallback }));
     if (!selected) return tried; // lease lost: stop, write nothing more
     const picked = selected.value;
     if (!picked) continue;
-    const { bot, n, fresh, hold, token } = picked;
+    const { bot, n, fresh, hold, token, before = null } = picked;
     if (!held()) {
       log(`heyfleet: lease lost before the wake for ${bot} was sent to chat ${chat}; nothing sent, nothing changed, this round stops; its notices stay unread for inbox`);
       return tried;
@@ -343,12 +375,16 @@ export async function wakeDue(store, { lease, send, ready, now, clock = Date.now
       tried.push({ bot, chat, ok: true });
       sent(); // a send that did not say so itself: the check counts from here
     } else if (outcome === UNKNOWN) {
+      if (before !== null && !commit((db) => keepEarlier(db, chat, token, hold, before))) {
+        lostInFlight(bot, chat);
+        return tried;
+      }
       log(`heyfleet: wake for ${bot} in chat ${chat} may not have been sent; its notices stay unread for inbox`);
       tried.push({ bot, chat, ok: false, unknown: true });
     } else {
       const released = commit((db) => {
         release(db, chat, fresh);
-        clearWake(db, chat, hold);
+        if (before === null || !keepEarlier(db, chat, token, hold, before)) clearWake(db, chat, hold);
       });
       if (!released) {
         lostInFlight(bot, chat);
@@ -361,7 +397,7 @@ export async function wakeDue(store, { lease, send, ready, now, clock = Date.now
   return tried;
 }
 
-export function startWaker({ store, lease, send, ready, everyMs = 1000, clock = Date.now, holdMs = HOLD_MS, log = defaultLog, onError, fallback, serverRuns, checkAfterMs = CHECK_AFTER_MS } = {}) {
+export function startWaker({ store, lease, send, ready, everyMs = 1000, clock = Date.now, log = defaultLog, onError, fallback, serverRuns, checkAfterMs = CHECK_AFTER_MS } = {}) {
   let stopped = false;
   let running = false;
   let current = Promise.resolve();
@@ -394,7 +430,7 @@ export function startWaker({ store, lease, send, ready, everyMs = 1000, clock = 
     running = true;
     current = (async () => {
       try {
-        await wakeDue(store, { lease, send, ready, clock, holdMs, log, fallback, signal: controller.signal, onSent });
+        await wakeDue(store, { lease, send, ready, clock, log, fallback, signal: controller.signal, onSent });
       } catch (error) {
         try {
           onError?.(error);

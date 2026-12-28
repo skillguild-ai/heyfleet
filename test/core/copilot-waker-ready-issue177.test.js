@@ -102,23 +102,27 @@ test('ready is not asked when no wake would be tried: no notice, one for no chat
   await none('a read notice');
   assert.deepEqual(q.calls, []);
 
-  // One is woken: then neither the same notice nor, while its wake is
-  // outstanding, a new one is a reason to ask. Since 2026-12-28 a wake that
-  // nobody read is retried once 5 minutes later, and that retry asks; after it,
-  // nothing that was tried is a reason to ask, also after the hold.
+  // One is woken: then the same notice is no reason to ask. Since 2026-12-28
+  // a wake that nobody read is retried once 5 minutes later, and that retry
+  // asks; after it, nothing that was tried is a reason to ask, also after the
+  // hold. Since the maintainer's rule of 2026-12-28 ("no reminder waits") a
+  // new notice while a wake is outstanding is a reason to ask: it gets its own
+  // send at once, and the two share one retry, 5 minutes after the later send.
+  // Until then it was no reason to ask.
   await w.ctx.seed([{ n: 4, toBot: 'kq', wake: true }]);
   assert.deepEqual(await w.wake(q.send, r.ready), [{ bot: 'kq', chat: 'chat-1', ok: true }]);
   assert.ok(r.asked >= 1, 'asked before the wake');
   r.asked = 0;
   await none('already tried, before its retry is due', { now: NOW + FIVE_MINUTES - 1 });
   await w.ctx.seed([{ n: 5, toBot: 'kq', wake: true }]);
-  await none('a new notice while a wake is outstanding', { now: NOW + 1000 });
-  assert.equal(q.calls.length, 1);
-  await w.wake(q.send, r.ready, { now: NOW + FIVE_MINUTES });
-  assert.equal(q.calls.length, 2, 'set-up: the retry');
-  r.asked = 0;
-  await none('already tried and retried, the hold over', { now: NOW + FIVE_MINUTES + FIFTEEN_MINUTES + 1 });
+  assert.deepEqual(await w.wake(q.send, r.ready, { now: NOW + 1000 }), [{ bot: 'kq', chat: 'chat-1', ok: true }], 'a new notice while a wake is outstanding: sent at once');
+  assert.ok(r.asked >= 1, 'asked before that send');
   assert.equal(q.calls.length, 2);
+  await w.wake(q.send, r.ready, { now: NOW + 1000 + FIVE_MINUTES });
+  assert.equal(q.calls.length, 3, 'set-up: the shared retry');
+  r.asked = 0;
+  await none('already tried and retried, the hold over', { now: NOW + 1000 + FIVE_MINUTES + FIFTEEN_MINUTES + 1 });
+  assert.equal(q.calls.length, 3);
 });
 
 test('ready is asked before anything is written; its yes gives exactly the wake that there is without ready', T, async (t) => {

@@ -82,7 +82,7 @@ says who it was for (`for <addressee>`). Pass it on or tell your user.
 - Every message, a job too, wakes its receiver, and each wake costs a turn in that chat. In Codex and GitHub Copilot, a wake not read in 5 minutes can repeat once. The table shows when the chat sees it.
 - Set `fyi: true` when you expect nothing back, for example in an answer that
   closes a matter. The receiver is woken all the same and is told not to
-  answer. Leave it out when you expect an answer or an action.
+  answer.
 - `send` answers "published", "not sent" (with the reason) or "outcome unknown",
   plus the receiver's unverified Heyfleet version (display only) when identified.
   After "outcome unknown", send again with `retry` set to the id it gave, so the
