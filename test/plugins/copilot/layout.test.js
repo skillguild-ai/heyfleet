@@ -252,10 +252,9 @@ test('plugins/copilot/skills/heyfleet/SKILL.md opens with the desktop-only parag
 // openspec/changes/copilot-starts-its-tools-again, MODIFIED "Copilot says when it
 // did not start Heyfleet's tools in a chat" (the skill part), tasks 1.1 (2026-12-28).
 const MISSING_TOOLS_PARAGRAPH =
-  'If a Heyfleet tool that you call for your user or for unread notices is missing, or fails because its server does not run, ' +
-  'call the tool `heyfleet_start_tools` once for that need, then use the Heyfleet tool again. ' +
-  'If it still does not run, ask your user to type `/mcp reload` in this chat and send it (it restarts the tools and uses no AI turn), then try again. ' +
-  'Do not call `heyfleet_start_tools` for anything else.';
+  'If a Heyfleet tool that you call for your user or for unread notices is missing or fails because its server does not run, ' +
+  'call `heyfleet_start_tools` at most once for that need, then try again. ' +
+  'If it still fails, ask your user to type `/mcp reload` in this chat and send it.';
 
 test("plugins/copilot/skills/heyfleet/SKILL.md has one section \"When Heyfleet's tools are missing\" whose body is exactly the instruction for the start tool", () => {
   const skillFile = path.join(pluginDir, 'skills', 'heyfleet', 'SKILL.md');
