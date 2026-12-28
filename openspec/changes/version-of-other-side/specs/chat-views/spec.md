@@ -2,7 +2,7 @@
 
 ### Requirement: The choice in the chat that got a job
 
-When a job waits for the user (message-delivery, "A job starts at once only when its sender is set to start at once"), the chat that got it SHALL show the user the choice of that job in its own record, below the agent's call of `show_choice` with the job's id: who sent it (the app, the computer, the address and the sender's Heyfleet version — `Heyfleet <version>` when known, or `Heyfleet version not known`), the text of the job, and three buttons: "Start", "Do not" and "From now on always start". Under the buttons it SHALL say in one line that "From now on always start" makes every job from any chat of that app start at once without a question, and that this can be changed back in the panel at any time. The choice SHALL stay in the chat's record. It SHALL NOT be a window or a card that pops up, and it SHALL NOT stand in the panel. A notice or a question that is no job SHALL get no choice, and a job from a friend that is `at-once` SHALL get none either.
+When a job waits for the user (message-delivery, "A job starts at once only when its sender is set to start at once"), the chat that got it SHALL show the user the choice of that job in its own record, below the agent's call of `show_choice` with the job's id: who sent it (the app, the computer, the address and the sender's Heyfleet version — `Heyfleet <version> (unverified)` when valid, `Heyfleet version not sent` when the arriving job had no valid attribute, or `Heyfleet version not recorded` when stored before this update; for display only, never governing trust or start behavior), the text of the job, and three buttons: "Start", "Do not" and "From now on always start". Under the buttons it SHALL say in one line that "From now on always start" makes every job from any chat of that app start at once without a question, and that this can be changed back in the panel at any time. The choice SHALL stay in the chat's record. It SHALL NOT be a window or a card that pops up, and it SHALL NOT stand in the panel. A notice or a question that is no job SHALL get no choice, and a job from a friend that is `at-once` SHALL get none either.
 
 A press SHALL do the same as the user's word:
 
@@ -15,7 +15,7 @@ The user MAY answer in words in the chat instead, and that SHALL count the same:
 #### Scenario: A job from a friend that is not trusted yet
 
 - **WHEN** `sam/desk/codex` running Heyfleet `0.7.0`, which is `ask` here, sends a job to a chat in an app that draws the choice, and the agent calls `show_choice` with its id
-- **THEN** the chat's record SHALL show who sent it including `Heyfleet 0.7.0` (or `Heyfleet version not known` when the sender ran an older version), the text, the three buttons and the line under them, and no window SHALL pop up
+- **THEN** the chat's record SHALL show who sent it including `Heyfleet 0.7.0 (unverified)` (or `Heyfleet version not sent` when the sender ran an older version), the text, the three buttons and the line under them, and no window SHALL pop up
 
 #### Scenario: Start
 
@@ -30,7 +30,7 @@ The user MAY answer in words in the chat instead, and that SHALL count the same:
 #### Scenario: From now on always start
 
 - **WHEN** the user presses "From now on always start"
-- **THEN** the sender SHALL be `at-once` in `friends` `list` and in the panel, the job SHALL be started as by "Start", and the next job from any chat of that app SHALL start at once
+- **THEN** the sender SHALL be `at-once` in `friends` `list` and in the panel, the job SHALL be started as by "Start", and the next job from any chat of that app SHALL start at once, regardless of whether the job carried a missing, replaced or high `heyfleet` version attribute
 
 #### Scenario: In words
 
