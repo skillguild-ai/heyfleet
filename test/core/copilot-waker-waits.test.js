@@ -166,9 +166,10 @@ async function world(t) {
     for (let m = from; m <= to; m += 1) await w.round(at(m));
   };
   let n = 0;
-  w.notice = async (when) => {
+  // over: fields of the notice to change, such as an earlier `expires`.
+  w.notice = async (when, over = {}) => {
     n += 1;
-    const [made] = await ctx.seed([{ n, toBot: 'kq', wake: true, created: when, expires: EXPIRES }], { now: when });
+    const [made] = await ctx.seed([{ n, toBot: 'kq', wake: true, created: when, expires: EXPIRES, ...over }], { now: when });
     return made;
   };
   const tools = createTools({
@@ -301,4 +302,28 @@ test('copilotSend while our line stays queued and send-now fails: A\'s line wait
   await w.round(at(5));
   await w.rounds(6, 30);
   assert.deepEqual(w.timeline(), [sent(0, 1), sent(5, 2)], 'the retry at 5, counting 2; nothing more');
+});
+
+// The notice that the waiting line announces owes its retry from that line,
+// also when the line's own first notice is gone before the retry is due (spec
+// "A wake that nobody read is retried once": a notice that comes while a line
+// of ours waits "is announced by it and owes its retry from it"; 2026-12-28).
+// Codex has the same case: waker-no-wait.test.js, "the conflict case". The
+// case where A routes to another chat instead is not tested here.
+test('copilotSend while our line stays queued and send-now fails: B at 2 is announced by A\'s waiting line, A expires at 4, B stays unread: the shared retry still comes at 5, for B, counting 1; nothing more', async (t) => {
+  const w = await world(t);
+  withApp(w, { stuck: true });
+  await w.notice(at(0), { expires: at(4) });
+  await w.round(at(0));
+  await w.round(at(1));
+  const b = await w.notice(at(2));
+  await w.round(at(2));
+  assert.deepEqual(w.timeline(), [sent(0, 1)], 'no send for B while A\'s line waits');
+  assert.equal(w.attempts(b), 1, 'set-up: B is announced by the waiting line');
+  await w.rounds(3, 4);
+  assert.deepEqual(await w.round(at(5) - 1), [], 'none before 5');
+  await w.round(at(5));
+  assert.deepEqual(w.timeline(), [sent(0, 1), sent(5, 1)], 'the retry at 5, for B alone');
+  await w.rounds(6, 30);
+  assert.deepEqual(w.timeline(), [sent(0, 1), sent(5, 1)], 'nothing more');
 });
