@@ -86,6 +86,7 @@ Give no name here: a bot's name is its folder name, and another name is refused.
 
 - **Send:** "Send a Heyfleet notice to sam/macbook/codex/shop: the build is ready." Put the real address of your other chat there.
 - **Read:** "Read your Heyfleet inbox."
+- **Version:** Each received notice or Orca mail, job, choice, `send` answer for a confirmed friend, and `log` entry shows the other side's unverified Heyfleet version (display only).
 - **Friends:** Two apps must be friends before they can write to each other. On one machine, ask the agent: "Connect the Heyfleet apps on this computer." You type no command. Across computers, give the agent the friend code of the other side.
 - **Jobs:** A chat can hand over a whole job in one message: "Send sam/macbook/codex/shop a Heyfleet job: run the tests and send me what failed." A job from a friend that asks you first waits: the bot's chat shows its choice below the agent's step, with the buttons Start, Do not and From now on always start, or you answer in words in the chat. Each friend's jobs ask you first until you set them to start at once, in the panel or by telling the agent. The buttons are a convenience, not a lock. More in [Jobs](https://github.com/skillguild-ai/heyfleet/blob/main/README.md#jobs).
 - **Panel:** Heyfleet's icon in Orca's right sidebar opens the panel of Orca's identity: its address and friend code, your friends with their setting for jobs, and which bot chat holds each name, with Orca's title of that chat. A press on such a row opens that chat.
@@ -206,7 +207,7 @@ The spec is [openspec/specs/harness-plugins/spec.md](https://github.com/skillgui
   and a loaded chat. It wakes a chat only while the GitHub Copilot app runs. docs/design.md, "Copilot's
   mailroom in the Orca plugin".
 - `lib/waker.js`: each notice for an Orca bot goes as one Orca mail, wrapped as `inbox`
-  shows it, to the chat the routing picks: a bot's home goes with no `--chat` (its Home Chat), a
+  shows it (including the sender's unverified Heyfleet version), to the chat the routing picks: a bot's home goes with no `--chat` (its Home Chat), a
   named chat with `--chat <its Orca chat id>`; a name that is no Orca bot goes to the fallback's
   home (`config.json` `fallback`, default `main`), with the addressee named. Accepted (exit 0, `ok: true`, a message id): the notice is read. Refused (a non-zero
   exit with `ok: false` and an error code) or not sent: it stays unread for the bot's `inbox`.
