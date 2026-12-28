@@ -15,9 +15,11 @@
 //   transaction when it is missing or PROCESS_STALE_MS old, and hands the
 //   token over on the Node IPC channel of the start, as its answer to the
 //   process's { ask: 'token' }, and then closes the channel (since
-//   2026-12-28; it was in the environment). With no such
-//   message, as when it is run by hand, the process reads and opens nothing;
-//   without that token in a current row, it starts no mailroom.
+//   2026-12-28; it was in the environment), only while its claim still holds.
+//   The process asks only when its parent's parent is <pid> (a tool server of
+//   that app-server, checked with ps). With no such answer, as when it is run
+//   by hand or by another launcher, it reads and opens nothing; without that
+//   token in a current row, it starts no mailroom.
 // - Before it opens anything of Heyfleet, it checks that message, the gate (no
 //   Orca variable) and that <pid> is the app's own bundled `codex app-server`:
 //   the bundled codex (waker.js isBundledCodex), with the word app-server in
@@ -376,6 +378,13 @@ export async function startCodexMailroom({
   return { on: true, running: true, reason: undefined, mailroom, ended, stop: () => stop('stopped') };
 }
 
+// The parent pid of pid, from ps, or null.
+export function parentPidOf(pid) {
+  if (!isPid(pid)) return null;
+  const text = psField(pid, 'ppid');
+  return text !== null && /^\d+$/.test(text) ? Number(text) : null;
+}
+
 function repeat(ms, fn) {
   const timer = setInterval(fn, ms);
   timer.unref?.();
@@ -390,7 +399,16 @@ function repeat(ms, fn) {
 // while the child still loads, before it listens, is lost. A start that fails
 // later shows as the child's 'error' or 'close' (server.js gives the row back
 // then).
-export function spawnMailroomProcess({ appServerPid, token, env = process.env, execPath = process.execPath, spawn = spawnChild } = {}) {
+export function spawnMailroomProcess({
+  appServerPid,
+  token,
+  env = process.env,
+  execPath = process.execPath,
+  spawn = spawnChild,
+  // Called at the child's ask: the token goes only while it says true (the
+  // tool server's claim is still current and its own).
+  confirm = () => true,
+} = {}) {
   try {
     const childEnv = { ...env };
     delete childEnv[OLD_TOKEN_ENV];
@@ -404,7 +422,7 @@ export function spawnMailroomProcess({ appServerPid, token, env = process.env, e
     child.on?.('error', () => {});
     const close = () => quietly(() => child.disconnect?.());
     child.once?.('message', (message) => {
-      if (message?.ask !== 'token') {
+      if (message?.ask !== 'token' || quietly(confirm) !== true) {
         close();
         return;
       }
@@ -491,12 +509,21 @@ async function run(argv, deps, started) {
   // A token in the environment counts for nothing, and is taken out at once,
   // so that no child (codex queue) gets it.
   delete env[OLD_TOKEN_ENV];
-  // Nothing is read or opened before the tool server's message is here.
-  const token = await (deps.receiveToken ?? receiveToken)();
-  if (typeof token !== 'string' || token === '') return 'off';
   const raw = argValue(argv, '--app-server');
   const appServerPid = /^[1-9]\d*$/.test(raw ?? '') ? Number(raw) : null;
-  const on = !underOrca(env) && typeof token === 'string' && token !== '' && isPid(appServerPid);
+  // Started by a tool server of that app-server, whose parent it is: checked
+  // with ps alone, before the token is asked for and before anything of
+  // Heyfleet is read. Another launcher gets no question (2026-12-28).
+  const parentOf = deps.parentOf ?? parentPidOf;
+  const ppid = deps.ppid ?? process.ppid;
+  if (!isPid(appServerPid) || !isPid(ppid) || quietly(() => parentOf(ppid)) !== appServerPid) {
+    if (!deps.receiveToken) quietly(() => process.channel && process.disconnect());
+    return 'off';
+  }
+  // Nothing is read or opened before the tool server's answer is here.
+  const token = await (deps.receiveToken ?? receiveToken)();
+  if (typeof token !== 'string' || token === '') return 'off';
+  const on = !underOrca(env);
   let makePubSub = null;
   let tokens = null;
   let certs = null;
@@ -508,15 +535,20 @@ async function run(argv, deps, started) {
     makePubSub = deps.makePubSub ?? createPubSub;
     certs = deps.certs ?? googleCerts();
   }
+  const passed = {};
+  for (const key of ['lookUp', 'alive', 'clock', 'every', 'renewMs', 'watchEveryMs', 'lookCloserMs', 'staleMs', 'pubsub', 'queue', 'log']) {
+    if (deps[key] !== undefined) passed[key] = deps[key];
+  }
   const handle = await startCodexMailroom({
     home: deps.home ?? os.homedir(),
     env,
-    appServerPid: appServerPid ?? undefined,
+    appServerPid,
     token,
-    opener: on ? chatOpener() : null,
+    opener: deps.opener !== undefined ? deps.opener : on ? chatOpener() : null,
     makePubSub,
     tokens,
     certs,
+    ...passed,
   });
   if (!handle.running) return handle.reason;
   started(handle);

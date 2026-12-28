@@ -94,9 +94,10 @@ Layout as the Codex app accepts it:
   `node scripts/mailroom.js --app-server <pid>` by a tool server, with the tool server's Node and environment. It
   runs the mailroom and the waker under the lease for as long as the app's `codex app-server` (the tool server's
   parent) runs, also with no chat loaded. The tool server first claims the row `codex-mailroom-process` in the
-  store, which holds a random token and a time and nothing else, and hands the token over on the Node IPC channel of the start, when the process asks for it. The
+  store, which holds a random token and a time and nothing else, and hands the token over on the Node IPC channel of the start, when the process asks for it and only while that claim holds. The
   process runs only with that token, and only when `<pid>` is the app's bundled `codex app-server` (its executable,
-  the word `app-server` in its arguments, its start time); it checks this, and that no Orca variable is set, before
+  the word `app-server` in its arguments, its start time) and that its own parent is a child of that app-server; it
+  checks this, and that no Orca variable is set, before
   it opens anything. Run by hand it does nothing. It renews the row every 15 s and deletes it when it ends; after a
   crash the token and the time stay until the next claim. It ends when that `codex app-server` is gone (a look every
   2 s, and every 30 s its executable, arguments and start time), or on `SIGTERM`, `SIGINT` or `SIGHUP`, and releases

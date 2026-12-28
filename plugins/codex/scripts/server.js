@@ -9,7 +9,8 @@
 // plugin's mailroom process (mailroom.js), which lives as long as the app's
 // `codex app-server`, when none runs: it claims the process's row, at its
 // start before its own mailroom runner may take the lease, and every 60 s,
-// and hands the row's token to the process. While a current row stands, this
+// and hands the row's token to the process when it asks, only while that
+// claim still holds. While a current row stands, this
 // process's runner stays a standby and gives the lease up (core/mailroom.js
 // standby); it takes over when the row is gone or stale, as when the process
 // stopped by itself.
@@ -34,6 +35,7 @@ import { chatOpener } from './opener.js';
 import { fallbackOf } from './config.js';
 import path from 'node:path';
 import {
+  readMailroomProcess,
   mailroomProcessRunning,
   claimMailroomProcess,
   releaseMailroomProcess,
@@ -87,6 +89,17 @@ export async function startCodexToolServer({
   // stays.
   writeLine = (text) => fs.writeSync(2, text),
   untoldEveryMs = 5000,
+  // Runs fn once after ms and gives a function that cancels it; a test seam.
+  later = (ms, fn) => {
+    const timer = setTimeout(fn, ms);
+    timer.unref?.();
+    return () => clearTimeout(timer);
+  },
+  // A row that a busy store kept this server from giving back is tried again
+  // every releaseRetryMs, releaseTries tries in all, and at each later event
+  // of the child.
+  releaseRetryMs = 1000,
+  releaseTries = 30,
 } = {}) {
   if (!toolServerOn({ env, parentExecutable })) {
     const served = serveMcp({ input, output, server: { name: 'heyfleet', version: packageVersion() }, tools: [] });
@@ -103,26 +116,54 @@ export async function startCodexToolServer({
   let gaveBack = false;
   const dir = heyfleetDir(HARNESS, { home });
 
-  // Gives the row back when it still holds token, on the mailroom's store or,
-  // before this server has one, on a store opened for it; then wakes this
-  // server's standby runner, so that it takes the lease at once.
-  const giveBack = (token) => {
-    if (closing) return;
+  // fn on the mailroom's store or, before this server has one, on a store
+  // opened for it. It throws when the store is busy.
+  const onStore = (fn) => {
+    if (lease) return fn(lease.store);
+    const store = openStore(path.join(dir, STORE_FILE), { create: false });
     try {
-      if (lease) releaseMailroomProcess(lease.store, token);
-      else {
-        const store = openStore(path.join(dir, STORE_FILE), { create: false });
-        try {
-          releaseMailroomProcess(store, token);
-        } finally {
-          store.close();
-        }
-      }
-    } catch {
-      return; // the row then runs out after 45 s
+      return fn(store);
+    } finally {
+      store.close();
     }
-    gaveBack = true;
-    server?.mailroom?.kick?.();
+  };
+  // The claim of token still stands: the process may be given it.
+  const claimHolds = (token) => {
+    if (closing) return false;
+    try {
+      return onStore((store) => {
+        const row = readMailroomProcess(store);
+        return row?.token === token && mailroomProcessRunning(store);
+      });
+    } catch {
+      return false; // busy: no answer; the child then ends, and the row is given back
+    }
+  };
+  // The clean-up for one child that is gone: the row is given back when it
+  // still holds token. It is done only once a try did not throw (the row is
+  // gone, or another token holds it); then this server's standby runner is
+  // woken, so that it takes the lease at once. A try that a busy store stops
+  // is tried again later, and at the child's next event.
+  const cleanUp = (token) => {
+    let done = false;
+    let tries = 0;
+    let cancel = null;
+    const attempt = () => {
+      if (done || closing) return;
+      cancel?.();
+      cancel = null;
+      tries += 1;
+      try {
+        onStore((store) => releaseMailroomProcess(store, token));
+      } catch {
+        if (tries < releaseTries) cancel = later(releaseRetryMs, attempt);
+        return; // else the row runs out after 45 s
+      }
+      done = true;
+      gaveBack = true;
+      server?.mailroom?.kick?.();
+    };
+    return attempt;
   };
   // Claims the row when no current one stands and starts the process with
   // its token. A start that fails, at once or later (a missing executable
@@ -140,7 +181,7 @@ export async function startCodexToolServer({
     if (!token) return;
     let child = null;
     try {
-      child = startMailroomProcess(token);
+      child = startMailroomProcess(token, { confirm: () => claimHolds(token) });
     } catch {
       child = null;
     }
@@ -152,13 +193,8 @@ export async function startCodexToolServer({
       }
       return;
     }
-    let gone = false;
-    const onGone = () => {
-      if (gone) return;
-      gone = true;
-      giveBack(token);
-    };
-    for (const event of ['error', 'exit', 'close']) child.once?.(event, onGone);
+    const gone = cleanUp(token);
+    for (const event of ['error', 'exit', 'close']) child.once?.(event, gone);
   };
   // At the start, before core's runner can take the lease.
   if (startMailroomProcess) {
@@ -274,7 +310,7 @@ export async function main(deps = {}) {
     parentExecutable: parent,
     opener: chatOpener(),
     // The app's codex app-server is this process's parent (the gate checked it).
-    startMailroomProcess: (token) => spawnMailroomProcess({ appServerPid: process.ppid, token, env }),
+    startMailroomProcess: (token, { confirm } = {}) => spawnMailroomProcess({ appServerPid: process.ppid, token, env, confirm }),
     input,
     output,
     makePubSub,
