@@ -4,12 +4,15 @@
   - the retry 5 minutes after a first wake that went out, and not before, in Copilot and in Codex (line start seen; no start seen, counted from the queueing or the opening, whichever is later)
   - a notice that came in the 5 minutes is announced in the retry and causes no retry of its own; the count is of all unread notices
   - the sequence A at 0, B at 2, retry at 5, C at 21, C's retry at 26: A and B cause nothing after 5
-  - the first wake's notices gone before 5 (read, expired, routed to another chat, also to a second chat that then gets its own first wake): no retry, and a waiting notice gets its first wake at 5
-  - a read tied to the chat cancels the retry, also a partial read; a call with no ticket (the hooks did not run) does not; a Codex read while the line waits cancels the retry and still keeps back a new line
+  - the first wake's notices gone before 5 without a read (expired, routed to another chat, also to a second chat that then gets its own first wake): no retry, and a waiting notice gets its first wake at 5
+  - a report of Heyfleet itself as the only cause of a first wake: retried as a notice is
+  - a read tied to the chat cancels the retry, also a partial read, and then a later notice wakes as after any read; a call with no ticket (the hooks did not run) does not cancel it; a Codex read while the line waits cancels the retry and still keeps back a new line, and no line is due at 5
+  - a read during the send or queue of the first wake (between its reservation and its end) cancels the retry, in both apps; the Codex prompt hook seeing the line start before the queue ends does not cancel it; both orders driven as explicit events
   - no retry after an uncertain first wake, a takeover before or during its send, a stop, or a crash before the retry is armed; a read between the send and the arming is not undone
   - the retry is used before it is sent: a takeover or a stop during the retry gives no third wake; Copilot's mailrooms hand it over and only one sends it
   - a retry that definitely fails: the notices first announced in it are released for the hint, the first wake's are not, the hold ends, nothing is tried a third time; also the Codex background log of that outcome
-  - the line of a Codex retry: the one-hour rule when it never starts, 15 minutes after its start; both orders of the two lines with the prompt hook
+  - the line of a Codex retry: the one-hour rule when it never starts; after its start, a read ends its hold at once, else 15 minutes; both orders of the two lines with the prompt hook
+  - an uncertain retry: no further attempt and no hint of its own
   - the retry asks Copilot's `ready` and the lease again; a hold of an older version repeats nothing
 - [ ] 1.2 The test author brings the existing tests that pin the old promise (one announcement, a 15-minute hold after a first wake that went out) in line with this change, keeping every other check, and lists each one
 - [ ] 1.3 Run them before the code and read the expected failures
@@ -17,7 +20,7 @@
 ## 2. Implementation
 
 - [ ] 2.1 `core/copilot-waker.js` and `plugins/codex/scripts/waker.js`: the retry row and the retry; `npm run build`
-- [ ] 2.2 Update `docs/design.md`, `README.md`, `PRIVACY.md`, the plugin READMEs and the skills of Copilot and Codex
+- [ ] 2.2 Update `docs/design.md`, `README.md`, `PRIVACY.md`, the plugin READMEs and the five skills
 
 ## 3. Checks
 

@@ -2,7 +2,7 @@
 
 ### Requirement: Every notice wakes its chat
 
-Every notice SHALL wake the chat it is for, as soon as that chat's harness can. The exception is a notice whose wake may have arrived already, because its outcome was uncertain or the mailroom or the chat's session stopped after the notice was claimed: it gets no second wake and stays unread for `inbox`, as the wake table says. There SHALL be no quiet notice, and `send` SHALL have no switch for one. Each plugin SHALL tell and wake the chat a notice is for in its harness's own way, as the wake table says. Several notices that wait for one chat SHALL come with one wake, except in Orca, where each comes as one mail, and except the one retry that harness-plugins "A wake that nobody read is retried once" gives in GitHub Copilot and Codex when that wake was not read. There SHALL be no relay agent and no resident relay chat in any harness. A chat that polls for other chats would be allowed only where a harness's chat cannot be woken from outside, and only after the owner says yes; there is none. No plugin SHALL show a desktop notification.
+Every notice SHALL wake the chat it is for, as soon as that chat's harness can. The exception is a notice whose wake may have arrived already, because its outcome was uncertain or the mailroom or the chat's session stopped after the notice was claimed and before its wake was known to have gone out: it gets no second wake and stays unread for `inbox`, as the wake table says. There SHALL be no quiet notice, and `send` SHALL have no switch for one. Each plugin SHALL tell and wake the chat a notice is for in its harness's own way, as the wake table says. Several notices that wait for one chat SHALL come with one wake, except in Orca, where each comes as one mail, and except the one retry that harness-plugins "A wake that nobody read is retried once" gives in GitHub Copilot and Codex when that wake was not read. There SHALL be no relay agent and no resident relay chat in any harness. A chat that polls for other chats would be allowed only where a harness's chat cannot be woken from outside, and only after the owner says yes; there is none. No plugin SHALL show a desktop notification.
 
 #### Scenario: Any harness
 
@@ -80,7 +80,7 @@ A notice SHALL reach a chat as unread mail. The harness SHALL tell only the chat
 
 ### Requirement: One message at a time
 
-`inbox` SHALL give the oldest unread message; the others SHALL stay unread, and a line above the text SHALL say how many wait and to call `inbox` again. One text SHALL fit one answer, with no parts. Every answer SHALL stay under 10,240 bytes in UTF-8, the smallest limit found in an app, also in the worst case (a 7,500-byte text made only of the shortest lines that get `> `, with the longest addresses and account). Each message SHALL be announced in a chat at most once, as today: a message that an answer left unread is not announced again, and the line above the text and the skill tell the chat to read on. The retry of harness-plugins "A wake that nobody read is retried once" is only for a wake that no read of that chat followed, so a partial read cancels it.
+`inbox` SHALL give the oldest unread message; the others SHALL stay unread, and a line above the text SHALL say how many wait and to call `inbox` again. One text SHALL fit one answer, with no parts. Every answer SHALL stay under 10,240 bytes in UTF-8, the smallest limit found in an app, also in the worst case (a 7,500-byte text made only of the shortest lines that get `> `, with the longest addresses and account). A message that an answer left unread SHALL NOT be announced again because of that read, and the line above the text and the skill tell the chat to read on. The only further announcement of a message in a chat is the retry of harness-plugins "A wake that nobody read is retried once", for a wake that no read of that chat followed.
 
 `inbox` with `id` SHALL give that message, also when it was read before and also after its lifetime, as long as the routing picks it for the calling chat and its sender is a friend. It SHALL NOT give a message that arrived unread and expired unread. Orca mail SHALL carry a text whole.
 
@@ -108,7 +108,7 @@ An answer with no message to give SHALL list the jobs that were read under the c
 
 #### Scenario: One wake for several messages
 
-- **WHEN** four messages arrive for an idle chat, and the chat reads only the first
+- **WHEN** four messages arrive for an idle chat, and the chat reads only the first, within 5 minutes of the wake
 - **THEN** the chat SHALL have been woken once, and the other three SHALL stay unread for its next call of `inbox`
 
 #### Scenario: Reading a job again
@@ -142,5 +142,5 @@ Heyfleet SHALL use no cloud service other than Google Cloud Pub/Sub in the user'
 
 #### Scenario: One wake for each message
 
-- **WHEN** one job arrives for an idle chat, and the chat reads it after that wake
+- **WHEN** one job arrives for an idle chat, and the chat reads it within 5 minutes of that wake
 - **THEN** that chat SHALL be woken once for it
