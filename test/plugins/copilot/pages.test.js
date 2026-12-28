@@ -298,7 +298,7 @@ test('codex plugin server with its choice off (an explicit override): inbox asks
     await client.initialize();
     const first = await client.text('inbox', { id: job.idHex, chat_ticket: ticket() });
     assert.equal(first.split('\n')[1], JOB_WAITS_TOLD, `codex, first read: ${first}`);
-    assert.ok(first.includes(', in the panel or by telling you. '), first);
+    assert.ok(first.includes('one line on using the panel or this chat to set jobs from this friend to start at once'), first);
     const again = await client.text('inbox', { id: job.idHex, chat_ticket: ticket() });
     assert.equal(again.split('\n')[1], JOB_WAITS, `codex, read again: ${again}`);
     const jobs = await client.text('friends', { action: 'jobs', address, start: 'at-once', chat_ticket: ticket() });

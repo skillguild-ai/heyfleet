@@ -23,8 +23,8 @@ export const AT_ONCE_LINE =
 // The first line above the text of a job that waits, when the app offers
 // show_choice: the words part of the step-5 line is replaced.
 export const JOB_CHOICE_TOLD =
-  'This job waits for your user: do not start it. Heyfleet tells the sender that it waits. Call show_choice with this id to show your user the choice, then wait; your user may also answer in words. If your user says to start, call inbox with start set to this id, then do the job; if no, end it as refused.';
-export const JOB_CHOICE = JOB_CHOICE_TOLD.replace('Heyfleet tells the sender that it waits. ', '');
+  'Job waits for your user; do not start it. Heyfleet tells the sender it waits. Call show_choice with this id, then wait; your user may also answer in words. On a yes in words, call inbox with start set to this id, then do it; on no, end it as refused.';
+export const JOB_CHOICE = JOB_CHOICE_TOLD.replace('Heyfleet tells the sender it waits. ', '');
 
 export const CHOICE_URI_TEXT = 'ui://heyfleet/choice.html';
 export const PAGE_MIME_TEXT = 'text/html;profile=mcp-app';

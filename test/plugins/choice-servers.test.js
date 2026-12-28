@@ -27,6 +27,7 @@ import { CHOICE_SWITCH, CHOICE_PAGE, CHOICE_URI, PAGE_MIME } from '../../core/vi
 import * as views from '../../core/views.js';
 import { issueTicket } from '../../core/chats.js';
 import { claimAnnouncements } from '../../core/notices.js';
+import { captureProcessVersion } from '../../core/version.js';
 import { SKIP } from '../core/helpers/setup-fakes.js';
 import { fakeGoogle } from '../core/helpers/google.js';
 import { scratch } from '../core/helpers/procs.js';
@@ -199,8 +200,9 @@ for (const harness of HARNESSES) {
     const { said, ...rest } = state.structuredContent;
     assert.equal(typeof said, 'string');
     assert.deepEqual(rest, {
-      id, state: 'waits', from: `${there}/alpha`, app: APP[other], machine: h.me(other).config.machine, text: 'please run the tests',
-      start: null, startAt: null, ended: null, endedAt: null, line: AT_ONCE_LINE,
+      id, state: 'waits', from: `${there}/alpha`, app: APP[other], machine: h.me(other).config.machine,
+      senderVersion: captureProcessVersion(), senderVersionState: 'known',
+      text: 'please run the tests', start: null, startAt: null, ended: null, endedAt: null, line: AT_ONCE_LINE,
     });
 
     const press = await client.call('choice_press', { id, choice: 'start' });

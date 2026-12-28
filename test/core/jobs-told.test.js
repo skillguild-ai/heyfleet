@@ -42,11 +42,11 @@ const NO_JOB = 'refused: that message is no job';
 
 // The first line of a job from B's chat kq-b, sent at `created`.
 const jobFirst = (id, created = NOW - SECOND, { from = FROM_B, replyTo = REPLY_TO, account = ACCOUNT_B } = {}) =>
-  `[heyfleet notice — job ${id}, from ${from}, reply to ${replyTo}, account ${account} (label only), sent ${localTime(created)}]`;
+  `[heyfleet notice — job ${id}, from ${from}, Heyfleet: no valid version received, reply to ${replyTo}, account ${account} (label only), sent ${localTime(created)}]`;
 const messageFirst = (id, created) =>
-  `[heyfleet notice — message ${id}, from ${FROM_B}, reply to ${REPLY_TO}, account ${ACCOUNT_B} (label only), sent ${localTime(created)}]`;
+  `[heyfleet notice — message ${id}, from ${FROM_B}, Heyfleet: no valid version received, reply to ${REPLY_TO}, account ${ACCOUNT_B} (label only), sent ${localTime(created)}]`;
 const fyiFirst = (id, created) =>
-  `[heyfleet notice — for information, id ${id}, from ${FROM_B}, reply to ${REPLY_TO}, account ${ACCOUNT_B} (label only), sent ${localTime(created)}]`;
+  `[heyfleet notice — for information, id ${id}, from ${FROM_B}, Heyfleet: no valid version received, reply to ${REPLY_TO}, account ${ACCOUNT_B} (label only), sent ${localTime(created)}]`;
 
 // A's world. No mailroom runs: the outbox is drained by the test. `kicked`
 // holds the request ids that a tool kicked.
@@ -183,7 +183,8 @@ test('A job to an older version: 300 characters go as a message that expects som
   const out = await w.send({ to: TO_B, body, job: true });
   const lines = out.text.split('\n');
   assert.equal(lines.at(-1), `id: ${out.messageId}`);
-  assert.equal(lines.at(-2), NO_LONGER_JOBS, out.text);
+  assert.equal(lines.at(-2), 'receiver version: no valid version received', out.text);
+  assert.equal(lines.at(-3), NO_LONGER_JOBS, out.text);
   assert.ok(lines[0].startsWith('published; '), out.text);
   const row = lastNotice(w);
   assert.deepEqual(pick(row.payload, ['fyi', 'wake', 'body']), { fyi: false, wake: true, body });
@@ -544,7 +545,7 @@ test('a job that an older version marked read with no record counts as no job: t
   const out = await w.read({ id });
   assert.equal(out.status, 'ok', out.text);
   const lines = out.text.split('\n');
-  assert.equal(lines[0], `[heyfleet notice — message ${id}, from ${FROM_B}, reply to ${REPLY_TO}, account ${ACCOUNT_B} (label only), sent ${localTime(NOW - SECOND)}]`);
+  assert.equal(lines[0], `[heyfleet notice — message ${id}, from ${FROM_B}, Heyfleet: no valid version received, reply to ${REPLY_TO}, account ${ACCOUNT_B} (label only), sent ${localTime(NOW - SECOND)}]`);
   assert.deepEqual(lines.slice(1), [WRAP, LAST, 'from before', CLOSE_ASK]);
   await refusedStart(w, { start: id }, NO_JOB);
   const before = snapshot(w.store);

@@ -22,7 +22,7 @@ const T = { timeout: 30_000 };
 const tooLongText = (n) =>
   `too long: ${n} bytes, and a text has at most 7,500 (about 7,500 English letters or 2,500 Chinese characters). Put it where both sides can open it and send the link.`;
 const tooLongFor = (address) =>
-  `not sent: too long for ${address}: as far as Heyfleet knows, its version takes 500 characters. Update Heyfleet there and open the app, or put the text where both sides can open it and send the link.`;
+  `not sent: too long for ${address}: as far as Heyfleet knows, its version takes 500 characters. Update Heyfleet there and open the app, or put the text where both sides can open it and send the link.\nreceiver version: no valid version received`;
 
 // One character of each UTF-8 byte length: [label, char, count for exactly 7,500 bytes, formatted byte count for one more].
 const KINDS = [
@@ -35,7 +35,7 @@ const KINDS = [
 // The newest card of `who` on A's store, saying `takes` (null: a card of an older
 // version, which says nothing).
 function cardSaying(store, who, takes, { now = NOW } = {}) {
-  const { card } = makeCard({ identity: who, address: ADDRESS.get(who), account: ACCOUNT_B, now, takes });
+  const { card } = makeCard({ identity: who, address: ADDRESS.get(who), account: ACCOUNT_B, now, takes, ...(takes === null ? { version: null } : {}) });
   assert.equal(storeCard(store, card).outcome, 'stored', 'set-up: the newer card is kept');
 }
 const queued = (store) => outboxRows(store).filter((r) => r.kind === 'notice');
