@@ -26,7 +26,7 @@ A message is called a **notice**. It is plain text, at most 7,500 bytes (about 7
 
 Keep the `orca` tool: the plugin for Orca calls it each time. The plugins work in the desktop apps. In a terminal chat (`claude`, `codex`, `agy` or `copilot`) they stay off.
 
-**Know this before you install:** in Codex, Antigravity and GitHub Copilot, the plugin approves its own tools `whoami`, `send` and `inbox`, so the agent uses them without asking you. In GitHub Copilot its start tool `heyfleet_start_tools` runs with no approval card too: it only asks Copilot to start Heyfleet's tools again in a chat that lost them, and whether its extension may launch stays Copilot's decision. For `friends`, the app decides whether it asks.
+**Know this before you install:** in Codex, Antigravity and GitHub Copilot, the plugin approves its own tools `whoami`, `send` and `inbox`, so the agent uses them without asking you. In GitHub Copilot, its start tool `heyfleet_start_tools` runs with no approval card too. It only asks Copilot, once per extension process, to start Heyfleet's own tools again in a chat that lost them, keeps nothing, and is called when the agent's model judges it needed. Copilot starts its small extension only for a call, and the process, about 43 MB, stays until the chat unloads, also when the chat's tools work or Heyfleet is off there; an older Copilot may instead ask you to allow the launch and run it briefly each time a chat loads. Whether the extension may launch stays Copilot's decision. For `friends`, the app decides whether it asks.
 
 Google Cloud is the only way to carry notices for now; if you need another one, [open an issue](https://github.com/skillguild-ai/heyfleet/issues).
 
@@ -356,7 +356,7 @@ Some problems show only in a chat:
 | The agent has no Heyfleet tools | Use the desktop app, not a terminal chat. Quit the app and open it again. |
 | Only Claude Code has no Heyfleet tools | The Claude app must find Node 26 or newer under the plain name `node`. Install Node with Homebrew, then quit the app and open it again. |
 | The agent says `not set up`, but you did run setup | The app was open before setup. Quit it and open it again. |
-| In GitHub Copilot the agent says that Heyfleet's tools did not start in this chat, or a choice or a panel says that Heyfleet is not running there | Do as [the GitHub Copilot page](plugins/copilot/README.md#use) says. For the first, the agent calls its start tool `heyfleet_start_tools` once; if the tools still do not run, `/mcp reload`. For the second, any message and then Try again. |
+| In GitHub Copilot the agent says that Heyfleet's tools were not running in this chat, or a choice or a panel says that Heyfleet is not running there | Do as [the GitHub Copilot page](plugins/copilot/README.md#use) says. For the first, the agent calls its start tool `heyfleet_start_tools` once by itself; if the tools still do not run, type `/mcp reload` in that chat and send it. For the second, any message and then Try again. |
 | `notices do not travel: …` | Run `gcloud auth login`. The text goes away about a minute later. |
 | `not friends yet` | On one machine, ask your agent to connect the Heyfleet apps on this computer. Between two machines, both sides must add each other's friend code. |
 | `this chat has no name` | Give the chat a name with `whoami`. If that fails in every Codex chat, switch on and trust the two hooks in **Settings > Hooks** and open a new chat. |

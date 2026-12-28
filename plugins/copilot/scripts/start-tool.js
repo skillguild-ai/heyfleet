@@ -37,7 +37,9 @@ const pluginRoot = path.join(path.dirname(fileURLToPath(import.meta.url)), '..')
 const DECLARATION_FILE = path.join(pluginRoot, 'com.github.copilot', 'extensions', 'heyfleet', 'extension.json');
 
 const readJson = (file) => JSON.parse(fs.readFileSync(file, 'utf8'));
-const stderrLine = (line) => { process.stderr.write(`${line}\n`); };
+// Written at once to the descriptor, so that a closed standard error (EPIPE)
+// throws here, where it is caught, and never comes later as a stream error.
+const stderrLine = (line) => { fs.writeSync(2, `${line}\n`); };
 
 // Heyfleet is set up for Copilot: both files are there. Presence only; a
 // lookup that throws counts as not there.
@@ -123,15 +125,18 @@ export async function runExtension(options = {}) {
     if (asked) return finish(call, ANSWERS.askedBefore);
     asked = true;
     call.started = true;
+    let refused = false;
     try {
       await ask((arg) => session.rpc.mcp.startServer(arg), { serverName: SERVER });
     } catch {
-      return finishStarted(call, null);
+      refused = true;
     }
     if (call.done) return;
+    // The two questions again, also after a refused start; its outcome then
+    // stays not confirmed, whatever they say.
     const after = await questions();
     if (call.done) return;
-    finishStarted(call, after.state ?? null);
+    finishStarted(call, refused ? null : after.state ?? null);
   };
 
   const handler = () =>

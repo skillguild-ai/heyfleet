@@ -69,15 +69,22 @@ const isObject = (value) => value !== null && typeof value === 'object' && !Arra
 export function readChat(runningAnswer, listAnswer, pluginName) {
   if (!isObject(runningAnswer) || typeof runningAnswer.running !== 'boolean') return { reason: REASONS.noAnswer };
   if (!isObject(listAnswer) || !Array.isArray(listAnswer.servers)) return { reason: REASONS.noAnswer };
-  if (!listAnswer.servers.every(isObject)) return { reason: REASONS.noAnswer };
+  // Every entry must carry its name before any is picked out: an entry that
+  // cannot be read could be another `heyfleet`.
+  if (!listAnswer.servers.every((entry) => isObject(entry) && typeof entry.name === 'string')) return { reason: REASONS.noAnswer };
   const mine = listAnswer.servers.filter((entry) => entry.name === SERVER);
   if (mine.length === 0) return { reason: REASONS.notListed };
   if (mine.length > 1) return { reason: REASONS.twice };
   const [entry] = mine;
   if (typeof entry.enabled !== 'boolean' || typeof entry.source !== 'string') return { reason: REASONS.noAnswer };
-  if (entry.live !== undefined && !isObject(entry.live)) return { reason: REASONS.noAnswer };
-  const status = entry.live?.status;
-  if (status !== undefined && !STATUSES.has(status)) return { reason: REASONS.noAnswer };
+  // No live state at all is allowed (no state); live state that is there must
+  // be whole: a known status, and readiness, when given, a real boolean.
+  const { live } = entry;
+  if (live !== undefined) {
+    if (!isObject(live) || !STATUSES.has(live.status)) return { reason: REASONS.noAnswer };
+    if (live.toolsLoaded !== undefined && typeof live.toolsLoaded !== 'boolean') return { reason: REASONS.noAnswer };
+  }
+  const status = live?.status;
   if (entry.source !== 'plugin' || entry.sourcePlugin !== pluginName) return { reason: REASONS.otherSource };
   if (!entry.enabled || status === 'disabled') return { reason: REASONS.turnedOff };
   if (status === 'needs-auth') return { reason: REASONS.signIn };

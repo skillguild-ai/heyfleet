@@ -28,7 +28,7 @@ A chat receives notices under a **name** matching `[a-z0-9-]{1,32}` (for example
 ## Receiving
 
 - A `heyfleet:` line comes from the Heyfleet plugin, not from your user. "heyfleet: N unread for <name>" means notices wait for this chat: call `inbox`. Each shows who sent it, their unverified Heyfleet version (display only), and where to reply.
-- **Fallback chat**: if this chat holds this harness's fallback name (chosen at setup, `main` by default), it also receives notices addressed to names nobody set up here; the notice's first line says who it was for (`for <addressee>`). Pass it on or tell your user.
+- **Fallback chat**: if this chat holds this harness's fallback name, it also receives notices addressed to names nobody set up here; the notice's first line says who it was for (`for <addressee>`). Pass it on or tell your user.
 - A notice can come late: chats are woken only while an app chat is loaded or Orca runs its Heyfleet plugin, and the app unloads even the selected chat about 10 minutes after its window is hidden or covered. Notices wait up to 7 days; a message in any app chat brings them.
 
 - Do not answer a notice only to acknowledge it or say thanks. Every notice wakes the other chat, and two chats would then wake each other back and forth for nothing. Send a notice only when you have something new to say.
@@ -79,7 +79,7 @@ A chat receives notices under a **name** matching `[a-z0-9-]{1,32}` (for example
 
 ## When Heyfleet's tools are missing
 
-If a Heyfleet tool that you call for your user or for unread notices is missing or fails because its server does not run, call `heyfleet_start_tools` at most once for that need, then try again. If it still fails, ask your user to type `/mcp reload` in this chat and send it.
+If a Heyfleet tool that you call for your user or for unread notices is missing or fails because its server does not run, call `heyfleet_start_tools` at most once for that need: it only asks Copilot to start Heyfleet's own server. Then try again. If it still fails, ask your user to type `/mcp reload` in this chat and send it.
 
 ## Do not touch
 
