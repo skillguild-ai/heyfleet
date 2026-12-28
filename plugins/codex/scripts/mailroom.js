@@ -79,6 +79,8 @@ const LOOK_CLOSER_MS = 30_000;
 const STOP_WAIT_MS = 5000;
 const SCRIPT = fileURLToPath(import.meta.url);
 const PLUGIN_DIR = path.dirname(path.dirname(SCRIPT));
+// The plugin's own tool server, the only launcher of this process.
+const SERVER_SCRIPT = path.join(path.dirname(SCRIPT), 'server.js');
 
 const isPid = (pid) => Number.isInteger(pid) && pid > 0;
 
@@ -99,6 +101,14 @@ const current = (row, now, staleMs) => row !== null && Math.abs(now - row.at) < 
 
 export function mailroomProcessRunning(store, { now = Date.now(), staleMs = PROCESS_STALE_MS } = {}) {
   return current(readMailroomProcess(store), now, staleMs);
+}
+
+// The claim of token stands: one read of the row, which holds token and is
+// current at now (the tool server's answer to the process's ask).
+export function claimHolds(store, token, { now = Date.now(), staleMs = PROCESS_STALE_MS } = {}) {
+  if (typeof token !== 'string' || token === '') return false;
+  const row = readMailroomProcess(store);
+  return row !== null && row.token === token && current(row, now, staleMs);
 }
 
 const writeRow = (store, token, at) => store.setState(PROCESS_KEY, JSON.stringify({ token, at }));
@@ -385,6 +395,66 @@ export function parentPidOf(pid) {
   return text !== null && /^\d+$/.test(text) ? Number(text) : null;
 }
 
+const realPath = (file) => quietly(() => fs.realpathSync(file)) ?? null;
+
+// The working folder of pid on macOS, from lsof, or null.
+function cwdOf(pid) {
+  return quietly(() => {
+    const result = spawnSync('/usr/sbin/lsof', ['-a', '-p', String(pid), '-d', 'cwd', '-Fn'], { encoding: 'utf8', timeout: 5000 });
+    if (result.error || typeof result.stdout !== 'string') return null;
+    const line = result.stdout.split('\n').find((l) => l.startsWith('n/'));
+    return line ? line.slice(1) : null;
+  }) ?? null;
+}
+
+// What the process looks at of its launcher pid: its parent pid, the real
+// path of its executable, and the real path of its script (its first argument
+// after the executable, against its working folder); null when one cannot be
+// read. /proc where there is one, else ps and lsof (macOS).
+export function launcherOf(pid) {
+  if (!isPid(pid)) return null;
+  let parentPid = null;
+  let executable = null;
+  let script = null;
+  let cwd = null;
+  if (quietly(() => fs.existsSync(`/proc/${pid}/stat`))) {
+    const stat = quietly(() => fs.readFileSync(`/proc/${pid}/stat`, 'utf8')) ?? '';
+    const after = stat.slice(stat.lastIndexOf(')') + 2).split(' ');
+    parentPid = /^\d+$/.test(after[1] ?? '') ? Number(after[1]) : null;
+    executable = quietly(() => fs.readlinkSync(`/proc/${pid}/exe`)) ?? null;
+    const argv = (quietly(() => fs.readFileSync(`/proc/${pid}/cmdline`, 'utf8')) ?? '').split('\0');
+    script = argv[1] || null;
+    cwd = quietly(() => fs.readlinkSync(`/proc/${pid}/cwd`)) ?? null;
+  } else {
+    parentPid = parentPidOf(pid);
+    executable = executableOf(pid);
+    const args = quietly(() => {
+      const result = spawnSync('/bin/ps', ['-ww', '-o', 'args=', '-p', String(pid)], { encoding: 'utf8', timeout: 5000 });
+      return result.status === 0 && !result.error ? result.stdout.replace(/\r?\n$/, '') : null;
+    }) ?? null;
+    // ps gives the arguments as one string: the first word after the
+    // executable is the script, so a path with a space in it is refused.
+    script = args ? (args.split(/\s+/)[1] ?? null) : null;
+    cwd = cwdOf(pid);
+  }
+  if (!isPid(parentPid) || !executable || !script || !cwd) return null;
+  return { parentPid, executable: realPath(executable), script: realPath(path.resolve(cwd, script)) };
+}
+
+// The launcher is this plugin's own tool server under appServerPid: the same
+// Node as this process, and scripts/server.js beside this file.
+function isOwnToolServer(launcher, appServerPid) {
+  const executable = realPath(process.execPath);
+  const server = realPath(SERVER_SCRIPT);
+  return (
+    launcher.parentPid === appServerPid &&
+    executable !== null &&
+    launcher.executable === executable &&
+    server !== null &&
+    launcher.script === server
+  );
+}
+
 function repeat(ms, fn) {
   const timer = setInterval(fn, ms);
   timer.unref?.();
@@ -408,6 +478,8 @@ export function spawnMailroomProcess({
   // Called at the child's ask: the token goes only while it says true (the
   // tool server's claim is still current and its own).
   confirm = () => true,
+  // Called with the reason when the child says it does not start.
+  onRefused = null,
 } = {}) {
   try {
     const childEnv = { ...env };
@@ -422,6 +494,11 @@ export function spawnMailroomProcess({
     child.on?.('error', () => {});
     const close = () => quietly(() => child.disconnect?.());
     child.once?.('message', (message) => {
+      if (typeof message?.refused === 'string') {
+        quietly(() => onRefused?.(message.refused));
+        close();
+        return;
+      }
       if (message?.ask !== 'token' || quietly(confirm) !== true) {
         close();
         return;
@@ -511,19 +588,47 @@ async function run(argv, deps, started) {
   delete env[OLD_TOKEN_ENV];
   const raw = argValue(argv, '--app-server');
   const appServerPid = /^[1-9]\d*$/.test(raw ?? '') ? Number(raw) : null;
-  // Started by a tool server of that app-server, whose parent it is: checked
-  // with ps alone, before the token is asked for and before anything of
-  // Heyfleet is read. Another launcher gets no question (2026-12-28).
-  const parentOf = deps.parentOf ?? parentPidOf;
-  const ppid = deps.ppid ?? process.ppid;
-  if (!isPid(appServerPid) || !isPid(ppid) || quietly(() => parentOf(ppid)) !== appServerPid) {
-    if (!deps.receiveToken) quietly(() => process.channel && process.disconnect());
+  const ownChannel = !deps.report && !deps.receiveToken;
+  const closeChannel = () => {
+    if (ownChannel) quietly(() => process.channel && process.disconnect());
+  };
+  if (underOrca(env) || !isPid(appServerPid)) {
+    closeChannel();
     return 'off';
   }
+  // A launch that does not start says why on its channel, so that the tool
+  // server that started it writes one line to the app's log (2026-12-28).
+  const report =
+    deps.report ??
+    ((message) =>
+      new Promise((resolve) => {
+        if (!process.channel) return resolve();
+        try {
+          process.send(message, () => resolve());
+        } catch {
+          resolve();
+        }
+      }));
+  const refuse = async (reason) => {
+    await Promise.resolve(quietly(() => report({ refused: reason }))).catch(() => {});
+    closeChannel();
+    return 'off';
+  };
+  // Started by this plugin's own tool server, under that app-server, which is
+  // the app's bundled codex app-server: checked with ps and lsof alone, before
+  // the token is asked for and before anything of Heyfleet is read. Another
+  // launcher gets no question (2026-12-28).
+  const ppid = deps.ppid ?? process.ppid;
+  const launcher = isPid(ppid) ? (quietly(() => (deps.launcherOf ?? launcherOf)(ppid)) ?? null) : null;
+  if (launcher === null) return refuse('lookup-failed');
+  if (!isOwnToolServer(launcher, appServerPid)) return refuse('launcher');
+  const look = quietly(() => (deps.lookUp ?? lookUpProcess)(appServerPid)) ?? null;
+  if (look === null) return refuse('lookup-failed');
+  if (!isAppServer(look)) return refuse('app-server');
   // Nothing is read or opened before the tool server's answer is here.
   const token = await (deps.receiveToken ?? receiveToken)();
   if (typeof token !== 'string' || token === '') return 'off';
-  const on = !underOrca(env);
+  const on = true;
   let makePubSub = null;
   let tokens = null;
   let certs = null;

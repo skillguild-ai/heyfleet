@@ -35,7 +35,7 @@ import { chatOpener } from './opener.js';
 import { fallbackOf } from './config.js';
 import path from 'node:path';
 import {
-  readMailroomProcess,
+  claimHolds,
   mailroomProcessRunning,
   claimMailroomProcess,
   releaseMailroomProcess,
@@ -50,6 +50,12 @@ import { serveMcp } from '../core/mcp.js';
 import { startProblem } from '../core/problems.js';
 
 const HARNESS = 'codex';
+// What the line says when the mailroom process did not start (mailroom.js).
+const REFUSED = {
+  'lookup-failed': "the app's processes could not be looked up",
+  launcher: "it was not started by this plugin's tool server",
+  'app-server': "its app-server is not the app's own codex app-server",
+};
 
 export async function startCodexToolServer({
   home = os.homedir(),
@@ -100,6 +106,12 @@ export async function startCodexToolServer({
   // of the child.
   releaseRetryMs = 1000,
   releaseTries = 30,
+  // The clock of the process's row: its claim, the answer to its ask, and
+  // whether it runs.
+  processClock = Date.now,
+  // Opens a store that this server opens itself besides core's: at its
+  // start, and for a clean-up or an answer before it has the lease.
+  openStoreFile = openStore,
 } = {}) {
   if (!toolServerOn({ env, parentExecutable })) {
     const served = serveMcp({ input, output, server: { name: 'heyfleet', version: packageVersion() }, tools: [] });
@@ -120,21 +132,18 @@ export async function startCodexToolServer({
   // opened for it. It throws when the store is busy.
   const onStore = (fn) => {
     if (lease) return fn(lease.store);
-    const store = openStore(path.join(dir, STORE_FILE), { create: false });
+    const store = openStoreFile(path.join(dir, STORE_FILE), { create: false });
     try {
       return fn(store);
     } finally {
       store.close();
     }
   };
-  // The claim of token still stands: the process may be given it.
-  const claimHolds = (token) => {
+  // The claim of token still stands, on one read: the process may be given it.
+  const confirmClaim = (token) => {
     if (closing) return false;
     try {
-      return onStore((store) => {
-        const row = readMailroomProcess(store);
-        return row?.token === token && mailroomProcessRunning(store);
-      });
+      return onStore((store) => claimHolds(store, token, { now: processClock() }));
     } catch {
       return false; // busy: no answer; the child then ends, and the row is given back
     }
@@ -149,7 +158,7 @@ export async function startCodexToolServer({
     let tries = 0;
     let cancel = null;
     const attempt = () => {
-      if (done || closing) return;
+      if (done || closing || tries >= releaseTries) return; // else the row runs out after 45 s
       cancel?.();
       cancel = null;
       tries += 1;
@@ -165,6 +174,18 @@ export async function startCodexToolServer({
     };
     return attempt;
   };
+  // A process that did not start says why; one line for each reason, once.
+  const told = new Set();
+  const tellRefused = (reason) => {
+    const text = Object.hasOwn(REFUSED, reason) ? REFUSED[reason] : null;
+    if (!text || told.has(reason)) return;
+    try {
+      writeLine(`heyfleet: codex mailroom process not started: ${text}\n`);
+      told.add(reason);
+    } catch {
+      // told at its next refusal
+    }
+  };
   // Claims the row when no current one stands and starts the process with
   // its token. A start that fails, at once or later (a missing executable
   // gives 'error' and 'close' with no 'exit'), and a child that ends while
@@ -174,26 +195,22 @@ export async function startCodexToolServer({
     if (closing || !startMailroomProcess) return;
     let token = null;
     try {
-      token = claimMailroomProcess(store);
+      token = claimMailroomProcess(store, { now: processClock() });
     } catch {
       return; // busy: tried again at the next look
     }
     if (!token) return;
+    const gone = cleanUp(token);
     let child = null;
     try {
-      child = startMailroomProcess(token, { confirm: () => claimHolds(token) });
+      child = startMailroomProcess(token, { confirm: () => confirmClaim(token), onRefused: tellRefused });
     } catch {
       child = null;
     }
     if (!child) {
-      try {
-        releaseMailroomProcess(store, token);
-      } catch {
-        // the row then runs out after 45 s
-      }
+      gone();
       return;
     }
-    const gone = cleanUp(token);
     for (const event of ['error', 'exit', 'close']) child.once?.(event, gone);
   };
   // At the start, before core's runner can take the lease.
@@ -204,7 +221,7 @@ export async function startCodexToolServer({
       const setup = readSetupConfig(dir);
       if (setup) requireTopics(setup.config);
       if (setup) {
-        const store = openStore(path.join(dir, STORE_FILE));
+        const store = openStoreFile(path.join(dir, STORE_FILE));
         try {
           ensure(store);
         } finally {
@@ -238,7 +255,7 @@ export async function startCodexToolServer({
     // A standby while the mailroom process's row stands (spec harness-plugins
     // "Codex plugin in the Codex app": a tool server holds the lease only
     // while no such process runs).
-    mailroom: { standby: (store) => mailroomProcessRunning(store), ...mailroomOptions },
+    mailroom: { standby: (store) => mailroomProcessRunning(store, { now: processClock() }), ...mailroomOptions },
     submitTimeoutMs,
     // A chat that read its inbox may be woken again at once. The hold ends
     // inside the read's own transaction: a wake recorded after the read stays.
@@ -310,7 +327,8 @@ export async function main(deps = {}) {
     parentExecutable: parent,
     opener: chatOpener(),
     // The app's codex app-server is this process's parent (the gate checked it).
-    startMailroomProcess: (token, { confirm } = {}) => spawnMailroomProcess({ appServerPid: process.ppid, token, env, confirm }),
+    startMailroomProcess: (token, { confirm, onRefused } = {}) =>
+      spawnMailroomProcess({ appServerPid: process.ppid, token, env, confirm, onRefused }),
     input,
     output,
     makePubSub,

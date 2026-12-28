@@ -94,11 +94,15 @@ Layout as the Codex app accepts it:
   `node scripts/mailroom.js --app-server <pid>` by a tool server, with the tool server's Node and environment. It
   runs the mailroom and the waker under the lease for as long as the app's `codex app-server` (the tool server's
   parent) runs, also with no chat loaded. The tool server first claims the row `codex-mailroom-process` in the
-  store, which holds a random token and a time and nothing else, and hands the token over on the Node IPC channel of the start, when the process asks for it and only while that claim holds. The
-  process runs only with that token, and only when `<pid>` is the app's bundled `codex app-server` (its executable,
-  the word `app-server` in its arguments, its start time) and that its own parent is a child of that app-server; it
-  checks this, and that no Orca variable is set, before
-  it opens anything. Run by hand it does nothing. It renews the row every 15 s and deletes it when it ends; after a
+  store, which holds a random token and a time and nothing else, and hands the token over on the Node IPC channel
+  of the start, when the process asks for it and only while that claim holds, read in one look. Before it asks, and
+  before it reads anything of Heyfleet, the process checks that no Orca variable is set, that its own parent is this
+  plugin's tool server (the same Node, running this folder's `scripts/server.js`, as `ps` and `lsof` show it) and a
+  child of `<pid>`, and that `<pid>` is the app's bundled `codex app-server` (its executable, the word `app-server` in
+  its arguments, its start time). It opens the store only after that tool server, which opened it first and so
+  brought it up to date, has answered, so the process changes no store's layout. Run by hand, or started by
+  anything else, it reads and opens nothing; when a check fails, it says why on its channel, and the tool server
+  writes one line about it to the app's log. It renews the row every 15 s and deletes it when it ends; after a
   crash the token and the time stay until the next claim. It ends when that `codex app-server` is gone (a look every
   2 s, and every 30 s its executable, arguments and start time), or on `SIGTERM`, `SIGINT` or `SIGHUP`, and releases
   the lease. When it stops by itself, a tool server that still runs takes the mailroom over within a minute, starts a
