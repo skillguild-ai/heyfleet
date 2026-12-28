@@ -10,27 +10,28 @@
 // a time, as plugins/codex/scripts/waker.js does: each chat that holds an
 // identity (core/chats.js) and to which the routing gives a current notice
 // not yet tried on channel `send` for that chat. One write transaction
-// under lease.commit takes those notices, checks the chat's hold, counts the
-// attempts per (message, chat), reserves every unread notice of that chat in
-// `announced`, and sets the chat's hold, but only when at least one due notice
-// was newly reserved: when sessionStart already claimed them all, it undoes its
-// new reservations (so an earlier notice whose wake failed keeps its hint),
-// sets no hold and sends nothing.
+// under lease.commit takes those notices, counts the attempts per (message,
+// chat), reserves every unread notice of that chat in `announced`, and adds
+// the wake's record (below), but only when at least one due notice was newly
+// reserved or a retry is due: when sessionStart already claimed them all and
+// no retry is due, it undoes its new reservations (so an earlier notice whose
+// wake failed keeps its hint), adds nothing and sends nothing.
 //
 // A round belongs to the lease generation it started under. The mailroom
 // reuses one Lease object, which takes a new generation when it wins the
-// lease back, so every commit of the round and the check right before the
-// send also ask that the generation is still the round's own. A lease lost
+// lease back, so every commit of the round, and the check right before the
+// send, also ask that the generation is still the round's own. A lease lost
 // before the send logs one line and stops the round at once: no send and no
-// write. A lease lost while
+// write; its claims and attempts stay, so those notices stay unread for
+// inbox and later hints count them. A lease lost while
 // the send was in flight (also lost and won back) logs one line and stops the
 // round with no write, whatever the send gave: a lost lease alone cannot prove
-// the send failed. Otherwise: sent (exit 0) keeps the claims and the hold; a
+// the send failed. Otherwise: sent (exit 0) keeps the claims; a
 // definite failure (wrong or missing executable, unsafe chat id, spawn error,
-// non-zero exit) releases only this wake's new claims and its hold inside
+// non-zero exit) releases only this wake's new claims and its record inside
 // lease.commit and logs one line, and the attempt stays, so an archived chat
-// is not tried again; a timeout (it may have been sent) keeps the claims and
-// the hold and logs one line. The time limit kills with SIGKILL, so a child
+// is not tried again; a timeout (it may have been sent) keeps the claims,
+// drops the record (no retry) and logs one line. The time limit kills with SIGKILL, so a child
 // that catches SIGTERM and exits 0 is not taken for a send. The line sent is
 // fixed and never carries notice text. Notices the routing
 // gives no chat, and chats with no identity are never sent.
@@ -58,24 +59,26 @@
 // (2026-12-27; the clock moved to the send after review).
 //
 // The retry of a wake that nobody read (docs/design.md "When a wake is not
-// read", 2026-12-28): a first wake writes, with its attempts and its hold, a
-// pending row copilot-wake-again:<chat> = {token, pending, ids} naming the
-// notices that caused it. Clearing the hold (the chat's inbox call, a release)
-// deletes the row. Only after the send ended well, under the round's lease,
-// is the row promoted, and only while it is still there with this round's
-// token: then it also holds the time the send ended, which copilotSend gives
-// by calling `sent` at the exit of `session send`. A promoted row whose 5
-// minutes are over sends one more wake, for all unread notices, if one of its
-// own notices is still unread and routed there; else the row and the hold
-// go in that round, also one that sends nothing, and a waiting notice gets
-// its first wake. No wake waits for a read or for an earlier wake
-// (maintainer, 2026-12-28): a first wake sent while an earlier one waits for
-// its retry shares that retry; its marker waits in the row as `next`, and once
-// its send ended well the row holds the notices of both, due from the later
-// send; if it is not sent, the earlier wake keeps its retry. The retry's round deletes the row and
-// writes its own hold before the send, so it is never sent twice. A pending
-// row (an uncertain send, a lost lease, a crash) and a hold of an older
-// version have no retry.
+// read", 2026-12-28): each wake keeps a record of its own in the chat's one
+// row, copilot-wake-chat:<chat> = {chat, wakes}. A first wake adds, with its
+// attempts and claims, a pending record {token, ids, fresh, pending} naming
+// the notices that it announces first (ids) and the claims that are new in
+// it (fresh); the retries that it carries are used up in the same commit.
+// Only after the send ended well, under
+// the round's lease, is the record promoted to {token, ids, at}, with the
+// time the send ended (copilotSend calls `sent` at the exit of `session
+// send`). A new notice gets its own wake in the next round. The chat has one
+// shared retry (owner, 2026-12-28): it is due 5 minutes after the earliest
+// wake whose notices are still unread, and it carries every record that went
+// out by then, so a later notice never moves it later and no notice is woken
+// more than twice. A notice is first announced in the round whose selection
+// finds it, also when that send is a retry, and the next shared retry then
+// follows 5 minutes later at the latest. The chat's inbox call deletes the
+// row. Every round starts with a sweep: ids that are no longer unread and
+// routed there go, a record with none left goes, and a record that a stopped
+// round left pending goes with no retry; its claims and attempts stay, so
+// its notices stay unread for inbox. A row of 0.7.0, {chat, at}, holds
+// nothing to retry and goes.
 
 import { execFile } from 'node:child_process';
 import { randomBytes } from 'node:crypto';
@@ -90,7 +93,7 @@ export { APP_EXECUTABLE };
 const CHANNEL = 'send';
 const UNKNOWN = 'unknown';
 const WAKE_KEY = (chat) => `copilot-wake-chat:${chat}`;
-const AGAIN_KEY = (chat) => `copilot-wake-again:${chat}`;
+const OLD_AGAIN_KEY = (chat) => `copilot-wake-again:${chat}`; // test builds before 2026-12-28's fifth review
 const RETRY_MS = 5 * 60 * 1000;
 const CHECK_AFTER_MS = 10_000;
 
@@ -103,73 +106,87 @@ export function wakeMessage(bot, n) {
     `Read the notices for ${bot} with the Heyfleet inbox tool.`;
 }
 
-// The outstanding wake of one chat ({chat, at}), or null.
-export function wakeHold(store, chat) {
+// One wake record, as the row keeps it, or null.
+function asWake(wake) {
+  if (typeof wake?.token !== 'string' || !Array.isArray(wake?.ids) || !wake.ids.every((id) => typeof id === 'string')) return null;
+  if (wake.pending !== true && !Number.isFinite(wake.at)) return null;
+  if (!Array.isArray(wake.fresh)) {
+    const { fresh, ...rest } = wake;
+    return rest;
+  }
+  return { ...wake, fresh: wake.fresh.filter((id) => typeof id === 'string') };
+}
+
+// The wake records of one chat, oldest first; [] for none, also for a row of
+// 0.7.0 ({chat, at}), which holds nothing to retry.
+function readWakes(store, chat) {
   const raw = store.getState(WAKE_KEY(chat));
-  if (!raw) return null;
-  try {
-    const hold = JSON.parse(raw);
-    return typeof hold?.chat === 'string' && Number.isFinite(hold?.at) ? hold : null;
-  } catch {
-    return null;
-  }
-}
-
-// Ends one chat's outstanding wake, and its retry; with value, only if it is
-// still that one.
-export function clearWake(store, chat, value) {
-  const drop = store.db.prepare('DELETE FROM state WHERE key = ?');
-  if (value === undefined) {
-    drop.run(WAKE_KEY(chat));
-    drop.run(AGAIN_KEY(chat));
-  } else if (Number(store.db.prepare('DELETE FROM state WHERE key = ? AND value = ?').run(WAKE_KEY(chat), value).changes) > 0) {
-    drop.run(AGAIN_KEY(chat));
-  }
-}
-
-// The retry row of one chat, or null.
-function againRow(store, chat) {
-  const raw = store.getState(AGAIN_KEY(chat));
-  if (!raw) return null;
+  if (!raw) return [];
   try {
     const row = JSON.parse(raw);
-    if (typeof row?.token !== 'string' || !Array.isArray(row?.ids)) return null;
-    if (row.pending !== true && !Number.isFinite(row.at)) return null;
-    return row;
+    return Array.isArray(row?.wakes) ? row.wakes.map(asWake).filter(Boolean) : [];
   } catch {
-    return null;
+    return [];
   }
 }
 
-// The marker of a later first wake whose send has not ended well yet, kept
-// in the row of an earlier first wake that waits for its retry, or null.
-function nextOf(row) {
-  const next = row?.next;
-  return typeof next?.token === 'string' && Array.isArray(next?.ids) ? next : null;
+// The wake records of one chat, as copies.
+export function wakeRecords(store, chat) {
+  return readWakes(store, chat).map((wake) => ({ ...wake, ids: [...wake.ids], ...(wake.fresh ? { fresh: [...wake.fresh] } : {}) }));
+}
+
+// Writes one chat's records; with none, the row goes. A record with no ids
+// left, no claims of its own to undo and no send under way has no use. A
+// row that would not change is not written.
+function writeWakes(store, chat, wakes) {
+  const kept = wakes.filter((wake) => wake.pending === true || wake.ids.length > 0);
+  const raw = store.getState(WAKE_KEY(chat));
+  if (kept.length === 0) {
+    if (raw != null) store.db.prepare('DELETE FROM state WHERE key = ?').run(WAKE_KEY(chat));
+    return;
+  }
+  const value = JSON.stringify({ chat, wakes: kept });
+  if (value !== raw) store.setState(WAKE_KEY(chat), value);
+}
+
+// Ends every outstanding wake of one chat: the chat read its inbox.
+export function clearWake(store, chat) {
+  const drop = store.db.prepare('DELETE FROM state WHERE key = ?');
+  drop.run(WAKE_KEY(chat));
+  drop.run(OLD_AGAIN_KEY(chat));
 }
 
 // Less than ms apart, either way (a clock set back once makes a wait at most
 // three times as long).
 const within = (ms, at, since) => Math.abs(at - since) < ms;
 
-// Every retry row whose notices are all gone, for every chat, also one that
-// holds no name now or that a stop for ready skips (inside lease.commit, at
-// the start of a round): a pending row goes at once, a promoted one with its
-// hold once its 5 minutes are over.
+// Whether a record's retry is due now: it went out, still has notices of its
+// own, no send carries it yet, and its 5 minutes are over.
+const isDue = (wake, at) => wake.pending !== true && wake.ids.length > 0 && !within(RETRY_MS, at, wake.at);
+
+const keysLike = (db, prefix) =>
+  db.db.prepare('SELECT key FROM state WHERE key LIKE ? ORDER BY key').all(`${prefix}%`).map((row) => row.key).filter((key) => key.startsWith(prefix) && key.length > prefix.length);
+
+// At the start of a round, inside lease.commit, for every chat, also one that
+// holds no name now or that a stop for ready skips. A record that a stopped
+// round left pending goes: it may have been sent, so it gives no retry, and
+// its claims and attempts stay. Then each record keeps only the ids that are still
+// eligible and routed to that chat, and a record with none left goes. Rows of
+// test builds before the fifth review (copilot-wake-again) go.
 function sweep(db, { at, fallback }) {
+  for (const key of keysLike(db, OLD_AGAIN_KEY(''))) db.db.prepare('DELETE FROM state WHERE key = ?').run(key);
   // The fallback name is read only when a row is there to check, once.
   let resolved = null;
   const name = () => (resolved ??= { value: currentFallback(fallback) }).value;
-  const keys = db.db.prepare('SELECT key FROM state WHERE key LIKE ? ORDER BY key').all(`${AGAIN_KEY('')}%`).map((row) => row.key);
-  for (const key of keys) {
-    if (!key.startsWith(AGAIN_KEY(''))) continue;
-    const chat = key.slice(AGAIN_KEY('').length);
-    const row = chat === '' ? null : againRow(db, chat);
-    if (!row) continue;
-    const ids = new Set(row.ids);
-    if (listUnread(db, { chat, fallback: name(), now: at }).some((notice) => ids.has(notice.messageId))) continue;
-    if (row.pending === true) db.db.prepare('DELETE FROM state WHERE key = ?').run(key);
-    else if (!within(RETRY_MS, at, row.at)) clearWake(db, chat);
+  for (const key of keysLike(db, WAKE_KEY(''))) {
+    const chat = key.slice(WAKE_KEY('').length);
+    let wakes = readWakes(db, chat);
+    wakes = wakes.filter((wake) => wake.pending !== true);
+    if (wakes.length > 0) {
+      const unread = new Set(listUnread(db, { chat, fallback: name(), now: at }).map((notice) => notice.messageId));
+      wakes = wakes.map((wake) => ({ ...wake, ids: wake.ids.filter((id) => unread.has(id)) }));
+    }
+    writeWakes(db, chat, wakes);
   }
 }
 
@@ -178,26 +195,19 @@ function heldChats(db) {
   return db.db.prepare('SELECT chat_id FROM chats ORDER BY bot, name, chat_id').all().map((row) => row.chat_id);
 }
 
-// What to send one chat now: null, a first wake { due, unread }, or the
-// retry { retry: true, unread }.
+// What one chat needs now: null, or the unread notices, those not yet tried
+// (due), and the records that the retry carries (retries). A chat has one
+// shared retry: it is due once the earliest record that still owes one is 5
+// minutes old, and then it carries every record that went out, so a later
+// notice never moves it later (owner, 2026-12-28).
 function plan(db, chat, { at, fallback }) {
   const unread = listUnread(db, { chat, fallback, now: at });
-  const hold = wakeHold(db, chat);
-  const row = hold ? againRow(db, chat) : null;
-  // A first wake that went out and waits for its retry: a new notice gets a
-  // wake of its own all the same, and the two share the retry.
-  let earlier = null;
-  if (row && row.pending !== true && within(RETRY_MS, at, row.at)) earlier = row;
-  else if (row && row.pending !== true) {
-    const ids = new Set(row.ids);
-    if (unread.some((notice) => ids.has(notice.messageId))) return { retry: true, unread };
-    // Its notices are gone: no retry, ever. The row and the hold go now, also
-    // in a round that sends nothing (plan runs inside lease.commit).
-    clearWake(db, chat);
-  }
+  const ids = new Set(unread.map((notice) => notice.messageId));
+  const owing = readWakes(db, chat).filter((wake) => wake.pending !== true && wake.ids.some((id) => ids.has(id)));
+  const retries = owing.some((wake) => isDue(wake, at)) ? owing : [];
   const due = unread.filter((notice) => attemptCount(db, { messageId: notice.messageId, chat, channel: CHANNEL }) === 0);
-  if (due.length === 0) return null;
-  return { due, unread, earlier };
+  if (retries.length === 0 && due.length === 0) return null;
+  return { unread, due, retries };
 }
 
 // The notices to wake one chat for now, or [].
@@ -212,80 +222,45 @@ function select(db, chat, { now, clock, fallback }) {
   const identity = chatIdentity(db, chat);
   if (!identity) return null;
   const at = now ?? clock();
-  const resolved = currentFallback(fallback);
-  const planned = plan(db, chat, { at, fallback: resolved });
+  const planned = plan(db, chat, { at, fallback: currentFallback(fallback) });
   if (!planned) return null;
-  const all = planned.unread;
+  const { unread: all, due, retries } = planned;
   const reserve = db.db.prepare('INSERT OR IGNORE INTO announced (message_id, chat_id) VALUES (?, ?)');
-  const fresh = new Set();
-  const value = JSON.stringify({ chat, at });
-  if (planned.retry) {
-    // The retry: every unread notice is counted, one not yet tried gets its
-    // attempt here, and the row is used before the send.
-    for (const notice of all) {
-      if (attemptCount(db, { messageId: notice.messageId, chat, channel: CHANNEL }) === 0) {
-        recordAttempt(db, { messageId: notice.messageId, chat, channel: CHANNEL });
-      }
-      if (Number(reserve.run(notice.messageId, chat).changes) > 0) fresh.add(notice.messageId);
-    }
-    db.db.prepare('DELETE FROM state WHERE key = ?').run(AGAIN_KEY(chat));
-    db.setState(WAKE_KEY(chat), value);
-    return { bot: identity.bot, n: all.length, fresh: [...fresh], hold: value, token: null };
-  }
-  const { due } = planned;
   for (const notice of due) recordAttempt(db, { messageId: notice.messageId, chat, channel: CHANNEL });
+  const fresh = new Set();
   for (const notice of all) {
     if (Number(reserve.run(notice.messageId, chat).changes) > 0) fresh.add(notice.messageId);
   }
   const causes = due.filter((notice) => fresh.has(notice.messageId)).map((notice) => notice.messageId);
-  if (causes.length === 0) {
+  if (retries.length === 0 && causes.length === 0) {
     // sessionStart hinted every due notice in that chat already: no wake.
     // Undo the other reservations, so their hint is not lost.
     release(db, chat, fresh);
     return null;
   }
-  // The earlier wake's hold, which it keeps if this wake is not sent.
-  const before = planned.earlier ? db.getState(WAKE_KEY(chat)) : null;
-  db.setState(WAKE_KEY(chat), value);
   const token = randomBytes(8).toString('hex');
-  db.setState(AGAIN_KEY(chat), JSON.stringify(planned.earlier
-    ? { ...planned.earlier, next: { token, ids: causes } }
-    : { token, pending: true, ids: causes }));
-  return { bot: identity.bot, n: all.length, fresh: [...fresh], hold: value, token, before };
+  const carried = new Set(retries.map((wake) => wake.token));
+  const wakes = readWakes(db, chat).map((wake) => (carried.has(wake.token) ? { ...wake, ids: [] } : wake));
+  wakes.push({ token, ids: causes, fresh: [...fresh], pending: true });
+  writeWakes(db, chat, wakes);
+  return { bot: identity.bot, n: all.length, fresh: [...fresh], token };
 }
 
-// After a first wake went out: its row may retry, if it is still this
-// round's (a read in the meantime deleted it).
+// After the send ended well: the record may retry, if it is still there (a
+// read in the meantime deleted it) and still has notices of its own.
 function promote(db, chat, token, at) {
-  const row = againRow(db, chat);
-  if (!row) return;
-  if (row.pending === true && row.token === token) {
-    db.setState(AGAIN_KEY(chat), JSON.stringify({ token, ids: row.ids, at }));
-    return;
-  }
-  const next = nextOf(row);
-  if (row.pending === true || next?.token !== token) return;
-  // A later wake went out: it takes over the earlier wake's retry, with the
-  // notices of both, due from this send.
-  db.setState(AGAIN_KEY(chat), JSON.stringify({ token, ids: [...new Set([...row.ids, ...next.ids])], at }));
+  writeWakes(db, chat, readWakes(db, chat).map((wake) => (wake.token === token && wake.pending === true ? { token, ids: wake.ids, at } : wake)));
 }
 
-// A later first wake that was not done (it definitely failed, or its outcome
-// is uncertain): the earlier wake keeps its retry as it was, and its hold
-// comes back. False when the row is not that
-// one any more (a read deleted it).
-function keepEarlier(db, chat, token, hold, before) {
-  const row = againRow(db, chat);
-  if (!row || row.pending === true || nextOf(row)?.token !== token) return false;
-  const { next, ...earlier } = row;
-  db.setState(AGAIN_KEY(chat), JSON.stringify(earlier));
-  if (db.getState(WAKE_KEY(chat)) === hold) db.setState(WAKE_KEY(chat), before);
-  return true;
+// The record of a send that did not go out, or may not have: it goes, and
+// gives no retry.
+function drop(db, chat, token) {
+  writeWakes(db, chat, readWakes(db, chat).filter((wake) => wake.token !== token));
 }
 
 function release(db, chat, ids) {
-  const drop = db.db.prepare('DELETE FROM announced WHERE message_id = ? AND chat_id = ?');
-  for (const id of ids) drop.run(id, chat);
+  const remove = db.db.prepare('DELETE FROM announced WHERE message_id = ? AND chat_id = ?');
+  for (const id of ids) remove.run(id, chat);
 }
 
 export async function wakeDue(store, { lease, send, ready, now, clock = Date.now, log = defaultLog, fallback, signal, onSent } = {}) {
@@ -333,7 +308,8 @@ export async function wakeDue(store, { lease, send, ready, now, clock = Date.now
     if (!selected) return tried; // lease lost: stop, write nothing more
     const picked = selected.value;
     if (!picked) continue;
-    const { bot, n, fresh, hold, token, before = null } = picked;
+    const { bot, n, fresh, token } = picked;
+    // A round that lost the lease sends nothing.
     if (!held()) {
       log(`heyfleet: lease lost before the wake for ${bot} was sent to chat ${chat}; nothing sent, nothing changed, this round stops; its notices stay unread for inbox`);
       return tried;
@@ -364,18 +340,16 @@ export async function wakeDue(store, { lease, send, ready, now, clock = Date.now
     }
     if (outcome !== true) check?.cancel();
     if (outcome === true) {
-      if (token) {
-        const at = sentAt ?? now ?? clock();
-        if (!commit((db) => promote(db, chat, token, at))) {
-          check?.cancel();
-          lostInFlight(bot, chat);
-          return tried;
-        }
+      const at = sentAt ?? now ?? clock();
+      if (!commit((db) => promote(db, chat, token, at))) {
+        check?.cancel();
+        lostInFlight(bot, chat);
+        return tried;
       }
       tried.push({ bot, chat, ok: true });
       sent(); // a send that did not say so itself: the check counts from here
     } else if (outcome === UNKNOWN) {
-      if (before !== null && !commit((db) => keepEarlier(db, chat, token, hold, before))) {
+      if (!commit((db) => drop(db, chat, token))) {
         lostInFlight(bot, chat);
         return tried;
       }
@@ -384,7 +358,7 @@ export async function wakeDue(store, { lease, send, ready, now, clock = Date.now
     } else {
       const released = commit((db) => {
         release(db, chat, fresh);
-        if (before === null || !keepEarlier(db, chat, token, hold, before)) clearWake(db, chat, hold);
+        drop(db, chat, token);
       });
       if (!released) {
         lostInFlight(bot, chat);

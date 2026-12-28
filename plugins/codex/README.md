@@ -120,14 +120,14 @@ Layout as the Codex app accepts it:
     once the chat is idle, so a line never stops a running turn or goes ahead of an earlier one. One retry: when a first line
     went out and the chat has not read its inbox 5 minutes after the line started (or, when no start was seen, after
     it was queued or its chat was opened for it), one more line is queued, which ends with `Again.`; only the notices of the first line cause it,
-    and an `inbox` call cancels it. Two first lines in a row share one retry, 5 minutes after the later one. Two chats of one name (`shop/home` and `shop/review`) are woken, counted and held apart.
-  - Codex starts a queued line only in a chat that the app has loaded. When a line has waited 30 s, the waker opens
-    its chat once with `/usr/bin/open -g codex://threads/<chat>` (`scripts/opener.js`), if a notice is still
+    and an `inbox` call cancels it. The lines of a chat share one retry, due 5 minutes after the earliest line that still waits for one: a later line never moves it later. The start of a line of ours counts for the oldest line with exactly that text that has not started. Two chats of one name (`shop/home` and `shop/review`) are woken, counted and held apart.
+  - Codex starts a queued line only in a chat that the app has loaded. When the oldest line that waits has waited 30 s, the waker opens
+    its chat once, for all lines that wait then, with `/usr/bin/open -g codex://threads/<chat>` (`scripts/opener.js`), if a notice is still
     unread there. It waits while ChatGPT is in front (asked with `/usr/bin/lsappinfo`), until nobody has used the
     keyboard or the mouse for 5 s (`/usr/sbin/ioreg`), and for 5 minutes after the
     chat's last prompt or `inbox` call or after it took its name, because a turn can still be running. One chat in
     30 s at most. A line that has not started an hour after that, or an hour after the queueing if its chat
-    was never opened, counts as lost: its chat is not opened for it any more.
+    was never opened, counts as lost: its chat is not opened for it any more; a retry that it earned still comes.
   - ChatGPT can take the front when it gets the link. For 3 s the waker looks, and then brings the app from before back
     once (`/usr/bin/open -b <bundle id>`), unless there was input meanwhile. Other wakes go on meanwhile.
   - Chat by chat, right before each queue, it checks again which notices that chat still has due,
@@ -138,14 +138,14 @@ Layout as the Codex app accepts it:
     reservations inside `lease.commit`, the notice stays unread, and the hint shows it at the chat's next prompt; the notices of a retry that the first line claimed stay unread for `inbox`, and the line says so.
   - An uncertain outcome — a 15 s timeout (killed with `SIGKILL`), termination by any signal, child output exceeding
     the output limit, or a stop of the process that runs the mailroom (the app closing a tool server, or the end of the mailroom process) — leaves open whether the queue happened: one log
-    line, the reservations and hold stay, so that chat gets no separate hint for those notices; they stay unread for
+    line, the reservations and the line stay, with no retry, so that chat gets no separate hint for those notices; they stay unread for
     the next `inbox` call and are counted by later hints.
   - A notice no chat routes to (neither its
     chat, nor its name's `home`, nor the fallback's `home` is set) stays unread, with one line in the audit log.
   - Only the process that holds the lease wakes, tied to the lease generation the round started under (checked inside
     every commit, right before the queue, and right after it). If the lease is lost after claiming notices for a chat,
     before `codex queue` runs or while it is in flight, the old round logs one line, writes nothing more and stops: its
-    claims, attempt and hold stay, and those notices stay unread for `inbox`
+    claims, attempt and line stay, with no retry, and those notices stay unread for `inbox`
     and are counted by a later hint.
   - Cost: each wake is one Codex turn (in a test about 17,400 cached input tokens and about 60 output tokens per
     step, two steps). It needs the Codex app open; with it closed, neither a tool server nor the mailroom process runs, and notices wait.

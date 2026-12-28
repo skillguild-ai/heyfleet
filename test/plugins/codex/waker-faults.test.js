@@ -29,7 +29,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { execFile } from 'node:child_process';
 import { promisify } from 'node:util';
-import { wakeDue, wakeHold, codexQueue } from '../../../plugins/codex/scripts/waker.js';
+import { wakeDue, codexQueue } from '../../../plugins/codex/scripts/waker.js';
 import { hintFor } from '../../../plugins/codex/scripts/hint.js';
 import { openStore } from '../../../core/store.js';
 import { Lease } from '../../../core/lease.js';
@@ -38,10 +38,22 @@ import { readAll } from '../../core/helpers/read-all.js';
 import { scratch, waitFor } from '../../core/helpers/procs.js';
 import { T0, MINUTE } from '../../core/helpers/messages.js';
 import { codexStore, transcript, hookInput, setIdentity, queueRecorder } from './helpers.js';
+import { lines } from './wake-lines.js';
 
 const realExecFile = promisify(execFile);
 
 const NOW = T0 + 5 * MINUTE;
+
+// The chat's line records, by what a lost lease leaves of them (2026-12-28).
+// Since then the round's own record stands for the hold: a round stopped
+// after its selection commit and before its launch leaves it pending and not
+// launched, so that the mailroom that takes over undoes it; a round stopped
+// while its line is queued leaves it pending and launched, so that the
+// mailroom that takes over keeps it as a line with no retry.
+const roundRecord = (store, chat) =>
+  lines(store, chat).map((l) => ({ pending: l.pending === true, launched: l.launched === true, ids: l.ids }));
+const stopped = (ids) => [{ pending: true, launched: false, ids }];
+const inFlight = (ids) => [{ pending: true, launched: true, ids }];
 const BUNDLED = '/Applications/ChatGPT.app/Contents/Resources/codex-cli/CodexCLI.app/Contents/MacOS/codex';
 const posixOnly = { skip: process.platform === 'win32', timeout: 30_000 };
 
@@ -181,7 +193,7 @@ test('lease taken over right after the selection commit, before queue: no queue,
   assert.equal(tried().length, 1, 'the other chat was not processed');
   const [[, chat]] = tried();
   assert.ok(w.claimed(chat).length > 0, 'the committed selection\'s claims stay');
-  assert.notEqual(wakeHold(w.store, chat), null, 'and its hold stays');
+  assert.deepEqual(roundRecord(w.store, chat), stopped(w.claimed(chat).length), 'and its record stays, not launched');
   assert.equal(w.hint(chat, NOW + 1000), '', 'claim stays: no hint');
   assertOneLeaseLine(logged.lines, ['the alpha secret body', 'the zeta secret body']);
 });
@@ -222,7 +234,7 @@ test('lease taken over and reacquired by the same Lease object right after the s
   assert.equal(tried().length, 1, 'the other chat was not processed');
   const [[, chat]] = tried();
   assert.ok(w.claimed(chat).length > 0, 'the committed selection\'s claims stay');
-  assert.notEqual(wakeHold(w.store, chat), null, 'and its hold stays');
+  assert.deepEqual(roundRecord(w.store, chat), stopped(w.claimed(chat).length), 'and its record stays, not launched');
   assertOneLeaseLine(logged.lines, ['the alpha secret body', 'the zeta secret body']);
 });
 
@@ -252,7 +264,7 @@ test('a notice for information and another one after lease takeover before queue
   assert.deepEqual(snapshot(w.store), after, 'nothing is written to store.db after the takeover');
   assert.deepEqual(w.claimed('chat-a'), [other.id, info.id].sort(), 'both claims stay');
   assert.deepEqual([other, info].map((m) => w.attempts(m.id, 'chat-a')), [1, 1], 'both attempts stay');
-  assert.notEqual(wakeHold(w.store, 'chat-a'), null, 'the hold stays');
+  assert.deepEqual(roundRecord(w.store, 'chat-a'), stopped(2), 'the record stays, not launched');
   assert.equal(w.hint('chat-a', NOW + 1000), '', 'both notices were claimed: prompt hint returns empty string');
   const inbox = readAll(w.store, { chat: 'chat-a', now: NOW + 1000 });
   assert.deepEqual(
@@ -326,7 +338,7 @@ async function lossInFlight(t, { answer, error, reacquire = false }) {
   }
   const before = snapshot(w.store);
   assert.ok(w.claimed(first).includes(idOf[first]), 'set-up: claimed before the queue call');
-  assert.notEqual(wakeHold(w.store, first), null, 'set-up: held before the queue call');
+  assert.deepEqual(roundRecord(w.store, first), inFlight(1), 'set-up: its record launched before the queue call');
   assert.deepEqual(logged.lines, [], 'set-up: nothing logged before queue settles');
 
   if (error) q.reject(error);
@@ -338,7 +350,7 @@ async function lossInFlight(t, { answer, error, reacquire = false }) {
   assert.deepEqual(q.calls.map(([chat]) => chat), [first], 'one queue call only: no further chat');
   assert.deepEqual(snapshot(w.store), before, 'nothing written to store.db after the takeover');
   assert.ok(w.claimed(first).includes(idOf[first]), 'the first chat\'s claim stays');
-  assert.notEqual(wakeHold(w.store, first), null, 'the first chat\'s hold stays');
+  assert.deepEqual(roundRecord(w.store, first), inFlight(1), 'the first chat\'s record stays as it was');
   assert.equal(w.attempts(idOf[second], second), 0, 'the second chat was not processed');
   assertOneLeaseLine(logged.lines, ['the alpha secret body', 'the zeta secret body']);
   return { w, other, intruder, first, second };
@@ -417,7 +429,7 @@ test('lease taken over between post-queue check() and the failure-release commit
   assert.ok(!result.some((entry) => entry.chat === second), 'second chat is not in result');
   assert.equal(w.attempts(idOf[second], second), 0, 'the second chat was not processed');
   assert.equal(w.claimed(chat).length, 1, 'the claim stays');
-  assert.notEqual(wakeHold(w.store, chat), null, 'the hold stays');
+  assert.deepEqual(roundRecord(w.store, chat), inFlight(1), 'the record stays as it was, launched');
   assertOneLeaseLine(logged.lines, ['the alpha secret body', 'the zeta secret body']);
 });
 
@@ -470,7 +482,7 @@ test('lease taken over and reacquired by the same Lease object between post-queu
   assert.ok(!result.some((entry) => entry.chat === second), 'second chat is not in result');
   assert.equal(w.attempts(idOf[second], second), 0, 'the second chat was not processed');
   assert.equal(w.claimed(chat).length, 1, 'the claim stays');
-  assert.notEqual(wakeHold(w.store, chat), null, 'the hold stays');
+  assert.deepEqual(roundRecord(w.store, chat), inFlight(1), 'the record stays as it was, launched');
   assertOneLeaseLine(logged.lines, ['the alpha secret body', 'the zeta secret body']);
 });
 

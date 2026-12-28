@@ -29,12 +29,20 @@ import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { startToolServer } from '../../../core/tool-server.js';
 import { startCodexToolServer } from '../../../plugins/codex/scripts/server.js';
-import { wakeDue, wakeHold, clearWake } from '../../../plugins/codex/scripts/waker.js';
+import { wakeDue, clearWake } from '../../../plugins/codex/scripts/waker.js';
 import { scratch, sleep } from '../../core/helpers/procs.js';
 import { certs, MINUTE } from '../../core/helpers/messages.js';
 import { fakeGoogle } from '../../core/helpers/google.js';
 import { mcpStreams, mcpClient } from '../../core/helpers/mcp-client.js';
 import { TOKENS, APP_CODEX, makeHome, codexStore, transcript, within, setIdentity, codexChat, preToolCall, queueRecorder, unreadLine } from './helpers.js';
+import { retrying } from './wake-lines.js';
+
+// Since 2026-12-28 each line keeps its own record, and what was the hold here
+// is a record that keeps a notice, so that a retry follows: the read cancels
+// the one present at it, and the record of a wake after the read keeps its
+// notice. (clearWake deletes the chat's records; the Codex server's read
+// empties their notices and keeps a line that still waits, for its start.)
+const held = (store) => retrying(store, 'chat-1');
 
 // The test holds the lease, so the server's mailroom (and waker) never takes it.
 const QUIET = { takeoverMs: 600_000, renewMs: 60_000, acquireEveryMs: 60_000, pollMs: 50, retryMs: 1000, minEmptyGapMs: 10 };
@@ -54,7 +62,7 @@ async function heldWorld(t, prefix) {
   const wake = () => wakeDue(ctx.store, { lease: ctx.lease, queue: q.queue, holdMs: HOLD, log: () => {} });
   const [first] = await ctx.seed([{ n: 1, toBot: 'kq', wake: true, body: 'BODY-1' }], { now: Date.now() });
   assert.deepEqual(await wake(), [{ bot: 'kq', chat: 'chat-1', ok: true }], 'set-up: the first wake');
-  assert.notEqual(wakeHold(ctx.store, 'chat-1'), null, 'set-up: held');
+  assert.equal(held(ctx.store).length, 1, 'set-up: held');
   const { chatFor } = await codexChat();
   const desktop = transcript(s.dir, 'Codex Desktop');
   // The inbox call from chat-1 as Codex makes it: the PreToolUse hook, then
@@ -73,7 +81,7 @@ function lateWake(w) {
   seen.onCall = ({ tool, chat }) => {
     if (tool !== 'inbox' || chat !== 'chat-1') return undefined;
     seen.calls += 1;
-    seen.atOnCall = wakeHold(w.ctx.store, 'chat-1');
+    seen.atOnCall = held(w.ctx.store);
     seen.afterRead = (async () => {
       await w.ctx.seed([{ n: 2, toBot: 'kq', wake: true }], { now: Date.now() });
       return w.wake();
@@ -87,9 +95,9 @@ async function assertLateWakeHolds(w, seen) {
   const second = await seen.afterRead;
   await sleep(100); // anything the server still does after onCall
   assert.equal(seen.calls, 1, 'onCall saw chat-1\'s inbox once');
-  assert.equal(seen.atOnCall, null, 'the hold present at the read is gone by onCall');
+  assert.deepEqual(seen.atOnCall, [], 'the hold present at the read is gone by onCall');
   assert.deepEqual(second, [{ bot: 'kq', chat: 'chat-1', ok: true }], 'the wake for notice 2 was queued');
-  assert.notEqual(wakeHold(w.ctx.store, 'chat-1'), null, 'its hold survives the inbox call');
+  assert.equal(held(w.ctx.store).length, 1, 'its hold survives the inbox call');
   assert.ok(w.q.calls[1][1].startsWith(unreadLine(1, 'kq')), w.q.calls[1][1]);
 
   // While that wake is outstanding, a further notice gets its own line at

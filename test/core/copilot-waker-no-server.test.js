@@ -10,7 +10,7 @@
 // anything else (true, null, an error, no serverRuns) gives none. No line
 // after a failed or uncertain send, or when the waker stopped before the
 // timer fired. Nothing else changes: no further send, and announced,
-// attempts and the hold stay as they are without the check.
+// attempts and the wake's record stay as they are without the check.
 //
 // A real store under <repo>/.tmp with notices stored through receiveBatch
 // (codexStore: the file name is cosmetic), the real Lease, `send` and
@@ -46,17 +46,27 @@ const rows = (store) => {
   return rest;
 };
 
-// The rows with the token of each retry row taken out. Since 2026-12-28 a first
-// wake writes its retry row with a token of 8 random bytes, so that a round
-// promotes only its own row: two runs never share it. Each token must still be
-// there, 16 hex digits; all else in the row is compared as before.
+// The rows with the token of each wake record taken out. Since 2026-12-28 a
+// first wake writes its record with a token of 8 random bytes, so that a
+// round promotes only its own record: two runs never share it. Since the same
+// day the records stand in the chat's row copilot-wake-chat:<chat>, as
+// { chat, wakes }, and no copilot-wake-again row is written. Each token must
+// still be there, 16 hex digits; all else in the row is compared as before.
 const TOKEN = /^[0-9a-f]{16}$/;
 const untokened = (snap) => ({
   ...snap,
   state: snap.state.map((row) => {
-    if (!row.key.startsWith('copilot-wake-again:')) return row;
-    const { token, ...value } = JSON.parse(row.value);
-    assert.match(String(token), TOKEN, `the retry row has its token: ${row.value}`);
+    assert.ok(!row.key.startsWith('copilot-wake-again:'), `no retry row is written: ${row.key}`);
+    if (!row.key.startsWith('copilot-wake-chat:')) return row;
+    const { wakes, ...rest } = JSON.parse(row.value);
+    assert.ok(Array.isArray(wakes), `the chat's row holds its wake records: ${row.value}`);
+    const value = {
+      ...rest,
+      wakes: wakes.map(({ token, ...record }) => {
+        assert.match(String(token), TOKEN, `the wake record has its token: ${row.value}`);
+        return record;
+      }),
+    };
     return { ...row, value };
   }),
 });
@@ -212,7 +222,7 @@ test('stop() before the timer fires: no check and no line', T, async (t) => {
 // fires only on tick, and each look at the rows follows an explicit event (the
 // send's call, the attempt written, the line logged). No real time passes
 // between them; the test's timeout is only containment.
-test('the check changes no row: announced, attempts, the hold and the rest are as without it', T, async (t) => {
+test('the check changes no row: announced, attempts, the wake\'s record and the rest are as without it', T, async (t) => {
   const worlds = { plain: await world(t), checked: await world(t) };
   t.mock.timers.enable({ apis: ['setInterval', 'setTimeout'] });
   const run = async (opts) => {
@@ -237,9 +247,9 @@ test('the check changes no row: announced, attempts, the hold and the rest are a
   const plain = await run({ check: false });
   const checked = await run({ check: true });
   assert.deepEqual(checked.end, checked.afterSend, 'the check wrote nothing');
-  assert.deepEqual(untokened(checked.end), untokened(plain.end), 'the same rows as a waker with no check, but for the random token of the retry row');
+  assert.deepEqual(untokened(checked.end), untokened(plain.end), 'the same rows as a waker with no check, but for the random token of the wake record');
   assert.ok(checked.end.announced.length === 1 && checked.end.attempts.length === 1, `set-up: one claim and one attempt: ${JSON.stringify(checked.end)}`);
-  assert.ok(checked.end.state.some((row) => row.key === 'copilot-wake-chat:chat-1'), 'the hold stays');
+  assert.ok(checked.end.state.some((row) => row.key === 'copilot-wake-chat:chat-1'), 'the row of the wake\'s record stays');
   assert.deepEqual(checked.sent, plain.sent, 'the same one send');
   assert.deepEqual(plain.lines, []);
   assert.deepEqual(checked.lines, [noServerLine('kq', 'chat-1')]);

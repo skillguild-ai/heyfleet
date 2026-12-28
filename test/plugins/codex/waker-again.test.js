@@ -223,7 +223,10 @@ test('the prompt hook seeing the line start before the queue ended does not canc
 
 // ============================================================ what the retry counts
 
-test('a notice that came in the 5 minutes gets its line at once, behind the first, counting both; the two share one retry 5 minutes after the later line; no third line', async (t) => {
+// Since the maintainer's promise of 2026-12-28 ("never later because other
+// notices came") each first line keeps its own retry: A's at 5, B's at 7.
+// Until then the two shared one retry, 5 minutes after the later line.
+test('a notice that came in the 5 minutes gets its line at once, behind the first, counting both; each line has its own retry, A\'s at 5 and B\'s at 7; no third line', async (t) => {
   const w = world(t, { opens: false });
   await w.notice(at(0));
   await w.round(at(0));
@@ -232,15 +235,21 @@ test('a notice that came in the 5 minutes gets its line at once, behind the firs
   assert.deepEqual(brief(await w.round(at(2))), WOKEN, 'B\'s line at once');
   assert.deepEqual(w.timeline(), [q(0, 1), q(2 * MIN, 2)], 'counting both');
   assert.equal(w.prompt(at(2) + SECOND, 'hello'), '', 'B was announced in its line: no hint');
-  await w.rounds(3, 6);
-  assert.deepEqual(await w.round(at(7) - 1), [], 'no retry at 5, none before 7');
-  assert.deepEqual(brief(await w.round(at(7))), WOKEN);
-  assert.deepEqual(w.timeline(), [q(0, 1), q(2 * MIN, 2), qa(7 * MIN, 2)], 'the shared retry counts both');
+  await w.rounds(3, 4);
+  assert.deepEqual(await w.round(at(5) - 1), [], 'no retry before 5');
+  assert.deepEqual(brief(await w.round(at(5))), WOKEN, 'A\'s own retry at 5');
+  assert.deepEqual(w.timeline(), [q(0, 1), q(2 * MIN, 2), qa(5 * MIN, 2)], 'A\'s retry counts both unread');
+  await w.rounds(6, 6);
+  assert.deepEqual(await w.round(at(7) - 1), [], 'B\'s retry not before 7');
+  assert.deepEqual(brief(await w.round(at(7))), WOKEN, 'B\'s own retry at 7');
+  assert.deepEqual(w.timeline(), [q(0, 1), q(2 * MIN, 2), qa(5 * MIN, 2), qa(7 * MIN, 2)]);
   await w.rounds(8, 119);
-  assert.deepEqual(w.timeline(), [q(0, 1), q(2 * MIN, 2), qa(7 * MIN, 2)], 'no third line for A or B');
+  assert.deepEqual(w.timeline(), [q(0, 1), q(2 * MIN, 2), qa(5 * MIN, 2), qa(7 * MIN, 2)], 'no third line for A or B');
 });
 
-test('A at 0, B at 2 at once, their shared retry at 7, C at 21 and its retry at 26, each with the count 3 at the end; A and B cause nothing after 7', async (t) => {
+// Since 2026-12-28 each first line keeps its own retry (see above): A's at 5,
+// B's at 7. Until then A and B shared one retry at 7.
+test('A at 0, B at 2 at once, A\'s retry at 5 and B\'s at 7, C at 21 and its retry at 26, each with the count 3 at the end; A and B cause nothing after 7', async (t) => {
   const w = world(t, { opens: false });
   await w.notice(at(0));
   await w.rounds(0, 1);
@@ -248,15 +257,16 @@ test('A at 0, B at 2 at once, their shared retry at 7, C at 21 and its retry at 
   await w.rounds(2, 20);
   await w.notice(at(21));
   await w.rounds(21, 119);
-  assert.deepEqual(w.timeline(), [q(0, 1), q(2 * MIN, 2), qa(7 * MIN, 2), q(21 * MIN, 3), qa(26 * MIN, 3)]);
+  assert.deepEqual(w.timeline(), [q(0, 1), q(2 * MIN, 2), qa(5 * MIN, 2), qa(7 * MIN, 2), q(21 * MIN, 3), qa(26 * MIN, 3)]);
 });
 
 // ============================================================ the notices of the first line are gone
 
 // Since the maintainer's rule of 2026-12-28 ("the join goes") B gets its line
-// at 2 and is a cause of the shared retry at 7, which then counts B alone;
-// until then B waited for minute 5 and had its own first line there.
-test('A expired before minute 5 without a read: no retry at 5, B, which came at minute 2, gets its line at 2, and the shared retry at 7 counts B alone', async (t) => {
+// at 2; until then B waited for minute 5 and had its own first line there.
+// Since the same day B's line has its own retry, at 7, which counts B alone;
+// A's line keeps no notice once A expired, so it gives no retry at 5.
+test('A expired before minute 5 without a read: no retry at 5, B, which came at minute 2, gets its line at 2, and B\'s own retry at 7 counts B alone', async (t) => {
   const w = world(t, { opens: false });
   await w.notice(at(0), { expires: at(4) });
   await w.round(at(0));
@@ -267,9 +277,10 @@ test('A expired before minute 5 without a read: no retry at 5, B, which came at 
 });
 
 // Since the maintainer's rule of 2026-12-28 ("the join goes") B gets its line
-// at 2 and the first chat's shared retry at 7 counts B alone; until then B
-// waited for minute 5 and had its own first line there, with a retry at 10.
-test('A now routes to a second chat before minute 5, without a read: B\'s line at 2, the first chat\'s shared retry at 7 counts B alone, and the second chat gets its own first line and retry', async (t) => {
+// at 2; until then B waited for minute 5 and had its own first line there,
+// with a retry at 10. Since the same day the first chat's retry at 7 is B's
+// own line's, and counts B alone: A no longer routes there.
+test('A now routes to a second chat before minute 5, without a read: B\'s line at 2, B\'s own retry at 7 in the first chat counts B alone, and the second chat gets its own first line and retry', async (t) => {
   const w = world(t, { opens: false, name: 'main' }); // main is the default fallback
   await w.notice(at(0), { toBot: 'kx' });
   await w.round(at(0));
@@ -534,18 +545,25 @@ test('a retry whose outcome is uncertain (a time limit, or a stop): one line wit
   }
 });
 
+// Since 2026-12-28 (the design of the round's launch): a round stopped before
+// its line was launched sent nothing, and the mailroom that takes over undoes
+// it. Its first round then wakes again: A's retry, which was not used, and B's
+// first announcement, in one line at 6; B's own retry follows at 11. Each
+// notice still causes two lines at most. Until then the round stopped before
+// the queue counted as used, and nothing more came. A round lost while its
+// line was queued may have sent it: no line follows from either mailroom.
 test('a retry stopped by a lost lease, before or while it is queued: one line with every notice of the retry, and no third line from either mailroom', async (t) => {
   const cases = [
-    ['before the queue', 'lost-before', (w) => ({ lease: watchLease(w.ctx.lease, { check: () => false }) })],
+    ['before the queue', 'lost-before', (w) => ({ lease: watchLease(w.ctx.lease, { check: () => false }) }), [qa(6 * MIN, 2), qa(11 * MIN, 2)]],
     ['while it is queued', 'lost-in-flight', (w) => {
       w.answer = () => {
         w.ctx.lease.release();
         return true;
       };
       return {};
-    }],
+    }, []],
   ];
-  for (const [what, kind, make] of cases) {
+  for (const [what, kind, make, after] of cases) {
     await t.test(what, async (st) => {
       const w = world(st, { opens: false });
       const a = await w.notice(at(0));
@@ -564,7 +582,8 @@ test('a retry stopped by a lost lease, before or while it is queued: one line wi
         w.now = at(m);
         await wakeDue(other, { lease: intruder, queue: w.queue, now: at(m), log: () => {}, opens: false });
       }
-      assert.equal(w.timeline().length, queuedBefore, 'no third line');
+      assert.deepEqual(w.timeline().slice(queuedBefore), after, 'what the mailroom that took over queued');
+      assert.deepEqual(w.timeline().slice(0, queuedBefore), what === 'before the queue' ? [q(0, 1)] : [q(0, 1), qa(5 * MIN, 2)], 'set-up: what went out before');
     });
   }
 });

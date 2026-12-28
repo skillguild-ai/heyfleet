@@ -111,7 +111,7 @@ test('an app that is still starting: the notice is stored, but nothing is sent a
     const { attempts, announced, hold } = wakeRows(w.store);
     assert.deepEqual(attempts, [{ message_id: w.id, chat_id: CHAT_1, channel: 'send', count: 1 }]);
     assert.deepEqual(announced, [{ message_id: w.id, chat_id: CHAT_1 }]);
-    assert.ok(hold, 'the chat is held after its wake');
+    assert.ok(hold, 'the wake\'s record is kept after its wake (since 2026-12-28 the row holds records, not a hold)');
   });
   assert.deepEqual(sendRuns(), [], 'only the server\'s own send was used');
 });

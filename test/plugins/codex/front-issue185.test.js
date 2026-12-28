@@ -20,11 +20,12 @@ import assert from 'node:assert/strict';
 import path from 'node:path';
 import { performance } from 'node:perf_hooks';
 import { pathToFileURL } from 'node:url';
-import { openWaiting, startWaker, wakeDue, wakeHold } from '../../../plugins/codex/scripts/waker.js';
+import { openWaiting, startWaker, wakeDue } from '../../../plugins/codex/scripts/waker.js';
 import { setChat } from '../../../core/chats.js';
 import { scratch, sleep as realSleep, waitFor } from '../../core/helpers/procs.js';
 import { DAY, HOUR, MINUTE, SECOND, T0 } from '../../core/helpers/messages.js';
 import { codexStore, queueRecorder, scriptsDir, within } from './helpers.js';
+import { lines } from './wake-lines.js';
 
 // Loaded per test, so that a missing module fails each test by name.
 const chatOpener = async (options) => (await import(pathToFileURL(path.join(scriptsDir, 'opener.js')).href)).chatOpener(options);
@@ -783,6 +784,10 @@ test('without clock and sleep it takes the real ones: 250 ms between two looks, 
 // ============================================================ the waker
 
 const NOW = T0 + 5 * MINUTE; // when the line is queued
+// Since 2026-12-28 the line's own record (wakeRecords) says what the hold
+// said: when it was queued, that it waits for an opening, and when its chat
+// was opened for it.
+const WAITING = [{ at: NOW, ids: 1, open: true }];
 const GIVEN = 30 * SECOND;
 const FRONT = { app: FINDER, askedAt: NOW }; // a yes of a stand-in opener
 
@@ -823,7 +828,7 @@ test('openWaiting hands the app that behind gave, and its signal, to open; a nul
   };
   const round = (now) => openWaiting(w.store, { lease: w.lease, opener, now, signal, log: () => {} });
   assert.equal(await round(NOW + GIVEN), null);
-  assert.deepEqual(wakeHold(w.store, CHAT), { chat: CHAT, at: NOW, waiting: true });
+  assert.deepEqual(lines(w.store, CHAT), WAITING, 'nothing marked as opened');
   front = { app: EDITOR, askedAt: NOW + GIVEN };
   assert.equal(await round(NOW + GIVEN + SECOND), CHAT);
   assert.deepEqual(calls, [['behind', true], ['behind', true], ['open', CHAT, true, true]], 'the object as it is');
@@ -843,7 +848,7 @@ test('a round with the real opener: the idle time is the last question before th
   assert.equal(await round(), CHAT);
   assert.deepEqual(m.kinds(), [...ASKED, 'link', 'chatgpt', 'chatgpt', 'chatgpt', 'idle', 'back']);
   assert.deepEqual(m.brought(), [EDITOR]);
-  assert.equal(wakeHold(w.store, CHAT).opened, NOW + GIVEN);
+  assert.equal(lines(w.store, CHAT)[0].opened, NOW + GIVEN);
 });
 
 // The transaction that marks the chat as opened waits for a lock: time passes
@@ -1067,7 +1072,7 @@ test('no opening begins after stop(), also when a round was still running or the
     await soon(stopped, 'stop() to end');
     await realSleep(50);
     assert.deepEqual(held.opened, []);
-    assert.deepEqual(wakeHold(w.store, CHAT), { chat: CHAT, at: NOW, waiting: true }, 'not marked: the next mailroom opens it');
+    assert.deepEqual(lines(w.store, CHAT), WAITING, 'not marked: the next mailroom opens it');
   });
 });
 

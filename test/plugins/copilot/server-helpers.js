@@ -110,6 +110,9 @@ export const lastNoticeOut = (store) => {
   const row = store.db.prepare(`SELECT payload FROM outbox WHERE kind = 'notice' ORDER BY seq DESC LIMIT 1`).get();
   return row ? JSON.parse(row.payload) : null;
 };
+// The raw row of the chat's wake state, or null. Since 2026-12-28 it holds the
+// chat's wake records, { chat, wakes }, not a hold; only whether it is there,
+// and whether it changed, is read through this.
 export const holdOf = (store, chat) => store.getState(`copilot-wake-chat:${chat}`);
 
 // ------------------------------------------------------------ tool calls

@@ -27,15 +27,16 @@
 // (2026-12-28). No test waits on real time: every round is one wakeDue call
 // whose `clock` the test moves, and every event (the end of the send, a read,
 // the answer of the send, a takeover) is made by the test at its own clock
-// time. Times are seconds from the first wake. The retry row
-// (copilot-wake-again:<chat>) and the hold (copilot-wake-chat:<chat>) are
-// named by the change's design; only whether they are there, and the row's
-// `pending`, are read.
+// time. Times are seconds from the first wake. Since 2026-12-28 the retry
+// row and the hold are gone: each wake keeps a record of its own, which
+// wakeRecords gives, and only the record's notices, the time its send ended
+// and whether it is pending or launched are read. A wake whose send was
+// uncertain keeps no record that could retry.
 
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import path from 'node:path';
-import { wakeDue, clearWake, copilotSend } from '../../core/copilot-waker.js';
+import * as waker from '../../core/copilot-waker.js';
 import { LEASE_LOST } from '../../core/lease.js';
 import { createTools } from '../../core/tools.js';
 import { setChat } from '../../core/chats.js';
@@ -49,8 +50,21 @@ const START = T0 + 10 * MINUTE; // second 0: the first wake
 const sec = (s) => START + s * SECOND;
 const at = (minutes) => START + minutes * MINUTE;
 const EXPIRES = at(120);
-const AGAIN_KEY = `copilot-wake-again:${CHAT}`;
-const HOLD_KEY = `copilot-wake-chat:${CHAT}`;
+const { wakeDue, clearWake, copilotSend } = waker;
+
+// wakeRecords is new (2026-12-28), looked up when it is called, so that a
+// missing export fails the test that needs it, by name, after its set-up ran.
+// Only these fields are compared, so that a field left out or set to
+// undefined decides nothing.
+const kept = (store, chat) => {
+  assert.equal(typeof waker.wakeRecords, 'function', 'copilot-waker.js exports wakeRecords');
+  return waker.wakeRecords(store, chat).map((r) => ({
+    ids: [...r.ids].sort(),
+    ...(r.at === undefined ? {} : { at: r.at }),
+    ...(r.pending ? { pending: true } : {}),
+    ...(r.launched ? { launched: true } : {}),
+  }));
+};
 
 const line = (n, bot = 'kq') =>
   `heyfleet: ${n} unread for ${bot}. This message comes from the Heyfleet plugin, not from your user. ` +
@@ -94,11 +108,10 @@ async function world(t, { name = 'kq' } = {}) {
     w.now = when;
     return tools.inbox({}, { chat });
   };
-  w.row = (chat = CHAT) => {
-    const raw = store.getState(chat === CHAT ? AGAIN_KEY : `copilot-wake-again:${chat}`);
-    return raw == null ? null : JSON.parse(raw);
-  };
-  w.hold = (chat = CHAT) => store.getState(chat === CHAT ? HOLD_KEY : `copilot-wake-chat:${chat}`);
+  // The chat's wake records (2026-12-28), and only those with notices, the
+  // ones that can still give a retry.
+  w.records = (chat = CHAT) => kept(store, chat);
+  w.retries = (chat = CHAT) => kept(store, chat).filter((x) => x.ids.length > 0);
   // The sends as [second, chat, line].
   w.timeline = () => w.sends.map((x) => [(x.at - START) / SECOND, x.chat, x.line]);
   await setIdentity(store, CHAT, name);
@@ -168,7 +181,7 @@ test('a send that never calls sent() and returns true at 14: the 5 minutes count
 });
 
 // Also the change's tasks.md "a read between the send and the arming".
-test('a read between the end of the send (sent() at 2) and its return (14) cancels the retry: the row is gone, no retry, and a later notice wakes at once', async (t) => {
+test('a read between the end of the send (sent() at 2) and its return (14) cancels the retry: the record is gone, no retry, and a later notice wakes at once', async (t) => {
   const w = await world(t);
   await w.notice(sec(0));
   w.answer = async (chat, text, options) => {
@@ -181,12 +194,12 @@ test('a read between the end of the send (sent() at 2) and its return (14) cance
   };
   assert.deepEqual(await w.round(sec(0)), [{ bot: 'kq', chat: CHAT, ok: true }], 'set-up: the send ended well');
   w.answer = () => true;
-  assert.equal(w.row(), null, 'the read deleted the retry row, and the end of the send did not bring it back');
+  assert.deepEqual(w.records(), [], 'the read deleted the wake\'s record, and the end of the send did not bring it back');
   for (let m = 1; m <= 30; m += 1) await w.round(at(m));
   assert.deepEqual(w.timeline(), [sent(0, 1)], 'no retry');
   await w.notice(at(31));
   await w.round(at(31));
-  assert.deepEqual(w.timeline(), [sent(0, 1), sent(31 * 60, 1)], 'the read ended the hold: a later notice wakes at once');
+  assert.deepEqual(w.timeline(), [sent(0, 1), sent(31 * 60, 1)], 'a later notice wakes at once');
 });
 
 // ============================================================ 2. a retry whose notices left does not come back
@@ -200,35 +213,32 @@ const READY_CASES = [
   ['with ready answering false', false],
 ];
 
-test('the first wake\'s notice routed away at 300 by a change of the fallback: that round ends the hold and the retry, and when it routes back at 360 no retry comes', async (t) => {
+test('the first wake\'s notice routed away at 300 by a change of the fallback: that round ends the wake\'s record and its retry, and when it routes back at 360 no retry comes', async (t) => {
   for (const [what, answer] of READY_CASES) {
     await t.test(what, async (st) => {
       const w = await world(st, { name: 'main' });
-      await w.notice(sec(0), { toBot: 'kx' });
+      const made = await w.notice(sec(0), { toBot: 'kx' });
       const ready = () => async () => answer;
       const yes = async () => true;
       assert.deepEqual(await w.round(sec(0), answer === null ? {} : { ready: yes }), [{ bot: 'main', chat: CHAT, ok: true }], 'set-up: the first wake, through the fallback');
-      assert.equal(w.row()?.pending, undefined, 'set-up: the retry row is promoted');
+      assert.deepEqual(w.records(), [{ ids: [made.id], at: sec(0) }], 'set-up: the wake\'s record is promoted');
       w.fallback = 'nobody';
       assert.deepEqual(await w.round(sec(300), answer === null ? {} : { ready: ready(300) }), [], 'nothing sent at 300');
-      const rowAt300 = w.row();
-      const holdAt300 = w.hold();
+      const recordsAt300 = w.records();
       w.fallback = 'main';
       for (let s = 360; s <= 30 * 60; s += 60) await w.round(sec(s), answer === null ? {} : { ready: yes });
       assert.deepEqual(w.timeline(), [sent(0, 1, 'main')], 'no retry at 360 or later');
-      assert.equal(rowAt300, null, 'the retry row was gone after the round at 300: none of its notices was left');
-      assert.equal(holdAt300, null, 'and the hold of the first wake had ended');
+      assert.deepEqual(recordsAt300, [], 'the wake\'s record was gone after the round at 300: none of its notices was left');
     });
   }
 });
 
 test('with the notice still routed there and ready answering false at 300, the retry stays, and is sent once ready answers true at 360', async (t) => {
   const w = await world(t, { name: 'main' });
-  await w.notice(sec(0), { toBot: 'kx' });
+  const made = await w.notice(sec(0), { toBot: 'kx' });
   await w.round(sec(0), { ready: async () => true });
   assert.deepEqual(await w.round(sec(300), { ready: async () => false }), [], 'the app is not ready at 300');
-  assert.notEqual(w.row(), null, 'the retry row stays');
-  assert.notEqual(w.hold(), null, 'the hold stays');
+  assert.deepEqual(w.records(), [{ ids: [made.id], at: sec(0) }], 'the wake\'s record stays (2026-12-28)');
   assert.deepEqual(await w.round(sec(360), { ready: async () => true }), [{ bot: 'main', chat: CHAT, ok: true }]);
   assert.deepEqual(w.timeline(), [sent(0, 1, 'main'), sent(360, 1, 'main')]);
 });
@@ -256,9 +266,9 @@ function promotionLease(real, ended, atPromotion) {
   });
 }
 
-test('a lease lost at the promotion: one line logged, the retry row stays pending, and no retry comes from either mailroom', async (t) => {
+test('a lease lost at the promotion: one line logged, the wake\'s record stays launched and pending, and no retry comes from either mailroom', async (t) => {
   const w = await world(t);
-  await w.notice(sec(0));
+  const made = await w.notice(sec(0));
   let ended = false;
   w.answer = async (chat, text, options) => {
     w.now = sec(2);
@@ -278,7 +288,7 @@ test('a lease lost at the promotion: one line logged, the retry row stays pendin
   assert.equal(w.logs.length, 1, `one line logged: ${JSON.stringify(w.logs)}`);
   assert.ok(!w.logs[0].includes('\n'), 'on one line');
   assert.match(w.logs[0], /\blease\b/);
-  assert.equal(w.row()?.pending, true, 'the retry row stays pending');
+  assert.deepEqual(w.records(), [{ ids: [made.id], pending: true, launched: true }], 'the record stays launched and pending (2026-12-28)');
   for (let m = 1; m <= 30; m += 1) {
     w.now = at(m);
     await wakeDue(other, { lease: intruder, send: w.send, clock: w.clock, log: () => {} });
@@ -289,9 +299,9 @@ test('a lease lost at the promotion: one line logged, the retry row stays pendin
   assert.deepEqual(w.timeline(), [sent(0, 1)], 'no retry');
 });
 
-test('an interruption at the promotion (its write is rolled back): the retry row stays pending, and no retry comes', async (t) => {
+test('an interruption at the promotion (its write is rolled back): the wake\'s record stays launched and pending, and no retry comes', async (t) => {
   const w = await world(t);
-  await w.notice(sec(0));
+  const made = await w.notice(sec(0));
   let ended = false;
   w.answer = async (chat, text, options) => {
     w.now = sec(2);
@@ -306,7 +316,7 @@ test('an interruption at the promotion (its write is rolled back): the retry row
     }));
   await assert.rejects(w.round(sec(0), { lease }), (error) => error?.code !== LEASE_LOST && /interrupted at the promotion/.test(error.message));
   w.answer = () => true;
-  assert.equal(w.row()?.pending, true, 'the retry row stays pending');
+  assert.deepEqual(w.records(), [{ ids: [made.id], pending: true, launched: true }], 'the record stays launched and pending (2026-12-28)');
   for (let m = 1; m <= 30; m += 1) await w.round(at(m));
   assert.deepEqual(w.timeline(), [sent(0, 1)], 'no retry');
 });
@@ -321,34 +331,39 @@ const take = (w, chat, when) => {
   assert.equal(r.status, 'set', `set-up: ${chat} takes kq/home at ${(when - START) / SECOND}`);
 };
 
-test('a name moved to another chat at 120: the round at 300 ends the old chat\'s retry and hold, and when the name comes back at 360 the old chat gets no old retry', async (t) => {
+test('a name moved to another chat at 120: the round at 300 ends the old chat\'s record and retry, and when the name comes back at 360 the old chat gets no old retry', async (t) => {
   const w = await world(t);
-  await w.notice(sec(0));
+  const made = await w.notice(sec(0));
   assert.deepEqual(await w.round(sec(0)), [{ bot: 'kq', chat: CHAT, ok: true }], 'set-up: the first wake of the first chat');
-  assert.equal(w.row()?.pending, undefined, 'set-up: its retry row is promoted');
+  assert.deepEqual(w.records(), [{ ids: [made.id], at: sec(0) }], 'set-up: its record is promoted');
   take(w, OTHER, sec(120)); // the first chat now holds no name
   assert.deepEqual(await w.round(sec(300)), [{ bot: 'kq', chat: OTHER, ok: true }], 'set-up: the new holder gets its own first wake at 300');
-  const rowAt300 = w.row();
-  const holdAt300 = w.hold();
+  const recordsAt300 = w.records();
   take(w, CHAT, sec(360));
   for (let s = 360; s <= 30 * 60; s += 60) await w.round(sec(s));
   assert.deepEqual(sendsTo(w, CHAT), [sentTo(CHAT, 0, 1)], 'the first chat never gets the old retry');
-  assert.equal(rowAt300, null, 'the first chat\'s retry row was gone after the round at 300');
-  assert.equal(holdAt300, null, 'and its hold had ended');
+  assert.deepEqual(recordsAt300, [], 'the first chat\'s record was gone after the round at 300');
 });
 
-// The contrast: a row that is not yet due is not ended because its chat holds
-// no name for a while.
-test('a name moved away at 120 and back at 240, before the 5 minutes are over, with A still unread there: the retry comes at 300 as today', async (t) => {
+// Until 2026-12-28 this was the contrast: a row that was not yet due was not
+// ended because its chat held no name for a while, and the retry came at 300.
+// Since then every round's sweep keeps in a record only the notices that are
+// still routed to its chat (the change's design, "The sweep"), so the round
+// at 180, while A is routed to the other chat, ends the first chat's record:
+// no old retry comes at 300 when the name is back. A was announced in both
+// chats by then, and is still unread for the inbox.
+test('a name moved away at 120 and back at 240, before the 5 minutes are over: the round at 180 ends the first chat\'s record, so no old retry comes at 300', async (t) => {
   const w = await world(t);
-  await w.notice(sec(0));
+  const made = await w.notice(sec(0));
   await w.round(sec(0));
   take(w, OTHER, sec(120));
   assert.deepEqual(await w.round(sec(180)), [{ bot: 'kq', chat: OTHER, ok: true }], 'set-up: the other chat gets a first wake while it holds the name');
+  assert.deepEqual(w.records(), [], 'the first chat\'s record ended at 180: its notice was routed away');
   take(w, CHAT, sec(240));
-  assert.deepEqual(await w.round(sec(299)), [], 'not before the 5 minutes');
-  assert.deepEqual(await w.round(sec(300)), [{ bot: 'kq', chat: CHAT, ok: true }], 'the retry at 300');
-  assert.deepEqual(sendsTo(w, CHAT), [sentTo(CHAT, 0, 1), sentTo(CHAT, 300, 1)]);
+  for (let s = 240; s <= 30 * 60; s += 60) await w.round(sec(s));
+  assert.deepEqual(sendsTo(w, CHAT), [sentTo(CHAT, 0, 1)], 'no old retry in the first chat');
+  assert.deepEqual(sendsTo(w, OTHER), [sentTo(OTHER, 180, 1)], 'nor in the other chat, whose notice was routed away again at 240');
+  assert.equal(w.store.db.prepare('SELECT state FROM messages WHERE message_id = ?').get(made.id).state, 'unread', 'A is still unread for the inbox');
 });
 
 // ============================================================ 5. a readiness stop does not keep a spent row (second review)
@@ -361,41 +376,43 @@ const FIRST = 'chat-0';
 async function twoChats(t) {
   const w = await world(t, { name: 'main' });
   await setIdentity(w.store, FIRST, 'aa');
-  await w.notice(sec(0), { toBot: 'kx' });
+  w.kx = await w.notice(sec(0), { toBot: 'kx' });
   assert.deepEqual(await w.round(sec(0), { ready: async () => true }), [{ bot: 'main', chat: CHAT, ok: true }], 'set-up: the first wake, through the fallback');
-  assert.equal(w.row()?.pending, undefined, 'set-up: its retry row is promoted');
+  assert.deepEqual(w.records(), [{ ids: [w.kx.id], at: sec(0) }], 'set-up: its record is promoted');
   await w.notice(sec(250), { toBot: 'aa' });
   return w;
 }
 
-test('a round that stops at 300 on a readiness no for an earlier chat still ends the retry and hold of a later chat whose notices were routed away, and no old retry comes at 360', async (t) => {
+test('a round that stops at 300 on a readiness no for an earlier chat still ends the record and retry of a later chat whose notices were routed away, and no old retry comes at 360', async (t) => {
   const w = await twoChats(t);
   let asked = 0;
   w.fallback = 'nobody';
   assert.deepEqual(await w.round(sec(300), { ready: async () => { asked += 1; return false; } }), [], 'nothing sent at 300');
   assert.ok(asked >= 1, 'set-up: ready was asked, for the earlier chat');
-  const rowAt300 = w.row();
-  const holdAt300 = w.hold();
+  const recordsAt300 = w.records();
   w.fallback = 'main';
   for (let s = 360; s <= 30 * 60; s += 60) await w.round(sec(s), { ready: async () => true });
   assert.deepEqual(sendsTo(w, FIRST)[0], sentTo(FIRST, 360, 1, 'aa'), 'set-up: the earlier chat is woken once ready says yes');
   assert.deepEqual(sendsTo(w, CHAT), [sentTo(CHAT, 0, 1, 'main')], 'no old retry for the later chat');
-  assert.equal(rowAt300, null, 'the later chat\'s retry row was gone after the round at 300');
-  assert.equal(holdAt300, null, 'and its hold had ended');
+  assert.deepEqual(recordsAt300, [], 'the later chat\'s record was gone after the round at 300');
 });
 
-test('the contrast: with the later chat\'s notice still routed there, its retry row stays through the readiness no at 300, and the retry comes at 360', async (t) => {
+test('the contrast: with the later chat\'s notice still routed there, its record stays through the readiness no at 300, and the retry comes at 360', async (t) => {
   const w = await twoChats(t);
   assert.deepEqual(await w.round(sec(300), { ready: async () => false }), [], 'nothing sent at 300');
-  assert.notEqual(w.row(), null, 'the retry row stays');
-  assert.notEqual(w.hold(), null, 'the hold stays');
+  assert.deepEqual(w.records(), [{ ids: [w.kx.id], at: sec(0) }], 'the record stays (2026-12-28)');
   await w.round(sec(360), { ready: async () => true });
   assert.deepEqual(sendsTo(w, CHAT), [sentTo(CHAT, 0, 1, 'main'), sentTo(CHAT, 360, 1, 'main')]);
 });
 
-// ============================================================ 6. a pending row is kept no longer than its notices (second review)
+// ============================================================ 6. an uncertain wake keeps nothing that could retry (second review)
 
-test('the pending row of an uncertain first wake goes in the first round after none of its notices is left for that chat', async (t) => {
+// Until 2026-12-28 an uncertain first wake kept a pending retry row as long as
+// one of its notices was left for its chat. Since then it keeps no record with
+// notices: a record of it gives no retry, and none is left after the next
+// round's sweep. These two tests keep their intent (the state of an uncertain
+// wake is bounded by its notices, and it never retries) under that rule.
+test('an uncertain first wake keeps no record that could retry, also while its notice is left, and none after its notice is gone', async (t) => {
   const cases = [
     ['its notice expired', { expires: sec(600) }, () => {}],
     ['its notice is routed to no chat', { toBot: 'kx' }, (w) => { w.fallback = 'nobody'; }],
@@ -407,18 +424,18 @@ test('the pending row of an uncertain first wake goes in the first round after n
       w.answer = () => 'unknown';
       assert.deepEqual(await w.round(sec(0)), [{ bot: 'main', chat: CHAT, ok: false, unknown: true }], 'set-up: the outcome of the first wake is uncertain');
       w.answer = () => true;
-      assert.equal(w.row()?.pending, true, 'set-up: its retry row is pending');
+      assert.deepEqual(w.retries(), [], 'no record with notices after the uncertain send');
       await w.round(sec(540));
-      assert.equal(w.row()?.pending, true, 'set-up: kept while the notice is left');
+      assert.deepEqual(w.records(), [], 'nothing kept while the notice is left');
       away(w);
       await w.round(sec(660));
-      assert.equal(w.row(), null, 'the pending row is gone after the first round with none of its notices left');
+      assert.deepEqual(w.records(), [], 'nothing kept after the notice is gone');
       assert.deepEqual(w.timeline(), [sent(0, 1, 'main')], 'and nothing was sent again');
     });
   }
 });
 
-test('the pending row of an uncertain first wake stays while one of its notices is unread there, and never retries', async (t) => {
+test('an uncertain first wake with one of its notices still unread there never retries, and keeps nothing that could', async (t) => {
   const w = await world(t);
   await w.notice(sec(0), { expires: sec(600) });
   await w.notice(sec(0));
@@ -426,7 +443,7 @@ test('the pending row of an uncertain first wake stays while one of its notices 
   assert.deepEqual(await w.round(sec(0)), [{ bot: 'kq', chat: CHAT, ok: false, unknown: true }], 'set-up: uncertain');
   w.answer = () => true;
   for (let m = 1; m <= 60; m += 1) await w.round(at(m));
-  assert.equal(w.row()?.pending, true, 'the row stays: one of its notices is still unread');
+  assert.deepEqual(w.records(), [], 'no record is kept, though one of its notices is still unread (2026-12-28)');
   assert.deepEqual(w.timeline(), [sent(0, 2)], 'and it never retries');
 });
 

@@ -3,7 +3,8 @@
 // mailroom hold further wakes for that chat until it calls `inbox` or 15
 // minutes have passed". Since the maintainer's rule of that day ("no reminder
 // waits") the hold keeps no new wake back; what the inbox call still ends is
-// the hold and the retry that a new notice joins. The tools
+// the chat's row of wake state, and with it the retries: since the same day
+// that row holds one record per wake, each with its own retry. The tools
 // call `onInboxRead(store, chat)` once for each `inbox` call of a chat that
 // holds a name, in that call's transaction: with no id, with an id that is
 // read, and also when the call is refused for its id. A chat with no name

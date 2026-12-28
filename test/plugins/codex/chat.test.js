@@ -7,7 +7,7 @@
 // most recently bound chat of a bot was woken).
 //
 // Requirement: the Codex plugin
-//   (hooks.json PreToolUse, chatFor, hintFor, waker.js wakeHold/clearWake,
+//   (hooks.json PreToolUse, chatFor, hintFor, waker.js wakeRecords/clearWake,
 //   onCall clearing the hold on inbox), core/tools.js and
 //   core/tool-server.js (chat_ticket redeemed and removed; single use; a
 //   move logged in ~/.heyfleet/<harness>/chats.log).
@@ -19,7 +19,7 @@
 //
 // The seam: chatFor for a session_id, its updatedInput passed to
 // startCodexToolServer through an MCP client; effects read with hintFor,
-// wakeDue and wakeHold. The server's mailroom never takes the lease (the test
+// wakeDue and wakeRecords. The server's mailroom never takes the lease (the test
 // holds it), so its own waker stays idle and the test runs wakeDue itself.
 
 import { test } from 'node:test';
@@ -37,6 +37,7 @@ import {
   APP_CODEX, TOKENS, makeHome, codexStore, codexStoreFile, transcript, listTree, within, pluginDir, scriptsDir,
   hintObject, hookInput, preToolCall, queueRecorder, unreadLine, codexChat,
 } from './helpers.js';
+import { retrying } from './wake-lines.js';
 import { pathToFileURL } from 'node:url';
 
 const waker = () => import(pathToFileURL(path.join(scriptsDir, 'waker.js')).href);
@@ -325,10 +326,12 @@ test('set once, then moved: chat 1 keeps kq/home against another whoami; chat 2 
 // A successful inbox call from a chat ends that chat's hold. No hold keeps a
 // new notice back any more, and no notice waits for the retry of an earlier
 // line (the maintainer's rule of 2026-12-28, "no reminder waits"): notice 2
-// gets its own line at once, while the hold is there.
+// gets its own line at once, while the hold is there. Since 2026-12-28 the
+// hold is a line record that keeps a notice, for its retry: the chat's own
+// inbox call cancels it, another chat's does not.
 test('an inbox call from the woken chat ends its hold; an inbox from another chat does not; a new notice gets its line at once either way', T, async (t) => {
   const { wakeDue } = await import('../../../plugins/codex/scripts/waker.js');
-  const { wakeHold } = await waker();
+  const held = (chat) => retrying(w.ctx.store, chat).length > 0;
   const w = await serverWorld(t);
   await w.callText('chat-1', 'whoami', { bot: 'kq' });
   await w.callText('chat-2', 'whoami', { bot: 'ops' });
@@ -336,16 +339,16 @@ test('an inbox call from the woken chat ends its hold; an inbox from another cha
   const q = queueRecorder(true);
   const wake = () => wakeDue(w.ctx.store, { lease: w.ctx.lease, queue: q.queue, holdMs: 600_000, log: () => {} });
   assert.deepEqual(await wake(), [{ bot: 'kq', chat: 'chat-1', ok: true }]);
-  assert.notEqual(wakeHold(w.ctx.store, 'chat-1'), null, 'held after the wake');
+  assert.equal(held('chat-1'), true, 'held after the wake');
 
   await w.callText('chat-2', 'inbox');
-  assert.notEqual(wakeHold(w.ctx.store, 'chat-1'), null, 'another chat\'s inbox leaves the hold');
+  assert.equal(held('chat-1'), true, 'another chat\'s inbox leaves the hold');
   await w.ctx.seed([{ n: 2, toBot: 'kq', wake: true }], { now: Date.now() });
   assert.deepEqual(await wake(), [{ bot: 'kq', chat: 'chat-1', ok: true }], 'notice 2: its own line at once, while the hold is there');
   assert.ok(q.calls[1][1].startsWith(unreadLine(2, 'kq')), q.calls[1][1]);
 
   await w.callText('chat-1', 'inbox');
-  assert.equal(wakeHold(w.ctx.store, 'chat-1'), null, 'its own inbox ends it');
+  assert.equal(held('chat-1'), false, 'its own inbox ends it');
   await w.callText('chat-1', 'inbox'); // the second of the two: one in each answer (2026-12-24)
   await w.ctx.seed([{ n: 3, toBot: 'kq', wake: true }], { now: Date.now() });
   assert.deepEqual(await wake(), [{ bot: 'kq', chat: 'chat-1', ok: true }], 'a fresh notice wakes at once');

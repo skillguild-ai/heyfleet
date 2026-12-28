@@ -417,8 +417,10 @@ test('Claude Code to Copilot over the fake Google: every notice, one for informa
 // Since 2026-12-28 a wake that nobody read is retried once 5 minutes after it
 // went out. Until the maintainer's rule of 2026-12-28 ("no reminder waits",
 // and "the join goes") the third notice waited for that retry and the fourth
-// for 15 minutes after it; now each is sent at once, and the second and third
-// wakes share one retry, 5 minutes after the later. Since a review on 2026-12-28
+// for 15 minutes after it; now each is sent at once. Since the same day each
+// wake keeps its own retry: the second wake's at 5 minutes, the third's, sent
+// a minute later, at 6; until then the two shared one, 5 minutes after the
+// later. Since a review on 2026-12-28
 // the waker's clock is the test's own and moves only when the test moves it,
 // from a time fixed at the start, so no real time decides a result; each check follows an explicit event (the wake looked for, or
 // rounds(): a full waker round that began after the call). The rounds
@@ -426,7 +428,7 @@ test('Claude Code to Copilot over the fake Google: every notice, one for informa
 // server beside its mailroom, the MCP streams and the fake Google; mocked
 // timers would stop those too, and the server gives no call that runs one
 // round.
-test('after an inbox call a further notice wakes the chat again at once; without one too, the two wakes share one retry 5 minutes later, and no 15 minutes follow it', { timeout: 120_000 }, async (t) => {
+test('after an inbox call a further notice wakes the chat again at once; without one too, each of the two wakes has its own retry 5 minutes after it, and no 15 minutes follow', { timeout: 120_000 }, async (t) => {
   await withServers(async (open, openWith) => {
     const base = Date.now();
     let offset = 0;
@@ -440,22 +442,29 @@ test('after an inbox call a further notice wakes the chat again at once; without
     await p.notify('kq', 'two');
     await wakes(2, 'the wake after an inbox call');
 
-    // No inbox call since the second wake, made at base: the third notice is
-    // sent at once all the same.
+    // No inbox call since the second wake, made at base: the third notice, a
+    // minute later, is sent at once all the same.
+    offset = 60 * 1000;
     await p.notify('kq', 'three');
     await wakes(3, 'the third wake, at once');
     offset = 5 * 60 * 1000 - 1;
     await p.rounds();
     assert.equal(p.sends().length, 3, 'no retry 1 ms before 5 minutes');
     offset = 5 * 60 * 1000;
-    await wakes(4, 'the shared retry of the second and third wakes at 5 minutes');
+    await wakes(4, 'the second wake\'s own retry at 5 minutes');
+    offset = 6 * 60 * 1000 - 1;
+    await p.rounds();
+    assert.equal(p.sends().length, 4, 'the third wake\'s retry not 1 ms before its own 5 minutes');
+    offset = 6 * 60 * 1000;
+    await wakes(5, 'the third wake\'s own retry at 6 minutes');
     await p.notify('kq', 'four');
-    await wakes(5, 'the fourth notice at once after the retry: no 15 minutes');
-    offset = 10 * 60 * 1000 - 1;
+    await wakes(6, 'the fourth notice at once after the retries: no 15 minutes');
+    offset = 11 * 60 * 1000 - 1;
     await p.rounds();
     assert.deepEqual(p.sends(), [
       [CHAT_1, fixedLine('kq', 1)],
       [CHAT_1, fixedLine('kq', 1)],
+      [CHAT_1, fixedLine('kq', 2)],
       [CHAT_1, fixedLine('kq', 2)],
       [CHAT_1, fixedLine('kq', 2)],
       [CHAT_1, fixedLine('kq', 3)],
