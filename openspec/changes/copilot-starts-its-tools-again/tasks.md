@@ -41,10 +41,10 @@
   - a launch that fails: the extension's file made unreadable in the test build, the call fails and the agent's answer names `/mcp reload`;
   - if the gap cannot be made to happen: say so, keep the issue open, and claim nothing more than the bounded attempt
   - then the published release back in place, and its version checked
-  - Result (2026-12-28), as checked: the gap did not come, so its recovery by the start tool is not shown live and the gap stays open; the tool was dormant before any call; a healthy call answered connected, and the extension ended at idle unload and at an app quit; in the two off places checked the tool was not listed, so its off answer was not exercised; the failed activation was seen twice, but the `/mcp reload` advice was not seen live (the agent did not open the skill); the sentence on `/mcp reload` in the tool's description was added after and not tried live; the published release was put back and checked each time. Marked done with this note, since a failed launch is rare and Copilot is used sparingly (maintainer's direction, 2026-12-28); the details are in `docs/design.md`
+  - Result (2026-12-28), as checked: the gap did not come, so its recovery by the start tool is not shown live and the gap stays open; the tool was dormant before any call; a healthy call answered connected, and the extension ended at idle unload and at an app quit; in the two off places checked the tool was not listed, so its off answer was not exercised; the failed activation was seen twice, but the `/mcp reload` advice was not seen live (the agent did not open the skill); the published release was put back and checked each time. Marked done with this note, since a failed launch is rare and Copilot is used sparingly (maintainer's direction, 2026-12-28); the details are in `docs/design.md`
 
 ## 4. Review and archive
 
-- [ ] 4.1 Answer the review round
+- [x] 4.1 Answer the review round
 - [x] 4.2 Write the result with its date into `docs/design.md`
 - [ ] 4.3 Archive this change as the last commit

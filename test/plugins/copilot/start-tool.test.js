@@ -67,14 +67,12 @@ const L_DOWN = 'it does not run';
 const L_UNCONFIRMED = 'not confirmed';
 
 // The declaration, as the brief and design.md "The declared tool" give it.
-// Its last sentence carries the /mcp reload advice for a failed call of the
-// tool itself: an extension that cannot load cannot answer, but Copilot still
-// shows the declared description (proposal.md; live rerun of 2026-12-28).
+// Its description says only what the tool does, and holds no advice to the
+// agent (the change's spec.md: "Its description SHALL say only what it does").
 const TOOL = {
   name: 'heyfleet_start_tools',
   description:
-    "Starts Heyfleet's own tool server again in this chat when Copilot lists it as failed or not started. Takes no input and does nothing else. " +
-    'If this call fails, ask your user to type /mcp reload in this chat and send it.',
+    "Starts Heyfleet's own tool server again in this chat when Copilot lists it as failed or not started. Takes no input and does nothing else.",
   parameters: { type: 'object', properties: {}, additionalProperties: false },
   skipPermission: true,
 };

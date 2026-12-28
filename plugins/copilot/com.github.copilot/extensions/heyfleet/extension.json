@@ -4,7 +4,7 @@
   "tools": [
     {
       "name": "heyfleet_start_tools",
-      "description": "Starts Heyfleet's own tool server again in this chat when Copilot lists it as failed or not started. Takes no input and does nothing else. If this call fails, ask your user to type /mcp reload in this chat and send it.",
+      "description": "Starts Heyfleet's own tool server again in this chat when Copilot lists it as failed or not started. Takes no input and does nothing else.",
       "parameters": { "type": "object", "properties": {}, "additionalProperties": false },
       "skipPermission": true
     }
