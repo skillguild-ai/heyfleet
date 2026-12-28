@@ -27,6 +27,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { once } from 'node:events';
 import { spawn } from 'node:child_process';
+import { Writable } from 'node:stream';
 import { pathToFileURL } from 'node:url';
 import { scratch } from '../../core/helpers/procs.js';
 import {
@@ -169,8 +170,11 @@ function fakeChat({ state: initial = DOWN, afterStart, start = 'resolve', hold =
       return () => { const i = chat.handlers.indexOf(entry); if (i >= 0) chat.handlers.splice(i, 1); };
     },
   };
+  // Returns what each handler returned (a shutdown handler may return a promise).
   chat.emit = (event) => {
-    for (const [type, fn] of [...chat.handlers]) if (type === null || type === event.type) fn(event);
+    const results = [];
+    for (const [type, fn] of [...chat.handlers]) if (type === null || type === event.type) results.push(fn(event));
+    return results;
   };
   chat.shutdown = () => chat.emit({ type: 'session.shutdown', data: {} });
   // Resolves once the calls so far satisfy pred (no clock).
@@ -261,6 +265,8 @@ const MODULE_ENV = { COPILOT_EXTENSION_INITIALIZATION: 'module' };
 
 // Runs one extension process on chat: runExtension with the app's ancestry,
 // the mark `module`, home, and a line recorder, unless opts say otherwise.
+// When opts hold `stderr`, no writeLine is passed at all: the line goes to
+// that stream through the default writer.
 // Returns the joined definition and call(args) for the tool's handler.
 async function started(w, chat, opts = {}) {
   const { runExtension } = await loadStartTool();
@@ -272,7 +278,7 @@ async function started(w, chat, opts = {}) {
     join,
     home: w.home,
     ...lookups(appAncestry()),
-    writeLine: (line) => { lines.push(line); },
+    ...('stderr' in opts ? {} : { writeLine: (line) => { lines.push(line); } }),
     ...opts,
   });
   assert.equal(out, chat.session, 'runExtension resolves to the joined session');
@@ -1238,10 +1244,29 @@ await runExtension({
   exeOf: (pid) => table[pid]?.[0] ?? null,
   parentOf: (pid) => table[pid]?.[1] ?? null,
 });
+// Calls the tool (synchronously, from the caller's step) and gives its answer
+// if it came within n turns of the event loop: a step count, not a time.
+async function answerWithin(n) {
+  let done = null;
+  const p = handler({}, { sessionId: session.sessionId, toolCallId: 'c', toolName: 'heyfleet_start_tools', arguments: {} });
+  p.then((a) => { done = { a }; }, () => { done = { a: 'THE CALL THREW' }; });
+  for (let i = 0; i < n && !done; i++) await new Promise((r) => setImmediate(r));
+  return done ? done.a : 'NOT ANSWERED WITHIN ' + n + ' TURNS';
+}
+const FULL = 1 << 20;
 process.on('message', async (m) => {
   if (m.op === 'call') {
-    const answer = await handler({}, { sessionId: session.sessionId, toolCallId: 'c', toolName: 'heyfleet_start_tools', arguments: {} });
+    const answer = await answerWithin(50);
     process.send({ op: 'answer', answer, starts });
+  } else if (m.op === 'fill-and-call') {
+    // Fill the stderr pipe, which the parent does not read, until 1 MiB of
+    // this script's own data waits unsent in process.stderr (far more than
+    // the parent's read buffer can take), then, in the same step, the call.
+    const chunk = 'x'.repeat(65535) + '\\n';
+    for (let writes = 0; process.stderr.writableLength < FULL && writes < 1024; writes++) process.stderr.write(chunk);
+    const full = process.stderr.writableLength >= FULL;
+    const answer = await answerWithin(50);
+    process.send({ op: 'answer', answer, starts, full });
   } else if (m.op === 'exit') {
     process.exit(0);
   }
@@ -1259,7 +1284,12 @@ function nextMessage(child, what) {
   });
 }
 
-async function childRun(t, { closeStderr }) {
+// closeStderr: the parent destroys its end of the pipe before the first call.
+// fillPipe: the parent does not read stderr until the child has exited; the
+// child fills the pipe and makes the call that starts in the same step.
+// The captured stderr is returned only after the child's `close`, when the
+// pipe is drained (review of 2026-12-28, second look, point 1).
+async function childRun(t, { closeStderr = false, fillPipe = false } = {}) {
   const s = scratch(t, 'issue130-epipe-');
   const home = path.join(s.dir, 'home');
   fs.mkdirSync(home, { recursive: true });
@@ -1272,20 +1302,24 @@ async function childRun(t, { closeStderr }) {
   });
   t.after(() => { if (child.exitCode === null && child.signalCode === null) child.kill(); });
   let stderr = '';
-  child.stderr.on('data', (d) => { stderr += d; });
+  const read = () => child.stderr.on('data', (d) => { stderr += d; });
+  if (!fillPipe) read();
   const exited = once(child, 'exit');
+  const closedChild = once(child, 'close');
   assert.deepEqual(await nextMessage(child, 'ready'), { op: 'ready' }, 'the child joined');
   if (closeStderr) {
     const closed = once(child.stderr, 'close');
     child.stderr.destroy();
     await closed;
   }
-  child.send({ op: 'call' });
+  child.send({ op: fillPipe ? 'fill-and-call' : 'call' });
   const first = await nextMessage(child, 'the call that starts');
   child.send({ op: 'call' });
   const second = await nextMessage(child, 'the later call');
   child.send({ op: 'exit' });
   const [code, signal] = await exited;
+  if (fillPipe) read();
+  await closedChild;
   return { first, second, code, signal, stderr };
 }
 
@@ -1304,4 +1338,243 @@ test('finding 3, the contrast: with the stderr pipe open, the same answers, the 
   assert.equal(r.code, 0);
   assert.equal(r.signal, null);
   assert.deepEqual(r.stderr.split('\n').filter((l) => l.startsWith('heyfleet:')), [lineFor(CHAT_1, L_DOWN)], 'the default writer puts the line on stderr');
+});
+
+// Spec (delta): "SHALL NOT hold up that end"; "A line that cannot be written
+// SHALL change nothing." A pipe that the parent does not read, filled first,
+// then the call that starts: its answer, a later call and a requested exit
+// still come. The answer must come within 50 turns of the child's event loop
+// while the pipe stays full (a step count, not a time). Only on macOS, the
+// platform of the desktop app: there Node writes to a pipe on stderr without
+// blocking, so filling it is a finite loop; elsewhere the loop could block
+// on a full pipe, and this case is skipped.
+test('second look, point 2, a full pipe: with the default stderr full and unread, the call that starts is answered, a later call gets asked-before, and the child exits 0 when told to', { skip: process.platform !== 'darwin' && 'filling a stderr pipe without blocking is known only on macOS' }, async (t) => {
+  const r = await childRun(t, { fillPipe: true });
+  assert.deepEqual(r.first, { op: 'answer', answer: STARTED_DOWN, starts: 1, full: true }, 'set-up: the pipe was full; the started answer while it stays full, one start');
+  assert.deepEqual(r.second, { op: 'answer', answer: ASKED_BEFORE, starts: 1 }, 'a later call: asked before, no second start');
+  assert.equal(r.signal, null, 'not killed');
+  assert.equal(r.code, 0, 'the requested exit comes');
+});
+
+// ============================================================ review of 2026-12-28, second look, point 2: the line never waits
+//
+// Spec (delta) line 9: once started, the extension "SHALL NOT hold up that
+// end"; line 38: "A line that cannot be written SHALL change nothing." The
+// default writer (no writeLine given) writes the line, with a newline, to the
+// stream `stderr` (default process.stderr) best effort: it does not wait for
+// the write or for room, it handles the stream's errors, it drops the line
+// when the stream still holds unsent data, and it touches the stream only
+// when it has a line. Driven by a Writable whose _write the test controls.
+
+// A stand-in for the extension's stderr. Its _write records each chunk and,
+// by mode, takes it ('take'), keeps its callback until release() ('hold'), or
+// calls back with an error ('fail'). `stream` is what the extension gets: a
+// view that records every property the extension reads or sets on it.
+function testStream({ mode = 'take', ...options } = {}) {
+  const s = { mode, chunks: [], pending: [], touched: [] };
+  s.target = new Writable({
+    ...options,
+    write(chunk, encoding, callback) {
+      s.chunks.push(String(chunk));
+      if (s.mode === 'hold') s.pending.push(callback);
+      else if (s.mode === 'fail') callback(new Error('SECRET-ERROR-TEXT: EPIPE'));
+      else callback();
+    },
+  });
+  s.stream = new Proxy(s.target, {
+    get(obj, prop) {
+      s.touched.push(prop);
+      const v = Reflect.get(obj, prop, obj);
+      return typeof v === 'function' ? v.bind(obj) : v;
+    },
+    set(obj, prop, value) { s.touched.push(prop); return Reflect.set(obj, prop, value, obj); },
+    has(obj, prop) { s.touched.push(prop); return Reflect.has(obj, prop); },
+  });
+  s.release = () => { s.mode = 'take'; for (const cb of s.pending.splice(0)) cb(); };
+  return s;
+}
+
+// Errors that reach no handler in this process during a test (an `error`
+// event with no listener ends up here); the monitor changes nothing else.
+function watchUncaught(t) {
+  const seen = [];
+  const onError = (err, origin) => { seen.push(`${origin}: ${err?.message}`); };
+  process.on('uncaughtExceptionMonitor', onError);
+  t.after(() => process.off('uncaughtExceptionMonitor', onError));
+  return seen;
+}
+
+const nl = (line) => `${line}\n`;
+
+test('second look, point 2, positive: a stream that takes writes gets exactly one line, lineFor plus a newline, for the started call; off, healthy and other calls touch the stream not at all', async (t) => {
+  const w = world(t);
+  // Off by an ORCA_ variable: the stream is not touched.
+  {
+    const s = testStream();
+    const chat = fakeChat({ state: DOWN, afterStart: S.connected });
+    const run = await started(w, chat, { stderr: s.stream, env: { ...MODULE_ENV, ORCA_PANE_KEY: 'pane-1' } });
+    assert.equal(await run.call({}), OFF);
+    assert.deepEqual(s.touched, [], 'off: the stream is not touched');
+    assert.deepEqual(s.chunks, [], 'off: no line');
+  }
+  // One process: not set up, connected, starting, not listed, then down.
+  let setUp = false;
+  const s = testStream();
+  const chat = fakeChat({ state: DOWN, afterStart: S.connected });
+  const run = await started(w, chat, { stderr: s.stream, exists: () => setUp });
+  // Each call's own part of the chat's log: the off call asks nothing, each
+  // on call without a start the two questions.
+  const callsOf = async (expected, what) => {
+    const from = chat.calls.length;
+    assert.equal(await run.call({}), expected, what);
+    return names(chat).slice(from);
+  };
+  assert.deepEqual(await callsOf(OFF, 'not set up'), [], 'not set up: no control called');
+  setUp = true;
+  chat.state = S.connected;
+  assertPair(await callsOf(CONNECTED, 'healthy'), 'healthy');
+  chat.state = S.loadingTools;
+  assertPair(await callsOf(STARTING, 'starting'), 'starting');
+  chat.state = S.notListed;
+  assertPair(await callsOf(notConfirmed('not listed'), 'not listed'), 'not listed');
+  assert.deepEqual(s.touched, [], `joining and calls with no start touch the stream not at all: ${String(s.touched.map(String))}`);
+  assert.deepEqual(s.chunks, [], 'no line without a start');
+  chat.state = DOWN;
+  const startCall = await callsOf(STARTED_CONNECTED, 'the call that starts');
+  assert.equal(startCall.length, 5, `the call that starts: two questions, the start, two questions: ${JSON.stringify(startCall)}`);
+  assertPair(startCall.slice(0, 2), 'the call that starts: before the start');
+  assert.equal(startCall[2], 'startServer', 'the call that starts: the start comes after both questions');
+  assertPair(startCall.slice(3), 'the call that starts: after the start');
+  assert.deepEqual(s.chunks, [nl(lineFor(CHAT_1, L_CONNECTED))], 'exactly one line, with a newline, on the given stderr');
+  assert.ok(s.touched.length > 0, 'the started call does use the stream');
+  assertPair(await callsOf(CONNECTED, 'a later call'), 'a later call');
+  assert.deepEqual(s.chunks, [nl(lineFor(CHAT_1, L_CONNECTED))], 'still one line');
+  assert.equal(startsOf(chat).length, 1, 'one start in the whole process');
+  assert.equal(chat.calls.length, 13, `the whole log: three pairs, the start's five, one pair: ${JSON.stringify(names(chat))}`);
+  assertOnlyAllowed(chat, 'positive');
+});
+
+test('second look, point 2: a write that never completes holds up nothing: the call that starts is answered while its line is still being written, and a later call gets asked-before with no second start or line', async (t) => {
+  const w = world(t);
+  const seen = watchUncaught(t);
+  const s = testStream({ mode: 'hold' });
+  const chat = fakeChat({ state: DOWN, afterStart: DOWN });
+  const run = await started(w, chat, { stderr: s.stream });
+  assert.equal(await within(run.call({}), 'the call that starts, its write held'), STARTED_DOWN);
+  assert.deepEqual(s.chunks, [nl(lineFor(CHAT_1, L_DOWN))], 'the line went to the stream');
+  assert.equal(s.pending.length, 1, 'and its write is still pending: never released');
+  assert.ok(s.target.writableLength > 0, 'the stream still holds it');
+  assert.equal(await within(run.call({}), 'a later call'), ASKED_BEFORE);
+  assert.equal(startsOf(chat).length, 1, 'one start');
+  assert.equal(s.chunks.length, 1, 'no second line');
+  assertOnlyAllowed(chat, 'held write');
+  assert.deepEqual(seen, [], 'no uncaught error');
+});
+
+test('second look, point 2: a shutdown report with a started call open answers it at once while the line\'s write is pending, and the shutdown handler itself is not kept pending by the line', async (t) => {
+  const w = world(t);
+  const seen = watchUncaught(t);
+  const s = testStream({ mode: 'hold' });
+  const chat = fakeChat({ state: DOWN, afterStart: S.connected, hold: ['startServer'] });
+  const run = await started(w, chat, { stderr: s.stream });
+  const one = run.call({});
+  await chat.until((calls) => calls.some((c) => c[0] === 'startServer'));
+  await turns();
+  assert.equal(names(chat).length, 3, 'set-up: the start is out');
+  const results = chat.shutdown();
+  const calledAtReport = chat.calls.length;
+  assert.equal(await within(one, 'the started call, at the shutdown report'), STARTED_UNCONFIRMED);
+  assert.deepEqual(s.chunks, [nl(lineFor(CHAT_1, L_UNCONFIRMED))], 'its line went to the stream');
+  assert.equal(s.pending.length, 1, 'and its write is still pending');
+  for (const r of results) {
+    if (r && typeof r.then === 'function') await within(Promise.resolve(r), 'the shutdown handler\'s own promise, while the write is pending');
+  }
+  assert.equal(await within(run.call({}), 'a call after the report'), notConfirmed('the chat is closing'));
+  assert.equal(chat.release(), 1, 'the start settles after the report');
+  await turns();
+  assert.equal(chat.calls.length, calledAtReport, 'no control called after the report');
+  assert.equal(s.chunks.length, 1, 'one line');
+  assert.deepEqual(seen, [], 'no uncaught error');
+});
+
+test('second look, point 2: a stream that emits error after the write (its write calls back with an error, or the stream is destroyed with an error while the write is held): no uncaught error, the answers as before', async (t) => {
+  const w = world(t);
+  const seen = watchUncaught(t);
+  for (const how of ['write calls back with an error', 'destroyed with an error while held']) {
+    const s = testStream({ mode: how.startsWith('write') ? 'fail' : 'hold' });
+    const chat = fakeChat({ state: DOWN, afterStart: DOWN });
+    const run = await started(w, chat, { stderr: s.stream });
+    assert.equal(await within(run.call({}), `${how}: the call that starts`), STARTED_DOWN, how);
+    assert.deepEqual(s.chunks, [nl(lineFor(CHAT_1, L_DOWN))], `${how}: the line was tried`);
+    if (how.startsWith('destroyed')) s.target.destroy(new Error('SECRET-ERROR-TEXT: destroyed'));
+    await turns(); // the stream's error and close events run on the next ticks
+    assert.equal(s.target.destroyed, true, `${how}: set-up: the stream is destroyed by its error`);
+    assert.deepEqual(seen, [], `${how}: no uncaught error`);
+    assert.equal(await within(run.call({}), `${how}: a later call`), ASKED_BEFORE, how);
+    assert.equal(startsOf(chat).length, 1, `${how}: one start`);
+    chat.state = S.connected;
+    assert.equal(await within(run.call({}), `${how}: connected now`), CONNECTED, how);
+  }
+  assert.deepEqual(seen, [], 'no uncaught error');
+});
+
+test('second look, point 2: a stream already destroyed, one already ended, and one whose write throws: no crash, the same answers, and no line reaches the stream; a healthy stream beside them gets its line', async (t) => {
+  const w = world(t);
+  const seen = watchUncaught(t);
+  const cases = [
+    ['destroyed before the call', () => { const s = testStream(); s.target.destroy(); return s; }],
+    ['ended before the call (not destroyed)', () => { const s = testStream({ autoDestroy: false }); s.target.end(); return s; }],
+    ['its write throws', () => {
+      const s = testStream();
+      s.attempts = 0;
+      s.target.write = () => { s.attempts++; throw new Error('SECRET-ERROR-TEXT: write threw'); };
+      return s;
+    }],
+  ];
+  for (const [how, make] of cases) {
+    const s = make();
+    await turns(); // set-up: the stream's own destroy or finish has run
+    const chat = fakeChat({ state: DOWN, afterStart: DOWN });
+    const run = await started(w, chat, { stderr: s.stream });
+    assert.equal(await within(run.call({}), `${how}: the call that starts`), STARTED_DOWN, how);
+    await turns();
+    assert.deepEqual(s.chunks, [], `${how}: no line reaches the stream`);
+    if ('attempts' in s) assert.ok(s.attempts <= 1, `${how}: tried at most once`);
+    assert.deepEqual(seen, [], `${how}: no uncaught error`);
+    assert.equal(await within(run.call({}), `${how}: a later call`), ASKED_BEFORE, how);
+    assert.equal(startsOf(chat).length, 1, `${how}: one start`);
+    assertOnlyAllowed(chat, how);
+  }
+  // Contrast: a healthy stream, the same chat, gets the line.
+  const s = testStream();
+  const chat = fakeChat({ state: DOWN, afterStart: DOWN });
+  const run = await started(w, chat, { stderr: s.stream });
+  assert.equal(await run.call({}), STARTED_DOWN);
+  assert.deepEqual(s.chunks, [nl(lineFor(CHAT_1, L_DOWN))], 'a healthy stream gets the line');
+});
+
+test('second look, point 2: when the stream still holds unsent data, the line is dropped, not added behind it; the answers as before; without unsent data the same stream gets it', async (t) => {
+  const w = world(t);
+  const seen = watchUncaught(t);
+  const s = testStream({ mode: 'hold' });
+  s.target.write('PRIOR LINE\n'); // set-up: a write of someone else's, held in _write
+  assert.equal(s.target.writableLength, 'PRIOR LINE\n'.length, 'set-up: unsent data waits');
+  const chat = fakeChat({ state: DOWN, afterStart: S.connected });
+  const run = await started(w, chat, { stderr: s.stream });
+  assert.equal(await within(run.call({}), 'the call that starts'), STARTED_CONNECTED);
+  assert.equal(s.target.writableLength, 'PRIOR LINE\n'.length, 'nothing was added behind the unsent data');
+  s.release();
+  await turns();
+  assert.deepEqual(s.chunks, ['PRIOR LINE\n'], 'once the stream drains, only the earlier data reached it: the line was dropped');
+  chat.state = DOWN;
+  assert.equal(await within(run.call({}), 'a later call'), ASKED_BEFORE);
+  assert.equal(startsOf(chat).length, 1, 'unsent data: one start');
+  assertOnlyAllowed(chat, 'unsent data');
+  assert.deepEqual(seen, [], 'no uncaught error');
+  // Contrast: the same kind of stream, held, with no data waiting, gets the line.
+  const s2 = testStream({ mode: 'hold' });
+  const chat2 = fakeChat({ state: DOWN, afterStart: S.connected });
+  const run2 = await started(w, chat2, { stderr: s2.stream });
+  assert.equal(await within(run2.call({}), 'no data waiting'), STARTED_CONNECTED);
+  assert.deepEqual(s2.chunks, [nl(lineFor(CHAT_1, L_CONNECTED))], 'no data waiting: the line is written');
 });
