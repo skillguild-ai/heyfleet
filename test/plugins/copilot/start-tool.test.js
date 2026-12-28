@@ -1024,29 +1024,31 @@ test('shutdown while a call\'s questions are out, before any start: the chat is 
 
 // ============================================================ the line (tasks 1.1)
 
+// Every answer here is bounded by event-loop turns (within): a line that
+// cannot be written and is let escape must fail by assertion, not by a hang.
 test('the line: one per start, with the chat\'s id and its outcome; none without a start; a line that cannot be written changes nothing', async (t) => {
   const w = world(t);
   {
     const chat = fakeChat({ state: DOWN, afterStart: S.connected, sessionId: CHAT_2 });
     const run = await started(w, chat);
-    assert.equal(await run.call({}), STARTED_CONNECTED);
+    assert.equal(await within(run.call({}), 'the call that starts'), STARTED_CONNECTED);
     assert.deepEqual(run.lines, [lineFor(CHAT_2, L_CONNECTED)], 'the joined chat\'s id');
     assert.ok(!run.lines[0].endsWith('\n'), 'given without a newline');
     chat.state = S.connected;
-    assert.equal(await run.call({}), CONNECTED);
+    assert.equal(await within(run.call({}), 'a later call'), CONNECTED);
     assert.equal(run.lines.length, 1, 'no line without a start');
   }
   {
     const tried = [];
     const chat = fakeChat({ state: DOWN, afterStart: S.connected });
     const run = await started(w, chat, { writeLine: (line) => { tried.push(line); throw new Error('EPIPE'); } });
-    assert.equal(await run.call({}), STARTED_CONNECTED, 'the same answer when the line cannot be written');
+    assert.equal(await within(run.call({}), 'the call that starts, its line throwing'), STARTED_CONNECTED, 'the same answer when the line cannot be written');
     assert.deepEqual(tried, [lineFor(CHAT_1, L_CONNECTED)], 'it tried the line once');
     assertOneStart(chat, 'a line that throws');
     chat.state = DOWN;
-    assert.equal(await run.call({}), ASKED_BEFORE, 'the process goes on as before');
+    assert.equal(await within(run.call({}), 'a later call in the down state, after the line threw'), ASKED_BEFORE, 'the process goes on as before');
     chat.state = S.connected;
-    assert.equal(await run.call({}), CONNECTED);
+    assert.equal(await within(run.call({}), 'a later call, connected, after the line threw'), CONNECTED);
     assert.equal(startsOf(chat).length, 1);
   }
 });
@@ -1356,31 +1358,270 @@ test('second look, point 2, a full pipe: with the default stderr full and unread
   assert.equal(r.code, 0, 'the requested exit comes');
 });
 
-// ============================================================ review of 2026-12-28, second look, point 2: the line never waits
+// ============================================================ review of 2026-12-28, third look: a full pipe with an empty queue
 //
 // Spec (delta) line 9: once started, the extension "SHALL NOT hold up that
 // end"; line 38: "A line that cannot be written SHALL change nothing." The
-// default writer (no writeLine given) writes the line, with a newline, to the
-// stream `stderr` (default process.stderr) best effort: it does not wait for
-// the write or for room, it handles the stream's errors, it drops the line
-// when the stream still holds unsent data, and it touches the stream only
-// when it has a line. Driven by a Writable whose _write the test controls.
+// review found that with the stderr pipe full but the stream's own queue
+// empty, a line given to stream.write stays as a pending write request and
+// keeps the process alive after shutdown. A real child, plain Node, default
+// stderr: it opens process.stderr (which makes the pipe non-blocking), the
+// parent stops reading, and the child fills descriptor 2 directly until even
+// a one-byte write gives EAGAIN, with process.stderr.writableLength 0. After
+// each reply and after the shutdown report the child reports its queued bytes
+// and its pending write requests (process.getActiveResourcesInfo()); then the
+// IPC channel is closed and the child must end by itself, with code 0, while
+// the parent still reads nothing. Driven by IPC messages and the child's exit
+// and close; answers bounded by event-loop turns; no timer. On a failure the
+// parent releases its reader and closes the channel, so that the child can end. Only
+// on macOS, as the case above: the fill loop needs a non-blocking pipe.
+
+const CHILD_FULL = `
+import fs from 'node:fs';
+import { pathToFileURL } from 'node:url';
+const [startTool, home] = process.argv.slice(2);
+const { runExtension } = await import(pathToFileURL(startTool).href);
+const table = {
+  600: ['/bin/zsh', 500],
+  500: ['/Users/someone/Library/Caches/copilot-sdk/cli/1.0.126-4/copilot-runtime', 400],
+  400: ['/Applications/GitHub Copilot.app/Contents/MacOS/github', 1],
+  1: ['/sbin/launchd', 0],
+};
+const down = { running: false };
+const list = { servers: [{ name: 'heyfleet', enabled: true, source: 'plugin', sourcePlugin: 'heyfleet', live: { status: 'failed' } }] };
+let starts = 0;
+let holdStart = false;
+const handlers = [];
+const session = {
+  sessionId: '${CHAT_1}',
+  rpc: { mcp: {
+    isServerRunning: async () => down,
+    listConfigured: async () => list,
+    // A held start never settles: a pending promise keeps nothing alive.
+    startServer: () => { starts++; return holdStart ? new Promise(() => {}) : Promise.resolve(undefined); },
+    restartServer: async () => { throw new Error('never'); },
+    stopServer: async () => { throw new Error('never'); },
+    reload: async () => { throw new Error('never'); },
+  } },
+  on(a, b) {
+    const entry = typeof a === 'function' ? [null, a] : [a, b];
+    handlers.push(entry);
+    return () => { const i = handlers.indexOf(entry); if (i >= 0) handlers.splice(i, 1); };
+  },
+};
+let handler;
+await runExtension({
+  env: { COPILOT_EXTENSION_INITIALIZATION: 'module' },
+  join: async (config) => { handler = config.tools.definitions[0].handler; return session; },
+  home,
+  exists: () => true,
+  pid: 600,
+  exeOf: (pid) => table[pid]?.[0] ?? null,
+  parentOf: (pid) => table[pid]?.[1] ?? null,
+});
+// Open process.stderr, as the extension's default writer does when it takes
+// it: this sets the pipe non-blocking.
+void process.stderr.writableLength;
+const turn = () => new Promise((r) => setImmediate(r));
+// The value of p if it settled within n turns of the event loop.
+async function within(p, n) {
+  let done = null;
+  p.then((a) => { done = { a }; }, () => { done = { a: 'THREW' }; });
+  for (let i = 0; i < n && !done; i++) await turn();
+  return done ? done.a : 'NOT SETTLED WITHIN ' + n + ' TURNS';
+}
+const call = () => handler({}, { sessionId: session.sessionId, toolCallId: 'c', toolName: 'heyfleet_start_tools', arguments: {} });
+// Fills descriptor 2 directly: 64 KiB writes; at EAGAIN a one-byte write; if
+// that one goes in, 64 KiB again. Full when the one-byte write gives EAGAIN.
+// Bounded by a count of writes (while the parent still reads, it may not get
+// full; once the parent reads no more, it always does).
+function fill() {
+  const big = Buffer.alloc(65536, 120);
+  const one = Buffer.from('x');
+  let bytes = 0;
+  for (let i = 0; i < 65536; i++) {
+    try { bytes += fs.writeSync(2, big); continue; } catch (e) { if (e.code !== 'EAGAIN') throw e; }
+    try { bytes += fs.writeSync(2, one); } catch (e) { if (e.code === 'EAGAIN') return { bytes, full: true }; throw e; }
+  }
+  return { bytes, full: false };
+}
+const writes = () => ({
+  queued: process.stderr.writableLength,
+  writeRequests: process.getActiveResourcesInfo().filter((r) => /WriteWrap/.test(r)),
+});
+async function shutdown() {
+  const out = [];
+  for (const [type, fn] of [...handlers]) if (type === null || type === 'session.shutdown') out.push(fn({ type: 'session.shutdown', data: {} }));
+  const settled = [];
+  for (const r of out) if (r && typeof r.then === 'function') settled.push(await within(Promise.resolve(r), 50));
+  return { handlers: out.length, pendingHandlers: settled.filter((v) => typeof v === 'string' && v.startsWith('NOT SETTLED')).length };
+}
+process.on('message', async (m) => {
+  if (m.op === 'fill') {
+    process.send({ op: 'filled', ...fill() });
+  } else if (m.op === 'fill-and-call') {
+    const f = fill();
+    const queuedBefore = process.stderr.writableLength;
+    const answer = await within(call(), 50);
+    await turn();
+    process.send({ op: 'answer', answer, starts, full: f.full, queuedBefore, ...writes() });
+  } else if (m.op === 'call') {
+    const answer = await within(call(), 50);
+    await turn();
+    process.send({ op: 'answer', answer, starts, ...writes() });
+  } else if (m.op === 'shutdown') {
+    const s = await shutdown();
+    await turn();
+    process.send({ op: 'shut', pendingHandlers: s.pendingHandlers, ...writes() });
+  } else if (m.op === 'fill-call-shutdown') {
+    holdStart = true;
+    const f = fill();
+    const queuedBefore = process.stderr.writableLength;
+    const p = call();
+    for (let i = 0; i < 50 && starts === 0; i++) await turn();
+    const startOut = starts === 1;
+    const s = await shutdown();
+    const answer = await within(p, 50);
+    await turn();
+    process.send({ op: 'answer', answer, starts, startOut, full: f.full, queuedBefore, pendingHandlers: s.pendingHandlers, ...writes() });
+  } else if (m.op === 'end') {
+    // Close the IPC channel from this side and do nothing else: the process
+    // then ends by itself once nothing keeps it alive. No process.exit.
+    process.disconnect();
+  }
+});
+process.send({ op: 'ready' });
+`;
+
+// Runs CHILD_FULL: primes the parent's reader until it reads no more, runs
+// `steps` (which send ops and assert on the replies), then has the child
+// close the IPC channel and waits for it to end by itself while still not
+// reading. (The channel is closed from the child's side: closed from the
+// parent's side, Node 26 emits the child's exit but never its close.)
+async function fullPipeRun(t, steps) {
+  const s = scratch(t, 'issue130-fullpipe-');
+  const home = path.join(s.dir, 'home');
+  fs.mkdirSync(home, { recursive: true });
+  const script = path.join(s.dir, 'child-full.mjs');
+  fs.writeFileSync(script, CHILD_FULL);
+  const child = spawn(process.execPath, [script, path.join(scriptsDir, 'start-tool.js'), home], {
+    cwd: s.dir,
+    env: envWithoutOrca(),
+    stdio: ['ignore', 'ignore', 'pipe', 'ipc'],
+  });
+  t.after(() => { if (child.exitCode === null && child.signalCode === null) child.kill(); });
+  let stderr = '';
+  let reading = false;
+  const read = () => { if (!reading) { reading = true; child.stderr.on('data', (d) => { stderr += d; }); } };
+  const exited = once(child, 'exit');
+  const closed = once(child, 'close');
+  const ask = async (op, what) => { child.send({ op }); return nextMessage(child, what); };
+  let ok = false;
+  try {
+    assert.deepEqual(await nextMessage(child, 'ready'), { op: 'ready' }, 'the child joined');
+    // Set-up: the parent's socket reads into its buffer, without a consumer,
+    // until its high-water mark, and then stops reading. Fill until it has.
+    const hwm = child.stderr.readableHighWaterMark;
+    for (let round = 0; round < 64 && child.stderr.readableLength < hwm; round++) await ask('fill', 'a fill');
+    assert.ok(child.stderr.readableLength >= hwm, `set-up: the parent's reader is at its high-water mark (${child.stderr.readableLength} of ${hwm}) and reads no more`);
+    await steps(ask);
+    child.send({ op: 'end' });
+    const [code, signal] = await exited;
+    assert.equal(signal, null, 'not killed');
+    assert.equal(code, 0, 'the child ends by itself, with code 0, while its stderr pipe stays full and unread');
+    ok = true;
+  } finally {
+    // On a failure: release the reader and close the channel, so that the
+    // child can end (t.after kills it if it still has not).
+    if (!ok) { read(); if (child.connected) child.send({ op: 'end' }); }
+  }
+  read();
+  await closed;
+  return { stderr };
+}
+
+const NO_WRITES = { queued: 0, writeRequests: [] };
+
+test('third look, a full pipe with an empty queue: the call that starts and a later call are answered, then the shutdown report; no queued bytes and no write request after each, and the child ends by itself with code 0', { skip: process.platform !== 'darwin' && 'filling a stderr pipe without blocking is known only on macOS' }, async (t) => {
+  const r = await fullPipeRun(t, async (ask) => {
+    const first = await ask('fill-and-call', 'the call that starts');
+    assert.deepEqual(
+      { full: first.full, queuedBefore: first.queuedBefore },
+      { full: true, queuedBefore: 0 },
+      'set-up: the pipe is full to the last byte and the stream\'s own queue is empty',
+    );
+    assert.deepEqual(
+      { answer: first.answer, starts: first.starts, queued: first.queued, writeRequests: first.writeRequests },
+      { answer: STARTED_DOWN, starts: 1, ...NO_WRITES },
+      'the started answer, one start, and nothing of the line left queued or pending',
+    );
+    const second = await ask('call', 'the later call');
+    assert.deepEqual(second, { op: 'answer', answer: ASKED_BEFORE, starts: 1, ...NO_WRITES }, 'a later call: asked before, no second start, nothing pending');
+    const shut = await ask('shutdown', 'the shutdown report');
+    assert.deepEqual(shut, { op: 'shut', pendingHandlers: 0, ...NO_WRITES }, 'after the shutdown report: no handler pending, nothing queued, no write request');
+  });
+  assert.deepEqual(r.stderr.split('\n').filter((l) => l.startsWith('heyfleet:')), [], 'the line that could not be written was dropped, not written later');
+});
+
+test('third look, a full pipe with an empty queue: the shutdown report while the start is still out answers the call at once, not confirmed, with no queued bytes and no write request, and the child ends by itself with code 0', { skip: process.platform !== 'darwin' && 'filling a stderr pipe without blocking is known only on macOS' }, async (t) => {
+  const r = await fullPipeRun(t, async (ask) => {
+    const m = await ask('fill-call-shutdown', 'the call during shutdown');
+    assert.deepEqual(
+      { full: m.full, queuedBefore: m.queuedBefore, startOut: m.startOut },
+      { full: true, queuedBefore: 0, startOut: true },
+      'set-up: the pipe is full, the queue empty, and the start is out at the report',
+    );
+    assert.deepEqual(
+      { answer: m.answer, starts: m.starts, pendingHandlers: m.pendingHandlers, queued: m.queued, writeRequests: m.writeRequests },
+      { answer: STARTED_UNCONFIRMED, starts: 1, pendingHandlers: 0, ...NO_WRITES },
+      'answered at once, not confirmed, and nothing of the line left queued or pending',
+    );
+  });
+  assert.deepEqual(r.stderr.split('\n').filter((l) => l.startsWith('heyfleet:')), [], 'the line was dropped');
+});
+
+// ============================================================ review of 2026-12-28, third look: the default writer
+//
+// Spec (delta) line 9: the extension "SHALL NOT hold up that end"; line 38:
+// "A line that cannot be written SHALL change nothing." The default writer
+// (no writeLine given) takes the stream `stderr` (default process.stderr)
+// only when there is a line. It writes nothing when the stream is destroyed,
+// is ended, holds queued bytes (writableLength > 0), or has no numeric fd:
+// no stream.write or stream.end, no listener added, no new error event, no
+// change of its errored state, no direct write. Otherwise it writes the line
+// plus a newline once, by a direct synchronous write to stream.fd, never by
+// stream.write, and drops it silently on any error. Driven by a Writable
+// given the fd of a scratch file, so that a direct write shows in the file.
 
 // A stand-in for the extension's stderr. Its _write records each chunk and,
-// by mode, takes it ('take'), keeps its callback until release() ('hold'), or
-// calls back with an error ('fail'). `stream` is what the extension gets: a
-// view that records every property the extension reads or sets on it.
-function testStream({ mode = 'take', ...options } = {}) {
-  const s = { mode, chunks: [], pending: [], touched: [] };
+// by mode, takes it ('take') or keeps its callback until release() ('hold').
+// `stream` is what the extension gets: a view that records every property the
+// extension reads or sets on it. fd: 'file' gives it the descriptor of a
+// scratch file opened for appending, 'read-only' one opened for reading only,
+// 'none' sets no fd at all, and any other value is set as it is.
+// spy() records, from then on, each call of write or end, each error event,
+// and the listener counts and errored state as they were.
+let streams = 0;
+function testStream(t, dir, { mode = 'take', fd = 'file', ...options } = {}) {
+  const s = { mode, chunks: [], pending: [], touched: [], calls: [], errors: [] };
   s.target = new Writable({
     ...options,
     write(chunk, encoding, callback) {
       s.chunks.push(String(chunk));
       if (s.mode === 'hold') s.pending.push(callback);
-      else if (s.mode === 'fail') callback(new Error('SECRET-ERROR-TEXT: EPIPE'));
       else callback();
     },
   });
+  s.file = path.join(dir, `stderr-${++streams}.txt`);
+  fs.writeFileSync(s.file, '');
+  if (fd === 'file' || fd === 'read-only') {
+    const own = fs.openSync(s.file, fd === 'file' ? 'a' : 'r');
+    t.after(() => fs.closeSync(own));
+    s.fd = own;
+    s.target.fd = own;
+  } else if (fd !== 'none') {
+    s.target.fd = fd;
+  }
   s.stream = new Proxy(s.target, {
     get(obj, prop) {
       s.touched.push(prop);
@@ -1391,6 +1632,23 @@ function testStream({ mode = 'take', ...options } = {}) {
     has(obj, prop) { s.touched.push(prop); return Reflect.has(obj, prop); },
   });
   s.release = () => { s.mode = 'take'; for (const cb of s.pending.splice(0)) cb(); };
+  s.written = () => fs.readFileSync(s.file, 'utf8');
+  s.counts = () => Object.fromEntries(s.target.eventNames().map((n) => [String(n), s.target.listenerCount(n)]));
+  s.spy = () => {
+    for (const name of ['write', 'end']) {
+      const original = s.target[name];
+      s.target[name] = function (...args) { s.calls.push([name, ...args.map(String)]); return original.apply(s.target, args); };
+    }
+    s.target.on('error', (err) => { s.errors.push(err?.code ?? err?.message); });
+    s.before = { counts: s.counts(), errored: s.target.errored };
+    return s;
+  };
+  // The stream as it was at spy(): listener counts and errored state.
+  s.unchanged = (what) => {
+    assert.deepEqual(s.counts(), s.before.counts, `${what}: no listener added or removed`);
+    assert.equal(s.target.errored, s.before.errored, `${what}: its errored state unchanged`);
+    assert.deepEqual(s.errors, [], `${what}: no new error event`);
+  };
   return s;
 }
 
@@ -1406,27 +1664,29 @@ function watchUncaught(t) {
 
 const nl = (line) => `${line}\n`;
 
-test('second look, point 2, positive: a stream that takes writes gets exactly one line, lineFor plus a newline, for the started call; off, healthy and other calls touch the stream not at all', async (t) => {
+test('third look, positive: a stream with a descriptor gets exactly one line, lineFor plus a newline, written straight to its descriptor and never by stream.write; off, not set up, healthy, starting and not-listed calls touch the stream not at all', async (t) => {
   const w = world(t);
+  const seen = watchUncaught(t);
   // Off by an ORCA_ variable: the stream is not touched.
   {
-    const s = testStream();
+    const s = testStream(t, w.s.dir).spy();
     const chat = fakeChat({ state: DOWN, afterStart: S.connected });
     const run = await started(w, chat, { stderr: s.stream, env: { ...MODULE_ENV, ORCA_PANE_KEY: 'pane-1' } });
-    assert.equal(await run.call({}), OFF);
+    assert.equal(await within(run.call({}), 'off'), OFF);
     assert.deepEqual(s.touched, [], 'off: the stream is not touched');
-    assert.deepEqual(s.chunks, [], 'off: no line');
+    assert.equal(s.written(), '', 'off: no line');
+    assert.deepEqual(s.calls, [], 'off: no write or end');
   }
   // One process: not set up, connected, starting, not listed, then down.
   let setUp = false;
-  const s = testStream();
+  const s = testStream(t, w.s.dir).spy();
   const chat = fakeChat({ state: DOWN, afterStart: S.connected });
   const run = await started(w, chat, { stderr: s.stream, exists: () => setUp });
   // Each call's own part of the chat's log: the off call asks nothing, each
   // on call without a start the two questions.
   const callsOf = async (expected, what) => {
     const from = chat.calls.length;
-    assert.equal(await run.call({}), expected, what);
+    assert.equal(await within(run.call({}), what), expected, what);
     return names(chat).slice(from);
   };
   assert.deepEqual(await callsOf(OFF, 'not set up'), [], 'not set up: no control called');
@@ -1438,43 +1698,50 @@ test('second look, point 2, positive: a stream that takes writes gets exactly on
   chat.state = S.notListed;
   assertPair(await callsOf(notConfirmed('not listed'), 'not listed'), 'not listed');
   assert.deepEqual(s.touched, [], `joining and calls with no start touch the stream not at all: ${String(s.touched.map(String))}`);
-  assert.deepEqual(s.chunks, [], 'no line without a start');
+  assert.equal(s.written(), '', 'no line without a start');
   chat.state = DOWN;
   const startCall = await callsOf(STARTED_CONNECTED, 'the call that starts');
   assert.equal(startCall.length, 5, `the call that starts: two questions, the start, two questions: ${JSON.stringify(startCall)}`);
   assertPair(startCall.slice(0, 2), 'the call that starts: before the start');
   assert.equal(startCall[2], 'startServer', 'the call that starts: the start comes after both questions');
   assertPair(startCall.slice(3), 'the call that starts: after the start');
-  assert.deepEqual(s.chunks, [nl(lineFor(CHAT_1, L_CONNECTED))], 'exactly one line, with a newline, on the given stderr');
+  assert.equal(s.written(), nl(lineFor(CHAT_1, L_CONNECTED)), 'exactly one line, with a newline, in the stream\'s descriptor, at once');
+  assert.deepEqual(s.calls, [], 'never stream.write or stream.end');
+  assert.deepEqual(s.chunks, [], 'nothing through the stream itself');
+  assert.equal(s.target.writableLength, 0, 'nothing queued in the stream');
   assert.ok(s.touched.length > 0, 'the started call does use the stream');
+  s.unchanged('positive');
   assertPair(await callsOf(CONNECTED, 'a later call'), 'a later call');
-  assert.deepEqual(s.chunks, [nl(lineFor(CHAT_1, L_CONNECTED))], 'still one line');
+  assert.equal(s.written(), nl(lineFor(CHAT_1, L_CONNECTED)), 'still one line');
   assert.equal(startsOf(chat).length, 1, 'one start in the whole process');
   assert.equal(chat.calls.length, 13, `the whole log: three pairs, the start's five, one pair: ${JSON.stringify(names(chat))}`);
   assertOnlyAllowed(chat, 'positive');
-});
-
-test('second look, point 2: a write that never completes holds up nothing: the call that starts is answered while its line is still being written, and a later call gets asked-before with no second start or line', async (t) => {
-  const w = world(t);
-  const seen = watchUncaught(t);
-  const s = testStream({ mode: 'hold' });
-  const chat = fakeChat({ state: DOWN, afterStart: DOWN });
-  const run = await started(w, chat, { stderr: s.stream });
-  assert.equal(await within(run.call({}), 'the call that starts, its write held'), STARTED_DOWN);
-  assert.deepEqual(s.chunks, [nl(lineFor(CHAT_1, L_DOWN))], 'the line went to the stream');
-  assert.equal(s.pending.length, 1, 'and its write is still pending: never released');
-  assert.ok(s.target.writableLength > 0, 'the stream still holds it');
-  assert.equal(await within(run.call({}), 'a later call'), ASKED_BEFORE);
-  assert.equal(startsOf(chat).length, 1, 'one start');
-  assert.equal(s.chunks.length, 1, 'no second line');
-  assertOnlyAllowed(chat, 'held write');
   assert.deepEqual(seen, [], 'no uncaught error');
 });
 
-test('second look, point 2: a shutdown report with a started call open answers it at once while the line\'s write is pending, and the shutdown handler itself is not kept pending by the line', async (t) => {
+test('third look: a stream whose own writes never complete holds up nothing: the line goes to its descriptor at once, the call is answered, nothing is queued or pending, and a later call gets asked-before with no second start or line', async (t) => {
   const w = world(t);
   const seen = watchUncaught(t);
-  const s = testStream({ mode: 'hold' });
+  const s = testStream(t, w.s.dir, { mode: 'hold' }).spy();
+  const chat = fakeChat({ state: DOWN, afterStart: DOWN });
+  const run = await started(w, chat, { stderr: s.stream });
+  assert.equal(await within(run.call({}), 'the call that starts'), STARTED_DOWN);
+  assert.equal(s.written(), nl(lineFor(CHAT_1, L_DOWN)), 'the line, in the descriptor');
+  assert.deepEqual(s.calls, [], 'never stream.write or stream.end');
+  assert.equal(s.pending.length, 0, 'no write of the stream is pending');
+  assert.equal(s.target.writableLength, 0, 'nothing queued');
+  assert.equal(await within(run.call({}), 'a later call'), ASKED_BEFORE);
+  assert.equal(startsOf(chat).length, 1, 'one start');
+  assert.equal(s.written(), nl(lineFor(CHAT_1, L_DOWN)), 'no second line');
+  assertOnlyAllowed(chat, 'held stream');
+  s.unchanged('held stream');
+  assert.deepEqual(seen, [], 'no uncaught error');
+});
+
+test('third look: a shutdown report with a started call open answers it at once; its line goes to the descriptor, never by stream.write, and the shutdown handler itself is not kept pending', async (t) => {
+  const w = world(t);
+  const seen = watchUncaught(t);
+  const s = testStream(t, w.s.dir, { mode: 'hold' }).spy();
   const chat = fakeChat({ state: DOWN, afterStart: S.connected, hold: ['startServer'] });
   const run = await started(w, chat, { stderr: s.stream });
   const one = run.call({});
@@ -1484,97 +1751,102 @@ test('second look, point 2: a shutdown report with a started call open answers i
   const results = chat.shutdown();
   const calledAtReport = chat.calls.length;
   assert.equal(await within(one, 'the started call, at the shutdown report'), STARTED_UNCONFIRMED);
-  assert.deepEqual(s.chunks, [nl(lineFor(CHAT_1, L_UNCONFIRMED))], 'its line went to the stream');
-  assert.equal(s.pending.length, 1, 'and its write is still pending');
+  assert.equal(s.written(), nl(lineFor(CHAT_1, L_UNCONFIRMED)), 'its line, in the descriptor');
+  assert.deepEqual(s.calls, [], 'never stream.write or stream.end');
+  assert.equal(s.target.writableLength, 0, 'nothing queued');
   for (const r of results) {
-    if (r && typeof r.then === 'function') await within(Promise.resolve(r), 'the shutdown handler\'s own promise, while the write is pending');
+    if (r && typeof r.then === 'function') await within(Promise.resolve(r), 'the shutdown handler\'s own promise');
   }
   assert.equal(await within(run.call({}), 'a call after the report'), notConfirmed('the chat is closing'));
   assert.equal(chat.release(), 1, 'the start settles after the report');
   await turns();
   assert.equal(chat.calls.length, calledAtReport, 'no control called after the report');
-  assert.equal(s.chunks.length, 1, 'one line');
+  assert.equal(s.written(), nl(lineFor(CHAT_1, L_UNCONFIRMED)), 'one line');
+  s.unchanged('shutdown');
   assert.deepEqual(seen, [], 'no uncaught error');
 });
 
-test('second look, point 2: a stream that emits error after the write (its write calls back with an error, or the stream is destroyed with an error while the write is held): no uncaught error, the answers as before', async (t) => {
+test('third look: a stream that is destroyed, ended, holds queued bytes, or has no numeric fd gets nothing: no write or end, no direct write, no listener, no new error event, errored unchanged; the same answers and one start; a healthy stream beside them gets its line', async (t) => {
   const w = world(t);
   const seen = watchUncaught(t);
-  for (const how of ['write calls back with an error', 'destroyed with an error while held']) {
-    const s = testStream({ mode: how.startsWith('write') ? 'fail' : 'hold' });
-    const chat = fakeChat({ state: DOWN, afterStart: DOWN });
-    const run = await started(w, chat, { stderr: s.stream });
-    assert.equal(await within(run.call({}), `${how}: the call that starts`), STARTED_DOWN, how);
-    assert.deepEqual(s.chunks, [nl(lineFor(CHAT_1, L_DOWN))], `${how}: the line was tried`);
-    if (how.startsWith('destroyed')) s.target.destroy(new Error('SECRET-ERROR-TEXT: destroyed'));
-    await turns(); // the stream's error and close events run on the next ticks
-    assert.equal(s.target.destroyed, true, `${how}: set-up: the stream is destroyed by its error`);
-    assert.deepEqual(seen, [], `${how}: no uncaught error`);
-    assert.equal(await within(run.call({}), `${how}: a later call`), ASKED_BEFORE, how);
-    assert.equal(startsOf(chat).length, 1, `${how}: one start`);
-    chat.state = S.connected;
-    assert.equal(await within(run.call({}), `${how}: connected now`), CONNECTED, how);
-  }
-  assert.deepEqual(seen, [], 'no uncaught error');
-});
-
-test('second look, point 2: a stream already destroyed, one already ended, and one whose write throws: no crash, the same answers, and no line reaches the stream; a healthy stream beside them gets its line', async (t) => {
-  const w = world(t);
-  const seen = watchUncaught(t);
+  const dir = w.s.dir;
   const cases = [
-    ['destroyed before the call', () => { const s = testStream(); s.target.destroy(); return s; }],
-    ['ended before the call (not destroyed)', () => { const s = testStream({ autoDestroy: false }); s.target.end(); return s; }],
-    ['its write throws', () => {
-      const s = testStream();
-      s.attempts = 0;
-      s.target.write = () => { s.attempts++; throw new Error('SECRET-ERROR-TEXT: write threw'); };
-      return s;
-    }],
+    ['destroyed before the call', () => { const s = testStream(t, dir); s.target.destroy(); return s; }],
+    ['ended before the call (autoDestroy off, not destroyed)', () => { const s = testStream(t, dir, { autoDestroy: false }); s.target.end(); return s; }],
+    ['queued bytes waiting', () => { const s = testStream(t, dir, { mode: 'hold' }); s.target.write('PRIOR LINE\n'); return s; }],
+    ['no fd at all', () => testStream(t, dir, { fd: 'none' })],
+    ['fd null', () => testStream(t, dir, { fd: null })],
+    // The number of a real descriptor, as a string: not numeric. Were it
+    // taken as a number, the line would show in the scratch file.
+    ['fd a string', () => { const s = testStream(t, dir); s.target.fd = String(s.fd); return s; }],
   ];
   for (const [how, make] of cases) {
     const s = make();
     await turns(); // set-up: the stream's own destroy or finish has run
+    if (how.startsWith('ended')) assert.equal(s.target.writableEnded && !s.target.destroyed, true, `${how}: set-up`);
+    if (how.startsWith('destroyed')) assert.equal(s.target.destroyed, true, `${how}: set-up`);
+    const queued = s.target.writableLength;
+    if (how.startsWith('queued')) assert.equal(queued, 'PRIOR LINE\n'.length, `${how}: set-up: unsent data waits`);
+    s.spy();
     const chat = fakeChat({ state: DOWN, afterStart: DOWN });
     const run = await started(w, chat, { stderr: s.stream });
     assert.equal(await within(run.call({}), `${how}: the call that starts`), STARTED_DOWN, how);
     await turns();
-    assert.deepEqual(s.chunks, [], `${how}: no line reaches the stream`);
-    if ('attempts' in s) assert.ok(s.attempts <= 1, `${how}: tried at most once`);
+    assert.deepEqual(s.calls, [], `${how}: no write or end of the stream`);
+    assert.equal(s.written(), '', `${how}: no direct write`);
+    assert.equal(s.target.writableLength, queued, `${how}: nothing added to its queue`);
+    s.unchanged(how);
     assert.deepEqual(seen, [], `${how}: no uncaught error`);
     assert.equal(await within(run.call({}), `${how}: a later call`), ASKED_BEFORE, how);
     assert.equal(startsOf(chat).length, 1, `${how}: one start`);
     assertOnlyAllowed(chat, how);
+    if (how.startsWith('queued')) {
+      s.release();
+      await turns();
+      assert.deepEqual(s.chunks, ['PRIOR LINE\n'], `${how}: once it drains, only the earlier data reached the stream`);
+      assert.equal(s.written(), '', `${how}: and nothing in its descriptor`);
+    }
   }
-  // Contrast: a healthy stream, the same chat, gets the line.
-  const s = testStream();
+  // Contrast: a healthy stream gets the line.
+  const s = testStream(t, dir).spy();
   const chat = fakeChat({ state: DOWN, afterStart: DOWN });
   const run = await started(w, chat, { stderr: s.stream });
-  assert.equal(await run.call({}), STARTED_DOWN);
-  assert.deepEqual(s.chunks, [nl(lineFor(CHAT_1, L_DOWN))], 'a healthy stream gets the line');
+  assert.equal(await within(run.call({}), 'the healthy stream beside them'), STARTED_DOWN);
+  assert.equal(s.written(), nl(lineFor(CHAT_1, L_DOWN)), 'a healthy stream gets the line in its descriptor');
+  assert.deepEqual(s.calls, [], 'and not by stream.write');
 });
 
-test('second look, point 2: when the stream still holds unsent data, the line is dropped, not added behind it; the answers as before; without unsent data the same stream gets it', async (t) => {
+// A descriptor that the test closed could be given again to another file of
+// this process before the line is written; so the bad descriptors here are
+// one opened for reading only (a write gives EBADF) and a number past the
+// descriptor table (EBADF), neither of which any other file can be.
+test('third look: a stream whose descriptor cannot be written (opened for reading only, or a number past the descriptor table): no crash, the same answers, one start, and the stream itself is left alone; a writable descriptor beside them gets the line', async (t) => {
   const w = world(t);
   const seen = watchUncaught(t);
-  const s = testStream({ mode: 'hold' });
-  s.target.write('PRIOR LINE\n'); // set-up: a write of someone else's, held in _write
-  assert.equal(s.target.writableLength, 'PRIOR LINE\n'.length, 'set-up: unsent data waits');
-  const chat = fakeChat({ state: DOWN, afterStart: S.connected });
+  const cases = [
+    ['a descriptor opened for reading only', () => testStream(t, w.s.dir, { fd: 'read-only' })],
+    ['a number past the descriptor table', () => testStream(t, w.s.dir, { fd: 1 << 30 })],
+  ];
+  for (const [how, make] of cases) {
+    const s = make().spy();
+    const chat = fakeChat({ state: DOWN, afterStart: DOWN });
+    const run = await started(w, chat, { stderr: s.stream });
+    assert.equal(await within(run.call({}), `${how}: the call that starts`), STARTED_DOWN, how);
+    await turns();
+    assert.equal(s.written(), '', `${how}: nothing written`);
+    assert.deepEqual(s.calls, [], `${how}: no write or end of the stream`);
+    s.unchanged(how);
+    assert.deepEqual(seen, [], `${how}: no uncaught error`);
+    assert.equal(await within(run.call({}), `${how}: a later call`), ASKED_BEFORE, how);
+    chat.state = S.connected;
+    assert.equal(await within(run.call({}), `${how}: connected now`), CONNECTED, how);
+    assert.equal(startsOf(chat).length, 1, `${how}: one start`);
+    assertOnlyAllowed(chat, how);
+  }
+  // Contrast: a descriptor that can be written gets the line.
+  const s = testStream(t, w.s.dir).spy();
+  const chat = fakeChat({ state: DOWN, afterStart: DOWN });
   const run = await started(w, chat, { stderr: s.stream });
-  assert.equal(await within(run.call({}), 'the call that starts'), STARTED_CONNECTED);
-  assert.equal(s.target.writableLength, 'PRIOR LINE\n'.length, 'nothing was added behind the unsent data');
-  s.release();
-  await turns();
-  assert.deepEqual(s.chunks, ['PRIOR LINE\n'], 'once the stream drains, only the earlier data reached it: the line was dropped');
-  chat.state = DOWN;
-  assert.equal(await within(run.call({}), 'a later call'), ASKED_BEFORE);
-  assert.equal(startsOf(chat).length, 1, 'unsent data: one start');
-  assertOnlyAllowed(chat, 'unsent data');
-  assert.deepEqual(seen, [], 'no uncaught error');
-  // Contrast: the same kind of stream, held, with no data waiting, gets the line.
-  const s2 = testStream({ mode: 'hold' });
-  const chat2 = fakeChat({ state: DOWN, afterStart: S.connected });
-  const run2 = await started(w, chat2, { stderr: s2.stream });
-  assert.equal(await within(run2.call({}), 'no data waiting'), STARTED_CONNECTED);
-  assert.deepEqual(s2.chunks, [nl(lineFor(CHAT_1, L_CONNECTED))], 'no data waiting: the line is written');
+  assert.equal(await within(run.call({}), 'the writable descriptor beside them'), STARTED_DOWN);
+  assert.equal(s.written(), nl(lineFor(CHAT_1, L_DOWN)), 'a writable descriptor gets the line');
 });
