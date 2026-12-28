@@ -39,21 +39,21 @@ const DECLARATION_FILE = path.join(pluginRoot, 'com.github.copilot', 'extensions
 
 const readJson = (file) => JSON.parse(fs.readFileSync(file, 'utf8'));
 
-// The line, best effort, to a stream (standard error by default). Nothing
-// waits for it: the write is never awaited, so a full pipe holds up no answer,
-// no shutdown and no exit. A stream that already holds unsent data gets no
-// line; one that is closed or has failed refuses it itself. Its errors are
-// caught by a listener that is added only when there is a line to write; the
-// stream itself is taken only then too. (A process writes at most one line.)
+// The line, best effort, to a stream (standard error by default), taken only
+// when there is a line. Taking process.stderr opens it, which sets its pipe
+// non-blocking; the line then goes once straight to the stream's descriptor,
+// so no write request stays behind to keep the process alive, and no answer,
+// shutdown or exit waits for it. A full pipe (EAGAIN) or any other error
+// throws, and finish drops the line. A stream that is destroyed, ended or
+// still holds queued bytes is left untouched: no write, no listener, no
+// event; one with no descriptor too, since Node refuses that descriptor
+// before any write. (A process writes at most one line.)
 function lineWriter(streamOf) {
   let stream = null;
   return (line) => {
-    if (stream === null) {
-      stream = streamOf();
-      stream.on('error', () => {});
-    }
-    if (stream.writableLength > 0) return;
-    stream.write(`${line}\n`, () => {});
+    stream ??= streamOf();
+    if (stream.destroyed || stream.writableEnded || stream.writableLength > 0) return;
+    fs.writeSync(stream.fd, `${line}\n`); // a throw is caught by finish below
   };
 }
 
