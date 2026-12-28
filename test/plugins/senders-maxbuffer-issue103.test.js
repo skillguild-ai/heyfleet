@@ -24,6 +24,18 @@ import { execFile } from 'node:child_process';
 import { promisify } from 'node:util';
 import { attemptCount, claimAnnouncements, listUnread } from '../../core/notices.js';
 import { readAll } from '../core/helpers/read-all.js';
+
+// Since 2026-12-28 each wake keeps its own record (wakeRecords) instead of
+// one hold per chat; both wakers' wakeRecords are looked up when called, so
+// that a waker without it fails the test that needs it, by name.
+const recordsOf = (ns, store, chat) => {
+  assert.equal(typeof ns.wakeRecords, 'function', 'the waker exports wakeRecords');
+  return ns.wakeRecords(store, chat);
+};
+const codexRecords = (store, chat) => recordsOf(codexWakerNs, store, chat);
+const copilotRecords = (store, chat) => recordsOf(copilotWakerNs, store, chat);
+// A record that can still give a retry: promoted, and keeping a notice.
+const canRetry = (records) => records.filter((r) => r.pending !== true && (r.ids ?? []).length > 0);
 import { scratch } from '../core/helpers/procs.js';
 import { T0, MINUTE } from '../core/helpers/messages.js';
 import {
@@ -34,14 +46,14 @@ import {
 import {
   codexQueue,
   wakeDue as codexWakeDue,
-  wakeHold as codexWakeHold,
 } from '../../plugins/codex/scripts/waker.js';
+import * as codexWakerNs from '../../plugins/codex/scripts/waker.js';
 import {
   APP_EXECUTABLE as COPILOT_APP,
   copilotSend,
   wakeDue as copilotWakeDue,
-  wakeHold as copilotWakeHold,
 } from '../../core/copilot-waker.js';
+import * as copilotWakerNs from '../../core/copilot-waker.js';
 import {
   antigravityStore,
   setIdentity as setAgIdentity,
@@ -389,10 +401,11 @@ test('Codex wakeDue keeps announced claims, wake hold, and unread notice when co
     [wakeNotice.id, passiveNotice.id].sort(),
     'claims in announced must stay after maxBuffer overflow',
   );
+  // An uncertain line keeps its record, with no notice to retry (2026-12-28).
   assert.deepEqual(
-    codexWakeHold(ctx.store, chat),
-    { chat, at: NOW },
-    'wake hold must stay after maxBuffer overflow',
+    codexRecords(ctx.store, chat).map(({ at, ids }) => ({ at, ids })),
+    [{ at: NOW, ids: [] }],
+    'the line\'s record must stay after maxBuffer overflow, with no retry',
   );
   assert.deepEqual(
     [wakeNotice, passiveNotice].map((n) => attemptCount(ctx.store, { messageId: n.id, chat, channel: 'queue' })),
@@ -449,11 +462,8 @@ test('Copilot wakeDue keeps announced claims, wake hold, and unread notice when 
     [wakeNotice.id, passiveNotice.id].sort(),
     'claims in announced must stay after maxBuffer overflow',
   );
-  assert.deepEqual(
-    copilotWakeHold(ctx.store, chat),
-    { chat, at: NOW },
-    'wake hold must stay after maxBuffer overflow',
-  );
+  // Copilot keeps no hold since 2026-12-28; an uncertain send earns no retry.
+  assert.deepEqual(canRetry(copilotRecords(ctx.store, chat)), [], 'no record that can retry after maxBuffer overflow');
   assert.deepEqual(
     [wakeNotice, passiveNotice].map((n) => attemptCount(ctx.store, { messageId: n.id, chat, channel: 'send' })),
     [1, 1],

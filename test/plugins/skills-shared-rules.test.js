@@ -39,7 +39,7 @@ const MANIFEST_FILES = {
 };
 
 const COPILOT_APPROVAL_NOTICE =
-  "the plugin permissionRequest hook auto-approves whoami, send and inbox; friends follows the app's own approval setting: a card in a chat that asks for approval, none in a chat set to approve everything";
+  "the plugin permissionRequest hook auto-approves whoami, send and inbox; its start tool heyfleet_start_tools runs with no approval card, while Copilot still decides whether its extension may launch; friends follows the app's own approval setting: a card in a chat that asks for approval, none in a chat set to approve everything";
 
 const readRepoFile = (rel) => fs.readFileSync(path.join(repoRoot, rel), 'utf8');
 const oneLine = (text) => text.replace(/\s+/g, ' ').trim();

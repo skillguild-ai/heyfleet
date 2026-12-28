@@ -223,12 +223,15 @@ test('Codex: fallback "triage" in config.json routes hint, wake, and inbox to tr
     assert.equal(ctx.store.db.prepare('SELECT state FROM messages WHERE message_id = ?').get(m1.id).state, 'unread');
     assert.ok((await inbox('chat-triage')).includes('BODY-triage-wake'), 'triage/home reads it');
 
-    // A notice for information goes the same way: triage/home is woken for it,
-    // and nobody gets a hint beside that wake.
+    // A notice for information goes the same way, to triage/home. Since
+    // 2026-12-28 at most one line of ours waits in a chat's queue, and
+    // triage/home's line has not started (no hook runs here): the waiting line
+    // announces the notice, which takes a claim, so it gets no line and no
+    // hint of its own. Until then it got a second line. The wait is for the
+    // claim: until a round takes it, triage/home's hint names the notice.
     await seedNow([{ n: 2, toBot: 'kz', wake: false, body: 'BODY-triage-info' }]);
-    await waitFor(() => q.calls.length >= 2, { timeoutMs: 10_000, what: 'triage/home wake for information' });
-    assert.equal(q.calls[1][0], 'chat-triage', `woken: ${JSON.stringify(q.calls.map(([c]) => c))}`);
-    assert.ok(q.calls[1][1].startsWith(unreadLine(1, 'triage')), q.calls[1][1]);
+    await waitFor(() => hint('chat-triage') === '', { timeoutMs: 10_000, what: 'the waiting line of triage/home to announce the information' });
+    assert.equal(q.calls.length, 1, `no second line: ${JSON.stringify(q.calls.map(([c]) => c))}`);
     for (const chat of ['chat-ops', 'chat-intake', 'chat-triage']) assert.equal(hint(chat), '', chat);
     assert.ok((await inbox('chat-triage')).includes('BODY-triage-info'));
 
@@ -236,23 +239,23 @@ test('Codex: fallback "triage" in config.json routes hint, wake, and inbox to tr
     writeConfig(b.home, { fallback: 'intake' });
 
     const [m3] = await seedNow([{ n: 3, toBot: 'ky', wake: true, body: 'BODY-intake-wake' }]);
-    await waitFor(() => q.calls.length >= 3, { timeoutMs: 10_000, what: 'intake/home wake after live reload' });
-    assert.equal(q.calls[2][0], 'chat-intake', `woken: ${JSON.stringify(q.calls.map(([c]) => c))}`);
-    assert.ok(q.calls[2][1].startsWith(unreadLine(1, 'intake')), q.calls[2][1]);
+    await waitFor(() => q.calls.length >= 2, { timeoutMs: 10_000, what: 'intake/home wake after live reload' });
+    assert.equal(q.calls[1][0], 'chat-intake', `woken: ${JSON.stringify(q.calls.map(([c]) => c))}`);
+    assert.ok(q.calls[1][1].startsWith(unreadLine(1, 'intake')), q.calls[1][1]);
 
     assert.ok(!(await inbox('chat-triage')).includes('BODY-intake-wake'), 'triage/home no longer fallback');
     assert.ok(!(await inbox('chat-ops')).includes('BODY-intake-wake'), 'ops/home still reads nothing');
     assert.equal(ctx.store.db.prepare('SELECT state FROM messages WHERE message_id = ?').get(m3.id).state, 'unread');
 
-    // Its wake is still outstanding, so the next notice brings no second one:
-    // the hint at a prompt goes to intake/home only.
+    // Its line still waits, so the next notice brings no second one: the
+    // waiting line announces it (2026-12-28), and no chat gets a hint for it.
     await seedNow([{ n: 4, toBot: 'kw', wake: false, body: 'BODY-intake-info' }]);
+    await waitFor(() => hint('chat-intake') === '', { timeoutMs: 10_000, what: 'the waiting line of intake/home to announce the information' });
     assert.equal(hint('chat-triage'), '');
     assert.equal(hint('chat-ops'), '');
-    assert.deepEqual(JSON.parse(hint('chat-intake')), hintObject(unreadLine(2, 'intake')));
     // One in each answer since 2026-12-24, the oldest first.
     for (const body of ['BODY-intake-wake', 'BODY-intake-info']) assert.ok((await inbox('chat-intake')).includes(body), 'intake/home reads it');
-    assert.equal(q.calls.length, 3);
+    assert.equal(q.calls.length, 2);
   } finally {
     intruder.release();
     client.end();

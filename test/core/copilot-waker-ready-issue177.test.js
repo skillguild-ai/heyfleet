@@ -24,6 +24,7 @@ import { sendRecorder, intruderOn, snapshot, claimedIds, logRecorder } from '../
 const load = () => import(pathToFileURL(path.join(repoRoot, 'core', 'copilot-waker.js')).href);
 const NOW = T0 + 5 * MINUTE; // after the seeded notices arrived, before they expire
 const FIFTEEN_MINUTES = 15 * MINUTE;
+const FIVE_MINUTES = 5 * MINUTE; // the retry of a wake that nobody read (2026-12-28)
 const T = { timeout: 30_000 };
 
 const line = (bot, n) =>
@@ -61,14 +62,24 @@ function pausedReady({ later = true } = {}) {
   return p;
 }
 
+// The chat's wake records (wakeRecords, since 2026-12-28, when the hold went):
+// only each record's notices, the time its send ended and whether it is
+// pending are compared, so that a field left out decides nothing.
 async function world(t) {
-  const { wakeDue, startWaker, wakeHold } = await load();
+  const waker = await load();
+  const { wakeDue, startWaker } = waker;
+  const records = (store, chat) => {
+    assert.equal(typeof waker.wakeRecords, 'function', 'copilot-waker.js exports wakeRecords');
+    return waker.wakeRecords(store, chat).map((r) => ({
+      ids: [...r.ids].sort(), ...(r.at === undefined ? {} : { at: r.at }), ...(r.pending ? { pending: true } : {}),
+    }));
+  };
   const s = scratch(t, 'issue177-ready-');
   const ctx = codexStore(s, path.join(s.dir, 'home')); // the file name is cosmetic
   const { store, lease, file } = ctx;
   await setIdentity(store, 'chat-1', 'kq');
   return {
-    s, ctx, store, lease, file, startWaker, wakeHold,
+    s, ctx, store, lease, file, startWaker, records,
     wake: (send, ready, opts = {}) => wakeDue(store, { lease, send, ready, now: NOW, log: () => {}, ...opts }),
     attempts: (id, chat = 'chat-1') => attemptCount(store, { messageId: id, chat, channel: 'send' }),
     claimed: (chat = 'chat-1') => claimedIds(store, chat),
@@ -101,16 +112,38 @@ test('ready is not asked when no wake would be tried: no notice, one for no chat
   await none('a read notice');
   assert.deepEqual(q.calls, []);
 
-  // One is woken: then neither the same notice nor, while its wake is
-  // outstanding, a new one is a reason to ask.
+  // One is woken: then the same notice is no reason to ask. Since 2026-12-28
+  // a wake that nobody read is retried once 5 minutes later, and that retry
+  // asks; after it, nothing that was tried is a reason to ask. Since the
+  // maintainer's rule of 2026-12-28 ("no reminder waits") a new notice while a
+  // wake is outstanding is a reason to ask: it gets its own send at once. Since
+  // the same day the two wakes share one retry, due 5 minutes after the
+  // earlier send, which counts for both: after it, the later wake gives no
+  // reason to ask. Until then the shared retry came after the later send, for
+  // a while each wake had its own, and before that the new notice was no
+  // reason to ask.
   await w.ctx.seed([{ n: 4, toBot: 'kq', wake: true }]);
   assert.deepEqual(await w.wake(q.send, r.ready), [{ bot: 'kq', chat: 'chat-1', ok: true }]);
   assert.ok(r.asked >= 1, 'asked before the wake');
   r.asked = 0;
-  await none('already tried, the hold over', { now: NOW + FIFTEEN_MINUTES + 1 });
+  await none('already tried, before its retry is due', { now: NOW + FIVE_MINUTES - 1 });
   await w.ctx.seed([{ n: 5, toBot: 'kq', wake: true }]);
-  await none('a new notice while a wake is outstanding', { now: NOW + 1000 });
-  assert.equal(q.calls.length, 1);
+  assert.deepEqual(await w.wake(q.send, r.ready, { now: NOW + 1000 }), [{ bot: 'kq', chat: 'chat-1', ok: true }], 'a new notice while a wake is outstanding: sent at once');
+  assert.ok(r.asked >= 1, 'asked before that send');
+  assert.equal(q.calls.length, 2);
+  r.asked = 0;
+  await w.wake(q.send, r.ready, { now: NOW + FIVE_MINUTES });
+  assert.ok(r.asked >= 1, 'the shared retry asks');
+  assert.equal(q.calls.length, 3, 'set-up: the shared retry, 5 minutes after the earlier send');
+  r.asked = 0;
+  // The retry's own send announced nothing new, so its record holds no
+  // notice; the design lets the next round's sweep drop such a record
+  // (2026-12-28). One round first, which must not ask either, so that the
+  // check of "nothing written" does not depend on when that happens.
+  assert.deepEqual(await w.wake(q.send, r.ready, { now: NOW + 1000 + FIVE_MINUTES + FIFTEEN_MINUTES }), [], 'set-up: nothing to try');
+  assert.equal(r.asked, 0, 'set-up: not asked');
+  await none('already tried and retried', { now: NOW + 1000 + FIVE_MINUTES + FIFTEEN_MINUTES + 1 });
+  assert.equal(q.calls.length, 3, 'nothing after the shared retry: it counted for the later wake too');
 });
 
 test('ready is asked before anything is written; its yes gives exactly the wake that there is without ready', T, async (t) => {
@@ -133,10 +166,10 @@ test('ready is asked before anything is written; its yes gives exactly the wake 
   assert.equal(w.attempts(expects.id), 1);
   assert.equal(w.attempts(forInfo.id), 1);
   assert.deepEqual(w.claimed(), [expects.id, forInfo.id].sort());
-  assert.deepEqual(w.wakeHold(w.store, 'chat-1'), { chat: 'chat-1', at: NOW });
+  assert.deepEqual(w.records(w.store, 'chat-1'), [{ ids: [expects.id, forInfo.id].sort(), at: NOW }], 'its record (2026-12-28)');
 });
 
-test('while ready says no, or throws, nothing is sent and nothing is written (no attempt, no claim, no hold), round after round; the first yes gives one wake', T, async (t) => {
+test('while ready says no, or throws, nothing is sent and nothing is written (no attempt, no claim, no record), round after round; the first yes gives one wake', T, async (t) => {
   const noes = [
     ['false', () => false, true],
     ['false, for a notice for information', () => false, false],
@@ -159,7 +192,8 @@ test('while ready says no, or throws, nothing is sent and nothing is written (no
 
       r.answer = true;
       assert.deepEqual(await w.wake(q.send, r.ready, { now: NOW + 6000 }), [{ bot: 'kq', chat: 'chat-1', ok: true }]);
-      assert.deepEqual(await w.wake(q.send, r.ready, { now: NOW + FIFTEEN_MINUTES + 7000 }), []);
+      // Before its retry is due (since 2026-12-28, 5 minutes after the wake).
+      assert.deepEqual(await w.wake(q.send, r.ready, { now: NOW + 6000 + FIVE_MINUTES - 1 }), []);
       assert.deepEqual(q.calls, [['chat-1', line('kq', 1)]], 'one wake');
       assert.equal(w.attempts(a.id), 1);
     });
@@ -205,7 +239,7 @@ test('a notice that the chat reads, or is told of by its session start, while re
       assert.deepEqual(await w.wake(q.send, r.ready), []);
       assert.equal(r.asked, 1, 'set-up: ready was asked');
       assert.deepEqual(q.calls, []);
-      assert.equal(w.wakeHold(w.store, 'chat-1'), null, 'no hold');
+      assert.deepEqual(w.records(w.store, 'chat-1'), [], 'no record (2026-12-28: no hold any more)');
     });
   }
 });

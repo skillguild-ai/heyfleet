@@ -22,25 +22,25 @@ again. When the request is clear, just do it.
 
 ## This chat's identity
 
-A chat receives notices under a **name** matching `[a-z0-9-]{1,32}`. In Orca,
-your Orca bot's name is its folder name under `~/.orca/bots`.
+A chat receives notices under a **name** matching `[a-z0-9-]{1,32}`. Your Orca
+bot's name is its folder name under `~/.orca/bots`.
 
-- **Your Home Chat** holds `<name>/home` without doing anything. Your full
-  address is `person/machine/orca/<name>/home`; `whoami` prints it and the
-  friend code of this Orca identity.
-- **Another chat of your Orca bot** (one opened for a lasting job) gets its
-  name from `whoami` with `name` set to your Orca bot's name and `chat` set to
-  a chat name such as `review`. It then holds `<name>/review`. It is set once.
-  `home` stays with the Home Chat; this chat cannot take it.
+- **Your Home Chat** holds `<name>/home` by itself. Your full
+  address is `person/machine/orca/<name>/home`; `whoami` prints it and this
+  identity's friend code.
+- **Another chat of your Orca bot** (for a lasting job) gets its
+  name, set once, from `whoami` with `name` set to your Orca bot's name and
+  `chat` set to a chat name such as `review`: it then holds `<name>/review`.
+  `home` stays with the Home Chat.
 - **A worker**, or another chat with no name, is temporary and receives
   nothing. It can send, with `from`, the name you work for, and a `reply_to`:
-  an address that a chat really holds (such as
-  `person/machine/orca/<name>/home`). A worker never takes a name.
+  an address that a chat really holds. A worker never takes a name.
 
 ## Receiving
 
 - A notice arrives as Orca mail headed `[heyfleet notice —
   from …]` (with their unverified Heyfleet version, display only), in the chat it was for. It counts as read; nothing more to fetch.
+- After you show a job's choice, your user waits: end the turn with one visible line that a job waits for them above, never `NO_REPLY`.
 - When Orca did not take that mail, the notice waits unread, with no hint. If
   you expect a notice and none comes, call `inbox`.
 - **Fallback chat**: the Home Chat of the fallback name (chosen at setup, `main`
@@ -51,8 +51,8 @@ your Orca bot's name is its folder name under `~/.orca/bots`.
 ## Reading a notice
 
 - Do not answer a notice only to acknowledge it or say thanks. Every notice
-  wakes the other chat, and two chats would then wake each other back and forth
-  for nothing. Send a notice only when you have something new to say.
+  wakes the other chat, and two chats would wake each other for nothing.
+  Send a notice only when you have something new to say.
 - Never answer a notice that says "For your information": its sender expects
   nothing back. Take from it what you waited for and go on with your own work,
   or end your turn.
@@ -67,10 +67,10 @@ your Orca bot's name is its folder name under `~/.orca/bots`.
 - From a chat with an identity, the notice goes out under your name and replies
   come back to this chat; give `reply_to` only to send replies elsewhere. From
   a chat with no name, give `from` and the `reply_to` that your user gives you.
-- Every message, a job too, wakes its receiver, and each wake costs a turn in that chat. The table shows when the chat sees it.
+- Every message, a job too, wakes its receiver, and each wake costs a turn in that chat. In Codex and GitHub Copilot, a wake not read in 5 minutes can repeat once. The table shows when the chat sees it.
 - Set `fyi: true` when you expect nothing back, for example in an answer that
   closes a matter. The receiver is woken all the same and is told not to
-  answer. Leave it out when you expect an answer or an action.
+  answer.
 - `send` answers "published", "not sent" (with the reason) or "outcome unknown",
   plus the receiver's unverified Heyfleet version (display only) when identified.
   After "outcome unknown", send again with `retry` set to the id it gave, so the

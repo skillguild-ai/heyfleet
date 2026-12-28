@@ -174,7 +174,7 @@ The Orca plugin's worker SHALL, every 5 minutes while Orca runs and heyfleet is 
 
 ### Requirement: Codex plugin in the Codex app
 
-The Codex plugin SHALL give Codex chats in the Codex desktop app (the ChatGPT desktop app: "the Codex app" and "the ChatGPT app" are the same app here) the Heyfleet tools and the next-turn hint. It SHALL switch itself off, with no tools, no hooks and no mailroom, inside Orca (whenever any `ORCA_` environment variable is present, including an unknown or empty one, other than the launch variables Orca's computer use hands to an app it starts: `ORCA_COMPUTER_*`, `ORCA_APP_VERSION`, `ORCA_USER_DATA_PATH`, `ORCA_WSL_HOSTS_GATE_STATE`) and in the standalone Codex command line where Codex lets it tell the difference. Starting the Codex app through Orca's computer use SHALL NOT count as running inside Orca: the plugin's tools, hooks and mailroom SHALL keep working as when the app is started from the Dock, whereas starting the app from a shell inside an Orca chat keeps it off. The Codex mailroom SHALL run in one Heyfleet process of the plugin in the background, which lives as long as the app's `codex app-server` that it belongs to, also when the app has no chat with the plugin loaded any more. A tool server of the plugin that is on SHALL start that process when none runs, before it may take the lease itself, and only such a tool server SHALL start it, so it SHALL never run inside Orca or in the standalone Codex command line. The process SHALL run only when the tool server that started it asked for it, and only for the app's own bundled `codex app-server`, which it SHALL check before it opens anything of Heyfleet; run in any other way, it SHALL do nothing. It SHALL end by itself, and release the lease, once that `codex app-server` has ended. For the process Heyfleet SHALL keep only a random token and a time in the app's store, deleted when the process ends; after a crash they stay until the next start replaces them. The process cannot write to the app's log itself: each line that this requirement or "A Codex chat that is not loaded is woken too" says is logged, for a wake or an opening that the background process handled, SHALL be written, with the same content, by the next Codex tool server that runs, to its own log, once. Until then Heyfleet SHALL keep, for each notice and chat that the line is about, only the kind of the outcome and its time in the app's store, deleted when the line is written, and without a line after 7 days. It SHALL NOT listen on the network and SHALL need no step of the user. At most one such process SHALL run for the identity, and through the lease at most one mailroom SHALL be active. The tool servers SHALL stay standbys for the mailroom under the lease: a tool server SHALL hold the lease only while no such process runs, and SHALL give it up when one runs again; when the mailroom's process stops, a running tool server SHALL take over within one minute. When a notice arrives and a chat of the app holds the routing's pick, the mailroom SHALL try to wake that chat by queueing one message to it with the app's own `codex queue`. The message SHALL start with `heyfleet:`, give the unread count for the name and say to read them with the inbox tool, and SHALL carry no notice text. At most one queued line of the plugin SHALL wait in a chat: while one waits and does not count as lost (see "A Codex chat that is not loaded is woken too"), no other SHALL be queued to that chat, and the waiting line SHALL count for later notices too, because the turn that it starts reads the whole inbox. Once the line has started a turn, none SHALL be queued again for that chat until it calls `inbox` or 15 minutes have passed. A wake for another chat of the same name SHALL NOT wait for it. A queued line that starts when its chat has no unread notice left SHALL be stopped by the plugin's prompt hook before the model runs. A queue that definitely failed while this mailroom is still active SHALL count as not queued, be logged in one line, and leave the notice unread and eligible for the next-turn hint. A queue whose outcome is uncertain — a timeout, termination by any signal, child output exceeding the output limit, or a stop of the process that runs the mailroom (the app closing a tool server, or the end of the background process) — SHALL be logged in one line; the chat SHALL be told at most once, that notice SHALL get no hint of its own, and it SHALL stay unread for the next `inbox` call and be counted by later hints. On a mailroom takeover before `codex queue` runs, nothing SHALL be sent, one line SHALL be logged, and the old round SHALL stop; on a takeover while `codex queue` is in flight, the wake may already have arrived, one line SHALL be logged, and the old round SHALL stop with no repeat and no separate hint; in both cases those notices SHALL get no hint of their own, stay unread for that chat's `inbox`, and be counted by later hints.
+The Codex plugin SHALL give Codex chats in the Codex desktop app (the ChatGPT desktop app: "the Codex app" and "the ChatGPT app" are the same app here) the Heyfleet tools and the next-turn hint. It SHALL switch itself off, with no tools, no hooks and no mailroom, inside Orca (whenever any `ORCA_` environment variable is present, including an unknown or empty one, other than the launch variables Orca's computer use hands to an app it starts: `ORCA_COMPUTER_*`, `ORCA_APP_VERSION`, `ORCA_USER_DATA_PATH`, `ORCA_WSL_HOSTS_GATE_STATE`) and in the standalone Codex command line where Codex lets it tell the difference. Starting the Codex app through Orca's computer use SHALL NOT count as running inside Orca: the plugin's tools, hooks and mailroom SHALL keep working as when the app is started from the Dock, whereas starting the app from a shell inside an Orca chat keeps it off. The Codex mailroom SHALL run in one Heyfleet process of the plugin in the background, which lives as long as the app's `codex app-server` that it belongs to, also when the app has no chat with the plugin loaded any more. A tool server of the plugin that is on SHALL start that process when none runs, before it may take the lease itself, and only such a tool server SHALL start it, so it SHALL never run inside Orca or in the standalone Codex command line. The process SHALL run only when the tool server that started it asked for it, and only for the app's own bundled `codex app-server`, which it SHALL check before it opens anything of Heyfleet; run in any other way, it SHALL do nothing. It SHALL end by itself, and release the lease, once that `codex app-server` has ended. For the process Heyfleet SHALL keep only a random token and a time in the app's store, deleted when the process ends; after a crash they stay until the next start replaces them. The process cannot write to the app's log itself: each line that this requirement or "A Codex chat that is not loaded is woken too" says is logged, for a wake or an opening that the background process handled, SHALL be written, with the same content, by the next Codex tool server that runs, to its own log, once. Until then Heyfleet SHALL keep, for each notice and chat that the line is about, only the kind of the outcome and its time in the app's store, deleted when the line is written, and without a line after 7 days. It SHALL NOT listen on the network and SHALL need no step of the user. At most one such process SHALL run for the identity, and through the lease at most one mailroom SHALL be active. The tool servers SHALL stay standbys for the mailroom under the lease: a tool server SHALL hold the lease only while no such process runs, and SHALL give it up when one runs again; when the mailroom's process stops, a running tool server SHALL take over within one minute. When a notice arrives and a chat of the app holds the routing's pick, the mailroom SHALL try to wake that chat by queueing one message to it with the app's own `codex queue`. The message SHALL start with `heyfleet:`, give the unread count for the name and say to read them with the inbox tool, and SHALL carry no notice text. A notice not yet announced in a chat SHALL get a line in the next round, also when an earlier line of the plugin has started a turn there, and also when that chat has not called `inbox` since: no line SHALL wait for a read. While a line of the plugin still waits in that chat (queued, not yet seen starting, not lost, and less than 5 minutes past its queueing or the opening of its chat for it), no other line of the plugin SHALL be queued there: that line counts for every unread notice, because the turn it starts reads the whole inbox, so a notice that comes meanwhile SHALL be announced by it and owe its retry from it. The one retry that "A wake that nobody read is retried once" gives comes on top. A line SHALL be added at the end of the chat's queue, behind every line and message queued there before it; Codex starts it only once the chat is idle, so a line SHALL never stop a running turn or go ahead of an earlier one. So a chat can get more lines than its notices need: the turn of the first one reads the whole inbox, and the prompt hook stops each later line that finds nothing unread, before the model runs. A later line that still finds unread notices, for example after a partial read, starts a turn of its own, which costs one more turn of that chat's AI. A wake for another chat of the same name SHALL NOT wait for it. A queued line that starts when its chat has no unread notice left SHALL be stopped by the plugin's prompt hook before the model runs. The hook SHALL take the start of a line of the plugin for the start of the oldest line with exactly that text that has not started yet, since Codex starts queued messages in order; the start of one line SHALL change nothing for another line. A first queue that definitely failed while this mailroom is still active SHALL count as not queued, be logged in one line, and leave the notice unread and eligible for the next-turn hint. A first queue whose outcome is uncertain — a timeout, termination by any signal, child output exceeding the output limit, or a stop of the process that runs the mailroom (the app closing a tool server, or the end of the background process) — SHALL be logged in one line; the chat SHALL be told at most once, that notice SHALL get no hint of its own, and it SHALL stay unread for the next `inbox` call and be counted by later hints. For the queue of a retry, "A wake that nobody read is retried once" says what follows its failure, its uncertain outcome or a takeover. On a mailroom takeover before `codex queue` runs, nothing SHALL be sent, one line SHALL be logged, and the old round SHALL stop; on a takeover while `codex queue` is in flight, the wake may already have arrived, one line SHALL be logged, and the old round SHALL stop with no repeat and no separate hint; in both cases those notices SHALL get no hint of their own and no retry, stay unread for that chat's `inbox`, and be counted by later hints.
 
 #### Scenario: Notice for an open Codex chat
 
@@ -193,17 +193,17 @@ The Codex plugin SHALL give Codex chats in the Codex desktop app (the ChatGPT de
 
 #### Scenario: Queue fails
 
-- **WHEN** a notice arrives for name `kq` on Codex and queueing the wake definitely fails (no bundled `codex`, a spawn error or a non-zero exit) while this mailroom is still active
+- **WHEN** a notice arrives for name `kq` on Codex and queueing its first wake definitely fails (no bundled `codex`, a spawn error or a non-zero exit) while this mailroom is still active
 - **THEN** one line SHALL be logged, the notice SHALL stay unread, and the chat SHALL show the hint at its next turn
 
 #### Scenario: Queue times out
 
-- **WHEN** a notice arrives for name `kq` on Codex and queueing the wake times out
+- **WHEN** a notice arrives for name `kq` on Codex and queueing its first wake times out
 - **THEN** one line SHALL be logged, the chat SHALL be told at most once and get no hint of its own for that notice, and the notice SHALL stay unread for the next `inbox` call and be counted by later hints
 
 #### Scenario: Queue outcome unknown on signal, output overflow or server close
 
-- **WHEN** `codex queue` is terminated by any signal, exceeds the child output limit, or is stopped because the process that runs the mailroom stops (the app closed that tool server, or the background process ends)
+- **WHEN** `codex queue` of a first line is terminated by any signal, exceeds the child output limit, or is stopped because the process that runs the mailroom stops (the app closed that tool server, or the background process ends)
 - **THEN** one line SHALL be logged, the chat SHALL be told at most once and get no hint of its own for that notice, and the notice SHALL stay unread for the next `inbox` call and be counted by later hints
 
 #### Scenario: No chat holds the name
@@ -228,8 +228,8 @@ The Codex plugin SHALL give Codex chats in the Codex desktop app (the ChatGPT de
 
 #### Scenario: A second notice while the line still waits
 
-- **WHEN** a wake was queued to a chat, its line has not started a turn yet, and more notices come for that chat, also after 15 minutes, but before the line counts as lost
-- **THEN** no second line SHALL be queued, and the turn that the first line starts SHALL read all of them with `inbox`
+- **WHEN** a line was queued to a chat, it has not started a turn yet, and another notice comes for that chat
+- **THEN** no second line SHALL be queued while the first one waits; the turn that the first line starts reads both notices with `inbox`, and the second notice owes its retry from the first line
 
 #### Scenario: The line starts after its notices were read
 
@@ -376,12 +376,12 @@ The Antigravity plugin SHALL work in chats of Google's Antigravity desktop app o
 
 ### Requirement: Copilot plugin in the desktop app only
 
-The GitHub Copilot plugin SHALL work in chats of the GitHub Copilot desktop app only. It SHALL switch itself off (no tools, no hooks, no mailroom, nothing opened in the store) when any `ORCA_` environment variable is present (including an unknown or empty one), except the launch variables Orca's computer use hands to an app it starts (`ORCA_COMPUTER_*`, `ORCA_APP_VERSION`, `ORCA_USER_DATA_PATH`, `ORCA_WSL_HOSTS_GATE_STATE`), and in the `copilot` command line. Starting the GitHub Copilot desktop app through Orca's computer use SHALL NOT count as running inside Orca: the plugin's tools, hooks and mailroom SHALL keep working as when the app is started from the Dock, whereas starting the app from a shell inside an Orca chat keeps it off. Its mailroom SHALL run in the plugin's tool server of a loaded desktop app chat, or in the Orca plugin as "Copilot's mailroom in the Orca plugin" says; the one lease decides which. To identify the calling chat and keep a woken chat from waiting at an approval card, calling `whoami`, `send` or `inbox` of this plugin's own server SHALL need no approval card (through the plugin's `permissionRequest` hook answering `allow` only for those three tools, never `friends`, other servers or near names), and the `preToolUse` hook SHALL add a one-time ticket for the calling chat's `sessionId` to those same three tools, replacing any `chat_ticket` the caller passed. Setup and the install ask to the owner SHALL state that the plugin allows its own three tools and leaves `friends` to the app's own approval setting: an approval card in a chat that asks for approval, and no card in a chat set to approve everything, without the plugin forcing a card. When a notice arrives and a chat holds the routing's pick while the app is open and a mailroom runs, the mailroom SHALL try to wake that chat by running `/Applications/GitHub Copilot.app/Contents/MacOS/github session send <chat id> <fixed line>` with no shell and a time limit, as the Codex plugin runs `codex queue`, only if at least one due notice has not yet been announced in that chat. When that chat is in a turn, the wake SHALL come into the running turn, as an urgent message of the user can, and SHALL start no turn of its own afterwards: after a send that ended well, the mailroom SHALL look in the chat's queue in the app for its own line, by the exact text, and move that one item, named by its id, into the running turn. It SHALL move nothing else: a message that the user queued SHALL stay where it is. Whatever goes wrong after the send (no queue, no such item, another answer, a time limit, or a stop) SHALL change nothing: the wake SHALL count as sent, and the app then starts a turn with it once the running one ends. The fixed line SHALL start with `heyfleet:`, give the unread count for the name, say it comes from the plugin and not the user, and say to read them with the inbox tool, and SHALL carry no notice text. At most one wake per receiving chat SHALL be outstanding: none again for that chat until it calls `inbox` or 15 minutes have passed. A wake for another chat of the same name SHALL NOT wait for it. A send that definitely failed (missing or wrong app executable, spawn error, or exit not 0, for example an archived chat answering "not found") while this mailroom is still active SHALL be logged in one line and leave the notice unread and eligible for the chat's next session start (`sessionStart` hint if resumed) or its `inbox`. A send whose outcome is uncertain — a timeout, termination by any signal, child output exceeding the output limit, or a stop when the app closes the tool server — SHALL be logged in one line; the chat SHALL be told at most once, that notice SHALL get no hint of its own, and it SHALL stay unread for the next `inbox` call and be counted by later hints. On a mailroom takeover before dispatch, nothing SHALL be sent, one line SHALL be logged, and the old round SHALL stop without writing; on a takeover while a send is in flight, the wake may already have arrived, one line SHALL be logged, and the old round SHALL stop without writing, with no repeat and no separate hint; in both cases those notices SHALL get no hint of their own, stay unread for that chat's `inbox`, and be counted by later hints. A woken chat can come up without the plugin's tools (seen once on 2026-12-21, cause not known): the wake then counts as sent, and the notice stays unread and is not sent again. No desktop notification SHALL be shown.
+The GitHub Copilot plugin SHALL work in chats of the GitHub Copilot desktop app only. It SHALL switch itself off (no tools, no hooks, no mailroom, nothing opened in the store) when any `ORCA_` environment variable is present (including an unknown or empty one), except the launch variables Orca's computer use hands to an app it starts (`ORCA_COMPUTER_*`, `ORCA_APP_VERSION`, `ORCA_USER_DATA_PATH`, `ORCA_WSL_HOSTS_GATE_STATE`), and in the `copilot` command line. One tool is the exception to "no tools": Copilot reads the start tool `heyfleet_start_tools` of "Copilot starts Heyfleet's tools again when the agent asks" from the plugin's files before any of the plugin's code runs, so it may list that tool where the plugin is off, and when an agent calls it there, Copilot starts the extension's process before any check of Heyfleet can run. That process SHALL then call none of the chat's controls for its tool servers, start no server, open nothing in the store and run no mailroom, and SHALL only answer that Heyfleet is off in this chat and that no server was started; it may stay until Copilot unloads that chat. Starting the GitHub Copilot desktop app through Orca's computer use SHALL NOT count as running inside Orca: the plugin's tools, hooks and mailroom SHALL keep working as when the app is started from the Dock, whereas starting the app from a shell inside an Orca chat keeps it off. Its mailroom SHALL run in the plugin's tool server of a loaded desktop app chat, or in the Orca plugin as "Copilot's mailroom in the Orca plugin" says; the one lease decides which. To identify the calling chat and keep a woken chat from waiting at an approval card, calling `whoami`, `send` or `inbox` of this plugin's own server SHALL need no approval card (through the plugin's `permissionRequest` hook answering `allow` only for those three tools, never `friends`, other servers or near names), and the `preToolUse` hook SHALL add a one-time ticket for the calling chat's `sessionId` to those same three tools, replacing any `chat_ticket` the caller passed. Setup and the install ask to the owner SHALL state that the plugin allows its own three tools, that its start tool `heyfleet_start_tools` runs with no approval card while Copilot still decides whether the tool's extension may launch, and that it leaves `friends` to the app's own approval setting: an approval card in a chat that asks for approval, and no card in a chat set to approve everything, without the plugin forcing a card. When a notice arrives and a chat holds the routing's pick while the app is open and a mailroom runs, the mailroom SHALL try to wake that chat by running `/Applications/GitHub Copilot.app/Contents/MacOS/github session send <chat id> <fixed line>` with no shell and a time limit, as the Codex plugin runs `codex queue`, only if at least one due notice has not yet been announced in that chat, or for the one retry that "A wake that nobody read is retried once" gives. When that chat is in a turn, the wake SHALL come into the running turn, as an urgent message of the user can, and SHALL start no turn of its own afterwards: after a send that ended well, the mailroom SHALL look in the chat's queue in the app for its own line, by the exact text, and move that one item, named by its id, into the running turn. It SHALL move nothing else: a message that the user queued SHALL stay where it is. Whatever goes wrong after the send (no queue, no such item, another answer, a time limit, or a stop) SHALL change nothing: the wake SHALL count as sent, and the app then starts a turn with it once the running one ends. The fixed line SHALL start with `heyfleet:`, give the unread count for the name, say it comes from the plugin and not the user, and say to read them with the inbox tool, and SHALL carry no notice text. A notice not yet announced in a chat SHALL get a wake in the next round, also when that chat has not called `inbox` since an earlier wake: no wake SHALL wait for a read, only for a line of ours that still waits in that chat's queue, as "A wake that nobody read is retried once" says. The one retry that "A wake that nobody read is retried once" gives comes on top. So a chat can be woken more often than it reads, and each wake that starts a turn costs one turn of that chat's AI. A wake for another chat of the same name SHALL NOT wait for it. A first send that definitely failed (missing or wrong app executable, spawn error, or exit not 0, for example an archived chat answering "not found") while this mailroom is still active SHALL be logged in one line and leave the notice unread and eligible for the chat's next session start (`sessionStart` hint if resumed) or its `inbox`. A first send whose outcome is uncertain — a timeout, termination by any signal, child output exceeding the output limit, or a stop when the app closes the tool server — SHALL be logged in one line; the chat SHALL be told at most once, that notice SHALL get no hint of its own, and it SHALL stay unread for the next `inbox` call and be counted by later hints. For the send of a retry, "A wake that nobody read is retried once" says what follows its failure, its uncertain outcome or a takeover. On a mailroom takeover before dispatch, nothing SHALL be sent, one line SHALL be logged, and the old round SHALL stop without writing; on a takeover while a send is in flight, the wake may already have arrived, one line SHALL be logged, and the old round SHALL stop without writing, with no repeat and no separate hint; in both cases those notices SHALL get no hint of their own and no retry, stay unread for that chat's `inbox`, and be counted by later hints. A woken chat can come up without the plugin's tools (seen once on 2026-12-21, cause not known): the wake then counts as sent, the notice stays unread, and it is retried once as "A wake that nobody read is retried once" says. No desktop notification SHALL be shown.
 
 #### Scenario: Desktop
 
 - **WHEN** the owner sends the first message in a chat of the GitHub Copilot desktop app (opening the chat alone starts no tool server)
-- **THEN** the plugin's tools, hooks and skill SHALL load in that chat, calling `whoami`, `send` or `inbox` SHALL need no approval card (through `permissionRequest` allow and `preToolUse` replacing any caller-passed `chat_ticket` with a one-time ticket for `sessionId`), and `friends` and other servers' tools SHALL follow the chat's own approval setting: an approval card in a chat that asks for approval, and no card in a chat set to approve everything, without the plugin forcing a card
+- **THEN** the plugin's tools, hooks and skill SHALL load in that chat, calling `whoami`, `send` or `inbox` SHALL need no approval card (through `permissionRequest` allow and `preToolUse` replacing any caller-passed `chat_ticket` with a one-time ticket for `sessionId`), calling the start tool `heyfleet_start_tools` SHALL need no approval card either (through its `skipPermission`), and `friends` and other servers' tools SHALL follow the chat's own approval setting: an approval card in a chat that asks for approval, and no card in a chat set to approve everything, without the plugin forcing a card
 
 #### Scenario: Started through Orca computer use
 
@@ -390,7 +390,7 @@ The GitHub Copilot plugin SHALL work in chats of the GitHub Copilot desktop app 
 
 #### Scenario: Notice for an idle chat
 
-- **WHEN** a notice arrives for name `kq` on Copilot while the app is open, a mailroom runs (in a loaded chat's tool server or in the Orca plugin), an idle chat holds `kq/home` (whether loaded or unloaded) with no earlier wake still outstanding for it, the notice has not yet been announced in that chat, and no backlog of earlier wakes blocks the waker
+- **WHEN** a notice arrives for name `kq` on Copilot while the app is open, a mailroom runs (in a loaded chat's tool server or in the Orca plugin), an idle chat holds `kq/home` (whether loaded or unloaded), the notice has not yet been announced in that chat, and no backlog of earlier wakes blocks the waker
 - **THEN** within one minute the mailroom SHALL run `/Applications/GitHub Copilot.app/Contents/MacOS/github session send <chat id> <fixed line>` with no shell and a time limit, carrying only the fixed `heyfleet:` line with the unread count and never the notice text
 
 #### Scenario: Notice for a chat in a turn
@@ -405,17 +405,17 @@ The GitHub Copilot plugin SHALL work in chats of the GitHub Copilot desktop app 
 
 #### Scenario: Send fails
 
-- **WHEN** a notice arrives for name `kq` on Copilot and `github session send` definitely fails (for example exits non-zero on an archived chat with "not found", or a spawn error) while this mailroom is still active
+- **WHEN** a notice arrives for name `kq` on Copilot and `github session send` of its first wake definitely fails (for example exits non-zero on an archived chat with "not found", or a spawn error) while this mailroom is still active
 - **THEN** one line SHALL be logged, and the notice SHALL stay unread and eligible for the chat's next session start or its `inbox`
 
 #### Scenario: Send times out
 
-- **WHEN** a notice arrives for name `kq` on Copilot and `github session send` times out
+- **WHEN** a notice arrives for name `kq` on Copilot and `github session send` of its first wake times out
 - **THEN** one line SHALL be logged, the chat SHALL be told at most once and get no hint of its own for that notice, and the notice SHALL stay unread for the next `inbox` call and be counted by later hints
 
 #### Scenario: Send outcome unknown on signal, output overflow or server close
 
-- **WHEN** `github session send` is terminated by any signal, exceeds the child output limit, or is stopped because the app closed the tool server
+- **WHEN** `github session send` of a first wake is terminated by any signal, exceeds the child output limit, or is stopped because the app closed the tool server
 - **THEN** one line SHALL be logged, the chat SHALL be told at most once and get no hint of its own for that notice, and the notice SHALL stay unread for the next `inbox` call and be counted by later hints
 
 #### Scenario: App not running
@@ -425,7 +425,7 @@ The GitHub Copilot plugin SHALL work in chats of the GitHub Copilot desktop app 
 
 #### Scenario: No chat holds the name
 
-- **WHEN** a notice arrives for name `kq` on Copilot while the app is open and a mailroom runs (in a loaded chat's tool server or in the Orca plugin), no chat holds `kq/home`, the fallback is `main`, a chat holds `main/home` with no earlier wake still outstanding for it, the notice has not yet been announced in it, and no backlog of earlier wakes blocks the waker
+- **WHEN** a notice arrives for name `kq` on Copilot while the app is open and a mailroom runs (in a loaded chat's tool server or in the Orca plugin), no chat holds `kq/home`, the fallback is `main`, a chat holds `main/home`, the notice has not yet been announced in it, and no backlog of earlier wakes blocks the waker
 - **THEN** within one minute the mailroom SHALL attempt to wake the chat holding `main/home` as for its own notice (and if that stored chat is closed or archived, the attempt fails as in Send fails), and no other chat SHALL be told
 
 #### Scenario: Mailroom takeover before or during send
@@ -436,12 +436,17 @@ The GitHub Copilot plugin SHALL work in chats of the GitHub Copilot desktop app 
 #### Scenario: Inside Orca
 
 - **WHEN** an Orca chat that runs Copilot underneath starts with the Copilot plugin installed and any `ORCA_` variable other than the computer-use launch variables present (including an unknown or empty one)
-- **THEN** that chat SHALL have no heyfleet tools or hooks from the Copilot plugin, SHALL NOT open the Copilot store, and SHALL NOT start a Copilot mailroom
+- **THEN** that chat SHALL have no heyfleet tools or hooks from the Copilot plugin, except that Copilot may list the start tool `heyfleet_start_tools`, whose call starts no server and only answers that Heyfleet is off; it SHALL NOT open the Copilot store, and SHALL NOT start a Copilot mailroom
 
 #### Scenario: Command line
 
 - **WHEN** the owner runs `copilot` in a terminal with the plugin installed
-- **THEN** the plugin SHALL stay off (no tools, hooks print `{}`, no mailroom, nothing opened in the store)
+- **THEN** the plugin SHALL stay off (no tools except that Copilot may list the start tool `heyfleet_start_tools`, whose call starts no server and only answers that Heyfleet is off; hooks print `{}`, no mailroom, nothing opened in the store)
+
+#### Scenario: The start tool where the plugin is off
+
+- **WHEN** an agent calls `heyfleet_start_tools` in the `copilot` command line, or in a chat of an app started with a non-launch `ORCA_` variable
+- **THEN** Copilot may start the extension's process for the call, and that process SHALL call none of the chat's controls for its tool servers, start no server, open nothing in the store, run no mailroom, and answer that Heyfleet is off in this chat and that no server was started
 
 ### Requirement: The same tools everywhere
 
@@ -639,22 +644,22 @@ When the Orca mailroom stops, it SHALL start no new delivery, SHALL end the one 
 
 ### Requirement: Copilot's mailroom in the Orca plugin
 
-While Orca is open and its heyfleet plugin is on, the plugin SHALL also serve GitHub Copilot on this Mac: it SHALL run Copilot's mailroom and wake Copilot's chats, so that they are woken also when no Copilot chat is loaded. It SHALL do so only while Copilot is set up (its identity, settings and recorded Node are there) and the heyfleet plugin is switched on in Copilot, and SHALL do nothing for Copilot otherwise. It SHALL NOT need the set-up of Orca itself, and SHALL ask Orca for no access beyond what the Orca plugin already has. Copilot's lease SHALL decide between this mailroom and the one of a loaded chat, as it does between two loaded chats; when the work passes from one to the other, no notice SHALL be lost and none announced twice in a chat. The wake SHALL be the same as from a loaded chat, with the same limits and outcomes, except that right before it would try one it SHALL look whether the GitHub Copilot app itself runs. While the app does not run, or was opened only seconds ago, nothing SHALL be sent, nothing SHALL open the app, and the try SHALL NOT be used up. A failure on the Copilot side SHALL NOT stop or slow Orca's own mailroom or the reopening of Claude Code chats. When Copilot is not set up, or its set-up or its plugin is removed later, the plugin SHALL say so at most once in its log.
+While Orca is open and its heyfleet plugin is on, the plugin SHALL also serve GitHub Copilot on this Mac: it SHALL run Copilot's mailroom and wake Copilot's chats, so that they are woken also when no Copilot chat is loaded. It SHALL do so only while Copilot is set up (its identity, settings and recorded Node are there) and the heyfleet plugin is switched on in Copilot, and SHALL do nothing for Copilot otherwise. It SHALL NOT need the set-up of Orca itself, and SHALL ask Orca for no access beyond what the Orca plugin already has. Copilot's lease SHALL decide between this mailroom and the one of a loaded chat, as it does between two loaded chats; when the work passes from one to the other, no notice SHALL be lost and none announced twice in a chat, except by the one retry of "A wake that nobody read is retried once", which the two share: whichever holds the lease when it is due sends it, once. The wake SHALL be the same as from a loaded chat, with the same limits and outcomes, except that right before it would try one it SHALL look whether the GitHub Copilot app itself runs. While the app does not run, or was opened only seconds ago, nothing SHALL be sent, nothing SHALL open the app, and the try SHALL NOT be used up. A failure on the Copilot side SHALL NOT stop or slow Orca's own mailroom or the reopening of Claude Code chats. When Copilot is not set up, or its set-up or its plugin is removed later, the plugin SHALL say so at most once in its log.
 
 #### Scenario: Wake with no Copilot chat loaded
 
-- **WHEN** Orca is open with the plugin on, Copilot is set up and its app runs with no chat loaded, and a notice arrives for name `kq`, whose chat holds `kq/home` with no earlier wake still outstanding
-- **THEN** within one minute that chat SHALL be woken once, with the fixed line of the Copilot plugin
+- **WHEN** Orca is open with the plugin on, Copilot is set up and its app runs with no chat loaded, and a notice arrives for name `kq`, whose chat holds `kq/home`
+- **THEN** within one minute that chat SHALL be woken once, with the fixed line of the Copilot plugin, and once more only as "A wake that nobody read is retried once" says
 
 #### Scenario: A Copilot chat loads
 
 - **WHEN** a Copilot chat loads while the Orca plugin runs Copilot's mailroom
-- **THEN** there SHALL still be one active Copilot mailroom, that chat's tools SHALL work, and a notice already announced in a chat SHALL NOT be announced in it again
+- **THEN** there SHALL still be one active Copilot mailroom, that chat's tools SHALL work, and a notice already announced in a chat SHALL NOT be announced in it again, except by the one retry of "A wake that nobody read is retried once"
 
 #### Scenario: The last Copilot chat goes
 
 - **WHEN** the app unloads the last Copilot chat, whose tool server ran the mailroom, while Orca is open with the plugin on
-- **THEN** the Orca plugin SHALL become Copilot's mailroom, and a notice that arrives after the chat went SHALL wake its chat within one minute, once
+- **THEN** the Orca plugin SHALL become Copilot's mailroom, and a notice that arrives after the chat went SHALL wake its chat within one minute, once, and once more only as "A wake that nobody read is retried once" says
 
 #### Scenario: Copilot app closed
 
@@ -678,7 +683,7 @@ While Orca is open and its heyfleet plugin is on, the plugin SHALL also serve Gi
 
 ### Requirement: A Codex chat that is not loaded is woken too
 
-Codex starts a queued message only in a chat that the ChatGPT app has loaded. On macOS, when a queued line has waited 30 seconds in a chat, the Codex mailroom SHALL load that chat once for that line, by opening the link `codex://threads/<chat id>` in the background. It SHALL do so only while the chat still has an unread notice, and only when that chat had no prompt, made no `inbox` call and took no name in the last 5 minutes: until then the chat can be busy with a turn, after which the line starts by itself. Right before it opens a chat, it SHALL ask which app is in front, and how long nobody has used the keyboard or the mouse. While ChatGPT is in front or does not run, while somebody used either in the last 5 seconds, or while a question gets no clear answer, it SHALL open nothing and ask again later. ChatGPT can bring itself to the front when it gets the link. When it is in front within 3 seconds after the opening, the mailroom SHALL at once bring back the app that was in front before, and SHALL do so at most once for each opening. It SHALL move nothing once those 3 seconds are over, when somebody used the keyboard or the mouse since it asked for the 5 seconds without input, when another app than ChatGPT is in front, when the Mac was locked at the opening (the login window or the screen saver was in front), or when a question gets no clear answer. None of this SHALL need a permission of macOS, and wakes for other chats SHALL go on meanwhile. It SHALL open at most one chat in 30 seconds. A chat id that is not a UUID SHALL never be opened. A line that has not started one hour after its chat was opened, or one hour after it was queued when its chat was never opened, SHALL count as lost, so that a later notice can queue a new one. A clock that is set back once SHALL NOT make any of these times more than three times as long. A failed open SHALL be logged in one line and not repeated for that line. Only the mailroom that holds the lease SHALL open a chat.
+Codex starts a queued message only in a chat that the ChatGPT app has loaded. On macOS, when a queued line has waited 30 seconds in a chat, the Codex mailroom SHALL load that chat once for that line, by opening the link `codex://threads/<chat id>` in the background. A newer line SHALL NOT move that time: the oldest line that waits for an opening decides, also when a later queue fails or its outcome is uncertain. One opening SHALL count for every line of that chat that waits for one then; a line queued after it SHALL get its own. It SHALL do so only while the chat still has an unread notice, and only when that chat had no prompt, made no `inbox` call and took no name in the last 5 minutes: until then the chat can be busy with a turn, after which the line starts by itself. Right before it opens a chat, it SHALL ask which app is in front, and how long nobody has used the keyboard or the mouse. While ChatGPT is in front or does not run, while somebody used either in the last 5 seconds, or while a question gets no clear answer, it SHALL open nothing and ask again later. ChatGPT can bring itself to the front when it gets the link. When it is in front within 3 seconds after the opening, the mailroom SHALL at once bring back the app that was in front before, and SHALL do so at most once for each opening. It SHALL move nothing once those 3 seconds are over, when somebody used the keyboard or the mouse since it asked for the 5 seconds without input, when another app than ChatGPT is in front, when the Mac was locked at the opening (the login window or the screen saver was in front), or when a question gets no clear answer. None of this SHALL need a permission of macOS, and wakes for other chats SHALL go on meanwhile. It SHALL open at most one chat in 30 seconds. A chat id that is not a UUID SHALL never be opened. A first line that went out and whose start was not seen SHALL be due for its retry 5 minutes after it was queued or after its chat was opened for it, whichever is later, as "A wake that nobody read is retried once" says. A line that has not started one hour after its chat was opened, or one hour after it was queued when its chat was never opened, SHALL count as lost: its chat SHALL no longer be opened for it, and Heyfleet SHALL forget the line once it has no retry left. Its retry, when it has one, SHALL still come. No later notice waits for it. A clock that is set back once SHALL NOT make any of these times more than three times as long. A failed open SHALL be logged in one line and not repeated for that line. Only the mailroom that holds the lease SHALL open a chat.
 
 #### Scenario: The chat was not opened since the app started
 
@@ -707,8 +712,8 @@ Codex starts a queued message only in a chat that the ChatGPT app has loaded. On
 
 #### Scenario: The line never starts and its chat is never opened
 
-- **WHEN** a queued line has not started an hour after it was queued, for example because the user deleted it, and its chat was not opened because ChatGPT stayed in front or the chat was in use all the time
-- **THEN** the next notice for that chat SHALL be queued as a new line
+- **WHEN** a queued line that is not due for a retry (the line of a retry, or a first line whose outcome was uncertain) has not started an hour after it was queued, for example because the user deleted it, and its chat was not opened because ChatGPT stayed in front or the chat was in use all the time
+- **THEN** its chat SHALL not be opened for it any more, and a notice for that chat, before or after that hour, SHALL be queued as a new line in the next round
 
 #### Scenario: The line starts in a chat that lost its name
 
@@ -775,17 +780,17 @@ When Orca refuses a mail to a named chat of an Orca bot, the running Orca mailro
 
 ### Requirement: A clock that was set back does not hold wakes for long
 
-After a wake, the Codex and the GitHub Copilot mailroom hold further wakes for that chat until it calls `inbox` or 15 minutes have passed; in Codex this hold begins once the queued line has started a turn (see "Codex plugin in the Codex app" for a line that still waits). The 15 minutes SHALL count as passed when the clock is 15 minutes or more away from the time of the wake, before or after it. So a clock that is set back once SHALL NOT make the hold more than three times as long.
+No wake of the Codex or the GitHub Copilot mailroom waits for a read; a notice that comes while a line of ours still waits in its chat is announced by that line. The 5 minutes after which a wake that nobody read is retried (see "A wake that nobody read is retried once"), and the hour after which a Codex line counts as lost, SHALL each count as passed when the clock is that far or more away from the time they count from, before or after it. So a clock that is set back once SHALL NOT make either more than three times as long.
 
 #### Scenario: The clock goes back a day
 
-- **WHEN** a chat was woken, has not called `inbox`, the clock is then set back by a day, and a new notice comes for that chat
-- **THEN** the mailroom SHALL try to wake the chat again at once
+- **WHEN** a first wake went out to a chat, it has not called `inbox`, and the clock is then set back by a day
+- **THEN** the mailroom SHALL send its retry in the next round, while its notices are still eligible
 
 #### Scenario: A small correction of the clock
 
-- **WHEN** a chat was woken, has not called `inbox`, and the clock is then set back by some seconds
-- **THEN** the chat SHALL still be held
+- **WHEN** a first wake went out to a chat less than 5 minutes ago, it has not called `inbox`, and the clock is then set back by some seconds
+- **THEN** its retry SHALL still wait for the rest of its 5 minutes
 
 ### Requirement: Each problem of setup and doctor names a step
 
@@ -909,13 +914,13 @@ The tooltip SHALL be one sentence. With a notice from just before midnight, the 
 
 ### Requirement: Copilot says when it did not start Heyfleet's tools in a chat
 
-GitHub Copilot can bring back a chat without starting the plugin's tool server for it: the hooks run, but the chat has none of Heyfleet's tools. The plugin SHALL tell the agent of such a chat what its user can do, and SHALL NOT tell it so in a chat whose tools work.
+GitHub Copilot can bring back a chat without starting the plugin's tool server for it: the hooks run, but the chat has none of Heyfleet's tools. The plugin SHALL tell the agent of such a chat, when the chat resumes, that Heyfleet's tools were not running when it came back, that when it needs them for unread notices or because its user asked it can start them again with the tool `heyfleet_start_tools`, and what its user can do when they are still missing, and SHALL NOT tell it so in a chat whose tools work. The line comes only at a resume: a tool server that stops later in a loaded chat gets no line. The plugin's skill SHALL tell the agent the same for a Heyfleet tool that it calls for its user or for unread notices and that is missing or fails because its server does not run, and SHALL tell it to call the start tool at most once for that need.
 
 When the plugin's tool server starts in the desktop app with its off-switch on, it SHALL write a start record (the id of its chat that Copilot gives it in `COPILOT_AGENT_SESSION_ID`, or no chat's id when Copilot gives none, the server's process id and its start time) before it does its other work, one file per server, in a folder of its own inside Heyfleet's Copilot folder, and SHALL remove there the records whose process no longer runs. A start record SHALL hold nothing else. The server SHALL write it only once Heyfleet is set up for Copilot (its identity and settings are there): a tool server that is not set up creates no files. A start record that cannot be written SHALL change nothing else of the server; the server SHALL then write, where it can, a record with no chat's id in its place, so that the readers cannot tell rather than see no server. No part of a record SHALL be left behind: a write that fails SHALL remove what it wrote, and the next start SHALL remove what a writer whose process no longer runs left.
 
 When the session-start hook runs with source `resume` in a chat that holds a name, it SHALL look for a start record of that chat whose process runs. When there is none, it SHALL look once more after about 1.5 s. When there is still none, it SHALL add this line to its `additionalContext`, after the unread hint when there is one, on a line of its own:
 
-`heyfleet: Copilot did not start Heyfleet's tools in this chat. Ask your user to type /mcp reload in this chat and send it (it restarts the tools and uses no AI turn), then try again. If the tools are still missing, they should open a new chat.`
+`heyfleet: Heyfleet's tools were not running in this chat when it came back. If you need them now, for unread notices or because your user asked, call the tool heyfleet_start_tools once to start them again, then use them. If they still do not run, ask your user to type /mcp reload in this chat and send it (it restarts the tools and uses no AI turn), then try again. If the tools are still missing after that, they should open a new chat.`
 
 The hook SHALL NOT add the line for any other source, in a chat that holds no name, when a start record of that chat names a process that runs, when a start record with no chat's id names a process that runs (then it cannot tell which chat that server is for), or when it cannot read the folder of the start records or this user cannot write in it (then a server could not have written its record). A start record that cannot be read, or that names a process that no longer runs, SHALL count as no record, and a record of another chat SHALL change nothing. Any error while the hook looks SHALL mean no line, and SHALL leave the rest of its answer as it would be without the look.
 
@@ -928,7 +933,7 @@ It SHALL do nothing else for it: no further send, and no change to what was anno
 #### Scenario: Resumed chat with no server
 
 - **WHEN** a chat that holds `kq/home` resumes (session-start with source `resume`), and neither at once nor about 1.5 s later is there a start record of that chat whose process runs
-- **THEN** the hook's `additionalContext` SHALL hold the line that Copilot did not start Heyfleet's tools in this chat, with `/mcp reload` first and a new chat second, after the unread hint when there is one
+- **THEN** the hook's `additionalContext` SHALL hold the line that Heyfleet's tools were not running in this chat when it came back, with calling `heyfleet_start_tools` once when the agent needs them for unread notices or its user's request first, `/mcp reload` second and a new chat last, after the unread hint when there is one
 
 #### Scenario: Resumed chat whose server runs
 
@@ -979,3 +984,255 @@ It SHALL do nothing else for it: no further send, and no change to what was anno
 
 - **WHEN** a wake was sent to a Copilot chat, and its tool server starts and writes its start record within about 10 s
 - **THEN** the waker SHALL write no line about it
+
+#### Scenario: A server that stops in a loaded chat
+
+- **WHEN** a chat resumed with its Heyfleet tool server running, and that server stops later while the chat stays loaded
+- **THEN** the hook SHALL add no line for it, as it runs only when the chat resumes
+
+### Requirement: Copilot starts Heyfleet's tools again when the agent asks
+
+GitHub Copilot can bring back a chat without starting the plugin's tool server for it, and a tool server can stop in a loaded chat. The GitHub Copilot plugin SHALL give the agent a tool, `heyfleet_start_tools`, that makes a bounded attempt to get Heyfleet's own tool server running again in its chat of the desktop app, with no step by the user and no AI turn of its own. The attempt is not a promise that the tools come back: when it does not help or its outcome cannot be confirmed, the tool SHALL say so and tell the agent to ask its user for `/mcp reload`, which stays the way, as does the agent's line of "Copilot says when it did not start Heyfleet's tools in a chat". A start that failed may have left Heyfleet's own server in a failed state; no other server SHALL have been touched.
+
+The tool SHALL take no input. Its declaration SHALL accept no parameters, and any input that a caller passes, such as a target, a chat's id, a server name or a configuration, SHALL be ignored: the tool SHALL act only on the chat that Copilot started it for and only on the server named `heyfleet`. Its description SHALL say only what it does. The plugin SHALL give no other way to start the extension or to reach this tool: no slash command, no page action, no tool server of its own, and no wider approval for any other tool.
+
+The plugin SHALL provide the tool through an extension that Copilot starts only when the tool is called. The plugin SHALL declare the tool in the extension's `extension.json` in the spelling that Copilot's documentation names for older versions too (`"version": 1`, no `"$schema"`), and the extension SHALL register the same declaration when it joins. With a version of Copilot that reads the declaration, no process of the extension SHALL run for a chat until an agent calls the tool there; any call, also in a healthy chat or where the plugin is off, starts it. When Copilot starts the extension in any other way than for a call of its tool, which Copilot marks by not setting `COPILOT_EXTENSION_INITIALIZATION` to `module`, for example a version of Copilot that does not read the declaration, the extension SHALL end at once without joining the chat; such a version may still ask for the permission to launch the extension and start its process briefly at each chat load. Heyfleet SHALL NOT start the extension in any other way, nor on a timer or an event. Once started for a call, the extension MAY run until Copilot unloads the chat or the app quits, and SHALL NOT hold up that end. Whether the extension may launch is Copilot's decision, apart from the tool's approval card: Heyfleet SHALL add no approval of its own for the launch, and a refusal SHALL leave the plugin's hooks and tools as they are. Calling the tool SHALL need no approval card: the plugin SHALL declare it with Copilot's `skipPermission`, and setup and the install ask to the owner SHALL say so, and SHALL say that this does not decide the launch.
+
+On each call the extension SHALL first check the plugin's off-switch for its process (as "Copilot plugin in the desktop app only" says), whether Heyfleet is set up for Copilot by the presence of its identity and settings files only (reading neither, creating nothing, and counting a refused lookup as not set up), and the chat the way the plugin's hooks do, by Copilot's own record of that chat (it reads no other file's contents; a record that names another client, or names one in a form it cannot read, means off; a record that is missing or cannot be read means on, as for the hooks). When any of them says off, the tool SHALL call none of the chat's controls for its tool servers, start no server, open nothing of Heyfleet's store, and answer `Heyfleet is off in this chat. No server was started.`
+
+Otherwise it SHALL ask Copilot two questions: whether Heyfleet's tool server runs, and which tool servers the chat lists with their states. Heyfleet's entry is confirmed only when the list holds exactly one entry named `heyfleet`, and that entry comes from this plugin and is turned on. The two answers agree only in these three states of a confirmed entry:
+
+- connected: reported as connected, Copilot answers that it runs, and the entry does not report that its tool list is not yet loaded;
+- loading: reported as starting and Copilot answers that it does not run; or reported as connected, Copilot answers that it runs, and the entry reports that its tool list is not yet loaded;
+- down: reported as failed, not configured or with no state, and Copilot answers that it does not run.
+
+They disagree when a confirmed entry is reported as connected and Copilot answers that it does not run, as starting and Copilot answers that it runs, or as failed, not configured or with no state and Copilot answers that it runs. The tool SHALL answer:
+
+- in the connected state: `Heyfleet's tool server is connected in this chat. Try its tools now.`;
+- in the loading state: `Heyfleet's tools are starting in this chat. Try them again.`;
+- in the down state, when this extension process already asked for its start: `This chat already asked Copilot once to start Heyfleet's tool server, and it is still down. Ask your user to type /mcp reload in this chat and send it, then try again.`;
+- in the down state, when it has not: it SHALL ask for the start, as below;
+- in every other case: `Could not confirm that Heyfleet's tools can be started here (<reason>). Nothing was started. If you need them, ask your user to type /mcp reload in this chat and send it, then try again.`, where `<reason>` is one of `not listed`, `listed more than once`, `listed from another source`, `turned off`, `waiting for a sign-in`, `stopped`, `answers disagree`, `no answer`, `the chat is closing`.
+
+These answers hold for every call, the first and the later ones. None of them SHALL say that Heyfleet's tools work: a working Heyfleet tool call, such as `inbox`, is the proof.
+
+In the down state, a process that has not yet asked SHALL ask Copilot to start Heyfleet's tool server by name. The start SHALL count as asked before the call is made, also when the call is refused, throws or gets no answer. After the call it SHALL ask the two questions again, and SHALL answer:
+
+- in the connected state: `Asked Copilot to start Heyfleet's tool server, and it is connected now. Try its tools now.`;
+- in the loading state: `Asked Copilot to start Heyfleet's tool server, and it is starting. Try its tools again.`;
+- in the down state: `Asked Copilot to start Heyfleet's tool server, but it does not run. Ask your user to type /mcp reload in this chat and send it, then try again.`;
+- otherwise, also when the call was refused, threw or got no answer: `Asked Copilot to start Heyfleet's tool server, but could not confirm that it runs. If you need its tools, ask your user to type /mcp reload in this chat and send it, then try again.`
+
+The extension SHALL NOT reload the chat's tool servers, restart a server, start a server with a configuration of its own, or start any other server. Each extension process SHALL ask for at most one start; the limit holds per process and not across processes, so a process that Copilot puts in place of an earlier one in the same chat load may ask once more. The extension SHALL handle one call at a time; a call that comes during another SHALL be answered after it, by fresh answers. After Copilot reports that the chat shuts down, the extension SHALL call none of the chat's controls: a call that is waiting or has not reached its answer SHALL get, at once and with no further question to Copilot, the answer that could not be confirmed (`the chat is closing`), or, after a start was asked, the answer that the start could not be confirmed; and an answer of Copilot that comes after the shutdown report SHALL lead to no further action.
+
+The extension SHALL keep nothing of what it receives, SHALL use only the name, source, plugin, on/off, state and tool-list readiness of each of the chat's tool servers, SHALL put no input, event, server detail or error text into its answers or its line, SHALL open nothing of Heyfleet's store, SHALL write nothing to disk, and SHALL contact no service itself; the server that it starts does its normal work. An error SHALL end that call with the answer for the case it reached and change nothing else in the chat. After each start that it asked for it SHALL write one line where the plugin's other lines go, with the chat's id: `heyfleet: Heyfleet's tool server was not running in chat <chat id>; asked Copilot to start it on the agent's request; ` followed by `it is connected now`, `it is starting`, `it does not run` or `not confirmed`, as its answer said. A line that cannot be written SHALL change nothing.
+
+#### Scenario: The agent starts the tools in a chat that came back without them
+
+- **WHEN** the agent of a chat of the desktop app calls `heyfleet_start_tools`, Heyfleet's entry is confirmed and in the down state, and this extension process has not yet asked for a start
+- **THEN** the extension SHALL ask Copilot once to start Heyfleet's tool server by name, with no step by the user, SHALL answer by fresh answers whether it is connected, starting, down or could not be confirmed, and SHALL write its line with the same outcome
+
+#### Scenario: No process before the first call
+
+- **WHEN** a chat of the desktop app loads with a version of Copilot that reads the declaration, also a chat that the app opens by itself or one that comes back only for its page, and its agent does not call `heyfleet_start_tools`
+- **THEN** no process of Heyfleet's extension SHALL run for that chat
+
+#### Scenario: A version of Copilot that starts the extension without a call
+
+- **WHEN** Copilot starts Heyfleet's extension without marking it as started for a call, for example at each chat load
+- **THEN** the extension SHALL end at once without joining the chat, and SHALL start, stop and reload nothing
+
+#### Scenario: A healthy chat
+
+- **WHEN** the agent calls the tool and Heyfleet's entry is confirmed and in the connected or loading state
+- **THEN** the extension SHALL start, stop and reload nothing, SHALL answer that the server is connected or that the tools are starting, and SHALL NOT say that the tools work
+
+#### Scenario: Connected, but its tools not yet loaded
+
+- **WHEN** the agent calls the tool, Heyfleet's entry is confirmed and reported as connected, Copilot answers that it runs, and the entry reports that its tool list is not yet loaded
+- **THEN** the extension SHALL start, stop and reload nothing, and SHALL answer that the tools are starting
+
+#### Scenario: A server of the same name that is not Heyfleet's
+
+- **WHEN** the agent calls the tool and the entry named `heyfleet` comes from another source or plugin, or two entries have that name, whatever their state
+- **THEN** the extension SHALL start, stop and reload nothing, SHALL NOT answer that Heyfleet's server is connected or starting, and SHALL say what it could not confirm
+
+#### Scenario: Answers that disagree or cannot be read
+
+- **WHEN** a confirmed entry is reported as connected while Copilot answers that it does not run, or as starting while Copilot answers that it runs, or as failed, not configured or with no state while Copilot answers that it runs; or an answer cannot be read or does not come
+- **THEN** the extension SHALL start, stop and reload nothing, and SHALL answer that it could not confirm, with the reason
+
+#### Scenario: The user turned Heyfleet off in the chat
+
+- **WHEN** the agent calls the tool and Heyfleet's entry is turned off, waiting for a sign-in, or stopped
+- **THEN** the extension SHALL start, stop and reload nothing, and SHALL say which
+
+#### Scenario: Heyfleet's server is not listed
+
+- **WHEN** the agent calls the tool and Copilot's list leaves Heyfleet's tool server out
+- **THEN** the extension SHALL start, stop and reload nothing, and SHALL tell the agent to ask its user for `/mcp reload`
+
+#### Scenario: A start whose outcome is not known
+
+- **WHEN** the start call is refused, throws or gets no answer, or the answers after it do not confirm a state
+- **THEN** the start SHALL count as asked, the answer and the line SHALL say that it was asked for and not confirmed, and they SHALL NOT say that the server is connected
+
+#### Scenario: Later calls in the same process
+
+- **WHEN** the extension process already asked for its start, whatever came of it, and the agent calls the tool again
+- **THEN** that process SHALL NOT ask for another start; it SHALL answer that this chat already asked once and the server is still down only in the down state, and otherwise SHALL give the same answer as a first call would (connected, starting, or could not confirm with its reason)
+
+#### Scenario: Two calls, or a call during shutdown
+
+- **WHEN** a second call comes while the first is still out, or Copilot reports that the chat shuts down while a call is out or waiting
+- **THEN** the second call SHALL be answered after the first, by fresh answers, never with a second start; after the shutdown report no control of the chat SHALL be called, each call not yet answered SHALL get the not-confirmed answer at once, and an answer of Copilot that comes later SHALL lead to no further action
+
+#### Scenario: Input from the caller
+
+- **WHEN** a caller passes any input to `heyfleet_start_tools`, such as another chat's id, another server's name or a configuration
+- **THEN** the extension SHALL ignore it, and act only on its own chat and on the server named `heyfleet`
+
+#### Scenario: Off where the plugin is off or not set up
+
+- **WHEN** the tool is called where the plugin is off (the `copilot` command line, a non-launch `ORCA_` variable, or where it cannot tell), or Heyfleet's identity or settings file is not there or cannot be looked up, or the chat's record in Copilot's folder names another client
+- **THEN** the extension SHALL call none of the chat's controls for its tool servers, start no server, create nothing, open nothing of Heyfleet's store, and answer that Heyfleet is off in this chat and that no server was started
+
+#### Scenario: No approval card
+
+- **WHEN** the agent of a chat that asks for approval calls `heyfleet_start_tools`
+- **THEN** the plugin SHALL have declared the tool with `skipPermission`, so that Copilot runs the call with no approval card
+
+#### Scenario: No timer
+
+- **WHEN** no agent calls the tool
+- **THEN** the extension SHALL look at nothing and do nothing
+
+### Requirement: A wake that nobody read is retried once
+
+In GitHub Copilot and Codex a wake can go out and still lead to no read: right after the app was started, the woken turn came without Heyfleet's tools (Copilot) or without its hooks (Codex), and the Copilot app once took a line that started no turn at all (all seen on 2026-12-25). In these two apps a first wake that went out SHALL be retried once when no read of its chat follows within 5 minutes. A first wake went out when `github session send` (Copilot) or `codex queue` (Codex) ended well while the mailroom still held the lease that it sent under. A read SHALL be an `inbox` call that Heyfleet ties to the receiving chat. A call that Heyfleet answers without knowing which chat calls SHALL NOT count, for example in Codex when its hooks did not run. In Copilot the 5 minutes SHALL count from the end of the send. In Codex they SHALL count from the moment the line started a turn. When no start was seen, they SHALL count from the moment the line was queued or its chat was opened for it, whichever is later.
+
+A notice SHALL owe a retry from its first wake that went out until a retry counts for it, and only while it is still eligible as for any announcement (unread, unexpired, and from a friend or a report of Heyfleet itself) and routed to that same chat. The notices of a chat SHALL share one retry: it SHALL be due 5 minutes after the earliest first wake of a notice that still owes one, and it SHALL count as the retry of every notice of that chat whose first wake went out by then. When no notice owes a retry, there SHALL be no retry. The retry SHALL be sent in the same way as a first wake, with the fixed line and the count of all the chat's unread notices. In Codex the retry's line SHALL end with one more word, `Again.`, after the fixed line, so that the prompt hook can tell it from a first line also when both name the same count; the hook SHALL still take the fixed line of the versions before as a line of ours. In Copilot the retry's line SHALL be the fixed line itself. A notice that comes for that chat in those 5 minutes, and that was not yet announced there, SHALL wake it at once as a first wake; it SHALL NOT wait for the retry. At most one line of the plugin SHALL wait in a chat's queue at a time, and it counts for every unread notice, because the turn it starts reads the whole inbox. So in Codex, while a line of ours still waits in that chat (queued, not yet seen starting, not lost, and less than 5 minutes past its queueing or the opening of its chat for it), no other line SHALL be queued there, also not the retry's: a notice that comes meanwhile is announced by that line and owes its retry from it, and a retry that falls due meanwhile goes in the first round after that line started or stopped waiting. In GitHub Copilot a line SHALL be sent at once when none of ours waits, and not while one waits. A Copilot line of ours SHALL count as waiting from its send until the queue check shows that our line is not in the queue (as in an idle chat, where the send starts a turn at once, or a chat with no live session), or the move into the running turn is confirmed, or the chat reads its inbox, or the shared retry is due; a notice that comes meanwhile is announced by it and owes its retry from it. Accepted limit (maintainer, 2026-12-28): when the queue or the answer of the move cannot be read, a new notice's reminder can wait for that line or for the retry. No later wake and no new notice SHALL move that due time later. The retry SHALL go out as one wake, with the count of all unread notices. A notice that is unread and not yet announced in a chat when a round selects its wake SHALL be first announced in that round's wake, also when that wake is a retry; the next retry SHALL then be due 5 minutes after that wake at the latest, as for any first wake. So each notice SHALL cause at most two wakes of one chat: its first announcement, and at most one retry. A later wake that another notice causes MAY count it in its number.
+
+The retry SHALL check, as a first wake does, that the app runs and has run long enough, that the mailroom holds the lease, and which chat the routing picks. Its use SHALL be recorded before it is sent, so that a crash, a stop or a takeover never leads to a third wake for those notices. A first wake whose outcome was uncertain SHALL NOT be retried: a time limit, a signal, too much output, a stop, or a lease lost before or while it was sent. An `inbox` call that Heyfleet ties to the chat SHALL cancel the retry from the moment the first wake is recorded, before its send, also when that send then ends well. A notice not yet announced SHALL then get its wake in the next round, in Codex by the first line while that line still waits. A stop or a takeover during the send of a first wake leaves no retry. A first wake that went out and was recorded as such keeps its retry when the work passes to another mailroom: Copilot's mailrooms share it, and whichever holds the lease when it is due SHALL send it, once.
+
+After a retry, whatever its outcome, a notice not yet announced in that chat SHALL get its wake in the next round, as after any wake. After a retry whose outcome is uncertain, its notices SHALL get no hint of their own and no further attempt; that retry may have reached the chat, so the chat may have been told twice. After a retry that definitely failed, the notices first announced in it SHALL be released for the hint, as after a failed first wake: the next turn, or in Copilot the next session start. The notices of the first wake SHALL keep their claim and get no hint of their own. None of them SHALL be tried a third time. A retry that definitely failed, one whose outcome is uncertain, and one stopped by a lost lease SHALL each be logged in one line, as a first wake is; in Codex the background process keeps that line for the next tool server, with every notice of the retry. A new notice SHALL wake the chat in the next round. Each retry that starts a turn costs one more turn of that chat's AI. In Codex, so that no reminder waits, a line for a new notice can be queued once our earlier line started, or behind a line of ours whose start was not seen after 5 minutes: one more line of the plugin, and, when it finds unread notices, one more turn. No line stops a running turn or goes ahead of an earlier one. Antigravity, Claude Code and Orca SHALL stay as they are.
+
+#### Scenario: The first wake came too early
+
+- **WHEN** a notice wakes a Copilot chat 25 seconds after the app started, the woken turn has none of Heyfleet's tools, and no read of that chat follows
+- **THEN** 5 minutes after the first wake went out, the mailroom SHALL wake that chat once more with the fixed line
+
+#### Scenario: A notice behind an unread wake
+
+- **WHEN** notice A woke a chat at minute 0, no read follows, and notice B comes for that chat at minute 2
+- **THEN** B SHALL wake the chat at minute 2 as a first wake, in Codex with a line of its own once A's line started, or by A's line while that line still waits; one retry SHALL come at minute 5, for A and B, counting what is unread then
+
+#### Scenario: A stream of notices
+
+- **WHEN** first wakes go out to a chat at minutes 0, 4, 8 and 12, one for each new notice, and nobody reads
+- **THEN** the retries SHALL come at minute 5, for the first two, and at minute 13, for the last two, and never later
+
+#### Scenario: A notice just before a retry
+
+- **WHEN** notice A woke a chat at minute 0, no read follows, and notice B comes just before the round at minute 5 that selects A's retry
+- **THEN** B SHALL be first announced in that retry, and if nobody reads, B's retry SHALL come at minute 10
+
+#### Scenario: A notice just after a retry
+
+- **WHEN** notice A woke a chat at minute 0, its retry was selected at minute 5, and notice B comes just after that round
+- **THEN** when no line of ours waits in that chat (in Copilot the retry's line did not wait; in Codex the retry's line started), B SHALL get its own first wake in the next round, and its retry 5 minutes after that wake; while the retry's line still waits, B SHALL be announced by it, with no wake of its own, and its retry SHALL come 5 minutes after that line, as for any line
+
+#### Scenario: Never a third wake for a notice
+
+- **WHEN** in Copilot A woke a chat at minute 0, B woke it at minute 2, the retry for both went out at minute 5, nobody reads, and notice C comes at minute 21
+- **THEN** C SHALL wake the chat at minute 21 with the count 3, and if nobody reads, C's retry at minute 26 SHALL count 3 too; A and B SHALL cause no wake after minute 5
+
+#### Scenario: The notice of the first wake is gone
+
+- **WHEN** notice A woke a chat at minute 0, no read follows, and before minute 5 A expired or now routes to another chat
+- **THEN** there SHALL be no retry, and a notice that comes later SHALL wake the chat at once as a first wake
+
+#### Scenario: The later wake is not sent
+
+- **WHEN** notice A woke a chat at minute 0, no read follows, and the first wake of notice B at minute 2 had an uncertain outcome or definitely failed
+- **THEN** A's retry SHALL come at minute 5 as before; B SHALL get no retry of its own, and after a definite failure B SHALL be released for the hint
+
+#### Scenario: A new notice after a retry
+
+- **WHEN** in Copilot notice A woke a chat at minute 0, its retry went out at minute 5 and does not wait in the chat's queue, nobody reads, and notice C comes at minute 7
+- **THEN** C SHALL wake the chat at minute 7
+
+#### Scenario: A Codex line never goes ahead
+
+- **WHEN** a Codex chat is in a turn, a message of the user, or a line of the plugin that no longer counts as waiting, waits in its queue, and a new notice comes for that chat
+- **THEN** its line SHALL be added at the end of that queue with `codex queue`, and the running turn SHALL NOT be stopped; Codex starts queued messages one by one, in order, once the chat is idle (read in its source on 2026-12-28)
+
+#### Scenario: A report of Heyfleet itself
+
+- **WHEN** a report of Heyfleet itself (for example that nobody read a notice) is the only unread message that woke a Copilot chat, and no read follows
+- **THEN** 5 minutes after that wake went out, the mailroom SHALL retry it once, as for a notice
+
+#### Scenario: A read during the queue
+
+- **WHEN** `codex queue` of a first line is still running, the chat calls `inbox` meanwhile, and the queue then ends well
+- **THEN** there SHALL be no retry for that line
+
+#### Scenario: A read in time
+
+- **WHEN** a Copilot chat calls `inbox` within 5 minutes after its first wake went out, also when it reads only one of several notices
+- **THEN** it SHALL get no retry for those notices, and a later notice SHALL wake it at once as a first wake
+
+#### Scenario: A refused call is no read
+
+- **WHEN** a woken Codex chat calls `inbox` and Heyfleet answers that the plugin's hooks did not run in this chat
+- **THEN** that call SHALL NOT count as a read, and the retry SHALL follow as if no call was made
+
+#### Scenario: A read while a Codex line waits
+
+- **WHEN** a first Codex line waits in its chat's queue, and the chat calls `inbox` before the line starts
+- **THEN** there SHALL be no retry for that line, and a notice not yet announced SHALL be announced by the waiting line, with no line of its own while it waits, and owe its retry from it
+
+#### Scenario: An uncertain first wake
+
+- **WHEN** a first wake timed out, was stopped, or the lease was lost or taken over while it was sent
+- **THEN** that chat SHALL get no retry for its notices
+
+#### Scenario: Copilot's mailroom changes hands
+
+- **WHEN** a first wake went out from a loaded chat's tool server, that chat unloads, and the Orca plugin takes over Copilot's mailroom before the retry is due
+- **THEN** the Orca plugin SHALL send the retry once when it is due, and no mailroom SHALL send it a second time
+
+#### Scenario: The retry fails
+
+- **WHEN** A's first wake went out, nobody read it, notice B came in the round in which the retry was due, so that the retry is B's first announcement, and the retry then definitely fails
+- **THEN** B SHALL be released for the hint at the chat's next turn or session start, A SHALL get no hint of its own, neither SHALL be tried again, and a new notice SHALL wake the chat in the next round
+
+#### Scenario: A Codex line that started without hooks
+
+- **WHEN** a first Codex line went out, no start of it was seen because the chat's hooks did not run, and no read follows
+- **THEN** 5 minutes after the line was queued or its chat was opened for it, whichever is later, one more line SHALL be queued to that chat
+
+#### Scenario: A Codex line that started but was not read
+
+- **WHEN** a first Codex line started a turn in its chat, and no read follows
+- **THEN** 5 minutes after that start, one more line SHALL be queued to that chat
+
+#### Scenario: Two Codex lines with the same count
+
+- **WHEN** the first line of a Codex chat was not seen starting, its retry's line is queued behind it with the same count, the first line then starts and the chat reads, and a new notice comes while the retry's line still waits
+- **THEN** the hook SHALL take the first line's start for the first line's, because only the retry's line ends with `Again.`; the new notice SHALL be announced by the retry's line while that line waits, with no line of its own
+
+#### Scenario: Two Codex lines with the same text
+
+- **WHEN** a first Codex line A was queued at minute 0 and not seen starting, the chat read all at minute 1, a first line B with the same text was queued at minute 5:20, after A stopped waiting, A then starts at minute 5:30 and B at minute 5:40, and nobody reads after that
+- **THEN** each start SHALL go to its own line, in queue order, and B's retry SHALL come 5 minutes after B's start, at minute 10:40, and not before
+
+#### Scenario: A later line of ours starts first
+
+- **WHEN** a Codex line of ours was not seen starting, and a line of ours queued after it is seen starting
+- **THEN** the earlier line SHALL count as started at its queueing or the opening of its chat for it, so that its retry's time stays as it was, and a later start with its text SHALL go to the next line in queue order
+
+#### Scenario: The line of a retry
+
+- **WHEN** the line of a Codex retry waits in its chat and never starts
+- **THEN** no further line SHALL be queued for those notices; a new notice SHALL be announced by that line while it waits, and get a line of its own once that line waited 5 minutes; once the retry's line counts as lost, an hour after it was queued or its chat was opened for it, its chat SHALL not be opened for it any more

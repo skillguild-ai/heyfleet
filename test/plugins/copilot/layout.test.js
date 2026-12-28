@@ -24,7 +24,7 @@ const SEMVER_RE = /^\d+\.\d+\.\d+(?:[-+][0-9A-Za-z.-]+)?$/;
 
 const readJson = (file) => JSON.parse(fs.readFileSync(file, 'utf8'));
 // The one sentence that setup and the README (Permissions bullet, install quote) give the owner; test/core/copilot-core.test.js holds setup to it.
-const APPROVAL_NOTICE = "the plugin permissionRequest hook auto-approves whoami, send and inbox; friends follows the app's own approval setting: a card in a chat that asks for approval, none in a chat set to approve everything";
+const APPROVAL_NOTICE = "the plugin permissionRequest hook auto-approves whoami, send and inbox; its start tool heyfleet_start_tools runs with no approval card, while Copilot still decides whether its extension may launch; friends follows the app's own approval setting: a card in a chat that asks for approval, none in a chat set to approve everything";
 // The old, wrong claim: friends keeps its approval prompt or card.
 const FRIENDS_KEEPS_PROMPT = /\bfriends\b[^.;\n]*\bkeeps?\b[^.;\n]*\b(?:prompt|card)/i;
 const oneLine = (text) => text.replace(/\s+/g, ' ').trim();
@@ -92,7 +92,7 @@ test('.github/plugin/marketplace.json lists single plugin heyfleet at ./plugins/
   assert.equal(manifest.name, plugin.name, 'plugin.json name matches marketplace entry');
 });
 
-test('plugins/copilot/plugin.json is a valid Agent Plugins 1.0 manifest with no JS extension directory', () => {
+test('plugins/copilot/plugin.json is a valid Agent Plugins 1.0 manifest, and the one extension is com.github.copilot/extensions/heyfleet/ with extension.json and extension.mjs and nothing else', () => {
   const manifest = readJson(path.join(pluginDir, 'plugin.json'));
 
   assert.equal(manifest.$schema, 'https://agent-plugins.org/schemas/1.0.0/plugin.schema.json');
@@ -107,14 +107,21 @@ test('plugins/copilot/plugin.json is a valid Agent Plugins 1.0 manifest with no 
   assert.ok(manifest.keywords.includes('heyfleet'), 'keywords includes heyfleet');
   assert.ok(manifest.keywords.includes('copilot'), 'keywords includes copilot');
 
-  // Contrast: com.github.copilot exists for hooks, while com.github.copilot/extensions is absent.
+  // openspec/changes/copilot-starts-its-tools-again (tasks 1.2, 2026-12-28): the
+  // start tool's extension lives in com.github.copilot/extensions/heyfleet/,
+  // with no field in plugin.json (a string "extensions" field is refused).
+  assert.equal('extensions' in manifest, false, 'plugin.json names no extensions field');
   const copilotNsDir = path.join(pluginDir, 'com.github.copilot');
   assert.ok(fs.statSync(copilotNsDir).isDirectory(), 'com.github.copilot directory exists');
-  assert.equal(
-    fs.existsSync(path.join(copilotNsDir, 'extensions')),
-    false,
-    'no com.github.copilot/extensions directory is shipped',
-  );
+  const extensionsDir = path.join(copilotNsDir, 'extensions');
+  assert.ok(fs.statSync(extensionsDir).isDirectory(), 'com.github.copilot/extensions directory exists');
+  assert.deepEqual(fs.readdirSync(extensionsDir).sort(), ['heyfleet'], 'one extension, heyfleet, and nothing else');
+  const heyfleetExt = path.join(extensionsDir, 'heyfleet');
+  assert.ok(fs.lstatSync(heyfleetExt).isDirectory(), 'extensions/heyfleet is a folder');
+  assert.deepEqual(fs.readdirSync(heyfleetExt).sort(), ['extension.json', 'extension.mjs'], 'extension.json and extension.mjs, and nothing else');
+  for (const name of ['extension.json', 'extension.mjs']) {
+    assert.ok(fs.lstatSync(path.join(heyfleetExt, name)).isFile(), `${name} is a regular file`);
+  }
 });
 
 test('plugins/copilot/mcp.json defines stdio server heyfleet with contained executable ./scripts/run-node.sh, ./scripts/server.js, and ${PLUGIN_ROOT} cwd', () => {
@@ -240,6 +247,26 @@ test('plugins/copilot/skills/heyfleet/SKILL.md opens with the desktop-only parag
   assert.match(body, /\bfriends\b/i, 'covers friends tool');
   assert.match(body, /friend\s+code|whole\s+(?:52-character\s+)?code/i, 'friends only with user-given code');
   assert.ok(body.includes('~/.heyfleet'), 'warns not to touch ~/.heyfleet');
+});
+
+// openspec/changes/copilot-starts-its-tools-again, MODIFIED "Copilot says when it
+// did not start Heyfleet's tools in a chat" (the skill part), tasks 1.1 (2026-12-28).
+// The /mcp reload advice covers both failures: the start call's own (for
+// example Copilot refuses or cannot activate the extension) and the retry of
+// the original tool (proposal.md, tasks.md; review of 2026-12-28).
+const MISSING_TOOLS_PARAGRAPH =
+  'If a Heyfleet tool you call for your user or unread notices is missing or fails because its server is down, ' +
+  'call `heyfleet_start_tools` at most once for that need. ' +
+  "It only asks Copilot to start Heyfleet's own server. " +
+  'If that call fails or retrying the original tool fails, ask your user to type `/mcp reload` here and send it.';
+
+test("plugins/copilot/skills/heyfleet/SKILL.md has one section \"When Heyfleet's tools are missing\" whose body is exactly the instruction for the start tool", () => {
+  const skillFile = path.join(pluginDir, 'skills', 'heyfleet', 'SKILL.md');
+  const { body } = parseStrictFrontmatter(fs.readFileSync(skillFile, 'utf8'));
+  const headings = body.split(/\r?\n/).filter((l) => /^#{1,6}[ \t]+When Heyfleet's tools are missing[ \t]*$/.test(l));
+  assert.deepEqual(headings, ["## When Heyfleet's tools are missing"], 'one such heading, at level 2');
+  const section = markdownSection(body, 2, /^When Heyfleet's tools are missing$/);
+  assert.equal(oneLine(section.body), MISSING_TOOLS_PARAGRAPH, 'the section holds exactly that paragraph');
 });
 
 test('plugins/copilot/README.md documents core copy, permissions, install, owner-only refresh, 5-step uninstall, and off-switch/limits', () => {

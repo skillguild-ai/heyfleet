@@ -29,7 +29,6 @@ export async function startCopilotServer({
   // Asked before a wake is tried; see copilot-waker.js.
   ready,
   wakeEveryMs = 1000,
-  holdMs,
   // The waker's clock; the mailroom has its own (mailroom.clock).
   clock,
   log,
@@ -96,7 +95,6 @@ export async function startCopilotServer({
       ready,
       everyMs: wakeEveryMs,
       clock,
-      holdMs,
       log,
       onError: onWakeError ?? server.onWakeError,
       fallback: () => readFallback(dir),

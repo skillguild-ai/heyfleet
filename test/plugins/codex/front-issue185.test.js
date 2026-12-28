@@ -20,11 +20,12 @@ import assert from 'node:assert/strict';
 import path from 'node:path';
 import { performance } from 'node:perf_hooks';
 import { pathToFileURL } from 'node:url';
-import { openWaiting, startWaker, wakeDue, wakeHold } from '../../../plugins/codex/scripts/waker.js';
+import { openWaiting, startWaker, wakeDue } from '../../../plugins/codex/scripts/waker.js';
 import { setChat } from '../../../core/chats.js';
 import { scratch, sleep as realSleep, waitFor } from '../../core/helpers/procs.js';
 import { DAY, HOUR, MINUTE, SECOND, T0 } from '../../core/helpers/messages.js';
 import { codexStore, queueRecorder, scriptsDir, within } from './helpers.js';
+import { lines } from './wake-lines.js';
 
 // Loaded per test, so that a missing module fails each test by name.
 const chatOpener = async (options) => (await import(pathToFileURL(path.join(scriptsDir, 'opener.js')).href)).chatOpener(options);
@@ -783,6 +784,10 @@ test('without clock and sleep it takes the real ones: 250 ms between two looks, 
 // ============================================================ the waker
 
 const NOW = T0 + 5 * MINUTE; // when the line is queued
+// Since 2026-12-28 the line's own record (wakeRecords) says what the hold
+// said: when it was queued, that it waits for an opening, and when its chat
+// was opened for it.
+const WAITING = [{ at: NOW, ids: 1, open: true }];
 const GIVEN = 30 * SECOND;
 const FRONT = { app: FINDER, askedAt: NOW }; // a yes of a stand-in opener
 
@@ -823,7 +828,7 @@ test('openWaiting hands the app that behind gave, and its signal, to open; a nul
   };
   const round = (now) => openWaiting(w.store, { lease: w.lease, opener, now, signal, log: () => {} });
   assert.equal(await round(NOW + GIVEN), null);
-  assert.deepEqual(wakeHold(w.store, CHAT), { chat: CHAT, at: NOW, waiting: true });
+  assert.deepEqual(lines(w.store, CHAT), WAITING, 'nothing marked as opened');
   front = { app: EDITOR, askedAt: NOW + GIVEN };
   assert.equal(await round(NOW + GIVEN + SECOND), CHAT);
   assert.deepEqual(calls, [['behind', true], ['behind', true], ['open', CHAT, true, true]], 'the object as it is');
@@ -843,7 +848,7 @@ test('a round with the real opener: the idle time is the last question before th
   assert.equal(await round(), CHAT);
   assert.deepEqual(m.kinds(), [...ASKED, 'link', 'chatgpt', 'chatgpt', 'chatgpt', 'idle', 'back']);
   assert.deepEqual(m.brought(), [EDITOR]);
-  assert.equal(wakeHold(w.store, CHAT).opened, NOW + GIVEN);
+  assert.equal(lines(w.store, CHAT)[0].opened, NOW + GIVEN);
 });
 
 // The transaction that marks the chat as opened waits for a lock: time passes
@@ -954,23 +959,51 @@ test("while an opening is pending the rounds go on: another chat's notice is que
   }
 });
 
+// Since 2026-12-28 the rounds of this test run on node:test's fake
+// setInterval, not on real time: each tick of 10 ms runs one round, and
+// settled() lets it end. The opener's calls end only when the test answers
+// them, and everything else answers at once, so a round ends within a few
+// turns of the event loop; no wait on the clock decides a result.
+const settled = async () => {
+  for (let i = 0; i < 10; i += 1) await new Promise((resolve) => setImmediate(resolve));
+};
+
 test('never two openings at the same time: a second waiting chat has its turn after the first', { timeout: 30_000 }, async (t) => {
   for (const [step, answer] of [['behind', FRONT], ['open', true]]) {
     await t.test(`${step} is pending`, async (st) => {
       const w = await waitingWorld(st, { both: true });
       const held = heldOpener(step);
+      const realSetInterval = globalThis.setInterval;
+      st.mock.timers.enable({ apis: ['setInterval'] });
+      assert.notEqual(globalThis.setInterval, realSetInterval, 'set-up: the fake setInterval is in place');
+      const rounds = async (n) => {
+        for (let i = 0; i < n; i += 1) {
+          st.mock.timers.tick(10);
+          await settled();
+        }
+      };
       const { time, errors } = started(st, w, { held, opener: held.opener });
-      await until(() => held.pending.length === 1, `${step} to be asked`);
-      time.now = NOW + 10 * MINUTE; // the second chat may be opened by now
-      await realSleep(200); // an absence: many rounds of 10 ms
+      await settled(); // the first round runs at the start
+      assert.equal(held.pending.length, 1, `${step} is asked`);
+      // The second chat may be opened by now; it is still before any retry is
+      // due, 5 min after a line was queued or its chat opened (2026-12-28).
+      time.now = NOW + 2 * MINUTE;
+      await rounds(20);
       assert.equal(held.asked, 1);
       assert.equal(held.opened.length, step === 'open' ? 1 : 0);
       held.answer(answer);
-      await until(() => held.opened.length === 1 && held.pending.length === 0, 'the first to end');
-      time.now = NOW + 11 * MINUTE;
-      await until(() => held.pending.length === 1, 'the second to have its turn');
+      await settled();
+      assert.equal(held.opened.length, 1, 'the first is opened');
+      assert.equal(held.pending.length, 0, 'and has ended');
+      time.now = NOW + 3 * MINUTE;
+      await settled();
+      assert.equal(held.pending.length, 0, 'no round runs before the next tick: the fake timers took over');
+      await rounds(1);
+      assert.equal(held.pending.length, 1, 'the second has its turn');
       held.answer(answer);
-      await until(() => held.opened.length === 2 && held.live === 0, 'the second to be opened');
+      await settled();
+      assert.equal(held.opened.length, 2, 'the second is opened');
+      assert.equal(held.live, 0, 'and has ended');
       assert.deepEqual(held.opened, [CHAT, OTHER]);
       assert.equal(held.most, 1, 'one call at a time');
       assert.deepEqual(errors, []);
@@ -1039,7 +1072,7 @@ test('no opening begins after stop(), also when a round was still running or the
     await soon(stopped, 'stop() to end');
     await realSleep(50);
     assert.deepEqual(held.opened, []);
-    assert.deepEqual(wakeHold(w.store, CHAT), { chat: CHAT, at: NOW, waiting: true }, 'not marked: the next mailroom opens it');
+    assert.deepEqual(lines(w.store, CHAT), WAITING, 'not marked: the next mailroom opens it');
   });
 });
 
@@ -1069,7 +1102,8 @@ test('an opener that rejects or throws reaches onError, and the rounds and later
         await w.notice('review', NOW + GIVEN);
         await until(() => w.q.calls.length === 2, "the other chat's line to be queued");
         // After a broken question CHAT is still to be opened; after a broken open only OTHER is.
-        time.now = NOW + 10 * MINUTE;
+        // Before any retry is due, 5 min after a line went out (2026-12-28).
+        time.now = NOW + 2 * MINUTE;
         const next = step === 'behind' ? CHAT : OTHER;
         await until(() => opened.includes(next), 'a later opening');
       });

@@ -149,8 +149,8 @@ const AUDIT_FIELDS = ['direction', 'id', 'kind', 'from', 'to', 'account', 'outco
 // Switching a new file to WAL does not wait on the busy timeout: when two
 // processes create the same store at once, one can get SQLITE_BUSY at once.
 // So it is retried with a short backoff, within the same five-second budget.
-function switchToWal(db) {
-  const deadline = Date.now() + BUSY_TIMEOUT_MS;
+function switchToWal(db, budgetMs = BUSY_TIMEOUT_MS) {
+  const deadline = Date.now() + budgetMs;
   for (let delay = 5; ; delay = Math.min(delay * 2, 100)) {
     try {
       return db.prepare('PRAGMA journal_mode = WAL').get().journal_mode;
@@ -301,8 +301,10 @@ function upgrade(db) {
 }
 
 // create: false opens a store that is there and never makes one.
-export function openStore(file, { now = Date.now, create = true } = {}) {
-  return new Store(file, now, create);
+// busyTimeoutMs: how long a write waits for another writer's lock, the
+// opening's own one included (a caller that tries again later can pass 0).
+export function openStore(file, { now = Date.now, create = true, busyTimeoutMs = BUSY_TIMEOUT_MS } = {}) {
+  return new Store(file, now, create, busyTimeoutMs);
 }
 
 // SQLite makes a missing file unless the URI says mode=rw.
@@ -313,12 +315,12 @@ function existingOnly(file) {
 }
 
 class Store {
-  constructor(file, now, create) {
+  constructor(file, now, create, busyTimeoutMs = BUSY_TIMEOUT_MS) {
     this.file = file;
     this.now = now;
-    this.db = new DatabaseSync(create ? file : existingOnly(file), { timeout: BUSY_TIMEOUT_MS });
+    this.db = new DatabaseSync(create ? file : existingOnly(file), { timeout: busyTimeoutMs });
     try {
-      const mode = switchToWal(this.db);
+      const mode = switchToWal(this.db, busyTimeoutMs);
       if (mode !== 'wal') throw new Error(`${file}: could not switch to WAL mode (${mode})`);
       this.db.exec(`BEGIN IMMEDIATE; ${SCHEMA}`);
       upgrade(this.db);

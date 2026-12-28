@@ -248,7 +248,7 @@ When the active mailroom gets no Google token from `gcloud` for its inbox pull f
 
 ### Requirement: Every notice wakes its chat
 
-Every notice SHALL wake the chat it is for, as soon as that chat's harness can. The exception is a notice whose wake may have arrived already, because its outcome was uncertain or the mailroom or the chat's session stopped after the notice was claimed: it gets no second wake and stays unread for `inbox`, as the wake table says. There SHALL be no quiet notice, and `send` SHALL have no switch for one. Each plugin SHALL tell and wake the chat a notice is for in its harness's own way, as the wake table says. Several notices that wait for one chat SHALL come with one wake, except in Orca, where each comes as one mail. There SHALL be no relay agent and no resident relay chat in any harness. A chat that polls for other chats would be allowed only where a harness's chat cannot be woken from outside, and only after the owner says yes; there is none. No plugin SHALL show a desktop notification.
+Every notice SHALL wake the chat it is for, as soon as that chat's harness can. The exception is a notice whose wake may have arrived already, because its outcome was uncertain or the mailroom or the chat's session stopped after its wake was sent off and before it was known to have gone out: it gets no second wake and stays unread for `inbox`, as the wake table says. There SHALL be no quiet notice, and `send` SHALL have no switch for one. Each plugin SHALL tell and wake the chat a notice is for in its harness's own way, as the wake table says. Several notices that wait for one chat SHALL come with one wake, except in Orca, where each comes as one mail, and except the one retry that harness-plugins "A wake that nobody read is retried once" gives in GitHub Copilot and Codex when that wake was not read. There SHALL be no relay agent and no resident relay chat in any harness. A chat that polls for other chats would be allowed only where a harness's chat cannot be woken from outside, and only after the owner says yes; there is none. No plugin SHALL show a desktop notification.
 
 #### Scenario: Any harness
 
@@ -263,7 +263,7 @@ Every notice SHALL wake the chat it is for, as soon as that chat's harness can. 
 #### Scenario: A notice from before the update
 
 - **WHEN** a notice that an older version stored as quiet is still unread, and its harness then runs this version
-- **THEN** its chat SHALL be told of it once, as of any unread notice not yet announced there
+- **THEN** its chat SHALL be told of it once, as of any unread notice not yet announced there, with the one retry of harness-plugins "A wake that nobody read is retried once" in GitHub Copilot and Codex when that wake is not read
 
 #### Scenario: A mailroom from before the update still runs
 
@@ -375,7 +375,7 @@ For a notice sent with `fyi: true` it SHALL NOT have such a line. It SHALL NOT p
 
 ### Requirement: A chat is told by a fixed hint, as the wake table says
 
-A notice SHALL reach a chat as unread mail. The harness SHALL tell only the chat the routing picks, and only with a fixed hint that starts with "heyfleet: N unread for <name>", never the notice text; what follows differs by app. A chat with no identity SHALL get no hint and no wake. Orca is the exception: a notice for an Orca bot goes as Orca mail carrying the wrapped notice to the chat the routing picks, and counts as read once Orca accepts it. Each notice SHALL be announced at most once per chat. It SHALL stay unread until the chat the routing picks reads it. The docs/design.md wake table is the contract. A busy chat SHALL finish its step first. Cards, hellos, accepts, rotates and reads SHALL never reach a chat. An `end` SHALL reach only the chat that waits for it, as "The end of a job travels back" says. A report that the user started a job with a press (chat-views, "The choice in the chat that got a job") SHALL reach only the chat that got the job, and SHALL wake it as a notice does.
+A notice SHALL reach a chat as unread mail. The harness SHALL tell only the chat the routing picks, and only with a fixed hint that starts with "heyfleet: N unread for <name>", never the notice text; what follows differs by app. A chat with no identity SHALL get no hint and no wake. Orca is the exception: a notice for an Orca bot goes as Orca mail carrying the wrapped notice to the chat the routing picks, and counts as read once Orca accepts it. Each notice SHALL be announced at most once per chat, and in GitHub Copilot and Codex at most once more by the retry of a wake that was not read, as harness-plugins "A wake that nobody read is retried once" says; a later wake that another notice causes may count it in its number. It SHALL stay unread until the chat the routing picks reads it. The docs/design.md wake table is the contract. A busy chat SHALL finish its step first. Cards, hellos, accepts, rotates and reads SHALL never reach a chat. An `end` SHALL reach only the chat that waits for it, as "The end of a job travels back" says. A report that the user started a job with a press (chat-views, "The choice in the chat that got a job") SHALL reach only the chat that got the job, and SHALL wake it as a notice does.
 
 #### Scenario: Claude Code, idle
 
@@ -409,7 +409,7 @@ A notice SHALL reach a chat as unread mail. The harness SHALL tell only the chat
 
 #### Scenario: Copilot, idle
 
-- **WHEN** a notice arrives for a name whose GitHub Copilot desktop chat holds the routing's pick, while the app is open, a mailroom runs (in a loaded chat's tool server or in the Orca plugin), no earlier wake is still outstanding for that chat, the notice has not yet been announced in it, and no backlog of earlier wakes blocks the waker
+- **WHEN** a notice arrives for a name whose GitHub Copilot desktop chat holds the routing's pick, while the app is open, a mailroom runs (in a loaded chat's tool server or in the Orca plugin), the notice has not yet been announced in it, and no backlog of earlier wakes blocks the waker
 - **THEN** the mailroom SHALL attempt to send that chat one fixed `heyfleet:` line through the app's `github session send` to start a turn, never carrying the notice text; if no turn comes, the notice SHALL stay unread for that chat's next session start or inbox
 
 #### Scenario: Chat with no identity
@@ -419,7 +419,7 @@ A notice SHALL reach a chat as unread mail. The harness SHALL tell only the chat
 
 #### Scenario: The wake did not work
 
-- **WHEN** a wake for a notice definitely failed in Claude Code, Codex, Antigravity or GitHub Copilot, and the notice is still unread
+- **WHEN** a wake for a notice definitely failed in Claude Code, Codex, Antigravity or GitHub Copilot, the notice is still unread, and it was not announced already by a first wake that went out (a failed retry releases only the notices first announced in it, as harness-plugins "A wake that nobody read is retried once" says)
 - **THEN** the chat SHALL get the hint at its next turn, or in GitHub Copilot at its next session start; in Orca, which has no such hint, the notice SHALL wait for the bot's inbox action, or go to the bot's Home Chat when it was for a named chat that was deleted
 
 #### Scenario: Two chats of one name
@@ -736,7 +736,7 @@ Each answer of `inbox` SHALL hold at most one message. Its first line SHALL be H
 
 ### Requirement: One message at a time
 
-`inbox` SHALL give the oldest unread message; the others SHALL stay unread, and a line above the text SHALL say how many wait and to call `inbox` again. One text SHALL fit one answer, with no parts. Every answer SHALL stay under 10,240 bytes in UTF-8, the smallest limit found in an app, also in the worst case (a 7,500-byte text made only of the shortest lines that get `> `, with the longest addresses and account). Each message SHALL be announced in a chat at most once, as today: a message that an answer left unread is not announced again, and the line above the text and the skill tell the chat to read on.
+`inbox` SHALL give the oldest unread message; the others SHALL stay unread, and a line above the text SHALL say how many wait and to call `inbox` again. One text SHALL fit one answer, with no parts. Every answer SHALL stay under 10,240 bytes in UTF-8, the smallest limit found in an app, also in the worst case (a 7,500-byte text made only of the shortest lines that get `> `, with the longest addresses and account). A message that an answer left unread SHALL NOT be announced again because of that read, and the line above the text and the skill tell the chat to read on. The only further announcement of a message in a chat is the retry of harness-plugins "A wake that nobody read is retried once", for a wake that no read of that chat followed.
 
 `inbox` with `id` SHALL give that message, also when it was read before and also after its lifetime, as long as the routing picks it for the calling chat and its sender is a friend. It SHALL NOT give a message that arrived unread and expired unread. Orca mail SHALL carry a text whole.
 
@@ -764,7 +764,7 @@ An answer with no message to give SHALL list the jobs that were read under the c
 
 #### Scenario: One wake for several messages
 
-- **WHEN** four messages arrive for an idle chat, and the chat reads only the first
+- **WHEN** four messages arrive together for an idle chat, and the chat reads only the first, within 5 minutes of the wake
 - **THEN** the chat SHALL have been woken once, and the other three SHALL stay unread for its next call of `inbox`
 
 #### Scenario: Reading a job again
@@ -904,7 +904,7 @@ The user sees the record by asking the agent, which calls the tool `log`. `log` 
 
 ### Requirement: What it costs is small and said
 
-Heyfleet SHALL use no cloud service other than Google Cloud Pub/Sub in the user's own project, and no server of its own. With the use that docs/design.md assumes for its estimate (ten apps on two computers, open day and night, 1,000 messages a day, all of them jobs of the longest text), the Pub/Sub bill SHALL stay at about 0.33 US dollars a month or less, and docs/design.md SHALL show how that number is reached. Each message SHALL wake its receiving chat once, which costs one turn of that chat's AI there; the README and the skills SHALL say so.
+Heyfleet SHALL use no cloud service other than Google Cloud Pub/Sub in the user's own project, and no server of its own. With the use that docs/design.md assumes for its estimate (ten apps on two computers, open day and night, 1,000 messages a day, all of them jobs of the longest text), the Pub/Sub bill SHALL stay at about 0.33 US dollars a month or less, and docs/design.md SHALL show how that number is reached. Each message SHALL wake its receiving chat once, which costs one turn of that chat's AI there; in GitHub Copilot and Codex a wake that was not read in 5 minutes is retried once (harness-plugins "A wake that nobody read is retried once"), which can cost one more turn; the README and the skills SHALL say so.
 
 #### Scenario: The estimate
 
@@ -913,7 +913,7 @@ Heyfleet SHALL use no cloud service other than Google Cloud Pub/Sub in the user'
 
 #### Scenario: One wake for each message
 
-- **WHEN** one job arrives for an idle chat
+- **WHEN** one job arrives for an idle chat, and the chat reads it within 5 minutes of that wake
 - **THEN** that chat SHALL be woken once for it
 
 ### Requirement: Every message shows the Heyfleet version of the other side

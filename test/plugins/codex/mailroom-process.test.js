@@ -26,11 +26,11 @@ import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import path from 'node:path';
 import { EventEmitter } from 'node:events';
+import { isDeepStrictEqual } from 'node:util';
 import {
   PROCESS_KEY,
   PROCESS_RENEW_MS,
   PROCESS_STALE_MS,
-  TOKEN_ENV,
   readMailroomProcess,
   mailroomProcessRunning,
   claimMailroomProcess,
@@ -41,7 +41,7 @@ import {
   spawnMailroomProcess,
 } from '../../../plugins/codex/scripts/mailroom.js';
 import { startCodexToolServer } from '../../../plugins/codex/scripts/server.js';
-import { wakeHold } from '../../../plugins/codex/scripts/waker.js';
+import { lines as wakeLines } from './wake-lines.js';
 import { hintFor } from '../../../plugins/codex/scripts/hint.js';
 import { attemptCount, listUnread } from '../../../core/notices.js';
 import { openStore } from '../../../core/store.js';
@@ -213,9 +213,12 @@ function backgroundStarter(w, options = {}) {
 
 // ============================================================ the row
 
-test('PROCESS_KEY, TOKEN_ENV and the times are those of the design: codex-mailroom-process, HEYFLEET_CODEX_MAILROOM_TOKEN, 15 s and 45 s', () => {
+// The variable that carried the token before 2026-12-28; the token now goes
+// over the IPC channel of the launch, never in the environment.
+const OLD_TOKEN_VAR = 'HEYFLEET_CODEX_MAILROOM_TOKEN';
+
+test('PROCESS_KEY and the times are those of the design: codex-mailroom-process, 15 s and 45 s', () => {
   assert.equal(PROCESS_KEY, 'codex-mailroom-process');
-  assert.equal(TOKEN_ENV, 'HEYFLEET_CODEX_MAILROOM_TOKEN');
   assert.equal(PROCESS_RENEW_MS, 15_000);
   assert.equal(PROCESS_STALE_MS, 45_000);
 });
@@ -729,7 +732,11 @@ test('scenario "The app quits": a codex queue in flight is aborted; its claims, 
     assert.equal(attemptCount(store, { messageId: id, chat: 'chat-kq', channel: 'queue' }), 1, 'the attempt stays');
     const announced = store.db.prepare('SELECT message_id FROM announced WHERE chat_id = ?').all('chat-kq').map((r) => r.message_id);
     assert.deepEqual(announced, [id], 'its claim stays');
-    assert.ok(wakeHold(store, 'chat-kq'), 'the hold stays');
+    // Since 2026-12-28 the line's record stands for the hold: it stays, for
+    // the line's start and opening, and an aborted queue earns no retry.
+    const records = wakeLines(store, 'chat-kq');
+    assert.equal(records.length, 1, `its line's record stays: ${JSON.stringify(records)}`);
+    assert.deepEqual(records.filter((l) => l.ids > 0 && l.pending !== true), [], 'and gives no retry');
     assert.equal(listUnread(store, { chat: 'chat-kq' }).length, 1, 'the notice stays unread for inbox');
     assert.equal(hintFor({ input: hookInput({ session: 'chat-kq', transcriptPath: desktop }), env: {}, home: w.b.home }), '', 'no hint of its own');
     const about = lines.filter((line) => line.includes('chat-kq'));
@@ -946,14 +953,18 @@ test('when the child it started exits, the tool server releases the row if it st
 
 // ============================================================ the tool server: when it starts the process
 
-test('the tool server calls startMailroomProcess(token) at its start when there is no row, then not again before mailroomProcessEveryMs', TIMEOUT, async (t) => {
+test('the tool server calls startMailroomProcess(token, { confirm, onRefused }) at its start when there is no row, then not again before mailroomProcessEveryMs', TIMEOUT, async (t) => {
   const w = await world(t);
   const s = starter(w);
   const ts = await toolServer(w, { startMailroomProcess: s.start });
   try {
     await waitFor(() => s.calls.length >= 1, { timeoutMs: SOON, what: 'the call at start' });
-    assert.equal(s.calls[0].args.length, 1, 'one argument');
+    assert.equal(s.calls[0].args.length, 2, 'two arguments: the token, then { confirm }');
     assert.match(s.calls[0].args[0], HEX, 'the token');
+    const second = s.calls[0].args[1];
+    assert.ok(second !== null && typeof second === 'object', 'the second argument is an object');
+    assert.equal(typeof second.confirm, 'function', 'its confirm is a function');
+    assert.equal(typeof second.onRefused, 'function', 'its onRefused is a function (2026-12-28: a refusal goes to the tool server\'s log)');
     assert.equal(readMailroomProcess(w.ctx.store)?.token, s.calls[0].args[0], 'the row holds that token');
     await sleep(300);
     assert.equal(s.calls.length, 1, 'once only: the default is once a minute');
@@ -1097,15 +1108,38 @@ function fakeSpawn({ throws = false } = {}) {
     child.pid = 5151;
     child.unrefs = 0;
     child.unref = () => { child.unrefs += 1; };
+    // The IPC channel of stdio [..., 'ipc']: each send recorded with its
+    // callback, which the test runs itself; disconnect() counted; the child's
+    // own messages are emitted by the test as 'message' events.
+    child.channel = { unrefs: 0, unref() { this.unrefs += 1; } };
+    child.connected = true;
+    child.sent = [];
+    child.disconnects = 0;
+    child.send = (message, ...rest) => {
+      child.sent.push({ message, callback: rest.find((x) => typeof x === 'function') ?? null });
+      return true;
+    };
+    child.disconnect = () => {
+      child.disconnects += 1;
+      child.connected = false;
+    };
     calls.at(-1).child = child;
     return child;
   };
   return { calls, spawn };
 }
 
-test('spawnMailroomProcess starts <execPath> <mailroom.js> --app-server <pid>, detached, no output, the env with the token in it, from the plugin folder, and unrefs it', () => {
+// The environment without the old token variable.
+const withoutOldToken = (env) => {
+  const copy = { ...env };
+  delete copy[OLD_TOKEN_VAR];
+  return copy;
+};
+
+test('spawnMailroomProcess starts <execPath> <mailroom.js> --app-server <pid>, detached, no output, an IPC channel, the env without any token, from the plugin folder; it sends nothing until the child asks { ask: token }, then { token } once, and keeps the channel open after a send that went through (for a later { refused }), closes it after a send that failed or at a second ask, which gets no token; it unrefs the child and the channel', () => {
   const f = fakeSpawn();
-  const env = { HOME: '/nowhere/kq-test', PATH: '/bin' };
+  // A token left over in the given env (an older tool server's) is not passed on.
+  const env = { HOME: '/nowhere/kq-test', PATH: '/bin', [OLD_TOKEN_VAR]: 'left-over-token' };
   const child = spawnMailroomProcess({ appServerPid: 4242, token: 'ab12cd34', env, execPath: '/opt/test/node', spawn: f.spawn });
   assert.equal(f.calls.length, 1);
   const [{ command, args, options, child: made }] = f.calls;
@@ -1115,21 +1149,72 @@ test('spawnMailroomProcess starts <execPath> <mailroom.js> --app-server <pid>, d
   assert.ok(!args.some((a) => String(a).includes('ab12cd34')), 'the token is not in argv');
   assert.ok(path.isAbsolute(args[0]), 'an absolute script path');
   assert.equal(options.detached, true);
-  assert.equal(options.stdio, 'ignore');
-  assert.deepEqual(options.env, { ...env, [TOKEN_ENV]: 'ab12cd34' });
-  assert.deepEqual(env, { HOME: '/nowhere/kq-test', PATH: '/bin' }, 'the given env itself is not changed');
+  assert.deepEqual(options.stdio, ['ignore', 'ignore', 'ignore', 'ipc'], 'no output, and an IPC channel for the token');
+  assert.deepEqual(options.env, { HOME: '/nowhere/kq-test', PATH: '/bin' }, `the env with no token variable: ${JSON.stringify(options.env)}`);
+  assert.ok(!Object.values(options.env).some((v) => String(v).includes('ab12cd34')), 'the token is nowhere in the env');
+  assert.deepEqual(env, { HOME: '/nowhere/kq-test', PATH: '/bin', [OLD_TOKEN_VAR]: 'left-over-token' }, 'the given env itself is not changed');
   assert.equal(path.resolve(options.cwd), path.resolve(pluginDir), 'cwd is the plugin folder');
-  assert.equal(made.unrefs, 1, 'unref() called');
+  // Nothing at once: a message sent while the child still loads is lost (seen 2026-12-28).
+  assert.deepEqual(made.sent, [], 'nothing is sent before the child asks');
+  assert.equal(made.disconnects, 0, 'the channel stays open for the child\'s ask');
+  assert.equal(made.unrefs, 1, 'unref() called on the child');
+  assert.ok(made.channel.unrefs >= 1, 'the channel is unref\'d, so it does not keep the tool server up');
+  made.emit('message', { ask: 'token' });
+  assert.equal(made.sent.length, 1, 'exactly one message on the IPC channel, after the ask');
+  assert.deepEqual(made.sent[0].message, { token: 'ab12cd34' }, 'the message is { token }');
+  assert.equal(typeof made.sent[0].callback, 'function', 'sent with a callback');
+  assert.equal(made.disconnects, 0, 'the channel stays open until the send\'s callback ran');
+  made.sent[0].callback(null);
+  // The fourth review (2026-12-28): the child may still say { refused } after the token.
+  assert.equal(made.disconnects, 0, 'the channel stays open after a send that went through');
+  made.emit('message', { ask: 'token' });
+  assert.equal(made.sent.length, 1, 'a second ask gets nothing: still one message');
+  assert.equal(made.disconnects, 1, 'a second ask closes the channel');
   assert.doesNotThrow(() => made.emit('error', new Error('spawn ENOENT')), 'a child error event is caught');
+
+  // A send that fails closes the channel.
+  const g = fakeSpawn();
+  spawnMailroomProcess({ appServerPid: 4242, token: 'ab12cd34', env: {}, execPath: '/opt/test/node', spawn: g.spawn });
+  const [{ child: failed }] = g.calls;
+  failed.emit('message', { ask: 'token' });
+  assert.equal(failed.sent.length, 1, 'set-up: the token is sent at the ask');
+  assert.equal(failed.disconnects, 0, 'set-up: the channel is open until the send\'s callback ran');
+  failed.sent[0].callback(new Error('channel closed'));
+  assert.equal(failed.disconnects, 1, 'a send whose callback gets an error closes the channel');
 });
 
-test('spawnMailroomProcess defaults: process.execPath and process.env with the token', () => {
+test('spawnMailroomProcess: a first message of the child that is not { ask: token } closes the channel and sends no token, also not for a later ask', () => {
+  for (const [what, first] of [
+    ['another ask', { ask: 'name' }],
+    ['a message with no ask', { hello: 'kq' }],
+    ['a bare string', 'token'],
+    ['null', null],
+  ]) {
+    const f = fakeSpawn();
+    spawnMailroomProcess({ appServerPid: 4242, token: 'ab12cd34', env: {}, execPath: '/opt/test/node', spawn: f.spawn });
+    const [{ child }] = f.calls;
+    assert.deepEqual(child.sent, [], `${what}: nothing sent before the child's first message`);
+    child.emit('message', first);
+    assert.deepEqual(child.sent, [], `${what}: no token sent`);
+    assert.equal(child.disconnects, 1, `${what}: the channel is closed`);
+    child.emit('message', { ask: 'token' });
+    assert.deepEqual(child.sent, [], `${what}: a later ask gets no token either`);
+  }
+});
+
+test('spawnMailroomProcess defaults: process.execPath and process.env without the token variable, the token sent over IPC when the child asks', () => {
   const f = fakeSpawn();
   spawnMailroomProcess({ appServerPid: 77, token: 'ef56', spawn: f.spawn });
   assert.equal(f.calls[0].command, process.execPath);
-  assert.deepEqual(f.calls[0].options.env, { ...process.env, [TOKEN_ENV]: 'ef56' });
-  assert.equal(process.env[TOKEN_ENV], undefined, 'process.env itself is not changed');
+  // Compared without printing: a failure must not put this process's environment in the output.
+  const given = f.calls[0].options.env;
+  assert.equal(given !== null && typeof given === 'object' && Object.hasOwn(given, OLD_TOKEN_VAR), false, `the env given to the child has no ${OLD_TOKEN_VAR}`);
+  assert.ok(isDeepStrictEqual(given, withoutOldToken(process.env)), 'the env given to the child is process.env without the token variable');
+  assert.equal(process.env[OLD_TOKEN_VAR], undefined, 'process.env itself is not changed');
   assert.deepEqual(f.calls[0].args.slice(1), ['--app-server', '77']);
+  assert.deepEqual(f.calls[0].child.sent, [], 'nothing before the ask');
+  f.calls[0].child.emit('message', { ask: 'token' });
+  assert.deepEqual(f.calls[0].child.sent.map((s) => s.message), [{ token: 'ef56' }], 'the token goes over IPC, after the ask');
 });
 
 test('spawnMailroomProcess gives null and does not throw when spawn throws', () => {
