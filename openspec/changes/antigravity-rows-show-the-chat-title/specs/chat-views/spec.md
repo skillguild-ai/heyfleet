@@ -75,4 +75,3 @@ The mailboxes SHALL be every name and chat name of this app on this computer tha
 
 - **WHEN** the agent sets a friend to `ask` while the panel is open, and the user then looks at the panel or opens it again
 - **THEN** the panel SHALL show `ask` for it after its next refresh
-

@@ -15,7 +15,7 @@ Two probes in the app on 2026-12-28 found no way to open a chat from a plugin's 
 
 ## Impact
 
-- New `core/antigravity-titles.js` (reading the titles), `core/tools.js` (the titles go into `panel_state` only, not into the agent's `friends` `mailboxes`), `core/panel.js` (the page shows a row's title, or that none was found), `plugins/antigravity/scripts/server.js` (passes the reader); `npm run build` copies `core/` into each plugin.
+- New `core/antigravity-titles.js` (reading the titles), `core/tools.js` (the titles go only into the page-only tools `panel_state` and `panel_change`, not into the agent's tools such as `friends` `mailboxes`), `core/panel.js` (the page shows a row's title, or that none was found), `plugins/antigravity/scripts/server.js` (passes the reader); `npm run build` copies `core/` into each plugin.
 - `docs/design.md` (the Antigravity row of the table of the panel, the probes of 2026-12-28 and their results), `plugins/antigravity/README.md` ("Panel", "What it uses of Antigravity"), `PRIVACY.md` (what is read on this computer), and the other texts listed in the pull request.
-- Nothing new is kept or sent: no new file, no new row in the store, nothing new to Google. The page text changes for every app; only Antigravity's rows carry a title.
+- Nothing new is kept or sent: no title is saved, no new row in the store, nothing new to Google. Heyfleet writes no file of its own for it; when it reads a file in write-ahead-log mode, SQLite itself may create or update the usual working files of that database (`-shm`, `-wal`), which the app uses too; that is SQLite's bookkeeping, and Heyfleet writes no title into them. The page text changes for every app; only Antigravity's rows carry a title.
 - Codex, GitHub Copilot, Orca and Claude Code show what they show today.

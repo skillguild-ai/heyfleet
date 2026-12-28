@@ -2,6 +2,10 @@
 // a writable (the server's input) and a readable (the server's output).
 // Keeps every byte the server wrote, so a test can check that nothing but
 // JSON lines came out. Not a test file (no .test.js suffix).
+// timeoutMs: how long a reply may take, 10 s by default; null waits for the
+// reply itself with no timer, and a reply still missing when the server's
+// output ends is rejected then, so that no clock decides a result and the
+// outer process limit catches a stall (2026-12-28).
 
 import { PassThrough } from 'node:stream';
 
@@ -50,6 +54,12 @@ export function mcpClient(toServer, fromServer, { timeoutMs = 10_000 } = {}) {
   });
   fromServer.on('end', () => {
     ended = true;
+    if (timeoutMs === null) {
+      for (const [key, w] of [...waiters]) {
+        waiters.delete(key);
+        w.reject(new Error(`no reply to ${w.what} (id ${key}): the server's output ended`));
+      }
+    }
     for (const resolve of endWaiters.splice(0)) resolve();
   });
 
@@ -57,6 +67,10 @@ export function mcpClient(toServer, fromServer, { timeoutMs = 10_000 } = {}) {
     const key = JSON.stringify(id);
     const found = messages.find((m) => JSON.stringify(m?.id ?? null) === key && ('result' in m || 'error' in m));
     if (found) return Promise.resolve(found);
+    if (timeoutMs === null) {
+      if (ended) return Promise.reject(new Error(`no reply to ${what} (id ${key}): the server's output ended`));
+      return new Promise((resolve, reject) => waiters.set(key, { resolve, reject, timer: null, what }));
+    }
     return new Promise((resolve, reject) => {
       const timer = setTimeout(() => {
         waiters.delete(key);

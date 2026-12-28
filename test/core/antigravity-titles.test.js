@@ -25,7 +25,7 @@ import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import path from 'node:path';
-import { DatabaseSync } from 'node:sqlite';
+import { DatabaseSync, constants } from 'node:sqlite';
 import { scratch } from './helpers/procs.js';
 
 const load = () => import('../../core/antigravity-titles.js');
@@ -404,4 +404,353 @@ test('readAntigravityTitles with an empty list does not open the file: a file in
   // shared-memory index; the data is not touched).
   assertMap(readAntigravityTitles(file, [C1]), [[C1, 'Release notes']]);
   assert.ok(folder().length > 1, `set-up check: a read leaves the -wal and -shm: ${folder()}`);
+});
+
+// ============================================================ after the review of 2026-12-28
+
+// Written from the review of 2026-12-28 (findings 1 and 2, and the wait that
+// survived the mutation check) and the part "Additions after the review of
+// 2026-12-28" of the public interface: only an ordinary table with ordinary
+// stored columns conversation_id and title is read; only those two columns
+// and SQLite's own schema data are read; one row's value affects only that
+// row; the connection that reads has busy_timeout 0.
+
+const SUMMARY_MARKER = 'SUMMARY-MARKER of the chat text';
+const idOf = (n) => `5b1e0c2a-3333-4a2b-9c3d-${String(n).padStart(12, '0')}`;
+
+// A file made by the SQL `sql`, in rollback-journal mode.
+function sqlFixture(t, prefix, sql) {
+  const s = scratch(t, prefix);
+  const file = path.join(s.dir, 'conversation_summaries.db');
+  const db = new DatabaseSync(file);
+  try {
+    db.exec('PRAGMA journal_mode = DELETE');
+    db.exec(sql);
+  } finally {
+    db.close();
+  }
+  return { s, file };
+}
+
+// What the reader reads, seen through SQLite's authorizer, and every SQL text
+// it prepares or runs. DatabaseSync.prototype.prepare, exec and setAuthorizer
+// are wrapped until the test ends: each connection gets an authorizer that
+// records each read of a column (SQLITE_READ: table, column) and then answers
+// as the reader's own authorizer does, or SQLITE_OK when the reader set none;
+// so the answers stay the same. Install it after the fixture is made, so that
+// only the reader's connections are seen.
+function watchReads(t) {
+  const proto = DatabaseSync.prototype;
+  const original = { prepare: proto.prepare, exec: proto.exec, setAuthorizer: proto.setAuthorizer };
+  const theirs = new WeakMap();
+  const watched = new WeakSet();
+  const reads = [];
+  const sqls = [];
+  const recorder = (db) => (...args) => {
+    const [action, table, column] = args;
+    if (action === constants.SQLITE_READ) reads.push([table, column]);
+    const cb = theirs.get(db);
+    return typeof cb === 'function' ? cb(...args) : constants.SQLITE_OK;
+  };
+  const watch = (db) => {
+    if (watched.has(db)) return;
+    watched.add(db);
+    original.setAuthorizer.call(db, recorder(db));
+  };
+  proto.setAuthorizer = function setAuthorizer(cb) {
+    theirs.set(this, typeof cb === 'function' ? cb : null);
+    watched.add(this);
+    return original.setAuthorizer.call(this, recorder(this));
+  };
+  proto.prepare = function prepare(sql, ...rest) {
+    sqls.push(String(sql));
+    watch(this);
+    return original.prepare.call(this, sql, ...rest);
+  };
+  proto.exec = function exec(sql, ...rest) {
+    sqls.push(String(sql));
+    watch(this);
+    return original.exec.call(this, sql, ...rest);
+  };
+  const restore = () => Object.assign(proto, original);
+  t.after(restore);
+  return { reads, sqls, restore };
+}
+
+// SQLite's own schema data: the schema table, and the pragmas as table-valued
+// functions.
+const SCHEMA_TABLE = /^(sqlite_master|sqlite_schema|sqlite_temp_master|sqlite_temp_schema|pragma_\w+)$/;
+const ALLOWED_COLUMNS = new Set(['conversation_id', 'title']);
+function assertOnlyAllowedReads(reads, what) {
+  const other = reads.filter(([table, column]) => !(SCHEMA_TABLE.test(table ?? '') || (table === 'conversation_summaries' && ALLOWED_COLUMNS.has(column))));
+  assert.deepEqual(other, [], `${what}: only conversation_id and title of conversation_summaries, and schema data, are read: ${JSON.stringify(reads)}`);
+}
+
+// ------------------------------------------------------------ finding 1: only an ordinary table
+
+const NOT_ORDINARY = [
+  [
+    'a view of that name that gives summary AS title',
+    `CREATE TABLE chats_raw (conversation_id TEXT PRIMARY KEY, title TEXT, summary TEXT);
+     INSERT INTO chats_raw VALUES ('${idOf(1)}', 'Release notes', '${SUMMARY_MARKER} 1');
+     INSERT INTO chats_raw VALUES ('${idOf(2)}', 'Plan the trip', '${SUMMARY_MARKER} 2');
+     CREATE VIEW conversation_summaries AS SELECT conversation_id, summary AS title FROM chats_raw;`,
+  ],
+  [
+    'a table whose title is generated VIRTUAL from summary',
+    `CREATE TABLE conversation_summaries (conversation_id TEXT PRIMARY KEY, summary TEXT, title TEXT GENERATED ALWAYS AS (summary) VIRTUAL);
+     INSERT INTO conversation_summaries (conversation_id, summary) VALUES ('${idOf(1)}', '${SUMMARY_MARKER} 1');
+     INSERT INTO conversation_summaries (conversation_id, summary) VALUES ('${idOf(2)}', '${SUMMARY_MARKER} 2');`,
+  ],
+  [
+    'a table whose title is generated STORED from summary',
+    `CREATE TABLE conversation_summaries (conversation_id TEXT PRIMARY KEY, summary TEXT, title TEXT GENERATED ALWAYS AS (summary) STORED);
+     INSERT INTO conversation_summaries (conversation_id, summary) VALUES ('${idOf(1)}', '${SUMMARY_MARKER} 1');
+     INSERT INTO conversation_summaries (conversation_id, summary) VALUES ('${idOf(2)}', '${SUMMARY_MARKER} 2');`,
+  ],
+  [
+    'a table whose conversation_id is generated',
+    `CREATE TABLE conversation_summaries (cid TEXT PRIMARY KEY, title TEXT, summary TEXT, conversation_id TEXT GENERATED ALWAYS AS (cid) VIRTUAL);
+     INSERT INTO conversation_summaries (cid, title, summary) VALUES ('${idOf(1)}', '${SUMMARY_MARKER} as a title 1', '${SUMMARY_MARKER} 1');
+     INSERT INTO conversation_summaries (cid, title, summary) VALUES ('${idOf(2)}', '${SUMMARY_MARKER} as a title 2', '${SUMMARY_MARKER} 2');`,
+  ],
+];
+
+// FTS5 is in the SQLite of node:sqlite on Node 26 (probed 2026-12-28); the
+// case is skipped where it is not.
+const HAS_FTS5 = (() => {
+  const db = new DatabaseSync(':memory:');
+  try {
+    db.exec('CREATE VIRTUAL TABLE probe USING fts5(x)');
+    return true;
+  } catch {
+    return false;
+  } finally {
+    db.close();
+  }
+})();
+NOT_ORDINARY.push([
+  'a virtual table (FTS5) of that name',
+  `CREATE VIRTUAL TABLE conversation_summaries USING fts5(conversation_id, title, summary);
+   INSERT INTO conversation_summaries VALUES ('${idOf(1)}', '${SUMMARY_MARKER} as a title 1', '${SUMMARY_MARKER} 1');
+   INSERT INTO conversation_summaries VALUES ('${idOf(2)}', '${SUMMARY_MARKER} as a title 2', '${SUMMARY_MARKER} 2');`,
+  HAS_FTS5 ? {} : { skip: 'this SQLite has no FTS5' },
+]);
+
+for (const [what, sql, options = {}] of NOT_ORDINARY) {
+  test(`readAntigravityTitles on ${what}: null for every id, the summary nowhere in the answer, and nothing but schema data, conversation_id and title read`, options, async (t) => {
+    const { readAntigravityTitles } = await load();
+    const { file } = sqlFixture(t, 'agy-titles-not-ordinary-', sql);
+    // set-up: plain SQL on this fixture does give text as a title.
+    const probe = new DatabaseSync(file, { readOnly: true });
+    const would = probe.prepare('SELECT title FROM conversation_summaries WHERE conversation_id = ?').get(idOf(1))?.title;
+    probe.close();
+    assert.equal(typeof would, 'string', `set-up: the fixture would give text as a title: ${would}`);
+    assert.ok(would.includes(SUMMARY_MARKER), `set-up: that text is the marker: ${would}`);
+
+    const before = snapshot(file);
+    const seen = watchReads(t);
+    const map = readAntigravityTitles(file, [idOf(1), idOf(2), idOf(3)]);
+    seen.restore();
+    assertMap(map, [[idOf(1), null], [idOf(2), null], [idOf(3), null]]);
+    assert.ok(!JSON.stringify(entries(map)).includes('SUMMARY-MARKER'), 'the marker is nowhere in the answer');
+    assertOnlyAllowedReads(seen.reads, what);
+    assert.deepEqual(snapshot(file), before, 'the file stays the same');
+  });
+}
+
+const ORDINARY = [
+  [
+    'a table WITHOUT ROWID',
+    `CREATE TABLE conversation_summaries (conversation_id TEXT PRIMARY KEY, title TEXT, summary TEXT) WITHOUT ROWID;
+     INSERT INTO conversation_summaries VALUES ('${idOf(1)}', 'Release notes', '${SUMMARY_MARKER} 1');
+     INSERT INTO conversation_summaries VALUES ('${idOf(2)}', 'Plan the trip', '${SUMMARY_MARKER} 2');`,
+  ],
+  [
+    'a table with other columns before, between and after, and an index',
+    `CREATE TABLE conversation_summaries (created INTEGER, title TEXT NOT NULL DEFAULT '', summary TEXT, conversation_id TEXT UNIQUE, workspace TEXT, step_count INTEGER);
+     CREATE INDEX by_created ON conversation_summaries (created);
+     INSERT INTO conversation_summaries VALUES (1, 'Release notes', '${SUMMARY_MARKER} 1', '${idOf(1)}', '${SUMMARY_MARKER} ws', 3);
+     INSERT INTO conversation_summaries VALUES (2, 'Plan the trip', '${SUMMARY_MARKER} 2', '${idOf(2)}', '${SUMMARY_MARKER} ws', 4);`,
+  ],
+];
+for (const [what, sql] of ORDINARY) {
+  test(`readAntigravityTitles on ${what}: still an ordinary table, its titles are read`, async (t) => {
+    const { readAntigravityTitles } = await load();
+    const { file } = sqlFixture(t, 'agy-titles-ordinary-', sql);
+    const seen = watchReads(t);
+    const map = readAntigravityTitles(file, [idOf(1), idOf(2), idOf(3)]);
+    seen.restore();
+    assertMap(map, [[idOf(1), 'Release notes'], [idOf(2), 'Plan the trip'], [idOf(3), null]]);
+    assert.ok(!JSON.stringify(entries(map)).includes('SUMMARY-MARKER'));
+    assertOnlyAllowedReads(seen.reads, what);
+  });
+}
+
+// ------------------------------------------------------------ what is read
+
+test('readAntigravityTitles reads only conversation_id and title of conversation_summaries, and schema data: seen by SQLite\'s authorizer and in the SQL it prepares', async (t) => {
+  const { readAntigravityTitles } = await load();
+  const { file } = sqlFixture(
+    t,
+    'agy-titles-what-is-read-',
+    `CREATE TABLE conversation_summaries (conversation_id TEXT PRIMARY KEY, title TEXT, summary TEXT, workspace TEXT, updated INTEGER);
+     INSERT INTO conversation_summaries VALUES ('${idOf(1)}', 'Release notes', '${SUMMARY_MARKER} 1', 'ws-marker', 7);
+     INSERT INTO conversation_summaries VALUES ('${idOf(2)}', 'Plan the trip', '${SUMMARY_MARKER} 2', 'ws-marker', 8);
+     CREATE TABLE trajectory_notes (conversation_id TEXT, note TEXT);
+     INSERT INTO trajectory_notes VALUES ('${idOf(1)}', 'note-marker');`,
+  );
+  const seen = watchReads(t);
+  const map = readAntigravityTitles(file, [idOf(1), idOf(2), idOf(3)]);
+  seen.restore();
+  assertMap(map, [[idOf(1), 'Release notes'], [idOf(2), 'Plan the trip'], [idOf(3), null]]);
+
+  // The check sees the read of the titles: the authorizer was asked for it.
+  assert.ok(
+    seen.reads.some(([table, column]) => table === 'conversation_summaries' && column === 'title'),
+    `the title column is read, and the check sees it: ${JSON.stringify(seen.reads)}`,
+  );
+  assertOnlyAllowedReads(seen.reads, 'an ordinary table with a summary');
+  // No SQL that it prepares or runs names another column or table of the app.
+  for (const sql of seen.sqls) {
+    assert.doesNotMatch(sql, /\b(summary|workspace|updated|trajectory_notes|note)\b/i, `SQL of the reader: ${sql}`);
+  }
+  assert.ok(seen.sqls.some((sql) => /\btitle\b/i.test(sql) && /conversation_summaries/i.test(sql)), `the title query is among them: ${JSON.stringify(seen.sqls)}`);
+});
+
+// ------------------------------------------------------------ finding 2: one row, one value
+
+const BEYOND_SAFE = 9223372036854775807n; // the largest SQLite integer
+
+for (const [what, order] of [
+  ['between two titles', ['good1', 'bad', 'good2']],
+  ['first, before two titles', ['bad', 'good1', 'good2']],
+  ['last, after two titles', ['good1', 'good2', 'bad']],
+]) {
+  test(`readAntigravityTitles: the integer 9223372036854775807 as a title, ${what}, gives null for that id only`, async (t) => {
+    const { readAntigravityTitles } = await load();
+    const ids = { good1: idOf(11), bad: idOf(12), good2: idOf(13) };
+    const values = { good1: 'Release notes', bad: BEYOND_SAFE, good2: 'Plan the trip' };
+    const { file } = fixture(t, 'agy-titles-big-int-', order.map((k) => [ids[k], values[k]]));
+    // set-up: plain node:sqlite cannot turn that value into a number.
+    const probe = new DatabaseSync(file, { readOnly: true });
+    assert.throws(() => probe.prepare('SELECT title FROM conversation_summaries WHERE conversation_id = ?').get(ids.bad), { code: 'ERR_OUT_OF_RANGE' });
+    probe.close();
+    const map = readAntigravityTitles(file, order.map((k) => ids[k]));
+    assert.equal(map.size, 3);
+    assert.equal(map.get(ids.good1), 'Release notes');
+    assert.equal(map.get(ids.good2), 'Plan the trip');
+    assert.equal(map.get(ids.bad), null);
+  });
+}
+
+test('readAntigravityTitles: a real, a blob, NULL, an integer and the largest integer, each on its own row among titles, give null for their own ids only', async (t) => {
+  const { readAntigravityTitles } = await load();
+  const rows = [
+    [idOf(21), 'One'],
+    [idOf(22), 4.5],
+    [idOf(23), 'Two'],
+    [idOf(24), new Uint8Array([0x68, 0x69])],
+    [idOf(25), 'Three'],
+    [idOf(26), null],
+    [idOf(27), 42],
+    [idOf(28), 'Four'],
+    [idOf(29), BEYOND_SAFE],
+    [idOf(30), 'Five'],
+  ];
+  const { file } = fixture(t, 'agy-titles-mixed-', rows);
+  const map = readAntigravityTitles(file, rows.map(([id]) => id));
+  assertMap(map, rows.map(([id, v]) => [id, typeof v === 'string' ? v : null]));
+});
+
+// ------------------------------------------------------------ no busy wait
+
+test('readAntigravityTitles reads on a connection whose PRAGMA busy_timeout is 0', async (t) => {
+  const { readAntigravityTitles } = await load();
+  const { file } = fixture(t, 'agy-titles-busy-', [[C1, 'Release notes']]);
+  // Each time the reader prepares a statement, the busy timeout of that same
+  // connection is read with the original prepare; the reader's own
+  // authorizer, when it has set one, is taken off for that one read and put
+  // back, so that it neither refuses the pragma nor sees it.
+  const proto = DatabaseSync.prototype;
+  const original = { prepare: proto.prepare, setAuthorizer: proto.setAuthorizer };
+  const theirs = new WeakMap();
+  const timeouts = [];
+  const sqls = [];
+  proto.setAuthorizer = function setAuthorizer(cb) {
+    theirs.set(this, typeof cb === 'function' ? cb : null);
+    return original.setAuthorizer.call(this, cb);
+  };
+  proto.prepare = function prepare(sql, ...rest) {
+    sqls.push(String(sql));
+    const cb = theirs.get(this) ?? null;
+    if (cb) original.setAuthorizer.call(this, null);
+    try {
+      const row = original.prepare.call(this, 'PRAGMA busy_timeout').get();
+      timeouts.push(Object.values(row ?? {})[0]);
+    } finally {
+      if (cb) original.setAuthorizer.call(this, cb);
+    }
+    return original.prepare.call(this, sql, ...rest);
+  };
+  const restore = () => Object.assign(proto, original);
+  t.after(restore);
+  const map = readAntigravityTitles(file, [C1]);
+  restore();
+  assertMap(map, [[C1, 'Release notes']]);
+  assert.ok(sqls.some((sql) => /\btitle\b/i.test(sql)), `the title query was prepared: ${JSON.stringify(sqls)}`);
+  assert.ok(timeouts.length > 0, 'the busy timeout was read');
+  assert.deepEqual([...new Set(timeouts)], [0], `busy_timeout of the reading connection: ${JSON.stringify(timeouts)}`);
+});
+
+// ------------------------------------------------------------ one read transaction
+
+// Written from the bullet "One read transaction" of the public interface
+// (2026-12-28). In WAL mode another connection can change the file while a
+// reader holds a read transaction, which keeps seeing the state at its start.
+// Driven by events, with no timer: when the reader prepares its title query,
+// a second connection of the test first replaces the table by a view of the
+// same name that gives the marker as title, and commits; then the reader's
+// prepare goes on.
+test('readAntigravityTitles checks the table and reads the titles in one read transaction: a table replaced by a view in between does not hand the view\'s text to the reader', async (t) => {
+  const { readAntigravityTitles } = await load();
+  const { s, file } = fixture(t, 'agy-titles-one-transaction-', [[C1, 'Release notes']], { journal: 'WAL' });
+  const writer = new DatabaseSync(file);
+  s.onCleanup(() => writer.close());
+  const swap = () =>
+    writer.exec(`BEGIN IMMEDIATE;
+      DROP TABLE conversation_summaries;
+      CREATE TABLE chats_raw (conversation_id TEXT PRIMARY KEY, summary TEXT);
+      INSERT INTO chats_raw VALUES ('${C1}', '${SUMMARY_MARKER} 1');
+      CREATE VIEW conversation_summaries AS SELECT conversation_id, summary AS title FROM chats_raw;
+      COMMIT;`);
+
+  const proto = DatabaseSync.prototype;
+  const original = { prepare: proto.prepare };
+  let swapped = 0;
+  proto.prepare = function prepare(sql, ...rest) {
+    if (swapped === 0 && /\bSELECT\s+title\s+FROM\b/i.test(String(sql))) {
+      swapped += 1;
+      swap();
+    }
+    return original.prepare.call(this, sql, ...rest);
+  };
+  const restore = () => Object.assign(proto, original);
+  t.after(restore);
+  const map = readAntigravityTitles(file, [C1]);
+  restore();
+
+  assert.equal(swapped, 1, 'set-up: the table was replaced when the reader prepared its title query');
+  // set-up: a new read of the file now gets the marker from the view.
+  const after = new DatabaseSync(file, { readOnly: true });
+  const now = after.prepare('SELECT title FROM conversation_summaries WHERE conversation_id = ?').get(C1)?.title;
+  const kind = after.prepare("SELECT type FROM sqlite_schema WHERE name = 'conversation_summaries'").get()?.type;
+  after.close();
+  assert.equal(kind, 'view', 'set-up: conversation_summaries is a view now');
+  assert.ok(String(now).includes(SUMMARY_MARKER), `set-up: the view gives the marker: ${now}`);
+
+  assert.ok(map instanceof Map);
+  assert.ok([...map.keys()].length === 1 && map.has(C1), JSON.stringify(entries(map)));
+  assert.ok(['Release notes', null].includes(map.get(C1)), `the title of the table it checked, or null; never the view's text: ${JSON.stringify(map.get(C1))}`);
+  assert.ok(!JSON.stringify(entries(map)).includes('SUMMARY-MARKER'), 'the marker is nowhere in the answer');
 });

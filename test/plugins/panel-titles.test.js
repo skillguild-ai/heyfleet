@@ -40,10 +40,12 @@ import { connectHome } from '../core/helpers/connect-home.js';
 import { SKIP } from '../core/helpers/setup-fakes.js';
 import { A, ACCOUNT_A, HOUR, DAY, certs, setup } from '../core/helpers/messages.js';
 import { APP_LS, TOKENS } from './antigravity/helpers.js';
-import { within } from './orca/helpers.js';
 
-const T = { timeout: 30_000 };
-const TS = { timeout: 120_000, skip: SKIP };
+// No per-test time limit, and none in the MCP client or at the close: each
+// wait is for its event itself, and the outer process limit catches a stall
+// (review of 2026-12-28).
+const T = {};
+const TS = { skip: SKIP };
 const textOf = (result) => result.content.map((c) => c.text).join('');
 
 // Made-up chat ids.
@@ -247,7 +249,7 @@ test('createTools with chatTitles: friends mailboxes carries no title, in its ro
 // as the panel tests of the servers do (panel-servers.test.js).
 async function serve(t, harness, home, { pubsub, tokens = TOKENS, chatTitles } = {}) {
   const { input, output } = mcpStreams();
-  const client = mcpClient(input, output, { timeoutMs: 30_000 });
+  const client = mcpClient(input, output, { timeoutMs: null });
   const titles = chatTitles === undefined ? {} : { chatTitles };
   let server;
   if (harness === 'antigravity') {
@@ -263,7 +265,7 @@ async function serve(t, harness, home, { pubsub, tokens = TOKENS, chatTitles } =
   }
   t.after(async () => {
     client.end();
-    await within(server.closed, 10_000, `the ${harness} tool server to close`);
+    await server.closed;
   });
   await client.initialize();
   return { client, server };
