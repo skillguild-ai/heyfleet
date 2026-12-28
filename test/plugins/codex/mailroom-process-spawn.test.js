@@ -34,37 +34,17 @@ import {
 } from '../../../plugins/codex/scripts/mailroom.js';
 import { scratch, waitFor, sleep } from '../../core/helpers/procs.js';
 import { makeHome, codexStore, envWithoutOrca, within, listTree, pluginDir, scriptsDir } from './helpers.js';
+import { appServerChain } from './chain.js';
 
 const skip = process.platform !== 'darwin' ? 'macOS only: on Linux the gate reads /proc/<pid>/exe' : false;
 const SCRIPT = path.join(scriptsDir, 'mailroom.js');
-const OPTIONS = { skip, timeout: 60_000 };
+// A launch through the chain starts two node processes: room for a busy machine.
+const OPTIONS = { skip, timeout: 180_000 };
+// Only stops a broken run: a launch through the chain adds a node start (2026-12-28).
+const LAUNCH_BOUND_MS = 30_000;
 const SLEEP = 'setInterval(()=>{},1e6)';
 // The variable that carried the token before 2026-12-28: never set for the script.
 const OLD_TOKEN_VAR = 'HEYFLEET_CODEX_MAILROOM_TOKEN';
-
-// The launch handshake of a tool server: the script asks { ask: 'token' } on
-// its IPC channel once it is ready, the tool server answers with one message
-// { token } and closes the channel once it is sent; any other first message
-// gets no token, and the channel is closed. A send that finds the channel
-// closed (the script already ended) is fine.
-function handOver(proc, token) {
-  const close = () => {
-    try {
-      if (proc.connected) proc.disconnect();
-    } catch {
-      // already closed
-    }
-  };
-  proc.once('message', (message) => {
-    proc.firstMessage = message; // for the failure texts
-    if (message?.ask !== 'token') return close();
-    try {
-      proc.send({ token }, close);
-    } catch {
-      close();
-    }
-  });
-}
 
 const holderOf = (store) => store.db.prepare('SELECT holder FROM lease WHERE one = 1').get()?.holder ?? null;
 const rawRow = (store) => store.getState(PROCESS_KEY);
@@ -105,28 +85,30 @@ function sleeperAt(s, start, emptyPath, rel, words) {
   return start(link, ['-e', SLEEP, ...words], { stdio: 'ignore', env: { PATH: emptyPath } });
 }
 
-// A scratch world: an empty PATH folder, the stand-in app-server running as a
-// sleeper, and run() to start the script for a home, with a token handed over
-// IPC as a tool server does, or with no IPC channel (no token: run by hand).
+// A scratch world: an empty PATH folder, the stand-in app-server (chain.js),
+// and run() to start the script for a home. With a token, it is launched as in
+// the app: by a stand-in tool server (the relay) that is a child of the
+// stand-in app-server, which answers the script's { ask: 'token' } with
+// { token } and then closes the channel. With no token, the test starts it
+// itself with no IPC channel (run by hand).
 async function world(t) {
   const s = scratch(t, 'issue121-proc-');
   const start = children(t, s);
   const emptyPath = path.join(s.dir, 'empty-path');
   fs.mkdirSync(emptyPath);
-  const app = sleeperAt(s, start, emptyPath, 'ChatGPT.app/Contents/Resources/codex-cli/codex', ['app-server']);
+  const chain = appServerChain(s, start, { emptyPath });
+  const { app } = chain;
   await waitFor(() => isAppServer(lookUpProcess(app.proc.pid)), {
-    timeoutMs: 5000, what: 'set-up: lookUpProcess to see the stand-in as the app-server',
+    timeoutMs: 20_000, what: 'set-up: lookUpProcess to see the stand-in as the app-server',
   });
   const run = (home, { token, extraEnv = {}, appServerPid = app.proc.pid } = {}) => {
     const env = envWithoutOrca({ HOME: home, PATH: emptyPath, ...extraEnv });
     delete env.NODE_TEST_CONTEXT; // the script is not a test file
     delete env[OLD_TOKEN_VAR];
-    const ipc = token !== undefined;
-    const child = start(process.execPath, [SCRIPT, '--app-server', String(appServerPid)], {
-      cwd: pluginDir, env, stdio: ipc ? ['ignore', 'pipe', 'pipe', 'ipc'] : ['ignore', 'pipe', 'pipe'],
-    });
-    child.ipc = ipc;
-    if (ipc) handOver(child.proc, token);
+    const args = ['--app-server', String(appServerPid)];
+    if (token !== undefined) return chain.launch({ script: SCRIPT, args, env, cwd: pluginDir, mode: 'answer', answer: { token } });
+    const child = start(process.execPath, [SCRIPT, ...args], { cwd: pluginDir, env, stdio: ['ignore', 'pipe', 'pipe'] });
+    child.ipc = false;
     return child;
   };
   const setUp = (name = 'home') => {
@@ -148,7 +130,7 @@ const firstOf = (child) => (!child.ipc
   : `its first message: ${child.proc.firstMessage === undefined ? 'none (it never asked { ask: token })' : JSON.stringify(child.proc.firstMessage)}`);
 
 async function exitsAtOnce(child, what) {
-  const { code, signal } = await within(child.exited, 10_000, `${what} (${firstOf(child)}): the process to exit`);
+  const { code, signal } = await within(child.exited, LAUNCH_BOUND_MS, `${what} (${firstOf(child)}): the process to exit`);
   assert.equal(signal, null, `${what}: no signal; stderr: ${child.stderr}`);
   assert.equal(code, 0, `${what}: exit code 0; stderr: ${child.stderr}`);
   assert.equal(child.stdout, '', `${what}: nothing on stdout`);
@@ -159,14 +141,14 @@ async function runningIn(store, child, token) {
   await waitFor(() => {
     if (child.proc.exitCode !== null) throw new Error(`the script exited early (code ${child.proc.exitCode}; ${firstOf(child)}); stderr: ${child.stderr}`);
     return holderOf(store) !== null;
-  }, { timeoutMs: 10_000, what: `the script to take the lease (so far ${firstOf(child)})` });
+  }, { timeoutMs: LAUNCH_BOUND_MS, what: `the script to take the lease (so far ${firstOf(child)})` });
   assert.equal(readMailroomProcess(store)?.token, token, 'the row holds the token it was given');
   assert.deepEqual(Object.keys(JSON.parse(rawRow(store))).sort(), ['at', 'token'], 'the row holds only the token and the time');
 }
 
 async function stopWith(child, signal = 'SIGTERM') {
   child.proc.kill(signal);
-  return within(child.exited, 10_000, `the script to exit on ${signal}`);
+  return within(child.exited, LAUNCH_BOUND_MS, `the script to exit on ${signal}`);
 }
 
 test('the real script under an Orca variable, or for a process that is not the app-server, exits 0 at once and creates nothing; with neither, it runs', OPTIONS, async (t) => {

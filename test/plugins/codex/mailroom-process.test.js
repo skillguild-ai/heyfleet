@@ -949,14 +949,17 @@ test('when the child it started exits, the tool server releases the row if it st
 
 // ============================================================ the tool server: when it starts the process
 
-test('the tool server calls startMailroomProcess(token) at its start when there is no row, then not again before mailroomProcessEveryMs', TIMEOUT, async (t) => {
+test('the tool server calls startMailroomProcess(token, { confirm }) at its start when there is no row, then not again before mailroomProcessEveryMs', TIMEOUT, async (t) => {
   const w = await world(t);
   const s = starter(w);
   const ts = await toolServer(w, { startMailroomProcess: s.start });
   try {
     await waitFor(() => s.calls.length >= 1, { timeoutMs: SOON, what: 'the call at start' });
-    assert.equal(s.calls[0].args.length, 1, 'one argument');
+    assert.equal(s.calls[0].args.length, 2, 'two arguments: the token, then { confirm }');
     assert.match(s.calls[0].args[0], HEX, 'the token');
+    const second = s.calls[0].args[1];
+    assert.ok(second !== null && typeof second === 'object', 'the second argument is an object');
+    assert.equal(typeof second.confirm, 'function', 'its confirm is a function');
     assert.equal(readMailroomProcess(w.ctx.store)?.token, s.calls[0].args[0], 'the row holds that token');
     await sleep(300);
     assert.equal(s.calls.length, 1, 'once only: the default is once a minute');

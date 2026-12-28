@@ -27,6 +27,7 @@ import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import path from 'node:path';
 import { EventEmitter } from 'node:events';
+import { DatabaseSync } from 'node:sqlite';
 import { PROCESS_KEY, readMailroomProcess, spawnMailroomProcess } from '../../../plugins/codex/scripts/mailroom.js';
 import { startCodexToolServer } from '../../../plugins/codex/scripts/server.js';
 import { scratch } from '../../core/helpers/procs.js';
@@ -266,6 +267,242 @@ test('the real spawnMailroomProcess with an execPath that does not exist (ENOENT
     assert.equal(ts.server.mailroom.state, 'active', 'the standby takes the lease at once, not at its next try');
     assert.notEqual(holderOf(w.ctx.store), null, 'the lease is held');
   } finally {
+    await ts.end();
+  }
+});
+
+// ============================================================ a failed start under a busy store
+//
+// The second review of the change (2026-12-28) found that the row is given
+// back only on the first of the child's events: when that one try meets a busy
+// store, the row stays until it runs out, and the standby waits that long. The
+// interface these tests are written against: startCodexToolServer takes
+// later(ms, fn), which runs fn once after ms and gives a function that cancels
+// it (left out: an unref'd setTimeout), releaseRetryMs (left out 1000) and
+// releaseTries (left out 30). On each of the child's 'error', 'exit' and
+// 'close', until the clean-up is done, the tool server tries to give the row
+// back, deleting it only when it holds that child's token. The clean-up is done
+// when a try did not throw (the row is gone, or another token holds it). A try
+// that throws (a busy store) schedules one retry with later(releaseRetryMs, ...),
+// up to releaseTries tries in all; the next event tries again too. Once done,
+// it wakes the standby once and cancels a retry still pending.
+//
+// The busy store is a second connection that holds BEGIN IMMEDIATE, and the
+// tool server's own connection waits for no lock (PRAGMA busy_timeout = 0), so
+// a try meets the lock and throws at once. No retry runs by itself: the test
+// runs the function that later() was given.
+
+const RETRY_MS = 1234;
+const TRIES = 4;
+
+// A later() stand-in: records each call; nothing runs unless the test runs it.
+function laterRecorder() {
+  const calls = [];
+  const later = (ms, fn) => {
+    const call = { ms, fn, cancelled: false, ran: false };
+    calls.push(call);
+    return () => { call.cancelled = true; };
+  };
+  const run = (call) => {
+    call.ran = true;
+    call.fn();
+  };
+  return { calls, later, run, pending: () => calls.filter((c) => !c.ran && !c.cancelled) };
+}
+
+// A second connection to the store that holds the write lock until commit().
+function lockStore(w) {
+  const db = new DatabaseSync(w.ctx.file);
+  const commit = () => {
+    if (db.isTransaction) db.exec('COMMIT');
+  };
+  w.s.onCleanup(() => {
+    try {
+      commit();
+    } finally {
+      db.close();
+    }
+  });
+  return {
+    db,
+    take: () => db.exec('BEGIN IMMEDIATE'),
+    commit,
+  };
+}
+
+// The tool server's own connection meets the lock at once instead of waiting.
+function noWait(ts) {
+  ts.server.mailroom.lease.store.db.exec('PRAGMA busy_timeout = 0');
+}
+
+const RETRY_OPTIONS = (l, s) => ({ startMailroomProcess: s.start, later: l.later, releaseRetryMs: RETRY_MS, releaseTries: TRIES });
+
+test('the reviewer\'s case: the child\'s error meets a busy store; once the lock is gone, its close gives the row back and the standby takes the lease at once', T, async (t) => {
+  const w = world(t);
+  const s = starter();
+  const l = laterRecorder();
+  const ts = await toolServer(w, RETRY_OPTIONS(l, s));
+  const lock = lockStore(w);
+  try {
+    await turns();
+    const [{ token, child }] = s.calls;
+    assert.equal(readMailroomProcess(w.ctx.store)?.token, token, 'set-up: the row holds its token');
+    assert.equal(ts.server.mailroom.state, 'standby', 'set-up: a standby');
+    noWait(ts);
+    lock.take();
+    child.emit('error', enoent());
+    await turns();
+    assert.equal(readMailroomProcess(w.ctx.store)?.token, token, 'set-up: the busy store kept the row at the error');
+    lock.commit();
+    child.emit('close', -2, null);
+    await turns();
+    assert.equal(rawRow(w.ctx.store), null, 'the close after the error tries again and gives the row back (the error\'s try met a busy store)');
+    assert.equal(ts.server.mailroom.state, 'active', 'the standby is woken and takes the lease at once');
+    assert.notEqual(holderOf(w.ctx.store), null, 'the lease is held');
+    assert.deepEqual(l.pending(), [], 'no retry is left pending once the row is given back (the error\'s retry is cancelled)');
+  } finally {
+    lock.commit();
+    await ts.end();
+  }
+});
+
+test('with no close after the busy error, the retry that later() was given, run once the lock is gone, gives the row back and wakes the standby; it was asked for releaseRetryMs', T, async (t) => {
+  const w = world(t);
+  const s = starter();
+  const l = laterRecorder();
+  const ts = await toolServer(w, RETRY_OPTIONS(l, s));
+  const lock = lockStore(w);
+  try {
+    await turns();
+    const [{ token, child }] = s.calls;
+    assert.equal(ts.server.mailroom.state, 'standby', 'set-up: a standby');
+    noWait(ts);
+    lock.take();
+    child.emit('error', enoent());
+    await turns();
+    lock.commit();
+    await turns();
+    assert.equal(readMailroomProcess(w.ctx.store)?.token, token, 'the row stays until the retry runs (no retry runs by itself here)');
+    assert.equal(l.calls.length, 1, `one retry is scheduled with later() after the try that met a busy store (got ${l.calls.length})`);
+    assert.equal(l.calls[0].ms, RETRY_MS, 'the retry is asked for releaseRetryMs');
+    assert.equal(ts.server.mailroom.state, 'standby', 'still a standby before the retry');
+    l.run(l.calls[0]);
+    await turns();
+    assert.equal(rawRow(w.ctx.store), null, 'the retry gives the row back');
+    assert.equal(ts.server.mailroom.state, 'active', 'the retry wakes the standby, which takes the lease at once');
+    assert.equal(l.calls.length, 1, 'no further retry once the row is given back');
+  } finally {
+    lock.commit();
+    await ts.end();
+  }
+});
+
+test('the retries are bounded: with the lock never gone, they stop after releaseTries tries in all, and the row is left to run out', T, async (t) => {
+  const w = world(t);
+  const s = starter();
+  const l = laterRecorder();
+  const ts = await toolServer(w, RETRY_OPTIONS(l, s));
+  const lock = lockStore(w);
+  try {
+    await turns();
+    const [{ token, child }] = s.calls;
+    noWait(ts);
+    lock.take();
+    child.emit('error', enoent()); // the first try
+    await turns();
+    // Each retry that runs and meets the lock again schedules the next one,
+    // until the tries in all reach releaseTries. 3 * TRIES stops a loop that
+    // never ends.
+    for (let i = 0; i < 3 * TRIES; i += 1) {
+      const [next] = l.pending();
+      if (!next) break;
+      l.run(next);
+      await turns();
+    }
+    assert.equal(l.calls.length, TRIES - 1, `the event's try and ${TRIES - 1} retries make ${TRIES} tries in all, then no more is scheduled (got ${l.calls.length} retries)`);
+    assert.ok(l.calls.every((c) => c.ms === RETRY_MS), 'each retry asked for releaseRetryMs');
+    assert.deepEqual(l.pending(), [], 'nothing left pending after the last try');
+    lock.commit();
+    await turns();
+    assert.equal(readMailroomProcess(w.ctx.store)?.token, token, 'the row is left to run out');
+    assert.equal(ts.server.mailroom.state, 'standby', 'still a standby while the row is current');
+  } finally {
+    lock.commit();
+    await ts.end();
+  }
+});
+
+test('every try checks the token: a row that another token holds by the time of the retry stays as it was, and the clean-up is done (no further retry)', T, async (t) => {
+  const w = world(t);
+  const s = starter();
+  const l = laterRecorder();
+  const ts = await toolServer(w, RETRY_OPTIONS(l, s));
+  const lock = lockStore(w);
+  try {
+    await turns();
+    const [{ child }] = s.calls;
+    noWait(ts);
+    lock.take();
+    child.emit('error', enoent());
+    await turns();
+    assert.equal(l.calls.length, 1, `set-up: a retry is scheduled after the busy try (got ${l.calls.length})`);
+    // Another process's claim, written under the lock that the tool server met.
+    lock.db.prepare('INSERT INTO state (key, value) VALUES (?, ?) ON CONFLICT (key) DO UPDATE SET value = excluded.value')
+      .run(PROCESS_KEY, JSON.stringify({ token: 'another-process', at: Date.now() }));
+    lock.commit();
+    const raw = rawRow(w.ctx.store);
+    assert.equal(JSON.parse(raw).token, 'another-process', 'set-up: another token holds the row');
+    l.run(l.calls[0]);
+    await turns();
+    assert.equal(rawRow(w.ctx.store), raw, 'the retry leaves the other token\'s row as it was');
+    assert.equal(l.calls.length, 1, 'the clean-up is done: no further retry');
+    child.emit('close', -2, null);
+    await turns();
+    assert.equal(rawRow(w.ctx.store), raw, 'a later close leaves it as it was too');
+    assert.equal(l.calls.length, 1, 'and schedules nothing');
+    assert.equal(ts.server.mailroom.state, 'standby', 'a standby while that row is current');
+  } finally {
+    lock.commit();
+    await ts.end();
+  }
+});
+
+test('a child that fails before the lease is assigned, while the store is busy, is retried too: the retry gives the row back and the runner takes the lease', T, async (t) => {
+  const w = world(t);
+  const l = laterRecorder();
+  const lock = lockStore(w);
+  let emitted = false;
+  const s = starter(() => {
+    const child = fakeChild();
+    // In a microtask of the tool server's start, before the lease exists
+    // (see the test above that emits before startCodexToolServer resolved).
+    // The try on a store opened for it meets the lock; that connection waits
+    // for the lock by itself (the store's own busy timeout), and then throws.
+    queueMicrotask(() => {
+      lock.take();
+      try {
+        child.emit('error', enoent());
+      } finally {
+        lock.commit();
+      }
+      emitted = true;
+    });
+    return child;
+  });
+  const ts = await toolServer(w, RETRY_OPTIONS(l, s));
+  try {
+    assert.equal(emitted, true, 'set-up: the child failed during the start');
+    await turns();
+    const [{ token }] = s.calls;
+    assert.equal(readMailroomProcess(w.ctx.store)?.token, token, 'set-up: the busy store kept the row at the error');
+    assert.equal(l.calls.length, 1, `a retry is scheduled after the busy try before the lease was assigned (got ${l.calls.length})`);
+    assert.equal(l.calls[0].ms, RETRY_MS, 'asked for releaseRetryMs');
+    l.run(l.calls[0]);
+    await turns();
+    assert.equal(rawRow(w.ctx.store), null, 'the retry gives the row back');
+    assert.equal(ts.server.mailroom.state, 'active', 'the runner is woken and takes the lease at once');
+  } finally {
+    lock.commit();
     await ts.end();
   }
 });
