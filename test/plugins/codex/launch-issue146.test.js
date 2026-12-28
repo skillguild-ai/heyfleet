@@ -35,11 +35,14 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { spawn } from 'node:child_process';
 import {
-  PROCESS_KEY, readMailroomProcess, claimMailroomProcess, lookUpProcess, isAppServer, main,
+  PROCESS_KEY, readMailroomProcess, claimMailroomProcess, lookUpProcess, isAppServer, main, startCodexMailroom,
 } from '../../../plugins/codex/scripts/mailroom.js';
 import { scratch, waitFor } from '../../core/helpers/procs.js';
 import { certs } from '../../core/helpers/messages.js';
-import { makeHome, codexStore, codexStoreFile, envWithoutOrca, within, listTree, pluginDir, scriptsDir, TOKENS } from './helpers.js';
+import { fakeGoogle } from '../../core/helpers/google.js';
+import {
+  APP_CODEX, FAST, makeHome, codexStore, codexStoreFile, envWithoutOrca, within, listTree, pluginDir, scriptsDir, TOKENS, queueRecorder,
+} from './helpers.js';
 
 const skip = process.platform !== 'darwin' ? 'macOS only: on Linux the gate reads /proc/<pid>/exe' : false;
 const SCRIPT = path.join(scriptsDir, 'mailroom.js');
@@ -280,4 +283,59 @@ test('main(argv, { receiveToken }) with a handshake that gives null returns off 
   assertNoStore(b.home, 'main with no handshake token');
   assert.deepEqual(listTree(b.home), before, 'nothing created under home');
   assert.ok(asked <= 1, 'the handshake is asked at most once');
+});
+
+// ============================================================ a token but no store: nothing is created
+
+// With no store there can be no claim of a tool server, so a nonempty token
+// is one that nobody asked for: the process creates no store to check it.
+// The app-server look is a stand-in here (no process is started).
+const APP_LOOK = Object.freeze({ executable: APP_CODEX, args: [APP_CODEX, 'app-server'], startedAt: 'Sun Dec 27 09:00:00 2026' });
+
+test('startCodexMailroom with a full setup, the app-server, a nonempty token and no store gives not-asked and creates no store, -wal or -shm', { timeout: 60_000 }, async (t) => {
+  const s = scratch(t, 'issue146-nostore-');
+  const b = makeHome(s, 'home', 'codex', { machine: 'mac-test', account: 'kq-msg@example.com' });
+  const google = fakeGoogle({ emptyWaitMs: 20 });
+  google.addSubscription(`inbox-${b.id}`);
+  google.addSubscription(`dir-${b.id}`);
+  const pubsub = google.client('background');
+  const q = queueRecorder(true);
+  const before = listTree(b.home);
+  const handle = await startCodexMailroom({
+    home: b.home, env: {}, appServerPid: 4242, token: UNCLAIMED, lookUp: () => APP_LOOK, alive: () => true,
+    pubsub, tokens: TOKENS, certs, queue: q.queue, opener: null, log: () => {}, mailroom: FAST,
+    every: () => () => {}, // no periodic work can start by itself
+  });
+  try {
+    assert.equal(handle.running, false, 'not running');
+    assert.equal(handle.reason, 'not-asked', `reason not-asked (got ${JSON.stringify(handle.reason)})`);
+    assert.ok(!handle.mailroom, 'no mailroom');
+  } finally {
+    await within(handle.stop(), 20_000, 'stop');
+  }
+  assertNoStore(b.home, 'a token with no store');
+  assert.deepEqual(listTree(b.home), before, 'nothing created or removed under home');
+  assert.equal(pubsub.calls.length, 0, 'no Google call');
+  assert.deepEqual(q.calls, [], 'no wake');
+});
+
+test('main(argv, { receiveToken }) with a handshake token, a full setup, the stand-in app-server and no store returns not-asked and creates no store, -wal or -shm', OPTIONS, async (t) => {
+  const w = await world(t);
+  const b = w.setUp();
+  const before = listTree(b.home);
+  const env = envWithoutOrca({ HOME: b.home, PATH: w.emptyPath });
+  delete env[OLD_TOKEN_VAR];
+  const result = await within(main(['--app-server', String(w.app.proc.pid)], {
+    home: b.home,
+    env,
+    receiveToken: async () => UNCLAIMED,
+    tokens: TOKENS,
+    certs,
+    makePubSub: () => {
+      throw new Error('no Pub/Sub may be made for a token that nobody claimed');
+    },
+  }), EXIT_BOUND_MS, 'main to return');
+  assert.equal(result, 'not-asked', `main returns not-asked (got ${JSON.stringify(result)})`);
+  assertNoStore(b.home, 'main with a token and no store');
+  assert.deepEqual(listTree(b.home), before, 'nothing created or removed under home');
 });
