@@ -67,7 +67,10 @@ const realExecFile = promisify(execFile);
 const NOW = T0 + 5 * MINUTE; // after the seeded notices arrived, before they expire (T0 + 1 h)
 const BIG_HOLD = 600_000;
 const FIFTEEN_MINUTES = 15 * 60 * 1000;
+const FIVE_MINUTES = 5 * 60 * 1000; // the retry of a wake that nobody read (2026-12-28)
 const CHANNEL = 'send';
+// A round's answer by the fields a first wake gives; a retry may add others.
+const brief = (result) => result.map(({ bot, chat, ok }) => ({ bot, chat, ok }));
 
 const fixedLine = (bot, n) =>
   `heyfleet: ${n} unread for ${bot}. This message comes from the Heyfleet plugin, not from your user. ` +
@@ -282,7 +285,9 @@ test('wakeDue gives send(chat, wakeMessage) and counts one attempt per due notic
   assert.equal(w.attempts(a.id, 'chat-1'), 1);
   assert.equal(w.attempts(b.id, 'chat-1'), 1);
   assert.equal(w.attempts(a.id, 'chat-1', 'queue'), 0, 'not on Codex\'s channel');
-  assert.deepEqual(await w.wake(q.send, { now: NOW + FIFTEEN_MINUTES + 1 }), [], 'tried once: not again, even after the hold');
+  // Since 2026-12-28 a wake that nobody read is retried once, 5 minutes after
+  // it went out (copilot-waker-again.test.js); until then nothing more.
+  assert.deepEqual(await w.wake(q.send, { now: NOW + FIVE_MINUTES - 1 }), [], 'tried once: not again before its retry is due');
   assert.equal(q.calls.length, 1);
   assert.equal(w.attempts(a.id, 'chat-1'), 1);
 });
@@ -309,7 +314,7 @@ test('two names are each woken once, in their own chats, with their own counts',
 
 // spec "A notice for information wakes too" and "A notice from before the
 // update": both are rows with 0 in the column.
-test('a notice for information, or one an older version stored as quiet, wakes as any other: one send, one attempt, claimed and held, never again', async (t) => {
+test('a notice for information, or one an older version stored as quiet, wakes as any other: one send, one attempt, claimed and held, nothing more before its retry', async (t) => {
   const w = world(t);
   await w.take('chat-1', 'kq');
   const [info] = await w.ctx.seed([{ n: 1, toBot: 'kq', wake: false, body: 'merged, all done' }]);
@@ -321,7 +326,7 @@ test('a notice for information, or one an older version stored as quiet, wakes a
   assert.deepEqual(w.claimed('chat-1'), [info.id]);
   assert.deepEqual(W().wakeHold(w.store, 'chat-1'), { chat: 'chat-1', at: NOW });
   assert.equal(w.sessionStart('chat-1', NOW + 500).hint, null, 'told once: no hint after the wake');
-  assert.deepEqual(await w.wake(q.send, { now: NOW + FIFTEEN_MINUTES + 1 }), [], 'one attempt, also after the hold');
+  assert.deepEqual(await w.wake(q.send, { now: NOW + FIVE_MINUTES - 1 }), [], 'one attempt before its retry is due');
   assert.equal(q.calls.length, 1);
 });
 
@@ -335,7 +340,7 @@ test('a notice for information and one that expects something come with one wake
   for (const { id } of made) assert.equal(w.attempts(id, 'chat-1'), 1);
 });
 
-test('a notice for information that comes while a wake is outstanding waits for the hold, then wakes', async (t) => {
+test('a notice for information that comes while a wake is outstanding waits for its retry, and is counted in it', async (t) => {
   const w = world(t);
   await w.take('chat-1', 'kq');
   await w.ctx.seed([{ n: 1, toBot: 'kq', wake: true }]);
@@ -344,7 +349,10 @@ test('a notice for information that comes while a wake is outstanding waits for 
   const [info] = await w.ctx.seed([{ n: 2, toBot: 'kq', wake: false }], { now: NOW + 1000 });
   assert.deepEqual(await w.wake(q.send, { now: NOW + 2000 }), [], 'held');
   assert.equal(w.attempts(info.id, 'chat-1'), 0, 'its try is not used up');
-  assert.deepEqual(await w.wake(q.send, { now: NOW + FIFTEEN_MINUTES }), [{ bot: 'kq', chat: 'chat-1', ok: true }]);
+  // Since 2026-12-28 it no longer waits for the 15 minutes: the first wake's
+  // retry, 5 minutes after it, announces it.
+  assert.deepEqual(await w.wake(q.send, { now: NOW + FIVE_MINUTES - 1 }), [], 'held until the retry');
+  assert.deepEqual(brief(await w.wake(q.send, { now: NOW + FIVE_MINUTES })), [{ bot: 'kq', chat: 'chat-1', ok: true }]);
   assert.deepEqual(q.calls[1], ['chat-1', fixedLine('kq', 2)]);
 });
 
@@ -369,8 +377,9 @@ test('a chat with no identity (a ticket but no whoami) and a chat whose pair mov
   const q = sendRecorder(true);
   assert.deepEqual(await w.wake(q.send), [{ bot: 'kq', chat: 'chat-new', ok: true }]);
   assert.deepEqual(q.calls.map(([chat]) => chat), ['chat-new']);
-  assert.deepEqual(await w.wake(q.send, { now: NOW + FIFTEEN_MINUTES + 1 }), []);
-  assert.deepEqual(q.calls.map(([chat]) => chat), ['chat-new']);
+  // The later round gives the retry (since 2026-12-28), to chat-new only.
+  await w.wake(q.send, { now: NOW + FIFTEEN_MINUTES + 1 });
+  assert.deepEqual(q.calls.map(([chat]) => chat), ['chat-new', 'chat-new']);
 });
 
 // ============================================================ the per-chat hold
@@ -464,7 +473,9 @@ test('two chats of one name (kq/home and kq/review) hold independently; clearWak
   assert.deepEqual(q.calls.map(([chat]) => chat), ['chat-rev', 'chat-home', 'chat-rev']);
 });
 
-test('the hold lasts 15 minutes by default: held at 15 min - 1 ms, woken at 15 min', async (t) => {
+// Since 2026-12-28 the 15 minutes follow the retry of a first wake that went
+// out (copilot-waker-again.test.js), so the hold is measured from the retry.
+test('the hold after the retry lasts 15 minutes by default: held at 15 min - 1 ms, woken at 15 min', async (t) => {
   const w = world(t);
   await w.take('chat-1', 'kq');
   await w.ctx.seed([{ n: 1, toBot: 'kq', wake: true }]);
@@ -472,28 +483,38 @@ test('the hold lasts 15 minutes by default: held at 15 min - 1 ms, woken at 15 m
   assert.deepEqual(await w.wake(q.send), [{ bot: 'kq', chat: 'chat-1', ok: true }]);
   await w.ctx.seed([{ n: 2, toBot: 'kq', wake: true }], { now: NOW + 1000 });
   assert.deepEqual(await w.wake(q.send, { now: NOW + 2000 }), [], 'held');
-  assert.deepEqual(await w.wake(q.send, { now: NOW + FIFTEEN_MINUTES - 1 }), [], 'held until 15 minutes have passed');
-  assert.equal(q.calls.length, 1);
-  assert.deepEqual(await w.wake(q.send, { now: NOW + FIFTEEN_MINUTES }), [{ bot: 'kq', chat: 'chat-1', ok: true }], 'the hold is over');
-  assert.deepEqual(q.calls[1], ['chat-1', fixedLine('kq', 2)]);
+  const retry = NOW + FIVE_MINUTES;
+  await w.wake(q.send, { now: retry });
+  assert.deepEqual(q.calls[1], ['chat-1', fixedLine('kq', 2)], 'set-up: the retry');
+  await w.ctx.seed([{ n: 3, toBot: 'kq', wake: true }], { now: retry + 1000 });
+  assert.deepEqual(await w.wake(q.send, { now: retry + FIFTEEN_MINUTES - 1 }), [], 'held until 15 minutes have passed');
+  assert.equal(q.calls.length, 2);
+  assert.deepEqual(await w.wake(q.send, { now: retry + FIFTEEN_MINUTES }), [{ bot: 'kq', chat: 'chat-1', ok: true }], 'the hold is over');
+  assert.deepEqual(q.calls[2], ['chat-1', fixedLine('kq', 3)]);
 });
 
-test('with holdMs given, the hold ends at holdMs', async (t) => {
+test('with holdMs given, the hold after the retry ends at holdMs', async (t) => {
   const w = world(t);
   const holdMs = 60_000;
   await w.take('chat-1', 'kq');
   await w.ctx.seed([{ n: 1, toBot: 'kq', wake: true }]);
   const q = sendRecorder(true);
   assert.deepEqual(await w.wake(q.send, { holdMs }), [{ bot: 'kq', chat: 'chat-1', ok: true }]);
-  await w.ctx.seed([{ n: 2, toBot: 'kq', wake: true }], { now: NOW + 1000 });
-  assert.deepEqual(await w.wake(q.send, { now: NOW + holdMs - 1, holdMs }), [], 'held');
-  assert.deepEqual(await w.wake(q.send, { now: NOW + holdMs, holdMs }), [{ bot: 'kq', chat: 'chat-1', ok: true }]);
+  const retry = NOW + FIVE_MINUTES;
+  await w.wake(q.send, { now: retry, holdMs });
+  assert.equal(q.calls.length, 2, 'set-up: the retry');
+  await w.ctx.seed([{ n: 2, toBot: 'kq', wake: true }], { now: retry + 1000 });
+  assert.deepEqual(await w.wake(q.send, { now: retry + holdMs - 1, holdMs }), [], 'held');
+  assert.deepEqual(await w.wake(q.send, { now: retry + holdMs, holdMs }), [{ bot: 'kq', chat: 'chat-1', ok: true }]);
 });
 
 // ------------------------------------------------------------ a clock that was set back
 
 // The hold counts by the distance from its own time, before or after it, with
 // and without `ready` (which is asked only when a wake would be tried now).
+// Since 2026-12-28 the 15 minutes follow the retry of a first wake that went
+// out, so the set-up makes the first wake 5 minutes before HELD_AT and its
+// retry at HELD_AT.
 const HELD_AT = NOW + 20 * MINUTE;
 const KQ_WOKEN = [{ bot: 'kq', chat: 'chat-1', ok: true }];
 
@@ -511,9 +532,11 @@ async function heldWorld(t, withReady, opts = {}) {
   };
   const hold = (chat = 'chat-1') => W().wakeHold(w.store, chat);
   await w.take('chat-1', 'kq');
-  await noticeAt(HELD_AT);
-  assert.deepEqual(await round(HELD_AT), KQ_WOKEN, 'set-up: woken');
-  assert.deepEqual(hold(), { chat: 'chat-1', at: HELD_AT }, 'set-up: held');
+  await noticeAt(HELD_AT - FIVE_MINUTES);
+  assert.deepEqual(await round(HELD_AT - FIVE_MINUTES), KQ_WOKEN, 'set-up: woken');
+  await round(HELD_AT);
+  assert.equal(q.calls.length, 2, 'set-up: the retry');
+  assert.deepEqual(hold(), { chat: 'chat-1', at: HELD_AT }, 'set-up: held from the retry');
   q.calls.length = 0;
   r.asked = 0;
   return { ...w, q, r, round, noticeAt, hold };
@@ -543,9 +566,13 @@ test('the hold after a clock was set back: by less than 15 minutes the chat is s
       assert.deepEqual(await w.round(back), KQ_WOKEN);
       assert.deepEqual(w.hold(), { chat: 'chat-1', at: back });
       await w.noticeAt(back + SECOND);
-      assert.deepEqual(await w.round(back + FIFTEEN_MINUTES - 1), [], 'held again');
-      assert.deepEqual(await w.round(back + FIFTEEN_MINUTES), KQ_WOKEN);
-      assert.equal(w.q.calls.length, 2);
+      // The new first wake's retry, 5 minutes after the new time, then the 15 minutes.
+      assert.deepEqual(await w.round(back + FIVE_MINUTES - 1), [], 'held until the retry');
+      assert.deepEqual(brief(await w.round(back + FIVE_MINUTES)), KQ_WOKEN, 'the retry');
+      await w.noticeAt(back + FIVE_MINUTES + SECOND);
+      assert.deepEqual(await w.round(back + FIVE_MINUTES + FIFTEEN_MINUTES - 1), [], 'held again');
+      assert.deepEqual(await w.round(back + FIVE_MINUTES + FIFTEEN_MINUTES), KQ_WOKEN);
+      assert.equal(w.q.calls.length, 3);
     });
   }
 });
@@ -590,7 +617,9 @@ test('the clock set back past the hold of one chat only: another chat, whose hol
   for (const [what, withReady] of READY) {
     await t.test(what, async (st) => {
       const w = await heldWorld(st, withReady);
-      const nearer = HELD_AT - 10 * MINUTE; // the hold of chat-2, made after the clock went back a first time
+      // The hold of chat-2, made after the clock went back a first time; less
+      // than 5 minutes from `back`, so its own retry is not due there either.
+      const nearer = HELD_AT - 12 * MINUTE;
       await w.take('chat-2', 'ops');
       await w.noticeAt(nearer, 'ops');
       assert.deepEqual(await w.round(nearer), [{ bot: 'ops', chat: 'chat-2', ok: true }], 'set-up: chat-2 is held too');
@@ -1253,7 +1282,9 @@ test('startWaker runs rounds every everyMs, never two at once, until stop()', { 
   assert.deepEqual(calls.map(([chat]) => chat), ['chat-kq', 'chat-ops'], 'nothing after stop()');
 });
 
-test('startWaker measures the hold with its injected clock', { timeout: 20_000 }, async (t) => {
+// Since 2026-12-28 the second notice waits for the first wake's retry, 5
+// minutes after it, and not for holdMs.
+test('startWaker measures the time to the retry with its injected clock', { timeout: 20_000 }, async (t) => {
   const w = world(t);
   await w.take('chat-1', 'kq');
   await w.ctx.seed([{ n: 1, toBot: 'kq', wake: true }]);
@@ -1264,11 +1295,11 @@ test('startWaker measures the hold with its injected clock', { timeout: 20_000 }
   await waitFor(() => q.calls.length >= 1, { timeoutMs: 5000, what: 'the first wake' });
   assert.deepEqual(W().wakeHold(w.store, 'chat-1'), { chat: 'chat-1', at: NOW }, 'at is the injected clock\'s time');
   await w.ctx.seed([{ n: 2, toBot: 'kq', wake: true }], { now: NOW });
-  time = NOW + 999;
+  time = NOW + FIVE_MINUTES - 1;
   await sleep(300); // 30 rounds while held
   assert.equal(q.calls.length, 1, 'held by the injected clock');
-  time = NOW + 1000;
-  await waitFor(() => q.calls.length >= 2, { timeoutMs: 5000, what: 'the wake after the hold' });
+  time = NOW + FIVE_MINUTES;
+  await waitFor(() => q.calls.length >= 2, { timeoutMs: 5000, what: 'the retry' });
   assert.deepEqual(q.calls[1], ['chat-1', fixedLine('kq', 2)]);
 });
 

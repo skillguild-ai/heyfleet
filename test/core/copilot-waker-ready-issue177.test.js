@@ -24,6 +24,7 @@ import { sendRecorder, intruderOn, snapshot, claimedIds, logRecorder } from '../
 const load = () => import(pathToFileURL(path.join(repoRoot, 'core', 'copilot-waker.js')).href);
 const NOW = T0 + 5 * MINUTE; // after the seeded notices arrived, before they expire
 const FIFTEEN_MINUTES = 15 * MINUTE;
+const FIVE_MINUTES = 5 * MINUTE; // the retry of a wake that nobody read (2026-12-28)
 const T = { timeout: 30_000 };
 
 const line = (bot, n) =>
@@ -102,15 +103,22 @@ test('ready is not asked when no wake would be tried: no notice, one for no chat
   assert.deepEqual(q.calls, []);
 
   // One is woken: then neither the same notice nor, while its wake is
-  // outstanding, a new one is a reason to ask.
+  // outstanding, a new one is a reason to ask. Since 2026-12-28 a wake that
+  // nobody read is retried once 5 minutes later, and that retry asks; after it,
+  // nothing that was tried is a reason to ask, also after the hold.
   await w.ctx.seed([{ n: 4, toBot: 'kq', wake: true }]);
   assert.deepEqual(await w.wake(q.send, r.ready), [{ bot: 'kq', chat: 'chat-1', ok: true }]);
   assert.ok(r.asked >= 1, 'asked before the wake');
   r.asked = 0;
-  await none('already tried, the hold over', { now: NOW + FIFTEEN_MINUTES + 1 });
+  await none('already tried, before its retry is due', { now: NOW + FIVE_MINUTES - 1 });
   await w.ctx.seed([{ n: 5, toBot: 'kq', wake: true }]);
   await none('a new notice while a wake is outstanding', { now: NOW + 1000 });
   assert.equal(q.calls.length, 1);
+  await w.wake(q.send, r.ready, { now: NOW + FIVE_MINUTES });
+  assert.equal(q.calls.length, 2, 'set-up: the retry');
+  r.asked = 0;
+  await none('already tried and retried, the hold over', { now: NOW + FIVE_MINUTES + FIFTEEN_MINUTES + 1 });
+  assert.equal(q.calls.length, 2);
 });
 
 test('ready is asked before anything is written; its yes gives exactly the wake that there is without ready', T, async (t) => {
@@ -159,7 +167,8 @@ test('while ready says no, or throws, nothing is sent and nothing is written (no
 
       r.answer = true;
       assert.deepEqual(await w.wake(q.send, r.ready, { now: NOW + 6000 }), [{ bot: 'kq', chat: 'chat-1', ok: true }]);
-      assert.deepEqual(await w.wake(q.send, r.ready, { now: NOW + FIFTEEN_MINUTES + 7000 }), []);
+      // Before its retry is due (since 2026-12-28, 5 minutes after the wake).
+      assert.deepEqual(await w.wake(q.send, r.ready, { now: NOW + 6000 + FIVE_MINUTES - 1 }), []);
       assert.deepEqual(q.calls, [['chat-1', line('kq', 1)]], 'one wake');
       assert.equal(w.attempts(a.id), 1);
     });

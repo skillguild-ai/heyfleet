@@ -53,8 +53,20 @@
 // Notices the routing gives no chat, and chats with no
 // identity are never queued. A chat that sets its identity later gets its own
 // attempt: attempts are counted per chat.
+//
+// The retry of a line that nobody read (docs/design.md "When a wake is not
+// read", 2026-12-28), as in core/copilot-waker.js: a first line writes a
+// pending row codex-wake-again:<chat> = {token, pending, ids} with its
+// attempts and hold; an inbox call deletes it (inboxRead, also while the line
+// still waits), and so does clearing the hold. After the queue ended well the
+// row is promoted, if it is still this round's, with the time the queue ended.
+// It is due 5 minutes after the line started (the hold's time, which the
+// prompt hook writes), or, while no start was seen, after the queueing or the
+// opening of its chat, whichever is later. The retry's round deletes the row
+// before its queue; its own line follows the rules of any line.
 
 import { execFile } from 'node:child_process';
+import { randomBytes } from 'node:crypto';
 import { promisify } from 'node:util';
 import { attemptCount, hintText, listUnread, recordAttempt } from '../core/notices.js';
 import { untoldLine } from './untold.js';
@@ -69,6 +81,8 @@ const BUSY_MS = 5 * 60 * 1000;
 const LINE_LOST_MS = 60 * 60 * 1000;
 const UNKNOWN = 'unknown';
 const WAKE_KEY = (chat) => `codex-wake-chat:${chat}`;
+const AGAIN_KEY = (chat) => `codex-wake-again:${chat}`;
+const RETRY_MS = 5 * 60 * 1000;
 const ACTIVE_KEY = (chat) => `codex-active:${chat}`; // the chat's last prompt or inbox call
 const OPENED_KEY = 'codex-last-open'; // when a chat was last opened, whichever it was
 
@@ -101,10 +115,31 @@ export function wakeHold(store, chat) {
   }
 }
 
-// Ends one chat's outstanding wake; with value, only if it is still that one.
+const dropAgain = (store, chat) => store.db.prepare('DELETE FROM state WHERE key = ?').run(AGAIN_KEY(chat));
+
+// Ends one chat's outstanding wake, and its retry; with value, only if it is
+// still that one.
 export function clearWake(store, chat, value) {
-  if (value === undefined) store.db.prepare('DELETE FROM state WHERE key = ?').run(WAKE_KEY(chat));
-  else store.db.prepare('DELETE FROM state WHERE key = ? AND value = ?').run(WAKE_KEY(chat), value);
+  if (value === undefined) {
+    store.db.prepare('DELETE FROM state WHERE key = ?').run(WAKE_KEY(chat));
+    dropAgain(store, chat);
+  } else if (Number(store.db.prepare('DELETE FROM state WHERE key = ? AND value = ?').run(WAKE_KEY(chat), value).changes) > 0) {
+    dropAgain(store, chat);
+  }
+}
+
+// The retry row of one chat, or null.
+function againRow(store, chat) {
+  const raw = store.getState(AGAIN_KEY(chat));
+  if (!raw) return null;
+  try {
+    const row = JSON.parse(raw);
+    if (typeof row?.token !== 'string' || !Array.isArray(row?.ids)) return null;
+    if (row.pending !== true && !Number.isFinite(row.at)) return null;
+    return row;
+  } catch {
+    return null;
+  }
 }
 
 // Less than ms apart, either way: a clock that was set back by a day does not
@@ -114,10 +149,12 @@ const isWaiting = (hold) => hold?.waiting === true;
 const setActive = (store, chat, now) => store.setState(ACTIVE_KEY(chat), String(now));
 
 // A successful inbox call of a chat, inside its read's own transaction. It
-// ends the hold, but not that of a line that still waits in Codex's queue.
+// ends the hold, but not that of a line that still waits in Codex's queue;
+// either way it cancels the retry.
 export function inboxRead(store, chat, { now = Date.now() } = {}) {
   setActive(store, chat, now);
   if (!isWaiting(wakeHold(store, chat))) clearWake(store, chat);
+  else dropAgain(store, chat);
 }
 
 // A prompt starts in a chat (hint.js, in the claim's transaction); unread is
@@ -149,29 +186,63 @@ function select(db, chat, { now, clock, holdMs, fallback, opens }) {
   if (!identity) return null;
   const at = now ?? clock();
   const all = listUnread(db, { chat, fallback: currentFallback(fallback), now: at });
+  const hold = wakeHold(db, chat);
+  const row = hold ? againRow(db, chat) : null;
+  const reserve = db.db.prepare('INSERT OR IGNORE INTO announced (message_id, chat_id) VALUES (?, ?)');
+  const value = JSON.stringify({ chat, at, ...(opens && isChatId(chat) ? { waiting: true } : {}) });
+  let held = hold !== null;
+  if (row && row.pending !== true) {
+    // A first line that went out: its retry is due 5 minutes after the line
+    // started, or, while no start was seen, after the queueing or the opening.
+    const since = isWaiting(hold) ? Math.max(row.at, hold.opened ?? -Infinity) : Math.max(row.at, hold.at);
+    if (within(RETRY_MS, at, since)) return null;
+    const ids = new Set(row.ids);
+    if (all.some((notice) => ids.has(notice.messageId))) {
+      const fresh = new Set();
+      for (const notice of all) {
+        if (attemptCount(db, { messageId: notice.messageId, chat, channel: CHANNEL }) === 0) {
+          recordAttempt(db, { messageId: notice.messageId, chat, channel: CHANNEL });
+        }
+        if (Number(reserve.run(notice.messageId, chat).changes) > 0) fresh.add(notice.messageId);
+      }
+      dropAgain(db, chat);
+      db.setState(WAKE_KEY(chat), value);
+      const messages = all.map((notice) => notice.messageId);
+      return { bot: identity.bot, n: all.length, fresh: [...fresh], hold: value, token: null, messages };
+    }
+    held = false; // its notices are gone: the hold ends
+  }
   const due = all.filter((notice) => attemptCount(db, { messageId: notice.messageId, chat, channel: CHANNEL }) === 0);
   if (due.length === 0) return null;
-  const hold = wakeHold(db, chat);
   // One wake outstanding; tried again once it ends.
-  if (isWaiting(hold) && opens) {
+  if (held && isWaiting(hold) && opens) {
     if (within(LINE_LOST_MS, at, hold.opened ?? hold.at)) return null;
-  } else if (hold && within(holdMs, at, hold.at)) return null;
+  } else if (held && within(holdMs, at, hold.at)) return null;
   for (const notice of due) recordAttempt(db, { messageId: notice.messageId, chat, channel: CHANNEL });
-  const reserve = db.db.prepare('INSERT OR IGNORE INTO announced (message_id, chat_id) VALUES (?, ?)');
   const fresh = new Set();
   for (const notice of all) {
     if (Number(reserve.run(notice.messageId, chat).changes) > 0) fresh.add(notice.messageId);
   }
-  if (!due.some((notice) => fresh.has(notice.messageId))) {
+  const causes = due.filter((notice) => fresh.has(notice.messageId)).map((notice) => notice.messageId);
+  if (causes.length === 0) {
     // Every due notice was hinted in that chat already: no wake. Undo the
     // reservations of the others (an earlier wake for them failed), so their
     // hint is not lost.
     release(db, chat, fresh);
     return null;
   }
-  const value = JSON.stringify({ chat, at, ...(opens && isChatId(chat) ? { waiting: true } : {}) });
   db.setState(WAKE_KEY(chat), value);
-  return { bot: identity.bot, n: all.length, fresh: [...fresh], hold: value };
+  const token = randomBytes(8).toString('hex');
+  db.setState(AGAIN_KEY(chat), JSON.stringify({ token, pending: true, ids: causes }));
+  return { bot: identity.bot, n: all.length, fresh: [...fresh], hold: value, token, messages: [...fresh] };
+}
+
+// After a first line went out: its row may retry, if it is still this
+// round's (an inbox call in the meantime deleted it).
+function promote(db, chat, token, at) {
+  const row = againRow(db, chat);
+  if (!row || row.pending !== true || row.token !== token) return;
+  db.setState(AGAIN_KEY(chat), JSON.stringify({ token, ids: row.ids, at }));
 }
 
 function release(db, chat, ids) {
@@ -218,9 +289,9 @@ export async function wakeDue(store, { lease, queue, now, clock = Date.now, hold
     if (!selected) return tried; // lease lost: stop, write nothing more
     const picked = selected.value;
     if (!picked) continue;
-    const { bot, n, fresh, hold } = picked;
+    const { bot, n, fresh, hold, token, messages } = picked;
     if (!held()) {
-      told('lost-before', bot, chat, fresh);
+      told('lost-before', bot, chat, messages);
       return tried;
     }
     let outcome;
@@ -230,13 +301,20 @@ export async function wakeDue(store, { lease, queue, now, clock = Date.now, hold
       outcome = false;
     }
     if (!held()) {
-      lostInFlight(bot, chat, fresh);
+      lostInFlight(bot, chat, messages);
       return tried;
     }
     if (outcome === true) {
+      if (token) {
+        const queuedAt = now ?? clock();
+        if (!commit((db) => promote(db, chat, token, queuedAt))) {
+          lostInFlight(bot, chat, messages);
+          return tried;
+        }
+      }
       tried.push({ bot, chat, ok: true });
     } else if (outcome === UNKNOWN) {
-      told('unknown', bot, chat, fresh);
+      told('unknown', bot, chat, messages);
       tried.push({ bot, chat, ok: false, unknown: true });
     } else {
       const released = commit((db) => {
@@ -244,10 +322,10 @@ export async function wakeDue(store, { lease, queue, now, clock = Date.now, hold
         clearWake(db, chat, hold);
       });
       if (!released) {
-        lostInFlight(bot, chat, fresh);
+        lostInFlight(bot, chat, messages);
         return tried;
       }
-      told('not-queued', bot, chat, fresh);
+      told('not-queued', bot, chat, messages);
       tried.push({ bot, chat, ok: false });
     }
   }

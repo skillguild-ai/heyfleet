@@ -42,6 +42,21 @@ const rows = (store) => {
   return rest;
 };
 
+// The rows with the token of each retry row taken out. Since 2026-12-28 a first
+// wake writes its retry row with a token of 8 random bytes, so that a round
+// promotes only its own row: two runs never share it. Each token must still be
+// there, 16 hex digits; all else in the row is compared as before.
+const TOKEN = /^[0-9a-f]{16}$/;
+const untokened = (snap) => ({
+  ...snap,
+  state: snap.state.map((row) => {
+    if (!row.key.startsWith('copilot-wake-again:')) return row;
+    const { token, ...value } = JSON.parse(row.value);
+    assert.match(String(token), TOKEN, `the retry row has its token: ${row.value}`);
+    return { ...row, value };
+  }),
+});
+
 // serverRuns(chat): records each call and answers `answer` (a value, or a
 // function of chat, which may throw).
 function serverRunsRecorder(answer) {
@@ -208,7 +223,7 @@ test('the check changes no row: announced, attempts, the hold and the rest are a
   const plain = await run({ check: false });
   const checked = await run({ check: true });
   assert.deepEqual(checked.end, checked.afterSend, 'the check wrote nothing');
-  assert.deepEqual(checked.end, plain.end, 'the same rows as a waker with no check');
+  assert.deepEqual(untokened(checked.end), untokened(plain.end), 'the same rows as a waker with no check, but for the random token of the retry row');
   assert.ok(checked.end.announced.length === 1 && checked.end.attempts.length === 1, `set-up: one claim and one attempt: ${JSON.stringify(checked.end)}`);
   assert.ok(checked.end.state.some((row) => row.key === 'copilot-wake-chat:chat-1'), 'the hold stays');
   assert.deepEqual(checked.sent, plain.sent, 'the same one send');

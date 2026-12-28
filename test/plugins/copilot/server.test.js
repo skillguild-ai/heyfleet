@@ -414,7 +414,9 @@ test('Claude Code to Copilot over the fake Google: every notice, one for informa
   });
 });
 
-test('after an inbox call a further notice wakes the chat again at once; without one the chat is held until the clock passes 15 minutes', { timeout: 120_000 }, async (t) => {
+// Since 2026-12-28 a wake that nobody read is retried once 5 minutes after it
+// went out, and the 15 minutes follow that retry.
+test('after an inbox call a further notice wakes the chat again at once; without one the chat is held until the retry 5 minutes later, then for 15 minutes', { timeout: 120_000 }, async (t) => {
   await withServers(async (open, openWith) => {
     let skew = 0;
     const p = await pair(t, open, openWith, { clock: () => Date.now() + skew });
@@ -431,15 +433,22 @@ test('after an inbox call a further notice wakes the chat again at once; without
     await p.notify('kq', 'three');
     await p.rounds();
     assert.equal(p.sends().length, 2, 'held: no third wake');
-    skew = 10 * 60 * 1000;
+    skew = 4 * 60 * 1000;
     await p.rounds();
-    assert.equal(p.sends().length, 2, 'still held after 10 minutes');
-    skew = 15 * 60 * 1000 + 1000;
-    await wakes(3, 'the wake once the hold has run out');
+    assert.equal(p.sends().length, 2, 'still held after 4 minutes');
+    skew = 5 * 60 * 1000 + 1000;
+    await wakes(3, 'the retry of the second wake, which counts the third notice too');
+    await p.notify('kq', 'four');
+    skew = (5 + 10) * 60 * 1000 + 1000;
+    await p.rounds();
+    assert.equal(p.sends().length, 3, 'held for 15 minutes after the retry');
+    skew = (5 + 15) * 60 * 1000 + 2000;
+    await wakes(4, 'the wake once the hold after the retry has run out');
     assert.deepEqual(p.sends(), [
       [CHAT_1, fixedLine('kq', 1)],
       [CHAT_1, fixedLine('kq', 1)],
       [CHAT_1, fixedLine('kq', 2)],
+      [CHAT_1, fixedLine('kq', 3)],
     ]);
   });
 });
@@ -594,13 +603,15 @@ test('the waker reads the fallback name from config.json at each round: a change
   });
 });
 
+// The wake of 10 minutes ago has an uncertain outcome, so it has no retry
+// (since 2026-12-28) and only the hold keeps the chat back.
 test('holdMs sets how long an unanswered wake holds its chat; without it a wake of 10 minutes ago still holds', T, async (t) => {
   const w = copilotWorld(t);
   const { wakeDue } = await loadWaker();
   await setIdentity(w.store, CHAT_1, 'kq');
   await setIdentity(w.store, CHAT_2, 'ops');
   await w.seed([{ n: 1, toBot: 'kq', wake: true }]);
-  const earlier = await wakeDue(w.store, { lease: w.ctx.lease, send: async () => true, now: Date.now() - 10 * 60 * 1000, log: () => {} });
+  const earlier = await wakeDue(w.store, { lease: w.ctx.lease, send: async () => 'unknown', now: Date.now() - 10 * 60 * 1000, log: () => {} });
   assert.deepEqual(earlier.map((x) => x.chat), [CHAT_1], 'set-up: kq was woken 10 minutes ago');
   await w.seed([{ n: 2, toBot: 'kq', wake: true }, { n: 3, toBot: 'ops', wake: true }]);
   w.ctx.lease.release();

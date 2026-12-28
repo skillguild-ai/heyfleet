@@ -961,13 +961,15 @@ test('never two openings at the same time: a second waiting chat has its turn af
       const held = heldOpener(step);
       const { time, errors } = started(st, w, { held, opener: held.opener });
       await until(() => held.pending.length === 1, `${step} to be asked`);
-      time.now = NOW + 10 * MINUTE; // the second chat may be opened by now
+      // The second chat may be opened by now; it is still before any retry is
+      // due, 5 min after a line was queued or its chat opened (2026-12-28).
+      time.now = NOW + 2 * MINUTE;
       await realSleep(200); // an absence: many rounds of 10 ms
       assert.equal(held.asked, 1);
       assert.equal(held.opened.length, step === 'open' ? 1 : 0);
       held.answer(answer);
       await until(() => held.opened.length === 1 && held.pending.length === 0, 'the first to end');
-      time.now = NOW + 11 * MINUTE;
+      time.now = NOW + 3 * MINUTE;
       await until(() => held.pending.length === 1, 'the second to have its turn');
       held.answer(answer);
       await until(() => held.opened.length === 2 && held.live === 0, 'the second to be opened');
@@ -1069,7 +1071,8 @@ test('an opener that rejects or throws reaches onError, and the rounds and later
         await w.notice('review', NOW + GIVEN);
         await until(() => w.q.calls.length === 2, "the other chat's line to be queued");
         // After a broken question CHAT is still to be opened; after a broken open only OTHER is.
-        time.now = NOW + 10 * MINUTE;
+        // Before any retry is due, 5 min after a line went out (2026-12-28).
+        time.now = NOW + 2 * MINUTE;
         const next = step === 'behind' ? CHAT : OTHER;
         await until(() => opened.includes(next), 'a later opening');
       });

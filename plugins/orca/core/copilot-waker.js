@@ -56,8 +56,23 @@
 // done or written for it. A stop of the waker, and a send that turns out not
 // sent or whose lease was lost in flight, cancel a check still waiting
 // (2026-12-27; the clock moved to the send after review).
+//
+// The retry of a wake that nobody read (docs/design.md "When a wake is not
+// read", 2026-12-28): a first wake writes, with its attempts and its hold, a
+// pending row copilot-wake-again:<chat> = {token, pending, ids} naming the
+// notices that caused it. Clearing the hold (the chat's inbox call, a release)
+// deletes the row. Only after the send ended well, under the round's lease,
+// is the row promoted, and only while it is still there with this round's
+// token: then it also holds the time the send ended. A promoted row whose 5
+// minutes are over sends one more wake, for all unread notices, if one of its
+// own notices is still unread and routed there; else the hold ends and a
+// waiting notice gets its first wake. The retry's round deletes the row and
+// writes its own hold before the send, so it is never sent twice. A pending
+// row (an uncertain send, a lost lease, a crash) and a hold of an older
+// version have no retry.
 
 import { execFile } from 'node:child_process';
+import { randomBytes } from 'node:crypto';
 import { promisify } from 'node:util';
 import { attemptCount, hintText, listUnread, recordAttempt } from './notices.js';
 import { LEASE_LOST, leaseLostError } from './lease.js';
@@ -70,6 +85,8 @@ const CHANNEL = 'send';
 const HOLD_MS = 15 * 60 * 1000;
 const UNKNOWN = 'unknown';
 const WAKE_KEY = (chat) => `copilot-wake-chat:${chat}`;
+const AGAIN_KEY = (chat) => `copilot-wake-again:${chat}`;
+const RETRY_MS = 5 * 60 * 1000;
 const CHECK_AFTER_MS = 10_000;
 
 export function noServerLine(bot, chat) {
@@ -93,26 +110,67 @@ export function wakeHold(store, chat) {
   }
 }
 
-// Ends one chat's outstanding wake; with value, only if it is still that one.
+// Ends one chat's outstanding wake, and its retry; with value, only if it is
+// still that one.
 export function clearWake(store, chat, value) {
-  if (value === undefined) store.db.prepare('DELETE FROM state WHERE key = ?').run(WAKE_KEY(chat));
-  else store.db.prepare('DELETE FROM state WHERE key = ? AND value = ?').run(WAKE_KEY(chat), value);
+  const drop = store.db.prepare('DELETE FROM state WHERE key = ?');
+  if (value === undefined) {
+    drop.run(WAKE_KEY(chat));
+    drop.run(AGAIN_KEY(chat));
+  } else if (Number(store.db.prepare('DELETE FROM state WHERE key = ? AND value = ?').run(WAKE_KEY(chat), value).changes) > 0) {
+    drop.run(AGAIN_KEY(chat));
+  }
 }
+
+// The retry row of one chat, or null.
+function againRow(store, chat) {
+  const raw = store.getState(AGAIN_KEY(chat));
+  if (!raw) return null;
+  try {
+    const row = JSON.parse(raw);
+    if (typeof row?.token !== 'string' || !Array.isArray(row?.ids)) return null;
+    if (row.pending !== true && !Number.isFinite(row.at)) return null;
+    return row;
+  } catch {
+    return null;
+  }
+}
+
+// Less than ms apart, either way (a clock set back once makes a wait at most
+// three times as long).
+const within = (ms, at, since) => Math.abs(at - since) < ms;
 
 // The chats that hold an identity, in a fixed order.
 function heldChats(db) {
   return db.db.prepare('SELECT chat_id FROM chats ORDER BY bot, name, chat_id').all().map((row) => row.chat_id);
 }
 
-// The notices to wake one chat for now, or [].
-function dueNotices(db, chat, { at, holdMs, fallback }) {
-  const due = listUnread(db, { chat, fallback, now: at })
-    .filter((notice) => attemptCount(db, { messageId: notice.messageId, chat, channel: CHANNEL }) === 0);
-  if (due.length === 0) return due;
+// What to send one chat now: null, a first wake { due, unread }, or the
+// retry { retry: true, unread }.
+function plan(db, chat, { at, holdMs, fallback }) {
+  const unread = listUnread(db, { chat, fallback, now: at });
   const hold = wakeHold(db, chat);
+  const row = hold ? againRow(db, chat) : null;
+  let held = hold !== null;
+  if (row && row.pending !== true) {
+    // A first wake that went out: nothing before its 5 minutes are over.
+    if (within(RETRY_MS, at, row.at)) return null;
+    const ids = new Set(row.ids);
+    if (unread.some((notice) => ids.has(notice.messageId))) return { retry: true, unread };
+    held = false; // its notices are gone: the hold ends
+  }
+  const due = unread.filter((notice) => attemptCount(db, { messageId: notice.messageId, chat, channel: CHANNEL }) === 0);
+  if (due.length === 0) return null;
   // One wake outstanding; tried again once it ends. Either way, so that a clock
   // that was set back by a day does not hold the chat for a day.
-  return hold && Math.abs(at - hold.at) < holdMs ? [] : due;
+  if (held && within(holdMs, at, hold.at)) return null;
+  return { due, unread };
+}
+
+// The notices to wake one chat for now, or [].
+function dueNotices(db, chat, options) {
+  const planned = plan(db, chat, options);
+  return planned ? planned.unread : [];
 }
 
 // One chat's selection, inside lease.commit. Returns null (no wake) or what
@@ -122,24 +180,49 @@ function select(db, chat, { now, clock, holdMs, fallback }) {
   if (!identity) return null;
   const at = now ?? clock();
   const resolved = currentFallback(fallback);
-  const due = dueNotices(db, chat, { at, holdMs, fallback: resolved });
-  if (due.length === 0) return null;
-  for (const notice of due) recordAttempt(db, { messageId: notice.messageId, chat, channel: CHANNEL });
-  const all = listUnread(db, { chat, fallback: resolved, now: at });
+  const planned = plan(db, chat, { at, holdMs, fallback: resolved });
+  if (!planned) return null;
+  const all = planned.unread;
   const reserve = db.db.prepare('INSERT OR IGNORE INTO announced (message_id, chat_id) VALUES (?, ?)');
   const fresh = new Set();
+  const value = JSON.stringify({ chat, at });
+  if (planned.retry) {
+    // The retry: every unread notice is counted, one not yet tried gets its
+    // attempt here, and the row is used before the send.
+    for (const notice of all) {
+      if (attemptCount(db, { messageId: notice.messageId, chat, channel: CHANNEL }) === 0) {
+        recordAttempt(db, { messageId: notice.messageId, chat, channel: CHANNEL });
+      }
+      if (Number(reserve.run(notice.messageId, chat).changes) > 0) fresh.add(notice.messageId);
+    }
+    db.db.prepare('DELETE FROM state WHERE key = ?').run(AGAIN_KEY(chat));
+    db.setState(WAKE_KEY(chat), value);
+    return { bot: identity.bot, n: all.length, fresh: [...fresh], hold: value, token: null };
+  }
+  const { due } = planned;
+  for (const notice of due) recordAttempt(db, { messageId: notice.messageId, chat, channel: CHANNEL });
   for (const notice of all) {
     if (Number(reserve.run(notice.messageId, chat).changes) > 0) fresh.add(notice.messageId);
   }
-  if (!due.some((notice) => fresh.has(notice.messageId))) {
+  const causes = due.filter((notice) => fresh.has(notice.messageId)).map((notice) => notice.messageId);
+  if (causes.length === 0) {
     // sessionStart hinted every due notice in that chat already: no wake.
     // Undo the other reservations, so their hint is not lost.
     release(db, chat, fresh);
     return null;
   }
-  const value = JSON.stringify({ chat, at });
   db.setState(WAKE_KEY(chat), value);
-  return { bot: identity.bot, n: all.length, fresh: [...fresh], hold: value };
+  const token = randomBytes(8).toString('hex');
+  db.setState(AGAIN_KEY(chat), JSON.stringify({ token, pending: true, ids: causes }));
+  return { bot: identity.bot, n: all.length, fresh: [...fresh], hold: value, token };
+}
+
+// After a first wake went out: its row may retry, if it is still this
+// round's (a read in the meantime deleted it).
+function promote(db, chat, token, at) {
+  const row = againRow(db, chat);
+  if (!row || row.pending !== true || row.token !== token) return;
+  db.setState(AGAIN_KEY(chat), JSON.stringify({ token, ids: row.ids, at }));
 }
 
 function release(db, chat, ids) {
@@ -189,7 +272,7 @@ export async function wakeDue(store, { lease, send, ready, now, clock = Date.now
     if (!selected) return tried; // lease lost: stop, write nothing more
     const picked = selected.value;
     if (!picked) continue;
-    const { bot, n, fresh, hold } = picked;
+    const { bot, n, fresh, hold, token } = picked;
     if (!held()) {
       log(`heyfleet: lease lost before the wake for ${bot} was sent to chat ${chat}; nothing sent, nothing changed, this round stops; its notices stay unread for inbox`);
       return tried;
@@ -217,6 +300,14 @@ export async function wakeDue(store, { lease, send, ready, now, clock = Date.now
     }
     if (outcome !== true) check?.cancel();
     if (outcome === true) {
+      if (token) {
+        const sentAt = now ?? clock();
+        if (!commit((db) => promote(db, chat, token, sentAt))) {
+          check?.cancel();
+          lostInFlight(bot, chat);
+          return tried;
+        }
+      }
       tried.push({ bot, chat, ok: true });
       sent(); // a send that did not say so itself: the check counts from here
     } else if (outcome === UNKNOWN) {
