@@ -21,6 +21,7 @@
 //
 // After the shutdown report no control is called: each call not yet answered
 // gets its answer at once, and what Copilot answers later leads to nothing.
+// The line is best effort and never waited for (lineWriter below).
 // The input of a call is ignored. Nothing is written to disk, nothing of the
 // store is opened, no service is contacted. All lookups are synchronous, so
 // only Copilot's own answers make a call wait.
@@ -37,9 +38,25 @@ const pluginRoot = path.join(path.dirname(fileURLToPath(import.meta.url)), '..')
 const DECLARATION_FILE = path.join(pluginRoot, 'com.github.copilot', 'extensions', 'heyfleet', 'extension.json');
 
 const readJson = (file) => JSON.parse(fs.readFileSync(file, 'utf8'));
-// Written at once to the descriptor, so that a closed standard error (EPIPE)
-// throws here, where it is caught, and never comes later as a stream error.
-const stderrLine = (line) => { fs.writeSync(2, `${line}\n`); };
+
+// The line, best effort, to a stream (standard error by default). Nothing
+// waits for it: the write is never awaited, so a full pipe holds up no answer,
+// no shutdown and no exit. A stream that already holds unsent data, is closed
+// or has failed gets no line, and its errors are caught by a listener that is
+// added only when there is a first line to write; the stream itself is
+// taken only then too.
+function lineWriter(streamOf) {
+  let stream = null;
+  let failed = false;
+  return (line) => {
+    if (stream === null) {
+      stream = streamOf();
+      stream.on('error', () => { failed = true; });
+    }
+    if (failed || stream.destroyed || stream.writableEnded || stream.writableLength > 0) return;
+    stream.write(`${line}\n`, () => {});
+  };
+}
 
 // Heyfleet is set up for Copilot: both files are there. Presence only; a
 // lookup that throws counts as not there.
@@ -69,8 +86,9 @@ function ask(control, ...args) {
 export async function runExtension(options = {}) {
   const {
     env = process.env, join, home = os.homedir(), exists = fs.existsSync,
-    pid, exeOf, parentOf, writeLine = stderrLine,
+    pid, exeOf, parentOf,
   } = options;
+  const writeLine = options.writeLine ?? lineWriter(() => options.stderr ?? process.stderr);
   if (env?.COPILOT_EXTENSION_INITIALIZATION !== 'module') return null;
   const pluginName = options.pluginName ?? readJson(path.join(pluginRoot, 'plugin.json')).name;
   const [tool] = readJson(DECLARATION_FILE).tools;
