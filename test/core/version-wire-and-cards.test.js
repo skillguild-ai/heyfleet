@@ -43,8 +43,8 @@ import {
   certs, hex, mid, req, codeRaw, selfOf, seedsOf,
   makeMessage, notice, setup, fakePubSub, acks, otherConnection,
 } from './helpers/messages.js';
-import { befriendOn, cardKeys, clearOutbox } from './helpers/peers.js';
-import { jobFrom, endFrom, opened, queueJob, messageRow } from './helpers/ends.js';
+import { befriendOn, cardKeys, clearOutbox, peer } from './helpers/peers.js';
+import { jobFrom, endFrom, opened, queueJob, messageRow, sentRowOf } from './helpers/ends.js';
 import { freshId, readOf } from './helpers/read-report.js';
 
 const T = { timeout: 30_000 };
@@ -86,7 +86,7 @@ function deterministicOutboxTools({ store, lease, handler, identity, address, ac
     return { status: 'timeout' };
   };
   const tools = createTools({ store, identity, address, account, clock, kick, wait, choice });
-  return { tools, get waitCalls() { return waitCalls; } };
+  return { tools, flush: () => drains, get waitCalls() { return waitCalls; } };
 }
 
 // Exact 0.6.0 card write statement (sets takes, leaves cards.version untouched/NULL).
@@ -956,7 +956,7 @@ test('display-only invariant: heyfleet 999.999.999 never grants long texts, jobs
 
   const endC = await tools.send({ ends: jobFromC.idHex, outcome: 'done', body: 'ok' }, { chat: 'chat-kq' });
   assert.equal(endC.status, 'ended');
-  await runOutbox(ctx.lease, handler);
+  await driver.flush();
   assert.equal(sentToGoogle.at(-1).attributes.k, 'end', 'C gets native end despite missing heyfleet');
   assert.ok(driver.waitCalls >= 4, 'all sends completed through injected deterministic wait');
 });
@@ -1055,20 +1055,43 @@ for (const legacy of [v052, v060]) {
   test(`pinned ${legacy.name} readCard and receiveBatch accept actual new envelopes with heyfleet intact across all supported kinds`, T, async (t) => {
     const s = scratch(t, `version-compat-${legacy.name}-`);
     const file = path.join(s.dir, 'legacy.db');
-    const store = legacy.openStore(file);
+    const store = legacy.openStore(file, { now: () => NOW });
     s.onCleanup(() => store.close());
-    const lease = new Lease(store, { holder: 'legacy', renewMs: 60_000, clock: () => NOW });
+    const lease = new legacy.Lease(store, { holder: 'legacy', renewMs: 600_000 });
     s.onCleanup(() => lease.release());
     assert.equal(lease.tryAcquire(), true);
 
-    // 1. Actual new card WITH heyfleet intact accepted by pinned legacy readCard.
+    // 1. Actual new card WITH heyfleet intact accepted by real pinned legacy readCard & storeCard.
     const newCard = make(B, { now: NOW - HOUR, version: '0.7.0-test.1', takes: 'long,jobs' });
     assert.equal(newCard.attributes.heyfleet, '0.7.0-test.1');
     const parsedCard = legacy.readCard({ data: newCard.data, attributes: newCard.attributes });
     assert.equal(parsedCard.id, ID_B);
-    legacy.storeCard(store, parsedCard);
+    assert.equal(legacy.storeCard(store, parsedCard).outcome, 'stored');
+    assert.ok(legacy.getCard(store, { id: B.id }, { now: NOW }), `${legacy.name} stored the new card`);
 
-    // Prepare sender B -> receiver A envelopes WITH heyfleet intact (never stripped).
+    // 2. Seed 'added' state via real legacy addFriend so accept confirms friendship.
+    const added = legacy.addFriend(store, { self: selfOf(A), peer: { id: B.id, code: codeRaw(B) }, now: NOW - MINUTE });
+    assert.equal(added.outcome, 'added');
+
+    // Seed a real sent notice on the legacy store for the incoming `read` report to settle.
+    const readTargetId = hex(freshId());
+    const readTargetPayload = {
+      messageId: readTargetId,
+      to: hex(B.id),
+      fromBot: 'kq',
+      toBot: 'kq-b',
+      toChat: '',
+      replyTo: `${ADDRESS_A}/kq/home`,
+      fyi: false,
+      wake: true,
+      body: 'did you read this',
+      created: NOW - MINUTE,
+      expires: NOW + DAY,
+    };
+    const readTargetReq = legacy.enqueue(store, { kind: 'notice', payload: readTargetPayload, now: NOW - MINUTE });
+    legacy.listSent(store, { requestId: readTargetReq, payload: readTargetPayload, own: ADDRESS_A });
+
+    // Prepare sender B -> receiver A envelopes via TODAY's sealMessage WITH heyfleet intact (never stripped).
     const toA = { id: A.id, keys: cardKeys(A) };
     const sealNew = (kind, payload, id = freshId(), created = NOW) => {
       const m = sealMessage({
@@ -1076,20 +1099,13 @@ for (const legacy of [v052, v060]) {
         account: ACCOUNT_B, payload, version: '0.7.0-test.1',
       });
       assert.equal(m.attributes.heyfleet, '0.7.0-test.1', `${kind}: new envelope carries heyfleet`);
-      return { ackId: `ack-${hex(id)}`, messageId: `ps-${hex(id)}`, data: m.data, attributes: m.attributes };
+      return { idHex: hex(id), pulled: { ackId: `ack-${hex(id)}`, messageId: `ps-${hex(id)}`, data: m.data, attributes: m.attributes } };
     };
 
-    // 2. hello (before friend -> kept)
+    const acceptEnv = sealNew('accept', { request: Buffer.from(added.request, 'hex'), senderCode: codeRaw(B), receiverCode: codeRaw(A) });
     const helloEnv = sealNew('hello', { request: req(1), senderCode: codeRaw(B), receiverCode: codeRaw(A) });
-    // 3. accept (seed added state with matching request)
-    const acceptReq = req(2);
-    legacy.seedFriend(store, B, { address: ADDRESS.get(B), now: NOW - MINUTE, state: 'added', request: hex(acceptReq) });
-    const acceptEnv = sealNew('accept', { request: acceptReq, senderCode: codeRaw(B), receiverCode: codeRaw(A) });
-    // 4. notice (short plain notice, supported by both 0.5.2 and 0.6.0)
     const noticeEnv = sealNew('notice', { fromBot: 'kq-b', toBot: 'kq', toChat: '', replyTo: REPLY_TO, wake: true, body: 'hello from new' });
-    // 5. read
-    const readEnv = sealNew('read', { notice: mid(0x91) });
-    // 6. rotate (carrying a fresh B2 card signed by B2, outer signed by B)
+    const readEnv = sealNew('read', { notice: Buffer.from(readTargetId, 'hex') });
     const rotCardSigned = encodeSigned({
       kind: 'card', from: B.id, to: Buffer.alloc(16), id: freshId(), created: NOW, expires: NOW + DAY, account: ACCOUNT_B,
       payload: { address: ADDRESS.get(B), ...cardKeys(B2) },
@@ -1097,71 +1113,111 @@ for (const legacy of [v052, v060]) {
     const rotCardSig = signBoth(rotCardSigned, seedsOf(B2));
     const rotateEnv = sealNew('rotate', { card: rotCardSigned, ed25519: rotCardSig.ed25519, mldsa: rotCardSig.mldsa });
 
-    // Deliver accept first to confirm friendship, then notice, read, rotate, and hello (already-friends).
-    const ps = fakePubSub();
-    const batch = [acceptEnv, noticeEnv, readEnv, rotateEnv, helloEnv];
-
+    const batch = [acceptEnv.pulled, helloEnv.pulled, noticeEnv.pulled, readEnv.pulled, rotateEnv.pulled];
+    let jobEnv = null;
+    let openJobId = null;
     if (legacy === v060) {
-      // For v0.6.0, also include a job (wake=2) and a native end for an open job in sent!
-      const openJobId = hex(freshId());
-      store.db
-        .prepare(`INSERT INTO sent (message_id, request_id, to_id, tell_bot, tell_chat, state) VALUES (?, 'req-job', ?, 'kq', '', 'waiting')`)
-        .run(openJobId, ID_B);
-      batch.push(
-        sealNew('notice', { fromBot: 'kq-b', toBot: 'kq', toChat: '', replyTo: REPLY_TO, wake: true, job: true, body: 'run job' }),
-        sealNew('end', { notice: Buffer.from(openJobId, 'hex'), outcome: 'done', start: 'press', startAt: NOW - SECOND, result: 'ok' }),
-      );
+      // Seed a REAL queued job (outbox notice with job: true + sent row) via real v0.6.0 enqueue & listSent.
+      openJobId = hex(freshId());
+      const openJobPayload = {
+        messageId: openJobId,
+        to: hex(B.id),
+        fromBot: 'kq',
+        toBot: 'kq-b',
+        toChat: '',
+        replyTo: `${ADDRESS_A}/kq/home`,
+        fyi: false,
+        wake: true,
+        job: true,
+        body: 'run the checks',
+        created: NOW - MINUTE,
+        expires: NOW + DAY,
+      };
+      const openJobReq = legacy.enqueue(store, { kind: 'notice', payload: openJobPayload, now: NOW - MINUTE });
+      legacy.listSent(store, { requestId: openJobReq, payload: openJobPayload, own: ADDRESS_A });
+
+      jobEnv = sealNew('notice', { fromBot: 'kq-b', toBot: 'kq', toChat: '', replyTo: REPLY_TO, wake: true, job: true, body: 'job from new' });
+      const endEnv = sealNew('end', { notice: Buffer.from(openJobId, 'hex'), outcome: 'done', start: 'press', startAt: NOW - SECOND, result: 'all checks passed' });
+      batch.push(jobEnv.pulled, endEnv.pulled);
     }
 
+    const ps = fakePubSub();
     const out = await legacy.receiveBatch({ lease, pubsub: ps, subscription: SUBSCRIPTION, identity: A, batch, now: NOW, certs });
     for (const r of out.results) {
       assert.ok(r.result === 'stored' || r.result === 'applied', `${legacy.name} accepted ${r.kind}: ${JSON.stringify(r)}`);
     }
     assert.equal(acks(ps)[0].ackIds.length, batch.length, `${legacy.name} acknowledged all supported kinds`);
+
+    // Assert actual rows committed by the real pinned legacy receiveBatch.
+    assert.equal(store.db.prepare('SELECT state FROM friends WHERE id = ?').get(ID_B).state, 'friend');
+    assert.equal(store.db.prepare('SELECT kind FROM messages WHERE message_id = ?').get(acceptEnv.idHex)?.kind, 'accept');
+    assert.equal(store.db.prepare('SELECT kind FROM messages WHERE message_id = ?').get(helloEnv.idHex)?.kind, 'hello');
+    assert.equal(store.db.prepare('SELECT body FROM messages WHERE message_id = ?').get(noticeEnv.idHex)?.body, 'hello from new');
+    assert.equal(store.db.prepare('SELECT kind FROM messages WHERE message_id = ?').get(readEnv.idHex)?.kind, 'read');
+    assert.equal(store.db.prepare('SELECT state FROM sent WHERE message_id = ?').get(readTargetId)?.state, 'read');
+    assert.equal(store.db.prepare('SELECT kind FROM messages WHERE message_id = ?').get(rotateEnv.idHex)?.kind, 'rotate');
+    assert.equal(store.db.prepare(`SELECT count(*) AS n FROM pending WHERE kind = 'pending-rotate' AND from_id = ?`).get(ID_B).n, 1);
+
+    if (legacy === v060) {
+      assert.equal(store.db.prepare('SELECT wake FROM messages WHERE message_id = ?').get(jobEnv.idHex)?.wake, 2);
+      const sentJob = store.db.prepare('SELECT state, ended, result FROM sent WHERE message_id = ?').get(openJobId);
+      assert.deepEqual({ ...sentJob }, { state: 'read', ended: 'done', result: 'all checks passed' }, 'v0.6.0 recorded sent.ended and sent.result');
+      const endRow = store.db.prepare('SELECT kind, ended, result FROM messages WHERE message_id = ?').get(`end-${openJobId}`);
+      assert.deepEqual({ ...endRow }, { kind: 'end', ended: 'done', result: 'all checks passed' }, 'v0.6.0 stored end-<jobId> message');
+    }
   });
 
   test(`new readCard and receiveBatch accept actual envelopes produced by pinned ${legacy.name} makeCard and sealMessage`, T, async (t) => {
     const ctx = setup(t, { prefix: `version-from-${legacy.name}-` });
 
-    // 1. Actual legacy card -> new readCard & storeCard record explicit absence.
-    const legCard = legacy.makeCard({ identity: B, address: ADDRESS.get(B), account: ACCOUNT_B, now: NOW - HOUR });
-    assert.equal(Object.hasOwn(legCard.attributes, 'heyfleet'), false, `${legacy.name} card has no heyfleet`);
-    const parsed = directory.readCard({ data: legCard.data, attributes: legCard.attributes });
-    assert.equal(parsed.version, null);
-    assert.equal(directory.storeCard(ctx.store, parsed).outcome, 'stored');
-    assert.equal(ctx.store.db.prepare('SELECT version FROM cards WHERE id = ?').get(ID_B).version, `${parsed.messageId} `);
+    // 1. Actual legacy cards for B and C -> new readCard & storeCard record explicit absence.
+    const legCardB = legacy.makeCard({ identity: B, address: ADDRESS.get(B), account: ACCOUNT_B, now: NOW - HOUR });
+    const legCardC = legacy.makeCard({ identity: C, address: ADDRESS.get(C), account: ACCOUNT_C, now: NOW - HOUR });
+    assert.equal(Object.hasOwn(legCardB.attributes, 'heyfleet'), false, `${legacy.name} card has no heyfleet`);
+    const parsedB = directory.readCard({ data: legCardB.data, attributes: legCardB.attributes });
+    const parsedC = directory.readCard({ data: legCardC.data, attributes: legCardC.attributes });
+    assert.equal(parsedB.version, null);
+    assert.equal(directory.storeCard(ctx.store, parsedB).outcome, 'stored');
+    assert.equal(directory.storeCard(ctx.store, parsedC).outcome, 'stored');
+    assert.equal(ctx.store.db.prepare('SELECT version FROM cards WHERE id = ?').get(ID_B).version, `${parsedB.messageId} `);
 
     const { request } = friends.addFriend(ctx.store, { self: selfOf(A), peer: { id: B.id, code: codeRaw(B) }, now: NOW - MINUTE });
     clearOutbox(ctx.store);
 
-    const toA = { id: A.id, keys: cardKeys(A) };
-    const sealLeg = (kind, payload, id = freshId(), created = NOW) => {
+    // Seed a real sent notice on today's store for the legacy `read` report to settle.
+    const readTarget = queueJob(ctx.store, { self: A, to: B, created: NOW - MINUTE });
+    clearOutbox(ctx.store);
+
+    const toA = { id: A.id, keys: legacy.cardKeys(A) };
+    const sealLeg = (from, kind, payload, id = freshId(), created = NOW, account = ACCOUNT_B) => {
       const m = legacy.sealMessage({
-        identity: B, kind, to: toA, messageId: id, created, expires: created + HOUR, account: ACCOUNT_B, payload,
+        identity: from, kind, to: toA, messageId: id, created, expires: created + HOUR, account, payload,
       });
       assert.equal(Object.hasOwn(m.attributes, 'heyfleet'), false, `${legacy.name} ${kind} has no heyfleet`);
       return { idHex: hex(id), pulled: { ackId: `ack-${hex(id)}`, messageId: `ps-${hex(id)}`, data: m.data, attributes: m.attributes } };
     };
 
-    const acceptLeg = sealLeg('accept', { request: Buffer.from(request, 'hex'), senderCode: codeRaw(B), receiverCode: codeRaw(A) });
-    const noticeLeg = sealLeg('notice', { fromBot: 'kq-b', toBot: 'kq', toChat: '', replyTo: REPLY_TO, wake: true, body: `from ${legacy.name}` });
-    const readLeg = sealLeg('read', { notice: mid(0x92) });
-    const rotCardSigned = encodeSigned({
+    // Include hello (both pre-friendship kept-hello from C and post-accept hello from B), accept, notice, read, rotate.
+    const helloKeptLeg = sealLeg(C, 'hello', { request: req(10), senderCode: codeRaw(C), receiverCode: codeRaw(A) }, freshId(), NOW, ACCOUNT_C);
+    const acceptLeg = sealLeg(B, 'accept', { request: Buffer.from(request, 'hex'), senderCode: codeRaw(B), receiverCode: codeRaw(A) });
+    const helloFriendLeg = sealLeg(B, 'hello', { request: req(11), senderCode: codeRaw(B), receiverCode: codeRaw(A) });
+    const noticeLeg = sealLeg(B, 'notice', { fromBot: 'kq-b', toBot: 'kq', toChat: '', replyTo: REPLY_TO, wake: true, body: `from ${legacy.name}` });
+    const readLeg = sealLeg(B, 'read', { notice: Buffer.from(readTarget.messageId, 'hex') });
+    const rotCardSigned = legacy.encodeSigned({
       kind: 'card', from: B.id, to: Buffer.alloc(16), id: freshId(), created: NOW, expires: NOW + DAY, account: ACCOUNT_B,
-      payload: { address: ADDRESS.get(B), ...cardKeys(B2) },
+      payload: { address: ADDRESS.get(B), ...legacy.cardKeys(B2) },
     });
-    const rotCardSig = signBoth(rotCardSigned, seedsOf(B2));
-    const rotateLeg = sealLeg('rotate', { card: rotCardSigned, ed25519: rotCardSig.ed25519, mldsa: rotCardSig.mldsa });
+    const rotCardSig = legacy.signBoth(rotCardSigned, seedsOf(B2));
+    const rotateLeg = sealLeg(B, 'rotate', { card: rotCardSigned, ed25519: rotCardSig.ed25519, mldsa: rotCardSig.mldsa });
 
-    const batch = [acceptLeg.pulled, noticeLeg.pulled, readLeg.pulled, rotateLeg.pulled];
+    const batch = [helloKeptLeg.pulled, acceptLeg.pulled, helloFriendLeg.pulled, noticeLeg.pulled, readLeg.pulled, rotateLeg.pulled];
     let jobLeg = null;
-    let endLeg = null;
     let openJob = null;
     if (legacy === v060) {
       openJob = queueJob(ctx.store, { self: A, to: B, created: NOW - SECOND });
       clearOutbox(ctx.store);
-      jobLeg = sealLeg('notice', { fromBot: 'kq-b', toBot: 'kq', toChat: '', replyTo: REPLY_TO, wake: true, job: true, body: 'job from 0.6.0' });
-      endLeg = sealLeg('end', { notice: Buffer.from(openJob.messageId, 'hex'), outcome: 'done', start: 'press', startAt: NOW - SECOND, result: 'done' });
+      jobLeg = sealLeg(B, 'notice', { fromBot: 'kq-b', toBot: 'kq', toChat: '', replyTo: REPLY_TO, wake: true, job: true, body: 'job from 0.6.0' });
+      const endLeg = sealLeg(B, 'end', { notice: Buffer.from(openJob.messageId, 'hex'), outcome: 'done', start: 'press', startAt: NOW - SECOND, result: 'finished on 0.6.0' });
       batch.push(jobLeg.pulled, endLeg.pulled);
     }
 
@@ -1170,9 +1226,18 @@ for (const legacy of [v052, v060]) {
     for (const r of out.results) {
       assert.ok(r.result === 'stored' || r.result === 'applied', `new receiver accepted ${legacy.name} ${r.kind}: ${JSON.stringify(r)}`);
     }
+    assert.equal(ctx.store.db.prepare(`SELECT sender_version FROM pending WHERE message_id = ? AND kind = 'kept-hello'`).get(helloKeptLeg.idHex)?.sender_version, '', `${legacy.name} kept-hello carries explicit absence`);
+    assert.equal(messageRow(ctx.store, helloKeptLeg.idHex).sender_version, null);
+    assert.equal(messageRow(ctx.store, helloFriendLeg.idHex).sender_version, null);
     assert.equal(messageRow(ctx.store, noticeLeg.idHex).sender_version, '', `${legacy.name} notice recorded as explicit absence`);
+    assert.equal(sentRowOf(ctx.store, readTarget.messageId).read_version, '', `${legacy.name} read recorded as explicit absence`);
     if (legacy === v060) {
       assert.equal(messageRow(ctx.store, jobLeg.idHex).sender_version, '', '0.6.0 job recorded as explicit absence');
+      assert.equal(messageRow(ctx.store, jobLeg.idHex).wake, 2);
+      const sentJob = sentRowOf(ctx.store, openJob.messageId);
+      assert.equal(sentJob.ended, 'done');
+      assert.equal(sentJob.result, 'finished on 0.6.0');
+      assert.equal(sentJob.end_version, '');
       assert.equal(messageRow(ctx.store, `end-${openJob.messageId}`).sender_version, '', '0.6.0 end recorded as explicit absence');
     }
     assert.deepEqual(friends.peerVersion(ctx.store, ID_B), { state: 'unknown', version: null });
@@ -1181,12 +1246,24 @@ for (const legacy of [v052, v060]) {
 
 // ------------------------------------------------------------ explicit job start decisions (display-only)
 
-test('display-only invariant: explicit Start, Do not, Always, and word-based start decisions ignore missing, replaced, malformed, and 999.999.999 heyfleet claims', T, async (t) => {
+test('display-only invariant: explicit Start, Do not, Always (on fresh friendships per claim class), and word-based start decisions ignore missing, replaced, malformed, and 999.999.999 heyfleet claims', T, async (t) => {
   const ctx = setup(t, { prefix: 'version-explicit-decisions-' });
+  const P_ABSENT = peer(0x61, 'owner/mac-p1/codex');
+  const P_REPLACED = peer(0x62, 'owner/mac-p2/codex');
+  const P_MALFORMED = peer(0x63, 'owner/mac-p3/codex');
+  const P_HIGH = peer(0x64, 'owner/mac-p4/codex');
+
   befriendOn(ctx.store, A, B, { card: false, now: NOW - DAY });
-  befriendOn(ctx.store, A, C, { card: false, now: NOW - DAY });
   directory.storeCard(ctx.store, pulled(make(B, { now: NOW - HOUR, takes: 'long,jobs', version: '999.999.999' })));
-  directory.storeCard(ctx.store, pulled(make(C, { now: NOW - HOUR, takes: 'long,jobs', version: null, account: ACCOUNT_C })));
+  for (const [who, cardVer] of [
+    [P_ABSENT, null],
+    [P_REPLACED, '0.5.0'],
+    [P_MALFORMED, null],
+    [P_HIGH, '999.999.999'],
+  ]) {
+    befriendOn(ctx.store, A, who, { card: false, now: NOW - DAY });
+    directory.storeCard(ctx.store, pulled(make(who, { now: NOW - HOUR, takes: 'long,jobs', version: cardVer })));
+  }
   assert.equal(setChat(ctx.store, { chat: 'chat-kq', bot: 'kq', now: NOW - DAY }).status, 'set');
   clearOutbox(ctx.store);
 
@@ -1200,7 +1277,7 @@ test('display-only invariant: explicit Start, Do not, Always, and word-based sta
   };
   let now = NOW;
   const handler = createPublisher({ lease: ctx.lease, identity: A, pubsub, account: ACCOUNT_A, clock: () => now, version: '0.7.0' });
-  const { tools } = deterministicOutboxTools({
+  const driver = deterministicOutboxTools({
     store: ctx.store,
     lease: ctx.lease,
     handler,
@@ -1210,8 +1287,10 @@ test('display-only invariant: explicit Start, Do not, Always, and word-based sta
     clock: () => now,
     choice: true,
   });
+  const { tools } = driver;
+  try {
 
-  async function receiveWaitingJob(from, heyfleetAttr, body) {
+  async function receiveAndReadJob(from, heyfleetAttr, body) {
     now += SECOND;
     const job = jobFrom({
       from,
@@ -1231,51 +1310,77 @@ test('display-only invariant: explicit Start, Do not, Always, and word-based sta
     return job.idHex;
   }
 
-  // 1. Explicit Start button (`choice_press` 'start') works identically across 999.999.999, malformed, replaced, and missing claims; friend stays 'ask'.
+  // 1. Explicit Start button (`choice_press` 'start') across high, malformed, replaced, and missing claims; friend stays 'ask'.
   for (const [label, claim] of [
     ['high', '999.999.999'],
-    ['malformed', '1.2.3-verified'],
+    ['malformed', 'not-a-version'],
     ['replaced', '0.5.0'],
     ['missing', undefined],
   ]) {
-    const id = await receiveWaitingJob(B, claim, `start-${label}`);
+    const id = await receiveAndReadJob(B, claim, `start-${label}`);
     assert.equal(messageRow(ctx.store, id).start, null, `${label}: waits before press`);
     const pressed = await tools.choice_press({ id, choice: 'start' });
     assert.equal(pressed.status, 'ok', label);
     assert.equal(pressed.pressed, true, label);
+    assert.equal(pressed.choice.state, 'started', label);
     assert.equal(messageRow(ctx.store, id).start, 'press', `${label}: started by press`);
     assert.equal(friends.friendJobs(ctx.store, hex(B.id)).jobs, 'ask', `${label}: friend remains ask`);
   }
 
-  // 2. Explicit Do not button (`choice_press` 'do-not') refuses a job even with heyfleet 999.999.999; friend stays 'ask'.
-  const deniedId = await receiveWaitingJob(B, '999.999.999', 'do-not-high');
-  const denied = await tools.choice_press({ id: deniedId, choice: 'do-not' });
-  assert.equal(denied.status, 'ok');
-  assert.equal(denied.pressed, true);
-  assert.equal(messageRow(ctx.store, deniedId).ended, 'refused');
-  assert.equal(messageRow(ctx.store, deniedId).result, 'The user said no.');
-  assert.equal(friends.friendJobs(ctx.store, hex(B.id)).jobs, 'ask');
+  // 2. Explicit Do not button (`choice_press` 'do-not') across high, malformed, replaced, and missing claims; friend stays 'ask'.
+  for (const [label, claim] of [
+    ['high', '999.999.999'],
+    ['malformed', 'not-a-version'],
+    ['replaced', '0.5.0'],
+    ['missing', undefined],
+  ]) {
+    const deniedId = await receiveAndReadJob(B, claim, `do-not-${label}`);
+    const denied = await tools.choice_press({ id: deniedId, choice: 'do-not' });
+    assert.equal(denied.status, 'ok', label);
+    assert.equal(denied.pressed, true, label);
+    assert.equal(messageRow(ctx.store, deniedId).ended, 'refused', label);
+    assert.equal(messageRow(ctx.store, deniedId).result, 'The user said no.', label);
+    assert.equal(friends.friendJobs(ctx.store, hex(B.id)).jobs, 'ask', label);
+  }
 
-  // 3. Word-based start (`inbox({ start: id })`) records 'word' identically for 999.999.999 and missing heyfleet; friend stays 'ask'.
-  for (const [label, claim] of [['high', '999.999.999'], ['missing', undefined]]) {
-    const id = await receiveWaitingJob(B, claim, `word-${label}`);
+  // 3. Word-based start (`inbox({ start: id })`) across high, malformed, replaced, and missing claims; friend stays 'ask'.
+  for (const [label, claim] of [
+    ['high', '999.999.999'],
+    ['malformed', 'not-a-version'],
+    ['replaced', '0.5.0'],
+    ['missing', undefined],
+  ]) {
+    const id = await receiveAndReadJob(B, claim, `word-${label}`);
     const started = await tools.inbox({ start: id }, { chat: 'chat-kq' });
     assert.equal(started.status, 'ok', started.text);
     assert.equal(messageRow(ctx.store, id).start, 'word', `${label}: started by word`);
     assert.equal(friends.friendJobs(ctx.store, hex(B.id)).jobs, 'ask', `${label}: word start does not flip to at-once`);
   }
 
-  // 4. Explicit "From now on always start" (`choice_press` 'always') works even with missing or malformed heyfleet,
-  //    and subsequent jobs start at-once regardless of missing/replaced/malformed claims.
-  const alwaysC = await receiveWaitingJob(C, undefined, 'always-missing');
-  const pressedAlways = await tools.choice_press({ id: alwaysC, choice: 'always' });
-  assert.equal(pressedAlways.status, 'ok');
-  assert.equal(pressedAlways.pressed, true);
-  assert.equal(messageRow(ctx.store, alwaysC).start, 'press');
-  assert.equal(friends.friendJobs(ctx.store, hex(C.id)).jobs, 'at-once', 'C switched to at-once despite missing heyfleet');
+  // 4. Explicit "From now on always start" (`choice_press` 'always') tested separately on FOUR fresh friendships
+  //    (each starting at jobs = 'ask'), one per claim class: absent, replaced, malformed, and 999.999.999.
+  for (const [label, who, claim] of [
+    ['absent', P_ABSENT, undefined],
+    ['replaced', P_REPLACED, '0.5.0'],
+    ['malformed', P_MALFORMED, 'not-a-version'],
+    ['high', P_HIGH, '999.999.999'],
+  ]) {
+    assert.equal(friends.friendJobs(ctx.store, hex(who.id)).jobs, 'ask', `${label}: starts at ask`);
+    const firstId = await receiveAndReadJob(who, claim, `always-first-${label}`);
+    assert.equal(messageRow(ctx.store, firstId).start, null, `${label}: first job waits before press`);
 
-  for (const [label, claim] of [['missing', undefined], ['replaced', '0.5.0'], ['malformed', '1.2.3-verified']]) {
-    const nextId = await receiveWaitingJob(C, claim, `auto-${label}`);
-    assert.equal(messageRow(ctx.store, nextId).start, 'at-once', `subsequent job (${label}) starts at-once by friend setting`);
+    const pressedAlways = await tools.choice_press({ id: firstId, choice: 'always' });
+    assert.equal(pressedAlways.status, 'ok', `${label}: choice_press always ok`);
+    assert.equal(pressedAlways.pressed, true, `${label}: choice_press always pressed`);
+    assert.equal(pressedAlways.choice.state, 'started', `${label}: choice state is started`);
+    assert.equal(messageRow(ctx.store, firstId).start, 'press', `${label}: first job started by press`);
+    assert.equal(friends.friendJobs(ctx.store, hex(who.id)).jobs, 'at-once', `${label}: friend switched to at-once`);
+
+    // Subsequent job from that friend starts at once when read via inbox().
+    const nextId = await receiveAndReadJob(who, claim, `always-next-${label}`);
+    assert.equal(messageRow(ctx.store, nextId).start, 'at-once', `${label}: subsequent job starts at once`);
+  }
+  } finally {
+    await driver.flush();
   }
 });
