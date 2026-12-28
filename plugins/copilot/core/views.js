@@ -78,7 +78,7 @@ export const CHOICE_TOOLS = Object.freeze([
     name: 'show_choice',
     title: 'Heyfleet: the choice of a job',
     description:
-      'Show your user the choice of a job that waits for them, in this chat, below this call: who sent it (with their unverified Heyfleet version), its text, and ' +
+      'Show your user the choice of a job that waits for them, in this chat, below this call: who sent it (with their unverified Heyfleet version, or that none was received or recorded), its text, and ' +
       'the buttons Start, Do not and From now on always start. Takes the id of the job; only your user decides. ' +
       'A press records itself; after Start, Heyfleet tells you with a report. Your user may also answer in words.',
     inputSchema: { type: 'object', properties: { id: idSchema }, required: ['id'] },

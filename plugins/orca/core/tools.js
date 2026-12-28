@@ -556,34 +556,41 @@ export function createTools({
   const writeNotice = (args) => writeNoticeIn(store, address, args);
 
   function sendResult(payload, outcome) {
-    const toId = idText(Buffer.from(payload.to, 'hex'));
-    const now = clock();
-    const addr = pinnedAddress(store, toId, { now }) ?? getCard(store, { id: toId }, { now })?.address;
-    const harness = addr?.split('/')[2];
-    const messageId = payload.messageId;
-    const versionLine = formatReceiverVersion(effectiveSentReceiverVersion(store, { messageId, payload }));
-    let result = outcome.status === 'timeout' ? { reason: 'still waiting for the mailroom' } : outcome.result ?? {};
-    // The receiver's `read` proves that Google had it, whatever an attempt said.
-    if (wasRead(store, payload)) result = { status: 'published' };
-    if (result.status === 'published') {
-      const what = now >= payload.expires ? 'it has expired since then and is no longer delivered' : TOLD[harness] ?? TOLD_OTHER;
-      const lines = [
-        `published; ${what}`,
-        toldWhenUnread(store, payload, { fallback, now }),
-        payload.plainJob === true ? NO_JOBS : null,
-        versionLine,
-        `id: ${messageId}`,
-      ];
-      return { status: 'published', messageId, text: lines.filter(Boolean).join('\n') };
+    const { db } = store;
+    const own = !db.isTransaction;
+    if (own) db.exec('BEGIN');
+    try {
+      const toId = idText(Buffer.from(payload.to, 'hex'));
+      const now = clock();
+      const addr = pinnedAddress(store, toId, { now }) ?? getCard(store, { id: toId }, { now })?.address;
+      const harness = addr?.split('/')[2];
+      const messageId = payload.messageId;
+      const versionLine = formatReceiverVersion(effectiveSentReceiverVersion(store, { messageId, payload }));
+      let result = outcome.status === 'timeout' ? { reason: 'still waiting for the mailroom' } : outcome.result ?? {};
+      // The receiver's `read` proves that Google had it, whatever an attempt said.
+      if (wasRead(store, payload)) result = { status: 'published' };
+      if (result.status === 'published') {
+        const what = now >= payload.expires ? 'it has expired since then and is no longer delivered' : TOLD[harness] ?? TOLD_OTHER;
+        const lines = [
+          `published; ${what}`,
+          toldWhenUnread(store, payload, { fallback, now }),
+          payload.plainJob === true ? NO_JOBS : null,
+          versionLine,
+          `id: ${messageId}`,
+        ];
+        return { status: 'published', messageId, text: lines.filter(Boolean).join('\n') };
+      }
+      if (result.status === 'not-sent') return notSent(result.reason, messageId, versionLine);
+      // No retry is advised for a notice that can never go out again.
+      const reason = result.reason ?? 'the mailroom gave no result';
+      const never = neverAgain(store, payload, now);
+      const text = never
+        ? [`outcome unknown: ${reason}; ${never}`, versionLine, `id: ${messageId}`].join('\n')
+        : [`outcome unknown: ${reason}; send again with retry "${messageId}" to resend it with the same id`, versionLine].join('\n');
+      return { status: 'unknown', messageId, reason, text };
+    } finally {
+      if (own && db.isTransaction) db.exec('COMMIT');
     }
-    if (result.status === 'not-sent') return notSent(result.reason, messageId, versionLine);
-    // No retry is advised for a notice that can never go out again.
-    const reason = result.reason ?? 'the mailroom gave no result';
-    const never = neverAgain(store, payload, now);
-    const text = never
-      ? [`outcome unknown: ${reason}; ${never}`, versionLine, `id: ${messageId}`].join('\n')
-      : [`outcome unknown: ${reason}; send again with retry "${messageId}" to resend it with the same id`, versionLine].join('\n');
-    return { status: 'unknown', messageId, reason, text };
   }
 
   async function queueNotice(payload) {
@@ -613,14 +620,23 @@ export function createTools({
     }
     if (earlier.result?.status === 'published') return sendResult(payload, earlier);
     // Nothing is queued for a notice that can never go out.
-    const never = neverAgain(store, payload, clock());
-    if (never) {
-      if (earlier.result?.status === 'not-sent') {
-        const versionLine = formatReceiverVersion(effectiveSentReceiverVersion(store, { messageId: id, payload }));
-        return notSent(never, id, versionLine);
+    const settled = (() => {
+      const { db } = store;
+      const own = !db.isTransaction;
+      if (own) db.exec('BEGIN');
+      try {
+        const never = neverAgain(store, payload, clock());
+        if (!never) return null;
+        if (earlier.result?.status === 'not-sent') {
+          const versionLine = formatReceiverVersion(effectiveSentReceiverVersion(store, { messageId: id, payload }));
+          return notSent(never, id, versionLine);
+        }
+        return sendResult(payload, earlier);
+      } finally {
+        if (own && db.isTransaction) db.exec('COMMIT');
       }
-      return sendResult(payload, earlier);
-    }
+    })();
+    if (settled) return settled;
     return queueNotice(payload);
   }
 
