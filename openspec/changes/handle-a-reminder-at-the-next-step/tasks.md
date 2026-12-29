@@ -27,10 +27,10 @@
 
 ## 9. Claude Code: a hook after each tool call
 
-- [ ] 9.1 Live check with a throwaway spike plugin in a test chat: the hook's `additionalContext` reaches the model in the running turn; what the wake of a waiter from an earlier Stop does in a turn that the user started. If that wake waits behind the turn, that goes back to the maintainer before code. Remove the spike plugin when the check ends.
-- [ ] 9.2 A separate test author writes the tests from the delta: the hook claims and tells a notice once after a tool call; a notice that the waiter or the prompt hook claimed first is not told again; the waiter armed at Stop does not wake the chat for a notice the hook told; nothing in a chat with no name, in the command line or inside Orca; a busy store adds nothing; the tool call is never changed. Run them red.
-- [ ] 9.3 `plugins/claude-code/hooks/hooks.json` with the new hook and its script; `npm run build`.
-- [ ] 9.4 Run `npm test`, `npm run spec:validate`, and deliberate breaks in a scratch copy.
+- [x] 9.1 Live check with a throwaway spike plugin in a test chat: the hook's `additionalContext` reaches the model in the running turn; what the wake of a waiter from an earlier Stop does in a turn that the user started. If that wake waits behind the turn, that goes back to the maintainer before code. Remove the spike plugin when the check ends.
+- [x] 9.2 A separate test author writes the tests from the delta: the hook claims and tells a notice once after a tool call; a notice that the waiter or the prompt hook claimed first is not told again; the waiter armed at Stop does not wake the chat for a notice the hook told; nothing in a chat with no name, in the command line or inside Orca; a busy store adds nothing; the tool call is never changed. Run them red.
+- [x] 9.3 `plugins/claude-code/hooks/hooks.json` with the new hook and its script; `npm run build`.
+- [x] 9.4 Run `npm test`, `npm run spec:validate`, and deliberate breaks in a scratch copy.
 - [ ] 9.5 Answer the review; live check with a test build in a test chat in a turn; put the published release back.
 
 ## 10. Texts, documents and the archive
