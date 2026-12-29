@@ -29,7 +29,7 @@
 import fs from 'node:fs';
 import os from 'node:os';
 import { setTimeout as delay } from 'node:timers/promises';
-import { toolServerOn, parentExecutable as executableOf } from './gate.js';
+import { toolServerOn, underOrca, parentExecutable as executableOf } from './gate.js';
 import { startWaker, codexQueue, inboxRead } from './waker.js';
 import { chatOpener } from './opener.js';
 import { fallbackOf } from './config.js';
@@ -57,6 +57,9 @@ const REFUSED = {
   'app-server': "its app-server is not the app's own codex app-server",
   'app-server-gone': 'its app-server ended before it started',
 };
+const UNKNOWN_PARENT =
+  'Codex plugin off in this chat: its parent process could not be looked up, so it cannot tell the Codex app ' +
+  'from the command line; this chat has no Heyfleet tools and starts no mailroom; quit the app and open it again';
 
 export async function startCodexToolServer({
   home = os.homedir(),
@@ -305,10 +308,22 @@ export async function startCodexToolServer({
 export async function main(deps = {}) {
   const env = deps.env ?? process.env;
   const home = deps.home ?? os.homedir();
-  const parent = deps.parentExecutable ?? executableOf(process.ppid);
+  // A given null stands for a look-up that failed.
+  const parent = Object.hasOwn(deps, 'parentExecutable') ? deps.parentExecutable : executableOf(process.ppid);
   const input = deps.input ?? process.stdin;
   const output = deps.output ?? process.stdout;
+  const stderr = deps.stderr ?? process.stderr;
   const on = toolServerOn({ env, parentExecutable: parent });
+  // Off only because its parent could not be looked up (ps or /proc gave no
+  // answer): it cannot tell the Codex app from the command line, so it stays
+  // off, but says so once in the app's log (2026-12-29; it was silent).
+  if (!on && parent === null && !underOrca(env)) {
+    try {
+      stderr.write(`heyfleet: ${UNKNOWN_PARENT}\n`);
+    } catch {
+      // nothing else to tell it to
+    }
+  }
   let makePubSub = null;
   let tokens = null;
   let certs = null;
