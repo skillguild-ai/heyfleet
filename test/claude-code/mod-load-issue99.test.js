@@ -26,7 +26,8 @@ import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import path from 'node:path';
 import { spawn, spawnSync } from 'node:child_process';
-import { PLUGIN_DIR } from './helpers.js';
+import { PLUGIN_DIR, scratch } from './helpers.js';
+import { claudeEnv } from './claude-env.js';
 
 const MOD_FILE = path.join(PLUGIN_DIR, 'hooks', 'mod.js');
 const VALIDATE_MS = 60_000;
@@ -34,8 +35,8 @@ const VALIDATE_MS = 60_000;
 // What `claude --version` gives: 'missing' only when the program is not on
 // PATH (ENOENT); 'ok' when it runs and exits 0; otherwise 'broken', with what
 // it gave, so that an installed claude that fails is a failure, not a skip.
-function claudeVersion() {
-  const r = spawnSync('claude', ['--version'], { encoding: 'utf8', timeout: 20_000 });
+function claudeVersion(env) {
+  const r = spawnSync('claude', ['--version'], { encoding: 'utf8', timeout: 20_000, env });
   if (r.error && r.error.code === 'ENOENT') return { state: 'missing' };
   if (!r.error && r.status === 0) return { state: 'ok' };
   const gave = [
@@ -47,9 +48,9 @@ function claudeVersion() {
   return { state: 'broken', gave };
 }
 
-function run(cmd, args, ms) {
+function run(cmd, args, ms, env) {
   return new Promise((resolve, reject) => {
-    const child = spawn(cmd, args, { stdio: ['ignore', 'pipe', 'pipe'] });
+    const child = spawn(cmd, args, { stdio: ['ignore', 'pipe', 'pipe'], env });
     let out = '';
     let err = '';
     child.stdout.on('data', (d) => (out += d));
@@ -84,13 +85,16 @@ function messagesOf(report) {
 }
 
 test('claude plugin validate accepts the hooks module mod.js', { timeout: VALIDATE_MS + 30_000 }, async (t) => {
-  const version = claudeVersion();
+  // Both starts of claude get the clean environment of claude-env.js, so that
+  // this run sends no usage data and uses none of the caller's settings.
+  const env = claudeEnv(scratch(t, 'validate-').dir);
+  const version = claudeVersion(env);
   if (version.state === 'missing') {
     t.skip('the claude program is not on PATH (CI has none), so the engine scan cannot run here');
     return;
   }
   assert.equal(version.state, 'ok', `claude is on PATH but claude --version failed: ${version.gave}`);
-  const { code, out, err } = await run('claude', ['plugin', 'validate', '--json', PLUGIN_DIR], VALIDATE_MS);
+  const { code, out, err } = await run('claude', ['plugin', 'validate', '--json', PLUGIN_DIR], VALIDATE_MS, env);
   let report;
   try {
     report = JSON.parse(out);

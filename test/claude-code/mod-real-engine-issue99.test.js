@@ -38,6 +38,7 @@ import path from 'node:path';
 import { spawn, spawnSync } from 'node:child_process';
 import { pathToFileURL } from 'node:url';
 import { PLUGIN_DIR, repoRoot, scratch } from './helpers.js';
+import { claudeEnv } from './claude-env.js';
 import { SKIP } from '../core/helpers/setup-fakes.js';
 import { jobHome, waitingJobs } from '../plugins/choice-home.js';
 
@@ -58,22 +59,13 @@ function claudeVersion(env) {
   return { state: 'broken', gave: `${r.error ? `error ${r.error.code || r.error.message}, ` : ''}exit status ${r.status}, stderr: ${(r.stderr || '').trim().slice(0, 2000)}` };
 }
 
-// The environment of the child: no ORCA_ variable, nothing of the Claude Code
-// session that runs the tests, no key; a scratch config folder and HOME; and
-// always no nonessential traffic (no telemetry, no update check), whatever
-// the parent has. Both starts of claude below, the version check and the
-// engine, get this environment.
+// The environment of the child: the clean environment of claude-env.js (no
+// ORCA_ variable, nothing of the Claude Code session that runs the tests, no
+// key; a scratch config folder and HOME; always no nonessential traffic), as
+// the desktop app starts it. Both starts of claude below, the version check
+// and the engine, get this environment.
 function childEnv(dir, parent = process.env) {
-  const env = {};
-  for (const [k, v] of Object.entries(parent)) {
-    if (k.startsWith('ORCA_') || k.startsWith('CLAUDE') || k.startsWith('ANTHROPIC_')) continue;
-    env[k] = v;
-  }
-  const config = path.join(dir, 'claude-config');
-  const home = path.join(dir, 'claude-home');
-  fs.mkdirSync(config, { recursive: true });
-  fs.mkdirSync(home, { recursive: true });
-  return { ...env, CLAUDE_CONFIG_DIR: config, HOME: home, CLAUDE_CODE_ENTRYPOINT: 'claude-desktop', CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC: '1' };
+  return { ...claudeEnv(dir, parent), CLAUDE_CODE_ENTRYPOINT: 'claude-desktop' };
 }
 
 // The tool server that the copy of the plugin starts: a real tool server of
