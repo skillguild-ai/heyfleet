@@ -202,7 +202,7 @@ Set up each app once:
 
 ## A second machine
 
-**Tested so far,** on 2026-12-22: Orca on one Mac with Claude Code on another Mac, each Mac with a Google account of its own; and Orca on a Mac with Orca on a Linux machine. Notices went both ways and woke the other side. One that was sent while Orca was off on the Linux machine arrived after Orca was back. The other apps have not been tried on a second machine yet. If something goes wrong, please [open an issue](https://github.com/skillguild-ai/heyfleet/issues).
+**Tested so far,** on 2026-12-22: Orca on one Mac with Claude Code on another Mac, each Mac with a Google account of its own; and Orca on a Mac with Orca on a Linux machine. Notices went both ways and woke the other side. One that was sent while Orca was off on the Linux machine arrived after Orca was back. On 2026-12-28, with version 0.6.0 on both computers, a bot in Orca on one computer sent jobs to the Claude app on the other. Each one went as asked (refused, started after a press, started at once, failed, done), and its end came back within about a minute. The other apps have not been tried on a second machine yet. If something goes wrong, please [open an issue](https://github.com/skillguild-ai/heyfleet/issues).
 
 Use the **same** project ID on both Macs. The project and its topics are there already.
 
