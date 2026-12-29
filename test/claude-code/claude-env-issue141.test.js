@@ -2,33 +2,36 @@
 // no ORCA_, CLAUDE or ANTHROPIC_ variable of the caller, a scratch config
 // folder and HOME, and no nonessential traffic (no usage data, no update
 // check), so that the test's own run neither sends usage data nor uses the
-// caller's settings. Every such test gets that environment from one shared
-// helper, claudeEnv of test/claude-code/claude-env.js, so that the tests
-// cannot drift apart (2026-12-29; on 2026-12-26 one test got a clean
-// environment of its own and an older one still passed the caller's whole
-// environment).
+// caller's settings. Every such test starts claude through one shared
+// helper, spawnClaude or spawnSyncClaude of test/claude-code/claude-env.js,
+// which builds that environment itself, so that the tests cannot drift apart
+// and no test can forget to pass it (2026-12-29; on 2026-12-26 one test got a
+// clean environment of its own and an older one still passed the caller's
+// whole environment, and in a review a launch whose env argument was left out
+// still passed a scan of the sources).
 //
 // Written from the requirement and the helper's public interface, not from
-// its code. Nothing here starts the real `claude`: test 2 reads the test
-// sources, test 3 calls the helper, and test 4 runs the older test that
-// starts claude with a fake `claude` first on PATH, which notes the
-// environment it was given.
+// its code. Nothing here starts the real `claude`: a fake `claude` comes
+// first on PATH, notes its arguments and only what the assertions need of its
+// environment (which marker names it got, how many other ORCA_, ANTHROPIC_ or
+// CLAUDE variables, and the values of the variables the helper sets), and
+// exits at once. The caller's environment given to each child is a small
+// made-up one, never a copy of this process's. The fake is a shell script, so
+// the tests that use it are skipped on Windows; the scan and the test of
+// claudeEnv run everywhere.
 //
-// The scan (tests 1 and 2) counts as a start of claude a call whose first
-// argument is the text 'claude' (or a path ending in /claude, or a const
-// bound to one of those), made to spawn, spawnSync, execFile or
-// execFileSync, to exec or execSync with a command line that begins with
-// claude, or to a function of the test's own (defined in its file, or
-// imported from a file under the repository, followed through re-exports)
-// whose body calls one of those. Such a start is clean when its options name
-// env with no process.env outside a call of claudeEnv, its file imports and
-// calls claudeEnv, and the file keeps no filter of its own on those prefixes.
-// The scan does not follow which value reaches env; test 4 checks that at
-// run time, for the older test. It does not see a program name built at run
-// time, a call through an object (`helpers.run('claude')`), a wrapper that
-// calls another wrapper, or a shell that runs claude (`sh -c 'claude ...'`).
-// An options object passed whole as a variable, without the word env, counts
-// as a start with no env: it fails the scan, never passes it.
+// The scan counts as a start of claude a call whose first argument is the
+// text 'claude' (or a path ending in /claude, or a const bound to one of
+// those), made to spawn, spawnSync, execFile or execFileSync, to exec or
+// execSync with a command line that begins with claude, or to a function of
+// the test's own (defined in its file, or imported from a file under the
+// repository, followed through re-exports) whose body calls one of those.
+// Outside claude-env.js every such start is a fault; inside it, the start
+// must pass an env option. It does not see a program name built at run time,
+// a call through an object (`helpers.run('claude')`), a wrapper that calls
+// another wrapper, or a shell that runs claude (`sh -c 'claude ...'`). What
+// actually reaches the child is checked at run time, for the helper and for
+// both tests that start claude today.
 
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
@@ -245,17 +248,6 @@ function envProblem(options) {
   return null;
 }
 
-const importsClaudeEnv = (code) =>
-  /\bimport\s*\{[^}]*\bclaudeEnv\b[^}]*\}\s*from\s*(['"])[^'"\n]*\bclaude-env\.js\1/.test(code) && /\bclaudeEnv\s*\(/.test(code);
-// A copy of the clean environment of its own: a startsWith filter on ORCA_,
-// CLAUDE or ANTHROPIC_ that keeps what does not match (`!k.startsWith(...)`)
-// or skips or deletes what does (`if (k.startsWith(...)) continue`). A filter
-// that collects the matching names, as an assertion does, is no copy.
-const PREFIX = String.raw`\.startsWith\(\s*(['"\`])(?:ORCA_|CLAUDE|ANTHROPIC_)\1\s*\)`;
-const KEEPS = new RegExp(String.raw`!\s*[\w$.]+` + PREFIX);
-const SKIPS = new RegExp(PREFIX + String.raw`[^;{}\n]*\)\s*(?:continue\b|delete\b)`);
-const ownFilter = (code) => KEEPS.test(code) || SKIPS.test(code);
-
 // The body of the function `name` declared at the top of a file, as offsets.
 function definitionIn(shape, name) {
   const esc = name.replace(/[\\^$.*+?()[\]{}|]/g, '\\$&');
@@ -306,8 +298,9 @@ function findDefinition(name, file, read, depth = 0) {
 }
 
 // Every start of claude in one file, and what is wrong with each, if anything.
-// `read(file)` gives a file's text, or undefined when there is none.
-function scanFile(file, read) {
+// `read(file)` gives a file's text, or undefined when there is none; `helper`
+// is the one file that may start claude itself.
+function scanFile(file, read, helper = HELPER) {
   const src = read(file);
   // A start needs the text claude, ending a quoted program name or path or
   // opening a command line; a file without it is not read further.
@@ -315,9 +308,10 @@ function scanFile(file, read) {
   const { code, shape } = prepare(src);
   const names = claudeNames(code);
   const rel = (f) => path.relative(repoRoot, f) || f;
+  const isHelper = (f) => path.resolve(f) === path.resolve(helper);
+  const outside = 'outside claude-env.js; a test starts claude only through spawnClaude or spawnSyncClaude, which give it the clean environment';
   const starts = [];
   const problems = [];
-  let wrappersWithHelper = true;
   // Only calls whose first argument may name claude are looked at closely.
   const mayNameClaude = (name, open) => {
     const head = code.slice(open + 1, open + 300).trimStart();
@@ -330,7 +324,10 @@ function scanFile(file, read) {
     if (PROCESS_CALLS.has(call.last)) {
       if (!namesClaude(argText(code, call, 0), names, SHELL_CALLS.has(call.last))) continue;
       starts.push(where);
-      wrappersWithHelper = false;
+      if (!isHelper(file)) {
+        problems.push(`${where}: ${call.name}(${argText(code, call, 0)}, ...) starts claude ${outside}`);
+        continue;
+      }
       const why = envProblem(optionsOf(code, shape, call));
       if (why) problems.push(`${where}: ${call.name}(${argText(code, call, 0)}, ...) ${why}`);
       continue;
@@ -346,23 +343,19 @@ function scanFile(file, read) {
     const inner = callsIn(def.shape, def.from, def.to).filter((c) => PROCESS_CALLS.has(c.last));
     if (!inner.length) continue;
     starts.push(where);
-    const siteArgs = call.ranges.slice(1).map((r) => code.slice(r[0], r[1])).join(',');
-    const siteGivesEnv = /\benv\b|\bclaudeEnv\s*\(/.test(siteArgs) && !/\bprocess\.env\b/.test(siteArgs);
-    for (const c of inner) {
-      const why = envProblem(optionsOf(def.code, def.shape, c));
-      if (why && !siteGivesEnv) problems.push(`${where}: ${call.name}('claude', ...) starts claude with ${c.name} at ${rel(def.file)}:${lineOf(def.code, c.index)}, which ${why}`);
-    }
-    if (def.file !== file) {
-      if (path.resolve(def.file) !== HELPER && !importsClaudeEnv(def.code)) wrappersWithHelper = false;
-      if (path.resolve(def.file) !== HELPER && ownFilter(def.code)) problems.push(`${rel(def.file)}: keeps its own copy of the clean environment (a startsWith filter on ORCA_, CLAUDE or ANTHROPIC_) instead of using claudeEnv`);
-    } else wrappersWithHelper = false;
-  }
-  if (starts.length && path.resolve(file) !== HELPER) {
-    if (!importsClaudeEnv(code) && !wrappersWithHelper) problems.push(`${rel(file)}: starts claude (${starts.join(', ')}) but does not import and call claudeEnv from claude-env.js`);
-    if (ownFilter(code)) problems.push(`${rel(file)}: keeps its own copy of the clean environment (a startsWith filter on ORCA_, CLAUDE or ANTHROPIC_) instead of using claudeEnv`);
+    if (isHelper(file) && isHelper(def.file)) continue;
+    problems.push(`${where}: ${call.name}('claude', ...) starts claude with ${inner[0].name} at ${rel(def.file)}:${lineOf(def.code, inner[0].index)}, ${outside}`);
   }
   return { starts, problems: [...new Set(problems)] };
 }
+
+// Whether a file imports spawnClaude or spawnSyncClaude from claude-env.js
+// and calls it.
+const callsHelperStart = (src) => {
+  const { code } = prepare(src);
+  return /\bimport\s*\{[^}]*\b(?:spawnClaude|spawnSyncClaude)\b[^}]*\}\s*from\s*(['"])[^'"\n]*\bclaude-env\.js\1/.test(code) &&
+    /\b(?:spawnClaude|spawnSyncClaude)\s*\(/.test(code);
+};
 
 function testFiles(dir) {
   const out = [];
@@ -385,29 +378,32 @@ const readDisk = (file) => {
 };
 
 test('the scan finds each form of a start of claude, and only real starts', () => {
-  const D = '/repo/test/x';
+  // Native paths for the keys and the lookups alike, so that this runs with
+  // the path rules of any system.
+  const D = path.resolve(path.sep, 'repo', 'test', 'x');
+  const at = (name) => path.join(D, name);
   const files = {
-    [`${D}/bad.test.js`]: [
+    [at('bad.test.js')]: [
       "import { spawn, spawnSync, execFile, exec, execSync } from 'node:child_process';",
       "spawn('claude', ['-p'], { stdio: 'ignore' });",
       "spawnSync(\"claude\", ['--version'], { encoding: 'utf8', timeout: 20_000 });",
       "execFile('claude', ['plugin', 'validate', dir], () => {});",
       "exec('claude plugin validate .');",
       "execSync(`/usr/local/bin/claude --version`, { encoding: 'utf8' });",
-      "spawnSync('claude', ['--version']);",
+      "spawnSync('claude', ['--version'], { env: claudeEnv(dir) });",
       'function run(cmd, args, ms) {',
-      "  return new Promise((resolve) => { const child = spawn(cmd, args, { stdio: ['ignore', 'pipe', 'pipe'] }); child.on('close', resolve); });",
+      "  return new Promise((resolve) => { const child = spawn(cmd, args, { stdio: ['ignore', 'pipe', 'pipe'], env }); child.on('close', resolve); });",
       '}',
       "run('claude', ['plugin', 'validate', '--json', dir], 60_000);",
       "const BIN = 'claude';",
       'spawn(BIN, []);',
       "spawn('claude', [], { env: process.env });",
-      "spawn('claude', [], { env: { ...process.env, ...claudeEnv(dir) } });",
+      "spawn('claude', args, { cwd, env, stdio: ['pipe', 'pipe', 'pipe'], detached: true });",
       "import { runIt } from './procs.js';",
       "runIt('claude', ['x']);",
     ].join('\n'),
-    [`${D}/procs.js`]: "import { spawn } from 'node:child_process';\nexport function runIt(cmd, args) {\n  return spawn(cmd, args, {});\n}\n",
-    [`${D}/text.test.js`]: [
+    [at('procs.js')]: "import { spawn } from 'node:child_process';\nexport function runIt(cmd, args) {\n  return spawn(cmd, args, {});\n}\n",
+    [at('text.test.js')]: [
       '// Starts the `claude` program: spawn(\'claude\', args) with a clean env.',
       "/* spawnSync('claude', ['--version']) */",
       "import { spawn, spawnSync } from 'node:child_process';",
@@ -425,75 +421,55 @@ test('the scan finds each form of a start of claude, and only real starts', () =
       "import { other } from 'some-package';",
       "other('claude');",
     ].join('\n'),
-    [`${D}/good.test.js`]: [
+    [at('good.test.js')]: [
+      "import { spawnClaude, spawnSyncClaude } from './claude-env.js';",
+      "const version = spawnSyncClaude(dir, ['--version'], { encoding: 'utf8', timeout: 20_000 });",
+      "const child = spawnClaude(dir, args, { cwd, stdio: ['pipe', 'pipe', 'pipe'], detached: true }, { CLAUDE_CODE_ENTRYPOINT: 'claude-desktop' });",
+      "assert.deepEqual(Object.keys(env).filter((k) => k.startsWith('ORCA_')), []);",
+    ].join('\n'),
+    [at('claude-env.js')]: [
       "import { spawn, spawnSync } from 'node:child_process';",
-      "import { claudeEnv } from './claude-env.js';",
-      "const env = { ...claudeEnv(dir), CLAUDE_CODE_ENTRYPOINT: 'claude-desktop' };",
-      "spawnSync('claude', ['--version'], { encoding: 'utf8', env });",
-      "spawn('claude', args, { cwd, env, stdio: ['pipe', 'pipe', 'pipe'], detached: true });",
-      "spawnSync('claude', ['--version'], { env: claudeEnv(dir, process.env) });",
-      'function run(cmd, args, env) {',
-      "  return spawn(cmd, args, { stdio: 'pipe', env });",
+      'export function spawnClaude(dir, args, options = {}, extra = {}) {',
+      "  return spawn('claude', args, { ...options, env: build(dir, extra) });",
       '}',
-      "run('claude', ['plugin', 'validate'], env);",
-      "assert.deepEqual(Object.keys(env).filter((k) => k.startsWith('ORCA_') || k.startsWith('ANTHROPIC_')), []);",
-    ].join('\n'),
-    [`${D}/own-copy.test.js`]: [
-      "import { spawn } from 'node:child_process';",
-      "import { claudeEnv } from './claude-env.js';",
-      'const env = {};',
-      "for (const [k, v] of Object.entries(process.env)) if (!k.startsWith('ORCA_')) env[k] = v;",
-      "spawn('claude', [], { env });",
-      'claudeEnv(dir);',
-    ].join('\n'),
-    [`${D}/skip-copy.test.js`]: [
-      "import { spawn } from 'node:child_process';",
-      "import { claudeEnv } from './claude-env.js';",
-      'const env = {};',
-      "for (const [k, v] of Object.entries(process.env)) {",
-      "  if (k.startsWith('ORCA_') || k.startsWith('CLAUDE') || k.startsWith('ANTHROPIC_')) continue;",
-      '  env[k] = v;',
+      'export function spawnSyncClaude(dir, args, options = {}, extra = {}) {',
+      '  const env = build(dir, extra);',
+      "  return spawnSync('claude', args, { ...options, env });",
       '}',
-      "spawn('claude', [], { env });",
-      'claudeEnv(dir);',
     ].join('\n'),
-    [`${D}/no-helper.test.js`]: "import { spawn } from 'node:child_process';\nspawn('claude', [], { env: { PATH: '/bin' } });\n",
+    [at('bad-helper.js')]: [
+      "import { spawn } from 'node:child_process';",
+      'export function spawnClaude(dir, args, options = {}) {',
+      "  return spawn('claude', args, options);",
+      '}',
+    ].join('\n'),
   };
-  const read = (f) => files[f] ?? files[`${f}.js`];
+  const read = (f) => files[path.resolve(f)] ?? files[path.resolve(`${f}.js`)];
 
-  const bad = scanFile(`${D}/bad.test.js`, read);
+  const bad = scanFile(at('bad.test.js'), read, at('claude-env.js'));
   assert.deepEqual(bad.starts.map((s) => Number(s.split(':').pop())), [2, 3, 4, 5, 6, 7, 11, 13, 14, 15, 17], `starts found in the bad source: ${bad.starts.join(', ')}`);
-  assert.equal(bad.problems.filter((p) => /:\d+: /.test(p)).length, 11, `each bad start is a problem:\n${bad.problems.join('\n')}`);
-  assert.ok(bad.problems.some((p) => /does not import and call claudeEnv/.test(p)), 'a file that starts claude without claudeEnv is a problem');
+  assert.equal(bad.problems.length, 11, `each start outside the helper is a problem, with an env or without:\n${bad.problems.join('\n')}`);
   assert.ok(bad.problems.some((p) => /bad\.test\.js:17: runIt.*procs\.js:3/.test(p)), `a start through a wrapper of another file is followed there:\n${bad.problems.join('\n')}`);
 
-  const text = scanFile(`${D}/text.test.js`, read);
-  assert.deepEqual(text, { starts: [], problems: [] }, 'text, comments, other programs and functions that start nothing are no start of claude');
+  assert.deepEqual(scanFile(at('text.test.js'), read, at('claude-env.js')), { starts: [], problems: [] }, 'text, comments, other programs and functions that start nothing are no start of claude');
+  assert.deepEqual(scanFile(at('good.test.js'), read, at('claude-env.js')), { starts: [], problems: [] }, 'starts through spawnClaude and spawnSyncClaude are clean');
+  assert.ok(callsHelperStart(files[at('good.test.js')]), 'a test that imports and calls spawnClaude is seen to use the helper');
+  assert.ok(!callsHelperStart(files[at('bad.test.js')]), 'a test that starts claude itself is not seen to use the helper');
 
-  const good = scanFile(`${D}/good.test.js`, read);
-  assert.equal(good.starts.length, 4, `starts found in the good source: ${good.starts.join(', ')}`);
-  assert.deepEqual(good.problems, [], 'starts with an env from claudeEnv are clean');
-
-  assert.ok(scanFile(`${D}/own-copy.test.js`, read).problems.some((p) => /own copy/.test(p)), 'a test that keeps what a filter of its own does not match is a problem');
-  assert.ok(scanFile(`${D}/skip-copy.test.js`, read).problems.some((p) => /own copy/.test(p)), 'a test that skips what a filter of its own matches is a problem');
-  assert.ok(scanFile(`${D}/no-helper.test.js`, read).problems.some((p) => /does not import and call claudeEnv/.test(p)), 'an env not from claudeEnv is a problem');
+  const helper = scanFile(at('claude-env.js'), read, at('claude-env.js'));
+  assert.equal(helper.starts.length, 2, `the helper's own starts are found: ${helper.starts.join(', ')}`);
+  assert.deepEqual(helper.problems, [], 'the helper may start claude itself, with an env');
+  const badHelper = scanFile(at('bad-helper.js'), read, at('bad-helper.js'));
+  assert.ok(badHelper.problems.some((p) => /passes no env option/.test(p)), `the helper's own start with no env is a problem: ${badHelper.problems.join('\n')}`);
 });
 
-test('every test under test/ that starts claude gives it an environment from claudeEnv of claude-env.js', () => {
-  const all = testFiles(TEST_DIR).filter((f) => f !== SELF);
-  const starts = [];
+test('no test under test/ starts claude except through spawnClaude or spawnSyncClaude of claude-env.js', () => {
   const problems = [];
-  const startFiles = new Set();
-  for (const file of all) {
-    const r = scanFile(file, readDisk);
-    if (r.starts.length) startFiles.add(file);
-    starts.push(...r.starts);
-    problems.push(...r.problems);
-  }
+  for (const file of testFiles(TEST_DIR).filter((f) => f !== SELF)) problems.push(...scanFile(file, readDisk).problems);
   for (const known of [OLDER_TEST, NEWER_TEST]) {
-    assert.ok(startFiles.has(known), `the scan found no start of claude in ${path.relative(repoRoot, known)}, which starts it; the scan is broken`);
+    if (!callsHelperStart(fs.readFileSync(known, 'utf8'))) problems.push(`${path.relative(repoRoot, known)}: starts claude but does not import and call spawnClaude or spawnSyncClaude from claude-env.js`);
   }
-  assert.deepEqual(problems, [], `starts of claude under test/ that do not get the clean environment of claudeEnv:\n- ${problems.join('\n- ')}`);
+  assert.deepEqual(problems, [], `starts of claude under test/ that do not go through the helper:\n- ${problems.join('\n- ')}`);
 });
 
 test('claudeEnv drops ORCA_, CLAUDE and ANTHROPIC_ variables, keeps the rest, and sets a scratch config folder and HOME with no nonessential traffic', async (t) => {
@@ -538,69 +514,182 @@ test('claudeEnv drops ORCA_, CLAUDE and ANTHROPIC_ variables, keeps the rest, an
   assert.deepEqual(leaked, [], 'nothing of the caller with ORCA_, CLAUDE or ANTHROPIC_ reaches the child from process.env');
 });
 
-// The fake `claude`: notes its arguments and environment in `record`, then
-// answers --version and `plugin validate --json` at once. It answers validate
-// with a report that names no hooks, so the older test fails there; only the
-// notes are judged here.
-function fakeClaude(dir, record) {
-  const bin = path.join(dir, 'bin');
+const FAKE = { skip: process.platform === 'win32' ? 'the fake claude is a shell script' : false };
+
+// The marker variables of the made-up caller, which must not reach claude,
+// and the variables whose values the fake notes.
+const MARKERS = ['ORCA_GUARD_MARKER', 'CLAUDE_GUARD_MARKER', 'CLAUDECODE', 'ANTHROPIC_API_KEY'];
+const NOTED = ['CLAUDE_CONFIG_DIR', 'HOME', 'CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC', 'CLAUDE_CODE_ENTRYPOINT', 'HEYFLEET_GUARD_KEPT', 'HEYFLEET_GUARD_EXTRA'];
+const SET_BY_HELPER = ['CLAUDE_CONFIG_DIR', 'CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC', 'CLAUDE_CODE_ENTRYPOINT'];
+const CALLER_ENTRYPOINT = 'guard-caller-entrypoint';
+
+// The fake `claude` first on PATH, and a made-up caller's environment with
+// the markers; `notes()` gives what the fake noted, one entry per start. The
+// fake answers --version with a version and `plugin validate` with a report
+// that names no hooks (so the older test fails there), and exits at once for
+// any other call (so the newer test's engine is gone before it is asked
+// anything). Only the notes are judged.
+function fakeClaude(s) {
+  const bin = path.join(s.dir, 'bin');
+  const record = path.join(s.dir, 'record');
   fs.mkdirSync(bin, { recursive: true });
   fs.mkdirSync(record, { recursive: true });
-  const script = path.join(dir, 'fake-claude.mjs');
+  const script = path.join(s.dir, 'fake-claude.mjs');
   fs.writeFileSync(
     script,
     `import fs from 'node:fs';
 import path from 'node:path';
 import { randomUUID } from 'node:crypto';
 const args = process.argv.slice(2);
-fs.writeFileSync(path.join(${JSON.stringify(record)}, randomUUID() + '.json'), JSON.stringify({ args, env: process.env }));
+const markers = ${JSON.stringify(MARKERS)};
+const noted = ${JSON.stringify(NOTED)};
+const known = new Set([...markers, ...${JSON.stringify(SET_BY_HELPER)}]);
+const note = {
+  args,
+  markers: markers.filter((k) => k in process.env),
+  others: Object.keys(process.env).filter((k) => /^(ORCA_|ANTHROPIC_|CLAUDE)/.test(k) && !known.has(k)).length,
+  values: Object.fromEntries(noted.map((k) => [k, process.env[k] ?? null])),
+};
+fs.writeFileSync(path.join(${JSON.stringify(record)}, randomUUID() + '.json'), JSON.stringify(note));
 if (args[0] === '--version') { process.stdout.write('0.0.0 (a fake claude of a test)\\n'); process.exit(0); }
 if (args[0] === 'plugin') { process.stdout.write(JSON.stringify({ success: false, contents: [] }) + '\\n'); process.exit(1); }
-process.exit(2);
+process.exit(0);
 `,
   );
   const shim = path.join(bin, 'claude');
   fs.writeFileSync(shim, `#!/bin/sh\nexec ${JSON.stringify(process.execPath)} ${JSON.stringify(script)} "$@"\n`);
   fs.chmodSync(shim, 0o755);
-  return bin;
+  const callerHome = path.join(s.dir, 'caller-home');
+  const callerConfig = path.join(s.dir, 'caller-config');
+  const caller = {
+    PATH: [bin, path.dirname(process.execPath), '/usr/bin', '/bin'].join(path.delimiter),
+    HOME: callerHome,
+    CLAUDE_CONFIG_DIR: callerConfig,
+    CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC: '0',
+    CLAUDE_CODE_ENTRYPOINT: CALLER_ENTRYPOINT,
+    CLAUDECODE: '1',
+    ORCA_GUARD_MARKER: 'guard-marker',
+    CLAUDE_GUARD_MARKER: 'guard-marker',
+    ANTHROPIC_API_KEY: 'guard-marker-not-a-key',
+    HEYFLEET_GUARD_KEPT: 'kept',
+  };
+  const notes = () => fs.readdirSync(record).map((f) => JSON.parse(fs.readFileSync(path.join(record, f), 'utf8')));
+  return { caller, callerHome, callerConfig, notes };
 }
 
-test('the older test that runs claude plugin validate gives claude none of the caller\'s environment', (t) => {
-  const s = scratch(t, 'issue141-fake-');
-  const record = path.join(s.dir, 'record');
-  const bin = fakeClaude(s.dir, record);
-  const callerConfig = path.join(s.dir, 'caller-config');
-  const callerHome = path.join(s.dir, 'caller-home');
-  const caller = { ...process.env };
-  delete caller.NODE_TEST_CONTEXT;
-  Object.assign(caller, {
-    PATH: `${bin}${path.delimiter}${process.env.PATH ?? ''}`,
-    ORCA_GUARD_MARKER: 'from-the-caller',
-    CLAUDE_GUARD_MARKER: 'from-the-caller',
-    CLAUDECODE: '1',
-    ANTHROPIC_API_KEY: 'from-the-caller-not-a-key',
-    CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC: '0',
-    CLAUDE_CONFIG_DIR: callerConfig,
-    HOME: callerHome,
-  });
-  const r = spawnSync(process.execPath, ['--test', '--test-name-pattern=claude plugin validate', OLDER_TEST], { cwd: repoRoot, env: caller, encoding: 'utf8' });
-  const ran = `exit ${r.status}, signal ${r.signal}\nstdout: ${(r.stdout || '').slice(0, 3000)}\nstderr: ${(r.stderr || '').slice(0, 2000)}`;
-  assert.equal(r.error, undefined, `the older test could not be run: ${r.error}`);
-  assert.equal(r.signal, null, `the older test did not finish: ${ran}`);
+// A short name of one start of claude, for the messages.
+const startName = (note) => {
+  const all = `claude ${note.args.join(' ')}`;
+  return all.length > 80 ? `${all.slice(0, 77)}...` : all;
+};
 
-  const notes = fs.existsSync(record) ? fs.readdirSync(record).map((f) => JSON.parse(fs.readFileSync(path.join(record, f), 'utf8'))) : [];
+// What is wrong with the environment that one start of claude got.
+function wrongEnv(note, fake) {
+  const start = startName(note);
+  const v = note.values;
+  const wrong = note.markers.map((k) => `${start}: got ${k} of the caller`);
+  if (note.others) wrong.push(`${start}: got ${note.others} more ORCA_, ANTHROPIC_ or CLAUDE variables of the caller`);
+  if (v.CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC !== '1') wrong.push(`${start}: CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC is ${v.CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC}, not 1`);
+  if (v.CLAUDE_CONFIG_DIR === fake.callerConfig || path.basename(v.CLAUDE_CONFIG_DIR ?? '') !== 'claude-config') wrong.push(`${start}: CLAUDE_CONFIG_DIR is ${v.CLAUDE_CONFIG_DIR}, not a scratch claude-config folder`);
+  if (v.HOME === fake.callerHome || path.basename(v.HOME ?? '') !== 'claude-home') wrong.push(`${start}: HOME is ${v.HOME}, not a scratch claude-home folder`);
+  if (v.CLAUDE_CODE_ENTRYPOINT === CALLER_ENTRYPOINT) wrong.push(`${start}: got CLAUDE_CODE_ENTRYPOINT of the caller`);
+  return wrong;
+}
+
+// Runs `file` (only the tests that match `pattern`) in a child `node --test`
+// with the made-up caller's environment; its own pass or fail is not judged.
+function runTestFile(fake, file, pattern) {
+  const r = spawnSync(process.execPath, ['--test', `--test-name-pattern=${pattern}`, file], { cwd: repoRoot, env: fake.caller, encoding: 'utf8' });
+  const ran = `exit ${r.status}, signal ${r.signal}\nstdout: ${(r.stdout || '').slice(0, 3000)}\nstderr: ${(r.stderr || '').slice(0, 2000)}`;
+  assert.equal(r.error, undefined, `${path.relative(repoRoot, file)} could not be run: ${r.error}`);
+  assert.equal(r.signal, null, `${path.relative(repoRoot, file)} did not finish: ${ran}`);
+  return ran;
+}
+
+test('spawnClaude and spawnSyncClaude start claude with the clean environment plus the extra variables, which cannot change the clean part', FAKE, (t) => {
+  const s = scratch(t, 'issue141-spawn-');
+  const fake = fakeClaude(s);
+  const dir = path.join(s.dir, 'child');
+  const driver = path.join(s.dir, 'driver.mjs');
+  fs.writeFileSync(
+    driver,
+    `import { spawnClaude, spawnSyncClaude } from ${JSON.stringify(pathToFileURL(HELPER).href)};
+const dir = ${JSON.stringify(dir)};
+const out = { throws: {} };
+const tryIt = (name, fn) => { try { fn(); out.throws[name] = 'no error'; } catch (e) { out.throws[name] = e && e.constructor ? e.constructor.name : String(e); } };
+tryIt('spawnSyncClaude with an empty dir', () => spawnSyncClaude('', ['--version', 'bad']));
+tryIt('spawnSyncClaude with no dir', () => spawnSyncClaude(undefined, ['--version', 'bad']));
+tryIt('spawnSyncClaude with an env option', () => spawnSyncClaude(dir, ['--version', 'bad'], { env: undefined }));
+tryIt('spawnClaude with an empty dir', () => spawnClaude('', ['--version', 'bad']));
+tryIt('spawnClaude with a dir that is no string', () => spawnClaude(42, ['--version', 'bad']));
+tryIt('spawnClaude with an env option', () => spawnClaude(dir, ['--version', 'bad'], { env: {} }));
+const extra = { CLAUDE_CODE_ENTRYPOINT: 'claude-desktop', HEYFLEET_GUARD_EXTRA: 'extra', CLAUDE_CONFIG_DIR: '/extra/config', HOME: '/extra/home', CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC: '0' };
+const plain = spawnSyncClaude(dir, ['--version', 'plain'], { encoding: 'utf8' });
+const sync = spawnSyncClaude(dir, ['--version', 'sync'], { encoding: 'utf8' }, extra);
+out.plain = { status: plain.status, stdout: plain.stdout };
+out.sync = { status: sync.status, stdout: sync.stdout };
+const child = spawnClaude(dir, ['--version', 'async'], { stdio: ['ignore', 'pipe', 'ignore'] }, extra);
+out.asyncIsChild = typeof child.pid === 'number' && typeof child.on === 'function';
+let text = '';
+child.stdout.on('data', (d) => { text += d; });
+child.on('close', (code) => { out.async = { code, stdout: text }; process.stdout.write(JSON.stringify(out)); });
+`,
+  );
+  const r = spawnSync(process.execPath, [driver], { cwd: s.dir, env: fake.caller, encoding: 'utf8' });
+  assert.equal(r.signal, null, `the driver did not finish: ${r.stderr}`);
+  assert.equal(r.status, 0, `the driver of the helper failed: ${(r.stderr || '').slice(0, 2000)}`);
+  const out = JSON.parse(r.stdout);
+  const version = '0.0.0 (a fake claude of a test)\n';
+  assert.deepEqual(out.throws, {
+    'spawnSyncClaude with an empty dir': 'TypeError',
+    'spawnSyncClaude with no dir': 'TypeError',
+    'spawnSyncClaude with an env option': 'TypeError',
+    'spawnClaude with an empty dir': 'TypeError',
+    'spawnClaude with a dir that is no string': 'TypeError',
+    'spawnClaude with an env option': 'TypeError',
+  }, 'a dir that is not a non-empty string, or options with an env key, is a TypeError');
+  assert.deepEqual(out.plain, { status: 0, stdout: version }, 'spawnSyncClaude returns what spawnSync returns');
+  assert.deepEqual(out.sync, { status: 0, stdout: version }, 'spawnSyncClaude with extra variables returns what spawnSync returns');
+  assert.equal(out.asyncIsChild, true, 'spawnClaude returns the child process of spawn');
+  assert.deepEqual(out.async, { code: 0, stdout: version }, 'the child of spawnClaude runs claude with the options given');
+
+  const notes = fake.notes();
+  assert.deepEqual(notes.filter((n) => n.args[1] === 'bad'), [], 'claude is not started when the helper throws');
+  const by = (tag) => notes.filter((n) => n.args[1] === tag);
+  for (const tag of ['plain', 'sync', 'async']) assert.equal(by(tag).length, 1, `claude was started once for ${tag}`);
+  const clean = { CLAUDE_CONFIG_DIR: path.join(dir, 'claude-config'), HOME: path.join(dir, 'claude-home'), CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC: '1', HEYFLEET_GUARD_KEPT: 'kept' };
+  const want = {
+    plain: { ...clean, CLAUDE_CODE_ENTRYPOINT: null, HEYFLEET_GUARD_EXTRA: null },
+    sync: { ...clean, CLAUDE_CODE_ENTRYPOINT: 'claude-desktop', HEYFLEET_GUARD_EXTRA: 'extra' },
+    async: { ...clean, CLAUDE_CODE_ENTRYPOINT: 'claude-desktop', HEYFLEET_GUARD_EXTRA: 'extra' },
+  };
+  for (const tag of ['plain', 'sync', 'async']) {
+    const [note] = by(tag);
+    assert.deepEqual({ markers: note.markers, others: note.others, values: note.values }, { markers: [], others: 0, values: want[tag] }, `the environment of claude started by the helper (${tag})`);
+  }
+  assert.ok(fs.statSync(path.join(dir, 'claude-config')).isDirectory() && fs.statSync(path.join(dir, 'claude-home')).isDirectory(), 'the helper creates the config folder and HOME');
+});
+
+test('the older test that runs claude plugin validate gives claude none of the caller\'s environment', FAKE, (t) => {
+  const fake = fakeClaude(scratch(t, 'issue141-older-'));
+  const ran = runTestFile(fake, OLDER_TEST, 'claude plugin validate');
+  const notes = fake.notes();
   assert.ok(notes.some((n) => n.args[0] === '--version'), `the older test did not start the fake claude for --version; the check proves nothing:\n${ran}`);
   assert.ok(notes.some((n) => n.args[0] === 'plugin' && n.args[1] === 'validate'), `the older test did not start the fake claude for plugin validate; the check proves nothing:\n${ran}`);
-
-  const wrong = [];
-  for (const { args, env } of notes) {
-    const start = `claude ${args.join(' ')}`;
-    for (const k of ['ORCA_GUARD_MARKER', 'CLAUDE_GUARD_MARKER', 'CLAUDECODE', 'ANTHROPIC_API_KEY']) if (k in env) wrong.push(`${start}: got ${k} of the caller`);
-    const others = Object.keys(env).filter((k) => /^(ORCA_|ANTHROPIC_)/.test(k) && k !== 'ORCA_GUARD_MARKER' && k !== 'ANTHROPIC_API_KEY');
-    if (others.length) wrong.push(`${start}: got ${others.length} more ORCA_ or ANTHROPIC_ variables of the caller`);
-    if (env.CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC !== '1') wrong.push(`${start}: CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC is ${env.CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC}, not 1`);
-    if (env.CLAUDE_CONFIG_DIR === callerConfig || path.basename(env.CLAUDE_CONFIG_DIR ?? '') !== 'claude-config') wrong.push(`${start}: CLAUDE_CONFIG_DIR is ${env.CLAUDE_CONFIG_DIR}, not a scratch claude-config folder`);
-    if (env.HOME === callerHome || path.basename(env.HOME ?? '') !== 'claude-home') wrong.push(`${start}: HOME is ${env.HOME}, not a scratch claude-home folder`);
-  }
+  const wrong = notes.flatMap((n) => wrongEnv(n, fake));
   assert.deepEqual(wrong, [], `the older test starts claude with the caller's environment:\n- ${wrong.join('\n- ')}`);
+});
+
+test('the newer test of the real engine gives claude none of the caller\'s environment, for its version check and for the engine', FAKE, (t) => {
+  const fake = fakeClaude(scratch(t, 'issue141-newer-'));
+  const ran = runTestFile(fake, NEWER_TEST, '^the real engine: the mod draws the choice');
+  const notes = fake.notes();
+  const engine = (n) => n.args.some((a, i) => a === '--input-format' && n.args[i + 1] === 'stream-json');
+  assert.ok(notes.some((n) => n.args[0] === '--version'), `the newer test did not start the fake claude for --version; the check proves nothing:\n${ran}`);
+  assert.ok(notes.some(engine), `the newer test did not start the fake claude as the engine (--input-format stream-json); the check proves nothing:\n${ran}`);
+  const wrong = notes.flatMap((n) => wrongEnv(n, fake));
+  for (const n of notes) {
+    if (n.values.CLAUDE_CODE_ENTRYPOINT !== 'claude-desktop') wrong.push(`${startName(n)}: CLAUDE_CODE_ENTRYPOINT is ${n.values.CLAUDE_CODE_ENTRYPOINT}, not claude-desktop as the desktop app starts it`);
+  }
+  assert.deepEqual(wrong, [], `the newer test starts claude with the caller's environment:\n- ${wrong.join('\n- ')}`);
 });
