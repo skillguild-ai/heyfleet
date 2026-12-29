@@ -14,7 +14,7 @@ A reminder SHALL wait behind the whole running turn only where the app gives no 
 - in GitHub Copilot, a line that the app does not move into the running turn, as today;
 - in Codex, a chat that the app has not loaded, which waits for the opener, as today.
 
-In Antigravity, a line sent while the chat's model wrote an answer and called no tool did not stop that model call: it came in as a step when the call ended, before the next model call, and the same turn went on with it, also where the turn would have had no next step without it (seen 2026-12-28). A command that Antigravity moves to the background, after it has run for 10 s, does not hold the line either: it came in after the model call that ran meanwhile, in the same way. What Orca does with a chat in a turn is not yet seen; it SHALL be named here once it was seen.
+In Antigravity, a line sent while the chat's model wrote an answer and called no tool did not stop that model call: it came in as a step when the call ended, before the next model call, and the same turn went on with it, also where the turn would have had no next step without it (seen 2026-12-28). A 30 s command that Antigravity moved to the background after 10 s (`WaitMsBeforeAsync` 10000) did not hold the line either: it came in after the model call that ran meanwhile, in the same way (seen 2026-12-28). What Orca does with a chat in a turn is not yet seen; it SHALL be named here once it was seen.
 
 Nothing of this requirement SHALL change the order of notices: `inbox` SHALL give them as "One message at a time" says, by the time at which the sender made each notice, then by its id, one notice for each call. A reminder carries no notice text, so when it comes changes nothing of that order. In Orca the mails for a chat SHALL go one at a time, in that same order, as today. A reminder MAY come before a message that the user queued in that chat.
 
@@ -33,7 +33,7 @@ In a rare case a reminder can come late, but the message is not lost: it stays i
 #### Scenario: Antigravity, a model call with no tool
 
 - **WHEN** a notice arrives for an Antigravity chat while its model writes an answer and calls no tool
-- **THEN** the model call SHALL NOT be stopped, the line SHALL come in as a step when that call ends, before the next model call, and the chat SHALL answer it in that turn (seen 2026-12-28 on Antigravity 2.43.1 with Heyfleet 0.8.0, with the user's setting Send Immediately)
+- **THEN** the model call SHALL NOT be stopped, the line SHALL come in as a step when that call ends, before the next model call, in the same turn, and the turn SHALL go on (seen 2026-12-28 on Antigravity 2.43.1 with Heyfleet 0.8.0, with the user's setting Send Immediately; in that run the chat called `inbox` and answered in that turn)
 
 #### Scenario: Codex, a tool call in a running turn
 
