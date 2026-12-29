@@ -258,7 +258,7 @@ const ownFilter = (code) => KEEPS.test(code) || SKIPS.test(code);
 
 // The body of the function `name` declared at the top of a file, as offsets.
 function definitionIn(shape, name) {
-  const esc = name.replace(/\$/g, '\\$');
+  const esc = name.replace(/[\\^$.*+?()[\]{}|]/g, '\\$&');
   const fn = new RegExp(`(?:^|[^\\w$.])(?:async\\s+)?function\\s*\\*?\\s*${esc}\\s*\\(`, 'g');
   const bound = new RegExp(`(?:^|[^\\w$.])(?:const|let|var)\\s+${esc}\\s*=`, 'g');
   const f = fn.exec(shape);
