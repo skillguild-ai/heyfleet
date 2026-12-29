@@ -53,6 +53,9 @@ const NO_DEADLINE_MS = 10 * T.timeout;
 // 'trust-on-sigterm' it holds a hooks/list request). Not JSON, so
 // checkCodexHooks skips it.
 const READY_LINE = 'fake-codex ready';
+// The start of the line in which the grandchild test's runner says whether
+// checkCodexHooks let go of the Codex child's stdout.
+const CLEANUP_PREFIX = 'codex-child-cleanup ';
 const OTHER_HARNESSES = ['claude-code', 'orca', 'antigravity', 'copilot'];
 const FORBIDDEN_BOT_WORDS = /(?<![a-z])bots?(?![a-z])/i;
 
@@ -871,6 +874,15 @@ const codexSpawn = (file, args, options) => {
       child.kill(options.killSignal);
     }
   });
+  // Says on stderr whether checkCodexHooks has let go of the child's stdout
+  // once the child is gone. The microtask runs after checkCodexHooks has put
+  // its own exit listener on, so this exit listener runs after it, and this
+  // setImmediate after the one that closes its readline.
+  queueMicrotask(() => {
+    child.once('exit', () => setImmediate(() => {
+      process.stderr.write(${JSON.stringify(CLEANUP_PREFIX)} + JSON.stringify({ destroyed: child.stdout.destroyed }) + '\\n');
+    }));
+  });
   return child;
 };
 const makePubSub = ({ project }) => ({
@@ -919,12 +931,13 @@ process.exitCode = code;
 `,
     );
 
-    // What is under test is a real wait: the CLI must exit by itself while
-    // the grandchild still holds its stdout. The grandchild never ends by
-    // itself, so a CLI that waited for it would run until CLI_LIMIT_MS stops
-    // it. No other time decides: the deadline fires on the fake's ready line
-    // (after the grandchild's pid is written), or never.
-    const CLI_LIMIT_MS = 15_000;
+    // No time decides here. The grandchild never ends by itself, and the
+    // runner reports, once the Codex child is gone, whether checkCodexHooks
+    // has let go of its stdout: a CLI that kept the pipe would wait for the
+    // grandchild. Then the CLI must exit by itself while the grandchild still
+    // lives. The deadline fires on the fake's ready line (after the
+    // grandchild's pid is written), or never. A stall is stopped by the test's
+    // own limit, which kills the runner and gives no result.
     const scenarios = [
       ['trusted answer while grandchild holds stdout', { hooks: TRUSTED_HOOKS, grandchild: true }, false, TRUSTED_TEXT],
       ['timeout while grandchild holds stdout', { hang: 'ignore-sigterm', grandchild: true }, true, UNKNOWN_TEXT],
@@ -934,7 +947,7 @@ process.exitCode = code;
     for (const [label, fakeCfg, fireOnReady, expectedText] of scenarios) {
       const fake = makeFakeCodex(w.s, `gc-${label.replace(/[^a-z0-9]/gi, '-')}`, fakeCfg);
       const askedFile = path.join(fake.dir, 'asked.json');
-      const proc = spawnSync(
+      const proc = spawnChild(
         process.execPath,
         [
           runner,
@@ -948,9 +961,37 @@ process.exitCode = code;
             askedFile,
           }),
         ],
-        { cwd: repoRoot, encoding: 'utf8', timeout: CLI_LIMIT_MS },
+        { cwd: repoRoot, stdio: ['ignore', 'pipe', 'pipe'], signal: t.signal, killSignal: 'SIGKILL' },
       );
+      t.after(() => {
+        try {
+          proc.kill('SIGKILL');
+        } catch {
+          // already gone
+        }
+      });
+      proc.on('error', () => {});
+      let out = '';
+      let err = '';
+      proc.stdout.setEncoding('utf8').on('data', (chunk) => {
+        out += chunk;
+      });
+      let markCleanup;
+      const cleanup = new Promise((resolve) => {
+        markCleanup = resolve;
+      });
+      proc.stderr.setEncoding('utf8').on('data', (chunk) => {
+        err += chunk;
+        const line = err.split('\n').slice(0, -1).find((l) => l.startsWith(CLEANUP_PREFIX));
+        if (line) markCleanup(JSON.parse(line.slice(CLEANUP_PREFIX.length)));
+      });
+      const closed = new Promise((resolve) => proc.once('close', (code, signal) => resolve({ code, signal })));
 
+      const first = await Promise.race([cleanup.then((c) => ({ cleanup: c })), closed.then((c) => ({ closed: c }))]);
+      assert.ok(first.cleanup, `${label}: runner ended before the Codex child was gone: ${JSON.stringify(first.closed)}\nstdout=${out}\nstderr=${err}`);
+      assert.equal(first.cleanup.destroyed, true, `${label}: checkCodexHooks still held the Codex child's stdout after the child was gone`);
+
+      const { code, signal } = await closed;
       const gcPid = fake.readGrandchildPid();
       let gcStillAlive = false;
       if (gcPid !== null) {
@@ -967,10 +1008,10 @@ process.exitCode = code;
         }
       }
 
-      assert.equal(proc.error?.code, undefined, `${label}: Node CLI did not exit by itself while the grandchild held its stdout (stopped after ${CLI_LIMIT_MS} ms)`);
-      assert.equal(proc.status, 0, `${label}: stdout=${proc.stdout}\nstderr=${proc.stderr}`);
-      assert.equal(lastLine(proc.stdout), 'ok', `${label}: ${proc.stdout}`);
-      assert.ok(proc.stdout.includes(expectedText), `${label}: expected ${expectedText} in ${proc.stdout}`);
+      assert.equal(signal, null, `${label}: runner was killed (${signal})`);
+      assert.equal(code, 0, `${label}: stdout=${out}\nstderr=${err}`);
+      assert.equal(lastLine(out), 'ok', `${label}: ${out}`);
+      assert.ok(out.includes(expectedText), `${label}: expected ${expectedText} in ${out}`);
       assert.deepEqual(
         JSON.parse(fs.readFileSync(askedFile, 'utf8')),
         { timeout: codexTimeoutMs, killSignal: 'SIGKILL' },
