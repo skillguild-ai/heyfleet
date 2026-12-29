@@ -97,14 +97,11 @@ test('the skill file has name and description frontmatter', () => {
 
 // ------------------------------------------------------------ the PreToolUse hook and the skill's front matter
 
-// Which chat calls: the
-// PostToolUse entry (scripts/bind.js) is gone; a PreToolUse command hook,
-// with a matcher that selects the heyfleet whoami, inbox and send tools,
-// runs scripts/chat.js through the launcher. The command itself is run in
-// chat.test.js.
-test('hooks.json has one PreToolUse command hook whose matcher selects the heyfleet tools and whose script is scripts/chat.js; nothing runs scripts/bind.js', () => {
+// Which chat calls and post-tool reminders: the old bind.js entry is gone; a
+// PreToolUse command hook selects whoami, inbox and send for scripts/chat.js,
+// and a PostToolUse command hook with no matcher runs scripts/tool-hint.js.
+test('hooks.json has PreToolUse (scripts/chat.js) and PostToolUse (scripts/tool-hint.js) command hooks; nothing runs scripts/bind.js', () => {
   const hooks = readJson(path.join(pluginDir, 'hooks', 'hooks.json'));
-  assert.equal(hooks.hooks?.PostToolUse, undefined, 'no PostToolUse entry');
   assert.ok(!JSON.stringify(hooks).includes('bind.js'), 'nothing runs scripts/bind.js');
   const groups = (hooks.hooks?.PreToolUse ?? []).filter((g) => (g.hooks ?? []).some((h) => h.type === 'command'));
   assert.equal(groups.length, 1, 'one PreToolUse group with a command hook');
@@ -124,6 +121,21 @@ test('hooks.json has one PreToolUse command hook whose matcher selects the heyfl
   assert.ok(paths.includes('scripts/chat.js'), `runs scripts/chat.js: ${commands[0].command}`);
   assert.ok(paths.includes('scripts/run-node.sh'), `through the launcher: ${commands[0].command}`);
   for (const rel of paths) {
+    const file = path.resolve(pluginDir, rel);
+    assert.ok(inside(pluginDir, file), `${rel} inside the plugin`);
+    assert.ok(fs.statSync(file).isFile(), `${rel} exists`);
+  }
+
+  const postGroups = (hooks.hooks?.PostToolUse ?? []).filter((g) => (g.hooks ?? []).some((h) => h.type === 'command'));
+  assert.equal(postGroups.length, 1, 'one PostToolUse group with a command hook');
+  assert.equal(postGroups[0].matcher, undefined, 'PostToolUse has no matcher');
+  const postCommands = postGroups[0].hooks.filter((h) => h.type === 'command');
+  assert.equal(postCommands.length, 1, 'one PostToolUse command');
+  assert.equal(postCommands[0].timeout, 10);
+  const postPaths = [...postCommands[0].command.matchAll(/\$\{?PLUGIN_ROOT\}?\/([^"'\s]+)/g)].map((m) => m[1]);
+  assert.ok(postPaths.includes('scripts/tool-hint.js'), `runs scripts/tool-hint.js: ${postCommands[0].command}`);
+  assert.ok(postPaths.includes('scripts/run-node.sh'), `through the launcher: ${postCommands[0].command}`);
+  for (const rel of postPaths) {
     const file = path.resolve(pluginDir, rel);
     assert.ok(inside(pluginDir, file), `${rel} inside the plugin`);
     assert.ok(fs.statSync(file).isFile(), `${rel} exists`);

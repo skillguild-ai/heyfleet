@@ -50,6 +50,7 @@ const HOOK_OTHER = 'other-plugin@other:hooks/hooks.json:pre_tool_use:0:0';
 const TRUSTED_HOOKS = [
   { key: HOOK_PRE, enabled: true, trustStatus: 'trusted', currentHash: 'aaaa1111bbbb2222cccc' },
   { key: HOOK_PROMPT, enabled: true, trustStatus: 'trusted', currentHash: 'dddd3333eeee4444ffff' },
+  { key: HOOK_POST, enabled: true, trustStatus: 'trusted', currentHash: '11112222333344445555' },
 ];
 
 const STDERR_SENTINEL = 'CODEX-CHILD-STDERR-SENTINEL-XYZ123';
@@ -303,8 +304,8 @@ async function cli(w, argv, extra = {}) {
   return { code, out: stdout.text, err: stderr.text, outLines: stdout.lines, errLines: stderr.lines };
 }
 
-const TRUSTED_TEXT = 'trusted (2 hooks)';
-const UNTRUSTED_TEXT = 'not on: open Settings > Hooks in the Codex app, and switch on and trust the two Heyfleet hooks';
+const TRUSTED_TEXT = 'trusted (3 hooks)';
+const UNTRUSTED_TEXT = 'not on: open Settings > Hooks in the Codex app, and switch on and trust all three Heyfleet hooks';
 const UNKNOWN_TEXT = 'not known';
 
 function assertUntrustedGuidance(text, context = '') {
@@ -340,7 +341,7 @@ describe('BUNDLED_CODEX_PATHS', () => {
 // ================================================================ checkCodexHooks, doctor, and CLI
 
 describe('checkCodexHooks and doctor for Codex', { skip: SKIP }, () => {
-  test('trusted: both heyfleet hooks enabled and trusted, unrelated untrusted hook ignored; verifies JSON-RPC handshake, spawn options, doctor ok, CLI exit 0, and no writes', T, async (t) => {
+  test('trusted: all three heyfleet hooks enabled and trusted, unrelated untrusted hook ignored; verifies JSON-RPC handshake, spawn options, doctor ok, CLI exit 0, and no writes', T, async (t) => {
     const checkCodexHooks = requireExport('checkCodexHooks');
     const s = scratch(t, 'issue110-trusted-');
     const cwd = path.join(s.dir, 'project');
@@ -516,7 +517,7 @@ describe('checkCodexHooks and doctor for Codex', { skip: SKIP }, () => {
     }
   });
 
-  test('modified: one or both hooks modified fails checkCodexHooks, doctor, and CLI (exit 1, 1 problem, Settings > Hooks)', T, async (t) => {
+  test('modified: one or all hooks modified fails checkCodexHooks, doctor, and CLI (exit 1, 1 problem, Settings > Hooks)', T, async (t) => {
     const checkCodexHooks = requireExport('checkCodexHooks');
     const { w } = await setUpCodex(t);
     const cwd = path.join(w.s.dir, 'proj');
@@ -524,17 +525,19 @@ describe('checkCodexHooks and doctor for Codex', { skip: SKIP }, () => {
 
     const cases = [
       [
-        'both modified',
+        'all modified',
         [
           { key: HOOK_PRE, enabled: true, trustStatus: 'modified' },
           { key: HOOK_PROMPT, enabled: true, trustStatus: 'modified' },
+          { key: HOOK_POST, enabled: true, trustStatus: 'modified' },
         ],
       ],
       [
-        'only one modified (second stays trusted)',
+        'only one modified (others stay trusted)',
         [
           { key: HOOK_PRE, enabled: true, trustStatus: 'trusted' },
           { key: HOOK_PROMPT, enabled: true, trustStatus: 'modified' },
+          { key: HOOK_POST, enabled: true, trustStatus: 'trusted' },
         ],
       ],
     ];
@@ -570,6 +573,7 @@ describe('checkCodexHooks and doctor for Codex', { skip: SKIP }, () => {
       hooks: [
         { key: HOOK_PRE, enabled: true, trustStatus: 'untrusted' },
         { key: HOOK_PROMPT, enabled: true, trustStatus: 'trusted' },
+        { key: HOOK_POST, enabled: true, trustStatus: 'trusted' },
       ],
     });
     const r = await checkCodexHooks({ codexPaths: [fake.file], cwd: w.home, timeoutMs: 2000 });
@@ -591,13 +595,15 @@ describe('checkCodexHooks and doctor for Codex', { skip: SKIP }, () => {
         [
           { key: HOOK_PRE, enabled: false, trustStatus: 'trusted' },
           { key: HOOK_PROMPT, enabled: true, trustStatus: 'trusted' },
+          { key: HOOK_POST, enabled: true, trustStatus: 'trusted' },
         ],
       ],
       [
-        'both disabled',
+        'all disabled',
         [
           { key: HOOK_PRE, enabled: false, trustStatus: 'trusted' },
           { key: HOOK_PROMPT, enabled: false, trustStatus: 'trusted' },
+          { key: HOOK_POST, enabled: false, trustStatus: 'trusted' },
         ],
       ],
     ]) {
@@ -613,7 +619,7 @@ describe('checkCodexHooks and doctor for Codex', { skip: SKIP }, () => {
     }
   });
 
-  test('only one of two hooks present (including duplicate key of one hook), wrong event pair, and disagreeing duplicate entries in either order: fail checkCodexHooks and doctor', T, async (t) => {
+  test('fewer than three hooks present (including duplicate key of one hook), missing any event, and disagreeing duplicate entries in either order: fail checkCodexHooks and doctor', T, async (t) => {
     const checkCodexHooks = requireExport('checkCodexHooks');
     const { w } = await setUpCodex(t);
     const badCases = [
@@ -623,17 +629,25 @@ describe('checkCodexHooks and doctor for Codex', { skip: SKIP }, () => {
         [
           { key: HOOK_PRE, enabled: true, trustStatus: 'trusted' },
           { key: HOOK_PRE, enabled: true, trustStatus: 'trusted' },
+          { key: HOOK_PRE, enabled: true, trustStatus: 'trusted' },
         ],
       ],
       [
-        'old pair (post_tool_use + user_prompt_submit)',
+        'old pair (pre_tool_use + user_prompt_submit without post_tool_use)',
+        [
+          { key: HOOK_PRE, enabled: true, trustStatus: 'trusted' },
+          { key: HOOK_PROMPT, enabled: true, trustStatus: 'trusted' },
+        ],
+      ],
+      [
+        'missing pre_tool_use (post_tool_use + user_prompt_submit)',
         [
           { key: HOOK_POST, enabled: true, trustStatus: 'trusted' },
           { key: HOOK_PROMPT, enabled: true, trustStatus: 'trusted' },
         ],
       ],
       [
-        'wrong pair (pre_tool_use + post_tool_use)',
+        'missing user_prompt_submit (pre_tool_use + post_tool_use)',
         [
           { key: HOOK_PRE, enabled: true, trustStatus: 'trusted' },
           { key: HOOK_POST, enabled: true, trustStatus: 'trusted' },
@@ -645,6 +659,7 @@ describe('checkCodexHooks and doctor for Codex', { skip: SKIP }, () => {
           { key: HOOK_PRE, enabled: true, trustStatus: 'trusted' },
           { key: HOOK_PRE, enabled: true, trustStatus: 'modified' },
           { key: HOOK_PROMPT, enabled: true, trustStatus: 'trusted' },
+          { key: HOOK_POST, enabled: true, trustStatus: 'trusted' },
         ],
       ],
       [
@@ -653,6 +668,7 @@ describe('checkCodexHooks and doctor for Codex', { skip: SKIP }, () => {
           { key: HOOK_PRE, enabled: true, trustStatus: 'modified' },
           { key: HOOK_PRE, enabled: true, trustStatus: 'trusted' },
           { key: HOOK_PROMPT, enabled: true, trustStatus: 'trusted' },
+          { key: HOOK_POST, enabled: true, trustStatus: 'trusted' },
         ],
       ],
       [
@@ -661,6 +677,7 @@ describe('checkCodexHooks and doctor for Codex', { skip: SKIP }, () => {
           { key: HOOK_PRE, enabled: true, trustStatus: 'trusted' },
           { key: HOOK_PRE, enabled: false, trustStatus: 'trusted' },
           { key: HOOK_PROMPT, enabled: true, trustStatus: 'trusted' },
+          { key: HOOK_POST, enabled: true, trustStatus: 'trusted' },
         ],
       ],
       [
@@ -669,6 +686,7 @@ describe('checkCodexHooks and doctor for Codex', { skip: SKIP }, () => {
           { key: HOOK_PRE, enabled: false, trustStatus: 'trusted' },
           { key: HOOK_PRE, enabled: true, trustStatus: 'trusted' },
           { key: HOOK_PROMPT, enabled: true, trustStatus: 'trusted' },
+          { key: HOOK_POST, enabled: true, trustStatus: 'trusted' },
         ],
       ],
     ];

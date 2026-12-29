@@ -19,11 +19,11 @@
 
 ## 7. Codex: a hook after each tool call
 
-- [ ] 7.1 Live check with a throwaway spike plugin in a test chat: the hook's `additionalContext` reaches the model in the running turn; a notice that comes during the tool call that runs. Remove the spike plugin when the check ends.
-- [ ] 7.2 A separate test author writes the tests from the delta: the hook shows the fixed hint once after a tool call for an unread notice that no reminder showed, also when its line waits; nothing at the next tool call before the retry is due; the retry shown once when it came due; nothing after the read; the retry counts from the hook's hint; a line that starts with nothing left to show is stopped before the model runs; nothing in a chat with no name, inside Orca or in the standalone command line; a busy store adds nothing within the time limit; the tool call and its result are never changed; no notice text; `doctor --harness codex` reports `trusted (3 hooks)` when all three hooks are on and trusted, and fails when the `PostToolUse` hook is missing, off or not trusted. Run them red.
-- [ ] 7.3 `plugins/codex/hooks/hooks.json` with the new hook and its script, the prompt hook and the waker; the hook count and check of `doctor` in `core/setup.js`, with its tests (`test/core/codex-trust.test.js`, `test/agent-setup.test.js`); `npm run build`.
-- [ ] 7.4 Run `npm test`, `npm run spec:validate`, and deliberate breaks in a scratch copy.
-- [ ] 7.5 Answer the review; live check with a test build in a test chat in a turn, after trusting the hooks again in the Codex app; put the published release back.
+- [x] 7.1 Live check with a throwaway spike plugin in a test chat: the hook's `additionalContext` reaches the model in the running turn; a notice that comes during the tool call that runs. Remove the spike plugin when the check ends.
+- [x] 7.2 A separate test author writes the tests from the delta: the hook shows the fixed hint once after a tool call for an unread notice that no reminder showed, also when its line waits; nothing at the next tool call before the retry is due; the retry shown once when it came due; nothing after the read; the retry counts from the hook's hint; a line that starts with nothing left to show is stopped before the model runs; nothing in a chat with no name, inside Orca or in the standalone command line; a busy store adds nothing within the time limit; the tool call and its result are never changed; no notice text; `doctor --harness codex` reports `trusted (3 hooks)` when all three hooks are on and trusted, and fails when the `PostToolUse` hook is missing, off or not trusted. Run them red.
+- [x] 7.3 `plugins/codex/hooks/hooks.json` with the new hook and its script, the prompt hook and the waker; the hook count and check of `doctor` in `core/setup.js`, with its tests (`test/core/codex-trust.test.js`, `test/agent-setup.test.js`); `npm run build`.
+- [x] 7.4 Run `npm test`, `npm run spec:validate`, and deliberate breaks in a scratch copy.
+- [x] 7.5 Answer the review; live check with a test build in a test chat in a turn, after trusting the hooks again in the Codex app; put the published release back.
 
 ## 9. Claude Code: a hook after each tool call
 

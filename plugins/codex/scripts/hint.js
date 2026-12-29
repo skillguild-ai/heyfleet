@@ -25,7 +25,7 @@ import { hookOn } from './gate.js';
 import { fallbackOf } from './config.js';
 import { openStore, inTransaction } from '../core/store.js';
 import { chatIdentity } from '../core/chats.js';
-import { claimAnnouncements } from '../core/notices.js';
+import { claimAnnouncements, listUnread } from '../core/notices.js';
 import { clearWake, isWakeMessage, promptSeen } from './waker.js';
 
 const storeFile = (home) => path.join(home, '.heyfleet', 'codex', 'store.db');
@@ -41,17 +41,24 @@ export function hintFor({ input, env, home, now, clock = Date.now } = {}) {
   try {
     // One write transaction: the time, the chat's identity, the fallback and
     // the routing are read after the lock is taken.
-    const { hint, stop } = inTransaction(store, () => {
+    const { hint, stop, unread } = inTransaction(store, () => {
       if (!chatIdentity(store, chat)) {
         const ours = isWakeMessage(input.prompt);
         if (ours) clearWake(store, chat); // else it would hold up the chat's next name
-        return { hint: null, stop: ours };
+        return { hint: null, stop: ours, unread: 0 };
       }
       const at = now ?? clock();
-      const { hint, unread } = claimAnnouncements(store, { chat, fallback: () => fallbackOf(home), now: at });
-      return { hint, stop: promptSeen(store, { chat, prompt: input.prompt, unread, now: at }) };
+      const fallback = fallbackOf(home);
+      const { hint, unread } = claimAnnouncements(store, { chat, fallback, now: at });
+      const unreadIds = unread > 0 ? listUnread(store, { chat, fallback, now: at }).map((notice) => notice.messageId) : [];
+      return { hint, stop: promptSeen(store, { chat, prompt: input.prompt, unread, unreadIds, now: at }), unread };
     });
-    if (stop) return JSON.stringify({ decision: 'block', reason: 'heyfleet: nothing unread any more, so this wake is not needed.' });
+    if (stop) {
+      const reason = unread === 0
+        ? 'heyfleet: nothing unread any more, so this wake is not needed.'
+        : 'heyfleet: already shown in this chat, so this wake is not needed.';
+      return JSON.stringify({ decision: 'block', reason });
+    }
     if (!hint) return '';
     return JSON.stringify({ hookSpecificOutput: { hookEventName: 'UserPromptSubmit', additionalContext: hint } });
   } finally {

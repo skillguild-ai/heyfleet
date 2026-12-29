@@ -149,7 +149,7 @@ You should see `Successfully installed plugin: heyfleet@heyfleet` from Claude Co
 
 ### 8. Open the apps
 
-1. Open the ChatGPT app and go to **Settings > Hooks**. You find two Heyfleet hooks there. **Know this before you trust them:** they let Codex send and read notices without asking you each time. Without them, a Codex chat cannot receive. If that is fine for you, switch both on and trust both.
+1. Open the ChatGPT app and go to **Settings > Hooks**. You find three Heyfleet hooks there. **Know this before you trust them:** they let Codex send and read notices without asking you each time, and remind a running turn after a tool call. Without them, a Codex chat cannot receive. If that is fine for you, switch all three on and trust all three.
 2. Open the Claude app.
 3. In the terminal, run `heyfleet doctor`. The last line should be `ok`.
 
@@ -345,7 +345,7 @@ Run `heyfleet doctor`. It checks each app that is set up. The last line is `ok`,
 | `inbox-… is missing` or `dir-… is missing` | Run setup for that app again. |
 | `the card expired on …` | Run setup for that app again. |
 | `another computer uses the address …` | Give one of the two computers another name: run the command in that line. Then quit that app and open it again, and on each other computer remove this friend and add it again. |
-| `hooks: not on: open Settings > Hooks …` | In the ChatGPT app, go to **Settings > Hooks**, switch on the two Heyfleet hooks and trust them. |
+| `hooks: not on: open Settings > Hooks …` | In the ChatGPT app, go to **Settings > Hooks**, switch on all three Heyfleet hooks and trust them. |
 
 Two lines can stand above an `ok` and still explain why nothing arrives. `mailroom: not running` means that nothing fetches notices: open the app, write something in a chat that has a name, and run `doctor` again after a minute. For Orca, writing does not help: keep Orca open, go to **Settings > Plugins** and switch the Heyfleet plugin on, or off and on again if it is on already. `hooks: not known` means that `doctor` could not check the Codex hooks: look in **Settings > Hooks** yourself.
 
@@ -359,7 +359,7 @@ Some problems show only in a chat:
 | In GitHub Copilot the agent says that Heyfleet's tools were not running in this chat, or a choice or a panel says that Heyfleet is not running there | Do as [the GitHub Copilot page](plugins/copilot/README.md#use) says. For the first, the agent calls its start tool `heyfleet_start_tools` once by itself; if the tools still do not run, type `/mcp reload` in that chat and send it. For the second, any message and then Try again. |
 | `notices do not travel: …` | Run `gcloud auth login`. The text goes away about a minute later. |
 | `not friends yet` | On one machine, ask your agent to connect the Heyfleet apps on this computer. Between two machines, both sides must add each other's friend code. |
-| `this chat has no name` | Give the chat a name with `whoami`. If that fails in every Codex chat, switch on and trust the two hooks in **Settings > Hooks** and open a new chat. |
+| `this chat has no name` | Give the chat a name with `whoami`. If that fails in every Codex chat, switch on and trust all three hooks in **Settings > Hooks** and open a new chat. |
 | `too long: … bytes, and a text has at most 7,500 …` | Put the text where both sides can open it, for example in an issue, and send the link. |
 | `too long for …: as far as Heyfleet knows, its version takes 500 characters. …` | Update Heyfleet on the other side and open the app there. It then tells this side by itself. |
 
