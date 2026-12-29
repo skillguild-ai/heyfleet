@@ -27,7 +27,7 @@ import { DatabaseSync } from 'node:sqlite';
 import {
   plugin, makeHome, emptyHome, holdStore, startServer, envOf, childEnv, ON_ENV, OFF_ENVS, storeFile,
   promptInput, stopInput, postToolInput, promptHint, toolHint, hintText, assertNoBody,
-  whoamiAs, textAs, snapshot, within, holdClock, advance, follow, turn, runBin, withLockedStore,
+  whoamiAs, textAs, snapshot, within, TOOL, holdClock, advance, follow, turn, runBin, withLockedStore,
   MINUTE, HOUR,
 } from './helpers.js';
 
@@ -311,6 +311,30 @@ test('a store write-locked by another connection for longer than busyTimeoutMs: 
   assert.equal(await tool('chat-1', { busyTimeoutMs: 50 }), toolHint('kq', 1), 'told once the lock is let go');
   assert.deepEqual(db.announced(), [{ message_id: id, chat_id: 'chat-1' }]);
 });
+
+// ============================================================ the app's own calls are no step of the chat
+
+// The hook is for the chat's own steps (developer, AI, 2026-12-29, inside the
+// spec). The four tools that only a page or the mod may call are called by the
+// app's panel, also while the chat is idle: after such a call the hook adds
+// nothing and claims nothing, so the notice stays for the waiter or the next
+// step. After any other tool, an own Heyfleet tool of the agent included, it
+// tells as before.
+const PAGE_ONLY = ['panel_state', 'panel_change', 'choice_state', 'choice_press'];
+for (const [contrast, tool_name] of [['Bash', 'Bash'], ['the agent\'s own send', TOOL('send')]]) {
+  test(`after a call of panel_state, panel_change, choice_state or choice_press the hook adds nothing and claims nothing; a call of ${contrast} after them tells the notice`, T, async (t) => {
+    const { ctx, db, env, P } = await world(t);
+    const id = await db.put({});
+    for (const name of PAGE_ONLY) {
+      const out = await P.toolHook({ env, home: ctx.home, input: postToolInput('chat-1', { tool_name: TOOL(name), tool_input: {}, tool_response: [{ type: 'text', text: '{}' }] }) });
+      assert.equal(out, '', `${TOOL(name)}: nothing added`);
+      assert.deepEqual(db.announced(), [], `${TOOL(name)}: nothing claimed`);
+    }
+    const told = await P.toolHook({ env, home: ctx.home, input: postToolInput('chat-1', { tool_name }) });
+    assert.equal(told, toolHint('kq', 1), `${tool_name}: the notice is told`);
+    assert.deepEqual(db.announced(), [{ message_id: id, chat_id: 'chat-1' }]);
+  });
+}
 
 // ============================================================ the tool call stays as it is
 
