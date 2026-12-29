@@ -729,7 +729,7 @@ test('a row that send queues gives the same byte to a mailroom of 0.2.x, which r
 const HOW = [
   [CLAUDE, "Claude Code tries to wake the receiving chat now; for a chat in a turn it tries to remind it after its next tool call, or else after that turn. If it cannot be woken, the notice stays unread for that chat's next turn or inbox"],
   [B, CODEX_TOLD],
-  [ORCA, "Orca tries to deliver it to the receiving chat as Orca mail now, also inside a running turn. If that fails, the notice stays unread for the bot's inbox action"],
+  [ORCA, "Orca tries to deliver it to the receiving chat as Orca mail now; for a chat in a turn it tries to deliver it after its next tool call, or else after that turn. If that fails, the notice stays unread for the bot's inbox action"],
   [AGY, "Antigravity tries to wake the receiving chat now, also inside a running turn. If it cannot be woken, the notice stays unread for that chat's next turn or inbox"],
   [COPILOT, "Copilot tries to wake the receiving chat now, also inside a running turn. If it cannot be woken, the notice stays unread for that chat's next session start or inbox"],
   [OTHER, 'the receiving app tries to wake that chat. If it cannot be woken, the notice stays unread for its inbox'],

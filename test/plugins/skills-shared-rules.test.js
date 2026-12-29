@@ -860,20 +860,21 @@ describe('the table of what happens to a notice in each receiving app', () => {
       }
     });
 
-    test(`${harness}: in a turn: Antigravity, GitHub Copilot and Orca inside it (Orca as Orca mail), Claude Code and Codex after a tool call or after that turn`, () => {
+    test(`${harness}: in a turn: Antigravity and GitHub Copilot inside it, Claude Code, Codex and Orca after a tool call or after that turn (Orca as Orca mail)`, () => {
       const rows = tableRows(harness);
-      for (const app of ['Antigravity', 'GitHub Copilot', 'Orca']) {
+      for (const app of ['Antigravity', 'GitHub Copilot']) {
         const [, busy] = rows[app];
         assert.match(busy, INSIDE_TURN, `${app}: ${busy}`);
-        assert.doesNotMatch(busy, AFTER_TURN, `${app}: ${busy}`);
-        if (app === 'Orca') assert.match(busy, /\bOrca\s+mail\b/i, `${app}: ${busy}`);
-        else assert.doesNotMatch(busy, /\bmail\b/i, `${app}: ${busy}`);
+        assert.doesNotMatch(busy, /\bafter\b/i, `${app}: ${busy}`);
+        assert.doesNotMatch(busy, /\bmail\b/i, `${app}: ${busy}`);
       }
-      for (const app of ['Claude Code', 'Codex']) {
+      for (const app of ['Claude Code', 'Codex', 'Orca']) {
         const [, busy] = rows[app];
         assert.match(busy, AFTER_TOOL_CALL, `${app}: ${busy}`);
         assert.match(busy, AFTER_TURN, `${app}: ${busy}`);
         assert.doesNotMatch(busy, /\blatest\b|\b(?:inside|within|during)\b/i, `${app}: ${busy}`);
+        if (app === 'Orca') assert.match(busy, /\bOrca\s+mail\b/i, `${app}: ${busy}`);
+        else assert.doesNotMatch(busy, /\bmail\b/i, `${app}: ${busy}`);
       }
     });
 

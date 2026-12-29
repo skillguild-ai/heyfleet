@@ -54,7 +54,7 @@ const CHANGE_DIR = (() => {
 const EXPECTED_SEND_TEXTS = {
   'Claude Code': "Claude Code tries to wake the receiving chat now; for a chat in a turn it tries to remind it after its next tool call, or else after that turn. If it cannot be woken, the notice stays unread for that chat's next turn or inbox",
   Codex: "Codex tries to wake the receiving chat now; for a chat in a turn it tries to remind it after its next tool call, or else after that turn. If it cannot be woken, the notice stays unread for that chat's next turn or inbox",
-  Orca: "Orca tries to deliver it to the receiving chat as Orca mail now, also inside a running turn. If that fails, the notice stays unread for the bot's inbox action",
+  Orca: "Orca tries to deliver it to the receiving chat as Orca mail now; for a chat in a turn it tries to deliver it after its next tool call, or else after that turn. If that fails, the notice stays unread for the bot's inbox action",
   Antigravity: "Antigravity tries to wake the receiving chat now, also inside a running turn. If it cannot be woken, the notice stays unread for that chat's next turn or inbox",
   Copilot: "Copilot tries to wake the receiving chat now, also inside a running turn. If it cannot be woken, the notice stays unread for that chat's next session start or inbox",
 };
@@ -197,7 +197,78 @@ function assertCodexChecksDistinguished(where, text, { requireTaskNumbers = fals
 const RUNNING_TURN = /\bin\s+a\s+turn\b|\brunning\s+turn\b|\bbusy\s+(?:bot\s+)?chat\b|\balready\s+in\s+a\s+turn\b|\bif\s+one\s+runs\b/i;
 const AFTER_TOOL = /\bafter\b[^.;\n]{0,35}\btool\s+call\b|\bPostToolUse\b/i;
 const AFTER_TURN = /\bafter\b[^.;\n]{0,25}\b(?:that\s+turn|the\s+turn|it)\b/i;
-const INTO_TURN = /\b(?:into|inside|during|in)\b[^.;\n]{0,30}\b(?:running\s+)?turn\b|\bnext\s+step\b/i;
+const INTO_TURN = /\b(?:into|inside|during)\b[^.;,\n]{0,25}\b(?:(?:running\s+)?turn|it)\b|\bnext\s+step\b/i;
+const ORCA_AFTER_TURN = /\bafter\b[^.;\n]{0,25}\b(?:that\s+turn|the\s+turn|it)\b|\bstarts?\s+a\s+new\s+turn\b[^.;\n]{0,45}\b(?:right\s+after|after|(?:when|once)\s+(?:that|the)\s+turn\s+ends?)\b/i;
+
+// Split a block into top-level clauses (sentence boundaries, semicolons,
+// contrasting conjunctions like ", and in ...", and colons after an intro
+// clause that names no app, all outside parentheses), so two groups of apps
+// in one paragraph or sentence do not lend each other's claim, while a
+// parenthetical note stays attached to its clause.
+const ANY_APP = /\b(?:Claude Code|Codex|Orca|Antigravity|Copilot)\b/;
+
+function topLevelClauses(block) {
+  const out = [];
+  let depth = 0;
+  let start = 0;
+  for (let i = 0; i < block.length; i += 1) {
+    const ch = block[i];
+    if (ch === '(') depth += 1;
+    else if (ch === ')' && depth > 0) depth -= 1;
+    else if (depth === 0) {
+      const rest = block.slice(i);
+      const semi = /^;\s+/.exec(rest);
+      const sent = /^[.!?]\s+(?=[A-Z`"“'*(\[_])/.exec(rest);
+      const conj = /^,\s+(?:and\s+(?=(?:in|for)\b)|(?:while|whereas)\s+)/i.exec(rest);
+      const colon = /^:\s+/.exec(rest);
+      const splitColon = colon && !ANY_APP.test(block.slice(start, i));
+      const sep = semi || sent || conj || (splitColon ? colon : null);
+      if (sep) {
+        const end = sent ? i + 1 : i;
+        const part = block.slice(start, end).trim();
+        if (part) out.push(part);
+        i += sep[0].length - 1;
+        start = i + 1;
+      }
+    }
+  }
+  const tail = block.slice(start).trim();
+  if (tail) out.push(tail);
+  return out;
+}
+
+function hasClauseInRunningTurnBlock(text, ...clausePatterns) {
+  return blocksOf(text).some(
+    (b) => RUNNING_TURN.test(b) && topLevelClauses(b).some((c) => all(c, clausePatterns)),
+  );
+}
+
+function orcaInsideTurnWithoutFallback(text) {
+  return blocksOf(text)
+    .flatMap(topLevelClauses)
+    .filter((c) => /\bOrca\b/.test(c) && INTO_TURN.test(c) && !ORCA_AFTER_TURN.test(c));
+}
+
+function matchesRootReadmeOrcaRunningTurn(text) {
+  return blocksOf(text).some(
+    (b) => RUNNING_TURN.test(b)
+      && /\bmail\b/i.test(b)
+      && topLevelClauses(b).some((c) => all(c, [/\bOrca\b/, AFTER_TOOL, AFTER_TURN])),
+  ) && orcaInsideTurnWithoutFallback(text).length === 0;
+}
+
+function matchesOrcaPluginRunningTurn(text) {
+  return blocksOf(text).some(
+    (b) => /\bmail\b/i.test(b)
+      && RUNNING_TURN.test(b)
+      && (INTO_TURN.test(b) || AFTER_TOOL.test(b))
+      && ORCA_AFTER_TURN.test(b),
+  );
+}
+
+function matchesAntigravityPluginRunningTurn(text) {
+  return blocksOf(text).some((b) => RUNNING_TURN.test(b) && INTO_TURN.test(b));
+}
 
 // ============================================================ docs/design.md
 
@@ -292,16 +363,31 @@ describe('README.md', () => {
   const text = read(file);
 
   test('states what Heyfleet tries for a chat in a turn for each of the five apps, only as far as seen', () => {
-    saysTogether(file, text, 'what Claude Code tries for a chat in a turn (after a tool call, or else after that turn)',
-      /\bClaude Code\b/, RUNNING_TURN, AFTER_TOOL, AFTER_TURN);
-    saysTogether(file, text, 'what Codex tries for a chat in a turn (after a tool call, or else after that turn)',
-      /\bCodex\b/, RUNNING_TURN, AFTER_TOOL, AFTER_TURN);
-    saysTogether(file, text, 'what Orca tries for a chat in a turn (Orca mail comes into a running turn)',
-      /\bOrca\b/, /\bmail\b/i, RUNNING_TURN, INTO_TURN);
-    saysTogether(file, text, 'what Antigravity tries for a chat in a turn (into a running turn)',
-      /\bAntigravity\b/, RUNNING_TURN, INTO_TURN);
-    saysTogether(file, text, 'what GitHub Copilot tries for a chat in a turn (into a running turn)',
-      /\bCopilot\b/, RUNNING_TURN, INTO_TURN);
+    assert.ok(
+      hasClauseInRunningTurnBlock(text, /\bClaude Code\b/, AFTER_TOOL, AFTER_TURN),
+      `${file} must describe Claude Code in a running-turn clause as after a tool call, or else after that turn`,
+    );
+    assert.ok(
+      hasClauseInRunningTurnBlock(text, /\bCodex\b/, AFTER_TOOL, AFTER_TURN),
+      `${file} must describe Codex in a running-turn clause as after a tool call, or else after that turn`,
+    );
+    assert.ok(
+      matchesRootReadmeOrcaRunningTurn(text),
+      `${file} must describe Orca (as Orca mail) in a running-turn clause as after a tool call, or else after that turn, and not in an inside-the-running-turn clause without the after-that-turn fallback`,
+    );
+    assert.deepEqual(
+      orcaInsideTurnWithoutFallback(text),
+      [],
+      `${file} must not place Orca in an inside-the-running-turn clause without the after-that-turn fallback`,
+    );
+    assert.ok(
+      hasClauseInRunningTurnBlock(text, /\bAntigravity\b/, INTO_TURN),
+      `${file} must describe Antigravity in a running-turn clause as into/inside the running turn`,
+    );
+    assert.ok(
+      hasClauseInRunningTurnBlock(text, /\bCopilot\b/, INTO_TURN),
+      `${file} must describe GitHub Copilot in a running-turn clause as into/inside the running turn`,
+    );
 
     // Only as far as seen: Orca Claude bots only (Codex bots not tried),
     // Antigravity Send Immediately only (Queue not tried).
@@ -315,6 +401,105 @@ describe('README.md', () => {
 
   test('includes the rare-cases sentence', () => {
     assertRareCases(file, text);
+  });
+});
+
+// ============================================================ matcher self-checks
+
+describe('README running-turn matchers reject opposite and misplaced claims', () => {
+  test('INTO_TURN and plugin README matchers reject opposite claims that say the reminder waits until the turn ends', () => {
+    const oppositeOrca = 'If a bot chat is already in a turn, the mail waits until that turn has ended.';
+    const oppositeAgy = 'If the chat is already in a turn, the hint waits until that turn has ended.';
+    const oppositeAgyIt = 'If the chat is already in a turn, the hint waits until it ends.';
+    const oppositeDuring = 'During a command, the mail waits until that turn ends.';
+
+    for (const bad of [oppositeOrca, oppositeAgy, oppositeAgyIt, oppositeDuring]) {
+      assert.doesNotMatch(bad, INTO_TURN, `INTO_TURN must reject: ${bad}`);
+    }
+
+    assert.equal(matchesOrcaPluginRunningTurn(oppositeOrca), false, 'Orca plugin README matcher must reject opposite claim');
+    assert.equal(
+      matchesOrcaPluginRunningTurn('If a bot chat is already in a turn, Orca mail comes into that turn at its next step.'),
+      false,
+      'Orca plugin README matcher must reject a text with no fallback when no tool call is left',
+    );
+    assert.equal(
+      matchesOrcaPluginRunningTurn('If a bot chat is already in a turn, Orca mail waits and starts a new turn right after.'),
+      false,
+      'Orca plugin README matcher must reject a text with no mid-turn / next-step delivery',
+    );
+    assert.equal(
+      matchesOrcaPluginRunningTurn(
+        'If a bot chat is already in a turn, Orca mail comes into that turn at its next step, or starts a new turn right after if no tool call is left.',
+      ),
+      true,
+      'Orca plugin README matcher accepts mid-turn delivery with new-turn fallback',
+    );
+    assert.equal(
+      matchesOrcaPluginRunningTurn(
+        'If a bot chat is already in a turn, Orca mail comes in after a tool call, or else after that turn.',
+      ),
+      true,
+      'Orca plugin README matcher accepts after-tool-call delivery with after-that-turn fallback',
+    );
+
+    assert.equal(matchesAntigravityPluginRunningTurn(oppositeAgy), false, 'Antigravity plugin README matcher must reject opposite claim');
+    assert.equal(matchesAntigravityPluginRunningTurn(oppositeAgyIt), false, 'Antigravity plugin README matcher must reject opposite claim with "it"');
+    assert.equal(
+      matchesAntigravityPluginRunningTurn('If the chat is already in a turn, the hint comes into that turn.'),
+      true,
+      'Antigravity plugin README matcher accepts into-that-turn delivery',
+    );
+    assert.equal(
+      matchesAntigravityPluginRunningTurn('If the chat is already in a turn, the hint comes inside it.'),
+      true,
+      'Antigravity plugin README matcher accepts inside-it delivery',
+    );
+  });
+
+  test('root README matchers reject Orca in the inside-the-running-turn group and reject opposite claims', () => {
+    const oldGroupingSentences =
+      'When a chat is already in a turn, Antigravity, GitHub Copilot and Orca (as Orca mail) take it inside the running turn. '
+      + 'Claude Code and Codex remind it after a tool call, or else after that turn.';
+    assert.equal(matchesRootReadmeOrcaRunningTurn(oldGroupingSentences), false, 'old Orca inside-turn grouping across sentences must be rejected');
+    assert.ok(orcaInsideTurnWithoutFallback(oldGroupingSentences).length > 0, 'old Orca inside-turn clause is flagged');
+
+    const oldGroupingOneSentence =
+      'If that chat is already in a turn, it tries to remind it at its next step without stopping the turn: '
+      + 'in Antigravity (seen on Send Immediately; Queue has not been tried), GitHub Copilot and Orca (as Orca mail, seen in Claude bots; bots that run Codex have not been tried) inside the running turn, '
+      + 'and in Claude Code and Codex after a tool call, or else after that turn.';
+    assert.equal(matchesRootReadmeOrcaRunningTurn(oldGroupingOneSentence), false, 'old Orca inside-turn grouping within one sentence must be rejected');
+    assert.ok(orcaInsideTurnWithoutFallback(oldGroupingOneSentence).length > 0, 'old Orca inside-turn clause in one sentence is flagged');
+
+    const oppositeAfterColon =
+      'If that chat is already in a turn, it tries to remind it at its next step without stopping the turn: '
+      + 'in Antigravity and GitHub Copilot the hint waits until that turn has ended, '
+      + 'and in Orca the mail waits until that turn has ended.';
+    assert.equal(hasClauseInRunningTurnBlock(oppositeAfterColon, /\bAntigravity\b/, INTO_TURN), false, 'opposite Antigravity claim after colon rejected');
+    assert.equal(hasClauseInRunningTurnBlock(oppositeAfterColon, /\bCopilot\b/, INTO_TURN), false, 'opposite Copilot claim after colon rejected');
+    assert.equal(matchesRootReadmeOrcaRunningTurn(oppositeAfterColon), false, 'opposite Orca claim after colon rejected');
+
+    const oppositeRoot =
+      'In Antigravity and GitHub Copilot, if a chat is already in a turn, the hint waits until that turn has ended. '
+      + 'In Orca, if a bot chat is already in a turn, the mail waits until that turn has ended.';
+    assert.equal(hasClauseInRunningTurnBlock(oppositeRoot, /\bAntigravity\b/, INTO_TURN), false, 'opposite Antigravity claim rejected');
+    assert.equal(hasClauseInRunningTurnBlock(oppositeRoot, /\bCopilot\b/, INTO_TURN), false, 'opposite Copilot claim rejected');
+    assert.equal(matchesRootReadmeOrcaRunningTurn(oppositeRoot), false, 'opposite Orca claim rejected');
+
+    for (const goodRoot of [
+      'When a chat is already in a turn, Antigravity and GitHub Copilot take it inside the running turn; '
+      + 'Claude Code, Codex and Orca (as Orca mail; seen in Claude bots, while bots that run Codex have not been tried) '
+      + 'deliver it after a tool call, or else after that turn.',
+      'If that chat is already in a turn, it tries to remind it at its next step without stopping the turn: '
+      + 'in Antigravity (seen on Send Immediately; Queue has not been tried) and GitHub Copilot inside the running turn, '
+      + 'and in Claude Code, Codex and Orca (as Orca mail, seen in Claude bots; bots that run Codex have not been tried) after a tool call, or else after that turn.',
+    ]) {
+      assert.equal(hasClauseInRunningTurnBlock(goodRoot, /\bAntigravity\b/, INTO_TURN), true, goodRoot);
+      assert.equal(hasClauseInRunningTurnBlock(goodRoot, /\bCopilot\b/, INTO_TURN), true, goodRoot);
+      assert.equal(hasClauseInRunningTurnBlock(goodRoot, /\bClaude Code\b/, AFTER_TOOL, AFTER_TURN), true, goodRoot);
+      assert.equal(hasClauseInRunningTurnBlock(goodRoot, /\bCodex\b/, AFTER_TOOL, AFTER_TURN), true, goodRoot);
+      assert.equal(matchesRootReadmeOrcaRunningTurn(goodRoot), true, goodRoot);
+    }
   });
 });
 
@@ -342,8 +527,10 @@ describe('the five plugin READMEs', () => {
   test('plugins/orca/README.md: states what Orca tries for a chat in a turn (only as far as seen) and the rare-cases sentence', () => {
     const file = PLUGIN_README('orca');
     const text = read(file);
-    saysTogether(file, text, 'what Orca tries for a bot chat in a turn (Orca mail comes into a running turn)',
-      /\bmail\b/i, RUNNING_TURN, INTO_TURN);
+    assert.ok(
+      matchesOrcaPluginRunningTurn(text),
+      `${file} must say Orca mail comes into that turn (at its next step or after a tool call) and starts a new turn right after (or after that turn) if no tool call is left`,
+    );
     saysTogether(file, text, 'that Orca was tried with Claude bots and Codex bots were not tried',
       /\bClaude\b/, /\bCodex\b/, /\bnot\s+(?:been\s+)?tried\b|\bnot\s+(?:been\s+)?tested\b/i);
     assertRareCases(file, text);
@@ -352,8 +539,10 @@ describe('the five plugin READMEs', () => {
   test('plugins/antigravity/README.md: states what Antigravity tries for a chat in a turn (only as far as seen) and the rare-cases sentence', () => {
     const file = PLUGIN_README('antigravity');
     const text = read(file);
-    saysTogether(file, text, 'what Antigravity tries for a chat in a turn (into the running turn)',
-      RUNNING_TURN, /\b(?:into|inside|during|in)\b[^.;\n]{0,25}\b(?:it|that\s+turn|running\s+turn)\b/i);
+    assert.ok(
+      matchesAntigravityPluginRunningTurn(text),
+      `${file} must say the hint comes into/inside that turn (not merely "in a turn")`,
+    );
     saysTogether(file, text, 'that Antigravity was tried on Send Immediately and Queue was not tried',
       /\bSend Immediately\b/, /\bQueue\b/, /\bnot\s+(?:been\s+)?tried\b|\bnot\s+(?:been\s+)?tested\b/i);
     assertRareCases(file, text);
@@ -363,7 +552,7 @@ describe('the five plugin READMEs', () => {
     const file = PLUGIN_README('copilot');
     const text = read(file);
     saysTogether(file, text, 'what GitHub Copilot tries for a chat in a turn (into that running turn)',
-      RUNNING_TURN, /\b(?:into|inside|during)\b[^.;\n]{0,25}\b(?:that\s+turn|running\s+turn)\b/i);
+      RUNNING_TURN, INTO_TURN);
     assertRareCases(file, text);
   });
 });
