@@ -182,16 +182,21 @@ const PANEL_TOOL = /^mcp__.*heyfleet.*__(panel_state|panel_change|choice_state|c
 const SQLITE_LOCKED = 6;
 const busyError = (error) => [SQLITE_BUSY, SQLITE_LOCKED].includes(error?.errcode & 0xff);
 
-// PostToolUse, after each tool call in a running turn (spec harness-plugins
-// "A Claude Code chat in a turn gets its reminder after a tool call",
-// 2026-12-28): the same claim and fixed hint as the prompt hook, as
-// additionalContext. It never decides on the tool call or changes its result.
-// A store that stays write-locked for busyTimeoutMs gives nothing; the waiter
-// tells those notices later.
+// PostToolUse, and PostToolUseFailure for a tool call that ran and failed,
+// after each tool call in a running turn (spec harness-plugins "A Claude Code
+// chat in a turn gets its reminder after a tool call", 2026-12-28): the same
+// claim and fixed hint as the prompt hook, as additionalContext. It never
+// decides on the tool call or changes its result or error. A subagent's call
+// carries agent_id with the chat's session_id: its hint would reach the
+// subagent, not the chat, so it claims nothing (2026-12-29). A store that
+// stays write-locked for busyTimeoutMs gives nothing; the waiter tells those
+// notices later.
 export function toolHook({ env, home, input, now, busyTimeoutMs = 2000 } = {}) {
   if (!pluginOn(env)) return '';
   const chat = chatOf(input);
   if (!chat || PANEL_TOOL.test(input?.tool_name ?? '')) return '';
+  if (typeof input.agent_id === 'string' && input.agent_id !== '') return '';
+  const hookEventName = input.hook_event_name === 'PostToolUseFailure' ? 'PostToolUseFailure' : 'PostToolUse';
   let store;
   try {
     store = openIfSetUp(home, { busyTimeoutMs });
@@ -200,7 +205,7 @@ export function toolHook({ env, home, input, now, busyTimeoutMs = 2000 } = {}) {
       claimAnnouncements(store, { chat, fallback: () => fallbackOf(home), clock: clockOf(now) }),
     );
     if (!hint) return '';
-    return JSON.stringify({ hookSpecificOutput: { hookEventName: 'PostToolUse', additionalContext: hint } });
+    return JSON.stringify({ hookSpecificOutput: { hookEventName, additionalContext: hint } });
   } catch (error) {
     if (busyError(error)) return '';
     throw error;

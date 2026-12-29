@@ -1,7 +1,8 @@
 #!/usr/bin/env node
-// PostToolUse hook: the fixed hint for notices newly claimed for this chat,
-// after a tool call in a running turn. It never blocks or changes the tool
-// call: it exits 0 also when something fails, and then prints nothing.
+// PostToolUse and PostToolUseFailure hook: the fixed hint for notices newly
+// claimed for this chat, after a tool call in a running turn. It never blocks
+// or changes the tool call: it exits 0 also when something fails, and then
+// prints nothing.
 // Off outside the desktop app: it exits at once, before reading its input.
 import os from 'node:os';
 import { pluginOn, toolHook } from '../lib/plugin.js';
