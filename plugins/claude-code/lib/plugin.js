@@ -79,12 +79,12 @@ export function pidAlive(pid) {
 }
 
 // The store, only when setup has made the identity, its config and the store.
-function openIfSetUp(home) {
+function openIfSetUp(home, options) {
   const dir = heyfleetDir(HARNESS, { home });
   for (const file of [IDENTITY_FILE, 'config.json', 'store.db']) {
     if (!fs.existsSync(path.join(dir, file))) return null;
   }
-  return openStore(path.join(dir, 'store.db'));
+  return openStore(path.join(dir, 'store.db'), options);
 }
 
 // The fallback name, as setup recorded it in config.json (fallback, else
@@ -174,6 +174,39 @@ export function promptHook({ env, home, input, parentPid, now } = {}) {
   );
   if (!hint) return '';
   return JSON.stringify({ hookSpecificOutput: { hookEventName: 'UserPromptSubmit', additionalContext: hint } });
+}
+
+// The tools that only a page or the mod calls: the app's panel calls them, also
+// while the chat is idle, so a claim after one of them could tell no turn.
+const PANEL_TOOL = /^mcp__.*heyfleet.*__(panel_state|panel_change|choice_state|choice_press)$/;
+const SQLITE_LOCKED = 6;
+const busyError = (error) => [SQLITE_BUSY, SQLITE_LOCKED].includes(error?.errcode & 0xff);
+
+// PostToolUse, after each tool call in a running turn (spec harness-plugins
+// "A Claude Code chat in a turn gets its reminder after a tool call",
+// 2026-12-28): the same claim and fixed hint as the prompt hook, as
+// additionalContext. It never decides on the tool call or changes its result.
+// A store that stays write-locked for busyTimeoutMs gives nothing; the waiter
+// tells those notices later.
+export function toolHook({ env, home, input, now, busyTimeoutMs = 2000 } = {}) {
+  if (!pluginOn(env)) return '';
+  const chat = chatOf(input);
+  if (!chat || PANEL_TOOL.test(input?.tool_name ?? '')) return '';
+  let store;
+  try {
+    store = openIfSetUp(home, { busyTimeoutMs });
+    if (!store) return '';
+    const { hint } = inTransaction(store, () =>
+      claimAnnouncements(store, { chat, fallback: () => fallbackOf(home), clock: clockOf(now) }),
+    );
+    if (!hint) return '';
+    return JSON.stringify({ hookSpecificOutput: { hookEventName: 'PostToolUse', additionalContext: hint } });
+  } catch (error) {
+    if (busyError(error)) return '';
+    throw error;
+  } finally {
+    store?.close();
+  }
 }
 
 const sleep = (ms, signal) =>
