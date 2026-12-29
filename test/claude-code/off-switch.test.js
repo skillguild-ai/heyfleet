@@ -6,8 +6,9 @@
 //   Claude Code (off unless CLAUDE_CODE_ENTRYPOINT is claude-desktop; off when
 //   Orca's variables are present; the check comes before the database is
 //   opened; when off the tool server lists no tools and the hooks print
-//   nothing). The PreToolUse hook chatHook (scripts/chat.js) and
-//   chatIdentity are off in the same cases.
+//   nothing). The PreToolUse hook chatHook (scripts/chat.js),
+//   chatIdentity and the PostToolUse hook toolHook (scripts/tool.js) are off
+//   in the same cases.
 //
 // Each off case runs on a home that IS set up, with store.db holding a friend
 // and a current notice, and no -wal/-shm. store.db is made unreadable
@@ -22,7 +23,7 @@ import {
   plugin, makeHome, holdStore, startServer, envOf, childEnv, ON_ENV, OFF_ENVS,
   promptInput, stopInput, toolInput, snapshot, assertNoWal, withLockedStore,
   fakeGoogle, mcpStreams, mcpClient, certs, TOKENS, QUIET_MAILROOM,
-  within, timed, runBin, storeFile, preToolInput, whoamiAs,
+  within, timed, runBin, storeFile, preToolInput, postToolInput, whoamiAs,
 } from './helpers.js';
 
 const T = { timeout: 20_000 };
@@ -143,6 +144,15 @@ for (const [name, variant] of OFF_ENVS) {
     const out = await untouched(ctx, () => chatHook({ env: envOf(ctx.home, variant), home: ctx.home, input: preToolInput('chat-1', 'whoami', { bot: 'kq' }) }));
     assert.equal(out, '');
   });
+
+  // The PostToolUse hook after each tool call (2026-12-29).
+  test(`off (${name}): toolHook prints nothing and creates nothing under home`, T, async (t) => {
+    const { toolHook } = await plugin();
+    assert.equal(typeof toolHook, 'function', 'plugin.js exports toolHook');
+    const ctx = await offHome(t);
+    const out = await untouched(ctx, () => toolHook({ env: envOf(ctx.home, variant), home: ctx.home, input: postToolInput('chat-1') }));
+    assert.equal(out, '');
+  });
 }
 
 // ============================================================ off, with a chat that holds an identity
@@ -227,6 +237,14 @@ for (const [name, variant] of OFF_ENVS) {
     );
     assert.deepEqual({ code: r.code, signal: r.signal, stdout: r.stdout }, { code: 0, signal: null, stdout: '' }, `stderr: ${r.stderr}`);
   });
+
+  test(`off (${name}): scripts/tool.js prints nothing, exits 0, and creates nothing under home`, T, async (t) => {
+    const ctx = await offHome(t);
+    const r = await untouched(ctx, () =>
+      within(runBin(t, 'tool', { env: childEnv(ctx.home, variant), input: postToolInput('chat-1', { cwd: ctx.home }) }).done, 5000, 'scripts/tool.js'),
+    );
+    assert.deepEqual({ code: r.code, signal: r.signal, stdout: r.stdout }, { code: 0, signal: null, stdout: '' }, `stderr: ${r.stderr}`);
+  });
 }
 
 // The off check also covers a home where store.db does not exist yet: nothing
@@ -251,13 +269,26 @@ test('off: no entry point creates .heyfleet in a home that has none', T, async (
   assert.equal(fs.existsSync(storeFile(ctx.home)), false);
 });
 
+// The same for the PostToolUse hook (2026-12-29), on and off: a home with no
+// .heyfleet gets none.
+test('toolHook creates no .heyfleet in a home that has none, off or on', T, async (t) => {
+  const { toolHook } = await plugin();
+  assert.equal(typeof toolHook, 'function', 'plugin.js exports toolHook');
+  const ctx = makeHome(t, { prefix: 'issue15-off-', friend: false });
+  fs.rmSync(path.join(ctx.home, '.heyfleet'), { recursive: true });
+  for (const env of [envOf(ctx.home, { CLAUDE_CODE_ENTRYPOINT: 'orca', ORCA_AGENT_SESSION_ID: 'x' }), envOf(ctx.home, ON_ENV)]) {
+    assert.equal(await toolHook({ env, home: ctx.home, input: postToolInput('chat-1') }), '');
+  }
+  assert.deepEqual(fs.readdirSync(ctx.home), [], 'home is still empty');
+});
+
 // ============================================================ the switch before stdin
 
 // The switch is checked before the input is read:
 // off, each hook exits 0 at once, printing nothing, while its stdin stays
 // open (no EOF is ever sent here).
 for (const [name, variant] of OFF_ENVS) {
-  for (const bin of ['prompt', 'guard', 'waiter', 'chat']) {
+  for (const bin of ['prompt', 'guard', 'waiter', 'chat', 'tool']) {
     test(`off (${name}): scripts/${bin}.js exits 0 at once with stdin still open, printing nothing`, T, async (t) => {
       const ctx = await offHome(t);
       const r = await untouched(ctx, async () => {

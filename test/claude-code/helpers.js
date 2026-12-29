@@ -37,6 +37,7 @@ export const BIN = {
   waiter: path.join(PLUGIN_DIR, 'scripts', 'waiter.js'),
   guard: path.join(PLUGIN_DIR, 'scripts', 'guard.js'),
   chat: path.join(PLUGIN_DIR, 'scripts', 'chat.js'),
+  tool: path.join(PLUGIN_DIR, 'scripts', 'tool.js'),
 };
 
 // The plugin's public module, loaded per test, so a missing module fails each
@@ -267,6 +268,18 @@ export const toolInput = (tool_name, tool_input, cwd = '/') => ({ session_id: 'c
 export const hintText = (bot, n) => `heyfleet: ${n} unread for ${bot}`;
 export const promptHint = (bot, n) =>
   JSON.stringify({ hookSpecificOutput: { hookEventName: 'UserPromptSubmit', additionalContext: hintText(bot, n) } });
+
+// The PostToolUse input Claude Code gives a hook after a tool call. No
+// session_id when `session` is undefined.
+export function postToolInput(session, { cwd = '/', tool_name = 'Bash', tool_input = { command: 'ls' }, tool_response = { stdout: 'a\nb\n', stderr: '', interrupted: false } } = {}) {
+  const input = { hook_event_name: 'PostToolUse', cwd, tool_name, tool_input, tool_response, transcript_path: '/nowhere/transcript.jsonl' };
+  if (session !== undefined) input.session_id = session;
+  return input;
+}
+// What the PostToolUse hook prints when it tells: the fixed hint as
+// additionalContext, and nothing else.
+export const toolHint = (bot, n) =>
+  JSON.stringify({ hookSpecificOutput: { hookEventName: 'PostToolUse', additionalContext: hintText(bot, n) } });
 
 // ------------------------------------------------------------ chat identity
 
