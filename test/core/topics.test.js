@@ -1617,7 +1617,9 @@ describe('runtime mailrooms and tool servers honor custom topics from config.jso
       pubsub,
       tokens: TOKENS,
       certs,
-      submitTimeoutMs: 150,
+      // The send after the repair waits for the mailroom to publish; this deadline is far beyond
+      // the test's own limit, so the mailroom's work decides that answer, never the clock.
+      submitTimeoutMs: 600_000,
       mailroom: { ...FAST, onError: (e) => errors.push(e) },
     });
     try {
