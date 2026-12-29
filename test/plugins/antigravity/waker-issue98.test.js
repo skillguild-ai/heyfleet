@@ -5,7 +5,20 @@
 //     post-send check and the release commit.
 //   - agentapiSender passes killSignal: 'SIGKILL' so a child process
 //     that traps SIGTERM and exits 0 after the timeout resolves 'unknown'
-//     near timeoutMs and never counts as delivered.
+//     and never counts as delivered.
+//
+// No real time decides a result here (rule of 2026-12-28: tests drive time
+// themselves). The SIGTERM-trap cases keep a real child and execFile's real
+// timeout, but fix the order: the timeout is 1 ms, and the test holds its own
+// event loop synchronously, right after the spawn, until the child has
+// installed its SIGTERM trap and written its ready file. A held loop cannot
+// fire execFile's timer, so the kill always comes after the trap is in place,
+// and a wrong killSignal shows as a child that exits 0 (answer true). The
+// children stay alive on their open stdin pipe, with no timer of their own.
+// The prompt-exit contrasts use a timeout no run reaches, so the child's own
+// exit decides. The intruder Lease reads its clock from the stored heartbeat
+// (heartbeat + 1), so it takes over on its first try with no wait for the
+// real clock to pass the round lease's heartbeat.
 //
 // Spec: docs/design.md (mailroom lease and
 //   wake table) and openspec/specs/harness-plugins/spec.md ("Antigravity plugin in the
@@ -25,7 +38,7 @@ import { attemptCount } from '../../../core/notices.js';
 import { readAll } from '../../core/helpers/read-all.js';
 import { Lease } from '../../../core/lease.js';
 import { openStore } from '../../../core/store.js';
-import { scratch, sleep, waitFor } from '../../core/helpers/procs.js';
+import { scratch } from '../../core/helpers/procs.js';
 import { T0, MINUTE } from '../../core/helpers/messages.js';
 import {
   loadWaker, loadPreInvocation,
@@ -38,6 +51,57 @@ const NOW = T0 + 5 * MINUTE;
 const FAKE_EXE = '/Applications/Antigravity.app/Contents/Resources/bin/antigravity';
 const LEASE_LOST_RE = /\blease\b.*\blost\b|\blost\b.*\blease\b/i;
 const posixOnly = { skip: process.platform === 'win32', timeout: 30_000 };
+// A timeout that no run of this file reaches (ten times the longest test limit).
+const NEVER_MS = 10 * 30_000;
+
+// Holds this process's event loop until `file` exists, polling synchronously.
+// While it holds, no timer of this process can fire. The bound is only a safety
+// limit: a child that never gets ready gives the run no result.
+function holdLoopUntil(file, what) {
+  const cell = new Int32Array(new SharedArrayBuffer(4));
+  for (let i = 0; i < 2000; i += 1) {
+    if (fs.existsSync(file)) return;
+    Atomics.wait(cell, 0, 0, 5);
+  }
+  throw new Error(`${what}: the child never wrote its ready file ${file}; this run has no result`);
+}
+
+// Child code (CommonJS, for node -e) that writes `file` whole: a temp file
+// renamed to it, so its existence means it is complete.
+const writeReady = (file) => [
+  "const fs = process.getBuiltinModule('node:fs');",
+  `fs.writeFileSync(${JSON.stringify(file + '.tmp')}, '');`,
+  `fs.renameSync(${JSON.stringify(file + '.tmp')}, ${JSON.stringify(file)});`,
+].join(' ');
+
+// A run stand-in that checks the options before it spawns (a missing timeout
+// fails here, not by hanging), spawns the real child through promisified
+// execFile and, when readyFile is given, holds the loop until the child is ready.
+// An error inside it lands in `error`, since agentapiSender turns a throw into false.
+function surrogateRun({ script, timeoutMs, readyFile }) {
+  const rec = { seen: [], children: [], error: null };
+  rec.run = (file, args, options) => {
+    rec.seen.push([file, args, options]);
+    try {
+      assert.equal(options.timeout, timeoutMs, 'run gets timeout: timeoutMs');
+      assert.equal(options.killSignal, 'SIGKILL', 'run gets killSignal: SIGKILL');
+      const pending = realExecFile(process.execPath, ['-e', script], options);
+      rec.children.push(pending.child);
+      if (readyFile) holdLoopUntil(readyFile, 'surrogate child');
+      return pending;
+    } catch (error) {
+      rec.error = error;
+      throw error;
+    }
+  };
+  return rec;
+}
+
+function killLeft(children) {
+  for (const child of children) {
+    if (child.exitCode === null && child.signalCode === null) child.kill('SIGKILL');
+  }
+}
 
 function world(t, prefix = 'issue98-wake-') {
   const s = scratch(t, prefix);
@@ -50,7 +114,11 @@ function world(t, prefix = 'issue98-wake-') {
 function intruderOn(s, file) {
   const other = openStore(file);
   s.onCleanup(() => other.close());
-  const intruder = new Lease(other, { holder: 'intruder', takeoverMs: 0, renewMs: 20 });
+  // Always just after the stored heartbeat, read at call time: with takeoverMs 0
+  // the takeover (heartbeat < now) wins on the first try.
+  const stored = other.db.prepare('SELECT heartbeat FROM lease WHERE one = 1');
+  const clock = () => Number(stored.get().heartbeat) + 1;
+  const intruder = new Lease(other, { holder: 'intruder', takeoverMs: 0, renewMs: 20, clock });
   s.onCleanup(() => intruder.release());
   return { other, intruder };
 }
@@ -211,37 +279,35 @@ test('agentapiSender passes killSignal: SIGKILL (with shell: false and timeout) 
   assert.equal(ran, false, 'run never called for bad exe');
 });
 
-test('agentapiSender resolves unknown near timeoutMs when a real surrogate child traps SIGTERM and exits 0 (never counts as delivered)', { timeout: 20_000 }, async (t) => {
+test('agentapiSender resolves unknown when a real surrogate child traps SIGTERM and exits 0 after the timeout (never counts as delivered)', { timeout: 20_000 }, async (t) => {
   const { agentapiSender } = await loadWaker();
-  const timeoutMs = 500;
+  const trapped = (onTerm) => (ready) =>
+    `process.on('SIGTERM', ${onTerm}); process.stdin.resume(); ${writeReady(ready)}`;
   const cases = [
-    ['exits 0 immediately on SIGTERM', "process.on('SIGTERM', () => process.exit(0)); setInterval(() => {}, 1000);", 'unknown'],
-    ['exits 0 four seconds after SIGTERM', "process.on('SIGTERM', () => setTimeout(() => process.exit(0), 4000)); setInterval(() => {}, 1000);", 'unknown'],
-    ['contrast: exits 0 promptly before timeout', 'process.exit(0);', true],
+    ['exits 0 at once on SIGTERM', trapped('() => process.exit(0)'), 1, 'unknown'],
+    ['exits 0 a few event-loop turns after SIGTERM', trapped('() => setImmediate(() => setImmediate(() => process.exit(0)))'), 1, 'unknown'],
+    ['contrast: exits 0 by itself, before a timeout no run reaches', null, NEVER_MS, true],
   ];
-  for (const [what, script, expected] of cases) {
+  for (const [what, makeScript, timeoutMs, expected] of cases) {
     await t.test(what, async (st) => {
-      const children = [];
-      st.after(() => {
-        for (const child of children) {
-          if (child.exitCode === null && child.signalCode === null) child.kill('SIGKILL');
-        }
-      });
-      const seen = [];
-      const run = (file, args, options) => {
-        seen.push([file, args, options]);
-        const pending = realExecFile(process.execPath, ['-e', script], options);
-        children.push(pending.child);
-        return pending;
-      };
-      const started = Date.now();
-      const answer = await agentapiSender({ exe: FAKE_EXE, run, timeoutMs })('conv-1', 'heyfleet: 1 unread for kq');
-      const elapsed = Date.now() - started;
-      assert.equal(seen.length, 1, 'run once');
-      assert.equal(seen[0][0], FAKE_EXE);
-      assert.deepEqual(seen[0][1], ['agentapi', 'send-message', 'conv-1', 'heyfleet: 1 unread for kq']);
+      const s = scratch(st, 'issue98-surrogate-');
+      const readyFile = makeScript ? path.join(s.dir, 'child.ready') : null;
+      const script = makeScript ? makeScript(readyFile) : 'process.exit(0);';
+      const rec = surrogateRun({ script, timeoutMs, readyFile });
+      st.after(() => killLeft(rec.children));
+      const answer = await agentapiSender({ exe: FAKE_EXE, run: rec.run, timeoutMs })('conv-1', 'heyfleet: 1 unread for kq');
+      if (rec.error) throw rec.error;
+      assert.equal(rec.seen.length, 1, 'run once');
+      assert.equal(rec.seen[0][0], FAKE_EXE);
+      assert.deepEqual(rec.seen[0][1], ['agentapi', 'send-message', 'conv-1', 'heyfleet: 1 unread for kq']);
       assert.equal(answer, expected, `${what}: expected ${String(expected)}, got ${String(answer)}`);
-      assert.ok(elapsed < timeoutMs + 2000, `resolved near timeout (${elapsed} ms), not when the child chose to exit`);
+      const [child] = rec.children;
+      if (expected === true) {
+        assert.equal(child.exitCode, 0, 'contrast: the child exited 0 by itself');
+        assert.equal(child.signalCode, null, 'contrast: no signal ended the child');
+      } else {
+        assert.equal(child.signalCode, 'SIGKILL', 'the timeout ended the child with SIGKILL, not when the child chose to exit');
+      }
     });
   }
 });
@@ -253,6 +319,7 @@ test('agentapiSender with default run (real executable script in scratch) kills 
   const exe = path.join(s.dir, 'fake-antigravity');
   const pidFile = path.join(s.dir, 'child.pid');
   const argsFile = path.join(s.dir, 'child.args.json');
+  const readyFile = path.join(s.dir, 'child.ready');
 
   fs.writeFileSync(
     childScript,
@@ -262,7 +329,9 @@ test('agentapiSender with default run (real executable script in scratch) kills 
       'fs.writeFileSync(process.env.ARGS_FILE, JSON.stringify(process.argv.slice(2)));',
       "if (process.env.MODE === 'ok') process.exit(0);",
       "process.on('SIGTERM', () => process.exit(0));",
-      'setTimeout(() => process.exit(0), 10_000);',
+      'process.stdin.resume();',
+      "fs.writeFileSync(process.env.READY_FILE + '.tmp', '');",
+      "fs.renameSync(process.env.READY_FILE + '.tmp', process.env.READY_FILE);",
       '',
     ].join('\n'),
   );
@@ -279,28 +348,24 @@ test('agentapiSender with default run (real executable script in scratch) kills 
   });
 
   const msg = 'heyfleet: 1 unread for kq';
-  const timeoutMs = 500;
-  const started = Date.now();
-  const answer = await agentapiSender({
-    exe,
-    env: { ...process.env, PID_FILE: pidFile, ARGS_FILE: argsFile, MODE: 'trap' },
-    timeoutMs,
-  })('conv-sigkill', msg);
-  const elapsed = Date.now() - started;
+  const env = { ...process.env, PID_FILE: pidFile, ARGS_FILE: argsFile, READY_FILE: readyFile };
+  // The default run spawns before the sender's first await; hold the loop
+  // right after the call so the 1 ms timeout fires only once the trap is in place.
+  const pending = agentapiSender({ exe, env: { ...env, MODE: 'trap' }, timeoutMs: 1 })('conv-sigkill', msg);
+  holdLoopUntil(readyFile, 'fake antigravity child');
+  const answer = await pending;
 
   assert.equal(answer, 'unknown', 'SIGTERM-trapping child must resolve unknown, never true');
-  assert.ok(elapsed < timeoutMs + 2000, `resolved near timeout (${elapsed} ms)`);
+  const pid = Number(fs.readFileSync(pidFile, 'utf8').trim());
+  assert.ok(Number.isInteger(pid) && pid > 0, `set-up: the child wrote its pid (${pid})`);
+  assert.throws(() => process.kill(pid, 0), { code: 'ESRCH' }, 'the child is gone once the answer resolves');
   assert.deepEqual(
     JSON.parse(fs.readFileSync(argsFile, 'utf8')),
     ['agentapi', 'send-message', 'conv-sigkill', msg],
   );
 
-  // Contrast: same executable exiting 0 promptly resolves true.
-  const okAnswer = await agentapiSender({
-    exe,
-    env: { ...process.env, PID_FILE: pidFile, ARGS_FILE: argsFile, MODE: 'ok' },
-    timeoutMs: 5000,
-  })('conv-ok', msg);
+  // Contrast: same executable exiting 0 by itself, before a timeout no run reaches, resolves true.
+  const okAnswer = await agentapiSender({ exe, env: { ...env, MODE: 'ok' }, timeoutMs: NEVER_MS })('conv-ok', msg);
   assert.equal(okAnswer, true, 'contrast: prompt exit 0 resolves true');
 });
 
@@ -311,21 +376,13 @@ test('wakeDue with agentapiSender and a SIGTERM-trapping child yields unknown, l
   w.take('conv-1', 'kq');
   const [made] = await w.ctx.seed([{ n: 1, toBot: 'kq', wake: true, body: 'SECRET-SIGTERM-BODY' }]);
 
-  const children = [];
-  t.after(() => {
-    for (const child of children) {
-      if (child.exitCode === null && child.signalCode === null) child.kill('SIGKILL');
-    }
-  });
-  const script = "process.on('SIGTERM', () => process.exit(0)); setInterval(() => {}, 1000);";
-  const run = (_file, _args, options) => {
-    const pending = realExecFile(process.execPath, ['-e', script], options);
-    children.push(pending.child);
-    return pending;
-  };
+  const readyFile = path.join(w.s.dir, 'child.ready');
+  const script = `process.on('SIGTERM', () => process.exit(0)); process.stdin.resume(); ${writeReady(readyFile)}`;
+  const rec = surrogateRun({ script, timeoutMs: 1, readyFile });
+  t.after(() => killLeft(rec.children));
 
   const check = checkRecorder({ status: 'open', runState: 'IDLE' });
-  const sendMessage = agentapiSender({ exe: FAKE_EXE, run, timeoutMs: 500 });
+  const sendMessage = agentapiSender({ exe: FAKE_EXE, run: rec.run, timeoutMs: 1 });
   const logged = logRecorder();
   const res = await wakeDue(w.store, {
     lease: w.ctx.lease,
@@ -334,7 +391,10 @@ test('wakeDue with agentapiSender and a SIGTERM-trapping child yields unknown, l
     now: NOW,
     log: logged.log,
   });
+  if (rec.error) throw rec.error;
 
+  assert.equal(rec.children.length, 1, 'one child spawned');
+  assert.equal(rec.children[0].signalCode, 'SIGKILL', 'the timeout ended the child with SIGKILL');
   assert.deepEqual(res, [{ name: 'kq', chat: 'conv-1', ok: false, unknown: true }]);
   assertOneLine(logged.lines, ['SECRET-SIGTERM-BODY']);
   assert.ok(!LEASE_LOST_RE.test(logged.lines[0]), `timeout line must not be a lease-lost message: ${logged.lines[0]}`);
@@ -390,11 +450,7 @@ async function lossInFlight(t, settle, { reacquire = false } = {}) {
   const second = first === 'conv-a' ? 'conv-z' : 'conv-a';
   const generation = lease.generation;
 
-  await waitFor(() => intruder.tryAcquire() === true, {
-    timeoutMs: 3000,
-    intervalMs: 2,
-    what: 'intruder to take the lease',
-  });
+  assert.equal(intruder.tryAcquire(), true, 'set-up: intruder takes the lease while sendMessage is in flight');
   if (reacquire) {
     intruder.release();
     assert.equal(lease.check(), false, 'set-up: round lease sees the takeover');
@@ -472,7 +528,6 @@ test('lease lost while sendMessage is in flight and send succeeds (true), times 
     ]);
     const idOf = { 'conv-a': made[0].id, 'conv-z': made[1].id };
     const { intruder } = intruderOn(w.s, w.ctx.file);
-    await sleep(5); // ensure Date.now() > seed lease heartbeat so synchronous tryAcquire succeeds
 
     const check = checkRecorder({ status: 'open', runState: 'IDLE' });
     const sent = [];
@@ -542,11 +597,7 @@ test('lease lost mid-round after an earlier chat succeeded: returns only the com
   const interrupted = q.calls[1][0];
   const untouched = allChats.find((c) => c !== completed && c !== interrupted);
 
-  await waitFor(() => intruder.tryAcquire() === true, {
-    timeoutMs: 3000,
-    intervalMs: 2,
-    what: 'intruder to take the lease during second send',
-  });
+  assert.equal(intruder.tryAcquire(), true, 'set-up: intruder takes the lease during the second send');
   const before = snapshot(w.store);
   q.release(true);
 
@@ -614,7 +665,6 @@ test('lease lost after claim commit and before sendMessage (taken over or re-acq
 
       const real = w.ctx.lease;
       const { other, intruder } = intruderOn(w.s, w.ctx.file);
-      await sleep(5); // ensure Date.now() > seed lease heartbeat for synchronous tryAcquire
 
       let after = null;
       const lease = watchLease(real, {
@@ -714,11 +764,7 @@ test('lease lost and re-acquired by the same Lease object (new generation) while
         checkCalls.push(chat);
         if (checkCalls.length === 1) {
           const generation = lease.generation;
-          await waitFor(() => intruder.tryAcquire() === true, {
-            timeoutMs: 3000,
-            intervalMs: 2,
-            what: 'intruder to take the lease while checkChat is in flight',
-          });
+          assert.equal(intruder.tryAcquire(), true, 'set-up: intruder takes the lease while checkChat is in flight');
           intruder.release();
           assert.equal(lease.check(), false, 'set-up: round lease sees takeover');
           assert.equal(lease.tryAcquire(), true, 'set-up: same Lease re-acquires');
@@ -801,7 +847,6 @@ test('lease taken over between post-send check and release commit: logs one leas
       const nameOf = { 'conv-a': 'alpha', 'conv-z': 'zeta' };
 
       const { other, intruder } = intruderOn(w.s, w.ctx.file);
-      await sleep(5); // ensure Date.now() > seed lease heartbeat for synchronous tryAcquire
 
       const check = checkRecorder({ status: 'open', runState: 'IDLE' });
       const q = sendRecorder(sendResult);
