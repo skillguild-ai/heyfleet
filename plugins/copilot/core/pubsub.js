@@ -266,6 +266,9 @@ export function createPubSub({
   attempts = 3,
   sleep = delay,
   random = Math.random,
+  // (ms, op) => the AbortSignal that ends one request when its time is up; a
+  // test fires it itself instead of waiting on the clock (2026-12-29).
+  timeoutSignal = (ms) => AbortSignal.timeout(ms),
 } = {}) {
   needText(project, 'project');
   needText(account, 'account');
@@ -289,7 +292,8 @@ export function createPubSub({
     if (signal?.aborted) throw abortedError(op, name);
     const headers = { Authorization: `Bearer ${token}` };
     if (body !== undefined) headers['Content-Type'] = 'application/json';
-    const requestSignal = signal ? AbortSignal.any([AbortSignal.timeout(timeout), signal]) : AbortSignal.timeout(timeout);
+    const timer = timeoutSignal(timeout, op);
+    const requestSignal = signal ? AbortSignal.any([timer, signal]) : timer;
     let res;
     try {
       res = await fetch(base + path, {
