@@ -32,11 +32,16 @@
 // result that is there is judged, else the outcome is uncertain, and its
 // terminal is closed. The terminal's id (when it is still opening) and the
 // close get STOP_MS together, so the mailroom can give up its lease in time.
+//
+// Time: every clock reading goes through `now` and every wait through
+// `sleep(ms, { signal, ref })`, by default Date.now and the setTimeout of
+// node:timers/promises, looked up at each call so that mocked timers reach it.
+// A test gives its own, to drive the deadline itself (2026-12-29).
 
 import fs from 'node:fs';
 import path from 'node:path';
 import { randomBytes } from 'node:crypto';
-import { setTimeout as delay } from 'node:timers/promises';
+import timersPromises from 'node:timers/promises';
 
 export const SUBJECT = 'Heyfleet notice';
 export const STOP_MS = 2000;
@@ -78,17 +83,17 @@ export function judge(exit, out) {
 const TIMED_OUT = Symbol('timed-out');
 const STOPPED = Symbol('stopped');
 
-function raceDeadline(promise, end, stopped) {
+function raceDeadline(promise, end, stopped, { now, sleep }) {
   const guarded = Promise.resolve(promise);
   guarded.catch(() => {});
-  const left = end - Date.now();
+  const left = end - now();
   if (left <= 0) return Promise.resolve(TIMED_OUT);
-  let timer;
-  const timeout = new Promise((resolve) => {
-    timer = setTimeout(() => resolve(TIMED_OUT), left);
-    timer.unref?.();
-  });
-  return Promise.race(stopped ? [guarded, timeout, stopped] : [guarded, timeout]).finally(() => clearTimeout(timer));
+  const cancel = new AbortController();
+  const timeout = sleep(left, { signal: cancel.signal, ref: false }).then(
+    () => TIMED_OUT,
+    () => TIMED_OUT, // cancelled once the race is over
+  );
+  return Promise.race(stopped ? [guarded, timeout, stopped] : [guarded, timeout]).finally(() => cancel.abort());
 }
 
 export async function deliverMail({
@@ -103,6 +108,8 @@ export async function deliverMail({
   timeoutMs = 60000,
   pollMs = 250,
   signal,
+  now = Date.now,
+  sleep = (ms, options) => timersPromises.setTimeout(ms, undefined, options),
 } = {}) {
   if (typeof botId !== 'string' || !UUID.test(botId)) return { outcome: 'failed' };
   if (chatId !== null && (typeof chatId !== 'string' || !UUID.test(chatId))) return { outcome: 'failed' };
@@ -122,16 +129,17 @@ export async function deliverMail({
   let terminalId = null;
   let end = 0;
   let onAbort;
+  const time = { now, sleep };
   const stopped = signal && new Promise((resolve) => {
     onAbort = () => resolve(STOPPED);
     signal.addEventListener('abort', onAbort, { once: true });
   });
   // Waits for a promise until the deadline; a stop brings the deadline near.
   const bounded = async (promise) => {
-    const first = await raceDeadline(promise, end, stopped);
+    const first = await raceDeadline(promise, end, stopped, time);
     if (first !== STOPPED) return first;
-    end = Math.min(end, Date.now() + STOP_MS);
-    return raceDeadline(promise, end);
+    end = Math.min(end, now() + STOP_MS);
+    return raceDeadline(promise, end, undefined, time);
   };
   try {
     try {
@@ -147,7 +155,7 @@ export async function deliverMail({
       `${quote(orcaBin)} orchestration send --to bot:${botId}${chat} --type handoff --subject ${quote(SUBJECT)} ` +
       `--body-file ${quote(files.body)} --json > ${quote(files.out)} 2> ${quote(files.err)}; ` +
       `echo $? > ${quote(`${files.exit}.tmp`)}; mv ${quote(`${files.exit}.tmp`)} ${quote(files.exit)}`;
-    end = Date.now() + timeoutMs;
+    end = now() + timeoutMs;
     try {
       const opening = Promise.resolve(openTerminal({ path: where, title: 'Heyfleet', command }));
       const opened = await bounded(opening);
@@ -177,12 +185,12 @@ export async function deliverMail({
     // Only a result that is there by the deadline counts.
     for (;;) {
       if (fs.existsSync(files.exit)) {
-        if (Date.now() > end) return { outcome: 'uncertain' };
+        if (now() > end) return { outcome: 'uncertain' };
         return judge(readExit(files.exit), readJson(files.out));
       }
-      const left = end - Date.now();
+      const left = end - now();
       if (left <= 0 || signal?.aborted) return { outcome: 'uncertain' };
-      await delay(Math.min(pollMs, left), undefined, { signal }).catch(() => {}); // a stop ends the pause
+      await sleep(Math.min(pollMs, left), { signal }).catch(() => {}); // a stop ends the pause
     }
   } finally {
     if (terminalId !== null) {
