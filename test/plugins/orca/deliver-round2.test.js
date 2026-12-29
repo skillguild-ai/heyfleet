@@ -3,7 +3,8 @@
 // Requirement:
 //   - a result that appears after timeoutMs is uncertain, even when the poll
 //     wakes after the deadline and finds a clean success or refusal
-//     (timeoutMs 560, pollMs 500, exit file at about 700 ms); delivered needs
+//     (timeoutMs 560, pollMs 500: the exit file is written while the first
+//     poll sleeps, and first seen when the clock reads 1000); delivered needs
 //     a messageId non-empty after trimming, refused an error.code non-empty
 //     after trimming; a blank one is uncertain.
 //   - openTerminal may resolve { terminalId: null } or
@@ -19,16 +20,31 @@
 //
 // As in deliver.test.js: a fake orca executable (helpers fakeOrcaBin) and
 // terminals that run the real command with /bin/sh -c (helpers terminals).
+//
+// No real time decides a result here (rule of 2026-12-28; these tests moved
+// to it 2026-12-29). A test about the deadline gives deliverMail a fake clock
+// (its `now` and `sleep` options): the time moves only when the test moves
+// it, and the command runs only when the test says. A test that is not about
+// the deadline keeps real polls but gets a deadline that only a stalled child
+// reaches: the test's own limit stops the test first, and such a run has no
+// result. Every wait for a fake-clock event also ends when deliverMail
+// settles first, with a clear message, so a deliverMail that ignores the
+// clock fails the test instead of hanging it.
 
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import path from 'node:path';
+import { spawn } from 'node:child_process';
 import { deliverMail } from '../../../plugins/orca/lib/deliver.js';
 import { scratch } from '../../core/helpers/procs.js';
 import { KQ_ID, OWN_S, fakeOrcaBin, terminals, listTree } from './helpers.js';
 
-const posixOnly = { skip: process.platform === 'win32' ? 'the fake orca is a shell script' : false, timeout: 30_000 };
+const TEST_LIMIT_MS = 30_000;
+const posixOnly = { skip: process.platform === 'win32' ? 'the fake orca is a shell script' : false, timeout: TEST_LIMIT_MS };
+// A deadline that only a stalled child reaches: the test's own limit stops
+// the test first, and such a run has no result.
+const NO_DEADLINE_MS = 10 * TEST_LIMIT_MS;
 const TEXT = 'done, see PR #4';
 const OK = (id = 'msg-123') => JSON.stringify({ ok: true, result: { messageId: id } }) + '\n';
 const REFUSED = (code = 'runtime_error') => JSON.stringify({ ok: false, error: { code, message: 'kq has no chat' } }) + '\n';
@@ -48,9 +64,130 @@ function world(t, orcaOptions = {}, termOptions = {}) {
   const send = (opts = {}) =>
     deliverMail({
       orcaBin: fake.bin, botId: KQ_ID, chatId: null, text: TEXT, path: botFolder, dir,
-      openTerminal: term.openTerminal, closeTerminal: term.closeTerminal, timeoutMs: 10_000, pollMs: 20, ...opts,
+      openTerminal: term.openTerminal, closeTerminal: term.closeTerminal, timeoutMs: NO_DEADLINE_MS, pollMs: 20, ...opts,
     });
   return { s, botFolder, dir, fake, term, send };
+}
+
+// ------------------------------------------------------------ a fake clock
+
+// now() reads a number that only the test moves. sleep(ms, { signal })
+// records a sleeper due at now() + ms; it resolves only when the test moves
+// the clock to or past that time with advance(), and it is removed and
+// rejected when its signal aborts. A sleep of no time resolves at once.
+// jump() only moves the time: the clock reads later, but no sleeper wakes, as
+// after a blocked event loop. Each sleeper keeps the time it was registered
+// at (`at`) and the `ref` it was given: deliverMail's race against
+// openTerminal (and against closeTerminal) passes ref: false, a poll passes
+// no ref. sleeperAfter(seq, filter) resolves with the newest pending sleeper
+// registered after the seq-th one that passes filter, at once or when it is
+// registered.
+function fakeClock(start = 0) {
+  let time = start;
+  let registered = 0;
+  const pending = new Set();
+  const watchers = new Set();
+  const notify = () => {
+    for (const watch of [...watchers]) watch();
+  };
+  const sleep = (ms, { signal, ref } = {}) =>
+    new Promise((resolve, reject) => {
+      const abortError = () => signal.reason ?? Object.assign(new Error('The operation was aborted'), { name: 'AbortError' });
+      if (signal?.aborted) {
+        reject(abortError());
+        return;
+      }
+      if (!(ms > 0)) {
+        resolve();
+        return;
+      }
+      registered += 1;
+      const sleeper = { seq: registered, at: time, due: time + ms, ref, resolve };
+      pending.add(sleeper);
+      signal?.addEventListener(
+        'abort',
+        () => {
+          if (pending.delete(sleeper)) reject(abortError());
+        },
+        { once: true },
+      );
+      notify();
+    });
+  const newestAfter = (seq, filter) => [...pending].filter((s) => s.seq > seq && filter(s)).sort((a, b) => b.seq - a.seq)[0];
+  return {
+    now: () => time,
+    sleep,
+    pendingCount: () => pending.size,
+    isPending: (sleeper) => pending.has(sleeper),
+    advance(to) {
+      time = to;
+      for (const s of [...pending]) {
+        if (s.due <= time) {
+          pending.delete(s);
+          s.resolve();
+        }
+      }
+    },
+    jump(to) {
+      time = to;
+    },
+    sleeperAfter(seq, filter = () => true) {
+      return new Promise((resolve) => {
+        const watch = () => {
+          const s = newestAfter(seq, filter);
+          if (s) {
+            watchers.delete(watch);
+            resolve(s);
+          }
+        };
+        watchers.add(watch);
+        watch();
+      });
+    },
+  };
+}
+
+// A poll's sleep, not a race against openTerminal or closeTerminal.
+const isPoll = (sleeper) => sleeper.ref !== false;
+// One turn of the event loop, so that the promise callbacks waiting to run
+// have run.
+const oneTurn = () => new Promise((resolve) => setImmediate(resolve));
+
+// Waits for a sleeper registered after the seq-th one (that passes filter).
+// deliverMail must still be waiting then: if it settles first, this throws.
+function untilSleeper(clock, pending, seq, what, filter) {
+  return Promise.race([
+    clock.sleeperAfter(seq, filter),
+    pending.then((early) => {
+      throw new Error(`deliverMail settled before ${what}: ${JSON.stringify(pick(early))}`);
+    }),
+  ]);
+}
+
+// Runs a recorded command line to its end the way helpers terminals does
+// (/bin/sh -c, the same folder and env, a process group of its own), only
+// when the test calls it. A child still running when the test ends is killed.
+function commandRunner(t) {
+  const procs = [];
+  t.after(() => {
+    for (const proc of procs) {
+      if (proc.exitCode === null && proc.signalCode === null) {
+        try {
+          process.kill(-proc.pid, 'SIGKILL');
+        } catch {
+          // already gone
+        }
+      }
+    }
+  });
+  return ({ path: cwd, command }) => {
+    const proc = spawn('/bin/sh', ['-c', command], { cwd, env: { PATH: '/usr/bin:/bin', HOME: cwd }, detached: true, stdio: 'ignore' });
+    procs.push(proc);
+    return new Promise((resolve, reject) => {
+      proc.once('error', reject);
+      proc.once('exit', (code, signal) => resolve({ code, signal }));
+    });
+  };
 }
 
 // ------------------------------------------------------------ the deadline
@@ -60,42 +197,70 @@ for (const [what, orcaOptions] of [
   ['a clean refusal', { stdout: REFUSED('runtime_error'), stderr: 'error: kq has no chat\n', code: 1 }],
 ]) {
   test(`${what} that appears after timeoutMs, found by a poll that wakes after the deadline, is uncertain`, posixOnly, async (t) => {
-    // The send ends at about 700 ms; the polls are at 500 and 1000 ms; the deadline is 560 ms.
-    const w = world(t, { ...orcaOptions, sleepSeconds: 0.7 });
-    const r = await w.send({ timeoutMs: 560, pollMs: 500 });
+    // The deadline is 560; the first look finds nothing and the poll sleeps;
+    // the command then runs to its end; the poll wakes when the clock reads
+    // 1000 and finds the clean result, after the deadline.
+    const w = world(t, orcaOptions);
+    const clock = fakeClock(0);
+    const run = commandRunner(t);
+    const opened = [];
+    const closed = [];
+    const openTerminal = async ({ path: cwd, title, command } = {}) => {
+      opened.push({ terminalId: 'term-1', path: cwd, title, command });
+      return { terminalId: 'term-1' };
+    };
+    const closeTerminal = async (id) => {
+      closed.push(id);
+    };
+    const pending = w.send({ timeoutMs: 560, pollMs: 500, openTerminal, closeTerminal, now: clock.now, sleep: clock.sleep });
+    let settled = false;
+    pending.then(() => { settled = true; }, () => { settled = true; });
+
+    const poll = await untilSleeper(clock, pending, 0, 'its first poll sleep', isPoll);
+    assert.equal(opened.length, 1, 'set-up: one terminal opened');
+    assert.equal(poll.at, 0, 'set-up: the first poll sleeps at the start time');
+    assert.equal(w.fake.ran(), false, 'set-up: the command had not run when the first look found nothing');
+
+    const exit = await run(opened[0]);
+    assert.equal(exit.signal, null, `set-up: the command ran to its end (${JSON.stringify(exit)})`);
+    assert.ok(w.fake.ran(), 'set-up: the send ran');
+    assert.ok(listTree(w.dir).some((f) => f.endsWith('.exit')), `set-up: the exit code file is there (${listTree(w.dir)})`);
+    assert.equal(settled, false, 'set-up: deliverMail still waits while the clock stands still');
+
+    clock.advance(1000);
+    const r = await pending;
     assert.deepEqual(pick(r), { outcome: 'uncertain' });
-    assert.deepEqual(w.term.closed, [w.term.opened[0].terminalId], 'the terminal is closed');
+    assert.deepEqual(closed, ['term-1'], 'the terminal is closed');
   });
 }
 
 // An event loop that wakes late: openTerminal runs the command to its end,
-// then the clock passes the deadline before it resolves. deliverMail's first
-// look at the result comes after the deadline, with a clean success already
-// there: it must still be uncertain. The command is a real child, but Date.now()
-// is set by the test: it stands still while the child runs, so the
-// result is written inside timeoutMs however slow the child is, and then jumps
-// well past the deadline, as it reads after a loop that was blocked that long.
+// then the clock passes the deadline before it resolves, and no sleeper
+// wakes. deliverMail's first look at the result comes after the deadline,
+// with a clean success already there: it must still be uncertain.
 test('a clean success already written, but first seen after timeoutMs because the event loop woke late, is uncertain', posixOnly, async (t) => {
   const w = world(t, { stdout: OK('msg-seen-late'), code: 0 });
   const timeoutMs = 300;
-  let now = Date.now();
-  t.mock.method(Date, 'now', () => now); // put back when the test ends
-  let started = 0;
-  let resultAt = 0;
+  const clock = fakeClock(0);
+  const run = commandRunner(t);
+  let settled = false;
+  let answeredBeforeSettle = null;
+  let resultAt = null;
   let written = [];
   const openTerminal = async ({ path: cwd, command }) => {
-    const { spawn } = await import('node:child_process');
-    const proc = spawn('/bin/sh', ['-c', command], { cwd, env: { PATH: '/usr/bin:/bin', HOME: cwd }, stdio: 'ignore' });
-    await new Promise((resolve) => proc.once('exit', resolve));
-    resultAt = Date.now() - started;
+    await run({ path: cwd, command });
+    resultAt = clock.now();
     written = listTree(w.dir);
-    now = started + timeoutMs + 300; // well past the deadline
+    clock.jump(timeoutMs + 300); // well past the deadline, no sleeper woken
+    answeredBeforeSettle = !settled;
     return { terminalId: 'term-late' };
   };
   const closed = [];
-  started = Date.now();
-  const r = await w.send({ timeoutMs, pollMs: 20, openTerminal, closeTerminal: async (id) => { closed.push(id); } });
-  assert.ok(resultAt < timeoutMs, `set-up: the result was written inside timeoutMs (${resultAt} ms)`);
+  const pending = w.send({ timeoutMs, pollMs: 20, openTerminal, closeTerminal: async (id) => { closed.push(id); }, now: clock.now, sleep: clock.sleep });
+  pending.then(() => { settled = true; }, () => { settled = true; });
+  const r = await pending;
+  assert.equal(answeredBeforeSettle, true, 'set-up: openTerminal answered before deliverMail settled');
+  assert.equal(resultAt, 0, 'set-up: the result was written while the clock read the start time, inside timeoutMs');
   assert.ok(written.some((f) => f.endsWith('.exit')), `set-up: the exit code file was there before the clock moved (${written})`);
   assert.ok(w.fake.ran(), 'set-up: the send ran');
   assert.deepEqual(pick(r), { outcome: 'uncertain' });
@@ -137,12 +302,58 @@ for (const [label, noId] of [['{ terminalId: null }', true], ['no terminalId', '
       assert.deepEqual(w.term.closed, []);
     });
     await t.test('uncertain at the deadline', async (st) => {
-      const w = world(st, { stdout: OK('late'), code: 0, sleepSeconds: 30 }, { noId });
-      const started = Date.now();
-      const r = await w.send({ timeoutMs: 400, pollMs: 20 });
+      // The command is handed over but never run, so no result ever comes.
+      // deliverMail must still wait when the clock reads timeoutMs - 1, and
+      // give up when it reads timeoutMs.
+      const w = world(st, { stdout: OK('late'), code: 0 });
+      const timeoutMs = 400;
+      const last = timeoutMs - 1;
+      const clock = fakeClock(0);
+      const opened = [];
+      const closed = [];
+      const openTerminal = async ({ path: cwd, title, command } = {}) => {
+        opened.push({ path: cwd, title, command });
+        return noId === 'missing' ? {} : { terminalId: null };
+      };
+      const pending = w.send({ timeoutMs, pollMs: 20, openTerminal, closeTerminal: async (id) => { closed.push(id); }, now: clock.now, sleep: clock.sleep });
+      let settled = false;
+      pending.then(() => { settled = true; }, () => { settled = true; });
+
+      // Wake the polls one at a time, each at its own due time, from the
+      // first one at the start time, until the poll that is due at the
+      // deadline. That one stays asleep while the clock reads timeoutMs - 1.
+      const polls = [];
+      for (;;) {
+        assert.ok(polls.length < 1000, 'set-up: the polls reach the deadline in a bounded number of sleeps');
+        const seq = polls.at(-1)?.seq ?? 0;
+        const poll = await untilSleeper(clock, pending, seq, `poll ${polls.length + 1} (the clock reads ${clock.now()})`, isPoll);
+        assert.equal(poll.at, polls.at(-1)?.due ?? 0, `poll ${polls.length + 1} sleeps when the one before it woke (the first at the start time)`);
+        polls.push(poll);
+        if (poll.due >= timeoutMs) break;
+        clock.advance(poll.due);
+      }
+      const finalPoll = polls.at(-1);
+      assert.equal(finalPoll.due, timeoutMs, 'the last poll sleeps no further than the deadline');
+      assert.equal(opened.length, 1, 'set-up: one terminal opened');
+
+      clock.advance(last);
+      await oneTurn();
+      assert.equal(settled, false, `it still waits just before the deadline (the clock reads ${last})`);
+      assert.equal(clock.isPending(finalPoll), true, 'set-up: the poll due at the deadline still sleeps');
+
+      clock.advance(timeoutMs);
+      // It ends at the deadline: a further sleep fails at once.
+      const r = await Promise.race([
+        pending,
+        clock.sleeperAfter(finalPoll.seq).then((extra) => {
+          throw new Error(`deliverMail slept again after the deadline (until ${extra.due}, ref ${extra.ref})`);
+        }),
+      ]);
+      await oneTurn();
+      assert.equal(settled, true, 'it settled at the deadline');
       assert.deepEqual(pick(r), { outcome: 'uncertain' });
-      assert.ok(Date.now() - started >= 300, 'it waited for the result');
-      assert.deepEqual(w.term.closed, []);
+      assert.equal(w.fake.ran(), false, 'set-up: the command never ran');
+      assert.deepEqual(closed, []);
     });
   });
 }
